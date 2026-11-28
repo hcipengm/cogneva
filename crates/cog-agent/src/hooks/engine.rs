@@ -273,9 +273,13 @@ impl HookEngine {
             return true;
         };
         let mut limiters = self.inner.rate_limiters.lock().await;
+        // 两格按名字解构：配置普查按接收者类型认得这种读法，而 `cfg.burst` 这种
+        // 从一个 `Option` 里挑出来的接收者，它推不出类型（于是那两格曾被读成
+        // 「没有生产代码读它」）。
+        let RateLimitConfig { burst, per_second } = cfg;
         let bucket = limiters
             .entry(def.id.clone())
-            .or_insert_with(|| TokenBucket::new(cfg.burst, cfg.per_second));
+            .or_insert_with(|| TokenBucket::new(burst, per_second));
         bucket.try_acquire()
     }
 
