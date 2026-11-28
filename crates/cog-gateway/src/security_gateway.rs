@@ -5265,8 +5265,9 @@ fn wrap_usage_scan(
         start,
         claimed: false,
     };
-    // 最后一帧压到落账之后：落成了才转发结束帧，落不成就不转发——客户端读到的是
-    // 一条没有结束帧的流（我们的扫描器把这种流读作 abandoned，而不是成功）。
+    // 最后一帧压到落账之后：先落账、再转发结束帧，于是「这一轮花掉多少」在任何
+    // 结束帧到达之前就已经写进账里。落不成**照样**转发——账写不进去是观测面的
+    // 失败，不是这次调用的失败（理由见下面的注释）。
     let held = futures::stream::unfold(
         (
             Box::pin(scanned),
@@ -5310,9 +5311,14 @@ fn wrap_usage_scan(
                             response_object,
                         )
                         .await;
-                        if !landed {
-                            return None;
-                        }
+                        // 落不成也照常转发结束帧：账写不进去是观测面的失败，不是这次
+                        // 调用失败。把它折成「流没有结束帧」，客户端读到的是一次被截断
+                        // 的答复（扫描器按 abandoned 记），调用方那边就变成「服务不可
+                        // 用」——与非流式那一支同一个理由（2026-11-29 实测：三格透传
+                        // 测试空体，全是这条 `return None` 把上游答复吞掉）。丢掉的这
+                        // 一笔由 `land_usage_record` 记成读数与告警
+                        // （`llm_usage_landing_dropped_total` 带原因），
+                        // `record_exchange` 也按 `not_landed` 留底。
                         return pending.take().map(|last| (last, (inner, None, None)));
                     }
                 }
