@@ -212,7 +212,7 @@ async fn call<B: MessageBackend + 'static>(
     roster: Arc<Roster>,
     args: serde_json::Value,
 ) -> SFResult<serde_json::Value> {
-    let tool = send_to_agent(backend, roster, None, None, None, None);
+    let tool = send_to_agent(backend, roster, None, None, None, None, usize::MAX);
     match tool.implementation {
         ToolImplementation::Native(handler) => (handler)(args).await,
         _ => panic!("send_to_agent is a native tool"),
@@ -942,7 +942,7 @@ async fn a_cancelled_ask_ends_its_stream_and_is_counted_apart_from_a_timeout() {
     let backend = Arc::new(Answering::new(None));
     let roster = Arc::new(Roster::new(&["squad:task-1-tester"]));
 
-    let tool = send_to_agent(backend.clone(), roster, None, None, None, None);
+    let tool = send_to_agent(backend.clone(), roster, None, None, None, None, usize::MAX);
     let ToolImplementation::Native(handler) = tool.implementation else {
         panic!("send_to_agent is a native tool");
     };
@@ -1030,7 +1030,7 @@ async fn a_question_the_queue_refused_is_not_booked_as_abandoned() {
     // nothing.
     let abandoned_before = abandoned_count().await;
 
-    let tool = send_to_agent(backend.clone(), roster, None, None, None, None);
+    let tool = send_to_agent(backend.clone(), roster, None, None, None, None, usize::MAX);
     let ToolImplementation::Native(handler) = tool.implementation else {
         panic!("send_to_agent is a native tool");
     };
@@ -1131,6 +1131,7 @@ async fn a_colleague_message_lands_as_an_intent_and_carries_its_identity() {
         Some(facts.clone()),
         None,
         None,
+        usize::MAX,
     );
     let ToolImplementation::Native(handler) = tool.implementation else {
         panic!("send_to_agent is a native tool");
