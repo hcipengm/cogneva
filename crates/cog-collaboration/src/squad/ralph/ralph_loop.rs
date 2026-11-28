@@ -1203,13 +1203,20 @@ impl RalphLoop {
             let analysis = if passed {
                 FailureAnalysis::Recoverable(ResetStrategy::Identical)
             } else if let Some(reason) = pge_result.terminal_reason.clone() {
-                // Deterministic environment/protocol failure: no reset
-                // strategy can fix it, stop before another paid iteration.
-                // The cause comes from the pipeline, which is the side that
-                // made the decision and knows which role failed; re-deriving
-                // it here from the generation alone puts a planner's spent
-                // budget on a generator that never ran.
-                FailureAnalysis::Unrecoverable(reason)
+                if reason.starts_with(cog_core::contract::outcome::DEGENERATE_LOOP_PREFIX) {
+                    // 管线停在这里说的是「这一趟没买到进展」，不是环境或协议故障：
+                    // 它不是终态，也不是属主那句话。交给外层的停滞判据——换一处、
+                    // 换完三档再问属主——而不是拿一次趋势判断替属主结账。
+                    FailureAnalysis::Recoverable(ResetStrategy::Identical)
+                } else {
+                    // Deterministic environment/protocol failure: no reset
+                    // strategy can fix it, stop before another paid iteration.
+                    // The cause comes from the pipeline, which is the side that
+                    // made the decision and knows which role failed; re-deriving
+                    // it here from the generation alone puts a planner's spent
+                    // budget on a generator that never ran.
+                    FailureAnalysis::Unrecoverable(reason)
+                }
             } else {
                 self.analyze_failure(&pge_result.final_evaluation, &self.history)
                     .await
@@ -1341,9 +1348,14 @@ impl RalphLoop {
             let analysis = if passed {
                 FailureAnalysis::Recoverable(ResetStrategy::Identical)
             } else if let Some(reason) = rt_result.terminal_reason.clone() {
-                // Same as the pipeline branch: the debate already composed the
-                // cause and named the role that failed.
-                FailureAnalysis::Unrecoverable(reason)
+                if reason.starts_with(cog_core::contract::outcome::DEGENERATE_LOOP_PREFIX) {
+                    // 与管线那一支同一句话：这一趟没买到进展，是外层停滞判据的事。
+                    FailureAnalysis::Recoverable(ResetStrategy::Identical)
+                } else {
+                    // Same as the pipeline branch: the debate already composed
+                    // the cause and named the role that failed.
+                    FailureAnalysis::Unrecoverable(reason)
+                }
             } else {
                 Self::analyze_roundtable_failure(&rt_result, &self.history)
             };
