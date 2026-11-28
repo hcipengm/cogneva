@@ -4530,6 +4530,7 @@ mod tests {
                 &EvaluatorActor::new(Arc::new(fail_evaluator())),
             )
             .await;
+        eprintln!("ARCHIVE-VERDICT {:?}", verdict);
         assert!(
             matches!(verdict, RalphVerdict::Unrecoverable { .. }),
             "a dead cold archive must not change what the loop decides"
@@ -4592,7 +4593,6 @@ mod tests {
             )
             .await;
 
-        eprintln!("ARCHIVE-VERDICT {:?}", verdict);
         let history = match verdict {
             RalphVerdict::Unrecoverable { history, .. } => history,
             other => panic!("expected Unrecoverable, got {:?}", other),
