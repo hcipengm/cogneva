@@ -31,7 +31,7 @@ const WRITER: &str = "cogneva-storage-pressure";
 /// 这一支在后台循环名册上的名字。注册处读它而不是当场写一个字面量：
 /// 字面量在那里不可声明，两条循环共用一个名字时死掉的那条会被活着的那条的
 /// 心跳盖住（`background_loop_contract_test` 判的就是这一格）。
-pub const STORAGE_PRESSURE_LOOP: &str = "storage_pressure";
+pub const STORAGE_PRESSURE_LOOP: &str = cog_core::contract::event_kinds::STORAGE_PRESSURE_KIND;
 
 /// 只读地判「存储还跟不跟得上」，并把变化提出成事实。
 pub struct StoragePressureWatch {
