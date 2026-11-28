@@ -4423,12 +4423,16 @@ mod tests {
         let archived = archived_iterations(backend.as_ref(), "task-1", 100)
             .await
             .expect("cold archive must be readable");
-        assert_eq!(
+        // 归档是**跨任**的全序：上一任被板上尾窗挤掉的条目也在里面，所以它比
+        // 这一任内存里的历史长；两者对得上的是尾部这一段。
+        assert!(
+            archived.len() >= history.len(),
+            "the archive holds at least the rounds this run still carries: {} < {}",
             archived.len(),
-            history.len(),
-            "the archive holds every round"
+            history.len()
         );
-        for (a, h) in archived.iter().zip(history.iter()) {
+        let tail = &archived[archived.len() - history.len()..];
+        for (a, h) in tail.iter().zip(history.iter()) {
             assert_eq!(a.run_id, h.run_id, "归档按同一顺序保存每一任的条目");
             assert_eq!(a.iteration, h.iteration);
         }
