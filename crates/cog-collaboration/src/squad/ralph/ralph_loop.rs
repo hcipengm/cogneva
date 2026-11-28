@@ -4592,6 +4592,7 @@ mod tests {
             )
             .await;
 
+        eprintln!("ARCHIVE-VERDICT {:?}", verdict);
         let history = match verdict {
             RalphVerdict::Unrecoverable { history, .. } => history,
             other => panic!("expected Unrecoverable, got {:?}", other),
