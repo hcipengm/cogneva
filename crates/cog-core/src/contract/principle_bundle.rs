@@ -95,10 +95,15 @@ pub fn select_for_paths<'a>(
                 .where_red
                 .as_deref()
                 .map(|gate| {
-                    let gate_dir = gate.rsplit_once('/').map(|(dir, _)| dir).unwrap_or(gate);
+                    // 「按 gate 前缀」判到 crate 那一级：一条原则的 gate 是它自己那条
+                    // 测试，而这一批动的是同一个 crate 的另一个文件——同一次改动的
+                    // 两处。判到测试目录一级会让这类原则永远选不中。
+                    let crate_of =
+                        |path: &str| path.split('/').take(2).collect::<Vec<_>>().join("/");
+                    let gate_crate = crate_of(gate);
                     touched
                         .iter()
-                        .any(|path| path.starts_with(gate_dir) || gate.starts_with(path.as_str()))
+                        .any(|path| !gate_crate.is_empty() && crate_of(path) == gate_crate)
                 })
                 .unwrap_or(false);
             by_theme || by_gate

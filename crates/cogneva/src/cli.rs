@@ -247,6 +247,26 @@ COMMANDS:
 
     With no COMMAND the full application starts.
 
+MAINTENANCE COMMANDS:
+    chat-rebuild <session>   Rebuild one conversation's turns from the stream
+    roster-rebuild           Rebuild the employee roster from the stream
+    archive-events           Move landed events into the archive partition
+    keys                     List the platform's signing keys and their state
+    table-census             Print every table with its census class
+    change-divergence        Compare the change candidates' verdicts with their outcomes
+    change-ledger-parity     Compare the two change ledgers row by row
+    cache-misses             Print the build cache's miss readings
+    cell-plan                Print the cell plan for this batch of edits
+    build-plans              Print the build plans the gate has seen
+    landing-states           Print the usage landing states
+    table-digest             Print one table's content digest
+    table-diff               Compare a table against its digest
+    table-copy <src> <dst>   Copy one table's rows into another, resumable
+    table-swap <a> <b>       Swap two tables' identities
+    db-pressure              Print the database's own pressure readings
+    storage-pressure         Judge storage pressure, or record a decision
+    usage-parity             Compare the usage rows with the events they came from
+
 OPTIONS:
     -h, --help             Print this help and exit
     -V, --version          Print version and revision, then exit
