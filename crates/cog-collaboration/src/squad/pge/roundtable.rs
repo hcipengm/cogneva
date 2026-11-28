@@ -2196,7 +2196,17 @@ mod tests {
         // The planner: its previous generation is a field of its own, so that
         // one copy goes — while the previous plan, which nothing else carries,
         // stays on the board.
-        let planned = planner_agent.inputs();
+        // 每轮计划是两次问同一个员工：分解一次，再按终态读树补「现在/差距」一次。
+        // 这一条量的是**分解**那一次读到的上一份生成，所以按问法把补读数那次滤掉。
+        let planned: Vec<_> = planner_agent
+            .inputs()
+            .into_iter()
+            .filter(|i| {
+                !i.get("instructions")
+                    .and_then(|v| v.as_str())
+                    .map_or(false, |s| s.contains("fill `now`"))
+            })
+            .collect();
         assert_eq!(planned.len(), 3);
         let second_plan = &planned[1]["context"];
         assert_eq!(
