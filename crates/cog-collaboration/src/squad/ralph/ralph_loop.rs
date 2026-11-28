@@ -2769,9 +2769,6 @@ mod tests {
         // 共识地板 1.0 要 100 分，mock 给 92：永远差那一次抬升。
         let config = PgeRoundtableConfig {
             consensus_threshold: 1.0,
-            // 圆桌自己的「连续两次平」关掉：这条用例量的是外层循环在窗口上停、
-            // 且停的理由说得出缺什么。圆桌内部先判停的话，外层只记到一轮。
-            stall_threshold: 0,
             skill_ids: Vec::new(),
             context_board: None,
             board_store: None,
@@ -4258,9 +4255,7 @@ mod tests {
         let backend = Arc::new(BoardMockBackend::new());
         let pipeline = PgePipeline::new(PgePipelineConfig {
             local_repair_max: 0,
-            // 管线的「连续两次平」关掉：这几条量的是**外层**循环的记账（历史、归档、
-            // 停滞窗口）。管线自己两次平就收口，外层只记到一轮，被量的那段走不到第二遍。
-            stall_threshold: 0,
+            stall_threshold: 2,
         });
         let planner = PlannerActor::new(Arc::new(pass_planner()));
         let generator = GeneratorActor::new(Arc::new(pass_generator()));
@@ -4436,9 +4431,7 @@ mod tests {
         let backend = Arc::new(BoardMockBackend::new());
         let pipeline = PgePipeline::new(PgePipelineConfig {
             local_repair_max: 0,
-            // 管线的「连续两次平」关掉：这几条量的是**外层**循环的记账（历史、归档、
-            // 停滞窗口）。管线自己两次平就收口，外层只记到一轮，被量的那段走不到第二遍。
-            stall_threshold: 0,
+            stall_threshold: 2,
         });
         let planner = PlannerActor::new(Arc::new(pass_planner()));
         let generator = GeneratorActor::new(Arc::new(pass_generator()));
@@ -4505,9 +4498,7 @@ mod tests {
         let backend = Arc::new(BoardMockBackend::rejecting_appends());
         let pipeline = PgePipeline::new(PgePipelineConfig {
             local_repair_max: 0,
-            // 管线的「连续两次平」关掉：这几条量的是**外层**循环的记账（历史、归档、
-            // 停滞窗口）。管线自己两次平就收口，外层只记到一轮，被量的那段走不到第二遍。
-            stall_threshold: 0,
+            stall_threshold: 2,
         });
         let planner = PlannerActor::new(Arc::new(pass_planner()));
         let generator = GeneratorActor::new(Arc::new(pass_generator()));
@@ -4567,9 +4558,7 @@ mod tests {
 
         let pipeline = PgePipeline::new(PgePipelineConfig {
             local_repair_max: 0,
-            // 管线的「连续两次平」关掉：这几条量的是**外层**循环的记账（历史、归档、
-            // 停滞窗口）。管线自己两次平就收口，外层只记到一轮，被量的那段走不到第二遍。
-            stall_threshold: 0,
+            stall_threshold: 2,
         });
         let planner = PlannerActor::new(Arc::new(pass_planner()));
         let generator = GeneratorActor::new(Arc::new(pass_generator()));
