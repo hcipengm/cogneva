@@ -268,6 +268,13 @@ impl AgentManager for StubAgentManager {
                     "score": 90,
                     "comment": "the diff rewords the installation step",
                 }],
+                // 完成判读按待办逐条判：判者对每一条终态答 ok 与否、读了什么。
+                // 只答 criteria 的那一版在 `verdicts` 上读到空，整跑收成「判者没答」。
+                "verdicts": [{
+                    "id": "i1",
+                    "ok": true,
+                    "reason": "读了 docs/quickstart.md 的安装那一段，措辞已按要求改过",
+                }],
             }),
             // The moderator keeps the debate going; the second consecutive pass
             // is what ends it, so the round count does not depend on the stub.
@@ -281,6 +288,14 @@ impl AgentManager for StubAgentManager {
                 "summary": "plan",
                 "definition": "这份活是把请求点名的那处文字改成它要求的样子；改动落地、对得上请求就算做完。",
                 "plan": { "approach": "直接改" },
+                // 完成判读按待办三格判：终态是一句自然语言，现在是从树上读来的，
+                // 差距是两者之差。没有这三格，判者没有可判的东西。
+                "items": [{
+                    "id": "i1",
+                    "terminal": "请求点名的那处文字已经改成它要求的样子",
+                    "now": "文字还是原来的说法",
+                    "gap": "把文字改成请求要求的样子",
+                }],
                 "sub_tasks": [],
             }),
         };

@@ -182,11 +182,18 @@ impl AgentManager for MockAgentManager {
                 "score": 92,
                 "feedback": "looks good",
                 "criteria": [],
+                "verdicts": [{"id": "i1", "ok": true, "reason": "结果在产出里，读得通"}],
             }),
             // planner / moderator / anything else
             _ => serde_json::json!({
                 "summary": "mock plan",
                 "definition": "这份活是给一件小东西写出可读的结果；写出、跑通、说得清就算做完。",
+                "items": [{
+                    "id": "i1",
+                    "terminal": "结果写出来了，并且读得通",
+                    "now": "还没有结果",
+                    "gap": "把结果写出来",
+                }],
                 "plan": {"approach": "mock"},
                 "sub_tasks": [
                     {"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": [],
