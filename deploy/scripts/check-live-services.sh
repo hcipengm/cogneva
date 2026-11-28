@@ -236,6 +236,19 @@ live_check db 'Live-DB loss census' python3 scripts/db-loss-census.py --check
 live_check db 'Live-DB batch cost' cargo test -p cogneva --test a_batch_id_answers_what_the_batch_cost_test -- --ignored
 live_check db 'Live-DB rollup is gone' cargo test -p cogneva --test the_rollup_is_gone_test -- --ignored
 live_check db 'Live-DB round events' cargo test -p cog-storage --test round_events -- --ignored
+# 流上的那几个重建：删表 → 从事件重放 → 与行逐条相同。它们只在真库上有题目，
+# 而「标了 ignored」与「没有任何命令点名」在输出上同形——下面每一条就是它的点名。
+live_check db 'Live-DB stream: a_roster_rebuilds_from_the_stream' cargo test -p cog-storage --test a_roster_rebuilds_from_the_stream -- --ignored
+live_check db 'Live-DB stream: a_change_account_rebuilds_from_the_stream' cargo test -p cog-storage --test a_change_account_rebuilds_from_the_stream -- --ignored
+live_check db 'Live-DB stream: two_facts_read_back_from_the_stream' cargo test -p cog-storage --test two_facts_read_back_from_the_stream -- --ignored
+live_check db 'Live-DB stream: a_defined_row_carries_its_change_identities_as_rows' cargo test -p cog-storage --test a_defined_row_carries_its_change_identities_as_rows -- --ignored
+live_check db 'Live-DB stream: a_series_labels_are_rows_the_reader_can_join' cargo test -p cog-storage --test a_series_labels_are_rows_the_reader_can_join -- --ignored
+live_check db 'Live-DB stream: task_definition_carries_the_five_cells' cargo test -p cog-storage --test task_definition_carries_the_five_cells -- --ignored
+live_check db 'Live-DB stream: a_redaction_reads_back_from_the_stream' cargo test -p cog-storage --test a_redaction_reads_back_from_the_stream -- --ignored
+live_check db 'Live-DB stream: a_conversation_rebuilds_from_the_stream' cargo test -p cog-storage --test a_conversation_rebuilds_from_the_stream -- --ignored
+live_check db 'Live-DB stream: a_chat_session_rebuilds_from_the_stream' cargo test -p cog-storage --test a_chat_session_rebuilds_from_the_stream -- --ignored
+live_check db 'Live-DB stream: a_definition_rebuilds_from_the_stream' cargo test -p cog-storage --test a_definition_rebuilds_from_the_stream -- --ignored
+live_check db 'Live-DB stream: a_principle_verdict_rebuilds_from_the_stream' cargo test -p cog-storage --test a_principle_verdict_rebuilds_from_the_stream -- --ignored
 # 收件台与 planner 的读者问的是同一条身份：意图写进去、读得回来、重投不写第二条，
 # 派生的任务行带上 `input.intent_id` 之后它不再出现在「未派生」里。这三件都只能
 # 对着真库问——夹具里那张表可以长得一样，而两条 SQL 的 `->>` 与生成列是库的事。
