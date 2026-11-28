@@ -10,6 +10,7 @@
 #   - 判不了（退 2）或没有平台二进制 ⇒ 不阻，但要印一行说它没判——
 #     「判不了」不许表现成「通过」，也不许把一个不做这件事的人拦下。
 set -uo pipefail
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR COGNEVA_COMMIT_INDEX
 root=$(git rev-parse --show-toplevel)
 hook="$root/scripts/git-hooks/pre-commit.d/55-batch-edited-before-commit.sh"
 [ -f "$hook" ] || { echo "FAIL: 批次门不在：$hook" >&2; exit 1; }

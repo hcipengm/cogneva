@@ -5,6 +5,7 @@
 # 编译命令出现第二次 ⇒ 拒，除非头提交写了 `Recompiled: <为什么上一次不够>`。
 # `build` 与 `test` 是两种命令，各一次不算重复；`check` 不产出可推的字节，不受限。
 set -uo pipefail
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR COGNEVA_COMMIT_INDEX
 root=$(git rev-parse --show-toplevel)
 shim="$root/scripts/hooks/cargo"
 [ -f "$shim" ] || { echo "FAIL: 垫片不在：$shim" >&2; exit 1; }

@@ -10,6 +10,7 @@
 #   - 配了、暂存区里有私有仓名 ⇒ 拒（退 1）；
 #   - 配了、暂存区里干净 ⇒ 放行（退 0）。
 set -uo pipefail
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR COGNEVA_COMMIT_INDEX
 root=$(git rev-parse --show-toplevel)
 gate="$root/scripts/git-hooks/gates/check-private-references.sh"
 [ -f "$gate" ] || { echo "FAIL: 私有标识门不在：$gate" >&2; exit 1; }

@@ -5,6 +5,7 @@
 # 并发原语当前持有者）时成立；只说「读者问的是现在」不算——`task_current` 就是当前值，
 # 它仍是投影。新增的文档写不出这份输入就红（存量清单在台账里，不在这里拦）。
 set -uo pipefail
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR COGNEVA_COMMIT_INDEX
 root=$(git rev-parse --show-toplevel)
 census="$root/scripts/table-shapes-census.py"
 [ -f "$census" ] || { echo "FAIL: 普查器不在：$census" >&2; exit 1; }

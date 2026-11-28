@@ -11,6 +11,7 @@
 #   - 没有名字可判（不是会话发起、平台也没交名字）⇒ 不阻，而且不印任何话
 #     （这条判据在这里不适用，一片静默才是对的）。
 set -uo pipefail
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR COGNEVA_COMMIT_INDEX
 root=$(git rev-parse --show-toplevel)
 gate="$root/scripts/git-hooks/gates/check-commit-author-is-the-session-employee.sh"
 [ -f "$gate" ] || { echo "FAIL: 署名门不在：$gate" >&2; exit 1; }

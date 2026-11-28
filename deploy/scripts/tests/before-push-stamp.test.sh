@@ -29,6 +29,20 @@ gate="${repo}/deploy/scripts/check-before-push.sh"
 . "${here}/fixtures/stage-gate.sh"
 fail() { echo "FAIL: $*"; exit 1; }
 
+# 这一族好几个用例要整门跑到绿才问得到记账那一段，而台账那一格没有平台二进制时按
+# 设计退 2（没判不是绿）。替身只答 `ledger gate`；叫到别的子命令就退 1，叫错了会在
+# 判词里现形。夹具造的是「这一批已经判过」的现场，正如它造 CI 的形状。
+stub_cogneva() { # stub_cogneva <fixture tree>
+    mkdir -p "$1/target/debug"
+    cat >"$1/target/debug/cogneva" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-} ${2:-}" = "ledger gate" ] && exit 0
+echo "stub cogneva: 夹具只答 \`ledger gate\`，被叫到了：$*" >&2
+exit 1
+SH
+    chmod +x "$1/target/debug/cogneva"
+}
+
 [ -f "${gate}" ] || fail "门脚本不存在：${gate}"
 
 work="$(mktemp -d)"
@@ -48,6 +62,7 @@ export COGNEVA_PRIVATE_ROOT="${private_stub}"
 tree="${work}/tree"
 mkdir -p "${tree}/deploy/scripts/tests" "${tree}/.github/workflows"
 stage_gate "${repo}" "${tree}"
+stub_cogneva "${tree}"
 cd "${tree}"
 
 git init -q -b main .
@@ -116,6 +131,7 @@ fi
 bare="${work}/bare"
 mkdir -p "${bare}/deploy/scripts"
 stage_gate "${repo}" "${bare}"
+stub_cogneva "${bare}"
 ( cd "${bare}" && git init -q -b main . )
 rc=0
 ( cd "${bare}" && bash deploy/scripts/check-before-push.sh --status-content ) >"${work}/out" 2>&1 || rc=$?
@@ -147,6 +163,7 @@ there_key="$(GIT_DIR="${caller}/.git" GIT_WORK_TREE="${caller}" \
 ptree="${work}/ptree"
 mkdir -p "${ptree}/deploy/scripts"
 stage_gate "${repo}" "${ptree}"
+stub_cogneva "${ptree}"
 (
     cd "${ptree}" || exit 1
     git init -q -b main .
@@ -207,6 +224,7 @@ grep -q '不是它与基底' "${work}/out" ||
 htree="${work}/htree"
 mkdir -p "${htree}/deploy/scripts"
 stage_gate "${repo}" "${htree}"
+stub_cogneva "${htree}"
 (
     cd "${htree}" || exit 1
     git init -q -b main .
@@ -347,6 +365,7 @@ mtree="${work}/mtree"
 mkdir -p "${mtree}/deploy/scripts/tests" "${mtree}/.github/scripts/tests" \
     "${mtree}/.github/workflows" "${mtree}/bin"
 stage_gate "${repo}" "${mtree}"
+stub_cogneva "${mtree}"
 # 这一跑必须**绿**才走得到记账那一段，所以树上要有它认得的那几件东西：两个非空的脚本
 # 测试目录（空目录会让 shellcheck 读 stdin 退 0，门把那一格判红）、一个说得出 `--version`
 # 的 cargo（fmt / clippy 那一面故意说不认识，格式与 lint 的门就不进场）。变的那个文件由
@@ -445,6 +464,7 @@ ftree="${work}/ftree"
 mkdir -p "${ftree}/deploy/scripts/tests" "${ftree}/.github/scripts/tests" \
     "${ftree}/.github/workflows" "${ftree}/bin" "${ftree}/crates/foo/src"
 stage_gate "${repo}" "${ftree}"
+stub_cogneva "${ftree}"
 printf '#!/usr/bin/env bash\nexit 0\n' >"${ftree}/deploy/scripts/tests/ok.test.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' >"${ftree}/.github/scripts/tests/ok.test.sh"
 cat >"${ftree}/bin/cargo" <<SH
@@ -508,6 +528,7 @@ rtree="${work}/rtree"
 mkdir -p "${rtree}/deploy/scripts/tests" "${rtree}/.github/scripts/tests" \
     "${rtree}/.github/workflows" "${rtree}/bin" "${rtree}/crates/cogneva/tests"
 stage_gate "${repo}" "${rtree}"
+stub_cogneva "${rtree}"
 printf '#!/usr/bin/env bash\nexit 0\n' >"${rtree}/deploy/scripts/tests/ok.test.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' >"${rtree}/.github/scripts/tests/ok.test.sh"
 printf 'fn main() {}\n' >"${rtree}/crates/cogneva/tests/rust_capacity_constants_registry_test.rs"
@@ -581,6 +602,7 @@ gtree="${work}/gtree"
 mkdir -p "${gtree}/deploy/scripts/tests" "${gtree}/.github/scripts/tests" \
     "${gtree}/.github/workflows" "${gtree}/bin"
 stage_gate "${repo}" "${gtree}"
+stub_cogneva "${gtree}"
 printf '#!/usr/bin/env bash\nexit 0\n' >"${gtree}/deploy/scripts/tests/ok.test.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' >"${gtree}/.github/scripts/tests/ok.test.sh"
 cat >"${gtree}/bin/cargo" <<'SH'
@@ -657,6 +679,7 @@ grep -q '两把键都不记' "${work}/out" &&
 btree="${work}/btree"
 mkdir -p "${btree}/deploy/scripts/tests" "${btree}/.github/workflows" "${btree}/.github/scripts/tests" "${btree}/bin"
 stage_gate "${repo}" "${btree}"
+stub_cogneva "${btree}"
 printf '#!/usr/bin/env bash\nexit 0\n' >"${btree}/deploy/scripts/tests/ok.test.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' >"${btree}/.github/scripts/tests/ok.test.sh"
 printf 'Write-Host "fixture"\n' >"${btree}/bootstrap.ps1"
@@ -744,6 +767,7 @@ git -C "${btree}" rebase -q refs/remotes/origin/main >"${work}/brebase" 2>&1 ||
 utree="${work}/utree"
 mkdir -p "${utree}/deploy/scripts/tests" "${utree}/.github/workflows" "${utree}/.github/scripts/tests" "${utree}/bin"
 stage_gate "${repo}" "${utree}"
+stub_cogneva "${utree}"
 printf '#!/usr/bin/env bash\nexit 0\n' >"${utree}/deploy/scripts/tests/ok.test.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' >"${utree}/.github/scripts/tests/ok.test.sh"
 printf 'Write-Host "fixture"\n' >"${utree}/bootstrap.ps1"
@@ -806,6 +830,7 @@ grep -q '没有改动键可记' "${work}/cout" ||
 itree="${work}/itree"
 mkdir -p "${itree}/deploy/scripts" "${itree}/.github/workflows"
 stage_gate "${repo}" "${itree}"
+stub_cogneva "${itree}"
 (
     cd "${itree}" || exit 1
     git init -q -b main .
