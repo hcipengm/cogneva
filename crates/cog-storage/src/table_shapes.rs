@@ -521,8 +521,9 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
     },
     CensusRow {
         table: "chat_turn_watermarks",
-        class: CensusClass::Config {
-            why: "按会话记录读到哪一回合：投影的增量水位，丢了只会整段重折一遍，读出来的东西一样。",
+        class: CensusClass::Legacy {
+            successor: None,
+            why: "按会话记录读到哪一回合：投影的增量水位本身是当前值。",
         },
     },
     CensusRow {
@@ -572,9 +573,9 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
     },
     CensusRow {
         table: "change_ledger_sources",
-        class: CensusClass::Projection {
-            rebuild: "rebuild_from_events",
-            rebuilt_from: "`change_declared` 事实：重建时按 (identity, doc) 从声明写回",
+        class: CensusClass::Legacy {
+            successor: Some("change_declared"),
+            why: "引用是 `change_declared` 事实的重算结果：重建时按 (identity, doc) 从声明写回",
         },
     },
     CensusRow {
@@ -929,8 +930,9 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
     },
     CensusRow {
         table: "progress_bounds",
-        class: CensusClass::Config {
-            why: "实测出来的界的当前读数：跑的过程中被推高，行是当前值而不是历史；换一轮重测会重写它。",
+        class: CensusClass::Legacy {
+            successor: None,
+            why: "进度边界的当前值由执行过程当场推高；历史每一跳不在库里。",
         },
     },
     CensusRow {
