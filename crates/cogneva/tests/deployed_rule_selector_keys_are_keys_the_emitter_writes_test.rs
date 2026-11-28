@@ -650,6 +650,15 @@ fn every_selector_key_the_rules_use_is_one_the_emitter_writes() {
 
 /// 解析面自己也要有判据，否则「读到空集」与「规则里没有选择子」不可分。
 #[test]
+#[test]
+fn debug_emitter_map_for_two_series() {
+    let root = repo_root();
+    let map = written_keys(&root);
+    for s in ["cogneva_db_setting_seconds", "cogneva_db_xact_age_seconds"] {
+        eprintln!("MAP {s} => {:?}", map.get(s));
+    }
+}
+
 fn the_selector_parser_reads_keys_and_ignores_foreign_series() {
     let pairs = selector_pairs(
         "max without (pod, container) \
