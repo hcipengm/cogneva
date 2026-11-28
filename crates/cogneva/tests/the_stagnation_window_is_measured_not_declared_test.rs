@@ -4,7 +4,7 @@
 //! 没有这次改动这几条会红：窗口常量还在（人拍的 5）、Ralph 的默认值不读读数、
 //! 买到进展时没有人把平局轮数记成样本。
 
-use cog_core::stagnation::{record_flat_run_before_improvement, window_rounds};
+use cog_collaboration::stagnation::{record_flat_run_before_improvement, window_rounds};
 
 #[test]
 fn the_window_follows_what_was_measured() {
@@ -32,7 +32,7 @@ fn ralph_reads_the_window_and_feeds_it() {
         "人拍的窗口常量还在：默认值又会变成一个数字"
     );
     assert!(
-        ralph.contains("cog_core::stagnation::window_rounds()"),
+        ralph.contains("crate::stagnation::window_rounds()"),
         "默认窗口不读实测"
     );
     assert!(

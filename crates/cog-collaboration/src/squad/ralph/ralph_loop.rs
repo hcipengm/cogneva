@@ -187,7 +187,7 @@ impl Default for RalphLoopConfig {
         // 窗口由实测导出：这套部署见过的「平了 K 轮之后才买到一次进展」里最大的 K。
         // 还没有样本时是 0——「量不到」不判停滞，否则会把还没跑够读成已经停滞。
         Self {
-            stagnation_window: cog_core::stagnation::window_rounds(),
+            stagnation_window: crate::stagnation::window_rounds(),
         }
     }
 }
@@ -1223,7 +1223,7 @@ impl RalphLoop {
             // 平局轮数喂给停滞窗口：买到一次进展时，把「平了多少轮才买到」记成一条
             // 实测；下一次的窗口跟着它长。没有进这一支的轮数不算样本。
             if passed {
-                cog_core::stagnation::record_flat_run_before_improvement(flat_streak);
+                crate::stagnation::record_flat_run_before_improvement(flat_streak);
                 flat_streak = 0;
             } else {
                 flat_streak = flat_streak.saturating_add(1);
@@ -1825,7 +1825,7 @@ mod tests {
     #[test]
     fn the_ralph_default_reads_its_window() {
         let cfg = RalphLoopConfig::default();
-        assert_eq!(cfg.stagnation_window, cog_core::stagnation::window_rounds());
+        assert_eq!(cfg.stagnation_window, crate::stagnation::window_rounds());
 
         let source = include_str!("ralph_loop.rs");
         let body = source
