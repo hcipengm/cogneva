@@ -254,10 +254,12 @@ mod tests {
         for empty_role in ["agent:", "self_review:"] {
             assert!(!declared(empty_role), "{empty_role} was admitted");
         }
-        // A role may not smuggle bytes the label rule does not allow.
-        for bad_role in ["agent:Planner", "agent:two words", "agent:planner!"] {
+        // A role may not smuggle bytes the label rule does not allow. Uppercase
+        // is no longer one of them: a roster employee is `E0412`.
+        for bad_role in ["agent:two words", "agent:planner!", "agent:planner/x"] {
             assert!(!declared(bad_role), "{bad_role} was admitted");
         }
+        assert!(declared("agent:E0412"), "员工编号 E0412 被自己的闭集拒了");
         assert!(!declared(""));
     }
 }
