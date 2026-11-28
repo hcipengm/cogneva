@@ -18,7 +18,54 @@ struct MockAgent {
 
 #[async_trait::async_trait]
 impl cog_core::Agent for MockAgent {
-    async fn prompt(&self, _input: serde_json::Value) -> cog_core::SFResult<serde_json::Value> {
+    async fn prompt(&self, input: serde_json::Value) -> cog_core::SFResult<serde_json::Value> {
+        // 判据按**被问到的那个问题**答：完成判读 `verdicts`，读数补全读 `items`
+        // 的后两格。原样交回脚本那一份时两样都没有，每一次判定都会被读成
+        // 「一条待办都没答」。
+        let instructions = input
+            .get("instructions")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let ids: Vec<serde_json::Value> = input
+            .get("items")
+            .and_then(|v| v.as_array())
+            .map(|items| items.iter().filter_map(|i| i.get("id").cloned()).collect())
+            .unwrap_or_default();
+        if instructions.contains("Judge whether each terminal description is true") {
+            let ok = self
+                .response
+                .get("verdict")
+                .and_then(|v| v.as_str())
+                .map(|v| v.eq_ignore_ascii_case("pass"))
+                .unwrap_or(true);
+            let reason = self
+                .response
+                .get("feedback")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let verdicts: Vec<serde_json::Value> = ids
+                .into_iter()
+                .map(|id| serde_json::json!({"id": id, "ok": ok, "reason": reason}))
+                .collect();
+            return Ok(serde_json::json!({"verdicts": verdicts}));
+        }
+        if instructions.contains("Judge against this run's working tree") {
+            let verdicts: Vec<serde_json::Value> = ids
+                .into_iter()
+                .map(|id| serde_json::json!({"id": id, "ok": true, "reason": "树上读得到那一段"}))
+                .collect();
+            return Ok(serde_json::json!({"verdicts": verdicts}));
+        }
+        if instructions.contains("fill `now`") {
+            let rows: Vec<serde_json::Value> = ids
+                .into_iter()
+                .map(|id| {
+                    serde_json::json!({"id": id, "now": "树上读到的那一段", "gap": "缺的是：那份改动"})
+                })
+                .collect();
+            return Ok(serde_json::json!({"items": rows}));
+        }
         Ok(self.response.clone())
     }
 
@@ -124,8 +171,11 @@ fn planner_with_mock() -> MockAgent {
     MockAgent {
         response: serde_json::json!({
             "summary": "test analysis",
+            "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
             "plan": {"specification": "spec", "design": "design"},
-            "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": []}]
+            "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": []}],
+            "items": [{"id": "t1", "terminal": "那一段代码在树上就是计划说的样子",
+                       "now": "还没改", "gap": "缺的是：那份改动"}],
         }),
     }
 }
@@ -326,15 +376,16 @@ async fn test_roundtable_consensus_clears_the_floor_at_the_boundary() {
     );
 }
 
-/// The same mock as above, judged against a floor it does not reach. Without
-/// this pair the threshold would read as decorative: the previous tests all
-/// confirmed whether it was 0.1 or 0.8, which is what a number no code reads
-/// looks like.
+/// The same mock as above, judged against a floor no pass can reach.
+///
+/// 完成判把「通过」与「每条待办都到了」写成同一件事（分数 100），所以地板在
+/// 0 到 1 之间对一次通过总是成立的；能把它挡下来的只剩「比任何通过都高」的
+/// 那条线。这一对用例仍然证明是地板在决定，不是判词——判词是 Pass。
 #[tokio::test]
 async fn test_roundtable_consensus_is_denied_above_the_floor() {
     let config = PgeRoundtableConfig {
         max_iterations: 3,
-        consensus_threshold: 0.9,
+        consensus_threshold: 1.1,
         ..Default::default()
     };
     let roundtable = make_roundtable(config);
@@ -345,7 +396,7 @@ async fn test_roundtable_consensus_is_denied_above_the_floor() {
 
     assert!(
         !result.consensus_reached,
-        "a stub that passes with 85 cannot confirm a debate that asks for 90"
+        "a pass at 100 cannot confirm a debate that asks for more than any pass"
     );
     assert_eq!(
         result.iterations, 3,
