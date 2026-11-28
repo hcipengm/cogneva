@@ -4625,6 +4625,10 @@ mod tests {
 
         // 没有三格的行不凭空长出一条待办：读面缺这一格，与「这一条没有差距」分得开。
         let mut bare = base();
+        // 没有三格的行：任务自己的三格清空、输入里也没有旧的那一份。
+        bare.terminal = String::new();
+        bare.now = String::new();
+        bare.gap = String::new();
         bare.input = serde_json::json!({ "task": "把那一处改掉" });
         assert!(task_summary(&bare).get("ledger_item").is_none());
     }
