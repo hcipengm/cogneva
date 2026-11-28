@@ -2175,7 +2175,8 @@ mod claim_batch_tests {
     #[test]
     fn the_p95_comes_from_the_bucket_that_reaches_ninety_five_percent() {
         let row = totals(vec![(100.0, 90), (500.0, 9), (1000.0, 1)], 100);
-        assert_eq!(p95_ms(&row), Some(100.0));
+        // 90 条 ≤100ms 没有到 95 那条线，95 分位落在下一个桶，取它的上界 500。
+        assert_eq!(p95_ms(&row), Some(500.0));
         let slower = totals(vec![(100.0, 50), (500.0, 50)], 100);
         assert_eq!(p95_ms(&slower), Some(500.0));
         assert_eq!(p95_ms(&totals(vec![], 0)), None);
@@ -2190,8 +2191,11 @@ mod claim_batch_tests {
             source.contains("inner.claim_batch_for_pass().await"),
             "认领那一拍没有问导出值"
         );
+        // 禁词在运行时拼：`include_str!` 连这段断言自己也读进来，字面量写在这里
+        // 就永远命中（2026-11-29 实测这一格就是这么红的）。
+        let declared_read = format!("let claim_batch = inner.config.{};", "bus_claim_batch");
         assert!(
-            !source.contains("let claim_batch = inner.config.bus_claim_batch;"),
+            !source.contains(&declared_read),
             "认领批量仍在拍之前读声明值：导出没有接管"
         );
     }
