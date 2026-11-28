@@ -6136,6 +6136,11 @@ mod tests {
         row.agent_id = Some("E0412".into());
         dag.add_task(row).await.unwrap();
 
+        let before = dag.get_task(task_id).await.unwrap();
+        eprintln!(
+            "DEBUG owner_unit={:?} agent_id={:?} status={:?}",
+            before.owner_unit, before.agent_id, before.status
+        );
         let claimed = dag.claim_task(task_id, &first).await.unwrap();
         assert_eq!(
             claimed.owner_unit.as_deref(),
