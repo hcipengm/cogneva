@@ -196,6 +196,53 @@ async fn seed_cursor(
     pool: &PgPool,
     writer: &str,
 ) -> SFResult<Option<(chrono::DateTime<chrono::Utc>, uuid::Uuid)>> {
+    // 先问一个便宜的问题：是不是每一行都已经有它的事件。两条路的幂等键都是
+    // `row:<行 id>`，事件只会指向真实存在的行，所以「事件条数 == 行条数」等价于
+    // 「全部转完」——两个计数都走索引，几十毫秒。反连接那条路（逐行找第一条没有
+    // 事件的行）在 56 万行上要跑几分钟（2026-11-29 现网实测 2 分钟未出结果），
+    // 只在「确实中断过」时才值得走。
+    let counts = sqlx::query(
+        "SELECT (SELECT count(*) FROM gateway_llm_usage) AS rows, \
+                (SELECT count(*) FROM cogneva_event \
+                  WHERE idempotency_key LIKE 'row:%') AS converted",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|e| SFError::Database(format!("backfill coverage: {e}")))?;
+    let rows = counts
+        .try_get::<i64, _>("rows")
+        .map_err(|e| SFError::Database(e.to_string()))?;
+    let converted = counts
+        .try_get::<i64, _>("converted")
+        .map_err(|e| SFError::Database(e.to_string()))?;
+    if rows == converted {
+        if rows == 0 {
+            return Ok(None);
+        }
+        let seed =
+            sqlx::query("SELECT ts, id FROM gateway_llm_usage ORDER BY ts DESC, id DESC LIMIT 1")
+                .fetch_one(pool)
+                .await
+                .map_err(|e| SFError::Database(format!("backfill seed: {e}")))?;
+        let ts = seed
+            .try_get::<chrono::DateTime<chrono::Utc>, _>("ts")
+            .map_err(|e| SFError::Database(e.to_string()))?;
+        let id = seed
+            .try_get::<uuid::Uuid, _>("id")
+            .map_err(|e| SFError::Database(e.to_string()))?;
+        sqlx::query(
+            "INSERT INTO usage_backfill_progress (writer, last_ts, last_id) VALUES ($1, $2, $3) \
+             ON CONFLICT (writer) DO NOTHING",
+        )
+        .bind(writer)
+        .bind(ts)
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|e| SFError::Database(format!("backfill seed write: {e}")))?;
+        return Ok(Some((ts, id)));
+    }
+    // 有条数差：确实有行没有事件，走精确的反连接找第一条。
     let row = sqlx::query(SEED_FRONTIER)
         .fetch_optional(pool)
         .await
@@ -358,6 +405,21 @@ mod tests {
         assert!(
             entry.contains("seed_cursor"),
             "没有水位行时入口没有现算种子：手填或重扫都不是「由读数导出」"
+        );
+        // 种子的常见情形（全转完了）必须走两个计数，不许直接上反连接：2026-11-29
+        // 现网实测，反连接在 56 万行上跑了两分钟还没出结果，而它就挂在启动路径上。
+        let seed = source
+            .split("async fn seed_cursor")
+            .nth(1)
+            .and_then(|rest| rest.split("pub async fn backfill_all").next())
+            .expect("种子函数搬走了：这条判据要跟着它");
+        assert!(
+            seed.contains("converted") && seed.contains("count(*)"),
+            "种子没有先问「每一行是不是都有事件」：反连接会挂在启动路径上几分钟"
+        );
+        assert!(
+            seed.contains("SEED_FRONTIER"),
+            "有条数差时的精确反连接不见了：中断留下的空洞会被整段跳过"
         );
     }
 }
