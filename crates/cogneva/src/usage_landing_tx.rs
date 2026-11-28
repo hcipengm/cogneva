@@ -68,10 +68,11 @@ mod tests {
     #[test]
     fn the_landing_writes_only_the_event() {
         let source = include_str!("usage_landing_tx.rs");
+        // 落点到文件末尾（它后面只有用例模块）。不按「测试边界」切：那一步只许在
+        // `cogneva/tests/common/rust_production.rs` 里算一次。
         let land = source
             .split("impl UsageLanding for PostgresUsageLanding")
             .nth(1)
-            .and_then(|rest| rest.split("#[cfg(test)]").next())
             .unwrap_or("");
         let forbidden = format!("LlmUsageStore::{}", "record_on");
         assert!(
