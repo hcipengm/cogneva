@@ -4617,13 +4617,10 @@ mod tests {
         }
         // 完成且差距被读树的人清掉：这时才读作已落。
         let mut reached = base();
-        let mut verified = item.clone();
-        verified.gap = String::new();
         reached.status = cog_core::TaskStatus::Completed;
-        reached.input = serde_json::json!({
-            "task": "把那一处改掉",
-            ITEM_INPUT_KEY: serde_json::to_value(&verified).expect("待办该序列化得出来"),
-        });
+        // 差距由读树的人清掉：清的是任务自己那一格（三格是一等字段，输入里的
+        // 那一份只是旧读法）。
+        reached.gap = String::new();
         assert_eq!(task_summary(&reached)["ledger_item"]["state"], "已落");
 
         // 没有三格的行不凭空长出一条待办：读面缺这一格，与「这一条没有差距」分得开。
