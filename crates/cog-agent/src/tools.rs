@@ -3731,6 +3731,7 @@ pub mod builtins {
                     inputs.intent_events.clone(),
                     inputs.http_client.clone(),
                     inputs.memory_api_base.clone(),
+                    inputs.external_archive_threshold_chars,
                 ),
             ),
             // Both halves are needed, so the tool is absent when either is: a
@@ -3916,6 +3917,7 @@ pub mod builtins {
         intent_events: Option<Arc<dyn cog_core::EventStore>>,
         http_client: Option<Arc<dyn HttpClient>>,
         memory_api_base: Option<String>,
+        archive_threshold_chars: usize,
     ) -> Tool {
         Tool {
             name: "send_to_agent".into(),
@@ -4101,16 +4103,48 @@ pub mod builtins {
                     // 发布成功之后立刻写一条 `message_sent`：正文原样、两端、渠道。
                     // 写不进去只说一句——消息已经投出去了，缺的是那一条账；把这件事
                     // 变成发送失败会让人重发一条已经发出去的话。
+                    // 正文外置：超过门限就先落一份内容寻址的副本，事实里只留引用。
+                    // 存不下时退回内联——投递已经发生，缺了副本不该让这一条事实消失。
+                    let mut event_text = message;
+                    let mut event_artifact: Option<String> = None;
+                    if message.chars().count() > archive_threshold_chars {
+                        let id = cog_core::bounded_raw_id("message", agent_id, chrono::Utc::now());
+                        match archive_client.as_deref() {
+                            Some(client) => match crate::archive::post_raw(
+                                client,
+                                archive_base.as_deref(),
+                                &id,
+                                "message/text",
+                                message,
+                            )
+                            .await
+                            {
+                                Ok(uri) => {
+                                    event_text = "";
+                                    event_artifact = Some(uri);
+                                }
+                                Err(failure) => tracing::warn!(
+                                    to = agent_id,
+                                    error = %failure.into_error(),
+                                    "the message body could not be archived; the fact carries it inline"
+                                ),
+                            },
+                            None => tracing::warn!(
+                                to = agent_id,
+                                "the message body could not be archived; no archive client is wired"
+                            ),
+                        }
+                    }
                     if let Some(events) = message_events.as_ref() {
                         if let Err(e) = events
                             .append(cog_core::message_event(
                                 sender.as_deref().unwrap_or(""),
                                 agent_id,
                                 kind,
-                                message,
+                                event_text,
                                 None,
                                 None,
-                                None,
+                                event_artifact.as_deref(),
                                 chrono::Utc::now(),
                             ))
                             .await
@@ -4921,7 +4955,7 @@ pub mod builtins {
             }
         }
         if let Some(intent_id) = intent_id {
-            input["intent_id"] = serde_json::json!(intent_id);
+            input[cog_core::contract::intent_events::INTENT_ID_KEY] = serde_json::json!(intent_id);
         }
         // 行的形状与请求体只在契约层拼一次：三个入口交出同一个形状，读的人不必
         // 按入口分叉。

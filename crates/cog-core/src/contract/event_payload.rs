@@ -10,6 +10,8 @@
 //! 它住在 core 而不是某个实现 crate：写者在 `cog-storage`，读者在别处，两边都只依赖
 //! core——这份目录正是它们之间那条契约。
 
+use crate::contract::STORAGE_PRESSURE_KIND;
+
 /// 一种 kind 的一版载荷里有哪些字段、每个字段是什么意思。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PayloadField {
@@ -247,7 +249,7 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         ],
     },
     PayloadField {
-        kind: "storage_pressure",
+        kind: STORAGE_PRESSURE_KIND,
         step: "raised",
         version: 1,
         fields: &[
@@ -258,7 +260,7 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         ],
     },
     PayloadField {
-        kind: "storage_pressure",
+        kind: STORAGE_PRESSURE_KIND,
         step: "decided",
         version: 1,
         fields: &[

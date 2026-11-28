@@ -15,6 +15,7 @@
 
 use chrono::{DateTime, Utc};
 
+use crate::contract::STORAGE_PRESSURE_KIND;
 use crate::{
     ChangeCandidate, EnvelopeFields, IntentRow, LlmCall, RoundOpened, Task, ToolCallEvent,
 };
@@ -422,7 +423,7 @@ impl EventPayload {
             EventPayload::ChangeDeclared { .. } => "change_declared",
             EventPayload::ChangeLanded { .. } => "change_landed",
             EventPayload::StoragePressureRaised { .. }
-            | EventPayload::StoragePressureDecided { .. } => "storage_pressure",
+            | EventPayload::StoragePressureDecided { .. } => STORAGE_PRESSURE_KIND,
         }
     }
 
@@ -1033,7 +1034,7 @@ impl EventPayload {
                 readings,
                 at_millis,
             } => Parts {
-                subject_kind: "storage_pressure".into(),
+                subject_kind: STORAGE_PRESSURE_KIND.into(),
                 subject_id: "pressure".into(),
                 unit_of_work: "storage-pressure".into(),
                 step: "raised".into(),
@@ -1055,7 +1056,7 @@ impl EventPayload {
                 actor,
                 at_millis,
             } => Parts {
-                subject_kind: "storage_pressure".into(),
+                subject_kind: STORAGE_PRESSURE_KIND.into(),
                 subject_id: "pressure".into(),
                 unit_of_work: "storage-pressure".into(),
                 step: "decided".into(),

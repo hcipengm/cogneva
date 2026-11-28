@@ -16,7 +16,12 @@ fn both_a2a_goal_rows_carry_who_asked() {
     let mut sites = 0;
     for (idx, _) in production.match_indices("Task::goal_row(") {
         sites += 1;
-        let window = &production[idx..(idx + 700).min(production.len())];
+        // 切在字符边界上：`idx + 700` 可能落在某个多字节字符中间。
+        let mut end = (idx + 700).min(production.len());
+        while !production.is_char_boundary(end) {
+            end -= 1;
+        }
+        let window = &production[idx..end];
         assert!(
             window.contains("input[\"origin\"]"),
             "这一处 goal 行没有写归属：{}",

@@ -9,6 +9,13 @@
 //! 里出现一次——读侧各自拼一份 `kind IN (...)` 的时候，新写的那一步就会从某个读面
 //! 上静默消失，而那不会红。
 
+/// 存储压力这一族事实的词。
+///
+/// 它在族表、载荷、信封的主体格与读侧各出现一次；只留这一个拼法，改一处等于
+/// 全改。它是契约里的词，不是可调的量。
+// cap: fixed — 契约：`KIND_FAMILIES` 里这一族的名字
+pub const STORAGE_PRESSURE_KIND: &str = "storage_pressure";
+
 /// 一个聚合词覆盖的全部 kind 词（旧细词在前，聚合词在后）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KindFamily {
@@ -87,8 +94,8 @@ pub const KIND_FAMILIES: &[KindFamily] = &[
         kinds: &["redacted"],
     },
     KindFamily {
-        aggregate: "storage_pressure",
-        kinds: &["storage_pressure"],
+        aggregate: STORAGE_PRESSURE_KIND,
+        kinds: &[STORAGE_PRESSURE_KIND],
     },
 ];
 
@@ -363,7 +370,7 @@ pub const EVENT_CLASS_CENSUS: &[EventClassRow] = &[
         why: "",
     },
     EventClassRow {
-        kind: "storage_pressure",
+        kind: STORAGE_PRESSURE_KIND,
         // 生产里的写者是定期问判词的那一支（`StoragePressureWatch`，每五分钟一次、
         // 只在判词集合变了时落一条）；手工入口 `crates/cogneva/src/storage_pressure.rs`
         // 是同一个写者名的另一条路，写的是同一族事实。

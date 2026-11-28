@@ -15,16 +15,22 @@ use crate::common::root;
 use std::fs;
 
 const DEPLOYER: &str = "crates/cog-reflection/src/mainline_deployer.rs";
-const WAIT_NEEDLE: &str = "const ADVANCE_BUILD_WAIT: Duration = Duration::from_secs(";
+const WAIT_FN: &str = "fn advance_build_wait()";
+const WAIT_NEEDLE: &str = "Duration::from_secs(";
 
 /// 读 `const ADVANCE_BUILD_WAIT: Duration = Duration::from_secs(N);` 的那个 N。
 ///
 /// 读不到就 panic，不返回 `Option`：「没找到这个常数」与「这个常数是 0」在断言上长得一样，
 /// 而 0 恰好是「等零秒」那一句会要求的值——把前者当后者，判据会在改名那天静默变成绿的。
 fn advance_build_wait_secs(src: &str) -> u64 {
-    let start = src.find(WAIT_NEEDLE).unwrap_or_else(|| {
-        panic!("部署器源码里找不到 `{WAIT_NEEDLE}`：这条判据的题目没了，改判据而不是删常数")
-    }) + WAIT_NEEDLE.len();
+    let function = src.find(WAIT_FN).unwrap_or_else(|| {
+        panic!("部署器源码里找不到 `{WAIT_FN}`：这条判据的题目没了，改判据而不是删函数")
+    });
+    let start = src[function..]
+        .find(WAIT_NEEDLE)
+        .map(|at| function + at)
+        .unwrap_or_else(|| panic!("`{WAIT_FN}` 里找不到 `{WAIT_NEEDLE}`：等待时长不再由它给出"))
+        + WAIT_NEEDLE.len();
     let rest = &src[start..];
     let end = rest
         .find(')')

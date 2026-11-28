@@ -65,6 +65,12 @@ const KNOBS: &[(&str, &str, &str)] = &[
          而两者在面板上不可区分",
     ),
     (
+        "crates/cogneva/src/storage_pressure.rs",
+        FALL_BACK,
+        "压力判词问的是「账本按保留期还留多少」：它读的是用量账同一个承诺\
+         （`llm_usage_keep_days`），零天按默认三十天清扫，而不是把账清空",
+    ),
+    (
         "crates/cog-storage/src/append_pressure_watch.rs",
         FALL_BACK,
         "压力读数问的是「账本按保留期还留多少」：它读的是用量账同一个承诺\

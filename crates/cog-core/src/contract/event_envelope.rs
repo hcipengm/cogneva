@@ -9,6 +9,8 @@
 //! 一条树判据（见 `crates/cogneva` 里读迁移列名的那条），不在这里——一个值合不合法
 //! 与一列有没有人用是两件事，混在一起写会让两边都说不清。
 
+use crate::contract::STORAGE_PRESSURE_KIND;
+
 /// 一条事件写进流之前的形状：迁移 117/119/129 建出的**每一列**都在这里。
 ///
 /// 此前 `causation_id`/`batch_id` 走 `append_caused` 的旁路参数、`attempt`/
@@ -150,7 +152,7 @@ pub const KINDS: [&str; 29] = [
     "build_planned",
     // 一次存储压力的提出：四条触发条件里哪几条为真、哪几条量不到，以及这一刻的读数。
     // 判词只在有人问它时才存在；这一条把「该换存储」的那一次提出留在流上。
-    "storage_pressure",
+    STORAGE_PRESSURE_KIND,
 ];
 
 /// 这个 kind 在闭集里吗。
