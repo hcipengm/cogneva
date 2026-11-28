@@ -35,7 +35,7 @@ fn every_check_in_section_seven_has_its_own_line_of_code() {
         ),
         (
             "校验发生在自进化循环启动之前",
-            "validate_self_evolution_environment",
+            "ensure_self_evolution_environment",
         ),
     ];
     let missing: Vec<&str> = items
