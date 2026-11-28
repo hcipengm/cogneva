@@ -175,8 +175,8 @@ impl StoragePressureWatch {
     /// 流上最近一条 `raised` 的 (triggered, unread)。
     async fn last_raised(&self) -> SFResult<Option<(String, String)>> {
         let row = sqlx::query(
-            "SELECT coalesce((attributes::jsonb)->>'triggered', '') AS triggered, \
-                    coalesce((attributes::jsonb)->>'unread', '') AS unread \
+            "SELECT coalesce(pressure_triggered, '') AS triggered, \
+                    coalesce(pressure_unread, '') AS unread \
                FROM cogneva_event \
               WHERE kind = 'storage_pressure' AND step = 'raised' \
               ORDER BY at DESC LIMIT 1",

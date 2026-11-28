@@ -792,7 +792,7 @@ impl CandidateDivergence {
 /// 从流上数一遍：每个候选的判词与它最后的结局。
 pub async fn candidate_divergence(pool: &PgPool) -> SFResult<CandidateDivergence> {
     let rows = sqlx::query(
-        "SELECT subject_id, kind, attributes::jsonb AS attributes FROM cogneva_event \
+        "SELECT subject_id, kind, attributes FROM cogneva_event \
           WHERE kind = ANY($1) ORDER BY seq",
     )
     .bind(vec![
@@ -809,7 +809,11 @@ pub async fn candidate_divergence(pool: &PgPool) -> SFResult<CandidateDivergence
     for row in rows {
         let subject: String = row.get("subject_id");
         let kind: String = row.get("kind");
-        let attributes: serde_json::Value = row.get("attributes");
+        // 读回来是文本，按 JSON 在这里解：这一句只取值、不按它筛行。
+        let attributes: serde_json::Value = row
+            .get::<String, _>("attributes")
+            .parse()
+            .unwrap_or_default();
         match kind.as_str() {
             CANDIDATE_KIND => {
                 let verdict = attributes

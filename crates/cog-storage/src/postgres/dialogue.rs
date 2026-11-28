@@ -28,8 +28,8 @@ pub async fn dialogue_for_session(
     pool: &PgPool,
     session: &str,
 ) -> Result<Vec<DialogueLine>, SFError> {
-    let rows: Vec<(DateTime<Utc>, serde_json::Value)> = sqlx::query_as(
-        "SELECT at, attributes::jsonb FROM cogneva_event \
+    let rows: Vec<(DateTime<Utc>, String)> = sqlx::query_as(
+        "SELECT at, attributes FROM cogneva_event \
           WHERE kind IN ('intent_received', 'message_sent') \
             AND session_id = $1 \
           ORDER BY seq",
@@ -40,7 +40,9 @@ pub async fn dialogue_for_session(
     .map_err(|e| SFError::Database(format!("read the dialogue of {session}: {e}")))?;
     Ok(rows
         .into_iter()
-        .filter_map(|(at, attributes)| {
+        .filter_map(|(at, raw)| {
+            // 文本读回来，按 JSON 在这里解：这一句只取值、不按它筛行。
+            let attributes: serde_json::Value = raw.parse().unwrap_or_default();
             let text = attributes.get("text")?.as_str()?.to_string();
             let said_by = attributes
                 .get("said_by")

@@ -64,8 +64,8 @@ pub async fn cache_miss_breaks(
     use cog_core::contract::prompt_prefix::{classify_manifest_break, parse_manifest};
     use std::collections::BTreeMap;
     let rows: Vec<(String, Option<String>, Option<i64>, Option<String>)> = sqlx::query_as(
-        "SELECT idempotency_key, attributes::jsonb ->> 'session', cached_tokens, \
-                attributes::jsonb ->> 'prompt_manifest' \
+        "SELECT idempotency_key, llm_session, cached_tokens, \
+                prompt_manifest \
            FROM cogneva_event \
           WHERE kind = 'llm_call' AND at >= $1 AND at < $2 \
           ORDER BY at, event_id",
@@ -126,9 +126,9 @@ impl LlmCallEventStore {
     ) -> SFResult<Vec<PrefixObservation>> {
         use cog_core::contract::prompt_prefix::{classify_manifest_break, parse_manifest};
         let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-            "SELECT idempotency_key, attributes::jsonb ->> 'prompt_manifest' \
+            "SELECT idempotency_key, prompt_manifest \
                FROM cogneva_event \
-              WHERE kind = 'llm_call' AND attributes::jsonb ->> 'session' = $1 \
+              WHERE kind = 'llm_call' AND llm_session = $1 \
               ORDER BY at, event_id",
         )
         .bind(session)

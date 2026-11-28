@@ -546,11 +546,11 @@ impl RedisAgentRegistry {
         let events: Vec<(
             chrono::DateTime<chrono::Utc>,
             String,
-            serde_json::Value,
+            String,
+            String,
             String,
         )> = sqlx::query_as(
-            "SELECT at, kind, attributes::jsonb || jsonb_build_object('agent_id', subject_id), \
-                        event_id \
+            "SELECT at, kind, attributes, subject_id, event_id \
                    FROM cogneva_event \
                   WHERE kind = ANY($1) AND seq > $2 \
                   ORDER BY seq",
@@ -560,10 +560,20 @@ impl RedisAgentRegistry {
         .fetch_all(pool)
         .await
         .map_err(|e| SFError::Database(format!("read employee facts: {e}")))?;
-        let last_event = events.last().map(|(_, _, _, id)| id.clone());
+        let last_event = events.last().map(|(_, _, _, _, id)| id.clone());
+        // 属性读回文本，`agent_id` 在这里并进去：不再让 SQL 拼 JSON。
         let borrowed: Vec<(chrono::DateTime<chrono::Utc>, &str, serde_json::Value)> = events
             .iter()
-            .map(|(at, kind, attributes, _)| (*at, kind.as_str(), attributes.clone()))
+            .map(|(at, kind, raw, subject, _)| {
+                let mut attributes: serde_json::Value = raw.parse().unwrap_or_default();
+                if let Some(map) = attributes.as_object_mut() {
+                    map.insert(
+                        "agent_id".to_string(),
+                        serde_json::Value::String(subject.clone()),
+                    );
+                }
+                (*at, kind.as_str(), attributes)
+            })
             .collect();
         fold_roster(&borrowed, &mut rows);
         let mut conn = self.connection.clone();

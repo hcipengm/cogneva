@@ -707,8 +707,8 @@ pub(crate) async fn rebuild_definitions(
     conn: &mut PgConnection,
     task_id: Option<&str>,
 ) -> Result<u64, SFError> {
-    let rows: Vec<(String, serde_json::Value, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT subject_id, attributes::jsonb, at FROM cogneva_event \
+    let rows: Vec<(String, String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT subject_id, attributes, at FROM cogneva_event \
           WHERE kind = 'task_defined' AND ($1::text IS NULL OR subject_id = $1) \
           ORDER BY subject_id, at, event_id",
     )
@@ -717,7 +717,9 @@ pub(crate) async fn rebuild_definitions(
     .await
     .map_err(|e| SFError::Database(e.to_string()))?;
     let mut written = 0u64;
-    for (id, attributes, at) in rows {
+    for (id, raw, at) in rows {
+        // 读回文本，在这里解：这一句只取值、不按它筛行。
+        let attributes: serde_json::Value = raw.parse().unwrap_or_default();
         let rev = attributes.get("rev").and_then(|v| v.as_i64()).unwrap_or(0);
         let workspace = attributes
             .get("workspace_id")

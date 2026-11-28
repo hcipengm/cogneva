@@ -2329,7 +2329,7 @@ impl LlmUsageStore {
                   WHERE e.kind = 'llm_call' \
                     AND e.at >= to_timestamp($1::DOUBLE PRECISION) \
                     AND e.call_result = 'refused_by_owner_budget' \
-                    AND (e.attributes::jsonb ->> 'refused_scope') = 'ws' \
+                    AND e.refused_scope = 'ws' \
              ) s WHERE workspace IS NOT NULL AND workspace <> '' \
              GROUP BY workspace ORDER BY workspace",
         )
@@ -2407,7 +2407,7 @@ impl LlmUsageStore {
                   WHERE e.kind = 'llm_call' \
                     AND e.at >= to_timestamp($1::DOUBLE PRECISION) \
                     AND e.call_result = 'refused_by_owner_budget' \
-                    AND (e.attributes::jsonb ->> 'refused_scope') = 'user' \
+                    AND e.refused_scope = 'user' \
              ) s WHERE person IS NOT NULL GROUP BY person ORDER BY person",
         )
         .bind(since_unix as f64)
@@ -2427,7 +2427,7 @@ impl LlmUsageStore {
     ) -> anyhow::Result<Vec<cog_core::OutcomeCount>> {
         let rows: Vec<(String, String, i64)> = sqlx::query_as(
             "SELECT COALESCE(call_result, '') AS result, \
-                    COALESCE(attributes::jsonb ->> 'refusal_kind', '') AS refusal_kind, \
+                    COALESCE(refusal_kind, '') AS refusal_kind, \
                     COUNT(*)::BIGINT AS calls \
                FROM cogneva_event \
               WHERE kind = 'llm_call' AND at >= $1 AND at < $2 \
@@ -2454,7 +2454,7 @@ impl LlmUsageStore {
         until: DateTime<Utc>,
     ) -> anyhow::Result<Vec<cog_core::MeteringCount>> {
         let rows: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT COALESCE(attributes::jsonb ->> 'usage_outcome', '') AS outcome, \
+            "SELECT COALESCE(usage_outcome, '') AS outcome, \
                     COUNT(*)::BIGINT AS calls \
                FROM cogneva_event \
               WHERE kind = 'llm_call' AND at >= $1 AND at < $2 \
@@ -2620,7 +2620,7 @@ impl LlmUsageStore {
         let rows = sqlx::query(
             r#"
             SELECT actor,
-                   COALESCE(attributes::jsonb ->> 'origin', 'unknown') AS origin,
+                   COALESCE(usage_origin, 'unknown') AS origin,
                    COALESCE(upstream_name, '-') AS upstream,
                    COALESCE(api_style, '-') AS api_style,
                    price_book,

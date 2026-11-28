@@ -2856,7 +2856,7 @@ pub async fn fold_change_account_from(
     }
 
     let deliveries: Vec<(String, i64, Option<String>)> = sqlx::query_as(
-        "SELECT subject_id, seq, attributes::jsonb ->> 'rev' FROM cogneva_event \
+        "SELECT subject_id, seq, task_rev FROM cogneva_event \
           WHERE kind = 'change_delivered' ORDER BY seq",
     )
     .fetch_all(pool)

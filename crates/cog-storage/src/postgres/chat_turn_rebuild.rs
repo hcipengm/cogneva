@@ -49,7 +49,7 @@ pub async fn rebuild_chat_turns(
     artifacts: &dyn ArchivedBodyReader,
 ) -> Result<u64, SFError> {
     let intents = sqlx::query(
-        "SELECT event_id, subject_id, seq, attributes::jsonb, at FROM cogneva_event \
+        "SELECT event_id, subject_id, seq, attributes, at FROM cogneva_event \
           WHERE kind = 'intent_received' AND session_id = $1 \
           ORDER BY seq",
     )
@@ -90,7 +90,7 @@ pub async fn rebuild_chat_turns(
         .map(|row| row.get::<String, _>("event_id"))
         .collect();
     let facts = sqlx::query(
-        "SELECT kind, causation_id, seq, attributes::jsonb, at FROM cogneva_event \
+        "SELECT kind, causation_id, seq, attributes, at FROM cogneva_event \
           WHERE causation_id = ANY($1) AND kind IN ('message_sent', 'tool_call') \
           ORDER BY seq",
     )
@@ -103,7 +103,10 @@ pub async fn rebuild_chat_turns(
     let mut turns: std::collections::HashMap<String, TurnFacts> = intents
         .iter()
         .map(|row| {
-            let attributes: serde_json::Value = row.get("attributes");
+            let attributes: serde_json::Value = row
+                .get::<String, _>("attributes")
+                .parse()
+                .unwrap_or_default();
             let text = |key: &str| {
                 attributes
                     .get(key)
@@ -145,7 +148,10 @@ pub async fn rebuild_chat_turns(
         };
         let kind: String = row.get("kind");
         turn.max_seq = turn.max_seq.max(row.get::<i64, _>("seq"));
-        let attributes: serde_json::Value = row.get("attributes");
+        let attributes: serde_json::Value = row
+            .get::<String, _>("attributes")
+            .parse()
+            .unwrap_or_default();
         let text = |key: &str| {
             attributes
                 .get(key)
