@@ -811,6 +811,10 @@ impl PgePipeline {
                 );
             }
 
+            eprintln!(
+                "PIPE attempt={attempt} verdict={:?} feedback={:?}",
+                evaluation.verdict, evaluation.feedback
+            );
             let passed = matches!(evaluation.verdict, Verdict::Pass);
 
             // Attempt-level stall guard: when consecutive full attempts buy no
