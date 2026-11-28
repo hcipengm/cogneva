@@ -322,7 +322,58 @@ struct MockSquadAgent {
 
 #[async_trait::async_trait]
 impl cog_core::Agent for MockSquadAgent {
-    async fn prompt(&self, _input: serde_json::Value) -> cog_core::SFResult<serde_json::Value> {
+    async fn prompt(&self, input: serde_json::Value) -> cog_core::SFResult<serde_json::Value> {
+        // 判据按**被问到的那个问题**答，不是把脚本里那一份原样丢回去：
+        // 完成判读 `verdicts`、读数补全读 `items` 的三格，原样丢回的答案里
+        // 两样都没有，管线会把每一次判定读成「一条待办都没答」。
+        let instructions = input
+            .get("instructions")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let ids: Vec<serde_json::Value> = input
+            .get("items")
+            .and_then(|v| v.as_array())
+            .map(|items| items.iter().filter_map(|i| i.get("id").cloned()).collect())
+            .unwrap_or_default();
+        if instructions.contains("Judge whether each terminal description is true") {
+            let ok = self
+                .response
+                .get("verdict")
+                .and_then(|v| v.as_str())
+                .map(|v| v.eq_ignore_ascii_case("pass"))
+                .unwrap_or(true);
+            let reason = self
+                .response
+                .get("feedback")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let verdicts: Vec<serde_json::Value> = ids
+                .into_iter()
+                .map(|id| serde_json::json!({"id": id, "ok": ok, "reason": reason}))
+                .collect();
+            return Ok(serde_json::json!({"verdicts": verdicts}));
+        }
+        if instructions.contains("Judge against this run's working tree") {
+            let verdicts: Vec<serde_json::Value> = ids
+                .into_iter()
+                .map(|id| serde_json::json!({"id": id, "ok": true, "reason": "树上读得到那一段"}))
+                .collect();
+            return Ok(serde_json::json!({"verdicts": verdicts}));
+        }
+        if instructions.contains("fill `now`") {
+            let rows: Vec<serde_json::Value> = ids
+                .into_iter()
+                .map(|id| {
+                    serde_json::json!({
+                        "id": id,
+                        "now": "树上读到的那一段",
+                        "gap": "缺的是：那份改动"
+                    })
+                })
+                .collect();
+            return Ok(serde_json::json!({"items": rows}));
+        }
         Ok(self.response.clone())
     }
     async fn start(&self) {}
@@ -421,8 +472,11 @@ impl cog_core::AgentManager for MockAgentManager {
         let response = match role {
             "planner" => serde_json::json!({
                 "summary": "test analysis",
+                "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
                 "plan": {"specification": "test spec", "design": "test design"},
                 "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": []}],
+                "items": [{"id": "t1", "terminal": "那一段代码在树上就是计划说的样子",
+                           "now": "还没改", "gap": "缺的是：那份改动"}],
             }),
             "generator" => serde_json::json!({
                 "content": {"code": "fn main() {}", "tests": "", "documentation": ""},
