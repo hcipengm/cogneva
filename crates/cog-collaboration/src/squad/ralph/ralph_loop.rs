@@ -3395,15 +3395,35 @@ mod tests {
 
     #[test]
     fn stagnation_window_zero_disables_detection() {
+        // 0 = 窗口还没量到：**按窗口**的停滞判断不成立（反馈每轮不同，没有趋势
+        // 可看）。逐字重放是另一件事，见下一条。
         let mut ralph = RalphLoop::with_config(RalphLoopConfig {
             stagnation_window: 0,
         });
         for i in 1..=5 {
+            ralph.history.push(failed_iteration(
+                i,
+                ResetStrategy::Identical,
+                &format!("same failure, reworded for round {i}"),
+            ));
+        }
+        assert!(!ralph.is_stagnated());
+    }
+
+    /// 没有窗口读数时，逐字重放仍是观测得到的出口：同一个失败原样回来两轮，
+    /// 下一轮不可能写出不同的答案。没有这一条，量不到窗口的一跑就没有任何停止
+    /// 方式（2026-11-28 实测：测试进程涨到 53.9 GB）。
+    #[test]
+    fn a_verbatim_replay_stops_a_run_with_no_measured_window() {
+        let mut ralph = RalphLoop::with_config(RalphLoopConfig {
+            stagnation_window: 0,
+        });
+        for i in 1..=2 {
             ralph
                 .history
                 .push(failed_iteration(i, ResetStrategy::Identical, "same"));
         }
-        assert!(!ralph.is_stagnated());
+        assert!(ralph.is_stagnated());
     }
 
     #[test]
