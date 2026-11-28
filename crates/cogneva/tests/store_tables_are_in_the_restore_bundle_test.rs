@@ -66,6 +66,10 @@ const NOT_IN_THE_BUNDLE: &[(&str, &str)] = &[
         "迁移自己的账本表：它由迁移器在重放时建，进 bundle 就是让同一句 DDL 跑两遍",
     ),
     (
+        "crates/cog-storage/src/partition_maintainer.rs",
+        "分区：父表由迁移建，分区是装进表里的数据，不是空库接纳行所需的形状",
+    ),
+    (
         "crates/cogneva/src/table_copy.rs",
         "整表复制的目标表由操作者在命令行给名字：它与源同列同主键（`LIKE … INCLUDING`），\
          恢复后对源表重跑一次 `table-copy` 就重建出它；bundle 里写不进一个运行时才有的名字",

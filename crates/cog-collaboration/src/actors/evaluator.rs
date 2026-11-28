@@ -194,6 +194,8 @@ impl EvaluatorActor {
     /// 判者自己去树里找相关代码、读懂它在做什么，再判代码实现是不是终态描述的样子。
     /// 找不到、读不懂、模型没答出这一条，都按**没到**读——判不了不是完成。返回
     /// `None` 表示这一份计划没有可判的待办（与「全部到了」在调用点要分开）。
+    // prompt: fixed — 完成判的问答只有一种 JSON 形状（每条待办一条 `verdicts`），
+    // 由 `completion_evaluation` 解析；换形状要同时改这两处。
     // prompt: contract — 判词只回答「终态在这棵树上的现在成不成立」，实现见本函数
     pub async fn completion_review(
         &self,

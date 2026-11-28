@@ -180,6 +180,11 @@ fn word_constants(source: &str) -> Result<Vec<(String, String)>, String> {
             continue;
         }
         let rest = source[eq + 1..].trim_start();
+        // 原始字符串（`r"…"`、`r#"…"#`）不是这一族的题目：它们是 SQL 或长文本，
+        // 不是标签 / 平台名那样的短词，读它当词只会得到一段语句。跳过，不判红。
+        if rest.starts_with('r') && (rest[1..].starts_with('"') || rest[1..].starts_with('#')) {
+            continue;
+        }
         if !rest.starts_with('"') {
             // 转抄另一个常量（`pub const CLAIM_LABEL: &str =
             // cog_core::claim_footprint::CLAIM_LABEL;`）：两边由编译器拴着，

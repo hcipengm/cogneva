@@ -316,6 +316,26 @@ pub const READ_SURFACES: &[ReadSurface] = &[
         delegates: "self.policy_dir(",
     },
     ReadSurface {
+        function: "pending_changes",
+        path: "crates/cog-reflection/src/change_pipeline.rs",
+        delegates: "tokio::fs::read_dir(&self.change_dir)",
+    },
+    ReadSurface {
+        function: "read_change_record",
+        path: "crates/cog-reflection/src/change_pipeline.rs",
+        delegates: "self.candidate_store()",
+    },
+    ReadSurface {
+        function: "read_change_content",
+        path: "crates/cog-reflection/src/change_pipeline.rs",
+        delegates: "self.candidate_store()",
+    },
+    ReadSurface {
+        function: "load_due",
+        path: "crates/cog-reflection/src/pending_promotions.rs",
+        delegates: "tokio::fs::read_dir(dir())",
+    },
+    ReadSurface {
         function: "get",
         path: "crates/cog-reflection/src/registry_footprint.rs",
         delegates: "accept.is_empty(",

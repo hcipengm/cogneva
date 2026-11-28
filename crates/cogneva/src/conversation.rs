@@ -1050,6 +1050,7 @@ impl ConversationTurn for PlatformConversation {
         })
     }
 
+    // prompt: fixed — 对话轮的指令文本由这一处给出；形状随网关协议，不由配置改。
     fn turn<'a>(
         &'a self,
         request: ConversationRequest,
@@ -3154,12 +3155,22 @@ fn dispatch_change_tool(
                 // 变更的」做出的判断；一段对话看得到的是「这条还没落地」，看不到
                 // 那个分类。按一下开一代，就会按一下多烧一份同一条变更的活，而读
                 // 面只会看到「交出去了」。
-                let held: std::collections::HashSet<String> = orchestrator
-                    .get_all_tasks()
+                // 读不到图时**不能**把它当成空图：那会让「这一条还没交过」与
+                // 「图读不出来」同形，按一下就会多烧一份同一条变更的活。
+                let held: std::collections::HashSet<String> = match orchestrator
+                    .get_all_tasks_checked()
                     .await
-                    .into_iter()
-                    .map(|task| task.id)
-                    .collect();
+                {
+                    Ok(tasks) => tasks.into_iter().map(|task| task.id).collect(),
+                    Err(e) => {
+                        return Ok(serde_json::json!({
+                            "available": true,
+                            "status": "unreadable",
+                            "reason": format!("读不到任务图，判不了这一条是不是已经交过：{e}"),
+                            "note": "这一条没有交出去。读不到图时再按一次，就是同一条变更烧好几份钱。",
+                        }))
+                    }
+                };
                 if let Some(generation) = ids.iter().position(|id| held.contains(id)) {
                     return Ok(serde_json::json!({
                         "available": true,

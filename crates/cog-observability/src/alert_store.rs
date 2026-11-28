@@ -154,7 +154,7 @@ fn source_of(labels: &Value) -> Option<String> {
 /// 该谁看」），与 `source` 同一个理由升成真列。没带面不是错误：那一条会读作无主。
 fn face_of(labels: &Value) -> Option<String> {
     labels
-        .get("cogneva_io_face")
+        .get(cog_core::contract::alerts::ALERT_FACE_LABEL)
         .and_then(|value| value.as_str())
         .map(str::to_string)
 }

@@ -418,7 +418,7 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
     CensusRow {
         table: "agent_messages",
         class: CensusClass::Legacy {
-            successor: Some("message_sent"),
+            successor: Some(cog_core::contract::message_events::MESSAGE_SENT),
             why: "这一族的行已由 `message_sent` 事实承载：读面切过去之后，这张表只剩删掉这一步",
         },
     },
@@ -854,14 +854,14 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
     CensusRow {
         table: "messages",
         class: CensusClass::Legacy {
-            successor: Some("message_sent"),
+            successor: Some(cog_core::contract::message_events::MESSAGE_SENT),
             why: "这一族的行已由 `message_sent` 事实承载：读面切过去之后，这张表只剩删掉这一步",
         },
     },
     CensusRow {
         table: "messages_y2026m05",
         class: CensusClass::Legacy {
-            successor: Some("message_sent"),
+            successor: Some(cog_core::contract::message_events::MESSAGE_SENT),
             why: "这一族的行已由 `message_sent` 事实承载：读面切过去之后，这张表只剩删掉这一步",
         },
     },
