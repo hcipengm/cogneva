@@ -534,7 +534,37 @@ impl RalphLoop {
     /// 目标可达。纯确定性判据，不引入额外 LLM 调用。
     fn is_stagnated(&self) -> bool {
         let window = self.config.stagnation_window as usize;
-        if window == 0 || self.history.len() < window {
+        if window == 0 {
+            // 窗口还没量到（新进程里是 0）时，唯一还能观测到的停滞证据是
+            // **同一个失败原样回来**：这一轮没有告诉生产者任何新东西，下一轮
+            // 不可能写出不同的答案。不给它这个出口，一个永远判不过的目标就没有
+            // 任何停止方式——2026-11-28 实测一个测试进程因此涨到 53.9 GB 被内核
+            // 杀掉。这是观测到的事实，不是一个挑出来的轮数。
+            let len = self.history.len();
+            if len < 2 || self.history.iter().any(|it| it.pge_passed) {
+                return false;
+            }
+            let normalize = |s: &str| {
+                let mut lines: Vec<String> = s
+                    .lines()
+                    .map(|line| {
+                        line.split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .to_lowercase()
+                    })
+                    .filter(|line| !line.is_empty())
+                    .collect();
+                lines.sort();
+                lines.join("\n")
+            };
+            let tail = &self.history[len - 2..];
+            return tail
+                .iter()
+                .all(|it| it.reset_strategy == ResetStrategy::Identical)
+                && normalize(&tail[0].feedback) == normalize(&tail[1].feedback);
+        }
+        if self.history.len() < window {
             return false;
         }
         let tail = &self.history[self.history.len() - window..];
