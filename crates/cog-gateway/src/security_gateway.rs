@@ -9319,6 +9319,14 @@ async fn call_one_upstream(
         // 所以它缺席是上游的账（absent），不是我们没问。
         let reading = UsageReading::from_usage(extract_usage(&v), true)
             .with_finish_reason(finish_reason_of(&v));
+        // 落账失败是观测面的失败，不是这次调用的失败：把上游的答复丢掉、给调用方
+        // 一个 502，等于让「账写不进去」变成「服务不可用」。丢掉的这一笔由
+        // `land_usage_record` 记成读数与告警（`llm_usage_landing_dropped_total`
+        // 带着原因），读数面上看得见；请求照常返回。
+        //
+        // 原先这里把错误折成 `UpstreamRefusal::transport`：测试里没有账本的那一
+        // 版因此每次调用都 502（2026-11-29 实测四格红在 `no usage ledger is
+        // configured`），而同一份代码里的注释写着「计量是观测，不是业务」。
         record_llm_tokens(
             state,
             upstream,
@@ -9327,8 +9335,7 @@ async fn call_one_upstream(
             start.elapsed().as_millis() as u64,
             &request_side,
         )
-        .await
-        .map_err(|e| UpstreamRefusal::transport(e))?;
+        .await;
         let content = v["content"][0]["text"]
             .as_str()
             .unwrap_or_default()
