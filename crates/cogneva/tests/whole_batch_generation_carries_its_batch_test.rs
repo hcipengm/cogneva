@@ -96,7 +96,7 @@ impl LlmClient for ToolThenAnswer {
         // 收尾——第二次模型调用永远不会发生。
         let _ = text;
         let response = ChatResponse {
-            content: done.content.clone(),
+            content: done.content().to_vec(),
             api: "fake".into(),
             provider: "fake".into(),
             model: "fake".into(),
