@@ -91,14 +91,6 @@ pub const PROJECTION_READERS: &[ProjectionReader] = &[
         rebuild_test: "crates/cog-storage/tests/a_principle_verdict_rebuilds_from_the_stream.rs",
     },
     ProjectionReader {
-        table: "usage_backfill_progress",
-        reader: "crates/cog-storage/src/postgres/usage_backfill.rs",
-        why_not_the_source: "回填的「读到哪了」是那一页最后一行的 `(ts, id)`；真源是「哪些行还没有事件」这个差，而逐行问一遍在 56 万行上要跑几分钟，启动路径上问不起。有水位行时只读一行。",
-        rebuilt_from: "`gateway_llm_usage` 的行与它们的事件之差（第一条还没有事件的行之前的那一行）",
-        rebuild: "crates/cog-storage/src/postgres/usage_backfill.rs",
-        rebuild_test: "crates/cog-storage/tests/llm_call_events.rs",
-    },
-    ProjectionReader {
         table: "task_current",
     reader: "crates/cog-storage/src/postgres/task_ledger.rs",
     why_not_the_source: "台账是一串永不改写的转移行，「现在哪些任务还能动」要读每条任务的全部历史再折一次，而派发每一轮都问这一个问题；投影把那次折叠放在写时做掉，读时是一行一次索引。",
