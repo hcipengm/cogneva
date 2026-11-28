@@ -86,7 +86,7 @@ const REFUSAL_SOURCE_MAX: usize = 256;
 const REFUSAL_CRITERION_MAX: usize = 64;
 /// The matched text. Wide enough to hold a phrase, narrow enough that the intake
 /// stays a record of what happened rather than a copy of the call.
-// cap: fixed:principle_refusals.span 的列宽 VARCHAR(512)——展示列的结构约定；
+// cap: fixed — principle_refusals.span 的列宽 VARCHAR(512)——展示列的结构约定；
 // keep: 删掉后回到「principle_refusals.span 的列宽 VARCHAR(512)——展示列的结构约定；」所描述的情形；由这条约定兜住
 // 事实列 `span_full` 不裁，原文完整落库
 const REFUSAL_SPAN_MAX: usize = 512;
