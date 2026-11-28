@@ -1307,6 +1307,22 @@ impl MainChannel {
             Ok((true, stdout, _)) => Some(stdout.trim().to_string()),
             _ => None,
         };
+        // 这棵树自己的远端是一条路：部署把它指到镜面/代理时，它比按 slug 拼出来
+        // 的地址更接近这份字节要走的地方；推之前会被下面的 `set_remote` 覆盖，所以
+        // 不先收进来，这条本地已经配好的路就随覆盖一起没了。2026-11-29 实测：
+        // 夹具把 origin 指到本地裸仓，而推只走 github.com 的匿名 HTTPS，整格红在
+        // 「anon 拒绝」上——那条被覆盖掉的路正是它该走的那条。
+        let routes: Vec<crate::route::Candidate> = match &original {
+            Some(url) if !url.is_empty() => {
+                let mut with_remote = vec![crate::route::Candidate {
+                    key: format!("{}:remote", target.slug),
+                    url: url.clone(),
+                }];
+                with_remote.extend(routes);
+                with_remote
+            }
+            _ => routes,
+        };
         let restore = || async {
             if let Some(url) = &original {
                 cog_core::ignore_lost!(set_remote(dir, &target.remote, url).await);
