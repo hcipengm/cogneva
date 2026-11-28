@@ -1252,9 +1252,6 @@ export async function getAgentRoster(): Promise<AgentRosterPage> {
   return { ...page, agents: page.agents ?? [] };
 }
 
-export async function listAgents(): Promise<AgentSummary[]> {
-  return (await getAgentRoster()).agents;
-}
 
 /**
  * 在工作台上招一个员工。
