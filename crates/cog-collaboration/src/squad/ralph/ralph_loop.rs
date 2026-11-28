@@ -4382,7 +4382,7 @@ mod tests {
             .cloned()
             .expect("history field must be persisted");
         let stored: Vec<RalphIteration> = serde_json::from_str(&raw).unwrap();
-        let keep = ralph.history_keep();
+        let keep = second.history_keep();
         assert_eq!(stored.len(), keep, "board keeps only the stagnation window");
         assert_eq!(
             stored
