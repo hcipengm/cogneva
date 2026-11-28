@@ -5,8 +5,11 @@
 //! 不回填就切读，等于把切换之前的花销从读数里抹掉：行里有整整一个月的事实，流里只有
 //! 切换那一刻之后的事件，而「这周花了多少」不区分这两段——它只会给出一个小得多的数。
 //!
-//! 幂等：事件 id 与幂等键都由**行 id** 派生，重跑写的是同一条。因此回填可以分批、
-//! 可以中断、可以从头再来，都不需要记住上次跑到哪儿。
+//! 幂等：事件 id 与幂等键都由**行 id** 派生，重跑写的是同一条。因此中断不会写重，
+//! 但「幂等」不等于「可以每次从头重扫」：2026-11-29 现网实测，从第一页重扫 56 万行要
+//! 31 分钟，而回填挂在网关的启动路径上——每个 Pod 每次启动都要拿这 31 分钟换一个
+//! Ready。所以进度落在 `usage_backfill_progress`（与事件同一次提交），启动时只读一行；
+//! 没有水位行时才按「第一条还没有事件的行」现算种子，不手填位置。
 //!
 //! 回填是**只读行、只写流**：它不改行、不删行——在两条读数相等的证据出现之前，行仍然
 //! 是这一族的正本。
@@ -108,6 +111,26 @@ pub async fn backfill_page(
     super::event_log::append_batch_on(&mut tx, &batch)
         .await
         .map_err(|e| SFError::Database(format!("backfill write: {e}")))?;
+    // 水位与这一页的事件同一次提交：它只许落后，不许领先。
+    if let Some(row) = rows.last() {
+        sqlx::query(
+            "INSERT INTO usage_backfill_progress (writer, last_ts, last_id) VALUES ($1, $2, $3) \
+             ON CONFLICT (writer) DO UPDATE SET last_ts = EXCLUDED.last_ts, \
+                 last_id = EXCLUDED.last_id, updated_at = now()",
+        )
+        .bind(writer)
+        .bind(
+            row.try_get::<chrono::DateTime<chrono::Utc>, _>("ts")
+                .map_err(|e| SFError::Database(format!("backfill progress: {e}")))?,
+        )
+        .bind(
+            row.try_get::<uuid::Uuid, _>("id")
+                .map_err(|e| SFError::Database(format!("backfill progress: {e}")))?,
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| SFError::Database(format!("backfill progress write: {e}")))?;
+    }
     tx.commit()
         .await
         .map_err(|e| SFError::Database(e.to_string()))?;
@@ -129,12 +152,117 @@ fn event_id_for(call_id: &str) -> String {
     cog_core::llm_call_event_id(call_id)
 }
 
+/// 回填的进度水位：一行一个写者，记「这一页已经提交到哪儿」。
+///
+/// 水位必须跟着那一页的事件**在同一个事务里提交**：先提交事件再记水位，崩在中间就是
+/// 「说跑到了、其实没写」；反过来则是「写了、下次重写一遍」。两件事同生同灭，只是幂等
+/// 之外多一条便宜的路——启动时不用把 56 万行重扫一遍（2026-11-29 现网实测：一次重扫
+/// 31 分钟，这 31 分钟网关不 Ready）。
+const PROGRESS_DDL: &str = "\
+CREATE TABLE IF NOT EXISTS usage_backfill_progress (\
+    writer text PRIMARY KEY, \
+    last_ts timestamptz NOT NULL, \
+    last_id uuid NOT NULL, \
+    updated_at timestamptz NOT NULL DEFAULT now())";
+
+/// 这一行有没有它的事件：两条路写的事件幂等键都是 `row:<行 id>`。
+const SEED_FRONTIER: &str = "\
+SELECT r.ts, r.id FROM gateway_llm_usage r \
+ WHERE NOT EXISTS (SELECT 1 FROM cogneva_event e \
+                    WHERE e.idempotency_key = 'row:' || r.id::text) \
+ ORDER BY r.ts, r.id LIMIT 1";
+
+/// 水位从哪里续上：**不是**「最晚一条有事件的行」，那会跳过中断留下的空洞；
+/// 是「第一条还没有事件的行」的前一行——它之前每一行都写过。
+const SEED_PREDECESSOR: &str = "\
+SELECT ts, id FROM gateway_llm_usage \
+ WHERE ($1::timestamptz IS NULL OR (ts, id) < ($1, $2)) \
+ ORDER BY ts DESC, id DESC LIMIT 1";
+
+/// 建进度表：入口调一次，直接调 [`backfill_page`] 的测试也要先建（水位与事件同一次提交，
+/// 表不在时那一页就不该写上去）。
+pub async fn ensure_progress_table(pool: &PgPool) -> SFResult<()> {
+    sqlx::query(PROGRESS_DDL)
+        .execute(pool)
+        .await
+        .map_err(|e| SFError::Database(format!("backfill progress table: {e}")))?;
+    Ok(())
+}
+
+/// 从头装水位：已经跑完的历史一页都不用重写。
+///
+/// 没有水位行时（首次部署这份代码、或水位表被清掉）才走这里；之后每次启动只读一行。
+async fn seed_cursor(
+    pool: &PgPool,
+    writer: &str,
+) -> SFResult<Option<(chrono::DateTime<chrono::Utc>, uuid::Uuid)>> {
+    let row = sqlx::query(SEED_FRONTIER)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| SFError::Database(format!("backfill frontier: {e}")))?;
+    let frontier = row
+        .map(|row| {
+            Ok::<_, sqlx::Error>((
+                row.try_get::<chrono::DateTime<chrono::Utc>, _>("ts")?,
+                row.try_get::<uuid::Uuid, _>("id")?,
+            ))
+        })
+        .transpose()
+        .map_err(|e| SFError::Database(e.to_string()))?;
+    let seed = sqlx::query(SEED_PREDECESSOR)
+        .bind(frontier.map(|(ts, _)| ts))
+        .bind(frontier.map(|(_, id)| id))
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| SFError::Database(format!("backfill seed: {e}")))?
+        .map(|row| {
+            Ok::<_, sqlx::Error>((
+                row.try_get::<chrono::DateTime<chrono::Utc>, _>("ts")?,
+                row.try_get::<uuid::Uuid, _>("id")?,
+            ))
+        })
+        .transpose()
+        .map_err(|e| SFError::Database(e.to_string()))?;
+    let Some((ts, id)) = seed else {
+        return Ok(None);
+    };
+    sqlx::query(
+        "INSERT INTO usage_backfill_progress (writer, last_ts, last_id) VALUES ($1, $2, $3) \
+         ON CONFLICT (writer) DO NOTHING",
+    )
+    .bind(writer)
+    .bind(ts)
+    .bind(id)
+    .execute(pool)
+    .await
+    .map_err(|e| SFError::Database(format!("backfill seed write: {e}")))?;
+    Ok(Some((ts, id)))
+}
+
 /// 一直翻到没有新行为止。返回一共写了多少条。
 ///
-/// 这是回填的入口：它自己记住游标（就是上一页的最后一行），调用方不需要知道页的大小
-/// 与翻页规则。中断时什么都没有丢——下一次从头跑，写过的行按行 id 幂等跳过。
+/// 游标有两处来：进度表里那一行（上次跑到哪儿），没有时由 [`seed_cursor`] 从
+/// 「第一条还没写出事件的行」现算——不点头工程里手填一个位置。
 pub async fn backfill_all(pool: &PgPool, writer: &str) -> SFResult<usize> {
-    let mut cursor = None;
+    ensure_progress_table(pool).await?;
+    let stored =
+        sqlx::query("SELECT last_ts, last_id FROM usage_backfill_progress WHERE writer = $1")
+            .bind(writer)
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| SFError::Database(format!("backfill cursor: {e}")))?
+            .map(|row| {
+                Ok::<_, sqlx::Error>((
+                    row.try_get::<chrono::DateTime<chrono::Utc>, _>("last_ts")?,
+                    row.try_get::<uuid::Uuid, _>("last_id")?,
+                ))
+            })
+            .transpose()
+            .map_err(|e| SFError::Database(e.to_string()))?;
+    let mut cursor = match stored {
+        Some(position) => Some(position),
+        None => seed_cursor(pool, writer).await?,
+    };
     let mut total = 0usize;
     loop {
         let (written, last) = backfill_page(pool, writer, cursor, BATCH).await?;
@@ -193,6 +321,43 @@ mod tests {
         assert!(
             page.contains("synchronous_commit = off"),
             "回填页又等每一次提交落盘：现网实测 COMMIT 1.8 秒，几十万个提交就是几小时"
+        );
+    }
+
+    /// 启动不再重扫历史：进度与事件同一次提交，入口从进度表读游标。
+    ///
+    /// 2026-11-29 现网实测：回填挂在网关启动路径上，重扫 56 万行要 31 分钟——每个
+    /// Pod 每次起床都拿这 31 分钟换 Ready。没有这条，把水位删掉、把 `None` 放回
+    /// `backfill_all`，测试树不会红，现网又要掉 31 分钟。
+    #[test]
+    fn a_restart_resumes_from_the_recorded_watermark() {
+        let source = include_str!("usage_backfill.rs");
+        let page = source
+            .split("pub async fn backfill_page")
+            .nth(1)
+            .and_then(|rest| rest.split("fn event_id_for").next())
+            .expect("回填页的写入口搬走了：这条判据要跟着它");
+        let (before_commit, _) = page
+            .split("tx.commit()")
+            .next()
+            .map(|head| (head, ()))
+            .expect("回填页要在页末提交");
+        assert!(
+            before_commit.contains("usage_backfill_progress"),
+            "水位没有在事件那一页的同一个事务里写：先提交事件再记水位，崩在中间就是「说跑到了、其实没写」"
+        );
+        let entry = source
+            .split("pub async fn backfill_all")
+            .nth(1)
+            .and_then(|rest| rest.split("#[cfg(test)]").next())
+            .expect("回填入口搬走了：这条判据要跟着它");
+        assert!(
+            entry.contains("usage_backfill_progress"),
+            "入口没有读进度表：每次启动都从第一页重扫，网关要拿整段历史换一个 Ready"
+        );
+        assert!(
+            entry.contains("seed_cursor"),
+            "没有水位行时入口没有现算种子：手填或重扫都不是「由读数导出」"
         );
     }
 }
