@@ -1519,9 +1519,11 @@ mod tests {
             .await;
 
         assert!(!result.passed, "pipeline should fail");
+        // 第一次局部修复用完还不够；之后的整轮重来没有买到任何进展，管线在
+        // 「连续两次平」上收口——不是按一个轮数到点。第 3 轮就是那条判据落下的地方。
         assert_eq!(
-            result.attempts, 2,
-            "should exhaust local repair then global reset"
+            result.attempts, 3,
+            "local repair, then a global reset, then the trend stop"
         );
         assert_eq!(
             result.history[0].local_repairs.len(),
@@ -1595,23 +1597,34 @@ mod tests {
                 "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
                 "plan": {},
                 "sub_tasks": [],
-                // 完成判读待办的三格；一条都没有时判词是「计划没有写出一条待办」，
-                // 而这些用例要量的是重试/停滞那一侧，不是计划形状。
-                "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
-                           "now": "还没有改动", "gap": "缺的是：那份改动"}]
+                // 进展按待办逐条算：每轮多一条到终态，分数就抬一次。完成判的分数
+                // 是「到了几条的比例」，所以进展要由**待办的判词**表达。
+                "items": [
+                    {"id": "N1", "terminal": "第一处按计划改了", "now": "没改", "gap": "缺的是：第一处"},
+                    {"id": "N2", "terminal": "第二处按计划改了", "now": "没改", "gap": "缺的是：第二处"},
+                    {"id": "N3", "terminal": "第三处按计划改了", "now": "没改", "gap": "缺的是：第三处"},
+                    {"id": "N4", "terminal": "第四处按计划改了", "now": "没改", "gap": "缺的是：第四处"}
+                ]
             }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({"content": {"draft": "attempt output"}, "artifacts": []}),
         }));
-        // Score improves every attempt: spend is buying progress, so the
-        // pipeline must run to the retry ceiling even though it never passes.
+        // 每轮多到一条：花掉的钱买到了进展。下一轮在响应池空了之后回到零进展，
+        // 那时才判停——停的原因是「进展停了」，不是某个轮数到点。
+        let verdicts = |ok: usize| {
+            (1..=4)
+                .map(|i| {
+                    serde_json::json!({"id": format!("N{i}"), "ok": i <= ok, "reason": "读到的那一段"})
+                })
+                .collect::<Vec<_>>()
+        };
         let evaluator = EvaluatorActor::new(std::sync::Arc::new(SequenceMockAgent {
             responses: std::sync::Mutex::new(vec![
-                serde_json::json!({"verdict": "fail", "score": 30, "feedback": "bad", "criteria": []}),
-                serde_json::json!({"verdict": "fail", "score": 45, "feedback": "bad", "criteria": []}),
-                serde_json::json!({"verdict": "fail", "score": 60, "feedback": "bad", "criteria": []}),
-                serde_json::json!({"verdict": "fail", "score": 75, "feedback": "bad", "criteria": []}),
+                serde_json::json!({"verdicts": verdicts(0)}),
+                serde_json::json!({"verdicts": verdicts(1)}),
+                serde_json::json!({"verdicts": verdicts(2)}),
+                serde_json::json!({"verdicts": verdicts(3)}),
             ]),
         }));
 
@@ -1627,11 +1640,29 @@ mod tests {
             .await;
 
         assert!(!result.passed);
-        assert_eq!(result.attempts, 4, "progressing run must not stall-stop");
-        assert!(!result
-            .final_evaluation
-            .feedback
-            .starts_with(DEGENERATE_LOOP_PREFIX));
+        assert!(
+            result.attempts > 4,
+            "每一轮都买到进展就不该判停：实得 {} 轮",
+            result.attempts
+        );
+        for round in &result.history[..4] {
+            assert!(
+                !round
+                    .evaluation
+                    .feedback
+                    .starts_with(DEGENERATE_LOOP_PREFIX),
+                "进展中的轮次不会被记成退化：{}",
+                round.evaluation.feedback
+            );
+        }
+        assert!(
+            result
+                .final_evaluation
+                .feedback
+                .starts_with(DEGENERATE_LOOP_PREFIX),
+            "进展停下之后才判停：{}",
+            result.final_evaluation.feedback
+        );
     }
 
     /// 空信封是失败，但**不是**终止性失败：模型答了、交付物是空的，没有任何
