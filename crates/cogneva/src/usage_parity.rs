@@ -49,9 +49,9 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     // exist`——2026-11-27 在真库上实测到的形状，工具因此一次也没跑成。
     let (stream_count, stream_tokens, stream_cost): (i64, i64, i64) = sqlx::query_as(
         "SELECT COUNT(*)::BIGINT, \
-                COALESCE(SUM(COALESCE((attributes::jsonb->>'input_tokens')::bigint, 0) \
-                           + COALESCE((attributes::jsonb->>'output_tokens')::bigint, 0)), 0)::BIGINT, \
-                COALESCE(SUM(COALESCE((attributes::jsonb->>'cost_micros')::bigint, 0)), 0)::BIGINT \
+                COALESCE(SUM(COALESCE(attr_input_tokens::bigint, 0) \
+                           + COALESCE(attr_output_tokens::bigint, 0)), 0)::BIGINT, \
+                COALESCE(SUM(COALESCE(attr_cost_micros::bigint, 0)), 0)::BIGINT \
            FROM cogneva_event \
           WHERE kind = 'llm_call' AND at >= NOW() - make_interval(hours => $1)",
     )

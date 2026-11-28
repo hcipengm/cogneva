@@ -23,9 +23,9 @@ pub struct RedactionRecord {
 /// 按正文哈希读擦除记录，按发生次序。
 pub async fn redactions_for(pool: &PgPool, sha256: &str) -> Result<Vec<RedactionRecord>, SFError> {
     let rows = sqlx::query(
-        "SELECT event_id, at, actor, attributes::jsonb AS attributes \
+        "SELECT event_id, at, actor, attributes \
            FROM cogneva_event \
-          WHERE kind = 'redacted' AND attributes::jsonb ->> 'sha256' = $1 \
+          WHERE kind = 'redacted' AND redacted_sha256 = $1 \
           ORDER BY seq",
     )
     .bind(sha256)
@@ -35,7 +35,10 @@ pub async fn redactions_for(pool: &PgPool, sha256: &str) -> Result<Vec<Redaction
     Ok(rows
         .into_iter()
         .map(|row| {
-            let attributes: serde_json::Value = row.get("attributes");
+            let attributes: serde_json::Value = row
+                .get::<String, _>("attributes")
+                .parse()
+                .unwrap_or_default();
             let text = |key: &str| {
                 attributes
                     .get(key)
