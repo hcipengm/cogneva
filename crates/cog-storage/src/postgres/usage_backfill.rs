@@ -56,7 +56,11 @@ pub async fn backfill_page(
     let mut tx = sqlx::Acquire::begin(&mut *conn)
         .await
         .map_err(|e| SFError::Database(e.to_string()))?;
-    let mut written = 0usize;
+    // 一页一次往返：同一份信封检查与同一份列清单（`append_batch_on`），少的只是
+    // 每行一次的往返。逐行往返的那一版一个事务仍要 1.2–1.8 秒，564k 行约四小时，
+    // 而安全网关的启动探针 5 分钟就会杀掉进程重来——回填永远追不上。
+    let mut batch: Vec<(cog_core::EnvelopeFields, chrono::DateTime<chrono::Utc>)> =
+        Vec::with_capacity(rows.len());
     for row in &rows {
         let id: uuid::Uuid = row
             .try_get("id")
@@ -90,12 +94,12 @@ pub async fn backfill_page(
         let mut event = FactEvent::new(EventPayload::LlmCall(call));
         event.event_id = Some(event_id_for(&call_id));
         event.at = Some(at);
-        let fields = event.payload.envelope(&call_id, writer);
-        super::event_log::append_on(&mut tx, &fields, at)
-            .await
-            .map_err(|e| SFError::Database(format!("backfill write: {e}")))?;
-        written += 1;
+        batch.push((event.payload.envelope(&call_id, writer), at));
     }
+    let written = batch.len();
+    super::event_log::append_batch_on(&mut tx, &batch)
+        .await
+        .map_err(|e| SFError::Database(format!("backfill write: {e}")))?;
     tx.commit()
         .await
         .map_err(|e| SFError::Database(e.to_string()))?;
@@ -168,6 +172,15 @@ mod tests {
         assert!(
             !page.contains("EventLogStore::new"),
             "回填页又为每一行造了一个 EventLogStore：那正是逐行提交的那一版"
+        );
+        // 一个事务还不够：事务里逐行往返的那一版实测仍要四小时。一页必须是一条语句。
+        assert!(
+            page.contains("append_batch_on"),
+            "回填页没有走批量写口：事务里逐行往返，564k 行仍要跑几个小时"
+        );
+        assert!(
+            !page.contains("event_log::append_on("),
+            "回填页又逐行调用 append_on：每行一次往返，一页 500 行仍是 1.2 秒以上"
         );
     }
 }

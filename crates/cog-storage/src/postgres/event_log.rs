@@ -20,6 +20,110 @@ INSERT INTO cogneva_event (\
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NOW()) \
 ON CONFLICT (writer, idempotency_key) DO NOTHING";
 
+/// 一页写成一条语句：回填的批量形态，与 [`append_on`] 同一份列清单与同一条冲突规则。
+///
+/// 逐行调用 [`append_on`] 时每行一次往返（2026-11-28 现网实测：一页 500 行一个事务
+/// 仍要 1.2–1.8 秒，564k 行约四小时，而安全网关的启动探针 5 分钟就把进程杀掉重来）。
+/// 行数不变、列不变、检查不变，少的只是往返。
+const INSERT_BATCH: &str = "\
+INSERT INTO cogneva_event (\
+    event_id, kind, subject_kind, subject_id, unit_of_work, step, outcome, attempt, \
+    idempotency_key, causation_id, batch_id, session_id, actor, writer, scope, \
+    payload_version, attributes, at, recorded_at) \
+SELECT t.event_id, t.kind, t.subject_kind, t.subject_id, t.unit_of_work, t.step, \
+       t.outcome, t.attempt, t.idempotency_key, t.causation_id, t.batch_id, t.session_id, \
+       t.actor, t.writer, t.scope, t.payload_version, t.attributes, t.at, NOW() \
+  FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], \
+              $7::text[], $8::int4[], $9::text[], $10::text[], $11::text[], $12::text[], \
+              $13::text[], $14::text[], $15::text[], $16::int4[], $17::text[], \
+              $18::timestamptz[]) \
+       AS t(event_id, kind, subject_kind, subject_id, unit_of_work, step, outcome, attempt, \
+            idempotency_key, causation_id, batch_id, session_id, actor, writer, scope, \
+            payload_version, attributes, at) \
+ON CONFLICT (writer, idempotency_key) DO NOTHING";
+
+/// 同一份信封检查、同一份列清单，一次往返写一族行。
+///
+/// 空页是合法的：回填翻到末尾时就是空的一页，不写、也不报错。
+pub async fn append_batch_on(
+    conn: &mut sqlx::PgConnection,
+    rows: &[(EnvelopeFields, DateTime<Utc>)],
+) -> cog_core::SFResult<()> {
+    for (fields, _) in rows {
+        check_envelope(fields).map_err(|defect| {
+            SFError::Database(format!(
+                "{} refused before it was written: {}",
+                fields.kind,
+                defect.as_str()
+            ))
+        })?;
+    }
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut event_id = Vec::with_capacity(rows.len());
+    let mut kind = Vec::with_capacity(rows.len());
+    let mut subject_kind = Vec::with_capacity(rows.len());
+    let mut subject_id = Vec::with_capacity(rows.len());
+    let mut unit_of_work = Vec::with_capacity(rows.len());
+    let mut step = Vec::with_capacity(rows.len());
+    let mut outcome = Vec::with_capacity(rows.len());
+    let mut attempt = Vec::with_capacity(rows.len());
+    let mut idempotency_key = Vec::with_capacity(rows.len());
+    let mut causation_id = Vec::with_capacity(rows.len());
+    let mut batch_id = Vec::with_capacity(rows.len());
+    let mut session_id = Vec::with_capacity(rows.len());
+    let mut actor = Vec::with_capacity(rows.len());
+    let mut writer = Vec::with_capacity(rows.len());
+    let mut scope = Vec::with_capacity(rows.len());
+    let mut payload_version = Vec::with_capacity(rows.len());
+    let mut attributes = Vec::with_capacity(rows.len());
+    let mut at = Vec::with_capacity(rows.len());
+    for (f, when) in rows {
+        event_id.push(f.event_id.clone());
+        kind.push(f.kind.clone());
+        subject_kind.push(f.subject_kind.clone());
+        subject_id.push(f.subject_id.clone());
+        unit_of_work.push(f.unit_of_work.clone());
+        step.push(f.step.clone());
+        outcome.push(f.outcome.clone());
+        attempt.push(f.attempt);
+        idempotency_key.push(f.idempotency_key.clone());
+        causation_id.push(f.causation_id.clone());
+        batch_id.push(f.batch_id.clone());
+        session_id.push(f.session_id.clone());
+        actor.push(f.actor.clone());
+        writer.push(f.writer.clone());
+        scope.push(f.scope.clone());
+        payload_version.push(f.payload_version);
+        attributes.push(f.attributes.clone());
+        at.push(*when);
+    }
+    sqlx::query(INSERT_BATCH)
+        .bind(event_id)
+        .bind(kind)
+        .bind(subject_kind)
+        .bind(subject_id)
+        .bind(unit_of_work)
+        .bind(step)
+        .bind(outcome)
+        .bind(attempt)
+        .bind(idempotency_key)
+        .bind(causation_id)
+        .bind(batch_id)
+        .bind(session_id)
+        .bind(actor)
+        .bind(writer)
+        .bind(scope)
+        .bind(payload_version)
+        .bind(attributes)
+        .bind(at)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| SFError::Database(format!("append batch: {e}")))?;
+    Ok(())
+}
+
 /// 在调用方的事务/连接上写一条。唯一写口在事务路径上的形态。
 ///
 /// 任务是成批写的（定义、转移、尝试在一个事务里），不能用另开的连接——那会让

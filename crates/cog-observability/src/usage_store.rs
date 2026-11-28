@@ -918,20 +918,21 @@ impl LlmUsageStore {
     ) -> anyhow::Result<UpstreamWindowReading> {
         let ok_word = UsageResult::Ok.as_str();
         let wall_word = RefusalKind::QuotaCycle.as_str();
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(
             r#"
             WITH ok AS (
-                SELECT ts, tokens_input + tokens_output AS tokens
-                FROM {LEDGER_TABLE}
-                WHERE upstream = $1 AND result = '{ok_word}'
+                SELECT at, input_tokens + output_tokens AS tokens
+                FROM cogneva_event
+                WHERE kind = 'llm_call' AND upstream_name = $1 AND call_result = $3
             ),
-            last AS (SELECT MAX(ts) AS ts FROM ok),
+            last AS (SELECT MAX(at) AS ts FROM ok),
             walls AS (
-                SELECT ts
-                  FROM {LEDGER_TABLE}
-                 WHERE upstream = $1 AND refusal_kind = '{wall_word}'
+                SELECT at
+                  FROM cogneva_event
+                 WHERE kind = 'llm_call' AND upstream_name = $1
+                   AND refusal_kind = $4
             ),
-            wall AS (SELECT MAX(ts) AS ts FROM walls),
+            wall AS (SELECT MAX(at) AS ts FROM walls),
             -- The latest resume is the first success after the newest wall
             -- that has a success after it -- not after the newest wall as
             -- such, which keeps the previous cycle's resume available while
@@ -944,14 +945,14 @@ impl LlmUsageStore {
             -- 223 ms over 13.5k successes x 112 walls on 2026-10-22, and it
             -- grows with each cycle because walls only accumulate.
             last_answerable_wall AS (
-                SELECT MAX(w.ts) AS ts
+                SELECT MAX(w.at) AS ts
                   FROM walls w
-                 WHERE w.ts < (SELECT ts FROM last)
+                 WHERE w.at < (SELECT at FROM last)
             ),
             resumes AS (
-                SELECT MIN(o.ts) AS ts
+                SELECT MIN(o.at) AS ts
                   FROM ok o, last_answerable_wall w
-                 WHERE o.ts > w.ts
+                 WHERE o.at > w.at
             )
             SELECT
                 -- FLOOR, not a bare cast: a cast rounds to the nearest second,
@@ -960,15 +961,15 @@ impl LlmUsageStore {
                 -- starts *after* the row it was told about and loses it —
                 -- `spent_since` dropped the newest success half the time,
                 -- which reads as a window that served nothing.
-                (SELECT FLOOR(EXTRACT(EPOCH FROM ts))::BIGINT FROM last) AS last_ok_unix,
-                (SELECT FLOOR(EXTRACT(EPOCH FROM ts))::BIGINT FROM wall) AS last_quota_refusal_unix,
+                (SELECT FLOOR(EXTRACT(EPOCH FROM at))::BIGINT FROM last) AS last_ok_unix,
+                (SELECT FLOOR(EXTRACT(EPOCH FROM at))::BIGINT FROM wall) AS last_quota_refusal_unix,
                 -- The latest instant serving resumed after a wall bounds when
                 -- that window's quota returned. An upstream that names no
                 -- reset (kimi's weekly 403 names only the window's length)
                 -- leaves no other observation of it, and the wall itself is
                 -- not one: the allowance can run out on the window's first
                 -- day.
-                (SELECT FLOOR(EXTRACT(EPOCH FROM MAX(ts)))::BIGINT
+                (SELECT FLOOR(EXTRACT(EPOCH FROM MAX(at)))::BIGINT
                    FROM resumes) AS last_resume_unix,
                 -- Measured around the refusal, and only around it: that row is
                 -- the one observation of the allowance running out. There is no
@@ -979,15 +980,17 @@ impl LlmUsageStore {
                 -- NULL in the same row.
                 COALESCE(
                     (SELECT SUM(o.tokens) FROM ok o, wall w
-                      WHERE w.ts IS NOT NULL
-                        AND o.ts > w.ts - make_interval(secs => $2)
-                        AND o.ts <= w.ts),
+                      WHERE w.at IS NOT NULL
+                        AND o.at > w.at - make_interval(secs => $2)
+                        AND o.at <= w.at),
                     0
                 )::BIGINT AS burned_window_tokens
-            "#
-        ))
+            "#,
+        )
         .bind(upstream)
         .bind(window_secs as f64)
+        .bind(ok_word)
+        .bind(wall_word)
         .fetch_one(&self.pool)
         .await?;
         Ok(UpstreamWindowReading {
@@ -1012,20 +1015,8 @@ impl LlmUsageStore {
         since_unix: i64,
         until_unix: i64,
     ) -> anyhow::Result<u64> {
-        let ok_word = UsageResult::Ok.as_str();
-        let row = sqlx::query(&format!(
-            "SELECT COALESCE(SUM(tokens_input + tokens_output), 0)::BIGINT AS tokens
-               FROM {LEDGER_TABLE}
-              WHERE upstream = $1 AND result = '{ok_word}'
-                AND ts > to_timestamp($2::DOUBLE PRECISION)
-                AND ts <= to_timestamp($3::DOUBLE PRECISION)"
-        ))
-        .bind(upstream)
-        .bind(since_unix as f64)
-        .bind(until_unix as f64)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(row.get::<i64, _>("tokens").max(0) as u64)
+        self.burned_between_from_stream(upstream, since_unix, until_unix)
+            .await
     }
 
     /// Durably remember an upstream's measured window.
@@ -1124,18 +1115,7 @@ impl LlmUsageStore {
     /// boundary — the same pass cannot answer both without being told a fact it
     /// is the one computing.
     pub async fn spent_since(&self, upstream: &str, since_unix: i64) -> anyhow::Result<u64> {
-        let ok_word = UsageResult::Ok.as_str();
-        let row = sqlx::query(&format!(
-            "SELECT COALESCE(SUM(tokens_input + tokens_output), 0)::BIGINT AS tokens
-               FROM {LEDGER_TABLE}
-              WHERE upstream = $1 AND result = '{ok_word}'
-                AND ts >= to_timestamp($2::DOUBLE PRECISION)"
-        ))
-        .bind(upstream)
-        .bind(since_unix as f64)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(row.get::<i64, _>("tokens").max(0) as u64)
+        self.spent_since_from_stream(upstream, since_unix).await
     }
 
     /// Tokens the whole ledger spent from `since_unix` onwards, in total and
@@ -1246,37 +1226,7 @@ impl LlmUsageStore {
     pub async fn spend_by_upstream_and_actor(
         &self,
     ) -> anyhow::Result<Vec<cog_core::UpstreamActorSpend>> {
-        let rows = sqlx::query(&format!(
-            "SELECT upstream,
-                    api_style,
-                    actor,
-                    COALESCE(SUM(tokens_input), 0)::BIGINT  AS tokens_input,
-                    COALESCE(SUM(tokens_output), 0)::BIGINT AS tokens_output,
-                    COALESCE(SUM(tokens_cached), 0)::BIGINT AS tokens_cached,
-                    -- 不包 COALESCE：整组都没量到时它必须是 NULL，而不是 0。
-                    -- 0 是一个读数（标了断点、上游写了零字节），NULL 是「这一组
-                    -- 没人量过」，两种形状在度量面上要走不同的路。
-                    SUM(tokens_cache_created)::BIGINT AS tokens_cache_created
-               FROM {ROLLUP_TABLE}
-              GROUP BY upstream, api_style, actor
-              ORDER BY upstream, api_style, actor"
-        ))
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .iter()
-            .map(|row| cog_core::UpstreamActorSpend {
-                upstream: row.get::<String, _>("upstream"),
-                api_style: row.get::<String, _>("api_style"),
-                actor: row.get::<String, _>("actor"),
-                input: row.get::<i64, _>("tokens_input").max(0) as u64,
-                output: row.get::<i64, _>("tokens_output").max(0) as u64,
-                cached: row.get::<i64, _>("tokens_cached").max(0) as u64,
-                cache_created: row
-                    .get::<Option<i64>, _>("tokens_cache_created")
-                    .map(|n| n.max(0) as u64),
-            })
-            .collect())
+        self.spend_by_upstream_and_actor_from_stream().await
     }
 
     /// 一段对话在账上花了多少，`None` 是「这一格里没有任何一行」。
@@ -1293,65 +1243,7 @@ impl LlmUsageStore {
     /// 归属；它一个 token 都没花，漏掉它不改变任何合计。那段对话被拒过几次由拒绝
     /// 本身在发生的那一刻告诉屏幕。
     pub async fn spend_for_session(&self, session: &str) -> anyhow::Result<Option<SessionSpend>> {
-        let totals = sqlx::query(&format!(
-            "SELECT COUNT(*)::BIGINT AS rows,
-                    COALESCE(SUM(tokens_input), 0)::BIGINT AS tokens_input,
-                    COALESCE(SUM(tokens_cached), 0)::BIGINT AS tokens_cached,
-                    COALESCE(SUM(tokens_output), 0)::BIGINT AS tokens_output,
-                    COUNT(*) FILTER (WHERE cost_micros IS NULL OR price_book IS NULL
-                                            OR price_book = '')::BIGINT AS unpriced
-               FROM {LEDGER_TABLE}
-              WHERE session_id = $1"
-        ))
-        .bind(session)
-        .fetch_one(&self.pool)
-        .await?;
-        let rows: i64 = totals.get("rows");
-        if rows == 0 {
-            return Ok(None);
-        }
-        let money_rows = sqlx::query(&format!(
-            "SELECT price_book, SUM(cost_micros)::BIGINT AS cost, COUNT(*)::BIGINT AS priced
-               FROM {LEDGER_TABLE}
-              WHERE session_id = $1 AND cost_micros IS NOT NULL
-                AND price_book IS NOT NULL AND price_book <> ''
-              GROUP BY price_book"
-        ))
-        .bind(session)
-        .fetch_all(&self.pool)
-        .await?;
-        // 两条价目可以共用一个币种（同一币种的两次改价），读的人要的是一个币种一个
-        // 数；分开列出来会把「这段对话花了多少人民币」变成一次加法练习。
-        let mut by_currency: std::collections::BTreeMap<String, (i64, u64)> = Default::default();
-        for row in money_rows {
-            let book: String = row.get("price_book");
-            // 价目名是 `币种@版本`；空串进不来（上面两条查询都把空价目本算作
-            // 「没定价」），真进来了也只是原样列出来，不猜一个币种。
-            let currency = match book.split_once('@') {
-                Some((currency, _)) if !currency.is_empty() => currency.to_string(),
-                _ => book.clone(),
-            };
-            let cost: i64 = row.get("cost");
-            let priced: i64 = row.get("priced");
-            let cell = by_currency.entry(currency).or_default();
-            cell.0 = cell.0.saturating_add(cost);
-            cell.1 = cell.1.saturating_add(priced.max(0) as u64);
-        }
-        Ok(Some(SessionSpend {
-            calls: rows.max(0) as u64,
-            tokens_input: totals.get::<i64, _>("tokens_input").max(0) as u64,
-            tokens_cached: totals.get::<i64, _>("tokens_cached").max(0) as u64,
-            tokens_output: totals.get::<i64, _>("tokens_output").max(0) as u64,
-            money: by_currency
-                .into_iter()
-                .map(|(currency, (cost_micros, priced_calls))| SessionMoney {
-                    currency,
-                    cost_micros,
-                    priced_calls,
-                })
-                .collect(),
-            unpriced_calls: totals.get::<i64, _>("unpriced").max(0) as u64,
-        }))
+        self.spend_for_session_from_stream(session).await
     }
 
     /// 一组任务各自花了多少 token。
@@ -1363,28 +1255,7 @@ impl LlmUsageStore {
     /// `result` 不过滤：失败的上游调用照样烧掉了输入 token，把它排除会让实际
     /// 成本偏低，而成本绩效只会在这一侧虚高。
     pub async fn spend_by_task(&self, task_ids: &[String]) -> anyhow::Result<Vec<(String, u64)>> {
-        if task_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let rows = sqlx::query(&format!(
-            "SELECT task_id, COALESCE(SUM(tokens_input + tokens_output), 0)::BIGINT AS tokens
-               FROM {LEDGER_TABLE}
-              WHERE task_id = ANY($1)
-              GROUP BY task_id
-              ORDER BY task_id"
-        ))
-        .bind(task_ids)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|row| {
-                (
-                    row.get::<String, _>("task_id"),
-                    row.get::<i64, _>("tokens").max(0) as u64,
-                )
-            })
-            .collect())
+        self.spend_by_task_from_stream(task_ids).await
     }
 
     /// 从 `since_unix` 起按人汇总的花销，`(person, tokens)`。
@@ -1705,50 +1576,7 @@ impl LlmUsageStore {
         &self,
         since_unix: i64,
     ) -> anyhow::Result<Vec<(String, u64)>> {
-        let refused = cog_core::UsageResult::RefusedByOwnerBudget.as_str();
-        let rows = sqlx::query(&format!(
-            "SELECT person, COUNT(*)::BIGINT AS refusals FROM (
-                 SELECT COALESCE(NULLIF(u.owner_id, ''), a.person, t.person) AS person
-                   FROM {LEDGER_TABLE} u
-                   LEFT JOIN LATERAL (
-                        SELECT NULLIF(x.person, '') AS person
-                          FROM task_attempt x
-                         WHERE x.task_id = u.task_id
-                           AND x.started_at IS NOT NULL
-                           AND u.ts >= x.started_at
-                           AND (x.ended_at IS NULL OR u.ts <= x.ended_at)
-                         ORDER BY x.attempt_no DESC
-                         LIMIT 1
-                   ) a ON TRUE
-                   LEFT JOIN LATERAL (
-                        SELECT NULLIF(d.submitted_by, '') AS person
-                          FROM {TASK_GRAPH_TABLE} d
-                         WHERE d.task_id = u.task_id
-                         ORDER BY d.rev DESC
-                         LIMIT 1
-                   ) t ON TRUE
-                  WHERE u.ts >= to_timestamp($1::DOUBLE PRECISION)
-                    AND u.result = $2
-                    AND u.refused_scope = $3
-             ) s
-             WHERE person IS NOT NULL
-             GROUP BY person
-             ORDER BY person"
-        ))
-        .bind(since_unix as f64)
-        .bind(refused)
-        .bind(cog_core::QuotaScope::User.as_str())
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|row| {
-                (
-                    row.get::<String, _>("person"),
-                    row.get::<i64, _>("refusals").max(0) as u64,
-                )
-            })
-            .collect())
+        self.refusals_by_person_since_from_stream(since_unix).await
     }
 
     /// 今天这个租户被自己的上限拒了几发，`(workspace_id, refusals)`。
@@ -1762,40 +1590,8 @@ impl LlmUsageStore {
         &self,
         since_unix: i64,
     ) -> anyhow::Result<Vec<(String, u64)>> {
-        let refused = cog_core::UsageResult::RefusedByOwnerBudget.as_str();
-        let rows = sqlx::query(&format!(
-            "SELECT workspace_id, COUNT(*)::BIGINT AS refusals FROM (
-                 SELECT t.workspace_id AS workspace_id
-                   FROM {LEDGER_TABLE} u
-                   JOIN LATERAL (
-                        SELECT d.workspace_id
-                          FROM {TASK_GRAPH_TABLE} d
-                         WHERE d.task_id = u.task_id
-                         ORDER BY d.rev DESC
-                         LIMIT 1
-                   ) t ON TRUE
-                  WHERE u.ts >= to_timestamp($1::DOUBLE PRECISION)
-                    AND u.result = $2
-                    AND u.refused_scope = $3
-             ) s
-             WHERE workspace_id IS NOT NULL AND workspace_id <> ''
-             GROUP BY workspace_id
-             ORDER BY workspace_id"
-        ))
-        .bind(since_unix as f64)
-        .bind(refused)
-        .bind(cog_core::QuotaScope::Workspace.as_str())
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|row| {
-                (
-                    row.get::<String, _>("workspace_id"),
-                    row.get::<i64, _>("refusals").max(0) as u64,
-                )
-            })
-            .collect())
+        self.refusals_by_workspace_since_from_stream(since_unix)
+            .await
     }
 
     /// 今天整个平台花掉多少 token，一个数。
@@ -1809,15 +1605,7 @@ impl LlmUsageStore {
     /// 三个格子判的是同一本账，混进第三种口径会让「全局还剩多少」与「个人剩多少」
     /// 相加对不上，而这两个数正是操作者会并排看的那一对。
     pub async fn spend_total_since(&self, since_unix: i64) -> anyhow::Result<u64> {
-        let row: (i64,) = sqlx::query_as(&format!(
-            "SELECT COALESCE(SUM(tokens_input + tokens_output), 0)::BIGINT
-               FROM {LEDGER_TABLE}
-              WHERE ts >= to_timestamp($1::DOUBLE PRECISION)"
-        ))
-        .bind(since_unix as f64)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(row.0.max(0) as u64)
+        self.spend_total_since_from_stream(since_unix).await
     }
 
     /// 今天全局上限拒了几发。
@@ -1825,19 +1613,7 @@ impl LlmUsageStore {
     /// 与按人/按租户两份同一批行，筛的是 `refused_scope = 'global'`——结果词
     /// 一级一个，拒绝行自己记得是哪一级咬到的，所以这里不需要再折叠一次身份。
     pub async fn refusals_total_since(&self, since_unix: i64) -> anyhow::Result<u64> {
-        let row: (i64,) = sqlx::query_as(&format!(
-            "SELECT COUNT(*)::BIGINT
-               FROM {LEDGER_TABLE}
-              WHERE ts >= to_timestamp($1::DOUBLE PRECISION)
-                AND result = $2
-                AND refused_scope = $3"
-        ))
-        .bind(since_unix as f64)
-        .bind(cog_core::UsageResult::RefusedByOwnerBudget.as_str())
-        .bind(cog_core::QuotaScope::Global.as_str())
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(row.0.max(0) as u64)
+        self.refusals_total_since_from_stream(since_unix).await
     }
 
     /// 这件活算在谁头上、跑在哪个租户里，任务图里那一个答案。
@@ -1854,23 +1630,7 @@ impl LlmUsageStore {
         &self,
         task_id: &str,
     ) -> anyhow::Result<Option<cog_core::TaskAttribution>> {
-        // 取最新一版定义，与两个汇总读同一条规则：同一个 id 可能被搬过工作区，
-        // 而这几处要是各读一版，就会出现「按 A 记了花销、按 B 判了额度」。
-        let row = sqlx::query(
-            "SELECT NULLIF(submitted_by, '') AS person,
-                    NULLIF(workspace_id, '') AS workspace_id
-               FROM task_defined
-              WHERE task_id = $1
-              ORDER BY rev DESC
-              LIMIT 1",
-        )
-        .bind(task_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|r| cog_core::TaskAttribution {
-            submitter: r.get::<Option<String>, _>("person"),
-            workspace_id: r.get::<Option<String>, _>("workspace_id"),
-        }))
+        self.task_attribution_from_stream(task_id).await
     }
 
     /// 同一窗口里**归不到任何一件任务**的用量合计。
@@ -1892,19 +1652,7 @@ impl LlmUsageStore {
         since: DateTime<Utc>,
         until: DateTime<Utc>,
     ) -> anyhow::Result<u64> {
-        let row = sqlx::query(&format!(
-            "SELECT COALESCE(SUM(u.tokens_input + u.tokens_output), 0)::BIGINT AS tokens
-               FROM {LEDGER_TABLE} u
-              WHERE u.ts >= $1 AND u.ts < $2
-                AND (u.task_id IS NULL
-                     OR NOT EXISTS (SELECT 1 FROM {TASK_GRAPH_TABLE} t
-                                     WHERE t.task_id = u.task_id))"
-        ))
-        .bind(since)
-        .bind(until)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(row.get::<i64, _>("tokens").max(0) as u64)
+        self.unattributed_between_from_stream(since, until).await
     }
 
     /// How the calls in `[since, until)` ended, one line per `(result,
@@ -1926,29 +1674,7 @@ impl LlmUsageStore {
         since: DateTime<Utc>,
         until: DateTime<Utc>,
     ) -> anyhow::Result<Vec<cog_core::OutcomeCount>> {
-        let rows = sqlx::query(&format!(
-            r#"
-            SELECT result,
-                   COALESCE(refusal_kind, '') AS refusal_kind,
-                   COUNT(*)::BIGINT AS calls
-            FROM {LEDGER_TABLE}
-            WHERE ts >= $1 AND ts < $2
-            GROUP BY result, COALESCE(refusal_kind, '')
-            ORDER BY COUNT(*) DESC, result, COALESCE(refusal_kind, '')
-            "#
-        ))
-        .bind(since)
-        .bind(until)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .iter()
-            .map(|r| cog_core::OutcomeCount {
-                result: r.get("result"),
-                refusal_kind: r.get("refusal_kind"),
-                calls: r.get("calls"),
-            })
-            .collect())
+        self.outcomes_between_from_stream(since, until).await
     }
 
     /// How many of the successful calls in `[since, until)` carried a usage
@@ -1968,28 +1694,7 @@ impl LlmUsageStore {
         since: DateTime<Utc>,
         until: DateTime<Utc>,
     ) -> anyhow::Result<Vec<cog_core::MeteringCount>> {
-        let ok_word = UsageResult::Ok.as_str();
-        let rows = sqlx::query(&format!(
-            r#"
-            SELECT COALESCE(usage_outcome, '') AS outcome,
-                   COUNT(*)::BIGINT AS calls
-            FROM {LEDGER_TABLE}
-            WHERE ts >= $1 AND ts < $2 AND result = '{ok_word}'
-            GROUP BY COALESCE(usage_outcome, '')
-            ORDER BY COUNT(*) DESC, COALESCE(usage_outcome, '')
-            "#
-        ))
-        .bind(since)
-        .bind(until)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .iter()
-            .map(|r| cog_core::MeteringCount {
-                outcome: r.get("outcome"),
-                calls: r.get("calls"),
-            })
-            .collect())
+        self.metering_between_from_stream(since, until).await
     }
 
     /// The savings the call sites recorded in `[since, until)`.
@@ -2050,18 +1755,7 @@ impl LlmUsageStore {
     /// job starting — nothing was sent — and counting them would let a paced
     /// job slip through on its own second attempt.
     pub async fn task_has_started(&self, task: &str) -> anyhow::Result<bool> {
-        let ok_word = UsageResult::Ok.as_str();
-        let error_word = UsageResult::Error.as_str();
-        let row = sqlx::query(&format!(
-            "SELECT EXISTS(
-                 SELECT 1 FROM {LEDGER_TABLE}
-                  WHERE task_id = $1 AND result IN ('{ok_word}', '{error_word}')
-             ) AS started"
-        ))
-        .bind(task)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(row.get("started"))
+        self.task_has_started_from_stream(task).await
     }
 
     /// A job's whole cost at a quantile, from `result = 'ok'` rows grouped by
@@ -2089,35 +1783,7 @@ impl LlmUsageStore {
         days: i64,
         quantile: f64,
     ) -> anyhow::Result<Option<(u64, u64, i64)>> {
-        let ok_word = UsageResult::Ok.as_str();
-        let row = sqlx::query(&format!(
-            r#"
-            SELECT PERCENTILE_CONT($2) WITHIN GROUP (ORDER BY total) AS cost,
-                   COUNT(*)::BIGINT AS jobs,
-                   COALESCE(EXTRACT(EPOCH FROM MIN(oldest))::BIGINT, 0) AS oldest_unix
-              FROM (SELECT task_id, SUM(tokens_input + tokens_output)::BIGINT AS total,
-                           MIN(ts) AS oldest
-                      FROM {LEDGER_TABLE}
-                     WHERE result = '{ok_word}' AND task_id IS NOT NULL
-                       AND ts > NOW() - make_interval(days => $1)
-                     GROUP BY task_id) jobs
-            "#
-        ))
-        .bind(days as i32)
-        .bind(quantile)
-        .fetch_one(&self.pool)
-        .await?;
-        // The population travels with the percentile: `PERCENTILE_CONT` answers
-        // with a plausible number over three jobs exactly as it does over three
-        // hundred, and a reader handed the cost alone cannot tell which one it
-        // is looking at. `COUNT(*)` and `MIN(ts)` over the same subquery are the
-        // same measurement, taken in the same statement so the three cannot
-        // disagree.
-        let jobs = row.get::<i64, _>("jobs").max(0) as u64;
-        let oldest_unix = row.get::<i64, _>("oldest_unix");
-        Ok(row
-            .get::<Option<f64>, _>("cost")
-            .map(|v| (v.max(0.0) as u64, jobs, oldest_unix)))
+        self.task_cost_quantile_from_stream(days, quantile).await
     }
 
     /// The window's token composition, grouped by `(actor, origin, upstream,
@@ -2135,28 +1801,42 @@ impl LlmUsageStore {
         since: DateTime<Utc>,
         until: DateTime<Utc>,
     ) -> anyhow::Result<Vec<ActorSpend>> {
-        let ok_word = UsageResult::Ok.as_str();
-        let rows = sqlx::query(&format!(
+        self.usage_by_actor_from_stream(since, until).await
+    }
+
+    /// 同一个窗口，**从事件流算**：行的读法在这里退休。
+    ///
+    /// 口径与行的读法逐条对齐：`failed_calls` 仍是「`result <> ok` 的调用」，
+    /// `tokens_cache_created` 只要组里有一笔没报就是 NULL（不是 0），
+    /// `avg_latency_ms` 只对报了时长的调用取平均。
+    pub async fn usage_by_actor_from_stream(
+        &self,
+        since: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> anyhow::Result<Vec<ActorSpend>> {
+        let rows = sqlx::query(
             r#"
-            SELECT actor, origin, upstream, api_style,
+            SELECT actor,
+                   COALESCE(usage_origin, 'unknown') AS origin,
+                   COALESCE(upstream_name, '-') AS upstream,
+                   COALESCE(api_style, '-') AS api_style,
                    COUNT(*) AS calls,
-                   COUNT(*) FILTER (WHERE result <> '{ok_word}') AS failed_calls,
-                   COALESCE(SUM(tokens_input), 0)::BIGINT  AS tokens_input,
-                   COALESCE(SUM(tokens_output), 0)::BIGINT AS tokens_output,
-                   COALESCE(SUM(tokens_cached), 0)::BIGINT AS tokens_cached,
-                   -- 不套 COALESCE：这一格的 NULL 是「没人报」，与「报了零」不同。
-                   -- 组里只要有一行没报，整组的答案就是「没量过」——把报了的那几行
-                   -- 加起来会得到一个像模像样的数，而它其实只盖住了这个组的一部分。
-                   CASE WHEN COUNT(*) > COUNT(tokens_cache_created) THEN NULL
-                        ELSE SUM(tokens_cache_created)::BIGINT END
-                                                          AS tokens_cache_created,
-                   COALESCE(AVG(latency_ms), 0)::BIGINT    AS avg_latency_ms
-            FROM {LEDGER_TABLE}
-            WHERE ts >= $1 AND ts < $2
-            GROUP BY actor, origin, upstream, api_style
-            ORDER BY actor, origin, upstream, api_style
-            "#
-        ))
+                   COUNT(*) FILTER (WHERE call_result IS DISTINCT FROM 'ok') AS failed_calls,
+                   COALESCE(SUM(COALESCE(input_tokens, 0)), 0)::BIGINT  AS tokens_input,
+                   COALESCE(SUM(COALESCE(output_tokens, 0)), 0)::BIGINT AS tokens_output,
+                   COALESCE(SUM(COALESCE(cached_tokens, 0)), 0)::BIGINT AS tokens_cached,
+                   CASE WHEN COUNT(*) > COUNT(cache_created_tokens) THEN NULL
+                        ELSE SUM(cache_created_tokens)::BIGINT END
+                                                        AS tokens_cache_created,
+                   COALESCE(AVG(
+                       (NULLIF(attributes, '')::jsonb ->> 'latency_ms')::BIGINT), 0
+                   )::BIGINT                               AS avg_latency_ms
+              FROM cogneva_event
+             WHERE kind = 'llm_call' AND at >= $1 AND at < $2
+             GROUP BY actor, usage_origin, upstream_name, api_style
+             ORDER BY actor, usage_origin, upstream_name, api_style
+            "#,
+        )
         .bind(since)
         .bind(until)
         .fetch_all(&self.pool)
@@ -2197,59 +1877,7 @@ impl LlmUsageStore {
         since: DateTime<Utc>,
         until: DateTime<Utc>,
     ) -> anyhow::Result<cog_core::PricedSpend> {
-        let ok_word = UsageResult::Ok.as_str();
-        let covered = sqlx::query(&format!(
-            "SELECT MIN(ts) AS covered_since, MAX(ts) AS covered_until \
-             FROM {LEDGER_TABLE} WHERE ts >= $1 AND ts < $2"
-        ))
-        .bind(since)
-        .bind(until)
-        .fetch_one(&self.pool)
-        .await?;
-        let rows = sqlx::query(&format!(
-            r#"
-            SELECT actor, origin, upstream, api_style, price_book,
-                   COUNT(*) AS calls,
-                   COUNT(*) FILTER (WHERE result <> '{ok_word}') AS failed_calls,
-                   COALESCE(SUM(tokens_input), 0)::BIGINT  AS tokens_input,
-                   COALESCE(SUM(tokens_cached), 0)::BIGINT AS tokens_cached,
-                   COALESCE(SUM(tokens_output), 0)::BIGINT AS tokens_output,
-                   -- 不套 COALESCE：一组全是 NULL 时 SUM 就是 NULL，而那一格
-                   -- 的意思是「这些调用没算过价」，不是「没花钱」。
-                   SUM(cost_micros)::BIGINT AS cost_micros,
-                   COUNT(cost_micros) AS priced_calls
-            FROM {LEDGER_TABLE}
-            WHERE ts >= $1 AND ts < $2
-            GROUP BY actor, origin, upstream, api_style, price_book
-            ORDER BY SUM(cost_micros) DESC NULLS LAST, calls DESC,
-                     actor, origin, upstream, api_style
-            "#
-        ))
-        .bind(since)
-        .bind(until)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(cog_core::PricedSpend {
-            covered_since: covered.get::<Option<DateTime<Utc>>, _>("covered_since"),
-            covered_until: covered.get::<Option<DateTime<Utc>>, _>("covered_until"),
-            rows: rows
-                .iter()
-                .map(|r| cog_core::PricedSpendRow {
-                    actor: r.get("actor"),
-                    origin: r.get("origin"),
-                    upstream: r.get("upstream"),
-                    api_style: r.get("api_style"),
-                    price_book: r.get("price_book"),
-                    calls: r.get("calls"),
-                    failed_calls: r.get("failed_calls"),
-                    tokens_input: r.get("tokens_input"),
-                    tokens_cached: r.get("tokens_cached"),
-                    tokens_output: r.get("tokens_output"),
-                    cost_micros: r.get("cost_micros"),
-                    priced_calls: r.get("priced_calls"),
-                })
-                .collect(),
-        })
+        self.priced_spend_between_from_stream(since, until).await
     }
 
     /// 一台上游在某个窗口里被烧掉的 token，**从事件流算**。
@@ -2676,10 +2304,24 @@ impl LlmUsageStore {
     /// zero when idle, which is what makes a dead upstream period
     /// distinguishable from a period the fold did not run.
     pub async fn known_combos(&self) -> anyhow::Result<Vec<(String, String, String, String)>> {
-        let rows = sqlx::query(&format!(
-            "SELECT DISTINCT actor, origin, upstream, api_style FROM {LEDGER_TABLE} \
-             ORDER BY actor, origin, upstream, api_style"
-        ))
+        self.known_combos_from_stream().await
+    }
+
+    /// 同一份词表，从事件流取：行停写之后，词表本身也只有流上有。
+    ///
+    /// 取值与行的读法同一套归一（缺来源记 `unknown`、缺上游记 `-`），否则同一个
+    /// 组合在切换前后会成为两个不同的键，空闲窗口就会落两份零行。
+    pub async fn known_combos_from_stream(
+        &self,
+    ) -> anyhow::Result<Vec<(String, String, String, String)>> {
+        let rows = sqlx::query(
+            "SELECT DISTINCT actor, \
+                    COALESCE(usage_origin, 'unknown') AS origin, \
+                    COALESCE(upstream_name, '-') AS upstream, \
+                    COALESCE(api_style, '-') AS api_style \
+               FROM cogneva_event WHERE kind = 'llm_call' \
+              ORDER BY 1, 2, 3, 4",
+        )
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
@@ -2829,10 +2471,11 @@ impl LlmUsageStore {
     /// The oldest row the ledger holds, or `None` when it is empty. The
     /// backfill walks down to this: everything the ledger still keeps is what
     /// the fold has to be able to answer for before any of it is retired.
-    pub async fn oldest_ledger_ts(&self) -> anyhow::Result<Option<DateTime<Utc>>> {
-        let row = sqlx::query(&format!("SELECT MIN(ts) AS oldest FROM {LEDGER_TABLE}"))
-            .fetch_optional(&self.pool)
-            .await?;
+    pub async fn oldest_call_event_ts(&self) -> anyhow::Result<Option<DateTime<Utc>>> {
+        let row =
+            sqlx::query("SELECT MIN(at) AS oldest FROM cogneva_event WHERE kind = 'llm_call'")
+                .fetch_optional(&self.pool)
+                .await?;
         Ok(row.and_then(|r| r.get::<Option<DateTime<Utc>>, _>("oldest")))
     }
 
