@@ -222,6 +222,15 @@ CREATE INDEX IF NOT EXISTS idx_task_defined_face
 CREATE INDEX IF NOT EXISTS idx_task_defined_venue
             ON task_defined(workspace_id, venue)
 ;
+-- 与迁移 138 的两条同形：全新安装与升级路径必须建出同一本账本
+-- （`task_ledger_ddl_matches_the_migration` 逐条比）。少了它们，只升级的库
+-- 有覆盖索引、全新安装的没有，任务图的两条读数在一种安装上退回排序。
+CREATE INDEX IF NOT EXISTS idx_task_defined_workspace_task_rev
+            ON task_defined (workspace_id, task_id, rev DESC)
+;
+CREATE INDEX IF NOT EXISTS idx_task_transition_task_seq_state
+            ON task_transition (task_id, seq DESC) INCLUDE (to_state)
+;
 -- Which person's daily allowance a task's spend lands on is asked once per
 -- proxied call, so it is an index and not a scan.
 CREATE INDEX IF NOT EXISTS idx_task_defined_submitted_by
