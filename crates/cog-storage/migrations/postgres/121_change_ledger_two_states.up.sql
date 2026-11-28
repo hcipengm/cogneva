@@ -18,8 +18,20 @@
 --
 -- 之后加一条 CHECK：再出现第三个词，写入当场失败，而不是让某个读的地方自己猜。
 
+-- 那两条旧约束是「一键一词」年代的：`retire_reason` 只许在 `retired` 上出现。
+-- 归并成两个词之后，被归并的那些行仍带着「当初为什么放掉」的理由，所以先把那条
+-- 约束换成允许它在 `pending`/`landed` 上出现的形状，再改数据——不改约束时这条
+-- UPDATE 在第一条 retired 行上就违约束（2026-11-28 现网实测：迁移 121 让新镜像
+-- 起不来，原因就是 `change_ledger_retired_reason_check`）。
+ALTER TABLE change_ledger DROP CONSTRAINT IF EXISTS change_ledger_retired_reason_check;
+ALTER TABLE change_ledger DROP CONSTRAINT IF EXISTS change_ledger_state_check;
+
 UPDATE change_ledger SET state = 'pending'
  WHERE state IN ('retired', 'undecided', 'conflict', 'partial');
+
+ALTER TABLE change_ledger
+  ADD CONSTRAINT change_ledger_retired_reason_check
+  CHECK (retire_reason IS NULL OR state IN ('pending', 'landed'));
 
 DO $$
 BEGIN
