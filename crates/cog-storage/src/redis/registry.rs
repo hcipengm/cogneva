@@ -620,7 +620,7 @@ pub fn fold_roster(
             continue;
         }
         match *kind {
-            "employee_number_allocated" => {
+            cog_core::contract::employee_events::NUMBER_ALLOCATED => {
                 let number = attributes.get("number").and_then(|v| v.as_u64());
                 let mut row = rows
                     .remove(&id)
@@ -647,7 +647,7 @@ pub fn fold_roster(
                     }
                 }
             }
-            "employee_retired" => {
+            cog_core::contract::employee_events::RETIRED => {
                 if let Some(row) = rows.get_mut(&id) {
                     if let Some(object) = row.as_object_mut() {
                         object.insert("retired_at".into(), serde_json::json!(at.to_rfc3339()));

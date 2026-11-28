@@ -56,7 +56,7 @@ pub async fn archive_all(
     loop {
         let Some(outcome) = cog_storage::observability_event_cap::archive_batch(
             pool,
-            "cog_observability_events",
+            cog_storage::observability_event_cap::EVENTS_TABLE,
             backend,
             prefix,
             cutoff,

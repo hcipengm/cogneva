@@ -126,7 +126,7 @@ pub(crate) async fn observe_append(
     let Some(metrics) = metrics else {
         return;
     };
-    let labels = HashMap::from([("kind".to_string(), kind.to_string())]);
+    let labels = HashMap::from([(crate::LABEL_KIND.to_string(), kind.to_string())]);
     if let Err(e) = metrics
         .record_histogram(cog_core::metric_names::EVENT_APPEND_SECONDS, secs, labels)
         .await

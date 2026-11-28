@@ -13,6 +13,9 @@ use crate::common::rust_production::{production_text, production_texts};
 const NOT_PLATFORM_RECORDS: &[&str] = &[
     "crates/bootstrap/src/",
     "crates/cog-memory/src/schema_backend.rs",
+    // 与 `schema.json` 同一种东西：记忆子系统自己的数据文件（`summary.json`），
+    // 只在没有持久库的进程里用作重启后的回读，不是「用标题/摘要/状态拼出来的记录」。
+    "crates/cog-memory/src/vector_summary_backend.rs",
 ];
 
 #[test]

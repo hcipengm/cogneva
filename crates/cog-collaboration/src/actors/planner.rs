@@ -242,6 +242,8 @@ impl PlannerActor {
     ///
     /// 不新增条目、不改终态：答案里没有的条目保持原样，答案里空着的格也保持原样——
     /// 把「没读到」写成空差距，会让一条没做完的活读成做完。
+    // prompt: fixed — 三格补读的问答形状（`items` 的 id/now/gap）由本函数解析，
+    // 换了形状这里读不到，差距会静默保持原样。
     async fn fill_readings(&self, task: &Task, output: &mut PlannerOutput) {
         if output.items.is_empty() {
             return;

@@ -167,7 +167,7 @@ pub async fn rebuild_chat_turns(
             }
         }
         match kind.as_str() {
-            "message_sent" => match attributes
+            cog_core::contract::message_events::MESSAGE_SENT => match attributes
                 .get("kind")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
@@ -268,7 +268,7 @@ pub async fn rebuild_chat_turns(
     .map_err(|e| SFError::Database(format!("read the goals of {session}: {e}")))?;
     let mut goal_of: std::collections::HashMap<String, String> = Default::default();
     for row in goals {
-        let identity: Option<String> = row.get("intent_id");
+        let identity: Option<String> = row.get(cog_core::contract::intent_events::INTENT_ID_KEY);
         let goal: Option<String> = row.get("goal_id");
         if let (Some(identity), Some(goal)) = (identity, goal) {
             goal_of.insert(identity, goal);
