@@ -112,7 +112,7 @@ async fn backfill_once(store: &LlmUsageStore) -> anyhow::Result<u64> {
         // windows, and there is no boundary to walk down from.
         return Ok(0);
     };
-    let Some(floor) = store.oldest_ledger_ts().await? else {
+    let Some(floor) = store.oldest_call_event_ts().await? else {
         return Ok(0);
     };
     let windows = windows_before(first, floor, WINDOW_SECS, BACKFILL_WINDOWS_PER_PASS);
