@@ -186,6 +186,7 @@ impl AgentManager for MockAgentManager {
             // planner / moderator / anything else
             _ => serde_json::json!({
                 "summary": "mock plan",
+                "definition": "这份活是给一件小东西写出可读的结果；写出、跑通、说得清就算做完。",
                 "plan": {"approach": "mock"},
                 "sub_tasks": [
                     {"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": [],
@@ -398,11 +399,13 @@ async fn generator_applies_self_review_revision() {
 async fn planner_applies_self_review_revision() {
     let original = serde_json::json!({
         "summary": "original plan",
+        "definition": "这一类的定义：一小段可读的结果；写出并跑通算做完。",
         "plan": {},
         "sub_tasks": [],
     });
     let revised = serde_json::json!({
         "summary": "revised plan",
+        "definition": "这一类的定义：一小段可读的结果；写出并跑通算做完。",
         "plan": {"approach": "better"},
         "sub_tasks": [
             {"id": "t1", "name": "Revised Task", "task_type": "generate", "input": {}, "blocked_by": []}
