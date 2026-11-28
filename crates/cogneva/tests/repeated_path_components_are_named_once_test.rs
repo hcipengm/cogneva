@@ -45,7 +45,12 @@ use common::rust_production::{production_sources, relative_name, sources_of_tree
 ///
 /// 每一条写的是「为什么它们同形却不是一段路径」。没有写进这里的一律当缺陷：
 /// 要么让第二处引用第一处的常量，要么在这里说明理由。
-const SAME_PATH_DIFFERENT_THING: &[(&str, &str, &str)] = &[];
+const SAME_PATH_DIFFERENT_THING: &[(&str, &str, &str)] = &[(
+    "cog-core",
+    "/",
+    "两处都不是路径组件：`fs_size.rs` 拿它当显示名的分隔符，`principle_bundle.rs` \
+     拿它把前两段连成 crate 前缀；同形的是分隔符本身，不是某一段路径",
+)];
 
 /// 普查下限：测到的那一天是 123 个组件、16 个 crate。低于下限说明本门读得
 /// 太少，而这时的「全绿」什么也不证明。
