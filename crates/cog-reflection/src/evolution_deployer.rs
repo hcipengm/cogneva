@@ -282,6 +282,7 @@ impl EvolutionDeployer {
                 change_id: change_id.to_string(),
                 commit_hash,
                 new_binary_path,
+                // not-a-bound: 0 是「还没量到构建耗时」的哨兵
                 build_duration_secs: 0,
             });
         }

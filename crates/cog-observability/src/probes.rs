@@ -208,6 +208,7 @@ impl PushgatewayClient {
         Self {
             endpoint: endpoint.into(),
             client: None,
+            // roundtrip: 一次导出/探针请求的上游答复
             timeout_secs: 10,
         }
     }

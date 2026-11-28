@@ -96,6 +96,7 @@ checked=0
 if [ "$CI_SKIP_LOCAL_VERSION" -eq 1 ]; then
     : # 原因上面那一行已经印过；这里再印一句「没有 rustup」会把跳过说成缺工具
 elif [ -n "$rustup_bin" ]; then
+    # roundtrip: 一次 rustup 版本查询
     check_out="$(timeout 60 "$rustup_bin" check 2>&1 || true)"
     behind="$(printf '%s\n' "$check_out" | grep -E '^stable[^ ]*( |$).*update available' || true)"
     current="$(printf '%s\n' "$check_out" | grep -E '^stable[^ ]*( |$).*(up to date|unchanged)' || true)"

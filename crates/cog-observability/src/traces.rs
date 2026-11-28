@@ -260,6 +260,7 @@ impl OtlpHttpExporter {
             client: None,
             buffer: std::sync::Mutex::new(Vec::with_capacity(100)),
             max_batch_size: 100,
+            // roundtrip: 一次导出/探针请求的上游答复
             timeout_secs: 10,
         }
     }

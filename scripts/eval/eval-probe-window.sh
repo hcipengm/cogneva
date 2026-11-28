@@ -74,6 +74,7 @@ while [ "$(date +%s)" -lt "$UNTIL" ]; do
     exit 0
   fi
   body=$(mktemp)
+  # roundtrip: 一次探针请求
   code=$(curl -s -o "$body" -w '%{http_code}' --max-time 20 \
     -X POST "$URL" -H 'content-type: application/json' \
     -d "{\"model\":\"$MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"ok\"}],\"max_tokens\":4,\"stream\":false}" \

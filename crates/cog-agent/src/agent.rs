@@ -224,6 +224,7 @@ impl Agent {
             event_bus_sink: None,
             cmd_channel_capacity,
             loop_event_channel_capacity,
+            // not-a-bound: 心跳节拍：读的是「多久没动」，不是「一共跑了多久」
             heartbeat_interval_secs: 10,
             wait_for_idle_poll_ms: 50,
             retired: AtomicBool::new(false),

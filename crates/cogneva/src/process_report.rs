@@ -108,6 +108,7 @@ impl Reporter {
         // 是因为这条流量去的是本命名空间的主应用 Service，出站代理是为外网配的，
         // 绕一圈只会让集群内调用被代理拒掉。
         let config = cog_net::HttpClientConfig {
+            // roundtrip: 一次进程读数上报请求
             timeout_secs: 5,
             proxy_url: None,
             ..Default::default()

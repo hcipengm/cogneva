@@ -600,6 +600,7 @@ impl LokiPushClient {
             base_labels,
             client: None,
             max_retries: 3,
+            // roundtrip: 一次导出/探针请求的上游答复
             timeout_secs: 10,
         }
     }

@@ -557,6 +557,7 @@ impl PullGate {
         let mut s = self.state.lock().unwrap();
         s.consecutive_failures = 0;
         s.local_until = None;
+        // not-a-bound: 0 是「还没量到」的哨兵
         s.local_secs = 0;
         s.pool_checked_at = None;
         s.pool_until = None;

@@ -412,6 +412,7 @@ pub fn ttl_for_half_turnover(
     if !bytes_per_second.is_finite() || bytes_per_second <= 0.0 {
         return std::time::Duration::ZERO;
     }
+    // not-a-bound: 由预算字节与实测写入速率算出的整理周期，是导出值不是界
     let secs = budget_bytes as f64 / bytes_per_second / 2.0;
     if !secs.is_finite() || secs <= 0.0 {
         return std::time::Duration::ZERO;

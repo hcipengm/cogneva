@@ -61,6 +61,7 @@ pub(crate) const GIT_SSH_BASE_ENV: &str = "COGNEVA_GATEWAY_GIT_SSH_BASE";
 /// 镜像保鲜期：最后一次成功 fetch 在这个秒数内，才允许把它当基线发出去。
 /// 取得短是因为它同时是"兜底期基线能有多旧"的上界。
 // cap: bound — 取得短，是因为它同时是「兜底期基线能有多旧」的上界
+// not-a-bound: 读数新鲜度（多久算新鲜），不是等待界
 pub(crate) const MIRROR_FRESHNESS_SECS: u64 = 30;
 /// 熔断探测节拍：连续失败按指数退避，封顶见 [`suspect_backoff_secs`]。
 // cap: bound — 熔断探测节拍；连续失败按指数退避，封顶见 suspect_backoff_secs
@@ -101,6 +102,7 @@ pub(crate) fn git_bin_from_env() -> PathBuf {
 /// 情况该做的事相反：慢要等，死要立刻换通道。这条是这里**唯一**会杀东西的判据；
 /// 总时长那一个数只负责在超点时登一行读数（见下）。
 // cap: bound — 静默判据的默认值：慢要等、死要立刻换通道；这是本模块唯一会杀进程的判据
+// wall: 等=一次传输的进度输出（新字节）/ 等不到=这一条传输判死，已传的部分作废、换通道从头再传 / 续跑=不适用：协议没有从半份对象续传的动作
 const DEFAULT_MIRROR_STALL_SECS: u64 = 180;
 /// 静默判死的下限。允许部署面调小，但不允许小到把正常传输误杀。
 // cap: bound — 静默判死的下限；部署面可调小，但不许小到把正常传输误杀
@@ -116,6 +118,7 @@ const MIRROR_STALL_FLOOR_SECS: u64 = 30;
 const DEFAULT_MIRROR_OP_TIMEOUT_SECS: u64 = 1800;
 // cap: bound — lowest the deployment may set the operation timeout to; below it a large legitimate fetch is cut
 // wall: 等=不适用——这是别人被等多久的下限 / 等不到=不适用 / 续跑=不适用：低于它的配置会把一次正常的大 fetch 砍断，所以它挡的是配置，不是一次等待
+// wall: 等=不适用——这是部署面能设的静默判据下限 / 等不到=不适用 / 续跑=不适用：低于它会把一次正常的大传输误杀，它挡的是配置，不是等待
 const MIRROR_OP_TIMEOUT_FLOOR_SECS: u64 = 60;
 /// 巡检间隔的下限：静默窗压到毫秒级（测试）时，别让巡检变成忙等。
 ///
@@ -132,6 +135,7 @@ const STDERR_TAIL_CHARS: usize = 600;
 /// 临时物/锁的清理门槛下限：比这新的东西可能是**活着的**传输手里的
 /// （进度秒级更新、锁活不过一次请求），只有明显陈旧才是死进程的遗物。
 // cap: bound — 残留对象多旧才算死进程的遗物；只有明显陈旧才是遗物
+// not-a-bound: 残留对象多旧才算死进程的遗物
 const RESIDUE_MIN_AGE_SECS: u64 = 60;
 
 /// 兜底路径的部署配置。全部来自环境变量，未配置私钥即视为**未启用**。
