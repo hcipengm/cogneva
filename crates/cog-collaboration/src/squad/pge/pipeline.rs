@@ -1164,7 +1164,16 @@ mod tests {
             stall_threshold: 2,
         });
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({"summary": "fallback", "plan": {}, "sub_tasks": []}),
+            response: serde_json::json!({
+                "summary": "fallback",
+                "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
+                "plan": {},
+                "sub_tasks": [],
+                // 完成判读待办的三格；一条都没有时判词是「计划没有写出一条待办」，
+                // 而这些用例要量的是重试/停滞那一侧，不是计划形状。
+                "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
+                           "now": "还没有改动", "gap": "缺的是：那份改动"}]
+            }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({"content": {"draft": "attempt output"}, "artifacts": []}),
@@ -1193,7 +1202,16 @@ mod tests {
     async fn pipeline_default_config_runs_at_least_once() {
         let pipeline = PgePipeline::new(PgePipelineConfig::default());
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({"summary": "fallback", "plan": {}, "sub_tasks": []}),
+            response: serde_json::json!({
+                "summary": "fallback",
+                "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
+                "plan": {},
+                "sub_tasks": [],
+                // 完成判读待办的三格；一条都没有时判词是「计划没有写出一条待办」，
+                // 而这些用例要量的是重试/停滞那一侧，不是计划形状。
+                "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
+                           "now": "还没有改动", "gap": "缺的是：那份改动"}]
+            }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({"content": {"draft": "attempt output"}, "artifacts": []}),
@@ -1224,7 +1242,16 @@ mod tests {
             stall_threshold: 2,
         });
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({"summary": "fallback", "plan": {}, "sub_tasks": []}),
+            response: serde_json::json!({
+                "summary": "fallback",
+                "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
+                "plan": {},
+                "sub_tasks": [],
+                // 完成判读待办的三格；一条都没有时判词是「计划没有写出一条待办」，
+                // 而这些用例要量的是重试/停滞那一侧，不是计划形状。
+                "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
+                           "now": "还没有改动", "gap": "缺的是：那份改动"}]
+            }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({"content": {"draft": "attempt output"}, "artifacts": []}),
@@ -1254,7 +1281,16 @@ mod tests {
             stall_threshold: 2,
         });
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({"summary": "fallback", "plan": {}, "sub_tasks": []}),
+            response: serde_json::json!({
+                "summary": "fallback",
+                "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
+                "plan": {},
+                "sub_tasks": [],
+                // 完成判读待办的三格；一条都没有时判词是「计划没有写出一条待办」，
+                // 而这些用例要量的是重试/停滞那一侧，不是计划形状。
+                "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
+                           "now": "还没有改动", "gap": "缺的是：那份改动"}]
+            }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({"content": {"draft": "attempt output"}, "artifacts": []}),
@@ -1449,7 +1485,16 @@ mod tests {
             stall_threshold: 2,
         });
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({"summary": "fallback", "plan": {}, "sub_tasks": []}),
+            response: serde_json::json!({
+                "summary": "fallback",
+                "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
+                "plan": {},
+                "sub_tasks": [],
+                // 完成判读待办的三格；一条都没有时判词是「计划没有写出一条待办」，
+                // 而这些用例要量的是重试/停滞那一侧，不是计划形状。
+                "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
+                           "now": "还没有改动", "gap": "缺的是：那份改动"}]
+            }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({"content": {"draft": "attempt output"}, "artifacts": []}),
@@ -1489,7 +1534,16 @@ mod tests {
             stall_threshold: 2,
         });
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({"summary": "fallback", "plan": {}, "sub_tasks": []}),
+            response: serde_json::json!({
+                "summary": "fallback",
+                "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
+                "plan": {},
+                "sub_tasks": [],
+                // 完成判读待办的三格；一条都没有时判词是「计划没有写出一条待办」，
+                // 而这些用例要量的是重试/停滞那一侧，不是计划形状。
+                "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
+                           "now": "还没有改动", "gap": "缺的是：那份改动"}]
+            }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({"content": {"draft": "attempt output"}, "artifacts": []}),
@@ -1533,7 +1587,16 @@ mod tests {
             stall_threshold: 2,
         });
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent {
-            response: serde_json::json!({"summary": "fallback", "plan": {}, "sub_tasks": []}),
+            response: serde_json::json!({
+                "summary": "fallback",
+                "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
+                "plan": {},
+                "sub_tasks": [],
+                // 完成判读待办的三格；一条都没有时判词是「计划没有写出一条待办」，
+                // 而这些用例要量的是重试/停滞那一侧，不是计划形状。
+                "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
+                           "now": "还没有改动", "gap": "缺的是：那份改动"}]
+            }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({"content": {"draft": "attempt output"}, "artifacts": []}),
