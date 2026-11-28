@@ -1516,6 +1516,11 @@ mod tests {
         input: &serde_json::Value,
         response: serde_json::Value,
     ) -> serde_json::Value {
+        // 替身脚本里写着「这一侧自己失败了」（预算对象、确定性成因）时原样交回：
+        // 合成只该模拟「判了」，不该把一次失败的调用改写成一句判词。
+        if let Some(answer) = crate::squad::pge::types::answer_names_its_own_cause(&response) {
+            return answer;
+        }
         if response.get("verdicts").is_some() {
             return response;
         }
@@ -1823,8 +1828,13 @@ mod tests {
         // reviewer rejects. The reviewer verdict must win.
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent::fixed(serde_json::json!({
             "summary": "s",
+            "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
             "plan": {},
-            "sub_tasks": []
+            "sub_tasks": [],
+            // 完成判读待办的三格：一条都没有时判者根本不会被问，而被量的正是
+            // 「这一轮付了哪几次判定」。
+            "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
+                       "now": "还没有改动", "gap": "缺的是：那份改动"}]
         }))));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent::fixed(
             serde_json::json!({"content": {"code": "fn main() {}"}, "artifacts": []}),
@@ -1877,8 +1887,13 @@ mod tests {
     async fn a_debate_with_an_exhausted_judge_stops_naming_the_budget() {
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent::fixed(serde_json::json!({
             "summary": "s",
+            "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
             "plan": {},
-            "sub_tasks": []
+            "sub_tasks": [],
+            // 完成判读待办的三格：一条都没有时判者根本不会被问，而被量的正是
+            // 「这一轮付了哪几次判定」。
+            "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
+                       "now": "还没有改动", "gap": "缺的是：那份改动"}]
         }))));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent::fixed(
             serde_json::json!({"content": {"code": "fn main() {}"}, "artifacts": []}),
@@ -2012,8 +2027,13 @@ mod tests {
     async fn independent_review_agreement_keeps_consensus() {
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent::fixed(serde_json::json!({
             "summary": "s",
+            "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
             "plan": {},
-            "sub_tasks": []
+            "sub_tasks": [],
+            // 完成判读待办的三格：一条都没有时判者根本不会被问，而被量的正是
+            // 「这一轮付了哪几次判定」。
+            "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
+                       "now": "还没有改动", "gap": "缺的是：那份改动"}]
         }))));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent::fixed(
             serde_json::json!({"content": {"code": "fn main() {}"}, "artifacts": []}),
@@ -2056,8 +2076,13 @@ mod tests {
     async fn a_pass_below_the_floor_does_not_confirm_the_debate() {
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent::fixed(serde_json::json!({
             "summary": "s",
+            "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
             "plan": {},
-            "sub_tasks": []
+            "sub_tasks": [],
+            // 完成判读待办的三格：一条都没有时判者根本不会被问，而被量的正是
+            // 「这一轮付了哪几次判定」。
+            "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
+                       "now": "还没有改动", "gap": "缺的是：那份改动"}]
         }))));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent::fixed(
             serde_json::json!({"content": {"code": "fn main() {}"}, "artifacts": []}),
@@ -2134,8 +2159,13 @@ mod tests {
     async fn a_pass_with_no_score_does_not_confirm_the_debate() {
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent::fixed(serde_json::json!({
             "summary": "s",
+            "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
             "plan": {},
-            "sub_tasks": []
+            "sub_tasks": [],
+            // 完成判读待办的三格：一条都没有时判者根本不会被问，而被量的正是
+            // 「这一轮付了哪几次判定」。
+            "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
+                       "now": "还没有改动", "gap": "缺的是：那份改动"}]
         }))));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent::fixed(
             serde_json::json!({"content": {"code": "fn main() {}"}, "artifacts": []}),
@@ -2192,8 +2222,13 @@ mod tests {
     async fn a_round_that_judged_nothing_breaks_the_pair() {
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent::fixed(serde_json::json!({
             "summary": "s",
+            "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
             "plan": {},
-            "sub_tasks": []
+            "sub_tasks": [],
+            // 完成判读待办的三格：一条都没有时判者根本不会被问，而被量的正是
+            // 「这一轮付了哪几次判定」。
+            "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
+                       "now": "还没有改动", "gap": "缺的是：那份改动"}]
         }))));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent::sequence(vec![
             serde_json::json!({"content": {"code": "fn main() {}"}, "artifacts": []}),
@@ -2260,8 +2295,13 @@ mod tests {
     async fn the_fresh_context_reviewer_is_not_handed_the_board() {
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent::fixed(serde_json::json!({
             "summary": "s",
+            "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
             "plan": {},
-            "sub_tasks": []
+            "sub_tasks": [],
+            // 完成判读待办的三格：一条都没有时判者根本不会被问，而被量的正是
+            // 「这一轮付了哪几次判定」。
+            "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
+                       "now": "还没有改动", "gap": "缺的是：那份改动"}]
         }))));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent::fixed(
             serde_json::json!({"content": {"code": "fn main() {}"}, "artifacts": []}),
@@ -2406,8 +2446,11 @@ mod tests {
     async fn every_role_reads_the_round_once() {
         let planner_agent = std::sync::Arc::new(MockAgent::fixed(serde_json::json!({
             "summary": "s",
+            "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
             "plan": {"approach": "keep going"},
-            "sub_tasks": []
+            "sub_tasks": [],
+            "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
+                       "now": "还没有改动", "gap": "缺的是：那份改动"}]
         })));
         let generator_agent = std::sync::Arc::new(MockAgent::fixed(serde_json::json!({
             "content": {"code": "fn main() {}"},
@@ -2633,8 +2676,13 @@ mod tests {
     async fn an_accepted_partial_is_not_re_reviewed_by_the_fresh_context_judge() {
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent::fixed(serde_json::json!({
             "summary": "s",
+            "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
             "plan": {},
-            "sub_tasks": []
+            "sub_tasks": [],
+            // 完成判读待办的三格：一条都没有时判者根本不会被问，而被量的正是
+            // 「这一轮付了哪几次判定」。
+            "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
+                       "now": "还没有改动", "gap": "缺的是：那份改动"}]
         }))));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent::fixed(
             serde_json::json!({"content": {"code": "partial"}, "artifacts": []}),
@@ -2773,8 +2821,13 @@ mod tests {
     async fn a_round_that_produces_nothing_pays_no_evaluator() {
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent::fixed(serde_json::json!({
             "summary": "s",
+            "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
             "plan": {},
-            "sub_tasks": []
+            "sub_tasks": [],
+            // 完成判读待办的三格：一条都没有时判者根本不会被问，而被量的正是
+            // 「这一轮付了哪几次判定」。
+            "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
+                       "now": "还没有改动", "gap": "缺的是：那份改动"}]
         }))));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent::fixed(
             serde_json::json!({"content": null, "artifacts": []}),
@@ -2847,8 +2900,13 @@ mod tests {
     async fn a_round_that_produces_something_pays_the_evaluator() {
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent::fixed(serde_json::json!({
             "summary": "s",
+            "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
             "plan": {},
-            "sub_tasks": []
+            "sub_tasks": [],
+            // 完成判读待办的三格：一条都没有时判者根本不会被问，而被量的正是
+            // 「这一轮付了哪几次判定」。
+            "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
+                       "now": "还没有改动", "gap": "缺的是：那份改动"}]
         }))));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent::fixed(
             serde_json::json!({"content": {"answer": 42}, "artifacts": []}),
