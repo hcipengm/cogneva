@@ -4371,7 +4371,9 @@ mod tests {
             "自己的轮次连续编号：{own:?}"
         );
 
-        // The board itself holds the full resumed history.
+        // 板上只有尾窗（`history_keep` 条）：它是下一任读回来当上下文的那一段，
+        // 不是全量；全量在归档里。这一格以前读作「板上就是全量」，那在两任各自
+        // 只跑两轮时恰好成立。
         let raw = backend
             .fields
             .lock()
@@ -4380,26 +4382,26 @@ mod tests {
             .cloned()
             .expect("history field must be persisted");
         let stored: Vec<RalphIteration> = serde_json::from_str(&raw).unwrap();
-        assert_eq!(stored.len(), history.len());
+        let keep = ralph.history_keep();
+        assert_eq!(stored.len(), keep, "board keeps only the stagnation window");
+        assert_eq!(
+            stored
+                .iter()
+                .map(|it| it.run_id.clone())
+                .collect::<Vec<_>>(),
+            history[history.len() - keep..]
+                .iter()
+                .map(|it| it.run_id.clone())
+                .collect::<Vec<_>>(),
+            "the board holds exactly the tail of this run's history"
+        );
 
         // 归档要能回答「这是第几任 ralph 在跑」。轮次号答不了：它每次执行都从
-        // 1 重数，上面 history[0] 与 history[1] 都是 1。身份才是那一半。
-        assert_eq!(stored[0].run_id.as_deref(), Some(first.run_nonce.as_str()));
-        assert_eq!(
-            stored[restart_at].run_id.as_deref(),
-            Some(second.run_nonce.as_str())
-        );
-        assert!(
-            stored[restart_at..]
-                .iter()
-                .all(|it| it.run_id.as_deref() == Some(second.run_nonce.as_str())),
-            "重启之后落在板上的每一条都该属于这一任"
-        );
-        // 序号不是新立的计数器，而是这一列在有序历史里第几次出现——不跨进程
-        // 对齐任何状态，重启之后读到的仍是同一段历史。
+        // 1 重数。身份才是那一半；序号按它在这一列里第几次出现算，不跨进程对齐
+        // 任何状态，所以从全量历史里数，不从尾窗里数。
         let mut seen: Vec<&str> = Vec::new();
         let mut ordinals = Vec::new();
-        for it in &stored {
+        for it in &history {
             let id = it.run_id.as_deref().expect("每一轮都要带身份");
             match seen.iter().position(|s| *s == id) {
                 Some(pos) => ordinals.push(pos as u32 + 1),
@@ -4421,17 +4423,26 @@ mod tests {
         let archived = archived_iterations(backend.as_ref(), "task-1", 100)
             .await
             .expect("cold archive must be readable");
-        assert_eq!(archived.len(), stored.len());
-        assert_eq!(archived[0].run_id, stored[0].run_id);
-        assert_eq!(archived[2].run_id, stored[2].run_id);
+        assert_eq!(
+            archived.len(),
+            history.len(),
+            "the archive holds every round"
+        );
+        for (a, h) in archived.iter().zip(history.iter()) {
+            assert_eq!(a.run_id, h.run_id, "归档按同一顺序保存每一任的条目");
+            assert_eq!(a.iteration, h.iteration);
+        }
 
         // 每一轮都带时刻：board 上这段历史没有别的地方能问出它跨了多久。
         let now = now_unix();
-        for it in &stored {
+        for it in &history {
             let at = it.finished_at.expect("每一轮都要带时刻");
             assert!(at > 1_700_000_000 && at <= now, "{at} not in {now}'s past");
         }
-        assert!(stored[0].finished_at <= stored[2].finished_at);
+        assert!(
+            history[0].finished_at <= history[history.len() - 1].finished_at,
+            "each round is stamped in the order it ran"
+        );
     }
 
     /// 加列之前归档的条目照旧读得出来：没记过身份就是 `None`，不补一个假的，
