@@ -460,6 +460,14 @@ async fn run_declared_recording(
         result.pge_mode, mode,
         "the run must use the routed topology"
     );
+    // 失败时把执行器自己说的原因带出来：这一族判的是「改到没改到」，而一句
+    // 「没落地」不告诉读的人卡在哪一步（计划被拒、判读没答、产物不合门）。
+    if !result.success {
+        println!(
+            "run failed: error={:?} cause={:?} result={:?}",
+            result.error, result.cause, result.result
+        );
+    }
     (result.success, log, seats)
 }
 
