@@ -84,6 +84,12 @@ fn owning_crate(file: &str) -> &str {
 /// rename turns both gates red rather than one.
 const EXEMPT: &[Exemption] = &[
     Exemption::new(
+        "crates/cogneva/src/cli.rs",
+        "change-ledger-",
+        "CLI 子命令名 `change-ledger-parity` 与任务 id 前缀 `CHANGE_LEDGER_TASK_PREFIX`\
+         同形不同物：前者是命令行上的一个词，后者是任务号的开头",
+    ),
+    Exemption::new(
         "crates/cog-reflection/src/signal_watcher.rs",
         "intent_id",
         "那里的 intent 是一条信号意图的 id；账上派生的那条待办用的是 `INTENT_ID_KEY`，\

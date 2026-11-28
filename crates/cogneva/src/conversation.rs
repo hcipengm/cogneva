@@ -4167,7 +4167,18 @@ fn list_handler(orchestrator: Arc<dyn OrchestratorControl>) -> ToolHandler {
                 .map(|n| (n as usize).clamp(1, LIST_TASKS_LIMIT))
                 .unwrap_or(LIST_TASKS_DEFAULT);
 
-            let mut rows = orchestrator.get_all_tasks().await;
+            // 读不到图时不能答成「0 条」：空图与读失败在列表上同形，而读者
+            // 会照着「没有任务」去决定下一步。
+            let mut rows = match orchestrator.get_all_tasks_checked().await {
+                Ok(rows) => rows,
+                Err(e) => {
+                    return Ok(serde_json::json!({
+                        "unreadable": true,
+                        "reason": format!("读不到任务图：{e}"),
+                        "tasks": [],
+                    }))
+                }
+            };
             if let Some(status) = status {
                 rows.retain(|task| task.status.as_str() == status);
             }
