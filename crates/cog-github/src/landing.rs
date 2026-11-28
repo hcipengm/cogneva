@@ -1296,13 +1296,6 @@ impl MainChannel {
             .into_iter()
             .cloned()
             .collect();
-        if routes.is_empty() {
-            return Err(PushFailure::Rejected(format!(
-                "push to {} on {}: no route is configured for that host",
-                target.base,
-                target.label()
-            )));
-        }
         let original = match run_git_status(dir, &["remote", "get-url", &target.remote]).await {
             Ok((true, stdout, _)) => Some(stdout.trim().to_string()),
             _ => None,
@@ -1312,6 +1305,10 @@ impl MainChannel {
         // 不先收进来，这条本地已经配好的路就随覆盖一起没了。2026-11-29 实测：
         // 夹具把 origin 指到本地裸仓，而推只走 github.com 的匿名 HTTPS，整格红在
         // 「anon 拒绝」上——那条被覆盖掉的路正是它该走的那条。
+        // 它在「有没有路」这一问之前就要进来：镜像没有 token 时 `routes_for` 返回空，
+        // 而本地已经配好的那条路就是唯一能走的一条（2026-11-29 全门实测：
+        // `a_landing_reaches_every_host_and_repairs_only_a_behind_mirror` 红在
+        // 「push to main on gitee: no route is configured」）。
         let routes: Vec<crate::route::Candidate> = match &original {
             Some(url) if !url.is_empty() => {
                 let mut with_remote = vec![crate::route::Candidate {
@@ -1323,6 +1320,13 @@ impl MainChannel {
             }
             _ => routes,
         };
+        if routes.is_empty() {
+            return Err(PushFailure::Rejected(format!(
+                "push to {} on {}: no route is configured for that host",
+                target.base,
+                target.label()
+            )));
+        }
         let restore = || async {
             if let Some(url) = &original {
                 cog_core::ignore_lost!(set_remote(dir, &target.remote, url).await);
