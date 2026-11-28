@@ -1202,6 +1202,13 @@ impl RalphLoop {
 
             let analysis = if passed {
                 FailureAnalysis::Recoverable(ResetStrategy::Identical)
+            } else if crate::squad::classify::declared_in(&feedback)
+                .is_some_and(|class| class == crate::squad::classify::DEGENERATE_LOOP_CLASS)
+            {
+                // 「这一趟没买到进展」不是终态，也不是属主那句话：它写在判词里
+                // （管线把退化那一轮的 feedback 换成这句），不是 terminal_reason。
+                // 交给外层的停滞判据——换一处、换完三档再问属主。
+                FailureAnalysis::Recoverable(ResetStrategy::Identical)
             } else if let Some(reason) = pge_result.terminal_reason.clone() {
                 if reason.starts_with(cog_core::contract::outcome::DEGENERATE_LOOP_PREFIX) {
                     // 管线停在这里说的是「这一趟没买到进展」，不是环境或协议故障：
@@ -1346,6 +1353,14 @@ impl RalphLoop {
             };
 
             let analysis = if passed {
+                FailureAnalysis::Recoverable(ResetStrategy::Identical)
+            } else if rt_result
+                .final_outcome
+                .judgement()
+                .and_then(|evaluation| crate::squad::classify::declared_in(&evaluation.feedback))
+                .is_some_and(|class| class == crate::squad::classify::DEGENERATE_LOOP_CLASS)
+            {
+                // 圆桌也把「这一趟没买到进展」写进判词：那是外层的停滞判据该处理的事。
                 FailureAnalysis::Recoverable(ResetStrategy::Identical)
             } else if let Some(reason) = rt_result.terminal_reason.clone() {
                 if reason.starts_with(cog_core::contract::outcome::DEGENERATE_LOOP_PREFIX) {
@@ -4530,7 +4545,6 @@ mod tests {
                 &EvaluatorActor::new(Arc::new(fail_evaluator())),
             )
             .await;
-        eprintln!("ARCHIVE-VERDICT {:?}", verdict);
         assert!(
             matches!(verdict, RalphVerdict::Unrecoverable { .. }),
             "a dead cold archive must not change what the loop decides"
