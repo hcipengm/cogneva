@@ -313,10 +313,10 @@ async fn test_roundtable_evaluator_criteria_present() {
         .final_outcome
         .judgement()
         .expect("the round reached a judgement");
-    assert!(
-        !judgement.feedback.is_empty(),
-        "Evaluator should produce feedback"
-    );
+    // 完成判的 feedback 是**缺口清单**：每条都到了，清单就是空的。判过了的
+    // 证据在判词与分数上，不在那段话里。
+    assert_eq!(judgement.verdict, Verdict::Pass);
+    assert_eq!(judgement.score, Some(100));
 }
 
 #[tokio::test]
