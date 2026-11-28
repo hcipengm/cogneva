@@ -520,6 +520,20 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
+        table: "metric_labels",
+        class: CensusClass::Projection {
+            rebuild: "crates/cog-observability/src/metric_projection.rs",
+            rebuilt_from: "指标累加行里的标签（重建三张累加表时同事务重写这一张）",
+        },
+    },
+    CensusRow {
+        table: "task_change_identity",
+        class: CensusClass::Projection {
+            rebuild: "crates/cog-storage/src/postgres/task_ledger.rs",
+            rebuilt_from: "task_defined 事件载荷里的 change identities（写定义行的同一处重写）",
+        },
+    },
+    CensusRow {
         table: "chat_turn_watermarks",
         class: CensusClass::Legacy {
             successor: None,
