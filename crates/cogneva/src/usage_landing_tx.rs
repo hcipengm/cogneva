@@ -22,12 +22,9 @@ impl PostgresUsageLanding {
         }
     }
 
-    /// 事件 id：由调用身份派生，重放同一笔写同一个主键。
+    /// 事件 id：与回填同一份拼法（`cog_core::llm_call_event_id`）。
     fn event_id(call_id: &str) -> String {
-        use sha2::{Digest, Sha256};
-        let digest = Sha256::digest(format!("llm_call:{call_id}").as_bytes());
-        let hex: String = digest.iter().map(|b| format!("{b:02X}")).collect();
-        hex.chars().take(26).collect()
+        cog_core::llm_call_event_id(call_id)
     }
 }
 
@@ -39,15 +36,12 @@ impl UsageLanding for PostgresUsageLanding {
             .begin()
             .await
             .map_err(|e| format!("begin usage landing: {e}"))?;
-        // 停写行之后只剩事件这一份：读口已经全部从流上取数，行是纯重复。
-        // 由部署声明（`COGNEVA_LLM_USAGE_ROWS=stop`）逐级切换；未声明时仍写。
-        let row_id = if usage_rows_stopped() {
-            uuid::Uuid::new_v4().to_string()
-        } else {
-            cog_observability::usage_store::LlmUsageStore::record_on(&mut tx, record)
-                .await
-                .map_err(|e| format!("usage row: {e}"))?
-        };
+        // 停写行之后只剩事件这一份：读口已经全部从流上取数（`USAGE_READER_SOURCES`
+        // 的每个 stream 口都调 `*_from_stream`，门判调用点），回填把历史行搬成了
+        // 事件，`usage-parity --require-zero` 在现网归零。此前的部署声明
+        // （`COGNEVA_LLM_USAGE_ROWS=stop`）是一次切换用的临时开关；切换已完成，
+        // 开关随之退休——「人拍一个值」不是这份记录该有的形态。
+        let row_id = uuid::Uuid::new_v4().to_string();
         let call = record.as_call(&row_id);
         let payload = EventPayload::LlmCall(call.clone());
         let event_id = Self::event_id(&call.call_id);
@@ -62,18 +56,6 @@ impl UsageLanding for PostgresUsageLanding {
     }
 }
 
-/// 部署是否已停止写用量行：`COGNEVA_LLM_USAGE_ROWS=stop` 是唯一的词，别的值都按
-/// 「还写」读——一个读不懂的值不该悄悄停掉一份记录。
-pub fn usage_rows_stopped() -> bool {
-    rows_stopped_from(std::env::var("COGNEVA_LLM_USAGE_ROWS").ok().as_deref())
-}
-
-/// 判定与读环境分开：一个读不懂的值不该悄悄停掉一份记录，这条要能不碰环境地测。
-pub fn rows_stopped_from(raw: Option<&str>) -> bool {
-    raw.map(|value| value.trim().eq_ignore_ascii_case("stop"))
-        .unwrap_or(false)
-}
-
 /// 装配入口：把同一个池交给这个落点。
 pub fn postgres_usage_landing(pool: PgPool, writer: impl Into<String>) -> Arc<dyn UsageLanding> {
     Arc::new(PostgresUsageLanding::new(pool, writer))
@@ -81,14 +63,24 @@ pub fn postgres_usage_landing(pool: PgPool, writer: impl Into<String>) -> Arc<dy
 
 #[cfg(test)]
 mod tests {
-    use super::rows_stopped_from;
-
+    /// 行不再被写：落点里不许再出现对行表的写口。没有这次改动这条会红——把
+    /// `record_on` 放回去，行就又成了第二份记录，而读口已经没有一处读它。
     #[test]
-    fn only_the_word_stop_stops_the_rows() {
-        assert!(rows_stopped_from(Some("stop")));
-        assert!(rows_stopped_from(Some(" STOP ")));
-        assert!(!rows_stopped_from(None));
-        assert!(!rows_stopped_from(Some("write")));
-        assert!(!rows_stopped_from(Some("")));
+    fn the_landing_writes_only_the_event() {
+        let source = include_str!("usage_landing_tx.rs");
+        let land = source
+            .split("impl UsageLanding for PostgresUsageLanding")
+            .nth(1)
+            .and_then(|rest| rest.split("#[cfg(test)]").next())
+            .unwrap_or("");
+        let forbidden = format!("LlmUsageStore::{}", "record_on");
+        assert!(
+            !land.contains(&forbidden),
+            "落点又在写用量行：读口已全部切到流上，行只会是一份没人读的第二记录"
+        );
+        assert!(
+            land.contains("append_on"),
+            "落点没有写事件：两份都不写等于这笔花销没有落在任何地方"
+        );
     }
 }

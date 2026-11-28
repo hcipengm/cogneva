@@ -172,6 +172,20 @@ pub fn llm_call_id(row_id: &str) -> String {
     format!("row:{row_id}")
 }
 
+/// 事件 id：由调用身份派生，同一笔调用重放几次都写同一个主键。
+///
+/// **只有这一份拼法**：实时落账（`usage_landing_tx`）与回填（`usage_backfill`）
+/// 写的是同一笔调用，主键也必须相同，否则同一笔会在流上出现两次——2026-11-29
+/// 现网 `usage-parity --require-zero` 实测：流比行多 15 条，正是两条路各按自己
+/// 的拼法派生 id，事务里那条（writer=部署名）与回填那条（writer=gateway）谁也
+/// 不与谁冲突。
+pub fn llm_call_event_id(call_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("llm_call:{call_id}").as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02X}")).collect();
+    hex.chars().take(26).collect()
+}
+
 impl LlmCall {
     /// 幂等键：**调用身份**，不是时刻也不是内容哈希。
     ///

@@ -40,7 +40,7 @@ SELECT t.event_id, t.kind, t.subject_kind, t.subject_id, t.unit_of_work, t.step,
        AS t(event_id, kind, subject_kind, subject_id, unit_of_work, step, outcome, attempt, \
             idempotency_key, causation_id, batch_id, session_id, actor, writer, scope, \
             payload_version, attributes, at) \
-ON CONFLICT (writer, idempotency_key) DO NOTHING";
+ON CONFLICT DO NOTHING";
 
 /// 同一份信封检查、同一份列清单，一次往返写一族行。
 ///
