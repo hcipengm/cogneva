@@ -179,10 +179,6 @@ while fd is not None:
         break
 if fd is not None:
     os.close(fd)
-if os.environ.get("CELL_TRACE_DEBUG"):
-    import sys
-    print(f"CELL_TRACE_DEBUG bytes={len(raw)} files={len(files)}", file=sys.stderr)
-
 for name in list(files):
     parent = os.path.dirname(name)
     dirs.add(parent if parent else ".")
