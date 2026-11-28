@@ -44,6 +44,18 @@ pub async fn backfill_page(
     .await
     .map_err(|e| SFError::Database(format!("backfill read: {e}")))?;
 
+    // 一页一条事务、一条连接：逐行各开一次连接时，500 行就是 500 次取连接 + 500 次
+    // 提交，2026-11-28 现网实测约 3 条/秒——564k 行的回填要跑几十小时，而安全网关的
+    // 启动探针在 5 分钟后就把进程杀掉重来，回填因此永远追不上。同一事务里逐行写，
+    // 每页一次提交，量级降到分钟。
+    use sqlx::Acquire as _;
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|e| SFError::Database(e.to_string()))?;
+    let mut tx = sqlx::Acquire::begin(&mut *conn)
+        .await
+        .map_err(|e| SFError::Database(e.to_string()))?;
     let mut written = 0usize;
     for row in &rows {
         let id: uuid::Uuid = row
@@ -78,13 +90,15 @@ pub async fn backfill_page(
         let mut event = FactEvent::new(EventPayload::LlmCall(call));
         event.event_id = Some(event_id_for(&call_id));
         event.at = Some(at);
-        let store = super::event_log::EventLogStore::new(pool.clone(), writer);
-        store
-            .append(event)
+        let fields = event.payload.envelope(&call_id, writer);
+        super::event_log::append_on(&mut tx, &fields, at)
             .await
             .map_err(|e| SFError::Database(format!("backfill write: {e}")))?;
         written += 1;
     }
+    tx.commit()
+        .await
+        .map_err(|e| SFError::Database(e.to_string()))?;
 
     let last = rows.last().map(|row| {
         (
@@ -127,4 +141,33 @@ pub async fn backfill_all(pool: &PgPool, writer: &str) -> SFResult<usize> {
         }
     }
     Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    /// 一页一条事务：逐行各开一次连接与提交的那一版，2026-11-28 现网实测约 3 条/秒，
+    /// 564k 行的回填要几十小时；安全网关的启动探针在 5 分钟后杀掉进程重来，回填因此
+    /// 永远追不上。这条判据读源码本身：写入口必须在一个事务里，且不再为每一行造一个
+    /// `EventLogStore`。
+    #[test]
+    fn a_backfill_page_writes_in_one_transaction() {
+        let source = include_str!("usage_backfill.rs");
+        let page = source
+            .split("pub async fn backfill_page")
+            .nth(1)
+            .and_then(|rest| rest.split("fn event_id_for").next())
+            .expect("回填页的写入口搬走了：这条判据要跟着它");
+        assert!(
+            page.contains("Acquire::begin"),
+            "回填页没有开事务：逐行各开一次连接会把回填拖到几十小时"
+        );
+        assert!(
+            page.contains("tx.commit()"),
+            "回填页没有在页末提交一次：事务要么不提交，要么每行都提交"
+        );
+        assert!(
+            !page.contains("EventLogStore::new"),
+            "回填页又为每一行造了一个 EventLogStore：那正是逐行提交的那一版"
+        );
+    }
 }
