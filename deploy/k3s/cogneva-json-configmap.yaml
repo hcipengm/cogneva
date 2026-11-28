@@ -3923,7 +3923,7 @@ data:
                 },
                 {
                   "name": "db_vacuum_lag_past_trigger",
-                  "promql": "max(cogneva_db_dead_tuples / cogneva_db_vacuum_threshold_tuples)",
+                  "promql": "max((cogneva_db_dead_tuples and (time() - cogneva_db_dead_tuples_observed_timestamp_seconds) < 300) / cogneva_db_vacuum_threshold_tuples)",
                   "condition": {
                     "greater_than": 1.0
                   },
