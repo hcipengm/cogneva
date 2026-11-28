@@ -2264,7 +2264,7 @@ mod tests {
     #[tokio::test]
     async fn the_planner_items_land_on_the_atomic_tasks_it_decomposed_into() {
         use crate::squad::pge::types::PlannerOutput;
-        use cog_core::contract::ledger_item::{LedgerItem, LedgerState, ITEM_INPUT_KEY};
+        use cog_core::contract::ledger_item::{LedgerItem, LedgerState};
         let item = LedgerItem {
             id: "t1".into(),
             terminal: "那一处的界跟着实测走".into(),
@@ -2297,18 +2297,18 @@ mod tests {
             .collect();
         CollaborationExecutor::attach_items(&mut tasks, &plan, None).await;
 
-        let carried: LedgerItem = serde_json::from_value(
-            tasks[0]
-                .input
-                .get(ITEM_INPUT_KEY)
-                .cloned()
-                .expect("t1 没挂上"),
-        )
-        .unwrap();
-        assert_eq!(carried, item);
+        // 三格是任务的一等字段，不是 `input` 里的第二份：`item_defined` 与
+        // `input[ledger_item]` 都已退场，这条任务自己就是那条待办。
+        assert_eq!(tasks[0].terminal, item.terminal, "t1 没挂上终态");
+        assert_eq!(tasks[0].now, item.now, "t1 没挂上现在");
+        assert_eq!(tasks[0].gap, item.gap, "t1 没挂上差距");
         assert!(
-            tasks[1].input.get(ITEM_INPUT_KEY).is_none(),
-            "没有对应待办的那条不该被塞进别人的三格"
+            tasks[1].terminal.is_empty() && tasks[1].now.is_empty() && tasks[1].gap.is_empty(),
+            "没有对应待办的那条不该带着别人的三格"
+        );
+        assert!(
+            tasks[0].input.get("ledger_item").is_none(),
+            "三格不该再塞回 input：那正是这次改掉的双写"
         );
     }
 
@@ -2955,21 +2955,25 @@ mod tests {
             .split("\n#[cfg(test)]")
             .next()
             .expect("the file has no production half");
-        let after = production
-            .split("let atomic_tasks = Self::extract_atomic_tasks(")
-            .nth(1)
-            .expect("the decomposition path no longer extracts its atomic tasks");
-        // 第一行是那次调用自己的尾巴（切点在参数中间），从它的下一行起找调用。
-        let call = after
-            .lines()
-            .skip(1)
-            .map(str::trim)
+        // 判的是「产出的那一段把任务交给门」这条链，而不是某个字符串出现的次数：
+        // 找唯一那次调用，再看它前面最近的一行（跳过空行与注释）是不是提取任务
+        // 那一次调用。锚在调用本身，函数之间搬了家也读得出来。
+        let lines: Vec<&str> = production.lines().collect();
+        let at = lines
+            .iter()
+            .position(|line| {
+                line.trim() == "self.enforce_boundaries(task, &result, &atomic_tasks)?;"
+            })
+            .expect("the decomposition path no longer hands its tasks to the boundary gate");
+        let before = lines[..at]
+            .iter()
+            .rev()
+            .map(|line| line.trim())
             .find(|line| !line.is_empty() && !line.starts_with("//"))
             .unwrap_or(Default::default());
-        assert_eq!(
-            call, "self.enforce_boundaries(task, &result, &atomic_tasks)?;",
-            "the boundary rules are read somewhere else than where the tasks are produced, \
-             or not at all"
+        assert!(
+            before.contains("extract_atomic_tasks"),
+            "the gate is called, but not on the tasks this path just produced: {before}"
         );
         assert_eq!(
             production.matches("self.enforce_boundaries(").count(),
