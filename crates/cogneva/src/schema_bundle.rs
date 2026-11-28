@@ -47,6 +47,9 @@ pub fn statements() -> Vec<String> {
         cog_observability::producer_heartbeat::ddl(),
         cog_observability::spend_verdict::DDL.to_string(),
         cog_observability::usage_store::ddl(),
+        // 回填进度的水位表由 `usage_backfill` 自己在启动时建；恢复包也要能把它
+        // 建出来，否则恢复之后第一页回填找不到那张表。
+        cog_storage::postgres::usage_backfill::PROGRESS_DDL.to_string(),
         // The analytics table's name is a setting, so its schema comes from the
         // function the store itself calls rather than from a constant.
         cog_observability::analytics::postgres_table_ddl(
@@ -119,6 +122,7 @@ mod tests {
         include_str!("../../cog-observability/src/producer_heartbeat.rs"),
         include_str!("../../cog-observability/src/spend_verdict.rs"),
         include_str!("../../cog-observability/src/usage_store.rs"),
+        include_str!("../../cog-storage/src/postgres/usage_backfill.rs"),
         include_str!("../../cog-observability/src/analytics.rs"),
         include_str!("../../cog-memory/src/postgres_schema.rs"),
         include_str!("../../cog-memory/src/postgres_entry_store.rs"),

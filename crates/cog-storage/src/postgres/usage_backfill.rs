@@ -158,7 +158,7 @@ fn event_id_for(call_id: &str) -> String {
 /// 「说跑到了、其实没写」；反过来则是「写了、下次重写一遍」。两件事同生同灭，只是幂等
 /// 之外多一条便宜的路——启动时不用把 56 万行重扫一遍（2026-11-29 现网实测：一次重扫
 /// 31 分钟，这 31 分钟网关不 Ready）。
-const PROGRESS_DDL: &str = "\
+pub const PROGRESS_DDL: &str = "\
 CREATE TABLE IF NOT EXISTS usage_backfill_progress (\
     writer text PRIMARY KEY, \
     last_ts timestamptz NOT NULL, \
@@ -398,13 +398,15 @@ mod tests {
             before_commit.contains("usage_backfill_progress"),
             "水位没有在事件那一页的同一个事务里写：先提交事件再记水位，崩在中间就是「说跑到了、其实没写」"
         );
+        // 入口到文件末尾（它后面只有用例模块）。不按「测试边界」切：那一步只许在
+        // `cogneva/tests/common/rust_production.rs` 里算一次，别处再算一遍是
+        // `the_production_cut_is_defined_once_and_used_everywhere` 点名的那一族。
         let entry = source
             .split("pub async fn backfill_all")
             .nth(1)
-            .and_then(|rest| rest.split("#[cfg(test)]").next())
             .expect("回填入口搬走了：这条判据要跟着它");
         assert!(
-            entry.contains("usage_backfill_progress"),
+            entry.contains("SELECT last_ts, last_id FROM usage_backfill_progress"),
             "入口没有读进度表：每次启动都从第一页重扫，网关要拿整段历史换一个 Ready"
         );
         assert!(
