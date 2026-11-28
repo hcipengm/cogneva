@@ -2091,6 +2091,11 @@ mod tests {
                 "plan": {"specification": "test spec", "design": "test design"},
                 "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": [],
                                "acceptance": ["the output states the exact version number"]}],
+                // 完成判读的是这种活自己写的待办（终态/现在/差距），不是子任务的
+                // 验收：管线与圆桌的判词走 `completion_evaluation`，没有一条待办时
+                // 它答的是「计划没有写出一条待办」，一轮就判失败。
+                "items": [{"id": "t1", "terminal": "the answer states the exact version number",
+                           "now": "no answer yet", "gap": "the version number is not stated"}],
             }),
         }
     }
@@ -2117,6 +2122,13 @@ mod tests {
                     "name": "the output states the exact version number",
                     "score": 92,
                     "comment": "the answer names the version",
+                }],
+                // 完成判按 id 逐条收判词（`review_completed` 读的是 `verdicts`）：
+                // 只给 criteria 时每条待办都读作「判者没答」，一分不落地判失败。
+                "verdicts": [{
+                    "id": "t1",
+                    "ok": true,
+                    "reason": "the answer names the exact version number",
                 }],
             }),
         }
