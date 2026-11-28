@@ -190,8 +190,10 @@ fn a_task_in_the_turn_shows_its_three_cells_and_state() {
         );
     }
     // 意图到任务那一段也要在屏幕上：属主看得到自己那句话交出了哪一行。
+    // 键读契约里的声明（`INTENT_ID_KEY`）与写字面量是同一件事；判的是「挂上去了」。
+    let assembly = read_repo(ASSEMBLY);
     assert!(
-        read_repo(ASSEMBLY).contains("\"intent_id\""),
+        assembly.contains("\"intent_id\"") || assembly.contains("INTENT_ID_KEY"),
         "{ASSEMBLY} 没把意图身份挂到这一轮的列表行上"
     );
     assert!(
