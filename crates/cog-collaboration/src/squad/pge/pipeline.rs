@@ -811,10 +811,6 @@ impl PgePipeline {
                 );
             }
 
-            eprintln!(
-                "PIPE attempt={attempt} verdict={:?} feedback={:?}",
-                evaluation.verdict, evaluation.feedback
-            );
             let passed = matches!(evaluation.verdict, Verdict::Pass);
 
             // Attempt-level stall guard: when consecutive full attempts buy no
@@ -953,6 +949,11 @@ mod tests {
         input: &serde_json::Value,
         response: serde_json::Value,
     ) -> serde_json::Value {
+        // 替身脚本里写着「这一侧自己失败了」（预算对象、确定性成因）时原样交回：
+        // 合成只该模拟「判了」，不该把一次失败的调用改写成一句判词。
+        if let Some(answer) = crate::squad::pge::types::answer_names_its_own_cause(&response) {
+            return answer;
+        }
         if response.get("verdicts").is_some() {
             return response;
         }
@@ -1697,8 +1698,13 @@ mod tests {
         PlannerActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({
                 "summary": "test analysis",
+                "definition": "这一类：把目标分解成可执行的任务；做完＝每一片都带着验收标准，且恰好一片收口",
                 "plan": {"specification": "test spec"},
                 "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": []}],
+                // 完成判读的是这种活自己写的待办（终态/现在/差距）。没有一条时它答
+                // 的是「计划没有写出一条待办」，管线在关门阈值为 0 的用例里会一直重来。
+                "items": [{"id": "t1", "terminal": "the answer states the exact version number",
+                           "now": "no answer yet", "gap": "the version number is not stated"}],
             }),
         }))
     }
