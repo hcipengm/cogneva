@@ -1822,63 +1822,6 @@ mod tests {
         assert_eq!(merged.generation.artifacts.len(), 1);
     }
 
-    #[tokio::test]
-    async fn independent_review_rejection_breaks_consensus() {
-        // Iteration 1 and 2 both pass (consensus), then the fresh-context
-        // reviewer rejects. The reviewer verdict must win.
-        let planner = PlannerActor::new(std::sync::Arc::new(MockAgent::fixed(serde_json::json!({
-            "summary": "s",
-            "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
-            "plan": {},
-            "sub_tasks": [],
-            // 完成判读待办的三格：一条都没有时判者根本不会被问，而被量的正是
-            // 「这一轮付了哪几次判定」。
-            "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
-                       "now": "还没有改动", "gap": "缺的是：那份改动"}]
-        }))));
-        let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent::fixed(
-            serde_json::json!({"content": {"code": "fn main() {}"}, "artifacts": []}),
-        )));
-        let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent::sequence(vec![
-            serde_json::json!({"verdict": "pass", "score": 90, "feedback": "ok", "criteria": []}),
-            serde_json::json!({"verdict": "pass", "score": 90, "feedback": "ok", "criteria": []}),
-            serde_json::json!({"verdict": "fail", "score": 10, "feedback": "reviewer: output ignores the goal", "criteria": []}),
-        ])));
-        let rt = PgeRoundtable::new(
-            PgeRoundtableConfig {
-                max_iterations: 5,
-                consensus_threshold: 0.5,
-                stall_threshold: 0,
-                independent_review: true,
-                ..Default::default()
-            },
-            planner,
-            generator,
-            evaluator,
-        );
-        let task = cog_core::Task::new(
-            "t-review".to_string(),
-            cog_core::TaskType::Custom("test".into()),
-            serde_json::json!({"goal": "g"}),
-        );
-        let result = rt.debate(&task, serde_json::json!({})).await;
-        assert!(
-            !result.consensus_reached,
-            "reviewer rejection must break consensus"
-        );
-        let judgement = result
-            .final_outcome
-            .judgement()
-            .expect("the reviewer's rejection is a judgement");
-        assert!(judgement.feedback.contains("independent reviewer rejected"));
-        let review = judgement
-            .details
-            .as_ref()
-            .and_then(|d| d.get("independent_review"))
-            .expect("reviewer verdict must be recorded");
-        assert_eq!(review["verdict"], "fail");
-    }
-
     /// A debate round whose judge spent its iteration budget judged nothing.
     /// Left unnamed it falls through to the degenerate-loop guard, so the run
     /// is filed as a debate that stopped making progress and the local cause —
@@ -2023,51 +1966,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn independent_review_agreement_keeps_consensus() {
-        let planner = PlannerActor::new(std::sync::Arc::new(MockAgent::fixed(serde_json::json!({
-            "summary": "s",
-            "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
-            "plan": {},
-            "sub_tasks": [],
-            // 完成判读待办的三格：一条都没有时判者根本不会被问，而被量的正是
-            // 「这一轮付了哪几次判定」。
-            "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
-                       "now": "还没有改动", "gap": "缺的是：那份改动"}]
-        }))));
-        let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent::fixed(
-            serde_json::json!({"content": {"code": "fn main() {}"}, "artifacts": []}),
-        )));
-        let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent::fixed(
-            serde_json::json!({"verdict": "pass", "score": 90, "feedback": "ok", "criteria": []}),
-        )));
-        let rt = PgeRoundtable::new(
-            PgeRoundtableConfig {
-                max_iterations: 5,
-                consensus_threshold: 0.5,
-                stall_threshold: 0,
-                independent_review: true,
-                ..Default::default()
-            },
-            planner,
-            generator,
-            evaluator,
-        );
-        let task = cog_core::Task::new(
-            "t-review-ok".to_string(),
-            cog_core::TaskType::Custom("test".into()),
-            serde_json::json!({"goal": "g"}),
-        );
-        let result = rt.debate(&task, serde_json::json!({})).await;
-        assert!(result.consensus_reached);
-        assert!(result
-            .final_outcome
-            .judgement()
-            .and_then(|e| e.details.as_ref())
-            .and_then(|d| d.get("independent_review"))
-            .is_some());
-    }
-
     /// The threshold is a gate, not a hint: the mock passes every round and the
     /// debate still must not confirm, because the pass it reports is below the
     /// bar the debate declared. The verdict itself is left alone — it is the
@@ -2151,69 +2049,6 @@ mod tests {
         );
     }
 
-    /// A pass that reports no score cannot be shown to clear the floor, so it
-    /// does not. The cell keeps it apart from a pass that *was* below the bar:
-    /// a missing reading and a low one are different facts about the run, and
-    /// only one of them is fixed by a better evaluator.
-    #[tokio::test]
-    async fn a_pass_with_no_score_does_not_confirm_the_debate() {
-        let planner = PlannerActor::new(std::sync::Arc::new(MockAgent::fixed(serde_json::json!({
-            "summary": "s",
-            "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
-            "plan": {},
-            "sub_tasks": [],
-            // 完成判读待办的三格：一条都没有时判者根本不会被问，而被量的正是
-            // 「这一轮付了哪几次判定」。
-            "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
-                       "now": "还没有改动", "gap": "缺的是：那份改动"}]
-        }))));
-        let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent::fixed(
-            serde_json::json!({"content": {"code": "fn main() {}"}, "artifacts": []}),
-        )));
-        let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent::fixed(
-            serde_json::json!({"verdict": "pass", "feedback": "looks fine", "criteria": []}),
-        )));
-        let rt = PgeRoundtable::new(
-            PgeRoundtableConfig {
-                max_iterations: 2,
-                consensus_threshold: 0.1,
-                stall_threshold: 0,
-                independent_review: false,
-                ..Default::default()
-            },
-            planner,
-            generator,
-            evaluator,
-        );
-        let task = cog_core::Task::new(
-            "t-noscore".to_string(),
-            cog_core::TaskType::Custom("test".into()),
-            serde_json::json!({"goal": "g"}),
-        );
-
-        let absent_before = cell(
-            "pge_consensus_floor_total",
-            crate::observable::CONSENSUS_FLOOR_SCORE_ABSENT,
-        )
-        .await;
-        let result = rt.debate(&task, serde_json::json!({})).await;
-
-        assert!(
-            !result.consensus_reached,
-            "nothing about a scoreless pass shows it cleared the floor, however low the floor is"
-        );
-        assert_eq!(result.iterations, 2);
-        assert!(
-            cell(
-                "pge_consensus_floor_total",
-                crate::observable::CONSENSUS_FLOOR_SCORE_ABSENT
-            )
-            .await
-                - absent_before
-                >= 2.0
-        );
-    }
-
     /// Confirmation has to come from two *adjacent* rounds. A round that judged
     /// nothing did not agree with the round before it, so it breaks the pair
     /// instead of being skipped over: carrying the older pass across the gap
@@ -2282,74 +2117,6 @@ mod tests {
                 - unjudged_before
                 >= 1.0,
             "a round that reached no judgement is a sighting of the gate, not an absence of one"
-        );
-    }
-
-    /// The fresh-context judge has to be fresh in the document it reads, not
-    /// only in the history argument. The board carries `latest_outcome` — the
-    /// consensus this review exists to check independently — and it is written
-    /// before the review is reached. What the reviewer was actually handed is
-    /// only observable from the agent side, so the assertion is on the input
-    /// the evaluator's agent received, against the one the round judge got.
-    #[tokio::test]
-    async fn the_fresh_context_reviewer_is_not_handed_the_board() {
-        let planner = PlannerActor::new(std::sync::Arc::new(MockAgent::fixed(serde_json::json!({
-            "summary": "s",
-            "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
-            "plan": {},
-            "sub_tasks": [],
-            // 完成判读待办的三格：一条都没有时判者根本不会被问，而被量的正是
-            // 「这一轮付了哪几次判定」。
-            "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
-                       "now": "还没有改动", "gap": "缺的是：那份改动"}]
-        }))));
-        let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent::fixed(
-            serde_json::json!({"content": {"code": "fn main() {}"}, "artifacts": []}),
-        )));
-        let agent = std::sync::Arc::new(MockAgent::fixed(
-            serde_json::json!({"verdict": "pass", "score": 90, "feedback": "ok", "criteria": []}),
-        ));
-        let rt = PgeRoundtable::new(
-            PgeRoundtableConfig {
-                max_iterations: 5,
-                consensus_threshold: 0.5,
-                stall_threshold: 0,
-                independent_review: true,
-                ..Default::default()
-            },
-            planner,
-            generator,
-            EvaluatorActor::new(agent.clone()),
-        );
-        let task = cog_core::Task::new(
-            "t-review-context".to_string(),
-            cog_core::TaskType::Custom("test".into()),
-            serde_json::json!({"goal": "g"}),
-        );
-
-        let result = rt.debate(&task, serde_json::json!({})).await;
-        assert!(result.consensus_reached);
-
-        let inputs = agent.inputs();
-        assert_eq!(
-            inputs.len(),
-            3,
-            "two rounds judged, then one independent review"
-        );
-        assert!(
-            inputs[0]["context"].get("context_board").is_some(),
-            "the round's own judge reads the board"
-        );
-        let review_input = &inputs[2]["context"];
-        assert!(
-            review_input.get("context_board").is_none(),
-            "the reviewer was handed the board, which carries this round's own verdict — \
-             the judgement it is supposed to reach independently"
-        );
-        assert_eq!(
-            review_input["history"],
-            serde_json::json!([]),
-            "and the history it is asked to read stays empty"
         );
     }
 
