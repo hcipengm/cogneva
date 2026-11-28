@@ -399,9 +399,12 @@ const ADVANCE_CLAIM_AFTER_DEFERRALS: u32 = 3;
 /// 被拒处理（计数、起点、认领名额都不变），下一拍重新排队。
 // 删掉排队界，主线会等满一次构建（十几分钟，实测一次持有 268 秒而它自称等了 1066 秒），
 // 把这一拍轮询整个停住；来源是「排队不是构建」这条约定——等满就按被拒处理，下一拍重排。
+// cap: fixed — 排队不是构建：等满一分钟按被拒处理、下一拍重排，不把一拍轮询停住
+const ADVANCE_QUEUE_WAIT_SECS: u64 = 60;
+
 fn advance_build_wait() -> cog_core::Bound<Duration> {
     cog_core::Bound::fixed(
-        Duration::from_secs(60),
+        Duration::from_secs(ADVANCE_QUEUE_WAIT_SECS),
         "排队不是构建：等满一分钟按被拒处理、下一拍重排，不把一拍轮询停住",
     )
 }

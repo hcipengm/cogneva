@@ -1884,20 +1884,6 @@ pub const DURABLE_POOL_GAUGES: &[cog_core::MetricName] = &[
     cog_core::metric_names::LLM_QUOTA_PROJECTION_FAILED,
 ];
 
-/// 一次共享写的上界。这条路径在池状态发布循环里（不是请求路径），但循环一停
-/// 池判定就不再续期，所以等一个不响应的 PG 必须有上限。
-// cap: fixed — 池状态发布循环里等一次共享写的上限；循环一停池判定就不续期，等不响应的 PG 必须有界
-// keep: 删掉后循环等一次不响应的 PG，一停池判定就不续期；由「必须有界」兜住
-// wall: 等=一次池状态写进耐久面 / 等不到=这一拍不写，循环继续下一拍；池判定靠下一拍续期，不由这一次写决定 / 续跑=能，下一拍重写一次当前值（它是当前值，不是增量）
-// 删掉它，一次卡住的 gauge 写会占住请求路径那么久——指标写入是尽力而为的旁路，
-// 任何一次它自己出问题都不该拖住被它观测的那条请求。来源是这条旁路约定。
-fn durable_gauge_write_timeout() -> cog_core::Bound<std::time::Duration> {
-    cog_core::Bound::fixed(
-        std::time::Duration::from_secs(2),
-        "指标写入是旁路：它自己的问题不拖住被观测的请求",
-    )
-}
-
 /// 池读数的耐久面：把同一个 gauge 再往共享 metrics store 写一份，让读数活得比
 /// 产出它的进程久。
 ///
@@ -1925,6 +1911,8 @@ struct DurableGauges {
     /// 值没变时的重写周期。做成字段而不是直接读常量，好让测试按秒级验证这条规则，
     /// 不必等半小时。
     heartbeat: std::time::Duration,
+    /// 正在写的序列。一份在飞时这一拍跳过；它卡住的那一刻由心跳归因。
+    in_flight: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 /// 一条序列的键。标签值里可能出现任何字符，所以分隔符选它们不会用的那个控制符，
@@ -1950,6 +1938,7 @@ impl DurableGauges {
             reported: AtomicBool::new(false),
             failures: crate::observable::DurableWriteFailures::new(),
             heartbeat: DURABLE_GAUGE_HEARTBEAT,
+            in_flight: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -1986,30 +1975,82 @@ impl DurableGauges {
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect();
         // roundtrip: 一次共享 gauge 写
-        match tokio::time::timeout(
-            durable_gauge_write_timeout().get(),
-            self.metrics.record_gauge(name, value, map),
-        )
-        .await
-        {
-            Ok(Ok(())) => {
+        //
+        // 不按钟砍这一写：卡住的写入不是「到点就算失败」，它要么最终答了、要么
+        // 一直不答——后者由这条写自己的心跳（`progress::beat`）在归因面上说得出
+        // 卡了多久、卡在哪条序列上。超过一个心跳周期才答的，记一格「慢」，那是
+        // 读数不是判决：写成功了的东西不该被丢掉。
+        let started = std::time::Instant::now();
+        let outcome = self.metrics.record_gauge(name, value, map).await;
+        if started.elapsed() > self.heartbeat {
+            self.failures
+                .record(crate::observable::DurableWriteFailure::Timeout);
+            self.report_once("写入超过一个心跳周期才答");
+        }
+        match outcome {
+            Ok(()) => {
                 self.written
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .insert(key, (value, std::time::Instant::now()));
                 self.reported.store(false, Ordering::Relaxed);
             }
-            Ok(Err(e)) => {
+            Err(e) => {
                 self.failures
                     .record(crate::observable::DurableWriteFailure::StoreError);
                 self.report_once(&e.to_string());
             }
-            Err(_) => {
-                self.failures
-                    .record(crate::observable::DurableWriteFailure::Timeout);
-                self.report_once("写入超时");
+        }
+    }
+
+    /// 生产路径用这一支：不挡住调用方，也不按钟砍。
+    ///
+    /// 同一个序列只允许一份在飞；在飞期间这一拍跳过（下一拍还会看到当前值）。
+    /// 卡住的那一份由写完之前的进度心跳归因（`DURABLE_GAUGE_WRITE_BEAT`），
+    /// 而不是由某个秒数把它杀掉。
+    fn record_detached(
+        self: &Arc<Self>,
+        name: cog_core::MetricName,
+        value: f64,
+        labels: &[(&str, &str)],
+    ) {
+        let key = durable_gauge_key(name.as_str(), labels);
+        {
+            let written = self
+                .written
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((last, at)) = written.get(&key) {
+                if *last == value && at.elapsed() < self.heartbeat {
+                    return;
+                }
             }
         }
+        {
+            let mut in_flight = self
+                .in_flight
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !in_flight.insert(key.clone()) {
+                return;
+            }
+        }
+        let this = Arc::clone(self);
+        let labels: Vec<(String, String)> = labels
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        tokio::spawn(async move {
+            let pairs: Vec<(&str, &str)> = labels
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            this.record(name, value, &pairs).await;
+            this.in_flight
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(&key);
+        });
     }
 
     fn report_once(&self, why: &str) {
@@ -2418,7 +2459,8 @@ async fn record_gauge(
     // 进程内那条已经写完了，这里只是让它活得比进程久。耐久面不可用时这条是空操作，
     // 而上一条照旧——池读数不该因为共享库写不进去就从观测面上消失。
     if let Some(durable) = &state.pool_obs.durable {
-        durable.record(name, value, labels).await;
+        // 不挡这条路径：写的死活不拖住记录它的人；卡住由心跳归因。
+        durable.record_detached(name, value, labels);
     }
 }
 
@@ -4117,9 +4159,12 @@ const MAX_GIT_PACK_BYTES: usize = 256 * 1024 * 1024;
 //
 // 删掉它，一个不答的上游会把这一次调用永远挂住（任务无法完成）；因此保留，
 // 来源是「最慢的非流式补全」这条约定——本进程最慢的一次非流请求就是它的量级。
+// cap: fixed — 上游一次非流式补全的最慢量级：不设墙则一个不答的上游挂住整次调用
+const UPSTREAM_REQUEST_SECS: u64 = 60;
+
 fn upstream_request_timeout() -> cog_core::Bound<std::time::Duration> {
     cog_core::Bound::fixed(
-        std::time::Duration::from_secs(60),
+        std::time::Duration::from_secs(UPSTREAM_REQUEST_SECS),
         "上游一次非流式补全的最慢量级：不设墙则一个不答的上游挂住整次调用",
     )
 }
@@ -4131,9 +4176,12 @@ fn upstream_request_timeout() -> cog_core::Bound<std::time::Duration> {
 //
 // 删掉它，连不上的上游要等到请求墙才报，而「连不上」与「上游慢」在池判定里
 // 是两种失败；来源是这条区分本身的约定，不是拍出来的秒数。
+// cap: fixed — 连接建立与请求答复是两种失败：连不上要快报，不等到请求墙
+const UPSTREAM_CONNECT_SECS: u64 = 10;
+
 fn upstream_connect_timeout() -> cog_core::Bound<std::time::Duration> {
     cog_core::Bound::fixed(
-        std::time::Duration::from_secs(10),
+        std::time::Duration::from_secs(UPSTREAM_CONNECT_SECS),
         "连接建立与请求答复是两种失败：连不上要快报，不能等到请求墙",
     )
 }
@@ -5846,9 +5894,12 @@ async fn publish_window_pace_gauges(state: &AppState, reading: &WindowPaceReadin
 // wall: 等=账本给出这一窗口的求和 / 等不到=这一拍读作「账本读不到」，**不是花掉 0**——配速不能拿一个没读到的 0 当依据 / 续跑=能，下一拍再求和
 // 删掉它，一次卡住的额度读会挂住准入判定（任务无法开始）；额度读是准入的前置，
 // 它答不上来时应当按「这一次不批准」收尾，而不是无限等。来源是准入路径的这条约定。
+// cap: fixed — 额度读是准入前置：答不上来按这一次不批准收尾，不无限等
+const SPEND_READ_SECS: u64 = 5;
+
 fn spend_read_timeout() -> cog_core::Bound<std::time::Duration> {
     cog_core::Bound::fixed(
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(SPEND_READ_SECS),
         "额度读是准入前置：答不上来按这一次不批准收尾，不无限等",
     )
 }
