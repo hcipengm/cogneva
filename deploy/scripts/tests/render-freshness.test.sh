@@ -143,4 +143,26 @@ fi
 grep -q "超过 15 的上限" <<<"${out}" \
   || fail "红了，但没报出超长的是哪个端口：${out}"
 
-echo "OK: --out 写出每个 profile 的整棵、不改树、两次渲染字节相同；--check 已退场；模板写重键与超长端口名时渲染拒绝写出"
+# 用例 6：产物少了一份文件、`.stamp` 还在 -> `--ensure` 重渲，而不是判它新鲜。
+#
+# 真实故障（2026-11-28）：一次被杀掉的渲染留下 `.stamp` 与两个文件，`--ensure`
+# 只判了「profile 目录非空」，于是判它新鲜，读者在缺掉的那份 ConfigMap 上读到
+# No such file。完整性按渲染器自己写出的 `.manifest` 逐条判。
+d="$(case_dir damaged)"
+ensure() { bash "${d}/deploy/scripts/lib/rendered-cache.sh" --ensure "${d}" >/dev/null 2>&1; }
+ensure || fail "副本的渲染产物都生成不出来，这个用例没有题目"
+[ -f "${d}/deploy/rendered/.manifest" ] || fail "--ensure 写出了产物却没记下它写的是哪些文件"
+victim="$(find "${d}/deploy/rendered/k3s-single" -maxdepth 1 -name '*.yaml' -type f | LC_ALL=C sort | head -1)"
+[ -n "${victim}" ] || fail "k3s-single 里一个文件都没有，这个用例没有题目"
+rm -f "${victim}"
+ensure || fail "产物少一份之后 --ensure 失败"
+[ -f "${victim}" ] \
+  || fail "少了一份产物而 .stamp 还在，--ensure 仍判它新鲜（缺的文件不会回来）"
+
+# 用例 7：清单本身丢了 -> 无从判完整，只能重渲。
+rm -f "${d}/deploy/rendered/.manifest"
+ensure || fail "清单丢失之后 --ensure 失败"
+[ -f "${d}/deploy/rendered/.manifest" ] \
+  || fail "清单丢了而 --ensure 没重渲（没有清单就判不了完整，不该沿用）"
+
+echo "OK: --out 写出每个 profile 的整棵、不改树、两次渲染字节相同；--check 已退场；模板写重键与超长端口名时渲染拒绝写出；产物缺件或清单丢失时 --ensure 重渲"
