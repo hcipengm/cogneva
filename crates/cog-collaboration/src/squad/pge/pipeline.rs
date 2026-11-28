@@ -2062,9 +2062,14 @@ mod tests {
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({
                 "summary": "s",
+                "definition": "这一类：改出一份可读的改动；做完＝树上那段代码就是它说的样子",
                 "plan": {"steps": ["edit"]},
                 "sub_tasks": [],
-                "acceptance_criteria": []
+                "acceptance_criteria": [],
+                // 完成判读的是待办的三格；没有一条时它答「计划没有写出一条待办」，
+                // 而这些用例要量的正是判者那一侧的结局。
+                "items": [{"id": "t1", "terminal": "the workspace holds the edit the plan describes",
+                           "now": "no edit yet", "gap": "the edit is not in the tree"}]
             }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
@@ -2121,9 +2126,14 @@ mod tests {
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({
                 "summary": "s",
+                "definition": "这一类：改出一份可读的改动；做完＝树上那段代码就是它说的样子",
                 "plan": {"steps": ["edit"]},
                 "sub_tasks": [],
-                "acceptance_criteria": []
+                "acceptance_criteria": [],
+                // 完成判读的是待办的三格；没有一条时它答「计划没有写出一条待办」，
+                // 而这些用例要量的正是判者那一侧的结局。
+                "items": [{"id": "t1", "terminal": "the workspace holds the edit the plan describes",
+                           "now": "no edit yet", "gap": "the edit is not in the tree"}]
             }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
@@ -2182,9 +2192,14 @@ mod tests {
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({
                 "summary": "s",
+                "definition": "这一类：改出一份可读的改动；做完＝树上那段代码就是它说的样子",
                 "plan": {"steps": ["edit"]},
                 "sub_tasks": [],
-                "acceptance_criteria": []
+                "acceptance_criteria": [],
+                // 完成判读的是待办的三格；没有一条时它答「计划没有写出一条待办」，
+                // 而这些用例要量的正是判者那一侧的结局。
+                "items": [{"id": "t1", "terminal": "the workspace holds the edit the plan describes",
+                           "now": "no edit yet", "gap": "the edit is not in the tree"}]
             }),
         }));
         // A generator that did deliver: the run must stop because the judge
@@ -2305,9 +2320,14 @@ mod tests {
         PlannerActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({
                 "summary": "s",
+                "definition": "这一类：改出一份可读的改动；做完＝树上那段代码就是它说的样子",
                 "plan": {"steps": ["edit"]},
                 "sub_tasks": [],
-                "acceptance_criteria": []
+                "acceptance_criteria": [],
+                // 完成判读的是待办的三格；没有一条时它答「计划没有写出一条待办」，
+                // 而这些用例要量的正是判者那一侧的结局。
+                "items": [{"id": "t1", "terminal": "the workspace holds the edit the plan describes",
+                           "now": "no edit yet", "gap": "the edit is not in the tree"}]
             }),
         }))
     }
