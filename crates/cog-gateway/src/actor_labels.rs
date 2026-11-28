@@ -44,8 +44,14 @@ pub const UNKNOWN_ACTOR: &str = "unknown";
 
 /// A byte a configured role name may use, so that a role taken from
 /// configuration cannot widen the label vocabulary beyond these.
+///
+/// Uppercase is inside the alphabet because a roster employee's identity is
+/// `E0412` — the name the platform itself runs a conversation under — and a
+/// closed set that refuses its own employees' numbering turns every employee
+/// turn into `actor_undeclared` (2026-11-29 现网：员工页点开 E0412，网关以
+/// 「不在平台闭集里」拒付). The alphabet is still bounded; no arbitrary text.
 pub fn is_role_byte(b: u8) -> bool {
-    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b':' | b'_' | b'-')
+    b.is_ascii_alphabetic() || b.is_ascii_digit() || matches!(b, b':' | b'_' | b'-')
 }
 
 /// Whether `raw` is a value this platform may put on the actor label.
@@ -184,8 +190,11 @@ mod tests {
         // component opt out of being named by typing the opt-out.
         assert!(declared(UNKNOWN_ACTOR));
         assert_eq!(claimed(Some(UNKNOWN_ACTOR)), Err(Unidentified::Undeclared));
+        // 属主员工的身份是 `E0412`；闭集必须收得下它，否则员工页的每一轮都被
+        // 网关当成 undeclared 拒付（2026-11-29 现网实测）。
+        assert_eq!(claimed(Some("agent:E0412")), Ok("agent:E0412"));
         // Well shaped but never declared, and the shapes the label rule bans.
-        for undeclared in ["planner", "Agent", "bad/actor", "agent:", "agent:Planner"] {
+        for undeclared in ["planner", "Agent", "bad/actor", "agent:", "agent:plan ner"] {
             assert_eq!(
                 claimed(Some(undeclared)),
                 Err(Unidentified::Undeclared),
