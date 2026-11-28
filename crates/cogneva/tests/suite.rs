@@ -907,12 +907,23 @@ fn cannot_share_a_process(text: &str) -> Option<&'static str> {
 /// added above is seen by all of them, and a line that stops being a line is
 /// seen by none.
 fn listed_modules(list: &str) -> Vec<&str> {
+    // Two declaration forms reach this list, and both mean the same thing to the
+    // compiler: `#[path = "..."] mod x;` and a bare `mod x;` beside this file.
+    // Reading only the first form made every bare line invisible to the census,
+    // so a file declared that way was reported as "neither in the suite nor
+    // exempt" while the compiler was already running it.
     list.lines()
         .filter_map(|line| {
-            line.trim()
-                .strip_prefix("#[path = \"")
-                .and_then(|rest| rest.strip_suffix("\"]"))
-                .map(|file| file.trim_end_matches(".rs"))
+            let text = line.trim();
+            if let Some(rest) = text.strip_prefix("#[path = \"") {
+                return rest
+                    .strip_suffix("\"]")
+                    .map(|file| file.trim_end_matches(".rs"));
+            }
+            let name = text.strip_prefix("mod ")?.strip_suffix(';')?;
+            name.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                .then_some(name)
         })
         .collect()
 }

@@ -4,6 +4,8 @@ pub mod context_board;
 pub mod pipeline;
 pub mod roundtable;
 pub mod stall;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub mod types;
 
 pub use context_board::{ContextBoard, InMemoryContextBoard, KeyValueContextBoard};
