@@ -660,26 +660,45 @@ pub async fn verdict_lines_from_stream(
     since: DateTime<Utc>,
     until: DateTime<Utc>,
 ) -> anyhow::Result<Vec<VerdictLine>> {
-    let rows: Vec<(String, String, String, i64, i64, i64, i64)> = sqlx::query_as(
-        "SELECT COALESCE(attributes::jsonb ->> 'actor','') AS actor, \
-                COALESCE(attributes::jsonb ->> 'verdict','') AS verdict, \
-                COALESCE(attributes::jsonb ->> 'skip_reason','') AS skip_reason, \
-                COUNT(*)::BIGINT AS cells, \
-                COALESCE(SUM((attributes::jsonb ->> 'skips')::BIGINT), 0)::BIGINT AS skips, \
-                COALESCE(SUM((attributes::jsonb ->> 'tokens_input')::BIGINT), 0)::BIGINT AS tokens_input, \
-                COALESCE(SUM((attributes::jsonb ->> 'tokens_output')::BIGINT), 0)::BIGINT AS tokens_output \
-           FROM cogneva_event \
-          WHERE kind = 'spend_verdict' AND at >= $1 AND at < $2 \
-          GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
+    // 与 skip 那条同一口径：不在 SQL 里 cast，读回文本在 Rust 侧折。
+    let rows: Vec<(String,)> = sqlx::query_as(
+        "SELECT attributes FROM cogneva_event \
+          WHERE kind = 'spend_verdict' AND at >= $1 AND at < $2",
     )
     .bind(since)
     .bind(until)
     .fetch_all(pool)
     .await?;
-    Ok(rows
+    let mut folded: std::collections::BTreeMap<(String, String, String), (i64, i64, i64, i64)> =
+        Default::default();
+    for (attributes,) in rows {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&attributes) else {
+            continue;
+        };
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let number = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or_default()
+        };
+        let key = (text("actor"), text("verdict"), text("skip_reason"));
+        let slot = folded.entry(key).or_default();
+        slot.0 += 1;
+        slot.1 += number("skips");
+        slot.2 += number("tokens_input");
+        slot.3 += number("tokens_output");
+    }
+    Ok(folded
         .into_iter()
         .map(
-            |(actor, verdict, skip_reason, cells, skips, tokens_input, tokens_output)| {
+            |((actor, verdict, skip_reason), (cells, skips, tokens_input, tokens_output))| {
                 VerdictLine {
                     actor,
                     verdict,
