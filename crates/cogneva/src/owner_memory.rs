@@ -25,6 +25,13 @@ use cog_core::{KeyValueStore, SFError, SFResult};
 /// 条目桶的键前缀。整棵树里只有这一处拼这个键。
 pub const MEMORY_KEY_PREFIX: &str = "owner_memory";
 
+/// 下面那条容量界读的那条**已发布读数**：`agent_context_window_tokens`。
+///
+/// 名字住在生产它的一侧（`cog_agent::observable::CONTEXT_WINDOW_TOKENS`），这里只
+/// 引用：改名字只有一处可改，读的一侧与发布的一侧不会分叉。窗口量不到时那条序列
+/// 缺席（不是零），本模块的界随之是「无界」——两者在读数面上本来就是同一件事。
+pub const WINDOW_READING: &str = cog_agent::observable::CONTEXT_WINDOW_TOKENS;
+
 /// 系统前缀里给属主约定的那一格：最多占窗口的十六分之一。
 // cap: fixed — 系统前缀里的一格：最多占窗口的 1/16（与「一条工具结果不超过半窗」同族的结构约定）
 // keep: 删掉后属主约定没有窗口份额，写下的每一句都按同一个乘数放大每一轮的前缀；由「一格占窗口的 1/16」兜住
@@ -35,7 +42,7 @@ pub const MEMORY_WINDOW_SHARE_DIVISOR: usize = 16;
 /// 窗口是已发布读数（观测面的窗口决定），这条界跟着它走；换窗口值的证明在
 /// `the_bucket_budget_follows_the_window`。量不到窗口时返回 `None`——没有读数
 /// 就没有界，缺省态是无界。
-// cap: derived — 窗口（`conversation_window_tokens`，观测面的已发布读数）× 每 token 四字 ÷ 16；换窗口就红的测试 `the_bucket_budget_follows_the_window`
+// cap: derived — 已发布读数 `agent_context_window_tokens`（`WINDOW_READING`，观测面发布；会话侧由 `conversation_window_tokens` 取同一个决定）× 每 token 四字 ÷ 16；换窗口就红的测试 `the_bucket_budget_follows_the_window` 与 `the_owner_memory_budget_follows_a_published_reading_test`
 // keep: 删掉后一个人的约定没有窗口份额，前缀随写随长；由「一格占窗口的 1/16」兜住
 pub fn bucket_limit_chars(window_tokens: Option<usize>) -> Option<usize> {
     window_tokens.map(|window| {
