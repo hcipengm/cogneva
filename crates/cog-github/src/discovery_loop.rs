@@ -520,6 +520,7 @@ fn default_verdicts_path() -> std::path::PathBuf {
     assess_verdicts_path()
 }
 
+// cap: fixed — 测试用：每次起一个唯一的临时文件（计数器 +1），不是界
 #[cfg(test)]
 fn default_verdicts_path() -> std::path::PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
