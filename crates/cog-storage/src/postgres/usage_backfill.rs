@@ -56,6 +56,14 @@ pub async fn backfill_page(
     let mut tx = sqlx::Acquire::begin(&mut *conn)
         .await
         .map_err(|e| SFError::Database(e.to_string()))?;
+    // 这一笔提交不需要等落盘：回填是**幂等重建**，同一行重放写出同一条事实，
+    // 崩掉最多重跑这一页。2026-11-29 现网实测：一页一条语句之后瓶颈换成了提交本身
+    // （`COMMIT` 1.8 秒，含 fsync），564k 行仍是半小时以上；关掉这一个事务的
+    // synchronous_commit 只影响这一页的持久时点，事实在那里已经有正本。
+    sqlx::query("SET LOCAL synchronous_commit = off")
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| SFError::Database(format!("backfill durability: {e}")))?;
     // 一页一次往返：同一份信封检查与同一份列清单（`append_batch_on`），少的只是
     // 每行一次的往返。逐行往返的那一版一个事务仍要 1.2–1.8 秒，564k 行约四小时，
     // 而安全网关的启动探针 5 分钟就会杀掉进程重来——回填永远追不上。
@@ -181,6 +189,12 @@ mod tests {
         assert!(
             !page.contains("event_log::append_on("),
             "回填页又逐行调用 append_on：每行一次往返，一页 500 行仍是 1.2 秒以上"
+        );
+        // 提交本身是第三段价：现网一页的 COMMIT 要 1.8 秒（含 fsync）。回填幂等，
+        // 关掉这一页的同步落盘换的是「崩了重跑这一页」。
+        assert!(
+            page.contains("synchronous_commit = off"),
+            "回填页又等每一次提交落盘：现网实测 COMMIT 1.8 秒，几十万个提交就是几小时"
         );
     }
 }
