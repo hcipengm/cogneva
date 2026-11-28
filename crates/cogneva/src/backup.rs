@@ -3711,7 +3711,8 @@ async fn existing_rows_for_package(
     tables.sort_unstable();
     let mut counts = Vec::new();
     for table in tables {
-        let sql = format!("SELECT count(*)::bigint FROM \"{table}\"");
+        // 关系行数的唯一一把尺子：与面板、备份读数读的是同一句 SQL。
+        let sql = cog_core::sql::relation_rows_sql(&table);
         match sqlx::query_scalar::<_, i64>(&sql).fetch_one(pool).await {
             Ok(rows) => counts.push((table, rows)),
             // 表在这个库不存在：包里的行不会覆盖任何东西。
