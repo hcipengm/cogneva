@@ -938,6 +938,17 @@ impl RalphLoop {
             }
             PlanScope::Declared(_) => None,
         };
+        // 计划这一侧自己没答出来（预算花光、上游不可达）：它没有对「要做什么」作出
+        // 任何判断，所以后面那些「计划没写三格」的判词都不成立——缺的不是属主那份
+        // 输入，是这次调用本身。与 `run_plan` 同一个闸，两条路径同一个口径。
+        if let Some(plan) = &planned_once {
+            if let Some(reason) = plan.terminal_env_failure_reason() {
+                tracing::warn!(
+                    "Ralph pipeline: the planner's own call failed; stopping before generation"
+                );
+                return self.unrecoverable_verdict(reason);
+            }
+        }
         // **审终态在定批之前**（属主 2026-11-23）：终态写歪了，差距就是按歪的算出来的，
         // 批次也跟着错。所以先把每条终态交给另一次调用判「立不立得住」，再谈批。
         //
@@ -1919,6 +1930,14 @@ mod tests {
     #[async_trait::async_trait]
     impl cog_core::Agent for MockAgent {
         async fn prompt(&self, input: serde_json::Value) -> cog_core::SFResult<serde_json::Value> {
+            // 夹具脚本里写着「这一侧自己失败了」（预算对象、确定性成因）时原样交回：
+            // 合成只该模拟「判了」，不该把一次失败的调用改写成一句判词——那样预算
+            // 花光的用例会在替身上就被答成通过，真实现里的终止守卫永远看不到它。
+            if let Some(answer) =
+                crate::squad::pge::types::answer_names_its_own_cause(&self.response)
+            {
+                return Ok(answer);
+            }
             // 判据审问的是另一件事：这段终态立不立得住。夹具按**被问到的那个问题**答，
             // 而不是把「这一次判定通过」原样丢回去——那一份里面没有 `verdicts`，
             // 审读它等于每条终态都不成立，于是每一次计划都被判回属主。
@@ -2758,7 +2777,17 @@ mod tests {
         };
         let planner = PlannerActor::new(Arc::new(pass_planner()));
         let generator = GeneratorActor::new(Arc::new(pass_generator()));
-        let evaluator = EvaluatorActor::new(Arc::new(pass_evaluator()));
+        // 判者每次都判「没到」：完成判的分数是「到了几条的比例」，全不到就是 0，
+        // 地板 1.0 永远差那一次抬升。`pass_evaluator` 会让它一轮就到 100，
+        // 这条用例就没有题目了。
+        let evaluator = EvaluatorActor::new(Arc::new(MockAgent {
+            response: serde_json::json!({
+                "verdict": "fail",
+                "score": 92,
+                "feedback": "still short of the terminal",
+                "criteria": [],
+            }),
+        }));
         let roundtable = PgeRoundtable::new(config, planner, generator, evaluator);
 
         let verdict = ralph
