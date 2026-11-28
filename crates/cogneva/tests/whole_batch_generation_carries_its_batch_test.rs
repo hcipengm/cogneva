@@ -91,8 +91,12 @@ impl LlmClient for ToolThenAnswer {
         } else {
             "整批改完了".to_string()
         };
+        // 收尾的那份响应与 `Done` 里带的消息必须是同一份内容：只把工具调用放在
+        // `Done` 的 message 里、响应正文留空，运行时会按「这一轮没有工具调用」
+        // 收尾——第二次模型调用永远不会发生。
+        let _ = text;
         let response = ChatResponse {
-            content: vec![ContentBlock::text(text)],
+            content: done.content.clone(),
             api: "fake".into(),
             provider: "fake".into(),
             model: "fake".into(),
