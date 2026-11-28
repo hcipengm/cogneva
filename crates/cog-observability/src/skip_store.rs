@@ -143,21 +143,34 @@ pub async fn skips_between_from_stream(
     since: DateTime<Utc>,
     until: DateTime<Utc>,
 ) -> anyhow::Result<Vec<StageSkip>> {
-    let rows: Vec<(String, String, i64)> = sqlx::query_as(
-        "SELECT COALESCE(attributes::jsonb ->> 'stage','') AS stage, \
-                COALESCE(attributes::jsonb ->> 'reason','') AS reason, \
-                COUNT(*)::BIGINT AS skips \
-           FROM cogneva_event \
-          WHERE kind = 'llm_skip' AND at >= $1 AND at < $2 \
-          GROUP BY 1, 2 ORDER BY 1, 2",
+    // 不在 SQL 里 cast：读回来的就是那一列文本，按 JSON 在这里解。按某个键
+    // **筛行**的写法一律走生成列（见 `a_payload_field_becomes_a_column...` 那道门）；
+    // 这一句只取值、不筛，解在 Rust 侧即可。
+    let rows: Vec<(String,)> = sqlx::query_as(
+        "SELECT attributes FROM cogneva_event \
+          WHERE kind = 'llm_skip' AND at >= $1 AND at < $2",
     )
     .bind(since)
     .bind(until)
     .fetch_all(pool)
     .await?;
-    Ok(rows
+    let mut counts: std::collections::BTreeMap<(String, String), i64> = Default::default();
+    for (attributes,) in rows {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&attributes) else {
+            continue;
+        };
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        *counts.entry((text("stage"), text("reason"))).or_default() += 1;
+    }
+    Ok(counts
         .into_iter()
-        .map(|(stage, reason, skips)| StageSkip {
+        .map(|((stage, reason), skips)| StageSkip {
             stage,
             reason,
             skips,
