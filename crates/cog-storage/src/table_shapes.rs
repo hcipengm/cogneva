@@ -370,13 +370,10 @@ pub const MUTABLE_TABLES: &[DeclaredTable] = &[
     },
     DeclaredTable {
         table: "usage_backfill_progress",
-        shape: TableShape::Projection {
-            reader: "crates/cog-storage/src/postgres/usage_backfill.rs",
-            // 「我读到哪了」就是那一行的 `(last_ts, last_id)`：页游标从它续。
-            watermark: Some("last_ts"),
-            rebuild: "crates/cog-storage/src/postgres/usage_backfill.rs",
-            rebuilt_from: "`gateway_llm_usage` 的行与它们的事件之差（第一条还没有事件的行之前的那一行）",
-            rebuild_test: "crates/cog-storage/tests/llm_call_events.rs",
+        shape: TableShape::Document {
+            why: "回填进度的当前值：这一行就是「跑到哪了」（页游标 `(last_ts, last_id)`），\
+                  推进它就是那条事实本身。它不是按行从流上重算的投影——重建只能把整张表\
+                  从头扫一遍问「第一条还没有事件的行」——所以没有水位列，也不冒充投影。",
         },
     },
     DeclaredTable {
@@ -1112,9 +1109,9 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
     },
     CensusRow {
         table: "usage_backfill_progress",
-        class: CensusClass::Projection {
-            rebuild: "crates/cog-storage/src/postgres/usage_backfill.rs",
-            rebuilt_from: "`gateway_llm_usage` 的行与它们的事件之差（第一条还没有事件的行之前的那一行）",
+        class: CensusClass::Legacy {
+            successor: None,
+            why: "权威文档：行就是那段事实的当前值（`MUTABLE_TABLES` 里按文档登记），不是从流重算出来的",
         },
     },
     CensusRow {
