@@ -1807,16 +1807,20 @@ impl AgentRuntime {
         self.config.owner_task_id.as_deref().or(run_task_id)
     }
 
-    /// The actor label this run's calls carry.
+    /// The actor label this run's calls carry: `agent:<identity>`.
     ///
-    /// A role's runs group under the role family (`agent:<role>`), which is what
-    /// the cost views read. A run whose calls belong to a face of their own —
-    /// the interface conversation is the one that exists — names it here, and
-    /// the label still comes from the closed set the edge admits.
+    /// 身份优先用这一跑的人（`agent_id`），角色只在没有身份时兜底：花销要能按
+    /// 人读，才能回答「谁在搬」；按角色的那一版会把一个角色下的所有人并成一条，
+    /// 而平台自己的调用面（对话）写的就是 `agent:<employee id>`。
     fn actor_label(&self) -> String {
-        self.actor_label
-            .clone()
-            .unwrap_or_else(|| format!("agent:{}", self.config.role))
+        self.actor_label.clone().unwrap_or_else(|| {
+            let id = self.config.agent_id.trim();
+            if id.is_empty() {
+                format!("agent:{}", self.config.role)
+            } else {
+                format!("agent:{id}")
+            }
+        })
     }
 
     /// Put the run's identity on a call's headers, when there is one.

@@ -182,9 +182,12 @@ async fn one_batch_generation_is_one_request_and_n_tool_calls_all_attributed() {
             "第 {} 次模型调用没有挂着这一批（任务头 {task:?}）：按批号查花销时它不见了",
             turn + 1
         );
+        // 主体头写的是 `agent:<id>`：平台自己的调用面（对话）用的就是这一种，
+        // 花销按人读得出来。
+        let expected_actor = format!("agent:{AGENT_ID}");
         assert_eq!(
             actor.as_deref(),
-            Some(AGENT_ID),
+            Some(expected_actor.as_str()),
             "第 {} 次模型调用没有挂着这个员工（主体头 {actor:?}）",
             turn + 1
         );
