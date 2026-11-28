@@ -311,7 +311,7 @@ note "格戳只对装置失效：改措辞不动哈希，改函数体才动"
 unit_cap="${work}/unit-cap"
 mkdir -p "${unit_cap}"
 export COGNEVA_CELL_STAMP_DIR="${unit_cap}"
-before_bytes="$(du -sb "${TMPDIR:-/tmp}" 2>/dev/null | awk '{print $1}')"
+before_bytes="$( { du -sb "${TMPDIR:-/tmp}" 2>/dev/null || true; } | awk '{print $1}')"
 status_amp=0
 out_amp="$(cell_run "一格只看 /proc" bash -c 'for _ in $(seq 1 800); do cat /proc/self/stat >/dev/null; done' 2>&1)" || status_amp=$?
 [ "${status_amp}" -eq 0 ] ||
@@ -322,26 +322,28 @@ case "${out_amp}" in
 esac
 [ -z "$(find "${unit_cap}" -name verdict -print -quit)" ] ||
     fail "只读 /proc 的那一格记了账：$(find "${unit_cap}" -name verdict -print -quit)"
-after_bytes="$(du -sb "${TMPDIR:-/tmp}" 2>/dev/null | awk '{print $1}')"
+after_bytes="$( { du -sb "${TMPDIR:-/tmp}" 2>/dev/null || true; } | awk '{print $1}')"
 if [ -n "${before_bytes}" ] && [ -n "${after_bytes}" ] &&
     [ "$((after_bytes - before_bytes))" -gt 12000000 ]; then
     fail "轨迹仍然落了盘：TMPDIR 这次长了一个 $((${after_bytes} - ${before_bytes})) 字节的文件"
 fi
-if compgen -G "${TMPDIR:-/tmp}/cogneva-cell.*" >/dev/null 2>&1; then
-    fail "轨迹文件留在了盘上：$(compgen -G "${TMPDIR:-/tmp}/cogneva-cell.*" | head -1)"
+# 只看**这一跑**留下的：上一跑被杀时留下的文件与这一跑同形，拿它判这一跑会把
+# 一次早就发生过的失败记在现在的头上，也让这条判据永远修不绿。
+if [ -n "$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'cogneva-cell.*' -newermt "-${SECONDS:-600} seconds" -print -quit 2>/dev/null)" ]; then
+    fail "轨迹文件留在了盘上：$(find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'cogneva-cell.*' -print -quit)"
 fi
-note "/proc 放大器那一格：轨迹边读边解析、不落盘，空作用域不记账"
+note "/proc 放大器那一格：轨迹写在内存盘、解析完即删，空作用域不记账"
 unset COGNEVA_CELL_STAMP_DIR
 
 # 量器不落盘：脚本里不该再有轨迹字节上限或它的环境变量，判据是脚本源码本身。
 stamp_lib="${repo}/deploy/scripts/lib/cell-stamp.sh"
 [ -f "${stamp_lib}" ] || fail "量器脚本不存在：${stamp_lib}"
-grep -q "mkfifo" "${stamp_lib}" ||
-    fail "轨迹没有走 FIFO：量器会把流水账写到盘上"
+grep -q "/dev/shm" "${stamp_lib}" ||
+    fail "轨迹没有写进内存盘：量器会把流水账写到盘上"
 if grep -Eq "TRACE_MAX_BYTES|16777216" "${stamp_lib}"; then
     fail "量器里又有轨迹字节上限：那是人拍的保险丝，应该靠不落盘消掉"
 fi
-note "量器不落盘：没有轨迹字节上限，也没有能改它的环境变量"
+note "量器不落盘：轨迹进内存盘、解析完即删；没有字节上限，也没有能改它的环境变量"
 
 echo "cell-stamps.test: all checks passed"
 

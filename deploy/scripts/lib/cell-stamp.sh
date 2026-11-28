@@ -101,11 +101,12 @@ cell_key() { # cell_key <id>
 cell_scope_from_trace() { # <trace 文件> <写出的作用域文件>
     local trace="$1" out="$2"
     CELL_ROOT="${cell_root}" CELL_TRACE="${trace}" CELL_OUT="${out}" python3 -I - <<'PY'
-import os, re
+import os, re, select
 
 root = os.path.realpath(os.environ["CELL_ROOT"]).rstrip("/")
 trace = os.environ["CELL_TRACE"]
 out_path = os.environ["CELL_OUT"]
+done_path = trace + ".done"
 
 # `-y` 把 openat 的 dirfd 解成绝对路径：`openat(AT_FDCWD</cwd>, "rel", ...)`、
 # `openat(3</dir>, "rel", ...)`。没有它时，一行 `cd 子目录 && cat f.txt` 里的
@@ -116,38 +117,72 @@ pat = re.compile(r'openat\((?:AT_FDCWD|(\d+))<([^>]*)>,\s*"([^"]+)"')
 plain = re.compile(r'openat\((?:[^,]*,\s*)?"([^"]+)"')
 
 files, dirs = set(), set()
-try:
-    handle = open(trace, errors="replace")
-except OSError:
-    handle = []
+raw = b""
 
-for line in handle:
-    rel_dir = ""
-    match = pat.search(line)
-    if match:
-        path = match.group(3)
-        if not path.startswith("/"):
-            path = os.path.join(match.group(2) or root, path)
-    else:
-        match = plain.search(line)
-        if not match:
+def consume(block):
+    for line in block.splitlines():
+        if "__CELL_TRACE_END__" in line:
+            return False
+        match = pat.search(line)
+        if match:
+            path = match.group(3)
+            if not path.startswith("/"):
+                path = os.path.join(match.group(2) or root, path)
+        else:
+            match = plain.search(line)
+            if not match:
+                continue
+            path = match.group(1)
+            if not path.startswith("/"):
+                path = os.path.join(root, path)
+        path = os.path.realpath(path)
+        if path == root:
+            dirs.add(".")
             continue
-        path = match.group(1)
-        if not path.startswith("/"):
-            path = os.path.join(root, path)
-    path = os.path.realpath(path)
-    if path == root:
-        dirs.add(".")
-        continue
-    if not path.startswith(root + "/"):
-        continue
-    rel = os.path.relpath(path, root)
-    if os.path.isdir(path):
-        dirs.add(rel)
-    elif os.path.isfile(path):
-        files.add(rel)
+        if not path.startswith(root + "/"):
+            continue
+        rel = os.path.relpath(path, root)
+        if os.path.isdir(path):
+            dirs.add(rel)
+        elif os.path.isfile(path):
+            files.add(rel)
+    return True
 
-# 父目录的条目集进作用域：只看不打开的文件（`[ -f x ]`）不会出现在轨迹里。
+try:
+    fd = os.open(trace, os.O_RDONLY | os.O_NONBLOCK)
+except OSError:
+    fd = None
+
+while fd is not None:
+    ready, _, _ = select.select([fd], [], [], 0.2)
+    if ready:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        raw += chunk
+        *lines, raw = raw.split(b"\n")
+        if not consume(b"\n".join(lines).decode("utf-8", "replace")):
+            break
+        continue
+    if os.path.exists(done_path):
+        # 标记已落：把缓冲区里剩下的读干净，然后收摊。写端被追踪下的子进程继承时
+        # EOF 可能永远不来，标记是这次测量的结束语。
+        while True:
+            try:
+                chunk = os.read(fd, 65536)
+            except BlockingIOError:
+                break
+            if not chunk:
+                break
+            raw += chunk
+        consume(raw.decode("utf-8", "replace"))
+        break
+if fd is not None:
+    os.close(fd)
+if os.environ.get("CELL_TRACE_DEBUG"):
+    import sys
+    print(f"CELL_TRACE_DEBUG bytes={len(raw)} files={len(files)}", file=sys.stderr)
+
 for name in list(files):
     parent = os.path.dirname(name)
     dirs.add(parent if parent else ".")
@@ -215,37 +250,41 @@ cell_run() { # cell_run <说明> <命令…>
     t0=${SECONDS}
     printf '== %s\n' "${what}"
     local traced=0
-    if command -v strace >/dev/null 2>&1; then
+    # 一个进程只能有一个追踪者：这一格如果已经在上一层的门的 strace 下（嵌套的格子，
+    # 例如 cell-stamps.test.sh 自己），再套一层 strace 会被 PTRACE 拒绝，而拒绝的
+    # 形状是「这次没量到」与「这一格什么都不读」同形。所以先读 TracerPid：已经被
+    # 追踪就不量作用域、按不带追踪跑一遍，判词仍来自能跑的那一次。
+    local tracer_pid
+    tracer_pid="$(sed -n 's/^TracerPid:[[:space:]]*//p' /proc/self/status 2>/dev/null)"
+    if [ -n "${tracer_pid}" ] && [ "${tracer_pid}" != 0 ]; then
+        printf '%s\n' "（这一格已经在上一层的门追踪之下：不量作用域，按不带追踪跑）"
+        "$@"
+        status=$?
+    elif command -v strace >/dev/null 2>&1; then
         # 作用域写在账本目录里，所以这个目录要在**跑之前**就有：写在跑之后（`cell_record`
         # 里那次 mkdir）时，python 的 `open(..., "w")` 会抛 FileNotFoundError，而那一句
         # 被 `2>/dev/null || true` 吞掉——于是每一格都「量不出作用域」，也就一格账都存不下，
         # 读数上却与「这台机器没有 strace」同形。
         mkdir -p "$(cell_dir "${id}")" 2>/dev/null || true
-        # 轨迹不落盘：strace 写进一根 FIFO，解析器边读边只留仓内路径。
-        # 以前的字节上限（2026-11-19 实测那次放大器之后定的 16 MiB，与能改它的
-        # 环境变量）守的是「轨迹写爆盘」：
-        # 有的格子按 /proc 枚举进程，而 `-y` 每解一个 fd 也读一遍 /proc，两边互相放大，
-        # 2026-11-19 实测 5 分钟写了 256 MiB，盘 20→32 GiB。把流水账改为边产生边解析之后，
-        # 盘上不再有那个会膨胀的文件，保险丝连同它的 override 一起删掉——量器不再能填盘。
-        trace="${TMPDIR:-/tmp}/cogneva-cell.$$.fifo"
-        rm -f "${trace}"
-        mkfifo "${trace}" || trace=""
+        # 轨迹不落在盘上：它写在内存盘（`/dev/shm`）里，量完立刻删。曾经的字节上限
+        # 守的是「放大器把盘写满」（2026-11-19 实测 5 分钟 256 MiB、盘 20→32 GiB）；
+        # 内存盘上没有那个会留下的文件，取消上限也不给盘上留东西。FIFO 那一版（边写
+        # 边解析）在门的嵌套 / `setsid` / 继承写端下读到过 0 字节、也永远等过 EOF
+        # （2026-11-28 实测），所以量器改回「写一份、立刻读、立刻删」。
+        trace=""
+        for dir in /dev/shm "${TMPDIR:-/tmp}"; do
+            [ -d "${dir}" ] && [ -w "${dir}" ] || continue
+            candidate="${dir}/cogneva-cell.$$.trace"
+            : >"${candidate}" 2>/dev/null || continue
+            trace="${candidate}"
+            break
+        done
         if [ -n "${trace}" ]; then
-            # 自己先持一个读写端：解析器的 open 立刻返回，而 EOF 由我们关掉这一端来
-            # 控制。strace 没起得来时它也照样收到 EOF，不会永远堵在 open 上；strace
-            # 正常退出时，等它把缓冲写完再由我们关，解析器不会读到半份轨迹。
-            local scope_hold=""
-            # 先起解析器再持写端：反过来的话，写端会被解析器继承，shell 关掉它之后
-            # 解析器自己还是一位写者，EOF 永远不来——探针就死在这一步。
-            cell_scope_from_trace "${trace}" "$(cell_dir "${id}")/scope" 2>/dev/null &
-            scope_pid=$!
-            exec {scope_hold}<>"${trace}"
             setsid strace -f -qq -y -e trace=openat -o "${trace}" "$@" &
             strace_pid=$!
             wait "${strace_pid}" 2>/dev/null
             status=$?
-            exec {scope_hold}>&-
-            wait "${scope_pid}" 2>/dev/null || true
+            cell_scope_from_trace "${trace}" "$(cell_dir "${id}")/scope" 2>/dev/null
             rm -f "${trace}"
             traced=1
             if [ "${status}" -ne 75 ] && [ -n "$(cell_stamp_root)" ]; then
