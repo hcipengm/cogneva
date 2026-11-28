@@ -369,6 +369,17 @@ pub const MUTABLE_TABLES: &[DeclaredTable] = &[
         },
     },
     DeclaredTable {
+        table: "usage_backfill_progress",
+        shape: TableShape::Projection {
+            reader: "crates/cog-storage/src/postgres/usage_backfill.rs",
+            // 「我读到哪了」就是那一行的 `(last_ts, last_id)`：页游标从它续。
+            watermark: Some("last_ts"),
+            rebuild: "crates/cog-storage/src/postgres/usage_backfill.rs",
+            rebuilt_from: "`gateway_llm_usage` 的行与它们的事件之差（第一条还没有事件的行之前的那一行）",
+            rebuild_test: "crates/cog-storage/tests/llm_call_events.rs",
+        },
+    },
+    DeclaredTable {
         table: "users",
         shape: TableShape::Document {
             why: "一个人是权威文档：改邮箱、改显示名、停用一个账号都不是新事件，是同一个人的\
@@ -1097,6 +1108,13 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         class: CensusClass::Legacy {
             successor: None,
             why: "权威文档：行就是那段事实的当前值（`MUTABLE_TABLES` 里按文档登记），不是从流重算出来的",
+        },
+    },
+    CensusRow {
+        table: "usage_backfill_progress",
+        class: CensusClass::Projection {
+            rebuild: "crates/cog-storage/src/postgres/usage_backfill.rs",
+            rebuilt_from: "`gateway_llm_usage` 的行与它们的事件之差（第一条还没有事件的行之前的那一行）",
         },
     },
     CensusRow {
