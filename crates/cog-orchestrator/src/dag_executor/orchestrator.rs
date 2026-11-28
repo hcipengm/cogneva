@@ -6138,8 +6138,16 @@ mod tests {
 
         let before = dag.get_task(task_id).await.unwrap();
         eprintln!(
-            "DEBUG owner_unit={:?} agent_id={:?} status={:?}",
-            before.owner_unit, before.agent_id, before.status
+            "DEBUG owner_unit={:?} agent_id={:?} status={:?} store={}",
+            before.owner_unit,
+            before.agent_id,
+            before.status,
+            dag.fg().is_some()
+        );
+        eprintln!(
+            "DEBUG person={:?} carries={}",
+            dag.claimant_person(&first).await,
+            crate::ready_queue::carries_an_owner(&before)
         );
         let claimed = dag.claim_task(task_id, &first).await.unwrap();
         assert_eq!(
