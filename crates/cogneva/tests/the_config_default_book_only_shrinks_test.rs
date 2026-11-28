@@ -20,12 +20,26 @@
 use crate::common::routes::repo_root;
 use crate::common::rust_production::production_texts;
 
-/// 直接长在那一行上面的判词：有它就算声明过来源。
+/// 长在那一行上面的判词块：块里有一行 `// cap: bound|fixed` 就算声明过来源。
+///
+/// 看整段相邻注释、而不是只看上一行：房里的写法是 `cap:` 说来源、`keep:` 说删了会
+/// 坏成什么，`keep:` 常排在最后——只读上一行时，**写得最完整的那几条反而被判成
+/// 没声明**（2026-11-28 实测：`default_task_checkpoint_interval_secs` 同时有
+/// `cap: fixed` 与 `keep:`，却因为 `keep:` 紧贴函数而红）。
 fn declared(lines: &[&str], index: usize) -> bool {
-    index > 0 && {
-        let previous = lines[index - 1];
-        previous.contains("// cap: bound") || previous.contains("// cap: fixed")
+    let mut i = index;
+    while i > 0 {
+        i -= 1;
+        let line = lines[i].trim_start();
+        if line.starts_with("//") {
+            if line.contains("// cap: bound") || line.contains("// cap: fixed") {
+                return true;
+            }
+            continue;
+        }
+        break;
     }
+    false
 }
 
 /// 一行里有没有数字 token：注释与字符串不算，`A2A`、`"1.0.0"` 这类不是数。
