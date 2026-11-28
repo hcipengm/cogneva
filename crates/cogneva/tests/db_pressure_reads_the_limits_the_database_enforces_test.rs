@@ -18,11 +18,15 @@ fn the_pressure_reading_names_what_the_database_will_cut_and_what_vacuum_owes() 
         .expect("workspace root");
     let source = std::fs::read_to_string(root.join("crates/cogneva/src/db_pressure.rs"))
         .expect("db_pressure.rs");
+    // 查询与输出分居两处：SQL 在 `cog_storage::db_surface`（读数只有一份定义，
+    // 面板与命令读同一句），命令只负责打印。两处都要读，才判得到整条链。
+    let surfaces = std::fs::read_to_string(root.join("crates/cog-storage/src/db_surface.rs"))
+        .expect("db_surface.rs");
 
     // 在飞的事务：从 pg_stat_activity 读，按状态分开——active 与 idle in transaction
     // 是两种不同的「等」，合成一格就看不出该杀哪一个。
     assert!(
-        source.contains("pg_stat_activity"),
+        surfaces.contains("pg_stat_activity"),
         "没有读在飞的事务：库掐掉一条连接时，事后只剩断开"
     );
     assert!(
@@ -32,8 +36,8 @@ fn the_pressure_reading_names_what_the_database_will_cut_and_what_vacuum_owes() 
 
     // autovacuum 的阈值由库的设置推出：两条设置名都必须出现在这一处，且不另写一个数。
     assert!(
-        source.contains("autovacuum_vacuum_threshold")
-            && source.contains("autovacuum_vacuum_scale_factor"),
+        surfaces.contains("autovacuum_vacuum_threshold")
+            && surfaces.contains("autovacuum_vacuum_scale_factor"),
         "vacuum 落后多少没有按库自己的阈值算：那会变成一个人拍的数"
     );
     assert!(
