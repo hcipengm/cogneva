@@ -424,7 +424,13 @@ fn emitter_keys(
             let lo = index.saturating_sub(WINDOW_BEFORE);
             let hi = (index + WINDOW_AFTER + 1).min(lines.len());
             let window = lines[lo..hi].join("\n");
-            if !window.contains(".record_") && !window.contains(".with_label(") {
+            // 三种写入口：直接的 `record_*` / `with_label`，以及本树自己的
+            // `self.emit(...)` 包一层（标签先在 `labels.insert` 里拼好，读数名在
+            // 调用参数里）。少认第三种时，走 emit 的那些序列在门上读作「没有发点」。
+            if !window.contains(".record_")
+                && !window.contains(".with_label(")
+                && !window.contains(".emit(")
+            {
                 continue;
             }
             let keys = keys_in(&window, labels);
@@ -650,14 +656,6 @@ fn every_selector_key_the_rules_use_is_one_the_emitter_writes() {
 
 /// 解析面自己也要有判据，否则「读到空集」与「规则里没有选择子」不可分。
 #[test]
-#[test]
-fn debug_emitter_map_for_two_series() {
-    let root = repo_root();
-    let map = written_keys(&root);
-    for s in ["cogneva_db_setting_seconds", "cogneva_db_xact_age_seconds"] {
-        eprintln!("MAP {s} => {:?}", map.get(s));
-    }
-}
 
 fn the_selector_parser_reads_keys_and_ignores_foreign_series() {
     let pairs = selector_pairs(
