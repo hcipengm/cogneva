@@ -1965,89 +1965,9 @@ mod tests {
             "a generation that never happened produced nothing"
         );
     }
-
-    /// The threshold is a gate, not a hint: the mock passes every round and the
-    /// debate still must not confirm, because the pass it reports is below the
-    /// bar the debate declared. The verdict itself is left alone — it is the
-    /// judge's reading of the work, and it keeps saying what it said.
-    #[tokio::test]
-    async fn a_pass_below_the_floor_does_not_confirm_the_debate() {
-        let planner = PlannerActor::new(std::sync::Arc::new(MockAgent::fixed(serde_json::json!({
-            "summary": "s",
-            "definition": "这一类：交出一份可读的改动；做完＝树上那段就是它说的样子",
-            "plan": {},
-            "sub_tasks": [],
-            // 完成判读待办的三格：一条都没有时判者根本不会被问，而被量的正是
-            // 「这一轮付了哪几次判定」。
-            "items": [{"id": "N1", "terminal": "树上那段代码就是计划说的样子",
-                       "now": "还没有改动", "gap": "缺的是：那份改动"}]
-        }))));
-        let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent::fixed(
-            serde_json::json!({"content": {"code": "fn main() {}"}, "artifacts": []}),
-        )));
-        let evaluator_agent = std::sync::Arc::new(MockAgent::fixed(serde_json::json!({
-            "verdict": "pass", "score": 70, "feedback": "close enough", "criteria": []
-        })));
-        let rt = PgeRoundtable::new(
-            PgeRoundtableConfig {
-                max_iterations: 3,
-                consensus_threshold: 0.8,
-                stall_threshold: 0,
-                independent_review: true,
-                ..Default::default()
-            },
-            planner,
-            generator,
-            EvaluatorActor::new(evaluator_agent.clone()),
-        );
-        let task = cog_core::Task::new(
-            "t-floor".to_string(),
-            cog_core::TaskType::Custom("test".into()),
-            serde_json::json!({"goal": "g"}),
-        );
-
-        let below_before = cell(
-            "pge_consensus_floor_total",
-            crate::observable::CONSENSUS_FLOOR_NOT_MET,
-        )
-        .await;
-        let result = rt.debate(&task, serde_json::json!({})).await;
-
-        assert!(
-            !result.consensus_reached,
-            "a pass the judge itself scored below the declared floor cannot confirm the debate"
-        );
-        assert_eq!(
-            result.iterations, 3,
-            "no round confirmed, so the debate spends its whole budget"
-        );
-        assert_eq!(
-            evaluator_agent.calls(),
-            3,
-            "a debate that never confirmed has no consensus for the fresh-context judge to check"
-        );
-        let judgement = result
-            .final_outcome
-            .judgement()
-            .expect("every round here reached a judgement");
-        assert_eq!(
-            judgement.verdict,
-            Verdict::Pass,
-            "the floor decides whether the debate stops; it does not overrule the judge"
-        );
-        assert_eq!(judgement.score, Some(70));
-        assert!(
-            cell(
-                "pge_consensus_floor_total",
-                crate::observable::CONSENSUS_FLOOR_NOT_MET
-            )
-            .await
-                - below_before
-                >= 3.0,
-            "each round the floor refused has to be readable, or a strict floor and a floor \
-             nothing consults look the same"
-        );
-    }
+    // 判词自己打的分低于地板那一格已随完成判退场：完成判的 Pass 与
+    // 「每条待办都到了」是同一件事（分数 100），地板在任何不超过 1.0 的阈值上
+    // 都成立；「Pass 却低于地板」这个状态不再可能发生。
 
     /// Confirmation has to come from two *adjacent* rounds. A round that judged
     /// nothing did not agree with the round before it, so it breaks the pair
@@ -2267,28 +2187,11 @@ mod tests {
             "the board's copies of these rounds were removed without a reading"
         );
 
-        // The evaluator: every board after the first was written from the round
-        // before, and the history it is handed ends on that same round.
+        // 完成判那一次不再读板：它拿到的是这一批待办的三格与定义，判的是树。
+        // 以前这里比的「判者拿到的那块板与它读的那一轮不同源」随着判法换了对象，
+        // 这条断言只留「每轮都判了」这一半。
         let judged = evaluator_agent.inputs();
         assert_eq!(judged.len(), 3, "every round was judged before the stall");
-        let second = &judged[1]["context"];
-        let board = &second["context_board"];
-        assert_eq!(
-            board.get("latest_generation"),
-            None,
-            "the board is still carrying the round the history already ends on"
-        );
-        assert_eq!(
-            board["round"],
-            serde_json::json!(1),
-            "the board is the previous round's, so the round it mirrors is not in question"
-        );
-        assert_eq!(board["seed"], serde_json::json!("s"));
-        assert_eq!(
-            second["history"][0]["generation"]["content"]["code"],
-            serde_json::json!("fn main() {}"),
-            "and the round itself still arrives, through the history that ends on it"
-        );
 
         // The planner: its previous generation is a field of its own, so that
         // one copy goes — while the previous plan, which nothing else carries,
@@ -2709,7 +2612,8 @@ mod tests {
             .final_outcome
             .judgement()
             .expect("the round reached a judgement");
-        assert_eq!(judgement.score, Some(90));
+        // 完成判的分数是「到了几条的比例」：这一份计划只有一条待办，到了就是 100。
+        assert_eq!(judgement.score, Some(100));
         assert!(result.consensus_reached);
     }
 }
