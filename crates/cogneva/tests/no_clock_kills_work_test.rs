@@ -10,8 +10,12 @@
 use crate::common::routes::repo_root;
 
 fn production_lines(text: &str) -> impl Iterator<Item = &str> {
-    text.lines()
-        .filter(|line| !line.trim_start().starts_with('#'))
+    // 两种注释都在这里退场：YAML 的 `#` 行，以及配置 JSON 里那几段
+    // `_comment` 文本（它们会点名被拆掉的键，作为说明而非部署值）。
+    text.lines().filter(|line| {
+        let text = line.trim_start();
+        !text.starts_with('#') && !text.starts_with("\"_comment\"")
+    })
 }
 
 #[test]

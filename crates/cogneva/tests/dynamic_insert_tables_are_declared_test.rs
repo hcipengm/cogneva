@@ -123,4 +123,9 @@ const REGISTER: &[(&str, &str)] = &[
         "crates/cog-observability/src/usage_store.rs",
         "INSERT INTO {ROLLUP_TABLE}",
     ),
+    (
+        // 备份／搬迁的整表复制：源表与目标表由调用方给的 `CopyPlan` 决定，名字不是常量。
+        "crates/cogneva/src/table_copy.rs",
+        "INSERT INTO {} ({columns}) SELECT {columns} FROM {}",
+    ),
 ];

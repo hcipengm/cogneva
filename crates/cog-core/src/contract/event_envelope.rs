@@ -43,6 +43,14 @@ pub struct EnvelopeFields {
     pub attributes: String,
 }
 
+/// 第一次尝试：`attempt` 从 1 起数，0 留给「没写这一格」。
+// cap: fixed — 信封协议：尝试计数从 1 起，0 表示「没写」
+pub const FIRST_ATTEMPT: i32 = 1;
+
+/// 载荷目录里的第一版；读侧按版本号选解析器。
+// cap: fixed — 信封协议：`event_payload` 目录的第一版
+pub const FIRST_PAYLOAD_VERSION: i32 = 1;
+
 impl Default for EnvelopeFields {
     /// 只给「其余格子」的默认值：必填格仍是空串，过不了 [`check`]。
     /// 两格计数默认 1：第一次尝试、第一版载荷。
@@ -59,12 +67,8 @@ impl Default for EnvelopeFields {
             causation_id: None,
             batch_id: None,
             session_id: None,
-            // cap: fixed — 「从 1 起」是这个计数的定义，不是一台机器的容量
-            // not-a-bound: 「从 1 起」是这个计数的定义，不是一台机器的容量
-            attempt: 1,
-            // cap: fixed — 目录里的第一版；版本号由 `event_payload` 的目录给定
-            // not-a-bound: 目录里的第一版；版本号由 `event_payload` 的目录给定
-            payload_version: 1,
+            attempt: FIRST_ATTEMPT,
+            payload_version: FIRST_PAYLOAD_VERSION,
             actor: String::new(),
             writer: String::new(),
             scope: String::new(),

@@ -52,6 +52,17 @@ const REGISTERED: &[(&str, &str, &str)] = &[
          与拼进 SQL 的名字无关，这个函数一个字节的 SQL 都不产生",
     ),
     (
+        "crates/cogneva/src/table_copy.rs",
+        "quoted_columns",
+        "引的是列名，不是关系名：点号对列名没有分段语义，`quote_relation` 的分段那一半\
+         会把一个列名拼成两段；引号翻倍那一半与那份拼法相同",
+    ),
+    (
+        "crates/cogneva/src/table_copy.rs",
+        "quoted_keys",
+        "同上：主键列的列名，不是关系名",
+    ),
+    (
         "crates/cogneva/src/backup.rs",
         "quoted_identifier",
         "引的是一个库名，不是一个关系名：`DROP DATABASE` 只收单个标识符，点号在库名里是\

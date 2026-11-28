@@ -28,6 +28,11 @@ use crate::append_pressure::{judge, verdict_changed, AppendReadings, Verdict, JU
 /// 不该因为是谁问的而看到两种来源。
 const WRITER: &str = "cogneva-storage-pressure";
 
+/// 这一支在后台循环名册上的名字。注册处读它而不是当场写一个字面量：
+/// 字面量在那里不可声明，两条循环共用一个名字时死掉的那条会被活着的那条的
+/// 心跳盖住（`background_loop_contract_test` 判的就是这一格）。
+pub const STORAGE_PRESSURE_LOOP: &str = "storage_pressure";
+
 /// 只读地判「存储还跟不跟得上」，并把变化提出成事实。
 pub struct StoragePressureWatch {
     pool: PgPool,
@@ -66,7 +71,7 @@ impl StoragePressureWatch {
         shutdown: cog_core::ShutdownSignal,
     ) -> tokio::task::JoinHandle<()> {
         cog_core::loop_health::spawn(
-            "storage_pressure",
+            STORAGE_PRESSURE_LOOP,
             cog_core::loop_health::Cadence::Periodic(JUDGE_PERIOD),
             shutdown.clone(),
             move |beat| {
