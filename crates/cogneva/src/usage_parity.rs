@@ -2,6 +2,12 @@
 //!
 //! 停写行之前要盯的那一格：两侧的条数、token、钱逐项相等，才能把行降成投影。
 //! 任何一项不等就把差额印出来，不做「差不多」的判断。
+//!
+//! 窗口的右端是行那一侧的最后一条，不是 `NOW()`：停写行之后行不再增长，按现在取窗
+//! 会把「流上多出来的新调用」永远算成差额——闸门从此恒红，也就不再是闸门。
+
+/// 这一份源码本身，给「窗口由谁定」那条判据读。
+const SOURCE: &str = include_str!("usage_parity.rs");
 
 /// `delta` 的三项是不是都为零：停写行的闸门只看这一句，不做「差不多」。
 fn parity_is_zero(delta: (i64, i64, i64)) -> bool {
@@ -35,12 +41,28 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let url = std::env::var(cog_core::env::DATABASE_URL)
         .map_err(|_| "set COGNEVA_DATABASE_URL to the database holding both sides")?;
     let pool = sqlx::PgPool::connect(&url).await?;
+    // 窗口的右端是**行那一侧最后一条**，不是 NOW()：停写行之后行不再增长，按 NOW()
+    // 取窗会让「流上多出来的新调用」永远算成差额，这个闸门从此恒红、也就不再是闸门。
+    // 取行自己的最后一刻，两侧比较的是「行还能看见的那段」，停写前后语义不变。
+    let edge: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT MAX(ts) FROM gateway_llm_usage")
+            .fetch_one(&pool)
+            .await?;
+    let Some(edge) = edge else {
+        println!("hours\t{hours}");
+        println!("rows\tcalls=0 tokens=0 cost=0（行表是空的：没有可比的那一段）");
+        println!("stream\t（不读：没有窗口）");
+        println!("delta\tcalls=0 tokens=0 cost=0");
+        return Ok(());
+    };
     let (rows_count, rows_tokens, rows_cost): (i64, i64, i64) = sqlx::query_as(
         "SELECT COUNT(*)::BIGINT, \
                 COALESCE(SUM(tokens_input + tokens_output), 0)::BIGINT, \
                 COALESCE(SUM(cost_micros), 0)::BIGINT \
-           FROM gateway_llm_usage WHERE ts >= NOW() - make_interval(hours => $1)",
+           FROM gateway_llm_usage \
+          WHERE ts > $1::timestamptz - make_interval(hours => $2) AND ts <= $1",
     )
+    .bind(edge)
     .bind(hours as i32)
     .fetch_one(&pool)
     .await?;
@@ -53,8 +75,10 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
                            + COALESCE(attr_output_tokens::bigint, 0)), 0)::BIGINT, \
                 COALESCE(SUM(COALESCE(attr_cost_micros::bigint, 0)), 0)::BIGINT \
            FROM cogneva_event \
-          WHERE kind = 'llm_call' AND at >= NOW() - make_interval(hours => $1)",
+          WHERE kind = 'llm_call' \
+            AND at > $1::timestamptz - make_interval(hours => $2) AND at <= $1",
     )
+    .bind(edge)
     .bind(hours as i32)
     .fetch_one(&pool)
     .await?;
@@ -78,7 +102,22 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::parity_is_zero;
+    use super::{parity_is_zero, SOURCE};
+
+    /// 窗口由行那一侧的最后一条定，不按 `NOW()`：判的是源码里那两处绑定。
+    /// 按 `NOW()` 取窗的那一版在停写行之后恒红，这条判据长在那一刻之前。
+    #[test]
+    fn both_sides_are_windowed_by_the_last_row_not_by_now() {
+        assert!(
+            SOURCE.contains("SELECT MAX(ts) FROM gateway_llm_usage"),
+            "窗口右端不再从行表自己的最后一刻取：停写行之后两侧永远差一段"
+        );
+        assert!(
+            !SOURCE.contains("ts >= NOW() - make_interval")
+                && !SOURCE.contains("at >= NOW() - make_interval"),
+            "还有一侧按 NOW() 取窗：行停写之后那一侧会恒差一段新调用"
+        );
+    }
 
     /// 闸门只认全零：任何一项不同都算没对上，不取「接近」。
     #[test]
