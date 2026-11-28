@@ -4204,11 +4204,17 @@ fn get_handler(orchestrator: Arc<dyn OrchestratorControl>) -> ToolHandler {
         let orchestrator = orchestrator.clone();
         async move {
             let id = require_str(&args, "task_id")?.to_string();
-            match orchestrator.get_task(&id).await {
-                Some(task) => Ok(serde_json::to_value(&task)?),
-                None => Ok(serde_json::json!({
+            // 读失败与「没有这条」必须分开：前者答成 found:false 会让读者以为
+            // 这条任务不存在，而不是图读不到。
+            match orchestrator.get_task_checked(&id).await {
+                Ok(Some(task)) => Ok(serde_json::to_value(&task)?),
+                Ok(None) => Ok(serde_json::json!({
                     "found": false,
                     "note": format!("图里没有 {id} 这条任务")
+                })),
+                Err(e) => Ok(serde_json::json!({
+                    "unreadable": true,
+                    "reason": format!("读不到任务图，判不了 {id} 在不在：{e}"),
                 })),
             }
         }
