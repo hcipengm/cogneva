@@ -70,20 +70,6 @@ data:
                 "why": "同上一条：写进任务契约的是提交方的预期，平台不按它掐活；交叉验证跑得久只说明它还在跑，放弃等待的是调用方那一侧，而不是把正在复核的东西扔掉。"
               },
               {
-                "id": "memory-extract-timeout",
-                "file": "crates/cog-memory/src/extractor.rs",
-                "symbol": "EXTRACT_TASK_DECLARED_SECS",
-                "value": "180s",
-                "why": "写进任务契约的是提交方对一次抽取的预期，平台不按它掐正在跑的抽取。真正会让人以为「失败了」的是等待那一侧的 EXTRACT_WAIT_TIMEOUT_SECS，而它按契约只是这一侧的耐心：停止等待时活还在跑，答案照样落到行上，所以它也没有杀任何东西，两条都不该按 declared_wall 改。"
-              },
-              {
-                "id": "wiki-distill-timeout",
-                "file": "crates/cog-wiki/src/distiller.rs",
-                "symbol": "DISTILL_TASK_DECLARED_SECS",
-                "value": "180s",
-                "why": "同记忆抽取那一条：任务行的 EXTRACT 式声明只表达预期，平台不按已用时长收任何正在跑的活；配套的 DISTILL_WAIT_TIMEOUT_SECS 是调用方的耐心，放弃等待不等于蒸馏被掐断，两者都不在杀正在产出的工作。"
-              },
-              {
                 "id": "mirror-op-timeout",
                 "file": "crates/cog-gateway/src/git_mirror.rs",
                 "symbol": "DEFAULT_MIRROR_OP_TIMEOUT_SECS",
