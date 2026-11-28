@@ -68,16 +68,17 @@ impl LlmClient for ToolThenAnswer {
             *calls
         };
         let wants_tool = turn <= self.tool_turns;
-        let message = if wants_tool {
-            Message::assistant(vec![ContentBlock::ToolCall {
+        let blocks = if wants_tool {
+            vec![ContentBlock::ToolCall {
                 id: format!("call-{turn}"),
                 name: "read_file".into(),
                 arguments: serde_json::json!({ "path": "Cargo.toml" }),
                 thought_signature: None,
-            }])
+            }]
         } else {
-            Message::assistant_text("整批改完了")
+            vec![ContentBlock::text("整批改完了")]
         };
+        let message = Message::assistant(blocks.clone());
         let reason = if wants_tool {
             StopReason::ToolUse
         } else {
@@ -96,7 +97,7 @@ impl LlmClient for ToolThenAnswer {
         // 收尾——第二次模型调用永远不会发生。
         let _ = text;
         let response = ChatResponse {
-            content: done.content().to_vec(),
+            content: blocks.clone(),
             api: "fake".into(),
             provider: "fake".into(),
             model: "fake".into(),
