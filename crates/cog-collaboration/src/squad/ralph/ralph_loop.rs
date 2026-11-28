@@ -2083,6 +2083,11 @@ mod tests {
         MockAgent {
             response: serde_json::json!({
                 "summary": "test analysis",
+                // 判据的第一条就是「这类活是什么、怎样算做完」：没有 definition 的
+                // 计划在 `check_plan` 里是一条缺陷（PLAN_NO_DEFINITION），而计划循环
+                // 在停滞读数还没量到时没有别的出口——2026-11-28 实测这样的夹具会把
+                // 测试进程转到 53.9G 匿名页被内核杀掉。通过用的夹具必须交齐判据要的。
+                "definition": "这一类：把目标分解成可执行的任务；做完＝每一片都带着验收标准，且恰好一片收口",
                 "plan": {"specification": "test spec", "design": "test design"},
                 "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": [],
                                "acceptance": ["the output states the exact version number"]}],
@@ -2421,11 +2426,13 @@ mod tests {
         let scripted = Arc::new(ScriptedPlanner::new(vec![
             serde_json::json!({
                 "summary": "first attempt",
+                "definition": "这一类：把目标分解成可执行的任务；做完＝每一片都带着验收标准，且恰好一片收口",
                 "plan": {"specification": "s", "design": "d"},
                 "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": []}],
             }),
             serde_json::json!({
                 "summary": "second attempt",
+                "definition": "这一类：把目标分解成可执行的任务；做完＝每一片都带着验收标准，且恰好一片收口",
                 "plan": {"specification": "s", "design": "d"},
                 "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": [],
                                "acceptance": ["the answer names the file it changed"]}],
@@ -2472,11 +2479,13 @@ mod tests {
         let scripted = Arc::new(ScriptedPlanner::new(vec![
             serde_json::json!({
                 "summary": "first attempt",
+                "definition": "这一类：把目标分解成可执行的任务；做完＝每一片都带着验收标准，且恰好一片收口",
                 "plan": {"specification": "s", "design": "d"},
                 "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": []}],
             }),
             serde_json::json!({
                 "summary": "second attempt",
+                "definition": "这一类：把目标分解成可执行的任务；做完＝每一片都带着验收标准，且恰好一片收口",
                 "plan": {"specification": "s", "design": "d"},
                 "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": [],
                                "acceptance": ["the answer names the file it changed"]}],
