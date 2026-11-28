@@ -912,7 +912,9 @@ impl GitExec {
             Err(reason) => {
                 kill_group(pid);
                 group.disarm();
+                // wall: 等=刚被杀的进程组被回收 / 等不到=放弃等待，错误照常冒泡（ps 里可能留一个僵尸）/ 续跑=不适用：回收是内核动作，这一次不等它也不会再来一次
                 let _ = tokio::time::timeout(WATCHDOG_REAP_TIMEOUT, &mut wait_task).await;
+                // wall: 等=被杀进程组留下的 stderr / 等不到=不带那段尾巴报错（原因只剩分类）/ 续跑=不适用：这一段管道随进程组结束，不会再有第二次
                 let tail = tokio::time::timeout(WATCHDOG_REAP_TIMEOUT, err_task)
                     .await
                     .ok()
