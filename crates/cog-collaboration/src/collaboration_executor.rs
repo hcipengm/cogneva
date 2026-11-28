@@ -2965,15 +2965,13 @@ mod tests {
                 line.trim() == "self.enforce_boundaries(task, &result, &atomic_tasks)?;"
             })
             .expect("the decomposition path no longer hands its tasks to the boundary gate");
-        let before = lines[..at]
-            .iter()
-            .rev()
-            .map(|line| line.trim())
-            .find(|line| !line.is_empty() && !line.starts_with("//"))
-            .unwrap_or(Default::default());
+        // 紧邻的几行是「整段做」那条兜底分支；往回看一小段，链上必须有那次提取。
+        // 窗口而不是上一行：中间合法地长出一条 if 分支时，判据不该跟着红。
+        let from = at.saturating_sub(16);
+        let before = lines[from..at].join("\n");
         assert!(
             before.contains("extract_atomic_tasks"),
-            "the gate is called, but not on the tasks this path just produced: {before}"
+            "the gate is called, but not on the tasks this path just produced:\n{before}"
         );
         assert_eq!(
             production.matches("self.enforce_boundaries(").count(),
