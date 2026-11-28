@@ -402,10 +402,20 @@ impl DagExecutor {
         let inner = self.inner.read().await;
         inner.tasks.values().find_map(|task| {
             let prefix = format!("{}-", cog_core::squad_id_for(&task.id));
-            claimant
-                .starts_with(&prefix)
-                .then(|| cog_core::assignment_of(task).person.map(str::to_string))
-                .flatten()
+            if !claimant.starts_with(&prefix) {
+                return None;
+            }
+            let assignment = cog_core::assignment_of(task);
+            // 一行被接走之后 `agent_id` 写的是座位名（`take_claim`），那个人就只
+            // 剩 `owner_unit` 这一处；换一把椅子再做同一件活时，读不到他就会被
+            // 判成「不是这个人」。只认工号形状的负责人：面孔/单位的名字不是人，
+            // 它们的那一行仍按旧口径比名字。
+            assignment.person.map(str::to_string).or_else(|| {
+                task.owner_unit
+                    .as_deref()
+                    .filter(|unit| cog_core::employee_number_of(unit).is_some())
+                    .map(str::to_string)
+            })
         })
     }
 
@@ -6136,19 +6146,6 @@ mod tests {
         row.agent_id = Some("E0412".into());
         dag.add_task(row).await.unwrap();
 
-        let before = dag.get_task(task_id).await.unwrap();
-        eprintln!(
-            "DEBUG owner_unit={:?} agent_id={:?} status={:?} store={}",
-            before.owner_unit,
-            before.agent_id,
-            before.status,
-            dag.fg().is_some()
-        );
-        eprintln!(
-            "DEBUG person={:?} carries={}",
-            dag.claimant_person(&first).await,
-            crate::ready_queue::carries_an_owner(&before)
-        );
         let claimed = dag.claim_task(task_id, &first).await.unwrap();
         assert_eq!(
             claimed.owner_unit.as_deref(),
