@@ -595,7 +595,7 @@ mod tests {
         let p = Path::new("/nonexistent/cogneva.json");
         let r = RalphSettings::load_from(p).unwrap();
         // 默认窗口由实测导出（没有样本时是 0）：写死一个轮数就是人拍的界。
-        assert_eq!(r.stagnation_window, cog_core::stagnation::window_rounds());
+        assert_eq!(r.stagnation_window, crate::stagnation::window_rounds());
         // 预算已经不存在：配置文件里再写 `ralph.max_iterations` 也不该有字段接它，
         // 那一条由「每个配置键都被一份交付文档点名」那一族门负责。
     }

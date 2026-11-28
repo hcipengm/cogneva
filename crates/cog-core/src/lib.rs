@@ -85,7 +85,6 @@ pub mod day_key;
 pub mod declared_wall;
 pub mod env;
 pub mod error;
-pub mod excerpt;
 pub mod fs_size;
 pub mod git_budget;
 pub mod host;
@@ -99,7 +98,6 @@ pub mod retention;
 pub mod roles;
 pub mod secrets;
 pub mod sql;
-pub mod stagnation;
 pub mod token_estimate;
 pub mod topology;
 pub mod types;
@@ -194,7 +192,6 @@ pub use contract::usage_ledger::*;
 pub use contract::wiki::*;
 pub use day_key::{day_key, DAY_KEY_FORMAT};
 pub use error::{SFError, SFResult};
-pub use excerpt::Excerpt;
 pub use secrets::{
     redact_json_secrets, redact_secrets, ChainedSecretProvider, EnvSecretProvider,
     FileSecretProvider, SecretProvider,

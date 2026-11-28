@@ -116,6 +116,9 @@ pub use squad::{Squad, SquadConfig, SquadExecutor, SquadResult};
 
 pub mod plugin;
 
+/// 停滞窗口：连续多少轮没买到进展算停滞，由实测导出（见模块文档）。
+pub mod stagnation;
+
 /// 这棵树的根：一份算法，全仓共用。
 ///
 /// `tests/` 之外，`src/` 里的单测也要问「这棵树在哪」。声明在这里而不是每个单测
