@@ -10,6 +10,23 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 static GLOBAL: OnceLock<Arc<AgentObservable>> = OnceLock::new();
 
+/// 这一轮在用的窗口（token）——一条读数，不是配置项。
+///
+/// 谁在用它：属主约定的容量（`cogneva::owner_memory::bucket_limit_chars`）按窗口
+/// 的 1/16 定上限，工具结果的预算也按窗口算。所以它自己必须读得到：一个由别的
+/// 界导出、却没人能读的输入，换窗口时没有人看得出那条界为什么变了。
+///
+/// 量不到（`ContextWindowSource::Unstated`）时**不印这条序列**——0 会被读成
+/// 「窗口是零」，而「没人说过」是另一种情形，它在读数面上就该是缺席。
+pub const CONTEXT_WINDOW_TOKENS: &str = "agent_context_window_tokens";
+
+/// 窗口那条读数按「谁说的」归属时的标签键。
+///
+/// 与 [`crate::LABEL_CEILING_SOURCE`] 同值不同序列：一个说轮次上限是谁给的，
+/// 一个说窗口是谁给的，两边都必须分得开「钉死的数、厂商规格、实测抬上去、
+/// 实测压下来」。
+pub const LABEL_WINDOW_SOURCE: &str = "source";
+
 pub fn global_observable() -> Arc<AgentObservable> {
     GLOBAL
         .get_or_init(|| Arc::new(AgentObservable::new()))
@@ -1157,6 +1174,17 @@ impl Observable for AgentObservable {
         // High-level counters (available in all dimensions)
         let runs = self.run_count.load(Ordering::Relaxed);
         metrics.push(RawMetric::new("agent_run_count", runs as f64));
+
+        // 窗口：属主约定容量与工具结果预算共同的输入。来源进标签，这样换窗口
+        // 之后读得出是厂商规格、实测抬高、还是实测压低——三种情形对「那条界
+        // 为什么变了」的回答不同。量不到时不印，见 [`CONTEXT_WINDOW_TOKENS`]。
+        let (window, window_source) = self.context_window_decision_for(None);
+        if let Some(window) = window {
+            metrics.push(
+                RawMetric::new(CONTEXT_WINDOW_TOKENS, window as f64)
+                    .with_label(LABEL_WINDOW_SOURCE, window_source.as_str()),
+            );
+        }
         metrics.push(RawMetric::new(
             "agent_success_count",
             self.success_count.load(Ordering::Relaxed) as f64,
