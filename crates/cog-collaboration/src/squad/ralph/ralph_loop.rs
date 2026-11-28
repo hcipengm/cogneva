@@ -4211,8 +4211,14 @@ mod tests {
         let generator = GeneratorActor::new(Arc::new(pass_generator()));
 
         // First run: one failing iteration, history persisted on the board.
+        //
+        // 窗口显式给值：默认值读的是进程级读数（`stagnation::window_rounds()`），
+        // 新进程里是 0——「量不到就不判停滞」。而这条用例的评估器**每轮都失败**，
+        // 判据只有停滞这一处出口，0 就等于没有出口：2026-11-28 实测这样一条用例
+        // 把一个 cog-collaboration 测试进程涨到 53.9G 匿名页，被内核 OOM 杀掉。
+        // 用例不能把「停不停」寄托在别的用例恰好把那个读数抬高。
         let mut first = RalphLoop::with_config(RalphLoopConfig {
-            ..Default::default()
+            stagnation_window: 2,
         })
         .with_history_store("task-1".into(), backend.clone());
         let verdict = first
@@ -4235,7 +4241,7 @@ mod tests {
 
         // Restart: a fresh loop on the same task resumes from persisted history.
         let mut second = RalphLoop::with_config(RalphLoopConfig {
-            ..Default::default()
+            stagnation_window: 2,
         })
         .with_history_store("task-1".into(), backend.clone());
         let verdict = second
@@ -4702,8 +4708,10 @@ mod tests {
 
     #[tokio::test]
     async fn ralph_without_history_store_runs_in_memory_only() {
+        // 窗口显式给值，理由同 `ralph_history_persists_across_loop_instances`：
+        // 默认值在新进程里是 0（不判停滞），而这里的评估器永远失败——没有出口。
         let mut ralph = RalphLoop::with_config(RalphLoopConfig {
-            ..Default::default()
+            stagnation_window: 2,
         });
         let pipeline = PgePipeline::new(PgePipelineConfig {
             local_repair_max: 0,
