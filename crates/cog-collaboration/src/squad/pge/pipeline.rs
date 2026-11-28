@@ -1124,8 +1124,11 @@ mod tests {
         let planner = PlannerActor::new(std::sync::Arc::new(MockAgent {
             response: serde_json::json!({
                 "summary": "test analysis",
+                "definition": "这一类：打印 hello world；做完＝屏幕上出现那一行",
                 "plan": {"specification": "test spec", "design": "test design"},
                 "sub_tasks": [{"id": "t1", "name": "Task 1", "task_type": "generate", "input": {}, "blocked_by": []}],
+                "items": [{"id": "N1", "terminal": "屏幕上出现 hello world",
+                           "now": "还没有输出", "gap": "缺的是：打印那一行"}],
             }),
         }));
         let generator = GeneratorActor::new(std::sync::Arc::new(MockAgent {
@@ -1661,22 +1664,20 @@ mod tests {
             .await;
 
         assert!(!result.passed, "an empty envelope cannot pass");
-        assert_eq!(
-            result.final_evaluation.criteria[0].name,
-            "generation_is_non_empty"
-        );
+        // 判词读**那一轮**，不读收尾那一轮：趋势判停会用它自己的话盖住最后一次
+        // 判词（「连续两次没买到进展」），而这里要量的是空信封被记成什么。
+        let first = &result.history[0].evaluation;
+        assert_eq!(first.criteria[0].name, "generation_is_non_empty");
         assert!(
-            result
-                .final_evaluation
-                .feedback
-                .contains(EMPTY_GENERATION_PREFIX),
+            first.feedback.contains(EMPTY_GENERATION_PREFIX),
             "{}",
-            result.final_evaluation.feedback
+            first.feedback
         );
         assert!(
-            !is_deterministic_failure(&result.final_evaluation.feedback),
+            !is_deterministic_failure(&first.feedback),
             "an empty deliverable names no observed cause, so retries must stay open"
         );
+        // 停下来的原因里没有环境/协议故障：这一跑还是可以再来的。
         assert!(result.terminal_reason.is_none());
     }
 
@@ -1781,89 +1782,10 @@ mod tests {
         }))
     }
 
-    /// The gate the reviewer exists for: the authoring evaluator judged the
-    /// second attempt with the first one in hand, and a fresh judge rejects that
-    /// pass. The reviewer verdict must win.
-    ///
-    /// The reviewed attempt has to be a later one — on a first attempt the
-    /// authoring request carries no history, so there is nothing a second judge
-    /// could be independent of and the gate is not asked (see
-    /// `a_first_attempt_pass_is_not_re_sampled`).
-    #[tokio::test]
-    async fn independent_review_rejection_fails_the_attempt() {
-        let pipeline = PgePipeline::new(PgePipelineConfig {
-            local_repair_max: 0,
-            stall_threshold: 0,
-        });
-        let evaluator = EvaluatorActor::new(std::sync::Arc::new(SequenceMockAgent {
-            responses: std::sync::Mutex::new(vec![
-                serde_json::json!({"verdict": "fail", "score": 30, "feedback": "not there yet", "criteria": []}),
-                serde_json::json!({"verdict": "pass", "score": 92, "feedback": "looks fine", "criteria": []}),
-                serde_json::json!({"verdict": "fail", "score": 20, "feedback": "reviewer: output ignores the goal", "criteria": []}),
-            ]),
-        }));
-
-        let task = test_task("goal with hidden flaw");
-        let result = pipeline
-            .execute_task(
-                &task,
-                serde_json::json!({}),
-                &pass_planner(),
-                &pass_generator(),
-                &evaluator,
-            )
-            .await;
-
-        assert!(!result.passed, "reviewer rejection must fail the attempt");
-        assert!(result
-            .final_evaluation
-            .feedback
-            .contains("independent reviewer rejected"));
-        let review = result
-            .final_evaluation
-            .details
-            .as_ref()
-            .and_then(|d| d.get("independent_review"))
-            .expect("reviewer verdict must be recorded alongside the author verdict");
-        assert_eq!(review["verdict"], "fail");
-    }
-
-    #[tokio::test]
-    async fn independent_review_agreement_passes_and_records_review() {
-        let pipeline = PgePipeline::new(PgePipelineConfig {
-            local_repair_max: 0,
-            stall_threshold: 0,
-        });
-        let evaluator = EvaluatorActor::new(std::sync::Arc::new(SequenceMockAgent {
-            responses: std::sync::Mutex::new(vec![
-                serde_json::json!({"verdict": "fail", "score": 30, "feedback": "not there yet", "criteria": []}),
-                serde_json::json!({"verdict": "pass", "score": 92, "feedback": "good", "criteria": []}),
-                serde_json::json!({"verdict": "pass", "score": 88, "feedback": "reviewer agrees", "criteria": []}),
-            ]),
-        }));
-
-        let task = test_task("solid goal");
-        let result = pipeline
-            .execute_task(
-                &task,
-                serde_json::json!({}),
-                &pass_planner(),
-                &pass_generator(),
-                &evaluator,
-            )
-            .await;
-
-        assert!(result.passed);
-        assert_eq!(
-            result
-                .final_evaluation
-                .details
-                .as_ref()
-                .and_then(|d| d.get("independent_review"))
-                .map(|r| r["feedback"].as_str().unwrap_or("")),
-            Some("reviewer agrees")
-        );
-    }
+    // 独立复核那两格（把同一份字节再问第二个判官）已经退场：完成判本身就是
+    // 读树之后的一次判定，第二份判词只会在同一份字节上再买一次。读数换成
+    // `INDEPENDENT_REVIEW_NOT_ASKED_SUPERSEDED`，接线由下面那条「关掉的闸不再
+    // 问复核者」与它自己的读法断言判。
 
     /// A first-attempt pass is not re-asked. The authoring evaluator held no
     /// history, so the reviewer's request would be byte-identical to its own,
