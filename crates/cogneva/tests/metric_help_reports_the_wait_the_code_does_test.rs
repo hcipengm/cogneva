@@ -35,10 +35,26 @@ fn advance_build_wait_secs(src: &str) -> u64 {
     let end = rest
         .find(')')
         .unwrap_or_else(|| panic!("`{WAIT_NEEDLE}` 后面没有右括号，读不出等待时长"));
-    rest[..end]
-        .trim()
+    let token = rest[..end].trim();
+    if let Ok(secs) = token.parse::<u64>() {
+        return secs;
+    }
+    // 等待时长也可以先写成具名常量：`from_secs(ADVANCE_QUEUE_WAIT_SECS)`。
+    // 读它的声明，不要求调用点再写一遍数——两处各写一遍时，改一处不会让另一处红。
+    let needle = format!("const {token}: u64 =");
+    let at = src
+        .find(&needle)
+        .unwrap_or_else(|| panic!("`{token}` 没有声明：等待时长既不是数字也找不到常量"));
+    let after = &src[at + needle.len()..];
+    let digits: String = after
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '_')
+        .collect();
+    digits
+        .replace('_', "")
         .parse()
-        .unwrap_or_else(|e| panic!("`{WAIT_NEEDLE}{}` 不是数字：{e}", &rest[..end]))
+        .unwrap_or_else(|e| panic!("`{token}` 的声明不是数字（{digits}）：{e}"))
 }
 
 #[test]

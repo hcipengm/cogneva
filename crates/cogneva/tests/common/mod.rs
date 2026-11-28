@@ -1,6 +1,7 @@
 pub mod base_tree;
 pub mod config_consumption;
 pub mod config_surface;
+pub mod conversation_request;
 pub mod declared_once;
 pub mod fsio;
 pub mod harness;
