@@ -907,6 +907,7 @@ impl GenerationArchive {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::squad::pge::test_support::as_completion_answer;
     use cog_core::contract::outcome::{
         is_deterministic_failure, DEGENERATE_LOOP_PREFIX, EMPTY_GENERATION_PREFIX,
     };
@@ -941,51 +942,6 @@ mod tests {
             })
             .collect();
         assert!(bare.is_empty(), "默认值要读具名常量：{bare:?}");
-    }
-
-    /// 完成判的夹具应答：问的是「树上是不是终态说的样子」，夹具按脚本里的 verdict 答。
-    /// 没有 `items` 的问题（计划、生成）原样返回——这一层只改测试替身，不改产品。
-    fn as_completion_answer(
-        input: &serde_json::Value,
-        response: serde_json::Value,
-    ) -> serde_json::Value {
-        // 替身脚本里写着「这一侧自己失败了」（预算对象、确定性成因）时原样交回：
-        // 合成只该模拟「判了」，不该把一次失败的调用改写成一句判词。
-        if let Some(answer) = crate::squad::pge::types::answer_names_its_own_cause(&response) {
-            return answer;
-        }
-        if response.get("verdicts").is_some() {
-            return response;
-        }
-        let asks = input
-            .get("instructions")
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| s.contains("Judge whether each terminal description is true"));
-        if !asks {
-            return response;
-        }
-        let ok = response
-            .get("verdict")
-            .and_then(|v| v.as_str())
-            .map(|v| v.eq_ignore_ascii_case("pass"))
-            .unwrap_or(true);
-        let reason = response
-            .get("feedback")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let verdicts: Vec<serde_json::Value> = input
-            .get("items")
-            .and_then(|v| v.as_array())
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|i| i.get("id"))
-                    .map(|id| serde_json::json!({"id": id, "ok": ok, "reason": reason}))
-                    .collect()
-            })
-            .unwrap_or(Default::default());
-        serde_json::json!({ "verdicts": verdicts })
     }
 
     /// Test-only mock implementing the object-level [`cog_core::Agent`] trait.

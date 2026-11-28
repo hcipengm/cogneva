@@ -25,7 +25,7 @@ pub const CONTEXT_WINDOW_TOKENS: &str = "agent_context_window_tokens";
 /// 与 [`crate::LABEL_CEILING_SOURCE`] 同值不同序列：一个说轮次上限是谁给的，
 /// 一个说窗口是谁给的，两边都必须分得开「钉死的数、厂商规格、实测抬上去、
 /// 实测压下来」。
-pub const LABEL_WINDOW_SOURCE: &str = "source";
+pub const LABEL_WINDOW_SOURCE: &str = crate::LABEL_CEILING_SOURCE;
 
 pub fn global_observable() -> Arc<AgentObservable> {
     GLOBAL
