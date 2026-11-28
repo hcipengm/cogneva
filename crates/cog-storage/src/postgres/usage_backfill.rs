@@ -123,18 +123,10 @@ pub async fn backfill_page(
     Ok((written, last))
 }
 
+/// 事件 id：与实时落账同一份拼法——同一笔调用在两条路上写出同一个主键，
+/// 事务里写过的那一笔不会被回填再写一遍（`cog_core::llm_call_event_id`）。
 fn event_id_for(call_id: &str) -> String {
-    let mut out = String::with_capacity(26);
-    for ch in call_id.chars().filter(|c| c.is_ascii_alphanumeric()) {
-        if out.len() == 26 {
-            break;
-        }
-        out.push(ch.to_ascii_uppercase());
-    }
-    while out.len() < 26 {
-        out.push('0');
-    }
-    out
+    cog_core::llm_call_event_id(call_id)
 }
 
 /// 一直翻到没有新行为止。返回一共写了多少条。
@@ -185,6 +177,12 @@ mod tests {
         assert!(
             page.contains("append_batch_on"),
             "回填页没有走批量写口：事务里逐行往返，564k 行仍要跑几个小时"
+        );
+        // 同一笔调用在两条路上必须写出同一个主键：各按各的拼法派生 id 时，
+        // 事务里写过的那一笔会被回填再写一遍（2026-11-29 现网 parity 多 15 条）。
+        assert!(
+            page.contains("cog_core::llm_call_event_id"),
+            "回填的事件 id 不是实时落账那一份拼法：同一笔调用会在流上出现两次"
         );
         assert!(
             !page.contains("event_log::append_on("),

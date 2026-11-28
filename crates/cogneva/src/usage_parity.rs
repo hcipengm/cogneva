@@ -69,14 +69,19 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     // 事件流那侧的载荷在 `attributes` 里，不是表上的列：`llm_call` 的事实一直只有
     // 那一格（`LlmCall` 序列化后的键）。按列查会报 `column "input_tokens" does not
     // exist`——2026-11-27 在真库上实测到的形状，工具因此一次也没跑成。
+    // 流那一侧按**同一批调用**取，不按时间再切一刀：两侧各自的时间戳来自不同的
+    // 时钟读数（行是落行的 ts，事件是调用那一刻的 at，实测差几十毫秒），按时间窗
+    // 取会在窗口右端把真存在的一笔读成「流上缺了」。键就是行 id 派生出的调用身份
+    // （`row:<id>`），同一笔调用两条路写的是同一个键。
     let (stream_count, stream_tokens, stream_cost): (i64, i64, i64) = sqlx::query_as(
         "SELECT COUNT(*)::BIGINT, \
-                COALESCE(SUM(COALESCE(attr_input_tokens::bigint, 0) \
-                           + COALESCE(attr_output_tokens::bigint, 0)), 0)::BIGINT, \
-                COALESCE(SUM(COALESCE(attr_cost_micros::bigint, 0)), 0)::BIGINT \
-           FROM cogneva_event \
-          WHERE kind = 'llm_call' \
-            AND at > $1::timestamptz - make_interval(hours => $2) AND at <= $1",
+                COALESCE(SUM(COALESCE(e.attr_input_tokens::bigint, 0) \
+                           + COALESCE(e.attr_output_tokens::bigint, 0)), 0)::BIGINT, \
+                COALESCE(SUM(COALESCE(e.attr_cost_micros::bigint, 0)), 0)::BIGINT \
+           FROM cogneva_event e \
+           JOIN gateway_llm_usage r ON e.idempotency_key = 'row:' || r.id::text \
+          WHERE e.kind = 'llm_call' \
+            AND r.ts > $1::timestamptz - make_interval(hours => $2) AND r.ts <= $1",
     )
     .bind(edge)
     .bind(hours as i32)
@@ -121,6 +126,13 @@ mod tests {
                 "还有一侧按 NOW() 取窗：行停写之后那一侧会恒差一段新调用"
             );
         }
+        // 流那一侧按调用身份与行对齐，不按时间再切一刀：两侧时间戳差几十毫秒，
+        // 按时间取会在窗口右端把真存在的一笔读成缺失（2026-11-29 实测 delta -1）。
+        let join = format!("e.idempotency_key = {} || r.id::text", "'row:'");
+        assert!(
+            SOURCE.contains(&join),
+            "流那一侧不是按同一批调用取数：时间窗右端会读出差额"
+        );
     }
 
     /// 闸门只认全零：任何一项不同都算没对上，不取「接近」。
