@@ -108,6 +108,17 @@ elif [ -n "$rustup_bin" ]; then
         # 读不出两边的版本（形状没见过）仍按落后算：那时「不知道」不能当「一致」。
         from_version="$(printf '%s\n' "$behind" | sed -n 's/.*update available: \([0-9][0-9.]*\).*/\1/p')"
         to_version="$(printf '%s\n' "$behind" | sed -n 's/.*-> *\([0-9][0-9.]*\).*/\1/p')"
+        # rustup 读不出本机已装版本时（`(unknown version) -> 1.100.1`，元数据半装
+        # 的状态），问编译器自己：审判这笔改动的是它对不对得上，不是 rustup 的账。
+        # 直接读工具链里的那个二进制，绕开 rustup 代理——代理会先按 rust-toolchain.toml
+        # 同步通道，而这台机器上同步正是拿不到网络的那一步。
+        if [ -z "$from_version" ]; then
+            for candidate in "$HOME"/.rustup/toolchains/stable*/bin/rustc; do
+                [ -x "$candidate" ] || continue
+                from_version="$(timeout 10 "$candidate" --version 2>/dev/null | sed -n 's/^rustc \([0-9][0-9.]*\).*/\1/p')"
+                [ -n "$from_version" ] && break
+            done
+        fi
         checked=1
         if [ -n "$from_version" ] && [ "$from_version" = "$to_version" ]; then
             :

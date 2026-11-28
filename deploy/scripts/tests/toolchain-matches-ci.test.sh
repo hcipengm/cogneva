@@ -163,4 +163,26 @@ if ! out="$(PATH_OVERRIDE="${same}:/usr/bin:/bin" run_gate "${d}" 2>&1)"; then
     fail "箭头两边同版时这条门不该红（本机 stable 就是已发布的那一版）：${out}"
 fi
 
-echo "toolchain-matches-ci：八支各判一次，干净树绿"
+# 4d) rustup 读不出本机已装版本（`(unknown version) -> 1.100.1`，元数据半装）：
+#     问编译器自己。审判这笔改动的是那个二进制的版本对不对得上，不是 rustup 的账。
+#     2026-11-29 实测：元数据半装时 `rustup check` 两边差一个「unknown version」，
+#     而工具链里的 rustc 正是 1.100.1；照字面判成落后会让人反复重装同一把编译器。
+unknown="${work}/fakebin-unknown"
+d="$(scratch unknown-version)"
+mkdir -p "${unknown}" "${d}/home/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin"
+cat > "${unknown}/rustup" <<'FAKE'
+#!/usr/bin/env bash
+echo "stable-x86_64-unknown-linux-gnu - update available: (unknown version) -> 1.100.1 (20ddd0171 2026-11-25)"
+exit 100
+FAKE
+chmod +x "${unknown}/rustup"
+cat > "${d}/home/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc" <<'FAKE'
+#!/usr/bin/env bash
+echo "rustc 1.100.1 (20ddd0171 2026-11-25)"
+FAKE
+chmod +x "${d}/home/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin/rustc"
+if ! out="$(PATH_OVERRIDE="${unknown}:/usr/bin:/bin" run_gate "${d}" 2>&1)"; then
+    fail "rustup 读不出本机版本而编译器版本对得上时，这条门不该红：${out}"
+fi
+
+echo "toolchain-matches-ci：九支各判一次，干净树绿"
