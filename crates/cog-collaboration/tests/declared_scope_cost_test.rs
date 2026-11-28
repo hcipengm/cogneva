@@ -275,7 +275,14 @@ impl AgentManager for StubAgentManager {
                 "decision": "continue",
                 "reasoning": "another round",
             }),
-            _ => serde_json::json!({ "summary": "plan", "plan": {}, "sub_tasks": [] }),
+            // 内置计划契约现在点名 `definition`（这一类活是什么、怎样算做完）；
+            // 缺了它 `check_plan` 拒收，这一跑就走不到产出改动那一步。
+            _ => serde_json::json!({
+                "summary": "plan",
+                "definition": "这份活是把请求点名的那处文字改成它要求的样子；改动落地、对得上请求就算做完。",
+                "plan": { "approach": "直接改" },
+                "sub_tasks": [],
+            }),
         };
         Ok(Arc::new(StubAgent {
             role: role.to_string(),
