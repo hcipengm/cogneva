@@ -11,6 +11,17 @@ use crate::squad::pge::types::{Criterion, EvaluationResult, Verdict};
 /// 1. Querying common failure patterns from [`KnowledgeBackend`].
 /// 2. Constructing Evaluator context.
 /// 3. Invoking the underlying agent and parsing strict-schema output.
+/// 完成判的一次回答。判者是**另一种角色**：它也可能自己没答出来（预算花光、
+/// 上游不可达）。那两种答案里没有 `verdicts`，把它们折成「每条都没答」会让
+/// 一次没有发生的判定读成对作品的评价，并照常买下修复与重试。所以这一层把
+/// 两者分开，调用方（[`EvaluatorActor::completion_evaluation`]）据此决定是判还是停。
+pub enum CompletionAnswer {
+    /// 判了：每条待办一条判词。
+    Judged(Vec<crate::squad::pge::types::CriterionVerdict>),
+    /// 判者这一侧没答出来；里面带着它自己报的原因（预算对象或成因字符串）。
+    Unanswered(serde_json::Value),
+}
+
 #[derive(Clone)]
 pub struct EvaluatorActor {
     agent: Arc<dyn Agent>,
@@ -184,12 +195,12 @@ impl EvaluatorActor {
     /// 找不到、读不懂、模型没答出这一条，都按**没到**读——判不了不是完成。返回
     /// `None` 表示这一份计划没有可判的待办（与「全部到了」在调用点要分开）。
     // prompt: contract — 判词只回答「终态在这棵树上的现在成不成立」，实现见本函数
-    pub async fn review_completed(
+    pub async fn completion_review(
         &self,
         goal: &str,
         items: &[cog_core::contract::ledger_item::LedgerItem],
         definition: Option<&str>,
-    ) -> Option<Vec<crate::squad::pge::types::CriterionVerdict>> {
+    ) -> Option<CompletionAnswer> {
         use crate::squad::pge::types::CriterionVerdict;
         if items.is_empty() {
             return None;
@@ -231,18 +242,16 @@ impl EvaluatorActor {
         {
             Ok(value) => value,
             Err(e) => {
-                return Some(
-                    items
-                        .iter()
-                        .map(|i| CriterionVerdict {
-                            id: i.id.clone(),
-                            ok: false,
-                            reason: format!("the completion review did not reach a model: {e}"),
-                        })
-                        .collect(),
-                )
+                return Some(CompletionAnswer::Unanswered(serde_json::Value::String(
+                    cog_core::contract::outcome::environment_error_content(&e),
+                )))
             }
         };
+        // 判者自己报的失败（预算花光、上游不可达）不是对作品的判词：原样交回去，
+        // 让上层按终止性原因收口，而不是照常买修复与重试。
+        if let Some(cause) = crate::squad::pge::types::answer_names_its_own_cause(&answer) {
+            return Some(CompletionAnswer::Unanswered(cause));
+        }
         let given: Vec<CriterionVerdict> = answer
             .get("verdicts")
             .and_then(|v| v.as_array())
@@ -252,7 +261,7 @@ impl EvaluatorActor {
                     .collect()
             })
             .unwrap_or(Default::default());
-        Some(
+        Some(CompletionAnswer::Judged(
             items
                 .iter()
                 .map(|i| match given.iter().find(|v| v.id == i.id) {
@@ -264,7 +273,23 @@ impl EvaluatorActor {
                     },
                 })
                 .collect(),
-        )
+        ))
+    }
+
+    /// 只要判词的那一面：判者这一侧没答出来时交回空表（每条在合成时按「没答」
+    /// 读）。需要知道「是判了不合格还是根本没判」的调用方用
+    /// [`Self::completion_review`]——两件事在读数面上必须分得开。
+    pub async fn review_completed(
+        &self,
+        goal: &str,
+        items: &[cog_core::contract::ledger_item::LedgerItem],
+        definition: Option<&str>,
+    ) -> Option<Vec<crate::squad::pge::types::CriterionVerdict>> {
+        match self.completion_review(goal, items, definition).await {
+            Some(CompletionAnswer::Judged(verdicts)) => Some(verdicts),
+            Some(CompletionAnswer::Unanswered(_)) => Some(Vec::new()),
+            None => None,
+        }
     }
 
     /// 完成判的 [`EvaluationResult`] 形态：把逐条判词折成一次尝试的结论。
@@ -290,8 +315,24 @@ impl EvaluatorActor {
         }
         // 定义随请求交给判者：planner 交出来的是「这一类怎么算做完」，判的人按它判，
         // 不是照一串步骤填。没有定义时判者只对着每条的三格判。
-        let verdicts = match self.review_completed(goal, items, definition).await {
-            Some(verdicts) => verdicts,
+        let verdicts = match self.completion_review(goal, items, definition).await {
+            Some(CompletionAnswer::Judged(verdicts)) => verdicts,
+            Some(CompletionAnswer::Unanswered(cause)) => {
+                // 判者没答出来：这一跑以它自己的终止性原因收口，不折成对作品的
+                // 判词。`details` 带着原因，`terminal_env_failure_reason` 认得出；
+                // `feedback` 写成同一句声明，读判词的那一侧不必另解 details。
+                let mut unanswered = EvaluationResult {
+                    verdict: Verdict::Fail,
+                    feedback: String::new(),
+                    score: None,
+                    criteria: Vec::new(),
+                    details: Some(cause),
+                };
+                unanswered.feedback = unanswered
+                    .terminal_env_failure_reason()
+                    .unwrap_or_else(|| "the completion review answered nothing".to_string());
+                return unanswered;
+            }
             None => Vec::new(),
         };
         let total = items.len().max(1);

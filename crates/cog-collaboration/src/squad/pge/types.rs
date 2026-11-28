@@ -330,6 +330,27 @@ pub fn iteration_budget_exhausted_reason(value: &serde_json::Value) -> Option<St
     ))
 }
 
+/// 一角色交回的答案里，有没有**它自己**的失败原因（而不是对作品的判词）。
+///
+/// 两种形状都在这棵树里出现过：运行期写进来的预算对象
+/// （[`iteration_budget_exhausted_reason`] 认得），以及角色自己在 `content` / `status`
+/// 里报的确定性成因。完成判读的是 `verdicts`，这两种答案里都没有它；不回看这一层，
+/// 它们会被折成「评委答了、但每条都没答」，于是预算花光的一跑照常买一遍修复与重试，
+/// 而判词读作对作品的评价——没有人判过那份作品。
+pub fn answer_names_its_own_cause(answer: &serde_json::Value) -> Option<serde_json::Value> {
+    if iteration_budget_exhausted_reason(answer).is_some() {
+        return Some(answer.clone());
+    }
+    for key in ["content", "status"] {
+        if let Some(text) = answer.get(key).and_then(|v| v.as_str()) {
+            if names_a_deterministic_cause(text) {
+                return Some(serde_json::Value::String(text.to_string()));
+            }
+        }
+    }
+    None
+}
+
 /// 窗口连地板都装不下时这一轮的结局，渲染成链上读的那句原因。`None` 是正常结果。
 ///
 /// 与「预算花光」分开写：那一个说的是「这一轮还需要更多轮」，处置是抬预算；
