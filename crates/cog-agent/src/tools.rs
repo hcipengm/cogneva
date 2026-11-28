@@ -4252,7 +4252,8 @@ pub mod builtins {
                           done, now is what the tree shows at this moment, and gap is exactly \
                           what is still missing between them."
                 .into(),
-            parameters: serde_json::json!({
+            parameters: {
+                let mut parameters = serde_json::json!({
                 "type": "object",
                 "properties": {
                     "goal": {
@@ -4283,11 +4284,6 @@ pub mod builtins {
                         "description": "Terminal minus now, written as what is missing. Empty only \
                                         when the terminal already holds."
                     },
-                    "intent_id": {
-                        "type": "string",
-                        "description": "The platform fills this from the conversation turn; leave \
-                                        it out unless you are carrying an intent explicitly."
-                    },
                     "venue": {
                         "type": "string",
                         "description": "Which column of the board this work belongs in — memory, \
@@ -4312,7 +4308,15 @@ pub mod builtins {
                     }
                 },
                 "required": ["goal", "acceptance"]
-            }),
+                });
+                // 这一格的键读的是契约里的那一个名字：工具参数与任务行上的
+                // 输入是同一个键，各写一遍就分叉了。
+                parameters["properties"][cog_core::contract::intent_events::INTENT_ID_KEY] = serde_json::json!({
+                    "type": "string",
+                    "description": "The platform fills this from the conversation turn; leave it out unless you are carrying an intent explicitly."
+                });
+                parameters
+            },
             implementation: ToolImplementation::Native(Arc::new(move |args| {
                 let client = client.clone();
                 let api_base = api_base.clone();
@@ -4321,7 +4325,7 @@ pub mod builtins {
                     let base = memory_base(api_base.as_deref())?;
                     let client = memory_client(client)?;
                     let intent_id = args
-                        .get("intent_id")
+                        .get(cog_core::contract::intent_events::INTENT_ID_KEY)
                         .and_then(serde_json::Value::as_str)
                         .map(str::trim)
                         .filter(|value| !value.is_empty())

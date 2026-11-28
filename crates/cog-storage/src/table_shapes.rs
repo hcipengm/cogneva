@@ -465,13 +465,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "audit_logs_y2026m06",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "审计与原始日志（按月分区）：它们是那段字节的正本，流不承载",
-        },
-    },
-    CensusRow {
         table: "backup_drill_attempts",
         class: CensusClass::Legacy {
             successor: None,
@@ -507,13 +500,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "billing_records_y2026m06",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "计费与充值的原始行：钱的记录本身，流上没有对应的事实种类",
-        },
-    },
-    CensusRow {
         table: "change_dispatch_state",
         class: CensusClass::Config {
             why: "派发簿记是「这批派到哪」的进度读数。",
@@ -535,9 +521,8 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
     },
     CensusRow {
         table: "chat_turn_watermarks",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "按会话记录读到哪一回合：投影的增量水位本身是当前值。",
+        class: CensusClass::Config {
+            why: "按会话记录读到哪一回合：投影的增量水位，丢了只会整段重折一遍，读出来的东西一样。",
         },
     },
     CensusRow {
@@ -587,9 +572,9 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
     },
     CensusRow {
         table: "change_ledger_sources",
-        class: CensusClass::Legacy {
-            successor: Some("change_declared"),
-            why: "引用是 `change_declared` 事实的重算结果：重建时按 (identity, doc) 从声明写回",
+        class: CensusClass::Projection {
+            rebuild: "rebuild_from_events",
+            rebuilt_from: "`change_declared` 事实：重建时按 (identity, doc) 从声明写回",
         },
     },
     CensusRow {
@@ -819,13 +804,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "explainability_y2026m06",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "统计与解释面：今天没有一条从流上重算它的命令，所以仍按旧主存记（欠账仍在，不冒充投影）",
-        },
-    },
-    CensusRow {
         table: "files",
         class: CensusClass::Legacy {
             successor: None,
@@ -882,13 +860,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
     },
     CensusRow {
         table: "messages_y2026m05",
-        class: CensusClass::Legacy {
-            successor: Some("message_sent"),
-            why: "这一族的行已由 `message_sent` 事实承载：读面切过去之后，这张表只剩删掉这一步",
-        },
-    },
-    CensusRow {
-        table: "messages_y2026m06",
         class: CensusClass::Legacy {
             successor: Some("message_sent"),
             why: "这一族的行已由 `message_sent` 事实承载：读面切过去之后，这张表只剩删掉这一步",
@@ -958,9 +929,8 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
     },
     CensusRow {
         table: "progress_bounds",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "进度边界的当前值由执行过程当场推高；历史每一跳不在库里。",
+        class: CensusClass::Config {
+            why: "实测出来的界的当前读数：跑的过程中被推高，行是当前值而不是历史；换一轮重测会重写它。",
         },
     },
     CensusRow {
@@ -978,13 +948,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
     },
     CensusRow {
         table: "raw_log_index_y2026m05",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "审计与原始日志（按月分区）：它们是那段字节的正本，流不承载",
-        },
-    },
-    CensusRow {
-        table: "raw_log_index_y2026m06",
         class: CensusClass::Legacy {
             successor: None,
             why: "审计与原始日志（按月分区）：它们是那段字节的正本，流不承载",

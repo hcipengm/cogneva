@@ -65,6 +65,12 @@ const KNOBS: &[(&str, &str, &str)] = &[
          而两者在面板上不可区分",
     ),
     (
+        "crates/cog-storage/src/append_pressure_watch.rs",
+        FALL_BACK,
+        "压力读数问的是「账本按保留期还留多少」：它读的是用量账同一个承诺\
+         （`llm_usage_keep_days`），零天按默认三十天清扫，而不是把账清空",
+    ),
+    (
         "crates/cog-gateway/src/observability.rs",
         FALL_BACK,
         "读口按账本的保留期算自己能覆盖多旧的数据；抄一个自己的截止日，账本留三十天、\

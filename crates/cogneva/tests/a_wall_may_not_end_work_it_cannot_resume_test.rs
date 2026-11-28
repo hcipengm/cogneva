@@ -43,7 +43,10 @@ fn only_the_registered_protocol_walls_may_end_work_they_cannot_resume() {
             if !line.contains("// wall:") {
                 continue;
             }
-            if !(line.contains("续跑=不能") || line.contains("续跑=不")) {
+            // 只有「不能」是这一问的答案。「不适用」说的是这一等本来没有续跑的形状
+            // （一次提示、一次退役），到点不杀任何在产出的活——把它也算进来，
+            // 所有一次性的等待都会被要求登记。
+            if !(line.contains("续跑=不能") || line.contains("续跑=不可以")) {
                 continue;
             }
             found.push((relative.clone(), line.trim().to_string()));
