@@ -44,7 +44,7 @@ pub const XACT_STATE_IDLE: &str = "idle in transaction";
 pub const DB_STATE_LABEL: &str = "state";
 
 /// The label naming which table a per-table reading is about.
-pub const DB_TABLE_LABEL: &str = "table";
+pub const DB_TABLE_LABEL: &str = crate::LABEL_TABLE;
 
 /// The label naming the deployment a reading came from. Same word as the other
 /// capacity loops': a reader selects on the label it was told about, and a
