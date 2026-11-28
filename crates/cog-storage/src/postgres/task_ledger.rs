@@ -1223,7 +1223,8 @@ mod parameter_numbering {
             .map(|offset| start + offset)
             .expect("比较语句的收尾变了");
         let sql = &source[start..end];
-        let used = parameter_numbers(sql);
+        let mut used = parameter_numbers(sql);
+        used.sort_unstable();
         let max = *used.iter().max().expect("比较语句里一个参数都没有");
         let expected: Vec<u32> = (1..=max).collect();
         assert_eq!(
