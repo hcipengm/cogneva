@@ -41,7 +41,7 @@ MARKER_RE = re.compile(r"//\s*cap:\s*(bound|fixed)\s*(?:—|-|:)?\s*(.*)$")
 # 第二种自报标记：一次等待回答的三问（在等什么 / 等不到留下什么事件 / 能不能续跑）。
 # 它与 `cap:` 是两个问题，一行对一行地待在同一个文档块里——只扫 `cap:` 的那一版把
 # 「这个数从哪儿来」当成全部，于是「等不到时世界剩下什么」这条读数根本没进普查。
-WALL_RE = re.compile(r"//\s*wall:\s*(.*)$")
+WALL_RE = re.compile(r"//\s*wall:\s*(.*)$", re.MULTILINE)
 SERDE_DEFAULT_RE = re.compile(
     r"fn\s+(default_[a-z0-9_]+)\(\)\s*->\s*([A-Za-z0-9_:<>]+)\s*\{\s*\n\s*([^\n]+)\n"
 )
@@ -897,6 +897,9 @@ KEEP_RE = re.compile(
     _MARK + r"(?:keep|不可删除)[ \t]*[:：][ \t]*(.+)$", re.MULTILINE
 )
 NOT_A_BOUND_RE = re.compile(_MARK + r"not-a-bound[ \t]*[:：]", re.MULTILINE)
+# 「一次往返」例外：等待确实存在，但要写明是哪一次往返。与 `// wall:` 同族——
+# 它回答的不是「值从哪来」，而是「这一次等待为什么可以到点结束」。
+ROUNDTRIP_RE = re.compile(_MARK + r"roundtrip[ \t]*[:：][ \t]*(.+)$", re.MULTILINE)
 SOURCE_RE = re.compile(_MARK + r"cap[ \t]*:[ \t]*(?:derived|fixed)", re.MULTILINE)
 
 
@@ -976,6 +979,15 @@ def disposition_of(root: Path, row: dict, projections: set[str], cache: dict) ->
     # 只取这个数自己那段注释——按距离取窗口会让邻居的判词兜住这一条。
     context = _own_annotation(lines, index)
     text = lines[index] if 0 <= index < len(lines) else ""
+    # 写明了是哪一次往返的等待是有账的：删掉（不设上限）会挂住那一次调用，
+    # 而它自己没有任何归因面可说卡在哪——「一次往返」就是它全部的寿命上界。
+    if ROUNDTRIP_RE.search(context):
+        return "roundtrip-accounted"
+    # 写全了四问的墙是有账的：它回答的是「到点之后世界剩下什么、能不能接着做」。
+    # 静默判死与总时长墙在这一面上就此分开——前者点名「没有新字节」，后者只报数。
+    wall = WALL_RE.search(context)
+    if wall and "续跑" in wall.group(1):
+        return "wall-accounted"
     # 参数不是数字字面量（`sleep(poll)`、`timeout(bound)`）：这个数不在这一行，
     # 在它的来源处；调用点不是第二个数。
     # `// wall:` 已经在写「等不到留下什么、能不能续跑」——时钟界的判据就是这两问；

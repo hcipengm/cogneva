@@ -2529,6 +2529,7 @@ async fn wbs_verdict_no_longer_holds(
             now: String::new(),
             gap: String::new(),
             output_entities: Vec::new(),
+            // not-a-bound: 0 是「还没估过」的哨兵，不是时长界
             estimated_seconds: 0,
             parent_id: task.parent_task_id.clone(),
             acceptance: task.acceptance.clone(),

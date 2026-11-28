@@ -568,6 +568,7 @@ function PurgePanel({ onDone }: { onDone: () => void }) {
     if (prefix.trim()) req.task_type_prefix = prefix.trim();
     if (olderThan.trim()) {
       const seconds = Number(olderThan);
+      // not-a-bound: 查询参数（多旧的行算旧），不是时长界
       if (Number.isFinite(seconds) && seconds > 0) req.older_than_secs = seconds;
     }
     return req;

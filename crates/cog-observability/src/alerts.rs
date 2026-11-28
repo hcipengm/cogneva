@@ -91,6 +91,7 @@ impl AlertManager {
         Self {
             rules,
             channels,
+            // roundtrip: 一次导出/探针请求的上游答复
             timeout_secs: 10,
             client: None,
             metrics: None,

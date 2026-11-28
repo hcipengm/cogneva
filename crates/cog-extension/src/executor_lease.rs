@@ -142,6 +142,7 @@ impl LeaseBook {
                     self.take_turn(lane, destination)?,
                     Grant::Moved {
                         from: hold.replica,
+                        // not-a-bound: 0 是「还没量到」的哨兵，不是时长界
                         lapsed_secs: 0,
                     },
                 )
@@ -170,6 +171,7 @@ impl LeaseBook {
                 self.take_turn(lane, replicas)?,
                 Grant::Moved {
                     from: hold.replica,
+                    // not-a-bound: 0 是「还没量到」的哨兵，不是时长界
                     lapsed_secs: 0,
                 },
             ),

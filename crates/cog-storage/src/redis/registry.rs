@@ -81,6 +81,7 @@ impl RedisAgentRegistry {
     pub fn new(connection: ConnectionManager) -> Self {
         Self {
             connection,
+            // not-a-bound: 租约 TTL：到期按「心跳停了」判持有者已死，不是按钟杀活
             ttl_seconds: 30,
             events: None,
         }
@@ -720,6 +721,7 @@ impl MemoryAgentRegistry {
     pub fn new() -> Self {
         Self {
             store: RwLock::new(MemoryStore::default()),
+            // not-a-bound: 租约 TTL：到期按「心跳停了」判持有者已死，不是按钟杀活
             ttl_seconds: 30,
         }
     }

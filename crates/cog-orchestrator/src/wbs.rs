@@ -177,6 +177,7 @@ pub fn check_work_package(id: &str, acceptance: &[String]) -> Vec<WbsDefect> {
         now: String::new(),
         gap: String::new(),
         output_entities: Vec::new(),
+        // not-a-bound: 0 是「还没估过」的哨兵，不是时长界
         estimated_seconds: 0,
         parent_id: None,
         acceptance: acceptance.to_vec(),

@@ -2000,6 +2000,7 @@ fn dispatch_project_root_id(project: &str) -> String {
 /// it is work nothing is going to do, which is the whole reason the sweep
 /// exists.
 // cap: bound — 关一行要把整个工作区的任务表读进一个事务，界的是突发；没轮到的下一拍接着关
+// not-a-bound: 每拍处理的条数：没处理完的下拍接着做，不结束任何一件活
 const CLOSE_SETTLED_PER_PASS: usize = 200;
 
 /// Written into a hand-over's reason when the loop let it go so that a batch
@@ -3188,6 +3189,7 @@ pub fn spawn_change_ledger_loop(
                                 if settled.moved_anything() {
                                     info!("change ledger: {}", settled.line());
                                 }
+                                // not-a-bound: 判定式，不是时间界
                                 parents_settled = settled.remaining == 0;
                             }
                         }
@@ -7781,6 +7783,7 @@ fn pool_verdict(
             reading: PoolReading::Absent,
             resume_at_unix: 0,
             evidenced_recovery_unix: 0,
+            // not-a-bound: 0 是「这一轮没有窗口」的记录值
             quota_window_secs: 0,
             pool_size: 0,
             window_pace: None,

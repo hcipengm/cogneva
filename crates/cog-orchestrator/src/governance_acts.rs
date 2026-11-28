@@ -911,6 +911,7 @@ fn governance_task(
         max_retries: 0,
         retry_not_before: None,
         started_at: None,
+        // not-a-bound: 0 是「没声明时长」的哨兵；回收判据只认租约与实测步间隔
         declared_duration_seconds: 0,
         lease_owner: None,
         lease_expires_at: None,

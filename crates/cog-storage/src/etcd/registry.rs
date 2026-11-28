@@ -31,6 +31,7 @@ impl EtcdAgentRegistry {
             .map_err(|e| SFError::Redis(format!("etcd connect failed: {e}")))?;
         Ok(Self {
             client: Arc::new(Mutex::new(client)),
+            // not-a-bound: 租约 TTL：到期按「心跳停了」判持有者已死，不是按钟杀活
             ttl_seconds: 30,
             leases: Arc::new(RwLock::new(HashMap::new())),
         })

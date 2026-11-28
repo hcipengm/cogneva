@@ -350,9 +350,12 @@ impl DagExecutor {
             state_backend: None,
             batch_persistence_enabled: false,
             batch_persistence_max_changes: 10,
+            // not-a-bound: 批量落盘的节拍
             batch_persistence_interval_secs: 5,
             archive_enabled: false,
+            // not-a-bound: 归档年龄：到期归档是搬走，不是删除工作
             archive_after_secs: 3600,
+            // not-a-bound: 归档巡检的节拍
             archive_poll_interval_secs: 300,
             metrics: std::sync::RwLock::new(None),
             agent_manager: std::sync::RwLock::new(None),

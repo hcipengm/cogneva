@@ -1738,6 +1738,7 @@ async fn tick(
         }
         // A settle that left rows to fill asks again on the next tick; one that
         // reached everything is done for the life of the process.
+        // not-a-bound: 判定式，不是时间界
         *parents_settled = settled.remaining == 0;
     }
     let mut state = load_state().await;

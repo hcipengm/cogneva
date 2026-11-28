@@ -240,9 +240,13 @@ impl BaselinePorter {
             orchestrator: None,
             instance_id: None,
             quality_gate: true,
+            // not-a-bound: 写进任务行的预期时长；回收判据只认租约与实测步间隔
             resolve_timeout_secs: 1800,
+            // not-a-bound: 写进任务行的预期时长；回收判据只认租约与实测步间隔
             eval_timeout_secs: 3600,
+            // not-a-bound: 写进任务行的预期时长；回收判据只认租约与实测步间隔
             absorb_timeout_secs: 600,
+            // not-a-bound: 轮询节拍
             poll_interval_secs: 5,
             committer_name: "Cogneva Evolution".into(),
             committer_email: "evolution@cogneva.local".into(),

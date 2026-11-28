@@ -6587,10 +6587,12 @@ pub(crate) fn parse_rollout_args(
     let mut out = RolloutCliArgs {
         tag: String::new(),
         ns: "cogneva".to_string(),
+        // not-a-bound: 静置窗的长度是这一趟的声明；过点之后照读数判
         soak_secs: 120,
         restart_threshold: 1,
         // keep: Job 的等待上限：删掉后卡住的 Job 不会被判失败、也不会重来，主线就永远等它；由 k8s Job 的失败判定与重试约定兜住
         timeout: 300,
+        // not-a-bound: 申报的期望：过了点说一句，不结束任何在跑的活
         startup_timeout: 900,
         kubectl: "kubectl".to_string(),
         manifests_dir: None,

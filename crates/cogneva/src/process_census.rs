@@ -273,6 +273,7 @@ impl Census {
         // 不上去不该拖住下一拍；不走出站代理，因为这条流量去的是本命名空间的主应用
         // Service。
         let config = cog_net::HttpClientConfig {
+            // roundtrip: 一次进程读数上报请求
             timeout_secs: 5,
             proxy_url: None,
             ..Default::default()

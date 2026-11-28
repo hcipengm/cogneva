@@ -212,6 +212,7 @@ impl StreamPendingObservable {
                     unreclaimed_oldest_idle_ms: 0,
                     claim_idle_ms,
                     measure_interval_secs,
+                    // not-a-bound: 上一次测量的时刻是读数，不是界
                     last_measure_seconds: 0,
                     measure_failures: 0,
                 });

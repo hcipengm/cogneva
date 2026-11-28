@@ -147,6 +147,7 @@ function BackupExportSection() {
   // 常态下每 30 秒读一次目录没有意义，而轮询不会自己停。
   useEffect(() => {
     if (!running) return;
+    // not-a-bound: 页面刷新节拍
     const timer = setInterval(() => packages.refresh(), 5_000);
     return () => clearInterval(timer);
   }, [running, packages.refresh]);
