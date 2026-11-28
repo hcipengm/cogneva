@@ -4337,8 +4337,8 @@ mod tests {
         };
         // 重启的这一轮跑它自己的轮次，此前那些只是作为上下文被恢复，不从中扣除。
         // iteration 是各轮自己的序号，跨轮重复是正常的；能分开两任的是 run_id，
-        // 不是轮次号（这也是下面那几条断言的意义）。
-        assert_eq!(history[0].iteration, 1);
+        // 不是轮次号（这也是下面那几条断言的意义）。历史的首条因此可能是**上任**
+        // 留下的尾窗（序号不是 1），判断新一任的起算点看 run_id，不看下标。
         let restart_at = history
             .iter()
             .position(|it| it.run_id.as_deref() == Some(second.run_nonce.as_str()))
@@ -4488,19 +4488,25 @@ mod tests {
             RalphVerdict::Unrecoverable { history, .. } => history,
             other => panic!("expected Unrecoverable, got {:?}", other),
         };
-        assert_eq!(history.len(), 3, "the run stops at the repeated failure");
+        // 停在三档换完之后（第一轮加上换满的三档）：换代是「换一处再试」，
+        // 三处都换过仍没买到进展，才带着根因去问属主——不是按一个数到点收摊。
+        assert_eq!(
+            history.len(),
+            4,
+            "the run stops after the escalation tiers are spent"
+        );
 
         let archived = archived_iterations(backend.as_ref(), "task-archive", 64)
             .await
             .unwrap();
         assert_eq!(
             archived.len(),
-            3,
+            4,
             "every iteration reaches the cold archive"
         );
         assert_eq!(
             archived.iter().map(|it| it.iteration).collect::<Vec<_>>(),
-            vec![1, 2, 3],
+            vec![1, 2, 3, 4],
             "the archive keeps the order the loop produced"
         );
 
