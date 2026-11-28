@@ -513,7 +513,7 @@ pub(crate) async fn save_definition(
                    AND submitted_by IS NOT DISTINCT FROM $20
                    AND planner_verified IS NOT DISTINCT FROM $21
                    AND planner_source IS NOT DISTINCT FROM $22
-                   AND terminal = $29 AND now = $30 AND gap = $31
+                   AND terminal = $23 AND now = $24 AND gap = $25
                ), FALSE)
           FROM task_defined
          WHERE task_id = $1 AND rev = (SELECT MAX(rev) FROM task_defined WHERE task_id = $1)
@@ -1178,6 +1178,64 @@ pub(crate) async fn rebuild(pool: &sqlx::PgPool, task_id: Option<&str>) -> Resul
         .await
         .map_err(|e: sqlx::Error| SFError::Database(e.to_string()))?;
     Ok(done as u64)
+}
+
+#[cfg(test)]
+mod parameter_numbering {
+    //! 一条 SQL 里参数的编号必须是 1..N 连续：`sqlx` 按位置绑定，服务器只会给
+    //! **在语句里出现过的**参数推类型。缺号（例如给新增的三格留了 29/30/31，却
+    //! 没有 23..28）时，服务器在准备阶段答「could not determine data type of
+    //! parameter $26」——而这一条每次 `start_task` 都会走到（2026-11-28 现网实测：
+    //! 部署之后 start_task 全部失败，就是这一处）。
+
+    /// 语句里用到的参数号，按出现顺序去重。
+    fn parameter_numbers(sql: &str) -> Vec<u32> {
+        let mut out = Vec::new();
+        let bytes = sql.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'$' {
+                let mut j = i + 1;
+                let mut n = 0u64;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    n = n * 10 + (bytes[j] - b'0') as u64;
+                    j += 1;
+                }
+                if j > i + 1 && !out.contains(&(n as u32)) {
+                    out.push(n as u32);
+                }
+                i = j;
+                continue;
+            }
+            i += 1;
+        }
+        out
+    }
+
+    #[test]
+    fn the_definition_comparison_numbers_its_parameters_without_gaps() {
+        let source = include_str!("task_ledger.rs");
+        let start = source
+            .find("SELECT COALESCE(MAX(rev), 0),")
+            .expect("同版定义的比较语句搬走了：这条判据要跟着它");
+        let end = source[start..]
+            .find("\"#,")
+            .map(|offset| start + offset)
+            .expect("比较语句的收尾变了");
+        let sql = &source[start..end];
+        let used = parameter_numbers(sql);
+        let max = *used.iter().max().expect("比较语句里一个参数都没有");
+        let expected: Vec<u32> = (1..=max).collect();
+        assert_eq!(
+            used, expected,
+            "参数编号缺号：sqlx 按位置绑定，服务器只给语句里出现过的参数推类型"
+        );
+    }
+
+    #[test]
+    fn the_scanner_sees_a_deliberate_gap() {
+        assert_eq!(parameter_numbers("WHERE a = $1 AND b = $3"), vec![1, 3]);
+    }
 }
 
 #[cfg(test)]
