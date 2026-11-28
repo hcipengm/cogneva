@@ -257,6 +257,21 @@ async fn snapshot_entries(
     Ok(out)
 }
 
+/// `git status --porcelain -z` 的条目 → 路径。
+///
+/// 两个状态字之后的分隔空格随 git 版本与输出模式而变：`-z` 下有的版本写
+/// `" M a.txt"`（三格），有的写 `" Ma.txt"`（两格）。按固定三格切会把前者读对、
+/// 把后者读成 `.txt`——被退回覆盖的那份内容点名错了一个文件（2026-11-29 实测这一
+/// 族的测试就是红在 `.txt` 上）。只认前两个状态字，其余 `trim_start`。
+fn porcelain_paths(status: &str) -> Vec<String> {
+    status
+        .split('\0')
+        .filter(|entry| entry.len() > 2)
+        .map(|entry| entry[2..].trim_start().to_string())
+        .filter(|path| !path.is_empty())
+        .collect()
+}
+
 /// 把工作树放回 `key` 那一份快照的样子。
 ///
 /// 只写工作区与文件系统，不碰索引、HEAD 与分支：退完之后 `git status` 会把差别
@@ -275,17 +290,12 @@ pub async fn restore(root: &Path, key: &str) -> Result<Plan, String> {
         args.extend(plan.files.iter().map(|c| c.path.clone()));
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         if let Ok(status) = git(root, &refs, None).await {
-            for entry in status.split('\0') {
-                if entry.len() > 3 {
-                    let path = entry[3..].trim().to_string();
-                    if !path.is_empty() {
-                        tracing::warn!(
-                            path = %path,
-                            "restore discards uncommitted content that neither the snapshot nor HEAD holds"
-                        );
-                        plan.discarded.push(path);
-                    }
-                }
+            for path in porcelain_paths(&status) {
+                tracing::warn!(
+                    path = %path,
+                    "restore discards uncommitted content that neither the snapshot nor HEAD holds"
+                );
+                plan.discarded.push(path);
             }
         }
     }
@@ -497,6 +507,18 @@ mod tests {
     ///
     /// 没有这次改动这条会红：快照之后改的那一行会被退回直接覆盖，`Plan` 里没有
     /// 任何一格说出「刚才那份内容再也不在了」。
+    /// 两种 `-z` 条目形状都读出同一个路径；少切或多切一个字节都会点名错文件。
+    #[test]
+    fn both_porcelain_shapes_name_the_same_path() {
+        assert_eq!(porcelain_paths(" M a.txt\0"), vec!["a.txt".to_string()]);
+        assert_eq!(porcelain_paths(" Ma.txt\0"), vec!["a.txt".to_string()]);
+        assert_eq!(
+            porcelain_paths("?? new file.txt\0"),
+            vec!["new file.txt".to_string()]
+        );
+        assert!(porcelain_paths("").is_empty());
+    }
+
     #[tokio::test]
     async fn a_restore_names_the_uncommitted_content_it_discards() {
         let dir = repo().await;
