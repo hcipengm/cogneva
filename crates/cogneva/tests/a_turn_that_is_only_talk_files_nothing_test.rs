@@ -178,21 +178,7 @@ fn conversation(
     (turns, orchestrator)
 }
 
-fn request(session: &str, text: &str, llm: Arc<TalkingLlm>) -> ConversationRequest {
-    ConversationRequest {
-        session_id: session.into(),
-        owner: "owner".into(),
-        messages: vec![Message::user(text)],
-        original_text: None,
-        arrival_id: None,
-        llm,
-        platform: Some("web".into()),
-        device_id: None,
-        model: None,
-        permission_mode: "default".into(),
-        permissions: None,
-    }
-}
+use crate::common::conversation_request::request;
 
 /// 跑一轮，把事件出口在后台抽干：出口满了会把这一轮堵住。
 async fn run_turn(turns: &PlatformConversation, request: ConversationRequest) -> serde_json::Value {
@@ -215,7 +201,10 @@ async fn a_turn_that_is_only_talk_files_nothing_and_buys_no_second_call() {
 
     let answer = run_turn(
         &turns,
-        request("session-talk", "今天怎么样", Arc::clone(&llm)),
+        request("session-talk", "今天怎么样", {
+            let llm: Arc<dyn cog_core::LlmClient> = llm.clone();
+            llm
+        }),
     )
     .await;
 
@@ -265,7 +254,10 @@ async fn the_chat_switch_reaches_the_turn_as_a_directive() {
 
     run_turn(
         &turns,
-        request("session-chat-switch", "/chat 聊两句", Arc::clone(&llm)),
+        request("session-chat-switch", "/chat 聊两句", {
+            let llm: Arc<dyn cog_core::LlmClient> = llm.clone();
+            llm
+        }),
     )
     .await;
 

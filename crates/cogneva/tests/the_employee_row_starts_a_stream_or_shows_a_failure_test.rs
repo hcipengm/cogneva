@@ -165,21 +165,7 @@ fn conversation() -> PlatformConversation {
     )
 }
 
-fn request(session: &str, text: &str, llm: Arc<dyn LlmClient>) -> ConversationRequest {
-    ConversationRequest {
-        session_id: session.into(),
-        owner: "owner".into(),
-        messages: vec![Message::user(text)],
-        original_text: None,
-        arrival_id: None,
-        llm,
-        platform: Some("web".into()),
-        device_id: None,
-        model: None,
-        permission_mode: "default".into(),
-        permissions: None,
-    }
-}
+use crate::common::conversation_request::request;
 
 /// 员工页算出来的会话 id 与后端那条纯函数是同一个式子。
 ///

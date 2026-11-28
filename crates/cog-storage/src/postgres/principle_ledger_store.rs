@@ -89,7 +89,7 @@ const REFUSAL_CRITERION_MAX: usize = 64;
 // cap: fixed — principle_refusals.span 的列宽 VARCHAR(512)——展示列的结构约定；
 // keep: 删掉后回到「principle_refusals.span 的列宽 VARCHAR(512)——展示列的结构约定；」所描述的情形；由这条约定兜住
 // 事实列 `span_full` 不裁，原文完整落库
-const REFUSAL_SPAN_MAX: usize = 512;
+const REFUSAL_SPAN_COLUMN_CHARS: usize = 512;
 // cap: fixed — the width of a SHA-256 digest in hex; a protocol figure
 // keep: 删掉后十六进制摘要装不进列，哈希被截成另一串；由「SHA-256 十六进制宽度」兜住
 const SHA256_MAX: usize = 64;
@@ -1397,7 +1397,7 @@ fn declaration_event_id(payload: &cog_core::EventPayload) -> String {
 
 /// 展示列那一格：按列宽裁。事实列不经过它。
 fn display_span(span: &str) -> String {
-    span.chars().take(REFUSAL_SPAN_MAX).collect()
+    span.chars().take(REFUSAL_SPAN_COLUMN_CHARS).collect()
 }
 
 fn check_refusal(event: &PrincipleRefusal) -> Result<(), String> {
@@ -1799,9 +1799,12 @@ mod span_tests {
     /// 展示列被裁到列宽，事实原文一个字不少。
     #[test]
     fn the_display_span_is_cut_and_the_fact_span_is_not() {
-        let long = "字".repeat(REFUSAL_SPAN_MAX + 40);
-        assert_eq!(display_span(&long).chars().count(), REFUSAL_SPAN_MAX);
-        assert_eq!(long.chars().count(), REFUSAL_SPAN_MAX + 40);
+        let long = "字".repeat(REFUSAL_SPAN_COLUMN_CHARS + 40);
+        assert_eq!(
+            display_span(&long).chars().count(),
+            REFUSAL_SPAN_COLUMN_CHARS
+        );
+        assert_eq!(long.chars().count(), REFUSAL_SPAN_COLUMN_CHARS + 40);
         assert_eq!(display_span("短"), "短");
     }
 }
