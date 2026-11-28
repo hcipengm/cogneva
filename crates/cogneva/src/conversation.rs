@@ -1403,8 +1403,11 @@ impl ConversationTurn for PlatformConversation {
                                 if let (Some(intent), Some(object)) =
                                     (intent_for_hook.as_deref(), arguments.as_object_mut())
                                 {
-                                    object
-                                        .insert("intent_id".to_string(), serde_json::json!(intent));
+                                    object.insert(
+                                        cog_core::contract::intent_events::INTENT_ID_KEY
+                                            .to_string(),
+                                        serde_json::json!(intent),
+                                    );
                                 }
                             }
                             // 观测型钩子（log / notify / webhook）也要看见这次
@@ -1556,7 +1559,9 @@ impl ConversationTurn for PlatformConversation {
                     log.iter()
                         .filter_map(|row| {
                             let task_id = row.get("task_id")?.as_str()?.to_string();
-                            let item = row.get("ledger_item")?.clone();
+                            let item = row
+                                .get(cog_core::contract::ledger_item::ITEM_INPUT_KEY)?
+                                .clone();
                             let definition = row
                                 .get("definition")
                                 .and_then(serde_json::Value::as_str)
@@ -2249,20 +2254,24 @@ fn task_list(
         })),
         _ => None,
     };
-    Some(serde_json::json!({
+    let mut row = serde_json::json!({
         "task_id": task_id,
         "goal": title,
         "goal_id": receipt.get("goal_id").cloned(),
         "venue": receipt.get("venue").cloned(),
         "assigned_to": receipt.get("assigned_to").cloned(),
-        // 这一行是哪一句意图交出来的。挂上它，属主在屏幕上能顺着看
-        // 「我说的那句话 → 意图 → 任务 → 终态」；没有它，任务与那句话之间的
-        // 关系只存在于这一轮的上下文里，页面一关就断了。
-        "intent_id": arguments.get("intent_id").cloned(),
-        "ledger_item": ledger_item,
         // 这一类是什么、怎样算做完：随派活的那一次交给判据审，而不是让它只就事论事。
         "definition": arguments.get("definition").cloned(),
-    }))
+    });
+    // 下面两格的键读契约里的声明，不在这一处再拼一遍：读回端按常量取键，
+    // 写端按字面量放键时，改声明不会让任何一处红。
+    row[cog_core::contract::intent_events::INTENT_ID_KEY] = arguments
+        .get(cog_core::contract::intent_events::INTENT_ID_KEY)
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    row[cog_core::contract::ledger_item::ITEM_INPUT_KEY] =
+        ledger_item.unwrap_or(serde_json::Value::Null);
+    Some(row)
 }
 
 /// 这段对话能用的操作：**只读台账、只派活、不执行**。
@@ -4254,7 +4263,10 @@ fn task_summary(task: &cog_core::Task) -> serde_json::Value {
         "lease_expires_at": task.lease_expires_at,
     });
     if let (Some(item), Some(object)) = (ledger_item, summary.as_object_mut()) {
-        object.insert("ledger_item".to_string(), item);
+        object.insert(
+            cog_core::contract::ledger_item::ITEM_INPUT_KEY.to_string(),
+            item,
+        );
     }
     summary
 }
