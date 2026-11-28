@@ -1809,6 +1809,11 @@ impl PoolObservability {
 /// 测试读这里核对，不靠人记得。值本身在 `cog_core` 声明一处——普查与工作树索引采样
 /// 两条心跳读的是同一个值，各写一份就是等它们漂开。
 pub use cog_core::reading_cadence::UNCHANGED_READING_HEARTBEAT as DURABLE_GAUGE_HEARTBEAT;
+/// 一条耐久 gauge 写的心跳名。
+///
+/// 它能写多久不由秒数决定：卡住的那一份靠「这条心跳多久没动」在归因面上说得出
+/// 卡在哪条序列上；写完之后 `progress::forget` 把它抹掉，没写完的才留在归因面上。
+const DURABLE_GAUGE_WRITE_BEAT: &str = "durable_gauge_write";
 
 /// 走上面那条心跳门控的序列，按名字列出。
 ///
@@ -1981,7 +1986,9 @@ impl DurableGauges {
         // 卡了多久、卡在哪条序列上。超过一个心跳周期才答的，记一格「慢」，那是
         // 读数不是判决：写成功了的东西不该被丢掉。
         let started = std::time::Instant::now();
+        cog_core::progress::beat(DURABLE_GAUGE_WRITE_BEAT);
         let outcome = self.metrics.record_gauge(name, value, map).await;
+        cog_core::progress::forget(DURABLE_GAUGE_WRITE_BEAT);
         if started.elapsed() > self.heartbeat {
             self.failures
                 .record(crate::observable::DurableWriteFailure::Timeout);
@@ -19713,6 +19720,8 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         /// 置上以后写调用永不返回：这是"后端不答"那一半，它与"后端答了个错"
         /// 是两个结局，而耐久面的上界只挡得住前一半。
         hang: AtomicBool,
+        /// 答之前先睡这么多毫秒：用来验证「慢答」是读数，不是丢掉。
+        slow_ms: std::sync::atomic::AtomicU64,
         gauges: std::sync::Mutex<Vec<RecordedGauge>>,
     }
 
@@ -19737,6 +19746,10 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
             self.writes.fetch_add(1, Ordering::SeqCst);
             if self.hang.load(Ordering::SeqCst) {
                 std::future::pending::<()>().await;
+            }
+            let slow = self.slow_ms.load(Ordering::SeqCst);
+            if slow > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(slow)).await;
             }
             if self.fail_first.load(Ordering::SeqCst) > 0 {
                 self.fail_first.fetch_sub(1, Ordering::SeqCst);
@@ -19905,17 +19918,51 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         );
     }
 
-    /// 时间推进到上界之上：`record` 返回了，说明这次写没落地，而它必须以"超时"
-    /// 入账而不是不入账——把超时读成成功会让耐久面停在一个旧值上而读数面干净。
-    #[tokio::test(start_paused = true)]
-    async fn a_store_that_never_answers_is_counted_as_a_timeout() {
+    /// 后端不答：调用方不被挡住，卡住的那一份留在心跳归因面上。
+    ///
+    /// 这不是「到点算失败」：写还在飞，没有任何东西砍它；同一条序列不再开第二份，
+    /// 而「它卡了多久」由进度心跳那条读数回答。
+    #[tokio::test]
+    async fn a_store_that_never_answers_does_not_hold_the_caller() {
         let backend = Arc::new(CountingMetricsBackend::default());
         backend.hang.store(true, Ordering::SeqCst);
-        let durable = DurableGauges::new(backend.clone());
+        let durable = Arc::new(DurableGauges::new(backend.clone()));
+        // 调用方立刻返回：这一写挂在对面的任务里。
+        durable.record_detached(cog_core::metric_names::LLM_POOL_AVAILABLE, 1.0, &[]);
+        // 同一序列不因为值变了就再开一份：在飞只有一份。
+        durable.record_detached(cog_core::metric_names::LLM_POOL_AVAILABLE, 0.0, &[]);
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(backend.writes(), 1, "同一条序列只允许一份在飞");
+        assert!(
+            cog_core::progress::last_beat(DURABLE_GAUGE_WRITE_BEAT).is_some(),
+            "卡住的写必须在归因面上（心跳），而不是被一个秒数砍掉"
+        );
+        assert_eq!(
+            durable.failures().counts(),
+            [
+                (crate::observable::DurableWriteFailure::StoreError, 0),
+                (crate::observable::DurableWriteFailure::Timeout, 0),
+            ],
+            "还在飞的写不是丢掉的写"
+        );
+        // 收尾：别把一条永远 pending 的任务留在测试进程里。
+        backend.hang.store(false, Ordering::SeqCst);
+    }
+
+    /// 答了、但比一个心跳周期慢：写**保留**，同时按「慢」记一格。到点砍掉会让
+    /// 一份已经落地的东西读作没落地。
+    #[tokio::test]
+    async fn a_write_that_answers_late_is_stamped_and_kept() {
+        let backend = Arc::new(CountingMetricsBackend::default());
+        backend.slow_ms.store(40, Ordering::SeqCst);
+        let durable =
+            DurableGauges::with_heartbeat(backend.clone(), std::time::Duration::from_millis(1));
         durable
             .record(cog_core::metric_names::LLM_POOL_AVAILABLE, 1.0, &[])
             .await;
-
+        assert_eq!(backend.recorded().len(), 1, "慢不等于是没写");
         assert_eq!(
             durable.failures().counts(),
             [

@@ -57,7 +57,9 @@ const REASON_LABEL: &str = "reason";
 pub enum DurableWriteFailure {
     /// The store answered, and the answer was a failure.
     StoreError = 0,
-    /// The store did not answer within the bound the caller allows.
+    /// The store answered later than one heartbeat interval.
+    ///
+    /// 不是「到点判失败」：写还在、值已经落地，这一格只让它不隐形。
     Timeout = 1,
 }
 
