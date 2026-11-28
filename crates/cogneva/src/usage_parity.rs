@@ -112,11 +112,15 @@ mod tests {
             SOURCE.contains("SELECT MAX(ts) FROM gateway_llm_usage"),
             "窗口右端不再从行表自己的最后一刻取：停写行之后两侧永远差一段"
         );
-        assert!(
-            !SOURCE.contains("ts >= NOW() - make_interval")
-                && !SOURCE.contains("at >= NOW() - make_interval"),
-            "还有一侧按 NOW() 取窗：行停写之后那一侧会恒差一段新调用"
-        );
+        // 两个禁词在运行时拼：`include_str!` 连这段断言自己也读进来，字面量写在这里
+        // 就永远命中——判据会红在它自己的文本上（2026-11-29 实测这一格就是这么红的）。
+        for column in ["ts", "at"] {
+            let now_window = format!("{column} >= NOW() - make_interval");
+            assert!(
+                !SOURCE.contains(&now_window),
+                "还有一侧按 NOW() 取窗：行停写之后那一侧会恒差一段新调用"
+            );
+        }
     }
 
     /// 闸门只认全零：任何一项不同都算没对上，不取「接近」。
