@@ -40,7 +40,7 @@ if ! command -v strace >/dev/null 2>&1; then
 fi
 
 work="$(mktemp -d)"
-trap 'rm -rf "${work}"' EXIT
+trap 'if [ -n "${KEEP_CELL_WORK:-}" ]; then echo "kept ${work}" >&2; else rm -rf "${work}"; fi' EXIT
 
 export COGNEVA_BUILD_GATE_LOCK_DIR="${work}/no-gate"
 export COGNEVA_BUILD_LOCK_FILE="${work}/build.lock"
@@ -130,6 +130,15 @@ chmod +x "${tree}/bin/cargo"
     git -c user.email=t@t.invalid -c user.name=t add -A
     git -c user.email=t@t.invalid -c user.name=t commit -qm change
 ) >/dev/null 2>&1 || fail "造不出夹具（init / origin/main / 一次改动）"
+
+# 门在判格子之前会问产品「这一批做完了没有」（`cogneva ledger gate`）；夹具里没有
+# 平台二进制时它按「没判」退 2，一格都不跑。给它一个只回答这一步的假二进制。
+mkdir -p "${tree}/target/debug"
+cat >"${tree}/target/debug/cogneva" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+chmod +x "${tree}/target/debug/cogneva"
 
 run_gate() { # [标签]
     local out="${work}/out-${1:-run}.log"
@@ -302,21 +311,37 @@ note "格戳只对装置失效：改措辞不动哈希，改函数体才动"
 unit_cap="${work}/unit-cap"
 mkdir -p "${unit_cap}"
 export COGNEVA_CELL_STAMP_DIR="${unit_cap}"
-export COGNEVA_CELL_TRACE_MAX_BYTES=65536
-status_cap=0
-out_cap="$(cell_run "一格把轨迹写爆" bash -c 'for _ in $(seq 1 800); do cat /proc/self/stat >/dev/null; done' 2>&1)" || status_cap=$?
-case "${out_cap}" in
-    *"轨迹超过"*) ;;
-    *) fail "轨迹超过上限时没有停下来说一句 —— ${out_cap}" ;;
+before_bytes="$(du -sb "${TMPDIR:-/tmp}" 2>/dev/null | awk '{print $1}')"
+status_amp=0
+out_amp="$(cell_run "一格只看 /proc" bash -c 'for _ in $(seq 1 800); do cat /proc/self/stat >/dev/null; done' 2>&1)" || status_amp=$?
+[ "${status_amp}" -eq 0 ] ||
+    fail "只看 /proc 的那一格没有跑出判词：退出码 ${status_amp} —— ${out_amp}"
+case "${out_amp}" in
+    *"量不出作用域"*) ;;
+    *) fail "仓外读取被当成了作用域（空作用域应说不记账，而不是记半份）：${out_amp}" ;;
 esac
-[ "${status_cap}" -eq 0 ] ||
-    fail "停掉追踪之后没有按不带追踪重跑出判词：退出码 ${status_cap} —— ${out_cap}"
 [ -z "$(find "${unit_cap}" -name verdict -print -quit)" ] ||
-    fail "半份轨迹的那一格记了账：$(find "${unit_cap}" -name verdict -print -quit)"
-[ ! -e "${TMPDIR:-/tmp}/cogneva-cell.$$.trace" ] ||
-    fail "轨迹文件留在了盘上：${TMPDIR:-/tmp}/cogneva-cell.$$.trace"
-note "轨迹超过上限时停下追踪、按不带追踪判一次，且不记半份作用域的账"
-unset COGNEVA_CELL_TRACE_MAX_BYTES
+    fail "只读 /proc 的那一格记了账：$(find "${unit_cap}" -name verdict -print -quit)"
+after_bytes="$(du -sb "${TMPDIR:-/tmp}" 2>/dev/null | awk '{print $1}')"
+if [ -n "${before_bytes}" ] && [ -n "${after_bytes}" ] &&
+    [ "$((after_bytes - before_bytes))" -gt 12000000 ]; then
+    fail "轨迹仍然落了盘：TMPDIR 这次长了一个 $((${after_bytes} - ${before_bytes})) 字节的文件"
+fi
+if compgen -G "${TMPDIR:-/tmp}/cogneva-cell.*" >/dev/null 2>&1; then
+    fail "轨迹文件留在了盘上：$(compgen -G "${TMPDIR:-/tmp}/cogneva-cell.*" | head -1)"
+fi
+note "/proc 放大器那一格：轨迹边读边解析、不落盘，空作用域不记账"
+unset COGNEVA_CELL_STAMP_DIR
+
+# 量器不落盘：脚本里不该再有轨迹字节上限或它的环境变量，判据是脚本源码本身。
+stamp_lib="${repo}/deploy/scripts/lib/cell-stamp.sh"
+[ -f "${stamp_lib}" ] || fail "量器脚本不存在：${stamp_lib}"
+grep -q "mkfifo" "${stamp_lib}" ||
+    fail "轨迹没有走 FIFO：量器会把流水账写到盘上"
+if grep -Eq "TRACE_MAX_BYTES|16777216" "${stamp_lib}"; then
+    fail "量器里又有轨迹字节上限：那是人拍的保险丝，应该靠不落盘消掉"
+fi
+note "量器不落盘：没有轨迹字节上限，也没有能改它的环境变量"
 
 echo "cell-stamps.test: all checks passed"
 
