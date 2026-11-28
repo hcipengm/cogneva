@@ -51,11 +51,23 @@ rendered_tree_is_renderable() {
     [ -d "$root/deploy/helm/cogneva" ] && [ -f "$root/deploy/scripts/render-deploy.sh" ]
 }
 
-# 产物树真的在：每个 profile 都有一整棵。摘要对上还不够——`rm -rf dir/*` 或
-# `git rm` 会留下隐藏的 `.stamp` 而挖空可见文件，这时摘要是新的、树是空的，
-# 读者读到的却是「本来就没有东西」。所以完整性也要判。
+# 产物树真的在，而且是**这一版渲染器写出的那一整棵**。
+#
+# 摘要对上还不够：`rm -rf dir/*` 或一次被杀掉的渲染会留下 `.stamp` 而少掉可见文件。
+# 只判「每个 profile 目录非空」也还不够——2026-11-28 实测这里就漏了：一棵只剩
+# `30-service-cogneva-sandbox-executor-pods.yaml` 与 `42-statefulset-…` 两件的树，
+# 摘要与 `.stamp` 都对得上（渲染器字节没变），于是 `--ensure` 判它新鲜，读者在
+# `deploy/rendered/k3s-multi/10-configmap-cogneva-json.yaml` 上读到 No such file。
+#
+# 所以渲染时把**自己写出的文件清单**记进 `.manifest`，完整性按那份清单逐条判。
+# 清单与产物同生同灭：少一份文件就整棵重渲，而不是把「剩下的还非空」当完整。
 rendered_tree_is_complete() {
-    local root="$1" dir="$2" p name
+    local root="$1" dir="$2" p name line
+    [ -f "$dir/.manifest" ] || return 1
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        [ -f "$dir/$line" ] || return 1
+    done <"$dir/.manifest"
     for p in "$root/deploy/helm/cogneva/profiles"/*.yaml; do
         [ -e "$p" ] || continue
         name="$(basename "$p" .yaml)"
@@ -109,6 +121,9 @@ ensure_rendered() {
             exit 1
         fi
         printf '%s\n' "$digest" >"$tmp/.stamp"
+        # 清单写在自己的 `.` 路径下、按相对路径记：换树时它跟着整棵一起换名。
+        ( cd "$tmp" && find . -type f -name '*.yaml' -printf '%P\n' | LC_ALL=C sort ) \
+            >"$tmp/.manifest"
         # 换名而不是先删后拷：读的人要么看见旧的一整棵，要么看见新的一整棵。
         if [ -d "$dir" ]; then
             mv "$dir" "$old"
