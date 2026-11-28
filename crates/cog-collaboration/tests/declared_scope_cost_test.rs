@@ -97,8 +97,31 @@ struct StubAgent {
 
 #[async_trait]
 impl Agent for StubAgent {
-    async fn prompt(&self, _input: serde_json::Value) -> cog_core::SFResult<serde_json::Value> {
+    async fn prompt(&self, input: serde_json::Value) -> cog_core::SFResult<serde_json::Value> {
         self.log.record(&self.role);
+        // 完成判读按待办逐条判，待办的序号在请求里：替身照着问到的序号逐条答 OK，
+        // 而不是背一份写死的序号——声明式范围那条路只有一条待办，序号由平台给，
+        // 背死的替身会在那一条上答「什么都没说」。
+        if self.role == "evaluator" {
+            if let Some(items) = input.get("items").and_then(|v| v.as_array()) {
+                let verdicts: Vec<serde_json::Value> = items
+                    .iter()
+                    .filter_map(|item| item.get("id").and_then(|id| id.as_str()))
+                    .map(|id| {
+                        serde_json::json!({
+                            "id": id,
+                            "ok": true,
+                            "reason": "读了请求点名的那一处，改动与请求一致",
+                        })
+                    })
+                    .collect();
+                if !verdicts.is_empty() {
+                    let mut response = self.response.clone();
+                    response["verdicts"] = serde_json::Value::Array(verdicts);
+                    return Ok(response);
+                }
+            }
+        }
         Ok(self.response.clone())
     }
 
