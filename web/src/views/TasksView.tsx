@@ -252,12 +252,14 @@ export function TasksView() {
               // 没有差距」是两件事，不拿空字符串把两者画成一样。
               { key: 'ledger', title: '待办', width: '220px', render: (t) =>
                 t.ledger_item ? (
-                  <span
+                  // 悬停提示走 `Note`：原生 `title=` 的框选不中也复制不了，三格的全文
+                  // 正是要能选中带走的那段字。
+                  <Note
                     className="mono text-[11px] text-[var(--muted)]"
-                    title={`终态：${t.ledger_item.terminal}\n现在：${t.ledger_item.now}\n差距：${t.ledger_item.gap || '—'}`}
+                    text={`终态：${t.ledger_item.terminal}\n现在：${t.ledger_item.now}\n差距：${t.ledger_item.gap || '—'}`}
                   >
                     {t.ledger_item.state} · {t.ledger_item.gap || '—'}
-                  </span>
+                  </Note>
                 ) : (
                   <span className="text-[11px] text-[var(--muted)]">—</span>
                 ) },

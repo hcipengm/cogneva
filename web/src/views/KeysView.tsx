@@ -7,6 +7,9 @@ import {
   type SecurityKey,
 } from '@/api/client';
 import { useResource } from '@/hooks/useResource';
+import { useKindTickedRefresh } from '@/hooks/useStreamDrivenRefresh';
+import { resourceKey } from '@/store/frameTick';
+import { BarList } from '@/ui/plots';
 import { Empty, ReadError, ViewFrame } from '@/ui/primitives';
 
 /**
@@ -18,6 +21,9 @@ import { Empty, ReadError, ViewFrame } from '@/ui/primitives';
 export function KeysView() {
   const [refresh, setRefresh] = useState(0);
   const keys = useResource(`签名钥匙（${refresh}）`, getSecurityKeys, 60_000);
+  // 密钥的写入口在 `/api/v1/admin/keys`：网关写完在总线上落一帧，前缀是 `admin`。
+  // 不订帧的话，签发／轮换／吊销之后这一页要等自己那 60 秒定时器才动，看起来像没生效。
+  useKindTickedRefresh([resourceKey('admin')], keys.refresh);
   const [actor, setActor] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   const rows: SecurityKey[] = keys.data ?? [];
@@ -66,6 +72,21 @@ export function KeysView() {
         </table>
       ) : null}
 
+      {/* 表回答「是哪几把」，回答不了「还剩几把能用」。这一幅按状态排开：issued 与
+          rotated 连同重叠窗口里那几把都还能验签，revoked 已经不能——一眼看出这一面
+          是不是只剩退场的那几把。 */}
+      {rows.length > 0 ? (
+        <BarList
+          label="签名钥匙按状态各有多少把"
+          note="读自签名钥匙清单（含吊销的）；rotated 的旧钥在重叠窗口内仍可验签"
+          rows={countsByState(rows).map(([state, count]) => ({
+            label: state,
+            value: count,
+            note: `${count} 把`,
+          }))}
+        />
+      ) : null}
+
       <label>
         操作者
         <input value={actor} onChange={(e) => setActor(e.target.value)} />
@@ -81,6 +102,16 @@ export function KeysView() {
 }
 
 type Run = (action: () => Promise<void>, done: string) => Promise<void>;
+
+/** 状态词是服务端给的（issued / rotated / revoked），这里只数，不改写。 */
+function countsByState(keys: SecurityKey[]): Array<[string, number]> {
+  const counts = new Map<string, number>();
+  for (const key of keys) {
+    const state = key.state || 'unknown';
+    counts.set(state, (counts.get(state) ?? 0) + 1);
+  }
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
 
 function IssueForm({ actor, run }: { actor: string; run: Run }) {
   const [keyId, setKeyId] = useState('');

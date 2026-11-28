@@ -1,3 +1,5 @@
+// reads: deploy/scripts/select-sleep-sites.tsv subject
+//!
 //! `select!` 里带 sleep/tick 的等待点，每一个都在分类账上回答过「取消的是什么」。
 //!
 //! 这一层是 `tokio::time::timeout(` 那道门的另一半。`timeout` 的取消由构造保证，

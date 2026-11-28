@@ -1,5 +1,5 @@
-# census-keep: shapes=truncations — 工具输出里的列宽与短摘要：完整值就在源文件/行号里（每行已带 path:line），删掉只会让一份报告撑满终端；由源文件本身兜住
 #!/usr/bin/env bash
+# census-keep: shapes=truncations — 工具输出里的列宽与短摘要：完整值就在源文件/行号里（每行已带 path:line），删掉只会让一份报告撑满终端；由源文件本身兜住
 # reads: .github/workflows/*.yml subject
 # 推之前跑一遍 CI 里那些**只靠 shell 就能跑**的作业。
 #

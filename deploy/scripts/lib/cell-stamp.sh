@@ -217,7 +217,7 @@ cell_stored() { # cell_stored <id> <字段> —— 读上次记下的那一行�
 cell_run() { # cell_run <说明> <命令…>
     local what="$1"
     shift
-    local id key stored verdict t0 status trace="" strace_pid="" scope_pid=""
+    local id key stored verdict t0 status trace="" strace_pid=""
 
     id="$(cell_id "${what}" "$@")"
     if [ "${COGNEVA_CELL_STAMPS:-on}" = on ] && [ -n "$(cell_stamp_root)" ]; then

@@ -57,6 +57,28 @@ def census_classes(text: str) -> dict[str, tuple[str, str]]:
     return {table: (kind, successor or "") for table, kind, successor in rows}
 
 
+# 「流里没有的那份输入」在 why 里的说法：这几句说的是同一件事——这份东西不是事件的
+# 函数。判词按贴出来的形式认，不认裸子串可能撞上的巧合（"重算" 单独出现不算）。
+EXTERNAL_INPUT_PHRASES = (
+    "流里没有",
+    "重算不出",
+    "算不出来",
+    "不是从流",
+    "流给不出",
+    "行本身就是真值",
+)
+# 「读者问的是现在／当前值」：投影被问到的是同一句话，所以它不构成权威文档的理由。
+CURRENT_VALUE_PHRASES = ("当前值", "当前内容", "问的是现在", "读的是现在")
+
+
+def names_external_input(why: str) -> bool:
+    return any(phrase in why for phrase in EXTERNAL_INPUT_PHRASES)
+
+
+def names_the_current_value(why: str) -> bool:
+    return any(phrase in why for phrase in CURRENT_VALUE_PHRASES)
+
+
 def documents(text: str) -> list[tuple[str, str]]:
     block = text[text.index("pub const MUTABLE_TABLES") :]
     block = block[: block.index("\n];")]
@@ -82,19 +104,53 @@ def main(argv: list[str]) -> int:
     if overlap:
         print("table-shapes-overlap\t%d\t%s" % (len(overlap), ",".join(overlap)))
 
-    buckets = {"Legacy": [], "Projection": [], "Config": [], "unclassified": []}
-    for table, _why in rows:
+    buckets = {
+        "Legacy": [],
+        "Projection": [],
+        "Config": [],
+        "external": [],
+        "candidate": [],
+        "unclassified": [],
+    }
+    # 判据写在 docstring 里：正本（`TABLE_CENSUS`）已经给了类别的按正本；正本里没有的，
+    # 按 why 自己回答的问题分两种——**点名了流里没有的那份输入**才是权威文档；只写
+    # 「读者问的是现在／当前值」的，正是投影也会说的话，归转换清单（它该做成投影）。
+    for table, why in rows:
         kind, successor = classes.get(table, ("", ""))
-        if kind not in CENSUS_CLASSES:
+        if kind == "Projection":
+            buckets["Projection"].append(table)
+            print("document-projection\t%s\t正本：可从事件重建" % table)
+        elif kind == "Legacy":
+            buckets["Legacy"].append(table)
+            suffix = (" -> " + successor) if successor else ""
+            print("document-legacy\t%s%s\t正本：尚未迁到流上" % (table, suffix))
+        elif kind == "Config":
+            buckets["Config"].append(table)
+            print("document-config\t%s\t正本：不存事实" % table)
+        elif names_external_input(why):
+            buckets["external"].append(table)
+            print("external\t%s\t流里没有的那份输入写在 why 里" % table)
+        elif names_the_current_value(why):
+            buckets["candidate"].append(table)
+            print("projection-candidate\t%s\t只说了「当前值」——这正是投影也会说的话" % table)
+        else:
             buckets["unclassified"].append(table)
-            print("document-unclassified\t%s\t正本里没有这一行：它要么是外部输入（写明流里没有的那份输入），要么是漏登记" % table)
-            continue
-        buckets[kind].append(table)
-        suffix = (" -> " + successor) if successor else ""
-        print("document-%s\t%s%s" % (kind.lower(), table, suffix))
+            print(
+                "document-unclassified\t%s\twhy 既没点名流里没有的那份输入，也没说它是当前值"
+                % table
+            )
     print(
         "documents=%d\tlegacy_to_retire=%d\tprojection=%d\tconfig=%d\tunclassified=%d"
-        % (len(rows), len(buckets["Legacy"]), len(buckets["Projection"]), len(buckets["Config"]), len(buckets["unclassified"]))
+        "\texternal_input=%d\tprojection_candidates=%d"
+        % (
+            len(rows),
+            len(buckets["Legacy"]),
+            len(buckets["Projection"]),
+            len(buckets["Config"]),
+            len(buckets["unclassified"]),
+            len(buckets["external"]),
+            len(buckets["candidate"]),
+        )
     )
 
     if not args.check_staged:
@@ -106,12 +162,27 @@ def main(argv: list[str]) -> int:
         capture_output=True,
         text=True,
     ).stdout
-    added = [line for line in staged.splitlines() if line.startswith("+") and "TableShape::Document" in line]
-    if not added:
+    added_tables: list[str] = []
+    current = ""
+    for line in staged.splitlines():
+        if not line.startswith("+"):
+            continue
+        name = re.search(r'table: "([a-z0-9_]+)"', line)
+        if name:
+            current = name.group(1)
+        elif "TableShape::Document" in line and current:
+            added_tables.append(current)
+    if not added_tables:
         return 0
-    # 新增的文档必须和它的 why 一起出现（同一条 MUTABLE_TABLES 项里）；这里按整份文件判
-    # 新增的表名：它们在文档清单里，就必须写得出外部输入。
-    bad = [table for table, why in convertible if table in staged]
+    # 新增的文档必须写得出外部输入：正本里已登记为投影／旧主存的按正本走（那些是转换
+    # 清单上的存量，新增一条等于再欠一笔）；正本里没有的，why 里要点名流里没有的输入。
+    whys = dict(rows)
+    bad = [
+        table
+        for table in added_tables
+        if not names_external_input(whys.get(table, ""))
+        and classes.get(table, ("", ""))[0] not in CENSUS_CLASSES
+    ]
     if bad:
         print(
             "新增的权威文档没有写出「流里没有的那份输入」：%s\n"

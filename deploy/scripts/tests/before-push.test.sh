@@ -40,6 +40,20 @@ trap 'rm -rf "${work}"' EXIT
 export COGNEVA_BUILD_GATE_LOCK_DIR="${work}/no-gate"
 export COGNEVA_BUILD_LOCK_FILE="${work}/build.lock"
 
+# 这一族判的是文件末尾那两处「零」（取到的步骤一个都跑不了、脚本清单读成空），它们都
+# 在台账那一格之后。没有平台二进制时台账那一格按设计退 2（没判不是绿），这一段就走
+# 不到——所以这里放一份只答 `ledger gate` 的替身：夹具造的是「这一批已经判过」的
+# 现场，正如它造 CI 的形状一样。替身对任何别的子命令都退 1，叫错了会在判词里现形。
+mkdir -p "${work}/bin"
+cat >"${work}/bin/cogneva" <<'SH'
+#!/usr/bin/env bash
+[ "${1:-} ${2:-}" = "ledger gate" ] && exit 0
+echo "stub cogneva: 夹具只答 `ledger gate`，被叫到了：$*" >&2
+exit 1
+SH
+chmod +x "${work}/bin/cogneva"
+export COGNEVA_BIN="${work}/bin/cogneva"
+
 tree="${work}/tree"
 mkdir -p "${tree}/deploy/scripts/tests" "${tree}/.github/workflows"
 stage_gate "${repo}" "${tree}"

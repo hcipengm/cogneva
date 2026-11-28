@@ -1,6 +1,6 @@
 //! 配置里那些「没人说它凭什么取这个数」的默认值，只许减。
 //!
-//! 常量面上的 `// cap: bound` 已经有棘轮（`the_census_finds_no_undisposed_bound_or_loss_test.rs` 与 `scripts/bounds-census.py`），
+//! 常量面上的 `// cap: bound` 已经有棘轮（`deploy/scripts/tests/bounds-census-shapes.test.sh` 与 `scripts/bounds-census.py`；更早的 `the_census_finds_no_undisposed_bound_or_loss_test.rs` 已退休），
 //! 但同一个病在配置面上换了两个形状，两个都没有东西守着：
 //!
 //! - `fn default_xxx() -> T`：serde 的默认函数，值是函数体里那一行；
