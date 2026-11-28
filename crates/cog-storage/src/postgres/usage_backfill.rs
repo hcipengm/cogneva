@@ -197,18 +197,19 @@ async fn seed_cursor(
     writer: &str,
 ) -> SFResult<Option<(chrono::DateTime<chrono::Utc>, uuid::Uuid)>> {
     // 先问一个便宜的问题：是不是每一行都已经有它的事件。转完的历史满足
-    // 「按 `row:<行 id>` 联结上的行数 == 行数」——一次哈希联结，56 万行实测量到
-    // 0.84 秒（2026-11-29 现网 `EXPLAIN ANALYZE`）。反连接那条路（逐行找第一条
-    // 没有事件的行）在同一张表上两分钟都没出结果，只在「确实中断过」时才值得走。
+    // 「联结上**不同的行**数 == 行数」——一次哈希联结加去重。反连接那条路（逐行找
+    // 第一条没有事件的行）在 56 万行上十分钟都出不来，只看「确实中断过」才走。
     //
     // 不能只数 `idempotency_key LIKE 'row:%'` 的事件条数：停写之后实时落账也写
-    // 这种键，指向的行却从没写进行表（现网 564,107 条事件对 564,089 行），那样
-    // 永远对不上，等于每次都走慢路。
+    // 这种键，指向的行却从没写进行表（现网 564,107 条事件对 564,089 行），永远
+    // 对不上。也不能数内联结出的行数：同一行被两个写者各写过一条事件时
+    // （2026-11-29 现网还留 16 对），计数比行数多 16，又把启动推回慢路。
+    // 半联结 `EXISTS` 只数「有事件的行」，现网实测 3.4 秒。
     let counts = sqlx::query(
         "SELECT (SELECT count(*) FROM gateway_llm_usage) AS rows, \
                 (SELECT count(*) FROM gateway_llm_usage r \
-                   JOIN cogneva_event e \
-                     ON e.idempotency_key = 'row:' || r.id::text) AS converted",
+                  WHERE EXISTS (SELECT 1 FROM cogneva_event e \
+                                 WHERE e.idempotency_key = 'row:' || r.id::text)) AS converted",
     )
     .fetch_one(pool)
     .await
