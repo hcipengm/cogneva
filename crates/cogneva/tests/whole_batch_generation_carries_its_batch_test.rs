@@ -72,7 +72,7 @@ impl LlmClient for ToolThenAnswer {
             Message::assistant(vec![ContentBlock::ToolCall {
                 id: format!("call-{turn}"),
                 name: "read_file".into(),
-                arguments: serde_json::json!({ "path": "crates/x.rs" }),
+                arguments: serde_json::json!({ "path": "Cargo.toml" }),
                 thought_signature: None,
             }])
         } else {
@@ -137,14 +137,22 @@ impl LlmClient for ToolThenAnswer {
 async fn one_batch_generation_is_one_request_and_n_tool_calls_all_attributed() {
     const TOOL_CALLS: u32 = 2;
     let llm = Arc::new(ToolThenAnswer::new(TOOL_CALLS));
-    let agent = Arc::new(cog_agent::Agent::new(
-        RuntimeConfig {
-            agent_id: AGENT_ID.into(),
-            role: cog_core::roles::GENERATOR.into(),
-            ..Default::default()
-        },
-        llm.clone(),
-    ));
+    // 工具要真的在名册上：假模型第一轮就要 `read_file`，名册里没有它时循环
+    // 会以「未知工具」收尾，第二次模型调用根本不会发生——那样测的就不是整批一次
+    // 生成这条链，而是「空名册下的一次调用」。
+    let mut tools = cog_agent::tools::ToolRegistry::new();
+    cog_core::ToolRegistry::register(&tools, cog_agent::tools::builtins::read_file());
+    let agent = Arc::new(
+        cog_agent::Agent::new(
+            RuntimeConfig {
+                agent_id: AGENT_ID.into(),
+                role: cog_core::roles::GENERATOR.into(),
+                ..Default::default()
+            },
+            llm.clone(),
+        )
+        .with_tools(tools),
+    );
     let generator = cog_orchestrator::batch_edit::BatchGenerator::from_agent(agent);
     let batch =
         cog_orchestrator::batch_edit::BatchId::from_ids(["S1".to_string(), "S2".to_string()]);
