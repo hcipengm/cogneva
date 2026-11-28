@@ -43,6 +43,7 @@ impl Scratch {
             "CREATE TABLE cogneva_event (
                  event_id        TEXT PRIMARY KEY,
                  at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                 recorded_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                  kind            TEXT NOT NULL,
                  subject_kind    TEXT NOT NULL,
                  subject_id      TEXT NOT NULL,
