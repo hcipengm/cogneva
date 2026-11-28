@@ -4808,11 +4808,17 @@ impl Default for UsageScanner {
             line_buf: Vec::new(),
             raw: Vec::new(),
             keep_raw: true,
+            // cap: fixed — 计数器的起点：这个进程里还没发生过就是 0
             seen: 0,
+            // cap: fixed — 计数器的起点：这个进程里还没发生过就是 0
             tokens_input: 0,
+            // cap: fixed — 计数器的起点：这个进程里还没发生过就是 0
             tokens_output: 0,
+            // cap: fixed — 计数器的起点：这个进程里还没发生过就是 0
             tokens_cached: 0,
+            // cap: fixed — 计数器的起点：这个进程里还没发生过就是 0
             tokens_cache_created: 0,
+            // cap: fixed — 计数器的起点：这个进程里还没发生过就是 0
             tokens_reasoning: 0,
             saw_reasoning: false,
             saw_cache_created: false,

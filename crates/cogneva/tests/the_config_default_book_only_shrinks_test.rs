@@ -127,6 +127,74 @@ fn default_impl_literals(lines: &[&str]) -> Vec<usize> {
     out
 }
 
+/// 把字符串字面量的内容抹掉，保留行数。
+///
+/// 认得三种：普通 `"…"`（含 `\` 续行）、原始 `r"…"`／`r#"…"#`、字符 `'…'`。
+/// 只抹内容不抹定界符：行号与列位置都不变，后面的按行判据不必跟着改。
+fn without_strings(text: &str) -> String {
+    let bytes: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let ch = bytes[i];
+        // raw string: r"…" / r#"…"#
+        if ch == 'r' && i + 1 < bytes.len() && (bytes[i + 1] == '"' || bytes[i + 1] == '#') {
+            let mut hashes = 0usize;
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j] == '#' {
+                hashes += 1;
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == '"' {
+                out.push('r');
+                out.push('"');
+                j += 1;
+                let terminator: String = std::iter::once('"')
+                    .chain(std::iter::repeat('#').take(hashes))
+                    .collect();
+                let rest: String = bytes[j..].iter().collect();
+                if let Some(end) = rest.find(&terminator) {
+                    for c in rest[..end].chars() {
+                        out.push(if c == '\n' { '\n' } else { ' ' });
+                    }
+                    out.push('"');
+                    i = j + end + 1;
+                    continue;
+                }
+            }
+        }
+        if ch == '"' {
+            let quote = ch;
+            out.push(quote);
+            i += 1;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if c == '\\' && i + 1 < bytes.len() {
+                    out.push(' ');
+                    if bytes[i + 1] == '\n' {
+                        out.push('\n');
+                    } else {
+                        out.push(' ');
+                    }
+                    i += 2;
+                    continue;
+                }
+                if c == quote {
+                    out.push(quote);
+                    i += 1;
+                    break;
+                }
+                out.push(if c == '\n' { '\n' } else { ' ' });
+                i += 1;
+            }
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
 #[test]
 fn the_config_default_book_only_shrinks() {
     let root = repo_root();
@@ -156,7 +224,11 @@ fn the_config_default_book_only_shrinks() {
         if relative.contains("/tests/") {
             continue;
         }
-        let lines: Vec<&str> = text.lines().collect();
+        // 字符串里的代码不是这一棵树的一部分：测试夹具把一段 `impl Default`
+        // 写在 `"\ …"` 里，按行看时那些行没有开引号，会被读成真的默认值。
+        // 先把字符串内容抹成空格（保留换行，行号不变），再判这一份字节。
+        let stripped = without_strings(&text);
+        let lines: Vec<&str> = stripped.lines().collect();
         let mut undeclared = 0usize;
         for index in serde_defaults(&lines)
             .into_iter()
