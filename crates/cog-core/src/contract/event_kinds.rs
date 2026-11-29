@@ -317,6 +317,18 @@ pub const EVENT_CLASS_CENSUS: &[EventClassRow] = &[
     },
 ];
 
+/// 一类事件「谁在写、谁在读」的普查行。
+pub struct EventClassRow {
+    /// `KINDS` 里的那个词。
+    pub kind: &'static str,
+    /// 生产里的写者：写成树里的一个路径；`None` 是这一类还没有写者。
+    pub writer: Option<&'static str>,
+    /// 生产里的读者：写成树里的一个路径；`None` 是这一类还没有读面。
+    pub reader: Option<&'static str>,
+    /// 写者或读者缺席时，为什么；两边都在时可以为空。
+    pub why: &'static str,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -369,16 +381,4 @@ mod tests {
         assert!(!payload_version_is_readable("task", 2));
         assert!(!payload_version_is_readable("no_such_kind", 1));
     }
-}
-
-/// 一类事件「谁在写、谁在读」的普查行。
-pub struct EventClassRow {
-    /// `KINDS` 里的那个词。
-    pub kind: &'static str,
-    /// 生产里的写者：写成树里的一个路径；`None` 是这一类还没有写者。
-    pub writer: Option<&'static str>,
-    /// 生产里的读者：写成树里的一个路径；`None` 是这一类还没有读面。
-    pub reader: Option<&'static str>,
-    /// 写者或读者缺席时，为什么；两边都在时可以为空。
-    pub why: &'static str,
 }
