@@ -153,3 +153,31 @@ pub async fn apply_migration_files(pool: &PgPool, files: &[&str]) {
             .unwrap_or_else(|e| panic!("apply {file}: {e}"));
     }
 }
+
+/// 把**全部**迁移按序号应用一遍：这是真库的形状，夹具不再手抄一份列清单。
+///
+/// 手抄的那一份只会与真表越走越远（2026-11-29 的 `change_ledger` 夹具缺 `title` /
+/// `delivered_rev`，测试红在「column does not exist」）。全套迁移在空库上必须跑得
+/// 通——那是 `migrations_replay_on_an_empty_database_test` 已经判过的性质。
+pub async fn apply_all_migrations(pool: &PgPool) {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations/postgres");
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "sql"))
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().ends_with(".up.sql"))
+        })
+        .collect();
+    files.sort();
+    for path in files {
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        let sql = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {name}: {e}"));
+        sqlx::raw_sql(&sql)
+            .execute(pool)
+            .await
+            .unwrap_or_else(|e| panic!("apply {name}: {e}"));
+    }
+}
