@@ -5436,6 +5436,7 @@ async fn load_measured_bound(database_url: &str, class: &str) -> cog_core::decla
     let Ok(mut conn) = sqlx::PgConnection::connect(database_url).await else {
         return Bound::Unmeasured;
     };
+    // db-column: progress_bounds.longest_gap_seconds — derived — backup.rs record_measured_bound()：这一跑自己拍子之间实测的最长间隔回写，下一趟开工采纳；界随实测变，不是谁给的数
     let secs: Option<f64> =
         sqlx::query_scalar("SELECT longest_gap_seconds FROM progress_bounds WHERE job_class = $1")
             .bind(class)
