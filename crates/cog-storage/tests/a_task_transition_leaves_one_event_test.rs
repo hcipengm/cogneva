@@ -20,6 +20,7 @@ async fn a_task_transition_leaves_one_event() {
         &pool,
         &[
             "117_event_stream.up.sql",
+            "129_event_envelope_position.up.sql",
             "130_event_session_id.up.sql",
             "119_event_payload_is_json.up.sql",
         ],

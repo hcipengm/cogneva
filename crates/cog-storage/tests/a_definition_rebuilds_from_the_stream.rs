@@ -21,6 +21,7 @@ async fn a_task_definition_rebuilds_from_the_stream() {
         &[
             "117_event_stream.up.sql",
             "119_event_payload_is_json.up.sql",
+            "129_event_envelope_position.up.sql",
             "130_event_session_id.up.sql",
         ],
     )

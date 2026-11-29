@@ -28,6 +28,7 @@ async fn apply_event_stream_migration(pool: &sqlx::PgPool) {
     for file in [
         "117_event_stream.up.sql",
         "119_event_payload_is_json.up.sql",
+        "129_event_envelope_position.up.sql",
         // 流上的读者按生成列取 token 与花费；缺这一条，列名根本不存在。
         "124_event_payload_query_columns.up.sql",
         "130_event_session_id.up.sql",
