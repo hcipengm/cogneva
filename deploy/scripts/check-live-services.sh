@@ -194,6 +194,10 @@ if [ "${needs_db}" = true ]; then
     COGNEVA_TEST_DATABASE_URL="$(printf '%s' "${COGNEVA_TEST_DATABASE_URL}" \
         | sed -E "s#^(postgres(ql)?://[^/]+)/[^?]*#\1/${run_db}#")"
     export COGNEVA_TEST_DATABASE_URL
+    # 库普查问的是同一个库：它默认走 `kubectl exec postgres-0` 进集群，而 CI 上
+    # 只有这个测试库、没有集群。给了库地址就以它为准（`--check` 的两条普查因此
+    # 在 CI 上判的是真库，而不是红在「连不上集群」）。
+    export COGNEVA_DB_CENSUS_PSQL="${COGNEVA_DB_CENSUS_PSQL:-psql ${COGNEVA_TEST_DATABASE_URL}}"
     printf 'check-live-services: 这一跑用测试库 %s（跑完就删）\n' "${run_db}" >&2
 fi
 
