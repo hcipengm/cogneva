@@ -34,6 +34,8 @@ async fn the_change_account_rebuilds_from_its_judgements() {
             first_seen_at TIMESTAMPTZ NOT NULL,
             measured_at TIMESTAMPTZ,
             measured_rev TEXT,
+            -- 058 加的交付列：重建读它，夹具里没有它读的就不是同一张表。
+            delivered_rev VARCHAR(64),
             retire_reason TEXT,
             unsettled_reason TEXT,
             parent_observation TEXT,
