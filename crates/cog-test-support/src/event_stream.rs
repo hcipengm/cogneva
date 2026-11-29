@@ -16,6 +16,7 @@ pub async fn event_stream(pool: &sqlx::PgPool) {
         "124_event_payload_query_columns.up.sql",
         // 信封现在也写 `session_id`（130 加的列）；写入口按列落，缺这一条 append 就报
         // "column session_id does not exist"。
+        "129_event_envelope_position.up.sql",
         "130_event_session_id.up.sql",
         // 143 把按 key 读的属性升成生成列（`redacted_sha256`、`task_rev`、`llm_session`
         // 等）；读这些列的用例（擦除回读、变更账重建）都要它们。
