@@ -1,6 +1,7 @@
 //! principle: feedback_a_metrics_name_can_be_the_opposite_of_the_verdict_it_carries
 //!
 //! Observability plugin — implements [`cog_core::SystemPlugin`].
+// file-axis: one-axis — 触发: `start`：指标、告警桥与其它循环都在这一次插件启动里拉起
 
 use chrono::Utc;
 use cog_core::alerts::{AlertChannel, AlertEvent, AlertInstance, AlertSeverity, AlertState};

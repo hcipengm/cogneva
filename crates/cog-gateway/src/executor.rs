@@ -1,6 +1,7 @@
 //! Autonomous task executor that processes ready tasks via TaskExecutorRouter.
 //! This used to live inline in main.rs but was moved here to keep
 //! the entry layer clean (pure wiring only).
+// file-axis: one-axis — 触发: `spawn_timeout_checker` 与 `spawn_collaboration_listener`：同一处插件启动一起拉起，取消与重启同进同退
 
 use std::sync::Arc;
 use tracing::{info, warn};

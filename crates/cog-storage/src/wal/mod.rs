@@ -1,3 +1,4 @@
+// file-axis: one-axis — 触发: `spawn_retirement`：WAL 后端构造时与主循环一起拉起，同一份保留策略
 use async_trait::async_trait;
 use cog_core::{WalBackend, WalCodec, WalError, WalRecord};
 use std::collections::HashMap;

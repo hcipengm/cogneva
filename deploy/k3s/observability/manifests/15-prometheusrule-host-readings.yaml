@@ -632,51 +632,40 @@ spec:
             summary: "NVMe 换盘提前期只有 {{ $value }} 天：导出的磨损界会贴到寿命尽头"
             description: "界 = 100 − 提前期 × 日磨损速率，提前期太短就没给采购与上门留出时间。默认 90 天，由 `COGNEVA_HOST_NVME_LEAD_DAYS` 调；调短要同时改换盘流程的时长，否则这一格只是把告警推迟到无可挽回之后。"
 
-    # 文件大小普查（`crates/` 下每个越过普查线的 `.rs` 各判过没有）落后于活树多少。
-    # 普查线是判据脚本 `scripts/gates/check-file-size-census.py` 自己的常量，这里不抄那个数：
-    # 抄一遍就有两份会各自漂移的规格，而其中一份没有任何东西会读它。
+    # 文件拆分普查：一个文件里有多个运行实体时，它在文件头回答过「是不是同一条变更轴」
+    # 没有。判据是变更轴（人答），探针是运行实体（机器数）；这两条规则只读「问了没有」。
     #
-    # 为什么这条判据不在提交门上：普查表在私有仓，判的却是公开仓那棵树。挂在私有仓的
-    # 提交门上时，队友在公开仓把一个 `.rs` 顶过线、没补普查行，红会落在下一个在私有仓提交
-    # 的人身上——而那个文件的作者从构造上跑不到这道门。2026-10-22 两小时内实测两次。
-    # 于是判据分成两半：私有仓的测试判**钉的那一版**（钉文件 `file-size-census.pin`，
-    # 判树快照按它建，结果可复现、不随别人的提交变色）；活树与钉版之间的差在这里判。
+    # 为什么这条判据不在提交门上：它判的是公开树，而读数是宿主侧的一条腿；挂在私有仓
+    # 的提交门上时，队友在公开仓里顶出一个多实体文件、没写判词，红会落在下一个提交的人
+    # 身上。于是它只作为读数与告警：写文件的人从 CI（`deploy/scripts/tests/
+    # file-axis-census.test.sh` 那一族）在推之前就看见，部署侧再兜一道。
     #
-    # 两个方向分开，因为它们要修的是相反的：
-    #   · 越线却没有行：有人刚把文件顶过普查线，没人判过它该单轴还是多轴——要补一行；
-    #   · 有行却没有文件：文件被删了或缩到线下——要撤一行，而且这一族从来不是急事。
-    # 合起来会变成「普查和树不一致」一句，读的人得先自己查是哪个方向。
-    - name: cogneva-file-size-census
+    # 两格分开，因为修法相反：
+    #   · 问了没答：补一行判词（哪个文件、它是不是同一条轴）；
+    #   · 这一拍没量到：校验器不在或跑不动——不是「都答了」。
+    - name: cogneva-file-axis-census
       rules:
-        # 越线没判：这一族里唯一要当天动手的一格——它意味着下一个写 size 规则的人会
-        # 第一次撞上一个没人数过的文件。
-        - alert: CognevaFileSizeCensusUnjudged
-          expr: cogneva_file_size_census_unjudged > 0
+        - alert: CognevaFileAxisCensusUnanswered
+          expr: cogneva_file_axis_census_unanswered > 0
           for: 2h
           labels:
             cogneva_io_managed: "true"
             cogneva_io_face: "变更管理"
             severity: warning
           annotations:
-            summary: "有 {{ $value }} 个越过普查线的 .rs 没有任何一行普查判它"
-            description: "公开树 `crates/` 下越了线的文件数比普查表的行数多。跑 `python3 scripts/gates/check-file-size-census.py --repo ../cogneva` 看逐条点名，补 `scripts/data/file-size-census.tsv` 一行——判据是这个文件该单轴还是多轴，不是把它拆小。补完把 `scripts/data/file-size-census.pin` 的 rev 换成含这次改动的那一版。"
+            summary: "有 {{ $value }} 个多运行实体的文件没有回答「是不是同一条变更轴」"
+            description: "在这个文件的文件头写 `// file-axis: one-axis — 触发: …` 或 `// file-axis: multi-axis — 各轴: …；未拆因: <闭集里的一类> — 证人 …`；判据与闭集见 `deploy/scripts/check-file-axis-census.py`。"
 
-        # 反方向：行还在、文件已经不在了。不急着当天修（撤一行而已），但不清掉的话
-        # 每一拍都在喊，喊久了就没人看了——所以它自己一格，窗口比上面长得多。
-        - alert: CognevaFileSizeCensusStale
-          expr: cogneva_file_size_census_stale > 0
-          for: 24h
+        - alert: CognevaFileAxisCensusUnread
+          expr: cogneva_file_axis_census_measured == 0
+          for: 1h
           labels:
             cogneva_io_managed: "true"
             cogneva_io_face: "变更管理"
-            severity: info
+            severity: warning
           annotations:
-            summary: "普查里有 {{ $value }} 行描述的文件已经不在那条线上了"
-            description: "文件被删、或缩到了普查线以下。撤掉那几行（同一条命令会点名），再把钉文件的 rev 换到撤行之后的那一版。"
-
-        # 落后几个提交本身**不是**错：树在动、钉不必每提交都追。所以它没有告警，
-        # 只有这条读数——真正要人管的是上面两格。把 `pin_lag_commits` 也做成告警，
-        # 等于每次正常提交都喊一次，喊到没人看为止。
+            summary: "文件拆分普查这一拍没量到（校验器不在或跑不动）"
+            description: "读数上的 `unanswered` 这时不生长——「没量到」与「都答了」在那一格同形，所以它单独一格。"
 
     # 每日六列红绿表里**没有别人读**的那两格判词。
     #

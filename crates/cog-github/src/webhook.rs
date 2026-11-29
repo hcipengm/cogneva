@@ -7,6 +7,7 @@
 //!
 //! 安全约定：secret 只从环境变量读取（主进程解析，永不进沙盒）；
 //! 未配置 secret 时拒绝启动（不接受伪造事件）。
+// file-axis: one-axis — 触发: `secret`：同一份 webhook 配置决定走验证或明文那一条，协议变了两侧一起改
 
 use std::sync::Arc;
 

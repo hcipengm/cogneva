@@ -1,4 +1,5 @@
 //! Gateway plugin — implements [`cog_core::SystemPlugin`].
+// file-axis: one-axis — 触发: `start`：两个监听都在这一次启动里建立，端口与内部端口的配置一起改
 
 use std::sync::Arc;
 use tokio::sync::{oneshot, Mutex};

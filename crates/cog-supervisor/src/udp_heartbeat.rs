@@ -3,6 +3,7 @@
 //! socket and updates an [`AgentRegistry`] on each received heartbeat, and a
 //! [`UdpHeartbeatClient`] (Agent-side) that periodically sends redundant
 //! heartbeat packets to the server.
+// file-axis: one-axis — 触发: `spawn`：同一份心跳配置；通配绑定与主循环是同一条心跳的两半
 
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

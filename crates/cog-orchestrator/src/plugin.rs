@@ -1,5 +1,6 @@
 //! Orchestrator plugin — implements [`cog_core::SystemPlugin`].
 //! 它在插件框架里自组装 DAG 执行器及其后台循环。
+// file-axis: one-axis — 触发: `start`：编排器的几条循环由同一次插件启动一起拉起
 
 use std::sync::Arc;
 use tracing::{info, warn};

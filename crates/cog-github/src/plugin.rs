@@ -5,6 +5,7 @@
 //! the autonomous [`GitHubDiscoveryLoop`](crate::GitHubDiscoveryLoop)
 //! (scan → triage → clarify → submit → record outcomes). Tokens are
 //! resolved in this process only and never enter the sandbox.
+// file-axis: one-axis — 触发: `start`：轮询、暂存排空与落地监视都由这一次插件启动一起拉起
 
 use std::sync::{Arc, Mutex};
 

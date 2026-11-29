@@ -1,3 +1,4 @@
+// file-axis: one-axis — 触发: `run_one_ready_stream`：认领窗口与每条就绪流由同一处路由拉起，预算与开关一起改
 use async_trait::async_trait;
 use cog_core::{
     DagMessage, MessageBackend, OrchestratorControl, SFError, SFResult, ShutdownSignal, Task,

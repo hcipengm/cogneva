@@ -1,6 +1,7 @@
 //! Reflection plugin — implements [`cog_core::SystemPlugin`].
 //! principle: feedback_a_source_shape_gate_is_a_false_green_for_behaviour
 //! A host that gave no build slot is consumed as `ExecutedChange::NoBuildSlot`, not charged to the change's failure account.
+// file-axis: one-axis — 触发: `start`：反思的两条循环在同一次插件启动里拉起
 
 use std::sync::Arc;
 use tracing::{debug, error, info, warn};
