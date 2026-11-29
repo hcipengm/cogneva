@@ -304,8 +304,13 @@ pub fn open(cfg: &AdmissionConfig) -> Result<Arc<Admission>, String> {
     let floor = cfg.floor_unmeasured.clamp(1, ceiling);
     let bound = read_bound(&dir)
         .unwrap_or_else(|| {
-            tracing::debug!(dir = %dir.display(), "这个目录还没有写出的界，按控制器上限起量");
-            ceiling
+            // 没有读数之前按 floor 起量：界该由这台机器的读数推出来，而在第一拍读数
+            // 落地之前，唯一诚实的假设是「先按保守的那一端走」。绿灯每拍 +1 会把它
+            // 升上去（2026-11-28 的交接树把它改成从 ceiling 起量，三格判据因此红：
+            // `the_bound_is_published_where_a_second_process_reads_it`、
+            // `a_second_gate_on_one_directory_is_a_reader_not_a_second_controller`）。
+            tracing::debug!(dir = %dir.display(), "这个目录还没有写出的界，按 floor 起量");
+            floor
         })
         .clamp(floor, ceiling);
     if is_controller {
