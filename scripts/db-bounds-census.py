@@ -190,15 +190,39 @@ def main(argv: list[str]) -> int:
         seen_markers.add(target)
         print("column\t%s\t-\t%s\t%s" % (target, entry["disposition"], entry["reason"]))
 
+    # 这一格问的库可能根本没有那张表：CI 的活库是一间一次性空库，只有这一跑建过
+    # 的 store 才有表。表不在，判词没有可判的现场——那是「未判」，不是「判词比人口
+    # 大」。把它单独数出来印，免得它看起来像 0 条未处置（量不到不许冒充干净）。
+    present_tables = {row[0].split(".")[0] for row in columns}
+    unjudged_tables = []
     for target in in_place:
-        if target not in seen_markers and "." in target:
-            problems.append("判词 %s 在库的人口里找不到（判词不许比人口大）" % target)
+        if target in seen_markers or "." not in target:
+            continue
+        table = target.split(".")[0]
+        if table not in present_tables:
+            unjudged_tables.append(target)
+            continue
+        problems.append("判词 %s 在库的人口里找不到（判词不许比人口大）" % target)
 
     print(
         "db-bounds\tpopulation_settings=%d\tserver_default=%d\tdeclared_in_tree=%d"
-        "\tpopulation_columns=%d\tin_place_markers=%d\tundisposed=%d"
-        % (len(settings), server_default, declared_settings, len(columns), len(in_place), len(problems))
+        "\tpopulation_columns=%d\tin_place_markers=%d\ttables_absent_unjudged=%d\tundisposed=%d"
+        % (
+            len(settings),
+            server_default,
+            declared_settings,
+            len(columns),
+            len(in_place),
+            len(unjudged_tables),
+            len(problems),
+        )
     )
+    if unjudged_tables:
+        print(
+            "未判 %d 条（那张表不在这一间库里，判词没有可判的现场）：%s"
+            % (len(unjudged_tables), ", ".join(unjudged_tables)),
+            file=sys.stderr,
+        )
     if problems:
         print("未处置 %d 条：" % len(problems), file=sys.stderr)
         for problem in problems:
