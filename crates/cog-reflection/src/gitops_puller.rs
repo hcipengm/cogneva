@@ -1827,6 +1827,7 @@ pub async fn run_puller_loop(puller: Arc<GitOpsPuller>, shutdown: cog_core::Shut
                     tokio::select! {
                         biased;
                         _ = shutdown.wait() => break,
+                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                         _ = ticker.tick() => {
                             // The outcome reading is published inside `poll_once`,
                             // so every attempt leaves a row whether or not it returns.

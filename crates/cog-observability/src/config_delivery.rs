@@ -186,6 +186,7 @@ async fn keep_the_row_sighted(
         tokio::select! {
             biased;
             _ = stop.wait() => return,
+            // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
             _ = ticker.tick() => match store.refresh_firing(&dedup_key).await {
                 Ok(true) => {}
                 Ok(false) => {

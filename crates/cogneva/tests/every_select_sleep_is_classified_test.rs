@@ -1,15 +1,23 @@
-// reads: deploy/scripts/select-sleep-sites.tsv subject
-//!
-//! `select!` 里带 sleep/tick 的等待点，每一个都在分类账上回答过「取消的是什么」。
+// `select!` 里带 sleep/tick 的等待点，每一个都在**它自己那一行**回答过「取消的是什么」。
 //!
 //! 这一层是 `tokio::time::timeout(` 那道门的另一半。`timeout` 的取消由构造保证，
 //! 所以判据可以落在调用行的判词上；`select!` 里的一支 sleep 只有在读懂**另一支**才
 //! 知道它是节拍还是墙——节拍那一支取消的是等待本身（读、tick，重来即可），墙那一支
-//! 取消的是一段做了一半的活。静态判不出来，于是把判断写在一处账上，逐条给理由：
-//! 账只许减，新增一处不分类就红（`deploy/scripts/select-sleep-sites.tsv`）。
+//! 取消的是一段做了一半的活。静态判不出来，于是判断写在**这一处自己的上一行**：
 //!
-//! 账不许比树大同样要判：一份分类留在账上而树里那一处已经不在了，读的人会把它当成
-//! 一条还在生效的判断。
+//! ```text
+//! // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可）
+//! _ = ticker.tick() => { … }
+//! ```
+//!
+//! 判据只看树：每一处都有一行判词、类别只有 pace 与 wall、墙要答 `等=… / 等不到=… /
+//! 续跑=…`、节拍要说清取消的是等待本身；一条判词不挨着任何等待点的也红（判词离开了
+//! 它判的那一处，读的人会把它当成一条还在生效的判断）。
+//!
+//! 2026-11-29 之前这份判词写在一张中央表 `deploy/scripts/select-sleep-sites.tsv` 里：
+//! 表与树靠门对齐，但仍是一张手工账，且它按「select! 里被选中的那一支」计数——两个
+//! `select!` 共用同一支时同一行会被记两次，而那一行只有一个。判词就地化之后这两个
+//! 毛病一起消失：一个物理等待点一行判词。
 
 use crate::common::routes::repo_root;
 use crate::common::rust_production::{
@@ -18,7 +26,8 @@ use crate::common::rust_production::{
 
 /// 从 `select!` 开始往下看多少行去找 sleep/tick 那一支。
 const WINDOW: usize = 22;
-const BOOK: &str = "deploy/scripts/select-sleep-sites.tsv";
+/// 判词那一行的前缀。
+const MARK: &str = "// select-sleep:";
 
 fn is_sleep_branch(line: &str) -> bool {
     let trimmed = line.trim_start();
@@ -29,8 +38,10 @@ fn is_sleep_branch(line: &str) -> bool {
         && line.contains("=>")
 }
 
-/// 树里每一处 `select!` 的 sleep/tick 分支：`(路径, 分支行, 同文件同行的第几个)`。
-fn sites(root: &std::path::Path) -> Vec<(String, String, usize)> {
+/// 树里每一处 `select!` 选中的那一支：`(路径, 行号, 分支行)`。
+///
+/// 按**行**去重：同一支被两个 `select!` 选中时，它是同一个物理等待点，只该有一行判词。
+fn sites(root: &std::path::Path) -> Vec<(String, usize, String)> {
     let mut out = Vec::new();
     for (path, text) in production_texts(root) {
         let relative = path
@@ -39,139 +50,125 @@ fn sites(root: &std::path::Path) -> Vec<(String, String, usize)> {
             .to_string_lossy()
             .to_string();
         let numbered = production_numbered_lines_keeping_comments(&text);
-        let lines: Vec<&str> = numbered.iter().map(|(_, line)| *line).collect();
-        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        for (index, line) in lines.iter().enumerate() {
+        let mut chosen: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+        for (index, (_, line)) in numbered.iter().enumerate() {
             if !line.contains("select!") || line.trim_start().starts_with("//") {
                 continue;
             }
-            let end = (index + WINDOW).min(lines.len());
-            let Some(branch) = lines[index..end]
+            let end = (index + WINDOW).min(numbered.len());
+            if let Some(branch) = numbered[index..end]
                 .iter()
-                .find(|candidate| is_sleep_branch(candidate))
-            else {
-                continue;
-            };
-            let normalized = branch.trim().to_string();
-            let occurrence = seen.entry(normalized.clone()).or_insert(0);
-            *occurrence += 1;
-            out.push((relative.clone(), normalized, *occurrence));
+                .find(|(_, candidate)| is_sleep_branch(candidate))
+            {
+                chosen.insert(branch.0);
+            }
+        }
+        for number in chosen {
+            if let Some((_, line)) = numbered.iter().find(|(n, _)| *n == number) {
+                out.push((relative.clone(), number, line.trim().to_string()));
+            }
         }
     }
     out
 }
 
-/// 账上一行：路径、分支行、第几个、类别与理由。
-struct Entry {
-    path: String,
-    branch: String,
-    occurrence: usize,
-    kind: String,
-    reason: String,
+/// 一条判词：类别与理由。
+fn annotation(line: &str) -> Option<(&str, &str)> {
+    let rest = line.trim().strip_prefix(MARK)?.trim();
+    let (kind, reason) = rest.split_once('—')?;
+    Some((kind.trim(), reason.trim()))
 }
 
-fn book(root: &std::path::Path) -> Vec<Entry> {
-    let text = std::fs::read_to_string(root.join(BOOK))
-        .unwrap_or_else(|e| panic!("读不到分类账 {BOOK}: {e}"));
-    let mut entries = Vec::new();
-    for (number, line) in text.lines().enumerate() {
-        let line = line.trim_end();
-        if line.is_empty() || line.starts_with('#') || line.starts_with("path\t") {
-            continue;
-        }
-        let cells: Vec<&str> = line.split('\t').collect();
-        assert_eq!(
-            cells.len(),
-            5,
-            "{BOOK}:{} 不是五格（path/branch/occurrence/kind/reason）：{line}",
-            number + 1
-        );
-        entries.push(Entry {
-            path: cells[0].to_string(),
-            branch: cells[1].to_string(),
-            occurrence: cells[2].parse().unwrap_or_else(|_| {
-                panic!("{BOOK}:{} 的 occurrence 不是数：{}", number + 1, cells[2])
-            }),
-            kind: cells[3].to_string(),
-            reason: cells[4].to_string(),
-        });
-    }
-    entries
-}
-
-/// 判据自己先证明会响：sleep 分支认得出来，`{}` 空体的节拍也认得出来，别的不会。
+/// 判据自己先证明会响：sleep 分支认得出来、`{}` 空体的节拍也认得出来、别的不会。
 #[test]
 fn the_predicate_finds_the_sleep_branch_and_only_it() {
     assert!(is_sleep_branch("_ = tokio::time::sleep(bound) => {"));
     assert!(is_sleep_branch("_ = ticker.tick() => {}"));
     assert!(!is_sleep_branch("item = rx.recv() => work(item),"));
     assert!(!is_sleep_branch("// _ = tokio::time::sleep(x) => {}"));
+    assert_eq!(
+        annotation("// select-sleep: wall — 等=一次动作做完 / 等不到=过点记一句 / 续跑=能"),
+        Some(("wall", "等=一次动作做完 / 等不到=过点记一句 / 续跑=能"))
+    );
+    assert_eq!(annotation("// 一拍一次"), None);
 }
 
-/// 树里每一处 select-sleep 都在账上分过类，账上每一条也都还在树里。
+/// 树里每一处 select-sleep 都在它上一行分过类；每一条判词也都挨着它判的那一处。
 #[test]
-fn every_select_sleep_is_classified() {
+fn every_select_sleep_is_classified_at_its_own_line() {
     let root = repo_root();
-    let entries = book(&root);
-    assert!(!entries.is_empty(), "分类账是空的：这不是「都分过类」");
-    let found = sites(&root);
-
-    let key = |path: &str, branch: &str, occurrence: usize| {
-        (path.to_string(), branch.to_string(), occurrence)
-    };
-    let in_book: std::collections::HashSet<_> = entries
-        .iter()
-        .map(|entry| key(&entry.path, &entry.branch, entry.occurrence))
-        .collect();
-
     let mut problems = Vec::new();
-    for (path, branch, occurrence) in &found {
-        if !in_book.contains(&key(path, branch, *occurrence)) {
+    let found = sites(&root);
+    assert!(
+        !found.is_empty(),
+        "一处 select-sleep 都没扫到：扫描坏了，不是「都分过类」"
+    );
+
+    let site_lines: std::collections::HashSet<(String, usize)> =
+        found.iter().map(|(p, n, _)| (p.clone(), *n)).collect();
+
+    for (path, number, branch) in &found {
+        let text = std::fs::read_to_string(root.join(path))
+            .unwrap_or_else(|e| panic!("读不到 {path}: {e}"));
+        let lines: Vec<&str> = text.lines().collect();
+        let above = number.saturating_sub(2).min(lines.len().saturating_sub(1));
+        let Some((kind, reason)) = lines.get(above).and_then(|line| annotation(line)) else {
             problems.push(format!(
-                "{path}: 一处 select-sleep 没有分类：{branch}。到 `{BOOK}` 补一行——\n\
-                 节拍那一支写 `pace` 并说清它一拍做的是什么；取消一段活的写 `wall` 并答\n\
-                 `等=… / 等不到=… / 续跑=…`"
+                "{path}:{number}: 一处 select-sleep 没有分类：{branch}。在它上面一行写\n\
+                 `// select-sleep: pace — 取消的是等待本身，一拍做的是…` 或\n\
+                 `// select-sleep: wall — 等=… / 等不到=… / 续跑=…`"
             ));
-        }
-    }
-    let found_set: std::collections::HashSet<_> = found
-        .iter()
-        .map(|(path, branch, occurrence)| key(path, branch, *occurrence))
-        .collect();
-    for entry in &entries {
-        if !found_set.contains(&key(&entry.path, &entry.branch, entry.occurrence)) {
-            problems.push(format!(
-                "{BOOK} 记了 {} 的 `{}`（第 {} 个），树里已经没有这一处：账不许比树大",
-                entry.path, entry.branch, entry.occurrence
-            ));
-        }
-        assert!(
-            entry.kind == "pace" || entry.kind == "wall",
-            "{} 的类别是 `{}`：只有 pace 与 wall 两种",
-            entry.path,
-            entry.kind
-        );
-        if entry.kind == "wall" {
-            for field in ["等=", "等不到=", "续跑="] {
-                assert!(
-                    entry.reason.contains(field),
-                    "{} 的墙判词缺 `{field}`：{}",
-                    entry.path,
-                    entry.reason
-                );
+            continue;
+        };
+        match kind {
+            "pace" => {
+                if !reason.contains("取消的是等待本身") {
+                    problems.push(format!(
+                        "{path}:{number}: pace 的判词要说清它取消的是等待本身，而不是一段活：{reason}"
+                    ));
+                }
             }
-        } else {
-            assert!(
-                entry.reason.contains("取消的是等待本身"),
-                "{} 的 pace 判词要说清它取消的是等待本身，而不是一段活：{}",
-                entry.path,
-                entry.reason
-            );
+            "wall" => {
+                for field in ["等=", "等不到=", "续跑="] {
+                    if !reason.contains(field) {
+                        problems.push(format!("{path}:{number}: 墙的判词缺 `{field}`：{reason}"));
+                    }
+                }
+            }
+            other => problems.push(format!(
+                "{path}:{number}: 类别是 `{other}`：只有 pace 与 wall 两种"
+            )),
         }
     }
+
+    // 反方向：判词不挨着任何等待点的，也红——它离开了自己判的那一处。
+    for (path, text) in production_texts(&root) {
+        let relative = path
+            .strip_prefix(&root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .to_string();
+        let numbered = production_numbered_lines_keeping_comments(&text);
+        for (index, (_, line)) in numbered.iter().enumerate() {
+            if annotation(line).is_none() {
+                continue;
+            }
+            let next = numbered.get(index + 1).map(|(n, _)| *n);
+            let anchored = next
+                .map(|n| site_lines.contains(&(relative.clone(), n)))
+                .unwrap_or(false);
+            if !anchored {
+                problems.push(format!(
+                    "{relative}:{}: 一条 select-sleep 判词下面不是它判的等待点（判词要写在那一处的上一行）",
+                    index + 1
+                ));
+            }
+        }
+    }
+
     assert!(
         problems.is_empty(),
-        "select-sleep 的分类账与树对不上：\n  {}",
+        "select-sleep 的判词与树对不上：\n  {}",
         problems.join("\n  ")
     );
 }

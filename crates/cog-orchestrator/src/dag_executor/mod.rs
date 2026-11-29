@@ -1614,6 +1614,7 @@ impl DagExecutorRuntime {
                             tokio::select! {
                                 biased;
                                 _ = sweep_shutdown.wait() => break,
+                                // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                                 _ = ticker.tick() => {
                                     match sweeper
                                         .backend
@@ -1680,6 +1681,7 @@ impl DagExecutorRuntime {
                                     tracing::warn!("result stream subscribe failed, retrying: {e}");
                                     tokio::select! {
                                         _ = shutdown.wait() => break 'subscribe,
+                                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                                         _ = tokio::time::sleep(crate::subscribe_backoff::SUBSCRIBE_RETRY_BACKOFF) => continue 'subscribe,
                                     }
                                 }
@@ -1710,6 +1712,7 @@ impl DagExecutorRuntime {
 
                         tokio::select! {
                             _ = shutdown.wait() => break 'subscribe,
+                            // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                             _ = tokio::time::sleep(crate::subscribe_backoff::SUBSCRIBE_RETRY_BACKOFF) => {}
                         }
                     }
@@ -2011,6 +2014,7 @@ impl DagExecutorRuntime {
                     tracing::warn!("goal stream subscribe failed, retrying: {e}");
                     tokio::select! {
                         _ = shutdown.wait() => break 'subscribe,
+                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                         _ = tokio::time::sleep(crate::subscribe_backoff::SUBSCRIBE_RETRY_BACKOFF) => continue 'subscribe,
                     }
                 }
@@ -2111,6 +2115,7 @@ impl DagExecutorRuntime {
                                 );
                                 tokio::select! {
                                     _ = shutdown.wait() => break 'subscribe,
+                                    // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                                     _ = tokio::time::sleep(hold) => {}
                                 }
                             }
@@ -2153,6 +2158,7 @@ impl DagExecutorRuntime {
 
             tokio::select! {
                 _ = shutdown.wait() => break 'subscribe,
+                // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                 _ = tokio::time::sleep(crate::subscribe_backoff::SUBSCRIBE_RETRY_BACKOFF) => {}
             }
         }
@@ -2232,6 +2238,7 @@ impl DagExecutorRuntime {
                         tokio::select! {
                             biased;
                             _ = shutdown.wait() => break,
+                            // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                             _ = ticker.tick() => {
                                 adopt_owned_alerts(sink.as_ref(), &dwell, &mut firing).await;
                                 let stall = chrono::Duration::seconds(stall_secs as i64);

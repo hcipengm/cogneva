@@ -40,6 +40,7 @@ pub fn spawn_timeout_checker(
                             info!("Task timeout checker shutting down");
                             return;
                         }
+                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                         _ = interval.tick() => {}
                     }
                     let timed_out = state.orchestrator.check_timeouts().await;

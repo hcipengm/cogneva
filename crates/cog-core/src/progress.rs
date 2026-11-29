@@ -949,6 +949,7 @@ pub async fn watch_child_decided(
     let status = loop {
         tokio::select! {
             status = child.wait() => break status?,
+            // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
             _ = tokio::time::sleep(WATCH_TICK) => {
                 // 干活不只是印东西：编译、链接、算矩阵这一段里它一个字节都不输出，
                 // 但计数一直在涨。没有这一读，一份沉默的重活会在它自己最忙的时候被判成停住。

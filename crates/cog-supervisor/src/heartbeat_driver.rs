@@ -57,6 +57,7 @@ impl HeartbeatDriver {
                     loop {
                         beat.beat();
                         tokio::select! {
+                            // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                             _ = ticker.tick() => {
                                 if let Err(e) = registry.heartbeat(&agent_id).await {
                                     tracing::warn!(

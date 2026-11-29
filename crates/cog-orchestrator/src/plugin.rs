@@ -464,6 +464,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                                     beat.beat();
                                     let mut shutdown_rx = shutdown_rx.lock().await;
                                     tokio::select! {
+                                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                                         _ = interval.tick() => {
                                             orch.force_checkpoint().await;
                                             tracing::debug!("DagExecutor periodic checkpoint saved");
@@ -639,6 +640,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                                     loop {
                                         beat.beat();
                                         tokio::select! {
+                                            // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                                             _ = interval.tick() => {
                                                 ticks_since_reclaim += 1;
                                                 if ticks_since_reclaim >= reclaim_every_ticks {
@@ -787,6 +789,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                                     loop {
                                         beat.beat();
                                         tokio::select! {
+                                            // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                                             _ = interval.tick() => {
                                                 if let Err(e) =
                                                     renew_orchestrator.renew_leases().await
@@ -865,6 +868,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                                             loop {
                                                 beat.beat();
                                                 tokio::select! {
+                                                    // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                                                     _ = interval.tick() => {
                                                         // 一轮超过预期就发一条告警继续等：切断会让
                                                         // 这一轮已经落下的点作废、没轮到的那几个任务

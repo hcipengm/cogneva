@@ -1117,6 +1117,7 @@ impl Rig {
                 let mut outcome = loop {
                     tokio::select! {
                         outcome = &mut solved => break outcome,
+                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                         _ = tokio::time::sleep(STALL_POLL) => {
                             if let Some((silent, window)) = cog_core::declared_wall::stall(&case.id) {
                                 break CaseOutcome::errored(

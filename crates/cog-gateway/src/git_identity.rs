@@ -885,6 +885,7 @@ pub fn spawn_git_identity_bootstrap(
                 return;
             }
             tokio::select! {
+                // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                 _ = tokio::time::sleep(std::time::Duration::from_secs(config.retry_secs)) => {}
                 _ = shutdown.wait() => {
                     info!("git 身份自举收到停机信号，退出");

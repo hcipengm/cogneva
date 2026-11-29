@@ -873,6 +873,7 @@ impl GitExec {
                         Err(e) => break Err(format!("等待 git 进程失败: {e}")),
                     }
                 }
+                // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                 _ = tokio::time::sleep(self.watchdog_interval()) => {
                     let total = started.elapsed();
                     let expectation = self.op_expectation();

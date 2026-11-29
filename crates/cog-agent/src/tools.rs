@@ -988,6 +988,7 @@ impl ToolRegistry {
                 let mut stream = loop {
                     tokio::select! {
                         opened = &mut opening => break opened?,
+                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                         _ = tokio::time::sleep(LANE_PROBE), if updates.is_some() => {
                             if let Some(sink) = updates {
                                 announce_lane_wait(

@@ -196,6 +196,7 @@ pub fn spawn_principle_ledger_loop(
                 loop {
                     beat.beat();
                     tokio::select! {
+                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                         _ = ticker.tick() => {}
                         _ = shutdown.wait() => break,
                     }

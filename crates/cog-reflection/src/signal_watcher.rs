@@ -2401,6 +2401,7 @@ pub fn spawn_signal_watcher_loop(
                     tokio::select! {
                         biased;
                         _ = shutdown.wait() => break,
+                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                         _ = ticker.tick() => {
                             let standing_down = llm_held_off(llm_gate.as_ref());
                             if standing_down != held {

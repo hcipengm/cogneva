@@ -285,6 +285,7 @@ pub fn spawn_claim_window_bound(
                 loop {
                     beat.beat();
                     tokio::select! {
+                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                         _ = ticker.tick() => {}
                         _ = shutdown.wait() => break,
                     }
@@ -469,6 +470,7 @@ impl TaskExecutorRouter {
         loop {
             tokio::select! {
                 result = &mut run => return result,
+                // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                 _ = tokio::time::sleep(stall_poll_interval()) => {}
             }
             if let Some((silent, window)) = cog_core::declared_wall::stall(&task.id) {
@@ -737,6 +739,7 @@ impl TaskExecutorRouter {
                             tokio::select! {
                                 biased;
                                 _ = sweep_shutdown.wait() => break,
+                                // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                                 _ = ticker.tick() => {
                                     sweeper
                                         .sweep_stalled_ready(
@@ -786,6 +789,7 @@ impl TaskExecutorRouter {
                                 tracing::warn!("ready stream subscribe failed, retrying: {e}");
                                 tokio::select! {
                                     _ = shutdown.wait() => break 'subscribe,
+                                    // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                                     _ = tokio::time::sleep(crate::subscribe_backoff::SUBSCRIBE_RETRY_BACKOFF) => continue 'subscribe,
                                 }
                             }
@@ -861,6 +865,7 @@ impl TaskExecutorRouter {
 
                         tokio::select! {
                             _ = shutdown.wait() => break 'subscribe,
+                            // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                             _ = tokio::time::sleep(crate::subscribe_backoff::SUBSCRIBE_RETRY_BACKOFF) => {}
                         }
                     }
