@@ -11,7 +11,10 @@ use serde_json::json;
 async fn the_change_account_rebuilds_from_its_judgements() {
     let url = database_url();
     let schema = own_schema(&url, "change_rebuild").await;
-    let pool = schema_pool(&url, &schema).await;
+    // 这份用例要整套重放迁移：001 的 `uuid_generate_v4()` 来自 `public` 里的扩展，
+    // 所以这一个池的 `search_path` 把 `public` 也带上（测试库的 public 只有扩展，
+    // 没有真表——CI 上它是一只空库）。
+    let pool = cog_test_support::schema_pool_with(&url, &format!("{schema},public"), 2).await;
     // 全部迁移：这一族读 `change_ledger` 与它的侧表，手抄的列清单已经与真表漂过两次
     //（2026-11-29 实测缺 `title` / `delivered_rev`）。空库要能整套重放——那是
     // `migrations_replay_on_an_empty_database_test` 已经判过的性质。
