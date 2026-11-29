@@ -14,6 +14,12 @@ pub async fn event_stream(pool: &sqlx::PgPool) {
         "119_event_payload_is_json.up.sql",
         // 读者按生成列取 token 与花费；缺这一条，流上那些列名根本不存在。
         "124_event_payload_query_columns.up.sql",
+        // 信封现在也写 `session_id`（130 加的列）；写入口按列落，缺这一条 append 就报
+        // "column session_id does not exist"。
+        "130_event_session_id.up.sql",
+        // 143 把按 key 读的属性升成生成列（`redacted_sha256`、`task_rev`、`llm_session`
+        // 等）；读这些列的用例（擦除回读、变更账重建）都要它们。
+        "143_event_attribute_columns.up.sql",
     ] {
         let sql = std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         sqlx::raw_sql(&sql)

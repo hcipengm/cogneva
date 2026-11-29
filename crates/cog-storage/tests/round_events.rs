@@ -50,6 +50,8 @@ impl Scratch {
                  idempotency_key TEXT NOT NULL,
                  causation_id    TEXT,
                  batch_id        TEXT,
+                 session_id      TEXT,
+                 recorded_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                  actor           TEXT NOT NULL,
                  writer          TEXT NOT NULL,
                  scope           TEXT NOT NULL,

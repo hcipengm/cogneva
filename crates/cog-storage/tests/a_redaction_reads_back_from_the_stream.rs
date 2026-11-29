@@ -17,6 +17,9 @@ async fn a_redaction_reads_back_by_its_body_hash() {
             "119_event_payload_is_json.up.sql",
             "129_event_envelope_position.up.sql",
             "130_event_session_id.up.sql",
+            // 143 把按 key 读的属性升成生成列（`redacted_sha256`、`task_rev` 等）；
+            // 读这些列的用例要把它带上，否则夹具建出的表比真表少列。
+            "143_event_attribute_columns.up.sql",
         ],
     )
     .await;
