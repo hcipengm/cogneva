@@ -34,6 +34,13 @@ const ACCEPTED_KIND: &str = "change_accepted";
 const REJECTED_KIND: &str = "change_rejected";
 
 /// 这一条变更自己的全部事件种类。投影只在它们里面找「最后一条」。
+/// 一条候选写进载荷的字段。目录在 `cog_observability::event_stream::PAYLOAD_CATALOG`，
+/// 由测试对账：这里多一个键或少一个键都会红——载荷存 text，没有类型能替人记住它有什么。
+fn candidate_attributes(candidate: &ChangeCandidate) -> serde_json::Value {
+    // 键名只在一处：契约层的那一份，写者与读者共用。
+    cog_core::candidate_attributes(candidate)
+}
+
 fn change_kinds() -> Vec<String> {
     // 一族的词表只在一处：`change_*` 四个细词由族表给，新写的聚合步也在里面。
     cog_core::kinds_of("change")

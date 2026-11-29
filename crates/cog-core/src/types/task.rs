@@ -1887,6 +1887,8 @@ mod tests {
         assert!(!goal.is_chat_intent_batch());
     }
 
+    /// 三格挂在任务行上：终态、此刻、差距各读得回来（漏了这条它就不会被跑）。
+    #[test]
     fn a_task_carries_its_cells_on_its_fields() {
         use crate::contract::ledger_item::{LedgerItem, LedgerState, ITEM_INPUT_KEY};
         let item = LedgerItem {
