@@ -168,7 +168,6 @@ impl CompactionSummary {
 /// 按字符截而不是按字节：正文里通常有中文，按字节切会落在字的中间。
 // cap: fixed — 一行摘要的长度，不是资源界；它只决定界面上「保留边界」写多长，
 // not-a-bound: 一行摘要的展示长度，不参与任何判断
-
 fn headline(message: &Message) -> String {
     let text = message.content();
     let first = text
@@ -532,7 +531,7 @@ impl ContextWindow {
         // 二分出能装下的最长前缀：估算与裁剪用同一套字符计数。
         let (mut low, mut high) = (0usize, chars.len());
         while low < high {
-            let mid = (low + high + 1) / 2;
+            let mid = (low + high).div_ceil(2);
             let head: String = chars[..mid].iter().collect();
             let text = format!("{head}{tail}");
             let candidate = Message::user(&text);

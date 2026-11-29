@@ -7,10 +7,9 @@ use crate::squad::pge::types::{Criterion, EvaluationResult, Verdict};
 /// Evaluator Actor — semantic wrapper around a `dyn Agent` created via
 /// [`AgentManager`](cog_core::AgentManager).
 ///
-/// Responsible for:
-/// 1. Querying common failure patterns from [`KnowledgeBackend`].
-/// 2. Constructing Evaluator context.
-/// 3. Invoking the underlying agent and parsing strict-schema output.
+/// Responsible for querying common failure patterns from [`KnowledgeBackend`],
+/// constructing evaluator context, and invoking the underlying agent and parsing
+/// strict-schema output.
 /// 完成判的一次回答。判者是**另一种角色**：它也可能自己没答出来（预算花光、
 /// 上游不可达）。那两种答案里没有 `verdicts`，把它们折成「每条都没答」会让
 /// 一次没有发生的判定读成对作品的评价，并照常买下修复与重试。所以这一层把

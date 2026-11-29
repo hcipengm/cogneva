@@ -392,7 +392,6 @@ impl ExtractionMemo {
 // 这一件活不声明工期，等待也不设上界：寿命由任务自己的租约与实测步间隔管，
 // 等的人一直等到它到终态或者看见它被回收。曾经这里有 180（声明）与 170（等待），
 // 后者是前者减十秒——两个数互为理由，谁也没有量过一次抽取要多久。
-
 /// One work item in, one answer out.
 ///
 /// The extractor has no idea which employee took the item, which is the point:

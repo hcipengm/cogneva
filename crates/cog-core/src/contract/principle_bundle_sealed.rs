@@ -32,7 +32,7 @@ pub fn open_sealed(envelope: &[u8], verifying_key_b64: &str) -> Result<Vec<u8>, 
         return Err(format!("unknown signature algorithm {}", sealed.alg));
     }
     let key_bytes = STANDARD
-        .decode(&verifying_key_b64)
+        .decode(verifying_key_b64)
         .map_err(|e| format!("verifying key is not base64: {e}"))?;
     let key_bytes: [u8; 32] = key_bytes
         .try_into()

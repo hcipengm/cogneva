@@ -503,10 +503,7 @@ pub fn judge_editing(
             continue;
         }
         if !paths.iter().any(|p| hit(p)) {
-            missing.push(format!(
-                "TODO {id}（触点 {} 一处都没动）",
-                paths.iter().cloned().collect::<Vec<_>>().join("、")
-            ));
+            missing.push(format!("TODO {id}（触点 {} 一处都没动）", paths.join("、")));
         }
     }
     if missing.is_empty() {
@@ -826,7 +823,7 @@ pub fn touches_by_id(text: &str) -> std::collections::HashMap<String, Vec<String
             continue;
         }
         let paths: Vec<String> = raw
-            .split(|c: char| c == ',' || c == '，')
+            .split([',', '，'])
             .map(|p| p.split(['（', '(']).next().unwrap_or("").trim().to_string())
             .filter(|p| !p.is_empty())
             .collect();
@@ -1549,7 +1546,7 @@ pub async fn open(events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>) ->
     println!(
         "ledger: 轮开在 {}@{}，这一批 {} 条",
         ROUND_REF,
-        &payload["ledger_rev"]
+        payload["ledger_rev"]
             .as_str()
             .unwrap_or("")
             .chars()
