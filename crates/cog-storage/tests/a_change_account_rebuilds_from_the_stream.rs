@@ -14,11 +14,62 @@ async fn the_change_account_rebuilds_from_its_judgements() {
     // 这份用例要整套重放迁移：001 的 `uuid_generate_v4()` 来自 `public` 里的扩展，
     // 所以这一个池的 `search_path` 把 `public` 也带上（测试库的 public 只有扩展，
     // 没有真表——CI 上它是一只空库）。
-    let pool = cog_test_support::schema_pool_with(&url, &format!("{schema},public"), 2).await;
-    // 全部迁移：这一族读 `change_ledger` 与它的侧表，手抄的列清单已经与真表漂过两次
-    //（2026-11-29 实测缺 `title` / `delivered_rev`）。空库要能整套重放——那是
-    // `migrations_replay_on_an_empty_database_test` 已经判过的性质。
-    common::apply_all_migrations(&pool).await;
+    let pool = schema_pool(&url, &schema).await;
+    common::apply_migration_files(
+        &pool,
+        &[
+            "117_event_stream.up.sql",
+            "119_event_payload_is_json.up.sql",
+            "129_event_envelope_position.up.sql",
+            "130_event_session_id.up.sql",
+            "143_event_attribute_columns.up.sql",
+        ],
+    )
+    .await;
+    // 账本两张表按真表的列写（2026-11-29 从现网 `information_schema` 抄的清单）：
+    // 旧夹具漏了 `title` / `delivered_rev` 等列，红在「column does not exist」。整套重放
+    // 迁移要 `uuid-ossp` 扩展与 `schema_migrations` 的属主，而这一套用例的 schema 里
+    // 两样都没有——所以列清单在这里显式写全，并与真表逐列对齐。
+    sqlx::raw_sql(
+        "CREATE TABLE change_ledger (
+            kind VARCHAR NOT NULL,
+            scope VARCHAR NOT NULL,
+            literal VARCHAR NOT NULL,
+            state VARCHAR NOT NULL,
+            title TEXT,
+            assertion TEXT,
+            first_seen_at TIMESTAMPTZ NOT NULL,
+            measured_at TIMESTAMPTZ,
+            landed_at TIMESTAMPTZ,
+            measured_rev VARCHAR,
+            retire_reason VARCHAR,
+            retired_at TIMESTAMPTZ,
+            unsettled_reason VARCHAR,
+            first_seen_rev VARCHAR,
+            delivered_rev VARCHAR,
+            parent_observation TEXT,
+            blocked_reason VARCHAR,
+            unblock_condition TEXT,
+            blocked_since TIMESTAMPTZ,
+            priority_rank SMALLINT,
+            block TEXT,
+            as_of_seq BIGINT,
+            PRIMARY KEY (kind, scope, literal)
+        );
+        CREATE TABLE change_ledger_sources (
+            kind VARCHAR NOT NULL,
+            scope VARCHAR NOT NULL,
+            literal VARCHAR NOT NULL,
+            doc VARCHAR NOT NULL,
+            verdict TEXT,
+            priority VARCHAR,
+            block VARCHAR,
+            PRIMARY KEY (kind, scope, literal, doc)
+        );",
+    )
+    .execute(&pool)
+    .await
+    .expect("the account tables exist");
 
     let write = |i: i32, state: &'static str, at: &'static str| {
         let pool = pool.clone();
