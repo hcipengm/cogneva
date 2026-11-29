@@ -156,6 +156,9 @@ jobs:
       # Repo Conventions 与 Entry Scripts Lint 两格没有构建产物，按 4 记成未判。
       - name: Check the compile-discipline gate judges what it claims
         run: bash deploy/scripts/tests/compile-discipline.test.sh
+      # 与编译纪律同一条规矩：这一格要平台二进制，二进制在 test 作业里。
+      - name: Check opening a round asks the batch planner
+        run: bash deploy/scripts/tests/ledger-open-asks-the-planner.test.sh
   # 要真服务的检查单独成格：它们要一台 PostgreSQL 和一台 Redis，而套件那一格不需要。
   # 分开的好处是定位：红的是哪条从 job 名和那一条的注解就能看出来，不必在近千行日志里
   # 找；重跑也只重跑这一格，编译和整棵套件不必跟着再来一遍。
@@ -331,7 +334,16 @@ jobs:
           fi
           exit "${code}"
       - name: Check opening a round asks the batch planner
-        run: bash deploy/scripts/tests/ledger-open-asks-the-planner.test.sh
+        run: |
+          set +e
+          bash deploy/scripts/tests/ledger-open-asks-the-planner.test.sh
+          code=$?
+          set -e
+          if [ "${code}" -eq 4 ]; then
+            echo "::warning title=ledger-open::这一格要有平台二进制才判；本作业不编译，改在 test 作业里判"
+            exit 0
+          fi
+          exit "${code}"
       - name: Check one batch buys one compile
         run: bash deploy/scripts/tests/one-batch-one-compile.test.sh
       # 跑在共享测试库上的测试，不许把整张表数一遍。`COGNEVA_TEST_DATABASE_URL`

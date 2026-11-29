@@ -8,7 +8,7 @@ set -uo pipefail
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR
 root=$(git rev-parse --show-toplevel)
 bin="${COGNEVA_BIN:-$root/target/debug/cogneva}"
-[ -x "$bin" ] || { echo "FAIL: 平台二进制不在：$bin" >&2; exit 1; }
+[ -x "$bin" ] || { echo "没判：平台二进制不在：$bin（这一格需要构建产物，test 作业里判）"; exit 4; }
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
