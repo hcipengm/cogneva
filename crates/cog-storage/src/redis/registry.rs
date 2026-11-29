@@ -186,7 +186,7 @@ impl RedisAgentRegistry {
     async fn touch_employee(&self, registration: &AgentRegistration) -> Option<(bool, u32)> {
         // 座位不是员工：它的行是注册表里那条「此刻叫得到」，名册上不建行。
         // 谁坐在上面是任务行上的负责人，名册不回答这个问题。
-        let person = cog_core::person_id_for(&registration.agent_id)?;
+        let _person = cog_core::person_id_for(&registration.agent_id)?;
         let mut conn = self.connection.clone();
         let now = Utc::now().to_rfc3339();
         let declared = cog_core::employee_number_of(&registration.agent_id);
@@ -580,7 +580,7 @@ impl RedisAgentRegistry {
         let mut written = 0u64;
         for (id, row) in &rows {
             let text = serde_json::to_string(row).map_err(SFError::Serialization)?;
-            let _: () = redis::AsyncCommands::hset(&mut conn, EMPLOYEES_KEY, &id, text)
+            let _: () = redis::AsyncCommands::hset(&mut conn, EMPLOYEES_KEY, id, text)
                 .await
                 .map_err(|e: RedisError| SFError::Redis(e.to_string()))?;
             written += 1;

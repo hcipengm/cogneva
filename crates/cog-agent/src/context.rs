@@ -999,7 +999,7 @@ async fn a_shrunk_floor_points_at_the_same_archive_tool_results_use() {
     let spill_dir = std::env::temp_dir().join(format!("cog-agent-spill-ar-{}", std::process::id()));
     ctx.spill_dir = spill_dir.clone();
     ctx.add_message(Message::system("你是执行者。"));
-    ctx.add_message(Message::user(&"任务正文".repeat(4_000)));
+    ctx.add_message(Message::user("任务正文".repeat(4_000)));
     assert!(ctx.floor_exceeds_budget(), "前提：地板装不下");
     let as_dyn: std::sync::Arc<dyn crate::archive::ToolOutputArchive> = archive.clone();
     assert!(ctx.shrink_floor_to_fit(Some(&as_dyn)).await);
@@ -1062,7 +1062,7 @@ mod tests {
     #[test]
     fn an_input_that_fits_no_window_at_all_is_caught_at_intake() {
         let mut ctx = ContextWindow::new(Some(8));
-        ctx.add_message(Message::user(&"整本书".repeat(10_000)));
+        ctx.add_message(Message::user("整本书".repeat(10_000)));
         assert!(
             !ctx.intake_fits(),
             "窗口只有 8 个 token，正文再短也只有指针那一种形态，这一档应当读成「放不进」"
@@ -1073,7 +1073,7 @@ mod tests {
         assert!(roomy.intake_fits(), "普通的任务正文放得进大窗口");
 
         let mut unmeasured = ContextWindow::new(None);
-        unmeasured.add_message(Message::user(&"整本书".repeat(10_000)));
+        unmeasured.add_message(Message::user("整本书".repeat(10_000)));
         assert!(
             unmeasured.intake_fits(),
             "没人说过窗口多大：量不到不等于装不下"

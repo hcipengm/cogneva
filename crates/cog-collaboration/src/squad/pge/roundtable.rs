@@ -484,7 +484,7 @@ impl PgeRoundtable {
             }
         }
 
-        let mut last = history
+        let last = history
             .last()
             .cloned()
             .unwrap_or_else(|| PgeRoundtableIteration {
@@ -607,7 +607,9 @@ impl PgeRoundtable {
         iteration: u32,
         prev_eval_ref: Option<&serde_json::Value>,
         prev_gen_ref: Option<&serde_json::Value>,
-        eval_history: &[serde_json::Value],
+        // 顺序这一支不读历史：它只按上一轮的产出跑一次。留着参数是为了与分支那
+        // 一支同一签名（调用点只认一种形状），名字前缀说明「这里不读」。
+        _eval_history: &[serde_json::Value],
         board: &serde_json::Value,
     ) -> (PlannerOutput, GeneratorOutput, RoundOutcome) {
         // The planner reads the previous generation twice over — as its own

@@ -274,6 +274,8 @@ mod tests {
     /// 改它的人要先改 `append_pressure::JUDGE_PERIOD` 那条理由。
     #[test]
     fn the_watch_asks_on_the_judge_period() {
-        assert_eq!(JUDGE_PERIOD, Duration::from_secs(300));
+        // 测试模块里用全路径：顶层那个 `Duration` 只剩这一处用它，放在模块顶部会被
+        // 「测试目标下未使用」判红（2026-11-29 实测 E0433）。
+        assert_eq!(JUDGE_PERIOD, std::time::Duration::from_secs(300));
     }
 }

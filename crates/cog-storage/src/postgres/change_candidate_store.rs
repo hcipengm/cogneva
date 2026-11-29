@@ -228,7 +228,7 @@ impl PgChangeCandidateStore {
 
     async fn rows(&self, kinds: &[String]) -> SFResult<Vec<ChangeCandidate>> {
         let rows: Vec<RowSnapshot> = sqlx::query_as(LAST_EVENT_SQL)
-            .bind(&kinds)
+            .bind(kinds)
             .bind(CANDIDATE_KIND)
             .fetch_all(&self.pool)
             .await

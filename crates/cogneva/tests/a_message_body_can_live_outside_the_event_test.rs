@@ -24,7 +24,7 @@ fn message(artifact: Option<&str>) -> cog_core::EventPayload {
 fn two_externalised_messages_do_not_share_an_idempotency_key() {
     let a = message(Some("artifact://default/a")).envelope("e-1", "writer");
     let b = message(Some("artifact://default/b")).envelope("e-2", "writer");
-    assert_eq!(a.attributes.contains("artifact://default/a"), true);
+    assert!(a.attributes.contains("artifact://default/a"));
     assert!(
         a.idempotency_key != b.idempotency_key,
         "正文外置时幂等键仍拿空串算：两条不同的消息会撞成一条"

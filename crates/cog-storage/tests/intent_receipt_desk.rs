@@ -125,7 +125,7 @@ async fn an_intent_stops_being_undispatched_once_a_task_carries_its_identity() {
     // 另一条路上做掉的活也离开收件台：分诊写下的是一条 `intent_triaged` 事件，
     // 没有任务行。只认任务行的那一版会把它永远压在收件台上。
     for event in cog_core::intent_triaged_events(
-        &[other.identity.clone()],
+        std::slice::from_ref(&other.identity),
         "chat-intents-1",
         "watcher",
         chrono::Utc::now(),

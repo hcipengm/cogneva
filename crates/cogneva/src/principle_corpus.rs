@@ -211,7 +211,7 @@ mod tests {
             revoked_reason: None,
         };
         assert_eq!(
-            verifier_key_id(&[row.clone()], "PUB").as_deref(),
+            verifier_key_id(std::slice::from_ref(&row), "PUB").as_deref(),
             Some("k-1")
         );
         assert_eq!(verifier_key_id(&[row], "OTHER"), None);

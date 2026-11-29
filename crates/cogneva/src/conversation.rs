@@ -704,7 +704,6 @@ pub(crate) async fn note_person(
 /// 这里只保证一条询问不会把整份文件正文塞进对话框。
 // cap: fixed — 一行摘要的长度，界的是问句在屏幕上的体积
 // keep: 删掉后一行摘要跟着问句长度走，屏幕上放不下；由「界的是问句在屏幕上的体积」兜住
-
 /// 把一次调用的参数压成一行：`command` / `path` 这类最要紧的那一格先说，
 /// 那样屏幕上第一眼看到的就是它要动什么。
 fn permission_summary(arguments: &serde_json::Value) -> String {
@@ -1651,7 +1650,7 @@ impl ConversationTurn for PlatformConversation {
                             continue;
                         }
                         let events = cog_core::intent_triaged_events(
-                            &[identity.clone()],
+                            std::slice::from_ref(&identity),
                             &task_id,
                             actor,
                             chrono::Utc::now(),

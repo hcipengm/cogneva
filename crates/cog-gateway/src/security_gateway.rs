@@ -5254,7 +5254,7 @@ fn wrap_usage_scan(
             item
         }
     });
-    let mut recorder = UsageRecorder {
+    let recorder = UsageRecorder {
         scanner,
         // 句柄可能还没开（第一块没到）——那时没有正文可封，与「没接落点」同形：
         // 两者的正文都在扫描器的内存里，落库时走行内列。
@@ -5284,9 +5284,7 @@ fn wrap_usage_scan(
                         }
                     }
                     None => {
-                        let Some(mut rec) = recorder.take() else {
-                            return None;
-                        };
+                        let mut rec = recorder.take()?;
                         let (reading, captured) = rec.reading(false);
                         let latency_ms = rec.start.elapsed().as_millis() as u64;
                         let landed = record_llm_tokens(
@@ -9333,7 +9331,8 @@ async fn call_one_upstream(
         // 原先这里把错误折成 `UpstreamRefusal::transport`：测试里没有账本的那一
         // 版因此每次调用都 502（2026-11-29 实测四格红在 `no usage ledger is
         // configured`），而同一份代码里的注释写着「计量是观测，不是业务」。
-        record_llm_tokens(
+        // 落账失败只进读数与告警（`land_usage_record` 自己记），不折成本次调用的失败。
+        let _ = record_llm_tokens(
             state,
             upstream,
             UsageResult::Ok,
@@ -9408,7 +9407,7 @@ async fn call_one_upstream(
         &request_side,
     )
     .await
-    .map_err(|e| UpstreamRefusal::transport(e))?;
+    .map_err(UpstreamRefusal::transport)?;
     let content = v["choices"][0]["message"]["content"]
         .as_str()
         .unwrap_or_default()

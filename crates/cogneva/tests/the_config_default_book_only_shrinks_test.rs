@@ -150,7 +150,7 @@ fn without_strings(text: &str) -> String {
                 out.push('"');
                 j += 1;
                 let terminator: String = std::iter::once('"')
-                    .chain(std::iter::repeat('#').take(hashes))
+                    .chain(std::iter::repeat_n('#', hashes))
                     .collect();
                 let rest: String = bytes[j..].iter().collect();
                 if let Some(end) = rest.find(&terminator) {
