@@ -14,6 +14,8 @@
 //!   cargo test -p cog-observability --test usage_store_spend -- --ignored
 //! ```
 
+mod common;
+
 use chrono::{Duration, Utc};
 use cog_observability::usage_store::{LlmUsageRecord, LlmUsageStore};
 use sqlx::PgPool;
@@ -30,6 +32,10 @@ async fn the_money_read_splits_by_price_book_and_keeps_unpriced_calls_countable(
     let store = LlmUsageStore::connect(&url)
         .await
         .expect("connect the store");
+    // 两处都要：行上那些列这一族还在判，读侧（价目、会话）已经从流上取数。
+    let runner = cog_test_support::SchemaTextRunner::new(pool.clone());
+    store.init_schema(&runner).await.expect("init the schema");
+    cog_test_support::event_stream(&pool).await;
     // A per-run upstream keeps these rows apart from anything else in the
     // database, so the assertions hold on a table that is not empty.
     let upstream = format!("spend-test:{}", uuid::Uuid::new_v4());
@@ -72,7 +78,9 @@ async fn the_money_read_splits_by_price_book_and_keeps_unpriced_calls_countable(
         record(Some("CNY@2026-11-05"), Some(2_000), 10_000),
         record(None, None, 0),
     ] {
-        store.record(&row).await.expect("record the call");
+        let at = Utc::now();
+        let row_id = store.record(&row).await.expect("record the call");
+        common::append_call(&pool, &row, &row_id, at).await;
     }
 
     let since = Utc::now() - Duration::minutes(5);
@@ -147,6 +155,10 @@ async fn the_session_read_folds_only_that_conversation() {
     let store = LlmUsageStore::connect(&url)
         .await
         .expect("connect the store");
+    // 两处都要：行上那些列这一族还在判，读侧（价目、会话）已经从流上取数。
+    let runner = cog_test_support::SchemaTextRunner::new(pool.clone());
+    store.init_schema(&runner).await.expect("init the schema");
+    cog_test_support::event_stream(&pool).await;
     let upstream = format!("session-spend-test:{}", uuid::Uuid::new_v4());
     let this = format!("session:{}", uuid::Uuid::new_v4());
     let other = format!("session:{}", uuid::Uuid::new_v4());
@@ -196,7 +208,9 @@ async fn the_session_read_folds_only_that_conversation() {
         // 没有会话归属的后台工作：也不属于任何一段。
         record(None, Some("CNY@2026-11-05"), Some(50_000), 40),
     ] {
-        store.record(&row).await.expect("record the call");
+        let at = Utc::now();
+        let row_id = store.record(&row).await.expect("record the call");
+        common::append_call(&pool, &row, &row_id, at).await;
     }
 
     let spend = store

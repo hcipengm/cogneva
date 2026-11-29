@@ -35,4 +35,7 @@ lettre = { version = "0.11", default-features = false, features = ["smtp-transpo
 
 [dev-dependencies]
 cog-test-support = { path = "../cog-test-support" }
+# 夹具要把调用事实写进事件流：写口只有 cog-storage 那一处（`append_on`），复制一份
+# INSERT 就会与迁移的列清单分开长。
+cog-storage = { path = "../cog-storage" }
 tokio-test = "0.4"

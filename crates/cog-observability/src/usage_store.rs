@@ -925,14 +925,17 @@ impl LlmUsageStore {
                 FROM cogneva_event
                 WHERE kind = 'llm_call' AND upstream_name = $1 AND call_result = $3
             ),
-            last AS (SELECT MAX(at) AS ts FROM ok),
+            last AS (SELECT MAX(at) AS at FROM ok),
             walls AS (
                 SELECT at
                   FROM cogneva_event
                  WHERE kind = 'llm_call' AND upstream_name = $1
                    AND refusal_kind = $4
             ),
-            wall AS (SELECT MAX(at) AS ts FROM walls),
+            -- 这一格必须叫 at：下面两处把它与别的 CTE 的 at 直接比较（`w.at`），
+            -- 起名 ts 会让整句在真库上红成「column w.at does not exist」——而那正是
+            -- 「读窗口」这一步，配速会读成没有边界。
+            wall AS (SELECT MAX(at) AS at FROM walls),
             -- The latest resume is the first success after the newest wall
             -- that has a success after it -- not after the newest wall as
             -- such, which keeps the previous cycle's resume available while
@@ -945,12 +948,12 @@ impl LlmUsageStore {
             -- 223 ms over 13.5k successes x 112 walls on 2026-10-22, and it
             -- grows with each cycle because walls only accumulate.
             last_answerable_wall AS (
-                SELECT MAX(w.at) AS ts
+                SELECT MAX(w.at) AS at
                   FROM walls w
                  WHERE w.at < (SELECT at FROM last)
             ),
             resumes AS (
-                SELECT MIN(o.at) AS ts
+                SELECT MIN(o.at) AS at
                   FROM ok o, last_answerable_wall w
                  WHERE o.at > w.at
             )

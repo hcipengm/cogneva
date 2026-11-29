@@ -661,9 +661,18 @@ pub async fn verdict_lines_from_stream(
     until: DateTime<Utc>,
 ) -> anyhow::Result<Vec<VerdictLine>> {
     // 与 skip 那条同一口径：不在 SQL 里 cast，读回文本在 Rust 侧折。
-    let rows: Vec<(String,)> = sqlx::query_as(
-        "SELECT attributes FROM cogneva_event \
-          WHERE kind = 'spend_verdict' AND at >= $1 AND at < $2",
+    //
+    // 区间是 `(since, until]`，不是半开：判词事实的 `at` 是它判的那个窗口的
+    // **结束**时刻，而读的 `until` 就是「到这个窗口结束为止」。按 `at < until`
+    // 取会把正好结束在 `until` 的那个窗口丢掉——现网读的第一格就是它，红的形状
+    // 是「这个窗口没有判词」。起点那一侧由下面逐行用窗口起点收口，与旧读的
+    // `window_start >= since` 同一条规则。
+    // 调用点是**信封**那一格，不是载荷里的一段：判词的载荷只说它判了什么，
+    // 谁被判在 `actor` 列上。只取 attributes 会让每一次判词都折给空名字——
+    // 2026-11-29 连库实测：读回来的是 [("", "necessary", "")]。
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT actor, attributes FROM cogneva_event \
+          WHERE kind = 'spend_verdict' AND at > $1 AND at <= $2",
     )
     .bind(since)
     .bind(until)
@@ -673,7 +682,7 @@ pub async fn verdict_lines_from_stream(
     type FoldKey = (String, String, String);
     type FoldValue = (i64, i64, i64, i64);
     let mut folded: std::collections::BTreeMap<FoldKey, FoldValue> = Default::default();
-    for (attributes,) in rows {
+    for (actor, attributes) in rows {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&attributes) else {
             continue;
         };
@@ -690,7 +699,14 @@ pub async fn verdict_lines_from_stream(
                 .and_then(serde_json::Value::as_i64)
                 .unwrap_or_default()
         };
-        let key = (text("actor"), text("verdict"), text("skip_reason"));
+        // 旧读要求窗口起点也在区间里：判词落在 (since, until] 但窗口整个在
+        // `since` 之前时（时间窗不连续的那一种），它不属于这一段。
+        if let Ok(start) = chrono::DateTime::parse_from_rfc3339(&text("window_start")) {
+            if start < since {
+                continue;
+            }
+        }
+        let key = (actor, text("verdict"), text("skip_reason"));
         let slot = folded.entry(key).or_default();
         slot.0 += 1;
         slot.1 += number("skips");

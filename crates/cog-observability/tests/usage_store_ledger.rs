@@ -24,6 +24,8 @@
 //! writes carry a per-run marker and are deleted at the end, so the database is
 //! left as it was found.
 
+mod common;
+
 use cog_observability::usage_store::{
     LlmUsageRecord, LlmUsageStore, PaceEvidence, PaceUpstreamEvidence, StoredWindow,
 };
@@ -89,6 +91,8 @@ async fn the_metered_dimensions_reach_the_ledger_and_the_column_migration_spares
         .init_schema(&schema_runner)
         .await
         .expect("init the schema");
+    // 窗口配速读的是事件流（`upstream_window`）；只写行的话这一读在流上什么都没有。
+    cog_test_support::event_stream(&pool).await;
 
     // First face: a call that the upstream served partly from cache reaches the
     // ledger with the cache split intact. Folding it into `tokens_input` would
@@ -553,28 +557,35 @@ async fn the_metered_dimensions_reach_the_ledger_and_the_column_migration_spares
     let mut served = record(paced_task.clone(), 0, None, Some(paced_task.as_str()), None);
     served.upstream = upstream.clone();
     served.result = "ok".to_string();
-    store.record(&served).await.expect("record a served call");
+    let served_id = store.record(&served).await.expect("record a served call");
     // A job that was held at its boundary names the job but sent nothing; it
     // must not read as the job having started.
     let mut held = record(paced_task.clone(), 0, None, Some(paced_task.as_str()), None);
     held.upstream = upstream.clone();
     held.result = "refused_by_pace".to_string();
-    store.record(&held).await.expect("record a paced refusal");
+    let held_id = store.record(&held).await.expect("record a paced refusal");
     // Put the served call in the second half of its second, ten seconds back so
     // it still precedes the wall below. The instant a reading hands back has to
     // contain the row it names: a cast that rounds to the nearest second puts
     // this row *after* its own instant, and a reader summing from there loses
     // it. Placing it deliberately makes that failure red on every run instead
     // of on whichever runs happen to land past the half-second.
-    sqlx::query(
-        "UPDATE gateway_llm_usage \
-            SET ts = date_trunc('second', NOW()) - interval '10 seconds' + interval '0.9 seconds' \
-          WHERE actor = $1 AND result = 'ok'",
+    //
+    // 事实上的时刻与行上的是同一个：窗口读的是事实，行只是同一笔的另一面。
+    let served_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT date_trunc('second', NOW()) - interval '10 seconds' + interval '0.9 seconds'",
     )
-    .bind(&paced_task)
-    .execute(&pool)
+    .fetch_one(&pool)
     .await
-    .expect("place the served call in the second half of a second");
+    .expect("pick the served call's instant");
+    sqlx::query("UPDATE gateway_llm_usage SET ts = $1 WHERE actor = $2 AND result = 'ok'")
+        .bind(served_at)
+        .bind(&paced_task)
+        .execute(&pool)
+        .await
+        .expect("place the served call in the second half of a second");
+    common::append_call(&pool, &served, &served_id, served_at).await;
+    common::append_call(&pool, &held, &held_id, chrono::Utc::now()).await;
     let mut wall = record(
         "unrelated-actor".to_string(),
         0,
@@ -584,7 +595,9 @@ async fn the_metered_dimensions_reach_the_ledger_and_the_column_migration_spares
     );
     wall.upstream = upstream.clone();
     wall.result = "error".to_string();
-    store.record(&wall).await.expect("record the wall");
+    let wall_id = store.record(&wall).await.expect("record the wall");
+    // 这道墙的时刻必须晚于那一发成功，窗口边界才站得住。
+    common::append_call(&pool, &wall, &wall_id, chrono::Utc::now()).await;
 
     let window = store
         .upstream_window(&upstream, 2_592_000)
@@ -655,8 +668,9 @@ async fn the_metered_dimensions_reach_the_ledger_and_the_column_migration_spares
     // are the same shape either way. Only the earliest task's instant separates
     // them, and it has to move when the oldest row moves.
     let aged = format!("ledger-test-aged:{}", uuid::Uuid::new_v4());
-    store
-        .record(&record(aged.clone(), 0, None, Some(&aged), None))
+    let aged_call = record(aged.clone(), 0, None, Some(&aged), None);
+    let aged_id = store
+        .record(&aged_call)
         .await
         .expect("record a call for a job that ran weeks ago");
     sqlx::query(
@@ -666,6 +680,14 @@ async fn the_metered_dimensions_reach_the_ledger_and_the_column_migration_spares
     .execute(&pool)
     .await
     .expect("place that job two thirds of the window back");
+    // 人口的最早时刻从流上算：事实要按同一天写，否则这一读看不见那一行。
+    common::append_call(
+        &pool,
+        &aged_call,
+        &aged_id,
+        chrono::Utc::now() - chrono::Duration::days(20),
+    )
+    .await;
     let (_, jobs, oldest) = store
         .task_cost_quantile(30, 0.75)
         .await
@@ -694,7 +716,7 @@ async fn the_metered_dimensions_reach_the_ledger_and_the_column_migration_spares
     for (actor, age_days) in bounded_actors.iter().zip([10_i64, 2, 0]) {
         let mut call = record(actor.clone(), 0, None, Some(&task), None);
         call.upstream = bounded.clone();
-        store.record(&call).await.expect("record a bounded call");
+        let row_id = store.record(&call).await.expect("record a bounded call");
         sqlx::query(&format!(
             "UPDATE gateway_llm_usage SET ts = NOW() - make_interval(days => {age_days}) \
              WHERE actor = $1"
@@ -703,6 +725,14 @@ async fn the_metered_dimensions_reach_the_ledger_and_the_column_migration_spares
         .execute(&pool)
         .await
         .expect("place the call on the window's timeline");
+        // 求和读的是事实上的 `at`：行的时刻搬过去不算，事实要按同一天写。
+        common::append_call(
+            &pool,
+            &call,
+            &row_id,
+            chrono::Utc::now() - chrono::Duration::days(age_days),
+        )
+        .await;
     }
     let now = chrono::Utc::now().timestamp();
     let bounded_sum = store

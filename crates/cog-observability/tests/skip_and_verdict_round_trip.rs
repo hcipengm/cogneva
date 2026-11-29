@@ -32,11 +32,13 @@
 //! time. It must still never be pointed at anything but a throwaway: `CREATE
 //! SCHEMA` is the one statement here that a live database would notice.
 
+mod common;
+
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use sqlx::PgPool;
 
-use cog_core::{LlmSkipRecord, LlmSkipSink};
-use cog_observability::skip_store::{LlmSkipStore, SKIP_TABLE};
+use cog_core::{EventPayload, EventStore, FactEvent, LlmSkipRecord, LlmSkipSink};
+use cog_observability::skip_store::LlmSkipStore;
 use cog_observability::spend_verdict::SpendVerdictStore;
 use cog_observability::usage_store::{LlmUsageRecord, LlmUsageStore, LEDGER_TABLE};
 
@@ -82,6 +84,9 @@ impl Probe {
             "the search_path in the URL was not taken, so these unqualified names \
              would resolve in {current} rather than in the probe schema"
         );
+        // 判词与省下的调用这两份读都从事件流上折；这个 probe 自己的 schema 里
+        // 也要有那张表。
+        cog_test_support::event_stream(&pool).await;
         Self {
             pool,
             url,
@@ -102,56 +107,61 @@ fn hour(y: i32, mo: u32, d: u32, h: u32) -> DateTime<Utc> {
 
 /// One call in the usage ledger. The row's time is the database's own default,
 /// which is why every batch of spend is followed by [`place`].
-async fn spend(store: &LlmUsageStore, actor: &str, tokens_input: u64, tokens_output: u64) {
-    store
-        .record(&LlmUsageRecord {
-            finish_reason: None,
-            ttft_ms: None,
-            refused_scope: None,
-            upstream: "probe-upstream".into(),
-            api_style: "openai".into(),
-            model: PROBE_MODEL.into(),
-            result: "ok".into(),
-            actor: actor.into(),
-            origin: "gateway_pool".into(),
-            tokens_input,
-            tokens_output,
-            tokens_cached: 0,
-            tokens_cache_created: None,
-            tokens_reasoning: None,
-            estimated_input: None,
-            prompt_manifest: None,
-            prompt_dropped: None,
-            cost_micros: None,
-            price_book: None,
-            refusal_kind: None,
-            retry_after_secs: None,
-            task: Some("fixture-task".to_string()),
-            owner: None,
-            session: None,
-            latency_ms: 1,
-            pace: None,
-            usage_outcome: None,
-        })
-        .await
-        .expect("writing a usage row");
+async fn spend(
+    pool: &PgPool,
+    store: &LlmUsageStore,
+    actor: &str,
+    tokens_input: u64,
+    tokens_output: u64,
+    at: DateTime<Utc>,
+) {
+    let record = LlmUsageRecord {
+        finish_reason: None,
+        ttft_ms: None,
+        refused_scope: None,
+        upstream: "probe-upstream".into(),
+        api_style: "openai".into(),
+        model: PROBE_MODEL.into(),
+        result: "ok".into(),
+        actor: actor.into(),
+        origin: "gateway_pool".into(),
+        tokens_input,
+        tokens_output,
+        tokens_cached: 0,
+        tokens_cache_created: None,
+        tokens_reasoning: None,
+        estimated_input: None,
+        prompt_manifest: None,
+        prompt_dropped: None,
+        cost_micros: None,
+        price_book: None,
+        refusal_kind: None,
+        retry_after_secs: None,
+        task: Some("fixture-task".to_string()),
+        owner: None,
+        session: None,
+        latency_ms: 1,
+        pace: None,
+        usage_outcome: None,
+    };
+    // 花销读的是事实上的 `at`：行上那一格搬过去不搬事实（事实的时刻是不可改的），
+    // 所以夹具在写的时候就把它放在窗口里。
+    let row_id = store.record(&record).await.expect("writing a usage row");
+    common::append_call(pool, &record, &row_id, at).await;
 }
 
-/// Move the rows just written into the window the fixture means.
-///
-/// Called immediately after each batch, so "just written" is unambiguous: the
-/// ledger's writer stamps `NOW()` and a window filter reads the row's own time,
-/// and a fixture that could not set it would be asserting against whatever hour
-/// the test happened to run in.
-async fn place(pool: &PgPool, ts: DateTime<Utc>) {
-    sqlx::query(&format!(
-        "UPDATE {LEDGER_TABLE} SET ts = $1 WHERE model = $2 AND ts >= NOW() - interval '1 minute'"
-    ))
-    .bind(ts)
-    .bind(PROBE_MODEL)
-    .execute(pool)
-    .await
-    .expect("placing the spend in the window it belongs to");
+/// 把一条「省下」写成事实，时刻由夹具给：窗口折叠按事实的时刻取行。
+async fn skip_fact(pool: &PgPool, stage: &str, reason: &str, at: DateTime<Utc>) {
+    let events: std::sync::Arc<dyn EventStore> = std::sync::Arc::new(
+        cog_storage::postgres::event_log::EventLogStore::new(pool.clone(), "probe"),
+    );
+    let mut event = FactEvent::new(EventPayload::LlmSkip {
+        stage: stage.to_string(),
+        reason: reason.to_string(),
+        at_millis: at.timestamp_millis(),
+    });
+    event.at = Some(at);
+    events.append(event).await.expect("recording a saving fact");
 }
 
 /// Every row this probe writes is named, so that clearing up after itself (and
@@ -186,7 +196,12 @@ async fn cells_in(
 #[ignore = "needs COGNEVA_TEST_DATABASE_URL"]
 async fn a_saving_written_through_the_sink_is_read_back_by_stage_and_reason() {
     let probe = Probe::open("probe_skip_round_trip").await;
-    let store = LlmSkipStore::connect(&probe.url).await.expect("connecting");
+    let store = LlmSkipStore::connect(&probe.url)
+        .await
+        .expect("connecting")
+        .with_events(std::sync::Arc::new(
+            cog_storage::postgres::event_log::EventLogStore::new(probe.pool.clone(), "probe"),
+        ));
     let schema_runner = cog_test_support::SchemaTextRunner::new(probe.pool.clone());
     store
         .init_schema(&schema_runner)
@@ -272,14 +287,22 @@ async fn the_fold_gives_each_window_the_verdict_its_readings_imply() {
     // gateway and this test must not depend on a deployment having run.
     clear_probe_rows(&pool).await;
 
-    let skips = LlmSkipStore::connect(&url).await.expect("connecting");
+    let skips = LlmSkipStore::connect(&url)
+        .await
+        .expect("connecting")
+        .with_events(std::sync::Arc::new(
+            cog_storage::postgres::event_log::EventLogStore::new(pool.clone(), "probe"),
+        ));
     skips
         .init_schema(&schema_runner)
         .await
         .expect("creating the skip schema");
     let store = SpendVerdictStore::connect(&url, ledger.clone(), Some(skips.clone()))
         .await
-        .expect("connecting");
+        .expect("connecting")
+        .with_events(std::sync::Arc::new(
+            cog_storage::postgres::event_log::EventLogStore::new(pool.clone(), "probe"),
+        ));
     store
         .init_schema(&schema_runner)
         .await
@@ -289,32 +312,20 @@ async fn the_fold_gives_each_window_the_verdict_its_readings_imply() {
     // the test placed rather than whatever the machine is doing.
     let spent = hour(2026, 1, 2, 3);
     let stopped = hour(2026, 1, 2, 4);
-    spend(&ledger, "agent:planner", 1_000, 100).await;
-    spend(&ledger, "agent:moderator", 500, 50).await;
-    place(&pool, spent).await;
+    spend(&pool, &ledger, "agent:planner", 1_000, 100, spent).await;
+    spend(&pool, &ledger, "agent:moderator", 500, 50, spent).await;
     // The moderator keeps spending; the planner does not.
-    spend(&ledger, "agent:moderator", 400, 40).await;
-    place(&pool, stopped).await;
+    spend(&pool, &ledger, "agent:moderator", 400, 40, stopped).await;
     // And the planner's silence in the second hour has a reason on the record.
-    skips
-        .record(&LlmSkipRecord {
-            stage: "planner".to_string(),
-            reason: "self_evolution",
-        })
-        .await
-        .expect("recording a saving");
-
-    // The saving is recorded with the database's `now()`, so it lands in the
-    // hour the test is running in, not in the fixture's window. Move it: the
-    // row's own time is what the window filter reads, and a fixture that could
-    // not place it would be asserting a join it never made.
-    sqlx::query(&format!(
-        "UPDATE {SKIP_TABLE} SET ts = $1 WHERE stage = 'planner'"
-    ))
-    .bind(stopped + Duration::minutes(10))
-    .execute(&pool)
-    .await
-    .expect("placing the saving in the window it belongs to");
+    // 省下的那一笔按它发生的那一小时写：窗口折叠按事实的时刻取行，写到 `now()`
+    // 就等于让它在夹具读的窗口里不存在。
+    skip_fact(
+        &pool,
+        "planner",
+        "self_evolution",
+        stopped + Duration::minutes(10),
+    )
+    .await;
 
     let windows = cog_observability::usage_store::windows_to_roll(
         Some(spent),
@@ -376,7 +387,10 @@ async fn the_fold_gives_each_window_the_verdict_its_readings_imply() {
     // the ledger is there. The same window must not come back as an absence.
     let blind = SpendVerdictStore::connect(&url, ledger.clone(), None)
         .await
-        .expect("connecting without the saving face");
+        .expect("connecting without the saving face")
+        .with_events(std::sync::Arc::new(
+            cog_storage::postgres::event_log::EventLogStore::new(pool.clone(), "probe"),
+        ));
     blind.judge_windows(&windows).await.expect("judging blind");
     let blind_cells = cells_in(&blind, stopped).await;
     assert!(

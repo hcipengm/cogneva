@@ -24,6 +24,8 @@
 //! The rows it writes live in 2001 so no concurrent run can land in the window
 //! it reads, and are deleted at the end.
 
+mod common;
+
 use chrono::{TimeZone, Utc};
 use cog_observability::usage_store::LlmUsageStore;
 use sqlx::{Executor, PgPool};
@@ -62,6 +64,8 @@ async fn a_row_naming_a_run_is_no_more_traceable_than_a_row_naming_nothing() {
         .init_schema(&schema_runner)
         .await
         .expect("create the ledger schema");
+    // 读数面在事件流上：这一格自己的 schema 里也要有那张表。
+    cog_test_support::event_stream(&pool).await;
     // 这个方法问的正是「账上这个 id 是不是一件活」，所以任务账本必须在。建表
     // 用 095 迁移自己那份 DDL：手抄一份列名，抄错了这里照样绿。
     pool.execute(include_str!(
@@ -85,10 +89,26 @@ async fn a_row_naming_a_run_is_no_more_traceable_than_a_row_naming_nothing() {
     .await
     .expect("write a task");
 
-    // 三行：没身份的 111、写了运行 id 的 222、写了一件真任务的 444。
-    ledger_row(&pool, None, 111).await;
-    ledger_row(&pool, Some("ralph-pipeline-7bb0d434"), 222).await;
-    ledger_row(&pool, Some("traced-task"), 444).await;
+    // 三行：没身份的 111、写了运行 id 的 222、写了一件真任务的 444。归因缺口这一读
+    // 已经从行切到流上，所以每一行同时写一条 2001 年的调用事实——窗口读的是事实的
+    // `at`，拿今天冒充会让它们落在所读窗口之外。
+    let at = Utc.with_ymd_and_hms(2001, 1, 1, 0, 0, 0).unwrap();
+    for (task, tokens) in [
+        (None, 111),
+        (Some("ralph-pipeline-7bb0d434"), 222),
+        (Some("traced-task"), 444),
+    ] {
+        ledger_row(&pool, task, tokens).await;
+        let record = common::call_record(
+            "test-upstream",
+            "unattributed-probe",
+            "ok",
+            None,
+            task,
+            tokens as u64,
+        );
+        common::append_call(&pool, &record, &uuid::Uuid::new_v4().to_string(), at).await;
+    }
 
     let since = Utc.with_ymd_and_hms(2001, 1, 1, 0, 0, 0).unwrap();
     let until = Utc.with_ymd_and_hms(2001, 1, 2, 0, 0, 0).unwrap();
