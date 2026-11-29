@@ -19,7 +19,7 @@ use async_trait::async_trait;
 use crate::common::{fsio, root};
 
 use cog_core::{AgentEvent, AssistantMessageEvent, ContentBlock, LlmClient, Message, SFResult};
-use cog_gateway::chat::{ConversationRequest, ConversationTurn};
+use cog_gateway::chat::ConversationTurn;
 use cog_llm::{
     AssistantMessageEventStream, ChatOptions, ChatResponse, CompleteOptions, StopReason, Usage,
 };

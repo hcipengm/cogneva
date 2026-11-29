@@ -15,7 +15,7 @@
 
 use sqlx::PgPool;
 
-use cog_core::{BodyStore, BodyWriter};
+use cog_core::BodyStore;
 use cog_storage::PostgresBodyStore;
 use cogneva::backup::{backup_postgres, restore_large_objects};
 

@@ -3101,7 +3101,6 @@ pub struct ChangeDivergence {
 /// first_seen_rev、每条引用的三格）：时间是写库那一刻的钟，不是事实里的一格，
 /// 拿它比会把每一行都报成分歧。
 pub async fn change_ledger_divergence(pool: &sqlx::PgPool) -> SFResult<Vec<ChangeDivergence>> {
-    use std::collections::{BTreeMap, BTreeSet};
     let stream = fold_change_account(pool).await?;
 
     let table = read_table_account(pool).await?;

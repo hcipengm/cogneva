@@ -18,7 +18,6 @@
 //! `Ok`，后一半在旧写法下会把失联的那个算进可用名单。
 
 use crate::common;
-use crate::common::supervisor::make_agent;
 
 use chrono::Utc;
 use std::sync::Arc;

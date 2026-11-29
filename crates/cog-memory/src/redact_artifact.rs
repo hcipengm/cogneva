@@ -6,7 +6,7 @@
 
 use sha2::{Digest, Sha256};
 
-use cog_core::{FactEvent, MemoryBackend, SFError, SFResult};
+use cog_core::{FactEvent, MemoryBackend, SFResult};
 
 /// 擦掉一份外置正文；它不在时答 `false`（幂等，不是错误）。
 pub async fn redact_artifact(

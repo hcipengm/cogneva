@@ -16,11 +16,8 @@
 //! - **事件带 `at`，但它是服务端时刻**，由写入口取自己的钟，不由调用方传。一个由被
 //!   记账方自己填的时刻，回填与重放都会让它漂。
 
-use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-
-use crate::SFResult;
 
 /// 一次上游调用，作为一条事实。
 ///

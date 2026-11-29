@@ -5141,8 +5141,7 @@ mod tests {
     use super::*;
     use crate::test_support::warn_text;
     use cog_core::{
-        AgentRegistry, AgentState, ContextBoard, Event, MetricsBackend, StateBackend,
-        TaskCheckpoint, TaskType,
+        AgentState, ContextBoard, Event, MetricsBackend, StateBackend, TaskCheckpoint, TaskType,
     };
 
     /// 本部署读哪些就绪队列——清扫器的范围判据，与运行期同一个函数。

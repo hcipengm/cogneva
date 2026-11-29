@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use cog_core::{SFError, SFResult, SkillRegistry};
 
 use crate::indexer::WikiIndexer;
-use crate::unified_knowledge_backend::clip;
 use crate::vector_index::WikiVectorIndex;
 
 /// A single search result from any tier.

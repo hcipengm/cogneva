@@ -17,7 +17,7 @@
 
 use sqlx::PgPool;
 
-use cog_core::{check as check_envelope, EnvelopeFields, EventLog, SFError, SFResult};
+use cog_core::{check as check_envelope, SFError, SFResult};
 
 use super::large_object;
 

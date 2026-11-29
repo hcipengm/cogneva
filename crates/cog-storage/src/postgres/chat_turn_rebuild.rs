@@ -13,7 +13,7 @@ use sqlx::{PgPool, Row};
 
 use cog_core::{
     ArchivedBodyReader, AttachmentBytes, ChatAttachment, ChatToolCall, ChatToolCallStatus,
-    ChatTurnStore, SFError, SFResult,
+    ChatTurnStore, SFError,
 };
 
 use super::chat_turn_store::PostgresChatTurnStore;

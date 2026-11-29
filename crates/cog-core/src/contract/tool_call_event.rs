@@ -10,11 +10,8 @@
 //! 参数与结果各一个哈希，加字节数——两个哈希都不一样却同长，读者只看得见长度；所以长度
 //! 与哈希一起给，是为了让「换了一个同样长的结果」在读数上分得开。
 
-use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-
-use crate::SFResult;
 
 /// 一次工具调用。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

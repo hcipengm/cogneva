@@ -5,10 +5,9 @@
 //!
 //! 与意图、待办同形：一个 trait、两条 record，信封在这一处拼一次。
 
-use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
-use crate::{EnvelopeFields, SFResult};
+use crate::EnvelopeFields;
 
 /// 这条事实说的是谁：员工。
 pub const EMPLOYEE_SUBJECT_KIND: &str = "employee";

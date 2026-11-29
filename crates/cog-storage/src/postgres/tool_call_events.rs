@@ -10,7 +10,6 @@
 //! 可校验指针，不是几兆字节本身。哈希与字节一致这一条由写入口保证——它先算哈希再写，
 //! 字节与哈希不会分叉；读侧按哈希去载体取，取回来的字节再算一次，对不上就是载体坏了。
 
-use async_trait::async_trait;
 use sqlx::PgPool;
 
 use cog_core::{EventPayload, EventStore, FactEvent, SFError, SFResult, ToolCallEvent};

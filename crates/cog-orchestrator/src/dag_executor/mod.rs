@@ -2551,7 +2551,7 @@ async fn wbs_verdict_no_longer_holds(
 mod consumer_ack_tests {
     use super::*;
     use async_trait::async_trait;
-    use cog_core::{AgentRegistry, MessageStream, Observable};
+    use cog_core::{MessageStream, Observable};
     use std::collections::HashMap;
     use std::sync::Mutex;
 
