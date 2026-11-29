@@ -848,12 +848,18 @@ where
         .map(|(outcome, _)| outcome)
 }
 
+/// 「子进程起来之后做一下」的回调：单个函数指针形状由它自己的签名说清。
+type SpawnObserver = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+/// 「这一刻要不要收掉」的判据：读到停住的那一刻才问它。
+type StallDecider = std::sync::Arc<dyn Fn(&Stall) -> StallDecision + Send + Sync>;
+
 async fn run_child_watched_observed<F>(
     mut cmd: tokio::process::Command,
     id: &str,
     on_spawn: F,
-    also: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
-    decide: Option<std::sync::Arc<dyn Fn(&Stall) -> StallDecision + Send + Sync>>,
+    also: Option<SpawnObserver>,
+    decide: Option<StallDecider>,
 ) -> std::io::Result<(ChildOutcome, Option<Stall>)>
 where
     F: FnOnce(u32),
@@ -902,8 +908,8 @@ pub async fn watch_child(
 pub async fn watch_child_decided(
     child: &mut tokio::process::Child,
     id: &str,
-    also: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
-    decide: Option<std::sync::Arc<dyn Fn(&Stall) -> StallDecision + Send + Sync>>,
+    also: Option<SpawnObserver>,
+    decide: Option<StallDecider>,
 ) -> std::io::Result<(ChildOutcome, Option<Stall>)> {
     // 两条管子各一个读端：只读一条时，另一条写满管道缓冲就会把子进程堵在那里，
     // 而那副样子在读数上与「它停了」一模一样——一个自己造出来的停住。

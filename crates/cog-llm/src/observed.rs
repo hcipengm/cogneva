@@ -368,8 +368,10 @@ mod tests {
             }),
             obs,
         );
-        let mut options = ChatOptions::default();
-        options.model = Some("a-model".into());
+        let mut options = ChatOptions {
+            model: Some("a-model".into()),
+            ..Default::default()
+        };
         options
             .headers
             .insert(cog_core::LLM_TASK_HEADER.to_string(), "t-1".into());

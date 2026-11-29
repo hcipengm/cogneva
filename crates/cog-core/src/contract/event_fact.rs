@@ -24,6 +24,8 @@ use crate::{
 ///
 /// 变体名就是 `kind` 列上的那个词；加一种事实就是加一个变体，闭集由编译器与
 /// [`crate::KINDS`] 的测试一起守。
+#[allow(clippy::large_enum_variant)]
+// 每条事实在写入口即时构造、即时消费：把变体装箱只是给每一笔多加一次分配
 #[derive(Debug, Clone, PartialEq)]
 pub enum EventPayload {
     /// 工号发出去。

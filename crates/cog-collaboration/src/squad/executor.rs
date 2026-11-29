@@ -633,10 +633,12 @@ impl SquadExecutor {
             let declared = crate::squad::pge::pipeline::declared_plan(&squad.config.goal, scale);
             // 没有尝试上限：出口只有终态、确定性环境失败与停滞检测。自进化任务
             // 也不再单独钉「一次尝试」——那是一个到点就停的界，不是完成判。
-            let mut pipeline_config = PgePipelineConfig::default();
-            pipeline_config.local_repair_max = deps
-                .local_repair_max
-                .unwrap_or(crate::DEFAULT_LOCAL_REPAIR_MAX);
+            let pipeline_config = PgePipelineConfig {
+                local_repair_max: deps
+                    .local_repair_max
+                    .unwrap_or(crate::DEFAULT_LOCAL_REPAIR_MAX),
+                ..Default::default()
+            };
             let pipeline = archive_generations(PgePipeline::new(pipeline_config), squad, deps);
             return ralph
                 .run_declared_scope(
@@ -725,15 +727,17 @@ impl SquadExecutor {
             PgeMode::Pipeline => {
                 // No attempt cap: the pipeline leaves on the terminal holding, a
                 // deterministic environment failure, or the stall detector.
-                let mut pipeline_config = PgePipelineConfig::default();
                 // The repair loop is what lets the evaluator's feedback reach the
                 // generator without paying for a new plan, so it is set for every
                 // mode rather than only the non-self-evolution ones: the run that
                 // matters most here is the one whose artifact failed a structural
                 // gate that already named what to change.
-                pipeline_config.local_repair_max = deps
-                    .local_repair_max
-                    .unwrap_or(crate::DEFAULT_LOCAL_REPAIR_MAX);
+                let pipeline_config = PgePipelineConfig {
+                    local_repair_max: deps
+                        .local_repair_max
+                        .unwrap_or(crate::DEFAULT_LOCAL_REPAIR_MAX),
+                    ..Default::default()
+                };
                 let pipeline = archive_generations(PgePipeline::new(pipeline_config), squad, deps);
                 match (planner.as_ref(), generator.as_ref(), evaluator.as_ref()) {
                     (Some(p), Some(g), Some(e)) => {

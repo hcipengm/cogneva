@@ -1084,6 +1084,7 @@ mod tests {
 
     /// A queued command is woken by the room coming back, not by luck: the
     /// reservation it takes is visible to whatever plans next.
+    #[allow(clippy::await_holding_lock)] // 测试串行化：这道守卫故意跨 await 持有
     #[tokio::test]
     async fn waiting_ends_when_the_room_is_given_back() {
         let _serial = PRESSURE_SURFACE.lock().unwrap_or_else(|p| p.into_inner());

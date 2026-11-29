@@ -1422,6 +1422,7 @@ fn board_mirror_trim(
     (trimmed, dropped, kept)
 }
 
+#[allow(clippy::items_after_test_module)] // 测试模块之后还有这一族的收尾项：顺序不动它
 #[cfg(test)]
 mod tests {
     use super::*;

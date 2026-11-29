@@ -103,6 +103,7 @@ impl KeyEventStore {
         self.store.append(event).await
     }
 
+    #[allow(clippy::too_many_arguments)] // 一次轮换的每一格都是一个参数：见 `message_event` 的理由
     pub async fn rotate(
         &self,
         key_id: &str,

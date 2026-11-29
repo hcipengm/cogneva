@@ -669,8 +669,10 @@ pub async fn verdict_lines_from_stream(
     .bind(until)
     .fetch_all(pool)
     .await?;
-    let mut folded: std::collections::BTreeMap<(String, String, String), (i64, i64, i64, i64)> =
-        Default::default();
+    // 折的键与值是三格身份对四格计数：类型写在一处，读的人不用在调用点拼装。
+    type FoldKey = (String, String, String);
+    type FoldValue = (i64, i64, i64, i64);
+    let mut folded: std::collections::BTreeMap<FoldKey, FoldValue> = Default::default();
     for (attributes,) in rows {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&attributes) else {
             continue;

@@ -10,6 +10,7 @@ use cog_core::Message;
 use cog_gateway::chat::ConversationRequest;
 
 /// 一人一句的一轮请求：平台是 web，权限用缺省，其余格子留空。
+#[allow(dead_code)] // 共享的测试模块：只用到其中一部分的测试二进制里，另一部分就是「未用」
 pub fn request(
     session: &str,
     text: &str,

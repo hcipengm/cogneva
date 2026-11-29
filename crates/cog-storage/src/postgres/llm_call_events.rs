@@ -62,7 +62,9 @@ pub async fn cache_miss_breaks(
 ) -> SFResult<Vec<CacheMissClass>> {
     use cog_core::contract::prompt_prefix::{classify_manifest_break, parse_manifest};
     use std::collections::BTreeMap;
-    let rows: Vec<(String, Option<String>, Option<i64>, Option<String>)> = sqlx::query_as(
+    // 一次调用的四格读数：身份、会话、缓存命中、清单。
+    type CallRow = (String, Option<String>, Option<i64>, Option<String>);
+    let rows: Vec<CallRow> = sqlx::query_as(
         "SELECT idempotency_key, llm_session, cached_tokens, \
                 prompt_manifest \
            FROM cogneva_event \

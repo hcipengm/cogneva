@@ -4402,6 +4402,7 @@ mod tests {
     ///
     /// 没有这次改动这条会红：控制面的派活只往进程内的编排器交，
     /// 服务进程与对话进程不共享同一张图，交出去的活在对面的任务列表里读不到。
+    #[allow(clippy::await_holding_lock)] // 测试串行化：这道守卫故意跨 await 持有
     #[tokio::test]
     async fn known_items_go_through_the_served_door_when_there_is_one() {
         #[derive(Debug, Default)]
