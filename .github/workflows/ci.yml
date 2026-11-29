@@ -162,6 +162,12 @@ jobs:
         run: |
           python3 -I deploy/scripts/check-file-axis-census.py
           bash deploy/scripts/tests/file-axis-census.test.sh
+      # 人手维护的表普查：每份 .tsv/.csv 要么有写者与新鲜度门，要么点名固定它的约定；
+      # 人口现扫，不靠一份名单。
+      - name: Check every table has a writer or a named convention
+        run: |
+          python3 -I deploy/scripts/check-hand-tables.py
+          bash deploy/scripts/tests/hand-tables.test.sh
       # 宿主读数聚合器与它的两个读取器：全是离线用例（生产者是临时脚本），不碰集群。
       - name: Check the host readings aggregator and its readers
         run: |
