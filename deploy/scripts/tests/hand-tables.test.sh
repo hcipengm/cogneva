@@ -59,7 +59,7 @@ ck_rc "fixed 理由不成形 ⇒ 1" 1 "$rc"
 
 # generated：要点名写者与新鲜度门。
 mk scripts/x.tsv <<'TSV'
-# hand-table: generated — scripts/render-x.py — scripts/render-x.test.sh
+# hand-table: generated — scripts/render-x.py — deploy/scripts/tests/hand-tables.test.sh
 a	b
 TSV
 out=$(run --report); rc=$?
