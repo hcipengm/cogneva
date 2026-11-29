@@ -26,7 +26,8 @@ mkdir -p "$fx/scripts" "$fx/deploy" "$fx/crates/x/src"
 cp "$census" "$fx/scripts/db-bounds-census.py"
 
 run() { python3 -I "$fx/scripts/db-bounds-census.py" --check \
-    --settings-file "$tmp/settings.tsv" --columns-file "$tmp/columns.tsv" 2>&1; }
+    --settings-file "$tmp/settings.tsv" --columns-file "$tmp/columns.tsv" \
+    --tables-file "$tmp/tables.tsv" 2>&1; }
 
 # 人口：改过的设置（有声明）、改过的设置（没声明）、服务端缺省。
 cat >"$tmp/settings.tsv" <<'TSV'
@@ -37,6 +38,11 @@ TSV
 cat >"$tmp/columns.tsv" <<'TSV'
 files.file_size
 task_defined.declared_duration_seconds
+TSV
+cat >"$tmp/tables.tsv" <<'TSV'
+files
+task_defined
+principle_producer_pushes
 TSV
 cat >"$fx/deploy/postgres.yaml" <<'YAML'
 args:
@@ -89,12 +95,28 @@ out=$(run); rc=$?
 ck_rc "每列都有判词 ⇒ 0" 0 "$rc"
 ck_has "把人口与处置印出来" "undisposed=0" "$out"
 
+# 表在、列不在：判词比人口大，要红（列被改名/删掉，或判词打错了列名）。
 cat >>"$fx/crates/x/src/lib.rs" <<'RS'
-// db-column: gone.thing_seconds — not-a-bound — 已经不在库里
+// db-column: files.gone_seconds — not-a-bound — 已经不在库里
 RS
 out=$(run); rc=$?
-ck_rc "判词比人口大 ⇒ 1" 1 "$rc"
-ck_has "点名那条判词" "gone.thing_seconds" "$out"
+ck_rc "表在、判词指的列不在 ⇒ 1" 1 "$rc"
+ck_has "点名那条判词" "files.gone_seconds" "$out"
+
+# 表根本不在这一间库里（一次性测试库只有这一跑建过的表）：判词没有可判的现场，记成
+# 「未判」并单独数出来，不冒充红（红的形状落在「两种安装方式」上，与这一条无关），
+# 也不冒充 0 条未处置。
+# 先把上一格那条还红着的判词收掉，这一格只判「表不在」。
+sed -i '/files.gone_seconds/d' "$fx/crates/x/src/lib.rs"
+cat >>"$fx/crates/x/src/lib.rs" <<'RS'
+// db-column: ghost.absent_seconds — not-a-bound — 这张表不在这间库里
+RS
+out=$(run); rc=$?
+ck_rc "表不在这一间库里 ⇒ 0（未判，不是红）" 0 "$rc"
+ck_has "单独数出未判的条数" "tables_absent_unjudged=1" "$out"
+ck_has "点名那张不在的表" "ghost.absent_seconds" "$out"
+# 收掉这一行，免得它影响后面两格。
+sed -i '/ghost.absent_seconds/d' "$fx/crates/x/src/lib.rs"
 
 # derived 不点名来源：当场拒绝，不是记账。
 cat >"$tmp/columns.tsv" <<'TSV'
