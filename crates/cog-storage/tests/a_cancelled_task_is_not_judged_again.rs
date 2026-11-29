@@ -57,6 +57,8 @@ async fn a_late_failure_leaves_a_cancelled_row_cancelled() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("create the task schema");
+    // 任务事实现在只从事件流落；`cogneva_event` 属于迁移，不在 state backend 的 DDL 里。
+    cog_test_support::event_stream(&pool).await;
     cog_test_support::clear_task_ledger_for(&pool, WORKSPACE)
         .await
         .expect("clear this test's workspace");

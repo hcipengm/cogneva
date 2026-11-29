@@ -24,13 +24,14 @@ async fn a_session_reads_back_from_its_facts() {
     )
     .await;
 
-    for (i, (kind, attributes, at)) in [
+    for (i, (kind, attributes, session, at)) in [
         (
             "intent_received",
             serde_json::json!({
                 "source": "chat", "said_by": "alice", "addressed_to": "employee:7",
                 "text": "把那一处改掉", "session": "s-1",
             }),
+            "s-1",
             "2026-11-24T01:00:00Z",
         ),
         (
@@ -39,6 +40,7 @@ async fn a_session_reads_back_from_its_facts() {
                 "from": "employee:7", "to": "alice", "kind": "answer",
                 "text": "改好了", "session": "s-1",
             }),
+            "s-1",
             "2026-11-24T01:00:05Z",
         ),
         (
@@ -47,6 +49,9 @@ async fn a_session_reads_back_from_its_facts() {
                 "source": "chat", "said_by": "bob", "addressed_to": "employee:7",
                 "text": "别人的一句", "session": "s-2",
             }),
+            // 读者按 `session_id` 列筛行；这一行绑 s-1 的话，attributes 里的 s-2 根本
+            // 没被读过——三段都进 s-1，判的就不是「另一段会话不混进来」。
+            "s-2",
             "2026-11-24T01:00:06Z",
         ),
     ]
@@ -62,9 +67,9 @@ async fn a_session_reads_back_from_its_facts() {
         )
         .bind(format!("C{i:0>25}"))
         .bind(kind)
-        .bind(format!("s-1:{i}"))
-        .bind(format!("s-1:{i}"))
-        .bind("s-1")
+        .bind(format!("{session}:{i}"))
+        .bind(format!("{session}:{i}"))
+        .bind(session)
         .bind(attributes.to_string())
         .bind(at)
         .execute(&pool)

@@ -52,6 +52,8 @@ async fn a_task_knows_its_workspace_on_the_way_out_and_on_the_way_in() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("create the task schema");
+    // 任务事实现在只从事件流落；`cogneva_event` 属于迁移，不在 state backend 的 DDL 里。
+    cog_test_support::event_stream(&pool).await;
     for workspace in WORKSPACES {
         cog_test_support::clear_task_ledger_for(&pool, workspace)
             .await

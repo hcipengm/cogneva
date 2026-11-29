@@ -21,7 +21,13 @@ async fn a_principle_verdict_rebuilds_from_the_stream() {
         &[
             "117_event_stream.up.sql",
             "119_event_payload_is_json.up.sql",
+            // 重建按信封位点 `seq` 排序取增量；缺这一条红在「column seq does not
+            // exist」，判的却本来是「折回来的状态对不对」。
+            "129_event_envelope_position.up.sql",
             "130_event_session_id.up.sql",
+            // 重建从快照续跑：缺 123 时第一步读 `projection_snapshot` 就红，判的却
+            // 本来是「从流上折回来的状态对不对」。
+            "123_projection_snapshots.up.sql",
         ],
     )
     .await;

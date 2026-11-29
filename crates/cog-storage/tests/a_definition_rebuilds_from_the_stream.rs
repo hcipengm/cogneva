@@ -16,18 +16,9 @@ async fn a_task_definition_rebuilds_from_the_stream() {
     let url = database_url();
     let schema = own_schema(&url, "definition_rebuild").await;
     let pool = schema_pool(&url, &schema).await;
-    common::apply_migration_files(
-        &pool,
-        &[
-            "117_event_stream.up.sql",
-            "119_event_payload_is_json.up.sql",
-            "129_event_envelope_position.up.sql",
-            "130_event_session_id.up.sql",
-        ],
-    )
-    .await;
 
-    // 表由 state backend 的 DDL 建；这里只建这一族要读的那张。
+    // 表由 state backend 的 DDL 建；这里只建这一族要读的那张。先于迁移建：131 的
+    // 回填从 `task_defined.input` 里取出变更身份写进侧表，建表晚于它就没有表可读。
     sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS task_defined (
             task_id TEXT NOT NULL,
@@ -48,12 +39,29 @@ async fn a_task_definition_rebuilds_from_the_stream() {
             submitted_by TEXT, planner_verified BOOLEAN, planner_version TEXT,
             planner_note TEXT, planner_source TEXT, planner_confidence DOUBLE PRECISION,
             planner_at TIMESTAMPTZ,
+            -- 141 把台账三格升成一等字段；重建按写入的列清单落这三格。
+            terminal TEXT NOT NULL DEFAULT '', now TEXT NOT NULL DEFAULT '',
+            gap TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (task_id, rev)
         )",
     )
     .execute(&pool)
     .await
     .expect("the definition table exists");
+
+    common::apply_migration_files(
+        &pool,
+        &[
+            "117_event_stream.up.sql",
+            "119_event_payload_is_json.up.sql",
+            "129_event_envelope_position.up.sql",
+            "130_event_session_id.up.sql",
+            // 重建把交接的变更身份写进侧表；缺这一条红在「relation
+            // task_change_identity does not exist」。
+            "131_task_change_identity.up.sql",
+        ],
+    )
+    .await;
 
     let mut task = cog_core::Task::new(
         "probe-def-1",
