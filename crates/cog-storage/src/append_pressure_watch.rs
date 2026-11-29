@@ -14,11 +14,10 @@
 //! `StoragePressureDecided`。两支的读面是 `scripts/host/cogneva-storage-pressure-reading.sh`。
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use chrono::Utc;
 use sqlx::{PgPool, Row};
-use tracing::{info, warn};
+use tracing::warn;
 
 use cog_core::{HttpClient, HttpRequest, MetricsBackend, SFError, SFResult};
 

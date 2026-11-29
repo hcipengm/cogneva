@@ -16,7 +16,7 @@
 
 use sqlx::{PgPool, Row};
 
-use cog_core::{EventPayload, EventStore, FactEvent, SFError, SFResult};
+use cog_core::{EventPayload, FactEvent, SFError, SFResult};
 
 /// 一批回填的行数。批越小，单条语句持有的锁越短；回填是一次性作业，批数由行数决定。
 // cap: fixed —— 一次 INSERT…SELECT 的载荷，与行数规模无关；它不裁剪任何东西
@@ -51,7 +51,6 @@ pub async fn backfill_page(
     // 提交，2026-11-28 现网实测约 3 条/秒——564k 行的回填要跑几十小时，而安全网关的
     // 启动探针在 5 分钟后就把进程杀掉重来，回填因此永远追不上。同一事务里逐行写，
     // 每页一次提交，量级降到分钟。
-    use sqlx::Acquire as _;
     let mut conn = pool
         .acquire()
         .await

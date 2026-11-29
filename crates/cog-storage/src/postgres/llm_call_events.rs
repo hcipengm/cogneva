@@ -10,7 +10,6 @@
 //!   时那一格应当是能直接解析的对象，而不是一个含 JSON 的字符串。这一点由这里的
 //!   `to_string()` 与读侧的 `from_str` 一对保证，写错的方向是「看起来存进去了」。
 
-use async_trait::async_trait;
 use sqlx::{PgPool, Row};
 
 use cog_core::{EventPayload, EventStore, FactEvent, LlmCall, SFError, SFResult};

@@ -1,11 +1,7 @@
 //! 消息事实的写者：`cogneva_event` 上的 `message_sent`。会话是它的投影。
 
-use async_trait::async_trait;
-use chrono::{DateTime, Utc};
-
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     /// 一条消息的信封拼得出来、过得了检查。
     #[test]

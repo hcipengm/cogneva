@@ -3,10 +3,9 @@
 //! 队列与走线不是事实：投递失败、重投、没人读，都是投递面的事，不改写这一条。
 //! 与意图、待办、员工同形：一个 trait、一条 record，信封在这一处拼一次。
 
-use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 
-use crate::{EnvelopeFields, SFResult};
+use crate::EnvelopeFields;
 
 /// 这条事实说的是什么：一条消息。
 pub const MESSAGE_SUBJECT_KIND: &str = "message";

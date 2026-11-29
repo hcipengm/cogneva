@@ -3,7 +3,6 @@
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     /// 载荷拼出来的信封过得了检查：kind 在闭集里、subject 指向这个人。
     #[test]
