@@ -99,7 +99,7 @@ fn every_read_surface_is_censused_and_still_calls_the_port_it_names() {
     for row in READ_SURFACES {
         if !found
             .iter()
-            .any(|(name, path)| name == row.function && path == &row.path)
+            .any(|(name, path)| name == row.function && *path == row.path)
         {
             problems.push(format!(
                 "{}: {} 这一行点名了一个已经不在的函数",

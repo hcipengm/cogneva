@@ -80,7 +80,7 @@ async fn every_written_series_splits_its_labels_into_joinable_rows() {
 
     let counter = MetricName::for_tests_only(COUNTER);
     backend
-        .record_counter(counter.clone(), 1.0, labels("/api/v1/things", "200"))
+        .record_counter(counter, 1.0, labels("/api/v1/things", "200"))
         .await
         .unwrap();
     backend

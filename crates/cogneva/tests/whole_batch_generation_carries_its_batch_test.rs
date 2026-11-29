@@ -145,7 +145,7 @@ async fn one_batch_generation_is_one_request_and_n_tool_calls_all_attributed() {
     // 工具要真的在名册上：假模型第一轮就要 `read_file`，名册里没有它时循环
     // 会以「未知工具」收尾，第二次模型调用根本不会发生——那样测的就不是整批一次
     // 生成这条链，而是「空名册下的一次调用」。
-    let mut tools = cog_agent::tools::ToolRegistry::new();
+    let tools = cog_agent::tools::ToolRegistry::new();
     cog_core::ToolRegistry::register(&tools, cog_agent::tools::builtins::read_file());
     let agent = Arc::new(
         cog_agent::Agent::new(

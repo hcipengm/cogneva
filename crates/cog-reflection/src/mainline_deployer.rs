@@ -4261,9 +4261,7 @@ impl MainlineDeployer {
             None => cog_core::progress::run_child_watched(cmd, &id).await,
         }
         .map_err(|e| SFError::IO(format!("failed to run {program}: {e}")))?;
-        let output = match outcome {
-            cog_core::progress::ChildOutcome::Exited(output) => output,
-        };
+        let output = outcome;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -11277,10 +11275,7 @@ impl MainlineDeployer {
                 killed,
             };
         }
-        let reason = match self.job_failed_condition(name).await {
-            Some(reason) => reason,
-            None => String::new(),
-        };
+        let reason = self.job_failed_condition(name).await.unwrap_or_default();
         if is_cluster_unreachable(&reason)
             || is_observation_tool_failure(&reason)
             || is_authorization_denied(&reason)
