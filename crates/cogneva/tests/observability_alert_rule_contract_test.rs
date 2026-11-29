@@ -1732,12 +1732,12 @@ const FOREIGN: &[(&str, &str)] = &[
         "同一生产者（其中 SMART 读成功的盘数）。`devices - readable > 0` 是「有盘没人看着它的磨损」；**全部**读不到时生产者退 3、一条序列都不印，那一档归 `CognevaHostReadingProducerUnreadable`（producer=\"nvme_wear\"），这一条不兼任",
     ),
     (
-        "cogneva_file_size_census_unjudged",
-        "宿主读数 `scripts/host/cogneva-file-size-census-reading.sh`（不在本仓）：公开仓 `crates/` 下 50 KiB 以上的 `.rs` 里，普查表没判过的有几个。它读的是 `scripts/gates/check-file-size-census.py --reading` 的同一次判决——普查表在私有仓、被判的树在公开仓，所以这道判据不能挂在任何一方的提交门上（挂在私有仓就会红在不持有那些字节的人身上，挂在公开仓则读不到表），它的位置是读数面。越线却没判要当天补一行，与反方向那格分开",
+        "cogneva_file_axis_census_unanswered",
+        "宿主读数 `scripts/host/cogneva-file-axis-census-reading.sh`（本仓）：一个文件里有多个运行实体、却在文件头没有回答「是不是同一条变更轴」的地方有几个。判据是变更轴（会不会因为不同原因而改），由人写在文件头；探针只用来找到该问的地方。门在 `deploy/scripts/check-file-axis-census.py`，读数只是把它的判词发布出来——问过没答要补判词，与「这一拍没量到」是两格",
     ),
     (
-        "cogneva_file_size_census_stale",
-        "同一生产者（普查表里有行、那棵树里已经没有这个文件或它掉到线下）。与上一格是相反方向：那一格是树跑在表前面，这一格是表跑在树前面，修法一个补行一个撤行，合成一个数就读不出该做哪件",
+        "cogneva_file_axis_census_measured",
+        "同一生产者（这一拍跑成没有）：1 = 校验器跑了并给出了人口，0 = 校验器不在或跑不起来。与上一格修法相反：那一格要人去答卷，这一格要人修产出者；合成一格会把「没量到」读成「都答过了」",
     ),
     (
         "resource_six_column_state",
