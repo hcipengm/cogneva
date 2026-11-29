@@ -70,6 +70,20 @@ async fn the_change_account_rebuilds_from_its_judgements() {
     .execute(&pool)
     .await
     .expect("the account tables exist");
+    // 重建的重数那一步用迁移 069 的 SQL 函数；夹具按同一份迁移建它。
+    let function = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("migrations/postgres/069_change_ledger_priority_rank.up.sql"),
+    )
+    .expect("读 069");
+    // 069 里 CREATE TABLE 已经被上面的夹具覆盖，只取 CREATE OR REPLACE FUNCTION 那一段。
+    let fstart = function
+        .find("CREATE OR REPLACE FUNCTION")
+        .expect("069 里有函数");
+    sqlx::raw_sql(&function[fstart..])
+        .execute(&pool)
+        .await
+        .expect("the priority function exists");
 
     let write = |i: i32, state: &'static str, at: &'static str| {
         let pool = pool.clone();
