@@ -408,7 +408,7 @@ NO_POD_REPORTER = {
     'CognevaHostNvmeReplacementDetected': 'cogneva_host_nvme_replacements_total',
     'CognevaHostNvmeLeadTimeTooShort': 'cogneva_host_nvme_lead_days',
     'CognevaHostNvmeBaselineLost': 'cogneva_host_nvme_replacements_total',
-    'CognevaFileSizeCensusUnjudged': 'cogneva_file_size_census_unjudged',
+    'CognevaFileAxisCensusUnanswered': 'cogneva_file_axis_census_unanswered',
     'CognevaHostReadingSeriesUndeclared': 'host_reading_series_undeclared',
     'CognevaHostReadingSeriesVanished': 'host_reading_series_vanished',
     # 「读数点名的指标，抓取面上一人都不发」：数与上面几条同源，读的是同一条
@@ -428,7 +428,7 @@ NO_POD_REPORTER = {
     'CognevaE2eRingUnread': 'e2e_ten_rings_unread',
     'CognevaE2eRingNoCheck': 'e2e_ten_rings_unchecked',
     'CognevaVerdictSeriesUnread': 'cogneva_verdict_series_unread',
-    'CognevaFileSizeCensusStale': 'cogneva_file_size_census_stale',
+    'CognevaFileAxisCensusUnread': 'cogneva_file_axis_census_measured',
     # A2A 对端面走的是同一条 host-readings 通道（Node 角色，抓取面上没有 pod/container）：
     # 一个进程、一个端口，报信者不是 Pod，聚合器重建也不改变「这一格是谁的」。
     'CognevaA2aConformanceDrifted': 'a2a_conformance_drift_cells',
