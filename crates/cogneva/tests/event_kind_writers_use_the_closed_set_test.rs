@@ -96,11 +96,6 @@ const NOT_EVENT_KINDS: &[(&str, &str)] = &[
         "rule_evaluation",
     ),
     ("crates/cog-reflection/src/signal_watcher.rs", "self_audit"),
-    // 信封 `subject_kind` 那一列：一条候选变更的 subject 是什么。
-    (
-        "crates/cog-storage/src/postgres/change_candidate_store.rs",
-        "change",
-    ),
 ];
 
 /// 每个 `*_KIND` 常量写的词，都必须在闭集里。

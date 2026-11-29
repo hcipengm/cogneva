@@ -1246,7 +1246,6 @@ dependencies = [
  "bytes",
  "chrono",
  "cog-core",
- "cog-storage",
  "cog-test-support",
  "futures",
  "lettre",

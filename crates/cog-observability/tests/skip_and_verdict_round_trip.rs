@@ -152,9 +152,7 @@ async fn spend(
 
 /// 把一条「省下」写成事实，时刻由夹具给：窗口折叠按事实的时刻取行。
 async fn skip_fact(pool: &PgPool, stage: &str, reason: &str, at: DateTime<Utc>) {
-    let events: std::sync::Arc<dyn EventStore> = std::sync::Arc::new(
-        cog_storage::postgres::event_log::EventLogStore::new(pool.clone(), "probe"),
-    );
+    let events: std::sync::Arc<dyn EventStore> = common::event_store(pool, "probe");
     let mut event = FactEvent::new(EventPayload::LlmSkip {
         stage: stage.to_string(),
         reason: reason.to_string(),
@@ -199,9 +197,7 @@ async fn a_saving_written_through_the_sink_is_read_back_by_stage_and_reason() {
     let store = LlmSkipStore::connect(&probe.url)
         .await
         .expect("connecting")
-        .with_events(std::sync::Arc::new(
-            cog_storage::postgres::event_log::EventLogStore::new(probe.pool.clone(), "probe"),
-        ));
+        .with_events(common::event_store(&probe.pool, "probe"));
     let schema_runner = cog_test_support::SchemaTextRunner::new(probe.pool.clone());
     store
         .init_schema(&schema_runner)
@@ -290,9 +286,7 @@ async fn the_fold_gives_each_window_the_verdict_its_readings_imply() {
     let skips = LlmSkipStore::connect(&url)
         .await
         .expect("connecting")
-        .with_events(std::sync::Arc::new(
-            cog_storage::postgres::event_log::EventLogStore::new(pool.clone(), "probe"),
-        ));
+        .with_events(common::event_store(&pool, "probe"));
     skips
         .init_schema(&schema_runner)
         .await
@@ -300,9 +294,7 @@ async fn the_fold_gives_each_window_the_verdict_its_readings_imply() {
     let store = SpendVerdictStore::connect(&url, ledger.clone(), Some(skips.clone()))
         .await
         .expect("connecting")
-        .with_events(std::sync::Arc::new(
-            cog_storage::postgres::event_log::EventLogStore::new(pool.clone(), "probe"),
-        ));
+        .with_events(common::event_store(&pool, "probe"));
     store
         .init_schema(&schema_runner)
         .await
@@ -388,9 +380,7 @@ async fn the_fold_gives_each_window_the_verdict_its_readings_imply() {
     let blind = SpendVerdictStore::connect(&url, ledger.clone(), None)
         .await
         .expect("connecting without the saving face")
-        .with_events(std::sync::Arc::new(
-            cog_storage::postgres::event_log::EventLogStore::new(pool.clone(), "probe"),
-        ));
+        .with_events(common::event_store(&pool, "probe"));
     blind.judge_windows(&windows).await.expect("judging blind");
     let blind_cells = cells_in(&blind, stopped).await;
     assert!(
