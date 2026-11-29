@@ -48,11 +48,12 @@ PRIVATE_CHECKOUT = Path(
 )
 SHAPES_REPO = Path(os.environ.get("COGNEVA_SHAPES_REPO") or PRIVATE_CHECKOUT.parent / "cogneva")
 SHAPES_PATH = "crates/cogneva/tests/observability_alert_rule_contract_test.rs"
-# 名册的唯一读法：扫树上那几行自声明（不再有一份人写的表与它并排）。读法装在哪儿与要扫
-# 哪棵树是两件事：夹具里读法还是真的那一支，树换成假的（`COGNEVA_READINGS_DECLARED_READER`）。
+# 名册的唯一读法：扫树上那几行自声明（不再有一份人写的表与它并排）。读法住在**本仓**
+# `scripts/host/`（2026-11-29 随宿主读数搬进公开仓）；夹具里读法还是真的那一支，树换成
+# 假的（`COGNEVA_READINGS_DECLARED_READER`）。读私有仓那一份是搬仓前的形状，那里已经没有它。
 ROSTER_READER = Path(
     os.environ.get("COGNEVA_READINGS_DECLARED_READER")
-    or PRIVATE_CHECKOUT / "scripts/host/cogneva-readings-declared.sh"
+    or Path(__file__).resolve().parents[3] / "scripts/host/cogneva-readings-declared.sh"
 )
 
 BAND = re.compile(
