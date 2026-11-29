@@ -368,6 +368,7 @@ impl PromotionTrendReporter {
                 error!(error = %e, "Promotion trend report generation failed");
             }
             tokio::select! {
+                // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                 _ = tokio::time::sleep(interval) => {}
                 result = shutdown.changed() => {
                     if result.is_err() || *shutdown.borrow() {

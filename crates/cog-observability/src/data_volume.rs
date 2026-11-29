@@ -314,6 +314,7 @@ pub async fn run_data_volume_watch(
                     tokio::select! {
                         biased;
                         _ = shutdown.wait() => break,
+                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                         _ = ticker.tick() => {
                             // A failed walk yields a number that is too small, which can
                             // only silence the alert. The footprint keeps the last

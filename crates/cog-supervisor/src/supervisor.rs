@@ -934,6 +934,7 @@ impl Supervisor {
                 }
             };
             tokio::select! {
+                // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                 _ = health.tick() => {
                     cycle = cycle.saturating_add(1);
                     cog_core::ignore_lost!(this.event_tx.send(SupervisorEvent::Tick { timestamp: Utc::now(), cycle }));

@@ -222,6 +222,7 @@ impl AgentConsumer {
                         handled.insert(msg_id);
                     }
                 }
+                // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                 _ = backstop.tick() => {
                     match self
                         .reclaim_pending(&group_name, &mut handler, &mut handled)

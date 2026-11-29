@@ -691,6 +691,7 @@ impl cog_core::SystemPlugin for ObservabilityPlugin {
                         loop {
                             beat.beat();
                             tokio::select! {
+                                // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                                 _ = interval.tick() => {
                                     if let Err(e) = trace_migrator.run_migration().await {
                                         warn!("Trace tier migration failed: {}", e);
@@ -932,6 +933,7 @@ impl cog_core::SystemPlugin for ObservabilityPlugin {
                         loop {
                             beat.beat();
                             tokio::select! {
+                                // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                                 _ = ticker.tick() => {
                                     if !hold.may_act().await {
                                         continue;
@@ -1780,6 +1782,7 @@ async fn run_alert_bridge(
                 _ = stop.wait() => return,
                 // 收排在事件之前：事件风暴里它永远轮不到，而风暴正是行最多的时候。
                 // 它只是一句 UPDATE，插进来的延迟以毫秒计。
+                // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                 _ = sweep.tick() => BridgeWake::Sweep,
                 received = rx.recv() => BridgeWake::Event(Box::new(received)),
             }

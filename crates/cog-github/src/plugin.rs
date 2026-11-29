@@ -131,6 +131,7 @@ fn spawn_polling_loop(
                             info!(platform, "discovery polling loop shutting down");
                             return;
                         }
+                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                         _ = tokio::time::sleep(interval) => {}
                     }
                     // 每次动手前现问一次，不读续租任务的上一答：丢了角色的进程要在
@@ -179,6 +180,7 @@ fn spawn_staged_drain(
                     tokio::select! {
                         biased;
                         _ = stop.wait() => return,
+                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                         _ = interval.tick() => {}
                     }
                     // 策略门禁：ask 档等属主逐条确认（走 ContributionControl::flush_pending），
@@ -233,6 +235,7 @@ fn spawn_landing_watch(
                             info!("landing CI watch shutting down");
                             return;
                         }
+                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                         _ = ticker.tick() => {}
                     }
                     crate::landing::watch_landed(

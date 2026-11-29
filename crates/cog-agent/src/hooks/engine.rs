@@ -451,6 +451,7 @@ impl HookEngine {
                 let mut exec = std::pin::pin!(exec);
                 tokio::select! {
                     done = &mut exec => finish(done),
+                    // select-sleep: wall — 等=一次 hook 动作做完 / 等不到=过点只记一句、继续等 / 续跑=不适用：没有人取消它
                     _ = tokio::time::sleep(bound) => {
                         tracing::warn!(
                             hook = %hook_id,

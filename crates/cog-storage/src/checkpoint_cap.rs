@@ -206,6 +206,7 @@ impl CheckpointCap {
                 }
             }
             tokio::select! {
+                // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                 _ = tokio::time::sleep(LOOP_PERIOD) => {}
                 _ = shutdown.wait() => break,
             }

@@ -2403,6 +2403,7 @@ pub fn spawn_gitee_token_refresher(
                         tokio::select! {
                             biased;
                             _ = shutdown.wait() => return,
+                            // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                             _ = interval.tick() => {}
                         }
                         if let Err(e) = gitee_refresh_tick(refresh_threshold_secs, &metrics).await {

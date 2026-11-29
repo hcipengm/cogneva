@@ -351,6 +351,7 @@ pub async fn run_policy_evolution_loop(
                         // 日志之外同一处盖一格计数器：日志随 Pod 消失、也读不成时间序列，
                         // 而"这次采纳了 / 每轮都报证据不足 / 每轮都失败"是四个不同的事实。
                         // 写在日志之前、两支都写，回滚也盖——那一格的语义是"这一轮结束了"。
+                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                         _ = ticker.tick() => match driver.run_once().await {
                             Ok(outcome) => {
                                 driver.record_round(Some(&outcome)).await;

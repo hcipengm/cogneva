@@ -170,6 +170,7 @@ pub async fn run_infra_watch_loop(
                     tokio::select! {
                         biased;
                         _ = shutdown.wait() => break,
+                        // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                         _ = ticker.tick() => {
                             if !adopted {
                                 adopted = true;

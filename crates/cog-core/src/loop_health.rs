@@ -486,6 +486,7 @@ async fn supervise<F, Fut>(
             Some(signal) => tokio::select! {
                 biased;
                 _ = signal.wait() => return,
+                // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                 _ = tokio::time::sleep(wait) => {}
             },
             None => tokio::time::sleep(wait).await,

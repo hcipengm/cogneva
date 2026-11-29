@@ -3467,6 +3467,7 @@ impl RolloutExecutor {
         let status = loop {
             tokio::select! {
                 status = child.wait() => break status,
+                // select-sleep: pace — 一拍一次：那一支取消的是等待本身（读或 tick，重来即可），不是一段做了一半的活
                 _ = tokio::time::sleep(cog_core::progress::WATCH_TICK) => {
                     let now = (file_len(&out_path), file_len(&err_path));
                     if now != written {
