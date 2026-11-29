@@ -70,20 +70,29 @@ async fn the_change_account_rebuilds_from_its_judgements() {
     .execute(&pool)
     .await
     .expect("the account tables exist");
-    // 重建的重数那一步用迁移 069 的 SQL 函数；夹具按同一份迁移建它。
-    let function = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("migrations/postgres/069_change_ledger_priority_rank.up.sql"),
-    )
-    .expect("读 069");
-    // 069 里 CREATE TABLE 已经被上面的夹具覆盖，只取 CREATE OR REPLACE FUNCTION 那一段。
-    let fstart = function
-        .find("CREATE OR REPLACE FUNCTION")
-        .expect("069 里有函数");
-    sqlx::raw_sql(&function[fstart..])
-        .execute(&pool)
-        .await
-        .expect("the priority function exists");
+    // 重建的重数那一步用迁移里的 SQL 函数（069 起一条链，后一条 REPLACE 前一条）：
+    // 夹具按同一批迁移建它们，只取函数定义之后的那一段。
+    for file in [
+        "069_change_ledger_priority_rank.up.sql",
+        "070_change_ledger_block.up.sql",
+        "077_change_ledger_block_faces.up.sql",
+        "078_change_ledger_eval_block.up.sql",
+        "087_open_change_ledger_block.up.sql",
+    ] {
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("migrations/postgres")
+                .join(file),
+        )
+        .unwrap_or_else(|e| panic!("读 {file}: {e}"));
+        let fstart = text
+            .find("CREATE OR REPLACE FUNCTION")
+            .unwrap_or_else(|| panic!("{file} 里没有函数"));
+        sqlx::raw_sql(&text[fstart..])
+            .execute(&pool)
+            .await
+            .unwrap_or_else(|e| panic!("apply {file} 的函数: {e}"));
+    }
 
     let write = |i: i32, state: &'static str, at: &'static str| {
         let pool = pool.clone();
