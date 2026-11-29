@@ -1,3 +1,4 @@
+// file-axis: one-axis — 触发: `run`：同一个 supervisor 进程启动时一起拉起
 use std::sync::Arc;
 use std::time::Duration;
 

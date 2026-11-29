@@ -1,4 +1,5 @@
 //! principle: feedback_a_bounded_batch_taken_from_one_end_starves_its_own_tail
+// file-axis: one-axis — 触发: `spawn_bus` 与 `start_reconcile_ticker`：同一次记忆后端启动一起拉起，隔离配置变了它们一起改
 
 use std::collections::HashMap;
 use std::sync::Arc;

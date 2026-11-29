@@ -156,6 +156,12 @@ jobs:
       # Repo Conventions 与 Entry Scripts Lint 两格没有构建产物，按 4 记成未判。
       - name: Check the compile-discipline gate judges what it claims
         run: bash deploy/scripts/tests/compile-discipline.test.sh
+      # 文件拆分普查：判据是变更轴（人答），探针是运行实体；门与它的标本
+      # 都判公开树，所以住在这里而不是私有仓。
+      - name: Check the file-axis census judges what it claims
+        run: |
+          python3 -I deploy/scripts/check-file-axis-census.py
+          bash deploy/scripts/tests/file-axis-census.test.sh
       # 宿主读数聚合器与它的两个读取器：全是离线用例（生产者是临时脚本），不碰集群。
       - name: Check the host readings aggregator and its readers
         run: |

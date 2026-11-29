@@ -1,6 +1,6 @@
 # 剩下二十二条托管告警规则的证明，用 promtool 的真引擎跑真表达式。
 #
-# 输入取自现网真实读数（2026-10-29 20:3x 读 Prometheus）：文件尺寸普查两格 0、
+# 输入取自现网真实读数（2026-10-29 20:3x 读 Prometheus）：文件拆分普查这一拍量到 1、未答 0，
 # 六列表里 conn 与 slot 都是 green、原则载体落地缺口 0、十环三格 0、告警回写四格 0、
 # A2A 三格 0／0／1、快车道 30 秒、产品占比 0.722、记忆预算余量 625、
 # `must_green_flake_repeat_verdict=1`、面名三格 0。会响的格只把该动的那个数推过界。
@@ -14,14 +14,14 @@ rule_files:
   - rules.yaml
 evaluation_interval: 1m
 tests:
-  - name: 尺寸普查有文件没判过会响
+  - name: 拆分普查有文件没答过会响
     interval: 1m
     input_series:
-      - series: 'cogneva_file_size_census_unjudged{instance="cogneva",job="cogneva-host-readings",node="cogneva"}'
+      - series: 'cogneva_file_axis_census_unanswered{instance="cogneva",job="cogneva-host-readings",node="cogneva"}'
         values: '1x140'
     alert_rule_test:
       - eval_time: 135m
-        alertname: CognevaFileSizeCensusUnjudged
+        alertname: CognevaFileAxisCensusUnanswered
         exp_alerts:
           - exp_labels:
               instance: cogneva
@@ -31,14 +31,14 @@ tests:
               cogneva_io_managed: "true"
               cogneva_io_face: 变更管理
 
-  - name: 现网那一拍（没判过 0）不会响
+  - name: 现网那一拍（没答 0）不会响
     interval: 1m
     input_series:
-      - series: 'cogneva_file_size_census_unjudged{instance="cogneva",job="cogneva-host-readings",node="cogneva"}'
+      - series: 'cogneva_file_axis_census_unanswered{instance="cogneva",job="cogneva-host-readings",node="cogneva"}'
         values: '0x140'
     alert_rule_test:
       - eval_time: 135m
-        alertname: CognevaFileSizeCensusUnjudged
+        alertname: CognevaFileAxisCensusUnanswered
         exp_alerts: []
 
   - name: 六列表的 conn 列红了会响
