@@ -354,6 +354,30 @@ pub fn reached_ids(text: &str) -> Vec<String> {
     out
 }
 
+/// 属主豁免的那些条目（`已豁免`）：它们不在「这一批要做完」的范围内。
+///
+/// 与 [`reached_ids`] 分开而不是合成一个「算数了」的集合：豁免的一条**不是**一次
+/// 交付（理由见 `LedgerState::Exempt`），读数面要分得开。门的判据用它把开门之后
+/// 才被属主豁免的那几条从批次里摘掉——开门那一刻它们还是未落，豁免是之后的事实。
+pub fn exempt_ids(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if !is_ledger_row(line) {
+            continue;
+        }
+        let cells = cells_of(line);
+        if cells.len() < 5 {
+            continue;
+        }
+        if LedgerState::parse(cells.last().map(String::as_str).unwrap_or(""))
+            == Some(LedgerState::Exempt)
+        {
+            out.push(cells[0].clone());
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,6 +585,17 @@ mod tests {
         );
         assert!(!exempt.is_in_batch(), "豁免的一条还挂在批次里");
         assert_ne!(exempt.state, LedgerState::Reached, "把一次豁免读成一次交付");
+    }
+
+    /// 门的批次里那几条被属主豁免的，按台账现读的现算：开门时它们还是未落，
+    /// 豁免是之后才写下去的。
+    #[test]
+    fn exempt_ids_are_read_back_from_the_rows_that_say_so() {
+        let text = "| N25 | 到 | 现在 | 属主豁免：本账不跟踪 | 已豁免 |\n\
+                    | N26 | 到 | 现在 | — | 已落 |\n\
+                    | N27 | 到 | 现在 | 还差一处 | 未落 |";
+        assert_eq!(exempt_ids(text), vec!["N25".to_string()]);
+        assert_eq!(reached_ids(text), vec!["N26".to_string()]);
     }
 
     /// `已落` 只在差距为空时成立；带着差距的 `已落` 要按未完成读。

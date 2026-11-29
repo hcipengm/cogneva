@@ -569,6 +569,14 @@ fn gate_verdict() -> GateOutcome {
         cog_core::contract::ledger_item::reached_ids(&text)
             .into_iter()
             .collect();
+    // 开门那一刻进批的条目，之后可能被属主豁免（台账那一行写成 `已豁免`）：
+    // 豁免不是交付，但它也不是「这一批要做完」里的一条。少了这一格，一次属主
+    // 豁免会让每一推都永远红在「还有未完成待办」上，而唯一的出路是把豁免写成
+    // 已落——把没做的事读成一次交付。
+    let exempt: std::collections::HashSet<String> =
+        cog_core::contract::ledger_item::exempt_ids(&text)
+            .into_iter()
+            .collect();
     let item_touches = touches_by_id(&text);
 
     let tree = std::env::current_dir()
@@ -599,10 +607,19 @@ fn gate_verdict() -> GateOutcome {
         _ => return GateOutcome::Unreadable(format!("提交信息读不到（{base}..HEAD）")),
     };
     let bound = closed_batch_bound();
-    match judge_gate(&batch, &reached, &touched, &messages, &item_touches, bound) {
+    match judge_gate(
+        &batch,
+        &reached,
+        &exempt,
+        &touched,
+        &messages,
+        &item_touches,
+        bound,
+    ) {
         Ok(done) => GateOutcome::Allow(format!(
-            "ledger: 台账上 {} 条未完成待办，这一推 {} 条到了终态。",
+            "ledger: 台账这一批 {} 条（属主豁免 {} 条），这一推 {} 条到了终态。",
             batch.len(),
+            batch.iter().filter(|id| exempt.contains(*id)).count(),
             done
         )),
         Err(e) => GateOutcome::Refuse(e),
@@ -614,13 +631,17 @@ fn gate_verdict() -> GateOutcome {
 pub fn judge_gate(
     batch: &[String],
     reached: &std::collections::HashSet<String>,
+    exempt: &std::collections::HashSet<String>,
     touched: &[String],
     messages: &str,
     item_touches: &std::collections::HashMap<String, Vec<String>>,
     closed_bound: Option<usize>,
 ) -> Result<usize, String> {
     let done = batch.iter().filter(|id| reached.contains(*id)).count();
-    let untouched: Vec<&String> = batch.iter().filter(|id| !reached.contains(*id)).collect();
+    let untouched: Vec<&String> = batch
+        .iter()
+        .filter(|id| !reached.contains(*id) && !exempt.contains(*id))
+        .collect();
     if untouched.is_empty() {
         return Ok(done);
     }
@@ -1105,7 +1126,15 @@ mod tests {
         let batch = ids(&["N01", "N02"]);
         let reached = set(&["N01", "N02"]);
         assert_eq!(
-            judge_gate(&batch, &reached, &[], "", &Default::default(), None),
+            judge_gate(
+                &batch,
+                &reached,
+                &Default::default(),
+                &[],
+                "",
+                &Default::default(),
+                None
+            ),
             Ok(2)
         );
     }
@@ -1115,9 +1144,39 @@ mod tests {
     fn an_unfinished_row_that_is_not_named_is_refused_by_name() {
         let batch = ids(&["N01", "N02"]);
         let reached = set(&["N01"]);
-        let verdict = judge_gate(&batch, &reached, &[], "", &Default::default(), None).unwrap_err();
+        let verdict = judge_gate(
+            &batch,
+            &reached,
+            &Default::default(),
+            &[],
+            "",
+            &Default::default(),
+            None,
+        )
+        .unwrap_err();
         assert!(verdict.contains("N02"), "判词没点名：{verdict}");
         assert!(verdict.contains("Split:"), "判词没说修法：{verdict}");
+    }
+
+    /// 属主豁免的那几条是开门之后才写下的：门按台账现读的现算，豁免不是未完成，
+    /// 也不许逼着把豁免写成「已落」（那是把没做的事读成一次交付）。
+    #[test]
+    fn an_exempted_batch_item_is_not_an_unfinished_one() {
+        let batch = ids(&["N01", "N02"]);
+        let reached = set(&["N01"]);
+        let exempt = set(&["N02"]);
+        assert_eq!(
+            judge_gate(
+                &batch,
+                &reached,
+                &exempt,
+                &[],
+                "",
+                &Default::default(),
+                None
+            ),
+            Ok(1)
+        );
     }
 
     /// 点名了、理由也成立（第 3 条：只有这一批碰了不可回退的面）。
@@ -1130,6 +1189,7 @@ mod tests {
         let verdict = judge_gate(
             &batch,
             &reached,
+            &Default::default(),
             &touched,
             messages,
             &Default::default(),
@@ -1146,8 +1206,16 @@ mod tests {
         let touched = ids(&["deploy/helm/values.yaml"]);
         let item_touches = touches(&[("N02", &["migrations/postgres/127_x.up.sql"])]);
         let messages = "Split: 3 — N02 — 迁移要单独落地\n";
-        let verdict =
-            judge_gate(&batch, &reached, &touched, messages, &item_touches, None).unwrap_err();
+        let verdict = judge_gate(
+            &batch,
+            &reached,
+            &Default::default(),
+            &touched,
+            messages,
+            &item_touches,
+            None,
+        )
+        .unwrap_err();
         assert!(verdict.contains("两侧都碰"), "{verdict}");
     }
 
@@ -1161,6 +1229,7 @@ mod tests {
         let verdict = judge_gate(
             &batch,
             &reached,
+            &Default::default(),
             &touched,
             messages,
             &Default::default(),
@@ -1180,6 +1249,7 @@ mod tests {
         assert!(judge_gate(
             &batch,
             &reached,
+            &Default::default(),
             &[],
             messages,
             &Default::default(),
@@ -1187,12 +1257,22 @@ mod tests {
         )
         .is_err());
         // 量不到：不许当成读得完。
-        assert!(judge_gate(&batch, &reached, &[], messages, &Default::default(), None).is_err());
+        assert!(judge_gate(
+            &batch,
+            &reached,
+            &Default::default(),
+            &[],
+            messages,
+            &Default::default(),
+            None
+        )
+        .is_err());
         // 收过 1 条一批：2 条确实比它大。
         assert_eq!(
             judge_gate(
                 &batch,
                 &reached,
+                &Default::default(),
                 &[],
                 messages,
                 &Default::default(),
@@ -1208,14 +1288,40 @@ mod tests {
         let batch = ids(&["N01", "N02"]);
         let reached = set(&["N01"]);
         let vague = "Split: 2 — N02 — 失败了\n";
-        assert!(judge_gate(&batch, &reached, &[], vague, &Default::default(), None).is_err());
+        assert!(judge_gate(
+            &batch,
+            &reached,
+            &Default::default(),
+            &[],
+            vague,
+            &Default::default(),
+            None,
+        )
+        .is_err());
         let named = "Split: 2 — N02 — 与 crates/a/tests/x.rs 重叠\n";
         assert_eq!(
-            judge_gate(&batch, &reached, &[], named, &Default::default(), None),
+            judge_gate(
+                &batch,
+                &reached,
+                &Default::default(),
+                &[],
+                named,
+                &Default::default(),
+                None,
+            ),
             Ok(1)
         );
         let out_of_set = "Split: 5 — N02 — 随便\n";
-        assert!(judge_gate(&batch, &reached, &[], out_of_set, &Default::default(), None).is_err());
+        assert!(judge_gate(
+            &batch,
+            &reached,
+            &Default::default(),
+            &[],
+            out_of_set,
+            &Default::default(),
+            None,
+        )
+        .is_err());
     }
 
     /// 两条声明各自点名一样：并集算数，后一笔的窄声明不取消前一笔记的豁免。
@@ -1226,13 +1332,29 @@ mod tests {
         let messages = "Split: 2 — N02 — 与 crates/a/tests/x.rs 重叠\n\
                         Split: 2 — N03 — 与 crates/b/tests/y.rs 重叠\n";
         assert_eq!(
-            judge_gate(&batch, &reached, &[], messages, &Default::default(), None),
+            judge_gate(
+                &batch,
+                &reached,
+                &Default::default(),
+                &[],
+                messages,
+                &Default::default(),
+                None,
+            ),
             Ok(1)
         );
         // 并集漏一条时仍拒，并点名漏掉的那一条。
         let narrow = "Split: 2 — N02 — 与 crates/a/tests/x.rs 重叠\n";
-        let verdict =
-            judge_gate(&batch, &reached, &[], narrow, &Default::default(), None).unwrap_err();
+        let verdict = judge_gate(
+            &batch,
+            &reached,
+            &Default::default(),
+            &[],
+            narrow,
+            &Default::default(),
+            None,
+        )
+        .unwrap_err();
         assert!(verdict.contains("N03"), "{verdict}");
     }
 
@@ -1248,6 +1370,7 @@ mod tests {
         let verdict = judge_gate(
             &batch,
             &reached,
+            &Default::default(),
             &[],
             messages,
             &Default::default(),
