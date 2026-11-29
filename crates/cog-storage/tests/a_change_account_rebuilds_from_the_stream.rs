@@ -12,41 +12,10 @@ async fn the_change_account_rebuilds_from_its_judgements() {
     let url = database_url();
     let schema = own_schema(&url, "change_rebuild").await;
     let pool = schema_pool(&url, &schema).await;
-    // 这一族读 `change_ledger` 与它的侧表：按迁移建出真形状（手抄的列清单已经与真表
-    // 漂过两次，2026-11-29 实测缺 `title` / `delivered_rev`）。不用全套迁移：001 要
-    // `uuid-ossp` 扩展，而这一套用例的 schema 里没有装它。
-    common::apply_migration_files(
-        &pool,
-        &[
-            "117_event_stream.up.sql",
-            "119_event_payload_is_json.up.sql",
-            "129_event_envelope_position.up.sql",
-            "130_event_session_id.up.sql",
-            "143_event_attribute_columns.up.sql",
-            "028_change_ledger.up.sql",
-            "029_change_ledger_declared.up.sql",
-            "030_change_ledger_measured_rev.up.sql",
-            "038_change_ledger_retired.up.sql",
-            "039_change_ledger_unsettled_reason.up.sql",
-            "040_change_ledger_first_seen_rev.up.sql",
-            "041_change_ledger_retired_intake.up.sql",
-            "047_change_ledger_declared_priority.up.sql",
-            "052_change_ledger_events.up.sql",
-            "058_change_ledger_delivered_rev.up.sql",
-            "069_change_ledger_priority_rank.up.sql",
-            "070_change_ledger_block.up.sql",
-            "071_change_ledger_principle_block_backfill.up.sql",
-            "076_change_ledger_blocked.up.sql",
-            "077_change_ledger_block_faces.up.sql",
-            "078_change_ledger_eval_block.up.sql",
-            "087_open_change_ledger_block.up.sql",
-            "091_change_ledger_remeasure_intake.up.sql",
-            "114_change_ledger_sources.up.sql",
-            "121_change_ledger_two_states.up.sql",
-            "136_change_ledger_as_of_seq.up.sql",
-        ],
-    )
-    .await;
+    // 全部迁移：这一族读 `change_ledger` 与它的侧表，手抄的列清单已经与真表漂过两次
+    //（2026-11-29 实测缺 `title` / `delivered_rev`）。空库要能整套重放——那是
+    // `migrations_replay_on_an_empty_database_test` 已经判过的性质。
+    common::apply_all_migrations(&pool).await;
 
     let write = |i: i32, state: &'static str, at: &'static str| {
         let pool = pool.clone();
