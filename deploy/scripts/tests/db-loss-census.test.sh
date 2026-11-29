@@ -32,6 +32,11 @@ TSV
 cat >"$tmp/parts.tsv" <<'TSV'
 events
 TSV
+cat >"$tmp/tables.tsv" <<'TSV'
+orders
+audit_logs
+events
+TSV
 
 cat >"$fx/crates/x/src/lib.rs" <<'RS'
 // db-loss: orders.items_order_id_fkey — loss — 子行是父行的从属记录，父行被删即整件事被擦除；不丢会让容量撑不住
@@ -40,7 +45,8 @@ cat >"$fx/crates/x/src/lib.rs" <<'RS'
 RS
 
 run() { python3 -I "$fx/scripts/db-loss-census.py" --check \
-    --fks-file "$tmp/fks.tsv" --partitions-file "$tmp/parts.tsv" 2>&1; }
+    --fks-file "$tmp/fks.tsv" --partitions-file "$tmp/parts.tsv" \
+    --tables-file "$tmp/tables.tsv" 2>&1; }
 
 out=$(run); rc=$?
 ck_rc "带理由的有损与外键 keep ⇒ 0" 0 "$rc"
@@ -70,11 +76,22 @@ cat >"$fx/crates/x/src/lib.rs" <<'RS'
 // db-loss: orders.items_order_id_fkey — keep — 引用动作已改为 RESTRICT
 // db-loss: audit_logs.audit_logs_user_id_fkey — keep — 引用动作已改为 RESTRICT
 // db-loss: events — keep — 没有维护器摘分区
-// db-loss: gone.table_id_fkey — keep — 已经不在库里
+// db-loss: orders.gone_id_fkey — keep — 已经不在库里
 RS
 out=$(run); rc=$?
-ck_rc "判词比人口大 ⇒ 1" 1 "$rc"
-ck_has "点名那条判词" "gone.table_id_fkey" "$out"
+ck_rc "表在、判词指的约束不在 ⇒ 1" 1 "$rc"
+ck_has "点名那条判词" "orders.gone_id_fkey" "$out"
+
+# 表根本不在这一间库里（一次性测试库只有这一跑建过的表）：未判，单独数出来。
+sed -i '/orders.gone_id_fkey/d' "$fx/crates/x/src/lib.rs"
+cat >>"$fx/crates/x/src/lib.rs" <<'RS'
+// db-loss: ghost.ghost_id_fkey — keep — 这张表不在这间库里
+RS
+out=$(run); rc=$?
+ck_rc "表不在这一间库里 ⇒ 0（未判，不是红）" 0 "$rc"
+ck_has "单独数出未判的条数" "tables_absent_unjudged=1" "$out"
+ck_has "点名那张不在的表" "ghost.ghost_id_fkey" "$out"
+sed -i '/ghost.ghost_id_fkey/d' "$fx/crates/x/src/lib.rs"
 
 # 没有理由的判词当场拒绝。
 cat >"$fx/crates/x/src/lib.rs" <<'RS'

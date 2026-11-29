@@ -60,6 +60,14 @@ MARKER = re.compile(
 RECOVERABLE = ("不丢",)
 
 
+TABLES_SQL = """
+select table_name
+  from information_schema.tables
+ where table_schema = 'public'
+ order by 1
+"""
+
+
 def psql_rows(sql: str) -> list[list[str]]:
     cmd = os.environ.get("COGNEVA_DB_CENSUS_PSQL", "").strip()
     if cmd:
@@ -99,6 +107,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--fks-file")
     parser.add_argument("--partitions-file")
+    parser.add_argument("--tables-file")
     args = parser.parse_args(argv[1:])
 
     in_place = markers()
@@ -106,6 +115,13 @@ def main(argv: list[str]) -> int:
     partitions = (
         read_rows(args.partitions_file) if args.partitions_file else psql_rows(PARTITION_SQL)
     )
+    tables = {
+        row[0]
+        for row in (
+            read_rows(args.tables_file) if args.tables_file else psql_rows(TABLES_SQL)
+        )
+        if row
+    }
 
     problems: list[str] = []
     seen: set[str] = set()
@@ -148,14 +164,29 @@ def main(argv: list[str]) -> int:
             continue
         print("partition\t%s\tDROP\t%s\t%s" % (target, entry["disposition"], entry["reason"]))
 
+    # 表根本不在这一间库里（一次性测试库只有这一跑建过的表）：判词没有可判的现场，
+    # 记成「未判」并单独数出来，不冒充红，也不冒充 0 条未处置。
+    unjudged = []
     for target in in_place:
-        if target not in seen:
-            problems.append("判词 %s 在库的人口里找不到（判词不许比人口大）" % target)
+        if target in seen:
+            continue
+        table = target.split(".")[0]
+        if table not in tables:
+            unjudged.append(target)
+            continue
+        problems.append("判词 %s 在库的人口里找不到（判词不许比人口大）" % target)
 
     print(
-        "db-loss\tpopulation_fks=%d\tpopulation_partitions=%d\tmarkers=%d\tundisposed=%d"
-        % (len(fks), len(partitions), len(in_place), len(problems))
+        "db-loss\tpopulation_fks=%d\tpopulation_partitions=%d\tmarkers=%d"
+        "\ttables_absent_unjudged=%d\tundisposed=%d"
+        % (len(fks), len(partitions), len(in_place), len(unjudged), len(problems))
     )
+    if unjudged:
+        print(
+            "未判 %d 条（那张表不在这一间库里，判词没有可判的现场）：%s"
+            % (len(unjudged), ", ".join(unjudged)),
+            file=sys.stderr,
+        )
     if problems:
         print("未处置 %d 条：" % len(problems), file=sys.stderr)
         for problem in problems:
