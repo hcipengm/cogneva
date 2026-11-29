@@ -4835,6 +4835,7 @@ impl Default for UsageScanner {
 
 impl UsageScanner {
     /// 模型侧停在哪个词上；`None` 是这一通没有哪一帧报过。
+    #[allow(dead_code)] // 只被本文件的测试读
     fn finish_reason(&self) -> Option<&str> {
         self.finish_reason.as_deref()
     }

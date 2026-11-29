@@ -2163,7 +2163,7 @@ mod tests {
             .filter(|i| {
                 !i.get("instructions")
                     .and_then(|v| v.as_str())
-                    .map_or(false, |s| s.contains("fill `now`"))
+                    .is_some_and(|s| s.contains("fill `now`"))
             })
             .collect();
         assert_eq!(planned.len(), 3);
