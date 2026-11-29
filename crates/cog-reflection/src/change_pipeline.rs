@@ -3905,9 +3905,10 @@ impl ChangePipeline {
         self.apply_verification_env(&mut cmd);
 
         let id = format!("verification:{}", line);
-        let output = cog_core::progress::run_child_watched(cmd, &id)
-            .await
-            .map_err(|e| SFError::IO(format!("Failed to run {line}: {e}")))?;
+        let cog_core::progress::ChildOutcome::Exited(output) =
+            cog_core::progress::run_child_watched(cmd, &id)
+                .await
+                .map_err(|e| SFError::IO(format!("Failed to run {line}: {e}")))?;
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -4247,9 +4248,10 @@ impl ChangePipeline {
         .current_dir(workdir)
         .kill_on_drop(true);
         self.apply_verification_env(&mut cmd);
-        let output = cog_core::progress::run_child_watched(cmd, "verification:cargo-metadata")
-            .await
-            .ok()?;
+        let cog_core::progress::ChildOutcome::Exited(output) =
+            cog_core::progress::run_child_watched(cmd, "verification:cargo-metadata")
+                .await
+                .ok()?;
         if !output.status.success() {
             return None;
         }
@@ -4320,9 +4322,10 @@ impl ChangePipeline {
 
         let started = Instant::now();
         let id = format!("verification:{line}");
-        let output = cog_core::progress::run_child_watched(cmd, &id)
-            .await
-            .map_err(|e| SFError::IO(format!("Failed to run {line}: {e}")))?;
+        let cog_core::progress::ChildOutcome::Exited(output) =
+            cog_core::progress::run_child_watched(cmd, &id)
+                .await
+                .map_err(|e| SFError::IO(format!("Failed to run {line}: {e}")))?;
         if let Some(budget) = &self.budget {
             budget.record_run(
                 crate::verification_budget::KIND_TEST,

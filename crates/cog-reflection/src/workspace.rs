@@ -1395,9 +1395,10 @@ impl WorkspaceManager {
         if let Some(dir) = workdir {
             cmd.current_dir(dir);
         }
-        let out = cog_core::progress::run_child_watched(cmd, &format!("git {line}"))
-            .await
-            .map_err(|e| SFError::IO(format!("failed to run git: {e}")))?;
+        let cog_core::progress::ChildOutcome::Exited(out) =
+            cog_core::progress::run_child_watched(cmd, &format!("git {line}"))
+                .await
+                .map_err(|e| SFError::IO(format!("failed to run git: {e}")))?;
         if !out.status.success() {
             return Err(SFError::IO(format!(
                 "git {line} failed: {}{}",

@@ -723,7 +723,6 @@ impl PgeRoundtable {
             let task = task.clone();
             let prev_eval = prev_eval_ref.cloned();
             let prev_gen = prev_gen_ref.cloned();
-            let eval_history = eval_history.to_vec();
             let board = board.clone();
 
             let handle = tokio::spawn(async move {

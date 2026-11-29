@@ -4261,7 +4261,7 @@ impl MainlineDeployer {
             None => cog_core::progress::run_child_watched(cmd, &id).await,
         }
         .map_err(|e| SFError::IO(format!("failed to run {program}: {e}")))?;
-        let output = outcome;
+        let cog_core::progress::ChildOutcome::Exited(output) = outcome;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let stdout = String::from_utf8_lossy(&output.stdout);

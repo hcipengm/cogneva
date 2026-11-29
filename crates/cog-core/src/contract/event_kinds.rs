@@ -125,75 +125,8 @@ pub fn kinds_of(aggregate: &str) -> Option<&'static [&'static str]> {
 ///
 /// 只认第 1 版：加一版时这里加一行，读侧才敢按新形状解码。读不懂的版本由读侧标
 /// `undecodable`，原文留在库里——不猜、不丢。
-
 pub fn payload_version_is_readable(kind: &str, version: i32) -> bool {
     version == 1 && crate::is_known_kind(kind)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 族表是一张划分：闭集里每个词恰好出现一次，没有词被两个族认领。
-    #[test]
-    fn the_families_partition_the_closed_set() {
-        let mut seen: Vec<&str> = Vec::new();
-        for family in KIND_FAMILIES {
-            for kind in family.kinds {
-                assert!(
-                    !seen.contains(kind),
-                    "{kind} 被两个族认领：{:?}",
-                    aggregate_of(kind)
-                );
-                assert!(
-                    crate::is_known_kind(kind),
-                    "{kind} 不在闭集里，族表不该先于闭集多一个词"
-                );
-                assert_eq!(aggregate_of(kind), family.aggregate);
-                seen.push(kind);
-            }
-        }
-        let mut closed: Vec<&str> = crate::KINDS.to_vec();
-        closed.sort_unstable();
-        seen.sort_unstable();
-        assert_eq!(seen, closed, "族表与闭集不是同一组词");
-    }
-
-    /// 两套写法问同一族时拿到同一张词表：只查旧词的读者看不到新写的那一步。
-    #[test]
-    fn both_spellings_are_read_as_one_family() {
-        assert_eq!(
-            kinds_of("task"),
-            Some(["task_defined", "task_transition", "task"].as_slice())
-        );
-        assert_eq!(aggregate_of("task_transition"), "task");
-        assert_eq!(aggregate_of("task"), "task");
-        assert_eq!(aggregate_of("employee_number_allocated"), "employee");
-        assert_eq!(aggregate_of("employee"), "employee");
-        assert_eq!(kinds_of("no_such_family"), None);
-        assert_eq!(aggregate_of("no_such_kind"), "no_such_kind");
-    }
-
-    /// 版本函数：这一版只认第 1 版，且只对闭集里的词作数。
-    #[test]
-    fn the_readable_versions_are_named() {
-        assert!(payload_version_is_readable("task", 1));
-        assert!(payload_version_is_readable("task_defined", 1));
-        assert!(!payload_version_is_readable("task", 2));
-        assert!(!payload_version_is_readable("no_such_kind", 1));
-    }
-}
-
-/// 一类事件「谁在写、谁在读」的普查行。
-pub struct EventClassRow {
-    /// `KINDS` 里的那个词。
-    pub kind: &'static str,
-    /// 生产里的写者：写成树里的一个路径；`None` 是这一类还没有写者。
-    pub writer: Option<&'static str>,
-    /// 生产里的读者：写成树里的一个路径；`None` 是这一类还没有读面。
-    pub reader: Option<&'static str>,
-    /// 写者或读者缺席时，为什么；两边都在时可以为空。
-    pub why: &'static str,
 }
 
 /// 每一类事件的写者与读者。判据在
@@ -201,6 +134,7 @@ pub struct EventClassRow {
 ///
 /// 缺席比在场更需要写下来：一类没有人写、或没有人读，读这件事的人不该去数表，
 /// 而该在这一行读到「还没有」和原因。
+
 pub const EVENT_CLASS_CENSUS: &[EventClassRow] = &[
     EventClassRow {
         kind: "employee_number_allocated",
@@ -383,3 +317,69 @@ pub const EVENT_CLASS_CENSUS: &[EventClassRow] = &[
         why: "读面是另一棵树里的宿主读数（`cogneva-storage-pressure-reading.sh`），不在本仓树里",
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 族表是一张划分：闭集里每个词恰好出现一次，没有词被两个族认领。
+    #[test]
+    fn the_families_partition_the_closed_set() {
+        let mut seen: Vec<&str> = Vec::new();
+        for family in KIND_FAMILIES {
+            for kind in family.kinds {
+                assert!(
+                    !seen.contains(kind),
+                    "{kind} 被两个族认领：{:?}",
+                    aggregate_of(kind)
+                );
+                assert!(
+                    crate::is_known_kind(kind),
+                    "{kind} 不在闭集里，族表不该先于闭集多一个词"
+                );
+                assert_eq!(aggregate_of(kind), family.aggregate);
+                seen.push(kind);
+            }
+        }
+        let mut closed: Vec<&str> = crate::KINDS.to_vec();
+        closed.sort_unstable();
+        seen.sort_unstable();
+        assert_eq!(seen, closed, "族表与闭集不是同一组词");
+    }
+
+    /// 两套写法问同一族时拿到同一张词表：只查旧词的读者看不到新写的那一步。
+    #[test]
+    fn both_spellings_are_read_as_one_family() {
+        assert_eq!(
+            kinds_of("task"),
+            Some(["task_defined", "task_transition", "task"].as_slice())
+        );
+        assert_eq!(aggregate_of("task_transition"), "task");
+        assert_eq!(aggregate_of("task"), "task");
+        assert_eq!(aggregate_of("employee_number_allocated"), "employee");
+        assert_eq!(aggregate_of("employee"), "employee");
+        assert_eq!(kinds_of("no_such_family"), None);
+        assert_eq!(aggregate_of("no_such_kind"), "no_such_kind");
+    }
+
+    /// 版本函数：这一版只认第 1 版，且只对闭集里的词作数。
+    #[test]
+    fn the_readable_versions_are_named() {
+        assert!(payload_version_is_readable("task", 1));
+        assert!(payload_version_is_readable("task_defined", 1));
+        assert!(!payload_version_is_readable("task", 2));
+        assert!(!payload_version_is_readable("no_such_kind", 1));
+    }
+}
+
+/// 一类事件「谁在写、谁在读」的普查行。
+pub struct EventClassRow {
+    /// `KINDS` 里的那个词。
+    pub kind: &'static str,
+    /// 生产里的写者：写成树里的一个路径；`None` 是这一类还没有写者。
+    pub writer: Option<&'static str>,
+    /// 生产里的读者：写成树里的一个路径；`None` 是这一类还没有读面。
+    pub reader: Option<&'static str>,
+    /// 写者或读者缺席时，为什么；两边都在时可以为空。
+    pub why: &'static str,
+}
