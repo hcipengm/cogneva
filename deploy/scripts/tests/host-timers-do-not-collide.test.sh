@@ -111,7 +111,12 @@ for script in "${repo}"/deploy/scripts/install-*.sh; do
     [ -e "${script}" ] || continue
     installers=$((installers + 1))
     name="$(basename "${script}" .sh)"
-    grep -q '\.timer' "${script}" || fail "${name} 装的东西里没有 timer，这条门把它当成了定时任务来源——先确认它是不是不该在这里"
+    # 不写 `.timer` 的安装脚本不是定时任务来源（例如常驻的读数聚合器：它自己是长驻
+    # 服务，排期在进程里）。判据按签名认，不按名单：写定时器的脚本一定会提到 `.timer`。
+    if ! grep -q '\.timer' "${script}"; then
+        echo "note  - ${name} 不写 .timer（常驻服务），不进排期表"
+        continue
+    fi
 
     if grep -q 'COGNEVA_INSTALL_RENDER_ONLY' "${script}"; then
         out="${work}/${name}"
