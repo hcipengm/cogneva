@@ -122,11 +122,251 @@ pub async fn run(events: Option<std::sync::Arc<dyn cog_core::RoundEvents>>) -> i
         Some("editing") => editing(),
         Some("stop-gate") => stop_gate(),
         Some("compiled") => compiled(),
+        Some("edit") => edit(),
         Some(other) => {
-            eprintln!("ledger: 不认识的动作 `{other}`（今天有 `status`、`next`、`open [--batch S19,S20]`、`close`、`gate`、`editing`、`stop-gate` 与 `compiled`）");
+            eprintln!("ledger: 不认识的动作 `{other}`（今天有 `status`、`next`、`open [--batch S19,S20]`、`close`、`gate`、`editing`、`stop-gate`、`compiled` 与 `edit <ID> --status <未落|已落|已豁免> [--gap <差距>]`）");
             2
         }
     }
+}
+
+/// `cogneva ledger edit <ID> --status <未落|已落|已豁免> [--gap <差距>] [--file <台账>]`
+/// 的进程入口。
+pub fn edit() -> i32 {
+    edit_args(std::env::args().skip(3).collect())
+}
+
+/// 单行编辑：只改被点名的那一条记录，其余字节原样。
+///
+/// 这是从前 `scripts/operator/operator-row-edit.sh` 那一格的能力，落进命令面：
+/// 台账与宿主面共用一棵树、几个人同时在写，整份读回再整份写回会把别人几秒前的
+/// 原地编辑静默抹掉（没有冲突、没有 reject，他的改动只是「从来不存在」）。所以这里
+/// 只做四件事，每一件都能单独判：
+///
+/// 1. 按**五格行**定位：第一格等于 id、且恰好五格；零条与孪生多条都拒（一条记录
+///    只有一个状态，孪生时改哪一条都是猜）。
+/// 2. 写之前用 `LedgerItem` 的同一套谓词判结果：状态词闭集、已落要求差距为空
+///    （`EMPTY_GAP`）、没落要求差距非空。判红就整笔放弃，盘上仍是原样。
+/// 3. 落盘之前再读一次盘，与第一次读到的**字节**不同就放弃（exit 4）——不说
+///    「谁的改动更新」，那需要写者的意图，盘上没有。
+/// 4. 同目录临时文件 + `rename`，读者不会读到半份表；`｜ touches: …` 后缀原样保留。
+///
+/// 退出码：0 写入完成 / 2 用法不对、台账读不到、没有这一条或有孪生 / 4 读之后
+/// 盘上变过（放弃）。
+pub fn edit_args(args: Vec<String>) -> i32 {
+    match edit_outcome(&args) {
+        Ok(summary) => {
+            println!("{summary}");
+            0
+        }
+        Err((code, message)) => {
+            eprintln!("ledger edit: {message}");
+            code
+        }
+    }
+}
+
+fn md_cells(line: &str) -> Vec<String> {
+    line.trim()
+        .trim_matches('|')
+        .split('|')
+        .map(|cell| cell.trim().to_string())
+        .collect()
+}
+
+/// 差距那一格里的 `｜ touches: …` 后缀：它属于这一条记录，不属于差距。
+fn split_gap_suffix(cell: &str) -> (String, String) {
+    if let Some(at) = cell.find('｜') {
+        let rest = &cell[at..];
+        if rest
+            .trim_start_matches('｜')
+            .trim_start()
+            .starts_with("touches:")
+        {
+            return (cell[..at].trim().to_string(), rest.to_string());
+        }
+    }
+    (cell.trim().to_string(), String::new())
+}
+
+fn edit_outcome(args: &[String]) -> Result<String, (i32, String)> {
+    use cog_core::contract::ledger_item::{LedgerState, EMPTY_GAP};
+
+    let mut id: Option<String> = None;
+    let mut status: Option<String> = None;
+    let mut gap: Option<String> = None;
+    let mut file: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--status" if i + 1 < args.len() => {
+                status = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--gap" if i + 1 < args.len() => {
+                gap = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--file" if i + 1 < args.len() => {
+                file = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            flag @ "--status" | flag @ "--gap" | flag @ "--file" => {
+                return Err((2, format!("`{flag}` 缺一个值")));
+            }
+            other if other.starts_with("--") => {
+                return Err((2, format!("不认识的参数 `{other}`")));
+            }
+            other if id.is_none() => {
+                id = Some(other.to_string());
+                i += 1;
+            }
+            other => return Err((2, format!("多出来的一格 `{other}`"))),
+        }
+    }
+    let id = id.ok_or((
+        2,
+        "要点名改哪一条：`cogneva ledger edit <ID> --status <词>`".to_string(),
+    ))?;
+    let word = status.ok_or((
+        2,
+        "要给新状态：`--status 未落|已落|已豁免`（没有它这一笔要改成什么就没人说）".to_string(),
+    ))?;
+    let new_state = LedgerState::parse(word.trim()).ok_or((
+        2,
+        format!("状态词不在闭集里：`{word}`（只有 未落 / 已落 / 已豁免）"),
+    ))?;
+    let path = match file {
+        Some(path) => path,
+        None => ledger_path().map_err(|error| (2, error))?,
+    };
+    let before = std::fs::read_to_string(&path)
+        .map_err(|error| (2, format!("台账读不到 {}：{error}", path.display())))?;
+    let hits: Vec<usize> = before
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| {
+            line.trim_start().starts_with('|')
+                && md_cells(line).first().map(String::as_str) == Some(id.as_str())
+        })
+        .map(|(number, _)| number)
+        .collect();
+    if hits.is_empty() {
+        return Err((2, format!("台账里没有 `{id}` 这一条")));
+    }
+    if hits.len() > 1 {
+        return Err((
+            2,
+            format!(
+                "`{id}` 有 {} 条同名记录（行 {}）：一条记录只有一个状态，改哪一条都是猜",
+                hits.len(),
+                hits.iter()
+                    .map(|n| (n + 1).to_string())
+                    .collect::<Vec<_>>()
+                    .join("、")
+            ),
+        ));
+    }
+    let number = hits[0];
+    let mut lines: Vec<String> = before.lines().map(str::to_string).collect();
+    let cells = md_cells(&lines[number]);
+    if cells.len() != 5 {
+        return Err((
+            2,
+            format!(
+                "`{id}` 这一行有 {} 格，不是五格台账行（旧三格行先补成五格再改）",
+                cells.len()
+            ),
+        ));
+    }
+    let old_state = LedgerState::parse(cells[4].trim()).ok_or((
+        2,
+        format!(
+            "`{id}` 的状态词 `{}` 不在闭集里：这一行先修好再改",
+            cells[4]
+        ),
+    ))?;
+    let (old_gap, suffix) = split_gap_suffix(&cells[3]);
+    let new_gap = match gap.as_deref().map(str::trim) {
+        Some(given) => given.to_string(),
+        None if new_state == LedgerState::Reached => "—".to_string(),
+        None => old_gap.clone(),
+    };
+    if new_state == LedgerState::Reached && !EMPTY_GAP.contains(&new_gap.as_str()) {
+        return Err((
+            2,
+            format!("已落要求差距为空（`—`）：现在写的是「{new_gap}」——没做完就先别标已落"),
+        ));
+    }
+    if new_state != LedgerState::Reached && EMPTY_GAP.contains(&new_gap.as_str()) {
+        return Err((
+            2,
+            format!("{} 的行要写差距（还缺什么）：现在差距是空的", word.trim()),
+        ));
+    }
+    let mut new_cells = cells.clone();
+    new_cells[3] = if suffix.is_empty() {
+        new_gap.clone()
+    } else {
+        format!("{new_gap} {suffix}")
+    };
+    new_cells[4] = new_state.as_str().to_string();
+    lines[number] = format!("| {} |", new_cells.join(" | "));
+    let mut after = lines.join("\n");
+    if before.ends_with('\n') {
+        after.push('\n');
+    }
+    let items = cog_core::contract::ledger_item::parse_md(&after)
+        .map_err(|error| (5, format!("改完这一行台账读不成：{error}（盘上仍是原样）")))?;
+    let reads_back = items
+        .iter()
+        .any(|item| item.id == id && item.state == new_state)
+        || (new_state == LedgerState::Reached
+            && cog_core::contract::ledger_item::reached_ids(&after).contains(&id));
+    if !reads_back {
+        return Err((
+            5,
+            format!(
+                "改完之后 `{id}` 读不回 {}：这一笔没有生效，盘上仍是原样",
+                new_state.as_str()
+            ),
+        ));
+    }
+    if let Ok(hook) = std::env::var("COGNEVA_LEDGER_EDIT_BEFORE_WRITE") {
+        let _ = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&hook)
+            .status();
+    }
+    let on_disk = std::fs::read_to_string(&path)
+        .map_err(|error| (2, format!("台账读不到 {}：{error}", path.display())))?;
+    if on_disk != before {
+        return Err((
+            4,
+            format!(
+                "{} 在读完之后变过（别人的原地编辑）：这一笔放弃，盘上是他写的那一份",
+                path.display()
+            ),
+        ));
+    }
+    let temp = path.with_file_name(format!(
+        ".{}.edit-{}",
+        path.file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "ledger".to_string()),
+        std::process::id()
+    ));
+    std::fs::write(&temp, after.as_bytes())
+        .map_err(|error| (2, format!("写不进 {}：{error}", temp.display())))?;
+    std::fs::rename(&temp, &path)
+        .map_err(|error| (2, format!("换不进 {}：{error}", path.display())))?;
+    Ok(format!(
+        "{id} {} -> {}（行 {}，差距：{}）",
+        old_state.as_str(),
+        new_state.as_str(),
+        number + 1,
+        new_gap
+    ))
 }
 
 /// `cogneva ledger gate`：推之前的那一问——这一轮开门时钉下的那一批，做完了没有。
@@ -1398,6 +1638,102 @@ mod tests {
         assert!(decide(0, false, None, "abc").contains("还没有这棵树的编译账"));
         assert!(decide(0, false, Some("old"), "new").contains("编译一次"));
         assert!(decide(0, false, Some("same"), "same").starts_with("推"));
+    }
+
+    fn scratch_ledger(name: &str, body: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("cogneva-ledger-edit-{name}-{}", std::process::id()));
+        cog_core::ignore_lost!(std::fs::create_dir_all(&dir));
+        let path = dir.join("ledger.md");
+        std::fs::write(&path, body).expect("写不出临时台账");
+        path
+    }
+
+    fn edit(path: &std::path::Path, tail: &[&str]) -> i32 {
+        let mut args = vec!["--file".to_string(), path.display().to_string()];
+        args.extend(tail.iter().map(|s| s.to_string()));
+        edit_args(args)
+    }
+
+    /// 只改点名的那一条：前后两条逐字节不动，`｜ touches: …` 后缀跟着这一条走。
+    #[test]
+    fn an_edit_touches_one_record_and_leaves_the_rest_byte_identical() {
+        let body = "\
+| N1 | 终态一 | 现在一 | 差距一 ｜ touches: a.rs | 未落 |
+| N2 | 终态二 | 现在二 | 差距二 ｜ touches: b.rs | 未落 |
+| N3 | 终态三 | 现在三 | — ｜ touches: c.rs | 已落 |
+";
+        let path = scratch_ledger("one", body);
+        let code = edit(&path, &["N2", "--status", "已落"]);
+        assert_eq!(code, 0);
+        let after = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = after.lines().collect();
+        assert_eq!(
+            lines[0],
+            "| N1 | 终态一 | 现在一 | 差距一 ｜ touches: a.rs | 未落 |"
+        );
+        assert_eq!(
+            lines[2],
+            "| N3 | 终态三 | 现在三 | — ｜ touches: c.rs | 已落 |"
+        );
+        assert_eq!(
+            lines[1],
+            "| N2 | 终态二 | 现在二 | — ｜ touches: b.rs | 已落 |"
+        );
+        assert!(cog_core::contract::ledger_item::reached_ids(&after).contains(&"N2".to_string()));
+    }
+
+    /// 孪生两条同 id：改哪一条都是猜，整笔拒，盘上原样。
+    #[test]
+    fn a_duplicate_id_is_refused_and_the_file_is_left_alone() {
+        let body = "\
+| N1 | 终态 | 现在 | 差距 ｜ touches: a.rs | 未落 |
+| N1 | 终态 | 现在 | 差距 ｜ touches: b.rs | 未落 |
+";
+        let path = scratch_ledger("twin", body);
+        assert_eq!(edit(&path, &["N1", "--status", "已落"]), 2);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+    }
+
+    /// 谓词与 `LedgerItem` 同一套：已落要空差距，没落要有差距，状态词在闭集里，
+    /// 旧的三格行不收。四种坏法各自拒，盘上原样。
+    #[test]
+    fn the_shape_predicates_refuse_before_anything_is_written() {
+        let body = "\
+| N1 | 终态 | 现在 | 差距 ｜ touches: a.rs | 未落 |
+";
+        let path = scratch_ledger("shape", body);
+        assert_eq!(edit(&path, &["N1", "--status", "已落", "--gap", "还差"]), 2);
+        assert_eq!(edit(&path, &["N1", "--status", "已豁免"]), 2);
+        assert_eq!(edit(&path, &["N1", "--status", "done"]), 2);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        let old = "\
+| N2 | 旧格式 | 未落 | 判据 ｜ touches: b.rs |
+";
+        let path = scratch_ledger("three", old);
+        assert_eq!(edit(&path, &["N2", "--status", "已落"]), 2);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+    }
+
+    /// 读完之后盘上被别处改过：放弃这一笔，盘上留的是对方那一份。
+    #[test]
+    fn a_file_that_changed_after_the_read_is_not_overwritten() {
+        let body = "\
+| N1 | 终态 | 现在 | 差距 ｜ touches: a.rs | 未落 |
+";
+        let path = scratch_ledger("raced", body);
+        let hook = format!(
+            "printf '| N9 | 别人 | 现在 | 差距 | 未落 |\\n' >> '{}'",
+            path.display()
+        );
+        // SAFETY: 测试进程单线程跑这一格，环境变量不跨用例共享（名字带用例自己的路径）。
+        std::env::set_var("COGNEVA_LEDGER_EDIT_BEFORE_WRITE", &hook);
+        let code = edit(&path, &["N1", "--status", "已落"]);
+        std::env::remove_var("COGNEVA_LEDGER_EDIT_BEFORE_WRITE");
+        assert_eq!(code, 4);
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(after.contains("| N1 | 终态 | 现在 | 差距 ｜ touches: a.rs | 未落 |"));
+        assert!(after.contains("| N9 | 别人"));
     }
 }
 
