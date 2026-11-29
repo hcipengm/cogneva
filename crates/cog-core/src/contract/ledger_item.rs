@@ -86,7 +86,11 @@ impl LedgerState {
 pub const ITEM_INPUT_KEY: &str = "ledger_item";
 
 /// 差距那一格里表示「没有差距」的那几个写法。破折号是排版，不是缺什么。
-const EMPTY_GAP: [&str; 4] = ["", "—", "-", "–"];
+///
+/// 公开是因为单行编辑入口（`cogneva ledger edit`）要在**写之前**用同一条规则判
+/// 「已落必须空、没落必须非空」；它若自己列一份破折号，两边迟早对同一条记录给出
+/// 相反的判词。
+pub const EMPTY_GAP: [&str; 4] = ["", "—", "-", "–"];
 
 /// 一条待办。字段与台账的五格一一对应。
 #[derive(
