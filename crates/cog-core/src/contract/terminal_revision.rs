@@ -58,8 +58,7 @@ pub fn apply_revisions(
     for item in items.iter_mut() {
         if let Some(revision) = revisions
             .iter()
-            .filter(|revision| revision.item_id == item.id)
-            .next_back()
+            .rfind(|revision| revision.item_id == item.id)
         {
             if item.terminal != revision.terminal {
                 item.terminal = revision.terminal.clone();

@@ -1078,7 +1078,7 @@ impl EventPayload {
                 source,
             } => Parts {
                 subject_kind: "build".into(),
-                subject_id: format!("{source}"),
+                subject_id: source.to_string(),
                 // 一次计划挂在产出它的那一趟上：`source` 是钩子还是推送前的门。
                 unit_of_work: format!("build-plan:{source}"),
                 step: "planned".into(),

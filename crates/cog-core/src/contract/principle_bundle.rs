@@ -63,14 +63,13 @@ pub fn paths_in(text: &str) -> Vec<String> {
             || matches!(c, '`' | '\'' | '"' | ',' | '(' | ')' | ':')
             || matches!(c, '，' | '、' | '；' | '。' | '：' | '（' | '）')
     }) {
-        let token = token.trim_end_matches(|c: char| c == '.' || c == ';');
-        if token.starts_with("crates/")
+        let token = token.trim_end_matches(['.', ';']);
+        if (token.starts_with("crates/")
             || token.starts_with("deploy/")
-            || token.starts_with("scripts/")
+            || token.starts_with("scripts/"))
+            && !out.iter().any(|seen| seen == token)
         {
-            if !out.iter().any(|seen| seen == token) {
-                out.push(token.to_string());
-            }
+            out.push(token.to_string());
         }
     }
     out
