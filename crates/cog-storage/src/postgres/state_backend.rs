@@ -228,9 +228,6 @@ CREATE INDEX IF NOT EXISTS idx_task_defined_venue
 CREATE INDEX IF NOT EXISTS idx_task_defined_workspace_task_rev
             ON task_defined (workspace_id, task_id, rev DESC)
 ;
-CREATE INDEX IF NOT EXISTS idx_task_transition_task_seq_state
-            ON task_transition (task_id, seq DESC) INCLUDE (to_state)
-;
 -- Which person's daily allowance a task's spend lands on is asked once per
 -- proxied call, so it is an index and not a scan.
 CREATE INDEX IF NOT EXISTS idx_task_defined_submitted_by
@@ -269,6 +266,9 @@ CREATE TABLE IF NOT EXISTS task_transition (
                                         '{task_status:running}', '{task_status:completed}',
                                         '{task_status:failed}', '{task_status:cancelled}'))
             )
+;
+CREATE INDEX IF NOT EXISTS idx_task_transition_task_seq_state
+            ON task_transition (task_id, seq DESC) INCLUDE (to_state)
 ;
 CREATE INDEX IF NOT EXISTS idx_task_transition_at
             ON task_transition(at)
