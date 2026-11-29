@@ -1,4 +1,5 @@
 # cogneva eval case subset -- drawn once and archived; a run reads this file, it never redraws
+# hand-table: fixed — 抽一次就归档的评测子集（seed 20261011，40 例），运行读它、从不重抽
 # seed	20261011
 # size	40
 # one line per case: benchmark<TAB>case id
