@@ -15,7 +15,12 @@ root=$(git rev-parse --show-toplevel)
 gate="$root/deploy/scripts/check-compile-discipline.sh"
 bin="${COGNEVA_BIN:-$root/target/debug/cogneva}"
 [ -f "$gate" ] || { echo "FAIL: 门脚本不在：$gate" >&2; exit 1; }
-[ -x "$bin" ] || { echo "FAIL: 平台二进制不在：$bin" >&2; exit 1; }
+# 这一格判的是**平台二进制**里的那道门。没有二进制时它没东西可判——退 4，让跑它的
+# 人按「这一格只在有构建产物的宿主上判」记下来（check-entry-scripts.sh 的 4 那一支），
+# 而不是把「这台机器没编译过」报成一条与改动无关的红（2026-11-29 CI：Repo Conventions
+# 与 Entry Scripts Lint 两格都红在这里）。真正判它的地方是 `test` 作业——那里二进制
+# 由 `cargo test` 建出来。
+[ -x "$bin" ] || { echo "没判：平台二进制不在：$bin（这一格需要构建产物，test 作业里判）"; exit 4; }
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
