@@ -36,6 +36,7 @@ const REJECTED_KIND: &str = "change_rejected";
 /// 这一条变更自己的全部事件种类。投影只在它们里面找「最后一条」。
 /// 一条候选写进载荷的字段。目录在 `cog_observability::event_stream::PAYLOAD_CATALOG`，
 /// 由测试对账：这里多一个键或少一个键都会红——载荷存 text，没有类型能替人记住它有什么。
+#[allow(dead_code)] // 只被本文件的测试读；生产路径直接用契约层那一份
 fn candidate_attributes(candidate: &ChangeCandidate) -> serde_json::Value {
     // 键名只在一处：契约层的那一份，写者与读者共用。
     cog_core::candidate_attributes(candidate)

@@ -134,7 +134,6 @@ pub fn payload_version_is_readable(kind: &str, version: i32) -> bool {
 ///
 /// 缺席比在场更需要写下来：一类没有人写、或没有人读，读这件事的人不该去数表，
 /// 而该在这一行读到「还没有」和原因。
-
 pub const EVENT_CLASS_CENSUS: &[EventClassRow] = &[
     EventClassRow {
         kind: "employee_number_allocated",

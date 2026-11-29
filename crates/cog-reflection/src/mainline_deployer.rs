@@ -9764,7 +9764,7 @@ impl MainlineDeployer {
             .unwrap_or(self.cfg.cargo_build_jobs as u64)
             .to_string();
         let version_id = self.git_version_id(rev).await?;
-        let cmdline = format!("cargo build --release --bin cogneva (jobs={jobs})");
+        let _cmdline = format!("cargo build --release --bin cogneva (jobs={jobs})");
         // CARGO_HOME 换 PVC 后，镜像 /usr/local/cargo/config.toml 里的 sparse
         // 镜像配置（受限网络构建注入）不会自动继承；缺失会直连 crates.io，
         // 家庭网络上索引拉取极慢。一次性把镜像内配置带到 PVC。
