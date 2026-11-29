@@ -349,17 +349,14 @@ fn edit_outcome(args: &[String]) -> Result<String, (i32, String)> {
             ),
         ));
     }
-    let temp = path.with_file_name(format!(
-        ".{}.edit-{}",
-        path.file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| "ledger".to_string()),
-        std::process::id()
-    ));
-    std::fs::write(&temp, after.as_bytes())
-        .map_err(|error| (2, format!("写不进 {}：{error}", temp.display())))?;
-    std::fs::rename(&temp, &path)
-        .map_err(|error| (2, format!("换不进 {}：{error}", path.display())))?;
+    // 整份替换只走 `cog_core::atomic_write` 一条实现：临时名、权限、fsync 与 rename
+    // 的次序都在它里面。台账不能重算，所以选断电也成立的那一档。
+    cog_core::atomic_write::write_bytes(
+        &path,
+        after.as_bytes(),
+        cog_core::atomic_write::Durability::SurvivesPowerLoss,
+    )
+    .map_err(|error| (2, format!("写不进 {}：{error}", path.display())))?;
     Ok(format!(
         "{id} {} -> {}（行 {}，差距：{}）",
         old_state.as_str(),

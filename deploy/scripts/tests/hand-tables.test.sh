@@ -2,8 +2,8 @@
 # `scripts/gates/check-hand-tables.py` 的离线标本：人口现扫、交代两种形态、归档整片跳过。
 set -uo pipefail
 
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-gate="$here/../check-hand-tables.py"
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+gate="$repo/deploy/scripts/check-hand-tables.py"
 [ -f "$gate" ] || { echo "FAIL: 门不在：$gate" >&2; exit 1; }
 
 work="$(mktemp -d)"
@@ -91,7 +91,7 @@ ck_rc "根不在 ⇒ 3" 3 "$rc"
 ck_has "说清是看不了" "没判" "$(cat /tmp/hand-tables-out)"
 
 # 真树：这棵树上每一份活表都有交代（人口现扫，不点名）。
-real="$(cd "$here/../../.." && pwd)"
+real="$repo"
 out="$(python3 -I "$gate" --root "$real" --report 2>&1)"; rc=$?
 ck_rc "真树上的表都有交代" 0 "$rc"
 ck_has "真树人口照印" "tables=" "$out"
