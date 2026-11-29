@@ -29,7 +29,7 @@ sys.exit($2)
 SH
 }
 
-run() { COGNEVA_FILE_AXIS_REPO="$work/repo" bash "$producer" "$@"; }
+run() { COGNEVA_FILE_AXIS_REPO="$work/repo" bash "$producer"; }
 
 fake 0 0
 out=$(run); rc=$?
