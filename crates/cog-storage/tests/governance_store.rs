@@ -203,6 +203,9 @@ async fn only_the_reserved_workspace_rows_typed_as_faces_are_faces() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("init the schema");
+    // 任务行由 `dag_set_task` 经事件流写入；`cogneva_event` 属于迁移，不在
+    // state backend 的 DDL 里。
+    cog_test_support::event_stream(&pool).await;
     let store = PostgresGovernanceStore::new(pool.clone());
 
     let prefix = begin(&pool).await;
@@ -282,6 +285,8 @@ async fn open_work_is_global_and_excludes_terminal_unbound_and_face_rows() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("init the schema");
+    // 同上一格：任务行经事件流落，表来自迁移。
+    cog_test_support::event_stream(&pool).await;
     let store = PostgresGovernanceStore::new(pool.clone());
 
     let prefix = begin(&pool).await;

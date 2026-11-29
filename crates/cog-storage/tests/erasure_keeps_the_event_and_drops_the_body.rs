@@ -15,24 +15,7 @@ use cog_core::KINDS;
 use cog_storage::postgres::{large_object, redaction};
 use sqlx::PgPool;
 
-use cog_test_support::{database_url, drop_schema, own_schema, schema_pool};
-
-/// 事件流那张表属于迁移，不属于任何一个 store。
-async fn apply_event_stream_migration(pool: &PgPool) {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations/postgres");
-    for file in [
-        "117_event_stream.up.sql",
-        "129_event_envelope_position.up.sql",
-        "119_event_payload_is_json.up.sql",
-    ] {
-        let sql = std::fs::read_to_string(dir.join(file))
-            .unwrap_or_else(|e| panic!("read the migration {file}: {e}"));
-        sqlx::raw_sql(&sql)
-            .execute(pool)
-            .await
-            .unwrap_or_else(|e| panic!("apply the migration {file}: {e}"));
-    }
-}
+use cog_test_support::{database_url, drop_schema, event_stream, own_schema, schema_pool};
 
 /// 一段正文：按块写进去、封口，返回 (oid, sha256, bytes)。
 async fn sealed_body(pool: &PgPool, bytes: &[u8]) -> (u32, String, u64) {
@@ -50,7 +33,7 @@ async fn erasing_a_body_keeps_the_event_that_named_it_and_makes_its_bytes_unread
     let url = database_url();
     let schema = own_schema(&url, "erasure_keeps_the_event").await;
     let pool = schema_pool(&url, &schema).await;
-    apply_event_stream_migration(&pool).await;
+    event_stream(&pool).await;
 
     assert!(
         KINDS.contains(&redaction::KIND),

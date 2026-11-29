@@ -9,7 +9,7 @@ mod common;
 
 use async_trait::async_trait;
 use cog_core::{ArchivedBodyReader, AttachmentBytes, ChatTurnStore, SFError, SFResult};
-use cog_storage::PostgresChatTurnStore;
+use cog_storage::{PostgresChatTurnStore, PostgresStateBackend};
 use cog_test_support::{database_url, own_schema, schema_pool};
 
 struct NoAttachments;
@@ -38,6 +38,12 @@ async fn a_session_rebuilds_into_the_turn_table() {
     let url = database_url();
     let schema = own_schema(&url, "chat_rebuild").await;
     let pool = schema_pool(&url, &schema).await;
+    // 重建要读这一轮派出的目标（`task_defined.intent_id` 指回意图身份）；这张表由
+    // state backend 的 DDL 建，不在事件流的迁移里。
+    PostgresStateBackend::new(pool.clone())
+        .init_schema()
+        .await
+        .expect("the task schema exists");
     common::apply_migration_files(
         &pool,
         &[
@@ -45,10 +51,19 @@ async fn a_session_rebuilds_into_the_turn_table() {
             "083_chat_turn_failure.up.sql",
             "089_chat_turn_goal.up.sql",
             "101_chat_turn_attachments.up.sql",
+            // 写一轮要落到 `chat_turns` 的全部列：模型原文（102）、属主（103）、
+            // 工具调用与 agent（104）。缺哪一条，重建都会红在「column … does not
+            // exist」——那是夹具比真表旧，不是被重建的结果不对。
+            "102_chat_turn_model_content.up.sql",
+            "103_chat_turn_owner.up.sql",
+            "104_chat_turn_tool_calls.up.sql",
             "117_event_stream.up.sql",
             "119_event_payload_is_json.up.sql",
             "129_event_envelope_position.up.sql",
             "130_event_session_id.up.sql",
+            // 重建从水位表续跑（「快照 + 增量」）；缺这一条，重建第一步读水位就红在
+            // 「relation chat_turn_watermarks does not exist」，而它判的本来是重建结果。
+            "137_chat_turn_watermark.up.sql",
         ],
     )
     .await;

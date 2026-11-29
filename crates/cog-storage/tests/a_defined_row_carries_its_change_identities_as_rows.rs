@@ -54,6 +54,9 @@ async fn the_defined_row_carries_every_identity_and_the_old_single_shape_too() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("init the schema");
+    // 定义行现在从事件流落（写入口是 `cogneva_event` 的唯一 UPDATE/INSERT 处），
+    // 而 state backend 的 DDL 不含那张表：它是迁移的。
+    cog_test_support::event_stream(&pool).await;
 
     let marker = format!(
         "change-identity-test:{}:{}",
