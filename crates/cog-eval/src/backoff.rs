@@ -323,10 +323,7 @@ impl BackoffLlm {
                 .as_deref()
                 .and_then(retry_after_hint_in)
         });
-        let detail = response
-            .error_message
-            .as_deref()
-            .unwrap_or(Default::default());
+        let detail = response.error_message.as_deref().unwrap_or_default();
         self.backoff.note_refusal(stated, detail);
     }
 }

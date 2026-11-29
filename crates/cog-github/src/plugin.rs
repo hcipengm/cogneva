@@ -574,7 +574,7 @@ impl cog_core::SystemPlugin for GitHubPlugin {
             .config
             .clone()
             .or_else(|| self.gitee.as_ref().map(|(c, _)| c.clone()))
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
 
         // 非属主进程不建发现循环。落地监视（上面已起）不在此列：它盯的是本进程
         // 自己推上去的提交，两个进程各有各的工作树与落盘记录。句柄照常登记，

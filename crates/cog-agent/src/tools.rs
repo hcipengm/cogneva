@@ -1502,7 +1502,7 @@ mod tests {
                 .url
                 .split_once("/api/v1/memory")
                 .map(|(_, rest)| format!("/api/v1/memory{rest}"))
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             let path_only = path.split_once('?').map(|(p, _)| p).unwrap_or(&path);
             let find = |id: &str| self.raws.iter().find(|r| r.id == id);
 
@@ -4874,7 +4874,7 @@ pub mod builtins {
                     .map(str::to_string)
                     .collect()
             })
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         // Refused here as well as at the door, and with the reason a submitter
         // can act on: the row is filed as already decided, so no planner ever
         // runs on it to state what done means. The door would refuse it too;
@@ -6369,8 +6369,8 @@ pub mod builtins {
         let authority = after_scheme
             .split(['/', '?', '#'])
             .next()
-            .unwrap_or(Default::default());
-        let host_port = authority.rsplit('@').next().unwrap_or(Default::default());
+            .unwrap_or_default();
+        let host_port = authority.rsplit('@').next().unwrap_or_default();
         let host = if let Some(rest) = host_port.strip_prefix('[') {
             rest.split(']').next().unwrap_or_default().to_string()
         } else {
@@ -6506,7 +6506,7 @@ pub mod builtins {
                 serde_json::json!("timeout"),
                 "没在时限内答必须明说自己是超时：{running}"
             );
-            let hint = running["hint"].as_str().unwrap_or(Default::default());
+            let hint = running["hint"].as_str().unwrap_or_default();
             assert!(
                 hint.contains("still"),
                 "超时那一句要说明这一行可能还在跑，而不是没做完：{hint}"

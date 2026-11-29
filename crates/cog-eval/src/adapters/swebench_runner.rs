@@ -127,7 +127,7 @@ impl SweBenchRunner {
                     serde_json::from_value(v.clone()).ok()
                 }
             })
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         if fail_to_pass.is_empty() {
             return 0.0;
         }

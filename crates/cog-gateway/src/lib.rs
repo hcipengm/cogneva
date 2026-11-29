@@ -3582,7 +3582,7 @@ pub(crate) async fn read_active_alerts(
                 })
                 .collect::<Vec<_>>()
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
 
     // The store above is process-local: it holds the supervisor's health
     // events for this process and starts empty after a restart. Durable
@@ -4108,7 +4108,7 @@ async fn guard_check_handler(
                     guardrail.check_input(&messages).await
                 }
                 "output" => {
-                    let response = req.response.unwrap_or(Default::default());
+                    let response = req.response.unwrap_or_default();
                     guardrail.check_output(&response).await
                 }
                 "tool" => {
@@ -4312,7 +4312,7 @@ async fn eval_get_report_handler(
                         .and_then(|d| d.as_str())
                         .map(String::from)
                 })
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             let report_markdown = match state.eval_service {
                 Some(ref service) => match service.render_report(&content, "markdown").await {
                     Ok(md) => md,

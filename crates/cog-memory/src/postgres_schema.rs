@@ -263,10 +263,7 @@ impl PostgresSchemaBackend {
     fn split_relation_keys(
         properties: &serde_json::Value,
     ) -> (String, Option<String>, Option<String>, Option<String>) {
-        let mut document = properties
-            .as_object()
-            .cloned()
-            .unwrap_or(Default::default());
+        let mut document = properties.as_object().cloned().unwrap_or_default();
         let mut take = |key: &str| {
             document
                 .remove(key)

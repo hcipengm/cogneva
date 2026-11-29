@@ -175,7 +175,7 @@ fn dependents_closure(metadata: &serde_json::Value, changed: &[String]) -> Vec<S
                 })
                 .collect()
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     // 反向边：被依赖的包 → 依赖它的包。
     let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for node in nodes {

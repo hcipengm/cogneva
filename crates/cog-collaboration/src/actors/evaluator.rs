@@ -170,7 +170,7 @@ impl EvaluatorActor {
                     .filter_map(|v| serde_json::from_value::<CriterionVerdict>(v.clone()).ok())
                     .collect()
             })
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         items
             .iter()
             .map(|i| match given.iter().find(|v| v.id == i.id) {
@@ -262,7 +262,7 @@ impl EvaluatorActor {
                     .filter_map(|v| serde_json::from_value::<CriterionVerdict>(v.clone()).ok())
                     .collect()
             })
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         Some(CompletionAnswer::Judged(
             items
                 .iter()
@@ -411,7 +411,7 @@ impl EvaluatorActor {
             // this path: the planner's calls are a line in the ledger either
             // way, and without this one there is nothing to weigh them against.
             crate::observable::global_observable().record_self_evolution_verdict(cause);
-            let output_str = serde_json::to_string_pretty(&output).unwrap_or(Default::default());
+            let output_str = serde_json::to_string_pretty(&output).unwrap_or_default();
             // Self-review for self-evolution is skipped for the same reason: the
             // deterministic change validation already answers the measurable
             // question, and a model asked it again would add a second, less
@@ -528,7 +528,7 @@ impl EvaluatorActor {
                 )
             }
         };
-        let output_str = serde_json::to_string_pretty(&output).unwrap_or(Default::default());
+        let output_str = serde_json::to_string_pretty(&output).unwrap_or_default();
         if let Some(revised) = crate::actors::maybe_self_review(
             self.agent.as_ref(),
             &self.self_review,
@@ -704,7 +704,7 @@ impl EvaluatorActor {
             .get("artifacts")
             .and_then(|v| v.as_array())
             .cloned()
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
 
         let change_artifacts: Vec<&serde_json::Value> = artifacts
             .iter()

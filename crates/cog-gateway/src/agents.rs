@@ -1050,7 +1050,7 @@ pub async fn send_message_handler(
                 .into_response()
         }
         Some(mut ask) => {
-            let window = ask.window().unwrap_or(Default::default());
+            let window = ask.window().unwrap_or_default();
             let started = std::time::Instant::now();
             let outcome = ask.next_answer(window).await;
             let elapsed_ms = started.elapsed().as_millis() as u64;

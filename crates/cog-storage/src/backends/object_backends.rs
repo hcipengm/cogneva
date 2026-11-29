@@ -728,7 +728,7 @@ impl S3Write {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("etag"))
             .map(|(_, v)| v.clone())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         self.etags.push(etag);
         Ok(())
     }
@@ -824,7 +824,7 @@ impl ObjectBackend for S3ObjectBackend {
                 message: format!("initiate multipart for {key} failed: {}", resp.status),
             });
         }
-        let body = resp.text().unwrap_or(Default::default());
+        let body = resp.text().unwrap_or_default();
         let upload_id = body
             .split("<UploadId>")
             .nth(1)
@@ -1232,7 +1232,7 @@ mod tests {
             .collect();
         let next = token
             .map(|t| format!("<NextContinuationToken>{}</NextContinuationToken>", t))
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         format!(
             "<ListBucketResult>{}{}<IsTruncated>{}</IsTruncated>{}</ListBucketResult>",
             contents, next, truncated, ""

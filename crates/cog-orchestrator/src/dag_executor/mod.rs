@@ -2704,7 +2704,7 @@ mod consumer_ack_tests {
                 .lock()
                 .unwrap()
                 .remove(subject)
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             let stream =
                 futures::stream::iter(queue.into_iter().map(Ok)).chain(futures::stream::pending());
             Ok(Box::pin(stream))

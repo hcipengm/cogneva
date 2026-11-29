@@ -264,7 +264,7 @@ struct Census {
 
 impl Census {
     fn from_env(root: PathBuf) -> Result<Self, Box<dyn std::error::Error>> {
-        let node = std::env::var(NODE_ENV).unwrap_or(Default::default());
+        let node = std::env::var(NODE_ENV).unwrap_or_default();
         let url = std::env::var(URL_ENV)
             .ok()
             .filter(|url| !url.trim().is_empty())

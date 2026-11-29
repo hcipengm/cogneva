@@ -288,7 +288,7 @@ impl PlannerActor {
                     })
                     .collect()
             })
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         output.items = merge_readings(std::mem::take(&mut output.items), &answers);
     }
 
@@ -552,7 +552,7 @@ impl PlannerActor {
                 }
             }
         };
-        let output_str = serde_json::to_string_pretty(&output).unwrap_or(Default::default());
+        let output_str = serde_json::to_string_pretty(&output).unwrap_or_default();
         // 上游已经失败时不能再走自审：那会为同一个不可用的上游再买一次调用，
         // 而且改写的输出会把上面带下来的真因覆盖掉，降级重新变得无声。理由
         // 交给自审漏斗，于是「这次没审」和「这次审了」一样有读数。

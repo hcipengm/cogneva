@@ -641,7 +641,7 @@ impl Supervisor {
             .health_checker
             .dead_after;
         let grace = chrono::Duration::from_std(dead_after).unwrap_or_default()
-            + chrono::Duration::from_std(REAP_AFTER_DEAD).unwrap_or(Default::default());
+            + chrono::Duration::from_std(REAP_AFTER_DEAD).unwrap_or_default();
         let now = Utc::now();
         for (agent_id, issue) in dead {
             let last_seen = match issue {

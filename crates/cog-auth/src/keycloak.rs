@@ -359,7 +359,7 @@ impl KeycloakClient {
 
         if !response.is_success() {
             let status = response.status;
-            let text = response.text().unwrap_or(Default::default());
+            let text = response.text().unwrap_or_default();
             return Err(crate::error::AuthError::Internal(format!(
                 "Keycloak token exchange failed: HTTP {status}: {text}"
             )));
@@ -394,7 +394,7 @@ impl KeycloakClient {
 
         if !response.is_success() {
             let status = response.status;
-            let text = response.text().unwrap_or(Default::default());
+            let text = response.text().unwrap_or_default();
             return Err(crate::error::AuthError::Internal(format!(
                 "Keycloak introspection failed: HTTP {status}: {text}"
             )));
@@ -422,7 +422,7 @@ impl KeycloakClient {
 
         if !response.is_success() {
             let status = response.status;
-            let text = response.text().unwrap_or(Default::default());
+            let text = response.text().unwrap_or_default();
             return Err(crate::error::AuthError::Internal(format!(
                 "Keycloak userinfo failed: HTTP {status}: {text}"
             )));
@@ -728,7 +728,7 @@ impl KeycloakAuthProvider {
 
         if !response.is_success() {
             let status = response.status;
-            let text = response.text().unwrap_or(Default::default());
+            let text = response.text().unwrap_or_default();
             return Err(AuthError::Internal(format!(
                 "Keycloak well-known config failed: HTTP {status}: {text}"
             )));
@@ -752,7 +752,7 @@ impl KeycloakAuthProvider {
 
         if !response.is_success() {
             let status = response.status;
-            let text = response.text().unwrap_or(Default::default());
+            let text = response.text().unwrap_or_default();
             return Err(AuthError::Internal(format!(
                 "Keycloak JWKS fetch failed: HTTP {status}: {text}"
             )));

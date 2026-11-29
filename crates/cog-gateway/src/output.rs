@@ -552,7 +552,7 @@ mod tests {
             .work
             .value()
             .and_then(|work| work.note.clone())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         assert!(
             work_note.contains("存储") && work_note.contains("库"),
             "任务图那一段要说清有没有存储是两种口径：{work_note:?}"
@@ -560,7 +560,7 @@ mod tests {
 
         let builds = outputs.builds.value().expect("构建跑次读到了");
         assert_eq!(builds.built, 1);
-        let builds_note = builds.note.clone().unwrap_or(Default::default());
+        let builds_note = builds.note.clone().unwrap_or_default();
         assert!(
             builds_note.contains("本进程") && builds_note.contains("别的进程"),
             "构建那一段要说出它的窗口属于哪个进程：{builds_note:?}"

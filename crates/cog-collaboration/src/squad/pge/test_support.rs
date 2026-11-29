@@ -49,6 +49,6 @@ pub(crate) fn as_completion_answer(
                 .map(|id| serde_json::json!({"id": id, "ok": ok, "reason": reason}))
                 .collect()
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     serde_json::json!({ "verdicts": verdicts })
 }

@@ -1451,11 +1451,11 @@ pub(crate) async fn rebuild_declarations(pool: &sqlx::PgPool) -> Result<u64, cog
                 let slug = entry
                     .get("slug")
                     .and_then(|v| v.as_str())
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
                 let source = entry
                     .get("source")
                     .and_then(|v| v.as_str())
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
                 if slug.is_empty() || source.is_empty() {
                     continue;
                 }

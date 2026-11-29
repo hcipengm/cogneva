@@ -276,7 +276,7 @@ impl AuditedChannel {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
             .build()
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         Self { url, http }
     }
 

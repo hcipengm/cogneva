@@ -175,7 +175,7 @@ impl GeneratorActor {
         // Inject reference implementations if knowledge backend is wired.
         if let Some(ref k) = self.knowledge {
             let task_type = format!("{:?}", task.task_type);
-            let input_summary = serde_json::to_string(&task.input).unwrap_or(Default::default());
+            let input_summary = serde_json::to_string(&task.input).unwrap_or_default();
             match k
                 .retrieve_similar_implementations(&task_type, &input_summary, 3)
                 .await
@@ -251,7 +251,7 @@ impl GeneratorActor {
                 )
             }
         };
-        let output_str = serde_json::to_string_pretty(&output).unwrap_or(Default::default());
+        let output_str = serde_json::to_string_pretty(&output).unwrap_or_default();
         if let Some(revised) = crate::actors::maybe_self_review(
             self.agent.as_ref(),
             &self.self_review,
@@ -579,7 +579,7 @@ fn principles_block(input: &serde_json::Value) -> Option<serde_json::Value> {
                 })
                 .collect()
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     if rows.is_empty() {
         return None;
     }

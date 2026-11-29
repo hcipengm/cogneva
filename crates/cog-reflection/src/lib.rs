@@ -1177,7 +1177,7 @@ impl ReflectionEngine {
         let notes = result
             .and_then(|r| r.get(cog_core::contract::task::DISCOVERY_NOTES_FIELD))
             .and_then(|v| v.as_str())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         match self.discovery {
             Some(ref disc) => disc.evaluate_result(task, verdict, notes).await,
             // No engine means no reader for this probe's outcome, which is not

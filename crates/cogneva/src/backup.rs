@@ -2997,7 +2997,7 @@ fn bundle_evolution(
         .count() as u64;
     let head = git_ok(dir, &["symbolic-ref", "-q", "HEAD"])
         .map(|s| s.trim().to_string())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let commit = git_ok(dir, &["rev-parse", "HEAD"])?.trim().to_string();
     let bytes = std::fs::metadata(&bundle)?.len();
     tracing::info!(
@@ -4959,7 +4959,7 @@ fn with_database(url: &str, database: &str) -> String {
             let query = path_and_query
                 .split_once('?')
                 .map(|(_, q)| format!("?{q}"))
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             format!("{scheme}://{authority}/{database}{query}")
         }
         // 连接串里没有路径：数据库名取默认值，换名就是把路径补上。
@@ -9815,7 +9815,7 @@ mod tests {
                         }
                     }
                     let request = String::from_utf8_lossy(&head);
-                    let line = request.lines().next().unwrap_or(Default::default());
+                    let line = request.lines().next().unwrap_or_default();
                     let body = if line.starts_with("POST ") {
                         r#"{"result":{"name":"c1.snap"}}"#
                     } else if line.starts_with("GET ") && line.contains("/snapshots/") {

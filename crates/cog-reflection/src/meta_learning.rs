@@ -511,7 +511,7 @@ impl MetaLearningEngine {
         let stats = guard
             .get(&(category, group.clone()))
             .cloned()
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         drop(guard);
 
         if stats.counts.is_empty() {

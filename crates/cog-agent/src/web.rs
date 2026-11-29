@@ -822,7 +822,7 @@ fn search_answer(
         .get("unresponsive_engines")
         .and_then(|v| v.as_array())
         .cloned()
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let extras: Vec<(String, serde_json::Value)> = ["answers", "suggestions", "infoboxes"]
         .into_iter()
         .filter_map(|key| {
@@ -1376,7 +1376,7 @@ mod tests {
                 .into_iter()
                 .flatten()
             {
-                let text = schema["description"].as_str().unwrap_or(Default::default());
+                let text = schema["description"].as_str().unwrap_or_default();
                 assert!(
                     standalone_numbers(text).is_empty(),
                     "{} 的 {field} 字段又开始自己声明一个数了：不设默认、不设上限: {text}",
@@ -1907,9 +1907,7 @@ mod tests {
             .expect("the second backend found what the first did not");
         assert_eq!(out["count"], 1);
         assert_eq!(out["source"], "fallback");
-        let because = out["fallback_because"]
-            .as_str()
-            .unwrap_or(Default::default());
+        let because = out["fallback_because"].as_str().unwrap_or_default();
         assert!(
             because.contains("matched nothing"),
             "为什么不问自建那层，答案里要说清楚——这里不是沉默，是没匹配上: {out}"
@@ -2037,7 +2035,7 @@ mod tests {
         )
         .await
         .expect("a public page is fetched");
-        let text = out["text"].as_str().unwrap_or(Default::default());
+        let text = out["text"].as_str().unwrap_or_default();
         assert!(text.contains("promise you keep"), "{out}");
         assert!(text.contains("Invalidation is the clock"), "{out}");
         assert!(!text.contains("track()"), "script text is not prose: {out}");

@@ -629,7 +629,7 @@ impl SquadExecutor {
                 .config
                 .profile
                 .map(|p| p.declared_scale)
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             let declared = crate::squad::pge::pipeline::declared_plan(&squad.config.goal, scale);
             // 没有尝试上限：出口只有终态、确定性环境失败与停滞检测。自进化任务
             // 也不再单独钉「一次尝试」——那是一个到点就停的界，不是完成判。
@@ -1293,7 +1293,7 @@ fn build_contributions_from_verdict(
                 "escalate to a human or reframe the goal",
             )]
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
 
     // Pipeline 快照在顶层包含 plan / generation / evaluation
     let has_pipeline_shape = snapshot.get("plan").is_some() || snapshot.get("final_plan").is_some();
@@ -1456,7 +1456,7 @@ fn learning_from_termination(
                 .join("\n");
             format!("\nlast iteration criteria:\n{lines}")
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let mut learning = cog_core::Learning::new(
         cog_core::LearningCategory::Correction,
         cog_core::Priority::High,

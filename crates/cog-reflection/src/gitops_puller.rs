@@ -929,7 +929,7 @@ impl GitOpsPuller {
                 let previous = self
                     .run("git", &["show", &format!("HEAD~1:{file}")], Some(&dir))
                     .await
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
                 restart_sections = cog_core::config_sections::sections_needing_restart_on_change(
                     &config_document(&previous),
                     &config_document(&content),
@@ -5076,8 +5076,7 @@ spec:
         );
 
         // 一条都没问过时日志文件根本不会出现，那是"什么都没做"而不是"跑崩了"。
-        let calls =
-            std::fs::read_to_string(tmp.path().join("kubectl.log")).unwrap_or(Default::default());
+        let calls = std::fs::read_to_string(tmp.path().join("kubectl.log")).unwrap_or_default();
         assert!(
             calls.contains("rollout resume deployment/cogneva"),
             "a deployment left paused by a dead canary has to be resumed before the retry is \
@@ -5149,8 +5148,7 @@ spec:
             "the orphaned Pending has to be finalized in this round"
         );
 
-        let calls =
-            std::fs::read_to_string(tmp.path().join("kubectl.log")).unwrap_or(Default::default());
+        let calls = std::fs::read_to_string(tmp.path().join("kubectl.log")).unwrap_or_default();
         assert!(
             calls.contains("rollout resume deployment/cogneva"),
             "recording Promoted while the deployment is still paused leaves every later \

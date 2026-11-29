@@ -219,7 +219,7 @@ impl SseTransport {
             .headers
             .get("content-type")
             .cloned()
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         if !content_type.starts_with("text/event-stream") {
             anyhow::bail!(
                 "mcp sse endpoint {url} answered Content-Type {content_type:?}, not text/event-stream"

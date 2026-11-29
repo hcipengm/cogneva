@@ -674,7 +674,7 @@ impl cog_core::SystemPlugin for ObservabilityPlugin {
             let shutdown = ctx
                 .consume::<cog_core::ShutdownSignal>()
                 .map(|s| (*s).clone())
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             // The loop supervises itself (a panic is run again in place) and
             // nobody holds its handle: shutdown closes it through the signal,
             // and the task goes away with the process either way.
@@ -714,7 +714,7 @@ impl cog_core::SystemPlugin for ObservabilityPlugin {
             let shutdown = ctx
                 .consume::<cog_core::ShutdownSignal>()
                 .map(|s| (*s).clone())
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             drop(crate::llm_usage_rollup::spawn(store, shutdown));
         }
 
@@ -732,16 +732,13 @@ impl cog_core::SystemPlugin for ObservabilityPlugin {
         // a face nobody reads rather than a second publish: `start` runs after
         // every reader has taken its snapshot, so publishing here reaches no
         // scrape at all.
-        let retention_readings = self
-            .retention_readings
-            .clone()
-            .unwrap_or(Default::default());
+        let retention_readings = self.retention_readings.clone().unwrap_or_default();
         let database_volume = cog_core::retention::database_volume_from_env();
         if let Some(store) = self.usage_store.clone() {
             let shutdown = ctx
                 .consume::<cog_core::ShutdownSignal>()
                 .map(|s| (*s).clone())
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             let keep = std::time::Duration::from_secs(
                 crate::exchange_retention::keep_days_from_env() as u64 * 86_400,
             );
@@ -777,7 +774,7 @@ impl cog_core::SystemPlugin for ObservabilityPlugin {
             let shutdown = ctx
                 .consume::<cog_core::ShutdownSignal>()
                 .map(|s| (*s).clone())
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             let keep = std::time::Duration::from_secs(
                 crate::usage_retention::keep_days_from_env() as u64 * 86_400,
             );
@@ -801,7 +798,7 @@ impl cog_core::SystemPlugin for ObservabilityPlugin {
             let shutdown = ctx
                 .consume::<cog_core::ShutdownSignal>()
                 .map(|s| (*s).clone())
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             drop(crate::spend_verdict::spawn(store, shutdown));
         }
 
@@ -815,7 +812,7 @@ impl cog_core::SystemPlugin for ObservabilityPlugin {
                 let shutdown = ctx
                     .consume::<cog_core::ShutdownSignal>()
                     .map(|s| (*s).clone())
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
                 capabilities.start_all(shutdown);
                 info!(
                     judgments = capabilities.len(),
@@ -830,7 +827,7 @@ impl cog_core::SystemPlugin for ObservabilityPlugin {
             let shutdown = ctx
                 .consume::<cog_core::ShutdownSignal>()
                 .map(|s| (*s).clone())
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             tokio::spawn(crate::data_volume::run_data_volume_watch(
                 volume.clone(),
                 obs_cfg.data_volume_watch.interval_secs,
@@ -905,7 +902,7 @@ impl cog_core::SystemPlugin for ObservabilityPlugin {
             let shutdown = ctx
                 .consume::<cog_core::ShutdownSignal>()
                 .map(|s| (*s).clone())
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             let metrics = ctx.consume_service::<dyn cog_core::MetricsBackend>();
             // 同一张 alerts 表前可能站着不止一个进程：主应用与进化进程都装了
             // 这个插件，两者都在写告警。通知是 INSERT，不像 `set_alert` 那样按
@@ -983,7 +980,7 @@ impl cog_core::SystemPlugin for ObservabilityPlugin {
                     let bridge_stop = ctx
                         .consume::<cog_core::ShutdownSignal>()
                         .map(|s| (*s).clone())
-                        .unwrap_or(Default::default());
+                        .unwrap_or_default();
                     let bridged = spawn_alert_bridge(
                         alert_channels.clone(),
                         alert_resolutions.clone(),
@@ -1035,7 +1032,7 @@ impl cog_core::SystemPlugin for ObservabilityPlugin {
         let declaration_stop = ctx
             .consume::<cog_core::ShutdownSignal>()
             .map(|s| (*s).clone())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         tokio::spawn(crate::config_delivery::run_config_declaration_check(
             std::time::Duration::from_secs(
                 obs_cfg
@@ -1089,7 +1086,7 @@ impl cog_core::SystemPlugin for ObservabilityPlugin {
                     let shutdown = ctx
                         .consume::<cog_core::ShutdownSignal>()
                         .map(|s| (*s).clone())
-                        .unwrap_or(Default::default());
+                        .unwrap_or_default();
                     let outlets = crate::infra_watch::InfraWatchOutlets {
                         store: self.alert_store.clone(),
                         notifier,

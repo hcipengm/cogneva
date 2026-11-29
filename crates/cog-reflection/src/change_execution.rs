@@ -956,7 +956,7 @@ pub fn parent_pod_facts(pod: &serde_json::Value, container: &str) -> SFResult<Pa
         .pointer("/spec/volumes")
         .and_then(|v| v.as_array())
         .map(|v| v.iter().collect())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let source_of = |name: &str| -> Option<serde_json::Value> {
         let volume = volumes
             .iter()
@@ -976,11 +976,11 @@ pub fn parent_pod_facts(pod: &serde_json::Value, container: &str) -> SFResult<Pa
         let name = mount
             .get("name")
             .and_then(|n| n.as_str())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let mount_path = mount
             .get("mountPath")
             .and_then(|p| p.as_str())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         if name.is_empty() || mount_path.is_empty() {
             return Err(SFError::IO(
                 "the parent pod has a volume mount with no name or no path".into(),
@@ -1273,7 +1273,7 @@ pub fn in_cluster_namespace() -> SFResult<String> {
 /// 没有它就取不到自己的 `imageID`，也就没有可派发的镜像——这时停下并指名缺的是
 /// 哪一条，而不是退回去用一个 tag。
 pub fn parent_pod_name() -> SFResult<String> {
-    let name = std::env::var(cog_core::env::POD_NAME).unwrap_or(Default::default());
+    let name = std::env::var(cog_core::env::POD_NAME).unwrap_or_default();
     let name = name.trim().to_string();
     if name.is_empty() {
         return Err(SFError::IO(
@@ -1455,7 +1455,7 @@ async fn job_exit_code(kubectl: &str, namespace: &str, job_name: &str) -> SFResu
             .pointer("/items")
             .and_then(|i| i.as_array())
             .cloned()
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         for pod in &items {
             if let Some(code) = terminated_exit_code(pod, JOB_CONTAINER) {
                 return Ok(code);

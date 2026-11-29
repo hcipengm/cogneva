@@ -3675,9 +3675,7 @@ async fn merge_verification_inputs(
                 // 拒绝要按判据与文件归档，而重新读一遍同一条规则正是这两者与
                 // 判词开始各说各话的方式。连路径都读不出来的 diff 保留拒绝本身，
                 // 只丢掉名字。
-                let files = landing
-                    .contribution_refusal_paths(diff)
-                    .unwrap_or(Default::default());
+                let files = landing.contribution_refusal_paths(diff).unwrap_or_default();
                 // 记录不留给这一轮的落地：这条变更不会落地。真正的收口（两份载体
                 // 一起退休）由调用方做，见 `run_evolution_cycle_in`。
                 recorded.remove(&change.artifact_id);

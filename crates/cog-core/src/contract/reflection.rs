@@ -722,7 +722,7 @@ impl DiffShape {
                 .added_lines
                 .get(path)
                 .map(|lines| identifier_tokens(&lines.join("\n")))
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             let gone: BTreeSet<String> = identifier_tokens(&removed.join("\n"))
                 .into_iter()
                 .filter(|token| !added.contains(token))
@@ -963,7 +963,7 @@ pub fn introduced_lints(
         let level = message
             .get("level")
             .and_then(|l| l.as_str())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         // Both levels: a run that promotes warnings reports a lint as an error,
         // and one that does not still reports the same lint.
         if level != "error" && level != "warning" {
@@ -1063,7 +1063,7 @@ pub fn lint_findings(transcript: &str) -> BTreeMap<LintFinding, usize> {
         let level = message
             .get("level")
             .and_then(|l| l.as_str())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         if level != "error" && level != "warning" {
             continue;
         }

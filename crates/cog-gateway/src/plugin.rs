@@ -106,7 +106,7 @@ impl cog_core::SystemPlugin for GatewayPlugin {
         // 界面上的这一轮明确回答「还没接上」，而不是由网关自己另跑一条循环。
         let conversation: crate::chat::ConversationHandle = ctx
             .consume::<crate::chat::ConversationSlot>()
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let agent_messages: crate::AgentMessageHandle =
             ctx.consume_service::<dyn cog_core::AgentMessageStore>();
         let datasets: Option<Arc<dyn cog_core::DatasetStore>> =
@@ -466,7 +466,7 @@ impl cog_core::SystemPlugin for GatewayPlugin {
                     let forwarder_stop = ctx
                         .consume::<cog_core::ShutdownSignal>()
                         .map(|s| (*s).clone())
-                        .unwrap_or(Default::default());
+                        .unwrap_or_default();
                     crate::hook_forwarder::HookToWsForwarder::spawn(
                         hook_engine.clone(),
                         (*event_tx).clone(),

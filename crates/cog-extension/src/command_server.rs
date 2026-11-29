@@ -1245,7 +1245,7 @@ async fn metrics_handler(State(state): State<AppState>) -> Response {
         .workdir
         .as_ref()
         .map(|r| r.metrics().render())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     // The build cache this executor's commands write into. Rendered from the
     // readings rather than from the prometheus registry the counters above live
     // in, because the same family is served by the other process that owns a

@@ -1168,10 +1168,7 @@ pub async fn read_drift(
     let mut readings = Vec::with_capacity(ids.len());
     for face_id in ids {
         let face = faces.iter().find(|f| f.face_id == face_id);
-        let open_tasks = by_face
-            .get(face_id)
-            .map(Vec::as_slice)
-            .unwrap_or(Default::default());
+        let open_tasks = by_face.get(face_id).map(Vec::as_slice).unwrap_or_default();
 
         // Ask the registry about the name the row carries. A name it knows is
         // the owner and nothing needs to be measured; a name it does not know

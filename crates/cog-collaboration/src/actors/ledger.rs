@@ -173,7 +173,7 @@ pub enum GateOutcome {
 pub fn compiled() -> i32 {
     let mut root = std::env::current_dir()
         .map(|d| d.display().to_string())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let mut base = std::env::var("COGNEVA_PUSH_BASE").unwrap_or_else(|_| "origin/main".to_string());
     let mut ledger = std::path::PathBuf::from(
         std::env::var(COMPILE_LEDGER_ENV)
@@ -361,7 +361,7 @@ pub fn stop_gate() -> i32 {
     let ledger_dir = path
         .parent()
         .map(|p| p.display().to_string())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let (repo, ok) = git(&ledger_dir, &["rev-parse", "--show-toplevel"]);
     if !ok || repo.is_empty() {
         eprintln!("ledger: 台账不在一个 git 仓里（{ledger_dir}）");
@@ -421,7 +421,7 @@ fn editing_verdict() -> GateOutcome {
     let ledger_dir = path
         .parent()
         .map(|p| p.display().to_string())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let (repo, ok) = git(&ledger_dir, &["rev-parse", "--show-toplevel"]);
     if !ok || repo.is_empty() {
         return GateOutcome::Unreadable(format!("台账不在一个 git 仓里（{ledger_dir}）"));
@@ -451,7 +451,7 @@ fn editing_verdict() -> GateOutcome {
     let touches = touches_by_id(&text);
     let tree = std::env::current_dir()
         .map(|d| d.display().to_string())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let touched: Vec<String> = match git(&tree, &["diff", "--name-only", &code_rev]) {
         (out, true) => out
             .lines()
@@ -525,7 +525,7 @@ fn gate_verdict() -> GateOutcome {
     let ledger_dir = path
         .parent()
         .map(|p| p.display().to_string())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let (repo, ok) = git(&ledger_dir, &["rev-parse", "--show-toplevel"]);
     if !ok || repo.is_empty() {
         return GateOutcome::Unreadable(format!("台账不在一个 git 仓里（{ledger_dir}）"));
@@ -549,7 +549,7 @@ fn gate_verdict() -> GateOutcome {
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect()
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     if batch.is_empty() {
         return GateOutcome::Refuse("这一轮的批次是空的：没有一条待办说过要做什么".into());
     }
@@ -576,7 +576,7 @@ fn gate_verdict() -> GateOutcome {
 
     let tree = std::env::current_dir()
         .map(|d| d.display().to_string())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let mut touched: Vec<String> = match git(&tree, &["diff", "--name-only", &code_rev]) {
         (out, true) => out
             .lines()
@@ -1343,7 +1343,7 @@ pub fn next() -> i32 {
     };
     let tree = std::env::current_dir()
         .map(|p| p.display().to_string())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let (status, ok) = git(&tree, &["status", "--porcelain"]);
     if !ok {
         eprintln!("ledger: 工作树读不到（{tree}）");
@@ -1383,7 +1383,7 @@ pub fn pin_round_selected(asked: Option<&[String]>) -> Result<Vec<String>, Strin
     let ledger_dir = path
         .parent()
         .map(|p| p.display().to_string())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let (repo, ok) = git(&ledger_dir, &["rev-parse", "--show-toplevel"]);
     if !ok || repo.is_empty() {
         return Err(format!(
@@ -1470,7 +1470,7 @@ pub async fn open(events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>) ->
     let ledger_dir = path
         .parent()
         .map(|p| p.display().to_string())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let (repo, ok) = git(&ledger_dir, &["rev-parse", "--show-toplevel"]);
     // 显式批次：`--batch S19,S20`。默认仍是「全部未完成」；点错一个标记就开不出轮，
     // 不静默丢掉它——那一轮会带着一个缺条目的批走完全部验证。
@@ -1656,7 +1656,7 @@ pub async fn close(events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>) -
     let ledger_dir = path
         .parent()
         .map(|p| p.display().to_string())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let (repo, ok) = git(&ledger_dir, &["rev-parse", "--show-toplevel"]);
     if !ok || repo.is_empty() {
         // 事件流那本书：关轮就是把当前开着的那一轮记成 closed。
@@ -1736,7 +1736,7 @@ pub async fn close(events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>) -
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect()
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let first_rev = payload
         .get("first_rev")
         .and_then(|v| v.as_str())

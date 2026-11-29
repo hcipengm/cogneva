@@ -1488,7 +1488,7 @@ pub fn tier_for_age(
     hot_duration: std::time::Duration,
     warm_duration: std::time::Duration,
 ) -> StorageTier {
-    let age = age.to_std().unwrap_or(Default::default());
+    let age = age.to_std().unwrap_or_default();
     if age < hot_duration {
         StorageTier::Hot
     } else if age < hot_duration + warm_duration {

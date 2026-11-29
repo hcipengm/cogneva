@@ -23,7 +23,7 @@ pub const DEFAULT_ZSTD_LEVEL: i32 = 3;
 
 impl From<&RawRecord> for raw::RawRecord {
     fn from(rec: &RawRecord) -> Self {
-        let payload_json = serde_json::to_vec(&rec.payload).unwrap_or(Default::default());
+        let payload_json = serde_json::to_vec(&rec.payload).unwrap_or_default();
         raw::RawRecord {
             meta: Some(raw::RawMeta {
                 version: rec.meta.version.clone(),
@@ -53,7 +53,7 @@ impl TryFrom<raw::RawRecord> for RawRecord {
         let meta = p
             .meta
             .ok_or_else(|| SFError::Agent("proto RawRecord missing meta".into()))?;
-        let context = p.context.unwrap_or(Default::default());
+        let context = p.context.unwrap_or_default();
 
         let recorded_at = chrono::Utc.timestamp_nanos(meta.recorded_at_unix_nanos);
 

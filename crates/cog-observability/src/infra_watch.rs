@@ -1205,7 +1205,7 @@ pub fn parse_vector_response(body: &serde_json::Value) -> Result<Vec<SeriesSampl
                     .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
                     .collect()
             })
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let value = entry
             .get("value")
             .and_then(|v| v.as_array())
@@ -2748,7 +2748,7 @@ mod tests {
             .expect("rules array");
         let mut checked = 0;
         for rule in rules {
-            let promql = rule["promql"].as_str().unwrap_or(Default::default());
+            let promql = rule["promql"].as_str().unwrap_or_default();
             // Labels this rule's own PromQL names: `label="..."` matchers and
             // `by (...)` groupings both keep that label on the sample.
             let mut selected: BTreeSet<String> = BTreeSet::new();
@@ -2777,7 +2777,7 @@ mod tests {
                 }
             }
 
-            let summary = rule["summary"].as_str().unwrap_or(Default::default());
+            let summary = rule["summary"].as_str().unwrap_or_default();
             let mut rest = summary;
             while let Some(open) = rest.find('{') {
                 let after = &rest[open + 1..];

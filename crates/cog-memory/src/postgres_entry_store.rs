@@ -175,7 +175,7 @@ impl PostgresEntryStore {
             .ok()
             .flatten()
             .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let retrieval_count: i64 = row
             .try_get("retrieval_count")
             .map_err(|e| SFError::Agent(format!("decode retrieval_count: {}", e)))?;
@@ -291,8 +291,7 @@ impl SummaryEntryStore for PostgresEntryStore {
             .sparse_embedding
             .as_ref()
             .and_then(|s| serde_json::to_string(s).ok());
-        let related_json =
-            serde_json::to_string(&entry.related_schema_ids).unwrap_or(Default::default());
+        let related_json = serde_json::to_string(&entry.related_schema_ids).unwrap_or_default();
 
         sqlx::query(
             r#"

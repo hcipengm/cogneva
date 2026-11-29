@@ -79,7 +79,7 @@ fn build_agent() -> Result<Arc<dyn cog_core::Agent>, Box<dyn std::error::Error>>
     let routing = cog_llm::LLMRoutingConfig::load()?;
     let capacity = cog_llm::TuningConfig::load()
         .map(|t| t.stream_capacity)
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let max_tokens = system.anthropic_default_max_tokens;
     let llm = cog_llm::plugin::build_llm_provider(capacity, max_tokens, &routing, http_client)?;
     // 与主应用同一条观测路径：每一笔调用在把流交回下游之前写一行（任务、主体、模型、

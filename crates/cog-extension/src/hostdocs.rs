@@ -1418,7 +1418,7 @@ impl HostDocs {
             .skipped
             .get("no_rule")
             .map(Vec::as_slice)
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let asked = self.ask_model(scope, candidates).await;
         self.metrics.count_assist(asked.outcome);
         // The hinted pass replaces the first rather than patching it: one function decides
@@ -2144,11 +2144,7 @@ impl HostDocs {
             match self.apply_one(planned, &dir, records.len()).await {
                 Ok(record) => {
                     records.push(record);
-                    let resolved = planned
-                        .resolved
-                        .last()
-                        .cloned()
-                        .unwrap_or(Default::default());
+                    let resolved = planned.resolved.last().cloned().unwrap_or_default();
                     applied.push(AppliedOp {
                         resolved,
                         effect: planned.effect,

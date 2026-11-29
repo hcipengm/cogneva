@@ -890,7 +890,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
         let wal_shutdown = ctx
             .consume::<cog_core::ShutdownSignal>()
             .map(|s| (*s).clone())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let _wal_sweep = Arc::clone(&wal_redis).spawn(wal_shutdown.clone());
         // The cap bounds a live log; nothing bounded the store. Every retired
         // agent left its log behind and every finished squad left one per
@@ -1003,7 +1003,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
                                 .and_then(|v| v.as_str())
                                 .map(String::from)
                         })
-                        .unwrap_or(Default::default());
+                        .unwrap_or_default();
                     let api_secret = std::env::var("LIVEKIT_API_SECRET")
                         .ok()
                         .or_else(|| {
@@ -1013,7 +1013,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
                                 .and_then(|v| v.as_str())
                                 .map(String::from)
                         })
-                        .unwrap_or(Default::default());
+                        .unwrap_or_default();
                     let server_url = std::env::var("LIVEKIT_SERVER_URL")
                         .ok()
                         .or_else(|| {
@@ -1023,7 +1023,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
                                 .and_then(|v| v.as_str())
                                 .map(String::from)
                         })
-                        .unwrap_or(Default::default());
+                        .unwrap_or_default();
                     if api_key.is_empty() || api_secret.is_empty() || server_url.is_empty() {
                         warn!("LiveKit media backend enabled but missing api_key, api_secret, or server_url");
                     } else {
@@ -1565,7 +1565,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
                     let shutdown = ctx
                         .consume::<cog_core::ShutdownSignal>()
                         .map(|s| (*s).clone())
-                       .unwrap_or(Default::default());
+                       .unwrap_or_default();
                     cog_core::attempt_journal::install(journal.clone());
                     drop(crate::postgres::attempt_journal_store::spawn_sweeper(
                         journal,
@@ -1600,7 +1600,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
                 let shutdown = ctx
                     .consume::<cog_core::ShutdownSignal>()
                     .map(|s| (*s).clone())
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
                 match object_backend {
                     Some(object_backend) => {
                         let role = lease_broker.clone();
@@ -1645,7 +1645,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
             let shutdown = ctx
                 .consume::<cog_core::ShutdownSignal>()
                 .map(|s| (*s).clone())
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             let pm_metrics = ctx.consume_service::<dyn cog_core::MetricsBackend>();
             if pm_metrics.is_none() {
                 warn!(
@@ -1682,7 +1682,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
             let shutdown = ctx
                 .consume::<cog_core::ShutdownSignal>()
                 .map(|s| (*s).clone())
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             let metrics = ctx.consume_service::<dyn cog_core::MetricsBackend>();
 
             // Both readings that name a deployment take the name from one place,
@@ -1731,10 +1731,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
         // input was measured, and how many beats it has run. A target that does
         // not move between beats is correct; the beat count is what separates a
         // steady table from a stopped sweep.
-        let retention_readings = self
-            .retention_readings
-            .clone()
-            .unwrap_or(Default::default());
+        let retention_readings = self.retention_readings.clone().unwrap_or_default();
         let database_volume = cog_core::retention::database_volume_from_env();
         let event_max_rows = crate::observability_event_cap::max_rows_from_env();
         let event_read_window = crate::observability_event_cap::read_window_from_env();
@@ -1742,7 +1739,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
             let shutdown = ctx
                 .consume::<cog_core::ShutdownSignal>()
                 .map(|s| (*s).clone())
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             let mut cap = crate::EventLogCap::new(pool, event_max_rows)
                 .with_read_window(event_read_window)
                 .with_database_volume(database_volume)
@@ -1772,7 +1769,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
             let shutdown = ctx
                 .consume::<cog_core::ShutdownSignal>()
                 .map(|s| (*s).clone())
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             match ctx.consume_service::<dyn cog_core::MetricsBackend>() {
                 Some(mb) => {
                     crate::event_stream_census::spawn(pool, mb, shutdown);
@@ -1806,7 +1803,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
             let shutdown = ctx
                 .consume::<cog_core::ShutdownSignal>()
                 .map(|s| (*s).clone())
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             let mut cap = crate::CheckpointCap::new(pool, checkpoint_max_rows)
                 .with_database_volume(database_volume)
                 .with_readings(retention_readings.clone())
@@ -1834,7 +1831,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
             let shutdown = ctx
                 .consume::<cog_core::ShutdownSignal>()
                 .map(|s| (*s).clone())
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             let mut surface = crate::DatabaseSurface::new(pool).with_deployment(deployment_name());
             if let Some(mb) = ctx.consume_service::<dyn cog_core::MetricsBackend>() {
                 surface = surface.with_metrics(mb);
@@ -1854,7 +1851,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
             let shutdown = ctx
                 .consume::<cog_core::ShutdownSignal>()
                 .map(|s| (*s).clone())
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             let mut watch = crate::StoragePressureWatch::new(pool);
             if let Some(mb) = ctx.consume_service::<dyn cog_core::MetricsBackend>() {
                 watch = watch.with_metrics(mb);
@@ -1879,7 +1876,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
             let shutdown = ctx
                 .consume::<cog_core::ShutdownSignal>()
                 .map(|s| (*s).clone())
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             let mut sweep = crate::TaskEventRetention::new(pool).with_deployment(deployment_name());
             if let Some(mb) = ctx.consume_service::<dyn cog_core::MetricsBackend>() {
                 sweep = sweep.with_metrics(mb);

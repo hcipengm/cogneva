@@ -48,7 +48,7 @@ impl ToolathlonCaseSource {
         let name = dir
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
 
         let cfg_path = dir.join(TASK_CONFIG_FILE);
         let cfg: TaskConfig = serde_json::from_str(

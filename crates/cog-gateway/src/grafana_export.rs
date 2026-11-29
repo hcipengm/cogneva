@@ -208,7 +208,7 @@ pub fn panels_from_registry() -> Vec<Board> {
         let Some(kind) = kind_of(name) else {
             continue;
         };
-        let help = metric_description(kind, name.as_str()).unwrap_or(Default::default());
+        let help = metric_description(kind, name.as_str()).unwrap_or_default();
         let uid = board_uid_for_series(name.as_str());
         let board = boards.entry(uid.clone()).or_insert_with(|| Board {
             title: format!("序列目录：{uid}"),
@@ -246,7 +246,7 @@ async fn live_series_names() -> Result<Vec<String>, String> {
                 .filter_map(|row| row.as_str().map(str::to_string))
                 .collect()
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     Ok(names)
 }
 

@@ -2768,9 +2768,7 @@ mod tests {
         assert_eq!(error["jsonrpc"], json!("2.0"));
         assert_eq!(error["id"], json!("ask-1"));
         assert_eq!(error["error"]["code"], json!(-32603));
-        let message = error["error"]["message"]
-            .as_str()
-            .unwrap_or(Default::default());
+        let message = error["error"]["message"].as_str().unwrap_or_default();
         assert!(message.contains("could not be read"), "{message}");
         assert!(message.contains("store unavailable"), "{message}");
     }

@@ -66,9 +66,7 @@ impl CopyPlan {
             .map(|at| format!("${at}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let limit = limit
-            .map(|n| format!(" LIMIT {n}"))
-            .unwrap_or(Default::default());
+        let limit = limit.map(|n| format!(" LIMIT {n}")).unwrap_or_default();
         let columns = self.quoted_columns().join(", ");
         format!(
             "INSERT INTO {} ({columns}) SELECT {columns} FROM {} WHERE ({keys}) > ({placeholders}) \
@@ -198,9 +196,7 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
             None => {
                 // 空目标：没有水位，整批从头上搬。`WHERE (keys) > (NULL...)` 不是这个
                 // 意思，所以这一支单独写。
-                let limit = batch
-                    .map(|n| format!(" LIMIT {n}"))
-                    .unwrap_or(Default::default());
+                let limit = batch.map(|n| format!(" LIMIT {n}")).unwrap_or_default();
                 let columns = plan
                     .columns
                     .iter()

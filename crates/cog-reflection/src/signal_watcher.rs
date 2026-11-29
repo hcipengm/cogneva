@@ -1481,7 +1481,7 @@ async fn fill_rework_criteria(
                     .map(str::to_string)
                     .collect()
             })
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         if cause.is_none() && files.is_empty() {
             continue;
         }

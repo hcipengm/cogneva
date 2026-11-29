@@ -461,7 +461,7 @@ pub(crate) async fn ensure_git_identity(config: &IdentityConfig) -> Outcome {
                 .as_ref()
                 .or(facts.candidate_key.as_ref())
                 .cloned()
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             confirm_or_prompt(&kube, config, &facts, &key).await
         }
         Step::GenerateThenRegister | Step::GenerateThenAwaitHuman => {

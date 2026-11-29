@@ -1793,7 +1793,7 @@ pub(crate) fn ci_hold_goal_text(
     // 接在同一行里读起来会像是这一次的失败原因之一。
     let tried = ci_hold_attempts_note(attempted, stopped)
         .map(|note| format!("\n\n{note}"))
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     // 可落地的范围与贡献门是同一句措辞（见 [`cog_core::CONTRIBUTABLE_SURFACES`]）。
     // 写在这里，是因为「修 CI」最直接的读法就是改 CI 自己的文件，而那条路走不通：
     // 2026-11-05 实测一条修法把 `fetch-depth: 0` 加进 `.github/workflows/ci.yml`，
@@ -5986,7 +5986,7 @@ impl MainlineDeployer {
         }
         let mut waived: Vec<String> = Vec::new();
         for check in cancelled_checks {
-            let platform = check.name.split(':').next().unwrap_or(Default::default());
+            let platform = check.name.split(':').next().unwrap_or_default();
             let slug = format!("{platform}:{}", CiNoVerdictReason::CancelledWaived.label());
             if !waived.contains(&slug) {
                 waived.push(slug);
@@ -6219,7 +6219,7 @@ impl MainlineDeployer {
             .ci_hold
             .as_ref()
             .map(|held| held.rows.clone())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let (owner, rows) = self
             .dispatch_ci_remediation(rev, &finding_rev, &failed_checks, finding_unix, &prior_rows)
             .await;
@@ -7182,7 +7182,7 @@ impl MainlineDeployer {
         }
         let manifest: serde_json::Value = serde_json::from_slice(&body)
             .map_err(|e| SFError::IO(format!("registry manifest {tag} is not JSON: {e}")))?;
-        let digest = header_value(&headers, "docker-content-digest").unwrap_or(Default::default());
+        let digest = header_value(&headers, "docker-content-digest").unwrap_or_default();
         let (source, digest) = if manifest.get("manifests").is_some() {
             let Some(child) = first_manifest_digest(&manifest) else {
                 return Ok(None);
@@ -10252,7 +10252,7 @@ impl MainlineDeployer {
                  already holds"
             )));
         }
-        let digest = header_value(&headers, "docker-content-digest").unwrap_or(Default::default());
+        let digest = header_value(&headers, "docker-content-digest").unwrap_or_default();
         if digest.is_empty() {
             return Err(SFError::IO(format!(
                 "the registry served {tag} without a Docker-Content-Digest, so there is no \
@@ -10283,7 +10283,7 @@ impl MainlineDeployer {
         // 构建是哪条链上的，说明不了紧接着的那次滚动。
         let traceparent = cog_core::TraceContext::generate()
             .to_traceparent()
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let mut args: Vec<String> = vec![
             "mainline-rollout".into(),
             "--traceparent".into(),
@@ -11097,7 +11097,7 @@ impl MainlineDeployer {
                     })
                     .collect()
             })
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         // 新的在前；同一时刻按名字定序，免得两次读到的顺序不同。
         items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
 
@@ -12214,7 +12214,7 @@ pub async fn run_mainline_loop(
         .output()
         .await
         .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     for dir in [
         deployer.cfg.bare_repo.as_str(),
         deployer.workspaces.root().to_str().unwrap_or(""),
@@ -13536,7 +13536,7 @@ fn reject_dialect_dependent_scalars(text: &str, origin: &str) -> SFResult<()> {
             .ok()
             .filter(|_| tok.starts_with('0') && tok.len() > 1)
             .map(|v| format!(" — `{v}` is the same value and needs no quotes"))
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         return Err(SFError::Config(format!(
             "{origin}:{}: the bare value `{tok}` is typed differently by the two YAML \
              dialects this manifest passes through: it is a {here} to this process and a \
@@ -17308,7 +17308,7 @@ exit 0
             "the owner's build produced no artifact"
         );
 
-        let log = std::fs::read_to_string(bin_dir.join("cargo.log")).unwrap_or(Default::default());
+        let log = std::fs::read_to_string(bin_dir.join("cargo.log")).unwrap_or_default();
         assert_eq!(
             log.lines().count(),
             1,
@@ -17337,7 +17337,7 @@ exit 0
         let deployer = MainlineDeployer::new(cfg, ws);
 
         // cargo/strip 靠 PATH 查找，bin_dir 前置；ENV_LOCK 保证无并行测试串改。
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
 
         deployer.poll_once().await.unwrap();
@@ -17472,7 +17472,7 @@ exit 0
         }];
         let deployer = MainlineDeployer::new(cfg, ws);
 
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         let round = deployer.poll_once().await;
         std::env::set_var("PATH", old_path);
@@ -17541,7 +17541,7 @@ exit 0
         }];
         let deployer = MainlineDeployer::new(cfg, ws);
 
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         deployer.poll_once().await.unwrap();
         std::env::set_var("PATH", old_path);
@@ -17591,7 +17591,7 @@ exit 0
         let cfg = test_config(root, &bare, &buildah, &kubectl);
         let deployer = MainlineDeployer::new(cfg, ws);
 
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         let round = deployer.poll_once().await;
         std::env::set_var("PATH", old_path);
@@ -17629,7 +17629,7 @@ exit 0
         let cfg = test_config(root, &bare, &buildah, &kubectl);
         let deployer = MainlineDeployer::new(cfg, ws);
 
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         deployer.poll_once().await.unwrap();
         std::env::set_var("PATH", old_path);
@@ -17733,7 +17733,7 @@ exit 0
         let cfg = test_config(root, &bare, &buildah, &kubectl);
         let deployer = MainlineDeployer::new(cfg, ws.clone());
 
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         deployer.poll_once().await.unwrap();
         std::env::set_var("PATH", old_path);
@@ -17818,7 +17818,7 @@ exit 0
         let metrics = std::sync::Arc::new(cog_test_support::MemoryMetricsBackend::new());
         let deployer = MainlineDeployer::new(cfg, ws).with_metrics(metrics.clone());
 
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         deployer.poll_once().await.unwrap();
         std::env::set_var("PATH", old_path);
@@ -17826,7 +17826,7 @@ exit 0
         // The round really did reach the build: without this the test would pass
         // green on a round that never started.
         let buildah_calls =
-            std::fs::read_to_string(bin_dir.join("buildah.log")).unwrap_or(Default::default());
+            std::fs::read_to_string(bin_dir.join("buildah.log")).unwrap_or_default();
         let push_tag = main_image("reg.local:5000", &rev_a);
         assert!(
             buildah_calls.contains(&format!("commit ctr-test-123 {push_tag}")),
@@ -17835,8 +17835,7 @@ exit 0
 
         // Being one revision behind is the accepted cost: the image the round
         // already paid for goes out, and the next round takes the newer tip.
-        let calls =
-            std::fs::read_to_string(bin_dir.join("kubectl.log")).unwrap_or(Default::default());
+        let calls = std::fs::read_to_string(bin_dir.join("kubectl.log")).unwrap_or_default();
         assert!(
             calls.contains(&job_name(&rev_a)) || calls.contains(rev12(&rev_a)),
             "a revision the tip still contains has to be rolled out: {calls}"
@@ -17943,29 +17942,27 @@ exit 0
         let metrics = std::sync::Arc::new(cog_test_support::MemoryMetricsBackend::new());
         let deployer = MainlineDeployer::new(cfg, ws).with_metrics(metrics.clone());
 
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         deployer.poll_once().await.unwrap();
         std::env::set_var("PATH", old_path);
 
         // 编译器 double 只在真正答复一次 release build 时写日志，所以"日志非空"
         // 就是"这一轮付了构建"——被越过之后仍然要付，这是接受落后一版的代价面。
-        let built =
-            std::fs::read_to_string(bin_dir.join("cargo.log")).unwrap_or(Default::default());
+        let built = std::fs::read_to_string(bin_dir.join("cargo.log")).unwrap_or_default();
         assert!(
             !built.is_empty(),
             "the round builds the revision it decided on: {built}"
         );
         let buildah_calls =
-            std::fs::read_to_string(bin_dir.join("buildah.log")).unwrap_or(Default::default());
+            std::fs::read_to_string(bin_dir.join("buildah.log")).unwrap_or_default();
         let push_tag = main_image("reg.local:5000", &rev_a);
         assert!(
             buildah_calls.contains(&format!("commit ctr-test-123 {push_tag}")),
             "the image for the round's revision is assembled and tagged: {buildah_calls}"
         );
 
-        let calls =
-            std::fs::read_to_string(bin_dir.join("kubectl.log")).unwrap_or(Default::default());
+        let calls = std::fs::read_to_string(bin_dir.join("kubectl.log")).unwrap_or_default();
         assert!(
             calls.contains(&job_name(&rev_a)) || calls.contains(rev12(&rev_a)),
             "the built revision is dispatched even though the tip moved on: {calls}"
@@ -18045,13 +18042,12 @@ exit 0
         let metrics = std::sync::Arc::new(cog_test_support::MemoryMetricsBackend::new());
         let deployer = MainlineDeployer::new(cfg, ws).with_metrics(metrics.clone());
 
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         deployer.poll_once().await.unwrap();
         std::env::set_var("PATH", old_path);
 
-        let calls =
-            std::fs::read_to_string(bin_dir.join("kubectl.log")).unwrap_or(Default::default());
+        let calls = std::fs::read_to_string(bin_dir.join("kubectl.log")).unwrap_or_default();
         assert!(
             calls.contains(&job_name(&rev_a)),
             "the revision is still the tip; this round must dispatch as usual: {calls}"
@@ -18107,7 +18103,7 @@ exit 0
         let cfg = test_config(root, &bare, &buildah, &kubectl);
         let deployer = MainlineDeployer::new(cfg, ws);
 
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         deployer.poll_once().await.unwrap();
         std::env::set_var("PATH", old_path);
@@ -18167,7 +18163,7 @@ exit 0
             },
         );
 
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         deployer.poll_once().await.unwrap();
         std::env::set_var("PATH", old_path);
@@ -18208,7 +18204,7 @@ exit 0
             "no rebuild expected when already at main rev"
         );
         let kubectl_calls =
-            std::fs::read_to_string(bin_dir.join("kubectl.log")).unwrap_or(Default::default());
+            std::fs::read_to_string(bin_dir.join("kubectl.log")).unwrap_or_default();
         assert!(
             !kubectl_calls.contains("apply"),
             "no job dispatch expected: {kubectl_calls}"
@@ -19167,7 +19163,7 @@ exec {real} "$@"
         );
         write_fake_bin(&bin_dir, "git", &script);
 
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         deployer.record_skipped_revs(&mut state, &rev_c).await;
         std::env::set_var("PATH", old_path);
@@ -19231,7 +19227,7 @@ exec {real} "$@"
         fake_strip(&bin_dir);
         let cfg = test_config(root, &bare, &buildah, &kubectl);
         let deployer = MainlineDeployer::new(cfg, ws);
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         let mut state = deployer.load_state();
         state.registry_restart_unix = Some(chrono::Utc::now().timestamp());
@@ -19277,7 +19273,7 @@ exec {real} "$@"
         fake_strip(&bin_dir);
         let metrics = std::sync::Arc::new(cog_test_support::MemoryMetricsBackend::new());
         let deployer = MainlineDeployer::new(cfg, ws).with_metrics(metrics.clone());
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         let mut state = deployer.load_state();
         state.registry_restart_unix = Some(chrono::Utc::now().timestamp() - 600);
@@ -24102,8 +24098,7 @@ exit 0
             "没有证据时一个 tag 都不该删: {reqs:?}"
         );
         assert_eq!(state.registry_maintenance_unix, 0, "没做过就别记成做过");
-        let calls =
-            std::fs::read_to_string(bin_dir.join("kubectl.log")).unwrap_or(Default::default());
+        let calls = std::fs::read_to_string(bin_dir.join("kubectl.log")).unwrap_or_default();
         assert!(
             !calls.contains("rollout restart"),
             "连删都没删，重启一次 registry 是无谓的动作: {calls}"
@@ -24938,7 +24933,7 @@ exit 0
         )
         .unwrap();
 
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         deployer.poll_once().await.unwrap();
         std::env::set_var("PATH", old_path);
@@ -25013,7 +25008,7 @@ exit 0
         )
         .unwrap();
 
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         deployer.poll_once().await.unwrap();
         std::env::set_var("PATH", old_path);
@@ -25121,7 +25116,7 @@ exit 0
         // 反面同样要钉住：这条路上不该再出现一次整份镜像的推送。本机实测 2.1 GB 的那条
         // push 在这台机器上跑十分钟以上，而收敛的落盘排在它后面。
         let buildah_calls =
-            std::fs::read_to_string(bin_dir.join("buildah.log")).unwrap_or(Default::default());
+            std::fs::read_to_string(bin_dir.join("buildah.log")).unwrap_or_default();
         assert!(
             !buildah_calls.contains("push --tls-verify=false reg.local:5000/cogneva:local"),
             "the floating tag must not be moved by re-pushing the whole image: {buildah_calls}"
@@ -25304,13 +25299,13 @@ exit 0
         assert!(round.await.is_err(), "在滚的那一版还没判完，这一轮不该返回");
 
         let buildah_calls =
-            std::fs::read_to_string(bin_dir.join("buildah.log")).unwrap_or(Default::default());
+            std::fs::read_to_string(bin_dir.join("buildah.log")).unwrap_or_default();
         assert!(
             !buildah_calls.contains(rev12(&rev_c)),
             "手上有活在滚，不要去编树的新头：{buildah_calls}"
         );
         let kubectl_calls =
-            std::fs::read_to_string(bin_dir.join("kubectl.log")).unwrap_or(Default::default());
+            std::fs::read_to_string(bin_dir.join("kubectl.log")).unwrap_or_default();
         assert!(
             !kubectl_calls.contains(&job_name(&rev_c)),
             "手上有活在滚，不要派一版新的 Job：{kubectl_calls}"
@@ -25467,7 +25462,7 @@ exit 0
             "apply pin to current :local must not trigger rebuild"
         );
         let kubectl_calls =
-            std::fs::read_to_string(bin_dir.join("kubectl.log")).unwrap_or(Default::default());
+            std::fs::read_to_string(bin_dir.join("kubectl.log")).unwrap_or_default();
         assert!(
             !kubectl_calls.contains("apply"),
             "apply pin to current :local must not redispatch: {kubectl_calls}"
@@ -25926,7 +25921,7 @@ exit 0
         );
 
         let deployer = MainlineDeployer::new(cfg, ws);
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         deployer.poll_once().await.unwrap();
         std::env::set_var("PATH", old_path);
@@ -29263,7 +29258,7 @@ spec:
             .await
             .expect("an immutable pod template must not fail the whole rollout");
 
-        let calls = std::fs::read_to_string(&log).unwrap_or(Default::default());
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(
             calls.contains("get job cogneva-db-role-bootstrap -o json"),
             "the live object still has to be read: {calls}"
@@ -29323,7 +29318,7 @@ esac
             .await
             .expect("a changed Job template must not stop the support bundle");
 
-        let calls = std::fs::read_to_string(&log).unwrap_or(Default::default());
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
         let lines: Vec<&str> = calls.lines().collect();
         assert_eq!(lines.len(), 3, "expected apply, delete, apply: {calls}");
         assert!(lines[0].contains("apply -f"), "{calls}");
@@ -29372,7 +29367,7 @@ esac
             .await
             .is_err());
 
-        let calls = std::fs::read_to_string(&log).unwrap_or(Default::default());
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(
             !calls.contains("delete"),
             "a mutable kind is not rebuilt to get a manifest in: {calls}"
@@ -30101,7 +30096,7 @@ exit 0
         // 不回滚：回滚到一个更旧的镜像并不能让镜像源恢复。判据是"旧镜像一次都
         // 没被写回去"——正向那次 set image 本来就该发生，所以不能笼统地禁 set
         // image；回滚的两种形状（写回 prev tag、rollout undo）都要禁掉。
-        let calls = std::fs::read_to_string(&log).unwrap_or(Default::default());
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(
             !calls.contains("main-old") && !calls.contains("rollout undo"),
             "no rollback should happen: {calls}"
@@ -32139,7 +32134,7 @@ spec:
         cfg.deliver_manifests = true;
         let deployer = MainlineDeployer::new(cfg, ws);
 
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         deployer.poll_once().await.unwrap();
         std::env::set_var("PATH", old_path);
@@ -32221,7 +32216,7 @@ spec:
         cfg.deliver_manifests = true;
         let deployer = MainlineDeployer::new(cfg, ws);
 
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         let err = deployer.poll_once().await.unwrap_err();
         std::env::set_var("PATH", old_path);
@@ -33185,7 +33180,7 @@ exit 0
             .await
             .expect("the image reading runs against the fake");
 
-        let calls = std::fs::read_to_string(&log).unwrap_or(Default::default());
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
         let mut read = 0;
         for entry in &WORKLOAD_KINDS {
             let get = format!("get {} -o jsonpath=", entry.resource);
@@ -35356,8 +35351,7 @@ exit 0
             .buildah_store_round("111111111111", &[], &mut state)
             .await;
 
-        let calls =
-            std::fs::read_to_string(bin_dir.join("buildah.log")).unwrap_or(Default::default());
+        let calls = std::fs::read_to_string(bin_dir.join("buildah.log")).unwrap_or_default();
         assert!(!calls.contains("rmi"), "名单读不到时一张都不许删: {calls}");
         assert_eq!(
             state.buildah_store_unix, 0,
@@ -35447,7 +35441,7 @@ exit 0
         let metrics = std::sync::Arc::new(cog_test_support::MemoryMetricsBackend::new());
         let deployer = MainlineDeployer::new(cfg, ws).with_metrics(metrics.clone());
 
-        let old_path = std::env::var("PATH").unwrap_or(Default::default());
+        let old_path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
         deployer.run_cycle().await;
         assert_eq!(

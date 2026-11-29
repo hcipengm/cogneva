@@ -144,9 +144,7 @@ fn render_metrics_human(m: &EvalMetrics) -> String {
             (Some(nb), Some(na)) => format!(", n={nb}/{na}"),
             _ => String::new(),
         };
-        let z =
-            m.z.map(|z| format!(", z={z:.2}"))
-                .unwrap_or(Default::default());
+        let z = m.z.map(|z| format!(", z={z:.2}")).unwrap_or_default();
         parts.push(format!(
             "success rate {:.0}% → {:.0}% ({:+.1}pp{z}{n}{sig})",
             b * 100.0,

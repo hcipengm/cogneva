@@ -451,7 +451,7 @@ pub async fn staff_faces(
                     continue;
                 };
                 let mut spec = row.spec.clone();
-                let from_unit = spec.from_unit.clone().unwrap_or(Default::default());
+                let from_unit = spec.from_unit.clone().unwrap_or_default();
                 spec.to_unit = to_unit.clone();
                 spec.withdraw_condition = Some(format!(
                     "{from_unit} returns to the heartbeat registry, or {to_unit} leaves before \

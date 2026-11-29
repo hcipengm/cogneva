@@ -307,7 +307,7 @@ impl cog_core::Observable for Readings {
         }
         // 覆盖也照发，包括「还没量成过」那一份全零：缺一格会让「这一版没量过」与
         // 「这一版不认识这个读数」同形。时刻那一格是它的保鲜标记。
-        let (coverage, measured_at) = self.coverage().unwrap_or(Default::default());
+        let (coverage, measured_at) = self.coverage().unwrap_or_default();
         for (kind, cells) in COVERAGE_KINDS {
             let (coverable, covered) = cells(coverage);
             readings.push(

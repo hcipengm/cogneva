@@ -4625,7 +4625,7 @@ fn write_gate_file(path: &Path, text: &str) -> std::io::Result<()> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let tmp = path.with_file_name(format!(".{name}.{}", std::process::id()));
     {
         let mut file = std::fs::OpenOptions::new()
@@ -7393,7 +7393,7 @@ unevictable 28532736
             .labels
             .get(crate::LABEL_DIMENSION)
             .cloned()
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
 
         assert!(
             matches!(dimension.as_str(), DIM_CPU | DIM_MEMORY | DIM_IO),

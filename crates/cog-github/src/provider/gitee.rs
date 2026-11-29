@@ -176,7 +176,7 @@ fn parse_issue(v: &serde_json::Value) -> PlatformIssue {
                 .filter_map(|l| l["name"].as_str().map(String::from))
                 .collect()
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     PlatformIssue {
         number: v["id"].as_u64().unwrap_or_default(),
         title: v["title"].as_str().unwrap_or_default().to_string(),
