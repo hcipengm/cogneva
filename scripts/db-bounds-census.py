@@ -23,7 +23,8 @@
 跑法：
     python3 scripts/db-bounds-census.py                 # 打印机读行
     python3 scripts/db-bounds-census.py --check         # 有未登记即非零
-    python3 scripts/db-bounds-census.py --settings-file F --columns-file G   # 夹具
+    python3 scripts/db-bounds-census.py --settings-file F --columns-file G \
+        --tables-file T                                                     # 夹具
 
 连接：默认 `sudo -n kubectl -n cogneva exec postgres-0 -- psql -U cog_user -d cogneva`，
 可用 `COGNEVA_DB_CENSUS_PSQL` 换成任意一条能跑 SQL 的命令（宿主上就是 kubectl）。
@@ -68,6 +69,14 @@ select table_name || '.' || column_name
  where table_schema = 'public'
    and data_type in ('integer','bigint','smallint','numeric','double precision','real')
    and column_name ~ '(seconds|_ms|_limit|_size|_ttl|_ratio|_bound|_threshold|_cap|_max|_min)'
+ order by 1
+"""
+
+
+TABLES_SQL = """
+select table_name
+  from information_schema.tables
+ where table_schema = 'public'
  order by 1
 """
 
@@ -131,6 +140,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--settings-file")
     parser.add_argument("--columns-file")
+    parser.add_argument("--tables-file")
     args = parser.parse_args(argv[1:])
 
     in_place = markers()
@@ -141,6 +151,15 @@ def main(argv: list[str]) -> int:
     columns = (
         read_rows(args.columns_file) if args.columns_file else psql_rows(COLUMNS_SQL)
     )
+    # 这一间库里到底有哪些表（不看列的类型）：判词指的列不在了，要分得清是「表在、
+    # 列被改名/删掉」还是「这间库根本没有那张表」（一次性测试库常见）。
+    tables = {
+        row[0]
+        for row in (
+            read_rows(args.tables_file) if args.tables_file else psql_rows(TABLES_SQL)
+        )
+        if row
+    }
 
     problems: list[str] = []
     seen_markers: set[str] = set()
@@ -193,13 +212,12 @@ def main(argv: list[str]) -> int:
     # 这一格问的库可能根本没有那张表：CI 的活库是一间一次性空库，只有这一跑建过
     # 的 store 才有表。表不在，判词没有可判的现场——那是「未判」，不是「判词比人口
     # 大」。把它单独数出来印，免得它看起来像 0 条未处置（量不到不许冒充干净）。
-    present_tables = {row[0].split(".")[0] for row in columns}
     unjudged_tables = []
     for target in in_place:
         if target in seen_markers or "." not in target:
             continue
         table = target.split(".")[0]
-        if table not in present_tables:
+        if table not in tables:
             unjudged_tables.append(target)
             continue
         problems.append("判词 %s 在库的人口里找不到（判词不许比人口大）" % target)
