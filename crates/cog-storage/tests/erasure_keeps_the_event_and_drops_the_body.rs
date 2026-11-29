@@ -22,6 +22,7 @@ async fn apply_event_stream_migration(pool: &PgPool) {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations/postgres");
     for file in [
         "117_event_stream.up.sql",
+        "129_event_envelope_position.up.sql",
         "119_event_payload_is_json.up.sql",
     ] {
         let sql = std::fs::read_to_string(dir.join(file))

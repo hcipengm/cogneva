@@ -19,6 +19,7 @@ async fn a_session_reads_back_from_its_facts() {
             "117_event_stream.up.sql",
             "130_event_session_id.up.sql",
             "119_event_payload_is_json.up.sql",
+            "129_event_envelope_position.up.sql",
         ],
     )
     .await;

@@ -47,6 +47,7 @@ async fn a_session_rebuilds_into_the_turn_table() {
             "101_chat_turn_attachments.up.sql",
             "117_event_stream.up.sql",
             "119_event_payload_is_json.up.sql",
+            "129_event_envelope_position.up.sql",
             "130_event_session_id.up.sql",
         ],
     )
