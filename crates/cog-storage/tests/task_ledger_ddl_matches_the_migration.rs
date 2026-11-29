@@ -44,26 +44,39 @@ fn renames_after_the_ledger() -> Vec<(String, String)> {
     for (_, path) in files {
         let text = std::fs::read_to_string(&path).expect("a migration file is readable");
         for statement in split_statements(&text).unwrap_or_default() {
-            let text = normalize(&statement);
-            let text = text.trim_end_matches(';').trim();
-            let Some(rest) = text.strip_prefix("alter table ") else {
-                continue;
-            };
-            let mut words = rest.split_whitespace();
-            let Some(table) = words.next() else { continue };
-            if !LEDGER_TABLES.contains(&table) {
-                continue;
+            // 一条语句里可能有多处 `alter table …`：改名可能写在条件守卫里（DO 块
+            // 里「旧列名在才改名」），整句就不再以 `alter table` 开头。不按开头认，
+            // 按每一处 `alter table` 认——否则一处守卫写法就让这一侧静默停在旧列名上，
+            // 而红出来的是「两种装法不一样」。
+            let normalized = normalize(&statement);
+            let text = normalized.trim_end_matches(';').trim();
+            let mut search_at = 0usize;
+            while let Some(relative) = text[search_at..].find("alter table ") {
+                let at = search_at + relative;
+                let rest = &text[at + "alter table ".len()..];
+                search_at = at + 1;
+                let mut words = rest.split_whitespace();
+                let Some(table) = words.next() else { continue };
+                if !LEDGER_TABLES.contains(&table) {
+                    continue;
+                }
+                let (Some("rename"), Some("column"), Some(old), Some("to"), Some(new)) = (
+                    words.next(),
+                    words.next(),
+                    words.next(),
+                    words.next(),
+                    words.next(),
+                ) else {
+                    continue;
+                };
+                // 条件写法里这条改名不是整句的结尾，后面还挂着 `;`：词尾的标点
+                // 不属于列名，带上它去做整篇替换会在建表语句中间插一个分号。
+                let trim = |word: &str| {
+                    word.trim_matches(|c: char| c == ';' || c == ',')
+                        .to_string()
+                };
+                out.push((trim(old), trim(new)));
             }
-            let (Some("rename"), Some("column"), Some(old), Some("to"), Some(new)) = (
-                words.next(),
-                words.next(),
-                words.next(),
-                words.next(),
-                words.next(),
-            ) else {
-                continue;
-            };
-            out.push((old.to_string(), new.to_string()));
         }
     }
     out
