@@ -610,10 +610,10 @@ impl SilenceCause {
 pub fn file_lock_holders(pid: u32) -> Vec<u32> {
     #[cfg(not(unix))]
     {
-        // 在本 crate 里写 `crate::`：`cog_core::` 只在 Windows 分支被编译（Linux 上这一支
-        // 整段不进编译），所以 2026-11-29 的 Windows 引导检查是唯一读到它的地方——
-        // `error[E0433]: cannot find module or crate cog_core`。
-        crate::ignore_lost!(pid);
+        // 这一支只在非 unix 上编译，参数也只在那一边用得到。`let _ = pid` 是「有意不用」，
+        // 不借 `ignore_lost!`——那个宏收的是一个 Result（2026-11-29 Windows 引导检查：
+        // `expected u32, found Result`）。
+        let _ = pid;
         Vec::new()
     }
     #[cfg(unix)]
