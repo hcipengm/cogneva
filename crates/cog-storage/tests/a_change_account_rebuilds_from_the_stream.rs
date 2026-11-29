@@ -85,10 +85,16 @@ async fn the_change_account_rebuilds_from_its_judgements() {
                 .join(file),
         )
         .unwrap_or_else(|e| panic!("读 {file}: {e}"));
+        // 只取函数定义那一段（`CREATE OR REPLACE FUNCTION … $$;`）：文件里后面的
+        // `ALTER TABLE` 会碰到夹具没有的侧表（`change_ledger_declared` 等）。
         let fstart = text
             .find("CREATE OR REPLACE FUNCTION")
             .unwrap_or_else(|| panic!("{file} 里没有函数"));
-        sqlx::raw_sql(&text[fstart..])
+        let fend = text[fstart..]
+            .find("$$;")
+            .map(|at| fstart + at + 3)
+            .unwrap_or_else(|| panic!("{file} 的函数没有收尾"));
+        sqlx::raw_sql(&text[fstart..fend])
             .execute(&pool)
             .await
             .unwrap_or_else(|e| panic!("apply {file} 的函数: {e}"));
