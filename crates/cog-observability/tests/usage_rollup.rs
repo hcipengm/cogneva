@@ -18,6 +18,8 @@
 //!
 //! It cleans up after itself by actor marker, so the database is left as found.
 
+mod common;
+
 use chrono::{DateTime, Duration, Utc};
 use cog_observability::usage_store::{LlmUsageRecord, LlmUsageStore, RollupWindow};
 use sqlx::PgPool;
@@ -43,11 +45,19 @@ async fn init_schema_once(store: &LlmUsageStore, pool: &PgPool) {
         .init_schema(&schema_runner)
         .await
         .expect("init the schema");
+    // 折叠读的是事件流；建它也在锁里，理由与建表同一条。
+    cog_test_support::event_stream(pool).await;
     sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(90_565_001i64)
         .execute(&mut *conn)
         .await
         .expect("release the schema lock");
+}
+
+/// 行与事实一起写、时刻由夹具给：折叠读的是事实上的 `at`，行是同一笔的另一面。
+async fn land(pool: &PgPool, store: &LlmUsageStore, record: &LlmUsageRecord, at: DateTime<Utc>) {
+    let row_id = store.record(record).await.expect("record the call");
+    common::append_call(pool, record, &row_id, at).await;
 }
 
 /// Start of the hour at or before `now`.
@@ -158,30 +168,17 @@ async fn a_window_folds_the_ledger_and_reruns_in_place_with_zeros_for_the_idle()
         record(&busy, "ok", 200, 20, 0),
         record(&busy, "error", 0, 0, 0),
     ] {
-        store.record(&r).await.expect("record a windowed call");
+        land(&pool, &store, &r, w.start + Duration::minutes(10)).await;
     }
     // One call by a second actor, well outside the window: the ledger knows it,
     // so the window owes it a zero row.
-    store
-        .record(&record(&idle, "ok", 500, 5, 0))
-        .await
-        .expect("record the out-of-window call");
-
-    // `record` stamps the row with the server's now, so the clock is moved to
-    // the window afterwards rather than written around. The write path stays the
-    // one under test; only the timestamp is posed.
-    sqlx::query("UPDATE gateway_llm_usage SET ts = $1 WHERE actor = $2")
-        .bind(w.start + Duration::minutes(10))
-        .bind(&busy)
-        .execute(&pool)
-        .await
-        .expect("place the busy actor's calls in the window");
-    sqlx::query("UPDATE gateway_llm_usage SET ts = $1 WHERE actor = $2")
-        .bind(w.start - Duration::hours(1))
-        .bind(&idle)
-        .execute(&pool)
-        .await
-        .expect("place the idle actor's call outside the window");
+    land(
+        &pool,
+        &store,
+        &record(&idle, "ok", 500, 5, 0),
+        w.start - Duration::hours(1),
+    )
+    .await;
 
     // First fold.
     let first = store.rollup_windows(&[w]).await.expect("fold the window");
@@ -285,6 +282,14 @@ async fn a_window_folds_the_ledger_and_reruns_in_place_with_zeros_for_the_idle()
         .execute(&pool)
         .await
         .expect("clean up the folded probe rows");
+    // 事实也按同一个标记收：折叠读的是流，上一次跑留下的行会进这一轮的窗口。
+    sqlx::query(
+        "DELETE FROM cogneva_event WHERE kind = 'llm_call' AND attributes LIKE '%' || $1 || '%'",
+    )
+    .bind(&upstream)
+    .execute(&pool)
+    .await
+    .expect("leave the stream as it was found");
 }
 
 /// The rolled read face of A5: it answers from the fold, sums the windows that
@@ -353,27 +358,14 @@ async fn the_rolled_reader_sums_the_fold_over_the_windows_in_range() {
     };
 
     // Two calls in the first in-range window, one in the second, and one in a
-    // window the range excludes. Each is given a distinct input count so the
-    // rows can be placed one by one.
-    for r in [
-        record(100, 10, 100),
-        record(200, 20, 100),
-        record(400, 40, 400),
-        record(800, 80, 999),
+    // window the range excludes. 每一发写在它该在的那一小时：折叠按事实的时刻取行。
+    for (r, at) in [
+        (record(100, 10, 100), w1.start + Duration::minutes(10)),
+        (record(200, 20, 100), w1.start + Duration::minutes(10)),
+        (record(400, 40, 400), w2.start + Duration::minutes(10)),
+        (record(800, 80, 999), old.start + Duration::minutes(10)),
     ] {
-        store.record(&r).await.expect("record a call");
-    }
-
-    // `record` stamps the server's now; move the clock afterwards rather than
-    // writing around it, so the write path stays the one under test.
-    for (window, input) in [(old, 800i64), (w1, 100), (w1, 200), (w2, 400)] {
-        sqlx::query("UPDATE gateway_llm_usage SET ts = $1 WHERE actor = $2 AND tokens_input = $3")
-            .bind(window.start + Duration::minutes(10))
-            .bind(&actor)
-            .bind(input)
-            .execute(&pool)
-            .await
-            .expect("place a call in its window");
+        land(&pool, &store, &r, at).await;
     }
 
     store
@@ -469,11 +461,27 @@ async fn the_rolled_reader_sums_the_fold_over_the_windows_in_range() {
         .execute(&pool)
         .await
         .expect("clean up the ledger probe rows");
+    // 事实也按同一个标记收：折叠读的是流。
+    sqlx::query(
+        "DELETE FROM cogneva_event WHERE kind = 'llm_call' AND attributes LIKE '%' || $1 || '%'",
+    )
+    .bind(&actor)
+    .execute(&pool)
+    .await
+    .expect("leave the stream as it was found");
     sqlx::query("DELETE FROM cog_llm_usage_rollup WHERE upstream = $1")
         .bind(&upstream)
         .execute(&pool)
         .await
         .expect("clean up the folded probe rows");
+    // 事实也按同一个标记收：折叠读的是流，上一次跑留下的行会进这一轮的窗口。
+    sqlx::query(
+        "DELETE FROM cogneva_event WHERE kind = 'llm_call' AND attributes LIKE '%' || $1 || '%'",
+    )
+    .bind(&upstream)
+    .execute(&pool)
+    .await
+    .expect("leave the stream as it was found");
 }
 
 /// 一段区间里一次都没调用的组合，不是这段区间的一行。
@@ -509,45 +517,36 @@ async fn the_summed_read_leaves_out_a_combination_the_range_never_used() {
         end: hour - Duration::hours(1),
     };
 
-    store
-        .record(&LlmUsageRecord {
-            finish_reason: None,
-            ttft_ms: None,
-            refused_scope: None,
-            upstream: upstream.clone(),
-            api_style: "openai".to_string(),
-            model: "idle-combo-model".to_string(),
-            result: "ok".to_string(),
-            actor: actor.clone(),
-            origin: "gateway_pool".to_string(),
-            tokens_input: 10,
-            tokens_output: 1,
-            tokens_cached: 0,
-            tokens_cache_created: None,
-            tokens_reasoning: None,
-            estimated_input: None,
-            prompt_manifest: None,
-            prompt_dropped: None,
-            cost_micros: None,
-            price_book: None,
-            refusal_kind: None,
-            retry_after_secs: None,
-            task: Some("fixture-task".to_string()),
-            owner: None,
-            session: None,
-            latency_ms: 1,
-            pace: None,
-            usage_outcome: None,
-        })
-        .await
-        .expect("record a call");
-
-    sqlx::query("UPDATE gateway_llm_usage SET ts = $1 WHERE actor = $2")
-        .bind(w0.start + Duration::minutes(10))
-        .bind(&actor)
-        .execute(&pool)
-        .await
-        .expect("place the call in the first window");
+    let call = LlmUsageRecord {
+        finish_reason: None,
+        ttft_ms: None,
+        refused_scope: None,
+        upstream: upstream.clone(),
+        api_style: "openai".to_string(),
+        model: "idle-combo-model".to_string(),
+        result: "ok".to_string(),
+        actor: actor.clone(),
+        origin: "gateway_pool".to_string(),
+        tokens_input: 10,
+        tokens_output: 1,
+        tokens_cached: 0,
+        tokens_cache_created: None,
+        tokens_reasoning: None,
+        estimated_input: None,
+        prompt_manifest: None,
+        prompt_dropped: None,
+        cost_micros: None,
+        price_book: None,
+        refusal_kind: None,
+        retry_after_secs: None,
+        task: Some("fixture-task".to_string()),
+        owner: None,
+        session: None,
+        latency_ms: 1,
+        pace: None,
+        usage_outcome: None,
+    };
+    land(&pool, &store, &call, w0.start + Duration::minutes(10)).await;
 
     store
         .rollup_windows(&[w0, w1])
@@ -604,11 +603,27 @@ async fn the_summed_read_leaves_out_a_combination_the_range_never_used() {
         .execute(&pool)
         .await
         .expect("clean up the ledger probe rows");
+    // 事实也按同一个标记收：折叠读的是流。
+    sqlx::query(
+        "DELETE FROM cogneva_event WHERE kind = 'llm_call' AND attributes LIKE '%' || $1 || '%'",
+    )
+    .bind(&actor)
+    .execute(&pool)
+    .await
+    .expect("leave the stream as it was found");
     sqlx::query("DELETE FROM cog_llm_usage_rollup WHERE upstream = $1")
         .bind(&upstream)
         .execute(&pool)
         .await
         .expect("clean up the folded probe rows");
+    // 事实也按同一个标记收：折叠读的是流，上一次跑留下的行会进这一轮的窗口。
+    sqlx::query(
+        "DELETE FROM cogneva_event WHERE kind = 'llm_call' AND attributes LIKE '%' || $1 || '%'",
+    )
+    .bind(&upstream)
+    .execute(&pool)
+    .await
+    .expect("leave the stream as it was found");
 }
 
 /// 一段没有花销的区间，究竟是「没人尝试」还是「每次都被挡回来」。
@@ -636,58 +651,43 @@ async fn the_outcome_breakdown_keeps_the_verdict_that_explains_a_failed_range() 
     let upstream = format!("outcome-upstream:{run}");
     let start = hour_floor(Utc::now()) - Duration::hours(1_000);
 
-    let record = |result: &str, kind: Option<&str>, tokens: u64| {
-        let store = store.clone();
-        let actor = actor.clone();
-        let upstream = upstream.clone();
-        let result = result.to_string();
-        let kind = kind.map(|k| k.to_string());
-        async move {
-            store
-                .record(&LlmUsageRecord {
-                    finish_reason: None,
-                    ttft_ms: None,
-                    refused_scope: None,
-                    upstream,
-                    api_style: "openai".to_string(),
-                    model: "outcome-model".to_string(),
-                    result,
-                    actor,
-                    origin: "gateway_pool".to_string(),
-                    tokens_input: tokens,
-                    tokens_output: 0,
-                    tokens_cached: 0,
-                    tokens_cache_created: None,
-                    tokens_reasoning: None,
-                    estimated_input: None,
-                    prompt_manifest: None,
-                    prompt_dropped: None,
-                    cost_micros: None,
-                    price_book: None,
-                    refusal_kind: kind,
-                    retry_after_secs: None,
-                    task: Some("fixture-task".to_string()),
-                    owner: None,
-                    session: None,
-                    latency_ms: 1,
-                    pace: None,
-                    usage_outcome: None,
-                })
-                .await
-                .expect("record a call");
-        }
+    let record = |result: &str, kind: Option<&str>, tokens: u64| LlmUsageRecord {
+        finish_reason: None,
+        ttft_ms: None,
+        refused_scope: None,
+        upstream: upstream.clone(),
+        api_style: "openai".to_string(),
+        model: "outcome-model".to_string(),
+        result: result.to_string(),
+        actor: actor.clone(),
+        origin: "gateway_pool".to_string(),
+        tokens_input: tokens,
+        tokens_output: 0,
+        tokens_cached: 0,
+        tokens_cache_created: None,
+        tokens_reasoning: None,
+        estimated_input: None,
+        prompt_manifest: None,
+        prompt_dropped: None,
+        cost_micros: None,
+        price_book: None,
+        refusal_kind: kind.map(str::to_string),
+        retry_after_secs: None,
+        task: Some("fixture-task".to_string()),
+        owner: None,
+        session: None,
+        latency_ms: 1,
+        pace: None,
+        usage_outcome: None,
     };
-    record("ok", None, 42).await;
-    record("refused_by_circuit", None, 0).await;
-    record("refused_by_circuit", None, 0).await;
-    record("error", Some("quota_cycle"), 0).await;
-
-    sqlx::query("UPDATE gateway_llm_usage SET ts = $1 WHERE actor = $2")
-        .bind(start + Duration::minutes(5))
-        .bind(&actor)
-        .execute(&pool)
-        .await
-        .expect("place the calls in the probe window");
+    for r in [
+        record("ok", None, 42),
+        record("refused_by_circuit", None, 0),
+        record("refused_by_circuit", None, 0),
+        record("error", Some("quota_cycle"), 0),
+    ] {
+        land(&pool, &store, &r, start + Duration::minutes(5)).await;
+    }
 
     let outcomes = store
         .outcomes_between(start, start + Duration::hours(1))
@@ -724,6 +724,14 @@ async fn the_outcome_breakdown_keeps_the_verdict_that_explains_a_failed_range() 
         .execute(&pool)
         .await
         .expect("clean up the ledger probe rows");
+    // 事实也按同一个标记收：折叠读的是流。
+    sqlx::query(
+        "DELETE FROM cogneva_event WHERE kind = 'llm_call' AND attributes LIKE '%' || $1 || '%'",
+    )
+    .bind(&actor)
+    .execute(&pool)
+    .await
+    .expect("leave the stream as it was found");
 }
 
 /// 平台自己那本账：省下了什么、每个窗口被判成什么。两本账都在写、都没有读面，
@@ -946,16 +954,9 @@ async fn the_fold_carries_the_written_half_and_keeps_no_reading_apart_from_zero(
         record(&mixed, 0, None),
         record(&idle, 0, Some(0)),
     ] {
-        store.record(&row).await.expect("land the probe row");
+        // 折进一个已经关上的窗口：事实的时刻由夹具给。
+        land(&pool, &store, &row, w.start + Duration::minutes(30)).await;
     }
-
-    // 记账时的时间戳由库里给（`NOW()`），要折进一个已经关上的窗口就得把它挪过去。
-    sqlx::query("UPDATE gateway_llm_usage SET ts = $1 WHERE upstream = $2")
-        .bind(w.start + Duration::minutes(30))
-        .bind(&upstream)
-        .execute(&pool)
-        .await
-        .expect("move the probe rows into the closed window");
 
     store
         .rollup_windows(std::slice::from_ref(&w))
@@ -1029,6 +1030,14 @@ async fn the_fold_carries_the_written_half_and_keeps_no_reading_apart_from_zero(
         .execute(&pool)
         .await
         .expect("clean up the folded probe rows");
+    // 事实也按同一个标记收：折叠读的是流，上一次跑留下的行会进这一轮的窗口。
+    sqlx::query(
+        "DELETE FROM cogneva_event WHERE kind = 'llm_call' AND attributes LIKE '%' || $1 || '%'",
+    )
+    .bind(&upstream)
+    .execute(&pool)
+    .await
+    .expect("leave the stream as it was found");
 }
 
 /// 同一条上游的两个协议面，在按上游取花费时必须是两行。
@@ -1098,14 +1107,8 @@ async fn one_upstream_answering_on_two_faces_spends_as_two_rows() {
         record("anthropic", 900, 100),
         record("anthropic", 900, 100),
     ] {
-        store.record(&row).await.expect("land a call on one face");
+        land(&pool, &store, &row, w.start + Duration::minutes(30)).await;
     }
-    sqlx::query("UPDATE gateway_llm_usage SET ts = $1 WHERE upstream = $2")
-        .bind(w.start + Duration::minutes(30))
-        .bind(&upstream)
-        .execute(&pool)
-        .await
-        .expect("move the calls into the closed window");
 
     store
         .rollup_windows(std::slice::from_ref(&w))
@@ -1153,4 +1156,12 @@ async fn one_upstream_answering_on_two_faces_spends_as_two_rows() {
         .execute(&pool)
         .await
         .expect("clean up the ledger rows");
+    // 事实也按同一个标记收：折叠读的是流。
+    sqlx::query(
+        "DELETE FROM cogneva_event WHERE kind = 'llm_call' AND attributes LIKE '%' || $1 || '%'",
+    )
+    .bind(&upstream)
+    .execute(&pool)
+    .await
+    .expect("leave the stream as it was found");
 }

@@ -28,14 +28,16 @@ use sqlx::{Executor, PgPool};
 
 use cog_test_support::database_url;
 
-/// 一条调用事实：谁、哪件活、多少 token、什么时候。
+/// 一条调用事实：谁、哪件活、怎么结束的、多少 token、什么时候。
 ///
-/// 花销的三份读（按人、按任务、按工作区）都从事件流算，不读 `gateway_llm_usage`：
-/// 夹具写哪张表，就决定它测的是哪条路。写汇总表的那一份永远不会红——读侧根本不
-/// 看它。
-async fn event_row(
+/// 花销与拒绝的几份读都从事件流算，不读 `gateway_llm_usage`：夹具写哪张表，就决定
+/// 它测的是哪条路。写汇总表的那一份永远不会红——读侧根本不看它。
+#[allow(clippy::too_many_arguments)]
+async fn call_event(
     pool: &PgPool,
     at: chrono::DateTime<Utc>,
+    result: &str,
+    refused_scope: Option<&str>,
     owner: Option<&str>,
     task: Option<&str>,
     tokens: i64,
@@ -45,7 +47,8 @@ async fn event_row(
         "upstream": "test-upstream",
         "api_style": "openai",
         "model": "test-model",
-        "result": "ok",
+        "result": result,
+        "refused_scope": refused_scope,
         "input_tokens": tokens,
         "output_tokens": 0,
         "owner": owner,
@@ -65,6 +68,17 @@ async fn event_row(
     .execute(pool)
     .await
     .expect("write a call event");
+}
+
+/// 一次成功的调用：与 [`call_event`] 同一份写法，只在用例里读起来顺一些。
+async fn event_row(
+    pool: &PgPool,
+    at: chrono::DateTime<Utc>,
+    owner: Option<&str>,
+    task: Option<&str>,
+    tokens: i64,
+) {
+    call_event(pool, at, "ok", None, owner, task, tokens).await;
 }
 
 /// 一段尝试：谁做的（工号）、什么分工、从什么时候到什么时候。
@@ -145,6 +159,8 @@ async fn refused_row(
     .execute(pool)
     .await
     .expect("write a refusal row");
+    // 拒绝的读也切到了流上；只写行的话这一发在读数面上从没被拒过。
+    call_event(pool, ts, result.as_str(), refused_scope, owner, task, 0).await;
 }
 
 /// 建表要在这个进程里串行。PostgreSQL 的 `CREATE TABLE IF NOT EXISTS` 不是
@@ -171,6 +187,8 @@ async fn prepare(url: &str) -> (PgPool, LlmUsageStore) {
         .init_schema(&schema_runner)
         .await
         .expect("create the ledger schema");
+    // 调用事实写在事件流上（读侧已经从行切过来）。
+    cog_test_support::event_stream(&pool).await;
     // 这几份读连的是任务账本。建表用 095 迁移自己那份 DDL，不在这里手抄一遍列：
     // 手抄的建表与被测的查询各写一份，抄错一处这里照样绿，而线上那条会红。
     let ledger_ddl = include_str!("../../cog-storage/migrations/postgres/095_task_ledger.up.sql");
@@ -613,6 +631,15 @@ async fn a_refusal_is_counted_against_the_subject_the_ceiling_that_refused_belon
         .execute(&pool)
         .await
         .expect("leave the ledger as it was found");
+    // 事实也要收：拒绝的读从流上取数，上一次跑留下的标记会把这一轮的计数抬高。
+    // 按这一轮的 run 标记删，不按窗口——窗口里有别的用例正在写的行。
+    sqlx::query(
+        "DELETE FROM cogneva_event WHERE kind = 'llm_call' AND attributes LIKE '%' || $1 || '%'",
+    )
+    .bind(run.to_string())
+    .execute(&pool)
+    .await
+    .expect("leave the stream as it was found");
     clear_tasks(&pool, &run.to_string()).await;
 }
 

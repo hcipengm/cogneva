@@ -21,6 +21,9 @@
 //! The rows it writes carry a per-run marker and are deleted at the end, so the
 //! database is left as it was found.
 
+mod common;
+
+use chrono::Utc;
 use cog_core::usage_ledger::MeteringOutcome;
 use cog_observability::usage_store::{LlmUsageRecord, LlmUsageStore};
 use sqlx::PgPool;
@@ -77,27 +80,30 @@ async fn the_reading_a_successful_call_carried_reaches_the_ledger_and_comes_back
 
     let runner = cog_test_support::SchemaTextRunner::new(pool.clone());
     store.init_schema(&runner).await.expect("init the schema");
+    // 读数面已经切到事件流：只写行的话，这一格读到的就是「这一发没发生过」。
+    cog_test_support::event_stream(&pool).await;
 
-    store
-        .record(&row(&spoke, "ok", Some(MeteringOutcome::Read)))
-        .await
-        .expect("write a call whose upstream spoke");
-    store
-        .record(&row(&silent, "ok", Some(MeteringOutcome::Absent)))
-        .await
-        .expect("write a call whose upstream said nothing");
-    // A row written before the column existed, which is the shape the ALTER
-    // leaves behind: no reading, and not a reading of nothing.
-    store
-        .record(&row(&legacy, "ok", None))
-        .await
-        .expect("write a row with no reading");
-    // A failed attempt never got a body, so it is excluded from the read rather
-    // than counted as unmetered: it spends nothing rather than an unknown.
-    store
-        .record(&row(&failed, "error", None))
-        .await
-        .expect("write a failed attempt");
+    for (record, why) in [
+        (
+            row(&spoke, "ok", Some(MeteringOutcome::Read)),
+            "write a call whose upstream spoke",
+        ),
+        (
+            row(&silent, "ok", Some(MeteringOutcome::Absent)),
+            "write a call whose upstream said nothing",
+        ),
+        // A row written before the column existed, which is the shape the ALTER
+        // leaves behind: no reading, and not a reading of nothing.
+        (row(&legacy, "ok", None), "write a row with no reading"),
+        // A failed attempt never got a body, so it is excluded from the read rather
+        // than counted as unmetered: it spends nothing rather than an unknown.
+        (row(&failed, "error", None), "write a failed attempt"),
+    ] {
+        // 行与事实都要：这一族判的正是行上的那一列回读，而读侧从流上取数。
+        let at = Utc::now();
+        let row_id = store.record(&record).await.expect(why);
+        common::append_call(&pool, &record, &row_id, at).await;
+    }
 
     let until = chrono::Utc::now() + chrono::Duration::hours(1);
     let since = until - chrono::Duration::hours(2);
