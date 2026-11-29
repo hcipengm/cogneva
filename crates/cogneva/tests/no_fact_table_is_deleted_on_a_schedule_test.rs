@@ -68,7 +68,7 @@ fn every_fact_delete_sits_beside_the_archive_that_verifies_it() {
         .into_iter()
         .chain(rust_files_under(&memory_src))
     {
-        let text = std::fs::read_to_string(&file).unwrap_or(Default::default());
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
         // `#[cfg(test)]` 之后的部分不算：那里的 DELETE 是夹具，删的是它自己刚写的行。
         // 产出与夹具的切法只有一份（`common::rust_production`）：在第一个
         // `#[cfg(test)]` 上切，会在文件中间带着 test-only 项时把后面的产出整段丢掉。

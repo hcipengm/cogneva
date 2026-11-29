@@ -573,7 +573,7 @@ impl LLMProvider for OpenAIResponsesProvider {
                         }
                     }
                     "response.output_item.added" => {
-                        let item = event.get("item").cloned().unwrap_or(Default::default());
+                        let item = event.get("item").cloned().unwrap_or_default();
                         if item.get("type").and_then(|t| t.as_str()) != Some("function_call") {
                             continue;
                         }
@@ -671,7 +671,7 @@ impl LLMProvider for OpenAIResponsesProvider {
                         }
                     }
                     "response.output_item.done" => {
-                        let item = event.get("item").cloned().unwrap_or(Default::default());
+                        let item = event.get("item").cloned().unwrap_or_default();
                         if item.get("type").and_then(|t| t.as_str()) != Some("function_call") {
                             continue;
                         }

@@ -3182,10 +3182,7 @@ mod tests {
             value: f64,
             labels: HashMap<String, String>,
         ) -> cog_core::SFResult<()> {
-            let operation = labels
-                .get("operation")
-                .cloned()
-                .unwrap_or(Default::default());
+            let operation = labels.get("operation").cloned().unwrap_or_default();
             self.counters
                 .lock()
                 .unwrap()

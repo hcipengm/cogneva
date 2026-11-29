@@ -898,7 +898,7 @@ impl ClusterConfigSources {
                     .map(str::to_string)
                     .collect()
             })
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         Self {
             kubeconfig_files,
             home_config: home
@@ -3699,7 +3699,7 @@ impl RolloutExecutor {
                 "json",
             ])
             .await
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let already = pod_already_admitted(&pods_text, &t.name, &t.component, &new_limits);
         let verdict =
             first_admission_shortfall(&quotas, &old_limits, &new_limits, surges, &already);
@@ -4766,7 +4766,7 @@ impl RolloutExecutor {
                      {.status.containerStatuses[0].lastState.terminated.message}{\"\\n\"}{end}",
             ])
             .await
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         pod_samples(&out)
     }
 
@@ -4842,7 +4842,7 @@ impl RolloutExecutor {
                      {.reason}|{.message}{\"\\n\"}{end}",
             ])
             .await
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let mut out = summarize_pod_states(&samples, Utc::now());
         let rs = replicasets
             .iter()
@@ -4884,7 +4884,7 @@ impl RolloutExecutor {
                      {.status.conditions[?(@.type==\"PodScheduled\")].message}{\"\\n\"}{end}",
             ])
             .await
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         unschedulable_pods(&out)
     }
 
@@ -4912,7 +4912,7 @@ impl RolloutExecutor {
                      {.status.conditions[?(@.type==\"ReplicaFailure\")].message}{\"\\n\"}{end}",
             ])
             .await
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         replicaset_failures(&out)
     }
 
@@ -5941,7 +5941,7 @@ impl RolloutExecutor {
                 .iter()
                 .find(|(d, _)| d == &target.deployment)
                 .map(|(_, v)| v.as_str())
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             // 换旧 Pod 之前先问一次：新 Pod 装不装得下。装不下就当场扣住，
             // 旧 Pod 留着、应用不断——这是量到了漂移却没有任何门去拦的那一处，
             // 补成门。装不下是集群此刻的事，不是这一版的结论，所以判环境类、

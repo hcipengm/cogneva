@@ -923,10 +923,7 @@ mod tests {
     fn the_declared_observability_section_loads() {
         let declared: serde_json::Value =
             serde_json::from_str(crate::config::DECLARED_CONFIG_JSON).unwrap();
-        let section = declared
-            .get("observability")
-            .cloned()
-            .unwrap_or(Default::default());
+        let section = declared.get("observability").cloned().unwrap_or_default();
         serde_json::from_value::<crate::config::ObservabilityExportersConfig>(section)
             .expect("the declared observability section loads");
     }

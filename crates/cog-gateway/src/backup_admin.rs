@@ -314,11 +314,11 @@ fn explain_forbidden_job_creation(error: &str) -> Option<String> {
     let group = status
         .pointer("/details/group")
         .and_then(Value::as_str)
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let kind = status
         .pointer("/details/kind")
         .and_then(Value::as_str)
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     if !(forbidden && group == "batch" && kind == "jobs") {
         return None;
     }

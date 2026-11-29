@@ -664,7 +664,7 @@ impl RalphLoop {
             .history
             .last()
             .map(|it| it.feedback.clone())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         tracing::warn!(
             window = self.config.stagnation_window,
             escalation = self.stall_escalations,
@@ -1557,7 +1557,7 @@ impl RalphLoop {
         // `analyze_failure` counts the whole history for its "same failure
         // repeated N times" verdict, and a trimmed slice would undercount it.
         let (recent, dropped) = self.failure_prompt_history(history);
-        let history_json = serde_json::to_string_pretty(recent).unwrap_or(Default::default());
+        let history_json = serde_json::to_string_pretty(recent).unwrap_or_default();
         let dropped_bytes = serde_json::to_string_pretty(dropped)
             .map(|json| json.len())
             .unwrap_or(0);
@@ -2032,7 +2032,7 @@ mod tests {
                             .map(|id| serde_json::json!({"id": id, "ok": ok, "reason": reason}))
                             .collect()
                     })
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
                 return Ok(serde_json::json!({ "verdicts": verdicts }));
             }
             if asks_about_terminals && !has_own_verdicts {
@@ -2052,7 +2052,7 @@ mod tests {
                             })
                             .collect()
                     })
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
                 return Ok(serde_json::json!({ "verdicts": verdicts }));
             }
             Ok(self.response.clone())

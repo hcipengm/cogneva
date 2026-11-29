@@ -834,7 +834,7 @@ mod tests {
                     .and_then(|v| v.as_str())
                     .map(str::to_string)
             })
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let task_id = f.trace_task_id.clone().unwrap_or(task_id);
         let items: Vec<serde_json::Value> = f
             .trace_ids

@@ -332,7 +332,7 @@ impl SearchBackend for ElasticsearchBackend {
                         .flat_map(|arr| arr.iter().filter_map(|s| s.as_str().map(String::from)))
                         .collect()
                 })
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
 
             results.push(SearchResult {
                 doc_id: hit["_id"].as_str().unwrap_or("").to_string(),

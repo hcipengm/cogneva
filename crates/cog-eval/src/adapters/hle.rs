@@ -299,7 +299,7 @@ impl CaseJudge for HleJudge {
             .expected_output
             .as_ref()
             .and_then(|v| v.as_str())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
 
         if self.shortcut_multiple_choice && answer_type == "multipleChoice" {
             if let Some(mut verdict) = multiple_choice_verdict(&output.final_answer, correct_answer)
@@ -324,7 +324,7 @@ impl CaseJudge for HleJudge {
             .input
             .get("question")
             .and_then(|v| v.as_str())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let prompt = HLE_JUDGE_TEMPLATE
             .replace("{question}", question)
             .replace("{correct_answer}", correct_answer)

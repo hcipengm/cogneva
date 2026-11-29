@@ -2617,7 +2617,7 @@ async fn kick_image_pull_pending(namespace: &str) -> Result<()> {
                 })
                 .collect()
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     if pending.is_empty() {
         return Ok(());
     }

@@ -326,7 +326,7 @@ fn collector_rule(root: &Path) -> CollectorRule {
     let namespaces = block(discovery, "namespaces")
         .and_then(|n| attribute(n, "names"))
         .map(|names| quoted(&names))
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
 
     // Every `rule { … }` inside the relabel component; the drop rule is the one
     // carrying `action = "drop"`.

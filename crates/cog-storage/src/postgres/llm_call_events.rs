@@ -180,7 +180,7 @@ SELECT idempotency_key, actor, attributes, at FROM cogneva_event \
             let call_id: String = row
                 .try_get("idempotency_key")
                 .map_err(|e| SFError::Database(format!("read a call identity: {e}")))?;
-            let actor: String = row.try_get("actor").unwrap_or(Default::default());
+            let actor: String = row.try_get("actor").unwrap_or_default();
             let text: String = row
                 .try_get("attributes")
                 .map_err(|e| SFError::Database(format!("read a call payload: {e}")))?;

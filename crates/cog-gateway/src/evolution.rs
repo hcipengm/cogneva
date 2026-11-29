@@ -277,7 +277,7 @@ pub async fn stream_handler(
             loop {
                 match rx.recv().await {
                     Ok(row) => {
-                        let data = serde_json::to_string(&row).unwrap_or(Default::default());
+                        let data = serde_json::to_string(&row).unwrap_or_default();
                         let event = Ok::<_, std::convert::Infallible>(Event::default().data(data));
                         return Some((event, rx));
                     }

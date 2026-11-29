@@ -3422,11 +3422,11 @@ impl ChangePipeline {
         let head = self
             .git_try(workdir, &["rev-parse", "HEAD"])
             .await
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let upstream = self
             .git_try(workdir, &["rev-parse", "local/main"])
             .await
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         if head.is_empty() || upstream.is_empty() {
             return Ok(());
         }
@@ -3860,7 +3860,7 @@ impl ChangePipeline {
         let after = self
             .git_capture(workdir, &["diff", "HEAD"])
             .await
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let added_after = untracked_of_change(
             &self
                 .git_capture(workdir, &["ls-files", "--others", "--exclude-standard"])
@@ -4849,9 +4849,7 @@ impl ChangePipeline {
         packages: Option<&[String]>,
     ) -> SFResult<BTreeSet<String>> {
         let rev = self.workspace_rev(workdir).await?;
-        let scope: Vec<String> = packages
-            .map(|list| list.to_vec())
-            .unwrap_or(Default::default());
+        let scope: Vec<String> = packages.map(|list| list.to_vec()).unwrap_or_default();
         if let Some((cached_rev, cached_scope, tests)) =
             self.baseline_failures.lock().await.as_ref()
         {

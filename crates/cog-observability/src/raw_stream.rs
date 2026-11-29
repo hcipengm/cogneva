@@ -307,7 +307,7 @@ impl RawEnvelopeBuilder {
     }
 
     pub fn json_payload(mut self, value: &impl serde::Serialize) -> Self {
-        self.payload = serde_json::to_vec(value).unwrap_or(Default::default());
+        self.payload = serde_json::to_vec(value).unwrap_or_default();
         self
     }
 

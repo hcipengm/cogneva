@@ -267,7 +267,7 @@ pub fn unclassified_sections(doc: &Value) -> Vec<String> {
                 .cloned()
                 .collect()
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     out.sort();
     out
 }

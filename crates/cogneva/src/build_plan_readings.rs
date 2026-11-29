@@ -34,7 +34,7 @@ pub fn summarise(
                     .filter_map(|i| i.as_str().map(str::to_string))
                     .collect()
             })
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let reused = value.get("reused").and_then(|v| v.as_u64()).unwrap_or(0);
         let changed = value.get("changed").and_then(|v| v.as_u64()).unwrap_or(0);
         totals.plans += 1;

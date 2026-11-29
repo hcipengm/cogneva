@@ -1224,7 +1224,7 @@ impl CollaborationExecutor {
         result: &SquadResult,
         fallback: &str,
     ) -> SFError {
-        let reason = result.error.clone().unwrap_or(Default::default());
+        let reason = result.error.clone().unwrap_or_default();
         let mut metadata = TaskResultMetadata::new(executor_id);
         if !reason.is_empty() {
             metadata = metadata.with_feedback(&reason);

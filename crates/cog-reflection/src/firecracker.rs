@@ -304,7 +304,7 @@ impl FcApiClient {
     ) -> SFResult<(u16, String)> {
         let payload = body
             .map(|b| serde_json::to_string(&b).unwrap_or_default())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let request = format!(
             "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
             payload.len()

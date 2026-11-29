@@ -135,7 +135,7 @@ fn probe(behaviour: &str) -> Probe {
 
 /// Every line the stub read, in the order it read them.
 fn received(receipt: &Path) -> Vec<serde_json::Value> {
-    let text = std::fs::read_to_string(receipt).unwrap_or(Default::default());
+    let text = std::fs::read_to_string(receipt).unwrap_or_default();
     text.lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| {

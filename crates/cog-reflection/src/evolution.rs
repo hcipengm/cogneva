@@ -534,7 +534,7 @@ impl EvolutionEngine {
             }
         };
 
-        let skill_json = serde_json::to_string_pretty(&skill).unwrap_or(Default::default());
+        let skill_json = serde_json::to_string_pretty(&skill).unwrap_or_default();
         let prompt = {
             let mut vars = std::collections::HashMap::new();
             vars.insert("skill_json".to_string(), skill_json.clone());

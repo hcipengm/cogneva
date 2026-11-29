@@ -889,7 +889,7 @@ impl KnowledgeBackend for UnifiedKnowledgeBackend {
         let task_type = task.task_type.retrieval_class();
         let result_summary = serde_json::to_string(&result.output)
             .map(|output| clip(&output, SUMMARY_MAX_CHARS))
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
 
         // --- Layer 1: Schema ---
         let schema_entry = SchemaEntry::new(
@@ -962,7 +962,7 @@ impl KnowledgeBackend for UnifiedKnowledgeBackend {
         // they have to match.
         let input_summary = serde_json::to_string(&task.input)
             .map(|input| clip(&input, SUMMARY_MAX_CHARS))
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         if result.success {
             self.archive_implementation(
                 &memory,
@@ -1022,7 +1022,7 @@ impl KnowledgeBackend for UnifiedKnowledgeBackend {
             .get("goal")
             .and_then(|goal| goal.as_str())
             .map(|goal| clip(goal, SUMMARY_MAX_CHARS))
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let id = cog_core::schema_entry_id(NS_DECOMPOSITION, SchemaKind::Learning, &key);
 
         let Some(pattern) = fold_decomposition(
@@ -2367,11 +2367,11 @@ mod tests {
             let layer = labels
                 .get(cog_core::build_cache::LAYER_LABEL)
                 .cloned()
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             let outcome = labels
                 .get(cog_core::build_cache::OUTCOME_LABEL)
                 .cloned()
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             self.cells.lock().unwrap().push((layer, outcome));
             Ok(())
         }

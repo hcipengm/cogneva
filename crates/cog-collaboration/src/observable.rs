@@ -2260,7 +2260,7 @@ mod tests {
             .find(|r| r["name"].as_str() == Some(RULE))
             .unwrap_or_else(|| panic!("the chart is missing rule {RULE}"));
 
-        let promql = rule["promql"].as_str().unwrap_or(Default::default());
+        let promql = rule["promql"].as_str().unwrap_or_default();
         assert!(
             promql.contains(METRIC),
             "the rule must read the series this crate publishes: {promql}"

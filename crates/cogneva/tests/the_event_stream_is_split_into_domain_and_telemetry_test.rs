@@ -43,10 +43,7 @@ fn the_classifier_is_exhaustive_and_names_the_two_call_kinds_as_telemetry() {
     );
     // 遥测那一臂只点这两条；领域那一臂不许再出现它们——同一条事件不能同时落在两类。
     let telemetry_at = body.find("EventClass::Telemetry").expect("遥测臂");
-    let telemetry_arm = body[..telemetry_at]
-        .lines()
-        .next_back()
-        .unwrap_or(Default::default());
+    let telemetry_arm = body[..telemetry_at].lines().next_back().unwrap_or_default();
     assert!(
         telemetry_arm.contains("LlmCall") && telemetry_arm.contains("ToolCall"),
         "遥测臂没有恰当地点名两条调用：{telemetry_arm}"

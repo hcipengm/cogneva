@@ -270,7 +270,7 @@ impl WalBackend for MemoryWalBackend {
         let records = sessions
             .get(session_id)
             .map(|v| v.iter().filter(|r| r.seq >= seq).cloned().collect())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         Ok(records)
     }
 
@@ -280,10 +280,7 @@ impl WalBackend for MemoryWalBackend {
         limit: usize,
     ) -> Result<Vec<WalRecord>, WalError> {
         let sessions = self.sessions.lock().unwrap();
-        let records = sessions
-            .get(session_id)
-            .cloned()
-            .unwrap_or(Default::default());
+        let records = sessions.get(session_id).cloned().unwrap_or_default();
         let start = records.len().saturating_sub(limit);
         Ok(records[start..].to_vec())
     }

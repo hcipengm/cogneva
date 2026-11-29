@@ -296,9 +296,9 @@ impl PgeRoundtable {
                     (p, g, o, Vec::new(), None)
                 };
 
-            let plan_json = serde_json::to_value(&plan).unwrap_or(Default::default());
-            let generation_json = serde_json::to_value(&generation).unwrap_or(Default::default());
-            let outcome_json = serde_json::to_value(&outcome).unwrap_or(Default::default());
+            let plan_json = serde_json::to_value(&plan).unwrap_or_default();
+            let generation_json = serde_json::to_value(&generation).unwrap_or_default();
+            let outcome_json = serde_json::to_value(&outcome).unwrap_or_default();
             board["latest_plan"] = plan_json.clone();
             self.persist_field("latest_plan", &plan_json).await;
             board["latest_generation"] = generation_json.clone();
@@ -649,7 +649,7 @@ impl PgeRoundtable {
             );
         }
 
-        let plan_json = serde_json::to_value(&plan).unwrap_or(Default::default());
+        let plan_json = serde_json::to_value(&plan).unwrap_or_default();
         let generation = self
             .generator
             .generate(
@@ -764,7 +764,7 @@ impl PgeRoundtable {
                     };
                 }
 
-                let plan_json = serde_json::to_value(&plan).unwrap_or(Default::default());
+                let plan_json = serde_json::to_value(&plan).unwrap_or_default();
                 let generation = generator
                     .generate(
                         &task,
@@ -1326,7 +1326,7 @@ pub fn parse_evaluation_result(value: &serde_json::Value) -> EvaluationResult {
         let criteria: Vec<Criterion> = value
             .get("criteria")
             .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         EvaluationResult {
             verdict,
             feedback: value

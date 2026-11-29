@@ -38,7 +38,7 @@ fn no_deployed_job_is_killed_by_a_clock() {
                 let suffix = path
                     .extension()
                     .and_then(|e| e.to_str())
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
                 if !matches!(suffix, "yaml" | "yml") {
                     continue;
                 }

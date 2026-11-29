@@ -1320,7 +1320,7 @@ impl BaselinePorter {
         let msg = self
             .git(&["log", "-1", "--format=%s%n%n%b", &change.commit])
             .await
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         format!(
             "{msg}\n[promotion] change_id={} level={} eval={}",
             change.change_id,

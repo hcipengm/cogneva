@@ -215,7 +215,7 @@ pub(crate) async fn forwarded_llm_status() -> Result<ForwardedPool, String> {
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect()
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     // 键不在（对面是还没滚到的旧网关）与键在但为空（池里没人报过窗口）是两件事：
     // 前者是「这次没读到这一格」，不能拿它去清掉本进程现有的起点；后者是配置面
     // 刚说完「一只都没公布」。所以只有读到数组才替换。
@@ -408,12 +408,12 @@ pub(crate) async fn merge_pool_edit_into_fields(
         .as_ref()
         .and_then(|fields| fields.get(SECRET_UPSTREAMS_KEY))
         .and_then(|raw| serde_json::from_str(raw).ok())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let arriving: Vec<serde_json::Value> = fields
         .get(SECRET_UPSTREAMS_KEY)
         .and_then(|v| v.as_str())
         .and_then(|raw| serde_json::from_str(raw).ok())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let merged = merge_pool(&current, &arriving, keep_unnamed, remove)?;
     let text =
         serde_json::to_string(&merged).map_err(|e| format!("合并后的上游池序列化失败: {e}"))?;
@@ -1513,8 +1513,8 @@ impl KubeClient {
             // 池那个键都读不出来（没有、或不是我们写的形状）：这一面无话可说。
             return Ok(None);
         };
-        let entries = serde_json::from_str::<Vec<serde_json::Value>>(upstreams_raw)
-            .unwrap_or(Default::default());
+        let entries =
+            serde_json::from_str::<Vec<serde_json::Value>>(upstreams_raw).unwrap_or_default();
         let upstreams = entries.len();
         let names = entries.iter().filter_map(pool_member_name).collect();
         let windows = entries.iter().filter_map(pool_member_window).collect();
@@ -1592,7 +1592,7 @@ impl KubeClient {
         let restarted_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs().to_string())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         self.patch(
             &format!(
                 "/apis/apps/v1/namespaces/{}/deployments/{}",

@@ -979,7 +979,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                 let ledger_shutdown = ctx
                     .consume::<cog_core::ShutdownSignal>()
                     .map(|s| (*s).clone())
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
                 crate::change_ledger::spawn_change_ledger_loop(
                     store,
                     ctx.consume_service::<dyn cog_core::OwnerLeaseBroker>(),
@@ -1043,7 +1043,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                 let principle_shutdown = ctx
                     .consume::<cog_core::ShutdownSignal>()
                     .map(|s| (*s).clone())
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
                 crate::principle_ledger::spawn_principle_ledger_loop(
                     store,
                     ctx.consume_service::<dyn cog_core::OwnerLeaseBroker>(),
@@ -1077,7 +1077,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                 let resource_shutdown = ctx
                     .consume::<cog_core::ShutdownSignal>()
                     .map(|s| (*s).clone())
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
                 crate::resource_ledger::spawn_resource_ledger_loop(
                     store,
                     ctx.consume_service::<dyn cog_core::OwnerLeaseBroker>(),
@@ -1109,7 +1109,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                 let backup_shutdown = ctx
                     .consume::<cog_core::ShutdownSignal>()
                     .map(|s| (*s).clone())
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
                 crate::backup_runs::spawn_backup_runs_loop(
                     store,
                     ctx.consume_service::<dyn cog_core::OwnerLeaseBroker>(),
@@ -1136,7 +1136,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                 let face_shutdown = ctx
                     .consume::<cog_core::ShutdownSignal>()
                     .map(|s| (*s).clone())
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
                 crate::face_drift::spawn_face_drift_loop(
                     store.clone(),
                     agents.clone(),
@@ -1152,7 +1152,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                 let close_shutdown = ctx
                     .consume::<cog_core::ShutdownSignal>()
                     .map(|s| (*s).clone())
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
                 crate::governance_acts::spawn_decision_close_loop(
                     store,
                     ctx.consume_service::<dyn cog_core::OwnerLeaseBroker>(),
@@ -1181,7 +1181,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                         let shutdown = ctx
                             .consume::<cog_core::ShutdownSignal>()
                             .map(|s| (*s).clone())
-                            .unwrap_or(Default::default());
+                            .unwrap_or_default();
                         crate::sop::spawn_sop_dispatch_loop(
                             planner as Arc<dyn cog_core::ActionPlanner>,
                             skills,
@@ -1240,7 +1240,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                         let shutdown = ctx
                             .consume::<cog_core::ShutdownSignal>()
                             .map(|s| (*s).clone())
-                            .unwrap_or(Default::default());
+                            .unwrap_or_default();
                         crate::outward::spawn_outward_loop(
                             orchestrator,
                             http,

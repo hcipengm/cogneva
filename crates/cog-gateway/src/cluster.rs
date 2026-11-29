@@ -646,7 +646,7 @@ fn service_view(service: &Value, endpoints: Option<&ServiceEndpoints>) -> Option
                 .map(|(key, value)| format!("{key}={value}"))
                 .collect()
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let ports = service
         .pointer("/spec/ports")
         .and_then(Value::as_array)
@@ -675,7 +675,7 @@ fn service_view(service: &Value, endpoints: Option<&ServiceEndpoints>) -> Option
                 })
                 .collect()
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let addresses = endpoints.and_then(|map| map.get(&(namespace.clone(), name.to_string())));
     Some(ServiceView {
         namespace,
@@ -1254,7 +1254,7 @@ fn node_view(node: &Value) -> NodeView {
                 .map(str::to_string)
                 .collect()
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     if roles.is_empty() {
         roles.push("worker".to_string());
     }
@@ -1376,13 +1376,13 @@ fn pod_view(pod: &Value, sources: &Sources) -> PodView {
         .pointer("/status/containerStatuses")
         .and_then(Value::as_array)
         .cloned()
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
 
     let specs = pod
         .pointer("/spec/containers")
         .and_then(Value::as_array)
         .cloned()
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
 
     let container_usage = usage
         .get(&namespaced_key(&namespace, &name))
@@ -1467,7 +1467,7 @@ fn pod_view(pod: &Value, sources: &Sources) -> PodView {
     let pod_events = events
         .get(&namespaced_key(&namespace, &name))
         .cloned()
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let conditions = conditions_of(pod);
     let process_census_at = node.as_deref().and_then(crate::process_reports::census_at);
 

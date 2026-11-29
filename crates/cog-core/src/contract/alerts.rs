@@ -505,7 +505,7 @@ pub fn bounded_task_goal(input: Option<&serde_json::Value>, max_chars: usize) ->
     let text = input
         .and_then(|v| v.get("goal"))
         .and_then(|g| g.as_str())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     clamp_label_text(text, max_chars)
 }
 

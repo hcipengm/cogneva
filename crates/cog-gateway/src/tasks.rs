@@ -1017,7 +1017,7 @@ fn submitted_tasks(
                 })
                 .collect()
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     if rows.is_empty() {
         let mut goal_row = Task::goal_row(goal_id, &req.goal);
         goal_row.workspace_id = Some(req.workspace_id.clone());

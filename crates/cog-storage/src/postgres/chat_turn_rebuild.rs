@@ -192,7 +192,7 @@ pub async fn rebuild_chat_turns(
                     let key = pointer
                         .get("key")
                         .and_then(|v| v.as_str())
-                        .unwrap_or(Default::default());
+                        .unwrap_or_default();
                     if key.is_empty() {
                         continue;
                     }

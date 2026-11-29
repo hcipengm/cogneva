@@ -470,7 +470,7 @@ impl cog_core::SystemPlugin for MemoryPlugin {
                 let shutdown = ctx
                     .consume::<cog_core::ShutdownSignal>()
                     .map(|s| (*s).clone())
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
                 crate::maintenance::spawn_decay_loop(
                     backend.clone(),
                     metrics.clone(),

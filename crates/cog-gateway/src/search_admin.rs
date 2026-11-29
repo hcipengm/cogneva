@@ -218,10 +218,7 @@ pub(crate) async fn merged_pool_json(
         Ok(kube) => read_secret(&kube).await.ok().flatten(),
         Err(_) => None,
     };
-    let existing = existing
-        .as_deref()
-        .map(parse_upstreams)
-        .unwrap_or(Default::default());
+    let existing = existing.as_deref().map(parse_upstreams).unwrap_or_default();
 
     let merged = merge_with_existing(requested, &existing).map_err(|message| {
         (

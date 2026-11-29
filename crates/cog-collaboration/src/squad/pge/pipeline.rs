@@ -616,7 +616,7 @@ impl PgePipeline {
             let prev_gen_json = last_generation
                 .as_ref()
                 .map(|g| serde_json::to_value(g).unwrap_or_default());
-            let plan_json = serde_json::to_value(&plan).unwrap_or(Default::default());
+            let plan_json = serde_json::to_value(&plan).unwrap_or_default();
             let mut generation = match resumed.as_ref().and_then(|r| r.generation.clone()) {
                 Some(generation) => generation,
                 None => {
@@ -714,10 +714,8 @@ impl PgePipeline {
                 }
 
                 let repair_feedback = evaluation.feedback.clone();
-                let repair_eval_json =
-                    serde_json::to_value(&evaluation).unwrap_or(Default::default());
-                let repair_gen_json =
-                    serde_json::to_value(&generation).unwrap_or(Default::default());
+                let repair_eval_json = serde_json::to_value(&evaluation).unwrap_or_default();
+                let repair_gen_json = serde_json::to_value(&generation).unwrap_or_default();
 
                 generation = generator
                     .generate(

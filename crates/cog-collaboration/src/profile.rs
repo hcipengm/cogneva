@@ -232,7 +232,7 @@ fn declarations(task: &cog_core::Task) -> Declarations {
         .input
         .get("goal")
         .and_then(|v| v.as_str())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     Declarations {
         goal_paths: cog_core::paths_named_in_goal(goal),
         affected_files: task

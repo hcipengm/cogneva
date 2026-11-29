@@ -129,7 +129,7 @@ fn every_projection_table_declares_its_reader_and_why_the_source_would_not_do() 
             ));
             continue;
         }
-        let text = std::fs::read_to_string(&test_path).unwrap_or(Default::default());
+        let text = std::fs::read_to_string(&test_path).unwrap_or_default();
         if !text.contains("#[ignore") || !text.contains("async fn") {
             unexplained.push(format!(
                 "{}: {} 里没有一条需要真库的重算用例（`#[ignore]` + `async fn`）",

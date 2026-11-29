@@ -169,7 +169,7 @@ async fn run_single_case(
         };
         match outcome {
             Ok(result) => {
-                output = serde_json::to_value(&result).unwrap_or(Default::default());
+                output = serde_json::to_value(&result).unwrap_or_default();
                 // Extract tool calls from result if present
                 if let Some(tools) = result.get("tool_calls").and_then(|v| v.as_array()) {
                     tool_calls = tools
@@ -448,7 +448,7 @@ async fn compute_metric_value(
             (score, score >= t)
         }
         EvalMetric::ToolCallAccuracy => {
-            let expected_tools = case.expected_tools.clone().unwrap_or(Default::default());
+            let expected_tools = case.expected_tools.clone().unwrap_or_default();
             let actual_tools: Vec<String> = result
                 .steps
                 .iter()

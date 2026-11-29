@@ -178,7 +178,7 @@ pub fn list_reports(dir: &Path, limit: usize) -> std::io::Result<ReportListing> 
                     .and_then(|d| d.as_str())
                     .map(String::from)
             })
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let created_at = Utc
             .timestamp_opt(
                 modified

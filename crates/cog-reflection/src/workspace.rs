@@ -1270,7 +1270,7 @@ impl WorkspaceManager {
         let listed = self
             .run_git(&["config", "--global", "--get-all", "safe.directory"], None)
             .await
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         if !safe_directory_missing(&listed, path) {
             return;
         }

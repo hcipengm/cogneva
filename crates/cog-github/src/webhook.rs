@@ -188,7 +188,7 @@ async fn webhook_handler(
     let signature = headers
         .get("x-hub-signature-256")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
 
     if !verify_signature(&state.secret, &body, signature) {
         tracing::warn!(event = %event, "Webhook 签名验证失败，已拒绝");
@@ -257,7 +257,7 @@ async fn verified_github_handler(
     let signature = headers
         .get(INTERNAL_SIGNATURE_HEADER)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     if !verify_signature(&state.internal_secret, &body, signature) {
         tracing::warn!(event = %event, "GitHub 事件内部签名验证失败，已拒绝");
         return (StatusCode::UNAUTHORIZED, "invalid internal signature").into_response();
@@ -281,7 +281,7 @@ async fn verified_gitee_handler(
     let signature = headers
         .get(INTERNAL_SIGNATURE_HEADER)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     if !verify_signature(&state.internal_secret, &body, signature) {
         tracing::warn!(event = %event, "Gitee 事件内部签名验证失败，已拒绝");
         return (StatusCode::UNAUTHORIZED, "invalid internal signature").into_response();

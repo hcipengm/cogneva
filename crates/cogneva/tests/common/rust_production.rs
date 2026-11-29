@@ -371,7 +371,7 @@ fn production_numbered_impl(text: &str, keep_comments: bool) -> Vec<(usize, &str
     let mut skipping: Option<(i32, bool)> = None;
     let mut waiting = 0usize;
     for (index, line) in lines.iter().copied().enumerate() {
-        let shape = shapes.get(index).copied().unwrap_or(Default::default());
+        let shape = shapes.get(index).copied().unwrap_or_default();
         let trimmed = line.trim_start();
         if skipping.is_none() {
             if opens_test_module(line) {
@@ -479,7 +479,7 @@ mod tests {
             .downcast_ref::<String>()
             .cloned()
             .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         assert!(
             message.contains(&MIN_PRODUCTION_FILES.to_string()),
             "拒读的理由要说出下限是多少，读到的是：{message}"

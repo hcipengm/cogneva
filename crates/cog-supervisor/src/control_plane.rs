@@ -86,7 +86,7 @@ impl ControlPlaneClient for HttpControlPlaneClient {
             Ok(())
         } else {
             let status_code = resp.status;
-            let body = resp.text().unwrap_or(Default::default());
+            let body = resp.text().unwrap_or_default();
             warn!(
                 "Control plane returned non-success status: {} — body: {}",
                 status_code, body

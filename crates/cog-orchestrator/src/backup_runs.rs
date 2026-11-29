@@ -659,7 +659,7 @@ fn value_of(
                     .flatten()
                     .collect()
                 })
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             if counts.is_empty() {
                 None
             } else {

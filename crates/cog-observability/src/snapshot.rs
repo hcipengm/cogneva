@@ -38,7 +38,7 @@ impl TraceSerializer {
 
     /// Compute blake3 checksum of serialized `AgentTrace` events.
     pub fn compute_checksum(trace: &cog_core::AgentTrace) -> String {
-        let jsonl = Self::to_jsonl(trace).unwrap_or(Default::default());
+        let jsonl = Self::to_jsonl(trace).unwrap_or_default();
         blake3::hash(jsonl.as_bytes()).to_string()
     }
 

@@ -10633,7 +10633,7 @@ async fn github_webhook_handler(
     let signature = headers
         .get("x-hub-signature-256")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     if !verify_github_signature(secret, &body, signature) {
         tracing::warn!("GitHub webhook 签名验证失败，已拒绝");
         return Err((StatusCode::UNAUTHORIZED, "invalid signature".into()));
@@ -15097,7 +15097,7 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         let face = labels
             .get(cog_core::alerts::ALERT_FACE_LABEL)
             .and_then(|v| v.as_str())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         assert_eq!(
             face, POOL_ALERT_FACE,
             "池不可用这一行没写面，无主读数会把它算成没人接：{labels}"
@@ -15509,7 +15509,7 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         let face = labels
             .get(cog_core::alerts::ALERT_FACE_LABEL)
             .and_then(|v| v.as_str())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         assert_eq!(
             face, POOL_ALERT_FACE,
             "价目告警没写面，读数会把它算成没人接：{labels}"

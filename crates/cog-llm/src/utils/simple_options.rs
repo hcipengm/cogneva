@@ -77,7 +77,7 @@ pub fn adjust_max_tokens_for_thinking(
     reasoning_level: Option<ThinkingLevel>,
     custom_budgets: Option<&ThinkingBudgets>,
 ) -> (u32, u32) {
-    let budgets = custom_budgets.cloned().unwrap_or(Default::default());
+    let budgets = custom_budgets.cloned().unwrap_or_default();
     let level = clamp_reasoning(reasoning_level).unwrap_or(ThinkingLevel::High);
     let thinking_budget = match level {
         // Nothing to reserve: the request asks the model not to think, so the

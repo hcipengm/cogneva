@@ -2783,7 +2783,7 @@ mod tests {
                 problems.push(format!("{kind} is declared by a producer but unattributed"));
             }
             for file in *files {
-                let text = std::fs::read_to_string(root.join(file)).unwrap_or(Default::default());
+                let text = std::fs::read_to_string(root.join(file)).unwrap_or_default();
                 if !text.contains(kind) {
                     problems.push(format!("{kind} is no longer declared in {file}"));
                 }

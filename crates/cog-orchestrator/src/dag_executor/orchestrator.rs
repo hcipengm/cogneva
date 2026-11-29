@@ -2335,7 +2335,7 @@ impl DagExecutor {
         let all = be
             .dag_get_all_tasks(&self.workspace_id)
             .await
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let to_archive: Vec<String> = all
             .iter()
             .filter(|t| {
@@ -3295,7 +3295,7 @@ impl DagExecutor {
             .dependents
             .get(task_id)
             .map(|deps| deps.iter().cloned().collect())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
 
         let mut scheduled = Vec::new();
         for dep_id in dependents_to_schedule {
@@ -3878,7 +3878,7 @@ impl DagExecutor {
                 let history = be
                     .dag_get_retry_history(&self.workspace_id, task_id)
                     .await
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
                 (task, history)
             } else {
                 self.ensure_task_present(task_id).await?;
@@ -3895,7 +3895,7 @@ impl DagExecutor {
                     .retry_history
                     .get(task_id)
                     .cloned()
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
                 (task, history)
             };
 
@@ -4263,7 +4263,7 @@ impl DagExecutor {
                         .map(|t| t.id.clone())
                         .collect()
                 })
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
         }
         let inner = self.inner.read().await;
         inner

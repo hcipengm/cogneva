@@ -39,7 +39,7 @@ pub fn prefix(body: &Map<String, Value>) -> Vec<u8> {
     // 逐条拼接。不能把 `messages` 当一个 JSON 数组整体序列化——数组的 `]` 一旦出现，
     // 上一轮的字节就不可能是这一轮的开头，而缓存认的正是「上一轮那串字节是这一轮的
     // 开头」。逐条拼，追加第 N+1 条时前面的字节一个都没变。
-    let mut out = serde_json::to_vec(&Value::Object(stable)).unwrap_or(Default::default());
+    let mut out = serde_json::to_vec(&Value::Object(stable)).unwrap_or_default();
     if let Some(Value::Array(messages)) = body.get("messages") {
         for message in messages {
             out.extend_from_slice(&serde_json::to_vec(message).unwrap_or_default());
@@ -167,7 +167,7 @@ pub fn manifest(body: &Map<String, Value>) -> PrefixManifest {
                 })
                 .collect()
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     PrefixManifest {
         model: field_hash(body, "model"),
         system: field_hash(body, "system").or_else(|| field_hash(body, "instructions")),

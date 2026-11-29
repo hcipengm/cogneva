@@ -267,7 +267,7 @@ impl ContextMeasurements {
             .map(Self::key)
             .filter(|key| !key.is_empty())
             .and_then(|key| self.per_model.get(&key).copied())
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         ModelMeasurements {
             accepted_max: own.accepted_max.max(self.unattributed.accepted_max),
             limit_min: match (own.limit_min, self.unattributed.limit_min) {

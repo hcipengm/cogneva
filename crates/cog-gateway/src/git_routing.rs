@@ -317,7 +317,7 @@ impl NetworkProbeClient {
             .connect_timeout(SIGNAL_PROBE_TIMEOUT)
             .user_agent("cogneva-gateway/route-probe")
             .build()
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         Self { client }
     }
 

@@ -118,7 +118,7 @@ impl ToolCallEvent {
         let hex = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
         let (tool_description, schema_sha256) = match definition {
             Some((description, parameters)) => {
-                let schema = serde_json::to_string(parameters).unwrap_or(Default::default());
+                let schema = serde_json::to_string(parameters).unwrap_or_default();
                 (
                     Some(description.to_string()),
                     Some(format!("{:x}", Sha256::digest(schema.as_bytes()))),

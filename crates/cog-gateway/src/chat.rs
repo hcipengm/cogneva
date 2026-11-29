@@ -1521,7 +1521,7 @@ async fn emit_turn_memory(
                 })
                 .collect()
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     emit(
         out,
         session_id,
@@ -1554,7 +1554,7 @@ async fn emit_turn_mcp(
                 .filter_map(|row| row.as_str().map(str::to_string))
                 .collect()
         })
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     emit(
         out,
         session_id,
@@ -1708,7 +1708,7 @@ async fn session_spend_frame(
     };
     match ledger.spend_for_session(session).await {
         Ok(spend) => {
-            let spend = spend.unwrap_or(Default::default());
+            let spend = spend.unwrap_or_default();
             serde_json::json!({
                 "readable": true,
                 "calls": spend.calls,
@@ -4258,10 +4258,7 @@ mod tests {
                 .map(|(offset, turn)| {
                     let (tool_calls, agent) = match turn.role {
                         cog_core::ChatTurnRole::Assistant => {
-                            let held = calls
-                                .get(assistant_at)
-                                .cloned()
-                                .unwrap_or(Default::default());
+                            let held = calls.get(assistant_at).cloned().unwrap_or_default();
                             assistant_at += 1;
                             held
                         }

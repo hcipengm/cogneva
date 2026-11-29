@@ -4717,7 +4717,7 @@ impl AgentRuntime {
                 _ => None,
             };
             if let Some(stream) = stream {
-                let raw = serde_json::to_value(&event).unwrap_or(Default::default());
+                let raw = serde_json::to_value(&event).unwrap_or_default();
                 let record = cog_core::RawRecord {
                     meta: cog_core::RawMeta {
                         version: "1.0".into(),

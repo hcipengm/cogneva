@@ -254,7 +254,7 @@ impl PushgatewayClient {
         let resp = client.execute(req).await?;
 
         if !resp.is_success() {
-            let body = resp.text().unwrap_or(Default::default());
+            let body = resp.text().unwrap_or_default();
             return Err(anyhow::anyhow!(
                 "Pushgateway returned {}: {}",
                 resp.status,

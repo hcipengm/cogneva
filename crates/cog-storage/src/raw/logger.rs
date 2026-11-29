@@ -560,7 +560,7 @@ async fn read_one_file(path: &Path, codec: &dyn RawRecordCodec) -> SFResult<Vec<
     let file_name = path
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
 
     // Warm-tier migration compresses a file in place and keeps the extension it
     // found (`2026-09-14.jsonl` -> `2026-09-14.jsonl.zst`), so the frame has to

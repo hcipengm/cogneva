@@ -1677,7 +1677,7 @@ impl GitHubDiscoveryLoop {
             .provider
             .fetch_ci_failure_logs(fix_run)
             .await
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
 
         let log_section = logs
             .iter()
@@ -1798,7 +1798,7 @@ impl GitHubDiscoveryLoop {
             IntentKind::Issue => self.provider.list_issue_comments(number).await,
             IntentKind::Pr => self.provider.list_pull_comments(number).await,
         }
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
         let key = kind.key(number);
         let bot_logins = self.config.bot_identity.own_logins();
         let conversation = IssueConversation::from_comments(
@@ -2062,13 +2062,13 @@ impl GitHubDiscoveryLoop {
             if let Some(t) = polled {
                 match t.status {
                     TaskStatus::Completed => {
-                        let verdict = t.result.unwrap_or(Default::default());
+                        let verdict = t.result.unwrap_or_default();
                         let decision = Self::verdict_to_decision(&verdict);
                         self.verdict_store(id.clone(), decision.clone()).await;
                         return Ok(decision);
                     }
                     TaskStatus::Failed => {
-                        let reason = t.error.unwrap_or(Default::default());
+                        let reason = t.error.unwrap_or_default();
                         // 失败带类型时把类型原样带出来，别压成 Provider 的散文：
                         // 上层只允许按类型判"这次失败重发是否可能成功"，读文本等于
                         // 把判定权交给上游当天的措辞。没有类型可依才退回文本。

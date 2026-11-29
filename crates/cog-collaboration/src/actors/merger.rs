@@ -136,7 +136,7 @@ impl MergerActor {
                 )
             }
         };
-        let output_str = serde_json::to_string_pretty(&output).unwrap_or(Default::default());
+        let output_str = serde_json::to_string_pretty(&output).unwrap_or_default();
         if let Some(revised) = crate::actors::maybe_self_review(
             self.agent.as_ref(),
             &self.self_review,

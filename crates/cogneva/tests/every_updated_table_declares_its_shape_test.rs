@@ -213,7 +213,7 @@ fn updated_tables(root: &Path) -> BTreeSet<String> {
             if name.is_empty() {
                 continue;
             }
-            let rest_of_statement = rest.split(';').next().unwrap_or(Default::default());
+            let rest_of_statement = rest.split(';').next().unwrap_or_default();
             if rest_of_statement.contains("do update set") {
                 out.insert(name);
             }

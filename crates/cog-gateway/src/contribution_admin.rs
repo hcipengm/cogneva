@@ -1338,7 +1338,7 @@ pub async fn github_app_manifest_handler(
     let status = resp.status;
     if !resp.is_success() {
         // 错误路径默认无损：上游整段答复交给调用方，不在这里切。
-        let body = resp.text().unwrap_or(Default::default());
+        let body = resp.text().unwrap_or_default();
         return (
             StatusCode::BAD_GATEWAY,
             Json(json!({"error": "manifest_exchange_failed", "message": format!("GitHub 返回 {status}: {body}")})),
@@ -1500,7 +1500,7 @@ pub(crate) async fn discover_github_app() -> (StatusCode, serde_json::Value) {
     let status = resp.status;
     if !resp.is_success() {
         // 错误路径默认无损：上游整段答复交给调用方，不在这里切。
-        let body = resp.text().unwrap_or(Default::default());
+        let body = resp.text().unwrap_or_default();
         return (
             StatusCode::BAD_GATEWAY,
             json!({"error": "installations_lookup_failed", "message": format!("GitHub 返回 {status}: {body}")}),
@@ -1928,7 +1928,7 @@ pub(crate) fn oauth_result_page(title: &str, detail: &str, ok: bool) -> Html<Str
 /// token, and the single-use state parameter is the CSRF proof.
 pub async fn gitee_oauth_callback_handler(Query(q): Query<GiteeOAuthCallbackQuery>) -> Response {
     if let Some(err) = q.error {
-        let detail = q.error_description.unwrap_or(Default::default());
+        let detail = q.error_description.unwrap_or_default();
         return oauth_result_page(
             "授权未完成",
             &format!("Gitee 返回错误：{err} {detail}。请回到接管台重试。"),
@@ -2427,7 +2427,7 @@ async fn gitee_refresh_tick(
         let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
         String::from_utf8(bytes).ok()
     };
-    let config_raw = decode(SECRET_CONTRIB_CONFIG).unwrap_or(Default::default());
+    let config_raw = decode(SECRET_CONTRIB_CONFIG).unwrap_or_default();
     let config: serde_json::Value = serde_json::from_str(&config_raw).unwrap_or_else(|_| json!({}));
     // 读数在判之前就写：这一拍刷不刷新、刷没刷成，都先留下「此刻还剩多少」。
     // 只在刷新成功时写的话，失败路径上的读数是上一次成功时的旧值——而

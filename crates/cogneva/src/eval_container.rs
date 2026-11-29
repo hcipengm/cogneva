@@ -113,7 +113,7 @@ const FOREIGN_INDEX_PATH: &str = "/tmp/foreign.index";
 /// 读不出来就是 `Err(为什么)`，**不是**一个空列表：一块写坏的声明与「这次没有外部流派」
 /// 读起来一样，而处置相反——前者要去改声明，后者什么都不用做。
 pub fn foreign_flows() -> Result<Vec<ForeignFlowSpec>, String> {
-    let raw = std::env::var(ENV_FOREIGN_FLOWS).unwrap_or(Default::default());
+    let raw = std::env::var(ENV_FOREIGN_FLOWS).unwrap_or_default();
     let lines: Vec<&str> = raw
         .lines()
         .map(str::trim)
@@ -1154,7 +1154,7 @@ impl SweProBackend for SweProContainerBackend {
             .get("selected_test_files_to_run")
             .map(|raw| parse_test_list(raw))
             .transpose()?
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let arg = if files.is_empty() {
             String::new()
         } else {

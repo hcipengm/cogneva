@@ -2197,7 +2197,7 @@ async fn wiring_from_config(args: &EvalTableArgs) -> Wiring {
 
     let capacity = cog_llm::TuningConfig::load()
         .map(|t| t.stream_capacity)
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let max_tokens = crate::config_loader::load()
         .core
         .system
@@ -2311,7 +2311,7 @@ pub async fn run_from_args() -> Result<(), Box<dyn std::error::Error>> {
     // 而报表里另有一行说着声明为什么读不出来。
     let declared: Vec<String> = crate::eval_container::foreign_flows()
         .map(|flows| flows.into_iter().map(|flow| flow.name).collect())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let args = match EvalTableArgs::parse_with(&operands(&argv), &declared) {
         Ok(args) => args,
         // 用法跟着错误走：缺一个必填项与写错一个选项名，读的人都要能当场看见这个

@@ -1286,7 +1286,7 @@ impl ConversationTurn for PlatformConversation {
             // 需要问的那一步拒绝执行（见 `permission::decide`）。
             let permission_mode =
                 cog_agent::permission::PermissionMode::parse(&request.permission_mode)
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
             // 判定者先于工具表装好：子任务要用同一个判定者，而工具得在
             // `with_tools` 之前进表。晚一步建出来，子任务就只能自己造一个
             // 「不问」的判定者——那等于用一次分解绕开了人的决定。
@@ -1527,7 +1527,7 @@ impl ConversationTurn for PlatformConversation {
             // 这一轮属主说的那句话：判据审拿它当「是不是意图要的那件事」的尺子，
             // 也是 `/task`、`/chat` 这两个显式开关读的那一格。历史随后就被搬进
             // 内核，这里先把这一句留下。
-            let turn_text = last_user_text(&request.messages).unwrap_or(Default::default());
+            let turn_text = last_user_text(&request.messages).unwrap_or_default();
             // 这一句放在历史最前面：模型在回答这一轮时，手里同时有「这是谁」
             // 与「什么算活、活要带哪三格」。不调一个分类器，选择调不调
             // `start_task` 就是分类；属主写了 `/task` 或 `/chat` 时，那句话
@@ -1572,7 +1572,7 @@ impl ConversationTurn for PlatformConversation {
                         })
                         .collect()
                 })
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             if !review_items.is_empty() {
                 let items: Vec<cog_core::contract::ledger_item::LedgerItem> = review_items
                     .iter()
@@ -3302,7 +3302,7 @@ fn rollback_change_tool(evolution: Option<Arc<dyn cog_core::EvolutionAdmin>>) ->
                     .get("why")
                     .and_then(|v| v.as_str())
                     .map(str::trim)
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
                 tracing::info!(why, "rollback requested from a conversation");
                 match admin.rollback().await {
                     Ok(done) => Ok(serde_json::json!({
@@ -3517,7 +3517,7 @@ fn list_principles_tool(principles: Option<Arc<dyn cog_core::PrincipleLedgerStor
                             .map(str::to_string)
                             .collect()
                     })
-                    .unwrap_or(Default::default());
+                    .unwrap_or_default();
 
                 let census = store.census().await?;
                 let kinds = store.check_kind_census().await?;
@@ -4019,7 +4019,7 @@ fn dispatch_handler(
                 .get("items")
                 .and_then(|value| value.as_array())
                 .cloned()
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             if !items.is_empty() {
                 let definition = args
                     .get("definition")

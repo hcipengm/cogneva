@@ -436,7 +436,7 @@ pub fn cells_for_window(
             .skip_stage
             .and_then(|stage| saves.get(stage))
             .cloned()
-            .unwrap_or(Default::default());
+            .unwrap_or_default();
         let facts = SiteWindowFacts {
             skip_stage: site.skip_stage,
             tokens,

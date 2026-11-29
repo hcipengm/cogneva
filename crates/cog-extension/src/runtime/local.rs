@@ -453,7 +453,7 @@ pub(crate) fn spawn_command(
             None => {
                 // 看门狗已经按实测的静默窗口判过、并且把整个组 kill 了（见上看门狗）。
                 // 这里只负责把判词交出去：两个实数都在里面，读的人能复算这次判定。
-                let (silent, window) = verdict.unwrap_or(Default::default());
+                let (silent, window) = verdict.unwrap_or_default();
                 let _ = tx
                     .send(CommandEvent::Stderr {
                         data: format!(

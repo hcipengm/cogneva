@@ -603,8 +603,8 @@ fn page_of(entry: &Value) -> FetchAnswer {
             .trim()
             .to_string()
     };
-    let content = first_non_empty(&[text("raw_content"), text("text"), text("content")])
-        .unwrap_or(Default::default());
+    let content =
+        first_non_empty(&[text("raw_content"), text("text"), text("content")]).unwrap_or_default();
     if content.is_empty() {
         return FetchAnswer::Empty;
     }

@@ -107,7 +107,7 @@ fn services() -> Vec<Service> {
                         })
                         .collect::<Vec<_>>()
                 })
-                .unwrap_or(Default::default());
+                .unwrap_or_default();
             out.push(Service {
                 namespace: field("namespace"),
                 name: field("name"),

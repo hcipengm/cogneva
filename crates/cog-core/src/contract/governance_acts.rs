@@ -688,7 +688,7 @@ pub async fn append_decision_event(
     let prev_hash = events
         .last()
         .map(|event| event.spec.hash.clone())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let task = decision_event_task(decision_id, seq, kind, actor_unit, detail, &prev_hash, now);
     store.save_governance_node(&task).await?;
     Ok(task)
@@ -736,7 +736,7 @@ pub async fn close_decision_with_event(
     let prev_hash = events
         .last()
         .map(|event| event.spec.hash.clone())
-        .unwrap_or(Default::default());
+        .unwrap_or_default();
     let event = decision_event_task(decision_id, seq, "closed", None, detail, &prev_hash, now);
     if store
         .save_governance_node_with_event(&event, row, expected)
