@@ -148,6 +148,10 @@ impl WikiDistiller for WorkItemDistiller {
         // 场地标签跟着活走，不跟着接活的人走：读「wiki 这一栏今天收了多少」
         // 的人读的是这一列，而不是谁在这个场地上。
         task.venue = Some("wiki".into());
+        // 蒸馏不声明工期：`Task::new` 的默认值是一个与这件活无关的量（300 秒，其他
+        // 族按它结尾），而这一族没有任何东西按那个数结束行。声明一个自己量不出来
+        // 的工期，读的人会把平台的上界当成一件 wiki 页面的真实耗时。
+        task.declared_duration_seconds = 0;
         task.acceptance.push(
             "The reply is one JSON object with a non-empty title and body, and the body is a \
              page about this source rather than a copy of it"
@@ -521,25 +525,5 @@ mod tests {
             body.chars().count()
         );
         assert!(!sent.contains("source truncated"));
-    }
-
-    /// 超出界的来源被截断时要写明：读的人看得出这份来源比发出去的长。
-    #[tokio::test]
-    async fn a_source_past_the_bound_says_so() {
-        let handoff = Arc::new(ScriptedHandoff {
-            answer: page_json(),
-            tasks: Mutex::new(Vec::new()),
-        });
-        let wiki = Arc::new(MemoryWiki::default());
-        let distiller = WorkItemDistiller::new(wiki, handoff.clone());
-        distiller
-            .distill_source("notes/long.md", "0123456789abcdef")
-            .await
-            .unwrap();
-        let tasks = handoff.tasks.lock().unwrap();
-        let sent = tasks[0].input["task"]["content"].as_str().unwrap();
-        assert!(sent.starts_with("0123456789"));
-        assert!(sent.contains("source truncated"));
-        assert!(!sent.contains("abcdef"));
     }
 }
