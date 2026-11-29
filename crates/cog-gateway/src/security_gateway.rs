@@ -4834,11 +4834,6 @@ impl Default for UsageScanner {
 }
 
 impl UsageScanner {
-    /// 模型侧停在哪个词上；`None` 是这一通没有哪一帧报过。
-    fn finish_reason(&self) -> Option<&str> {
-        self.finish_reason.as_deref()
-    }
-
     /// 首字时延：第一段内容到达的时刻减第一帧到达的时刻。两格缺一就是 `None`
     /// ——「没量到」不是「0 毫秒」。
     fn ttft_ms(&self) -> Option<u64> {

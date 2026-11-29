@@ -2988,7 +2988,8 @@ pub async fn read_table_account(
     pool: &sqlx::PgPool,
 ) -> SFResult<std::collections::BTreeMap<String, FoldedChangeAccount>> {
     use std::collections::BTreeMap;
-    let rows: Vec<(
+    // 行的形状：身份三格与七格可空读数。
+    type AccountRow = (
         String,
         String,
         Option<String>,
@@ -2999,7 +3000,8 @@ pub async fn read_table_account(
         Option<String>,
         Option<String>,
         Option<String>,
-    )> = sqlx::query_as(
+    );
+    let rows: Vec<AccountRow> = sqlx::query_as(
         "SELECT kind || '|' || scope || '|' || literal, state, title, assertion, \
             first_seen_rev, measured_rev, retire_reason, unsettled_reason, \
             parent_observation, delivered_rev \

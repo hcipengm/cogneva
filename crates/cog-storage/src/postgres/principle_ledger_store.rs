@@ -1643,15 +1643,14 @@ pub(crate) async fn rebuild_states(pool: &sqlx::PgPool) -> Result<u64, cog_core:
     // 快照 + 增量：先取这条投影最新的一份快照（它自己是「到某条事件为止的折叠
     // 结果」），只重放水位之后的事件；没有快照才从头折。
     let snapshot = super::projection_snapshot::newest(pool, "principle_ledger").await?;
-    let mut rows: BTreeMap<
-        String,
-        (
-            Option<String>,
-            Option<String>,
-            DateTime<Utc>,
-            Option<String>,
-        ),
-    > = BTreeMap::new();
+    // 每个原则的折叠值：两段可空文本、判决时刻、来源。
+    type LedgerFold = (
+        Option<String>,
+        Option<String>,
+        DateTime<Utc>,
+        Option<String>,
+    );
+    let mut rows: BTreeMap<String, LedgerFold> = BTreeMap::new();
     let mut after_seq: i64 = 0;
     if let Some(snapshot) = &snapshot {
         let parsed: Result<Vec<serde_json::Value>, _> = serde_json::from_str(&snapshot.state);

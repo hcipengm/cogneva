@@ -68,6 +68,7 @@ mod tests {
     }
 
     /// 擦掉一份外置正文：raw 没了、事实还在，理由带着哈希与长度；再擦一次是空操作。
+    #[allow(clippy::await_holding_lock)] // 测试串行化：这道守卫故意跨 await 持有
     #[tokio::test]
     async fn erasing_an_artifact_keeps_the_fact_and_drops_the_bytes() {
         use cog_core::MemoryBackend as _;

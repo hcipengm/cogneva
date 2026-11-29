@@ -32,7 +32,6 @@ const CANDIDATE_KIND: &str = "change_candidate";
 const MEASURED_KIND: &str = "change_measured";
 const ACCEPTED_KIND: &str = "change_accepted";
 const REJECTED_KIND: &str = "change_rejected";
-const SUBJECT_KIND: &str = "change";
 
 /// 这一条变更自己的全部事件种类。投影只在它们里面找「最后一条」。
 fn change_kinds() -> Vec<String> {
@@ -307,13 +306,6 @@ struct RowInput<'a> {
     decision_version: i32,
     origin_attributes: &'a str,
     origin_version: i32,
-}
-
-/// 一条候选写进载荷的字段。目录在 `cog_observability::event_stream::PAYLOAD_CATALOG`，
-/// 由测试对账：这里多一个键或少一个键都会红——载荷存 text，没有类型能替人记住它有什么。
-fn candidate_attributes(candidate: &ChangeCandidate) -> serde_json::Value {
-    // 键名只在一处：契约层的那一份，写者与读者共用。
-    cog_core::candidate_attributes(candidate)
 }
 
 /// 读不懂的一行：状态照常从事件种类读出来，内容留空，并标明这一版读不懂。

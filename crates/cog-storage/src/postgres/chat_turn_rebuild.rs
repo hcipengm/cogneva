@@ -22,13 +22,10 @@ use super::chat_turn_store::PostgresChatTurnStore;
 struct TurnFacts {
     /// 这一轮折到流上的哪个位置：意图与它名下每条事实里最深的那个 `seq`。
     max_seq: i64,
-    /// 这是哪一条意图事件（也是这一轮的因果根）。
-    intent_event_id: String,
     /// 意图身份（planner 派生任务时把它写进 `intent_id`）。
     intent_identity: String,
     at: DateTime<Utc>,
     owner: String,
-    addressed_to: String,
     text: String,
     model_text: Option<String>,
     attachments: Vec<ChatAttachment>,
@@ -119,11 +116,9 @@ pub async fn rebuild_chat_turns(
                 id.clone(),
                 TurnFacts {
                     max_seq: row.get::<i64, _>("seq"),
-                    intent_event_id: id,
                     intent_identity: row.get::<String, _>("subject_id"),
                     at: row.get("at"),
                     owner: text("said_by"),
-                    addressed_to: text("addressed_to"),
                     text: text("text"),
                     model_text: attributes
                         .get("model_text")

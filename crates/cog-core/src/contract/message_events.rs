@@ -45,6 +45,7 @@ pub fn message_idempotency(
 }
 
 /// 一条「消息已发出」的事实：调用点只交出两侧与正文，信封由这一处拼。
+#[allow(clippy::too_many_arguments)] // 一行事实的每一格都是一个参数：收成一个结构体只会把同一批字段换个地方摆
 pub fn message_event(
     from: &str,
     to: &str,
@@ -69,6 +70,7 @@ pub fn message_event(
 }
 
 /// 这条消息的信封。
+#[allow(clippy::too_many_arguments)] // 信封的每一列都是一个参数：见上
 pub fn message_envelope_of(
     from: &str,
     to: &str,

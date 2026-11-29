@@ -27,6 +27,7 @@ pub trait SecurityKeys: Send + Sync {
     /// 此刻有哪几把钥匙，按 key_id 排。
     async fn list(&self) -> SFResult<Vec<KeyRow>>;
 
+    #[allow(clippy::too_many_arguments)] // 一把钥匙的每一格都是一个参数：见 `message_event` 的理由
     async fn issue(
         &self,
         key_id: &str,

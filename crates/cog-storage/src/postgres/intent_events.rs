@@ -14,7 +14,10 @@ use sqlx::{PgPool, Row};
 use cog_core::{IntentReader, IntentRow, SFError, SFResult};
 
 /// 到达事件与接手事件的 kind。闭集在 [`cog_core::KINDS`] 里，这里只引用。
+// 只被本文件的测试用来点「这两个词在闭集里」；生产构建里没有读者。
+#[cfg(test)]
 const RECEIVED: &str = "intent_received";
+#[cfg(test)]
 const TRIAGED: &str = "intent_triaged";
 
 /// 还没有接手的那几条，按到达次序。
@@ -36,12 +39,13 @@ SELECT i.subject_id, i.attributes, i.at \
 /// 事件流上的意图写者与读者。写走那条流唯一的写口，读用同一张表。
 pub struct IntentEventStore {
     pool: PgPool,
-    store: std::sync::Arc<dyn cog_core::EventStore>,
 }
 
 impl IntentEventStore {
-    pub fn new(pool: PgPool, store: std::sync::Arc<dyn cog_core::EventStore>) -> Self {
-        Self { pool, store }
+    /// 这一族只读事件（意图的写入口在网关的 `record`）；构造时不再收一个没人读的
+    /// 写句柄（2026-11-29 去掉了那个从未被读的字段）。
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
     }
 }
 

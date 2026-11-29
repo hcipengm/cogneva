@@ -125,6 +125,7 @@ pub fn kinds_of(aggregate: &str) -> Option<&'static [&'static str]> {
 ///
 /// 只认第 1 版：加一版时这里加一行，读侧才敢按新形状解码。读不懂的版本由读侧标
 /// `undecodable`，原文留在库里——不猜、不丢。
+
 pub fn payload_version_is_readable(kind: &str, version: i32) -> bool {
     version == 1 && crate::is_known_kind(kind)
 }

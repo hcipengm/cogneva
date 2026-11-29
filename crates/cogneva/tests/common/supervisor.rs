@@ -5,6 +5,7 @@ use chrono::Utc;
 use cog_supervisor::registry::AgentInfo;
 
 /// 一个刚注册、没有角色、没有队伍的 agent。
+#[allow(dead_code)] // 共享的测试模块：只用到其中一部分的测试二进制里，另一部分就是「未用」
 pub fn make_agent(id: &str) -> AgentInfo {
     let now = Utc::now();
     AgentInfo {

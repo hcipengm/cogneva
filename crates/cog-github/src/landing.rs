@@ -1053,17 +1053,6 @@ impl MainChannel {
         Ok(())
     }
 
-    /// `ls-remote` 的一行输出里，这个分支报的是不是 `rev`。
-    ///
-    /// 一行的形状是 `<sha>\trefs/heads/<branch>`；比对逐字，不做前缀或短 sha 匹配——
-    /// 「像」与「是」在这里是两件事。
-    fn remote_reports_rev(ls_remote: &str, rev: &str) -> bool {
-        ls_remote.lines().any(|line| {
-            let mut fields = line.split_whitespace();
-            matches!((fields.next(), fields.next()), (Some(sha), Some(_)) if sha == rev)
-        })
-    }
-
     /// One landing attempt against the current remote tip.
     async fn attempt_land(
         &self,

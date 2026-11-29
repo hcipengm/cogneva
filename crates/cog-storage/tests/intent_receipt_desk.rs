@@ -50,7 +50,7 @@ async fn an_intent_stops_being_undispatched_once_a_task_carries_its_identity() {
     let stream: std::sync::Arc<dyn cog_core::EventStore> = std::sync::Arc::new(
         cog_storage::postgres::event_log::EventLogStore::new(pool.clone(), WORKSPACE),
     );
-    let desk = IntentEventStore::new(pool.clone(), stream.clone());
+    let desk = IntentEventStore::new(pool.clone());
     let row = IntentRow {
         identity: "chat:session-7:3f2a".into(),
         source: "chat".into(),

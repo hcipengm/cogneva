@@ -144,6 +144,7 @@ mod tests {
     }
 
     /// 一行交给同一个落点；写进去的是入口给的收件人，不是空的。
+    #[allow(clippy::await_holding_lock)] // 测试串行化：这道守卫故意跨 await 持有
     #[tokio::test]
     async fn a_row_reaches_the_one_sink_with_its_addressee() {
         let _gate = one_at_a_time();
@@ -163,6 +164,7 @@ mod tests {
     }
 
     /// 空白的一句不是到达；写不进去记成失败，不让它静默变成「没有说过」。
+    #[allow(clippy::await_holding_lock)] // 测试串行化：这道守卫故意跨 await 持有
     #[tokio::test]
     async fn an_empty_turn_is_not_an_intent_and_a_failure_is_counted() {
         let _gate = one_at_a_time();
@@ -181,6 +183,7 @@ mod tests {
     }
 
     /// 没有装写者与写失败是两件事：前者是装配，后者是库。
+    #[allow(clippy::await_holding_lock)] // 测试串行化：这道守卫故意跨 await 持有
     #[tokio::test]
     async fn an_unwired_process_counts_the_miss() {
         let _gate = one_at_a_time();

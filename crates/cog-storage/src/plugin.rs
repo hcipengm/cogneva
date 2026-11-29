@@ -438,11 +438,9 @@ impl cog_core::SystemPlugin for StoragePlugin {
             ));
 
             // 意图到达与接手：写面给对话那一屏，读面给把意图变成待办的那条循环。
-            let intents =
-                std::sync::Arc::new(crate::postgres::intent_events::IntentEventStore::new(
-                    pool.clone(),
-                    event_store.clone(),
-                ));
+            let intents = std::sync::Arc::new(
+                crate::postgres::intent_events::IntentEventStore::new(pool.clone()),
+            );
             ctx.publish_service::<dyn cog_core::IntentReader>(intents);
             info!("StoragePlugin intent event store published");
 
