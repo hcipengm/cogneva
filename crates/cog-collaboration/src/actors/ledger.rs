@@ -1704,9 +1704,14 @@ mod tests {
 ";
         let path = scratch_ledger("shape", body);
         assert_eq!(edit(&path, &["N1", "--status", "已落", "--gap", "还差"]), 2);
-        assert_eq!(edit(&path, &["N1", "--status", "已豁免"]), 2);
         assert_eq!(edit(&path, &["N1", "--status", "done"]), 2);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        let empty = "\
+| N1 | 终态 | 现在 |  ｜ touches: a.rs | 未落 |
+";
+        let path = scratch_ledger("empty", empty);
+        assert_eq!(edit(&path, &["N1", "--status", "已豁免"]), 2);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), empty);
         let old = "\
 | N2 | 旧格式 | 未落 | 判据 ｜ touches: b.rs |
 ";
