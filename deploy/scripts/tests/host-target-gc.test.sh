@@ -290,12 +290,20 @@ fake_pids+=("$!")
 # is inherited across exec, so the process really holds this file open.
 ( cd "${work}" && exec 8<"${byopen}/debug/deps/libstale.rlib" && exec "${work}/cargo" -c 'sleep 60; :' ) &
 fake_pids+=("$!")
+# 这一格只等**自己那两个**写者起来：全机 `pgrep -x cargo` 在整门运行时会数到别人
+# 正在跑的构建，于是它一上来就满足、假写者还没 exec 就往下走——下面几条断言量的
+# 其实是「没有写者时回收器做了什么」，负载下才露出来（2026-11-30 整门实测）。
+fake_alive=0
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  [ "$(pgrep -u "$(id -u)" -x cargo | wc -l)" -ge 2 ] && break
+  fake_alive=0
+  for pid in "${fake_pids[@]}"; do
+    [ "$(cat "/proc/${pid}/comm" 2>/dev/null)" = cargo ] && fake_alive=$((fake_alive + 1))
+  done
+  [ "$fake_alive" -ge 2 ] && break
   sleep 0.5
 done
-[ "$(pgrep -u "$(id -u)" -x cargo | wc -l)" -ge 2 ] \
-  || fail "自检失败：造出来的写者进程没起来，下面几条断言会永远通过"
+[ "$fake_alive" -ge 2 ] \
+  || fail "自检失败：自己这两个写者进程没起来（不是全机数不到 cargo），下面几条断言会永远通过"
 
 # The floor is out of reach here, so every tier runs; being in use has to hold
 # across all of them, not just the cheap one.
