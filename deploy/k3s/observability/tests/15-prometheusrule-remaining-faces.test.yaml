@@ -41,6 +41,34 @@ tests:
         alertname: CognevaFileAxisCensusUnanswered
         exp_alerts: []
 
+  - name: 部署副本数与清单不一致会响
+    interval: 1m
+    input_series:
+      - series: 'cogneva_deployment_replica_drift{instance="cogneva",job="cogneva-host-readings",node="cogneva",deployment="cogneva-evolution"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: CognevaDeploymentReplicaDrift
+        exp_alerts:
+          - exp_labels:
+              instance: cogneva
+              job: cogneva-host-readings
+              node: cogneva
+              deployment: cogneva-evolution
+              severity: warning
+              cogneva_io_managed: "true"
+              cogneva_io_face: 资源管理
+
+  - name: 部署副本数对齐不会响
+    interval: 1m
+    input_series:
+      - series: 'cogneva_deployment_replica_drift{instance="cogneva",job="cogneva-host-readings",node="cogneva",deployment="cogneva-evolution"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: CognevaDeploymentReplicaDrift
+        exp_alerts: []
+
   - name: 六列表的 conn 列红了会响
     interval: 1m
     input_series:

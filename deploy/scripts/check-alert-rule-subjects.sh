@@ -408,6 +408,7 @@ NO_POD_REPORTER = {
     'CognevaHostNvmeReplacementDetected': 'cogneva_host_nvme_replacements_total',
     'CognevaHostNvmeLeadTimeTooShort': 'cogneva_host_nvme_lead_days',
     'CognevaHostNvmeBaselineLost': 'cogneva_host_nvme_replacements_total',
+    'CognevaDeploymentReplicaDrift': 'cogneva_deployment_replica_drift',
     'CognevaFileAxisCensusUnanswered': 'cogneva_file_axis_census_unanswered',
     'CognevaHostReadingSeriesUndeclared': 'host_reading_series_undeclared',
     'CognevaHostReadingSeriesVanished': 'host_reading_series_vanished',
