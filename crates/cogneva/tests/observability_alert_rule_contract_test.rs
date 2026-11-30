@@ -1732,6 +1732,10 @@ const FOREIGN: &[(&str, &str)] = &[
         "同一生产者（其中 SMART 读成功的盘数）。`devices - readable > 0` 是「有盘没人看着它的磨损」；**全部**读不到时生产者退 3、一条序列都不印，那一档归 `CognevaHostReadingProducerUnreadable`（producer=\"nvme_wear\"），这一条不兼任",
     ),
     (
+        "cogneva_deployment_replica_drift",
+        "同一生产者：live 副本数不等于清单声明、或这个部署在 live 缺席时为 1。2026-11-30 现场，`cogneva-evolution` 的副本被带外改成 0 而清单声明 1，部署器循环就在那个 Pod 里——这条规则是唯一会喊的东西",
+    ),
+    (
         "cogneva_file_axis_census_unanswered",
         "宿主读数 `scripts/host/cogneva-file-axis-census-reading.sh`（本仓）：一个文件里有多个运行实体、却在文件头没有回答「是不是同一条变更轴」的地方有几个。判据是变更轴（会不会因为不同原因而改），由人写在文件头；探针只用来找到该问的地方。门在 `deploy/scripts/check-file-axis-census.py`，读数只是把它的判词发布出来——问过没答要补判词，与「这一拍没量到」是两格",
     ),

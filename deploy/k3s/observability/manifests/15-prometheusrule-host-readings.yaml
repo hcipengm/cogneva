@@ -618,6 +618,21 @@ spec:
             summary: "NVMe 换盘计数回落：{{ $labels.device }} 的宿主侧基线被重置了"
             description: "`cogneva_host_nvme_replacements_total` 只增不减——同一位次上序列号变了才 +1。它回落只有一个原因：宿主侧状态文件被删、读不懂或换了个用户跑，计数从 0 重来。这不影响磨损与界，但会让下一次换盘被静默吞掉（新基线把它当第一次见）。修法：确认这个位次实际换过几块，把旧计数写回 `COGNEVA_HOST_NVME_STATE` 指向的文件（默认 `~/.local/state/cogneva/nvme-wear.json`）再让下一次抓取覆盖它。"
 
+        # 清单声明几份、live 几份：2026-11-30 现场，`cogneva-evolution` 的 live 副本被
+        # 带外改成 0，而清单声明 1——部署器循环就在那个 Pod 里，等于把它自己关了，而
+        # 部署面没有任何读数看这个数。读完数是 `scripts/host/cogneva-deployment-replica-drift-reading.sh`
+        # （本仓）。
+        - alert: CognevaDeploymentReplicaDrift
+          expr: cogneva_deployment_replica_drift == 1
+          for: 15m
+          labels:
+            cogneva_io_managed: "true"
+            cogneva_io_face: "资源管理"
+            severity: warning
+          annotations:
+            summary: "部署 {{ $labels.deployment }} 的 live 副本数与清单声明不一致"
+            description: "`cogneva_deployment_replicas{deployment=\"{{ $labels.deployment }}\"}` 的 manifest 与 live 两个值对不上（live 缺席也算）。这不是一次滚动中的暂时差：`for` 15 分钟给滚动用；过了还在差，就是有人带外改过副本数（`kubectl scale/patch/set`）或清单本身没被应用。确认：`kubectl -n cogneva get deploy {{ $labels.deployment }} -o jsonpath='{.spec.replicas}'` 与树上清单的 `spec.replicas` 对比。"
+
         # 提前期是导出界那个公式里唯一的政策输入，钉得太短等于「等它响了再买」：
         # 采购与上门要时间，界就是为这段时间留的。低于 30 天时导出的界贴到寿命尽头，
         # 规则响了也已经来不及。这是政策读数自己的守卫，与任何一块盘的现状无关。
