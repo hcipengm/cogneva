@@ -54,6 +54,10 @@ if [ -z "${promtool}" ]; then
         promtool="$(command -v promtool)"
     elif [ -x "${cache}/usr/bin/promtool" ]; then
         promtool="${cache}/usr/bin/promtool"
+    elif promtool="$(bash "$(dirname "${BASH_SOURCE[0]}")/promtool-fetch.sh" 2>/dev/null)"; then
+        # 现网那一版从 release 取（apt 包在新镜像上已经不在仓库里）；取不到就落到下面
+        # 那句「拿不到 promtool」——三种坏法的修法不同，不合并成一句。
+        :
     else
         # 解包而不安装：CI 与开发机的系统状态都不该被一次测试改掉。
         if command -v apt-get >/dev/null 2>&1 && command -v dpkg-deb >/dev/null 2>&1; then

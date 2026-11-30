@@ -978,10 +978,10 @@ jobs:
       # 「测试验收普查告警会不会响」这个名字下面——名字说的是规则，缺的是工具。
       - name: Ensure promtool
         run: |
-          command -v promtool >/dev/null || {
-            sudo apt-get update -qq || true
-            sudo apt-get install -y --no-install-recommends prometheus
-          }
+          # 从 release 取现网那一版（v3.14.0）并核对 sha256；apt 的 prometheus 包
+          # 已不在 ubuntu 镜像的默认仓库里（2026-11-29 实测 Unable to locate package）。
+          tool="$(bash deploy/scripts/promtool-fetch.sh)"
+          sudo install -m 0755 "$tool" /usr/local/bin/promtool
           promtool --version
       - name: Check helm/kustomize parity
         run: bash deploy/scripts/check-deploy-parity.sh

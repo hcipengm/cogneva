@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# reading: producer=file_axis_census note=文件拆分普查：多运行实体的文件、回答了一轴的、未回答的 series=file_axis_multi_root,file_axis_one_axis,file_axis_multi_axis,file_axis_unanswered,file_axis_unread,file_axis_measured=verdict
+# reading: producer=file_axis_census
+# reading: series=file_axis_multi_root,file_axis_one_axis,file_axis_multi_axis,file_axis_unanswered,file_axis_unread,file_axis_measured=verdict
+# reading: note=文件拆分普查：多运行实体的文件、回答了一轴的、未回答的
 #
 # 文件拆分普查（`deploy/scripts/check-file-axis-census.py`）对这一份检出跑一遍，
 # 把人口与未回答数报成读数。判据是**变更轴**（会不会因为不同原因而改），由人在文件头
