@@ -101,13 +101,15 @@ if not matching:
     print("NORUN"); sys.exit(0)
 failed = [r for r in matching if r.get("conclusion") == "failure"]
 if not failed:
-    print("NONE"); sys.exit(0)
+    pending = [r for r in matching if r.get("status") != "completed"]
+    print("PENDING" if pending else "NONE"); sys.exit(0)
 r = failed[0]
 print("%s\t%s\t%s" % (r.get("id"), r.get("name", ""), r.get("conclusion")))
 ' "$REV" 2>/dev/null)" || run_id=""
 case "$run_id" in
     NORUN) echo "read-ci-red: $REPO 上没有 $REV 的运行——没读到，不是没有红" >&2; exit 3 ;;
-    NONE) echo "read-ci-red: $REV 没有失败的运行"; exit 0 ;;
+    NONE) echo "read-ci-red: $REV 的已结束运行没有失败的"; exit 0 ;;
+    PENDING) echo "read-ci-red: $REV 还有运行没结束——没结论，不是绿" >&2; exit 3 ;;
     "") echo "read-ci-red: 运行列表读不成（形状不认识）——没读到，不是没有红" >&2; exit 3 ;;
 esac
 IFS=$'\t' read -r id name _ <<<"$run_id"

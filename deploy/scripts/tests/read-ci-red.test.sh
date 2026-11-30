@@ -16,9 +16,10 @@ trap 'rm -rf "$work"' EXIT
 python3 - "$work" <<'PY' &
 import http.server, json, socketserver, sys, pathlib
 work = pathlib.Path(sys.argv[1])
-RUNS_RED = {"workflow_runs": [{"id": 11, "name": "CI", "conclusion": "failure"}]}
-RUNS_GREEN = {"workflow_runs": [{"id": 12, "name": "CI", "conclusion": "success"}]}
-RUNS_NOLOG = {"workflow_runs": [{"id": 13, "name": "CI", "conclusion": "failure"}]}
+RUNS_RED = {"workflow_runs": [{"id": 11, "name": "CI", "conclusion": "failure", "status": "completed"}]}
+RUNS_GREEN = {"workflow_runs": [{"id": 12, "name": "CI", "conclusion": "success", "status": "completed"}]}
+RUNS_NOLOG = {"workflow_runs": [{"id": 13, "name": "CI", "conclusion": "failure", "status": "completed"}]}
+RUNS_PENDING = {"workflow_runs": [{"id": 14, "name": "CI", "conclusion": None, "status": "in_progress"}]}
 JOBS = {"jobs": [
     {"id": 21, "name": "Test", "conclusion": "success", "steps": []},
     {"id": 22, "name": "Entry Scripts Lint", "conclusion": "failure", "steps": [
@@ -54,6 +55,8 @@ class H(http.server.BaseHTTPRequestHandler):
                 body, code = "not json", 200
             elif sha.startswith("e"):
                 body, code = RUNS_NOLOG, 200
+            elif sha.startswith("f"):
+                body, code = RUNS_PENDING, 200
             else:
                 body, code = RUNS_RED, 200
         else:
@@ -83,7 +86,7 @@ port="$(cat "$work/port" 2>/dev/null || true)"
 # 40 位十六进制：脚本会用本机仓解析短 sha；夹具用不可能命中的全文，让服务端按首字母分流。
 a="$(printf 'a%.0s' $(seq 1 40))"; b="$(printf 'b%.0s' $(seq 1 40))"
 c="$(printf 'c%.0s' $(seq 1 40))"; d="$(printf 'd%.0s' $(seq 1 40))"
-e="$(printf 'e%.0s' $(seq 1 40))"
+e="$(printf 'e%.0s' $(seq 1 40))"; f="$(printf 'f%.0s' $(seq 1 40))"
 run() { COGNEVA_CI_BASE="http://127.0.0.1:${port}" COGNEVA_CI_REPO=o/r bash "$script" "$@" 2>&1; }
 
 pass=0; fail=0
@@ -97,7 +100,7 @@ ck_has() { if grep -qF -- "$2" < <(printf '%s\n' "$3"); then ok "$1"; else
 
 out="$(run "$a")"; rc=$?
 ck_rc "没有红 ⇒ 0" 0 "$rc"
-ck_has "说清没有红" "没有失败的运行" "$out"
+ck_has "说清没有红" "已结束运行没有失败的" "$out"
 
 out="$(run "$b")"; rc=$?
 ck_rc "有红 ⇒ 1" 1 "$rc"
@@ -111,6 +114,11 @@ ck_has "说清是没读到" "没读到" "$out"
 
 out="$(run "$d")"; rc=$?
 ck_rc "形状不认识 ⇒ 3" 3 "$rc"
+
+# 运行还没结束：不是绿，也不是红。
+out="$(run "$f")"; rc=$?
+ck_rc "运行没结束 ⇒ 3" 3 "$rc"
+ck_has "说清没结论" "没结论，不是绿" "$out"
 
 # 日志取不到：退出码仍是 1（有红），但明确说这一 job 不能当通过。
 out="$(run "$e")"; rc=$?
