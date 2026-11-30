@@ -44,6 +44,9 @@ case "$(uname -m)" in
         ;;
 esac
 
+# 两段等待都从变量来（换一台慢镜像只改环境，不改脚本）；它们是各自一次的往返。
+FETCH_TIMEOUT_SECS="${COGNEVA_PROMTOOL_FETCH_TIMEOUT:-180}"
+SUMS_TIMEOUT_SECS="${COGNEVA_PROMTOOL_SUMS_TIMEOUT:-60}"
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/cogneva-promtool/${VERSION}"
 bin="$cache/promtool"
 if [ -x "$bin" ]; then
@@ -56,12 +59,12 @@ tarball="prometheus-${VERSION#v}.linux-${arch}.tar.gz"
 mkdir -p "$cache" || { echo "promtool-fetch: 缓存目录写不进去：$cache" >&2; exit 3; }
 
 # roundtrip: 一次下载往返；到点放弃并退 3，不丢在飞的活
-if ! curl -fsSL --retry 3 --max-time 180 -o "$cache/$tarball" "$base/$tarball"; then
+if ! curl -fsSL --retry 3 --max-time "$FETCH_TIMEOUT_SECS" -o "$cache/$tarball" "$base/$tarball"; then
     echo "promtool-fetch: 下载失败 $base/$tarball" >&2
     exit 3
 fi
 # roundtrip: 一次校验文件下载往返；到点放弃并退 3
-if ! curl -fsSL --retry 3 --max-time 60 -o "$cache/sha256sums.txt" "$base/sha256sums.txt"; then
+if ! curl -fsSL --retry 3 --max-time "$SUMS_TIMEOUT_SECS" -o "$cache/sha256sums.txt" "$base/sha256sums.txt"; then
     echo "promtool-fetch: 校验文件下载失败 $base/sha256sums.txt" >&2
     exit 3
 fi
