@@ -239,6 +239,15 @@ pub trait Agent: Send + Sync {
     /// Restore agent state from a persisted checkpoint by id.
     async fn restore_from_id(&self, checkpoint_id: &str) -> crate::SFResult<()>;
 
+    /// Messages in the checkpoint the last restore applied, when the agent can say.
+    ///
+    /// `None` is "this agent does not expose it": a caller records "unknown", not
+    /// 0. A snapshot with no conversation and one whose conversation was not
+    /// restored are different facts, and a zero would merge them.
+    fn restored_messages(&self) -> Option<usize> {
+        None
+    }
+
     /// Subscribe to agent lifecycle events.
     fn subscribe(&self) -> tokio::sync::broadcast::Receiver<crate::AgentEvent>;
 

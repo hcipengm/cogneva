@@ -1,5 +1,5 @@
 use cog_core::{AgentEvent, AgentState, InboxMessage, SFError, SFResult};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
 
@@ -153,6 +153,12 @@ pub struct Agent {
     heartbeat_interval_secs: u64,
     /// Poll interval for wait_for_idle in milliseconds.
     wait_for_idle_poll_ms: u64,
+    /// Messages in the checkpoint the last restore applied; `usize::MAX` = unknown.
+    ///
+    /// The consumer asks after a restore whether the snapshot carried a dialogue
+    /// at all: `restored` with zero messages and `restored` with a conversation
+    /// are different observations, and only this side knows which happened.
+    last_restored_messages: AtomicUsize,
     /// Set once this object has been retired, and never cleared.
     ///
     /// It is what keeps a retired object out of circulation: the manager's
@@ -227,6 +233,7 @@ impl Agent {
             // not-a-bound: 心跳节拍：读的是「多久没动」，不是「一共跑了多久」
             heartbeat_interval_secs: 10,
             wait_for_idle_poll_ms: 50,
+            last_restored_messages: AtomicUsize::new(usize::MAX),
             retired: AtomicBool::new(false),
         }
     }
@@ -1045,6 +1052,10 @@ impl Agent {
             inner.state = AgentState::Idle;
         }
 
+        self.last_restored_messages.store(
+            snapshot.context_window.len(),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         // Restart background task with restored snapshot
         self.start_with_snapshot(snapshot.clone()).await;
         Ok(())
@@ -1521,6 +1532,13 @@ impl cog_core::Agent for Agent {
 
     async fn restore_from_id(&self, checkpoint_id: &str) -> cog_core::SFResult<()> {
         self.restore_from_id(checkpoint_id).await
+    }
+
+    fn restored_messages(&self) -> Option<usize> {
+        let messages = self
+            .last_restored_messages
+            .load(std::sync::atomic::Ordering::Relaxed);
+        (messages != usize::MAX).then_some(messages)
     }
 
     fn subscribe(&self) -> tokio::sync::broadcast::Receiver<cog_core::AgentEvent> {

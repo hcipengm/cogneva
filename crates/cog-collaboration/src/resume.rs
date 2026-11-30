@@ -17,7 +17,17 @@ use cog_core::{Agent, AgentManager, LlmClient, SFResult, StateBackend};
 ///
 /// 两个都发布（零也发布）：`restored` 恒为 0 就是「续跑一次都没发生过」——
 /// 那与「没有任务需要续跑」是两件事，只看成功计数器分不出来。
-pub const RESUME_OUTCOMES: [&str; 2] = ["restored", "failed"];
+pub const RESUME_OUTCOMES: [&str; 3] = ["restored", "restored_without_dialogue", "failed"];
+
+/// 恢复成功之后记哪一个结局：快照里没有对话与带着对话是两种观察。
+///
+/// `None`（这个 agent 不暴露条数）记 `restored`——「不知道」不冒充空快照。
+fn resume_outcome(messages: Option<usize>) -> &'static str {
+    match messages {
+        Some(0) => "restored_without_dialogue",
+        _ => "restored",
+    }
+}
 
 /// 建一个角色 agent，并把这个 (task, role) 的续跑点接回来（有的话）。
 ///
@@ -102,7 +112,31 @@ pub(crate) async fn resume_if_checkpointed(
                 checkpoint = %checkpoint_id,
                 "resumed a task from the checkpoint its previous holder left"
             );
-            crate::observable::global_observable().record_resume("restored");
+            // 快照里有没有对话是两件事：一份没有对话的快照恢复成功，与一份带着
+            // 对话的快照恢复成功，下一轮的行为完全不同。读数分开记，`None`（这个
+            // agent 不暴露条数）记成 restored——「不知道」不冒充空快照。
+            let messages = agent.restored_messages();
+            match messages {
+                Some(0) => {
+                    tracing::info!(
+                        task = task_id,
+                        role,
+                        checkpoint = %checkpoint_id,
+                        "resumed from a checkpoint that carries no dialogue"
+                    );
+                    crate::observable::global_observable().record_resume(resume_outcome(messages));
+                }
+                _ => {
+                    tracing::info!(
+                        task = task_id,
+                        role,
+                        checkpoint = %checkpoint_id,
+                        messages = ?messages,
+                        "resumed a task from the checkpoint its previous holder left"
+                    );
+                    crate::observable::global_observable().record_resume(resume_outcome(messages));
+                }
+            }
             true
         }
         Err(e) => {
@@ -314,6 +348,14 @@ mod tests {
 
     fn as_state(backend: &Arc<BoardBackend>) -> Arc<dyn StateBackend> {
         backend.clone()
+    }
+
+    /// 结局映射：空快照与带对话的快照分开记；不知道记 restored。
+    #[test]
+    fn a_snapshot_without_dialogue_is_not_the_same_observation_as_one_with_it() {
+        assert_eq!(resume_outcome(None), "restored");
+        assert_eq!(resume_outcome(Some(1)), "restored");
+        assert_eq!(resume_outcome(Some(0)), "restored_without_dialogue");
     }
 
     #[tokio::test]
