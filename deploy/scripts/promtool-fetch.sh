@@ -54,6 +54,31 @@ if [ -x "$bin" ]; then
     exit 0
 fi
 
+# 现网镜像优先：里面那份 promtool 与现网 evaluate 规则的引擎是同一份字节。带外这台机器
+# 有集群时才走这条（`k3s ctr images mount` 现网已缓存的镜像）；远端 CI 没有集群，落到
+# 下面的发布包兜底，取的是同一个版本。
+image="${COGNEVA_PROMTOOL_IMAGE:-quay.io/prometheus/prometheus:v3.14.0-distroless}"
+if [ -z "${COGNEVA_PROMTOOL_NO_IMAGE:-}" ] && command -v k3s >/dev/null 2>&1; then
+    mnt="$(mktemp -d)"
+    if sudo -n k3s ctr -n k8s.io images mount "$image" "$mnt" >/dev/null 2>&1; then
+        mkdir -p "$cache" 2>/dev/null || true
+        tmp="${cache}/.promtool.$$"
+        # shellcheck disable=SC2024  # 重定向落在用户自己的缓存里，sudo 只包住读那一端
+        if sudo -n cat "${mnt}/bin/promtool" >"${tmp}" 2>/dev/null && [ -s "${tmp}" ]; then
+            chmod +x "${tmp}" && mv -f "${tmp}" "$bin"
+        fi
+        rm -f "${tmp}" 2>/dev/null || true
+        sudo -n k3s ctr -n k8s.io images unmount "$mnt" >/dev/null 2>&1 || true
+        rmdir "$mnt" 2>/dev/null || true
+    else
+        rmdir "$mnt" 2>/dev/null || true
+    fi
+    if [ -x "$bin" ]; then
+        printf '%s\n' "$bin"
+        exit 0
+    fi
+fi
+
 base="https://github.com/prometheus/prometheus/releases/download/${VERSION}"
 tarball="prometheus-${VERSION#v}.linux-${arch}.tar.gz"
 mkdir -p "$cache" || { echo "promtool-fetch: 缓存目录写不进去：$cache" >&2; exit 3; }
@@ -81,7 +106,7 @@ fi
 
 # 只解 promtool 这一个文件：整包里有 prometheus 本体，夹具只要工具。
 if ! tar -xzf "$cache/$tarball" -C "$cache" --strip-components=1 \
-    "prometheus-${VERSION}.linux-${arch}/promtool"; then
+    "prometheus-${VERSION#v}.linux-${arch}/promtool"; then
     echo "promtool-fetch: 解包失败 $cache/$tarball" >&2
     exit 3
 fi
