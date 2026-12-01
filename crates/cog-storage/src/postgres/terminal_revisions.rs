@@ -27,13 +27,15 @@ impl PostgresTerminalRevisions {
 impl TerminalRevisions for PostgresTerminalRevisions {
     async fn record(&self, revision: &TerminalRevision) -> SFResult<()> {
         check_revision(revision).map_err(SFError::Validation)?;
-        let mut event = FactEvent::new(EventPayload::TerminalRevised {
-            item_id: revision.item_id.clone(),
-            previous: revision.previous.clone(),
-            terminal: revision.terminal.clone(),
-            reason: revision.reason.clone(),
-            actor: revision.actor.clone(),
-        });
+        let mut event = FactEvent::new(EventPayload::TerminalRevised(
+            cog_core::types::task::TerminalRevisedFact {
+                item_id: revision.item_id.clone(),
+                previous: revision.previous.clone(),
+                terminal: revision.terminal.clone(),
+                reason: revision.reason.clone(),
+                actor: revision.actor.clone(),
+            },
+        ));
         event.at = Some(revision.at);
         self.store.append(event).await
     }

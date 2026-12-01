@@ -737,12 +737,13 @@ impl PostgresStateBackend {
             // ——同一个 owner 把到期时刻往后挪是读数，不是一件新发生的事。
             if updated.status == cog_core::TaskStatus::Running {
                 if let Some(owner) = updated.lease_owner.clone() {
-                    let payload = cog_core::EventPayload::TaskLeased {
-                        task_id: task_id.to_string(),
-                        owner,
-                        expires_at: updated.lease_expires_at.unwrap_or_else(chrono::Utc::now),
-                        actor: "store".into(),
-                    };
+                    let payload =
+                        cog_core::EventPayload::TaskLeased(cog_core::types::task::TaskLeasedFact {
+                            task_id: task_id.to_string(),
+                            owner,
+                            expires_at: updated.lease_expires_at.unwrap_or_else(chrono::Utc::now),
+                            actor: "store".into(),
+                        });
                     let fields =
                         payload.envelope(&task_ledger::lease_event_id(task_id, seq), "storage");
                     super::event_log::append_on(&mut tx, &fields, chrono::Utc::now()).await?;

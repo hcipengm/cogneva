@@ -16,9 +16,7 @@
 use chrono::{DateTime, Utc};
 
 use crate::contract::STORAGE_PRESSURE_KIND;
-use crate::{
-    ChangeCandidate, EnvelopeFields, IntentRow, LlmCall, RoundOpened, Task, ToolCallEvent,
-};
+use crate::{ChangeCandidate, EnvelopeFields, IntentRow, LlmCall, RoundOpened, ToolCallEvent};
 
 /// 这条事件是什么。
 ///
@@ -40,42 +38,20 @@ pub enum EventPayload {
     ///
     /// 正文可以外置：`artifact` 在时 `text` 为空，字节在 `artifact://<ns>/<id>`
     /// 指向的那一份里；擦除销毁那一份并追加 `redacted`，这条事件与它的哈希不动。
-    MessageSent {
-        from: String,
-        to: String,
-        kind: String,
-        text: String,
-        session: Option<String>,
-        causation: Option<String>,
-        /// 正文的存放处（`artifact://<namespace>/<id>`）；`None` 表示正文内联在 `text`。
-        artifact: Option<String>,
-    },
+    MessageSent(crate::contract::event_message::MessageFact),
     /// 一句意图到达。
     IntentRecorded(IntentRow),
     /// 这一句已经有人接手（或判成「只是话」）。
-    IntentTriaged {
-        identity: String,
-        task_id: String,
-        actor: String,
-    },
+    IntentTriaged(crate::contract::intent_events::IntentTriagedFact),
     /// 一版任务定义。
-    TaskDefined {
-        task: Box<Task>,
-        rev: i64,
-        workspace_id: String,
-    },
+    TaskDefined(crate::types::task::TaskDefinedFact),
     /// 一次任务状态转移。
     TaskTransition(crate::types::task::TaskTransitionFact),
     /// 一条任务的租约发出去／换到另一个员工手上。
     ///
     /// 续租（同一个 owner、只是到期时刻往后挪）不写这一条：租约的到期时刻是读数，
     /// 「谁接下了这条活」才是事实。
-    TaskLeased {
-        task_id: String,
-        owner: String,
-        expires_at: DateTime<Utc>,
-        actor: String,
-    },
+    TaskLeased(crate::types::task::TaskLeasedFact),
     /// 一个员工注册上来（进程报出自己的身份与所在）。
     ///
     /// 心跳不进流：它是一条**读数**（这个进程此刻还活着），每几十秒一次会让事件流
@@ -229,13 +205,7 @@ pub enum EventPayload {
     /// 一条待办的判据（终态）被换过，带着理由。判据只在下一次计划时定下，
     /// 换它是一件要留痕的事：后面每一圈都对着**同一段话**说，所以那一段话
     /// 换了没有、为什么换，必须从流上读得出来。
-    TerminalRevised {
-        item_id: String,
-        previous: String,
-        terminal: String,
-        reason: String,
-        actor: String,
-    },
+    TerminalRevised(crate::types::task::TerminalRevisedFact),
     /// 一次工作区测试计划怎么决定：哪些格重跑、哪些复用、由多少条改动路径算来。
     ///
     /// 构建计划是树上的事，但它决定「这一次跑了什么、省了什么」——没有这一条，
@@ -316,12 +286,12 @@ impl EventPayload {
             Self::LlmCall(..) | Self::ToolCall(..) => EventClass::Telemetry,
             Self::EmployeeNumberAllocated { .. }
             | Self::EmployeeRetired { .. }
-            | Self::MessageSent { .. }
+            | Self::MessageSent(..)
             | Self::IntentRecorded(..)
-            | Self::IntentTriaged { .. }
-            | Self::TaskDefined { .. }
+            | Self::IntentTriaged(..)
+            | Self::TaskDefined(..)
             | Self::TaskTransition(..)
-            | Self::TaskLeased { .. }
+            | Self::TaskLeased(..)
             | Self::EmployeeRegistered { .. }
             | Self::RoundOpened { .. }
             | Self::RoundClosed { .. }
@@ -339,7 +309,7 @@ impl EventPayload {
             | Self::ChangeJudged { .. }
             | Self::ChangeDeclared { .. }
             | Self::ChangeLanded { .. }
-            | Self::TerminalRevised { .. }
+            | Self::TerminalRevised(..)
             | Self::ChangeDelivered { .. }
             | Self::BuildPlanned { .. }
             | Self::StoragePressureRaised { .. }
@@ -384,14 +354,14 @@ impl EventPayload {
         match self {
             EventPayload::EmployeeNumberAllocated { .. } => "employee_number_allocated",
             EventPayload::EmployeeRetired { .. } => "employee_retired",
-            EventPayload::MessageSent { .. } => "message_sent",
+            EventPayload::MessageSent(..) => "message_sent",
             EventPayload::BuildPlanned { .. } => "build_planned",
             EventPayload::IntentRecorded(_) => "intent_received",
-            EventPayload::IntentTriaged { .. } => "intent_triaged",
-            EventPayload::TaskDefined { .. } => "task_defined",
+            EventPayload::IntentTriaged(..) => "intent_triaged",
+            EventPayload::TaskDefined(..) => "task_defined",
             EventPayload::TaskTransition(..) => "task_transition",
             // 聚合词：`step` 说这一步是什么。
-            EventPayload::TaskLeased { .. } => "task",
+            EventPayload::TaskLeased(..) => "task",
             EventPayload::EmployeeRegistered { .. } => "employee",
             EventPayload::RoundOpened(_) => "round_opened",
             EventPayload::RoundClosed { .. } => "round_closed",
@@ -412,7 +382,7 @@ impl EventPayload {
             EventPayload::SpendVerdict { .. } => "spend_verdict",
             EventPayload::ChangeJudged { .. } => "change_judged",
             EventPayload::ChangeDelivered { .. } => "change_delivered",
-            EventPayload::TerminalRevised { .. } => "task",
+            EventPayload::TerminalRevised(..) => "task",
             EventPayload::ChangeDeclared { .. } => "change_declared",
             EventPayload::ChangeLanded { .. } => "change_landed",
             EventPayload::StoragePressureRaised { .. }
@@ -433,7 +403,7 @@ impl EventPayload {
     /// 因果根：这条事实由哪一条事件直接触发。
     pub fn causation(&self) -> Option<String> {
         match self {
-            EventPayload::MessageSent { causation, .. } => causation.clone(),
+            EventPayload::MessageSent(fact) => fact.causation.clone(),
             EventPayload::ToolCall(call) => call.causation.clone(),
             _ => None,
         }
@@ -442,7 +412,7 @@ impl EventPayload {
     /// 这一段属于哪一段会话；`None` 是这条入口没有会话。
     pub fn session(&self) -> Option<String> {
         match self {
-            EventPayload::MessageSent { session, .. } => session.clone(),
+            EventPayload::MessageSent(fact) => fact.session.clone(),
             EventPayload::IntentRecorded(row) => row.session.clone(),
             EventPayload::ToolCall(call) => call.session.clone(),
             EventPayload::LlmCall(call) => call.session.clone(),
@@ -521,55 +491,40 @@ impl EventPayload {
                 scope: "employee".into(),
                 attributes: serde_json::json!({ "at": Utc::now().to_rfc3339() }).to_string(),
             },
-            EventPayload::MessageSent {
-                from,
-                to,
-                kind,
-                text,
-                session,
-                causation,
-                artifact,
-            } => Parts {
+            EventPayload::MessageSent(fact) => Parts {
                 subject_kind: "message".into(),
-                subject_id: if from.is_empty() {
-                    to.clone()
+                subject_id: if fact.from.is_empty() {
+                    fact.to.clone()
                 } else {
-                    from.clone()
+                    fact.from.clone()
                 },
-                unit_of_work: to.clone(),
+                unit_of_work: fact.to.clone(),
                 step: "sent".into(),
                 outcome: "ok".into(),
                 idempotency_key: crate::contract::message_events::message_idempotency(
-                    from,
-                    to,
-                    kind,
+                    &fact.from,
+                    &fact.to,
+                    &fact.kind,
                     // 正文外置时 text 为空：拿存放处的引用算幂等，否则两条不同的
                     // 外置消息会撞在同一个空串上。
-                    if text.is_empty() {
-                        artifact.as_deref().unwrap_or("")
+                    if fact.text.is_empty() {
+                        fact.artifact.as_deref().unwrap_or("")
                     } else {
-                        text
+                        &fact.text
                     },
-                    session.as_deref(),
-                    causation.as_deref(),
-                    Utc::now(),
+                    fact.session.as_deref(),
+                    fact.causation.as_deref(),
+                    fact.at,
                 ),
-                actor: if from.is_empty() {
+                actor: if fact.from.is_empty() {
                     "unknown".into()
                 } else {
-                    from.clone()
+                    fact.from.clone()
                 },
                 scope: "message".into(),
-                attributes: serde_json::json!({
-                    "from": from,
-                    "to": to,
-                    "kind": kind,
-                    "text": text,
-                    "session": session,
-                    "artifact": artifact,
-                    "at": Utc::now().to_rfc3339(),
-                })
-                .to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("MessageFact is serializable")
+                    .to_string(),
             },
             EventPayload::IntentRecorded(row) => Parts {
                 subject_kind: "intent".into(),
@@ -586,45 +541,40 @@ impl EventPayload {
                 scope: "intent".into(),
                 attributes: row.attributes().to_string(),
             },
-            EventPayload::IntentTriaged {
-                identity,
-                task_id,
-                actor,
-            } => Parts {
+            EventPayload::IntentTriaged(fact) => Parts {
                 subject_kind: "intent".into(),
-                subject_id: identity.clone(),
-                unit_of_work: identity.clone(),
+                subject_id: fact.identity.clone(),
+                unit_of_work: fact.identity.clone(),
                 step: "triaged".into(),
                 outcome: "ok".into(),
-                idempotency_key: format!("{identity}:triaged"),
-                actor: if actor.is_empty() {
+                idempotency_key: format!("{}:triaged", fact.identity),
+                actor: if fact.actor.is_empty() {
                     "unknown".into()
                 } else {
-                    actor.clone()
+                    fact.actor.clone()
                 },
                 scope: "intent".into(),
-                attributes: serde_json::json!({ "task_id": task_id }).to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("IntentTriagedFact is serializable")
+                    .to_string(),
             },
-            EventPayload::TaskDefined {
-                task,
-                rev,
-                workspace_id,
-            } => Parts {
+            EventPayload::TaskDefined(fact) => Parts {
                 subject_kind: "task".into(),
-                subject_id: task.id.clone(),
-                unit_of_work: task.id.clone(),
+                subject_id: fact.task.id.clone(),
+                unit_of_work: fact.task.id.clone(),
                 step: "defined".into(),
                 outcome: "ok".into(),
-                idempotency_key: format!("{}:defined:{rev}", task.id),
-                actor: task
+                idempotency_key: format!("{}:defined:{}", fact.task.id, fact.rev),
+                actor: fact
+                    .task
                     .submitted_by
                     .clone()
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| "storage".into()),
                 scope: "task".into(),
-                attributes:
-                    serde_json::json!({ "rev": rev, "workspace_id": workspace_id, "task": task })
-                        .to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("TaskDefinedFact is serializable")
+                    .to_string(),
             },
             EventPayload::TaskTransition(fact) => Parts {
                 subject_kind: "task".into(),
@@ -639,28 +589,23 @@ impl EventPayload {
                     .expect("TaskTransitionFact is serializable")
                     .to_string(),
             },
-            EventPayload::TaskLeased {
-                task_id,
-                owner,
-                expires_at,
-                actor,
-            } => Parts {
+            EventPayload::TaskLeased(fact) => Parts {
                 subject_kind: "task".into(),
-                subject_id: task_id.clone(),
-                unit_of_work: task_id.clone(),
+                subject_id: fact.task_id.clone(),
+                unit_of_work: fact.task_id.clone(),
                 step: "leased".into(),
                 outcome: "ok".into(),
                 idempotency_key: format!(
-                    "{task_id}:leased:{owner}:{}",
-                    expires_at.timestamp_millis()
+                    "{}:leased:{}:{}",
+                    fact.task_id,
+                    fact.owner,
+                    fact.expires_at.timestamp_millis()
                 ),
-                actor: actor.clone(),
+                actor: fact.actor.clone(),
                 scope: "task".into(),
-                attributes: serde_json::json!({
-                    "owner": owner,
-                    "expires_at": expires_at.to_rfc3339(),
-                })
-                .to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("TaskLeasedFact is serializable")
+                    .to_string(),
             },
             EventPayload::EmployeeRegistered {
                 agent_id,
@@ -1182,37 +1127,26 @@ impl EventPayload {
                 })
                 .to_string(),
             },
-            EventPayload::TerminalRevised {
-                item_id,
-                previous,
-                terminal,
-                reason,
-                actor,
-            } => Parts {
+            EventPayload::TerminalRevised(fact) => Parts {
                 subject_kind: "item".into(),
-                subject_id: item_id.clone(),
-                unit_of_work: item_id.clone(),
+                subject_id: fact.item_id.clone(),
+                unit_of_work: fact.item_id.clone(),
                 step: "terminal_revised".into(),
                 outcome: "ok".into(),
                 // 同一份新终态＋同一条理由重放写同一条；换了一段话就是另一条。
                 idempotency_key: {
                     use sha2::{Digest, Sha256};
                     let mut hasher = Sha256::new();
-                    hasher.update(terminal.as_bytes());
+                    hasher.update(fact.terminal.as_bytes());
                     hasher.update([0u8]);
-                    hasher.update(reason.as_bytes());
-                    format!("terminal_revised:{item_id}:{:x}", hasher.finalize())
+                    hasher.update(fact.reason.as_bytes());
+                    format!("terminal_revised:{}:{:x}", fact.item_id, hasher.finalize())
                 },
-                actor: actor.clone(),
+                actor: fact.actor.clone(),
                 scope: "task".into(),
-                attributes: serde_json::json!({
-                    "item_id": item_id,
-                    "previous": previous,
-                    "terminal": terminal,
-                    "reason": reason,
-                    "actor": actor,
-                })
-                .to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("TerminalRevisedFact is serializable")
+                    .to_string(),
             },
             EventPayload::Redacted {
                 oid,
@@ -1308,7 +1242,7 @@ mod tests {
             EventPayload::EmployeeRetired {
                 agent_id: "employee:7".into(),
             },
-            EventPayload::MessageSent {
+            EventPayload::MessageSent(crate::contract::event_message::MessageFact {
                 artifact: None,
                 from: "employee:7".into(),
                 to: "alice".into(),
@@ -1316,7 +1250,8 @@ mod tests {
                 text: "改好了".into(),
                 session: Some("s-1".into()),
                 causation: Some("e-1".into()),
-            },
+                at,
+            }),
             EventPayload::IntentRecorded(IntentRow::new(
                 "chat",
                 "id-1",
@@ -1325,20 +1260,20 @@ mod tests {
                 "改掉",
                 None,
             )),
-            EventPayload::IntentTriaged {
+            EventPayload::IntentTriaged(crate::contract::intent_events::IntentTriagedFact {
                 identity: "id-1".into(),
                 task_id: String::new(),
                 actor: "conversation:no-work".into(),
-            },
-            EventPayload::TaskDefined {
-                task: Box::new(Task::new(
+            }),
+            EventPayload::TaskDefined(crate::types::task::TaskDefinedFact {
+                task: Box::new(crate::Task::new(
                     "t-1",
                     crate::TaskType::DagNode,
                     serde_json::json!({}),
                 )),
                 rev: 1,
                 workspace_id: "ws-1".into(),
-            },
+            }),
             EventPayload::TaskTransition(crate::types::task::TaskTransitionFact {
                 task_id: "t-1".into(),
                 from: Some("pending".into()),
@@ -1347,12 +1282,12 @@ mod tests {
                 cause: "leased".into(),
                 seq: 1,
             }),
-            EventPayload::TaskLeased {
+            EventPayload::TaskLeased(crate::types::task::TaskLeasedFact {
                 task_id: "t-1".into(),
                 owner: "employee:7".into(),
                 expires_at: at,
                 actor: "store".into(),
-            },
+            }),
             EventPayload::EmployeeRegistered {
                 agent_id: "employee:7".into(),
                 role: "generator".into(),
@@ -1556,13 +1491,13 @@ mod tests {
                 fingerprint: "fp-1".into(),
                 actor: "owner".into(),
             },
-            EventPayload::TerminalRevised {
+            EventPayload::TerminalRevised(crate::types::task::TerminalRevisedFact {
                 item_id: "S19".into(),
                 previous: "the old sentence".into(),
                 terminal: "the new sentence".into(),
                 reason: "the old one judged the wrong surface".into(),
                 actor: "owner".into(),
-            },
+            }),
             EventPayload::Redacted {
                 artifact: None,
                 oid: Some(7),

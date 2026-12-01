@@ -1739,6 +1739,37 @@ impl Task {
     }
 }
 
+/// 一条任务的租约发出去／换到另一个员工手上（`task` 的 `leased` 载荷）。
+///
+/// `task_id` 是信封的 subject，`actor` 是信封的 actor；两者都不进 `attributes`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskLeasedFact {
+    pub owner: String,
+    pub expires_at: DateTime<Utc>,
+    #[serde(skip)]
+    pub task_id: String,
+    #[serde(skip)]
+    pub actor: String,
+}
+
+/// 一版任务定义（`task_defined` 的载荷）：整条 `Task` 与它的版本。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskDefinedFact {
+    pub rev: i64,
+    pub workspace_id: String,
+    pub task: Box<Task>,
+}
+
+/// 一条待办的判据被换过，带着理由（`task` 的 `terminal_revised` 载荷）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalRevisedFact {
+    pub item_id: String,
+    pub previous: String,
+    pub terminal: String,
+    pub reason: String,
+    pub actor: String,
+}
+
 /// 一次任务状态转移（`task_transition` 的载荷）。
 ///
 /// 载荷里只有这一步本身：从哪来、到哪去、谁做的、为什么。`task_id` 是信封的
