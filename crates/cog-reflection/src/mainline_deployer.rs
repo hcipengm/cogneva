@@ -440,7 +440,17 @@ fn seed_image(registry: &str) -> String {
 /// 节点 localhost/cogneva:local 等）返回 None。
 pub(crate) fn parse_main_rev(image: &str) -> Option<&str> {
     let tag = image.rsplit(':').next()?;
-    tag.strip_prefix(MAIN_TAG_PREFIX)
+    let rest = tag.strip_prefix(MAIN_TAG_PREFIX)?;
+    // 重发 tag：`main-<rev>-r<N>`（同一个 rev 的重建）。rev 是 `-r` 之前那一段；
+    // 不剥它，`rev12` 会把 `-r1` 的 `-` 截进来，而拿一个不存在的提交去问「是不是
+    // 当前 main 的祖先」答案永远是「不是」——部署器就此停在旧镜像上（2026-12-01
+    // 现网实测：live `main-15f66b53b-r1`，决策 NotAncestor，8 小时没有滚动）。
+    if let Some((rev, n)) = rest.rsplit_once("-r") {
+        if !rev.is_empty() && !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) {
+            return Some(rev);
+        }
+    }
+    Some(rest)
 }
 
 /// 不可变主线 tag 名（只是 tag，不含 registry）：`main-<rev12>`。
@@ -15603,6 +15613,11 @@ Pod|cogneva-sandbox-executor-abc-y|Unhealthy|executor probe failed
             "cogneva-registry.cogneva.svc:5000/cogneva:main-abcdef012345"
         );
         assert_eq!(parse_main_rev(&img), Some("abcdef012345"));
+        assert_eq!(
+            parse_main_rev("localhost:30500/cogneva:main-15f66b53b-r1"),
+            Some("15f66b53b"),
+            "重发 tag 的 rev 是 -r 之前那一段；不剥它，祖先判断永远为假，部署器停在旧镜像"
+        );
         assert_eq!(
             parse_main_rev("localhost/cogneva:local"),
             None,
