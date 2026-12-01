@@ -385,9 +385,9 @@ impl Serialize for TaskType {
         S: serde::Serializer,
     {
         let word = match self {
-            Self::Planner => "planner",
-            Self::Generator => "generator",
-            Self::Evaluator => "evaluator",
+            Self::Planner => crate::roles::PLANNER,
+            Self::Generator => crate::roles::GENERATOR,
+            Self::Evaluator => crate::roles::EVALUATOR,
             Self::Reviewer => "reviewer",
             Self::LlmCall => "llm_call",
             Self::ToolCall => "tool_call",
@@ -407,9 +407,9 @@ impl TaskType {
     /// 一个拼法落到哪一种；不认识的词是 `Custom`，不是错误。
     pub fn from_word(word: &str) -> Self {
         match word {
-            "planner" => Self::Planner,
-            "generator" => Self::Generator,
-            "evaluator" => Self::Evaluator,
+            crate::roles::PLANNER => Self::Planner,
+            crate::roles::GENERATOR => Self::Generator,
+            crate::roles::EVALUATOR => Self::Evaluator,
             "reviewer" => Self::Reviewer,
             "llm_call" => Self::LlmCall,
             "tool_call" => Self::ToolCall,

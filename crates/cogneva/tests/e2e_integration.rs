@@ -358,19 +358,18 @@ async fn e2e_task_create_then_list() {
         "/api/v1/tasks",
         Body::from(
             serde_json::json!({
-                "goal": "e2e integration",
                 "intent_kind": "task",
                 "tasks": [
                     {
                         "id": "e2e-task-1",
                         "task_type": "echo",
-                        "input": {
-                            "payload": "hello e2e",
-                            "acceptance": ["这一行在列表里读得回来"]
-                        },
+                        "input": {"payload": "hello e2e"},
+                        "terminal": "这一行在列表里读得回来",
+                        "now": "还没跑",
+                        "gap": "还差跑一次",
                         "blocked_by": [],
                         "priority": 1,
-                        "planner": {"verified": true}
+                        "action_planner_meta": {"verified": true}
                     }
                 ]
             })
@@ -385,7 +384,10 @@ async fn e2e_task_create_then_list() {
         "expected success status, got {}",
         status.as_u16()
     );
-    assert_eq!(body["goal"], "e2e integration");
+    assert_eq!(
+        body["goal"], "这一行在列表里读得回来",
+        "目标就是根任务的终态：没有第二份目标原文"
+    );
 
     // The handler answers before the row is injected -- it accepts the
     // submission and the injection runs behind it. So the list is polled
