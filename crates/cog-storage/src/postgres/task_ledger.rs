@@ -791,14 +791,15 @@ pub(crate) async fn append_transition(
     // 落下时主键就撞了（2026-11-23 CI 实测：三条真库用例都死在
     // 主键冲突（`duplicate key value violates unique constraint`，撞的是流的主键））。
     let event_id = transition_event_id(move_.task_id, seq);
-    let payload = cog_core::EventPayload::TaskTransition {
-        task_id: move_.task_id.to_string(),
-        from: move_.from.map(|s| s.as_str().to_string()),
-        to: move_.to.as_str().to_string(),
-        actor: move_.actor.to_string(),
-        cause: move_.cause.to_string(),
-        seq,
-    };
+    let payload =
+        cog_core::EventPayload::TaskTransition(cog_core::types::task::TaskTransitionFact {
+            task_id: move_.task_id.to_string(),
+            from: move_.from.map(|s| s.as_str().to_string()),
+            to: move_.to.as_str().to_string(),
+            actor: move_.actor.to_string(),
+            cause: move_.cause.to_string(),
+            seq,
+        });
     // 唯一写口在事务路径上的形态：同一条 SQL、同一份信封检查，只是不另开连接。
     let fields = payload.envelope(&event_id, "storage");
     super::event_log::append_on(conn, &fields, chrono::Utc::now()).await?;
