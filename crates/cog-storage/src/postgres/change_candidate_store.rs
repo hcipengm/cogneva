@@ -427,13 +427,15 @@ impl ChangeCandidateStore for PgChangeCandidateStore {
     }
 
     async fn transition(&self, artifact_id: &str, status: &str, note: &str) -> SFResult<()> {
-        self.append(cog_core::EventPayload::ChangeMeasured {
-            artifact_id: artifact_id.to_string(),
-            status: status.to_string(),
-            note: note.to_string(),
-            actor: self.actor.clone(),
-            scope: self.scope.clone(),
-        })
+        self.append(cog_core::EventPayload::ChangeMeasured(
+            cog_core::contract::event_change::ChangeMeasuredFact {
+                artifact_id: artifact_id.to_string(),
+                status: status.to_string(),
+                note: note.to_string(),
+                actor: self.actor.clone(),
+                scope: self.scope.clone(),
+            },
+        ))
         .await
     }
 
@@ -444,18 +446,22 @@ impl ChangeCandidateStore for PgChangeCandidateStore {
         reason: &str,
     ) -> SFResult<()> {
         let payload = match outcome {
-            CandidateOutcome::Accepted => cog_core::EventPayload::ChangeAccepted {
-                artifact_id: artifact_id.to_string(),
-                reason: reason.to_string(),
-                actor: self.actor.clone(),
-                scope: self.scope.clone(),
-            },
-            CandidateOutcome::Rejected => cog_core::EventPayload::ChangeRejected {
-                artifact_id: artifact_id.to_string(),
-                reason: reason.to_string(),
-                actor: self.actor.clone(),
-                scope: self.scope.clone(),
-            },
+            CandidateOutcome::Accepted => cog_core::EventPayload::ChangeAccepted(
+                cog_core::contract::event_change::ChangeAcceptedFact {
+                    artifact_id: artifact_id.to_string(),
+                    reason: reason.to_string(),
+                    actor: self.actor.clone(),
+                    scope: self.scope.clone(),
+                },
+            ),
+            CandidateOutcome::Rejected => cog_core::EventPayload::ChangeRejected(
+                cog_core::contract::event_change::ChangeRejectedFact {
+                    artifact_id: artifact_id.to_string(),
+                    reason: reason.to_string(),
+                    actor: self.actor.clone(),
+                    scope: self.scope.clone(),
+                },
+            ),
         };
         self.append(payload).await
     }
@@ -592,25 +598,31 @@ mod tests {
             written(&candidate_attributes(&candidate)),
             catalogue("change_candidate")
         );
-        let measured = cog_core::EventPayload::ChangeMeasured {
-            artifact_id: "a".into(),
-            status: "verified".into(),
-            note: String::new(),
-            actor: "actor".into(),
-            scope: "scope".into(),
-        };
-        let accepted = cog_core::EventPayload::ChangeAccepted {
-            artifact_id: "a".into(),
-            reason: "why".into(),
-            actor: "actor".into(),
-            scope: "scope".into(),
-        };
-        let rejected = cog_core::EventPayload::ChangeRejected {
-            artifact_id: "a".into(),
-            reason: "why".into(),
-            actor: "actor".into(),
-            scope: "scope".into(),
-        };
+        let measured = cog_core::EventPayload::ChangeMeasured(
+            cog_core::contract::event_change::ChangeMeasuredFact {
+                artifact_id: "a".into(),
+                status: "verified".into(),
+                note: String::new(),
+                actor: "actor".into(),
+                scope: "scope".into(),
+            },
+        );
+        let accepted = cog_core::EventPayload::ChangeAccepted(
+            cog_core::contract::event_change::ChangeAcceptedFact {
+                artifact_id: "a".into(),
+                reason: "why".into(),
+                actor: "actor".into(),
+                scope: "scope".into(),
+            },
+        );
+        let rejected = cog_core::EventPayload::ChangeRejected(
+            cog_core::contract::event_change::ChangeRejectedFact {
+                artifact_id: "a".into(),
+                reason: "why".into(),
+                actor: "actor".into(),
+                scope: "scope".into(),
+            },
+        );
         for payload in [measured, accepted, rejected] {
             let fields = payload.envelope("e1", "w");
             assert_eq!(

@@ -984,18 +984,20 @@ impl PostgresChangeLedgerStore {
         let Some(events) = self.events.as_ref() else {
             return Ok(());
         };
-        let mut event = cog_core::FactEvent::new(cog_core::EventPayload::ChangeDeclared {
-            kind: reading.identity.kind.clone(),
-            scope: reading.identity.scope.clone(),
-            literal: reading.identity.literal.clone(),
-            title: reading.title.clone(),
-            assertion: reading.assertion.clone(),
-            doc: reading.source.doc.clone(),
-            verdict: reading.source.verdict.clone(),
-            priority: reading.source.priority.as_str().to_string(),
-            block: reading.source.block.as_str().to_string(),
-            first_seen_rev: first_seen_rev.map(str::to_string),
-        });
+        let mut event = cog_core::FactEvent::new(cog_core::EventPayload::ChangeDeclared(
+            cog_core::contract::event_change::ChangeDeclaredFact {
+                kind: reading.identity.kind.clone(),
+                scope: reading.identity.scope.clone(),
+                literal: reading.identity.literal.clone(),
+                title: reading.title.clone(),
+                assertion: reading.assertion.clone(),
+                doc: reading.source.doc.clone(),
+                verdict: reading.source.verdict.clone(),
+                priority: reading.source.priority.as_str().to_string(),
+                block: reading.source.block.as_str().to_string(),
+                first_seen_rev: first_seen_rev.map(str::to_string),
+            },
+        ));
         event.at = None;
         events
             .append(event)
@@ -1250,16 +1252,18 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
                 ))
             })?;
         if let Some(events) = self.events.as_ref() {
-            let mut event = cog_core::FactEvent::new(cog_core::EventPayload::ChangeJudged {
-                kind: measurement.identity.kind.clone(),
-                scope: measurement.identity.scope.clone(),
-                literal: measurement.identity.literal.clone(),
-                state: measurement.state.as_str().to_string(),
-                measured_rev: measurement.measured_rev.clone(),
-                retire_reason: measurement.retire_reason.map(|r| r.as_str().to_string()),
-                unsettled_reason: measurement.unsettled_reason.clone(),
-                parent_observation: measurement.parent_observation.clone(),
-            });
+            let mut event = cog_core::FactEvent::new(cog_core::EventPayload::ChangeJudged(
+                cog_core::contract::event_change::ChangeJudgedFact {
+                    kind: measurement.identity.kind.clone(),
+                    scope: measurement.identity.scope.clone(),
+                    literal: measurement.identity.literal.clone(),
+                    state: measurement.state.as_str().to_string(),
+                    measured_rev: measurement.measured_rev.clone(),
+                    retire_reason: measurement.retire_reason.map(|r| r.as_str().to_string()),
+                    unsettled_reason: measurement.unsettled_reason.clone(),
+                    parent_observation: measurement.parent_observation.clone(),
+                },
+            ));
             event.at = Some(chrono::Utc::now());
             events
                 .append(event)
@@ -1816,12 +1820,14 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
             .await
             .map_err(|e| SFError::Database(format!("record delivery: {e}")))?;
         if let Some(events) = self.events.as_ref() {
-            let mut event = cog_core::FactEvent::new(cog_core::EventPayload::ChangeDelivered {
-                kind: identity.kind.clone(),
-                scope: identity.scope.clone(),
-                literal: identity.literal.clone(),
-                rev: rev.to_string(),
-            });
+            let mut event = cog_core::FactEvent::new(cog_core::EventPayload::ChangeDelivered(
+                cog_core::contract::event_change::ChangeDeliveredFact {
+                    kind: identity.kind.clone(),
+                    scope: identity.scope.clone(),
+                    literal: identity.literal.clone(),
+                    rev: rev.to_string(),
+                },
+            ));
             event.at = Some(chrono::Utc::now());
             events
                 .append(event)
