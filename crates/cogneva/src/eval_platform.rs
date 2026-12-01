@@ -921,7 +921,7 @@ mod tests {
     }
 
     fn view_of(task: cog_core::Task) -> serde_json::Value {
-        serde_json::to_value(cog_gateway::tasks::TaskView::from(task)).unwrap()
+        serde_json::to_value(task).unwrap()
     }
 
     fn task_view(

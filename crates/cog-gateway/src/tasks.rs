@@ -99,6 +99,9 @@ pub struct CreateTaskRequest {
     pub goal_id: Option<String>,
     /// The work to do: a short title line, then any details.
     ///
+    /// 目标就是根任务：交上来的行里第一条的终态就是那句话。字段留着只为
+    /// 还没切过来的调用方；空串时门读第一条任务的终态。
+    ///
     /// The first line becomes the landing commit's subject, so it has to read
     /// as a title -- one line, at most 50 characters, ending on a word
     /// boundary, and carrying whatever tells this work apart from the changes
@@ -106,9 +109,11 @@ pub struct CreateTaskRequest {
     /// whole goal into the commit body verbatim. A goal submitted as one long
     /// sentence still lands, but its header has to be shortened, and the part
     /// that did not fit is only a scroll below rather than on the first line.
-    pub goal: String,
     #[serde(default)]
-    pub tasks: Option<Vec<TaskItem>>,
+    pub goal: String,
+    /// 交上来的就是事件流里的那份 `Task`：没有第二种交活格式。
+    #[serde(default)]
+    pub tasks: Option<Vec<Task>>,
     #[serde(default)]
     pub workspace_id: String,
     pub priority: Option<i32>,
@@ -131,108 +136,6 @@ pub enum IntentKind {
     #[default]
     Goal,
     Task,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct TaskItem {
-    pub id: String,
-    /// Task type. Use "self_evolution" to trigger the collaborative change
-    /// generation and auto-deploy pipeline.
-    pub task_type: String,
-    pub input: serde_json::Value,
-    /// 这条活的终态描述。
-    ///
-    /// 三格随行一起来、是任务的一等字段，不放进 `input` 的开集载荷：判据、界面
-    /// 与定批都按键读它们，埋在文本里就不可查询。老调用方仍可把三格放在
-    /// `input.ledger_item` 里，写事实前会被提到字段上。
-    #[serde(default)]
-    pub terminal: Option<String>,
-    /// 此刻的样子（写明来源）。
-    #[serde(default)]
-    pub now: Option<String>,
-    /// 缺什么；空 = 到终态。
-    #[serde(default)]
-    pub gap: Option<String>,
-    #[serde(default)]
-    pub blocked_by: Vec<String>,
-    #[serde(default)]
-    pub priority: i32,
-    /// The submitter's claim that this row needs no planning. Honoured only
-    /// for `intent_kind=task`; a goal submission is decomposed even if a row
-    /// arrives carrying it.
-    #[serde(default)]
-    pub planner: Option<PlannerClaim>,
-    /// The executor this row is declared for. Recorded on the task; routing it
-    /// to exactly that executor is a separate step.
-    #[serde(default)]
-    pub agent_id: Option<String>,
-    /// The face this row serves. Naming a face binds the row to that face's
-    /// owner, so the row is checked against the roster before it is queued
-    /// rather than reported as drifted after it runs.
-    #[serde(default)]
-    pub face_id: Option<String>,
-    /// The unit the submitter says will do the work. Allowed only together
-    /// with a face and only when it agrees with the face's owner.
-    #[serde(default)]
-    pub unit_id: Option<String>,
-    /// The place this row is worked in: memory, wiki, eval …
-    ///
-    /// A label on the row, not an object: the workbench folds rows by it to
-    /// answer "where is this work done", and a venue nobody registered still
-    /// appears as long as some row carries it. Absent means the row belongs to
-    /// no venue, which is where platform-internal work and older rows live —
-    /// the reading must not fold that into a default column.
-    ///
-    /// A submitter that files work here is saying which column of the board it
-    /// belongs in; nothing downstream can infer that from the task type, and a
-    /// row filed without one is visible only in the unfiltered task list.
-    #[serde(default)]
-    pub venue: Option<String>,
-    /// How long the submitter declares this work will take, in seconds.
-    ///
-    /// A declaration, not a deadline: nothing in the platform ends a running row
-    /// by comparing its age to this number. Reclaim reads two things instead --
-    /// whether the holder's lease expired, and whether the attempt stopped
-    /// moving (`cog_core::declared_wall::stall`) -- because a row whose owner is
-    /// demonstrably alive and whose work is demonstrably progressing must not be
-    /// failed for having taken a while. What this field does is size the
-    /// expectations around the row: producers read it back as "how long this
-    /// kind of work should take", and the ledger counts rows that outlived their
-    /// own declaration (`past_its_declaration`), which is a reading and not a
-    /// verdict.
-    ///
-    /// Zero is not "no limit": it declares a duration of nothing, so every
-    /// reader that sizes its patience from the row reads the smallest duration
-    /// there is before the work has started. A submitter that means "no limit"
-    /// has to say a length.
-    #[serde(default)]
-    pub declared_duration_seconds: Option<u64>,
-    /// The field's old name, kept only so the door can refuse it by name.
-    ///
-    /// A rename that lets the old spelling fall through would be read as an
-    /// unknown field and silently replaced by the default -- a submitter who
-    /// asked for an hour would get the row's five minutes and a 202. Naming it
-    /// here turns that into a 400 that says what to send instead.
-    #[serde(default, rename = "timeout_seconds")]
-    pub renamed_timeout_seconds: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Deserialize, Clone)]
-pub struct PlannerClaim {
-    #[serde(default)]
-    pub verified: bool,
-    /// `user_provided` | `optimized` | `decomposed`; anything else falls back
-    /// to `user_provided`, which is what an API submission is.
-    #[serde(default)]
-    pub source: Option<String>,
-}
-
-fn parse_planner_source(s: Option<&str>) -> cog_core::ActionPlannerSource {
-    match s.unwrap_or("user_provided") {
-        "optimized" => cog_core::ActionPlannerSource::Optimized,
-        "decomposed" => cog_core::ActionPlannerSource::Decomposed,
-        _ => cog_core::ActionPlannerSource::UserProvided,
-    }
 }
 
 /// Credential-shaped key names an input may not carry. The task graph is
@@ -315,127 +218,6 @@ pub struct CompleteTaskRequest {
 #[derive(Debug, Deserialize)]
 pub struct FailTaskRequest {
     pub error: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct TaskView {
-    pub id: String,
-    pub task_type: String,
-    /// 状态词，取自 `TaskStatus::as_str`：行里存的、总线上的、客户端比的是同一个拼法。
-    /// 读面曾经印 `Debug` 那一种拼法，于是「完成」「失败」这两种读法在客户端并存，
-    /// 谁在哪一边比较，谁就只认得自己那一种。
-    pub status: String,
-    pub input: serde_json::Value,
-    pub result: Option<serde_json::Value>,
-    pub error: Option<String>,
-    pub blocked_by: Vec<String>,
-    pub priority: i32,
-    pub retry_count: u32,
-    pub max_retries: u32,
-    pub agent_id: Option<String>,
-    /// 这道任务指定由谁执行（`owner_unit`）。与 `agent_id` 不是同一列：前者是
-    /// 「谁被指定来做」，后者是「结果是谁交的」。带归属的任务不进共享就绪队列，
-    /// 只等它点名的那个 unit 来开工，所以这一列是读侧唯一能看出「这道活已经有人
-    /// 认领、别人抢不到」的地方——不印出来，认领成功的响应与没认领过一模一样。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub owner_unit: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
-    /// 所属 goal。提交时网关生成（未带则用 UUID），响应里以 `message_id` 交回；同一 goal
-    /// 下分解出的子任务带同一个值。以前这个字段只在写侧存在，读侧看不到，于是「按下发的
-    /// goal 找回它派生的那批任务」这条路尽管设计过也从没接通。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub goal_id: Option<String>,
-    /// 父任务 ID。分解出的原子任务指向被它替代的那条原始任务。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent_task_id: Option<String>,
-    /// 这条目标行的答案落在哪条任务上。只有不可执行的占位行会带它；分解没给出恰好一条
-    /// 收口任务时整份提交判退，所以它要么缺席，要么指向唯一的那条。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sink_task_id: Option<String>,
-    /// 能否被 DagExecutor 调度。原始任务被重新注入成占位时是 false——它只做层级与查询，
-    /// 不能被当成「还没跑的活」。
-    pub is_executable: bool,
-    /// 这道任务解锁了谁。与 `blocked_by` 是同一条边的两个方向，读的人不必为了
-    /// 「我卡住了谁」再发一次请求。
-    #[serde(default)]
-    pub blocks: Vec<String>,
-    /// 失败原因的类型（来自传输层的 HTTP 状态），与给人看的 `error` 文本分开。
-    /// 读面丢掉它就只剩措辞：同一句「请求失败」可能该等、该换 key、该改请求。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error_cause: Option<cog_core::contract::llm::UpstreamFailure>,
-    /// 执行权持有者与租约到期时刻。状态是 Running 而租约已过期，说明持有它的进程
-    /// 已经不在了——这是从行里唯一能读出来的「孤儿」证据。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub lease_owner: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub lease_expires_at: Option<String>,
-    /// 失败后的退避到期时刻：早于此刻不会重试。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub retry_not_before: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub started_at: Option<String>,
-    pub declared_duration_seconds: u64,
-    /// 服务哪个面（面节点的这一列指向自己）。`None` 是不服务任何面，不是默认面。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub face_id: Option<String>,
-    /// 由哪张交接单签来的归属。与 `owner_unit` 一起读，才知道归属是改派还是漂移。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bound_by_handover_id: Option<String>,
-    /// 这道活落在哪个场地（memory / wiki / eval …）。与 `face_id` 不是一列：
-    /// 面是组织上的责任归属，场地是活本身落在哪一栏。`None` 是不属于任何场地。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub venue: Option<String>,
-    /// 这道活怎样算做完，一句一句可证伪地写在行上。读任务的人要看的就是它：
-    /// 没有这一列，「做完了」只能靠读结果自己猜。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub acceptance: Vec<String>,
-    /// 这一行带着的待办三格（终态／现在／差距），状态按行自己的结局现算：
-    /// **完成且差距已空**才是 `已落`，其余仍 `未落`，差距不动。没带三格的行
-    /// 不出这一格——「这一条没有差距」与「这一行不是待办」在读面上是两件事。
-    ///
-    /// 现算而不回写 `input`：行上只有 `status` 一处写结局，读的时候折进来，
-    /// 重试一次读出来的状态就跟着变，没有第二份要同步的副本。
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ledger_item: Option<cog_core::contract::ledger_item::LedgerItem>,
-}
-
-impl From<Task> for TaskView {
-    fn from(t: Task) -> Self {
-        let ledger_item = t.ledger_item();
-        Self {
-            id: t.id,
-            task_type: task_type_str(&t.task_type),
-            status: t.status.as_str().to_string(),
-            input: t.input,
-            result: t.result,
-            error: t.error,
-            blocked_by: t.blocked_by,
-            priority: t.priority,
-            retry_count: t.retry_count,
-            max_retries: t.max_retries,
-            agent_id: t.agent_id,
-            owner_unit: t.owner_unit,
-            created_at: t.created_at.to_rfc3339(),
-            updated_at: t.updated_at.to_rfc3339(),
-            goal_id: t.goal_id,
-            parent_task_id: t.parent_task_id,
-            sink_task_id: t.sink_task_id,
-            is_executable: t.is_executable,
-            blocks: t.blocks,
-            error_cause: t.error_cause,
-            lease_owner: t.lease_owner,
-            lease_expires_at: t.lease_expires_at.map(|at| at.to_rfc3339()),
-            retry_not_before: t.retry_not_before.map(|at| at.to_rfc3339()),
-            started_at: t.started_at.map(|at| at.to_rfc3339()),
-            declared_duration_seconds: t.declared_duration_seconds,
-            face_id: t.face_id,
-            bound_by_handover_id: t.bound_by_handover_id,
-            venue: t.venue,
-            acceptance: t.acceptance,
-            ledger_item,
-        }
-    }
 }
 
 /// `/api/v1/tasks/list` 与 `/api/v1/tasks/graph` 的过滤参数。不带 query 时与从前逐字相同。
@@ -755,10 +537,10 @@ pub fn estimated_goal_tokens(goal: &str, payload_chars: usize) -> u64 {
 /// owner able to file nothing at all, so its work existed nowhere but in its
 /// transcript.
 fn binding_of(
-    item: &TaskItem,
+    item: &Task,
     face: Option<&cog_core::Face>,
 ) -> Result<(Option<String>, Option<String>), String> {
-    match (item.face_id.as_deref(), item.unit_id.as_deref()) {
+    match (item.face_id.as_deref(), item.owner_unit.as_deref()) {
         (None, None) => Ok((None, None)),
         (None, Some(unit)) if unit.trim().is_empty() => Err(format!(
             "task {} names an empty unit; a row held by nobody in particular has no owner to \
@@ -773,7 +555,7 @@ fn binding_of(
                     item.id
                 ));
             };
-            match (face.owner_unit.as_deref(), item.unit_id.as_deref()) {
+            match (face.owner_unit.as_deref(), item.owner_unit.as_deref()) {
                 (None, _) => Err(format!(
                     "face '{face_id}' has no owner; a task cannot be bound to it until it is \
                      staffed"
@@ -794,8 +576,12 @@ fn binding_of(
 /// Only a verified `intent_kind=task` row is. A goal's rows, and an unverified
 /// task's rows, are hints to the planner; the rows that run are the planner's,
 /// and they know nothing about a face the submitter named.
-fn binding_carrier(item: &TaskItem, intent_kind: IntentKind) -> bool {
-    intent_kind == IntentKind::Task && item.planner.as_ref().is_some_and(|claim| claim.verified)
+fn binding_carrier(item: &Task, intent_kind: IntentKind) -> bool {
+    intent_kind == IntentKind::Task
+        && item
+            .action_planner_meta
+            .as_ref()
+            .is_some_and(|claim| claim.verified)
 }
 
 /// Check every row that names a face or a unit against the roster, and fill in
@@ -807,12 +593,12 @@ fn binding_carrier(item: &TaskItem, intent_kind: IntentKind) -> bool {
 /// the caller would believe it bound work to a face that never received any.
 async fn resolve_bindings(
     state: &GatewayState,
-    items: &mut [TaskItem],
+    items: &mut [Task],
     intent_kind: IntentKind,
 ) -> Result<(), ApiError> {
     if !items
         .iter()
-        .any(|item| item.face_id.is_some() || item.unit_id.is_some())
+        .any(|item| item.face_id.is_some() || item.owner_unit.is_some())
     {
         return Ok(());
     }
@@ -842,50 +628,9 @@ async fn resolve_bindings(
         let face = item.face_id.as_deref().and_then(|id| faces.get(id));
         let (face_id, unit) = binding_of(item, face).map_err(ApiError::owner_mismatch)?;
         item.face_id = face_id;
-        item.unit_id = unit;
+        item.owner_unit = unit;
     }
     Ok(())
-}
-
-/// The acceptance criteria a submission states under `acceptance` in a row's
-/// input.
-///
-/// Blank entries are dropped: a list of empty strings is a list that says
-/// nothing, and a dispatcher that only asks whether the list is empty would take
-/// it as an answer.
-fn stated_acceptance(input: &serde_json::Value) -> Vec<String> {
-    input
-        .get("acceptance")
-        .and_then(|v| v.as_array())
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The first row in this submission that is injected as submitted and states no
-/// acceptance criterion.
-///
-/// Such a row is dispatched by nobody: the graph holds it until a criterion
-/// appears, and the producer learns that only from a log line it never reads.
-/// Two live rows were sitting that way when this check was written -- one that
-/// did state its criteria in the input and lost them here, one that never stated
-/// any. The first is fixed by carrying the statement onto the row; this check is
-/// what keeps the second from being accepted in silence.
-fn injected_row_without_acceptance(req: &CreateTaskRequest) -> Option<&str> {
-    if req.intent_kind != IntentKind::Task {
-        return None;
-    }
-    req.tasks.as_ref()?.iter().find_map(|item| {
-        let injected = item.planner.as_ref().is_some_and(|claim| claim.verified);
-        (injected && stated_acceptance(&item.input).is_empty()).then_some(item.id.as_str())
-    })
 }
 
 /// The first row in this submission that states a duration of zero seconds.
@@ -900,130 +645,70 @@ fn row_with_zero_duration(req: &CreateTaskRequest) -> Option<&str> {
     req.tasks
         .as_ref()?
         .iter()
-        .find(|item| item.declared_duration_seconds == Some(0))
+        .find(|item| item.declared_duration_seconds == 0)
         .map(|item| item.id.as_str())
 }
 
-/// The first row that still spells the declared duration `timeout_seconds`.
+/// 把一次提交展开成进 DAG 的初始任务。
 ///
-/// The name moved when the meaning did: the row's number is a declaration, and
-/// `timeout` in this tree means the point at which something is killed. A body
-/// that still says `timeout_seconds` parses into nothing, so without this check
-/// the row would be filed on its default while its submitter read a 202 -- the
-/// quiet half of a rename.
-fn row_with_the_old_duration_name(req: &CreateTaskRequest) -> Option<&str> {
-    req.tasks
-        .as_ref()?
-        .iter()
-        .find(|item| item.renamed_timeout_seconds.is_some())
-        .map(|item| item.id.as_str())
-}
-
+/// 交上来的就是事件流里的那份 `Task`：门的请求体只补三件提交者不拥有的东西——
+/// 工作区、目标号、以及从令牌里来的提交人。没有 `TaskItem`，也没有第二套字段名。
+///
+/// 裸 goal（没有任何可执行行）仍要有一条承载 `goal_id` 的行：分解在协调器里是从
+/// `tasks.first()` 取 goal_id 的。合成的这条 goal 行由 [`Task::goal_row`] 一处构造。
 fn submitted_tasks(
     req: &CreateTaskRequest,
     goal_id: &str,
     submitted_by: Option<&str>,
-) -> Vec<Task> {
-    let mut rows: Vec<Task> = req
-        .tasks
-        .as_ref()
-        .map(|items| {
-            items
-                .iter()
-                .map(|item| {
-                    let mut task = Task::new(
-                        item.id.clone(),
-                        parse_task_type(&item.task_type),
-                        item.input.clone(),
-                    );
-                    if let Some(terminal) = item.terminal.as_deref() {
-                        task.terminal = terminal.to_string();
-                    }
-                    if let Some(now) = item.now.as_deref() {
-                        task.now = now.to_string();
-                    }
-                    if let Some(gap) = item.gap.as_deref() {
-                        task.gap = gap.to_string();
-                    }
-                    task.blocked_by = item.blocked_by.clone();
-                    task.priority = item.priority;
-                    task.workspace_id = Some(req.workspace_id.clone());
-                    task.goal_id = Some(goal_id.to_string());
-                    task.agent_id = item.agent_id.clone();
-                    task.face_id = item.face_id.clone();
-                    task.owner_unit = item.unit_id.clone();
-                    // Blank is absent rather than a venue whose name is the
-                    // empty string: the board would draw a nameless column
-                    // for it, and every reading that groups by venue would
-                    // carry one group no reader can name.
-                    task.venue = item
-                        .venue
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|venue| !venue.is_empty())
-                        .map(str::to_string);
-                    // 提交人从令牌来，不从请求体来：这一格决定谁的当日额度，一个
-                    // 能自己填它的调用方等于能把自己的花销记到别人头上。
-                    task.submitted_by = submitted_by.map(str::to_string);
-                    // The stated budget replaces the row default rather than
-                    // being layered under it: a submitter that says "this stays
-                    // open for a week" is answering the same question the
-                    // default answers.
-                    if let Some(secs) = item.declared_duration_seconds {
-                        task.declared_duration_seconds = secs;
-                    }
-                    // Only a submission that says it is a task can carry the
-                    // "no planning needed" claim. A goal is decomposed by
-                    // definition; letting a verified flag on one of its rows
-                    // skip that would make the branch depend on a marker
-                    // rather than on the input's form.
-                    if req.intent_kind == IntentKind::Task {
-                        if let Some(claim) = item.planner.as_ref().filter(|c| c.verified) {
-                            task.action_planner_meta = Some(cog_core::ActionPlannerMeta {
-                                verified: true,
-                                version: None,
-                                note: Some(
-                                    "Plan: the submission as written (verified by the submitter)"
-                                        .into(),
-                                ),
-                                source: Some(parse_planner_source(claim.source.as_deref())),
-                                confidence: None,
-                                timestamp: Some(chrono::Utc::now()),
-                            });
-                            // This row never passes through decomposition, so no
-                            // planner will ever write "what done means" onto it.
-                            // The submitter's own statement is the only source,
-                            // and `acceptance` in the input is where a submission
-                            // says it. The copy in the input stays: it is what
-                            // the caller sent, and an audit that reads the row
-                            // back has to see the submission as it arrived. The
-                            // row field is what dispatch and execution read.
-                            task.acceptance = stated_acceptance(&item.input);
-                        }
-                    }
-                    // 这一行是提交面唯一把一件活写进账的地方：在这里把它交什么
-                    // 落成一份带来源的记录，后面的派发、判尺、输出形状都读那一格。
-                    // 提交人此时已经知道（令牌），再晚就没有这一格了。
-                    //
-                    // 请求体里自带的记录先丢掉：那一格是服务端写的，里面有「谁说的」。
-                    // 收下一个调用方自己填的 `by`，等于让任何人把一句声明记到别人头上。
-                    // 丢掉之后仍按提交内容重新落定，声明本身不受影响。
-                    if let Some(fields) = task.input.as_object_mut() {
-                        fields.remove(cog_core::types::task::INPUT_DELIVERABLE_RECORD);
-                        fields.remove(cog_core::types::task::INPUT_DELIVERABLE_SUPERSEDED);
-                    }
-                    task.settle_deliverable();
-                    task
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+) -> Result<Vec<Task>, ApiError> {
+    let mut rows: Vec<Task> = Vec::new();
+    for task in req.tasks.clone().unwrap_or_default() {
+        let mut task = task.seal_for_submission().map_err(ApiError::bad_request)?;
+        task.workspace_id = Some(req.workspace_id.clone());
+        task.goal_id = Some(goal_id.to_string());
+        task.submitted_by = submitted_by.map(str::to_string);
+        // Blank is absent rather than a venue whose name is the empty string.
+        task.venue = task
+            .venue
+            .map(|venue| venue.trim().to_string())
+            .filter(|venue| !venue.is_empty());
+        // Only a submission that says it is a task can carry the "no planning
+        // needed" claim.
+        if req.intent_kind != IntentKind::Task {
+            task.action_planner_meta = None;
+        } else if task
+            .action_planner_meta
+            .as_ref()
+            .is_some_and(|meta| meta.verified)
+            && task.terminal.trim().is_empty()
+        {
+            // 这一行不经过分解，没有别人会替它说「做完是什么」；没有终态就入队，
+            // 它在板上停到永远，提交者读到的却是一条受理。
+            return Err(ApiError::bad_request(format!(
+                "task {} is submitted as verified, so no planner runs on it and nothing else \
+                 will state what done means; put that statement in `terminal`",
+                task.id
+            ))
+            .with_code("terminal_required"));
+        } else if let Some(meta) = task.action_planner_meta.as_mut() {
+            meta.version = None;
+            meta.note = Some("Plan: the submission as written (verified by the submitter)".into());
+            meta.timestamp = Some(chrono::Utc::now());
+        }
+        // 请求体里自带的交付记录先丢掉：那一格是服务端写的，里面有「谁说的」。
+        if let Some(fields) = task.input.as_object_mut() {
+            fields.remove(cog_core::types::task::INPUT_DELIVERABLE_RECORD);
+            fields.remove(cog_core::types::task::INPUT_DELIVERABLE_SUPERSEDED);
+        }
+        task.settle_deliverable();
+        rows.push(task);
+    }
     if rows.is_empty() {
         let mut goal_row = Task::goal_row(goal_id, &req.goal);
         goal_row.workspace_id = Some(req.workspace_id.clone());
         rows.push(goal_row);
     }
-    rows
+    Ok(rows)
 }
 
 pub async fn create_task_handler(
@@ -1084,31 +769,6 @@ pub async fn create_task_handler(
         return Err(ApiError::bad_request(
             "intent_kind=task needs at least one task; a submission with no rows is a goal",
         ));
-    }
-
-    // A row injected as submitted and stating no acceptance criterion is
-    // refused here rather than queued: nothing downstream will ever fill one in,
-    // and a row that sits on the board forever reads to its submitter exactly
-    // like work in progress.
-    if let Some(id) = injected_row_without_acceptance(&req) {
-        return Err(ApiError::bad_request(format!(
-            "task {id} is submitted as verified, so no planner runs on it and nothing else \
-             will state what done means. Put the acceptance criteria under `acceptance` in \
-             the task's input; without them the row is held and never runs."
-        ))
-        .with_code("acceptance_required"));
-    }
-
-    // The field was called `timeout_seconds`, and a submitter who still sends
-    // that spelling must be told so: an unknown key would be dropped and the
-    // row would fall back to its default while the submitter read a 202.
-    if let Some(id) = row_with_the_old_duration_name(&req) {
-        return Err(ApiError::bad_request(format!(
-            "task {id} carries `timeout_seconds`, which is now `declared_duration_seconds`: \
-             the row's number is the length its submitter declares, not a point at which \
-             anything is killed. Send the same number under the new name."
-        ))
-        .with_code("renamed_field"));
     }
 
     // A duration of zero is refused here rather than read as "no limit": the
@@ -1177,17 +837,27 @@ pub async fn create_task_handler(
     // 一处记在账上，两处要是各读各的，会出现「按 A 判了权限、记到 B 头上」。
     // 没有令牌的提交（平台自己的零凭证面）不编一个名字。
     let submitted_by = claims.as_ref().map(|axum::Extension(c)| c.sub.clone());
-    let tasks: Vec<Task> = submitted_tasks(&req, &goal_id, submitted_by.as_deref());
+    let tasks = submitted_tasks(&req, &goal_id, submitted_by.as_deref())?;
 
     // 异步受理：goal 分解需要多轮 LLM 调用（实测 50-90s），远超网关超时层。
     // 同步等待会在超时后丢弃 future，分解结果永远注入不了 DAG（2026-08-06
     // 双副本验证时两次裸 goal 提交均 408 丢任务）。改为立即 202 受理、
     // 后台 spawn 完成分解+注入，客户端按 goal_id 轮询任务图。
     let orchestrator = state.orchestrator.clone();
-    let goal = req.goal.clone();
+    // 目标就是根任务：调用方还在 `goal` 里交那句话时用它；不交时，第一条任务的
+    // 终态就是那句话。门不再要求第二份「目标原文」。
+    let goal = if req.goal.trim().is_empty() {
+        tasks
+            .first()
+            .map(|task| task.terminal.clone())
+            .unwrap_or_default()
+    } else {
+        req.goal.clone()
+    };
     let spawn_goal_id = goal_id.clone();
+    let spawn_goal = goal.clone();
     tokio::spawn(async move {
-        match orchestrator.submit_goal_auto(&goal, tasks).await {
+        match orchestrator.submit_goal_auto(&spawn_goal, tasks).await {
             Ok(ids) => {
                 tracing::info!(
                     goal_id = %spawn_goal_id,
@@ -1205,7 +875,7 @@ pub async fn create_task_handler(
     Ok((
         StatusCode::ACCEPTED,
         Json(CreateTaskResponse {
-            goal: req.goal,
+            goal,
             task_count: 0,
             task_ids: Vec::new(),
             message_id: Some(goal_id),
@@ -1296,12 +966,27 @@ async fn wait_for_task_end(state: &GatewayState, id: &str, wait_ms: u64) {
     }
 }
 
+/// 读面上的一行：`Task` 自己的序列化，加上从行现算的待办那一格。
+///
+/// 这一格不存、不回写：状态只有行上 `status` 一处写，读的时候按
+/// 「完成且差距已空」折进来。它是边界上的折叠，不是第二个结构体。
+fn task_reply(task: Task) -> serde_json::Value {
+    let item = task.ledger_item();
+    let mut reply = serde_json::to_value(&task).unwrap_or(serde_json::Value::Null);
+    if let Some(item) = item {
+        if let Ok(item) = serde_json::to_value(item) {
+            reply["ledger_item"] = item;
+        }
+    }
+    reply
+}
+
 pub async fn get_task_handler(
     State(state): State<Arc<GatewayState>>,
     claims: Option<axum::Extension<cog_core::Claims>>,
     Path(id): Path<String>,
     Query(wait): Query<TaskWaitQuery>,
-) -> Result<Json<TaskView>, ApiError> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     if let Some(wait_ms) = wait.wait_ms.filter(|ms| *ms > 0) {
         wait_for_task_end(&state, &id, wait_ms.min(MAX_TASK_WAIT_MS)).await;
     }
@@ -1313,10 +998,7 @@ pub async fn get_task_handler(
         Some(task) if !visible_to_claims(claims, &task) => {
             Err(ApiError::not_found(format!("task '{id}' not found")))
         }
-        Some(task) => {
-            let view: TaskView = task.into();
-            Ok(Json(view))
-        }
+        Some(task) => Ok(Json(task_reply(task))),
         None => Err(ApiError::not_found(format!("task '{}' not found", id))),
     }
 }
@@ -1325,7 +1007,7 @@ pub async fn list_tasks_handler(
     State(state): State<Arc<GatewayState>>,
     claims: Option<axum::Extension<cog_core::Claims>>,
     Query(query): Query<TaskQuery>,
-) -> Result<Json<Vec<TaskView>>, ApiError> {
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     let claims = claims.as_ref().map(|axum::Extension(c)| c);
     let filter = status_filter(&query)?;
     let page = page_limit(&query)?;
@@ -1345,7 +1027,7 @@ pub async fn list_tasks_handler(
     if let Some(limit) = page {
         rows = newest_page(rows, limit);
     }
-    Ok(Json(rows.into_iter().map(TaskView::from).collect()))
+    Ok(Json(rows.into_iter().map(task_reply).collect()))
 }
 
 /// 一页最多几行。
@@ -1392,18 +1074,17 @@ fn newest_page(mut rows: Vec<Task>, limit: usize) -> Vec<Task> {
 pub async fn get_ready_tasks_handler(
     State(state): State<Arc<GatewayState>>,
     claims: Option<axum::Extension<cog_core::Claims>>,
-) -> Result<Json<Vec<TaskView>>, ApiError> {
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     let claims = claims.as_ref().map(|axum::Extension(c)| c);
     let tasks = task_rows_from_reading(
         state.orchestrator.get_ready_tasks_checked().await,
         "ready queue",
     )?;
-    let views: Vec<TaskView> = tasks
+    let rows: Vec<Task> = tasks
         .into_iter()
         .filter(|t| visible_to_claims(claims, t))
-        .map(|t| t.into())
         .collect();
-    Ok(Json(views))
+    Ok(Json(rows.into_iter().map(task_reply).collect()))
 }
 
 pub async fn schedule_task_handler(
@@ -1701,36 +1382,34 @@ pub async fn get_task_dependents_handler(
     State(state): State<Arc<GatewayState>>,
     claims: Option<axum::Extension<cog_core::Claims>>,
     Path(id): Path<String>,
-) -> Result<Json<Vec<TaskView>>, ApiError> {
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     let claims = claims.as_ref().map(|axum::Extension(c)| c);
     let tasks = related_tasks_from_reading(
         state.orchestrator.get_dependents_checked(&id).await,
         "dependents",
     )?;
-    let views: Vec<TaskView> = tasks
+    let rows: Vec<Task> = tasks
         .into_iter()
         .filter(|t| visible_to_claims(claims, t))
-        .map(|t| t.into())
         .collect();
-    Ok(Json(views))
+    Ok(Json(rows.into_iter().map(task_reply).collect()))
 }
 
 pub async fn get_task_dependencies_handler(
     State(state): State<Arc<GatewayState>>,
     claims: Option<axum::Extension<cog_core::Claims>>,
     Path(id): Path<String>,
-) -> Result<Json<Vec<TaskView>>, ApiError> {
+) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     let claims = claims.as_ref().map(|axum::Extension(c)| c);
     let tasks = related_tasks_from_reading(
         state.orchestrator.get_dependencies_checked(&id).await,
         "dependencies",
     )?;
-    let views: Vec<TaskView> = tasks
+    let rows: Vec<Task> = tasks
         .into_iter()
         .filter(|t| visible_to_claims(claims, t))
-        .map(|t| t.into())
         .collect();
-    Ok(Json(views))
+    Ok(Json(rows.into_iter().map(task_reply).collect()))
 }
 
 pub async fn get_task_graph_handler(
@@ -1760,7 +1439,7 @@ pub async fn get_task_graph_handler(
             .filter(|(from, to)| ids.contains(from.as_str()) && ids.contains(to.as_str()))
             .collect()
     };
-    let nodes: Vec<TaskView> = kept.into_iter().map(|t| t.into()).collect();
+    let nodes: Vec<serde_json::Value> = kept.into_iter().map(task_reply).collect();
     Ok(Json(serde_json::json!({
         "nodes": nodes,
         "edges": edges,
@@ -2396,9 +2075,9 @@ mod tests {
     #[test]
     fn the_task_view_prints_the_status_word_the_row_carries() {
         for status in cog_core::TaskStatus::ALL {
-            let view: TaskView = task("a", status, "t", 0).into();
+            let row = task("a", status, "t", 0);
             assert_eq!(
-                view.status,
+                row.status.as_str(),
                 status.as_str(),
                 "the read surface must print the word the row stores, not a formatting of it"
             );
@@ -2428,8 +2107,7 @@ mod tests {
             t.input = serde_json::json!({
                 ITEM_INPUT_KEY: serde_json::to_value(&item).expect("待办该序列化得出来"),
             });
-            let view: TaskView = t.into();
-            let got = view.ledger_item.expect("带三格的行该读得出待办");
+            let got = t.ledger_item().expect("带三格的行该读得出待办");
             assert_eq!(
                 got.state.as_str(),
                 want,
@@ -2450,17 +2128,16 @@ mod tests {
         done.input = serde_json::json!({
             ITEM_INPUT_KEY: serde_json::to_value(&reached).expect("待办该序列化得出来"),
         });
-        let view: TaskView = done.into();
         assert_eq!(
-            view.ledger_item
+            done.ledger_item()
                 .expect("带三格的行该读得出待办")
                 .state
                 .as_str(),
             "已落"
         );
-        let bare: TaskView = task("b", cog_core::TaskStatus::Completed, "t", 0).into();
+        let bare = task("b", cog_core::TaskStatus::Completed, "t", 0);
         assert!(
-            bare.ledger_item.is_none(),
+            bare.ledger_item().is_none(),
             "没带三格的行不该凭空长出一条待办"
         );
     }
@@ -2935,11 +2612,10 @@ mod tests {
         t.parent_task_id = Some("orig".into());
         t.is_executable = false;
 
-        let view: TaskView = t.into();
-        assert_eq!(view.goal_id.as_deref(), Some("goal-1"));
-        assert_eq!(view.parent_task_id.as_deref(), Some("orig"));
+        assert_eq!(t.goal_id.as_deref(), Some("goal-1"));
+        assert_eq!(t.parent_task_id.as_deref(), Some("orig"));
         assert!(
-            !view.is_executable,
+            !t.is_executable,
             "a re-injected placeholder is not schedulable work"
         );
     }
@@ -3087,7 +2763,7 @@ mod tests {
             priority: None,
             intent_kind: IntentKind::Goal,
         };
-        let tasks = submitted_tasks(&req, "goal-1", None);
+        let tasks = submitted_tasks(&req, "goal-1", None).expect("submission");
         assert_eq!(tasks.len(), 1, "a bare goal must still be addressable");
         assert_eq!(
             tasks[0].id, "goal-1",
@@ -3107,28 +2783,12 @@ mod tests {
         let req = CreateTaskRequest {
             goal_id: None,
             goal: "g".into(),
-            tasks: Some(vec![crate::tasks::TaskItem {
-                id: "case-1".into(),
-                task_type: "benchmark_case".into(),
-                input: serde_json::json!({ "x": 1 }),
-                terminal: None,
-                now: None,
-                gap: None,
-                blocked_by: vec![],
-                priority: 0,
-                planner: None,
-                agent_id: None,
-                face_id: None,
-                unit_id: None,
-                venue: None,
-                declared_duration_seconds: None,
-                renamed_timeout_seconds: None,
-            }]),
+            tasks: Some(vec![task_item("case-1", None)]),
             workspace_id: "ws".into(),
             priority: None,
             intent_kind: IntentKind::Goal,
         };
-        let tasks = submitted_tasks(&req, "goal-9", None);
+        let tasks = submitted_tasks(&req, "goal-9", None).expect("submission");
         assert_eq!(tasks.len(), 1);
         assert_eq!(tasks[0].id, "case-1");
         assert_eq!(tasks[0].goal_id.as_deref(), Some("goal-9"));
@@ -3140,28 +2800,17 @@ mod tests {
         let req = CreateTaskRequest {
             goal_id: None,
             goal: "g".into(),
-            tasks: Some(vec![crate::tasks::TaskItem {
-                id: "case-2".into(),
-                task_type: "benchmark_case".into(),
-                input: serde_json::json!({ "x": 1 }),
-                terminal: Some("到终态".into()),
-                now: Some("此刻".into()),
-                gap: Some("缺的是：接线".into()),
-                blocked_by: vec![],
-                priority: 0,
-                planner: None,
-                agent_id: None,
-                face_id: None,
-                unit_id: None,
-                venue: None,
-                declared_duration_seconds: None,
-                renamed_timeout_seconds: None,
-            }]),
+            tasks: Some(vec![Task::new(
+                "case-2",
+                TaskType::Custom("benchmark_case".into()),
+                serde_json::json!({ "x": 1 }),
+            )
+            .with_cells("到终态", "此刻", "缺的是：接线")]),
             workspace_id: "ws".into(),
             priority: None,
             intent_kind: IntentKind::Goal,
         };
-        let tasks = submitted_tasks(&req, "goal-9", None);
+        let tasks = submitted_tasks(&req, "goal-9", None).expect("submission");
         assert_eq!(tasks[0].terminal, "到终态");
         assert_eq!(tasks[0].now, "此刻");
         assert_eq!(tasks[0].gap, "缺的是：接线");
@@ -3188,7 +2837,7 @@ mod tests {
             priority: None,
             intent_kind: IntentKind::Task,
         };
-        let tasks = submitted_tasks(&req, "g", None);
+        let tasks = submitted_tasks(&req, "g", None).expect("submission");
         assert_eq!(
             tasks[0].venue.as_deref(),
             Some("memory"),
@@ -3205,7 +2854,7 @@ mod tests {
             priority: None,
             intent_kind: IntentKind::Task,
         };
-        let tasks = submitted_tasks(&req, "g", None);
+        let tasks = submitted_tasks(&req, "g", None).expect("submission");
         assert_eq!(
             tasks[0].venue, None,
             "a blank label is no label, not a venue whose name nobody can read"
@@ -3224,34 +2873,34 @@ mod tests {
             priority: None,
             intent_kind: IntentKind::Goal,
         };
-        let tasks = submitted_tasks(&req, "goal-empty", None);
+        let tasks = submitted_tasks(&req, "goal-empty", None).expect("submission");
         assert_eq!(tasks.len(), 1, "an empty array is still a bare goal");
         assert_eq!(tasks[0].id, "goal-empty");
         assert_eq!(tasks[0].goal_id.as_deref(), Some("goal-empty"));
         assert!(!tasks[0].is_executable);
     }
 
-    fn task_item(id: &str, verified: Option<bool>) -> TaskItem {
-        TaskItem {
-            id: id.into(),
-            task_type: "benchmark_case".into(),
-            input: serde_json::json!({ "x": 1 }),
-            terminal: None,
-            now: None,
-            gap: None,
-            blocked_by: vec![],
-            priority: 0,
-            planner: verified.map(|v| PlannerClaim {
-                verified: v,
-                source: Some("user_provided".into()),
-            }),
-            agent_id: None,
-            face_id: None,
-            unit_id: None,
-            venue: None,
-            declared_duration_seconds: None,
-            renamed_timeout_seconds: None,
+    fn task_item(id: &str, verified: Option<bool>) -> Task {
+        let mut task = Task::new(
+            id,
+            TaskType::Custom("benchmark_case".into()),
+            serde_json::json!({ "x": 1 }),
+        );
+        task.priority = 0;
+        if let Some(verified) = verified {
+            if verified {
+                task.terminal = "到终态".into();
+            }
+            task.action_planner_meta = Some(cog_core::ActionPlannerMeta {
+                verified,
+                version: None,
+                note: None,
+                source: Some(cog_core::ActionPlannerSource::UserProvided),
+                confidence: None,
+                timestamp: None,
+            });
         }
+        task
     }
 
     fn face(face_id: &str, owner: Option<&str>) -> cog_core::Face {
@@ -3281,7 +2930,7 @@ mod tests {
 
         let mut mismatched = task_item("t2", None);
         mismatched.face_id = Some("task-management".into());
-        mismatched.unit_id = Some("6e".into());
+        mismatched.owner_unit = Some("6e".into());
         let refusal = binding_of(&mismatched, Some(&owned)).unwrap_err();
         assert!(refusal.contains("owned by 'worker'"), "{refusal}");
 
@@ -3301,11 +2950,11 @@ mod tests {
         // holder is not a claim about any face. Refusing it left a unit that is
         // on no face unable to author any row at all.
         let mut own_work = task_item("t5", None);
-        own_work.unit_id = Some("89".into());
+        own_work.owner_unit = Some("89".into());
         assert_eq!(binding_of(&own_work, None), Ok((None, Some("89".into()))));
 
         let mut nameless = task_item("t5b", None);
-        nameless.unit_id = Some("  ".into());
+        nameless.owner_unit = Some("  ".into());
         assert!(binding_of(&nameless, None)
             .unwrap_err()
             .contains("names an empty unit"));
@@ -3339,7 +2988,7 @@ mod tests {
     fn a_bound_row_carries_its_face_and_owner_onto_the_task() {
         let mut item = task_item("t1", Some(true));
         item.face_id = Some("task-management".into());
-        item.unit_id = Some("worker".into());
+        item.owner_unit = Some("worker".into());
         let req = CreateTaskRequest {
             goal_id: None,
             goal: "do the thing".into(),
@@ -3348,7 +2997,7 @@ mod tests {
             priority: None,
             intent_kind: IntentKind::Task,
         };
-        let tasks = submitted_tasks(&req, "g", None);
+        let tasks = submitted_tasks(&req, "g", None).expect("submission");
         assert_eq!(tasks[0].face_id.as_deref(), Some("task-management"));
         assert_eq!(tasks[0].owner_unit.as_deref(), Some("worker"));
     }
@@ -3368,7 +3017,7 @@ mod tests {
             priority: None,
             intent_kind: IntentKind::Task,
         };
-        let tasks = submitted_tasks(&req, "g", None);
+        let tasks = submitted_tasks(&req, "g", None).expect("submission");
         assert_eq!(tasks.len(), 2);
         for t in &tasks {
             let meta = t
@@ -3391,7 +3040,7 @@ mod tests {
             priority: None,
             intent_kind: IntentKind::Goal,
         };
-        let tasks = submitted_tasks(&req, "g", None);
+        let tasks = submitted_tasks(&req, "g", None).expect("submission");
         assert!(
             tasks[0].action_planner_meta.is_none(),
             "a goal's rows are decomposed even when one of them claims to be verified"
@@ -3402,12 +3051,10 @@ mod tests {
     /// 那一条就该落在行上。少了这一步，行进了图也永远不被派发，而提交者读到的
     /// 是 202——一次「已受理」与一件永远不开工的事在回执上同形。
     #[test]
-    fn a_verified_row_carries_the_acceptance_stated_in_its_input() {
+    fn a_verified_row_carries_the_terminal_it_states() {
         let mut item = task_item("t1", Some(true));
-        item.input = serde_json::json!({
-            "goal": "do the thing",
-            "acceptance": ["接口对这条请求返回 200", "  ", "删掉这一步用例当场红"],
-        });
+        item.terminal = "接口对这条请求返回 200，且删掉这一步用例当场红".into();
+        item.input = serde_json::json!({ "goal": "do the thing" });
         let req = CreateTaskRequest {
             goal_id: None,
             goal: "do the thing".into(),
@@ -3416,25 +3063,17 @@ mod tests {
             priority: None,
             intent_kind: IntentKind::Task,
         };
-        let tasks = submitted_tasks(&req, "g", None);
+        let tasks = submitted_tasks(&req, "g", None).expect("submission");
         assert_eq!(
-            tasks[0].acceptance,
-            vec![
-                "接口对这条请求返回 200".to_string(),
-                "删掉这一步用例当场红".to_string()
-            ],
-            "the criteria the submitter stated are the row's criteria; a blank \
-             entry is not one of them"
+            tasks[0].terminal, "接口对这条请求返回 200，且删掉这一步用例当场红",
+            "终态就是验收：提交者说的那句话落在任务的一等字段上"
         );
     }
 
-    /// 提交者声明的时长要真的落到行上。行上是**声明**，不是刀：回收读的是租约
-    /// 和实测的步间窗口，这个数只喂给台账里「过了自己声明的时长」那条读数。丢掉
-    /// 它不会砍行，但会让那条读数对着一个别人编的值说话。
     #[test]
     fn a_stated_duration_lands_on_the_row() {
         let mut item = task_item("t1", Some(true));
-        item.declared_duration_seconds = Some(7 * 24 * 60 * 60);
+        item.declared_duration_seconds = 7 * 24 * 60 * 60;
         let req = CreateTaskRequest {
             goal_id: None,
             goal: "hold this for a while".into(),
@@ -3443,7 +3082,7 @@ mod tests {
             priority: None,
             intent_kind: IntentKind::Task,
         };
-        let tasks = submitted_tasks(&req, "g", None);
+        let tasks = submitted_tasks(&req, "g", None).expect("submission");
         assert_eq!(
             tasks[0].declared_duration_seconds,
             7 * 24 * 60 * 60,
@@ -3462,7 +3101,7 @@ mod tests {
             priority: None,
             intent_kind: IntentKind::Task,
         };
-        let tasks = submitted_tasks(&req, "g", None);
+        let tasks = submitted_tasks(&req, "g", None).expect("submission");
         assert_eq!(tasks[0].declared_duration_seconds, 300);
     }
 
@@ -3471,7 +3110,7 @@ mod tests {
     #[test]
     fn a_zero_duration_is_named_at_the_door() {
         let mut item = task_item("t1", Some(true));
-        item.declared_duration_seconds = Some(0);
+        item.declared_duration_seconds = 0;
         let req = CreateTaskRequest {
             goal_id: None,
             goal: "no limit".into(),
@@ -3485,26 +3124,9 @@ mod tests {
 
     /// 旧名必须被门口认出来、回 400 点名新名。serde 默认会把未知键静静丢掉，
     /// 于是提交者写 `timeout_seconds` 的行会落回默认值，而他读到的是一个 202。
+    /// 声明时长从 `Task` 自己那一格读；没有再包一层请求字段。
     #[test]
-    fn the_old_budget_name_is_named_at_the_door_not_dropped() {
-        let body = serde_json::json!({
-            "goal": "do the thing",
-            "workspace_id": "ws",
-            "intent_kind": "task",
-            "tasks": [{
-                "id": "t1",
-                "task_type": "benchmark_case",
-                "input": { "x": 1 },
-                "timeout_seconds": 3600,
-            }],
-        });
-        let req: CreateTaskRequest = serde_json::from_value(body).unwrap();
-        assert_eq!(row_with_the_old_duration_name(&req), Some("t1"));
-        assert!(
-            row_with_zero_duration(&req).is_none(),
-            "旧名不是零值错误：两条拒绝各有各的码"
-        );
-
+    fn the_declared_duration_is_read_from_the_task_itself() {
         let body = serde_json::json!({
             "goal": "do the thing",
             "workspace_id": "ws",
@@ -3517,18 +3139,17 @@ mod tests {
             }],
         });
         let req: CreateTaskRequest = serde_json::from_value(body).unwrap();
-        assert!(row_with_the_old_duration_name(&req).is_none());
-        let tasks = submitted_tasks(&req, "g", None);
+        let tasks = submitted_tasks(&req, "g", None).expect("submission");
         assert_eq!(
             tasks[0].declared_duration_seconds, 3600,
-            "新名是收的，而且落下的是提交者说的那个数"
+            "提交者说的那个数落在任务行上"
         );
     }
 
-    /// 一条什么都不说的直注行在门口就被点名，而不是被收下以后静静躺在板上。
+    /// 一条直注行说不出终态就在门口被拒：没有别人会替它说「做完是什么」。
     #[test]
-    fn a_verified_row_that_states_no_acceptance_is_named_at_the_door() {
-        let submission = |items: Vec<TaskItem>| CreateTaskRequest {
+    fn a_verified_row_without_a_terminal_is_refused_at_the_door() {
+        let submission = |items: Vec<Task>| CreateTaskRequest {
             goal_id: None,
             goal: "do the thing".into(),
             tasks: Some(items),
@@ -3537,18 +3158,13 @@ mod tests {
             intent_kind: IntentKind::Task,
         };
         let mut stated = task_item("stated", Some(true));
-        stated.input = serde_json::json!({ "acceptance": ["有产出"] });
-        // 说过的行不被误伤：只有什么都不说的那一行该被点出来，而且点的是它。
-        assert_eq!(
-            injected_row_without_acceptance(&submission(vec![stated])),
-            None
-        );
-        assert_eq!(
-            injected_row_without_acceptance(&submission(vec![
-                task_item("silent-1", Some(true)),
-                task_item("silent-2", Some(true)),
-            ])),
-            Some("silent-1")
+        stated.terminal = "到终态".into();
+        assert!(submitted_tasks(&submission(vec![stated]), "g", None).is_ok());
+        let mut silent = task_item("silent-1", Some(true));
+        silent.terminal.clear();
+        assert!(
+            submitted_tasks(&submission(vec![silent]), "g", None).is_err(),
+            "没有终态的直注行不该被收下"
         );
     }
 
@@ -3566,9 +3182,9 @@ mod tests {
             priority: None,
             intent_kind: IntentKind::Task,
         };
-        let named = submitted_tasks(&req, "goal-1", Some("u-1"));
+        let named = submitted_tasks(&req, "goal-1", Some("u-1")).expect("submission");
         assert_eq!(named[0].submitted_by.as_deref(), Some("u-1"));
-        let anonymous = submitted_tasks(&req, "goal-1", None);
+        let anonymous = submitted_tasks(&req, "goal-1", None).expect("submission");
         assert_eq!(anonymous[0].submitted_by, None);
     }
 
@@ -3598,7 +3214,7 @@ mod tests {
             priority: None,
             intent_kind: IntentKind::Task,
         };
-        let rows = submitted_tasks(&req, "goal-1", Some("u-1"));
+        let rows = submitted_tasks(&req, "goal-1", Some("u-1")).expect("submission");
 
         assert_eq!(
             rows[0].deliverable_declaration(),
@@ -3620,9 +3236,9 @@ mod tests {
             .is_some());
     }
 
-    /// 目标提交不受这条约束：它交给分解，验收标准由规划给出，提交时不要求写。
+    /// 目标提交不受这条约束：它交给分解，终态由规划给出，提交时不要求写。
     #[test]
-    fn a_goal_submission_is_not_asked_for_acceptance() {
+    fn a_goal_submission_is_not_asked_for_a_terminal() {
         let req = CreateTaskRequest {
             goal_id: None,
             goal: "plan this".into(),
@@ -3631,7 +3247,11 @@ mod tests {
             priority: None,
             intent_kind: IntentKind::Goal,
         };
-        assert_eq!(injected_row_without_acceptance(&req), None);
+        let rows = submitted_tasks(&req, "g", None).expect("submission");
+        assert!(
+            rows[0].action_planner_meta.is_none(),
+            "目标提交里的 verified 标记不生效：它的行会被规划替换"
+        );
     }
 
     /// 凭据类键名一律拒；只描述数量的名字（`token_budget`、`max_tokens`）不拒——
@@ -3711,7 +3331,7 @@ mod tests {
         t.face_id = Some("face-resources".into());
         t.bound_by_handover_id = Some("handover-7".into());
 
-        let view = TaskView::from(t);
+        let view = t;
         assert_eq!(view.blocks, vec!["b".to_string()]);
         assert_eq!(
             view.error_cause,

@@ -129,7 +129,11 @@ pub struct ActionPlannerMeta {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Task {
     pub id: String,
+    /// 任务类型：已知词落进枚举，任何别的词是 `Custom`——提交方写的种类是开集。
+    #[serde(deserialize_with = "deserialize_task_type")]
     pub task_type: TaskType,
+    /// 运行时状态；提交时缺省为 `Pending`，由执行侧推进。
+    #[serde(default)]
     pub status: TaskStatus,
     pub input: serde_json::Value,
     /// 终态描述：讨论写下的那段话，原样。判据只读这一格。
@@ -165,16 +169,23 @@ pub struct Task {
     /// 的读都会失败；新增一个可选字段，老进程直接忽略它。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_payer: Option<FailureCause>,
+    #[serde(default)]
     pub blocked_by: Vec<String>,
+    #[serde(default)]
     pub blocks: Vec<String>,
+    #[serde(default = "default_priority")]
     pub priority: i32,
+    #[serde(default = "chrono::Utc::now")]
     pub created_at: DateTime<Utc>,
+    #[serde(default = "chrono::Utc::now")]
     pub updated_at: DateTime<Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_id: Option<String>,
+    #[serde(default)]
     pub retry_count: u32,
+    #[serde(default = "default_max_retries")]
     pub max_retries: u32,
     /// 重新允许本任务被执行的最早时刻，由失败路径按重试策略的退避算出。
     ///
@@ -197,6 +208,7 @@ pub struct Task {
     /// 沙盒工具要把一个外部进程按住不让它跑飞。那些等待由发起方兑现，不由平台
     /// 兑现——平台这边读它的地方只有读数（「按经验这条活该有结局了」），没有
     /// 一处拿它做删除或取消。
+    #[serde(default = "default_declared_duration_seconds")]
     pub declared_duration_seconds: u64,
     /// 持有本任务执行权的进程身份，随进程消亡而失效。
     ///
@@ -296,13 +308,52 @@ fn default_true() -> bool {
     true
 }
 
+/// 提交方写的种类是开集：已知拼法落回枚举，其余原样进 `Custom`。
+///
+/// 序列化形状不变：`Custom` 仍然写成 `{"custom": "…"}`（冻结的载荷字节不动），
+/// 只有“从 JSON 读回一个 `Task`”时接受裸字符串。
+fn deserialize_task_type<'de, D>(deserializer: D) -> Result<TaskType, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::Error as _;
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match value {
+        serde_json::Value::String(word) => Ok(TaskType::from_word(&word)),
+        serde_json::Value::Object(mut map) => match map.remove("custom") {
+            Some(serde_json::Value::String(word)) => Ok(TaskType::Custom(word)),
+            _ => Err(D::Error::custom(
+                "a task type object must be a {custom: word} object",
+            )),
+        },
+        _ => Err(D::Error::custom(
+            "a task type is a string or a {custom: word} object",
+        )),
+    }
+}
+
+// cap: fixed — 任务协议：优先级从 1 起，缺省就是这一档
+const DEFAULT_TASK_PRIORITY: i32 = 1;
+
+fn default_priority() -> i32 {
+    DEFAULT_TASK_PRIORITY
+}
+
+fn default_max_retries() -> u32 {
+    DEFAULT_MAX_RETRIES
+}
+
+fn default_declared_duration_seconds() -> u64 {
+    DEFAULT_DECLARED_DURATION_SECS
+}
+
 /// 承载一道目标的那一行的类型拼写。
 ///
 /// 写侧按它造行、读侧按它认行（分解时它被排除在规划输入之外，读面靠它区分「目标行」
 /// 与「活」），所以这个字符串只留一处。
 const GOAL_ROW_TASK_TYPE: &str = "goal";
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskType {
     // Agent role types
@@ -324,7 +375,54 @@ pub enum TaskType {
     Custom(String),
 }
 
+/// 任务类型在线上是**一个词**：已知种类写已知拼法，开集种类写它自己的那个词。
+///
+/// 不写成 `{"custom": "…"}`：类型是开集，但线上形状只有一种——说人话就是
+/// `"task_type": "platform_agent_task"`，读的人不必先判断这是不是带标签的对象。
+impl Serialize for TaskType {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let word = match self {
+            Self::Planner => "planner",
+            Self::Generator => "generator",
+            Self::Evaluator => "evaluator",
+            Self::Reviewer => "reviewer",
+            Self::LlmCall => "llm_call",
+            Self::ToolCall => "tool_call",
+            Self::FileOp => "file_op",
+            Self::DbTransaction => "db_transaction",
+            Self::NetworkRequest => "network_request",
+            Self::WasmSkill => "wasm_skill",
+            Self::Skill => "skill",
+            Self::DagNode => "dag_node",
+            Self::Custom(word) => word.as_str(),
+        };
+        serializer.serialize_str(word)
+    }
+}
+
 impl TaskType {
+    /// 一个拼法落到哪一种；不认识的词是 `Custom`，不是错误。
+    pub fn from_word(word: &str) -> Self {
+        match word {
+            "planner" => Self::Planner,
+            "generator" => Self::Generator,
+            "evaluator" => Self::Evaluator,
+            "reviewer" => Self::Reviewer,
+            "llm_call" => Self::LlmCall,
+            "tool_call" => Self::ToolCall,
+            "file_op" => Self::FileOp,
+            "db_transaction" => Self::DbTransaction,
+            "network_request" => Self::NetworkRequest,
+            "wasm_skill" => Self::WasmSkill,
+            "skill" => Self::Skill,
+            "dag_node" => Self::DagNode,
+            other => Self::Custom(other.to_string()),
+        }
+    }
+
     /// The spelling a retrieval keys its rows on and builds its query from.
     ///
     /// One spelling, in one place, because the write side derives the key from
@@ -522,9 +620,10 @@ impl EvolutionIntent {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
+    #[default]
     Pending,
     Scheduled,
     Running,
@@ -743,14 +842,6 @@ impl TaskStatusCounts {
             TaskStatus::Completed | TaskStatus::Cancelled => {}
         }
     }
-}
-
-/// DAG 任务图
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct TaskDAG {
-    pub goal: String,
-    pub tasks: HashMap<String, Task>,
-    pub dependencies: HashMap<String, Vec<String>>,
 }
 
 /// 一个工作区的任务结果流名前缀，后面接 workspace id。
@@ -1280,7 +1371,7 @@ impl Task {
             failure_payer: None,
             blocked_by: Vec::new(),
             blocks: Vec::new(),
-            priority: 1,
+            priority: DEFAULT_TASK_PRIORITY,
             created_at: now,
             updated_at: now,
             agent_id: None,
@@ -1304,6 +1395,32 @@ impl Task {
             submitted_by: None,
             acceptance: Vec::new(),
         }
+    }
+
+    /// 提交侧那一份 `Task`：门收到的那一行在本进程里就此定形。
+    ///
+    /// 提交与读回是**同一个结构体**——没有第二种交活格式。这里只做两件事：
+    /// 把提交者不拥有的运行时格子归零（状态、结果、租约、重试），以及拒绝
+    /// 一条说不出终态或说不出此刻的行。终态就是「怎样算做完」，别处不再有
+    /// 第二个验收字段。
+    pub fn seal_for_submission(mut self) -> Result<Self, String> {
+        if self.id.trim().is_empty() {
+            return Err("a submitted task has no id".into());
+        }
+        let now = Utc::now();
+        self.status = TaskStatus::Pending;
+        self.result = None;
+        self.error = None;
+        self.error_cause = None;
+        self.failure_payer = None;
+        self.retry_count = 0;
+        self.retry_not_before = None;
+        self.started_at = None;
+        self.lease_owner = None;
+        self.lease_expires_at = None;
+        self.created_at = now;
+        self.updated_at = now;
+        Ok(self)
     }
 
     /// 一次目标提交里承载这道目标的那一行：不可执行，只做层级与查询。
@@ -1729,9 +1846,9 @@ impl Task {
         self.evolution_kind().map(EvolutionIntent::classify)
     }
 
-    pub fn is_ready(&self, dag: &TaskDAG) -> bool {
+    pub fn is_ready(&self, tasks: &HashMap<String, Task>) -> bool {
         self.blocked_by.iter().all(|dep_id| {
-            dag.tasks
+            tasks
                 .get(dep_id)
                 .map(|t| t.status == TaskStatus::Completed)
                 .unwrap_or(false)

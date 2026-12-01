@@ -4060,39 +4060,13 @@ fn dispatch_handler(
                 // 有门就走门：与 `start_task` 同一条已服务路径，同一个请求体形状。
                 // 门的回执是「已排队」，与进程内那条一样，结局都在任务行上读。
                 if let Some((client, base)) = door.as_ref() {
-                    let rows: Vec<serde_json::Value> = tasks
-                        .iter()
-                        .map(|task| {
-                            let cells = task.cells();
-                            let acceptance = cells
-                                .map(|(terminal, _, _)| vec![terminal.to_string()])
-                                .unwrap_or_default();
-                            let mut input = task.input.clone();
-                            input["acceptance"] = serde_json::json!(acceptance);
-                            // 时长没由这一条给就按任务行的默认值声明：门把 0 读成
-                            // 「这活不花时间」并拒收，缺省才是「照常估」。
-                            let declared = input
-                                .get("declared_duration_seconds")
-                                .and_then(|value| value.as_u64())
-                                .filter(|value| *value > 0)
-                                .unwrap_or(cog_core::types::task::DEFAULT_DECLARED_DURATION_SECS);
-                            cog_core::contract::task_door::task_door_row(
-                                &task.id,
-                                cog_core::contract::work_item::PLATFORM_AGENT_TASK,
-                                input,
-                                cells,
-                                declared,
-                                true,
-                            )
-                        })
-                        .collect();
                     let workspace = std::env::var(cog_core::env::WORKSPACE_ID)
                         .ok()
                         .filter(|value| !value.trim().is_empty())
                         .unwrap_or_else(|| "default".to_string());
-                    let body = cog_core::contract::task_door::task_door_body(
-                        &goal_id, &goal, &workspace, rows,
-                    );
+                    // 交上去的就是这些 `Task` 本身；工作区由门补，三格在行上。
+                    let body =
+                        cog_core::contract::task_door::task_door_body(&workspace, tasks.clone());
                     let url = format!("{}/api/v1/tasks", base.trim_end_matches('/'));
                     let request = cog_core::HttpRequest::post(url)
                         .json(&body)
@@ -4373,8 +4347,7 @@ mod tests {
         assert_eq!(rows.len(), 2, "两条 items 应当在图上各成一件活");
         let mine = rows.iter().find(|t| t.id == "mine").expect("mine");
         assert_eq!(mine.terminal, "b 收好了", "三格在任务的一等字段上");
-        // 两个入口都走同一张门行（`task_door_row`）：三格随行交，
-        // 谁也不再往 `input` 里塞一份。
+        // 两个入口都交同一个 `Task`：三格随行交，谁也不再往 `input` 里塞一份。
         let tools_source = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .parent()
@@ -4383,8 +4356,8 @@ mod tests {
         )
         .expect("tools.rs");
         assert!(
-            tools_source.contains("task_door_row("),
-            "智能体侧的 start_task 没有走门行那条路"
+            tools_source.contains("task_door_body(") && tools_source.contains("Task::new("),
+            "智能体侧的 start_task 没有交事件流里的那份 Task"
         );
         assert!(
             !tools_source.contains("ITEM_INPUT_KEY"),

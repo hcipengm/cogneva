@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 
-use cog_core::{DagMessage, MessageBackend, StateBackend, Task, TaskDAG, TaskStatus};
+use cog_core::{DagMessage, MessageBackend, StateBackend, Task, TaskStatus};
 
 pub const USAGE: &str = "\
 cogneva work <SUBCOMMAND> --unit <unit> [OPTIONS]
@@ -669,31 +669,36 @@ fn filing_body(filing: &Filing, unit: &str, workspace: &str) -> Result<serde_jso
              Say what done means with --acceptance"
         ));
     }
-    let mut row = serde_json::json!({
-        "id": id,
-        "task_type": UNIT_WORK_KIND,
-        "input": { "goal": goal.trim(), "acceptance": stated },
-        "blocked_by": blocked_by,
-        "priority": priority,
-        "unit_id": unit,
-        "declared_duration_seconds": declared_secs,
-    });
+    // 交上去的就是 `Task`：验收条目合起来说的就是「做完是什么」，落成终态那一格；
+    // 不再有另一套行形状。
+    let mut task = cog_core::Task::new(
+        id,
+        cog_core::TaskType::Custom(UNIT_WORK_KIND.into()),
+        serde_json::json!({ "goal": goal.trim() }),
+    );
+    task.terminal = stated.join("；");
+    task.blocked_by = blocked_by.to_vec();
+    task.priority = priority;
+    task.owner_unit = Some(unit.to_string());
+    task.declared_duration_seconds = declared_secs;
     // The role name is read from its one declaration: a second spelling here keeps
     // working after a rename while every reader that picks a schema or a checkpoint
     // by role answers `None` and proceeds without one.
-    row[cog_core::roles::PLANNER] =
-        serde_json::json!({ "verified": true, "source": "user_provided" });
+    task.action_planner_meta = Some(cog_core::ActionPlannerMeta {
+        verified: true,
+        version: None,
+        note: None,
+        source: Some(cog_core::ActionPlannerSource::UserProvided),
+        confidence: None,
+        timestamp: Some(chrono::Utc::now()),
+    });
     // Absent rather than empty: a `face_id` of `""` names a face that is not on
     // the roster, and the door would refuse the row for a face nobody meant.
-    if let Some(face) = face {
-        row["face_id"] = serde_json::Value::String(face.trim().to_string());
-    }
-    Ok(serde_json::json!({
-        "goal": goal.trim(),
-        "workspace_id": workspace,
-        "intent_kind": "task",
-        "tasks": [row],
-    }))
+    task.face_id = face.map(|face| face.trim().to_string());
+    Ok(cog_core::contract::task_door::task_door_body(
+        workspace,
+        vec![task],
+    ))
 }
 
 /// Where the submission door is.
@@ -922,14 +927,9 @@ fn require_running(task: &Task) -> Result<(), Box<dyn Error>> {
 async fn dependency_state(
     backend: &dyn StateBackend,
     workspace: &str,
-) -> Result<TaskDAG, Box<dyn Error>> {
+) -> Result<HashMap<String, Task>, Box<dyn Error>> {
     let tasks = backend.dag_get_all_tasks(workspace).await?;
-    let by_id: HashMap<String, Task> = tasks.into_iter().map(|t| (t.id.clone(), t)).collect();
-    Ok(TaskDAG {
-        goal: String::new(),
-        tasks: by_id,
-        dependencies: HashMap::new(),
-    })
+    Ok(tasks.into_iter().map(|t| (t.id.clone(), t)).collect())
 }
 
 /// Apply one transition under the guard that says the row is this unit's.
@@ -1224,7 +1224,7 @@ async fn inbox(unit: &str, endpoints: &Endpoints) -> Result<(), Box<dyn Error>> 
 /// Split out from the command so the filter is a function of the rows: the
 /// readiness check is the whole reason this subcommand exists, and a check that
 /// can only be exercised against a database is a check nobody runs.
-fn ready_owned(tasks: Vec<Task>, deps: &TaskDAG, unit: &str) -> (Vec<Task>, usize) {
+fn ready_owned(tasks: Vec<Task>, deps: &HashMap<String, Task>, unit: &str) -> (Vec<Task>, usize) {
     let mut owned = 0usize;
     let mut ready: Vec<Task> = Vec::new();
     for task in tasks {
@@ -1400,13 +1400,13 @@ mod tests {
     /// graph is not ready to run -- and nothing in the reading would say why.
     #[test]
     fn a_blocked_task_is_not_offered_and_the_count_says_how_much_is_owned() {
-        let mut dag = TaskDAG::default();
+        let mut dag: HashMap<String, Task> = HashMap::new();
         let mut done = owned("dep-done", "8b");
         done.status = TaskStatus::Completed;
         let mut open = owned("dep-open", "8b");
         open.status = TaskStatus::Running;
-        dag.tasks.insert(done.id.clone(), done);
-        dag.tasks.insert(open.id.clone(), open);
+        dag.insert(done.id.clone(), done);
+        dag.insert(open.id.clone(), open);
 
         let mut ready = owned("ready", "8b");
         ready.blocked_by = vec!["dep-done".into()];
@@ -1471,7 +1471,7 @@ mod tests {
     /// 从任务板上接来的活，也算这个 unit 手上欠着的。
     #[test]
     fn a_row_taken_off_the_board_counts_as_owned_too() {
-        let dag = TaskDAG::default();
+        let dag: HashMap<String, Task> = HashMap::new();
         let mut taken = Task::new("taken", cog_core::TaskType::DagNode, serde_json::json!({}));
         taken.take_claim("8b", chrono::Duration::seconds(300), chrono::Utc::now());
         let (picked, owned_count) = ready_owned(vec![taken], &dag, "8b");
@@ -1502,7 +1502,7 @@ mod tests {
     /// Higher priority first, then the one that has been waiting longest.
     #[test]
     fn ready_tasks_are_offered_in_priority_order() {
-        let dag = TaskDAG::default();
+        let dag: HashMap<String, Task> = HashMap::new();
         let mut low = owned("low", "8b");
         low.priority = 1;
         let mut high = owned("high", "8b");
@@ -1624,16 +1624,16 @@ mod tests {
         assert_eq!(row["id"], "close-the-ci-gap");
         assert_eq!(row["task_type"], UNIT_WORK_KIND);
         assert_eq!(row["face_id"], "CI/构建/部署");
-        assert_eq!(row["unit_id"], "8b");
+        assert_eq!(row["owner_unit"], "8b");
         assert_eq!(row["priority"], 1);
         assert_eq!(row["declared_duration_seconds"], UNIT_WORK_DECLARED_SECS);
         assert_eq!(
-            row["planner"]["verified"], true,
+            row["action_planner_meta"]["verified"], true,
             "without the verified claim the orchestrator plans the row again"
         );
         assert_eq!(
-            row["input"]["acceptance"][0], "CI is green on main",
-            "a verified row states what done means, or the door refuses it"
+            row["terminal"], "CI is green on main",
+            "a verified row states what done means in its terminal, or the door refuses it"
         );
         assert_eq!(row["input"]["goal"], goal);
     }
@@ -1682,13 +1682,13 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, "close-the-ci-gap");
         assert_eq!(rows[0].face_id.as_deref(), Some("CI/构建/部署"));
-        assert_eq!(rows[0].unit_id.as_deref(), Some("8b"));
-        assert_eq!(
-            rows[0].declared_duration_seconds,
-            Some(UNIT_WORK_DECLARED_SECS)
-        );
+        assert_eq!(rows[0].owner_unit.as_deref(), Some("8b"));
+        assert_eq!(rows[0].declared_duration_seconds, UNIT_WORK_DECLARED_SECS);
         assert!(
-            rows[0].planner.as_ref().is_some_and(|claim| claim.verified),
+            rows[0]
+                .action_planner_meta
+                .as_ref()
+                .is_some_and(|claim| claim.verified),
             "the row is injected without decomposition only if this claim arrives"
         );
     }
@@ -1713,14 +1713,14 @@ mod tests {
             rows[0].get("face_id").is_none(),
             "no face is absent, not a name the roster would be asked about"
         );
-        assert_eq!(rows[0]["unit_id"], "89");
+        assert_eq!(rows[0]["owner_unit"], "89");
 
         let read: CreateTaskRequest =
             serde_json::from_value(body).expect("the door's own type must accept this body");
         assert_eq!(read.intent_kind, IntentKind::Task);
         let rows = read.tasks.expect("one row");
         assert_eq!(rows[0].face_id, None);
-        assert_eq!(rows[0].unit_id.as_deref(), Some("89"));
+        assert_eq!(rows[0].owner_unit.as_deref(), Some("89"));
 
         let mut blank = filing("own-work", "do the thing", &stated);
         blank.face = Some("   ");
