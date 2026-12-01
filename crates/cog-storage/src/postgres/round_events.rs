@@ -77,12 +77,14 @@ impl RoundEvents for RoundEventStore {
         .await
         .map_err(|e| SFError::Database(format!("read the open round's start: {e}")))?;
         let elapsed_ms = opened_at.map(|at| (Utc::now() - at).num_milliseconds().max(0) as u64);
-        let mut event = FactEvent::new(EventPayload::RoundClosed {
-            round: round.to_string(),
-            actor: actor.to_string(),
-            status: "closed".to_string(),
-            elapsed_ms,
-        });
+        let mut event = FactEvent::new(EventPayload::RoundClosed(
+            cog_core::contract::event_employee::RoundClosedFact {
+                round: round.to_string(),
+                actor: actor.to_string(),
+                status: "closed".to_string(),
+                elapsed_ms,
+            },
+        ));
         event.event_id = Some(event_id_for(&format!("{round}-closed")));
         self.store
             .append(event)

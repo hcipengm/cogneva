@@ -27,13 +27,9 @@ use crate::{ChangeCandidate, EnvelopeFields, IntentRow, LlmCall, RoundOpened, To
 #[derive(Debug, Clone, PartialEq)]
 pub enum EventPayload {
     /// 工号发出去。
-    EmployeeNumberAllocated {
-        agent_id: String,
-        person: String,
-        number: u32,
-    },
+    EmployeeNumberAllocated(crate::contract::event_employee::EmployeeAllocatedFact),
     /// 一个人离场（工号不回收）。
-    EmployeeRetired { agent_id: String },
+    EmployeeRetired(crate::contract::event_employee::EmployeeRetiredFact),
     /// 一条消息被发出。
     ///
     /// 正文可以外置：`artifact` 在时 `text` 为空，字节在 `artifact://<ns>/<id>`
@@ -56,24 +52,14 @@ pub enum EventPayload {
     ///
     /// 心跳不进流：它是一条**读数**（这个进程此刻还活着），每几十秒一次会让事件流
     /// 的写入速率变成心跳速率。名册的存活由注册表的 TTL 回答，不由事件条数回答。
-    EmployeeRegistered {
-        agent_id: String,
-        role: String,
-        workspace_id: String,
-        hostname: String,
-    },
+    EmployeeRegistered(crate::contract::event_employee::EmployeeRegisteredFact),
     /// 一轮开工：这一批要做的那几条。
     RoundOpened(RoundOpened),
     /// 一轮收工。
     ///
     /// `status` 是闭集里的一个词（今天只有 `closed`）；`elapsed_ms` 从开工那条事件
     /// 算起。`iterations` 不在这里——没有量得到的来源，不编。
-    RoundClosed {
-        round: String,
-        actor: String,
-        status: String,
-        elapsed_ms: Option<u64>,
-    },
+    RoundClosed(crate::contract::event_employee::RoundClosedFact),
     /// 一条变更候选被生成。
     ChangeCandidate {
         candidate: ChangeCandidate,
@@ -285,16 +271,16 @@ impl EventPayload {
         match self {
             Self::LlmCall(..) | Self::ToolCall(..) => EventClass::Telemetry,
             Self::EmployeeNumberAllocated { .. }
-            | Self::EmployeeRetired { .. }
+            | Self::EmployeeRetired(..)
             | Self::MessageSent(..)
             | Self::IntentRecorded(..)
             | Self::IntentTriaged(..)
             | Self::TaskDefined(..)
             | Self::TaskTransition(..)
             | Self::TaskLeased(..)
-            | Self::EmployeeRegistered { .. }
+            | Self::EmployeeRegistered(..)
             | Self::RoundOpened { .. }
-            | Self::RoundClosed { .. }
+            | Self::RoundClosed(..)
             | Self::ChangeCandidate { .. }
             | Self::ChangeMeasured { .. }
             | Self::ChangeAccepted { .. }
@@ -352,8 +338,8 @@ impl EventPayload {
     /// `kind` 列上的词。
     pub fn kind(&self) -> &'static str {
         match self {
-            EventPayload::EmployeeNumberAllocated { .. } => "employee_number_allocated",
-            EventPayload::EmployeeRetired { .. } => "employee_retired",
+            EventPayload::EmployeeNumberAllocated(..) => "employee_number_allocated",
+            EventPayload::EmployeeRetired(..) => "employee_retired",
             EventPayload::MessageSent(..) => "message_sent",
             EventPayload::BuildPlanned { .. } => "build_planned",
             EventPayload::IntentRecorded(_) => "intent_received",
@@ -362,9 +348,9 @@ impl EventPayload {
             EventPayload::TaskTransition(..) => "task_transition",
             // 聚合词：`step` 说这一步是什么。
             EventPayload::TaskLeased(..) => "task",
-            EventPayload::EmployeeRegistered { .. } => "employee",
+            EventPayload::EmployeeRegistered(..) => "employee",
             EventPayload::RoundOpened(_) => "round_opened",
-            EventPayload::RoundClosed { .. } => "round_closed",
+            EventPayload::RoundClosed(..) => "round_closed",
             EventPayload::ChangeCandidate { .. } => "change_candidate",
             EventPayload::ChangeMeasured { .. } => "change_measured",
             EventPayload::ChangeAccepted { .. } => "change_accepted",
@@ -465,31 +451,35 @@ impl EventPayload {
 
     fn fields(&self) -> Parts {
         match self {
-            EventPayload::EmployeeNumberAllocated {
-                agent_id,
-                person,
-                number,
-            } => Parts {
+            EventPayload::EmployeeNumberAllocated(fact) => Parts {
                 subject_kind: "employee".into(),
-                subject_id: agent_id.clone(),
-                unit_of_work: agent_id.clone(),
+                subject_id: fact.agent_id.clone(),
+                unit_of_work: fact.agent_id.clone(),
                 step: "allocated".into(),
                 outcome: "ok".into(),
-                idempotency_key: format!("{agent_id}:number:{number}"),
-                actor: agent_id.clone(),
+                idempotency_key: format!("{}:number:{}", fact.agent_id, fact.number),
+                actor: fact.agent_id.clone(),
                 scope: "employee".into(),
-                attributes: serde_json::json!({ "number": number, "person": person }).to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("EmployeeAllocatedFact is serializable")
+                    .to_string(),
             },
-            EventPayload::EmployeeRetired { agent_id } => Parts {
+            EventPayload::EmployeeRetired(fact) => Parts {
                 subject_kind: "employee".into(),
-                subject_id: agent_id.clone(),
-                unit_of_work: agent_id.clone(),
+                subject_id: fact.agent_id.clone(),
+                unit_of_work: fact.agent_id.clone(),
                 step: "retired".into(),
                 outcome: "ok".into(),
-                idempotency_key: format!("{agent_id}:retired:{}", Utc::now().timestamp_millis()),
-                actor: agent_id.clone(),
+                idempotency_key: format!(
+                    "{}:retired:{}",
+                    fact.agent_id,
+                    fact.at.timestamp_millis()
+                ),
+                actor: fact.agent_id.clone(),
                 scope: "employee".into(),
-                attributes: serde_json::json!({ "at": Utc::now().to_rfc3339() }).to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("EmployeeRetiredFact is serializable")
+                    .to_string(),
             },
             EventPayload::MessageSent(fact) => Parts {
                 subject_kind: "message".into(),
@@ -607,27 +597,22 @@ impl EventPayload {
                     .expect("TaskLeasedFact is serializable")
                     .to_string(),
             },
-            EventPayload::EmployeeRegistered {
-                agent_id,
-                role,
-                workspace_id,
-                hostname,
-            } => Parts {
+            EventPayload::EmployeeRegistered(fact) => Parts {
                 subject_kind: "employee".into(),
-                subject_id: agent_id.clone(),
-                unit_of_work: agent_id.clone(),
+                subject_id: fact.agent_id.clone(),
+                unit_of_work: fact.agent_id.clone(),
                 step: "registered".into(),
                 outcome: "ok".into(),
                 // 重投同一个注册是同一件事：身份＋岗位＋所在。
-                idempotency_key: format!("{agent_id}:registered:{workspace_id}:{hostname}"),
-                actor: agent_id.clone(),
+                idempotency_key: format!(
+                    "{}:registered:{}:{}",
+                    fact.agent_id, fact.workspace_id, fact.hostname
+                ),
+                actor: fact.agent_id.clone(),
                 scope: "employee".into(),
-                attributes: serde_json::json!({
-                    "role": role,
-                    "workspace_id": workspace_id,
-                    "hostname": hostname,
-                })
-                .to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("EmployeeRegisteredFact is serializable")
+                    .to_string(),
             },
             EventPayload::RoundOpened(round) => Parts {
                 subject_kind: "round".into(),
@@ -640,25 +625,18 @@ impl EventPayload {
                 scope: "round".into(),
                 attributes: round.attributes().to_string(),
             },
-            EventPayload::RoundClosed {
-                round,
-                actor,
-                status,
-                elapsed_ms,
-            } => Parts {
+            EventPayload::RoundClosed(fact) => Parts {
                 subject_kind: "round".into(),
-                subject_id: round.clone(),
-                unit_of_work: round.clone(),
+                subject_id: fact.round.clone(),
+                unit_of_work: fact.round.clone(),
                 step: "close".into(),
                 outcome: "ok".into(),
-                idempotency_key: format!("{round}:closed"),
-                actor: actor.clone(),
+                idempotency_key: format!("{}:closed", fact.round),
+                actor: fact.actor.clone(),
                 scope: "round".into(),
-                attributes: serde_json::json!({
-                    "status": status,
-                    "elapsed_ms": elapsed_ms,
-                })
-                .to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("RoundClosedFact is serializable")
+                    .to_string(),
             },
             EventPayload::ChangeCandidate {
                 candidate,
@@ -1234,14 +1212,17 @@ mod tests {
     pub(crate) fn samples() -> Vec<EventPayload> {
         let at = DateTime::from_timestamp(100, 0).unwrap();
         vec![
-            EventPayload::EmployeeNumberAllocated {
+            EventPayload::EmployeeNumberAllocated(
+                crate::contract::event_employee::EmployeeAllocatedFact {
+                    agent_id: "employee:7".into(),
+                    person: "employee:7".into(),
+                    number: 7,
+                },
+            ),
+            EventPayload::EmployeeRetired(crate::contract::event_employee::EmployeeRetiredFact {
                 agent_id: "employee:7".into(),
-                person: "employee:7".into(),
-                number: 7,
-            },
-            EventPayload::EmployeeRetired {
-                agent_id: "employee:7".into(),
-            },
+                at,
+            }),
             EventPayload::MessageSent(crate::contract::event_message::MessageFact {
                 artifact: None,
                 from: "employee:7".into(),
@@ -1288,12 +1269,14 @@ mod tests {
                 expires_at: at,
                 actor: "store".into(),
             }),
-            EventPayload::EmployeeRegistered {
-                agent_id: "employee:7".into(),
-                role: "generator".into(),
-                workspace_id: "ws-1".into(),
-                hostname: "pod-a".into(),
-            },
+            EventPayload::EmployeeRegistered(
+                crate::contract::event_employee::EmployeeRegisteredFact {
+                    agent_id: "employee:7".into(),
+                    role: "generator".into(),
+                    workspace_id: "ws-1".into(),
+                    hostname: "pod-a".into(),
+                },
+            ),
             EventPayload::RoundOpened(RoundOpened {
                 round: "r-1".into(),
                 ledger_rev: "rev-1".into(),
@@ -1302,12 +1285,12 @@ mod tests {
                 actor: "owner".into(),
                 at,
             }),
-            EventPayload::RoundClosed {
+            EventPayload::RoundClosed(crate::contract::event_employee::RoundClosedFact {
                 round: "r-1".into(),
                 actor: "owner".into(),
                 status: "closed".into(),
                 elapsed_ms: Some(1_000),
-            },
+            }),
             EventPayload::ChangeCandidate {
                 candidate: ChangeCandidate {
                     artifact_id: "c-1".into(),

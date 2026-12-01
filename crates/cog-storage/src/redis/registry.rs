@@ -314,12 +314,14 @@ impl AgentRegistry for RedisAgentRegistry {
         // 注册也是一条事实：谁、什么岗位、在哪一台。「注册过」于是不必只从
         // Redis 那个会过期的键去猜——键过期说明进程不在了，不说明这个人从未来过。
         if let Some(events) = self.events.as_ref() {
-            let mut event = cog_core::FactEvent::new(cog_core::EventPayload::EmployeeRegistered {
-                agent_id: registration.agent_id.clone(),
-                role: registration.role.clone(),
-                workspace_id: registration.workspace_id.clone(),
-                hostname: registration.hostname.clone(),
-            });
+            let mut event = cog_core::FactEvent::new(cog_core::EventPayload::EmployeeRegistered(
+                cog_core::contract::event_employee::EmployeeRegisteredFact {
+                    agent_id: registration.agent_id.clone(),
+                    role: registration.role.clone(),
+                    workspace_id: registration.workspace_id.clone(),
+                    hostname: registration.hostname.clone(),
+                },
+            ));
             event.at = Some(Utc::now());
             if let Err(e) = events.append(event).await {
                 tracing::warn!(
@@ -333,11 +335,13 @@ impl AgentRegistry for RedisAgentRegistry {
             if allocated {
                 if let (Some(events), Some(person)) = (self.events.as_ref(), person) {
                     let mut event =
-                        cog_core::FactEvent::new(cog_core::EventPayload::EmployeeNumberAllocated {
-                            agent_id: registration.agent_id.clone(),
-                            person: person.to_string(),
-                            number,
-                        });
+                        cog_core::FactEvent::new(cog_core::EventPayload::EmployeeNumberAllocated(
+                            cog_core::contract::event_employee::EmployeeAllocatedFact {
+                                agent_id: registration.agent_id.clone(),
+                                person: person.to_string(),
+                                number,
+                            },
+                        ));
                     event.at = Some(Utc::now());
                     if let Err(e) = events.append(event).await {
                         tracing::warn!(
