@@ -1739,6 +1739,26 @@ impl Task {
     }
 }
 
+/// 一次任务状态转移（`task_transition` 的载荷）。
+///
+/// 载荷里只有这一步本身：从哪来、到哪去、谁做的、为什么。`task_id` 是信封的
+/// subject，`seq` 进幂等键，两者都不进 `attributes`——旧行里也没有它们。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskTransitionFact {
+    /// 从哪个状态来；第一次转移没有「来处」。
+    #[serde(default)]
+    pub from: Option<String>,
+    pub to: String,
+    pub actor: String,
+    pub cause: String,
+    /// 信封的 subject：不进载荷。
+    #[serde(skip)]
+    pub task_id: String,
+    /// 这条转移在任务自己的序列里排第几：进幂等键，不进载荷。
+    #[serde(skip)]
+    pub seq: i64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

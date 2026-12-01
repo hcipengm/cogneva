@@ -127,14 +127,14 @@ async fn a_definition_and_a_lease_read_back_from_the_stream() {
     // 状态取最后一条转移：完成但差距还在，仍读未落。
     stream
         .append(cog_core::FactEvent::new(
-            cog_core::EventPayload::TaskTransition {
+            cog_core::EventPayload::TaskTransition(cog_core::types::task::TaskTransitionFact {
                 task_id: "S1".into(),
                 from: Some("running".into()),
                 to: "completed".into(),
                 actor: "worker".into(),
                 cause: "done".into(),
                 seq: 1,
-            },
+            }),
         ))
         .await
         .expect("the transition is written");

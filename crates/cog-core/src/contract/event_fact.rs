@@ -65,16 +65,7 @@ pub enum EventPayload {
         workspace_id: String,
     },
     /// 一次任务状态转移。
-    TaskTransition {
-        task_id: String,
-        /// 从哪个状态来；第一次转移没有「来处」。
-        from: Option<String>,
-        to: String,
-        actor: String,
-        cause: String,
-        /// 这一条在任务自己的转移序列里排第几。
-        seq: i64,
-    },
+    TaskTransition(crate::types::task::TaskTransitionFact),
     /// 一条任务的租约发出去／换到另一个员工手上。
     ///
     /// 续租（同一个 owner、只是到期时刻往后挪）不写这一条：租约的到期时刻是读数，
@@ -329,7 +320,7 @@ impl EventPayload {
             | Self::IntentRecorded(..)
             | Self::IntentTriaged { .. }
             | Self::TaskDefined { .. }
-            | Self::TaskTransition { .. }
+            | Self::TaskTransition(..)
             | Self::TaskLeased { .. }
             | Self::EmployeeRegistered { .. }
             | Self::RoundOpened { .. }
@@ -398,7 +389,7 @@ impl EventPayload {
             EventPayload::IntentRecorded(_) => "intent_received",
             EventPayload::IntentTriaged { .. } => "intent_triaged",
             EventPayload::TaskDefined { .. } => "task_defined",
-            EventPayload::TaskTransition { .. } => "task_transition",
+            EventPayload::TaskTransition(..) => "task_transition",
             // 聚合词：`step` 说这一步是什么。
             EventPayload::TaskLeased { .. } => "task",
             EventPayload::EmployeeRegistered { .. } => "employee",
@@ -635,29 +626,18 @@ impl EventPayload {
                     serde_json::json!({ "rev": rev, "workspace_id": workspace_id, "task": task })
                         .to_string(),
             },
-            EventPayload::TaskTransition {
-                task_id,
-                from,
-                to,
-                actor,
-                cause,
-                seq,
-            } => Parts {
+            EventPayload::TaskTransition(fact) => Parts {
                 subject_kind: "task".into(),
-                subject_id: task_id.clone(),
-                unit_of_work: task_id.clone(),
-                step: to.clone(),
+                subject_id: fact.task_id.clone(),
+                unit_of_work: fact.task_id.clone(),
+                step: fact.to.clone(),
                 outcome: "ok".into(),
-                idempotency_key: format!("{task_id}:{seq}"),
-                actor: actor.clone(),
+                idempotency_key: format!("{}:{}", fact.task_id, fact.seq),
+                actor: fact.actor.clone(),
                 scope: "task".into(),
-                attributes: serde_json::json!({
-                    "from": from,
-                    "to": to,
-                    "actor": actor,
-                    "cause": cause,
-                })
-                .to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("TaskTransitionFact is serializable")
+                    .to_string(),
             },
             EventPayload::TaskLeased {
                 task_id,
@@ -1359,14 +1339,14 @@ mod tests {
                 rev: 1,
                 workspace_id: "ws-1".into(),
             },
-            EventPayload::TaskTransition {
+            EventPayload::TaskTransition(crate::types::task::TaskTransitionFact {
                 task_id: "t-1".into(),
                 from: Some("pending".into()),
                 to: "running".into(),
                 actor: "worker".into(),
                 cause: "leased".into(),
                 seq: 1,
-            },
+            }),
             EventPayload::TaskLeased {
                 task_id: "t-1".into(),
                 owner: "employee:7".into(),
