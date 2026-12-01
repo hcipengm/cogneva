@@ -928,10 +928,205 @@ pub trait EventStore: Send + Sync {
 mod tests {
     use super::*;
 
+    /// 每种载荷写出去的 `attributes` 字节被钉住：改了字段、改了拼法、改了键的
+    /// 存在性（`null` 变成缺席）都会红。要改就必须有意改这份金标准。
+    #[test]
+    fn every_payloads_attributes_are_frozen() {
+        use sha2::{Digest, Sha256};
+        let mut actual: Vec<(String, String, String)> = samples()
+            .into_iter()
+            .map(|payload| {
+                let fields = payload.envelope("e-1", "probe");
+                let digest = Sha256::digest(fields.attributes.as_bytes());
+                let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+                (fields.kind, fields.step, hex)
+            })
+            .collect();
+        actual.sort();
+        let expected: Vec<(String, String, String)> = FROZEN_ATTRIBUTES
+            .iter()
+            .map(|(kind, step, hash)| (kind.to_string(), step.to_string(), hash.to_string()))
+            .collect();
+        assert_eq!(
+            actual, expected,
+            "载荷的 attributes 变了；不是有意的就改回去，是有意的就更新 FROZEN_ATTRIBUTES"
+        );
+    }
+
     /// 每种载荷的信封都过得了检查：kind 在闭集里、必填格不空。
     ///
     /// 同时是**双向覆盖**的样本身份表：这里少一种载荷、或 `KINDS` 里多一个没有载荷
     /// 的词，两边的集合对不上就红。
+
+    /// 每种 `(kind, step)` 写出去的 attributes 的 sha256（改前金标准）。
+    const FROZEN_ATTRIBUTES: &[(&str, &str, &str)] = &[
+        (
+            "build_planned",
+            "planned",
+            "f3876b05c909b365f474c0e5f83251f5bf0d48e8cd64ead46cb8519bb8201697",
+        ),
+        (
+            "change_accepted",
+            "landed",
+            "059f20f0e371714b763d26b6ef73c20478ce850dc3c2bf5976a30f7d3b3fa16a",
+        ),
+        (
+            "change_candidate",
+            "generated",
+            "a587cce7607526b0b1aea08f0564468901c32778c5f9c0e577c57126a7ba8c62",
+        ),
+        (
+            "change_declared",
+            "declared",
+            "bbbd1d1d214a3bd217edf662f4d9b55843fb1145a057639f51034d955fad1c70",
+        ),
+        (
+            "change_delivered",
+            "delivered",
+            "1472a565732b3767915051dd0616954c8778eed1b0d508ac8beec4645cff6a82",
+        ),
+        (
+            "change_judged",
+            "judged",
+            "fa8d55534a6564321398b66b98bd5ab32abf6b8eedb96cdb51801781f6880ee3",
+        ),
+        (
+            "change_landed",
+            "landed",
+            "95a7334d2e7f1708498034b5c949aa215dab4a2f173550fc01219dc7ed75756b",
+        ),
+        (
+            "change_measured",
+            "verified",
+            "8ae880b176b2b99653735cedb73304ebbdd41d798882d2e1d3013d8d577a1050",
+        ),
+        (
+            "change_rejected",
+            "evaluated",
+            "88af9fc6ef135221678b647cd4c5a6b18b21210958c134e74522c539ac640b4e",
+        ),
+        (
+            "employee",
+            "registered",
+            "ad5e15cc021b1b2c32b824514592ad036652e853fcbae5dc842efba199c58b26",
+        ),
+        (
+            "employee_number_allocated",
+            "allocated",
+            "421be96578a007b100b2ebea6aa4d0b34b14485c44efff80314a3bc01c3fc835",
+        ),
+        (
+            "employee_retired",
+            "retired",
+            "298ba6f3fd4118b7d025ed867d71e6664fd46afad140d430527460bceece9fa6",
+        ),
+        (
+            "intent_received",
+            "received",
+            "efbae704e7c7383ba35e15e31f6a816b51a32899779d1eab03f1ef4cce40bfd0",
+        ),
+        (
+            "intent_triaged",
+            "triaged",
+            "83edda86ef2889bf770246befdf21e598497c90ec1707c5d22719df886664be0",
+        ),
+        (
+            "key",
+            "issued",
+            "c9cc8a31c0dae1741c478f7ce2847113848ff97d1ed74b0f3f67b38917f1f02f",
+        ),
+        (
+            "key",
+            "revoked",
+            "6784a8fb4dfd641d316611f3aba3bb2edf385c79405c018042115acf34f8d818",
+        ),
+        (
+            "key",
+            "rotated",
+            "28155805620ae97e2dd61b62f0fb374c5d527a49cea552dfbe01bd86fce0c1aa",
+        ),
+        (
+            "llm_call",
+            "call",
+            "4a9c9fefac16995c039c0f541a167824e6965ddb13c8713fed99c1d55092946e",
+        ),
+        (
+            "llm_skip",
+            "skipped",
+            "456d6ab971044882067240eeeb6072107370e7bd98b9b2b8ecbb162398607787",
+        ),
+        (
+            "message_sent",
+            "sent",
+            "81f7d9a60c0928465294f8e9bcf603e44753de6fe9965247dcd795915af503e9",
+        ),
+        (
+            "principle_declared",
+            "declared",
+            "ea914b9e3e16492dc80e8908319e817195460a07581afe29929a05fd28dd7f1f",
+        ),
+        (
+            "principle_judged",
+            "measured",
+            "22c448b1c3c19c871df344f1c6f7271dc6a67854f942e1638f69f30be2b1fe10",
+        ),
+        (
+            "redacted",
+            "redact",
+            "76469e5028e00eeab4c0576eabad7be44b943e7a1b072aaa6b6450de1e7619f2",
+        ),
+        (
+            "round_closed",
+            "close",
+            "0c2ff1452ba514921ed76d0112dd60526954fbb2da2bc81acc283129c2140dfc",
+        ),
+        (
+            "round_opened",
+            "open",
+            "a935a18c70f93d3d778e09407b2e434073dba2f1986eeab616f9d3a9d1b1a1b1",
+        ),
+        (
+            "spend_verdict",
+            "judged",
+            "43f083eceb2cfb3dda0229d115813acc239e498cd30e0825468132a3ea5f0196",
+        ),
+        (
+            "storage_pressure",
+            "decided",
+            "baba9c3c6f7998e8f9ef2bd815e82be6f88ff24f65208e3859a70b44ff94695e",
+        ),
+        (
+            "storage_pressure",
+            "raised",
+            "fbaef03a6e48bf000af977bcabdef4a4517b5573c2528c61fbfd81f48cb5e4ca",
+        ),
+        (
+            "task",
+            "leased",
+            "5582d430803a2aa7610c89826cda4ab4dfc512adbc06af4d4f71964326454cf4",
+        ),
+        (
+            "task",
+            "terminal_revised",
+            "d72b42e3d68044f72c827867575e2dd128d0d515ec2665a40c0441cf2bae4a5b",
+        ),
+        (
+            "task_defined",
+            "defined",
+            "0e6bb6a4026950fb34ceafb7bd510ac78b68505ac6022fe5d6030a66a17f5cd0",
+        ),
+        (
+            "task_transition",
+            "running",
+            "9961f2d1fadea3a8a276691ab833bee28b651abfbc311115aac29397e68aff81",
+        ),
+        (
+            "tool_call",
+            "call",
+            "f3fb27a52ffc13ed81960fff85bb70f9ff8a457eada0d339900be186d152052a",
+        ),
+    ];
+
     pub(crate) fn samples() -> Vec<EventPayload> {
         let at = DateTime::from_timestamp(100, 0).unwrap();
         vec![
@@ -970,11 +1165,13 @@ mod tests {
                 actor: "conversation:no-work".into(),
             }),
             EventPayload::TaskDefined(crate::types::task::TaskDefinedFact {
-                task: Box::new(crate::Task::new(
-                    "t-1",
-                    crate::TaskType::DagNode,
-                    serde_json::json!({}),
-                )),
+                task: Box::new({
+                    let mut task =
+                        crate::Task::new("t-1", crate::TaskType::DagNode, serde_json::json!({}));
+                    task.created_at = at;
+                    task.updated_at = at;
+                    task
+                }),
                 rev: 1,
                 workspace_id: "ws-1".into(),
             }),
@@ -1201,6 +1398,19 @@ mod tests {
                 purpose: "principle-bundle".into(),
                 public_key_b64: "cHVibGlj".into(),
                 fingerprint: "fp-1".into(),
+                actor: "owner".into(),
+            }),
+            EventPayload::KeyRotated(crate::contract::event_key::KeyRotatedFact {
+                key_id: "k-2".into(),
+                previous_key_id: "k-1".into(),
+                public_key_b64: "cHVibGlj".into(),
+                fingerprint: "fp-2".into(),
+                overlap_until: None,
+                actor: "owner".into(),
+            }),
+            EventPayload::KeyRevoked(crate::contract::event_key::KeyRevokedFact {
+                key_id: "k-1".into(),
+                reason: "retired".into(),
                 actor: "owner".into(),
             }),
             EventPayload::TerminalRevised(crate::types::task::TerminalRevisedFact {
