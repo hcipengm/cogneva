@@ -140,12 +140,14 @@ async fn record_plan(
     use cog_core::EventStore as _;
     let pool = sqlx::PgPool::connect(url).await?;
     let store = cog_storage::postgres::event_log::EventLogStore::new(pool, "cell-plan");
-    let mut event = cog_core::FactEvent::new(cog_core::EventPayload::BuildPlanned {
-        rerun: rerun.to_vec(),
-        reused,
-        changed,
-        source: "cargo-hook".to_string(),
-    });
+    let mut event = cog_core::FactEvent::new(cog_core::EventPayload::BuildPlanned(
+        cog_core::contract::event_build::BuildPlannedFact {
+            rerun: rerun.to_vec(),
+            reused,
+            changed,
+            source: "cargo-hook".to_string(),
+        },
+    ));
     event.event_id = Some(store.next_event_id());
     store.append(event).await?;
     Ok(())

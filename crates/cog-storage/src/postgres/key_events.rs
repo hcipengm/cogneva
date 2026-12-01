@@ -92,13 +92,15 @@ impl KeyEventStore {
         actor: &str,
         at: DateTime<Utc>,
     ) -> SFResult<()> {
-        let mut event = FactEvent::new(EventPayload::KeyIssued {
-            key_id: key_id.to_string(),
-            purpose: purpose.to_string(),
-            public_key_b64: public_key_b64.to_string(),
-            fingerprint: fingerprint.to_string(),
-            actor: actor.to_string(),
-        });
+        let mut event = FactEvent::new(EventPayload::KeyIssued(
+            cog_core::contract::event_key::KeyIssuedFact {
+                key_id: key_id.to_string(),
+                purpose: purpose.to_string(),
+                public_key_b64: public_key_b64.to_string(),
+                fingerprint: fingerprint.to_string(),
+                actor: actor.to_string(),
+            },
+        ));
         event.at = Some(at);
         self.store.append(event).await
     }
@@ -114,14 +116,16 @@ impl KeyEventStore {
         actor: &str,
         at: DateTime<Utc>,
     ) -> SFResult<()> {
-        let mut event = FactEvent::new(EventPayload::KeyRotated {
-            key_id: key_id.to_string(),
-            previous_key_id: previous_key_id.to_string(),
-            public_key_b64: public_key_b64.to_string(),
-            fingerprint: fingerprint.to_string(),
-            overlap_until,
-            actor: actor.to_string(),
-        });
+        let mut event = FactEvent::new(EventPayload::KeyRotated(
+            cog_core::contract::event_key::KeyRotatedFact {
+                key_id: key_id.to_string(),
+                previous_key_id: previous_key_id.to_string(),
+                public_key_b64: public_key_b64.to_string(),
+                fingerprint: fingerprint.to_string(),
+                overlap_until,
+                actor: actor.to_string(),
+            },
+        ));
         event.at = Some(at);
         self.store.append(event).await
     }
@@ -133,11 +137,13 @@ impl KeyEventStore {
         actor: &str,
         at: DateTime<Utc>,
     ) -> SFResult<()> {
-        let mut event = FactEvent::new(EventPayload::KeyRevoked {
-            key_id: key_id.to_string(),
-            reason: reason.to_string(),
-            actor: actor.to_string(),
-        });
+        let mut event = FactEvent::new(EventPayload::KeyRevoked(
+            cog_core::contract::event_key::KeyRevokedFact {
+                key_id: key_id.to_string(),
+                reason: reason.to_string(),
+                actor: actor.to_string(),
+            },
+        ));
         event.at = Some(at);
         self.store.append(event).await
     }

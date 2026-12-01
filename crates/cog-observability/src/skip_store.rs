@@ -110,11 +110,13 @@ impl LlmSkipStore {
         // 同一次「省下」也落一条事实：这段为什么没花钱，三面（花销/结局/拒绝）
         // 都答不出，只有它能答。没接写口时只写行——读切换之前两者并存。
         if let Some(events) = self.events.as_ref() {
-            let mut event = cog_core::FactEvent::new(cog_core::EventPayload::LlmSkip {
-                stage: record.stage.clone(),
-                reason: record.reason.to_string(),
-                at_millis: now.timestamp_millis(),
-            });
+            let mut event = cog_core::FactEvent::new(cog_core::EventPayload::LlmSkip(
+                cog_core::contract::event_spend::LlmSkipFact {
+                    stage: record.stage.clone(),
+                    reason: record.reason.to_string(),
+                    at_millis: now.timestamp_millis(),
+                },
+            ));
             event.at = Some(now);
             events
                 .append(event)
