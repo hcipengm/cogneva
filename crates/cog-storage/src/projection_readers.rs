@@ -83,14 +83,6 @@ pub const PROJECTION_READERS: &[ProjectionReader] = &[
         rebuild_test: "crates/cog-storage/tests/a_principle_verdict_rebuilds_from_the_stream.rs",
     },
     ProjectionReader {
-        table: "principle_ledger_declared",
-        reader: "crates/cog-storage/src/postgres/principle_ledger_store.rs",
-        why_not_the_source: "声明行的当前集合按 slug 与来源一次读出；对 `principle_declared` 事件折一遍整条流回答同一问太贵。整表重算，没有水位。",
-        rebuilt_from: "由 `principle_declared` 事件重建",
-        rebuild: "crates/cog-storage/src/lib.rs",
-        rebuild_test: "crates/cog-storage/tests/a_principle_verdict_rebuilds_from_the_stream.rs",
-    },
-    ProjectionReader {
         table: "task_current",
     reader: "crates/cog-storage/src/postgres/task_ledger.rs",
     why_not_the_source: "台账是一串永不改写的转移行，「现在哪些任务还能动」要读每条任务的全部历史再折一次，而派发每一轮都问这一个问题；投影把那次折叠放在写时做掉，读时是一行一次索引。",

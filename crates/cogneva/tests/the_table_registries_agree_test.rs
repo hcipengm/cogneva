@@ -70,10 +70,10 @@ fn the_three_registries_tell_one_story_about_every_table() {
             TableShape::Document { .. } => {
                 if !matches!(
                     class_of(declaration.table),
-                    Some(CensusClass::Legacy { .. })
+                    Some(CensusClass::Document { .. }) | Some(CensusClass::Legacy { .. })
                 ) {
                     problems.push(format!(
-                        "{}: 形状声明是文档（当前值），普查里必须是 Legacy——还不是由流重算出来的",
+                        "{}: 形状声明是文档（当前值），普查里必须是 Document 或 Legacy——正本不在流里",
                         declaration.table
                     ));
                 }

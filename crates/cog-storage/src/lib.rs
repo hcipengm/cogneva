@@ -216,11 +216,6 @@ pub async fn rebuild_principle_states(pool: &sqlx::PgPool) -> Result<u64, cog_co
     postgres::principle_ledger_store::rebuild_states(pool).await
 }
 
-/// 从流重建原则声明：每个 `(slug, source)` 取最后一条 `principle_declared`。
-pub async fn rebuild_principle_declarations(pool: &sqlx::PgPool) -> Result<u64, cog_core::SFError> {
-    postgres::principle_ledger_store::rebuild_declarations(pool).await
-}
-
 /// 一段会话在流上的样子：谁说的、什么时刻、正文。
 pub use postgres::dialogue::{dialogue_for_session, DialogueLine};
 

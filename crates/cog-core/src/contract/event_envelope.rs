@@ -92,7 +92,7 @@ impl Default for EnvelopeFields {
 /// 名单按写入方分：轮次（`round_*`）、变更候选四个阶段
 /// （`change_*`）、两类调用事实（`llm_call`／`tool_call`）、意图的到达与接手
 /// （`intent_*`）。
-pub const KINDS: [&str; 29] = [
+pub const KINDS: [&str; 28] = [
     "round_opened",
     "round_closed",
     "change_candidate",
@@ -136,9 +136,6 @@ pub const KINDS: [&str; 29] = [
     // [`crate::contract::event_kinds`] 的族表一起读回来。
     "task",
     "employee",
-    // 一条原则被声明：slug、载体路径与 sha256、门路径、检查方式、优先级。声明也是
-    // 事实——`principle_ledger_declared` 表从它重建，而不是只靠一次推进入口。
-    "principle_declared",
     // 密钥生命周期的三个动作：签发、轮换、吊销。聚合词 `key`，`step` 说是哪一个；
     // 公钥与指纹进载荷，私钥永远不进事件。
     "key",

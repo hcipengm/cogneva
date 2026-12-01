@@ -113,6 +113,14 @@ fn a_projection_names_a_rebuild_route_that_exists_and_a_config_row_says_why() {
                     ));
                 }
             }
+            CensusClass::Document { source } => {
+                if source.trim().is_empty() {
+                    unexplained.push(format!(
+                        "{}: 标成文档物化，却没说正本是哪一份文档",
+                        row.table
+                    ));
+                }
+            }
             CensusClass::Stream | CensusClass::Legacy { .. } => {}
         }
     }

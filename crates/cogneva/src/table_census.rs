@@ -15,6 +15,7 @@ pub fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
             CensusClass::Stream => "stream",
             CensusClass::Projection { .. } => "projection",
             CensusClass::Config { .. } => "config",
+            CensusClass::Document { .. } => "document",
             CensusClass::Legacy { .. } => {
                 legacy.push(row.table);
                 "legacy"
