@@ -193,11 +193,11 @@ fn a_task_in_the_turn_shows_its_three_cells_and_state() {
     // 键读契约里的声明（`INTENT_ID_KEY`）与写字面量是同一件事；判的是「挂上去了」。
     let assembly = read_repo(ASSEMBLY);
     assert!(
-        assembly.contains("\"intent_id\"") || assembly.contains("INTENT_ID_KEY"),
+        assembly.contains("\"intent_event\""),
         "{ASSEMBLY} 没把意图身份挂到这一轮的列表行上"
     );
     assert!(
-        events.contains("intentId:"),
+        events.contains("intentEventId:"),
         "{WEB_EVENTS} 没把帧里的意图身份读进界面形状"
     );
     assert!(

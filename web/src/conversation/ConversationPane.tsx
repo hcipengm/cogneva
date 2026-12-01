@@ -356,8 +356,8 @@ function TurnTasks({ rows }: { rows: TurnTaskRow[] }) {
             <p>
               {row.goal || row.taskId} —— {who}{where}，{state}
             </p>
-            {row.intentId && (
-              <p className="pl-2">来自意图 {row.intentId}</p>
+            {row.intentEventId && (
+              <p className="pl-2">来自意图 {row.intentEventId}</p>
             )}
             {item && (
               <div className="pl-2">

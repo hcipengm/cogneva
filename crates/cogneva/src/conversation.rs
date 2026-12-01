@@ -1618,7 +1618,7 @@ impl ConversationTurn for PlatformConversation {
             if let Some(sink) = self.intent_events.as_ref() {
                 let owner_identity = intent_identity.clone();
                 let mut handled = inbox_intents;
-                if let Some(identity) = intent_identity {
+                if let Some(identity) = intent_identity.clone() {
                     handled.push(identity);
                 }
                 if !handled.is_empty() {
@@ -1707,10 +1707,20 @@ impl ConversationTurn for PlatformConversation {
             // 「这一轮没派活」与「这个平台不在对话里显示任务」因此分得开。
             if let Ok(value) = answer.as_mut() {
                 if let Some(object) = value.as_object_mut() {
-                    let filed = match filed_tasks.lock() {
+                    let mut filed = match filed_tasks.lock() {
                         Ok(mut log) => std::mem::take(&mut *log),
                         Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
                     };
+                    if let Some(arrival) = intent_identity.as_deref() {
+                        for row in &mut filed {
+                            if let Some(object) = row.as_object_mut() {
+                                object.insert(
+                                    "intent_event".to_string(),
+                                    serde_json::Value::String(arrival.to_string()),
+                                );
+                            }
+                        }
+                    }
                     if !filed.is_empty() {
                         object.insert("tasks".to_string(), serde_json::Value::Array(filed));
                     }

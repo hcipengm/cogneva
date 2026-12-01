@@ -359,7 +359,7 @@ export interface TurnTaskRow {
   venue: string | null;
   assignedTo: string | null;
   /** 这一行是哪一句意图交出来的；没有意图的入口为 `null`。 */
-  intentId: string | null;
+  intentEventId: string | null;
   /**
    * 派活那一刻带着的三格；状态是那一瞬的 `未落`。任务图读回来的那份更新，
    * 界面优先用它——入队时的快照不是「做到哪」的答案。
@@ -679,7 +679,7 @@ export function normalizeChatFrame(
                     venue: typeof row.venue === 'string' ? row.venue : null,
                     assignedTo:
                       typeof row.assigned_to === 'string' ? row.assigned_to : null,
-                    intentId: typeof row.intent_id === 'string' ? row.intent_id : null,
+                    intentEventId: typeof row.intent_event === 'string' ? row.intent_event : null,
                     ledgerItem: frameLedgerItem(row.ledger_item),
                   }]
                 : []

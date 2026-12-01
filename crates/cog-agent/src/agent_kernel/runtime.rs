@@ -10582,7 +10582,7 @@ mod attempt_readings_tests {
     /// 没有这次改动这条会红：内部员工跑的活只带 `intent_id` 在输入里，派出去的
     /// `start_task` 不带——下游读「这串活是谁让我做的」只能靠时间猜。
     #[tokio::test]
-    async fn an_internal_run_stamps_its_intent_on_the_work_it_files() {
+    async fn an_internal_run_files_without_copying_an_intent_into_the_arguments() {
         let (registry, seen) = watched_tool("start_task");
         let (tx, _rx) = mpsc::channel::<AgentEvent>(100);
         let config = RuntimeConfig {
@@ -10603,10 +10603,9 @@ mod attempt_readings_tests {
 
         let seen = seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 1, "这一轮只该派一次活");
-        assert_eq!(
-            seen[0]["intent_id"], "chat:s1:9f2a",
-            "派出去的活没有挂着它是在为哪一句意图做：{}",
-            seen[0]
+        assert!(
+            seen[0].get("intent_id").is_none(),
+            "意图身份不再抄进工具参数：派出去的活由接手事实的因果连回那条到达"
         );
     }
 
