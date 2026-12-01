@@ -56,15 +56,18 @@ pub fn message_event(
     artifact: Option<&str>,
     at: DateTime<Utc>,
 ) -> crate::FactEvent {
-    let mut event = crate::FactEvent::new(crate::EventPayload::MessageSent {
-        from: from.to_string(),
-        to: to.to_string(),
-        kind: kind.to_string(),
-        text: text.to_string(),
-        session: session.map(str::to_string),
-        causation: causation.map(str::to_string),
-        artifact: artifact.map(str::to_string),
-    });
+    let mut event = crate::FactEvent::new(crate::EventPayload::MessageSent(
+        crate::contract::event_message::MessageFact {
+            from: from.to_string(),
+            to: to.to_string(),
+            kind: kind.to_string(),
+            text: text.to_string(),
+            session: session.map(str::to_string),
+            causation: causation.map(str::to_string),
+            artifact: artifact.map(str::to_string),
+            at,
+        },
+    ));
     event.at = Some(at);
     event
 }

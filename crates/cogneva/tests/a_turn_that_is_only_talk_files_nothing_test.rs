@@ -48,11 +48,8 @@ impl cog_core::EventStore for RecordingIntents {
             cog_core::EventPayload::IntentRecorded(row) => {
                 self.rows.lock().unwrap().push(row);
             }
-            cog_core::EventPayload::IntentTriaged {
-                identity,
-                task_id,
-                actor,
-            } => {
+            cog_core::EventPayload::IntentTriaged(fact) => {
+                let (identity, task_id, actor) = (fact.identity, fact.task_id, fact.actor);
                 self.triaged
                     .lock()
                     .unwrap()

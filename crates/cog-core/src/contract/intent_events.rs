@@ -135,6 +135,19 @@ impl IntentRow {
     }
 }
 
+/// 一句意图已经有人接手（或判成「只是话」）的载荷。
+///
+/// 载荷里只有接手的任务；`identity` 是信封的 subject，`actor` 是信封的 actor，
+/// 两者都不进 `attributes`。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct IntentTriagedFact {
+    pub task_id: String,
+    #[serde(skip)]
+    pub identity: String,
+    #[serde(skip)]
+    pub actor: String,
+}
+
 /// 一条意图事件的 id：由身份派生，26 位。
 ///
 /// 派生而不是现发：同一轮里别的事实（附件、工具调用、回答）要在意图事件**落下
@@ -205,11 +218,12 @@ pub fn intent_triaged_events(
     identities
         .iter()
         .map(|identity| {
-            let mut event = crate::FactEvent::new(crate::EventPayload::IntentTriaged {
-                identity: identity.clone(),
-                task_id: task_id.to_string(),
-                actor: actor.to_string(),
-            });
+            let mut event =
+                crate::FactEvent::new(crate::EventPayload::IntentTriaged(IntentTriagedFact {
+                    identity: identity.clone(),
+                    task_id: task_id.to_string(),
+                    actor: actor.to_string(),
+                }));
             event.at = Some(at);
             event
         })

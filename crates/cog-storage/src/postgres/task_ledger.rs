@@ -566,11 +566,11 @@ pub(crate) async fn save_definition(
     // 载荷带**整条定义**，不是摘要：删掉 `task_defined` 表之后，只有这一条能把
     // 那一行逐字节拼回来。带上 `rev` 与 `workspace_id` 是因为表里这两列不在
     // `Task` 上。
-    let payload = cog_core::EventPayload::TaskDefined {
+    let payload = cog_core::EventPayload::TaskDefined(cog_core::types::task::TaskDefinedFact {
         task: Box::new(task.clone()),
         rev: next_rev,
         workspace_id: workspace_id.to_string(),
-    };
+    });
     let fields = payload.envelope(&definition_event_id(&task.id, next_rev), "storage");
     super::event_log::append_on(conn, &fields, at).await?;
     Ok(next_rev)

@@ -42,21 +42,23 @@ async fn a_definition_and_a_lease_read_back_from_the_stream() {
         .with_cells(item.terminal.clone(), item.now.clone(), item.gap.clone());
     stream
         .append(cog_core::FactEvent::new(
-            cog_core::EventPayload::TaskDefined {
+            cog_core::EventPayload::TaskDefined(cog_core::types::task::TaskDefinedFact {
                 task: Box::new(task),
                 rev: 1,
                 workspace_id: "ws-1".into(),
-            },
+            }),
         ))
         .await
         .expect("the definition is written");
 
-    let mut lease = cog_core::FactEvent::new(cog_core::EventPayload::TaskLeased {
-        task_id: "t-1".into(),
-        owner: "employee:7".into(),
-        expires_at: chrono::Utc::now(),
-        actor: "store".into(),
-    });
+    let mut lease = cog_core::FactEvent::new(cog_core::EventPayload::TaskLeased(
+        cog_core::types::task::TaskLeasedFact {
+            task_id: "t-1".into(),
+            owner: "employee:7".into(),
+            expires_at: chrono::Utc::now(),
+            actor: "store".into(),
+        },
+    ));
     lease.event_id = Some("L0000000000000000000000001".into());
     stream.append(lease).await.expect("the lease is written");
 
@@ -84,11 +86,11 @@ async fn a_definition_and_a_lease_read_back_from_the_stream() {
         );
     stream
         .append(cog_core::FactEvent::new(
-            cog_core::EventPayload::TaskDefined {
+            cog_core::EventPayload::TaskDefined(cog_core::types::task::TaskDefinedFact {
                 task: Box::new(revised),
                 rev: 2,
                 workspace_id: "ws-1".into(),
-            },
+            }),
         ))
         .await
         .expect("the revision is written");
@@ -103,13 +105,13 @@ async fn a_definition_and_a_lease_read_back_from_the_stream() {
     // 改终态是另一条事实（带理由）：只读定义会把修订前的判据答给读者。
     stream
         .append(cog_core::FactEvent::new(
-            cog_core::EventPayload::TerminalRevised {
+            cog_core::EventPayload::TerminalRevised(cog_core::types::task::TerminalRevisedFact {
                 item_id: "S1".into(),
                 previous: "到了".into(),
                 terminal: "到了，且门也在".into(),
                 reason: "判据写宽了".into(),
                 actor: "owner".into(),
-            },
+            }),
         ))
         .await
         .expect("the revision is written");

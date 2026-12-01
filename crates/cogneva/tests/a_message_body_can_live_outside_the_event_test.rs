@@ -9,7 +9,7 @@
 use crate::common::routes::repo_root;
 
 fn message(artifact: Option<&str>) -> cog_core::EventPayload {
-    cog_core::EventPayload::MessageSent {
+    cog_core::EventPayload::MessageSent(cog_core::contract::event_message::MessageFact {
         from: "employee:1".into(),
         to: "employee:2".into(),
         kind: "answer".into(),
@@ -17,7 +17,8 @@ fn message(artifact: Option<&str>) -> cog_core::EventPayload {
         session: None,
         causation: None,
         artifact: artifact.map(str::to_string),
-    }
+        at: chrono::Utc::now(),
+    })
 }
 
 #[test]
@@ -29,16 +30,18 @@ fn two_externalised_messages_do_not_share_an_idempotency_key() {
         a.idempotency_key != b.idempotency_key,
         "正文外置时幂等键仍拿空串算：两条不同的消息会撞成一条"
     );
-    let inline = cog_core::EventPayload::MessageSent {
-        from: "employee:1".into(),
-        to: "employee:2".into(),
-        kind: "answer".into(),
-        text: "改好了".into(),
-        session: None,
-        causation: None,
-        artifact: None,
-    }
-    .envelope("e-3", "writer");
+    let inline =
+        cog_core::EventPayload::MessageSent(cog_core::contract::event_message::MessageFact {
+            from: "employee:1".into(),
+            to: "employee:2".into(),
+            kind: "answer".into(),
+            text: "改好了".into(),
+            session: None,
+            causation: None,
+            artifact: None,
+            at: chrono::Utc::now(),
+        })
+        .envelope("e-3", "writer");
     assert!(inline.idempotency_key != a.idempotency_key);
 }
 

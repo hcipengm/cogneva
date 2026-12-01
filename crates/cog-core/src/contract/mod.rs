@@ -24,6 +24,7 @@ pub mod event_id;
 pub mod event_kinds;
 pub use event_kinds::STORAGE_PRESSURE_KIND;
 pub mod event_log;
+pub mod event_message;
 pub mod event_payload;
 pub mod evolution_admin;
 pub mod face_registry;
