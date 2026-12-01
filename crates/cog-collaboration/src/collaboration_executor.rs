@@ -1732,7 +1732,7 @@ impl CollaborationExecutor {
             // 不写——写一个空壳 `origin` 会让「没人说过是谁提的」与「有人说了、
             // 但那句话里没有身份」在读数上同形。
             let origin = match reader {
-                Some(reader) => match reader.by_identity(&item.id).await {
+                Some(reader) => match reader.by_event_id(&item.id).await {
                     Ok(Some(row)) => Some(Self::origin_of(&row)),
                     Ok(None) => None,
                     Err(e) => {
@@ -1761,12 +1761,8 @@ impl CollaborationExecutor {
                     task.input = serde_json::json!({});
                 }
                 if let Some(obj) = task.input.as_object_mut() {
-                    // 这条任务是从哪条意图派生的：收件台靠它判「处理过没有」。
-                    // 待办的 id 就是意图的身份（planner 按 `identity` 命名）。
-                    obj.insert(
-                        cog_core::contract::intent_events::INTENT_ID_KEY.to_string(),
-                        serde_json::Value::String(item.id.clone()),
-                    );
+                    // 这条任务是谁提的。它与意图的因果关系由接手事实
+                    // （`intent_triaged.causation`）回答，不在输入里再抄一个 id。
                     if let Some(origin) = origin.clone() {
                         obj.insert("origin".to_string(), origin);
                     }
@@ -2204,19 +2200,14 @@ mod tests {
             async fn undispatched(&self, _limit: i64) -> SFResult<Vec<cog_core::IntentRow>> {
                 Ok(vec![self.0.clone()])
             }
-            async fn by_identity(&self, identity: &str) -> SFResult<Option<cog_core::IntentRow>> {
-                Ok((self.0.identity == identity).then(|| self.0.clone()))
+            async fn by_event_id(&self, event_id: &str) -> SFResult<Option<cog_core::IntentRow>> {
+                Ok((self.0.event_id == event_id).then(|| self.0.clone()))
             }
         }
 
-        let row = cog_core::IntentRow::new(
-            "chat",
-            "t1",
-            "owner-1",
-            "employee-3",
-            "把界改成实测的",
-            None,
-        );
+        let mut row =
+            cog_core::IntentRow::new("chat", "owner-1", "employee-3", "把界改成实测的", None);
+        row.event_id = "t1".into();
         let reader: Arc<dyn cog_core::IntentReader> = Arc::new(OneRow(row));
         let spec = |id: &str| crate::squad::pge::types::TaskSpec {
             id: id.into(),

@@ -22,17 +22,17 @@ const TRIAGED: &str = "intent_triaged";
 
 /// 还没有接手的那几条，按到达次序。
 ///
-/// 「接手过没有」有两个成立的读法，两种都算：一条 `intent_triaged` 事件（分诊那条路
-/// 写下的），或者一条任务行的 `intent_id` 就是这条身份（planner 派生出待办时写下的）。
-/// 只认其中一种的时候，另一条路上已经做掉的活会在收件台上永远压着——2026-11-24
-/// 两条线合流时就撞在这里。`task_defined.intent_id` 是生成列（迁移 127），带条件索引。
+/// 「接手过没有」只有一个成立的读法：有事实的因果指向这条到达的 `event_id`。
+///
+/// 接手（`intent_triaged`）与派活（`task_defined`）都把 `causation_id` 指回它；
+/// 一句话没有独立身份，它的键就是这条到达事件。
 const UNDISPATCHED: &str = "\
-SELECT i.subject_id, i.attributes, i.at \
+SELECT i.event_id, i.attributes, i.at \
   FROM cogneva_event i \
  WHERE i.kind = 'intent_received' \
    AND NOT EXISTS (SELECT 1 FROM cogneva_event t \
-                    WHERE t.kind = 'intent_triaged' AND t.subject_id = i.subject_id) \
-   AND NOT EXISTS (SELECT 1 FROM task_defined d WHERE d.intent_id = i.subject_id) \
+                    WHERE t.causation_id = i.event_id \
+                      AND t.kind IN ('intent_triaged', 'task_defined')) \
  ORDER BY i.at ASC, i.event_id ASC \
  LIMIT $1";
 
@@ -52,7 +52,7 @@ impl IntentEventStore {
 const ONE_INTENT: &str = "\
 SELECT i.attributes, i.at \
   FROM cogneva_event i \
- WHERE i.kind = 'intent_received' AND i.subject_id = $1 \
+ WHERE i.kind = 'intent_received' AND i.event_id = $1 \
  ORDER BY i.at ASC, i.event_id ASC \
  LIMIT 1";
 
@@ -66,8 +66,8 @@ impl IntentReader for IntentEventStore {
             .map_err(|e| SFError::Database(format!("read undispatched intents: {e}")))?;
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
-            let identity: String = row
-                .try_get("subject_id")
+            let event_id: String = row
+                .try_get("event_id")
                 .map_err(|e| SFError::Database(format!("intent row: {e}")))?;
             // 信封的列是 TEXT（约束只保证里面是 JSON 对象），与其它读事件流的
             // store 一样在 Rust 里解码。
@@ -78,7 +78,7 @@ impl IntentReader for IntentEventStore {
                 Ok(value) => value,
                 Err(e) => {
                     tracing::warn!(
-                        identity = %identity,
+                        event_id = %event_id,
                         error = %e,
                         "an intent row's attributes do not decode; it is left alone"
                     );
@@ -90,10 +90,10 @@ impl IntentReader for IntentEventStore {
                 .map_err(|e| SFError::Database(format!("intent row: {e}")))?;
             // 一行读不成意图（没有原文）时跳过并点名，而不是把它读成一条空话：
             // 空话会被派成一条谁也说不清要做什么的待办。
-            match IntentRow::from_attributes(identity.clone(), &attributes, at) {
+            match IntentRow::from_attributes(event_id.clone(), &attributes, at) {
                 Some(row) => out.push(row),
                 None => tracing::warn!(
-                    identity = %identity,
+                    event_id = %event_id,
                     "an intent row carries no text; it cannot become work and is left alone"
                 ),
             }
@@ -101,9 +101,9 @@ impl IntentReader for IntentEventStore {
         Ok(out)
     }
 
-    async fn by_identity(&self, identity: &str) -> SFResult<Option<IntentRow>> {
+    async fn by_event_id(&self, event_id: &str) -> SFResult<Option<IntentRow>> {
         let row = sqlx::query(ONE_INTENT)
-            .bind(identity)
+            .bind(event_id)
             .fetch_optional(&self.pool)
             .await
             .map_err(|e| SFError::Database(format!("read one intent: {e}")))?;
@@ -119,12 +119,12 @@ impl IntentReader for IntentEventStore {
         let attributes: serde_json::Value = match serde_json::from_str(&attributes_text) {
             Ok(value) => value,
             Err(e) => {
-                tracing::warn!(identity = %identity, error = %e, "an intent row's attributes do not decode");
+                tracing::warn!(event_id = %event_id, error = %e, "an intent row's attributes do not decode");
                 return Ok(None);
             }
         };
         Ok(IntentRow::from_attributes(
-            identity.to_string(),
+            event_id.to_string(),
             &attributes,
             at,
         ))
@@ -139,9 +139,8 @@ mod tests {
     /// 到达那条挡住（`ON CONFLICT (writer, idempotency_key)`）。
     #[test]
     fn the_two_events_do_not_share_an_idempotency_key() {
-        let identity = "chat:s1:9f2a";
-        assert_eq!(identity, "chat:s1:9f2a");
-        assert_ne!(identity, format!("{identity}:triaged"));
+        let arrival = "01ARRIVAL00000000000000001";
+        assert_ne!(arrival, format!("{arrival}:triaged"));
     }
 
     /// 闭集里必须有这两个 kind，否则两条写入口在信封检查处就被拒。

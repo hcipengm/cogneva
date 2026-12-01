@@ -16,7 +16,9 @@
 use chrono::{DateTime, Utc};
 
 use crate::contract::STORAGE_PRESSURE_KIND;
-use crate::{ChangeCandidate, EnvelopeFields, IntentRow, LlmCall, RoundOpened, ToolCallEvent};
+#[cfg(test)]
+use crate::ChangeCandidate;
+use crate::{EnvelopeFields, IntentRow, LlmCall, RoundOpened, ToolCallEvent};
 
 /// 这条事件是什么。
 ///
@@ -309,7 +311,11 @@ impl EventPayload {
             unit_of_work: parts.unit_of_work,
             step: parts.step,
             outcome: parts.outcome,
-            idempotency_key: parts.idempotency_key,
+            idempotency_key: if parts.idempotency_key.is_empty() {
+                event_id.to_string()
+            } else {
+                parts.idempotency_key
+            },
             causation_id: self.causation(),
             batch_id: self.batch(),
             session_id: self.session(),
@@ -390,32 +396,42 @@ impl EventPayload {
                     .to_string(),
             },
             EventPayload::IntentRecorded(row) => Parts {
-                subject_kind: "intent".into(),
-                subject_id: row.identity.clone(),
-                unit_of_work: row.identity.clone(),
+                subject_kind: "agent".into(),
+                subject_id: row.said_by.clone(),
+                unit_of_work: row.said_by.clone(),
                 step: "received".into(),
                 outcome: "ok".into(),
-                idempotency_key: row.idempotency_key(),
-                actor: if row.said_by.is_empty() {
-                    "unknown".into()
-                } else {
-                    row.said_by.clone()
-                },
+                // 调用方给的幂等键；没有就回退到事件 id，等于不去重。
+                idempotency_key: row.idempotency_key.clone().unwrap_or_default(),
+                actor: row.said_by.clone(),
                 scope: "intent".into(),
                 attributes: row.attributes().to_string(),
             },
             EventPayload::IntentTriaged(fact) => Parts {
-                subject_kind: "intent".into(),
-                subject_id: fact.identity.clone(),
-                unit_of_work: fact.identity.clone(),
+                subject_kind: if fact.task_id.is_empty() {
+                    "event"
+                } else {
+                    "task"
+                }
+                .into(),
+                subject_id: if fact.task_id.is_empty() {
+                    fact.causation.clone().unwrap_or_default()
+                } else {
+                    fact.task_id.clone()
+                },
+                unit_of_work: if fact.task_id.is_empty() {
+                    fact.causation.clone().unwrap_or_default()
+                } else {
+                    fact.task_id.clone()
+                },
                 step: "triaged".into(),
                 outcome: "ok".into(),
-                idempotency_key: format!("{}:triaged", fact.identity),
-                actor: if fact.actor.is_empty() {
-                    "unknown".into()
-                } else {
-                    fact.actor.clone()
-                },
+                idempotency_key: format!(
+                    "{}:triaged:{}",
+                    fact.task_id,
+                    fact.causation.clone().unwrap_or_default()
+                ),
+                actor: fact.actor.clone(),
                 scope: "intent".into(),
                 attributes: serde_json::to_value(fact)
                     .expect("IntentTriagedFact is serializable")
@@ -1177,15 +1193,14 @@ mod tests {
             }),
             EventPayload::IntentRecorded(IntentRow::new(
                 "chat",
-                "id-1",
                 "alice",
                 "employee:7",
                 "改掉",
                 None,
             )),
             EventPayload::IntentTriaged(crate::contract::intent_events::IntentTriagedFact {
-                identity: "id-1".into(),
                 task_id: String::new(),
+                causation: Some("id-1".into()),
                 actor: "conversation:no-work".into(),
             }),
             EventPayload::TaskDefined(crate::types::task::TaskDefinedFact {

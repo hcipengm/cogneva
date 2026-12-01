@@ -17,7 +17,7 @@
 mod common;
 
 use cog_core::contract::intent_events::{IntentReader, IntentRow};
-use cog_core::{StateBackend, Task, TaskType};
+use cog_core::StateBackend;
 use cog_storage::postgres::intent_events::IntentEventStore;
 
 const WORKSPACE: &str = "probe-intent-desk";
@@ -51,25 +51,18 @@ async fn an_intent_stops_being_undispatched_once_a_task_carries_its_identity() {
         cog_storage::postgres::event_log::EventLogStore::new(pool.clone(), WORKSPACE),
     );
     let desk = IntentEventStore::new(pool.clone());
-    let row = IntentRow {
-        identity: "chat:session-7:3f2a".into(),
-        source: "chat".into(),
-        said_by: "owner".into(),
-        addressed_to: String::new(),
-        text: "把编不过的那三个 crate 修好".into(),
-        parent: None,
-        session: None,
-        model_text: None,
-        at: chrono::Utc::now(),
-    };
-    let identity = row.identity.clone();
+    let mut row = IntentRow::new("chat", "owner", "", "把编不过的那三个 crate 修好", None);
+    row.event_id = "01INTENTRECEIPT000000000001".into();
+    // 调用方给的幂等键：重投落在同一行。
+    row.idempotency_key = Some("chat:session-7:3f2a".into());
+    let arrival = row.event_id.clone();
 
     stream
-        .append(cog_core::intent_received_event(&row))
+        .append(cog_core::intent_received_event(&row, &arrival))
         .await
         .expect("意图落成一行");
     stream
-        .append(cog_core::intent_received_event(&row))
+        .append(cog_core::intent_received_event(&row, &arrival))
         .await
         .expect("重投不该报错");
 
@@ -79,54 +72,40 @@ async fn an_intent_stops_being_undispatched_once_a_task_carries_its_identity() {
         1,
         "同一句意图重投之后收件台上不止一条：{open:?}"
     );
-    assert_eq!(open[0].identity, identity);
+    assert_eq!(open[0].event_id, arrival);
     assert_eq!(open[0].text, row.text, "读回来的原文与写进去的不是同一段");
 
-    // 派生的那一条任务：输入的写法与协作那一侧一致（`INTENT_ID_KEY`）。
-    let mut task = Task::new(identity.clone(), TaskType::DagNode, serde_json::json!({}));
-    task.input
-        .as_object_mut()
-        .expect("input 是一个对象")
-        .insert(
-            cog_core::contract::intent_events::INTENT_ID_KEY.to_string(),
-            serde_json::Value::String(identity.clone()),
-        );
-    backend
-        .dag_set_task(WORKSPACE, &identity, &task)
-        .await
-        .expect("派生的任务写进任务存储");
+    // 派活：一条因果指向这条到达的事实把它从收件台拿走。
+    for event in cog_core::intent_triaged_events(
+        std::slice::from_ref(&arrival),
+        "task-1",
+        "conversation",
+        chrono::Utc::now(),
+    ) {
+        stream.append(event).await.expect("接手事件写进去");
+    }
 
     let after = desk.undispatched(64).await.expect("再读一次收件台");
     assert!(
         after.is_empty(),
-        "任务行已经带着 {identity} 的意图身份，收件台上却还有：{after:?}"
+        "已经有一条接手事实指着 {arrival}，收件台上却还有：{after:?}"
     );
 
-    // 另一条意图不受影响：收件台是按身份逐条回答的，不是「有任务就全清」。
-    let other = IntentRow {
-        identity: "chat:session-7:9c11".into(),
-        source: "chat".into(),
-        said_by: "owner".into(),
-        addressed_to: String::new(),
-        text: "再看一眼告警面".into(),
-        parent: None,
-        session: None,
-        model_text: None,
-        at: chrono::Utc::now(),
-    };
+    // 另一条意图不受影响：收件台是按到达事件逐条回答的，不是「有任务就全清」。
+    let mut other = IntentRow::new("chat", "owner", "", "再看一眼告警面", None);
+    other.event_id = "01INTENTRECEIPT000000000002".into();
+    let other_arrival = other.event_id.clone();
     stream
-        .append(cog_core::intent_received_event(&other))
+        .append(cog_core::intent_received_event(&other, &other_arrival))
         .await
         .expect("第二条意图");
     let rest = desk.undispatched(64).await.expect("读剩下的");
-    assert_eq!(rest.len(), 1, "派生一条任务把别的意图也清掉了：{rest:?}");
+    assert_eq!(rest.len(), 1, "派出一条任务把别的意图也清掉了：{rest:?}");
     assert_eq!(rest[0].text, other.text);
 
-    // 另一条路上做掉的活也离开收件台：分诊写下的是一条 `intent_triaged` 事件，
-    // 没有任务行。只认任务行的那一版会把它永远压在收件台上。
     for event in cog_core::intent_triaged_events(
-        std::slice::from_ref(&other.identity),
-        "chat-intents-1",
+        std::slice::from_ref(&other_arrival),
+        "",
         "watcher",
         chrono::Utc::now(),
     ) {

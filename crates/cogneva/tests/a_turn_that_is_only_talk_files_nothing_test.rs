@@ -49,11 +49,12 @@ impl cog_core::EventStore for RecordingIntents {
                 self.rows.lock().unwrap().push(row);
             }
             cog_core::EventPayload::IntentTriaged(fact) => {
-                let (identity, task_id, actor) = (fact.identity, fact.task_id, fact.actor);
-                self.triaged
-                    .lock()
-                    .unwrap()
-                    .push((vec![identity], task_id, actor));
+                let (arrival, task_id, actor) = (
+                    fact.causation.into_iter().collect(),
+                    fact.task_id,
+                    fact.actor,
+                );
+                self.triaged.lock().unwrap().push((arrival, task_id, actor));
             }
             _ => {}
         }
@@ -228,11 +229,16 @@ async fn a_turn_that_is_only_talk_files_nothing_and_buys_no_second_call() {
         !rows[0].addressed_to.is_empty(),
         "意图没有收件人：不知道这句话是说给哪个员工的"
     );
+    let arrival = rows[0].event_id.clone();
     drop(rows);
 
     let triaged = intents.triaged.lock().unwrap();
     assert_eq!(triaged.len(), 1, "这一句没有被标成接手过");
-    assert_eq!(triaged[0].0.len(), 1);
+    assert_eq!(
+        triaged[0].0,
+        vec![arrival],
+        "接手事实的因果必须指向这条到达事件"
+    );
     assert_eq!(
         triaged[0].1, "",
         "没有任务时写了一个编出来的任务号：读面会去反查一条不存在的行"

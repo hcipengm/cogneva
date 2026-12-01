@@ -671,18 +671,24 @@ async fn hand_over(
     // 知道它是从会话里说出来的还是检索找到的。落不进去不挡交接——交接是另一条
     // 路，丢的是「这条发现被看见过」的那一行，而它会在 census 之外只留一条 warn。
     if let Some(desk) = desk {
-        let row = IntentRow {
-            identity: format!("outward:{}", task_id_for(&item.url)),
-            source: source.name.clone(),
-            said_by: String::new(),
-            addressed_to: String::new(),
-            text: goal_for(source, item),
-            parent: Some(item.url.clone()),
-            session: None,
-            model_text: None,
-            at: chrono::Utc::now(),
-        };
-        if let Err(e) = desk.append(cog_core::intent_received_event(&row)).await {
+        let mut row = IntentRow::new(
+            source.name.clone(),
+            source.name.clone(),
+            "",
+            goal_for(source, item),
+            Some(item.url.clone()),
+        );
+        // 同样的来源与 url 重投落在同一行：这是调用方给的幂等键，不是身份。
+        row.idempotency_key = Some(format!(
+            "outward:{}:{}",
+            source.name,
+            task_id_for(&item.url)
+        ));
+        let event_id = desk.next_event_id();
+        if let Err(e) = desk
+            .append(cog_core::intent_received_event(&row, &event_id))
+            .await
+        {
             warn!(
                 source = %source.name,
                 url = %item.url,
@@ -1297,10 +1303,10 @@ mod tests {
         let rows = recording.0.lock().unwrap();
         assert_eq!(rows.len(), 2, "每一次发现都该落一行：{rows:?}");
         assert_eq!(rows[0].source, "ai-news");
-        assert_eq!(rows[0].identity, rows[1].identity);
+        assert_eq!(rows[0].idempotency_key, rows[1].idempotency_key);
         assert_eq!(
-            rows[0].identity,
-            format!("outward:{}", task_id_for(&item.url))
+            rows[0].idempotency_key.as_deref(),
+            Some(format!("outward:ai-news:{}", task_id_for(&item.url)).as_str())
         );
         assert!(rows[0].text.contains("https://example.com/paper"));
         assert_eq!(rows[0].parent.as_deref(), Some(item.url.as_str()));

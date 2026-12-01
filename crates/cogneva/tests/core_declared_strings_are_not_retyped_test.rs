@@ -90,12 +90,6 @@ const EXEMPT: &[Exemption] = &[
          同形不同物：前者是命令行上的一个词，后者是任务号的开头",
     ),
     Exemption::new(
-        "crates/cog-reflection/src/signal_watcher.rs",
-        "intent_id",
-        "那里的 intent 是一条信号意图的 id；账上派生的那条待办用的是 `INTENT_ID_KEY`，\
-         两件事同名不同物",
-    ),
-    Exemption::new(
         "crates/cog-agent/src/agent_kernel/runtime.rs",
         "guardrail_blocked",
         "错误载荷里的布尔字段名与错误分类标签，不是拼进 reason 文本的那个前缀；\
