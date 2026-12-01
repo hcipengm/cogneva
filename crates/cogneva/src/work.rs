@@ -403,7 +403,7 @@ async fn run(request: Request) -> Result<(), Box<dyn Error>> {
             )?;
             let accepted = submit(&door, &body).await?;
             let goal_id = accepted
-                .get("message_id")
+                .get("goal_id")
                 .and_then(|v| v.as_str())
                 .unwrap_or("-");
             match await_row(&*backend, workspace, &task).await? {

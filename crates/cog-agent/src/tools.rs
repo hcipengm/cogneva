@@ -4403,9 +4403,22 @@ pub mod builtins {
                             text.trim()
                         )));
                     }
+                    let door_reply = serde_json::from_str::<serde_json::Value>(&text)
+                        .unwrap_or_else(|e| {
+                            tracing::warn!(
+                                error = %e,
+                                "the door's receipt is not JSON; the filed goal id is the fallback"
+                            );
+                            serde_json::Value::Null
+                        });
+                    let goal_id = door_reply
+                        .get("goal_id")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| filed.goal_id.clone());
                     tracing::info!(
                         caller = filed.filed_by.as_deref().unwrap_or("-"),
-                        goal_id = %filed.goal_id,
+                        goal_id = %goal_id,
                         task_id = %filed.task_id,
                         assignee = filed.assignee().unwrap_or("-"),
                         venue = filed.venue.as_deref().unwrap_or("-"),
@@ -4414,7 +4427,7 @@ pub mod builtins {
                     let mut receipt = serde_json::json!({
                         "filed": true,
                         "task_id": filed.task_id,
-                        "goal_id": filed.goal_id,
+                        "goal_id": goal_id,
                         "venue": filed.venue,
                         "assigned_to": filed.assignee(),
                         "filed_by": filed.filed_by,
