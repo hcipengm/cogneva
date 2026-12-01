@@ -4080,6 +4080,14 @@ fn dispatch_handler(
                             text.trim()
                         )));
                     }
+                    // 根行由门落：`goal_id` 就是它铸的根任务 id，回执里带回来。
+                    let accepted: serde_json::Value =
+                        serde_json::from_slice(&response.body).unwrap_or_default();
+                    let goal_id = accepted
+                        .get("goal_id")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string)
+                        .unwrap_or(goal_id);
                     return Ok(serde_json::json!({
                         "goal_id": goal_id,
                         "task_ids": ids,

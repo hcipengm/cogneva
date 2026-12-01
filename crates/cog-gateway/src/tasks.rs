@@ -95,28 +95,11 @@ async fn record_task_op(_state: &GatewayState, _op: &str) {
 
 #[derive(Debug, Deserialize)]
 pub struct CreateTaskRequest {
-    #[serde(default)]
-    pub goal_id: Option<String>,
-    /// The work to do: a short title line, then any details.
-    ///
-    /// 目标就是根任务：交上来的行里第一条的终态就是那句话。字段留着只为
-    /// 还没切过来的调用方；空串时门读第一条任务的终态。
-    ///
-    /// The first line becomes the landing commit's subject, so it has to read
-    /// as a title -- one line, at most 50 characters, ending on a word
-    /// boundary, and carrying whatever tells this work apart from the changes
-    /// before it. A blank line and the details follow; the landing writes the
-    /// whole goal into the commit body verbatim. A goal submitted as one long
-    /// sentence still lands, but its header has to be shortened, and the part
-    /// that did not fit is only a scroll below rather than on the first line.
-    #[serde(default)]
-    pub goal: String,
     /// 交上来的就是事件流里的那份 `Task`：没有第二种交活格式。
     #[serde(default)]
     pub tasks: Option<Vec<Task>>,
     #[serde(default)]
     pub workspace_id: String,
-    pub priority: Option<i32>,
     /// What this submission is: a goal to be planned, or a task to be carried
     /// out as given. It is declared by the submitter, never inferred from who
     /// sent it -- the owner's own input takes this same field with the same
@@ -207,7 +190,7 @@ pub struct CreateTaskResponse {
     pub goal: String,
     pub task_count: usize,
     pub task_ids: Vec<String>,
-    pub message_id: Option<String>,
+    pub goal_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -223,7 +206,7 @@ pub struct FailTaskRequest {
 /// `/api/v1/tasks/list` 与 `/api/v1/tasks/graph` 的过滤参数。不带 query 时与从前逐字相同。
 #[derive(Debug, Deserialize, Default)]
 pub struct TaskQuery {
-    /// 只看这一个 goal 下的任务。值就是提交响应里的 `message_id`；占位任务与它分解出的
+    /// 只看这一个 goal 下的任务。值就是提交响应里的 `goal_id`；占位任务与它分解出的
     /// 子任务带同一个值，所以按它过滤能拿到一次提交的全貌。
     pub goal_id: Option<String>,
     /// 只看这个执行者手上的（或声明给它的）任务。
@@ -489,7 +472,13 @@ fn estimate_goal_tokens(req: &CreateTaskRequest) -> u64 {
         .as_ref()
         .map(|items| items.iter().map(|item| item.input.to_string().len()).sum())
         .unwrap_or(0);
-    estimated_goal_tokens(&req.goal, payload_chars)
+    let goal = req
+        .tasks
+        .as_ref()
+        .and_then(|items| items.first())
+        .map(|task| task.terminal.as_str())
+        .unwrap_or_default();
+    estimated_goal_tokens(goal, payload_chars)
 }
 
 /// 上面那条估算规则本身，按「一句话 + 它带的载荷有多长」取。
@@ -661,6 +650,12 @@ fn submitted_tasks(
     goal_id: &str,
     submitted_by: Option<&str>,
 ) -> Result<Vec<Task>, ApiError> {
+    let goal_text = req
+        .tasks
+        .as_ref()
+        .and_then(|items| items.first())
+        .map(|task| task.terminal.clone())
+        .unwrap_or_default();
     let mut rows: Vec<Task> = Vec::new();
     for task in req.tasks.clone().unwrap_or_default() {
         let mut task = task.seal_for_submission().map_err(ApiError::bad_request)?;
@@ -703,11 +698,12 @@ fn submitted_tasks(
         task.settle_deliverable();
         rows.push(task);
     }
-    if rows.is_empty() {
-        let mut goal_row = Task::goal_row(goal_id, &req.goal);
-        goal_row.workspace_id = Some(req.workspace_id.clone());
-        rows.push(goal_row);
-    }
+    // 门每组都落一条根行：`goal_id` 就是它的 `task_id`，不是第四个 id。
+    // 放在末尾，提交的行保持提交者给的顺序。
+    let mut goal_row = Task::goal_row(goal_id, &goal_text);
+    goal_row.workspace_id = Some(req.workspace_id.clone());
+    goal_row.submitted_by = submitted_by.map(str::to_string);
+    rows.push(goal_row);
     Ok(rows)
 }
 
@@ -716,10 +712,7 @@ pub async fn create_task_handler(
     claims: Option<axum::Extension<cog_core::Claims>>,
     Json(req): Json<CreateTaskRequest>,
 ) -> Result<(StatusCode, Json<CreateTaskResponse>), ApiError> {
-    let goal_id = req
-        .goal_id
-        .clone()
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let goal_id = uuid::Uuid::new_v4().to_string();
 
     // 审计 3.4：workspace 级资源隔离 —— 认证用户只能向自己所属的 workspace 提交。
     if let Some(axum::Extension(c)) = claims.as_ref() {
@@ -844,16 +837,11 @@ pub async fn create_task_handler(
     // 双副本验证时两次裸 goal 提交均 408 丢任务）。改为立即 202 受理、
     // 后台 spawn 完成分解+注入，客户端按 goal_id 轮询任务图。
     let orchestrator = state.orchestrator.clone();
-    // 目标就是根任务：调用方还在 `goal` 里交那句话时用它；不交时，第一条任务的
-    // 终态就是那句话。门不再要求第二份「目标原文」。
-    let goal = if req.goal.trim().is_empty() {
-        tasks
-            .first()
-            .map(|task| task.terminal.clone())
-            .unwrap_or_default()
-    } else {
-        req.goal.clone()
-    };
+    // 目标就是根任务：第一条任务的终态就是那句话。
+    let goal = tasks
+        .first()
+        .map(|task| task.terminal.clone())
+        .unwrap_or_default();
     let spawn_goal_id = goal_id.clone();
     let spawn_goal = goal.clone();
     tokio::spawn(async move {
@@ -878,7 +866,7 @@ pub async fn create_task_handler(
             goal,
             task_count: 0,
             task_ids: Vec::new(),
-            message_id: Some(goal_id),
+            goal_id: Some(goal_id),
         }),
     ))
 }
@@ -2756,11 +2744,8 @@ mod tests {
     #[test]
     fn a_bare_goal_carries_its_id_onto_a_row_so_the_client_can_poll_it() {
         let req = CreateTaskRequest {
-            goal_id: Some("goal-1".into()),
-            goal: "do the thing".into(),
             tasks: None,
             workspace_id: "ws".into(),
-            priority: None,
             intent_kind: IntentKind::Goal,
         };
         let tasks = submitted_tasks(&req, "goal-1", None).expect("submission");
@@ -2781,25 +2766,22 @@ mod tests {
     #[test]
     fn explicit_tasks_keep_their_ids_and_carry_the_goal_id() {
         let req = CreateTaskRequest {
-            goal_id: None,
-            goal: "g".into(),
             tasks: Some(vec![task_item("case-1", None)]),
             workspace_id: "ws".into(),
-            priority: None,
             intent_kind: IntentKind::Goal,
         };
         let tasks = submitted_tasks(&req, "goal-9", None).expect("submission");
-        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks.len(), 2, "一行提交加一条承载 goal_id 的根行");
         assert_eq!(tasks[0].id, "case-1");
         assert_eq!(tasks[0].goal_id.as_deref(), Some("goal-9"));
+        assert_eq!(tasks[1].id, "goal-9", "goal_id 就是根行的 task_id");
+        assert!(!tasks[1].is_executable, "根行不调度，只做查询与层级");
     }
 
     /// 门交上来的三格落在任务的一等字段上，不留在 `input` 的开集载荷里。
     #[test]
     fn a_rows_cells_land_on_the_task_not_in_input() {
         let req = CreateTaskRequest {
-            goal_id: None,
-            goal: "g".into(),
             tasks: Some(vec![Task::new(
                 "case-2",
                 TaskType::Custom("benchmark_case".into()),
@@ -2807,7 +2789,6 @@ mod tests {
             )
             .with_cells("到终态", "此刻", "缺的是：接线")]),
             workspace_id: "ws".into(),
-            priority: None,
             intent_kind: IntentKind::Goal,
         };
         let tasks = submitted_tasks(&req, "goal-9", None).expect("submission");
@@ -2830,11 +2811,8 @@ mod tests {
         let mut item = task_item("v-1", Some(true));
         item.venue = Some("  memory  ".into());
         let req = CreateTaskRequest {
-            goal_id: None,
-            goal: "fold these entries".into(),
             tasks: Some(vec![item]),
             workspace_id: "ws".into(),
-            priority: None,
             intent_kind: IntentKind::Task,
         };
         let tasks = submitted_tasks(&req, "g", None).expect("submission");
@@ -2847,11 +2825,8 @@ mod tests {
         let mut blank = task_item("v-2", Some(true));
         blank.venue = Some("   ".into());
         let req = CreateTaskRequest {
-            goal_id: None,
-            goal: "fold these entries".into(),
             tasks: Some(vec![blank]),
             workspace_id: "ws".into(),
-            priority: None,
             intent_kind: IntentKind::Task,
         };
         let tasks = submitted_tasks(&req, "g", None).expect("submission");
@@ -2866,11 +2841,8 @@ mod tests {
     #[test]
     fn an_explicit_empty_task_list_is_the_same_bare_goal() {
         let req = CreateTaskRequest {
-            goal_id: Some("goal-empty".into()),
-            goal: "plan this for me".into(),
             tasks: Some(vec![]),
             workspace_id: "ws".into(),
-            priority: None,
             intent_kind: IntentKind::Goal,
         };
         let tasks = submitted_tasks(&req, "goal-empty", None).expect("submission");
@@ -2990,11 +2962,8 @@ mod tests {
         item.face_id = Some("task-management".into());
         item.owner_unit = Some("worker".into());
         let req = CreateTaskRequest {
-            goal_id: None,
-            goal: "do the thing".into(),
             tasks: Some(vec![item]),
             workspace_id: "ws".into(),
-            priority: None,
             intent_kind: IntentKind::Task,
         };
         let tasks = submitted_tasks(&req, "g", None).expect("submission");
@@ -3007,19 +2976,16 @@ mod tests {
     #[test]
     fn a_verified_task_submission_marks_every_row_for_direct_injection() {
         let req = CreateTaskRequest {
-            goal_id: None,
-            goal: "run these".into(),
             tasks: Some(vec![
                 task_item("t1", Some(true)),
                 task_item("t2", Some(true)),
             ]),
             workspace_id: "ws".into(),
-            priority: None,
             intent_kind: IntentKind::Task,
         };
         let tasks = submitted_tasks(&req, "g", None).expect("submission");
-        assert_eq!(tasks.len(), 2);
-        for t in &tasks {
+        assert_eq!(tasks.len(), 3, "两行提交加一条根行");
+        for t in &tasks[..2] {
             let meta = t
                 .action_planner_meta
                 .as_ref()
@@ -3033,11 +2999,8 @@ mod tests {
     #[test]
     fn a_goal_submission_ignores_a_verified_claim_on_its_rows() {
         let req = CreateTaskRequest {
-            goal_id: None,
-            goal: "plan this".into(),
             tasks: Some(vec![task_item("t1", Some(true))]),
             workspace_id: "ws".into(),
-            priority: None,
             intent_kind: IntentKind::Goal,
         };
         let tasks = submitted_tasks(&req, "g", None).expect("submission");
@@ -3056,11 +3019,8 @@ mod tests {
         item.terminal = "接口对这条请求返回 200，且删掉这一步用例当场红".into();
         item.input = serde_json::json!({ "goal": "do the thing" });
         let req = CreateTaskRequest {
-            goal_id: None,
-            goal: "do the thing".into(),
             tasks: Some(vec![item]),
             workspace_id: "ws".into(),
-            priority: None,
             intent_kind: IntentKind::Task,
         };
         let tasks = submitted_tasks(&req, "g", None).expect("submission");
@@ -3075,11 +3035,8 @@ mod tests {
         let mut item = task_item("t1", Some(true));
         item.declared_duration_seconds = 7 * 24 * 60 * 60;
         let req = CreateTaskRequest {
-            goal_id: None,
-            goal: "hold this for a while".into(),
             tasks: Some(vec![item]),
             workspace_id: "ws".into(),
-            priority: None,
             intent_kind: IntentKind::Task,
         };
         let tasks = submitted_tasks(&req, "g", None).expect("submission");
@@ -3094,11 +3051,8 @@ mod tests {
     #[test]
     fn a_row_that_states_no_duration_keeps_the_executor_default() {
         let req = CreateTaskRequest {
-            goal_id: None,
-            goal: "one round".into(),
             tasks: Some(vec![task_item("t1", Some(true))]),
             workspace_id: "ws".into(),
-            priority: None,
             intent_kind: IntentKind::Task,
         };
         let tasks = submitted_tasks(&req, "g", None).expect("submission");
@@ -3112,11 +3066,8 @@ mod tests {
         let mut item = task_item("t1", Some(true));
         item.declared_duration_seconds = 0;
         let req = CreateTaskRequest {
-            goal_id: None,
-            goal: "no limit".into(),
             tasks: Some(vec![item]),
             workspace_id: "ws".into(),
-            priority: None,
             intent_kind: IntentKind::Task,
         };
         assert_eq!(row_with_zero_duration(&req), Some("t1"));
@@ -3150,11 +3101,8 @@ mod tests {
     #[test]
     fn a_verified_row_without_a_terminal_is_refused_at_the_door() {
         let submission = |items: Vec<Task>| CreateTaskRequest {
-            goal_id: None,
-            goal: "do the thing".into(),
             tasks: Some(items),
             workspace_id: "ws".into(),
-            priority: None,
             intent_kind: IntentKind::Task,
         };
         let mut stated = task_item("stated", Some(true));
@@ -3175,11 +3123,8 @@ mod tests {
     #[test]
     fn a_submitted_row_carries_the_person_the_token_named() {
         let req = CreateTaskRequest {
-            goal_id: None,
-            goal: "do the thing".into(),
             tasks: Some(vec![task_item("t1", None)]),
             workspace_id: "ws".into(),
-            priority: None,
             intent_kind: IntentKind::Task,
         };
         let named = submitted_tasks(&req, "goal-1", Some("u-1")).expect("submission");
@@ -3207,11 +3152,8 @@ mod tests {
             },
         });
         let req = CreateTaskRequest {
-            goal_id: None,
-            goal: "judge the change".into(),
             tasks: Some(vec![stated, task_item("silent", None)]),
             workspace_id: "ws".into(),
-            priority: None,
             intent_kind: IntentKind::Task,
         };
         let rows = submitted_tasks(&req, "goal-1", Some("u-1")).expect("submission");
@@ -3240,11 +3182,8 @@ mod tests {
     #[test]
     fn a_goal_submission_is_not_asked_for_a_terminal() {
         let req = CreateTaskRequest {
-            goal_id: None,
-            goal: "plan this".into(),
             tasks: Some(vec![task_item("t1", Some(true))]),
             workspace_id: "ws".into(),
-            priority: None,
             intent_kind: IntentKind::Goal,
         };
         let rows = submitted_tasks(&req, "g", None).expect("submission");
