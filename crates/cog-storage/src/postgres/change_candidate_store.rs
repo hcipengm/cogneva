@@ -418,11 +418,13 @@ fn candidate_from_events(input: &RowInput<'_>) -> SFResult<ChangeCandidate> {
 #[async_trait]
 impl ChangeCandidateStore for PgChangeCandidateStore {
     async fn record(&self, candidate: &ChangeCandidate) -> SFResult<()> {
-        self.append(cog_core::EventPayload::ChangeCandidate {
-            candidate: candidate.clone(),
-            actor: self.actor.clone(),
-            scope: self.scope.clone(),
-        })
+        self.append(cog_core::EventPayload::ChangeCandidate(
+            cog_core::contract::event_change::ChangeCandidateFact::from_candidate(
+                candidate,
+                self.actor.clone(),
+                self.scope.clone(),
+            ),
+        ))
         .await
     }
 

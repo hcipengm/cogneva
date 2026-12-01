@@ -61,11 +61,7 @@ pub enum EventPayload {
     /// 算起。`iterations` 不在这里——没有量得到的来源，不编。
     RoundClosed(crate::contract::event_employee::RoundClosedFact),
     /// 一条变更候选被生成。
-    ChangeCandidate {
-        candidate: ChangeCandidate,
-        actor: String,
-        scope: String,
-    },
+    ChangeCandidate(crate::contract::event_change::ChangeCandidateFact),
     /// 候选被量了一次（状态推进）。
     ChangeMeasured(crate::contract::event_change::ChangeMeasuredFact),
     /// 候选落地。
@@ -156,7 +152,7 @@ impl EventPayload {
             | Self::EmployeeRegistered(..)
             | Self::RoundOpened { .. }
             | Self::RoundClosed(..)
-            | Self::ChangeCandidate { .. }
+            | Self::ChangeCandidate(..)
             | Self::ChangeMeasured(..)
             | Self::ChangeAccepted(..)
             | Self::ChangeRejected(..)
@@ -226,7 +222,7 @@ impl EventPayload {
             EventPayload::EmployeeRegistered(..) => "employee",
             EventPayload::RoundOpened(_) => "round_opened",
             EventPayload::RoundClosed(..) => "round_closed",
-            EventPayload::ChangeCandidate { .. } => "change_candidate",
+            EventPayload::ChangeCandidate(..) => "change_candidate",
             EventPayload::ChangeMeasured(..) => "change_measured",
             EventPayload::ChangeAccepted(..) => "change_accepted",
             EventPayload::ChangeRejected(..) => "change_rejected",
@@ -514,20 +510,17 @@ impl EventPayload {
                     .expect("RoundClosedFact is serializable")
                     .to_string(),
             },
-            EventPayload::ChangeCandidate {
-                candidate,
-                actor,
-                scope,
-            } => Parts {
+            EventPayload::ChangeCandidate(fact) => Parts {
                 subject_kind: "change".into(),
-                subject_id: candidate.artifact_id.clone(),
-                unit_of_work: candidate.artifact_id.clone(),
+                subject_id: fact.artifact_id.clone(),
+                unit_of_work: fact.artifact_id.clone(),
                 step: "generated".into(),
                 outcome: "ok".into(),
-                idempotency_key: format!("change_candidate:{}", candidate.artifact_id),
-                actor: actor.clone(),
-                scope: scope.clone(),
-                attributes: crate::contract::reflection::candidate_attributes(candidate)
+                idempotency_key: format!("change_candidate:{}", fact.artifact_id),
+                actor: fact.actor.clone(),
+                scope: fact.scope.clone(),
+                attributes: serde_json::to_value(fact)
+                    .expect("ChangeCandidateFact is serializable")
                     .to_string(),
             },
             EventPayload::ChangeMeasured(fact) => Parts {
@@ -1021,24 +1014,26 @@ mod tests {
                 status: "closed".into(),
                 elapsed_ms: Some(1_000),
             }),
-            EventPayload::ChangeCandidate {
-                candidate: ChangeCandidate {
-                    artifact_id: "c-1".into(),
-                    kind: "code_change".into(),
-                    description: "改一门".into(),
-                    content: "diff".into(),
-                    created_at: at,
-                    recorded_status: "awaiting_review".into(),
-                    eval_summary: None,
-                    tiering: None,
-                    unit_of_work: None,
-                    status: "candidate".into(),
-                    decision_reason: None,
-                    event_id: "e-c1".into(),
-                },
-                actor: "reflection".into(),
-                scope: "reflection".into(),
-            },
+            EventPayload::ChangeCandidate(
+                crate::contract::event_change::ChangeCandidateFact::from_candidate(
+                    &ChangeCandidate {
+                        artifact_id: "c-1".into(),
+                        kind: "code_change".into(),
+                        description: "改一门".into(),
+                        content: "diff".into(),
+                        created_at: at,
+                        recorded_status: "awaiting_review".into(),
+                        eval_summary: None,
+                        tiering: None,
+                        unit_of_work: None,
+                        status: "candidate".into(),
+                        decision_reason: None,
+                        event_id: "e-c1".into(),
+                    },
+                    "reflection",
+                    "reflection",
+                ),
+            ),
             EventPayload::ChangeMeasured(crate::contract::event_change::ChangeMeasuredFact {
                 artifact_id: "c-1".into(),
                 status: "compiled".into(),
