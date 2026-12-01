@@ -67,27 +67,11 @@ pub enum EventPayload {
         scope: String,
     },
     /// 候选被量了一次（状态推进）。
-    ChangeMeasured {
-        artifact_id: String,
-        status: String,
-        note: String,
-        actor: String,
-        scope: String,
-    },
+    ChangeMeasured(crate::contract::event_change::ChangeMeasuredFact),
     /// 候选落地。
-    ChangeAccepted {
-        artifact_id: String,
-        reason: String,
-        actor: String,
-        scope: String,
-    },
+    ChangeAccepted(crate::contract::event_change::ChangeAcceptedFact),
     /// 候选被拒。
-    ChangeRejected {
-        artifact_id: String,
-        reason: String,
-        actor: String,
-        scope: String,
-    },
+    ChangeRejected(crate::contract::event_change::ChangeRejectedFact),
     /// 一次 LLM 调用。
     LlmCall(LlmCall),
     /// 一次工具调用。
@@ -146,48 +130,16 @@ pub enum EventPayload {
         tokens_output: i64,
     },
     /// 一次变更测量：这条变更对着树量出来是什么状态。
-    ChangeJudged {
-        kind: String,
-        scope: String,
-        literal: String,
-        state: String,
-        measured_rev: Option<String>,
-        retire_reason: Option<String>,
-        unsettled_reason: Option<String>,
-        parent_observation: Option<String>,
-    },
+    ChangeJudged(crate::contract::event_change::ChangeJudgedFact),
     /// 一次 reading：一行变更账的 title／assertion 从哪来，以及一条引用
     /// （哪份文档、它当时的判决、要求的档与面）。
     ///
     /// 判决（`change_judged`）与交付（`change_delivered`）已经在流上，但「它当时说的是
     /// 什么」只在表里——台账要能整行从流上重建，这一条得先落。
-    ChangeDeclared {
-        kind: String,
-        scope: String,
-        literal: String,
-        title: Option<String>,
-        assertion: Option<String>,
-        doc: String,
-        verdict: Option<String>,
-        priority: String,
-        block: String,
-        first_seen_rev: Option<String>,
-    },
+    ChangeDeclared(crate::contract::event_change::ChangeDeclaredFact),
     /// 一次落地走到哪：这次变更落在哪个分支、落到哪个 rev、此刻在生命周期的哪一步、
     /// 为什么退。落地账的文件从此只是它的缓存。
-    ChangeLanded {
-        change_id: String,
-        base: String,
-        landed_rev: String,
-        state: String,
-        retired_reason: Option<String>,
-        /// 整条落地记录的 JSON（`LandingRecord`）。读面用它重建在飞记录，
-        /// 盘上那份文件因此不再是通道的记忆。老行没有这一格，读作 `None`。
-        record: Option<String>,
-        /// 这条记录已经离开通道（CI 收口、撤回或退场）：折叠时跳过它。
-        /// 老行没有这一格，读作 `false`。
-        closed: bool,
-    },
+    ChangeLanded(crate::contract::event_change::ChangeLandedFact),
     /// 一条待办的判据（终态）被换过，带着理由。判据只在下一次计划时定下，
     /// 换它是一件要留痕的事：后面每一圈都对着**同一段话**说，所以那一段话
     /// 换了没有、为什么换，必须从流上读得出来。
@@ -233,12 +185,7 @@ pub enum EventPayload {
         at_millis: u64,
     },
     /// 一条变更的 diff 交付到了某个 rev。
-    ChangeDelivered {
-        kind: String,
-        scope: String,
-        literal: String,
-        rev: String,
-    },
+    ChangeDelivered(crate::contract::event_change::ChangeDeliveredFact),
     /// 一段正文被擦除。
     Redacted {
         /// 大对象身份；外置到对象/raw 存储的正文没有它，改用 `artifact` 点名。
@@ -282,9 +229,9 @@ impl EventPayload {
             | Self::RoundOpened { .. }
             | Self::RoundClosed(..)
             | Self::ChangeCandidate { .. }
-            | Self::ChangeMeasured { .. }
-            | Self::ChangeAccepted { .. }
-            | Self::ChangeRejected { .. }
+            | Self::ChangeMeasured(..)
+            | Self::ChangeAccepted(..)
+            | Self::ChangeRejected(..)
             | Self::PrincipleJudged { .. }
             | Self::PrincipleDeclared { .. }
             | Self::KeyIssued { .. }
@@ -292,11 +239,11 @@ impl EventPayload {
             | Self::KeyRevoked { .. }
             | Self::LlmSkip { .. }
             | Self::SpendVerdict { .. }
-            | Self::ChangeJudged { .. }
-            | Self::ChangeDeclared { .. }
-            | Self::ChangeLanded { .. }
+            | Self::ChangeJudged(..)
+            | Self::ChangeDeclared(..)
+            | Self::ChangeLanded(..)
             | Self::TerminalRevised(..)
-            | Self::ChangeDelivered { .. }
+            | Self::ChangeDelivered(..)
             | Self::BuildPlanned { .. }
             | Self::StoragePressureRaised { .. }
             | Self::StoragePressureDecided { .. }
@@ -352,9 +299,9 @@ impl EventPayload {
             EventPayload::RoundOpened(_) => "round_opened",
             EventPayload::RoundClosed(..) => "round_closed",
             EventPayload::ChangeCandidate { .. } => "change_candidate",
-            EventPayload::ChangeMeasured { .. } => "change_measured",
-            EventPayload::ChangeAccepted { .. } => "change_accepted",
-            EventPayload::ChangeRejected { .. } => "change_rejected",
+            EventPayload::ChangeMeasured(..) => "change_measured",
+            EventPayload::ChangeAccepted(..) => "change_accepted",
+            EventPayload::ChangeRejected(..) => "change_rejected",
             EventPayload::LlmCall(_) => "llm_call",
             EventPayload::ToolCall(_) => "tool_call",
             EventPayload::PrincipleJudged { .. } => "principle_judged",
@@ -366,11 +313,11 @@ impl EventPayload {
             | EventPayload::KeyRevoked { .. } => "key",
             EventPayload::LlmSkip { .. } => "llm_skip",
             EventPayload::SpendVerdict { .. } => "spend_verdict",
-            EventPayload::ChangeJudged { .. } => "change_judged",
-            EventPayload::ChangeDelivered { .. } => "change_delivered",
+            EventPayload::ChangeJudged(..) => "change_judged",
+            EventPayload::ChangeDelivered(..) => "change_delivered",
             EventPayload::TerminalRevised(..) => "task",
-            EventPayload::ChangeDeclared { .. } => "change_declared",
-            EventPayload::ChangeLanded { .. } => "change_landed",
+            EventPayload::ChangeDeclared(..) => "change_declared",
+            EventPayload::ChangeLanded(..) => "change_landed",
             EventPayload::StoragePressureRaised { .. }
             | EventPayload::StoragePressureDecided { .. } => STORAGE_PRESSURE_KIND,
         }
@@ -654,54 +601,44 @@ impl EventPayload {
                 attributes: crate::contract::reflection::candidate_attributes(candidate)
                     .to_string(),
             },
-            EventPayload::ChangeMeasured {
-                artifact_id,
-                status,
-                note,
-                actor,
-                scope,
-            } => Parts {
+            EventPayload::ChangeMeasured(fact) => Parts {
                 subject_kind: "change".into(),
-                subject_id: artifact_id.clone(),
-                unit_of_work: artifact_id.clone(),
+                subject_id: fact.artifact_id.clone(),
+                unit_of_work: fact.artifact_id.clone(),
                 step: "verified".into(),
                 outcome: "ok".into(),
-                idempotency_key: format!("change_measured:{artifact_id}:{status}"),
-                actor: actor.clone(),
-                scope: scope.clone(),
-                attributes: serde_json::json!({ "status": status, "note": note }).to_string(),
+                idempotency_key: format!("change_measured:{}:{}", fact.artifact_id, fact.status),
+                actor: fact.actor.clone(),
+                scope: fact.scope.clone(),
+                attributes: serde_json::to_value(fact)
+                    .expect("ChangeMeasuredFact is serializable")
+                    .to_string(),
             },
-            EventPayload::ChangeAccepted {
-                artifact_id,
-                reason,
-                actor,
-                scope,
-            } => Parts {
+            EventPayload::ChangeAccepted(fact) => Parts {
                 subject_kind: "change".into(),
-                subject_id: artifact_id.clone(),
-                unit_of_work: artifact_id.clone(),
+                subject_id: fact.artifact_id.clone(),
+                unit_of_work: fact.artifact_id.clone(),
                 step: "landed".into(),
                 outcome: "ok".into(),
-                idempotency_key: format!("change_accepted:{artifact_id}"),
-                actor: actor.clone(),
-                scope: scope.clone(),
-                attributes: serde_json::json!({ "reason": reason }).to_string(),
+                idempotency_key: format!("change_accepted:{}", fact.artifact_id),
+                actor: fact.actor.clone(),
+                scope: fact.scope.clone(),
+                attributes: serde_json::to_value(fact)
+                    .expect("ChangeAcceptedFact is serializable")
+                    .to_string(),
             },
-            EventPayload::ChangeRejected {
-                artifact_id,
-                reason,
-                actor,
-                scope,
-            } => Parts {
+            EventPayload::ChangeRejected(fact) => Parts {
                 subject_kind: "change".into(),
-                subject_id: artifact_id.clone(),
-                unit_of_work: artifact_id.clone(),
+                subject_id: fact.artifact_id.clone(),
+                unit_of_work: fact.artifact_id.clone(),
                 step: "evaluated".into(),
                 outcome: "failed".into(),
-                idempotency_key: format!("change_rejected:{artifact_id}"),
-                actor: actor.clone(),
-                scope: scope.clone(),
-                attributes: serde_json::json!({ "reason": reason }).to_string(),
+                idempotency_key: format!("change_rejected:{}", fact.artifact_id),
+                actor: fact.actor.clone(),
+                scope: fact.scope.clone(),
+                attributes: serde_json::to_value(fact)
+                    .expect("ChangeRejectedFact is serializable")
+                    .to_string(),
             },
             EventPayload::LlmCall(call) => Parts {
                 subject_kind: "llm_call".into(),
@@ -884,53 +821,34 @@ impl EventPayload {
                 .to_string(),
             },
 
-            EventPayload::ChangeJudged {
-                kind,
-                scope,
-                literal,
-                state,
-                measured_rev,
-                retire_reason,
-                unsettled_reason,
-                parent_observation,
-            } => Parts {
+            EventPayload::ChangeJudged(fact) => Parts {
                 subject_kind: "change".into(),
-                subject_id: format!("{kind}|{scope}|{literal}"),
-                unit_of_work: format!("{kind}|{scope}|{literal}"),
+                subject_id: format!("{}|{}|{}", fact.kind, fact.scope, fact.literal),
+                unit_of_work: format!("{}|{}|{}", fact.kind, fact.scope, fact.literal),
                 step: "judged".into(),
                 outcome: "ok".into(),
                 idempotency_key: {
                     use sha2::{Digest, Sha256};
                     let digest = Sha256::digest(
-                        serde_json::json!({
-                            "kind": kind,
-                            "scope": scope,
-                            "literal": literal,
-                            "state": state,
-                            "measured_rev": measured_rev,
-                            "retire_reason": retire_reason,
-                            "unsettled_reason": unsettled_reason,
-                            "parent_observation": parent_observation,
-                        })
-                        .to_string()
-                        .as_bytes(),
+                        serde_json::to_value(fact)
+                            .expect("ChangeJudgedFact is serializable")
+                            .to_string()
+                            .as_bytes(),
                     );
                     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-                    format!("{kind}|{scope}|{literal}:judged:{}", &hex[..26])
+                    format!(
+                        "{}|{}|{}:judged:{}",
+                        fact.kind,
+                        fact.scope,
+                        fact.literal,
+                        &hex[..26]
+                    )
                 },
                 actor: "change-ledger".into(),
                 scope: "change".into(),
-                attributes: serde_json::json!({
-                    "kind": kind,
-                    "scope": scope,
-                    "literal": literal,
-                    "state": state,
-                    "measured_rev": measured_rev,
-                    "retire_reason": retire_reason,
-                    "unsettled_reason": unsettled_reason,
-                    "parent_observation": parent_observation,
-                })
-                .to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("ChangeJudgedFact is serializable")
+                    .to_string(),
             },
 
             EventPayload::StoragePressureRaised {
@@ -999,71 +917,42 @@ impl EventPayload {
                 })
                 .to_string(),
             },
-            EventPayload::ChangeDelivered {
-                kind,
-                scope,
-                literal,
-                rev,
-            } => Parts {
+            EventPayload::ChangeDelivered(fact) => Parts {
                 subject_kind: "change".into(),
-                subject_id: format!("{kind}|{scope}|{literal}"),
-                unit_of_work: format!("{kind}|{scope}|{literal}"),
+                subject_id: format!("{}|{}|{}", fact.kind, fact.scope, fact.literal),
+                unit_of_work: format!("{}|{}|{}", fact.kind, fact.scope, fact.literal),
                 step: "delivered".into(),
                 outcome: "ok".into(),
-                idempotency_key: format!("{kind}|{scope}|{literal}:delivered:{rev}"),
+                idempotency_key: format!(
+                    "{}|{}|{}:delivered:{}",
+                    fact.kind, fact.scope, fact.literal, fact.rev
+                ),
                 actor: "change-ledger".into(),
                 scope: "change".into(),
-                attributes: serde_json::json!({
-                    "kind": kind,
-                    "scope": scope,
-                    "literal": literal,
-                    "rev": rev,
-                })
-                .to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("ChangeDeliveredFact is serializable")
+                    .to_string(),
             },
-            EventPayload::ChangeLanded {
-                change_id,
-                base,
-                landed_rev,
-                state,
-                retired_reason,
-                record,
-                closed,
-            } => Parts {
+            EventPayload::ChangeLanded(fact) => Parts {
                 subject_kind: "change".into(),
-                subject_id: change_id.clone(),
-                unit_of_work: change_id.clone(),
+                subject_id: fact.change_id.clone(),
+                unit_of_work: fact.change_id.clone(),
                 step: "landed".into(),
                 outcome: "ok".into(),
-                idempotency_key: format!("change_landed:{change_id}:{state}:{landed_rev}:{closed}"),
+                idempotency_key: format!(
+                    "change_landed:{}:{}:{}:{}",
+                    fact.change_id, fact.state, fact.landed_rev, fact.closed
+                ),
                 actor: "cog-github".into(),
                 scope: "landing".into(),
-                attributes: serde_json::json!({
-                    "change_id": change_id,
-                    "base": base,
-                    "landed_rev": landed_rev,
-                    "state": state,
-                    "retired_reason": retired_reason,
-                    "record": record,
-                    "closed": closed,
-                })
-                .to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("ChangeLandedFact is serializable")
+                    .to_string(),
             },
-            EventPayload::ChangeDeclared {
-                kind,
-                scope,
-                literal,
-                title,
-                assertion,
-                doc,
-                verdict,
-                priority,
-                block,
-                first_seen_rev,
-            } => Parts {
+            EventPayload::ChangeDeclared(fact) => Parts {
                 subject_kind: "change".into(),
-                subject_id: format!("{kind}|{scope}|{literal}"),
-                unit_of_work: format!("{kind}|{scope}|{literal}"),
+                subject_id: format!("{}|{}|{}", fact.kind, fact.scope, fact.literal),
+                unit_of_work: format!("{}|{}|{}", fact.kind, fact.scope, fact.literal),
                 step: "declared".into(),
                 outcome: "ok".into(),
                 // 同一份内容重放写同一条；文档改了说法就是另一条（重建取最新）。
@@ -1071,39 +960,33 @@ impl EventPayload {
                     use sha2::{Digest, Sha256};
                     let mut hasher = Sha256::new();
                     for part in [
-                        kind.as_str(),
-                        scope.as_str(),
-                        literal.as_str(),
-                        doc.as_str(),
-                        title.as_deref().unwrap_or(""),
-                        assertion.as_deref().unwrap_or(""),
-                        verdict.as_deref().unwrap_or(""),
-                        priority.as_str(),
-                        block.as_str(),
+                        fact.kind.as_str(),
+                        fact.scope.as_str(),
+                        fact.literal.as_str(),
+                        fact.doc.as_str(),
+                        fact.title.as_deref().unwrap_or(""),
+                        fact.assertion.as_deref().unwrap_or(""),
+                        fact.verdict.as_deref().unwrap_or(""),
+                        fact.priority.as_str(),
+                        fact.block.as_str(),
                     ] {
                         hasher.update(part.as_bytes());
                         hasher.update([0u8]);
                     }
                     format!(
-                        "{kind}|{scope}|{literal}:declared:{doc}:{:x}",
+                        "{}|{}|{}:declared:{}:{:x}",
+                        fact.kind,
+                        fact.scope,
+                        fact.literal,
+                        fact.doc,
                         hasher.finalize()
                     )
                 },
                 actor: "change-ledger".into(),
                 scope: "change".into(),
-                attributes: serde_json::json!({
-                    "kind": kind,
-                    "scope": scope,
-                    "literal": literal,
-                    "title": title,
-                    "assertion": assertion,
-                    "doc": doc,
-                    "verdict": verdict,
-                    "priority": priority,
-                    "block": block,
-                    "first_seen_rev": first_seen_rev,
-                })
-                .to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("ChangeDeclaredFact is serializable")
+                    .to_string(),
             },
             EventPayload::TerminalRevised(fact) => Parts {
                 subject_kind: "item".into(),
@@ -1309,25 +1192,25 @@ mod tests {
                 actor: "reflection".into(),
                 scope: "reflection".into(),
             },
-            EventPayload::ChangeMeasured {
+            EventPayload::ChangeMeasured(crate::contract::event_change::ChangeMeasuredFact {
                 artifact_id: "c-1".into(),
                 status: "compiled".into(),
                 note: String::new(),
                 actor: "reflection".into(),
                 scope: "reflection".into(),
-            },
-            EventPayload::ChangeAccepted {
+            }),
+            EventPayload::ChangeAccepted(crate::contract::event_change::ChangeAcceptedFact {
                 artifact_id: "c-1".into(),
                 reason: "landed".into(),
                 actor: "reflection".into(),
                 scope: "reflection".into(),
-            },
-            EventPayload::ChangeRejected {
+            }),
+            EventPayload::ChangeRejected(crate::contract::event_change::ChangeRejectedFact {
                 artifact_id: "c-1".into(),
                 reason: "tests red".into(),
                 actor: "reflection".into(),
                 scope: "reflection".into(),
-            },
+            }),
             EventPayload::LlmCall(LlmCall {
                 call_id: "call-1".into(),
                 upstream: "pool-a".into(),
@@ -1412,7 +1295,7 @@ mod tests {
                 tokens_input: 0,
                 tokens_output: 0,
             },
-            EventPayload::ChangeJudged {
+            EventPayload::ChangeJudged(crate::contract::event_change::ChangeJudgedFact {
                 kind: "source".into(),
                 scope: "crates/x".into(),
                 literal: "a rule".into(),
@@ -1421,19 +1304,19 @@ mod tests {
                 retire_reason: None,
                 unsettled_reason: None,
                 parent_observation: None,
-            },
+            }),
             EventPayload::BuildPlanned {
                 rerun: vec!["cog-core".into()],
                 reused: 3,
                 changed: 1,
                 source: "cargo-hook".into(),
             },
-            EventPayload::ChangeDelivered {
+            EventPayload::ChangeDelivered(crate::contract::event_change::ChangeDeliveredFact {
                 kind: "source".into(),
                 scope: "crates/x".into(),
                 literal: "a rule".into(),
                 rev: "rev-1".into(),
-            },
+            }),
             EventPayload::StoragePressureDecided {
                 decision: "keep".into(),
                 reason: "the host still has years of headroom".into(),
@@ -1446,7 +1329,7 @@ mod tests {
                 readings: "{\"growth_headroom_days\":10.0}".into(),
                 at_millis: 1,
             },
-            EventPayload::ChangeLanded {
+            EventPayload::ChangeLanded(crate::contract::event_change::ChangeLandedFact {
                 change_id: "c-1".into(),
                 base: "main".into(),
                 landed_rev: "rev-1".into(),
@@ -1454,8 +1337,8 @@ mod tests {
                 retired_reason: None,
                 record: Some("{}".into()),
                 closed: false,
-            },
-            EventPayload::ChangeDeclared {
+            }),
+            EventPayload::ChangeDeclared(crate::contract::event_change::ChangeDeclaredFact {
                 kind: "source".into(),
                 scope: "crates/x".into(),
                 literal: "a rule".into(),
@@ -1466,7 +1349,7 @@ mod tests {
                 priority: "P1".into(),
                 block: "none".into(),
                 first_seen_rev: Some("rev-1".into()),
-            },
+            }),
             EventPayload::KeyIssued {
                 key_id: "k-1".into(),
                 purpose: "principle-bundle".into(),

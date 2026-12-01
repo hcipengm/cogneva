@@ -377,15 +377,17 @@ pub async fn save_record(record: &LandingRecord) -> SFResult<()> {
     if let Some(events) = LANDING_EVENTS.get() {
         let body = serde_json::to_string(record)
             .map_err(|e| SFError::Internal(format!("serialize landing record: {e}")))?;
-        let mut event = cog_core::FactEvent::new(cog_core::EventPayload::ChangeLanded {
-            change_id: record.change.change_id.clone(),
-            base: record.base.clone(),
-            landed_rev: record.landed_rev.clone(),
-            state: record.state.as_str().to_string(),
-            retired_reason: record.retired_reason.clone(),
-            record: Some(body),
-            closed: false,
-        });
+        let mut event = cog_core::FactEvent::new(cog_core::EventPayload::ChangeLanded(
+            cog_core::contract::event_change::ChangeLandedFact {
+                change_id: record.change.change_id.clone(),
+                base: record.base.clone(),
+                landed_rev: record.landed_rev.clone(),
+                state: record.state.as_str().to_string(),
+                retired_reason: record.retired_reason.clone(),
+                record: Some(body),
+                closed: false,
+            },
+        ));
         event.at = Some(record.updated_at);
         events
             .append(event)
@@ -506,15 +508,17 @@ pub async fn remove_record(change_id: &str) {
             return;
         };
         if let Some(events) = LANDING_EVENTS.get() {
-            let mut event = cog_core::FactEvent::new(cog_core::EventPayload::ChangeLanded {
-                change_id: change_id.to_string(),
-                base: record.base.clone(),
-                landed_rev: record.landed_rev.clone(),
-                state: record.state.as_str().to_string(),
-                retired_reason: record.retired_reason.clone(),
-                record: None,
-                closed: true,
-            });
+            let mut event = cog_core::FactEvent::new(cog_core::EventPayload::ChangeLanded(
+                cog_core::contract::event_change::ChangeLandedFact {
+                    change_id: change_id.to_string(),
+                    base: record.base.clone(),
+                    landed_rev: record.landed_rev.clone(),
+                    state: record.state.as_str().to_string(),
+                    retired_reason: record.retired_reason.clone(),
+                    record: None,
+                    closed: true,
+                },
+            ));
             event.at = Some(record.updated_at);
             if let Err(e) = events.append(event).await {
                 // 关不上时记录会再被判一次：判定自己是幂等的（台账已有记录就跳过），
