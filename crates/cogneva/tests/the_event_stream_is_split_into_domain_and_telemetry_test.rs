@@ -11,9 +11,11 @@ use cog_core::contract::event_fact::{class_of_kind, EventClass, EventPayload};
 
 #[test]
 fn a_domain_fact_and_a_telemetry_fact_are_told_apart() {
-    let retired = EventPayload::EmployeeRetired {
-        agent_id: "employee-1".into(),
-    };
+    let retired =
+        EventPayload::EmployeeRetired(cog_core::contract::event_employee::EmployeeRetiredFact {
+            agent_id: "employee-1".into(),
+            at: chrono::Utc::now(),
+        });
     assert_eq!(retired.class(), EventClass::Domain);
 }
 
