@@ -75,14 +75,16 @@ pub async fn redact_body(
 
     let event_id = event_id_for(oid, sha256);
     // 唯一写口：这一族的 id 由正文与哈希派生，其余列由载荷的信封给。
-    let mut event = cog_core::FactEvent::new(cog_core::EventPayload::Redacted {
-        artifact: None,
-        oid: Some(oid),
-        sha256: sha256.to_string(),
-        bytes,
-        reason: reason.to_string(),
-        actor: actor.to_string(),
-    });
+    let mut event = cog_core::FactEvent::new(cog_core::EventPayload::Redacted(
+        cog_core::contract::event_redaction::RedactedFact {
+            artifact: None,
+            oid: Some(oid),
+            sha256: sha256.to_string(),
+            bytes,
+            reason: reason.to_string(),
+            actor: actor.to_string(),
+        },
+    ));
     event.event_id = Some(event_id.clone());
     event.at = Some(chrono::Utc::now());
     let fields = event.payload.envelope(&event_id, writer);

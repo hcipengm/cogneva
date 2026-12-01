@@ -221,12 +221,14 @@ impl StoragePressureWatch {
             "retention_target_days": readings.retention_target_days,
         })
         .to_string();
-        let event = cog_core::FactEvent::new(cog_core::EventPayload::StoragePressureRaised {
-            triggered,
-            unread,
-            readings: readings_json,
-            at_millis: Utc::now().timestamp_millis().max(0) as u64,
-        });
+        let event = cog_core::FactEvent::new(cog_core::EventPayload::StoragePressureRaised(
+            cog_core::contract::event_storage::StoragePressureRaisedFact {
+                triggered,
+                unread,
+                readings: readings_json,
+                at_millis: Utc::now().timestamp_millis().max(0) as u64,
+            },
+        ));
         store
             .append(event)
             .await

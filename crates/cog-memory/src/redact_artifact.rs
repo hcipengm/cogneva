@@ -31,14 +31,16 @@ pub async fn redact_artifact(
         hex
     };
     backend.delete_raw(namespace, id).await?;
-    let mut event = FactEvent::new(cog_core::EventPayload::Redacted {
-        oid: None,
-        artifact: Some(uri.to_string()),
-        sha256,
-        bytes,
-        reason: reason.to_string(),
-        actor: actor.to_string(),
-    });
+    let mut event = FactEvent::new(cog_core::EventPayload::Redacted(
+        cog_core::contract::event_redaction::RedactedFact {
+            oid: None,
+            artifact: Some(uri.to_string()),
+            sha256,
+            bytes,
+            reason: reason.to_string(),
+            actor: actor.to_string(),
+        },
+    ));
     event.event_id = Some(events.next_event_id());
     events.append(event).await?;
     Ok(true)
@@ -102,14 +104,16 @@ mod tests {
         let seen = events.seen.lock().unwrap();
         assert_eq!(seen.len(), 1);
         match &seen[0] {
-            cog_core::EventPayload::Redacted {
-                oid,
-                artifact,
-                sha256,
-                bytes,
-                reason,
-                ..
-            } => {
+            cog_core::EventPayload::Redacted(
+                cog_core::contract::event_redaction::RedactedFact {
+                    oid,
+                    artifact,
+                    sha256,
+                    bytes,
+                    reason,
+                    ..
+                },
+            ) => {
                 assert_eq!(*oid, None);
                 assert_eq!(artifact.as_deref(), Some("artifact://default/m-1"));
                 assert_eq!(*bytes, 6);

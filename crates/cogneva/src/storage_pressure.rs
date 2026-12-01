@@ -157,12 +157,14 @@ pub async fn run_from_env() -> Result<i32, Box<dyn std::error::Error>> {
             pool.clone(),
             "cogneva-storage-pressure",
         );
-        let event = cog_core::FactEvent::new(cog_core::EventPayload::StoragePressureDecided {
-            decision: decision.decision.to_string(),
-            reason: decision.reason.clone(),
-            actor: decision.actor.clone(),
-            at_millis: Utc::now().timestamp_millis().max(0) as u64,
-        });
+        let event = cog_core::FactEvent::new(cog_core::EventPayload::StoragePressureDecided(
+            cog_core::contract::event_storage::StoragePressureDecidedFact {
+                decision: decision.decision.to_string(),
+                reason: decision.reason.clone(),
+                actor: decision.actor.clone(),
+                at_millis: Utc::now().timestamp_millis().max(0) as u64,
+            },
+        ));
         match store.append(event).await {
             Ok(()) => {
                 println!("decision\t{}", decision.decision);
@@ -286,12 +288,14 @@ pub async fn run_from_env() -> Result<i32, Box<dyn std::error::Error>> {
             pool.clone(),
             "cogneva-storage-pressure",
         );
-        let event = cog_core::FactEvent::new(cog_core::EventPayload::StoragePressureRaised {
-            triggered: triggered.join(","),
-            unread: unread.join(","),
-            readings: readings_json,
-            at_millis: Utc::now().timestamp_millis().max(0) as u64,
-        });
+        let event = cog_core::FactEvent::new(cog_core::EventPayload::StoragePressureRaised(
+            cog_core::contract::event_storage::StoragePressureRaisedFact {
+                triggered: triggered.join(","),
+                unread: unread.join(","),
+                readings: readings_json,
+                at_millis: Utc::now().timestamp_millis().max(0) as u64,
+            },
+        ));
         match store.append(event).await {
             Ok(()) => println!("recorded\ttrue"),
             Err(error) => println!("recorded\tfalse ({error})"),

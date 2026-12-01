@@ -609,8 +609,8 @@ impl SpendVerdictStore {
                 .execute(&self.pool)
                 .await?;
                 if let Some(events) = self.events.as_ref() {
-                    let mut event =
-                        cog_core::FactEvent::new(cog_core::EventPayload::SpendVerdict {
+                    let mut event = cog_core::FactEvent::new(cog_core::EventPayload::SpendVerdict(
+                        cog_core::contract::event_spend::SpendVerdictFact {
                             window_start: w.start.to_rfc3339(),
                             window_end: w.end.to_rfc3339(),
                             actor: cell.actor.clone(),
@@ -620,7 +620,8 @@ impl SpendVerdictStore {
                             calls: cell.calls,
                             tokens_input: cell.tokens_input,
                             tokens_output: cell.tokens_output,
-                        });
+                        },
+                    ));
                     event.at = Some(w.end);
                     events
                         .append(event)

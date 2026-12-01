@@ -443,12 +443,14 @@ impl PrincipleLedgerStore for PostgresPrincipleLedgerStore {
             .map_err(|e| {
                 SFError::Database(format!("apply measurement for {}: {e}", measurement.slug))
             })?;
-        let payload = cog_core::EventPayload::PrincipleJudged {
-            slug: measurement.slug.clone(),
-            state: Some(measurement.state.as_str().to_string()),
-            platform_gate: measurement.platform_gate.clone(),
-            measured_rev: measurement.measured_rev.clone(),
-        };
+        let payload = cog_core::EventPayload::PrincipleJudged(
+            cog_core::contract::event_principle::PrincipleJudgedFact {
+                slug: measurement.slug.clone(),
+                state: Some(measurement.state.as_str().to_string()),
+                platform_gate: measurement.platform_gate.clone(),
+                measured_rev: measurement.measured_rev.clone(),
+            },
+        );
         let fields = payload.envelope(
             &principle_judged_event_id(&measurement.slug, measurement.state.as_str()),
             "storage",
@@ -482,12 +484,14 @@ impl PrincipleLedgerStore for PostgresPrincipleLedgerStore {
             .execute(&mut *tx)
             .await
             .map_err(|e| SFError::Database(format!("record human-only look for {slug}: {e}")))?;
-        let payload = cog_core::EventPayload::PrincipleJudged {
-            slug: slug.to_string(),
-            state: None,
-            platform_gate: None,
-            measured_rev: measured_rev.map(str::to_string),
-        };
+        let payload = cog_core::EventPayload::PrincipleJudged(
+            cog_core::contract::event_principle::PrincipleJudgedFact {
+                slug: slug.to_string(),
+                state: None,
+                platform_gate: None,
+                measured_rev: measured_rev.map(str::to_string),
+            },
+        );
         let fields = payload.envelope(&principle_judged_event_id(slug, "human-only"), "storage");
         super::event_log::append_on(&mut tx, &fields, chrono::Utc::now()).await?;
         tx.commit()

@@ -27,14 +27,16 @@ async fn a_redaction_reads_back_by_its_body_hash() {
     let stream: std::sync::Arc<dyn cog_core::EventStore> = std::sync::Arc::new(
         cog_storage::postgres::event_log::EventLogStore::new(pool.clone(), "probe"),
     );
-    let mut event = cog_core::FactEvent::new(cog_core::EventPayload::Redacted {
-        artifact: None,
-        oid: Some(7),
-        sha256: "abc".into(),
-        bytes: 10,
-        reason: "owner asked".into(),
-        actor: "owner".into(),
-    });
+    let mut event = cog_core::FactEvent::new(cog_core::EventPayload::Redacted(
+        cog_core::contract::event_redaction::RedactedFact {
+            artifact: None,
+            oid: Some(7),
+            sha256: "abc".into(),
+            bytes: 10,
+            reason: "owner asked".into(),
+            actor: "owner".into(),
+        },
+    ));
     event.event_id = Some("R0000000000000000000000001".into());
     stream
         .append(event)

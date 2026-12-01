@@ -153,11 +153,13 @@ async fn spend(
 /// 把一条「省下」写成事实，时刻由夹具给：窗口折叠按事实的时刻取行。
 async fn skip_fact(pool: &PgPool, stage: &str, reason: &str, at: DateTime<Utc>) {
     let events: std::sync::Arc<dyn EventStore> = common::event_store(pool, "probe");
-    let mut event = FactEvent::new(EventPayload::LlmSkip {
-        stage: stage.to_string(),
-        reason: reason.to_string(),
-        at_millis: at.timestamp_millis(),
-    });
+    let mut event = FactEvent::new(EventPayload::LlmSkip(
+        cog_core::contract::event_spend::LlmSkipFact {
+            stage: stage.to_string(),
+            reason: reason.to_string(),
+            at_millis: at.timestamp_millis(),
+        },
+    ));
     event.at = Some(at);
     events.append(event).await.expect("recording a saving fact");
 }

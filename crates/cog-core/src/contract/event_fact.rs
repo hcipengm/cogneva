@@ -80,55 +80,19 @@ pub enum EventPayload {
     ///
     /// `state`/`platform_gate` 是 `None` 时读作「只有人能判」：表里这两格清空，
     /// 流里留下一次同形的判决事件——不是「没有判过」。
-    PrincipleJudged {
-        slug: String,
-        state: Option<String>,
-        platform_gate: Option<String>,
-        measured_rev: Option<String>,
-    },
+    PrincipleJudged(crate::contract::event_principle::PrincipleJudgedFact),
     /// 一条原则被声明（谁、载体在哪一版、门在哪）。
     PrincipleDeclared(crate::PrincipleReading),
     /// 一把签名钥匙被签发。
-    KeyIssued {
-        key_id: String,
-        purpose: String,
-        public_key_b64: String,
-        fingerprint: String,
-        actor: String,
-    },
+    KeyIssued(crate::contract::event_key::KeyIssuedFact),
     /// 一把钥匙被轮换：新钥匙接替旧的，旧的还留一段重叠期验旧包。
-    KeyRotated {
-        key_id: String,
-        previous_key_id: String,
-        public_key_b64: String,
-        fingerprint: String,
-        overlap_until: Option<String>,
-        actor: String,
-    },
+    KeyRotated(crate::contract::event_key::KeyRotatedFact),
     /// 一把钥匙被吊销：此后它签的包拒载。
-    KeyRevoked {
-        key_id: String,
-        reason: String,
-        actor: String,
-    },
+    KeyRevoked(crate::contract::event_key::KeyRevokedFact),
     /// 一个调用点选择不调用（省下一次花销）。
-    LlmSkip {
-        stage: String,
-        reason: String,
-        at_millis: i64,
-    },
+    LlmSkip(crate::contract::event_spend::LlmSkipFact),
     /// 一个窗口的花销判词：某个调用点在这一窗里该不该花。
-    SpendVerdict {
-        window_start: String,
-        window_end: String,
-        actor: String,
-        verdict: String,
-        skip_reason: String,
-        skips: i64,
-        calls: i64,
-        tokens_input: i64,
-        tokens_output: i64,
-    },
+    SpendVerdict(crate::contract::event_spend::SpendVerdictFact),
     /// 一次变更测量：这条变更对着树量出来是什么状态。
     ChangeJudged(crate::contract::event_change::ChangeJudgedFact),
     /// 一次 reading：一行变更账的 title／assertion 从哪来，以及一条引用
@@ -148,55 +112,19 @@ pub enum EventPayload {
     ///
     /// 构建计划是树上的事，但它决定「这一次跑了什么、省了什么」——没有这一条，
     /// 「复用与真跑的条数」只活在钩子的 stderr 里，下一次读不到。
-    BuildPlanned {
-        /// 决定重跑的格（包名）。
-        rerun: Vec<String>,
-        /// 复用的格数。
-        reused: usize,
-        /// 这次改动涉及的路径数。
-        changed: usize,
-        /// 谁算的：`cargo-hook` 或 `check-before-push`。
-        source: String,
-    },
+    BuildPlanned(crate::contract::event_build::BuildPlannedFact),
     /// 一次存储压力的提出：哪几条读数触发了、哪几条量不到，以及那一刻各是多少。
     ///
     /// 判词只在有人问它时才存在（`cogneva storage-pressure`）。这一条把「该换存储了」
     /// 的**提出**留在流上：没有它，一次退出码 2 只在调用者的终端里存在过。
-    StoragePressureRaised {
-        /// 触发的条件名，逗号分隔。
-        triggered: String,
-        /// 量不到的条件名，逗号分隔。
-        unread: String,
-        /// 这一刻的读数（JSON：四个判据格各一格）。
-        readings: String,
-        /// 提出时刻（毫秒）：一次提出一条事实，不被下一次同判词去重掉。
-        at_millis: u64,
-    },
+    StoragePressureRaised(crate::contract::event_storage::StoragePressureRaisedFact),
     /// 对一次「该换存储了」的提出的处理：决定继续用（`keep`）还是前移写入口（`front`），
     /// 为什么，谁做的。提出与决定是两条事实：一次提出可以被不同的决定回答。
-    StoragePressureDecided {
-        /// `keep`（继续用）或 `front`（前移写入口）。
-        decision: String,
-        /// 为什么这么定；一句话，读的人据此复核。
-        reason: String,
-        /// 做出决定的人/进程。
-        actor: String,
-        /// 决定时刻（毫秒）。
-        at_millis: u64,
-    },
+    StoragePressureDecided(crate::contract::event_storage::StoragePressureDecidedFact),
     /// 一条变更的 diff 交付到了某个 rev。
     ChangeDelivered(crate::contract::event_change::ChangeDeliveredFact),
     /// 一段正文被擦除。
-    Redacted {
-        /// 大对象身份；外置到对象/raw 存储的正文没有它，改用 `artifact` 点名。
-        oid: Option<u32>,
-        /// 被销毁的那份正文的存放处（`artifact://…`）；与大对象二选一。
-        artifact: Option<String>,
-        sha256: String,
-        bytes: u64,
-        reason: String,
-        actor: String,
-    },
+    Redacted(crate::contract::event_redaction::RedactedFact),
 }
 
 /// 一类事件回答的是哪一类问题。
@@ -232,22 +160,22 @@ impl EventPayload {
             | Self::ChangeMeasured(..)
             | Self::ChangeAccepted(..)
             | Self::ChangeRejected(..)
-            | Self::PrincipleJudged { .. }
+            | Self::PrincipleJudged(..)
             | Self::PrincipleDeclared { .. }
-            | Self::KeyIssued { .. }
-            | Self::KeyRotated { .. }
-            | Self::KeyRevoked { .. }
-            | Self::LlmSkip { .. }
-            | Self::SpendVerdict { .. }
+            | Self::KeyIssued(..)
+            | Self::KeyRotated(..)
+            | Self::KeyRevoked(..)
+            | Self::LlmSkip(..)
+            | Self::SpendVerdict(..)
             | Self::ChangeJudged(..)
             | Self::ChangeDeclared(..)
             | Self::ChangeLanded(..)
             | Self::TerminalRevised(..)
             | Self::ChangeDelivered(..)
-            | Self::BuildPlanned { .. }
-            | Self::StoragePressureRaised { .. }
-            | Self::StoragePressureDecided { .. }
-            | Self::Redacted { .. } => EventClass::Domain,
+            | Self::BuildPlanned(..)
+            | Self::StoragePressureRaised(..)
+            | Self::StoragePressureDecided(..)
+            | Self::Redacted(..) => EventClass::Domain,
         }
     }
 }
@@ -288,7 +216,7 @@ impl EventPayload {
             EventPayload::EmployeeNumberAllocated(..) => "employee_number_allocated",
             EventPayload::EmployeeRetired(..) => "employee_retired",
             EventPayload::MessageSent(..) => "message_sent",
-            EventPayload::BuildPlanned { .. } => "build_planned",
+            EventPayload::BuildPlanned(..) => "build_planned",
             EventPayload::IntentRecorded(_) => "intent_received",
             EventPayload::IntentTriaged(..) => "intent_triaged",
             EventPayload::TaskDefined(..) => "task_defined",
@@ -304,22 +232,23 @@ impl EventPayload {
             EventPayload::ChangeRejected(..) => "change_rejected",
             EventPayload::LlmCall(_) => "llm_call",
             EventPayload::ToolCall(_) => "tool_call",
-            EventPayload::PrincipleJudged { .. } => "principle_judged",
+            EventPayload::PrincipleJudged(..) => "principle_judged",
             EventPayload::PrincipleDeclared(_) => "principle_declared",
 
-            EventPayload::Redacted { .. } => "redacted",
-            EventPayload::KeyIssued { .. }
-            | EventPayload::KeyRotated { .. }
-            | EventPayload::KeyRevoked { .. } => "key",
-            EventPayload::LlmSkip { .. } => "llm_skip",
-            EventPayload::SpendVerdict { .. } => "spend_verdict",
+            EventPayload::Redacted(..) => "redacted",
+            EventPayload::KeyIssued(..)
+            | EventPayload::KeyRotated(..)
+            | EventPayload::KeyRevoked(..) => "key",
+            EventPayload::LlmSkip(..) => "llm_skip",
+            EventPayload::SpendVerdict(..) => "spend_verdict",
             EventPayload::ChangeJudged(..) => "change_judged",
             EventPayload::ChangeDelivered(..) => "change_delivered",
             EventPayload::TerminalRevised(..) => "task",
             EventPayload::ChangeDeclared(..) => "change_declared",
             EventPayload::ChangeLanded(..) => "change_landed",
-            EventPayload::StoragePressureRaised { .. }
-            | EventPayload::StoragePressureDecided { .. } => STORAGE_PRESSURE_KIND,
+            EventPayload::StoragePressureRaised(..) | EventPayload::StoragePressureDecided(..) => {
+                STORAGE_PRESSURE_KIND
+            }
         }
     }
 
@@ -662,30 +591,23 @@ impl EventPayload {
                 scope: call.tool.clone(),
                 attributes: call.attributes().to_string(),
             },
-            EventPayload::PrincipleJudged {
-                slug,
-                state,
-                platform_gate,
-                measured_rev,
-            } => Parts {
+            EventPayload::PrincipleJudged(fact) => Parts {
                 subject_kind: "principle".into(),
-                subject_id: slug.clone(),
-                unit_of_work: slug.clone(),
+                subject_id: fact.slug.clone(),
+                unit_of_work: fact.slug.clone(),
                 step: "measured".into(),
                 outcome: "ok".into(),
                 idempotency_key: format!(
-                    "{slug}:judged:{}:{}",
-                    state.as_deref().unwrap_or("human-only"),
-                    measured_rev.as_deref().unwrap_or("-")
+                    "{}:judged:{}:{}",
+                    fact.slug,
+                    fact.state.as_deref().unwrap_or("human-only"),
+                    fact.measured_rev.as_deref().unwrap_or("-")
                 ),
                 actor: "principle-ledger".into(),
                 scope: "principle".into(),
-                attributes: serde_json::json!({
-                    "state": state,
-                    "platform_gate": platform_gate,
-                    "measured_rev": measured_rev,
-                })
-                .to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("PrincipleJudgedFact is serializable")
+                    .to_string(),
             },
             EventPayload::PrincipleDeclared(row) => Parts {
                 subject_kind: "principle".into(),
@@ -708,117 +630,74 @@ impl EventPayload {
                     .map(|v| v.to_string())
                     .unwrap_or_else(|_| "{}".into()),
             },
-            EventPayload::KeyIssued {
-                key_id,
-                purpose,
-                public_key_b64,
-                fingerprint,
-                actor,
-            } => Parts {
+            EventPayload::KeyIssued(fact) => Parts {
                 subject_kind: "key".into(),
-                subject_id: key_id.clone(),
-                unit_of_work: key_id.clone(),
+                subject_id: fact.key_id.clone(),
+                unit_of_work: fact.key_id.clone(),
                 step: "issued".into(),
                 outcome: "ok".into(),
-                idempotency_key: format!("{key_id}:issued:{fingerprint}"),
-                actor: actor.clone(),
+                idempotency_key: format!("{}:issued:{}", fact.key_id, fact.fingerprint),
+                actor: fact.actor.clone(),
                 scope: "key".into(),
-                attributes: serde_json::json!({
-                    "key_id": key_id,
-                    "purpose": purpose,
-                    "public_key": public_key_b64,
-                    "fingerprint": fingerprint,
-                })
-                .to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("KeyIssuedFact is serializable")
+                    .to_string(),
             },
-            EventPayload::KeyRotated {
-                key_id,
-                previous_key_id,
-                public_key_b64,
-                fingerprint,
-                overlap_until,
-                actor,
-            } => Parts {
+            EventPayload::KeyRotated(fact) => Parts {
                 subject_kind: "key".into(),
-                subject_id: key_id.clone(),
-                unit_of_work: key_id.clone(),
+                subject_id: fact.key_id.clone(),
+                unit_of_work: fact.key_id.clone(),
                 step: "rotated".into(),
                 outcome: "ok".into(),
-                idempotency_key: format!("{key_id}:rotated:{fingerprint}"),
-                actor: actor.clone(),
+                idempotency_key: format!("{}:rotated:{}", fact.key_id, fact.fingerprint),
+                actor: fact.actor.clone(),
                 scope: "key".into(),
-                attributes: serde_json::json!({
-                    "key_id": key_id,
-                    "previous_key_id": previous_key_id,
-                    "public_key": public_key_b64,
-                    "fingerprint": fingerprint,
-                    "overlap_until": overlap_until,
-                })
-                .to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("KeyRotatedFact is serializable")
+                    .to_string(),
             },
-            EventPayload::KeyRevoked {
-                key_id,
-                reason,
-                actor,
-            } => Parts {
+            EventPayload::KeyRevoked(fact) => Parts {
                 subject_kind: "key".into(),
-                subject_id: key_id.clone(),
-                unit_of_work: key_id.clone(),
+                subject_id: fact.key_id.clone(),
+                unit_of_work: fact.key_id.clone(),
                 step: "revoked".into(),
                 outcome: "ok".into(),
-                idempotency_key: format!("{key_id}:revoked"),
-                actor: actor.clone(),
+                idempotency_key: format!("{}:revoked", fact.key_id),
+                actor: fact.actor.clone(),
                 scope: "key".into(),
-                attributes: serde_json::json!({ "reason": reason }).to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("KeyRevokedFact is serializable")
+                    .to_string(),
             },
 
-            EventPayload::LlmSkip {
-                stage,
-                reason,
-                at_millis,
-            } => Parts {
+            EventPayload::LlmSkip(fact) => Parts {
                 subject_kind: "call_site".into(),
-                subject_id: stage.clone(),
-                unit_of_work: stage.clone(),
+                subject_id: fact.stage.clone(),
+                unit_of_work: fact.stage.clone(),
                 step: "skipped".into(),
                 outcome: "ok".into(),
-                idempotency_key: format!("{stage}:skip:{at_millis}:{reason}"),
-                actor: stage.clone(),
+                idempotency_key: format!("{}:skip:{}:{}", fact.stage, fact.at_millis, fact.reason),
+                actor: fact.stage.clone(),
                 scope: "usage".into(),
-                attributes: serde_json::json!({ "stage": stage, "reason": reason }).to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("LlmSkipFact is serializable")
+                    .to_string(),
             },
-            EventPayload::SpendVerdict {
-                window_start,
-                window_end,
-                actor,
-                verdict,
-                skip_reason,
-                skips,
-                calls,
-                tokens_input,
-                tokens_output,
-            } => Parts {
+            EventPayload::SpendVerdict(fact) => Parts {
                 subject_kind: "call_site".into(),
-                subject_id: actor.clone(),
-                unit_of_work: actor.clone(),
+                subject_id: fact.actor.clone(),
+                unit_of_work: fact.actor.clone(),
                 step: "judged".into(),
                 outcome: "ok".into(),
                 idempotency_key: format!(
-                    "{window_start}:{window_end}:{actor}:{verdict}:{skip_reason}"
+                    "{}:{}:{}:{}:{}",
+                    fact.window_start, fact.window_end, fact.actor, fact.verdict, fact.skip_reason
                 ),
-                actor: actor.clone(),
+                actor: fact.actor.clone(),
                 scope: "usage".into(),
-                attributes: serde_json::json!({
-                    "window_start": window_start,
-                    "window_end": window_end,
-                    "verdict": verdict,
-                    "skip_reason": skip_reason,
-                    "skips": skips,
-                    "calls": calls,
-                    "tokens_input": tokens_input,
-                    "tokens_output": tokens_output,
-                })
-                .to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("SpendVerdictFact is serializable")
+                    .to_string(),
             },
 
             EventPayload::ChangeJudged(fact) => Parts {
@@ -851,71 +730,50 @@ impl EventPayload {
                     .to_string(),
             },
 
-            EventPayload::StoragePressureRaised {
-                triggered,
-                unread,
-                readings,
-                at_millis,
-            } => Parts {
+            EventPayload::StoragePressureRaised(fact) => Parts {
                 subject_kind: STORAGE_PRESSURE_KIND.into(),
                 subject_id: "pressure".into(),
                 unit_of_work: "storage-pressure".into(),
                 step: "raised".into(),
                 outcome: "triggered".into(),
-                idempotency_key: format!("storage_pressure:{at_millis}"),
+                idempotency_key: format!("storage_pressure:{}", fact.at_millis),
                 actor: "cogneva".into(),
                 scope: "storage".into(),
-                attributes: serde_json::json!({
-                    "triggered": triggered,
-                    "unread": unread,
-                    "readings": readings,
-                    "at_millis": at_millis,
-                })
-                .to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("StoragePressureRaisedFact is serializable")
+                    .to_string(),
             },
-            EventPayload::StoragePressureDecided {
-                decision,
-                reason,
-                actor,
-                at_millis,
-            } => Parts {
+            EventPayload::StoragePressureDecided(fact) => Parts {
                 subject_kind: STORAGE_PRESSURE_KIND.into(),
                 subject_id: "pressure".into(),
                 unit_of_work: "storage-pressure".into(),
                 step: "decided".into(),
                 outcome: "ok".into(),
-                idempotency_key: format!("storage_pressure:decided:{at_millis}"),
-                actor: actor.clone(),
+                idempotency_key: format!("storage_pressure:decided:{}", fact.at_millis),
+                actor: fact.actor.clone(),
                 scope: "storage".into(),
-                attributes: serde_json::json!({
-                    "decision": decision,
-                    "reason": reason,
-                    "at_millis": at_millis,
-                })
-                .to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("StoragePressureDecidedFact is serializable")
+                    .to_string(),
             },
-            EventPayload::BuildPlanned {
-                rerun,
-                reused,
-                changed,
-                source,
-            } => Parts {
+            EventPayload::BuildPlanned(fact) => Parts {
                 subject_kind: "build".into(),
-                subject_id: source.to_string(),
+                subject_id: fact.source.clone(),
                 // 一次计划挂在产出它的那一趟上：`source` 是钩子还是推送前的门。
-                unit_of_work: format!("build-plan:{source}"),
+                unit_of_work: format!("build-plan:{}", fact.source),
                 step: "planned".into(),
                 outcome: "ok".into(),
-                idempotency_key: format!("build_planned:{source}:{}:{}", rerun.join(","), changed),
+                idempotency_key: format!(
+                    "build_planned:{}:{}:{}",
+                    fact.source,
+                    fact.rerun.join(","),
+                    fact.changed
+                ),
                 actor: "cargo-hook".into(),
                 scope: "build".into(),
-                attributes: serde_json::json!({
-                    "rerun": rerun,
-                    "reused": reused,
-                    "changed": changed,
-                    "source": source,
-                })
-                .to_string(),
+                attributes: serde_json::to_value(fact)
+                    .expect("BuildPlannedFact is serializable")
+                    .to_string(),
             },
             EventPayload::ChangeDelivered(fact) => Parts {
                 subject_kind: "change".into(),
@@ -1009,37 +867,26 @@ impl EventPayload {
                     .expect("TerminalRevisedFact is serializable")
                     .to_string(),
             },
-            EventPayload::Redacted {
-                oid,
-                artifact,
-                sha256,
-                bytes,
-                reason,
-                actor,
-            } => {
+            EventPayload::Redacted(fact) => {
                 // 身份二选一：大对象用 oid，外置正文用存放处的引用。两者都缺时
                 // 只留哈希——「擦掉的是哪一段」仍然读得出来。
-                let body_id = oid
+                let body_id = fact
+                    .oid
                     .map(|oid| format!("body:{oid}"))
-                    .or_else(|| artifact.clone())
-                    .unwrap_or_else(|| format!("body:sha256:{sha256}"));
+                    .or_else(|| fact.artifact.clone())
+                    .unwrap_or_else(|| format!("body:sha256:{}", fact.sha256));
                 Parts {
                     subject_kind: "body".into(),
                     subject_id: body_id.clone(),
                     unit_of_work: body_id.clone(),
                     step: "redact".into(),
                     outcome: "ok".into(),
-                    idempotency_key: format!("redact:{body_id}:{sha256}"),
-                    actor: actor.clone(),
+                    idempotency_key: format!("redact:{body_id}:{}", fact.sha256),
+                    actor: fact.actor.clone(),
                     scope: "body".into(),
-                    attributes: serde_json::json!({
-                        "body_oid": oid,
-                        "artifact": artifact,
-                        "sha256": sha256,
-                        "bytes": bytes,
-                        "reason": reason,
-                    })
-                    .to_string(),
+                    attributes: serde_json::to_value(fact)
+                        .expect("RedactedFact is serializable")
+                        .to_string(),
                 }
             }
         }
@@ -1262,12 +1109,12 @@ mod tests {
                 actor: "worker".into(),
                 at,
             }),
-            EventPayload::PrincipleJudged {
+            EventPayload::PrincipleJudged(crate::contract::event_principle::PrincipleJudgedFact {
                 slug: "no-hardcoded-knobs".into(),
                 state: Some("enforced".into()),
                 platform_gate: Some("tunable-registry".into()),
                 measured_rev: Some("rev-1".into()),
-            },
+            }),
             EventPayload::PrincipleDeclared(crate::PrincipleReading {
                 slug: "no-hardcoded-knobs".into(),
                 source: "list-principles.sh".into(),
@@ -1279,12 +1126,12 @@ mod tests {
                 check_kind: Some(crate::PrincipleCheckKind::Tree),
                 priority: Some(crate::ChangePriority::P1),
             }),
-            EventPayload::LlmSkip {
+            EventPayload::LlmSkip(crate::contract::event_spend::LlmSkipFact {
                 stage: "planner".into(),
                 reason: "no new work".into(),
                 at_millis: 1,
-            },
-            EventPayload::SpendVerdict {
+            }),
+            EventPayload::SpendVerdict(crate::contract::event_spend::SpendVerdictFact {
                 window_start: "2026-11-25T00:00:00Z".into(),
                 window_end: "2026-11-25T01:00:00Z".into(),
                 actor: "agent:generator".into(),
@@ -1294,7 +1141,7 @@ mod tests {
                 calls: 0,
                 tokens_input: 0,
                 tokens_output: 0,
-            },
+            }),
             EventPayload::ChangeJudged(crate::contract::event_change::ChangeJudgedFact {
                 kind: "source".into(),
                 scope: "crates/x".into(),
@@ -1305,30 +1152,34 @@ mod tests {
                 unsettled_reason: None,
                 parent_observation: None,
             }),
-            EventPayload::BuildPlanned {
+            EventPayload::BuildPlanned(crate::contract::event_build::BuildPlannedFact {
                 rerun: vec!["cog-core".into()],
                 reused: 3,
                 changed: 1,
                 source: "cargo-hook".into(),
-            },
+            }),
             EventPayload::ChangeDelivered(crate::contract::event_change::ChangeDeliveredFact {
                 kind: "source".into(),
                 scope: "crates/x".into(),
                 literal: "a rule".into(),
                 rev: "rev-1".into(),
             }),
-            EventPayload::StoragePressureDecided {
-                decision: "keep".into(),
-                reason: "the host still has years of headroom".into(),
-                actor: "owner".into(),
-                at_millis: 2,
-            },
-            EventPayload::StoragePressureRaised {
-                triggered: "growth".into(),
-                unread: "stream_lag".into(),
-                readings: "{\"growth_headroom_days\":10.0}".into(),
-                at_millis: 1,
-            },
+            EventPayload::StoragePressureDecided(
+                crate::contract::event_storage::StoragePressureDecidedFact {
+                    decision: "keep".into(),
+                    reason: "the host still has years of headroom".into(),
+                    actor: "owner".into(),
+                    at_millis: 2,
+                },
+            ),
+            EventPayload::StoragePressureRaised(
+                crate::contract::event_storage::StoragePressureRaisedFact {
+                    triggered: "growth".into(),
+                    unread: "stream_lag".into(),
+                    readings: "{\"growth_headroom_days\":10.0}".into(),
+                    at_millis: 1,
+                },
+            ),
             EventPayload::ChangeLanded(crate::contract::event_change::ChangeLandedFact {
                 change_id: "c-1".into(),
                 base: "main".into(),
@@ -1350,13 +1201,13 @@ mod tests {
                 block: "none".into(),
                 first_seen_rev: Some("rev-1".into()),
             }),
-            EventPayload::KeyIssued {
+            EventPayload::KeyIssued(crate::contract::event_key::KeyIssuedFact {
                 key_id: "k-1".into(),
                 purpose: "principle-bundle".into(),
                 public_key_b64: "cHVibGlj".into(),
                 fingerprint: "fp-1".into(),
                 actor: "owner".into(),
-            },
+            }),
             EventPayload::TerminalRevised(crate::types::task::TerminalRevisedFact {
                 item_id: "S19".into(),
                 previous: "the old sentence".into(),
@@ -1364,14 +1215,14 @@ mod tests {
                 reason: "the old one judged the wrong surface".into(),
                 actor: "owner".into(),
             }),
-            EventPayload::Redacted {
+            EventPayload::Redacted(crate::contract::event_redaction::RedactedFact {
                 artifact: None,
                 oid: Some(7),
                 sha256: "abc".into(),
                 bytes: 10,
                 reason: "owner asked".into(),
                 actor: "owner".into(),
-            },
+            }),
         ]
     }
 
