@@ -83,7 +83,7 @@ pub const KIND_FAMILIES: &[KindFamily] = &[
     },
     KindFamily {
         aggregate: "principle",
-        kinds: &["principle_judged", "principle_declared"],
+        kinds: &["principle_judged"],
     },
     KindFamily {
         aggregate: "key",
@@ -251,12 +251,6 @@ pub const EVENT_CLASS_CENSUS: &[EventClassRow] = &[
     },
     EventClassRow {
         kind: "principle_judged",
-        writer: Some("crates/cog-storage/src/postgres/principle_ledger_store.rs"),
-        reader: Some("crates/cog-storage/src/postgres/principle_ledger_store.rs"),
-        why: "",
-    },
-    EventClassRow {
-        kind: "principle_declared",
         writer: Some("crates/cog-storage/src/postgres/principle_ledger_store.rs"),
         reader: Some("crates/cog-storage/src/postgres/principle_ledger_store.rs"),
         why: "",

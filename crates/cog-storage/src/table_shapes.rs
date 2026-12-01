@@ -316,12 +316,8 @@ pub const MUTABLE_TABLES: &[DeclaredTable] = &[
     },
     DeclaredTable {
         table: "principle_ledger_declared",
-        shape: TableShape::Projection {
-            reader: "crates/cog-storage/src/postgres/principle_ledger_store.rs",
-            watermark: None,
-            rebuild: "crates/cog-storage/src/lib.rs",
-            rebuilt_from: "由 `principle_declared` 事件重建",
-            rebuild_test: "crates/cog-storage/tests/a_principle_verdict_rebuilds_from_the_stream.rs",
+        shape: TableShape::Document {
+            why: "签名密封包是正本；这一行是装载器的物化，删了从包重新装载，不从流重算",
         },
     },
     DeclaredTable {
@@ -398,6 +394,9 @@ pub enum CensusClass {
     },
     /// 纯传输配置／读数：不存事实，删了不会丢掉任何「发生过什么」。
     Config { why: &'static str },
+    /// 正本在事件流之外的一份文档（原则的签名密封包、git 里的规格）：表是它的
+    /// 物化，重建靠重新装载那份文档，不靠折事件。
+    Document { source: &'static str },
     /// 旧主存：行本身就是那份事实，但还没有迁到流上，也没有重建路线。
     ///
     /// 这是**明确的不合格**，不是第四种合法形状：这一格只为了让普查现在就跑起来
@@ -917,9 +916,8 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
     },
     CensusRow {
         table: "principle_ledger_declared",
-        class: CensusClass::Projection {
-            rebuild: "rebuild_principle_declarations",
-            rebuilt_from: "由 `principle_declared` 事件重建",
+        class: CensusClass::Document {
+            source: "签名密封包（memory/<slug>.md → build-principles-bundle.py → 备份包／对象存储）",
         },
     },
     CensusRow {
@@ -1260,10 +1258,5 @@ pub const STREAM_READERS: &[StreamReader] = &[
         function: "rebuild_principle_states",
         path: "crates/cog-storage/src/postgres/principle_ledger_store.rs",
         reads: "principle_judged",
-    },
-    StreamReader {
-        function: "rebuild_principle_declarations",
-        path: "crates/cog-storage/src/postgres/principle_ledger_store.rs",
-        reads: "principle_declared",
     },
 ];

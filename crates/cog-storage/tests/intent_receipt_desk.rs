@@ -17,7 +17,6 @@
 mod common;
 
 use cog_core::contract::intent_events::{IntentReader, IntentRow};
-use cog_core::StateBackend;
 use cog_storage::postgres::intent_events::IntentEventStore;
 
 const WORKSPACE: &str = "probe-intent-desk";

@@ -370,22 +370,6 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         ],
     },
     PayloadField {
-        kind: "principle_declared",
-        step: "declared",
-        version: 1,
-        fields: &[
-            ("slug", "原则身份"),
-            ("source", "哪一份读数命名了它"),
-            ("lead", "规则自己的那一句"),
-            ("carrier_path", "载体在 memory 里的路径"),
-            ("carrier_sha256", "载体正文的哈希"),
-            ("host_gate", "主机侧门名；null 是没有"),
-            ("where_red", "门在树里的位置；null 是没有"),
-            ("check_kind", "检查方式（shape/tree/live/judgement）"),
-            ("priority", "优先级词"),
-        ],
-    },
-    PayloadField {
         kind: "key",
         step: "issued",
         version: 1,

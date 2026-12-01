@@ -79,8 +79,6 @@ pub enum EventPayload {
     /// `state`/`platform_gate` 是 `None` 时读作「只有人能判」：表里这两格清空，
     /// 流里留下一次同形的判决事件——不是「没有判过」。
     PrincipleJudged(crate::contract::event_principle::PrincipleJudgedFact),
-    /// 一条原则被声明（谁、载体在哪一版、门在哪）。
-    PrincipleDeclared(crate::PrincipleReading),
     /// 一把签名钥匙被签发。
     KeyIssued(crate::contract::event_key::KeyIssuedFact),
     /// 一把钥匙被轮换：新钥匙接替旧的，旧的还留一段重叠期验旧包。
@@ -159,7 +157,6 @@ impl EventPayload {
             | Self::ChangeAccepted(..)
             | Self::ChangeRejected(..)
             | Self::PrincipleJudged(..)
-            | Self::PrincipleDeclared { .. }
             | Self::KeyIssued(..)
             | Self::KeyRotated(..)
             | Self::KeyRevoked(..)
@@ -231,7 +228,6 @@ impl EventPayload {
             EventPayload::LlmCall(_) => "llm_call",
             EventPayload::ToolCall(_) => "tool_call",
             EventPayload::PrincipleJudged(..) => "principle_judged",
-            EventPayload::PrincipleDeclared(_) => "principle_declared",
 
             EventPayload::Redacted(..) => "redacted",
             EventPayload::KeyIssued(..)
@@ -619,27 +615,6 @@ impl EventPayload {
                     .expect("PrincipleJudgedFact is serializable")
                     .to_string(),
             },
-            EventPayload::PrincipleDeclared(row) => Parts {
-                subject_kind: "principle".into(),
-                subject_id: row.slug.clone(),
-                unit_of_work: row.slug.clone(),
-                step: "declared".into(),
-                outcome: "ok".into(),
-                // 声明内容任何一格变了都是另一条事实：幂等键取整行摘要，
-                // 不能只取载体哈希（门路径或优先级变了、载体没变也会撞）。
-                idempotency_key: {
-                    use sha2::{Digest, Sha256};
-                    let digest =
-                        Sha256::digest(serde_json::to_string(row).unwrap_or_default().as_bytes());
-                    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-                    format!("{}:declared:{}", row.slug, &hex[..26])
-                },
-                actor: "principle-ledger".into(),
-                scope: "principle".into(),
-                attributes: serde_json::to_value(row)
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|_| "{}".into()),
-            },
             EventPayload::KeyIssued(fact) => Parts {
                 subject_kind: "key".into(),
                 subject_id: fact.key_id.clone(),
@@ -993,6 +968,21 @@ mod tests {
         );
     }
 
+    /// 原则声明不是事实：它的正本是签名密封包，流上没有这一 kind。
+    ///
+    /// 没有这次改动（把 `principle_declared` 留在闭集里），这条测试不编译；
+    /// 把它加回去，它当场红。
+    #[test]
+    fn a_principle_declaration_is_not_a_fact_kind() {
+        assert!(!crate::KINDS.contains(&"principle_declared"));
+        assert!(
+            crate::contract::event_payload::PAYLOAD_CATALOG
+                .iter()
+                .all(|field| field.kind != "principle_declared"),
+            "载荷目录里还有 principle_declared：读文档不是发生"
+        );
+    }
+
     /// 每种载荷的信封都过得了检查：kind 在闭集里、必填格不空。
     ///
     /// 同时是**双向覆盖**的样本身份表：这里少一种载荷、或 `KINDS` 里多一个没有载荷
@@ -1099,11 +1089,6 @@ mod tests {
             "message_sent",
             "sent",
             "81f7d9a60c0928465294f8e9bcf603e44753de6fe9965247dcd795915af503e9",
-        ),
-        (
-            "principle_declared",
-            "declared",
-            "ea914b9e3e16492dc80e8908319e817195460a07581afe29929a05fd28dd7f1f",
         ),
         (
             "principle_judged",
@@ -1345,17 +1330,6 @@ mod tests {
                 state: Some("enforced".into()),
                 platform_gate: Some("tunable-registry".into()),
                 measured_rev: Some("rev-1".into()),
-            }),
-            EventPayload::PrincipleDeclared(crate::PrincipleReading {
-                slug: "no-hardcoded-knobs".into(),
-                source: "list-principles.sh".into(),
-                lead: Some("数值不硬编码".into()),
-                carrier_path: Some("memory/principles/x.md".into()),
-                carrier_sha256: Some("abc".into()),
-                host_gate: Some("tunable_registry_contract_test".into()),
-                where_red: Some("crates/cogneva/tests/x.rs".into()),
-                check_kind: Some(crate::PrincipleCheckKind::Tree),
-                priority: Some(crate::ChangePriority::P1),
             }),
             EventPayload::LlmSkip(crate::contract::event_spend::LlmSkipFact {
                 stage: "planner".into(),

@@ -136,9 +136,9 @@ fn columns_dropped_after_the_ledger() -> Vec<(String, String)> {
 fn remove_column(text: &str, table: &str, column: &str) -> String {
     let head = format!("create table if not exists {table} (");
     let lower = text.to_ascii_lowercase();
-    let Some(start) = lower.find(&head) else {
+    if lower.find(&head).is_none() {
         return text.to_string();
-    };
+    }
     let mut out = String::new();
     let mut dropped = false;
     for line in text.split_inclusive('\n') {
