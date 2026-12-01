@@ -44,6 +44,9 @@
 //! admission condition. A name in a list is only a promise that the path was
 //! right once.
 
+#[path = "task_fields_match_the_storage_columns_test.rs"]
+mod task_fields_match_the_storage_columns_test;
+
 #[path = "planner_schema_matches_the_ledger_item.rs"]
 mod planner_schema_matches_the_ledger_item;
 
