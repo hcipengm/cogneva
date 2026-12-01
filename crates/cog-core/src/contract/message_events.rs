@@ -96,6 +96,7 @@ pub fn message_envelope_of(
     .to_string();
     EnvelopeFields {
         event_id: event_id.to_string(),
+        at,
         kind: MESSAGE_SENT.to_string(),
         subject_kind: MESSAGE_SUBJECT_KIND.to_string(),
         subject_id: if from.is_empty() { to } else { from }.to_string(),

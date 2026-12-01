@@ -37,6 +37,7 @@ fn base_fields(
 ) -> EnvelopeFields {
     EnvelopeFields {
         event_id: event_id.to_string(),
+        at: chrono::Utc::now(),
         kind: kind.to_string(),
         subject_kind: EMPLOYEE_SUBJECT_KIND.to_string(),
         subject_id: subject_id.to_string(),

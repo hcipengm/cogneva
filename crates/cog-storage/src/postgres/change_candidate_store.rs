@@ -626,7 +626,7 @@ mod tests {
             },
         );
         for payload in [measured, accepted, rejected] {
-            let fields = payload.envelope("e1", "w");
+            let fields = payload.envelope("e1", "w", chrono::Utc::now());
             assert_eq!(
                 written(&serde_json::from_str::<serde_json::Value>(&fields.attributes).unwrap()),
                 catalogue(payload.kind()),

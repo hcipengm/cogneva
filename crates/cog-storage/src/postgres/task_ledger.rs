@@ -571,8 +571,8 @@ pub(crate) async fn save_definition(
         rev: next_rev,
         workspace_id: workspace_id.to_string(),
     });
-    let fields = payload.envelope(&definition_event_id(&task.id, next_rev), "storage");
-    super::event_log::append_on(conn, &fields, at).await?;
+    let fields = payload.envelope(&definition_event_id(&task.id, next_rev), "storage", at);
+    super::event_log::append_on(conn, &fields).await?;
     Ok(next_rev)
 }
 
@@ -801,8 +801,8 @@ pub(crate) async fn append_transition(
             seq,
         });
     // 唯一写口在事务路径上的形态：同一条 SQL、同一份信封检查，只是不另开连接。
-    let fields = payload.envelope(&event_id, "storage");
-    super::event_log::append_on(conn, &fields, chrono::Utc::now()).await?;
+    let fields = payload.envelope(&event_id, "storage", chrono::Utc::now());
+    super::event_log::append_on(conn, &fields).await?;
 
     Ok(seq)
 }

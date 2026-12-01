@@ -17,7 +17,7 @@ mod tests {
                 causation: None,
                 at: chrono::Utc::now(),
             });
-        let fields = payload.envelope("e-1", "probe");
+        let fields = payload.envelope("e-1", "probe", chrono::Utc::now());
         assert!(cog_core::contract::event_envelope::check(&fields).is_ok());
         assert_eq!(fields.kind, "message_sent");
     }

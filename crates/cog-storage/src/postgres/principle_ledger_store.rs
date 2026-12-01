@@ -308,8 +308,8 @@ impl PrincipleLedgerStore for PostgresPrincipleLedgerStore {
                 let payload = cog_core::EventPayload::PrincipleDeclared(declaration);
                 // 事件 id 由整行内容派生：同一条声明重放写同一个主键。
                 let event_id = declaration_event_id(&payload);
-                let fields = payload.envelope(&event_id, "storage");
-                super::event_log::append_on(&mut tx, &fields, chrono::Utc::now()).await?;
+                let fields = payload.envelope(&event_id, "storage", chrono::Utc::now());
+                super::event_log::append_on(&mut tx, &fields).await?;
             }
             tx.commit()
                 .await
@@ -454,8 +454,9 @@ impl PrincipleLedgerStore for PostgresPrincipleLedgerStore {
         let fields = payload.envelope(
             &principle_judged_event_id(&measurement.slug, measurement.state.as_str()),
             "storage",
+            chrono::Utc::now(),
         );
-        super::event_log::append_on(&mut tx, &fields, chrono::Utc::now()).await?;
+        super::event_log::append_on(&mut tx, &fields).await?;
         tx.commit()
             .await
             .map_err(|e| SFError::Database(format!("commit the measurement: {e}")))?;
@@ -492,8 +493,12 @@ impl PrincipleLedgerStore for PostgresPrincipleLedgerStore {
                 measured_rev: measured_rev.map(str::to_string),
             },
         );
-        let fields = payload.envelope(&principle_judged_event_id(slug, "human-only"), "storage");
-        super::event_log::append_on(&mut tx, &fields, chrono::Utc::now()).await?;
+        let fields = payload.envelope(
+            &principle_judged_event_id(slug, "human-only"),
+            "storage",
+            chrono::Utc::now(),
+        );
+        super::event_log::append_on(&mut tx, &fields).await?;
         tx.commit()
             .await
             .map_err(|e| SFError::Database(format!("commit the human-only look: {e}")))?;

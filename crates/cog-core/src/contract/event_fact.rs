@@ -298,10 +298,11 @@ impl EventPayload {
     ///
     /// 因果与批号也在这里：载荷知道它挂在哪条事件上、属于哪一批，写口不再收第二组
     /// 参数——一条事件的每一列只从一个地方来。
-    pub fn envelope(&self, event_id: &str, writer: &str) -> EnvelopeFields {
+    pub fn envelope(&self, event_id: &str, writer: &str, at: DateTime<Utc>) -> EnvelopeFields {
         let parts = self.fields();
         EnvelopeFields {
             event_id: event_id.to_string(),
+            at,
             kind: self.kind().to_string(),
             subject_kind: parts.subject_kind,
             subject_id: parts.subject_id,
@@ -936,7 +937,7 @@ mod tests {
         let mut actual: Vec<(String, String, String)> = samples()
             .into_iter()
             .map(|payload| {
-                let fields = payload.envelope("e-1", "probe");
+                let fields = payload.envelope("e-1", "probe", Utc::now());
                 let digest = Sha256::digest(fields.attributes.as_bytes());
                 let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
                 (fields.kind, fields.step, hex)
@@ -950,6 +951,29 @@ mod tests {
         assert_eq!(
             actual, expected,
             "载荷的 attributes 变了；不是有意的就改回去，是有意的就更新 FROZEN_ATTRIBUTES"
+        );
+    }
+
+    /// 写入时刻是信封的一列：`envelope` 收到什么时刻，信封就带什么时刻；
+    /// 载荷里记的观测时刻留在载荷里，不顶替写入时刻。
+    ///
+    /// 没有这次改动（`at` 另传一个参数），这条测试根本不编译；编译过了也说明
+    /// 「一条事实 = 信封 + 载荷」里没有第二个时刻入口。
+    #[test]
+    fn the_write_time_rides_in_the_envelope_and_the_observation_time_stays_in_the_payload() {
+        let observed = DateTime::from_timestamp(100, 0).unwrap();
+        let written = DateTime::from_timestamp(200, 0).unwrap();
+        let payload =
+            EventPayload::EmployeeRetired(crate::contract::event_employee::EmployeeRetiredFact {
+                agent_id: "employee:7".into(),
+                at: observed,
+            });
+        let fields = payload.envelope("e-1", "probe", written);
+        assert_eq!(fields.at, written, "信封的 at 就是写入时刻");
+        assert!(
+            fields.attributes.contains("00:01:40"),
+            "载荷的观测时刻仍在载荷里：{}",
+            fields.attributes
         );
     }
 
@@ -1435,7 +1459,7 @@ mod tests {
     #[test]
     fn every_payload_builds_a_complete_envelope() {
         for payload in samples() {
-            let fields = payload.envelope("e-1", "probe");
+            let fields = payload.envelope("e-1", "probe", Utc::now());
             assert!(
                 crate::contract::event_envelope::check(&fields).is_ok(),
                 "{:?} 的信封过不了检查",
@@ -1449,7 +1473,7 @@ mod tests {
     #[test]
     fn a_payload_that_has_a_session_puts_it_on_the_envelope() {
         for payload in samples() {
-            let fields = payload.envelope("e-1", "probe");
+            let fields = payload.envelope("e-1", "probe", Utc::now());
             let expected = payload.session();
             assert_eq!(
                 fields.session_id,
@@ -1478,7 +1502,7 @@ mod tests {
                 .iter()
                 .map(|(field, _)| (*field).to_string())
                 .collect();
-            let envelope = payload.envelope("e-1", "probe");
+            let envelope = payload.envelope("e-1", "probe", Utc::now());
             let written: std::collections::BTreeSet<String> =
                 serde_json::from_str::<serde_json::Value>(&envelope.attributes)
                     .expect("attributes are an object")

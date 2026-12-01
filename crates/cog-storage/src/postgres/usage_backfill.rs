@@ -69,8 +69,7 @@ pub async fn backfill_page(
     // 一页一次往返：同一份信封检查与同一份列清单（`append_batch_on`），少的只是
     // 每行一次的往返。逐行往返的那一版一个事务仍要 1.2–1.8 秒，564k 行约四小时，
     // 而安全网关的启动探针 5 分钟就会杀掉进程重来——回填永远追不上。
-    let mut batch: Vec<(cog_core::EnvelopeFields, chrono::DateTime<chrono::Utc>)> =
-        Vec::with_capacity(rows.len());
+    let mut batch: Vec<cog_core::EnvelopeFields> = Vec::with_capacity(rows.len());
     for row in &rows {
         let id: uuid::Uuid = row
             .try_get("id")
@@ -104,7 +103,7 @@ pub async fn backfill_page(
         let mut event = FactEvent::new(EventPayload::LlmCall(call));
         event.event_id = Some(event_id_for(&call_id));
         event.at = Some(at);
-        batch.push((event.payload.envelope(&call_id, writer), at));
+        batch.push(event.payload.envelope(&call_id, writer, at));
     }
     let written = batch.len();
     super::event_log::append_batch_on(&mut tx, &batch)

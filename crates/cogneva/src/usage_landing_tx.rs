@@ -45,9 +45,9 @@ impl UsageLanding for PostgresUsageLanding {
         let call = record.as_call(&row_id);
         let payload = EventPayload::LlmCall(call.clone());
         let event_id = Self::event_id(&call.call_id);
-        let fields = payload.envelope(&event_id, &self.writer);
         let at = call.at;
-        cog_storage::postgres::event_log::append_on(&mut tx, &fields, at)
+        let fields = payload.envelope(&event_id, &self.writer, at);
+        cog_storage::postgres::event_log::append_on(&mut tx, &fields)
             .await
             .map_err(|e| format!("usage event: {e}"))?;
         tx.commit()

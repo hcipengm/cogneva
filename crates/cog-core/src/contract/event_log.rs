@@ -10,7 +10,6 @@
 //! 地方。
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
 
 use crate::{EnvelopeFields, SFResult};
 
@@ -26,6 +25,6 @@ pub trait EventLog: Send + Sync {
 
     /// 追加一条。同一 `(writer, idempotency_key)` 重投不写第二行，也不报错。
     ///
-    /// 因果、批号、尝试次数、载荷版本都在 `fields` 里；写口不再收第二组参数。
-    async fn append(&self, fields: EnvelopeFields, at: DateTime<Utc>) -> SFResult<()>;
+    /// 因果、批号、尝试次数、载荷版本与写入时刻都在 `fields` 里；写口不再收第二组参数。
+    async fn append(&self, fields: EnvelopeFields) -> SFResult<()>;
 }
