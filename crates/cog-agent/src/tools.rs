@@ -4296,14 +4296,6 @@ pub mod builtins {
                         "description": "What to do, stated so whoever picks it up can act on it. \
                                         The first line reads as the title."
                     },
-                    "acceptance": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "What done means: one falsifiable sentence each. A filing \
-                                        without one is refused, because nothing downstream \
-                                        invents a criterion and the row would sit on the board \
-                                        reading like work in progress."
-                    },
                     "terminal": {
                         "type": "string",
                         "description": "The world after this is done: a precise natural-language \
@@ -4342,7 +4334,7 @@ pub mod builtins {
                                         and the measured inter-step window decide when it stops."
                     }
                 },
-                "required": ["goal", "acceptance"]
+                "required": ["goal", "terminal", "now", "gap"]
                 });
                 // 这一格的键读的是契约里的那一个名字：工具参数与任务行上的
                 // 输入是同一个键，各写一遍就分叉了。
@@ -4863,39 +4855,12 @@ pub mod builtins {
                     "start_task needs a `goal`: whoever takes the row reads it as the work".into(),
                 )
             })?;
-        let acceptance: Vec<String> = args
-            .get("acceptance")
-            .and_then(|v| v.as_array())
-            .map(|lines| {
-                lines
-                    .iter()
-                    .filter_map(|line| line.as_str())
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        // Refused here as well as at the door, and with the reason a submitter
-        // can act on: the row is filed as already decided, so no planner ever
-        // runs on it to state what done means. The door would refuse it too;
-        // catching it here means the caller does not have to read a refusal
-        // out of an HTTP body to learn why.
-        if acceptance.is_empty() {
-            return Err(SFError::Validation(
-                "start_task needs at least one `acceptance` line: the row is filed as already \
-                 decided, so nothing downstream will state what done means, and the door \
-                 refuses a filing without one"
-                    .into(),
-            ));
-        }
         let venue = optional_label(args, "venue");
         let assignee = optional_label(args, "assign_to");
-        // A goal id is either the one the caller is continuing or a fresh one.
-        // Continuing is how several rows become one goal -- a squad formed
-        // around work, not around a role.
-        let goal_id = optional_label(args, "goal_id")
-            .unwrap_or_else(|| format!("agent-goal-{}", uuid::Uuid::new_v4()));
+        // 一次提交的根任务就是它的目标：没有第四个 id。续交时用调用方给的
+        // 根任务 id；新交时根任务就是这一行自己的 id。
+        let task_id = format!("work-{}", uuid::Uuid::new_v4());
+        let goal_id = optional_label(args, "goal_id").unwrap_or_else(|| task_id.clone());
         // Zero is refused rather than read as "no limit": the number is the
         // declaration a reader sizes its own patience from, so a zero would
         // hand every reader the smallest budget there is while the caller read
@@ -4920,10 +4885,8 @@ pub mod builtins {
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| DEFAULT_MEMORY_NAMESPACE.to_string());
 
-        let task_id = format!("work-{}", uuid::Uuid::new_v4());
         let mut input = serde_json::json!({
             "task": goal,
-            "acceptance": acceptance,
         });
         if let Some(assignee) = assignee.as_deref() {
             input["agent_id"] = serde_json::json!(assignee);
@@ -4955,30 +4918,38 @@ pub mod builtins {
                 ))
             }
         }
+        if cells.is_none() {
+            return Err(SFError::Validation(
+                "start_task needs terminal, now and gap: the row is filed as already decided, \
+                 so nothing downstream will state what done means"
+                    .into(),
+            ));
+        }
         if let Some(intent_id) = intent_id {
             input[cog_core::contract::intent_events::INTENT_ID_KEY] = serde_json::json!(intent_id);
         }
-        // 行的形状与请求体只在契约层拼一次：三个入口交出同一个形状，读的人不必
-        // 按入口分叉。
-        let cell_refs = cells
-            .as_ref()
-            .map(|(terminal, now, gap)| (terminal.as_str(), now.as_str(), gap.as_str()));
-        let mut row = cog_core::contract::task_door::task_door_row(
+        // 交上去的就是 `Task` 自己：行的形状与请求体只在契约层拼一次，
+        // 三个入口交出同一个结构体，读的人不必按入口分叉。
+        let mut task = cog_core::Task::new(
             &task_id,
-            cog_core::contract::work_item::PLATFORM_AGENT_TASK,
+            cog_core::TaskType::Custom(cog_core::contract::work_item::PLATFORM_AGENT_TASK.into()),
             input,
-            cell_refs,
-            declared_duration_seconds,
-            true,
         );
-        if let Some(assignee) = assignee.as_deref() {
-            row["agent_id"] = serde_json::json!(assignee);
+        if let Some((terminal, now, gap)) = cells {
+            task = task.with_cells(terminal, now, gap);
         }
-        if let Some(venue) = venue.as_deref() {
-            row["venue"] = serde_json::json!(venue);
-        }
-        let body =
-            cog_core::contract::task_door::task_door_body(&goal_id, goal, &workspace, vec![row]);
+        task.declared_duration_seconds = declared_duration_seconds;
+        task.agent_id = assignee.clone();
+        task.venue = venue.clone();
+        task.action_planner_meta = Some(cog_core::ActionPlannerMeta {
+            verified: true,
+            version: None,
+            note: None,
+            source: Some(cog_core::ActionPlannerSource::UserProvided),
+            confidence: None,
+            timestamp: Some(chrono::Utc::now()),
+        });
+        let body = cog_core::contract::task_door::task_door_body(&workspace, vec![task]);
         Ok(StartTaskFiling {
             body,
             goal_id,
@@ -6436,7 +6407,9 @@ pub mod builtins {
         fn a_filed_task_carries_who_filed_it() {
             let filed = filing(serde_json::json!({
                 "goal": "把这批门禁的归属改回它判的那个对象",
-                "acceptance": ["跑一次门"],
+                "terminal": "门禁只认它判的那个对象",
+                "now": "门禁仍认最后写它的那一方",
+                "gap": "还差把归属改回判定对象",
             }))
             .expect("a well-formed call files");
             let origin = &filed.body["tasks"][0]["input"]["origin"];
@@ -6683,15 +6656,17 @@ pub mod builtins {
         }
 
         /// The shape the door reads: one row, filed as already decided, with the
-        /// acceptance at the key the handler copies from and the venue on the
-        /// row. Each of these is what keeps the row from being planned again,
-        /// from being held for want of a criterion, or from landing outside the
-        /// board column its submitter named.
+        /// terminal on the row and the venue on the row. Each of these is what
+        /// keeps the row from being planned again, from being held for want of
+        /// a statement of what done means, or from landing outside the board
+        /// column its submitter named.
         #[test]
-        fn a_filing_carries_one_verified_row_with_its_acceptance_and_venue() {
+        fn a_filing_carries_one_verified_row_with_its_terminal_and_venue() {
             let filed = filing(serde_json::json!({
                 "goal": "  read the last week of memory writes and rate their importance  ",
-                "acceptance": ["every item carries a 1-10 rating", "  ", "the reply is one JSON object"],
+                "terminal": "every item carries a 1-10 rating in one JSON object",
+                "now": "the week has not been read yet",
+                "gap": "还差读完并打分这一遍",
                 "venue": "  memory  ",
                 "assign_to": "agent-abc",
             }))
@@ -6710,45 +6685,44 @@ pub mod builtins {
                 cog_core::contract::work_item::PLATFORM_AGENT_TASK
             );
             assert_eq!(
-                row["input"]["acceptance"],
-                serde_json::json!([
-                    "every item carries a 1-10 rating",
-                    "the reply is one JSON object"
-                ]),
-                "blank lines are dropped, and what remains is what the door copies onto the row"
+                row["terminal"], "every item carries a 1-10 rating in one JSON object",
+                "终态就是验收：提交者说的那句话落在任务的一等字段上"
+            );
+            assert!(
+                row["input"].get("acceptance").is_none(),
+                "不再有第二份验收：终态在行上"
             );
             assert_eq!(row["venue"], "memory", "the venue travels trimmed");
             assert_eq!(row["agent_id"], "agent-abc");
             assert_eq!(row["input"]["agent_id"], "agent-abc");
-            assert_eq!(row["planner"]["verified"], true);
+            assert_eq!(row["action_planner_meta"]["verified"], true);
             assert_eq!(
                 row["declared_duration_seconds"],
                 DEFAULT_WORK_ITEM_DECLARED_SECS
             );
-            assert_eq!(body["goal_id"], filed.goal_id.as_str());
+            assert_eq!(
+                filed.goal_id,
+                row["id"].as_str().unwrap_or_default(),
+                "一次提交的根任务就是它的目标：goal_id 不是第四个 id"
+            );
             assert!(
                 body["workspace_id"].as_str().is_some_and(|w| !w.is_empty()),
                 "a row filed into an empty workspace is a row no listing matches"
             );
         }
 
-        /// The refusal happens before the write, and both the absent and the
-        /// blank-only cases are refusals: a criterion made of spaces states
-        /// nothing, and the door would refuse it after the round trip.
+        /// 缺终态就在本地拒：这一行不经过分解，没有别人会替它说「做完是什么」。
         #[test]
-        fn a_filing_without_acceptance_is_refused_before_anything_is_sent() {
-            for acceptance in [serde_json::json!(null), serde_json::json!(["  ", ""])] {
-                let err = filing(serde_json::json!({
-                    "goal": "do the thing",
-                    "acceptance": acceptance,
-                }))
-                .err()
-                .expect("a filing that states no criterion is refused");
-                assert!(
-                    matches!(err, SFError::Validation(_)),
-                    "the caller has to be told this is its input, not a transport failure: {err:?}"
-                );
-            }
+        fn a_filing_without_a_terminal_is_refused_before_anything_is_sent() {
+            let err = filing(serde_json::json!({
+                "goal": "do the thing",
+            }))
+            .err()
+            .expect("a filing that states no terminal is refused");
+            assert!(
+                matches!(err, SFError::Validation(_)),
+                "the caller has to be told this is its input, not a transport failure: {err:?}"
+            );
         }
 
         /// Continuing a goal is how several rows become one goal -- a squad
@@ -6757,12 +6731,13 @@ pub mod builtins {
         fn a_filing_continues_the_goal_it_is_given() {
             let filed = filing(serde_json::json!({
                 "goal": "second slice",
-                "acceptance": ["the second slice is on the board under the first"],
+                "terminal": "the second slice is on the board under the first",
+                "now": "only the first slice is on the board",
+                "gap": "还差第二次提交",
                 "goal_id": "  7c1f0d  ",
             }))
             .expect("a continuation is accepted");
             assert_eq!(filed.goal_id, "7c1f0d");
-            assert_eq!(filed.body["goal_id"], "7c1f0d");
         }
 
         /// Zero would hand every reader that sizes its patience from the row
@@ -6772,7 +6747,9 @@ pub mod builtins {
         fn a_zero_duration_is_refused_rather_than_read_as_no_limit() {
             let err = filing(serde_json::json!({
                 "goal": "do the thing",
-                "acceptance": ["the thing is done"],
+                "terminal": "the thing is done",
+                "now": "the thing is not done",
+                "gap": "还差做完",
                 "declared_duration_seconds": 0,
             }))
             .err()

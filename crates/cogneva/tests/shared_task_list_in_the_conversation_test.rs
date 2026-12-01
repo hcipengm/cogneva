@@ -169,8 +169,8 @@ fn the_page_draws_the_rows_and_their_live_state() {
 fn a_task_in_the_turn_shows_its_three_cells_and_state() {
     let tasks = read_repo("crates/cog-gateway/src/tasks.rs");
     assert!(
-        tasks.contains("pub ledger_item: Option<cog_core::contract::ledger_item::LedgerItem>"),
-        "任务读面没有这一格：员工页拿不到三格与状态"
+        tasks.contains("reply[\"ledger_item\"]"),
+        "任务读面没有现算的待办那一格：员工页拿不到三格与状态"
     );
     let events = read_repo(WEB_EVENTS);
     assert!(
