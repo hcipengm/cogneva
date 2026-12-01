@@ -317,7 +317,7 @@ pub const MUTABLE_TABLES: &[DeclaredTable] = &[
     DeclaredTable {
         table: "principle_ledger_declared",
         shape: TableShape::Document {
-            why: "签名密封包是正本；这一行是装载器的物化，删了从包重新装载，不从流重算",
+            why: "签名密封包是正本：装载器验签、核 sha256 之后把它物化成这一行；表删了就从包里重新装载，事件流上没有也不该有这条声明，所以它没有流重建路线",
         },
     },
     DeclaredTable {
