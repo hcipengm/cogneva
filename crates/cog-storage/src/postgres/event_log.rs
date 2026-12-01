@@ -47,9 +47,9 @@ ON CONFLICT DO NOTHING";
 /// 空页是合法的：回填翻到末尾时就是空的一页，不写、也不报错。
 pub async fn append_batch_on(
     conn: &mut sqlx::PgConnection,
-    rows: &[(EnvelopeFields, DateTime<Utc>)],
+    rows: &[EnvelopeFields],
 ) -> cog_core::SFResult<()> {
-    for (fields, _) in rows {
+    for fields in rows {
         check_envelope(fields).map_err(|defect| {
             SFError::Database(format!(
                 "{} refused before it was written: {}",
@@ -79,7 +79,7 @@ pub async fn append_batch_on(
     let mut payload_version = Vec::with_capacity(rows.len());
     let mut attributes = Vec::with_capacity(rows.len());
     let mut at = Vec::with_capacity(rows.len());
-    for (f, when) in rows {
+    for f in rows {
         event_id.push(f.event_id.clone());
         kind.push(f.kind.clone());
         subject_kind.push(f.subject_kind.clone());
@@ -97,7 +97,7 @@ pub async fn append_batch_on(
         scope.push(f.scope.clone());
         payload_version.push(f.payload_version);
         attributes.push(f.attributes.clone());
-        at.push(*when);
+        at.push(f.at);
     }
     sqlx::query(INSERT_BATCH)
         .bind(event_id)
@@ -132,7 +132,6 @@ pub async fn append_batch_on(
 pub async fn append_on(
     conn: &mut sqlx::PgConnection,
     fields: &EnvelopeFields,
-    at: DateTime<Utc>,
 ) -> cog_core::SFResult<()> {
     check_envelope(fields).map_err(|defect| {
         SFError::Database(format!(
@@ -159,7 +158,7 @@ pub async fn append_on(
         .bind(&fields.scope)
         .bind(fields.payload_version)
         .bind(&fields.attributes)
-        .bind(at)
+        .bind(fields.at)
         .execute(&mut *conn)
         .await
         .map_err(|e| SFError::Database(format!("append {}: {e}", fields.kind)))?;
@@ -191,12 +190,12 @@ impl cog_core::EventStore for EventLogStore {
             .event_id
             .clone()
             .unwrap_or_else(|| <Self as cog_core::EventLog>::next_event_id(self));
-        let fields = event.payload.envelope(&event_id, &self.writer);
         let at = event
             .at
             .or_else(|| event.payload.at())
             .unwrap_or_else(Utc::now);
-        <Self as cog_core::EventLog>::append(self, fields, at).await
+        let fields = event.payload.envelope(&event_id, &self.writer, at);
+        <Self as cog_core::EventLog>::append(self, fields).await
     }
 }
 
@@ -255,7 +254,7 @@ impl EventLog for EventLogStore {
     }
 
     /// 一条事件的每一列都从 `fields` 落：因果、批号、尝试、版本不再有第二条入口。
-    async fn append(&self, fields: EnvelopeFields, at: DateTime<Utc>) -> SFResult<()> {
+    async fn append(&self, fields: EnvelopeFields) -> SFResult<()> {
         let started = std::time::Instant::now();
         let result = async {
             let mut conn = self
@@ -263,7 +262,7 @@ impl EventLog for EventLogStore {
                 .acquire()
                 .await
                 .map_err(|e| SFError::Database(format!("acquire a connection: {e}")))?;
-            append_on(&mut conn, &fields, at).await
+            append_on(&mut conn, &fields).await
         }
         .await;
         observe_append(

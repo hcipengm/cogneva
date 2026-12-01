@@ -9,6 +9,8 @@
 //! 一条树判据（见 `crates/cogneva` 里读迁移列名的那条），不在这里——一个值合不合法
 //! 与一列有没有人用是两件事，混在一起写会让两边都说不清。
 
+use chrono::{DateTime, Utc};
+
 use crate::contract::STORAGE_PRESSURE_KIND;
 
 /// 一条事件写进流之前的形状：迁移 117/119/129 建出的**每一列**都在这里。
@@ -19,6 +21,8 @@ use crate::contract::STORAGE_PRESSURE_KIND;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvelopeFields {
     pub event_id: String,
+    /// 这条事实被写下的时刻；载荷里的观测时刻是另一件事，不在这里。
+    pub at: DateTime<Utc>,
     pub kind: String,
     pub subject_kind: String,
     pub subject_id: String,
@@ -59,6 +63,7 @@ impl Default for EnvelopeFields {
     fn default() -> Self {
         Self {
             event_id: String::new(),
+            at: Utc::now(),
             kind: String::new(),
             subject_kind: String::new(),
             subject_id: String::new(),
@@ -237,6 +242,7 @@ mod tests {
     fn good() -> EnvelopeFields {
         EnvelopeFields {
             event_id: "01H".into(),
+            at: Utc::now(),
             kind: "llm_call".into(),
             subject_kind: "llm_call".into(),
             subject_id: "call-1".into(),
@@ -348,6 +354,7 @@ mod kind_closure_tests {
     fn a_kind_outside_the_closed_set_is_refused() {
         let mut fields = EnvelopeFields {
             event_id: "01H".into(),
+            at: Utc::now(),
             kind: "llm_call".into(),
             subject_kind: "llm_call".into(),
             subject_id: "c1".into(),

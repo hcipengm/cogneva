@@ -14,7 +14,7 @@ mod tests {
                 number: 7,
             },
         );
-        let fields = payload.envelope("e-1", "probe");
+        let fields = payload.envelope("e-1", "probe", chrono::Utc::now());
         assert!(cog_core::contract::event_envelope::check(&fields).is_ok());
         assert_eq!(fields.kind, "employee_number_allocated");
         assert_eq!(fields.subject_kind, "employee");

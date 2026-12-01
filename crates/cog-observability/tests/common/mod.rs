@@ -28,7 +28,7 @@ pub async fn append_call(
     call.at = at;
     let payload = cog_core::EventPayload::LlmCall(call.clone());
     let event_id = cog_core::llm_call_event_id(&call.call_id);
-    let fields = payload.envelope(&event_id, "probe");
+    let fields = payload.envelope(&event_id, "probe", chrono::Utc::now());
     append_fields(pool, &fields, at).await;
 }
 
@@ -97,7 +97,9 @@ impl cog_core::EventStore for SqlEventStore {
             .event_id
             .clone()
             .unwrap_or_else(|| <Self as cog_core::EventStore>::next_event_id(self));
-        let fields = event.payload.envelope(&event_id, &self.writer);
+        let fields = event
+            .payload
+            .envelope(&event_id, &self.writer, chrono::Utc::now());
         let at = event
             .at
             .or_else(|| event.payload.at())

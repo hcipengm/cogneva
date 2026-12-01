@@ -86,8 +86,9 @@ pub async fn redact_body(
         },
     ));
     event.event_id = Some(event_id.clone());
-    event.at = Some(chrono::Utc::now());
-    let fields = event.payload.envelope(&event_id, writer);
+    let at = chrono::Utc::now();
+    event.at = Some(at);
+    let fields = event.payload.envelope(&event_id, writer, at);
     check_envelope(&fields).map_err(|defect| {
         SFError::Database(format!(
             "redacted refused before it was written: {}",

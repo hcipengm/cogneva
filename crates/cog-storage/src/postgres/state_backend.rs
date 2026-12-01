@@ -744,9 +744,12 @@ impl PostgresStateBackend {
                             expires_at: updated.lease_expires_at.unwrap_or_else(chrono::Utc::now),
                             actor: "store".into(),
                         });
-                    let fields =
-                        payload.envelope(&task_ledger::lease_event_id(task_id, seq), "storage");
-                    super::event_log::append_on(&mut tx, &fields, chrono::Utc::now()).await?;
+                    let fields = payload.envelope(
+                        &task_ledger::lease_event_id(task_id, seq),
+                        "storage",
+                        chrono::Utc::now(),
+                    );
+                    super::event_log::append_on(&mut tx, &fields).await?;
                 }
             }
         }

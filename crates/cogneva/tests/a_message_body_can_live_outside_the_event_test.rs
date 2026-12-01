@@ -23,8 +23,8 @@ fn message(artifact: Option<&str>) -> cog_core::EventPayload {
 
 #[test]
 fn two_externalised_messages_do_not_share_an_idempotency_key() {
-    let a = message(Some("artifact://default/a")).envelope("e-1", "writer");
-    let b = message(Some("artifact://default/b")).envelope("e-2", "writer");
+    let a = message(Some("artifact://default/a")).envelope("e-1", "writer", chrono::Utc::now());
+    let b = message(Some("artifact://default/b")).envelope("e-2", "writer", chrono::Utc::now());
     assert!(a.attributes.contains("artifact://default/a"));
     assert!(
         a.idempotency_key != b.idempotency_key,
@@ -41,7 +41,7 @@ fn two_externalised_messages_do_not_share_an_idempotency_key() {
             artifact: None,
             at: chrono::Utc::now(),
         })
-        .envelope("e-3", "writer");
+        .envelope("e-3", "writer", chrono::Utc::now());
     assert!(inline.idempotency_key != a.idempotency_key);
 }
 
