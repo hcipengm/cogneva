@@ -4046,7 +4046,7 @@ fn dispatch_handler(
                         input["definition"] = serde_json::json!(definition);
                     }
                     // 五格的中心是 `Task`：三格直接挂在任务上，不经值对象再从 `input` 拷。
-                    let task = cog_core::Task::new(
+                    let mut task = cog_core::Task::new(
                         id.clone(),
                         cog_core::TaskType::Custom(
                             cog_core::contract::work_item::PLATFORM_AGENT_TASK.into(),
@@ -4054,6 +4054,15 @@ fn dispatch_handler(
                         input,
                     )
                     .with_cells(terminal, now, gap);
+                    // 这一批是调用方已经拆好的：带上 verified，门才不会再花一次分解。
+                    task.action_planner_meta = Some(cog_core::ActionPlannerMeta {
+                        verified: true,
+                        version: None,
+                        note: None,
+                        source: Some(cog_core::ActionPlannerSource::UserProvided),
+                        confidence: None,
+                        timestamp: Some(chrono::Utc::now()),
+                    });
                     tasks.push(task);
                     ids.push(id);
                 }
@@ -4449,7 +4458,10 @@ mod tests {
         assert_eq!(posts[0].method, "POST");
         let body: serde_json::Value =
             serde_json::from_slice(posts[0].body.as_ref().expect("请求体")).expect("请求体是 JSON");
-        assert_eq!(body["goal_id"], "goal-known");
+        assert!(
+            body.get("goal_id").is_none(),
+            "goal_id 由门铸的根行回答，请求体不带第四个 id"
+        );
         assert_eq!(body["intent_kind"], "task");
         let tasks = body["tasks"].as_array().expect("请求体里要有任务行");
         assert_eq!(tasks.len(), 2);
@@ -4460,12 +4472,11 @@ mod tests {
         );
         assert_eq!(mine["terminal"], "b 收好了", "三格随行交，不塞进 input");
         assert_eq!(
-            mine["input"]["acceptance"][0], "b 收好了",
-            "验收就是这一条的终态：没有它门会以 acceptance_required 拒收"
+            mine["terminal"], "b 收好了",
+            "验收就是这一条的终态：没有它门会以 terminal_required 拒收"
         );
         assert_eq!(
-            mine[cog_core::roles::PLANNER]["verified"],
-            true,
+            mine["action_planner_meta"]["verified"], true,
             "拆法来自调用方，门不该再为这一行花一次分解"
         );
         assert!(

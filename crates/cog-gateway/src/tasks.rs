@@ -959,11 +959,12 @@ async fn wait_for_task_end(state: &GatewayState, id: &str, wait_ms: u64) {
 /// 这一格不存、不回写：状态只有行上 `status` 一处写，读的时候按
 /// 「完成且差距已空」折进来。它是边界上的折叠，不是第二个结构体。
 fn task_reply(task: Task) -> serde_json::Value {
+    use cog_core::contract::ledger_item::ITEM_INPUT_KEY;
     let item = task.ledger_item();
     let mut reply = serde_json::to_value(&task).unwrap_or(serde_json::Value::Null);
     if let Some(item) = item {
         if let Ok(item) = serde_json::to_value(item) {
-            reply["ledger_item"] = item;
+            reply[ITEM_INPUT_KEY] = item;
         }
     }
     reply

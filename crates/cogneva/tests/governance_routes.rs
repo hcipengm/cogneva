@@ -639,16 +639,18 @@ async fn the_source_line_reading_answers_with_one_of_its_three_words() {
 
 fn submission(face_id: &str, unit_id: Option<&str>) -> String {
     serde_json::json!({
-        "goal": "bound row",
         "workspace_id": "test-workspace",
         "intent_kind": "task",
         "tasks": [{
             "id": "t1",
             "task_type": "dag_node",
-            "input": {"acceptance": ["面主认领这一行"]},
-            "planner": {"verified": true},
+            "input": {},
+            "terminal": "面主认领这一行",
+            "now": "还没人认领",
+            "gap": "还差认领",
+            "action_planner_meta": {"verified": true},
             "face_id": face_id,
-            "unit_id": unit_id,
+            "owner_unit": unit_id,
         }],
     })
     .to_string()
