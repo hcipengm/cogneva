@@ -2171,11 +2171,13 @@ pub async fn run_chat_turn(
     permission_mode: String,
     permissions: Option<Arc<dyn PermissionBridge>>,
 ) {
-    // 这一轮的到达 id 与它的意图事件 id：轮的根是用户那一句，轮内其余事实
-    // （附件、工具调用、回答、失败）都用这个 id 做因果。两处算得出同一个值。
+    // 这一轮的根是用户那一句：它的意图事件 id 先由写口发出来，轮内其余事实
+    // （附件、工具调用、回答、失败）都指回它；意图行用同一个 id 落地。
     let user_mid = format!("user-{}", uuid::Uuid::new_v4());
-    let turn_causation =
-        cog_core::intent_event_id(&cog_core::chat_intent_identity(&session_id, &user_mid));
+    let turn_causation = state
+        .intent_events
+        .as_ref()
+        .map(|sink| sink.next_event_id());
 
     // 附件先落成事实：字节进对象存储，流上留一条带指针的消息（kind=attachment，
     // 属于这一段会话）。会话表里那一份是投影；投影坏了，正文仍按指针取得回来。
@@ -2215,7 +2217,7 @@ pub async fn run_chat_turn(
                                 })
                                 .to_string(),
                                 Some(&session_id),
-                                Some(&turn_causation),
+                                turn_causation.as_deref(),
                                 None,
                                 chrono::Utc::now(),
                             ))
@@ -2449,7 +2451,7 @@ pub async fn run_chat_turn(
                 // 记录在下面几步还要用这个身份：这一轮属于谁，写的是同一件事。
                 owner: owner.clone(),
                 original_text: Some(content.clone()),
-                arrival_id: Some(user_mid.clone()),
+                arrival_id: turn_causation.clone(),
                 messages,
                 llm,
                 platform: origin.platform.map(str::to_string),
@@ -2622,7 +2624,7 @@ pub async fn run_chat_turn(
                 "failure",
                 err,
                 Some(&session_id),
-                Some(&turn_causation),
+                turn_causation.as_deref(),
                 None,
                 chrono::Utc::now(),
             ))
@@ -2706,7 +2708,7 @@ pub async fn run_chat_turn(
                     "answer",
                     &reply,
                     Some(&session_id),
-                    Some(&turn_causation),
+                    turn_causation.as_deref(),
                     None,
                     chrono::Utc::now(),
                 ))

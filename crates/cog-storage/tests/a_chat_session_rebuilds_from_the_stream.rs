@@ -69,8 +69,7 @@ async fn a_session_rebuilds_into_the_turn_table() {
     .await;
 
     let session = "s-rebuild";
-    let identity = cog_core::chat_intent_identity(session, "arr-1");
-    let intent_event = cog_core::intent_event_id(&identity);
+    let intent_event = "01INTENTREBUILD000000000001";
     let intent_attributes = serde_json::json!({
         "source": "chat",
         "said_by": "alice",
@@ -87,7 +86,7 @@ async fn a_session_rebuilds_into_the_turn_table() {
                  'probe', 'intent', 1, $3, $4, '2026-11-24T01:00:00Z')",
     )
     .bind(&intent_event)
-    .bind(&identity)
+    .bind(&intent_event)
     .bind(session)
     .bind(intent_attributes)
     .execute(&pool)

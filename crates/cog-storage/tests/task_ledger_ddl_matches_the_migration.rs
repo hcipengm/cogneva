@@ -87,6 +87,124 @@ fn renames_after_the_ledger() -> Vec<(String, String)> {
 /// 与改名同一份理由：读目录而不是抄一份。一条 `ALTER TABLE … ADD COLUMN` 不在
 /// 095 的文本里，不把它算进来，「升级上来的账本」与「刚装出来的账本」就差这一
 /// 列，而这个门判的正是两者逐条相同。
+/// 095 之后从账本表上删掉的列，按版本顺序。
+fn columns_dropped_after_the_ledger() -> Vec<(String, String)> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations/postgres");
+    let mut files: Vec<(u32, std::path::PathBuf)> = std::fs::read_dir(&dir)
+        .expect("the migrations directory is part of this crate")
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let name = path.file_name()?.to_str()?.to_string();
+            let (version, rest) = name.split_once('_')?;
+            if !rest.ends_with(".up.sql") {
+                return None;
+            }
+            let version: u32 = version.parse().ok()?;
+            (version > 95).then_some((version, path))
+        })
+        .collect();
+    files.sort();
+    let mut out = Vec::new();
+    for (_, path) in files {
+        let text = std::fs::read_to_string(&path).expect("a migration file is readable");
+        for statement in split_statements(&text).unwrap_or_default() {
+            let text = normalize(&statement);
+            let text = text.trim_end_matches(';').trim();
+            let Some(rest) = text.strip_prefix("alter table ") else {
+                continue;
+            };
+            let mut words = rest.split_whitespace();
+            let Some(table) = words.next() else { continue };
+            if !LEDGER_TABLES.contains(&table) {
+                continue;
+            }
+            if !matches!((words.next(), words.next()), (Some("drop"), Some("column"))) {
+                continue;
+            }
+            let column = words
+                .clone()
+                .find(|word| *word != "if" && *word != "exists")
+                .map(str::to_string);
+            if let Some(column) = column {
+                out.push((table.to_string(), column));
+            }
+        }
+    }
+    out
+}
+
+fn remove_column(text: &str, table: &str, column: &str) -> String {
+    let head = format!("create table if not exists {table} (");
+    let lower = text.to_ascii_lowercase();
+    let Some(start) = lower.find(&head) else {
+        return text.to_string();
+    };
+    let mut out = String::new();
+    let mut dropped = false;
+    for line in text.split_inclusive('\n') {
+        if !dropped
+            && line
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with(&format!("{column} "))
+        {
+            dropped = true;
+            continue;
+        }
+        out.push_str(line);
+    }
+    if dropped {
+        out
+    } else {
+        text.to_string()
+    }
+}
+
+/// 095 之后删掉的索引名。
+fn indexes_dropped_after_the_ledger() -> Vec<String> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations/postgres");
+    let mut out = Vec::new();
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .expect("the migrations directory is part of this crate")
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            name.split_once('_')
+                .and_then(|(v, _)| v.parse::<u32>().ok())
+                .is_some_and(|v| v > 95)
+                && name.ends_with(".up.sql")
+        })
+        .collect();
+    files.sort();
+    for path in files {
+        let text = std::fs::read_to_string(&path).expect("a migration file is readable");
+        for statement in split_statements(&text).unwrap_or_default() {
+            let text = normalize(&statement);
+            let text = text.trim_end_matches(';').trim();
+            if let Some(rest) = text.strip_prefix("drop index if exists ") {
+                out.push(rest.trim().to_string());
+            }
+        }
+    }
+    out
+}
+
+fn index_name(statement: &str) -> String {
+    let normalized = normalize(statement);
+    let rest = normalized
+        .trim_end_matches(';')
+        .trim()
+        .strip_prefix("create index if not exists ")
+        .unwrap_or(&normalized);
+    rest.split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
 fn columns_added_after_the_ledger() -> Vec<(String, String, String)> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations/postgres");
     let mut files: Vec<(u32, std::path::PathBuf)> = std::fs::read_dir(&dir)
@@ -200,10 +318,18 @@ fn migration_ledger_text() -> String {
     for (table, column, definition) in columns_added_after_the_ledger() {
         text = add_column(&text, &table, &column, &definition);
     }
+    for (table, column) in columns_dropped_after_the_ledger() {
+        text = remove_column(&text, &table, &column);
+    }
     for (old, new) in renames_after_the_ledger() {
         text = text.replace(&old, &new);
     }
+    let dropped = indexes_dropped_after_the_ledger();
     for index in indexes_added_after_the_ledger() {
+        let name = index_name(&index);
+        if dropped.contains(&name) {
+            continue;
+        }
         text.push_str("\n;\n");
         text.push_str(&index);
     }

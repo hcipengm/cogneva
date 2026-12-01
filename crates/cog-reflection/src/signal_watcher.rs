@@ -785,7 +785,7 @@ fn chat_triage_in_hand(tasks: &[Task]) -> bool {
 /// The report key a batch of chat intents is filed under, for the counters.
 fn intent_triage_key(batch: &[cog_core::IntentRow]) -> String {
     match batch.first() {
-        Some(first) => format!("chat-intent:{}", first.identity),
+        Some(first) => format!("chat-intent:{}", first.event_id),
         None => "chat-intent:empty".to_string(),
     }
 }
@@ -800,7 +800,7 @@ fn intent_triage_key(batch: &[cog_core::IntentRow]) -> String {
 /// read while its rows are unmarked.
 fn intent_triage_task_id(batch: &[cog_core::IntentRow]) -> String {
     match batch.first() {
-        Some(first) => format!("self-signal-chat-intent-{}", short_hash(&first.identity)),
+        Some(first) => format!("self-signal-chat-intent-{}", short_hash(&first.event_id)),
         None => "self-signal-chat-intent-empty".to_string(),
     }
 }
@@ -838,11 +838,11 @@ fn intent_triage(batch: &[cog_core::IntentRow]) -> (String, serde_json::Value) {
     );
     let detail = serde_json::json!({
         "kind": cog_core::CHAT_INTENT_TASK_KIND,
-        "intent_id": batch.first().map(|first| first.identity.clone()),
+        "intent_id": batch.first().map(|first| first.event_id.clone()),
         "intents": batch
             .iter()
             .map(|intent| serde_json::json!({
-                "identity": intent.identity,
+                "event_id": intent.event_id,
                 "source": intent.source,
                 "said_by": intent.said_by,
                 "addressed_to": intent.addressed_to,
@@ -2118,10 +2118,10 @@ async fn tick(
                     // retry is the next round's.
                     if report_outcome(&mut state, &key, outcome, now, readings) {
                         dirty = true;
-                        let identities: Vec<String> =
-                            batch.iter().map(|intent| intent.identity.clone()).collect();
+                        let arrivals: Vec<String> =
+                            batch.iter().map(|intent| intent.event_id.clone()).collect();
                         let events = cog_core::intent_triaged_events(
-                            &identities,
+                            &arrivals,
                             &task_id,
                             "signal-watcher",
                             chrono::Utc::now(),
@@ -5003,7 +5003,8 @@ mod tests {
 
     fn chat_row(identity: &str, text: &str) -> cog_core::IntentRow {
         cog_core::IntentRow {
-            identity: identity.to_string(),
+            event_id: identity.to_string(),
+            idempotency_key: None,
             source: "chat".into(),
             said_by: "owner".into(),
             addressed_to: String::new(),

@@ -511,13 +511,6 @@ pub struct AgentRuntime {
     /// Held on the runtime rather than threaded through every call site because
     /// it is a property of the run, exactly like the usage totals beside it.
     run_task_id: Option<String>,
-    /// 这一次运行是为哪一句意图做的。
-    ///
-    /// 两个来源：派生的任务把它写在自己的输入上（planner 派生待办时写下的
-    /// `intent_id`），同事发来的话把它挂在这条消息上（`colleague_intent_identity`）。
-    /// 运行期间由 [`Self::stamp_intent`] 挂到 `start_task` 的参数上——这次运行派出去
-    /// 的活与它自己那条意图因此是同一个身份，读面不必按时间猜。
-    run_intent_id: Option<String>,
     /// 上一次运行替哪件活干的（`begin_scoped_run` 收到的那一个）。
     ///
     /// 与上面那个不同：那个是「这一次运行」，运行结束就清；这个跨运行留着，
@@ -1254,7 +1247,6 @@ impl AgentRuntime {
             permission_mode: crate::permission::PermissionMode::Bypass,
             run_usage: RunUsage::default(),
             run_task_id: None,
-            run_intent_id: None,
             last_run_task: None,
             run_seen: false,
             resume_is_from_another_task: false,
@@ -1890,46 +1882,15 @@ impl AgentRuntime {
         input: serde_json::Value,
         llm: &dyn cog_core::LlmClient,
         run_task_id: Option<&str>,
-        intent_id: Option<&str>,
+        _intent_id: Option<&str>,
     ) -> SFResult<serde_json::Value> {
         // 这一次运行在飞期间，停机的那一侧会等它走到回合边界（见
         // `crate::drain`）。守卫活着就算在飞，落盘在 `Drop` 里，panic 与
         // 提前返回都算结束——否则一次失败的运行会让关停永远等不到零。
         let _in_flight = crate::drain::enter_run();
         let started = self.begin_scoped_run(run_task_id);
-        self.run_intent_id = intent_id
-            .map(str::trim)
-            .filter(|intent| !intent.is_empty())
-            .map(str::to_string)
-            .or_else(|| {
-                input
-                    .get(cog_core::contract::intent_events::INTENT_ID_KEY)
-                    .and_then(|value| value.as_str())
-                    .map(str::trim)
-                    .filter(|intent| !intent.is_empty())
-                    .map(str::to_string)
-            });
         let outcome = self.run_turns(input, llm, run_task_id).await;
         self.finish_scoped_run(run_task_id, started, outcome).await
-    }
-
-    /// 把这一次运行的意图身份挂到派活的参数上：调用方自己写了就照它的。
-    ///
-    /// 只认 `start_task`：「这一次运行属于哪一句意图」对读的人有用，是因为派出去
-    /// 的活要答得出「这是谁让我做的」；别的工具没有这一格。
-    fn stamp_intent(&self, tool: &str, arguments: &mut serde_json::Value) {
-        if tool != "start_task" {
-            return;
-        }
-        let Some(intent) = self.run_intent_id.as_deref() else {
-            return;
-        };
-        let Some(fields) = arguments.as_object_mut() else {
-            return;
-        };
-        fields
-            .entry(cog_core::contract::intent_events::INTENT_ID_KEY)
-            .or_insert_with(|| serde_json::json!(intent));
     }
 
     /// Run one turn of a conversation the caller has already assembled.
@@ -2268,7 +2229,6 @@ impl AgentRuntime {
             }
         }
         self.run_task_id = None;
-        self.run_intent_id = None;
         outcome
     }
 
@@ -3395,7 +3355,6 @@ impl AgentRuntime {
                 // showing a call that never ran.
                 // 这一次运行派出去的活挂同一个意图身份；放在钩子之前，
                 // 属主配的改写仍能覆盖它。
-                self.stamp_intent(&tc.name, &mut tc.arguments);
                 let mut refusal: Option<SFError> = None;
                 if let Some(hook) = self.hooks.before_tool_call.clone() {
                     if let Err(e) = hook(&tc.name, &mut tc.arguments) {
@@ -10649,43 +10608,6 @@ mod attempt_readings_tests {
             "派出去的活没有挂着它是在为哪一句意图做：{}",
             seen[0]
         );
-    }
-
-    /// 显式给的那一条优先于输入里的；调用方自己写的那一格不被覆盖；
-    /// 别的工具不长这一格。
-    #[tokio::test]
-    async fn the_runs_intent_is_stamped_once_and_never_over_someone_elses() {
-        let (tx, _rx) = mpsc::channel::<AgentEvent>(100);
-        let config = RuntimeConfig {
-            agent_id: "staff-0002".into(),
-            max_iterations: 3,
-            ..Default::default()
-        };
-        let mut runtime = AgentRuntime::new(config, tx);
-
-        runtime
-            .run_scoped_for_intent(
-                serde_json::json!({ "task": "x", "intent_id": "chat:input" }),
-                &CallsOnce("none"),
-                None,
-                Some("agent:a>b:prompt:00ff"),
-            )
-            .await
-            .expect("这一次运行应当收敛");
-
-        // 运行结束后退回「没有」：下一次运行不继承上一次的意图。
-        let mut empty = serde_json::json!({});
-        runtime.stamp_intent("start_task", &mut empty);
-        assert_eq!(empty, serde_json::json!({}), "运行结束后意图仍在");
-
-        runtime.run_intent_id = Some("agent:a>b:prompt:00ff".into());
-        let mut given = serde_json::json!({ "intent_id": "caller:own" });
-        runtime.stamp_intent("start_task", &mut given);
-        assert_eq!(given["intent_id"], "caller:own", "调用方写的身份被盖掉了");
-
-        let mut other = serde_json::json!({});
-        runtime.stamp_intent("list_tasks", &mut other);
-        assert_eq!(other, serde_json::json!({}), "只有派活的工具有这一格");
     }
 
     /// 改写后的参数才是工具收到的、也是总线上开始帧写着的：帧里不能留一份没跑

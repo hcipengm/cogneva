@@ -1179,7 +1179,6 @@ async fn message_stream_for(
         );
         let intent = cog_core::IntentRow::new(
             "a2a",
-            cog_core::intent_identity("a2a", &goal_id),
             caller
                 .as_ref()
                 .map(|Extension(claims)| claims.sub.clone())
@@ -1188,7 +1187,7 @@ async fn message_stream_for(
             &request.goal,
             None,
         );
-        crate::intent::record(state.intent_events.as_ref(), intent).await;
+        let _ = crate::intent::record(state.intent_events.as_ref(), intent, None).await;
         // 提交在开流之前等它落地，理由与 `message/send` 是同一个：这一行要读不回来，
         // 流能给出的只有「这一行从没出现过」——而那与「提交被拒」是两件事，对端要等
         // 满一个截止时间才能听到前者。拒了就当场报一帧，理由照实说。
@@ -1533,7 +1532,6 @@ async fn rpc_message_send(
     );
     let intent = cog_core::IntentRow::new(
         "a2a",
-        cog_core::intent_identity("a2a", &goal_id),
         caller
             .as_ref()
             .map(|Extension(claims)| claims.sub.clone())
@@ -1542,7 +1540,7 @@ async fn rpc_message_send(
         &request.goal,
         None,
     );
-    crate::intent::record(state.intent_events.as_ref(), intent).await;
+    let _ = crate::intent::record(state.intent_events.as_ref(), intent, None).await;
     // 回执读的是库里的那一行，不是本地构造的这一份：受理之后状态可能已经被派工
     // 改过，对端要的是它现在是什么样。
     let row = match accept_goal(&orchestrator, &request.goal, goal_row).await {
@@ -1974,21 +1972,12 @@ mod tests {
     /// A2A 的身份形状与统一写入口同形：同一条消息重投是同一行，原文不改写。
     #[test]
     fn an_a2a_message_lands_as_one_intent_row() {
-        let identity = cog_core::intent_identity("a2a", "goal-9");
-        assert_eq!(identity, "a2a:goal-9");
-        let row = cog_core::IntentRow::new(
-            "a2a",
-            identity.clone(),
-            "u-1",
-            "",
-            "刷新接口未区分访问令牌",
-            None,
-        );
-        assert_eq!(row.idempotency_key(), identity);
+        let row = cog_core::IntentRow::new("a2a", "u-1", "", "刷新接口未区分访问令牌", None);
         assert_eq!(row.text, "刷新接口未区分访问令牌");
+        assert_eq!(row.said_by, "u-1");
         assert!(row.addressed_to.is_empty());
-        let replay = cog_core::IntentRow::new("a2a", identity.clone(), "u-1", "", "同一条", None);
-        assert_eq!(replay.idempotency_key(), row.idempotency_key());
+        // 一句话没有独立身份：它的键由写口在落地时发。
+        assert!(row.event_id.is_empty());
     }
 
     /// 契约写在对端读得到的那张名片上：每一条 message 都落成一条 goal（问题也是

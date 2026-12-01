@@ -50,22 +50,9 @@ fn task_status_frame(
     }
 }
 
+#[cfg(test)]
 fn parse_task_type(s: &str) -> TaskType {
-    match s {
-        cog_core::roles::PLANNER => TaskType::Planner,
-        cog_core::roles::GENERATOR => TaskType::Generator,
-        cog_core::roles::EVALUATOR => TaskType::Evaluator,
-        "reviewer" => TaskType::Reviewer,
-        "llm_call" => TaskType::LlmCall,
-        "tool_call" => TaskType::ToolCall,
-        "file_op" => TaskType::FileOp,
-        "db_transaction" => TaskType::DbTransaction,
-        "network_request" => TaskType::NetworkRequest,
-        "wasm_skill" => TaskType::WasmSkill,
-        "skill" => TaskType::Skill,
-        "dag_node" => TaskType::DagNode,
-        _ => TaskType::Custom(s.into()),
-    }
+    TaskType::from_word(s)
 }
 
 pub(crate) fn task_type_str(tt: &TaskType) -> String {

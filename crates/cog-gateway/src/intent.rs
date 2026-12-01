@@ -66,31 +66,44 @@ pub fn readings() -> Vec<cog_core::observability::RawMetric> {
 /// `unwired`，不会让某一条路安静地不写。
 ///
 /// 空白的一句不是一次到达；写不进去也不中止调用方那一轮，但失败与未接线分开计数。
-pub async fn record(sink: Option<&Arc<dyn cog_core::EventStore>>, row: IntentRow) {
+pub async fn record(
+    sink: Option<&Arc<dyn cog_core::EventStore>>,
+    mut row: IntentRow,
+    event_id: Option<String>,
+) -> Option<String> {
     if row.text.trim().is_empty() {
-        return;
+        return None;
     }
     let c = counters();
     c.received.fetch_add(1, Ordering::Relaxed);
     match sink {
         Some(sink) => {
-            if let Err(e) = sink.append(cog_core::intent_received_event(&row)).await {
+            // 事件 id 由写口发：这一行没有独立身份，它的键就是这条事实的 id。
+            // 入口若已经先要了一个（附件、工具调用要指回它），就用那一个。
+            let event_id = event_id.unwrap_or_else(|| sink.next_event_id());
+            row.event_id = event_id.clone();
+            if let Err(e) = sink
+                .append(cog_core::intent_received_event(&row, &event_id))
+                .await
+            {
                 c.failures.fetch_add(1, Ordering::Relaxed);
                 warn!(
                     error = %e,
                     source = %row.source,
-                    identity = %row.identity,
+                    event_id = %row.event_id,
                     "this intent did not land; it stays only where it was said"
                 );
+                return None;
             }
+            Some(event_id)
         }
         None => {
             c.unwired.fetch_add(1, Ordering::Relaxed);
             warn!(
                 source = %row.source,
-                identity = %row.identity,
                 "no intent sink in this process; this turn stays a conversation only"
             );
+            None
         }
     }
 }
@@ -133,14 +146,9 @@ mod tests {
     }
 
     fn chat_row(session: &str, owner: &str, addressed_to: &str, text: &str) -> IntentRow {
-        IntentRow::new(
-            "chat",
-            cog_core::chat_intent_identity(session, text),
-            owner,
-            addressed_to,
-            text,
-            None,
-        )
+        let mut row = IntentRow::new("chat", owner, addressed_to, text, None);
+        row.event_id = format!("intent-{session}-{text}");
+        row
     }
 
     /// 一行交给同一个落点；写进去的是入口给的收件人，不是空的。
@@ -153,6 +161,7 @@ mod tests {
         record(
             Some(&sink),
             chat_row("s1", "owner", "luna-1", "把这批门禁的归属改回来"),
+            None,
         )
         .await;
         let rows = recorder.rows.lock().unwrap();
@@ -174,12 +183,53 @@ mod tests {
         });
         let sink: Arc<dyn cog_core::EventStore> = recorder.clone();
         let before = counters().received.load(Ordering::Relaxed);
-        record(Some(&sink), chat_row("s1", "owner", "luna-1", "   ")).await;
+        record(Some(&sink), chat_row("s1", "owner", "luna-1", "   "), None).await;
         assert_eq!(counters().received.load(Ordering::Relaxed), before);
         let failures = counters().failures.load(Ordering::Relaxed);
-        record(Some(&sink), chat_row("s1", "owner", "luna-1", "这是一句话")).await;
+        record(
+            Some(&sink),
+            chat_row("s1", "owner", "luna-1", "这是一句话"),
+            None,
+        )
+        .await;
         assert!(counters().failures.load(Ordering::Relaxed) > failures);
         assert!(recorder.rows.lock().unwrap().is_empty());
+    }
+
+    /// 写口发的 id 就是这一行的键：调用方拿到它，才能让自己的其它事实指回来。
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn the_writer_hands_back_the_id_it_used() {
+        let _gate = one_at_a_time();
+        let recorder = Arc::new(Recorder::default());
+        let sink: Arc<dyn cog_core::EventStore> = recorder.clone();
+        let id = record(
+            Some(&sink),
+            chat_row("s1", "owner", "luna-1", "把这件事办了"),
+            None,
+        )
+        .await
+        .expect("这一行落地了");
+        let rows = recorder.rows.lock().unwrap();
+        assert_eq!(rows[0].event_id, id, "回执与行上的是同一个 id");
+    }
+
+    /// 入口先要了一个 id（附件要先指回来）时，意图行就用那一个。
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_caller_supplied_id_is_the_row_key() {
+        let _gate = one_at_a_time();
+        let recorder = Arc::new(Recorder::default());
+        let sink: Arc<dyn cog_core::EventStore> = recorder.clone();
+        let id = record(
+            Some(&sink),
+            chat_row("s1", "owner", "luna-1", "把这件事办了"),
+            Some("01INTENTCALLER".into()),
+        )
+        .await
+        .expect("这一行落地了");
+        assert_eq!(id, "01INTENTCALLER");
+        assert_eq!(recorder.rows.lock().unwrap()[0].event_id, "01INTENTCALLER");
     }
 
     /// 没有装写者与写失败是两件事：前者是装配，后者是库。
@@ -188,7 +238,12 @@ mod tests {
     async fn an_unwired_process_counts_the_miss() {
         let _gate = one_at_a_time();
         let before = counters().unwired.load(Ordering::Relaxed);
-        record(None, chat_row("s1", "owner", "luna-1", "把这件事办了")).await;
+        record(
+            None,
+            chat_row("s1", "owner", "luna-1", "把这件事办了"),
+            None,
+        )
+        .await;
         assert!(counters().unwired.load(Ordering::Relaxed) > before);
     }
 }

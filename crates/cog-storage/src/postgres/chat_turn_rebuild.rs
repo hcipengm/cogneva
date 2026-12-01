@@ -22,8 +22,8 @@ use super::chat_turn_store::PostgresChatTurnStore;
 struct TurnFacts {
     /// 这一轮折到流上的哪个位置：意图与它名下每条事实里最深的那个 `seq`。
     max_seq: i64,
-    /// 意图身份（planner 派生任务时把它写进 `intent_id`）。
-    intent_identity: String,
+    /// 这一轮的意图事件 id：轮里其余事实的因果都指向它。
+    intent_event: String,
     at: DateTime<Utc>,
     owner: String,
     text: String,
@@ -116,7 +116,7 @@ pub async fn rebuild_chat_turns(
                 id.clone(),
                 TurnFacts {
                     max_seq: row.get::<i64, _>("seq"),
-                    intent_identity: row.get::<String, _>("subject_id"),
+                    intent_event: row.get::<String, _>("event_id"),
                     at: row.get("at"),
                     owner: text("said_by"),
                     text: text("text"),
@@ -254,25 +254,26 @@ pub async fn rebuild_chat_turns(
         }
     }
 
-    // 这一轮派出的目标：任务行上 `intent_id` 指回意图身份。
-    let identities: Vec<String> = turns
+    // 这一轮派出的目标：接手事实的因果指向这条到达，载荷里的任务 id 就是目标。
+    let arrivals: Vec<String> = turns
         .values()
-        .map(|turn| turn.intent_identity.clone())
+        .map(|turn| turn.intent_event.clone())
         .collect();
     let goals = sqlx::query(
-        "SELECT DISTINCT ON (intent_id) intent_id, goal_id FROM task_defined \
-          WHERE intent_id = ANY($1) ORDER BY intent_id, rev DESC",
+        "SELECT DISTINCT ON (causation_id) causation_id, subject_id FROM cogneva_event \
+          WHERE kind = 'intent_triaged' AND causation_id = ANY($1) \
+          ORDER BY causation_id, at DESC",
     )
-    .bind(&identities)
+    .bind(&arrivals)
     .fetch_all(pool)
     .await
     .map_err(|e| SFError::Database(format!("read the goals of {session}: {e}")))?;
     let mut goal_of: std::collections::HashMap<String, String> = Default::default();
     for row in goals {
-        let identity: Option<String> = row.get(cog_core::contract::intent_events::INTENT_ID_KEY);
-        let goal: Option<String> = row.get("goal_id");
-        if let (Some(identity), Some(goal)) = (identity, goal) {
-            goal_of.insert(identity, goal);
+        let arrival: Option<String> = row.get("causation_id");
+        let goal: Option<String> = row.get("subject_id");
+        if let (Some(arrival), Some(goal)) = (arrival, goal) {
+            goal_of.insert(arrival, goal);
         }
     }
 
@@ -308,7 +309,7 @@ pub async fn rebuild_chat_turns(
                     )
                     .await?;
             }
-            (None, Some(answer)) => match goal_of.get(&turn.intent_identity) {
+            (None, Some(answer)) => match goal_of.get(&turn.intent_event) {
                 Some(goal) => {
                     store
                         .record_dispatched_turn(

@@ -1154,14 +1154,11 @@ async fn a_colleague_message_lands_as_an_intent_and_carries_its_identity() {
     let rows = facts.rows();
     assert_eq!(rows.len(), 1, "投递成功之后要有一条意图");
     let row = &rows[0];
-    assert_eq!(row.identity, intent, "消息与意图行是同一个身份");
+    assert_eq!(row.event_id, intent, "消息带的到达 id 就是意图事件 id");
     assert_eq!(row.source, "agent");
     assert_eq!(row.addressed_to, "staff-2");
     assert_eq!(row.text, "把门禁的归属改回它判的那个对象");
-    assert!(
-        intent.starts_with("agent:>staff-2:prompt:"),
-        "发信人没留名时如实写空，不编一个名字：{intent}"
-    );
+    assert!(!intent.is_empty(), "到达 id 由写口发，不是空的");
 }
 
 /// 收件人那一侧真的用了消息带来的那个身份：`handle_inbox` 把 `intent` 交给
@@ -1175,8 +1172,7 @@ fn the_resident_employee_hears_which_intent_the_message_is() {
         "handle_inbox 没有把消息上的意图身份交给运行"
     );
     assert!(
-        include_str!("../src/agent_kernel/runtime.rs")
-            .contains("self.stamp_intent(&tc.name, &mut tc.arguments);"),
-        "运行没有把意图身份挂到派活的参数上"
+        include_str!("../../cogneva/src/conversation.rs").contains("intent_triaged_events("),
+        "这一轮收尾时没有写接手事实：派出去的活与这条到达因此接不上"
     );
 }

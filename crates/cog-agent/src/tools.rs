@@ -4013,21 +4013,20 @@ pub mod builtins {
                     let from_agent = caller_agent_id();
                     // 事件要写「谁发的」，而构建收件箱那一步会把它移进去；先留一份。
                     let sender = from_agent.clone();
-                    // 这一句自己的意图身份：消息与意图行用同一份，收件人那边派出去的
-                    // 活也挂它。只在真正开一轮的 `prompt` 上随消息走——steering 与
-                    // continue 改的是已经开着的那一轮，没有「这一次运行」可挂。
-                    let identity = cog_core::contract::intent_events::colleague_intent_identity(
-                        from_agent.as_deref().unwrap_or(""),
-                        agent_id,
-                        kind,
-                        message,
-                    );
+                    // 这一句的到达事件 id：写在 prompt 上，收件人那一轮用它当因果。
+                    // 只在真正开一轮的 `prompt` 上要——steering 与 continue 改的是
+                    // 已经开着的那一轮，没有新的到达。
+                    let arrival = if kind == "prompt" {
+                        intent_events.as_ref().map(|events| events.next_event_id())
+                    } else {
+                        None
+                    };
                     let inbox = match kind {
                         "prompt" => cog_core::InboxMessage::Prompt {
                             goal: serde_json::Value::String(message.to_string()),
                             reply_stream: ask.clone(),
                             from_agent,
-                            intent: Some(identity.clone()),
+                            intent: arrival.clone(),
                         },
                         "steering" => cog_core::InboxMessage::Steering {
                             instruction: message.to_string(),
@@ -4162,15 +4161,12 @@ pub mod builtins {
                     // 写在投递成功之后——没有投出去的话不是一次到达。
                     if let Some(events) = intent_events.as_ref() {
                         let from = sender.as_deref().unwrap_or("");
-                        let row = cog_core::IntentRow::new(
-                            "agent",
-                            identity.clone(),
-                            from,
-                            agent_id,
-                            message,
-                            None,
-                        );
-                        if let Err(e) = events.append(cog_core::intent_received_event(&row)).await {
+                        let row = cog_core::IntentRow::new("agent", from, agent_id, message, None);
+                        let event_id = arrival.clone().unwrap_or_else(|| events.next_event_id());
+                        if let Err(e) = events
+                            .append(cog_core::intent_received_event(&row, &event_id))
+                            .await
+                        {
                             tracing::warn!(
                                 to = agent_id,
                                 error = %e,
@@ -4288,7 +4284,7 @@ pub mod builtins {
                           what is still missing between them."
                 .into(),
             parameters: {
-                let mut parameters = serde_json::json!({
+                let parameters = serde_json::json!({
                 "type": "object",
                 "properties": {
                     "goal": {
@@ -4336,12 +4332,6 @@ pub mod builtins {
                 },
                 "required": ["goal", "terminal", "now", "gap"]
                 });
-                // 这一格的键读的是契约里的那一个名字：工具参数与任务行上的
-                // 输入是同一个键，各写一遍就分叉了。
-                parameters["properties"][cog_core::contract::intent_events::INTENT_ID_KEY] = serde_json::json!({
-                    "type": "string",
-                    "description": "The platform fills this from the conversation turn; leave it out unless you are carrying an intent explicitly."
-                });
                 parameters
             },
             implementation: ToolImplementation::Native(Arc::new(move |args| {
@@ -4351,17 +4341,7 @@ pub mod builtins {
                 Box::pin(async move {
                     let base = memory_base(api_base.as_deref())?;
                     let client = memory_client(client)?;
-                    let intent_id = args
-                        .get(cog_core::contract::intent_events::INTENT_ID_KEY)
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty())
-                        .map(str::to_string);
-                    let filed = start_task_filing(
-                        &args,
-                        caller_agent_id().as_deref(),
-                        intent_id.as_deref(),
-                    )?;
+                    let filed = start_task_filing(&args, caller_agent_id().as_deref())?;
 
                     // Asked before the write, for the same reason the send tool
                     // asks: a name nobody holds would be handed to the rotation
@@ -4856,7 +4836,6 @@ pub mod builtins {
     fn start_task_filing(
         args: &serde_json::Value,
         caller: Option<&str>,
-        intent_id: Option<&str>,
     ) -> SFResult<StartTaskFiling> {
         let goal = args
             .get("goal")
@@ -4937,9 +4916,6 @@ pub mod builtins {
                  so nothing downstream will state what done means"
                     .into(),
             ));
-        }
-        if let Some(intent_id) = intent_id {
-            input[cog_core::contract::intent_events::INTENT_ID_KEY] = serde_json::json!(intent_id);
         }
         // 交上去的就是 `Task` 自己：行的形状与请求体只在契约层拼一次，
         // 三个入口交出同一个结构体，读的人不必按入口分叉。
@@ -6373,7 +6349,7 @@ pub mod builtins {
         use super::*;
 
         fn filing(args: serde_json::Value) -> SFResult<StartTaskFiling> {
-            start_task_filing(&args, Some("agent-caller"), None)
+            start_task_filing(&args, Some("agent-caller"))
         }
 
         /// 属主会话交出来的活带三格，任务行也带这条意图的身份；缺一格就拒。
@@ -6388,11 +6364,9 @@ pub mod builtins {
                     "gap": "还差把归属改回判定对象",
                 }),
                 Some("agent-caller"),
-                Some("chat:s1:abc"),
             )
             .expect("a complete three-cell filing files");
             let row = &filed.body["tasks"][0];
-            assert_eq!(row["input"]["intent_id"], "chat:s1:abc");
             // 三格随行交，是任务的一等字段，不再塞进 input 的开集载荷。
             assert_eq!(row["terminal"], "门禁只认它判的那个对象");
             assert_eq!(row["now"], "门禁仍认最后写它的那一方");
@@ -6410,7 +6384,6 @@ pub mod builtins {
                     "terminal": "门禁只认它判的那个对象",
                 }),
                 Some("agent-caller"),
-                None,
             );
             assert!(refused.is_err());
         }

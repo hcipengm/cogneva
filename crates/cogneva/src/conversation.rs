@@ -1085,8 +1085,12 @@ impl ConversationTurn for PlatformConversation {
                     &original,
                     expansion,
                 );
-                intent_identity = Some(row.identity.clone());
-                cog_gateway::intent::record(self.intent_events.as_ref(), row).await;
+                intent_identity = cog_gateway::intent::record(
+                    self.intent_events.as_ref(),
+                    row,
+                    request.arrival_id.clone(),
+                )
+                .await;
             }
             // 先把他记进「说过话的人」名册：注册表上的心跳在他闭嘴几十秒后就
             // 过期，而人要找的是「那个跟我聊过的人」。写不进去不是这一轮的
@@ -1395,20 +1399,10 @@ impl ConversationTurn for PlatformConversation {
                 runtime = runtime.with_hooks(cog_agent::AgentHooks {
                     before_tool_call: Some(Arc::new(
                         move |tool: &str, arguments: &mut serde_json::Value| {
-                            // 这条活是哪一句意图交出来的：工具自己不知道，
-                            // 这一轮知道。挂在参数上，任务行与意图因此由同一个
-                            // 身份连起来，不靠事后按时间猜。
-                            if tool == "start_task" {
-                                if let (Some(intent), Some(object)) =
-                                    (intent_for_hook.as_deref(), arguments.as_object_mut())
-                                {
-                                    object.insert(
-                                        cog_core::contract::intent_events::INTENT_ID_KEY
-                                            .to_string(),
-                                        serde_json::json!(intent),
-                                    );
-                                }
-                            }
+                            // 这条活是哪一句意图交出来的，由这一轮收尾时写的接手
+                            // 事实回答（`intent_triaged.causation`）；工具的
+                            // 参数里不再抄一个意图 id。
+                            let _ = (&tool, &arguments, &intent_for_hook);
                             // 观测型钩子（log / notify / webhook）也要看见这次
                             // 调用：事件先发出去，判定再回答。两件事的顺序不
                             // 影响结果，但先发出去意味着被拒的调用也在账上。
@@ -1480,7 +1474,7 @@ impl ConversationTurn for PlatformConversation {
             // 这一段选的模型：只挂在这一轮的每一发上。没选过时是 `None`，走上游
             // 配置的那一只——不是在这里另写一个默认名。
             let mut runtime = runtime.with_model(request.model.clone());
-            if let Some(causation) = intent_identity.as_deref().map(cog_core::intent_event_id) {
+            if let Some(causation) = intent_identity.clone() {
                 runtime = runtime.with_call_causation(causation);
             }
 
@@ -1506,17 +1500,17 @@ impl ConversationTurn for PlatformConversation {
                     if let Some((said_by, text)) = inbox_intent(&msg) {
                         let row = cog_core::IntentRow::new(
                             "internal",
-                            cog_core::intent_identity(
-                                "internal",
-                                &format!("{said_by}:{}:{text}", employee.id),
-                            ),
                             said_by,
                             employee.id.clone(),
                             text,
                             None,
                         );
-                        inbox_intents.push(row.identity.clone());
-                        cog_gateway::intent::record(self.intent_events.as_ref(), row).await;
+                        if let Some(arrival) =
+                            cog_gateway::intent::record(self.intent_events.as_ref(), row, None)
+                                .await
+                        {
+                            inbox_intents.push(arrival);
+                        }
                     }
                     if let Some(text) = inbox_as_message(&msg) {
                         history.push(cog_core::Message::user(text));
@@ -2262,12 +2256,8 @@ fn task_list(
         // 这一类是什么、怎样算做完：随派活的那一次交给判据审，而不是让它只就事论事。
         "definition": arguments.get("definition").cloned(),
     });
-    // 下面两格的键读契约里的声明，不在这一处再拼一遍：读回端按常量取键，
+    // 下面这一格的键读契约里的声明，不在这一处再拼一遍：读回端按常量取键，
     // 写端按字面量放键时，改声明不会让任何一处红。
-    row[cog_core::contract::intent_events::INTENT_ID_KEY] = arguments
-        .get(cog_core::contract::intent_events::INTENT_ID_KEY)
-        .cloned()
-        .unwrap_or(serde_json::Value::Null);
     row[cog_core::contract::ledger_item::ITEM_INPUT_KEY] =
         ledger_item.unwrap_or(serde_json::Value::Null);
     Some(row)
@@ -6436,14 +6426,8 @@ fn chat_intent_row(
     text: &str,
     model_text: Option<&str>,
 ) -> cog_core::IntentRow {
-    let mut row = cog_core::IntentRow::new(
-        "chat",
-        cog_core::chat_intent_identity(session_id, arrival),
-        owner,
-        employee_id,
-        text,
-        None,
-    );
+    let _ = arrival;
+    let mut row = cog_core::IntentRow::new("chat", owner, employee_id, text, None);
     // 这一句属于哪一段会话：会话是投影，这一格是它的归属。别的入口（外部情报、
     // A2A）没有会话，那一格空着，不编一个。
     row.session = Some(session_id.to_string());
@@ -6465,19 +6449,17 @@ mod chat_intent_row_tests {
         assert_eq!(row.said_by, "owner");
         assert_eq!(row.addressed_to, "luna-1");
         assert_eq!(row.text, "把这件事办了");
-        assert!(row.identity.starts_with("chat:s1:"));
+        assert!(row.event_id.is_empty(), "事件 id 由写口发");
     }
 
-    /// 同一段会话里的同一句是同一行；换会话或换原文才是另一行。
+    /// 同一句话没有独立身份：两次到达是两行，各自带自己的原文与时刻。
     #[test]
-    fn the_same_sentence_in_the_same_session_is_one_row() {
+    fn two_arrivals_of_the_same_words_are_two_rows() {
         let a = chat_intent_row("s1", "owner", "luna-1", "m-1", "改回来", None);
         let b = chat_intent_row("s1", "owner", "luna-1", "m-1", "改回来", None);
-        let c = chat_intent_row("s2", "owner", "luna-1", "m-1", "改回来", None);
-        let d = chat_intent_row("s1", "owner", "luna-1", "m-2", "改回去", None);
-        assert_eq!(a.identity, b.identity);
-        assert_ne!(a.identity, c.identity);
-        assert_ne!(a.identity, d.identity);
+        assert_eq!(a.text, b.text);
+        assert_eq!(a.session, b.session);
+        assert!(a.event_id.is_empty() && b.event_id.is_empty());
     }
 }
 
