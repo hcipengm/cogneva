@@ -15,6 +15,7 @@ pub struct EmployeeAllocatedFact {
 /// 一个人离场（`employee_retired` 的载荷）。`agent_id` 是信封字段。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmployeeRetiredFact {
+    #[serde(skip)]
     pub at: DateTime<Utc>,
     #[serde(skip)]
     pub agent_id: String,
@@ -24,6 +25,7 @@ pub struct EmployeeRetiredFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmployeeRegisteredFact {
     pub role: String,
+    #[serde(skip)]
     pub workspace_id: String,
     pub hostname: String,
     #[serde(skip)]

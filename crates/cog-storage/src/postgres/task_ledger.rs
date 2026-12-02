@@ -702,8 +702,8 @@ pub(crate) async fn rebuild_definitions(
     conn: &mut PgConnection,
     task_id: Option<&str>,
 ) -> Result<u64, SFError> {
-    let rows: Vec<(String, String, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT subject_id, attributes, at FROM cogneva_event \
+    let rows: Vec<(String, String, DateTime<Utc>, String)> = sqlx::query_as(
+        "SELECT subject_id, attributes, at, scope FROM cogneva_event \
           WHERE kind = 'task_defined' AND ($1::text IS NULL OR subject_id = $1) \
           ORDER BY subject_id, at, event_id",
     )
@@ -712,15 +712,20 @@ pub(crate) async fn rebuild_definitions(
     .await
     .map_err(|e| SFError::Database(e.to_string()))?;
     let mut written = 0u64;
-    for (id, raw, at) in rows {
+    for (id, raw, at, workspace) in rows {
         // 读回文本，在这里解：这一句只取值、不按它筛行。
         let attributes: serde_json::Value = raw.parse().unwrap_or_default();
         let rev = attributes.get("rev").and_then(|v| v.as_i64()).unwrap_or(0);
-        let workspace = attributes
-            .get("workspace_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
+        // 工作区在信封上；老行可能还把它留在载荷里，读的时候回退一次。
+        let workspace = if workspace.is_empty() {
+            attributes
+                .get("workspace_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string()
+        } else {
+            workspace
+        };
         let Some(task_value) = attributes.get("task") else {
             continue;
         };
