@@ -3,15 +3,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-/// 工号发出去（`employee_number_allocated` 的载荷）。`agent_id` 是信封字段。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EmployeeAllocatedFact {
-    pub person: String,
-    pub number: u32,
-    #[serde(skip)]
-    pub agent_id: String,
-}
-
 /// 一个人离场（`employee_retired` 的载荷）。`agent_id` 是信封字段。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmployeeRetiredFact {
@@ -25,6 +16,9 @@ pub struct EmployeeRetiredFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmployeeRegisteredFact {
     pub role: String,
+    /// 工号；第一次注册时给出。发号不再是另一条事实，它是注册这一格的同一次发生。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
     #[serde(skip)]
     pub workspace_id: String,
     pub hostname: String,

@@ -298,12 +298,6 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         ],
     },
     PayloadField {
-        kind: "employee_number_allocated",
-        step: "allocated",
-        version: 1,
-        fields: &[("number", "工号"), ("person", "这一行背后的人")],
-    },
-    PayloadField {
         kind: "employee_retired",
         step: "retired",
         version: 1,
@@ -313,7 +307,11 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         kind: "employee",
         step: "registered",
         version: 1,
-        fields: &[("role", "岗位"), ("hostname", "所在机器")],
+        fields: &[
+            ("role", "岗位"),
+            ("number", "工号；第一次注册时给出"),
+            ("hostname", "所在机器"),
+        ],
     },
     PayloadField {
         kind: "round_opened",

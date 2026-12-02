@@ -28,8 +28,6 @@ use crate::{EnvelopeFields, IntentRow, LlmCall, RoundOpened, ToolCallEvent};
 // 每条事实在写入口即时构造、即时消费：把变体装箱只是给每一笔多加一次分配
 #[derive(Debug, Clone, PartialEq)]
 pub enum EventPayload {
-    /// 工号发出去。
-    EmployeeNumberAllocated(crate::contract::event_employee::EmployeeAllocatedFact),
     /// 一个人离场（工号不回收）。
     EmployeeRetired(crate::contract::event_employee::EmployeeRetiredFact),
     /// 一条消息被发出。
@@ -139,8 +137,7 @@ impl EventPayload {
     pub fn class(&self) -> EventClass {
         match self {
             Self::LlmCall(..) | Self::ToolCall(..) => EventClass::Telemetry,
-            Self::EmployeeNumberAllocated { .. }
-            | Self::EmployeeRetired(..)
+            Self::EmployeeRetired(..)
             | Self::MessageSent(..)
             | Self::IntentRecorded(..)
             | Self::IntentTriaged(..)
@@ -205,7 +202,6 @@ impl EventPayload {
     /// `kind` 列上的词。
     pub fn kind(&self) -> &'static str {
         match self {
-            EventPayload::EmployeeNumberAllocated(..) => "employee_number_allocated",
             EventPayload::EmployeeRetired(..) => "employee_retired",
             EventPayload::MessageSent(..) => "message_sent",
             EventPayload::BuildPlanned(..) => "build_planned",
@@ -322,19 +318,6 @@ impl EventPayload {
 
     fn fields(&self) -> Parts {
         match self {
-            EventPayload::EmployeeNumberAllocated(fact) => Parts {
-                subject_kind: "employee".into(),
-                subject_id: fact.agent_id.clone(),
-                unit_of_work: fact.agent_id.clone(),
-                step: "allocated".into(),
-                outcome: "ok".into(),
-                idempotency_key: format!("{}:number:{}", fact.agent_id, fact.number),
-                actor: fact.agent_id.clone(),
-                scope: "employee".into(),
-                attributes: serde_json::to_value(fact)
-                    .expect("EmployeeAllocatedFact is serializable")
-                    .to_string(),
-            },
             EventPayload::EmployeeRetired(fact) => Parts {
                 subject_kind: "employee".into(),
                 subject_id: fact.agent_id.clone(),
@@ -1016,12 +999,7 @@ mod tests {
         (
             "employee",
             "registered",
-            "63d98591917cd1f2d071c9d8cef8af5d6186e2e2073d4e66852370db13343d23",
-        ),
-        (
-            "employee_number_allocated",
-            "allocated",
-            "421be96578a007b100b2ebea6aa4d0b34b14485c44efff80314a3bc01c3fc835",
+            "004b0d33c2276f510b1594e13a365e076a9dc0b38eb904970aee103062001eb1",
         ),
         (
             "employee_retired",
@@ -1133,13 +1111,6 @@ mod tests {
     pub(crate) fn samples() -> Vec<EventPayload> {
         let at = DateTime::from_timestamp(100, 0).unwrap();
         vec![
-            EventPayload::EmployeeNumberAllocated(
-                crate::contract::event_employee::EmployeeAllocatedFact {
-                    agent_id: "employee:7".into(),
-                    person: "employee:7".into(),
-                    number: 7,
-                },
-            ),
             EventPayload::EmployeeRetired(crate::contract::event_employee::EmployeeRetiredFact {
                 agent_id: "employee:7".into(),
                 at,
@@ -1197,6 +1168,7 @@ mod tests {
                     role: "generator".into(),
                     workspace_id: "ws-1".into(),
                     hostname: "pod-a".into(),
+                    number: Some(7),
                 },
             ),
             EventPayload::RoundOpened(RoundOpened {

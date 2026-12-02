@@ -137,12 +137,6 @@ pub fn payload_version_is_readable(kind: &str, version: i32) -> bool {
 /// 而该在这一行读到「还没有」和原因。
 pub const EVENT_CLASS_CENSUS: &[EventClassRow] = &[
     EventClassRow {
-        kind: "employee_number_allocated",
-        writer: Some("crates/cog-storage/src/redis/registry.rs"),
-        reader: Some("crates/cog-storage/src/redis/registry.rs"),
-        why: "",
-    },
-    EventClassRow {
         kind: "employee_retired",
         writer: Some("crates/cog-storage/src/redis/registry.rs"),
         reader: Some("crates/cog-storage/src/redis/registry.rs"),
