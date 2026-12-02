@@ -16,11 +16,6 @@ pub const NUMBER_ALLOCATED: &str = "employee_number_allocated";
 /// 一个人离场（工号不回收）。
 pub const RETIRED: &str = "employee_retired";
 
-/// 工号那一条的身份：人＋号。同一个人被发到同一个号是重投，不是第二条事实。
-pub fn number_idempotency(agent_id: &str, number: u32) -> String {
-    format!("{agent_id}:number:{number}")
-}
-
 /// 离场那一条的身份：人＋那一刻。同一个人离场两次是两条事实（出去又回来，
 /// 再走一次），不拿「人」单独做键。
 pub fn retired_idempotency(agent_id: &str, at: DateTime<Utc>) -> String {
@@ -42,11 +37,7 @@ fn base_fields(
         subject_kind: EMPLOYEE_SUBJECT_KIND.to_string(),
         subject_id: subject_id.to_string(),
         unit_of_work: subject_id.to_string(),
-        step: if kind == NUMBER_ALLOCATED {
-            "allocated".into()
-        } else {
-            "retired".into()
-        },
+        step: "retired".into(),
         outcome: "ok".into(),
         idempotency_key,
         actor: subject_id.to_string(),
@@ -59,24 +50,6 @@ fn base_fields(
         attempt: 1,
         payload_version: 1,
     }
-}
-
-/// 工号那一条的信封。
-pub fn envelope_of_number(
-    agent_id: &str,
-    person: &str,
-    number: u32,
-    writer: &str,
-    event_id: &str,
-) -> EnvelopeFields {
-    base_fields(
-        NUMBER_ALLOCATED,
-        agent_id,
-        number_idempotency(agent_id, number),
-        writer,
-        event_id,
-        serde_json::json!({ "number": number, "person": person }),
-    )
 }
 
 /// 离场那一条的信封。
@@ -100,30 +73,18 @@ pub fn envelope_of_retired(
 mod tests {
     use super::*;
 
-    /// 两个 kind 都在闭集里，否则写入口在信封检查处就被拒。
+    /// 注册与离场可写；旧的发号词只读。
     #[test]
-    fn both_employee_facts_are_in_the_closed_set() {
-        assert!(crate::is_known_kind(NUMBER_ALLOCATED));
+    fn the_registration_and_retirement_are_writable_and_the_old_number_word_is_readable() {
+        assert!(crate::is_known_kind("employee"));
         assert!(crate::is_known_kind(RETIRED));
+        assert!(!crate::is_known_kind(NUMBER_ALLOCATED));
+        assert!(crate::LEGACY_KINDS.contains(&NUMBER_ALLOCATED));
     }
 
-    /// 信封过得了检查，且工号与人都写在载荷里。
+    /// 同一人再离场一次（不同时刻）是另一条事实。
     #[test]
-    fn the_number_envelope_carries_the_person_and_the_number() {
-        let fields = envelope_of_number("employee:7", "employee:7", 7, "deployment", "e-1");
-        assert!(crate::contract::event_envelope::check(&fields).is_ok());
-        let attributes: serde_json::Value = serde_json::from_str(&fields.attributes).unwrap();
-        assert_eq!(attributes["number"], 7);
-        assert_eq!(attributes["person"], "employee:7");
-    }
-
-    /// 同一人同号是同一行；同一人再离场一次（不同时刻）是另一条事实。
-    #[test]
-    fn the_same_number_is_one_row_and_a_second_retirement_is_another() {
-        assert_eq!(
-            number_idempotency("employee:7", 7),
-            number_idempotency("employee:7", 7)
-        );
+    fn a_second_retirement_is_another_fact() {
         let a = DateTime::from_timestamp(100, 0).unwrap();
         let b = DateTime::from_timestamp(200, 0).unwrap();
         assert_ne!(

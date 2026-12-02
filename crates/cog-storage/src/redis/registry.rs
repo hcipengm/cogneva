@@ -310,8 +310,12 @@ impl AgentRegistry for RedisAgentRegistry {
         // 名册行跟着注册走，不另设入口：凡是会调模型的智能体都要先注册，所以
         // 「谁在册上」与「谁会注册」在这里是同一件事，不可能只做对一半。
         // 只有人才上名册；座位不进名册，谁坐在上面是任务行上的事实。
-        let person = cog_core::person_id_for(&registration.agent_id);
-        // 注册也是一条事实：谁、什么岗位、在哪一台。「注册过」于是不必只从
+        // 发号也并进这一条：第一次注册时把号一起写下来，不再另写一条事实。
+        let number = match self.touch_employee(registration).await {
+            Some((true, number)) => Some(number),
+            _ => None,
+        };
+        // 注册也是一条事实：谁、什么岗位、在哪一台、几号。「注册过」于是不必只从
         // Redis 那个会过期的键去猜——键过期说明进程不在了，不说明这个人从未来过。
         if let Some(events) = self.events.as_ref() {
             let mut event = cog_core::FactEvent::new(cog_core::EventPayload::EmployeeRegistered(
@@ -320,6 +324,7 @@ impl AgentRegistry for RedisAgentRegistry {
                     role: registration.role.clone(),
                     workspace_id: registration.workspace_id.clone(),
                     hostname: registration.hostname.clone(),
+                    number,
                 },
             ));
             event.at = Some(Utc::now());
@@ -329,28 +334,6 @@ impl AgentRegistry for RedisAgentRegistry {
                     error = %e,
                     "the registration was accepted but its fact was not written to the stream"
                 );
-            }
-        }
-        if let Some((allocated, number)) = self.touch_employee(registration).await {
-            if allocated {
-                if let (Some(events), Some(person)) = (self.events.as_ref(), person) {
-                    let mut event =
-                        cog_core::FactEvent::new(cog_core::EventPayload::EmployeeNumberAllocated(
-                            cog_core::contract::event_employee::EmployeeAllocatedFact {
-                                agent_id: registration.agent_id.clone(),
-                                person: person.to_string(),
-                                number,
-                            },
-                        ));
-                    event.at = Some(Utc::now());
-                    if let Err(e) = events.append(event).await {
-                        tracing::warn!(
-                            agent_id = %registration.agent_id,
-                            error = %e,
-                            "the number was allocated but its fact was not written to the stream"
-                        );
-                    }
-                }
             }
         }
         Ok(())
@@ -648,19 +631,30 @@ pub fn fold_roster(
                 }
                 rows.insert(id, row);
             }
-            // 新写法：聚合词 `employee`，`step` 说这一步。注册只说明「这个人此刻在
-            // 这一台、这个岗位」，不另立一行（工号由发号那条给）。
+            // 聚合词 `employee`：注册这一条也立行，工号随它一起来（第一次注册
+            // 有值）。旧行只有 `employee_number_allocated` 立行，读侧两种都认。
             "employee" => {
-                if let Some(row) = rows.get_mut(&id) {
-                    if let Some(object) = row.as_object_mut() {
-                        object.insert("last_seen".into(), serde_json::json!(at.to_rfc3339()));
-                        for key in ["role", "hostname"] {
-                            if let Some(value) = attributes.get(key) {
-                                object.insert(key.into(), value.clone());
-                            }
+                let mut row = rows
+                    .remove(&id)
+                    .unwrap_or_else(|| serde_json::json!({ "first_seen": at.to_rfc3339() }));
+                if let Some(object) = row.as_object_mut() {
+                    object.insert("agent_id".into(), serde_json::json!(id));
+                    object.insert("last_seen".into(), serde_json::json!(at.to_rfc3339()));
+                    if let Some(number) = attributes.get("number") {
+                        object.insert("number".into(), number.clone());
+                    } else if !object.contains_key("number") {
+                        object.insert("number".into(), serde_json::Value::Null);
+                    }
+                    for key in ["role", "hostname", "workspace_id"] {
+                        if let Some(value) = attributes.get(key) {
+                            object.insert(key.into(), value.clone());
                         }
                     }
+                    if !object.contains_key("retired_at") {
+                        object.insert("retired_at".into(), serde_json::Value::Null);
+                    }
                 }
+                rows.insert(id, row);
             }
             cog_core::contract::employee_events::RETIRED => {
                 if let Some(row) = rows.get_mut(&id) {

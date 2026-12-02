@@ -92,7 +92,7 @@ impl Default for EnvelopeFields {
 /// 名单按写入方分：轮次（`round_*`）、变更候选四个阶段
 /// （`change_*`）、两类调用事实（`llm_call`／`tool_call`）、意图的到达与接手
 /// （`intent_*`）。
-pub const KINDS: [&str; 27] = [
+pub const KINDS: [&str; 26] = [
     "round_opened",
     "round_closed",
     "change_candidate",
@@ -124,7 +124,6 @@ pub const KINDS: [&str; 27] = [
     "intent_triaged",
     // 员工的编制：工号发出去的那一刻、以及一个人离场的那一刻。名册是这两条事实的
     // 投影，不是自己的正本；「谁什么时候来的、谁什么时候走的」从流里读得出来。
-    "employee_number_allocated",
     "employee_retired",
     // 一条消息被发出：谁发的、发给谁、正文、渠道。会话是它的投影；队列与走线不是
     // 事实——投递失败、重投、没人读，都是读面的事，不改写这一条。
@@ -160,7 +159,11 @@ pub const KINDS: [&str; 27] = [
 ///
 /// 写入口只认 [`KINDS`]；旧词写不进来。这几位是「旧词 → 新词」映射的读侧名单，
 /// 数量只随合并增长，不随新功能增长。
-pub const LEGACY_KINDS: [&str; 2] = ["change_accepted", "change_rejected"];
+pub const LEGACY_KINDS: [&str; 3] = [
+    "change_accepted",
+    "change_rejected",
+    "employee_number_allocated",
+];
 
 /// 这个 kind 在闭集里吗。
 pub fn is_known_kind(kind: &str) -> bool {
