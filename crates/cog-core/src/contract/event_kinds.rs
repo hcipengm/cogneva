@@ -215,12 +215,6 @@ pub const EVENT_CLASS_CENSUS: &[EventClassRow] = &[
         why: "",
     },
     EventClassRow {
-        kind: "change_declared",
-        writer: Some("crates/cog-storage/src/postgres/change_ledger_store.rs"),
-        reader: Some("crates/cog-storage/src/postgres/change_ledger_store.rs"),
-        why: "",
-    },
-    EventClassRow {
         kind: "change_landed",
         writer: Some("crates/cog-github/src/landing.rs"),
         reader: Some("crates/cog-storage/src/postgres/landing_states.rs"),

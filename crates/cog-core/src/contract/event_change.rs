@@ -45,21 +45,6 @@ pub struct ChangeJudgedFact {
     pub parent_observation: Option<String>,
 }
 
-/// 一次 reading：一行变更账的 title／assertion 从哪来（`change_declared` 的载荷）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangeDeclaredFact {
-    pub kind: String,
-    pub change_scope: String,
-    pub literal: String,
-    pub title: Option<String>,
-    pub assertion: Option<String>,
-    pub doc: String,
-    pub verdict: Option<String>,
-    pub priority: String,
-    pub block: String,
-    pub first_seen_rev: Option<String>,
-}
-
 /// 一次落地走到哪（`change_landed` 的载荷）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeLandedFact {

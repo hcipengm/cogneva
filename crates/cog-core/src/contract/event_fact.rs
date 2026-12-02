@@ -91,8 +91,6 @@ pub enum EventPayload {
     /// （哪份文档、它当时的判决、要求的档与面）。
     ///
     /// 判决（`change_judged`）与交付（`change_delivered`）已经在流上，但「它当时说的是
-    /// 什么」只在表里——台账要能整行从流上重建，这一条得先落。
-    ChangeDeclared(crate::contract::event_change::ChangeDeclaredFact),
     /// 一次落地走到哪：这次变更落在哪个分支、落到哪个 rev、此刻在生命周期的哪一步、
     /// 为什么退。落地账的文件从此只是它的缓存。
     ChangeLanded(crate::contract::event_change::ChangeLandedFact),
@@ -157,7 +155,6 @@ impl EventPayload {
             | Self::LlmSkip(..)
             | Self::SpendVerdict(..)
             | Self::ChangeJudged(..)
-            | Self::ChangeDeclared(..)
             | Self::ChangeLanded(..)
             | Self::TerminalRevised(..)
             | Self::ChangeDelivered(..)
@@ -230,7 +227,6 @@ impl EventPayload {
             EventPayload::ChangeJudged(..) => "change_judged",
             EventPayload::ChangeDelivered(..) => "change_delivered",
             EventPayload::TerminalRevised(..) => "task",
-            EventPayload::ChangeDeclared(..) => "change_declared",
             EventPayload::ChangeLanded(..) => "change_landed",
             EventPayload::StoragePressureRaised(..) | EventPayload::StoragePressureDecided(..) => {
                 STORAGE_PRESSURE_KIND
@@ -759,45 +755,6 @@ impl EventPayload {
                     .expect("ChangeLandedFact is serializable")
                     .to_string(),
             },
-            EventPayload::ChangeDeclared(fact) => Parts {
-                subject_kind: "change".into(),
-                subject_id: format!("{}|{}|{}", fact.kind, fact.change_scope, fact.literal),
-                unit_of_work: format!("{}|{}|{}", fact.kind, fact.change_scope, fact.literal),
-                step: "declared".into(),
-                outcome: "ok".into(),
-                // 同一份内容重放写同一条；文档改了说法就是另一条（重建取最新）。
-                idempotency_key: {
-                    use sha2::{Digest, Sha256};
-                    let mut hasher = Sha256::new();
-                    for part in [
-                        fact.kind.as_str(),
-                        fact.change_scope.as_str(),
-                        fact.literal.as_str(),
-                        fact.doc.as_str(),
-                        fact.title.as_deref().unwrap_or(""),
-                        fact.assertion.as_deref().unwrap_or(""),
-                        fact.verdict.as_deref().unwrap_or(""),
-                        fact.priority.as_str(),
-                        fact.block.as_str(),
-                    ] {
-                        hasher.update(part.as_bytes());
-                        hasher.update([0u8]);
-                    }
-                    format!(
-                        "{}|{}|{}:declared:{}:{:x}",
-                        fact.kind,
-                        fact.change_scope,
-                        fact.literal,
-                        fact.doc,
-                        hasher.finalize()
-                    )
-                },
-                actor: "change-ledger".into(),
-                scope: "change".into(),
-                attributes: serde_json::to_value(fact)
-                    .expect("ChangeDeclaredFact is serializable")
-                    .to_string(),
-            },
             EventPayload::TerminalRevised(fact) => Parts {
                 subject_kind: "item".into(),
                 subject_id: fact.item_id.clone(),
@@ -970,11 +927,6 @@ mod tests {
             "change_decided",
             "decided",
             "5b6fa5ee8bf5cd0ac4a8ab7b5ea089fd1d10ffe79b9119dc8705b25a6c6addfa",
-        ),
-        (
-            "change_declared",
-            "declared",
-            "759e034405e6fc4723ce297d481daf03cd8041f8ffa29cdf80d2872ac19cfc99",
         ),
         (
             "change_delivered",
@@ -1338,18 +1290,6 @@ mod tests {
                 retired_reason: None,
                 record: Some("{}".into()),
                 closed: false,
-            }),
-            EventPayload::ChangeDeclared(crate::contract::event_change::ChangeDeclaredFact {
-                kind: "source".into(),
-                change_scope: "crates/x".into(),
-                literal: "a rule".into(),
-                title: Some("一条规则".into()),
-                assertion: Some("函数 f 不再返回 None".into()),
-                doc: "specs/a.md".into(),
-                verdict: Some("must".into()),
-                priority: "P1".into(),
-                block: "none".into(),
-                first_seen_rev: Some("rev-1".into()),
             }),
             EventPayload::KeyIssued(crate::contract::event_key::KeyIssuedFact {
                 key_id: "k-1".into(),

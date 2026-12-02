@@ -92,7 +92,7 @@ impl Default for EnvelopeFields {
 /// 名单按写入方分：轮次（`round_*`）、变更候选四个阶段
 /// （`change_*`）、两类调用事实（`llm_call`／`tool_call`）、意图的到达与接手
 /// （`intent_*`）。
-pub const KINDS: [&str; 26] = [
+pub const KINDS: [&str; 25] = [
     "round_opened",
     "round_closed",
     "change_candidate",
@@ -100,7 +100,6 @@ pub const KINDS: [&str; 26] = [
     "change_decided",
     // 一次 reading：一行台账的 title／assertion 与一条引用从哪来。判决与交付已在流上，
     // 但「它当时说的是什么」只在表里——台账要能整行从流上重建，这一条得先落。
-    "change_declared",
     // 落地账的一步：一次落地走到哪、CI 怎么看、为什么退。文件从此只是缓存。
     "change_landed",
     "llm_call",
@@ -159,9 +158,10 @@ pub const KINDS: [&str; 26] = [
 ///
 /// 写入口只认 [`KINDS`]；旧词写不进来。这几位是「旧词 → 新词」映射的读侧名单，
 /// 数量只随合并增长，不随新功能增长。
-pub const LEGACY_KINDS: [&str; 3] = [
+pub const LEGACY_KINDS: [&str; 4] = [
     "change_accepted",
     "change_rejected",
+    "change_declared",
     "employee_number_allocated",
 ];
 
