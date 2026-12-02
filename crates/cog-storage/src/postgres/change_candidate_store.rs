@@ -30,6 +30,8 @@ use cog_core::{
 
 const CANDIDATE_KIND: &str = "change_candidate";
 const MEASURED_KIND: &str = "change_measured";
+const DECIDED_KIND: &str = "change_decided";
+/// 合并前写下的两个词：只读，折成 `decided{decision}` 的同一组值。
 const ACCEPTED_KIND: &str = "change_accepted";
 const REJECTED_KIND: &str = "change_rejected";
 
@@ -128,9 +130,10 @@ pub async fn unit_candidates(
 /// 表里没有的 (kind, version) 组合**不是错误**：它是「这条事件是后来的版本写的」。
 /// 不猜、不丢——行照样读出来，标 `undecodable`，原文仍在库里（事件只追加，没人改它）。
 /// 把读不懂的行按当前格式硬解释，得到的是一组静默的错误值；那比缺一行更坏。
-const READABLE_PAYLOAD_VERSIONS: [(&str, i32); 4] = [
+const READABLE_PAYLOAD_VERSIONS: [(&str, i32); 5] = [
     (CANDIDATE_KIND, 1),
     (MEASURED_KIND, 1),
+    (DECIDED_KIND, 1),
     (ACCEPTED_KIND, 1),
     (REJECTED_KIND, 1),
 ];
@@ -344,10 +347,20 @@ fn candidate_from_events(input: &RowInput<'_>) -> SFResult<ChangeCandidate> {
         origin_attributes,
         origin_version,
     } = *input;
-    let status = match kind {
-        ACCEPTED_KIND => "accepted",
-        REJECTED_KIND => "rejected",
-        _ => "candidate",
+    let status: String = match kind {
+        DECIDED_KIND => decision_attributes
+            .parse::<serde_json::Value>()
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("decision")
+                    .and_then(|decision| decision.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "decided".into()),
+        ACCEPTED_KIND => "accepted".into(),
+        REJECTED_KIND => "rejected".into(),
+        _ => "candidate".into(),
     };
 
     // 读不懂的载荷不是错误，也不是空行：它是「这一行说过什么，而这一版代码读不懂」。
@@ -361,10 +374,10 @@ fn candidate_from_events(input: &RowInput<'_>) -> SFResult<ChangeCandidate> {
         serde_json::from_str::<serde_json::Value>(decision_attributes),
     );
     let (Ok(origin), Ok(decision)) = parsed else {
-        return Ok(undecodable_row(subject_id, event_id, status));
+        return Ok(undecodable_row(subject_id, event_id, &status));
     };
     if !readable {
-        return Ok(undecodable_row(subject_id, event_id, status));
+        return Ok(undecodable_row(subject_id, event_id, &status));
     }
     let text = |value: &serde_json::Value, key: &str| -> Option<String> {
         value.get(key).and_then(|v| v.as_str()).map(str::to_string)
@@ -377,7 +390,7 @@ fn candidate_from_events(input: &RowInput<'_>) -> SFResult<ChangeCandidate> {
         text(&origin, "description"),
         text(&origin, "content"),
     ) else {
-        return Ok(undecodable_row(subject_id, event_id, status));
+        return Ok(undecodable_row(subject_id, event_id, &status));
     };
 
     Ok(ChangeCandidate {
@@ -447,24 +460,19 @@ impl ChangeCandidateStore for PgChangeCandidateStore {
         outcome: CandidateOutcome,
         reason: &str,
     ) -> SFResult<()> {
-        let payload = match outcome {
-            CandidateOutcome::Accepted => cog_core::EventPayload::ChangeAccepted(
-                cog_core::contract::event_change::ChangeAcceptedFact {
-                    artifact_id: artifact_id.to_string(),
-                    reason: reason.to_string(),
-                    actor: self.actor.clone(),
-                    scope: self.scope.clone(),
-                },
-            ),
-            CandidateOutcome::Rejected => cog_core::EventPayload::ChangeRejected(
-                cog_core::contract::event_change::ChangeRejectedFact {
-                    artifact_id: artifact_id.to_string(),
-                    reason: reason.to_string(),
-                    actor: self.actor.clone(),
-                    scope: self.scope.clone(),
-                },
-            ),
+        let decision = match outcome {
+            CandidateOutcome::Accepted => "accepted",
+            CandidateOutcome::Rejected => "rejected",
         };
+        let payload = cog_core::EventPayload::ChangeDecided(
+            cog_core::contract::event_change::ChangeDecidedFact {
+                artifact_id: artifact_id.to_string(),
+                decision: decision.to_string(),
+                reason: reason.to_string(),
+                change_scope: self.scope.clone(),
+                actor: self.actor.clone(),
+            },
+        );
         self.append(payload).await
     }
 
@@ -609,20 +617,22 @@ mod tests {
                 scope: "scope".into(),
             },
         );
-        let accepted = cog_core::EventPayload::ChangeAccepted(
-            cog_core::contract::event_change::ChangeAcceptedFact {
+        let accepted = cog_core::EventPayload::ChangeDecided(
+            cog_core::contract::event_change::ChangeDecidedFact {
                 artifact_id: "a".into(),
+                decision: "accepted".into(),
                 reason: "why".into(),
+                change_scope: "scope".into(),
                 actor: "actor".into(),
-                scope: "scope".into(),
             },
         );
-        let rejected = cog_core::EventPayload::ChangeRejected(
-            cog_core::contract::event_change::ChangeRejectedFact {
+        let rejected = cog_core::EventPayload::ChangeDecided(
+            cog_core::contract::event_change::ChangeDecidedFact {
                 artifact_id: "a".into(),
+                decision: "rejected".into(),
                 reason: "why".into(),
+                change_scope: "scope".into(),
                 actor: "actor".into(),
-                scope: "scope".into(),
             },
         );
         for payload in [measured, accepted, rejected] {
@@ -811,6 +821,7 @@ pub async fn candidate_divergence(pool: &PgPool) -> SFResult<CandidateDivergence
     )
     .bind(vec![
         CANDIDATE_KIND.to_string(),
+        DECIDED_KIND.to_string(),
         ACCEPTED_KIND.to_string(),
         REJECTED_KIND.to_string(),
         MEASURED_KIND.to_string(),
@@ -836,6 +847,14 @@ pub async fn candidate_divergence(pool: &PgPool) -> SFResult<CandidateDivergence
                     .and_then(|value| value.as_str())
                     .map(str::to_string);
                 verdicts.insert(subject, verdict);
+            }
+            DECIDED_KIND => {
+                let decision = attributes
+                    .get("decision")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("decided")
+                    .to_string();
+                outcomes.insert(subject, decision);
             }
             ACCEPTED_KIND => {
                 outcomes.insert(subject, "accepted".into());

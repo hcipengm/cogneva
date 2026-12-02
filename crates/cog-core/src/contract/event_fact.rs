@@ -66,10 +66,8 @@ pub enum EventPayload {
     ChangeCandidate(crate::contract::event_change::ChangeCandidateFact),
     /// 候选被量了一次（状态推进）。
     ChangeMeasured(crate::contract::event_change::ChangeMeasuredFact),
-    /// 候选落地。
-    ChangeAccepted(crate::contract::event_change::ChangeAcceptedFact),
-    /// 候选被拒。
-    ChangeRejected(crate::contract::event_change::ChangeRejectedFact),
+    /// 候选被定案：接受与拒绝是同一次发生，`decision` 说哪一种。
+    ChangeDecided(crate::contract::event_change::ChangeDecidedFact),
     /// 一次 LLM 调用。
     LlmCall(LlmCall),
     /// 一次工具调用。
@@ -154,8 +152,7 @@ impl EventPayload {
             | Self::RoundClosed(..)
             | Self::ChangeCandidate(..)
             | Self::ChangeMeasured(..)
-            | Self::ChangeAccepted(..)
-            | Self::ChangeRejected(..)
+            | Self::ChangeDecided(..)
             | Self::PrincipleJudged(..)
             | Self::KeyIssued(..)
             | Self::KeyRotated(..)
@@ -223,8 +220,7 @@ impl EventPayload {
             EventPayload::RoundClosed(..) => "round_closed",
             EventPayload::ChangeCandidate(..) => "change_candidate",
             EventPayload::ChangeMeasured(..) => "change_measured",
-            EventPayload::ChangeAccepted(..) => "change_accepted",
-            EventPayload::ChangeRejected(..) => "change_rejected",
+            EventPayload::ChangeDecided(..) => "change_decided",
             EventPayload::LlmCall(_) => "llm_call",
             EventPayload::ToolCall(_) => "tool_call",
             EventPayload::PrincipleJudged(..) => "principle_judged",
@@ -549,30 +545,18 @@ impl EventPayload {
                     .expect("ChangeMeasuredFact is serializable")
                     .to_string(),
             },
-            EventPayload::ChangeAccepted(fact) => Parts {
+            EventPayload::ChangeDecided(fact) => Parts {
                 subject_kind: "change".into(),
                 subject_id: fact.artifact_id.clone(),
                 unit_of_work: fact.artifact_id.clone(),
-                step: "landed".into(),
+                step: "decided".into(),
                 outcome: "ok".into(),
-                idempotency_key: format!("change_accepted:{}", fact.artifact_id),
+                idempotency_key: format!("change_decided:{}:{}", fact.artifact_id, fact.decision),
                 actor: fact.actor.clone(),
-                scope: fact.scope.clone(),
+                // 变更的面是内容；信封的 scope 列仍取它，读的人不必从载荷里再拼。
+                scope: fact.change_scope.clone(),
                 attributes: serde_json::to_value(fact)
-                    .expect("ChangeAcceptedFact is serializable")
-                    .to_string(),
-            },
-            EventPayload::ChangeRejected(fact) => Parts {
-                subject_kind: "change".into(),
-                subject_id: fact.artifact_id.clone(),
-                unit_of_work: fact.artifact_id.clone(),
-                step: "evaluated".into(),
-                outcome: "failed".into(),
-                idempotency_key: format!("change_rejected:{}", fact.artifact_id),
-                actor: fact.actor.clone(),
-                scope: fact.scope.clone(),
-                attributes: serde_json::to_value(fact)
-                    .expect("ChangeRejectedFact is serializable")
+                    .expect("ChangeDecidedFact is serializable")
                     .to_string(),
             },
             EventPayload::LlmCall(call) => Parts {
@@ -995,14 +979,14 @@ mod tests {
             "f3876b05c909b365f474c0e5f83251f5bf0d48e8cd64ead46cb8519bb8201697",
         ),
         (
-            "change_accepted",
-            "landed",
-            "059f20f0e371714b763d26b6ef73c20478ce850dc3c2bf5976a30f7d3b3fa16a",
-        ),
-        (
             "change_candidate",
             "generated",
             "a587cce7607526b0b1aea08f0564468901c32778c5f9c0e577c57126a7ba8c62",
+        ),
+        (
+            "change_decided",
+            "decided",
+            "5b6fa5ee8bf5cd0ac4a8ab7b5ea089fd1d10ffe79b9119dc8705b25a6c6addfa",
         ),
         (
             "change_declared",
@@ -1028,11 +1012,6 @@ mod tests {
             "change_measured",
             "verified",
             "8ae880b176b2b99653735cedb73304ebbdd41d798882d2e1d3013d8d577a1050",
-        ),
-        (
-            "change_rejected",
-            "evaluated",
-            "88af9fc6ef135221678b647cd4c5a6b18b21210958c134e74522c539ac640b4e",
         ),
         (
             "employee",
@@ -1261,17 +1240,12 @@ mod tests {
                 actor: "reflection".into(),
                 scope: "reflection".into(),
             }),
-            EventPayload::ChangeAccepted(crate::contract::event_change::ChangeAcceptedFact {
+            EventPayload::ChangeDecided(crate::contract::event_change::ChangeDecidedFact {
                 artifact_id: "c-1".into(),
+                decision: "accepted".into(),
                 reason: "landed".into(),
+                change_scope: "reflection".into(),
                 actor: "reflection".into(),
-                scope: "reflection".into(),
-            }),
-            EventPayload::ChangeRejected(crate::contract::event_change::ChangeRejectedFact {
-                artifact_id: "c-1".into(),
-                reason: "tests red".into(),
-                actor: "reflection".into(),
-                scope: "reflection".into(),
             }),
             EventPayload::LlmCall(LlmCall {
                 call_id: "call-1".into(),

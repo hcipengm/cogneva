@@ -108,7 +108,9 @@ fn every_kind_constant_writes_a_word_the_closed_set_holds() {
         "扫到的 kind 常量太少（{}），要么扫描坏了，要么常量改了形状：{found:?}",
         found.len()
     );
-    let known: Vec<&str> = cog_core::contract::event_envelope::KINDS.to_vec();
+    // 旧词只读：常量可以指向它们，写侧闭集里没有它们。
+    let mut known: Vec<&str> = cog_core::contract::event_envelope::KINDS.to_vec();
+    known.extend_from_slice(&cog_core::contract::event_envelope::LEGACY_KINDS);
     let mut unknown: Vec<String> = Vec::new();
     for (file, kind) in &found {
         if NOT_EVENT_KINDS.iter().any(|(f, k)| f == file && k == kind) {
