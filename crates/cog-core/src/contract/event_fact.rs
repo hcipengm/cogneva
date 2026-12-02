@@ -961,10 +961,9 @@ mod tests {
             });
         let fields = payload.envelope("e-1", "probe", written);
         assert_eq!(fields.at, written, "信封的 at 就是写入时刻");
-        assert!(
-            fields.attributes.contains("00:01:40"),
-            "载荷的观测时刻仍在载荷里：{}",
-            fields.attributes
+        assert_eq!(
+            fields.attributes, "{}",
+            "观测时刻不再在载荷里复印一份：信封的 at 就是它"
         );
     }
 
@@ -1038,7 +1037,7 @@ mod tests {
         (
             "employee",
             "registered",
-            "ad5e15cc021b1b2c32b824514592ad036652e853fcbae5dc842efba199c58b26",
+            "63d98591917cd1f2d071c9d8cef8af5d6186e2e2073d4e66852370db13343d23",
         ),
         (
             "employee_number_allocated",
@@ -1048,12 +1047,12 @@ mod tests {
         (
             "employee_retired",
             "retired",
-            "298ba6f3fd4118b7d025ed867d71e6664fd46afad140d430527460bceece9fa6",
+            "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
         ),
         (
             "intent_received",
             "received",
-            "efbae704e7c7383ba35e15e31f6a816b51a32899779d1eab03f1ef4cce40bfd0",
+            "ec0b97cbfd1a54f302a3271948c60ac243ba0e456c3b9bf5fa6233fbac36f91e",
         ),
         (
             "intent_triaged",
@@ -1088,7 +1087,7 @@ mod tests {
         (
             "message_sent",
             "sent",
-            "81f7d9a60c0928465294f8e9bcf603e44753de6fe9965247dcd795915af503e9",
+            "ceebad3d1ef62502a47812cdd5846407f9da192f9d88ccbf32339c3e746735f2",
         ),
         (
             "principle_judged",
@@ -1133,12 +1132,12 @@ mod tests {
         (
             "task",
             "terminal_revised",
-            "d72b42e3d68044f72c827867575e2dd128d0d515ec2665a40c0441cf2bae4a5b",
+            "2c5b13edccc7a230740c6c4fa55afadac89d43d8bae69dc81715a139551bbf8c",
         ),
         (
             "task_defined",
             "defined",
-            "0e6bb6a4026950fb34ceafb7bd510ac78b68505ac6022fe5d6030a66a17f5cd0",
+            "70d8794529f961a26e8a3daf66c8de24c7b56e8f890cb20fbb37589171c46371",
         ),
         (
             "task_transition",

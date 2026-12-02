@@ -79,7 +79,7 @@ fn the_fact_and_its_payload_are_catalogued() {
         cog_core::contract::event_payload::payload_fields_for("task", "terminal_revised", 1)
             .expect("terminal_revised 没有登记在载荷清单里");
     let names: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
-    for needed in ["item_id", "previous", "terminal", "reason", "actor"] {
+    for needed in ["item_id", "previous", "terminal", "reason"] {
         assert!(
             names.contains(&needed),
             "载荷清单里没有 {needed}：{names:?}"

@@ -13,10 +13,12 @@ pub struct MessageFact {
     pub to: String,
     pub kind: String,
     pub text: String,
+    #[serde(skip)]
     pub session: Option<String>,
     /// 正文的存放处；`None` 表示正文内联在 `text`。
     pub artifact: Option<String>,
     /// 这条事实被写下的时刻（旧 attributes 的 `at`）。
+    #[serde(skip)]
     pub at: DateTime<Utc>,
     /// 信封的 `causation_id`，不进 `attributes`。
     #[serde(skip)]

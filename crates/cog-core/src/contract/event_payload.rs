@@ -194,7 +194,6 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
             ("addressed_to", "说给谁听（员工身份）；空串是没有指名"),
             ("text", "原话，一个字节都不改写"),
             ("parent", "由哪一条派生；null 是一线入口"),
-            ("session", "属于哪一段会话；null 是没有会话"),
             ("model_text", "模型实际读到的那一段；null 表示与 text 相同"),
         ],
     },
@@ -213,8 +212,6 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
             ("to", "发给谁"),
             ("kind", "渠道（answer / failure / attachment …）"),
             ("text", "正文或附件指针"),
-            ("session", "属于哪一段会话"),
-            ("at", "发出时刻（RFC 3339）"),
             (
                 "artifact",
                 "正文的存放处（`artifact://<namespace>/<id>`；空表示正文在 text 里）",
@@ -225,11 +222,7 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         kind: "task_defined",
         step: "defined",
         version: 1,
-        fields: &[
-            ("rev", "第几版"),
-            ("workspace_id", "属于哪个工作区"),
-            ("task", "整条定义"),
-        ],
+        fields: &[("rev", "第几版"), ("task", "整条定义")],
     },
     PayloadField {
         kind: "change_landed",
@@ -304,7 +297,6 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
             ("previous", "换之前那段终态"),
             ("terminal", "换之后的终态：完整描述做完之后世界是什么样"),
             ("reason", "为什么换；空理由不是一次修订"),
-            ("actor", "谁换的"),
         ],
     },
     PayloadField {
@@ -317,17 +309,13 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         kind: "employee_retired",
         step: "retired",
         version: 1,
-        fields: &[("at", "离场时刻（RFC 3339）")],
+        fields: &[],
     },
     PayloadField {
         kind: "employee",
         step: "registered",
         version: 1,
-        fields: &[
-            ("role", "岗位"),
-            ("workspace_id", "所在工作区"),
-            ("hostname", "所在机器"),
-        ],
+        fields: &[("role", "岗位"), ("hostname", "所在机器")],
     },
     PayloadField {
         kind: "round_opened",

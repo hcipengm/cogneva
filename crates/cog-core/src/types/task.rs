@@ -1895,6 +1895,7 @@ pub struct TaskLeasedFact {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskDefinedFact {
     pub rev: i64,
+    #[serde(skip)]
     pub workspace_id: String,
     pub task: Box<Task>,
 }
@@ -1906,6 +1907,7 @@ pub struct TerminalRevisedFact {
     pub previous: String,
     pub terminal: String,
     pub reason: String,
+    #[serde(skip)]
     pub actor: String,
 }
 

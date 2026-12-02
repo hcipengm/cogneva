@@ -27,7 +27,7 @@ const TRIAGED: &str = "intent_triaged";
 /// 接手（`intent_triaged`）与派活（`task_defined`）都把 `causation_id` 指回它；
 /// 一句话没有独立身份，它的键就是这条到达事件。
 const UNDISPATCHED: &str = "\
-SELECT i.event_id, i.attributes, i.at \
+SELECT i.event_id, i.attributes, i.at, i.session_id \
   FROM cogneva_event i \
  WHERE i.kind = 'intent_received' \
    AND NOT EXISTS (SELECT 1 FROM cogneva_event t \
@@ -50,7 +50,7 @@ impl IntentEventStore {
 }
 
 const ONE_INTENT: &str = "\
-SELECT i.attributes, i.at \
+SELECT i.attributes, i.at, i.session_id \
   FROM cogneva_event i \
  WHERE i.kind = 'intent_received' AND i.event_id = $1 \
  ORDER BY i.at ASC, i.event_id ASC \
@@ -90,8 +90,25 @@ impl IntentReader for IntentEventStore {
                 .map_err(|e| SFError::Database(format!("intent row: {e}")))?;
             // 一行读不成意图（没有原文）时跳过并点名，而不是把它读成一条空话：
             // 空话会被派成一条谁也说不清要做什么的待办。
+            let envelope_session: Option<String> = match row.try_get("session_id") {
+                Ok(session) => session,
+                Err(error) => {
+                    tracing::warn!(
+                        event_id = %event_id,
+                        error = %error,
+                        "the intent's session column is unreadable; the row keeps no session"
+                    );
+                    None
+                }
+            };
             match IntentRow::from_attributes(event_id.clone(), &attributes, at) {
-                Some(row) => out.push(row),
+                Some(mut row) => {
+                    // 会话在信封上；老行可能还把它留在载荷里，from_attributes 已回退。
+                    if row.session.is_none() {
+                        row.session = envelope_session;
+                    }
+                    out.push(row);
+                }
                 None => tracing::warn!(
                     event_id = %event_id,
                     "an intent row carries no text; it cannot become work and is left alone"

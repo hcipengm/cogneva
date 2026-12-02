@@ -50,6 +50,7 @@ pub struct IntentRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
     /// 到达时刻，由写入口取自己的钟填进来。
+    #[serde(skip)]
     pub at: DateTime<Utc>,
 }
 
@@ -87,7 +88,6 @@ impl IntentRow {
             "addressed_to": self.addressed_to,
             "text": self.text,
             "parent": self.parent,
-            "session": self.session,
             "model_text": self.model_text,
         })
     }
