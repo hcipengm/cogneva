@@ -970,41 +970,7 @@ async fn write_reading(
     Ok(())
 }
 
-impl PostgresChangeLedgerStore {
-    /// 把一次 reading 落成一条 `change_declared` 事实。
-    ///
-    /// 先写事实、再写行：中途断掉时留下的是「事实在、行没有」，重建读得回来；反过来
-    /// 留下的是「行在、事实没有」，那一行的 title／assertion 就只剩表里这一份。
-    /// 没接事件写口时只写行——读切换之前两者并存。
-    async fn append_declared(
-        &self,
-        reading: &ChangeReading,
-        first_seen_rev: Option<&str>,
-    ) -> SFResult<()> {
-        let Some(events) = self.events.as_ref() else {
-            return Ok(());
-        };
-        let mut event = cog_core::FactEvent::new(cog_core::EventPayload::ChangeDeclared(
-            cog_core::contract::event_change::ChangeDeclaredFact {
-                kind: reading.identity.kind.clone(),
-                change_scope: reading.identity.scope.clone(),
-                literal: reading.identity.literal.clone(),
-                title: reading.title.clone(),
-                assertion: reading.assertion.clone(),
-                doc: reading.source.doc.clone(),
-                verdict: reading.source.verdict.clone(),
-                priority: reading.source.priority.as_str().to_string(),
-                block: reading.source.block.as_str().to_string(),
-                first_seen_rev: first_seen_rev.map(str::to_string),
-            },
-        ));
-        event.at = None;
-        events
-            .append(event)
-            .await
-            .map_err(|e| SFError::Database(format!("declare {}: {e}", reading.identity.as_key())))
-    }
-}
+impl PostgresChangeLedgerStore {}
 
 #[async_trait]
 impl ChangeLedgerStore for PostgresChangeLedgerStore {
@@ -1016,7 +982,6 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
         let mut stored = 0usize;
         for reading in readings {
             check_reading(reading).map_err(SFError::Validation)?;
-            self.append_declared(reading, first_seen_rev).await?;
             // 台账行、它的引用、以及从引用重算出的两个排序值，要么一起进库，要么
             // 一起不进：分开提交会留下一行「引用已写、排序值还是默认」的台账，而
             // 那正是取批次的顺序所读的两格。
@@ -1094,7 +1059,6 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
         // other order would drop the change instead, and nothing would say so.
         for reading in &readings {
             check_reading(reading).map_err(SFError::Validation)?;
-            self.append_declared(reading, first_seen_rev).await?;
             write_reading(&mut tx, reading, first_seen_rev).await?;
         }
 
@@ -2811,87 +2775,14 @@ pub async fn fold_change_account_from(
         entry.parent_observation = text("parent_observation");
     }
 
-    let declarations: Vec<(String, i64, String)> = sqlx::query_as(
-        "SELECT subject_id, seq, attributes FROM cogneva_event \
-          WHERE kind = 'change_declared' ORDER BY seq",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|e| SFError::Database(format!("read change declarations: {e}")))?;
-    for (identity, seq, attributes) in declarations {
-        if !newer(&identity, seq) {
-            continue;
-        }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(&attributes) else {
-            continue;
-        };
-        let text = |key: &str| {
-            value
-                .get(key)
-                .and_then(|found| found.as_str())
-                .map(str::to_string)
-        };
-        let entry = account
-            .entry(identity)
-            .or_insert_with(|| FoldedChangeAccount {
-                state: cog_core::ChangeState::Pending.as_str().to_string(),
-                ..Default::default()
-            });
-        entry.as_of_seq = entry.as_of_seq.max(seq);
-        if let Some(title) = text("title") {
-            entry.title = Some(title);
-        }
-        if let Some(assertion) = text("assertion") {
-            entry.assertion = Some(assertion);
-        }
-        if entry.first_seen_rev.is_none() {
-            entry.first_seen_rev = text("first_seen_rev");
-        }
-        if let (Some(doc), Some(priority), Some(block)) =
-            (text("doc"), text("priority"), text("block"))
-        {
-            entry.sources.insert(
-                doc,
-                FoldedCitation {
-                    verdict: text("verdict"),
-                    priority,
-                    block,
-                },
-            );
-        }
-    }
-
-    let deliveries: Vec<(String, i64, Option<String>)> = sqlx::query_as(
-        "SELECT subject_id, seq, task_rev FROM cogneva_event \
-          WHERE kind = 'change_delivered' ORDER BY seq",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|e| SFError::Database(format!("read change deliveries: {e}")))?;
-    for (identity, seq, rev) in deliveries {
-        if !newer(&identity, seq) {
-            continue;
-        }
-        let entry = account.entry(identity).or_default();
-        entry.as_of_seq = entry.as_of_seq.max(seq);
-        if let Some(rev) = rev {
-            entry.delivered_rev = Some(rev);
-        }
-    }
-    // 只有交付事实的身份没有状态可言：它的状态就是「还没有人判过它」——表里的默认
-    // 也是这一格。留一个空串写回去，那一行会读成一个谁也不认识的状态。
-    for row in account.values_mut() {
-        if row.state.is_empty() {
-            row.state = cog_core::ChangeState::Pending.as_str().to_string();
-        }
-    }
     Ok(account)
 }
 
-/// 从流重建变更账：每个身份取最后一条 `change_judged`／`change_declared`／
+/// 从流重建变更账里**发生过的**那部分：每个身份取最后一条 `change_judged`／
 /// `change_delivered`，写回账本行与它的引用。
 ///
-/// 账本行是这些事实的投影；测量与声明写表的同时写流，删掉表这一条把它拼回来。
+/// 声明（title／assertion／doc 等）不进流：正本是 git 规格，由 reading 摄入直接
+/// 写行；重建之后要恢复它们，重跑摄入，而不是从事件里造一份。
 pub(crate) async fn rebuild_from_events(pool: &sqlx::PgPool) -> SFResult<u64> {
     let account = fold_change_account(pool).await?;
     if account.is_empty() {

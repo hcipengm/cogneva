@@ -46,7 +46,7 @@ pub const PROJECTION_READERS: &[ProjectionReader] = &[
         table: "change_ledger",
         reader: "crates/cog-storage/src/postgres/change_ledger_store.rs",
         why_not_the_source: "取批次的顺序读的是这一张表的几列（档、面、最近测量），而每一格都来自流上的三类事实；直接对事实做这一问要在每次取批时把整本账折一遍，而屏上的队列与部署器都在问它。",
-        rebuilt_from: "由 `change_judged`／`change_declared`／`change_delivered` 三类事实折回来（每个身份取最后一条；声明补 title／assertion 与每条引用）",
+        rebuilt_from: "由 `change_judged`／`change_delivered` 两类事实折回来；声明列来自 git 规格的摄入（每个身份取最后一条；声明补 title／assertion 与每条引用）",
         rebuild: "crates/cog-storage/src/lib.rs",
         rebuild_test: "crates/cog-storage/tests/a_change_account_rebuilds_from_the_stream.rs",
     },

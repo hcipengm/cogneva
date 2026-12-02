@@ -261,23 +261,6 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         ],
     },
     PayloadField {
-        kind: "change_declared",
-        step: "declared",
-        version: 1,
-        fields: &[
-            ("kind", "变更身份的 kind 一段"),
-            ("change_scope", "变更身份的 scope 一段"),
-            ("literal", "变更身份的 literal 一段"),
-            ("title", "这条变更叫什么（可为空）"),
-            ("assertion", "它断言的是什么（可为空）"),
-            ("doc", "这份 reading 来自哪份文档"),
-            ("verdict", "那份文档当时的判决（可为空）"),
-            ("priority", "那份文档要求的档"),
-            ("block", "那份文档要求的处置面"),
-            ("first_seen_rev", "第一次看见它时的 rev（可为空）"),
-        ],
-    },
-    PayloadField {
         kind: "task",
         step: "leased",
         version: 1,

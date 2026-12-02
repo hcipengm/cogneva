@@ -251,7 +251,7 @@ pub const MUTABLE_TABLES: &[DeclaredTable] = &[
             reader: "crates/cog-storage/src/postgres/change_ledger_store.rs",
             watermark: Some("as_of_seq"),
             rebuild: "crates/cog-storage/src/lib.rs",
-            rebuilt_from: "由 `change_judged`／`change_declared`／`change_delivered` 三类事实折回来（每个身份取最后一条；声明补 title／assertion 与每条引用）",
+            rebuilt_from: "由 `change_judged`／`change_delivered` 两类事实折回来；声明列来自 git 规格的摄入（每个身份取最后一条；声明补 title／assertion 与每条引用）",
             rebuild_test: "crates/cog-storage/tests/a_change_account_rebuilds_from_the_stream.rs",
         },
     },
@@ -553,8 +553,8 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
     CensusRow {
         table: "change_ledger_declared",
         class: CensusClass::Legacy {
-            successor: Some("change_declared"),
-            why: "折叠队列：被取走的每一条都落成一条 `change_declared` 事实，队列本身只是收件台",
+            successor: None,
+            why: "声明是文档（git 规格）的投影，不进事件流；表由 reading 摄入直接写。队列本身只是收件台",
         },
     },
     CensusRow {
@@ -581,8 +581,8 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
     CensusRow {
         table: "change_ledger_sources",
         class: CensusClass::Legacy {
-            successor: Some("change_declared"),
-            why: "引用是 `change_declared` 事实的重算结果：重建时按 (identity, doc) 从声明写回",
+            successor: None,
+            why: "引用是 git 规格摄入的重算结果：重建时按 (identity, doc) 从声明写回",
         },
     },
     CensusRow {

@@ -1,52 +1,35 @@
-//! 一行变更账的**全部**格子都要能从流上折回来：判定与交付已经在了，但「它当时说的是
-//! 什么」（title／assertion）与「谁说的、要求的档与面」只在表里——删掉表，那一行就只剩
-//! 一个状态，而读的人会把它读成「没人说过它该怎么做」。
+//! 声明是**文档**，不是发生：一行变更账的 title／assertion／doc 来自 git 规格的
+//! 摄入，写进表，不进事件流。旧词 `change_declared` 留在历史行里，只读、不在闭集。
 //!
-//! 所以每一次 reading 都落一条 `change_declared`（身份三格＋title／assertion＋一条引用
-//! ＋first_seen_rev），重建时把 title／assertion 补回行、把引用按 (identity, doc) 写回
-//! `change_ledger_sources` 并重算两列排序值。
-//!
-//! 没有这次改动这几条会红：闭集里没有 `change_declared`、载荷清单没有它、写路径不落
-//! 这条事实、重建也不读它。
+//! 这几条钉住「声明不再被写成事实」：闭集里没有它、载荷清单没有它、写路径不再
+//! append 它、重建也不读它；声明列由摄入直接写行。
 
 use cog_core::contract::event_payload::payload_fields_for;
 
 #[test]
-fn the_declaration_is_a_catalogued_fact_in_the_change_family() {
+fn the_declaration_is_a_retired_word_not_a_writable_kind() {
     assert!(
-        cog_core::KINDS.contains(&"change_declared"),
-        "闭集里没有 change_declared：写下去的行不在闭集里"
+        !cog_core::KINDS.contains(&"change_declared"),
+        "change_declared 还在闭集里：它会继续被写成事实"
+    );
+    assert!(
+        cog_core::LEGACY_KINDS.contains(&"change_declared"),
+        "旧词没有登记成只读：历史行按族读不回来"
     );
     assert_eq!(
         cog_core::aggregate_of("change_declared"),
         "change",
-        "声明不属于 change 这一族：按族读的人读不到它"
+        "旧词仍属于 change 这一族"
     );
-    let fields = payload_fields_for("change_declared", "declared", 1)
-        .expect("change_declared 没有登记在载荷清单里");
-    let names: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
-    for needed in [
-        "kind",
-        "change_scope",
-        "literal",
-        "title",
-        "assertion",
-        "doc",
-        "verdict",
-        "priority",
-        "block",
-        "first_seen_rev",
-    ] {
-        assert!(
-            names.contains(&needed),
-            "载荷清单里没有 {needed}：{names:?}"
-        );
-    }
+    assert!(
+        payload_fields_for("change_declared", "declared", 1).is_none(),
+        "旧词不该再有一份载荷清单：读侧按文档摄入读声明"
+    );
 }
 
-/// 写与折两头都接上了：两条写路径各落一条事实，重建读它并把它补回行与引用。
+/// 写与折两头都按新模型：声明不进流，摄入直接写行；重建只折发生过的判词与交付。
 #[test]
-fn the_writer_lands_the_fact_and_the_rebuild_folds_it_back() {
+fn the_writer_no_longer_lands_a_declaration_fact() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(|p| p.parent())
@@ -56,24 +39,19 @@ fn the_writer_lands_the_fact_and_the_rebuild_folds_it_back() {
     )
     .expect("change_ledger_store.rs");
     assert!(
-        store.contains("append_declared"),
-        "reading 的写路径没有落声明事实：删掉表，title／assertion 就没了"
-    );
-    assert_eq!(
-        store.matches("self.append_declared(").count(),
-        2,
-        "两条写路径（直接记 reading 与折声明）都要落这一条事实"
+        !store.contains("append_declared"),
+        "reading 的写路径还在落声明事实"
     );
     assert!(
-        store.contains("kind = 'change_declared'"),
-        "重建没有读声明事实：它折回来的行缺 title／assertion"
+        !store.contains("kind = 'change_declared'"),
+        "重建还在读声明事实：说明声明仍被当成发生"
     );
     assert!(
         store.contains("INSERT INTO change_ledger_sources"),
-        "重建没有把引用写回去：重建出来的行读作「没人说过它该怎么做」"
+        "声明行的引用没有写回去：那一行读作「没人说过它该怎么做」"
     );
     assert!(
         store.contains("RECOUNT_SQL") && store.matches("RECOUNT_SQL").count() >= 3,
-        "重建写回引用之后没有重算两列排序值：先档后块取批次的顺序读的是旧值"
+        "写回引用之后没有重算两列排序值：先档后块取批次的顺序读的是旧值"
     );
 }
