@@ -987,7 +987,7 @@ impl PostgresChangeLedgerStore {
         let mut event = cog_core::FactEvent::new(cog_core::EventPayload::ChangeDeclared(
             cog_core::contract::event_change::ChangeDeclaredFact {
                 kind: reading.identity.kind.clone(),
-                scope: reading.identity.scope.clone(),
+                change_scope: reading.identity.scope.clone(),
                 literal: reading.identity.literal.clone(),
                 title: reading.title.clone(),
                 assertion: reading.assertion.clone(),
@@ -1255,7 +1255,7 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
             let mut event = cog_core::FactEvent::new(cog_core::EventPayload::ChangeJudged(
                 cog_core::contract::event_change::ChangeJudgedFact {
                     kind: measurement.identity.kind.clone(),
-                    scope: measurement.identity.scope.clone(),
+                    change_scope: measurement.identity.scope.clone(),
                     literal: measurement.identity.literal.clone(),
                     state: measurement.state.as_str().to_string(),
                     measured_rev: measurement.measured_rev.clone(),
@@ -1823,7 +1823,7 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
             let mut event = cog_core::FactEvent::new(cog_core::EventPayload::ChangeDelivered(
                 cog_core::contract::event_change::ChangeDeliveredFact {
                     kind: identity.kind.clone(),
-                    scope: identity.scope.clone(),
+                    change_scope: identity.scope.clone(),
                     literal: identity.literal.clone(),
                     rev: rev.to_string(),
                 },

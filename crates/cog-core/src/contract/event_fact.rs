@@ -531,7 +531,7 @@ impl EventPayload {
                 outcome: "ok".into(),
                 idempotency_key: format!("change_candidate:{}", fact.artifact_id),
                 actor: fact.actor.clone(),
-                scope: fact.scope.clone(),
+                scope: fact.change_scope.clone(),
                 attributes: serde_json::to_value(fact)
                     .expect("ChangeCandidateFact is serializable")
                     .to_string(),
@@ -687,8 +687,8 @@ impl EventPayload {
 
             EventPayload::ChangeJudged(fact) => Parts {
                 subject_kind: "change".into(),
-                subject_id: format!("{}|{}|{}", fact.kind, fact.scope, fact.literal),
-                unit_of_work: format!("{}|{}|{}", fact.kind, fact.scope, fact.literal),
+                subject_id: format!("{}|{}|{}", fact.kind, fact.change_scope, fact.literal),
+                unit_of_work: format!("{}|{}|{}", fact.kind, fact.change_scope, fact.literal),
                 step: "judged".into(),
                 outcome: "ok".into(),
                 idempotency_key: {
@@ -703,7 +703,7 @@ impl EventPayload {
                     format!(
                         "{}|{}|{}:judged:{}",
                         fact.kind,
-                        fact.scope,
+                        fact.change_scope,
                         fact.literal,
                         &hex[..26]
                     )
@@ -762,13 +762,13 @@ impl EventPayload {
             },
             EventPayload::ChangeDelivered(fact) => Parts {
                 subject_kind: "change".into(),
-                subject_id: format!("{}|{}|{}", fact.kind, fact.scope, fact.literal),
-                unit_of_work: format!("{}|{}|{}", fact.kind, fact.scope, fact.literal),
+                subject_id: format!("{}|{}|{}", fact.kind, fact.change_scope, fact.literal),
+                unit_of_work: format!("{}|{}|{}", fact.kind, fact.change_scope, fact.literal),
                 step: "delivered".into(),
                 outcome: "ok".into(),
                 idempotency_key: format!(
                     "{}|{}|{}:delivered:{}",
-                    fact.kind, fact.scope, fact.literal, fact.rev
+                    fact.kind, fact.change_scope, fact.literal, fact.rev
                 ),
                 actor: "change-ledger".into(),
                 scope: "change".into(),
@@ -794,8 +794,8 @@ impl EventPayload {
             },
             EventPayload::ChangeDeclared(fact) => Parts {
                 subject_kind: "change".into(),
-                subject_id: format!("{}|{}|{}", fact.kind, fact.scope, fact.literal),
-                unit_of_work: format!("{}|{}|{}", fact.kind, fact.scope, fact.literal),
+                subject_id: format!("{}|{}|{}", fact.kind, fact.change_scope, fact.literal),
+                unit_of_work: format!("{}|{}|{}", fact.kind, fact.change_scope, fact.literal),
                 step: "declared".into(),
                 outcome: "ok".into(),
                 // 同一份内容重放写同一条；文档改了说法就是另一条（重建取最新）。
@@ -804,7 +804,7 @@ impl EventPayload {
                     let mut hasher = Sha256::new();
                     for part in [
                         fact.kind.as_str(),
-                        fact.scope.as_str(),
+                        fact.change_scope.as_str(),
                         fact.literal.as_str(),
                         fact.doc.as_str(),
                         fact.title.as_deref().unwrap_or(""),
@@ -819,7 +819,7 @@ impl EventPayload {
                     format!(
                         "{}|{}|{}:declared:{}:{:x}",
                         fact.kind,
-                        fact.scope,
+                        fact.change_scope,
                         fact.literal,
                         fact.doc,
                         hasher.finalize()
@@ -1007,17 +1007,17 @@ mod tests {
         (
             "change_declared",
             "declared",
-            "bbbd1d1d214a3bd217edf662f4d9b55843fb1145a057639f51034d955fad1c70",
+            "759e034405e6fc4723ce297d481daf03cd8041f8ffa29cdf80d2872ac19cfc99",
         ),
         (
             "change_delivered",
             "delivered",
-            "1472a565732b3767915051dd0616954c8778eed1b0d508ac8beec4645cff6a82",
+            "3b9420c5fedf0f927b5dca82e04f7a69b3d85c4aafb84c93a5884841509cb9a8",
         ),
         (
             "change_judged",
             "judged",
-            "fa8d55534a6564321398b66b98bd5ab32abf6b8eedb96cdb51801781f6880ee3",
+            "f3e47c0f238130dbe06732a59d1764f9531a62bdfc5cb150cd7a1c4e21a86ad3",
         ),
         (
             "change_landed",
@@ -1348,7 +1348,7 @@ mod tests {
             }),
             EventPayload::ChangeJudged(crate::contract::event_change::ChangeJudgedFact {
                 kind: "source".into(),
-                scope: "crates/x".into(),
+                change_scope: "crates/x".into(),
                 literal: "a rule".into(),
                 state: "landed".into(),
                 measured_rev: Some("rev-1".into()),
@@ -1364,7 +1364,7 @@ mod tests {
             }),
             EventPayload::ChangeDelivered(crate::contract::event_change::ChangeDeliveredFact {
                 kind: "source".into(),
-                scope: "crates/x".into(),
+                change_scope: "crates/x".into(),
                 literal: "a rule".into(),
                 rev: "rev-1".into(),
             }),
@@ -1395,7 +1395,7 @@ mod tests {
             }),
             EventPayload::ChangeDeclared(crate::contract::event_change::ChangeDeclaredFact {
                 kind: "source".into(),
-                scope: "crates/x".into(),
+                change_scope: "crates/x".into(),
                 literal: "a rule".into(),
                 title: Some("一条规则".into()),
                 assertion: Some("函数 f 不再返回 None".into()),
