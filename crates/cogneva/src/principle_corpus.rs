@@ -51,6 +51,62 @@ pub const BUNDLE_SHA_ENV: &str = "COGNEVA_PRINCIPLE_BUNDLE_SHA256";
 pub const BUNDLE_PUBKEY_ENV: &str = "COGNEVA_PRINCIPLE_BUNDLE_PUBKEY";
 
 /// 按环境变量装载一次。返回装进来的原则条数；`None` 是没配置。
+/// 密封包里的原则 → 账上的声明行。只做字段搬运，不补不猜。
+///
+/// 包是签过名的正本：装载器验签、核 sha256 之后，把每一条按原样落成声明行；
+/// 账因此是包的投影，而不是某个宿主推送客户端的内存副本。
+pub fn readings_from_bundle(bundle: &PrincipleBundle) -> Vec<cog_core::PrincipleReading> {
+    bundle
+        .principles
+        .iter()
+        .map(|p| cog_core::PrincipleReading {
+            slug: p.slug.clone(),
+            source: p.source.clone(),
+            lead: Some(p.lead.clone()),
+            carrier_path: Some(p.carrier_path.clone()),
+            carrier_sha256: Some(p.carrier_sha256.clone()),
+            host_gate: p.host_gate.clone(),
+            where_red: p.where_red.clone(),
+            check_kind: p
+                .check_kind
+                .as_deref()
+                .and_then(cog_core::PrincipleCheckKind::parse),
+            priority: p.priority.as_deref().and_then(|word| {
+                cog_core::ChangePriority::ALL
+                    .into_iter()
+                    .find(|band| band.as_str() == word)
+            }),
+        })
+        .collect()
+}
+
+/// 把验过的包物化成账上的声明行；写不进去只记一条 warn，语料照装。
+async fn declare_bundle(bundle: &PrincipleBundle) {
+    use cog_core::PrincipleLedgerStore as _;
+    let Ok(database) = std::env::var(cog_core::env::DATABASE_URL) else {
+        return;
+    };
+    let pool = match sqlx::PgPool::connect(&database).await {
+        Ok(pool) => pool,
+        Err(error) => {
+            tracing::warn!(error = %error, "principle bundle verified but the ledger is unreachable");
+            return;
+        }
+    };
+    let store = cog_storage::PostgresPrincipleLedgerStore::new(pool);
+    let readings = readings_from_bundle(bundle);
+    match store.declare(&readings).await {
+        Ok(queued) => tracing::info!(
+            principles = readings.len(),
+            queued,
+            "principle bundle declared"
+        ),
+        Err(error) => {
+            tracing::warn!(error = %error, "principle bundle verified but its declarations did not land")
+        }
+    }
+}
+
 pub async fn load_and_install() -> Result<Option<usize>, Box<dyn std::error::Error>> {
     let (Ok(key), Ok(sha), Ok(pubkey)) = (
         std::env::var(BUNDLE_KEY_ENV),
@@ -105,6 +161,7 @@ pub async fn load_and_install() -> Result<Option<usize>, Box<dyn std::error::Err
     }
     let bundle = bundle.ok_or_else(|| format!("principle bundle refused: {last_error}"))?;
     let count = bundle.principles.len();
+    declare_bundle(&bundle).await;
     // 装过就不再换：运行中换包会让同一批里前后两条原则来自两个版本。
     cog_core::ignore_lost!(CORPUS.set(Arc::new(bundle)));
     Ok(Some(count))
@@ -153,6 +210,32 @@ mod tests {
             themes: themes.iter().map(|t| t.to_string()).collect(),
             body: "b".into(),
         }
+    }
+
+    /// 包里的每一格原样搬到声明行：账是包的投影，不是另一份解释。
+    #[test]
+    fn the_bundle_maps_every_declaration_field() {
+        let mut p = item("p-one", &["t"], Some("where-red"));
+        p.host_gate = Some("host-gate".into());
+        p.check_kind = Some("tree".into());
+        p.priority = Some("p1".into());
+        let bundle = PrincipleBundle {
+            version: 1,
+            built_at: "2026-12-02T00:00:00Z".into(),
+            principles: vec![p],
+        };
+        let readings = readings_from_bundle(&bundle);
+        assert_eq!(readings.len(), 1);
+        let r = &readings[0];
+        assert_eq!(r.slug, "p-one");
+        assert_eq!(r.source, "list-principles.sh");
+        assert_eq!(r.lead.as_deref(), Some("l"));
+        assert_eq!(r.carrier_path.as_deref(), Some("memory/x.md"));
+        assert_eq!(r.carrier_sha256.as_deref(), Some("0".repeat(64).as_str()));
+        assert_eq!(r.host_gate.as_deref(), Some("host-gate"));
+        assert_eq!(r.where_red.as_deref(), Some("where-red"));
+        assert_eq!(r.check_kind, Some(cog_core::PrincipleCheckKind::Tree));
+        assert_eq!(r.priority, Some(cog_core::ChangePriority::P1));
     }
 
     #[test]
