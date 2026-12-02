@@ -4662,8 +4662,8 @@ fn missing_enrichment(held: &Task, incoming: &Task) -> Vec<&'static str> {
     if held.bound_by_handover_id.is_none() && incoming.bound_by_handover_id.is_some() {
         missing.push("bound_by_handover_id");
     }
-    if held.acceptance.is_empty() && !incoming.acceptance.is_empty() {
-        missing.push("acceptance");
+    if !held.states_how_it_ends() && incoming.states_how_it_ends() {
+        missing.push("terminal");
     }
     // One direction only. A promotion may turn a row into a placeholder -- it
     // is the row the goal hangs under, and the row `sink_task_id` names answers
@@ -4693,7 +4693,7 @@ fn missing_enrichment(held: &Task, incoming: &Task) -> Vec<&'static str> {
 /// that says nothing, and a dispatcher that only asks whether the list is empty
 /// would take it as an answer.
 fn acceptance_left_in_input(row: &Task) -> Vec<String> {
-    if !row.acceptance.is_empty() {
+    if row.states_how_it_ends() {
         return Vec::new();
     }
     row.input
@@ -4736,7 +4736,7 @@ fn carry_stated_acceptance(row: &mut Task) -> Option<(String, String, usize)> {
         return None;
     }
     let given = (row.id.clone(), row.task_type.kind_key(), stated.len());
-    row.acceptance = stated;
+    row.terminal = stated.join("\n");
     row.updated_at = chrono::Utc::now();
     Some(given)
 }
@@ -4765,8 +4765,8 @@ fn carry_enrichment(held: &mut Task, incoming: &Task) {
     if held.bound_by_handover_id.is_none() {
         held.bound_by_handover_id = incoming.bound_by_handover_id.clone();
     }
-    if held.acceptance.is_empty() {
-        held.acceptance = incoming.acceptance.clone();
+    if !held.states_how_it_ends() {
+        held.terminal = incoming.terminal.clone();
     }
     if !incoming.is_executable {
         held.is_executable = false;
@@ -5271,7 +5271,7 @@ mod tests {
     fn held_rows_are_named_by_kind_and_id() {
         let held = evolution_task("held-without-a-criterion");
         let mut stated = evolution_task("states-a-criterion");
-        stated.acceptance = vec!["有产出".into()];
+        stated.terminal = ["有产出"].join("；");
         let mut closed = evolution_task("already-done");
         closed.status = TaskStatus::Completed;
         let mut duty = evolution_task("face-duty");
@@ -5304,13 +5304,13 @@ mod tests {
 
         let held = dag.get_task("states-it-in-input").await.unwrap();
         assert_eq!(
-            held.acceptance,
+            held.how_it_ends(),
             vec![
                 "这条行的判据在行上读得回来".to_string(),
                 "第二句不为空白也留着".to_string()
             ],
             "空白条目不进判据，其余原样搬上来: {:?}",
-            held.acceptance
+            held.how_it_ends()
         );
         assert!(
             crate::ready_queue::is_dispatchable_work(&held),
@@ -5325,7 +5325,7 @@ mod tests {
         dag.add_task(evolution_task("says-nothing")).await.unwrap();
 
         let held = dag.get_task("says-nothing").await.unwrap();
-        assert!(held.acceptance.is_empty());
+        assert!(!held.states_how_it_ends());
         assert!(
             crate::ready_queue::held_for_want_of_a_criterion(&held),
             "说不出判据的行仍然要被扣住，而不是随便找一句话填上"
@@ -5336,14 +5336,14 @@ mod tests {
     #[test]
     fn a_row_that_already_carries_criteria_keeps_them() {
         let mut row = evolution_task("already-states-it");
-        row.acceptance = vec!["行上的这一句".into()];
+        row.terminal = ["行上的这一句"].join("；");
         row.input = serde_json::json!({ "acceptance": ["输入里的那一句"] });
 
         assert!(
             carry_stated_acceptance(&mut row).is_none(),
             "不该报告「补上了」"
         );
-        assert_eq!(row.acceptance, vec!["行上的这一句".to_string()]);
+        assert_eq!(row.how_it_ends(), vec!["行上的这一句".to_string()]);
     }
 
     /// 终态行不动：它已经有过判词，晚到的字段改不了那个判词，只会挪动读面排序的时钟。
@@ -5355,7 +5355,7 @@ mod tests {
         let before = row.updated_at;
 
         assert!(carry_stated_acceptance(&mut row).is_none());
-        assert!(row.acceptance.is_empty());
+        assert!(!row.states_how_it_ends());
         assert_eq!(row.updated_at, before);
     }
 
@@ -5376,7 +5376,7 @@ mod tests {
                 1
             ))
         );
-        assert_eq!(row.acceptance, vec!["旧行自己的判据".to_string()]);
+        assert_eq!(row.how_it_ends(), vec!["旧行自己的判据".to_string()]);
         assert!(
             row.updated_at > before,
             "补过的行要推进 updated_at，否则按它排序的读面看不出这一行动过"
@@ -6020,7 +6020,7 @@ mod tests {
     async fn a_claim_written_against_a_stale_snapshot_cannot_land_twice() {
         let backend = cog_test_support::MemoryStateBackend::new();
         let mut task = Task::new("t-stale-claim", TaskType::DagNode, serde_json::json!({}));
-        task.acceptance = vec!["the row is done when its writer says so".to_string()];
+        task.terminal = ["the row is done when its writer says so".to_string()].join("；");
         backend
             .dag_set_task("ws-stale-claim", "t-stale-claim", &task)
             .await
@@ -6097,7 +6097,7 @@ mod tests {
         let pod_a = DagExecutor::new("ws-claim-race".into()).with_state_backend(backend.clone());
         let pod_b = DagExecutor::new("ws-claim-race".into()).with_state_backend(backend);
         let mut task = Task::new("t-claim-race", TaskType::DagNode, serde_json::json!({}));
-        task.acceptance = vec!["the row is done when it says so".to_string()];
+        task.terminal = ["the row is done when it says so".to_string()].join("；");
         pod_a.add_task(task).await.unwrap();
 
         let (a, b) = tokio::join!(
@@ -6121,7 +6121,7 @@ mod tests {
     /// 一件待接的活，带验收标准（没有它认领会被「关不掉的活」拦下）。
     fn claimable(id: &str) -> Task {
         let mut task = Task::new(id, TaskType::DagNode, serde_json::json!({}));
-        task.acceptance = vec!["the row is done when it says so".to_string()];
+        task.terminal = ["the row is done when it says so".to_string()].join("；");
         task
     }
 
@@ -7245,7 +7245,7 @@ mod tests {
         );
 
         let mut work = Task::new("work-x", TaskType::DagNode, serde_json::json!({}));
-        work.acceptance.push("门测试跑绿".into());
+        work.add_how_it_ends("门测试跑绿");
         let work_id = work.id.clone();
         dag.add_task(work).await.unwrap();
 

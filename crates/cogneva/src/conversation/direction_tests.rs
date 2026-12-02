@@ -871,7 +871,7 @@ async fn handing_a_change_over_here_carries_the_accounts_own_judgement() {
     assert!(!anchor.is_executable, "项目锚是可执行的：队列会去跑它");
     assert_eq!(anchor.goal_id, task.goal_id, "锚与变更不在同一个项目里");
 
-    let acceptance = task.acceptance.join(" ");
+    let acceptance = task.how_it_ends().join(" ");
     // 账只有两个状态（`pending` / `landed`）：迁移 121 把 retired 并进了 landed，
     // 所以判据只能点名 landed。点名一个账上已经没有的终态，那一行永远等不到。
     assert!(

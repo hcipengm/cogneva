@@ -30,7 +30,7 @@ fn a_promotion_eval_row_is_work_the_dispatcher_will_start() {
         is_dispatchable_work(&task),
         "按现在的样子交出去，这一行会因为缺判据被留住：A/B 永远不开工，而这道门会一直读成 \
          Unavailable。acceptance={:?}",
-        task.acceptance
+        task.how_it_ends()
     );
 }
 
@@ -40,11 +40,11 @@ fn a_promotion_eval_row_is_work_the_dispatcher_will_start() {
 fn the_criterion_names_the_change_it_belongs_to() {
     let task = filed_row();
     assert!(
-        task.acceptance
+        task.how_it_ends()
             .iter()
             .any(|criterion| criterion.contains("change-ledger-abc")),
         "判据没有点名这条变更：{:?}",
-        task.acceptance
+        task.how_it_ends()
     );
 }
 
@@ -53,7 +53,7 @@ fn the_criterion_names_the_change_it_belongs_to() {
 #[test]
 fn the_same_row_without_its_criterion_is_held() {
     let mut task = filed_row();
-    task.acceptance.clear();
+    task.terminal.clear();
     assert!(
         !is_dispatchable_work(&task),
         "没有判据的行被判成可派发：那这一棵树里没有任何一行会被留住"

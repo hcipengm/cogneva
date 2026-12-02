@@ -68,7 +68,7 @@ async fn a_task_definition_rebuilds_from_the_stream() {
         cog_core::TaskType::Custom("probe".into()),
         json!({ "task": "把那一处改掉" }),
     );
-    task.acceptance = vec!["那一处不再出现".into()];
+    task.terminal = "那一处不再出现".into();
     task.goal_id = Some("goal-1".into());
     task.submitted_by = Some("employee:1".into());
     task.agent_id = Some("employee:7".into());

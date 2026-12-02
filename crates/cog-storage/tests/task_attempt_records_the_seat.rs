@@ -29,7 +29,7 @@ use cog_test_support::database_url;
 fn task(id: &str, owner_unit: &str) -> Task {
     let mut task = Task::new(id, TaskType::DagNode, serde_json::json!({}));
     task.owner_unit = Some(owner_unit.to_string());
-    task.acceptance = vec!["the row is done when it says so".to_string()];
+    task.terminal = "the row is done when it says so".into();
     task
 }
 

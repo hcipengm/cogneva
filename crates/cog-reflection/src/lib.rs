@@ -1002,7 +1002,7 @@ impl ReflectionEngine {
                 "named_files": named_files,
             }),
         );
-        task.acceptance.push(acceptance);
+        task.add_how_it_ends(acceptance);
 
         tracing::info!(
             learning_id = %l.id,
@@ -2174,7 +2174,7 @@ mod tests {
 
         let filed = tasks.lock().await;
         assert_eq!(filed.len(), 1, "一次拒绝交出一次返工");
-        let criteria = &filed[0].acceptance;
+        let criteria = &filed[0].how_it_ends();
         assert_eq!(
             criteria.len(),
             1,
@@ -2212,7 +2212,7 @@ mod tests {
             .unwrap();
 
         let filed = tasks.lock().await;
-        let criterion = &filed[0].acceptance[0];
+        let criterion = &filed[0].how_it_ends()[0];
         assert!(
             criterion.contains("从别的路径达成"),
             "路径拒绝的判据要说的是换条路，而不是原路再走一遍：{criterion}"

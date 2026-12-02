@@ -1357,7 +1357,7 @@ async fn fill_signal_criteria(
 ) {
     let candidates: Vec<&Task> = tasks
         .iter()
-        .filter(|task| task.acceptance.is_empty())
+        .filter(|task| !task.states_how_it_ends())
         .filter(
             |task| matches!(&task.task_type, TaskType::Custom(kind) if kind == SIGNAL_TASK_TYPE),
         )
@@ -1390,7 +1390,7 @@ async fn fill_signal_criteria(
                 continue;
             }
         };
-        if !filled.acceptance.is_empty() {
+        if filled.states_how_it_ends() {
             continue;
         }
         if filled.status == TaskStatus::Running {
@@ -1398,9 +1398,7 @@ async fn fill_signal_criteria(
             continue;
         }
         let detail = filled.input["signal"].clone();
-        filled
-            .acceptance
-            .push(signal_acceptance(&detail, filled.goal_id.as_deref()));
+        filled.add_how_it_ends(signal_acceptance(&detail, filled.goal_id.as_deref()));
         match orch.replace_task(filled).await {
             Ok(()) => settled.criteria += 1,
             Err(e) => {
@@ -1436,7 +1434,7 @@ async fn fill_rework_criteria(
 ) {
     let candidates: Vec<&Task> = tasks
         .iter()
-        .filter(|task| task.acceptance.is_empty())
+        .filter(|task| !task.states_how_it_ends())
         .filter(|task| task.task_type.kind_key() == crate::change_rework::REWORK_TASK_KIND)
         .collect();
     settled.remaining += candidates.len().saturating_sub(SIGNAL_SETTLE_BATCH);
@@ -1458,7 +1456,7 @@ async fn fill_rework_criteria(
                 continue;
             }
         };
-        if !filled.acceptance.is_empty() {
+        if filled.states_how_it_ends() {
             continue;
         }
         if filled.status == TaskStatus::Running {
@@ -1490,12 +1488,10 @@ async fn fill_rework_criteria(
         } else {
             files.join("、")
         };
-        filled
-            .acceptance
-            .push(crate::change_rework::rework_acceptance(
-                cause.as_deref(),
-                &surface,
-            ));
+        filled.add_how_it_ends(crate::change_rework::rework_acceptance(
+            cause.as_deref(),
+            &surface,
+        ));
         match orch.replace_task(filled).await {
             Ok(()) => settled.rework_criteria += 1,
             Err(e) => {
@@ -1618,7 +1614,7 @@ async fn submit_intent(
             // fourteen projects" into "the alert rules that are firing".
             task.goal_id = project.clone();
             task.face_id = face.clone();
-            task.acceptance.push(acceptance);
+            task.add_how_it_ends(acceptance);
             // And the row hangs under the project's anchor rather than being a
             // root of its own -- a group whose every round is a root is a group
             // replanning refuses. See `signal_project_root`.
@@ -3519,19 +3515,19 @@ mod tests {
         let after = orch.get_all_tasks().await;
         let filled = after.iter().find(|t| t.id == "self-signal-old").unwrap();
         assert_eq!(
-            filled.acceptance,
+            filled.how_it_ends(),
             vec![signal_acceptance(&detail, Some(project))],
             "补上的判据必须是这一行自己那条规则，不是别的读数"
         );
         assert!(
-            filled.acceptance[0].contains("PoolDown"),
+            filled.how_it_ends()[0].contains("PoolDown"),
             "判据要点名这条行是为哪条规则建的：{:?}",
-            filled.acceptance
+            filled.how_it_ends()
         );
         for untouched in ["self-signal-bare", "change-ledger-x"] {
             let task = after.iter().find(|t| t.id == untouched).unwrap();
             assert!(
-                task.acceptance.is_empty(),
+                !task.states_how_it_ends(),
                 "{} 不该被补：它没有留下读数，或者不是这一路派出的行",
                 untouched
             );
@@ -3540,7 +3536,7 @@ mod tests {
             after
                 .iter()
                 .find(|t| t.id == signal_project_root_id(project))
-                .is_some_and(|t| t.acceptance.is_empty()),
+                .is_some_and(|t| !t.states_how_it_ends()),
             "锚点不是活，不该有验收标准"
         );
     }
@@ -3575,7 +3571,7 @@ mod tests {
         let after = orch.get_all_tasks().await;
         let filled = after.iter().find(|t| t.id == "self-signal-legacy").unwrap();
         assert_eq!(
-            filled.acceptance,
+            filled.how_it_ends(),
             vec![signal_acceptance(&detail, Some(legacy_goal))]
         );
     }
@@ -3614,7 +3610,7 @@ mod tests {
             orch.get_all_tasks()
                 .await
                 .iter()
-                .all(|t| !t.acceptance.is_empty()),
+                .all(|t| !!t.states_how_it_ends()),
             "第二轮之后还有行没补上"
         );
     }
@@ -3663,7 +3659,7 @@ mod tests {
         let after = orch.get_all_tasks().await;
         let filled = after.iter().find(|t| t.id == "rework-old").unwrap();
         assert_eq!(
-            filled.acceptance,
+            filled.how_it_ends(),
             vec![crate::change_rework::rework_acceptance(
                 Some("tests_failed"),
                 "crates/x/src/lib.rs"
@@ -3673,7 +3669,7 @@ mod tests {
         for untouched in ["rework-bare", "rework-running"] {
             let task = after.iter().find(|t| t.id == untouched).unwrap();
             assert!(
-                task.acceptance.is_empty(),
+                !task.states_how_it_ends(),
                 "{untouched} 不该被补：它没有可用的现场，或者正在跑"
             );
         }
@@ -3791,7 +3787,7 @@ mod tests {
         assert_eq!(settled.remaining, 1, "读不到的行要留到下一拍：{settled:?}");
         let after = orch.get_all_tasks().await;
         assert!(
-            after[0].acceptance.is_empty(),
+            after[0].how_it_ends().is_empty(),
             "读不到的一行什么都没写，不该凭空长出一条判据"
         );
     }
@@ -3818,7 +3814,7 @@ mod tests {
         assert_eq!(settled.rework_criteria, 0, "{settled:?}");
         assert_eq!(settled.remaining, 1, "读不到的行要留到下一拍：{settled:?}");
         let after = orch.get_all_tasks().await;
-        assert!(after[0].acceptance.is_empty(), "读不到的一行什么都没写");
+        assert!(after[0].how_it_ends().is_empty(), "读不到的一行什么都没写");
     }
 
     /// 「先读后判」那一问答不上来时，不能当作「库里没有这一行」。
@@ -3961,8 +3957,8 @@ mod tests {
             .iter()
             .find(|t| t.id == "self-signal-alert-producer-down")
             .expect("这一轮该写出这一行");
-        assert_eq!(row.acceptance.len(), 1, "{:?}", row.acceptance);
-        assert!(row.acceptance[0].contains("CognevaHostReadingProducerDown"));
+        assert_eq!(row.how_it_ends().len(), 1, "{:?}", row.how_it_ends());
+        assert!(row.how_it_ends()[0].contains("CognevaHostReadingProducerDown"));
     }
 
     /// A row that already failed is left alone while the pool is closed, and

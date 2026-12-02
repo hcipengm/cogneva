@@ -38,7 +38,7 @@ fn a_discovery_probe_is_work_the_dispatcher_will_start() {
         is_dispatchable_work(&task),
         "按现在的样子交出去，这条探针会因为缺判据被留住：发现那一环永远收不到结局，\
          而它在账上与「这一轮什么都没生成」同形。acceptance={:?}",
-        task.acceptance
+        task.how_it_ends()
     );
 }
 
@@ -47,11 +47,11 @@ fn a_discovery_probe_is_work_the_dispatcher_will_start() {
 #[test]
 fn a_probe_criterion_carries_the_criteria_the_probe_was_generated_with() {
     let (_, task) = discovery_probe_task(&probe(&["两次调用足够", "不留半截答案"]));
-    let written = task.acceptance.join(" ");
+    let written = task.how_it_ends().join(" ");
     assert!(
         written.contains("两次调用足够") && written.contains("不留半截答案"),
         "判据没有带上探针自己的评价标准：{:?}",
-        task.acceptance
+        task.how_it_ends()
     );
 }
 
@@ -63,19 +63,19 @@ fn a_probe_without_criteria_still_states_what_closes_it() {
     assert!(
         is_dispatchable_work(&task),
         "没有评价标准的探针被留住了：这一类探针从此一条都跑不起来。acceptance={:?}",
-        task.acceptance
+        task.how_it_ends()
     );
     assert!(
-        task.acceptance.iter().any(|c| c.contains("tool:a+b")),
+        task.how_it_ends().iter().any(|c| c.contains("tool:a+b")),
         "判据没有点名这条探针在试哪个组合：{:?}",
-        task.acceptance
+        task.how_it_ends()
     );
 }
 
 #[test]
 fn a_probe_without_its_criterion_is_held() {
     let (_, mut task) = discovery_probe_task(&probe(&["两次调用足够"]));
-    task.acceptance.clear();
+    task.terminal.clear();
     assert!(
         !is_dispatchable_work(&task),
         "没有判据的探针被判成可派发：那这一棵树里没有任何一行会被留住"
@@ -94,7 +94,7 @@ fn a_port_rework_row_is_work_the_dispatcher_will_start() {
         is_dispatchable_work(&task),
         "按现在的样子交出去，这份回流单会因为缺判据被留住：移植最后一条兜底路径不跑，\
          一份移植不过的变更既没有移植、也没有人重新实现。acceptance={:?}",
-        task.acceptance
+        task.how_it_ends()
     );
 }
 
@@ -103,18 +103,18 @@ fn a_port_rework_row_is_work_the_dispatcher_will_start() {
 #[test]
 fn the_rework_criterion_names_the_change_and_the_baseline() {
     let (_, task) = port_rework_task("change-ledger-abc", "v1.2.3", "把 X 做出来", "编译不过");
-    let written = task.acceptance.join(" ");
+    let written = task.how_it_ends().join(" ");
     assert!(
         written.contains("change-ledger-abc") && written.contains("v1.2.3"),
         "判据没有点名变更与基线：{:?}",
-        task.acceptance
+        task.how_it_ends()
     );
 }
 
 #[test]
 fn a_port_rework_row_without_its_criterion_is_held() {
     let (_, mut task) = port_rework_task("change-ledger-abc", "v1.2.3", "把 X 做出来", "编译不过");
-    task.acceptance.clear();
+    task.terminal.clear();
     assert!(
         !is_dispatchable_work(&task),
         "没有判据的回流单被判成可派发：那这一棵树里没有任何一行会被留住"
@@ -133,6 +133,6 @@ fn a_promotion_eval_row_is_work_the_dispatcher_will_start() {
     assert!(
         is_dispatchable_work(&task),
         "晋升 A/B 那一行会缺判据被留住：acceptance={:?}",
-        task.acceptance
+        task.how_it_ends()
     );
 }

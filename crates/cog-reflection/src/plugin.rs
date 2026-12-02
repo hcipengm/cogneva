@@ -2275,7 +2275,7 @@ pub fn discovery_probe_task(probe: &crate::types::DiscoveryTask) -> (String, cog
     // 派发器只开工「说了怎样算完」的行，而 `Task::new` 写的是空判据。少了这一句，
     // 这条探针停在 `Pending` 上，而发现这一环的结局要靠「交出去之后收回判词」才成立
     // ——一条永远不开工的探针，在账上与「这一轮什么都没生成」是同一格。
-    task.acceptance.push(discovery_probe_acceptance(probe));
+    task.add_how_it_ends(discovery_probe_acceptance(probe));
     // 探针排在**所有**别的活儿之后：比 `Task::new` 的默认 1 低，也比变更派发器的
     // 地板 0 低（`crates/cog-orchestrator/src/change_ledger.rs` 的
     // `DISPATCH_TASK_PRIORITY`）。

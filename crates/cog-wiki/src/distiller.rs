@@ -151,7 +151,7 @@ impl WikiDistiller for WorkItemDistiller {
         // 族按它结尾），而这一族没有任何东西按那个数结束行。声明一个自己量不出来
         // 的工期，读的人会把平台的上界当成一件 wiki 页面的真实耗时。
         task.declared_duration_seconds = 0;
-        task.acceptance.push(
+        task.add_how_it_ends(
             "The reply is one JSON object with a non-empty title and body, and the body is a \
              page about this source rather than a copy of it"
                 .to_string(),
@@ -387,10 +387,7 @@ mod tests {
             Some("wiki"),
             "这一栏的读数按场地分组，漏了标签就落进「没有场地」"
         );
-        assert!(
-            !task.acceptance.is_empty(),
-            "a verified row needs acceptance"
-        );
+        assert!(task.states_how_it_ends(), "a verified row needs acceptance");
         let contract = task.input[cog_core::contract::prompt::PROMPT_CONTRACT_KEY]
             .as_str()
             .expect("the item carries how to answer");

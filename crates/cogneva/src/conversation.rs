@@ -4582,7 +4582,6 @@ mod tests {
                 venue: None,
                 owner_unit: None,
                 bound_by_handover_id: None,
-                acceptance: vec!["那一处不再出现".into()],
             }
         };
         // 差距还写着：完成也仍是未落——跑完了不等于世界变了。
