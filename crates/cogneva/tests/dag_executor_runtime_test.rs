@@ -20,7 +20,7 @@ fn make_test_task(id: &str) -> Task {
         task_type: cog_core::TaskType::DagNode,
         status: TaskStatus::Pending,
         input: serde_json::json!({"goal": "test"}),
-        terminal: String::new(),
+        terminal: "the task reaches a terminal state the consumer loop records".into(),
         now: String::new(),
         gap: String::new(),
         result: None,
@@ -51,7 +51,6 @@ fn make_test_task(id: &str) -> Task {
         is_executable: true,
         // 可执行的活必须说得出“怎样算做完”，否则调度面会把它按在 Pending 上：
         // 这一条判据是准入，不是注释。夹具跟着它走，测的仍是消费者/发布者那半边。
-        acceptance: vec!["the task reaches a terminal state the consumer loop records".into()],
         venue: None,
     }
 }

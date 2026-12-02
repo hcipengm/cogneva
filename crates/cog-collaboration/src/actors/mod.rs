@@ -190,9 +190,9 @@ pub(crate) fn review_spec(task: &cog_core::Task, declared: &[&str]) -> String {
     // criteria 排在后面，是补充而不是替代。
     let mut criteria: Vec<&str> = Vec::new();
     for criterion in task
-        .acceptance
-        .iter()
-        .map(|c| c.trim())
+        .terminal
+        .split('\n')
+        .map(str::trim)
         .chain(declared.iter().map(|c| c.trim()))
     {
         if !criterion.is_empty() && !criteria.contains(&criterion) {
@@ -1159,7 +1159,7 @@ mod tests {
     #[test]
     fn the_review_gate_is_one_table_for_every_actor() {
         let mut task = task_with_goal("ship it");
-        task.acceptance = vec!["no rollback step".to_string()];
+        task.terminal = "no rollback step".into();
 
         let cases = [
             (
@@ -1220,11 +1220,7 @@ mod tests {
     #[test]
     fn the_tasks_own_acceptance_reaches_the_specification() {
         let mut task = task_with_goal("");
-        task.acceptance = vec![
-            "the rollback step names the file".to_string(),
-            " ".to_string(),
-            "the plan is one page".to_string(),
-        ];
+        task.terminal = "the rollback step names the file\nthe plan is one page".into();
 
         assert_eq!(
             review_spec(&task, &[]),

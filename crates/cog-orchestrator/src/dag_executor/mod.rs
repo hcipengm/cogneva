@@ -2539,7 +2539,7 @@ async fn wbs_verdict_no_longer_holds(
             // not-a-bound: 0 是「还没估过」的哨兵，不是时长界
             estimated_seconds: 0,
             parent_id: task.parent_task_id.clone(),
-            acceptance: task.acceptance.clone(),
+            acceptance: task.how_it_ends(),
             // 从任务行反推工作包时，声明随它一起走：`Unstated` 就是空，
             // 不在这里补一个词。
             delivers: match task.deliverable() {
@@ -2840,7 +2840,7 @@ mod consumer_ack_tests {
             task_type: cog_core::TaskType::DagNode,
             status: cog_core::TaskStatus::Pending,
             input,
-            terminal: String::new(),
+            terminal: "这张票的判据".into(),
             now: String::new(),
             gap: String::new(),
             result: None,
@@ -2870,10 +2870,6 @@ mod consumer_ack_tests {
             venue: None,
             owner_unit: None,
             bound_by_handover_id: None,
-            // Every row this platform files says what would close it, and the
-            // dispatcher holds one that does not: the fixture is ordinary work,
-            // so it carries the criterion ordinary work carries.
-            acceptance: vec!["这张票的判据".into()],
         }
     }
 
@@ -3771,7 +3767,6 @@ mod consumer_ack_tests {
             venue: None,
             owner_unit: None,
             bound_by_handover_id: None,
-            acceptance: vec![],
         };
         runtime
             .orchestrator()
@@ -5289,7 +5284,7 @@ mod orphan_reconciler_tests {
         let mut child = Task::new("child-1", TaskType::Generator, serde_json::json!({}));
         child.goal_id = Some(goal.into());
         child.parent_task_id = Some("anchor-1".into());
-        child.acceptance = child_acceptance.iter().map(|s| s.to_string()).collect();
+        child.terminal = child_acceptance.join("\n");
         dag.add_task(child).await.unwrap();
     }
 

@@ -110,8 +110,8 @@ fn attach_to_its_face(task: &mut Task) {
     };
     task.goal_id.get_or_insert_with(|| face_id.clone());
     task.parent_task_id.get_or_insert(face_id);
-    if task.acceptance.is_empty() {
-        task.acceptance.push(FACE_DUTY_ACCEPTANCE.to_string());
+    if !task.states_how_it_ends() {
+        task.add_how_it_ends(FACE_DUTY_ACCEPTANCE);
     }
 }
 
@@ -924,8 +924,6 @@ fn governance_task(
         face_id: None,
         owner_unit: owner,
         bound_by_handover_id: None,
-        // 治理动作不来自分解，没有人给过验收标准。空着是实话。
-        acceptance: Vec::new(),
         // 治理动作不属于 memory / wiki / eval 任何一栏：它不产出要写回的东西。
         venue: None,
     }
@@ -1763,7 +1761,7 @@ mod tests {
             "a group whose root is the face node needs the duty to name it"
         );
         assert_eq!(
-            row.acceptance,
+            row.how_it_ends(),
             vec![FACE_DUTY_ACCEPTANCE.to_string()],
             "a leaf with no acceptance criterion is work nobody can call done"
         );
@@ -1781,13 +1779,13 @@ mod tests {
         let mut row = standing_row(&face(Some("worker")), "default");
         row.goal_id = None;
         row.parent_task_id = None;
-        row.acceptance.clear();
+        row.terminal.clear();
 
         ensure_duty_shape(&mut row);
 
         assert_eq!(row.goal_id.as_deref(), Some("变更管理"));
         assert_eq!(row.parent_task_id.as_deref(), Some("变更管理"));
-        assert_eq!(row.acceptance, vec![FACE_DUTY_ACCEPTANCE.to_string()]);
+        assert_eq!(row.how_it_ends(), vec![FACE_DUTY_ACCEPTANCE.to_string()]);
     }
 
     #[test]

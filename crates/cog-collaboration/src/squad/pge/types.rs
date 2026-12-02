@@ -115,7 +115,7 @@ impl PlannerOutput {
             .filter(|t| !t.acceptance.is_empty())
             .map(|t| cog_core::contract::ledger_item::LedgerItem {
                 id: t.id.clone(),
-                terminal: t.acceptance.join("；"),
+                terminal: t.acceptance.join("\n"),
                 now: String::new(),
                 gap: String::new(),
                 state: cog_core::contract::ledger_item::LedgerState::Open,

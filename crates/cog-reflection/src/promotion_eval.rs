@@ -521,8 +521,7 @@ pub fn promotion_eval_task(change_id: &str, rev: &str, repo: &Path, timeout_secs
         }),
     );
     task.declared_duration_seconds = timeout_secs;
-    task.acceptance
-        .push(promotion_eval_acceptance(change_id, rev));
+    task.add_how_it_ends(promotion_eval_acceptance(change_id, rev));
     task
 }
 

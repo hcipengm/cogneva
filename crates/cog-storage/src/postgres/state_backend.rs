@@ -173,7 +173,6 @@ CREATE TABLE IF NOT EXISTS task_defined (
                 -- db-column: task_defined.declared_duration_seconds — not-a-bound — 任务自己声明的时长（输入，不是我们设的界）
                 declared_duration_seconds BIGINT NOT NULL DEFAULT 0,
                 is_executable BOOLEAN NOT NULL DEFAULT TRUE,
-                acceptance TEXT[] NOT NULL DEFAULT '{}',
                 blocked_by TEXT[] NOT NULL DEFAULT '{}',
                 agent_id TEXT,
                 goal_id TEXT,

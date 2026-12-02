@@ -226,7 +226,7 @@ pub fn port_rework_task(
             "goal": goal,
         }),
     );
-    task.acceptance.push(format!(
+    task.add_how_it_ends(format!(
         "变更 `{change_id}` 的同一份意图在基线 {new_tag} 上重新实现的变更通过移植门：\
          自动移植不再以同一原因失败"
     ));

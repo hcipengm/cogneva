@@ -1722,7 +1722,7 @@ impl GitHubDiscoveryLoop {
                 (cog_core::INPUT_EVOLUTION_MODE): cog_core::EVOLUTION_MODE_GENERATE_CHANGE,
             }),
         );
-        task.acceptance.push(ci_fix_acceptance(
+        task.add_how_it_ends(ci_fix_acceptance(
             &event.workflow_name,
             &event.head_branch,
             fix_run,
@@ -2040,7 +2040,7 @@ impl GitHubDiscoveryLoop {
         });
         task.declared_duration_seconds = ASSESS_TASK_DECLARED_SECS;
         task.venue = Some("github".into());
-        task.acceptance.push(assess_acceptance(&task_id));
+        task.add_how_it_ends(assess_acceptance(&task_id));
 
         let ids = orchestrator.submit_goal_auto(&goal, vec![task]).await?;
         let id = ids.into_iter().next().unwrap_or(task_id);
@@ -2318,7 +2318,7 @@ impl GitHubDiscoveryLoop {
                 (cog_core::INPUT_EVOLUTION_MODE): cog_core::EVOLUTION_MODE_GENERATE_CHANGE,
             }),
         );
-        task.acceptance.push(issue_fix_acceptance(
+        task.add_how_it_ends(issue_fix_acceptance(
             self.provider.platform_kind(),
             issue.number,
         ));
@@ -2866,7 +2866,7 @@ impl GitHubDiscoveryLoop {
         };
         let candidates: Vec<Task> = rows
             .into_iter()
-            .filter(|row| row.acceptance.is_empty())
+            .filter(|row| !row.states_how_it_ends())
             .filter(|row| criterion_for_row(platform, row).is_some())
             .collect();
         settled.remaining = candidates.len().saturating_sub(CRITERIA_SETTLE_BATCH);
@@ -2891,7 +2891,7 @@ impl GitHubDiscoveryLoop {
                     continue;
                 }
             };
-            if !filled.acceptance.is_empty() {
+            if filled.states_how_it_ends() {
                 continue;
             }
             if filled.status == TaskStatus::Running {
@@ -2901,7 +2901,7 @@ impl GitHubDiscoveryLoop {
             let Some(criterion) = criterion_for_row(platform, &filled) else {
                 continue;
             };
-            filled.acceptance.push(criterion);
+            filled.add_how_it_ends(criterion);
             match orch.replace_task(filled).await {
                 Ok(()) => settled.filled += 1,
                 Err(e) => {
@@ -3966,7 +3966,7 @@ pub(crate) mod tests {
                 self.criteria
                     .lock()
                     .unwrap()
-                    .push((type_name, task.acceptance.clone()));
+                    .push((type_name, task.how_it_ends()));
                 ids.push(task.id);
             }
             Ok(ids)
@@ -5339,14 +5339,7 @@ pub(crate) mod tests {
         );
 
         let after = orch.get_all_tasks().await;
-        let criterion = |id: &str| {
-            after
-                .iter()
-                .find(|row| row.id == id)
-                .unwrap()
-                .acceptance
-                .clone()
-        };
+        let criterion = |id: &str| after.iter().find(|row| row.id == id).unwrap().how_it_ends();
         assert_eq!(
             criterion("github-ci-run-1001"),
             vec![ci_fix_acceptance(
@@ -5430,7 +5423,7 @@ pub(crate) mod tests {
                 .iter()
                 .find(|r| r.id == "github-issue-7")
                 .unwrap()
-                .acceptance
+                .how_it_ends()
                 .is_empty(),
             "读不到就没写：判据还是空的"
         );

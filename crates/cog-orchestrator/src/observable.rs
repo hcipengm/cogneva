@@ -2270,7 +2270,7 @@ mod tests {
         let dag = Arc::new(crate::DagExecutor::new("ws-held-unstated".into()));
 
         let mut closable = task("t-closable", cog_core::TaskStatus::Pending);
-        closable.acceptance.push("门测试跑绿".into());
+        closable.add_how_it_ends("门测试跑绿");
 
         let mut bare = task("t-bare", cog_core::TaskStatus::Pending);
         bare.task_type = cog_core::TaskType::Custom("change_rework".into());
@@ -2335,7 +2335,7 @@ mod tests {
     async fn a_graph_that_holds_nothing_states_its_zero() {
         let dag = Arc::new(crate::DagExecutor::new("ws-held-none".into()));
         let mut closable = task("t-closable", cog_core::TaskStatus::Pending);
-        closable.acceptance.push("门测试跑绿".into());
+        closable.add_how_it_ends("门测试跑绿");
         dag.add_task(closable).await.unwrap();
 
         let metrics = TaskGraphObservable::new(dag)

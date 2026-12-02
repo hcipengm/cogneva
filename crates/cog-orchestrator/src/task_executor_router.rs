@@ -1688,7 +1688,7 @@ mod ready_pipeline_tests {
     fn claimable_task() -> Task {
         let mut task = test_task(30);
         task.id = "t-claim".into();
-        task.acceptance = vec!["done when the executor says it wrote the row".into()];
+        task.terminal = "done when the executor says it wrote the row".into();
         task
     }
 

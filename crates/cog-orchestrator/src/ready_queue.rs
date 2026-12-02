@@ -138,7 +138,7 @@ pub fn held_for_want_of_a_criterion(task: &Task) -> bool {
 /// nobody can close is not work -- it is a row that will complete on the summary
 /// the executor writes about itself.
 pub fn states_what_done_means(task: &Task) -> bool {
-    !task.acceptance.is_empty()
+    task.states_how_it_ends()
 }
 
 /// Whether a row is a face's standing duty marker.
@@ -858,7 +858,7 @@ mod tests {
         assert!(!is_dispatchable_work(&duty));
 
         let mut work = task("work-x", TaskType::DagNode, serde_json::json!({}));
-        work.acceptance.push("门测试跑绿".into());
+        work.add_how_it_ends("门测试跑绿");
         assert!(
             is_dispatchable_work(&work),
             "the exclusion must not swallow ordinary work"
@@ -1351,7 +1351,7 @@ mod tests {
         assert!(!is_dispatchable_work(&row), "没有判据的活不该被派发");
         assert!(!states_what_done_means(&row));
 
-        row.acceptance.push("账上同一身份的账行落到 landed".into());
+        row.add_how_it_ends("账上同一身份的账行落到 landed");
         assert!(states_what_done_means(&row));
         assert!(is_dispatchable_work(&row));
     }
@@ -1372,7 +1372,7 @@ mod tests {
         assert!(held_for_want_of_a_criterion(&row));
         assert!(!is_dispatchable_work(&row));
 
-        row.acceptance.push("分支的下一次运行判绿".into());
+        row.add_how_it_ends("分支的下一次运行判绿");
         assert!(!held_for_want_of_a_criterion(&row));
         assert!(is_dispatchable_work(&row));
 
@@ -1384,7 +1384,7 @@ mod tests {
             serde_json::json!({}),
         );
         assert!(!held_for_want_of_a_criterion(&duty));
-        duty.acceptance.push("值班有人在".into());
+        duty.add_how_it_ends("值班有人在");
         assert!(!held_for_want_of_a_criterion(&duty));
 
         let goal = Task::goal_row("goal-2", "ship it");
@@ -1393,9 +1393,7 @@ mod tests {
     #[test]
     fn a_row_with_no_body_to_run_is_excluded_for_its_own_reason() {
         let mut goal_row = Task::goal_row("goal-1", "ship it");
-        goal_row
-            .acceptance
-            .push("目标由一段被放行的变更达成".into());
+        goal_row.add_how_it_ends("目标由一段被放行的变更达成");
         assert!(!is_dispatchable_work(&goal_row));
         assert!(states_what_done_means(&goal_row));
     }
@@ -1616,7 +1614,7 @@ mod tests {
         let lease = chrono::Duration::seconds(300);
 
         let mut open = task("t1", TaskType::DagNode, serde_json::json!({}));
-        open.acceptance = vec!["the build passes".into()];
+        open.terminal = ["the build passes"].join("；");
         let claimed = approve_claim(&open, "E0412", lease, now).expect("待接的行谁都能接");
         assert_eq!(claimed.status, cog_core::TaskStatus::Scheduled);
         assert_eq!(claimed.claimed_by(), Some("E0412"));
@@ -1655,7 +1653,7 @@ mod tests {
             TaskType::Custom(crate::governance_acts::FACE_DUTY_TASK_TYPE.into()),
             serde_json::json!({}),
         );
-        duty.acceptance = vec!["the face is staffed".into()];
+        duty.terminal = ["the face is staffed"].join("；");
         assert_eq!(
             approve_claim(&duty, "E0412", lease, now),
             Err(ClaimRefusal::NoBodyToRun)
@@ -1668,7 +1666,7 @@ mod tests {
         );
 
         let mut done = task("t3", TaskType::DagNode, serde_json::json!({}));
-        done.acceptance = vec!["the build passes".into()];
+        done.terminal = ["the build passes"].join("；");
         done.status = cog_core::TaskStatus::Completed;
         assert_eq!(
             approve_claim(&done, "E0412", lease, now),
@@ -1677,7 +1675,7 @@ mod tests {
         );
 
         let mut running = task("t4", TaskType::DagNode, serde_json::json!({}));
-        running.acceptance = vec!["the build passes".into()];
+        running.terminal = ["the build passes"].join("；");
         running.begin_run("run-7", lease, now);
         assert_eq!(
             approve_claim(&running, "E0455", lease, now),
@@ -1685,7 +1683,7 @@ mod tests {
         );
 
         let mut unnamed = task("t5", TaskType::DagNode, serde_json::json!({}));
-        unnamed.acceptance = vec!["the build passes".into()];
+        unnamed.terminal = ["the build passes"].join("；");
         assert_eq!(
             approve_claim(&unnamed, "  ", lease, now),
             Err(ClaimRefusal::Anonymous)
@@ -1705,7 +1703,7 @@ mod tests {
         let lease = chrono::Duration::seconds(300);
 
         let mut designated = task("t1", TaskType::DagNode, serde_json::json!({}));
-        designated.acceptance = vec!["the build passes".into()];
+        designated.terminal = ["the build passes"].join("；");
         designated.owner_unit = Some("ci-face".into());
         assert_eq!(
             approve_claim(&designated, "E0412", lease, now),
@@ -1734,7 +1732,7 @@ mod tests {
         let now = chrono::Utc::now();
         let lease = chrono::Duration::seconds(300);
         let mut designated = task("t1", TaskType::DagNode, serde_json::json!({}));
-        designated.acceptance = vec!["the build passes".into()];
+        designated.terminal = ["the build passes"].join("；");
         designated.owner_unit = Some("E0412".into());
         let seat = cog_core::agent_id_for("t1", cog_core::roles::PLANNER);
 

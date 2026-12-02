@@ -2083,7 +2083,7 @@ mod tests {
             "the duty lives in the face's project, not a project of its own: {shaped:?}"
         );
         assert!(
-            !shaped.acceptance.is_empty(),
+            shaped.states_how_it_ends(),
             "a work package whose done has no criterion cannot take a plan baseline: {shaped:?}"
         );
     }

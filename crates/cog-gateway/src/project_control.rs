@@ -365,7 +365,7 @@ fn coverage_of(
             .filter(|t| baseline_due(t.status) && plans.contains_key(&t.id))
             .count() as u64,
         parented: tasks.iter().filter(|t| t.parent_task_id.is_some()).count() as u64,
-        accepted: tasks.iter().filter(|t| !t.acceptance.is_empty()).count() as u64,
+        accepted: tasks.iter().filter(|t| t.states_how_it_ends()).count() as u64,
         ..Coverage::default()
     };
 

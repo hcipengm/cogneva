@@ -136,7 +136,6 @@ pub(crate) struct LedgerRow {
     pub max_retries: i32,
     pub declared_duration_seconds: i64,
     pub is_executable: bool,
-    pub acceptance: Vec<String>,
     pub blocked_by: Vec<String>,
     pub agent_id: Option<String>,
     pub goal_id: Option<String>,
@@ -238,7 +237,6 @@ impl LedgerRow {
             owner_unit: self.owner_unit,
             bound_by_handover_id: self.bound_by_handover_id,
             submitted_by: self.submitted_by,
-            acceptance: self.acceptance,
         })
     }
 }
@@ -295,7 +293,6 @@ SELECT d.workspace_id       AS workspace_id,
        d.max_retries        AS max_retries,
        d.declared_duration_seconds    AS declared_duration_seconds,
        d.is_executable      AS is_executable,
-       d.acceptance         AS acceptance,
        d.blocked_by         AS blocked_by,
        d.agent_id           AS agent_id,
        d.goal_id            AS goal_id,
@@ -501,19 +498,19 @@ pub(crate) async fn save_definition(
                    kind = $3 AND input = $4 AND created_at = $5
                    AND priority = $6 AND max_retries = $7
                    AND declared_duration_seconds = $8 AND is_executable = $9
-                   AND acceptance = $10 AND blocked_by = $11
-                   AND agent_id IS NOT DISTINCT FROM $12
-                   AND goal_id IS NOT DISTINCT FROM $13
-                   AND parent_task_id IS NOT DISTINCT FROM $14
-                   AND sink_task_id IS NOT DISTINCT FROM $15
-                   AND face_id IS NOT DISTINCT FROM $16
-                   AND venue IS NOT DISTINCT FROM $17
-                   AND owner_unit IS NOT DISTINCT FROM $18
-                   AND bound_by_handover_id IS NOT DISTINCT FROM $19
-                   AND submitted_by IS NOT DISTINCT FROM $20
-                   AND planner_verified IS NOT DISTINCT FROM $21
-                   AND planner_source IS NOT DISTINCT FROM $22
-                   AND terminal = $23 AND now = $24 AND gap = $25
+                   AND blocked_by = $10
+                   AND agent_id IS NOT DISTINCT FROM $11
+                   AND goal_id IS NOT DISTINCT FROM $12
+                   AND parent_task_id IS NOT DISTINCT FROM $13
+                   AND sink_task_id IS NOT DISTINCT FROM $14
+                   AND face_id IS NOT DISTINCT FROM $15
+                   AND venue IS NOT DISTINCT FROM $16
+                   AND owner_unit IS NOT DISTINCT FROM $17
+                   AND bound_by_handover_id IS NOT DISTINCT FROM $18
+                   AND submitted_by IS NOT DISTINCT FROM $19
+                   AND planner_verified IS NOT DISTINCT FROM $20
+                   AND planner_source IS NOT DISTINCT FROM $21
+                   AND terminal = $22 AND now = $23 AND gap = $24
                ), FALSE)
           FROM task_defined
          WHERE task_id = $1 AND rev = (SELECT MAX(rev) FROM task_defined WHERE task_id = $1)
@@ -529,7 +526,6 @@ pub(crate) async fn save_definition(
     .bind(task.max_retries as i32)
     .bind(task.declared_duration_seconds as i64)
     .bind(task.is_executable)
-    .bind(&task.acceptance)
     .bind(&task.blocked_by)
     .bind(&task.agent_id)
     .bind(&task.goal_id)
@@ -597,14 +593,14 @@ pub(crate) async fn insert_definition_row(
         r#"
         INSERT INTO task_defined (
             task_id, rev, at, workspace_id, kind, input, created_at, priority,
-            max_retries, declared_duration_seconds, is_executable, acceptance, blocked_by,
+            max_retries, declared_duration_seconds, is_executable, blocked_by,
             agent_id, goal_id, parent_task_id, sink_task_id, face_id, venue,
             owner_unit, bound_by_handover_id, submitted_by, planner_verified,
             planner_version, planner_note, planner_source, planner_confidence,
             planner_at, terminal, now, gap)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-                $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24,
-                $25, $26, $27, $28, $29, $30, $31)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
+                $24, $25, $26, $27, $28, $29, $30)
         "#,
     )
     .bind(&task.id)
@@ -618,7 +614,6 @@ pub(crate) async fn insert_definition_row(
     .bind(task.max_retries as i32)
     .bind(task.declared_duration_seconds as i64)
     .bind(task.is_executable)
-    .bind(&task.acceptance)
     .bind(&task.blocked_by)
     .bind(&task.agent_id)
     .bind(&task.goal_id)

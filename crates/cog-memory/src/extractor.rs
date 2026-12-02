@@ -641,7 +641,7 @@ impl AgentMemoryExtractor {
         // 这件活落在 memory 这个场地上。场地是活上的标签，不是接活那个人的
         // 身份：同一个员工明天接 wiki 的活，仍是同一个人。
         task.venue = Some("memory".into());
-        task.acceptance.push(
+        task.add_how_it_ends(
             "The reply is one JSON object that parses against the schema the item carries, and \
              every extracted item rates its importance on the shared 1-10 scale"
                 .to_string(),

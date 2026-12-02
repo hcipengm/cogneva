@@ -749,7 +749,7 @@ impl ActionPlanOrchestrator {
         task.blocks = at.blocks.clone();
         // 验收标准跟着任务行走，不跟着基线行：没有估算的工作包不落基线行，写在
         // 那里会在入图那一刻丢掉，而重规划正是要读它。
-        task.acceptance = at.acceptance.clone();
+        task.terminal = at.acceptance.clone().join("\n");
         // 分解说的那一句交给落定那一格：原样的词写进行上，读不成闭集里的词时
         // 入口会记成「读不出来」，而不是在这里换一个座位名去猜。
         if let Some(word) = at
@@ -865,7 +865,7 @@ impl ActionPlanOrchestrator {
     /// 开工「说了怎样算完」的行，放行一条没有判据的行等于把它吊在原地，比分解更糟。
     fn states_its_own_work(task: &Task) -> bool {
         task.is_executable
-            && !task.acceptance.is_empty()
+            && task.states_how_it_ends()
             && (task
                 .input
                 .get(cog_core::INPUT_TASK_KIND)
@@ -893,7 +893,7 @@ impl ActionPlanOrchestrator {
     /// 了要做什么」，会被送去再分解一遍，而分解出来的子任务拿不到这三格。
     fn fill_acceptance_from_ledger_items(tasks: &mut [Task]) {
         for task in tasks {
-            if !task.acceptance.is_empty() {
+            if task.states_how_it_ends() {
                 continue;
             }
             let Some(terminal) = task
@@ -904,7 +904,7 @@ impl ActionPlanOrchestrator {
             else {
                 continue;
             };
-            task.acceptance = vec![terminal];
+            task.terminal = terminal;
         }
     }
 
@@ -3458,9 +3458,7 @@ mod tests {
 
         let mut probe = hint_task("probe-1");
         probe.is_executable = true;
-        probe
-            .acceptance
-            .push("探针跑完并带回一条可判的结局".to_string());
+        probe.add_how_it_ends("探针跑完并带回一条可判的结局");
         probe.input["task_kind"] = serde_json::json!("capability_discovery");
 
         inner.fail_task_reads_of("probe-1");
@@ -4617,7 +4615,7 @@ mod tests {
             .await
             .expect("工作包入图了");
         assert_eq!(
-            row.acceptance,
+            row.how_it_ends(),
             vec!["接口对这条请求返回 200".to_string()],
             "验收标准必须跟着任务行走：这张图上没有别的行记得它"
         );
@@ -5026,9 +5024,7 @@ mod tests {
                 "tools": ["read_file", "write_file"],
             }),
         );
-        probe
-            .acceptance
-            .push("探针 `tool:read_file+write_file` 跑完并带回一条可判的结局".to_string());
+        probe.add_how_it_ends("探针 `tool:read_file+write_file` 跑完并带回一条可判的结局");
 
         let ids = planner
             .process_goal_impl(
@@ -5104,7 +5100,7 @@ mod tests {
         );
         let stored = dag.get_task("goal-cell/t1").await.unwrap();
         assert_eq!(
-            stored.acceptance,
+            stored.how_it_ends(),
             vec!["只剩一处".to_string()],
             "the terminal has to reach the row: a dispatcher that reads acceptance would \
              otherwise treat this row as one that never said what done means"

@@ -828,7 +828,7 @@ fn build_board_columns(
                             .blocked_by
                             .iter()
                             .all(|d| done.get(d.as_str()).copied().unwrap_or(false)),
-                    has_acceptance: !t.acceptance.is_empty(),
+                    has_acceptance: t.states_how_it_ends(),
                 })
                 .collect();
             BoardColumn {
@@ -1375,7 +1375,7 @@ impl WbsNode {
             title: task_title(t),
             status: t.status.as_str().to_string(),
             depth,
-            acceptance: t.acceptance.len(),
+            acceptance: t.how_it_ends().len(),
             children: Vec::new(),
         }
     }
@@ -1877,7 +1877,7 @@ pub(crate) fn build_project_task(
     task.goal_id = Some(project_id.to_string());
     task.parent_task_id = req.parent_task_id.clone();
     task.workspace_id = Some(workspace.to_string());
-    task.acceptance = req.acceptance.clone();
+    task.terminal = req.acceptance.clone().join("；");
     task.blocked_by = req.blocked_by.clone();
     // 人建出来的一片活默认是可执行的叶子；它是不是父节点由别人挂不挂在它下面
     // 决定，不由这一行自己声明。
@@ -2243,7 +2243,7 @@ mod tests {
         let mut a = task("a", Some("g1"));
         a.status = cog_core::TaskStatus::Pending;
         a.blocked_by = vec!["dep".into()];
-        a.acceptance = vec!["the tests pass".into()];
+        a.terminal = "the tests pass".into();
         let mut b = task("b", Some("g1"));
         b.status = cog_core::TaskStatus::Pending;
         b.blocked_by = vec!["nobody".into()];
@@ -2897,7 +2897,7 @@ mod tests {
     #[test]
     fn a_node_carries_its_acceptance_count() {
         let mut t = task("a", Some("g1"));
-        t.acceptance = vec!["跑通门测试".into(), "读数有消费者".into()];
+        t.terminal = "跑通门测试\n读数有消费者".into();
         let rows = vec![&t];
         let wbs = build_wbs_tree("g1".into(), &rows);
         assert_eq!(wbs.roots[0].acceptance, 2);
@@ -2919,7 +2919,7 @@ mod tests {
         assert_eq!(t.goal_id.as_deref(), Some("g1"));
         assert_eq!(t.parent_task_id.as_deref(), Some("p"));
         assert_eq!(t.workspace_id.as_deref(), Some("default"));
-        assert_eq!(t.acceptance, vec!["跑通门测试".to_string()]);
+        assert_eq!(t.how_it_ends(), vec!["跑通门测试".to_string()]);
         assert_eq!(t.blocked_by, vec!["dep".to_string()]);
         assert_eq!(
             t.input["name"],

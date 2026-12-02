@@ -293,15 +293,6 @@ pub struct Task {
     /// 分解出的子任务、重试、后台重跑，没有一处在处理那次请求，它们只有这一行可读。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submitted_by: Option<String>,
-    /// 这条活包**怎样算做完**，来自分解时给出的验收标准。
-    ///
-    /// 放在任务行上而不是计划基线表里，有两个理由。验收标准是范围（这片活答应
-    /// 交付什么），不是计划（什么时候做、花多少）；计划表只该有可重排的数。
-    /// 更要紧的是：基线行只在有估算时才写，没有估算的工作包不落基线行，验收
-    /// 标准就会在入图那一刻丢掉——而它正是重规划时要读的东西。任务行一定在，
-    /// 它跟着任务走多久就存多久。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub acceptance: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -1346,6 +1337,38 @@ impl Task {
         self
     }
 
+    /// 「说清怎样算做完」了没有：终态就是那一句，空读作「没说过」。
+    pub fn states_how_it_ends(&self) -> bool {
+        !self.terminal.trim().is_empty()
+    }
+
+    /// 记下一条「怎样算做完」。终态为空就用它，已有就并进去（同一句不重复）。
+    ///
+    /// 设计里没有一个单独的 acceptance 字段：终态就是验收；多条条目以全角分号
+    /// 相连，仍是一句话。
+    pub fn add_how_it_ends(&mut self, criterion: impl AsRef<str>) {
+        let criterion = criterion.as_ref().trim();
+        if criterion.is_empty() {
+            return;
+        }
+        let current = self.terminal.trim();
+        if current.is_empty() {
+            self.terminal = criterion.to_string();
+        } else if !current.split('\n').any(|part| part.trim() == criterion) {
+            self.terminal = format!("{current}\n{criterion}");
+        }
+    }
+
+    /// 终态拆成逐条读的视角（外部 API 与旧计划形状用）：仍是一句话，不是第二格。
+    pub fn how_it_ends(&self) -> Vec<String> {
+        self.terminal
+            .split('\n')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
     /// 这条任务带的三格；三格都空即不是待办，答 `None`。
     pub fn cells(&self) -> Option<(&str, &str, &str)> {
         if self.terminal.is_empty() && self.now.is_empty() && self.gap.is_empty() {
@@ -1393,7 +1416,6 @@ impl Task {
             owner_unit: None,
             bound_by_handover_id: None,
             submitted_by: None,
-            acceptance: Vec::new(),
         }
     }
 

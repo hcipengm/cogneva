@@ -2285,7 +2285,7 @@ async fn redrive(
             (cog_core::INPUT_EVOLUTION_MODE): cog_core::EVOLUTION_MODE_GENERATE_CHANGE,
         }),
     );
-    task.acceptance.push(redrive_acceptance(
+    task.add_how_it_ends(redrive_acceptance(
         &record.change.change_id,
         &record.landed_rev,
         &record.base,

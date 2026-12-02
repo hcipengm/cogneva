@@ -1939,7 +1939,7 @@ fn dispatch_task(rows: &[ChangeLedgerRow], generation: u32) -> Task {
     // thing a batch must not be read as -- the sweep closes the task only when
     // all of them have settled, and the acceptance is where that is written for
     // whoever reads the task rather than the account.
-    task.acceptance.push(if rows.len() > 1 {
+    task.add_how_it_ends(if rows.len() > 1 {
         format!(
             "这批承载的 {} 条变更每一条在变更账上都不再 outstanding：各自同一身份的账行落到 \
              landed 或 retired，判据取账上那一行",
@@ -2675,7 +2675,7 @@ async fn fill_dispatch_criteria(
     let missing: Vec<&Task> = tasks
         .iter()
         .filter(|task| task.task_type.kind_key() == DISPATCH_TASK_KIND)
-        .filter(|task| task.acceptance.is_empty())
+        .filter(|task| !task.states_how_it_ends())
         .collect();
     settled.remaining = missing.len().saturating_sub(SETTLE_BATCH);
     for row in missing.into_iter().take(SETTLE_BATCH) {
@@ -2704,14 +2704,14 @@ async fn fill_dispatch_criteria(
                 continue;
             }
         };
-        if !filled.acceptance.is_empty() {
+        if filled.states_how_it_ends() {
             continue;
         }
         if filled.status == TaskStatus::Running {
             settled.remaining += 1;
             continue;
         }
-        filled.acceptance.push(DISPATCH_ACCEPTANCE.to_string());
+        filled.add_how_it_ends(DISPATCH_ACCEPTANCE);
         match orchestrator.replace_task(filled).await {
             Ok(()) => settled.criteria += 1,
             Err(e) => {
@@ -8791,7 +8791,7 @@ mod tests {
             graph
                 .held("change-a")
                 .expect("still on the graph")
-                .acceptance,
+                .how_it_ends(),
             vec![DISPATCH_ACCEPTANCE.to_string()],
             "the change has to say what closes it"
         );
@@ -8799,7 +8799,7 @@ mod tests {
             graph
                 .held("not-a-change")
                 .expect("still on the graph")
-                .acceptance
+                .how_it_ends()
                 .is_empty(),
             "a row of another kind is not this pass's to fill"
         );
@@ -8839,7 +8839,7 @@ mod tests {
 
         let tasks = control.get_all_tasks().await;
         assert_eq!(
-            tasks.iter().filter(|t| t.acceptance.is_empty()).count(),
+            tasks.iter().filter(|t| !t.states_how_it_ends()).count(),
             0,
             "after the second settle every change says what closes it"
         );
@@ -8874,7 +8874,7 @@ mod tests {
         // 今天写下的行自带判据（by construction），这里要的是那一代之前写下的
         // 行：判据空着，才在回填的射程里。
         let mut orphan = dispatch_one(&row, 0);
-        orphan.acceptance.clear();
+        orphan.terminal.clear();
         let graph = Arc::new(FakeGraph::default().forgetting_the_graph());
         let control: Arc<dyn OrchestratorControl> = graph.clone();
         let mut settled = SettledProjects::default();
@@ -9095,7 +9095,7 @@ mod tests {
     #[test]
     fn a_dispatched_change_states_what_done_means_in_the_account_s_own_terms() {
         let task = dispatch_one(&row(ChangeState::Pending, Some(1_760_000_000)), 0);
-        assert_eq!(task.acceptance, vec![DISPATCH_ACCEPTANCE.to_string()]);
+        assert_eq!(task.how_it_ends(), vec![DISPATCH_ACCEPTANCE.to_string()]);
         assert!(
             DISPATCH_ACCEPTANCE.contains(ChangeState::Landed.as_str()),
             "验收标准点名的不是账上唯一的终态：{DISPATCH_ACCEPTANCE}"
@@ -13400,7 +13400,7 @@ mod tests {
         // "this change" would read as done once the first of the three settled,
         // while the sweep it describes closes the task only when all of them
         // have.
-        let acceptance = task.acceptance.join("\n");
+        let acceptance = task.how_it_ends().join("\n");
         assert!(
             acceptance.contains("3") && acceptance.contains("每一条"),
             "一批的验收标准没有说清是三条都算：{acceptance}"

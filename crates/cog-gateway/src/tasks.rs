@@ -1521,7 +1521,7 @@ pub async fn update_task_handler(
     let before = serde_json::json!({
         "parent_task_id": task.parent_task_id,
         "title": crate::projects::task_title(&task),
-        "acceptance": task.acceptance,
+        "acceptance": task.how_it_ends(),
     });
 
     if let Some(title) = req.title.as_ref() {
@@ -1551,7 +1551,7 @@ pub async fn update_task_handler(
         task.input = input;
     }
     if let Some(acceptance) = req.acceptance.as_ref() {
-        task.acceptance = acceptance.clone();
+        task.terminal = acceptance.join("；");
     }
 
     if let Some(parent) = req.parent_task_id.as_ref() {
@@ -1615,7 +1615,7 @@ pub async fn update_task_handler(
             serde_json::json!({
                 "parent_task_id": task.parent_task_id,
                 "title": crate::projects::task_title(&task),
-                "acceptance": task.acceptance,
+                "acceptance": task.how_it_ends(),
             }),
         )
         .await;
@@ -1633,7 +1633,7 @@ pub async fn update_task_handler(
         after: serde_json::json!({
             "parent_task_id": task.parent_task_id,
             "title": crate::projects::task_title(&task),
-            "acceptance": task.acceptance,
+            "acceptance": task.how_it_ends(),
         }),
     })
     .await;
@@ -1642,7 +1642,7 @@ pub async fn update_task_handler(
         id: task.id.clone(),
         parent_task_id: task.parent_task_id.clone(),
         title: crate::projects::task_title(&task),
-        acceptance: task.acceptance.clone(),
+        acceptance: task.how_it_ends(),
     }))
 }
 
@@ -1680,7 +1680,7 @@ pub async fn save_task_plan_handler(
 
     // 没有验收标准的工作包没有「做完」的判据：给它排一条期，等于给一件谁也
     // 说不清完成没有的活定一个计划价值。
-    if task.acceptance.is_empty() {
+    if !task.states_how_it_ends() {
         return Err(plan_refusal(
             format!(
                 "task '{id}' has no acceptance criteria: a work package whose 'done' has no \

@@ -6519,7 +6519,7 @@ impl MainlineDeployer {
         // 两段，前一段在本地，后一段在上游。只写后一段等于没有可自证的部分：
         // 上游 CI 十几分钟才给一次判词，而提交前能验的只有本地那几条测试。少了
         // 前一段，这条验收在动手的人手里永远读成「等结果」，而等来的往往又是一次红。
-        task.acceptance.push(format!(
+        task.add_how_it_ends(format!(
             "证据里点名的那几条测试在本仓库里跑绿（提交前自己跑过，不是等上游告诉你），\
              且新版 main 提交在上游 CI 的同一组检查上全绿、它取代了被判红的 {}——部署器放开滚动即算关闭。",
             rev12(rev)
@@ -20400,14 +20400,14 @@ exec {real} "$@"
             "这一行要落在 CI/构建/部署 上，面读数与改派才轮得到它"
         );
         assert_eq!(
-            fix.acceptance.len(),
+            fix.how_it_ends().len(),
             1,
             "验收要挂在行上：它才是「这一行关掉长什么样」被读的那一处"
         );
         assert!(
-            fix.acceptance[0].contains("abc123"),
+            fix.how_it_ends()[0].contains("abc123"),
             "验收得点名是哪一版被判红的：{}",
-            fix.acceptance[0]
+            fix.how_it_ends()[0]
         );
         assert!(
             fix.input["failed_checks"]
