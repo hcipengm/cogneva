@@ -92,13 +92,12 @@ impl Default for EnvelopeFields {
 /// 名单按写入方分：轮次（`round_*`）、变更候选四个阶段
 /// （`change_*`）、两类调用事实（`llm_call`／`tool_call`）、意图的到达与接手
 /// （`intent_*`）。
-pub const KINDS: [&str; 28] = [
+pub const KINDS: [&str; 27] = [
     "round_opened",
     "round_closed",
     "change_candidate",
     "change_measured",
-    "change_accepted",
-    "change_rejected",
+    "change_decided",
     // 一次 reading：一行台账的 title／assertion 与一条引用从哪来。判决与交付已在流上，
     // 但「它当时说的是什么」只在表里——台账要能整行从流上重建，这一条得先落。
     "change_declared",
@@ -156,6 +155,12 @@ pub const KINDS: [&str; 28] = [
     // 判词只在有人问它时才存在；这一条把「该换存储」的那一次提出留在流上。
     STORAGE_PRESSURE_KIND,
 ];
+
+/// 合并后只读、不再可写的旧词：历史行还在，读侧经族表一起读回来。
+///
+/// 写入口只认 [`KINDS`]；旧词写不进来。这几位是「旧词 → 新词」映射的读侧名单，
+/// 数量只随合并增长，不随新功能增长。
+pub const LEGACY_KINDS: [&str; 2] = ["change_accepted", "change_rejected"];
 
 /// 这个 kind 在闭集里吗。
 pub fn is_known_kind(kind: &str) -> bool {

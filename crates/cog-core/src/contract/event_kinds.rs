@@ -51,6 +51,7 @@ pub const KIND_FAMILIES: &[KindFamily] = &[
         kinds: &[
             "change_candidate",
             "change_measured",
+            "change_decided",
             "change_accepted",
             "change_rejected",
             "change_judged",
@@ -214,13 +215,7 @@ pub const EVENT_CLASS_CENSUS: &[EventClassRow] = &[
         why: "",
     },
     EventClassRow {
-        kind: "change_accepted",
-        writer: Some("crates/cog-storage/src/postgres/change_candidate_store.rs"),
-        reader: Some("crates/cog-storage/src/postgres/change_candidate_store.rs"),
-        why: "",
-    },
-    EventClassRow {
-        kind: "change_rejected",
+        kind: "change_decided",
         writer: Some("crates/cog-storage/src/postgres/change_candidate_store.rs"),
         reader: Some("crates/cog-storage/src/postgres/change_candidate_store.rs"),
         why: "",
@@ -339,14 +334,15 @@ mod tests {
                     aggregate_of(kind)
                 );
                 assert!(
-                    crate::is_known_kind(kind),
-                    "{kind} 不在闭集里，族表不该先于闭集多一个词"
+                    crate::is_known_kind(kind) || crate::LEGACY_KINDS.contains(&kind),
+                    "{kind} 既不在闭集里也不在旧词名单里"
                 );
                 assert_eq!(aggregate_of(kind), family.aggregate);
                 seen.push(kind);
             }
         }
         let mut closed: Vec<&str> = crate::KINDS.to_vec();
+        closed.extend_from_slice(&crate::LEGACY_KINDS);
         closed.sort_unstable();
         seen.sort_unstable();
         assert_eq!(seen, closed, "族表与闭集不是同一组词");

@@ -53,16 +53,14 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         ],
     },
     PayloadField {
-        kind: "change_accepted",
-        step: "landed",
+        kind: "change_decided",
+        step: "decided",
         version: 1,
-        fields: &[("reason", "定案原因（落地在哪、为什么算成）")],
-    },
-    PayloadField {
-        kind: "change_rejected",
-        step: "evaluated",
-        version: 1,
-        fields: &[("reason", "拒绝原因；这一格是「为什么没成」的唯一载体")],
+        fields: &[
+            ("decision", "accepted / rejected"),
+            ("reason", "定案原因；这一格是「为什么」的唯一载体"),
+            ("change_scope", "变更身份的第二格（那一面）"),
+        ],
     },
     PayloadField {
         kind: "change_judged",

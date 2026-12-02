@@ -15,28 +15,21 @@ pub struct ChangeMeasuredFact {
     pub scope: String,
 }
 
-/// 候选被接受（`change_accepted` 的载荷）。
+/// 候选被定案（`change_decided` 的载荷）：接受与拒绝是同一次发生，只有
+/// `decision` 不同。合并后写侧只写这一条；旧行里的 `change_accepted`／
+/// `change_rejected` 由读侧映射成同一组值。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangeAcceptedFact {
+pub struct ChangeDecidedFact {
+    /// `accepted` / `rejected`。
+    pub decision: String,
     pub reason: String,
+    /// 变更身份的第二格（那一面）；与 `change_judged` 的同一格同义。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub change_scope: String,
     #[serde(skip)]
     pub artifact_id: String,
     #[serde(skip)]
     pub actor: String,
-    #[serde(skip)]
-    pub scope: String,
-}
-
-/// 候选被拒绝（`change_rejected` 的载荷）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangeRejectedFact {
-    pub reason: String,
-    #[serde(skip)]
-    pub artifact_id: String,
-    #[serde(skip)]
-    pub actor: String,
-    #[serde(skip)]
-    pub scope: String,
 }
 
 /// 一次测量：这条变更对着树量出来是什么状态（`change_judged` 的载荷）。
