@@ -27,7 +27,7 @@ fn the_declaration_is_a_catalogued_fact_in_the_change_family() {
     let names: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
     for needed in [
         "kind",
-        "scope",
+        "change_scope",
         "literal",
         "title",
         "assertion",

@@ -43,7 +43,7 @@ pub struct ChangeRejectedFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeJudgedFact {
     pub kind: String,
-    pub scope: String,
+    pub change_scope: String,
     pub literal: String,
     pub state: String,
     pub measured_rev: Option<String>,
@@ -56,7 +56,7 @@ pub struct ChangeJudgedFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeDeclaredFact {
     pub kind: String,
-    pub scope: String,
+    pub change_scope: String,
     pub literal: String,
     pub title: Option<String>,
     pub assertion: Option<String>,
@@ -83,7 +83,7 @@ pub struct ChangeLandedFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeDeliveredFact {
     pub kind: String,
-    pub scope: String,
+    pub change_scope: String,
     pub literal: String,
     pub rev: String,
 }
@@ -108,7 +108,7 @@ pub struct ChangeCandidateFact {
     #[serde(skip)]
     pub actor: String,
     #[serde(skip)]
-    pub scope: String,
+    pub change_scope: String,
 }
 
 impl ChangeCandidateFact {
@@ -135,7 +135,7 @@ impl ChangeCandidateFact {
             unit_of_work: candidate.unit_of_work.clone(),
             artifact_id: candidate.artifact_id.clone(),
             actor: actor.into(),
-            scope: scope.into(),
+            change_scope: scope.into(),
         }
     }
 }

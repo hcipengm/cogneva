@@ -70,7 +70,7 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         version: 1,
         fields: &[
             ("kind", "变更身份的第一格"),
-            ("scope", "变更身份的第二格"),
+            ("change_scope", "变更身份的第二格"),
             ("literal", "变更身份的第三格"),
             ("state", "对着树量出来的状态词"),
             ("measured_rev", "在哪个 rev 上量的；null 是量的时候没有 rev"),
@@ -85,7 +85,7 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         version: 1,
         fields: &[
             ("kind", "变更身份的第一格"),
-            ("scope", "变更身份的第二格"),
+            ("change_scope", "变更身份的第二格"),
             ("literal", "变更身份的第三格"),
             ("rev", "diff 到达的主线 rev"),
         ],
@@ -268,7 +268,7 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         version: 1,
         fields: &[
             ("kind", "变更身份的 kind 一段"),
-            ("scope", "变更身份的 scope 一段"),
+            ("change_scope", "变更身份的 scope 一段"),
             ("literal", "变更身份的 literal 一段"),
             ("title", "这条变更叫什么（可为空）"),
             ("assertion", "它断言的是什么（可为空）"),
