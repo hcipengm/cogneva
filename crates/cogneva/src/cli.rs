@@ -26,6 +26,8 @@ pub enum Command {
     /// 照着流重建一段会话的 `chat_turns`。
     ChatRebuild,
     RosterRebuild,
+    /// 把 Markdown 台账的五格表导进任务图（台账退役的迁移入口）。
+    LedgerImport,
     /// 把超出保留期的可观测事件搬进对象存储、核对后删热副本。
     ArchiveEvents,
     /// 签名钥匙的生命周期：list/issue/rotate/revoke。
@@ -88,7 +90,7 @@ pub enum Command {
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 45] = [
+const SUBCOMMANDS: [(&str, Command); 46] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -123,6 +125,7 @@ const SUBCOMMANDS: [(&str, Command); 45] = [
     ("batch-plan", Command::BatchPlan),
     ("chat-rebuild", Command::ChatRebuild),
     ("roster-rebuild", Command::RosterRebuild),
+    ("ledger-import", Command::LedgerImport),
     ("archive-events", Command::ArchiveEvents),
     ("keys", Command::Keys),
     ("table-census", Command::TableCensus),
@@ -250,6 +253,7 @@ COMMANDS:
 MAINTENANCE COMMANDS:
     chat-rebuild <session>   Rebuild one conversation's turns from the stream
     roster-rebuild           Rebuild the employee roster from the stream
+    ledger-import <file>     Import a five-cell markdown ledger into the task graph
     archive-events           Move landed events into the archive partition
     keys                     List the platform's signing keys and their state
     table-census             Print every table with its census class

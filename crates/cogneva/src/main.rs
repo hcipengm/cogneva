@@ -195,6 +195,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::BatchEdit => cogneva::batch_edit_agent::run_from_env().await,
         Command::ChatRebuild => cogneva::chat_rebuild::run_from_env().await,
         Command::RosterRebuild => cogneva::roster_rebuild::run_from_env().await,
+        Command::LedgerImport => cogneva::ledger_import::run_from_env().await,
         Command::ArchiveEvents => cogneva::archive_events::run_from_env().await,
         Command::Keys => cogneva::keys::run_from_env().await,
         Command::TableCensus => cogneva::table_census::run_from_env(),

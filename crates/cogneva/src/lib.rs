@@ -47,6 +47,7 @@ pub mod hot_reload;
 pub mod import_change_records;
 pub mod keys;
 pub mod landing_states;
+pub mod ledger_import;
 pub mod mcp_serve;
 pub mod mcp_tools;
 pub mod metric_projection_rebuild;
