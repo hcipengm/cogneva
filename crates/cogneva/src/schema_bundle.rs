@@ -44,7 +44,6 @@ pub fn statements() -> Vec<String> {
         cog_storage::owner_lease::DDL.to_string(),
         cog_observability::alert_store::ddl(),
         cog_observability::skip_store::DDL.to_string(),
-        cog_observability::producer_heartbeat::ddl(),
         cog_observability::spend_verdict::DDL.to_string(),
         cog_observability::usage_store::ddl(),
         // 回填进度的水位表由 `usage_backfill` 自己在启动时建；恢复包也要能把它
@@ -119,7 +118,6 @@ mod tests {
         include_str!("../../cog-storage/src/owner_lease.rs"),
         include_str!("../../cog-observability/src/alert_store.rs"),
         include_str!("../../cog-observability/src/skip_store.rs"),
-        include_str!("../../cog-observability/src/producer_heartbeat.rs"),
         include_str!("../../cog-observability/src/spend_verdict.rs"),
         include_str!("../../cog-observability/src/usage_store.rs"),
         include_str!("../../cog-storage/src/postgres/usage_backfill.rs"),

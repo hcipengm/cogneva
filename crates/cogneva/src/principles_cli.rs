@@ -16,7 +16,9 @@ use std::sync::Arc;
 
 use chrono::Utc;
 
-use cog_core::{RuntimePrinciple, RuntimePrincipleState, RuntimePrincipleStore};
+use cog_core::{
+    PrincipleLedgerStore, RuntimePrinciple, RuntimePrincipleState, RuntimePrincipleStore,
+};
 use cog_storage::PostgresRuntimePrincipleStore;
 
 pub const USAGE: &str = "\
@@ -29,6 +31,9 @@ owner has approved are handed to a run.
 SUBCOMMANDS:
     list [--state <s>]     Print the account, one entry per rule. --state keeps
                            only proposed, approved, rejected or retired.
+    ledger [--counts]      Print the principle ledger (the signed bundle's
+                           projection): one row per declared principle, or the
+                           counts the host's layers reading compares against.
     propose --slug <s> --trigger <text> --criterion <text> --action <text> --by <who>
                            File a rule. It is not in force until approved, and
                            its slug is never reused in place: an amendment is a
@@ -50,6 +55,8 @@ pub enum Action {
     List {
         state: Option<RuntimePrincipleState>,
     },
+    /// Read the principle ledger account, not the runtime rules.
+    Ledger { counts: bool },
     Propose {
         slug: String,
         trigger: String,
@@ -82,6 +89,7 @@ pub fn parse_args(args: &[String]) -> Result<Request, String> {
     let mut criterion: Option<String> = None;
     let mut deed: Option<String> = None;
     let mut by: Option<String> = None;
+    let mut counts = false;
     let mut rest: Vec<String> = Vec::new();
 
     let mut iter = args.iter();
@@ -105,6 +113,7 @@ pub fn parse_args(args: &[String]) -> Result<Request, String> {
             "--criterion" => criterion = Some(value("--criterion")?),
             "--action" => deed = Some(value("--action")?),
             "--by" => by = Some(value("--by")?),
+            "--counts" => counts = true,
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             other => rest.push(other.to_string()),
         }
@@ -129,6 +138,21 @@ pub fn parse_args(args: &[String]) -> Result<Request, String> {
                 return Err("list takes only --state; a rule's fields belong to propose".into());
             }
             Action::List { state }
+        }
+        "ledger" => {
+            if let Some(extra) = operands.first() {
+                return Err(format!("ledger takes only --counts, got {extra:?}"));
+            }
+            if state.is_some()
+                || slug.is_some()
+                || trigger.is_some()
+                || criterion.is_some()
+                || deed.is_some()
+                || by.is_some()
+            {
+                return Err("ledger takes only --counts".into());
+            }
+            Action::Ledger { counts }
         }
         "propose" => {
             if let Some(extra) = operands.first() {
@@ -202,6 +226,40 @@ pub async fn run_from_args() -> Result<(), Box<dyn Error>> {
     run(request).await
 }
 
+/// 印原则账（签名包的投影），不印运行时规则账。
+///
+/// 两种形状：一行一条已声明原则（slug／状态／档位／承载哈希），或宿主层次读数要对账的
+/// 那几格计数。读法走账自己的 trait，不另写 SQL——宿主对账要的数字就是平台自己的读者
+/// 算出来的数字，两处各写一份查询迟早对同一条账说出两个数。
+async fn print_ledger(
+    store: &dyn PrincipleLedgerStore,
+    counts: bool,
+) -> Result<(), Box<dyn Error>> {
+    if counts {
+        let census = store.census().await?;
+        let tiers = store.check_kind_census().await?;
+        println!("rows\t{}", census.rows());
+        println!("declared\t{}", tiers.declared());
+        println!("enforced\t{}", census.enforced);
+        println!("unenforced\t{}", census.unenforced);
+        println!("unmeasured\t{}", census.unmeasured);
+        println!("retired\t{}", census.retired);
+        return Ok(());
+    }
+    for slug in store.slugs().await? {
+        if let Some(row) = store.get(&slug).await? {
+            println!(
+                "{}\t{}\t{}\t{}",
+                row.slug,
+                row.state.map(|state| state.as_str()).unwrap_or("-"),
+                row.check_kind.map(|kind| kind.as_str()).unwrap_or("-"),
+                row.carrier_sha256.unwrap_or_default()
+            );
+        }
+    }
+    Ok(())
+}
+
 async fn run(request: Request) -> Result<(), Box<dyn Error>> {
     let config = crate::config_loader::load();
     let database_url = request
@@ -231,9 +289,14 @@ async fn run(request: Request) -> Result<(), Box<dyn Error>> {
         )?;
 
     let pool = sqlx::PgPool::connect(&database_url).await?;
-    let store: Arc<dyn RuntimePrincipleStore> = Arc::new(PostgresRuntimePrincipleStore::new(pool));
+    let store: Arc<dyn RuntimePrincipleStore> =
+        Arc::new(PostgresRuntimePrincipleStore::new(pool.clone()));
 
     match request.action {
+        Action::Ledger { counts } => {
+            let ledger = cog_storage::PostgresPrincipleLedgerStore::new(pool);
+            return print_ledger(&ledger, counts).await;
+        }
         Action::List { state } => list(&*store, state).await?,
         Action::Propose {
             slug,
@@ -411,6 +474,21 @@ mod tests {
             Ok(Action::List { state: None })
         );
         assert!(parse(&["list", "--state", "in-force"]).is_err());
+    }
+
+    /// `ledger` 读的是原则账，不是运行时规则账：两种形状，且别的旗标不许混进来。
+    #[test]
+    fn the_ledger_subcommand_reads_the_account_not_the_runtime_rules() {
+        assert_eq!(
+            parse(&["ledger"]).map(|r| r.action),
+            Ok(Action::Ledger { counts: false })
+        );
+        assert_eq!(
+            parse(&["ledger", "--counts"]).map(|r| r.action),
+            Ok(Action::Ledger { counts: true })
+        );
+        assert!(parse(&["ledger", "extra"]).is_err());
+        assert!(parse(&["ledger", "--state", "approved"]).is_err());
     }
 
     /// 拼错的选项不能被当成没写：`--triger` 会让一条规则少一段而不报错。

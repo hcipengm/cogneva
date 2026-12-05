@@ -24,7 +24,6 @@ pub mod observable;
 pub mod plugin;
 pub mod probes;
 pub mod process_zombies;
-pub mod producer_heartbeat;
 pub mod raw_stream;
 pub mod search_index;
 pub mod skip_store;

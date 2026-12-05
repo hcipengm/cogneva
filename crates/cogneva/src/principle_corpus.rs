@@ -80,6 +80,21 @@ pub fn readings_from_bundle(bundle: &PrincipleBundle) -> Vec<cog_core::Principle
         .collect()
 }
 
+/// 包里点了名、账上却没有的 slug：装载器写完之后立刻读回答的那一问。
+///
+/// 没有它，「验过的包装进了语料」与「每一行都到了账上」是两件事，而第二件才是
+/// N106 的验收：声明只从包来，包里的每一条都要能被账读到。少的那几条在这里点名。
+pub fn missing_from_bundle(bundle: &PrincipleBundle, present: &[String]) -> Vec<String> {
+    let have: std::collections::HashSet<&str> = present.iter().map(String::as_str).collect();
+    bundle
+        .principles
+        .iter()
+        .map(|p| p.slug.as_str())
+        .filter(|slug| !have.contains(slug))
+        .map(str::to_string)
+        .collect()
+}
+
 /// 把验过的包物化成账上的声明行；写不进去只记一条 warn，语料照装。
 async fn declare_bundle(bundle: &PrincipleBundle) {
     use cog_core::PrincipleLedgerStore as _;
@@ -96,11 +111,35 @@ async fn declare_bundle(bundle: &PrincipleBundle) {
     let store = cog_storage::PostgresPrincipleLedgerStore::new(pool);
     let readings = readings_from_bundle(bundle);
     match store.declare(&readings).await {
-        Ok(moved) => tracing::info!(
-            principles = readings.len(),
-            moved,
-            "principle bundle declared"
-        ),
+        Ok(moved) => {
+            tracing::info!(
+                principles = readings.len(),
+                moved,
+                "principle bundle declared"
+            );
+            // 写完之后读回：包里每一条都要在账上，「投过」与「账上有」是两件事。
+            match store.slugs().await {
+                Ok(slugs) => {
+                    let missing = missing_from_bundle(bundle, &slugs);
+                    if missing.is_empty() {
+                        tracing::info!(
+                            slug_count = slugs.len(),
+                            "every declared principle is on the account"
+                        );
+                    } else {
+                        tracing::error!(
+                            missing = missing.len(),
+                            first = %missing[0],
+                            "principle bundle declared but the account is missing slugs"
+                        );
+                    }
+                }
+                Err(error) => tracing::warn!(
+                    error = %error,
+                    "principle bundle declared but the account could not be read back"
+                ),
+            }
+        }
         Err(error) => {
             tracing::warn!(error = %error, "principle bundle verified but its declarations did not land")
         }
@@ -236,6 +275,25 @@ mod tests {
         assert_eq!(r.where_red.as_deref(), Some("where-red"));
         assert_eq!(r.check_kind, Some(cog_core::PrincipleCheckKind::Tree));
         assert_eq!(r.priority, Some(cog_core::ChangePriority::P1));
+    }
+
+    /// 包里点名而账上没有的那几条要能被点出来；一条不少时是空的。
+    #[test]
+    fn the_bundle_read_back_names_what_the_account_is_missing() {
+        let bundle = PrincipleBundle {
+            version: 1,
+            built_at: "2026-12-05T00:00:00Z".into(),
+            principles: vec![item("p-one", &["t"], None), item("p-two", &["t"], None)],
+        };
+        assert!(missing_from_bundle(&bundle, &["p-one".into(), "p-two".into()]).is_empty());
+        assert_eq!(
+            missing_from_bundle(&bundle, &["p-one".into()]),
+            vec!["p-two".to_string()]
+        );
+        assert_eq!(
+            missing_from_bundle(&bundle, &[]),
+            vec!["p-one".to_string(), "p-two".to_string()]
+        );
     }
 
     #[test]

@@ -42,7 +42,7 @@ TSV
 cat >"$tmp/tables.tsv" <<'TSV'
 files
 task_defined
-principle_producer_pushes
+sample_ledger
 TSV
 cat >"$fx/deploy/postgres.yaml" <<'YAML'
 args:
@@ -83,13 +83,13 @@ TSV
 cat >"$tmp/columns.tsv" <<'TSV'
 files.file_size
 task_defined.declared_duration_seconds
-principle_producer_pushes.period_seconds
+sample_ledger.period_seconds
 TSV
 out=$(run); rc=$?
 ck_rc "界形状的列没有判词 ⇒ 1" 1 "$rc"
-ck_has "点名那一列" "principle_producer_pushes.period_seconds" "$out"
+ck_has "点名那一列" "sample_ledger.period_seconds" "$out"
 cat >>"$fx/crates/x/src/lib.rs" <<'RS'
-// db-column: principle_producer_pushes.period_seconds — not-a-bound — 生产者自报的周期
+// db-column: sample_ledger.period_seconds — not-a-bound — 生产者自报的周期
 RS
 out=$(run); rc=$?
 ck_rc "每列都有判词 ⇒ 0" 0 "$rc"

@@ -847,13 +847,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "principle_producer_pushes",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "这一张在 `crates/` 的生产代码里没有一条 SQL 读或写它（`FROM`／`INTO`／`UPDATE`／`JOIN` 都没有）：产出点由名册按路径登记，不靠推送表",
-        },
-    },
-    CensusRow {
         table: "principle_refusals",
         class: CensusClass::Legacy {
             successor: None,
