@@ -29,6 +29,9 @@ use crate::triage::{IssueTriage, TriageDecision};
 /// 段代码的两个实例，它们防的是同一件事——两个副本各自顺着同一批 issue 追问同一句话。
 pub const DISCOVERY_ROLE: &str = "issue_discovery";
 
+/// 发现循环这个机器员工的 agent_id：外部发现的到达与接手都记在它名下。
+pub const DISCOVERY_AGENT: &str = "github-discovery";
+
 /// What a single assess task declares it will take. Nothing ends the row at
 /// this number; it must still exceed the wait budget below, so the poller's
 /// "I stopped waiting" is the statement a round hears, not the row's.
@@ -314,6 +317,8 @@ pub struct GitHubDiscoveryLoop {
     config: GitHubIntegrationConfig,
     orchestrator: Option<Arc<dyn OrchestratorControl>>,
     reflection: Option<Arc<dyn cog_core::ReflectionEngine>>,
+    /// 事件写口：每一次外部发现先落一条到达事实，派活后落一条接手事实。
+    events: Option<Arc<dyn cog_core::EventStore>>,
     discovery: IssueDiscovery,
     /// Conversation state keyed by `"<kind>:<number>"` (e.g. `"issue:7"`,
     /// `"pr:12"`). The kind prefix keeps issue and PR number spaces apart
@@ -711,6 +716,7 @@ impl GitHubDiscoveryLoop {
             config,
             orchestrator,
             reflection,
+            events: None,
             discovery: IssueDiscovery::new(),
             conversations: HashMap::new(),
             recorder: OutcomeRecorder::new(),
@@ -730,6 +736,55 @@ impl GitHubDiscoveryLoop {
             pool: None,
             pool_success_epoch: 0,
             criteria_settled: false,
+        }
+    }
+
+    /// 接上事件写口：外部发现的到达与接手都记在流上。
+    pub fn with_events(mut self, events: Arc<dyn cog_core::EventStore>) -> Self {
+        self.events = Some(events);
+        self
+    }
+
+    /// 一次外部发现的到达：先落事实，再派活。写不进去返回 `None`，派活照常。
+    async fn record_arrival(&self, text: &str) -> Option<String> {
+        let events = self.events.as_ref()?;
+        let event_id = events.next_event_id();
+        let row = cog_core::IntentRow::new("github", DISCOVERY_AGENT, "", text, None);
+        match events
+            .append(cog_core::intent_received_event(&row, &event_id))
+            .await
+        {
+            Ok(()) => Some(event_id),
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "the discovery arrived but its arrival fact did not land"
+                );
+                None
+            }
+        }
+    }
+
+    /// 派活之后写接手：到达→任务的边只在这里记一次。
+    async fn record_triage(&self, arrival: Option<String>, task_id: &str) {
+        let (Some(events), Some(arrival)) = (self.events.as_ref(), arrival) else {
+            return;
+        };
+        for event in cog_core::intent_triaged_events(
+            std::slice::from_ref(&arrival),
+            "task",
+            "外部发现把它派成了活",
+            task_id,
+            DISCOVERY_AGENT,
+            chrono::Utc::now(),
+        ) {
+            if let Err(error) = events.append(event).await {
+                tracing::warn!(
+                    error = %error,
+                    "the discovery was filed but its triage fact did not land"
+                );
+                break;
+            }
         }
     }
 
@@ -1729,7 +1784,11 @@ impl GitHubDiscoveryLoop {
             &fix_url,
         ));
 
+        let arrival = self.record_arrival(&goal).await;
         let task_ids = orchestrator.submit_goal_auto(&goal, vec![task]).await?;
+        if let Some(first) = task_ids.first() {
+            self.record_triage(arrival, first).await;
+        }
         tracing::info!(
             run_id = fix_run,
             event_run = event.run_id,
@@ -2042,7 +2101,11 @@ impl GitHubDiscoveryLoop {
         task.venue = Some("github".into());
         task.add_how_it_ends(assess_acceptance(&task_id));
 
+        let arrival = self.record_arrival(&goal).await;
         let ids = orchestrator.submit_goal_auto(&goal, vec![task]).await?;
+        if let Some(first) = ids.first() {
+            self.record_triage(arrival, first).await;
+        }
         let id = ids.into_iter().next().unwrap_or(task_id);
 
         let deadline = Instant::now() + Duration::from_secs(ASSESS_WAIT_TIMEOUT_SECS);
@@ -2323,7 +2386,11 @@ impl GitHubDiscoveryLoop {
             issue.number,
         ));
 
+        let arrival = self.record_arrival(&goal).await;
         let task_ids = orchestrator.submit_goal_auto(&goal, vec![task]).await?;
+        if let Some(first) = task_ids.first() {
+            self.record_triage(arrival, first).await;
+        }
         tracing::info!(
             issue = issue.number,
             tasks = ?task_ids,
@@ -2422,7 +2489,11 @@ impl GitHubDiscoveryLoop {
             }),
         );
 
+        let arrival = self.record_arrival(&goal).await;
         let task_ids = orchestrator.submit_goal_auto(&goal, vec![task]).await?;
+        if let Some(first) = task_ids.first() {
+            self.record_triage(arrival, first).await;
+        }
         tracing::info!(
             pr = pr.number,
             tasks = ?task_ids,
@@ -2657,9 +2728,11 @@ impl GitHubDiscoveryLoop {
             });
             task.declared_duration_seconds = CROSS_VALIDATE_TASK_DECLARED_SECS;
 
+            let arrival = self.record_arrival(&goal).await;
             match orchestrator.submit_goal_auto(&goal, vec![task]).await {
                 Ok(ids) => {
                     let id = ids.into_iter().next().unwrap_or(task_id);
+                    self.record_triage(arrival, &id).await;
                     tracing::info!(pr = pr.number, head = %sha8, task = %id,
                         "Submitted pr_cross_validate task");
                     self.cv_inflight.insert(
@@ -4172,6 +4245,62 @@ pub(crate) mod tests {
             url: String::new(),
             created_at: Utc::now(),
             updated_at: Utc::now(),
+        }
+    }
+
+    /// 外部发现的到达先落事实、派活后落接手；两条都记在发现循环这个员工名下。
+    #[tokio::test]
+    async fn a_discovery_is_an_arrival_before_it_is_a_task() {
+        #[derive(Default)]
+        struct RecordingEvents {
+            rows: std::sync::Mutex<Vec<cog_core::FactEvent>>,
+        }
+        #[async_trait::async_trait]
+        impl cog_core::EventStore for RecordingEvents {
+            fn writer(&self) -> &str {
+                "probe"
+            }
+            fn next_event_id(&self) -> String {
+                format!("01DISC{}", self.rows.lock().unwrap().len())
+            }
+            async fn append(&self, event: cog_core::FactEvent) -> cog_core::SFResult<()> {
+                self.rows.lock().unwrap().push(event);
+                Ok(())
+            }
+        }
+        let events = Arc::new(RecordingEvents::default());
+        let sink: Arc<dyn cog_core::EventStore> = events.clone();
+        let loop_ = GitHubDiscoveryLoop::new(
+            Arc::new(MockProvider {
+                issues: vec![],
+                comments: Mutex::new(vec![]),
+                ci_logs: vec![],
+                ci_runs: Mutex::new(vec![]),
+                ci_green_runs: Mutex::new(Vec::new()),
+                prs: vec![],
+                pr_details: HashMap::new(),
+            }),
+            IssueTriage::rules_only(),
+            config(),
+            None,
+            None,
+        )
+        .with_events(sink);
+        let arrival = loop_
+            .record_arrival("CI run 7 failed on main")
+            .await
+            .expect("the arrival lands");
+        loop_.record_triage(Some(arrival.clone()), "task-7").await;
+        let rows = events.rows.lock().unwrap();
+        assert_eq!(rows.len(), 2, "一条到达、一条接手");
+        assert_eq!(rows[0].payload.kind(), "intent_received");
+        match &rows[1].payload {
+            cog_core::EventPayload::IntentTriaged(fact) => {
+                assert_eq!(fact.decision, "task");
+                assert_eq!(fact.task_id, "task-7");
+                assert_eq!(fact.causation.as_deref(), Some(arrival.as_str()));
+            }
+            other => panic!("{}", other.kind()),
         }
     }
 
