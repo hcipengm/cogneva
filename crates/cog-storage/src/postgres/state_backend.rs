@@ -1282,6 +1282,24 @@ impl StateBackend for PostgresStateBackend {
         rows.into_iter().map(LedgerRow::into_task).collect()
     }
 
+    async fn dag_get_tasks_of_type(
+        &self,
+        workspace_id: &str,
+        task_type: &str,
+    ) -> SFResult<Vec<cog_core::Task>> {
+        let sql = ledger_sql("workspace_id = $1 AND kind = $2", "");
+        let rows: Vec<LedgerRow> = self
+            .retry(|| async {
+                sqlx::query_as(&sql)
+                    .bind(workspace_id)
+                    .bind(task_type)
+                    .fetch_all(&self.pool)
+                    .await
+            })
+            .await?;
+        rows.into_iter().map(LedgerRow::into_task).collect()
+    }
+
     /// 只有带场地标签的那些行；没有标签的整行不进结果。
     ///
     /// 标签是定义表上的一列，按 `(workspace_id, venue)` 的索引定位；整张图绝

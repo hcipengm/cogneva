@@ -893,6 +893,24 @@ pub trait StateBackend: Send + Sync {
         Ok(tasks)
     }
 
+    /// 一个工作区里某一类任务：台账读它自己那几十行，不把整张图读一遍。
+    ///
+    /// 默认实现读全量再筛，正确但慢；库把种类存在列上时应当覆盖，让筛选发生在查询里
+    /// （现网 `default` 工作区单次读六万行，而台账只有其中几百行）。种类词是
+    /// [`crate::TaskType::kind_key`] 的那一个拼法，与写入时落进 `kind` 列的同一个字符串。
+    async fn dag_get_tasks_of_type(
+        &self,
+        workspace_id: &str,
+        task_type: &str,
+    ) -> SFResult<Vec<crate::Task>> {
+        Ok(self
+            .dag_get_all_tasks(workspace_id)
+            .await?
+            .into_iter()
+            .filter(|task| task.task_type.kind_key() == task_type)
+            .collect())
+    }
+
     /// The rows in a workspace that can still bear on a dispatch decision.
     ///
     /// [`crate::TaskStatus::affects_dispatch`] is the rule and this is the

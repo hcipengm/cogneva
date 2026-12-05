@@ -64,8 +64,12 @@ impl LedgerState {
     /// 规则只有这一处：`LedgerItem::at_outcome`、`Task::ledger_state` 与流上的
     /// `state_from_transition` 都调它。三处各写一次 `if` 时，「差距离写成破折号算不算
     /// 空」这件事迟早会有一处漏掉。
+    ///
+    /// `｜ touches: …` 尾巴不属于差距：判空之前先切掉它。不切的话，一条做完的行会
+    /// 因为「差距 = — ｜ touches: a.rs」被读成未完成——台账迁进任务图之后，每一行
+    /// 都带着这条尾巴，那会把整本已落的账重新排进批次。
     pub fn from_outcome(completed: bool, gap: &str) -> Self {
-        if completed && EMPTY_GAP.contains(&gap.trim()) {
+        if completed && EMPTY_GAP.contains(&gap_before_touches(gap).trim()) {
             LedgerState::Reached
         } else {
             LedgerState::Open
@@ -84,6 +88,28 @@ impl LedgerState {
 /// 终态／现在／差距。读它的人（协作层）与写它的人（入口）各自拼一次字面量，改一处
 /// 另一处不会红——所以名字住在这里，两边读同一个。
 pub const ITEM_INPUT_KEY: &str = "ledger_item";
+
+/// 五格行在任务图里的种类词：导入器按它写，读台账按它取。
+///
+/// 名字住在一处：写的人与读的人各拼一次字面量时，改名只改一处不会有任何东西红——
+/// 台账读起来是 0 条，而「0 条」与「没有待办」在页面上同一个样子。
+pub const LEDGER_ITEM_KIND: &str = "ledger_item";
+
+/// 差距里「这一条属于谁」的尾巴（`｜ touches: a.rs, b.rs`）不属于差距本身。
+///
+/// 判「差距空不空」之前先切掉它：台账里一条做完的行写的是 `— ｜ touches: a.rs`，
+/// 尾巴在场不代表还差什么。分隔符两种写法都认（全角 `｜` 与旧的半角 `|`）。
+pub fn gap_before_touches(gap: &str) -> &str {
+    let Some(at) = gap.find("touches:") else {
+        return gap.trim_end();
+    };
+    let head = gap[..at].trim_end();
+    // 只有紧跟着分隔符的 `touches:` 才是那条尾巴；正文里恰好说到这个词不切。
+    match head.strip_suffix('｜').or_else(|| head.strip_suffix('|')) {
+        Some(rest) => rest.trim_end(),
+        None => gap.trim_end(),
+    }
+}
 
 /// 差距那一格里表示「没有差距」的那几个写法。破折号是排版，不是缺什么。
 ///
@@ -385,6 +411,31 @@ pub fn exempt_ids(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 触点尾巴不属于差距：一条做完的行写着 `— ｜ touches: a.rs`，它还是到了终态。
+    /// 不切尾巴的话，台账迁进任务图之后整本已落的账都会被重新排进批次。
+    #[test]
+    fn a_touches_suffix_is_not_a_gap() {
+        assert_eq!(gap_before_touches("— ｜ touches: a.rs"), "—");
+        assert_eq!(
+            gap_before_touches("缺的是接线 ｜ touches: a.rs"),
+            "缺的是接线"
+        );
+        assert_eq!(gap_before_touches("— | touches: a.rs"), "—");
+        assert_eq!(
+            gap_before_touches("正文里说到 touches: 这个词"),
+            "正文里说到 touches: 这个词",
+            "没有分隔符的词不是尾巴"
+        );
+        assert_eq!(
+            LedgerState::from_outcome(true, "— ｜ touches: a.rs"),
+            LedgerState::Reached
+        );
+        assert_eq!(
+            LedgerState::from_outcome(true, "缺的是接线 ｜ touches: a.rs"),
+            LedgerState::Open
+        );
+    }
 
     /// 旧三格行写着 `已落` 却没有三格：按未完成读。跳过它会承认一个假的终态。
     #[test]
