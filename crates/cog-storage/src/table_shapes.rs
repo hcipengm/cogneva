@@ -424,20 +424,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "agent_performance",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "统计面：今天没有一条从流上重算它的命令，所以仍按旧主存记（欠账仍在，不冒充投影）",
-        },
-    },
-    CensusRow {
-        table: "agents",
-        class: CensusClass::Legacy {
-            successor: Some("employee"),
-            why: "名册已由 `employee` 事实折出来；这一张在 `crates/` 的生产代码里没有一条 SQL 读或写它（`FROM`／`INTO`／`UPDATE`／`JOIN` 都没有）",
-        },
-    },
-    CensusRow {
         table: "alert_assertions",
         class: CensusClass::Legacy {
             successor: None,
@@ -584,13 +570,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         class: CensusClass::Legacy {
             successor: None,
             why: "重开留痕：记的是「这一条落地又被重开」这件事本身，折叠时盖进由 `change_judged` 折出的那一行",
-        },
-    },
-    CensusRow {
-        table: "chat_sessions",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "会话由 `intent_received` 与 `message_sent` 折出来（`dialogue_for_session`）；这一张在 `crates/` 的生产代码里没有一条 SQL 读或写它（`FROM`／`INTO`／`UPDATE`／`JOIN` 都没有），也没有单一类事实可点名",
         },
     },
     CensusRow {
@@ -833,44 +812,10 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "memory_raw_sources",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "这一张在 `crates/` 的生产代码里没有一条 SQL 读或写它（`FROM`／`INTO`／`UPDATE`／`JOIN` 都没有）：Raw 层的内容与它的来源都由记忆条目自己带",
-        },
-    },
-    CensusRow {
-        table: "memory_schema_entries",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "这一张在 `crates/` 的生产代码里没有一条 SQL 读或写它（`FROM`／`INTO`／`UPDATE`／`JOIN` 都没有）：模式条目在 `schema_entries` 上",
-        },
-    },
-    CensusRow {
-        table: "memory_summary_entries",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "这一张在 `crates/` 的生产代码里没有一条 SQL 读或写它（`FROM`／`INTO`／`UPDATE`／`JOIN` 都没有）：摘要条目在 `summary_entries` 上",
-        },
-    },
-    CensusRow {
-        table: "messages",
-        class: CensusClass::Legacy {
-            successor: Some(cog_core::contract::message_events::MESSAGE_SENT),
-            why: "这一族的行已由 `message_sent` 事实承载：读面切过去之后，这张表只剩删掉这一步",
-        },
-    },
-    CensusRow {
         table: "messages_y2026m05",
         class: CensusClass::Legacy {
             successor: Some(cog_core::contract::message_events::MESSAGE_SENT),
             why: "这一族的行已由 `message_sent` 事实承载：读面切过去之后，这张表只剩删掉这一步",
-        },
-    },
-    CensusRow {
-        table: "model_pricing",
-        class: CensusClass::Config {
-            why: "价目表是人写下来的价格，不是发生的事。",
         },
     },
     CensusRow {
@@ -892,13 +837,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         class: CensusClass::Legacy {
             successor: None,
             why: "权威文档：行就是那段事实的当前值（`MUTABLE_TABLES` 里按文档登记），不是从流重算出来的",
-        },
-    },
-    CensusRow {
-        table: "principle_debt",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "`crates/` 的生产代码里没有一条 SQL 读或写它：原则欠账的判词在 `principle_judged` 上",
         },
     },
     CensusRow {
@@ -1012,13 +950,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "task_dependencies",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "这一张在 `crates/` 的生产代码里没有一条 SQL 读或写它（`FROM`／`INTO`／`UPDATE`／`JOIN` 都没有）：任务之间的先后由任务的转移事实表达",
-        },
-    },
-    CensusRow {
         table: "task_plan",
         class: CensusClass::Legacy {
             successor: None,
@@ -1033,13 +964,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "tasks",
-        class: CensusClass::Legacy {
-            successor: Some("task_defined"),
-            why: "旧任务行：`crates/` 的生产代码里没有一条 SQL 读或写它；任务的定义与转移已在 `task_defined`／`task_transition` 上",
-        },
-    },
-    CensusRow {
         table: "token_face_beat",
         class: CensusClass::Config {
             why: "令牌面的心跳是读数。",
@@ -1050,26 +974,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         class: CensusClass::Legacy {
             successor: None,
             why: "权威文档：行就是那段事实的当前值（`MUTABLE_TABLES` 里按文档登记），不是从流重算出来的",
-        },
-    },
-    CensusRow {
-        table: "user_biometric_keys",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "这一张在 `crates/` 的生产代码里没有一条 SQL 读或写它（`FROM`／`INTO`／`UPDATE`／`JOIN` 都没有）：没有一条路径在用生物密钥",
-        },
-    },
-    CensusRow {
-        table: "user_devices",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "这一张在 `crates/` 的生产代码里没有一条 SQL 读或写它（`FROM`／`INTO`／`UPDATE`／`JOIN` 都没有）：没有一条路径在用设备名录",
-        },
-    },
-    CensusRow {
-        table: "user_quotas",
-        class: CensusClass::Config {
-            why: "配额是策略值；配额变化若成为事实应进流，今天只存当前值。",
         },
     },
     CensusRow {
