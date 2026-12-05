@@ -265,8 +265,8 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use cog_core::{
-        PrincipleCensus, PrincipleCheckKindCensus, PrincipleFold, PrincipleMeasurement,
-        PrincipleReading, PrincipleRow, SFResult,
+        PrincipleCensus, PrincipleCheckKindCensus, PrincipleMeasurement, PrincipleReading,
+        PrincipleRow, SFResult,
     };
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -392,12 +392,6 @@ mod tests {
             unimplemented!()
         }
         async fn declare(&self, _: &[PrincipleReading]) -> SFResult<usize> {
-            unimplemented!()
-        }
-        async fn fold_declarations(&self, _: usize) -> SFResult<PrincipleFold> {
-            unimplemented!()
-        }
-        async fn pending_declarations(&self) -> SFResult<u64> {
             unimplemented!()
         }
         async fn apply_principle_measurement(&self, _: &PrincipleMeasurement) -> SFResult<()> {

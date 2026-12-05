@@ -29,22 +29,15 @@ const PASS_BOUND: usize = 200;
 
 use cog_test_support::database_url;
 
-/// Hold the fold seat to one case at a time.
+/// Hold one case at a time against the shared account.
 ///
-/// The marker each case owns scopes what a *cleanup* deletes. It does not scope
-/// what a *fold* takes: `fold_declarations` takes whatever is queued, another case's
-/// readings included, and the claim it makes on them (`FOR UPDATE SKIP LOCKED`)
-/// is visible to a second folder. So `file` -- declare, then fold until the
-/// queue reads empty -- can see `folded == 0` because a concurrent case has
-/// just claimed this case's reading, take that for an empty queue, stop, and
-/// read an account the other transaction has not committed yet. The row is in
-/// flight, and the assertion reports "no principle names this path" about it.
-///
-/// That is the failure this lock removes: the queue is one, so the cases that
-/// fold through it are one at a time. It is the same seat the change ledger's
-/// suite takes for its own queue, under a key of its own. Closing the
-/// connection releases it, including when a case panics. The empty-question
-/// case neither files nor folds, so it takes nothing.
+/// The marker each case owns scopes what a *cleanup* deletes, so the rows
+/// themselves cannot collide. What the marker does not scope is the read a case
+/// does between its own writes: two cases writing and reading the same table at
+/// once make a failure that belongs to one of them read as "no principle names
+/// this path" for the other. The seat keeps the cases sequential; closing the
+/// connection releases it, including when a case panics. The empty-question case
+/// neither declares nor reads, so it takes nothing.
 async fn fold_seat() -> sqlx::PgConnection {
     let url = database_url();
     let mut conn = sqlx::PgConnection::connect(&url)
@@ -73,7 +66,7 @@ async fn store(scope: &str) -> (PostgresPrincipleLedgerStore, PgPool, String) {
     let store = PostgresPrincipleLedgerStore::new(pool.clone());
     let prefix = format!("probe-gating-paths:{scope}:");
     let marker = format!("{prefix}{}", uuid::Uuid::new_v4());
-    for table in ["principle_ledger", "principle_ledger_declared"] {
+    for table in ["principle_ledger"] {
         sqlx::query(&format!("DELETE FROM {table} WHERE slug LIKE $1"))
             .bind(format!("{prefix}%"))
             .execute(&pool)
@@ -96,16 +89,10 @@ async fn file(store: &PostgresPrincipleLedgerStore, slug: &str, where_red: Optio
         check_kind: Some(PrincipleCheckKind::Tree),
         priority: None,
     };
-    store.declare(&[reading]).await.expect("queue the reading");
-    for _ in 0..4 {
-        let fold = store
-            .fold_declarations(PASS_BOUND * 2)
-            .await
-            .expect("fold the queue");
-        if fold.folded == 0 {
-            break;
-        }
-    }
+    store
+        .declare(&[reading])
+        .await
+        .expect("write the reading into the account");
 }
 
 #[tokio::test]
@@ -160,7 +147,7 @@ async fn a_principle_whose_gate_names_the_path_is_the_answer() {
          一句话说过"
     );
 
-    for table in ["principle_ledger", "principle_ledger_declared"] {
+    for table in ["principle_ledger"] {
         sqlx::query(&format!("DELETE FROM {table} WHERE slug LIKE $1"))
             .bind(format!("{marker}%"))
             .execute(&pool)
@@ -204,7 +191,7 @@ async fn the_answer_is_ordered_and_bounded() {
         "取出来的既不是按 slug 排的，也没有守住条数上限"
     );
 
-    for table in ["principle_ledger", "principle_ledger_declared"] {
+    for table in ["principle_ledger"] {
         sqlx::query(&format!("DELETE FROM {table} WHERE slug LIKE $1"))
             .bind(format!("{marker}%"))
             .execute(&pool)
@@ -266,7 +253,7 @@ async fn the_gate_on_the_file_outranks_the_gate_on_its_crate() {
          先说出来的那一类"
     );
 
-    for table in ["principle_ledger", "principle_ledger_declared"] {
+    for table in ["principle_ledger"] {
         sqlx::query(&format!("DELETE FROM {table} WHERE slug LIKE $1"))
             .bind(format!("{marker}%"))
             .execute(&pool)

@@ -126,7 +126,7 @@ pub async fn task_projection_ids(pool: &PgPool, workspace: &str) -> Vec<String> 
 /// The marker is a slug prefix, so a case's own rows are named by the case and
 /// a case clearing up after itself cannot reach a row it did not write.
 pub async fn cleanup_ledger(pool: &PgPool, marker: &str) {
-    for table in ["principle_ledger", "principle_ledger_declared"] {
+    for table in ["principle_ledger"] {
         sqlx::query(&format!("DELETE FROM {table} WHERE slug LIKE $1"))
             .bind(format!("{marker}/%"))
             .execute(pool)

@@ -497,35 +497,6 @@ fn name_matches(pattern: &str, name: &str) -> bool {
     }
 }
 
-/// A principle whose carrier is no longer the text the account measured against.
-///
-/// Named by slug with both hashes, because a bare count of drifted principles
-/// gives a reader nothing to look at: the pair is what says which memory moved
-/// and whether the gate followed it. A drift is a fact about the rule's text, not
-/// a verdict about the gate, so it carries no state of its own and none is
-/// written for it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrincipleDrift {
-    pub slug: String,
-    /// The hash the account held, which is what the last measurement was
-    /// against.
-    pub was: String,
-    /// The hash the reading just pushed.
-    pub now: String,
-}
-
-/// What one fold did.
-///
-/// Both halves are reported because they answer different questions: how far the
-/// account caught up (`folded`), and which of the principles it caught up on
-/// arrived with a different carrier than the one they were measured against
-/// (`drifted`). Only the first is progress; the second is work.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrincipleFold {
-    pub folded: usize,
-    pub drifted: Vec<PrincipleDrift>,
-}
-
 /// How many rows the account holds, by state.
 ///
 /// The unmeasured rows are a field rather than a third state, because they are
@@ -620,13 +591,12 @@ pub struct PrincipleOrphan {
 /// pipeline -- a host-side list, folded in by the ledger's own writer -- which
 /// is a separate surface and never touches a state.
 ///
-/// The reading pipeline has two steps and the storage keeps them apart, for the
-/// same reason the change ledger's does: a reading can be queued with
-/// [`Self::declare`] by anyone who has news, and it enters the account only when
-/// the writer folds it with [`Self::fold_declarations`]. The queue is durable
-/// rather than in-process because the two steps happen at different times and in
-/// different processes, and a handover that only ever existed in memory is one
-/// the ledger cannot be shown to have received.
+/// A declaration is written straight into the account by [`Self::declare`]:
+/// the signed bundle the loader verified is the only source, and there is no
+/// second queue between "the platform was told" and "the account has a row".
+/// A reading still never carries a verdict, and the columns a verdict was
+/// computed from clear it when they move -- so a corrected declaration goes
+/// back to the pass instead of keeping an answer its own evidence contradicts.
 #[async_trait]
 pub trait PrincipleLedgerStore: Send + Sync {
     /// Add or refresh what a reading contributes: the identity, the sentence,
@@ -646,38 +616,22 @@ pub trait PrincipleLedgerStore: Send + Sync {
     /// the corpus, and a reading that omitted a row because a memory was renamed
     /// is not a statement that the principle is gone.
     ///
-    /// The carrier hash moves to the pushed value, and the difference it made is
-    /// read by [`Self::fold_declarations`] *before* this write rather than by
-    /// holding the old hash here. Holding it would keep the difference visible
-    /// forever: the drift would never clear, and the principle would never be
-    /// measured against its own current text again.
+    /// The carrier hash moves to the pushed value, and a changed hash clears the
+    /// stamp and verdict: this is the drift reading now that there is no fold to
+    /// compare the two hashes in. Keeping the old verdict would measure the rule
+    /// against text its carrier no longer holds.
     async fn record_readings(&self, readings: &[PrincipleReading]) -> SFResult<usize>;
 
-    /// Queue readings for the ledger's own writer to fold in.
+    /// Write readings into the account as declarations.
     ///
-    /// Idempotent per (slug, source): re-running the same list queues nothing
-    /// twice, so a push that failed part way can simply be repeated. A reading
-    /// that says something the queued one did not **re-queues it** -- a reading
-    /// taken before a column existed files a value the later corrected one has
-    /// to be able to replace -- and a field a reading carries nothing for keeps
-    /// what is stored rather than clearing it. Answers how many readings were
-    /// queued or re-queued; the ones already saying exactly this are not counted.
+    /// Idempotent per slug: re-running the same list writes nothing, so a push
+    /// that failed part way can simply be repeated. A reading that says something
+    /// the account does not **moves the row** -- a reading taken before a column
+    /// existed files a value the later corrected one has to be able to replace --
+    /// and a field a reading carries nothing for keeps what is stored rather than
+    /// clearing it. Answers how many rows moved; the ones already saying exactly
+    /// this are not counted.
     async fn declare(&self, readings: &[PrincipleReading]) -> SFResult<usize>;
-
-    /// Fold up to `limit` unfolded readings into the account, and answer how
-    /// many were folded and which of them drifted.
-    ///
-    /// Declarations are marked folded *after* their reading is written, so a
-    /// fold interrupted in between is repeated rather than lost.
-    ///
-    /// This is where drift is read, because this is the only place both hashes
-    /// exist at once: the pushed one is in hand and the held one is still on the
-    /// row, one statement before the write replaces it.
-    async fn fold_declarations(&self, limit: usize) -> SFResult<PrincipleFold>;
-
-    /// How many readings are queued and not yet folded: whether "the host told
-    /// the platform" actually happened.
-    async fn pending_declarations(&self) -> SFResult<u64>;
 
     /// Apply one measurement: move the row's state, write the platform-side gate
     /// column the verdict was drawn from, and stamp `measured_at` and
