@@ -1078,23 +1078,6 @@ fn parse_priority(row: &sqlx::postgres::PgRow) -> Result<ChangePriority, String>
         .map_err(|e| format!("priority column holds `{raw}`, which is not a band: {e}"))
 }
 
-/// The band a reading carried, when it carried one.
-///
-/// `None` is silence and not `unstated`: a reading written before this column
-/// existed said nothing about urgency, and the merge is what keeps that silence
-/// from clearing a band somebody did state.
-fn parse_optional_priority(row: &sqlx::postgres::PgRow) -> Result<Option<ChangePriority>, String> {
-    let raw: Option<String> = row
-        .try_get("priority")
-        .map_err(|e| format!("priority: {e}"))?;
-    match raw {
-        Some(text) => Ok(Some(text.parse::<ChangePriority>().map_err(|e| {
-            format!("priority column holds `{text}`, which is not a band: {e}")
-        })?)),
-        None => Ok(None),
-    }
-}
-
 /// Every reading is checked before it is written, wherever it came from, so a
 /// queued reading and a direct write are held to the same width.
 fn check_reading(reading: &PrincipleReading) -> Result<(), String> {
