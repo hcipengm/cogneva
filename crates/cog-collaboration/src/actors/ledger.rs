@@ -494,10 +494,23 @@ async fn graph_edit(
         );
         return 2;
     };
-    let (old_gap, suffix) = gap_and_touches(&item.gap);
+    let (old_gap, old_suffix) = gap_and_touches(&item.gap);
+    // 调用方给的差距若自己也带着触点尾巴，那个尾巴替换旧的，不叠加。
+    let (given_gap, given_suffix) = match parsed.gap.as_deref() {
+        Some(given) => {
+            let (gap, suffix) = gap_and_touches(given);
+            (Some(gap), suffix)
+        }
+        None => (None, String::new()),
+    };
+    let suffix = if given_suffix.is_empty() {
+        old_suffix
+    } else {
+        given_suffix
+    };
     let old_state = item.state;
     let new_state = parsed.state.unwrap_or(old_state);
-    let new_gap = match next_gap(&old_gap, new_state, parsed.gap.as_deref()) {
+    let new_gap = match next_gap(&old_gap, new_state, given_gap.as_deref()) {
         Ok(gap) => gap,
         Err((code, message)) => {
             eprintln!("ledger edit: {message}");
@@ -717,8 +730,20 @@ fn edit_outcome(args: &[String]) -> Result<String, (i32, String)> {
         ),
     ))?;
     let new_state = parsed.state.unwrap_or(old_state);
-    let (old_gap, suffix) = split_gap_suffix(&cells[3]);
-    let new_gap = next_gap(&old_gap, new_state, parsed.gap.as_deref())?;
+    let (old_gap, old_suffix) = split_gap_suffix(&cells[3]);
+    let (given_gap, given_suffix) = match parsed.gap.as_deref() {
+        Some(given) => {
+            let (gap, suffix) = gap_and_touches(given);
+            (Some(gap), suffix)
+        }
+        None => (None, String::new()),
+    };
+    let suffix = if given_suffix.is_empty() {
+        old_suffix
+    } else {
+        given_suffix
+    };
+    let new_gap = next_gap(&old_gap, new_state, given_gap.as_deref())?;
     let new_now = parsed.now.clone().unwrap_or_else(|| cells[2].clone());
     let mut new_cells = cells.clone();
     new_cells[2] = new_now.clone();
@@ -2139,6 +2164,18 @@ mod tests {
         );
         // 什么也没点：不是一次空操作的成功，是没说要改什么。
         assert_eq!(edit(&path, &["N1"]), 2);
+    }
+
+    /// 调用方在 `--gap` 里自己也带触点尾巴：替换旧的，不叠加成两条。
+    #[test]
+    fn an_edit_gap_replaces_the_touches_suffix_it_carries() {
+        let body = "| N1 | 终态 | 现在 | 差距 ｜ touches: a.rs | 未落 |\n";
+        let path = scratch_ledger("suffix", body);
+        assert_eq!(edit(&path, &["N1", "--gap", "新差距 ｜ touches: c.rs"]), 0);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "| N1 | 终态 | 现在 | 新差距 ｜ touches: c.rs | 未落 |\n"
+        );
     }
 
     /// 孪生两条同 id：改哪一条都是猜，整笔拒，盘上原样。
