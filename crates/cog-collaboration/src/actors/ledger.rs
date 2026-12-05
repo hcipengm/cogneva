@@ -188,6 +188,12 @@ impl LedgerView {
             if let Some(paths) = touches_of_suffix(&suffix) {
                 view.touches.insert(task.id.clone(), paths);
             }
+            // 导入把五格的 `已豁免` 写成 Cancelled（任务图没有第二种「做完了以外的
+            // 收口」）；这里读回来。`Task::ledger_state` 不这么做：员工页读的是
+            // 「做完没有」，撤回的一件没有交付，在那里读成未落。
+            if task.status == cog_core::TaskStatus::Cancelled {
+                item.state = LedgerState::Exempt;
+            }
             match item.state {
                 LedgerState::Exempt => {
                     // 与 `parse_md` 同一处：豁免的条目仍在「读到」里（它有一条记录），
