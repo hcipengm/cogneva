@@ -103,12 +103,49 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let pool = sqlx::PgPool::connect(&database).await?;
     let backend = cog_storage::PostgresStateBackend::new(pool);
     let mut written = 0usize;
+    let mut mismatched = 0usize;
     for row in &rows {
         let task = task_of(row);
         backend.dag_set_task(&workspace, &task.id, &task).await?;
+        // 影子对账：写完立刻读回，五格逐格比。读不回来或哪一格不同都算没对上。
+        match backend.dag_get_task(&workspace, &task.id).await? {
+            Some(read)
+                if read.terminal == task.terminal
+                    && read.now == task.now
+                    && read.gap == task.gap
+                    && read.status == task.status => {}
+            Some(read) => {
+                mismatched += 1;
+                eprintln!(
+                    "ledger-import: {} did not read back as written (terminal {:?}/{:?}, now {:?}/{:?}, gap {:?}/{:?}, status {:?}/{:?})",
+                    task.id,
+                    read.terminal,
+                    task.terminal,
+                    read.now,
+                    task.now,
+                    read.gap,
+                    task.gap,
+                    read.status,
+                    task.status
+                );
+            }
+            None => {
+                mismatched += 1;
+                eprintln!(
+                    "ledger-import: {} was written but cannot be read back",
+                    task.id
+                );
+            }
+        }
         written += 1;
     }
-    println!("ledger-import: {written} row(s) written into workspace {workspace}");
+    if mismatched > 0 {
+        return Err(format!(
+            "{mismatched} of {written} row(s) did not read back as written; the ledger is not retired"
+        )
+        .into());
+    }
+    println!("ledger-import: {written} row(s) written and read back into workspace {workspace}");
     Ok(())
 }
 
