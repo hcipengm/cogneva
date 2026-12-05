@@ -101,10 +101,8 @@ const WRITTEN_BY_CODE: &[(&str, &str)] = &[
     ("side", "crates/cog-github/src/landing.rs"),
     ("slug", "crates/cog-orchestrator/src/principle_ledger.rs"),
     ("slot", "crates/cog-reflection/src/build_gate/mod.rs"),
-    (
-        "source",
-        "crates/cog-observability/src/producer_heartbeat.rs",
-    ),
+    // 协作面按来源分组的那个 source：`collab_goal_class_source_total` 在协作层的读数面写。
+    ("source", "crates/cog-collaboration/src/observable.rs"),
     ("stage", "crates/cog-collaboration/src/observable.rs"),
     ("state", "crates/cog-observability/src/config_delivery.rs"),
     (

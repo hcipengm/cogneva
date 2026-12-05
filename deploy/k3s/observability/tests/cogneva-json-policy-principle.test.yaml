@@ -1,5 +1,5 @@
 # 策略面三件（进化轮次全失败、宣告了存储却没有版本、活跃指针指向不存在的版本）与
-# 原则面三件（生产者从没交付、生产者停了、账本普查停了）的单测夹具。
+# 原则面账本普查停了的单测夹具（生产者的两条随 N106 退役）。
 #
 # policy 一族的易错点：
 #   - `rounds_all_failed` 是 `失败 unless 非失败`：第二格让一个非失败结局也在涨，删掉 `unless`
@@ -24,15 +24,13 @@ rule_files:
 # rule: policy_evolution_rounds_all_failed
 # rule: policy_store_announced_without_a_version
 # rule: policy_store_active_pointer_names_a_missing_version
-# rule: principle_producer_never_delivered
-# rule: principle_producer_stopped
 # rule: principle_ledger_census_stopped
 
 evaluation_interval: 1m
 
 tests:
   # 策略面健康：有轮次成功过、存储宣告与活跃版本两条读数都在、活跃指针指向存在的版本；
-  # 原则生产者在一分钟前推过、账本普查五分钟前跑过。六条全静。
+  # 账本普查五分钟前跑过。四条全静。
   - interval: 1m
     input_series:
       - series: 'cogneva_policy_evolution_rounds_total{outcome="failed",job="policy"}'
@@ -47,10 +45,6 @@ tests:
         values: '1x60'
       - series: 'cogneva_policy_store_readings_observed_timestamp_seconds{readout="active_version",store="default",data_dir="/var/policy"}'
         values: '3500x60'
-      - series: 'cogneva_principle_producer_last_push_timestamp_seconds{trigger="timer",source="main"}'
-        values: '3500x60'
-      - series: 'cogneva_principle_producer_push_period_seconds{trigger="timer",source="main"}'
-        values: '60x60'
       - series: 'cogneva_principle_ledger_rows'
         values: '120x60'
       - series: 'cogneva_principle_ledger_rows_observed_timestamp_seconds'
@@ -66,17 +60,11 @@ tests:
         alertname: policy_store_active_pointer_names_a_missing_version
         exp_alerts: []
       - eval_time: 60m
-        alertname: principle_producer_never_delivered
-        exp_alerts: []
-      - eval_time: 60m
-        alertname: principle_producer_stopped
-        exp_alerts: []
-      - eval_time: 60m
         alertname: principle_ledger_census_stopped
         exp_alerts: []
 
   # 都在说坏消息：六小时里两轮全失败且没有一轮成功、data_dir 读数在而 active_version 读数缺席、
-  # 活跃指针指向 -1（版本不在）；原则生产者从不推、账本普查没有一行。六条全亮。
+  # 活跃指针指向 -1（版本不在）；账本普查没有一行。四条全亮。
   - interval: 1m
     input_series:
       - series: 'cogneva_policy_evolution_rounds_total{outcome="failed",job="policy"}'
@@ -89,10 +77,6 @@ tests:
         values: '-1x60'
       - series: 'cogneva_policy_store_readings_observed_timestamp_seconds{readout="active_version",store="default",data_dir="/var/policy"}'
         values: '3500x60'
-      - series: 'cogneva_principle_producer_last_push_timestamp_seconds{trigger="timer",source="main"}'
-        values: '1000x60'
-      - series: 'cogneva_principle_producer_push_period_seconds{trigger="timer",source="main"}'
-        values: '60x60'
       - series: 'cogneva_principle_ledger_rows'
         values: '0x60'
       - series: 'cogneva_principle_ledger_rows_observed_timestamp_seconds'
@@ -116,15 +100,6 @@ tests:
               severity: critical
               store: default
               data_dir: /var/policy
-      - eval_time: 60m
-        alertname: principle_producer_never_delivered
-        exp_alerts: []
-      - eval_time: 60m
-        alertname: principle_producer_stopped
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              source: main
       - eval_time: 60m
         alertname: principle_ledger_census_stopped
         exp_alerts:
@@ -189,19 +164,3 @@ tests:
           - exp_labels:
               severity: warning
 
-  # 原则生产者的序列一条都没有：`never_delivered` 亮，而 `stopped` 静——它比的是两条读数之间
-  # 的差，缺了右边那条就是空，不响。
-  - interval: 1m
-    input_series: []
-    alert_rule_test:
-      - eval_time: 60m
-        alertname: principle_producer_never_delivered
-        exp_alerts:
-          # `absent_over_time` 会把选择器里的等值匹配器**合成到结果标签上**：
-          # 序列缺席时仍然带着 `trigger="timer"`，所以断言里要写它。
-          - exp_labels:
-              severity: warning
-              trigger: timer
-      - eval_time: 60m
-        alertname: principle_producer_stopped
-        exp_alerts: []
