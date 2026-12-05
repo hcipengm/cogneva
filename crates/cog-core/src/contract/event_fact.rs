@@ -398,8 +398,9 @@ impl EventPayload {
                 step: "triaged".into(),
                 outcome: "ok".into(),
                 idempotency_key: format!(
-                    "{}:triaged:{}",
+                    "{}:triaged:{}:{}",
                     fact.task_id,
+                    fact.decision,
                     fact.causation.clone().unwrap_or_default()
                 ),
                 actor: fact.actor.clone(),
@@ -966,7 +967,7 @@ mod tests {
         (
             "intent_triaged",
             "triaged",
-            "83edda86ef2889bf770246befdf21e598497c90ec1707c5d22719df886664be0",
+            "9d1ccff3f2d47db9c2d8cd333a1f9d73fcf0a4a7330b53131e4d93e217da60bd",
         ),
         (
             "key",
@@ -1085,6 +1086,8 @@ mod tests {
                 None,
             )),
             EventPayload::IntentTriaged(crate::contract::intent_events::IntentTriagedFact {
+                decision: "talk".into(),
+                reason: "只是问一句".into(),
                 task_id: String::new(),
                 causation: Some("id-1".into()),
                 actor: "conversation:no-work".into(),

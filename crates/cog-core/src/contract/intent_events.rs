@@ -136,6 +136,11 @@ impl IntentRow {
 /// 两者都不进 `attributes`。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IntentTriagedFact {
+    /// `task` / `talk`：这句话被派成活，还是读成「只是话」。
+    pub decision: String,
+    /// 判成哪一种的理由；必填，空理由不是一次判定。
+    pub reason: String,
+    /// 接手的那条待办；`talk` 时为空。
     pub task_id: String,
     /// 信封的因果：它接手的那条到达事件。不进 attributes。
     #[serde(skip)]
@@ -158,6 +163,8 @@ pub fn intent_received_event(row: &IntentRow, event_id: &str) -> crate::FactEven
 /// 一批「已接手」的事实：每条自带因果——它接手的那条到达事件。
 pub fn intent_triaged_events(
     arrivals: &[String],
+    decision: &str,
+    reason: &str,
     task_id: &str,
     actor: &str,
     at: DateTime<Utc>,
@@ -167,6 +174,8 @@ pub fn intent_triaged_events(
         .map(|arrival| {
             let mut event =
                 crate::FactEvent::new(crate::EventPayload::IntentTriaged(IntentTriagedFact {
+                    decision: decision.to_string(),
+                    reason: reason.to_string(),
                     task_id: task_id.to_string(),
                     causation: Some(arrival.clone()),
                     actor: actor.to_string(),
@@ -252,6 +261,8 @@ mod tests {
     fn a_triage_points_at_the_arrival_it_handled() {
         let events = intent_triaged_events(
             &["01ARRIVED".to_string()],
+            "task",
+            "派成了活",
             "task-7",
             "conversation",
             Utc::now(),

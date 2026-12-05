@@ -4330,7 +4330,7 @@ pub mod builtins {
                                         and the measured inter-step window decide when it stops."
                     }
                 },
-                "required": ["goal", "terminal", "now", "gap"]
+                "required": ["goal"]
                 });
                 parameters
             },
@@ -4910,13 +4910,6 @@ pub mod builtins {
                 ))
             }
         }
-        if cells.is_none() {
-            return Err(SFError::Validation(
-                "start_task needs terminal, now and gap: the row is filed as already decided, \
-                 so nothing downstream will state what done means"
-                    .into(),
-            ));
-        }
         // 交上去的就是 `Task` 自己：行的形状与请求体只在契约层拼一次，
         // 三个入口交出同一个结构体，读的人不必按入口分叉。
         let mut task = cog_core::Task::new(
@@ -4926,6 +4919,9 @@ pub mod builtins {
         );
         if let Some((terminal, now, gap)) = cells {
             task = task.with_cells(terminal, now, gap);
+        } else {
+            // 宁多毋漏：说不清终态也照交，行上留一句缺什么，发现环来接手。
+            task.note_missing_terminal();
         }
         task.declared_duration_seconds = declared_duration_seconds;
         task.agent_id = assignee.clone();
@@ -6697,17 +6693,23 @@ pub mod builtins {
             );
         }
 
-        /// 缺终态就在本地拒：这一行不经过分解，没有别人会替它说「做完是什么」。
+        /// 缺终态也照交：宁多毋漏，原因记在行上，发现环来接手。
         #[test]
-        fn a_filing_without_a_terminal_is_refused_before_anything_is_sent() {
-            let err = filing(serde_json::json!({
+        fn a_filing_without_a_terminal_lands_with_the_reason() {
+            let filed = filing(serde_json::json!({
                 "goal": "do the thing",
             }))
-            .err()
-            .expect("a filing that states no terminal is refused");
+            .expect("a filing that states no terminal still files");
+            let row = &filed.body["tasks"][0];
             assert!(
-                matches!(err, SFError::Validation(_)),
-                "the caller has to be told this is its input, not a transport failure: {err:?}"
+                row["terminal"].as_str().is_none_or(str::is_empty),
+                "没有终态就不编一个：{row}"
+            );
+            assert!(
+                row["gap"]
+                    .as_str()
+                    .is_some_and(|gap| gap.contains("缺终态")),
+                "缺什么要写在行上：{row}"
             );
         }
 
