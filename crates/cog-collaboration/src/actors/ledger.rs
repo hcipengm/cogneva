@@ -28,13 +28,21 @@ fn actor() -> String {
     std::env::var(ACTOR_ENV).unwrap_or_else(|_| "worker".to_string())
 }
 
+/// 显式地址的两个环境变量：只在这个模块里读，所以名字住在这里而不是 `cog_core::env`
+/// （那里只放多于一个 crate 读的名字）。
+const SOURCE_ENV: &str = "COGNEVA_TODO_SOURCE";
+const LEDGER_ENV: &str = "COGNEVA_TODO_LEDGER";
+
+/// 本机声明文件的相对 HOME 路径：解析地址与读第二行（任务图工作区）用同一段。
+const DECLARATION_REL: &str = ".config/cogneva/todo-ledger";
+
 /// 这台机器上这一本台账在哪。
 pub fn ledger_path() -> Result<PathBuf, String> {
-    let source = std::env::var("COGNEVA_TODO_SOURCE").ok();
-    let ledger = std::env::var("COGNEVA_TODO_LEDGER").ok();
+    let source = std::env::var(SOURCE_ENV).ok();
+    let ledger = std::env::var(LEDGER_ENV).ok();
     let declared = std::env::var("HOME")
         .ok()
-        .map(|h| PathBuf::from(h).join(".config/cogneva/todo-ledger"));
+        .map(|h| PathBuf::from(h).join(DECLARATION_REL));
     resolve_ledger_path(source.as_deref(), ledger.as_deref(), declared.as_deref())
 }
 
@@ -77,7 +85,7 @@ pub const TASK_GRAPH_ENV: &str = "COGNEVA_TODO_TASK_GRAPH";
 fn declaration_file() -> Option<PathBuf> {
     std::env::var("HOME")
         .ok()
-        .map(|home| PathBuf::from(home).join(".config/cogneva/todo-ledger"))
+        .map(|home| PathBuf::from(home).join(DECLARATION_REL))
 }
 
 pub fn declared_task_graph() -> Option<String> {
@@ -103,7 +111,7 @@ pub fn declared_task_graph() -> Option<String> {
 /// 显式地址（测试与夹具）：只有文件，不回落任务图——夹具点了一个不存在的文件时，
 /// 回落到库会把「读不到」静默换成另一本账。
 fn explicit_ledger_file() -> Option<PathBuf> {
-    for var in ["COGNEVA_TODO_SOURCE", "COGNEVA_TODO_LEDGER"] {
+    for var in [SOURCE_ENV, LEDGER_ENV] {
         let Ok(value) = std::env::var(var) else {
             continue;
         };
