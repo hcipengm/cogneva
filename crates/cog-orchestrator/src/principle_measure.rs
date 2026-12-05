@@ -26,7 +26,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use cog_core::{PrincipleDrift, PrincipleOrphan, PrincipleRow};
+use cog_core::{PrincipleOrphan, PrincipleRow};
 
 /// What the host's generator writes in the host column when its registry was
 /// read and holds nothing for this principle.
@@ -636,37 +636,6 @@ pub fn judge(row: &PrincipleRow, declarations: &Declarations) -> Verdict {
     }
 }
 
-/// The rows a pass may measure: the outstanding set less the principles this
-/// pass just found drifted.
-///
-/// A drifted row is one whose carrier's bytes are no longer the bytes it was
-/// measured against, so a verdict written for it now would be a verdict about
-/// the previous text -- the gate may well answer for the old wording and say
-/// nothing about the new one. The drift is reported by name on the pass that
-/// found it, and the row is measured on a later pass, against the text the
-/// account has since been told about.
-pub fn measurable<'a>(
-    rows: &'a [PrincipleRow],
-    drifted: &HashSet<String>,
-) -> Vec<&'a PrincipleRow> {
-    rows.iter()
-        .filter(|row| !drifted.contains(&row.slug))
-        .collect()
-}
-
-/// The annotation one drifted principle is reported with.
-///
-/// By name with both hashes, because the question the reading raises is "did the
-/// gate follow the text", and a count of drifted rows cannot be answered without
-/// looking up what moved. The hashes compared are the row's stored `carrier_sha256`
-/// and the one the reading carried.
-pub fn drift_annotation(drift: &PrincipleDrift) -> String {
-    format!(
-        "{}: carrier_sha256 {} -> {}",
-        drift.slug, drift.was, drift.now
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1020,33 +989,6 @@ mod tests {
         assert_eq!(orphans.len(), 1);
         assert_eq!(orphans[0].slug, "feedback_typo");
         assert_eq!(orphans[0].source, "crates/x/tests/b.rs");
-    }
-
-    /// A drifted row is measured on a later pass, not this one: a verdict written
-    /// now would be about the text the gate was checked against, not the text the
-    /// memory holds.
-    #[test]
-    fn a_drifted_row_is_not_measured_against_a_verdict_it_never_saw() {
-        let rows = vec![
-            row("feedback_x", Some("A_RE")),
-            row("feedback_y", Some("B_RE")),
-        ];
-        let drifted: HashSet<String> = ["feedback_x".to_string()].into_iter().collect();
-        let measurable = measurable(&rows, &drifted);
-        assert_eq!(measurable.len(), 1);
-        assert_eq!(measurable[0].slug, "feedback_y");
-    }
-
-    /// The annotation names the principle and both hashes: a count of drifted
-    /// rows would leave every one of them to be looked up.
-    #[test]
-    fn the_drift_annotation_names_the_principle_and_both_hashes() {
-        let note = drift_annotation(&PrincipleDrift {
-            slug: "feedback_x".into(),
-            was: "aaaa".into(),
-            now: "bbbb".into(),
-        });
-        assert_eq!(note, "feedback_x: carrier_sha256 aaaa -> bbbb");
     }
 
     /// Every reason in the closed set has its own name: two sharing one would be

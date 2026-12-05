@@ -51,8 +51,8 @@ use cog_core::{
 
 use crate::change_measure::CheckTree;
 use crate::principle_measure::{
-    drift_annotation, judge, measurable, platform_declaration_pattern_for, Declarations,
-    DeclaredTwice, UnsettledReason, Verdict, PLATFORM_REGISTRY_SOURCES,
+    judge, platform_declaration_pattern_for, Declarations, DeclaredTwice, UnsettledReason, Verdict,
+    PLATFORM_REGISTRY_SOURCES,
 };
 
 /// This loop's name in the process liveness registry, and the value of
@@ -208,13 +208,9 @@ pub fn spawn_principle_ledger_loop(
                     if !hold.may_act().await {
                         continue;
                     }
-                    // The fold runs first and hands back what drifted, so a row
-                    // whose carrier's bytes just moved is held back from this
-                    // pass's measurement rather than being measured against the
-                    // text the account was carrying until a moment ago.
-                    let drift = fold_pass(&*store).await;
+                    fold_pass(&*store).await;
                     read_pass(&*store, metrics.as_ref()).await;
-                    measure_pass(&*store, &tree, &drift, &mut unsettled).await;
+                    measure_pass(&*store, &tree, &mut unsettled).await;
                 }
             }
         },
@@ -454,53 +450,15 @@ async fn publish_refusals(metrics: Option<&Arc<dyn MetricsBackend>>, rows: &[Pri
     }
 }
 
-/// Fold what has been queued into the account, count what has been refused, and
-/// hand back the principles whose carrier moved.
+/// Count what has been refused and keep the last instant.
 ///
-/// Folding first is what makes a principle appear in the same pass's outstanding
-/// reading; the backlog is read either way, because a backlog that stays non-zero
-/// across passes is the one reading that says the account has not caught up with
-/// what it was told. Neither the fold's failure nor the count's is raised or
-/// retried -- the next pass is the retry, and every pass leaves a line.
-async fn fold_pass(store: &dyn PrincipleLedgerStore) -> HashSet<String> {
-    let mut drifted = HashSet::new();
-    match store.fold_declarations(DECLARATIONS_PER_PASS).await {
-        Ok(fold) if fold.folded == 0 && fold.drifted.is_empty() => {}
-        Ok(fold) => {
-            // By name, with both hashes: the question a drift raises is "did the
-            // gate follow the text", and a count of drifted principles cannot be
-            // answered without going to look up what moved. Said here and not
-            // carried into the measurement, because what the account does about
-            // it is nothing -- no state is written for a drifted row.
-            for drift in &fold.drifted {
-                warn!(
-                    slug = %drift.slug,
-                    "principle ledger: this principle's carrier bytes moved, so this pass does \
-                     not judge it -- {}",
-                    drift_annotation(drift)
-                );
-                drifted.insert(drift.slug.clone());
-            }
-            info!(
-                folded = fold.folded,
-                drifted = fold.drifted.len(),
-                "principle ledger: readings folded into the account"
-            );
-        }
-        Err(e) => warn!(
-            error = %e,
-            "principle ledger: folding the intake failed; nothing entered the account this pass"
-        ),
-    }
-    match store.pending_declarations().await {
-        Ok(0) => {}
-        Ok(pending) => info!(
-            pending,
-            "principle ledger: readings queued and not yet folded"
-        ),
-        Err(e) => warn!(error = %e, "principle ledger: could not read the intake backlog"),
-    }
-
+/// The refusal side is the only intake left: declarations are written straight
+/// into the account by the bundle loader, so there is no queue to fold and no
+/// drift set to hold rows back with -- a reading that moves a column a verdict
+/// was drawn from clears that verdict at write time. Neither a failure nor the
+/// count is raised or retried here: the next pass is the retry, and every pass
+/// leaves a line.
+async fn fold_pass(store: &dyn PrincipleLedgerStore) {
     // The refusal counts. The side that refused work cannot add to the account
     // itself -- a count written by the party it counts is the number this table
     // exists to replace -- so it reports events and this is where they are added
@@ -522,8 +480,6 @@ async fn fold_pass(store: &dyn PrincipleLedgerStore) -> HashSet<String> {
         ),
         Err(e) => warn!(error = %e, "principle ledger: could not read the refusal backlog"),
     }
-
-    drifted
 }
 
 /// Read the platform's own registry out of one revision of the tree.
@@ -621,7 +577,6 @@ fn measurement_of(
 async fn measure_pass(
     store: &dyn PrincipleLedgerStore,
     tree: &CheckTree,
-    drifted: &HashSet<String>,
     unsettled: &mut HashMap<String, UnsettledPrinciple>,
 ) {
     // A row that cannot be settled keeps its `measured_at`, so it holds the head
@@ -654,7 +609,7 @@ async fn measure_pass(
             warn!(
                 why = %why,
                 reason = reason.as_str(),
-                rows = would_judge(&rows, unsettled, Instant::now(), drifted),
+                rows = would_judge(&rows, unsettled, Instant::now()),
                 "principle ledger: the platform's registry could not be read, so nothing was \
                  judged this pass"
             );
@@ -863,12 +818,7 @@ async fn measure_pass(
     let mut by_reason: HashMap<UnsettledReason, usize> = HashMap::new();
     let mut known_unsettled = 0usize;
     let mut considered = 0usize;
-    let mut held_back_for_drift = 0usize;
     for row in &rows {
-        if drifted.contains(&row.slug) {
-            held_back_for_drift += 1;
-            continue;
-        }
         if let Some(known) = unsettled.get(&row.slug) {
             if still_unanswered(known, now) {
                 known_unsettled += 1;
@@ -958,7 +908,6 @@ async fn measure_pass(
         unenforced,
         retired,
         human_only,
-        held_back_for_drift,
         unsettled = %reason_summary(&by_reason),
         already_unsettled = known_unsettled,
         orphan_declarations = ?orphan_declarations,
@@ -972,18 +921,16 @@ async fn measure_pass(
 
 /// How many of these rows a pass would have judged.
 ///
-/// The same rules the loop applies -- a row held back for drift is not judged, a
-/// slug inside its unanswered window is not asked again, and the batch is bounded
+/// The same rules the loop applies -- a slug inside its unanswered window is not
+/// asked again, and the batch is bounded
 /// -- so a count taken when the registry could not be read reports what went
 /// unjudged rather than what was read.
 fn would_judge(
     rows: &[PrincipleRow],
     unsettled: &HashMap<String, UnsettledPrinciple>,
     now: Instant,
-    drifted: &HashSet<String>,
 ) -> usize {
-    measurable(rows, drifted)
-        .into_iter()
+    rows.iter()
         .filter(|row| match unsettled.get(&row.slug) {
             Some(known) => !still_unanswered(known, now),
             None => true,
@@ -1433,17 +1380,6 @@ mod tests {
         assert!(measurement_of(&judged, &verdict, &Declarations::default(), "rev1").is_none());
     }
 
-    /// A drift that is not judged this pass does not count against the pass's
-    /// batch, and the same rows with the drift over are judged.
-    #[test]
-    fn a_drifted_row_is_not_counted_as_one_the_pass_would_judge() {
-        let rows = vec![row("a", Some("A_RE"), None), row("b", Some("B_RE"), None)];
-        let now = Instant::now();
-        let drifted: HashSet<String> = ["a".to_string()].into_iter().collect();
-        assert_eq!(would_judge(&rows, &HashMap::new(), now, &drifted), 1);
-        assert_eq!(would_judge(&rows, &HashMap::new(), now, &HashSet::new()), 2);
-    }
-
     /// What a dead registry left unjudged, counted the way the loop would have
     /// read it: a slug inside its unanswered window is not one this pass was
     /// going to judge, and once that window is up it is.
@@ -1463,11 +1399,8 @@ mod tests {
                 since: now,
             },
         );
-        assert_eq!(would_judge(&rows, &unsettled, now, &HashSet::new()), 2);
-        assert_eq!(
-            would_judge(&rows, &unsettled, now + UNMEASURABLE_RETRY, &HashSet::new()),
-            3
-        );
+        assert_eq!(would_judge(&rows, &unsettled, now), 2);
+        assert_eq!(would_judge(&rows, &unsettled, now + UNMEASURABLE_RETRY), 3);
     }
 
     /// The count is of what a pass judges, not of what it read: past the batch
@@ -1479,7 +1412,7 @@ mod tests {
             .map(|n| row(&format!("feedback_{n}"), Some("A_RE"), None))
             .collect();
         assert_eq!(
-            would_judge(&rows, &HashMap::new(), Instant::now(), &HashSet::new()),
+            would_judge(&rows, &HashMap::new(), Instant::now()),
             MEASUREMENTS_PER_PASS
         );
     }
@@ -1664,12 +1597,6 @@ mod tests {
         async fn declare(&self, _: &[cog_core::PrincipleReading]) -> cog_core::SFResult<usize> {
             unimplemented!()
         }
-        async fn fold_declarations(&self, _: usize) -> cog_core::SFResult<cog_core::PrincipleFold> {
-            unimplemented!()
-        }
-        async fn pending_declarations(&self) -> cog_core::SFResult<u64> {
-            unimplemented!()
-        }
         async fn apply_principle_measurement(
             &self,
             measurement: &PrincipleMeasurement,
@@ -1779,7 +1706,7 @@ mod tests {
         };
 
         let mut unsettled = HashMap::new();
-        measure_pass(&store, &tree, &HashSet::new(), &mut unsettled).await;
+        measure_pass(&store, &tree, &mut unsettled).await;
 
         // The order this file owns: the set is read before the registry, and read
         // again after the re-open.
@@ -1830,7 +1757,7 @@ mod tests {
         };
 
         let mut unsettled = HashMap::new();
-        measure_pass(&store, &tree, &HashSet::new(), &mut unsettled).await;
+        measure_pass(&store, &tree, &mut unsettled).await;
 
         assert_eq!(
             store.human_only.lock().unwrap().as_slice(),
@@ -1862,12 +1789,6 @@ mod tests {
             unimplemented!()
         }
         async fn declare(&self, _: &[cog_core::PrincipleReading]) -> cog_core::SFResult<usize> {
-            unimplemented!()
-        }
-        async fn fold_declarations(&self, _: usize) -> cog_core::SFResult<cog_core::PrincipleFold> {
-            unimplemented!()
-        }
-        async fn pending_declarations(&self) -> cog_core::SFResult<u64> {
             unimplemented!()
         }
         async fn apply_principle_measurement(
@@ -1951,7 +1872,7 @@ mod tests {
         let tree = CheckTree::new(dir.path().join("bare"), "main");
         let store = StarvedStore::default();
 
-        measure_pass(&store, &tree, &HashSet::new(), &mut HashMap::new()).await;
+        measure_pass(&store, &tree, &mut HashMap::new()).await;
 
         // Asked for by slug, because the batch did not carry it.
         assert!(
@@ -2082,12 +2003,6 @@ mod tests {
             unimplemented!()
         }
         async fn declare(&self, _: &[cog_core::PrincipleReading]) -> cog_core::SFResult<usize> {
-            unimplemented!()
-        }
-        async fn fold_declarations(&self, _: usize) -> cog_core::SFResult<cog_core::PrincipleFold> {
-            unimplemented!()
-        }
-        async fn pending_declarations(&self) -> cog_core::SFResult<u64> {
             unimplemented!()
         }
         async fn apply_principle_measurement(

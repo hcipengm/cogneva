@@ -138,6 +138,9 @@ mod a_revised_terminal_needs_a_reason_and_changes_only_its_item_test;
 #[path = "db_pressure_reads_the_limits_the_database_enforces_test.rs"]
 mod db_pressure_reads_the_limits_the_database_enforces_test;
 
+#[path = "a_principle_declaration_is_not_queued_test.rs"]
+mod a_principle_declaration_is_not_queued_test;
+
 #[path = "a_batch_can_be_named_instead_of_being_the_whole_ledger_test.rs"]
 mod a_batch_can_be_named_instead_of_being_the_whole_ledger_test;
 

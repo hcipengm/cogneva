@@ -19,9 +19,9 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
 
 use cog_core::{
-    ChangePriority, PrincipleCensus, PrincipleCheckKind, PrincipleCheckKindCensus, PrincipleDrift,
-    PrincipleFold, PrincipleLedgerStore, PrincipleMeasurement, PrincipleReading, PrincipleRefusal,
-    PrincipleRow, PrincipleState, SFError, SFResult,
+    ChangePriority, PrincipleCensus, PrincipleCheckKind, PrincipleCheckKindCensus,
+    PrincipleLedgerStore, PrincipleMeasurement, PrincipleReading, PrincipleRefusal, PrincipleRow,
+    PrincipleState, SFError, SFResult,
 };
 
 /// Resolve the state and tier words a query template names.
@@ -159,29 +159,6 @@ impl PostgresPrincipleLedgerStore {
         })
     }
 
-    /// A queued reading as callers see it.
-    fn row_to_reading(row: &sqlx::postgres::PgRow) -> Result<PrincipleReading, String> {
-        Ok(PrincipleReading {
-            slug: row.try_get("slug").map_err(|e| format!("slug: {e}"))?,
-            source: row.try_get("source").map_err(|e| format!("source: {e}"))?,
-            lead: row.try_get("lead").map_err(|e| format!("lead: {e}"))?,
-            carrier_path: row
-                .try_get("carrier_path")
-                .map_err(|e| format!("carrier_path: {e}"))?,
-            carrier_sha256: row
-                .try_get("carrier_sha256")
-                .map_err(|e| format!("carrier_sha256: {e}"))?,
-            host_gate: row
-                .try_get("host_gate")
-                .map_err(|e| format!("host_gate: {e}"))?,
-            where_red: row
-                .try_get("where_red")
-                .map_err(|e| format!("where_red: {e}"))?,
-            check_kind: parse_check_kind(row)?,
-            priority: parse_optional_priority(row)?,
-        })
-    }
-
     /// Every row read here goes through the one conversion above, so no two
     /// readers can disagree about what a row means.
     fn entries(rows: Vec<sqlx::postgres::PgRow>) -> SFResult<Vec<PrincipleRow>> {
@@ -197,11 +174,13 @@ impl PostgresPrincipleLedgerStore {
 /// transaction and this write is one statement of it: a version bound to the
 /// pool could only be called outside one, and a fold whose steps run in
 /// separate transactions is a fold that can stop between them.
-async fn write_reading<'e, E>(exec: E, reading: &PrincipleReading) -> SFResult<()>
+/// 写一条读数进账，回答这一行动过没有：同一条语句既用于「声明」（重放安全，
+/// 读回同一个值不算变化），也用于平台自己的读数（每一次都算写入）。
+async fn write_reading<'e, E>(exec: E, reading: &PrincipleReading) -> SFResult<usize>
 where
     E: sqlx::PgExecutor<'e>,
 {
-    sqlx::query(RECORD_READING_SQL)
+    let outcome = sqlx::query(RECORD_READING_SQL)
         .bind(&reading.slug)
         .bind(&reading.lead)
         .bind(&reading.carrier_path)
@@ -213,7 +192,7 @@ where
         .execute(exec)
         .await
         .map_err(|e| SFError::Database(format!("record reading for {}: {e}", reading.slug)))?;
-    Ok(())
+    Ok(outcome.rows_affected() as usize)
 }
 
 #[async_trait]
@@ -222,150 +201,22 @@ impl PrincipleLedgerStore for PostgresPrincipleLedgerStore {
         let mut stored = 0usize;
         for reading in readings {
             check_reading(reading).map_err(SFError::Validation)?;
-            write_reading(&self.pool, reading).await?;
+            let _ = write_reading(&self.pool, reading).await?;
             stored += 1;
         }
         Ok(stored)
     }
 
     async fn declare(&self, readings: &[PrincipleReading]) -> SFResult<usize> {
-        let mut queued = 0usize;
+        // 声明直接写账：签名包是它唯一来源，装载器验过包、核过 sha 之后把每一行
+        // 原样交到这里。没有第二个收件台，也就没有「平台被告知了」与「账上有行」
+        // 之间的那条缝——缝里的东西读者看不见，而看不见的丢失与「本来就没有」同形。
+        let mut moved = 0usize;
         for reading in readings {
             check_reading(reading).map_err(SFError::Validation)?;
-            // 表与事件同一个事务：任一侧写不进去，这一条声明就整条失败，不会
-            // 留下「表领先于流」的中间态。
-            let mut tx =
-                self.pool.begin().await.map_err(|e| {
-                    SFError::Database(format!("begin declare {}: {e}", reading.slug))
-                })?;
-            let outcome = sqlx::query(DECLARE_SQL)
-                .bind(&reading.slug)
-                .bind(&reading.source)
-                .bind(&reading.lead)
-                .bind(&reading.carrier_path)
-                .bind(&reading.carrier_sha256)
-                .bind(&reading.host_gate)
-                .bind(&reading.where_red)
-                .bind(reading.check_kind.map(PrincipleCheckKind::as_str))
-                .bind(reading.priority.map(ChangePriority::as_str))
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| SFError::Database(format!("declare {}: {e}", reading.slug)))?;
-            // A reading that says what the queued one already says matches the
-            // conflict clause's `WHERE` and writes no row; one that says
-            // something different writes its row and counts here. Counting the
-            // statement rather than the batch is what makes "how many were
-            // queued or re-queued" answerable, and the `WHERE` is what keeps
-            // that number meaning something rather than counting every re-push.
-            let changed = outcome.rows_affected() as usize;
-            // 声明不是发生：投影行由签名包装载器写，流上不再有第二份副本。
-            tx.commit()
-                .await
-                .map_err(|e| SFError::Database(format!("commit declare {}: {e}", reading.slug)))?;
-            queued += changed;
+            moved += write_reading(&self.pool, reading).await?;
         }
-        Ok(queued)
-    }
-
-    async fn fold_declarations(&self, limit: usize) -> SFResult<PrincipleFold> {
-        // Everything from taking the batch to marking the readings folded rides
-        // in one transaction, for two reasons. The drift reading: the writes are
-        // idempotent, so repeating them costs nothing, but the *difference* is
-        // not, because this fold replaces the hash it compares against -- run in
-        // separate transactions and interrupted in between, the next pass reads a
-        // stored hash that the interrupted pass already overwrote, finds no
-        // difference, and the fact that this rule's text moved away from what its
-        // gate was measured against is never said by anything. And the taking
-        // itself: `folded_at IS NULL` is a look, not a reservation, so two
-        // folders reading it at once match the same rows and the slower one can
-        // write its reading over the newer one and mark it folded. `FOR UPDATE
-        // SKIP LOCKED` in `FOLD_SELECT_SQL` turns the read into a claim, and a
-        // claim is only worth anything inside the transaction that spends it.
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| SFError::Database(format!("open the fold: {e}")))?;
-
-        let rows = sqlx::query(FOLD_SELECT_SQL)
-            .bind(limit as i64)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| SFError::Database(format!("read readings to fold: {e}")))?;
-        let readings: Vec<PrincipleReading> = rows
-            .iter()
-            .map(|row| Self::row_to_reading(row).map_err(SFError::Database))
-            .collect::<SFResult<_>>()?;
-        if readings.is_empty() {
-            return Ok(PrincipleFold::default());
-        }
-
-        // What the account already holds for these slugs, read before anything
-        // is written: the carrier hash whose difference from the pushed one is
-        // the drift reading, and which the write below is about to replace.
-        let slugs: Vec<String> = readings.iter().map(|r| r.slug.clone()).collect();
-        let held: Vec<(String, Option<String>)> = sqlx::query(HELD_HASHES_SQL)
-            .bind(&slugs)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| SFError::Database(format!("read carrier hashes: {e}")))?
-            .iter()
-            .map(|row| {
-                Ok((
-                    row.try_get("slug").map_err(|e| format!("slug: {e}"))?,
-                    row.try_get("carrier_sha256")
-                        .map_err(|e| format!("carrier_sha256: {e}"))?,
-                ))
-            })
-            .collect::<Result<Vec<_>, String>>()
-            .map_err(SFError::Database)?;
-        let held: std::collections::HashMap<String, Option<String>> = held.into_iter().collect();
-
-        let drifted: Vec<PrincipleDrift> = readings
-            .iter()
-            .filter_map(|reading| {
-                let was = held.get(&reading.slug).cloned().flatten()?;
-                let now = reading.carrier_sha256.clone()?;
-                (was != now).then(|| PrincipleDrift {
-                    slug: reading.slug.clone(),
-                    was,
-                    now,
-                })
-            })
-            .collect();
-
-        // The account first, the marks second: the other order would drop a
-        // principle for as long as the marks live, and nothing would say so.
-        for reading in &readings {
-            write_reading(&mut *tx, reading).await?;
-        }
-
-        let mut folded = 0usize;
-        for reading in &readings {
-            let outcome = sqlx::query(FOLD_MARK_SQL)
-                .bind(&reading.slug)
-                .bind(&reading.source)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| SFError::Database(format!("mark {} folded: {e}", reading.slug)))?;
-            folded += outcome.rows_affected() as usize;
-        }
-
-        tx.commit()
-            .await
-            .map_err(|e| SFError::Database(format!("commit the fold: {e}")))?;
-        Ok(PrincipleFold { folded, drifted })
-    }
-
-    async fn pending_declarations(&self) -> SFResult<u64> {
-        let row = sqlx::query(PENDING_SQL)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(|e| SFError::Database(format!("count unfolded readings: {e}")))?;
-        let count: i64 = row
-            .try_get("n")
-            .map_err(|e| SFError::Database(e.to_string()))?;
-        Ok(count.max(0) as u64)
+        Ok(moved)
     }
 
     async fn apply_principle_measurement(
@@ -957,106 +808,21 @@ ON CONFLICT (slug) DO UPDATE SET
     state = CASE WHEN COALESCE(EXCLUDED.host_gate, principle_ledger.host_gate) \
             IS DISTINCT FROM principle_ledger.host_gate \
         OR EXCLUDED.check_kind IS DISTINCT FROM principle_ledger.check_kind \
+        OR COALESCE(EXCLUDED.carrier_sha256, principle_ledger.carrier_sha256) \
+            IS DISTINCT FROM principle_ledger.carrier_sha256 \
         THEN NULL ELSE principle_ledger.state END, \
     measured_at = CASE WHEN COALESCE(EXCLUDED.host_gate, principle_ledger.host_gate) \
             IS DISTINCT FROM principle_ledger.host_gate \
         OR EXCLUDED.check_kind IS DISTINCT FROM principle_ledger.check_kind \
-        THEN NULL ELSE principle_ledger.measured_at END";
-
-/// Queue a reading, or re-queue the one already there when the reading would
-/// actually change it.
-///
-/// Not `DO NOTHING`, which this used to be. The rule it was standing on -- "a
-/// source that wants to say something different pushes again with a new source,
-/// or withdraws and re-declares" -- described two moves this table has no way to
-/// make. The source is a constant in the pusher, so a re-push cannot be a new
-/// one; there is no withdrawal statement anywhere. What `DO NOTHING` did instead
-/// was freeze each `(slug, source)` at whatever the **first** reading said, and a
-/// reading taken before a column existed, or by a reader that could not yet see a
-/// field, says `NULL` for it. A NULL is a value here, so the corrected reading
-/// that arrived later matched the key, hit `DO NOTHING`, and was dropped while
-/// the pass still reported success. Nothing in the account could ever say
-/// otherwise: a row that cannot be re-read is a row that is frozen.
-///
-/// `WHERE ... IS DISTINCT FROM` is what keeps the re-queue from becoming a
-/// livelock: without it every pass over the corpus would re-queue all of it,
-/// resetting `folded_at` on rows whose values did not move, and the fold -- which
-/// reads a bounded batch per tick -- would never catch up. It compares the values
-/// the `SET` would produce, not the raw incoming ones, because a field the
-/// reading carries nothing for keeps what is stored: comparing the incoming
-/// `NULL` against a stored value would call that a change, re-queue it, write the
-/// same row, and do the same thing again on the next pass.
-///
-/// The `COALESCE` half is not new and is what the account's own reading path
-/// already does: a source that knows nothing about a field is not a source that
-/// found the field empty, so it may not clear it. `check_kind` is the one column
-/// that keeps no `COALESCE`, for the reason spelled out on
-/// [`RECORD_READING_SQL`]: its empty value is a value the account has a meaning
-/// for, so a merge that preserved the stored tier would leave "no tier declared"
-/// unsayable in both copies of this rule.
-const DECLARE_SQL: &str = "\
-INSERT INTO principle_ledger_declared (slug, source, lead, carrier_path, carrier_sha256, host_gate, \
-where_red, check_kind, priority)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-ON CONFLICT (slug, source) DO UPDATE SET
-    lead = COALESCE(EXCLUDED.lead, principle_ledger_declared.lead),
-    carrier_path = COALESCE(EXCLUDED.carrier_path, principle_ledger_declared.carrier_path),
-    carrier_sha256 = COALESCE(EXCLUDED.carrier_sha256, principle_ledger_declared.carrier_sha256),
-    host_gate = COALESCE(EXCLUDED.host_gate, principle_ledger_declared.host_gate),
-    where_red = COALESCE(EXCLUDED.where_red, principle_ledger_declared.where_red),
-    check_kind = EXCLUDED.check_kind,
-    priority = COALESCE(EXCLUDED.priority, principle_ledger_declared.priority),
-    declared_at = now(),
-    folded_at = NULL
-WHERE (COALESCE(EXCLUDED.lead, principle_ledger_declared.lead),
-       COALESCE(EXCLUDED.carrier_path, principle_ledger_declared.carrier_path),
-       COALESCE(EXCLUDED.carrier_sha256, principle_ledger_declared.carrier_sha256),
-       COALESCE(EXCLUDED.host_gate, principle_ledger_declared.host_gate),
-       COALESCE(EXCLUDED.where_red, principle_ledger_declared.where_red),
-       EXCLUDED.check_kind,
-       COALESCE(EXCLUDED.priority, principle_ledger_declared.priority))
-  IS DISTINCT FROM
-      (principle_ledger_declared.lead, principle_ledger_declared.carrier_path,
-       principle_ledger_declared.carrier_sha256, principle_ledger_declared.host_gate,
-       principle_ledger_declared.where_red, principle_ledger_declared.check_kind,
-       principle_ledger_declared.priority)";
-
-/// The readings one fold takes, oldest first, claimed as they are read.
-///
-/// The slug breaks ties on `declared_at` because a batch queued in one statement
-/// shares a timestamp, and without the tiebreak which of them a half-full fold
-/// takes would follow whatever order the scan returned -- a different set on the
-/// next run, and a different one again on the other dialect.
-///
-/// `FOR UPDATE SKIP LOCKED` is what makes this a claim rather than a look: two
-/// folders reading `folded_at IS NULL` at once both match the same rows, and the
-/// slower one can then write its older reading over the newer one and mark the
-/// row folded, leaving the account citing text the carrier no longer holds with
-/// every reading green. Locking the rows inside the transaction that writes and
-/// marks them makes the second folder skip them instead.
-const FOLD_SELECT_SQL: &str = "\
-SELECT slug, source, lead, carrier_path, carrier_sha256, host_gate, where_red, check_kind, priority
-FROM principle_ledger_declared
-WHERE folded_at IS NULL
-ORDER BY declared_at ASC, slug ASC, source ASC
-LIMIT $1
-FOR UPDATE SKIP LOCKED";
-
-/// What the account holds for the slugs one fold is about to write.
-const HELD_HASHES_SQL: &str = "\
-SELECT slug, carrier_sha256 FROM principle_ledger WHERE slug = ANY($1)";
-
-/// Mark one reading folded, and only if it is still unfolded.
-///
-/// The `folded_at IS NULL` guard is what keeps the stamp a statement about this
-/// fold rather than an overwrite: it can be run again without moving a time that
-/// an earlier fold set.
-const FOLD_MARK_SQL: &str = "\
-UPDATE principle_ledger_declared SET folded_at = now()
-WHERE folded_at IS NULL AND slug = $1 AND source = $2";
-
-const PENDING_SQL: &str = "\
-SELECT count(*) AS n FROM principle_ledger_declared WHERE folded_at IS NULL";
+        OR COALESCE(EXCLUDED.carrier_sha256, principle_ledger.carrier_sha256) \
+            IS DISTINCT FROM principle_ledger.carrier_sha256 \
+        THEN NULL ELSE principle_ledger.measured_at END, \
+    measured_rev = CASE WHEN COALESCE(EXCLUDED.host_gate, principle_ledger.host_gate) \
+            IS DISTINCT FROM principle_ledger.host_gate \
+        OR EXCLUDED.check_kind IS DISTINCT FROM principle_ledger.check_kind \
+        OR COALESCE(EXCLUDED.carrier_sha256, principle_ledger.carrier_sha256) \
+            IS DISTINCT FROM principle_ledger.carrier_sha256 \
+        THEN NULL ELSE principle_ledger.measured_rev END";
 
 /// Write one measurement, with both times taken from the database clock.
 ///

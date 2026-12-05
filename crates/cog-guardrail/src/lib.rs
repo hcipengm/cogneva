@@ -494,12 +494,6 @@ mod tests {
         async fn declare(&self, _: &[cog_core::PrincipleReading]) -> cog_core::SFResult<usize> {
             unimplemented!()
         }
-        async fn fold_declarations(&self, _: usize) -> cog_core::SFResult<cog_core::PrincipleFold> {
-            unimplemented!()
-        }
-        async fn pending_declarations(&self) -> cog_core::SFResult<u64> {
-            unimplemented!()
-        }
         async fn apply_principle_measurement(
             &self,
             _: &cog_core::PrincipleMeasurement,

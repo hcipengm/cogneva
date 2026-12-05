@@ -84,7 +84,7 @@ async fn store() -> (PostgresPrincipleLedgerStore, PgPool, String) {
     // debris from an earlier run takes the head of the set and reddens cases
     // that are themselves sound. Clearing this probe's prefix at setup makes a
     // rerun mean what a first run meant.
-    for table in ["principle_ledger", "principle_ledger_declared"] {
+    for table in ["principle_ledger"] {
         sqlx::query(&format!(
             "DELETE FROM {table} WHERE slug LIKE 'probe-principle-outstanding:%'"
         ))
@@ -126,16 +126,10 @@ async fn file(
         .map(|i| format!("{marker}/{label}-{i:03}"))
         .collect();
     let readings: Vec<PrincipleReading> = slugs.iter().map(|s| reading(s, tier)).collect();
-    store.declare(&readings).await.expect("queue the readings");
-    for _ in 0..4 {
-        let fold = store
-            .fold_declarations(PASS_BOUND * 2)
-            .await
-            .expect("fold the queue");
-        if fold.folded == 0 {
-            break;
-        }
-    }
+    store
+        .declare(&readings)
+        .await
+        .expect("write the readings into the account");
     slugs
 }
 
@@ -250,16 +244,7 @@ async fn push(store: &PostgresPrincipleLedgerStore, one: &PrincipleReading) {
     store
         .declare(std::slice::from_ref(one))
         .await
-        .expect("queue the reading");
-    for _ in 0..4 {
-        let fold = store
-            .fold_declarations(PASS_BOUND * 2)
-            .await
-            .expect("fold the queue");
-        if fold.folded == 0 {
-            break;
-        }
-    }
+        .expect("write the reading into the account");
 }
 
 /// A host gate the fold writes re-opens the row a look had already answered.
@@ -532,16 +517,10 @@ async fn file_with_gate(
     let slug = format!("{marker}/{label}");
     let mut row = reading(&slug, tier);
     row.host_gate = Some(host_gate.to_string());
-    store.declare(&[row]).await.expect("queue the reading");
-    for _ in 0..4 {
-        let fold = store
-            .fold_declarations(PASS_BOUND * 2)
-            .await
-            .expect("fold the queue");
-        if fold.folded == 0 {
-            break;
-        }
-    }
+    store
+        .declare(&[row])
+        .await
+        .expect("write the reading into the account");
     slug
 }
 
@@ -744,16 +723,7 @@ async fn a_stamped_held_row_whose_host_column_names_a_gate_is_asked_again() {
     store
         .declare(&[gated_reading, ungated_reading])
         .await
-        .expect("queue the readings");
-    for _ in 0..4 {
-        let fold = store
-            .fold_declarations(PASS_BOUND * 2)
-            .await
-            .expect("fold the queue");
-        if fold.folded == 0 {
-            break;
-        }
-    }
+        .expect("write the readings into the account");
 
     // The shape the verdict used to leave behind: both rows looked at, stamped,
     // state empty, and one of them still naming a gate.

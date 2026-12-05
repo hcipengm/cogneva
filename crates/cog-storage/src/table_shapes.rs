@@ -315,12 +315,6 @@ pub const MUTABLE_TABLES: &[DeclaredTable] = &[
         },
     },
     DeclaredTable {
-        table: "principle_ledger_declared",
-        shape: TableShape::Document {
-            why: "签名密封包是正本：装载器验签、核 sha256 之后把它物化成这一行；表删了就从包里重新装载，事件流上没有也不该有这条声明，所以它没有流重建路线",
-        },
-    },
-    DeclaredTable {
         table: "principle_refusals",
         shape: TableShape::Document {
             why: "拒绝计数：同一条原则被拒绝一次就把 `count` 加一，行的意义就是那个累加值。\
@@ -912,12 +906,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         class: CensusClass::Projection {
             rebuild: "rebuild_principle_states",
             rebuilt_from: "由 `principle_judged` 事件重建",
-        },
-    },
-    CensusRow {
-        table: "principle_ledger_declared",
-        class: CensusClass::Document {
-            source: "签名密封包（memory/<slug>.md → build-principles-bundle.py → 备份包／对象存储）",
         },
     },
     CensusRow {

@@ -96,9 +96,9 @@ async fn declare_bundle(bundle: &PrincipleBundle) {
     let store = cog_storage::PostgresPrincipleLedgerStore::new(pool);
     let readings = readings_from_bundle(bundle);
     match store.declare(&readings).await {
-        Ok(queued) => tracing::info!(
+        Ok(moved) => tracing::info!(
             principles = readings.len(),
-            queued,
+            moved,
             "principle bundle declared"
         ),
         Err(error) => {
