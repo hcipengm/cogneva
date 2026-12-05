@@ -415,6 +415,30 @@ pub fn k3s_qos_config_yaml(qos: &NodeQos) -> String {
     )
 }
 
+/// Render the K3s config file for a node that joins an existing server.
+///
+/// `node-ip` and `flannel-iface` are written only when the caller knows them.
+/// A node with more than one interface (a VPN plus the physical LAN) otherwise
+/// joins with whichever address the installer picks; every later change of that
+/// address drags the node's registration and its pod subnet with it. The join
+/// path takes both from the declaration so the node lands on the network it was
+/// added for.
+pub fn k3s_agent_config_yaml(
+    server: &str,
+    token: &str,
+    node_ip: Option<&str>,
+    flannel_iface: Option<&str>,
+) -> String {
+    let mut out = format!("server: \"{server}\"\ntoken: \"{token}\"\n");
+    if let Some(ip) = node_ip {
+        out.push_str(&format!("node-ip: \"{ip}\"\n"));
+    }
+    if let Some(iface) = flannel_iface {
+        out.push_str(&format!("flannel-iface: \"{iface}\"\n"));
+    }
+    out
+}
+
 /// Where the drop-in that carries this node's disk writeback watermarks lands.
 ///
 /// `/etc/sysctl.d` rather than a line in `/etc/sysctl.conf`, because the number
@@ -1251,6 +1275,26 @@ mod tests {
         // the first start, so a stray key here is a node that never comes up.
         assert_eq!(yaml.lines().filter(|l| !l.starts_with("  - ")).count(), 1);
         assert!(yaml.starts_with("kubelet-arg:\n"));
+    }
+
+    #[test]
+    fn a_join_config_carries_the_network_the_node_was_declared_with() {
+        let yaml = k3s_agent_config_yaml(
+            "https://10.126.126.1:6443",
+            "K10abc::server:def",
+            Some("192.168.31.34"),
+            Some("eno1np2"),
+        );
+        assert!(yaml.contains("server: \"https://10.126.126.1:6443\""));
+        assert!(yaml.contains("token: \"K10abc::server:def\""));
+        assert!(yaml.contains("node-ip: \"192.168.31.34\""));
+        assert!(yaml.contains("flannel-iface: \"eno1np2\""));
+        // Undeclared network: neither key is written, so the installer keeps
+        // deciding the address instead of being handed an empty one.
+        let bare = k3s_agent_config_yaml("https://10.126.126.1:6443", "t", None, None);
+        assert!(!bare.contains("node-ip"));
+        assert!(!bare.contains("flannel-iface"));
+        assert_eq!(bare.lines().count(), 2);
     }
 
     #[test]

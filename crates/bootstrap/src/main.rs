@@ -625,6 +625,118 @@ async fn write_node_io_sysctl_dropin(
     Ok(())
 }
 
+/// The `join` subcommand: add this machine to an existing K3s server as an
+/// agent.
+///
+/// The node runs this itself (cloud-init or first boot), so the server needs
+/// no SSH path to it and the node needs no cluster credentials: the join
+/// parameters are the two values the server already publishes for agents
+/// (`COGNEVA_JOIN_SERVER` / `COGNEVA_JOIN_TOKEN`), plus the network this node
+/// was declared with (`COGNEVA_NODE_IP` / `COGNEVA_FLANNEL_IFACE`). Without the
+/// latter a node with several interfaces joins with whichever address the
+/// installer picks, and every later change of that address drags the node's
+/// registration and pod subnet with it.
+///
+/// Idempotent: an agent already active against the same server is left alone --
+/// K3s reads `config.yaml` once at start, so rewriting it under a running agent
+/// would leave the file and the process disagreeing until the next restart.
+async fn join_cluster() -> Result<()> {
+    let server = std::env::var("COGNEVA_JOIN_SERVER")
+        .context("join 需要 COGNEVA_JOIN_SERVER（例如 https://10.126.126.1:6443）")?;
+    let token = match std::env::var("COGNEVA_JOIN_TOKEN") {
+        Ok(t) => t,
+        Err(_) => {
+            let path = std::env::var("COGNEVA_JOIN_TOKEN_FILE")
+                .unwrap_or_else(|_| "/var/lib/rancher/k3s/server/node-token".into());
+            std::fs::read_to_string(&path)
+                .with_context(|| format!("join 需要 COGNEVA_JOIN_TOKEN，或从 {path} 读到 token"))?
+                .trim()
+                .to_string()
+        }
+    };
+    let node_ip = std::env::var("COGNEVA_NODE_IP").ok();
+    let iface = std::env::var("COGNEVA_FLANNEL_IFACE").ok();
+
+    if let Ok(existing) = std::fs::read_to_string(K3S_CONFIG_PATH) {
+        if existing.contains(&format!("server: \"{server}\"")) {
+            let active = Command::new("systemctl")
+                .args(["is-active", "k3s-agent"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .await
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if active {
+                info!("已在 {server} 的集群中（k3s-agent active），跳过");
+                return Ok(());
+            }
+        }
+        std::fs::copy(K3S_CONFIG_PATH, format!("{K3S_CONFIG_PATH}.bak-join"))
+            .with_context(|| format!("备份 {K3S_CONFIG_PATH} 失败"))?;
+    }
+
+    if let Some(dir) = Path::new(K3S_CONFIG_PATH).parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(
+        K3S_CONFIG_PATH,
+        cogneva_bootstrap::k3s_agent_config_yaml(
+            &server,
+            &token,
+            node_ip.as_deref(),
+            iface.as_deref(),
+        ),
+    )?;
+    info!(
+        "已写 agent 配置（server={server}, node-ip={node_ip:?}, flannel-iface={iface:?}）→ {K3S_CONFIG_PATH}"
+    );
+
+    if cn_mirror() {
+        std::fs::write("/etc/rancher/k3s/registries.yaml", k3s_registries_yaml())?;
+        info!("已写 docker.io 镜像站配置 → /etc/rancher/k3s/registries.yaml");
+    }
+
+    // The agent's version must match the server's. Join has no kubectl to ask
+    // the server, so the caller passes it when it knows it; without it the
+    // install script picks the latest stable, which can be newer than the
+    // server and violate the version skew policy.
+    let version_env = match std::env::var("COGNEVA_K3S_VERSION") {
+        Ok(v) => format!(" INSTALL_K3S_VERSION={v}"),
+        Err(_) => {
+            warn!("未设置 COGNEVA_K3S_VERSION：agent 按安装脚本默认版本安装，可能与 server 不一致");
+            String::new()
+        }
+    };
+    let script_url = if cn_mirror() {
+        K3S_INSTALL_SH_CN
+    } else {
+        K3S_INSTALL_SH_INTL
+    };
+    let mirror_env = if cn_mirror() {
+        "INSTALL_K3S_MIRROR=cn "
+    } else {
+        ""
+    };
+    let download = format!(
+        "curl -fsSL --connect-timeout 15 --speed-limit 1 --speed-time 60 --retry 2 -o /tmp/cogneva-k3s-install.sh {script_url}"
+    );
+    run("sh", &["-c", &download]).await?;
+    run(
+        "sh",
+        &[
+            "-c",
+            &format!(
+                "{mirror_env}K3S_URL={server} K3S_TOKEN={token}{version_env} sh /tmp/cogneva-k3s-install.sh"
+            ),
+        ],
+    )
+    .await?;
+    info!("agent 安装完成，已加入 {server}");
+    Ok(())
+}
+
 /// The `node-io` subcommand: derive this host's writeback watermarks from the
 /// reading handed over in the environment and write the drop-in, installing
 /// nothing.
@@ -4415,7 +4527,10 @@ async fn main() -> Result<()> {
             println!("cogneva-bootstrap {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
-        cli::Command::Run | cli::Command::NodeIo | cli::Command::Governance => {}
+        cli::Command::Run
+        | cli::Command::NodeIo
+        | cli::Command::Governance
+        | cli::Command::Join => {}
     }
 
     tracing_subscriber::fmt()
@@ -4428,6 +4543,13 @@ async fn main() -> Result<()> {
     // 探测、K3s 安装后的等待、`governance` 的 apply 都读同一个位置，晚一处就只
     // 有那一处失败，而报错会指到「集群没起来」上。
     adopt_k3s_kubeconfig();
+
+    // `join` is the agent side of adding a node. It writes the agent config and
+    // runs the installer, and stops here: before the asset unpacking below and
+    // before anything that reads or provisions a cluster from this machine.
+    if command == cli::Command::Join {
+        return join_cluster().await;
+    }
 
     // `node-io` touches exactly one file and installs nothing, so it stops here:
     // before the asset unpacking below (which writes a work directory) and

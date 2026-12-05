@@ -37,6 +37,14 @@ pub enum Command {
     /// It takes the number from the rendered artifacts rather than from any
     /// environment variable, so what lands is the tree's own copy.
     Governance,
+    /// Join an existing K3s server as an agent, installing nothing else.
+    ///
+    /// The node runs this itself (cloud-init or first boot), so the server
+    /// needs no SSH path to it and the node needs no cluster credentials:
+    /// `COGNEVA_JOIN_SERVER` + `COGNEVA_JOIN_TOKEN` are what the server
+    /// already publishes for agents, and `COGNEVA_NODE_IP` /
+    /// `COGNEVA_FLANNEL_IFACE` are the network this node was declared with.
+    Join,
     Help,
     Version,
 }
@@ -56,6 +64,7 @@ Cogneva 元启动引导器
     cogneva-bootstrap [选项]
     cogneva-bootstrap node-io     只用环境变量重写宿主脏页水位，不安装任何东西
     cogneva-bootstrap governance  把渲染产物里的 ResourceQuota/LimitRange apply 到集群
+    cogneva-bootstrap join        以 agent 身份加入已有 K3s server（新节点自己执行）
 
 不带选项即开始安装。安装参数一律经环境变量传入，不认参数即拒绝执行：
 
@@ -120,6 +129,8 @@ impl Command {
             Some("node-io") => Err(args[1].clone()),
             Some("governance") if args.len() == 1 => Ok(Self::Governance),
             Some("governance") => Err(args[1].clone()),
+            Some("join") if args.len() == 1 => Ok(Self::Join),
+            Some("join") => Err(args[1].clone()),
             Some(first) => Err(first.to_string()),
         }
     }
@@ -157,6 +168,9 @@ mod tests {
         assert_eq!(parse(&["node-io", "/etc/x"]), Err("/etc/x".into()));
         // Near miss, same rule as the flags below.
         assert_eq!(parse(&["node-ios"]), Err("node-ios".into()));
+        // The join subcommand has the same shape: one word, environment in.
+        assert_eq!(parse(&["join"]), Ok(Command::Join));
+        assert_eq!(parse(&["join", "x"]), Err("x".into()));
     }
 
     #[test]
