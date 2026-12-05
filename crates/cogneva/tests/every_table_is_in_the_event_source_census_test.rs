@@ -24,15 +24,44 @@ use cog_storage::table_shapes::{CensusClass, TABLE_CENSUS};
 /// 于是新表必须先回答「它属于三类里的哪一类」。
 const LEGACY_BUDGET: usize = 78;
 
-/// 迁移与 store 的 DDL 里建的每一张表。
+/// 一份迁移里被删掉的表：`DROP TABLE [IF EXISTS] <name>`。
+///
+/// 按迁移顺序在「建了哪些表」上做减法。只读建表不看删表时，一张被后来的迁移
+/// 退役的表永远读作「建在库里」，于是它要么被迫留在普查名单里冒充一张还活着的
+/// 表，要么让这道门永远红着——两种都把「当前 DDL 里有什么」读错了。
+fn dropped_tables(text: &str) -> Vec<String> {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with("--"))
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix("DROP TABLE")?;
+            let rest = match rest.trim_start().strip_prefix("IF EXISTS") {
+                Some(rest) => rest,
+                None => rest.trim_start(),
+            };
+            let name = rest
+                .trim_start()
+                .split(|c: char| c.is_whitespace() || c == ';')
+                .next()?;
+            (!name.is_empty()).then(|| name.trim_matches('"').to_string())
+        })
+        .collect()
+}
+
+/// 迁移与 store 的 DDL 里建的每一张表，减去后来迁移删掉的。
 fn ddl_tables() -> BTreeSet<String> {
     let root = repo_root();
     let mut found = BTreeSet::new();
-    for path in up_migrations(&root) {
+    // 迁移必须按版本顺序应用：删表要在建表之后才算数，而 `walk` 给的是目录顺序。
+    let mut migrations = up_migrations(&root);
+    migrations.sort();
+    for path in migrations {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
         found.extend(tables_in(&text).into_keys());
+        for table in dropped_tables(&text) {
+            found.remove(&table);
+        }
     }
     for (_, text) in production_texts(&root) {
         // 只读产出那一半：`#[cfg(test)]` 之后的夹具建表不是产品建的表。
