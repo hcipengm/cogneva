@@ -1645,6 +1645,12 @@ impl ConversationTurn for PlatformConversation {
                         }
                         let events = cog_core::intent_triaged_events(
                             std::slice::from_ref(&identity),
+                            if task_id.is_empty() { "talk" } else { "task" },
+                            if task_id.is_empty() {
+                                "这一轮把它读成只是话，没有派活"
+                            } else {
+                                "这一轮已把它派成任务"
+                            },
                             &task_id,
                             actor,
                             chrono::Utc::now(),
@@ -4473,7 +4479,7 @@ mod tests {
         assert_eq!(mine["terminal"], "b 收好了", "三格随行交，不塞进 input");
         assert_eq!(
             mine["terminal"], "b 收好了",
-            "验收就是这一条的终态：没有它门会以 terminal_required 拒收"
+            "验收就是这一条的终态：没有它会作为缺终态的未落任务落库"
         );
         assert_eq!(
             mine["action_planner_meta"]["verified"], true,

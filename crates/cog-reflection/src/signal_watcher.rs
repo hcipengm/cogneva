@@ -2118,6 +2118,8 @@ async fn tick(
                             batch.iter().map(|intent| intent.event_id.clone()).collect();
                         let events = cog_core::intent_triaged_events(
                             &arrivals,
+                            "task",
+                            "这一批信号已经派成任务",
                             &task_id,
                             "signal-watcher",
                             chrono::Utc::now(),

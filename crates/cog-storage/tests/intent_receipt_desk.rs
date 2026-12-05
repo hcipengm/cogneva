@@ -77,6 +77,8 @@ async fn an_intent_stops_being_undispatched_once_a_task_carries_its_identity() {
     // 派活：一条因果指向这条到达的事实把它从收件台拿走。
     for event in cog_core::intent_triaged_events(
         std::slice::from_ref(&arrival),
+        "task",
+        "派成了活",
         "task-1",
         "conversation",
         chrono::Utc::now(),
@@ -104,6 +106,8 @@ async fn an_intent_stops_being_undispatched_once_a_task_carries_its_identity() {
 
     for event in cog_core::intent_triaged_events(
         std::slice::from_ref(&other_arrival),
+        "talk",
+        "只是话",
         "",
         "watcher",
         chrono::Utc::now(),

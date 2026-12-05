@@ -658,24 +658,23 @@ fn submitted_tasks(
         // needed" claim.
         if req.intent_kind != IntentKind::Task {
             task.action_planner_meta = None;
-        } else if task
-            .action_planner_meta
-            .as_ref()
-            .is_some_and(|meta| meta.verified)
-            && task.terminal.trim().is_empty()
-        {
-            // 这一行不经过分解，没有别人会替它说「做完是什么」；没有终态就入队，
-            // 它在板上停到永远，提交者读到的却是一条受理。
-            return Err(ApiError::bad_request(format!(
-                "task {} is submitted as verified, so no planner runs on it and nothing else \
-                 will state what done means; put that statement in `terminal`",
-                task.id
-            ))
-            .with_code("terminal_required"));
-        } else if let Some(meta) = task.action_planner_meta.as_mut() {
-            meta.version = None;
-            meta.note = Some("Plan: the submission as written (verified by the submitter)".into());
-            meta.timestamp = Some(chrono::Utc::now());
+        } else {
+            // 宁多毋漏：缺终态不是拒收——这一行照落，记下缺的是什么，发现环按
+            // 「终态在不在」把它捡起来。拒收会让一件真活在世界里消失。
+            if task
+                .action_planner_meta
+                .as_ref()
+                .is_some_and(|meta| meta.verified)
+                && !task.states_how_it_ends()
+            {
+                task.note_missing_terminal();
+            }
+            if let Some(meta) = task.action_planner_meta.as_mut() {
+                meta.version = None;
+                meta.note =
+                    Some("Plan: the submission as written (verified by the submitter)".into());
+                meta.timestamp = Some(chrono::Utc::now());
+            }
         }
         // 请求体里自带的交付记录先丢掉：那一格是服务端写的，里面有「谁说的」。
         if let Some(fields) = task.input.as_object_mut() {
@@ -3085,9 +3084,10 @@ mod tests {
         );
     }
 
-    /// 一条直注行说不出终态就在门口被拒：没有别人会替它说「做完是什么」。
+    /// 一条直注行说不出终态仍要落：宁多毋漏，原因记在 `gap` 上，发现环按
+    /// 「终态在不在」把它捡起来。
     #[test]
-    fn a_verified_row_without_a_terminal_is_refused_at_the_door() {
+    fn a_verified_row_without_a_terminal_lands_with_the_reason() {
         let submission = |items: Vec<Task>| CreateTaskRequest {
             tasks: Some(items),
             workspace_id: "ws".into(),
@@ -3098,10 +3098,14 @@ mod tests {
         assert!(submitted_tasks(&submission(vec![stated]), "g", None).is_ok());
         let mut silent = task_item("silent-1", Some(true));
         silent.terminal.clear();
-        assert!(
-            submitted_tasks(&submission(vec![silent]), "g", None).is_err(),
-            "没有终态的直注行不该被收下"
-        );
+        let tasks =
+            submitted_tasks(&submission(vec![silent]), "g", None).expect("缺终态的行照落，不拒收");
+        let row = tasks
+            .iter()
+            .find(|task| task.id == "silent-1")
+            .expect("row");
+        assert!(row.terminal.is_empty());
+        assert!(row.gap.contains("缺终态"), "缺什么要写在行上：{}", row.gap);
     }
 
     /// 提交人跟着任务行走，而且只从令牌来。

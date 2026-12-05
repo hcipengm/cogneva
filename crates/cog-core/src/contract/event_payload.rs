@@ -199,7 +199,11 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         kind: "intent_triaged",
         step: "triaged",
         version: 1,
-        fields: &[("task_id", "接手的那条待办；空串是「只是话」")],
+        fields: &[
+            ("decision", "task / talk"),
+            ("reason", "判成哪一种的理由；必填"),
+            ("task_id", "接手的那条待办；talk 时为空"),
+        ],
     },
     PayloadField {
         kind: "message_sent",

@@ -1342,6 +1342,26 @@ impl Task {
         !self.terminal.trim().is_empty()
     }
 
+    /// 缺终态不是「不是任务」：把它记成一句缺什么，行照落。
+    ///
+    /// 宁多毋漏：写不出终态的行仍然是一件要办的活，只是还没有人说得清做完
+    /// 是什么样。返回是否补了这句原因。
+    pub fn note_missing_terminal(&mut self) -> bool {
+        if self.states_how_it_ends() {
+            return false;
+        }
+        const REASON: &str = "缺终态：提交时没有说清怎样算做完";
+        let current = self.gap.trim();
+        self.gap = if current.is_empty() {
+            REASON.to_string()
+        } else if current.contains(REASON) {
+            current.to_string()
+        } else {
+            format!("{REASON}；{current}")
+        };
+        true
+    }
+
     /// 记下一条「怎样算做完」。终态为空就用它，已有就并进去（同一句不重复）。
     ///
     /// 设计里没有一个单独的 acceptance 字段：终态就是验收；多条条目以全角分号
