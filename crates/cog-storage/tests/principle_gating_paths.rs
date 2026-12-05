@@ -23,10 +23,6 @@ use sqlx::{Connection, PgPool};
 use cog_core::{PrincipleCheckKind, PrincipleLedgerStore, PrincipleReading};
 use cog_storage::PostgresPrincipleLedgerStore;
 
-/// The bound the pass uses. Spelled out here rather than imported, for the same
-/// reason its sibling suite does: it is another crate's number.
-const PASS_BOUND: usize = 200;
-
 use cog_test_support::database_url;
 
 /// Hold one case at a time against the shared account.
