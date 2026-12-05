@@ -310,13 +310,13 @@ pub async fn run(
         Some("compiled") => compiled(),
         Some("edit") => edit(backend).await,
         Some(other) => {
-            eprintln!("ledger: 不认识的动作 `{other}`（今天有 `status`、`next`、`open [--batch S19,S20]`、`close`、`gate`、`editing`、`stop-gate`、`compiled` 与 `edit <ID> --status <未落|已落|已豁免> [--gap <差距>]`）");
+            eprintln!("ledger: 不认识的动作 `{other}`（今天有 `status`、`next`、`open [--batch S19,S20]`、`close`、`gate`、`editing`、`stop-gate`、`compiled` 与 `edit <ID> [--status <未落|已落|已豁免>] [--gap <差距>] [--now <现在>]`）");
             2
         }
     }
 }
 
-/// `cogneva ledger edit <ID> --status <未落|已落|已豁免> [--gap <差距>] [--file <台账>]`
+/// `cogneva ledger edit <ID> [--status <未落|已落|已豁免>] [--gap <差距>] [--now <现在>] [--file <台账>]`
 /// 的进程入口。台账在盘上时改那一行；已迁进任务图时改那一行任务。
 pub async fn edit(backend: Option<&dyn cog_core::StateBackend>) -> i32 {
     let args: Vec<String> = std::env::args().skip(3).collect();
@@ -352,8 +352,11 @@ fn edit_args_on(path: PathBuf, args: &[String]) -> i32 {
 /// 对同一条记录给出相反的判词。
 struct EditArgs {
     id: String,
-    state: cog_core::contract::ledger_item::LedgerState,
+    /// `None` = 这一笔不动状态（只改现在／差距）。
+    state: Option<cog_core::contract::ledger_item::LedgerState>,
     gap: Option<String>,
+    /// 「现在」那一格：做完到哪一步、此刻的读数。
+    now: Option<String>,
     file: Option<PathBuf>,
 }
 
@@ -363,6 +366,7 @@ fn parse_edit_args(args: &[String]) -> Result<EditArgs, (i32, String)> {
     let mut id: Option<String> = None;
     let mut status: Option<String> = None;
     let mut gap: Option<String> = None;
+    let mut now: Option<String> = None;
     let mut file: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
@@ -375,11 +379,15 @@ fn parse_edit_args(args: &[String]) -> Result<EditArgs, (i32, String)> {
                 gap = Some(args[i + 1].clone());
                 i += 2;
             }
+            "--now" if i + 1 < args.len() => {
+                now = Some(args[i + 1].clone());
+                i += 2;
+            }
             "--file" if i + 1 < args.len() => {
                 file = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
-            flag @ "--status" | flag @ "--gap" | flag @ "--file" => {
+            flag @ "--status" | flag @ "--gap" | flag @ "--now" | flag @ "--file" => {
                 return Err((2, format!("`{flag}` 缺一个值")));
             }
             other if other.starts_with("--") => {
@@ -394,20 +402,27 @@ fn parse_edit_args(args: &[String]) -> Result<EditArgs, (i32, String)> {
     }
     let id = id.ok_or((
         2,
-        "要点名改哪一条：`cogneva ledger edit <ID> --status <词>`".to_string(),
+        "要点名改哪一条：`cogneva ledger edit <ID> [--status <词>] [--gap <差距>] [--now <现在>]`"
+            .to_string(),
     ))?;
-    let word = status.ok_or((
-        2,
-        "要给新状态：`--status 未落|已落|已豁免`（没有它这一笔要改成什么就没人说）".to_string(),
-    ))?;
-    let state = LedgerState::parse(word.trim()).ok_or((
-        2,
-        format!("状态词不在闭集里：`{word}`（只有 未落 / 已落 / 已豁免）"),
-    ))?;
+    if status.is_none() && gap.is_none() && now.is_none() {
+        return Err((
+            2,
+            "没有要改的东西：至少给 `--status`／`--gap`／`--now` 之一".to_string(),
+        ));
+    }
+    let state = match status {
+        None => None,
+        Some(word) => Some(LedgerState::parse(word.trim()).ok_or((
+            2,
+            format!("状态词不在闭集里：`{word}`（只有 未落 / 已落 / 已豁免）"),
+        ))?),
+    };
     Ok(EditArgs {
         id,
         state,
         gap,
+        now,
         file,
     })
 }
@@ -481,24 +496,29 @@ async fn graph_edit(
     };
     let (old_gap, suffix) = gap_and_touches(&item.gap);
     let old_state = item.state;
-    let new_gap = match next_gap(&old_gap, parsed.state, parsed.gap.as_deref()) {
+    let new_state = parsed.state.unwrap_or(old_state);
+    let new_gap = match next_gap(&old_gap, new_state, parsed.gap.as_deref()) {
         Ok(gap) => gap,
         Err((code, message)) => {
             eprintln!("ledger edit: {message}");
             return code;
         }
     };
+    let new_now = parsed.now.clone().unwrap_or_else(|| task.now.clone());
     let mut updated = task.clone();
+    updated.now = new_now.clone();
     updated.gap = if suffix.is_empty() {
         new_gap.clone()
     } else {
         format!("{new_gap} {suffix}")
     };
-    updated.status = match parsed.state {
-        LedgerState::Reached => cog_core::TaskStatus::Completed,
-        LedgerState::Exempt => cog_core::TaskStatus::Cancelled,
-        LedgerState::Open => cog_core::TaskStatus::Pending,
-    };
+    if parsed.state.is_some() {
+        updated.status = match new_state {
+            LedgerState::Reached => cog_core::TaskStatus::Completed,
+            LedgerState::Exempt => cog_core::TaskStatus::Cancelled,
+            LedgerState::Open => cog_core::TaskStatus::Pending,
+        };
+    }
     if let Err(error) = backend.dag_set_task(workspace, &parsed.id, &updated).await {
         eprintln!("ledger edit: 写不进任务图（{error}）");
         return 2;
@@ -510,7 +530,9 @@ async fn graph_edit(
                 .as_ref()
                 .map(|item| {
                     let (gap, _) = gap_and_touches(&item.gap);
-                    gap == new_gap && item.state == parsed.state
+                    gap == new_gap
+                        && item.state == new_state
+                        && (parsed.now.is_none() || item.now == new_now)
                 })
                 .unwrap_or(false);
             if !same {
@@ -530,11 +552,12 @@ async fn graph_edit(
         }
     }
     println!(
-        "{} {} -> {}（任务图，差距：{}）",
+        "{} {} -> {}（任务图，差距：{}；现在：{}）",
         parsed.id,
         old_state.as_str(),
-        parsed.state.as_str(),
-        new_gap
+        new_state.as_str(),
+        new_gap,
+        new_now
     );
     0
 }
@@ -643,7 +666,6 @@ fn edit_outcome(args: &[String]) -> Result<String, (i32, String)> {
 
     let parsed = parse_edit_args(args)?;
     let id = parsed.id.clone();
-    let new_state = parsed.state;
     let path = match parsed.file.clone() {
         Some(path) => path,
         None => ledger_path().map_err(|error| (2, error))?,
@@ -694,9 +716,12 @@ fn edit_outcome(args: &[String]) -> Result<String, (i32, String)> {
             cells[4]
         ),
     ))?;
+    let new_state = parsed.state.unwrap_or(old_state);
     let (old_gap, suffix) = split_gap_suffix(&cells[3]);
     let new_gap = next_gap(&old_gap, new_state, parsed.gap.as_deref())?;
+    let new_now = parsed.now.clone().unwrap_or_else(|| cells[2].clone());
     let mut new_cells = cells.clone();
+    new_cells[2] = new_now.clone();
     new_cells[3] = if suffix.is_empty() {
         new_gap.clone()
     } else {
@@ -710,11 +735,11 @@ fn edit_outcome(args: &[String]) -> Result<String, (i32, String)> {
     }
     let items = cog_core::contract::ledger_item::parse_md(&after)
         .map_err(|error| (5, format!("改完这一行台账读不成：{error}（盘上仍是原样）")))?;
-    let reads_back = items
-        .iter()
-        .any(|item| item.id == id && item.state == new_state)
-        || (new_state == LedgerState::Reached
-            && cog_core::contract::ledger_item::reached_ids(&after).contains(&id));
+    let reads_back = items.iter().any(|item| {
+        item.id == id && item.state == new_state && (parsed.now.is_none() || item.now == new_now)
+    }) || (parsed.now.is_none()
+        && new_state == LedgerState::Reached
+        && cog_core::contract::ledger_item::reached_ids(&after).contains(&id));
     if !reads_back {
         return Err((
             5,
@@ -750,11 +775,12 @@ fn edit_outcome(args: &[String]) -> Result<String, (i32, String)> {
     )
     .map_err(|error| (2, format!("写不进 {}：{error}", path.display())))?;
     Ok(format!(
-        "{id} {} -> {}（行 {}，差距：{}）",
+        "{id} {} -> {}（行 {}，差距：{}；现在：{}）",
         old_state.as_str(),
         new_state.as_str(),
         number + 1,
-        new_gap
+        new_gap,
+        new_now
     ))
 }
 
@@ -2098,6 +2124,21 @@ mod tests {
             "| N2 | 终态二 | 现在二 | — ｜ touches: b.rs | 已落 |"
         );
         assert!(cog_core::contract::ledger_item::reached_ids(&after).contains(&"N2".to_string()));
+    }
+
+    /// 只改「现在」那一格：状态与差距原地不动。台账迁进任务图之后，这一格是
+    /// 下一位读者唯一的进度来源；没有它，命令面只能改状态，进度就得靠提交历史去猜。
+    #[test]
+    fn an_edit_can_move_only_the_now_cell() {
+        let body = "| N1 | 终态 | 旧现在 | 差距 ｜ touches: a.rs | 未落 |\n";
+        let path = scratch_ledger("now", body);
+        assert_eq!(edit(&path, &["N1", "--now", "新现在"]), 0);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "| N1 | 终态 | 新现在 | 差距 ｜ touches: a.rs | 未落 |\n"
+        );
+        // 什么也没点：不是一次空操作的成功，是没说要改什么。
+        assert_eq!(edit(&path, &["N1"]), 2);
     }
 
     /// 孪生两条同 id：改哪一条都是猜，整笔拒，盘上原样。
