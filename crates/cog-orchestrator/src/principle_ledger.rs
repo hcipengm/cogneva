@@ -101,19 +101,6 @@ const CHECK_KIND_UNDECLARED: &str = "undeclared";
 // not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
 const REFUSAL_ROWS_PER_PASS: usize = 1000;
 
-/// How many queued readings one pass folds into the account.
-///
-/// Generous on purpose, and deliberately larger than the corpus. The intake is
-/// one list of the whole corpus pushed in one go, so a bound below the corpus
-/// size would leave the account chasing the list across passes and every count
-/// read in between would be of a half-folded corpus -- which is exactly the kind
-/// of reading this account must not publish. A pass is still bounded: a queue
-/// that grew past this is not a corpus being read, it is a writer looping.
-// cap: fixed — 仍要有界：涨过这个数就不是在被读的语料，是写入方在打转；半折叠的语料正是这本账不许发布的读数
-// keep: 删掉后写入方打转时一拍把半折叠的语料发布出去；由「涨过这个数就是写入方在打转」兜住
-// not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
-const DECLARATIONS_PER_PASS: usize = 1000;
-
 /// How many queued refusal events one pass counts.
 // cap: fixed — 比申报那批小一半：拒收是例外路径，正常语料里它远小于申报
 // keep: 删掉后拒收这条例外路径占掉与申报同大的预算；由「拒收远小于申报」兜住
