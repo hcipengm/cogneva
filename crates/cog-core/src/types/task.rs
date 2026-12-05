@@ -1254,11 +1254,9 @@ impl Task {
     /// 只有「完成且差距为空（空串或破折号）」才是 `已落`；失败、撤回、还在跑，
     /// 或者完成却仍写着差距，都是 `未落`——一次运行报告成功不等于那件事在树上成立了。
     pub fn ledger_state(&self) -> crate::contract::ledger_item::LedgerState {
-        // 撤回的一条不进批次：它不会再有交付，差距格里写的是「为什么不再追」。
-        // 读成 `未落` 会让每一轮都把它重新排进来，而它唯一能到达的终态是又一次撤回。
-        if self.status == TaskStatus::Cancelled {
-            return crate::contract::ledger_item::LedgerState::Exempt;
-        }
+        // 任务被撤回不等于属主豁免：员工页读的是「这一件做完没有」，撤回的一件
+        // 没有交付，按未落读。台账那一侧的 `已豁免` 只在五格行的读法里映射（导入
+        // 把 `已豁免` 写成 Cancelled；`LedgerView` 再把它们读回 Exempt）。
         crate::contract::ledger_item::LedgerState::from_outcome(
             self.status == TaskStatus::Completed,
             &self.gap,
@@ -1289,13 +1287,10 @@ impl Task {
         // 差距用**读出来的那一条**的（字段或输入里的旧副本），状态仍按任务行的结局算：
         // 字段为空、三格只在输入里的旧行，用任务行自己的空差距判会把「完成却还差着」
         // 读成终态。
-        item.state = match self.status {
-            TaskStatus::Cancelled => crate::contract::ledger_item::LedgerState::Exempt,
-            _ => crate::contract::ledger_item::LedgerState::from_outcome(
-                self.status == TaskStatus::Completed,
-                &item.gap,
-            ),
-        };
+        item.state = crate::contract::ledger_item::LedgerState::from_outcome(
+            self.status == TaskStatus::Completed,
+            &item.gap,
+        );
         Some(item)
     }
 
@@ -2021,10 +2016,11 @@ mod tests {
         task.gap = String::new();
         task.status = TaskStatus::Running;
         assert_eq!(task.ledger_state(), LedgerState::Open);
-        // 撤回的一条是「不再追」，不是「还没做」：它不进批次，也不冒充交付。
-        task.gap = "属主 2026-12-05 豁免：这一条不再由本账追".into();
+        // 撤回不等于豁免：员工页读的是「做完没有」，撤回的一件没有交付。
+        // 五格里的 `已豁免` 是台账读法的事（`LedgerView` 把 Cancelled 映射回 Exempt）。
+        task.gap = "撤回：依赖失败".into();
         task.status = TaskStatus::Cancelled;
-        assert_eq!(task.ledger_state(), LedgerState::Exempt);
+        assert_eq!(task.ledger_state(), LedgerState::Open);
     }
 
     /// 写事实时旧入口留在输入里的副本退休：字段留下，输入里不再有第二个落点。
