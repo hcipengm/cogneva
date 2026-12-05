@@ -507,6 +507,8 @@ impl cog_core::SystemPlugin for GitHubPlugin {
         // 池全灭时 supervisor 只暂停 LLM 依赖型任务；发现循环每轮入口据此跳过，
         // 不再发注定失败的 LLM 请求。gate 由 supervisor 插件发布，可选。
         let gate = ctx.consume_service::<dyn cog_core::SchedulerGate>();
+        // 外部发现的到达与接手要落到同一条流上：写口与落地通道用的是同一份。
+        let events = ctx.consume_service::<dyn cog_core::EventStore>();
         if gate.is_none() {
             info!("GitHubPlugin: no scheduler gate; discovery rounds run unconditionally");
         }
@@ -607,6 +609,9 @@ impl cog_core::SystemPlugin for GitHubPlugin {
             }
             if let Some(pool) = pool.clone() {
                 loop_ = loop_.with_pool_status_source(pool);
+            }
+            if let Some(events) = events.clone() {
+                loop_ = loop_.with_events(events);
             }
             Arc::new(tokio::sync::Mutex::new(loop_))
         };
