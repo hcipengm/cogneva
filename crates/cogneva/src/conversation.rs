@@ -1203,6 +1203,9 @@ impl ConversationTurn for PlatformConversation {
             //
             // 表本身仍是这一轮私有的：控制面五只只属于这一段对话，注册进共用表里
             // 会变成每个 agent 都能派活。
+            // 这一轮的判词槽：模型调 record_decision 时写进来，轮末落成 intent_triaged。
+            let turn_verdict: Arc<std::sync::Mutex<Option<TurnVerdict>>> =
+                Arc::new(std::sync::Mutex::new(None));
             let mut tools = match self.tools.as_ref() {
                 Some(shared) => shared.fork(),
                 None => cog_agent::ToolRegistry::new(),
@@ -1234,6 +1237,7 @@ impl ConversationTurn for PlatformConversation {
                 self.audit.clone(),
                 request.owner.clone(),
                 employee.id.clone(),
+                turn_verdict.clone(),
             ) {
                 tools.register(tool);
             }
@@ -1629,10 +1633,50 @@ impl ConversationTurn for PlatformConversation {
                                 .map(str::to_string)
                         })
                     });
-                    let (task_id, actor) = match filed {
+                    let (mut task_id, actor) = match filed {
                         Some(task_id) => (task_id, "conversation"),
                         None => (String::new(), "conversation:no-work"),
                     };
+                    let verdict = turn_verdict.lock().ok().and_then(|slot| slot.clone());
+                    let (mut decision, reason) = match verdict {
+                        Some(verdict) => (verdict.decision, verdict.reason),
+                        None => {
+                            // 模型没有留下判词：平台按「有没有派活」给保底读法，并标明是保底。
+                            if task_id.is_empty() {
+                                ("talk".to_string(), "保底：这一轮没有派活".to_string())
+                            } else {
+                                ("task".to_string(), "保底：这一轮派了活".to_string())
+                            }
+                        }
+                    };
+                    // 事实优先：这一轮真派了活，判定就是 task，哪怕模型写了 talk。
+                    if !task_id.is_empty() && decision != "task" {
+                        decision = "task".to_string();
+                    }
+                    // 判成 task 却没派活：宁多毋漏，落一条缺终态的未落任务，不丢。
+                    if decision == "task" && task_id.is_empty() {
+                        let mut task = cog_core::Task::new(
+                            format!("work-{}", uuid::Uuid::new_v4()),
+                            cog_core::TaskType::Custom(
+                                cog_core::contract::work_item::PLATFORM_AGENT_TASK.into(),
+                            ),
+                            serde_json::json!({ "goal": turn_text }),
+                        );
+                        task.note_missing_terminal();
+                        task.workspace_id = std::env::var(cog_core::env::WORKSPACE_ID)
+                            .ok()
+                            .map(|workspace| workspace.trim().to_string())
+                            .filter(|workspace| !workspace.is_empty());
+                        match self.orchestrator.add_task(task.clone()).await {
+                            Ok(()) => task_id = task.id,
+                            Err(error) => tracing::warn!(
+                                error = %error,
+                                "the verdict was task but the missing-terminal row did not land"
+                            ),
+                        }
+                    }
+                    let reason = reason.as_str();
+                    let decision = decision.as_str();
                     for identity in handled {
                         // 漏判兜底：这一轮没派活，而属主那句带着「可能是一件活」的
                         // 动词——不标接手，留给下一批分诊带着原文重判一次。预筛只
@@ -1645,12 +1689,8 @@ impl ConversationTurn for PlatformConversation {
                         }
                         let events = cog_core::intent_triaged_events(
                             std::slice::from_ref(&identity),
-                            if task_id.is_empty() { "talk" } else { "task" },
-                            if task_id.is_empty() {
-                                "这一轮把它读成只是话，没有派活"
-                            } else {
-                                "这一轮已把它派成任务"
-                            },
+                            decision,
+                            reason,
                             &task_id,
                             actor,
                             chrono::Utc::now(),
@@ -2436,15 +2476,74 @@ impl ControlPlaneOp {
 /// （进程内装配、测试），有它时打的是与 `start_task` 同一个已服务路径。
 type Door = (Arc<dyn cog_core::HttpClient>, String);
 
+/// 模型在这一次回复里给出的判词：这句话是活（task）还是话（talk），理由一句。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TurnVerdict {
+    decision: String,
+    reason: String,
+}
+
+/// 判词工具：只把模型的判定收进这一轮的槽，不写库——轮末连同建出的根任务一起写成
+/// 一条 `intent_triaged`，因果指向那条到达。
+fn record_decision_tool(slot: Arc<std::sync::Mutex<Option<TurnVerdict>>>) -> Tool {
+    let handler: ToolHandler = Arc::new(move |args| {
+        let slot = slot.clone();
+        Box::pin(async move {
+            let decision = args
+                .get("decision")
+                .and_then(|value| value.as_str())
+                .map(str::trim)
+                .unwrap_or_default();
+            let reason = args
+                .get("reason")
+                .and_then(|value| value.as_str())
+                .map(str::trim)
+                .unwrap_or_default();
+            if !matches!(decision, "task" | "talk") {
+                return Err(SFError::Validation(
+                    "record_decision: decision must be `task` or `talk`".into(),
+                ));
+            }
+            if reason.is_empty() {
+                return Err(SFError::Validation(
+                    "record_decision: reason is required; an empty reason is not a verdict".into(),
+                ));
+            }
+            *slot.lock().map_err(|_| {
+                SFError::Validation("record_decision: the verdict slot is poisoned".into())
+            })? = Some(TurnVerdict {
+                decision: decision.to_string(),
+                reason: reason.to_string(),
+            });
+            Ok(serde_json::json!({ "recorded": true, "decision": decision }))
+        })
+    });
+    Tool {
+        name: "record_decision".into(),
+        description: "在回答之前调一次：属主这句话是一件要办的活（task），还是只是话（talk）？                      reason 写一句你能为之辩护的理由。判成 task 却没给出行时，平台会落一条                      缺终态的未落任务，不会被丢掉。"
+            .into(),
+        parameters: serde_json::json!({
+            "type": "object",
+            "properties": {
+                "decision": { "type": "string", "enum": ["task", "talk"] },
+                "reason": { "type": "string", "description": "判成哪一种的理由；必填。" }
+            },
+            "required": ["decision", "reason"]
+        }),
+        implementation: ToolImplementation::Native(handler),
+    }
+}
+
 fn control_plane_tools(
     orchestrator: Arc<dyn OrchestratorControl>,
     admission: Option<Arc<dyn HierarchyManager>>,
     audit: Option<Arc<dyn AuditStream>>,
     owner: String,
     actor: String,
+    verdict: Arc<std::sync::Mutex<Option<TurnVerdict>>>,
 ) -> Vec<Tool> {
     let door = door_client();
-    CONTROL_PLANE
+    let mut tools: Vec<Tool> = CONTROL_PLANE
         .iter()
         .map(|op| {
             op.tool(
@@ -2456,7 +2555,9 @@ fn control_plane_tools(
                 door.clone(),
             )
         })
-        .collect()
+        .collect();
+    tools.push(record_decision_tool(verdict));
+    tools
 }
 
 /// 本进程能打到的门：基址取自 Agent 循环配置里的 memory API 地址（同一个服务），
@@ -6450,6 +6551,46 @@ fn chat_intent_row(
     // 看到的是什么」只有这一格答得出来。
     row.model_text = model_text.map(str::to_string);
     row
+}
+
+#[cfg(test)]
+mod record_decision_tests {
+    use super::*;
+
+    /// 判词工具收下模型的判定；空理由与非 task／talk 的词当场拒。
+    #[tokio::test]
+    async fn the_verdict_tool_stores_the_decision_and_refuses_an_empty_reason() {
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let tool = record_decision_tool(slot.clone());
+        let ToolImplementation::Native(run) = &tool.implementation else {
+            panic!("record_decision is native");
+        };
+        run(serde_json::json!({
+            "decision": "talk",
+            "reason": "这一句只是问一句",
+        }))
+        .await
+        .expect("a stated verdict is recorded");
+        assert_eq!(
+            slot.lock().unwrap().clone(),
+            Some(TurnVerdict {
+                decision: "talk".into(),
+                reason: "这一句只是问一句".into(),
+            })
+        );
+        assert!(
+            run(serde_json::json!({ "decision": "task", "reason": "  " }))
+                .await
+                .is_err(),
+            "空理由不是一次判定"
+        );
+        assert!(
+            run(serde_json::json!({ "decision": "maybe", "reason": "?" }))
+                .await
+                .is_err(),
+            "decision 只认 task／talk"
+        );
+    }
 }
 
 #[cfg(test)]
