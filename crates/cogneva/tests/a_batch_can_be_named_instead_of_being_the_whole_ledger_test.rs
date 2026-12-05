@@ -57,7 +57,7 @@ fn opening_a_round_carries_the_named_batch_into_the_book() {
         "开轮没有 `--batch` 这个入口：一轮只能做账上全部未完成"
     );
     assert!(
-        ledger.contains("select_batch(&items, asked.as_deref())"),
+        ledger.contains("select_batch(&view.items, asked.as_deref())"),
         "点名的批没有经过 `select_batch`：点错的标记会被静默丢掉"
     );
     assert!(

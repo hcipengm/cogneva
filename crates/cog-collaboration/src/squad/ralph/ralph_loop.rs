@@ -1099,7 +1099,12 @@ impl RalphLoop {
             (!plan.items.is_empty())
                 .then(|| plan.items.iter().map(|item| item.id.clone()).collect())
         });
-        match crate::actors::ledger::pin_round_selected(planned_batch.as_deref()) {
+        match crate::actors::ledger::pin_round_selected(
+            planned_batch.as_deref(),
+            self.state_backend.as_deref(),
+        )
+        .await
+        {
             Ok(batch) if batch.is_empty() => {
                 tracing::info!("这一跑没有未完成的待办可开轮");
             }
@@ -1111,7 +1116,7 @@ impl RalphLoop {
                     error = %e,
                     "计划里的批钉不进书里；这一轮按台账上全部未完成来钉"
                 );
-                match crate::actors::ledger::pin_round() {
+                match crate::actors::ledger::pin_round(self.state_backend.as_deref()).await {
                     Ok(batch) => {
                         tracing::info!(rows = batch.len(), "这一轮开在台账那本书上（全量）")
                     }

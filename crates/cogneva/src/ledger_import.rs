@@ -63,7 +63,7 @@ pub fn parse_rows(markdown: &str) -> Vec<LedgerRow> {
 pub fn task_of(row: &LedgerRow) -> Task {
     let mut task = Task::new(
         row.id.clone(),
-        TaskType::Custom("ledger_item".into()),
+        TaskType::Custom(cog_core::contract::ledger_item::LEDGER_ITEM_KIND.into()),
         serde_json::json!({ "imported_from": "specs/work-ledger-next.md" }),
     );
     task = task.with_cells(row.terminal.clone(), row.now.clone(), row.gap.clone());
