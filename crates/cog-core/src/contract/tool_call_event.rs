@@ -84,8 +84,6 @@ impl ToolCallEvent {
             "latency_ms": self.latency_ms,
             "path": self.path,
             "artifact": self.artifact,
-            "session": self.session,
-            "causation": self.causation,
         })
     }
 }

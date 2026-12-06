@@ -14,10 +14,9 @@ use cog_core::{check as check_envelope, EnvelopeFields, EventLog, SFError, SFRes
 
 const INSERT: &str = "\
 INSERT INTO cogneva_event (\
-    event_id, kind, subject_kind, subject_id, unit_of_work, step, outcome, attempt, \
-    idempotency_key, causation_id, batch_id, session_id, actor, writer, scope, \
-    payload_version, attributes, at, recorded_at) \
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NOW()) \
+    event_id, at, kind, step, payload_version, agent_id, task_id, causation_id, \
+    idempotency_key, session, workspace, writer, attributes, recorded_at) \
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW()) \
 ON CONFLICT (writer, idempotency_key) DO NOTHING";
 
 /// 一页写成一条语句：回填的批量形态，与 [`append_on`] 同一份列清单与同一条冲突规则。
@@ -27,19 +26,15 @@ ON CONFLICT (writer, idempotency_key) DO NOTHING";
 /// 行数不变、列不变、检查不变，少的只是往返。
 const INSERT_BATCH: &str = "\
 INSERT INTO cogneva_event (\
-    event_id, kind, subject_kind, subject_id, unit_of_work, step, outcome, attempt, \
-    idempotency_key, causation_id, batch_id, session_id, actor, writer, scope, \
-    payload_version, attributes, at, recorded_at) \
-SELECT t.event_id, t.kind, t.subject_kind, t.subject_id, t.unit_of_work, t.step, \
-       t.outcome, t.attempt, t.idempotency_key, t.causation_id, t.batch_id, t.session_id, \
-       t.actor, t.writer, t.scope, t.payload_version, t.attributes, t.at, NOW() \
-  FROM UNNEST($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], \
-              $7::text[], $8::int4[], $9::text[], $10::text[], $11::text[], $12::text[], \
-              $13::text[], $14::text[], $15::text[], $16::int4[], $17::text[], \
-              $18::timestamptz[]) \
-       AS t(event_id, kind, subject_kind, subject_id, unit_of_work, step, outcome, attempt, \
-            idempotency_key, causation_id, batch_id, session_id, actor, writer, scope, \
-            payload_version, attributes, at) \
+    event_id, at, kind, step, payload_version, agent_id, task_id, causation_id, \
+    idempotency_key, session, workspace, writer, attributes, recorded_at) \
+SELECT t.event_id, t.at, t.kind, t.step, t.payload_version, t.agent_id, t.task_id, \
+       t.causation_id, t.idempotency_key, t.session, t.workspace, t.writer, t.attributes, NOW() \
+  FROM UNNEST($1::text[], $2::timestamptz[], $3::text[], $4::text[], $5::int4[], \
+              $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], \
+              $12::text[], $13::text[]) \
+       AS t(event_id, at, kind, step, payload_version, agent_id, task_id, causation_id, \
+            idempotency_key, session, workspace, writer, attributes) \
 ON CONFLICT DO NOTHING";
 
 /// 同一份信封检查、同一份列清单，一次往返写一族行。
@@ -62,62 +57,47 @@ pub async fn append_batch_on(
         return Ok(());
     }
     let mut event_id = Vec::with_capacity(rows.len());
-    let mut kind = Vec::with_capacity(rows.len());
-    let mut subject_kind = Vec::with_capacity(rows.len());
-    let mut subject_id = Vec::with_capacity(rows.len());
-    let mut unit_of_work = Vec::with_capacity(rows.len());
-    let mut step = Vec::with_capacity(rows.len());
-    let mut outcome = Vec::with_capacity(rows.len());
-    let mut attempt = Vec::with_capacity(rows.len());
-    let mut idempotency_key = Vec::with_capacity(rows.len());
-    let mut causation_id = Vec::with_capacity(rows.len());
-    let mut batch_id = Vec::with_capacity(rows.len());
-    let mut session_id = Vec::with_capacity(rows.len());
-    let mut actor = Vec::with_capacity(rows.len());
-    let mut writer = Vec::with_capacity(rows.len());
-    let mut scope = Vec::with_capacity(rows.len());
-    let mut payload_version = Vec::with_capacity(rows.len());
-    let mut attributes = Vec::with_capacity(rows.len());
     let mut at = Vec::with_capacity(rows.len());
+    let mut kind = Vec::with_capacity(rows.len());
+    let mut step = Vec::with_capacity(rows.len());
+    let mut payload_version = Vec::with_capacity(rows.len());
+    let mut agent_id = Vec::with_capacity(rows.len());
+    let mut task_id = Vec::with_capacity(rows.len());
+    let mut causation_id = Vec::with_capacity(rows.len());
+    let mut idempotency_key = Vec::with_capacity(rows.len());
+    let mut session = Vec::with_capacity(rows.len());
+    let mut workspace = Vec::with_capacity(rows.len());
+    let mut writer = Vec::with_capacity(rows.len());
+    let mut attributes = Vec::with_capacity(rows.len());
     for f in rows {
         event_id.push(f.event_id.clone());
-        kind.push(f.kind.clone());
-        subject_kind.push(f.subject_kind.clone());
-        subject_id.push(f.subject_id.clone());
-        unit_of_work.push(f.unit_of_work.clone());
-        step.push(f.step.clone());
-        outcome.push(f.outcome.clone());
-        attempt.push(f.attempt);
-        idempotency_key.push(f.idempotency_key.clone());
-        causation_id.push(f.causation_id.clone());
-        batch_id.push(f.batch_id.clone());
-        session_id.push(f.session_id.clone());
-        actor.push(f.actor.clone());
-        writer.push(f.writer.clone());
-        scope.push(f.scope.clone());
-        payload_version.push(f.payload_version);
-        attributes.push(f.attributes.clone());
         at.push(f.at);
+        kind.push(f.kind.clone());
+        step.push(f.step.clone());
+        payload_version.push(f.payload_version);
+        agent_id.push(f.agent_id.clone());
+        task_id.push(f.task_id.clone());
+        causation_id.push(f.causation_id.clone());
+        idempotency_key.push(f.idempotency_key.clone());
+        session.push(f.session.clone());
+        workspace.push(f.workspace.clone());
+        writer.push(f.writer.clone());
+        attributes.push(f.attributes.clone());
     }
     sqlx::query(INSERT_BATCH)
         .bind(event_id)
-        .bind(kind)
-        .bind(subject_kind)
-        .bind(subject_id)
-        .bind(unit_of_work)
-        .bind(step)
-        .bind(outcome)
-        .bind(attempt)
-        .bind(idempotency_key)
-        .bind(causation_id)
-        .bind(batch_id)
-        .bind(session_id)
-        .bind(actor)
-        .bind(writer)
-        .bind(scope)
-        .bind(payload_version)
-        .bind(attributes)
         .bind(at)
+        .bind(kind)
+        .bind(step)
+        .bind(payload_version)
+        .bind(agent_id)
+        .bind(task_id)
+        .bind(causation_id)
+        .bind(idempotency_key)
+        .bind(session)
+        .bind(workspace)
+        .bind(writer)
+        .bind(attributes)
         .execute(&mut *conn)
         .await
         .map_err(|e| SFError::Database(format!("append batch: {e}")))?;
@@ -142,23 +122,18 @@ pub async fn append_on(
     })?;
     sqlx::query(INSERT)
         .bind(&fields.event_id)
-        .bind(&fields.kind)
-        .bind(&fields.subject_kind)
-        .bind(&fields.subject_id)
-        .bind(&fields.unit_of_work)
-        .bind(&fields.step)
-        .bind(&fields.outcome)
-        .bind(fields.attempt)
-        .bind(&fields.idempotency_key)
-        .bind(&fields.causation_id)
-        .bind(&fields.batch_id)
-        .bind(&fields.session_id)
-        .bind(&fields.actor)
-        .bind(&fields.writer)
-        .bind(&fields.scope)
-        .bind(fields.payload_version)
-        .bind(&fields.attributes)
         .bind(fields.at)
+        .bind(&fields.kind)
+        .bind(&fields.step)
+        .bind(fields.payload_version)
+        .bind(&fields.agent_id)
+        .bind(&fields.task_id)
+        .bind(&fields.causation_id)
+        .bind(&fields.idempotency_key)
+        .bind(&fields.session)
+        .bind(&fields.workspace)
+        .bind(&fields.writer)
+        .bind(&fields.attributes)
         .execute(&mut *conn)
         .await
         .map_err(|e| SFError::Database(format!("append {}: {e}", fields.kind)))?;

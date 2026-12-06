@@ -25,7 +25,7 @@ pub async fn item_definition(pool: &PgPool, item_id: &str) -> Result<Option<Ledg
         .collect();
     let row: Option<(String,)> = sqlx::query_as(
         "SELECT attributes FROM cogneva_event \
-          WHERE kind = ANY($1) AND step = 'defined' AND subject_id = $2 \
+          WHERE kind = ANY($1) AND step = 'defined' AND task_id = $2 \
           ORDER BY seq DESC LIMIT 1",
     )
     .bind(&task_kinds)
@@ -53,7 +53,7 @@ pub async fn item_definition(pool: &PgPool, item_id: &str) -> Result<Option<Ledg
         .collect();
     let transition: Option<(String,)> = sqlx::query_as(
         "SELECT attributes FROM cogneva_event \
-          WHERE kind = ANY($1) AND step = ANY($2) AND subject_id = $3 \
+          WHERE kind = ANY($1) AND step = ANY($2) AND task_id = $3 \
           ORDER BY seq DESC LIMIT 1",
     )
     .bind(&task_kinds)

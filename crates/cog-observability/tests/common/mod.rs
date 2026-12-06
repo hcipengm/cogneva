@@ -36,31 +36,24 @@ pub async fn append_call(
 pub async fn append_fields(pool: &PgPool, f: &cog_core::EnvelopeFields, at: DateTime<Utc>) {
     sqlx::query(
         "INSERT INTO cogneva_event (\
-            event_id, kind, subject_kind, subject_id, unit_of_work, step, outcome, attempt, \
-            idempotency_key, causation_id, batch_id, session_id, actor, writer, scope, \
-            payload_version, attributes, at, recorded_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
-                 $16, $17, $18, NOW()) \
+            event_id, at, kind, step, payload_version, agent_id, task_id, causation_id, \
+            idempotency_key, session, workspace, writer, attributes, recorded_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW()) \
          ON CONFLICT (writer, idempotency_key) DO NOTHING",
     )
     .bind(&f.event_id)
-    .bind(&f.kind)
-    .bind(&f.subject_kind)
-    .bind(&f.subject_id)
-    .bind(&f.unit_of_work)
-    .bind(&f.step)
-    .bind(&f.outcome)
-    .bind(f.attempt)
-    .bind(&f.idempotency_key)
-    .bind(&f.causation_id)
-    .bind(&f.batch_id)
-    .bind(&f.session_id)
-    .bind(&f.actor)
-    .bind(&f.writer)
-    .bind(&f.scope)
-    .bind(f.payload_version)
-    .bind(&f.attributes)
     .bind(at)
+    .bind(&f.kind)
+    .bind(&f.step)
+    .bind(f.payload_version)
+    .bind(&f.agent_id)
+    .bind(&f.task_id)
+    .bind(&f.causation_id)
+    .bind(&f.idempotency_key)
+    .bind(&f.session)
+    .bind(&f.workspace)
+    .bind(&f.writer)
+    .bind(&f.attributes)
     .execute(pool)
     .await
     .expect("append the fact");

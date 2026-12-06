@@ -71,11 +71,10 @@ async fn a_principle_verdict_rebuilds_from_the_stream() {
         })
         .to_string();
         sqlx::query(
-            "INSERT INTO cogneva_event (event_id, kind, subject_kind, subject_id, unit_of_work, \
-                step, outcome, attempt, idempotency_key, actor, writer, scope, payload_version, \
-                attributes, at) \
-             VALUES ($1, 'principle_judged', 'principle', $2, $2, 'measured', 'ok', 1, $3, \
-                     'principle-ledger', 'probe', 'principle', 1, $4, $5::timestamptz)",
+            "INSERT INTO cogneva_event (event_id, at, kind, step, payload_version, agent_id, \
+                idempotency_key, writer, attributes) \
+             VALUES ($1, $5::timestamptz, 'principle_judged', 'measured', 1, \
+                     'principle-ledger', $3, 'probe', $4)",
         )
         .bind(format!("P{i:0>25}"))
         .bind(slug)
@@ -144,11 +143,10 @@ async fn a_second_rebuild_resumes_from_the_snapshot_watermark() {
             let attributes =
                 json!({ "state": state, "platform_gate": null, "measured_rev": null }).to_string();
             sqlx::query(
-                "INSERT INTO cogneva_event (event_id, kind, subject_kind, subject_id, unit_of_work, \
-                    step, outcome, attempt, idempotency_key, actor, writer, scope, payload_version, \
-                    attributes, at) \
-                 VALUES ($1, 'principle_judged', 'principle', $2, $2, 'measured', 'ok', 1, $3, \
-                         'principle-ledger', 'probe', 'principle', 1, $4, $5::timestamptz)",
+                "INSERT INTO cogneva_event (event_id, at, kind, step, payload_version, agent_id, \
+                    idempotency_key, writer, attributes) \
+                 VALUES ($1, $5::timestamptz, 'principle_judged', 'measured', 1, \
+                         'principle-ledger', $3, 'probe', $4)",
             )
             .bind(format!("P{i:0>25}"))
             .bind(slug)

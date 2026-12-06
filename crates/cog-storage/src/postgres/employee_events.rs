@@ -19,6 +19,7 @@ mod tests {
         let fields = payload.envelope("e-1", "probe", chrono::Utc::now());
         assert!(cog_core::contract::event_envelope::check(&fields).is_ok());
         assert_eq!(fields.kind, "employee");
-        assert_eq!(fields.subject_kind, "employee");
+        assert_eq!(fields.agent_id, "employee:7");
+        assert_eq!(fields.workspace.as_deref(), Some("default"));
     }
 }

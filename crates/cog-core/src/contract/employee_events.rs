@@ -22,36 +22,6 @@ pub fn retired_idempotency(agent_id: &str, at: DateTime<Utc>) -> String {
     format!("{agent_id}:retired:{}", at.timestamp_millis())
 }
 
-fn base_fields(
-    kind: &str,
-    subject_id: &str,
-    idempotency_key: String,
-    writer: &str,
-    event_id: &str,
-    attributes: serde_json::Value,
-) -> EnvelopeFields {
-    EnvelopeFields {
-        event_id: event_id.to_string(),
-        at: chrono::Utc::now(),
-        kind: kind.to_string(),
-        subject_kind: EMPLOYEE_SUBJECT_KIND.to_string(),
-        subject_id: subject_id.to_string(),
-        unit_of_work: subject_id.to_string(),
-        step: "retired".into(),
-        outcome: "ok".into(),
-        idempotency_key,
-        actor: subject_id.to_string(),
-        writer: writer.to_string(),
-        scope: "employee".into(),
-        attributes: attributes.to_string(),
-        causation_id: None,
-        batch_id: None,
-        session_id: None,
-        attempt: 1,
-        payload_version: 1,
-    }
-}
-
 /// 离场那一条的信封。
 pub fn envelope_of_retired(
     agent_id: &str,
@@ -59,14 +29,21 @@ pub fn envelope_of_retired(
     writer: &str,
     event_id: &str,
 ) -> EnvelopeFields {
-    base_fields(
-        RETIRED,
-        agent_id,
-        retired_idempotency(agent_id, at),
-        writer,
-        event_id,
-        serde_json::json!({ "at": at.to_rfc3339() }),
-    )
+    EnvelopeFields {
+        event_id: event_id.to_string(),
+        at: Utc::now(),
+        kind: RETIRED.to_string(),
+        step: "retired".into(),
+        payload_version: 1,
+        agent_id: agent_id.to_string(),
+        task_id: None,
+        causation_id: None,
+        idempotency_key: retired_idempotency(agent_id, at),
+        session: None,
+        workspace: None,
+        writer: writer.to_string(),
+        attributes: serde_json::json!({ "at": at.to_rfc3339() }).to_string(),
+    }
 }
 
 #[cfg(test)]

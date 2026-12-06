@@ -20,7 +20,7 @@ pub struct LandingStateRow {
 /// 每条变更最后一条落地事实，按变更 id 排。
 pub async fn landing_states(pool: &PgPool) -> SFResult<Vec<LandingStateRow>> {
     let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT subject_id, attributes FROM cogneva_event \
+        "SELECT change_id_text, attributes FROM cogneva_event \
           WHERE kind = 'change_landed' ORDER BY seq",
     )
     .fetch_all(pool)
@@ -67,7 +67,7 @@ pub async fn landing_states(pool: &PgPool) -> SFResult<Vec<LandingStateRow>> {
 /// 这一个把整条属性原样交给落地通道，由它重建 `LandingRecord`。
 pub async fn latest_landing_attributes(pool: &PgPool) -> SFResult<Vec<String>> {
     let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT subject_id, attributes FROM cogneva_event \
+        "SELECT change_id_text, attributes FROM cogneva_event \
           WHERE kind = 'change_landed' ORDER BY seq",
     )
     .fetch_all(pool)

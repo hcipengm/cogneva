@@ -67,9 +67,9 @@ fn event_id_for(call_id: &str) -> String {
 pub const TOOL_CALLS_FOR_WORK_SQL: &str = "\
 SELECT tool_path AS path, at \
   FROM cogneva_event \
- WHERE kind = 'tool_call' AND unit_of_work = $1 \
+ WHERE kind = 'tool_call' AND task_id = $1 \
    AND tool_path IS NOT NULL \
- ORDER BY at, subject_id";
+ ORDER BY at, agent_id";
 
 #[cfg(test)]
 mod tests {

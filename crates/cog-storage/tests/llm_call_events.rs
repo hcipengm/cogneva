@@ -309,11 +309,10 @@ async fn a_gap_left_by_an_interrupted_run_is_not_skipped_by_the_seed() {
             .await
             .expect("the newest row");
     sqlx::query(
-        "INSERT INTO cogneva_event (event_id, kind, subject_kind, subject_id, unit_of_work, step,
-                                    outcome, attempt, idempotency_key, actor, writer, scope,
-                                    attributes)
-         VALUES ('live-event', 'llm_call', 'call', 'live', 'probe', 'land', 'ok', 1,
-                 'row:' || $1::text, 'a', 'gateway', 'probe', '{}')",
+        "INSERT INTO cogneva_event (event_id, kind, step, payload_version, agent_id,
+                                    idempotency_key, writer, attributes)
+         VALUES ('live-event', 'llm_call', 'land', 1, 'a', 'row:' || $1::text,
+                 'gateway', '{}')",
     )
     .bind(tail_id)
     .execute(&scratch.pool)

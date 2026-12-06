@@ -152,7 +152,7 @@ impl KeyEventStore {
 /// 从流上折出每一把钥匙的当前状态，按 key_id 排。
 pub async fn keys(pool: &PgPool) -> SFResult<Vec<KeyRow>> {
     let rows = sqlx::query(
-        "SELECT subject_id, step, attributes FROM cogneva_event \
+        "SELECT key_id_text, step, attributes FROM cogneva_event \
           WHERE kind = 'key' ORDER BY seq",
     )
     .fetch_all(pool)

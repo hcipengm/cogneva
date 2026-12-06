@@ -1310,7 +1310,7 @@ impl LlmUsageStore {
                    LEFT JOIN LATERAL (
                         SELECT NULLIF(x.person, '') AS person
                           FROM task_attempt x
-                         WHERE x.task_id = (e.task_id_text)
+                         WHERE x.task_id = (e.task_id)
                            AND x.started_at IS NOT NULL
                            AND e.at >= x.started_at
                            AND (x.ended_at IS NULL OR e.at <= x.ended_at)
@@ -1320,7 +1320,7 @@ impl LlmUsageStore {
                    LEFT JOIN LATERAL (
                         SELECT NULLIF(d.submitted_by, '') AS person
                           FROM {TASK_GRAPH_TABLE} d
-                         WHERE d.task_id = (e.task_id_text)
+                         WHERE d.task_id = (e.task_id)
                          ORDER BY d.rev DESC
                          LIMIT 1
                    ) t ON TRUE
@@ -1371,7 +1371,7 @@ impl LlmUsageStore {
                    LEFT JOIN LATERAL (
                         SELECT NULLIF(x.person, '') AS person, x.role AS role
                           FROM task_attempt x
-                         WHERE x.task_id = (e.task_id_text)
+                         WHERE x.task_id = (e.task_id)
                            AND x.started_at IS NOT NULL
                            AND e.at >= x.started_at
                            AND (x.ended_at IS NULL OR e.at <= x.ended_at)
@@ -1534,7 +1534,7 @@ impl LlmUsageStore {
                    JOIN LATERAL (
                         SELECT d.workspace_id
                           FROM {TASK_GRAPH_TABLE} d
-                         WHERE d.task_id = (e.task_id_text)
+                         WHERE d.task_id = (e.task_id)
                          ORDER BY d.rev DESC
                          LIMIT 1
                    ) t ON TRUE
@@ -1915,9 +1915,9 @@ impl LlmUsageStore {
             "SELECT COALESCE(SUM(COALESCE(input_tokens,0) + COALESCE(output_tokens,0)), 0)::BIGINT \
                FROM cogneva_event e \
               WHERE e.kind = 'llm_call' AND e.at >= $1 AND e.at < $2 \
-                AND (e.task_id_text IS NULL \
+                AND (e.task_id IS NULL \
                      OR NOT EXISTS (SELECT 1 FROM task_defined d \
-                                     WHERE d.task_id = (e.task_id_text)))",
+                                     WHERE d.task_id = (e.task_id)))",
         )
         .bind(since)
         .bind(until)
@@ -1954,7 +1954,7 @@ impl LlmUsageStore {
         let rows: Vec<(String, i64)> = sqlx::query_as(
             "SELECT workspace, COUNT(*)::BIGINT AS refusals FROM ( \
                  SELECT (SELECT d.workspace_id FROM task_defined d \
-                          WHERE d.task_id = (e.task_id_text) \
+                          WHERE d.task_id = (e.task_id) \
                           ORDER BY d.rev DESC LIMIT 1) AS workspace \
                    FROM cogneva_event e \
                   WHERE e.kind = 'llm_call' \
@@ -2032,7 +2032,7 @@ impl LlmUsageStore {
             "SELECT person, COUNT(*)::BIGINT AS refusals FROM ( \
                  SELECT COALESCE(NULLIF(e.owner_name, ''), \
                                  (SELECT NULLIF(d.submitted_by, '') FROM task_defined d \
-                                   WHERE d.task_id = (e.task_id_text) \
+                                   WHERE d.task_id = (e.task_id) \
                                    ORDER BY d.rev DESC LIMIT 1)) AS person \
                    FROM cogneva_event e \
                   WHERE e.kind = 'llm_call' \

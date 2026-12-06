@@ -56,7 +56,8 @@ pub struct LlmCall {
     /// 写成同一个数，正是这一族最忌的形状。拿到答复的那一处才有这个数，落账的那
     /// 一处未必有。
     pub latency_ms: Option<u64>,
-    /// 这次调用是为哪个任务花的；`None` 表示不是任务发起的。
+    /// 这次调用是为哪个任务花的；`None` 表示不是任务发起的。信封的 `task_id`。
+    #[serde(skip)]
     pub task_id: Option<String>,
     /// 发起方身份。
     pub actor: String,
@@ -73,8 +74,8 @@ pub struct LlmCall {
     /// 各读一半（2026-11-22 实测：写的人放载荷、读的人按列，恒答「这一批没有记录」）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_id: Option<String>,
-    /// 这一次调用属于哪一段会话；`None` 是这条连接没有会话。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// 这一次调用属于哪一段会话；`None` 是这条连接没有会话。信封的 `session`。
+    #[serde(skip)]
     pub session: Option<String>,
     /// 配速那一拍的读数，JSON 文本（`measured_upstreams / allowance / spent /
     /// reserve / window_start`）。它原先只存在汇总表的列里，而那正是「停写汇总表
@@ -206,11 +207,9 @@ impl LlmCall {
             "origin": self.origin,
             "owner": self.owner,
             "latency_ms": self.latency_ms,
-            "task_id": self.task_id,
             "pace": self.pace,
             "cost_micros": self.cost_micros,
             "price_book": self.price_book,
-            "session": self.session,
             "batch_id": self.batch_id,
             "tokens_reasoning": self.tokens_reasoning,
             "refusal_kind": self.refusal_kind,
@@ -332,7 +331,12 @@ mod tests {
             original.at,
         )
         .expect("这一份载荷该读得回来");
-        assert_eq!(back, original);
+        // `task_id`／`session` 是信封的列，不在载荷字节里：读回来的这两格是 `None`，
+        // 其余逐格相同。它们由写入口按信封参数填回（`EventPayload::LlmCall` 的 envelope）。
+        let mut expected = original.clone();
+        expected.task_id = None;
+        expected.session = None;
+        assert_eq!(back, expected);
     }
 
     /// 缺一格必填就是读不回来——返回 `None`，不拿默认值把它补成一次正常的调用。

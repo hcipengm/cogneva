@@ -46,8 +46,8 @@ pub async fn rebuild_chat_turns(
     artifacts: &dyn ArchivedBodyReader,
 ) -> Result<u64, SFError> {
     let intents = sqlx::query(
-        "SELECT event_id, subject_id, seq, attributes, at FROM cogneva_event \
-          WHERE kind = 'intent_received' AND session_id = $1 \
+        "SELECT event_id, agent_id, seq, attributes, at FROM cogneva_event \
+          WHERE kind = 'intent_received' AND session = $1 \
           ORDER BY seq",
     )
     .bind(session)
@@ -260,7 +260,7 @@ pub async fn rebuild_chat_turns(
         .map(|turn| turn.intent_event.clone())
         .collect();
     let goals = sqlx::query(
-        "SELECT DISTINCT ON (causation_id) causation_id, subject_id FROM cogneva_event \
+        "SELECT DISTINCT ON (causation_id) causation_id, task_id FROM cogneva_event \
           WHERE kind = 'intent_triaged' AND causation_id = ANY($1) \
           ORDER BY causation_id, at DESC",
     )
@@ -271,7 +271,7 @@ pub async fn rebuild_chat_turns(
     let mut goal_of: std::collections::HashMap<String, String> = Default::default();
     for row in goals {
         let arrival: Option<String> = row.get("causation_id");
-        let goal: Option<String> = row.get("subject_id");
+        let goal: Option<String> = row.get("task_id");
         if let (Some(arrival), Some(goal)) = (arrival, goal) {
             goal_of.insert(arrival, goal);
         }

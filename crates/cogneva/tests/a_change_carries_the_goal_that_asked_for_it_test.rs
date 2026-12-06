@@ -1,12 +1,12 @@
 //! 一条变更要说得清「哪件活要的它」，否则落地率只能给分段总数。
 //!
 //! 三处必须同时成立，缺一处这条链就断在中间：
-//! - 候选自己的载荷里带 `unit_of_work`（写者与目录逐字一致）；
-//! - 写候选事件的那一步把演化结果上的这一格带下来；
-//! - 有一条按它读的查询（`attributes->>'unit_of_work'`），而不是按进程级的 `scope`
-//!   或信封里那条变更自己的 id。
+//! - 候选自己的目标写在**信封的 `task_id`** 上（N107：身份与归属不再进载荷字节）；
+//! - 写候选事件的那一步把演化结果上的这一格带到信封；
+//! - 有一条按它读的查询（`task_id = $3`），而不是按进程级的旧 `scope`
+//!   或载荷里那道重复的 `unit_of_work`。
 //!
-//! 没有这次改动这条会红：`ChangeCandidate` 没有 `unit_of_work`，也没有按它读的口。
+//! 没有这次改动这条会红：信封不带目标、目录又把它当载荷字段。
 
 use cog_core::contract::reflection::{candidate_attributes, ChangeCandidate};
 
@@ -29,23 +29,36 @@ fn candidate(unit: Option<&str>) -> ChangeCandidate {
 
 #[test]
 fn the_candidate_payload_carries_the_goal_and_the_catalog_names_it() {
-    let with_goal = candidate_attributes(&candidate(Some("goal-9")));
-    assert_eq!(
-        with_goal["unit_of_work"], "goal-9",
-        "候选载荷里没有它要回答的那件事"
+    use cog_core::contract::event_change::ChangeCandidateFact;
+    let fact = |unit: Option<&str>| {
+        ChangeCandidateFact::from_candidate(&candidate(unit), "change-pipeline", "change")
+    };
+    let with_goal = cog_core::EventPayload::ChangeCandidate(fact(Some("goal-9"))).envelope(
+        "e-1",
+        "probe",
+        chrono::Utc::now(),
     );
-    let without = candidate_attributes(&candidate(None));
+    assert_eq!(
+        with_goal.task_id.as_deref(),
+        Some("goal-9"),
+        "候选的信封没有带它要回答的那件事"
+    );
+    let without = cog_core::EventPayload::ChangeCandidate(fact(None)).envelope(
+        "e-1",
+        "probe",
+        chrono::Utc::now(),
+    );
     assert!(
-        without["unit_of_work"].is_null(),
-        "没有目标来源时必须是 null，而不是一个空串凑出来的身份"
+        without.task_id.is_none(),
+        "没有目标来源时信封是空的，而不是一个空串凑出来的身份"
     );
 
     let fields =
         cog_core::contract::event_payload::payload_fields_for("change_candidate", "generated", 1)
             .expect("目录里没有 change_candidate");
     assert!(
-        fields.iter().any(|(name, _)| *name == "unit_of_work"),
-        "目录没有点名这一格：写者写出去而目录不认，读的人按名字取不到"
+        !fields.iter().any(|(name, _)| *name == "unit_of_work"),
+        "载荷目录里还有 unit_of_work：它会与信封的 task_id 重复，读的人不知道信哪一格"
     );
 }
 
@@ -67,8 +80,8 @@ fn the_writer_and_the_reader_use_the_same_identity() {
     )
     .expect("change_candidate_store.rs");
     assert!(
-        store.contains("attributes->>'unit_of_work' = $3"),
-        "没有一条按目标读的查询：落地率只能给分段总数"
+        store.contains("task_id = $3"),
+        "没有一条按目标读的查询（信封的 task_id）：落地率只能给分段总数"
     );
     assert!(
         store.contains("pub async fn unit_candidates"),

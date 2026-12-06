@@ -57,10 +57,9 @@ async fn call_event(
     .to_string();
     sqlx::query(
         "INSERT INTO cogneva_event
-             (event_id, at, kind, subject_kind, subject_id, unit_of_work, step, outcome,
-              attempt, idempotency_key, actor, writer, scope, payload_version, attributes)
-         VALUES ($1, $2, 'llm_call', 'llm_call', $1, $1, 'call', 'ok', 1, $1, 'test',
-                 'test-writer', '', 1, $3)",
+             (event_id, at, kind, step, payload_version, agent_id, idempotency_key, writer,
+              attributes)
+         VALUES ($1, $2, 'llm_call', 'call', 1, 'test', $1, 'test-writer', $3)",
     )
     .bind(&id)
     .bind(at)

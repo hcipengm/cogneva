@@ -46,10 +46,9 @@ async fn erasing_a_body_keeps_the_event_that_named_it_and_makes_its_bytes_unread
     // 记下这一段的那条事件：它带着哈希，正是擦除之后还要在的那一条。
     sqlx::query(
         "INSERT INTO cogneva_event (\
-            event_id, kind, subject_kind, subject_id, unit_of_work, step, outcome, attempt, \
-            idempotency_key, actor, writer, scope, payload_version, attributes) \
-         VALUES ('EVENT00000000000000000001', 'llm_call', 'llm_call', 'call-1', 'call-1', 'call', \
-                 'ok', 1, 'call-1', 'actor-1', 'writer-1', 'test', 1, $1::text)",
+            event_id, kind, step, payload_version, agent_id, idempotency_key, writer, attributes) \
+         VALUES ('EVENT00000000000000000001', 'llm_call', 'call', 1, 'actor-1', 'call-1', \
+                 'writer-1', $1::text)",
     )
     .bind(serde_json::json!({ "response_body_oid": oid, "sha256": sha256 }).to_string())
     .execute(&pool)

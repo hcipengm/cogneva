@@ -51,11 +51,9 @@ async fn the_roster_rebuilds_from_the_employee_facts() {
     .enumerate()
     {
         sqlx::query(
-            "INSERT INTO cogneva_event (event_id, kind, subject_kind, subject_id, unit_of_work, \
-                step, outcome, attempt, idempotency_key, actor, writer, scope, payload_version, \
-                attributes, at) \
-             VALUES ($1, $2, 'employee', $3, $3, 'ok', 'ok', 1, $4, $3, 'probe', 'employee', 1, \
-                     $5, $6::timestamptz)",
+            "INSERT INTO cogneva_event (event_id, at, kind, step, payload_version, agent_id, \
+                idempotency_key, writer, attributes) \
+             VALUES ($1, $6::timestamptz, $2, 'ok', 1, $3, $4, 'probe', $5)",
         )
         .bind(format!("R{i:0>25}"))
         .bind(kind)

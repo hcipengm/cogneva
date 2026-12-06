@@ -111,11 +111,10 @@ async fn the_change_account_rebuilds_from_its_judgements() {
             })
             .to_string();
             sqlx::query(
-                "INSERT INTO cogneva_event (event_id, kind, subject_kind, subject_id, unit_of_work, \
-                    step, outcome, attempt, idempotency_key, actor, writer, scope, payload_version, \
-                    attributes, at) \
-                 VALUES ($1, 'change_judged', 'change', $2, $2, 'judged', 'ok', 1, $3, \
-                         'change-ledger', 'probe', 'change', 1, $4, $5::timestamptz)",
+                "INSERT INTO cogneva_event (event_id, at, kind, step, payload_version, agent_id, \
+                    idempotency_key, writer, attributes) \
+                 VALUES ($1, $5::timestamptz, 'change_judged', 'judged', 1, \
+                         'change-ledger', $3, 'probe', $4)",
             )
             .bind(format!("J{i:0>25}"))
             .bind("source|crates/x|a rule")

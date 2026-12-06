@@ -703,9 +703,9 @@ pub(crate) async fn rebuild_definitions(
     task_id: Option<&str>,
 ) -> Result<u64, SFError> {
     let rows: Vec<(String, String, DateTime<Utc>, String)> = sqlx::query_as(
-        "SELECT subject_id, attributes, at, scope FROM cogneva_event \
-          WHERE kind = 'task_defined' AND ($1::text IS NULL OR subject_id = $1) \
-          ORDER BY subject_id, at, event_id",
+        "SELECT task_id, attributes, at, workspace FROM cogneva_event \
+          WHERE kind = 'task_defined' AND ($1::text IS NULL OR task_id = $1) \
+          ORDER BY task_id, at, event_id",
     )
     .bind(task_id)
     .fetch_all(&mut *conn)
@@ -847,8 +847,8 @@ pub async fn lease_from_stream(
     task_id: &str,
 ) -> Result<Option<LeaseReading>, cog_core::SFError> {
     let row: Option<(String, String, DateTime<Utc>, String)> = sqlx::query_as(
-        "SELECT event_id, subject_id, at, attributes FROM cogneva_event \
-          WHERE kind = 'task' AND step = 'leased' AND subject_id = $1 \
+        "SELECT event_id, task_id, at, attributes FROM cogneva_event \
+          WHERE kind = 'task' AND step = 'leased' AND task_id = $1 \
           ORDER BY seq DESC LIMIT 1",
     )
     .bind(task_id)

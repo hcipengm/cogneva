@@ -40,10 +40,10 @@ async fn a_task_transition_leaves_one_event() {
 
     let task = "probe-task-transition";
     sqlx::query(
-        "INSERT INTO cogneva_event (event_id, kind, subject_kind, subject_id, unit_of_work, step, \
-            outcome, attempt, idempotency_key, actor, writer, scope, payload_version, attributes) \
-         VALUES ('TT000000000000000000000001', 'task_transition', 'task', $1, $1, 'running', 'ok', \
-                 1, $2, 'probe', 'storage', 'task', 1, '{\"from\":null,\"to\":\"running\"}') \
+        "INSERT INTO cogneva_event (event_id, kind, step, payload_version, agent_id, task_id, \
+            idempotency_key, writer, attributes) \
+         VALUES ('TT000000000000000000000001', 'task_transition', 'running', 1, 'probe', $1, \
+                 $2, 'storage', '{\"from\":null,\"to\":\"running\"}') \
          ON CONFLICT (writer, idempotency_key) DO NOTHING",
     )
     .bind(task)
@@ -54,10 +54,10 @@ async fn a_task_transition_leaves_one_event() {
 
     // 重放同一笔：键是「任务 + 序号」，写不出第二条。
     sqlx::query(
-        "INSERT INTO cogneva_event (event_id, kind, subject_kind, subject_id, unit_of_work, step, \
-            outcome, attempt, idempotency_key, actor, writer, scope, payload_version, attributes) \
-         VALUES ('TT000000000000000000000001', 'task_transition', 'task', $1, $1, 'running', 'ok', \
-                 1, $2, 'probe', 'storage', 'task', 1, '{\"from\":null,\"to\":\"running\"}') \
+        "INSERT INTO cogneva_event (event_id, kind, step, payload_version, agent_id, task_id, \
+            idempotency_key, writer, attributes) \
+         VALUES ('TT000000000000000000000001', 'task_transition', 'running', 1, 'probe', $1, \
+                 $2, 'storage', '{\"from\":null,\"to\":\"running\"}') \
          ON CONFLICT (writer, idempotency_key) DO NOTHING",
     )
     .bind(task)

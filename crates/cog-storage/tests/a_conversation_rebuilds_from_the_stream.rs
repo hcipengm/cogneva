@@ -59,11 +59,9 @@ async fn a_session_reads_back_from_its_facts() {
     .enumerate()
     {
         sqlx::query(
-            "INSERT INTO cogneva_event (event_id, kind, subject_kind, subject_id, unit_of_work, \
-                step, outcome, attempt, idempotency_key, actor, writer, scope, payload_version, \
-                session_id, attributes, at) \
-             VALUES ($1, $2, 'chat', $3, $3, 'ok', 'ok', 1, $4, 'a', 'probe', 'chat', 1, $5, \
-                     $6, $7::timestamptz)",
+            "INSERT INTO cogneva_event (event_id, at, kind, step, payload_version, agent_id, \
+                idempotency_key, session, writer, attributes) \
+             VALUES ($1, $7::timestamptz, $2, 'ok', 1, $3, $4, $5, 'probe', $6)",
         )
         .bind(format!("C{i:0>25}"))
         .bind(kind)

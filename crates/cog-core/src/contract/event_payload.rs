@@ -37,10 +37,6 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
             ("created_at", "生成时刻（RFC 3339）"),
             ("eval_summary", "评估门的判词与散文；null 表示没有评估"),
             ("tiering", "路由档位；null 表示没算过"),
-            (
-                "unit_of_work",
-                "发起这条变更的任务 id；null 表示没有目标来源",
-            ),
         ],
     },
     PayloadField {
@@ -107,14 +103,12 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
             ("origin", "调用来源（interactive / gateway_pool …）"),
             ("owner", "这次调用记在谁头上；null 是没有身份"),
             ("latency_ms", "这次调用花了多久；null 是落账时已不在手里"),
-            ("task_id", "为哪条任务花的；null 不是任务发起的"),
             ("pace", "配速那一拍的读数（JSON 文本）"),
             ("cost_micros", "这一笔花掉的钱（微单位）；null 是没有定价过"),
             (
                 "price_book",
                 "算这笔钱用的价目版本；与 cost_micros 同生同灭",
             ),
-            ("session", "属于哪一段会话；null 是没有会话"),
             ("batch_id", "属于哪一批；null 是单独一次调用"),
             (
                 "tokens_reasoning",
@@ -150,8 +144,6 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
             ("latency_ms", "调用耗时；拿不到为 null"),
             ("path", "点名的文件路径；与文件无关为 null"),
             ("artifact", "正文的存放处（artifact://…）"),
-            ("session", "属于哪一段会话"),
-            ("causation", "触发它的那条意图事件 id"),
         ],
     },
     PayloadField {
@@ -202,7 +194,6 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         fields: &[
             ("decision", "task / talk"),
             ("reason", "判成哪一种的理由；必填"),
-            ("task_id", "接手的那条待办；talk 时为空"),
         ],
     },
     PayloadField {

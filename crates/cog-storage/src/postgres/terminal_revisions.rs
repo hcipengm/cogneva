@@ -57,8 +57,8 @@ pub async fn terminal_revisions_for(
         return Ok(Vec::new());
     }
     let rows: Vec<(String, DateTime<Utc>, String)> = sqlx::query_as(
-        "SELECT subject_id, at, attributes FROM cogneva_event \
-          WHERE kind = 'task' AND step = 'terminal_revised' AND subject_id = ANY($1) \
+        "SELECT task_id, at, attributes FROM cogneva_event \
+          WHERE kind = 'task' AND step = 'terminal_revised' AND task_id = ANY($1) \
           ORDER BY seq",
     )
     .bind(item_ids)
