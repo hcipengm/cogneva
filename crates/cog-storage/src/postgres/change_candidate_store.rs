@@ -59,21 +59,30 @@ fn change_kinds() -> Vec<String> {
 /// 「后来怎么了」。按身份各取最后一条再拼起来，是「这一行现在长什么样」的最小查询。
 const LAST_EVENT_SQL: &str = "\
 WITH latest AS (\
-    SELECT DISTINCT ON (subject_id) subject_id, event_id, kind, attributes, payload_version\
+    SELECT DISTINCT ON (artifact_id_text) artifact_id_text, event_id, kind, attributes, payload_version\
       FROM cogneva_event\
      WHERE kind = ANY($1)\
-     ORDER BY subject_id, event_id DESC\
+     ORDER BY artifact_id_text, event_id DESC\
 ), origin AS (\
-    SELECT DISTINCT ON (subject_id) subject_id, attributes, payload_version\
+    SELECT DISTINCT ON (artifact_id_text) artifact_id_text, attributes, payload_version, task_id\
       FROM cogneva_event\
      WHERE kind = $2\
-     ORDER BY subject_id, event_id DESC\
+     ORDER BY artifact_id_text, event_id DESC\
 ) \
-SELECT latest.subject_id, latest.event_id, latest.kind, latest.attributes, latest.payload_version, \
-       origin.attributes, origin.payload_version \
-  FROM latest JOIN origin USING (subject_id)";
+SELECT latest.artifact_id_text, latest.event_id, latest.kind, latest.attributes, latest.payload_version, \
+       origin.attributes, origin.payload_version, origin.task_id \
+  FROM latest JOIN origin USING (artifact_id_text)";
 
-type RowSnapshot = (String, String, String, String, i32, String, i32);
+type RowSnapshot = (
+    String,
+    String,
+    String,
+    String,
+    i32,
+    String,
+    i32,
+    Option<String>,
+);
 
 /// 同一个目标要的变更：候选事件的 `attributes->>'unit_of_work'` 等于它。
 ///
@@ -83,19 +92,19 @@ type RowSnapshot = (String, String, String, String, i32, String, i32);
 /// 「落地没有」。
 const UNIT_CANDIDATES_SQL: &str = "\
 WITH latest AS (\
-    SELECT DISTINCT ON (subject_id) subject_id, event_id, kind, attributes, payload_version\
+    SELECT DISTINCT ON (artifact_id_text) artifact_id_text, event_id, kind, attributes, payload_version\
       FROM cogneva_event\
      WHERE kind = ANY($1)\
-     ORDER BY subject_id, event_id DESC\
+     ORDER BY artifact_id_text, event_id DESC\
 ), origin AS (\
-    SELECT DISTINCT ON (subject_id) subject_id, attributes, payload_version\
+    SELECT DISTINCT ON (artifact_id_text) artifact_id_text, attributes, payload_version, task_id\
       FROM cogneva_event\
-     WHERE kind = $2 AND attributes->>'unit_of_work' = $3\
-     ORDER BY subject_id, event_id DESC\
+     WHERE kind = $2 AND task_id = $3\
+     ORDER BY artifact_id_text, event_id DESC\
 ) \
-SELECT latest.subject_id, latest.event_id, latest.kind, latest.attributes, latest.payload_version, \
-       origin.attributes, origin.payload_version \
-  FROM latest JOIN origin USING (subject_id)";
+SELECT latest.artifact_id_text, latest.event_id, latest.kind, latest.attributes, latest.payload_version, \
+       origin.attributes, origin.payload_version, origin.task_id \
+  FROM latest JOIN origin USING (artifact_id_text)";
 
 /// 一个目标要的变更，按候选身份各自最新一版读出。
 pub async fn unit_candidates(
@@ -111,15 +120,18 @@ pub async fn unit_candidates(
         .await
         .map_err(to_sf)?;
     let mut out = Vec::with_capacity(rows.len());
-    for (subject_id, event_id, kind, attributes, version, origin, origin_version) in rows {
+    for (artifact_id_text, event_id, kind, attributes, version, origin, origin_version, goal) in
+        rows
+    {
         out.push(candidate_from_events(&RowInput {
-            subject_id: &subject_id,
+            artifact_id_text: &artifact_id_text,
             event_id: &event_id,
             kind: &kind,
             decision_attributes: &attributes,
             decision_version: version,
             origin_attributes: &origin,
             origin_version,
+            goal: goal.as_deref(),
         })?);
     }
     Ok(out)
@@ -244,15 +256,18 @@ impl PgChangeCandidateStore {
             .await
             .map_err(to_sf)?;
         let mut out = Vec::with_capacity(rows.len());
-        for (subject_id, event_id, kind, attributes, version, origin, origin_version) in rows {
+        for (artifact_id_text, event_id, kind, attributes, version, origin, origin_version, goal) in
+            rows
+        {
             let candidate = candidate_from_events(&RowInput {
-                subject_id: &subject_id,
+                artifact_id_text: &artifact_id_text,
                 event_id: &event_id,
                 kind: &kind,
                 decision_attributes: &attributes,
                 decision_version: version,
                 origin_attributes: &origin,
                 origin_version,
+                goal: goal.as_deref(),
             })?;
             // 读不懂的行在这一次读里就报一声：计数是「该补解码器了」的唯一信号，
             // 而它必须跟着读走——放在写入口只会数到我们写坏的，数不到别人写对的而
@@ -310,20 +325,21 @@ pub async fn unit_landing_chain(
 /// 变更重新出现在待办里，那比读不懂更坏。
 /// 拼一行要的那几条事件字段。参数多于七个时按名字分组，读的人不必数位置。
 struct RowInput<'a> {
-    subject_id: &'a str,
+    artifact_id_text: &'a str,
     event_id: &'a str,
     kind: &'a str,
     decision_attributes: &'a str,
     decision_version: i32,
     origin_attributes: &'a str,
     origin_version: i32,
+    goal: Option<&'a str>,
 }
 
 /// 读不懂的一行：状态照常从事件种类读出来，内容留空，并标明这一版读不懂。
-fn undecodable_row(subject_id: &str, event_id: &str, status: &str) -> ChangeCandidate {
+fn undecodable_row(artifact_id_text: &str, event_id: &str, status: &str) -> ChangeCandidate {
     ChangeCandidate {
         unit_of_work: None,
-        artifact_id: subject_id.to_string(),
+        artifact_id: artifact_id_text.to_string(),
         kind: String::new(),
         description: String::new(),
         content: String::new(),
@@ -339,13 +355,14 @@ fn undecodable_row(subject_id: &str, event_id: &str, status: &str) -> ChangeCand
 
 fn candidate_from_events(input: &RowInput<'_>) -> SFResult<ChangeCandidate> {
     let RowInput {
-        subject_id,
+        artifact_id_text,
         event_id,
         kind,
         decision_attributes,
         decision_version,
         origin_attributes,
         origin_version,
+        goal,
     } = *input;
     let status: String = match kind {
         DECIDED_KIND => decision_attributes
@@ -374,10 +391,10 @@ fn candidate_from_events(input: &RowInput<'_>) -> SFResult<ChangeCandidate> {
         serde_json::from_str::<serde_json::Value>(decision_attributes),
     );
     let (Ok(origin), Ok(decision)) = parsed else {
-        return Ok(undecodable_row(subject_id, event_id, &status));
+        return Ok(undecodable_row(artifact_id_text, event_id, &status));
     };
     if !readable {
-        return Ok(undecodable_row(subject_id, event_id, &status));
+        return Ok(undecodable_row(artifact_id_text, event_id, &status));
     }
     let text = |value: &serde_json::Value, key: &str| -> Option<String> {
         value.get(key).and_then(|v| v.as_str()).map(str::to_string)
@@ -390,11 +407,11 @@ fn candidate_from_events(input: &RowInput<'_>) -> SFResult<ChangeCandidate> {
         text(&origin, "description"),
         text(&origin, "content"),
     ) else {
-        return Ok(undecodable_row(subject_id, event_id, &status));
+        return Ok(undecodable_row(artifact_id_text, event_id, &status));
     };
 
     Ok(ChangeCandidate {
-        artifact_id: subject_id.to_string(),
+        artifact_id: artifact_id_text.to_string(),
         kind,
         description,
         content,
@@ -410,10 +427,7 @@ fn candidate_from_events(input: &RowInput<'_>) -> SFResult<ChangeCandidate> {
             .get("tiering")
             .filter(|value| !value.is_null())
             .map(|value| value.to_string()),
-        unit_of_work: origin
-            .get("unit_of_work")
-            .and_then(|value| value.as_str())
-            .map(str::to_string),
+        unit_of_work: goal.map(str::to_string),
         recorded_status: text(&decision, "status")
             .or_else(|| text(&origin, "status"))
             .unwrap_or_default(),
@@ -541,13 +555,14 @@ mod tests {
         .to_string();
 
         let pending = candidate_from_events(&RowInput {
-            subject_id: "c1",
+            artifact_id_text: "c1",
             event_id: "e1",
             kind: CANDIDATE_KIND,
             decision_attributes: &origin,
             decision_version: 1,
             origin_attributes: &origin,
             origin_version: 1,
+            goal: None,
         })
         .expect("a candidate row reads");
         assert_eq!(pending.status, "candidate");
@@ -556,13 +571,14 @@ mod tests {
 
         let decision = serde_json::json!({ "reason": "tests failed" }).to_string();
         let rejected = candidate_from_events(&RowInput {
-            subject_id: "c1",
+            artifact_id_text: "c1",
             event_id: "e2",
             kind: REJECTED_KIND,
             decision_attributes: &decision,
             decision_version: 1,
             origin_attributes: &origin,
             origin_version: 1,
+            goal: None,
         })
         .expect("a rejected row reads");
         assert_eq!(rejected.status, "rejected");
@@ -686,13 +702,14 @@ mod tests {
     #[test]
     fn an_undecodable_payload_keeps_its_row_and_says_so() {
         let row = candidate_from_events(&RowInput {
-            subject_id: "c9",
+            artifact_id_text: "c9",
             event_id: "e9",
             kind: REJECTED_KIND,
             decision_attributes: "not json",
             decision_version: 1,
             origin_attributes: "not json",
             origin_version: 1,
+            goal: None,
         })
         .expect("an unreadable payload is not an unreadable row");
         assert_eq!(row.status, "rejected");
@@ -707,13 +724,14 @@ mod tests {
     fn a_payload_from_a_later_version_is_kept_and_marked_undecodable() {
         let attributes = serde_json::json!({ "kind": "code_change", "content": "x" }).to_string();
         let row = candidate_from_events(&RowInput {
-            subject_id: "c8",
+            artifact_id_text: "c8",
             event_id: "e8",
             kind: CANDIDATE_KIND,
             decision_attributes: &attributes,
             decision_version: 99,
             origin_attributes: &attributes,
             origin_version: 99,
+            goal: None,
         })
         .expect("a later version is not an error");
         assert_eq!(row.recorded_status, "undecodable");
@@ -736,13 +754,14 @@ mod tests {
         })
         .to_string();
         let row = candidate_from_events(&RowInput {
-            subject_id: "c1",
+            artifact_id_text: "c1",
             event_id: "e1",
             kind: CANDIDATE_KIND,
             decision_attributes: &origin,
             decision_version: 1,
             origin_attributes: &origin,
             origin_version: 1,
+            goal: None,
         })
         .expect("an unreadable time is not an unreadable row");
         assert_eq!(row.created_at, DateTime::<Utc>::MIN_UTC);
@@ -763,13 +782,14 @@ mod tests {
             origin.as_object_mut().unwrap().remove(missing);
             let origin = origin.to_string();
             let row = candidate_from_events(&RowInput {
-                subject_id: "c7",
+                artifact_id_text: "c7",
                 event_id: "e7",
                 kind: CANDIDATE_KIND,
                 decision_attributes: &origin,
                 decision_version: 1,
                 origin_attributes: &origin,
                 origin_version: 1,
+                goal: None,
             })
             .expect("an unreadable payload is not an unreadable row");
             assert_eq!(
@@ -816,7 +836,7 @@ impl CandidateDivergence {
 /// 从流上数一遍：每个候选的判词与它最后的结局。
 pub async fn candidate_divergence(pool: &PgPool) -> SFResult<CandidateDivergence> {
     let rows = sqlx::query(
-        "SELECT subject_id, kind, attributes FROM cogneva_event \
+        "SELECT artifact_id_text, kind, attributes FROM cogneva_event \
           WHERE kind = ANY($1) ORDER BY seq",
     )
     .bind(vec![
@@ -832,7 +852,7 @@ pub async fn candidate_divergence(pool: &PgPool) -> SFResult<CandidateDivergence
     let mut verdicts: std::collections::HashMap<String, Option<String>> = Default::default();
     let mut outcomes: std::collections::HashMap<String, String> = Default::default();
     for row in rows {
-        let subject: String = row.get("subject_id");
+        let subject: String = row.get("artifact_id_text");
         let kind: String = row.get("kind");
         // 读回来是文本，按 JSON 在这里解：这一句只取值、不按它筛行。
         let attributes: serde_json::Value = row

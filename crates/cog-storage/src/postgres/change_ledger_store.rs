@@ -2745,7 +2745,10 @@ pub async fn fold_change_account_from(
     };
 
     let judgements: Vec<(String, chrono::DateTime<chrono::Utc>, i64, String)> = sqlx::query_as(
-        "SELECT subject_id, at, seq, attributes FROM cogneva_event \
+        "SELECT coalesce(change_kind_text,'')||'|'|| \
+                coalesce(change_scope_text,'')||'|'|| \
+                coalesce(change_literal_text,''), \
+                at, seq, attributes FROM cogneva_event \
           WHERE kind = 'change_judged' ORDER BY seq",
     )
     .fetch_all(pool)

@@ -140,7 +140,8 @@ pub struct IntentTriagedFact {
     pub decision: String,
     /// 判成哪一种的理由；必填，空理由不是一次判定。
     pub reason: String,
-    /// 接手的那条待办；`talk` 时为空。
+    /// 接手的那条待办；`talk` 时为空。它是信封的 `task_id`，不重复进载荷。
+    #[serde(skip)]
     pub task_id: String,
     /// 信封的因果：它接手的那条到达事件。不进 attributes。
     #[serde(skip)]

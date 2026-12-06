@@ -184,14 +184,11 @@ pub fn class_of_kind(kind: &str) -> Option<EventClass> {
 ///
 /// 一个具名结构而不是九元组：构造器里 `actor` 与 `cause` 写反过一次，位置参数不会报错。
 struct Parts {
-    subject_kind: String,
-    subject_id: String,
-    unit_of_work: String,
     step: String,
-    outcome: String,
+    agent_id: String,
+    task_id: Option<String>,
     idempotency_key: String,
-    actor: String,
-    scope: String,
+    workspace: Option<String>,
     attributes: String,
 }
 
@@ -264,14 +261,6 @@ impl EventPayload {
         }
     }
 
-    /// 批号：这条事实属于哪一批；`None` 不属于任何一批。
-    pub fn batch(&self) -> Option<String> {
-        match self {
-            EventPayload::LlmCall(call) => call.batch_id.clone(),
-            _ => None,
-        }
-    }
-
     /// 这条事实发生在哪一刻（载荷自己带的时刻）；`None` 由写入口取钟。
     pub fn at(&self) -> Option<DateTime<Utc>> {
         match self {
@@ -290,24 +279,19 @@ impl EventPayload {
             event_id: event_id.to_string(),
             at,
             kind: self.kind().to_string(),
-            subject_kind: parts.subject_kind,
-            subject_id: parts.subject_id,
-            unit_of_work: parts.unit_of_work,
             step: parts.step,
-            outcome: parts.outcome,
+            payload_version: 1,
+            agent_id: parts.agent_id,
+            task_id: parts.task_id,
+            causation_id: self.causation(),
             idempotency_key: if parts.idempotency_key.is_empty() {
                 event_id.to_string()
             } else {
                 parts.idempotency_key
             },
-            causation_id: self.causation(),
-            batch_id: self.batch(),
-            session_id: self.session(),
-            attempt: 1,
-            payload_version: 1,
-            actor: parts.actor,
+            session: self.session(),
+            workspace: parts.workspace,
             writer: writer.to_string(),
-            scope: parts.scope,
             attributes: parts.attributes,
         }
     }
@@ -315,32 +299,28 @@ impl EventPayload {
     fn fields(&self) -> Parts {
         match self {
             EventPayload::EmployeeRetired(fact) => Parts {
-                subject_kind: "employee".into(),
-                subject_id: fact.agent_id.clone(),
-                unit_of_work: fact.agent_id.clone(),
                 step: "retired".into(),
-                outcome: "ok".into(),
+                agent_id: fact.agent_id.clone(),
+                task_id: None,
                 idempotency_key: format!(
                     "{}:retired:{}",
                     fact.agent_id,
                     fact.at.timestamp_millis()
                 ),
-                actor: fact.agent_id.clone(),
-                scope: "employee".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("EmployeeRetiredFact is serializable")
                     .to_string(),
             },
             EventPayload::MessageSent(fact) => Parts {
-                subject_kind: "message".into(),
-                subject_id: if fact.from.is_empty() {
-                    fact.to.clone()
+                step: "sent".into(),
+                // 信封的 agent_id 不许空：空串在这里读作「没留名」，不是编一个人。
+                agent_id: if fact.from.is_empty() {
+                    "unknown".into()
                 } else {
                     fact.from.clone()
                 },
-                unit_of_work: fact.to.clone(),
-                step: "sent".into(),
-                outcome: "ok".into(),
+                task_id: None,
                 idempotency_key: crate::contract::message_events::message_idempotency(
                     &fact.from,
                     &fact.to,
@@ -356,305 +336,229 @@ impl EventPayload {
                     fact.causation.as_deref(),
                     fact.at,
                 ),
-                actor: if fact.from.is_empty() {
-                    "unknown".into()
-                } else {
-                    fact.from.clone()
-                },
-                scope: "message".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("MessageFact is serializable")
                     .to_string(),
             },
             EventPayload::IntentRecorded(row) => Parts {
-                subject_kind: "agent".into(),
-                subject_id: row.said_by.clone(),
-                unit_of_work: row.said_by.clone(),
                 step: "received".into(),
-                outcome: "ok".into(),
+                agent_id: row.said_by.clone(),
+                task_id: None,
                 // 调用方给的幂等键；没有就回退到事件 id，等于不去重。
                 idempotency_key: row.idempotency_key.clone().unwrap_or_default(),
-                actor: row.said_by.clone(),
-                scope: "intent".into(),
+                workspace: None,
                 attributes: row.attributes().to_string(),
             },
             EventPayload::IntentTriaged(fact) => Parts {
-                subject_kind: if fact.task_id.is_empty() {
-                    "event"
-                } else {
-                    "task"
-                }
-                .into(),
-                subject_id: if fact.task_id.is_empty() {
-                    fact.causation.clone().unwrap_or_default()
-                } else {
-                    fact.task_id.clone()
-                },
-                unit_of_work: if fact.task_id.is_empty() {
-                    fact.causation.clone().unwrap_or_default()
-                } else {
-                    fact.task_id.clone()
-                },
                 step: "triaged".into(),
-                outcome: "ok".into(),
+                agent_id: fact.actor.clone(),
+                task_id: if fact.task_id.is_empty() {
+                    None
+                } else {
+                    Some(fact.task_id.clone())
+                },
                 idempotency_key: format!(
                     "{}:triaged:{}:{}",
                     fact.task_id,
                     fact.decision,
                     fact.causation.clone().unwrap_or_default()
                 ),
-                actor: fact.actor.clone(),
-                scope: "intent".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("IntentTriagedFact is serializable")
                     .to_string(),
             },
             EventPayload::TaskDefined(fact) => Parts {
-                subject_kind: "task".into(),
-                subject_id: fact.task.id.clone(),
-                unit_of_work: fact.task.id.clone(),
                 step: "defined".into(),
-                outcome: "ok".into(),
-                idempotency_key: format!("{}:defined:{}", fact.task.id, fact.rev),
-                actor: fact
+                agent_id: fact
                     .task
                     .submitted_by
                     .clone()
                     .filter(|s| !s.trim().is_empty())
                     .unwrap_or_else(|| "storage".into()),
-                scope: "task".into(),
+                task_id: Some(fact.task.id.clone()),
+                idempotency_key: format!("{}:defined:{}", fact.task.id, fact.rev),
+                workspace: Some(fact.workspace_id.clone()).filter(|w| !w.trim().is_empty()),
                 attributes: serde_json::to_value(fact)
                     .expect("TaskDefinedFact is serializable")
                     .to_string(),
             },
             EventPayload::TaskTransition(fact) => Parts {
-                subject_kind: "task".into(),
-                subject_id: fact.task_id.clone(),
-                unit_of_work: fact.task_id.clone(),
                 step: fact.to.clone(),
-                outcome: "ok".into(),
+                agent_id: fact.actor.clone(),
+                task_id: Some(fact.task_id.clone()),
                 idempotency_key: format!("{}:{}", fact.task_id, fact.seq),
-                actor: fact.actor.clone(),
-                scope: "task".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("TaskTransitionFact is serializable")
                     .to_string(),
             },
             EventPayload::TaskLeased(fact) => Parts {
-                subject_kind: "task".into(),
-                subject_id: fact.task_id.clone(),
-                unit_of_work: fact.task_id.clone(),
                 step: "leased".into(),
-                outcome: "ok".into(),
+                agent_id: fact.actor.clone(),
+                task_id: Some(fact.task_id.clone()),
                 idempotency_key: format!(
                     "{}:leased:{}:{}",
                     fact.task_id,
                     fact.owner,
                     fact.expires_at.timestamp_millis()
                 ),
-                actor: fact.actor.clone(),
-                scope: "task".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("TaskLeasedFact is serializable")
                     .to_string(),
             },
             EventPayload::EmployeeRegistered(fact) => Parts {
-                subject_kind: "employee".into(),
-                subject_id: fact.agent_id.clone(),
-                unit_of_work: fact.agent_id.clone(),
                 step: "registered".into(),
-                outcome: "ok".into(),
+                agent_id: fact.agent_id.clone(),
+                task_id: None,
                 // 重投同一个注册是同一件事：身份＋岗位＋所在。
                 idempotency_key: format!(
                     "{}:registered:{}:{}",
                     fact.agent_id, fact.workspace_id, fact.hostname
                 ),
-                actor: fact.agent_id.clone(),
-                scope: "employee".into(),
+                workspace: Some(fact.workspace_id.clone()).filter(|w| !w.trim().is_empty()),
                 attributes: serde_json::to_value(fact)
                     .expect("EmployeeRegisteredFact is serializable")
                     .to_string(),
             },
             EventPayload::RoundOpened(round) => Parts {
-                subject_kind: "round".into(),
-                subject_id: round.round.clone(),
-                unit_of_work: round.round.clone(),
                 step: "open".into(),
-                outcome: "ok".into(),
+                agent_id: round.actor.clone(),
+                task_id: None,
                 idempotency_key: round.idempotency_key(),
-                actor: round.actor.clone(),
-                scope: "round".into(),
+                workspace: None,
                 attributes: round.attributes().to_string(),
             },
             EventPayload::RoundClosed(fact) => Parts {
-                subject_kind: "round".into(),
-                subject_id: fact.round.clone(),
-                unit_of_work: fact.round.clone(),
                 step: "close".into(),
-                outcome: "ok".into(),
+                agent_id: fact.actor.clone(),
+                task_id: None,
                 idempotency_key: format!("{}:closed", fact.round),
-                actor: fact.actor.clone(),
-                scope: "round".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("RoundClosedFact is serializable")
                     .to_string(),
             },
             EventPayload::ChangeCandidate(fact) => Parts {
-                subject_kind: "change".into(),
-                subject_id: fact.artifact_id.clone(),
-                unit_of_work: fact.artifact_id.clone(),
                 step: "generated".into(),
-                outcome: "ok".into(),
+                agent_id: fact.actor.clone(),
+                task_id: fact.unit_of_work.clone().filter(|t| !t.trim().is_empty()),
                 idempotency_key: format!("change_candidate:{}", fact.artifact_id),
-                actor: fact.actor.clone(),
-                scope: fact.change_scope.clone(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("ChangeCandidateFact is serializable")
                     .to_string(),
             },
             EventPayload::ChangeMeasured(fact) => Parts {
-                subject_kind: "change".into(),
-                subject_id: fact.artifact_id.clone(),
-                unit_of_work: fact.artifact_id.clone(),
                 step: "verified".into(),
-                outcome: "ok".into(),
+                agent_id: fact.actor.clone(),
+                task_id: None,
                 idempotency_key: format!("change_measured:{}:{}", fact.artifact_id, fact.status),
-                actor: fact.actor.clone(),
-                scope: fact.scope.clone(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("ChangeMeasuredFact is serializable")
                     .to_string(),
             },
             EventPayload::ChangeDecided(fact) => Parts {
-                subject_kind: "change".into(),
-                subject_id: fact.artifact_id.clone(),
-                unit_of_work: fact.artifact_id.clone(),
                 step: "decided".into(),
-                outcome: "ok".into(),
+                agent_id: fact.actor.clone(),
+                task_id: None,
                 idempotency_key: format!("change_decided:{}:{}", fact.artifact_id, fact.decision),
-                actor: fact.actor.clone(),
-                // 变更的面是内容；信封的 scope 列仍取它，读的人不必从载荷里再拼。
-                scope: fact.change_scope.clone(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("ChangeDecidedFact is serializable")
                     .to_string(),
             },
             EventPayload::LlmCall(call) => Parts {
-                subject_kind: "llm_call".into(),
-                subject_id: call.call_id.clone(),
-                unit_of_work: call.call_id.clone(),
                 step: "call".into(),
-                outcome: "ok".into(),
+                agent_id: call.actor.clone(),
+                task_id: call.task_id.clone().filter(|t| !t.trim().is_empty()),
                 idempotency_key: call.idempotency_key(),
-                actor: call.actor.clone(),
-                scope: call.model.clone(),
+                workspace: None,
                 attributes: call.attributes().to_string(),
             },
             EventPayload::ToolCall(call) => Parts {
-                subject_kind: "tool_call".into(),
-                subject_id: call.call_id.clone(),
-                unit_of_work: call.unit_of_work.clone(),
                 step: "call".into(),
-                outcome: call.outcome.clone(),
+                agent_id: call.actor.clone(),
+                task_id: Some(call.unit_of_work.clone()).filter(|t| !t.trim().is_empty()),
                 idempotency_key: call.idempotency_key(),
-                actor: call.actor.clone(),
-                scope: call.tool.clone(),
+                workspace: None,
                 attributes: call.attributes().to_string(),
             },
             EventPayload::PrincipleJudged(fact) => Parts {
-                subject_kind: "principle".into(),
-                subject_id: fact.slug.clone(),
-                unit_of_work: fact.slug.clone(),
                 step: "measured".into(),
-                outcome: "ok".into(),
+                agent_id: "principle-ledger".into(),
+                task_id: None,
                 idempotency_key: format!(
                     "{}:judged:{}:{}",
                     fact.slug,
                     fact.state.as_deref().unwrap_or("human-only"),
                     fact.measured_rev.as_deref().unwrap_or("-")
                 ),
-                actor: "principle-ledger".into(),
-                scope: "principle".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("PrincipleJudgedFact is serializable")
                     .to_string(),
             },
             EventPayload::KeyIssued(fact) => Parts {
-                subject_kind: "key".into(),
-                subject_id: fact.key_id.clone(),
-                unit_of_work: fact.key_id.clone(),
                 step: "issued".into(),
-                outcome: "ok".into(),
+                agent_id: fact.actor.clone(),
+                task_id: None,
                 idempotency_key: format!("{}:issued:{}", fact.key_id, fact.fingerprint),
-                actor: fact.actor.clone(),
-                scope: "key".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("KeyIssuedFact is serializable")
                     .to_string(),
             },
             EventPayload::KeyRotated(fact) => Parts {
-                subject_kind: "key".into(),
-                subject_id: fact.key_id.clone(),
-                unit_of_work: fact.key_id.clone(),
                 step: "rotated".into(),
-                outcome: "ok".into(),
+                agent_id: fact.actor.clone(),
+                task_id: None,
                 idempotency_key: format!("{}:rotated:{}", fact.key_id, fact.fingerprint),
-                actor: fact.actor.clone(),
-                scope: "key".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("KeyRotatedFact is serializable")
                     .to_string(),
             },
             EventPayload::KeyRevoked(fact) => Parts {
-                subject_kind: "key".into(),
-                subject_id: fact.key_id.clone(),
-                unit_of_work: fact.key_id.clone(),
                 step: "revoked".into(),
-                outcome: "ok".into(),
+                agent_id: fact.actor.clone(),
+                task_id: None,
                 idempotency_key: format!("{}:revoked", fact.key_id),
-                actor: fact.actor.clone(),
-                scope: "key".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("KeyRevokedFact is serializable")
                     .to_string(),
             },
-
             EventPayload::LlmSkip(fact) => Parts {
-                subject_kind: "call_site".into(),
-                subject_id: fact.stage.clone(),
-                unit_of_work: fact.stage.clone(),
                 step: "skipped".into(),
-                outcome: "ok".into(),
+                agent_id: fact.stage.clone(),
+                task_id: None,
                 idempotency_key: format!("{}:skip:{}:{}", fact.stage, fact.at_millis, fact.reason),
-                actor: fact.stage.clone(),
-                scope: "usage".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("LlmSkipFact is serializable")
                     .to_string(),
             },
             EventPayload::SpendVerdict(fact) => Parts {
-                subject_kind: "call_site".into(),
-                subject_id: fact.actor.clone(),
-                unit_of_work: fact.actor.clone(),
                 step: "judged".into(),
-                outcome: "ok".into(),
+                agent_id: fact.actor.clone(),
+                task_id: None,
                 idempotency_key: format!(
                     "{}:{}:{}:{}:{}",
                     fact.window_start, fact.window_end, fact.actor, fact.verdict, fact.skip_reason
                 ),
-                actor: fact.actor.clone(),
-                scope: "usage".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("SpendVerdictFact is serializable")
                     .to_string(),
             },
-
             EventPayload::ChangeJudged(fact) => Parts {
-                subject_kind: "change".into(),
-                subject_id: format!("{}|{}|{}", fact.kind, fact.change_scope, fact.literal),
-                unit_of_work: format!("{}|{}|{}", fact.kind, fact.change_scope, fact.literal),
                 step: "judged".into(),
-                outcome: "ok".into(),
+                agent_id: "change-ledger".into(),
+                task_id: None,
                 idempotency_key: {
                     use sha2::{Digest, Sha256};
                     let digest = Sha256::digest(
@@ -672,96 +576,76 @@ impl EventPayload {
                         &hex[..26]
                     )
                 },
-                actor: "change-ledger".into(),
-                scope: "change".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("ChangeJudgedFact is serializable")
                     .to_string(),
             },
-
             EventPayload::StoragePressureRaised(fact) => Parts {
-                subject_kind: STORAGE_PRESSURE_KIND.into(),
-                subject_id: "pressure".into(),
-                unit_of_work: "storage-pressure".into(),
                 step: "raised".into(),
-                outcome: "triggered".into(),
+                agent_id: "cogneva".into(),
+                task_id: None,
                 idempotency_key: format!("storage_pressure:{}", fact.at_millis),
-                actor: "cogneva".into(),
-                scope: "storage".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("StoragePressureRaisedFact is serializable")
                     .to_string(),
             },
             EventPayload::StoragePressureDecided(fact) => Parts {
-                subject_kind: STORAGE_PRESSURE_KIND.into(),
-                subject_id: "pressure".into(),
-                unit_of_work: "storage-pressure".into(),
                 step: "decided".into(),
-                outcome: "ok".into(),
+                agent_id: fact.actor.clone(),
+                task_id: None,
                 idempotency_key: format!("storage_pressure:decided:{}", fact.at_millis),
-                actor: fact.actor.clone(),
-                scope: "storage".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("StoragePressureDecidedFact is serializable")
                     .to_string(),
             },
             EventPayload::BuildPlanned(fact) => Parts {
-                subject_kind: "build".into(),
-                subject_id: fact.source.clone(),
-                // 一次计划挂在产出它的那一趟上：`source` 是钩子还是推送前的门。
-                unit_of_work: format!("build-plan:{}", fact.source),
                 step: "planned".into(),
-                outcome: "ok".into(),
+                agent_id: "cargo-hook".into(),
+                task_id: None,
                 idempotency_key: format!(
                     "build_planned:{}:{}:{}",
                     fact.source,
                     fact.rerun.join(","),
                     fact.changed
                 ),
-                actor: "cargo-hook".into(),
-                scope: "build".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("BuildPlannedFact is serializable")
                     .to_string(),
             },
             EventPayload::ChangeDelivered(fact) => Parts {
-                subject_kind: "change".into(),
-                subject_id: format!("{}|{}|{}", fact.kind, fact.change_scope, fact.literal),
-                unit_of_work: format!("{}|{}|{}", fact.kind, fact.change_scope, fact.literal),
                 step: "delivered".into(),
-                outcome: "ok".into(),
+                agent_id: "change-ledger".into(),
+                task_id: None,
                 idempotency_key: format!(
                     "{}|{}|{}:delivered:{}",
                     fact.kind, fact.change_scope, fact.literal, fact.rev
                 ),
-                actor: "change-ledger".into(),
-                scope: "change".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("ChangeDeliveredFact is serializable")
                     .to_string(),
             },
             EventPayload::ChangeLanded(fact) => Parts {
-                subject_kind: "change".into(),
-                subject_id: fact.change_id.clone(),
-                unit_of_work: fact.change_id.clone(),
                 step: "landed".into(),
-                outcome: "ok".into(),
+                agent_id: "cog-github".into(),
+                task_id: None,
                 idempotency_key: format!(
                     "change_landed:{}:{}:{}:{}",
                     fact.change_id, fact.state, fact.landed_rev, fact.closed
                 ),
-                actor: "cog-github".into(),
-                scope: "landing".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("ChangeLandedFact is serializable")
                     .to_string(),
             },
             EventPayload::TerminalRevised(fact) => Parts {
-                subject_kind: "item".into(),
-                subject_id: fact.item_id.clone(),
-                unit_of_work: fact.item_id.clone(),
                 step: "terminal_revised".into(),
-                outcome: "ok".into(),
+                agent_id: fact.actor.clone(),
+                task_id: Some(fact.item_id.clone()).filter(|t| !t.trim().is_empty()),
                 // 同一份新终态＋同一条理由重放写同一条；换了一段话就是另一条。
                 idempotency_key: {
                     use sha2::{Digest, Sha256};
@@ -771,34 +655,28 @@ impl EventPayload {
                     hasher.update(fact.reason.as_bytes());
                     format!("terminal_revised:{}:{:x}", fact.item_id, hasher.finalize())
                 },
-                actor: fact.actor.clone(),
-                scope: "task".into(),
+                workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("TerminalRevisedFact is serializable")
                     .to_string(),
             },
-            EventPayload::Redacted(fact) => {
-                // 身份二选一：大对象用 oid，外置正文用存放处的引用。两者都缺时
-                // 只留哈希——「擦掉的是哪一段」仍然读得出来。
-                let body_id = fact
-                    .oid
-                    .map(|oid| format!("body:{oid}"))
-                    .or_else(|| fact.artifact.clone())
-                    .unwrap_or_else(|| format!("body:sha256:{}", fact.sha256));
-                Parts {
-                    subject_kind: "body".into(),
-                    subject_id: body_id.clone(),
-                    unit_of_work: body_id.clone(),
-                    step: "redact".into(),
-                    outcome: "ok".into(),
-                    idempotency_key: format!("redact:{body_id}:{}", fact.sha256),
-                    actor: fact.actor.clone(),
-                    scope: "body".into(),
-                    attributes: serde_json::to_value(fact)
-                        .expect("RedactedFact is serializable")
-                        .to_string(),
-                }
-            }
+            EventPayload::Redacted(fact) => Parts {
+                step: "redact".into(),
+                agent_id: fact.actor.clone(),
+                task_id: None,
+                idempotency_key: {
+                    let body_id = fact
+                        .oid
+                        .map(|oid| format!("body:{oid}"))
+                        .or_else(|| fact.artifact.clone())
+                        .unwrap_or_else(|| format!("body:sha256:{}", fact.sha256));
+                    format!("redact:{body_id}:{}", fact.sha256)
+                },
+                workspace: None,
+                attributes: serde_json::to_value(fact)
+                    .expect("RedactedFact is serializable")
+                    .to_string(),
+            },
         }
     }
 }
@@ -870,6 +748,56 @@ mod tests {
         );
     }
 
+    /// N107 的字段门：载荷不重复信封的列。同名的只允许显式登记的那几处——
+    /// `task_defined.agent_id` 是被指定执行的人（与信封的提交人是两个角色），
+    /// `message_sent.kind` 与 `change_*.kind` 是消息／变更自己的种类（与事实 kind 同词不同事）。
+    #[test]
+    fn a_payload_does_not_repeat_an_envelope_column() {
+        const ENVELOPE: [&str; 13] = [
+            "event_id",
+            "at",
+            "kind",
+            "step",
+            "payload_version",
+            "agent_id",
+            "task_id",
+            "causation_id",
+            "idempotency_key",
+            "session",
+            "workspace",
+            "writer",
+            "attributes",
+        ];
+        const SAME_WORD_DIFFERENT_THING: [(&str, &str); 5] = [
+            ("task_defined", "agent_id"),
+            ("message_sent", "kind"),
+            ("change_candidate", "kind"),
+            ("change_judged", "kind"),
+            ("change_delivered", "kind"),
+        ];
+        for payload in samples() {
+            let fields = payload.envelope("e-1", "probe", Utc::now());
+            let value: serde_json::Value =
+                serde_json::from_str(&fields.attributes).expect("attributes is JSON");
+            let Some(object) = value.as_object() else {
+                continue;
+            };
+            for key in object.keys() {
+                if !ENVELOPE.contains(&key.as_str()) {
+                    continue;
+                }
+                let registered = SAME_WORD_DIFFERENT_THING
+                    .iter()
+                    .any(|(kind, cell)| *kind == fields.kind && *cell == key.as_str());
+                assert!(
+                    registered,
+                    "{} 的载荷里出现了信封列 `{key}`：内容与信封同名列会让读的人不知道\n                     该信哪一格。把它移到信封，或在 SAME_WORD_DIFFERENT_THING 里写清为什么同形不同事",
+                    fields.kind
+                );
+            }
+        }
+    }
+
     /// 写入时刻是信封的一列：`envelope` 收到什么时刻，信封就带什么时刻；
     /// 载荷里记的观测时刻留在载荷里，不顶替写入时刻。
     ///
@@ -922,7 +850,7 @@ mod tests {
         (
             "change_candidate",
             "generated",
-            "a587cce7607526b0b1aea08f0564468901c32778c5f9c0e577c57126a7ba8c62",
+            "02f818547edac219363eae736e06907b8a93fc00a3abb2266b0fc22a247378cc",
         ),
         (
             "change_decided",
@@ -967,7 +895,7 @@ mod tests {
         (
             "intent_triaged",
             "triaged",
-            "9d1ccff3f2d47db9c2d8cd333a1f9d73fcf0a4a7330b53131e4d93e217da60bd",
+            "e08b0b3f04514ff4c53107eaae60d84c9cbd33539d9832d4ead87c12d279bba3",
         ),
         (
             "key",
@@ -987,7 +915,7 @@ mod tests {
         (
             "llm_call",
             "call",
-            "4a9c9fefac16995c039c0f541a167824e6965ddb13c8713fed99c1d55092946e",
+            "d2858c6f3fbd0998ee2adc5457273ac6383ff77f9e4d1659915d52d9bc24ea77",
         ),
         (
             "llm_skip",
@@ -1057,7 +985,7 @@ mod tests {
         (
             "tool_call",
             "call",
-            "f3fb27a52ffc13ed81960fff85bb70f9ff8a457eada0d339900be186d152052a",
+            "fbf6411620dcf796cabe276e2b315250be5398d3118fa189b4a94565ac105577",
         ),
     ];
 
@@ -1353,7 +1281,7 @@ mod tests {
             let fields = payload.envelope("e-1", "probe", Utc::now());
             let expected = payload.session();
             assert_eq!(
-                fields.session_id,
+                fields.session,
                 expected,
                 "{} 的会话没有进信封",
                 payload.kind()

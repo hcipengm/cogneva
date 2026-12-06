@@ -79,11 +79,10 @@ async fn a_session_rebuilds_into_the_turn_table() {
     })
     .to_string();
     sqlx::query(
-        "INSERT INTO cogneva_event (event_id, kind, subject_kind, subject_id, unit_of_work, \
-            step, outcome, attempt, idempotency_key, actor, writer, scope, payload_version, \
-            session_id, attributes, at) \
-         VALUES ($1, 'intent_received', 'intent', $2, $2, 'received', 'ok', 1, $2, 'alice', \
-                 'probe', 'intent', 1, $3, $4, '2026-11-24T01:00:00Z')",
+        "INSERT INTO cogneva_event (event_id, at, kind, step, payload_version, agent_id, \
+            idempotency_key, session, writer, attributes) \
+         VALUES ($1, '2026-11-24T01:00:00Z', 'intent_received', 'received', 1, 'alice', \
+                 $2, $3, 'probe', $4)",
     )
     .bind(&intent_event)
     .bind(&intent_event)
@@ -102,12 +101,10 @@ async fn a_session_rebuilds_into_the_turn_table() {
     })
     .to_string();
     sqlx::query(
-        "INSERT INTO cogneva_event (event_id, kind, subject_kind, subject_id, unit_of_work, \
-            step, outcome, attempt, idempotency_key, causation_id, actor, writer, scope, \
-            payload_version, session_id, attributes, at) \
-         VALUES ('A0000000000000000000000001', 'message_sent', 'message', 'employee:7', \
-                 'alice', 'sent', 'ok', 1, 'a-1', $1, 'employee:7', 'probe', 'message', 1, $2, $3, \
-                 '2026-11-24T01:00:05Z')",
+        "INSERT INTO cogneva_event (event_id, at, kind, step, payload_version, agent_id, \
+            causation_id, idempotency_key, session, writer, attributes) \
+         VALUES ('A0000000000000000000000001', '2026-11-24T01:00:05Z', 'message_sent', 'sent', \
+                 1, 'employee:7', $1, 'a-1', $2, 'probe', $3)",
     )
     .bind(&intent_event)
     .bind(session)

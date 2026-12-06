@@ -24,34 +24,25 @@ pub struct EnvelopeFields {
     /// 这条事实被写下的时刻；载荷里的观测时刻是另一件事，不在这里。
     pub at: DateTime<Utc>,
     pub kind: String,
-    pub subject_kind: String,
-    pub subject_id: String,
-    pub unit_of_work: String,
+    /// 同一 kind 里的哪一步（`defined`／`leased`／`triaged`…）。
     pub step: String,
-    pub outcome: String,
-    pub idempotency_key: String,
-    /// 这条事实由哪一条事件直接触发；`None` 是一线（没有上游因果）。
-    pub causation_id: Option<String>,
-    /// 同一批的批号；`None` 不属于任何一批。
-    pub batch_id: Option<String>,
-    /// 这一条属于哪一段会话；`None` 是「这条入口没有会话」（外部情报、A2A 提交）。
-    ///
-    /// 会话此前只在载荷里；按会话读一段对话要走表达式、没有列索引。它是信封的
-    /// 一列之后，读侧按列分组、按索引取。
-    pub session_id: Option<String>,
-    /// 同一件事的第几次尝试，从 1 起。
-    pub attempt: i32,
     /// 载荷的版本（与 `event_payload` 的目录对账）。
     pub payload_version: i32,
-    pub actor: String,
+    /// 谁做的：员工身份。空＝没有身份，拒写。
+    pub agent_id: String,
+    /// 属于哪件活；不属于任何活时为空，不编造。
+    pub task_id: Option<String>,
+    /// 这条事实由哪一条事件直接触发；`None` 是一线（没有上游因果）。
+    pub causation_id: Option<String>,
+    pub idempotency_key: String,
+    /// 这一条属于哪一段会话；`None` 是「这条入口没有会话」（外部情报、A2A 提交）。
+    pub session: Option<String>,
+    /// 工作区／租户属性；`None` 是这条入口没有工作区。
+    pub workspace: Option<String>,
     pub writer: String,
-    pub scope: String,
+    /// 载荷结构体的序列化；不是第二份元数据。
     pub attributes: String,
 }
-
-/// 第一次尝试：`attempt` 从 1 起数，0 留给「没写这一格」。
-// cap: fixed — 信封协议：尝试计数从 1 起，0 表示「没写」
-pub const FIRST_ATTEMPT: i32 = 1;
 
 /// 载荷目录里的第一版；读侧按版本号选解析器。
 // cap: fixed — 信封协议：`event_payload` 目录的第一版
@@ -59,26 +50,20 @@ pub const FIRST_PAYLOAD_VERSION: i32 = 1;
 
 impl Default for EnvelopeFields {
     /// 只给「其余格子」的默认值：必填格仍是空串，过不了 [`check`]。
-    /// 两格计数默认 1：第一次尝试、第一版载荷。
     fn default() -> Self {
         Self {
             event_id: String::new(),
             at: Utc::now(),
             kind: String::new(),
-            subject_kind: String::new(),
-            subject_id: String::new(),
-            unit_of_work: String::new(),
             step: String::new(),
-            outcome: String::new(),
-            idempotency_key: String::new(),
-            causation_id: None,
-            batch_id: None,
-            session_id: None,
-            attempt: FIRST_ATTEMPT,
             payload_version: FIRST_PAYLOAD_VERSION,
-            actor: String::new(),
+            agent_id: String::new(),
+            task_id: None,
+            causation_id: None,
+            idempotency_key: String::new(),
+            session: None,
+            workspace: None,
             writer: String::new(),
-            scope: String::new(),
             attributes: String::new(),
         }
     }
@@ -205,13 +190,9 @@ pub fn check(fields: &EnvelopeFields) -> Result<(), EnvelopeDefect> {
     for (name, value) in [
         ("event_id", &fields.event_id),
         ("kind", &fields.kind),
-        ("subject_kind", &fields.subject_kind),
-        ("subject_id", &fields.subject_id),
-        ("unit_of_work", &fields.unit_of_work),
         ("step", &fields.step),
-        ("outcome", &fields.outcome),
+        ("agent_id", &fields.agent_id),
         ("idempotency_key", &fields.idempotency_key),
-        ("actor", &fields.actor),
         ("writer", &fields.writer),
     ] {
         if value.trim().is_empty() {
@@ -221,9 +202,6 @@ pub fn check(fields: &EnvelopeFields) -> Result<(), EnvelopeDefect> {
     if !is_known_kind(&fields.kind) {
         return Err(EnvelopeDefect::UnknownKind(fields.kind.clone()));
     }
-    if fields.attempt < 1 {
-        return Err(EnvelopeDefect::NotPositive("attempt"));
-    }
     if fields.payload_version < 1 {
         return Err(EnvelopeDefect::NotPositive("payload_version"));
     }
@@ -231,11 +209,6 @@ pub fn check(fields: &EnvelopeFields) -> Result<(), EnvelopeDefect> {
         .map_err(|_| EnvelopeDefect::AttributesNotAnObject)?;
     if !parsed.is_object() {
         return Err(EnvelopeDefect::AttributesNotAnObject);
-    }
-    // `scope` 可以为空串（信封的默认值就是空串），但**不可是两个路径**：
-    // 一个装两条路径的 scope 读起来像一个，读者会只按其中一条去匹配。
-    if fields.scope.contains(',') || fields.scope.contains(' ') && !fields.scope.is_empty() {
-        return Err(EnvelopeDefect::Empty("scope"));
     }
     Ok(())
 }
@@ -249,25 +222,16 @@ mod tests {
             event_id: "01H".into(),
             at: Utc::now(),
             kind: "llm_call".into(),
-            subject_kind: "llm_call".into(),
-            subject_id: "call-1".into(),
-            unit_of_work: "call-1".into(),
             step: "call".into(),
-            outcome: "ok".into(),
-            idempotency_key: "call-1".into(),
-            actor: "a".into(),
-            writer: "w".into(),
-            scope: "".into(),
-            attributes: "{}".into(),
-            causation_id: None,
-            batch_id: None,
-            session_id: None,
-            // cap: fixed — 「从 1 起」是这个计数的定义，不是一台机器的容量
-            // not-a-bound: 「从 1 起」是这个计数的定义，不是一台机器的容量
-            attempt: 1,
-            // cap: fixed — 目录里的第一版；版本号由 `event_payload` 的目录给定
-            // not-a-bound: 目录里的第一版；版本号由 `event_payload` 的目录给定
             payload_version: 1,
+            agent_id: "a".into(),
+            task_id: Some("t-1".into()),
+            causation_id: None,
+            idempotency_key: "call-1".into(),
+            session: None,
+            workspace: None,
+            writer: "w".into(),
+            attributes: "{}".into(),
         }
     }
 
@@ -282,26 +246,18 @@ mod tests {
         for column in [
             "event_id",
             "kind",
-            "subject_kind",
-            "subject_id",
-            "unit_of_work",
             "step",
-            "outcome",
+            "agent_id",
             "idempotency_key",
-            "actor",
             "writer",
         ] {
             let mut fields = good();
             match column {
                 "event_id" => fields.event_id.clear(),
                 "kind" => fields.kind.clear(),
-                "subject_kind" => fields.subject_kind.clear(),
-                "subject_id" => fields.subject_id.clear(),
-                "unit_of_work" => fields.unit_of_work.clear(),
                 "step" => fields.step.clear(),
-                "outcome" => fields.outcome.clear(),
+                "agent_id" => fields.agent_id.clear(),
                 "idempotency_key" => fields.idempotency_key.clear(),
-                "actor" => fields.actor.clear(),
                 "writer" => fields.writer.clear(),
                 _ => unreachable!(),
             }
@@ -311,6 +267,17 @@ mod tests {
                 "{column} 空着的时候没被拒"
             );
         }
+    }
+
+    /// 可空的三格 + 因果格留空不是缺陷：不属于任何任务／会话／工作区的发生是正常的。
+    #[test]
+    fn the_optional_cells_may_be_absent() {
+        let mut fields = good();
+        fields.task_id = None;
+        fields.session = None;
+        fields.workspace = None;
+        fields.causation_id = None;
+        assert_eq!(check(&fields), Ok(()));
     }
 
     /// `attributes` 必须是对象：一段包着 JSON 的字符串会让一半读者解析两遍。
@@ -323,30 +290,15 @@ mod tests {
         assert_eq!(check(&fields), Err(EnvelopeDefect::AttributesNotAnObject));
     }
 
-    /// 计数格从 1 起：0 读起来像「没有尝试过」，而这条事件已经发生了。
+    /// 版本号从 1 起：0 读起来像「没有版本」，而这条事件已经写下了。
     #[test]
     fn a_counter_below_one_is_refused() {
         let mut fields = good();
-        fields.attempt = 0;
-        assert_eq!(check(&fields), Err(EnvelopeDefect::NotPositive("attempt")));
-        fields = good();
         fields.payload_version = 0;
         assert_eq!(
             check(&fields),
             Err(EnvelopeDefect::NotPositive("payload_version"))
         );
-    }
-
-    /// 一个装两条路径的 scope 不是一个 scope。
-    #[test]
-    fn a_scope_holding_two_paths_is_refused() {
-        let mut fields = good();
-        fields.scope = "crates/a,crates/b".into();
-        assert_eq!(check(&fields), Err(EnvelopeDefect::Empty("scope")));
-        fields.scope = "crates/a crates/b".into();
-        assert_eq!(check(&fields), Err(EnvelopeDefect::Empty("scope")));
-        fields.scope = "crates/a".into();
-        assert_eq!(check(&fields), Ok(()));
     }
 }
 
@@ -361,25 +313,16 @@ mod kind_closure_tests {
             event_id: "01H".into(),
             at: Utc::now(),
             kind: "llm_call".into(),
-            subject_kind: "llm_call".into(),
-            subject_id: "c1".into(),
-            unit_of_work: "u1".into(),
             step: "call".into(),
-            outcome: "ok".into(),
-            idempotency_key: "c1".into(),
-            actor: "a".into(),
-            writer: "w".into(),
-            scope: "".into(),
-            attributes: "{}".into(),
-            causation_id: None,
-            batch_id: None,
-            session_id: None,
-            // cap: fixed — 「从 1 起」是这个计数的定义，不是一台机器的容量
-            // not-a-bound: 「从 1 起」是这个计数的定义，不是一台机器的容量
-            attempt: 1,
-            // cap: fixed — 目录里的第一版；版本号由 `event_payload` 的目录给定
-            // not-a-bound: 目录里的第一版；版本号由 `event_payload` 的目录给定
             payload_version: 1,
+            agent_id: "a".into(),
+            task_id: None,
+            causation_id: None,
+            idempotency_key: "c1".into(),
+            session: None,
+            workspace: None,
+            writer: "w".into(),
+            attributes: "{}".into(),
         };
         assert_eq!(check(&fields), Ok(()), "闭集里的 kind 应当通过");
         fields.kind = "something_new".into();

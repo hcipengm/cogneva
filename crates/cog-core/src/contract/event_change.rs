@@ -80,6 +80,7 @@ pub struct ChangeCandidateFact {
     pub created_at: String,
     pub eval_summary: Option<serde_json::Value>,
     pub tiering: Option<serde_json::Value>,
+    #[serde(skip)]
     pub unit_of_work: Option<String>,
     #[serde(skip)]
     pub artifact_id: String,

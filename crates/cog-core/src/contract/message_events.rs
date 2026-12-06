@@ -98,26 +98,21 @@ pub fn message_envelope_of(
         event_id: event_id.to_string(),
         at,
         kind: MESSAGE_SENT.to_string(),
-        subject_kind: MESSAGE_SUBJECT_KIND.to_string(),
-        subject_id: if from.is_empty() { to } else { from }.to_string(),
-        unit_of_work: to.to_string(),
         step: "sent".into(),
-        outcome: "ok".into(),
-        idempotency_key: message_idempotency(from, to, kind, text, session, causation, at),
-        // 信封的 actor 不许空：空串在这里读作「没留名」，不是编一个人。
-        actor: if from.is_empty() {
+        payload_version: 1,
+        // 信封的 agent_id 不许空：空串在这里读作「没留名」，不是编一个人。
+        agent_id: if from.is_empty() {
             "unknown".to_string()
         } else {
             from.to_string()
         },
-        writer: writer.to_string(),
-        scope: "message".into(),
-        attributes,
+        task_id: None,
         causation_id: causation.map(str::to_string),
-        batch_id: None,
-        session_id: session.map(str::to_string),
-        attempt: 1,
-        payload_version: 1,
+        idempotency_key: message_idempotency(from, to, kind, text, session, causation, at),
+        session: session.map(str::to_string),
+        workspace: None,
+        writer: writer.to_string(),
+        attributes,
     }
 }
 

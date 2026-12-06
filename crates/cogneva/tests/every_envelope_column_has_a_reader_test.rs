@@ -19,27 +19,81 @@ use std::path::Path;
 // 变成零，与「没有题目」同形。
 use crate::common::routes::repo_root;
 
-/// 迁移里 `cogneva_event` 的列名，按出现顺序。
+/// 迁移链里 `cogneva_event` 的列名：从建表那一笔起，按文件名顺序应用之后的
+/// `ADD COLUMN` 与 `DROP COLUMN`。只读建表那一笔会把已经退役的列读回来——信封会改形状，
+/// 判据要判**这一笔的树**里有的列。
 fn envelope_columns(root: &Path) -> Vec<String> {
-    let path = root.join("crates/cog-storage/migrations/postgres/117_event_stream.up.sql");
-    let text = std::fs::read_to_string(&path).expect("the envelope migration is in the tree");
-    let body = text
-        .split("CREATE TABLE IF NOT EXISTS cogneva_event (")
-        .nth(1)
-        .expect("the migration creates the table");
-    let mut columns = Vec::new();
-    for line in body.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with(')') || trimmed.starts_with("CONSTRAINT") {
-            break;
+    let dir = root.join("crates/cog-storage/migrations/postgres");
+    let mut migrations: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .expect("the migrations directory is in the tree")
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(".up.sql"))
+        })
+        .collect();
+    migrations.sort();
+    let mut columns: Vec<String> = Vec::new();
+    for path in migrations {
+        let text = std::fs::read_to_string(&path).expect("the migration is in the tree");
+        let relevant = text.contains("cogneva_event");
+        if !relevant {
+            continue;
         }
-        let mut parts = trimmed.split_whitespace();
-        if let Some(name) = parts.next() {
-            if name.chars().all(|c| c.is_ascii_lowercase() || c == '_')
-                && parts.next().is_some()
-                && !name.is_empty()
-            {
-                columns.push(name.to_string());
+        if let Some(body) = text
+            .split("CREATE TABLE IF NOT EXISTS cogneva_event (")
+            .nth(1)
+        {
+            for line in body.lines() {
+                let trimmed = line.trim_start();
+                if trimmed.starts_with(')') || trimmed.starts_with("CONSTRAINT") {
+                    break;
+                }
+                let mut parts = trimmed.split_whitespace();
+                if let Some(name) = parts.next() {
+                    if name.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                        && parts.next().is_some()
+                        && !name.is_empty()
+                        && !columns.iter().any(|existing| existing == name)
+                    {
+                        columns.push(name.to_string());
+                    }
+                }
+            }
+        }
+        // `ADD COLUMN [IF NOT EXISTS] <name>` 与 `DROP COLUMN [IF EXISTS] <name>`：
+        // 同一份迁移里两种都可能有多条（一行一条或逗号续行），按出现顺序应用。
+        let mut edits: Vec<(usize, bool, String)> = Vec::new();
+        for (pattern, adding) in [
+            ("ADD COLUMN IF NOT EXISTS ", true),
+            ("ADD COLUMN ", true),
+            ("DROP COLUMN IF EXISTS ", false),
+            ("DROP COLUMN ", false),
+        ] {
+            let mut from = 0;
+            while let Some(at) = text[from..].find(pattern) {
+                let start = from + at + pattern.len();
+                let name: String = text[start..]
+                    .trim_start()
+                    .chars()
+                    .take_while(|c| c.is_ascii_lowercase() || *c == '_')
+                    .collect();
+                if !name.is_empty() {
+                    edits.push((start, adding, name));
+                }
+                from = start;
+            }
+        }
+        edits.sort_by_key(|(at, _, _)| *at);
+        for (_, adding, name) in edits {
+            if adding {
+                if !columns.iter().any(|existing| existing == &name) {
+                    columns.push(name);
+                }
+            } else {
+                columns.retain(|existing| existing != &name);
             }
         }
     }
@@ -81,8 +135,9 @@ fn every_envelope_column_is_named_outside_the_migration() {
     let root = repo_root();
     let columns = envelope_columns(&root);
     assert!(
-        columns.len() >= 15,
-        "信封应当有十几列，读出来只有 {columns:?}：解析坏了，不是树里少列"
+        columns.len() >= 13,
+        "信封终态是 13 列（外加 seq／recorded_at 这类写入口维护的列），读出来只有 {columns:?}：\
+         解析坏了，不是树里少列"
     );
     let text = production_text(&root);
     let mut unread: Vec<&str> = Vec::new();

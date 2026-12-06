@@ -27,7 +27,7 @@ const TRIAGED: &str = "intent_triaged";
 /// 接手（`intent_triaged`）与派活（`task_defined`）都把 `causation_id` 指回它；
 /// 一句话没有独立身份，它的键就是这条到达事件。
 const UNDISPATCHED: &str = "\
-SELECT i.event_id, i.attributes, i.at, i.session_id \
+SELECT i.event_id, i.attributes, i.at, i.session \
   FROM cogneva_event i \
  WHERE i.kind = 'intent_received' \
    AND NOT EXISTS (SELECT 1 FROM cogneva_event t \
@@ -50,7 +50,7 @@ impl IntentEventStore {
 }
 
 const ONE_INTENT: &str = "\
-SELECT i.attributes, i.at, i.session_id \
+SELECT i.attributes, i.at, i.session \
   FROM cogneva_event i \
  WHERE i.kind = 'intent_received' AND i.event_id = $1 \
  ORDER BY i.at ASC, i.event_id ASC \

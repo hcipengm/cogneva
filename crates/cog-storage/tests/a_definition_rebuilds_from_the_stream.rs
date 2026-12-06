@@ -75,11 +75,9 @@ async fn a_task_definition_rebuilds_from_the_stream() {
     let attributes = json!({ "rev": 1, "workspace_id": "ws-1", "task": task }).to_string();
 
     sqlx::query(
-        "INSERT INTO cogneva_event (event_id, kind, subject_kind, subject_id, unit_of_work, \
-            step, outcome, attempt, idempotency_key, actor, writer, scope, payload_version, \
-            attributes, at) \
-         VALUES ($1, 'task_defined', 'task', $2, $2, 'defined', 'ok', 1, $3, 'employee:1', \
-                 'probe', 'task', 1, $4, NOW())",
+        "INSERT INTO cogneva_event (event_id, at, kind, step, payload_version, agent_id, \
+            task_id, idempotency_key, writer, attributes) \
+         VALUES ($1, NOW(), 'task_defined', 'defined', 1, 'employee:1', $2, $3, 'probe', $4)",
     )
     .bind("D0000000000000000000000001")
     .bind("probe-def-1")

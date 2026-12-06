@@ -2719,9 +2719,6 @@ pub fn candidate_attributes(candidate: &ChangeCandidate) -> serde_json::Value {
             .tiering
             .as_deref()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok()),
-        // 发起这条变更的那件活。读的人按它把「一个目标 → 哪些变更 → 落地没有」
-        // 串起来；没有它就是 null，而不是一个空串凑出来的身份。
-        "unit_of_work": candidate.unit_of_work,
     })
 }
 
