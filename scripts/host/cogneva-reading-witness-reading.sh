@@ -1,139 +1,112 @@
 #!/usr/bin/env bash
-# reading: producer=reading_witness
-# reading: series=reading_producer_consumer_witness,reading_witness_face_resolved,reading_witness_faces,reading_witness_unresolved=verdict
-# reading: note=读数正确性面：面表每一面欠的读数按它写的名字取不取得到（几面接上／几面没接上），查法直接复用读面。判词：reading_producer_consumer_witness（逐面：这条读数的消费者接上了没有）；reading_witness_unresolved（有哪个面拿不出证人；它红时缺读数会被读成「没有事情发生」）**不标判词**（理由：指不出修法（聚合判词的逐面明细））：`reading_producer_consumer_witness` 是同一行 `reading_witness_unresolved` 的逐面明细（后者已有规则读）。它红了只是把 Summary 里那一面点名，修法就是那条聚合判词说的修法
-# 读「面欠的读数到底接上没有」：面表每一面第 10 列写的是它欠的那条读数名，这里把它交给
-# 读面自己的两种查法（裸名、`{readout="<名字>"}`），看能不能落成一条真序列。
+# 生产者那一环：面表第 10 列点名的「第一读数」，在生产侧接上了没有。
 #
-# 为什么需要这一面：面判词绿只说明归属与派工，不说明它欠的读数读得到。2026-10-19 实测
-# 17 面里只有 1 面的第 10 列能取到值——那一列写的是读数的**说法**（如
-# `enforced_unenforced_retired_never_measured`），不是序列名，于是 16 面露着 `absent`，
-# 每一行都像「这一面恰好没有数据」。这件事在面判词里没有位置（判词不该被读数绑架），
-# 只能靠一条自己数自己的读数露出来。
+# 读法是**名册对数**：生产侧有哪些读数、各自发哪条序列，由每条脚本自己头里的
+# `# reading: producer=` 声明，`cogneva-readings-declared.sh` 把名册吐出来（名字／路径／
+# 说明／序列列）。面表第 10 列（或四环读面递进来的 json）给出每一面该接的那条序列；
+# 名字在名册的序列列里出现就是 1，没有就是 0。不另读平台指标：指标面在抓取不到时是
+# 空集，而空集会被读成「每一面都没接」，与「名册读不到」同形——这里把后者报成 3。
 #
-# **查法只此一份**：这里不自己拼 PromQL，直接跑读面（`cogneva-governance-face-reading.sh
-# --json`）并取它的结论。2026-10-20 栽过一次——拿面表里的名字去 grep 生产者脚本，把
-# 「两种查法都试过、只是读法不同」读成「名字写错了」，结论反了。
-#
-# **这一格只盖名字那一半**：拿面表里的说法去查，取得到序列＝消费侧写的名字在生产侧存在。
-# 它**答不了「这条读数有没有真的读者」**——面板与告警规则各消费一批，那一半没有普查。
-# 序列名（`reading_producer_consumer_witness`）比这个脚本量的东西宽，读的人可能把它读成
-# 「两半都见证过了」；宁可在这里写清楚，也不要把名字改成只盖一半而让面表那一格失去地址
-# （面表点名的就是这个名字，改了要连面表一起改，那是面主的事）。
-#
-# 分母只有一种：**读面报回来的面**（面表里的那些）。登记表里的生产者数是另一个
-# 数，两者不许混着当分母：同一时刻 9/17 说的是面，7 说的是生产者，并排放会被读成
-# 「还差两个」。
-#
-# 读面自己判「读不到」（退 3）时这里**一条序列都不印**，连 `# HELP` 也不印：这一面的
-# 读数停发必须长得像停发，不能长得像「每一面都没接上」。
-#
-# 用法：
-#   bash scripts/host/cogneva-reading-witness-reading.sh               # key=value
-#   bash scripts/host/cogneva-reading-witness-reading.sh --prometheus  # 文本暴露格式
-#
-# 退出码：0 每一面都接上了 / 1 有面接不上 / 3 读面本身读不到。
-#
-# 注入（测试与离线复跑用它，只替掉「从哪儿读」，不替掉任何一条判据）：
-#   COGNEVA_READING_WITNESS_JSON   读面那份一行 JSON；给了就不再跑读面
-#   COGNEVA_READER                 读面脚本路径
+# 用法：bash cogneva-reading-witness-reading.sh [--prometheus]
+# 输入：--prometheus 印 `reading_witness_face_resolved{face="…"} 0|1`（四环读面用这个）；
+#       不带参数印 `face<TAB>resolved` 两列（人看）。
+# 注入：COGNEVA_READINGS_DECLARED 名册脚本（默认同目录的 cogneva-readings-declared.sh）
+#       COGNEVA_FACE_TABLE／COGNEVA_FACES_TSV 面表（默认走 ../faces-table.sh 的解析）
+#       COGNEVA_READING_WITNESS_JSON 四环读面递进来的读面 json（有它就不读面表）
+# 退出码：0 每一面都判了；3 名册或面表读不到（此刻一面都没判，不是「都没接」）。
 set -uo pipefail
-
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="${COGNEVA_HOST_READINGS_ROOT:-$(cd "$HERE/../.." && pwd)}"
-READER="${COGNEVA_READER:-$ROOT/scripts/host/cogneva-governance-face-reading.sh}"
-
-mode="${1:-}"
-case "$mode" in
-    ""|--key-value|--prometheus) ;;
-    *) echo "usage: $0 [--key-value|--prometheus]" >&2; exit 2 ;;
+ROOT="$(cd "$HERE/../.." && pwd)"
+MODE="${1:-}"
+case "$MODE" in
+"" | --prometheus) ;;
+*)
+    echo "usage: $0 [--prometheus]" >&2
+    exit 2
+    ;;
 esac
+ROSTER="${COGNEVA_READINGS_DECLARED:-$HERE/cogneva-readings-declared.sh}"
 
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+unreadable() {
+    [ "$MODE" = "--prometheus" ] || printf 'reading_witness_face_resolved=0\n'
+    printf 'reading-witness reading: %s\n' "$*" >&2
+    exit 3
+}
 
-json="$work/reader.json"
-rc=0
-if [ -n "${COGNEVA_READING_WITNESS_JSON:-}" ]; then
-    cp "$COGNEVA_READING_WITNESS_JSON" "$json" 2>/dev/null || rc=3
-else
-    [ -f "$READER" ] || rc=3
-    if [ "$rc" -eq 0 ]; then
-        # 读面自己维护连续红拍与「上一次是几点」这两个状态；**给它一份私有的状态文件**，
-        # 否则这一面每拍替它推进一次计数，它自己的红拍数就再也说不清是谁推的。
-        COGNEVA_FACE_STATE="$work/reader.state" bash "$READER" --json \
-            >"$json" 2>/dev/null
-        rc=$?
-    fi
+if [ ! -f "$ROSTER" ]; then
+    unreadable "名册读法不在：$ROSTER"
 fi
 
-# 读面的判词码：0 绿 / 1 红 / 2 连红到线 / 3 读不到。**只有 3（以及本包装自己的失败）
-# 是「这一面没量到」**；1 与 2 说明它读到了、只是读到了坏消息，那份 JSON 是完整的。
-[ "$rc" -eq 3 ] && exit 3
-[ -f "$json" ] || exit 3
-head -1 "$json" | python3 -I -c 'import json,sys
-try:
-    json.loads(sys.stdin.readline())
-except Exception:
-    raise SystemExit(1)' 2>/dev/null || exit 3
+faces_source="table"
+table=""
+if [ -n "${COGNEVA_READING_WITNESS_JSON:-}" ]; then
+    [ -f "$COGNEVA_READING_WITNESS_JSON" ] || unreadable "递进来的读面 json 不在：$COGNEVA_READING_WITNESS_JSON"
+    faces_source="json"
+else
+    # shellcheck source=../faces-table.sh
+    source "$HERE/../faces-table.sh"
+    faces_table_resolve || unreadable "面表读法不在"
+    [ -r "$FACE_TABLE_PATH" ] || unreadable "面表读不到：$FACE_TABLE_PATH"
+    table="$FACE_TABLE_PATH"
+fi
 
-python3 -I - "$json" "$mode" <<'PY'
-import json, sys
+roster="$(bash "$ROSTER" --root "$ROOT" 2>&1)" || unreadable "名册读不到：$(printf '%s' "$roster" | tail -1)"
+# 名册第四列是这条读数发的序列（逗号/空白分隔）。只留这一段：面名与其余列在这里用不上。
+series="$(printf '%s\n' "$roster" | awk -F'\t' 'NF >= 4 && $1 !~ /^#/ { print $4 }')"
 
-path, mode = sys.argv[1], sys.argv[2]
-with open(path, encoding="utf-8") as fh:
-    doc = json.loads(fh.readline())
+COGNEVA_READING_WITNESS_SERIES="$series" COGNEVA_READING_WITNESS_TABLE="$table" \
+    exec python3 -I - "$MODE" "$faces_source" "${COGNEVA_READING_WITNESS_JSON:-}" <<'PY'
+import json, os, sys
 
-faces = doc.get("faces") or []
+mode, source, witness_json = sys.argv[1], sys.argv[2], sys.argv[3]
 
-def resolved(row):
-    """这一面欠的读数此刻取到值了没有。
 
-    读面把这一格印成 `first_reading=<名字>=<值>`（整行是给人看的 key=value 形状，JSON 里
-    照抄了一份），这一刻没有值时是 `quiet`（名字接上了、最近这一段有过样点），名字根本
-    没有时是 `absent`，面表没写名字时是 `first_reading=-`。后两种才算没接上，但要与
-    「取到 0」分开——0 是量到的值。
-    """
-    cell = (row.get("first_reading") or "").strip()
-    if cell.startswith("first_reading="):
-        cell = cell[len("first_reading="):]
-    if not cell or cell == "-" or "=" not in cell:
-        return False
-    value = cell.split("=", 1)[1].strip()
-    # `quiet` 落到这一行时是接上的（它不是 `absent`），这份判断按值判就够了；
-    # 只把两种名字写在这里，免得下一个人把 `quiet` 也读成没接上。
-    return value != "" and value != "absent"
+def die(why):
+    print(f"reading-witness reading: {why}", file=sys.stderr)
+    sys.exit(3)
 
-flags = [(row.get("face", "?"), resolved(row)) for row in faces]
-total = len(flags)
-ok = sum(1 for _, good in flags if good)
-bad = total - ok
+
+if source == "json":
+    try:
+        payload = json.load(open(witness_json, encoding="utf-8"))
+    except OSError as error:
+        die(f"the reading json is not readable: {error}")
+    faces = [
+        (str(row.get("face", "")), str(row.get("first_reading", "")))
+        for row in payload.get("faces", [])
+        if isinstance(row, dict)
+    ]
+else:
+    table = os.environ.get("COGNEVA_READING_WITNESS_TABLE", "")
+    try:
+        lines = open(table, encoding="utf-8").read().splitlines()
+    except OSError as error:
+        die(f"the face table is not readable: {error}")
+    faces = []
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        cells = line.split("\t")
+        if len(cells) < 10 or cells[1].strip() != "face":
+            continue
+        faces.append((cells[0].strip(), cells[9].strip()))
+
+if not faces:
+    die("no face rows were read: the table or json names none")
+
+declared = set()
+for row in os.environ.get("COGNEVA_READING_WITNESS_SERIES", "").splitlines():
+    for token in row.replace(",", " ").split():
+        token = token.strip('\'"`')
+        if token:
+            declared.add(token)
 
 if mode == "--prometheus":
-    if total == 0:
-        # 面表读空也是「没量到」：0/0 会被读成「每一面都接上了」。
-        raise SystemExit(3)
-    print('# HELP reading_producer_consumer_witness 面表里每一面欠的读数，此刻能按它写的名字取到值的有几面（分母是面表里的面）。')
-    print('# TYPE reading_producer_consumer_witness gauge')
-    print(f'reading_producer_consumer_witness{{readout="reading_producer_consumer_witness",denominator="face_roster"}} {ok}')
-    print('# HELP reading_witness_faces 面表里的面数，即上面那格的分母。')
-    print('# TYPE reading_witness_faces gauge')
-    print(f'reading_witness_faces{{readout="reading_witness_faces"}} {total}')
-    print('# HELP reading_witness_unresolved 面表里欠的读数此刻取不到值的面数；每面一格见 reading_witness_face_resolved。')
-    print('# TYPE reading_witness_unresolved gauge')
-    print(f'reading_witness_unresolved{{readout="reading_witness_unresolved"}} {bad}')
-    print('# HELP reading_witness_face_resolved 逐面一格：1 这一面欠的读数按它写的名字取得到，0 取不到。')
-    print('# TYPE reading_witness_face_resolved gauge')
-    for face, good in sorted(flags):
-        # 主读数只发一格：按名字取时多格会被拼成 `1,0,1`，读的人既看不出方向也看不出
-        # 是哪一面。逐面的格放在另一个名字下，按 face 标签取。
-        print(f'reading_witness_face_resolved{{face="{face.replace(chr(34), "")}"}} {1 if good else 0}')
+    for face, first in faces:
+        name = first.split("=", 1)[0].strip()
+        print(f'reading_witness_face_resolved{{face="{face}"}} {1 if name in declared else 0}')
 else:
-    print(f"reading_producer_consumer_witness={ok}")
-    print(f"reading_witness_faces={total}")
-    print(f"reading_witness_unresolved={bad}")
-    for face, good in sorted(flags):
-        print(f"reading_witness_face_resolved={1 if good else 0} face={face}")
-
-raise SystemExit(0 if bad == 0 else 1)
+    for face, first in faces:
+        name = first.split("=", 1)[0].strip()
+        print(f"{face}\t{1 if name in declared else 0}")
 PY
