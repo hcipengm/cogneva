@@ -264,6 +264,14 @@ async fn rendezvous_ask(url: &str) -> Option<String> {
     parse_rendezvous_response(&bytes)
 }
 
+/// 已入群且 agent 活着：join 应该原地跳过，不重写 config。
+///
+/// 判据是“同一 server”＋“agent active”两件事；只看其中一件会把一个指向旧
+/// server 的 active agent 当成已完成，或者把一个已停止的 agent 当成不需要写。
+pub fn join_already_done(existing_config: Option<&str>, server: &str, agent_active: bool) -> bool {
+    agent_active && existing_config.and_then(server_from_config).as_deref() == Some(server)
+}
+
 /// 无参数启动时该装新集群还是加入已发现的集群。
 ///
 /// 本机已经是 server 就装（或复用）本机集群；否则只要发现了可达的 server，
@@ -481,6 +489,21 @@ pub async fn acquire_token(server: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_agent_on_the_same_server_is_left_alone() {
+        let cfg = "server: \"https://10.0.0.1:6443\"\n";
+        assert!(join_already_done(Some(cfg), "https://10.0.0.1:6443", true));
+        // Different server: the running agent is not the one we would join.
+        assert!(!join_already_done(Some(cfg), "https://10.0.0.2:6443", true));
+        // Same server but the agent is stopped: join still has work to do.
+        assert!(!join_already_done(
+            Some(cfg),
+            "https://10.0.0.1:6443",
+            false
+        ));
+        assert!(!join_already_done(None, "https://10.0.0.1:6443", true));
+    }
 
     #[test]
     fn a_machine_that_can_see_a_cluster_joins_instead_of_building_one() {
