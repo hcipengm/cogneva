@@ -3831,17 +3831,6 @@ fn principle_literal(slug: &str) -> String {
     format!("{PRINCIPLE_DECLARATION_PREFIX}{slug}")
 }
 
-/// How many characters a goal's first line may occupy.
-///
-/// The first line is the landing header's text, and every scope the landing
-/// writes leaves room for this much inside its subject cap. A title written
-/// within the budget reaches `git log --oneline` whole; a longer one is
-/// shortened there, and a shortened title is a view a reader has to scroll
-/// past.
-// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
-// keep: 删掉这个界：放进预算的那句标题在 git log --oneline 里要整句读得到；更长的在那里被截，截出来的标题是读者得滚过去才看得全的东西
-const GOAL_TITLE_CHARS: usize = 50;
-
 /// What a row of the principle ledger asks for, in the words the goal path is
 /// handed.
 ///
@@ -3900,11 +3889,7 @@ fn principle_goal(row: &PrincipleRow, lane: Option<&str>) -> String {
 /// slug is in the details, where an exact name belongs.
 fn goal_title(row: &PrincipleRow) -> String {
     const ACTION: &str = "Gate: ";
-    let budget = GOAL_TITLE_CHARS.saturating_sub(ACTION.chars().count());
-    format!(
-        "{ACTION}{}",
-        clip_at_word_boundary(&slug_phrase(&row.slug), budget)
-    )
+    format!("{ACTION}{}", slug_phrase(&row.slug))
 }
 
 /// A slug as the words of the rule it names.
@@ -3922,36 +3907,6 @@ fn slug_phrase(slug: &str) -> String {
         .replace("_s", "'s")
         .replace("_t", "'t")
         .replace('_', " ")
-}
-
-/// A title cut to `limit` characters at the last word boundary inside it,
-/// followed by an ellipsis.
-///
-/// The landing layer applies the same rule to a goal that ignored this one, but
-/// a producer that cuts its own title keeps the words it meant to show: the
-/// landing header has less room than the goal's first line.
-fn clip_at_word_boundary(title: &str, limit: usize) -> String {
-    let title = title.trim();
-    if title.chars().count() <= limit {
-        return title.to_string();
-    }
-    let budget = limit.saturating_sub(1);
-    let mut end = 0;
-    for (taken, (offset, ch)) in title.char_indices().enumerate() {
-        if taken == budget {
-            break;
-        }
-        end = offset + ch.len_utf8();
-    }
-    let head = &title[..end];
-    let cut = if title[end..].chars().next().is_none_or(is_title_boundary) {
-        head.trim_end()
-    } else {
-        head.rfind(is_title_boundary)
-            .map_or(head, |at| &head[..at])
-            .trim_end()
-    };
-    format!("{cut}…")
 }
 
 /// Whitespace, and the marks Chinese uses between clauses: a title in Chinese
@@ -9904,11 +9859,10 @@ mod tests {
             .collect();
 
         for (title, row) in titles.iter().zip(&rows) {
-            assert!(title.chars().count() <= GOAL_TITLE_CHARS, "{title}");
             let visible = title
                 .strip_prefix("Gate: ")
                 .expect("the title names the work")
-                .trim_end_matches('…');
+                .trim_end();
             // The row is the account's reading, not the ledger row it was read
             // off; its identity carries the slug the goal was derived from.
             let slug = row
@@ -9917,7 +9871,10 @@ mod tests {
                 .strip_prefix(PRINCIPLE_DECLARATION_PREFIX)
                 .expect("the identity literal is the declaration");
             let phrase = slug_phrase(slug);
-            assert!(phrase.starts_with(visible), "severed word: {title}");
+            assert_eq!(
+                phrase, visible,
+                "the title is the rule's whole phrase: {title}"
+            );
             let next = phrase[visible.len()..].chars().next();
             assert!(
                 next.is_none_or(is_title_boundary),
