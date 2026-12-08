@@ -8,21 +8,11 @@
 //!
 //! 判的是生产源码（`crates/*/src/`）。用例自己清理夹具时当然会删，它们不在这个面上。
 
+mod common;
+
 use std::path::Path;
 
-fn rust_sources(dir: &Path, found: &mut Vec<std::path::PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            rust_sources(&path, found);
-        } else if path.extension().is_some_and(|ext| ext == "rs") {
-            found.push(path);
-        }
-    }
-}
+use common::routes::walk;
 
 #[test]
 fn the_fact_stream_is_never_deleted_by_time() {
@@ -37,7 +27,7 @@ fn the_fact_stream_is_never_deleted_by_time() {
         if !name.starts_with("cog-") && name != "cogneva" {
             continue;
         }
-        rust_sources(&crate_dir.path().join("src"), &mut files);
+        walk(&crate_dir.path().join("src"), &["rs"], &mut files);
     }
     assert!(
         !files.is_empty(),

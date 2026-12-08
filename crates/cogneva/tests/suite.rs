@@ -50,6 +50,9 @@ mod task_fields_match_the_storage_columns_test;
 #[path = "planner_schema_matches_the_ledger_item.rs"]
 mod planner_schema_matches_the_ledger_item;
 
+#[path = "no_time_delete_on_the_fact_stream_test.rs"]
+mod no_time_delete_on_the_fact_stream_test;
+
 #[path = "common/cells_written.rs"]
 pub mod cells_written;
 #[path = "common/closed_set.rs"]
