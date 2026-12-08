@@ -29,6 +29,7 @@ spec:
         app.kubernetes.io/name: searxng
         app.kubernetes.io/component: search
     spec:
+      {{- include "cogneva.placement" (dict "root" $ "class" "stateless") | nindent 6 }}
       # 只读根 + 无 token：本 Pod 不持有任何凭证，也不写任何需要活过重启的东西。
       automountServiceAccountToken: false
       securityContext:

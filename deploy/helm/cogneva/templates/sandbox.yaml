@@ -50,6 +50,7 @@ spec:
         cogneva.io/logs: self
         app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
     spec:
+      {{- include "cogneva.placement" (dict "root" $ "class" "stateless") | nindent 6 }}
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
