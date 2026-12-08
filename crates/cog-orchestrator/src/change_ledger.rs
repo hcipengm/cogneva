@@ -3909,13 +3909,6 @@ fn slug_phrase(slug: &str) -> String {
         .replace('_', " ")
 }
 
-/// Whitespace, and the marks Chinese uses between clauses: a title in Chinese
-/// has no spaces to cut at, so a sentence mark is the only boundary a reader
-/// would recognise.
-fn is_title_boundary(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '，' | '。' | '、' | '；' | '：' | '！' | '？')
-}
-
 /// The violation as a sentence in its own right, or nothing when the account has
 /// never seen the rule refused.
 ///
@@ -9874,11 +9867,6 @@ mod tests {
             assert_eq!(
                 phrase, visible,
                 "the title is the rule's whole phrase: {title}"
-            );
-            let next = phrase[visible.len()..].chars().next();
-            assert!(
-                next.is_none_or(is_title_boundary),
-                "the cut lands on a word boundary, got {next:?}: {title}"
             );
         }
         assert_ne!(
