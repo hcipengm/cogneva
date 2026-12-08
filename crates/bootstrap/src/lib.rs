@@ -4,6 +4,7 @@
 //! 统一计划，框架按环境标签把同一计划渲染为 Helm values（profile）并同步
 //! 到目标集群。backend 选择规则内聚于此，无需业务代码改动。
 
+pub mod admitter;
 pub mod cli;
 pub mod discovery;
 

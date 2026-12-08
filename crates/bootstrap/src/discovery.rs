@@ -59,7 +59,7 @@ const RENDEZVOUS_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// 发现请求的字节。带上版本，答话方可以据此拒绝不认识的格式。
 // cap: fixed — 发现协议的报文格式
-const DISCOVERY_REQUEST: &[u8] = b"COGNEVA-DISCOVER/1\n";
+pub const DISCOVERY_REQUEST: &[u8] = b"COGNEVA-DISCOVER/1\n";
 
 /// 一个候选 server 是从哪一级找到的。日志与错误信息都要说清楚这一级，
 /// 否则「发现失败」看不出是 LAN 没成员还是魔法 DNS 没配。
