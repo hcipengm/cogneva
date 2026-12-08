@@ -45,9 +45,10 @@ const K3S_API_PORT: u16 = 6443;
 // cap: fixed — 发现协议的一问一答窗口；服务端必须在该窗口内作答，客户端只等一个窗口
 // keep: 没有窗口就没有「这一级不通」的判据，零参数 join 会挂在第一级
 // wall: 等=本网段广播的一句应答 / 等不到=返回 None / 续跑=调用方下一轮发现重发
-const JOIN_SERVER_ENV: &str = "COGNEVA_JOIN_SERVER";
-
 const LAN_WINDOW: Duration = Duration::from_secs(2);
+
+/// 旧调用给的那一个地址；与别的地址来源并列，优先级最高。
+const JOIN_SERVER_ENV: &str = "COGNEVA_JOIN_SERVER";
 
 /// 一次 TCP 可达性探测的上限。
 // cap: fixed — 与 K3s 安装脚本自己的连接超时同一量级；这里只判「这个候选答不答话」

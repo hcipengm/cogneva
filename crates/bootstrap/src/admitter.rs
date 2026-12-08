@@ -35,6 +35,7 @@ const MAX_REQUEST_BYTES: usize = 8 * 1024;
 
 /// 一个连接的读超时。
 // cap: fixed — 接纳请求是一问一答；超过这个窗口不再等，释放连接
+// keep: 没有上限时，一个只连不说的对端会占住连接直到它自己断开，后面新节点的入群请求全排在它后面
 // wall: 等=对端把数据写进连接 / 等不到=这一次连接判失败，继续服务 / 续跑=admitter 循环不退出，下一次连接重新计
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 
