@@ -55,6 +55,8 @@ const EXEMPT: &[(&str, &str)] = &[(
 /// 代理、user-agent 都跟着工厂走。读数因此少了一个：这是变小，不是漏扫。（本文件末尾那条
 /// 「遍历扫到了已知有位点的文件」的判据跟着换成 `llm_admin.rs`。）
 const COUNTED: &[(&str, usize)] = &[
+    // 发现/入群跑在全新节点上，`http_client` 段那时还不存在：两个请求各自带时间窗。
+    ("crates/bootstrap/src/discovery.rs", 2),
     ("crates/bootstrap/src/apt.rs", 1),
     ("crates/bootstrap/src/download.rs", 1),
     ("crates/bootstrap/src/main.rs", 1),
