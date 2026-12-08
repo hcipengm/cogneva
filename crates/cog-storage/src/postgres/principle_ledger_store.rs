@@ -71,6 +71,7 @@ const ROW_COLUMNS: &str = "slug, lead, carrier_path, carrier_sha256, host_gate, 
 /// column), so one set governs both. Widths are counted in characters, which is
 /// what both dialects' VARCHAR lengths mean.
 // cap: fixed — 取的是更窄那个方言的宽度（MySQL 不能给无界 TEXT 建键），一套管两边
+// keep: 删掉这个界：取的是更窄那个方言的宽度（MySQL 不能给无界 TEXT 建键），一套管两边
 // not-a-bound: 取的是更窄那个方言的宽度（MySQL 不能给无界 TEXT 建键），一套管两边
 const SLUG_MAX: usize = 191;
 // cap: fixed — the reading's source column width, a schema limit rather than a measurement

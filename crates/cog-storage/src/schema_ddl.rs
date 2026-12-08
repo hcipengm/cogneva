@@ -186,6 +186,7 @@ fn pause_before(attempt: u32) -> Duration {
 /// about a dozen inside a plain `LOCK_WAIT`; finer would spend more of the
 /// wait reading the catalog than waiting.
 // cap: fixed — 按这个间隔在 FINAL_WAIT 里有两百多次读数、在普通 LOCK_WAIT 里有十几次；更细就是用等待的时间去读目录
+// keep: 删掉这个界：按这个间隔在 FINAL_WAIT 里有两百多次读数、在普通 LOCK_WAIT 里有十几次；更细就是用等待的时间去读目录
 // not-a-bound: 按这个间隔在 FINAL_WAIT 里有两百多次读数、在普通 LOCK_WAIT 里有十几次；更细就是用等待的时间去读目录
 const LOCK_SAMPLE_MS: u64 = 20;
 
