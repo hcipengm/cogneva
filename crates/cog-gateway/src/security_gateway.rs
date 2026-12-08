@@ -20097,9 +20097,15 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
                 "task" => serde_json::json!(record.task),
                 other => panic!("映射里出现了没有取值的行字段：{other}"),
             };
+            // `task_id` 在终态信封上，不再进 attributes：这一格读信封，其余读载荷。
+            let actual = if *event_key == "task_id" {
+                call.task_id.clone().map(serde_json::Value::String)
+            } else {
+                attributes.get(*event_key).cloned()
+            };
             assert_eq!(
-                attributes.get(*event_key),
-                Some(&row_value),
+                actual,
+                Some(row_value),
                 "{row_field} ↔ {event_key} 在行与事件里不是同一个值"
             );
         }
