@@ -197,6 +197,7 @@ spec:
         cogneva.io/logs: self
         app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
     spec:
+      {{- include "cogneva.placement" (dict "root" $ "class" "stateful") | nindent 6 }}
       serviceAccountName: cogneva-evolution
       {{- /* 与主应用同一格：这个 Pod 也跑 agent 回合（实测 2026-11-09 它的
       self-signal-alert-* planner 与主应用的 generator 同时在飞）。没有这一格，

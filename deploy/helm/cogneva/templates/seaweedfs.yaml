@@ -46,6 +46,7 @@ spec:
         app.kubernetes.io/name: seaweedfs
         app.kubernetes.io/component: objectstore
     spec:
+      {{- include "cogneva.placement" (dict "root" $ "class" "stateful") | nindent 6 }}
       containers:
         - name: seaweedfs
           image: {{ .Values.backends.seaweedfs.image }}

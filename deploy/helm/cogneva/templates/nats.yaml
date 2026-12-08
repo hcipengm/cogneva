@@ -43,6 +43,7 @@ spec:
         app.kubernetes.io/name: nats
         app.kubernetes.io/component: event-bus
     spec:
+      {{- include "cogneva.placement" (dict "root" $ "class" "stateful") | nindent 6 }}
       containers:
         - name: nats
           image: {{ .Values.backends.nats.image }}
