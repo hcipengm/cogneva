@@ -43,6 +43,11 @@ const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 /// 可带端口（端口会被忽略——身份判的是地址）。
 pub const DEFAULT_PEERS_FILE: &str = "/var/lib/cogneva/admitter/peers";
 
+/// 默认读取可信 peer 的命令。easytier 的 CLI 输出一张表，解析见
+/// `parse_easytier_peers`；部署面把它经 PATH 或 `COGNEVA_ADMITTER_PEERS_CMD`
+/// 指到实际二进制，代码不写死任何机器上的路径。
+pub const DEFAULT_PEERS_CMD: &str = "easytier-cli peer";
+
 /// 默认读取 node 列表的命令。k3s 的 server 节点自带 kubectl。
 pub const DEFAULT_NODES_CMD: &str = "kubectl get nodes -o json";
 
@@ -98,6 +103,40 @@ fn parse_address(raw: &str) -> Option<IpAddr> {
         return Some(addr);
     }
     raw.rsplit_once(':')?.0.parse().ok()
+}
+
+/// 解析 easytier CLI 的 peer 表。
+///
+/// 只取有虚拟 IP 的行：`<ipv4/prefix>` 与 hostname 是身份，`relay`/`p2p`、
+/// 延迟、流量都是读数不是判据。公共服务器那几行没有 IP，跳过。
+pub fn parse_easytier_peers(text: &str) -> Vec<Peer> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if !line.starts_with('|') {
+            continue;
+        }
+        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        // split('|') 在首尾各留一个空串：cells[1] 是 ipv4，cells[2] 是 hostname。
+        if cells.len() < 4 {
+            continue;
+        }
+        let Some(addr) = cells[1].split('/').next().filter(|a| !a.is_empty()) else {
+            continue;
+        };
+        let Ok(addr) = addr.parse::<IpAddr>() else {
+            continue;
+        };
+        let hostname = cells[2];
+        if hostname.is_empty() || hostname == "hostname" {
+            continue;
+        }
+        out.push(Peer {
+            id: hostname.to_string(),
+            addresses: vec![addr],
+        });
+    }
+    out
 }
 
 /// 从 `kubectl get nodes -o json` 的 NodeList 里取节点身份。
@@ -183,13 +222,36 @@ pub fn handle_join(
     server: &str,
     token: &str,
 ) -> HttpResponse {
-    if method != "GET" || !path.starts_with("/join-token") {
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    if method != "GET" || route != "/join-token" {
         return HttpResponse::json(404, serde_json::json!({"error": "not found"}));
     }
-    if candidate_for_source(source, peers, nodes).is_none() {
+    let claimed = query_peer(query);
+    let admitted = match claimed {
+        // 稳定身份优先：peer 清单与 node 对象在 hostname 上相遇，来源地址在
+        // LAN 直连时并不在清单里（清单记的是虚拟 IP）。
+        Some(peer_id) => candidates(peers, nodes)
+            .iter()
+            .any(|peer| peer.id == peer_id),
+        // 老调用不带身份：退回到来源地址绑定。
+        None => candidate_for_source(source, peers, nodes).is_some(),
+    };
+    if !admitted {
         return HttpResponse::json(403, serde_json::json!({"error": "peer not admitted"}));
     }
     HttpResponse::json(200, serde_json::json!({"server": server, "token": token}))
+}
+
+/// 从查询串里取 `peer`。查询只有这一两个字段，不引一个解析库。
+pub fn query_peer(query: &str) -> Option<&str> {
+    query.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        if key == "peer" && !value.is_empty() {
+            Some(value)
+        } else {
+            None
+        }
+    })
 }
 
 /// 发现协议的应答：只认带版本的请求，答 server 地址。
@@ -204,6 +266,7 @@ pub struct Config {
     pub server: String,
     pub token: String,
     pub peers_file: PathBuf,
+    pub peers_cmd: String,
     pub nodes_cmd: String,
     pub http_port: u16,
     pub udp_port: u16,
@@ -228,6 +291,8 @@ impl Config {
             peers_file: std::env::var("COGNEVA_ADMITTER_PEERS_FILE")
                 .unwrap_or_else(|_| DEFAULT_PEERS_FILE.into())
                 .into(),
+            peers_cmd: std::env::var("COGNEVA_ADMITTER_PEERS_CMD")
+                .unwrap_or_else(|_| DEFAULT_PEERS_CMD.into()),
             nodes_cmd: std::env::var("COGNEVA_ADMITTER_NODES_CMD")
                 .unwrap_or_else(|_| DEFAULT_NODES_CMD.into()),
             http_port: ADMISSION_PORT,
@@ -236,10 +301,36 @@ impl Config {
     }
 }
 
-fn read_peers(path: &PathBuf) -> Vec<Peer> {
-    std::fs::read_to_string(path)
+async fn run_capture(cmd: &str) -> Option<String> {
+    let output = tokio::time::timeout(
+        CONNECTION_TIMEOUT,
+        tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(cmd)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout).ok()
+}
+
+/// peer 清单从现场读：先问 easytier CLI，失败才退回运维面写的文件。
+/// 两处都读不到返回 None——空集合会让所有 peer 都成候选，所以调用方
+/// 必须把「读不到」与「读到了空」分开。
+async fn read_peers(config: &Config) -> Option<Vec<Peer>> {
+    if let Some(text) = run_capture(&config.peers_cmd).await {
+        let peers = parse_easytier_peers(&text);
+        if !peers.is_empty() {
+            return Some(peers);
+        }
+    }
+    std::fs::read_to_string(&config.peers_file)
+        .ok()
         .map(|text| parse_peers(&text))
-        .unwrap_or_default()
 }
 
 async fn read_nodes(cmd: &str) -> Option<Vec<NodeIdentity>> {
@@ -296,11 +387,12 @@ async fn serve_connection(mut stream: tokio::net::TcpStream, config: &Config) {
         .map(|addr| addr.ip())
         .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
 
-    let peers = read_peers(&config.peers_file);
-    let nodes = read_nodes(&config.nodes_cmd).await;
-    let Some(nodes) = nodes else {
+    let (Some(peers), Some(nodes)) = (
+        read_peers(config).await,
+        read_nodes(&config.nodes_cmd).await,
+    ) else {
         let response =
-            HttpResponse::json(503, serde_json::json!({"error": "node list unavailable"}));
+            HttpResponse::json(503, serde_json::json!({"error": "membership unavailable"}));
         let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, &response_bytes(&response)).await;
         return;
     };
@@ -385,6 +477,53 @@ mod tests {
         assert_eq!(peers[0].id, "node1");
         assert_eq!(peers[0].addresses.len(), 2);
         assert_eq!(peers[1].addresses[0], "fd00::2".parse::<IpAddr>().unwrap());
+    }
+
+    #[test]
+    fn the_easytier_table_yields_peers_with_virtual_addresses() {
+        let table = "\
+| ipv4            | hostname | cost | lat(ms) |
+|-----------------|----------|------|---------|
+| 10.126.126.4/24 | node1    | Local| -       |
+|                 | PublicServer_x | p2p | 17.11 |
+| 10.126.126.6/24 | node2    | relay(2) | 40.00 |
+";
+        let peers = parse_easytier_peers(table);
+        assert_eq!(peers.len(), 2);
+        assert_eq!(peers[0].id, "node1");
+        assert_eq!(
+            peers[0].addresses[0],
+            "10.126.126.4".parse::<IpAddr>().unwrap()
+        );
+        assert_eq!(peers[1].id, "node2");
+    }
+
+    #[test]
+    fn a_claimed_peer_is_matched_by_its_stable_name() {
+        let peers = vec![peer("node9", "10.126.126.9")];
+        let response = handle_join(
+            "GET",
+            "/join-token?peer=node9",
+            "192.168.31.45".parse().unwrap(),
+            &peers,
+            &[],
+            "https://s:6443",
+            "t",
+        );
+        assert_eq!(response.status, 200);
+        // 名字不在 peer 清单里：拒绝，哪怕来源地址碰巧对一个 peer。
+        let response = handle_join(
+            "GET",
+            "/join-token?peer=stranger",
+            "10.126.126.9".parse().unwrap(),
+            &peers,
+            &[],
+            "https://s:6443",
+            "t",
+        );
+        assert_eq!(response.status, 403);
+        assert_eq!(query_peer("a=1&peer=node9"), Some("node9"));
+        assert_eq!(query_peer("peer="), None);
     }
 
     #[test]
@@ -489,6 +628,7 @@ mod tests {
             server: "https://10.0.0.1:6443".into(),
             token: "K10test".into(),
             peers_file,
+            peers_cmd: "false".into(),
             nodes_cmd: "printf '{\"items\":[]}'".into(),
             http_port: 0,
             udp_port: 0,
