@@ -1,0 +1,66 @@
+# census-keep: shapes=clocks,config,deploy-numbers,json-numbers — Prometheus 测试夹具的求值/采样间隔（每条规则一拍）：它属于 promtool 文件的约定，改它只改夹具怎么喂样本；由 promtool 的测试语义与规则自身的 for 窗口兜住
+evaluation_interval: 1m
+
+# 可观测与告警面判据的真引擎夹具：三种输入 + 两次消融。
+# 表达式取自定义里的 face-reading-criteria 表（读者读平台投影）的「可观测与告警」行；
+# 改那一行时这一份要一起改（两者不一致时下面会红，不会静默偏向旧形状）。
+#
+# 跑法：
+#   promtool test rules scripts/host/cogneva-face-criteria-red-proof-observability.promtool.yaml
+# 本机没有 promtool 时，从 Prometheus 镜像里取一份（同一个二进制，静态编译）：
+#   sudo find /var/lib/rancher/k3s/agent/containerd -name promtool -type f | head -1
+
+tests:
+  # 健康：窗口里每一拍都是 1，两条腿都不成立 ⇒ 空集（clear）。
+  - interval: 1m
+    input_series:
+      - series: 'cogneva_alert_rule_count{state="agrees",job="cogneva"}'
+        values: '1x40'
+    promql_expr_test:
+      - expr: '(max_over_time(cogneva_alert_rule_count{state="agrees"}[10m]) == 0) or absent_over_time(cogneva_alert_rule_count{state="agrees"}[30m])'
+        eval_time: 40m
+        exp_samples: []
+
+  # 全零：规则集对不上 ⇒ 第一腿命中，返回 0（非空即失败）。
+  - interval: 1m
+    input_series:
+      - series: 'cogneva_alert_rule_count{state="agrees",job="cogneva"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: '(max_over_time(cogneva_alert_rule_count{state="agrees"}[10m]) == 0) or absent_over_time(cogneva_alert_rule_count{state="agrees"}[30m])'
+        eval_time: 40m
+        exp_samples:
+          - labels: '{job="cogneva",state="agrees"}'
+            value: 0
+
+  # 缺席：样点在 30 分钟窗口之外 ⇒ 第一腿空集，第二腿（absent）命中 1。
+  - interval: 1m
+    input_series:
+      - series: 'cogneva_alert_rule_count{state="agrees",job="cogneva"}'
+        values: '1x10 _x30'
+    promql_expr_test:
+      - expr: '(max_over_time(cogneva_alert_rule_count{state="agrees"}[10m]) == 0) or absent_over_time(cogneva_alert_rule_count{state="agrees"}[30m])'
+        eval_time: 40m
+        exp_samples:
+          - labels: '{state="agrees"}'
+            value: 1
+
+  # 消融 A：删掉 absent 腿 ⇒ 同一个缺席输入返回空集（「没人量」读成绿）。
+  - interval: 1m
+    input_series:
+      - series: 'cogneva_alert_rule_count{state="agrees",job="cogneva"}'
+        values: '1x10 _x30'
+    promql_expr_test:
+      - expr: '(max_over_time(cogneva_alert_rule_count{state="agrees"}[10m]) == 0)'
+        eval_time: 40m
+        exp_samples: []
+
+  # 消融 B：删掉 == 0 腿 ⇒ 全零输入返回空集（「对不上」读成绿）。
+  - interval: 1m
+    input_series:
+      - series: 'cogneva_alert_rule_count{state="agrees",job="cogneva"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: 'absent_over_time(cogneva_alert_rule_count{state="agrees"}[30m])'
+        eval_time: 40m
+        exp_samples: []
