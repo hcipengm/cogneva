@@ -669,6 +669,59 @@ async fn join_if_discovered() -> Result<bool> {
     }
 }
 
+/// Path of the long-running admission unit installed on server nodes.
+const ADMITTER_UNIT_PATH: &str = "/etc/systemd/system/cogneva-admitter.service";
+
+/// The binary the unit runs. The bootstrap may run from a temporary download
+/// that is gone after the install, so the unit needs its own copy.
+const ADMITTER_BIN_PATH: &str = "/usr/local/bin/cogneva-bootstrap";
+
+/// Install or refresh the cluster-side admission unit on this server node.
+///
+/// Only servers carry the node token the admittter hands out, so agents skip
+/// this. The advertised address is the node's InternalIP as the apiserver
+/// reports it -- the address a new node should use -- not a guess from the
+/// interface list.
+async fn install_admitter_unit() -> Result<()> {
+    if !unit_active("k3s").await {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().context("读不到引导器自身路径")?;
+    std::fs::copy(&exe, ADMITTER_BIN_PATH)
+        .with_context(|| format!("复制引导器到 {ADMITTER_BIN_PATH} 失败"))?;
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let out = Command::new("kubectl")
+        .args([
+            "get",
+            "node",
+            &host,
+            "-o",
+            "jsonpath={.status.addresses[?(@.type==\"InternalIP\")].address}",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .context("读本节点 InternalIP 失败")?;
+    let ip = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || ip.is_empty() {
+        bail!("读不到本节点的 InternalIP（kubectl 未返回地址）");
+    }
+    let server = format!("https://{ip}:6443");
+    std::fs::write(
+        ADMITTER_UNIT_PATH,
+        admitter::systemd_unit(&server, "easytier-cli peer"),
+    )
+    .with_context(|| format!("写 {ADMITTER_UNIT_PATH} 失败"))?;
+    run("systemctl", &["daemon-reload"]).await?;
+    run("systemctl", &["enable", "cogneva-admitter.service"]).await?;
+    run("systemctl", &["restart", "cogneva-admitter.service"]).await?;
+    info!("admitter 常驻单元已启用（新节点使用 {server}）");
+    Ok(())
+}
+
 /// The `join` subcommand: add this machine to an existing K3s server as an
 /// agent.
 ///
@@ -4734,6 +4787,12 @@ async fn main() -> Result<()> {
     // account cannot be read is a broken reading, not a node that has not
     // joined yet.
     warn_if_nodes_hold_back_nothing().await;
+
+    // 零参数入群的集群侧：让本 server 回答发现广播并发放凭证。装不上不拦安装，
+    // 但要把「新节点会退回带参数 join」说清楚。
+    if let Err(e) = install_admitter_unit().await {
+        warn!("admitter 常驻单元未装上（新节点将退回带参数 join）：{e}");
+    }
 
     let webui =
         std::env::var("COGNEVA_WEBUI_URL").unwrap_or_else(|_| "http://localhost:8080".into());
