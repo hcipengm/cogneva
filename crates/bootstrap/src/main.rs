@@ -102,7 +102,7 @@ fn materialize_assets() -> Result<PathBuf> {
 
 use anyhow::{bail, Context, Result};
 use cog_core::claim_footprint::quantity_bytes;
-use cogneva_bootstrap::{admittter, cli, discovery, Distro};
+use cogneva_bootstrap::{admitter, cli, discovery, Distro};
 use download::{curl_to_file, curl_to_string, pick_alive, probe as probe_alive, LARGE, MANDATORY};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
@@ -632,7 +632,7 @@ async fn write_node_io_sysctl_dropin(
 /// credentials beforehand: the server is discovered through the fixed ladder
 /// (`COGNEVA_JOIN_SERVER` → this machine's existing config → LAN broadcast →
 /// easytier magic DNS → rendezvous), and the token comes from a token file or
-/// the admittter endpoint that discovered the server. `COGNEVA_NODE_IP` /
+/// the admitter endpoint that discovered the server. `COGNEVA_NODE_IP` /
 /// `COGNEVA_FLANNEL_IFACE` still carry the network this node was declared with;
 /// without them a node with several interfaces joins with whichever address the
 /// installer picks, and every later change of that address drags the node's
@@ -4554,8 +4554,8 @@ async fn main() -> Result<()> {
     // `admitter` is the cluster side of the same handshake: it answers LAN
     // discovery and hands a join token to a peer that is not a node yet.
     if command == cli::Command::Admitter {
-        let config = admittter::Config::from_env()?;
-        let (http, udp) = admittter::spawn(config).await?;
+        let config = admitter::Config::from_env()?;
+        let (http, udp) = admitter::spawn(config).await?;
         info!("admitter 服务中：HTTP {http}，LAN 发现 {udp}");
         return std::future::pending::<Result<()>>().await;
     }
