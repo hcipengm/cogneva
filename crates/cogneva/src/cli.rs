@@ -32,6 +32,8 @@ pub enum Command {
     ArchiveEvents,
     /// 把一个文件放进对象存储，读回逐字节核对后印出 key 与 sha256。
     PutObject,
+    /// 把一个月的分区搬进对象存储、核对后释放。
+    ArchiveFacts,
     /// 签名钥匙的生命周期：list/issue/rotate/revoke。
     Keys,
     /// 表与流的分工：普查的分类计数与旧主存清单。
@@ -92,7 +94,7 @@ pub enum Command {
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 47] = [
+const SUBCOMMANDS: [(&str, Command); 48] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -130,6 +132,7 @@ const SUBCOMMANDS: [(&str, Command); 47] = [
     ("ledger-import", Command::LedgerImport),
     ("archive-events", Command::ArchiveEvents),
     ("put-object", Command::PutObject),
+    ("archive-facts", Command::ArchiveFacts),
     ("keys", Command::Keys),
     ("table-census", Command::TableCensus),
     ("change-divergence", Command::ChangeDivergence),
@@ -259,6 +262,7 @@ MAINTENANCE COMMANDS:
     ledger-import <file>     Import a five-cell markdown ledger into the task graph
     archive-events           Move landed events into the archive partition
     put-object <file> <key>  Store one file, read it back byte-for-byte, print key+sha256
+    archive-facts <YYYY-MM>  Move one month's partition to the object store, then drop it
     keys                     List the platform's signing keys and their state
     table-census             Print every table with its census class
     change-divergence        Compare the change candidates' verdicts with their outcomes

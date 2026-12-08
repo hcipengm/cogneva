@@ -16,10 +16,22 @@ const INSERT: &str = "\
 INSERT INTO cogneva_event (\
     event_id, at, kind, step, payload_version, agent_id, task_id, causation_id, \
     idempotency_key, session, workspace, writer, attributes, recorded_at) \
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW()) \
-ON CONFLICT (writer, idempotency_key) DO NOTHING";
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())";
 
-/// 一页写成一条语句：回填的批量形态，与 [`append_on`] 同一份列清单与同一条冲突规则。
+/// 先占身份槽：一条事实一行、一次重试不写第二遍。分区表上放不下全局唯一键，
+/// 这两条唯一性住在 `cogneva_event_identity`（不分区）；写在同一条连接/事务上，
+/// 因此「占到槽」与「写上事实」一起成功或一起回滚。
+const CLAIM: &str = "\
+INSERT INTO cogneva_event_identity (event_id, writer, idempotency_key, at) \
+VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING";
+
+/// 一页的占槽：与 [`CLAIM`] 同一条规则，只多一次往返的批量形态。
+const CLAIM_BATCH: &str = "\
+INSERT INTO cogneva_event_identity (event_id, writer, idempotency_key, at) \
+SELECT * FROM UNNEST($1::text[], $2::text[], $3::text[], $4::timestamptz[]) \
+ON CONFLICT DO NOTHING RETURNING event_id";
+
+/// 一页写成一条语句：回填的批量形态，与 [`append_on`] 同一份列清单。
 ///
 /// 逐行调用 [`append_on`] 时每行一次往返（2026-11-28 现网实测：一页 500 行一个事务
 /// 仍要 1.2–1.8 秒，564k 行约四小时，而安全网关的启动探针 5 分钟就把进程杀掉重来）。
@@ -34,8 +46,7 @@ SELECT t.event_id, t.at, t.kind, t.step, t.payload_version, t.agent_id, t.task_i
               $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[], \
               $12::text[], $13::text[]) \
        AS t(event_id, at, kind, step, payload_version, agent_id, task_id, causation_id, \
-            idempotency_key, session, workspace, writer, attributes) \
-ON CONFLICT DO NOTHING";
+            idempotency_key, session, workspace, writer, attributes)";
 
 /// 同一份信封检查、同一份列清单，一次往返写一族行。
 ///
@@ -56,6 +67,28 @@ pub async fn append_batch_on(
     if rows.is_empty() {
         return Ok(());
     }
+    // 先占槽：同一批里的重复（同 event_id 或同 writer+key）在一条语句里折成一行；
+    // 没占到的行不写事实——那就是「重试不写第二遍」。
+    let claimed: Vec<String> = sqlx::query_scalar(CLAIM_BATCH)
+        .bind(rows.iter().map(|f| f.event_id.clone()).collect::<Vec<_>>())
+        .bind(rows.iter().map(|f| f.writer.clone()).collect::<Vec<_>>())
+        .bind(
+            rows.iter()
+                .map(|f| f.idempotency_key.clone())
+                .collect::<Vec<_>>(),
+        )
+        .bind(rows.iter().map(|f| f.at).collect::<Vec<_>>())
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|e| SFError::Database(format!("claim a batch of envelopes: {e}")))?;
+    if claimed.is_empty() {
+        return Ok(());
+    }
+    let keep: std::collections::HashSet<&str> = claimed.iter().map(String::as_str).collect();
+    let rows: Vec<&EnvelopeFields> = rows
+        .iter()
+        .filter(|f| keep.contains(f.event_id.as_str()))
+        .collect();
     let mut event_id = Vec::with_capacity(rows.len());
     let mut at = Vec::with_capacity(rows.len());
     let mut kind = Vec::with_capacity(rows.len());
@@ -69,7 +102,7 @@ pub async fn append_batch_on(
     let mut workspace = Vec::with_capacity(rows.len());
     let mut writer = Vec::with_capacity(rows.len());
     let mut attributes = Vec::with_capacity(rows.len());
-    for f in rows {
+    for f in &rows {
         event_id.push(f.event_id.clone());
         at.push(f.at);
         kind.push(f.kind.clone());
@@ -120,6 +153,18 @@ pub async fn append_on(
             defect.as_str()
         ))
     })?;
+    let claimed = sqlx::query(CLAIM)
+        .bind(&fields.event_id)
+        .bind(&fields.writer)
+        .bind(&fields.idempotency_key)
+        .bind(fields.at)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| SFError::Database(format!("claim {}: {e}", fields.kind)))?;
+    if claimed.rows_affected() == 0 {
+        // 同一条事实的重放：身份槽已经有人，事实不写第二遍。
+        return Ok(());
+    }
     sqlx::query(INSERT)
         .bind(&fields.event_id)
         .bind(fields.at)
@@ -232,12 +277,17 @@ impl EventLog for EventLogStore {
     async fn append(&self, fields: EnvelopeFields) -> SFResult<()> {
         let started = std::time::Instant::now();
         let result = async {
-            let mut conn = self
+            // 占槽与写事实必须同生共死：占到了槽而事实没写进去，重试会被槽挡掉，
+            // 那一条事实就永远丢了。单条 append 没有调用方的事务，所以这里自己开。
+            let mut tx = self
                 .pool
-                .acquire()
+                .begin()
                 .await
-                .map_err(|e| SFError::Database(format!("acquire a connection: {e}")))?;
-            append_on(&mut conn, &fields).await
+                .map_err(|e| SFError::Database(format!("begin an append: {e}")))?;
+            append_on(&mut *tx, &fields).await?;
+            tx.commit()
+                .await
+                .map_err(|e| SFError::Database(format!("commit an append: {e}")))
         }
         .await;
         observe_append(
