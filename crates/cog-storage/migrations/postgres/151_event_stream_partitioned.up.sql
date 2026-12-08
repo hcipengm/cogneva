@@ -64,6 +64,11 @@ END $$;
 SELECT setval(pg_get_serial_sequence('cogneva_event', 'seq'),
               (SELECT max(seq) FROM cogneva_event));
 
+-- 平表的索引名与新表要建的重名：先释放那张表，再在父表上建索引。
+
+-- 平表的索引名与新表要建的重名：先释放那张表，再在父表上建索引。
+DROP TABLE cogneva_event_flat;
+
 -- 唯一索引留在身份表上；这里只剩查询用的普通索引，建在父表上、随分区传播。
 CREATE INDEX idx_cogneva_event_at ON cogneva_event (at);
 CREATE INDEX idx_cogneva_event_llm_call_at ON cogneva_event (at) WHERE kind = 'llm_call';
@@ -76,5 +81,3 @@ CREATE INDEX idx_cogneva_event_seq ON cogneva_event (seq);
 CREATE INDEX idx_cogneva_event_redacted_sha256 ON cogneva_event (redacted_sha256);
 CREATE INDEX idx_cogneva_event_llm_session ON cogneva_event (llm_session);
 CREATE INDEX idx_cogneva_event_refused_scope ON cogneva_event (refused_scope);
-
-DROP TABLE cogneva_event_flat;
