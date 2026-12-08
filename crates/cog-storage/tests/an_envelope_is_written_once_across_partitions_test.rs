@@ -43,6 +43,21 @@ async fn a_replay_across_month_partitions_writes_nothing_twice() {
         .expect("connect to the throwaway database");
     let store = EventLogStore::new(pool.clone(), "partition-probe");
 
+    // 空库上迁移只建得出 DEFAULT：真实的部署在迁移那一刻就有这几个月的数据。
+    // 这里把要用的两个月显式建出来，否则两条事实都落进 DEFAULT——分区这条路
+    // 就没被走到，断言也就证明不了「跨分区仍然去重」。
+    sqlx::raw_sql(
+        "CREATE TABLE IF NOT EXISTS cogneva_event_2026_11 \
+             PARTITION OF cogneva_event FOR VALUES FROM ('2026-11-01 00:00:00+00') \
+             TO ('2026-12-01 00:00:00+00'); \
+         CREATE TABLE IF NOT EXISTS cogneva_event_2026_12 \
+             PARTITION OF cogneva_event FOR VALUES FROM ('2026-12-01 00:00:00+00') \
+             TO ('2027-01-01 00:00:00+00')",
+    )
+    .execute(&pool)
+    .await
+    .expect("the two month partitions");
+
     let suffix = uuid::Uuid::new_v4().to_string();
     let first_id = format!("partition-probe-a-{suffix}");
     let second_id = format!("partition-probe-b-{suffix}");
