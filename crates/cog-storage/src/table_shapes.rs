@@ -743,6 +743,10 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         class: CensusClass::Stream,
     },
     CensusRow {
+        table: "cogneva_event_default",
+        class: CensusClass::Stream,
+    },
+    CensusRow {
         table: "cogneva_event_identity",
         class: CensusClass::Legacy {
             successor: None,

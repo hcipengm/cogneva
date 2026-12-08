@@ -134,6 +134,14 @@ const NOT_A_SERIES: &[(&str, &str)] = &[
         "the same fixture, the histogram half: it exists so the rebuild case can prove bucket families rebuild, not to be scraped",
     ),
     (
+        "cogneva_event_identity",
+        Unread::NotAReading("the identity index table for the fact stream, not a series: the literal is a SQL table name in the writer and the migration"),
+    ),
+    (
+        "cogneva_event_",
+        Unread::NotAReading("the prefix the archive and the migration build a month partition name from, not a series: no scrape ever carries it"),
+    ),
+    (
         "cogneva_owner_leases",
         "the Postgres table the owner-lease rows live in, declared as LEASE_TABLE in cog-storage/src/owner_lease.rs; the live scrape carries no series of that name",
     ),
