@@ -5,6 +5,7 @@
 //! 到目标集群。backend 选择规则内聚于此，无需业务代码改动。
 
 pub mod cli;
+pub mod discovery;
 
 use serde::{Deserialize, Serialize};
 

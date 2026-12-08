@@ -1,0 +1,555 @@
+//! 零参数发现：一台只有网络身份的机器，自己找到该加入的集群。
+//!
+//! `join` 原先要人给 `COGNEVA_JOIN_SERVER`。新节点出厂时没有任何集群参数，
+//! 所以按固定的阶梯找，前一级不通才走下一级：
+//!
+//! 1. 显式 `COGNEVA_JOIN_SERVER`（兼容旧调用，优先级最高）；
+//! 2. 本机已有的 `/etc/rancher/k3s/config.yaml`（已经加入过，重启后仍认原 server）；
+//! 3. LAN 广播：向本网段问一句，站内成员（admitter）答 server 地址；
+//! 4. easytier 魔法 DNS：`cogneva.internal`；
+//! 5. rendezvous：`COGNEVA_JOIN_RENDEZVOUS` 指向的 HTTP(S) 地址。
+//!
+//! 顺序就是网络优先级：物理 LAN 先于跨站隧道，隧道先于公网。
+//!
+//! 发现只回答「server 在哪」。凭证是下一层：`acquire_token` 先看显式 token、
+//! 再看 token 文件，最后向 admitter 的接纳端点要一个短期凭证。
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use anyhow::{bail, Result};
+
+/// 发现协议在 LAN 内的问答端口。
+// cap: fixed — 这是发现协议自己的端口，客户端与 admitter 在同一处声明；不是容量界
+// keep: 两端必须读同一个数，写第二份就会一端问、另一端不听
+pub const DISCOVERY_PORT: u16 = 47893;
+
+/// admitter 发放一次性凭证的 HTTP 端口。
+// cap: fixed — 接纳协议的端口，与 DISCOVERY_PORT 同一类；不是容量界
+// keep: 节点与 admitter 必须读同一个数
+pub const ADMISSION_PORT: u16 = 47894;
+
+/// easytier 魔法 DNS 里集群的固定名字。
+// cap: fixed — 这是 easytier 的命名约定（`accept-dns` 下解析），不是可调容量
+// keep: 改名要同时改网络侧，不能只改这一处
+pub const MAGIC_DNS_HOST: &str = "cogneva.internal";
+
+/// K3s apiserver 的默认端口。
+// cap: fixed — K3s 协议的约定端口；显式 URL 带端口时不用它
+const K3S_API_PORT: u16 = 6443;
+
+/// 一次 LAN 问答的等待窗口。
+///
+/// 一帧 UDP 广播在本 LAN 内的往返是毫秒级（同站实测建连约 0.5ms）；窗口取到
+/// 秒级是为了容纳首包丢失与一起启动的成员应答，窗口过后就走下一级，不让人等。
+// cap: fixed — 发现协议的一问一答窗口；服务端必须在该窗口内作答，客户端只等一个窗口
+// keep: 没有窗口就没有「这一级不通」的判据，零参数 join 会挂在第一级
+const LAN_WINDOW: Duration = Duration::from_secs(2);
+
+/// 一次 TCP 可达性探测的上限。
+// cap: fixed — 与 K3s 安装脚本自己的连接超时同一量级；这里只判「这个候选答不答话」
+// keep: 没有上限时，一个黑洞地址会把整条发现链拖住
+const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// rendezvous 一次 HTTP 查询的上限。
+// cap: fixed — 跨公网的一次查询，与 PROBE_TIMEOUT 同一量级；失败即走完阶梯
+// keep: 公网查询没有上限会让最后一级永远不返回
+const RENDEZVOUS_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// 发现请求的字节。带上版本，答话方可以据此拒绝不认识的格式。
+// cap: fixed — 发现协议的报文格式
+const DISCOVERY_REQUEST: &[u8] = b"COGNEVA-DISCOVER/1\n";
+
+/// 一个候选 server 是从哪一级找到的。日志与错误信息都要说清楚这一级，
+/// 否则「发现失败」看不出是 LAN 没成员还是魔法 DNS 没配。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Explicit,
+    ExistingConfig,
+    LanBroadcast,
+    MagicDns,
+    Rendezvous,
+}
+
+impl Source {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Explicit => "COGNEVA_JOIN_SERVER",
+            Self::ExistingConfig => "本机已有 k3s 配置",
+            Self::LanBroadcast => "LAN 广播",
+            Self::MagicDns => "easytier 魔法 DNS",
+            Self::Rendezvous => "rendezvous",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    pub server: String,
+    pub source: Source,
+}
+
+/// 把用户给的地址规整成 `https://host:6443`。
+///
+/// 只补协议与端口，不猜路径：K3s 的 server 地址就是 scheme + host + port，
+/// 多一段路径不会被 installer 接受。
+pub fn normalize_server(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let (scheme, rest) = match raw.split_once("://") {
+        Some((scheme, rest)) => (format!("{scheme}://"), rest),
+        None => ("https://".to_string(), raw),
+    };
+    let rest = rest.trim_end_matches('/');
+    if rest.is_empty() || rest.contains('/') {
+        return None;
+    }
+    let has_port = if rest.starts_with('[') {
+        // IPv6 字面量：[::1] 或 [::1]:6443
+        rest.rsplit_once(']')
+            .map(|(_, tail)| tail.starts_with(':'))
+            .unwrap_or(false)
+    } else {
+        rest.rsplit_once(':')
+            .map(|(_, port)| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()))
+            .unwrap_or(false)
+    };
+    Some(if has_port {
+        format!("{scheme}{rest}")
+    } else {
+        format!("{scheme}{rest}:{K3S_API_PORT}")
+    })
+}
+
+/// 从已有的 K3s 配置里读 `server:`。
+///
+/// 支持 installer 写出的双引号形式，也接受手写的裸值与单引号形式；
+/// 读不出来时返回 `None`，让阶梯继续往下走。
+pub fn server_from_config(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("server:") else {
+            continue;
+        };
+        let value = rest.trim().trim_matches('"').trim_matches('\'');
+        return normalize_server(value);
+    }
+    None
+}
+
+/// 按阶梯生成候选，同级内去重（同一个 server 被两级同时给出时只留先出现的那条）。
+pub fn candidates(
+    explicit: Option<&str>,
+    existing_config: Option<&str>,
+    lan: Option<&str>,
+    magic_dns: Option<&str>,
+    rendezvous: Option<&str>,
+) -> Vec<Candidate> {
+    let mut out: Vec<Candidate> = Vec::new();
+    for (raw, source) in [
+        (explicit, Source::Explicit),
+        (existing_config, Source::ExistingConfig),
+        (lan, Source::LanBroadcast),
+        (magic_dns, Source::MagicDns),
+        (rendezvous, Source::Rendezvous),
+    ] {
+        let Some(server) = raw.and_then(normalize_server) else {
+            continue;
+        };
+        if out.iter().any(|c| c.server == server) {
+            continue;
+        }
+        out.push(Candidate { server, source });
+    }
+    out
+}
+
+/// 解析 LAN 应答。格式是 `{"server":"https://192.168.31.34:6443"}`，
+/// 多余字段忽略；没有 server 或地址不合法就当这一包没答。
+pub fn parse_lan_response(bytes: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    value.get("server")?.as_str().and_then(normalize_server)
+}
+
+/// 解析 rendezvous 应答，与 LAN 应答同一形状。
+pub fn parse_rendezvous_response(bytes: &[u8]) -> Option<String> {
+    parse_lan_response(bytes)
+}
+
+fn host_port(server: &str) -> Option<(String, u16)> {
+    let rest = server.split_once("://").map(|(_, r)| r)?;
+    let rest = rest.trim_end_matches('/');
+    if let Some(inner) = rest.strip_prefix('[') {
+        let (host, tail) = inner.split_once(']')?;
+        let port = tail.strip_prefix(':')?.parse().ok()?;
+        return Some((host.to_string(), port));
+    }
+    let (host, port) = rest.rsplit_once(':')?;
+    Some((host.to_string(), port.parse().ok()?))
+}
+
+/// 这个候选答不答话：能建立到 apiserver 端口的 TCP 连接就算答话。
+///
+/// 不在这里做 TLS/认证：发现阶段节点没有集群凭证，能连上端口就已经把
+/// 「地址对不对」问清楚了；凭证由 `acquire_token` 负责。
+pub async fn reachable(server: &str) -> bool {
+    let Some((host, port)) = host_port(server) else {
+        return false;
+    };
+    let Ok(addr) = tokio::net::lookup_host((host.as_str(), port)).await else {
+        return false;
+    };
+    for addr in addr {
+        if tokio::time::timeout(PROBE_TIMEOUT, tokio::net::TcpStream::connect(addr))
+            .await
+            .map(|r| r.is_ok())
+            .unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 向本网段广播一句，等一个窗口的应答。
+///
+/// 只发受限广播（255.255.255.255）：站内成员由 admitter 监听该端口；
+/// 不枚举接口，免得为了一个发现包引入网卡枚举依赖。
+pub async fn lan_ask() -> Option<String> {
+    let sock = tokio::net::UdpSocket::bind("0.0.0.0:0").await.ok()?;
+    sock.set_broadcast(true).ok()?;
+    sock.send_to(DISCOVERY_REQUEST, ("255.255.255.255", DISCOVERY_PORT))
+        .await
+        .ok()?;
+    let deadline = tokio::time::Instant::now() + LAN_WINDOW;
+    let mut buf = [0u8; 512];
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        match tokio::time::timeout(left, sock.recv_from(&mut buf)).await {
+            Ok(Ok((n, _))) => {
+                if let Some(server) = parse_lan_response(&buf[..n]) {
+                    return Some(server);
+                }
+            }
+            _ => return None,
+        }
+    }
+}
+
+async fn rendezvous_ask(url: &str) -> Option<String> {
+    let client = reqwest::Client::new();
+    let response = client
+        .get(url)
+        .timeout(RENDEZVOUS_TIMEOUT)
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let bytes = response.bytes().await.ok()?;
+    parse_rendezvous_response(&bytes)
+}
+
+/// 走完整条阶梯，返回第一个可达的候选。
+///
+/// LAN 与魔法 DNS 只在没有更高优先级候选时才问：显式地址或已有配置已经
+/// 足够时，不发多余的网络请求。
+pub async fn discover_server() -> Result<Candidate> {
+    let explicit = std::env::var("COGNEVA_JOIN_SERVER").ok();
+    let existing = std::fs::read_to_string("/etc/rancher/k3s/config.yaml").ok();
+    let existing = existing.as_deref().and_then(server_from_config);
+
+    let mut tried: Vec<String> = Vec::new();
+
+    for (raw, source) in [
+        (explicit.as_deref(), Source::Explicit),
+        (existing.as_deref(), Source::ExistingConfig),
+    ] {
+        let Some(server) = raw.and_then(normalize_server) else {
+            continue;
+        };
+        tried.push(format!("{}: {server}", source.as_str()));
+        if reachable(&server).await {
+            return Ok(Candidate { server, source });
+        }
+    }
+
+    if let Some(server) = lan_ask().await {
+        tried.push(format!("{}: {server}", Source::LanBroadcast.as_str()));
+        if reachable(&server).await {
+            return Ok(Candidate {
+                server,
+                source: Source::LanBroadcast,
+            });
+        }
+    }
+
+    if let Some(server) = normalize_server(MAGIC_DNS_HOST) {
+        tried.push(format!("{}: {server}", Source::MagicDns.as_str()));
+        if reachable(&server).await {
+            return Ok(Candidate {
+                server,
+                source: Source::MagicDns,
+            });
+        }
+    }
+
+    if let Ok(url) = std::env::var("COGNEVA_JOIN_RENDEZVOUS") {
+        if let Some(server) = rendezvous_ask(&url).await {
+            tried.push(format!("{}: {server}", Source::Rendezvous.as_str()));
+            if reachable(&server).await {
+                return Ok(Candidate {
+                    server,
+                    source: Source::Rendezvous,
+                });
+            }
+        }
+    }
+
+    let detail = if tried.is_empty() {
+        "没有任何一级给出候选".to_string()
+    } else {
+        format!("试过 {}", tried.join("；"))
+    };
+    bail!(
+        "没有发现可加入的集群（{detail}）。本机需要在物理 LAN 内、或已加入 easytier \
+         虚拟网（魔法 DNS 可解析 {MAGIC_DNS_HOST}）；也可以用 COGNEVA_JOIN_SERVER 显式指定"
+    )
+}
+
+/// 凭证从哪来，按顺序尝试。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenSource {
+    Explicit(String),
+    File(PathBuf),
+    Admission(String),
+}
+
+/// 生成凭证来源计划。显式 token 与文件是旧调用方式；两者都没有时，最后一级
+/// 是 admitter 的接纳端点——地址可显式给，也可从已发现的 server 推导。
+pub fn token_plan(
+    explicit: Option<String>,
+    file: Option<PathBuf>,
+    server: &str,
+    admission_url: Option<String>,
+) -> Vec<TokenSource> {
+    let mut out = Vec::new();
+    if let Some(token) = explicit.filter(|t| !t.trim().is_empty()) {
+        out.push(TokenSource::Explicit(token.trim().to_string()));
+    }
+    if let Some(path) = file {
+        out.push(TokenSource::File(path));
+    }
+    if let Some(url) = admission_url.filter(|u| !u.trim().is_empty()) {
+        out.push(TokenSource::Admission(url));
+    } else if let Some((host, _)) = host_port(server) {
+        let host = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host
+        };
+        out.push(TokenSource::Admission(format!(
+            "http://{host}:{ADMISSION_PORT}/join-token"
+        )));
+    }
+    out
+}
+
+fn parse_token_response(bytes: &[u8]) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let token = value.get("token")?.as_str()?.trim().to_string();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token)
+    }
+}
+
+async fn admission_token(url: &str) -> Option<String> {
+    let client = reqwest::Client::new();
+    let response = client.get(url).timeout(PROBE_TIMEOUT).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let bytes = response.bytes().await.ok()?;
+    parse_token_response(&bytes)
+}
+
+/// 按 `token_plan` 的顺序取第一个能用的凭证。
+///
+/// 文件不存在不是错误——那只是这一级没给；最后一级（接纳端点）也不通时，
+/// 错误信息把试过的每一级都列出来，人一眼能看出是没 token 还是 admitter 没起。
+pub async fn acquire_token(server: &str) -> Result<String> {
+    let explicit = std::env::var("COGNEVA_JOIN_TOKEN").ok();
+    let file = std::env::var("COGNEVA_JOIN_TOKEN_FILE")
+        .ok()
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from("/var/lib/rancher/k3s/server/node-token")));
+    let admission_url = std::env::var("COGNEVA_JOIN_TOKEN_URL").ok();
+
+    let plan = token_plan(explicit, file, server, admission_url);
+    let mut tried = Vec::new();
+    for source in plan {
+        match source {
+            TokenSource::Explicit(token) => return Ok(token),
+            TokenSource::File(path) => {
+                tried.push(format!("文件 {}", path.display()));
+                if let Ok(token) = std::fs::read_to_string(&path) {
+                    let token = token.trim();
+                    if !token.is_empty() {
+                        return Ok(token.to_string());
+                    }
+                }
+            }
+            TokenSource::Admission(url) => {
+                tried.push(format!("接纳端点 {url}"));
+                if let Some(token) = admission_token(&url).await {
+                    return Ok(token);
+                }
+            }
+        }
+    }
+    bail!(
+        "没有拿到加入凭证（试过 {}）。检查：token 文件是否存在、admitter 是否已在本站运行；\
+         也可以显式给 COGNEVA_JOIN_TOKEN 或 COGNEVA_JOIN_TOKEN_URL",
+        tried.join("；")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bare_address_gets_the_k3s_scheme_and_port() {
+        assert_eq!(
+            normalize_server("10.126.126.2"),
+            Some("https://10.126.126.2:6443".into())
+        );
+        assert_eq!(
+            normalize_server("https://10.126.126.2:6443/"),
+            Some("https://10.126.126.2:6443".into())
+        );
+        assert_eq!(
+            normalize_server("[fd00::1]:6443"),
+            Some("https://[fd00::1]:6443".into())
+        );
+        assert_eq!(normalize_server("  "), None);
+        assert_eq!(normalize_server("https://host/path"), None);
+    }
+
+    #[test]
+    fn the_config_written_by_the_installer_is_read_back() {
+        let text = "server: \"https://10.126.126.1:6443\"\ntoken: \"K10\"\n";
+        assert_eq!(
+            server_from_config(text),
+            Some("https://10.126.126.1:6443".into())
+        );
+        assert_eq!(
+            server_from_config("server: 192.168.31.34\n"),
+            Some("https://192.168.31.34:6443".into())
+        );
+        assert_eq!(server_from_config("token: x\n"), None);
+    }
+
+    #[test]
+    fn the_ladder_keeps_priority_order_and_drops_duplicates() {
+        let got = candidates(
+            Some("https://a:6443"),
+            Some("https://b:6443"),
+            Some("https://a:6443/"),
+            Some(MAGIC_DNS_HOST),
+            Some("https://c:6443"),
+        );
+        let order: Vec<_> = got.iter().map(|c| c.server.as_str()).collect();
+        assert_eq!(
+            order,
+            vec![
+                "https://a:6443",
+                "https://b:6443",
+                "https://cogneva.internal:6443",
+                "https://c:6443",
+            ]
+        );
+        assert_eq!(got[0].source, Source::Explicit);
+        assert_eq!(got[1].source, Source::ExistingConfig);
+        assert_eq!(got[2].source, Source::MagicDns);
+        assert_eq!(got[3].source, Source::Rendezvous);
+    }
+
+    #[test]
+    fn an_empty_source_is_skipped_not_rendered_as_a_server() {
+        let got = candidates(None, Some(""), None, None, None);
+        assert!(got.is_empty());
+    }
+
+    #[test]
+    fn a_lan_reply_has_to_carry_a_usable_server() {
+        assert_eq!(
+            parse_lan_response(br#"{"server":"192.168.31.34:6443"}"#),
+            Some("https://192.168.31.34:6443".into())
+        );
+        assert_eq!(parse_lan_response(br#"{"server":""}"#), None);
+        assert_eq!(parse_lan_response(br#"{"other":"x"}"#), None);
+        assert_eq!(parse_lan_response(b"not json"), None);
+    }
+
+    #[test]
+    fn token_sources_are_tried_in_the_order_that_avoids_the_network() {
+        let plan = token_plan(
+            Some("  explicit  ".into()),
+            Some(PathBuf::from("/tmp/token")),
+            "https://10.0.0.1:6443",
+            None,
+        );
+        assert_eq!(
+            plan,
+            vec![
+                TokenSource::Explicit("explicit".into()),
+                TokenSource::File(PathBuf::from("/tmp/token")),
+                TokenSource::Admission("http://10.0.0.1:47894/join-token".into()),
+            ]
+        );
+        // 没有显式地址与文件时，接纳端点仍然在计划里——零参数 join 靠它。
+        let plan = token_plan(None, None, "https://10.0.0.1:6443", None);
+        assert_eq!(
+            plan,
+            vec![TokenSource::Admission(
+                "http://10.0.0.1:47894/join-token".into()
+            )]
+        );
+    }
+
+    #[test]
+    fn an_explicit_admission_url_wins_over_the_derived_one() {
+        let plan = token_plan(
+            None,
+            None,
+            "https://10.0.0.1:6443",
+            Some("https://admit.example/join-token".into()),
+        );
+        assert_eq!(
+            plan,
+            vec![TokenSource::Admission(
+                "https://admit.example/join-token".into()
+            )]
+        );
+    }
+
+    #[test]
+    fn a_token_reply_is_only_a_token() {
+        assert_eq!(
+            parse_token_response(br#"{"token":"K10abc::server:def"}"#),
+            Some("K10abc::server:def".into())
+        );
+        assert_eq!(parse_token_response(br#"{"token":"  "}"#), None);
+        assert_eq!(parse_token_response(br#"{"token_file":"/x"}"#), None);
+    }
+}

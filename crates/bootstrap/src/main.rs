@@ -102,7 +102,7 @@ fn materialize_assets() -> Result<PathBuf> {
 
 use anyhow::{bail, Context, Result};
 use cog_core::claim_footprint::quantity_bytes;
-use cogneva_bootstrap::{cli, Distro};
+use cogneva_bootstrap::{cli, discovery, Distro};
 use download::{curl_to_file, curl_to_string, pick_alive, probe as probe_alive, LARGE, MANDATORY};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
@@ -628,37 +628,34 @@ async fn write_node_io_sysctl_dropin(
 /// The `join` subcommand: add this machine to an existing K3s server as an
 /// agent.
 ///
-/// The node runs this itself (cloud-init or first boot), so the server needs
-/// no SSH path to it and the node needs no cluster credentials: the join
-/// parameters are the two values the server already publishes for agents
-/// (`COGNEVA_JOIN_SERVER` / `COGNEVA_JOIN_TOKEN`), plus the network this node
-/// was declared with (`COGNEVA_NODE_IP` / `COGNEVA_FLANNEL_IFACE`). Without the
-/// latter a node with several interfaces joins with whichever address the
+/// The node runs this itself (cloud-init or first boot) and needs no cluster
+/// credentials beforehand: the server is discovered through the fixed ladder
+/// (`COGNEVA_JOIN_SERVER` → this machine's existing config → LAN broadcast →
+/// easytier magic DNS → rendezvous), and the token comes from a token file or
+/// the admittter endpoint that discovered the server. `COGNEVA_NODE_IP` /
+/// `COGNEVA_FLANNEL_IFACE` still carry the network this node was declared with;
+/// without them a node with several interfaces joins with whichever address the
 /// installer picks, and every later change of that address drags the node's
 /// registration and pod subnet with it.
 ///
 /// Idempotent: an agent already active against the same server is left alone --
 /// K3s reads `config.yaml` once at start, so rewriting it under a running agent
-/// would leave the file and the process disagreeing until the next restart.
+/// would leave the file and the process disagreeing until the next restart. The
+/// skip happens before the token is fetched, because a node that is already a
+/// member must not need an admitter to answer.
 async fn join_cluster() -> Result<()> {
-    let server = std::env::var("COGNEVA_JOIN_SERVER")
-        .context("join 需要 COGNEVA_JOIN_SERVER（例如 https://10.126.126.1:6443）")?;
-    let token = match std::env::var("COGNEVA_JOIN_TOKEN") {
-        Ok(t) => t,
-        Err(_) => {
-            let path = std::env::var("COGNEVA_JOIN_TOKEN_FILE")
-                .unwrap_or_else(|_| "/var/lib/rancher/k3s/server/node-token".into());
-            std::fs::read_to_string(&path)
-                .with_context(|| format!("join 需要 COGNEVA_JOIN_TOKEN，或从 {path} 读到 token"))?
-                .trim()
-                .to_string()
-        }
-    };
+    let found = discovery::discover_server().await?;
+    let server = found.server.clone();
+    info!(
+        "使用集群 server {server}（来源：{}）",
+        found.source.as_str()
+    );
+
     let node_ip = std::env::var("COGNEVA_NODE_IP").ok();
     let iface = std::env::var("COGNEVA_FLANNEL_IFACE").ok();
 
     if let Ok(existing) = std::fs::read_to_string(K3S_CONFIG_PATH) {
-        if existing.contains(&format!("server: \"{server}\"")) {
+        if discovery::server_from_config(&existing).as_deref() == Some(server.as_str()) {
             let active = Command::new("systemctl")
                 .args(["is-active", "k3s-agent"])
                 .stdin(Stdio::null())
@@ -676,6 +673,8 @@ async fn join_cluster() -> Result<()> {
         std::fs::copy(K3S_CONFIG_PATH, format!("{K3S_CONFIG_PATH}.bak-join"))
             .with_context(|| format!("备份 {K3S_CONFIG_PATH} 失败"))?;
     }
+
+    let token = discovery::acquire_token(&server).await?;
 
     if let Some(dir) = Path::new(K3S_CONFIG_PATH).parent() {
         std::fs::create_dir_all(dir)?;
