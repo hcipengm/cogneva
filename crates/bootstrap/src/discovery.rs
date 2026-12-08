@@ -323,6 +323,45 @@ pub async fn discover_server() -> Result<Candidate> {
     )
 }
 
+/// 本机在可信网络里的稳定身份。
+///
+/// 优先显式 `COGNEVA_PEER_ID`；否则用 hostname。**不用 IP**：DHCP 会漂，
+/// 而 peer 清单与 node 对象在 hostname 上相遇。
+pub fn local_peer_id() -> Option<String> {
+    std::env::var("COGNEVA_PEER_ID")
+        .ok()
+        .filter(|id| !id.trim().is_empty())
+        .or_else(|| {
+            std::fs::read_to_string("/proc/sys/kernel/hostname")
+                .ok()
+                .map(|name| name.trim().to_string())
+                .filter(|name| !name.is_empty())
+        })
+}
+
+/// 把 peer 身份放进接纳请求。身份是查询参数而不是来源地址：peer 清单里
+/// 记的是稳定身份，节点从 LAN 直连 admitter 时来源地址并不在清单里。
+pub fn with_peer_query(url: &str, peer: Option<&str>) -> String {
+    let Some(peer) = peer.filter(|p| !p.is_empty()) else {
+        return url.to_string();
+    };
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}peer={}", percent_encode(peer))
+}
+
+fn percent_encode(raw: &str) -> String {
+    let mut out = String::new();
+    for byte in raw.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
 /// 凭证从哪来，按顺序尝试。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenSource {
@@ -408,6 +447,7 @@ pub async fn acquire_token(server: &str) -> Result<String> {
                 }
             }
             TokenSource::Admission(url) => {
+                let url = with_peer_query(&url, local_peer_id().as_deref());
                 tried.push(format!("接纳端点 {url}"));
                 if let Some(token) = admission_token(&url).await {
                     return Ok(token);
@@ -540,6 +580,19 @@ mod tests {
                 "https://admit.example/join-token".into()
             )]
         );
+    }
+
+    #[test]
+    fn the_peer_identity_travels_in_the_query_not_in_the_address() {
+        assert_eq!(
+            with_peer_query("http://10.0.0.1:47894/join-token", Some("node9")),
+            "http://10.0.0.1:47894/join-token?peer=node9"
+        );
+        assert_eq!(
+            with_peer_query("http://x/join-token?a=1", Some("n o")),
+            "http://x/join-token?a=1&peer=n%20o"
+        );
+        assert_eq!(with_peer_query("http://x/j", None), "http://x/j");
     }
 
     #[test]
