@@ -7393,18 +7393,11 @@ async fn record_dispatch_state(
     // and names nobody, rather than reading as an empty list.
     match store.blocking_holders().await {
         Ok(Some(holders)) if !holders.is_empty() => {
-            // Bounded on purpose: one line is an annotation, and an account that
-            // came to hold thousands of rows would otherwise turn this into a
-            // dump. The remainder is a count, not silence.
-            /// Rows one account line names before it summarises the rest as a count: a line
-            /// is an annotation, and an account that came to hold thousands of rows would
-            /// otherwise turn it into a dump.
-            // cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
-            // keep: 删掉这个界：一行是注解不是转储：拥有上千行的账若照单一遍，注解就变成了本体
-            const NAMED: usize = 20;
+            // No cap: the line names every holder. The count above already says
+            // how many there are, and a truncated list reads as the whole set to
+            // a reader who does not subtract the remainder.
             let named: Vec<String> = holders
                 .iter()
-                .take(NAMED)
                 .map(|holder| {
                     format!(
                         "{}:{}:{} holds {}",
@@ -7417,7 +7410,6 @@ async fn record_dispatch_state(
                 .collect();
             info!(
                 holders = holders.len(),
-                unnamed = holders.len().saturating_sub(NAMED),
                 named = ?named,
                 "change ledger: changes holding the line"
             );
