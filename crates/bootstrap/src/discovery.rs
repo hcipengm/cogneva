@@ -14,7 +14,6 @@
 //! 发现只回答「server 在哪」。凭证是下一层：`acquire_token` 先看显式 token、
 //! 再看 token 文件，最后向 admitter 的接纳端点要一个短期凭证。
 
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
