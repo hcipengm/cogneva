@@ -207,6 +207,7 @@ pub async fn reachable(server: &str) -> bool {
         return false;
     };
     for addr in addr {
+        // wall: 等=对一个候选地址的 TCP 连接 / 等不到=判不可达，试下一个地址 / 续跑=发现循环无状态，下一轮重试
         if tokio::time::timeout(PROBE_TIMEOUT, tokio::net::TcpStream::connect(addr))
             .await
             .map(|r| r.is_ok())
@@ -235,6 +236,7 @@ pub async fn lan_ask() -> Option<String> {
         if left.is_zero() {
             return None;
         }
+        // wall: 等=本网段广播的一句应答 / 等不到=返回 None / 续跑=调用方下一轮发现重发
         match tokio::time::timeout(left, sock.recv_from(&mut buf)).await {
             Ok(Ok((n, _))) => {
                 if let Some(server) = parse_lan_response(&buf[..n]) {

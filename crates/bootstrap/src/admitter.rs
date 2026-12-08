@@ -327,6 +327,7 @@ impl Config {
 }
 
 async fn run_capture(cmd: &str) -> Option<String> {
+    // wall: 等=本机一条采集命令的输出 / 等不到=返回 None，这一拍读不到节点 / 续跑=admitter 下一拍重跑
     let output = tokio::time::timeout(
         CONNECTION_TIMEOUT,
         tokio::process::Command::new("sh")
@@ -359,6 +360,7 @@ async fn read_peers(config: &Config) -> Option<Vec<Peer>> {
 }
 
 async fn read_nodes(cmd: &str) -> Option<Vec<NodeIdentity>> {
+    // wall: 等=本机一条节点清单命令的输出 / 等不到=返回 None，这一拍读不到同伴 / 续跑=admitter 下一拍重跑
     let output = tokio::time::timeout(
         CONNECTION_TIMEOUT,
         tokio::process::Command::new("sh")
@@ -392,6 +394,7 @@ fn response_bytes(response: &HttpResponse) -> Vec<u8> {
 
 async fn serve_connection(mut stream: tokio::net::TcpStream, config: &Config) {
     let mut buf = vec![0u8; MAX_REQUEST_BYTES];
+    // wall: 等=对端把数据写进这条连接 / 等不到=这一次连接结束 / 续跑=服务循环不退出，下一次连接重新计
     let read = match tokio::time::timeout(CONNECTION_TIMEOUT, stream.readable()).await {
         Ok(Ok(())) => match stream.try_read(&mut buf) {
             Ok(n) => n,
