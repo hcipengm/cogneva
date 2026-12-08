@@ -21,20 +21,25 @@ use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 
 /// App JWT 有效期：9 分钟（GitHub 硬上限 10 分钟）。
 // cap: fixed — GitHub 的 App JWT 寿命上限是 10 分钟，这里取 9 分钟给它留余量
+// keep: 删掉这个界：GitHub 的 App JWT 寿命上限是 10 分钟，这里取 9 分钟给它留余量
 const JWT_TTL_SECS: i64 = 9 * 60;
 /// 签发时间提前 60s，容忍网关与 GitHub 时钟偏差。
-// cap: bound — 签发时间往前推的量，容忍网关与 GitHub 之间的时钟偏差
+// cap: fixed — 签发时间往前推的量，容忍网关与 GitHub 之间的时钟偏差
+// keep: 删掉这个界：签发时间往前推的量，容忍网关与 GitHub 之间的时钟偏差
 const JWT_CLOCK_SKEW_SECS: i64 = 60;
 /// installation token 在实际过期前留足刷新余量。
-// cap: bound — installation token 到期前提前刷新的余量，取两分钟
+// cap: fixed — installation token 到期前提前刷新的余量，取两分钟
+// keep: 删掉这个界：installation token 到期前提前刷新的余量，取两分钟
 const REFRESH_MARGIN_SECS: u64 = 120;
 /// GitHub 文档给的 installation access token 寿命：1 小时。这不是一个旋钮，
 /// 是协议这一侧的声明值。
 // cap: fixed — GitHub 文档：installation access token 1 小时后过期
+// keep: 删掉这个界：GitHub 文档：installation access token 1 小时后过期
 const INSTALLATION_TOKEN_LIFETIME_SECS: u64 = 60 * 60;
 
 /// 解析不到 `expires_at` 时的缓存时长：文档寿命减同一段刷新余量，不另立一个数。
 // cap: fixed — 由 INSTALLATION_TOKEN_LIFETIME_SECS 减 REFRESH_MARGIN_SECS 得到，没有第三个输入
+// keep: 删掉这个界：由 INSTALLATION_TOKEN_LIFETIME_SECS 减 REFRESH_MARGIN_SECS 得到，没有第三个输入
 const FALLBACK_TTL_SECS: u64 = INSTALLATION_TOKEN_LIFETIME_SECS - REFRESH_MARGIN_SECS;
 
 /// GitHub App 凭证（仅驻留网关内存，Debug 不打印私钥）。

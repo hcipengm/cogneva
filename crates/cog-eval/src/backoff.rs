@@ -29,6 +29,7 @@ use cog_core::contract::llm::retry_after_hint_in;
 /// 单位已经写在名字里；窗口再另立一个数，就会出现「每分钟 3 次、窗口 90 秒」
 /// 这种自相矛盾的组合。
 // cap: fixed — 单位写在名字里；另立窗口数就会出现「每分钟 3 次、窗口 90 秒」
+// keep: 删掉这个界：单位写在名字里；另立窗口数就会出现「每分钟 3 次、窗口 90 秒」
 // not-a-bound: 单位写在名字里；另立窗口数就会出现「每分钟 3 次、窗口 90 秒」
 const PER_MINUTE_WINDOW: Duration = Duration::from_secs(60);
 use cog_core::{

@@ -16,6 +16,7 @@ use super::wal as wal_proto;
 /// enough to sit on the write path: the codec is buying bytes cheaply, not
 /// trading the writer's time for the smallest possible frame.
 // cap: fixed — zstd 自己叫默认的那个级别，定义值：它是这个库的约定，改了就不是同一个编解码器
+// keep: 删掉这个界：zstd 自己叫默认的那个级别，定义值：它是这个库的约定，改了就不是同一个编解码器
 // not-a-bound: zstd 自己叫默认的那个级别，定义值：它是这个库的约定，改了就不是同一个编解码器
 pub const DEFAULT_ZSTD_LEVEL: i32 = 3;
 

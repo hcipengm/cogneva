@@ -18,6 +18,7 @@ use tracing::info;
 /// 并行是要有人显式打开的模式（并且要给出合并策略与合并者）；默认落在
 /// 「一条线跑完」，是因为不并行不需要任何额外的约定。
 // cap: fixed — 并行度的单位：一＝顺序
+// keep: 删掉这个界：并行度的单位：一＝顺序
 // not-a-bound: 并行度的单位：一＝顺序
 pub const SEQUENTIAL_BRANCHES: u32 = 1;
 

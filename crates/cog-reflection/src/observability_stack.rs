@@ -277,6 +277,7 @@ pub fn differing_lines(diff: &str) -> usize {
 /// 这不是一个调出来的数，而是 `DiffOutcome::Differs` 的含义本身——"至少一处"，
 /// 所以它不需要从哪次实测导出，名字就是它的出处。
 // cap: fixed — 不是调出来的数，是 DiffOutcome::Differs 的含义本身（至少一处），名字就是出处
+// keep: 删掉这个界：不是调出来的数，是 DiffOutcome::Differs 的含义本身（至少一处），名字就是出处
 // not-a-bound: 不是调出来的数，是 DiffOutcome::Differs 的含义本身（至少一处），名字就是出处
 const AT_LEAST_ONE_DIFFERENCE: usize = 1;
 

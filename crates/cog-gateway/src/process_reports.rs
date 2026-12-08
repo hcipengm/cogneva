@@ -40,6 +40,7 @@ use crate::GatewayState;
 pub const MAX_REPORTS: usize = 64;
 /// 名字最长多少个字符。进程名本来就短，长的是命令行——这一面不读命令行。
 // cap: fixed — 名字最长多少字符；进程名本来就短，长的是命令行，而这一面不读命令行
+// keep: 删掉这个界：名字最长多少字符；进程名本来就短，长的是命令行，而这一面不读命令行
 // not-a-bound: 名字最长多少字符；进程名本来就短，长的是命令行，而这一面不读命令行
 pub const MAX_COMMAND_CHARS: usize = 64;
 /// 一份自报多久之后算过期。容器停掉之后不会再有新的一拍，旧表不能一直当现状显示。
@@ -162,6 +163,7 @@ pub fn census_at(node: &str) -> Option<DateTime<Utc>> {
 
 /// 一个名字最多在这几个容器里出现几回——`commands` 去重后最多留几个。
 // cap: fixed — 一个名字去重后最多留几条命令
+// keep: 删掉这个界：一个名字去重后最多留几条命令
 // not-a-bound: 一个名字去重后最多留几条命令
 pub const MAX_UNCLAIMED_COMMANDS: usize = 4;
 

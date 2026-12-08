@@ -42,6 +42,7 @@ pub const CLAIM_LABEL: &str = "persistentvolumeclaim";
 /// the scrape interval, and a deployment that asks for more gets this instead of
 /// a knob that reads as "how wrong the setting was".
 // cap: fixed — 与抓取间隔对齐；要更密的人拿到这个值，而不是一个读起来像「你的设置错了多少」的旋钮
+// keep: 删掉这个界：与抓取间隔对齐；要更密的人拿到这个值，而不是一个读起来像「你的设置错了多少」的旋钮
 // not-a-bound: 与抓取间隔对齐；要更密的人拿到这个值，而不是一个读起来像「你的设置错了多少」的旋钮
 pub const MIN_SCAN_INTERVAL_SECS: u64 = 30;
 

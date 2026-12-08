@@ -41,6 +41,7 @@ impl Default for TaskProfile {
     fn default() -> Self {
         Self {
             // cap: fixed — 0.0 是这条刻度「熟悉／低风险／清晰／无依赖」的那一端，与 1.0 同为刻度的定义
+            // keep: 删掉这个界：0.0 是这条刻度「熟悉／低风险／清晰／无依赖」的那一端，与 1.0 同为刻度的定义
             // not-a-bound: 0.0 是这条刻度「熟悉／低风险／清晰／无依赖」的那一端，与 1.0 同为刻度的定义
             novelty: 0.0,
             // cap: fixed — 同上：归一化区间的下端点

@@ -82,6 +82,7 @@ const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 10;
 const DEFAULT_POOL_MAX_IDLE_PER_HOST: usize = 32;
 
 // cap: fixed — HTTP/1.1 客户端等一次应答的缺省：三十秒是协议层一次交换的常识上限，不是本部署的容量
+// keep: 删掉这个界：HTTP/1.1 客户端等一次应答的缺省：三十秒是协议层一次交换的常识上限，不是本部署的容量
 // not-a-bound: HTTP/1.1 客户端等一次应答的缺省：三十秒是协议层一次交换的常识上限，不是本部署的容量
 fn default_timeout_secs() -> u64 {
     (cog_core::day::SECONDS_PER_MINUTE / 2) as u64

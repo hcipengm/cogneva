@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 /// Default high watermark: when the buffer reaches this level, the producer pauses.
 /// Zero in core — real defaults live in the assembly-layer config loader.
 // cap: fixed — core 里取 0 是「没写」的哨兵：真正的默认值在装配层的配置加载器里
+// keep: 删掉这个界：core 里取 0 是「没写」的哨兵：真正的默认值在装配层的配置加载器里
 // not-a-bound: core 里取 0 是「没写」的哨兵：真正的默认值在装配层的配置加载器里
 pub const DEFAULT_HIGH_WATERMARK: usize = 0;
 /// Default low watermark: when the buffer drops below this level, the producer resumes.

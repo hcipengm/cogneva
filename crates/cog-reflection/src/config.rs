@@ -698,6 +698,7 @@ pub struct GitOpsConfig {
 
 /// 金丝雀看护的判定倍数：错误率超过基线的这么多倍算回归。
 // cap: fixed — 由基线的抖动幅度定：倍数小于抖动，好版本会被判成回归
+// keep: 删掉这个界：由基线的抖动幅度定：倍数小于抖动，好版本会被判成回归
 // not-a-bound: 由基线的抖动幅度定：倍数小于抖动，好版本会被判成回归
 const CANARY_ERROR_RATE_MULTIPLIER: f64 = 1.5;
 

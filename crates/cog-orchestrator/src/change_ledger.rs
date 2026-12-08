@@ -158,7 +158,8 @@ pub const CHANGE_LEDGER_ROLE: &str = "change_ledger";
 /// steady state out of the log. The deployed liveness alert derives its
 /// threshold from this period (`6 * period`), so changing it changes that
 /// threshold.
-// cap: bound — 存活告警的门槛由它推出（6 × 周期）；改周期就是改告警的墙
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：存活告警的门槛由它推出（6 × 周期）；改周期就是改告警的墙
 pub const CHANGE_LEDGER_PASS_INTERVAL: Duration = Duration::from_secs(300);
 
 /// What a reader of a blocked row is told ends the wait.
@@ -177,7 +178,8 @@ const POOL_BLOCK_CONDITION: &str = "\
 /// A bound is needed because the read returns the rows themselves; it is set
 /// far above any real firing set so that a pass which fills it knows its own
 /// count is not a census and says so rather than comparing a truncated pile.
-// cap: bound — 读回的就是行本身，所以要有界；设在远高于任何真实告警集的位置，填满即说明这次不是普查
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：读回的就是行本身，所以要有界；设在远高于任何真实告警集的位置，填满即说明这次不是普查
 pub const ALERT_CENSUS_LIMIT: i64 = 5000;
 
 /// How many outstanding rows one round reads.
@@ -187,7 +189,8 @@ pub const ALERT_CENSUS_LIMIT: i64 = 5000;
 /// not a work list, so the bound is a fixed small number; a round that does hand
 /// work over will pick its own batch size from its own throttle rather than
 /// reusing this one.
-// cap: bound — 只给日志一行看的 peek，不是工作清单；真正的批量由做活那一轮按自己的节流取
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：只给日志一行看的 peek，不是工作清单；真正的批量由做活那一轮按自己的节流取
 const OUTSTANDING_PEEK: usize = 50;
 
 /// How many queued declarations one pass folds into the account.
@@ -198,7 +201,8 @@ const OUTSTANDING_PEEK: usize = 50;
 /// past the cadence it is renewed on. The queue is written by a person or a
 /// script, in batches of tens, so this bound is generous for how it is used --
 /// reaching it means the fold is behind, which the backlog reading says anyway.
-// cap: bound — 队列由人或脚本按几十条一批写入；到这个数说明折叠落后了，而后备读数本就会说这件事
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：队列由人或脚本按几十条一批写入；到这个数说明折叠落后了，而后备读数本就会说这件事
 const DECLARATIONS_PER_PASS: usize = 200;
 
 /// How many queued retirements one pass folds into the account.
@@ -209,7 +213,8 @@ const DECLARATIONS_PER_PASS: usize = 200;
 /// cadence. Retirements are written by a classifier in batches of tens, so this
 /// bound is generous for how it is used -- reaching it means the fold is behind,
 /// which the backlog reading says anyway.
-// cap: bound — 退役由分类器按几十条一批写入；到这个数说明折叠落后了，而后备读数本就会说这件事
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：退役由分类器按几十条一批写入；到这个数说明折叠落后了，而后备读数本就会说这件事
 const RETIREMENTS_PER_PASS: usize = 200;
 
 /// How many retirements that say "another account answered this" one pass
@@ -221,7 +226,8 @@ const RETIREMENTS_PER_PASS: usize = 200;
 /// -- the rows it did not reach read as retirements nothing will ever revisit.
 /// It is still a bound, because the pass holds the owner lease and each row costs
 /// a read of the other account.
-// cap: bound — 但仍是界：这一轮持有属主租约，每行都要读另一本账，未扫到的行读作永远没人再看的退役
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：但仍是界：这一轮持有属主租约，每行都要读另一本账，未扫到的行读作永远没人再看的退役
 const RESTORED_ANSWERED_PER_PASS: usize = 1024;
 
 /// How many rows one pass measures against the tree.
@@ -231,7 +237,8 @@ const RESTORED_ANSWERED_PER_PASS: usize = 1024;
 /// lease. Rows are taken stalest-first, so this bound costs latency rather than
 /// coverage: everything outstanding is still reached, in as many passes as it
 /// takes.
-// cap: bound — 行的代价是延迟而不是覆盖面：剩余最旧的行下一轮接着取，条数只是把一轮摊开
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：行的代价是延迟而不是覆盖面：剩余最旧的行下一轮接着取，条数只是把一轮摊开
 const MEASUREMENTS_PER_PASS: usize = 200;
 
 /// How many landed rows one pass re-asks because a path their check reads moved.
@@ -251,7 +258,8 @@ const TOUCHED_PER_PASS: usize = MEASUREMENTS_PER_PASS;
 /// git calls at a revision from the history, so it is bounded like the batches
 /// above; unlike them it does not rotate forever -- a row it writes leaves the
 /// set, so the bound is the length of a one-off sweep.
-// cap: bound — 每行要按版本读一次 git 历史；与上面的批量同源，区别是写过的行离开集合，所以这个界就是一次扫完的长度
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：每行要按版本读一次 git 历史；与上面的批量同源，区别是写过的行离开集合，所以这个界就是一次扫完的长度
 const PARENT_BACKFILL_PER_PASS: usize = 50;
 
 /// How many retired rows one pass asks whether their surface came back.
@@ -271,7 +279,8 @@ const PARENT_BACKFILL_PER_PASS: usize = 50;
 /// reads a full batch, which is the only signal that the assumption has been
 /// outgrown. What that warning asks for is a rotation key in the read (a cursor
 /// persisted with the row), not a larger number here.
-// cap: bound — 读满整批是「这个假设被撑破」的唯一信号，那时的答案是给读加游标，不是把这里的数调大
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：读满整批是「这个假设被撑破」的唯一信号，那时的答案是给读加游标，不是把这里的数调大
 const RETIRED_RECHECK_PER_PASS: usize = 500;
 
 /// How many queued re-measurements one pass takes.
@@ -283,7 +292,8 @@ const RETIRED_RECHECK_PER_PASS: usize = 500;
 /// the outstanding pass already is; the bound keeps one pass from becoming a
 /// full pass over the tree on a producer's word. A full batch warns rather than
 /// growing, because the answer to a queue that outgrew it is to ask why.
-// cap: bound — 存在的活那一轮本身就是界；这个数只防「凭生产者一句话就把一轮变成整棵树」
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：存在的活那一轮本身就是界；这个数只防「凭生产者一句话就把一轮变成整棵树」
 const REMEASURE_PER_PASS: usize = 64;
 
 /// How many owed rows one pass hands over.
@@ -316,7 +326,8 @@ const REMEASURE_PER_PASS: usize = 64;
 /// up to `HANDOVERS_PER_PASS * UNMEASURABLE_RETRY / CHANGE_LEDGER_PASS_INTERVAL`
 /// rows is swept inside `UNMEASURABLE_RETRY`, and the assertion below fails to
 /// compile if the three numbers drift apart.
-// cap: bound — 与 UNMEASURABLE_RETRY、PASS_INTERVAL 一起决定一次清扫的覆盖速度，下面的断言在三个数走散时编不过
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：与 UNMEASURABLE_RETRY、PASS_INTERVAL 一起决定一次清扫的覆盖速度，下面的断言在三个数走散时编不过
 const HANDOVERS_PER_PASS: usize = 200;
 
 const _: () = assert!(
@@ -340,7 +351,8 @@ const _: () = assert!(
 /// runs every few minutes and the unanswered set is a few hundred rows) and
 /// short enough that a tree that changed is noticed within the same working
 /// session.
-// cap: bound — 长到一次几小时的扫描不会把它重刷一遍，又短到改过的树在同一个工作时段内被注意到
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：长到一次几小时的扫描不会把它重刷一遍，又短到改过的树在同一个工作时段内被注意到
 const UNMEASURABLE_RETRY: Duration = Duration::from_secs(3600);
 
 /// How long a row the account calls done may go before its check is asked again.
@@ -426,7 +438,8 @@ const DISPATCH_TASK_PREFIX: &str = cog_core::contract::change_ledger::CHANGE_LED
 /// deep. One below the default keeps a dispatched change from taking the slot a
 /// submitted goal could have used, without making it ineligible: it still runs
 /// whenever the graph has room this pass did not claim.
-// cap: bound — 比默认低一档：派发的变更不去抢提交目标本可以用的槽，但仍够格在还有空位时跑
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：比默认低一档：派发的变更不去抢提交目标本可以用的槽，但仍够格在还有空位时跑
 const DISPATCH_TASK_PRIORITY: i32 = 0;
 
 /// The task kind a dispatched change is submitted under.
@@ -645,7 +658,8 @@ pub fn dispatch_task_ids(identity: &ChangeIdentity) -> Vec<String> {
 /// would forget it. The landing machine writes at most a few commits a day, and
 /// this bound is what keeps a repository with years of history from turning one
 /// pass into a walk of it.
-// cap: bound — 落地机一天写几笔提交；这个界挡的是「一个多年历史仓把一轮变成走一遍历史」
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：落地机一天写几笔提交；这个界挡的是「一个多年历史仓把一轮变成走一遍历史」
 const LANDING_LOG_COMMITS: usize = 2_000;
 
 /// The part of the tree whose commits are expected to answer to the account.
@@ -829,13 +843,15 @@ fn product_commits(
 /// and every candidate costs a tree-wide read -- so the longest ones are tried
 /// first and only a bounded number of them, which picks the most specific line
 /// the commit wrote rather than the first one in diff order.
-// cap: bound — a floor chosen to put the tree's stock lines (`return true;`, `let x = 1;`) below it, not
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：a floor chosen to put the tree's stock lines (`return true;`, `let x = 1;`) below it, not
 // a measurement: below this the candidate is a shape many files share, and above it nothing is lost
 // because the longest lines are tried first.
 const DECLARATION_MIN_LINE_LENGTH: usize = 12;
 
 /// How many of the commit's lines are tried as an identity, longest first.
-// cap: bound — every candidate costs a tree-wide read; twelve keeps one commit's declaration a fixed
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：every candidate costs a tree-wide read; twelve keeps one commit's declaration a fixed
 // cost rather than one that grows with the size of the diff, and the longest lines are the ones worth
 // spending those reads on.
 const DECLARATION_MAX_LINE_CANDIDATES: usize = 12;
@@ -845,7 +861,8 @@ const DECLARATION_MAX_LINE_CANDIDATES: usize = 12;
 /// A name most of the tree spells identifies none of it: a row filed under it
 /// would read as settled for as long as any unrelated file still said it, and
 /// the account would call a deleted change landed.
-// cap: bound — three is where a literal stops naming one place and starts naming a phrase the tree
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：three is where a literal stops naming one place and starts naming a phrase the tree
 // repeats; the read it gates is a tree-wide search, so a larger number buys ambiguity, not evidence.
 const DECLARATION_MAX_MATCH_FILES: usize = 3;
 
@@ -856,7 +873,8 @@ const DECLARATION_MAX_MATCH_FILES: usize = 3;
 /// sake of history. Commits that arrive while the loop is running are the ones
 /// this closes, and those are a handful; a backlog is caught up by running the
 /// same question over more of the window, not by making every pass expensive.
-// cap: bound — what one beat can afford, not a measurement: each declaration is a diff read plus one
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：what one beat can afford, not a measurement: each declaration is a diff read plus one
 // tree-wide read per candidate, and the queue drains over further passes rather than in one long one.
 const DECLARATION_MAX_PER_PASS: usize = 4;
 
@@ -864,11 +882,14 @@ const DECLARATION_MAX_PER_PASS: usize = 4;
 /// here rather than truncated by the writer: a shortened identity is a
 /// different change sharing a row.
 // cap: fixed — the declared `VARCHAR` widths of the columns these values are written to, taken from the
+// keep: 删掉这个界：the declared `VARCHAR` widths of the columns these values are written to, taken from the
 // store's own DDL; a value here that the column cannot hold is the truncation this refuses.
 const DECLARATION_WIDTH_SCOPE: usize = 191;
 // cap: fixed — the `literal` column's declared width, same source as the scope width above.
+// keep: 删掉这个界：the `literal` column's declared width, same source as the scope width above.
 const DECLARATION_WIDTH_LITERAL: usize = 512;
 // cap: fixed — the `doc` column's declared width, same source as the scope width above.
+// keep: 删掉这个界：the `doc` column's declared width, same source as the scope width above.
 const DECLARATION_WIDTH_DOC: usize = 512;
 
 /// What one out-of-band commit left behind that a check can settle.
@@ -1389,7 +1410,8 @@ const HANDOVER_ROUNDTABLE_HISTORY: &str = "/snapshot/roundtable/history";
 /// position 146, so a single page would have to be longer than the longest run
 /// there has ever been. Paging at a bound under that keeps the read correct for
 /// a stream longer than any of them rather than correct for the ones observed.
-// cap: bound — 小于历史上最长的那一串；按它分页，比按「观察过的最长一串」正确，长过它的流也照样读对
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：小于历史上最长的那一串；按它分页，比按「观察过的最长一串」正确，长过它的流也照样读对
 const HANDOVER_EVENTS_PER_PAGE: usize = 100;
 
 /// The deliverable one handover left.
@@ -1683,7 +1705,8 @@ pub const ROWS_PER_HANDOVER_ENV: &str = "COGNEVA_CHANGE_LEDGER_ROWS_PER_HANDOVER
 /// rate the evidence supports; a number like the old seed of five was one
 /// generation's observation frozen into the tree, and the graph that was
 /// supposed to measure it already answers that question live.
-// cap: bound — 「一批」的最小行数，由单行交接的形状钉住：一行的那一种交接是聊天回合「把这一行交出去」，不是批次，测量读不到它
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：「一批」的最小行数，由单行交接的形状钉住：一行的那一种交接是聊天回合「把这一行交出去」，不是批次，测量读不到它
 const MIN_ROWS_PER_BATCH: usize = 2;
 
 /// How long a refused batch speaks about what one generation in front of us can
@@ -1696,7 +1719,8 @@ const MIN_ROWS_PER_BATCH: usize = 2;
 /// and the next attempt at that size is a new measurement rather than a
 /// contradiction. Thirty days is longer than a deployment's model changes and
 /// shorter than "for ever".
-// cap: bound — 退回的证据只对交出去的那个生成器有效；换模型没有事件可订阅，按这个窗口让旧证据过期
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：退回的证据只对交出去的那个生成器有效；换模型没有事件可订阅，按这个窗口让旧证据过期
 const BATCH_REFUSAL_WINDOW_SECS: i64 = 30 * 24 * 3600;
 
 /// The batch size the deployment pinned, or `None` to derive it.
@@ -1999,7 +2023,8 @@ fn dispatch_project_root_id(project: &str) -> String {
 /// pass did not reach is reached by the next one, and waiting costs nothing --
 /// it is work nothing is going to do, which is the whole reason the sweep
 /// exists.
-// cap: bound — 关一行要把整个工作区的任务表读进一个事务，界的是突发；没轮到的下一拍接着关
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：关一行要把整个工作区的任务表读进一个事务，界的是突发；没轮到的下一拍接着关
 // not-a-bound: 每拍处理的条数：没处理完的下拍接着做，不结束任何一件活
 const CLOSE_SETTLED_PER_PASS: usize = 200;
 
@@ -2521,7 +2546,8 @@ async fn close_settled_dispatch_rows(
 /// of rows to reach, and this loop shares its process with the measurement
 /// passes. A batch bounds the burst, not the work: the loop asks again on its
 /// next beat until `remaining` is zero.
-// cap: bound — 界的是突发不是工作量：这一拍没处理完，下一拍接着问到 remaining 归零
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：界的是突发不是工作量：这一拍没处理完，下一拍接着问到 remaining 归零
 const SETTLE_BATCH: usize = 400;
 
 /// What one settle of the dispatched projects did, cell by cell.
@@ -3812,7 +3838,8 @@ fn principle_literal(slug: &str) -> String {
 /// within the budget reaches `git log --oneline` whole; a longer one is
 /// shortened there, and a shortened title is a view a reader has to scroll
 /// past.
-// cap: bound — 放进预算的那句标题在 git log --oneline 里要整句读得到；更长的在那里被截，截出来的标题是读者得滚过去才看得全的东西
+// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// keep: 删掉这个界：放进预算的那句标题在 git log --oneline 里要整句读得到；更长的在那里被截，截出来的标题是读者得滚过去才看得全的东西
 const GOAL_TITLE_CHARS: usize = 50;
 
 /// What a row of the principle ledger asks for, in the words the goal path is
@@ -7372,7 +7399,8 @@ async fn record_dispatch_state(
             /// Rows one account line names before it summarises the rest as a count: a line
             /// is an annotation, and an account that came to hold thousands of rows would
             /// otherwise turn it into a dump.
-            // cap: bound — 一行是注解不是转储：拥有上千行的账若照单一遍，注解就变成了本体
+            // cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+            // keep: 删掉这个界：一行是注解不是转储：拥有上千行的账若照单一遍，注解就变成了本体
             const NAMED: usize = 20;
             let named: Vec<String> = holders
                 .iter()

@@ -24,6 +24,7 @@ use cog_core::{DecisionStatCell, DecisionStatsStore, SFError, SFResult};
 
 /// The widths the keyed columns were created with.
 // cap: fixed — 建键列当初用的那个宽度
+// keep: 删掉这个界：建键列当初用的那个宽度
 // not-a-bound: 建键列当初用的那个宽度
 const CATEGORY_MAX: usize = 32;
 // cap: fixed — the group-key column width, a schema limit rather than a measurement

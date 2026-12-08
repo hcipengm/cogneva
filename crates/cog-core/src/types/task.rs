@@ -324,6 +324,7 @@ where
 }
 
 // cap: fixed — 任务协议：优先级从 1 起，缺省就是这一档
+// keep: 删掉这个界：任务协议：优先级从 1 起，缺省就是这一档
 const DEFAULT_TASK_PRIORITY: i32 = 1;
 
 fn default_priority() -> i32 {

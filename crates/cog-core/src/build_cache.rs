@@ -183,6 +183,7 @@ pub const CACHE_LAYER_DEPTH: usize = 2;
 /// exact, and a reader sees the fold as that series growing. Cargo's own layout
 /// is well under this, so in practice nothing is folded.
 // cap: fixed — 界在发布侧、按大小折：读者真要动手的那几层保住名字，其余并进 OTHER_LAYER，总数仍精确；cargo 自己的布局远低于它
+// keep: 删掉这个界：界在发布侧、按大小折：读者真要动手的那几层保住名字，其余并进 OTHER_LAYER，总数仍精确；cargo 自己的布局远低于它
 // not-a-bound: 界在发布侧、按大小折：读者真要动手的那几层保住名字，其余并进 OTHER_LAYER，总数仍精确；cargo 自己的布局远低于它
 pub const MAX_PUBLISHED_LAYERS: usize = 12;
 

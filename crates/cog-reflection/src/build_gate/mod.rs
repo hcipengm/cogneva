@@ -397,6 +397,7 @@ const SERVED_FILE: &str = "builds.served";
 /// labels -- because the cost of a missing line is one more stand-down, and
 /// the cost of a large file is a scan on every takeover question.
 // cap: fixed — 远超实际不同名字数的上界：丢一行只多让一轮，文件大了是每次仲裁都扫一遍
+// keep: 删掉这个界：远超实际不同名字数的上界：丢一行只多让一轮，文件大了是每次仲裁都扫一遍
 // not-a-bound: 远超实际不同名字数的上界：丢一行只多让一轮，文件大了是每次仲裁都扫一遍
 const SERVED_RECORD_CAP: usize = 64;
 
@@ -1350,6 +1351,7 @@ const HOST_DISK_FREE_BYTES: &str = "cogneva_host_disk_free_bytes";
 /// is the reading's own noise across the integer it floors to, not a trend, and
 /// the noise is measured in the same unit the answer is.
 // cap: fixed — 死区宽度就是读数在它取整的那个整数上的自身噪声，不是趋势
+// keep: 删掉这个界：死区宽度就是读数在它取整的那个整数上的自身噪声，不是趋势
 // not-a-bound: 死区宽度就是读数在它取整的那个整数上的自身噪声，不是趋势
 const CEILING_DEAD_BAND: f64 = 0.15;
 /// How many windows a dimension read at an instant is taken over before it may

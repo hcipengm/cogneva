@@ -49,6 +49,7 @@ impl Default for PgePipelineConfig {
     fn default() -> Self {
         Self {
             // cap: fixed — 0 是哨兵不是旋钮：没写＝这个配置不打开局部修复，真正的上限由 PgeSettings 给
+            // keep: 删掉这个界：0 是哨兵不是旋钮：没写＝这个配置不打开局部修复，真正的上限由 PgeSettings 给
             // not-a-bound: 0 是哨兵不是旋钮：没写＝这个配置不打开局部修复，真正的上限由 PgeSettings 给
             local_repair_max: 0,
             stall_threshold: STALL_THRESHOLD,

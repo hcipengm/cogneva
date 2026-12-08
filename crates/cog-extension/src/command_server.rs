@@ -457,6 +457,7 @@ pub struct CommandMetrics {
 /// for, so a command that runs long lands in a bucket instead of leaving every
 /// long request to be counted in `+Inf` with the timeouts.
 // cap: fixed — 桶边界是测量轴的定义：命中分布量在桶里，桶本身不能由它导出（那是循环），
+// keep: 删掉这个界：桶边界是测量轴的定义：命中分布量在桶里，桶本身不能由它导出（那是循环），
 // not-a-bound: 桶边界是测量轴的定义：命中分布量在桶里，桶本身不能由它导出（那是循环），
 // 切点就是读这张图的人要分开的那几类等待
 const COMMAND_LATENCY_BUCKETS: &[f64] = &[

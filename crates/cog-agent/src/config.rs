@@ -264,6 +264,7 @@ impl Default for AgentManagerConfig {
     fn default() -> Self {
         Self {
             // cap: fixed — 0 ＝ 不写这个上限，并发由资源读数算；写下的数只在比实测更紧时生效
+            // keep: 删掉这个界：0 ＝ 不写这个上限，并发由资源读数算；写下的数只在比实测更紧时生效
             // not-a-bound: 0 表示「不写这个上限，并发由资源读数算」；它是哨兵，不是资源界
             worker_count: 0,
             worker_role: cog_core::roles::PLANNER.into(),
