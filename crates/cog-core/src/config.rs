@@ -796,6 +796,7 @@ pub const WEBSOCKET_BEATS_BEFORE_DROPPING: u64 = 3;
 /// 治理面的 `REFUSED_PAGE` / `TIMELINE_PAGE` 也是这一屏：通知、拒绝、时间线
 /// 各写一个 50 只会让「一屏」在几个面上慢慢走散。
 // cap: fixed — A2A 规范对 `page_size` 的默认值：不写就按 50，本仓列表面都按这一屏取
+// keep: 删掉这个界：A2A 规范对 `page_size` 的默认值：不写就按 50，本仓列表面都按这一屏取
 // not-a-bound: A2A 规范对 `page_size` 的默认值：不写就按 50，本仓列表面都按这一屏取
 pub const A2A_LIST_PAGE_SIZE: u32 = 50;
 
@@ -812,16 +813,19 @@ fn default_websocket_timeout_secs() -> u64 {
     DEFAULT_WEBSOCKET_HEARTBEAT_SECS
 }
 // cap: fixed — 0 是「没写」的哨兵，不是界；生效值＝心跳×3（`WEBSOCKET_BEATS_BEFORE_DROPPING`）
+// keep: 删掉这个界：0 是「没写」的哨兵，不是界；生效值＝心跳×3（`WEBSOCKET_BEATS_BEFORE_DROPPING`）
 // not-a-bound: 0 是「没写」的哨兵，不是界；生效值＝心跳×3（`WEBSOCKET_BEATS_BEFORE_DROPPING`）
 fn default_websocket_inactivity_timeout_secs() -> u64 {
     0
 }
 // cap: fixed — 0 是「没写」的哨兵，不是界；生效值＝列表面共用的 `A2A_LIST_PAGE_SIZE`
+// keep: 删掉这个界：0 是「没写」的哨兵，不是界；生效值＝列表面共用的 `A2A_LIST_PAGE_SIZE`
 // not-a-bound: 0 是「没写」的哨兵，不是界；生效值＝列表面共用的 `A2A_LIST_PAGE_SIZE`
 fn default_notification_limit() -> u32 {
     0
 }
 // cap: fixed — 0 是「没写」的哨兵，不是界；生效值＝本次停机的排空时长
+// keep: 删掉这个界：0 是「没写」的哨兵，不是界；生效值＝本次停机的排空时长
 // not-a-bound: 0 是「没写」的哨兵，不是界；生效值＝本次停机的排空时长
 fn default_request_timeout_secs() -> u64 {
     0
@@ -846,11 +850,13 @@ fn default_batch_persistence_enabled() -> bool {
     false
 }
 // cap: fixed — 0 是「没有分批」的哨兵（分批持久化默认关闭），不是界
+// keep: 删掉这个界：0 是「没有分批」的哨兵（分批持久化默认关闭），不是界
 // not-a-bound: 0 是「没有分批」的哨兵（分批持久化默认关闭），不是界
 fn default_batch_persistence_max_changes() -> u32 {
     0
 }
 // cap: fixed — 0 是「没有分批」的哨兵（分批持久化默认关闭），不是界
+// keep: 删掉这个界：0 是「没有分批」的哨兵（分批持久化默认关闭），不是界
 // not-a-bound: 0 是「没有分批」的哨兵（分批持久化默认关闭），不是界
 fn default_batch_persistence_interval_secs() -> u64 {
     0
@@ -1288,6 +1294,7 @@ pub struct HookEngineConfig {
 /// 窗口本身不是档位——它说的是「同一秒内的重复投递是同一次唤醒」，这是去重的
 /// 定义；把窗口调大就变成「相邻两次合法的触发也只跑一次」。
 // cap: fixed — 一秒：同一秒内的重复投递按同一次唤醒算，这是去重的定义
+// keep: 删掉这个界：一秒：同一秒内的重复投递按同一次唤醒算，这是去重的定义
 // not-a-bound: 一秒：同一秒内的重复投递按同一次唤醒算，这是去重的定义
 pub const HOOK_DEDUP_WINDOW_SECS: u64 = 1;
 
@@ -1298,6 +1305,7 @@ impl Default for HookEngineConfig {
             default_rate_limit: None,
             // 无界是缺省态，不是这条界的一个取值。
             // cap: fixed — 0 ＝「没声明」的哨兵：没写 `timeout_ms` 的钩子跑到完
+            // keep: 删掉这个界：0 ＝「没声明」的哨兵：没写 `timeout_ms` 的钩子跑到完
             // not-a-bound: 0 ＝「没声明」的哨兵：没写 `timeout_ms` 的钩子跑到完
             hook_timeout_secs: 0,
         }
@@ -1439,6 +1447,7 @@ pub struct SystemConfig {
 /// 不是本仓的偏好——同一条事实在模型名册里也写着（`cog_llm` 的
 /// `default_model_for`），两处各写一个 4096 就是同一件事的两次声明。
 // cap: fixed — 模型卡：Claude 一代模型的 `max_tokens` 是 4096
+// keep: 删掉这个界：模型卡：Claude 一代模型的 `max_tokens` 是 4096
 // not-a-bound: 模型卡：Claude 一代模型的 `max_tokens` 是 4096
 pub const ANTHROPIC_OUTPUT_TOKEN_DEFAULT: u32 = 4096;
 
@@ -1929,6 +1938,7 @@ const BUILD_GATE_DEMAND_CORES: f64 = 4.1;
 const BUILD_GATE_PEAK_RSS_MIB: u64 = 4481;
 
 // cap: fixed — 开工前要留的空闲内存（宿主读数）；写成 GiB 换算而不是一个孤零零的 MiB 数
+// keep: 删掉这个界：开工前要留的空闲内存（宿主读数）；写成 GiB 换算而不是一个孤零零的 MiB 数
 // not-a-bound: 开工前要留的空闲内存（宿主读数）；写成 GiB 换算而不是一个孤零零的 MiB 数
 const BUILD_GATE_MEM_FLOOR_MIB: u64 = 24 * 1024;
 
@@ -2008,6 +2018,7 @@ pub const SKILL_HOT_RELOAD_INTERVAL_SECS: u64 = 30;
 /// 30s），与一次换版的观测窗同量级——宽限比它长、或总时长短到一次慢启动就被判
 /// 死，都会让「换版没起来」和「换版还在起」在读数上同形。
 // cap: fixed — 探活口径：十秒宽限、五秒一探、六次判死
+// keep: 删掉这个界：探活口径：十秒宽限、五秒一探、六次判死
 // not-a-bound: 探活口径：十秒宽限、五秒一探、六次判死
 pub const HEALTH_CHECK_GRACE_SECS: u64 = 10;
 // cap: fixed — 同上：探测节拍五秒

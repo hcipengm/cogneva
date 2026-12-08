@@ -14,6 +14,7 @@
 /// 它在族表、载荷、信封的主体格与读侧各出现一次；只留这一个拼法，改一处等于
 /// 全改。它是契约里的词，不是可调的量。
 // cap: fixed — 契约：`KIND_FAMILIES` 里这一族的名字
+// keep: 删掉这个界：契约：`KIND_FAMILIES` 里这一族的名字
 pub const STORAGE_PRESSURE_KIND: &str = "storage_pressure";
 
 /// 一个聚合词覆盖的全部 kind 词（旧细词在前，聚合词在后）。

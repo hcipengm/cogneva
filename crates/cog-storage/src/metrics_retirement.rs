@@ -67,6 +67,7 @@ pub const HISTOGRAM_SUMS_TABLE: &str = "cog_metric_histogram_sums";
 /// the larger part of the log, and deleting it in one statement would block
 /// every writer for as long as that takes.
 // cap: fixed — 与清扫那批同源地界单句的锁：一个退役名字的历史可能是日志的大头，一句删完会让所有写者等那么久
+// keep: 删掉这个界：与清扫那批同源地界单句的锁：一个退役名字的历史可能是日志的大头，一句删完会让所有写者等那么久
 // not-a-bound: 与清扫那批同源地界单句的锁：一个退役名字的历史可能是日志的大头，一句删完会让所有写者等那么久
 const RELEASE_BATCH: i64 = 5_000;
 

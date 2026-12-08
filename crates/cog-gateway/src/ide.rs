@@ -63,6 +63,7 @@ const DEFAULT_DATA_DIR: &str = cog_core::paths::DATA_DIR;
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// 一次列目录最多回多少条，防止一个百万文件的目录把响应撑爆。
 // cap: fixed — 一次列目录回多少条，防一个百万文件的目录把响应撑爆
+// keep: 删掉这个界：一次列目录回多少条，防一个百万文件的目录把响应撑爆
 // not-a-bound: 一次列目录回多少条，防一个百万文件的目录把响应撑爆
 const MAX_TREE_ENTRIES: usize = 2000;
 /// 判断二进制时看的前缀长度，也是这类文件永不返回正文的理由。

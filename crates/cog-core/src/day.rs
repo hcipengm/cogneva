@@ -34,6 +34,7 @@
 
 /// Seconds in a day.
 // cap: fixed — 一日的秒数：日历的定义值，不是这台机器量的
+// keep: 删掉这个界：一日的秒数：日历的定义值，不是这台机器量的
 // not-a-bound: 一日的秒数：日历的定义值，不是这台机器量的
 // not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
 pub const SECONDS_PER_DAY: i64 = 86_400;
@@ -43,6 +44,7 @@ pub const SECONDS_PER_DAY: i64 = 86_400;
 /// 一分钟是一分钟的秒数。名字里的「MIN」是 minute，不是 minimum——界形的
 /// 判据按 `_` 分隔的整段比，正是为了不把这个单位当成下界。
 // cap: fixed — 一分钟的秒数：定义值
+// keep: 删掉这个界：一分钟的秒数：定义值
 // not-a-bound: 一分钟的秒数：定义值
 // not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
 pub const SECONDS_PER_MINUTE: i64 = 60;
@@ -52,6 +54,7 @@ pub const SECONDS_PER_MINUTE: i64 = 60;
 /// 一小时是一小时的秒数，不是谁挑的档位：凡是「几小时」的量都乘它，别在调用点
 /// 各写一个 3600。
 // cap: fixed — 一小时的秒数：定义值
+// keep: 删掉这个界：一小时的秒数：定义值
 // not-a-bound: 一小时的秒数：定义值
 // not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
 pub const SECONDS_PER_HOUR: i64 = 3_600;
@@ -60,6 +63,7 @@ pub const SECONDS_PER_HOUR: i64 = 3_600;
 ///
 /// 同上：七天是一周的秒数。
 // cap: fixed — 一周的秒数：定义值
+// keep: 删掉这个界：一周的秒数：定义值
 // not-a-bound: 一周的秒数：定义值
 // not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
 pub const SECONDS_PER_WEEK: i64 = SECONDS_PER_DAY * 7;
@@ -69,6 +73,7 @@ pub const SECONDS_PER_WEEK: i64 = SECONDS_PER_DAY * 7;
 /// 「回看一天」这类量按小时写（`HOURS_PER_DAY`），免得调用点为了说「一天」
 /// 把小时数再算一遍。
 // cap: fixed — 一日的小时数：定义值
+// keep: 删掉这个界：一日的小时数：定义值
 // not-a-bound: 一日的小时数：定义值
 // not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
 pub const HOURS_PER_DAY: i64 = 24;
@@ -77,6 +82,7 @@ pub const HOURS_PER_DAY: i64 = 24;
 ///
 /// 毫秒配置项（认领门槛、退避基数）乘它换算成秒，别在调用点各写一个 1000。
 // cap: fixed — 一秒的毫秒数：定义值
+// keep: 删掉这个界：一秒的毫秒数：定义值
 // not-a-bound: 一秒的毫秒数：定义值
 // not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
 pub const MILLIS_PER_SECOND: i64 = 1_000;
@@ -85,6 +91,7 @@ pub const MILLIS_PER_SECOND: i64 = 1_000;
 ///
 /// 保留期按天写时用它，别在调用点写一个 7。
 // cap: fixed — 一周的天数：定义值
+// keep: 删掉这个界：一周的天数：定义值
 // not-a-bound: 一周的天数：定义值
 // not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
 pub const DAYS_PER_WEEK: i64 = 7;
@@ -94,6 +101,7 @@ pub const DAYS_PER_WEEK: i64 = 7;
 /// 一个月没有定长（28～31 天）：保留期要的是量级，按 30 天取，别让调用点
 /// 各自挑一个 30 或 31。
 // cap: fixed — 保留期口径的一个月：30 天
+// keep: 删掉这个界：保留期口径的一个月：30 天
 // not-a-bound: 保留期口径的一个月：30 天
 // not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
 pub const DAYS_PER_MONTH: i64 = 30;

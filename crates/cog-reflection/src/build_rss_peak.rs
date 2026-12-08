@@ -57,6 +57,7 @@ pub const DRAIN_WAIT: Duration = Duration::from_secs(5);
 /// A bound on the tree walk, so a `/proc` that is misbehaving (a name cycle, a
 /// pid reused mid-walk) costs a sample rather than the build.
 // cap: fixed — 走 /proc 的上界，让名字成环或 pid 在走的过程里被复用时损失的是一拍而不是整次构建
+// keep: 删掉这个界：走 /proc 的上界，让名字成环或 pid 在走的过程里被复用时损失的是一拍而不是整次构建
 // not-a-bound: 走 /proc 的上界，让名字成环或 pid 在走的过程里被复用时损失的是一拍而不是整次构建
 const MAX_TREE: usize = 4096;
 

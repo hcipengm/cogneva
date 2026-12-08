@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 /// 这一版代码认识的包版本。
 // cap: fixed — 原则包的格式版本：第一版，读侧按它选解析器
+// keep: 删掉这个界：原则包的格式版本：第一版，读侧按它选解析器
 pub const BUNDLE_VERSION: u32 = 1;
 
 /// 一条原则在包里的样子。

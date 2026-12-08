@@ -170,6 +170,7 @@ pub const RETRY_AFTER_MARKER: &str = "[retry_after_secs=";
 /// ceiling the gateway's own circuit breaker puts on the interval it advertises,
 /// so a recovered wait cannot outlast the source that produced it.
 // cap: fixed — 网关自己的熔断器给它公布的间隔也封在同一高度，所以恢复出来的等待不会长过产生它的源头
+// keep: 删掉这个界：网关自己的熔断器给它公布的间隔也封在同一高度，所以恢复出来的等待不会长过产生它的源头
 // not-a-bound: 网关自己的熔断器给它公布的间隔也封在同一高度，所以恢复出来的等待不会长过产生它的源头
 pub const MAX_RECOVERED_RETRY_AFTER_SECS: u64 = 6 * 60 * 60;
 

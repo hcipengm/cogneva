@@ -4167,6 +4167,7 @@ const MAX_GIT_PACK_BYTES: usize = 256 * 1024 * 1024;
 // 删掉它，一个不答的上游会把这一次调用永远挂住（任务无法完成）；因此保留，
 // 来源是「最慢的非流式补全」这条约定——本进程最慢的一次非流请求就是它的量级。
 // cap: fixed — 上游一次非流式补全的最慢量级：不设墙则一个不答的上游挂住整次调用
+// keep: 删掉这个界：上游一次非流式补全的最慢量级：不设墙则一个不答的上游挂住整次调用
 const UPSTREAM_REQUEST_SECS: u64 = 60;
 
 fn upstream_request_timeout() -> cog_core::Bound<std::time::Duration> {
@@ -4184,6 +4185,7 @@ fn upstream_request_timeout() -> cog_core::Bound<std::time::Duration> {
 // 删掉它，连不上的上游要等到请求墙才报，而「连不上」与「上游慢」在池判定里
 // 是两种失败；来源是这条区分本身的约定，不是拍出来的秒数。
 // cap: fixed — 连接建立与请求答复是两种失败：连不上要快报，不等到请求墙
+// keep: 删掉这个界：连接建立与请求答复是两种失败：连不上要快报，不等到请求墙
 const UPSTREAM_CONNECT_SECS: u64 = 10;
 
 fn upstream_connect_timeout() -> cog_core::Bound<std::time::Duration> {
@@ -4808,17 +4810,17 @@ impl Default for UsageScanner {
             line_buf: Vec::new(),
             raw: Vec::new(),
             keep_raw: true,
-            // cap: fixed — 计数器的起点：这个进程里还没发生过就是 0
+            // not-a-bound: 计数器在 Default 里的起点值；它不改变任何行为（进程内还没发生过就是 0），不是界
             seen: 0,
-            // cap: fixed — 计数器的起点：这个进程里还没发生过就是 0
+            // not-a-bound: 计数器在 Default 里的起点值；它不改变任何行为（进程内还没发生过就是 0），不是界
             tokens_input: 0,
-            // cap: fixed — 计数器的起点：这个进程里还没发生过就是 0
+            // not-a-bound: 计数器在 Default 里的起点值；它不改变任何行为（进程内还没发生过就是 0），不是界
             tokens_output: 0,
-            // cap: fixed — 计数器的起点：这个进程里还没发生过就是 0
+            // not-a-bound: 计数器在 Default 里的起点值；它不改变任何行为（进程内还没发生过就是 0），不是界
             tokens_cached: 0,
-            // cap: fixed — 计数器的起点：这个进程里还没发生过就是 0
+            // not-a-bound: 计数器在 Default 里的起点值；它不改变任何行为（进程内还没发生过就是 0），不是界
             tokens_cache_created: 0,
-            // cap: fixed — 计数器的起点：这个进程里还没发生过就是 0
+            // not-a-bound: 计数器在 Default 里的起点值；它不改变任何行为（进程内还没发生过就是 0），不是界
             tokens_reasoning: 0,
             saw_reasoning: false,
             saw_cache_created: false,
@@ -5913,6 +5915,7 @@ async fn publish_window_pace_gauges(state: &AppState, reading: &WindowPaceReadin
 // 删掉它，一次卡住的额度读会挂住准入判定（任务无法开始）；额度读是准入的前置，
 // 它答不上来时应当按「这一次不批准」收尾，而不是无限等。来源是准入路径的这条约定。
 // cap: fixed — 额度读是准入前置：答不上来按这一次不批准收尾，不无限等
+// keep: 删掉这个界：额度读是准入前置：答不上来按这一次不批准收尾，不无限等
 const SPEND_READ_SECS: u64 = 5;
 
 fn spend_read_timeout() -> cog_core::Bound<std::time::Duration> {

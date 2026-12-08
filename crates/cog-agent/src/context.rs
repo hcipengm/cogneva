@@ -167,6 +167,7 @@ impl CompactionSummary {
 ///
 /// 按字符截而不是按字节：正文里通常有中文，按字节切会落在字的中间。
 // cap: fixed — 一行摘要的长度，不是资源界；它只决定界面上「保留边界」写多长，
+// keep: 删掉这个界：一行摘要的长度，不是资源界；它只决定界面上「保留边界」写多长，
 // not-a-bound: 一行摘要的展示长度，不参与任何判断
 fn headline(message: &Message) -> String {
     let text = message.content();

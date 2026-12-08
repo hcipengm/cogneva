@@ -836,6 +836,7 @@ fn a2a_task_with_history(task: &Task, wanted: usize) -> A2aTask {
 /// 一页默认几条、最多几条。两数出自规范对 `page_size` 的说明：不写就按 50，
 /// 值域 1..=100。
 // cap: fixed — 出自 A2A 规范对 page_size 的说明：不写按 50，值域 1..=100
+// keep: 删掉这个界：出自 A2A 规范对 page_size 的说明：不写按 50，值域 1..=100
 // not-a-bound: 出自 A2A 规范对 page_size 的说明：不写按 50，值域 1..=100
 const LIST_PAGE_DEFAULT: usize = cog_core::config::A2A_LIST_PAGE_SIZE as usize;
 // cap: fixed — the A2A specification's page_size ceiling

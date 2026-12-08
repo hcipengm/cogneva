@@ -19,6 +19,7 @@ pub const EVAL_EMPLOYEE_HEARTBEAT_LOOP: &str = "agent_eval_employee_heartbeat";
 /// for minutes, so a reading that stepped faster than that could shrink the
 /// pool and regrow it between two tasks without either reading being wrong.
 // cap: fixed — 负载以分钟为单位变，比那更快的读数会在两次任务之间把池缩了又长回来，而两次读数都没错
+// keep: 删掉这个界：负载以分钟为单位变，比那更快的读数会在两次任务之间把池缩了又长回来，而两次读数都没错
 // not-a-bound: 负载以分钟为单位变，比那更快的读数会在两次任务之间把池缩了又长回来，而两次读数都没错
 const POOL_SIZING_PERIOD: std::time::Duration = std::time::Duration::from_secs(30);
 

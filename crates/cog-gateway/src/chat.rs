@@ -28,6 +28,7 @@ pub const ATTACHMENT_ROOT: &str = "/tmp/cogneva-chat-attachments";
 /// 这里把它写出来只为一件事：阈值要读它。不写出来的话「帧上限」在阈值那一段
 /// 是一个没人写过的数，两个数之间也就没有关系可言。
 // cap: fixed — 传输层的协议默认值，不是谁挑的拨盘；钉出来让阈值读得到它
+// keep: 删掉这个界：传输层的协议默认值，不是谁挑的拨盘；钉出来让阈值读得到它
 // not-a-bound: 传输层的协议默认值，不是谁挑的拨盘；钉出来让阈值读得到它
 pub const MAX_INBOUND_FRAME_BYTES: usize = 64 * 1024 * 1024;
 

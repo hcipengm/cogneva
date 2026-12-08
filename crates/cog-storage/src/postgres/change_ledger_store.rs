@@ -107,6 +107,7 @@ const WRITE_WINDOW_COLUMNS_SQL: &str = "SELECT window_id, path_scope, writer, ap
 /// column), so one set governs both. Widths are counted in characters, which is
 /// what both dialects' VARCHAR lengths mean.
 // cap: fixed — 取的是更窄那个方言的宽度（MySQL 不能给无界 TEXT 建键），一套管两边
+// keep: 删掉这个界：取的是更窄那个方言的宽度（MySQL 不能给无界 TEXT 建键），一套管两边
 // not-a-bound: 取的是更窄那个方言的宽度（MySQL 不能给无界 TEXT 建键），一套管两边
 const KIND_MAX: usize = 32;
 // cap: fixed — the identity's scope column width, pinned by the narrower dialect's index limit

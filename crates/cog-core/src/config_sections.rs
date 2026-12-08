@@ -509,6 +509,7 @@ pub fn judge_delivery(delivered: Option<&str>, declared: &str) -> DocumentDelive
 /// multiplies by the length of the names, and section or rule names come from
 /// the document rather than from this code.
 // cap: fixed — 消息总长会乘以名字的个数，而节名与规则名来自那份文档而不是这段代码
+// keep: 删掉这个界：消息总长会乘以名字的个数，而节名与规则名来自那份文档而不是这段代码
 // not-a-bound: 消息总长会乘以名字的个数，而节名与规则名来自那份文档而不是这段代码
 const MAX_MESSAGE_CHARS: usize = 600;
 

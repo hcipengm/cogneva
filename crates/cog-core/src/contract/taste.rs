@@ -49,6 +49,7 @@ pub const TASTE_TEXT_MAX_CHARS: usize = 2_000;
 
 /// Longest a subject may be, in characters.
 // cap: fixed — 主题字段的字符宽度上限；和正文那个界一样，界的是这个字段能装多少，不是提交说什么
+// keep: 删掉这个界：主题字段的字符宽度上限；和正文那个界一样，界的是这个字段能装多少，不是提交说什么
 // not-a-bound: 主题字段的字符宽度上限；和正文那个界一样，界的是这个字段能装多少，不是提交说什么
 pub const TASTE_SUBJECT_MAX_CHARS: usize = 512;
 

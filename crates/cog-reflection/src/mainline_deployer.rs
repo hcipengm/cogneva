@@ -400,6 +400,7 @@ const ADVANCE_CLAIM_AFTER_DEFERRALS: u32 = 3;
 // 删掉排队界，主线会等满一次构建（十几分钟，实测一次持有 268 秒而它自称等了 1066 秒），
 // 把这一拍轮询整个停住；来源是「排队不是构建」这条约定——等满就按被拒处理，下一拍重排。
 // cap: fixed — 排队不是构建：等满一分钟按被拒处理、下一拍重排，不把一拍轮询停住
+// keep: 删掉这个界：排队不是构建：等满一分钟按被拒处理、下一拍重排，不把一拍轮询停住
 const ADVANCE_QUEUE_WAIT_SECS: u64 = 60;
 
 fn advance_build_wait() -> cog_core::Bound<Duration> {
@@ -2048,6 +2049,7 @@ pub(crate) fn ci_failed_test_names(text: &str) -> Vec<String> {
 /// 交下去的是「该去跑哪几条」，不是失败全表：一百条红的时候，前几个名字足以
 /// 让人找到那一族测试，而把一百个名字塞进上下文只会挤掉真正的原因。
 // cap: fixed — 前几个名字够找到那一族测试，失败全表进上下文只会挤掉真正的原因
+// keep: 删掉这个界：前几个名字够找到那一族测试，失败全表进上下文只会挤掉真正的原因
 // not-a-bound: 前几个名字够找到那一族测试，失败全表进上下文只会挤掉真正的原因
 const CI_FAILED_TEST_NAMES_MAX: usize = 8;
 

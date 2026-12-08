@@ -46,6 +46,7 @@ const LANE_NOTICE_EVERY: Duration = Duration::from_secs(5);
 /// 不是一个可调的界：等待窗口从工具一路传到服务端都是毫秒，只有 HTTP 客户端
 /// 按秒记超时。换算本身没有第三个答案。
 // cap: fixed — 单位换算；等待窗口一路是毫秒，只有 HTTP 客户端按秒
+// keep: 删掉这个界：单位换算；等待窗口一路是毫秒，只有 HTTP 客户端按秒
 // not-a-bound: 单位换算；等待窗口一路是毫秒，只有 HTTP 客户端按秒
 // not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
 const MILLIS_PER_SECOND: u64 = 1_000;
@@ -2052,6 +2053,7 @@ mod tests {
         );
         let measured = tool_payload_bytes(&registry.list());
         // cap: derived — 由树上的工具面现算（2026-11-17 实测 13647）；删除时跟着降，
+        // keep: 删掉这个界：由树上的工具面现算（2026-11-17 实测 13647）；删除时跟着降，
         // 往上抬要在提交信息里说明新增的是哪一段、凭什么非有不可。13767 → 13729
         // 是删掉了搜索、抓取、raw_fetch、await_task 在本地的默认值和上限（四句话里
         // 各有一个数）；13729 → 13716 是批量读的条数上限随 `maxItems` 一起消失；

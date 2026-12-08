@@ -2510,6 +2510,7 @@ const OUTCOME_QUEUE_MARGIN_ROUNDS: u32 = 3;
 /// `Task::new` 里：`discovery_probe_declares_the_contract_its_round_is_sized_from`
 /// 那条测试盯着两处一致，那边改了而这里没跟，它会红。
 // cap: fixed — 直接读 `Task::new` 写进去的那个名字，两处不再是两个数
+// keep: 删掉这个界：直接读 `Task::new` 写进去的那个名字，两处不再是两个数
 // not-a-bound: 直接读 `Task::new` 写进去的那个名字，两处不再是两个数
 const DISCOVERY_PROBE_CONTRACT_SECS: u64 = cog_core::types::task::DEFAULT_DECLARED_DURATION_SECS;
 

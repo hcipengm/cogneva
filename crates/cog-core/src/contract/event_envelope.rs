@@ -46,6 +46,7 @@ pub struct EnvelopeFields {
 
 /// 载荷目录里的第一版；读侧按版本号选解析器。
 // cap: fixed — 信封协议：`event_payload` 目录的第一版
+// keep: 删掉这个界：信封协议：`event_payload` 目录的第一版
 pub const FIRST_PAYLOAD_VERSION: i32 = 1;
 
 impl Default for EnvelopeFields {
