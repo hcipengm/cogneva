@@ -40,6 +40,7 @@ spec:
         app.kubernetes.io/name: qdrant
         app.kubernetes.io/component: vector-db
     spec:
+      {{- include "cogneva.placement" (dict "root" $ "class" "stateful") | nindent 6 }}
       containers:
         - name: qdrant
           image: {{ .Values.backends.qdrant.image }}

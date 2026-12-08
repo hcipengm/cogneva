@@ -39,6 +39,7 @@ spec:
         app.kubernetes.io/name: meilisearch
         app.kubernetes.io/component: search
     spec:
+      {{- include "cogneva.placement" (dict "root" $ "class" "stateful") | nindent 6 }}
       containers:
         - name: meilisearch
           image: {{ .Values.backends.meilisearch.image }}

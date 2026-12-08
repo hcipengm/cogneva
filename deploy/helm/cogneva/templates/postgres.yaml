@@ -20,6 +20,7 @@ spec:
         app.kubernetes.io/name: postgres
         app.kubernetes.io/component: database
     spec:
+      {{- include "cogneva.placement" (dict "root" $ "class" "stateful") | nindent 6 }}
       containers:
         - name: postgres
           image: {{ .Values.backends.postgres.image }}

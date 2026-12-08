@@ -148,3 +148,19 @@ Service 名派生。
 {{- printf "http://crawl4ai:%d" (int .Values.webFetch.port) -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+放置面（规格 A7）：按 class 取 values.placement.<class> 的 nodeSelector/tolerations。
+空值不输出，保持单节点/兼容路径不变；调用方用 nindent 6 放进 Pod spec。
+*/}}
+{{- define "cogneva.placement" -}}
+{{- $p := index .root.Values.placement (.class | default "stateful") -}}
+{{- with $p.nodeSelector }}
+nodeSelector:
+{{ toYaml . | indent 2 }}
+{{- end }}
+{{- with $p.tolerations }}
+tolerations:
+{{ toYaml . | indent 2 }}
+{{- end }}
+{{- end -}}

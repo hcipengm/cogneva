@@ -21,6 +21,7 @@ spec:
         app.kubernetes.io/name: redis
         app.kubernetes.io/component: message-queue
     spec:
+      {{- include "cogneva.placement" (dict "root" $ "class" "stateful") | nindent 6 }}
       # Runs before redis-server so a torn AOF tail — the artefact an unclean host
       # stop leaves behind, which redis reads as a malformed record rather than as
       # end-of-file — is dropped instead of making the instance refuse to start.
