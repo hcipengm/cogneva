@@ -109,7 +109,7 @@ pub async fn archive_month(
     }
 
     let bytes = std::fs::read(file.path())?;
-    let key = format!("{}{}.ndjson", prefix.trim_end_matches('/'), month);
+    let key = object_key(prefix, month);
     let (_, digest) = crate::put_object::put_and_read_back(backend, &key, &bytes).await?;
 
     // 读回逐字节相同之后才释放：DETACH 之后这张表就是一份普通表，删掉它不影响流。
@@ -129,6 +129,20 @@ pub async fn archive_month(
         key,
         digest,
     })
+}
+
+/// 对象键：`<prefix>/<YYYY-MM>.ndjson`。空前缀就落在根上。
+///
+/// 不能把前缀的斜杠 `trim` 掉再直接拼：那样 `facts/` + `2025-01` 会得到
+/// `facts2025-01.ndjson`，看起来像另一份命名空间，读的人按 `facts/` 去找什么都找不到
+/// （2026-12-08 空分区演练当场读到这个键）。
+pub fn object_key(prefix: &str, month: &str) -> String {
+    let prefix = prefix.trim_end_matches('/');
+    if prefix.is_empty() {
+        format!("{month}.ndjson")
+    } else {
+        format!("{prefix}/{month}.ndjson")
+    }
 }
 
 /// `YYYY-MM` → 这个月的半开区间。格式错了不猜，退错。
@@ -177,6 +191,19 @@ mod tests {
     fn december_rolls_into_the_next_year() {
         let (_, end) = month_bounds("2026-12").unwrap();
         assert_eq!(end.to_rfc3339(), "2027-01-01T00:00:00+00:00");
+    }
+
+    #[test]
+    fn the_object_key_keeps_the_prefix_as_a_directory() {
+        assert_eq!(
+            super::object_key("facts/", "2025-01"),
+            "facts/2025-01.ndjson"
+        );
+        assert_eq!(
+            super::object_key("audit/facts", "2025-01"),
+            "audit/facts/2025-01.ndjson"
+        );
+        assert_eq!(super::object_key("", "2025-01"), "2025-01.ndjson");
     }
 
     #[test]
