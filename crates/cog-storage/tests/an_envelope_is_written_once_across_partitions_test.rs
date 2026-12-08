@@ -43,6 +43,16 @@ async fn a_replay_across_month_partitions_writes_nothing_twice() {
         .expect("connect to the throwaway database");
     let store = EventLogStore::new(pool.clone(), "partition-probe");
 
+    // 上一次失败的跑法可能把探针行留在 DEFAULT 里：建分区时它会撞「DEFAULT 里已有
+    // 越界行」。先清掉这一支自己上次留下的行，再建分区。
+    sqlx::raw_sql(
+        "DELETE FROM cogneva_event WHERE writer = 'partition-probe'; \
+         DELETE FROM cogneva_event_identity WHERE writer = 'partition-probe'",
+    )
+    .execute(&pool)
+    .await
+    .expect("a clean slate for this run");
+
     // 空库上迁移只建得出 DEFAULT：真实的部署在迁移那一刻就有这几个月的数据。
     // 这里把要用的两个月显式建出来，否则两条事实都落进 DEFAULT——分区这条路
     // 就没被走到，断言也就证明不了「跨分区仍然去重」。
