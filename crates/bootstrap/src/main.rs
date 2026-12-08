@@ -752,20 +752,18 @@ async fn join_cluster() -> Result<()> {
     let iface = std::env::var("COGNEVA_FLANNEL_IFACE").ok();
 
     if let Ok(existing) = std::fs::read_to_string(K3S_CONFIG_PATH) {
-        if discovery::server_from_config(&existing).as_deref() == Some(server.as_str()) {
-            let active = Command::new("systemctl")
-                .args(["is-active", "k3s-agent"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .await
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if active {
-                info!("已在 {server} 的集群中（k3s-agent active），跳过");
-                return Ok(());
-            }
+        let active = Command::new("systemctl")
+            .args(["is-active", "k3s-agent"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if discovery::join_already_done(Some(&existing), &server, active) {
+            info!("已在 {server} 的集群中（k3s-agent active），跳过");
+            return Ok(());
         }
         std::fs::copy(K3S_CONFIG_PATH, format!("{K3S_CONFIG_PATH}.bak-join"))
             .with_context(|| format!("备份 {K3S_CONFIG_PATH} 失败"))?;
