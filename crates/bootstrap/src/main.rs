@@ -625,6 +625,50 @@ async fn write_node_io_sysctl_dropin(
     Ok(())
 }
 
+/// Is a local systemd unit active right now? Missing systemd (or a unit that
+/// does not exist) is "not active", not an error: the caller only uses this to
+/// choose a path.
+async fn unit_active(unit: &str) -> bool {
+    Command::new("systemctl")
+        .args(["is-active", unit])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+/// The single entry's onboarding decision: a machine that is not already a
+/// server and can see an existing cluster joins it as an agent instead of
+/// provisioning a second control plane.
+///
+/// A machine that already runs a server keeps the install path (probe, reuse or
+/// upgrade). A machine with nothing in sight installs greenfield. Discovery is
+/// bounded by its own per-rung windows, so a site with no cluster pays a few
+/// seconds before the install starts, not a hang.
+async fn join_if_discovered() -> Result<bool> {
+    if unit_active("k3s").await {
+        return Ok(false);
+    }
+    match discovery::discover_server().await {
+        Ok(found) => {
+            info!(
+                "发现已有集群 {}（来源：{}）：以 agent 身份加入，不再新建控制面",
+                found.server,
+                found.source.as_str()
+            );
+            join_cluster().await?;
+            Ok(true)
+        }
+        Err(e) => {
+            info!("未发现已有集群，按新集群安装（{e}）");
+            Ok(false)
+        }
+    }
+}
+
 /// The `join` subcommand: add this machine to an existing K3s server as an
 /// agent.
 ///
@@ -4606,6 +4650,12 @@ async fn main() -> Result<()> {
     // apt），非 root 跑下去只会在某个深处的写操作上 EACCES，而那个位置的报错通常
     // 指向不相干的一步。`--help` / `--version` 已在上面的参数结算里返回，不经过这里。
     privileges::require_root("元启动（安装集群并部署）")?;
+
+    // 只有一条入口：本机还不是 server 时，先看能不能看见已有集群。看得见就以
+    // agent 加入并结束；看不见才走安装。空白机因此不需要换一条命令。
+    if command == cli::Command::Run && join_if_discovered().await? {
+        return Ok(());
+    }
 
     let hw = probe_hardware().await;
     info!(
