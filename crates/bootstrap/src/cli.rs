@@ -74,7 +74,8 @@ Cogneva 元启动引导器
     cogneva-bootstrap join        以 agent 身份加入已有 K3s server（新节点自己执行）
     cogneva-bootstrap admitter    回答发现广播、给新 peer 发加入凭证（集群侧常驻）
 
-不带选项即开始安装。安装参数一律经环境变量传入，不认参数即拒绝执行：
+不带选项即开始安装；本机还不是 server 且发现了已有集群时，自动以 agent 加入。
+安装参数一律经环境变量传入，不认参数即拒绝执行：
 
 `node-io` 做的是安装路径里同一件事：按设备稳态写重算 `vm.dirty_bytes` /
 `vm.dirty_background_bytes` 并写 `/etc/sysctl.d/99-cogneva-node-io.conf`。安装路径里那次

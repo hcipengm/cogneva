@@ -256,6 +256,14 @@ async fn rendezvous_ask(url: &str) -> Option<String> {
     parse_rendezvous_response(&bytes)
 }
 
+/// 无参数启动时该装新集群还是加入已发现的集群。
+///
+/// 本机已经是 server 就装（或复用）本机集群；否则只要发现了可达的 server，
+/// 就以 agent 加入——空白机不许在看得见集群时再造第二个控制面。
+pub fn should_join(local_server_active: bool, discovered: bool) -> bool {
+    !local_server_active && discovered
+}
+
 /// 走完整条阶梯，返回第一个可达的候选。
 ///
 /// LAN 与魔法 DNS 只在没有更高优先级候选时才问：显式地址或已有配置已经
@@ -465,6 +473,15 @@ pub async fn acquire_token(server: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_that_can_see_a_cluster_joins_instead_of_building_one() {
+        assert!(should_join(false, true));
+        // 本机已经是 server：装（或复用）本机的集群，不把自己当 agent 加进去。
+        assert!(!should_join(true, true));
+        // 什么都没发现：绿地安装。
+        assert!(!should_join(false, false));
+    }
 
     #[test]
     fn a_bare_address_gets_the_k3s_scheme_and_port() {
