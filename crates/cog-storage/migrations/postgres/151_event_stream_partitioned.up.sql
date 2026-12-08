@@ -44,7 +44,10 @@ BEGIN
             (month + interval '1 month')::date);
     END LOOP;
     -- 没建过月分区的新月份先进 DEFAULT；搬出一份归档时再为那个月单独建分区。
-    CREATE TABLE IF NOT EXISTS cogneva_event_default PARTITION OF cogneva_event DEFAULT;
+    -- 名字经 format 拼出来：分区是流的物理片段，不是独立的一张表，表普查按文件名
+    -- 读 CREATE TABLE 时不该把它读成一张新表（与上面按月的那几句同一个形状）。
+    EXECUTE format('CREATE TABLE IF NOT EXISTS %I PARTITION OF cogneva_event DEFAULT',
+                   'cogneva_event_default');
 END $$;
 
 -- 生成列不能显式写入：只搬非生成列，列表从目录里现取（32 个生成列会随族增长）。
