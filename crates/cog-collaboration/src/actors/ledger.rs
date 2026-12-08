@@ -223,6 +223,16 @@ fn repo_of(path: &Path) -> Option<String> {
     (ok && !repo.is_empty()).then_some(repo)
 }
 
+/// 库连接缺失时的同一句话：点名缺的那一个变量。
+///
+/// 「这一侧没有库连接」读不出是宿主没有库、变量没设，还是连不上；三种都长成
+/// 同一句话，而修法完全不同。把变量名写进判词，读的人才知道该去设哪个。
+fn missing_backend_message(workspace: &str) -> String {
+    format!(
+        "台账已迁进任务图（工作区 {workspace}），但 COGNEVA_DATABASE_URL 未设置或连不上：读不到不是 0 条"
+    )
+}
+
 /// 读台账：显式文件 → 声明的文件 → 声明说它住在任务图时读任务图。
 ///
 /// 「读不到」与「0 条」分开：文件不在、没有声明、没有库连接都是 `Err`；库连上了
@@ -246,9 +256,7 @@ pub async fn load_view(backend: Option<&dyn cog_core::StateBackend>) -> Result<L
         ));
     };
     let Some(backend) = backend else {
-        return Err(format!(
-            "台账已迁进任务图（工作区 {workspace}），但这一侧没有库连接：读不到不是 0 条"
-        ));
+        return Err(missing_backend_message(&workspace));
     };
     let tasks = backend
         .dag_get_tasks_of_type(
@@ -473,7 +481,7 @@ async fn graph_edit(
         }
     };
     let Some(backend) = backend else {
-        eprintln!("ledger edit: 台账在任务图（工作区 {workspace}），但这一侧没有库连接");
+        eprintln!("ledger edit: {}", missing_backend_message(workspace));
         return 2;
     };
     let task = match backend.dag_get_task(workspace, &parsed.id).await {
@@ -1538,6 +1546,13 @@ pub fn decide(open_rows: usize, dirty: bool, compiled_head: Option<&str>, head: 
 #[allow(clippy::items_after_test_module)] // 测试模块之后还有这一族的收尾项：顺序不动它
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_missing_backend_names_the_variable_that_would_supply_it() {
+        let message = super::missing_backend_message("default");
+        assert!(message.contains("COGNEVA_DATABASE_URL"), "{message}");
+        assert!(message.contains("default"), "{message}");
+    }
+
     use super::*;
     /// 关轮那一行读数：时刻、第一次开工的基准、这一批几条、都是谁——四格用制表符分开，
     /// 读的人按第 3 格取「这个宿主收过多大的一批」。
