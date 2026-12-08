@@ -198,6 +198,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::LedgerImport => cogneva::ledger_import::run_from_env().await,
         Command::ArchiveEvents => cogneva::archive_events::run_from_env().await,
         Command::PutObject => cogneva::put_object::run_from_env().await,
+        Command::ArchiveFacts => cogneva::archive_facts::run_from_env().await,
         Command::Keys => cogneva::keys::run_from_env().await,
         Command::TableCensus => cogneva::table_census::run_from_env(),
         Command::ChangeDivergence => cogneva::change_divergence::run_from_env().await,

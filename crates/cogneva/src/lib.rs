@@ -4,6 +4,7 @@
 
 pub mod aof_repair;
 pub mod archive_events;
+pub mod archive_facts;
 pub mod assembly;
 pub mod backup;
 pub mod backup_crypto;

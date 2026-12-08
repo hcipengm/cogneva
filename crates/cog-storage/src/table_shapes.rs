@@ -743,6 +743,15 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         class: CensusClass::Stream,
     },
     CensusRow {
+        table: "cogneva_event_identity",
+        class: CensusClass::Legacy {
+            successor: None,
+            why: "流的全局身份索引：`event_id` 与 `(writer, idempotency_key)` 各只出现一次；\
+                  分区表放不下跨分区的唯一键，重放判定只认这张表。行本身随事实流产生，\
+                  归档分区的身份行由归档包一并保留。",
+        },
+    },
+    CensusRow {
         table: "cogneva_owner_leases",
         class: CensusClass::Legacy {
             successor: None,
