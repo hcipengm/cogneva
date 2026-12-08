@@ -4627,7 +4627,8 @@ async fn main() -> Result<()> {
         | cli::Command::NodeIo
         | cli::Command::Governance
         | cli::Command::Join
-        | cli::Command::Admitter => {}
+        | cli::Command::Admitter
+        | cli::Command::AdmitterInstall => {}
     }
 
     tracing_subscriber::fmt()
@@ -4655,6 +4656,13 @@ async fn main() -> Result<()> {
         let (http, udp) = admitter::spawn(config).await?;
         info!("admitter 服务中：HTTP {http}，LAN 发现 {udp}");
         return std::future::pending::<Result<()>>().await;
+    }
+
+    // `admitter-install` writes and starts the same unit the install path
+    // writes after a server is up, without touching the rest of the cluster.
+    if command == cli::Command::AdmitterInstall {
+        install_admitter_unit().await?;
+        return Ok(());
     }
 
     // `node-io` touches exactly one file and installs nothing, so it stops here:
