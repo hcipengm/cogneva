@@ -190,6 +190,7 @@ roster_graph_import() { # <state dir>；stdin = 树名册
 beat_parallelism() { # <state dir> <周期秒> <名册>；输出 "<par> <source>"
     local dir="$1" interval="$2" roster="$3"
     local name rest slug secs total="0" count=0 measured=0 seen=" "
+    # keep: 删掉这个界，间隔缺失/非法时会按 0 去算并发并除零；60 是一拍的约定起点
     case "$interval" in ''|*[!0-9]*|0) interval=60 ;; esac
     while IFS=$'\t' read -r name rest; do
         case "$name" in ''|'#'*) continue ;; esac
@@ -836,6 +837,7 @@ def refresh():
             out = subprocess.run(["bash", script, "--prometheus"], capture_output=True)
         except Exception as error:  # noqa: BLE001 - 线程不能死，原因要留痕
             print(f"host readings: beat failed: {error}", file=sys.stderr, flush=True)
+            # keep: 删掉这个下界，一拍跑超周期后 sleep 会变成负数（忙等）
             time.sleep(max(1.0, interval - (time.monotonic() - started)))
             continue
         with lock:
@@ -847,6 +849,7 @@ def refresh():
         # 与读数准时在面上逐字同形。2026-10-30 实测一拍 2 分 14 秒、周期 60 秒，于是这条
         # 通道按三分半的节奏发数。一拍自己就超了周期时不补睡（会变成积压），但留一秒
         # 让出去：那正是机器最忙的时刻，不该再多一个空转的循环。
+        # keep: 删掉这个下界，一拍跑超周期后 sleep 会变成负数（忙等）
         time.sleep(max(1.0, interval - (time.monotonic() - started)))
 
 threading.Thread(target=refresh, daemon=True).start()
