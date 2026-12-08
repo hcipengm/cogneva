@@ -34,6 +34,7 @@ use cog_core::{
 /// dialect's DDL. Checked here so a producer finds out at the write rather than
 /// a database refusing a row halfway through a batch.
 // cap: fixed — 建键列当初的宽度，取自更窄那个方言的 DDL；在这里查是为了让生产者在写时就知道，而不是库在批量写到一半时拒一行
+// keep: 删掉这个界：建键列当初的宽度，取自更窄那个方言的 DDL；在这里查是为了让生产者在写时就知道，而不是库在批量写到一半时拒一行
 // not-a-bound: 建键列当初的宽度，取自更窄那个方言的 DDL；在这里查是为了让生产者在写时就知道，而不是库在批量写到一半时拒一行
 const SUBJECT_MAX: usize = 191;
 // cap: fixed — the actor column width, a schema limit rather than a measurement

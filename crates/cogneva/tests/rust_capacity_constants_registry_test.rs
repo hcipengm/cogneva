@@ -838,7 +838,8 @@ pub const PROSE_ONLY: usize = 256;
 // cap: bound
 pub const A_LABEL: usize = 8;
 
-// cap: bound — 一小时：值得归因的构建跑几十分钟，更短会把一次构建显示成一串小的
+// cap: fixed — 一小时：值得归因的构建跑几十分钟，更短会把一次构建显示成一串小的
+// keep: 删掉这个界：一小时：值得归因的构建跑几十分钟，更短会把一次构建显示成一串小的
 pub const EXPLAINED: usize = 3600;
 
 pub const UNMARKED: usize = 4;
@@ -847,6 +848,7 @@ pub const UNMARKED: usize = 4;
 pub const INVENTED: usize = 2;
 
 // cap: derived — 跟着读数走
+// keep: 删掉这个界：跟着读数走
 pub const FOLLOWS_A_READING: usize = 16;
 "##,
     )
@@ -1183,6 +1185,7 @@ fn the_array_guard_names_the_table_and_not_the_word_list() {
     std::fs::create_dir_all(&src).unwrap();
     let fixture = r#"
 // cap: fixed — 夹具：这一行的判词属于它下面那张表
+// keep: 删掉这个界：夹具：这一行的判词属于它下面那张表
 const RUNGS: [u64; 3] = [
     100,
     200,
