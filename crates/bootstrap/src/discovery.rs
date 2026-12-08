@@ -44,16 +44,21 @@ const K3S_API_PORT: u16 = 6443;
 /// 秒级是为了容纳首包丢失与一起启动的成员应答，窗口过后就走下一级，不让人等。
 // cap: fixed — 发现协议的一问一答窗口；服务端必须在该窗口内作答，客户端只等一个窗口
 // keep: 没有窗口就没有「这一级不通」的判据，零参数 join 会挂在第一级
+// wall: 等=本网段广播的一句应答 / 等不到=返回 None / 续跑=调用方下一轮发现重发
+const JOIN_SERVER_ENV: &str = "COGNEVA_JOIN_SERVER";
+
 const LAN_WINDOW: Duration = Duration::from_secs(2);
 
 /// 一次 TCP 可达性探测的上限。
 // cap: fixed — 与 K3s 安装脚本自己的连接超时同一量级；这里只判「这个候选答不答话」
 // keep: 没有上限时，一个黑洞地址会把整条发现链拖住
+// wall: 等=对一个候选地址的 TCP 连接 / 等不到=判不可达，试下一个地址 / 续跑=发现循环无状态，下一轮重试
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// rendezvous 一次 HTTP 查询的上限。
 // cap: fixed — 跨公网的一次查询，与 PROBE_TIMEOUT 同一量级；失败即走完阶梯
 // keep: 公网查询没有上限会让最后一级永远不返回
+// wall: 等=rendezvous HTTP 应答 / 等不到=返回 None / 续跑=调用方下一轮重试
 const RENDEZVOUS_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// 发现请求的字节。带上版本，答话方可以据此拒绝不认识的格式。
@@ -74,7 +79,7 @@ pub enum Source {
 impl Source {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Explicit => "COGNEVA_JOIN_SERVER",
+            Self::Explicit => JOIN_SERVER_ENV,
             Self::ExistingConfig => "本机已有 k3s 配置",
             Self::LanBroadcast => "LAN 广播",
             Self::MagicDns => "easytier 魔法 DNS",
@@ -269,7 +274,7 @@ pub fn should_join(local_server_active: bool, discovered: bool) -> bool {
 /// LAN 与魔法 DNS 只在没有更高优先级候选时才问：显式地址或已有配置已经
 /// 足够时，不发多余的网络请求。
 pub async fn discover_server() -> Result<Candidate> {
-    let explicit = std::env::var("COGNEVA_JOIN_SERVER").ok();
+    let explicit = std::env::var(JOIN_SERVER_ENV).ok();
     let existing = std::fs::read_to_string("/etc/rancher/k3s/config.yaml").ok();
     let existing = existing.as_deref().and_then(server_from_config);
 
