@@ -1,0 +1,7 @@
+ALTER TABLE alerts DROP COLUMN IF EXISTS source;
+ALTER TABLE alerts DROP COLUMN IF EXISTS cogneva_io_face;
+ALTER TABLE alerts DROP COLUMN IF EXISTS last_seen_at;
+ALTER TABLE alerts DROP COLUMN IF EXISTS acknowledged_at;
+ALTER TABLE alerts DROP COLUMN IF EXISTS acknowledged_by;
+ALTER TABLE alerts DROP COLUMN IF EXISTS notified_at;
+ALTER TABLE alerts DROP COLUMN IF EXISTS writer;
