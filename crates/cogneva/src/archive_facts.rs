@@ -150,9 +150,17 @@ pub fn month_bounds(
     month: &str,
 ) -> Result<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>), String> {
     use chrono::{NaiveDate, TimeZone, Utc};
+    // 形状先钉死：两位月份。只做 `parse::<u32>` 会把 `2026-1` 当成 2026 年 1 月，
+    // 而它同时也是补零漏了的写法——两种意思在同一个字符串上，分不出来就该拒。
+    if month.len() != 7 || !month.is_char_boundary(4) || month.as_bytes()[4] != b'-' {
+        return Err(format!("month {month:?} is not YYYY-MM"));
+    }
     let (year, number) = month
         .split_once('-')
         .ok_or_else(|| format!("month {month:?} is not YYYY-MM"))?;
+    if number.len() != 2 {
+        return Err(format!("month {month:?} is not YYYY-MM"));
+    }
     let year: i32 = year
         .parse()
         .map_err(|_| format!("month {month:?} is not YYYY-MM"))?;
