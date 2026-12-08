@@ -1,3 +1,20 @@
+-- The alert store creates `alerts` at process start, so a database migrated
+-- from an empty schema had no table here and these statements failed. Create
+-- the same shape first (the store's CREATE is IF NOT EXISTS, so a running
+-- database sees a no-op).
+CREATE TABLE IF NOT EXISTS alerts (
+    id          TEXT PRIMARY KEY,
+    rule        TEXT        NOT NULL,
+    dedup_key   TEXT        NOT NULL UNIQUE,
+    severity    TEXT        NOT NULL,
+    state       TEXT        NOT NULL,
+    message     TEXT        NOT NULL,
+    labels      TEXT        NOT NULL DEFAULT '{}',
+    fired_at    TIMESTAMPTZ NOT NULL,
+    resolved_at TIMESTAMPTZ,
+    updated_at  TIMESTAMPTZ NOT NULL
+);
+
 -- The alert store adds these columns at process start with ADD COLUMN IF NOT
 -- EXISTS. A fresh schema built only from migrations therefore lacked them, and
 -- the backup drill rejected any package whose alerts CSV carried them
