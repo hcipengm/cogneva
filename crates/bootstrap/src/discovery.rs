@@ -20,7 +20,8 @@ use std::time::Duration;
 use anyhow::{bail, Result};
 
 /// 发现协议在 LAN 内的问答端口。
-// cap: fixed — 这是发现协议自己的端口，客户端与 admitter 在同一处声明；不是容量界；keep: 两端必须读同一个数，写第二份就会一端问、另一端不听
+// cap: fixed — 这是发现协议自己的端口，客户端与 admitter 在同一处声明；不是容量界
+// keep: 删掉这个界：两端必须读同一个端口号，写第二份就会一端问、另一端不听
 pub const DISCOVERY_PORT: u16 = 47893;
 
 /// admitter 发放一次性凭证的 HTTP 端口。
@@ -29,7 +30,8 @@ pub const DISCOVERY_PORT: u16 = 47893;
 pub const ADMISSION_PORT: u16 = 47894;
 
 /// easytier 魔法 DNS 里集群的固定名字。
-// cap: fixed — 这是 easytier 的命名约定（`accept-dns` 下解析），不是可调容量；keep: 改名要同时改网络侧，不能只改这一处
+// cap: fixed — 这是 easytier 的命名约定（`accept-dns` 下解析），不是可调容量
+// keep: 删掉这个界：改名要同时改网络侧，只改这一处会解析不到集群
 pub const MAGIC_DNS_HOST: &str = "cogneva.internal";
 
 /// K3s apiserver 的默认端口。
