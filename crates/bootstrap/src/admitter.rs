@@ -262,6 +262,30 @@ pub fn discover_reply(request: &[u8], server: &str) -> Option<String> {
     Some(serde_json::json!({"server": server}).to_string())
 }
 
+/// 集群侧常驻单元的正文。
+///
+/// `COGNEVA_ADMIT_SERVER` 是新节点应当使用的地址：这里取本节点的 InternalIP，
+/// 也就是 apiserver 自己认得的那个地址，不另猜一块网卡。peer 源先按 PATH 找
+/// `easytier-cli`；找不到时 admitter 会退回运维面写的文件。
+pub fn systemd_unit(server: &str, peers_cmd: &str) -> String {
+    format!(
+        "[Unit]\n\
+         Description=Cogneva zero-touch admission (discovery + join tokens)\n\
+         After=network-online.target k3s.service\n\
+         Wants=network-online.target\n\
+         \n\
+         [Service]\n\
+         Environment=\"COGNEVA_ADMIT_SERVER={server}\"\n\
+         Environment=\"COGNEVA_ADMITTER_PEERS_CMD={peers_cmd}\"\n\
+         ExecStart=/usr/local/bin/cogneva-bootstrap admitter\n\
+         Restart=always\n\
+         RestartSec=5\n\
+         \n\
+         [Install]\n\
+         WantedBy=multi-user.target\n"
+    )
+}
+
 pub struct Config {
     pub server: String,
     pub token: String,
@@ -466,6 +490,16 @@ mod tests {
             name: name.into(),
             addresses: vec![addr.parse().unwrap()],
         }
+    }
+
+    #[test]
+    fn the_unit_carries_the_address_a_new_node_should_use() {
+        let unit = systemd_unit("https://192.168.31.34:6443", "easytier-cli peer");
+        assert!(unit.contains("ExecStart=/usr/local/bin/cogneva-bootstrap admitter"));
+        assert!(unit.contains("COGNEVA_ADMIT_SERVER=https://192.168.31.34:6443"));
+        assert!(unit.contains("COGNEVA_ADMITTER_PEERS_CMD=easytier-cli peer"));
+        assert!(unit.contains("WantedBy=multi-user.target"));
+        assert!(unit.contains("Restart=always"));
     }
 
     #[test]
