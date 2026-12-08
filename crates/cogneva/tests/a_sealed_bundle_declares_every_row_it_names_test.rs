@@ -13,7 +13,7 @@
 use cog_core::{BundledPrinciple, PrincipleBundle, PrincipleLedgerStore};
 use cogneva::principle_corpus::{missing_from_bundle, readings_from_bundle};
 
-use cog_test_support::{database_url, own_schema, schema_pool};
+use cog_test_support::{database_url, drop_schema, own_schema, schema_pool};
 
 /// 装载器写的那本账是哪几条迁移建出来的：031 建表，032/048/073 补上写入语句读的三列。
 ///
@@ -100,4 +100,8 @@ async fn every_principle_in_the_bundle_is_readable_from_the_account() {
     let bigger = make_bundle(&[&first, &second, &absent]);
     let missing = missing_from_bundle(&bigger, &present);
     assert_eq!(missing, vec![absent]);
+
+    // 这一跑自己的 schema 不留：库是共享的，「跑完留下一个 bundle_declare_*」没有
+    // 任何读者，只会在下一次普查里被当成别人的东西。
+    drop_schema(&url, &schema).await;
 }

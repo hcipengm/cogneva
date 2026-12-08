@@ -135,11 +135,11 @@ const NOT_A_SERIES: &[(&str, &str)] = &[
     ),
     (
         "cogneva_event_identity",
-        Unread::NotAReading("the identity index table for the fact stream, not a series: the literal is a SQL table name in the writer and the migration"),
+        "the identity index table for the fact stream, not a series: the literal is a SQL table name in the writer and the migration",
     ),
     (
         "cogneva_event_",
-        Unread::NotAReading("the prefix the archive and the migration build a month partition name from, not a series: no scrape ever carries it"),
+        "the prefix the archive and the migration build a month partition name from, not a series: no scrape ever carries it",
     ),
     (
         "cogneva_owner_leases",
