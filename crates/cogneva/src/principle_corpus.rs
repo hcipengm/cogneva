@@ -174,8 +174,7 @@ pub async fn load_and_install() -> Result<Option<usize>, Box<dyn std::error::Err
     candidates.dedup();
 
     let config = crate::config_loader::load();
-    let backend =
-        cog_storage::build_object_backend(&config.providers.storage, &config.app.data_dir, None)?;
+    let backend = crate::object_store::backend(&config)?;
     let Some(bytes) = backend.get(&key).await? else {
         return Err(format!("principle bundle {key} is not in the object store").into());
     };
@@ -217,8 +216,7 @@ pub async fn bundle_lost_after_revocation(
         return Ok(None);
     };
     let config = crate::config_loader::load();
-    let backend =
-        cog_storage::build_object_backend(&config.providers.storage, &config.app.data_dir, None)?;
+    let backend = crate::object_store::backend(&config)?;
     let Some(bytes) = backend.get(&key).await? else {
         return Ok(None);
     };

@@ -77,6 +77,10 @@ path = "tests/swe_pro_container.rs"
 name = "scale_capacity_reading"
 path = "tests/scale_capacity_reading.rs"
 
+[[test]]
+name = "a_sealed_bundle_declares_every_row_it_names_test"
+path = "tests/a_sealed_bundle_declares_every_row_it_names_test.rs"
+
 [dependencies]
 cog-core = { workspace = true }
 cog-llm = { workspace = true }

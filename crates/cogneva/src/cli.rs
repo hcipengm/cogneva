@@ -30,6 +30,8 @@ pub enum Command {
     LedgerImport,
     /// 把超出保留期的可观测事件搬进对象存储、核对后删热副本。
     ArchiveEvents,
+    /// 把一个文件放进对象存储，读回逐字节核对后印出 key 与 sha256。
+    PutObject,
     /// 签名钥匙的生命周期：list/issue/rotate/revoke。
     Keys,
     /// 表与流的分工：普查的分类计数与旧主存清单。
@@ -90,7 +92,7 @@ pub enum Command {
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 46] = [
+const SUBCOMMANDS: [(&str, Command); 47] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -127,6 +129,7 @@ const SUBCOMMANDS: [(&str, Command); 46] = [
     ("roster-rebuild", Command::RosterRebuild),
     ("ledger-import", Command::LedgerImport),
     ("archive-events", Command::ArchiveEvents),
+    ("put-object", Command::PutObject),
     ("keys", Command::Keys),
     ("table-census", Command::TableCensus),
     ("change-divergence", Command::ChangeDivergence),
@@ -255,6 +258,7 @@ MAINTENANCE COMMANDS:
     roster-rebuild           Rebuild the employee roster from the stream
     ledger-import <file>     Import a five-cell markdown ledger into the task graph
     archive-events           Move landed events into the archive partition
+    put-object <file> <key>  Store one file, read it back byte-for-byte, print key+sha256
     keys                     List the platform's signing keys and their state
     table-census             Print every table with its census class
     change-divergence        Compare the change candidates' verdicts with their outcomes

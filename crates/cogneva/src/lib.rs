@@ -51,6 +51,7 @@ pub mod ledger_import;
 pub mod mcp_serve;
 pub mod mcp_tools;
 pub mod metric_projection_rebuild;
+pub mod object_store;
 pub mod owner_memory;
 pub mod permission_rules;
 pub mod pidfile;
@@ -62,6 +63,7 @@ pub mod principles;
 pub mod principles_cli;
 pub mod process_census;
 pub mod process_report;
+pub mod put_object;
 pub mod read_surfaces;
 pub mod roster_rebuild;
 #[cfg(test)]
