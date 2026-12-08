@@ -102,7 +102,7 @@ fn materialize_assets() -> Result<PathBuf> {
 
 use anyhow::{bail, Context, Result};
 use cog_core::claim_footprint::quantity_bytes;
-use cogneva_bootstrap::{cli, discovery, Distro};
+use cogneva_bootstrap::{admittter, cli, discovery, Distro};
 use download::{curl_to_file, curl_to_string, pick_alive, probe as probe_alive, LARGE, MANDATORY};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
@@ -4529,7 +4529,8 @@ async fn main() -> Result<()> {
         cli::Command::Run
         | cli::Command::NodeIo
         | cli::Command::Governance
-        | cli::Command::Join => {}
+        | cli::Command::Join
+        | cli::Command::Admitter => {}
     }
 
     tracing_subscriber::fmt()
@@ -4548,6 +4549,15 @@ async fn main() -> Result<()> {
     // before anything that reads or provisions a cluster from this machine.
     if command == cli::Command::Join {
         return join_cluster().await;
+    }
+
+    // `admitter` is the cluster side of the same handshake: it answers LAN
+    // discovery and hands a join token to a peer that is not a node yet.
+    if command == cli::Command::Admitter {
+        let config = admittter::Config::from_env()?;
+        let (http, udp) = admittter::spawn(config).await?;
+        info!("admitter 服务中：HTTP {http}，LAN 发现 {udp}");
+        return std::future::pending::<Result<()>>().await;
     }
 
     // `node-io` touches exactly one file and installs nothing, so it stops here:

@@ -41,10 +41,17 @@ pub enum Command {
     ///
     /// The node runs this itself (cloud-init or first boot), so the server
     /// needs no SSH path to it and the node needs no cluster credentials:
-    /// `COGNEVA_JOIN_SERVER` + `COGNEVA_JOIN_TOKEN` are what the server
-    /// already publishes for agents, and `COGNEVA_NODE_IP` /
-    /// `COGNEVA_FLANNEL_IFACE` are the network this node was declared with.
+    /// the server is discovered through the fixed ladder and the token comes
+    /// from a token file or the admittter endpoint behind that server.
+    /// `COGNEVA_NODE_IP` / `COGNEVA_FLANNEL_IFACE` still carry the network
+    /// this node was declared with.
     Join,
+    /// Answer discovery broadcasts and hand join tokens to new peers.
+    ///
+    /// The cluster side of zero-touch onboarding: one process per site, run by
+    /// the meta-bootstrap. It never needs a node list of its own -- candidates
+    /// are the trusted peers minus the nodes the apiserver already reports.
+    Admitter,
     Help,
     Version,
 }
@@ -65,6 +72,7 @@ Cogneva 元启动引导器
     cogneva-bootstrap node-io     只用环境变量重写宿主脏页水位，不安装任何东西
     cogneva-bootstrap governance  把渲染产物里的 ResourceQuota/LimitRange apply 到集群
     cogneva-bootstrap join        以 agent 身份加入已有 K3s server（新节点自己执行）
+    cogneva-bootstrap admitter    回答发现广播、给新 peer 发加入凭证（集群侧常驻）
 
 不带选项即开始安装。安装参数一律经环境变量传入，不认参数即拒绝执行：
 
@@ -131,6 +139,8 @@ impl Command {
             Some("governance") => Err(args[1].clone()),
             Some("join") if args.len() == 1 => Ok(Self::Join),
             Some("join") => Err(args[1].clone()),
+            Some("admitter") if args.len() == 1 => Ok(Self::Admitter),
+            Some("admitter") => Err(args[1].clone()),
             Some(first) => Err(first.to_string()),
         }
     }
@@ -171,6 +181,8 @@ mod tests {
         // The join subcommand has the same shape: one word, environment in.
         assert_eq!(parse(&["join"]), Ok(Command::Join));
         assert_eq!(parse(&["join", "x"]), Err("x".into()));
+        assert_eq!(parse(&["admitter"]), Ok(Command::Admitter));
+        assert_eq!(parse(&["admitter", "x"]), Err("x".into()));
     }
 
     #[test]
