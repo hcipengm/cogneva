@@ -46,6 +46,13 @@ pub enum Command {
     /// `COGNEVA_NODE_IP` / `COGNEVA_FLANNEL_IFACE` still carry the network
     /// this node was declared with.
     Join,
+    /// Install or refresh the admission unit on a server node, without a full
+    /// install.
+    ///
+    /// The install path already writes the unit after a server comes up; this is
+    /// the same write reachable on its own, so an existing cluster can converge
+    /// the unit without re-running the whole bootstrap.
+    AdmitterInstall,
     /// Answer discovery broadcasts and hand join tokens to new peers.
     ///
     /// The cluster side of zero-touch onboarding: one process per site, run by
@@ -73,6 +80,7 @@ Cogneva 元启动引导器
     cogneva-bootstrap governance  把渲染产物里的 ResourceQuota/LimitRange apply 到集群
     cogneva-bootstrap join        以 agent 身份加入已有 K3s server（新节点自己执行）
     cogneva-bootstrap admitter    回答发现广播、给新 peer 发加入凭证（集群侧常驻）
+    cogneva-bootstrap admitter-install  只安装/刷新 admitter 的 systemd 单元，不装别的
 
 不带选项即开始安装；本机还不是 server 且发现了已有集群时，自动以 agent 加入。
 安装参数一律经环境变量传入，不认参数即拒绝执行：
@@ -142,6 +150,8 @@ impl Command {
             Some("join") => Err(args[1].clone()),
             Some("admitter") if args.len() == 1 => Ok(Self::Admitter),
             Some("admitter") => Err(args[1].clone()),
+            Some("admitter-install") if args.len() == 1 => Ok(Self::AdmitterInstall),
+            Some("admitter-install") => Err(args[1].clone()),
             Some(first) => Err(first.to_string()),
         }
     }
@@ -184,6 +194,8 @@ mod tests {
         assert_eq!(parse(&["join", "x"]), Err("x".into()));
         assert_eq!(parse(&["admitter"]), Ok(Command::Admitter));
         assert_eq!(parse(&["admitter", "x"]), Err("x".into()));
+        assert_eq!(parse(&["admitter-install"]), Ok(Command::AdmitterInstall));
+        assert_eq!(parse(&["admitter-install", "x"]), Err("x".into()));
     }
 
     #[test]
