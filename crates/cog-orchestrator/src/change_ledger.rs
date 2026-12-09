@@ -162,16 +162,6 @@ pub const CHANGE_LEDGER_ROLE: &str = "change_ledger";
 // keep: 删掉这个界：存活告警的门槛由它推出（6 × 周期）；改周期就是改告警的墙
 pub const CHANGE_LEDGER_PASS_INTERVAL: Duration = Duration::from_secs(300);
 
-/// What a reader of a blocked row is told ends the wait.
-///
-/// Written into `change_ledger.unblock_condition`, so it has to be readable
-/// without a meeting and phrased as a condition rather than as a status: the
-/// column exists so a later pass -- not the person who declared the block -- can
-/// decide the wait is over. The database refuses anything shorter than eight
-/// characters, which is the migration saying the same thing.
-const POOL_BLOCK_CONDITION: &str = "\
-网关至少有一个上游能被池读到：之后任何一拍 change_dispatch_state.decision 为 proceed，\
-这一批行就自己解开，不需要有人逐条来清";
 
 /// How many outstanding rows one round reads.
 ///
