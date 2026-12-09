@@ -39,7 +39,7 @@ data:
           - alert: CognevaTargetDown
             expr: up{job="cogneva"} == 0
             for: 5m
-            labels: {severity: critical}
+            labels: {severity: critical, cogneva_io_managed: "true"}
             annotations:
               summary: "cogneva /metrics target down"
               description: "Prometheus未能在5m内抓取{{ $labels.instance}}；读数 up=0，界 fixed=1（可抓取即 up=1）"
@@ -47,9 +47,11 @@ data:
           # 10m — the deployment controller's minimum availability contract; a
           # replacement pod is not ready for a few minutes by design.
           - alert: CognevaPodNotReady
-            expr: kube_pod_status_ready{namespace="cogneva",condition="true"} == 0
+            expr: |
+              kube_pod_status_ready{namespace="cogneva",condition="true"} == 0
+              and on(pod, namespace) kube_pod_status_phase{namespace="cogneva",phase="Running"} == 1
             for: 10m
-            labels: {severity: warning}
+            labels: {severity: warning, cogneva_io_managed: "true"}
             annotations:
               summary: "cogneva pod not ready for 10m"
               description: "{{ $labels.pod }} 在 cogneva 已10m未 Ready；读数 kube_pod_status_ready=0，界 fixed=0（Ready 的定义）"
@@ -63,7 +65,7 @@ data:
           - alert: CognevaContainerRestarting
             expr: increase(kube_pod_container_status_restarts_total{namespace="cogneva"}[15m]) > 1
             for: 5m
-            labels: {severity: warning}
+            labels: {severity: warning, cogneva_io_managed: "true"}
             annotations:
               summary: "cogneva container {{ $labels.container }} restarting"
               description: "15m 内重启 {{ $value }} 次；读数 kube_pod_container_status_restarts_total，界 fixed=1（kubelet 退避从此起算）"
@@ -74,7 +76,7 @@ data:
               kube_deployment_status_replicas_available{namespace="cogneva"}
               < kube_deployment_spec_replicas{namespace="cogneva"}
             for: 10m
-            labels: {severity: warning}
+            labels: {severity: warning, cogneva_io_managed: "true"}
             annotations:
               summary: "cogneva deployment {{ $labels.deployment }} short of replicas"
               description: "可用副本 {{ $value }} 低于声明；读数 kube_deployment_status_replicas_available，界 fixed=spec.replicas"
@@ -85,7 +87,7 @@ data:
           - alert: CognevaBackendTargetDown
             expr: up{job=~"cogneva-(redis|qdrant)"} == 0
             for: 5m
-            labels: {severity: warning}
+            labels: {severity: warning, cogneva_io_managed: "true"}
             annotations:
               summary: "{{ $labels.job }} scrape target down"
               description: "读数 up=0 持续 5m；界 fixed=1（可抓取即 up=1）"
@@ -95,7 +97,7 @@ data:
           - alert: CognevaRedisClientsExhausted
             expr: cogneva_redis_connected_clients >= on() group_left() cogneva_redis_maxclients
             for: 5m
-            labels: {severity: critical}
+            labels: {severity: critical, cogneva_io_managed: "true"}
             annotations:
               summary: "redis connection slots exhausted"
               description: "读数 connected_clients={{ $value }}，界 fixed=maxclients（redis 拒绝新连接的定义）"
@@ -105,14 +107,14 @@ data:
           - alert: CognevaRedisInfoStale
             expr: time() - cogneva_redis_info_updated_timestamp_seconds > 4 * cogneva_redis_info_interval_seconds
             for: 2m
-            labels: {severity: warning}
+            labels: {severity: warning, cogneva_io_managed: "true"}
             annotations:
               summary: "redis INFO report is stale"
               description: "读数距今超过 4×报告间隔；界 derived=4×cogneva_redis_info_interval_seconds"
           - alert: CognevaPVCNotBound
             expr: kube_persistentvolumeclaim_status_phase{namespace="cogneva",phase="Pending"} == 1
             for: 10m
-            labels: {severity: warning}
+            labels: {severity: warning, cogneva_io_managed: "true"}
             annotations:
               summary: "cogneva PVC {{ $labels.persistentvolumeclaim }} pending"
               description: "读数 kube_persistentvolumeclaim_status_phase=Pending 持续 10m，界 fixed=Bound"
@@ -122,7 +124,7 @@ data:
               / on(resource, namespace) kube_resourcequota{namespace="cogneva",type="hard"}
               > 0.9
             for: 10m
-            labels: {severity: warning}
+            labels: {severity: warning, cogneva_io_managed: "true"}
             annotations:
               summary: "cogneva quota {{ $labels.resource }} above 90%"
               description: "读数 used/hard={{ $value }}，界 fixed=0.9（kube-prometheus KubeQuotaAlmostFull 的阈值）"
