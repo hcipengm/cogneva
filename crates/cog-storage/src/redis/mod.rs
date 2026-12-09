@@ -1,5 +1,6 @@
 pub mod backend;
 pub mod connect;
+pub mod endpoint;
 pub mod kv;
 pub mod registry;
 pub mod trace_store;
