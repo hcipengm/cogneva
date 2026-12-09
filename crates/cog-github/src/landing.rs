@@ -5753,7 +5753,7 @@ mod tests {
         };
 
         std::env::set_var("COGNEVA_GIT_CLONE_PREFERENCE", "gitee");
-        let routes = clone_routes(&config, None, &[gitee.clone()]);
+        let routes = clone_routes(&config, None, std::slice::from_ref(&gitee));
         assert!(
             routes[0].key.starts_with("gitee:"),
             "preference gitee must clone from the mirror first: {routes:?}"

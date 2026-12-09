@@ -1089,12 +1089,11 @@ fn check_reading(reading: &PrincipleReading) -> Result<(), String> {
     Ok(())
 }
 
-/// A refusal is checked for the same reason a reading is, and for one more: its
-/// count is what a reader takes as how often a principle was broken, so a count
-/// of zero or less is refused rather than stored as a value that adds nothing
-/// and looks like a data point.
-/// 声明事件的 id：由载荷的幂等键哈希出 26 位。同一条声明重放写同一个主键。
-
+// A refusal is checked for the same reason a reading is, and for one more: its
+// count is what a reader takes as how often a principle was broken, so a count
+// of zero or less is refused rather than stored as a value that adds nothing
+// and looks like a data point.
+// 声明事件的 id：由载荷的幂等键哈希出 26 位。同一条声明重放写同一个主键。
 /// 展示列那一格：按列宽裁。事实列不经过它。
 fn display_span(span: &str) -> String {
     span.chars().take(REFUSAL_SPAN_COLUMN_CHARS).collect()
