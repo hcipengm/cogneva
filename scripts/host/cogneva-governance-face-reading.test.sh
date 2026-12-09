@@ -60,7 +60,7 @@ for arg in "\$@"; do
       # 持续时长的区间查询。`range-unread` 是「取不回来」，与「取回来了、没有样点」
       # 必须分开：前者是没量到，后者是量到了个空。
       if [ -f "$FIX/range-unread" ]; then exit 1; fi
-      # 判据 hold 多久的区间查询按 probe 名取夹具（`hold-<probe>.json`）：同一次跑里
+      # 判据 hold 多久的区间查询按 probe 名取夹具（hold-<probe>.json）：同一次跑里
       # 有两条区间查询（面主停机的、判据 hold 的），共用一个 range.json 会让一条的
       # 样点替另一条作答。没有专用夹具时回落到 range.json，既有各格不受影响。
       hname="\${arg#*query_range?query=}"
