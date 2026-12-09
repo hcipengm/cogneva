@@ -64,8 +64,7 @@ replicas: 3\n";
 fn the_values_file_has_no_leaf_without_a_reading() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let path = root.join("deploy/helm/cogneva/values.yaml");
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let untagged = untagged_leaves(&text);
     assert!(
         untagged.is_empty(),
