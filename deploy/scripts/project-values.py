@@ -744,6 +744,57 @@ RULES = {
         "teardown arithmetic: drain budget = grace minus this margin",
         "templates/app-deployment.yaml",
     ),
+    "healthProbes.startup.periodSeconds": fixed(
+        "5", "kubelet probe contract: the probe cadence on a busy node", "templates/probes",
+    ),
+    "healthProbes.startup.timeoutSeconds": fixed(
+        "5", "kubelet probe contract: the probe give-up window", "templates/probes",
+    ),
+    "healthProbes.startup.failureThreshold": fixed(
+        "60", "runtime tolerance: a busy node still gets answered", "templates/probes",
+    ),
+    "healthProbes.appStartup.periodSeconds": fixed(
+        "5", "kubelet probe contract: the probe cadence on a busy node", "templates/probes",
+    ),
+    "healthProbes.appStartup.timeoutSeconds": fixed(
+        "5", "kubelet probe contract: the probe give-up window", "templates/probes",
+    ),
+    "healthProbes.claimStoreStartup.periodSeconds": fixed(
+        "5", "kubelet probe contract: the probe cadence on a busy node", "templates/probes",
+    ),
+    "healthProbes.claimStoreStartup.timeoutSeconds": fixed(
+        "5", "kubelet probe contract: the probe give-up window", "templates/probes",
+    ),
+    "healthProbes.liveness.periodSeconds": fixed(
+        "20", "kubelet probe contract: the probe cadence on a busy node", "templates/probes",
+    ),
+    "healthProbes.liveness.timeoutSeconds": fixed(
+        "10", "kubelet probe contract: the probe give-up window", "templates/probes",
+    ),
+    "healthProbes.liveness.failureThreshold": fixed(
+        "6", "runtime tolerance: a busy node still gets answered", "templates/probes",
+    ),
+    "healthProbes.readiness.periodSeconds": fixed(
+        "10", "kubelet probe contract: the probe cadence on a busy node", "templates/probes",
+    ),
+    "healthProbes.readiness.timeoutSeconds": fixed(
+        "10", "kubelet probe contract: the probe give-up window", "templates/probes",
+    ),
+    "healthProbes.readiness.failureThreshold": fixed(
+        "6", "runtime tolerance: a busy node still gets answered", "templates/probes",
+    ),
+    "healthProbes.progressFile.periodSeconds": fixed(
+        "30", "kubelet probe contract: the probe cadence on a busy node", "templates/probes",
+    ),
+    "healthProbes.progressFile.timeoutSeconds": fixed(
+        "10", "kubelet probe contract: the probe give-up window", "templates/probes",
+    ),
+    "healthProbes.progressFile.failureThreshold": fixed(
+        "3", "runtime tolerance: a busy node still gets answered", "templates/probes",
+    ),
+    "healthProbes.progressFile.initialDelaySeconds": fixed(
+        "120", "file progress: the first check waits for the backup to start", "templates/probes",
+    ),
 }
 
 CONST_RE = re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?const\s+([A-Za-z0-9_]+)\s*:\s*[^=]+=\s*([^;]+);", re.M)
