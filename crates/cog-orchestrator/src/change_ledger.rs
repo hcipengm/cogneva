@@ -5992,8 +5992,6 @@ async fn dispatch_pass(
     // the answer is published whether or not it moved. A number that only
     // reached the reading face when it changed would leave a stopped loop and a
     // quiet graph as the same flat line.
-    let (rows_per_batch, rows_per_batch_source) = batch_size_for_this_pass(&graph_tasks, now);
-    crate::observable::rows_per_handover_observable().record(rows_per_batch, rows_per_batch_source);
     // Hand-overs this pass may take back so their rows can be batched, and how
     // many rows each project could still put in a batch -- both read off the
     // snapshot the pass already took, so neither costs a lookup.
@@ -6203,8 +6201,6 @@ async fn dispatch_pass(
             // The batch size this pass gathered at and which input set chose
             // it, so a reader of this line can tell a pinned number from one
             // the graph's own batches just measured.
-            rows_per_handover = rows_per_batch,
-            rows_per_handover_source = rows_per_batch_source,
             not_handed_over = %held_back_summary(&rows),
             "change ledger: handed this pass's slice of the pending set to the goal path"
         );
