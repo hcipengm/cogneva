@@ -184,6 +184,38 @@ RULES = {
     "backends.seaweedfs.s3Port": fixed(
         "8333", "SeaweedFS S3 gateway default port", "templates/backends/seaweedfs.yaml"
     ),
+    # In-cluster observability addresses: the backend Services live in the
+    # `monitoring` namespace, which is this deployment topology's convention.
+    "observability.metricsPath": fixed(
+        "/metrics", "Prometheus scrape-path protocol", "templates/servicemonitor.yaml"
+    ),
+    "observability.loki.endpoint": fixed(
+        "http://loki.monitoring.svc.cluster.local:3100",
+        "Loki Service DNS in the monitoring namespace",
+        "the gateway's log shipping",
+    ),
+    "observability.grafana.baseUrl": fixed(
+        "", "not wired: empty means no Grafana endpoint is configured", "templates"
+    ),
+    "observability.clickhouse.enabled": fixed(
+        True, "compose topology: this deployment ships events to ClickHouse", "templates"
+    ),
+    "observability.clickhouse.baseUrl": fixed(
+        "http://clickhouse.monitoring.svc.cluster.local:8123",
+        "ClickHouse HTTP Service DNS in the monitoring namespace",
+        "the gateway's event shipping",
+    ),
+    "observability.clickhouse.database": fixed(
+        "cogneva", "ClickHouse database name convention", "the event schema"
+    ),
+    "observability.clickhouse.table": fixed(
+        "llm_events", "ClickHouse table name convention", "the event schema"
+    ),
+    "gitIdentity.repo": fixed(
+        "hcipengm/cogneva",
+        "the platform's own repository identity",
+        "the git mirror's baseline repo"
+    ),
 }
 
 CONST_RE = re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?const\s+([A-Za-z0-9_]+)\s*:\s*[^=]+=\s*([^;]+);", re.M)
