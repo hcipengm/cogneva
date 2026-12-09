@@ -3541,12 +3541,21 @@ fn release_authorizes_helm(status: Option<&str>) -> bool {
 /// operator-provided service. The manifests live in the repository so the same
 /// install applies them, and re-applying is idempotent.
 async fn deploy_monitoring() -> Result<()> {
-    let dir = repo_root().join("deploy/monitoring");
-    if !dir.is_dir() {
-        bail!("监控清单目录不存在: {}", dir.display());
+    for (label, relative) in [
+        (
+            "观测栈（Loki / Prometheus，命名空间 monitoring）",
+            "deploy/monitoring",
+        ),
+        ("Redis 主从与 3 哨兵，命名空间 cogneva", "deploy/redis-ha"),
+    ] {
+        let dir = repo_root().join(relative);
+        if !dir.is_dir() {
+            bail!("清单目录不存在: {}", dir.display());
+        }
+        info!("应用{label}");
+        run("kubectl", &["apply", "-f", &dir.to_string_lossy()]).await?;
     }
-    info!("应用观测栈清单（Loki / Prometheus，命名空间 monitoring）");
-    run("kubectl", &["apply", "-f", &dir.to_string_lossy()]).await
+    Ok(())
 }
 
 async fn deploy_manifests(cluster_existed: bool, namespace: &str) -> Result<()> {
