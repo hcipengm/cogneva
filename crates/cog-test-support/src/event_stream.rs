@@ -21,6 +21,11 @@ pub async fn event_stream(pool: &sqlx::PgPool) {
         // 143 把按 key 读的属性升成生成列（`redacted_sha256`、`task_rev`、`llm_session`
         // 等）；读这些列的用例（擦除回读、变更账重建）都要它们。
         "143_event_attribute_columns.up.sql",
+        // 150 收敛信封（agent_id/task_id/session/workspace），151 把身份搬进
+        // `cogneva_event_identity` 并按月分区。写入口先占身份槽再写事实，缺这两条
+        // 时 append 报 "relation cogneva_event_identity does not exist"。
+        "150_envelope_terminal_shape.up.sql",
+        "151_event_stream_partitioned.up.sql",
     ] {
         let sql = std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         sqlx::raw_sql(&sql)
