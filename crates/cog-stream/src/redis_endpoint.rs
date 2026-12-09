@@ -124,7 +124,13 @@ async fn lookup_master(sentinels: &[String], master: &str) -> redis::RedisResult
                     Err(e) => last = Some(e),
                 }
             }
-            Err(e) => last = Some(e),
+            Err(e) => {
+                last = Some(redis::RedisError::from((
+                    redis::ErrorKind::IoError,
+                    "sentinel lookup could not connect",
+                    e.to_string(),
+                )))
+            }
         }
     }
     Err(last.unwrap_or_else(|| {
