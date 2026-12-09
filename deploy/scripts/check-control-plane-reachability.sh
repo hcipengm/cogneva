@@ -419,15 +419,19 @@ for pname, sources in trees:
             if claim and claim not in pvcs:
                 fail("%s：%s %s 的卷 %s 引用了不存在的 PVC %r"
                      % (pname, kind, wname, vol.get("name"), claim))
-            cm = (vol.get("configMap") or {}).get("name")
-            if cm and cm not in configmaps:
+            cm_ref = vol.get("configMap") or {}
+            cm = cm_ref.get("name")
+            # `optional: true` is the manifest saying "missing is a state this
+            # deployment handles"; the installer writes this one out of band.
+            if cm and cm not in configmaps and not cm_ref.get("optional"):
                 fail("%s：%s %s 的卷 %s 引用了不存在的 ConfigMap %r"
                      % (pname, kind, wname, vol.get("name"), cm))
         for c in containers(tmpl):
             for key in ("envFrom",):
                 for src in c.get(key) or []:
-                    cm = (src.get("configMapRef") or {}).get("name") if isinstance(src, dict) else None
-                    if cm and cm not in configmaps:
+                    ref = (src.get("configMapRef") or {}) if isinstance(src, dict) else {}
+                    cm = ref.get("name")
+                    if cm and cm not in configmaps and not ref.get("optional"):
                         fail("%s：%s %s 的容器 %s 从 configMapRef 引用了不存在的 ConfigMap %r"
                              % (pname, kind, wname, c.get("name"), cm))
             for env in c.get("env") or []:
@@ -435,7 +439,7 @@ for pname, sources in trees:
                     continue
                 ref = (env.get("valueFrom") or {}).get("configMapKeyRef") or {}
                 cm = ref.get("name")
-                if cm and cm not in configmaps:
+                if cm and cm not in configmaps and not ref.get("optional"):
                     fail("%s：%s %s 的容器 %s 的 env %s 引用了不存在的 ConfigMap %r"
                          % (pname, kind, wname, c.get("name"), env.get("name"), cm))
                 sref = (env.get("valueFrom") or {}).get("secretKeyRef") or {}

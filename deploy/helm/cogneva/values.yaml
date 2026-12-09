@@ -195,6 +195,11 @@ backup:
   # why: same static 26-hour alert bound as the schedule and the run deadline. The controller does not record
   # why: why a run was missed, so there is no observed lateness to close a loop over.
   startingDeadlineSeconds: 1800
+  # 健康的一次运行最长能跑多久（秒）：kubelet 的界，代码默认 3600。部署面把它
+  # 印在这里给两条门读——备份族的告警界由「一天 + 迟到宽限 + 本值」推出来，
+  # 而宿主 timer 与 CronJob 的等价式同样用它。投影器从代码常量同步这一格。
+  # derived: const DEFAULT_RUN_DEADLINE_SECONDS in crates/cogneva/src/backup.rs
+  runDeadlineSeconds: 3600
   # 留几份成功 / 失败的 Job 供翻现场：失败的多留一份，连挂两晚才看得出是不是
   # 同一个原因，只留一份时第二晚的诊断对象已经被回收。
   # tunable:

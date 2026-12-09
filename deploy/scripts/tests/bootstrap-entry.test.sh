@@ -44,6 +44,13 @@ cat > "$FAKE/id" <<'EOF'
 exec /usr/bin/id "$@"
 EOF
 chmod +x "$FAKE"/*
+# 安装成功的那一步会尝试打开浏览器（`open http://localhost:8080`）。测试里要一个
+# 立即返回的假 open：Debian 上 `open` 落到 `x-www-browser`，会拉起真浏览器，进程
+# 不死、管道不关，整门就挂在这一格上（2026-12-09 实测挂了 57 分钟）。
+for opener in open xdg-open x-www-browser sensible-browser; do
+    printf '#!/bin/sh\nexit 0\n' >"$FAKE/$opener"
+    chmod +x "$FAKE/$opener"
+done
 cp "$FAKE/id" "$FAKE2/id"
 cp "$FAKE/curl" "$FAKE2/curl"
 
