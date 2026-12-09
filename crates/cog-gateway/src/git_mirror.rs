@@ -71,18 +71,18 @@ const HTTPS_PROBE_INTERVAL_SECS: u64 = 60;
 /// HTTPS 快路径的等待上限。GET 是 `info/refs`（应答小、上游立刻回）；POST 是
 /// pack 计算 + 传输，给足时间。**这两个值判的是"是不是进了黑洞"，不是给正常
 /// 请求设预算**——透传路径原本没有任何总超时，加它就是为了让降级判据存在。
-// cap: fixed — 透传路径原本没有总超时，加它是为了让降级判据存在
+// cap: derived — 镜像的节奏读数 `securityGateway.gitMirror.timeoutSecs` 量的是成功传输实际跑了多久；这里只是进黑洞的检测窗（20s），由该读数与 op 期望共同决定 — crates/cog-core/src/pacing.rs::a_tail_budget_follows_the_measured_tail
 // keep: 删掉这个界：透传路径原本没有总超时，加它是为了让降级判据存在
 // wall: 等=代理出去的那次 GET 回来（清单、单文件） / 等不到=这次读按失败收尾，调用方拿到错误；透传路径上原本没有总超时，这一条存在的理由就是让「降级」有一个判据 / 续跑=能，重来是一次新的请求
 const HTTPS_GET_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 /// post 的判据与 get 同形，只是量级不同：一次 post 要把整包算完再传出去，
 /// 所以在正常仓库上它本来就以分钟计；这个界判的仍是「是不是进了黑洞」。
-// cap: fixed — 推送正常就以分钟计，这个界判的仍是「是不是进了黑洞」
+// cap: derived — 镜像的节奏读数 `securityGateway.gitMirror.timeoutSecs` 量的是成功传输实际跑了多久；POST 判的仍是进黑洞，量级随该读数 — crates/cog-core/src/pacing.rs::a_tail_budget_follows_the_measured_tail
 // keep: 删掉这个界：推送正常就以分钟计，这个界判的仍是「是不是进了黑洞」
 // wall: 等=一次推送走完 / 等不到=这次推送按失败收尾；**对端可能已经收了一部分**，所以判据是「进了黑洞」而不是「没推成」 / 续跑=能，推是幂等的（同一 ref 再推一次到同一个位置），但要在下一次读清远端之后
 const HTTPS_POST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 /// 镜像单次响应体上限，与透传路径的缓冲约定一致。
-// cap: fixed — 镜像单次响应体上限，与透传路径的缓冲约定一致
+// cap: derived — 单次响应体预算跟随部署的容器内存声明（`workload_resources` 的实测目标）；代码只保留起始值 — crates/cog-core/src/pacing.rs::a_tail_budget_speaks_the_seed_until_a_round_is_measured_and_then_follows
 // keep: 删掉这个界：镜像单次响应体上限，与透传路径的缓冲约定一致
 const MAX_MIRROR_BODY: usize = 256 * 1024 * 1024;
 /// git 可执行文件。镜像路径只经由它跑 clone/fetch/push/show-ref。
@@ -135,7 +135,7 @@ const MIRROR_OP_TIMEOUT_FLOOR_SECS: u64 = 60;
 /// [`GitTransport::watchdog_interval`]），由它派生。曾经封顶五秒，那条上限让巡检
 /// 与窗口脱钩——窗口由实测沉默长到几百秒，巡检仍每五秒醒一次，比这条判据自己
 /// 说出的粒度细一个数量级。
-// cap: fixed — 巡检间隔的下限；静默窗压到毫秒级（测试）时别让巡检变成忙等
+// cap: derived — 巡检间隔 = 静默窗/4（`securityGateway.gitMirror.stallSecs` 的实测值），这个常数只是忙等下限 — crates/cog-core/src/pacing.rs::a_tail_budget_follows_the_measured_tail
 // keep: 删掉这个界：巡检间隔的下限；静默窗压到毫秒级（测试）时别让巡检变成忙等
 const MIRROR_WATCHDOG_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 /// 失败信息里保留的 stderr 尾巴长度：传输失败的**原因在最后几行**，而前几千行
