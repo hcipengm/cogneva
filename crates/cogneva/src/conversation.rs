@@ -1252,19 +1252,14 @@ impl ConversationTurn for PlatformConversation {
             ) {
                 tools.register(tool);
             }
-            // 方向盘：定档、把账上一行交出去、放行与回滚、说一句「什么算好」。
-            // 五只与上面那几组同一处装。定档、拍板与说判据只在有登录身份时注册
-            // （写进去的是「谁说的」）；交出去与派活同级，任何一段对话都能做，
-            // 判据仍然取账上那一行。
+            // 方向盘：定档、放行与回滚、说一句「什么算好」。四只与上面那几组
+            // 同一处装，且只在有登录身份时注册——写进去的是「谁说的」。
             for tool in change_direction_tools(
                 self.ledgers.changes.clone(),
-                self.orchestrator.clone(),
                 self.evolution.clone(),
-                self.admission.clone(),
                 self.audit.clone(),
                 self.taste.clone(),
                 owner.map(str::to_string),
-                employee.id.clone(),
             ) {
                 tools.register(tool);
             }
@@ -2771,18 +2766,13 @@ fn identity_arg(args: &serde_json::Value) -> Result<cog_core::ChangeIdentity, se
 /// 「是谁说的」，一条没有人的连接答不出这一问；给它记一行，账上就多一条没有人的
 /// 决定。
 ///
-/// 交出去与 `dispatch_goal` 一样要过准入：它是一次派活，钱从同一个额度里出。拒绝
-/// 写进的也是同一格审计，拒的 actor 是这位员工而不是「用这个界面的人」。
 #[allow(clippy::too_many_arguments)]
 fn change_direction_tools(
     changes: Option<Arc<dyn cog_core::ChangeLedgerStore>>,
-    orchestrator: Arc<dyn OrchestratorControl>,
     evolution: Option<Arc<dyn cog_core::EvolutionAdmin>>,
-    admission: Option<Arc<dyn HierarchyManager>>,
     audit: Option<Arc<dyn AuditStream>>,
     taste: Option<Arc<dyn cog_core::TasteIntentSink>>,
     owner: Option<String>,
-    actor: String,
 ) -> Vec<Tool> {
     let mut tools: Vec<Tool> = Vec::new();
     if let Some(owner) = owner {
@@ -3187,7 +3177,6 @@ fn evidence_refs_arg(args: &serde_json::Value) -> Result<Vec<String>, serde_json
         )),
     }
 }
-
 
 fn approve_change_tool(evolution: Option<Arc<dyn cog_core::EvolutionAdmin>>) -> Tool {
     make_tool(

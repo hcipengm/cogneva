@@ -7,7 +7,7 @@
 //! 是这几个字不该出现在被它读的那一页上。测试仍是 `conversation` 的子模块，
 //! 私有的工具与 handler 直接调得到。
 
-use super::tests::{call, Exhausted, RecordingAudit};
+use super::tests::{call, RecordingAudit};
 use super::*;
 
 /// 这一组门只走 `get` 与 `record_readings`，别的门一律说没接。
@@ -521,25 +521,18 @@ fn direction_tools(
 
 fn direction_tools_with_taste(
     ledger: Option<Arc<BandLedger>>,
-    graph: &Arc<HandoverGraph>,
+    _graph: &Arc<HandoverGraph>,
     admin: Option<Arc<DecidingAdmin>>,
     taste: Option<Arc<dyn cog_core::TasteIntentSink>>,
     owner: Option<&str>,
 ) -> Vec<Tool> {
     change_direction_tools(
         ledger.map(|ledger| ledger as Arc<dyn cog_core::ChangeLedgerStore>),
-        graph.clone(),
         admin.map(|admin| admin as Arc<dyn cog_core::EvolutionAdmin>),
-        None,
         None,
         taste,
         owner.map(str::to_string),
-        "luna-1822ab0e".into(),
     )
-}
-
-fn change_args(kind: &str, scope: &str, literal: &str) -> serde_json::Value {
-    serde_json::json!({ "kind": kind, "scope": scope, "literal": literal })
 }
 
 fn band_args(kind: &str, scope: &str, literal: &str, band: &str) -> serde_json::Value {
@@ -1076,15 +1069,13 @@ async fn a_stated_direction_leaves_the_same_audit_row_the_submit_face_does() {
     let taste = Arc::new(RecordingTaste::default());
     let audit = Arc::new(RecordingAudit::default());
     let stream: Arc<dyn AuditStream> = audit.clone();
+    let _ = &graph;
     let tools = change_direction_tools(
-        None,
-        graph.clone(),
         None,
         None,
         Some(stream),
         Some(taste.clone()),
         Some("ferris".to_string()),
-        "luna-1822ab0e".into(),
     );
 
     let answer = call(

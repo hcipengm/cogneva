@@ -8,7 +8,7 @@
 //!
 //! 没有这次改动这条会红：信封不带目标、目录又把它当载荷字段。
 
-use cog_core::contract::reflection::{candidate_attributes, ChangeCandidate};
+use cog_core::contract::reflection::ChangeCandidate;
 
 fn candidate(unit: Option<&str>) -> ChangeCandidate {
     ChangeCandidate {
