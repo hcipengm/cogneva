@@ -1430,7 +1430,7 @@ impl LlmUsageStore {
             return Ok(Vec::new());
         }
         let rows = sqlx::query(
-            "SELECT COALESCE(task_id, payload_task_id),
+            "SELECT COALESCE(task_id, payload_task_id) AS task_id,
                     COALESCE(SUM(
                         COALESCE((input_tokens)::BIGINT, 0)
                       + COALESCE((output_tokens)::BIGINT, 0)
@@ -2138,7 +2138,7 @@ impl LlmUsageStore {
             return Ok(Vec::new());
         }
         let rows: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT COALESCE(task_id, payload_task_id), \
+            "SELECT COALESCE(task_id, payload_task_id) AS task_id, \
                     COALESCE(SUM(COALESCE(input_tokens,0) + COALESCE(output_tokens,0)), 0)::BIGINT \
                FROM cogneva_event \
               WHERE kind = 'llm_call' AND COALESCE(task_id, payload_task_id) = ANY($1) \
