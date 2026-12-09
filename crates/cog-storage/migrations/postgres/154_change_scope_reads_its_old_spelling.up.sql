@@ -35,3 +35,11 @@ ALTER TABLE cogneva_event
                  THEN ((NULLIF(attributes, '')::jsonb ->> 'rev')::BIGINT)
             END
         ) STORED;
+
+-- `llm_call` 的载荷一直带着 `task_id`，而 150 假设「进了信封就不用再抽」，把
+-- `task_id_text` 删了。改名之前写下的调用行信封上那一格是空的，任务只留在载荷里：
+-- 按信封列读，这些行会从「这一发是哪件活花的」里整批消失。读的人按 `COALESCE(信封, 载荷)`
+-- 取，所以这一格回来，位置在生成列（筛行有索引，也不与载荷漂移）。
+ALTER TABLE cogneva_event
+    ADD COLUMN IF NOT EXISTS payload_task_id TEXT
+        GENERATED ALWAYS AS (NULLIF(attributes::jsonb ->> 'task_id', '')) STORED;

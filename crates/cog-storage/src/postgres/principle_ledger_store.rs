@@ -823,7 +823,18 @@ ON CONFLICT (slug) DO UPDATE SET
         OR EXCLUDED.check_kind IS DISTINCT FROM principle_ledger.check_kind \
         OR COALESCE(EXCLUDED.carrier_sha256, principle_ledger.carrier_sha256) \
             IS DISTINCT FROM principle_ledger.carrier_sha256 \
-        THEN NULL ELSE principle_ledger.measured_rev END";
+        THEN NULL ELSE principle_ledger.measured_rev END \
+    WHERE (COALESCE(EXCLUDED.lead, principle_ledger.lead), \
+           COALESCE(EXCLUDED.carrier_path, principle_ledger.carrier_path), \
+           COALESCE(EXCLUDED.carrier_sha256, principle_ledger.carrier_sha256), \
+           COALESCE(EXCLUDED.host_gate, principle_ledger.host_gate), \
+           COALESCE(EXCLUDED.where_red, principle_ledger.where_red), \
+           EXCLUDED.check_kind, \
+           COALESCE($8::varchar, principle_ledger.priority)) \
+      IS DISTINCT FROM \
+          (principle_ledger.lead, principle_ledger.carrier_path, principle_ledger.carrier_sha256, \
+           principle_ledger.host_gate, principle_ledger.where_red, principle_ledger.check_kind, \
+           principle_ledger.priority)";
 
 /// Write one measurement, with both times taken from the database clock.
 ///

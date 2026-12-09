@@ -2758,6 +2758,19 @@ pub async fn fold_change_account(
 /// 事实，水位之前的那些格子由 `seed` 带进来。
 ///
 /// 增量与全量共用这一份折叠：两份折法「相等」的时机只有它们刚好都没改过。
+/// 一行判决事实：身份三格、位置、序号与载荷原文。
+type JudgedFactRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    chrono::DateTime<chrono::Utc>,
+    i64,
+    String,
+);
+
+/// 一行投递事实：身份三格、序号与载荷原文。
+type DeliveredFactRow = (Option<String>, Option<String>, Option<String>, i64, String);
+
 pub async fn fold_change_account_from(
     pool: &sqlx::PgPool,
     since: &std::collections::BTreeMap<String, i64>,
@@ -2772,14 +2785,7 @@ pub async fn fold_change_account_from(
             .unwrap_or(true)
     };
 
-    let judgements: Vec<(
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        chrono::DateTime<chrono::Utc>,
-        i64,
-        String,
-    )> = sqlx::query_as(
+    let judgements: Vec<JudgedFactRow> = sqlx::query_as(
         "SELECT change_kind_text, change_scope_text, change_literal_text, at, seq, \
                     attributes FROM cogneva_event \
               WHERE kind = 'change_judged' ORDER BY seq",
@@ -2821,14 +2827,13 @@ pub async fn fold_change_account_from(
     // 投递是另一类事实（`change_delivered`）：载荷只带 `rev`。它不移动状态，但
     // `delivered_rev` 这一格与判决格一样只从流折回来——不读这一类，账上的投递读数
     // 会被下一次重折抹掉（实测 2026-12-09：89 格）。
-    let deliveries: Vec<(Option<String>, Option<String>, Option<String>, i64, String)> =
-        sqlx::query_as(
-            "SELECT change_kind_text, change_scope_text, change_literal_text, seq, attributes \
+    let deliveries: Vec<DeliveredFactRow> = sqlx::query_as(
+        "SELECT change_kind_text, change_scope_text, change_literal_text, seq, attributes \
                FROM cogneva_event WHERE kind = 'change_delivered' ORDER BY seq",
-        )
-        .fetch_all(pool)
-        .await
-        .map_err(|e| SFError::Database(format!("read change deliveries: {e}")))?;
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| SFError::Database(format!("read change deliveries: {e}")))?;
     for (kind, scope, literal, seq, attributes) in deliveries {
         let (Some(kind), Some(scope)) = (kind, scope) else {
             continue;

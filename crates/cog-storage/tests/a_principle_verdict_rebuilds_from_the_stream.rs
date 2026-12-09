@@ -16,15 +16,13 @@ async fn a_principle_verdict_rebuilds_from_the_stream() {
     let url = database_url();
     let schema = own_schema(&url, "principle_verdict_rebuild").await;
     let pool = schema_pool(&url, &schema).await;
+    // 流按共享夹具建到终态：手抄的清单会慢一步（150 删的列、151 搬走的身份表）。
+    cog_test_support::event_stream(&pool).await;
     common::apply_migration_files(
         &pool,
         &[
-            "117_event_stream.up.sql",
-            "119_event_payload_is_json.up.sql",
             // 重建按信封位点 `seq` 排序取增量；缺这一条红在「column seq does not
             // exist」，判的却本来是「折回来的状态对不对」。
-            "129_event_envelope_position.up.sql",
-            "130_event_session_id.up.sql",
             // 重建从快照续跑：缺 123 时第一步读 `projection_snapshot` 就红，判的却
             // 本来是「从流上折回来的状态对不对」。
             "123_projection_snapshots.up.sql",
@@ -113,17 +111,8 @@ async fn a_second_rebuild_resumes_from_the_snapshot_watermark() {
     let url = database_url();
     let schema = own_schema(&url, "principle_verdict_incremental").await;
     let pool = schema_pool(&url, &schema).await;
-    common::apply_migration_files(
-        &pool,
-        &[
-            "117_event_stream.up.sql",
-            "119_event_payload_is_json.up.sql",
-            "123_projection_snapshots.up.sql",
-            "129_event_envelope_position.up.sql",
-            "130_event_session_id.up.sql",
-        ],
-    )
-    .await;
+    cog_test_support::event_stream(&pool).await;
+    common::apply_migration_files(&pool, &["123_projection_snapshots.up.sql"]).await;
     sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS principle_ledger (
             slug TEXT PRIMARY KEY,

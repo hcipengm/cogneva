@@ -41,16 +41,9 @@ async fn a_definition_writes_its_cells_as_columns_and_the_reader_folds_the_last_
     let schema = own_schema(&url, "task_cells").await;
     let pool: PgPool = schema_pool(&url, &schema).await;
     // 事件流由迁移建；任务表由 store 的启动批次建（与全新安装同一份形状）。
-    common::apply_migration_files(
-        &pool,
-        &[
-            "117_event_stream.up.sql",
-            "119_event_payload_is_json.up.sql",
-            "129_event_envelope_position.up.sql",
-            "130_event_session_id.up.sql",
-        ],
-    )
-    .await;
+    // 流按共享夹具建到终态：手抄的清单会慢一步（150 删的列、151 搬走的身份表）。
+    cog_test_support::event_stream(&pool).await;
+    common::apply_migration_files(&pool, &[]).await;
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("create the task schema");
 

@@ -64,7 +64,7 @@ case "$OUT" in *"COGNEVA_PRINCIPLE_BUNDLE_KEY="*) report has-env none "装不进
 run --payload "$work/payload.json" --key "$work/key.pem" --key-id k
 report "$RC" 2 "缺签名脚本：退出码"
 
-printf 'FAIL: 签名坏了\n' >"$work/bad.py"
+printf 'import sys\nsys.stderr.write("签名坏了\\n")\nsys.exit(1)\n' >"$work/bad.py"
 run --payload "$work/payload.json" --key "$work/key.pem" --key-id k \
     --seal "$work/bad.py" --cogneva "$work/cogneva"
 report "$RC" 1 "签名失败：退出码"

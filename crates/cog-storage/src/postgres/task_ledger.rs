@@ -702,7 +702,9 @@ pub(crate) async fn rebuild_definitions(
     conn: &mut PgConnection,
     task_id: Option<&str>,
 ) -> Result<u64, SFError> {
-    let rows: Vec<(String, String, DateTime<Utc>, String)> = sqlx::query_as(
+    // `workspace` 是信封上的可空列：写下这条事实的进程不一定在一个工作区里。
+    // 读成非空会在「没有工作区」的那种行上把整次重建停掉，而那不是数据坏了。
+    let rows: Vec<(String, String, DateTime<Utc>, Option<String>)> = sqlx::query_as(
         "SELECT task_id, attributes, at, workspace FROM cogneva_event \
           WHERE kind = 'task_defined' AND ($1::text IS NULL OR task_id = $1) \
           ORDER BY task_id, at, event_id",
@@ -717,15 +719,15 @@ pub(crate) async fn rebuild_definitions(
         let attributes: serde_json::Value = raw.parse().unwrap_or_default();
         let rev = attributes.get("rev").and_then(|v| v.as_i64()).unwrap_or(0);
         // 工作区在信封上；老行可能还把它留在载荷里，读的时候回退一次。
-        let workspace = if workspace.is_empty() {
-            attributes
-                .get("workspace_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string()
-        } else {
-            workspace
-        };
+        let workspace = workspace
+            .filter(|w| !w.is_empty())
+            .or_else(|| {
+                attributes
+                    .get("workspace_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
         let Some(task_value) = attributes.get("task") else {
             continue;
         };

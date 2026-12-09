@@ -11,6 +11,7 @@
 //! Redis client the probes share) reached only the copy somebody happened to
 //! be editing, and every copy stayed green.
 
+use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -42,7 +43,9 @@ pub fn release_after(stop: Arc<AtomicBool>, after: Duration) {
 /// `lock` is the caller's: a suite that already holds one number must not take
 /// a second one, or two lock identities could be used as if they were one.
 pub async fn migrate_once(url: &str, lock: i64) {
-    let pool = PgPool::connect(url)
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(url)
         .await
         .expect("connect to take the lock");
     let mut conn = pool.acquire().await.expect("acquire the schema lock");
