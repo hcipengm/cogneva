@@ -47,6 +47,37 @@ data:
           # reading: kube_resourcequota used/hard. bound: 0.9 is
           # kube-prometheus's KubeQuotaAlmostFull threshold (named source), the
           # same ratio the quota projection keeps storage headroom above.
+          # reading: kube_pod_container_status_restarts_total. bound: more than
+          # one restart in 15m is a crash loop, not a rollout (a rollout makes
+          # new pods, whose counter starts at zero); the kubelet's own backoff
+          # starts after one crash, so one is already a fault.
+          - alert: CognevaContainerRestarting
+            expr: increase(kube_pod_container_status_restarts_total{namespace="cogneva"}[15m]) > 1
+            for: 5m
+            labels: {severity: warning}
+            annotations:
+              summary: "cogneva container {{ $labels.container }} restarting"
+              description: "15m 内重启 {{ $value }} 次；读数 kube_pod_container_status_restarts_total，界 fixed=1（kubelet 退避从此起算）"
+          # reading: available vs declared replicas. bound: they must be equal;
+          # a deployment below its declared count for 10m is not a rollout.
+          - alert: CognevaDeploymentUnavailable
+            expr: |
+              kube_deployment_status_replicas_available{namespace="cogneva"}
+              < kube_deployment_spec_replicas{namespace="cogneva"}
+            for: 10m
+            labels: {severity: warning}
+            annotations:
+              summary: "cogneva deployment {{ $labels.deployment }} short of replicas"
+              description: "可用副本 {{ $value }} 低于声明；读数 kube_deployment_status_replicas_available，界 fixed=spec.replicas"
+          # reading: claim phase. bound: a claim pending for 10m is a binding
+          # fault (WaitForFirstConsumer settles in seconds once a pod schedules).
+          - alert: CognevaPVCNotBound
+            expr: kube_persistentvolumeclaim_status_phase{namespace="cogneva",phase="Pending"} == 1
+            for: 10m
+            labels: {severity: warning}
+            annotations:
+              summary: "cogneva PVC {{ $labels.persistentvolumeclaim }} pending"
+              description: "读数 kube_persistentvolumeclaim_status_phase=Pending 持续 10m，界 fixed=Bound"
           - alert: CognevaQuotaAlmostFull
             expr: |
               kube_resourcequota{namespace="cogneva",type="used"}
