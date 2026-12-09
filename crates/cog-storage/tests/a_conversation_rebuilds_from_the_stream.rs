@@ -13,16 +13,9 @@ async fn a_session_reads_back_from_its_facts() {
     let url = database_url();
     let schema = own_schema(&url, "dialogue_rebuild").await;
     let pool = schema_pool(&url, &schema).await;
-    common::apply_migration_files(
-        &pool,
-        &[
-            "117_event_stream.up.sql",
-            "130_event_session_id.up.sql",
-            "119_event_payload_is_json.up.sql",
-            "129_event_envelope_position.up.sql",
-        ],
-    )
-    .await;
+    // 流按共享夹具建到终态：手抄的清单会慢一步（150 删的列、151 搬走的身份表）。
+    cog_test_support::event_stream(&pool).await;
+    common::apply_migration_files(&pool, &[]).await;
 
     for (i, (kind, attributes, session, at)) in [
         (

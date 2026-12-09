@@ -49,13 +49,11 @@ async fn a_task_definition_rebuilds_from_the_stream() {
     .await
     .expect("the definition table exists");
 
+    // 流按共享夹具建到终态：手抄的清单会慢一步（150 删的列、151 搬走的身份表）。
+    cog_test_support::event_stream(&pool).await;
     common::apply_migration_files(
         &pool,
         &[
-            "117_event_stream.up.sql",
-            "119_event_payload_is_json.up.sql",
-            "129_event_envelope_position.up.sql",
-            "130_event_session_id.up.sql",
             // 重建把交接的变更身份写进侧表；缺这一条红在「relation
             // task_change_identity does not exist」。
             "131_task_change_identity.up.sql",

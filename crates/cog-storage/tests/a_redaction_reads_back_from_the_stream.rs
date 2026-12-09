@@ -10,16 +10,13 @@ async fn a_redaction_reads_back_by_its_body_hash() {
     let url = database_url();
     let schema = own_schema(&url, "redaction_read").await;
     let pool = schema_pool(&url, &schema).await;
+    // 流按共享夹具建到终态：手抄的清单会慢一步（150 删的列、151 搬走的身份表）。
+    cog_test_support::event_stream(&pool).await;
     common::apply_migration_files(
         &pool,
         &[
-            "117_event_stream.up.sql",
-            "119_event_payload_is_json.up.sql",
-            "129_event_envelope_position.up.sql",
-            "130_event_session_id.up.sql",
             // 143 把按 key 读的属性升成生成列（`redacted_sha256`、`task_rev` 等）；
             // 读这些列的用例要把它带上，否则夹具建出的表比真表少列。
-            "143_event_attribute_columns.up.sql",
         ],
     )
     .await;
