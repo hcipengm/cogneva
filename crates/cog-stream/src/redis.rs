@@ -8,6 +8,7 @@
 //!
 //! principle: feedback_two_opposite_causes_pooled_into_one_counter_admit_no_threshold
 
+use crate::redis_endpoint::Endpoint;
 use async_trait::async_trait;
 use redis::aio::ConnectionManager;
 use redis::{AsyncCommands, RedisError};
@@ -49,7 +50,10 @@ const READ_RESPONSE_GRACE_MS: u64 = 15_000;
 /// than part of the API this crate promises to keep stable.
 #[doc(hidden)]
 pub struct RedisMessageBackend {
-    client: redis::Client,
+    /// Source of clients for this backend's connections. URL mode opens what
+    /// it names; sentinel mode asks the sentinels on every reopen, so a
+    /// failover moves the read loops with the master.
+    endpoint: Arc<Endpoint>,
     connection: ConnectionManager,
     /// Read health of every consumer this backend handed a stream to.
     health: Arc<ReadHealth>,
@@ -100,10 +104,14 @@ impl RedisMessageBackend {
         resume_block_ms: u64,
         health: Arc<ReadHealth>,
     ) -> SFResult<Self> {
-        let client = redis::Client::open(redis_url).map_err(|e| SFError::Redis(e.to_string()))?;
+        let endpoint = Arc::new(Endpoint::from_env(redis_url));
+        let client = endpoint
+            .client()
+            .await
+            .map_err(|e| SFError::Redis(e.to_string()))?;
         let connection = connect(&client).await?;
         Ok(Self {
-            client,
+            endpoint,
             connection,
             health,
             read_block_ms: read_block_ms as usize,
@@ -137,7 +145,12 @@ impl RedisMessageBackend {
     /// Its own manager means its own socket and its own reconnect as well: one
     /// consumer's dead connection cannot stall the rest.
     async fn subscribe_connection(&self) -> SFResult<ConnectionManager> {
-        open_read_connection(&self.client, self.read_block_ms, self.resume_block_ms).await
+        let client = self
+            .endpoint
+            .client()
+            .await
+            .map_err(|e| SFError::Redis(e.to_string()))?;
+        open_read_connection(&client, self.read_block_ms, self.resume_block_ms).await
     }
 }
 
@@ -185,13 +198,17 @@ fn read_deadline(block_ms: usize) -> std::time::Duration {
 /// possibly-bad socket is better than one that stops, and the next failed read
 /// asks again.
 async fn reopen_after_failed_read(
-    client: &redis::Client,
+    endpoint: &Endpoint,
     read_block_ms: usize,
     resume_block_ms: usize,
     current: ConnectionManager,
     subject: &str,
 ) -> ConnectionManager {
-    match open_read_connection(client, read_block_ms, resume_block_ms).await {
+    let opened = match endpoint.client().await {
+        Ok(client) => open_read_connection(&client, read_block_ms, resume_block_ms).await,
+        Err(e) => Err(SFError::Redis(e.to_string())),
+    };
+    match opened {
         Ok(fresh) => fresh,
         Err(e) => {
             tracing::warn!(
@@ -411,7 +428,7 @@ impl MessageBackend for RedisMessageBackend {
         // What a replacement connection is opened from. The body below is a
         // `'static` stream, so the backend is out of reach by then and these
         // three are the whole of what `subscribe_connection` needs.
-        let reopen_client = self.client.clone();
+        let reopen_endpoint = self.endpoint.clone();
         let reopen_read_block_ms = self.read_block_ms;
         let reopen_resume_block_ms = self.resume_block_ms;
         let read_deadline = read_deadline(block_ms);
@@ -420,7 +437,7 @@ impl MessageBackend for RedisMessageBackend {
             move |(mut conn, mut backoff, guard, stop)| {
                 let subject = subject.clone();
                 let group = group.clone();
-                let reopen_client = reopen_client.clone();
+                let reopen_endpoint = reopen_endpoint.clone();
                 async move {
                     loop {
                         // Asked between reads, not raced against one: the read
@@ -484,7 +501,7 @@ impl MessageBackend for RedisMessageBackend {
                                 // also means the group is created through the
                                 // connection the retry will actually use.
                                 conn = reopen_after_failed_read(
-                                    &reopen_client,
+                                    &reopen_endpoint,
                                     reopen_read_block_ms,
                                     reopen_resume_block_ms,
                                     conn,
@@ -506,7 +523,7 @@ impl MessageBackend for RedisMessageBackend {
                                      reopening the read connection"
                                 );
                                 conn = reopen_after_failed_read(
-                                    &reopen_client,
+                                    &reopen_endpoint,
                                     reopen_read_block_ms,
                                     reopen_resume_block_ms,
                                     conn,
@@ -577,13 +594,13 @@ impl MessageBackend for RedisMessageBackend {
         let guard = ReadHealth::track(&health, &subject, &group);
         let read_block_ms = self.read_block_ms;
         let resume_block_ms = self.resume_block_ms;
-        let reopen_client = self.client.clone();
+        let reopen_endpoint = self.endpoint.clone();
         let stream = futures::stream::try_unfold(
             (conn, Some(start_id), 0u64, guard),
             move |(mut conn, mut first_id, mut backoff, guard)| {
                 let subject = subject.clone();
                 let group = group.clone();
-                let reopen_client = reopen_client.clone();
+                let reopen_endpoint = reopen_endpoint.clone();
                 async move {
                     loop {
                         let id = first_id.clone().unwrap_or_else(|| ">".to_string());
@@ -620,7 +637,7 @@ impl MessageBackend for RedisMessageBackend {
                                     "XREADGROUP failed, reopening the read connection: {e}"
                                 );
                                 conn = reopen_after_failed_read(
-                                    &reopen_client,
+                                    &reopen_endpoint,
                                     read_block_ms,
                                     resume_block_ms,
                                     conn,
@@ -642,7 +659,7 @@ impl MessageBackend for RedisMessageBackend {
                                      reopening the read connection"
                                 );
                                 conn = reopen_after_failed_read(
-                                    &reopen_client,
+                                    &reopen_endpoint,
                                     read_block_ms,
                                     resume_block_ms,
                                     conn,
