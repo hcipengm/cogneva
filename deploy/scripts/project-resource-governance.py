@@ -733,9 +733,26 @@ def main():
 
     targets = []
     if args.write_values:
-        targets.append((args.write_values, values_document(p)))
+        targets.append((args.write_values, "values"))
     if args.write_quota:
-        targets.append((args.write_quota, quota_document(p)))
+        targets.append((args.write_quota, "quota"))
+
+    def document(path, kind):
+        # 没有显式给读数时，比对按**这一份产物自己的首部**重算：离线 --check 与
+        # 当初写出它的那一跑用同一组输入，读数不需要在调用处再传一遍。
+        target_pg = p.get("_pg")
+        if target_pg is None:
+            target_pg = pg_from_file(path)
+        if target_pg is not None and "max" not in target_pg:
+            target_pg = dict(target_pg)
+            target_pg["max"] = postgres_max_connections(
+                target_pg["in_use_peak"],
+                target_pg["pool_max"],
+                target_pg["sharing"],
+                target_pg["pools"],
+            )
+        p["_pg"] = target_pg
+        return values_document(p) if kind == "values" else quota_document(p)
 
     if args.check:
         # 零份比对与「两份都与渲染集一致」印的是同一句话。`--check` 单独跑（没给
@@ -749,10 +766,11 @@ def main():
             )
             return 3
         drift = []
-        for path, text in targets:
+        for path, kind in targets:
             if not os.path.exists(path):
                 drift.append(f"{path}: 不存在（投影产物没生成）")
                 continue
+            text = document(path, kind)
             current = open(path).read()
             if current != text:
                 drift.append(f"{path}: 与投影不一致（改工作负载后没重新投影，或被人手改了）")
@@ -768,7 +786,8 @@ def main():
             print("GOVERNANCE PROJECTION OK：额度与渲染集一致")
         return 0
 
-    for path, text in targets:
+    for path, kind in targets:
+        text = document(path, kind)
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         with open(path, "w") as fh:
             fh.write(text)

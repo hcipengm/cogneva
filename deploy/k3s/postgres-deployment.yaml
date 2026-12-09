@@ -57,7 +57,7 @@ spec:
             # 两代 Pod 同时在池里，太小会让新 Pod 连建表都连不上（实测 2026-11-17：
             # 100 打满，超级用户也进不去）。
             - -c
-            - max_connections=200
+            - max_connections=213
           startupProbe:
             exec:
               command:
