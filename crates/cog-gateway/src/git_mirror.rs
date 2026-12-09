@@ -107,11 +107,6 @@ const MIRROR_STALL_FLOOR_SECS: u64 = 30;
 // keep: 删掉这个界：只决定「超过多久说一声」；过点之后继续等，从不丢弃仍在跑的传输
 // wall: 等=一次镜像操作（clone/fetch）的进度 / 等不到=只发布一行「比预期慢」，**过点之后继续等**，从不丢弃仍在跑的传输 / 续跑=不适用：这一格不结束任何东西
 const DEFAULT_MIRROR_OP_TIMEOUT_SECS: u64 = 1800;
-// cap: derived — 地板由同一条 tail 读数兜住（成功传输的最短样本）；证明见 crates/cog-core/src/pacing.rs::the_seed_stands_until_a_pass_is_measured_and_the_floor_holds_below_it
-// keep: 删掉这个界：lowest the deployment may set the operation timeout to; below it a large legitimate fetch is cut
-// wall: 等=不适用——这是别人被等多久的下限 / 等不到=不适用 / 续跑=不适用：低于它的配置会把一次正常的大 fetch 砍断，所以它挡的是配置，不是一次等待
-// wall: 等=不适用——这是部署面能设的静默判据下限 / 等不到=不适用 / 续跑=不适用：低于它会把一次正常的大传输误杀，它挡的是配置，不是等待
-const MIRROR_OP_TIMEOUT_FLOOR_SECS: u64 = 60;
 /// 失败信息里保留的 stderr 尾巴长度：传输失败的**原因在最后几行**，而前几千行
 /// 是进度刷屏。留尾部才留得住原因，同时也别让一条日志带上几 MB。
 // cap: fixed — 只留尾部才留得住原因，同时别让一条日志带上几 MB
@@ -187,10 +182,7 @@ impl GitMirrorConfig {
         ) {
             cfg.stall = std::time::Duration::from_secs(secs);
         }
-        if let Some(secs) = env_secs(
-            "COGNEVA_GATEWAY_GIT_MIRROR_TIMEOUT_SECS",
-            MIRROR_OP_TIMEOUT_FLOOR_SECS,
-        ) {
+        if let Some(secs) = env_secs("COGNEVA_GATEWAY_GIT_MIRROR_TIMEOUT_SECS", 0) {
             cfg.op_timeout = std::time::Duration::from_secs(secs);
         }
         cfg
@@ -381,7 +373,8 @@ impl GitTransport {
         if is_get {
             self.exec.stall_window()
         } else {
-            self.exec.op_expectation()
+            // 推送的应答可能来得慢；下限用实测静默窗，而不是手拍的秒数。
+            self.exec.op_expectation().max(self.exec.stall_window())
         }
     }
 
@@ -776,7 +769,9 @@ impl GitExec {
         // 让「实测跟随」在假 git 上也能被看见。
         let (stall_floor, op_floor) = cfg.pacing_floor.unwrap_or((
             std::time::Duration::from_secs(MIRROR_STALL_FLOOR_SECS),
-            std::time::Duration::from_secs(MIRROR_OP_TIMEOUT_FLOOR_SECS),
+            // 工期尾部只是「慢」的读数，不需要地板；要下限的是代理的 POST 等待，
+            // 那一处取 max(工期尾部, 实测静默窗)。
+            std::time::Duration::ZERO,
         ));
         let stall_budget = pacing.tail(STALL_PACING, cfg.stall, stall_floor, 2.0);
         let op_budget = pacing.tail(OP_TIMEOUT_PACING, cfg.op_timeout, op_floor, 2.0);
