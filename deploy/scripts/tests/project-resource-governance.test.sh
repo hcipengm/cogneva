@@ -192,3 +192,18 @@ else
     printf 'FAIL: 未声明的容器没有按准入默认值计：无默认 %s，有默认 %s\n' "${plain}" "${with_defaults}" >&2
     exit 1
 fi
+
+# --- 连接上限的推导：实测并发决定每池目标，换输入值跟着变。
+python3 - "$gate" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("prg", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+# 峰值触到池上限：读数只说「至少这么多」，下一档是上限 +1；6 进程 × 5 池 × 7 + 3 个保留。
+assert m.postgres_max_connections(6, 6, 6, 5) == 213, m.postgres_max_connections(6, 6, 6, 5)
+# 没用满：按实测 3 的 120% 向上取整到 4；同一套拓扑。
+assert m.postgres_max_connections(3, 6, 6, 5) == 123, m.postgres_max_connections(3, 6, 6, 5)
+# 换输入（进程数）⇒ 值跟着变。
+assert m.postgres_max_connections(6, 6, 7, 5) != m.postgres_max_connections(6, 6, 6, 5)
+PY
+echo "ok   postgres connection ceiling follows its measured inputs"
