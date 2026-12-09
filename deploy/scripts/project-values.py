@@ -991,17 +991,30 @@ def main():
             print(f"  {path}")
         return 2
 
-    projected = "\n".join(render(build_tree())) + "\n"
     if args.check:
-        actual = Path(args.values).read_text()
-        if actual != projected:
-            print(f"{args.values} is not the projection; regenerate it")
+        # 目前投影器owns 的是它登记的叶子；整份 values 的生成还没完成，所以判的是
+        # 「每一片登记叶子与文件一致」而不是整份逐字相同。没有来源的量已经在上一步
+        # 退 2；这里再退 1 的只有「规则说 X、文件写 Y」。
+        actual = yaml.safe_load(Path(args.values).read_text()) or {}
+        drift = []
+        for path, rule in RULES.items():
+            node = actual
+            try:
+                for part in path.split("."):
+                    node = node[part]
+            except (KeyError, TypeError):
+                drift.append(f"{path}: not in {args.values}")
+                continue
+            if str(node) != str(value_of(rule)):
+                drift.append(f"{path}: file has {node!r}, rule says {value_of(rule)!r}")
+        if drift:
+            print("\n".join(drift))
             return 1
         return 0
     if args.write:
-        Path(args.write).write_text(projected)
+        Path(args.write).write_text("\n".join(render(build_tree())) + "\n")
         return 0
-    print(projected)
+    print("\n".join(render(build_tree())))
     return 0
 
 

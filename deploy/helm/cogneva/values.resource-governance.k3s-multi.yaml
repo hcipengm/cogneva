@@ -5,6 +5,12 @@
 # topology-nodes: 1
 # ↑ 节点数取自渲染时连着的那个集群。没有集群的 --check 按这一行重算，所以它
 #   与下面那些数同属这份产物：拓扑变了，要在一份连得上目标集群的检出上重渲染。
+# pg-sharing: 6
+# pg-pools: 5
+# pg-in-use-peak: 6
+# pg-pool-max: 6
+# ↑ 连接上限的读数：每池实测并发峰值与当时的池上限（被上限截断时按「至少」读）；
+#   没有集群的 --check 按这几行重算，与 topology-nodes 同属这份产物。
 resourceGovernance:
   quota:
     requestsCpu: "4"
@@ -20,3 +26,4 @@ resourceGovernance:
     maxCpu: "8"
     maxMemory: 16Gi
     pvcMaxStorage: 192Gi
+  postgresMaxConnections: 213
