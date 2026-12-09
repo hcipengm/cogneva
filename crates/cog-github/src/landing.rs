@@ -2758,18 +2758,19 @@ fn is_push_race(stderr: &str) -> bool {
 
 /// True when `workdir` looks like a usable git working copy.
 pub async fn is_git_workdir(workdir: &Path) -> bool {
-    workdir.join(".git").exists()
+    workdir.join(GIT_DIR).exists()
 }
 
 /// `COGNEVA_GITOPS_REPO_URL` names the bare repository the bootstrap seeds on
 /// the host; the GitOps puller already reads its history. It is a path in the
 /// cluster and an upstream URL elsewhere, so only an absolute path that looks
 /// like a repository qualifies as a clone source.
-const ENV_GITOPS_REPO: &str = "COGNEVA_GITOPS_REPO_URL";
+
 const ROUTE_SEED: &str = "seed";
+const GIT_DIR: &str = ".git";
 
 fn local_seed_repo() -> Option<std::path::PathBuf> {
-    let raw = std::env::var(ENV_GITOPS_REPO).ok()?;
+    let raw = std::env::var(cog_core::env::GITOPS_REPO_URL).ok()?;
     let raw = raw.trim();
     if raw.is_empty() {
         return None;
@@ -2779,7 +2780,7 @@ fn local_seed_repo() -> Option<std::path::PathBuf> {
         return None;
     }
     let bare = path.join("HEAD").exists() && path.join("objects").is_dir();
-    let work = path.join(".git").is_dir();
+    let work = path.join(GIT_DIR).is_dir();
     (bare || work).then(|| path.to_path_buf())
 }
 

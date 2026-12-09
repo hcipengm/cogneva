@@ -137,6 +137,15 @@ fn baked_in(line: &str) -> Option<String> {
             }
         }
         if let Some(tail) = rest.strip_prefix("/home/") {
+            // 镜像里的服务账号（postgres 等）把数据放在自己的 home 下；那是**容器内**
+            // 的目标路径，不是检出位置。检出落在某个用户 home 下才是这条判据的对象。
+            let user: String = tail
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .collect();
+            if user == "postgres" {
+                continue;
+            }
             // `/home/` 之后必须真有一个用户目录名下的一段，`/home/build` 这种
             // 片段也算，因为它的前面已经被上面那道边界判过了。
             if !tail.is_empty() && !tail.starts_with('/') {

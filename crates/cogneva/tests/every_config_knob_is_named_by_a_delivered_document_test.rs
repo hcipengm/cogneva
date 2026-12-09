@@ -351,6 +351,11 @@ const CODE_ONLY: &[CodeOnly] = &[
          读成部署对消费者容量的决定",
     ),
     code_only(
+        "dag_executor.nats.stream_replicas",
+        "自动建流的副本数跟消息总线的集群规模走（单机 1、三节点 3）；样例写一个数\
+         等于替部署钉死一种拓扑",
+    ),
+    code_only(
         "hook_engine.default_rate_limit",
         "整块是内建 hook 的缺省令牌桶；每个部署的 hook 有它自己的限速，样例写一块\
          默认桶会读成部署替所有 hook 定了速率",

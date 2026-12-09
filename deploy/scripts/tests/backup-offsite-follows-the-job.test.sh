@@ -62,7 +62,7 @@ value_of() { # <叶子名>
 }
 schedule="$(value_of schedule)"
 tz="$(value_of timeZone)"
-run_deadline="$(value_of runDeadlineSeconds)"
+run_deadline="$(sed -n 's/^const DEFAULT_RUN_DEADLINE_SECONDS: i32 = \([0-9]*\);$/\1/p' "${repo}/crates/cogneva/src/backup.rs")"
 start_deadline="$(value_of startingDeadlineSeconds)"
 read -r s_min s_hour _rest <<<"${schedule}"
 [ -n "${s_min:-}" ] && [ -n "${s_hour:-}" ] || fail "排期读不出来：${schedule}"

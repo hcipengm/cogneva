@@ -113,7 +113,7 @@ replicas: 3\n";
 
 #[test]
 fn the_values_file_has_no_leaf_without_a_reading() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::routes::repo_root();
     let path = root.join("deploy/helm/cogneva/values.yaml");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let sources = std::process::Command::new("python3")
@@ -141,5 +141,93 @@ fn the_values_file_has_no_leaf_without_a_reading() {
             .map(|(line, key)| format!("  {line}: {key}"))
             .collect::<Vec<_>>()
             .join("\n")
+    );
+}
+
+/// 一条叶子是不是「墙」：到点就改变行为的等待上界。
+///
+/// 墙与量分开判：量问「有没有来源」，墙还要先问「能不能删」——按属主的规则，墙
+/// 默认删；留下的墙必须在自己的注释块里写出三问（等什么／等不到留下什么事实／
+/// 能不能续跑）。一个 `# derived: const …` 不回答这三问：常量只是同一个常量的
+/// 第二份，不是读数。探针的 `timeoutSeconds` 不算：它不结束任何工作，判死的是
+/// `failureThreshold` 那一步（探针合同，不是工作墙）。
+fn is_wall_shaped(path: &str) -> bool {
+    if path.starts_with("healthProbes.") {
+        return false;
+    }
+    let last = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    if last.contains("period") {
+        return false;
+    }
+    // 只认「等待的上界」：retention／keep／window 是保留策略，backoff 是重试次数，
+    // 它们不结束一次活等，也不该被这条判据当成墙删掉。
+    ["timeout", "deadline", "ttl", "stall", "grace"]
+        .iter()
+        .any(|word| last.contains(word))
+}
+
+/// 一面墙的注释块里是否写了三问。三问缺一条就是「等不到会怎样」没人说清。
+fn wall_answers(block: &str) -> bool {
+    block.contains("# wall:")
+        && block.contains("等=")
+        && block.contains("等不到")
+        && block.contains("续跑")
+}
+
+/// 墙形叶子默认必须不存在；留下的每一条都要回答三问。
+#[test]
+fn a_wall_in_values_is_deleted_or_answers_the_three_questions() {
+    let root = crate::common::routes::repo_root();
+    let text = std::fs::read_to_string(root.join("deploy/helm/cogneva/values.yaml"))
+        .expect("values.yaml reads");
+    let lines: Vec<&str> = text.lines().collect();
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    let mut offenders = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('-') {
+            continue;
+        }
+        let Some((key, rest)) = trimmed.split_once(':') else {
+            continue;
+        };
+        if key.is_empty() || key.contains(' ') {
+            continue;
+        }
+        let indent = line.len() - trimmed.len();
+        while stack.last().is_some_and(|(at, _)| *at >= indent) {
+            stack.pop();
+        }
+        stack.push((indent, key.to_string()));
+        if !is_quantity(rest.trim()) {
+            continue;
+        }
+        let path = stack
+            .iter()
+            .map(|(_, key)| key.as_str())
+            .collect::<Vec<_>>()
+            .join(".");
+        if !is_wall_shaped(&path) {
+            continue;
+        }
+        let mut first = index;
+        while first > 0 && lines[first - 1].trim_start().starts_with('#') {
+            first -= 1;
+        }
+        let block = lines[first..index].join("\n");
+        // 由回路实测导出的 TTL 不是手拍的墙：它的目标每拍按容量与到达率重算，
+        // 种子只是量不到时的退路。带 published+proof 的块就是这种「量出来的界」。
+        if block.contains("# published:") && block.contains("# proof:") {
+            continue;
+        }
+        if !wall_answers(&block) {
+            offenders.push(format!("{path}: {}:{}", index + 1, line.trim()));
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "这些墙叶子没有回答三问（等什么／等不到留下什么事实／能不能续跑）——\
+         墙默认删，留下的必须写出三问；`# derived: const …` 不是回答：\n{}",
+        offenders.join("\n")
     );
 }

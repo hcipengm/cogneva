@@ -595,10 +595,10 @@ fn every_selector_key_the_rules_use_is_one_the_emitter_writes() {
     );
     assert!(
         pairs.contains(&(
-            "cogneva_change_dispatch_verdict".to_string(),
-            "pool_reading".to_string()
+            "cogneva_change_ledger_measure_unsettled_total".to_string(),
+            "half".to_string()
         )),
-        "读不到 `cogneva_change_dispatch_verdict{{pool_reading=…}}`：选择子解析坏了"
+        "读不到 `cogneva_change_ledger_measure_unsettled_total{{half=…}}`：选择子解析坏了"
     );
 
     let written = written_keys(&root);
@@ -660,20 +660,14 @@ fn every_selector_key_the_rules_use_is_one_the_emitter_writes() {
 fn the_selector_parser_reads_keys_and_ignores_foreign_series() {
     let pairs = selector_pairs(
         "max without (pod, container) \
-         (cogneva_change_dispatch_verdict{decision=\"proceed\", pool_reading=\"available\"})",
+         (cogneva_change_ledger_measure_unsettled_total{half=\"outstanding\"})",
     );
     assert_eq!(
         pairs.into_iter().collect::<Vec<_>>(),
-        vec![
-            (
-                "cogneva_change_dispatch_verdict".to_string(),
-                "decision".to_string()
-            ),
-            (
-                "cogneva_change_dispatch_verdict".to_string(),
-                "pool_reading".to_string()
-            ),
-        ]
+        vec![(
+            "cogneva_change_ledger_measure_unsettled_total".to_string(),
+            "half".to_string()
+        )]
     );
 
     // 别人的 series 不统计：`cogneva_` 前缀才是这一棵树自己的词汇。
@@ -699,35 +693,6 @@ fn the_selector_parser_reads_keys_and_ignores_foreign_series() {
             "phase".to_string(),
             "zone".to_string()
         ]
-    );
-}
-
-/// 判据层在真树上的落点：这套发点写的是 `pool_reading`，不是 `reading`。
-///
-/// 这条不住在「改坏文件看它红」那种一次性的红证里，因为它要守的恰恰是那个**已经
-/// 发生过的**错：同一个 crate 里 `LABEL_READING` 与 `LABEL_POOL_READING` 并存，
-/// 规则作者按前者写了后者该用的地方，两边都不报错。断言「这一带的键集合里没有
-/// `reading`」把两件事钉住：抽取面确实按读数分开了键，以及谁哪天让这个发点也写
-/// `reading`，得先来改掉这一行、说清为什么。
-#[test]
-fn the_change_verdict_emitter_writes_pool_reading_and_not_reading() {
-    let root = repo_root();
-    let written = written_keys(&root);
-    let keys = written
-        .get("cogneva_change_dispatch_verdict")
-        .unwrap_or_else(|| panic!("读不到 `cogneva_change_dispatch_verdict` 的发点：{written:?}"));
-    assert!(
-        keys.contains("pool_reading"),
-        "这个读数这一带没有 `pool_reading` 这个键：{keys:?}"
-    );
-    assert!(
-        keys.contains("decision"),
-        "这个读数这一带没有 `decision` 这个键：{keys:?}"
-    );
-    assert!(
-        !keys.contains("reading"),
-        "这个发点现在也写 `reading` 了——同名的 `LABEL_READING` 是另一族的键，\
-         两条序列共用一个键是「按错族选数」这类错的入口：{keys:?}"
     );
 }
 

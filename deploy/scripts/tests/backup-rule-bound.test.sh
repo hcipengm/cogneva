@@ -233,11 +233,12 @@ grep -q 'backup_success_not_recorded' <<<"${out}" || fail "红的时候没点名
 # 8. 允许的运行时长抬到「一天 ＋ 宽限」之上：红，并点名 runDeadlineSeconds。
 #    最坏健康年龄 = 86400 ＋ 1800 ＋ 7200 = 95400，已高过界 93600——一次跑得慢但**成功**
 #    的运行会在成功之前把灯点亮，而上一版门禁只算「一天 ＋ 宽限」，照样绿。
-sed 's/^  runDeadlineSeconds: .*/  runDeadlineSeconds: 7200/' "${values}" >"${work}/values-longrun.yaml"
-if out="$(run_gate "${config}" "${work}/values-longrun.yaml" "${template}")"; then
+export COGNEVA_BACKUP_RUN_DEADLINE_SECONDS=7200
+if out="$(run_gate "${config}" "${values}" "${template}")"; then
     fail "允许的运行时长抬高到最坏健康年龄高过界了，这条门禁还是绿的"
 fi
 grep -q 'runDeadlineSeconds' <<<"${out}" || fail "红的时候没点名运行时长这一项：${out}"
+unset COGNEVA_BACKUP_RUN_DEADLINE_SECONDS
 grep -q '95400' <<<"${out}" || fail "红的时候没印出推得的端点：${out}"
 
 # 9. 摘要不再点 `runDeadlineSeconds` 的名：红，并点名缺的是哪一项。

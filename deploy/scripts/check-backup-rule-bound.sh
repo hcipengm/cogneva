@@ -56,8 +56,10 @@ done
 
 command -v python3 >/dev/null || { echo "缺少依赖：python3" >&2; exit 2; }
 
+export COGNEVA_BACKUP_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 python3 - "${CONFIG}" "${VALUES}" "${TEMPLATE}" <<'PYEOF'
 import json
+import os
 import re
 import sys
 
@@ -190,11 +192,23 @@ if grace_field is None:
     fail(f"{values_path} 的 `backup:` 块里没有 startingDeadlineSeconds，读不到迟到宽限")
 grace = int(grace_field.group(1))
 
-# 第三个操作数：一次运行被允许跑多久。它也在同一个 `backup:` 块里，读得到。
-run_deadline = re.search(r"^\s+runDeadlineSeconds:\s*(\d+)\s*(?:#.*)?$", block.group(1), re.MULTILINE)
-if run_deadline is None:
-    fail(f"{values_path} 的 `backup:` 块里没有 `runDeadlineSeconds`，读不到允许的运行时长")
-run_seconds = int(run_deadline.group(1))
+# 第三个操作数：一次运行被允许跑多久。它是代码常量（chart 不下发这一格），读真正
+# 生效的那一处；测试要抬高时用 COGNEVA_BACKUP_RUN_DEADLINE_SECONDS 注入。
+override = os.environ.get("COGNEVA_BACKUP_RUN_DEADLINE_SECONDS")
+if override is not None:
+    run_seconds = int(override)
+else:
+    repo = os.environ.get("COGNEVA_BACKUP_REPO")
+    if not repo:
+        fail("COGNEVA_BACKUP_REPO 没设：读不到 backup.rs 里真正生效的运行墙")
+    backup_rs = os.path.join(repo, "crates/cogneva/src/backup.rs")
+    declared = re.search(
+        r"const DEFAULT_RUN_DEADLINE_SECONDS: i32 = (\d+);",
+        open(backup_rs, encoding="utf-8").read(),
+    )
+    if declared is None:
+        fail(f"{backup_rs} 里没有 DEFAULT_RUN_DEADLINE_SECONDS，读不到允许的运行时长")
+    run_seconds = int(declared.group(1))
 
 floor = period + grace + run_seconds
 ceiling = 2 * period

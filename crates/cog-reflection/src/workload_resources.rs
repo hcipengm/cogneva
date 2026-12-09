@@ -3219,8 +3219,6 @@ mod tests {
         assert_eq!(flag.value, 0.0);
     }
 
-    // proves: gateway.replicas
-    // proves: securityGateway.replicas
     /// Replicas are a function of the live failure domains: one node cannot
     /// lose a replica and still serve, so it gets one; two or more get two,
     /// because a second copy on a third node buys no new failure domain.

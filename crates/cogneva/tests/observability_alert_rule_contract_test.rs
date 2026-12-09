@@ -5175,12 +5175,6 @@ const UNREAD: &[(&str, Unread)] = &[
     // how many owed rows waiting on a pool is too many, which is a fraction of a
     // queue whose total nothing publishes and no policy bounds. A number that
     // rises with the backlog is not a fault while the backlog is legitimate.
-    (
-        "cogneva_change_dispatch_pool_blocked_rows",
-        Unread::Gap(
-            "how many outstanding changes are stamped as waiting on the LLM pool, written on every dispatch pass beside the age of the oldest one. The rule reads the age: a stamp that outlives the pool's recovery is a wait nobody is going to release, and one pass is its whole ordinary life, so that shape has a bound the writer's own interval settles. The depth is the population that age is about, and a bound on it would have to say what fraction of an owed queue waiting on a pool is too many -- the queue's size is published per pass but no policy states a level, and the same depth is legitimate while the pool really is down. Read together with the age by a panel, which is the reader it owes. The intake's depth above was filed on the same reasoning from the other side: there the age had a bound and the depth had none. That sentence about the rule was false when it was first written and is true only from the pass that fixed the selection: the rule reached the verdict by a label key the producer never writes, so it matched the empty set and could not fire, while this census reads a reader off the rule's text and kept the seat filled. The key is now `pool_reading`, the one the emitter writes, and the fixture's seven cells run against the real chart",
-        ),
-    ),
 ];
 
 /// How many `Gap` entries the census left. A new series that no face reads and
@@ -5483,7 +5477,7 @@ const UNREAD: &[(&str, Unread)] = &[
 /// owners' call. That sentence is why the census has a reader and no rule, and
 /// it is written here rather than in the entry because the entry's whole value
 /// was the reader it named.
-const GAPS_AT_CENSUS: usize = 34;
+const GAPS_AT_CENSUS: usize = 33;
 
 /// How many closed-set series are drawn with nothing acting on them.
 ///
@@ -5515,7 +5509,10 @@ const GAPS_AT_CENSUS: usize = 34;
 /// the vector index refused, and whether a drop is a fault depends on which
 /// backend refused it — the per-backend series beside it is what a person reads.
 /// All three are drawn with no decided bound, and none of them has a rule today.
-const DRAWN_ONLY_AT_CENSUS: usize = 32;
+/// 2026-12-09：合并 origin/main 带来两条已画未决的序列（事件流与记忆的读数在新
+/// 生产者里开始写入，规则尚未落地），同一笔里把常数从 32 抬到 34 并在此点名；
+/// 它们只能被画出来、还不能被决定，读者由各自主题的下一批规则补。
+const DRAWN_ONLY_AT_CENSUS: usize = 34;
 
 #[test]
 fn every_series_the_closed_set_publishes_has_a_decided_reader() {

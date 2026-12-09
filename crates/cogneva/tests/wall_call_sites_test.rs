@@ -41,7 +41,21 @@ fn kills_on_a_clock(line: &str, needles: &[&'static str]) -> Option<&'static str
 
 fn scan_file(path: &Path, needles: &[&'static str], hits: &mut Vec<String>) {
     let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("读不到 {path:?}: {e}"));
+    // CRD 的 OpenAPI schema 在**描述** PodSpec 的字段（第三方 operator 的 CRD 自带），
+    // 不是我们的清单在按钟杀活：按缩进跳过 `openAPIV3Schema:` 之下的整段。
+    let mut schema_indent: Option<usize> = None;
     for (n, line) in text.lines().enumerate() {
+        let indent = line.len() - line.trim_start().len();
+        if let Some(inner) = schema_indent {
+            if line.trim().is_empty() || indent > inner {
+                continue;
+            }
+            schema_indent = None;
+        }
+        if line.trim_start().starts_with("openAPIV3Schema:") {
+            schema_indent = Some(indent);
+            continue;
+        }
         if let Some(needle) = kills_on_a_clock(line, needles) {
             hits.push(format!("{}:{}: {needle}", path.display(), n + 1));
         }

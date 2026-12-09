@@ -173,7 +173,8 @@ impl Default for NatsConfig {
             consumer_max_deliver: nats_max_deliver().get(),
             consumer_max_ack_pending: nats_max_ack_pending().get(),
             stream_retention: "workqueue".into(),
-            stream_replicas: 1,
+            // cap: fixed — 0 = 未写；消费端按单节点总线回退到 1，数来自部署面
+            stream_replicas: 0,
         }
     }
 }

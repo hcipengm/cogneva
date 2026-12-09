@@ -1771,7 +1771,6 @@ metric_names! {
     // `0` here is a reading and not a placeholder: it says this pass did not
     // reach that verdict, which is the same answer a pass that never reaches it
     // gives, and the two are told apart by reading the cell that is `1`.
-    CHANGE_DISPATCH_VERDICT => "cogneva_change_dispatch_verdict",
 
     // cog-orchestrator — the write windows the account holds, counted by what
     // the record says about each one.
@@ -1868,7 +1867,6 @@ metric_names! {
     // question is the rows': a pass that died before clearing left no verdict to
     // ask. Written on every pass, `0` included, so a queue that drains cannot go
     // on standing at its last depth.
-    CHANGE_DISPATCH_POOL_BLOCKED_ROWS => "cogneva_change_dispatch_pool_blocked_rows",
 
     // cog-orchestrator — how long the oldest row stamped as waiting on the pool
     // has been waiting, in seconds, published beside the count above.
@@ -1878,7 +1876,6 @@ metric_names! {
     // separates them. The age is the oldest row's rather than an average, so a
     // single row nobody releases stays visible while the rest of the queue turns
     // over underneath it.
-    CHANGE_DISPATCH_POOL_BLOCKED_OLDEST_SECONDS => "cogneva_change_dispatch_pool_blocked_oldest_seconds",
 
     // cog-orchestrator — rows a change-ledger pass tried to measure and could
     // not, counted as they enter that set, by reason and by which half of the
