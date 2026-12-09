@@ -246,6 +246,78 @@ RULES = {
         "Secret key-name convention for the package encryption key",
         "templates/backup.yaml",
     ),
+    "secrets.create": fixed(
+        True, "chart structure: the Secret object is created from these keys", "templates/secrets.yaml",
+    ),
+    "secrets.pgPassword": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.appPassword": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.backupPassword": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.testPassword": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.redisPassword": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.webhookInternal": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.jwtSecret": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.evolutionJwtSecret": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.instanceFingerprint": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.adminPassword": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.meiliMasterKey": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.s3AccessKey": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.s3SecretKey": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.llmUpstreams": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.llmPoolMinHealthy": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.githubToken": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.giteeToken": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.githubWebhookSecret": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.giteeWebhookToken": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.giteeOauthClientSecret": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.githubOauthClientSecret": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.notificationDingtalkSecret": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
+    "secrets.notificationFeishuSecret": fixed(
+        "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
+    ),
 }
 
 CONST_RE = re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?const\s+([A-Za-z0-9_]+)\s*:\s*[^=]+=\s*([^;]+);", re.M)
