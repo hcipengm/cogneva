@@ -318,6 +318,94 @@ RULES = {
     "secrets.notificationFeishuSecret": fixed(
         "", "credentials are supplied out of band; empty is not a default", "templates/secrets.yaml",
     ),
+    # Host filesystem and Service layout of this deployment: paths and ports
+    # name places, they are not quantities.
+    "claimStore.hostPath": fixed(
+        "/var/lib/rancher/k3s/storage",
+        "k3s local-path storage root on the node",
+        "templates/host-claim-store.yaml",
+    ),
+    "claimStore.mountPath": fixed(
+        "/host/storage", "container mount layout of the k3s storage root", "templates/host-claim-store.yaml"
+    ),
+    "claimStore.imageStoreHostPath": fixed(
+        "/var/lib/rancher/k3s/agent/containerd",
+        "k3s containerd content root on the node",
+        "templates/host-claim-store.yaml",
+    ),
+    "claimStore.imageStoreMountPath": fixed(
+        "/host/containerd", "container mount layout of the containerd root", "templates/host-claim-store.yaml"
+    ),
+    "claimStore.port": fixed(
+        "9100", "the claim store's metrics listener port", "templates/host-claim-store.yaml"
+    ),
+    "claimStore.extraImageStores": fixed(
+        [
+            {"name": "podman", "hostPath": "/var/lib/containers", "mountPath": "/host/podman"},
+            {"name": "buildah", "hostPath": "/var/lib/cogneva-buildah", "mountPath": "/host/buildah"},
+        ],
+        "host image-store layout: the two extra stores this host runs",
+        "templates/host-claim-store.yaml",
+    ),
+    "hostLedger.enabled": fixed(
+        True, "compose topology: the host cgroup ledger runs on every node", "templates/host-ledger.yaml"
+    ),
+    "hostLedger.hostPath": fixed(
+        "/sys/fs/cgroup", "Linux cgroup filesystem location", "templates/host-ledger.yaml"
+    ),
+    "hostLedger.mountPath": fixed(
+        "/host/cgroup", "container mount layout of the cgroup filesystem", "templates/host-ledger.yaml"
+    ),
+    "hostLedger.port": fixed(
+        "9100", "the host ledger's metrics listener port", "templates/host-ledger.yaml"
+    ),
+    "hostDocuments.mountPath": fixed(
+        "/opt/cogneva/host-docs", "host documents directory layout", "templates/host-documents.yaml"
+    ),
+    "hostDocuments.journalDir": fixed(
+        "/opt/cogneva/sandbox/host-docs-journal",
+        "sandbox journal directory layout",
+        "templates/host-documents.yaml",
+    ),
+    "hostDocuments.classifyRules": fixed(
+        "", "empty: no extra classification rules are configured", "templates/host-documents.yaml"
+    ),
+    "clusterRegistry.enabled": fixed(
+        True, "compose topology: the in-cluster registry is part of the deployment", "templates/cluster-registry.yaml"
+    ),
+    "clusterRegistry.image": fixed(
+        "registry:2", "the registry image the deployment pins", "templates/cluster-registry.yaml"
+    ),
+    "clusterRegistry.port": fixed(
+        "5000", "registry:2's default listen port", "templates/cluster-registry.yaml"
+    ),
+    "clusterRegistry.nodePort": fixed(
+        "30500", "the node port this deployment publishes the registry on", "templates/cluster-registry.yaml"
+    ),
+    "clusterRegistry.claimName": fixed(
+        "cogneva-registry-pvc", "PVC name for the registry's storage", "templates/cluster-registry.yaml"
+    ),
+    "clusterRegistry.rootDir": fixed(
+        "/var/lib/registry", "registry:2's default data directory", "templates/cluster-registry.yaml"
+    ),
+    "clusterRegistry.walkerPort": fixed(
+        "9100", "the registry walker's metrics listener port", "templates/cluster-registry.yaml"
+    ),
+    "ingress.enabled": fixed(
+        True, "compose topology: an ingress fronts the gateway", "templates/ingress.yaml"
+    ),
+    "ingress.className": fixed(
+        "nginx", "the ingress controller this deployment runs", "templates/ingress.yaml"
+    ),
+    "ingress.host": fixed(
+        "", "empty: the ingress answers on every host the operator points at it", "templates/ingress.yaml"
+    ),
+    "placement.stateful.tolerations": fixed(
+        [], "no toleration is required: workloads run on schedulable nodes", "templates/placement"
+    ),
+    "placement.stateless.tolerations": fixed(
+        [], "no toleration is required: workloads run on schedulable nodes", "templates/placement"
+    ),
 }
 
 CONST_RE = re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?const\s+([A-Za-z0-9_]+)\s*:\s*[^=]+=\s*([^;]+);", re.M)
