@@ -39,6 +39,7 @@ except ImportError:  # pragma: no cover - same dependency as render-deploy.sh
 FIXED = "fixed"
 CONST = "const"
 FRAGMENT = "fragment"
+SAME = "same"
 
 
 def fixed(value, convention, consumer):
@@ -51,6 +52,10 @@ def const(path, name):
 
 def fragment(path, key):
     return (FRAGMENT, path, key)
+
+
+def same_as(path):
+    return (SAME, path)
 
 
 # path -> rule. The order written here is the order emitted.
@@ -110,6 +115,29 @@ RULES = {
         "container/Service port contract",
         "templates/security-gateway-*.yaml and the proxy's own listener",
     ),
+    "storage.localRetainClass.create": fixed(
+        True,
+        "k3s profile baseline: the Retain class is created there",
+        "templates/storage-class.yaml; the standard-K8s profile sets it false",
+    ),
+    "storage.localRetainClass.name": fixed(
+        "cogneva-local-retain",
+        "Rancher local-path StorageClass naming",
+        "templates/storage-class.yaml and every retained claim",
+    ),
+    "storage.localRetainClass.provisioner": fixed(
+        "rancher.io/local-path",
+        "Rancher local-path provisioner identity",
+        "templates/storage-class.yaml",
+    ),
+    "storage.evolution": fixed(
+        "local-path",
+        "K3s default StorageClass name",
+        "templates/evolution-pvc.yaml",
+    ),
+    # The retained class a claim names is the class this chart creates, not a
+    # second decision: one rename must move both or the claim points nowhere.
+    "storage.retain": same_as("storage.localRetainClass.name"),
 }
 
 CONST_RE = re.compile(r"^\s*(?:pub\s+)?const\s+{name}\s*:\s*[^=]+=\s*([^;]+);", re.M)
@@ -138,6 +166,8 @@ def value_of(rule):
     if kind == FRAGMENT:
         data = yaml.safe_load(Path(rule[1]).read_text())
         return data[rule[2]]
+    if kind == SAME:
+        return value_of(RULES[rule[1]])
     raise SystemExit(f"unknown rule kind {kind}")
 
 
@@ -146,6 +176,8 @@ def source_line(rule):
         return f"# fixed: {rule[2]} — {rule[3]}"
     if rule[0] == CONST:
         return f"# derived: const {rule[2]} in {rule[1]}"
+    if rule[0] == SAME:
+        return f"# derived: {rule[1]}"
     return f"# derived: {rule[1]}:{rule[2]}"
 
 
@@ -170,7 +202,12 @@ def render(node, indent=0):
         else:
             scalar, comment = value
             out.append(f"{pad}{comment}")
-            shown = f'"{scalar}"' if isinstance(scalar, str) else str(scalar)
+            if isinstance(scalar, bool):
+                shown = "true" if scalar else "false"
+            elif isinstance(scalar, str):
+                shown = f'"{scalar}"'
+            else:
+                shown = str(scalar)
             out.append(f"{pad}{key}: {shown}")
     return out
 
