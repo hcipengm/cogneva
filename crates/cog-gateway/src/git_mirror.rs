@@ -112,15 +112,6 @@ const DEFAULT_MIRROR_OP_TIMEOUT_SECS: u64 = 1800;
 // wall: 等=不适用——这是别人被等多久的下限 / 等不到=不适用 / 续跑=不适用：低于它的配置会把一次正常的大 fetch 砍断，所以它挡的是配置，不是一次等待
 // wall: 等=不适用——这是部署面能设的静默判据下限 / 等不到=不适用 / 续跑=不适用：低于它会把一次正常的大传输误杀，它挡的是配置，不是等待
 const MIRROR_OP_TIMEOUT_FLOOR_SECS: u64 = 60;
-/// 巡检间隔的下限：静默窗压到毫秒级（测试）时，别让巡检变成忙等。
-///
-/// 上限没有另立一个数：间隔就是静默窗的四分之一（见
-/// [`GitTransport::watchdog_interval`]），由它派生。曾经封顶五秒，那条上限让巡检
-/// 与窗口脱钩——窗口由实测沉默长到几百秒，巡检仍每五秒醒一次，比这条判据自己
-/// 说出的粒度细一个数量级。
-// cap: derived — 巡检间隔 = 静默窗/4（`securityGateway.gitMirror.stallSecs` 的实测值），这个常数只是忙等下限 — crates/cog-core/src/pacing.rs::a_tail_budget_follows_the_measured_tail
-// keep: 删掉这个界：巡检间隔的下限；静默窗压到毫秒级（测试）时别让巡检变成忙等
-const MIRROR_WATCHDOG_MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 /// 失败信息里保留的 stderr 尾巴长度：传输失败的**原因在最后几行**，而前几千行
 /// 是进度刷屏。留尾部才留得住原因，同时也别让一条日志带上几 MB。
 // cap: fixed — 只留尾部才留得住原因，同时别让一条日志带上几 MB
@@ -494,10 +485,11 @@ impl GitTransport {
             Vec::new()
         };
         use futures::StreamExt as _;
-        let stream = futures::stream::once(async move {
-            Ok::<_, axum::Error>(axum::body::Bytes::from(prefix))
-        })
-        .chain(out.into_data_stream());
+        let stream =
+            futures::stream::once(
+                async move { Ok::<_, axum::Error>(axum::body::Bytes::from(prefix)) },
+            )
+            .chain(out.into_data_stream());
         Ok(axum::response::Response::builder()
             .status(StatusCode::OK)
             .header("content-type", content_type)
@@ -716,10 +708,10 @@ impl GitTransport {
             }
             return Ok(axum::body::Body::from(out.stdout));
         }
-        let stdout = child.stdout.take().ok_or((
-            StatusCode::BAD_GATEWAY,
-            "git stdout 未接管".to_string(),
-        ))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or((StatusCode::BAD_GATEWAY, "git stdout 未接管".to_string()))?;
         let stderr = child.stderr.take();
         // 流式响应先于退出码发出：失败不再能改状态码，只能把原因记进日志；客户端
         // 收到的是被截断的流，git 会把它读成一次失败的传输。
@@ -857,7 +849,7 @@ impl GitExec {
     /// 被判断的对象还粗的组合；测试里把窗口压到秒级时它也跟着变细，窗口被实测
     /// 沉默拉长时它跟着变粗。
     fn watchdog_interval(&self) -> std::time::Duration {
-        (self.stall_window() / 4).max(MIRROR_WATCHDOG_MIN_INTERVAL)
+        self.stall_window() / 4
     }
 
     /// 跑一条 git 命令，等到它自己结束。
