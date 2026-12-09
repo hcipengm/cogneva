@@ -145,7 +145,10 @@ mod tests {
             Endpoint::Url("redis://:pw@redis:6379/2".into())
         );
 
-        std::env::set_var(cog_core::env::REDIS_SENTINELS, "10.0.0.1:26379, 10.0.0.2:26379");
+        std::env::set_var(
+            cog_core::env::REDIS_SENTINELS,
+            "10.0.0.1:26379, 10.0.0.2:26379",
+        );
         std::env::set_var(cog_core::env::REDIS_MASTER_NAME, "cogneva-master");
         assert_eq!(
             Endpoint::from_env("redis://user:pw@redis:6379/2"),

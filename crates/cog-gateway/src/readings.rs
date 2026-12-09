@@ -255,8 +255,6 @@ pub const MAINLINE_CI_HOLD_ACTIVE: ReadingSpec = ReadingSpec {
     produced_by: "crates/cog-reflection/src/mainline_deployer.rs",
 };
 
-
-
 /// When the upstream says its quota window resets, as a unix instant.
 pub const LLM_UPSTREAM_QUOTA_RESET: ReadingSpec = ReadingSpec {
     id: "llm_upstream_quota_reset_unix",
@@ -1886,10 +1884,7 @@ mod tests {
             ReadingVerdict::Ok
         );
         // 问不到不是 0：没有样本时三条都必须说「不知道」，而不是「没问题」。
-        for spec in [
-            &MAINLINE_CI_HOLD,
-                    &LLM_UPSTREAMS_HEALTHY,
-        ] {
+        for spec in [&MAINLINE_CI_HOLD, &LLM_UPSTREAMS_HEALTHY] {
             assert_eq!(
                 verdict_of(spec, None),
                 ReadingVerdict::Unknown,
