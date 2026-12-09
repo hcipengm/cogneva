@@ -9,7 +9,10 @@
 //! # fixed: <哪一条协议/地址/结构约定> — <谁读它>
 //! ```
 //!
-//! 没有这一行就是红，并点名前几条。这是普查器本体：条数现算，不抄名单。
+//! 仓库里既有的 `# tunable:` 登记块也算来源：它紧贴叶子上方，`# published:`
+//! 点名一条已发布读数、`# proof:` 点名换输入就变值的测试——与 `# derived:` 同一
+//! 依据的另一种写法。没有其中任何一种就是红，并点名前几条。这是普查器本体：
+//! 条数现算，不抄名单。
 
 fn is_leaf(line: &str) -> Option<&str> {
     let trimmed = line.trim();
@@ -34,13 +37,24 @@ pub fn untagged_leaves(text: &str) -> Vec<(usize, String)> {
     for (index, line) in lines.iter().enumerate() {
         let Some(key) = is_leaf(line) else { continue };
         let same = line.contains("# derived:") || line.contains("# fixed:");
-        let previous = if index > 0 {
-            let prev = lines[index - 1].trim();
-            prev.starts_with('#') && (prev.contains("derived:") || prev.contains("fixed:"))
+        let (previous, registry) = if index > 0 {
+            // The comment block directly above the leaf, if it is one.
+            let mut first = index;
+            while first > 0 && lines[first - 1].trim_start().starts_with('#') {
+                first -= 1;
+            }
+            let block = lines[first..index].join("\n");
+            let previous = lines[index - 1].trim();
+            let previous = previous.starts_with('#')
+                && (previous.contains("derived:") || previous.contains("fixed:"));
+            let registry = block.contains("# tunable:")
+                && block.contains("# published:")
+                && block.contains("# proof:");
+            (previous, registry)
         } else {
-            false
+            (false, false)
         };
-        if !same && !previous {
+        if !same && !previous && !registry {
             out.push((index + 1, key.to_string()));
         }
     }
