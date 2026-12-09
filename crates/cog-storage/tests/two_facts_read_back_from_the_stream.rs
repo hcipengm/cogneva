@@ -20,11 +20,20 @@ async fn a_definition_and_a_lease_read_back_from_the_stream() {
     let pool = schema_pool(&url, &schema).await;
     common::apply_migration_files(
         &pool,
+        // 事件表的整条迁移链，按编号顺序：补齐 124/128/143/144/150——写入口用的
+        // 信封列（agent_id 等）由 150 加，151 再把身份搬进不分区的那张表。
         &[
             "117_event_stream.up.sql",
             "119_event_payload_is_json.up.sql",
+            "124_event_payload_query_columns.up.sql",
+            "128_event_round_batch_is_text.up.sql",
             "129_event_envelope_position.up.sql",
             "130_event_session_id.up.sql",
+            "143_event_attribute_columns.up.sql",
+            "150_envelope_terminal_shape.up.sql",
+            // 151 建的是 `cogneva_event_identity`：事件写入口用它保证同一条事实
+            // 只落一次。少了它，append 直接报 "relation does not exist"。
+            "151_event_stream_partitioned.up.sql",
         ],
     )
     .await;
