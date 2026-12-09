@@ -138,17 +138,26 @@ RULES = {
     # The retained class a claim names is the class this chart creates, not a
     # second decision: one rename must move both or the claim points nowhere.
     "storage.retain": same_as("storage.localRetainClass.name"),
+    # The two transfer budgets ship the code's own defaults: the constants are
+    # the seed of a pacing reading, and the chart must not carry a second copy
+    # of it that can drift while the code's moves.
+    "securityGateway.gitMirror.stallSecs": const(
+        "crates/cog-gateway/src/git_mirror.rs", "DEFAULT_MIRROR_STALL_SECS"
+    ),
+    "securityGateway.gitMirror.timeoutSecs": const(
+        "crates/cog-gateway/src/git_mirror.rs", "DEFAULT_MIRROR_OP_TIMEOUT_SECS"
+    ),
 }
 
-CONST_RE = re.compile(r"^\s*(?:pub\s+)?const\s+{name}\s*:\s*[^=]+=\s*([^;]+);", re.M)
+CONST_RE = re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?const\s+([A-Za-z0-9_]+)\s*:\s*[^=]+=\s*([^;]+);", re.M)
 
 
 def read_const(path, name):
     text = Path(path).read_text()
-    match = CONST_RE.search(text.replace("\n", "\n"))
+    match = next((m for m in CONST_RE.finditer(text) if m.group(1) == name), None)
     if not match:
         raise SystemExit(f"{path}: no `const {name}` to project from")
-    raw = match.group(1).strip()
+    raw = match.group(2).strip()
     # Only literals this script can state without guessing: a string or number.
     if raw.startswith('"') and raw.endswith('"'):
         return raw[1:-1]

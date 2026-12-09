@@ -46,8 +46,13 @@ for path, rule in mod.RULES.items():
     except (KeyError, TypeError):
         bad.append(f"{path}: not in {values}")
         continue
-    if str(node) != str(rule[1]) and rule[0] == mod.FIXED:
-        bad.append(f"{path}: values has {node!r}, rule says {rule[1]!r}")
+    try:
+        projected = mod.value_of(rule)
+    except SystemExit as e:
+        bad.append(f"{path}: cannot project: {e}")
+        continue
+    if str(node) != str(projected):
+        bad.append(f"{path}: values has {node!r}, rule says {projected!r}")
 
 # 换输入 ⇒ 值跟着变：render 是规则的纯函数，改一条规则的值就改一行输出。
 tree = mod.build_tree()
