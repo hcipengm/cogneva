@@ -12,7 +12,6 @@ metadata:
     {{- include "cogneva.labels" . | nindent 4 }}
     app.kubernetes.io/component: security-gateway
 spec:
-  replicas: {{ .Values.securityGateway.replicas }}
   # No surge: every profile runs a single replica on a single node, so a surging
   # pod has nowhere to be scheduled and the rollout times out. Terminating the
   # old pod first frees its request, at the cost of a brief restart window.

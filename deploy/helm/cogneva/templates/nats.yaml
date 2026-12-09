@@ -30,7 +30,6 @@ metadata:
     app.kubernetes.io/name: nats
     app.kubernetes.io/component: event-bus
 spec:
-  replicas: {{ .Values.backends.nats.replicas }}
   strategy:
     type: Recreate
   selector:

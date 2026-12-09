@@ -447,22 +447,6 @@ shutdown:
   drainTeardownMarginMs: 15000
 
 gateway:
-  # 种子：运行时副本数跟着集群就绪节点数走（一节点一个、多节点两个——两个是
-  # 「任意一台可以不见」的最小集合，再多只是同一份凭证多存几份）。这个数只在
-  # 回路第一次读到节点数之前生效，之后由 `cogneva_workload_replicas` 发布实际值。
-  # tunable:
-  # why: Replicas are the number of failure domains that can be lost: one Ready node gets one replica, two or
-  # why: more get two. Two is the smallest set that survives any single node going away, and a third copy on
-  # why: a third node buys no new failure domain -- only another copy of the credential material. The
-  # why: workload-resources loop reads `/api/v1/nodes` every round, counts Ready nodes, and patches
-  # why: `/spec/replicas` on the Deployments carrying `cogneva.io/replica-policy: topology`; the seed applies
-  # why: only before the first round has read the cluster. The connection budget follows: the rendered
-  # why: `COGNEVA_PG_SHARING_PROCESSES` counts the worst-case replica count of every workload that shares the
-  # why: database, so a scale-out does not leave each process dividing the server's ceiling by a stale
-  # why: process count.
-  # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=REPLICAS_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-reflection/src/workload_resources.rs test=a_workload_replicas_follow_the_ready_node_count beat=the_replica_beat_counts_even_when_the_node_count_does_not_move evidence=replica_evaluations
-  replicas: 1
   # 主应用的五个端口。这五个数此前各写三到六遍：容器端口、Service、configmap 里的
   # env、files/cogneva.json（进程真正按它监听的那一份）、网络策略、ingress、
   # NOTES.txt 里的 port-forward。改一个端口要手工改七处，漏一处只在真流量上现形
@@ -589,18 +573,6 @@ gitIdentity:
 # 独立安全网关：代持全部敏感凭证，沙盒 Pod 零凭证
 securityGateway:
   enabled: true
-  # 种子：与主应用同一条副本律（就绪节点数，一到二）。运行时的值由
-  # `cogneva_workload_replicas` 发布。
-  # tunable:
-  # why: The same failure-domain law as the main gateway: one Ready node gets one replica, two or more get
-  # why: two, and the security gateway carries `cogneva.io/replica-policy: topology` so the
-  # why: workload-resources loop patches it from the live node count. The seed applies only until the first
-  # why: read. The rendered PostgreSQL sharing count budgets for the worst-case two replicas, so each
-  # why: credential-holding process divides the server's ceiling by the number of processes that can exist at
-  # why: once.
-  # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=REPLICAS_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-reflection/src/workload_resources.rs test=a_workload_replicas_follow_the_ready_node_count beat=the_replica_beat_counts_even_when_the_node_count_does_not_move evidence=replica_evaluations
-  replicas: 1
   # 网关的三个监听面，与容器里的端口名一一对应（名字不改，Service 的 targetPort
   # 按名字引用它们）。这三个数此前写满整棵 chart：容器端口、Service、网络策略的
   # 两侧放行、webhook Service，以及主应用与进化 Pod 里九个指向
@@ -921,15 +893,6 @@ workspaceFetch:
 # 自进化 worker（特权容器 = 文件系统沙盒边界；接 image-based 滚动更新后可关特权）
 evolution:
   enabled: true
-  # 自进化循环的轮询间隔：决定「主线动到被发现」的延迟，随部署节奏变，所以走
-  # values。一次构建 / 一次验证跑多久不再由墙决定——跑得慢不是停，停才是停，
-  # 判据是子进程还发不发进度（cog_core::progress），所以这里没有超时项。
-  # 一个进化 worker：它按 Hold 那把构建槽的锁干活，第二个副本争的是同一把锁，
-  # 收益是多一份排队而不是多一份吞吐。
-  # tunable:
-  # why: One evolution worker: a second copy would contend for the same build slot rather than add
-  # why: throughput, because the slot is the shared resource. Not a reading.
-  replicas: 1
   # tunable:
   # why: How often the self-evolution loop looks for new work. The beat is the larger of the configured seed
   # why: and the round that just ran: a round stacks probes and waits for their outcomes, so the interval the
@@ -1188,30 +1151,6 @@ sandboxExecutor:
   # why: The executor's one outward face: it holds no credentials, so its readings are all it publishes. An
   # why: address.
   metricsPort: 9090
-  # **承载量，不是拓扑。** 每副副本一块自己的卷（StatefulSet 的 volumeClaimTemplate），
-  # 客户端按 agent 把一条 lane 钉在一副副本上，所以「谁持有这棵树」由 lane 的归属回答，
-  # 不再由「只有一个副本」回答。加一副 = 多一块卷、多一份内存界、多一条编译队；副本之间
-  # 不共享状态，任何一副都能删了重来。执行器总承载量 = 每副副本的并发 × 这个数：每副的
-  # 并发由 `lane_sizing` 按内存界与磁盘界实测导出，这个数由队导出——workload-resources
-  # 回路问每副副本的 `GET /lane`，按「在跑 + 在等」除以单副位子数改 `spec.replicas`
-  # （对象的 `replica-policy: queue` 就是这条律的标记）。所以这份值是**安装时的种子**，
-  # 不是天花板：第一拍读到队之后，它由队回答。
-  # tunable:
-  # why: The number of executor replicas carries the sandbox's capacity, not its topology: each replica owns
-  # why: its own claim and a lane is pinned to one replica, so a second copy adds slots rather than splitting
-  # why: "who owns this worktree". The workload-resources loop asks every Ready executor pod for its own `GET
-  # why: /lane` -- how many lane slots it has, who holds them, who is waiting -- divides the lanes held plus
-  # why: the lanes waiting by the largest per-replica slot count any of them reported, and patches
-  # why: `spec.replicas` on the StatefulSet carrying `cogneva.io/replica-policy: queue`. Growth is immediate;
-  # why: a shrink is one replica per round, because taking four back the moment a burst ends turns every
-  # why: burst into a roll. The floor is one replica -- zero is this surface switched off, which
-  # why: `sandboxExecutor.enabled` owns. A round in which no replica answers has no target: the reading keeps
-  # why: the count in place under `source=seed`, and `cogneva_workload_replica_lane_readings` says how many
-  # why: replicas answered, so "nobody answered" and "nobody is waiting" are two different numbers on the
-  # why: page. This value is what the install starts from; from the first round on it follows the queue.
-  # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=REPLICAS_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-reflection/src/workload_resources.rs test=a_workload_replicas_follow_the_executor_queue beat=the_replica_beat_counts_even_when_the_node_count_does_not_move evidence=replica_evaluations
-  replicas: 1
   # 每副副本的卷：自有裸仓库 + 每任务工作树 + 共享 CARGO_TARGET_DIR，
   # 与进化侧卷物理分离，互不共享工作树。卷名 `<sandbox-data>-<sts 名>-<序号>`。
   # tunable:
@@ -1953,12 +1892,6 @@ claimStore:
 # 外部仓库形态改配 COGNEVA_GITOPS_REGISTRY（跨集群生产），可置 enabled:false。
 clusterRegistry:
   enabled: true
-  # 一个仓库：它缓存的是这一簇的镜像层，第二个副本写同一张卷只会让两层布局互相踩。
-  # tunable:
-  # why: One registry: it caches this cluster's image layers on one volume, and a second writer would
-  # why: interleave two layer layouts on it. Nothing measures push or pull pressure, so no loop moves this
-  # why: number.
-  replicas: 1
   image: registry:2
   # 仓库在集群内的服务端口：Service、containerPort、部署器拼的 Service DNS、以及
   # network-policy 里放行的那条都读这一个值。四处各写 5000 时，改一处就有一条路径
@@ -2234,12 +2167,6 @@ healthProbes:
 backends:
   postgres:
     enabled: true
-    # 一个实例。库是单写的，多副本要么是主从（要另一套切换机制，不在这里）要么是
-    # 两份互不相干的数据；声明成值是为了让「要不要两个」成为部署问题而不是改模板。
-    # tunable:
-    # why: One instance: the database is single-writer in this chart, so a second copy would be a second
-    # why: dataset rather than a replica. Failover is not configured here, and no reading moves this number.
-    replicas: 1
     # 库的服务端口。写在这里而不是各清单各写一遍：DSN 分散在四个工作负载的 env、
     # Service、容器端口与网络策略里，五处各写一个数时，改端口的那个部署会得到
     # "连接被拒"与"策略丢包"两种都读起来像宕机的症状。
@@ -2395,12 +2322,6 @@ backends:
         memory: 256Mi
   redis:
     enabled: true
-    # 一个实例，且它的名字 redis-0 写进了几处 DSN：多副本要连的是一组哨兵或
-    # 一个 Cluster，不是把这个数改大。
-    # tunable:
-    # why: One instance, and its name redis-0 is written into several DSNs. A second copy needs sentinels or
-    # why: cluster mode, which this chart does not configure; no reading moves this number.
-    replicas: 1
     # 服务端口。它同时出现在容器端口、Service、网络策略与三个 DSN（主应用、进化、
     # 安全网关）里；分成四份写就是四次机会让其中一处先动。
     # tunable:
@@ -2632,11 +2553,6 @@ backends:
           memory: 64Mi
   qdrant:
     enabled: true
-    # 一个实例。分片与副本要另配集群模式，这个数不是那条路。
-    # tunable:
-    # why: One instance: sharding and replication are a cluster mode this chart does not configure, and nothing
-    # why: measures vector-store load.
-    replicas: 1
     image: qdrant/qdrant:v1.13.4
     # REST 与 gRPC 两个面：REST 是主应用与备份用的那个，gRPC 只给批量写入，
     # 两者端口由 qdrant 自己定义、由 chart 声明，所以两个都在这里，不各写一份。
@@ -2699,12 +2615,6 @@ backends:
         memory: 4Gi
   nats:
     enabled: true
-    # 单节点总线：消息是进程间投递用的，不靠它做持久化队列，多副本要的是集群
-    # 路由与流复制，不是把这个数加一。
-    # tunable:
-    # why: One instance: the bus carries process-to-process messages rather than a durable queue, so a second
-    # why: node needs cluster routing and stream replication. Not a reading.
-    replicas: 1
     image: nats:2.10-alpine
     # 客户端端口（进程间投递走它）与监控端口（/varz 一类的运维读数）。
     # tunable:
@@ -2766,11 +2676,6 @@ backends:
         memory: 1Gi
   meilisearch:
     enabled: true
-    # 一个实例：索引来自共享库的投影，多个副本要各自灌一遍同一份索引。
-    # tunable:
-    # why: One instance: the index is a projection of the shared database, so a second copy would ingest the
-    # why: same rows again. Nothing measures query load on this store, so no loop moves this number.
-    replicas: 1
     image: getmeili/meilisearch:v1.10.3
     # HTTP 端口：主应用的 wiki 检索与进化 Pod 的启动健康检查都按它取地址。
     # tunable:
@@ -2834,12 +2739,6 @@ backends:
   # 指向外部 S3 兼容端点（MinIO / 云对象存储，代码路径相同）。
   seaweedfs:
     enabled: true
-    # 一个实例：master、volume、filer、s3 四个进程同 Pod，多副本要的是它们各自
-    # 的集群部署，不是把这个数加一。
-    # tunable:
-    # why: One instance: master, volume, filer and S3 run in one pod, and scaling them is a cluster deployment
-    # why: of those roles rather than a replica count. Not a reading.
-    replicas: 1
     image: chrislusf/seaweedfs:3.71
     # 四个进程同 Pod，四个端口各是一个面：master 管卷的分配，volume 存实际对象，
     # filer 是带目录结构的视图，s3 是主应用读写 Raw 层走的那一个。它们必须与
@@ -3317,11 +3216,6 @@ webSearch:
   # 代价是额度与公众共用——它恰好会在最需要一条后备的时候被限流。
   fallbackBase: "http://cogneva-security-gateway:8081/search-fallback"
   image: docker.io/searxng/searxng:2026.9.8-3fdc6d753
-  # tunable:
-  # why: One in-cluster instance answers every agent's web_search call. A second replica would add capacity
-  # why: that nothing measures: the call path caps how many results it reads, and no reading of queue depth
-  # why: or query latency is fed back into this number. A deployment that runs it hot raises this by hand.
-  replicas: 1
   resources:
     requests:
       # tunable:
@@ -3385,11 +3279,6 @@ webFetch:
   # enabled=true 且 base 为空时从 port 与 Service 名派生，理由同 webSearch.base。
   base: ""
   image: docker.io/unclecode/crawl4ai:0.7.4
-  # tunable:
-  # why: One instance renders every page web_fetch asks for. A second replica would add capacity nothing
-  # why: measures: the tool renders one page per call and no reading of render queue depth or page latency is
-  # why: fed back into this number. A deployment that runs it hot raises this by hand.
-  replicas: 1
   # Chromium 把共享内存当工作区用：默认的 64MiB /dev/shm 在中等页面上就会让
   # 渲染进程崩掉，而崩掉的表现是抓取超时，不是「这一页读不了」。一个页面的
   # 内存峰值 = 浏览器 + 这份 shm，limits 因此要比 shm 多出一份浏览器峰值。

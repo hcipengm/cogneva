@@ -27,7 +27,6 @@ metadata:
     app.kubernetes.io/name: qdrant
     app.kubernetes.io/component: vector-db
 spec:
-  replicas: {{ .Values.backends.qdrant.replicas }}
   strategy:
     type: Recreate
   selector:

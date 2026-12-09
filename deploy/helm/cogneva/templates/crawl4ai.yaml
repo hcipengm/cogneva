@@ -23,7 +23,6 @@ metadata:
     app.kubernetes.io/name: crawl4ai
     app.kubernetes.io/component: fetch
 spec:
-  replicas: {{ .Values.webFetch.replicas }}
   selector:
     matchLabels:
       app.kubernetes.io/name: crawl4ai

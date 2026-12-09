@@ -10,7 +10,6 @@ metadata:
     app.kubernetes.io/component: message-queue
 spec:
   serviceName: redis
-  replicas: {{ .Values.backends.redis.replicas }}
   selector:
     matchLabels:
       app.kubernetes.io/name: redis

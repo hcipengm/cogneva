@@ -9,7 +9,6 @@ metadata:
     app.kubernetes.io/component: database
 spec:
   serviceName: postgres
-  replicas: {{ .Values.backends.postgres.replicas }}
   selector:
     matchLabels:
       app.kubernetes.io/name: postgres
