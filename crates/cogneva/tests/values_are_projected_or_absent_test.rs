@@ -31,29 +31,61 @@ fn is_leaf(line: &str) -> Option<&str> {
 }
 
 /// 一份 values 文本里没有来源的叶子：(行号, key)。
-pub fn untagged_leaves(text: &str) -> Vec<(usize, String)> {
+///
+/// `sourced` 是投影器登记过的完整路径：一个由 `project-values.py` 生成的叶子
+/// 不需要在文件里再写一遍来源——生成器本身就是它的来源。
+pub fn untagged_leaves(text: &str, sourced: &[String]) -> Vec<(usize, String)> {
     let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
+    let mut stack: Vec<(usize, String)> = Vec::new();
     for (index, line) in lines.iter().enumerate() {
-        let Some(key) = is_leaf(line) else { continue };
-        let same = line.contains("# derived:") || line.contains("# fixed:");
-        let (previous, registry) = if index > 0 {
-            // The comment block directly above the leaf, if it is one.
-            let mut first = index;
-            while first > 0 && lines[first - 1].trim_start().starts_with('#') {
-                first -= 1;
-            }
-            let block = lines[first..index].join("\n");
-            let previous = lines[index - 1].trim();
-            let previous = previous.starts_with('#')
-                && (previous.contains("derived:") || previous.contains("fixed:"));
-            let registry = block.contains("# tunable:")
-                && block.contains("# published:")
-                && block.contains("# proof:");
-            (previous, registry)
-        } else {
-            (false, false)
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = line.len() - trimmed.len();
+        if trimmed.starts_with('#') || trimmed.starts_with('-') {
+            continue;
+        }
+        let Some((key, rest)) = trimmed.split_once(':') else {
+            continue;
         };
+        if key.is_empty() || key.contains(' ') {
+            continue;
+        }
+        while stack.last().is_some_and(|(at, _)| *at >= indent) {
+            stack.pop();
+        }
+        stack.push((indent, key.to_string()));
+        let value = rest.trim();
+        if value.is_empty() {
+            continue; // a map/sequence header, not a leaf
+        }
+        let path = stack
+            .iter()
+            .map(|(_, key)| key.as_str())
+            .collect::<Vec<_>>()
+            .join(".");
+        if sourced.iter().any(|p| p == &path) {
+            continue;
+        }
+        let same = line.contains("# derived:") || line.contains("# fixed:");
+        let mut first = index;
+        while first > 0 && lines[first - 1].trim_start().starts_with('#') {
+            first -= 1;
+        }
+        let block = lines[first..index].join("\n");
+        let previous = if index > 0 {
+            let prev = lines[index - 1].trim();
+            prev.starts_with('#') && (prev.contains("derived:") || prev.contains("fixed:"))
+        } else {
+            false
+        };
+        // The repository's own registry: a tunable block that names a published
+        // reading and its proof carries the same evidence as the derived tag.
+        let registry = block.contains("# tunable:")
+            && block.contains("# published:")
+            && block.contains("# proof:");
         if !same && !previous && !registry {
             out.push((index + 1, key.to_string()));
         }
@@ -69,7 +101,7 @@ image:
 # derived: cogneva_release_tag — a_tag_follows_the_release
   digest: \"sha256:x\"\n\
 replicas: 3\n";
-    let untagged = untagged_leaves(fixture);
+    let untagged = untagged_leaves(fixture, &[]);
     let keys: Vec<&str> = untagged.iter().map(|(_, key)| key.as_str()).collect();
     assert_eq!(keys, vec!["tag", "replicas"], "{untagged:?}");
     assert_eq!(untagged[0].0, 2);
@@ -80,7 +112,21 @@ fn the_values_file_has_no_leaf_without_a_reading() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let path = root.join("deploy/helm/cogneva/values.yaml");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let untagged = untagged_leaves(&text);
+    let sources = std::process::Command::new("python3")
+        .arg(root.join("deploy/scripts/project-values.py"))
+        .arg("--sources")
+        .output()
+        .expect("the values projector runs");
+    assert!(
+        sources.status.success(),
+        "project-values.py --sources failed: {}",
+        String::from_utf8_lossy(&sources.stderr)
+    );
+    let sourced: Vec<String> = String::from_utf8_lossy(&sources.stdout)
+        .lines()
+        .filter_map(|line| line.split_once('\t').map(|(path, _)| path.to_string()))
+        .collect();
+    let untagged = untagged_leaves(&text, &sourced);
     assert!(
         untagged.is_empty(),
         "values.yaml 里有 {} 个叶子没有来源（默认删：由读数投影，或删掉）。前 20 条：\n{}",
