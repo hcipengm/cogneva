@@ -255,28 +255,20 @@ pub const MAINLINE_CI_HOLD_ACTIVE: ReadingSpec = ReadingSpec {
     produced_by: "crates/cog-reflection/src/mainline_deployer.rs",
 };
 
-/// How long the oldest change has been blocked by the model pool.
-///
-/// The chain's second joint. A change that cannot call a model never becomes a
-/// build, so this age grows while every worker is idle and every queue looks
-/// busy. The bound is the one the `change_pool_block_stranded` rule already
-/// carries, for the same reason as above.
-///
-/// The count beside it is not a second reading on purpose: the number of
-/// blocked rows says how wide the jam is, and the age says whether it is moving.
-/// Only the second one is a decision, and a row showing four thousand blocked
-/// changes with no threshold would read "正常" while the pipeline is stopped.
-pub const CHANGE_POOL_BLOCKED_OLDEST: ReadingSpec = ReadingSpec {
-    id: "change_pool_blocked_oldest_seconds",
-    title: "被模型池挡住的最老变更",
+
+
+/// When the upstream says its quota window resets, as a unix instant.
+pub const LLM_UPSTREAM_QUOTA_RESET: ReadingSpec = ReadingSpec {
+    id: "llm_upstream_quota_reset_unix",
+    title: "上游额度窗口重置时刻",
     group: ReadingGroup::Delivery,
-    query: "max(cogneva_change_dispatch_pool_blocked_oldest_seconds)",
-    unit: "秒",
+    query: "max(llm_upstream_quota_reset_unix)",
+    unit: "unix",
     warn: None,
-    crit: Some(1800.0),
-    higher_is_worse: true,
-    series: "cogneva_change_dispatch_pool_blocked_oldest_seconds",
-    produced_by: "crates/cog-orchestrator/src/change_ledger.rs",
+    crit: None,
+    higher_is_worse: false,
+    series: "llm_upstream_quota_reset_unix",
+    produced_by: "crates/cog-gateway/src/security_gateway.rs",
 };
 
 /// How many model upstreams the pool reports healthy.
@@ -1014,12 +1006,12 @@ pub const CHANGE_QUEUE_JAM: ReadingSpec = ReadingSpec {
     id: "change_queue_jam",
     title: "变更队列卡住的行与原因",
     group: ReadingGroup::Delivery,
-    query: "max(cogneva_change_dispatch_pool_blocked_rows) or on() max(cogneva_change_block_census) or on() max(cogneva_change_ledger_remeasure_pending) or on() max(cogneva_change_write_windows)",
+    query: "max(cogneva_change_dispatch_readouts{readout=\"change_ledger_pending\"}) or on() max(cogneva_change_block_census) or on() max(cogneva_change_ledger_remeasure_pending) or on() max(cogneva_change_write_windows)",
     unit: "行",
     warn: None,
     crit: None,
     higher_is_worse: true,
-    series: "cogneva_change_dispatch_pool_blocked_rows / cogneva_change_block_census / cogneva_change_ledger_remeasure_pending / cogneva_change_write_windows",
+    series: "cogneva_change_dispatch_readouts / cogneva_change_block_census / cogneva_change_ledger_remeasure_pending / cogneva_change_write_windows",
     produced_by: "crates/cog-orchestrator/src/change_ledger.rs",
 };
 
@@ -1451,7 +1443,7 @@ pub const READINGS: [&ReadingSpec; 70] = [
     &MAINLINE_CI_HOLD,
     &MAINLINE_CI_HOLD_UNOWNED,
     &MAINLINE_CI_HOLD_ACTIVE,
-    &CHANGE_POOL_BLOCKED_OLDEST,
+    &LLM_UPSTREAM_QUOTA_RESET,
     &LLM_UPSTREAMS_HEALTHY,
     &BUILD_CACHE_OVER_CAP,
     &DISCOVERY_PROBES_UNANSWERED,
@@ -1880,15 +1872,6 @@ mod tests {
             verdict_of(&MAINLINE_CI_HOLD, Some(14400.0)),
             ReadingVerdict::Critical
         );
-        // 被挡住的最老变更只有一个界：等不到半小时就只是等着。
-        assert_eq!(
-            verdict_of(&CHANGE_POOL_BLOCKED_OLDEST, Some(1799.0)),
-            ReadingVerdict::Ok
-        );
-        assert_eq!(
-            verdict_of(&CHANGE_POOL_BLOCKED_OLDEST, Some(1800.0)),
-            ReadingVerdict::Critical
-        );
         // 可用上游越少越坏：0 个是什么也调不到，1 个是没有任何冗余。
         assert_eq!(
             verdict_of(&LLM_UPSTREAMS_HEALTHY, Some(0.0)),
@@ -1905,8 +1888,7 @@ mod tests {
         // 问不到不是 0：没有样本时三条都必须说「不知道」，而不是「没问题」。
         for spec in [
             &MAINLINE_CI_HOLD,
-            &CHANGE_POOL_BLOCKED_OLDEST,
-            &LLM_UPSTREAMS_HEALTHY,
+                    &LLM_UPSTREAMS_HEALTHY,
         ] {
             assert_eq!(
                 verdict_of(spec, None),

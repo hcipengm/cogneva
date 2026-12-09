@@ -45,7 +45,7 @@ mod common;
 
 #[test]
 fn no_dispatch_path_sizes_the_generation_batch() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = crate::common::routes::repo_root();
     let mut files = Vec::new();
     for entry in std::fs::read_dir(root.join("crates"))
         .expect("crates")

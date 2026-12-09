@@ -112,57 +112,12 @@ rows:
       evidence: outcome_count
 
   # --- optional backends ------------------------------------------------------
-  - key: backends.meilisearch.replicas
-    source: fixed
-    why: >-
-      One instance: the index is a projection of the shared database, so a
-      second copy would ingest the same rows again. Nothing measures query
-      load on this store, so no loop moves this number.
-
-  - key: backends.postgres.maxConnections
-    source: fixed
-    why: >-
-      这一格是 PostgreSQL 服务端自己的上限，不是本平台施加给工作的界：它的唯一作用
-      是当分母，让存储插件按「同时在跑的进程数 × 每进程池数」分出每一池的额度。
-      今天的值来自一次实测（滚动期间 pg_stat_activity 到 100 就打满，新 Pod 连建表
-      都连不上），取峰值的一倍以盖住新旧两代同时在池里。它**还没有闭环**：闭环的
-      输入是「同时在跑的最大进程数」，那是一条进程普查读数，尚未接进这一格的计算，
-      所以现在标 fixed 而不是 derived——等那条读数接上，这一行改成 derived 并补一条
-      「换输入 ⇒ 值跟着变」的证明。
-
-  - key: backends.postgres.replicas
-    source: fixed
-    why: >-
-      One instance: the database is single-writer in this chart, so a second
-      copy would be a second dataset rather than a replica. Failover is not
-      configured here, and no reading moves this number.
-
-  - key: backends.redis.replicas
-    source: fixed
-    why: >-
-      One instance, and its name redis-0 is written into several DSNs. A
-      second copy needs sentinels or cluster mode, which this chart does not
-      configure; no reading moves this number.
-
-  - key: backends.qdrant.replicas
-    source: fixed
-    why: >-
-      One instance: sharding and replication are a cluster mode this chart
-      does not configure, and nothing measures vector-store load.
-
   - key: backends.nats.replicas
     source: fixed
     why: >-
       One instance: the bus carries process-to-process messages rather than a
       durable queue, so a second node needs cluster routing and stream
       replication. Not a reading.
-
-  - key: backends.seaweedfs.replicas
-    source: fixed
-    why: >-
-      One instance: master, volume, filer and S3 run in one pod, and scaling
-      them is a cluster deployment of those roles rather than a replica
-      count. Not a reading.
 
   - key: backends.meilisearch.storage
     source: derived
@@ -955,27 +910,6 @@ rows:
       test: a_request_follows_the_measured_draw
       beat: the_evaluation_counter_keeps_time_when_the_target_does_not_move
       evidence: evaluations
-  - key: backends.redis.infoExporter.intervalSeconds
-    source: fixed
-    why: >-
-      The scrape cadence agreement, not a measured size: a scraped reading only
-      has to be newer than the scrape interval to be a reading at all, and the
-      monitoring stack scrapes at 30 s. A faster poll returns the same INFO reply;
-      a slower one makes two consecutive scrapes carry the same sample. The value
-      is published as cogneva_redis_info_interval_seconds, so the staleness rule
-      derives its bound from it instead of holding a second copy that can drift.
-  - key: backends.redis.infoExporter.walScanIntervalSeconds
-    source: fixed
-    why: >-
-      A cost agreement with the store it reads: the census is one full keyspace
-      walk with an LLEN per matching key, so it runs on its own slower clock
-      rather than with every INFO. Five minutes is far slower than the cap it
-      watches -- the longest log moves one append at a time -- so "is the cap
-      holding" is answered well before a log can grow from the cap to twice it.
-      The poller is a shell loop inside the redis image and dies with the Pod, so
-      no process survives to measure its own pass and feed it back; the value is
-      published as cogneva_redis_wal_scan_interval_seconds so a staleness rule
-      reads the configured cadence instead of a second copy of it.
   - key: backends.redis.infoExporter.resources.requests.cpu
     source: derived
     why: >-
@@ -1163,43 +1097,6 @@ rows:
       test: a_claim_target_follows_the_measured_used_bytes
       beat: a_beat_whose_target_does_not_move_still_counts
       evidence: outcome_count
-  - key: backup.keepCount
-    source: derived
-    why: >-
-      How many packages the volume keeps. Every backup run recomputes it from
-      the volume's capacity (statvfs) divided by the measured sizes of the
-      packages already on it, newest first; the newest package is kept even when
-      it alone exceeds the volume. The declared 7 is only the seed for a run that
-      cannot measure -- no package yet, or a volume that will not answer. The
-      number the run actually used is written to its ledger row as
-      `keep_target`, beside `kept`, and the backup-runs loop publishes that pair
-      as `BACKUP_RUN_READINGS{readout="keep_target"}` and `{readout="kept"}`, so
-      the value in force and the pass that used it are both readable.
-    published:
-      owner: crates/cogneva/src/backup.rs
-      file: crates/cog-orchestrator/src/backup_runs.rs
-      metric: BACKUP_RUN_READINGS
-      label: readout
-      cadence: periodic
-    proof:
-      file: crates/cogneva/src/backup.rs
-      test: the_keep_count_follows_the_volume_and_the_measured_package_size
-      beat: the_keep_beat_is_the_newest_run_finishing_even_when_the_count_stands
-      evidence: latest_finish_age_seconds
-
-  - key: backup.runDeadlineSeconds
-    source: fixed
-    why: >-
-      A bookkeeping horizon, not a bound on anything: the container's liveness is
-      judged by its progress probe, and this number is written into the row it
-      opens so a row left open by a killed run can later be concluded abandoned.
-      Each row carries the number it was opened under, so a conclusion about
-      yesterday is judged by yesterday's agreement rather than by today's setting.
-      It is also an operand of the static 26-hour alert bound (schedule +
-      startingDeadlineSeconds + this allowance), computed from the chart at render
-      time; a value that moved at runtime would silently decouple those rules from
-      the runs they watch.
-
   - key: backup.startingDeadlineSeconds
     source: fixed
     why: >-
@@ -1536,13 +1433,6 @@ rows:
       evidence: evaluations
 
   # --- in-cluster registry ----------------------------------------------------
-  - key: clusterRegistry.replicas
-    source: fixed
-    why: >-
-      One registry: it caches this cluster's image layers on one volume, and a
-      second writer would interleave two layer layouts on it. Nothing measures
-      push or pull pressure, so no loop moves this number.
-
   - key: clusterRegistry.port
     source: fixed
     why: >-
@@ -1787,13 +1677,6 @@ rows:
       test: cargo_jobs_follow_the_measured_cores_and_build_demand
       beat: the_cargo_width_is_recomputed_every_window_and_published
       evidence: BUILD_GATE_CARGO_JOBS_EVALUATIONS_TOTAL
-
-  - key: evolution.replicas
-    source: fixed
-    why: >-
-      One evolution worker: a second copy would contend for the same build
-      slot rather than add throughput, because the slot is the shared
-      resource. Not a reading.
 
   - key: evolution.pollIntervalSecs
     source: derived
@@ -2112,33 +1995,6 @@ rows:
       evidence: cap_evaluations
 
   # --- main application -------------------------------------------------------
-  - key: gateway.replicas
-    source: derived
-    why: >-
-      Replicas are the number of failure domains that can be lost: one Ready
-      node gets one replica, two or more get two. Two is the smallest set that
-      survives any single node going away, and a third copy on a third node
-      buys no new failure domain -- only another copy of the credential
-      material. The workload-resources loop reads `/api/v1/nodes` every round,
-      counts Ready nodes, and patches `/spec/replicas` on the Deployments
-      carrying `cogneva.io/replica-policy: topology`; the seed applies only
-      before the first round has read the cluster.
-      The connection budget follows: the rendered
-      `COGNEVA_PG_SHARING_PROCESSES` counts the worst-case replica count of
-      every workload that shares the database, so a scale-out does not leave
-      each process dividing the server's ceiling by a stale process count.
-    published:
-      owner: crates/cog-reflection/src/workload_resources.rs
-      file: crates/cog-reflection/src/workload_resources.rs
-      metric: REPLICAS_METRIC
-      label: source
-      cadence: periodic
-    proof:
-      file: crates/cog-reflection/src/workload_resources.rs
-      test: a_workload_replicas_follow_the_ready_node_count
-      beat: the_replica_beat_counts_even_when_the_node_count_does_not_move
-      evidence: replica_evaluations
-
   - key: gateway.resources.requests.cpu
     source: derived
     why: >-
@@ -2552,21 +2408,6 @@ rows:
       test: the_question_plan_follows_the_answered_question_and_the_beat_counts
       beat: the_question_plan_follows_the_answered_question_and_the_beat_counts
       evidence: ASSIST_PLAN_EVALUATIONS_METRIC
-
-  - key: hostDocuments.maxPlanBytes
-    source: fixed
-    why: >-
-      A plan is staged for approval and has to be legible in one sitting, so it
-      shares the single-read order of magnitude rather than tracking storage. It
-      is an interface bound, not a capacity dial.
-
-  - key: hostDocuments.maxReadBytes
-    source: fixed
-    why: >-
-      The largest single read. Deliberately not tied to the audited channel's
-      body bound: that one limits how much text leaves through a model, this one
-      limits bytes read into memory at once. The two being close is a
-      coincidence, and tying them would drag one side when the other moves.
 
   - key: hostDocuments.maxWriteBytes
     source: fixed
@@ -3670,69 +3511,6 @@ rows:
       The observability channel's port, deliberately separate from the proxy
       ports because those inject upstream credentials. An address.
 
-  - key: securityGateway.replicas
-    source: derived
-    why: >-
-      The same failure-domain law as the main gateway: one Ready node gets one
-      replica, two or more get two, and the security gateway carries
-      `cogneva.io/replica-policy: topology` so the workload-resources loop
-      patches it from the live node count. The seed applies only until the
-      first read. The rendered PostgreSQL sharing count budgets for the
-      worst-case two replicas, so each credential-holding process divides the
-      server's ceiling by the number of processes that can exist at once.
-    published:
-      owner: crates/cog-reflection/src/workload_resources.rs
-      file: crates/cog-reflection/src/workload_resources.rs
-      metric: REPLICAS_METRIC
-      label: source
-      cadence: periodic
-    proof:
-      file: crates/cog-reflection/src/workload_resources.rs
-      test: a_workload_replicas_follow_the_ready_node_count
-      beat: the_replica_beat_counts_even_when_the_node_count_does_not_move
-      evidence: replica_evaluations
-
-  - key: securityGateway.gitMirror.stallSecs
-    source: derived
-    why: >-
-      How long the SSH fallback may produce no output before the transfer is
-      declared dead. The window starts at the seed, floored by a structural
-      minimum, and each successful transfer feeds its longest measured silence
-      back through a tail window: a link that talks in bursts widens the next
-      window, so a slow-but-alive clone is not killed. Published on the gateway's
-      metrics with its evaluation count.
-    published:
-      owner: crates/cog-gateway/src/git_mirror.rs
-      file: crates/cog-core/src/pacing.rs
-      metric: TARGET_METRIC
-      label: source
-      cadence: periodic
-    proof:
-      file: crates/cog-gateway/src/git_mirror.rs
-      test: a_measured_silence_widens_the_window_the_next_transfer_is_judged_by
-      beat: a_measured_silence_widens_the_window_the_next_transfer_is_judged_by
-      evidence: evaluations
-
-  - key: securityGateway.gitMirror.timeoutSecs
-    source: derived
-    why: >-
-      The total bound on one clone/fetch/push, for the case that keeps emitting
-      progress and never finishes. The expectation follows the measured total
-      duration of successful transfers (tail times factor) from the seed, so it
-      moves with the repository and the link instead of with a human reading of
-      one clone.
-    published:
-      owner: crates/cog-gateway/src/git_mirror.rs
-      file: crates/cog-core/src/pacing.rs
-      metric: TARGET_METRIC
-      label: source
-      cadence: periodic
-    proof:
-      file: crates/cog-gateway/src/git_mirror.rs
-      test: a_measured_silence_widens_the_window_the_next_transfer_is_judged_by
-      beat: a_measured_silence_widens_the_window_the_next_transfer_is_judged_by
-      evidence: evaluations
-
   - key: securityGateway.gitMirror.storage
     source: derived
     why: >-
@@ -3867,15 +3645,6 @@ rows:
       the same transfer is judged the same way on either path.
 
   # --- web search (SearXNG) ---------------------------------------------------
-  - key: webSearch.replicas
-    source: fixed
-    why: >-
-      One in-cluster instance answers every agent's web_search call. A second
-      replica would add capacity that nothing measures: the call path caps how
-      many results it reads, and no reading of queue depth or query latency is
-      fed back into this number. A deployment that runs it hot raises this by
-      hand.
-
   - key: webSearch.resources.requests.cpu
     source: derived
     why: >-
@@ -3965,14 +3734,6 @@ rows:
       evidence: evaluations
 
   # --- 网页抓取（渲染后端，Crawl4AI）------------------------------------------
-  - key: webFetch.replicas
-    source: fixed
-    why: >-
-      One instance renders every page web_fetch asks for. A second replica would
-      add capacity nothing measures: the tool renders one page per call and no
-      reading of render queue depth or page latency is fed back into this number.
-      A deployment that runs it hot raises this by hand.
-
   - key: webFetch.shmSize
     source: derived
     why: >-
@@ -4284,17 +4045,6 @@ rows:
     why: >-
       The render backend's port, read the same way as webSearch.port. An
       address.
-
-  - key: ingress.proxyTimeoutSecs
-    source: fixed
-    why: >-
-      nginx's proxy-read/send-timeout is a protocol parameter at the edge: how
-      long an idle proxied connection may stay open. The WebSocket face and the
-      live event stream are idle between frames by design, and nginx's 60 s
-      default severs them in a way the browser reports only as a reconnect. The
-      gateway cannot tell the ingress how long its connections live -- the ingress
-      is the one holding them -- so the value is the edge's own contract, set
-      above any legitimate idle gap.
 
   - key: observability.eventLog.maxRows
     source: derived

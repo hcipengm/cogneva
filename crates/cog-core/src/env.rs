@@ -129,6 +129,8 @@ pub const CONTRIBUTION_OAUTH_REFRESH_THRESHOLD_SECS: &str =
 /// The repository the GitOps side clones: the gateway serves it as the project
 /// repo, the puller reads it as its source of truth.
 pub const GITOPS_REPO_URL: &str = "COGNEVA_GITOPS_REPO_URL";
+pub const REDIS_SENTINELS: &str = "COGNEVA_REDIS_SENTINELS";
+pub const REDIS_MASTER_NAME: &str = "COGNEVA_REDIS_MASTER_NAME";
 
 /// The secret the platform's own webhook callers sign with.
 ///

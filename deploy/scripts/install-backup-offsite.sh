@@ -47,7 +47,7 @@ value_of() { # <values.yaml 里的叶子名> -> 去引号、去行尾注释的�
 [ -f "$VALUES" ] || die "读不到 ${VALUES}：推的时点是从它算的，缺了就不猜"
 schedule="$(value_of schedule)"
 tz="$(value_of timeZone)"
-run_deadline="$(value_of runDeadlineSeconds)"
+run_deadline="$(sed -n 's/^const DEFAULT_RUN_DEADLINE_SECONDS: i32 = \([0-9]*\);$/\1/p' "${REPO_ROOT}/crates/cogneva/src/backup.rs")"
 start_deadline="$(value_of startingDeadlineSeconds)"
 for pair in "schedule=$schedule" "timeZone=$tz" \
             "runDeadlineSeconds=$run_deadline" "startingDeadlineSeconds=$start_deadline"; do

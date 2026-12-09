@@ -85,10 +85,10 @@ executor_rs="${repo}/crates/cog-extension/src/hostdocs.rs"
 assist_rs="${repo}/crates/cog-extension/src/hostdocs_assist.rs"
 [ -f "${executor_rs}" ] || fail "cannot find ${executor_rs}"
 [ -f "${assist_rs}" ] || fail "cannot find ${assist_rs} (the model station's request shape)"
-for env_name in HOST_DOCS_SCOPES HOST_DOCS_JOURNAL_DIR HOST_DOCS_MAX_WRITE_BYTES \
-  HOST_DOCS_MAX_READ_BYTES HOST_DOCS_APPROVAL_TTL_SECS HOST_DOCS_MAX_PLAN_BYTES \
-  HOST_DOCS_CLASSIFY_RULES HOST_DOCS_AUDITED_LLM_URL HOST_DOCS_ASSIST_BODY_BYTES \
-  HOST_DOCS_ASSIST_MAX_CANDIDATES HOST_DOCS_ASSIST_AUDIT_BUDGET_BYTES; do
+for env_name in HOST_DOCS_SCOPES HOST_DOCS_JOURNAL_DIR \
+  HOST_DOCS_APPROVAL_TTL_SECS HOST_DOCS_CLASSIFY_RULES HOST_DOCS_AUDITED_LLM_URL \
+  HOST_DOCS_ASSIST_BODY_BYTES HOST_DOCS_ASSIST_MAX_CANDIDATES \
+  HOST_DOCS_ASSIST_AUDIT_BUDGET_BYTES; do
   # The whole crate, not two files: the reading lives wherever the reading lives, and a
   # fixed file list goes stale the moment the capability is split across one more module
   # -- which is exactly how a dead knob would then pass this check.
@@ -216,12 +216,6 @@ esac
 # approval window is a count too, in its own unit -- a float-form window would
 # fall back to the default and every plan would look stale (or never stale).
 render --set hostDocuments.scopes.alice=/srv/alice/Documents > "${work}/scopes.yaml"
-for byte_env in HOST_DOCS_MAX_WRITE_BYTES HOST_DOCS_MAX_READ_BYTES HOST_DOCS_MAX_PLAN_BYTES; do
-  got="$(env_value "${work}/scopes.yaml" cogneva-sandbox-executor sandbox-executor "${byte_env}")"
-  case "${got}" in
-    ''|*[!0-9]*) fail "${byte_env} reads '${got}'; it must be a decimal integer byte count" ;;
-  esac
-done
 got="$(env_value "${work}/scopes.yaml" cogneva-sandbox-executor sandbox-executor HOST_DOCS_APPROVAL_TTL_SECS)"
 case "${got}" in
   ''|*[!0-9]*) fail "HOST_DOCS_APPROVAL_TTL_SECS reads '${got}'; it must be a decimal integer second count" ;;

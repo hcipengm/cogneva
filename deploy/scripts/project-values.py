@@ -709,9 +709,6 @@ RULES = {
     # Job-controller and kubelet contract fields: the numbers differ from the
     # platform defaults because they are operands of this deployment's alert
     # bound and drain arithmetic, not because someone preferred them.
-    "backup.runDeadlineSeconds": const(
-        "crates/cogneva/src/backup.rs", "DEFAULT_RUN_DEADLINE_SECONDS"
-    ),
     "backup.startingDeadlineSeconds": fixed(
         "1800",
         "operand of the 26-hour missed-run alert bound (schedule + window)",
@@ -955,7 +952,11 @@ def unmapped(values_path):
             continue
         if not is_quantity(value):
             continue
-        if "# derived:" in line or "# fixed:" in line:
+        same = "# derived:" in line or "# fixed:" in line
+        previous = index > 0 and lines[index - 1].lstrip().startswith("#") and (
+            "derived:" in lines[index - 1] or "fixed:" in lines[index - 1]
+        )
+        if same or previous:
             continue
         first = index
         while first > 0 and lines[first - 1].strip().startswith("#"):

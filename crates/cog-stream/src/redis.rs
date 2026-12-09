@@ -293,7 +293,7 @@ async fn connect_with(
 
 /// The budget from the environment: this backend's ordinary connection is not a
 /// blocking one, so it takes the defaults as read.
-async fn connect(client: &redis::Client) -> SFResult<ConnectionManager> {
+pub(crate) async fn connect(client: &redis::Client) -> SFResult<ConnectionManager> {
     connect_with(client, RedisConnectBudget::from_env()).await
 }
 
