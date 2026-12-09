@@ -706,6 +706,44 @@ RULES = {
     "contribution.giteeOauthRedirectUri": fixed(
         'https://hcipengm.github.io/cogneva/oauth-callback.html', "the OAuth redirect the registered app carries", "contribution UI",
     ),
+    # Job-controller and kubelet contract fields: the numbers differ from the
+    # platform defaults because they are operands of this deployment's alert
+    # bound and drain arithmetic, not because someone preferred them.
+    "backup.startingDeadlineSeconds": fixed(
+        "1800",
+        "operand of the 26-hour missed-run alert bound (schedule + window)",
+        "templates/backup.yaml",
+    ),
+    "backup.successfulJobsHistoryLimit": fixed(
+        "2",
+        "inspection convention: the two most recent successes stay comparable",
+        "templates/backup.yaml",
+    ),
+    "backup.failedJobsHistoryLimit": fixed(
+        "3",
+        "inspection convention: two consecutive failures and the last success stay",
+        "templates/backup.yaml",
+    ),
+    "backup.backoffLimit": fixed(
+        "1",
+        "one retry of the same run; never a retry string into the next day",
+        "templates/backup.yaml",
+    ),
+    "backup.drillBackoffLimit": fixed(
+        "0",
+        "a drill's verdict is recorded; the same package cannot answer differently",
+        "templates/backup.yaml",
+    ),
+    "shutdown.terminationGraceSeconds": fixed(
+        "45",
+        "kubelet's one enforced shutdown time; the drain budget is derived from it",
+        "templates/app-deployment.yaml",
+    ),
+    "shutdown.drainTeardownMarginMs": fixed(
+        "15000",
+        "teardown arithmetic: drain budget = grace minus this margin",
+        "templates/app-deployment.yaml",
+    ),
 }
 
 CONST_RE = re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?const\s+([A-Za-z0-9_]+)\s*:\s*[^=]+=\s*([^;]+);", re.M)
