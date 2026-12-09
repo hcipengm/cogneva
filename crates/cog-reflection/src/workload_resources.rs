@@ -458,8 +458,9 @@ pub fn wants_write_container(
     targets: &Targets,
     floor: Option<(u64, u64)>,
     cooling: bool,
+    confirmed: bool,
 ) -> bool {
-    if cooling {
+    if cooling || !confirmed {
         return false;
     }
     wants_write_request(
@@ -793,6 +794,12 @@ pub fn prune_runs(history: &mut Vec<RunSample>, now: u64) {
 pub struct Window {
     #[serde(default)]
     entries: BTreeMap<String, VecDeque<Sample>>,
+    /// 上一轮为这个容器算出的目标（cpu 请求/内存请求/cpu 上限/内存上限）。
+    ///
+    /// 写回要求目标连续两轮相同：一轮的 p95 越过一个 quantum 不足以下一次
+    /// 声明变更——那是采样抖动，而每次写回都会滚一次工作负载。
+    #[serde(default)]
+    last_targets: BTreeMap<String, (u64, u64, u64, u64)>,
     /// 上一次成功把声明写回对象上的时刻，按工作负载名。
     ///
     /// 写回会滚一次工作负载，而一次滚动要花掉它自己的实测启动时长（`startups`
@@ -877,6 +884,24 @@ impl Window {
     /// 记下这一轮把声明写回到了这个工作负载上。
     pub fn note_write(&mut self, workload: &str, now: u64) {
         self.writes.insert(workload.to_string(), now);
+    }
+
+    /// 上一轮为这个 key 算出的目标。
+    pub fn last_target(&self, key: &str) -> Option<(u64, u64, u64, u64)> {
+        self.last_targets.get(key).copied()
+    }
+
+    /// 记下这一轮为这个 key 算出的目标。
+    pub fn note_target(&mut self, key: &str, targets: &Targets) {
+        self.last_targets.insert(
+            key.to_string(),
+            (
+                targets.cpu_request_millicores,
+                targets.memory_request_bytes,
+                targets.cpu_limit_millicores,
+                targets.memory_limit_bytes,
+            ),
+        );
     }
 
     /// 这一工作负载是否还在自己的写回冷却里。
@@ -2532,6 +2557,16 @@ pub async fn round(
                             .memory_limit_bytes
                             .max(limit_after_oom(kill.limit_bytes));
                     }
+                    // 目标要连续两轮相同才写：一轮的越界是采样抖动，不是声明变更。
+                    let confirmed = window.last_target(&key).is_some_and(|last| {
+                        last == (
+                            targets.cpu_request_millicores,
+                            targets.memory_request_bytes,
+                            targets.cpu_limit_millicores,
+                            targets.memory_limit_bytes,
+                        )
+                    });
+                    window.note_target(&key, &targets);
                     resolved.insert(container.name.clone(), targets);
                     namespace_cpu_requests.push(targets.cpu_request_millicores);
                     namespace_memory_requests.push(targets.memory_request_bytes);
@@ -2542,7 +2577,7 @@ pub async fn round(
                         SOURCE_DERIVED,
                         samples,
                     );
-                    if wants_write_container(&declared, &targets, floor, cooling) {
+                    if wants_write_container(&declared, &targets, floor, cooling, confirmed) {
                         changes.insert(container.name.clone(), targets);
                     }
                 }
@@ -3100,10 +3135,16 @@ mod tests {
             cpu_limit_millicores: 200,
             memory_limit_bytes: 128 * 1024 * 1024,
         };
-        assert!(wants_write_container(&declared, &targets, None, false));
+        assert!(wants_write_container(
+            &declared, &targets, None, false, true
+        ));
         assert!(
-            !wants_write_container(&declared, &targets, None, true),
+            !wants_write_container(&declared, &targets, None, true, true),
             "冷却期内目标差多少都不写"
+        );
+        assert!(
+            !wants_write_container(&declared, &targets, None, false, false),
+            "目标只出现过一轮不算确认"
         );
     }
 
