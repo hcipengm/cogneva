@@ -1679,62 +1679,8 @@ fn dispatch_priority(row: &ChangeLedgerRow) -> i32 {
 /// batches set it.
 pub const ROWS_PER_HANDOVER_ENV: &str = "COGNEVA_CHANGE_LEDGER_ROWS_PER_HANDOVER";
 
-/// The fewest rows that are a batch at all.
-///
-/// Not the landing cap, and not the pass's slice: the slice
-/// ([`HANDOVERS_PER_PASS`]) is how many rows a pass may *start*, and this is
-/// where the bound on rows per hand-over starts. The two differ because the
-/// price of a hand-over is mostly its fixed part -- a plan, a run's context, a
-/// sandbox round that validates the whole tree -- and that part is paid once
-/// per task whatever the task carries.
-///
-/// 一批交接的最小行数：单行交接是聊天回合「把这一行交出去」的形状，批的起点
-/// 不能低于它能解释的最小形状——再小的批不存在。
-// cap: bound — 由单行交接的形状钉住：一行的那一种交接是聊天回合的「交出去」，不是批
-// keep: 删掉这个界：同一项目的一次交接会被拆成一任务一行，"每个项目一个任务"不再成立。
-const MIN_ROWS_PER_BATCH: usize = 2;
 
-/// How long a refused batch speaks about what one generation in front of us can
-/// write.
-///
-/// A refusal is evidence about the generator that was handed the batch, and a
-/// generator is replaced (a new model, a raised output budget) without any
-/// event this loop can subscribe to. Without a window the first refusal would
-/// pin the bound below its failing size for ever; with one, a refusal ages out
-/// and the next attempt at that size is a new measurement rather than a
-/// contradiction. Thirty days is longer than a deployment's model changes and
-/// shorter than "for ever".
-// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
-// keep: 删掉这个界：退回的证据只对交出去的那个生成器有效；换模型没有事件可订阅，按这个窗口让旧证据过期
-const BATCH_REFUSAL_WINDOW_SECS: i64 = 30 * 24 * 3600;
 
-/// The batch size the deployment pinned, or `None` to derive it.
-///
-/// `0`, an empty string and an unset variable all mean "derive": the pass has a
-/// reading of its own (the graph's completed and refused batches), and a
-/// deployment that says nothing is asking it to use that reading. A positive
-/// number is a floor the deployment insists on, reported as `override` so the
-/// reading face says which of the two is in force. A value that cannot be read
-/// falls back to deriving and says so, by name -- an operator whose number was
-/// silently replaced would read the same pass line either way and conclude the
-/// knob does nothing.
-fn pinned_rows_per_handover() -> Option<usize> {
-    match std::env::var(ROWS_PER_HANDOVER_ENV) {
-        Err(_) => None,
-        Ok(raw) => match parse_rows_per_handover(&raw) {
-            Ok(pinned) => pinned,
-            Err(problem) => {
-                warn!(
-                    variable = ROWS_PER_HANDOVER_ENV,
-                    problem = %problem,
-                    "change ledger: the pinned batch size could not be read; deriving it from \
-                     the graph's batches instead"
-                );
-                None
-            }
-        },
-    }
-}
 
 /// The batch size a value names, or what is wrong with it.
 ///
@@ -1755,91 +1701,8 @@ pub fn parse_rows_per_handover(raw: &str) -> Result<Option<usize>, String> {
     }
 }
 
-/// How many rows a batch may carry, from what the graph's own batches measured.
-///
-/// One law, read from two numbers the graph already holds:
-///
-/// - the largest batch a hand-over carried to completion is the largest size
-///   one generation has proven it can write whole; the bound is one above it, so
-///   a bigger one is tried and, if it lands, becomes the new proof;
-/// - the smallest batch a generation refused (for the work's own reason, inside
-///   [`BATCH_REFUSAL_WINDOW_SECS`]) caps the bound one below that size, so a
-///   size that came back truncated is not handed the same shape again until the
-///   evidence ages out.
-///
-/// A refusal below what has already landed says nothing about size -- the
-/// proven size still works -- so only refusals above the landed proof cap the
-/// bound. With no proof at all the bound stands at one row, and
-/// with no refusal it climbs one size per landing, which is the only rate the
-/// measurement supports.
-pub fn rows_per_handover_bound(landed_max: Option<usize>, refused_min: Option<usize>) -> usize {
-    let grown = landed_max.map_or(MIN_ROWS_PER_BATCH, |landed| {
-        landed.saturating_add(1).max(MIN_ROWS_PER_BATCH)
-    });
-    let proven = landed_max.unwrap_or(0);
-    let capped = refused_min
-        .filter(|refused| *refused > proven)
-        .map(|refused| refused.saturating_sub(1));
-    capped.map_or(grown, |cap| grown.min(cap)).max(1)
-}
 
-/// The batch sizes the graph answers for: the largest a hand-over carried to
-/// completion, and the smallest one a generation refused.
-///
-/// Read off the task table the pass already holds. A hand-over of one row is
-/// not a batch and says nothing about size, so it is left out; a cancelled
-/// task is a fold or a shutdown rather than a refusal, so it is left out too.
-/// A refusal that paid to the environment is the pool's answer, not the
-/// change's -- the same split `classify_handover` makes for every other reader
-/// of this table, reused here so the bound does not shrink because an upstream
-/// was down.
-fn measured_batch_sizes(tasks: &[Task], now_unix: i64) -> (Option<usize>, Option<usize>) {
-    let mut landed_max: Option<usize> = None;
-    let mut refused_min: Option<usize> = None;
-    for task in tasks {
-        if !matches!(&task.task_type, TaskType::Custom(kind) if kind == DISPATCH_TASK_KIND) {
-            continue;
-        }
-        let carried = dispatched_identities(task).len();
-        if carried < MIN_ROWS_PER_BATCH {
-            continue;
-        }
-        if task.status == TaskStatus::Completed {
-            landed_max = Some(landed_max.map_or(carried, |seen| seen.max(carried)));
-            continue;
-        }
-        if task.status != TaskStatus::Failed || classify_handover(task) != Handover::DeadWork {
-            continue;
-        }
-        let age_secs = now_unix.saturating_sub(task.updated_at.timestamp());
-        if age_secs > BATCH_REFUSAL_WINDOW_SECS {
-            continue;
-        }
-        refused_min = Some(refused_min.map_or(carried, |seen| seen.min(carried)));
-    }
-    (landed_max, refused_min)
-}
 
-/// The batch this pass carries, and which input set chose it.
-///
-/// A pinned number short-circuits the measurement: the deployment asked for
-/// that size and the graph's batches are not consulted, which is also why the
-/// evaluation counter does not move in that mode -- there is no law being
-/// evaluated. Derived mode recomputes every pass, publishes the answer even
-/// when it equals the last one, and counts the evaluation, because a bound that
-/// only publishes when it changes cannot be told apart from one whose loop
-/// stopped.
-fn batch_size_for_this_pass(tasks: &[Task], now_unix: i64) -> (usize, &'static str) {
-    match pinned_rows_per_handover() {
-        Some(pinned) => (pinned, crate::observable::SOURCE_OVERRIDE),
-        None => {
-            let (landed_max, refused_min) = measured_batch_sizes(tasks, now_unix);
-            let bound = rows_per_handover_bound(landed_max, refused_min);
-            crate::observable::rows_per_handover_observable().record_evaluation();
-            (bound, crate::observable::SOURCE_DERIVED)
-        }
-    }
-}
 
 /// The graph rows one change is handed over as, for a caller outside the loop.
 ///
@@ -13407,113 +13270,8 @@ mod tests {
         assert!(parse_rows_per_handover("five").is_err());
     }
 
-    // proves: changeLedger.rowsPerHandover
-    /// The bound follows the graph's own batches: one above the largest that
-    /// landed whole, and never a size a generation refused.
-    ///
-    /// One law, and nothing in it that a person picked. With nothing measured it
-    /// stands at the smallest batch the reading can see. A batch of five landing
-    /// argues for six. A six that comes back refused puts the bound back to five
-    /// -- the largest proven size -- and a refusal of four, below what has
-    /// already landed, does not shrink the proof, because five has been observed
-    /// to work and four failing says something else was wrong. With no landing
-    /// at all a refusal can only cap down to the floor: the bound never leaves
-    /// the sizes the measurement can read.
-    #[test]
-    fn the_batch_bound_follows_the_graphs_batch_outcomes() {
-        assert_eq!(rows_per_handover_bound(None, None), MIN_ROWS_PER_BATCH);
-        assert_eq!(rows_per_handover_bound(Some(2), None), 3);
-        assert_eq!(rows_per_handover_bound(Some(3), None), 4);
-        assert_eq!(rows_per_handover_bound(Some(5), None), 6);
-        assert_eq!(rows_per_handover_bound(Some(5), Some(6)), 5);
-        assert_eq!(rows_per_handover_bound(Some(5), Some(4)), 6);
-        assert_eq!(rows_per_handover_bound(Some(9), Some(7)), 10);
-        assert_eq!(rows_per_handover_bound(None, Some(5)), MIN_ROWS_PER_BATCH);
-        assert_eq!(
-            rows_per_handover_bound(None, Some(1)),
-            1,
-            "一条都被算作「批次」的拒绝不是关于批大小的证据，界不许掉到读不到的行数上"
-        );
-    }
 
-    /// Every pass asks for the bound, whether or not the graph moved, and the
-    /// observable's evaluation count is the evidence of it.
-    ///
-    /// Two passes over a graph with nothing measured keep the floor both times.
-    /// Without the count, that steady bound and a loop that stopped after the
-    /// first pass publish the same number.
-    #[test]
-    fn the_batch_bound_beat_counts_even_when_the_graph_does_not_move() {
-        let now = Utc
-            .with_ymd_and_hms(2026, 11, 13, 12, 0, 0)
-            .unwrap()
-            .timestamp();
-        let observable = crate::observable::rows_per_handover_observable();
-        let before = observable.evaluations();
-        let (first, first_source) = batch_size_for_this_pass(&[], now);
-        let (second, second_source) = batch_size_for_this_pass(&[], now);
-        assert_eq!(first, MIN_ROWS_PER_BATCH);
-        assert_eq!(second, first, "nothing measured is the same answer");
-        assert_eq!(first_source, crate::observable::SOURCE_DERIVED);
-        assert_eq!(second_source, first_source);
-        assert!(
-            observable.evaluations() >= before + 2,
-            "two passes, two evaluations: {} -> {}",
-            before,
-            observable.evaluations()
-        );
-    }
 
-    /// The measurement reads completed batches and refused ones, and nothing
-    /// else off the task table.
-    ///
-    /// The environment refusal is the pool's answer and must not shrink the
-    /// boundary; the cancelled task is a fold or a shutdown; the one-row
-    /// hand-over is not a batch and says nothing about how many rows fit. The
-    /// old refusal is outside the window: a generator replaced since then is not
-    /// the one that failed.
-    #[test]
-    fn the_outcome_reading_counts_batches_and_ignores_everything_else() {
-        let now = Utc.with_ymd_and_hms(2026, 11, 13, 12, 0, 0).unwrap();
-        let at = now.timestamp();
-        let rows = |n: usize| -> Vec<ChangeLedgerRow> {
-            (0..n)
-                .map(|i| ChangeLedgerRow {
-                    identity: ChangeIdentity::new("grep", "crates/x", format!("fn row_{i}")),
-                    ..row(ChangeState::Pending, None)
-                })
-                .collect()
-        };
-        let mut tasks: Vec<Task> = Vec::new();
-        for (n, status, age_days) in [
-            (3usize, TaskStatus::Completed, 2i64),
-            (6, TaskStatus::Completed, 1),
-            (7, TaskStatus::Failed, 1),
-            (1, TaskStatus::Completed, 1),
-            (9, TaskStatus::Failed, 0),
-            (8, TaskStatus::Failed, 45),
-        ] {
-            let mut task = dispatch_task(&rows(n), 0);
-            task.status = status;
-            task.updated_at = now - chrono::Duration::days(age_days);
-            // The 7-row failure is the work's own -- a size refusal. The 9-row
-            // one is the pool's answer, which says nothing about rows per
-            // batch, so it is marked as the environment's.
-            if n == 9 {
-                task.error_cause = Some(UpstreamFailure::Auth);
-            }
-            tasks.push(task);
-        }
-        let mut cancelled = dispatch_task(&rows(4), 0);
-        cancelled.status = TaskStatus::Cancelled;
-        tasks.push(cancelled);
-
-        assert_eq!(
-            measured_batch_sizes(&tasks, at),
-            (Some(6), Some(7)),
-            "落地最大的是 6 条那批；被退回的 7 条那批记下界，9 条那批是环境拒绝、8 条那批在窗口外、4 条那批被取消、1 条那批不是批次"
-        );
-    }
 
     /// A batch the account has not fully settled stays open.
     ///
