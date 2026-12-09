@@ -52,8 +52,3 @@ buildah:
 backends:
   nats:
     streamReplicas: 3
-
-# worker 站的边缘副本：多节点 profile 下开一个，钉在 worker 站（A34）。
-edge:
-  enabled: true
-  replicas: 1
