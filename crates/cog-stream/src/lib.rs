@@ -12,6 +12,8 @@ pub mod observable;
 pub mod read_health;
 #[cfg(feature = "redis")]
 pub mod redis;
+#[cfg(feature = "redis")]
+mod redis_endpoint;
 
 /// 读数按「哪条流」归属时用的标签键。
 ///
