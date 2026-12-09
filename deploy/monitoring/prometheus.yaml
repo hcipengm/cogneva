@@ -80,6 +80,35 @@ data:
               description: "可用副本 {{ $value }} 低于声明；读数 kube_deployment_status_replicas_available，界 fixed=spec.replicas"
           # reading: claim phase. bound: a claim pending for 10m is a binding
           # fault (WaitForFirstConsumer settles in seconds once a pod schedules).
+          # reading: up{job=~"cogneva-(redis|qdrant)"}. bound: 0 — a backend
+          # whose exporter cannot be scraped has no readings for its own rules.
+          - alert: CognevaBackendTargetDown
+            expr: up{job=~"cogneva-(redis|qdrant)"} == 0
+            for: 5m
+            labels: {severity: warning}
+            annotations:
+              summary: "{{ $labels.job }} scrape target down"
+              description: "读数 up=0 持续 5m；界 fixed=1（可抓取即 up=1）"
+          # reading: connected clients vs maxclients. bound: equality — redis
+          # refuses new connections once maxclients is reached, so approaching
+          # it is the fault, not a threshold someone picked.
+          - alert: CognevaRedisClientsExhausted
+            expr: cogneva_redis_connected_clients >= on() group_left() cogneva_redis_maxclients
+            for: 5m
+            labels: {severity: critical}
+            annotations:
+              summary: "redis connection slots exhausted"
+              description: "读数 connected_clients={{ $value }}，界 fixed=maxclients（redis 拒绝新连接的定义）"
+          # reading: age of the exporter's INFO file. bound: four report
+          # intervals — the interval is published by the same exporter, so a
+          # slowed clock moves both sides rather than pinning a constant.
+          - alert: CognevaRedisInfoStale
+            expr: time() - cogneva_redis_info_updated_timestamp_seconds > 4 * cogneva_redis_info_interval_seconds
+            for: 2m
+            labels: {severity: warning}
+            annotations:
+              summary: "redis INFO report is stale"
+              description: "读数距今超过 4×报告间隔；界 derived=4×cogneva_redis_info_interval_seconds"
           - alert: CognevaPVCNotBound
             expr: kube_persistentvolumeclaim_status_phase{namespace="cogneva",phase="Pending"} == 1
             for: 10m
