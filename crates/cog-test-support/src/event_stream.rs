@@ -26,6 +26,11 @@ pub async fn event_stream(pool: &sqlx::PgPool) {
         // 时 append 报 "relation cogneva_event_identity does not exist"。
         "150_envelope_terminal_shape.up.sql",
         "151_event_stream_partitioned.up.sql",
+        // 153 把批号升成生成列：按批读花费的读者按列取，缺它那句查询直接报列不存在。
+        "153_event_batch_id_column.up.sql",
+        // 154 让身份第二格两代拼写都读，并修 `task_rev` 只认数字 rev——补写投递事实
+        // 走的就是这一格；缺它，投递类的写入在夹具里也插不进去。
+        "154_change_scope_reads_its_old_spelling.up.sql",
     ] {
         let sql = std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         sqlx::raw_sql(&sql)
