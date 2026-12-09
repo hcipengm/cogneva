@@ -337,39 +337,9 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
     ),
     (
         CHANGE_LEDGER,
-        "async fn dispatch_pass",
+        "async fn deliveries_by_change",
         "get_all_tasks_checked",
-        "读不到图的一趟把每条欠账按 generation 0 再投一次，重复 id 每拍报错",
-    ),
-    (
-        CHANGE_LEDGER,
-        "async fn settle_dispatch_parents",
-        "get_all_tasks_checked",
-        "空图被读成「已经补完了」，一趟回填此后一辈子不再跑",
-    ),
-    (
-        CHANGE_LEDGER,
-        "async fn fill_dispatch_criteria",
-        "get_task_checked",
-        "读不到那一行被读成「这行不在了」，一条变更的判据永远空着",
-    ),
-    (
-        CHANGE_LEDGER,
-        "async fn owed_row",
-        "get_task_checked",
-        "读不到那一代被读成「没人占着」，欠账按一个可能还在库里的 id 投出去，每趟报重复",
-    ),
-    (
-        CHANGE_LEDGER,
-        "async fn fold_handover",
-        "get_task_checked",
-        "读不到那条交接被读成「从没开始」，一条可能已经在跑的任务被取消掉",
-    ),
-    (
-        CHANGE_LEDGER,
-        "async fn carried_batches",
-        "get_all_tasks_checked",
-        "读不到图被读成「一条批次都没有」，被批次带过的每条交付都读成「从没交付」，留着欠账、再交一次",
+        "读不到图被读成「没有任务带过」，每条交付都读成「从没交付」，留着欠账、再交一次",
     ),
     (
         DISCOVERY_LOOP,
@@ -515,13 +485,6 @@ const SURFACES: &[(&str, &str, &str, &str)] = &[
         "async fn decision_group_for",
         "get_all_tasks_checked",
         "读失败被读成「它不在图里」，一次观察被记进一个不存在的那一组",
-    ),
-    // CC28：对话面。
-    (
-        CONVERSATION,
-        "fn dispatch_change_tool",
-        "get_all_tasks_checked",
-        "交变更前的查重读成空图，同一条变更再开一代",
     ),
     (
         CONVERSATION,

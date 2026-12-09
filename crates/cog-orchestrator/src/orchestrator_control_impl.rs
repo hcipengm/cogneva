@@ -125,12 +125,18 @@ impl OrchestratorControl for OrchestratorControlImpl {
         self.dag_executor.crew_retry_all(task_ids).await
     }
 
-    /// The dispatch ids, from the one rule that derives them. This control plane
-    /// runs the loop that hands changes over, so it can answer; a stand-in that
-    /// cannot keeps the trait's `None` and a reader reports the cost as
+    /// The task rows that name this change, read off the graph. A graph that
+    /// cannot be read stays `None`, and a reader reports the cost as
     /// unmeasurable rather than as zero.
-    fn change_dispatch_ids(&self, identity: &cog_core::ChangeIdentity) -> Option<Vec<String>> {
-        Some(crate::change_ledger::dispatch_task_ids(identity))
+    async fn change_task_ids(&self, identity: &cog_core::ChangeIdentity) -> Option<Vec<String>> {
+        let tasks = self.get_all_tasks_checked().await.ok()?;
+        Some(
+            tasks
+                .iter()
+                .filter(|task| crate::task_landing::changes_of_task(task).contains(identity))
+                .map(|task| task.id.clone())
+                .collect(),
+        )
     }
 
     fn change_cells(&self) -> Option<cog_core::ChangeCellsSnapshot> {
