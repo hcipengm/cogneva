@@ -264,7 +264,7 @@ impl EvolutionEngine {
         });
         task.declared_duration_seconds = timeout_secs;
         task.venue = Some("evolution".into());
-        task.add_how_it_ends(acceptance.to_string());
+        task.add_how_it_ends(acceptance);
         let answer = cog_core::contract::work_item::run_work_item(
             graph.as_ref(),
             &format!("Evolution judgment: {item_id}"),
