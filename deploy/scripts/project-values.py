@@ -486,6 +486,226 @@ RULES = {
     "mainlineDeployer.observabilityStack.namespace": fixed(
         "monitoring", "the cluster's monitoring namespace convention", "templates/mainline-deployer.yaml",
     ),
+    "resourceGovernance.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "backup.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "securityGateway.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "securityGateway.gitMirror.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "observability.loki.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "evolution.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "evolution.buildGate.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "sandboxExecutor.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "buildah.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "processCensus.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "claimStore.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "backends.postgres.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "backends.redis.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "backends.qdrant.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "backends.nats.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "backends.meilisearch.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "backends.seaweedfs.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "gitops.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "webSearch.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "webFetch.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "networkPolicy.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "mainlineDeployer.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "mainlineDeployer.observabilityStack.enabled": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "mainlineDeployer.observabilityStack.backends": fixed(
+        True, "compose topology: this component is part of the deployment", "templates",
+    ),
+    "modelWeights.enabled": fixed(
+        False, "the model cache is not baked into this deployment; the host path is a fallback",
+        "templates/model-weights.yaml",
+    ),
+    "gitops.kubectlBin.enabled": fixed(
+        False, "compose topology: the deployer uses its in-process client", "templates/gitops.yaml",
+    ),
+    "gitops.helmBin.enabled": fixed(
+        False, "compose topology: the deployer uses its in-process client", "templates/gitops.yaml",
+    ),
+    "evolution.requireToolIdentity": fixed(
+        True, "tool identity is part of the evolution contract", "templates/evolution.yaml",
+    ),
+    "evolution.orphanReconcilerEnabled": fixed(
+        False, "the orphan reconciler is off in this topology", "templates/evolution.yaml",
+    ),
+    "appData.storageClass": fixed(
+        '', "empty: follow the cluster's default StorageClass", "templates",
+    ),
+    "backup.storageClass": fixed(
+        '', "empty: follow the cluster's default StorageClass", "templates/backup.yaml",
+    ),
+    "backup.packageKeySecret.name": fixed(
+        '', "empty: no package encryption key is configured", "templates/backup.yaml",
+    ),
+    "image.tag": fixed(
+        '', "empty: the release pipeline supplies the image tag at deploy time", "render pipeline",
+    ),
+    "securityGateway.netProfile": fixed(
+        '', "empty: no egress profile is selected", "templates/security-gateway.yaml",
+    ),
+    "observability.infraWatch.prometheusUrl": fixed(
+        'http://cog-observability-prometheus.monitoring:9090', "Prometheus Service DNS in the monitoring namespace", "infra watch",
+    ),
+    "notification.webhookUrl": fixed(
+        '', "not configured: the operator supplies a webhook target", "notification",
+    ),
+    "notification.dingtalkUrl": fixed(
+        '', "not configured: the operator supplies a webhook target", "notification",
+    ),
+    "notification.feishuUrl": fixed(
+        '', "not configured: the operator supplies a webhook target", "notification",
+    ),
+    "notification.wechatWorkUrl": fixed(
+        '', "not configured: the operator supplies a webhook target", "notification",
+    ),
+    "notification.egress": fixed(
+        {}, "no notification egress proxy is configured", "notification",
+    ),
+    "webSearch.port": fixed(
+        '8080', "searxng's default listen port", "templates/searxng.yaml",
+    ),
+    "webSearch.base": fixed(
+        '', "empty: the in-cluster service address is built by the template", "templates/searxng.yaml",
+    ),
+    "webSearch.fallbackBase": fixed(
+        'http://cogneva-security-gateway:8081/search-fallback', "the security gateway's fallback search route", "templates/searxng.yaml",
+    ),
+    "webSearch.image": fixed(
+        'docker.io/searxng/searxng:2026.9.8-3fdc6d753', "the artifact this deployment pins", "templates/searxng.yaml",
+    ),
+    "webFetch.port": fixed(
+        '11235', "crawl4ai's default listen port", "templates/crawl4ai.yaml",
+    ),
+    "webFetch.base": fixed(
+        '', "empty: the in-cluster service address is built by the template", "templates/crawl4ai.yaml",
+    ),
+    "webFetch.image": fixed(
+        'docker.io/unclecode/crawl4ai:0.7.4', "the artifact this deployment pins", "templates/crawl4ai.yaml",
+    ),
+    "sandboxExecutor.metricsPort": fixed(
+        '9090', "the sandbox executor's metrics listener port", "templates/sandbox.yaml",
+    ),
+    "webhook.nodePort": fixed(
+        '30991', "the node port this deployment publishes the webhook on", "templates/webhook.yaml",
+    ),
+    "networkPolicy.apiServerCidr": fixed(
+        '10.43.0.0/16', "k3s service CIDR convention", "templates/network-policy.yaml",
+    ),
+    "networkPolicy.monitoringNamespace": fixed(
+        'monitoring', "the cluster's monitoring namespace convention", "templates/network-policy.yaml",
+    ),
+    "backends.postgres.image": fixed(
+        'postgres:16-alpine', "the artifact this deployment pins", "templates/backends/postgres.yaml",
+    ),
+    "backends.redis.image": fixed(
+        'redis:7-alpine', "the artifact this deployment pins", "templates/backends/redis.yaml",
+    ),
+    "backends.qdrant.image": fixed(
+        'qdrant/qdrant:v1.13.4', "the artifact this deployment pins", "templates/backends/qdrant.yaml",
+    ),
+    "backends.nats.image": fixed(
+        'nats:2.10-alpine', "the artifact this deployment pins", "templates/backends/nats.yaml",
+    ),
+    "backends.meilisearch.image": fixed(
+        'getmeili/meilisearch:v1.10.3', "the artifact this deployment pins", "templates/backends/meilisearch.yaml",
+    ),
+    "backends.seaweedfs.image": fixed(
+        'chrislusf/seaweedfs:3.71', "the artifact this deployment pins", "templates/backends/seaweedfs.yaml",
+    ),
+    "backends.postgres.exporterImage": fixed(
+        'prometheuscommunity/postgres-exporter:v0.15.0', "the artifact this deployment pins", "templates/backends/postgres.yaml",
+    ),
+    "backends.redis.aofReportExporter.image": fixed(
+        'quay.io/prometheus/node-exporter:v1.12.1-distroless', "the artifact this deployment pins", "templates/backends/redis.yaml",
+    ),
+    "buildah.image": fixed(
+        'quay.io/buildah/stable:latest', "the artifact this deployment pins", "templates/buildah.yaml",
+    ),
+    "buildah.pullPolicy": fixed(
+        'IfNotPresent', "the build sandbox must start offline: no pull on start", "templates/buildah.yaml",
+    ),
+    "buildah.containerdSocket": fixed(
+        '/run/containerd', "containerd's socket location", "templates/buildah.yaml",
+    ),
+    "buildah.storageHostPath": fixed(
+        '/var/lib/cogneva-buildah', "host buildah storage layout", "templates/buildah.yaml",
+    ),
+    "processCensus.hostPath": fixed(
+        '/sys/fs/cgroup', "Linux cgroup filesystem location", "templates/process-census.yaml",
+    ),
+    "processCensus.mountPath": fixed(
+        '/hostcgroup', "container mount layout of the cgroup filesystem", "templates/process-census.yaml",
+    ),
+    "placement.stateful.nodeSelector": fixed(
+        {}, "no node constraint: the stateful plane runs on schedulable nodes", "templates/placement",
+    ),
+    "placement.stateless.nodeSelector": fixed(
+        {}, "no node constraint: the stateless plane runs on schedulable nodes", "templates/placement",
+    ),
+    "hostDocuments.scopes": fixed(
+        {}, "no document scopes are configured", "templates/host-documents.yaml",
+    ),
+    "outward.queries": fixed(
+        [], "no extra outward query is configured", "templates/outward.yaml",
+    ),
+    "workspace": fixed(
+        {}, "no workspace override is configured", "templates",
+    ),
+    "contribution.githubOauthClientId": fixed(
+        'Ov23liz35yGbAC5vO0OP', "the GitHub OAuth app's client id for this deployment", "contribution UI",
+    ),
+    "contribution.giteeOauthClientId": fixed(
+        '52f5294997d7a9f7046ca0bc7bf7f05da7a293a01800b5df6565be88539e2ea6', "the Gitee OAuth app's client id for this deployment", "contribution UI",
+    ),
+    "contribution.giteeOauthRedirectUri": fixed(
+        'https://hcipengm.github.io/cogneva/oauth-callback.html', "the OAuth redirect the registered app carries", "contribution UI",
+    ),
 }
 
 CONST_RE = re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?const\s+([A-Za-z0-9_]+)\s*:\s*[^=]+=\s*([^;]+);", re.M)
