@@ -9,10 +9,10 @@
 //! # fixed: <哪一条协议/地址/结构约定> — <谁读它>
 //! ```
 //!
-//! 仓库里既有的 `# tunable:` 登记块也算来源：它紧贴叶子上方，`# published:`
-//! 点名一条已发布读数、`# proof:` 点名换输入就变值的测试——与 `# derived:` 同一
-//! 依据的另一种写法。没有其中任何一种就是红，并点名前几条。这是普查器本体：
-//! 条数现算，不抄名单。
+//! 只有两种来源。仓库里既有的 `# tunable:` 登记块是 `derived` 的旧写法：块里
+//! `# published:` 点名一条已发布读数、`# proof:` 点名换输入就变值的测试，与
+//! `# derived:` 是同一依据的两种载体，不是第三种。没有 `derived` 或 `fixed`
+//! 就是红，并点名前几条。这是普查器本体：条数现算，不抄名单。
 
 fn is_leaf(line: &str) -> Option<&str> {
     let trimmed = line.trim();
@@ -81,12 +81,12 @@ pub fn untagged_leaves(text: &str, sourced: &[String]) -> Vec<(usize, String)> {
         } else {
             false
         };
-        // The repository's own registry: a tunable block that names a published
-        // reading and its proof carries the same evidence as the derived tag.
-        let registry = block.contains("# tunable:")
+        // The registry spelling of `derived`: a tunable block that names a
+        // published reading and its proof. Same source, older carrier.
+        let derived_in_registry = block.contains("# tunable:")
             && block.contains("# published:")
             && block.contains("# proof:");
-        if !same && !previous && !registry {
+        if !same && !previous && !derived_in_registry {
             out.push((index + 1, key.to_string()));
         }
     }
