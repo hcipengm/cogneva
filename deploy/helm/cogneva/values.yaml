@@ -1425,22 +1425,6 @@ hostDocuments:
   mountPath: /opt/cogneva/host-docs
   # 回滚日志落在执行器自己的持久卷上：日志随进程一起消失的部署，等于没有回滚。
   journalDir: /opt/cogneva/sandbox/host-docs-journal
-  # 单份文档的重写上限（字节）。回滚要留一份原文副本，这个上限同时界住了
-  # 一次操作与一份日志的大小。
-  # tunable:
-  # why: The largest single rewrite, which also bounds the rollback journal's copy. An interface bound: the
-  # why: operation is atomic in one call, not a stream.
-  maxWriteBytes: 8388608
-  # The largest single read (bytes). **Deliberately not tied to the audited channel's
-  # bound**: that one is a gateway-process quantity limiting how much text leaves, this
-  # one limits the bytes the executor reads into memory at once. The two values being
-  # close is a coincidence; tying them together would silently drag one side when the
-  # other is adjusted.
-  # tunable:
-  # why: The largest single read. Deliberately not tied to the audited channel's body bound: that one limits
-  # why: how much text leaves through a model, this one limits bytes read into memory at once. The two being
-  # why: close is a coincidence, and tying them would drag one side when the other moves.
-  maxReadBytes: 8388608
   # Whether document bodies may leave the cluster (the switch on the audited channel),
   # off by default. While it is off, organising uses metadata plus the local
   # embedding/reranker only (the in-memory side already has configuration for both);
@@ -1465,13 +1449,6 @@ hostDocuments:
   # published: owner=crates/cog-extension/src/hostdocs.rs file=crates/cog-extension/src/hostdocs.rs metric=APPROVAL_TTL_METRIC label=source cadence=event
   # proof: file=crates/cog-extension/src/hostdocs.rs test=the_approval_window_follows_the_measured_latency beat=a_measured_approval_widens_the_next_window_and_the_beat_counts evidence=APPROVAL_TTL_EVALUATIONS_METRIC
   approvalTtlSecs: 86400
-  # The largest plan that may be staged for approval (bytes). Same order as a single read:
-  # a plan carrying more text than a single write may carry would make "approved" mean
-  # something other than what it says.
-  # tunable:
-  # why: A plan is staged for approval and has to be legible in one sitting, so it shares the single-read
-  # why: order of magnitude rather than tracking storage. It is an interface bound, not a capacity dial.
-  maxPlanBytes: 8388608
   # The name-based classification table, `bucket:ext,ext;bucket:ext`. **Empty means the
   # table built into the process**, which is the default on purpose: a second copy of that
   # table here would be a second thing to keep in step, and its drift shows up as a folder
