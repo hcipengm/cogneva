@@ -50,8 +50,25 @@ CREATE TABLE IF NOT EXISTS cogneva_event (
 );
 
 -- 同一件事的事件按**顺序身份**读：续跑、因果链都按 `event_id` 走，不按 `at`。
-CREATE INDEX IF NOT EXISTS idx_cogneva_event_unit ON cogneva_event(unit_of_work, event_id);
-CREATE INDEX IF NOT EXISTS idx_cogneva_event_subject ON cogneva_event(subject_kind, subject_id, event_id);
+--
+-- 这两条索引的列后来被 150 收掉了（顺序身份改成按 `event_id` 读，主体只剩人与活）。
+-- 这一份会在**已经跑到终态的库**上被重放：测试夹具先建表、后由迁移器补版本记录时，
+-- 或者一条用例用文本 DDL 建了表再走迁移链时，都会落回这里。直接建索引会报
+-- `column "unit_of_work" does not exist`，而重放一份旧迁移不该要求旧列还在——列在就建，
+-- 列走了就跳过去；终态由 150 之后的那几条定义。
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_name = 'cogneva_event' AND column_name = 'unit_of_work') THEN
+        CREATE INDEX IF NOT EXISTS idx_cogneva_event_unit
+            ON cogneva_event(unit_of_work, event_id);
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_name = 'cogneva_event' AND column_name = 'subject_id') THEN
+        CREATE INDEX IF NOT EXISTS idx_cogneva_event_subject
+            ON cogneva_event(subject_kind, subject_id, event_id);
+    END IF;
+END $$;
 -- 每 kind 一个部分索引：读某一面时只碰自己那个。
 CREATE INDEX IF NOT EXISTS idx_cogneva_event_kind ON cogneva_event(kind, event_id);
 -- 时间只作可读与按窗口切分：单独一条索引，不参与排序。

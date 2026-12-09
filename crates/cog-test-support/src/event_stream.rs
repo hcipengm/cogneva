@@ -7,6 +7,31 @@
 
 /// 建出事件流：`117` 建表、`119` 把载荷变成 JSON、`124` 建出读者按名取的生成列。
 pub async fn event_stream(pool: &sqlx::PgPool) {
+    // 这一套可以跟在**已经跑完整条链**的库后面调用（例如读者先 `init_schema` 建好
+    // 用量表，再来要事件流）。重放 117 会在 150 已经删掉的列上建索引，所以终态就
+    // 什么都不做；尾部的 153／154 仍要补，因为它们可能不在那一条链里。
+    let terminal: bool =
+        sqlx::query_scalar("SELECT to_regclass('cogneva_event_identity') IS NOT NULL")
+            .fetch_one(pool)
+            .await
+            .unwrap_or(false);
+    if terminal {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../cog-storage/migrations/postgres");
+        for file in [
+            "153_event_batch_id_column.up.sql",
+            "154_change_scope_reads_its_old_spelling.up.sql",
+        ] {
+            let sql =
+                std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            sqlx::raw_sql(&sql)
+                .execute(pool)
+                .await
+                .unwrap_or_else(|e| panic!("apply {file}: {e}"));
+        }
+        return;
+    }
+
     let dir =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../cog-storage/migrations/postgres");
     for file in [
