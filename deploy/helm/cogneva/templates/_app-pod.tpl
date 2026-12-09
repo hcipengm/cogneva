@@ -113,7 +113,7 @@ sends writes back over the tunnel to the stateful side.
             # 的声明」的闸对它们全失效。这里的字面量必须等于本文件的 metadata.name
             # （判据 deploy/scripts/check-deployment-name-wiring.sh）。
             - name: COGNEVA_DEPLOYMENT_NAME
-              value: {{ if eq $component "edge" }}cogneva-edge{{ else }}cogneva{{ end }}
+              value: cogneva
             # 数据库卷的声明大小。保留回路的容量一侧：每张表按自己的实测每行
             # 字节（或每日写入字节）从这里分到的那份卷里算出目标，改卷只需改
             # 这个值；表的实测成本来自表自身的读数，二者每拍重算。
