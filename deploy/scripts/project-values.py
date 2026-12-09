@@ -216,6 +216,36 @@ RULES = {
         "the platform's own repository identity",
         "the git mirror's baseline repo"
     ),
+    "image.repository": fixed(
+        "localhost:30500/cogneva",
+        "the in-cluster registry Service address (localhost:30500 node port)",
+        "templates/*.yaml image:",
+    ),
+    "image.pullPolicy": fixed(
+        "Always",
+        "in-cluster registry policy: the same tag is re-pushed per revision",
+        "templates/*.yaml imagePullPolicy",
+    ),
+    "modelWeights.hostPath": fixed(
+        "/srv/cogneva/models/fastembed",
+        "host filesystem layout: the model cache lives on the node's srv volume",
+        "templates/model-weights.yaml",
+    ),
+    "backup.offsiteHostPath": fixed(
+        "/var/lib/cogneva-offsite",
+        "host filesystem layout for the offsite backup directory",
+        "templates/backup.yaml",
+    ),
+    "backup.offsiteStateHostPath": fixed(
+        "/var/lib/cogneva-backup-offsite",
+        "host filesystem layout for the offsite state directory",
+        "templates/backup.yaml",
+    ),
+    "backup.packageKeySecret.key": fixed(
+        "package-key",
+        "Secret key-name convention for the package encryption key",
+        "templates/backup.yaml",
+    ),
 }
 
 CONST_RE = re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?const\s+([A-Za-z0-9_]+)\s*:\s*[^=]+=\s*([^;]+);", re.M)
