@@ -753,29 +753,6 @@ securityGateway:
     # published: owner=crates/cog-reflection/src/volume_capacity.rs file=crates/cog-reflection/src/volume_capacity.rs metric=BYTES_METRIC label=state cadence=periodic
     # proof: file=crates/cog-reflection/src/volume_capacity.rs test=a_claim_target_follows_the_measured_used_bytes beat=a_beat_whose_target_does_not_move_still_counts evidence=outcome_count
     storage: 5Gi
-    # 兜底传输的两条执行预算（秒），判据在代码里（cog-gateway 的 git_mirror）：
-    #   stallSecs   —— SSH 侧多久没有任何输出就判这条传输已死（杀进程组、让请求
-    #                  响亮失败），地板 30。判"静默"而不是"总时长"，是为了把
-    #                  "链路慢"（该等）与"链路死"（该换通道）分开。
-    #   timeoutSecs —— 单次 clone/fetch/push 的总上限，地板 60。防的是"一直在吐
-    #                  进度却永远不结束"——那种形态静默判据永远不触发。
-    # 默认值来自实测：本链路一次完整镜像克隆约 97 秒。
-    # tunable:
-    # why: How long the SSH fallback may produce no output before the transfer is declared dead. The window
-    # why: starts at the seed, floored by a structural minimum, and each successful transfer feeds its longest
-    # why: measured silence back through a tail window: a link that talks in bursts widens the next window, so
-    # why: a slow-but-alive clone is not killed. Published on the gateway's metrics with its evaluation count.
-    # published: owner=crates/cog-gateway/src/git_mirror.rs file=crates/cog-core/src/pacing.rs metric=TARGET_METRIC label=source cadence=periodic
-    # proof: file=crates/cog-gateway/src/git_mirror.rs test=a_measured_silence_widens_the_window_the_next_transfer_is_judged_by beat=a_measured_silence_widens_the_window_the_next_transfer_is_judged_by evidence=evaluations
-    stallSecs: 180
-    # tunable:
-    # why: The total bound on one clone/fetch/push, for the case that keeps emitting progress and never
-    # why: finishes. The expectation follows the measured total duration of successful transfers (tail times
-    # why: factor) from the seed, so it moves with the repository and the link instead of with a human reading
-    # why: of one clone.
-    # published: owner=crates/cog-gateway/src/git_mirror.rs file=crates/cog-core/src/pacing.rs metric=TARGET_METRIC label=source cadence=periodic
-    # proof: file=crates/cog-gateway/src/git_mirror.rs test=a_measured_silence_widens_the_window_the_next_transfer_is_judged_by beat=a_measured_silence_widens_the_window_the_next_transfer_is_judged_by evidence=evaluations
-    timeoutSecs: 1800
   # 部署期网络画像盖章（restricted / open）。空 = 不盖章，由网关自己探。
   # 它只是**首帧默认值**：网关启动就发起一次真实握手实测，结论落地即压过盖章
   # （证据优先于部署时的猜测）。用途是让首批 git 请求不必先撞一次已知会挂的
