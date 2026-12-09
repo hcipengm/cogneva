@@ -100,18 +100,24 @@ pub struct DbSurfaceReading {
 /// 库自己会掐掉它们（`statement_timeout`／`idle_in_transaction_session_timeout`／
 /// `lock_timeout`），所以年龄就是「还差多久被掐」。两态分开读：它们被不同的设置掐，
 /// 一个最大值说不清是哪条界在逼近。
+///
+/// `FILTER` 挂在聚合函数上（`max(...) FILTER (...)`），不是挂在 `EXTRACT(...)`
+/// 外面：它是聚合自己的修饰符，写成 `EXTRACT(...) FILTER (...)` 时 Postgres 报
+/// `syntax error at or near "FILTER"`，这条读数就从来没有成功过——而失败只落成
+/// 一行 WARN，读数面上是「没有这一格」，与「没有在飞事务」同形。
+pub const INFLIGHT_AGES_SQL: &str = "\
+SELECT EXTRACT(EPOCH FROM max(now() - xact_start) \
+                FILTER (WHERE state = 'active'))::float8, \
+       EXTRACT(EPOCH FROM max(now() - xact_start) \
+                FILTER (WHERE state = 'idle in transaction'))::float8 \
+  FROM pg_stat_activity \
+ WHERE xact_start IS NOT NULL AND pid <> pg_backend_pid()";
+
 pub async fn inflight_ages(pool: &PgPool) -> SFResult<Vec<(&'static str, Option<f64>)>> {
-    let (active, idle): (Option<f64>, Option<f64>) = sqlx::query_as(
-        "SELECT EXTRACT(EPOCH FROM max(now() - xact_start))::float8 \
-                FILTER (WHERE state = 'active'), \
-                EXTRACT(EPOCH FROM max(now() - xact_start))::float8 \
-                FILTER (WHERE state = 'idle in transaction') \
-           FROM pg_stat_activity \
-          WHERE xact_start IS NOT NULL AND pid <> pg_backend_pid()",
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(|e| SFError::Database(e.to_string()))?;
+    let (active, idle): (Option<f64>, Option<f64>) = sqlx::query_as(INFLIGHT_AGES_SQL)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| SFError::Database(e.to_string()))?;
     Ok(vec![(XACT_STATE_ACTIVE, active), (XACT_STATE_IDLE, idle)])
 }
 
@@ -332,6 +338,26 @@ impl DatabaseSurface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `FILTER` 只在聚合函数后面合法。
+    ///
+    /// 这条读数此前把 `FILTER` 写在 `EXTRACT(...)` 外面，Postgres 每次都报
+    /// `syntax error at or near "FILTER"`，于是「在飞事务年龄」这一格从来没有
+    /// 出现过——而失败只落一行 WARN，读数面上与「没有在飞事务」同形。断言问的
+    /// 是语句的形状：过滤器必须紧跟 `max(...)`，不能跟在一个 `EXTRACT(...)` 的
+    /// 右括号后面。
+    #[test]
+    fn the_inflight_filter_belongs_to_the_aggregate_not_to_extract() {
+        assert!(
+            INFLIGHT_AGES_SQL.contains("max(now() - xact_start) FILTER"),
+            "FILTER 必须挂在 max(...) 上: {INFLIGHT_AGES_SQL}"
+        );
+        assert!(
+            !INFLIGHT_AGES_SQL.contains(")::float8 FILTER")
+                && !INFLIGHT_AGES_SQL.contains("))::float8 FILTER"),
+            "FILTER 不在 EXTRACT(...) 后面: {INFLIGHT_AGES_SQL}"
+        );
+    }
 
     /// The three settings are the ones that end work in flight, and the list is
     /// the population the reading prints -- a setting added here without a
