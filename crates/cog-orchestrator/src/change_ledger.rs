@@ -4826,8 +4826,8 @@ mod tests {
     use chrono::{TimeZone, Utc};
     use cog_core::contract::llm::UpstreamFailure;
     use cog_core::{
-        ChangeIdentity, ChangeLedgerEvent, DispatchState, LiveRevisionGap, PoolWait, RoundEvents,
-        RoundOpened, SFError, SFResult, Task, TaskStatus, TaskType,
+        ChangeIdentity, ChangeLedgerEvent, DispatchState, LiveRevisionGap, PoolWait, SFError,
+        SFResult, Task, TaskStatus, TaskType,
     };
 
     fn row(state: ChangeState, measured_at: Option<i64>) -> ChangeLedgerRow {
@@ -6166,24 +6166,6 @@ mod tests {
     }
 
     impl FakeLedger {
-        fn written(&self) -> Vec<DispatchState> {
-            self.written.lock().unwrap().clone()
-        }
-
-        /// Every block the double holds, by scope, so a test compares a list
-        /// rather than a hash map's iteration order.
-        fn blocks(&self) -> Vec<(String, String)> {
-            let mut held: Vec<(String, String)> = self
-                .blocked
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|(identity, reason)| (identity.scope.clone(), reason.clone()))
-                .collect();
-            held.sort();
-            held
-        }
-
         fn parent_observations(&self) -> Vec<(ChangeIdentity, String)> {
             self.parent_observations.lock().unwrap().clone()
         }
@@ -6632,58 +6614,10 @@ mod tests {
     }
 
     impl FakeGraph {
-        /// A row of some other kind, so a settle's scope can be read: this pass
-        /// writes criteria on changes, not on everything the graph holds.
-        fn holding_other_kind(self, id: &str, kind: &str) -> Self {
-            let task = Task::new(
-                id.to_string(),
-                TaskType::Custom(kind.into()),
-                serde_json::json!({}),
-            );
-            self.tasks.lock().unwrap().insert(id.to_string(), task);
-            self
-        }
-
-        /// A task put on the graph as it stands, for the rows a test needs to
-        /// set up beyond a status: a hand-over that already started, say.
-        fn holding_task(self, task: Task) -> Self {
-            self.tasks.lock().unwrap().insert(task.id.clone(), task);
-            self
-        }
-
-        fn cancelled(&self) -> Vec<(String, String)> {
-            self.cancelled.lock().unwrap().clone()
-        }
-
-        /// The row stored under `id`, as the graph now holds it.
-        fn held(&self, id: &str) -> Option<Task> {
-            self.tasks.lock().unwrap().get(id).cloned()
-        }
-
-        fn refusing(mut self) -> Self {
-            self.refuse_submissions = true;
-            self
-        }
-
         /// 读图的那几条这一拍都问不上来：一个读不出来的 store 的形状。
         fn forgetting_the_graph(mut self) -> Self {
             self.graph_unreadable = true;
             self
-        }
-
-        /// 整份行表照常读得出，只有这一个 id 的那一问答不上来。
-        fn with_unreadable(self, id: &str) -> Self {
-            self.unreadable_ids.lock().unwrap().insert(id.to_string());
-            self
-        }
-
-        fn submitted(&self) -> Vec<String> {
-            self.submitted.lock().unwrap().clone()
-        }
-
-        /// Every task the goal path took, whole.
-        fn handed(&self) -> Vec<Task> {
-            self.handed.lock().unwrap().clone()
         }
     }
 
@@ -6835,30 +6769,6 @@ mod tests {
         async fn replay_dlq(&self, _task_id: &str) -> SFResult<bool> {
             Ok(false)
         }
-    }
-
-    /// The identity every column of one pass has to add up to: the rows it was
-    /// owed are exactly the rows it placed somewhere, whichever way it went.
-    ///
-    /// `rearmed` is not in the sum because it is an annotation rather than a
-    /// placement -- a row re-armed and then submitted is in both numbers -- and
-    /// `unmeasurable` is not either because those rows were never dispatched:
-    /// they are `pending` in state and excluded from the set by the very
-    /// predicate that reads it.
-    fn assert_the_counts_add_up(state: &DispatchState) {
-        assert_eq!(
-            state.submitted
-                + state.already
-                + state.failed
-                + state.dead_environment
-                + state.held_back,
-            state.pending,
-            "the columns do not add up to what was owed: {state:?}"
-        );
-        assert!(
-            state.rearmed <= state.submitted,
-            "a row re-armed and not submitted is not a re-arm the pass performed: {state:?}"
-        );
     }
 
     // ── The second face of "is it done" ──
@@ -8090,73 +8000,6 @@ mod tests {
         }
     }
 
-    /// 事件流的替身：记住钉住的批次与被关掉的轮次。
-    #[derive(Default)]
-    struct FakeRounds {
-        open: std::sync::Mutex<Option<RoundOpened>>,
-        opened: std::sync::Mutex<Vec<RoundOpened>>,
-        closed: std::sync::Mutex<Vec<String>>,
-        broken: bool,
-    }
-
-    impl FakeRounds {
-        fn broken() -> Self {
-            Self {
-                broken: true,
-                ..Self::default()
-            }
-        }
-        fn with(round: RoundOpened) -> Self {
-            Self {
-                open: std::sync::Mutex::new(Some(round)),
-                ..Self::default()
-            }
-        }
-        fn opened(&self) -> Vec<RoundOpened> {
-            self.opened.lock().unwrap().clone()
-        }
-        fn closed(&self) -> Vec<String> {
-            self.closed.lock().unwrap().clone()
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl RoundEvents for FakeRounds {
-        fn writer(&self) -> &str {
-            "change-ledger"
-        }
-        async fn open(&self, round: &RoundOpened) -> SFResult<()> {
-            if self.broken {
-                return Err(SFError::Database("no stream".into()));
-            }
-            *self.open.lock().unwrap() = Some(round.clone());
-            self.opened.lock().unwrap().push(round.clone());
-            Ok(())
-        }
-        async fn current(&self) -> SFResult<Option<RoundOpened>> {
-            if self.broken {
-                return Err(SFError::Database("no stream".into()));
-            }
-            Ok(self.open.lock().unwrap().clone())
-        }
-        async fn close(&self, round: &str, _actor: &str) -> SFResult<()> {
-            self.closed.lock().unwrap().push(round.to_string());
-            *self.open.lock().unwrap() = None;
-            Ok(())
-        }
-    }
-
-    fn round_with(batch: &[&str]) -> RoundOpened {
-        RoundOpened {
-            round: "round-open".into(),
-            ledger_rev: String::new(),
-            code_rev: String::new(),
-            batch: batch.iter().map(|s| s.to_string()).collect(),
-            actor: "change-ledger".into(),
-            at: Utc::now(),
-        }
-    }
-
     /// 没有开着的一轮：开一轮，批次就是这一刻可下发的那些。
 
     /// 开着一轮时只发那一轮的：**这一条在没有钉批时是红的**——那版会把两条都发出去。
@@ -8164,28 +8007,6 @@ mod tests {
     /// 一条都不欠了：关轮，再按这一刻欠着的开新的一轮。只钉不关会把循环钉死。
 
     /// 读不到批次就这一拍不下发：退回「没有钉住」等于把这道判据静默关掉。
-
-    fn firing(face: Option<&str>) -> cog_core::PersistedAlert {
-        let mut labels = serde_json::Map::new();
-        if let Some(face) = face {
-            labels.insert(
-                cog_core::alerts::ALERT_FACE_LABEL.to_string(),
-                serde_json::Value::String(face.to_string()),
-            );
-        }
-        cog_core::PersistedAlert {
-            rule: "some_rule".into(),
-            dedup_key: format!("some_rule/{face:?}"),
-            severity: "warning".into(),
-            state: "firing".into(),
-            message: "something is wrong".into(),
-            labels: serde_json::Value::Object(labels),
-            fired_at: Utc.timestamp_opt(1_760_000_000, 0).unwrap(),
-            last_seen_at: None,
-            acknowledged_at: None,
-            acknowledged_by: None,
-        }
-    }
 
     /// A pass says out loud how much work under a hand-over project never
     /// answered which change it owes, and counts it without closing it.
@@ -8248,43 +8069,6 @@ mod tests {
     /// not the change's answer), and anything else the graph holds is the row's
     /// answer rather than a reason to file it again.
 
-    /// One cell of the reading face, selected the way a reader selects it.
-    async fn published_cell(metrics: &Arc<dyn MetricsBackend>, readout: &str) -> f64 {
-        let end = Utc::now() + chrono::Duration::seconds(1);
-        let start = end - chrono::Duration::seconds(600);
-        let samples = metrics
-            .query_gauge_range(metric_names::CHANGE_DISPATCH_READOUTS.as_str(), start, end)
-            .await
-            .expect("the reading face is readable");
-        samples
-            .iter()
-            .find(|sample| {
-                sample.labels.get(crate::LABEL_READOUT).map(String::as_str) == Some(readout)
-            })
-            .unwrap_or_else(|| panic!("this pass published no cell for {readout}"))
-            .value
-    }
-
-    /// One cell of the reading face, or `None` while no pass has published.
-    ///
-    /// [`published_cell`] insists on a cell, which is right for a pass the test
-    /// drove itself; a test that starts the loop has to look before there is
-    /// anything to look at.
-    async fn readout_cell(metrics: &Arc<dyn MetricsBackend>, readout: &str) -> Option<f64> {
-        let end = Utc::now() + chrono::Duration::seconds(1);
-        let start = end - chrono::Duration::seconds(600);
-        let samples = metrics
-            .query_gauge_range(metric_names::CHANGE_DISPATCH_READOUTS.as_str(), start, end)
-            .await
-            .expect("the reading face is readable");
-        samples
-            .iter()
-            .find(|sample| {
-                sample.labels.get(crate::LABEL_READOUT).map(String::as_str) == Some(readout)
-            })
-            .map(|sample| sample.value)
-    }
-
     /// The delivery is stamped for a row that is still owed, from the commit
     /// log alone -- and it is stamped *before* the measurement can settle the
     /// row, which is the only order that catches a change whose diff and whose
@@ -8335,34 +8119,6 @@ mod tests {
     /// before generations existed are the ones already in the stream, and a
     /// reader that recomputed them differently would find nothing and call it a
     /// product that was never kept.
-
-    /// The deliverable's name, written out here rather than read from the
-    /// constant the reader matches on.
-    ///
-    /// The name is one string that two things have to agree about -- the reader
-    /// in this file, and the acceptance criterion that counts artifacts under it
-    /// at the field layer -- and a test that took it from the reader's own
-    /// constant could only ever show the reader agreeing with itself. Written
-    /// out, a change to what the reader looks for fails here instead of passing
-    /// twice.
-    const CRITERION_ARTIFACT_NAME: &str = "changes.diff";
-
-    /// The deliverable of a run, as the plan-generation segment writes it.
-    fn handover_event(artifacts: serde_json::Value) -> cog_core::Event {
-        cog_core::Event {
-            offset: 0,
-            task_id: String::new(),
-            event_type: "ralph_iteration".to_string(),
-            payload: serde_json::json!({
-                "iteration": 1,
-                "snapshot": {
-                    "plan": { "steps": [] },
-                    "generation": { "content": serde_json::Value::Null, "artifacts": artifacts },
-                },
-            }),
-            timestamp: Utc.timestamp_opt(1_760_000_000, 0).unwrap(),
-        }
-    }
 
     /// The change's product is found from the identity, and what it produced is
     /// what comes back.
