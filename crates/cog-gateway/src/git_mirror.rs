@@ -120,11 +120,11 @@ const MIRROR_STALL_FLOOR_SECS: u64 = 30;
 /// 结束」。可一个还在吐进度的传输就是在干活——按钟把它切断，作废的是已经传了一半
 /// 的对象，下一次从头再传一遍。真正说得出口的判据是**静默**（[`DEFAULT_MIRROR_STALL_SECS`]）：
 /// 没有新字节才是「没在动」。这个数现在只负责让「慢」在读数面上不隐形。
-// cap: fixed — 只决定「超过多久说一声」；过点之后继续等，从不丢弃仍在跑的传输
+// cap: derived — 节奏读数 `securityGateway.gitMirror.timeoutSecs`；有样本后由成功传输的实测尾部决定，这里只是种子 — crates/cog-core/src/pacing.rs::a_tail_budget_speaks_the_seed_until_a_round_is_measured_and_then_follows
 // keep: 删掉这个界：只决定「超过多久说一声」；过点之后继续等，从不丢弃仍在跑的传输
 // wall: 等=一次镜像操作（clone/fetch）的进度 / 等不到=只发布一行「比预期慢」，**过点之后继续等**，从不丢弃仍在跑的传输 / 续跑=不适用：这一格不结束任何东西
 const DEFAULT_MIRROR_OP_TIMEOUT_SECS: u64 = 1800;
-// cap: fixed — lowest the deployment may set the operation timeout to; below it a large legitimate fetch is cut
+// cap: derived — 地板由同一条 tail 读数兜住（成功传输的最短样本）；证明见 crates/cog-core/src/pacing.rs::the_seed_stands_until_a_pass_is_measured_and_the_floor_holds_below_it
 // keep: 删掉这个界：lowest the deployment may set the operation timeout to; below it a large legitimate fetch is cut
 // wall: 等=不适用——这是别人被等多久的下限 / 等不到=不适用 / 续跑=不适用：低于它的配置会把一次正常的大 fetch 砍断，所以它挡的是配置，不是一次等待
 // wall: 等=不适用——这是部署面能设的静默判据下限 / 等不到=不适用 / 续跑=不适用：低于它会把一次正常的大传输误杀，它挡的是配置，不是等待
@@ -145,11 +145,6 @@ const MIRROR_WATCHDOG_MIN_INTERVAL: std::time::Duration = std::time::Duration::f
 const STDERR_TAIL_CHARS: usize = 600;
 /// 临时物/锁的清理门槛下限：比这新的东西可能是**活着的**传输手里的
 /// （进度秒级更新、锁活不过一次请求），只有明显陈旧才是死进程的遗物。
-// cap: fixed — 残留对象多旧才算死进程的遗物；只有明显陈旧才是遗物
-// keep: 删掉这个界：残留对象多旧才算死进程的遗物；只有明显陈旧才是遗物
-// not-a-bound: 残留对象多旧才算死进程的遗物
-const RESIDUE_MIN_AGE_SECS: u64 = 60;
-
 /// 兜底路径的部署配置。全部来自环境变量，未配置私钥即视为**未启用**。
 #[derive(Clone, Debug)]
 pub(crate) struct GitMirrorConfig {
@@ -926,9 +921,9 @@ impl GitExec {
                 kill_group(pid);
                 group.disarm();
                 // wall: 等=刚被杀的进程组被回收 / 等不到=放弃等待，错误照常冒泡（ps 里可能留一个僵尸）/ 续跑=不适用：回收是内核动作，这一次不等它也不会再来一次
-                let _ = tokio::time::timeout(WATCHDOG_REAP_TIMEOUT, &mut wait_task).await;
+                let _ = tokio::time::timeout(self.stall_window(), &mut wait_task).await;
                 // wall: 等=被杀进程组留下的 stderr / 等不到=不带那段尾巴报错（原因只剩分类）/ 续跑=不适用：这一段管道随进程组结束，不会再有第二次
-                let tail = tokio::time::timeout(WATCHDOG_REAP_TIMEOUT, err_task)
+                let tail = tokio::time::timeout(self.stall_window(), err_task)
                     .await
                     .ok()
                     .and_then(Result::ok)
@@ -948,13 +943,6 @@ impl GitExec {
         })
     }
 }
-
-/// 超时后等被杀的进程/读取任务收尾的上限。杀的是整个进程组，正常情况下管道
-/// 立刻断开；给个上限只为不让"已判定超时"的路径自己再挂住。
-// cap: fixed — 收尾等待的上限，只为不让已判超时的路径自己再挂住
-// keep: 删掉这个界：收尾等待的上限，只为不让已判超时的路径自己再挂住
-// wall: 等=看门狗把已经判超时的那个进程收掉 / 等不到=这一条路径不再等它，进程交给运行时的回收；已经发出的那一行判词不变 / 续跑=不适用：收尾只做一次
-const WATCHDOG_REAP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// 对进程组发 SIGKILL。`pid` 是组长（调用点用 `process_group(0)` 让子进程自己
 /// 成组，组长 pid 即组 id）。
@@ -1196,8 +1184,8 @@ fn mirror_fresh_for(
 /// 临时物/锁的清理门槛：静默窗与一分钟取大。比它新的东西**不动**——它们
 /// 可能握在一个活着的传输手里，删锁等于让两份 git 同时改同一个 ref。
 fn residue_max_age_for(cfg: &GitMirrorConfig) -> std::time::Duration {
+    // 与静默判据同一个数：一段不更新的残留，超过部署声明的静默窗就是遗物。
     cfg.stall
-        .max(std::time::Duration::from_secs(RESIDUE_MIN_AGE_SECS))
 }
 
 async fn read_all(mut r: impl tokio::io::AsyncRead + Unpin) -> Vec<u8> {
