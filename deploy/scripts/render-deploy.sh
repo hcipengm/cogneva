@@ -224,10 +224,19 @@ if [ "$mode" = out ]; then
   export COGNEVA_CHART="$CHART_DIR"
   for p in "${PROFILES[@]}"; do
     helm_render "$p" "$stage/raw-$p.yaml" raw
-    # 节点数按副本里那份**已提交**的投影首部重算：它在渲染前被读出，随后
-    # --write-values 覆盖同一份副本，仓里那一份不动。
+    # 节点数优先读活集群：这一路是部署器在集群里渲染自己那套清单时走的，
+    # 拓扑就是它脚下的集群。读不到（离线 CI、没有 kubectl）才落到副本里那份
+    # 已提交的投影首部——那份是离线复算的标定，不是这台集群的拓扑。用错来源
+    # 的后果是额度：4 节点集群按 1 节点铺 DaemonSet 的额度去切，滚动时新 Pod
+    # 会被准入拒掉，理由写成别的维度的越界。
+    nodes_args=(--nodes-from "$(generated_values "$p")")
+    if live_nodes="$(kubectl get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')"; then
+      if [ -n "$live_nodes" ] && [ "$live_nodes" -ge 1 ] 2>/dev/null; then
+        nodes_args=(--nodes "$live_nodes")
+      fi
+    fi
     project_governance "$p" "$stage/raw-$p.yaml" "$(generated_values "$p")" "" \
-      --nodes-from "$(generated_values "$p")"
+      "${nodes_args[@]}"
   done
   for p in "${PROFILES[@]}"; do
     render_profile "$p" "$out_dir/$p"
