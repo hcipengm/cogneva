@@ -899,21 +899,69 @@ def render(node, indent=0):
     return out
 
 
+def is_quantity(value: str) -> bool:
+    """A tunable amount: a number, a size or a duration.
+
+    Names, addresses, switches and schedules are the manifest's structure; the
+    source rule is about amounts, so those are not asked for a derivation.
+    """
+    text = value.strip().strip('"')
+    stem = text
+    for suffix in ("Gi", "Mi", "m", "s", "%"):
+        if stem.endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
+    if not stem:
+        return False
+    try:
+        int(stem)
+    except ValueError:
+        return False
+    return True
+
+
 def unmapped(values_path):
-    """Leaves in the hand-written file that no rule covers."""
-    data = yaml.safe_load(Path(values_path).read_text()) or {}
-    seen = []
+    """Leaves the projection has no source for, under the two-source rule.
 
-    def walk(node, prefix):
-        for key, value in node.items():
-            path = f"{prefix}.{key}" if prefix else key
-            if isinstance(value, dict):
-                walk(value, path)
-            elif value is not None or path not in RULES:
-                seen.append(path)
-
-    walk(data, "")
-    return [path for path in seen if path not in RULES]
+    A leaf is sourced by a rule, by a `# derived:`/`# fixed:` tag, or by the
+    tunable registry block that names a published reading and its proof. Only
+    quantities are asked: the census and this projector answer one question.
+    """
+    lines = Path(values_path).read_text().splitlines()
+    stack = []
+    out = []
+    for index, line in enumerate(lines):
+        trimmed = line.strip()
+        if not trimmed or trimmed.startswith("#") or trimmed.startswith("-"):
+            continue
+        if ":" not in trimmed:
+            continue
+        key, rest = trimmed.split(":", 1)
+        key = key.strip()
+        if not key or " " in key:
+            continue
+        indent = len(line) - len(line.lstrip())
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        stack.append((indent, key))
+        value = rest.strip()
+        if not value:
+            continue
+        path = ".".join(k for _, k in stack)
+        if path in RULES:
+            continue
+        if not is_quantity(value):
+            continue
+        if "# derived:" in line or "# fixed:" in line:
+            continue
+        first = index
+        while first > 0 and lines[first - 1].strip().startswith("#"):
+            first -= 1
+        block = "\n".join(lines[first:index])
+        if "# tunable:" in block and "# published:" in block and "# proof:" in block:
+            continue
+        out.append(path)
+    return out
 
 
 def main():

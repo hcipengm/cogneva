@@ -99,7 +99,7 @@ pub fn select_for_paths<'a>(
                     // 测试，而这一批动的是同一个 crate 的另一个文件——同一次改动的
                     // 两处。判到测试目录一级会让这类原则永远选不中。
                     let crate_of =
-                        |path: &str| path.split('/').take(2).collect::<Vec<_>>().join("/");
+                        |path: &str| path.split('/').take(2).collect::<Vec<_>>().join("/"); // keep: 前两段是 bundle 键的约定形状；完整路径在入参里，由入参全量兜住
                     let gate_crate = crate_of(gate);
                     touched
                         .iter()

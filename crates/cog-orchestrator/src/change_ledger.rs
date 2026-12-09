@@ -1263,7 +1263,16 @@ pub fn spawn_change_ledger_loop(
                     // the account whether or not the tree can be read -- and a row
                     // that enters then records no revision rather than a guessed
                     // one.
-                    let first_seen_rev = tree.rev().await.ok();
+                    let first_seen_rev = match tree.rev().await {
+                        Ok(rev) => Some(rev),
+                        Err(why) => {
+                            debug!(
+                                why = %why,
+                                "change ledger: this pass could not read the tree's revision, so it records no revision rather than a guessed one"
+                            );
+                            None
+                        }
+                    };
                     // The paths that moved since the last pass read this tree,
                     // resolved before the passes that use them. A diff that
                     // cannot be read is not a pass without changes: it is one
@@ -2948,7 +2957,16 @@ async fn reopen_pass(
             // moment that surface comes back. A failed look leaves it
             // unrecorded instead of guessing: `false` would file a git error as
             // a removal.
-            let scope_present = tree.scope_present(snapshot, &row.identity).await.ok();
+            let scope_present = match tree.scope_present(snapshot, &row.identity).await {
+                Ok(present) => Some(present),
+                Err(why) => {
+                    debug!(
+                        why = %why,
+                        "change ledger: whether the scope is still present could not be read; the row stays owed and carries its unsettled reason"
+                    );
+                    None
+                }
+            };
             let reopen = ChangeReopen {
                 identity: row.identity.clone(),
                 was_landed_at: row.landed_at,

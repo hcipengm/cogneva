@@ -956,10 +956,24 @@ impl GitExec {
             }
         };
 
+        let stdout = match out_task.await {
+            Ok(out) => out,
+            Err(e) => {
+                tracing::warn!(error = %e, "git mirror: the stdout reader task did not finish; its bytes are empty and the status line carries the failure");
+                Default::default()
+            }
+        };
+        let stderr = match err_task.await {
+            Ok(out) => out,
+            Err(e) => {
+                tracing::warn!(error = %e, "git mirror: the stderr reader task did not finish; its bytes are empty and the status line carries the failure");
+                Default::default()
+            }
+        };
         Ok(std::process::Output {
             status,
-            stdout: out_task.await.unwrap_or_default(),
-            stderr: err_task.await.unwrap_or_default(),
+            stdout,
+            stderr,
         })
     }
 }
@@ -1374,7 +1388,15 @@ fn head_is_dangling(dir: &Path) -> bool {
     if dir.join(target).is_file() {
         return false;
     }
-    let packed = std::fs::read_to_string(dir.join("packed-refs")).unwrap_or_default();
+    let packed = match std::fs::read_to_string(dir.join("packed-refs")) {
+        Ok(text) => text,
+        // No file means no packed refs; every ref is still found loose.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            tracing::warn!(error = %e, "git mirror: packed-refs could not be read; the loose refs still decide this answer");
+            String::new()
+        }
+    };
     let needle = format!(" {target}");
     !packed.lines().any(|l| l.ends_with(&needle))
 }

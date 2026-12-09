@@ -718,7 +718,7 @@ print_prom() {
     # 这一拍的名册是从图上读的还是退回文件读的。回退本身不红（通道还在跑），但它是
     # 「正本读不到」的唯一读数：不回退通道就整条死，回退而没人看见就等于永远在读手抄表。
     local src
-    src="$(printf '%s\n' "$RESULT" | sed -n 's/^roster_source=\([a-z]*\).*/\1/p' | head -n 1)"
+    src="$(printf '%s\n' "$RESULT" | sed -n 's/^roster_source=\([a-z]*\).*/\1/p' | head -n 1)"  # keep: RESULT 全量仍在，这里取第一条字段；答案取第一处，由 RESULT 全量兜住
     case "$src" in tree|graph|file) ;; *) src=unknown ;; esac
     printf '# HELP host_reading_roster_source Where this beat took the producer roster from: `tree` = the declarations the producer scripts carry themselves, `graph` = the task graph (the account every other reader sees, kept in step by importing the tree), `file` = the old hand-written table, only for a tree that declares nothing yet.\n'
     printf '# TYPE host_reading_roster_source gauge\n'
@@ -730,7 +730,7 @@ print_prom() {
     case "$src" in
         tree|graph)
             local drift
-            drift="$(printf '%s\n' "$RESULT" | sed -n 's/.*roster_drift=\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+            drift="$(printf '%s\n' "$RESULT" | sed -n 's/.*roster_drift=\([0-9][0-9]*\).*/\1/p' | head -n 1)"  # keep: 同上：RESULT 全量保留，只取第一处 drift 字段
             # 读不到图的那一拍没有比较，就不印这一格——0 在这里是「比过、一样」，
             # 拿它代表「没比成」会让漂移永远看不见。
             if [ -n "$drift" ]; then
@@ -744,7 +744,7 @@ print_prom() {
     # import_failed 是图读不到或写不进去。它不是判词（通道照跑），但它是「图还跟不跟得上」
     # 唯一的一格读数。
     local sync
-    sync="$(printf '%s\n' "$RESULT" | sed -n 's/.*roster_sync=\([a-z_]*\).*/\1/p' | head -n 1)"
+    sync="$(printf '%s\n' "$RESULT" | sed -n 's/.*roster_sync=\([a-z_]*\).*/\1/p' | head -n 1)"  # keep: RESULT 全量保留，这里只取第一处字段
     if [ -n "$sync" ]; then
         printf '# HELP host_reading_roster_sync Whether the graph account matches the tree this beat: same / imported (this beat wrote it) / import_failed. Empty label = the beat had no declarations to compare.\n'
         printf '# TYPE host_reading_roster_sync gauge\n'
@@ -761,8 +761,8 @@ print_prom() {
     # 这一拍的长度与它自报的周期。规则要判的是「比它自己声明的慢」而不是「比 60 秒慢」：
     # 周期是这条通道的配置，写死在规则里的那一份改配置时不会跟着改，然后静默变成错的。
     local bs bp
-    bs="$(printf '%s\n' "$RESULT" | sed -n 's/^beat_seconds=\([-0-9.]*\).*/\1/p' | head -n 1)"
-    bp="$(printf '%s\n' "$RESULT" | sed -n 's/.*beat_period_seconds=\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+    bs="$(printf '%s\n' "$RESULT" | sed -n 's/^beat_seconds=\([-0-9.]*\).*/\1/p' | head -n 1)"  # keep: RESULT 全量保留，字段取第一处；非数值由下一行折成 -1
+    bp="$(printf '%s\n' "$RESULT" | sed -n 's/.*beat_period_seconds=\([0-9][0-9]*\).*/\1/p' | head -n 1)"  # keep: 同上：取第一处周期字段，全量在 RESULT
     case "$bs" in ''|*[!0-9.-]*) bs=-1 ;; esac
     if [ "$bs" != "-1" ]; then
         printf '# HELP host_reading_beat_seconds How long this beat took end to end (all producers, run concurrently). Compare against host_reading_beat_period_seconds: a beat longer than its own period means the channel publishes on a slower cadence than it declares.\n'
@@ -791,10 +791,10 @@ print_prom() {
     # 账本对账三个数。名册走注释：它是给查的人的定位线索，不是序列——把它做成带标签的
     # 序列，端点就会为「哪几条没登记」再长出 N 条序列，而那正好是这本账要挡的事。
     local tot und notem van
-    tot="$(printf '%s\n' "$ledger" | sed -n 's/^series_total=\([0-9]*\).*/\1/p' | head -n 1)"
-    und="$(printf '%s\n' "$ledger" | sed -n 's/.*undeclared=\([0-9]*\).*/\1/p' | head -n 1)"
-    notem="$(printf '%s\n' "$ledger" | sed -n 's/.*not_emitted=\([0-9]*\).*/\1/p' | head -n 1)"
-    van="$(printf '%s\n' "$ledger" | sed -n 's/.*vanished=\([0-9]*\).*/\1/p' | head -n 1)"
+    tot="$(printf '%s\n' "$ledger" | sed -n 's/^series_total=\([0-9]*\).*/\1/p' | head -n 1)"  # keep: ledger 全量保留，字段取第一处；空值按 0（没登记）处理，由 ledger 全量兜住
+    und="$(printf '%s\n' "$ledger" | sed -n 's/.*undeclared=\([0-9]*\).*/\1/p' | head -n 1)"  # keep: 取第一处 undeclared 字段，由 ledger 全量兜住
+    notem="$(printf '%s\n' "$ledger" | sed -n 's/.*not_emitted=\([0-9]*\).*/\1/p' | head -n 1)"  # keep: 取第一处 not_emitted 字段，由 ledger 全量兜住
+    van="$(printf '%s\n' "$ledger" | sed -n 's/.*vanished=\([0-9]*\).*/\1/p' | head -n 1)"  # keep: 取第一处 vanished 字段，由 ledger 全量兜住
     case "$tot" in ''|*[!0-9]*) tot=0 ;; esac
     case "$und" in ''|*[!0-9]*) und=0 ;; esac
     case "$notem" in ''|*[!0-9]*) notem=0 ;; esac
