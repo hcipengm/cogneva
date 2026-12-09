@@ -2046,24 +2046,11 @@ pub const OBSERVABLES_REGISTERED_METRIC: &str = "cogneva_observables_registered"
 
 /// How many store reads one scrape may have in flight at once.
 ///
-/// A scrape asks the store one question per series name it holds, and a
-/// deployment a few months old holds a couple of hundred of them. One after
-/// another that is the sum of a couple of hundred round trips -- each of them
-/// a few milliseconds, almost all of it planning -- which is short enough to
-/// look fine and long enough that the tail decides the reading: the scrape is
-/// lost whenever a handful of those queries happen to meet a busy database,
-/// and a busy database is exactly when the readings are worth having. On this
-/// deployment the endpoint took 0.7 s at the median and still exceeded the
-/// scraper's own 10 s timeout often enough to drop about one scrape in five,
-/// which reads downstream as a target that keeps going away.
-///
-/// The bound is small on purpose. The store serves from a bounded pool, and a
-/// scrape that asks for more connections than exist does not finish sooner --
-/// it queues, and it holds connections the writers whose work it is about to
-/// read would otherwise have.
-// cap: fixed — 一个抓取同时占住的连接数上限；远低于连接池上限（默认 50），留给正在写这些读数的写者
-// keep: 删掉后一个抓取占满连接池，正在写这些读数的写者没有连接可用；由「远低于连接池上限，留给写者」兜住
-const BACKEND_READ_CONCURRENCY: usize = 8;
+/// The bound is owned by the contract crate: it is what the batch read's
+/// default implementation holds in flight, and the exposition's fallback read
+/// has to obey the same bound or a store that cannot answer in one pass would
+/// be read harder than one that can.
+const BACKEND_READ_CONCURRENCY: usize = cog_core::METRIC_BATCH_READ_CONCURRENCY;
 
 /// A label value with the three characters the text format reserves escaped.
 ///
@@ -2129,74 +2116,144 @@ async fn render_backend_metrics(mb: &dyn cog_core::MetricsBackend) -> String {
     // scrape interval — and a window chosen here would be this exporter making
     // that decision for every reader at once.
     //
-    // The per-name reads of each kind run together rather than one after
-    // another, `buffered` so the answers come back in the order the names did:
-    // the body is diffed by readers and compared by tests, and a scrape that
-    // reordered itself every time would be unreadable as a difference.
-    let (counter_names, counter_read) =
-        listed_metric_names(mb, cog_core::MetricType::Counter).await;
-    read_ok &= counter_read;
-    let counter_answers = read_each_name(counter_names, |name| async move {
-        mb.query_counter_totals(&name).await
-    })
-    .await;
-    for (name, answer) in counter_answers {
-        held.push(name.clone());
-        match answer {
-            Ok(samples) => {
+    // Each kind is read in one pass: a store-backed backend answers the whole
+    // table in a single query, where a name-by-name read is one round trip per
+    // family against the same database the application is using — a scrape
+    // whose cost grows with the number of families and whose latency lands on
+    // the shared connection pool. The body is diffed by readers and compared by
+    // tests, so each batch is ordered by name.
+    //
+    // A backend that cannot answer in one pass falls back to the per-name read
+    // it always had; the fallback keeps the documented names when even listing
+    // fails, so a partially readable store still renders what it can.
+    match mb.counter_totals_all().await {
+        Ok(groups) => {
+            for (name, samples) in groups {
+                if cog_core::is_retired_metric(&name) {
+                    continue;
+                }
+                held.push(name.clone());
                 body.push_str(&prometheus_render::render_counters(
                     &name,
                     &cog_core::metric_help_text(cog_core::MetricType::Counter, &name),
                     &samples,
                 ));
             }
-            Err(e) => {
-                tracing::warn!("Failed to query counter {}: {}", name, e);
+        }
+        Err(e) => {
+            tracing::warn!(
+                "Failed to read counter totals in one pass, falling back to per-name reads: {e}"
+            );
+            read_ok = false;
+            let (counter_names, counter_read) =
+                listed_metric_names(mb, cog_core::MetricType::Counter).await;
+            read_ok &= counter_read;
+            let counter_answers = read_each_name(counter_names, |name| async move {
+                mb.query_counter_totals(&name).await
+            })
+            .await;
+            for (name, answer) in counter_answers {
+                held.push(name.clone());
+                match answer {
+                    Ok(samples) => {
+                        body.push_str(&prometheus_render::render_counters(
+                            &name,
+                            &cog_core::metric_help_text(cog_core::MetricType::Counter, &name),
+                            &samples,
+                        ));
+                    }
+                    Err(e) => {
+                        tracing::warn!("Failed to query counter {}: {}", name, e);
+                    }
+                }
             }
         }
     }
 
-    let (histogram_names, histogram_read) =
-        listed_metric_names(mb, cog_core::MetricType::Histogram).await;
-    read_ok &= histogram_read;
-    let histogram_answers = read_each_name(histogram_names, |name| async move {
-        mb.query_histogram_totals(&name).await
-    })
-    .await;
-    for (name, answer) in histogram_answers {
-        held.push(name.clone());
-        match answer {
-            Ok(samples) => {
+    match mb.histogram_totals_all().await {
+        Ok(groups) => {
+            for (name, samples) in groups {
+                if cog_core::is_retired_metric(&name) {
+                    continue;
+                }
+                held.push(name.clone());
                 body.push_str(&prometheus_render::render_histograms(
                     &name,
                     &cog_core::metric_help_text(cog_core::MetricType::Histogram, &name),
                     &samples,
                 ));
             }
-            Err(e) => {
-                tracing::warn!("Failed to query histogram {}: {}", name, e);
+        }
+        Err(e) => {
+            tracing::warn!(
+                "Failed to read histogram totals in one pass, falling back to per-name reads: {e}"
+            );
+            read_ok = false;
+            let (histogram_names, histogram_read) =
+                listed_metric_names(mb, cog_core::MetricType::Histogram).await;
+            read_ok &= histogram_read;
+            let histogram_answers = read_each_name(histogram_names, |name| async move {
+                mb.query_histogram_totals(&name).await
+            })
+            .await;
+            for (name, answer) in histogram_answers {
+                held.push(name.clone());
+                match answer {
+                    Ok(samples) => {
+                        body.push_str(&prometheus_render::render_histograms(
+                            &name,
+                            &cog_core::metric_help_text(cog_core::MetricType::Histogram, &name),
+                            &samples,
+                        ));
+                    }
+                    Err(e) => {
+                        tracing::warn!("Failed to query histogram {}: {}", name, e);
+                    }
+                }
             }
         }
     }
 
-    let (gauge_names, gauge_read) = listed_metric_names(mb, cog_core::MetricType::Gauge).await;
-    read_ok &= gauge_read;
-    let gauge_answers = read_each_name(gauge_names, |name| async move {
-        mb.query_gauge_latest(&name).await
-    })
-    .await;
-    for (name, answer) in gauge_answers {
-        held.push(name.clone());
-        match answer {
-            Ok(samples) => {
+    match mb.gauge_latest_all().await {
+        Ok(groups) => {
+            for (name, samples) in groups {
+                if cog_core::is_retired_metric(&name) {
+                    continue;
+                }
+                held.push(name.clone());
                 body.push_str(&prometheus_render::render_gauges(
                     &name,
                     &cog_core::metric_help_text(cog_core::MetricType::Gauge, &name),
                     &samples,
                 ));
             }
-            Err(e) => {
-                tracing::warn!("Failed to query gauge {}: {}", name, e);
+        }
+        Err(e) => {
+            tracing::warn!(
+                "Failed to read gauge latests in one pass, falling back to per-name reads: {e}"
+            );
+            read_ok = false;
+            let (gauge_names, gauge_read) =
+                listed_metric_names(mb, cog_core::MetricType::Gauge).await;
+            read_ok &= gauge_read;
+            let gauge_answers = read_each_name(gauge_names, |name| async move {
+                mb.query_gauge_latest(&name).await
+            })
+            .await;
+            for (name, answer) in gauge_answers {
+                held.push(name.clone());
+                match answer {
+                    Ok(samples) => {
+                        body.push_str(&prometheus_render::render_gauges(
+                            &name,
+                            &cog_core::metric_help_text(cog_core::MetricType::Gauge, &name),
+                            &samples,
+                        ));
+                    }
+                    Err(e) => {
+                        tracing::warn!("Failed to query gauge {}: {}", name, e);
+                    }
+                }
             }
         }
     }
@@ -4509,6 +4566,140 @@ mod metrics_exposition_tests {
         assert!(
             peak <= BACKEND_READ_CONCURRENCY,
             "同时在途的查询不得超过 {BACKEND_READ_CONCURRENCY}，实测 {peak}"
+        );
+    }
+
+    /// A backend that can only answer a scrape in one pass per kind.
+    ///
+    /// The per-name reads are refusals, not empty answers: a scrape that goes
+    /// back to asking name by name gets an error banner instead of the series,
+    /// so the assertion cannot pass by accident on a backend that happens to
+    /// hold the same rows in both shapes.
+    struct BatchOnly;
+
+    #[async_trait::async_trait]
+    impl MetricsBackend for BatchOnly {
+        async fn record_gauge(
+            &self,
+            _name: cog_core::MetricName,
+            _value: f64,
+            _labels: HashMap<String, String>,
+        ) -> cog_core::SFResult<()> {
+            Ok(())
+        }
+        async fn record_counter(
+            &self,
+            _name: cog_core::MetricName,
+            _value: f64,
+            _labels: HashMap<String, String>,
+        ) -> cog_core::SFResult<()> {
+            Ok(())
+        }
+        async fn record_histogram(
+            &self,
+            _name: cog_core::MetricName,
+            _value: f64,
+            _labels: HashMap<String, String>,
+        ) -> cog_core::SFResult<()> {
+            Ok(())
+        }
+        async fn query_gauge_range(
+            &self,
+            _name: &str,
+            _start: chrono::DateTime<chrono::Utc>,
+            _end: chrono::DateTime<chrono::Utc>,
+        ) -> cog_core::SFResult<Vec<cog_core::MetricSample>> {
+            Err(cog_core::SFError::Internal("per-name read".into()))
+        }
+        async fn query_gauge_latest(
+            &self,
+            _name: &str,
+        ) -> cog_core::SFResult<Vec<cog_core::MetricSample>> {
+            Err(cog_core::SFError::Internal("per-name read".into()))
+        }
+        async fn query_counter_range(
+            &self,
+            _name: &str,
+            _start: chrono::DateTime<chrono::Utc>,
+            _end: chrono::DateTime<chrono::Utc>,
+        ) -> cog_core::SFResult<Vec<cog_core::MetricSample>> {
+            Err(cog_core::SFError::Internal("per-name read".into()))
+        }
+        async fn query_counter_totals(
+            &self,
+            _name: &str,
+        ) -> cog_core::SFResult<Vec<cog_core::MetricSample>> {
+            Err(cog_core::SFError::Internal("per-name read".into()))
+        }
+        async fn query_histogram_totals(
+            &self,
+            _name: &str,
+        ) -> cog_core::SFResult<Vec<cog_core::HistogramTotals>> {
+            Err(cog_core::SFError::Internal("per-name read".into()))
+        }
+        async fn query_histogram_range(
+            &self,
+            _name: &str,
+            _start: chrono::DateTime<chrono::Utc>,
+            _end: chrono::DateTime<chrono::Utc>,
+        ) -> cog_core::SFResult<Vec<cog_core::MetricSample>> {
+            Err(cog_core::SFError::Internal("per-name read".into()))
+        }
+        async fn list_metric_names(
+            &self,
+            _metric_type: cog_core::MetricType,
+        ) -> cog_core::SFResult<Vec<String>> {
+            Ok(Vec::new())
+        }
+        async fn gauge_latest_all(
+            &self,
+        ) -> cog_core::SFResult<Vec<(String, Vec<cog_core::MetricSample>)>> {
+            Ok(vec![(
+                "batch_only_gauge".to_string(),
+                vec![cog_core::MetricSample {
+                    timestamp: chrono::Utc::now(),
+                    value: 7.0,
+                    labels: HashMap::new(),
+                }],
+            )])
+        }
+        async fn counter_totals_all(
+            &self,
+        ) -> cog_core::SFResult<Vec<(String, Vec<cog_core::MetricSample>)>> {
+            Ok(vec![(
+                "batch_only_counter_total".to_string(),
+                vec![cog_core::MetricSample {
+                    timestamp: chrono::Utc::now(),
+                    value: 3.0,
+                    labels: HashMap::new(),
+                }],
+            )])
+        }
+        async fn histogram_totals_all(
+            &self,
+        ) -> cog_core::SFResult<Vec<(String, Vec<cog_core::HistogramTotals>)>> {
+            Ok(Vec::new())
+        }
+        async fn health_check(&self) -> cog_core::SFResult<()> {
+            Ok(())
+        }
+    }
+
+    /// 抓取按类一口气读，而不是按名逐个读。
+    ///
+    /// 这是把 `/metrics` 从「每个名字一次查询」改成一类一次查询的回归：
+    /// 这个替身的按名读一律拒绝，只有批量读有数。若渲染又回到逐名，body 里
+    /// 不会出现任何序列，这条断言就红。
+    #[tokio::test]
+    async fn a_scrape_reads_each_kind_in_one_pass() {
+        let body = render_backend_metrics(&BatchOnly).await;
+        assert!(
+            body.contains("batch_only_gauge 7"),
+            "批量读到的 gauge 必须进 body，而不是回落到逐名读: {body}"
+        );
+        assert!(
+            body.contains("batch_only_counter_total{} 3"),
+            "批量读到的 counter 必须进 body: {body}"
         );
     }
 
