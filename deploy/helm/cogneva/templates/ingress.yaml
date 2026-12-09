@@ -21,8 +21,9 @@ metadata:
     traefik.ingress.kubernetes.io/router.middlewares: "{{ $middlewareRef }}@kubernetescrd"
   {{- else }}
     # nginx 原生支持 WebSocket Upgrade，加长读写超时避免长连接被掐断
-    nginx.ingress.kubernetes.io/proxy-read-timeout: {{ .Values.ingress.proxyTimeoutSecs | int | quote }}
-    nginx.ingress.kubernetes.io/proxy-send-timeout: {{ .Values.ingress.proxyTimeoutSecs | int | quote }}
+    {{- /* lit: 3600 fixed — the proxy must outlast a long agent turn; cutting the SSE stream is not a timeout the gateway can report */}}
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-body-size: 64m
   {{- end }}
 spec:

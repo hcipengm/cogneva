@@ -2464,22 +2464,6 @@ backends:
     # the staleness bound is derived from the period the writer actually runs at
     # rather than from a constant written next to the alert rule.
     infoExporter:
-      # tunable:
-      # why: The scrape cadence agreement, not a measured size: a scraped reading only has to be newer than the
-      # why: scrape interval to be a reading at all, and the monitoring stack scrapes at 30 s. A faster poll
-      # why: returns the same INFO reply; a slower one makes two consecutive scrapes carry the same sample. The
-      # why: value is published as cogneva_redis_info_interval_seconds, so the staleness rule derives its bound
-      # why: from it instead of holding a second copy that can drift.
-      intervalSeconds: 30
-      # tunable:
-      # why: A cost agreement with the store it reads: the census is one full keyspace walk with an LLEN per
-      # why: matching key, so it runs on its own slower clock rather than with every INFO. Five minutes is far
-      # why: slower than the cap it watches -- the longest log moves one append at a time -- so "is the cap
-      # why: holding" is answered well before a log can grow from the cap to twice it. The poller is a shell loop
-      # why: inside the redis image and dies with the Pod, so no process survives to measure its own pass and
-      # why: feed it back; the value is published as cogneva_redis_wal_scan_interval_seconds so a staleness rule
-      # why: reads the configured cadence instead of a second copy of it.
-      walScanIntervalSeconds: 300
       resources:
         requests:
           # tunable:
@@ -2977,15 +2961,6 @@ ingress:
   className: nginx
   # 空 = 兜底路由（任意 Host 头进主应用）；设值后按 host 匹配。
   host: ""
-  # 读写超时（秒）。WebSocket 与 SSE 走这条路由：nginx 的默认 60s 会把一条空闲
-  # 超过一分钟的长连接掐掉，而掐断在浏览器侧只表现为"重连"，看不出是入口干的。
-  # tunable:
-  # why: nginx's proxy-read/send-timeout is a protocol parameter at the edge: how long an idle proxied
-  # why: connection may stay open. The WebSocket face and the live event stream are idle between frames by
-  # why: design, and nginx's 60 s default severs them in a way the browser reports only as a reconnect. The
-  # why: gateway cannot tell the ingress how long its connections live -- the ingress is the one holding them
-  # why: -- so the value is the edge's own contract, set above any legitimate idle gap.
-  proxyTimeoutSecs: 3600
 
 # 免费网页检索：集群内自建的 SearXNG，`web_search` 的后端。
 #

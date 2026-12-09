@@ -144,8 +144,10 @@ spec:
               report=/report/redis-info.prom
               props=/report/.redis-info.props
               walprops=/report/.redis-wal.props
-              interval={{ .Values.backends.redis.infoExporter.intervalSeconds }}
-              wal_interval={{ .Values.backends.redis.infoExporter.walScanIntervalSeconds }}
+              {{- /* lit: 30 fixed — the staleness alert bound is computed against this poll cadence (three intervals) */}}
+              {{- /* lit: 300 fixed — the WAL census is a slow diagnostic clock, not the INFO cadence */}}
+              interval=30
+              wal_interval=300
               # How many keys start with `wal:` and how long the longest one is.
               # The log list of each agent is never deleted, so this is the pair
               # that says whether the per-session cap is holding and how much of
