@@ -302,33 +302,11 @@ impl cog_core::ChangeLedgerStore for BandLedger {
 #[derive(Default)]
 struct HandoverGraph {
     tasks: std::sync::Mutex<std::collections::HashMap<String, cog_core::Task>>,
-    handed: std::sync::Mutex<Vec<(String, Vec<cog_core::Task>)>>,
-    /// 这个控制面认不认「按变更派工」。不认时它回 `None`，工具必须照实
-    /// 说「这里不按变更派工」，而不是编一个永远不存在的 id。
-    dispatches: bool,
 }
 
 impl HandoverGraph {
     fn dispatching() -> Arc<Self> {
-        Arc::new(Self {
-            dispatches: true,
-            ..Default::default()
-        })
-    }
-
-    fn hold(&self, id: &str) {
-        self.tasks.lock().unwrap().insert(
-            id.to_string(),
-            cog_core::Task::new(
-                id,
-                cog_core::TaskType::Custom("held".into()),
-                serde_json::json!({}),
-            ),
-        );
-    }
-
-    fn handed(&self) -> Vec<(String, Vec<cog_core::Task>)> {
-        self.handed.lock().unwrap().clone()
+        Arc::new(Self::default())
     }
 }
 
@@ -343,10 +321,7 @@ impl cog_core::OrchestratorControl for HandoverGraph {
         goal: &str,
         tasks: Vec<cog_core::Task>,
     ) -> SFResult<Vec<String>> {
-        self.handed
-            .lock()
-            .unwrap()
-            .push((goal.to_string(), tasks.clone()));
+        let _ = goal;
         let mut held = self.tasks.lock().unwrap();
         let mut added = Vec::new();
         for task in tasks {
@@ -464,11 +439,6 @@ impl cog_core::OrchestratorControl for HandoverGraph {
 
     async fn replay_dlq(&self, _task_id: &str) -> SFResult<bool> {
         Ok(false)
-    }
-
-    fn change_dispatch_ids(&self, identity: &cog_core::ChangeIdentity) -> Option<Vec<String>> {
-        self.dispatches
-            .then(|| cog_orchestrator::change_ledger::dispatch_task_ids(identity))
     }
 }
 
@@ -665,8 +635,8 @@ async fn a_declaration_the_judge_cannot_answer_never_reaches_the_ledger() {
     // 树外的 scope：账查的是树，树外没有字节可以量。
     let outside = call(
         &tools,
-        "dispatch_change",
-        change_args("grep", "/etc/passwd", "fn a()"),
+        "set_change_priority",
+        band_args("grep", "/etc/passwd", "fn a()", "p2"),
     )
     .await;
     assert_eq!(outside["refused"], "scope_outside_tree", "{outside}");
@@ -819,215 +789,10 @@ async fn a_band_on_a_change_the_account_does_not_hold_does_not_open_a_row() {
     assert!(ledger.written().is_empty(), "被拒的定档还是写进了账");
 }
 
-/// 交出去的那份活，判据取账上那一行，不是执行者自己的回话。
-///
-/// 这一条同时钉住三样：id 是从身份派生的那一个（读的人据此从账回到产物）、
-/// 行挂在项目锚上（否则每条变更都成只有一个任务的项目）、验收点名账上的
-/// landed/retired（否则「做完了」由执行者自己说）。
-#[tokio::test]
-async fn handing_a_change_over_here_carries_the_accounts_own_judgement() {
-    let identity = cog_core::ChangeIdentity::new("grep", "crates/", "fn a()");
-    let ledger = BandLedger::holding(vec![ledger_row(
-        "grep",
-        "crates/",
-        "fn a()",
-        cog_core::ChangeState::Pending,
-        &[("spec-x", cog_core::ChangePriority::Unstated)],
-    )]);
-    let graph = HandoverGraph::dispatching();
-    let tools = direction_tools(Some(ledger.clone()), &graph, None, None);
-
-    let answer = call(
-        &tools,
-        "dispatch_change",
-        change_args("grep", "crates/", "fn a()"),
-    )
-    .await;
-
-    assert_eq!(answer["status"], "submitted", "{answer}");
-    assert_eq!(answer["generation"], 0, "{answer}");
-    let ids = cog_orchestrator::change_ledger::dispatch_task_ids(&identity);
-    assert_eq!(answer["task_id"], ids[0], "{answer}");
-
-    let handed = graph.handed();
-    assert_eq!(handed.len(), 1, "一次请求交了不止一份活");
-    let (goal, rows) = &handed[0];
-    assert!(goal.contains("fn a()"), "目标里没有这条变更：{goal}");
-
-    let task = rows
-        .iter()
-        .find(|task| task.id == ids[0])
-        .expect("交出去的行里没有那条任务");
-    let named = &task.input[cog_core::INPUT_CHANGE_IDENTITY];
-    assert_eq!(named["kind"], "grep", "{named}");
-    assert_eq!(named["scope"], "crates/", "{named}");
-    assert_eq!(named["literal"], "fn a()", "{named}");
-
-    let parent = task.parent_task_id.as_deref().expect("没有挂在项目锚上");
-    let anchor = rows
-        .iter()
-        .find(|row| row.id == parent)
-        .expect("父任务不在交出去的行里");
-    assert!(!anchor.is_executable, "项目锚是可执行的：队列会去跑它");
-    assert_eq!(anchor.goal_id, task.goal_id, "锚与变更不在同一个项目里");
-
-    let acceptance = task.how_it_ends().join(" ");
-    // 账只有两个状态（`pending` / `landed`）：迁移 121 把 retired 并进了 landed，
-    // 所以判据只能点名 landed。点名一个账上已经没有的终态，那一行永远等不到。
-    assert!(
-        acceptance.contains("landed") && acceptance.contains("账"),
-        "判据没有点账上那一行：{acceptance}"
-    );
-}
-
-/// 已了结的行不派；图上已经有这一行时，再说一次不会多派一份活。
-///
-/// 「交过了」与「刚交的」是两件事：图收下的 id 再交一次是幂等空操作，
-/// 报成「刚交」等于告诉属主一份活正在跑，而它可能早就死在那代上了。这里也
-/// **不**换一代再交——开新的一代是派工环按「失败是环境的」做的判断，一段
-/// 对话看不到那个分类，按一下开一代就是同一条变更烧好几份钱。
-#[tokio::test]
-async fn a_settled_row_is_not_handed_over_and_a_row_already_on_the_graph_is_named() {
-    let identity = cog_core::ChangeIdentity::new("grep", "crates/", "fn a()");
-    let ledger = BandLedger::holding(vec![ledger_row(
-        "grep",
-        "crates/",
-        "fn a()",
-        cog_core::ChangeState::Landed,
-        &[],
-    )]);
-    let graph = HandoverGraph::dispatching();
-    let tools = direction_tools(Some(ledger.clone()), &graph, None, None);
-
-    let answer = call(
-        &tools,
-        "dispatch_change",
-        change_args("grep", "crates/", "fn a()"),
-    )
-    .await;
-    assert_eq!(answer["refused"], "already_settled", "{answer}");
-    assert!(graph.handed().is_empty(), "了结的行还是被派出去了");
-
-    let ledger = BandLedger::holding(vec![ledger_row(
-        "grep",
-        "crates/",
-        "fn a()",
-        cog_core::ChangeState::Pending,
-        &[],
-    )]);
-    let graph = HandoverGraph::dispatching();
-    let ids = cog_orchestrator::change_ledger::dispatch_task_ids(&identity);
-    graph.hold(&ids[0]);
-    let tools = direction_tools(Some(ledger), &graph, None, None);
-
-    let answer = call(
-        &tools,
-        "dispatch_change",
-        change_args("grep", "crates/", "fn a()"),
-    )
-    .await;
-    assert_eq!(answer["status"], "already_held", "{answer}");
-    assert_eq!(answer["task_id"], ids[0], "没有点名图上那一行：{answer}");
-    assert_eq!(answer["generation"], 0, "{answer}");
-    assert!(graph.handed().is_empty(), "图上已经有的那一行又被交了一份");
-    assert!(
-        answer["note"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("retry_task"),
-        "没有说清想重跑那一次该用哪一只：{}",
-        answer["note"]
-    );
-}
-
-/// 交一条变更也是一次派活：额度用尽时它交不出去，而且与提交面写同一格。
-///
-/// 少这一道，同一个人在提交面上已经派不了活，在聊天框里点一下「把这条交出去」
-/// 却还能派出——两条路要的是同一份钱，准入上却看不见，拒绝也没落账。
-#[tokio::test]
-async fn a_hand_over_over_the_day_s_quota_is_refused_and_booked_like_the_submit_face() {
-    let ledger = BandLedger::holding(vec![ledger_row(
-        "grep",
-        "crates/",
-        "fn a()",
-        cog_core::ChangeState::Pending,
-        &[],
-    )]);
-    let graph = HandoverGraph::dispatching();
-    let audit = Arc::new(RecordingAudit::default());
-    let admission: Arc<dyn HierarchyManager> = Arc::new(Exhausted);
-    let stream: Arc<dyn AuditStream> = audit.clone();
-    let tools = change_direction_tools(
-        Some(ledger as Arc<dyn cog_core::ChangeLedgerStore>),
-        graph.clone(),
-        None,
-        Some(admission),
-        Some(stream),
-        None,
-        Some("ferris".into()),
-        "luna-1822ab0e".into(),
-    );
-
-    let answer = call(
-        &tools,
-        "dispatch_change",
-        change_args("grep", "crates/", "fn a()"),
-    )
-    .await;
-
-    assert_eq!(answer["status"], "refused", "{answer}");
-    assert!(
-        answer["reason"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("额度"),
-        "{}",
-        answer["reason"]
-    );
-    assert!(graph.handed().is_empty(), "被额度挡下还是派出去了");
-    assert_eq!(
-        audit.actions(),
-        vec!["quota.dispatch_rejected".to_string()],
-        "这一次拒绝没有写进审计链"
-    );
-    assert_eq!(
-        audit.actors(),
-        vec!["luna-1822ab0e".to_string()],
-        "拒绝记在「用这个界面的人」头上，不是这个员工"
-    );
-}
-
-/// 不按变更派工的控制面要它自己说，工具不许替它编一个 id。
-#[tokio::test]
-async fn a_control_plane_that_does_not_dispatch_by_change_says_so() {
-    let ledger = BandLedger::holding(vec![ledger_row(
-        "grep",
-        "crates/",
-        "fn a()",
-        cog_core::ChangeState::Pending,
-        &[],
-    )]);
-    let graph = Arc::new(HandoverGraph::default());
-    let tools = direction_tools(Some(ledger), &graph, None, None);
-
-    let answer = call(
-        &tools,
-        "dispatch_change",
-        change_args("grep", "crates/", "fn a()"),
-    )
-    .await;
-
-    assert_eq!(answer["refused"], "not_dispatched_here", "{answer}");
-    assert!(
-        graph.handed().is_empty(),
-        "这个控制面根本没接，却交了一份活"
-    );
-}
-
 /// 属主的四只开关只在**这一段连接带登录身份**时注册。
 ///
 /// 账上的一行引用要写「这是谁说的」，一条没有人的连接答不出这一问；给它记
-/// 一行，账上就多一条没有人的决定。交出去与派活同级，任何一段对话都能做。
+/// 一行，账上就多一条没有人的决定。
 #[test]
 fn the_owners_switches_exist_only_when_a_person_is_on_the_connection() {
     let graph = HandoverGraph::dispatching();
@@ -1035,13 +800,12 @@ fn the_owners_switches_exist_only_when_a_person_is_on_the_connection() {
         |tools: Vec<Tool>| -> Vec<String> { tools.into_iter().map(|tool| tool.name).collect() };
 
     let anonymous = names(direction_tools(None, &graph, None, None));
-    assert_eq!(anonymous, vec!["dispatch_change".to_string()]);
+    assert!(anonymous.is_empty(), "{anonymous:?}");
 
     let signed_in = names(direction_tools(None, &graph, None, Some("ferris")));
     assert_eq!(
         signed_in,
         vec![
-            "dispatch_change".to_string(),
             "set_change_priority".to_string(),
             "approve_change".to_string(),
             "rollback_change".to_string(),

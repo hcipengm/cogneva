@@ -982,7 +982,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                     store,
                     ctx.consume_service::<dyn cog_core::OwnerLeaseBroker>(),
                     ctx.consume_service::<dyn cog_core::OrchestratorControl>(),
-                    ctx.consume_service::<dyn cog_core::LlmPoolStatusSource>(),
                     ctx.consume_service::<dyn cog_core::MetricsBackend>(),
                     ledger_shutdown,
                     crate::change_measure::tree_from_environment(),
@@ -1002,25 +1001,11 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                     // trade a missing reading for a missing ledger. Which it is
                     // is said at start-up.
                     ctx.consume_service::<dyn cog_core::LiveRevisionSource>(),
-                    // The event store, which is where a handover's product
-                    // lands. This loop is the reader that gets back to it from
-                    // the account's own rows: the id a change was dispatched
-                    // under is a function of its identity, so what it produced
-                    // is found again without an edge stored anywhere. Optional
-                    // like the loop's other collaborators, and said so at
-                    // start-up when it is absent: a reader with no store would
-                    // write the same zeros on every pass as a pass that read
-                    // nothing.
-                    ctx.consume_service::<dyn cog_core::StateBackend>(),
                     // The alert surface, for the third place work with no owner
                     // shows up: a rule that fires with no face on it is work
                     // nobody was handed, and the same comparison that nominates
                     // a face for unowned rows nominates one for these.
                     ctx.consume_service::<dyn cog_core::ActiveAlertSource>(),
-                    // 定批：这一轮做哪几条，在开工那一刻钉进事件流，之后这一拍就只发
-                    // 那几条。没有它时每拍临场挑一遍——挑哪些、挑几条都没有读数说得清。
-                    // 可选，理由与其余协作者相同：没有事件流的部署没有可钉住的地方。
-                    ctx.consume_service::<dyn cog_core::RoundEvents>(),
                     // 三格快照的写端：接上之后变更账读面能回答「哪一行填了哪几格」。
                     ctx.consume::<tokio::sync::RwLock<Option<cog_core::ChangeCellsSnapshot>>>(),
                 );

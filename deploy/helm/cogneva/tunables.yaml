@@ -2303,44 +2303,6 @@ rows:
       beat: the_bound_beat_counts_even_when_the_container_does_not_move
       evidence: bound_evaluations
 
-  - key: changeLedger.rowsPerHandover
-    source: derived
-    why: >-
-      How many owed changes one hand-over carries, recomputed on every ledger
-      pass from the batches the pass itself handed over. The price of a task is
-      mostly its fixed part -- a plan, a run's context, a sandbox round over the
-      whole tree -- and that part does not grow with what the task carries, so
-      handing the queue over one row per task paid it once per row: measured
-      2026-11-06, 1,957 pending rows of which 1,694 were the same shape ("give
-      principle X the gate it is owed"), against about 102 LLM calls and about
-      one yuan per task attempt. What bounds the batch is the generator, not this
-      loop: a batch becomes one change, and a batch past what one generation can
-      write comes back truncated and loses everything in it. So the bound is the
-      largest batch a hand-over carried to completion, plus one -- a bigger size
-      is tried, and landing it is what makes it the new proof. A batch a
-      generation refused for the work's own reason caps the bound one below its
-      size, so a refused shape is not repeated while the evidence is younger
-      than 30 days; a refusal below what has already landed caps nothing,
-      because the proven size still works. A refusal paid to the environment is
-      the pool's answer and moves nothing. While no batch bigger than the seed
-      has completed, the seed (5) stands. The pass writes the bound and its
-      `source` to `cogneva_change_ledger_rows_per_handover` and counts every
-      recomputation on `cogneva_change_ledger_rows_per_handover_evaluations_total`,
-      because a bound that only moves with its inputs cannot show that the loop
-      behind it is still running. The deployment's 0 means derive; a positive
-      number pins the batch and is reported as `override`.
-    published:
-      owner: crates/cog-orchestrator/src/change_ledger.rs
-      file: crates/cog-orchestrator/src/observable.rs
-      metric: ROWS_PER_HANDOVER_METRIC
-      label: source
-      cadence: periodic
-    proof:
-      file: crates/cog-orchestrator/src/change_ledger.rs
-      test: the_batch_bound_follows_the_graphs_batch_outcomes
-      beat: the_batch_bound_beat_counts_even_when_the_graph_does_not_move
-      evidence: evaluations
-
   # --- probe budgets ----------------------------------------------------------
   - key: healthProbes.liveness.periodSeconds
     source: fixed

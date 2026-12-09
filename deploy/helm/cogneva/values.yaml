@@ -3341,50 +3341,6 @@ taskRouter:
   # proof: file=crates/cog-orchestrator/src/lane_memory.rs test=the_bound_follows_the_container_limit beat=the_bound_beat_counts_even_when_the_container_does_not_move evidence=bound_evaluations
   localClaimConcurrency: 0
 
-changeLedger:
-  # 变更账一拍里，一道任务承载几条欠账。
-  #
-  # 并的理由是钱：一笔任务尝试实测约 102 次 LLM 调用、约 ¥1，而这笔钱的大头是
-  # 固定部分——一次规划、一轮上下文、一轮沙箱验证——不随任务承载几条增长。账上
-  # 1,957 条待办、其中 1,694 条同一形状（「给某条原则补上它欠的门」），一条一道
-  # 任务就是把这同一份固定价格付了 1,957 次。
-  #
-  # 上限在生成侧：一批写成一份变更，超过一次生成写得完的量会截断、整批报废，
-  # 那比不并更贵。所以界该按「一次生成装得下几条修复」量，而不是拍一个数。
-  #
-  # **2026-11-13 起 0 = 按图里的批次导出。** 变更账每一拍读一次任务表里它自己交
-  # 出去的批次：**落地整批的最大条数 + 1** 就是下一拍的界（更大的批次是一次要
-  # 验证的尝试，落地了就成为新证据）；**因工作本身被退回的最小条数 - 1** 给界封
-  # 顶，退回的证据 30 天后过期（换模型/抬输出预算没有事件可订阅，旧证据不该永久
-  # 钉住界）。低于已落地条数的退回不封顶——那说明问题不在批大小。还没有任何批次
-  # 落地时界停在「能称为批次的最小条数」（2 条），每落地一次涨一条。界写回
-  # `cogneva_change_ledger_rows_per_handover` 并带
-  # `source` 标签，每一拍记一次
-  # `cogneva_change_ledger_rows_per_handover_evaluations_total`：界不动时，
-  # 只有这条计数能说明回路还在算。正数仍是覆盖位（钉死它，读数面就报这个数）。
-  # tunable:
-  # why: How many owed changes one hand-over carries, recomputed on every ledger pass from the batches the
-  # why: pass itself handed over. The price of a task is mostly its fixed part -- a plan, a run's context, a
-  # why: sandbox round over the whole tree -- and that part does not grow with what the task carries, so
-  # why: handing the queue over one row per task paid it once per row: measured 2026-11-06, 1,957 pending
-  # why: rows of which 1,694 were the same shape ("give principle X the gate it is owed"), against about 102
-  # why: LLM calls and about one yuan per task attempt. What bounds the batch is the generator, not this
-  # why: loop: a batch becomes one change, and a batch past what one generation can write comes back
-  # why: truncated and loses everything in it. So the bound is the largest batch a hand-over carried to
-  # why: completion, plus one -- a bigger size is tried, and landing it is what makes it the new proof. A
-  # why: batch a generation refused for the work's own reason caps the bound one below its size, so a refused
-  # why: shape is not repeated while the evidence is younger than 30 days; a refusal below what has already
-  # why: landed caps nothing, because the proven size still works. A refusal paid to the environment is the
-  # why: pool's answer and moves nothing. While no batch has landed the bound stands at the smallest batch the
-  # why: reading can see (2), and each landing argues for one row more. The pass writes the bound and its
-  # why: `source` to `cogneva_change_ledger_rows_per_handover` and
-  # why: counts every recomputation on `cogneva_change_ledger_rows_per_handover_evaluations_total`, because a
-  # why: bound that only moves with its inputs cannot show that the loop behind it is still running. The
-  # why: deployment's 0 means derive; a positive number pins the batch and is reported as `override`.
-  # published: owner=crates/cog-orchestrator/src/change_ledger.rs file=crates/cog-orchestrator/src/observable.rs metric=ROWS_PER_HANDOVER_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-orchestrator/src/change_ledger.rs test=the_batch_bound_follows_the_graphs_batch_outcomes beat=the_batch_bound_beat_counts_even_when_the_graph_does_not_move evidence=evaluations
-  rowsPerHandover: 0
-
 webSearch:
   enabled: true
   # 检索后端的端口：`base` 里的地址、容器端口、Service 与 egree 放行都按它取，

@@ -842,14 +842,11 @@ async fn a_changes_cost_is_summed_over_its_own_handovers() {
         "crates/cog-gateway/src",
         "literal-in-crates/cog-gateway/src",
     );
-    let ids = cog_orchestrator::change_ledger::dispatch_task_ids(&identity);
-    assert!(ids.len() > 1, "a change has more than one handover id");
-
+    let ids = vec!["task-first".to_string(), "task-rearmed".to_string()];
     let other = ChangeIdentity::new("grep", "crates/cog-gateway/src", "another literal");
-    let other_ids = cog_orchestrator::change_ledger::dispatch_task_ids(&other);
+    let other_ids = vec!["task-other".to_string()];
 
-    // Two handovers of this change spent; a third change's id did too, and the
-    // last one is a generation this change could not have been worked under.
+    // Two handovers of this change spent; another change's task did too.
     let usage = Arc::new(FakeUsage {
         spent: vec![
             (ids[0].clone(), 400),
@@ -869,6 +866,17 @@ async fn a_changes_cost_is_summed_over_its_own_handovers() {
         ))),
         Some(usage),
     );
+    for (id, carried) in [
+        (ids[0].as_str(), &identity),
+        (ids[1].as_str(), &identity),
+        (other_ids[0].as_str(), &other),
+    ] {
+        state
+            .orchestrator
+            .add_task(task_carrying(id, carried))
+            .await
+            .expect("the task graph takes the row");
+    }
     let token = bearer(&state).await;
 
     let (status, body) = get(
@@ -934,14 +942,14 @@ async fn a_change_with_no_ledger_behind_it_costs_unknown_not_zero() {
 async fn each_row_of_the_page_carries_the_cost_of_that_change() {
     let a = ChangeIdentity::new("grep", "crates/a", "literal-in-crates/a");
     let b = ChangeIdentity::new("grep", "crates/b", "literal-in-crates/b");
-    let ids_a = cog_orchestrator::change_ledger::dispatch_task_ids(&a);
-    let ids_b = cog_orchestrator::change_ledger::dispatch_task_ids(&b);
+    let ids_a = vec!["task-a".to_string()];
+    let ids_b = vec!["task-b-first".to_string(), "task-b-later".to_string()];
 
     let usage = Arc::new(FakeUsage {
         spent: vec![
             (ids_a[0].clone(), 700),
-            // The other change's figure sits under a later generation: a page
-            // read that stopped at generation 0 would report this row as free.
+            // The other change's figure sits under its later task: a page read
+            // that stopped at the first one would report this row as free.
             (ids_b[1].clone(), 300),
         ],
     });
@@ -956,6 +964,17 @@ async fn each_row_of_the_page_carries_the_cost_of_that_change() {
         ))),
         Some(usage),
     );
+    for (id, carried) in [
+        (ids_a[0].as_str(), &a),
+        (ids_b[0].as_str(), &b),
+        (ids_b[1].as_str(), &b),
+    ] {
+        state
+            .orchestrator
+            .add_task(task_carrying(id, carried))
+            .await
+            .expect("the task graph takes the row");
+    }
     let token = bearer(&state).await;
 
     let (status, body) = get(state, "/api/v1/governance/changes", Some(&token)).await;
@@ -1294,4 +1313,19 @@ async fn without_a_ledger_the_ladder_says_so() {
         StatusCode::SERVICE_UNAVAILABLE,
         "no ledger is not an empty ladder: {body}"
     );
+}
+
+/// A task row naming one change, under the id a landing commit would name.
+fn task_carrying(id: &str, identity: &ChangeIdentity) -> cog_core::Task {
+    cog_core::Task::new(
+        id.to_string(),
+        cog_core::TaskType::Custom("generate-change".into()),
+        serde_json::json!({
+            (cog_core::INPUT_CHANGE_IDENTITY): {
+                "kind": identity.kind,
+                "scope": identity.scope,
+                "literal": identity.literal,
+            },
+        }),
+    )
 }

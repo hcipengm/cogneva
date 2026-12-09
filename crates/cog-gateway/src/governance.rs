@@ -439,7 +439,8 @@ async fn page_costs(
     let mut per_row: Vec<(String, Vec<String>)> = Vec::with_capacity(rows.len());
     for row in rows {
         let ids = orchestrator
-            .change_dispatch_ids(&row.identity)
+            .change_task_ids(&row.identity)
+            .await
             .ok_or_else(|| "this control plane does not dispatch changes".to_string())?;
         per_row.push((row.identity.as_key(), ids));
     }
@@ -989,7 +990,7 @@ pub async fn change_timeline_handler(
         .await?;
     let cost = change_cost(
         state.llm_usage.as_ref(),
-        state.orchestrator.change_dispatch_ids(&identity),
+        state.orchestrator.change_task_ids(&identity).await,
     )
     .await;
     Ok(Json(ChangeTimelineResponse {

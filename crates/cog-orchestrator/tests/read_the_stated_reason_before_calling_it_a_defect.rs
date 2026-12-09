@@ -4,12 +4,17 @@
 //! site it names has been read, and a claim that never read it is refused for the
 //! read it skipped rather than for the defect it alleges.
 //!
-//! On 2026-10-13 `dispatch_pass` was called a defect from its shape. From the
-//! outside the three readings it takes -- `deliveries`, `commits`, `alerts` -- read
-//! as state filtered out and thrown away. The reason was written directly above
-//! each parameter, one `//` block per reading saying what `None` means there; it
-//! went unread. The shape was right about the code and wrong about the reason, and
-//! the reason was at the site, where the next reader would look for it.
+//! On 2026-10-13 the change-ledger pass was called a defect from its shape: the
+//! readings it takes -- the delivered count, the window, the alerts -- read as
+//! state filtered out and thrown away. The reason was written directly above each
+//! parameter, one `//` block per reading saying what `None` means there; it went
+//! unread. The shape was right about the code and wrong about the reason, and the
+//! reason was at the site, where the next reader would look for it.
+//!
+//! The dispatch path that pass belonged to is gone, but the site that takes the
+//! same readings is not: `publish_account_readings` still receives the window
+//! and the alerts wrapped in `Option`, and still writes why `None` is not a
+//! zero above them.
 //!
 //! Nothing in the compiler stops that: the finding compiles, the patch it asks for
 //! compiles, and the only trace is a change spent on behaviour that was deliberate
@@ -41,12 +46,12 @@ use rust_production::production_lines_keeping_comments;
 const SITE: &str = "crates/cog-orchestrator/src/change_ledger.rs";
 
 /// The definition, so the block below it is the one the reason is written in.
-const DEFINITION: &str = "async fn dispatch_pass(";
+const DEFINITION: &str = "async fn publish_account_readings(";
 
-/// The three readings the finding misread, by the name they are declared under. A
-/// rename is a can't-see failure, not a pass: the gate would then judge two
-/// parameters and call the tree clean.
-const MISREAD: [&str; 3] = ["deliveries:", "commits:", "alerts:"];
+/// The readings the finding misread, by the name they are declared under. A
+/// rename is a can't-see failure, not a pass: the gate would then judge one
+/// parameter and call the tree clean.
+const MISREAD: [&str; 2] = ["commits:", "alerts:"];
 
 /// The stated reason for one parameter: the run of `//` lines directly above the
 /// line declaring it, if that run says what `None` means.
@@ -66,17 +71,17 @@ fn stated_reason<'a>(block: &[&'a str], parameter: &str) -> Option<&'a str> {
         .copied()
 }
 
-/// The parameter block of the definition: the lines between `async fn dispatch_pass(`
-/// and the line that closes it.
+/// The parameter block of the definition: the lines between the definition's
+/// opening line and the line that closes it.
 fn parameter_block<'a>(lines: &[&'a str]) -> Option<Vec<&'a str>> {
     let start = lines.iter().position(|line| line.contains(DEFINITION))?;
     let end = lines[start..]
         .iter()
-        .position(|line| line.trim_start().starts_with(") ->"))?;
+        .position(|line| line.trim_start().starts_with(")"))?;
     Some(lines[start + 1..start + end].to_vec())
 }
 
-/// The gate over the tree: each of the three readings the finding misread still
+/// The gate over the tree: each of the readings the finding misread still
 /// carries the reason that says what its `None` means.
 #[test]
 fn every_misread_reading_still_carries_the_reason_that_explains_it() {
@@ -99,10 +104,10 @@ fn every_misread_reading_still_carries_the_reason_that_explains_it() {
 }
 
 /// A scan that stops recognising the site would report the tree as clean. The gate
-/// has to say when it cannot see what it judges, so the definition and all three
-/// parameter lines are asserted found rather than passed over.
+/// has to say when it cannot see what it judges, so the definition and every
+/// parameter line are asserted found rather than passed over.
 #[test]
-fn the_scan_finds_the_definition_and_all_three_readings() {
+fn the_scan_finds_the_definition_and_every_reading() {
     let text =
         std::fs::read_to_string(repo_root().join(SITE)).unwrap_or_else(|e| panic!("{SITE}: {e}"));
     let lines = production_lines_keeping_comments(&text);

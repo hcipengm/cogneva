@@ -123,16 +123,10 @@ use tracing::{debug, info, warn};
 use cog_core::{
     metric_names, BlockCensus, BlockingSurface, ChangeBlock, ChangeIdentity, ChangeLedgerRow,
     ChangeLedgerStore, ChangeMeasurement, ChangePriority, ChangeReading, ChangeReopen,
-    ChangeSource, ChangeState, DemandClosure, DispatchDecision, DispatchState, LiveRevision,
-    LiveRevisionSource, LlmPoolStatus, LlmWindowPace, MetricsBackend, OrchestratorControl,
-    OwnerLeaseBroker, PoolReading, PoolWait, PrincipleCheckKind, PrincipleLedgerStore,
-    PrincipleRow, RemeasureBacklog, RetireReason, RoundEvents, RoundOpened, SFResult,
-    ShutdownSignal, StateBackend, Task, TaskStatus, TaskType, WriteWindow,
+    ChangeSource, ChangeState, DemandClosure, LiveRevision, LiveRevisionSource, MetricsBackend,
+    OrchestratorControl, OwnerLeaseBroker, PrincipleCheckKind, PrincipleLedgerStore, PrincipleRow,
+    RemeasureBacklog, RetireReason, SFResult, ShutdownSignal, WriteWindow,
 };
-
-use cog_core::contract::llm::UpstreamFailure;
-use cog_core::contract::outcome::FailureCause;
-use cog_core::contract::outcome::{declares, TERMINAL_ENV_FAILURE_PREFIX};
 
 use crate::change_measure::{CheckOutcome, CheckTree, Reach, Snapshot, UnsettledReason, GREP_KIND};
 use crate::principle_measure::HOST_REGISTRY_READ_NO_GATE;
@@ -399,106 +393,6 @@ struct UnsettledCheck {
     since: Instant,
 }
 
-/// The prefix a dispatched task's id carries, so a task sitting in the graph
-/// says which loop put it there.
-///
-/// The same prefix is read by the funnel that counts these hand-overs' rounds,
-/// so it is declared in the contract rather than here.
-const DISPATCH_TASK_PREFIX: &str = cog_core::contract::change_ledger::CHANGE_LEDGER_TASK_PREFIX;
-
-/// The queue rank this loop declares for work whose documents stated no band:
-/// one below the default every other task lands on.
-///
-/// Declared by the submitter, not derived from what kind of task it is — the
-/// scheduler reads a number and a source field that never reaches admission.
-/// The rank matters because admission takes highest-priority first, and this
-/// loop is the graph's largest producer: over a thousand of its rows sat
-/// pending while a submitted goal was one row among them at the same rank, and
-/// equal rank does not mean an even share when one side is a thousand rows
-/// deep. One below the default keeps a dispatched change from taking the slot a
-/// submitted goal could have used, without making it ineligible: it still runs
-/// whenever the graph has room this pass did not claim.
-// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
-// keep: 删掉这个界：比默认低一档：派发的变更不去抢提交目标本可以用的槽，但仍够格在还有空位时跑
-const DISPATCH_TASK_PRIORITY: i32 = 0;
-
-/// The task kind a dispatched change is submitted under.
-///
-/// A name of the platform's own flows rather than a kind of hand: the change is
-/// not handed to a generic worker, it is handed to the change-generation path,
-/// and the kind is what that path is looked up by.
-const DISPATCH_TASK_KIND: &str = "change_ledger";
-
-/// What a dispatched change's project id starts with.
-///
-/// The project listing calls every non-empty id a goal, so this prefix is what
-/// lets a reader tell a project the account opened from a goal somebody
-/// submitted. Kept next to [`DISPATCH_TASK_KIND`] because both name the same
-/// loop in the graph.
-const DISPATCH_PROJECT_PREFIX: &str = "change-ledger:";
-
-/// The face a dispatched change's project belongs to.
-///
-/// Named by the loop that hands the rows over, not by what a change is about:
-/// the ledger dispatches work for every area of the tree and has nothing that
-/// says which area a given file belongs to, so a subject-level face here would
-/// be a guess dressed as a fact. What it can state is whose work it is that the
-/// row exists at all — and that is the answer the ownership reading needs when
-/// such a goal fails to decompose: 2026-11-03, one of the two firing
-/// `decomposition_wbs` rows came from a dispatched change, and with no face
-/// anywhere on the goal every downstream verdict could only read `no_face`.
-///
-/// It is written on the project's **anchor only**. The anchor is the goal's
-/// identity row, and that is what the planner reads the goal's face from; the
-/// leaves stay faceless on purpose. A face on a dispatched change would make it
-/// face-bound work, and the staffing pass binds every unbound row of a face to
-/// that face's unit — which would take the several thousand rows this loop
-/// keeps in the shared queue and hand them to one unit. Their rank is already
-/// the loop's own statement about how they compete for the queue; ownership of
-/// the project is a different claim.
-const DISPATCH_FACE: &str = "变更管理";
-
-/// The task kind of the row that anchors a dispatched change's project.
-///
-/// Not [`DISPATCH_TASK_KIND`]: a reader that counts dispatched work must not
-/// count the anchor, and a row the change-generation path is looked up by is
-/// the wrong row to hand anybody. The anchor is never executable, which is what
-/// keeps the queue off it whatever its kind says.
-const DISPATCH_PROJECT_ROOT_KIND: &str = "change_ledger_project";
-
-/// What a project anchor's id starts with.
-///
-/// Derived from the project key, so the same project always names the same
-/// anchor: the batch that carries it is idempotent, and a second pass finds the
-/// row it already wrote instead of opening a second root.
-///
-/// Built from the declared task prefix rather than spelled again: an anchor is
-/// a task id in the same namespace, so a rename of that prefix has to move the
-/// anchors with it. A second literal agrees only until it does not, and the
-/// disagreement reads as "no anchor exists" for every project at once -- which
-/// is the shape a pass sees when nothing is wrong with the queue.
-fn dispatch_project_root_prefix() -> String {
-    format!("{}project:", DISPATCH_TASK_PREFIX)
-}
-
-/// What "done" means for one dispatched change.
-///
-/// A row that says nothing about what done means is a work package nobody can
-/// close: the project views draw it and never finish it, and its earned-value
-/// row is open for as long as the graph remembers it. Every one of the account's
-/// dispatched rows carried none when this was written.
-///
-/// The answer is the account's own strongest claim, in the account's two
-/// terminal states rather than a sentence about quality: the row for this
-/// identity is no longer outstanding, which is to say a measurement found the
-/// artifact as the change asks for it (`landed`) or found the identity is one
-/// the account should not be holding (`retired`). Both are written only through
-/// `apply_measurement`, against a revision of the tree the change does not get
-/// to choose -- so the reader that closes this task is the same account that
-/// filed it, and the two cannot drift into different opinions of "done".
-const DISPATCH_ACCEPTANCE: &str =
-    "这条变更在变更账上不再是 outstanding：同一身份的账行落到 landed，判据取账上那一行的状态";
-
 /// The name a pass writes into `sources_unread` when the principle ledger could
 /// not be read.
 ///
@@ -555,81 +449,6 @@ const PRINCIPLE_DECLARATION_LINE: &str = r"^(//!|///|#) principle: ";
 /// row's subject, and reading an account's two faces as two sources is the
 /// mistake this one name exists to not make.
 const PRINCIPLE_LEDGER_SOURCE: &str = "principle_ledger";
-
-/// The id prefix every handover of one change carries.
-///
-/// Derived from the identity, because that is the whole mechanism: this loop
-/// re-reads the same outstanding set every few minutes, and an id that moved
-/// between passes would file the same work again on every one of them.
-///
-/// Hashed rather than rendered from the parts. A literal is source code and
-/// routinely contains the separator a flattened identity is made of, so two
-/// different changes can render the same string -- and a shared id is not a
-/// duplicate cost, it is a change that is never dispatched at all, because the
-/// second one finds the first one's row in the graph and takes it for its own.
-/// Each part is terminated as it is fed in, so no split of the same characters
-/// hashes the same either.
-///
-/// This is also the edge a reader uses to get back to a change's product. The
-/// graph's task table is pruned and cleared per workspace, so a row there is not
-/// something to join against, but a ledger row is kept, and its identity fixes
-/// the id of every handover the change ever made. The account's own row is
-/// therefore enough: recompute the id from the identity it already holds, and the
-/// product is found again without anything having been stored to connect the two.
-/// A stored copy of a derivable hash is a second original of an edge that cannot
-/// disagree with the identity while being read as though it could.
-pub fn handover_task_prefix(identity: &ChangeIdentity) -> String {
-    let mut hasher = blake3::Hasher::new();
-    for part in [&identity.kind, &identity.scope, &identity.literal] {
-        hasher.update(part.as_bytes());
-        hasher.update(&[0]);
-    }
-    let hex = hasher.finalize().to_hex();
-    format!("{DISPATCH_TASK_PREFIX}{}", &hex[..16])
-}
-
-/// The task id a change is dispatched under, at a given handover generation.
-///
-/// The generation is the one part that is not the identity. A handover whose
-/// task died to the environment leaves the change exactly as owed, so handing it
-/// over again needs an id the graph does not already hold. Generation 0 is the
-/// identity alone -- the id every handover carried before generations existed --
-/// so a change dispatched earlier is still found under its own id and taken to
-/// be in flight, not filed a second time. Only a re-arm moves the generation, and
-/// only on the arm of [`classify_handover`] that says the environment, not the
-/// change, is why the last attempt did not happen.
-///
-/// The generations are a closed set ([`dispatch_rearm_limit`]), which is what a
-/// reader enumerates: the ids are exact and few, so a reader gets from the
-/// identity to a change's product without a pattern query and without anything
-/// from the storage contract beyond the read every backend already has.
-fn dispatch_task_id(identity: &ChangeIdentity, generation: u32) -> String {
-    let prefix = handover_task_prefix(identity);
-    if generation == 0 {
-        prefix
-    } else {
-        format!("{prefix}-r{generation}")
-    }
-}
-
-/// Every task id a change has been, or could have been, worked under.
-///
-/// The whole closed set, not the ones the event stream shows somebody used:
-/// what a change cost is the sum over its handovers, and a handover whose events
-/// were pruned or never read is still a handover that spent tokens. Enumerating
-/// the set the dispatcher can produce therefore costs one id per generation that
-/// cannot exist, and it is what keeps the reading exact -- a pattern query would
-/// also match a change whose hash shares the prefix's first sixteen hex digits
-/// only by the accident of a shared prefix being a string prefix.
-///
-/// Public because the reading side is a different crate: the ledger owns the edge
-/// from identity to id, and a caller that recomputed it would be a second copy of
-/// the rule that can drift from this one.
-pub fn dispatch_task_ids(identity: &ChangeIdentity) -> Vec<String> {
-    (0..=dispatch_rearm_limit())
-        .map(|generation| dispatch_task_id(identity, generation))
-        .collect()
-}
 
 /// How far back one pass reads the commit log for delivery trailers.
 ///
@@ -1249,6 +1068,21 @@ fn landing_trailers(log: &str) -> HashMap<String, String> {
 /// unread graph; the stamp says how many rows it could not answer for.
 ///
 /// A deployment with no goal path is `Some` of the empty map and not `None`:
+/// How long the oldest of these landings has been waiting to run.
+///
+/// `None` when nothing is waiting: an empty set has no oldest, and a zero would
+/// read as "a landing arrived this second", which is a different fact from a
+/// line that is fully shipped. A landing stamped after `now` -- a clock that
+/// disagrees with this host's -- is dropped rather than read as a negative age,
+/// which would sort ahead of every real one and become the answer.
+fn oldest_landing_age(now_unix: i64, landing_times: impl IntoIterator<Item = i64>) -> Option<i64> {
+    landing_times
+        .into_iter()
+        .filter_map(|unix| now_unix.checked_sub(unix))
+        .filter(|age| *age >= 0)
+        .max()
+}
+
 /// with nothing to hand anything over, no task exists, and that is a reading
 /// rather than a failure to read.
 async fn deliveries_by_change(
@@ -1271,1309 +1105,21 @@ async fn deliveries_by_change(
     }
 }
 
-/// The name a run's deliverable carries.
-///
-/// Named rather than matched as a kind of artifact: the acceptance this reading
-/// answers is stated at the field layer under *this* name, so a reader that took
-/// any artifact of a change-like type would count runs its own criterion does
-/// not, and the reading and the criterion would be two definitions of one fact.
-const HANDOVER_ARTIFACT: &str = "changes.diff";
-
-/// Where the plan-generation segment of a run records its deliverable: one
-/// artifact, at the top of the snapshot's generation.
-const HANDOVER_GENERATION_ARTIFACTS: &str = "/snapshot/generation/artifacts";
-
-/// Where the roundtable segment of a run records its deliverable: one per round,
-/// under the round's own generation.
-///
-/// Both segments are read because both are measured in the stream: the
-/// plan-generation path writes the first shape and the roundtable path the
-/// second, and a reader that knew one of them would answer "no product" about a
-/// run that produced one -- which is the one answer this reading exists to keep
-/// separate from "produced nothing". The roundtable's own final generation is
-/// not read as well: every measured round about which it is set also has its
-/// artifact in the history, so history is the wider of the two and the final
-/// entry is not a second fact.
-const HANDOVER_ROUNDTABLE_HISTORY: &str = "/snapshot/roundtable/history";
-
-/// How many events of one handover are read per page.
-///
-/// Measured, not chosen: the longest task in the live stream holds 146 events
-/// (p99 is 48, the mean 4.9), and one of the deliverable-carrying events sits at
-/// position 146, so a single page would have to be longer than the longest run
-/// there has ever been. Paging at a bound under that keeps the read correct for
-/// a stream longer than any of them rather than correct for the ones observed.
-// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
-// keep: 删掉这个界：小于历史上最长的那一串；按它分页，比按「观察过的最长一串」正确，长过它的流也照样读对
-const HANDOVER_EVENTS_PER_PAGE: usize = 100;
-
-/// The deliverable one handover left.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HandoverProduct {
-    /// The generation the handover that produced it went out under.
-    pub generation: u32,
-    /// The field path inside the run's own payload the artifact was recorded at,
-    /// so a reader can tell which of the run's segments produced it.
-    pub recorded_at: &'static str,
-    /// The diff itself, verbatim, as the run wrote it.
-    pub diff: String,
-}
-
-/// What one change's handovers left in the event stream.
-///
-/// Two answers rather than one, because the question has two that a single
-/// number cannot tell apart: a generation whose events are gone is a change
-/// nothing was ever handed to, and a generation with events and no artifact is a
-/// run that ran and recorded nothing. Read as one number, a segment that never
-/// ran becomes a product that was lost.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct HandoverReadback {
-    /// The generations whose events are still in the stream, oldest first.
-    pub generations: Vec<u32>,
-    /// The newest handover that left a deliverable. Newest rather than first,
-    /// for the same reason the newest generation is the one a handover goes out
-    /// under: a later handover is the change's current attempt at itself.
-    pub product: Option<HandoverProduct>,
-}
-
-/// The deliverable inside one `artifacts` array, if the array holds one.
-fn change_artifact_in(artifacts: Option<&serde_json::Value>) -> Option<&str> {
-    artifacts?
-        .as_array()?
-        .iter()
-        .find(|artifact| {
-            artifact.get("name").and_then(|name| name.as_str()) == Some(HANDOVER_ARTIFACT)
-        })
-        .and_then(|artifact| artifact.get("content"))
-        .and_then(|content| content.as_str())
-}
-
-/// The deliverable one run's own payload carries, and the field path it was
-/// recorded at.
-///
-/// Read from the event's payload rather than from the text of the event: a
-/// serialized run quotes the deliverable's name in the plan and in the
-/// evaluation's feedback as well, so a reader matching the serialized event as a
-/// string counts the request echoed back to it as the product itself. Measured on
-/// the live stream: 97 events carry the artifact at the plan-generation path, 82
-/// at the roundtable one, and 179 match the diff's own header as text -- the
-/// third number is the first two added together, which is what makes the text
-/// layer an upper bound and not an answer.
-fn change_artifact(payload: &serde_json::Value) -> Option<(&'static str, &str)> {
-    if let Some(diff) = change_artifact_in(payload.pointer(HANDOVER_GENERATION_ARTIFACTS)) {
-        return Some((HANDOVER_GENERATION_ARTIFACTS, diff));
-    }
-    payload
-        .pointer(HANDOVER_ROUNDTABLE_HISTORY)?
-        .as_array()?
-        .iter()
-        .rev()
-        .find_map(|round| {
-            change_artifact_in(round.pointer("/generation/artifacts"))
-                .map(|diff| (HANDOVER_ROUNDTABLE_HISTORY, diff))
-        })
-}
-
-/// Read back what a change's handovers left in the event stream.
-///
-/// The edge is the identity and nothing else. Every handover of a change is
-/// filed under an id the identity fixes ([`handover_task_prefix`]), so the
-/// product is found again with nothing stored to connect the two -- no mapping
-/// table, and no join onto the graph, whose task rows are cleared per workspace
-/// while the account's rows are kept. That is why this is a function of the
-/// identity: storing the edge would be keeping a second copy of something
-/// already derivable, and the copy is the one that goes stale.
-///
-/// The generations are enumerated over the closed set the dispatcher can produce
-/// rather than matched as a pattern. Enumeration is what keeps the reader off the
-/// storage contract: exact ids and the read every backend already has, so there
-/// is no new method to implement three times and no pattern query to get wrong,
-/// and the same code path runs wherever the loop does -- which is also what lets
-/// its own tests exercise it without a database.
-///
-/// What this does not answer: whether the change was worked on. That is the
-/// graph's answer, read by [`owed_row`], and the two are deliberately not one
-/// call -- this one has to keep answering after the graph's row is gone.
-pub async fn read_handover_products(
-    backend: &dyn StateBackend,
-    identity: &ChangeIdentity,
-) -> SFResult<HandoverReadback> {
-    let mut readback = HandoverReadback::default();
-    for generation in 0..=dispatch_rearm_limit() {
-        let task_id = dispatch_task_id(identity, generation);
-        let mut from = 0u64;
-        let mut any = false;
-        loop {
-            let page = backend
-                .get_events(&task_id, from, HANDOVER_EVENTS_PER_PAGE)
-                .await?;
-            let Some(last) = page.last() else { break };
-            any = true;
-            for event in &page {
-                if let Some((recorded_at, diff)) = change_artifact(&event.payload) {
-                    readback.product = Some(HandoverProduct {
-                        generation,
-                        recorded_at,
-                        diff: diff.to_string(),
-                    });
-                }
-            }
-            if page.len() < HANDOVER_EVENTS_PER_PAGE {
-                break;
-            }
-            // Where the next page starts, from the backend's own answer about
-            // the page it just returned. The two answers are not the same one:
-            // Postgres reads the argument as a row's position, and hands back
-            // the position each row holds, while the in-memory and Redis
-            // backends read it as an index into the run's events and hand back
-            // the offset the appender passed, which is zero. The larger of the
-            // two is the one that is further along under both readings, and
-            // taking the maximum is also what makes this loop able to finish:
-            // the count always advances, so a backend whose events all carry the
-            // same offset cannot hold it at one page for ever.
-            from = last.offset.saturating_add(1).max(from + page.len() as u64);
-        }
-        if any {
-            readback.generations.push(generation);
-        }
-    }
-    Ok(readback)
-}
-
-/// What the graph's row for a change says about that change.
-///
-/// Reading the row rather than its mere presence. `is_some` was the whole test
-/// until now, and it cannot tell a change being worked from one whose task died
-/// to the environment: both leave a row under the id. The two are opposite. An
-/// environment refusal is not the change being unworkable, it is the work not
-/// having happened -- the change is still owed, and its row is not the handover
-/// it looks like. A failure for a reason that is the change's own is the
-/// opposite: the graph is the one retry authority, so a task that died on what
-/// the change asked for is a row this loop must not file again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Handover {
-    /// A task is queued, scheduled or running: the change is being worked now.
-    InFlight,
-    /// The task finished. The tree is about to show it and the next measurement
-    /// is what moves the row, so this loop files nothing.
-    Completed,
-    /// The task died for a reason that is the work's. This is an answer about
-    /// the change, and handing it over again would be a second attempt at a
-    /// question the graph has already answered.
-    DeadWork,
-    /// The task died to the environment -- a refusal that says "not this time",
-    /// not "not this change". The change is still owed.
-    DeadEnvironment,
-}
-
-/// Whether a failure named the environment rather than the work.
-///
-/// Read from the two channels the fail path writes, because the typed one is not
-/// always there: the transport fills `error_cause` only when it saw a status
-/// code, and a refusal discovered a crate deeper travels as text alone. A reason
-/// that declares `terminal_env_failure` is an environment refusal even when its
-/// typed cause was lost, and a reason that names a typed environment failure is
-/// one even when the text never wrote the word.
-fn is_environment_failure(
-    reason: Option<&str>,
-    cause: Option<UpstreamFailure>,
-    payer: Option<FailureCause>,
-) -> bool {
-    if payer.is_some_and(FailureCause::is_environment_failure)
-        || cause.is_some_and(UpstreamFailure::is_environment_failure)
-    {
-        return true;
-    }
-    let Some(reason) = reason else {
-        return false;
-    };
-    declares(reason, TERMINAL_ENV_FAILURE_PREFIX)
-        || declares(reason, cog_core::contract::outcome::LLM_POOL_PAUSED_PREFIX)
-        || declares(
-            reason,
-            cog_core::contract::outcome::PROCESS_SHUTTING_DOWN_PREFIX,
-        )
-        || UpstreamFailure::named_in(reason).is_some_and(UpstreamFailure::is_environment_failure)
-}
-
-/// What a dispatched change's graph row says about it. See [`Handover`].
-fn classify_handover(task: &Task) -> Handover {
-    match task.status {
-        TaskStatus::Pending | TaskStatus::Scheduled | TaskStatus::Running => Handover::InFlight,
-        TaskStatus::Completed => Handover::Completed,
-        TaskStatus::Failed | TaskStatus::Cancelled => {
-            if is_environment_failure(task.error.as_deref(), task.error_cause, task.failure_payer) {
-                Handover::DeadEnvironment
-            } else {
-                Handover::DeadWork
-            }
-        }
-    }
-}
-
-/// How many generations a change may be handed over under before this loop
-/// leaves it to the graph.
-///
-/// A choice this module makes, sourced rather than invented: the executor
-/// declares a retry budget per task kind, and a handover is re-made up to that
-/// many times ([`crate::dag_executor::RetryMatrix::defaults`]). The executor's
-/// own answer for the failures this re-arms is *none* -- it judges them
-/// terminal, so the budget it applies is zero -- and that difference is the
-/// point: what the graph will not retry, the ledger hands over again.
-///
-/// The number is read from the same defaults the executor builds its own matrix
-/// from, so it is written in one place; a matrix override would move the
-/// executor's budget without moving this bound, and nothing overrides one
-/// today. The cap only binds the pathological case -- an upstream reporting
-/// itself available and then refusing every handover -- and reaching it leaves
-/// the change owed and named in the pass line rather than re-filed forever.
-fn dispatch_rearm_limit() -> u32 {
-    crate::dag_executor::RetryMatrix::defaults()
-        .max_retries(&TaskType::Custom(DISPATCH_TASK_KIND.to_string()))
-}
-
-/// What a dispatched change is worked on as.
-///
-/// The change's own words, in one line: the title a reading restated it with,
-/// or failing that what the change asserts. An identity is the last resort
-/// rather than the first, because a goal that is only `grep:path:literal` tells
-/// the generator where to look and not what is wanted there.
-/// The task this loop hands one owed change over as.
-///
-/// Separate from the pass so the row it produces can be read on its own: the id,
-/// the kind the change-generation path is looked up by, and the rank the
-/// submitter declares are all decided here, and a test can state them without
-/// running a whole ledger pass.
-/// The rank a handover is submitted at: the floor, lifted by the band its
-/// documents stated.
-///
-/// The band already decides the order this loop hands rows over in, and until
-/// this function existed it stopped deciding anything at the boundary that
-/// actually settles what runs next. Every handover was filed at one flat rank,
-/// so the P0 row the pass had just taken first went into the graph indistinguishable
-/// from the two thousand rows nobody prioritised behind it and waited the same
-/// turn -- the ordering was undone one step after it was computed.
-///
-/// Lifting by the band's own rank leaves the floor's rule intact where it was
-/// measured: a row whose documents stated no band still lands one below the
-/// default. A stated band overtakes that floor because it is a claim somebody
-/// made about urgency rather than this loop's own guess -- the same reason the
-/// account keeps the band from the documents instead of deriving one. How much
-/// of the owed set carries a band is a reading in its own right
-/// (`owed_p0` .. `owed_unstated`), so a band large enough to hold the graph is
-/// visible there before it can be mistaken for the graph simply being busy.
-fn dispatch_priority(row: &ChangeLedgerRow) -> i32 {
-    // The blocking term is the account's own answer to "what holds the line",
-    // and it outranks every declared band: the pass hands such a row over
-    // first, and handing it over at a lower rank would undo that one step
-    // later. It is the same rank a P0 carries, not a sixth number, because a
-    // consumer reading priorities should not have to learn a scale the
-    // documents do not state.
-    let blocking = if row.holds_the_line() {
-        ChangePriority::P0.rank()
-    } else {
-        0
-    };
-    DISPATCH_TASK_PRIORITY.saturating_add(i32::from(row.priority().rank().max(blocking)))
-}
-
-/// The knob a deployment pins the batch with, or `0` to let the graph's
-/// batches set it.
-pub const ROWS_PER_HANDOVER_ENV: &str = "COGNEVA_CHANGE_LEDGER_ROWS_PER_HANDOVER";
-
-/// The batch size a value names, or what is wrong with it.
-///
-/// `Ok(None)` is the derive spelling (`0`, or empty), not a refusal: zero used
-/// to be refused because it would have meant "gather for ever", and it now
-/// means "let the measurement decide", which is the same freedom to gather and
-/// hand nothing over only if the measurement says so. Pure so the decision can
-/// be stated without the process environment: a test that had to write the
-/// variable would race every other test in the binary.
-pub fn parse_rows_per_handover(raw: &str) -> Result<Option<usize>, String> {
-    match raw.trim() {
-        "" => Ok(None),
-        other => match other.parse::<usize>() {
-            Ok(0) => Ok(None),
-            Ok(n) => Ok(Some(n)),
-            Err(_) => Err(format!("`{other}` is not a count of rows")),
-        },
-    }
-}
-
-/// The graph rows one change is handed over as, for a caller outside the loop.
-///
-/// The chat turn's "hand this row over" and the pass here submit the same shape:
-/// the id derived from the identity, the project anchor the row hangs under, and
-/// the acceptance that names the account. A second builder in the caller would
-/// be a copy of three decisions that only look independent -- and the first one
-/// to change would leave a row that reads as handed over in one path and not the
-/// other, which is the one difference no reader can afford.
-///
-/// The generation is the caller's because a hand-over filed under an id the
-/// graph already holds is an idempotent no-op, and the caller would report
-/// "submitted" for work nothing took. Only the graph knows which of the closed
-/// set in [`dispatch_task_ids`] it already holds, and only the dispatch loop
-/// knows when a failed attempt was the environment's fault rather than the
-/// change's -- a caller that has not read either asks for generation 0, the id
-/// every hand-over carried before generations existed.
-///
-/// One row, not a batch: batching is the pass's economy, and a request names one
-/// change.
-pub fn handover_on_request(
-    row: &ChangeLedgerRow,
-    generation: u32,
-) -> (String, Vec<cog_core::Task>) {
-    let goal = dispatch_goal_for(std::slice::from_ref(row));
-    let task = dispatch_task(std::slice::from_ref(row), generation);
-    let root = dispatch_project_root_for(&dispatch_project_key(row));
-    (goal, vec![root, task])
-}
-
-/// The task this loop hands owed changes over as.
-///
-/// One task, up to [`ROWS_PER_HANDOVER`] rows. The id is derived from the
-/// batch's first row -- the pass's own priority order puts the most urgent
-/// there -- so the id scheme, and with it every reader that recomputes a
-/// change's task id from its identity, is exactly what it was for a handover of
-/// one. The rest of the batch is carried in the payload, which is what a reader
-/// that has to settle them reads: a task that named only its first row would
-/// leave the others looking un-handed-over and they would be filed again.
-///
-/// The goal names every row: the generator is asked to settle them in one
-/// change, and a goal that described only the first would produce a change that
-/// settles only the first -- the batch would cost five rows' worth of plan and
-/// land one.
-///
-/// Separate from the pass so the row it produces can be read on its own: the id,
-/// the kind the change-generation path is looked up by, and the rank the
-/// submitter declares are all decided here, and a test can state them without
-/// running a whole ledger pass.
-fn dispatch_task(rows: &[ChangeLedgerRow], generation: u32) -> Task {
-    let anchor = &rows[0];
-    let identities: Vec<serde_json::Value> = rows
-        .iter()
-        .map(|row| {
-            serde_json::json!({
-                "kind": row.identity.kind,
-                "scope": row.identity.scope,
-                "literal": row.identity.literal,
-            })
-        })
-        .collect();
-    let mut task = Task::new(
-        dispatch_task_id(&anchor.identity, generation),
-        TaskType::Custom(DISPATCH_TASK_KIND.into()),
-        serde_json::json!({
-            "goal": dispatch_goal_for(rows),
-            (cog_core::INPUT_EVOLUTION_MODE): cog_core::EVOLUTION_MODE_GENERATE_CHANGE,
-            (cog_core::INPUT_TASK_KIND): DISPATCH_TASK_KIND,
-            (cog_core::INPUT_CHANGE_IDENTITY): identities[0].clone(),
-            (cog_core::INPUT_CHANGE_IDENTITIES): identities,
-            "change_sources": rows
-                .iter()
-                .flat_map(|row| row.sources.iter().map(|source| source.doc.as_str()))
-                .collect::<Vec<_>>(),
-        }),
-    );
-    task.priority = rows
-        .iter()
-        .map(dispatch_priority)
-        .max()
-        .unwrap_or(DISPATCH_TASK_PRIORITY);
-    // Hand the row over inside a project rather than on its own. The goal path
-    // mints one fresh id per submission when the task carries none, and this
-    // loop submits one task per call -- so without this line every dispatched
-    // change became a project of exactly one task. Measured on 2026-10-27:
-    // 2419 change-ledger rows, 2419 distinct goal ids, and a project listing
-    // where the largest entry was one row. Everything built on the grouping --
-    // the board's column limits, the rollup, earned value, the WBS the project
-    // face reports -- reads a tree with no parents and no sums.
-    task.goal_id = Some(dispatch_project_key(anchor));
-    // Hang the change under the project's anchor rather than leaving it a root
-    // of its own. A project is the group of rows under one `goal_id` whose root
-    // is the row with no parent, and that root is what replanning hangs new
-    // work on; a group with two roots is refused outright, because picking one
-    // of them is a guess. Measured on 2026-10-29: 223 dispatched rows across 35
-    // projects, every one of them a root, six projects already holding two or
-    // more.
-    task.parent_task_id = Some(dispatch_project_root_id(&dispatch_project_key(anchor)));
-    // What closes this row: see [`DISPATCH_ACCEPTANCE`]. Hung under the anchor
-    // it is a leaf, which is exactly the shape that has to say so.
-    //
-    // A batch says "every one of them": the single-change sentence would tell a
-    // reader that the first change settling is the whole job, which is the one
-    // thing a batch must not be read as -- the sweep closes the task only when
-    // all of them have settled, and the acceptance is where that is written for
-    // whoever reads the task rather than the account.
-    task.add_how_it_ends(if rows.len() > 1 {
-        format!(
-            "这批承载的 {} 条变更每一条在变更账上都不再 outstanding：各自同一身份的账行落到 \
-             landed 或 retired，判据取账上那一行",
-            rows.len()
-        )
-    } else {
-        DISPATCH_ACCEPTANCE.to_string()
-    });
-    task
-}
-
-/// The row that anchors one dispatched change's project.
-///
-/// Submitted with every handover, not once: the graph skips an id it already
-/// holds, so the row costs a write on the first change of a project and nothing
-/// after that, and a pass never has to read the project back to learn whether
-/// its anchor exists.
-///
-/// A batch submits the anchor of the project it belongs to, through
-/// [`dispatch_project_root_for`], so there is no per-row wrapper: two call sites
-/// that both had to remember to derive the project first is one more place for
-/// the anchor and the change to disagree about which project they are in.
-#[cfg(test)]
-fn dispatch_project_root(row: &ChangeLedgerRow) -> Task {
-    dispatch_project_root_for(&dispatch_project_key(row))
-}
-
-fn dispatch_project_root_for(project: &str) -> Task {
-    let mut root = Task::new(
-        dispatch_project_root_id(project),
-        TaskType::Custom(DISPATCH_PROJECT_ROOT_KIND.into()),
-        serde_json::json!({
-            "goal": format!("dispatched changes under {project}"),
-            (cog_core::INPUT_TASK_KIND): DISPATCH_PROJECT_ROOT_KIND,
-        }),
-    );
-    root.goal_id = Some(project.to_string());
-    root.parent_task_id = None;
-    root.face_id = Some(DISPATCH_FACE.to_string());
-    // The anchor is where work hangs, not work: nothing reads it as a change,
-    // and the queue must not start it.
-    root.is_executable = false;
-    root
-}
-
-fn dispatch_project_root_id(project: &str) -> String {
-    let scope = project
-        .strip_prefix(DISPATCH_PROJECT_PREFIX)
-        .unwrap_or(project);
-    format!("{}{scope}", dispatch_project_root_prefix())
-}
-
-/// How many hand-over rows one pass is allowed to close.
-///
-/// Closing a row is a graph write that reads the whole workspace's task table
-/// in one transaction, so this bounds the burst and not the work: a row this
-/// pass did not reach is reached by the next one, and waiting costs nothing --
-/// it is work nothing is going to do, which is the whole reason the sweep
-/// exists.
-// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
-// keep: 删掉这个界：关一行要把整个工作区的任务表读进一个事务，界的是突发；没轮到的下一拍接着关
-// not-a-bound: 每拍处理的条数：没处理完的下拍接着做，不结束任何一件活
-const CLOSE_SETTLED_PER_PASS: usize = 200;
-
-/// Written into a hand-over's reason when the loop let it go so that a batch
-/// could carry its row instead. See [`foldable_handovers`].
-///
-/// It has to be declared on the row rather than left as an ordinary
-/// cancellation: the row is still owed, and a cancellation nobody can read back
-/// as "this was not an attempt" would stop the row from ever being handed over
-/// again -- which is the exact opposite of what the fold is for.
-const FOLDED_HANDOVER_PREFIX: &str = "folded_into_batch";
-
-/// The change a hand-over row was submitted for.
-///
-/// Read back from the row's own payload rather than recomputed from its id: the
-/// id carries a hash of the identity, and a reader that rebuilt the identity
-/// through the hash would need the hash's input to already be the identity.
-/// `None` for a row that carries no identity at all -- the rows the goal path
-/// decomposed under a hand-over, and every other kind of task in the graph.
-fn dispatched_identity(task: &Task) -> Option<ChangeIdentity> {
-    let identity = task.input.get(cog_core::INPUT_CHANGE_IDENTITY)?;
-    Some(ChangeIdentity::new(
-        identity.get("kind")?.as_str()?,
-        identity.get("scope")?.as_str()?,
-        identity.get("literal")?.as_str()?,
-    ))
-}
-
-/// Whether this hand-over was let go so its change could be carried by a batch.
-fn folded_for_batching(task: &Task) -> bool {
-    task.status == TaskStatus::Cancelled
-        && task
-            .error
-            .as_deref()
-            .is_some_and(|reason| declares(reason, FOLDED_HANDOVER_PREFIX))
-}
-
-/// The hand-overs this pass may let go so that a batch can carry their rows,
-/// keyed by the change each of them is holding.
-///
-/// One row, one task is the shape the queue is in whenever batching is new: a
-/// hand-over filed before the pass could carry more than one change is still a
-/// whole task, and a task is a planning round, a context and a sandbox -- the
-/// same fixed price whether it carries one row or five. Measured on 2026-11-07:
-/// 1954 owed rows held by 1911 never-started one-row hand-overs, 1714 of them in
-/// one project, and the pass handed over nothing (`submitted: 0`) because every
-/// row it could have batched was already spoken for by a task that had never
-/// moved. The queue was not short of work; it was full of one-row tasks the
-/// pass was too polite to take the rows back from.
-///
-/// Waiting for those tasks is the wrong answer -- one that has not started has
-/// nothing to lose: letting it go costs one cancellation, and its row goes out
-/// again in the batch this pass is already building. What must not be let go is
-/// a task that has run: it has an attempt on record and its own retry account,
-/// and cancelling it throws away work rather than a queue slot. Nor a task that
-/// already carries several rows: that one *is* the batch this rule exists to
-/// produce.
-fn foldable_handovers(tasks: &[Task]) -> HashMap<ChangeIdentity, String> {
-    let mut foldable = HashMap::new();
-    for task in tasks {
-        if task.status != TaskStatus::Pending || task.started_at.is_some() {
-            continue;
-        }
-        if !matches!(&task.task_type, TaskType::Custom(kind) if kind == DISPATCH_TASK_KIND) {
-            continue;
-        }
-        let identities = crate::task_landing::changes_of_task(task);
-        if identities.len() != 1 {
-            continue;
-        }
-        for identity in identities {
-            foldable.insert(identity, task.id.clone());
-        }
-    }
-    foldable
-}
-
-/// How many rows a batch could still take in each project this pass, which is
-/// what decides whether letting a hand-over go buys anything.
-///
-/// A fold pays for itself only if the row it releases has neighbours to be
-/// batched with: releasing the only row of a project just re-files it as
-/// another one-row task, at one more write. So the count includes the rows no
-/// task holds and the rows the foldable hand-overs hold, and nothing else --
-/// a row a live or finished task holds is not this pass's, and a row whose
-/// hand-over died is counted here even though the walk below may read it as
-/// already answered. That over-count can cost a fold that buys nothing; it can
-/// never cost a row.
-fn rows_a_batch_could_take(
-    pending: &[ChangeLedgerRow],
-    handovers: &HandoverIndex,
-    foldable: &HashMap<ChangeIdentity, String>,
-) -> HashMap<String, usize> {
-    let mut available: HashMap<String, usize> = HashMap::new();
-    for row in pending {
-        let spoken_for = match handovers.held(&row.identity) {
-            Some(Handover::InFlight) => !foldable.contains_key(&row.identity),
-            Some(Handover::Completed) => true,
-            _ => false,
-        };
-        if spoken_for {
-            continue;
-        }
-        *available.entry(dispatch_project_key(row)).or_default() += 1;
-    }
-    available
-}
-
-/// Let one never-started hand-over go, so its row can be batched.
-///
-/// The row is read once more before it is cancelled, because the snapshot this
-/// pass decided on is older than the write: a task that started in between has
-/// work on record, and the whole point of the fold is that only untouched ones
-/// are safe to take the row back from. The store would cancel a running task
-/// without complaint; this is the check that keeps it from being asked.
-async fn fold_handover(
-    orchestrator: &Arc<dyn OrchestratorControl>,
-    task_id: &str,
-    identity: &ChangeIdentity,
-) -> bool {
-    match orchestrator.get_task_checked(task_id).await {
-        Ok(Some(task)) if task.status == TaskStatus::Pending && task.started_at.is_none() => {}
-        Ok(_) => return false,
-        Err(e) => {
-            // Not "gone": a read that failed cannot say the row is untouched,
-            // and taking the row back from a task that may have started is the
-            // one thing this check exists to prevent. The row is left alone
-            // this pass and the next pass asks again.
-            warn!(
-                change = %identity,
-                task = task_id,
-                error = %e,
-                "change ledger: a hand-over could not be read, so it is left holding its row \
-                 this pass"
-            );
-            return false;
-        }
-    }
-    let reason = format!(
-        "{FOLDED_HANDOVER_PREFIX}: 这条交接从没开始过、只占着 {identity} 一行，\
-         放回去让它跟同一项目的欠账一起成批走"
-    );
-    match orchestrator.cancel_task_with_reason(task_id, reason).await {
-        Ok(_) => true,
-        Err(e) => {
-            warn!(
-                change = %identity,
-                task = task_id,
-                error = %e,
-                "change ledger: an untouched hand-over could not be let go, so its row \
-                 stays where it is"
-            );
-            false
-        }
-    }
-}
-
-/// Set to `true` on a row that has work to do and owes no change, by the code
-/// that minted it.
-///
-/// Absent is not the same answer. A row with neither this nor an identity has
-/// not answered the question, and the two are indistinguishable on the row --
-/// both simply have no `change_identity` -- while they call for opposite
-/// handling: a row that owes nothing is finished as far as the account is
-/// concerned, and a row that lost its binding needs that step repaired before
-/// anything it writes can be attributed. Whoever mints a row answers once, here.
-pub(crate) const INPUT_ACCOUNT_FREE: &str = "account_free";
-
-/// What a row says when asked which change it owes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum OwedChange {
-    /// It is the hand-over the account dispatched for this change.
-    HandedOver(ChangeIdentity),
-    /// It has work to do and belongs to no change, and it says so.
-    DeclaredFree,
-    /// It did not answer. Not the same as owing nothing.
-    Unanswered,
-}
-
-fn owed_change(task: &Task) -> OwedChange {
-    if let Some(identity) = dispatched_identity(task) {
-        return OwedChange::HandedOver(identity);
-    }
-    match task.input.get(INPUT_ACCOUNT_FREE) {
-        Some(value) if value.as_bool() == Some(true) => OwedChange::DeclaredFree,
-        _ => OwedChange::Unanswered,
-    }
-}
-
-/// Whether this row is work filed under a hand-over project that owes an
-/// answer and did not give one.
-///
-/// The project's anchor is the one row under a hand-over project that
-/// legitimately has none: it is where work hangs, not work, and it is not
-/// executable.
-fn unanswered_under_handover_project(task: &Task) -> bool {
-    task.goal_id
-        .as_deref()
-        .is_some_and(|project| project.starts_with(DISPATCH_PROJECT_PREFIX))
-        && !matches!(&task.task_type, TaskType::Custom(kind) if kind == DISPATCH_PROJECT_ROOT_KIND)
-        && matches!(owed_change(task), OwedChange::Unanswered)
-}
-
-/// One pass's sweep of hand-over rows the account has already settled.
-///
-/// The hand-over row lives as long as the graph remembers it, and the account
-/// settles underneath it: a change another hand-over landed, a fixture the
-/// classifier retired. The row is then work nothing will ever do, and left open
-/// it is indistinguishable from work still queued -- same kind, same status,
-/// same place in every unread reading -- while the executor keeps picking it up
-/// and failing it on a change the account already closed. Measured on
-/// 2026-11-04: 2150 open `change_ledger` rows in the default workspace, 456 of
-/// them for identities the account already held as `landed` (84) or `retired`
-/// (372).
-///
-/// What closes a row here is the row's own criterion, [`DISPATCH_ACCEPTANCE`]:
-/// the account's row for the same identity is `landed` or `retired`. That is a
-/// fact about the account, read from it this pass, and not a claim the sweep
-/// makes. A row nothing is holding is left exactly as it is -- an identity the
-/// account does not hold at all is counted rather than guessed about, because
-/// "the account has no such row" says nothing about whether the change is owed.
-///
-/// Rows that are running are left alone too. The account settling a change
-/// while somebody works on it is not a reason to yank the run: the diff being
-/// written may be what lands next, and a cancelled run that had already written
-/// its change would report nothing of what it wrote.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct SettledClosures {
-    landed: usize,
-    /// Rows hanging under a closed one, which the graph cancelled with it.
-    cascaded: usize,
-    /// Rows hanging under a closed one that the sweep cancelled itself.
-    ///
-    /// A planner's decomposition hangs its children under `parent_task_id` and
-    /// not under `blocked_by`, so the graph's own cascade does not reach them:
-    /// they keep retrying the same settled change one level down, which is the
-    /// defect this sweep exists to remove.
-    descendants: usize,
-    /// Open rows whose identity the account does not hold at all. Left in
-    /// place: not being on the account is not the account saying it is done.
-    unaccounted: usize,
-    /// Rows this pass could not read the account for, or could not close.
-    failed: usize,
-    /// Settled rows still open after this pass, for the next one to take.
-    remaining: usize,
-    /// Rows under a hand-over project that neither name a change nor say they
-    /// belong to none.
-    ///
-    /// The project id says which group a row is in, never which change it owes,
-    /// so the answer has to be written by whatever minted it. A decomposition
-    /// path that forgets leaves rows that read exactly like rows which owe
-    /// nothing -- and the two need opposite handling, one is a break in the
-    /// binding and the other is fine as it is. Counted every pass rather than
-    /// left for somebody to notice by comparing two tables.
-    unanswered: usize,
-}
-
-impl SettledClosures {
-    fn moved_anything(&self) -> bool {
-        self.landed > 0 || self.cascaded > 0 || self.descendants > 0 || self.failed > 0
-    }
-
-    fn line(&self) -> String {
-        format!(
-            "closed hand-over rows the account had settled: landed={} cascaded={} \
-             descendants={} unaccounted={} failed={} remaining={} unanswered={}",
-            self.landed,
-            self.cascaded,
-            self.descendants,
-            self.unaccounted,
-            self.failed,
-            self.remaining,
-            self.unanswered
-        )
-    }
-}
-
-/// The sentence written on a row the sweep closes.
-///
-/// The reason is the only trace a cancelled row keeps -- it never ran, so there
-/// is no result and no failure to explain it -- and a reader of the graph has to
-/// be able to tell this from a row somebody cancelled by hand.
-fn settled_row_reason(row: &ChangeLedgerRow) -> String {
-    format!(
-        "{SETTLED_HANDOVER_PREFIX}: 变更账上 {identity} 已经是 {state}，这条执行行不会再被做：\
-         判据取账上那一行的状态，而那一条已经结了",
-        identity = row.identity,
-        state = row.state.as_str()
-    )
-}
-
-/// What a row this sweep closed says about itself, in the form
-/// [`owed_row`] reads back.
-///
-/// The reason is the only trace a cancelled row keeps, so it is also the only
-/// place the fact "closed because the account had settled it" can live. Written
-/// and read through one constant rather than a phrase both sides spell out: an
-/// environment failure is recognised the same way ([`declares`] on
-/// [`TERMINAL_ENV_FAILURE_PREFIX`]), and a second spelling of the same fact is
-/// a writer and a reader that agree today and are free to disagree later.
-const SETTLED_HANDOVER_PREFIX: &str = "account_settled";
-
-/// The sentence the sweep wrote before it declared itself, kept only so the rows
-/// closed in the minutes that version ran can still reopen.
-///
-/// It was on the line for one revision and nothing else writes it: the first
-/// half is the sweep's own opening, the second half a clause no other producer
-/// spells. Read-only acceptance -- nothing writes this form any more -- and it
-/// goes away with the rows it covers.
-const SETTLED_HANDOVER_UNNAMED: &str = "这条执行行不会再被做";
-
-/// Whether this row was closed by the settlement sweep rather than by the work.
-fn closed_as_settled(task: &Task) -> bool {
-    if task.status != TaskStatus::Cancelled {
-        return false;
-    }
-    let Some(reason) = task.error.as_deref() else {
-        return false;
-    };
-    declares(reason, SETTLED_HANDOVER_PREFIX)
-        || (reason.starts_with("变更账上") && reason.contains(SETTLED_HANDOVER_UNNAMED))
-}
-
-/// Close the open rows hanging under a row this sweep just closed.
-///
-/// The graph's own cancellation follows `blocked_by`, and a planner's
-/// decomposition hangs its children under `parent_task_id` instead -- so the
-/// children of a closed hand-over stay open and keep being scheduled for a
-/// change the account has already settled. They are closed here by the same
-/// criterion, one level down at a time, and only the ones nothing is running:
-/// the `children` map was built from the same filter the candidates were.
-///
-/// The reason travels down so a reader of a grandchild reads the account's
-/// answer as well; it is not rewritten into "the parent was cancelled", which
-/// would lose the fact that settled it.
-async fn close_descendants(
-    orchestrator: &Arc<dyn OrchestratorControl>,
-    children: &HashMap<String, Vec<String>>,
-    root: &str,
-    reason: &str,
-) -> usize {
-    let mut closed = 0usize;
-    let mut seen: HashSet<String> = HashSet::from([root.to_string()]);
-    let mut stack = vec![root.to_string()];
-    while let Some(parent) = stack.pop() {
-        let Some(ids) = children.get(&parent) else {
-            continue;
-        };
-        for id in ids {
-            if !seen.insert(id.clone()) {
-                continue;
-            }
-            match orchestrator
-                .cancel_task_with_reason(id, reason.to_string())
-                .await
-            {
-                Ok(_) => {
-                    closed += 1;
-                    stack.push(id.clone());
-                }
-                Err(e) => warn!(
-                    task = %id,
-                    parent = %parent,
-                    error = %e,
-                    "change ledger: a row hanging under a closed hand-over could not be \
-                     closed, so it stays queued for a change the account has already settled"
-                ),
-            }
-        }
-    }
-    closed
-}
-
-/// Close the hand-over rows whose change the account has already settled.
-///
-/// `owed` is the identity set the account still holds as outstanding -- what
-/// this pass read, so the two readings are one instant. An open row whose
-/// identity is in it is neither read nor moved: the account still owes that
-/// change, and the pass below is where it is handed over.
-async fn close_settled_dispatch_rows(
-    orchestrator: &Arc<dyn OrchestratorControl>,
-    tasks: &[Task],
-    store: &dyn ChangeLedgerStore,
-    owed: &HashSet<ChangeIdentity>,
-) -> SettledClosures {
-    let mut closed = SettledClosures::default();
-    let mut candidates: Vec<(String, ChangeIdentity)> = Vec::new();
-    // Every open row by the row it hangs under, so a closed hand-over takes its
-    // own decomposition with it in the same pass.
-    let mut children: HashMap<String, Vec<String>> = HashMap::new();
-    for task in tasks {
-        // Only rows that nothing is running. A settled account is not a reason
-        // to interrupt a run: see [`SettledClosures`].
-        if !matches!(task.status, TaskStatus::Pending | TaskStatus::Scheduled) {
-            continue;
-        }
-        if let Some(parent) = task.parent_task_id.as_deref() {
-            children
-                .entry(parent.to_string())
-                .or_default()
-                .push(task.id.clone());
-        }
-        if unanswered_under_handover_project(task) {
-            closed.unanswered += 1;
-        }
-        if !matches!(&task.task_type, TaskType::Custom(kind) if kind == DISPATCH_TASK_KIND) {
-            continue;
-        }
-        let identities = crate::task_landing::changes_of_task(task);
-        let Some(anchor) = identities.first() else {
-            continue;
-        };
-        // A batch closes when **every** change it carried is settled. One row
-        // left outstanding means the change that landed did not do that part of
-        // what the task was handed, and the task's own answer -- the account's
-        // row for it -- is still "owed".
-        if identities.iter().any(|identity| owed.contains(identity)) {
-            continue;
-        }
-        candidates.push((task.id.clone(), anchor.clone()));
-    }
-    closed.remaining = candidates.len();
-
-    for (id, identity) in candidates.iter().take(CLOSE_SETTLED_PER_PASS) {
-        match store.get(identity).await {
-            // The account does not hold this identity at all. Not a settling:
-            // a row the account has no opinion about is left for a reader.
-            Ok(None) => closed.unaccounted += 1,
-            // Still outstanding by a state that is not handed over (`undecided`
-            // and the two states nobody can act on). The account still owns the
-            // question, so the row is not this sweep's to close.
-            Ok(Some(row)) if row.state.is_outstanding() => {}
-            Ok(Some(row)) => {
-                let reason = settled_row_reason(&row);
-                match orchestrator
-                    .cancel_task_with_reason(id, reason.clone())
-                    .await
-                {
-                    Ok(cascaded) => {
-                        // `is_outstanding` let only `landed` through: a row the
-                        // census judged out of the account is still pending, so
-                        // it still owes its task.
-                        if row.state == ChangeState::Landed {
-                            closed.landed += 1;
-                        }
-                        closed.cascaded += cascaded.len();
-                        closed.descendants +=
-                            close_descendants(orchestrator, &children, id, &reason).await;
-                        closed.remaining -= 1;
-                    }
-                    Err(e) => {
-                        closed.failed += 1;
-                        warn!(
-                            task = %id,
-                            change = %identity,
-                            error = %e,
-                            "change ledger: a row for a change the account has settled could \
-                             not be closed, so it stays in the queue as work that will never \
-                             be done"
-                        );
-                    }
-                }
-            }
-            Err(e) => {
-                closed.failed += 1;
-                warn!(
-                    task = %id,
-                    change = %identity,
-                    error = %e,
-                    "change ledger: the account could not be read for a row whose change may \
-                     have settled, so this pass closes none of its kind"
-                );
-            }
-        }
-    }
-    closed
-}
-
-/// How many rows one settle is allowed to rewrite.
-///
-/// The first settle after a hand-over starts writing a criterion has thousands
-/// of rows to reach, and this loop shares its process with the measurement
-/// passes. A batch bounds the burst, not the work: the loop asks again on its
-/// next beat until `remaining` is zero.
-// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
-// keep: 删掉这个界：界的是突发不是工作量：这一拍没处理完，下一拍接着问到 remaining 归零
-const SETTLE_BATCH: usize = 400;
-
-/// What one settle of the dispatched projects did, cell by cell.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct SettledProjects {
-    anchored: usize,
-    reparented: usize,
-    criteria: usize,
-    failed: usize,
-    /// Rows still out of shape after this settle. Zero means the next beat has
-    /// nothing left to do and the pass can stop asking.
-    remaining: usize,
-}
-
-impl SettledProjects {
-    fn moved_anything(&self) -> bool {
-        self.anchored > 0 || self.reparented > 0 || self.criteria > 0 || self.failed > 0
-    }
-
-    fn line(&self) -> String {
-        format!(
-            "settled dispatched projects: anchored={} reparented={} criteria={} failed={} \
-             remaining={}",
-            self.anchored, self.reparented, self.criteria, self.failed, self.remaining
-        )
-    }
-}
-
-/// Put the projects written before the anchor existed back into the shape the
-/// hand-over now writes.
-///
-/// The hand-over only fixes the group it touches, and a project whose changes
-/// have all finished is never touched again -- so rows written before the
-/// anchor existed would keep two roots for the life of the graph, and
-/// replanning refuses a group with two roots rather than guessing which one to
-/// hang work on. Measured on 2026-10-29, the first run of this pass had six
-/// such projects to fix.
-///
-/// A project holding one root is in shape whichever row that root is: the
-/// single change it holds, or the anchor. Only a second root is a refusal, so
-/// only a project with a second root is rewritten -- the rows that are already
-/// whole cost no write.
-///
-/// Called until it stops finding anything to fill, not on every beat forever:
-/// every row written after this is in shape by construction, so a full graph
-/// read on every beat would be a cost paid forever for a defect that can no
-/// longer recur. The stop is the settle's own `remaining` count rather than a
-/// fixed number of passes, because how many beats the back-fill takes depends on
-/// how many rows the graph holds.
-///
-/// `None` is a beat that could not read the graph: it settled nothing, and it
-/// is not a beat that found nothing to settle. The caller leaves its
-/// `parents_settled` flag down on it, because a folded read here would come
-/// back with an empty graph, report `remaining == 0`, and stop the back-fill
-/// for the life of the process on the strength of a read that never happened.
-async fn settle_dispatch_parents(
-    orchestrator: &Arc<dyn OrchestratorControl>,
-) -> Option<SettledProjects> {
-    let mut settled = SettledProjects::default();
-    let tasks = match orchestrator.get_all_tasks_checked().await {
-        Ok(tasks) => tasks,
-        Err(e) => {
-            warn!(
-                error = %e,
-                "change ledger: the graph could not be read, so this beat settles nothing and \
-                 asks again on the next one"
-            );
-            return None;
-        }
-    };
-    let mut projects: HashMap<&str, Vec<&Task>> = HashMap::new();
-    for task in &tasks {
-        if let Some(project) = task
-            .goal_id
-            .as_deref()
-            .filter(|project| project.starts_with(DISPATCH_PROJECT_PREFIX))
-        {
-            projects.entry(project).or_default().push(task);
-        }
-    }
-    for (project, rows) in projects {
-        let anchor_id = dispatch_project_root_id(project);
-        let anchored = rows.iter().any(|row| row.id == anchor_id);
-        let strays: Vec<&Task> = rows
-            .iter()
-            .copied()
-            .filter(|row| row.parent_task_id.is_none() && row.id != anchor_id)
-            .collect();
-        if strays.is_empty() || (!anchored && strays.len() < 2) {
-            continue;
-        }
-        if !anchored {
-            match orchestrator
-                .add_task(dispatch_project_root_for(project))
-                .await
-            {
-                Ok(()) => settled.anchored += 1,
-                Err(e) => {
-                    settled.failed += 1;
-                    warn!(
-                        project,
-                        error = %e,
-                        "change ledger: a dispatched project's anchor could not be written, so \
-                         the group keeps the roots it was written with"
-                    );
-                    continue;
-                }
-            }
-        }
-        for row in strays {
-            let mut hung = row.clone();
-            hung.parent_task_id = Some(anchor_id.clone());
-            match orchestrator.replace_task(hung).await {
-                Ok(()) => settled.reparented += 1,
-                Err(e) => {
-                    settled.failed += 1;
-                    warn!(
-                        project,
-                        task = %row.id,
-                        error = %e,
-                        "change ledger: a dispatched change could not be hung under its \
-                         project's anchor, so the group still holds it as a root"
-                    );
-                }
-            }
-        }
-    }
-    fill_dispatch_criteria(orchestrator, &tasks, &mut settled).await;
-    Some(settled)
-}
-
-/// Give every dispatched change row the criterion the hand-over now writes.
-///
-/// The hand-over only fixes the row it submits, and a change that has stopped
-/// being owed is never submitted again -- so rows written before the criterion
-/// existed would keep an empty one for the life of the graph. Measured on
-/// 2026-10-30: 2328 dispatched rows, none of them carrying a criterion, which
-/// is the single largest block of work the project views draw with no answer to
-/// "is it finished".
-///
-/// The criterion is a constant rather than a reading of the row, because what
-/// closes this work is the same for every row: a measurement of the account
-/// finds the artifact as the change asks for it, or finds the identity one the
-/// account should not be holding. Nothing here has to be derived from the row's
-/// payload, so a rewritten row is identical to one filed today.
-async fn fill_dispatch_criteria(
-    orchestrator: &Arc<dyn OrchestratorControl>,
-    tasks: &[Task],
-    settled: &mut SettledProjects,
-) {
-    let missing: Vec<&Task> = tasks
-        .iter()
-        .filter(|task| task.task_type.kind_key() == DISPATCH_TASK_KIND)
-        .filter(|task| !task.states_how_it_ends())
-        .collect();
-    settled.remaining = missing.len().saturating_sub(SETTLE_BATCH);
-    for row in missing.into_iter().take(SETTLE_BATCH) {
-        // The graph was read once, before this loop, and a worker can move a
-        // row between then and now. Written back from that snapshot the row
-        // would lose the status it just reached -- and the parent the settle
-        // above just gave it. So the row is read again here, and one that is
-        // running this moment is left to the next pass rather than written
-        // over. `replace_task` writes the whole row, so there is no narrower
-        // write to fall back on.
-        let mut filled = match orchestrator.get_task_checked(&row.id).await {
-            Ok(Some(filled)) => filled,
-            // The row is gone: there is nothing left to fill.
-            Ok(None) => continue,
-            Err(e) => {
-                // Not "gone": a read that failed cannot say that, and dropping
-                // the row here would leave it out of shape for good -- while
-                // `remaining` would report the back-fill finished.
-                settled.remaining += 1;
-                warn!(
-                    task = %row.id,
-                    error = %e,
-                    "change ledger: a dispatched change could not be read, so it keeps its \
-                     empty criterion this beat"
-                );
-                continue;
-            }
-        };
-        if filled.states_how_it_ends() {
-            continue;
-        }
-        if filled.status == TaskStatus::Running {
-            settled.remaining += 1;
-            continue;
-        }
-        filled.add_how_it_ends(DISPATCH_ACCEPTANCE);
-        match orchestrator.replace_task(filled).await {
-            Ok(()) => settled.criteria += 1,
-            Err(e) => {
-                settled.failed += 1;
-                settled.remaining += 1;
-                warn!(
-                    task = %row.id,
-                    error = %e,
-                    "change ledger: a dispatched change could not be given its criterion, so it \
-                     stays a work package nobody can close"
-                );
-            }
-        }
-    }
-}
-
-/// The project a dispatched change belongs to: the part of the tree its check
-/// reads.
-///
-/// The scope is the account's own answer to "where does this change live", and
-/// it is the only grouping key a row carries that is a property of the work
-/// rather than of the pass that picked it up -- the band is urgency, the kind is
-/// the shape of the check, and neither says what the change is about. Grouping
-/// by scope is what makes the listing answer "how much of the crates tree is
-/// still owed" instead of "here are two thousand four hundred projects".
-///
-/// A trailing slash is stripped because `crates` and `crates/` are the same
-/// directory and a reader that treats them as two projects splits one project's
-/// sum in half without ever saying so. Only the trailing slash: collapsing
-/// `./` or resolving `..` would make two rows that the checks themselves treat
-/// as different scopes land in one project, and the account keys rows by the
-/// scope byte for byte.
-///
-/// The prefix keeps a scope-shaped project apart from a submitted goal that
-/// happens to be named the same way, and makes the listing say where a project
-/// with no submission behind it came from.
-fn dispatch_project_key(row: &ChangeLedgerRow) -> String {
-    let scope = row.identity.scope.trim_end_matches('/');
-    if scope.is_empty() {
-        // A scope that was only slashes -- the repository root. It still needs a
-        // name of its own: folding it into a submission or into the ungrouped
-        // bucket would file the work where nobody goes looking for it.
-        format!("{DISPATCH_PROJECT_PREFIX}.")
-    } else {
-        format!("{DISPATCH_PROJECT_PREFIX}{scope}")
-    }
-}
-
-fn dispatch_goal(row: &ChangeLedgerRow) -> String {
-    let text = row
-        .title
-        .as_deref()
-        .or(row.assertion.as_deref())
-        .unwrap_or("");
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.is_empty() {
-        row.identity.as_key()
-    } else {
-        text
-    }
-}
-
-/// What a hand-over carrying one or more rows asks for, in the words the
-/// generator will read.
-///
-/// One row is its own sentence, exactly as before batching existed -- a batch of
-/// one must produce the same goal a hand-over of one always did, or every
-/// measurement of what a goal is worth would have moved for a reason that has
-/// nothing to do with the goal. More than one is numbered, says how many, and
-/// says that one change is expected to settle all of them: a list without that
-/// sentence reads as a menu, and a menu produces a change that settles the one
-/// item the model liked.
-fn dispatch_goal_for(rows: &[ChangeLedgerRow]) -> String {
-    if let [only] = rows {
-        return dispatch_goal(only);
-    }
-    let mut goal = format!(
-        "一笔改完下面 {} 项，每一行都是变更账上单独欠着的一条，落地时要全部成立：\n",
-        rows.len()
-    );
-    for (index, row) in rows.iter().enumerate() {
-        goal.push_str(&format!("{}. {}\n", index + 1, dispatch_goal(row)));
-    }
-    goal
-}
-
-/// Start the loop. Not started when there is no ledger store (see the module
-/// header).
-///
-/// `orchestrator` is the goal path the pending set is handed to. It is optional
-/// for the same reason the lease role is: a process that cannot submit a goal
-/// still keeps an account, and refusing to run the loop at all would trade a
-/// missing driver for a missing ledger. Where it is absent the pass says so
-/// once, by name, rather than skipping the handover silently.
-///
-/// `principles` is the account the third intake reads. Also optional, and for
-/// the same reason: a deployment that publishes no principle ledger has no
-/// unpaid principles to read, which is different from having some and not
-/// looking.
-///
-/// `live_revision` is the second face of "is it done": a source that can read
-/// which revision the workloads are running, published by the component whose
-/// client and grants reach the cluster. Optional like the others, and the loop
-/// says which it is at start-up rather than measuring landed rows against
-/// nothing and reporting that as nothing being out of effect.
-///
-/// One parameter per collaborator the process may or may not publish, so the
-/// list grows with the number of source accounts rather than with anything this
-/// loop decides; grouping them into a struct would only move the same list to a
-/// type that exists to hold it.
-#[allow(clippy::too_many_arguments)]
 pub fn spawn_change_ledger_loop(
     store: Arc<dyn ChangeLedgerStore>,
     role: Option<Arc<dyn OwnerLeaseBroker>>,
     orchestrator: Option<Arc<dyn OrchestratorControl>>,
-    pool: Option<Arc<dyn cog_core::LlmPoolStatusSource>>,
     metrics: Option<Arc<dyn MetricsBackend>>,
     shutdown: ShutdownSignal,
     tree: CheckTree,
     principles: Option<Arc<dyn PrincipleLedgerStore>>,
     live_revision: Option<Arc<dyn LiveRevisionSource>>,
-    events: Option<Arc<dyn StateBackend>>,
     // The firing alerts, read so that a face nobody's name is on is a finding
     // about work and not only about the account's own rows. Optional like the
     // loop's other collaborators: a process that holds no alert surface has
     // none to read, and a loop that refused to keep the account over that would
     // trade a missing intake for a missing ledger.
     alert_source: Option<Arc<dyn cog_core::ActiveAlertSource>>,
-    // 定批的写入器：这一轮的批次钉进事件流，下一拍按它下发。可选，与其余协作者同一
-    // 个道理——没有事件流的部署没有可钉住的东西，而「没报出来」在启动那一行里说得清。
-    rounds: Option<Arc<dyn RoundEvents>>,
     // 三格快照的那一格：这一趟读得到现网 revision，而那条读数只有这里有。接上之后
     // 变更账读面就有一份「哪一行填了哪几格」的最新读数；不接就是 `None`，读面印
     // 「量不到」，而不是一份全空的快照。
@@ -2582,8 +1128,7 @@ pub fn spawn_change_ledger_loop(
     info!(
         interval_secs = CHANGE_LEDGER_PASS_INTERVAL.as_secs(),
         arbitrated = role.is_some(),
-        dispatching = orchestrator.is_some(),
-        pool_gated = pool.is_some(),
+        task_rows_read = orchestrator.is_some(),
         readable = metrics.is_some(),
         live_revision_read = live_revision.is_some(),
         "Change ledger loop enabled"
@@ -2600,14 +1145,8 @@ pub fn spawn_change_ledger_loop(
     }
     if orchestrator.is_none() {
         warn!(
-            "change ledger: no goal path is available, so a change found still owed will be \
-             recorded and not handed to anyone"
-        );
-    }
-    if pool.is_none() {
-        warn!(
-            "change ledger: no pool snapshot source is published, so this loop hands work over \
-             without knowing whether any upstream can serve it -- seen, and recorded as absent"
+            "change ledger: no task graph is available, so this loop cannot say which landing \
+             delivered a change, nor ask the faces about what the account holds"
         );
     }
     if live_revision.is_none() {
@@ -2620,17 +1159,6 @@ pub fn spawn_change_ledger_loop(
              whether the changes it has landed are in effect -- the tree's answer stands alone"
         );
     }
-    if events.is_none() {
-        // The events are where a handover's product lands, and this is the one
-        // reader that gets back to them from the account's own rows. Said at
-        // start-up for the reason the others are: without it the readback cells
-        // are zero on every pass, which is the same number a pass that read
-        // nothing writes.
-        warn!(
-            "change ledger: no event store is published, so this loop cannot read back what \
-             the changes it handed over produced -- the handover counts are not read at all"
-        );
-    }
 
     drop(cog_core::loop_health::spawn(
         CHANGE_LEDGER_LOOP,
@@ -2641,15 +1169,12 @@ pub fn spawn_change_ledger_loop(
             let store = store.clone();
             let role = role.clone();
             let orchestrator = orchestrator.clone();
-            let pool = pool.clone();
             let metrics = metrics.clone();
             let shutdown = shutdown.clone();
             let tree = tree.clone();
             let principles = principles.clone();
             let live_revision = live_revision.clone();
-            let events = events.clone();
             let alert_source = alert_source.clone();
-            let rounds = rounds.clone();
             let cells = cells.clone();
             async move {
                 // The role is renewed on the lease contract's own cadence rather
@@ -2672,7 +1197,6 @@ pub fn spawn_change_ledger_loop(
                 // the cold-start answer -- a state fact worth knowing, and one
                 // the row keeps: a carried pause records `absent` as its
                 // reading, so "blind since when" is readable from the series.
-                let mut pool_posture: Option<PoolVerdict> = None;
 
                 // The landed rows the running revision does not carry, by
                 // identity, with the revision each of them was measured at. Held
@@ -2710,10 +1234,6 @@ pub fn spawn_change_ledger_loop(
                 // revision, and widening the diff to the last one that did is
                 // what keeps that gap from becoming a window of unseen changes.
                 let mut previous_rev: Option<String> = None;
-                // Whether this process has already put the dispatched projects
-                // written before the anchor existed back into shape. Once, not
-                // per pass: see `settle_dispatch_parents`.
-                let mut parents_settled = false;
                 // The commits this process has already answered for -- warned
                 // about, declared, or refused with a reason. Kept so the line is
                 // one per commit: hand-committed work is the ordinary case
@@ -2904,23 +1424,10 @@ pub fn spawn_change_ledger_loop(
                     // this pass just found in the tree is never handed to anyone,
                     // and a change this pass just found missing is handed over on
                     // the same pass that found it, rather than one period later.
-                    if let Some(ref orchestrator) = orchestrator {
-                        if !parents_settled {
-                            // A beat that could not read the graph settles
-                            // nothing, and `None` must not read as "nothing
-                            // left to settle": the flag stays down so the next
-                            // beat asks again. A settle that left rows to fill
-                            // asks again too; one that reached everything is
-                            // done for the life of the process.
-                            if let Some(settled) = settle_dispatch_parents(orchestrator).await {
-                                if settled.moved_anything() {
-                                    info!("change ledger: {}", settled.line());
-                                }
-                                // not-a-bound: 判定式，不是时间界
-                                parents_settled = settled.remaining == 0;
-                            }
-                        }
-                        let pool = pool.as_deref();
+                    // The account's own reading, published once per pass, and
+                    // after the measurement so every cell is as of what this
+                    // pass found. A pass that returns early never reaches it.
+                    {
                         // Work with nobody's name on it shows up in the rows
                         // of this account filed under no face, and in the
                         // alerts nobody owns -- the persisted rows of the
@@ -2937,6 +1444,15 @@ pub fn spawn_change_ledger_loop(
                             Some(source) => source.list_active_alerts(i64::MAX).await,
                             None => None,
                         };
+                        publish_account_readings(
+                            &*store,
+                            orchestrator.as_deref(),
+                            metrics.as_ref(),
+                            unsettled.len(),
+                            commits_read,
+                            firing.as_deref(),
+                        )
+                        .await;
                     }
                     // Set last, and only here: a pass that returns early never
                     // reached the reads this revision describes, so advancing to
@@ -5065,171 +3581,7 @@ async fn live_revision_pass_with_cells(
 /// `None` when nothing is waiting: an empty set has no oldest, and a zero would
 /// read as "a landing arrived this second", which is a different fact from a
 /// line that is fully shipped. A landing stamped after `now` -- a clock that
-/// disagrees with this host's -- is dropped rather than read as a negative age,
-/// which would sort ahead of every real one and become the answer.
-fn oldest_landing_age(now_unix: i64, landing_times: impl IntoIterator<Item = i64>) -> Option<i64> {
-    landing_times
-        .into_iter()
-        .filter_map(|unix| now_unix.checked_sub(unix))
-        .filter(|age| *age >= 0)
-        .max()
-}
 
-/// The rows a pass hands over: the ones still owed that this pass has not just
-/// found it cannot measure.
-///
-/// A row the pass left unanswered is dropped here rather than at submission, so
-/// that "what is outstanding" and "what is owed to somebody" stay two readable
-/// sets. A row may be both -- a bad check keeps its `pending` state -- and
-/// splitting them here is what keeps the handover from becoming a claim about
-/// the tree.
-/// 定批：这一拍要下发的，就是**当前那一轮钉住的那几条**。
-///
-/// 没有这一层时，每一拍读一次「欠着哪些」再挑一遍——挑哪些、挑几条，都由这一拍临场
-/// 决定，而事后没有任何一条读数说得清当时的批次是什么。带外那一侧的病是同一个：清单
-/// 不钉住，「做完了没有」就没有固定的主语。
-///
-/// 三条口径：
-///
-/// - **开着一轮时，只发那一轮的**。清单里还欠着、却这一拍不可下发的（正在测量、
-///   被上游暂停），就是这一拍少发的那几条——不是「没有欠着的」。
-/// - **清单里一条都不欠了就关轮**，再按这一刻欠着的开新的一轮。关轮与钉批是同一件
-///   事的两半：只钉不关，第一轮会永远开着，循环被钉死在同一批上。
-/// - **读不到就这一拍不下发**，而不是退回「没有钉住」——退回等于把这道判据静默关掉，
-///   而它关掉的正是「这一轮做了个我挑的子集」这件事唯一的约束。
-async fn pinned_batch(
-    rounds: &dyn RoundEvents,
-    outstanding: &[ChangeLedgerRow],
-    pending: Vec<ChangeLedgerRow>,
-) -> Result<Vec<ChangeLedgerRow>, String> {
-    // 清单上的身份用 `batch_id` 而不是 `Display`：后者把三段用冒号粘起来，字面量里
-    // 带冒号的两条变更会粘成同一行，清单就会认错那一条——而这份清单是判「做完了没有」
-    // 的主语。
-    let owed_now: HashSet<String> = outstanding
-        .iter()
-        .map(|r| handover_task_prefix(&r.identity))
-        .collect();
-    let Some(open) = rounds.current().await.map_err(|e| e.to_string())? else {
-        return open_next_round(rounds, pending).await;
-    };
-    let still_owed = open
-        .batch
-        .iter()
-        .filter(|id| owed_now.contains(*id))
-        .count();
-    if still_owed == 0 {
-        rounds
-            .close(&open.round, "change-ledger")
-            .await
-            .map_err(|e| e.to_string())?;
-        info!(
-            round = %open.round,
-            batch = open.batch.len(),
-            "change ledger: 这一轮钉住的批次一条都不欠了，关轮"
-        );
-        return open_next_round(rounds, pending).await;
-    }
-    let allowed: HashSet<String> = open.batch.iter().cloned().collect();
-    let before = pending.len();
-    let pinned: Vec<ChangeLedgerRow> = pending
-        .into_iter()
-        .filter(|row| allowed.contains(&handover_task_prefix(&row.identity)))
-        .collect();
-    info!(
-        round = %open.round,
-        batch = open.batch.len(),
-        owed = still_owed,
-        dispatched = pinned.len(),
-        dispatchable = before,
-        "change ledger: 按这一轮钉住的批次下发"
-    );
-    Ok(pinned)
-}
-
-/// 开一轮，批次＝这一刻可下发的那些。没有可下发的就不开：空批次的一轮下一拍立刻
-/// 「一条都不欠了」，会变成每拍开一轮关一轮的空转。
-async fn open_next_round(
-    rounds: &dyn RoundEvents,
-    pending: Vec<ChangeLedgerRow>,
-) -> Result<Vec<ChangeLedgerRow>, String> {
-    if pending.is_empty() {
-        return Ok(pending);
-    }
-    let round = RoundOpened {
-        round: format!("round-{}", Utc::now().timestamp_millis()),
-        // 平台的账在库里，没有 git rev：空串是「这本台账没有版本坐标」，不是「没有台账」。
-        ledger_rev: String::new(),
-        code_rev: String::new(),
-        // 批次里存的是**任务 id 前缀**，不是身份的三段编码：流水线手上拿到的 `artifact_id`
-        // 正是这个 id，于是「这一笔属不属于这一批」在那里是一次字符串比较。
-        batch: pending
-            .iter()
-            .map(|r| handover_task_prefix(&r.identity))
-            .collect(),
-        actor: "change-ledger".into(),
-        at: Utc::now(),
-    };
-    rounds.open(&round).await.map_err(|e| e.to_string())?;
-    info!(
-        round = %round.round,
-        batch = round.batch.len(),
-        "change ledger: 开了一轮，批次已钉进事件流"
-    );
-    Ok(pending)
-}
-
-fn dispatchable(
-    rows: &[ChangeLedgerRow],
-    unsettled: &HashMap<ChangeIdentity, UnsettledCheck>,
-) -> Vec<ChangeLedgerRow> {
-    rows.iter()
-        .filter(|row| row.state == ChangeState::Pending)
-        .filter(|row| !unsettled.contains_key(&row.identity))
-        .cloned()
-        .collect()
-}
-
-/// Hand the changes still owed to the goal path, one task each.
-///
-/// Only `pending` is handed over, and the rest of the outstanding set is named
-/// in the line rather than left to be inferred from an absence. The three
-/// excluded states are excluded for three different reasons: `undecided` is
-/// "nothing can tell yet", which is a check to rewrite rather than work to
-/// start; `conflict` is two documents disagreeing about what the artifact should
-/// be, which no amount of code generation resolves; and `partial` is a change
-/// already under way, whose remaining half this loop cannot name. A state that is
-/// not handed over is still a row this pass read.
-///
-/// A `pending` row this same pass could not settle is left out too, and that one
-/// is not a state: it is what the pass learned. Being unsettled moves no state --
-/// the row keeps what a document gave it, which for a bad check is `pending` --
-/// so the state alone would hand over exactly the rows nothing can measure. The
-/// task would then be work no artifact can close, sitting on the goal path for
-/// good, and the tree would never show why.
-///
-/// The task's id is derived from the change's identity, so a change handed over
-/// once is not handed over again by accident: this loop re-reads the same
-/// outstanding set every period, and the graph's own row is what remembers the
-/// handover. The ledger runs no retry authority of its own -- it never re-runs a
-/// failed attempt. What it does is read the row the graph holds rather than only
-/// whether it holds one, and act on the one answer that is not a retry question
-/// at all: an attempt that did not happen -- a handover the environment returned
-/// -- is not a change that has been tried, so it is handed over again under the
-/// next generation. Which reason is the environment's is [`classify_handover`]'s
-/// answer, and each re-made handover spends a generation of the budget the task
-/// kind declares ([`dispatch_rearm_limit`]). The executor's own verdict on these
-/// failures is terminal, with no budget applied at all, so this is the ledger
-/// acting where the graph declined to rather than the graph retrying after all.
-///
-/// A dispatched change's state is not touched. Handing work over is not doing it,
-/// and a row moved because a task was filed would have the ledger reporting a
-/// tree that nothing had looked at.
-///
-/// One parameter per collaborator the process may or may not publish, plus the
-/// sources whose readings this pass could not take; grouping them into a struct
-/// would only move the same list to a type that exists to hold it, and the list
-/// grows with the number of source accounts rather than with anything this pass
-/// decides.
 /// Stamp the revision that delivered each owed row, ahead of the measurement.
 ///
 /// The hand-over's own delivery write is kept below because it also carries the
@@ -5329,251 +3681,6 @@ struct Stamped {
     unmeasured: usize,
 }
 
-/// The owed rows one project hands over as one task.
-///
-/// Assembled in the pass's own order -- the priority order the queue is read in
-/// -- so the batch's first row is the most urgent one it holds, which is the row
-/// whose change gives the task its id. A batch stops at [`ROWS_PER_HANDOVER`]:
-/// past that the change one generation has to write gets longer than a
-/// generation can write, and the whole batch comes back refused.
-#[derive(Debug)]
-struct HandoverBatch {
-    project: String,
-    rows: Vec<ChangeLedgerRow>,
-    /// The highest generation among the rows it carries. A batch that re-arms
-    /// goes out under the furthest slot any of its rows had spent, because the
-    /// generation is what keeps a re-made handover from colliding with the task
-    /// the previous attempt left on the graph.
-    generation: u32,
-}
-
-impl HandoverBatch {
-    fn new(row: &ChangeLedgerRow, generation: u32) -> Self {
-        Self {
-            project: dispatch_project_key(row),
-            rows: vec![row.clone()],
-            generation,
-        }
-    }
-
-    /// Whether this row fits the batch, and if so put it in.
-    ///
-    /// `false` for a different project or a full batch: the caller opens the
-    /// next one. Stated as one predicate so the two refusals cannot drift into
-    /// "a batch of two projects", which would file work under the wrong
-    /// project's anchor.
-    fn offer(&mut self, row: &ChangeLedgerRow, generation: u32, cap: usize) -> bool {
-        if self.project != dispatch_project_key(row) || self.rows.len() >= cap {
-            return false;
-        }
-        self.push(row, generation);
-        true
-    }
-
-    fn push(&mut self, row: &ChangeLedgerRow, generation: u32) {
-        self.rows.push(row.clone());
-        self.generation = self.generation.max(generation);
-    }
-}
-
-/// Which change the graph is already working on, read once per pass.
-///
-/// The hand-over decision used to ask the graph per row, once for every
-/// generation a change could have been filed under: on a queue of two thousand
-/// rows that is thousands of lookups a pass to answer a question the pass had
-/// already read the answer to. This holds that reading instead, keyed by the
-/// change it is about rather than by the task id, because a batch's id is
-/// derived from its first row and a lookup by identity is the only one that
-/// finds the other rows of a batch.
-struct HandoverIndex {
-    held: HashMap<ChangeIdentity, Handover>,
-}
-
-impl HandoverIndex {
-    fn read(tasks: &[Task]) -> Self {
-        let mut held: HashMap<ChangeIdentity, Handover> = HashMap::new();
-        for task in tasks {
-            if !matches!(&task.task_type, TaskType::Custom(kind) if kind == DISPATCH_TASK_KIND) {
-                continue;
-            }
-            let handover = classify_handover(task);
-            for identity in crate::task_landing::changes_of_task(task) {
-                // A live task outranks a dead one: a change that was handed over
-                // again after an environment refusal has both on the graph, and
-                // the dead one must not read as the answer.
-                if !matches!(
-                    held.get(&identity),
-                    Some(Handover::InFlight | Handover::Completed)
-                ) {
-                    held.insert(identity, handover);
-                }
-            }
-        }
-        Self { held }
-    }
-
-    fn held(&self, identity: &ChangeIdentity) -> Option<Handover> {
-        self.held.get(identity).copied()
-    }
-
-    /// Drop what a task in flight was holding, once that task has been let go.
-    ///
-    /// Only the in-flight answer is dropped. A finished answer is one the index
-    /// only ever holds in place of an in-flight one (`read` refuses to overwrite
-    /// either with the other), and taking that one away would hand over work
-    /// that has already been done. What is left after the drop is answered by
-    /// [`owed_row`], which walks the generations on the graph itself.
-    fn released(&mut self, identity: &ChangeIdentity) {
-        if matches!(self.held.get(identity), Some(Handover::InFlight)) {
-            self.held.remove(identity);
-        }
-    }
-}
-
-/// What one owed row's graph row says about it.
-///
-/// Two answers, and every row read reaches exactly one of them: that is what
-/// makes the pass's counts add up to the set it read, whichever way the pass
-/// went. A pass that hands nothing over is not a pass that found nothing.
-enum Owed {
-    /// A task holds the row, and its own row says what became of the change.
-    Held(Handover),
-    /// No task holds it: this is the generation its handover goes out under.
-    NoTask { generation: u32 },
-}
-
-/// Whether a task holds this owed row, and the generation the handover goes out
-/// under when none does.
-///
-/// The graph is read before the submission rather than the submission's answer
-/// being read after it: the goal path treats a repeated id as a fault, so a pass
-/// that submitted blind would leave a line saying the handover failed while the
-/// change was in fact handed over. What is read is the row and not its presence:
-/// a change whose last handover the environment returned is still owed, and the
-/// id it already holds would otherwise read as work in progress for the rest of
-/// the account's life. The generation the handover goes out under is the first
-/// slot the graph does not hold.
-async fn owed_row(
-    orchestrator: &Arc<dyn OrchestratorControl>,
-    row: &ChangeLedgerRow,
-    rearm_limit: u32,
-) -> SFResult<Owed> {
-    let mut generation = 0u32;
-    while generation <= rearm_limit {
-        let id = dispatch_task_id(&row.identity, generation);
-        // A read that failed is not "no row holds this generation": the walk
-        // would stop here and the row would be handed over under an id the
-        // store may still hold, which the goal path treats as a fault. The
-        // caller counts the row as owed-and-not-handed-over and says why.
-        let task = match orchestrator.get_task_checked(&id).await {
-            Ok(task) => task,
-            Err(e) => return Err(e),
-        };
-        let Some(task) = task else {
-            break;
-        };
-        match classify_handover(&task) {
-            // An environment's refusal is not this change's answer, so the next
-            // generation is where its handover goes -- unless the budget is
-            // spent, and then the change is left owed and named instead of
-            // re-filed forever.
-            Handover::DeadEnvironment if generation < rearm_limit => generation += 1,
-            // A row this loop closed because the account had already settled the
-            // change says nothing about the work: it never ran. A landed row
-            // that stops being true -- a regression, a decision taken back --
-            // comes back owed, and counting the closed hand-over as this
-            // change's answer would leave the reopened row reading as "already
-            // handed over" for the rest of the account's life. The next
-            // generation is where it goes, like an environment refusal.
-            // A hand-over the loop let go to batch its row never ran either, so
-            // it is not an answer about the change: the next generation is
-            // where the row goes, and the pass that folded it files it there in
-            // the same breath. Reading it as the change's answer would put the
-            // row down as "already handed over" forever, which is the shape
-            // this whole exception exists to avoid.
-            Handover::DeadWork
-                if generation < rearm_limit
-                    && (closed_as_settled(&task) || folded_for_batching(&task)) =>
-            {
-                generation += 1
-            }
-            verdict => return Ok(Owed::Held(verdict)),
-        }
-    }
-    Ok(Owed::NoTask { generation })
-}
-
-/// One pass's own counts, as the account records them and the reading face
-/// publishes them.
-///
-/// The fields are the columns of one row of the dispatch table and the cells of
-/// one tick of the metric store, and they are one struct so the two cannot
-/// drift: a count added here is added to both or to neither. `rearmed` is the
-/// one that is an annotation rather than an outcome -- a row re-armed and then
-/// submitted is in both numbers -- so the pass's arithmetic is `submitted +
-/// already + failed + dead_environment + held_back == pending`, with
-/// `unmeasurable` counted separately because those rows were never in the
-/// dispatched set to begin with.
-///
-/// `held_back` is the one count with two causes: a pass with no upstream that
-/// can serve hands nothing over at all, and a pass that has already handed over
-/// [`HANDOVERS_PER_PASS`] rows leaves the rest to a later one. The fact about
-/// the row is the same either way -- owed, no task holds it, and this pass did
-/// not hand it over -- and which of the two it was is the pass's verdict rather
-/// than its count, since a paused pass submits nothing at all: a pass that
-/// submitted and still has rows left is one whose slice was spent. Keeping both
-/// in one cell is also what keeps the arithmetic above an equality. A cell added
-/// to absorb what the bound left behind, without being subtracted from the same
-/// sum, would put the reading a reader already takes off this row -- owed minus
-/// everything accounted for -- off zero, and that line sitting at zero is what
-/// catches a pass that lost track of rows.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct TickCounts {
-    submitted: usize,
-    already: usize,
-    dead_environment: usize,
-    held_back: usize,
-    rearmed: usize,
-    failed: usize,
-    /// Owed rows a commit on the line claims to have landed. An annotation over
-    /// the outcomes above, not one of them: the row is still owed until its
-    /// check measures true, and delivery is the separate fact that its diff
-    /// reached the line.
-    delivered: usize,
-}
-
-/// What one pass read back off the set it handed over.
-///
-/// Counted over the same rows the counts above are counted over, and in the same
-/// pass, so the two readings are about one set: `events` is how many owed changes
-/// still have their handovers in the stream, `products` how many of those left a
-/// deliverable, and `unreadable` how many the pass could not read at all. The
-/// third one is not a nicety -- without it a read that failed and a run that
-/// produced nothing are the same two numbers, which is the confusion this whole
-/// reading exists to end.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-struct HandoverCensus {
-    events: usize,
-    products: usize,
-    unreadable: usize,
-}
-
-impl HandoverCensus {
-    /// Count one change's handovers into the pass's totals.
-    ///
-    /// One row per change, so the entries add: a change with handovers and
-    /// without a deliverable is counted in the first number only, and that is
-    /// the difference between the two that a reader subtracts.
-    fn absorb(&mut self, readback: &HandoverReadback) {
-        if !readback.generations.is_empty() {
-            self.events += 1;
-        }
-        if readback.product.is_some() {
-            self.products += 1;
-        }
-    }
-}
-
 /// The names the per-pass counts are published under.
 ///
 /// A closed set, so a reader counts cells rather than parsing names, and the
@@ -5587,12 +3694,6 @@ impl HandoverCensus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DispatchReadout {
     Pending,
-    Submitted,
-    Already,
-    Failed,
-    DeadEnvironment,
-    HeldBack,
-    Rearmed,
     Unmeasurable,
     /// The size of the ledger's pending set as the ledger holds it, which is
     /// `pending` and `unmeasurable` together: the two cells the pass splits that
@@ -5700,12 +3801,6 @@ enum DispatchReadout {
 impl DispatchReadout {
     const ALL: &'static [DispatchReadout] = &[
         DispatchReadout::Pending,
-        DispatchReadout::Submitted,
-        DispatchReadout::Already,
-        DispatchReadout::Failed,
-        DispatchReadout::DeadEnvironment,
-        DispatchReadout::HeldBack,
-        DispatchReadout::Rearmed,
         DispatchReadout::Unmeasurable,
         DispatchReadout::LedgerPending,
         DispatchReadout::OwedP0,
@@ -5757,12 +3852,6 @@ impl DispatchReadout {
     fn as_str(self) -> &'static str {
         match self {
             Self::Pending => "pending",
-            Self::Submitted => "submitted",
-            Self::Already => "already",
-            Self::Failed => "failed",
-            Self::DeadEnvironment => "dead_environment",
-            Self::HeldBack => "held_back",
-            Self::Rearmed => "rearmed",
             Self::Unmeasurable => "unmeasurable",
             Self::LedgerPending => "change_ledger_pending",
             Self::OwedP0 => "owed_p0",
@@ -5804,9 +3893,10 @@ impl DispatchReadout {
 /// record the row is: the pass already happened, and a loop that gave up the
 /// handover because the reading face was closed would trade the working half for
 /// the recorded half.
-async fn publish_dispatch_rows(
+async fn publish_account_cells(
     metrics: Option<&Arc<dyn MetricsBackend>>,
-    state: &DispatchState,
+    pending: Option<u64>,
+    unmeasurable: u64,
     owed: Option<&[(ChangePriority, usize)]>,
     census: Option<&[(ChangeState, u64)]>,
     demand: Option<DemandClosure>,
@@ -5823,15 +3913,19 @@ async fn publish_dispatch_rows(
     };
     for readout in DispatchReadout::ALL {
         let value = match readout {
-            DispatchReadout::Pending => state.pending,
-            DispatchReadout::Submitted => state.submitted,
-            DispatchReadout::Already => state.already,
-            DispatchReadout::Failed => state.failed,
-            DispatchReadout::DeadEnvironment => state.dead_environment,
-            DispatchReadout::HeldBack => state.held_back,
-            DispatchReadout::Rearmed => state.rearmed,
-            DispatchReadout::Unmeasurable => state.unmeasurable,
-            DispatchReadout::LedgerPending => state.pending + state.unmeasurable,
+            DispatchReadout::Pending => {
+                let Some(pending) = pending else {
+                    continue;
+                };
+                pending
+            }
+            DispatchReadout::Unmeasurable => unmeasurable,
+            DispatchReadout::LedgerPending => {
+                let Some(pending) = pending else {
+                    continue;
+                };
+                pending + unmeasurable
+            }
             // Both cells or neither. A store that cannot answer publishes
             // nothing for either, because a satisfied count without the owed
             // one cannot be read: the pair is the reading, and half of it would
@@ -5926,146 +4020,6 @@ async fn publish_dispatch_rows(
                 "change ledger: this pass's count could not be published, so the reading face \
                  is missing a cell this pass held"
             );
-        }
-    }
-}
-
-/// The names what the pass read back off the handovers is published under.
-///
-/// A closed set of its own, on the same metric and the same `readout` label as
-/// [`DispatchReadout`]: both answer questions about the one set the pass read, and
-/// a reader selecting by that name sees one tick rather than two. They are two
-/// enumerations rather than one because one of them is a column of the account's
-/// dispatch row and this one is not -- a readback that went into that struct
-/// would need columns for numbers the event stream already answers, and a column
-/// is a second original. Together the two are the metric's whole label set, which
-/// is what the reading face's own test asserts.
-///
-/// The three cells are one reading and have to be taken together: a change whose
-/// handovers left nothing and a change whose handovers could not be read are both
-/// absent from the second cell, and a reader that took the second cell alone
-/// would call a failed read a change that produced nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HandoverReadout {
-    Events,
-    Products,
-    Unreadable,
-}
-
-impl HandoverReadout {
-    const ALL: &'static [HandoverReadout] = &[
-        HandoverReadout::Events,
-        HandoverReadout::Products,
-        HandoverReadout::Unreadable,
-    ];
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Events => "handover_events",
-            Self::Products => "handover_products",
-            Self::Unreadable => "handover_unreadable",
-        }
-    }
-}
-
-/// Publish what the pass read back off the handovers, one cell per readout.
-///
-/// Every cell on every pass, like the counts beside it and for the same reason:
-/// the store renders a gauge from the newest row of every label set it has ever
-/// held and releases none, so a cell written only when it has a value would go on
-/// being served at its last one. A failure to publish is raised and not fatal, on
-/// the same grounds as the rest of the reading face: the pass happened, and the
-/// reading is its view rather than its record.
-async fn publish_handover_readback(
-    metrics: Option<&Arc<dyn MetricsBackend>>,
-    readback: &HandoverCensus,
-) {
-    let Some(metrics) = metrics else {
-        return;
-    };
-    for readout in HandoverReadout::ALL {
-        let value = match readout {
-            HandoverReadout::Events => readback.events,
-            HandoverReadout::Products => readback.products,
-            HandoverReadout::Unreadable => readback.unreadable,
-        };
-        let mut labels = HashMap::new();
-        labels.insert(
-            crate::LABEL_READOUT.to_string(),
-            readout.as_str().to_string(),
-        );
-        if let Err(e) = metrics
-            .record_gauge(metric_names::CHANGE_DISPATCH_READOUTS, value as f64, labels)
-            .await
-        {
-            warn!(
-                error = %e,
-                readout = readout.as_str(),
-                "change ledger: what this pass read back off the handovers could not be \
-                 published, so the reading face is missing a cell this pass held"
-            );
-        }
-    }
-}
-
-/// Publish the verdict the pass reached, as one cell per combination of the two
-/// closed sets: `1` on the combination this pass holds and `0` on the rest.
-///
-/// Every cell on every pass, rather than the one the pass reached. A key set
-/// whose cells are written only when they occur is a key set that goes on being
-/// served: the store renders a gauge from the newest row of each of its label
-/// sets and releases none of them, so the pass that moves from one verdict to
-/// another would leave the old one at `1` and a reader asking "what is the
-/// reason now" would be answered by both for ever. Writing the zero is also what
-/// makes the two closed sets readable as a set: a reader sees that a combination
-/// it never encounters is not one the pass is holding, which an absent cell
-/// cannot say, because absent is also what a deployment with no dispatch loop at
-/// all renders as.
-///
-/// Bounded by construction, and small: the cells a fleet of passes can create
-/// are the product of the two enumerations, not of the ticks they have run.
-/// The reason half of the reading is not on the counts' own family, which is
-/// where it was: the reason is what changes, and a value that changes belongs in
-/// the cells rather than in the key.
-///
-/// A failure to publish is raised and not fatal, on the same grounds as the
-/// counts: the pass already happened, and the verdict is in the account's own
-/// row whether or not the reading face took it.
-async fn publish_dispatch_verdict(
-    metrics: Option<&Arc<dyn MetricsBackend>>,
-    state: &DispatchState,
-) {
-    let Some(metrics) = metrics else {
-        return;
-    };
-    for decision in DispatchDecision::ALL {
-        for pool in PoolReading::ALL {
-            let holds = decision == state.decision && pool == state.pool;
-            let mut labels = HashMap::new();
-            labels.insert(
-                crate::LABEL_DECISION.to_string(),
-                decision.as_str().to_string(),
-            );
-            labels.insert(
-                crate::LABEL_POOL_READING.to_string(),
-                pool.as_str().to_string(),
-            );
-            if let Err(e) = metrics
-                .record_gauge(
-                    metric_names::CHANGE_DISPATCH_VERDICT,
-                    if holds { 1.0 } else { 0.0 },
-                    labels,
-                )
-                .await
-            {
-                warn!(
-                    error = %e,
-                    decision = decision.as_str(),
-                    pool_reading = pool.as_str(),
-                    "change ledger: this pass's verdict could not be published, so the reading \
-                     face is missing a cell of it"
-                );
-            }
         }
     }
 }
@@ -6233,82 +4187,45 @@ async fn publish_write_windows(
     }
 }
 
-/// Write one pass's own reading, and never let a failure to write it stop the
-/// pass.
+/// Publish what the account holds, once per pass.
 ///
-/// A pass that could not record what it did still did it, and a loop that gave
-/// up on the handover because the reading's table was missing would trade the
-/// working half for the recorded half. The failure is raised where it is a
-/// problem for a reader: it says the pause is not on record, which reads as a
-/// silent stop, and that is the one thing this table exists to prevent.
+/// These are the account's own numbers, read after the pass acted: the owed set
+/// by band, the census by state, the demand closure, what is holding the line,
+/// the landing window, and the write windows. The pass's own two numbers -- rows
+/// owed and rows it could not settle -- are passed in because they are what this
+/// pass read, not a second read of the account.
 ///
-/// One parameter per column written, for the same reason the pass itself takes
-/// one per collaborator: a struct here would restate the row's shape in a type
-/// that exists only to hold it, and the next column would then have to be added
-/// in two places.
-///
-/// This also asks the account the two questions its per-face census can answer
-/// with an action -- name a face for the unclaimed work, retire one that has
-/// held nothing for a period -- because the census is read here. Reading it a
-/// second time for them would be two snapshots of one account taken a moment
-/// apart, and a finding published from one while the ask is computed from the
-/// other is a reader's disagreement waiting to happen.
-#[allow(clippy::too_many_arguments)]
-async fn record_dispatch_state(
+/// A store that cannot answer publishes nothing for that family rather than a
+/// zero: a zero says the account owes nothing in a state nobody managed to read,
+/// which is the one answer that stops anybody from asking again.
+async fn publish_account_readings(
     store: &dyn ChangeLedgerStore,
-    orchestrator: &dyn OrchestratorControl,
+    orchestrator: Option<&dyn OrchestratorControl>,
     metrics: Option<&Arc<dyn MetricsBackend>>,
-    verdict: &PoolVerdict,
-    pending: usize,
     unmeasurable: usize,
-    counts: &TickCounts,
-    sources_unread: &[&'static str],
-    delivered: Option<u64>,
-    // The tree's window reading, read by the caller beside the deliveries.
+    // The window's reading, or `None` when the window could not be read.
     commits: Option<CommitWindow>,
     // The firing alerts this pass could read, or `None` when nobody could look.
-    // Read by the caller so that one pass reads the surface once.
     alerts: Option<&[cog_core::PersistedAlert]>,
 ) {
-    let alert_pile = alerts.map(|alerts| crate::face_lifecycle::alert_pile(alerts, Utc::now()));
-    let state = DispatchState {
-        // Written for every pass, empty when every intake answered: `None` is
-        // reserved for rows that predate the column, and a pass that reused it
-        // would make "we read everything" and "this row never said" one value.
-        sources_unread: Some(sources_unread.join(",")),
-        decision: verdict.decision,
-        pool: verdict.reading,
-        pending: pending as u64,
-        submitted: counts.submitted as u64,
-        already: counts.already as u64,
-        failed: counts.failed as u64,
-        dead_environment: counts.dead_environment as u64,
-        held_back: counts.held_back as u64,
-        rearmed: counts.rearmed as u64,
-        delivered,
-        unmeasurable: unmeasurable as u64,
-        resume_at_unix: verdict.resume_at_unix,
-        evidenced_recovery_unix: verdict.evidenced_recovery_unix,
-        quota_window_secs: verdict.quota_window_secs,
-        window_pace: verdict.window_pace,
+    let census = match store.census().await {
+        Ok(counts) => Some(counts),
+        Err(e) => {
+            warn!(
+                error = %e,
+                "change ledger: the account's census could not be read, so this pass publishes \
+                 no state or pending cell"
+            );
+            None
+        }
     };
-    if let Err(e) = store.record_dispatch_state(&state).await {
-        warn!(
-            error = %e,
-            decision = state.decision.as_str(),
-            "change ledger: what this pass decided could not be recorded, so the decision is \
-             only in this line"
-        );
-    }
-    // The band counts are the account's own, read after the pass acted rather
-    // than derived from the slice it handed out. They answer "what is still owed
-    // at each band", which is the cell a reader watches to see whether the
-    // urgent work is draining; the slice answers a different question and would
-    // make a band that this pass happened to fill out look empty.
-    //
-    // A failed count publishes nothing, and says so: the cells then hold their
-    // last values, and a reader that wants to know how old they are has the
-    // stamp every write carries.
+    let pending = census.as_ref().map(|counts| {
+        counts
+            .iter()
+            .filter(|(state, _)| state.is_outstanding())
+            .map(|(_, count)| *count)
+            .sum::<u64>()
+    });
     let owed = match store.owed_by_band().await {
         Ok(counts) => Some(counts),
         Err(e) => {
@@ -6320,29 +4237,9 @@ async fn record_dispatch_state(
             None
         }
     };
-    // The account's census, read here rather than reused from the read that
-    // sized the outstanding batch: that one was taken before the pass acted, and
-    // these cells answer what the account holds as of this pass. A failed read
-    // publishes nothing for the same reason a failed band count does.
-    let census = match store.census().await {
-        Ok(counts) => Some(counts),
-        Err(e) => {
-            warn!(
-                error = %e,
-                "change ledger: the account's census could not be read, so this pass publishes \
-                 no state cell"
-            );
-            None
-        }
-    };
-    // Published from the same struct the row was built from, and after it: the
-    // account is the record and the reading face is a view of it, so the two
-    // cannot say different things about one pass.
-    // The demand side, read here for the same reason the census is: it is a
-    // property of the account as of this pass, not of the slice this pass handed
-    // out. `None` covers both "this store cannot answer" and "the read failed",
-    // and both publish nothing rather than a zero -- a demand count of zero and
-    // a demand count nobody took read identically on the panel, and it is the
+    // `None` covers both "this store cannot answer" and "the read failed", and
+    // both publish nothing rather than a zero -- a demand count of zero and a
+    // demand count nobody took read identically on the panel, and it is the
     // second that a failing join produces.
     let demand = match store.demand_closure().await {
         Ok(closure) => closure,
@@ -6355,11 +4252,6 @@ async fn record_dispatch_state(
             None
         }
     };
-    // What the account is holding in front of itself, read beside the demand
-    // side and for the same reason: it is a property of the whole account as of
-    // this pass. A failed read publishes nothing rather than zeros -- "nothing
-    // is blocked" and "nobody could look" are different answers, and the first
-    // is the one that stops anyone from looking twice.
     let blocking = match store.blocking_surface().await {
         Ok(surface) => surface,
         Err(e) => {
@@ -6371,11 +4263,6 @@ async fn record_dispatch_state(
             None
         }
     };
-    // The count says work is held; only a name says where to start. One line per
-    // pass names the holders, because the action this reading calls for is on a
-    // change and a reader that has to search the account for it is reading a
-    // different order than the one the count came from. A failed read says so
-    // and names nobody, rather than reading as an empty list.
     match store.blocking_holders().await {
         Ok(Some(holders)) if !holders.is_empty() => {
             // No cap: the line names every holder. The count above already says
@@ -6407,9 +4294,10 @@ async fn record_dispatch_state(
             );
         }
     }
-    publish_dispatch_rows(
+    publish_account_cells(
         metrics,
-        &state,
+        pending,
+        unmeasurable as u64,
         owed.as_deref(),
         census.as_deref(),
         demand,
@@ -6417,8 +4305,7 @@ async fn record_dispatch_state(
         commits,
     )
     .await;
-    // The same account, grouped by the face its documents named. Read here and
-    // not from the owed slice for the reason the census is not: a face is a
+    // The same account, grouped by the face its documents named. A face is a
     // property of everything the account holds, not of the rows one pass
     // happened to look at.
     let blocks = match store.block_census().await {
@@ -6433,18 +4320,39 @@ async fn record_dispatch_state(
         }
     };
     publish_block_census(metrics, blocks.as_deref()).await;
-    // The census says where the account's headings stand; these are the two
-    // questions it can answer with an action. Asked from the pass that already
-    // holds the seat and has just read the census, so the finding and the ask
-    // come from one reading rather than from two that can disagree.
-    crate::face_lifecycle::dispatch_face_lifecycle(
-        orchestrator,
-        blocks.as_deref(),
-        alert_pile.as_ref(),
-        Utc::now(),
-    )
-    .await;
-    publish_dispatch_verdict(metrics, &state).await;
+    if let Some(orchestrator) = orchestrator {
+        // The census says where the account's headings stand; these are the
+        // two questions it can answer with an action. Asked from the pass that
+        // holds the seat and has just read the census, so the finding and the
+        // ask come from one reading rather than from two that can disagree.
+        let alert_pile = alerts.map(|alerts| crate::face_lifecycle::alert_pile(alerts, Utc::now()));
+        crate::face_lifecycle::dispatch_face_lifecycle(
+            orchestrator,
+            blocks.as_deref(),
+            alert_pile.as_ref(),
+            Utc::now(),
+        )
+        .await;
+    }
+    // The write windows are read once per pass: the face that owes them has no
+    // other producer. A store with no window table, and a read that failed,
+    // both publish nothing -- what the face must never see is "no window is
+    // approved" standing in for "nobody looked".
+    let windows = store.write_windows().await;
+    if let Err(e) = &windows {
+        warn!(
+            error = %e,
+            "change ledger: the write windows could not be read, so the writing face's reading \
+             is absent this pass rather than zero"
+        );
+    }
+    match write_window_reading_from(&windows, Utc::now()) {
+        Some(reading) => publish_write_windows(metrics, &reading).await,
+        None => debug!(
+            "change ledger: this store answered no write windows, so no window reading was \
+             published -- an absent cell, not a zero"
+        ),
+    }
 }
 
 /// Publish the account grouped by face: landed, owed, how much of what is owed
@@ -6747,246 +4655,6 @@ async fn publish_measure_unsettled(
     }
 }
 
-/// What the pool's snapshot says this pass should do.
-///
-/// Pure, and that is on purpose: this is the judgement that has to be right
-/// exactly when the pool is down, which is when it cannot be exercised on the
-/// live system. The three answers are the three states a snapshot can be in, and
-/// the third one is a state rather than an error -- no snapshot is not a healthy
-/// pool. Treating it as one would leave a process with no source at all handing
-/// work over for ever, which is the behaviour this gate exists to end; treating
-/// it as a sick pool would stop dispatch for a missing observer, which is a
-/// driver traded for a reading.
-///
-/// `None` here means one thing only: whatever asked has nothing to go on. The
-/// two ways that happens are told apart by the caller, not by this function --
-/// a process with no pool source published at all, which is a deployment fact
-/// and is warned about where the loop is built, and a source that is published
-/// and answered nothing this pass, which is what the caller carries the last
-/// real reading over for. Reading only this function would show the cold-start
-/// answer being taken in both cases; that is the caller's business to narrow,
-/// and it is narrowed there because the answer differs.
-///
-/// The resume bound is whatever the snapshot's own evidence supports, read
-/// through the contract's [`LlmPoolStatus::resume_wait_secs`] rather than chosen
-/// here: an upstream that stated when it serves again is waited for to that
-/// instant, and our own probe cadence gets one observation window added, because
-/// resuming at a probe is resuming before the probe's outcome exists. When both
-/// are stated the *earlier* one is the answer -- it is the first moment worth
-/// looking again -- so the bound recorded is the soonest supportable one, while
-/// the upstream's own stated instant travels beside it in
-/// `evidenced_recovery_unix` and a reader can always tell the upstream's promise
-/// from this process's cadence. The window is this loop's own period, the next
-/// time it would look anyway, so no new number enters the account.
-fn pool_verdict(
-    status: Option<&LlmPoolStatus>,
-    now_unix: i64,
-    observation_secs: u64,
-) -> PoolVerdict {
-    let Some(status) = status else {
-        return PoolVerdict {
-            decision: DispatchDecision::Proceed,
-            reading: PoolReading::Absent,
-            resume_at_unix: 0,
-            evidenced_recovery_unix: 0,
-            // not-a-bound: 0 是「这一轮没有窗口」的记录值
-            quota_window_secs: 0,
-            pool_size: 0,
-            window_pace: None,
-            measurable_pool_size: 0,
-        };
-    };
-    let resume_at_unix = if status.unavailable {
-        status
-            .resume_wait_secs(now_unix, observation_secs)
-            .map(|wait| now_unix.saturating_add(wait as i64))
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    PoolVerdict {
-        decision: if status.unavailable {
-            DispatchDecision::PausedLlmPoolUnavailable
-        } else {
-            DispatchDecision::Proceed
-        },
-        reading: if status.unavailable {
-            PoolReading::Unavailable
-        } else {
-            PoolReading::Available
-        },
-        resume_at_unix,
-        evidenced_recovery_unix: status.evidenced_recovery_unix,
-        quota_window_secs: status.quota_window_secs,
-        pool_size: status.pool_size,
-        // `measured_upstreams == 0` is "not paced" -- the field's own meaning --
-        // and writing that pace down would make "no window was measured" and
-        // "a window measured to allow nothing" the same three zeros.
-        window_pace: (status.pace.measured_upstreams > 0).then_some(status.pace),
-        // Members that answer `entitlement` can never be part of a measurement,
-        // so they leave the denominator rather than holding it below the pool
-        // size forever.
-        measurable_pool_size: crate::ready_queue::measurable_pool_size(status),
-    }
-}
-
-/// One pass's decision and the bounds it was read against.
-///
-/// `Copy` because the loop keeps the last one that read the pool and hands it to
-/// the next pass as its fallback: a small value travels better than a shared
-/// cell, and nothing in it needs to be mutated in place.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct PoolVerdict {
-    decision: DispatchDecision,
-    reading: PoolReading,
-    resume_at_unix: i64,
-    evidenced_recovery_unix: i64,
-    quota_window_secs: u64,
-    /// How many upstreams the pool is configured with, from the same snapshot.
-    ///
-    /// Carried so the batch bound can tell a pool-wide measurement from one
-    /// that covered a subset: the pace sums the upstreams that reported a
-    /// window, and a batch sized on that sum while other members went
-    /// unmeasured would be sized by one ruler and refused by another.
-    pool_size: usize,
-    /// The window pace the same snapshot carried, when it carried a measurement.
-    ///
-    /// It rides the verdict rather than being read a second time from the
-    /// snapshot: the batch bound and the recorded row then rest on one read of
-    /// one payload, so a pass cannot size its batch from one window and write
-    /// down another.
-    window_pace: Option<LlmWindowPace>,
-    /// How many members the measurement has to cover, from the same snapshot.
-    ///
-    /// Not `pool_size`: a member whose last refusal was `entitlement` will
-    /// refuse the same way until someone changes the configuration, so a pool
-    /// that contains one can never have a full measurement in those terms and
-    /// the bound would fall back to the ceiling forever -- which is the
-    /// unbounded dispatch this gate exists to stop.
-    measurable_pool_size: usize,
-}
-
-/// How many rows this pass may hand over, given what the pool said about the
-/// window it is spending.
-///
-/// The ceiling is the tick's own bound -- a maintenance tick, not a queue drain
-/// -- and it stays as the answer whenever no window was measured, because a bound
-/// this pass cannot derive is not a bound it may invent. What the pace adds is the
-/// other direction: a window whose remaining allowance fits fewer than the ceiling
-/// lowers the batch to what the window can actually pay for. Handing over more
-/// than that is not extra throughput, it is a batch the same window refuses
-/// request by request: a weekly window is spent in about twenty-six hours of
-/// dispatch, and after it resets the allowance comes back along a time ramp, so
-/// a batch sized to the ceiling meets a window that can pay for a fraction of
-/// it. The refusal is not caused by the batch -- a smaller batch meets the same
-/// wall -- but the batch is what turns one refusal into one per row.
-///
-/// `reserve_tokens` is one whole job, measured from finished jobs, and it is the
-/// right divisor rather than an average call: the pace's own `blocked` rule
-/// compares the same two numbers, so a batch of one is admitted exactly when the
-/// gateway would not refuse it. `measured_upstreams == 0` or a zero reserve is
-/// "nothing measured", which is the ceiling, never zero -- zero here would stop
-/// dispatch for a missing measurement, which is a driver traded for a reading.
-/// What this pass may hand over, and which branch produced that number.
-///
-/// The reason travels with the number because every fallback lands on the same
-/// ceiling: "the window pays for more than one pass may carry" and "no bound
-/// could be derived" are the same integer and opposite facts, and the second is
-/// what happens on a degraded pool -- only the upstreams that still report a
-/// window are measured, which is exactly the state this gate exists for. A pass
-/// that handed over unbounded must not read like a healthy one, so the pass
-/// logs this pair rather than only the arithmetic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BatchBound {
-    budget: usize,
-    reason: &'static str,
-}
-
-fn handovers_for_this_pass(verdict: &PoolVerdict, ceiling: usize) -> BatchBound {
-    let Some(pace) = verdict.window_pace else {
-        return BatchBound {
-            budget: ceiling,
-            reason: "no_measurement",
-        };
-    };
-    // The same derivation the ready-queue publisher uses, so the two dispatch
-    // paths cannot size their batches by different rules. It also carries the
-    // guard this file used to lack: a pace summed over a subset of the pool is
-    // not a bound for the pool.
-    let Some(fits) =
-        crate::ready_queue::jobs_the_window_can_pay_for(&pace, verdict.measurable_pool_size)
-    else {
-        // `window_pace` is only set when at least one upstream was measured, so
-        // the remaining ways to get no bound are a missing job cost and a
-        // measurement that covers fewer upstreams than the pool has. They are
-        // different operational facts: the first says the ledger of finished
-        // jobs is too thin to price one, the second says the pool is degraded.
-        let reason = if pace.reserve_tokens == 0 {
-            "no_reserve"
-        } else {
-            "partial_pool"
-        };
-        return BatchBound {
-            budget: ceiling,
-            reason,
-        };
-    };
-    // The cast cannot lose a real batch: `ceiling` is single digits in the
-    // hundreds and `fits` only matters below it, so saturating at `ceiling`
-    // first keeps a huge remaining allowance from wrapping anything.
-    if fits >= ceiling as u64 {
-        BatchBound {
-            budget: ceiling,
-            reason: "ceiling",
-        }
-    } else {
-        BatchBound {
-            budget: fits as usize,
-            reason: "window",
-        }
-    }
-}
-
-/// Wall-clock seconds, for comparing against instants an upstream stated.
-///
-/// The database clock is used for everything this loop writes; this is the other
-/// direction -- the snapshot's bounds are unix seconds from the gateway's own
-/// clock, and a bound can only be compared with a clock of the same kind.
-fn now_unix() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-/// The outstanding rows this pass did not hand over, by state.
-///
-/// Named as a field rather than left to be inferred from the counts above: the
-/// states left out of the handover are left out for reasons, and a line that
-/// reported only what was submitted would leave a reader unable to tell a ledger
-/// with nothing owed from one whose whole outstanding set sits in a state nothing
-/// can act on.
-fn held_back_summary(rows: &[ChangeLedgerRow]) -> String {
-    // What is left out is no longer a state: every owed row is `pending`, and
-    // the ones that were not handed over are the ones carrying a reason for it.
-    let unmeasurable = rows
-        .iter()
-        .filter(|row| row.unsettled_reason.is_some())
-        .count();
-    let judged_out = rows
-        .iter()
-        .filter(|row| row.retire_reason.is_some())
-        .count();
-    let mut parts: Vec<String> = Vec::new();
-    if unmeasurable > 0 {
-        parts.push(format!("unmeasurable {unmeasurable}"));
-    }
-    if judged_out > 0 {
-        parts.push(format!("judged-out {judged_out}"));
-    }
-    parts.join(", ")
-}
-
 /// How many of these rows a pass would have judged.
 ///
 /// The same two rules the loop applies -- an identity inside its unanswered
@@ -7156,18 +4824,11 @@ mod tests {
     use super::*;
     use crate::change_measure::GONE_KIND;
     use chrono::{TimeZone, Utc};
-    use cog_core::{ChangeIdentity, ChangeLedgerEvent, LiveRevisionGap, SFError, SFResult};
-
-    /// The hand-over of exactly one row.
-    ///
-    /// Most of what is worth stating about a hand-over -- its id, its rank, the
-    /// project it hangs under -- is a property of a batch of one, and a batch of
-    /// one is what those cases were written against. Naming the shape here keeps
-    /// them reading as the statements they are instead of as calls that have to
-    /// spell out a slice every time.
-    fn dispatch_one(row: &ChangeLedgerRow, generation: u32) -> Task {
-        dispatch_task(std::slice::from_ref(row), generation)
-    }
+    use cog_core::contract::llm::UpstreamFailure;
+    use cog_core::{
+        ChangeIdentity, ChangeLedgerEvent, DispatchState, LiveRevisionGap, PoolWait, RoundEvents,
+        RoundOpened, SFError, SFResult, Task, TaskStatus, TaskType,
+    };
 
     fn row(state: ChangeState, measured_at: Option<i64>) -> ChangeLedgerRow {
         ChangeLedgerRow {
@@ -7195,59 +4856,6 @@ mod tests {
     /// get confused with each other: work that lost its hand-over would be
     /// read as work that never had one, and a row that genuinely belongs to no
     /// change would be chased as a missing binding forever.
-    #[test]
-    fn a_row_that_never_answered_which_change_it_owes_is_not_one_that_owes_none() {
-        let handed_over = dispatch_one(&row(ChangeState::Pending, None), 0);
-        match owed_change(&handed_over) {
-            OwedChange::HandedOver(identity) => {
-                assert_eq!(Some(identity), dispatched_identity(&handed_over))
-            }
-            other => panic!("a hand-over owes the change it was submitted for: {other:?}"),
-        }
-
-        let declared = Task::new(
-            "declared".to_string(),
-            TaskType::Custom("replan".into()),
-            serde_json::json!({ (INPUT_ACCOUNT_FREE): true }),
-        );
-        assert_eq!(
-            owed_change(&declared),
-            OwedChange::DeclaredFree,
-            "一条明说自己不欠账的行就是明说过了"
-        );
-
-        let silent = Task::new(
-            "silent".to_string(),
-            TaskType::Custom("replan".into()),
-            serde_json::json!({}),
-        );
-        assert_eq!(
-            owed_change(&silent),
-            OwedChange::Unanswered,
-            "没有身份也没声明不欠账，是没回答，不是不欠"
-        );
-
-        // The marker is a JSON value in a payload anybody can write, so the
-        // answer counts only in the one spelling that means yes. `"yes"`, `1`
-        // and `null` are all something other than the declared answer, and a
-        // reader that took any truthy value would accept them as one.
-        for spelling in [
-            serde_json::json!("yes"),
-            serde_json::json!(1),
-            serde_json::json!(null),
-        ] {
-            let row = Task::new(
-                "marked".to_string(),
-                TaskType::Custom("replan".into()),
-                serde_json::json!({ (INPUT_ACCOUNT_FREE): spelling.clone() }),
-            );
-            assert_eq!(
-                owed_change(&row),
-                OwedChange::Unanswered,
-                "{spelling} is not the declared answer"
-            );
-        }
-    }
 
     /// Work hung under a project the account hands changes over into must answer
     /// the question, and the project's anchor is the one row that legitimately
@@ -7256,55 +4864,6 @@ mod tests {
     /// The anchor is where work hangs, not work: nothing reads it as a change
     /// and nothing runs it, so asking it which change it owes would count every
     /// project by its own anchor.
-    #[test]
-    fn work_under_a_handover_project_that_owes_nothing_must_say_so() {
-        let project = dispatch_project_key(&row(ChangeState::Pending, None));
-        assert!(project.starts_with(DISPATCH_PROJECT_PREFIX));
-
-        let under = |input: serde_json::Value| {
-            let mut task = Task::new(
-                "child".to_string(),
-                TaskType::Custom("generated".into()),
-                input,
-            );
-            task.goal_id = Some(project.clone());
-            task
-        };
-
-        assert!(
-            unanswered_under_handover_project(&under(serde_json::json!({}))),
-            "项目下的活没说自己欠不欠账，这一拍要把它数出来"
-        );
-        assert!(
-            !unanswered_under_handover_project(&under(
-                serde_json::json!({ (INPUT_ACCOUNT_FREE): true })
-            )),
-            "明说自己不欠账的活是回答过的"
-        );
-
-        let handed_over = dispatch_one(&row(ChangeState::Pending, None), 0);
-        assert_eq!(
-            handed_over.goal_id.as_deref(),
-            Some(project.as_str()),
-            "这个用例的前提：交接行就落在这个项目里"
-        );
-        assert!(
-            !unanswered_under_handover_project(&handed_over),
-            "交接行带着它欠的那条变更"
-        );
-
-        assert!(
-            !unanswered_under_handover_project(&dispatch_project_root_for(&project)),
-            "项目锚点是挂活的地方，不是要被记到某条变更上的活"
-        );
-
-        let mut elsewhere = under(serde_json::json!({}));
-        elsewhere.goal_id = Some("goal-elsewhere".into());
-        assert!(
-            !unanswered_under_handover_project(&elsewhere),
-            "不在交接项目下的行不归这本账问"
-        );
-    }
 
     /// A retirement that says another account answered it holds only while that
     /// account carries a gate.
@@ -7573,13 +5132,6 @@ mod tests {
     /// The id has to be a function of the identity and of nothing else: this loop
     /// re-reads the same outstanding set every period, and an id that moved
     /// between passes would file the same change again on every one of them.
-    #[test]
-    fn the_task_id_is_the_same_string_for_the_same_identity() {
-        let one = ChangeIdentity::new("grep", "crates/x", "fn thing");
-        let two = ChangeIdentity::new("grep", "crates/x", "fn thing");
-        assert_eq!(dispatch_task_id(&one, 0), dispatch_task_id(&two, 0));
-        assert!(dispatch_task_id(&one, 0).starts_with(DISPATCH_TASK_PREFIX));
-    }
 
     /// Two changes in the same part of the tree are two tasks of one project,
     /// not two projects.
@@ -7591,47 +5143,6 @@ mod tests {
     /// assertions are on the pairing -- same scope shares, different scope does
     /// not, and the trailing slash is not a second directory -- rather than on
     /// the literal id, because what has to hold is the grouping.
-    #[test]
-    fn changes_in_the_same_part_of_the_tree_share_a_project() {
-        let with_scope = |scope: &str| {
-            let mut handed = row(ChangeState::Pending, Some(1_760_000_000));
-            handed.identity = ChangeIdentity::new("grep", scope, "fn thing");
-            dispatch_one(&handed, 0).goal_id
-        };
-        let crates = with_scope("crates");
-        // First the claim every line below rests on: the task leaves the loop
-        // naming a project at all. Without it the comparisons hold trivially --
-        // `None` equals `None` -- and the failure would read as a grouping bug
-        // instead of the missing assignment it is.
-        let key = crates
-            .clone()
-            .expect("a dispatched change must name its project");
-        assert_eq!(
-            crates,
-            with_scope("crates"),
-            "the same scope must land in the same project"
-        );
-        assert_eq!(
-            crates,
-            with_scope("crates/"),
-            "a trailing slash is the same directory, not a second project"
-        );
-        assert_ne!(
-            crates,
-            with_scope("deploy/helm/cogneva/files/cogneva.json"),
-            "two different scopes must not be summed into one project"
-        );
-        assert!(
-            key.starts_with(DISPATCH_PROJECT_PREFIX),
-            "the listing has to be able to tell an account-opened project from a \
-             submitted goal, got {key}"
-        );
-        // The root of the repository is still a place, and it still needs a name
-        // that is not the empty string: an empty goal id reads as "no project".
-        let root = with_scope("").expect("the repository root is still a project");
-        assert!(root.starts_with(DISPATCH_PROJECT_PREFIX));
-        assert_ne!(root, key);
-    }
 
     /// A project with no root is a group replanning cannot hang work on, and a
     /// project with two roots is refused rather than guessed at -- so a
@@ -7641,131 +5152,21 @@ mod tests {
     /// of them a root, six projects already holding two or more. Those six read
     /// as projects replanning declines to touch, which is the same finding as a
     /// project with no work in it from the outside.
-    #[test]
-    fn a_dispatched_change_hangs_under_its_projects_anchor() {
-        let handed = row(ChangeState::Pending, Some(1_760_000_000));
-        let task = dispatch_one(&handed, 0);
-        let root = dispatch_project_root(&handed);
-
-        let project = task.goal_id.clone().expect("the change names its project");
-        assert_eq!(
-            root.goal_id.as_deref(),
-            Some(project.as_str()),
-            "the anchor belongs to the project it anchors: {root:?}"
-        );
-        assert_eq!(
-            root.parent_task_id, None,
-            "the anchor is the row with no parent: {root:?}"
-        );
-        assert_eq!(root.id, dispatch_project_root_id(&project));
-        assert!(
-            !root.is_executable,
-            "the anchor is where work hangs, not work: {root:?}"
-        );
-        assert_eq!(
-            task.parent_task_id.as_deref(),
-            Some(root.id.as_str()),
-            "the change hangs under the anchor, so the group holds exactly one root: {task:?}"
-        );
-    }
 
     /// However many changes one part of the tree holds, they name one anchor: a
     /// second anchor would be the second root that gets the whole project
     /// refused, and the id has to be stable for the batch to stay idempotent.
-    #[test]
-    fn one_project_names_one_anchor_however_many_changes_it_holds() {
-        let scoped = |scope: &str, literal: &str| {
-            let mut handed = row(ChangeState::Pending, Some(1_760_000_000));
-            handed.identity = ChangeIdentity::new("grep", scope, literal);
-            handed
-        };
-        let first = scoped("crates", "fn a");
-        let second = scoped("crates/", "fn b");
-        let elsewhere = scoped("deploy", "fn c");
-
-        assert_eq!(
-            dispatch_project_root(&first).id,
-            dispatch_project_root(&second).id,
-            "one part of the tree is one project, so it names one anchor"
-        );
-        assert_eq!(
-            dispatch_one(&first, 0).parent_task_id,
-            dispatch_one(&second, 0).parent_task_id
-        );
-        assert_ne!(
-            dispatch_project_root(&first).id,
-            dispatch_project_root(&elsewhere).id,
-            "two parts of the tree are two projects, so two anchors"
-        );
-    }
 
     /// A project written before the anchor existed holds one root per change,
     /// and replanning refuses a group with two roots rather than guessing. The
     /// hand-over cannot fix a project it never touches again -- a project whose
     /// changes have all finished is never handed anything -- so the settle pass
     /// writes the anchor and hangs the strays under it.
-    #[tokio::test]
-    async fn a_project_written_with_two_roots_is_hung_under_one_anchor() {
-        let graph = Arc::new(
-            FakeGraph::default()
-                .holding_root_change("change-a", "change-ledger:crates")
-                .holding_root_change("change-b", "change-ledger:crates"),
-        );
-        let control: Arc<dyn OrchestratorControl> = graph.clone();
-
-        let settled = settle_dispatch_parents(&control)
-            .await
-            .expect("the graph is readable here");
-
-        assert_eq!(
-            settled.anchored, 1,
-            "the project had no anchor: {settled:?}"
-        );
-        assert_eq!(settled.reparented, 2, "both rows were roots: {settled:?}");
-        assert_eq!(settled.failed, 0);
-        let anchor = graph
-            .held("change-ledger-project:crates")
-            .expect("the anchor is on the graph");
-        assert_eq!(anchor.goal_id.as_deref(), Some("change-ledger:crates"));
-        assert_eq!(anchor.parent_task_id, None);
-        assert!(!anchor.is_executable);
-        for id in ["change-a", "change-b"] {
-            let row = graph.held(id).expect("the change is still on the graph");
-            assert_eq!(
-                row.parent_task_id.as_deref(),
-                Some("change-ledger-project:crates"),
-                "the change hangs under the anchor now: {row:?}"
-            );
-        }
-    }
 
     /// The settle must be free when the graph is already in shape, or every
     /// start would rewrite a project that never needed it -- and one root is a
     /// shape: a project holding a single change is a project replanning can
     /// hang work on.
-    #[tokio::test]
-    async fn a_project_already_holding_one_root_costs_no_write() {
-        let graph = Arc::new(
-            FakeGraph::default()
-                .holding_root_change("only-change", "change-ledger:deploy")
-                .holding_root_change("change-a", "change-ledger:crates")
-                .holding_root_change("change-b", "change-ledger:crates"),
-        );
-        let control: Arc<dyn OrchestratorControl> = graph.clone();
-        settle_dispatch_parents(&control)
-            .await
-            .expect("the graph is readable here");
-
-        let settled = settle_dispatch_parents(&control)
-            .await
-            .expect("the graph is readable here");
-
-        assert_eq!(
-            settled,
-            SettledProjects::default(),
-            "a second settle finds nothing left to do"
-        );
-    }
 
     /// A change handed over before the criterion existed carries none, and a
     /// change that has stopped being owed is never handed over again -- so the
@@ -7776,120 +5177,21 @@ mod tests {
     /// The scope is pinned too: this pass writes criteria on changes, and a row
     /// of another kind is not one -- a blanket "fill every row" would rewrite
     /// work whose "done" is somebody else's to define.
-    #[tokio::test]
-    async fn a_change_handed_over_before_the_criterion_existed_is_given_one() {
-        let graph = Arc::new(
-            FakeGraph::default()
-                .holding_root_change("change-a", "change-ledger:crates")
-                .holding_other_kind("not-a-change", "self_signal"),
-        );
-        let control: Arc<dyn OrchestratorControl> = graph.clone();
-
-        let settled = settle_dispatch_parents(&control)
-            .await
-            .expect("the graph is readable here");
-
-        assert_eq!(settled.criteria, 1, "{settled:?}");
-        assert_eq!(settled.failed, 0, "{settled:?}");
-        assert_eq!(settled.remaining, 0, "{settled:?}");
-        assert_eq!(
-            graph
-                .held("change-a")
-                .expect("still on the graph")
-                .how_it_ends(),
-            vec![DISPATCH_ACCEPTANCE.to_string()],
-            "the change has to say what closes it"
-        );
-        assert!(
-            graph
-                .held("not-a-change")
-                .expect("still on the graph")
-                .how_it_ends()
-                .is_empty(),
-            "a row of another kind is not this pass's to fill"
-        );
-        assert_eq!(
-            settle_dispatch_parents(&control)
-                .await
-                .expect("the graph is readable here"),
-            SettledProjects::default(),
-            "a second settle finds nothing left to do"
-        );
-    }
 
     /// One settle writes a batch and reports the rest on `remaining`, so the
     /// loop can come back instead of holding the pool against a burst of
     /// thousands of writes.
-    #[tokio::test]
-    async fn a_settle_writes_one_batch_and_says_how_much_is_left() {
-        let mut graph = FakeGraph::default();
-        let total = SETTLE_BATCH + 3;
-        for i in 0..total {
-            graph =
-                graph.holding_root_change(&format!("change-{i}"), &format!("change-ledger/p{i}"));
-        }
-        let control: Arc<dyn OrchestratorControl> = Arc::new(graph);
-
-        let settled = settle_dispatch_parents(&control)
-            .await
-            .expect("the graph is readable here");
-        assert_eq!(settled.criteria, SETTLE_BATCH, "{settled:?}");
-        assert_eq!(settled.remaining, 3, "{settled:?}");
-
-        let settled = settle_dispatch_parents(&control)
-            .await
-            .expect("the graph is readable here");
-        assert_eq!(settled.criteria, 3, "{settled:?}");
-        assert_eq!(settled.remaining, 0, "{settled:?}");
-
-        let tasks = control.get_all_tasks().await;
-        assert_eq!(
-            tasks.iter().filter(|t| !t.states_how_it_ends()).count(),
-            0,
-            "after the second settle every change says what closes it"
-        );
-    }
 
     /// 结算读不到图，不是「已经补完了」。
     ///
     /// 这一趟的进度只看 `remaining`：折叠读回一份空图，`remaining` 就是 0，
     /// 调用方据此把 `parents_settled` 立起来，这一趟回填此后一辈子不再跑。所以
     /// 读不到要有自己的答案（`None`），调用方见到它就不立这一格。
-    #[tokio::test]
-    async fn a_settle_that_cannot_read_the_graph_is_not_a_settle_that_finished() {
-        let graph = Arc::new(FakeGraph::default().forgetting_the_graph());
-        let control: Arc<dyn OrchestratorControl> = graph.clone();
-
-        assert!(
-            settle_dispatch_parents(&control).await.is_none(),
-            "读不到图的一拍既没补上什么、也没法说还剩多少——它不该答成「补完了」"
-        );
-    }
 
     /// 回填普通行时读不到那一行，不是「这行不在了」：它留到下一拍。
     ///
     /// 当作行没了就会 `continue`，`remaining` 停在 0 —— 这一趟于是宣布自己补完了，
     /// 而那一行的判据此后没人再写。
-    #[tokio::test]
-    async fn a_dispatched_row_that_cannot_be_read_keeps_the_back_fill_asking() {
-        let row = ChangeLedgerRow {
-            identity: ChangeIdentity::new("grep", "crates/x", "fn a"),
-            ..row(ChangeState::Pending, None)
-        };
-        // 今天写下的行自带判据（by construction），这里要的是那一代之前写下的
-        // 行：判据空着，才在回填的射程里。
-        let mut orphan = dispatch_one(&row, 0);
-        orphan.terminal.clear();
-        let graph = Arc::new(FakeGraph::default().forgetting_the_graph());
-        let control: Arc<dyn OrchestratorControl> = graph.clone();
-        let mut settled = SettledProjects::default();
-
-        fill_dispatch_criteria(&control, std::slice::from_ref(&orphan), &mut settled).await;
-
-        assert_eq!(settled.criteria, 0, "{settled:?}");
-        assert_eq!(settled.failed, 0, "读不到不是写失败：{settled:?}");
-        assert_eq!(settled.remaining, 1, "读不到的行要留到下一拍：{settled:?}");
-    }
 
     /// A dispatched change declares a rank below the one a task lands on by
     /// default, and the rest of the row is unchanged by that.
@@ -7900,20 +5202,6 @@ mod tests {
     /// fills in. Asserting the payload too keeps the extraction honest -- moving
     /// the construction into its own function must not quietly drop the marker
     /// the change-generation path is routed on.
-    #[test]
-    fn a_dispatched_change_declares_a_rank_below_the_default() {
-        let task = dispatch_one(&row(ChangeState::Pending, Some(1_760_000_000)), 0);
-        let default_rank =
-            Task::new("t", TaskType::Custom("x".into()), serde_json::json!({})).priority;
-        assert!(
-            task.priority < default_rank,
-            "a dispatched change must rank below the default ({default_rank}), got {}",
-            task.priority
-        );
-        assert!(task.id.starts_with(DISPATCH_TASK_PREFIX));
-        assert_eq!(task.input["task_kind"], DISPATCH_TASK_KIND);
-        assert_eq!(task.input["evolution_mode"], "generate_change");
-    }
 
     /// 一个派出项目说得出自己属于哪一面，而它的变更行不带面。
     ///
@@ -7924,45 +5212,6 @@ mod tests {
     /// 变更行不带面是**故意的**：带上面它就成了某个面的活，而人员那一路会把该面
     /// 所有没主的行绑到那个面上的人，等于把这几千条共享队列里的行交到一个人手上。
     /// 所以这一格钉两头，缺一头都是错。
-    #[test]
-    fn a_dispatched_project_declares_its_face_and_leaves_its_changes_in_the_queue() {
-        let row = row(ChangeState::Pending, Some(1_760_000_000));
-        let anchor = dispatch_project_root(&row);
-        assert_eq!(
-            anchor.face_id.as_deref(),
-            Some(DISPATCH_FACE),
-            "锚点没有面，这条目标判退时就只能读成 no_face"
-        );
-        let task = dispatch_one(&row, 0);
-        assert_eq!(task.goal_id, anchor.goal_id);
-        assert_eq!(
-            task.face_id, None,
-            "派出的变更带上面会把共享队列里的行绑到一个人手上"
-        );
-    }
-
-    /// 交出去的每一条变更都说清「做完」是什么意思，而且说的就是账自己那个终态。
-    ///
-    /// 这一格挡的是空着：现网 2300 多条派出行一条验收标准都没有，项目视图里
-    /// 每一条都是关不掉的活。判据必须落在账的两个终态上——写成「产物看着没问题」
-    /// 这类话，就没有任何一条读数能把它清掉。
-    #[test]
-    fn a_dispatched_change_states_what_done_means_in_the_account_s_own_terms() {
-        let task = dispatch_one(&row(ChangeState::Pending, Some(1_760_000_000)), 0);
-        assert_eq!(task.how_it_ends(), vec![DISPATCH_ACCEPTANCE.to_string()]);
-        assert!(
-            DISPATCH_ACCEPTANCE.contains(ChangeState::Landed.as_str()),
-            "验收标准点名的不是账上唯一的终态：{DISPATCH_ACCEPTANCE}"
-        );
-        assert!(
-            !DISPATCH_ACCEPTANCE.contains("retired"),
-            "验收标准还点名了账上已经没有的终态，那一行永远等不到：{DISPATCH_ACCEPTANCE}"
-        );
-        assert!(
-            DISPATCH_ACCEPTANCE.contains("outstanding"),
-            "没写清它清掉的正是这一行欠着的那一格：{DISPATCH_ACCEPTANCE}"
-        );
-    }
 
     /// A stated band lifts the handover by exactly the band's own rank, so the
     /// order the pass hands rows over in survives into the graph that decides
@@ -7973,40 +5222,6 @@ mod tests {
     /// still above every unstated row, and that a row nobody prioritised keeps
     /// the floor the previous rule established. Pinning the numbers would pass
     /// for a mapping that is ordered and wrong about the floor.
-    #[test]
-    fn a_stated_band_lifts_the_handover_the_way_it_orders_the_read() {
-        let with_band = |band: ChangePriority| {
-            let mut handed = row(ChangeState::Pending, Some(1_760_000_000));
-            handed.sources = vec![ChangeSource {
-                doc: "2026-10-21_doc.md".into(),
-                verdict: None,
-                priority: band,
-                block: ChangeBlock::NONE,
-            }];
-            dispatch_one(&handed, 0).priority
-        };
-        let ladder: Vec<i32> = [
-            ChangePriority::Unstated,
-            ChangePriority::P3,
-            ChangePriority::P2,
-            ChangePriority::P1,
-            ChangePriority::P0,
-        ]
-        .into_iter()
-        .map(with_band)
-        .collect();
-        assert!(
-            ladder.windows(2).all(|pair| pair[0] < pair[1]),
-            "the rank must rise with the band, got {ladder:?}"
-        );
-        let default_rank =
-            Task::new("t", TaskType::Custom("x".into()), serde_json::json!({})).priority;
-        assert_eq!(ladder[0], DISPATCH_TASK_PRIORITY);
-        assert!(
-            ladder[0] < default_rank,
-            "a row nobody prioritised keeps the floor below the default ({default_rank})"
-        );
-    }
 
     /// A change holding the line is filed at P0 whatever its documents said.
     ///
@@ -8016,52 +5231,12 @@ mod tests {
     /// it first, and filing the handover at the band its documents stated
     /// would undo that ordering one step later -- which is exactly the fault
     /// the band lift was added to fix.
-    #[test]
-    fn a_change_holding_the_line_is_filed_at_p0_whatever_its_documents_said() {
-        let mut owed = row(ChangeState::Pending, Some(1_760_000_000));
-        owed.sources = vec![ChangeSource {
-            doc: "2026-10-21_doc.md".into(),
-            verdict: None,
-            priority: ChangePriority::Unstated,
-            block: ChangeBlock::NONE,
-        }];
-        let quiet = dispatch_one(&owed, 0).priority;
-
-        owed.delivered_rev = Some("abc1234".into());
-        let holding = dispatch_one(&owed, 0).priority;
-
-        assert_eq!(
-            holding,
-            DISPATCH_TASK_PRIORITY + i32::from(ChangePriority::P0.rank()),
-            "a delivered but unconfirmed change is filed at the top band"
-        );
-        assert!(
-            holding > quiet,
-            "holding the line outranks every stated band"
-        );
-
-        // A document that states P0 and a row that holds the line are the same
-        // rank: the account adds no sixth level for a consumer to learn.
-        owed.state = ChangeState::Landed;
-        owed.delivered_rev = Some("abc1234".into());
-        let landed = dispatch_one(&owed, 0).priority;
-        assert_eq!(landed, quiet, "a landed change holds nothing");
-    }
 
     /// Generation 0 is the identity alone -- the id every handover carried before
     /// generations existed -- so a change dispatched earlier is still found under
     /// its own id and read as in flight rather than filed a second time. A re-arm
     /// is the one thing that moves it, and it has to move it, or the goal path
     /// would take the repeated id for the handover already under way.
-    #[test]
-    fn only_a_rearm_moves_the_generation() {
-        let id = ChangeIdentity::new("grep", "crates/x", "fn thing");
-        let base = dispatch_task_id(&id, 0);
-        assert_eq!(base.len(), DISPATCH_TASK_PREFIX.len() + 16);
-        assert_ne!(dispatch_task_id(&id, 1), base);
-        assert_ne!(dispatch_task_id(&id, 1), dispatch_task_id(&id, 2));
-        assert!(!dispatch_task_id(&id, 1).starts_with(&format!("{base}-r0")));
-    }
 
     /// A reader that wants every id under which one change was worked has to be
     /// handed the whole closed set by the crate that owns the rule. Two things
@@ -8069,35 +5244,12 @@ mod tests {
     /// hash rule, and a caller that stops at generation 0 reports the tokens of
     /// a re-armed change as its first attempt's alone -- an undercount that
     /// reads exactly like a cheap change.
-    #[test]
-    fn every_generation_a_change_can_be_worked_under_is_handed_to_the_reader() {
-        let id = ChangeIdentity::new("grep", "crates/x", "fn thing");
-        let ids = dispatch_task_ids(&id);
-        assert_eq!(ids.len() as u32, dispatch_rearm_limit() + 1);
-        assert_eq!(ids[0], dispatch_task_id(&id, 0));
-        assert_eq!(ids[0], handover_task_prefix(&id));
-        let unique: std::collections::BTreeSet<&String> = ids.iter().collect();
-        assert_eq!(unique.len(), ids.len(), "generations must not share an id");
-        // The ids of one change never read as the ids of another.
-        let other = ChangeIdentity::new("grep", "crates/x", "fn other");
-        assert!(dispatch_task_ids(&other).iter().all(|id| !ids.contains(id)));
-    }
 
     /// Two identities that render the same string must not share an id. The
     /// flattened form separates its parts with the same character a literal is
     /// full of, so a split of `a:b:c` is two changes by what they name and one
     /// string by how they read -- and an id read off that string would hand over
     /// whichever of them came second and leave the other owed forever.
-    #[test]
-    fn identities_that_render_alike_get_different_task_ids() {
-        let split_early = ChangeIdentity::new("grep", "a", "b:c");
-        let split_late = ChangeIdentity::new("grep", "a:b", "c");
-        assert_eq!(split_early.as_key(), split_late.as_key());
-        assert_ne!(
-            dispatch_task_id(&split_early, 0),
-            dispatch_task_id(&split_late, 0)
-        );
-    }
 
     /// The derivation is the edge between a ledger row and the product of its
     /// handover: the graph's task table is pruned and cleared per workspace, so a
@@ -8108,164 +5260,33 @@ mod tests {
     /// actually given. The pairs below were read off the live platform; if this
     /// function ever changes, those readers stop finding their rows and this goes
     /// red first, so the change has to be a migration rather than a quiet edit.
-    #[test]
-    fn the_id_a_ledger_row_derives_is_the_one_the_live_graph_was_given() {
-        let veto = ChangeIdentity::new("grep", "crates/cog-eval/src", "veto");
-        assert_eq!(dispatch_task_id(&veto, 0), "change-ledger-be840a05eb11635e");
-        let gap = ChangeIdentity::new("grep", "crates/cog-reflection/src", "capability_gap");
-        assert_eq!(dispatch_task_id(&gap, 0), "change-ledger-6622446d99af92a0");
-    }
 
     /// A re-arm is a different row in the graph under a different id, and the
     /// ledger fixes that id too -- so a reader looking for the product has to
     /// reach the generation the change actually died on, not only the first.
-    #[test]
-    fn a_re_arm_derives_an_id_the_first_handover_did_not_use() {
-        let identity = ChangeIdentity::new("grep", "crates/cog-eval/src", "veto");
-        assert_eq!(
-            dispatch_task_id(&identity, 1),
-            "change-ledger-be840a05eb11635e-r1"
-        );
-        assert_ne!(
-            dispatch_task_id(&identity, 1),
-            dispatch_task_id(&identity, 0)
-        );
-    }
 
     /// The two verdicts a finished task can carry are opposites, and the row the
     /// graph holds does not say which without being read. An environment refusal
     /// leaves the change owed; the change's own failure does not.
-    #[test]
-    fn an_environment_refusal_is_told_from_the_works_own_failure() {
-        let env = Task::new(
-            "id".to_string(),
-            TaskType::Custom("change_ledger".into()),
-            serde_json::json!({}),
-        );
-        let mut dead_env = env.clone();
-        dead_env.status = TaskStatus::Failed;
-        dead_env.error = Some(
-            "Agent execution error: terminal_env_failure: environment_error: \
-             LLM upstream refused (auth_rejected)"
-                .into(),
-        );
-        assert!(matches!(
-            classify_handover(&dead_env),
-            Handover::DeadEnvironment
-        ));
-
-        let mut dead_work = env.clone();
-        dead_work.status = TaskStatus::Failed;
-        dead_work.error = Some("degenerate_loop: the same failure repeated".into());
-        assert!(matches!(classify_handover(&dead_work), Handover::DeadWork));
-
-        // The typed channel answers on its own: a task that carries the cause as
-        // a value is judged by it even when its text names nothing. The live
-        // table leaves this field empty today, so both channels have to reach
-        // the same verdict or the answer would depend on which one a task wrote.
-        let mut typed = env.clone();
-        typed.status = TaskStatus::Failed;
-        typed.error = Some("Agent execution error: the run did not finish".into());
-        typed.error_cause = Some(UpstreamFailure::Auth);
-        assert!(matches!(
-            classify_handover(&typed),
-            Handover::DeadEnvironment
-        ));
-
-        let mut in_flight = env;
-        in_flight.status = TaskStatus::Running;
-        assert!(matches!(classify_handover(&in_flight), Handover::InFlight));
-    }
 
     /// The re-arm budget is read from the executor's own matrix rather than
     /// written here: a literal would keep the two in step only until somebody
     /// changed the declared budget. The executor's *effective* budget for these
     /// failures is zero, and acting on that difference is what this module is.
-    #[test]
-    fn the_rearm_budget_is_the_task_types_rearm_budget() {
-        assert_eq!(
-            dispatch_rearm_limit(),
-            crate::dag_executor::RetryMatrix::defaults()
-                .max_retries(&TaskType::Custom(DISPATCH_TASK_KIND.to_string()))
-        );
-    }
 
     /// The goal is the change's own words. A title is a reading's restatement of
     /// what is wanted; the identity is only where to look, so it is the fallback
     /// and not the first choice.
-    #[test]
-    fn the_goal_prefers_the_title_and_falls_back_to_the_identity() {
-        let titled = ChangeLedgerRow {
-            title: Some("  make the gate read the  reading  ".into()),
-            ..row(ChangeState::Pending, None)
-        };
-        assert_eq!(dispatch_goal(&titled), "make the gate read the reading");
-
-        let asserted = ChangeLedgerRow {
-            title: None,
-            assertion: Some("the gate reads the reading".into()),
-            ..row(ChangeState::Pending, None)
-        };
-        assert_eq!(dispatch_goal(&asserted), "the gate reads the reading");
-
-        let bare = row(ChangeState::Pending, None);
-        assert_eq!(dispatch_goal(&bare), bare.identity.as_key());
-    }
 
     /// What was left out is on the line, by the reason it was left out.
     /// Otherwise a ledger whose whole outstanding set is unmeasurable reads
     /// exactly like one with nothing owed.
-    #[test]
-    fn the_held_back_line_names_every_row_that_was_not_handed_over() {
-        let stuck = |reason: UnsettledReason| ChangeLedgerRow {
-            unsettled_reason: Some(reason.as_str().to_string()),
-            ..row(ChangeState::Pending, None)
-        };
-        let judged_out = |reason: RetireReason| ChangeLedgerRow {
-            retire_reason: Some(reason),
-            ..row(ChangeState::Pending, None)
-        };
-        let rows = vec![
-            judged_out(RetireReason::Fixture),
-            row(ChangeState::Pending, None),
-            stuck(UnsettledReason::ScopeOutsideTree),
-            stuck(UnsettledReason::KindWithoutPredicate),
-        ];
-        assert_eq!(held_back_summary(&rows), "unmeasurable 2, judged-out 1");
-        assert_eq!(held_back_summary(&[row(ChangeState::Pending, None)]), "");
-    }
 
     /// A `pending` row the pass could not settle is not handed over. It carries
     /// the state work is handed over in -- an unsettled look moves no state, so
     /// the row keeps whatever a document gave it -- and handing it over anyway
     /// would put a task on the goal path that no artifact can ever close, for a
     /// change the tree may already hold.
-    #[test]
-    fn a_row_the_pass_could_not_settle_is_not_handed_over() {
-        let rows = vec![
-            row_at("crates/a"),
-            row_at("crates/b"),
-            ChangeLedgerRow {
-                state: ChangeState::Landed,
-                ..row_at("crates/c")
-            },
-        ];
-        let mut unsettled = HashMap::new();
-        unsettled.insert(
-            ChangeIdentity::new("grep", "crates/b", "fn thing"),
-            UnsettledCheck {
-                why: "the predicate is a finding written out".into(),
-                since: Instant::now(),
-            },
-        );
-        let handed = dispatchable(&rows, &unsettled);
-        assert_eq!(handed.len(), 1, "{handed:?}");
-        assert_eq!(handed[0].identity.scope, "crates/a");
-
-        // And with nothing unanswered, the pending row comes back: the exclusion
-        // is the pass's own finding and not a property of the state.
-        assert_eq!(dispatchable(&rows, &HashMap::new()).len(), 2);
-    }
 
     /// A principle ledger row, with only the columns this intake reads set.
     fn principle_row(
@@ -9045,46 +6066,10 @@ mod tests {
     /// A snapshot saying no upstream can serve stops the pass, and the bound it
     /// stops until is the earliest one the evidence supports -- here the instant
     /// the upstream itself stated, which is sooner than our next probe would be.
-    #[test]
-    fn an_unavailable_pool_pauses_the_pass_at_the_earliest_stated_bound() {
-        let now = 1_760_000_000i64;
-        let status = LlmPoolStatus {
-            unavailable: true,
-            evidenced_recovery_unix: now + 100,
-            next_attempt_unix: now + 1_000,
-            unavailable_upstreams: vec!["https://a.example|m".to_string()],
-            quota_window_secs: 2_592_000,
-            ..Default::default()
-        };
-        let verdict = pool_verdict(Some(&status), now, 300);
-        assert_eq!(verdict.decision, DispatchDecision::PausedLlmPoolUnavailable);
-        assert_eq!(verdict.reading, PoolReading::Unavailable);
-        // The upstream's instant is sooner than the probe's outcome would be, so
-        // it is the bound -- and it is carried as itself, not as the derived
-        // number, so a reader can still see it was the upstream that said so.
-        assert_eq!(verdict.resume_at_unix, now + 100);
-        assert_eq!(verdict.evidenced_recovery_unix, now + 100);
-        assert_eq!(verdict.quota_window_secs, 2_592_000);
-    }
 
     /// With no instant stated, the only bound is our own probe cadence, and one
     /// observation window is added to it: the pass may not resume at a probe it
     /// has not yet seen the result of.
-    #[test]
-    fn a_probe_cadence_bound_gets_one_observation_window_added() {
-        let now = 1_760_000_000i64;
-        let status = LlmPoolStatus {
-            unavailable: true,
-            evidenced_recovery_unix: 0,
-            next_attempt_unix: now + 100,
-            ..Default::default()
-        };
-        let verdict = pool_verdict(Some(&status), now, 300);
-        assert_eq!(verdict.decision, DispatchDecision::PausedLlmPoolUnavailable);
-        assert_eq!(verdict.resume_at_unix, now + 400);
-        // No instant was stated, so nothing is claimed to have been.
-        assert_eq!(verdict.evidenced_recovery_unix, 0);
-    }
 
     /// An unavailable pool with no bound in the future is a pause with no known
     /// end, which is a state of its own -- not "resume now". Reading it as an
@@ -9093,182 +6078,18 @@ mod tests {
     /// The stated instant is already past and no probe cadence is on record, so
     /// nothing lies ahead: the contract's own function answers `None` and the
     /// pass records no instant rather than inventing one.
-    #[test]
-    fn a_pause_with_no_future_bound_states_no_resume_instant() {
-        let now = 1_760_000_000i64;
-        let status = LlmPoolStatus {
-            unavailable: true,
-            evidenced_recovery_unix: now - 1,
-            next_attempt_unix: 0,
-            ..Default::default()
-        };
-        let verdict = pool_verdict(Some(&status), now, 300);
-        assert_eq!(verdict.decision, DispatchDecision::PausedLlmPoolUnavailable);
-        assert_eq!(verdict.resume_at_unix, 0);
-        // The spent instant is still reported as what the upstream said, even
-        // though it cannot be the bound: it is what a reader needs to tell a
-        // stale statement from no statement at all.
-        assert_eq!(verdict.evidenced_recovery_unix, now - 1);
-    }
 
     /// A healthy pool dispatches, and the reading says the pass knew it could.
-    #[test]
-    fn an_available_pool_dispatches_and_says_it_knew() {
-        let now = 1_760_000_000i64;
-        let status = LlmPoolStatus {
-            unavailable: false,
-            ..Default::default()
-        };
-        let verdict = pool_verdict(Some(&status), now, 300);
-        assert_eq!(verdict.decision, DispatchDecision::Proceed);
-        assert_eq!(verdict.reading, PoolReading::Available);
-        assert_eq!(verdict.resume_at_unix, 0);
-    }
 
     /// No snapshot is not a healthy pool: the pass proceeds -- a missing observer
     /// must not become a driver -- but the reading keeps "dispatched blind" apart
     /// from "dispatched behind a healthy pool".
-    #[test]
-    fn an_absent_snapshot_dispatches_but_is_not_reported_as_healthy() {
-        let now = 1_760_000_000i64;
-        let verdict = pool_verdict(None, now, 300);
-        assert_eq!(verdict.decision, DispatchDecision::Proceed);
-        assert_eq!(verdict.reading, PoolReading::Absent);
-        assert_eq!(verdict.resume_at_unix, 0);
-        assert_ne!(verdict.reading, PoolReading::Available);
-    }
 
     /// The verdict carries the window only when one was measured, so "not paced"
     /// and "a window measured to allow nothing" stay two readings.
-    #[test]
-    fn the_verdict_carries_the_window_only_when_one_was_measured() {
-        let now = 1_760_000_000i64;
-        let measured = LlmPoolStatus {
-            pace: LlmWindowPace {
-                measured_upstreams: 2,
-                allowance_tokens: 10_000_000,
-                spent_tokens: 9_000_000,
-                reserve_tokens: 500_000,
-                reserve_population: 5,
-                window_secs: 604_800,
-                window_start_unix: now - 86_400,
-            },
-            ..Default::default()
-        };
-        assert_eq!(
-            pool_verdict(Some(&measured), now, 300).window_pace,
-            Some(measured.pace),
-            "a measured window rides the verdict"
-        );
-
-        let unmeasured = LlmPoolStatus {
-            pace: LlmWindowPace {
-                measured_upstreams: 0,
-                allowance_tokens: 0,
-                spent_tokens: 0,
-                reserve_tokens: 0,
-                reserve_population: 0,
-                window_secs: 0,
-                window_start_unix: 0,
-            },
-            ..Default::default()
-        };
-        assert_eq!(
-            pool_verdict(Some(&unmeasured), now, 300).window_pace,
-            None,
-            "no measurement is not a window of zero"
-        );
-        assert_eq!(pool_verdict(None, now, 300).window_pace, None);
-    }
 
     /// The batch is what the remaining allowance pays for, never more than the
     /// tick's ceiling, and never zero for a window nobody measured.
-    #[test]
-    fn the_handover_batch_is_bounded_by_what_the_window_can_pay_for() {
-        let now = 1_760_000_000i64;
-        let with_pace = |measured: usize, allowance: u64, spent: u64, reserve: u64| {
-            let status = LlmPoolStatus {
-                pace: LlmWindowPace {
-                    measured_upstreams: measured,
-                    allowance_tokens: allowance,
-                    spent_tokens: spent,
-                    reserve_tokens: reserve,
-                    reserve_population: 5,
-                    window_secs: 604_800,
-                    window_start_unix: 0,
-                },
-                ..Default::default()
-            };
-            pool_verdict(Some(&status), now, 300)
-        };
-
-        // The reason rides with the number: three of these branches return the
-        // ceiling, and the pass's log line has to be able to say which one.
-        let bound = |verdict: &PoolVerdict, ceiling: usize| {
-            let b = handovers_for_this_pass(verdict, ceiling);
-            (b.budget, b.reason)
-        };
-
-        // Nothing to derive a bound from: no snapshot, a snapshot with no
-        // measurement, and a window with no job cost yet. All three are the
-        // ceiling, and the first two are one reason because the verdict keeps
-        // only a measured pace (`measured_upstreams == 0` is not a pace).
-        assert_eq!(
-            bound(&pool_verdict(None, now, 300), 200),
-            (200, "no_measurement")
-        );
-        assert_eq!(bound(&with_pace(0, 0, 0, 0), 200), (200, "no_measurement"));
-        assert_eq!(
-            bound(&with_pace(1, 9_000_000, 0, 0), 200),
-            (200, "no_reserve")
-        );
-
-        // Four whole jobs fit: four, not two hundred -- the point of the bound.
-        assert_eq!(
-            bound(&with_pace(1, 5_000_000, 3_000_000, 500_000), 200),
-            (4, "window")
-        );
-
-        // A window with more than the ceiling left is capped by the ceiling.
-        assert_eq!(
-            bound(&with_pace(1, 100_000_000, 0, 500_000), 200),
-            (200, "ceiling")
-        );
-
-        // Less left than one job costs is zero handovers: every task this pass
-        // would hand over is one the gateway refuses on the same numbers.
-        assert_eq!(
-            bound(&with_pace(1, 1_000_000, 900_000, 500_000), 200),
-            (0, "window")
-        );
-        // Spent past the allowance (a snapshot read after the window moved) is
-        // still zero, not a wrapped-around huge number.
-        assert_eq!(
-            bound(&with_pace(1, 1_000_000, 2_000_000, 500_000), 200),
-            (0, "window")
-        );
-
-        // A pace summed over one member of a three-upstream pool is not a bound
-        // for the pool: the other two were never measured, so nothing says the
-        // batch they would serve is refused. The ceiling stands.
-        let partial_pool = LlmPoolStatus {
-            pace: LlmWindowPace {
-                measured_upstreams: 1,
-                allowance_tokens: 1_000_000,
-                spent_tokens: 900_000,
-                reserve_tokens: 500_000,
-                reserve_population: 5,
-                window_secs: 604_800,
-                window_start_unix: 0,
-            },
-            pool_size: 3,
-            ..Default::default()
-        };
-        assert_eq!(
-            bound(&pool_verdict(Some(&partial_pool), now, 300), 200),
-            (200, "partial_pool")
-        );
-    }
 
     // ── The pass's own arithmetic, driven end to end ──
     //
@@ -9811,83 +6632,6 @@ mod tests {
     }
 
     impl FakeGraph {
-        fn holding(self, id: &str, status: TaskStatus) -> Self {
-            let mut task = Task::new(
-                id.to_string(),
-                TaskType::Custom(DISPATCH_TASK_KIND.into()),
-                serde_json::json!({}),
-            );
-            task.status = status;
-            if status == TaskStatus::Failed {
-                // The environment's own refusal, which is the one failure a
-                // re-arm is for.
-                task.error_cause = Some(UpstreamFailure::Auth);
-            }
-            self.tasks.lock().unwrap().insert(id.to_string(), task);
-            self
-        }
-
-        fn holding_dead_work(self, id: &str) -> Self {
-            let mut task = Task::new(
-                id.to_string(),
-                TaskType::Custom(DISPATCH_TASK_KIND.into()),
-                serde_json::json!({}),
-            );
-            task.status = TaskStatus::Failed;
-            task.error = Some("degenerate_loop: the same failure repeated".into());
-            self.tasks.lock().unwrap().insert(id.to_string(), task);
-            self
-        }
-
-        /// A hand-over the settlement sweep closed, in the shape it leaves it:
-        /// the reason comes from the sweep's own writer, so a reader that
-        /// stopped recognising it would fail here rather than in production.
-        fn holding_closed_as_settled(self, row: &ChangeLedgerRow) -> Self {
-            let mut task = dispatch_one(row, 0);
-            task.status = TaskStatus::Cancelled;
-            task.error = Some(settled_row_reason(row));
-            self.tasks.lock().unwrap().insert(task.id.clone(), task);
-            self
-        }
-
-        /// A cancelled hand-over whose reason is given rather than written: the
-        /// forms a reader has to recognise without a live writer.
-        fn holding_cancelled_with(self, id: &str, reason: &str) -> Self {
-            let mut task = Task::new(
-                id.to_string(),
-                TaskType::Custom(DISPATCH_TASK_KIND.into()),
-                serde_json::json!({}),
-            );
-            task.status = TaskStatus::Cancelled;
-            task.error = Some(reason.to_string());
-            self.tasks.lock().unwrap().insert(id.to_string(), task);
-            self
-        }
-
-        /// A row of the shape the hand-over wrote before the project anchor
-        /// existed: a change in a project, and a root of it.
-        fn holding_root_change(self, id: &str, project: &str) -> Self {
-            let mut task = Task::new(
-                id.to_string(),
-                TaskType::Custom(DISPATCH_TASK_KIND.into()),
-                serde_json::json!({}),
-            );
-            task.goal_id = Some(project.to_string());
-            self.tasks.lock().unwrap().insert(id.to_string(), task);
-            self
-        }
-
-        /// A row hung under a hand-over project with the payload given: what a
-        /// decomposition of a dispatched change leaves behind, and what the
-        /// same decomposition declares when it owes no change of its own.
-        fn holding_under(self, id: &str, project: &str, input: serde_json::Value) -> Self {
-            let mut task = Task::new(id.to_string(), TaskType::Custom("generated".into()), input);
-            task.goal_id = Some(project.to_string());
-            task.status = TaskStatus::Pending;
-            self.tasks.lock().unwrap().insert(id.to_string(), task);
-            self
-        }
-
         /// A row of some other kind, so a settle's scope can be read: this pass
         /// writes criteria on changes, not on everything the graph holds.
         fn holding_other_kind(self, id: &str, kind: &str) -> Self {
@@ -9900,43 +6644,10 @@ mod tests {
             self
         }
 
-        /// The hand-over row this loop would file for `row`, held by the graph
-        /// in `status`: the payload carries the change's identity, which is what
-        /// the sweep reads a row back by.
-        fn holding_handover(self, row: &ChangeLedgerRow, status: TaskStatus) -> Self {
-            let mut task = dispatch_one(row, 0);
-            task.status = status;
-            self.tasks.lock().unwrap().insert(task.id.clone(), task);
-            self
-        }
-
         /// A task put on the graph as it stands, for the rows a test needs to
         /// set up beyond a status: a hand-over that already started, say.
         fn holding_task(self, task: Task) -> Self {
             self.tasks.lock().unwrap().insert(task.id.clone(), task);
-            self
-        }
-
-        /// A hand-over carrying several rows, the way a pass files them now.
-        fn holding_batch(self, rows: &[ChangeLedgerRow], status: TaskStatus) -> Self {
-            let mut task = dispatch_task(rows, 0);
-            task.status = status;
-            self.tasks.lock().unwrap().insert(task.id.clone(), task);
-            self
-        }
-
-        /// A row hanging under a hand-over by `parent_task_id`, the way the
-        /// planner's decomposition does -- with no `blocked_by` edge, so the
-        /// graph's own cancellation does not reach it.
-        fn holding_child_of(self, row: &ChangeLedgerRow, id: &str, status: TaskStatus) -> Self {
-            let mut task = Task::new(
-                id.to_string(),
-                TaskType::Custom("replan".into()),
-                serde_json::json!({}),
-            );
-            task.parent_task_id = Some(dispatch_task_id(&row.identity, 0));
-            task.status = status;
-            self.tasks.lock().unwrap().insert(id.to_string(), task);
             self
         }
 
@@ -10123,46 +6834,6 @@ mod tests {
         }
         async fn replay_dlq(&self, _task_id: &str) -> SFResult<bool> {
             Ok(false)
-        }
-    }
-
-    /// A pool whose configured upstreams can serve: the reading that ends a
-    /// wait declared on the pool's account.
-    struct ServingPool;
-
-    #[async_trait::async_trait]
-    impl cog_core::LlmPoolStatusSource for ServingPool {
-        async fn status(&self) -> Option<LlmPoolStatus> {
-            Some(LlmPoolStatus {
-                unavailable: false,
-                pool_size: 1,
-                ..Default::default()
-            })
-        }
-    }
-
-    /// A pool whose snapshot says no configured upstream can serve.
-    struct DeadPool;
-
-    #[async_trait::async_trait]
-    impl cog_core::LlmPoolStatusSource for DeadPool {
-        async fn status(&self) -> Option<LlmPoolStatus> {
-            Some(LlmPoolStatus {
-                unavailable: true,
-                ..Default::default()
-            })
-        }
-    }
-
-    /// A pool source that is published and answers nothing this pass -- the
-    /// gateway and the store rolling together, which is an ordinary sight during
-    /// a deployment rather than a fault.
-    struct SilentPool;
-
-    #[async_trait::async_trait]
-    impl cog_core::LlmPoolStatusSource for SilentPool {
-        async fn status(&self) -> Option<LlmPoolStatus> {
-            None
         }
     }
 
@@ -11487,74 +8158,12 @@ mod tests {
     }
 
     /// 没有开着的一轮：开一轮，批次就是这一刻可下发的那些。
-    #[tokio::test]
-    async fn a_pass_with_no_round_pins_the_batch_it_is_about_to_dispatch() {
-        let rounds = FakeRounds::default();
-        let pending = vec![pending_row("crates/a"), pending_row("crates/b")];
-        let pinned = pinned_batch(&rounds, &pending, pending.clone())
-            .await
-            .expect("pinning must succeed against a working stream");
-        assert_eq!(pinned.len(), 2, "开轮那一拍下发的就是这一批，不多不少");
-        let opened = rounds.opened();
-        assert_eq!(opened.len(), 1);
-        let ids: Vec<String> = pending
-            .iter()
-            .map(|r| handover_task_prefix(&r.identity))
-            .collect();
-        assert_eq!(opened[0].batch, ids, "钉住的清单就是这一拍要发的那些");
-    }
 
     /// 开着一轮时只发那一轮的：**这一条在没有钉批时是红的**——那版会把两条都发出去。
-    #[tokio::test]
-    async fn an_open_round_narrows_the_dispatch_to_its_own_batch() {
-        // 批次里钉的是**派发任务号**（`handover_task_prefix`），不是身份串：
-        // 拿身份串去钉，这一轮永远匹配不到任何一条，测试就测的是「钉批失效」。
-        let pinned_id = handover_task_prefix(&pending_row("crates/a").identity);
-        let rounds = FakeRounds::with(round_with(&[pinned_id.as_str()]));
-        let pending = vec![pending_row("crates/a"), pending_row("crates/b")];
-        let pinned = pinned_batch(&rounds, &pending, pending.clone())
-            .await
-            .expect("读得到就得钉得住");
-        assert_eq!(pinned.len(), 1, "这一轮钉住的只有一条，第二条不属于这一批");
-        assert_eq!(pinned[0].identity, pending[0].identity);
-        assert!(rounds.opened().is_empty(), "已经开着的一轮不该再开一条");
-    }
 
     /// 一条都不欠了：关轮，再按这一刻欠着的开新的一轮。只钉不关会把循环钉死。
-    #[tokio::test]
-    async fn a_round_whose_batch_is_no_longer_owed_is_closed_and_replaced() {
-        let stale = round_with(&["no-such-change"]);
-        let rounds = FakeRounds::with(stale);
-        let pending = vec![pending_row("crates/a")];
-        let pinned = pinned_batch(&rounds, &pending, pending.clone())
-            .await
-            .expect("pinning must succeed");
-        assert_eq!(
-            rounds.closed(),
-            vec!["round-open".to_string()],
-            "旧的一轮该关掉"
-        );
-        assert_eq!(pinned.len(), 1);
-        let opened = rounds.opened();
-        assert_eq!(opened.len(), 1, "关轮之后要开新的一轮");
-        assert_eq!(
-            opened[0].batch,
-            vec![handover_task_prefix(&pending[0].identity)]
-        );
-    }
 
     /// 读不到批次就这一拍不下发：退回「没有钉住」等于把这道判据静默关掉。
-    #[tokio::test]
-    async fn an_unreadable_round_hands_nothing_over() {
-        let rounds = FakeRounds::broken();
-        let pending = vec![pending_row("crates/a")];
-        assert!(
-            pinned_batch(&rounds, &pending, pending.clone())
-                .await
-                .is_err(),
-            "读不到不是「没有开着一轮」，也不是「没有欠着的」"
-        );
-    }
 
     fn firing(face: Option<&str>) -> cog_core::PersistedAlert {
         let mut labels = serde_json::Map::new();
@@ -11585,46 +8194,6 @@ mod tests {
     /// an identity. Counting is what tells the two apart -- a pass that stayed
     /// silent let a decomposition lose its binding and nothing said so, and the
     /// rows would keep being read as work that was never owed a change.
-    #[tokio::test]
-    async fn the_pass_counts_work_under_a_handover_that_never_said_which_change_it_owes() {
-        let handed = pending_row("crates/a/src/handed.rs");
-        let project = dispatch_project_key(&handed);
-        let store = FakeLedger {
-            rows: vec![handed.clone()],
-            ..Default::default()
-        };
-        let graph = Arc::new(
-            FakeGraph::default()
-                .holding_handover(&handed, TaskStatus::Pending)
-                .holding_under("a-decomposition", &project, serde_json::json!({}))
-                .holding_under(
-                    "a-declared-free-row",
-                    &project,
-                    serde_json::json!({ (INPUT_ACCOUNT_FREE): true }),
-                ),
-        );
-        let control: Arc<dyn OrchestratorControl> = graph.clone();
-
-        let tasks = control.get_all_tasks().await;
-        let closed = close_settled_dispatch_rows(&control, &tasks, &store, &HashSet::new()).await;
-
-        assert_eq!(
-            closed.unanswered,
-            1,
-            "没说自己欠不欠账的那一行没被数出来：{}",
-            closed.line()
-        );
-        assert!(
-            closed.line().contains("unanswered=1"),
-            "这一拍的读数里读不到它：{}",
-            closed.line()
-        );
-        assert_eq!(
-            graph.held("a-decomposition").unwrap().status,
-            TaskStatus::Pending,
-            "数出来不等于关掉：没回答的行里也可能有活要干"
-        );
-    }
 
     /// A settled account is not a reason to interrupt a run, and not a verdict
     /// about a row the account has no opinion of.
@@ -11633,55 +8202,6 @@ mod tests {
     /// would discard the work in flight. A row whose identity the account does
     /// not hold at all says nothing about whether the change is owed -- it is
     /// counted and asked again rather than closed on a silence.
-    #[tokio::test]
-    async fn a_run_in_flight_and_a_row_the_account_cannot_place_are_left_open() {
-        let landed = ChangeLedgerRow {
-            identity: ChangeIdentity::new("grep", "crates/a/src/landed.rs", "fn landed()"),
-            ..row(ChangeState::Landed, Some(1_760_000_100))
-        };
-        let absent = ChangeLedgerRow {
-            identity: ChangeIdentity::new("grep", "crates/gone.rs", "fn gone()"),
-            ..row(ChangeState::Pending, None)
-        };
-        let store = FakeLedger {
-            rows: vec![landed.clone()],
-            ..Default::default()
-        };
-        let graph = Arc::new(
-            FakeGraph::default()
-                .holding_handover(&landed, TaskStatus::Running)
-                .holding_handover(&absent, TaskStatus::Pending)
-                .holding_other_kind("a-decomposed-leaf", "generated"),
-        );
-        let control: Arc<dyn OrchestratorControl> = graph.clone();
-
-        let tasks = control.get_all_tasks().await;
-        let closed = close_settled_dispatch_rows(&control, &tasks, &store, &HashSet::new()).await;
-
-        assert_eq!(
-            graph
-                .held(&dispatch_task_id(&landed.identity, 0))
-                .unwrap()
-                .status,
-            TaskStatus::Running,
-            "正在跑的那一行被账上的终态打断了"
-        );
-        assert_eq!(closed.unaccounted, 1);
-        assert_eq!(
-            closed.remaining, 1,
-            "身份在账上找不到的那一行还开着，下一拍要再问一次"
-        );
-        assert!(
-            graph.cancelled().is_empty(),
-            "这一拍没有任何一行该被关：{:?}",
-            graph.cancelled()
-        );
-        assert_eq!(
-            graph.held("a-decomposed-leaf").unwrap().status,
-            TaskStatus::Pending,
-            "没有身份的行不是这个循环交给图的行，不该被它关"
-        );
-    }
 
     /// One hand-over carries every row it was given, and its goal names them
     /// all.
@@ -11693,56 +8213,6 @@ mod tests {
     /// change that settles only the first: the batch lands one row of five and
     /// the other four come back on the next pass, so every pass pays the whole
     /// batch's price for a fifth of its work.
-    #[test]
-    fn a_handover_carries_every_row_it_was_given() {
-        let named = |literal: &str, title: &str| ChangeLedgerRow {
-            identity: ChangeIdentity::new("grep", "crates/x", literal),
-            title: Some(title.to_string()),
-            ..row(ChangeState::Pending, None)
-        };
-        let first = named("fn a", "第一项：给 a 配门");
-        let second = named("fn b", "第二项：给 b 配门");
-        let third = named("fn c", "第三项：给 c 配门");
-        let batch = vec![first.clone(), second.clone(), third.clone()];
-
-        let task = dispatch_task(&batch, 0);
-
-        assert_eq!(
-            task.id,
-            dispatch_task_id(&first.identity, 0),
-            "这批的 id 还是按第一行算的：读者要靠它从身份反推任务"
-        );
-        assert_eq!(
-            crate::task_landing::changes_of_task(&task),
-            vec![
-                first.identity.clone(),
-                second.identity.clone(),
-                third.identity.clone()
-            ],
-            "承载的那几项一个都不能少，否则下一拍会把它们当成没派过再派一次"
-        );
-        assert_eq!(
-            dispatched_identity(&task),
-            Some(first.identity.clone()),
-            "单数那个词仍然是第一个身份：阶段归档只读它"
-        );
-        let goal = task.input["goal"].as_str().unwrap_or_default();
-        for title in ["第一项", "第二项", "第三项"] {
-            assert!(
-                goal.contains(title),
-                "目标里没写「{title}」，生成侧就只会做它看见的那一项：{goal}"
-            );
-        }
-        // The acceptance is what a reader takes as "done". A batch that said
-        // "this change" would read as done once the first of the three settled,
-        // while the sweep it describes closes the task only when all of them
-        // have.
-        let acceptance = task.how_it_ends().join("\n");
-        assert!(
-            acceptance.contains("3") && acceptance.contains("每一条"),
-            "一批的验收标准没有说清是三条都算：{acceptance}"
-        );
-    }
 
     /// A hand-over of one row says exactly what it always said.
     ///
@@ -11750,19 +8220,6 @@ mod tests {
     /// of what a goal is worth was taken against that sentence, and a batch of
     /// one that reworded it would move all of them for a reason that has nothing
     /// to do with the goal.
-    #[test]
-    fn a_batch_of_one_asks_for_what_a_single_handover_always_did() {
-        let only = row(ChangeState::Pending, Some(1_760_000_000));
-        let batched = dispatch_task(std::slice::from_ref(&only), 0);
-        assert_eq!(
-            batched.input["goal"],
-            serde_json::Value::String(dispatch_goal(&only))
-        );
-        assert_eq!(
-            crate::task_landing::changes_of_task(&batched),
-            vec![only.identity.clone()]
-        );
-    }
 
     /// A batch takes rows of one project up to the cap the deployment states,
     /// and refuses a row of another project whatever room is left.
@@ -11772,50 +8229,9 @@ mod tests {
     /// batch holding two projects files one project's work under another's
     /// anchor. The cap is a parameter here rather than the constant, because
     /// what a deployment states is exactly what has to be honoured.
-    #[test]
-    fn a_batch_takes_rows_of_one_project_up_to_the_cap_the_deployment_states() {
-        let in_scope = |literal: &str| ChangeLedgerRow {
-            identity: ChangeIdentity::new("grep", "crates/x", literal),
-            ..row(ChangeState::Pending, None)
-        };
-        let a = in_scope("fn a");
-        let b = in_scope("fn b");
-        let c = in_scope("fn c");
-        let other = ChangeLedgerRow {
-            identity: ChangeIdentity::new("grep", "crates/y", "fn d"),
-            ..row(ChangeState::Pending, None)
-        };
-
-        let mut batch = HandoverBatch::new(&a, 0);
-        assert!(batch.offer(&b, 0, 2), "同项目、还在上限内，就该进这一批");
-        assert!(
-            !batch.offer(&c, 0, 2),
-            "上限是部署说的那个数，不是「差不多就行」"
-        );
-        assert_eq!(batch.rows.len(), 2);
-
-        let mut wide = HandoverBatch::new(&a, 0);
-        assert!(
-            !wide.offer(&other, 0, 10),
-            "另一个项目的行是另一个任务：混在一起会把一个项目的工作挂到另一个项目的锚点下"
-        );
-        assert_eq!(wide.rows.len(), 1);
-    }
 
     /// The batch size a deployment states is read, and a value that cannot mean
     /// a batch is refused with a reason rather than quietly replaced.
-    #[test]
-    fn a_batch_size_the_deployment_states_is_read_and_zero_means_derive_it() {
-        assert_eq!(parse_rows_per_handover("12"), Ok(Some(12)));
-        assert_eq!(parse_rows_per_handover(" 12 "), Ok(Some(12)));
-        assert_eq!(
-            parse_rows_per_handover("0"),
-            Ok(None),
-            "0 现在说的是「让图里的批次定」，不是「不限」：不限只由测量说出来，不由一个空串说出来"
-        );
-        assert_eq!(parse_rows_per_handover(""), Ok(None));
-        assert!(parse_rows_per_handover("five").is_err());
-    }
 
     /// A batch the account has not fully settled stays open.
     ///
@@ -11824,49 +8240,6 @@ mod tests {
     /// would retire the queue's record of four changes that nobody settled --
     /// exactly the state the sweep exists to prevent, arrived at from the other
     /// side.
-    #[tokio::test]
-    async fn a_batch_stays_open_while_any_change_it_carried_is_still_owed() {
-        let settled = ChangeLedgerRow {
-            identity: ChangeIdentity::new("grep", "crates/x", "fn settled"),
-            ..row(ChangeState::Landed, Some(1_760_000_100))
-        };
-        let owed_row = ChangeLedgerRow {
-            identity: ChangeIdentity::new("grep", "crates/x", "fn owed"),
-            ..row(ChangeState::Pending, None)
-        };
-        let store = FakeLedger {
-            rows: vec![settled.clone(), owed_row.clone()],
-            ..Default::default()
-        };
-        let batch = vec![settled.clone(), owed_row.clone()];
-        let graph = Arc::new(FakeGraph::default().holding_batch(&batch, TaskStatus::Pending));
-        let control: Arc<dyn OrchestratorControl> = graph.clone();
-        let id = dispatch_task_id(&settled.identity, 0);
-
-        let still_owed: HashSet<ChangeIdentity> = [owed_row.identity.clone()].into_iter().collect();
-        let tasks = control.get_all_tasks().await;
-        let closed = close_settled_dispatch_rows(&control, &tasks, &store, &still_owed).await;
-        assert_eq!(
-            closed.landed,
-            0,
-            "其中一项还欠着，这一笔就不能算结清：{}",
-            closed.line()
-        );
-        assert_eq!(
-            graph.held(&id).map(|task| task.status),
-            Some(TaskStatus::Pending),
-            "半个批次结清不等于这一笔结清"
-        );
-
-        let tasks = control.get_all_tasks().await;
-        let closed = close_settled_dispatch_rows(&control, &tasks, &store, &HashSet::new()).await;
-        assert_eq!(closed.landed, 1, "{}", closed.line());
-        assert_eq!(
-            graph.held(&id).map(|task| task.status),
-            Some(TaskStatus::Cancelled),
-            "整批都结清了，这一笔才是关掉的"
-        );
-    }
 
     /// The generation a row's handover goes out under, read off the graph
     /// without submitting anything: nothing held is generation zero, an
@@ -11874,100 +8247,6 @@ mod tests {
     /// account had settled the change moves it on as well (it never ran, so it is
     /// not the change's answer), and anything else the graph holds is the row's
     /// answer rather than a reason to file it again.
-    #[tokio::test]
-    async fn the_generation_walk_stops_at_the_first_slot_nothing_holds() {
-        let limit = dispatch_rearm_limit();
-        let row = pending_row("crates/a");
-        let id = |generation: u32| dispatch_task_id(&row.identity, generation);
-        let empty: Arc<dyn OrchestratorControl> = Arc::new(FakeGraph::default());
-        assert!(matches!(
-            owed_row(&empty, &row, limit).await,
-            Ok(Owed::NoTask { generation: 0 })
-        ));
-
-        let killed_once = FakeGraph::default().holding(&id(0), TaskStatus::Failed);
-        let killed_once: Arc<dyn OrchestratorControl> = Arc::new(killed_once);
-        assert!(matches!(
-            owed_row(&killed_once, &row, limit).await,
-            Ok(Owed::NoTask { generation: 1 })
-        ));
-
-        // The re-armed handover is in flight: the row is placed, and no third
-        // generation is filed behind it.
-        let in_flight = FakeGraph::default()
-            .holding(&id(0), TaskStatus::Failed)
-            .holding(&id(1), TaskStatus::Running);
-        let in_flight: Arc<dyn OrchestratorControl> = Arc::new(in_flight);
-        assert!(matches!(
-            owed_row(&in_flight, &row, limit).await,
-            Ok(Owed::Held(Handover::InFlight))
-        ));
-
-        // The work's own failure is the change's answer, and it is not re-armed:
-        // filing it again would hand over a change the graph has already judged.
-        let dead_work: Arc<dyn OrchestratorControl> =
-            Arc::new(FakeGraph::default().holding_dead_work(&id(0)));
-        assert!(matches!(
-            owed_row(&dead_work, &row, limit).await,
-            Ok(Owed::Held(Handover::DeadWork))
-        ));
-
-        // A row this loop itself closed because the account had already settled
-        // the change never ran, so it says nothing about the work. The account
-        // coming back to the row -- a landed change that stopped being true, a
-        // retirement a later decision took back -- makes it owed again, and
-        // holding the closure as the change's fate would keep it from ever being
-        // handed over a second time.
-        let reopened = pending_row("crates/a/src/reopened.rs");
-        let settled_version = ChangeLedgerRow {
-            state: ChangeState::Landed,
-            landed_at: Some(Utc.timestamp_opt(1_760_000_100, 0).unwrap()),
-            ..reopened.clone()
-        };
-        let settled: Arc<dyn OrchestratorControl> =
-            Arc::new(FakeGraph::default().holding_closed_as_settled(&settled_version));
-        assert!(matches!(
-            owed_row(&settled, &reopened, limit).await,
-            Ok(Owed::NoTask { generation: 1 })
-        ));
-
-        // The same closure in the form the sweep used before it declared itself.
-        // Those rows are on the line too, and a spelling change must not strand
-        // them where a fresh reopening would have been handed over again.
-        let unnamed: Arc<dyn OrchestratorControl> =
-            Arc::new(FakeGraph::default().holding_cancelled_with(
-                &dispatch_task_id(&reopened.identity, 0),
-                "变更账上 grep:crates/a::fn thing 已经是 landed，这条执行行不会再被做：\
-                 判据取账上那一行的状态，而那一条已经结了",
-            ));
-        assert!(matches!(
-            owed_row(&unnamed, &reopened, limit).await,
-            Ok(Owed::NoTask { generation: 1 })
-        ));
-
-        // A cancellation for any other reason is still the row's answer.
-        let cancelled_by_hand: Arc<dyn OrchestratorControl> =
-            Arc::new(FakeGraph::default().holding_cancelled_with(
-                &dispatch_task_id(&reopened.identity, 0),
-                "superseded by a different plan for this crate",
-            ));
-        assert!(matches!(
-            owed_row(&cancelled_by_hand, &reopened, limit).await,
-            Ok(Owed::Held(Handover::DeadWork))
-        ));
-
-        // Every generation the budget allows was refused by the environment, so
-        // there is no next slot to file under: the row is left owed and named.
-        let mut spent = FakeGraph::default();
-        for generation in 0..=limit {
-            spent = spent.holding(&id(generation), TaskStatus::Failed);
-        }
-        let spent: Arc<dyn OrchestratorControl> = Arc::new(spent);
-        assert!(matches!(
-            owed_row(&spent, &row, limit).await,
-            Ok(Owed::Held(Handover::DeadEnvironment))
-        ));
-    }
 
     /// One cell of the reading face, selected the way a reader selects it.
     async fn published_cell(metrics: &Arc<dyn MetricsBackend>, readout: &str) -> f64 {
@@ -12016,106 +8295,12 @@ mod tests {
     /// subprocess, so a paused clock makes every look time out before it can
     /// settle anything. What this pins is the pair, in order; the loop body
     /// calls them in this same order and says why.
-    #[tokio::test]
-    async fn a_delivery_is_stamped_before_the_measurement_can_settle_the_row() {
-        let pending = pending_row("file");
-        let task = dispatch_task(std::slice::from_ref(&pending), 0);
-        let id = task.id.clone();
-        let (dir, bare, work) = scratch_repo();
-        std::fs::write(std::path::Path::new(&work).join("file"), "fn thing")
-            .expect("the fixture file");
-        let rev = commit_all(&bare, &work, &format!("fixture\n\nLanding change {id}"));
-
-        let fake = FakeLedger {
-            rows: vec![pending],
-            ..Default::default()
-        };
-        let identity = fake.rows[0].identity.clone();
-        let tree = CheckTree::new(dir.path().join("bare"), "main");
-
-        let log = tree
-            .landing_log(LANDING_LOG_COMMITS)
-            .await
-            .expect("the log reads");
-        let deliveries = landing_trailers(&log);
-        assert!(
-            deliveries.contains_key(&id),
-            "the fixture's commit has to name the handover the row is filed under"
-        );
-
-        let delivered =
-            crate::task_landing::landed_by_change(std::slice::from_ref(&task), &deliveries);
-        // The pass's own order: stamp, then measure.
-        stamp_deliveries(&fake, Some(&delivered)).await;
-        let mut unsettled = HashMap::new();
-        measure_pass(&fake, &tree, &mut unsettled, &[], None).await;
-
-        assert_eq!(
-            fake.deliveries(),
-            vec![(identity.clone(), rev.clone())],
-            "the row is named in the log, so its delivery is a fact the account can keep"
-        );
-        let measurements = fake.measurements();
-        assert_eq!(
-            measurements.first().map(|m| m.state),
-            Some(ChangeState::Landed),
-            "and the same pass is the one that lands it: {measurements:?}"
-        );
-        assert_eq!(
-            measurements[0].measured_rev.as_deref(),
-            Some(rev.as_str()),
-            "the measurement is taken at the revision the log was read at"
-        );
-    }
 
     /// 读不到任务图时，一条都盖不了：任务行是落库与变更之间唯一的一条边，
     /// 图没读到，这些欠账就记成「没量出来」，不记成「没交付」。
     ///
     /// 折叠读在这里的代价是它们永远读作「从没交付」：留在欠账集里，下一趟
     /// 再被交出去一次，而库里其实已经有一笔跑完的活。
-    #[tokio::test]
-    async fn a_change_whose_task_graph_cannot_be_read_is_unmeasured_not_undelivered() {
-        let anchor = pending_row("file");
-        let behind = ChangeLedgerRow {
-            identity: ChangeIdentity::new("grep", "file", "fn other"),
-            ..pending_row("file")
-        };
-        let batch = dispatch_task(&[anchor.clone(), behind.clone()], 0);
-        let mut deliveries = HashMap::new();
-        deliveries.insert(batch.id.clone(), "rev-1".to_string());
-        let fake = FakeLedger {
-            rows: vec![anchor.clone(), behind.clone()],
-            ..Default::default()
-        };
-        let delivered =
-            crate::task_landing::landed_by_change(std::slice::from_ref(&batch), &deliveries);
-
-        let stamped = stamp_deliveries(&fake, None).await;
-        assert_eq!(
-            stamped.unmeasured, 2,
-            "图没读到，两条都说不出来：{stamped:?}"
-        );
-        assert_eq!(
-            fake.deliveries(),
-            Vec::new(),
-            "不知道是哪条任务带过它们，就不能盖：{:?}",
-            fake.deliveries()
-        );
-
-        // The same pass with the task graph read: both rows are reachable
-        // through the task, so both are stamped and nothing is left unmeasured.
-        // A test that only asserted the `None` half would stay green if the
-        // task edge stopped working altogether.
-        let stamped = stamp_deliveries(&fake, Some(&delivered)).await;
-        assert_eq!(stamped.unmeasured, 0, "{:?}", fake.deliveries());
-        assert!(stamped.recorded >= 1, "{:?}", fake.deliveries());
-        assert!(
-            fake.deliveries()
-                .contains(&(behind.identity.clone(), "rev-1".to_string())),
-            "任务带过的那一条要能被盖到：{:?}",
-            fake.deliveries()
-        );
-    }
 
     /// 那一次读本身：读失败交 `None`，没有目标通路交 `Some(空)`。
     ///
@@ -12150,23 +8335,6 @@ mod tests {
     /// before generations existed are the ones already in the stream, and a
     /// reader that recomputed them differently would find nothing and call it a
     /// product that was never kept.
-    #[test]
-    fn the_id_is_the_prefix_the_identity_fixes_and_a_rearm_appends_its_generation() {
-        let identity = ChangeIdentity::new("grep", "crates/a", "fn thing");
-        let prefix = handover_task_prefix(&identity);
-
-        assert!(prefix.starts_with(DISPATCH_TASK_PREFIX), "{prefix}");
-        assert_eq!(dispatch_task_id(&identity, 0), prefix);
-        assert_eq!(dispatch_task_id(&identity, 2), format!("{prefix}-r2"));
-        // Two changes that differ only in where a part ends are two changes:
-        // the parts are terminated as they are hashed, so the split of the same
-        // characters cannot land on one id.
-        assert_ne!(
-            handover_task_prefix(&ChangeIdentity::new("grep", "crates/a", "fn thing")),
-            handover_task_prefix(&ChangeIdentity::new("grep", "crates/a:fn", "thing")),
-            "an id shared by two changes is one of them never being dispatched"
-        );
-    }
 
     /// The deliverable's name, written out here rather than read from the
     /// constant the reader matches on.
@@ -12204,36 +8372,6 @@ mod tests {
     /// of what the identity edge is for. The diff comes back verbatim: a reader
     /// that only counted the artifact would leave "it can be retrieved" and "the
     /// count went up" as the same assertion, and they are not.
-    #[tokio::test]
-    async fn a_changes_product_is_read_back_from_the_id_its_identity_fixes() {
-        let identity = ChangeIdentity::new("grep", "crates/a", "fn thing");
-        let events = cog_test_support::MemoryStateBackend::new();
-        events
-            .append_event(
-                &dispatch_task_id(&identity, 0),
-                &handover_event(serde_json::json!([{
-                    "name": CRITERION_ARTIFACT_NAME,
-                    "content": "diff --git a/x b/x\n",
-                    "artifact_type": "change",
-                }])),
-            )
-            .await
-            .unwrap();
-
-        let readback = read_handover_products(&events, &identity).await.unwrap();
-
-        assert_eq!(readback.generations, vec![0], "the events are still there");
-        let product = readback.product.expect("the run recorded a deliverable");
-        assert_eq!(product.generation, 0);
-        assert_eq!(product.recorded_at, HANDOVER_GENERATION_ARTIFACTS);
-        assert_eq!(product.diff, "diff --git a/x b/x\n");
-        // And nothing of it is in another change's reading: the id is the
-        // identity's, so a neighbour's events are not an answer about this one.
-        let other = ChangeIdentity::new("grep", "crates/b", "fn thing");
-        let readback = read_handover_products(&events, &other).await.unwrap();
-        assert!(readback.generations.is_empty());
-        assert!(readback.product.is_none());
-    }
 
     /// A handover that ran and recorded nothing is not a handover that is gone,
     /// and the reading keeps the two apart.
@@ -12243,41 +8381,6 @@ mod tests {
     /// pool refuses every one of them before the generator runs. Read as one
     /// number, that is the same zero as a change nothing was ever handed to --
     /// and a reader of the account would be told a product was lost.
-    #[tokio::test]
-    async fn a_handover_that_recorded_no_artifact_is_not_one_whose_events_are_gone() {
-        let identity = ChangeIdentity::new("grep", "crates/a", "fn thing");
-        let events = cog_test_support::MemoryStateBackend::new();
-        events
-            .append_event(
-                &dispatch_task_id(&identity, 0),
-                &handover_event(serde_json::json!([])),
-            )
-            .await
-            .unwrap();
-
-        let ran_and_recorded_nothing = read_handover_products(&events, &identity).await.unwrap();
-        let never_handed_over = read_handover_products(
-            &events,
-            &ChangeIdentity::new("grep", "crates/z", "fn thing"),
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(ran_and_recorded_nothing.generations, vec![0]);
-        assert!(ran_and_recorded_nothing.product.is_none());
-        assert!(never_handed_over.generations.is_empty());
-        assert!(never_handed_over.product.is_none());
-        assert_ne!(
-            HandoverCensus::default(),
-            {
-                let mut census = HandoverCensus::default();
-                census.absorb(&ran_and_recorded_nothing);
-                census
-            },
-            "a run that produced nothing still has to move the events count, or the two \
-             readings are one number again"
-        );
-    }
 
     /// The other segment's shape is read too, and the reading says which one it
     /// came from.
@@ -12287,41 +8390,6 @@ mod tests {
     /// would answer "produced nothing" about it. Which path it was found at is
     /// part of the answer rather than a detail: it is how a reader tells which
     /// segment of the run produced the change.
-    #[tokio::test]
-    async fn the_roundtables_own_shape_is_read_and_named_as_where_it_came_from() {
-        let identity = ChangeIdentity::new("grep", "crates/a", "fn thing");
-        let events = cog_test_support::MemoryStateBackend::new();
-        let mut event = handover_event(serde_json::json!([{
-            "name": CRITERION_ARTIFACT_NAME,
-            "content": "diff --git a/round-2 b/round-2\n",
-            "artifact_type": "change",
-        }]));
-        // One round with nothing and a later one with the deliverable: the
-        // newest round is the change's current attempt, so the later one is the
-        // answer, and a reader that took the first match would report the round
-        // that produced nothing.
-        event.payload["snapshot"] = serde_json::json!({
-            "roundtable": {
-                "history": [
-                    { "generation": { "content": "first", "artifacts": [] } },
-                    { "generation": { "content": "second", "artifacts": [
-                        { "name": CRITERION_ARTIFACT_NAME, "content": "diff --git a/r2 b/r2\n",
-                          "artifact_type": "change" },
-                    ] } },
-                ],
-            },
-        });
-        events
-            .append_event(&dispatch_task_id(&identity, 0), &event)
-            .await
-            .unwrap();
-
-        let readback = read_handover_products(&events, &identity).await.unwrap();
-
-        let product = readback.product.expect("the roundtable recorded one");
-        assert_eq!(product.recorded_at, HANDOVER_ROUNDTABLE_HISTORY);
-        assert_eq!(product.diff, "diff --git a/r2 b/r2\n");
-    }
 
     /// A deliverable the run recorded after more events than one page holds is
     /// still found.
@@ -12331,56 +8399,6 @@ mod tests {
     /// them, so a reader that read one page and stopped would answer "produced
     /// nothing" about the runs that took the longest -- the ones most likely to
     /// have produced something.
-    #[tokio::test]
-    async fn a_deliverable_past_the_first_page_is_still_found() {
-        let identity = ChangeIdentity::new("grep", "crates/a", "fn thing");
-        let events = cog_test_support::MemoryStateBackend::new();
-        let task_id = dispatch_task_id(&identity, 0);
-        for _ in 0..HANDOVER_EVENTS_PER_PAGE {
-            events
-                .append_event(&task_id, &handover_event(serde_json::json!([])))
-                .await
-                .unwrap();
-        }
-        events
-            .append_event(
-                &task_id,
-                &handover_event(serde_json::json!([{
-                    "name": CRITERION_ARTIFACT_NAME,
-                    "content": "diff --git a/late b/late\n",
-                    "artifact_type": "change",
-                }])),
-            )
-            .await
-            .unwrap();
-
-        let readback = read_handover_products(&events, &identity).await.unwrap();
-
-        assert_eq!(readback.generations, vec![0]);
-        assert_eq!(
-            readback.product.expect("the last page carries it").diff,
-            "diff --git a/late b/late\n"
-        );
-
-        // The whole stream was read, not just the two pages it happens to take:
-        // a page loop that stopped early, or one that re-read the page it just
-        // had, would be correct about this run and wrong about a longer one.
-        for _ in 0..HANDOVER_EVENTS_PER_PAGE {
-            events
-                .append_event(
-                    &dispatch_task_id(&identity, 1),
-                    &handover_event(serde_json::json!([])),
-                )
-                .await
-                .unwrap();
-        }
-        let readback = read_handover_products(&events, &identity).await.unwrap();
-        assert_eq!(
-            readback.generations,
-            vec![0, 1],
-            "every generation that left events is one of the answers, in order"
-        );
-    }
 
     /// Every count the pass holds is a cell a reader can name, and the cells
     /// carry the numbers the row carries.
@@ -12399,270 +8417,6 @@ mod tests {
     /// set asserted below is therefore their union, which is also what the panel
     /// selects over -- a cell written under this name and left out of both
     /// enumerations would be a series with no reader that nothing counts.
-    #[tokio::test]
-    async fn the_reading_face_publishes_one_cell_per_count_and_the_passs_verdict() {
-        let state = DispatchState {
-            decision: DispatchDecision::PausedLlmPoolUnavailable,
-            pool: PoolReading::Unavailable,
-            pending: 155,
-            submitted: 3,
-            already: 12,
-            failed: 1,
-            dead_environment: 7,
-            held_back: 132,
-            rearmed: 2,
-            delivered: None,
-            unmeasurable: 5,
-            resume_at_unix: 0,
-            evidenced_recovery_unix: 0,
-            quota_window_secs: 0,
-            sources_unread: Some(String::new()),
-            window_pace: None,
-        };
-        let readback = HandoverCensus {
-            events: 40,
-            products: 6,
-            unreadable: 1,
-        };
-        let metrics = Arc::new(cog_test_support::MemoryMetricsBackend::new());
-        let metrics: Arc<dyn MetricsBackend> = metrics.clone();
-        // The account's own counts, as its census and its band count would
-        // answer them. Both partitions are of the same owed set, and each cell
-        // carries a non-zero count so a cell that is written from the wrong
-        // index cannot hide by reading zero.
-        let owed = [
-            (ChangePriority::P0, 4usize),
-            (ChangePriority::P1, 2),
-            (ChangePriority::P2, 0),
-            (ChangePriority::P3, 1),
-            (ChangePriority::Unstated, 153),
-        ];
-        let census = [(ChangeState::Pending, 160u64), (ChangeState::Landed, 900)];
-        // The demand side: what the documents asked for, and how much of it the
-        // account holds as done. A pair, and the test carries a non-trivial pair
-        // because a cell that only ever reads zero cannot tell a reading from an
-        // absent one.
-        let demand = DemandClosure {
-            satisfied: 41,
-            owed: 2085,
-        };
-        // What the account is holding in front of itself: eleven changes have
-        // delivered a claim the tree has not confirmed, and 37 other rows are
-        // measured at the revisions they delivered. Two conflicting faces as
-        // well, because a cell that only ever reads zero cannot tell a reading
-        // from an absent one.
-        let blocking = BlockingSurface {
-            holders: 11,
-            held_landings: 37,
-            block_conflicts: 2,
-        };
-        publish_dispatch_rows(
-            Some(&metrics),
-            &state,
-            Some(&owed),
-            Some(&census),
-            Some(demand),
-            Some(blocking),
-            Some(CommitWindow {
-                touching: 7,
-                trailered: 3,
-                claimed: 5,
-            }),
-        )
-        .await;
-        publish_dispatch_verdict(Some(&metrics), &state).await;
-        publish_handover_readback(Some(&metrics), &readback).await;
-
-        let end = Utc::now() + chrono::Duration::seconds(1);
-        let start = end - chrono::Duration::seconds(600);
-        let samples = metrics
-            .query_gauge_range(metric_names::CHANGE_DISPATCH_READOUTS.as_str(), start, end)
-            .await
-            .expect("the reading face is readable");
-        let mut published: HashMap<String, f64> = HashMap::new();
-        for sample in &samples {
-            assert_eq!(
-                sample.labels.len(),
-                1,
-                "a count carries its readout and nothing else: a second label whose value \
-                 moves with the tick is a new series on every move, and the store serves the \
-                 last value of every series it has ever held: {:?}",
-                sample.labels
-            );
-            let readout = sample
-                .labels
-                .get(crate::LABEL_READOUT)
-                .expect("every cell names its readout")
-                .clone();
-            assert!(
-                published.insert(readout, sample.value).is_none(),
-                "a readout published twice would be a reader's sum counting it twice"
-            );
-        }
-        // The closed set, all of it and nothing else: a count with no cell is a
-        // number no reader can select, and a cell with no count is a series
-        // nothing fills.
-        assert_eq!(
-            published
-                .keys()
-                .cloned()
-                .collect::<std::collections::BTreeSet<_>>(),
-            DispatchReadout::ALL
-                .iter()
-                .map(|readout| readout.as_str())
-                .chain(HandoverReadout::ALL.iter().map(|readout| readout.as_str()))
-                .map(str::to_string)
-                .collect::<std::collections::BTreeSet<_>>()
-        );
-        assert_eq!(published["pending"], 155.0);
-        assert_eq!(published["submitted"], 3.0);
-        assert_eq!(published["already"], 12.0);
-        assert_eq!(published["failed"], 1.0);
-        assert_eq!(published["dead_environment"], 7.0);
-        assert_eq!(published["held_back"], 132.0);
-        assert_eq!(published["rearmed"], 2.0);
-        assert_eq!(published["unmeasurable"], 5.0);
-        // The tree's own window: the count and the part of it that named a
-        // change, so the difference a reader takes is a subtraction of two
-        // numbers the same pass read off the same history.
-        assert_eq!(published["commits_in_window"], 7.0);
-        assert_eq!(published["commits_trailered"], 3.0);
-        // The account's own answer about the same window, and a number neither
-        // of the other two gives: five of the seven revisions are already on a
-        // row, so two of them are work the account has never heard of -- more
-        // than the four that named no change, because a commit can be claimed by
-        // a document without a trailer and trailered before the landing writes
-        // back. The cells are not nested, which is why they are not folded.
-        assert_eq!(published["commits_claimed"], 5.0);
-        // The readback's own cells, and the difference between the two that is
-        // the whole reason there are two: 40 changes still have handovers on
-        // record and 6 of them left a deliverable, so the reading says 34 ran
-        // and recorded nothing -- which is not the same statement as a change
-        // nothing was ever handed to, and that one is the 0 in the first cell.
-        assert_eq!(published["handover_events"], 40.0);
-        assert_eq!(published["handover_products"], 6.0);
-        assert_eq!(published["handover_unreadable"], 1.0);
-        // The reader's own arithmetic, done on the cells rather than on the row:
-        // the numbers a dashboard subtracts are the numbers the pass placed.
-        assert_eq!(
-            published["submitted"]
-                + published["already"]
-                + published["failed"]
-                + published["dead_environment"]
-                + published["held_back"],
-            published["pending"]
-        );
-        // The ledger's pending set as the account holds it: the rows this pass
-        // could hand over plus the ones it could not settle. Read off the two
-        // halves rather than recomputed from the rows, so the face's number and
-        // the pass's own split cannot disagree.
-        assert_eq!(published["change_ledger_pending"], 160.0);
-        // The demand pair, and the reason both cells are published together:
-        // 41 answered against 2085 still owed is a loop that closes slowly, and
-        // the satisfied count alone would read exactly like a loop that closed
-        // every demand it was ever given.
-        assert_eq!(published["demand_satisfied"], 41.0);
-        assert_eq!(published["demand_owed"], 2085.0);
-        // What is holding the line, and how much is behind it: eleven changes
-        // delivered and still owed, holding 37 rows measured at their
-        // revisions, and two rows whose documents name different faces. The
-        // three are written together, so a reader never sees a held count with
-        // no holder count beside it.
-        assert_eq!(published["blocking_rows"], 11.0);
-        assert_eq!(published["held_landings"], 37.0);
-        assert_eq!(published["block_conflicts"], 2.0);
-        // The band split, and the relation that makes it a reading rather than
-        // five numbers: the bands partition the owed set, so they have to add up
-        // to the state cells' total. A band that stopped being published, or a
-        // rank the count dropped, shows up here as a sum that no longer closes.
-        assert_eq!(published["owed_p0"], 4.0);
-        assert_eq!(published["owed_p1"], 2.0);
-        assert_eq!(
-            published["owed_p2"], 0.0,
-            "a band with no rows is still a cell"
-        );
-        assert_eq!(published["owed_p3"], 1.0);
-        assert_eq!(published["owed_unstated"], 153.0);
-        // The census, one cell per state the account holds. `state_landed` is
-        // written too: it is the complement of the owed set, and a reader asking
-        // "how much of this account is done" reads it rather than subtracting.
-        assert_eq!(published["state_pending"], 160.0);
-        assert_eq!(published["state_landed"], 900.0);
-        assert_eq!(
-            published["owed_p0"]
-                + published["owed_p1"]
-                + published["owed_p2"]
-                + published["owed_p3"]
-                + published["owed_unstated"],
-            published["state_pending"],
-            "the bands and the account's pending state are two partitions of one owed set"
-        );
-        // The pass's pending cell and the account's `pending` state are the
-        // same population read two ways -- the rows this pass could hand over
-        // plus the ones it could not settle -- and a disagreement between them
-        // is the split losing a row.
-        assert_eq!(
-            published["change_ledger_pending"], published["state_pending"],
-            "the pass's split and the account's census count the same rows"
-        );
-
-        // The verdict: the whole product of the two closed sets, every pass, so
-        // that the cell the previous pass held is written back to zero rather
-        // than left standing as the reason the debt is not moving.
-        let samples = metrics
-            .query_gauge_range(metric_names::CHANGE_DISPATCH_VERDICT.as_str(), start, end)
-            .await
-            .expect("the verdict is readable");
-        let mut verdicts: HashMap<(String, String), f64> = HashMap::new();
-        for sample in &samples {
-            let decision = sample
-                .labels
-                .get(crate::LABEL_DECISION)
-                .expect("every cell names its decision")
-                .clone();
-            let pool = sample
-                .labels
-                .get(crate::LABEL_POOL_READING)
-                .expect("every cell names its pool reading")
-                .clone();
-            assert!(
-                verdicts.insert((decision, pool), sample.value).is_none(),
-                "a combination published twice is two cells a reader cannot take apart"
-            );
-        }
-        let expected: std::collections::BTreeSet<(String, String)> = DispatchDecision::ALL
-            .iter()
-            .flat_map(|decision| {
-                PoolReading::ALL
-                    .iter()
-                    .map(move |pool| (decision.as_str().to_string(), pool.as_str().to_string()))
-            })
-            .collect();
-        assert_eq!(
-            verdicts
-                .keys()
-                .cloned()
-                .collect::<std::collections::BTreeSet<_>>(),
-            expected,
-            "the covered cells are the product of the two closed sets: a cell that is only \
-             written when its combination occurs is a cell that goes on being served after \
-             the pass has moved off it"
-        );
-        let held: Vec<&(String, String)> = verdicts
-            .iter()
-            .filter(|(_, value)| **value == 1.0)
-            .map(|(cell, _)| cell)
-            .collect();
-        assert_eq!(
-            held,
-            vec![&(
-                "paused_llm_pool_unavailable".to_string(),
-                "unavailable".to_string()
-            )],
-            "exactly this pass's combination reads as one; two ones is a reader asking which \
-             pass is current and being told there are two"
-        );
-    }
 
     /// Every face carries its undecided count, on every pass, at zero when it
     /// has none.
@@ -12794,29 +8548,21 @@ mod tests {
     /// previous tick's count standing, and every write carries its own stamp, so
     /// "how old is this number" is readable. The pass says it could not count in
     /// its own log line.
+
+    /// A pass that could not count the account publishes no band cell and no
+    /// state cell, rather than publishing zeros.
+    ///
+    /// A zero is not a neutral placeholder here: `owed_p0 = 0` says the urgent
+    /// work is done, and `state_pending = 0` says the account owes nothing;
+    /// either is an answer a reader will act on. A skipped cell leaves the
+    /// previous tick's count standing, and every write carries its own stamp, so
+    /// "how old is this number" is readable. The pass says it could not count in
+    /// its own log line.
     #[tokio::test]
     async fn a_pass_that_could_not_count_the_account_publishes_no_count_of_it() {
-        let state = DispatchState {
-            decision: DispatchDecision::Proceed,
-            pool: PoolReading::Available,
-            pending: 0,
-            submitted: 0,
-            already: 0,
-            failed: 0,
-            dead_environment: 0,
-            held_back: 0,
-            rearmed: 0,
-            delivered: None,
-            unmeasurable: 0,
-            resume_at_unix: 0,
-            evidenced_recovery_unix: 0,
-            quota_window_secs: 0,
-            sources_unread: Some(String::new()),
-            window_pace: None,
-        };
         let metrics: Arc<dyn MetricsBackend> =
             Arc::new(cog_test_support::MemoryMetricsBackend::new());
-        publish_dispatch_rows(Some(&metrics), &state, None, None, None, None, None).await;
+        publish_account_cells(Some(&metrics), None, 0, None, None, None, None, None).await;
 
         let end = Utc::now() + chrono::Duration::seconds(1);
         let start = end - chrono::Duration::seconds(600);
@@ -12832,9 +8578,6 @@ mod tests {
             names.iter().all(|name| !name.starts_with("owed_")
                 && !name.starts_with("state_")
                 && !name.starts_with("demand_")
-                // Named rather than matched by prefix: `held_back` is a cell of
-                // the pass's own counts, and a prefix rule would take it for one
-                // of the blocking cells and pass on a cell that was written.
                 && name != "blocking_rows"
                 && name != "held_landings"
                 && name != "block_conflicts"),
@@ -12842,8 +8585,12 @@ mod tests {
              {names:?}"
         );
         assert!(
-            names.iter().any(|name| name == "pending"),
-            "the pass's own counts are still published: {names:?}"
+            !names.iter().any(|name| name == "pending"),
+            "the pending count is not known, so it is not published: {names:?}"
+        );
+        assert!(
+            names.iter().any(|name| name == "unmeasurable"),
+            "the pass's own count is still published: {names:?}"
         );
     }
 
@@ -13789,6 +9536,142 @@ diff --git a/x.rs b/x.rs
             "two rows entered and are counted; the re-asked row added nothing although it failed \
              for the same reason, which is the difference between a flow of entries and the size \
              of the set"
+        );
+    }
+    /// A task row carrying these changes, in the shape the generation path
+    /// files one: the task id is assigned when the row is defined, and the row
+    /// names every change it carries.
+    fn task_for(rows: &[ChangeLedgerRow]) -> Task {
+        let identities: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|row| {
+                serde_json::json!({
+                    "kind": row.identity.kind,
+                    "scope": row.identity.scope,
+                    "literal": row.identity.literal,
+                })
+            })
+            .collect();
+        // The trailer is parsed up to the first space, so the id has to be one
+        // word; the identity's own rendering keeps the shape a reader can follow.
+        let slug: String = rows[0]
+            .identity
+            .as_key()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        Task::new(
+            format!("task-{slug}"),
+            TaskType::Custom(cog_core::EVOLUTION_MODE_GENERATE_CHANGE.into()),
+            serde_json::json!({
+                (cog_core::INPUT_CHANGE_IDENTITY): identities[0].clone(),
+                (cog_core::INPUT_CHANGE_IDENTITIES): identities,
+            }),
+        )
+    }
+
+    /// The delivery is stamped for a row that is still owed, from the commit
+    /// log and the task row -- and it is stamped *before* the measurement can
+    /// settle the row, which is the only order that catches a change whose
+    /// diff and whose check arrive in the same revision.
+    #[tokio::test]
+    async fn a_delivery_is_stamped_before_the_measurement_can_settle_the_row() {
+        let pending = pending_row("file");
+        let task = task_for(std::slice::from_ref(&pending));
+        let id = task.id.clone();
+        let (dir, bare, work) = scratch_repo();
+        std::fs::write(std::path::Path::new(&work).join("file"), "fn thing")
+            .expect("the fixture file");
+        let rev = commit_all(&bare, &work, &format!("fixture\n\nLanding change {id}"));
+
+        let fake = FakeLedger {
+            rows: vec![pending],
+            ..Default::default()
+        };
+        let identity = fake.rows[0].identity.clone();
+        let tree = CheckTree::new(dir.path().join("bare"), "main");
+
+        let log = tree
+            .landing_log(LANDING_LOG_COMMITS)
+            .await
+            .expect("the log reads");
+        let deliveries = landing_trailers(&log);
+        assert!(
+            deliveries.contains_key(&id),
+            "the fixture's commit has to name the task the row is filed under"
+        );
+
+        let delivered =
+            crate::task_landing::landed_by_change(std::slice::from_ref(&task), &deliveries);
+        // The pass's own order: stamp, then measure.
+        stamp_deliveries(&fake, Some(&delivered)).await;
+        let mut unsettled = HashMap::new();
+        measure_pass(&fake, &tree, &mut unsettled, &[], None).await;
+
+        assert_eq!(
+            fake.deliveries(),
+            vec![(identity.clone(), rev.clone())],
+            "the row is named in the log, so its delivery is a fact the account can keep"
+        );
+        let measurements = fake.measurements();
+        assert_eq!(
+            measurements.first().map(|m| m.state),
+            Some(ChangeState::Landed),
+            "and the same pass is the one that lands it: {measurements:?}"
+        );
+        assert_eq!(
+            measurements[0].measured_rev.as_deref(),
+            Some(rev.as_str()),
+            "the measurement is taken at the revision the log was read at"
+        );
+    }
+
+    /// 读不到任务图时，一条都盖不了：任务行是落库与变更之间唯一的一条边，
+    /// 图没读到，这些欠账就记成「没量出来」，不记成「没交付」。
+    ///
+    /// 折叠读在这里的代价是它们永远读作「从没交付」：留在欠账集里，下一趟
+    /// 再被交出去一次，而库里其实已经有一笔跑完的活。
+    #[tokio::test]
+    async fn a_change_whose_task_graph_cannot_be_read_is_unmeasured_not_undelivered() {
+        let anchor = pending_row("file");
+        let behind = ChangeLedgerRow {
+            identity: ChangeIdentity::new("grep", "file", "fn other"),
+            ..pending_row("file")
+        };
+        let batch = task_for(&[anchor.clone(), behind.clone()]);
+        let mut deliveries = HashMap::new();
+        deliveries.insert(batch.id.clone(), "rev-1".to_string());
+        let fake = FakeLedger {
+            rows: vec![anchor.clone(), behind.clone()],
+            ..Default::default()
+        };
+        let delivered =
+            crate::task_landing::landed_by_change(std::slice::from_ref(&batch), &deliveries);
+
+        let stamped = stamp_deliveries(&fake, None).await;
+        assert_eq!(
+            stamped.unmeasured, 2,
+            "图没读到，两条都说不出来：{stamped:?}"
+        );
+        assert_eq!(
+            fake.deliveries(),
+            Vec::new(),
+            "不知道是哪条任务带过它们，就不能盖：{:?}",
+            fake.deliveries()
+        );
+
+        // The same pass with the task graph read: both rows are reachable
+        // through the task, so both are stamped and nothing is left unmeasured.
+        // A test that only asserted the `None` half would stay green if the
+        // task edge stopped working altogether.
+        let stamped = stamp_deliveries(&fake, Some(&delivered)).await;
+        assert_eq!(stamped.unmeasured, 0, "{:?}", fake.deliveries());
+        assert!(stamped.recorded >= 1, "{:?}", fake.deliveries());
+        assert!(
+            fake.deliveries()
+                .contains(&(behind.identity.clone(), "rev-1".to_string())),
+            "任务带过的那一条要能被盖到：{:?}",
+            fake.deliveries()
         );
     }
 }
