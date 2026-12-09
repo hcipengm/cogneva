@@ -1151,10 +1151,10 @@ impl LlmUsageStore {
     /// 「这一批没花钱」，而它可能是「这一批没记录」。
     pub async fn tokens_by_batch(&self, batch_id: &str) -> anyhow::Result<Option<u64>> {
         let rows: Vec<(String, Option<i64>)> = sqlx::query_as(
-            "SELECT batch_id AS batch, \
+            "SELECT attributes::jsonb ->> 'batch_id' AS batch, \
                     SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0))::BIGINT AS tokens \
                FROM cogneva_event \
-              WHERE kind = 'llm_call' AND batch_id = $1 \
+              WHERE kind = 'llm_call' AND attributes::jsonb ->> 'batch_id' = $1 \
               GROUP BY 1",
         )
         .bind(batch_id)
@@ -1178,7 +1178,7 @@ impl LlmUsageStore {
         since_unix: i64,
     ) -> anyhow::Result<(u64, std::collections::BTreeMap<String, u64>)> {
         let rows = sqlx::query(
-            "SELECT actor,
+            "SELECT agent_id AS actor,
                     COALESCE(SUM(
                         COALESCE((input_tokens)::BIGINT, 0)
                       + COALESCE((output_tokens)::BIGINT, 0)
@@ -1186,8 +1186,8 @@ impl LlmUsageStore {
                FROM cogneva_event
               WHERE kind = 'llm_call'
                 AND at >= to_timestamp($1::DOUBLE PRECISION)
-              GROUP BY actor
-              ORDER BY actor",
+              GROUP BY agent_id
+              ORDER BY agent_id",
         )
         .bind(since_unix as f64)
         .fetch_all(&self.pool)
@@ -1468,7 +1468,7 @@ impl LlmUsageStore {
         let rows = sqlx::query(
             "SELECT upstream_name  AS upstream,
                     api_style AS api_style,
-                    actor,
+                    agent_id AS actor,
                     COALESCE(SUM(COALESCE((input_tokens)::BIGINT, 0)), 0)::BIGINT  AS tokens_input,
                     COALESCE(SUM(COALESCE((output_tokens)::BIGINT, 0)), 0)::BIGINT AS tokens_output,
                     COALESCE(SUM(COALESCE((cached_tokens)::BIGINT, 0)), 0)::BIGINT AS tokens_cached,
@@ -1819,7 +1819,7 @@ impl LlmUsageStore {
     ) -> anyhow::Result<Vec<ActorSpend>> {
         let rows = sqlx::query(
             r#"
-            SELECT actor,
+            SELECT agent_id AS actor,
                    COALESCE(usage_origin, 'unknown') AS origin,
                    COALESCE(upstream_name, '-') AS upstream,
                    COALESCE(api_style, '-') AS api_style,
@@ -2183,7 +2183,7 @@ impl LlmUsageStore {
                     COALESCE(SUM(COALESCE(cached_tokens,0)),0)::BIGINT,
                     COALESCE(SUM(COALESCE(output_tokens,0)),0)::BIGINT,
                     COUNT(*) FILTER (WHERE cost_micros IS NULL OR price_book IS NULL OR price_book = '')::BIGINT \
-               FROM cogneva_event WHERE kind = 'llm_call' AND session_id = $1",
+               FROM cogneva_event WHERE kind = 'llm_call' AND session = $1",
         )
         .bind(session)
         .fetch_all(&self.pool)
@@ -2195,7 +2195,7 @@ impl LlmUsageStore {
         let money_rows: Vec<(String, i64, i64)> = sqlx::query_as(
             "SELECT price_book, SUM(cost_micros)::BIGINT, COUNT(*)::BIGINT \
                FROM cogneva_event \
-              WHERE kind = 'llm_call' AND session_id = $1 AND cost_micros IS NOT NULL \
+              WHERE kind = 'llm_call' AND session = $1 AND cost_micros IS NOT NULL \
                 AND price_book IS NOT NULL AND price_book <> '' \
               GROUP BY price_book",
         )
@@ -2250,7 +2250,7 @@ impl LlmUsageStore {
         .await?;
         let rows = sqlx::query(
             r#"
-            SELECT actor,
+            SELECT agent_id AS actor,
                    COALESCE(usage_origin, 'unknown') AS origin,
                    COALESCE(upstream_name, '-') AS upstream,
                    COALESCE(api_style, '-') AS api_style,
@@ -2318,7 +2318,7 @@ impl LlmUsageStore {
         &self,
     ) -> anyhow::Result<Vec<(String, String, String, String)>> {
         let rows = sqlx::query(
-            "SELECT DISTINCT actor, \
+            "SELECT DISTINCT agent_id AS actor, \
                     COALESCE(usage_origin, 'unknown') AS origin, \
                     COALESCE(upstream_name, '-') AS upstream, \
                     COALESCE(api_style, '-') AS api_style \

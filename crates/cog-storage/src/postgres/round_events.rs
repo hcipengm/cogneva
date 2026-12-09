@@ -25,13 +25,22 @@ pub struct RoundEventStore {
 }
 
 /// 当前开着的那一轮：最后一条没有配对 `round_closed` 的开工事件。
+///
+/// 轮次身份在信封的幂等键上：开工那条的键就是这一轮的名字（收工那条是
+/// `<round>:closed`）。旧列 `subject_id` 在信封收敛（迁移 150）时退役了，
+/// 而这一族的身份本来就没进载荷——它由写入口放在键上。
 const CURRENT_SQL: &str = "\
-SELECT subject_id, ledger_rev, code_rev, round_batch AS batch, actor \
+SELECT o.idempotency_key AS round, \
+       o.attributes::jsonb ->> 'ledger_rev' AS ledger_rev, \
+       o.attributes::jsonb ->> 'code_rev' AS code_rev, \
+       o.round_batch AS batch, \
+       o.agent_id AS actor \
   FROM cogneva_event o \
- WHERE kind = 'round_opened' \
+ WHERE o.kind = 'round_opened' \
    AND NOT EXISTS (SELECT 1 FROM cogneva_event c \
-                    WHERE c.kind = 'round_closed' AND c.subject_id = o.subject_id) \
- ORDER BY at DESC, event_id DESC \
+                    WHERE c.kind = 'round_closed' \
+                      AND c.idempotency_key = o.idempotency_key || ':closed') \
+ ORDER BY o.at DESC, o.event_id DESC \
  LIMIT 1";
 
 impl RoundEventStore {
@@ -69,7 +78,7 @@ impl RoundEvents for RoundEventStore {
         // ——「不知道开了多久」与「开了 0 毫秒」是两句话。
         let opened_at: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
             "SELECT at FROM cogneva_event \
-              WHERE kind = 'round_opened' AND subject_id = $1 \
+              WHERE kind = 'round_opened' AND idempotency_key = $1 \
               ORDER BY at ASC, event_id ASC LIMIT 1",
         )
         .bind(round)
@@ -133,7 +142,7 @@ impl RoundEvents for RoundEventStore {
         };
         Ok(Some(RoundOpened {
             round: row
-                .try_get::<String, _>("subject_id")
+                .try_get::<String, _>("round")
                 .map_err(|e| SFError::Database(format!("read the round identity: {e}")))?,
             ledger_rev: row.try_get("ledger_rev").unwrap_or_default(),
             code_rev: row.try_get("code_rev").unwrap_or_default(),

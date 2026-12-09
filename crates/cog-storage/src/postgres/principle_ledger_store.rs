@@ -1192,7 +1192,9 @@ pub(crate) async fn rebuild_states(pool: &sqlx::PgPool) -> Result<u64, cog_core:
     }
 
     let events: Vec<(String, String, DateTime<Utc>, String)> = sqlx::query_as(
-        "SELECT event_id, subject_id, at, attributes \
+        // 原则的身份（slug）在信封的幂等键前缀上（`<slug>:judged:<state>:<rev>`）：
+        // 旧列 `subject_id` 已随信封收敛退役，而 slug 从来没进过载荷字节。
+        "SELECT event_id, split_part(idempotency_key, ':', 1) AS slug, at, attributes \
            FROM cogneva_event \
           WHERE kind = 'principle_judged' AND seq > $1 \
           ORDER BY seq",
