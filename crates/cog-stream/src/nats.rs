@@ -35,6 +35,8 @@ pub struct NatsMessageBackend {
     pending_acks: Arc<RwLock<HashMap<String, async_nats::jetstream::Message>>>,
     consumer_tuning: ConsumerTuning,
     stream_retention: RetentionPolicy,
+    /// Replica count for auto-created streams (the deployed bus's size).
+    stream_replicas: usize,
     /// Where a caller says "stop reading" to a subscription this backend
     /// opened, keyed by subject and group.
     ///
@@ -134,6 +136,7 @@ impl NatsMessageBackend {
                 max_ack_pending: config.consumer_max_ack_pending,
             },
             stream_retention: parse_retention(&config.stream_retention)?,
+            stream_replicas: config.stream_replicas.max(1),
             stops: Arc::new(RwLock::new(HashMap::new())),
         })
     }
@@ -281,25 +284,44 @@ impl NatsMessageBackend {
                 name: stream_name.clone(),
                 subjects: vec![subject.to_string()],
                 retention: self.stream_retention,
+                num_replicas: self.stream_replicas,
                 ..Default::default()
             })
             .await
             .map_err(|e| SFError::DagExecutor(format!("JetStream stream create failed: {e}")))?;
-        let info = stream
-            .info()
-            .await
-            .map_err(|e| SFError::DagExecutor(format!("JetStream stream info failed: {e}")))?;
-        let actual = info.config.retention;
+        // `info()` borrows the stream; take the two values out of it in a
+        // scope so the replica update can reopen the stream afterwards.
+        let (actual, mut updated, max_message_size) = {
+            let info = stream
+                .info()
+                .await
+                .map_err(|e| SFError::DagExecutor(format!("JetStream stream info failed: {e}")))?;
+            (
+                info.config.retention,
+                info.config.clone(),
+                info.config.max_message_size,
+            )
+        };
+        // A stream created before the bus grew keeps its old replica count;
+        // `get_or_create` returns it as it is. Bring it up to the declared
+        // count here, keeping every other field the stream already carries.
+        if updated.num_replicas != self.stream_replicas {
+            updated.num_replicas = self.stream_replicas;
+            self.jetstream.update_stream(updated).await.map_err(|e| {
+                SFError::DagExecutor(format!("JetStream stream update failed: {e}"))
+            })?;
+            stream = self.jetstream.get_stream(&stream_name).await.map_err(|e| {
+                SFError::DagExecutor(format!("JetStream stream reopen failed: {e}"))
+            })?;
+        }
         if actual != self.stream_retention {
             return Err(SFError::DagExecutor(format!(
                 "JetStream stream {stream_name} retention mismatch: running {actual:?}, configured {:?}; delete and recreate the stream to change policy",
                 self.stream_retention
             )));
         }
-        let limit = Self::effective_payload_limit(
-            self.client.server_info().max_payload,
-            info.config.max_message_size,
-        );
+        let limit =
+            Self::effective_payload_limit(self.client.server_info().max_payload, max_message_size);
         Ok((stream, limit))
     }
 
@@ -650,6 +672,7 @@ impl Clone for NatsMessageBackend {
             pending_acks: Arc::clone(&self.pending_acks),
             consumer_tuning: self.consumer_tuning,
             stream_retention: self.stream_retention,
+            stream_replicas: self.stream_replicas,
             stops: Arc::clone(&self.stops),
         }
     }

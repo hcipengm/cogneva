@@ -218,6 +218,8 @@ spec:
               value: {{ printf "http://cogneva-security-gateway:%d" (int .Values.securityGateway.llmProxyPort) | quote }}
             - name: COGNEVA_GIT_PROXY_BASE
               value: {{ printf "http://cogneva-security-gateway:%d/git" (int .Values.securityGateway.llmProxyPort) | quote }}
+            - name: COGNEVA_NATS_STREAM_REPLICAS
+              value: {{ .Values.backends.nats.streamReplicas | quote }}
             # 安装器实测出的更快上游（github / gitee）；landing 克隆按它排序，
             # 从本站裸仓拿不到时才回落到远端。ConfigMap 由安装器写，缺失即按
             # 主平台优先，不阻塞启动。

@@ -217,6 +217,8 @@ spec:
               value: "http://cogneva-security-gateway:8081"
             - name: COGNEVA_GIT_PROXY_BASE
               value: "http://cogneva-security-gateway:8081/git"
+            - name: COGNEVA_NATS_STREAM_REPLICAS
+              value: "1"
             # 安装器实测出的更快上游（github / gitee），由 cogneva-git-route 提供；
             # 缺失时按主平台优先。
             - name: COGNEVA_GIT_CLONE_PREFERENCE
