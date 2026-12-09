@@ -25,7 +25,7 @@
 //!   `max(p95 × 余量, request)`。余量与卷容量回路同一条（`HEADROOM_PERCENT`），
 //!   不另立一套。
 //! - **第二种输入：被杀**。样本是「它用过多少」，被杀是「它用到的上限不够」——
-//!   后者比前者强，因为前者只在样本够（[`MIN_SAMPLES`]）时才说话，而一个反复
+//!   后者比前者强，因为前者只在样本覆盖满一个采样节拍时才说话，而一个反复
 //!   被杀、活不到一拍窗口的容器永远凑不齐样本。`lastState.terminated.reason ==
 //!   OOMKilled` 记进窗口：上限抬到被杀那一刻 Pod spec 上的上限 × 同一条余量；
 //!   同一次杀只抬一次（按 `finishedAt` 记账），写回成功才算消费掉。读不出上限
@@ -40,7 +40,7 @@
 //! 只动**已经声明了资源**的容器。没有声明的容器是有意留白的（短命 hook Job
 //! 由命名空间默认层兜底），这个回路不替它发明一份声明。
 //!
-//! 它也不动没有实测的容器：窗口里的样本少于 [`MIN_SAMPLES`] 时，读数标成
+//! 它也不动没有实测的容器：窗口里的样本的跨度不到一个采样节拍时，读数标成
 //! `seed`，写回留给下一拍。第一拍就把种子换成目标等于拿一次采样当结论。
 //!
 //! 自己人也在名单里：`cogneva-evolution` 的 Deployment 就是本进程的 Deployment。
@@ -146,12 +146,6 @@ const MEMORY_QUANTUM_BYTES: u64 = 16 * 1024 * 1024;
 // cap: fixed — 一周是这条窗口的协议值：盖住一个完整周周期，又不让旧尖峰过冬。
 // keep: 删掉这个界：已经修掉的旧尖峰还留在窗口里，继续决定今天的请求；缩短窗口则一个完整周周期都盖不住。
 const WINDOW_SECS: u64 = 7 * 24 * 60 * 60;
-
-/// 一个容器至少要有多少个样本才允许写回：一小时除以默认节拍。
-///
-/// 它不是另一个旋钮——节拍变了，样本数跟着变；一小时是「一次突发不构成结论」
-/// 的统计窗口。
-const MIN_SAMPLES: usize = (60 * 60 / DEFAULT_INTERVAL_SECS) as usize;
 
 /// 默认采样节拍（秒）。
 // cap: fixed — 五分钟一拍是这份部署的采样约定；再密只是重复读同一段窗口。
@@ -845,10 +839,12 @@ impl Window {
         }
     }
 
-    /// 这一桶的目标，样本不足 [`MIN_SAMPLES`] 时没有答案。
-    pub fn targets(&self, key: &str) -> Option<Targets> {
+    /// 这一桶的目标；样本的跨度不到一个采样节拍时没有答案——一次采样不是分布。
+    /// 节拍是部署的采样间隔（实测节拍由调用方传入），不是另一个样本条数的常量。
+    pub fn targets(&self, key: &str, interval_secs: u64) -> Option<Targets> {
         let bucket = self.entries.get(key)?;
-        if bucket.len() < MIN_SAMPLES {
+        let span = bucket.back()?.at.saturating_sub(bucket.front()?.at);
+        if span < interval_secs {
             return None;
         }
         let cpu: Vec<u64> = bucket.iter().map(|s| s.cpu_millicores).collect();
@@ -2155,6 +2151,7 @@ pub async fn round(
     readings: &WorkloadResourcesReadings,
     ns: &str,
     now: u64,
+    interval_secs: u64,
     lane_http: Option<&dyn cog_core::HttpClient>,
 ) -> Result<RoundSummary, String> {
     let workload_list: Value = serde_json::from_str(
@@ -2417,7 +2414,7 @@ pub async fn round(
             if oom.is_some() {
                 oom_answers.push((key.clone(), container.name.clone()));
             }
-            match window.targets(&key) {
+            match window.targets(&key, interval_secs) {
                 Some(mut targets) => {
                     limits_only_rise(&mut targets, &declared);
                     // 被杀过的上限不是「够不够」的估计，是一个反例：容器带着
@@ -2460,7 +2457,7 @@ pub async fn round(
                 }
                 None => {
                     // 样本还不够，但被杀过这一件事不需要样本：一个反复被杀、
-                    // 活不到 [`MIN_SAMPLES`] 个样本的容器，正是最该抬的那一个。
+                    // 活不到一个采样节拍的容器，正是最该抬的那一个。
                     // 只有上限有实测依据（那次杀），请求仍是对象上的声明。
                     if let Some(kill) = oom {
                         let mut targets = Targets {
@@ -2703,7 +2700,16 @@ pub fn spawn_workload_resources_loop(
                     }
                     let ns = namespace();
                     let now = now_unix();
-                    match round(&mut window, &readings, &ns, now, lane_http.as_deref()).await {
+                    match round(
+                        &mut window,
+                        &readings,
+                        &ns,
+                        now,
+                        interval,
+                        lane_http.as_deref(),
+                    )
+                    .await
+                    {
                         Ok(summary) => info!(
                             evaluated = summary.evaluated,
                             patched = summary.patched,
@@ -2990,11 +2996,11 @@ mod tests {
         let path = dir.path().join("window.json");
         let mut window = Window::default();
         let now = WINDOW_SECS + 1000;
-        for step in 0..MIN_SAMPLES as u64 {
+        for step in 0..12u64 {
             window.push(
                 "Deployment/a/c",
                 Sample {
-                    at: now - 100 + step,
+                    at: now - 100 + step * DEFAULT_INTERVAL_SECS,
                     cpu_millicores: 100,
                     memory_bytes: 64 * 1024 * 1024,
                 },
@@ -3003,8 +3009,10 @@ mod tests {
         }
         window.save(&path).unwrap();
         let loaded = Window::load(&path);
-        assert_eq!(loaded.samples("Deployment/a/c"), MIN_SAMPLES);
-        assert!(loaded.targets("Deployment/a/c").is_some());
+        assert_eq!(loaded.samples("Deployment/a/c"), 12);
+        assert!(loaded
+            .targets("Deployment/a/c", DEFAULT_INTERVAL_SECS)
+            .is_some());
     }
 
     /// 一次 OOM 杀之后该抬到哪：被杀那一刻的上限 × 同一条余量，量化。
@@ -3519,7 +3527,9 @@ mod tests {
     fn a_container_seen_once_is_not_a_target() {
         let mut window = Window::default();
         window.push("Deployment/a/c", sample(900, 900 * 1024 * 1024), 10);
-        assert!(window.targets("Deployment/a/c").is_none());
+        assert!(window
+            .targets("Deployment/a/c", DEFAULT_INTERVAL_SECS)
+            .is_none());
     }
 
     #[test]
