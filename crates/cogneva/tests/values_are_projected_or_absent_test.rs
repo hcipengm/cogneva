@@ -14,22 +14,6 @@
 //! `# derived:` 是同一依据的两种载体，不是第三种。没有 `derived` 或 `fixed`
 //! 就是红，并点名前几条。这是普查器本体：条数现算，不抄名单。
 
-fn is_leaf(line: &str) -> Option<&str> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('-') {
-        return None;
-    }
-    let (key, rest) = trimmed.split_once(':')?;
-    if key.is_empty() || key.contains(' ') {
-        return None;
-    }
-    let value = rest.trim();
-    if value.is_empty() {
-        return None; // a map/sequence header, not a leaf
-    }
-    Some(key)
-}
-
 /// 一个值是不是「可调的量」：数、大小或时长。名字、地址、开关与 cron 表达式是
 /// 这份清单的结构，不是旋钮；把整份配置都按「量」判，会把「这里配了哪个镜像」
 /// 和「这个界该由哪条实测导出」混成一问。

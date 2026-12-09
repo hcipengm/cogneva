@@ -188,7 +188,10 @@ pub async fn installation_token(
         .map_err(|e| format!("请求 GitHub installation token 失败: {e}"))?;
     let status = resp.status();
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = match resp.text().await {
+            Ok(body) => body,
+            Err(e) => format!("<body unreadable: {e}>"),
+        };
         let body: String = body.chars().take(300).collect();
         return Err(format!("installation token 接口返回 {status}: {body}"));
     }

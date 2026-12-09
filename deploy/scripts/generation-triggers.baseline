@@ -1,0 +1,12 @@
+# 生成任务的触发点存量底账：每行「文件<TAB>条数」，只许减。
+# 数的是创建生成任务的锚点：同一行同时出现 `INPUT_EVOLUTION_MODE` 与
+# `EVOLUTION_MODE_GENERATE_CHANGE`——一处新的锚点就是又一条产生生成的旁路。
+# 生成只有一条主路：意图进入 → 识别 → 任务行，整批交给生成器；新的触发点必须
+# 先说明它为何不是旁路，并把这一行改小/删掉后才能进树。
+# 门在 crates/cogneva/tests/the_generation_trigger_book_only_shrinks_test.rs。
+crates/cog-github/src/discovery_loop.rs	3
+crates/cog-github/src/landing.rs	1
+crates/cog-reflection/src/baseline_port.rs	1
+crates/cog-reflection/src/lib.rs	1
+crates/cog-reflection/src/mainline_deployer.rs	1
+crates/cog-reflection/src/signal_watcher.rs	1

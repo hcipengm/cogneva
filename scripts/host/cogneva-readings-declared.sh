@@ -56,7 +56,7 @@ while IFS= read -r f; do
             note) note="$val" ;;
             series) series="$val" ;;
         esac
-    done < <(head -n 40 "$f")
+    done < <(head -n 40 "$f")  # keep: 声明块按约定在文件前 40 行，其余行不是声明，原文仍在 $f，由文件本身兜住
     [ -n "$producer" ] || continue
     out="$out$producer"$'\t'"${f#"$ROOT"/}"$'\t'"$note"$'\t'"$series"$'\n'
 done < <(grep -rIl --include='*.sh' --include='*.py' -e '^# reading: producer=' \

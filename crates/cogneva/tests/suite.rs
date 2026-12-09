@@ -108,6 +108,8 @@ mod the_config_default_book_only_shrinks_test;
 mod the_progress_probe_is_one_text_test;
 #[path = "the_state_file_book_only_shrinks_test.rs"]
 mod the_state_file_book_only_shrinks_test;
+#[path = "the_generation_trigger_book_only_shrinks_test.rs"]
+mod the_generation_trigger_book_only_shrinks_test;
 #[path = "the_ui_refresh_cycle_is_one_number_in_both_trees_test.rs"]
 mod the_ui_refresh_cycle_is_one_number_in_both_trees_test;
 

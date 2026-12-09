@@ -11287,7 +11287,16 @@ impl MainlineDeployer {
                 killed,
             };
         }
-        let reason = self.job_failed_condition(name).await.unwrap_or_default();
+        let reason = match self.job_failed_condition(name).await {
+            Some(reason) => reason,
+            None => {
+                debug!(
+                    job = name,
+                    "mainline deployer: no failure condition was observed; the job's own status still says it failed"
+                );
+                String::new()
+            }
+        };
         if is_cluster_unreachable(&reason)
             || is_observation_tool_failure(&reason)
             || is_authorization_denied(&reason)
