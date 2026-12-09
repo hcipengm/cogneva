@@ -68,10 +68,6 @@ pub(crate) const MIRROR_FRESHNESS_SECS: u64 = 30;
 // cap: fixed — 熔断探测节拍；连续失败按指数退避，封顶见 suspect_backoff_secs
 // keep: 删掉这个界：熔断探测节拍；连续失败按指数退避，封顶见 suspect_backoff_secs
 const HTTPS_PROBE_INTERVAL_SECS: u64 = 60;
-/// 镜像单次响应体上限，与透传路径的缓冲约定一致。
-// cap: derived — 单次响应体预算跟随部署的容器内存声明（`workload_resources` 的实测目标）；代码只保留起始值 — crates/cog-core/src/pacing.rs::a_tail_budget_speaks_the_seed_until_a_round_is_measured_and_then_follows
-// keep: 删掉这个界：镜像单次响应体上限，与透传路径的缓冲约定一致
-const MAX_MIRROR_BODY: usize = 256 * 1024 * 1024;
 /// git 可执行文件。镜像路径只经由它跑 clone/fetch/push/show-ref。
 const DEFAULT_GIT_BIN: &str = "git";
 
@@ -315,7 +311,6 @@ impl GitTransportHealth {
 ///
 /// `Copy`：选路可能把同一个请求先后交给两条通道，逐字节相同的输入靠拷贝
 /// 保证（改了字段就只影响其中一次尝试，"降级后行为等价"也就不成立了）。
-#[derive(Clone, Copy)]
 pub(crate) struct MirrorRequest<'a> {
     /// `/git/github` 之后的剩余路径，例如 `/hcipengm/cogneva.git/info/refs`。
     pub path: &'a str,
@@ -323,7 +318,7 @@ pub(crate) struct MirrorRequest<'a> {
     /// `Git-Protocol` 头（`version=2` 时要在服务端启用 v2）。
     pub git_protocol: Option<&'a str>,
     pub is_get: bool,
-    pub body: &'a [u8],
+    pub body: axum::body::Body,
 }
 
 /// SSH 兜底镜像：网关自己当 SSH 客户端维护裸镜像，再用 smart HTTP 讲给 Pod。
@@ -488,23 +483,28 @@ impl GitTransport {
             ("git-receive-pack", true) => "application/x-git-receive-pack-advertisement",
             _ => "application/x-git-receive-pack-result",
         };
-        let mut buf = Vec::with_capacity(out.len() + 64);
-        if advertise {
-            // smart HTTP 的应答前缀：一条 `# service=...` 的 pkt-line，接一个
-            // flush-pkt，然后才是原生 git 协议流。缺了这段，git 客户端会认不出
-            // 这是 smart HTTP 而退回哑协议（然后什么都拉不到）。
-            buf.extend_from_slice(&pkt_line(&format!("# service={service}\n")));
-            buf.extend_from_slice(b"0000");
-        }
-        buf.extend_from_slice(&out);
-
+        // smart HTTP 的应答前缀：一条 `# service=...` 的 pkt-line，接一个 flush-pkt，
+        // 然后才是原生 git 协议流。前缀先发，协议流随后边读边发，整段不在内存里攒。
+        let prefix: Vec<u8> = if advertise {
+            let mut head = Vec::with_capacity(64);
+            head.extend_from_slice(&pkt_line(&format!("# service={service}\n")));
+            head.extend_from_slice(b"0000");
+            head
+        } else {
+            Vec::new()
+        };
+        use futures::StreamExt as _;
+        let stream = futures::stream::once(async move {
+            Ok::<_, axum::Error>(axum::body::Bytes::from(prefix))
+        })
+        .chain(out.into_data_stream());
         Ok(axum::response::Response::builder()
             .status(StatusCode::OK)
             .header("content-type", content_type)
             // git 客户端把 refs 广告当易失数据，上游一律这么回；少了它有些
             // 客户端版本会走缓存路径。
             .header("cache-control", "no-cache")
-            .body(axum::body::Body::from(buf))
+            .body(axum::body::Body::from_stream(stream))
             .unwrap_or_else(|_| axum::response::Response::new(axum::body::Body::empty())))
     }
 
@@ -647,9 +647,9 @@ impl GitTransport {
         dir: &Path,
         service: &str,
         advertise: bool,
-        body: &[u8],
+        body: axum::body::Body,
         git_protocol: Option<&str>,
-    ) -> Result<Vec<u8>, (StatusCode, String)> {
+    ) -> Result<axum::body::Body, (StatusCode, String)> {
         let mut cmd = tokio::process::Command::new("git");
         // `service` 是 HTTP 协议面上的名字（`git-upload-pack`），而命令行子命令
         // 不带 `git-` 前缀（`git upload-pack`）。http-backend 也是这么转的。
@@ -681,34 +681,79 @@ impl GitTransport {
         // stdin 必须**并发**写：pack 数据可能远大于管道缓冲，边写边等 stdout
         // 会在双方都写满时互锁。
         if let Some(mut stdin) = child.stdin.take() {
-            let body = body.to_vec();
+            // 请求体边到边写给 git：字节不再在内存里攒齐，也就不需要字节上限。
             tokio::spawn(async move {
-                let _ = stdin.write_all(&body).await;
+                use futures::StreamExt as _;
+                use tokio::io::AsyncWriteExt as _;
+                let mut stream = body.into_data_stream();
+                while let Some(chunk) = stream.next().await {
+                    let Ok(bytes) = chunk else { break };
+                    if stdin.write_all(&bytes).await.is_err() {
+                        break;
+                    }
+                }
                 let _ = stdin.shutdown().await;
             });
         }
-        let out = child.wait_with_output().await.map_err(|e| {
-            (
-                StatusCode::BAD_GATEWAY,
-                format!("等待 git {subcommand} 失败: {e}"),
-            )
-        })?;
-        if !out.status.success() {
-            return Err((
-                StatusCode::BAD_GATEWAY,
-                format!(
-                    "git {subcommand} 退出异常: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
+        // 收包的应答很小，而且只有它跑完之后才能把新 ref 传到上游：这一支等它
+        // 结束再返回，顺序就是「先收下、再传播、再应答」。取包那一支才是大流量，
+        // 它边读边发，不攒、不设字节上限。
+        if service == "git-receive-pack" && !advertise {
+            let out = child.wait_with_output().await.map_err(|e| {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    format!("等待 git {subcommand} 失败: {e}"),
+                )
+            })?;
+            if !out.status.success() {
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    format!(
+                        "git {subcommand} 退出异常: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ),
+                ));
+            }
+            return Ok(axum::body::Body::from(out.stdout));
+        }
+        let stdout = child.stdout.take().ok_or((
+            StatusCode::BAD_GATEWAY,
+            "git stdout 未接管".to_string(),
+        ))?;
+        let stderr = child.stderr.take();
+        // 流式响应先于退出码发出：失败不再能改状态码，只能把原因记进日志；客户端
+        // 收到的是被截断的流，git 会把它读成一次失败的传输。
+        tokio::spawn(async move {
+            let status = child.wait().await;
+            let mut reason = String::new();
+            if let Some(mut err) = stderr {
+                use tokio::io::AsyncReadExt as _;
+                let mut buf = Vec::new();
+                let _ = err.read_to_end(&mut buf).await;
+                reason = String::from_utf8_lossy(&buf).trim().to_string();
+            }
+            match status {
+                Ok(s) if s.success() => {}
+                other => tracing::warn!(
+                    status = ?other,
+                    error = %reason,
+                    "镜像 git 进程异常退出（响应已在流式发送）"
                 ),
-            ));
-        }
-        if out.stdout.len() > MAX_MIRROR_BODY {
-            return Err((
-                StatusCode::PAYLOAD_TOO_LARGE,
-                format!("镜像应答超过 {} 字节上限", MAX_MIRROR_BODY),
-            ));
-        }
-        Ok(out.stdout)
+            }
+        });
+        let stream = futures::stream::try_unfold(stdout, |mut out| async move {
+            use tokio::io::AsyncReadExt as _;
+            let mut buf = vec![0u8; 64 * 1024];
+            match out.read(&mut buf).await {
+                Ok(0) => Ok::<_, std::io::Error>(None),
+                Ok(n) => {
+                    buf.truncate(n);
+                    Ok(Some((axum::body::Bytes::from(buf), out)))
+                }
+                Err(e) => Err(e),
+            }
+        });
+        Ok(axum::body::Body::from_stream(stream))
     }
 }
 
@@ -1601,15 +1646,12 @@ mod tests {
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
         let is_get = req.method() == axum::http::Method::GET;
-        let body = axum::body::to_bytes(req.into_body(), MAX_MIRROR_BODY)
-            .await
-            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
         t.serve(MirrorRequest {
             path: &path,
             query: query.as_deref(),
             git_protocol: git_protocol.as_deref(),
             is_get,
-            body: &body,
+            body: req.into_body(),
         })
         .await
     }
@@ -2306,7 +2348,7 @@ mod tests {
                 query: Some("service=git-upload-pack"),
                 git_protocol: None,
                 is_get: true,
-                body: &[],
+                body: axum::body::Body::empty(),
             })
             .await
             .expect_err("路径穿越必须被拒");

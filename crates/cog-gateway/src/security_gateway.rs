@@ -10292,12 +10292,12 @@ async fn git_forward(
     // 熔断窗一起推开。
     let adaptive =
         matches!(platform, CodePlatform::GitHub) && state.git_transport.fallback_available();
-    let mirror = adaptive.then(|| crate::git_mirror::MirrorRequest {
+    let mut mirror = adaptive.then(|| crate::git_mirror::MirrorRequest {
         path: &upstream_path,
         query: query.as_deref(),
         git_protocol: git_protocol.as_deref(),
         is_get,
-        body: &body,
+        body: axum::body::Body::from(body.clone()),
     });
 
     // installation token 同样可作 git HTTPS 密码（x-access-token），App 与 PAT 双通道通用。
@@ -10311,7 +10311,7 @@ async fn git_forward(
             // **没 token 不等于没通道**：SSH 兜底用的是网关自己的部署密钥，与
             // 平台 token 无关。先看兜底能不能接，能接就不报"未配置凭证"——那会把
             // 一台只配了 SSH 的机器上本来通的链路说成断的。
-            if let Some(m) = mirror {
+            if let Some(m) = mirror.take() {
                 tracing::warn!("{name} 未配置平台 token，本次 git 请求改走 SSH 兜底镜像");
                 return state.git_transport.serve(m).await;
             }
@@ -10360,7 +10360,7 @@ async fn git_forward(
     // 首选是 SSH 时先走镜像：受限网络下它是稳态通道，而不是"HTTPS 挂了才启用"的
     // 兜底。失败仍按同一个结论回落 HTTPS——回落次序也是判据给出的，不是写死的。
     if ssh_first {
-        if let Some(m) = mirror {
+        if let Some(m) = mirror.take() {
             match state.git_transport.serve(m).await {
                 Ok(resp) => return Ok(resp),
                 Err((status, msg)) => tracing::warn!(
@@ -10374,7 +10374,7 @@ async fn git_forward(
 
     // 嫌疑窗内不必再试一次已知会挂的通道：直接交给兜底，省掉一次注定超时的等待。
     if adaptive && !ssh_first && !state.git_transport.health().https_available() {
-        if let Some(m) = mirror {
+        if let Some(m) = mirror.take() {
             return state.git_transport.serve(m).await;
         }
     }
@@ -10415,7 +10415,7 @@ async fn git_forward(
             // 本轮已经先试过 SSH（首选就是它）且它刚失败：再试一次同一条通道
             // 只是把同一个失败再付一遍成本，不产生新信息。
             if !ssh_first {
-                if let Some(m) = mirror {
+                if let Some(m) = mirror.take() {
                     tracing::warn!(reason = %why, "本次 git 请求改走 SSH 兜底镜像");
                     return state.git_transport.serve(m).await;
                 }
