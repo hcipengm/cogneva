@@ -32,7 +32,6 @@ async fn a_task_definition_rebuilds_from_the_stream() {
             max_retries INTEGER NOT NULL DEFAULT 0,
             declared_duration_seconds BIGINT NOT NULL DEFAULT 0,
             is_executable BOOLEAN NOT NULL DEFAULT TRUE,
-            acceptance TEXT[] NOT NULL DEFAULT '{}',
             blocked_by TEXT[] NOT NULL DEFAULT '{}',
             agent_id TEXT, goal_id TEXT, parent_task_id TEXT, sink_task_id TEXT,
             face_id TEXT, venue TEXT, owner_unit TEXT, bound_by_handover_id TEXT,
@@ -96,16 +95,10 @@ async fn a_task_definition_rebuilds_from_the_stream() {
         .expect("the stream rebuilds the table");
     assert_eq!(written, 1, "一版定义应当重建出一行");
 
-    let row: (
-        String,
-        i64,
-        String,
-        String,
-        String,
-        Vec<String>,
-        Option<String>,
-    ) = sqlx::query_as(
-        "SELECT task_id, rev, workspace_id, kind, input, acceptance, goal_id \
+    // 终止条件早先是 `acceptance` 数组，145 把它并进了 `terminal` 这一格：重建落的是
+    // 下面那一句（写入端的列清单），断言读同一个来源。
+    let row: (String, i64, String, String, String, String, Option<String>) = sqlx::query_as(
+        "SELECT task_id, rev, workspace_id, kind, input, terminal, goal_id \
                FROM task_defined",
     )
     .fetch_one(&pool)
@@ -120,6 +113,6 @@ async fn a_task_definition_rebuilds_from_the_stream() {
         "输入没有逐字回来：{}",
         row.4
     );
-    assert_eq!(row.5, vec!["那一处不再出现".to_string()]);
+    assert_eq!(row.5, "那一处不再出现");
     assert_eq!(row.6.as_deref(), Some("goal-1"));
 }
