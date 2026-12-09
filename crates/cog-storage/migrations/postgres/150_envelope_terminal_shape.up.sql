@@ -10,12 +10,26 @@ ALTER TABLE cogneva_event
 
 -- 回填：agent_id 取 actor；task_id 取旧主体为 task 的那些行（其余是内容身份，留在载荷里）；
 -- session 取 session_id；workspace 取载荷里的 workspace_id（定义事实与员工注册带的那一格）。
-UPDATE cogneva_event SET agent_id = actor WHERE agent_id IS NULL;
-UPDATE cogneva_event SET agent_id = 'unknown' WHERE agent_id IS NULL OR agent_id = '';
-UPDATE cogneva_event
-   SET task_id = subject_id
- WHERE task_id IS NULL AND subject_kind = 'task';
-UPDATE cogneva_event SET session = session_id WHERE session IS NULL;
+-- 这几句把旧列的值搬进新列；在**已经到终态**的库上重放这一份时，旧列已经被这份
+-- 迁移自己删掉了，搬的源不存在。按列在不在分开跑：终态库里这一整段没有对象可搬。
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_name = 'cogneva_event' AND column_name = 'actor') THEN
+        UPDATE cogneva_event SET agent_id = actor WHERE agent_id IS NULL;
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_name = 'cogneva_event' AND column_name = 'subject_id') THEN
+        UPDATE cogneva_event
+           SET task_id = subject_id
+         WHERE task_id IS NULL AND subject_kind = 'task';
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+                WHERE table_name = 'cogneva_event' AND column_name = 'session_id') THEN
+        UPDATE cogneva_event SET session = session_id WHERE session IS NULL;
+    END IF;
+    UPDATE cogneva_event SET agent_id = 'unknown' WHERE agent_id IS NULL OR agent_id = '';
+END $$;
 UPDATE cogneva_event
    SET workspace = NULLIF(attributes::jsonb ->> 'workspace_id', '')
  WHERE workspace IS NULL
