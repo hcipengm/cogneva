@@ -2765,11 +2765,11 @@ pub async fn is_git_workdir(workdir: &Path) -> bool {
 /// the host; the GitOps puller already reads its history. It is a path in the
 /// cluster and an upstream URL elsewhere, so only an absolute path that looks
 /// like a repository qualifies as a clone source.
-const ENV_GITOPS_REPO: &str = "COGNEVA_GITOPS_REPO_URL";
+// 名字只在 cog-core 的 env 声明里拼一次（见那个常量）。
 const ROUTE_SEED: &str = "seed";
 
 fn local_seed_repo() -> Option<std::path::PathBuf> {
-    let raw = std::env::var(ENV_GITOPS_REPO).ok()?;
+    let raw = std::env::var(cog_core::env::GITOPS_REPO_URL).ok()?;
     let raw = raw.trim();
     if raw.is_empty() {
         return None;

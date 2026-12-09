@@ -115,6 +115,13 @@ pub const BACKUP_PACKAGE_KEY: &str = "COGNEVA_BACKUP_PACKAGE_KEY";
 /// one process on a fresh server, the other on one holding nothing.
 pub const REDIS_URL: &str = "COGNEVA_REDIS_URL";
 
+/// 逗号分隔的哨兵地址（`host:port`）。配了它，redis 客户端每次建连都先问哨兵
+/// 谁是主；名字只在这里拼一次，两个消费者（存储面与流面）读同一个常量。
+pub const REDIS_SENTINELS: &str = "COGNEVA_REDIS_SENTINELS";
+
+/// 哨兵表里给这个集群的主起的名字（默认 `cogneva-master`）。
+pub const REDIS_MASTER_NAME: &str = "COGNEVA_REDIS_MASTER_NAME";
+
 /// How often the gateway refreshes a contributor's OAuth token, and how close to
 /// expiry it starts.
 ///
