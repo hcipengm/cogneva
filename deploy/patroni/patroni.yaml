@@ -184,3 +184,15 @@ spec:
         accessModes: ["ReadWriteOnce"]
         storageClassName: local-path-hot
         resources: {requests: {storage: 10Gi}}
+---
+# External access for clients that do not live in the cluster: the chart's
+# postgres Service is repointed at the same primary by the cutover, and this
+# NodePort keeps the port those clients already use.
+apiVersion: v1
+kind: Service
+metadata: {name: postgres-nodeport, namespace: cogneva}
+spec:
+  type: NodePort
+  selector: {application: patroni, cluster-name: cogneva-pg2, role: primary}
+  ports:
+    - {name: postgres, port: 5432, targetPort: 5432, nodePort: 30432}
