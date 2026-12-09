@@ -1151,6 +1151,30 @@ sandboxExecutor:
   # why: The executor's one outward face: it holds no credentials, so its readings are all it publishes. An
   # why: address.
   metricsPort: 9090
+  # **承载量，不是拓扑。** 每副副本一块自己的卷（StatefulSet 的 volumeClaimTemplate），
+  # 客户端按 agent 把一条 lane 钉在一副副本上，所以「谁持有这棵树」由 lane 的归属回答，
+  # 不再由「只有一个副本」回答。加一副 = 多一块卷、多一份内存界、多一条编译队；副本之间
+  # 不共享状态，任何一副都能删了重来。执行器总承载量 = 每副副本的并发 × 这个数：每副的
+  # 并发由 `lane_sizing` 按内存界与磁盘界实测导出，这个数由队导出——workload-resources
+  # 回路问每副副本的 `GET /lane`，按「在跑 + 在等」除以单副位子数改 `spec.replicas`
+  # （对象的 `replica-policy: queue` 就是这条律的标记）。所以这份值是**安装时的种子**，
+  # 不是天花板：第一拍读到队之后，它由队回答。
+  # tunable:
+  # why: The number of executor replicas carries the sandbox's capacity, not its topology: each replica owns
+  # why: its own claim and a lane is pinned to one replica, so a second copy adds slots rather than splitting
+  # why: "who owns this worktree". The workload-resources loop asks every Ready executor pod for its own `GET
+  # why: /lane` -- how many lane slots it has, who holds them, who is waiting -- divides the lanes held plus
+  # why: the lanes waiting by the largest per-replica slot count any of them reported, and patches
+  # why: `spec.replicas` on the StatefulSet carrying `cogneva.io/replica-policy: queue`. Growth is immediate;
+  # why: a shrink is one replica per round, because taking four back the moment a burst ends turns every
+  # why: burst into a roll. The floor is one replica -- zero is this surface switched off, which
+  # why: `sandboxExecutor.enabled` owns. A round in which no replica answers has no target: the reading keeps
+  # why: the count in place under `source=seed`, and `cogneva_workload_replica_lane_readings` says how many
+  # why: replicas answered, so "nobody answered" and "nobody is waiting" are two different numbers on the
+  # why: page. This value is what the install starts from; from the first round on it follows the queue.
+  # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=REPLICAS_METRIC label=source cadence=periodic
+  # proof: file=crates/cog-reflection/src/workload_resources.rs test=a_workload_replicas_follow_the_executor_queue beat=the_replica_beat_counts_even_when_the_node_count_does_not_move evidence=replica_evaluations
+  replicas: 1
   # 每副副本的卷：自有裸仓库 + 每任务工作树 + 共享 CARGO_TARGET_DIR，
   # 与进化侧卷物理分离，互不共享工作树。卷名 `<sandbox-data>-<sts 名>-<序号>`。
   # tunable:
