@@ -186,32 +186,6 @@ backup:
   # 而按 schedule 字面值做的任何核对都看不出这条漂移。备份的时点是我们自己定义的
   # 运维约定，就该由这里定，不该被"这台机器现在几点"改写。
   timeZone: "Etc/UTC"
-  # 保留最新 N 份，更老的落盘即删。
-  # tunable:
-  # why: How many packages the volume keeps. Every backup run recomputes it from the volume's capacity
-  # why: (statvfs) divided by the measured sizes of the packages already on it, newest first; the newest
-  # why: package is kept even when it alone exceeds the volume. The declared 7 is only the seed for a run
-  # why: that cannot measure -- no package yet, or a volume that will not answer. The number the run actually
-  # why: used is written to its ledger row as `keep_target`, beside `kept`, and the backup-runs loop
-  # why: publishes that pair as `BACKUP_RUN_READINGS{readout="keep_target"}` and `{readout="kept"}`, so the
-  # why: value in force and the pass that used it are both readable.
-  # published: owner=crates/cogneva/src/backup.rs file=crates/cog-orchestrator/src/backup_runs.rs metric=BACKUP_RUN_READINGS label=readout cadence=periodic
-  # proof: file=crates/cogneva/src/backup.rs test=the_keep_count_follows_the_volume_and_the_measured_package_size beat=the_keep_beat_is_the_newest_run_finishing_even_when_the_count_stands evidence=latest_finish_age_seconds
-  keepCount: 7
-  # 一次运行最久能在账上「开着」，秒。它**不再杀任何东西**：容器的死活由存活探针
-  # 按进度文件判（一步都不推进超过窗口才判死），这个数只写进账本那一行
-  # （`backup_runs.run_deadline_seconds`），让「这一行没人收尾」有一个可判的时刻——
-  # 一行开着的记录如果有人被杀，只有它自己被开出来时的那个数判得了。
-  # 一小时的界比实测的几十秒高一个数量级，落在里面的是正常运行。
-  # tunable:
-  # why: A bookkeeping horizon, not a bound on anything: the container's liveness is judged by its progress
-  # why: probe, and this number is written into the row it opens so a row left open by a killed run can later
-  # why: be concluded abandoned. Each row carries the number it was opened under, so a conclusion about
-  # why: yesterday is judged by yesterday's agreement rather than by today's setting. It is also an operand
-  # why: of the static 26-hour alert bound (schedule + startingDeadlineSeconds + this allowance), computed
-  # why: from the chart at render time; a value that moved at runtime would silently decouple those rules
-  # why: from the runs they watch.
-  runDeadlineSeconds: 3600
   # 一个周期错过了多久还算数（秒）：控制器在错过起点后这段时间内仍会补跑一次，
   # 更早就直接放弃。两个 CronJob 读同一个数——它们错过的原因是同一类（节点忙、
   # Pod 排不上、前一次还没结束），一边宽一边窄只会让两种作业的漏跑时机不同。

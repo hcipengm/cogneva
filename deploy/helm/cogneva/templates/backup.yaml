@@ -143,14 +143,6 @@ spec:
                 # 快照 API 只在 Qdrant REST 端口（6333），gRPC（6334）没有。
                 - name: COGNEVA_QDRANT_HTTP_URL
                   value: {{ printf "http://qdrant.%s.svc.cluster.local:%d" (include "cogneva.namespace" .) (int .Values.backends.qdrant.port) | quote }}
-                - name: COGNEVA_BACKUP_KEEP
-                  value: {{ .Values.backup.keepCount | quote }}
-                # 这个数**不杀任何东西**：容器的死活由上面的存活探针按进度文件判。
-                # 它只被写进账本那一行，让「这一行开着、但没人收尾」有一个可判的
-                # 时刻——一行开着的记录如果有人被杀，只有它自己被开出来时的那个数
-                # 判得了，用今天的旋钮去判昨天那一次是两回事。
-                - name: COGNEVA_BACKUP_RUN_DEADLINE_SECONDS
-                  value: {{ .Values.backup.runDeadlineSeconds | quote }}
                 {{- with .Values.backup.packageKeySecret.name }}
                 # 包级加密的口令。Secret 由操作者带外写入：chart 生成的口令与密文
                 # 同机，那就不叫「不落在同一台机器上」。空 = 不注入，走明文分支。
