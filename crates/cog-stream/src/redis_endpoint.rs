@@ -104,7 +104,9 @@ async fn lookup_master(sentinels: &[String], master: &str) -> redis::RedisResult
                 continue;
             }
         };
-        match client.get_multiplexed_async_connection().await {
+        match crate::redis::connect_with(&client, cog_core::config::RedisConnectBudget::from_env())
+            .await
+        {
             Ok(mut connection) => {
                 let answer: redis::RedisResult<(String, u16)> = redis::cmd("SENTINEL")
                     .arg("GET-MASTER-ADDR-BY-NAME")

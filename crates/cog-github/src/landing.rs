@@ -2756,9 +2756,14 @@ fn is_push_race(stderr: &str) -> bool {
     s.contains("non-fast-forward") || s.contains("fetch first") || s.contains("stale info")
 }
 
+/// The directory that marks a working copy: two readers below check for it
+/// (a seed candidate and a clone target), and a second spelling of it would let
+/// one of them drift without the other turning red.
+const GIT_DIR: &str = ".git";
+
 /// True when `workdir` looks like a usable git working copy.
 pub async fn is_git_workdir(workdir: &Path) -> bool {
-    workdir.join(".git").exists()
+    workdir.join(GIT_DIR).exists()
 }
 
 /// `COGNEVA_GITOPS_REPO_URL` names the bare repository the bootstrap seeds on
@@ -2779,7 +2784,7 @@ fn local_seed_repo() -> Option<std::path::PathBuf> {
         return None;
     }
     let bare = path.join("HEAD").exists() && path.join("objects").is_dir();
-    let work = path.join(".git").is_dir();
+    let work = path.join(GIT_DIR).is_dir();
     (bare || work).then(|| path.to_path_buf())
 }
 
