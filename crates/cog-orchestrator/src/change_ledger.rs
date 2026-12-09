@@ -6107,7 +6107,7 @@ async fn dispatch_pass(
                 // it says it is.
                 let mut placed = false;
                 for batch in batches.iter_mut() {
-                    if batch.offer(row, generation, rows_per_batch) {
+                    if batch.offer(row, generation, usize::MAX) {
                         placed = true;
                         break;
                     }
