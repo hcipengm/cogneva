@@ -140,16 +140,19 @@ async fn one_call_writes_one_row_with_the_envelope_readers_select_by() {
     let store = LlmCallEventStore::new(scratch.pool.clone(), "probe-deployment");
     store.append(&call("call-1")).await.expect("append");
 
+    // 调用身份在信封的幂等键上（= call_id）；人写在 agent_id 列。旧列
+    // `subject_id` 已随信封收敛退役。
     let row = sqlx::query(
-        "SELECT kind, subject_id, writer, idempotency_key, attributes
-           FROM cogneva_event WHERE subject_id = 'call-1'",
+        "SELECT kind, agent_id, task_id, writer, idempotency_key, attributes
+           FROM cogneva_event WHERE idempotency_key = 'call-1'",
     )
     .fetch_one(&scratch.pool)
     .await
     .expect("the row is there");
     use sqlx::Row;
     assert_eq!(row.get::<String, _>("kind"), "llm_call");
-    assert_eq!(row.get::<String, _>("subject_id"), "call-1");
+    assert_eq!(row.get::<String, _>("idempotency_key"), "call-1");
+    assert_eq!(row.get::<String, _>("agent_id"), "probe-actor");
     assert_eq!(row.get::<String, _>("writer"), "probe-deployment");
     assert_eq!(
         row.get::<String, _>("idempotency_key"),
@@ -160,7 +163,12 @@ async fn one_call_writes_one_row_with_the_envelope_readers_select_by() {
         .expect("attributes has to parse as an object, not as a string holding JSON");
     assert_eq!(payload["model"], "probe-model");
     assert_eq!(payload["input_tokens"], 10);
-    assert_eq!(payload["task_id"], "task-1");
+    // 活（task）是信封的列，不进载荷字节。
+    assert_eq!(
+        row.get::<Option<String>, _>("task_id").as_deref(),
+        Some("task-1"),
+        "the task belongs to the envelope, not the payload"
+    );
     scratch.done().await;
 }
 
@@ -304,16 +312,13 @@ async fn a_gap_left_by_an_interrupted_run_is_not_skipped_by_the_seed() {
             .fetch_one(&scratch.pool)
             .await
             .expect("the newest row");
-    sqlx::query(
-        "INSERT INTO cogneva_event (event_id, kind, step, payload_version, agent_id,
-                                    idempotency_key, writer, attributes)
-         VALUES ('live-event', 'llm_call', 'land', 1, 'a', 'row:' || $1::text,
-                 'gateway', '{}')",
-    )
-    .bind(tail_id)
-    .execute(&scratch.pool)
-    .await
-    .expect("the tail row's event, as the live landing would write it");
+    // 最后一行由实时写口落了事件：走与实时落账同一张嘴（含身份槽），而不是
+    // 直接往事件表插一行——后一种写法绕过了 `cogneva_event_identity`，
+    // 回填那一侧就认不出这行已经写过，重放会写出第二条事实。
+    let live = LlmCallEventStore::new(scratch.pool.clone(), "gateway");
+    live.append(&call(&format!("row:{tail_id}")))
+        .await
+        .expect("the tail row's event, as the live landing would write it");
 
     sqlx::query("DELETE FROM usage_backfill_progress")
         .execute(&scratch.pool)
