@@ -14,6 +14,8 @@
 //!   cargo test -p cog-storage --test round_events -- --ignored
 //! ```
 
+mod common;
+
 use chrono::Utc;
 use sqlx::PgPool;
 
@@ -35,39 +37,24 @@ impl Scratch {
         .await;
         let pool =
             cog_test_support::schema_pool_with(&cog_test_support::database_url(), &schema, 2).await;
-        // 与真表同形状的最小列集：写入口点的是这些列，少一列就不是同一个问题。
-        sqlx::query(
-            "CREATE TABLE cogneva_event (
-                 event_id        TEXT PRIMARY KEY,
-                 at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                 kind            TEXT NOT NULL,
-                 subject_kind    TEXT NOT NULL,
-                 subject_id      TEXT NOT NULL,
-                 unit_of_work    TEXT NOT NULL,
-                 step            TEXT NOT NULL,
-                 outcome         TEXT NOT NULL,
-                 attempt         INTEGER NOT NULL DEFAULT 1,
-                 idempotency_key TEXT NOT NULL,
-                 causation_id    TEXT,
-                 batch_id        TEXT,
-                 session_id      TEXT,
-                 recorded_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                 actor           TEXT NOT NULL,
-                 writer          TEXT NOT NULL,
-                 scope           TEXT NOT NULL,
-                 payload_version INTEGER NOT NULL DEFAULT 1,
-                 attributes      TEXT NOT NULL,
-                 -- 与真表同几条生成列（迁移 124、128）：读取方按列取这几格，夹具里
-                 -- 没有它们，读的就不是同一个问题——2026-11-22 实测这一处夹具先红了。
-                 ledger_rev      TEXT GENERATED ALWAYS AS (attributes::jsonb ->> 'ledger_rev') STORED,
-                 code_rev        TEXT GENERATED ALWAYS AS (attributes::jsonb ->> 'code_rev') STORED,
-                 round_batch     TEXT GENERATED ALWAYS AS (attributes::jsonb ->> 'batch') STORED,
-                 UNIQUE (writer, idempotency_key)
-             )",
+        // 事件表的整条迁移链：手搭一份「最小列集」会在下一次信封 / 分区迁移之后
+        // 悄悄与真表分叉（2026-12-09 就是如此——旧列还在、新列没有，写入口直接报
+        // 缺列）。用迁移本身建表，夹具与真表同源。
+        common::apply_migration_files(
+            &pool,
+            &[
+                "117_event_stream.up.sql",
+                "119_event_payload_is_json.up.sql",
+                "124_event_payload_query_columns.up.sql",
+                "128_event_round_batch_is_text.up.sql",
+                "129_event_envelope_position.up.sql",
+                "130_event_session_id.up.sql",
+                "143_event_attribute_columns.up.sql",
+                "150_envelope_terminal_shape.up.sql",
+                "151_event_stream_partitioned.up.sql",
+            ],
         )
-        .execute(&pool)
-        .await
-        .expect("the event table must be creatable");
+        .await;
         Self { pool, schema }
     }
 

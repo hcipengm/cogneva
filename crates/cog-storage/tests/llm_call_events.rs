@@ -17,6 +17,8 @@
 //!   cargo test -p cog-storage --test llm_call_events -- --ignored
 //! ```
 
+mod common;
+
 use chrono::Utc;
 use sqlx::PgPool;
 
@@ -38,34 +40,23 @@ impl Scratch {
         .await;
         let pool =
             cog_test_support::schema_pool_with(&cog_test_support::database_url(), &schema, 2).await;
-        // 与真表同形状的最小列集：写入口点的是这些列，少一列就不是同一个问题。
-        sqlx::query(
-            "CREATE TABLE cogneva_event (
-                 event_id        TEXT PRIMARY KEY,
-                 at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                 recorded_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                 kind            TEXT NOT NULL,
-                 subject_kind    TEXT NOT NULL,
-                 subject_id      TEXT NOT NULL,
-                 unit_of_work    TEXT NOT NULL,
-                 step            TEXT NOT NULL,
-                 outcome         TEXT NOT NULL,
-                 attempt         INTEGER NOT NULL DEFAULT 1,
-                 idempotency_key TEXT NOT NULL,
-                 causation_id    TEXT,
-                 batch_id        TEXT,
-                 session_id      TEXT,
-                 actor           TEXT NOT NULL,
-                 writer          TEXT NOT NULL,
-                 scope           TEXT NOT NULL,
-                 payload_version INTEGER NOT NULL DEFAULT 1,
-                 attributes      TEXT NOT NULL,
-                 UNIQUE (writer, idempotency_key)
-             )",
+        // 事件表按迁移链建：手搭最小列集会在下一次信封 / 分区迁移之后与真表分叉
+        // （2026-12-09：旧列还在、新列没有，写入口报缺列）。
+        common::apply_migration_files(
+            &pool,
+            &[
+                "117_event_stream.up.sql",
+                "119_event_payload_is_json.up.sql",
+                "124_event_payload_query_columns.up.sql",
+                "128_event_round_batch_is_text.up.sql",
+                "129_event_envelope_position.up.sql",
+                "130_event_session_id.up.sql",
+                "143_event_attribute_columns.up.sql",
+                "150_envelope_terminal_shape.up.sql",
+                "151_event_stream_partitioned.up.sql",
+            ],
         )
-        .execute(&pool)
-        .await
-        .expect("the event table must be creatable");
+        .await;
         // 回填读的是账本那张表：它要与真表同形状的那些列。
         sqlx::query(
             "CREATE TABLE gateway_llm_usage (
@@ -81,7 +72,12 @@ impl Scratch {
                  tokens_output  BIGINT NOT NULL DEFAULT 0,
                  tokens_cached  BIGINT NOT NULL DEFAULT 0,
                  task_id        TEXT,
-                 owner_id       TEXT
+                 owner_id       TEXT,
+                 -- 132–135 的列：用量行写出时这几格也在，夹具缺了就是另一个问题。
+                 finish_reason  TEXT,
+                 ttft_ms        BIGINT,
+                 prompt_manifest TEXT,
+                 prompt_dropped BIGINT
              )",
         )
         .execute(&pool)
