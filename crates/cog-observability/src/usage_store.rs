@@ -1310,7 +1310,7 @@ impl LlmUsageStore {
                    LEFT JOIN LATERAL (
                         SELECT NULLIF(x.person, '') AS person
                           FROM task_attempt x
-                         WHERE x.task_id = (e.task_id)
+                         WHERE x.task_id = COALESCE(e.task_id, e.payload_task_id)
                            AND x.started_at IS NOT NULL
                            AND e.at >= x.started_at
                            AND (x.ended_at IS NULL OR e.at <= x.ended_at)
@@ -1371,7 +1371,7 @@ impl LlmUsageStore {
                    LEFT JOIN LATERAL (
                         SELECT NULLIF(x.person, '') AS person, x.role AS role
                           FROM task_attempt x
-                         WHERE x.task_id = (e.task_id)
+                         WHERE x.task_id = COALESCE(e.task_id, e.payload_task_id)
                            AND x.started_at IS NOT NULL
                            AND e.at >= x.started_at
                            AND (x.ended_at IS NULL OR e.at <= x.ended_at)
