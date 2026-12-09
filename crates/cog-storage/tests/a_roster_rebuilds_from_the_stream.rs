@@ -28,8 +28,13 @@ async fn the_roster_rebuilds_from_the_employee_facts() {
             "117_event_stream.up.sql",
             "119_event_payload_is_json.up.sql",
             "123_projection_snapshots.up.sql",
+            "124_event_payload_query_columns.up.sql",
+            "128_event_round_batch_is_text.up.sql",
             "129_event_envelope_position.up.sql",
             "130_event_session_id.up.sql",
+            "143_event_attribute_columns.up.sql",
+            "150_envelope_terminal_shape.up.sql",
+            "151_event_stream_partitioned.up.sql",
         ],
     )
     .await;
