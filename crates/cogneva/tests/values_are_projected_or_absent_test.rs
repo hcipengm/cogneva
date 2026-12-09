@@ -2,10 +2,11 @@
 //!
 //! 手填的叶子是一个人拍的数（override），既不是 `derived`（导出）也不是协议/地址/
 //! 结构的约定；它把硬编码挪进 YAML，读的人看不见它从哪来。所以这张表按「默认删」
-//! 判：每个叶子必须在同一行或紧挨着的上一行写下它的来源
+//! 判：每个叶子必须在同一行或紧挨着的上一行写下它的来源，两种合法形态之一
 //!
 //! ```text
 //! # derived: <已发布读数名> — <换输入就变值的测试>
+//! # fixed: <哪一条协议/地址/结构约定> — <谁读它>
 //! ```
 //!
 //! 没有这一行就是红，并点名前几条。这是普查器本体：条数现算，不抄名单。
@@ -32,10 +33,10 @@ pub fn untagged_leaves(text: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     for (index, line) in lines.iter().enumerate() {
         let Some(key) = is_leaf(line) else { continue };
-        let same = line.contains("# derived:");
+        let same = line.contains("# derived:") || line.contains("# fixed:");
         let previous = if index > 0 {
             let prev = lines[index - 1].trim();
-            prev.starts_with('#') && prev.contains("derived:")
+            prev.starts_with('#') && (prev.contains("derived:") || prev.contains("fixed:"))
         } else {
             false
         };
