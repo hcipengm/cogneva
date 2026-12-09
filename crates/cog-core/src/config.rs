@@ -138,6 +138,11 @@ pub struct NatsConfig {
     /// deployment (the NATS cluster's size); a single-node bus stays at 1, and
     /// the 3-node server-site cluster is declared at 3. Streams already on the
     /// bus are updated in place when this differs from what they carry.
+    ///
+    /// Zero is the sentinel for "this deployment did not say": the reader
+    /// (the NATS backend's `max(1)`) resolves it to one replica, which is what
+    /// a single-node bus carries. A literal one here would be a size this type
+    /// invented rather than one the deployment declared.
     pub stream_replicas: usize,
 }
 
@@ -173,7 +178,8 @@ impl Default for NatsConfig {
             consumer_max_deliver: nats_max_deliver().get(),
             consumer_max_ack_pending: nats_max_ack_pending().get(),
             stream_retention: "workqueue".into(),
-            stream_replicas: 1,
+            // 0 = 未写；消费端按单节点总线回退到 1。
+            stream_replicas: 0,
         }
     }
 }
