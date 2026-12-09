@@ -31,8 +31,8 @@ pub struct RoundEventStore {
 /// 而这一族的身份本来就没进载荷——它由写入口放在键上。
 const CURRENT_SQL: &str = "\
 SELECT o.idempotency_key AS round, \
-       o.attributes::jsonb ->> 'ledger_rev' AS ledger_rev, \
-       o.attributes::jsonb ->> 'code_rev' AS code_rev, \
+       o.ledger_rev AS ledger_rev, \
+       o.code_rev AS code_rev, \
        o.round_batch AS batch, \
        o.agent_id AS actor \
   FROM cogneva_event o \

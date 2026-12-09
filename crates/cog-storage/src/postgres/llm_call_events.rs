@@ -169,7 +169,7 @@ impl LlmCallEventStore {
     pub async fn calls_in_batch(&self, batch_id: &str) -> SFResult<Vec<cog_core::LlmCall>> {
         const SQL: &str = "\
 SELECT idempotency_key, agent_id AS actor, attributes, at FROM cogneva_event \
- WHERE kind = 'llm_call' AND attributes::jsonb ->> 'batch_id' = $1 \
+ WHERE kind = 'llm_call' AND llm_batch_id = $1 \
  ORDER BY at, event_id";
         let rows = sqlx::query(SQL)
             .bind(batch_id)

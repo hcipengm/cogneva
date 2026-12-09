@@ -256,6 +256,8 @@ live_check db 'Live-DB stream: task_definition_carries_the_five_cells' cargo tes
 live_check db 'Live-DB stream: a_redaction_reads_back_from_the_stream' cargo test -p cog-storage --test a_redaction_reads_back_from_the_stream -- --ignored
 live_check db 'Live-DB stream: a_conversation_rebuilds_from_the_stream' cargo test -p cog-storage --test a_conversation_rebuilds_from_the_stream -- --ignored
 live_check db 'Live-DB stream: a_chat_session_rebuilds_from_the_stream' cargo test -p cog-storage --test a_chat_session_rebuilds_from_the_stream -- --ignored
+live_check db 'Live-DB claim ages: the_inflight_ages_read_back' cargo test -p cog-storage --test the_inflight_ages_read_back -- --ignored
+live_check db 'Live-DB exposure: the_whole_exposition_reads_in_one_pass' cargo test -p cog-storage --test the_whole_exposition_reads_in_one_pass -- --ignored
 live_check db 'Live-DB stream: a_definition_rebuilds_from_the_stream' cargo test -p cog-storage --test a_definition_rebuilds_from_the_stream -- --ignored
 live_check db 'Live-DB stream: a_principle_verdict_rebuilds_from_the_stream' cargo test -p cog-storage --test a_principle_verdict_rebuilds_from_the_stream -- --ignored
 # 收件台与 planner 的读者问的是同一条身份：意图写进去、读得回来、重投不写第二条，

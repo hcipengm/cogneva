@@ -1151,10 +1151,10 @@ impl LlmUsageStore {
     /// 「这一批没花钱」，而它可能是「这一批没记录」。
     pub async fn tokens_by_batch(&self, batch_id: &str) -> anyhow::Result<Option<u64>> {
         let rows: Vec<(String, Option<i64>)> = sqlx::query_as(
-            "SELECT attributes::jsonb ->> 'batch_id' AS batch, \
+            "SELECT llm_batch_id AS batch, \
                     SUM(COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0))::BIGINT AS tokens \
                FROM cogneva_event \
-              WHERE kind = 'llm_call' AND attributes::jsonb ->> 'batch_id' = $1 \
+              WHERE kind = 'llm_call' AND llm_batch_id = $1 \
               GROUP BY 1",
         )
         .bind(batch_id)

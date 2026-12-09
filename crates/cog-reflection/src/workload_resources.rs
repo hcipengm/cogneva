@@ -3186,11 +3186,12 @@ mod tests {
                 WINDOW_SECS + 100,
             );
         }
-        let targets = window
-            .targets("Deployment/a/c", DEFAULT_INTERVAL_SECS)
-            .expect("样本够");
+        // 这一组样本是逐秒采的：覆盖一个采样间隔才算「样本够」，所以跨度判据
+        // 要按这组样本自己的节奏问，而不是按生产默认的 300 秒。
+        let cadence = 1;
+        let targets = window.targets("Deployment/a/c", cadence).expect("样本够");
         let (cpu_floor, memory_floor) = window
-            .demand_floor("Deployment/a/c", DEFAULT_INTERVAL_SECS)
+            .demand_floor("Deployment/a/c", cadence)
             .expect("样本够");
         assert!(cpu_floor >= targets.cpu_request_millicores);
         assert!(memory_floor >= targets.memory_request_bytes);
