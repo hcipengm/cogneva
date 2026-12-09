@@ -111,6 +111,7 @@ async fn a_second_rebuild_resumes_from_the_snapshot_watermark() {
     let url = database_url();
     let schema = own_schema(&url, "principle_verdict_incremental").await;
     let pool = schema_pool(&url, &schema).await;
+    cog_test_support::event_stream(&pool).await;
     common::apply_migration_files(&pool, &["123_projection_snapshots.up.sql"]).await;
     sqlx::raw_sql(
         "CREATE TABLE IF NOT EXISTS principle_ledger (
