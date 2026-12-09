@@ -2849,14 +2849,16 @@ async fn a_parent_observation_reaches_the_stream_as_a_fact() {
         )
         .await
         .expect("measure the row landed");
-    let before = sink.seen.lock().unwrap().len();
+    let before = { sink.seen.lock().unwrap().len() };
 
     assert!(store
         .record_parent_observation(&id, "satisfied")
         .await
         .expect("record the observation"));
 
-    let seen = sink.seen.lock().unwrap();
+    // 把事实取出来再断言：守卫不在任何 await 的存活期里，clippy 的
+    // await_holding_lock 因此没有可指的地方，读的人也不用分辨哪一次 await 被掩护着。
+    let seen: Vec<cog_core::EventPayload> = std::mem::take(&mut *sink.seen.lock().unwrap());
     assert_eq!(
         seen.len(),
         before + 1,
@@ -2870,6 +2872,5 @@ async fn a_parent_observation_reaches_the_stream_as_a_fact() {
         }
         other => panic!("回填写入落的是另一类事实：{other:?}"),
     }
-    drop(seen);
     pool.close().await;
 }
