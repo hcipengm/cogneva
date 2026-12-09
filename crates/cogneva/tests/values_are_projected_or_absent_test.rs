@@ -30,6 +30,21 @@ fn is_leaf(line: &str) -> Option<&str> {
     Some(key)
 }
 
+/// 一个值是不是「可调的量」：数、大小或时长。名字、地址、开关与 cron 表达式是
+/// 这份清单的结构，不是旋钮；把整份配置都按「量」判，会把「这里配了哪个镜像」
+/// 和「这个界该由哪条实测导出」混成一问。
+fn is_quantity(value: &str) -> bool {
+    let value = value.trim().trim_matches('"');
+    let stem = value
+        .strip_suffix("Gi")
+        .or_else(|| value.strip_suffix("Mi"))
+        .or_else(|| value.strip_suffix('m'))
+        .or_else(|| value.strip_suffix('s'))
+        .or_else(|| value.strip_suffix('%'))
+        .unwrap_or(value);
+    !stem.is_empty() && stem.parse::<i64>().is_ok()
+}
+
 /// 一份 values 文本里没有来源的叶子：(行号, key)。
 ///
 /// `sourced` 是投影器登记过的完整路径：一个由 `project-values.py` 生成的叶子
@@ -60,6 +75,9 @@ pub fn untagged_leaves(text: &str, sourced: &[String]) -> Vec<(usize, String)> {
         let value = rest.trim();
         if value.is_empty() {
             continue; // a map/sequence header, not a leaf
+        }
+        if !is_quantity(value) {
+            continue; // a configured name or switch, not a tunable quantity
         }
         let path = stack
             .iter()
@@ -103,8 +121,10 @@ image:
 replicas: 3\n";
     let untagged = untagged_leaves(fixture, &[]);
     let keys: Vec<&str> = untagged.iter().map(|(_, key)| key.as_str()).collect();
-    assert_eq!(keys, vec!["tag", "replicas"], "{untagged:?}");
-    assert_eq!(untagged[0].0, 2);
+    // `tag: "v1"` is a configured name, not a quantity; only `replicas` is a
+    // tunable the census asks a source for.
+    assert_eq!(keys, vec!["replicas"], "{untagged:?}");
+    assert_eq!(untagged[0].0, 5);
 }
 
 #[test]
