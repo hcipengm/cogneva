@@ -112,10 +112,19 @@ pub async fn connect_with(
 /// as "this attempt failed", never as a verdict about what is stored: nothing
 /// was read.
 pub struct Reconnecting {
-    client: redis::Client,
+    source: Source,
     budget: RedisConnectBudget,
     conn: std::sync::Mutex<Option<ConnectionManager>>,
     failed_attempts: AtomicU64,
+}
+
+/// Where the next attempt's client comes from. A fixed client is what the
+/// callers with one already-built connection pass; a URL endpoint re-asks
+/// sentinels on every attempt, so a failover is followed rather than retried
+/// against the demoted host.
+enum Source {
+    Fixed(redis::Client),
+    Endpoint(crate::redis::endpoint::Endpoint),
 }
 
 impl Reconnecting {
@@ -128,10 +137,29 @@ impl Reconnecting {
     /// differ, and for tests that need a fixed bound.
     pub fn with_budget(client: redis::Client, budget: RedisConnectBudget) -> Self {
         Self {
-            client,
+            source: Source::Fixed(client),
             budget,
             conn: std::sync::Mutex::new(None),
             failed_attempts: AtomicU64::new(0),
+        }
+    }
+
+    /// A channel whose client is resolved from the deployment's endpoint: the
+    /// URL directly, or the master the sentinels name at each attempt.
+    pub fn from_url_with_budget(url: &str, budget: RedisConnectBudget) -> Self {
+        Self {
+            source: Source::Endpoint(crate::redis::endpoint::Endpoint::from_env(url)),
+            budget,
+            conn: std::sync::Mutex::new(None),
+            failed_attempts: AtomicU64::new(0),
+        }
+    }
+
+    /// The client for this attempt, resolved from the endpoint each time.
+    async fn client(&self) -> redis::RedisResult<redis::Client> {
+        match &self.source {
+            Source::Fixed(client) => Ok(client.clone()),
+            Source::Endpoint(endpoint) => endpoint.client().await,
         }
     }
 
@@ -147,7 +175,15 @@ impl Reconnecting {
         if let Some(conn) = self.held() {
             return Some(conn);
         }
-        match connect_with(&self.client, self.budget).await {
+        let client = match self.client().await {
+            Ok(client) => client,
+            Err(e) => {
+                self.failed_attempts.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(error = %e, "redis 端点没有解析出客户端；本次尝试失败");
+                return None;
+            }
+        };
+        match connect_with(&client, self.budget).await {
             Ok(conn) => {
                 *self.conn.lock().unwrap() = Some(conn.clone());
                 Some(conn)

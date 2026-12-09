@@ -839,8 +839,16 @@ impl cog_core::SystemPlugin for StoragePlugin {
         // links the driver is a consumer that rebuilds whenever the driver
         // moves. The driver handle above stays published for the callers that
         // genuinely need to open their own connection.
-        let key_value_store: Arc<dyn cog_core::KeyValueStore> =
-            Arc::new(crate::RedisKeyValueStore::new(redis_conn.clone()));
+        // Re-resolving per attempt: when sentinels are configured the store
+        // follows the master they name after a failover, instead of retrying
+        // the host that was master when this process started.
+        let key_value_store: Arc<dyn cog_core::KeyValueStore> = Arc::new(
+            crate::RedisKeyValueStore::on_demand_with_budget(
+                &redis_url,
+                cog_core::config::RedisConnectBudget::from_env(),
+            )
+            .map_err(|e| cog_core::SFError::Config(format!("Redis key-value store failed: {e}")))?,
+        );
         ctx.publish_service(key_value_store);
         info!("StoragePlugin key-value store published");
 
