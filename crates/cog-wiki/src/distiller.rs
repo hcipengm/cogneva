@@ -153,8 +153,7 @@ impl WikiDistiller for WorkItemDistiller {
         task.declared_duration_seconds = 0;
         task.add_how_it_ends(
             "The reply is one JSON object with a non-empty title and body, and the body is a \
-             page about this source rather than a copy of it"
-                .to_string(),
+             page about this source rather than a copy of it",
         );
 
         let answer = self.handoff.answer(task).await?;

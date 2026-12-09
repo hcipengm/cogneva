@@ -23,7 +23,7 @@ pub struct RedactionRecord {
 /// 按正文哈希读擦除记录，按发生次序。
 pub async fn redactions_for(pool: &PgPool, sha256: &str) -> Result<Vec<RedactionRecord>, SFError> {
     let rows = sqlx::query(
-        "SELECT event_id, at, actor, attributes \
+        "SELECT event_id, at, agent_id AS actor, attributes \
            FROM cogneva_event \
           WHERE kind = 'redacted' AND redacted_sha256 = $1 \
           ORDER BY seq",

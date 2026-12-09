@@ -58,6 +58,11 @@ const COUNTED: &[(&str, usize)] = &[
     // 发现/入群跑在全新节点上，`http_client` 段那时还不存在：两个请求各自带时间窗。
     ("crates/bootstrap/src/discovery.rs", 2),
     ("crates/bootstrap/src/apt.rs", 1),
+    // `discovery.rs` 的两处是引导期的 rendezvous 与 admission 探针：它们各带一个
+    // **每次请求**的截止期（`RENDEZVOUS_TIMEOUT` / `PROBE_TIMEOUT`），而引导器在读到
+    // 任何部署配置之前就要问出去，工厂那份设置在这里没有输入可读。两处仍在读数上，
+    // 不是许可：能读到配置之后再并回工厂，这一行才该变小。
+    ("crates/bootstrap/src/discovery.rs", 2),
     ("crates/bootstrap/src/download.rs", 1),
     ("crates/bootstrap/src/main.rs", 1),
     ("crates/cog-extension/src/hostdocs_assist.rs", 1),

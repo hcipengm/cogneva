@@ -89,6 +89,43 @@ pub fn gauge_latest_sql() -> String {
     )
 }
 
+/// The newest sample of every gauge series the store holds, in one statement.
+///
+/// The per-name read answers the same shape for one name; a scrape asks it once
+/// per family, and on a store-backed backend that is one round trip per family
+/// against the shared database, made while the application is using it. This
+/// statement asks the same question for every name at once: the distinct
+/// `(name, labels)` pairs the log holds are the series, and the lateral probe
+/// reads each one's newest sample through `idx_cog_metrics_latest_series`.
+///
+/// `DISTINCT` over the pair is bounded by the index rather than by the number
+/// of samples: the index is ordered by exactly `(name, labels, timestamp)`, so
+/// the deduplication walks it once instead of sorting the log. The label sets
+/// here are read per name and label pair — the grouping the renderer needs.
+pub fn gauge_latest_all_sql() -> String {
+    super::fill_slots(
+        r#"
+            SELECT series.name, latest.value, series.labels, latest.timestamp
+            FROM (
+                SELECT DISTINCT s.name, s.labels
+                FROM cog_metrics_samples s
+                WHERE s.metric_type = '{metric:gauge}'
+            ) AS series
+            CROSS JOIN LATERAL (
+                SELECT s.value, s.timestamp
+                FROM cog_metrics_samples s
+                WHERE s.metric_type = '{metric:gauge}'
+                  AND s.name = series.name
+                  AND s.labels = series.labels
+                ORDER BY s.timestamp DESC
+                LIMIT 1
+            ) AS latest
+            ORDER BY series.name, series.labels
+            "#,
+        &[("metric", MetricType::Gauge.as_str())],
+    )
+}
+
 /// 三张累加表的表名，声明在这里：SQL 在本文件里，别处（重建命令）读这些常量。
 ///
 /// 表名写两遍不会报错，只会让重建去重写一张别的表——而那一步在真库上就是一次
@@ -267,6 +304,62 @@ pub struct PostgresMetricsBackend {
     /// The writer's queue. Created on the first write, because the writer is a
     /// task and a backend built outside a runtime has none to start it on.
     queue: tokio::sync::OnceCell<tokio::sync::mpsc::Sender<Command>>,
+}
+
+/// Merge one histogram's stored rows into its cumulative series.
+///
+/// Shared by the single-name read and the whole-table batch read so both
+/// describe the same series: a bucket row without a sums row is a partially
+/// written observation, and its `updated_at` is read as now rather than as a
+/// time the store never wrote.
+fn merge_histogram_rows(
+    name: &str,
+    bucket_rows: Vec<(String, i32, i64)>,
+    sum_rows: Vec<(String, f64, DateTime<Utc>)>,
+) -> SFResult<Vec<HistogramTotals>> {
+    let bounds = histogram_bucket_bounds(name);
+    let mut series: HashMap<String, HistogramTotals> = HashMap::new();
+
+    for (labels_json, sum, updated_at) in sum_rows {
+        let labels: HashMap<String, String> =
+            serde_json::from_str(&labels_json).map_err(SFError::Serialization)?;
+        let key = series_key(&labels);
+        series.insert(
+            key,
+            HistogramTotals {
+                labels,
+                buckets: bounds.iter().map(|b| (*b, 0)).collect(),
+                overflow: 0,
+                count: 0,
+                sum,
+                updated_at,
+            },
+        );
+    }
+
+    for (labels_json, bucket, observations) in bucket_rows {
+        let labels: HashMap<String, String> =
+            serde_json::from_str(&labels_json).map_err(SFError::Serialization)?;
+        let key = series_key(&labels);
+        let observations = observations.max(0) as u64;
+        let totals = series.entry(key).or_insert_with(|| HistogramTotals {
+            labels,
+            buckets: bounds.iter().map(|b| (*b, 0)).collect(),
+            overflow: 0,
+            count: 0,
+            sum: 0.0,
+            updated_at: Utc::now(),
+        });
+
+        if let Some(slot) = totals.buckets.get_mut(bucket.max(0) as usize) {
+            slot.1 = observations;
+        } else {
+            totals.overflow = observations;
+        }
+        totals.count += observations;
+    }
+
+    Ok(series.into_values().collect())
 }
 
 impl PostgresMetricsBackend {
@@ -873,7 +966,6 @@ impl MetricsBackend for PostgresMetricsBackend {
 
     async fn query_histogram_totals(&self, name: &str) -> SFResult<Vec<HistogramTotals>> {
         self.flush_pending().await?;
-        let bounds = histogram_bucket_bounds(name);
 
         let bucket_rows: Vec<(String, i32, i64)> = sqlx::query_as(
             r#"
@@ -899,51 +991,7 @@ impl MetricsBackend for PostgresMetricsBackend {
         .await
         .map_err(|e| SFError::Database(e.to_string()))?;
 
-        let mut series: HashMap<String, HistogramTotals> = HashMap::new();
-
-        for (labels_json, sum, updated_at) in sum_rows {
-            let labels: HashMap<String, String> =
-                serde_json::from_str(&labels_json).map_err(SFError::Serialization)?;
-            let key = series_key(&labels);
-            series.insert(
-                key,
-                HistogramTotals {
-                    labels,
-                    buckets: bounds.iter().map(|b| (*b, 0)).collect(),
-                    overflow: 0,
-                    count: 0,
-                    sum,
-                    updated_at,
-                },
-            );
-        }
-
-        for (labels_json, bucket, observations) in bucket_rows {
-            let labels: HashMap<String, String> =
-                serde_json::from_str(&labels_json).map_err(SFError::Serialization)?;
-            let key = series_key(&labels);
-            let observations = observations.max(0) as u64;
-            let totals = series.entry(key).or_insert_with(|| HistogramTotals {
-                labels,
-                buckets: bounds.iter().map(|b| (*b, 0)).collect(),
-                overflow: 0,
-                count: 0,
-                sum: 0.0,
-                // A bucket row without a sums row is not a series this backend
-                // can time; the sums row is written by the same call, so the
-                // only way to be here is a partially written observation.
-                updated_at: Utc::now(),
-            });
-
-            if let Some(slot) = totals.buckets.get_mut(bucket.max(0) as usize) {
-                slot.1 = observations;
-            } else {
-                totals.overflow = observations;
-            }
-            totals.count += observations;
-        }
-
-        Ok(series.into_values().collect())
+        merge_histogram_rows(name, bucket_rows, sum_rows)
     }
 
     async fn query_histogram_range(
@@ -989,6 +1037,122 @@ impl MetricsBackend for PostgresMetricsBackend {
             .map_err(|e| SFError::Database(e.to_string()))?,
         };
         Ok(rows.into_iter().map(|(name,)| name).collect())
+    }
+
+    /// All gauge series in one read. The scrape asks for every family at once,
+    /// and the per-name default would turn that into one query per family
+    /// against the shared database — while the application is using it.
+    async fn gauge_latest_all(&self) -> SFResult<Vec<(String, Vec<MetricSample>)>> {
+        self.flush_pending().await?;
+        let rows: Vec<(String, f64, String, DateTime<Utc>)> =
+            sqlx::query_as(&gauge_latest_all_sql())
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| SFError::Database(e.to_string()))?;
+
+        let mut out: Vec<(String, Vec<MetricSample>)> = Vec::new();
+        for (name, value, labels_json, timestamp) in rows {
+            let labels: HashMap<String, String> =
+                serde_json::from_str(&labels_json).map_err(SFError::Serialization)?;
+            if out.last().map(|(held, _)| held != &name).unwrap_or(true) {
+                out.push((name.clone(), Vec::new()));
+            }
+            out.last_mut().expect("just pushed").1.push(MetricSample {
+                timestamp,
+                value,
+                labels,
+            });
+        }
+        Ok(out)
+    }
+
+    /// All counter totals in one read. Same reason as [`Self::gauge_latest_all`]:
+    /// the statement is ordered by name, so the grouping does not need a second
+    /// pass over the answer.
+    async fn counter_totals_all(&self) -> SFResult<Vec<(String, Vec<MetricSample>)>> {
+        self.flush_pending().await?;
+        let rows: Vec<(String, String, f64, DateTime<Utc>)> = sqlx::query_as(
+            r#"
+            SELECT name, labels, value, updated_at
+            FROM cog_metric_counter_totals
+            ORDER BY name, labels
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(e.to_string()))?;
+
+        let mut out: Vec<(String, Vec<MetricSample>)> = Vec::new();
+        for (name, labels_json, value, timestamp) in rows {
+            let labels: HashMap<String, String> =
+                serde_json::from_str(&labels_json).map_err(SFError::Serialization)?;
+            if out.last().map(|(held, _)| held != &name).unwrap_or(true) {
+                out.push((name.clone(), Vec::new()));
+            }
+            out.last_mut().expect("just pushed").1.push(MetricSample {
+                timestamp,
+                value,
+                labels,
+            });
+        }
+        Ok(out)
+    }
+
+    /// All histogram totals in two reads (buckets and sums) instead of two per
+    /// family. Each name's rows are merged by the same helper the single-name
+    /// read uses, so both describe one set of series.
+    async fn histogram_totals_all(&self) -> SFResult<Vec<(String, Vec<HistogramTotals>)>> {
+        self.flush_pending().await?;
+        let bucket_rows: Vec<(String, String, i32, i64)> = sqlx::query_as(
+            r#"
+            SELECT name, labels, bucket, observations
+            FROM cog_metric_histogram_buckets
+            ORDER BY name, labels, bucket
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(e.to_string()))?;
+        let sum_rows: Vec<(String, String, f64, DateTime<Utc>)> = sqlx::query_as(
+            r#"
+            SELECT name, labels, sum, updated_at
+            FROM cog_metric_histogram_sums
+            ORDER BY name, labels
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(e.to_string()))?;
+
+        // One pass per side into per-name row sets, then the shared merge.
+        let mut buckets_by_name: std::collections::BTreeMap<String, Vec<(String, i32, i64)>> =
+            std::collections::BTreeMap::new();
+        for (name, labels, bucket, observations) in bucket_rows {
+            buckets_by_name
+                .entry(name)
+                .or_default()
+                .push((labels, bucket, observations));
+        }
+        let mut sums_by_name: std::collections::BTreeMap<
+            String,
+            Vec<(String, f64, DateTime<Utc>)>,
+        > = std::collections::BTreeMap::new();
+        for (name, labels, sum, updated_at) in sum_rows {
+            sums_by_name
+                .entry(name)
+                .or_default()
+                .push((labels, sum, updated_at));
+        }
+
+        let mut out = Vec::new();
+        for (name, buckets) in buckets_by_name {
+            let sums = sums_by_name.remove(&name).unwrap_or_default();
+            out.push((name.clone(), merge_histogram_rows(&name, buckets, sums)?));
+        }
+        for (name, sums) in sums_by_name {
+            out.push((name.clone(), merge_histogram_rows(&name, Vec::new(), sums)?));
+        }
+        Ok(out)
     }
 
     async fn health_check(&self) -> SFResult<()> {

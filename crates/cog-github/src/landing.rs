@@ -2765,7 +2765,7 @@ pub async fn is_git_workdir(workdir: &Path) -> bool {
 /// the host; the GitOps puller already reads its history. It is a path in the
 /// cluster and an upstream URL elsewhere, so only an absolute path that looks
 /// like a repository qualifies as a clone source.
-
+// 名字只在 cog-core 的 env 声明里拼一次（见那个常量）。
 const ROUTE_SEED: &str = "seed";
 const GIT_DIR: &str = ".git";
 
@@ -5754,7 +5754,7 @@ mod tests {
         };
 
         std::env::set_var("COGNEVA_GIT_CLONE_PREFERENCE", "gitee");
-        let routes = clone_routes(&config, None, &[gitee.clone()]);
+        let routes = clone_routes(&config, None, std::slice::from_ref(&gitee));
         assert!(
             routes[0].key.starts_with("gitee:"),
             "preference gitee must clone from the mirror first: {routes:?}"
