@@ -15,6 +15,17 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     }
     let divergences = cog_storage::change_ledger_divergence(&pool).await?;
     println!("divergences\t{}", divergences.len());
+    // 折的时候跳过了多少条说不出身份的事实：跳过是对的，但跳过多少要读得出来——
+    // 拼写漂移曾让 78,831 条事实静默折成 5,933 条幽灵身份，这个数是那次事故的读数面。
+    println!(
+        "unreadable_facts\t{}",
+        cog_storage::change_ledger_unreadable_facts(&pool).await?
+    );
+    // 兼容臂的到期信号：旧拼写所在的月份整月归档后归零，那时删掉生成列的第二臂。
+    println!(
+        "legacy_scope_facts\t{}",
+        cog_storage::change_ledger_legacy_scope_facts(&pool).await?
+    );
     for divergence in &divergences {
         let cell = |value: &Option<String>| value.clone().unwrap_or_else(|| "none".to_string());
         println!(

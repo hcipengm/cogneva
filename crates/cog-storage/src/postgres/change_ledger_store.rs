@@ -1621,19 +1621,46 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
         identity: &ChangeIdentity,
         observation: &str,
     ) -> SFResult<bool> {
-        let result = sqlx::query(
+        // 这一格是测量读数，不是声明：只写表不落事实的话，流重建不出来，下一次重折
+        // 会把它抹成 NULL。实测 2026-12-09：账上 2,111 格这样得来的现场，流里一格都
+        // 没有。所以写入与判决走同一道门——改表的同时落一条 `change_judged`，状态和
+        // 测量格取这一行现在说的（这次写入不动状态）。
+        let row: Option<(String, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
             "UPDATE change_ledger SET parent_observation = $4 \
-             WHERE kind = $1 AND scope = $2 AND literal = $3 \
-               AND parent_observation IS NULL",
+                 WHERE kind = $1 AND scope = $2 AND literal = $3 \
+                   AND parent_observation IS NULL \
+                 RETURNING state, measured_rev, retire_reason::text, unsettled_reason",
         )
         .bind(&identity.kind)
         .bind(&identity.scope)
         .bind(&identity.literal)
         .bind(observation)
-        .execute(&self.pool)
+        .fetch_optional(&self.pool)
         .await
         .map_err(|e| SFError::Database(e.to_string()))?;
-        Ok(result.rows_affected() > 0)
+        let Some((state, measured_rev, retire_reason, unsettled_reason)) = row else {
+            return Ok(false);
+        };
+        if let Some(events) = self.events.as_ref() {
+            let mut event = cog_core::FactEvent::new(cog_core::EventPayload::ChangeJudged(
+                cog_core::contract::event_change::ChangeJudgedFact {
+                    kind: identity.kind.clone(),
+                    change_scope: identity.scope.clone(),
+                    literal: identity.literal.clone(),
+                    state,
+                    measured_rev,
+                    retire_reason,
+                    unsettled_reason,
+                    parent_observation: Some(observation.to_string()),
+                },
+            ));
+            event.at = Some(chrono::Utc::now());
+            events
+                .append(event)
+                .await
+                .map_err(|e| SFError::Database(format!("parent observation fact: {e}")))?;
+        }
+        Ok(true)
     }
 
     async fn retired_surface_moved(&self, limit: usize) -> SFResult<Vec<ChangeLedgerRow>> {
@@ -2744,17 +2771,29 @@ pub async fn fold_change_account_from(
             .unwrap_or(true)
     };
 
-    let judgements: Vec<(String, chrono::DateTime<chrono::Utc>, i64, String)> = sqlx::query_as(
-        "SELECT coalesce(change_kind_text,'')||'|'|| \
-                coalesce(change_scope_text,'')||'|'|| \
-                coalesce(change_literal_text,''), \
-                at, seq, attributes FROM cogneva_event \
-          WHERE kind = 'change_judged' ORDER BY seq",
+    let judgements: Vec<(
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        chrono::DateTime<chrono::Utc>,
+        i64,
+        String,
+    )> = sqlx::query_as(
+        "SELECT change_kind_text, change_scope_text, change_literal_text, at, seq, \
+                    attributes FROM cogneva_event \
+              WHERE kind = 'change_judged' ORDER BY seq",
     )
     .fetch_all(pool)
     .await
     .map_err(|e| SFError::Database(format!("read change judgements: {e}")))?;
-    for (identity, at, seq, attributes) in judgements {
+    for (kind, scope, literal, at, seq, attributes) in judgements {
+        // 身份缺一格就说不出这是哪条变更。空串拼出来的身份与账上任何一行都对不上，
+        // 折进来只会造幽灵行，还会在重折时把它写进表——所以读不懂的事实不折，由
+        // `change_ledger_unreadable_facts` 点数。
+        let (Some(kind), Some(scope)) = (kind, scope) else {
+            continue;
+        };
+        let identity = format!("{kind}|{scope}|{}", literal.unwrap_or_default());
         if !newer(&identity, seq) {
             continue;
         }
@@ -2778,7 +2817,70 @@ pub async fn fold_change_account_from(
         entry.parent_observation = text("parent_observation");
     }
 
+    // 投递是另一类事实（`change_delivered`）：载荷只带 `rev`。它不移动状态，但
+    // `delivered_rev` 这一格与判决格一样只从流折回来——不读这一类，账上的投递读数
+    // 会被下一次重折抹掉（实测 2026-12-09：89 格）。
+    let deliveries: Vec<(Option<String>, Option<String>, Option<String>, i64, String)> =
+        sqlx::query_as(
+            "SELECT change_kind_text, change_scope_text, change_literal_text, seq, attributes \
+               FROM cogneva_event WHERE kind = 'change_delivered' ORDER BY seq",
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(|e| SFError::Database(format!("read change deliveries: {e}")))?;
+    for (kind, scope, literal, seq, attributes) in deliveries {
+        let (Some(kind), Some(scope)) = (kind, scope) else {
+            continue;
+        };
+        let identity = format!("{kind}|{scope}|{}", literal.unwrap_or_default());
+        if !newer(&identity, seq) {
+            continue;
+        }
+        let rev = serde_json::from_str::<serde_json::Value>(&attributes)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("rev")
+                    .and_then(|rev| rev.as_str())
+                    .map(str::to_string)
+            });
+        let entry = account.entry(identity).or_default();
+        entry.delivered_rev = rev;
+        entry.as_of_seq = entry.as_of_seq.max(seq);
+    }
+
     Ok(account)
+}
+
+/// 流上有多少条 `change_judged` 说不出自己是哪条变更（身份第一格或第二格缺）。
+///
+/// 这个数就是「折叠跳过了几条」：跳过是对的（空串身份会造幽灵行），但跳过了多少
+/// 必须是一条读得出来的读数——2026-12-09 之前它读不出来，78,831 条旧拼写的事件
+/// 静默折成了 5,933 条幽灵身份。
+pub async fn change_ledger_unreadable_facts(pool: &sqlx::PgPool) -> SFResult<u64> {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM cogneva_event \
+          WHERE kind = 'change_judged' \
+            AND (change_kind_text IS NULL OR change_scope_text IS NULL)",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|e| SFError::Database(format!("count unreadable judgements: {e}")))?;
+    Ok(count.max(0) as u64)
+}
+
+/// 还有多少条事实用旧拼写写身份第二格（`scope` 而不是 `change_scope`）。
+///
+/// 这是生成列里那条兼容臂的到期信号：旧拼写所在的月份整月归档、DETACH 之后它归零，
+/// 那时删掉兼容臂。读到 0 与读不到（查询失败）在命令输出里分得开：前者是一行 0，
+/// 后者不为这一行打印任何东西。
+pub async fn change_ledger_legacy_scope_facts(pool: &sqlx::PgPool) -> SFResult<u64> {
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM cogneva_event WHERE legacy_scope_used")
+            .fetch_one(pool)
+            .await
+            .map_err(|e| SFError::Database(format!("count legacy-spelled judgements: {e}")))?;
+    Ok(count.max(0) as u64)
 }
 
 /// 从流重建变更账里**发生过的**那部分：每个身份取最后一条 `change_judged`／
@@ -2888,7 +2990,7 @@ pub async fn read_table_account(
     pool: &sqlx::PgPool,
 ) -> SFResult<std::collections::BTreeMap<String, FoldedChangeAccount>> {
     use std::collections::BTreeMap;
-    // 行的形状：身份三格与七格可空读数。
+    // 行的形状：身份三格、八格可空读数与水位。
     type AccountRow = (
         String,
         String,
@@ -2900,11 +3002,12 @@ pub async fn read_table_account(
         Option<String>,
         Option<String>,
         Option<String>,
+        i64,
     );
     let rows: Vec<AccountRow> = sqlx::query_as(
         "SELECT kind || '|' || scope || '|' || literal, state, title, assertion, \
             first_seen_rev, measured_rev, retire_reason, unsettled_reason, \
-            parent_observation, delivered_rev \
+            parent_observation, delivered_rev, as_of_seq \
        FROM change_ledger",
     )
     .fetch_all(pool)
@@ -2924,6 +3027,9 @@ pub async fn read_table_account(
                 unsettled_reason: row.7,
                 parent_observation: row.8,
                 delivered_rev: row.9,
+                // 水位要读回来：读成 0 的话「增量重折」每一轮都把整本账重折一遍，
+                // 而它的种子（水位之前那些格子）也一律当作没有。
+                as_of_seq: row.10,
                 ..Default::default()
             },
         );
@@ -2999,14 +3105,27 @@ pub struct ChangeDivergence {
 
 /// 台账与流逐格比对：空的返回值就是「表是流的一份投影」这句断言的全部证据。
 ///
-/// 只比折叠得回来的那几格（状态、测量 rev、三个原因、交付、title／assertion、
-/// first_seen_rev、每条引用的三格）：时间是写库那一刻的钟，不是事实里的一格，
-/// 拿它比会把每一行都报成分歧。
+/// 表是两半拼起来的：**声明**（title、assertion、first_seen_rev 与每条引用，正本是
+/// git 规格的摄入）与**事实**（状态、测量 rev、三个原因、交付）。这里只比事实那一半：
+/// 声明格在流上永远是「没有」，拿它们来比是在问流一个它从来不做答的问题——实测
+/// 2026-12-09，29,989 格分歧里约 16,500 格是这一类。
 pub async fn change_ledger_divergence(pool: &sqlx::PgPool) -> SFResult<Vec<ChangeDivergence>> {
     let stream = fold_change_account(pool).await?;
 
     let table = read_table_account(pool).await?;
     Ok(diff_change_accounts(&table, &stream))
+}
+
+/// 这一行的话有没有一句只能由测量说出：状态离开 `pending`，或带着任何一个测量格。
+///
+/// 声明先到、测量后到，所以「流里还没有事实」这件事本身不说明账错了；但一条
+/// `landed`／带测量格的行若在流里没有事实，那个缺口是投影丢了事实，不是没量。
+fn claims_a_measurement(row: &FoldedChangeAccount) -> bool {
+    let pending = cog_core::ChangeState::Pending.as_str();
+    row.state != pending
+        || row.measured_rev.is_some()
+        || row.retire_reason.is_some()
+        || row.unsettled_reason.is_some()
 }
 
 /// 逐格比对两份折出来的账：`table` 是库里的表，`stream` 是从事实折出来的那份。
@@ -3022,12 +3141,21 @@ pub fn diff_change_accounts(
     let identities: BTreeSet<&String> = stream.keys().chain(table.keys()).collect();
     for identity in identities {
         let Some(from_stream) = stream.get(identity) else {
-            out.push(ChangeDivergence {
-                identity: identity.clone(),
-                column: "<row>".into(),
-                table: Some("present".into()),
-                stream: None,
-            });
+            // 流上没有这一条。一条还没有测量的 intake 行（`pending`、没有任何测量格）
+            // 不是分歧：声明先到，测量后到，中间这段流里本来就没有事实可折。自称
+            // 测量过的行必须有事实——那才是投影丢了的形状。
+            if table
+                .get(identity)
+                .map(claims_a_measurement)
+                .unwrap_or(false)
+            {
+                out.push(ChangeDivergence {
+                    identity: identity.clone(),
+                    column: "<row>".into(),
+                    table: Some("present".into()),
+                    stream: None,
+                });
+            }
             continue;
         };
         let Some(from_table) = table.get(identity) else {
@@ -3039,75 +3167,75 @@ pub fn diff_change_accounts(
             });
             continue;
         };
-        let mut cell = |column: &str, table: Option<String>, stream: Option<String>| {
-            if table != stream {
-                out.push(ChangeDivergence {
-                    identity: identity.clone(),
-                    column: column.to_string(),
-                    table,
-                    stream,
-                });
-            }
-        };
-        cell(
-            "state",
-            Some(from_table.state.clone()),
-            Some(from_stream.state.clone()),
-        );
-        cell("title", from_table.title.clone(), from_stream.title.clone());
-        cell(
-            "assertion",
-            from_table.assertion.clone(),
-            from_stream.assertion.clone(),
-        );
-        cell(
-            "first_seen_rev",
-            from_table.first_seen_rev.clone(),
-            from_stream.first_seen_rev.clone(),
-        );
-        cell(
-            "measured_rev",
-            from_table.measured_rev.clone(),
-            from_stream.measured_rev.clone(),
-        );
-        cell(
-            "retire_reason",
-            from_table.retire_reason.clone(),
-            from_stream.retire_reason.clone(),
-        );
-        cell(
-            "unsettled_reason",
-            from_table.unsettled_reason.clone(),
-            from_stream.unsettled_reason.clone(),
-        );
-        cell(
-            "parent_observation",
-            from_table.parent_observation.clone(),
-            from_stream.parent_observation.clone(),
-        );
-        cell(
-            "delivered_rev",
-            from_table.delivered_rev.clone(),
-            from_stream.delivered_rev.clone(),
-        );
-        let docs: BTreeSet<&String> = from_table
-            .sources
-            .keys()
-            .chain(from_stream.sources.keys())
-            .collect();
-        for doc in docs {
-            let t = from_table.sources.get(doc);
-            let f = from_stream.sources.get(doc);
-            if t == f {
-                continue;
-            }
-            out.push(ChangeDivergence {
-                identity: identity.clone(),
-                column: format!("source:{doc}"),
-                table: t.map(|c| format!("{:?}|{}|{}", c.verdict, c.priority, c.block)),
-                stream: f.map(|c| format!("{:?}|{}|{}", c.verdict, c.priority, c.block)),
-            });
+        fn cell(
+            identity: &str,
+            column: &str,
+            table: Option<String>,
+            stream: Option<String>,
+        ) -> Option<ChangeDivergence> {
+            (table != stream).then(|| ChangeDivergence {
+                identity: identity.to_string(),
+                column: column.to_string(),
+                table,
+                stream,
+            })
         }
+        // 只有投递事实、还没有判决事实的身份：状态不是流能回答的那一格。
+        let judged = !from_stream.state.is_empty();
+        let state_cell = if judged {
+            cell(
+                identity,
+                "state",
+                Some(from_table.state.clone()),
+                Some(from_stream.state.clone()),
+            )
+        } else if claims_a_measurement(from_table) {
+            Some(ChangeDivergence {
+                identity: identity.clone(),
+                column: "<row>".into(),
+                table: Some("present".into()),
+                stream: Some("delivery-only".into()),
+            })
+        } else {
+            None
+        };
+        out.extend(
+            [
+                state_cell,
+                cell(
+                    identity,
+                    "measured_rev",
+                    from_table.measured_rev.clone(),
+                    from_stream.measured_rev.clone(),
+                ),
+                cell(
+                    identity,
+                    "retire_reason",
+                    from_table.retire_reason.clone(),
+                    from_stream.retire_reason.clone(),
+                ),
+                cell(
+                    identity,
+                    "unsettled_reason",
+                    from_table.unsettled_reason.clone(),
+                    from_stream.unsettled_reason.clone(),
+                ),
+                cell(
+                    identity,
+                    "parent_observation",
+                    from_table.parent_observation.clone(),
+                    from_stream.parent_observation.clone(),
+                ),
+                cell(
+                    identity,
+                    "delivered_rev",
+                    from_table.delivered_rev.clone(),
+                    from_stream.delivered_rev.clone(),
+                ),
+            ]
+            .into_iter()
+            .flatten(),
+        );
     }
     out
 }
