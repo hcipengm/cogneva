@@ -3536,6 +3536,19 @@ fn release_authorizes_helm(status: Option<&str>) -> bool {
     status == Some("deployed")
 }
 
+/// The observability stack is not part of the application chart: its endpoints
+/// are consumed through `cogneva-json`, and the chart documents them as an
+/// operator-provided service. The manifests live in the repository so the same
+/// install applies them, and re-applying is idempotent.
+async fn deploy_monitoring() -> Result<()> {
+    let dir = repo_root().join("deploy/monitoring");
+    if !dir.is_dir() {
+        bail!("监控清单目录不存在: {}", dir.display());
+    }
+    info!("应用观测栈清单（Loki / Prometheus，命名空间 monitoring）");
+    run("kubectl", &["apply", "-f", &dir.to_string_lossy()]).await
+}
+
 async fn deploy_manifests(cluster_existed: bool, namespace: &str) -> Result<()> {
     let profile = detect_profile().await?;
     ensure_profile_fits_nodes(profile).await?;
@@ -4888,6 +4901,7 @@ async fn main() -> Result<()> {
     }
     ensure_runtime_image(decision.distro, decision.multi, &namespace).await?;
     deploy_manifests(cluster_existed, &namespace).await?;
+    deploy_monitoring().await?;
     // 清单 apply 后 registry 才存在；四部署 pin registry :local，播种是硬依赖。
     seed_cluster_registry(&namespace).await?;
     kick_image_pull_pending(&namespace).await?;
