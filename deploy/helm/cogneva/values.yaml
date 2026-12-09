@@ -472,6 +472,14 @@ shutdown:
   # why: two leaves, and a margin living in Rust would leave the chart claiming a budget it had not computed.
   drainTeardownMarginMs: 15000
 
+# worker 站的 app 边缘副本（A34）：一份不带状态的实例，钉在 worker 站，服务本地读
+# 与 UI；它连的是同一份 PG/Redis/NATS，所以写请求经隧道回到 server 站。它不参与主
+# Deployment 的副本律：没有 topology 注解，副本数就是这个数，placement 由模板里
+# 的 nodeSelector 固定在 worker 站。
+edge:
+  enabled: false
+  replicas: 1
+
 gateway:
   # 种子：运行时副本数跟着集群就绪节点数走（一节点一个、多节点两个——两个是
   # 「任意一台可以不见」的最小集合，再多只是同一份凭证多存几份）。这个数只在
