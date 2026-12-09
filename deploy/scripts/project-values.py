@@ -406,6 +406,86 @@ RULES = {
     "placement.stateless.tolerations": fixed(
         [], "no toleration is required: workloads run on schedulable nodes", "templates/placement"
     ),
+    "alertmanager.webhookUrl": fixed(
+        "", "not configured: the operator supplies a webhook target", "templates/alertmanager",
+    ),
+    "alertmanager.email.recipients": fixed(
+        "", "not configured: the operator supplies recipients", "templates/alertmanager",
+    ),
+    "alertmanager.email.smtpHost": fixed(
+        "", "not configured: the operator supplies the relay", "templates/alertmanager",
+    ),
+    "alertmanager.email.smtpPort": fixed(
+        "587", "SMTP submission protocol port", "templates/alertmanager",
+    ),
+    "alertmanager.email.smtpUsername": fixed(
+        "", "not configured: the operator supplies the relay account", "templates/alertmanager",
+    ),
+    "alertmanager.email.fromAddress": fixed(
+        "alerts@cogneva.local", "the deployment's local sender identity", "templates/alertmanager",
+    ),
+    "alertmanager.email.useTls": fixed(
+        True, "SMTP submission requires STARTTLS on port 587", "templates/alertmanager",
+    ),
+    "alertmanager.email.subjectTemplate": fixed(
+        "", "empty: the alert's own summary is the subject", "templates/alertmanager",
+    ),
+    "alertmanager.slack.webhookUrl": fixed(
+        "", "not configured: the operator supplies a webhook target", "templates/alertmanager",
+    ),
+    "alertmanager.slack.channel": fixed(
+        "", "not configured: the webhook's own default channel", "templates/alertmanager",
+    ),
+    "evolution.gitRemote.mode": fixed(
+        "pvc", "compose topology: the git remote lives on a PVC", "templates/evolution.yaml",
+    ),
+    "evolution.gitRemote.hostPath": fixed(
+        "/var/lib/cogneva-data/git-remote",
+        "host data-directory layout for the git remote",
+        "templates/evolution.yaml",
+    ),
+    "evolution.gitRemote.seedUrls": fixed(
+        ["https://github.com/hcipengm/cogneva.git", "https://gitee.com/hcipengm/cogneva.git"],
+        "the platform's own two remotes",
+        "templates/evolution.yaml",
+    ),
+    "evolution.workspaces.root": fixed(
+        "/opt/cogneva/sandbox/workspaces",
+        "sandbox workspace directory layout",
+        "templates/evolution.yaml",
+    ),
+    "evolution.workspaces.targetDir": fixed(
+        "/opt/cogneva/sandbox/src/target",
+        "sandbox target directory layout",
+        "templates/evolution.yaml",
+    ),
+    "evolution.buildGate.hostPath": fixed(
+        "/var/lib/cogneva-build-gate",
+        "host build-gate directory layout",
+        "templates/evolution.yaml",
+    ),
+    "evolution.buildGate.lockDir": fixed(
+        "/var/lib/cogneva-build-gate",
+        "the build gate's lock directory layout",
+        "templates/evolution.yaml",
+    ),
+    "gitops.kubectlBin.hostPath": fixed(
+        "/usr/local/bin/k3s", "k3s installs its kubectl at this path", "templates/gitops.yaml",
+    ),
+    "gitops.helmBin.hostPath": fixed(
+        "/usr/local/bin/helm", "the host's helm binary path", "templates/gitops.yaml",
+    ),
+    "mainlineDeployer.manifestDir": fixed(
+        "deploy/k3s", "the static-manifest directory this repo carries", "templates/mainline-deployer.yaml",
+    ),
+    "mainlineDeployer.observabilityStack.manifestDir": fixed(
+        "deploy/k3s/observability/manifests",
+        "the observability manifests directory this repo carries",
+        "templates/mainline-deployer.yaml",
+    ),
+    "mainlineDeployer.observabilityStack.namespace": fixed(
+        "monitoring", "the cluster's monitoring namespace convention", "templates/mainline-deployer.yaml",
+    ),
 }
 
 CONST_RE = re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?const\s+([A-Za-z0-9_]+)\s*:\s*[^=]+=\s*([^;]+);", re.M)
