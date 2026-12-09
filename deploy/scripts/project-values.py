@@ -800,6 +800,31 @@ RULES = {
         "the audited channel's max accepted request body (8 MiB); the executor's probe cap is the same value",
         "templates/sandbox.yaml and templates/security-gateway.yaml",
     ),
+    # LimitRange admission floors: the smallest container or claim the namespace
+    # admits. They bound what the resource-governance projector clamps into, and
+    # they are the admission contract, not a capacity target.
+    "resourceGovernance.limitRange.minCpu": fixed(
+        "10m", "LimitRange admission floor for one container", "the resource-governance projector",
+    ),
+    "resourceGovernance.limitRange.minMemory": fixed(
+        "16Mi", "LimitRange admission floor for one container", "the resource-governance projector",
+    ),
+    "resourceGovernance.limitRange.pvcMinStorage": fixed(
+        "1Gi", "LimitRange admission floor for one claim", "the resource-governance projector",
+    ),
+    # Workspace fetch liveness: git's own HTTP transport has no stall detection
+    # unless told; these are the deployment's walls. Nothing arrives for 20 s at
+    # under 1 KB/s (or no connection in 15 s) means the link is dead, and the
+    # clone is retried from the fallback instead of hanging a sandbox forever.
+    "workspaceFetch.connectTimeoutSecs": fixed(
+        "15", "git HTTP connect wall on the workspace fetch", "templates/sandbox.yaml",
+    ),
+    "workspaceFetch.lowSpeedLimitBytesPerSec": fixed(
+        "1000", "git HTTP stall floor: below this the link is not making progress", "templates/sandbox.yaml",
+    ),
+    "workspaceFetch.lowSpeedSecs": fixed(
+        "20", "git HTTP stall wall: this long below the floor is a dead link", "templates/sandbox.yaml",
+    ),
 }
 
 CONST_RE = re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?const\s+([A-Za-z0-9_]+)\s*:\s*[^=]+=\s*([^;]+);", re.M)
