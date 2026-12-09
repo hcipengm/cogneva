@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # `render-deploy.sh --out` used to derive the quota's node count from the
-# committed values header alone. That header is calibrated offline (1 node);
-# a cluster-internal deployer rendering the same profile on a 4-node cluster
-# therefore cut a DaemonSet's quota by three quarters, and the rollout failed
-# in admission with a message about *another* dimension. This test pins the
-# source: when a live cluster answers, its node count is what the projection
-# uses; when none answers, the committed header is the fallback.
+# committed values header alone. That header records whichever cluster last
+# rendered it; a cluster-internal deployer rendering the same profile on a
+# cluster with a different node count therefore cut a DaemonSet's quota by
+# the ratio, and the rollout failed in admission with a message about
+# *another* dimension. This test pins the source: when a live cluster answers,
+# its node count is what the projection uses; when none answers, the
+# committed header is the fallback.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,8 +25,20 @@ fake_kubectl() { # $1 dir, $2 body
   printf '#!/bin/sh\n%s\n' "$2" > "$1/kubectl"
   chmod +x "$1/kubectl"
 }
-# A four-node cluster answering `get nodes --no-headers`.
-fake_kubectl "${work}/live" 'printf "node1\nnode2\nnode3\ncogneva\n"'
+# The offline header is itself a projection of whichever cluster last rendered
+# it, so the live count this test fakes must be read relative to that header
+# rather than pinned to a literal: a header that says 4 (after a render on a
+# four-node cluster) and a fake live cluster saying 4 are the same input, and
+# equality would then read as "the live count was ignored".
+header_nodes="$(awk '/^# topology-nodes:/{print $3; exit}' \
+  "$repo/deploy/helm/cogneva/values.resource-governance.k3s-multi.yaml")"
+case "${header_nodes}" in
+  ''|*[!0-9]*) fail "the committed governance header for k3s-multi has no node count" ;;
+esac
+live_nodes=$((header_nodes + 3))
+# A cluster with three more nodes than the offline header answering `get nodes --no-headers`.
+fake_kubectl "${work}/live" \
+  "i=1; while [ \$i -le ${live_nodes} ]; do echo node\$i; i=\$((i+1)); done"
 # No cluster: the command fails, so the shell pipeline still prints wc's zero.
 fake_kubectl "${work}/down" 'exit 1'
 
@@ -43,11 +56,11 @@ down_mem="$(quota_memory "${work}/down-out")"
 [ -n "${live_mem}" ] || fail "live render produced no limits.memory"
 [ -n "${down_mem}" ] || fail "offline render produced no limits.memory"
 
-# DaemonSets are projected per node, so four answering nodes must buy more
-# memory than the offline header's one. Equality means the live count was
-# ignored and the header won.
+# DaemonSets are projected per node, so ${live_nodes} answering nodes must buy
+# more memory than the offline header's ${header_nodes}. Equality means the
+# live count was ignored and the header won.
 [ "${live_mem}" != "${down_mem}" ] ||
-  fail "the live node count did not reach the projection (both ${live_mem})"
+  fail "the live node count did not reach the projection (live=${live_nodes} header=${header_nodes}, both ${live_mem})"
 python3 - "${live_mem}" "${down_mem}" <<'PY' || fail "live quota ${live_mem} is not above offline ${down_mem}"
 import sys
 def gb(v):
