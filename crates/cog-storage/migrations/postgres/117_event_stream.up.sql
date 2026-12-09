@@ -74,4 +74,14 @@ CREATE INDEX IF NOT EXISTS idx_cogneva_event_kind ON cogneva_event(kind, event_i
 -- 时间只作可读与按窗口切分：单独一条索引，不参与排序。
 CREATE INDEX IF NOT EXISTS idx_cogneva_event_at ON cogneva_event(at);
 -- 幂等：同一写者的同一条事件只能有一条。
-CREATE UNIQUE INDEX IF NOT EXISTS idx_cogneva_event_idem ON cogneva_event(writer, idempotency_key);
+--
+-- 终态的分区表上这条唯一索引不成立（分区表的唯一索引必须带分区键），身份已经搬进
+-- `cogneva_event_identity`（151）。这一份会在终态库上被重放，所以按同一个标记分开：
+-- 身份表在就是终态，索引由那一条迁移负责。
+DO $$
+BEGIN
+    IF to_regclass('cogneva_event_identity') IS NULL THEN
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_cogneva_event_idem
+            ON cogneva_event(writer, idempotency_key);
+    END IF;
+END $$;
