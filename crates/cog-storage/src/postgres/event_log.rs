@@ -284,7 +284,7 @@ impl EventLog for EventLogStore {
                 .begin()
                 .await
                 .map_err(|e| SFError::Database(format!("begin an append: {e}")))?;
-            append_on(&mut *tx, &fields).await?;
+            append_on(&mut tx, &fields).await?;
             tx.commit()
                 .await
                 .map_err(|e| SFError::Database(format!("commit an append: {e}")))
