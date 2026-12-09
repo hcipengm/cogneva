@@ -63,6 +63,15 @@ if before == changed:
 elif '"9999"' not in changed:
     bad.append("the changed value is not the one rendered")
 
+# 一处改名要同时移动跟着它的那一处：`storage.retain` 是同一个类的另一个名字。
+name_path = "storage.localRetainClass.name"
+old_name = mod.RULES[name_path]
+mod.RULES[name_path] = mod.fixed("other-class", old_name[2], old_name[3])
+moved = "\n".join(mod.render(mod.build_tree()))
+mod.RULES[name_path] = old_name
+if moved.count('"other-class"') < 2:
+    bad.append("renaming the retained class did not move every claim that names it")
+
 if bad:
     print("FAIL project-values rules:\n  " + "\n  ".join(bad), file=sys.stderr)
     sys.exit(1)
