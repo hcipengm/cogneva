@@ -900,7 +900,7 @@ NOT_A_BOUND_RE = re.compile(_MARK + r"not-a-bound[ \t]*[:：]", re.MULTILINE)
 # 「一次往返」例外：等待确实存在，但要写明是哪一次往返。与 `// wall:` 同族——
 # 它回答的不是「值从哪来」，而是「这一次等待为什么可以到点结束」。
 ROUNDTRIP_RE = re.compile(_MARK + r"roundtrip[ \t]*[:：][ \t]*(.+)$", re.MULTILINE)
-SOURCE_RE = re.compile(_MARK + r"cap[ \t]*:[ \t]*(?:derived|fixed)", re.MULTILINE)
+SOURCE_RE = re.compile(_MARK + r"cap[ \t]*:[ \t]*(?:derived|fixed|bound)", re.MULTILINE)
 
 
 def _own_annotation(lines: list[str], index: int) -> str:
