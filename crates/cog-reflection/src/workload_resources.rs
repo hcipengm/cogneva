@@ -3186,7 +3186,9 @@ mod tests {
                 WINDOW_SECS + 100,
             );
         }
-        let targets = window.targets("Deployment/a/c").expect("样本够");
+        let targets = window
+            .targets("Deployment/a/c", DEFAULT_INTERVAL_SECS)
+            .expect("样本够");
         let (cpu_floor, memory_floor) = window
             .demand_floor("Deployment/a/c", DEFAULT_INTERVAL_SECS)
             .expect("样本够");
