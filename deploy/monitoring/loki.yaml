@@ -62,10 +62,14 @@ spec:
           args: ["-config.file=/etc/loki/loki.yaml"]
           ports:
             - {name: http, containerPort: 3100}
+          # 探针预算显式给出：kubelet 默认 timeoutSeconds 1 秒、failureThreshold 3 次，
+          # 共址构建时节点负载会把默认值判成失败。与 chart 的 healthProbes.readiness 取同一对值。
           readinessProbe:
             timeoutSeconds: 10
             failureThreshold: 6
             httpGet: {path: /ready, port: http}
+            timeoutSeconds: 10
+            failureThreshold: 6
           resources:
             requests: {cpu: 100m, memory: 256Mi}
             limits: {cpu: 1, memory: 1Gi}

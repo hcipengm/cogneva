@@ -2756,6 +2756,11 @@ fn is_push_race(stderr: &str) -> bool {
     s.contains("non-fast-forward") || s.contains("fetch first") || s.contains("stale info")
 }
 
+/// The directory that marks a working copy: two readers below check for it
+/// (a seed candidate and a clone target), and a second spelling of it would let
+/// one of them drift without the other turning red.
+const GIT_DIR: &str = ".git";
+
 /// True when `workdir` looks like a usable git working copy.
 pub async fn is_git_workdir(workdir: &Path) -> bool {
     workdir.join(GIT_DIR).exists()
@@ -2767,7 +2772,6 @@ pub async fn is_git_workdir(workdir: &Path) -> bool {
 /// like a repository qualifies as a clone source.
 // 名字只在 cog-core 的 env 声明里拼一次（见那个常量）。
 const ROUTE_SEED: &str = "seed";
-const GIT_DIR: &str = ".git";
 
 fn local_seed_repo() -> Option<std::path::PathBuf> {
     let raw = std::env::var(cog_core::env::GITOPS_REPO_URL).ok()?;

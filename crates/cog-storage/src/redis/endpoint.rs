@@ -101,7 +101,14 @@ async fn lookup_master(sentinels: &[String], master: &str) -> redis::RedisResult
                 continue;
             }
         };
-        match crate::redis::connect::connect(&client).await {
+        // 一次查询也要走可重建的构造：sentinel 查询用的是同一个预算形状，
+        // 直接拿多路复用连接在这个工作区里是禁止的（连接死掉不会换）。
+        match crate::redis::connect::connect_with(
+            &client,
+            crate::redis::connect::RedisConnectBudget::from_env(),
+        )
+        .await
+        {
             Ok(mut connection) => {
                 let answer: redis::RedisResult<(String, u16)> = redis::cmd("SENTINEL")
                     .arg("GET-MASTER-ADDR-BY-NAME")

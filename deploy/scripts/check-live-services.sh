@@ -268,6 +268,15 @@ live_check db 'Live-DB bodies in the backup package' cargo test -p cogneva --tes
 live_check db 'Live-DB body as a large object' cargo test -p cog-storage --test body_as_large_object -- --ignored
 live_check db 'Live-DB erasure' cargo test -p cog-storage --test erasure_keeps_the_event_and_drops_the_body -- --ignored
 live_check db 'Live-DB metric projections rebuild' cargo test -p cogneva --test metric_projections_rebuild_from_prometheus -- --ignored
+# The exposition's store reads and the in-flight age reading are both judged on
+# the live server: the first that the batch answer equals the per-name answer,
+# the second that the statement the backend actually runs is accepted (it was a
+# syntax error no unit test could see).
+live_check db 'Live-DB whole exposition per kind' cargo test -p cog-storage --test the_whole_exposition_reads_in_one_pass -- --ignored
+live_check db 'Live-DB in-flight ages' cargo test -p cog-storage --test the_inflight_ages_read_back -- --ignored
+# 账的两种拼写与补写只能对着真库问：生成列读哪几格、身份槽的幂等、分区的默认段
+# 收不收补写进来的历史时刻，都是库的决定，夹具里那张表可以长得一样却不回答它们。
+live_check db 'Live-DB account reads back from the stream' cargo test -p cog-storage --test the_account_reads_back_from_the_stream -- --ignored
 live_check db 'Live-DB principle rows all decided' cargo test -p cog-storage --test no_principle_row_is_left_undecided_test -- --ignored
 # The two retirement passes are judged on the one thing a fixture cannot
 # hold: they work by asking the server what a key is now, and then acting

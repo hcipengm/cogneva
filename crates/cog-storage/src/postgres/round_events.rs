@@ -30,9 +30,7 @@ pub struct RoundEventStore {
 /// `<round>:closed`）。旧列 `subject_id` 在信封收敛（迁移 150）时退役了，
 /// 而这一族的身份本来就没进载荷——它由写入口放在键上。
 const CURRENT_SQL: &str = "\
-SELECT o.idempotency_key AS round, \
-       o.ledger_rev AS ledger_rev, \
-       o.code_rev AS code_rev, \
+SELECT o.idempotency_key AS round, o.ledger_rev, o.code_rev, \
        o.round_batch AS batch, \
        o.agent_id AS actor \
   FROM cogneva_event o \

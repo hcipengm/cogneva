@@ -219,20 +219,6 @@ spec:
               value: {{ printf "http://cogneva-security-gateway:%d/git" (int .Values.securityGateway.llmProxyPort) | quote }}
             - name: COGNEVA_NATS_STREAM_REPLICAS
               value: {{ .Values.backends.nats.streamReplicas | quote }}
-            # 安装器实测出的更快上游（github / gitee）；landing 克隆按它排序，
-            # 从本站裸仓拿不到时才回落到远端。ConfigMap 由安装器写，缺失即按
-            # 主平台优先，不阻塞启动。
-            - name: COGNEVA_GIT_CLONE_PREFERENCE
-              valueFrom:
-                configMapKeyRef:
-                  name: cogneva-git-route
-                  key: preferred
-                  optional: true
-            # 要按文档持续排产的那些面：值是一个 face 列表（id/repo/sop_path/
-            # cadence_secs），它逐个说清去哪里读哪份文档。只认这个 Secret 键，值
-            # 带外写入清单——面名与仓名是部署自己的事，公开树里一个都不出现。
-            # 缺省即没有面要排产：loop 不启动、零出网，这段能力休眠。值解析不出来
-            # 也按缺省处理，并被记为「配了但读不懂」而不是静默当作没配。
             - name: COGNEVA_TASK_FACE_SOURCES
               valueFrom:
                 secretKeyRef:

@@ -75,6 +75,23 @@ print(alone, together or "-")
 PYEOF
 }
 
+# The quota the gate itself read, in millicores. The over-ceiling leg must be a
+# number the gate can see the headroom against, derived from that reading: a
+# fixed "9 cores" sat under the ceiling the day the namespace quota was raised,
+# and the leg then proved nothing while still looking green.
+quota_cpu_m() {
+  python3 - "$1" <<'PYEOF'
+import re, sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"limits\.CPU 单副本下限和 \d+m ≤ 配额 (\S+?)，", text)
+if not m:
+    sys.exit("the gate printed no limits.CPU quota")
+raw = m.group(1)
+print(int(float(raw[:-1])) if raw.endswith("m") else int(float(raw) * 1000))
+PYEOF
+}
+
 # The Job's declared cpu limit, read from the same ConfigMap the deployer reads.
 declared_cpu_m() {
   python3 - "$1" <<'PYEOF'
@@ -160,32 +177,15 @@ PYEOF
 
   # Verdict control: once the rendered set plus the judgement Job passes the
   # ceiling the gate must go red -- the Job is inside the verdict now, not a note.
-  # 9 cores pushes the runtime-inclusive figure well past the 23000m ceiling.
+  # The Job's limit is set to the quota the gate just printed, plus a core: the
+  # rendered set only ever adds to that side, so the figure must cross the
+  # ceiling whichever way the set moves.
+  quota_m="$(quota_cpu_m "${work}/${profile}.out")" \
+    || fail "${profile}: the gate printed no quota to push a job past"
+  over_cores=$(( quota_m / 1000 + 1 ))
   over="${work}/over-${profile}"
   cp -r "${dir}" "${over}"
-  # 越过上限的那一档按**这一份渲染集自己的配额**算：渲染集与上限会随拓扑走
-  # （三节点 profile 的额度不再是 23 核），写死 9 核时它有一天会落回额度以内，
-  # 而这条断言那时会红在「门该红没红」——量的是门，错在夹具。取额度减渲染集
-  # 和再加一核，任何 topology 下都确实越过。
-  ceiling_m="$(python3 - "${dir}" <<'PYEOF2'
-import glob, os, sys, yaml
-for path in sorted(glob.glob(os.path.join(sys.argv[1], "*.yaml"))):
-    for doc in yaml.safe_load_all(open(path)):
-        doc = doc or {}
-        if doc.get("kind") != "ResourceQuota":
-            continue
-        hard = (doc.get("spec") or {}).get("hard") or {}
-        raw = str(hard.get("limits.cpu", "")).strip()
-        if raw.endswith("m"):
-            print(int(float(raw[:-1])))
-        elif raw:
-            print(int(float(raw) * 1000))
-        raise SystemExit(0)
-sys.exit("no ResourceQuota ceiling to cross")
-PYEOF2
-)"
-  over_limit_m=$(( ceiling_m - alone + 1000 ))
-  OVER_LIMIT="${over_limit_m}m" python3 - "${over}" <<'PYEOF'
+  python3 - "${over}" "${over_cores}" <<'PYEOF'
 import glob, os, sys, yaml
 
 target = os.path.join(sys.argv[1])
@@ -195,7 +195,7 @@ for path in sorted(glob.glob(os.path.join(target, "*.yaml"))):
     for d in docs:
         data = d.get("data") or {}
         if "COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT" in data:
-            data["COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT"] = os.environ["OVER_LIMIT"]
+            data["COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT"] = sys.argv[2]
             hit = True
     if hit:
         with open(path, "w") as fh:
@@ -431,10 +431,7 @@ PYEOF
   # the rendered set plus the judgement Job alone still fit.
   over="${work}/budget-over-${profile}"
   cp -r "${dir}" "${over}"
-  # 同一条道理：这一档也要按本渲染集的额度算。额度减掉渲染集与判据 Job 之后再
-  # 加一核，无论 profile 的额度是 23 还是 53，它都确实越过。
-  budget_over_m=$(( ceiling_m - alone - job_m + 1000 ))
-  BUDGET_OVER="${budget_over_m}m" python3 - "${over}" <<'PYEOF'
+  python3 - "${over}" "${over_cores}" <<'PYEOF'
 import glob, os, sys, yaml
 
 for path in sorted(glob.glob(os.path.join(sys.argv[1], "*.yaml"))):
@@ -443,7 +440,7 @@ for path in sorted(glob.glob(os.path.join(sys.argv[1], "*.yaml"))):
     for d in docs:
         ann = ((d.get("metadata") or {}).get("annotations") or {})
         if "cogneva.io/runtime-pods-limits-cpu" in ann:
-            ann["cogneva.io/runtime-pods-limits-cpu"] = os.environ["BUDGET_OVER"]
+            ann["cogneva.io/runtime-pods-limits-cpu"] = sys.argv[2]
             hit = True
     if hit:
         with open(path, "w") as fh:

@@ -27,8 +27,8 @@ pub async fn event_stream(pool: &sqlx::PgPool) {
         "150_envelope_terminal_shape.up.sql",
         "151_event_stream_partitioned.up.sql",
         // 153 把 `batch_id`（150 之后只剩载荷里那份）升成生成列；按批取花费的
-        // 读者筛的是列，缺这一条就报 "column llm_batch_id does not exist"。
-        "153_llm_batch_id_column.up.sql",
+        // 读者筛的是列，缺这一条就报 "column batch_id_text does not exist"。
+        "153_event_batch_id_column.up.sql",
     ] {
         let sql = std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         sqlx::raw_sql(&sql)

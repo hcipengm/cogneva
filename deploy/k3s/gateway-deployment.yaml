@@ -34,7 +34,7 @@ spec:
       annotations:
         # 本 Pod 经 envFrom 取 cogneva-config。env 只在进程启动时读一次，所以
         # 只改配置的那次升级必须换掉这个模板，否则改完地址也不会生效。
-        checksum/config: a7e9c20c774a94c1493dcf080eab2d6afd89ecb7d0954ec837d1881651e070c0
+        checksum/config: 70d274a2ae6820cd7c7ba37519e69b8f7f2d670b9bfb9768f417460eb4a7e10f
       labels:
         app.kubernetes.io/name: cogneva
         app.kubernetes.io/component: security-gateway
@@ -165,11 +165,9 @@ spec:
                 cogneva-git-mirror-pvc=/var/lib/cogneva-git-mirror
             - name: COGNEVA_GATEWAY_GIT_SSH_KEY
               value: /etc/cogneva/git-ssh/id_ed25519
-            # 兜底传输的两条执行预算（秒）：静默多久判死、单次传输总上限。判据在
-            # 代码里，这里只是让部署面能按链路特征收放；两者都有地板，配得比地板
-            # 小按地板生效。默认值来自实测：本链路一次完整镜像克隆约 97 秒，
-            # 静默窗 180 秒判的是"链路死了"而不是"链路慢"；总上限 1800 秒防的是
-            # 远端一直在吐进度却永远不结束。
+            # 兜底传输的两条执行预算（静默判死窗、单次传输总上限）不再由部署面
+            # 给：chart 的 values 里已按「墙默认删」删掉这两片叶子，代码常量与
+            # 实测地板就是来源；这里再写一遍等于让部署清单与代码各有一份。
             # 基线仓库（owner/name）：git 身份自举把公钥登记成它的部署密钥并自证，
             # 选路的实测也拿它当探测目标。空 = 不自动登记，只把公钥挂出来等人。
             - name: COGNEVA_GATEWAY_GIT_IDENTITY_REPO

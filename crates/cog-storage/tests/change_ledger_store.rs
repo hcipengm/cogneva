@@ -2811,3 +2811,65 @@ fn every_fold_test_holds_the_one_folder_lock() {
          {offenders:?}"
     );
 }
+
+/// 回填的现场是测量读数，不是声明：只改表不落事实的话，流重建不出来，下一次重折
+/// 会把它抹成 NULL。写入与判决走同一道门——这一次写入同时落一条 `change_judged`。
+#[tokio::test]
+#[ignore = "needs a live PostgreSQL via COGNEVA_TEST_DATABASE_URL"]
+async fn a_parent_observation_reaches_the_stream_as_a_fact() {
+    use std::sync::{Arc, Mutex};
+
+    struct RecordingEvents {
+        seen: Mutex<Vec<cog_core::EventPayload>>,
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::EventStore for RecordingEvents {
+        fn writer(&self) -> &str {
+            "probe-parent-observation"
+        }
+        fn next_event_id(&self) -> String {
+            format!("PO{}", self.seen.lock().unwrap().len() + 1)
+        }
+        async fn append(&self, event: cog_core::FactEvent) -> cog_core::SFResult<()> {
+            self.seen.lock().unwrap().push(event.payload);
+            Ok(())
+        }
+    }
+
+    let (store, pool, marker) = store().await;
+    let sink = Arc::new(RecordingEvents {
+        seen: Mutex::new(Vec::new()),
+    });
+    let store = store.with_events(sink.clone());
+    let id = identity(&marker, "observation");
+    store
+        .apply_measurement(
+            &ChangeMeasurement::new(id.clone(), ChangeState::Landed).at_revision("rev-9"),
+        )
+        .await
+        .expect("measure the row landed");
+    let before = sink.seen.lock().unwrap().len();
+
+    assert!(store
+        .record_parent_observation(&id, "satisfied")
+        .await
+        .expect("record the observation"));
+
+    let seen = sink.seen.lock().unwrap();
+    assert_eq!(
+        seen.len(),
+        before + 1,
+        "回填写入没有落事实：这一格只存在表里，重折会把它抹掉"
+    );
+    match seen.last().expect("the fact") {
+        cog_core::EventPayload::ChangeJudged(fact) => {
+            assert_eq!(fact.parent_observation.as_deref(), Some("satisfied"));
+            assert_eq!(fact.change_scope, id.scope);
+            assert_eq!(fact.literal, id.literal);
+        }
+        other => panic!("回填写入落的是另一类事实：{other:?}"),
+    }
+    drop(seen);
+    pool.close().await;
+}
