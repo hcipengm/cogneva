@@ -134,6 +134,11 @@ pub struct NatsConfig {
     /// 注意：NATS 不允许在既有流上把 retention 改入/改出 workqueue，策略
     /// 变更只能靠删流重建。
     pub stream_retention: String,
+    /// How many replicas an auto-created stream gets. The value comes from the
+    /// deployment (the NATS cluster's size); a single-node bus stays at 1, and
+    /// the 3-node server-site cluster is declared at 3. Streams already on the
+    /// bus are updated in place when this differs from what they carry.
+    pub stream_replicas: usize,
 }
 
 /// 一条消息最多投几次：投完就进 DLQ。
@@ -168,6 +173,7 @@ impl Default for NatsConfig {
             consumer_max_deliver: nats_max_deliver().get(),
             consumer_max_ack_pending: nats_max_ack_pending().get(),
             stream_retention: "workqueue".into(),
+            stream_replicas: 1,
         }
     }
 }

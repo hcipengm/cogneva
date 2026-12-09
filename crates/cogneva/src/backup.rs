@@ -107,6 +107,10 @@ const DISCOVER_TABLES_SQL: &str = r#"
       AND c.relkind IN ('r', 'p')
       AND NOT EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid)
       AND c.relname <> '_sqlx_migrations'
+      -- 读数表是可重建的时间序列：保留窗口由样本/告警自己的界管，备份它既不是
+      -- 状态正本，又会把整表 COPY 拖成小时级（2026-12-08 实测：metrics 单表 COPY
+      -- 已跑 1h17m，备份 Job 连续 3 天未完成并把库压慢）。其余表照旧。
+      AND c.relname <> 'cog_metrics_samples'
     ORDER BY c.relname
 "#;
 

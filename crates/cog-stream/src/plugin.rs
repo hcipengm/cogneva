@@ -21,6 +21,17 @@ impl Default for StreamPlugin {
     }
 }
 
+/// The deployed bus's replica count, declared by the chart as an env var.
+/// Absent or unparsable falls back to 1, which is what a single-server bus
+/// can carry; the 3-node server-site cluster sets 3.
+fn stream_replicas_from_env() -> usize {
+    std::env::var("COGNEVA_NATS_STREAM_REPLICAS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|count| *count >= 1)
+        .unwrap_or(1)
+}
+
 #[async_trait::async_trait]
 impl cog_core::SystemPlugin for StreamPlugin {
     fn name(&self) -> &'static str {
@@ -61,6 +72,7 @@ impl cog_core::SystemPlugin for StreamPlugin {
         let backend: Option<Arc<dyn cog_core::MessageBackend>> = if !nats_urls.is_empty() {
             match crate::NatsMessageBackend::new(&cog_core::NatsConfig {
                 urls: nats_urls.clone(),
+                stream_replicas: stream_replicas_from_env(),
                 ..Default::default()
             })
             .await
@@ -299,5 +311,16 @@ mod tests {
             err.contains("memory_message_broadcast_capacity"),
             "声明 0 的错误要点名这个字段，实际是：{err}"
         );
+    }
+    /// 流的副本数由部署声明（NATS 集群规模）给出；缺省/写错按单副本，
+    /// 与默认后端在单机总线上的行为一致。
+    #[test]
+    fn stream_replicas_come_from_the_declared_env() {
+        std::env::set_var("COGNEVA_NATS_STREAM_REPLICAS", "3");
+        assert_eq!(super::stream_replicas_from_env(), 3);
+        std::env::set_var("COGNEVA_NATS_STREAM_REPLICAS", "not-a-number");
+        assert_eq!(super::stream_replicas_from_env(), 1);
+        std::env::remove_var("COGNEVA_NATS_STREAM_REPLICAS");
+        assert_eq!(super::stream_replicas_from_env(), 1);
     }
 }

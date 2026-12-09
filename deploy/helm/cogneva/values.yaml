@@ -2578,6 +2578,18 @@ backends:
         memory: 4Gi
   nats:
     enabled: true
+    # 单节点总线：消息是进程间投递用的，不靠它做持久化队列，多副本要的是集群
+    # 路由与流复制，不是把这个数加一。
+    # tunable:
+    # why: One instance: the bus carries process-to-process messages rather than a durable queue, so a second
+    # why: node needs cluster routing and stream replication. Not a reading.
+    replicas: 1  # fixed: deployed bus shape — single server is 1; the server profile sets the node count
+    # 自动建流的副本数：等于 NATS 集群规模。单机总线为 1；server 站三节点
+    # 集群由 profile 覆盖为 3。已有流在数不一致时就地 update，不重建。
+    # tunable:
+    # why: fixed by the deployed bus shape (the NATS cluster's node count), which the
+    # why: deployment declares; a single-server bus can only carry 1.
+    streamReplicas: 1  # fixed: JetStream replicas equal the NATS cluster node count
     image: nats:2.10-alpine
     # 客户端端口（进程间投递走它）与监控端口（/varz 一类的运维读数）。
     # tunable:

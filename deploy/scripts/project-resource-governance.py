@@ -132,6 +132,15 @@ STORAGE_HEADROOM = 1.25
 # 上游那盏灯的阈值。这里抄的是它的判据而不是它的名字：余量与它的关系由
 # `tests/project-resource-governance.test.sh` 判，改小余量会在那一格红。
 QUOTA_ALERT_RATIO = 0.9
+# 拓扑副本律的上限：标了 `cogneva.io/replica-policy: topology` 的工作负载，
+# 运行期按就绪节点数跑，封顶 2 副（`replicas_for_ready_nodes`，crates/
+# cog-reflection/src/workload_resources.rs）。渲染集里写的是回路第一次读到节点数
+# 之前的种子，通常是 1；额度若只按种子算，第二副的 requests 没有位置，滚动时
+# 准入会以「requests.memory 越界」拒掉它——那一维与被拒的原因看起来无关。
+TOPOLOGY_REPLICA_CAP = 2
+# 这条律的标记名与 `REPLICA_POLICY_ANNOTATION` 同一份词；改词要两处一起改，
+# `tests/project-resource-governance.test.sh` 用一份带标记的夹具判它确实进了投影。
+TOPOLOGY_REPLICA_ANNOTATION = "cogneva.io/replica-policy"
 
 # ── 量纲 ─────────────────────────────────────────────────────────────────────
 
@@ -302,6 +311,17 @@ def declared_workloads(docs, nodes, defaults=(0.0, 0.0, 0.0, 0.0)):
             replicas = int(job.get("parallelism") or 1)
         else:
             replicas = int(spec.get("replicas", 1) or 0)
+        if (
+            kind == "Deployment"
+            and ((doc.get("metadata") or {}).get("annotations") or {}).get(
+                TOPOLOGY_REPLICA_ANNOTATION
+            )
+            == "topology"
+        ):
+            # 运行期这条律会把它改成 min(就绪节点数, 上限)；额度要按那个稳态算，
+            # 不是按渲染时的种子。nodes==0 时保留声明值：没有拓扑就没有律。
+            if nodes > 0:
+                replicas = min(nodes, TOPOLOGY_REPLICA_CAP)
         pod_spec = spec
         if kind == "CronJob":
             pod_spec = spec.get("jobTemplate", {}).get("spec") or {}
