@@ -56,7 +56,8 @@ done
 
 command -v python3 >/dev/null || { echo "缺少依赖：python3" >&2; exit 2; }
 
-export COGNEVA_BACKUP_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+COGNEVA_BACKUP_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+export COGNEVA_BACKUP_REPO
 python3 - "${CONFIG}" "${VALUES}" "${TEMPLATE}" <<'PYEOF'
 import json
 import os
