@@ -12,7 +12,6 @@ metadata:
     cogneva.io/replica-policy: topology
     cogneva.io/startup-policy: measured
 spec:
-  replicas: {{ .Values.gateway.replicas }}
   # Surge by one, keep both ready during the handoff: the old pod serves until
   # the new one has passed its probes, so a rollout has no HTTP gap.
   #

@@ -178,7 +178,6 @@ metadata:
     {{- include "cogneva.labels" . | nindent 4 }}
     app.kubernetes.io/component: evolution
 spec:
-  replicas: {{ .Values.evolution.replicas }}
   strategy:
     type: Recreate
   selector:

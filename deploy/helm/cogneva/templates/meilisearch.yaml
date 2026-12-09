@@ -26,7 +26,6 @@ metadata:
     app.kubernetes.io/name: meilisearch
     app.kubernetes.io/component: search
 spec:
-  replicas: {{ .Values.backends.meilisearch.replicas }}
   strategy:
     type: Recreate
   selector:

@@ -34,7 +34,6 @@ metadata:
     {{- include "cogneva.labels" . | nindent 4 }}
     app.kubernetes.io/component: cluster-registry
 spec:
-  replicas: {{ .Values.clusterRegistry.replicas }}
   strategy:
     type: Recreate
   selector:
