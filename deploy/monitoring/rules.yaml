@@ -1,0 +1,44 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-rules
+  namespace: monitoring
+data:
+  rules.yaml: |
+    groups:
+      - name: cogneva-topology
+        rules:
+          # reading: up{job="cogneva"} (scrape success). bound: 0 is the target
+          # contract itself — a scrape that cannot complete is down, not idle.
+          - alert: CognevaTargetDown
+            expr: up{job="cogneva"} == 0
+            for: 5m
+            labels: {severity: critical}
+            annotations:
+              summary: "cogneva /metrics target down"
+              description: "Prometheus未能在5m内抓取{{ $labels.instance}}；读数 up=0，界 fixed=1（可抓取即 up=1）"
+
+          # reading: kube_pod_status_ready{condition="true"}. bound: 0 ready for
+          # 10m — the deployment controller's own minimum availability contract;
+          # a replacement pod is not ready for a few minutes by design.
+          - alert: CognevaPodNotReady
+            expr: kube_pod_status_ready{namespace="cogneva",condition="true"} == 0
+            for: 10m
+            labels: {severity: warning}
+            annotations:
+              summary: "cogneva pod not ready for 10m"
+              description: "{{ $labels.pod }} 在 cogneva 已10m未 Ready；读数 kube_pod_status_ready=0，界 fixed=0（Ready 的定义）"
+
+          # reading: kube_resourcequota used/hard. bound: 0.9 is
+          # kube-prometheus's KubeQuotaAlmostFull threshold (named source), the
+          # same ratio the quota projection keeps storage headroom above.
+          - alert: CognevaQuotaAlmostFull
+            expr: |
+              kube_resourcequota{namespace="cogneva",type="used"}
+              / on(resource, namespace) kube_resourcequota{namespace="cogneva",type="hard"}
+              > 0.9
+            for: 10m
+            labels: {severity: warning}
+            annotations:
+              summary: "cogneva quota {{ $labels.resource }} above 90%"
+              description: "读数 used/hard={{ $value }}，界 fixed=0.9（kube-prometheus KubeQuotaAlmostFull 的阈值）"
