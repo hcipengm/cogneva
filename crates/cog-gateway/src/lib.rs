@@ -2296,32 +2296,55 @@ async fn collect_observables_isolated(
     observables: &[Arc<dyn cog_core::Observable>],
     dimensions: &[String],
 ) -> Vec<cog_core::RawMetric> {
+    use futures::stream::StreamExt as _;
     use futures::FutureExt as _;
-    let mut out = Vec::new();
-    for (index, observable) in observables.iter().enumerate() {
-        // 先取维度再采集：采集 panic 之后照样要能说出是哪一个。
-        let declared: Vec<String> = observable
-            .available_dimensions()
-            .into_iter()
-            .map(|spec| spec.name)
-            .collect();
-        let one = std::slice::from_ref(observable);
-        match std::panic::AssertUnwindSafe(cog_core::collect_metrics_for_dimensions(
-            one, dimensions,
-        ))
-        .catch_unwind()
-        .await
-        {
-            Ok(mut metrics) => out.append(&mut metrics),
-            Err(payload) => tracing::warn!(
-                index,
-                declared = ?declared,
-                panic = %panic_message(payload.as_ref()),
-                "observable panicked while collecting metrics; serving the rest of the page"
-            ),
-        }
-    }
-    out
+    // The observables are independent readers, so the sweep runs them side by
+    // side under the same bound the store reads use: one slow reader (a query
+    // behind the shared pool, a walk over a volume) otherwise adds its whole
+    // latency to every other reader's, and the scrape's cost becomes the sum
+    // of everything the process measures. `buffered` instead of
+    // `buffer_unordered` keeps the page's series order stable, which the tests
+    // here compare byte for byte.
+    // The stream walks indices and clones the Arc inside the closure: an item
+    // that carried a reference into the closure made the closure higher-ranked
+    // over that reference's lifetime, and the stream's `map` then cannot
+    // satisfy it inside an axum handler whose future must not borrow from the
+    // caller.
+    let collected: Vec<Vec<cog_core::RawMetric>> =
+        futures::stream::iter(0..observables.len())
+            .map(|index| {
+                let observable = Arc::clone(&observables[index]);
+                async move {
+                    // 先取维度再采集：采集 panic 之后照样要能说出是哪一个。
+                    let declared: Vec<String> = observable
+                        .available_dimensions()
+                        .into_iter()
+                        .map(|spec| spec.name)
+                        .collect();
+                    let one = std::slice::from_ref(&observable);
+                    match std::panic::AssertUnwindSafe(cog_core::collect_metrics_for_dimensions(
+                        one, dimensions,
+                    ))
+                    .catch_unwind()
+                    .await
+                    {
+                        Ok(metrics) => metrics,
+                        Err(payload) => {
+                            tracing::warn!(
+                                index,
+                                declared = ?declared,
+                                panic = %panic_message(payload.as_ref()),
+                                "observable panicked while collecting metrics; serving the rest of the page"
+                            );
+                            Vec::new()
+                        }
+                    }
+                }
+            })
+            .buffered(cog_core::METRIC_BATCH_READ_CONCURRENCY)
+            .collect()
+            .await;
+    collected.into_iter().flatten().collect()
 }
 
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
@@ -4760,6 +4783,68 @@ mod metrics_exposition_tests {
             names,
             vec!["survivor"],
             "panic 掉的那个只该带走自己，其余的读数必须还在: {names:?}"
+        );
+    }
+
+    /// 观测采集不是一条串行的链。
+    ///
+    /// 一个进程登记几十个 observable，逐个 `await` 会把每个读者的延迟加到排在
+    /// 它后面的所有读者身上：一次慢查询、一次卷走查，都会抬成整页抓取的墙钟。
+    /// 这条用例只问并发度：8 个各睡 20 ms 的替身，峰值同时在途必须大于 1
+    /// （串行时恰好是 1）。
+    #[tokio::test]
+    async fn the_observable_sweep_runs_them_side_by_side() {
+        use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Slow {
+            in_flight: Arc<AtomicUsize>,
+            peak: Arc<AtomicUsize>,
+        }
+
+        #[async_trait::async_trait]
+        impl Observable for Slow {
+            async fn collect_metrics(
+                &self,
+                _dimension: &str,
+            ) -> cog_core::SFResult<Vec<RawMetric>> {
+                let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                self.peak.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                self.in_flight.fetch_sub(1, Ordering::SeqCst);
+                Ok(vec![RawMetric::new("probe_slow_total", 1.0)])
+            }
+
+            async fn collect_trace(
+                &self,
+                _task_id: &str,
+            ) -> cog_core::SFResult<Vec<TraceFragment>> {
+                Ok(Vec::new())
+            }
+
+            fn available_dimensions(&self) -> Vec<DimensionSpec> {
+                Vec::new()
+            }
+        }
+
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let observables: Vec<Arc<dyn Observable>> = (0..8)
+            .map(|_| {
+                Arc::new(Slow {
+                    in_flight: Arc::clone(&in_flight),
+                    peak: Arc::clone(&peak),
+                }) as Arc<dyn Observable>
+            })
+            .collect();
+
+        let metrics = collect_observables_isolated(&observables, &[]).await;
+
+        assert_eq!(metrics.len(), 8, "每个 observable 的读数都要进页面");
+        let peak = peak.load(Ordering::SeqCst);
+        assert!(
+            peak > 1,
+            "采集仍是串行的：峰值 {peak} 个在途。一个慢读者会把自己的延迟加到所有读者后面"
         );
     }
 
