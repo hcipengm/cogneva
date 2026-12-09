@@ -448,6 +448,41 @@ pub fn wants_write_request(
     }
 }
 
+/// 一个容器这一轮要不要写回：请求看尾部兜底，上限只看差额；冷却期内一律不写。
+///
+/// 冷却期是工作负载自己的实测启动时长（见 [`Window::within_write_cooldown`]）：
+/// 写回会滚一次它，滚动还没结束之前量到的样本说的仍是旧声明下的事情，拿它
+/// 再写一次只会让两次变更互相作废。
+pub fn wants_write_container(
+    declared: &Declared,
+    targets: &Targets,
+    floor: Option<(u64, u64)>,
+    cooling: bool,
+) -> bool {
+    if cooling {
+        return false;
+    }
+    wants_write_request(
+        declared.cpu_request_millicores,
+        targets.cpu_request_millicores,
+        CPU_QUANTUM_MILLICORES,
+        floor.map(|(cpu, _)| cpu),
+    ) || wants_write_request(
+        declared.memory_request_bytes,
+        targets.memory_request_bytes,
+        MEMORY_QUANTUM_BYTES,
+        floor.map(|(_, memory)| memory),
+    ) || wants_write(
+        declared.cpu_limit_millicores,
+        targets.cpu_limit_millicores,
+        CPU_QUANTUM_MILLICORES,
+    ) || wants_write(
+        declared.memory_limit_bytes,
+        targets.memory_limit_bytes,
+        MEMORY_QUANTUM_BYTES,
+    )
+}
+
 /// 把 `value` 向上取整到 `quantum` 的整数倍。
 fn quantize_up(value: u64, quantum: u64) -> u64 {
     if quantum == 0 {
@@ -758,6 +793,13 @@ pub fn prune_runs(history: &mut Vec<RunSample>, now: u64) {
 pub struct Window {
     #[serde(default)]
     entries: BTreeMap<String, VecDeque<Sample>>,
+    /// 上一次成功把声明写回对象上的时刻，按工作负载名。
+    ///
+    /// 写回会滚一次工作负载，而一次滚动要花掉它自己的实测启动时长（`startups`
+    /// 那一桶里就有这个数）。冷却期取的就是它：一次变更还没被量到之前，第二次
+    /// 写回只能把第一次的读数作废——而读数正是这条回路唯一的输入。
+    #[serde(default)]
+    writes: BTreeMap<String, u64>,
     /// 每次观测到的成功启动时长，按工作负载/容器分桶。与用量同一份文件、
     /// 同一条窗口：两者都是「这份部署最近实际是什么样」的样本。
     #[serde(default)]
@@ -830,6 +872,27 @@ impl Window {
     /// 盖住的是最慢的合法启动，而不是平均启动。
     pub fn longest_startup(&self, key: &str) -> Option<u64> {
         self.startups.get(key)?.iter().map(|s| s.secs).max()
+    }
+
+    /// 记下这一轮把声明写回到了这个工作负载上。
+    pub fn note_write(&mut self, workload: &str, now: u64) {
+        self.writes.insert(workload.to_string(), now);
+    }
+
+    /// 这一工作负载是否还在自己的写回冷却里。
+    ///
+    /// 冷却期是它最近一次实测启动时长；没量到过启动时长时没有冷却——量不到
+    /// 不许当成一个界（否则第一次写回之后就永远不写了）。
+    pub fn within_write_cooldown(
+        &self,
+        workload: &str,
+        startup_secs: Option<u64>,
+        now: u64,
+    ) -> bool {
+        let (Some(last), Some(startup)) = (self.writes.get(workload), startup_secs) else {
+            return false;
+        };
+        now.saturating_sub(*last) < startup
     }
 
     /// 记一次被 OOM 杀掉。已经消费过的同一次杀不是新证据——Pod 的 `lastState`
@@ -2431,6 +2494,14 @@ pub async fn round(
             }
         }
         let mut changes = BTreeMap::new();
+        // 这个工作负载最近一次实测启动时长（取各容器里最长的那一个）：写回会滚
+        // 它一次，冷却期就取这个数。
+        let startup_secs = workload
+            .containers
+            .iter()
+            .filter_map(|c| window.longest_startup(&workload.key(c)))
+            .max();
+        let cooling = window.within_write_cooldown(&workload.name, startup_secs, now);
         // 这一轮已经算出目标、可以喂给下游（内存盘）的容器。
         let mut resolved: BTreeMap<String, Targets> = BTreeMap::new();
         // 这一拍用掉的 OOM 证据。写回成功（或判定上限本来就够）之后才按
@@ -2471,25 +2542,7 @@ pub async fn round(
                         SOURCE_DERIVED,
                         samples,
                     );
-                    if wants_write_request(
-                        declared.cpu_request_millicores,
-                        targets.cpu_request_millicores,
-                        CPU_QUANTUM_MILLICORES,
-                        floor.map(|(cpu, _)| cpu),
-                    ) || wants_write_request(
-                        declared.memory_request_bytes,
-                        targets.memory_request_bytes,
-                        MEMORY_QUANTUM_BYTES,
-                        floor.map(|(_, memory)| memory),
-                    ) || wants_write(
-                        declared.cpu_limit_millicores,
-                        targets.cpu_limit_millicores,
-                        CPU_QUANTUM_MILLICORES,
-                    ) || wants_write(
-                        declared.memory_limit_bytes,
-                        targets.memory_limit_bytes,
-                        MEMORY_QUANTUM_BYTES,
-                    ) {
+                    if wants_write_container(&declared, &targets, floor, cooling) {
                         changes.insert(container.name.clone(), targets);
                     }
                 }
@@ -2599,6 +2652,7 @@ pub async fn round(
         .await
         {
             Ok(_) => {
+                window.note_write(&workload.name, now);
                 patched += changes.len()
                     + shm_changes.len()
                     + startup_changes.len()
@@ -3012,6 +3066,45 @@ mod tests {
         assert!(wants_write_request(Some(180), 190, 10, Some(375)));
         // 差额不到一个 quantum 照旧不写。
         assert!(!wants_write_request(Some(190), 185, 10, Some(100)));
+    }
+
+    /// 写回冷却期取这个工作负载自己的实测启动时长。
+    ///
+    /// 一次写回会滚它一次；还没滚完就再写，量到的样本还是旧声明下的事情。
+    #[test]
+    fn a_write_cools_down_for_the_measured_startup() {
+        let mut window = Window::default();
+        window.push_startup("Deployment/a/c", 40, 1000);
+        window.push_startup("Deployment/a/c", 90, 1000);
+        let startup = window.longest_startup("Deployment/a/c");
+        assert_eq!(startup, Some(90), "取最长的一次启动");
+        window.note_write("Deployment/a", 1000);
+        assert!(window.within_write_cooldown("Deployment/a", startup, 1030));
+        assert!(!window.within_write_cooldown("Deployment/a", startup, 1091));
+        // 没量到过启动时长：没有冷却，否则第一次写回之后永远不再写。
+        assert!(!window.within_write_cooldown("Deployment/b", None, 1001));
+    }
+
+    /// 冷却期内一个容器都不写；冷却之外按差额与尾部判。
+    #[test]
+    fn the_write_decision_respects_the_cooldown() {
+        let declared = Declared {
+            cpu_request_millicores: Some(100),
+            memory_request_bytes: Some(64 * 1024 * 1024),
+            cpu_limit_millicores: Some(200),
+            memory_limit_bytes: Some(128 * 1024 * 1024),
+        };
+        let targets = Targets {
+            cpu_request_millicores: 200,
+            memory_request_bytes: 64 * 1024 * 1024,
+            cpu_limit_millicores: 200,
+            memory_limit_bytes: 128 * 1024 * 1024,
+        };
+        assert!(wants_write_container(&declared, &targets, None, false));
+        assert!(
+            !wants_write_container(&declared, &targets, None, true),
+            "冷却期内目标差多少都不写"
+        );
     }
 
     /// 窗口层面：同一组样本上，p95 给出目标，p99 给出下调的兜底。
