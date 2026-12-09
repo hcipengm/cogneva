@@ -643,8 +643,7 @@ impl AgentMemoryExtractor {
         task.venue = Some("memory".into());
         task.add_how_it_ends(
             "The reply is one JSON object that parses against the schema the item carries, and \
-             every extracted item rates its importance on the shared 1-10 scale"
-                .to_string(),
+             every extracted item rates its importance on the shared 1-10 scale",
         );
 
         let answer = self.runner.answer(task).await?;

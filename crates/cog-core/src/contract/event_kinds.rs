@@ -322,7 +322,7 @@ mod tests {
                     aggregate_of(kind)
                 );
                 assert!(
-                    crate::is_known_kind(kind) || crate::LEGACY_KINDS.contains(&kind),
+                    crate::is_known_kind(kind) || crate::LEGACY_KINDS.contains(kind),
                     "{kind} 既不在闭集里也不在旧词名单里"
                 );
                 assert_eq!(aggregate_of(kind), family.aggregate);
