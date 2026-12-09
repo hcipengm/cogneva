@@ -709,6 +709,9 @@ RULES = {
     # Job-controller and kubelet contract fields: the numbers differ from the
     # platform defaults because they are operands of this deployment's alert
     # bound and drain arithmetic, not because someone preferred them.
+    "backup.runDeadlineSeconds": const(
+        "crates/cogneva/src/backup.rs", "DEFAULT_RUN_DEADLINE_SECONDS"
+    ),
     "backup.startingDeadlineSeconds": fixed(
         "1800",
         "operand of the 26-hour missed-run alert bound (schedule + window)",
