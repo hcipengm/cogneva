@@ -10494,7 +10494,7 @@ async fn git_https_forward(
     // 透传路径原本没有任何总超时（`stream_client` 只约束建连）。加这个上限不是
     // 给正常请求设预算，而是让"进了黑洞"这件事**可判定**——没有它，一个挂死的
     // 请求会一直占着，兜底永远不会被触发。
-    let timeout = crate::git_mirror::GitTransport::https_timeout(is_get);
+    let timeout = state.git_transport.upstream_timeout(is_get);
     // roundtrip: 一次 git 转发的应答
     let resp = tokio::time::timeout(timeout, builder.send())
         .await

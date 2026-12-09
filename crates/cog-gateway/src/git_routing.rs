@@ -45,7 +45,7 @@ use crate::git_mirror::{ssh_command_for, ssh_url_for, GitMirrorConfig};
 // keep: 删掉后旧读数永远算新鲜，路由拿一份过时的通断去选通道；由「过了窗口要重测」兜住
 const MEASURE_FRESHNESS_SECS: u64 = 600;
 /// 单通道握手上限。**这是探测预算，不是通道预算**：超时即判该通道此刻不可用，
-/// 正常请求的等待上限仍由 `GitTransport::https_timeout` 决定。
+/// 正常请求的等待上限仍由 `GitTransport::upstream_timeout` 决定。
 // cap: fixed — 单通道握手的探测预算，超时即判该通道此刻不可用（判的是通不通）
 // keep: 删掉后一条不通的通道把握手拖住，判不出通不通；由「超时即判该通道此刻不可用」兜住
 // wall: 等=一次单通道握手走完 / 等不到=这个通道这一轮读作「此刻不可用」；判的是通不通，不是快慢 / 续跑=能，下一轮量测重新握手
