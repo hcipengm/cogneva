@@ -162,7 +162,6 @@ pub const CHANGE_LEDGER_ROLE: &str = "change_ledger";
 // keep: 删掉这个界：存活告警的门槛由它推出（6 × 周期）；改周期就是改告警的墙
 pub const CHANGE_LEDGER_PASS_INTERVAL: Duration = Duration::from_secs(300);
 
-
 /// How many outstanding rows one round reads.
 ///
 /// The round exists for one thing: to make "the ledger is readable, and this is
@@ -1240,119 +1239,32 @@ fn landing_trailers(log: &str) -> HashMap<String, String> {
     landed
 }
 
-/// The revision that delivered this row, if one names it.
-///
-/// Matched by task-id prefix rather than by equality: a re-armed handover
-/// appends its generation to the id (`-r1`), and a change landed under any
-/// generation was delivered. The prefix is the identity's hash, so no other
-/// change's id begins with it.
-///
-/// That edge only exists for a hand-over of one. A batch is a single task for
-/// up to [`rows_per_handover`] rows and its id is derived from the *first* row,
-/// so for every other row in it the id it was carried under is not its own
-/// identity's hash and no prefix search will find it. The commit names one id,
-/// because the landing process writes the task it worked under -- so without
-/// [`carried_handovers`] an entire batch would report one delivered change and
-/// the rest as never delivered, which is a reading that understates shipping by
-/// exactly the batch factor.
-///
-/// Both edges are asked and the highest id wins, so the answer does not depend
-/// on which of them a given hand-over happens to have.
-fn delivered_revision<'a>(
-    identity: &ChangeIdentity,
-    deliveries: &'a HashMap<String, String>,
-    carried: &HashMap<ChangeIdentity, Vec<String>>,
-) -> Option<&'a str> {
-    delivered_under_its_own_id(identity, deliveries)
-        .into_iter()
-        .chain(delivered_under_a_batch(identity, deliveries, carried))
-        .max_by(|a, b| a.0.cmp(b.0))
-        .map(|(_, rev)| rev)
-}
-
-/// The delivery a commit names under this change's own id, if one does.
-fn delivered_under_its_own_id<'a>(
-    identity: &ChangeIdentity,
-    deliveries: &'a HashMap<String, String>,
-) -> Option<(&'a str, &'a str)> {
-    let prefix = handover_task_prefix(identity);
-    deliveries
-        .iter()
-        .filter(|(id, _)| id.starts_with(&prefix))
-        .map(|(id, rev)| (id.as_str(), rev.as_str()))
-        .max_by(|a, b| a.0.cmp(b.0))
-}
-
-/// The delivery a commit names under an id a batch carried this change in.
-fn delivered_under_a_batch<'a>(
-    identity: &ChangeIdentity,
-    deliveries: &'a HashMap<String, String>,
-    carried: &HashMap<ChangeIdentity, Vec<String>>,
-) -> Option<(&'a str, &'a str)> {
-    carried
-        .get(identity)
-        .into_iter()
-        .flatten()
-        .filter_map(|id| deliveries.get_key_value(id))
-        .map(|(id, rev)| (id.as_str(), rev.as_str()))
-        .max_by(|a, b| a.0.cmp(b.0))
-}
-
-/// Which hand-over carried each change, for the changes carried by a batch.
-///
-/// Read off the graph because the edge is not derivable: a batch's id is the
-/// first row's, and the rows behind it have no id of their own anywhere -- the
-/// commit names the task, and the task names the rows. A hand-over of one is
-/// left out on purpose: its id is its identity's hash, which
-/// [`delivered_revision`] reaches without this map, and putting every
-/// dispatched row in here would make the map as large as the graph to say what
-/// the identity already says.
-fn carried_handovers(tasks: &[Task]) -> HashMap<ChangeIdentity, Vec<String>> {
-    let mut carried: HashMap<ChangeIdentity, Vec<String>> = HashMap::new();
-    for task in tasks {
-        let identities = dispatched_identities(task);
-        if identities.len() < 2 {
-            continue;
-        }
-        for identity in identities {
-            let ids = carried.entry(identity).or_default();
-            if !ids.contains(&task.id) {
-                ids.push(task.id.clone());
-            }
-        }
-    }
-    carried
-}
-
-/// The batch map the delivery stamp needs, with "could not read it" kept
+/// Which landing delivered each change, with "could not read the graph" kept
 /// apart from "there is nothing to carry".
 ///
-/// The stamp asks two different questions of this map: whether a change was
-/// delivered under its own id, and whether a batch delivered it. The second
-/// question is only answerable when the graph was read. Folded, a failed read
-/// answers "no batch carried it", which is the same answer a change nothing
-/// dispatched would get -- so every row a batch carried keeps reading as never
+/// The only edge from a landing to a change is the task row. Folded, a failed
+/// read answers "no task carried it", which is the same answer a change no task
+/// names would get -- so every row a task carried keeps reading as never
 /// delivered, stays owed, and is handed over a second time. `None` is that
-/// unread graph; the stamp then answers the question it can and says how many
-/// rows it could not answer for.
+/// unread graph; the stamp says how many rows it could not answer for.
 ///
 /// A deployment with no goal path is `Some` of the empty map and not `None`:
-/// with nothing to hand anything over, no batch exists, and that is a reading
+/// with nothing to hand anything over, no task exists, and that is a reading
 /// rather than a failure to read.
-async fn carried_batches(
+async fn deliveries_by_change(
     orchestrator: Option<&Arc<dyn OrchestratorControl>>,
-) -> Option<HashMap<ChangeIdentity, Vec<String>>> {
+    landings: &HashMap<String, String>,
+) -> Option<HashMap<ChangeIdentity, String>> {
     let Some(orchestrator) = orchestrator else {
         return Some(HashMap::new());
     };
     match orchestrator.get_all_tasks_checked().await {
-        Ok(tasks) => Some(carried_handovers(&tasks)),
+        Ok(tasks) => Some(crate::task_landing::landed_by_change(&tasks, landings)),
         Err(e) => {
             warn!(
                 error = %e,
-                "change ledger: the task graph could not be read, so which batch carried a \
-                 change is unmeasured this pass; deliveries under a change's own id are still \
-                 stamped"
+                "change ledger: the task graph could not be read, so which landing delivered \
+                 a change is unmeasured this pass; no delivery is stamped"
             );
             None
         }
@@ -1669,9 +1581,6 @@ fn dispatch_priority(row: &ChangeLedgerRow) -> i32 {
 /// batches set it.
 pub const ROWS_PER_HANDOVER_ENV: &str = "COGNEVA_CHANGE_LEDGER_ROWS_PER_HANDOVER";
 
-
-
-
 /// The batch size a value names, or what is wrong with it.
 ///
 /// `Ok(None)` is the derive spelling (`0`, or empty), not a refusal: zero used
@@ -1690,9 +1599,6 @@ pub fn parse_rows_per_handover(raw: &str) -> Result<Option<usize>, String> {
         },
     }
 }
-
-
-
 
 /// The graph rows one change is handed over as, for a caller outside the loop.
 ///
@@ -1889,43 +1795,6 @@ fn dispatched_identity(task: &Task) -> Option<ChangeIdentity> {
     ))
 }
 
-/// Every change a hand-over carries.
-///
-/// Read from the batch list, and falling back to the single identity for the
-/// rows written before batches existed -- those tasks are on the graph for as
-/// long as it remembers them, and a reader that only knew the new key would take
-/// every one of them for a row that owes nothing. The single word is kept on
-/// every hand-over this loop writes, so the fallback is only ever about history.
-///
-/// The list, not the first entry: what settles a hand-over is *every* change it
-/// carried, and a reader that took the first would close the task while the
-/// rest of the batch was still owed.
-fn dispatched_identities(task: &Task) -> Vec<ChangeIdentity> {
-    let read = |value: &serde_json::Value| -> Option<ChangeIdentity> {
-        Some(ChangeIdentity::new(
-            value.get("kind")?.as_str()?,
-            value.get("scope")?.as_str()?,
-            value.get("literal")?.as_str()?,
-        ))
-    };
-    let mut identities: Vec<ChangeIdentity> = task
-        .input
-        .get(cog_core::INPUT_CHANGE_IDENTITIES)
-        .and_then(|list| list.as_array())
-        .map(|list| list.iter().filter_map(read).collect())
-        .unwrap_or_default();
-    if identities.is_empty() {
-        if let Some(identity) = task
-            .input
-            .get(cog_core::INPUT_CHANGE_IDENTITY)
-            .and_then(read)
-        {
-            identities.push(identity);
-        }
-    }
-    identities
-}
-
 /// Whether this hand-over was let go so its change could be carried by a batch.
 fn folded_for_batching(task: &Task) -> bool {
     task.status == TaskStatus::Cancelled
@@ -1964,7 +1833,7 @@ fn foldable_handovers(tasks: &[Task]) -> HashMap<ChangeIdentity, String> {
         if !matches!(&task.task_type, TaskType::Custom(kind) if kind == DISPATCH_TASK_KIND) {
             continue;
         }
-        let identities = dispatched_identities(task);
+        let identities = crate::task_landing::changes_of_task(task);
         if identities.len() != 1 {
             continue;
         }
@@ -2306,7 +2175,7 @@ async fn close_settled_dispatch_rows(
         if !matches!(&task.task_type, TaskType::Custom(kind) if kind == DISPATCH_TASK_KIND) {
             continue;
         }
-        let identities = dispatched_identities(task);
+        let identities = crate::task_landing::changes_of_task(task);
         let Some(anchor) = identities.first() else {
             continue;
         };
@@ -2993,25 +2862,20 @@ pub fn spawn_change_ledger_loop(
                         }
                     };
                     if let Some(ref deliveries) = deliveries {
-                        // A batch's id is its first row's, so the rows behind
-                        // it are reachable only through the graph. Read here
-                        // rather than inside the stamp because the hand-over
-                        // below asks the same question, and because a pass
-                        // whose commit log could not be read must not pay for
-                        // a graph it has nothing to ask of.
+                        // The commit names the task, and the task row names
+                        // the changes it carried: the graph is read here to
+                        // turn landings into deliveries. A pass whose commit
+                        // log could not be read must not pay for a graph it
+                        // has nothing to ask of.
                         //
-                        // One more read of the task table per pass than before
-                        // batching existed. The alternative was to stamp the
-                        // batches' rows after the measurement, which is exactly
-                        // the ordering the comment above says records the rows
-                        // that did not land and misses the ones that did.
                         // `None` from here is a graph that could not be read,
-                        // which the stamp must not hear as "no batch carried
-                        // anything": that reading keeps every batched row owed
-                        // and hands it over again. A deployment with no goal path
-                        // is the empty map -- there, no batch exists.
-                        let carried_by_batch = carried_batches(orchestrator.as_ref()).await;
-                        stamp_deliveries(&*store, deliveries, carried_by_batch.as_ref()).await;
+                        // which the stamp must not hear as "nothing was
+                        // delivered": that reading keeps every owed row owed
+                        // and hands it over again. A deployment with no goal
+                        // path is the empty map -- there, no task exists.
+                        let delivered =
+                            deliveries_by_change(orchestrator.as_ref(), deliveries).await;
+                        stamp_deliveries(&*store, delivered.as_ref()).await;
                     }
                     measure_pass(&*store, &tree, &mut unsettled, &changed, metrics.as_ref()).await;
                     // The second face of "is it done", read after the
@@ -5381,11 +5245,10 @@ fn dispatchable(
 /// this writes and the hand-over then sees again is not stamped twice.
 async fn stamp_deliveries(
     store: &dyn ChangeLedgerStore,
-    deliveries: &HashMap<String, String>,
-    // `None` when the task graph could not be read. A row with no delivery under
-    // its own id may then have been delivered by a batch this pass cannot name,
-    // so it is counted as unmeasured rather than left reading as never delivered.
-    carried_by_batch: Option<&HashMap<ChangeIdentity, Vec<String>>>,
+    // `None` when the task graph could not be read: the task row is the only
+    // edge from a landing to a change, so no row's delivery is answerable and
+    // each is counted as unmeasured rather than left reading as never delivered.
+    delivered: Option<&HashMap<ChangeIdentity, String>>,
 ) -> Stamped {
     let outstanding_total = match store.census().await {
         Ok(census) => census
@@ -5416,18 +5279,14 @@ async fn stamp_deliveries(
         if row.delivered_rev.is_some() {
             continue;
         }
-        let rev = match carried_by_batch {
-            Some(carried) => delivered_revision(&row.identity, deliveries, carried),
+        let rev = match delivered {
+            Some(landed) => landed.get(&row.identity).map(String::as_str),
             None => {
-                // Neither edge can be asked here but one: the batch map is the
-                // edge the graph would have named. A row with no delivery under
-                // its own id is then a row nothing can say anything about, and
-                // counting it keeps it out of the "not delivered" tally.
-                let own = delivered_under_its_own_id(&row.identity, deliveries);
-                if own.is_none() {
-                    stamped.unmeasured += 1;
-                }
-                own.map(|(_, rev)| rev)
+                // The task row is the only edge, and the graph holding it could
+                // not be read: whether this change was delivered is unmeasured,
+                // not "no".
+                stamped.unmeasured += 1;
+                None
             }
         };
         let Some(rev) = rev else {
@@ -5452,9 +5311,9 @@ async fn stamp_deliveries(
     if stamped.unmeasured > 0 {
         warn!(
             unmeasured = stamped.unmeasured,
-            "change ledger: the task graph could not be read, so whether a batch delivered these \
-             owed changes went unmeasured this pass; a later pass that reads the batch list \
-             stamps them from the same sliding window"
+            "change ledger: the task graph could not be read, so whether a landing delivered \
+             these owed changes went unmeasured this pass; a later pass that reads the task \
+             rows stamps them from the same sliding window"
         );
     }
     stamped
@@ -5465,11 +5324,10 @@ async fn stamp_deliveries(
 struct Stamped {
     /// Deliveries a commit on the line names, written to the account.
     recorded: usize,
-    /// Owed rows with no delivery under their own id, in a pass that could not
-    /// read the batch list: the graph may hold the hand-over that carried them.
+    /// Owed rows whose delivery went unmeasured, in a pass that could not read
+    /// the task graph: the graph may hold the task that carried them.
     unmeasured: usize,
 }
-
 
 /// The owed rows one project hands over as one task.
 ///
@@ -5539,7 +5397,7 @@ impl HandoverIndex {
                 continue;
             }
             let handover = classify_handover(task);
-            for identity in dispatched_identities(task) {
+            for identity in crate::task_landing::changes_of_task(task) {
                 // A live task outranks a dead one: a change that was handed over
                 // again after an environment refusal has both on the graph, and
                 // the dead one must not read as the answer.
@@ -8032,9 +7890,6 @@ mod tests {
         assert_eq!(settled.failed, 0, "读不到不是写失败：{settled:?}");
         assert_eq!(settled.remaining, 1, "读不到的行要留到下一拍：{settled:?}");
     }
-
-
-
 
     /// A dispatched change declares a rank below the one a task lands on by
     /// default, and the rest of the row is unchanged by that.
@@ -11462,10 +11317,6 @@ mod tests {
         );
     }
 
-
-
-
-
     /// Every way this reading can fail to be taken leaves the set exactly as it
     /// was. That is not the same as clearing it and not the same as reporting
     /// nothing out of effect: what the pass knew is still true as of the last
@@ -11727,7 +11578,6 @@ mod tests {
         }
     }
 
-
     /// A pass says out loud how much work under a hand-over project never
     /// answered which change it owes, and counts it without closing it.
     ///
@@ -11833,9 +11683,6 @@ mod tests {
         );
     }
 
-
-
-
     /// One hand-over carries every row it was given, and its goal names them
     /// all.
     ///
@@ -11866,7 +11713,7 @@ mod tests {
             "这批的 id 还是按第一行算的：读者要靠它从身份反推任务"
         );
         assert_eq!(
-            dispatched_identities(&task),
+            crate::task_landing::changes_of_task(&task),
             vec![
                 first.identity.clone(),
                 second.identity.clone(),
@@ -11911,7 +11758,10 @@ mod tests {
             batched.input["goal"],
             serde_json::Value::String(dispatch_goal(&only))
         );
-        assert_eq!(dispatched_identities(&batched), vec![only.identity.clone()]);
+        assert_eq!(
+            crate::task_landing::changes_of_task(&batched),
+            vec![only.identity.clone()]
+        );
     }
 
     /// A batch takes rows of one project up to the cap the deployment states,
@@ -11967,9 +11817,6 @@ mod tests {
         assert!(parse_rows_per_handover("five").is_err());
     }
 
-
-
-
     /// A batch the account has not fully settled stays open.
     ///
     /// This is the whole of the batching contract: what closes a hand-over is
@@ -12020,19 +11867,6 @@ mod tests {
             "整批都结清了，这一笔才是关掉的"
         );
     }
-
-
-
-
-
-
-
-
-
-
-
-
-
 
     /// The generation a row's handover goes out under, read off the graph
     /// without submitting anything: nothing held is generation zero, an
@@ -12172,7 +12006,6 @@ mod tests {
             .map(|sample| sample.value)
     }
 
-
     /// The delivery is stamped for a row that is still owed, from the commit
     /// log alone -- and it is stamped *before* the measurement can settle the
     /// row, which is the only order that catches a change whose diff and whose
@@ -12186,7 +12019,8 @@ mod tests {
     #[tokio::test]
     async fn a_delivery_is_stamped_before_the_measurement_can_settle_the_row() {
         let pending = pending_row("file");
-        let id = dispatch_task_id(&pending.identity, 0);
+        let task = dispatch_task(std::slice::from_ref(&pending), 0);
+        let id = task.id.clone();
         let (dir, bare, work) = scratch_repo();
         std::fs::write(std::path::Path::new(&work).join("file"), "fn thing")
             .expect("the fixture file");
@@ -12209,8 +12043,10 @@ mod tests {
             "the fixture's commit has to name the handover the row is filed under"
         );
 
+        let delivered =
+            crate::task_landing::landed_by_change(std::slice::from_ref(&task), &deliveries);
         // The pass's own order: stamp, then measure.
-        stamp_deliveries(&fake, &deliveries, Some(&HashMap::new())).await;
+        stamp_deliveries(&fake, Some(&delivered)).await;
         let mut unsettled = HashMap::new();
         measure_pass(&fake, &tree, &mut unsettled, &[], None).await;
 
@@ -12232,13 +12068,13 @@ mod tests {
         );
     }
 
-    /// 读不到批次清单时，只有批次带过的那一条说不出来——按自己 id 能盖的照盖，
-    /// 盖不了的那条记成「没量出来」，不记成「没交付」。
+    /// 读不到任务图时，一条都盖不了：任务行是落库与变更之间唯一的一条边，
+    /// 图没读到，这些欠账就记成「没量出来」，不记成「没交付」。
     ///
-    /// 折叠读在这里的代价是那一条永远读作「从没交付」：它留在欠账集里，下一趟
+    /// 折叠读在这里的代价是它们永远读作「从没交付」：留在欠账集里，下一趟
     /// 再被交出去一次，而库里其实已经有一笔跑完的活。
     #[tokio::test]
-    async fn a_change_only_a_batch_carried_is_unmeasured_when_the_batch_list_cannot_be_read() {
+    async fn a_change_whose_task_graph_cannot_be_read_is_unmeasured_not_undelivered() {
         let anchor = pending_row("file");
         let behind = ChangeLedgerRow {
             identity: ChangeIdentity::new("grep", "file", "fn other"),
@@ -12251,35 +12087,32 @@ mod tests {
             rows: vec![anchor.clone(), behind.clone()],
             ..Default::default()
         };
-        let carried = carried_handovers(std::slice::from_ref(&batch));
+        let delivered =
+            crate::task_landing::landed_by_change(std::slice::from_ref(&batch), &deliveries);
 
-        let stamped = stamp_deliveries(&fake, &deliveries, None).await;
+        let stamped = stamp_deliveries(&fake, None).await;
         assert_eq!(
-            stamped.unmeasured, 1,
-            "只有批次带过的那一条说不出话来：{stamped:?}"
+            stamped.unmeasured, 2,
+            "图没读到，两条都说不出来：{stamped:?}"
         );
         assert_eq!(
             fake.deliveries(),
-            vec![(anchor.identity.clone(), "rev-1".to_string())],
-            "自己 id 名字下的那一笔照盖，读不到批次不影响它：{:?}",
+            Vec::new(),
+            "不知道是哪条任务带过它们，就不能盖：{:?}",
             fake.deliveries()
         );
 
-        // The same pass with the batch list read: the row behind the anchor is
-        // reachable through the batch, so it is stamped and nothing is left
-        // unmeasured. A test that only asserted the `None` half would stay green
-        // if the batch edge stopped working altogether.
-        //
-        // The fake records every stamp without writing back through the row, so
-        // the anchor is stamped a second time here; what this half pins is that
-        // the row behind it is reachable and that nothing went unmeasured.
-        let stamped = stamp_deliveries(&fake, &deliveries, Some(&carried)).await;
+        // The same pass with the task graph read: both rows are reachable
+        // through the task, so both are stamped and nothing is left unmeasured.
+        // A test that only asserted the `None` half would stay green if the
+        // task edge stopped working altogether.
+        let stamped = stamp_deliveries(&fake, Some(&delivered)).await;
         assert_eq!(stamped.unmeasured, 0, "{:?}", fake.deliveries());
         assert!(stamped.recorded >= 1, "{:?}", fake.deliveries());
         assert!(
             fake.deliveries()
                 .contains(&(behind.identity.clone(), "rev-1".to_string())),
-            "批次带过的那一条要能被盖到：{:?}",
+            "任务带过的那一条要能被盖到：{:?}",
             fake.deliveries()
         );
     }
@@ -12289,21 +12122,22 @@ mod tests {
     /// 两件事在折叠读里是一个答案，而这一个答案让被批次带过的每条欠账都读成
     /// 「从没交付」。
     #[tokio::test]
-    async fn a_graph_that_cannot_be_read_is_not_a_graph_with_no_batches() {
-        let no_goal_path = carried_batches(None).await;
+    async fn a_graph_that_cannot_be_read_is_not_a_graph_with_no_tasks() {
+        let no_goal_path = deliveries_by_change(None, &HashMap::new()).await;
         assert_eq!(
             no_goal_path,
             Some(HashMap::new()),
-            "没有目标通路时确实没有批次，这是读数不是读失败"
+            "没有目标通路时确实没有任务，这是读数不是读失败"
         );
         let unreadable: Arc<dyn OrchestratorControl> =
             Arc::new(FakeGraph::default().forgetting_the_graph());
         assert!(
-            carried_batches(Some(&unreadable)).await.is_none(),
-            "读不到图不能答成「一条批次都没有」"
+            deliveries_by_change(Some(&unreadable), &HashMap::new())
+                .await
+                .is_none(),
+            "读不到图不能答成「一条任务都没有」"
         );
     }
-
 
     // ── Getting back to what a handover produced ──
 
@@ -13493,63 +13327,6 @@ diff --git a/x.rs b/x.rs
                 .get("change-ledger-0123456789abcdef-abcd")
                 .map(String::as_str),
             Some("newer")
-        );
-    }
-
-    #[test]
-    fn a_re_armed_handover_still_names_the_change_it_was_dispatched_under() {
-        let identity = ChangeIdentity::new("grep", "crates/x", "fn thing");
-        let mut deliveries = HashMap::new();
-        deliveries.insert(dispatch_task_id(&identity, 1), "ccccc".to_string());
-        assert_eq!(
-            delivered_revision(&identity, &deliveries, &HashMap::new()),
-            Some("ccccc"),
-            "the generation is appended to the id, so equality would miss every re-armed \
-             handover and read a delivered change as undelivered"
-        );
-    }
-
-    #[test]
-    fn another_changes_delivery_does_not_name_this_row() {
-        let identity = ChangeIdentity::new("grep", "crates/x", "fn thing");
-        let other = ChangeIdentity::new("grep", "crates/x", "fn other");
-        let mut deliveries = HashMap::new();
-        deliveries.insert(dispatch_task_id(&other, 0), "ddddd".to_string());
-        assert_eq!(
-            delivered_revision(&identity, &deliveries, &HashMap::new()),
-            None
-        );
-    }
-
-    /// A batch's commit names the batch, and a batch's id is the *first* row's.
-    /// Every other row in it was carried under that id, so its own identity
-    /// says nothing about it and the prefix rule alone cannot find it.
-    ///
-    /// Left as it was, this is not a small miss: a batch of five would report
-    /// one delivered change and four that never were, and the ladder would
-    /// understate shipping by exactly the batch factor -- which is the number
-    /// the whole reading exists to give.
-    #[test]
-    fn a_row_carried_by_a_batch_reads_as_delivered_by_the_batchs_commit() {
-        let anchor = row(ChangeState::Pending, None);
-        let mut behind = row(ChangeState::Pending, None);
-        behind.identity = ChangeIdentity::new("grep", "crates/x", "fn other");
-        let batch = dispatch_task(&[anchor, behind.clone()], 0);
-        let carried = carried_handovers(std::slice::from_ref(&batch));
-        let mut deliveries = HashMap::new();
-        deliveries.insert(batch.id.clone(), "eeeee".to_string());
-
-        assert_eq!(
-            delivered_revision(&behind.identity, &deliveries, &carried),
-            Some("eeeee"),
-            "the commit names the task the batch was dispatched under, and the row behind \
-             the anchor was carried by that same task"
-        );
-        assert_eq!(
-            delivered_revision(&behind.identity, &deliveries, &HashMap::new()),
-            None,
-            "without the batch map the row behind the anchor is invisible -- this is what \
-             the reader did before batches were accounted for"
         );
     }
 
