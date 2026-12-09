@@ -26,7 +26,7 @@ LINEAGE_SQL = """
 WITH RECURSIVE
 gen AS (
   SELECT e.event_id,
-         e.subject_id AS task_id,
+         e.task_id AS task_id,
          e.attributes::jsonb #>> '{task,input,task_kind}' AS task_kind
     FROM cogneva_event e
    WHERE e.kind = 'task_defined'
