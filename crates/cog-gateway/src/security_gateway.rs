@@ -20085,6 +20085,9 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         record.tokens_cache_created = Some(44);
         let call = llm_call_from(&record, "row-map");
         let attributes = call.attributes();
+        // `task` 那一格在事件里是信封的列，不在载荷字节里（身份与归属不进载荷）：
+        // 读侧问 `EventPayload::task_id`，与写入口把 row.task 填进信封是同一处取值。
+        let envelope_task = cog_core::EventPayload::LlmCall(call.clone()).task_id();
         for (row_field, event_key) in cog_core::USAGE_CELL_MAP {
             let row_value: serde_json::Value = match *row_field {
                 "tokens_input" => serde_json::json!(record.tokens_input),
@@ -20094,9 +20097,15 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
                 "task" => serde_json::json!(record.task),
                 other => panic!("映射里出现了没有取值的行字段：{other}"),
             };
+            let event_value = match *event_key {
+                "task_id" => serde_json::json!(envelope_task),
+                key => attributes
+                    .get(key)
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+            };
             assert_eq!(
-                attributes.get(*event_key),
-                Some(&row_value),
+                event_value, row_value,
                 "{row_field} ↔ {event_key} 在行与事件里不是同一个值"
             );
         }

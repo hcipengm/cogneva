@@ -250,6 +250,20 @@ impl EventPayload {
         }
     }
 
+    /// 这一段属于哪一件活；`None` 是这条入口没有任务。
+    ///
+    /// 它就是信封的 `task_id` 列：行上那一格叫 `task`（见 [`crate::USAGE_CELL_MAP`]），
+    /// 读侧要逐格比对时问这里，而不是去载荷字节里找——身份与归属不进载荷。
+    pub fn task_id(&self) -> Option<String> {
+        match self {
+            EventPayload::LlmCall(call) => call.task_id.clone().filter(|t| !t.trim().is_empty()),
+            EventPayload::ToolCall(call) => {
+                Some(call.unit_of_work.clone()).filter(|t| !t.trim().is_empty())
+            }
+            _ => None,
+        }
+    }
+
     /// 这一段属于哪一段会话；`None` 是这条入口没有会话。
     pub fn session(&self) -> Option<String> {
         match self {
