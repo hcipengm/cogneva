@@ -672,7 +672,7 @@ pub async fn verdict_lines_from_stream(
     // 谁被判在 `actor` 列上。只取 attributes 会让每一次判词都折给空名字——
     // 2026-11-29 连库实测：读回来的是 [("", "necessary", "")]。
     let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT actor, attributes FROM cogneva_event \
+        "SELECT agent_id AS actor, attributes FROM cogneva_event \
           WHERE kind = 'spend_verdict' AND at > $1 AND at <= $2",
     )
     .bind(since)

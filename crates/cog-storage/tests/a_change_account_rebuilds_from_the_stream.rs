@@ -108,7 +108,7 @@ async fn the_change_account_rebuilds_from_its_judgements() {
         let pool = pool.clone();
         async move {
             let attributes = json!({
-                "kind": "source", "scope": "crates/x", "literal": "a rule",
+                "kind": "source", "change_scope": "crates/x", "literal": "a rule",
                 "state": state, "measured_rev": "rev-1",
                 "retire_reason": null, "unsettled_reason": null,
                 "parent_observation": null,
