@@ -173,15 +173,6 @@ const POOL_BLOCK_CONDITION: &str = "\
 网关至少有一个上游能被池读到：之后任何一拍 change_dispatch_state.decision 为 proceed，\
 这一批行就自己解开，不需要有人逐条来清";
 
-/// How many firing alerts one pass reads when it counts the ones no face owns.
-///
-/// A bound is needed because the read returns the rows themselves; it is set
-/// far above any real firing set so that a pass which fills it knows its own
-/// count is not a census and says so rather than comparing a truncated pile.
-// cap: bound — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
-// keep: 删掉这个界：读回的就是行本身，所以要有界；设在远高于任何真实告警集的位置，填满即说明这次不是普查
-pub const ALERT_CENSUS_LIMIT: i64 = 5000;
-
 /// How many outstanding rows one round reads.
 ///
 /// The round exists for one thing: to make "the ledger is readable, and this is
@@ -1697,6 +1688,12 @@ pub const ROWS_PER_HANDOVER_ENV: &str = "COGNEVA_CHANGE_LEDGER_ROWS_PER_HANDOVER
 /// sandbox round that validates the whole tree -- and that part is paid once
 /// per task whatever the task carries.
 ///
+/// 一批交接的最小行数：单行交接是聊天回合「把这一行交出去」的形状，批的起点
+/// 不能低于它能解释的最小形状——再小的批不存在。
+// cap: bound — 由单行交接的形状钉住：一行的那一种交接是聊天回合的「交出去」，不是批
+// keep: 删掉这个界：同一项目的一次交接会被拆成一任务一行，"每个项目一个任务"不再成立。
+const MIN_ROWS_PER_BATCH: usize = 2;
+
 /// How long a refused batch speaks about what one generation in front of us can
 /// write.
 ///
@@ -1776,7 +1773,9 @@ pub fn parse_rows_per_handover(raw: &str) -> Result<Option<usize>, String> {
 /// with no refusal it climbs one size per landing, which is the only rate the
 /// measurement supports.
 pub fn rows_per_handover_bound(landed_max: Option<usize>, refused_min: Option<usize>) -> usize {
-    let grown = landed_max.map_or(1, |landed| landed.saturating_add(1).max(1));
+    let grown = landed_max.map_or(MIN_ROWS_PER_BATCH, |landed| {
+        landed.saturating_add(1).max(MIN_ROWS_PER_BATCH)
+    });
     let proven = landed_max.unwrap_or(0);
     let capped = refused_min
         .filter(|refused| *refused > proven)
@@ -1802,7 +1801,7 @@ fn measured_batch_sizes(tasks: &[Task], now_unix: i64) -> (Option<usize>, Option
             continue;
         }
         let carried = dispatched_identities(task).len();
-        if carried == 0 {
+        if carried < MIN_ROWS_PER_BATCH {
             continue;
         }
         if task.status == TaskStatus::Completed {
@@ -3215,24 +3214,10 @@ pub fn spawn_change_ledger_loop(
                         // A read that failed is `None`, not an empty list: a
                         // surface nobody could look at is not a surface with
                         // nothing ringing on it.
+                        // 读回的就是本拍真实在响的集合：条数本身是读数，没有上限，
+                        // 也就没有「读满了所以不是普查」这一支。
                         let firing = match alert_source.as_ref() {
-                            Some(source) => {
-                                match source.list_active_alerts(ALERT_CENSUS_LIMIT).await {
-                                    // A read that filled its bound is not a
-                                    // census: the pile may be larger than what
-                                    // came back, and a count that stops at the
-                                    // bound would compare the wrong number.
-                                    Some(alerts) if alerts.len() as i64 >= ALERT_CENSUS_LIMIT => {
-                                        warn!(
-                                            bound = ALERT_CENSUS_LIMIT,
-                                            "change ledger: the firing alerts filled the read's \
-                                             bound, so this pass counts none of them"
-                                        );
-                                        None
-                                    }
-                                    other => other,
-                                }
-                            }
+                            Some(source) => source.list_active_alerts(i64::MAX).await,
                             None => None,
                         };
                         if let Some(read) = dispatch_pass(
@@ -13440,14 +13425,14 @@ mod tests {
     /// the sizes the measurement can read.
     #[test]
     fn the_batch_bound_follows_the_graphs_batch_outcomes() {
-        assert_eq!(rows_per_handover_bound(None, None), 1);
+        assert_eq!(rows_per_handover_bound(None, None), MIN_ROWS_PER_BATCH);
         assert_eq!(rows_per_handover_bound(Some(2), None), 3);
         assert_eq!(rows_per_handover_bound(Some(3), None), 4);
         assert_eq!(rows_per_handover_bound(Some(5), None), 6);
         assert_eq!(rows_per_handover_bound(Some(5), Some(6)), 5);
         assert_eq!(rows_per_handover_bound(Some(5), Some(4)), 6);
         assert_eq!(rows_per_handover_bound(Some(9), Some(7)), 10);
-        assert_eq!(rows_per_handover_bound(None, Some(5)), 1);
+        assert_eq!(rows_per_handover_bound(None, Some(5)), MIN_ROWS_PER_BATCH);
         assert_eq!(
             rows_per_handover_bound(None, Some(1)),
             1,
@@ -13471,7 +13456,7 @@ mod tests {
         let before = observable.evaluations();
         let (first, first_source) = batch_size_for_this_pass(&[], now);
         let (second, second_source) = batch_size_for_this_pass(&[], now);
-        assert_eq!(first, 1);
+        assert_eq!(first, MIN_ROWS_PER_BATCH);
         assert_eq!(second, first, "nothing measured is the same answer");
         assert_eq!(first_source, crate::observable::SOURCE_DERIVED);
         assert_eq!(second_source, first_source);
