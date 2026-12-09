@@ -736,6 +736,7 @@ impl GitTransport {
             match out.read(&mut buf).await {
                 Ok(0) => Ok::<_, std::io::Error>(None),
                 Ok(n) => {
+                    // keep: 只保留本次 read 返回的 n 个字节；其后是缓冲区残留，不丢数据，由下一次 read 重新填满
                     buf.truncate(n);
                     Ok(Some((axum::body::Bytes::from(buf), out)))
                 }
