@@ -48,6 +48,7 @@
 
 mod common;
 
+use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use tokio::sync::Mutex;
 
@@ -76,7 +77,9 @@ use cog_test_support::database_url;
 async fn store() -> (PostgresPrincipleLedgerStore, PgPool, String) {
     let url = database_url();
     common::migrate_once(&url, 97_003).await;
-    let pool = PgPool::connect(&url)
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&url)
         .await
         .expect("connect to the database");
     let store = PostgresPrincipleLedgerStore::new(pool.clone());
