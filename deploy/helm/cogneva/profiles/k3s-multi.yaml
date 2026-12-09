@@ -47,3 +47,8 @@ mainlineDeployer:
 
 buildah:
   containerdSocket: /run/k3s/containerd
+
+# server 站三节点 NATS 集群：自动建流按三副本，failover 后不丢流。
+backends:
+  nats:
+    streamReplicas: 3

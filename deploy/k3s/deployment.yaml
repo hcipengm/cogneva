@@ -217,6 +217,16 @@ spec:
               value: "http://cogneva-security-gateway:8081"
             - name: COGNEVA_GIT_PROXY_BASE
               value: "http://cogneva-security-gateway:8081/git"
+            - name: COGNEVA_NATS_STREAM_REPLICAS
+              value: "1"
+            # 安装器实测出的更快上游（github / gitee），由 cogneva-git-route 提供；
+            # 缺失时按主平台优先。
+            - name: COGNEVA_GIT_CLONE_PREFERENCE
+              valueFrom:
+                configMapKeyRef:
+                  name: cogneva-git-route
+                  key: preferred
+                  optional: true
             # 要按文档持续排产的那些面：值是一个 face 列表（id/repo/sop_path/
             # cadence_secs），它逐个说清去哪里读哪份文档。只认这个 Secret 键，值
             # 带外写入清单——面名与仓名是部署自己的事，公开树里一个都不出现。

@@ -384,6 +384,27 @@ async fn run_with_stdin(cmd: &str, args: &[&str], input: &str) -> Result<()> {
     Ok(())
 }
 
+/// Record the measured clone source for the workloads. The app reads it from
+/// this ConfigMap through an optional key: all delivery paths (helm and apply)
+/// run this before the workloads are created, so both see the same answer,
+/// and a later switch of the faster mirror only needs this object updated.
+async fn publish_git_route(namespace: &str, preferred: &str) -> Result<()> {
+    run(
+        "sh",
+        &[
+            "-c",
+            &format!(
+                "kubectl create namespace {namespace} --dry-run=client -o yaml | kubectl apply -f -"
+            ),
+        ],
+    )
+    .await?;
+    let manifest = format!(
+        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cogneva-git-route\n  namespace: {namespace}\ndata:\n  preferred: {preferred:?}\n"
+    );
+    run_with_stdin("kubectl", &["apply", "-f", "-"], &manifest).await
+}
+
 async fn command_exists(cmd: &str) -> bool {
     Command::new(cmd)
         .arg("--version")
@@ -1862,11 +1883,13 @@ async fn ensure_git_remote() -> Result<()> {
     if let Some(parent) = remote.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    // 地址与 chart evolution.gitRemote.seedUrls 同源；CN 走 Gitee，失败回落另一地址。
-    let (primary, fallback) = if cn_mirror() {
-        (GIT_MIRROR_GITEE, GIT_MIRROR_GITHUB)
+    // 地址与 chart evolution.gitRemote.seedUrls 同源；主地址取实测更快的一家，
+    // 失败回落另一地址。
+    let primary = preferred_git_mirror().await;
+    let fallback = if primary == GIT_MIRROR_GITEE {
+        GIT_MIRROR_GITHUB
     } else {
-        (GIT_MIRROR_GITHUB, GIT_MIRROR_GITEE)
+        GIT_MIRROR_GITEE
     };
     info!(
         "初始化自进化 git 远程仓库（从上游完整 clone）→ {}",
@@ -2130,6 +2153,64 @@ async fn detect_profile() -> Result<Profile> {
 /// 受限网络（CN）模式：由 bootstrap.sh 探测后通过 COGNEVA_CN_MIRROR 传入。
 fn cn_mirror() -> bool {
     std::env::var("COGNEVA_CN_MIRROR").ok().as_deref() == Some("1")
+}
+
+/// Which upstream to clone from: measured, not assumed. Both public mirrors are
+/// asked with a bounded `git ls-remote`; the faster one wins, a single answer
+/// wins by default, and only when neither answers does the CN flag decide.
+/// This is the one measurement the landing path and the bare-repo seed share.
+fn choose_git_mirror(
+    gitee: Option<std::time::Duration>,
+    github: Option<std::time::Duration>,
+    cn: bool,
+) -> &'static str {
+    match (gitee, github) {
+        (Some(g), Some(h)) if g <= h => GIT_MIRROR_GITEE,
+        (Some(_), Some(_)) => GIT_MIRROR_GITHUB,
+        (Some(_), None) => GIT_MIRROR_GITEE,
+        (None, Some(_)) => GIT_MIRROR_GITHUB,
+        (None, None) => {
+            if cn {
+                GIT_MIRROR_GITEE
+            } else {
+                GIT_MIRROR_GITHUB
+            }
+        }
+    }
+}
+
+/// One bounded `git ls-remote`; `None` means it did not answer in time.
+async fn git_mirror_latency(url: &str) -> Option<std::time::Duration> {
+    const PROBE: std::time::Duration = std::time::Duration::from_secs(10);
+    let started = std::time::Instant::now();
+    let output = tokio::time::timeout(
+        PROBE,
+        tokio::process::Command::new("git")
+            .args(["ls-remote", url, "HEAD"])
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    output.status.success().then(|| started.elapsed())
+}
+
+/// The measured upstream, as a URL. Callers that need the word (`gitee` /
+/// `github`) map it through [`git_mirror_word`].
+async fn preferred_git_mirror() -> &'static str {
+    let (gitee, github) = tokio::join!(
+        git_mirror_latency(GIT_MIRROR_GITEE),
+        git_mirror_latency(GIT_MIRROR_GITHUB)
+    );
+    choose_git_mirror(gitee, github, cn_mirror())
+}
+
+fn git_mirror_word(url: &str) -> &'static str {
+    if url == GIT_MIRROR_GITEE {
+        "gitee"
+    } else {
+        "github"
+    }
 }
 
 // ---------- CN 镜像多候选自动选择 ----------
@@ -3456,10 +3537,38 @@ fn release_authorizes_helm(status: Option<&str>) -> bool {
     status == Some("deployed")
 }
 
+/// The observability stack is not part of the application chart: its endpoints
+/// are consumed through `cogneva-json`, and the chart documents them as an
+/// operator-provided service. The manifests live in the repository so the same
+/// install applies them, and re-applying is idempotent.
+async fn deploy_monitoring() -> Result<()> {
+    for (label, relative) in [
+        (
+            "观测栈（Loki / Prometheus，命名空间 monitoring）",
+            "deploy/monitoring",
+        ),
+        ("Redis 主从与 3 哨兵，命名空间 cogneva", "deploy/redis-ha"),
+        ("NATS 三节点与 Qdrant 三节点，命名空间 cogneva", "deploy/ha"),
+    ] {
+        let dir = repo_root().join(relative);
+        if !dir.is_dir() {
+            bail!("清单目录不存在: {}", dir.display());
+        }
+        info!("应用{label}");
+        run("kubectl", &["apply", "-f", &dir.to_string_lossy()]).await?;
+    }
+    Ok(())
+}
+
 async fn deploy_manifests(cluster_existed: bool, namespace: &str) -> Result<()> {
     let profile = detect_profile().await?;
     ensure_profile_fits_nodes(profile).await?;
     ensure_ingress_class_serves(profile).await?;
+    // 实测更快的那家远端写进 ConfigMap：landing 工作仓与 seed 镜像列表都按它排，
+    // 两条投递路径看到的是同一份答案。
+    let preferred = git_mirror_word(preferred_git_mirror().await);
+    info!(remote = %preferred, "measured clone source");
+    publish_git_route(namespace, preferred).await?;
     match detect_delivery(cluster_existed, namespace).await {
         Delivery::Apply => deploy_via_apply(profile, namespace).await,
         Delivery::Helm => match deploy_via_helm(profile, namespace).await {
@@ -3800,10 +3909,12 @@ async fn deploy_via_helm(profile: Profile, namespace: &str) -> Result<()> {
     }
     let mut overrides: Vec<(String, String)> = Vec::new();
     if cn_mirror() {
-        // CN 适配走 values 覆盖（镜像站前缀 + seed 地址），不依赖 helm
+        // CN 适配走 values 覆盖（镜像站前缀），不依赖 helm
         // 版本相关的 post-renderer 机制，release 元数据完整保留。
         overrides = cn_helm_value_overrides(docker_mirror_host().await)?;
     }
+    // seed 地址按实测顺序覆盖；非 CN 也走这里，两条投递路径才有同一份顺序。
+    overrides.extend(seed_url_value_overrides(preferred_git_mirror().await));
     // 交付与预渲染必须拿到**逐字相同**的入参集合，否则清理所依据的清单不是交付的
     // 那一份（镜像站覆盖差异尤其隐蔽：渲染少一个 --set，对象与清单就对不上）。
     let common = helm_common_args(&chart, &values, &overrides, namespace);
@@ -3968,15 +4079,28 @@ fn cn_mirror_image(image: &str, mirror: &str) -> String {
 fn cn_helm_value_overrides(mirror: &str) -> Result<Vec<(String, String)>> {
     let parsed = chart_values()?;
     let mut out = cn_helm_image_overrides(&parsed, mirror);
-    for (key, url) in [
-        ("evolution.gitRemote.seedUrls[0]", GIT_MIRROR_GITEE),
-        ("evolution.gitRemote.seedUrls[1]", GIT_MIRROR_GITHUB),
-        ("sandboxExecutor.gitSeedUrls[0]", GIT_MIRROR_GITEE),
-        ("sandboxExecutor.gitSeedUrls[1]", GIT_MIRROR_GITHUB),
-    ] {
-        out.push((key.to_string(), url.to_string()));
-    }
+    // seed 地址由 deploy_via_helm 按实测顺序单独追加，这里只管镜像前缀。
+    let _ = &mut out;
     Ok(out)
+}
+
+/// seed 镜像列表的实测顺序：首选上游在前，另一个做回退。两条投递路径
+/// （helm --set 与预渲染清单旋转）都从同一份实测结果取地址，不各写一份。
+fn seed_url_value_overrides(preferred: &str) -> Vec<(String, String)> {
+    let (first, second) = if preferred == GIT_MIRROR_GITEE {
+        (GIT_MIRROR_GITEE, GIT_MIRROR_GITHUB)
+    } else {
+        (GIT_MIRROR_GITHUB, GIT_MIRROR_GITEE)
+    };
+    [
+        ("evolution.gitRemote.seedUrls[0]", first),
+        ("evolution.gitRemote.seedUrls[1]", second),
+        ("sandboxExecutor.gitSeedUrls[0]", first),
+        ("sandboxExecutor.gitSeedUrls[1]", second),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect()
 }
 
 /// 镜像部分的覆盖表（seed 地址另算），由 values.yaml **遍历生成**。
@@ -4092,6 +4216,8 @@ fn prefer_gitee_seed_mirrors(text: &str) -> String {
 /// 返回处理后的目录（kubectl apply 后即弃）。
 async fn render_manifests_for_cluster(dir: &Path) -> Result<PathBuf> {
     let cn = cn_mirror();
+    // 两家的响应各测一次，整批清单用同一个结果；不放进循环里逐文件重测。
+    let gitee_preferred = preferred_git_mirror().await == GIT_MIRROR_GITEE;
     let out = make_workdir("manifests")?;
     // 替换表读不出来即失败：静默退回空表等于 CN 下公开镜像全走直连（必挂），
     // 而失败点会落在几十分钟后的镜像拉取超时上，看不见这里才是真因。
@@ -4110,7 +4236,7 @@ async fn render_manifests_for_cluster(dir: &Path) -> Result<PathBuf> {
         for (from, to) in &image_map {
             text = text.replace(from.as_str(), to.as_str());
         }
-        if cn {
+        if gitee_preferred {
             text = prefer_gitee_seed_mirrors(&text);
         }
         std::fs::write(out.join(entry.file_name()), text)?;
@@ -4786,6 +4912,7 @@ async fn main() -> Result<()> {
     }
     ensure_runtime_image(decision.distro, decision.multi, &namespace).await?;
     deploy_manifests(cluster_existed, &namespace).await?;
+    deploy_monitoring().await?;
     // 清单 apply 后 registry 才存在；四部署 pin registry :local，播种是硬依赖。
     seed_cluster_registry(&namespace).await?;
     kick_image_pull_pending(&namespace).await?;
@@ -6288,3 +6415,22 @@ mod registry_port_tests {
 #[cfg(test)]
 #[path = "../../cogneva/tests/common/root.rs"]
 pub(crate) mod checkout;
+
+#[cfg(test)]
+mod measured_mirror_tests {
+    use super::*;
+
+    /// 实测优先：快的赢；只有一家答时那家赢；两家都不答才由 CN 标志兜底。
+    #[test]
+    fn the_measured_mirror_wins_and_cn_breaks_only_a_total_silence() {
+        use std::time::Duration;
+        let fast = Some(Duration::from_millis(100));
+        let slow = Some(Duration::from_secs(2));
+        assert_eq!(choose_git_mirror(fast, slow, false), GIT_MIRROR_GITEE);
+        assert_eq!(choose_git_mirror(slow, fast, true), GIT_MIRROR_GITHUB);
+        assert_eq!(choose_git_mirror(fast, None, false), GIT_MIRROR_GITEE);
+        assert_eq!(choose_git_mirror(None, fast, true), GIT_MIRROR_GITHUB);
+        assert_eq!(choose_git_mirror(None, None, true), GIT_MIRROR_GITEE);
+        assert_eq!(choose_git_mirror(None, None, false), GIT_MIRROR_GITHUB);
+    }
+}
