@@ -24,6 +24,7 @@ metadata:
     # 容量，不是失败域，所以拓扑那条律不适用。
     cogneva.io/replica-policy: queue
 spec:
+  replicas: {{ .Values.sandboxExecutor.replicas }}
   # 序号是身份：同一个序号的 Pod 重建后拿到同一块卷，那块卷上「哪棵树属于哪个
   # 任务」因此跨重启仍然成立。DNS 由下面的无头 Service 给出，客户端按序号拼地址。
   serviceName: cogneva-sandbox-executor-pods

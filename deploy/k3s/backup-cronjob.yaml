@@ -117,12 +117,6 @@ spec:
                 # 快照 API 只在 Qdrant REST 端口（6333），gRPC（6334）没有。
                 - name: COGNEVA_QDRANT_HTTP_URL
                   value: "http://qdrant.cogneva.svc.cluster.local:6333"
-                - name: COGNEVA_BACKUP_KEEP
-                  value: "7"
-                # 这个数**不杀任何东西**：容器的死活由上面的存活探针按进度文件判。
-                # 它只被写进账本那一行，让「开着但没人收尾」有一个可判的时刻。
-                - name: COGNEVA_BACKUP_RUN_DEADLINE_SECONDS
-                  value: "3600"
                 # 实例身份：包里记的「这份字节出自哪个实例」就靠它。只取这一个键，
                 # 不挂整片——这一片里其余键都是凭证，而这个 Pod 不需要它们。少了
                 # 它，manifest 那一格会写成 unknown，换机后两份包分不出谁是谁。
