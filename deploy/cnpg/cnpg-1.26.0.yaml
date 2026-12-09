@@ -17766,6 +17766,8 @@ spec:
         image: m.daocloud.io/ghcr.io/cloudnative-pg/cloudnative-pg:1.26.0
         imagePullPolicy: Always
         livenessProbe:
+          timeoutSeconds: 10
+          failureThreshold: 3
           httpGet:
             path: /readyz
             port: 9443
@@ -17779,6 +17781,8 @@ spec:
           name: webhook-server
           protocol: TCP
         readinessProbe:
+          timeoutSeconds: 10
+          failureThreshold: 6
           httpGet:
             path: /readyz
             port: 9443
@@ -17801,6 +17805,7 @@ spec:
           seccompProfile:
             type: RuntimeDefault
         startupProbe:
+          timeoutSeconds: 10
           failureThreshold: 6
           httpGet:
             path: /readyz

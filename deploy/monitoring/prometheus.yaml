@@ -164,6 +164,8 @@ spec:
           ports:
             - {name: http, containerPort: 9090}
           readinessProbe:
+            timeoutSeconds: 10
+            failureThreshold: 6
             httpGet: {path: /-/ready, port: http}
           resources:
             requests: {cpu: 200m, memory: 512Mi}

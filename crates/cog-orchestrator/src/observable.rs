@@ -1564,7 +1564,6 @@ mod tests {
         );
     }
 
-
     /// The wait is a state, not a history: once the permit arrives the reading
     /// must go back to zero, or the rule would keep firing on a loop that is
     /// reading again.

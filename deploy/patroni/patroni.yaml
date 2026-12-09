@@ -167,6 +167,8 @@ spec:
             - {name: postgresql, containerPort: 5432}
             - {name: patroni, containerPort: 8008}
           readinessProbe:
+            timeoutSeconds: 10
+            failureThreshold: 6
             httpGet: {path: /readiness, port: patroni}
             periodSeconds: 10
           resources:
