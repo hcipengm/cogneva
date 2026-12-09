@@ -795,6 +795,11 @@ RULES = {
     "healthProbes.progressFile.initialDelaySeconds": fixed(
         "120", "file progress: the first check waits for the backup to start", "templates/probes",
     ),
+    "securityGateway.auditedLlmMaxBodyBytes": fixed(
+        "8388608",
+        "the audited channel's max accepted request body (8 MiB); the executor's probe cap is the same value",
+        "templates/sandbox.yaml and templates/security-gateway.yaml",
+    ),
 }
 
 CONST_RE = re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?const\s+([A-Za-z0-9_]+)\s*:\s*[^=]+=\s*([^;]+);", re.M)
