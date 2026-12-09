@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Project `deploy/helm/cogneva/values.yaml` from named sources.
+
+The chart's values are not a place to keep numbers: every leaf has to come from
+something that can be read again, either a published reading (`derived`) or a
+protocol/address/structure convention (`fixed`) that names what fixes it. This
+script is where those sources live. A leaf with no rule is an error, not a
+default -- an unmapped leaf is the hand-filled number this exists to remove.
+
+Sources
+-------
+- `fixed(value, convention, consumer)`: the value is fixed by something other
+  than a person's choice -- a port the Service and the container both name, a
+  namespace the manifests live in, a key the chart's templates read.
+- `const(path, file, name)`: the value is a Rust constant; the script reads it
+  out of `file` so the chart cannot drift from the code that uses it.
+- `fragment(path, file, key)`: the value comes from a generated fragment (e.g.
+  the resource-governance projector's output), never from a hand edit.
+
+Usage
+-----
+  python3 project-values.py [--check | --write FILE]
+
+`--check` exits 2 and names every leaf without a rule, 1 when the projection
+differs from the file, 0 when they are identical. `--write` replaces the file.
+"""
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+try:
+    import yaml
+except ImportError:  # pragma: no cover - same dependency as render-deploy.sh
+    sys.exit("python3-yaml is required (same dependency as render-deploy.sh)")
+
+
+FIXED = "fixed"
+CONST = "const"
+FRAGMENT = "fragment"
+
+
+def fixed(value, convention, consumer):
+    return (FIXED, value, convention, consumer)
+
+
+def const(path, name):
+    return (CONST, path, name)
+
+
+def fragment(path, key):
+    return (FRAGMENT, path, key)
+
+
+# path -> rule. The order written here is the order emitted.
+RULES = {
+    "global.namespace": fixed(
+        "cogneva",
+        "K8s namespace convention",
+        "every template's metadata.namespace",
+    ),
+    "gateway.httpPort": fixed(
+        "8080",
+        "container/Service port contract",
+        "templates/service.yaml and the process's COGNEVA_HTTP_PORT",
+    ),
+    "gateway.wsPort": fixed(
+        "8081",
+        "container/Service port contract",
+        "templates/service.yaml and the process's COGNEVA_WS_PORT",
+    ),
+    "gateway.internalPort": fixed(
+        "8085",
+        "container/Service port contract",
+        "templates/service.yaml and the process's COGNEVA_INTERNAL_PORT",
+    ),
+    "gateway.metricsPort": fixed(
+        "9090",
+        "container/Service port contract",
+        "templates/service.yaml and the process's COGNEVA_METRICS_PORT",
+    ),
+    "gateway.webhookPort": fixed(
+        "9091",
+        "container/Service port contract",
+        "templates/service.yaml and the process's COGNEVA_WEBHOOK_PORT",
+    ),
+    "securityGateway.egressProxyPort": fixed(
+        "8080",
+        "container/Service port contract",
+        "templates/security-gateway-*.yaml and the proxy's own listener",
+    ),
+    "securityGateway.llmProxyPort": fixed(
+        "8081",
+        "container/Service port contract",
+        "templates/security-gateway-*.yaml and the proxy's own listener",
+    ),
+    "securityGateway.webhookPort": fixed(
+        "8082",
+        "container/Service port contract",
+        "templates/security-gateway-*.yaml and the proxy's own listener",
+    ),
+    "securityGateway.auditedLlmPort": fixed(
+        "8083",
+        "container/Service port contract",
+        "templates/security-gateway-*.yaml and the proxy's own listener",
+    ),
+    "securityGateway.metricsPort": fixed(
+        "9090",
+        "container/Service port contract",
+        "templates/security-gateway-*.yaml and the proxy's own listener",
+    ),
+}
+
+CONST_RE = re.compile(r"^\s*(?:pub\s+)?const\s+{name}\s*:\s*[^=]+=\s*([^;]+);", re.M)
+
+
+def read_const(path, name):
+    text = Path(path).read_text()
+    match = CONST_RE.search(text.replace("\n", "\n"))
+    if not match:
+        raise SystemExit(f"{path}: no `const {name}` to project from")
+    raw = match.group(1).strip()
+    # Only literals this script can state without guessing: a string or number.
+    if raw.startswith('"') and raw.endswith('"'):
+        return raw[1:-1]
+    if re.fullmatch(r"-?\d+", raw):
+        return int(raw)
+    raise SystemExit(f"{path}: `const {name}` is not a literal this projector can read: {raw}")
+
+
+def value_of(rule):
+    kind = rule[0]
+    if kind == FIXED:
+        return rule[1]
+    if kind == CONST:
+        return read_const(rule[1], rule[2])
+    if kind == FRAGMENT:
+        data = yaml.safe_load(Path(rule[1]).read_text())
+        return data[rule[2]]
+    raise SystemExit(f"unknown rule kind {kind}")
+
+
+def source_line(rule):
+    if rule[0] == FIXED:
+        return f"# fixed: {rule[2]} — {rule[3]}"
+    if rule[0] == CONST:
+        return f"# derived: const {rule[2]} in {rule[1]}"
+    return f"# derived: {rule[1]}:{rule[2]}"
+
+
+def build_tree():
+    tree = {}
+    for path, rule in RULES.items():
+        node = tree
+        parts = path.split(".")
+        for part in parts[:-1]:
+            node = node.setdefault(part, {})
+        node[parts[-1]] = (value_of(rule), source_line(rule))
+    return tree
+
+
+def render(node, indent=0):
+    out = []
+    for key, value in node.items():
+        pad = " " * indent
+        if isinstance(value, dict):
+            out.append(f"{pad}{key}:")
+            out.extend(render(value, indent + 2))
+        else:
+            scalar, comment = value
+            out.append(f"{pad}{comment}")
+            shown = f'"{scalar}"' if isinstance(scalar, str) else str(scalar)
+            out.append(f"{pad}{key}: {shown}")
+    return out
+
+
+def unmapped(values_path):
+    """Leaves in the hand-written file that no rule covers."""
+    data = yaml.safe_load(Path(values_path).read_text()) or {}
+    seen = []
+
+    def walk(node, prefix):
+        for key, value in node.items():
+            path = f"{prefix}.{key}" if prefix else key
+            if isinstance(value, dict):
+                walk(value, path)
+            elif value is not None or path not in RULES:
+                seen.append(path)
+
+    walk(data, "")
+    return [path for path in seen if path not in RULES]
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--values", default="deploy/helm/cogneva/values.yaml")
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--write")
+    args = parser.parse_args()
+
+    missing = unmapped(args.values)
+    if missing:
+        print(
+            f"{len(missing)} leaf/leaves have no source; the projection refuses to "
+            "invent one:"
+        )
+        for path in missing[:40]:
+            print(f"  {path}")
+        return 2
+
+    projected = "\n".join(render(build_tree())) + "\n"
+    if args.check:
+        actual = Path(args.values).read_text()
+        if actual != projected:
+            print(f"{args.values} is not the projection; regenerate it")
+            return 1
+        return 0
+    if args.write:
+        Path(args.write).write_text(projected)
+        return 0
+    print(projected)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
