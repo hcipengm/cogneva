@@ -16,6 +16,7 @@
 //! 读不到 node 列表时**关闸**（不接纳任何人）：算不出 peer − node 就发凭证，
 //! 等于把「谁已经在群里」这个判断丢掉，已有节点会被重复接纳。
 
+// file-axis: one-axis — 触发: `from_env` 读出的同一份配置；接纳端点与发现应答同一个进程、同生共死
 use std::collections::HashSet;
 use std::net::IpAddr;
 use std::path::PathBuf;
