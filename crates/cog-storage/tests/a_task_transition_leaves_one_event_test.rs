@@ -20,9 +20,13 @@ async fn a_task_transition_leaves_one_event() {
         &pool,
         &[
             "117_event_stream.up.sql",
+            "119_event_payload_is_json.up.sql",
+            "124_event_payload_query_columns.up.sql",
+            "128_event_round_batch_is_text.up.sql",
             "129_event_envelope_position.up.sql",
             "130_event_session_id.up.sql",
-            "119_event_payload_is_json.up.sql",
+            "143_event_attribute_columns.up.sql",
+            "150_envelope_terminal_shape.up.sql",
         ],
     )
     .await;
@@ -67,7 +71,7 @@ async fn a_task_transition_leaves_one_event() {
     .expect("a replay is not an error");
 
     let rows: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM cogneva_event WHERE subject_id = $1 AND kind = 'task_transition'",
+        "SELECT count(*) FROM cogneva_event WHERE task_id = $1 AND kind = 'task_transition'",
     )
     .bind(task)
     .fetch_one(&pool)
@@ -76,7 +80,7 @@ async fn a_task_transition_leaves_one_event() {
     assert_eq!(rows, 1, "一次转移留下了 {rows} 条事件，重放没有幂等");
 
     let to: Option<String> = sqlx::query_scalar(
-        "SELECT attributes::jsonb->>'to' FROM cogneva_event WHERE subject_id = $1 AND kind = 'task_transition'",
+        "SELECT attributes::jsonb->>'to' FROM cogneva_event WHERE task_id = $1 AND kind = 'task_transition'",
     )
     .bind(task)
     .fetch_one(&pool)
