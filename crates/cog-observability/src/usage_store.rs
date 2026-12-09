@@ -1430,14 +1430,14 @@ impl LlmUsageStore {
             return Ok(Vec::new());
         }
         let rows = sqlx::query(
-            "SELECT task_id_text AS task_id,
+            "SELECT task_id,
                     COALESCE(SUM(
                         COALESCE((input_tokens)::BIGINT, 0)
                       + COALESCE((output_tokens)::BIGINT, 0)
                     ), 0)::BIGINT AS tokens
                FROM cogneva_event
               WHERE kind = 'llm_call'
-                AND task_id_text = ANY($1)
+                AND task_id = ANY($1)
                 AND at >= to_timestamp($2::DOUBLE PRECISION)
               GROUP BY 1
               ORDER BY 1",
@@ -1978,7 +1978,7 @@ impl LlmUsageStore {
         let row: (bool,) = sqlx::query_as(
             "SELECT EXISTS( \
                  SELECT 1 FROM cogneva_event \
-                  WHERE kind = 'llm_call' AND task_id_text = $1 \
+                  WHERE kind = 'llm_call' AND task_id = $1 \
                     AND call_result IN ('ok', 'error')) AS started",
         )
         .bind(task)
@@ -1997,14 +1997,14 @@ impl LlmUsageStore {
             "SELECT PERCENTILE_CONT($2) WITHIN GROUP (ORDER BY total) AS cost, \
                     COUNT(*)::BIGINT AS jobs, \
                     COALESCE(EXTRACT(EPOCH FROM MIN(oldest))::BIGINT, 0) AS oldest_unix \
-               FROM (SELECT task_id_text AS task_id, \
+               FROM (SELECT task_id, \
                             SUM(COALESCE(input_tokens,0) + COALESCE(output_tokens,0))::BIGINT AS total, \
                             MIN(at) AS oldest \
                        FROM cogneva_event \
                       WHERE kind = 'llm_call' AND call_result = 'ok' \
-                        AND task_id_text IS NOT NULL \
+                        AND task_id IS NOT NULL \
                         AND at > NOW() - make_interval(days => $1) \
-                      GROUP BY task_id_text) jobs",
+                      GROUP BY task_id) jobs",
         )
         .bind(days as i32)
         .bind(quantile)
@@ -2138,10 +2138,10 @@ impl LlmUsageStore {
             return Ok(Vec::new());
         }
         let rows: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT task_id_text, \
+            "SELECT task_id, \
                     COALESCE(SUM(COALESCE(input_tokens,0) + COALESCE(output_tokens,0)), 0)::BIGINT \
                FROM cogneva_event \
-              WHERE kind = 'llm_call' AND task_id_text = ANY($1) \
+              WHERE kind = 'llm_call' AND task_id = ANY($1) \
               GROUP BY 1 ORDER BY 1",
         )
         .bind(task_ids)
