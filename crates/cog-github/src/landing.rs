@@ -2761,10 +2761,34 @@ pub async fn is_git_workdir(workdir: &Path) -> bool {
     workdir.join(".git").exists()
 }
 
+/// `COGNEVA_GITOPS_REPO_URL` names the bare repository the bootstrap seeds on
+/// the host; the GitOps puller already reads its history. It is a path in the
+/// cluster and an upstream URL elsewhere, so only an absolute path that looks
+/// like a repository qualifies as a clone source.
+const ENV_GITOPS_REPO: &str = "COGNEVA_GITOPS_REPO_URL";
+const ROUTE_SEED: &str = "seed";
+
+fn local_seed_repo() -> Option<std::path::PathBuf> {
+    let raw = std::env::var(ENV_GITOPS_REPO).ok()?;
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let path = Path::new(raw);
+    if !path.is_absolute() {
+        return None;
+    }
+    let bare = path.join("HEAD").exists() && path.join("objects").is_dir();
+    let work = path.join(".git").is_dir();
+    (bare || work).then(|| path.to_path_buf())
+}
+
 /// Ensure the configured git workdir is a usable clone of the target repo.
 ///
 /// Missing directories are created by cloning. Remote selection (first match
-/// wins): `COGNEVA_GIT_PROXY_BASE` set → `{base}/github/{repo}.git` via the
+/// wins): `COGNEVA_GITOPS_REPO_URL` naming a local repository the bootstrap
+/// seeded → clone that, with no upstream call; `COGNEVA_GIT_PROXY_BASE` set →
+/// `{base}/github/{repo}.git` via the
 /// security gateway, which injects credentials on egress so no secret enters
 /// this process or the remote URL; `COGNEVA_GITHUB_USE_SSH` set →
 /// `ssh://git@github.com:22/...` (authentication from `GIT_SSH_COMMAND`);
@@ -2784,12 +2808,34 @@ pub async fn ensure_workdir(
     mirrors: &[PushTarget],
 ) -> Result<PathBuf> {
     let workdir = config.git_workdir_path();
-    let routes = primary_routes(config, token);
-    let routes = crate::route::ordered(&routes, &crate::route::snapshot())
+    let mut routes = primary_routes(config, token);
+    // The bootstrap seeds a full-history bare repository on the host (the same
+    // one the GitOps puller reads through `COGNEVA_GITOPS_REPO_URL`) using the
+    // environment-aware mirror it already selected. Cloning the working copy
+    // from that local repository is therefore an extension of the bootstrap's
+    // work, not a second route policy: it costs no upstream call and no tunnel
+    // byte. It is placed in front of the measured order rather than ranked by
+    // it because the reading book is per process and starts empty — an
+    // unmeasured network route would otherwise win by declaration order.
+    if let Some(seed) = local_seed_repo() {
+        routes.insert(
+            0,
+            crate::route::Candidate {
+                key: format!("local:{ROUTE_SEED}"),
+                url: seed.to_string_lossy().into_owned(),
+            },
+        );
+    }
+    let mut routes = crate::route::ordered(&routes, &crate::route::snapshot())
         .into_iter()
         .cloned()
         .collect::<Vec<_>>();
+    if let Some(pos) = routes.iter().position(|c| c.route() == ROUTE_SEED) {
+        let seed = routes.remove(pos);
+        routes.insert(0, seed);
+    }
     let existing = is_git_workdir(&workdir).await;
+    let mut cloned_by = None;
     if !existing {
         if let Some(parent) = workdir.parent() {
             tokio::fs::create_dir_all(parent).await?;
@@ -2812,6 +2858,7 @@ pub async fn ensure_workdir(
                     crate::route::note_ok(&candidate.key, ms);
                     tracing::info!(route = candidate.route(), ms = %ms, "clone route measured");
                     cloned = true;
+                    cloned_by = Some(candidate.key.clone());
                     break;
                 }
                 Ok(output) => {
@@ -2843,12 +2890,26 @@ pub async fn ensure_workdir(
                 failures.join("; ")
             )));
         }
-    } else if let Some(candidate) = routes.first() {
+    } else if let Some(candidate) = routes.iter().find(|c| c.route() != ROUTE_SEED) {
         // 已有工作副本只在「选中的是网关」时改写 origin：网关那条路是迁移用的，
         // token 那条不改写，免得把凭证留进别人机器上的 .git/config。push 时
-        // 走哪条路由读数当场决定，并把它改回原样。
+        // 走哪条路由读数当场决定，并把它改回原样。本地 seed 不是推送目标，
+        // 它只在克隆时省一次上游调用。
         if candidate.route() == crate::route::ROUTE_PROXY {
             set_remote(&workdir, "origin", &candidate.url).await?;
+        }
+    }
+    if cloned_by
+        .as_deref()
+        .is_some_and(|key| key.ends_with(ROUTE_SEED))
+    {
+        // 从本地裸仓克隆出来的 origin 指向那份裸仓；落地必须推上游，所以按
+        // 既有规则把 origin 改写成网关代理（有网关时）。
+        if let Some(proxy) = routes
+            .iter()
+            .find(|c| c.route() == crate::route::ROUTE_PROXY)
+        {
+            set_remote(&workdir, "origin", &proxy.url).await?;
         }
     }
     for target in mirrors {
@@ -5618,5 +5679,68 @@ mod tests {
             &format!("{rev}0\trefs/heads/main\n"),
             rev
         ));
+    }
+
+    /// 新站的工作副本从**元启动已 seed 的本地裸仓**克隆：启动不等上游，也不走隧道；
+    /// 落地仍推网关（origin 被改写成代理地址）。用一条连不上的代理路做正对照——
+    /// 若代码没有走本地仓，它会去连 127.0.0.1:9 并失败。
+    #[tokio::test]
+    async fn the_workdir_clones_from_the_seeded_local_repository() {
+        let _guard = crate::identity::ENV_LOCK.lock().await;
+        let root = tempfile::tempdir().unwrap();
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+
+        let src = root.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        git(&src, &["init", "-q"]);
+        git(&src, &["config", "user.email", "t@example.com"]);
+        git(&src, &["config", "user.name", "t"]);
+        std::fs::write(src.join("README"), "seed\n").unwrap();
+        git(&src, &["add", "."]);
+        git(&src, &["commit", "-qm", "seed"]);
+        let head = git(&src, &["rev-parse", "HEAD"]);
+
+        let seed = root.path().join("seed.git");
+        let out = std::process::Command::new("git")
+            .args(["clone", "-q", "--bare"])
+            .arg(&src)
+            .arg(&seed)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+
+        let data = root.path().join("data");
+        std::env::set_var("COGNEVA_GITOPS_REPO_URL", &seed);
+        std::env::set_var("COGNEVA_GIT_PROXY_BASE", "http://127.0.0.1:9/git");
+        std::env::set_var("COGNEVA_DATA_DIR", &data);
+        let config = GitHubIntegrationConfig {
+            repo: "o/r".into(),
+            base_branch: "main".into(),
+            ..Default::default()
+        };
+
+        let workdir = ensure_workdir(&config, None, &[]).await.unwrap();
+        assert_eq!(git(&workdir, &["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            git(&workdir, &["remote", "get-url", "origin"]),
+            "http://127.0.0.1:9/git/github/o/r.git",
+            "落地要推上游：从 seed 克隆后 origin 必须是网关地址"
+        );
+
+        std::env::remove_var("COGNEVA_GITOPS_REPO_URL");
+        std::env::remove_var("COGNEVA_GIT_PROXY_BASE");
+        std::env::remove_var("COGNEVA_DATA_DIR");
     }
 }
