@@ -226,7 +226,8 @@ pub async fn rebuild_change_ledger(pool: &sqlx::PgPool) -> Result<u64, cog_core:
 
 pub use postgres::change_candidate_store::{candidate_divergence, CandidateDivergence};
 pub use postgres::change_ledger_store::{
-    change_ledger_divergence, diff_change_accounts, fold_change_account, fold_change_account_from,
+    change_ledger_divergence, change_ledger_legacy_scope_facts, change_ledger_unreadable_facts,
+    diff_change_accounts, fold_change_account, fold_change_account_from,
     project_change_ledger_incremental, read_table_account, ChangeDivergence, FoldedChangeAccount,
     FoldedCitation,
 };

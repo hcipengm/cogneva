@@ -104,7 +104,9 @@ async fn lookup_master(sentinels: &[String], master: &str) -> redis::RedisResult
                 continue;
             }
         };
-        match crate::redis::connect(&client).await {
+        match crate::redis::connect_with(&client, cog_core::config::RedisConnectBudget::from_env())
+            .await
+        {
             Ok(mut connection) => {
                 let answer: redis::RedisResult<(String, u16)> = redis::cmd("SENTINEL")
                     .arg("GET-MASTER-ADDR-BY-NAME")
@@ -123,7 +125,9 @@ async fn lookup_master(sentinels: &[String], master: &str) -> redis::RedisResult
                 }
             }
             Err(e) => {
-                last = Some(redis::RedisError::from(std::io::Error::other(
+                last = Some(redis::RedisError::from((
+                    redis::ErrorKind::IoError,
+                    "sentinel lookup could not connect",
                     e.to_string(),
                 )))
             }

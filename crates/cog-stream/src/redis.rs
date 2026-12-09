@@ -277,7 +277,7 @@ async fn run_batch(
     Ok(())
 }
 
-async fn connect_with(
+pub(crate) async fn connect_with(
     client: &redis::Client,
     budget: RedisConnectBudget,
 ) -> SFResult<ConnectionManager> {
