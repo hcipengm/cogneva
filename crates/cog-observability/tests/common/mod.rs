@@ -38,8 +38,7 @@ pub async fn append_fields(pool: &PgPool, f: &cog_core::EnvelopeFields, at: Date
         "INSERT INTO cogneva_event (\
             event_id, at, kind, step, payload_version, agent_id, task_id, causation_id, \
             idempotency_key, session, workspace, writer, attributes, recorded_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW()) \
-         ON CONFLICT (writer, idempotency_key) DO NOTHING",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())",
     )
     .bind(&f.event_id)
     .bind(at)

@@ -196,9 +196,14 @@ async fn prepare(url: &str) -> (PgPool, LlmUsageStore) {
         .expect("create the task ledger");
     // 095 之后加在账本上的列跟着迁移走：谁做的（126 的 `person`）与这一段的
     // 分工（125 的 `role`）。同一理由——夹具不手抄列。
+    // 095 之后长在账本上的列跟着迁移走。清单停在哪里，后面用状态机 DDL 建表的
+    // 用例就在哪里撞「column … does not exist」：`CREATE TABLE IF NOT EXISTS` 不
+    // 补列，先建表的那条决定了库里那张表长什么样。
     for migration in [
+        include_str!("../../cog-storage/migrations/postgres/099_tasks_declared_duration.up.sql"),
         include_str!("../../cog-storage/migrations/postgres/125_task_attempt_role.up.sql"),
         include_str!("../../cog-storage/migrations/postgres/126_task_attempt_person.up.sql"),
+        include_str!("../../cog-storage/migrations/postgres/141_task_cells.up.sql"),
     ] {
         pool.execute(migration)
             .await

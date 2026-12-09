@@ -44,6 +44,8 @@ async fn a_session_rebuilds_into_the_turn_table() {
         .init_schema()
         .await
         .expect("the task schema exists");
+    // 流按共享夹具建到终态：手抄的清单会慢一步（150 删的列、151 搬走的身份表）。
+    cog_test_support::event_stream(&pool).await;
     common::apply_migration_files(
         &pool,
         &[
@@ -57,10 +59,6 @@ async fn a_session_rebuilds_into_the_turn_table() {
             "102_chat_turn_model_content.up.sql",
             "103_chat_turn_owner.up.sql",
             "104_chat_turn_tool_calls.up.sql",
-            "117_event_stream.up.sql",
-            "119_event_payload_is_json.up.sql",
-            "129_event_envelope_position.up.sql",
-            "130_event_session_id.up.sql",
             // 重建从水位表续跑（「快照 + 增量」）；缺这一条，重建第一步读水位就红在
             // 「relation chat_turn_watermarks does not exist」，而它判的本来是重建结果。
             "137_chat_turn_watermark.up.sql",

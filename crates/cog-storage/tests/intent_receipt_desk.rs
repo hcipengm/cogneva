@@ -31,17 +31,15 @@ async fn an_intent_stops_being_undispatched_once_a_task_carries_its_identity() {
     // 手抄的那份只能证明这条 SQL 认得自己。
     let backend = cog_storage::PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("任务那一侧的表建出来");
+    // 流按共享夹具建到终态：手抄的清单会慢一步（150 删的列、151 搬走的身份表）。
+    cog_test_support::event_stream(&pool).await;
     common::apply_migration_files(
         &pool,
         &[
-            "117_event_stream.up.sql",
-            "119_event_payload_is_json.up.sql",
             // 收件台问「这条身份有没有一条任务带着它」；`task_defined.intent_id`
             // 是这一版加上来的生成列（迁移 127），不应用它，那一问不成立。
             "127_intent_columns.up.sql",
             // 写口落 `recorded_at`（迁移 129）：不应用它，每次 append 都撞「列不存在」。
-            "129_event_envelope_position.up.sql",
-            "130_event_session_id.up.sql",
         ],
     )
     .await;

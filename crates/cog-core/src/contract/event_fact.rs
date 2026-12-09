@@ -246,6 +246,9 @@ impl EventPayload {
         match self {
             EventPayload::MessageSent(fact) => fact.causation.clone(),
             EventPayload::ToolCall(call) => call.causation.clone(),
+            // 接手的因果就是「哪一条到达被接走了」；不搬到信封上，收件台那句
+            // 「有事实指着这条到达吗」永远答否，被接走的话还留在待办里。
+            EventPayload::IntentTriaged(fact) => fact.causation.clone(),
             _ => None,
         }
     }
