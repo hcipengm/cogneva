@@ -192,3 +192,38 @@ else
     printf 'FAIL: 未声明的容器没有按准入默认值计：无默认 %s，有默认 %s\n' "${plain}" "${with_defaults}" >&2
     exit 1
 fi
+
+# --- 拓扑副本律：标了 topology 的 Deployment 在 N 节点上会跑到 min(N,2) 副。
+# 这份夹具的渲染声明是 1 副；4 节点的额度必须明显高于 1 节点的额度，否则
+# 第二副的 requests 没有位置（滚动时准入会以 requests.memory 拒绝）。
+cat > "${work}/replica-law.yaml" <<'YAML'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  annotations:
+    cogneva.io/replica-policy: topology
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - name: c
+          resources:
+            requests: {cpu: 100m, memory: 1Gi}
+            limits: {cpu: 1, memory: 2Gi}
+YAML
+mem_at() { # <nodes>
+    python3 "${gate}" --rendered "${work}/replica-law.yaml" --values "${values}" \
+        --profile "${profile}" --nodes "$1" --write-values "${work}/law-$1.yaml" --quiet 2>/dev/null
+    awk '/requestsMemory:/ {print $2; exit}' "${work}/law-$1.yaml"
+}
+mem_one="$(mem_at 1)"
+mem_four="$(mem_at 4)"
+if [ "${mem_one}" = "2Gi" ] && [ "${mem_four}" = "3Gi" ]; then
+    echo "ok    - 拓扑副本律进了投影（1 节点 ${mem_one} → 4 节点 ${mem_four}）"
+else
+    printf 'FAIL: 拓扑副本律没有进投影：1 节点 %s，4 节点 %s（期望 2Gi / 3Gi）\n' \
+        "${mem_one}" "${mem_four}" >&2
+    exit 1
+fi
