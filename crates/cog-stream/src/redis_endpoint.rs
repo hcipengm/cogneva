@@ -123,7 +123,9 @@ async fn lookup_master(sentinels: &[String], master: &str) -> redis::RedisResult
                 }
             }
             Err(e) => {
-                last = Some(redis::RedisError::from(std::io::Error::other(e.to_string())))
+                last = Some(redis::RedisError::from(std::io::Error::other(
+                    e.to_string(),
+                )))
             }
         }
     }
@@ -150,7 +152,10 @@ mod tests {
             Endpoint::Url("redis://:pw@redis:6379/2".into())
         );
 
-        std::env::set_var(cog_core::env::REDIS_SENTINELS, "10.0.0.1:26379, 10.0.0.2:26379");
+        std::env::set_var(
+            cog_core::env::REDIS_SENTINELS,
+            "10.0.0.1:26379, 10.0.0.2:26379",
+        );
         std::env::set_var(cog_core::env::REDIS_MASTER_NAME, "cogneva-master");
         assert_eq!(
             Endpoint::from_env("redis://user:pw@redis:6379/2"),

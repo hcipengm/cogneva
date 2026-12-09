@@ -32,7 +32,6 @@ fn without_crd_schemas(text: &str) -> Vec<String> {
     out
 }
 
-
 fn production_lines(text: &str) -> impl Iterator<Item = &str> {
     // 两种注释都在这里退场：YAML 的 `#` 行，以及配置 JSON 里那几段
     // `_comment` 文本（它们会点名被拆掉的键，作为说明而非部署值）。
@@ -69,7 +68,9 @@ fn no_deployed_job_is_killed_by_a_clock() {
                 let Ok(text) = std::fs::read_to_string(&path) else {
                     continue;
                 };
-                for (index, line) in production_lines(&without_crd_schemas(&text).join("\n")).enumerate() {
+                for (index, line) in
+                    production_lines(&without_crd_schemas(&text).join("\n")).enumerate()
+                {
                     if line.contains("activeDeadlineSeconds") {
                         offenders.push(format!(
                             "{}:{}",
