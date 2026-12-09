@@ -56,6 +56,9 @@ mod no_time_delete_on_the_fact_stream_test;
 #[path = "values_are_projected_or_absent_test.rs"]
 mod values_are_projected_or_absent_test;
 
+#[path = "generation_batch_is_the_whole_set_test.rs"]
+mod generation_batch_is_the_whole_set_test;
+
 #[path = "common/cells_written.rs"]
 pub mod cells_written;
 #[path = "common/closed_set.rs"]
