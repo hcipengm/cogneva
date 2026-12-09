@@ -124,6 +124,54 @@ pub fn cumulative_semantics_declaration() -> String {
     format!("{COUNTER_SEMANTICS_MARKER} {COUNTER_SEMANTICS_CUMULATIVE}")
 }
 
+/// How many per-series reads a batch read keeps in flight.
+///
+/// The batch methods on [`MetricsBackend`] are meant to be answered by one
+/// store query. Their default implementation falls back to asking the store
+/// once per series, and those reads run together up to this bound: a scrape
+/// asks for every family, and one-at-a-time turns the exposition's cost into
+/// the sum of its round trips — measured on this deployment at a median of
+/// 0.7 s per scrape, with roughly one scrape in five exceeding the scraper's
+/// own 10 s timeout, which downstream reads as a target that keeps going away.
+///
+/// The bound is small on purpose. The store serves from a bounded pool: a
+/// scrape that asks for more connections than exist does not finish sooner, it
+/// queues and holds connections the writers whose readings it is about to read
+/// would otherwise have. Eight is far below the default pool ceiling (50).
+// cap: fixed — 一个抓取同时占住的连接数上限；远低于连接池上限（默认 50），留给正在写这些读数的写者
+// keep: 删掉后一个抓取占满连接池，正在写这些读数的写者没有连接可用；由「远低于连接池上限，留给写者」兜住
+pub const METRIC_BATCH_READ_CONCURRENCY: usize = 8;
+
+/// Read one answer per name, up to [`METRIC_BATCH_READ_CONCURRENCY`] in
+/// flight, preserving the input order.
+async fn buffered_reads<T, F, Fut>(names: Vec<String>, read: F) -> Vec<(String, SFResult<T>)>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = SFResult<T>>,
+{
+    use futures::stream::StreamExt as _;
+    futures::stream::iter(names)
+        .map(|name| {
+            let answer = read(name.clone());
+            async move { (name, answer.await) }
+        })
+        .buffered(METRIC_BATCH_READ_CONCURRENCY)
+        .collect()
+        .await
+}
+
+/// Gather buffered per-name answers into the batch shape.
+///
+/// The first failing read fails the batch: the caller's fallback logs the
+/// failure per name, and a batch that silently dropped one family would make
+/// the scrape's coverage depend on which read happened to fail.
+fn collect_batch<T>(answers: Vec<(String, SFResult<T>)>) -> SFResult<Vec<(String, T)>> {
+    answers
+        .into_iter()
+        .map(|(name, answer)| Ok((name, answer?)))
+        .collect()
+}
+
 /// Runtime metrics-collection abstraction for time-series data.
 /// Infrastructure-layer metrics trait for runtime health recording.
 /// Implementations: Memory (testing), Prometheus (production).
@@ -241,6 +289,59 @@ pub trait MetricsBackend: Send + Sync {
     /// mentions: a name nothing has recorded yet is absent, which is what makes
     /// "declared but never produced" visible rather than papered over.
     async fn list_metric_names(&self, metric_type: MetricType) -> SFResult<Vec<String>>;
+
+    /// Every gauge's newest sample, grouped by series name, in one read.
+    ///
+    /// A scrape needs all of them at once, and asking name by name turns one
+    /// exposition into one round trip per family. On a store-backed backend
+    /// each of those round trips is a query against a shared database, so the
+    /// scrape's cost grows with the number of families and lands on the same
+    /// database the application is using — a read the exposition itself makes
+    /// expensive. The grouping is by name because rendering needs the name
+    /// beside its samples; within a name the order is the backend's.
+    ///
+    /// The default composes [`Self::list_metric_names`] with
+    /// [`Self::query_gauge_latest`], keeping [`METRIC_BATCH_READ_CONCURRENCY`]
+    /// reads in flight so the fallback is no slower than the per-name read it
+    /// replaces. Backends that can answer in a single query override it; the
+    /// result must be the same series, not a cheaper approximation of them.
+    async fn gauge_latest_all(&self) -> SFResult<Vec<(String, Vec<MetricSample>)>> {
+        let names = self.list_metric_names(MetricType::Gauge).await?;
+        let answers = buffered_reads(
+            names,
+            |name| async move { self.query_gauge_latest(&name).await },
+        )
+        .await;
+        collect_batch(answers)
+    }
+
+    /// Every counter's cumulative totals, grouped by series name, in one read.
+    ///
+    /// The counterpart of [`Self::gauge_latest_all`] for the kind whose values
+    /// Prometheus differences between scrapes. Same default, same override
+    /// contract: the same series, not a windowed shortcut.
+    async fn counter_totals_all(&self) -> SFResult<Vec<(String, Vec<MetricSample>)>> {
+        let names = self.list_metric_names(MetricType::Counter).await?;
+        let answers = buffered_reads(names, |name| async move {
+            self.query_counter_totals(&name).await
+        })
+        .await;
+        collect_batch(answers)
+    }
+
+    /// Every histogram's cumulative bucket state, grouped by series name, in
+    /// one read.
+    ///
+    /// The counterpart of [`Self::gauge_latest_all`] for histograms. The same
+    /// default and the same override contract apply.
+    async fn histogram_totals_all(&self) -> SFResult<Vec<(String, Vec<HistogramTotals>)>> {
+        let names = self.list_metric_names(MetricType::Histogram).await?;
+        let answers = buffered_reads(names, |name| async move {
+            self.query_histogram_totals(&name).await
+        })
+        .await;
+        collect_batch(answers)
+    }
 
     /// Check whether the backend is healthy and accessible.
     async fn health_check(&self) -> SFResult<()>;

@@ -160,7 +160,7 @@ pub async fn keys(pool: &PgPool) -> SFResult<Vec<KeyRow>> {
     .map_err(|e| SFError::Database(format!("read keys: {e}")))?;
     let mut out: Vec<KeyRow> = Vec::new();
     for row in rows {
-        let key_id: String = row.get("subject_id");
+        let key_id: String = row.get("key_id_text");
         let step: String = row.get("step");
         let attributes: serde_json::Value = row
             .get::<String, _>("attributes")

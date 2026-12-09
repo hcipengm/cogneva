@@ -2181,8 +2181,10 @@ fn choose_git_mirror(
 
 /// One bounded `git ls-remote`; `None` means it did not answer in time.
 async fn git_mirror_latency(url: &str) -> Option<std::time::Duration> {
-    // cap: fixed — 探测墙：ls-remote 超过 10s 就当没答；探测失败只影响提示与选路，不改任何状态
-    // wall: 等=git ls-remote 的答复 / 等不到=按「没有答复」返回 None，调用方走默认 / 续跑=下一次调用重新探测
+    // cap: fixed — 测速的判死窗。选路的输入是「谁在一次往返里更快」，不是「谁
+    // 最终会回」；超过这个窗的镜像在一次比较里没有可比的答案，等于没有应答
+    // （两家都没有应答时才回落到 CN 标志）。它不是容量读数，与传输本身无关。
+    // wall: 等=一次 `git ls-remote` 往返的答案 / 等不到=这家记为没有应答、不参与选路 / 续跑=能，下一个进程（或下一次部署）重新测
     const PROBE: std::time::Duration = std::time::Duration::from_secs(10);
     let started = std::time::Instant::now();
     let output = tokio::time::timeout(

@@ -537,7 +537,7 @@ impl RedisAgentRegistry {
             String,
             String,
         )> = sqlx::query_as(
-            "SELECT at, kind, attributes, subject_id, event_id \
+            "SELECT at, kind, attributes, agent_id, event_id \
                    FROM cogneva_event \
                   WHERE kind = ANY($1) AND seq > $2 \
                   ORDER BY seq",
@@ -551,12 +551,12 @@ impl RedisAgentRegistry {
         // 属性读回文本，`agent_id` 在这里并进去：不再让 SQL 拼 JSON。
         let borrowed: Vec<(chrono::DateTime<chrono::Utc>, &str, serde_json::Value)> = events
             .iter()
-            .map(|(at, kind, raw, subject, _)| {
+            .map(|(at, kind, raw, agent, _)| {
                 let mut attributes: serde_json::Value = raw.parse().unwrap_or_default();
                 if let Some(map) = attributes.as_object_mut() {
                     map.insert(
                         "agent_id".to_string(),
-                        serde_json::Value::String(subject.clone()),
+                        serde_json::Value::String(agent.clone()),
                     );
                 }
                 (*at, kind.as_str(), attributes)

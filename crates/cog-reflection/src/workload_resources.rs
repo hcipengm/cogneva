@@ -421,6 +421,65 @@ pub fn wants_write(current: Option<u64>, target: u64, quantum: u64) -> bool {
     }
 }
 
+/// 请求维度的写回判据：上调看 `target`，下调还要看窗口的尾部。
+///
+/// 目标本身是窗口的 p95 再量化。p95 落在量化边界附近时，新来的一个样本就能
+/// 把目标从 180 m 翻到 190 m；只看「差一个 quantum」就写，等于把一次采样的
+/// 抖动写成一次声明变更，而每次变更都会滚一次工作负载（实测每 ~10 分钟一次，
+/// 其中一次把 PG 主切了）。所以**下调**多问一句：新目标还盖不盖得住窗口的
+/// p99。盖不住就不下调——用一条尾巴的读数换一条稳定的声明，两边都是实测，
+/// 没有手挑的数。
+///
+/// `tail` 是同一窗口同一维度的 p99；样本不足时 `None`，此时不下调。
+pub fn wants_write_request(
+    current: Option<u64>,
+    target: u64,
+    quantum: u64,
+    tail: Option<u64>,
+) -> bool {
+    match current {
+        None => true,
+        Some(current) if target >= current => target - current >= quantum,
+        Some(current) => current - target >= quantum && tail.is_some_and(|tail| tail <= target),
+    }
+}
+
+/// 一个容器这一轮要不要写回：请求看尾部兜底，上限只看差额；冷却期内一律不写。
+///
+/// 冷却期是工作负载自己的实测启动时长（见 [`Window::within_write_cooldown`]）：
+/// 写回会滚一次它，滚动还没结束之前量到的样本说的仍是旧声明下的事情，拿它
+/// 再写一次只会让两次变更互相作废。
+pub fn wants_write_container(
+    declared: &Declared,
+    targets: &Targets,
+    floor: Option<(u64, u64)>,
+    cooling: bool,
+    confirmed: bool,
+) -> bool {
+    if cooling || !confirmed {
+        return false;
+    }
+    wants_write_request(
+        declared.cpu_request_millicores,
+        targets.cpu_request_millicores,
+        CPU_QUANTUM_MILLICORES,
+        floor.map(|(cpu, _)| cpu),
+    ) || wants_write_request(
+        declared.memory_request_bytes,
+        targets.memory_request_bytes,
+        MEMORY_QUANTUM_BYTES,
+        floor.map(|(_, memory)| memory),
+    ) || wants_write(
+        declared.cpu_limit_millicores,
+        targets.cpu_limit_millicores,
+        CPU_QUANTUM_MILLICORES,
+    ) || wants_write(
+        declared.memory_limit_bytes,
+        targets.memory_limit_bytes,
+        MEMORY_QUANTUM_BYTES,
+    )
+}
+
 /// 把 `value` 向上取整到 `quantum` 的整数倍。
 fn quantize_up(value: u64, quantum: u64) -> u64 {
     if quantum == 0 {
@@ -733,6 +792,19 @@ pub fn prune_runs(history: &mut Vec<RunSample>, now: u64) {
 pub struct Window {
     #[serde(default)]
     entries: BTreeMap<String, VecDeque<Sample>>,
+    /// 上一轮为这个容器算出的目标（cpu 请求/内存请求/cpu 上限/内存上限）。
+    ///
+    /// 写回要求目标连续两轮相同：一轮的 p95 越过一个 quantum 不足以下一次
+    /// 声明变更——那是采样抖动，而每次写回都会滚一次工作负载。
+    #[serde(default)]
+    last_targets: BTreeMap<String, (u64, u64, u64, u64)>,
+    /// 上一次成功把声明写回对象上的时刻，按工作负载名。
+    ///
+    /// 写回会滚一次工作负载，而一次滚动要花掉它自己的实测启动时长（`startups`
+    /// 那一桶里就有这个数）。冷却期取的就是它：一次变更还没被量到之前，第二次
+    /// 写回只能把第一次的读数作废——而读数正是这条回路唯一的输入。
+    #[serde(default)]
+    writes: BTreeMap<String, u64>,
     /// 每次观测到的成功启动时长，按工作负载/容器分桶。与用量同一份文件、
     /// 同一条窗口：两者都是「这份部署最近实际是什么样」的样本。
     #[serde(default)]
@@ -807,6 +879,45 @@ impl Window {
         self.startups.get(key)?.iter().map(|s| s.secs).max()
     }
 
+    /// 记下这一轮把声明写回到了这个工作负载上。
+    pub fn note_write(&mut self, workload: &str, now: u64) {
+        self.writes.insert(workload.to_string(), now);
+    }
+
+    /// 上一轮为这个 key 算出的目标。
+    pub fn last_target(&self, key: &str) -> Option<(u64, u64, u64, u64)> {
+        self.last_targets.get(key).copied()
+    }
+
+    /// 记下这一轮为这个 key 算出的目标。
+    pub fn note_target(&mut self, key: &str, targets: &Targets) {
+        self.last_targets.insert(
+            key.to_string(),
+            (
+                targets.cpu_request_millicores,
+                targets.memory_request_bytes,
+                targets.cpu_limit_millicores,
+                targets.memory_limit_bytes,
+            ),
+        );
+    }
+
+    /// 这一工作负载是否还在自己的写回冷却里。
+    ///
+    /// 冷却期是它最近一次实测启动时长；没量到过启动时长时没有冷却——量不到
+    /// 不许当成一个界（否则第一次写回之后就永远不写了）。
+    pub fn within_write_cooldown(
+        &self,
+        workload: &str,
+        startup_secs: Option<u64>,
+        now: u64,
+    ) -> bool {
+        let (Some(last), Some(startup)) = (self.writes.get(workload), startup_secs) else {
+            return false;
+        };
+        now.saturating_sub(*last) < startup
+    }
+
     /// 记一次被 OOM 杀掉。已经消费过的同一次杀不是新证据——Pod 的 `lastState`
     /// 会一直报它，直到容器被替换。
     pub fn observe_oom(&mut self, key: &str, kill: OomKill) {
@@ -839,8 +950,24 @@ impl Window {
         }
     }
 
-    /// 这一桶的目标；样本的跨度不到一个采样节拍时没有答案——一次采样不是分布。
-    /// 节拍是部署的采样间隔（实测节拍由调用方传入），不是另一个样本条数的常量。
+    /// 这一桶的尾部读数：cpu 与内存各自的 p99。
+    ///
+    /// 下调请求时用它当兜底：声明压到 p99 以下，等于让窗口里量到的较高一段
+    /// 需求无处安放。它与 p95 出自同一组样本，样本不足时一起没有答案。
+    pub fn demand_floor(&self, key: &str, interval_secs: u64) -> Option<(u64, u64)> {
+        let bucket = self.entries.get(key)?;
+        let span = bucket.back()?.at.saturating_sub(bucket.front()?.at);
+        if span < interval_secs {
+            return None;
+        }
+        let mut cpu: Vec<u64> = bucket.iter().map(|s| s.cpu_millicores).collect();
+        let mut memory: Vec<u64> = bucket.iter().map(|s| s.memory_bytes).collect();
+        cpu.sort_unstable();
+        memory.sort_unstable();
+        Some((percentile(&cpu, 99)?, percentile(&memory, 99)?))
+    }
+
+    /// 这一桶的目标；样本的跨度不到一个采样节拍时没有答案。
     pub fn targets(&self, key: &str, interval_secs: u64) -> Option<Targets> {
         let bucket = self.entries.get(key)?;
         let span = bucket.back()?.at.saturating_sub(bucket.front()?.at);
@@ -2396,6 +2523,14 @@ pub async fn round(
             }
         }
         let mut changes = BTreeMap::new();
+        // 这个工作负载最近一次实测启动时长（取各容器里最长的那一个）：写回会滚
+        // 它一次，冷却期就取这个数。
+        let startup_secs = workload
+            .containers
+            .iter()
+            .filter_map(|c| window.longest_startup(&workload.key(c)))
+            .max();
+        let cooling = window.within_write_cooldown(&workload.name, startup_secs, now);
         // 这一轮已经算出目标、可以喂给下游（内存盘）的容器。
         let mut resolved: BTreeMap<String, Targets> = BTreeMap::new();
         // 这一拍用掉的 OOM 证据。写回成功（或判定上限本来就够）之后才按
@@ -2409,6 +2544,7 @@ pub async fn round(
             evaluated += 1;
             readings.note_evaluated(&workload.name, &container.name);
             let samples = window.samples(&key);
+            let floor = window.demand_floor(&key, interval_secs);
             let oom = window.unanswered_oom(&key);
             readings.observe_oom(&workload.name, &container.name, oom.is_some());
             if oom.is_some() {
@@ -2425,6 +2561,16 @@ pub async fn round(
                             .memory_limit_bytes
                             .max(limit_after_oom(kill.limit_bytes));
                     }
+                    // 目标要连续两轮相同才写：一轮的越界是采样抖动，不是声明变更。
+                    let confirmed = window.last_target(&key).is_some_and(|last| {
+                        last == (
+                            targets.cpu_request_millicores,
+                            targets.memory_request_bytes,
+                            targets.cpu_limit_millicores,
+                            targets.memory_limit_bytes,
+                        )
+                    });
+                    window.note_target(&key, &targets);
                     resolved.insert(container.name.clone(), targets);
                     namespace_cpu_requests.push(targets.cpu_request_millicores);
                     namespace_memory_requests.push(targets.memory_request_bytes);
@@ -2435,23 +2581,7 @@ pub async fn round(
                         SOURCE_DERIVED,
                         samples,
                     );
-                    if wants_write(
-                        declared.cpu_request_millicores,
-                        targets.cpu_request_millicores,
-                        CPU_QUANTUM_MILLICORES,
-                    ) || wants_write(
-                        declared.memory_request_bytes,
-                        targets.memory_request_bytes,
-                        MEMORY_QUANTUM_BYTES,
-                    ) || wants_write(
-                        declared.cpu_limit_millicores,
-                        targets.cpu_limit_millicores,
-                        CPU_QUANTUM_MILLICORES,
-                    ) || wants_write(
-                        declared.memory_limit_bytes,
-                        targets.memory_limit_bytes,
-                        MEMORY_QUANTUM_BYTES,
-                    ) {
+                    if wants_write_container(&declared, &targets, floor, cooling, confirmed) {
                         changes.insert(container.name.clone(), targets);
                     }
                 }
@@ -2561,6 +2691,7 @@ pub async fn round(
         .await
         {
             Ok(_) => {
+                window.note_write(&workload.name, now);
                 patched += changes.len()
                     + shm_changes.len()
                     + startup_changes.len()
@@ -2965,6 +3096,109 @@ mod tests {
         assert!(!wants_write(Some(310), 315, CPU_QUANTUM_MILLICORES));
         assert!(wants_write(Some(310), 330, CPU_QUANTUM_MILLICORES));
         assert!(wants_write(None, 315, CPU_QUANTUM_MILLICORES));
+    }
+
+    /// 下调只在目标仍盖得住窗口尾部时发生。
+    ///
+    /// 观测到的形状：p95 落在量化边界附近（182 → 190），声明 190；新来的一个
+    /// 样本把 p95 推回 179 → 目标 180，只差一个 quantum 就写回，下一轮又翻回
+    /// 190——每轮一次滚动。窗口的 p99 是 375，说明这段需求并没有消失，只是 p95
+    /// 抖了一下。上调不看尾部（需求变大就该抬），下调必须看。
+    #[test]
+    fn a_request_inside_the_measured_tail_is_not_written() {
+        assert!(!wants_write_request(Some(190), 180, 10, Some(375)));
+        assert!(!wants_write_request(Some(190), 180, 10, None));
+        // 尾部降下来了：这个下调是量出来的，写。
+        assert!(wants_write_request(Some(190), 100, 10, Some(95)));
+        // 上调不受尾部约束。
+        assert!(wants_write_request(Some(180), 190, 10, Some(375)));
+        // 差额不到一个 quantum 照旧不写。
+        assert!(!wants_write_request(Some(190), 185, 10, Some(100)));
+    }
+
+    /// 写回冷却期取这个工作负载自己的实测启动时长。
+    ///
+    /// 一次写回会滚它一次；还没滚完就再写，量到的样本还是旧声明下的事情。
+    #[test]
+    fn a_write_cools_down_for_the_measured_startup() {
+        let mut window = Window::default();
+        window.push_startup("Deployment/a/c", 40, 1000);
+        window.push_startup("Deployment/a/c", 90, 1000);
+        let startup = window.longest_startup("Deployment/a/c");
+        assert_eq!(startup, Some(90), "取最长的一次启动");
+        window.note_write("Deployment/a", 1000);
+        assert!(window.within_write_cooldown("Deployment/a", startup, 1030));
+        assert!(!window.within_write_cooldown("Deployment/a", startup, 1091));
+        // 没量到过启动时长：没有冷却，否则第一次写回之后永远不再写。
+        assert!(!window.within_write_cooldown("Deployment/b", None, 1001));
+    }
+
+    /// 冷却期内一个容器都不写；冷却之外按差额与尾部判。
+    #[test]
+    fn the_write_decision_respects_the_cooldown() {
+        let declared = Declared {
+            cpu_request_millicores: Some(100),
+            memory_request_bytes: Some(64 * 1024 * 1024),
+            cpu_limit_millicores: Some(200),
+            memory_limit_bytes: Some(128 * 1024 * 1024),
+        };
+        let targets = Targets {
+            cpu_request_millicores: 200,
+            memory_request_bytes: 64 * 1024 * 1024,
+            cpu_limit_millicores: 200,
+            memory_limit_bytes: 128 * 1024 * 1024,
+        };
+        assert!(wants_write_container(
+            &declared, &targets, None, false, true
+        ));
+        assert!(
+            !wants_write_container(&declared, &targets, None, true, true),
+            "冷却期内目标差多少都不写"
+        );
+        assert!(
+            !wants_write_container(&declared, &targets, None, false, false),
+            "目标只出现过一轮不算确认"
+        );
+    }
+
+    /// 窗口层面：同一组样本上，p95 给出目标，p99 给出下调的兜底。
+    #[test]
+    fn the_window_floor_is_the_tail_and_the_target_is_p95() {
+        let mut window = Window::default();
+        // 12 个样本的下限：8 个 100m、3 个 150m、1 个 900m。
+        // p95 落在 150/900 之间 → 900（rank 12）；为了让 p95 与 p99 分开，
+        // 用 60 个样本：57 个 100、2 个 150、1 个 900。
+        for i in 0..60u64 {
+            let cpu = match i {
+                58 => 150,
+                59 => 900,
+                _ => 100,
+            };
+            window.push(
+                "Deployment/a/c",
+                Sample {
+                    // 时间戳必须落在窗口里：`now = WINDOW_SECS + 100` 时，
+                    // 比 `now - WINDOW_SECS` 更早的样本一进来就被丢掉。
+                    at: WINDOW_SECS + i + 1,
+                    cpu_millicores: cpu,
+                    memory_bytes: 64 * 1024 * 1024,
+                },
+                WINDOW_SECS + 100,
+            );
+        }
+        let targets = window.targets("Deployment/a/c").expect("样本够");
+        let (cpu_floor, memory_floor) = window
+            .demand_floor("Deployment/a/c", DEFAULT_INTERVAL_SECS)
+            .expect("样本够");
+        assert!(cpu_floor >= targets.cpu_request_millicores);
+        assert!(memory_floor >= targets.memory_request_bytes);
+        // 声明高于当前目标、但低于尾部：不下调。
+        assert!(!wants_write_request(
+            Some(targets.cpu_request_millicores + 100),
+            targets.cpu_request_millicores,
+            CPU_QUANTUM_MILLICORES,
+            Some(cpu_floor),
+        ));
     }
 
     #[test]

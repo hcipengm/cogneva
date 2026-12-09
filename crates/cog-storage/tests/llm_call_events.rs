@@ -17,6 +17,8 @@
 //!   cargo test -p cog-storage --test llm_call_events -- --ignored
 //! ```
 
+mod common;
+
 use chrono::Utc;
 use sqlx::PgPool;
 
@@ -38,34 +40,23 @@ impl Scratch {
         .await;
         let pool =
             cog_test_support::schema_pool_with(&cog_test_support::database_url(), &schema, 2).await;
-        // 与真表同形状的最小列集：写入口点的是这些列，少一列就不是同一个问题。
-        sqlx::query(
-            "CREATE TABLE cogneva_event (
-                 event_id        TEXT PRIMARY KEY,
-                 at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                 recorded_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                 kind            TEXT NOT NULL,
-                 subject_kind    TEXT NOT NULL,
-                 subject_id      TEXT NOT NULL,
-                 unit_of_work    TEXT NOT NULL,
-                 step            TEXT NOT NULL,
-                 outcome         TEXT NOT NULL,
-                 attempt         INTEGER NOT NULL DEFAULT 1,
-                 idempotency_key TEXT NOT NULL,
-                 causation_id    TEXT,
-                 batch_id        TEXT,
-                 session_id      TEXT,
-                 actor           TEXT NOT NULL,
-                 writer          TEXT NOT NULL,
-                 scope           TEXT NOT NULL,
-                 payload_version INTEGER NOT NULL DEFAULT 1,
-                 attributes      TEXT NOT NULL,
-                 UNIQUE (writer, idempotency_key)
-             )",
+        // 事件表按迁移链建：手搭最小列集会在下一次信封 / 分区迁移之后与真表分叉
+        // （2026-12-09：旧列还在、新列没有，写入口报缺列）。
+        common::apply_migration_files(
+            &pool,
+            &[
+                "117_event_stream.up.sql",
+                "119_event_payload_is_json.up.sql",
+                "124_event_payload_query_columns.up.sql",
+                "128_event_round_batch_is_text.up.sql",
+                "129_event_envelope_position.up.sql",
+                "130_event_session_id.up.sql",
+                "143_event_attribute_columns.up.sql",
+                "150_envelope_terminal_shape.up.sql",
+                "151_event_stream_partitioned.up.sql",
+            ],
         )
-        .execute(&pool)
-        .await
-        .expect("the event table must be creatable");
+        .await;
         // 回填读的是账本那张表：它要与真表同形状的那些列。
         sqlx::query(
             "CREATE TABLE gateway_llm_usage (
@@ -81,7 +72,12 @@ impl Scratch {
                  tokens_output  BIGINT NOT NULL DEFAULT 0,
                  tokens_cached  BIGINT NOT NULL DEFAULT 0,
                  task_id        TEXT,
-                 owner_id       TEXT
+                 owner_id       TEXT,
+                 -- 132–135 的列：用量行写出时这几格也在，夹具缺了就是另一个问题。
+                 finish_reason  TEXT,
+                 ttft_ms        BIGINT,
+                 prompt_manifest TEXT,
+                 prompt_dropped BIGINT
              )",
         )
         .execute(&pool)
@@ -144,16 +140,19 @@ async fn one_call_writes_one_row_with_the_envelope_readers_select_by() {
     let store = LlmCallEventStore::new(scratch.pool.clone(), "probe-deployment");
     store.append(&call("call-1")).await.expect("append");
 
+    // 调用身份在信封的幂等键上（= call_id）；人写在 agent_id 列。旧列
+    // `subject_id` 已随信封收敛退役。
     let row = sqlx::query(
-        "SELECT kind, subject_id, writer, idempotency_key, attributes
-           FROM cogneva_event WHERE subject_id = 'call-1'",
+        "SELECT kind, agent_id, task_id, writer, idempotency_key, attributes
+           FROM cogneva_event WHERE idempotency_key = 'call-1'",
     )
     .fetch_one(&scratch.pool)
     .await
     .expect("the row is there");
     use sqlx::Row;
     assert_eq!(row.get::<String, _>("kind"), "llm_call");
-    assert_eq!(row.get::<String, _>("subject_id"), "call-1");
+    assert_eq!(row.get::<String, _>("idempotency_key"), "call-1");
+    assert_eq!(row.get::<String, _>("agent_id"), "probe-actor");
     assert_eq!(row.get::<String, _>("writer"), "probe-deployment");
     assert_eq!(
         row.get::<String, _>("idempotency_key"),
@@ -164,7 +163,12 @@ async fn one_call_writes_one_row_with_the_envelope_readers_select_by() {
         .expect("attributes has to parse as an object, not as a string holding JSON");
     assert_eq!(payload["model"], "probe-model");
     assert_eq!(payload["input_tokens"], 10);
-    assert_eq!(payload["task_id"], "task-1");
+    // 活（task）是信封的列，不进载荷字节。
+    assert_eq!(
+        row.get::<Option<String>, _>("task_id").as_deref(),
+        Some("task-1"),
+        "the task belongs to the envelope, not the payload"
+    );
     scratch.done().await;
 }
 
@@ -308,16 +312,13 @@ async fn a_gap_left_by_an_interrupted_run_is_not_skipped_by_the_seed() {
             .fetch_one(&scratch.pool)
             .await
             .expect("the newest row");
-    sqlx::query(
-        "INSERT INTO cogneva_event (event_id, kind, step, payload_version, agent_id,
-                                    idempotency_key, writer, attributes)
-         VALUES ('live-event', 'llm_call', 'land', 1, 'a', 'row:' || $1::text,
-                 'gateway', '{}')",
-    )
-    .bind(tail_id)
-    .execute(&scratch.pool)
-    .await
-    .expect("the tail row's event, as the live landing would write it");
+    // 最后一行由实时写口落了事件：走与实时落账同一张嘴（含身份槽），而不是
+    // 直接往事件表插一行——后一种写法绕过了 `cogneva_event_identity`，
+    // 回填那一侧就认不出这行已经写过，重放会写出第二条事实。
+    let live = LlmCallEventStore::new(scratch.pool.clone(), "gateway");
+    live.append(&call(&format!("row:{tail_id}")))
+        .await
+        .expect("the tail row's event, as the live landing would write it");
 
     sqlx::query("DELETE FROM usage_backfill_progress")
         .execute(&scratch.pool)

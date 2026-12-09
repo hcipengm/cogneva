@@ -10,6 +10,14 @@ data:
       evaluation_interval: 30s
     scrape_configs:
       - job_name: cogneva
+        # The timeout covers the longest answer the endpoint can give: the
+        # gateway's own request deadline is 30s, so a scrape that has not come
+        # back by then never will — it gets a 408 from the application itself.
+        # Prometheus requires the timeout to be no larger than the interval,
+        # which is why the interval is 30s as well. The default 10s instead
+        # cut the answer short while it was still being assembled (measured:
+        # 22.4s under load before the store read was batched per kind).
+        scrape_timeout: 30s
         metrics_path: /metrics
         static_configs:
           - targets: ["cogneva.cogneva.svc.cluster.local:8080"]
@@ -28,6 +36,12 @@ data:
         metrics_path: /metrics
         static_configs:
           - targets: ["qdrant.cogneva.svc.cluster.local:6333"]
+      # Patroni's REST API exports its own state; the read-write service
+      # follows the primary role, so this scrapes whichever instance holds it.
+      - job_name: cogneva-patroni
+        metrics_path: /metrics
+        static_configs:
+          - targets: ["cogneva-pg2.cogneva.svc.cluster.local:8008"]
     rule_files:
       - /etc/prometheus/rules.yaml
   rules.yaml: |
@@ -111,6 +125,25 @@ data:
             annotations:
               summary: "redis INFO report is stale"
               description: "读数距今超过 4×报告间隔；界 derived=4×cogneva_redis_info_interval_seconds"
+          # reading: patroni_postgres_running. bound: 0 — postgres not running
+          # under Patroni is the definition of the instance being down.
+          - alert: CognevaPostgresNotRunning
+            expr: patroni_postgres_running == 0
+            for: 5m
+            labels: {severity: critical, cogneva_io_managed: "true"}
+            annotations:
+              summary: "postgres is not running under Patroni"
+              description: "读数 patroni_postgres_running=0 持续 5m；界 fixed=0"
+          # reading: patroni_primary on the read-write endpoint. bound: 0 —
+          # the endpoint is selected by role=primary, so a non-primary here
+          # means the role label and the service disagree.
+          - alert: CognevaRwEndpointNotPrimary
+            expr: patroni_primary == 0
+            for: 5m
+            labels: {severity: critical, cogneva_io_managed: "true"}
+            annotations:
+              summary: "the read-write database endpoint is not a primary"
+              description: "读数 patroni_primary=0 持续 5m；界 fixed=1（RW 服务只选 role=primary）"
           - alert: CognevaPVCNotBound
             expr: kube_persistentvolumeclaim_status_phase{namespace="cogneva",phase="Pending"} == 1
             for: 10m

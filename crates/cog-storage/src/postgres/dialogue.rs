@@ -31,7 +31,7 @@ pub async fn dialogue_for_session(
     let rows: Vec<(DateTime<Utc>, String)> = sqlx::query_as(
         "SELECT at, attributes FROM cogneva_event \
           WHERE kind IN ('intent_received', 'message_sent') \
-            AND session_id = $1 \
+            AND session = $1 \
           ORDER BY seq",
     )
     .bind(session)

@@ -250,6 +250,20 @@ impl EventPayload {
         }
     }
 
+    /// 这一段属于哪一件活；`None` 是这条入口没有任务。
+    ///
+    /// 它就是信封的 `task_id` 列：行上那一格叫 `task`（见 [`crate::USAGE_CELL_MAP`]），
+    /// 读侧要逐格比对时问这里，而不是去载荷字节里找——身份与归属不进载荷。
+    pub fn task_id(&self) -> Option<String> {
+        match self {
+            EventPayload::LlmCall(call) => call.task_id.clone().filter(|t| !t.trim().is_empty()),
+            EventPayload::ToolCall(call) => {
+                Some(call.unit_of_work.clone()).filter(|t| !t.trim().is_empty())
+            }
+            _ => None,
+        }
+    }
+
     /// 这一段属于哪一段会话；`None` 是这条入口没有会话。
     pub fn session(&self) -> Option<String> {
         match self {
@@ -835,11 +849,9 @@ mod tests {
         );
     }
 
-    /// 每种载荷的信封都过得了检查：kind 在闭集里、必填格不空。
-    ///
-    /// 同时是**双向覆盖**的样本身份表：这里少一种载荷、或 `KINDS` 里多一个没有载荷
-    /// 的词，两边的集合对不上就红。
-
+    // 每种载荷的信封都过得了检查：kind 在闭集里、必填格不空。同时是双向覆盖的
+    // 样本身份表：这里少一种载荷、或 `KINDS` 里多一个没有载荷的词，两边的集合
+    // 对不上就红。
     /// 每种 `(kind, step)` 写出去的 attributes 的 sha256（改前金标准）。
     const FROZEN_ATTRIBUTES: &[(&str, &str, &str)] = &[
         (

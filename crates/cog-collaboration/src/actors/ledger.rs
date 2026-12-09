@@ -2111,7 +2111,7 @@ mod tests {
             view.items[0].gap, "缺的是：接线",
             "差距不再带着触点尾巴：编辑门读的是差距本身"
         );
-        assert!(view.touches.get("N04").is_none(), "unknown 不是一份触点");
+        assert!(!view.touches.contains_key("N04"), "unknown 不是一份触点");
     }
 
     /// 库连上了而一条也没有 = 0 条（`Ok` 的空视图）；读不到是 `Err`。两者不混。

@@ -20,9 +20,13 @@ async fn the_change_account_rebuilds_from_its_judgements() {
         &[
             "117_event_stream.up.sql",
             "119_event_payload_is_json.up.sql",
+            "124_event_payload_query_columns.up.sql",
+            "128_event_round_batch_is_text.up.sql",
             "129_event_envelope_position.up.sql",
             "130_event_session_id.up.sql",
             "143_event_attribute_columns.up.sql",
+            "150_envelope_terminal_shape.up.sql",
+            "151_event_stream_partitioned.up.sql",
         ],
     )
     .await;
@@ -104,7 +108,7 @@ async fn the_change_account_rebuilds_from_its_judgements() {
         let pool = pool.clone();
         async move {
             let attributes = json!({
-                "kind": "source", "scope": "crates/x", "literal": "a rule",
+                "kind": "source", "change_scope": "crates/x", "literal": "a rule",
                 "state": state, "measured_rev": "rev-1",
                 "retire_reason": null, "unsettled_reason": null,
                 "parent_observation": null,
