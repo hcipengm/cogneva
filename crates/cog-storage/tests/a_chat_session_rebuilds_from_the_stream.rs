@@ -84,8 +84,8 @@ async fn a_session_rebuilds_into_the_turn_table() {
          VALUES ($1, '2026-11-24T01:00:00Z', 'intent_received', 'received', 1, 'alice', \
                  $2, $3, 'probe', $4)",
     )
-    .bind(&intent_event)
-    .bind(&intent_event)
+    .bind(intent_event)
+    .bind(intent_event)
     .bind(session)
     .bind(intent_attributes)
     .execute(&pool)
@@ -106,7 +106,7 @@ async fn a_session_rebuilds_into_the_turn_table() {
          VALUES ('A0000000000000000000000001', '2026-11-24T01:00:05Z', 'message_sent', 'sent', \
                  1, 'employee:7', $1, 'a-1', $2, 'probe', $3)",
     )
-    .bind(&intent_event)
+    .bind(intent_event)
     .bind(session)
     .bind(answer_attributes)
     .execute(&pool)
