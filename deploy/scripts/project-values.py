@@ -138,6 +138,52 @@ RULES = {
     # The retained class a claim names is the class this chart creates, not a
     # second decision: one rename must move both or the claim points nowhere.
     "storage.retain": same_as("storage.localRetainClass.name"),
+    # Every backend port is its own protocol's default: the image listens there
+    # unless configured otherwise, so the value is fixed by the protocol, not
+    # chosen by a deployment.
+    "backends.postgres.port": fixed(
+        "5432", "PostgreSQL server default port", "templates/backends/postgres.yaml URLs"
+    ),
+    "backends.postgres.exporterPort": fixed(
+        "9187",
+        "postgres-exporter's default listen port",
+        "templates/backends/postgres.yaml",
+    ),
+    "backends.redis.port": fixed(
+        "6379", "Redis server default port", "templates/backends/redis.yaml URLs"
+    ),
+    "backends.redis.aofReportExporter.port": fixed(
+        "9100",
+        "node-exporter's default listen port",
+        "templates/backends/redis.yaml",
+    ),
+    "backends.qdrant.port": fixed(
+        "6333", "Qdrant REST default port", "templates/backends/qdrant.yaml URLs"
+    ),
+    "backends.qdrant.grpcPort": fixed(
+        "6334", "Qdrant gRPC default port", "templates/backends/qdrant.yaml URLs"
+    ),
+    "backends.nats.port": fixed(
+        "4222", "NATS client default port", "templates/backends/nats.yaml URLs"
+    ),
+    "backends.nats.monitorPort": fixed(
+        "8222", "NATS monitoring default port", "templates/backends/nats.yaml"
+    ),
+    "backends.meilisearch.port": fixed(
+        "7700", "Meilisearch default port", "templates/backends/meilisearch.yaml URLs"
+    ),
+    "backends.seaweedfs.masterPort": fixed(
+        "9333", "SeaweedFS master default port", "templates/backends/seaweedfs.yaml"
+    ),
+    "backends.seaweedfs.volumePort": fixed(
+        "8080", "Seaweedfs volume default port", "templates/backends/seaweedfs.yaml"
+    ),
+    "backends.seaweedfs.filerPort": fixed(
+        "8888", "SeaweedFS filer default port", "templates/backends/seaweedfs.yaml"
+    ),
+    "backends.seaweedfs.s3Port": fixed(
+        "8333", "SeaweedFS S3 gateway default port", "templates/backends/seaweedfs.yaml"
+    ),
 }
 
 CONST_RE = re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?const\s+([A-Za-z0-9_]+)\s*:\s*[^=]+=\s*([^;]+);", re.M)
