@@ -1454,6 +1454,14 @@ hostDocuments:
   mountPath: /opt/cogneva/host-docs
   # 回滚日志落在执行器自己的持久卷上：日志随进程一起消失的部署，等于没有回滚。
   journalDir: /opt/cogneva/sandbox/host-docs-journal
+  # 单份文档的重写上限（字节）。回滚要留一份原文副本，这个上限同时界住了
+  # 一次操作与一份日志的大小。
+  maxWriteBytes: 8388608  # fixed: interface bound — one atomic call, not a stream
+  # The largest single read (bytes). Deliberately not tied to the audited channel's
+  # body bound: that one limits how much text leaves through a model, this one limits
+  # bytes read into memory at once. The two being close is a coincidence; tying them
+  # together would silently drag one side when the other is adjusted.
+  maxReadBytes: 8388608  # fixed: interface bound — one read into memory, not a stream
   # Whether document bodies may leave the cluster (the switch on the audited channel),
   # off by default. While it is off, organising uses metadata plus the local
   # embedding/reranker only (the in-memory side already has configuration for both);
@@ -1482,6 +1490,10 @@ hostDocuments:
   # table built into the process**, which is the default on purpose: a second copy of that
   # table here would be a second thing to keep in step, and its drift shows up as a folder
   # that is silently never sorted.
+  # The largest plan that may be staged for approval (bytes). Same order as a single
+  # read: a plan carrying more text than a single write may carry would make "approved"
+  # mean something other than what it says.
+  maxPlanBytes: 8388608  # fixed: interface bound — a plan legible in one sitting
   classifyRules: ""
   # The two seeds one classification question starts from: how many wire bytes of one body
   # it may carry, and how many files it may cover. They are the floor the plan may raise but
