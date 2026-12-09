@@ -54,7 +54,9 @@ pub struct RedisMessageBackend {
     /// it names; sentinel mode asks the sentinels on every reopen, so a
     /// failover moves the read loops with the master.
     endpoint: Arc<Endpoint>,
-    connection: ConnectionManager,
+    /// 发布侧的连接。换主后由 [`Self::replace_connection`] 换掉，读循环各用
+    /// 自己的连接、不经过这里。
+    connection: tokio::sync::RwLock<ConnectionManager>,
     /// Read health of every consumer this backend handed a stream to.
     health: Arc<ReadHealth>,
     /// Block periods the read loops issue with, from the deployment's config.
@@ -112,7 +114,7 @@ impl RedisMessageBackend {
         let connection = connect(&client).await?;
         Ok(Self {
             endpoint,
-            connection,
+            connection: tokio::sync::RwLock::new(connection),
             health,
             read_block_ms: read_block_ms as usize,
             resume_block_ms: resume_block_ms as usize,
@@ -144,6 +146,21 @@ impl RedisMessageBackend {
     /// consumers slowed backlog drain to ~1 message/minute).
     /// Its own manager means its own socket and its own reconnect as well: one
     /// consumer's dead connection cannot stall the rest.
+    /// Replace the shared publish connection with one opened from the current
+    /// endpoint. Called when a command fails at the socket level: the sentinel
+    /// answer may have moved, and retrying on the old manager would retry the
+    /// demoted host.
+    async fn replace_connection(&self) -> SFResult<ConnectionManager> {
+        let client = self
+            .endpoint
+            .client()
+            .await
+            .map_err(|e| SFError::Redis(e.to_string()))?;
+        let fresh = connect(&client).await?;
+        *self.connection.write().await = fresh.clone();
+        Ok(fresh)
+    }
+
     async fn subscribe_connection(&self) -> SFResult<ConnectionManager> {
         let client = self
             .endpoint
@@ -241,6 +258,25 @@ async fn reopen_after_failed_read(
 /// arithmetic is [`cog_core::config::RedisConnectBudget`]'s, shared with the
 /// other crates that open redis connections; only the driver call is repeated,
 /// because the manager type cannot cross a contract.
+/// One pipeline of XADDs. Returns the raw redis error so the caller can tell an
+/// I/O failure (reconnect and retry) from a refusal (report it).
+async fn run_batch(
+    conn: &mut ConnectionManager,
+    subject: &str,
+    payloads: &[Vec<u8>],
+) -> redis::RedisResult<()> {
+    let mut pipe = redis::pipe();
+    for payload in payloads {
+        pipe.cmd("XADD")
+            .arg(subject)
+            .arg("*")
+            .arg("payload")
+            .arg(payload.as_slice());
+    }
+    let _: Vec<String> = pipe.query_async(conn).await?;
+    Ok(())
+}
+
 async fn connect_with(
     client: &redis::Client,
     budget: RedisConnectBudget,
@@ -365,33 +401,36 @@ impl MessageBackend for RedisMessageBackend {
     }
 
     async fn publish(&self, subject: &str, payload: &[u8]) -> SFResult<()> {
-        let _: String = self
-            .connection
-            .clone()
-            .xadd(subject, "*", &[("payload", payload)])
-            .await
-            .map_err(|e: RedisError| SFError::Redis(e.to_string()))?;
-        Ok(())
+        let mut conn = self.connection.read().await.clone();
+        match conn.xadd(subject, "*", &[("payload", payload)]).await {
+            Ok::<String, RedisError>(_) => Ok(()),
+            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
+                let mut fresh = self.replace_connection().await?;
+                let _: String = fresh
+                    .xadd(subject, "*", &[("payload", payload)])
+                    .await
+                    .map_err(|e: RedisError| SFError::Redis(e.to_string()))?;
+                Ok(())
+            }
+            Err(e) => Err(SFError::Redis(e.to_string())),
+        }
     }
 
     async fn publish_batch(&self, subject: &str, payloads: &[Vec<u8>]) -> SFResult<()> {
         if payloads.is_empty() {
             return Ok(());
         }
-        let mut conn = self.connection.clone();
-        let mut pipe = redis::pipe();
-        for payload in payloads {
-            pipe.cmd("XADD")
-                .arg(subject)
-                .arg("*")
-                .arg("payload")
-                .arg(payload.as_slice());
+        let mut conn = self.connection.read().await.clone();
+        match run_batch(&mut conn, subject, payloads).await {
+            Ok(()) => Ok(()),
+            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
+                let mut fresh = self.replace_connection().await?;
+                run_batch(&mut fresh, subject, payloads)
+                    .await
+                    .map_err(|e: RedisError| SFError::Redis(e.to_string()))
+            }
+            Err(e) => Err(SFError::Redis(e.to_string())),
         }
-        let _: Vec<String> = pipe
-            .query_async(&mut conn)
-            .await
-            .map_err(|e: RedisError| SFError::Redis(e.to_string()))?;
-        Ok(())
     }
 
     async fn subscribe(&self, subject: &str, group: &str) -> SFResult<MessageStream> {
@@ -569,7 +608,7 @@ impl MessageBackend for RedisMessageBackend {
         // stream and is its only reader, so there is no position to steal.
         let removed: u64 = redis::cmd("DEL")
             .arg(subject)
-            .query_async(&mut self.connection.clone())
+            .query_async(&mut self.connection.read().await.clone())
             .await
             .map_err(|e: RedisError| SFError::Redis(e.to_string()))?;
         tracing::debug!(subject = %subject, removed, "deleted a stream this process owns");
@@ -678,7 +717,7 @@ impl MessageBackend for RedisMessageBackend {
     }
 
     async fn create_consumer_group(&self, stream: &str, group: &str) -> SFResult<()> {
-        let mut conn = self.connection.clone();
+        let mut conn = self.connection.read().await.clone();
         ensure_stream_group(&mut conn, stream, group).await
     }
 
@@ -686,7 +725,7 @@ impl MessageBackend for RedisMessageBackend {
         if ids.is_empty() {
             return Ok(());
         }
-        let mut conn = self.connection.clone();
+        let mut conn = self.connection.read().await.clone();
         let _: i64 = conn
             .xack(stream, group, ids)
             .await
@@ -724,6 +763,8 @@ impl MessageBackend for RedisMessageBackend {
         let opts = redis::streams::StreamAutoClaimOptions::default().count(count);
         let reply: redis::streams::StreamAutoClaimReply = self
             .connection
+            .read()
+            .await
             .clone()
             .xautoclaim_options(
                 stream,
@@ -750,7 +791,7 @@ impl MessageBackend for RedisMessageBackend {
         group: &str,
         idle_threshold_ms: u64,
     ) -> SFResult<Option<cog_core::PendingStats>> {
-        let mut conn = self.connection.clone();
+        let mut conn = self.connection.read().await.clone();
 
         // Summary form: total pending. Read first so the two commands that
         // follow — which list entries — are only issued against a non-empty
@@ -844,7 +885,7 @@ impl MessageBackend for RedisMessageBackend {
     }
 
     async fn stream_lag(&self, stream: &str, group: &str) -> SFResult<Option<u64>> {
-        let mut conn = self.connection.clone();
+        let mut conn = self.connection.read().await.clone();
         // `xinfo_groups` carries the server's own `lag` (Redis >= 7), which is
         // exactly "entries still waiting to be delivered to this group".
         // NOGROUP is the same benign race `pending_stats` answers with `None`:
@@ -880,6 +921,8 @@ impl MessageBackend for RedisMessageBackend {
         let dlq_stream = format!("{}:dlq", stream);
         let _: String = self
             .connection
+            .read()
+            .await
             .clone()
             .xadd(&dlq_stream, "*", &[("payload", &record as &[u8])])
             .await
@@ -1560,7 +1603,7 @@ mod tests {
             .expect("del");
 
         let backend = RedisMessageBackend::new(&redis_url).await.unwrap();
-        let mut conn = backend.connection.clone();
+        let mut conn = backend.connection.read().await.clone();
 
         // The stream exists, the group does not: the read that races group
         // creation, which is the benign case the label has to separate.
@@ -1683,7 +1726,7 @@ mod tests {
             .expect("del");
 
         let backend = RedisMessageBackend::new(&redis_url).await.unwrap();
-        let mut conn = backend.connection.clone();
+        let mut conn = backend.connection.read().await.clone();
         backend
             .create_consumer_group(&stream, &group)
             .await
