@@ -3547,6 +3547,7 @@ async fn deploy_monitoring() -> Result<()> {
             "deploy/monitoring",
         ),
         ("Redis 主从与 3 哨兵，命名空间 cogneva", "deploy/redis-ha"),
+        ("NATS 三节点与 Qdrant 三节点，命名空间 cogneva", "deploy/ha"),
     ] {
         let dir = repo_root().join(relative);
         if !dir.is_dir() {
