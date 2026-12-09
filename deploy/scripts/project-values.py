@@ -280,7 +280,17 @@ def main():
     parser.add_argument("--values", default="deploy/helm/cogneva/values.yaml")
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--write")
+    parser.add_argument(
+        "--sources",
+        action="store_true",
+        help="print `<path>\t<kind>` for every leaf the projector sources",
+    )
     args = parser.parse_args()
+
+    if args.sources:
+        for path, rule in RULES.items():
+            print(f"{path}\t{rule[0]}")
+        return 0
 
     missing = unmapped(args.values)
     if missing:
