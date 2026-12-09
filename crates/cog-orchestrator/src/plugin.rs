@@ -340,13 +340,6 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
         // the bus stopped answering or because this process had no permit to
         // take another message, and only these series can tell a reader which.
         ctx.publish_observable(crate::observable::claim_slots_observable());
-        // The change ledger's batch size, written by the pass and read here.
-        // Published even before the first pass writes it: the observable then
-        // renders only the evaluation counter, which is the honest reading of a
-        // loop that has not decided anything yet -- the alternative is a zero
-        // on the gauge, and a batch of zero rows is not what "not yet
-        // evaluated" means.
-        ctx.publish_observable(crate::observable::rows_per_handover_observable());
         // The current shape of the task graph, read from the executor that owns
         // it. Separate from the D1 counters above: those meter this process's
         // outcomes, this one reports the graph itself, which outlives the
