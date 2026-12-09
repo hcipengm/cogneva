@@ -75,7 +75,7 @@ data:
     postgresql:
       listen: 0.0.0.0:5432
       connect_address: __POD_IP__:5432
-      data_dir: /home/postgres/pgdata
+      data_dir: /var/lib/postgresql/pgdata
       pg_hba:
         - local all all trust
         - host all all 0.0.0.0/0 md5
@@ -173,7 +173,7 @@ spec:
             requests: {cpu: 100m, memory: 256Mi}
             limits: {cpu: 1, memory: 1Gi}
           volumeMounts:
-            - {name: data, mountPath: /home/postgres}
+            - {name: data, mountPath: /var/lib/postgresql}
             - {name: config, mountPath: /etc/patroni}
       volumes:
         - name: config

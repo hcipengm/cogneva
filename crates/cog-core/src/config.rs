@@ -178,7 +178,10 @@ impl Default for NatsConfig {
             consumer_max_deliver: nats_max_deliver().get(),
             consumer_max_ack_pending: nats_max_ack_pending().get(),
             stream_retention: "workqueue".into(),
-            // 0 = 未写；消费端按单节点总线回退到 1。
+            // cap: fixed — 0 是「部署没说」这个哨兵：真实的副本数由交付面给
+            // （chart 的 backends.nats.streamReplicas → COGNEVA_NATS_STREAM_REPLICAS，
+            // 三节点 server 站声明 3），消费端把 0 回退成单节点总线的一条。它是这个
+            // 配置面的结构约定，不是谁挑的界。
             stream_replicas: 0,
         }
     }

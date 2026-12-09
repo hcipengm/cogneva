@@ -383,27 +383,6 @@ async fn run_with_stdin(cmd: &str, args: &[&str], input: &str) -> Result<()> {
     Ok(())
 }
 
-/// Record the measured clone source for the workloads. The app reads it from
-/// this ConfigMap through an optional key: all delivery paths (helm and apply)
-/// run this before the workloads are created, so both see the same answer,
-/// and a later switch of the faster mirror only needs this object updated.
-async fn publish_git_route(namespace: &str, preferred: &str) -> Result<()> {
-    run(
-        "sh",
-        &[
-            "-c",
-            &format!(
-                "kubectl create namespace {namespace} --dry-run=client -o yaml | kubectl apply -f -"
-            ),
-        ],
-    )
-    .await?;
-    let manifest = format!(
-        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cogneva-git-route\n  namespace: {namespace}\ndata:\n  preferred: {preferred:?}\n"
-    );
-    run_with_stdin("kubectl", &["apply", "-f", "-"], &manifest).await
-}
-
 async fn command_exists(cmd: &str) -> bool {
     Command::new(cmd)
         .arg("--version")
@@ -3567,11 +3546,10 @@ async fn deploy_manifests(cluster_existed: bool, namespace: &str) -> Result<()> 
     let profile = detect_profile().await?;
     ensure_profile_fits_nodes(profile).await?;
     ensure_ingress_class_serves(profile).await?;
-    // 实测更快的那家远端写进 ConfigMap：landing 工作仓与 seed 镜像列表都按它排，
-    // 两条投递路径看到的是同一份答案。
-    let preferred = git_mirror_word(preferred_git_mirror().await);
-    info!(remote = %preferred, "measured clone source");
-    publish_git_route(namespace, preferred).await?;
+    // 实测更快的那家远端只用于排 seed 镜像列表与 landing 的克隆顺序：每个进程自己
+    // 测（同一条测量腿），不再经 ConfigMap 传——那份对象没人写进交付清单，读它的
+    // env 是一处交付树里不存在的引用。
+    info!(remote = %git_mirror_word(preferred_git_mirror().await), "measured clone source");
     match detect_delivery(cluster_existed, namespace).await {
         Delivery::Apply => deploy_via_apply(profile, namespace).await,
         Delivery::Helm => match deploy_via_helm(profile, namespace).await {

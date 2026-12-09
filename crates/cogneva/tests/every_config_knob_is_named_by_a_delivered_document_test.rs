@@ -105,7 +105,15 @@ const LOKI_BATCH_ONLY: &str = "loki 推送的批与退避：随日志量与导�
 ///   from another bound (a reclaim window, a tool-return budget);
 /// * the knob names a per-entity default rather than a deployment setting (the
 ///   agent pool's default employee identity, overwritten per employee).
+/// 自动建流的副本数：交付面是 chart 的 `backends.nats.streamReplicas`（多节点
+/// profile 为 3），经 env `COGNEVA_NATS_STREAM_REPLICAS` 到进程；配置文档里没有
+/// 这个叶子，是因为它不是配置面的决定——写一个值进文档只会与 env 形成第二个来源。
+const NATS_STREAM_REPLICAS_ENV_ONLY: &str =
+    "自动建流副本数只从 chart 的 backends.nats.streamReplicas（env COGNEVA_NATS_STREAM_REPLICAS）交付；\
+配置文档不写这个叶子，避免与 env 形成第二个来源";
+
 const CODE_ONLY: &[CodeOnly] = &[
+    code_only("dag_executor.nats.stream_replicas", NATS_STREAM_REPLICAS_ENV_ONLY),
     code_only("gitee_integration.max_issues_per_scan", GITEE_ONLY),
     code_only("gitee_integration.poll_interval_secs", GITEE_ONLY),
     code_only("github_integration.conversation.awaiting_reply_timeout_hours", GITHUB_ONLY),

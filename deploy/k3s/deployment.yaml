@@ -45,7 +45,7 @@ spec:
         # 一直用旧配置，回滚只改 ConfigMap 时进程仍用新配置。指纹同时覆盖 env 那份
         # cogneva-config（通知/告警出口地址在那里），只哈希卷里那份会让「配好地址但
         # 不重启」永远挂不上出口。
-        checksum/config: 490f8e6ab6d9bbbb6c4f0d496db5547598bf1418c5453ec1a9b380ca10d92630
+        checksum/config: d23e9721c850768ae7fea39a17d432da6c684f36e8be61e0eed70e378b77ee3d
       labels:
         app.kubernetes.io/name: cogneva
         app.kubernetes.io/component: gateway
@@ -219,19 +219,6 @@ spec:
               value: "http://cogneva-security-gateway:8081/git"
             - name: COGNEVA_NATS_STREAM_REPLICAS
               value: "1"
-            # 安装器实测出的更快上游（github / gitee），由 cogneva-git-route 提供；
-            # 缺失时按主平台优先。
-            - name: COGNEVA_GIT_CLONE_PREFERENCE
-              valueFrom:
-                configMapKeyRef:
-                  name: cogneva-git-route
-                  key: preferred
-                  optional: true
-            # 要按文档持续排产的那些面：值是一个 face 列表（id/repo/sop_path/
-            # cadence_secs），它逐个说清去哪里读哪份文档。只认这个 Secret 键，值
-            # 带外写入清单——面名与仓名是部署自己的事，公开树里一个都不出现。
-            # 缺省即没有面要排产：loop 不启动、零出网，这段能力休眠。值解析不出来
-            # 也按缺省处理，并被记为「配了但读不懂」而不是静默当作没配。
             - name: COGNEVA_TASK_FACE_SOURCES
               valueFrom:
                 secretKeyRef:
