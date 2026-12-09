@@ -237,6 +237,9 @@ live_check db 'Live-DB usage readers agree' cargo test -p cogneva --test the_usa
 live_check db 'Live-DB bounds census' python3 scripts/db-bounds-census.py --check
 # 库里的有损面：引用动作与分区摘除，判词写在约束所属模块；没判词一律红。
 live_check db 'Live-DB loss census' python3 scripts/db-loss-census.py --check
+# 生成只有一条主路（树那一半在 the_generation_trigger_book_only_shrinks_test）：
+# 每条生成任务沿因果链必须落在一个 intent_received 上，没祖先的逐条点名。
+live_check db 'Live-DB generation lineage' python3 scripts/db-generation-lineage-census.py --check
 live_check db 'Live-DB batch cost' cargo test -p cogneva --test a_batch_id_answers_what_the_batch_cost_test -- --ignored
 live_check db 'Live-DB rollup is gone' cargo test -p cogneva --test the_rollup_is_gone_test -- --ignored
 live_check db 'Live-DB round events' cargo test -p cog-storage --test round_events -- --ignored
