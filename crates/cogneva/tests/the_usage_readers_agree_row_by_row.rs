@@ -32,6 +32,11 @@ async fn apply_event_stream_migration(pool: &sqlx::PgPool) {
         // 流上的读者按生成列取 token 与花费；缺这一条，列名根本不存在。
         "124_event_payload_query_columns.up.sql",
         "130_event_session_id.up.sql",
+        // 143 的属性生成列 + 150 的信封收敛 + 151 的身份表：写入口先占身份槽再写
+        // 事实，缺 151 时 append 直接报 "relation cogneva_event_identity does not exist"。
+        "143_event_attribute_columns.up.sql",
+        "150_envelope_terminal_shape.up.sql",
+        "151_event_stream_partitioned.up.sql",
     ] {
         let sql = std::fs::read_to_string(dir.join(file))
             .unwrap_or_else(|e| panic!("read the migration {file}: {e}"));
