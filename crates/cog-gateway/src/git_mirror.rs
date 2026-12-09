@@ -43,6 +43,10 @@ use crate::security_gateway::suspect_backoff_secs;
 /// 两条传输时限回路在读数面上的名字：与 chart 里该叶子头上的 `# tunable:` 判词一一对应，改一处
 /// 就必须改另一处——这是部署面与读数面唯一共用的字面量。
 pub(crate) const STALL_PACING: &str = "securityGateway.gitMirror.stallSecs";
+
+/// 流式响应每次 read 的搬运量。只决定一次系统调用搬多少字节，不参与任何判停。
+// cap: fixed — 读块大小是 I/O 细节（一次 read 的搬运量），不是可调的界
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 pub(crate) const OP_TIMEOUT_PACING: &str = "securityGateway.gitMirror.timeoutSecs";
 
 /// 镜像根目录：`<root>/github/<owner>/<repo>.git`。
@@ -103,7 +107,7 @@ const MIRROR_STALL_FLOOR_SECS: u64 = 30;
 /// 结束」。可一个还在吐进度的传输就是在干活——按钟把它切断，作废的是已经传了一半
 /// 的对象，下一次从头再传一遍。真正说得出口的判据是**静默**（[`DEFAULT_MIRROR_STALL_SECS`]）：
 /// 没有新字节才是「没在动」。这个数现在只负责让「慢」在读数面上不隐形。
-// cap: derived — 节奏读数 `securityGateway.gitMirror.timeoutSecs`；有样本后由成功传输的实测尾部决定，这里只是种子 — crates/cog-core/src/pacing.rs::a_tail_budget_speaks_the_seed_until_a_round_is_measured_and_then_follows
+// cap: bound — 量不到时的种子：有样本后这个界由 git 传输的 pacing 尾部实测导出（crates/cog-core/src/pacing.rs），过点只告警、从不切传输
 // keep: 删掉这个界：只决定「超过多久说一声」；过点之后继续等，从不丢弃仍在跑的传输
 // wall: 等=一次镜像操作（clone/fetch）的进度 / 等不到=只发布一行「比预期慢」，**过点之后继续等**，从不丢弃仍在跑的传输 / 续跑=不适用：这一格不结束任何东西
 const DEFAULT_MIRROR_OP_TIMEOUT_SECS: u64 = 1800;
@@ -728,7 +732,7 @@ impl GitTransport {
         });
         let stream = futures::stream::try_unfold(stdout, |mut out| async move {
             use tokio::io::AsyncReadExt as _;
-            let mut buf = vec![0u8; 64 * 1024];
+            let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
             match out.read(&mut buf).await {
                 Ok(0) => Ok::<_, std::io::Error>(None),
                 Ok(n) => {

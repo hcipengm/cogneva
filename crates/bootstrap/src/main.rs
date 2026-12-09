@@ -2181,6 +2181,8 @@ fn choose_git_mirror(
 
 /// One bounded `git ls-remote`; `None` means it did not answer in time.
 async fn git_mirror_latency(url: &str) -> Option<std::time::Duration> {
+    // cap: fixed — 探测墙：ls-remote 超过 10s 就当没答；探测失败只影响提示与选路，不改任何状态
+    // wall: 等=git ls-remote 的答复 / 等不到=按「没有答复」返回 None，调用方走默认 / 续跑=下一次调用重新探测
     const PROBE: std::time::Duration = std::time::Duration::from_secs(10);
     let started = std::time::Instant::now();
     let output = tokio::time::timeout(
