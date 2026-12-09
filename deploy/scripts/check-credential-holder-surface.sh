@@ -261,38 +261,15 @@ def surface(profile):
 
 surfaces = {profile: surface(profile) for profile in profiles}
 base = profiles[0]
-# 只存在于部分形态里的持有者，必须在这里点名（形态集合 + 理由）。这不是免检牌：
-# 点名的持有者在它点名的形态里仍要按第 1 条逐键对齐；名单之外的「多出来/少一个」
-# 照旧红；点名的那几个形态里缺了它，也照旧红（形状是「按设计只在 A 形态」，
-# 不是「随便哪个形态都行」）。多站专用的边缘副本（A34）是这一类：它钉在 worker
-# 站，单机与标准形态里根本没有这个站。
-PROFILE_ONLY = {
-    "Deployment/cogneva-edge": (
-        {"k3s-multi"},
-        "多站专用：worker 站的边缘副本（A34），单机与标准形态没有 worker 站",
-    ),
-}
-
-def profile_only_ok(token):
-    holder = token[3]
-    if holder not in PROFILE_ONLY:
-        return False
-    allowed = PROFILE_ONLY[holder][0]
-    present = {p for p in profiles if token in surfaces[p]}
-    return present == allowed
 # 三种形态的持有面必须逐条相同：登记表不带形态维，而"哪一份清单里多挂了一个
 # 凭证"恰恰是最容易漏看的一种——只在 k8s-standard 里多挂的那一个，用 k3s 形态
 # 看清单永远看不见。
 for profile in profiles[1:]:
     for t in sorted(set(surfaces[base]) - set(surfaces[profile])):
-        if profile_only_ok(t):
-            continue
         failures.append(
             f"[{profile}] 比 [{base}] 少一个持有者：{t[3]} 持有 {t[0]}/{t[1]}（{t[2]}）。"
             "持有面按形态各不相同，就没人能从一份清单读出边界")
     for t in sorted(set(surfaces[profile]) - set(surfaces[base])):
-        if profile_only_ok(t):
-            continue
         failures.append(
             f"[{profile}] 比 [{base}] 多一个持有者：{t[3]} 持有 {t[0]}/{t[1]}（{t[2]}）")
     for t in sorted(set(surfaces[profile]) & set(surfaces[base])):
