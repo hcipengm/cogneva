@@ -2808,7 +2808,7 @@ pub async fn ensure_workdir(
     mirrors: &[PushTarget],
 ) -> Result<PathBuf> {
     let workdir = config.git_workdir_path();
-    let mut routes = primary_routes(config, token);
+    let mut routes = clone_routes(config, token, mirrors);
     // The bootstrap seeds a full-history bare repository on the host (the same
     // one the GitOps puller reads through `COGNEVA_GITOPS_REPO_URL`) using the
     // environment-aware mirror it already selected. Cloning the working copy
@@ -2890,25 +2890,19 @@ pub async fn ensure_workdir(
                 failures.join("; ")
             )));
         }
-    } else if let Some(candidate) = routes.iter().find(|c| c.route() != ROUTE_SEED) {
-        // 已有工作副本只在「选中的是网关」时改写 origin：网关那条路是迁移用的，
-        // token 那条不改写，免得把凭证留进别人机器上的 .git/config。push 时
-        // 走哪条路由读数当场决定，并把它改回原样。本地 seed 不是推送目标，
-        // 它只在克隆时省一次上游调用。
-        if candidate.route() == crate::route::ROUTE_PROXY {
-            set_remote(&workdir, "origin", &candidate.url).await?;
-        }
+    } else if let Some(candidate) = primary_push_route(&routes) {
+        // 已有工作副本只在主平台的网关路由存在时改写 origin：网关那条路是迁移
+        // 用的，token 那条不改写，免得把凭证留进别人机器上的 .git/config。push
+        // 时走哪条路由读数当场决定，并把它改回原样。
+        set_remote(&workdir, "origin", &candidate.url).await?;
     }
-    if cloned_by
-        .as_deref()
-        .is_some_and(|key| key.ends_with(ROUTE_SEED))
-    {
-        // 从本地裸仓克隆出来的 origin 指向那份裸仓；落地必须推上游，所以按
-        // 既有规则把 origin 改写成网关代理（有网关时）。
-        if let Some(proxy) = routes
-            .iter()
-            .find(|c| c.route() == crate::route::ROUTE_PROXY)
-        {
+    let cloned_from_mirror = cloned_by.as_deref().is_some_and(|key| {
+        key.ends_with(ROUTE_SEED) || key.starts_with(&format!("{}:", crate::GITEE_PLATFORM))
+    });
+    if cloned_from_mirror {
+        // 从本地裸仓或镜像克隆出来的 origin 指向来源；落地必须推主平台，所以
+        // 有网关时把 origin 改写成主平台的代理地址。
+        if let Some(proxy) = primary_push_route(&routes) {
             set_remote(&workdir, "origin", &proxy.url).await?;
         }
     }
@@ -2987,6 +2981,64 @@ fn primary_routes(
     token: Option<&str>,
 ) -> Vec<crate::route::Candidate> {
     routes_for(&PushTarget::github(config), token)
+}
+
+/// Which host the installer measured as the faster clone source. The same
+/// measurement feeds the seeded bare repository; an absent or unknown value
+/// keeps the primary first.
+const ENV_CLONE_PREFERENCE: &str = "COGNEVA_GIT_CLONE_PREFERENCE";
+
+fn clone_preference() -> Option<String> {
+    let value = std::env::var(ENV_CLONE_PREFERENCE).ok()?;
+    let value = value.trim().to_ascii_lowercase();
+    matches!(
+        value.as_str(),
+        crate::GITHUB_PLATFORM | crate::GITEE_PLATFORM
+    )
+    .then_some(value)
+}
+
+/// Clone candidates from every configured host, the preferred platform first.
+///
+/// A mirror holds the same history, so a clone may come from it; pushes still
+/// go to the primary, which is why the caller points `origin` at the primary
+/// proxy after a mirror clone. The preference is measured by the installer
+/// (local, site, remote, tunnel is the order it used), not guessed here.
+fn clone_routes(
+    config: &GitHubIntegrationConfig,
+    token: Option<&str>,
+    mirrors: &[PushTarget],
+) -> Vec<crate::route::Candidate> {
+    let primary = primary_routes(config, token);
+    let mirror: Vec<crate::route::Candidate> = mirrors
+        .iter()
+        .find(|target| target.slug == crate::GITEE_PLATFORM)
+        .map(|target| routes_for(target, None))
+        .unwrap_or_default();
+    if clone_preference().as_deref() == Some(crate::GITEE_PLATFORM) {
+        let mut out = mirror;
+        out.extend(primary);
+        out
+    } else {
+        let mut out = primary;
+        out.extend(mirror);
+        out
+    }
+}
+
+/// The route pushes must use: the primary host through the gateway, when one
+/// is configured. A clone from the seed or the mirror leaves `origin` pointing
+/// at where the bytes came from, which is not where a change lands.
+fn primary_push_route(routes: &[crate::route::Candidate]) -> Option<&crate::route::Candidate> {
+    let prefix = format!("{}:", crate::GITHUB_PLATFORM);
+    routes
+        .iter()
+        .find(|c| c.key.starts_with(&prefix) && c.route() == crate::route::ROUTE_PROXY)
+        .or_else(|| {
+            routes
+                .iter()
+                .find(|c| c.route() == crate::route::ROUTE_PROXY)
+        })
 }
 
 pub(crate) async fn run_git(dir: &Path, args: &[&str]) -> Result<String> {
@@ -5679,6 +5731,43 @@ mod tests {
             &format!("{rev}0\trefs/heads/main\n"),
             rev
         ));
+    }
+
+    /// 克隆优先走安装器实测更快的那一家：镜像（Gitee）也进候选，偏好来自
+    /// `COGNEVA_GIT_CLONE_PREFERENCE`；无论从哪家克隆，origin 都改回主平台的
+    /// 网关地址（落地目标不是镜像）。
+    #[tokio::test]
+    async fn the_clone_prefers_the_measured_remote() {
+        let _guard = crate::identity::ENV_LOCK.lock().await;
+        std::env::set_var("COGNEVA_GIT_PROXY_BASE", "http://gw:8081/git");
+        let config = GitHubIntegrationConfig {
+            repo: "o/r".into(),
+            base_branch: "main".into(),
+            ..Default::default()
+        };
+        let gitee = PushTarget {
+            remote: "gitee".into(),
+            slug: "gitee".into(),
+            repo: "o/r".into(),
+            base: "main".into(),
+        };
+
+        std::env::set_var("COGNEVA_GIT_CLONE_PREFERENCE", "gitee");
+        let routes = clone_routes(&config, None, &[gitee.clone()]);
+        assert!(
+            routes[0].key.starts_with("gitee:"),
+            "preference gitee must clone from the mirror first: {routes:?}"
+        );
+
+        std::env::set_var("COGNEVA_GIT_CLONE_PREFERENCE", "github");
+        let routes = clone_routes(&config, None, &[gitee]);
+        assert!(
+            routes[0].key.starts_with("github:"),
+            "preference github must keep the primary first: {routes:?}"
+        );
+
+        std::env::remove_var("COGNEVA_GIT_CLONE_PREFERENCE");
+        std::env::remove_var("COGNEVA_GIT_PROXY_BASE");
     }
 
     /// 新站的工作副本从**元启动已 seed 的本地裸仓**克隆：启动不等上游，也不走隧道；
