@@ -147,13 +147,11 @@ const MEMORY_QUANTUM_BYTES: u64 = 16 * 1024 * 1024;
 // keep: 删掉这个界：已经修掉的旧尖峰还留在窗口里，继续决定今天的请求；缩短窗口则一个完整周周期都盖不住。
 const WINDOW_SECS: u64 = 7 * 24 * 60 * 60;
 
-/// 一个容器至少要有多少个样本才允许写回。
+/// 一个容器至少要有多少个样本才允许写回：一小时除以默认节拍。
 ///
-/// 12 个样本在默认节拍下是一小时。少于此数时一次突发就是一个结论，而
-/// 资源声明会跟着它抖。
-// cap: fixed — 12 个样本在默认节拍下是一小时；低于它，p95 与峰值落在同一两个点上，量出来的不是分布。
-// keep: 删掉这个界：一两个样本就被当成分布，资源声明跟着单次突发抖。
-const MIN_SAMPLES: usize = 12;
+/// 它不是另一个旋钮——节拍变了，样本数跟着变；一小时是「一次突发不构成结论」
+/// 的统计窗口。
+const MIN_SAMPLES: usize = (60 * 60 / DEFAULT_INTERVAL_SECS) as usize;
 
 /// 默认采样节拍（秒）。
 // cap: fixed — 五分钟一拍是这份部署的采样约定；再密只是重复读同一段窗口。
@@ -300,12 +298,6 @@ const MIN_REPLICAS: u64 = 1;
 // cap: fixed — 收缩按步走：一次把四副收回去，会让每一阵浪的尾巴都变成一次滚动换 Pod，而下一阵浪又要重新起。
 // keep: 删掉这个界：收缩按步走：一次把四副收回去，会让每一阵浪的尾巴都变成一次滚动换 Pod，而下一阵浪又要重新起。
 const SHRINK_STEP_REPLICAS: u64 = 1;
-
-/// 读一副副本的队最多等多久。
-// cap: fixed — 读不到的执行器不该把一拍拖长：这条读是拍子的一个子步骤，拍子本身是分钟级。
-// keep: 删掉这个界：读不到的执行器不该把一拍拖长：这条读是拍子的一个子步骤，拍子本身是分钟级。
-// wall: 等=执行器回一条车道读数 / 等不到=这条读数这一拍读作「读不到」，**不是 0**；拍子本身不因此变长 / 续跑=能，下一拍再读
-const LANE_READ_TIMEOUT_SECS: u64 = 2;
 
 /// 副本目标：让在跑和在等的每一份工作都落到一条位子上。
 ///
@@ -2108,7 +2100,8 @@ fn lane_address(pod: &Value) -> Option<String> {
 /// 上把期限调短（`HttpRequest::timeout` 只能下调），因为读一副副本的队不该把一拍
 /// 拖到进程级期限那么久。
 async fn read_lane(http: &dyn cog_core::HttpClient, address: &str) -> Option<LaneQueue> {
-    let request = cog_core::HttpRequest::get(address).timeout(LANE_READ_TIMEOUT_SECS);
+    // 期限用进程级的出站客户端设置，这里不再压一个自己的数。
+    let request = cog_core::HttpRequest::get(address);
     let response = http.execute(request).await.ok()?;
     if !response.is_success() {
         return None;

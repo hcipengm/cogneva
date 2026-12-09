@@ -178,7 +178,7 @@ const POOL_BLOCK_CONDITION: &str = "\
 /// A bound is needed because the read returns the rows themselves; it is set
 /// far above any real firing set so that a pass which fills it knows its own
 /// count is not a census and says so rather than comparing a truncated pile.
-// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// cap: bound — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
 // keep: 删掉这个界：读回的就是行本身，所以要有界；设在远高于任何真实告警集的位置，填满即说明这次不是普查
 pub const ALERT_CENSUS_LIMIT: i64 = 5000;
 
@@ -843,14 +843,14 @@ fn product_commits(
 /// and every candidate costs a tree-wide read -- so the longest ones are tried
 /// first and only a bounded number of them, which picks the most specific line
 /// the commit wrote rather than the first one in diff order.
-// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// cap: bound — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
 // keep: 删掉这个界：a floor chosen to put the tree's stock lines (`return true;`, `let x = 1;`) below it, not
 // a measurement: below this the candidate is a shape many files share, and above it nothing is lost
 // because the longest lines are tried first.
 const DECLARATION_MIN_LINE_LENGTH: usize = 12;
 
 /// How many of the commit's lines are tried as an identity, longest first.
-// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// cap: bound — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
 // keep: 删掉这个界：every candidate costs a tree-wide read; twelve keeps one commit's declaration a fixed
 // cost rather than one that grows with the size of the diff, and the longest lines are the ones worth
 // spending those reads on.
@@ -861,7 +861,7 @@ const DECLARATION_MAX_LINE_CANDIDATES: usize = 12;
 /// A name most of the tree spells identifies none of it: a row filed under it
 /// would read as settled for as long as any unrelated file still said it, and
 /// the account would call a deleted change landed.
-// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// cap: bound — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
 // keep: 删掉这个界：three is where a literal stops naming one place and starts naming a phrase the tree
 // repeats; the read it gates is a tree-wide search, so a larger number buys ambiguity, not evidence.
 const DECLARATION_MAX_MATCH_FILES: usize = 3;
@@ -873,7 +873,7 @@ const DECLARATION_MAX_MATCH_FILES: usize = 3;
 /// sake of history. Commits that arrive while the loop is running are the ones
 /// this closes, and those are a handful; a backlog is caught up by running the
 /// same question over more of the window, not by making every pass expensive.
-// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
+// cap: bound — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
 // keep: 删掉这个界：what one beat can afford, not a measurement: each declaration is a diff read plus one
 // tree-wide read per candidate, and the queue drains over further passes rather than in one long one.
 const DECLARATION_MAX_PER_PASS: usize = 4;
@@ -1697,18 +1697,6 @@ pub const ROWS_PER_HANDOVER_ENV: &str = "COGNEVA_CHANGE_LEDGER_ROWS_PER_HANDOVER
 /// sandbox round that validates the whole tree -- and that part is paid once
 /// per task whatever the task carries.
 ///
-/// The start is the smallest batch the measurement can read, not a size someone
-/// copied into a constant: a hand-over of one row is the chat turn's "hand this
-/// row over" shape, so [`measured_batch_sizes`] cannot read it, and a bound
-/// below it would hand out one row for ever, climbing nothing. Every landing
-/// then buys one row more (see [`rows_per_handover_bound`]), which is the only
-/// rate the evidence supports; a number like the old seed of five was one
-/// generation's observation frozen into the tree, and the graph that was
-/// supposed to measure it already answers that question live.
-// cap: fixed — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
-// keep: 删掉这个界：「一批」的最小行数，由单行交接的形状钉住：一行的那一种交接是聊天回合「把这一行交出去」，不是批次，测量读不到它
-const MIN_ROWS_PER_BATCH: usize = 2;
-
 /// How long a refused batch speaks about what one generation in front of us can
 /// write.
 ///
@@ -1784,20 +1772,16 @@ pub fn parse_rows_per_handover(raw: &str) -> Result<Option<usize>, String> {
 ///
 /// A refusal below what has already landed says nothing about size -- the
 /// proven size still works -- so only refusals above the landed proof cap the
-/// bound. With no proof at all the bound stands at [`MIN_ROWS_PER_BATCH`], and
+/// bound. With no proof at all the bound stands at one row, and
 /// with no refusal it climbs one size per landing, which is the only rate the
 /// measurement supports.
 pub fn rows_per_handover_bound(landed_max: Option<usize>, refused_min: Option<usize>) -> usize {
-    let grown = landed_max.map_or(MIN_ROWS_PER_BATCH, |landed| {
-        landed.saturating_add(1).max(MIN_ROWS_PER_BATCH)
-    });
+    let grown = landed_max.map_or(1, |landed| landed.saturating_add(1).max(1));
     let proven = landed_max.unwrap_or(0);
     let capped = refused_min
         .filter(|refused| *refused > proven)
         .map(|refused| refused.saturating_sub(1));
-    capped
-        .map_or(grown, |cap| grown.min(cap))
-        .max(MIN_ROWS_PER_BATCH)
+    capped.map_or(grown, |cap| grown.min(cap)).max(1)
 }
 
 /// The batch sizes the graph answers for: the largest a hand-over carried to
@@ -1818,7 +1802,7 @@ fn measured_batch_sizes(tasks: &[Task], now_unix: i64) -> (Option<usize>, Option
             continue;
         }
         let carried = dispatched_identities(task).len();
-        if carried < MIN_ROWS_PER_BATCH {
+        if carried == 0 {
             continue;
         }
         if task.status == TaskStatus::Completed {
@@ -13456,17 +13440,17 @@ mod tests {
     /// the sizes the measurement can read.
     #[test]
     fn the_batch_bound_follows_the_graphs_batch_outcomes() {
-        assert_eq!(rows_per_handover_bound(None, None), MIN_ROWS_PER_BATCH);
+        assert_eq!(rows_per_handover_bound(None, None), 1);
         assert_eq!(rows_per_handover_bound(Some(2), None), 3);
         assert_eq!(rows_per_handover_bound(Some(3), None), 4);
         assert_eq!(rows_per_handover_bound(Some(5), None), 6);
         assert_eq!(rows_per_handover_bound(Some(5), Some(6)), 5);
         assert_eq!(rows_per_handover_bound(Some(5), Some(4)), 6);
         assert_eq!(rows_per_handover_bound(Some(9), Some(7)), 10);
-        assert_eq!(rows_per_handover_bound(None, Some(5)), MIN_ROWS_PER_BATCH);
+        assert_eq!(rows_per_handover_bound(None, Some(5)), 1);
         assert_eq!(
             rows_per_handover_bound(None, Some(1)),
-            MIN_ROWS_PER_BATCH,
+            1,
             "一条都被算作「批次」的拒绝不是关于批大小的证据，界不许掉到读不到的行数上"
         );
     }
@@ -13487,7 +13471,7 @@ mod tests {
         let before = observable.evaluations();
         let (first, first_source) = batch_size_for_this_pass(&[], now);
         let (second, second_source) = batch_size_for_this_pass(&[], now);
-        assert_eq!(first, MIN_ROWS_PER_BATCH);
+        assert_eq!(first, 1);
         assert_eq!(second, first, "nothing measured is the same answer");
         assert_eq!(first_source, crate::observable::SOURCE_DERIVED);
         assert_eq!(second_source, first_source);
