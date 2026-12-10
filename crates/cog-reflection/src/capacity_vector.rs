@@ -39,6 +39,7 @@ const INTERVAL_ENV: &str = "COGNEVA_CAPACITY_VECTOR_INTERVAL_SECS";
 /// the speed of a scheduling decision, not at the speed of a scrape, and the
 /// vector is published from a snapshot rather than accumulated, so a slower
 /// tick loses no event.
+// cap: fixed — 一分钟一拍与其余读数回路同一采样约定；容量按调度决策的速度变，不按抓取的频率变。
 const DEFAULT_INTERVAL_SECS: u64 = 60;
 
 /// The label that names a site. Placement decisions are made per site, never
