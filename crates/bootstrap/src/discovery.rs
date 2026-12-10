@@ -68,7 +68,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 // wall: 等=rendezvous HTTP 应答 / 等不到=返回 None / 续跑=调用方下一轮重试
 const RENDEZVOUS_TIMEOUT: Duration = Duration::from_secs(3);
 
-
 /// 发现请求的字节。带上版本，答话方可以据此拒绝不认识的格式。
 // cap: fixed — 发现协议的报文格式
 pub const DISCOVERY_REQUEST: &[u8] = b"COGNEVA-DISCOVER/1\n";

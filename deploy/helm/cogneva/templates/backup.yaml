@@ -64,7 +64,7 @@ spec:
         spec:
           restartPolicy: Never
           {{- if or .Values.placement.stateful.nodeSelector .Values.placement.stateful.tolerations }}
-          {{- include "cogneva.placement" (dict "root" . "class" "stateful") | nindent 10 }}
+          {{- include "cogneva.placement" (dict "root" . "class" "volumeBound") | nindent 10 }}
           {{- end }}
           # 备份以专用非 root uid 运行：它以 root 跑的时候「包只有属主可读」不成立，
           # 谁能起一个挂得上卷的 Pod 谁就能读走全部包里的明文 Secret 清单。
@@ -357,7 +357,7 @@ spec:
         spec:
           restartPolicy: Never
           {{- if or .Values.placement.stateful.nodeSelector .Values.placement.stateful.tolerations }}
-          {{- include "cogneva.placement" (dict "root" . "class" "stateful") | nindent 10 }}
+          {{- include "cogneva.placement" (dict "root" . "class" "volumeBound") | nindent 10 }}
           {{- end }}
           # 同备份：演练必须与备份跑在同一个专用非 root uid 上。它读的正是备份
           # 写下的包，两个 uid 不一致时「谁能读包」就取决于属主漂到哪一边。

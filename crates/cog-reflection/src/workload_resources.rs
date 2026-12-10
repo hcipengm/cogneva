@@ -298,11 +298,7 @@ pub fn replicas_for_ready_nodes(ready_nodes: usize) -> Option<u64> {
 ///
 /// `None` 只在没有任何 Ready 节点时出现：那时没有失败域可数，写下任何 min 都是
 /// 拿一个猜测替代结构事实。调用方保持 HPA 现值并发布 seed。
-pub fn hpa_min_replicas(
-    ready_nodes: usize,
-    ready_sites: usize,
-    site_floor: bool,
-) -> Option<u64> {
+pub fn hpa_min_replicas(ready_nodes: usize, ready_sites: usize, site_floor: bool) -> Option<u64> {
     (ready_nodes > 0).then(|| {
         if site_floor {
             (ready_sites as u64).max(MIN_REPLICAS)
@@ -1553,8 +1549,12 @@ pub fn parse_hpas(list: &Value) -> Vec<HpaSpec> {
                 .unwrap_or(MIN_REPLICAS),
             max_replicas,
             target_cpu_utilization_percent: hpa_cpu_target(&metrics),
-            desired_replicas: item.pointer("/status/desiredReplicas").and_then(Value::as_u64),
-            current_replicas: item.pointer("/status/currentReplicas").and_then(Value::as_u64),
+            desired_replicas: item
+                .pointer("/status/desiredReplicas")
+                .and_then(Value::as_u64),
+            current_replicas: item
+                .pointer("/status/currentReplicas")
+                .and_then(Value::as_u64),
             scaling_active,
             metrics,
         });
@@ -1566,7 +1566,9 @@ fn hpa_cpu_target(metrics: &[Value]) -> Option<u64> {
     metrics.iter().find_map(|metric| {
         (metric.get("type").and_then(Value::as_str) == Some("Resource")
             && metric.pointer("/resource/name").and_then(Value::as_str) == Some("cpu")
-            && metric.pointer("/resource/target/type").and_then(Value::as_str)
+            && metric
+                .pointer("/resource/target/type")
+                .and_then(Value::as_str)
                 == Some("Utilization"))
         .then(|| {
             metric
@@ -1589,7 +1591,9 @@ fn set_hpa_cpu_target(metrics: &mut Vec<Value>, target: u64) -> bool {
             .pointer("/resource/target/averageUtilization")
             .and_then(Value::as_u64)
             == Some(target)
-            && metric.pointer("/resource/target/type").and_then(Value::as_str)
+            && metric
+                .pointer("/resource/target/type")
+                .and_then(Value::as_str)
                 == Some("Utilization");
         if same {
             return false;
@@ -2092,7 +2096,7 @@ impl WorkloadResourcesReadings {
                 queue: None,
                 hpa: None,
             });
-        let hpa = row.hpa.get_or_insert_with(|| HpaRow {
+        let hpa = row.hpa.get_or_insert(HpaRow {
             min_replicas: 0,
             max_replicas: 0,
             target_cpu_utilization_percent: 0,
@@ -2133,7 +2137,7 @@ impl WorkloadResourcesReadings {
                 queue: None,
                 hpa: None,
             });
-        let hpa = row.hpa.get_or_insert_with(|| HpaRow {
+        let hpa = row.hpa.get_or_insert(HpaRow {
             min_replicas: 0,
             max_replicas: 0,
             target_cpu_utilization_percent: 0,
@@ -3050,9 +3054,8 @@ pub async fn round(
                         })
                         .sum();
                     let peak = window.peak_cpu(&hpa_cpu_window_key(&workload.name));
-                    let derived_max = peak.and_then(|peak| {
-                        hpa_max_replicas(peak, request_cpu, target, min_value)
-                    });
+                    let derived_max = peak
+                        .and_then(|peak| hpa_max_replicas(peak, request_cpu, target, min_value));
                     let max_value = derived_max.unwrap_or(hpa.max_replicas.max(min_value));
                     readings.observe_hpa(
                         &workload.name,
@@ -3095,15 +3098,7 @@ pub async fn round(
                         if let Some(body) = hpa_patch_body(hpa, &bounds) {
                             let body = body.to_string();
                             match kubectl(&[
-                                "patch",
-                                "hpa",
-                                &hpa.name,
-                                "-n",
-                                ns,
-                                "--type",
-                                "merge",
-                                "-p",
-                                &body,
+                                "patch", "hpa", &hpa.name, "-n", ns, "--type", "merge", "-p", &body,
                             ])
                             .await
                             {
