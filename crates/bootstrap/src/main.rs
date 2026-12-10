@@ -400,8 +400,8 @@ const K3S_INSTALL_SH_INTL: &str = "https://get.k3s.io";
 /// 不用 `curl ... | sh -`：管道左侧的失败在 POSIX sh 里看不见（没有 pipefail 时
 /// 退出码取的是右侧），curl 超时会被表现成 sh 的语法错误或"脚本里什么都没做"，
 /// 报错指向完全无关的地方。先落盘再执行，失败点才落在真正失败的那一步。
-async fn run_k3s_install_script(env: &str) -> Result<()> {
-    let url = if cn_mirror() {
+async fn run_k3s_install_script(cn_mirror: bool, env: &str) -> Result<()> {
+    let url = if cn_mirror {
         K3S_INSTALL_SH_CN
     } else {
         K3S_INSTALL_SH_INTL
@@ -667,21 +667,29 @@ const ADMITTER_BIN_PATH: &str = "/usr/local/bin/cogneva-bootstrap";
 /// The unit body is kept as a pure function so its contract can be tested
 /// without writing to `/etc`. The service retries only failures: a successful
 /// join exits, and the next boot runs the same idempotent command again.
-fn join_agent_unit() -> &'static str {
-    "[Unit]\n\
-     Description=Cogneva zero-touch join (this node runs its own agent join)\n\
-     After=network-online.target easytier.service\n\
-     Wants=network-online.target\n\
-     \n\
-     [Service]\n\
-     Type=simple\n\
-     Environment=\"COGNEVA_BOOTSTRAP_NONINTERACTIVE=1\"\n\
-     ExecStart=/usr/local/bin/cogneva-bootstrap join\n\
-     Restart=on-failure\n\
-     RestartSec=30\n\
-     \n\
-     [Install]\n\
-     WantedBy=multi-user.target\n"
+fn join_agent_unit(cn_mirror: bool) -> String {
+    let environment = if cn_mirror {
+        "Environment=\"COGNEVA_BOOTSTRAP_NONINTERACTIVE=1\"\n\
+         Environment=\"COGNEVA_CN_MIRROR=1\"\n"
+    } else {
+        "Environment=\"COGNEVA_BOOTSTRAP_NONINTERACTIVE=1\"\n"
+    };
+    format!(
+        "[Unit]\n\
+         Description=Cogneva zero-touch join (this node runs its own agent join)\n\
+         After=network-online.target easytier.service\n\
+         Wants=network-online.target\n\
+         \n\
+         [Service]\n\
+         Type=simple\n\
+         {environment}\
+         ExecStart=/usr/local/bin/cogneva-bootstrap join\n\
+         Restart=on-failure\n\
+         RestartSec=30\n\
+         \n\
+         [Install]\n\
+         WantedBy=multi-user.target\n"
+    )
 }
 
 /// Install or refresh the node-side join trigger.
@@ -699,7 +707,7 @@ async fn install_join_agent_unit() -> Result<()> {
         std::fs::copy(&exe, ADMITTER_BIN_PATH)
             .with_context(|| format!("复制引导器到 {ADMITTER_BIN_PATH} 失败"))?;
     }
-    std::fs::write(JOIN_AGENT_UNIT_PATH, join_agent_unit())
+    std::fs::write(JOIN_AGENT_UNIT_PATH, join_agent_unit(cn_mirror()))
         .with_context(|| format!("写 {JOIN_AGENT_UNIT_PATH} 失败"))?;
     run("systemctl", &["daemon-reload"]).await?;
     run("systemctl", &["enable", "cogneva-join-agent.service"]).await?;
@@ -1114,25 +1122,39 @@ async fn join_cluster() -> Result<()> {
     } else {
         K3S_INSTALL_SH_INTL
     };
-    let mirror_env = if cn_mirror() {
-        "INSTALL_K3S_MIRROR=cn "
+    let install_env = format!("K3S_URL={server} K3S_TOKEN={token}{version_env}{name_env}");
+    let mirrored = if cn_mirror() {
+        format!("INSTALL_K3S_MIRROR=cn {install_env}")
     } else {
-        ""
+        install_env.clone()
     };
     let download = format!(
         "curl -fsSL --connect-timeout 15 --speed-limit 1 --speed-time 60 --retry 2 -o /tmp/cogneva-k3s-install.sh {script_url}"
     );
     run("sh", &["-c", &download]).await?;
-    run(
+    let installed = run(
         "sh",
-        &[
-            "-c",
-            &format!(
-                "{mirror_env}K3S_URL={server} K3S_TOKEN={token}{version_env}{name_env} sh /tmp/cogneva-k3s-install.sh"
-            ),
-        ],
+        &["-c", &format!("{mirrored} sh /tmp/cogneva-k3s-install.sh")],
     )
-    .await?;
+    .await;
+    if let Err(first) = installed {
+        if cn_mirror() {
+            return Err(first);
+        }
+        // The international release assets are the usual failure on a CN host
+        // whose bootstrap did not carry an explicit mirror flag. Retry once
+        // with the Rancher CN mirror instead of leaving the unit in a download
+        // loop that restarts from zero every time.
+        warn!(error = %first, "国际 K3s 安装源失败，改用国内镜像重试");
+        run(
+            "sh",
+            &[
+                "-c",
+                &format!("INSTALL_K3S_MIRROR=cn {install_env} sh /tmp/cogneva-k3s-install.sh"),
+            ],
+        )
+        .await?;
+    }
     info!("agent 安装完成，已加入 {server}");
     annotate_this_node().await;
     report_placement(&server).await;
@@ -1513,7 +1535,7 @@ async fn install_k3s(hw: &Hardware) -> Result<()> {
     } else {
         ""
     };
-    run_k3s_install_script(env).await?;
+    run_k3s_install_script(cn_mirror(), env).await?;
     // 等的是 apiserver 自己答话，不是「等满一分钟」。收尾只有两种：它答了，或者
     // unit 自己说了失败（`systemctl is-active` 报 failed，或 k3s 二进制不在）。
     // 「起得慢」不构成收尾——慢与起不来是两件事，前者不该被杀。
@@ -6510,13 +6532,24 @@ mod join_agent_unit_tests {
     /// joins or loops forever.
     #[test]
     fn the_join_trigger_retries_failures_but_not_a_successful_join() {
-        let unit = join_agent_unit();
+        let unit = join_agent_unit(false);
         assert!(unit.contains("After=network-online.target easytier.service"));
         assert!(unit.contains("ExecStart=/usr/local/bin/cogneva-bootstrap join"));
         assert!(unit.contains("COGNEVA_BOOTSTRAP_NONINTERACTIVE=1"));
+        assert!(!unit.contains("COGNEVA_CN_MIRROR=1"));
         assert!(unit.contains("Restart=on-failure"));
         assert!(unit.contains("RestartSec=30"));
         assert!(unit.contains("WantedBy=multi-user.target"));
+    }
+
+    /// The installer knows the site's network choice; the unit must carry it,
+    /// otherwise every restart repeats the unreachable international asset
+    /// download even though `join-agent-install` ran on a CN host.
+    #[test]
+    fn the_join_trigger_carries_the_installers_cn_mirror_choice() {
+        let unit = join_agent_unit(true);
+        assert!(unit.contains("Environment=\"COGNEVA_CN_MIRROR=1\""));
+        assert!(unit.contains("ExecStart=/usr/local/bin/cogneva-bootstrap join"));
     }
 
     /// Installing the trigger writes one unit file and starts it; it must not
