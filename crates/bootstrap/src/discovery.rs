@@ -23,6 +23,8 @@ use std::time::Duration;
 
 use anyhow::{bail, Result};
 
+use crate::admitter::{NODE_APPEARANCE_ATTEMPTS, NODE_WAIT_INTERVAL};
+
 /// 发现协议在 LAN 内的问答端口。
 // cap: fixed — 这是发现协议自己的端口，客户端与 admitter 在同一处声明；不是容量界
 // keep: 删掉这个界：两端必须读同一个端口号，写第二份就会一端问、另一端不听
@@ -66,10 +68,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 // keep: 公网查询没有上限会让最后一级永远不返回
 // wall: 等=rendezvous HTTP 应答 / 等不到=返回 None / 续跑=调用方下一轮重试
 const RENDEZVOUS_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// 一次落点上报的总等待上界。
-// cap: fixed — 远端注册服务的应答预算，75 秒覆盖最坏一次排队；子探测另有 2/3 秒的界
-const PLACEMENT_REPORT_TIMEOUT: Duration = Duration::from_secs(75);
 
 /// 发现请求的字节。带上版本，答话方可以据此拒绝不认识的格式。
 // cap: fixed — 发现协议的报文格式
@@ -321,8 +319,19 @@ async fn peers_ask() -> Option<Vec<String>> {
     (!hosts.is_empty()).then_some(hosts)
 }
 
+/// 引导期的 HTTP 客户端，全 crate 唯一的构造点。
+///
+/// 引导器在读到任何部署配置之前就要发请求，`cog_net::build_client` 那份设置
+/// 在这里没有输入可读；因此这里自己构造一次，但只构造一次——每个请求各自带
+/// 自己的截止期（RENDEZVOUS_TIMEOUT / PROBE_TIMEOUT，placement 那趟按
+/// admitter 的节点等待窗口算出来），
+/// 连接池与代理的默认值在三个调用点之间不会各长一套。
+fn bootstrap_http_client() -> reqwest::Client {
+    reqwest::Client::new()
+}
+
 async fn rendezvous_ask(url: &str) -> Option<String> {
-    let client = reqwest::Client::new();
+    let client = bootstrap_http_client();
     let response = client
         .get(url)
         .timeout(RENDEZVOUS_TIMEOUT)
@@ -540,12 +549,17 @@ pub async fn record_placement(server: &str, site: &str, iface: &str, subnet: &st
     if let Some(peers) = peers_ask().await {
         hosts.extend(peers);
     }
-    let client = reqwest::Client::new();
+    let client = bootstrap_http_client();
     for host in hosts {
         let url = format!("http://{host}:{ADMISSION_PORT}/record-placement?{query}");
         let Ok(response) = client
             .get(&url)
-            .timeout(PLACEMENT_REPORT_TIMEOUT)
+            // The wait follows the protocol, not a chosen number: the admitter
+            // tries to write the placement for its own node-appearance window,
+            // and the reply can only arrive after that plus one round trip.
+            // A shorter deadline would read "the node has not registered yet"
+            // as "the placement was not written".
+            .timeout(NODE_WAIT_INTERVAL * NODE_APPEARANCE_ATTEMPTS + RENDEZVOUS_TIMEOUT)
             .send()
             .await
         else {
@@ -676,7 +690,7 @@ fn parse_token_response(bytes: &[u8]) -> Option<Admission> {
 }
 
 async fn admission_token(url: &str) -> Option<Admission> {
-    let client = reqwest::Client::new();
+    let client = bootstrap_http_client();
     let response = client.get(url).timeout(PROBE_TIMEOUT).send().await.ok()?;
     if !response.status().is_success() {
         return None;

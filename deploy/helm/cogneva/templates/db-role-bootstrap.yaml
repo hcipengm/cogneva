@@ -57,6 +57,9 @@ spec:
         app.kubernetes.io/component: database-bootstrap
     spec:
       restartPolicy: OnFailure
+      {{- if or .Values.placement.server.nodeSelector .Values.placement.server.tolerations }}
+      {{- include "cogneva.placement" (dict "root" . "class" "server") | nindent 6 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         {{- /* lit: 1001 fixed — the runtime UID/GID the images are built with; every workload pins the same pair */}}

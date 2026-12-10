@@ -11,10 +11,20 @@ metadata:
   labels:
     {{- include "cogneva.labels" . | nindent 4 }}
     app.kubernetes.io/component: security-gateway
+  annotations:
+    # HPA 写副本数，回路只写 HPA 边界；关闭时仍由旧的拓扑律写 Deployment。
+    {{- if .Values.securityGateway.autoscaling.enabled }}
+    cogneva.io/replica-policy: hpa
+    {{- else }}
+    cogneva.io/replica-policy: topology
+    {{- end }}
 spec:
-  # No surge: every profile runs a single replica on a single node, so a surging
-  # pod has nowhere to be scheduled and the rollout times out. Terminating the
-  # old pod first frees its request, at the cost of a brief restart window.
+  {{- if not .Values.securityGateway.autoscaling.enabled }}
+  replicas: {{ .Values.securityGateway.replicas }}
+  {{- end }}
+  # No surge: a gateway pod holds in-flight proxied bodies, so a rollout may not
+  # double the replica count while it hands off. Replacing one at a time keeps
+  # the old process serving until the new one passes its probes.
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -38,7 +48,7 @@ spec:
         cogneva.io/logs: self
         app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
     spec:
-      {{- include "cogneva.placement" (dict "root" $ "class" "stateless") | nindent 6 }}
+      {{- include "cogneva.placement" (dict "root" $ "class" "server") | nindent 6 }}
       # 它自己的身份，不复用主应用那个：下面那群后台循环要按 apiserver 的权限判决
       # 回答「这两个 Secret 对象是不是我的活」，而判据只有在主体是网关时才答得对。
       serviceAccountName: cogneva-security-gateway

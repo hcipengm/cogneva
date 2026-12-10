@@ -33,7 +33,7 @@ spec:
         app.kubernetes.io/name: crawl4ai
         app.kubernetes.io/component: fetch
     spec:
-      {{- include "cogneva.placement" (dict "root" $ "class" "stateless") | nindent 6 }}
+      {{- include "cogneva.placement" (dict "root" $ "class" "server") | nindent 6 }}
       # 不挂 token：本 Pod 不持有任何凭证（它要访问的页面都是公开地址）。
       automountServiceAccountToken: false
       securityContext:

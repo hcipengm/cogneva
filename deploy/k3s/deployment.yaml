@@ -7,10 +7,13 @@ metadata:
     app.kubernetes.io/name: cogneva
     app.kubernetes.io/component: gateway
     app.kubernetes.io/version: "0.5.10"
+  annotations:
+    # HPA 是 spec.replicas 的唯一写者；workload_resources 只写 HPA 边界。
+    cogneva.io/replica-policy: hpa
+    cogneva.io/startup-policy: measured
 spec:
-  # 单副本：当前集群为单节点，双副本共享同一故障域没有可用性收益，
-  # 只放大内存占用与凭证副本数。扩到多节点后再调回 2。
-  replicas: 1
+  # 不声明 replicas：HPA 拥有这个字段。静态清单首次 apply 时由 HPA 创建，
+  # 之后的副本数只由 HPA 的 scale 子资源写。
   # Surge by one, keep both ready during the handoff: the old pod serves until
   # the new one has passed its probes, so a rollout has no HTTP gap.
   #

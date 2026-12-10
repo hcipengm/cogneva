@@ -700,6 +700,29 @@ async fn install_admitter_unit() -> Result<()> {
     run("systemctl", &["daemon-reload"]).await?;
     run("systemctl", &["enable", "cogneva-admitter.service"]).await?;
     run("systemctl", &["restart", "cogneva-admitter.service"]).await?;
+    // Label the node so monitoring finds this admitter without a machine list:
+    // the scrape job keeps nodes carrying this label and rewrites the address to
+    // their InternalIP on the admitter's port. Best-effort -- an install is not
+    // failed because the metrics face could not be pointed at it.
+    match Command::new("kubectl")
+        .args([
+            "label",
+            "node",
+            &host,
+            "cogneva.io/admitter=true",
+            "--overwrite",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .await
+    {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => warn!(
+            "admitter 单元已起，但节点标签未写上：{}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+        Err(err) => warn!("admitter 单元已起，但 kubectl label 跑不起来：{err}"),
+    }
     info!("admitter 常驻单元已启用（新节点使用 {server}）");
     Ok(())
 }
@@ -3227,7 +3250,7 @@ const KUBERNETES_OWN_OBJECTS: [&str; 2] = ["serviceaccount/default", "configmap/
 /// 一次永远命不中的 kubectl，所以改成按种类整片读（见 `existing_cogneva_objects`），
 /// 与发布树的对齐由 `install_trace_tests` 钉住。`secret` 不在发布树里（内部密钥由
 /// init-secrets.sh 安装时生成），但它恰恰是"装到一半"最常见的痕迹，必须在。
-const TRACE_KINDS: [&str; 16] = [
+const TRACE_KINDS: [&str; 17] = [
     "deployment",
     "daemonset",
     "statefulset",
@@ -3244,6 +3267,7 @@ const TRACE_KINDS: [&str; 16] = [
     "networkpolicy",
     "resourcequota",
     "limitrange",
+    "horizontalpodautoscaler",
 ];
 
 /// 从 `kubectl get -o name` 的读数里取第一件**不是** Kubernetes 自建的对象。

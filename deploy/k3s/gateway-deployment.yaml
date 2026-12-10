@@ -15,11 +15,14 @@ metadata:
     app.kubernetes.io/name: cogneva
     app.kubernetes.io/component: security-gateway
     app.kubernetes.io/version: "0.5.10"
+  annotations:
+    # HPA 是 spec.replicas 的唯一写者；workload_resources 只写 HPA 边界。
+    cogneva.io/replica-policy: hpa
 spec:
-  replicas: 1
-  # No surge: every profile runs a single replica on a single node, so a surging
-  # pod has nowhere to be scheduled and the rollout times out. Terminating the
-  # old pod first frees its request, at the cost of a brief restart window.
+  # 不声明 replicas：HPA 拥有这个字段。
+  # No surge: a gateway pod holds in-flight proxied bodies, so a rollout may not
+  # double the replica count while it hands off. Replacing one at a time keeps
+  # the old process serving until the new one passes its probes.
   strategy:
     type: RollingUpdate
     rollingUpdate:
