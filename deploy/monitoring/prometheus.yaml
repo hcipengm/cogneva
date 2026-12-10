@@ -161,6 +161,42 @@ data:
             annotations:
               summary: "cogneva quota {{ $labels.resource }} above 90%"
               description: "读数 used/hard={{ $value }}，界 fixed=0.9（kube-prometheus KubeQuotaAlmostFull 的阈值）"
+          # reading: cogneva_backup_run_readings{readout="latest_finish_age_seconds"}.
+          # bound: 26h = the daily schedule (24h) + the controller's missed-schedule
+          # window (30m) + a run's own deadline (1h) + half an hour for the package to
+          # land. The three operands are chart values, so the bound is the deployment's
+          # own arithmetic rather than a second opinion about backups.
+          - alert: CognevaBackupStale
+            expr: max(cogneva_backup_run_readings{readout="latest_finish_age_seconds"}) > 26 * 3600
+            for: 30m
+            labels: {severity: critical, cogneva_io_managed: "true"}
+            annotations:
+              summary: "no backup run has concluded in 26h"
+              description: "读数 latest_finish_age_seconds={{ $value }}s，界 derived=26h（每日排期+错过窗+运行上界）"
+          # reading: the absence of cogneva_backup_run_readings{readout="latest_success_age_seconds"}.
+          # An absent readout is an absent fact, not a zero: this fires only when the
+          # series has never existed, so "measured zero" and "never measured" stay apart.
+          - alert: CognevaBackupNeverSucceeded
+            expr: absent(cogneva_backup_run_readings{readout="latest_success_age_seconds"})
+            for: 2h
+            labels: {severity: critical, cogneva_io_managed: "true"}
+            annotations:
+              summary: "no backup has ever succeeded"
+              description: "读数 latest_success_age_seconds 不存在（不是 0）：账号里没有任何一次成功"
+          # reading: cogneva_volume_capacity_bytes{state="peak"} vs {state="declared"}.
+          # bound: the declaration itself. The capacity loop raises the declaration from
+          # the measured peak each round; peak above it for two hours means the raise
+          # could not be carried (clamped or refused), not that the volume is busy.
+          - alert: CognevaVolumeDeclarationLagging
+            expr: |
+              max by (persistentvolumeclaim) (cogneva_volume_capacity_bytes{state="peak"})
+              > on(persistentvolumeclaim)
+              max by (persistentvolumeclaim) (cogneva_volume_capacity_bytes{state="declared"})
+            for: 2h
+            labels: {severity: warning, cogneva_io_managed: "true"}
+            annotations:
+              summary: "claim {{ $labels.persistentvolumeclaim }} outgrew its declaration"
+              description: "读数 peak={{ $value }} 超过 declared；界 derived=declared（容量回路每拍应当抬到峰值之上）"
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
