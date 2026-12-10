@@ -18,6 +18,7 @@ resources:
   - service.yaml
   - github-webhook-service.yaml
   - gateway-deployment.yaml
+  - hpa.yaml
   - gateway-service.yaml
   - gateway-audited-service.yaml
   - git-mirror-pvc.yaml
