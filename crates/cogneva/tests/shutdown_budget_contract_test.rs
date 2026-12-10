@@ -47,6 +47,21 @@ const STATIC_DEPLOYMENTS: &[(&str, &str)] = &[
     ("cogneva-evolution", "deploy/k3s/evolution-deployment.yaml"),
 ];
 
+/// 每个工作负载**自己的模板**必须 include 这份共享 Pod 模板：上面那张表判的是
+/// 共享模板里有没有宽限与预算，只判它会让一个不再 include 它的工作负载照旧绿——
+/// 而那样的 Pod 拿到的是脱清单默认值，正是本契约要防的那一格。
+#[test]
+fn every_workload_template_includes_the_shared_pod_spec() {
+    for deployment in ["templates/gateway.yaml", "templates/evolution.yaml"] {
+        let path = repo_root().join("deploy/helm/cogneva").join(deployment);
+        let text = read(&path);
+        assert!(
+            text.contains("cogneva.appPodTemplate"),
+            "{deployment} 不再 include 共享 Pod 模板：宽限期与排空预算都到不了这个工作负载"
+        );
+    }
+}
+
 /// 跑 agent 运行的工作负载：名字、渲染出的清单名、写它的模板。
 ///
 /// 这份名单只收**会执行模型回合**的那些 Pod。别的 Pod 拿到宽限期没有坏处，但
@@ -55,12 +70,12 @@ const WORKLOADS: &[(&str, &str, &str)] = &[
     (
         "cogneva",
         "41-deployment-cogneva.yaml",
-        "templates/gateway.yaml",
+        "templates/_app-pod.tpl",
     ),
     (
         "cogneva-evolution",
         "41-deployment-cogneva-evolution.yaml",
-        "templates/evolution.yaml",
+        "templates/_app-pod.tpl",
     ),
 ];
 

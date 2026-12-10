@@ -212,7 +212,8 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
-    const JSON_CONTENT_TYPE: &'static str = "application/json";
+    // 同一份拼写只在契约里出现一次：这里读它，重写一遍就等于第二个会说谎的声明。
+    const JSON_CONTENT_TYPE: &'static str = cog_core::contract::net::CONTENT_TYPE_JSON;
 
     fn json(status: u16, body: serde_json::Value) -> Self {
         Self {
@@ -738,7 +739,7 @@ async fn serve_connection(mut stream: tokio::net::TcpStream, config: &Config) {
             200,
             key_age_body(&key_age_status(config), config.key_max_age_seconds),
         ),
-        ("GET", "/metrics") => HttpResponse::text(
+        ("GET", cog_core::contract::observability::METRICS_PATH) => HttpResponse::text(
             200,
             PROMETHEUS_CONTENT_TYPE,
             key_metrics_text(&key_age_status(config)),
