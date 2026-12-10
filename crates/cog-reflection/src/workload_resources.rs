@@ -2099,7 +2099,12 @@ pub fn ready_site_count(nodes: &Value) -> usize {
     use std::collections::BTreeSet;
     let mut sites = BTreeSet::new();
     let mut any_ready = false;
-    for node in nodes.get("items").and_then(Value::as_array).into_iter().flatten() {
+    for node in nodes
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         let ready = node
             .pointer("/status/conditions")
             .and_then(Value::as_array)
@@ -2127,7 +2132,11 @@ pub fn ready_site_count(nodes: &Value) -> usize {
     // node has no failure domain either; the floor stays at one so the law does
     // not invent a second replica out of an empty reading.
     if sites.is_empty() {
-        if any_ready { 1 } else { 0 }
+        if any_ready {
+            1
+        } else {
+            0
+        }
     } else {
         sites.len()
     }
