@@ -44,7 +44,7 @@ const DEFAULT_INTERVAL_SECS: u64 = 60;
 
 /// The label that names a site. Placement decisions are made per site, never
 /// per hostname: a hostname changes when a machine is replaced, a site does not.
-pub const SITE_LABEL: &str = crate::workload_resources::NODE_SITE_KEY;
+pub const NODE_SITE_LABEL: &str = crate::workload_resources::NODE_SITE_KEY;
 
 pub const CAPACITY_CPU_MILLICORES: &str = "cogneva_site_capacity_cpu_millicores";
 pub const CAPACITY_MEMORY_BYTES: &str = "cogneva_site_capacity_memory_bytes";
@@ -224,7 +224,7 @@ pub fn parse_bytes(raw: &str) -> Option<u64> {
 
 fn site_of(node: &Value) -> Option<String> {
     node.pointer("/metadata/labels")
-        .and_then(|labels| labels.get(SITE_LABEL))
+        .and_then(|labels| labels.get(NODE_SITE_LABEL))
         .and_then(Value::as_str)
         .filter(|site| !site.is_empty())
         .map(str::to_string)
@@ -626,10 +626,10 @@ mod tests {
 
     fn nodes() -> Value {
         json!({"items": [
-            {"metadata": {"name": "node1", "labels": {"cogneva.site": "server"}},
+            {"metadata": {"name": "host-a", "labels": {"cogneva.site": "server"}},
              "status": {"conditions": [{"type": "Ready", "status": "True"}],
                         "allocatable": {"cpu": "8", "memory": "16Gi", "ephemeral-storage": "100Gi"}}},
-            {"metadata": {"name": "node2", "labels": {"cogneva.site": "server"}},
+            {"metadata": {"name": "host-b", "labels": {"cogneva.site": "server"}},
              "status": {"conditions": [{"type": "Ready", "status": "True"}],
                         "allocatable": {"cpu": "4", "memory": "8Gi", "ephemeral-storage": "50Gi"}}},
             {"metadata": {"name": "worker", "labels": {"cogneva.site": "worker"}},
@@ -643,10 +643,10 @@ mod tests {
 
     fn pods() -> Value {
         json!({"items": [
-            {"metadata": {"name": "a"}, "spec": {"nodeName": "node1",
+            {"metadata": {"name": "a"}, "spec": {"nodeName": "host-a",
              "containers": [{"resources": {"requests": {"cpu": "1", "memory": "2Gi"}}}]},
              "status": {"phase": "Running"}},
-            {"metadata": {"name": "b"}, "spec": {"nodeName": "node2",
+            {"metadata": {"name": "b"}, "spec": {"nodeName": "host-b",
              "containers": [{"resources": {"requests": {"cpu": "500m", "memory": "1Gi"}}}]},
              "status": {"phase": "Running"}},
             // Scheduled on the NotReady worker: not room the scheduler can use.
@@ -654,7 +654,7 @@ mod tests {
              "containers": [{"resources": {"requests": {"cpu": "8", "memory": "16Gi"}}}]},
              "status": {"phase": "Running"}},
             // Finished pods keep their requests but no longer consume anything.
-            {"metadata": {"name": "d"}, "spec": {"nodeName": "node1",
+            {"metadata": {"name": "d"}, "spec": {"nodeName": "host-a",
              "containers": [{"resources": {"requests": {"cpu": "2"}}}]},
              "status": {"phase": "Succeeded"}}
         ]})

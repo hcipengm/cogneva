@@ -752,6 +752,11 @@ async fn ensure_default_local_class_expands() {
 /// and this names the same one from the machine's own table rather than a list
 /// somebody kept.
 ///
+/// `cogneva.site` is also written as a **label**. The annotation is the
+/// discovery record; placement reads labels (`nodeSelector`, the site topology
+/// spread, and the capacity vector's `metadata.labels`). A node with only the
+/// annotation has joined and is still invisible to every site rule.
+///
 /// Best-effort on purpose: a node that has just joined may need a moment before
 /// its kubeconfig answers, and a missing annotation is a reading that has not
 /// landed yet, not a reason to fail the join.
@@ -805,13 +810,14 @@ async fn annotate_this_node() {
         warn!(ip, "本机接口表里没有这个地址，跳过站点注解");
         return;
     };
+    let site_label = cogneva_bootstrap::node_site_label(&site);
     let out = Command::new("kubectl")
         .args([
             "annotate",
             "node",
             &host,
             "--overwrite",
-            &format!("cogneva.site={site}"),
+            &site_label,
             &format!("cogneva.io/iface={iface}"),
             &format!("cogneva.io/subnet={subnet}"),
         ])
@@ -830,6 +836,30 @@ async fn annotate_this_node() {
         ),
         Err(e) => warn!(error = %e, "站点注解写入失败"),
     }
+
+    // The label is the scheduling face of the same fact. Best-effort like the
+    // annotation: failing to write it must not fail a join that already
+    // succeeded, but the warning names the consequence -- site placement will
+    // not see this node.
+    let out = Command::new("kubectl")
+        .args(["label", "node", &host, "--overwrite", &site_label])
+        .env("KUBECONFIG", K3S_KUBECONFIG)
+        .stdin(Stdio::null())
+        .output()
+        .await;
+    match out {
+        Ok(o) if o.status.success() => {
+            info!(
+                site,
+                "站点标签已写入（nodeSelector/topology/capacity vector 按 label 读）"
+            )
+        }
+        Ok(o) => warn!(
+            error = %String::from_utf8_lossy(&o.stderr).trim(),
+            "站点标签写入失败：该节点不会进入站点放置"
+        ),
+        Err(e) => warn!(error = %e, "kubectl 不可用，跳过站点标签"),
+    }
 }
 
 /// The `join` subcommand: add this machine to an existing K3s server as an
@@ -838,8 +868,11 @@ async fn annotate_this_node() {
 /// The node runs this itself (cloud-init or first boot) and needs no cluster
 /// credentials beforehand: the server is discovered through the fixed ladder
 /// (`COGNEVA_JOIN_SERVER` → this machine's existing config → LAN broadcast →
-/// easytier magic DNS → rendezvous), and the token comes from a token file or
-/// the admitter endpoint that discovered the server. `COGNEVA_NODE_IP` /
+/// easytier peer list → magic DNS → rendezvous), and the token comes from a
+/// token file or the admitter, asked at the discovered server and then at the
+/// other peers when that server does not host it. The node registers under the
+/// same name the overlay knows (`K3S_NODE_NAME`), and the agent version is read
+/// from the server's `/version`. `COGNEVA_NODE_IP` /
 /// `COGNEVA_FLANNEL_IFACE` still carry the network this node was declared with;
 /// without them a node with several interfaces joins with whichever address the
 /// installer picks, and every later change of that address drags the node's
@@ -858,8 +891,19 @@ async fn join_cluster() -> Result<()> {
         found.source.as_str()
     );
 
-    let node_ip = std::env::var("COGNEVA_NODE_IP").ok();
-    let iface = std::env::var("COGNEVA_FLANNEL_IFACE").ok();
+    let mut node_ip = std::env::var("COGNEVA_NODE_IP").ok();
+    let mut iface = std::env::var("COGNEVA_FLANNEL_IFACE").ok();
+    // The overlay knows the address this machine joined with and the device
+    // that carries it. Registering the VM's first NIC instead puts the node --
+    // and its pod subnet -- on a network the cluster cannot reach, and asking
+    // the operator for two per-machine values is the parameter the
+    // zero-parameter join exists to remove.
+    if node_ip.is_none() || iface.is_none() {
+        if let Some((device, address)) = discovery::overlay_identity() {
+            node_ip.get_or_insert(address);
+            iface.get_or_insert(device);
+        }
+    }
 
     if let Ok(existing) = std::fs::read_to_string(K3S_CONFIG_PATH) {
         let active = Command::new("systemctl")
@@ -876,13 +920,16 @@ async fn join_cluster() -> Result<()> {
             // 已经入群的节点再跑一次，正是把缺失的站点注解补上的时刻：跳过的是
             // 安装，不是这台机器在集群里的身份。
             annotate_this_node().await;
+            report_placement(&server).await;
             return Ok(());
         }
         std::fs::copy(K3S_CONFIG_PATH, format!("{K3S_CONFIG_PATH}.bak-join"))
             .with_context(|| format!("备份 {K3S_CONFIG_PATH} 失败"))?;
     }
 
-    let token = discovery::acquire_token(&server).await?;
+    let admission = discovery::acquire_token(&server).await?;
+    let token = admission.token.clone();
+    let admitted_version = admission.k3s_version.clone();
 
     if let Some(dir) = Path::new(K3S_CONFIG_PATH).parent() {
         std::fs::create_dir_all(dir)?;
@@ -947,13 +994,28 @@ async fn join_cluster() -> Result<()> {
     // the server, so the caller passes it when it knows it; without it the
     // install script picks the latest stable, which can be newer than the
     // server and violate the version skew policy.
-    let version_env = match std::env::var("COGNEVA_K3S_VERSION") {
-        Ok(v) => format!(" INSTALL_K3S_VERSION={v}"),
-        Err(_) => {
-            warn!("未设置 COGNEVA_K3S_VERSION：agent 按安装脚本默认版本安装，可能与 server 不一致");
+    // The agent must run the server's version, and a blank machine has no way to
+    // know it. Ask the server: the apiserver's /version is unauthenticated, and
+    // the environment is only an override. Guessing the installer's default is
+    // what puts an agent one minor version ahead of its server.
+    let version = match std::env::var("COGNEVA_K3S_VERSION") {
+        Ok(v) if !v.trim().is_empty() => Some(v),
+        _ => admitted_version,
+    };
+    let version_env = match version {
+        Some(v) => format!(" INSTALL_K3S_VERSION={v}"),
+        None => {
+            warn!("读不到 server 的版本，也未设置 COGNEVA_K3S_VERSION：agent 按安装脚本默认版本安装，可能与 server 不一致");
             String::new()
         }
     };
+    // The peer identity is this machine's name in the overlay. Registering the
+    // node under the kernel hostname instead would make the peer and the node
+    // two names for one machine, and the admitter's "peer minus node" rule
+    // would never see the peer become a node.
+    let name_env = discovery::local_peer_id()
+        .map(|id| format!(" K3S_NODE_NAME={id}"))
+        .unwrap_or_default();
     let script_url = if cn_mirror() {
         K3S_INSTALL_SH_CN
     } else {
@@ -973,14 +1035,33 @@ async fn join_cluster() -> Result<()> {
         &[
             "-c",
             &format!(
-                "{mirror_env}K3S_URL={server} K3S_TOKEN={token}{version_env} sh /tmp/cogneva-k3s-install.sh"
+                "{mirror_env}K3S_URL={server} K3S_TOKEN={token}{version_env}{name_env} sh /tmp/cogneva-k3s-install.sh"
             ),
         ],
     )
     .await?;
     info!("agent 安装完成，已加入 {server}");
     annotate_this_node().await;
+    report_placement(&server).await;
     Ok(())
+}
+
+/// Tell the admitter where this node sits so it can write the node label and
+/// annotations the kubelet has no rights to write itself. Best-effort: the join
+/// has already succeeded, and the next bootstrap run repairs a missed report.
+async fn report_placement(server: &str) {
+    let Some((site, iface, subnet)) = discovery::local_placement() else {
+        warn!("算不出本机的站点放置，未上报 site/iface/subnet");
+        return;
+    };
+    if discovery::record_placement(server, &site, &iface, &subnet).await {
+        info!(site, iface, subnet, "admitter 已写入节点放置");
+    } else {
+        warn!(
+            site,
+            iface, subnet, "放置上报失败；节点的 site/iface/subnet 可能缺失"
+        );
+    }
 }
 
 /// The `node-io` subcommand: derive this host's writeback watermarks from the
@@ -1565,9 +1646,11 @@ fn write_k3s_registries_cn() -> Result<()> {
 ///
 /// 这里没有目标列表，也没有到节点的 SSH：节点自己按发现阶梯找到 server 并以 agent
 /// 加入（admitter 的候选是「可信 peer − 已是 node」）。本函数只负责让这一台成为
-/// server；已有集群时什么都不做。
+/// server；已有集群时不重装，但仍补写本节点的放置事实——重跑是修复旧节点缺少
+/// `cogneva.site` label 的时机，否则它的站点工作负载会永远 Pending。
 async fn ensure_multi_node_cluster(hw: &Hardware) -> Result<()> {
     if cluster_ready().await {
+        annotate_this_node().await;
         return Ok(());
     }
     install_k3s(hw).await?;

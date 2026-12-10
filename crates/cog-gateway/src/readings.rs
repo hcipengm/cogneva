@@ -335,6 +335,27 @@ pub const DISCOVERY_PROBES_UNANSWERED: ReadingSpec = ReadingSpec {
     produced_by: "crates/cog-reflection/src/discovery_outcome_readings.rs",
 };
 
+/// How far one site's scheduler-charged requests exceed what it can allocate.
+///
+/// The capacity vector publishes capacity, allocation and demand per site; the
+/// decision it exists for is placement. A site whose allocated CPU is above its
+/// allocatable CPU cannot take the next replica — the scheduler leaves it
+/// Pending — and that is a different state from a busy site, which still has
+/// room. The reading is the excess in millicores per site, so zero is quiet and
+/// a positive value names the site to drain.
+pub const SITE_CPU_OVER_COMMIT: ReadingSpec = ReadingSpec {
+    id: "site_cpu_over_commit_millicores",
+    title: "站点 CPU 超分配量",
+    group: ReadingGroup::Delivery,
+    query: "max by (site) ((cogneva_site_allocated_cpu_millicores - cogneva_site_capacity_cpu_millicores) > 0)",
+    unit: "毫核",
+    warn: None,
+    crit: None,
+    higher_is_worse: true,
+    series: "cogneva_site_allocated_cpu_millicores vs cogneva_site_capacity_cpu_millicores",
+    produced_by: "crates/cog-reflection/src/capacity_vector.rs",
+};
+
 /// How long until the pool probes again, and when an upstream said it would be back.
 ///
 /// Backoff is the pool's own answer to a bad window, and it is invisible from
@@ -1424,7 +1445,7 @@ pub const LLM_EXCHANGE_RATE: ReadingSpec = ReadingSpec {
     produced_by: "crates/cog-observability/src/exchange_retention.rs",
 };
 
-pub const READINGS: [&ReadingSpec; 70] = [
+pub const READINGS: [&ReadingSpec; 71] = [
     &DISK_FREE,
     &EVENT_STREAM_VOLUME,
     &EVENT_UNDECODABLE,
@@ -1445,6 +1466,7 @@ pub const READINGS: [&ReadingSpec; 70] = [
     &LLM_UPSTREAMS_HEALTHY,
     &BUILD_CACHE_OVER_CAP,
     &DISCOVERY_PROBES_UNANSWERED,
+    &SITE_CPU_OVER_COMMIT,
     &LLM_POOL_BACKOFF,
     &LLM_POOL_RESERVE,
     &SHUTDOWN_DRAIN_LOSS,

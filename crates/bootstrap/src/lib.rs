@@ -438,6 +438,12 @@ pub fn k3s_agent_config_yaml(
     if let Some(iface) = flannel_iface {
         out.push_str(&format!("flannel-iface: \"{iface}\"\n"));
     }
+    // An agent is a worker-site node, and K3s applies `node-label` when it
+    // registers. Writing the site here makes the node visible to site
+    // placement from its first Ready transition: no kubeconfig on an agent,
+    // no second pass after join, no RBAC for a node label.
+    out.push_str("node-label:\n");
+    out.push_str(&format!("  - \"{}\"\n", node_site_label("worker")));
     out
 }
 
@@ -449,7 +455,7 @@ pub fn parse_ipv4_interfaces(out: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
     for line in out.lines() {
         let mut parts = line.split_whitespace();
-        // `2: eno1np2    inet 192.168.31.34/24 brd ...`
+        // `2: eno1np2    inet 192.0.2.34/24 brd ...`
         let Some(_index) = parts.next() else { continue };
         let Some(iface) = parts.next() else { continue };
         let iface = iface.trim_end_matches(':').to_string();
@@ -533,6 +539,17 @@ pub fn node_placement_annotations(
     let subnet = format!("{}/{}", std::net::Ipv4Addr::from(network), prefix);
     let site = if control_plane { "server" } else { "worker" };
     Some((site.to_string(), iface, subnet))
+}
+
+/// The `key=value` assignment that makes the site a scheduling fact.
+///
+/// The same word is written as an annotation for the discovery record, but the
+/// chart's `nodeSelector`, the site topology spread, and the capacity vector
+/// read `metadata.labels`. A node that carries only the annotation has joined
+/// and is still invisible to every site-placement rule -- the one state a new
+/// site's first node must not land in.
+pub fn node_site_label(site: &str) -> String {
+    format!("cogneva.site={site}")
 }
 
 /// Where the drop-in that carries this node's disk writeback watermarks lands.
@@ -1376,21 +1393,25 @@ mod tests {
     #[test]
     fn a_join_config_carries_the_network_the_node_was_declared_with() {
         let yaml = k3s_agent_config_yaml(
-            "https://10.126.126.1:6443",
+            "https://198.51.100.1:6443",
             "K10abc::server:def",
-            Some("192.168.31.34"),
+            Some("192.0.2.34"),
             Some("eno1np2"),
         );
-        assert!(yaml.contains("server: \"https://10.126.126.1:6443\""));
+        assert!(yaml.contains("server: \"https://198.51.100.1:6443\""));
         assert!(yaml.contains("token: \"K10abc::server:def\""));
-        assert!(yaml.contains("node-ip: \"192.168.31.34\""));
+        assert!(yaml.contains("node-ip: \"192.0.2.34\""));
         assert!(yaml.contains("flannel-iface: \"eno1np2\""));
         // Undeclared network: neither key is written, so the installer keeps
         // deciding the address instead of being handed an empty one.
-        let bare = k3s_agent_config_yaml("https://10.126.126.1:6443", "t", None, None);
+        let bare = k3s_agent_config_yaml("https://198.51.100.1:6443", "t", None, None);
         assert!(!bare.contains("node-ip"));
         assert!(!bare.contains("flannel-iface"));
-        assert_eq!(bare.lines().count(), 2);
+        assert!(
+            bare.contains("node-label:\n  - \"cogneva.site=worker\"\n"),
+            "agent config must label the node as a worker site: {bare}"
+        );
+        assert_eq!(bare.lines().count(), 4);
     }
 
     #[test]
@@ -1891,6 +1912,15 @@ mod tests {
         );
     }
 
+    /// The site is the scheduling key, so the assignment has to be a label
+    /// spelled exactly as the chart and the capacity vector read it. A typo
+    /// here joins the node and then leaves it invisible to every site rule.
+    #[test]
+    fn the_site_label_is_the_scheduling_key() {
+        assert_eq!(node_site_label("worker"), "cogneva.site=worker");
+        assert_eq!(node_site_label("server"), "cogneva.site=server");
+    }
+
     /// The annotation names the interface that carries the address the apiserver
     /// registered, not the first interface on the machine: a node with a tunnel
     /// and a LAN card must record the same one it joined with.
@@ -1899,22 +1929,22 @@ mod tests {
         let out = "\
 1: lo    inet 127.0.0.1/8 scope host lo\n\
 2: eno1np2    inet 150.0.0.5/24 brd 150.0.0.255 scope global eno1np2\n\
-3: tun0    inet 10.126.126.1/24 scope global tun0\n";
+3: tun0    inet 198.51.100.1/24 scope global tun0\n";
         let interfaces = parse_ipv4_interfaces(out);
         assert_eq!(
             interfaces,
             vec![
                 ("lo".to_string(), "127.0.0.1/8".to_string()),
                 ("eno1np2".to_string(), "150.0.0.5/24".to_string()),
-                ("tun0".to_string(), "10.126.126.1/24".to_string()),
+                ("tun0".to_string(), "198.51.100.1/24".to_string()),
             ]
         );
         assert_eq!(
-            node_placement_annotations(&interfaces, "10.126.126.1", false),
+            node_placement_annotations(&interfaces, "198.51.100.1", false),
             Some((
                 "worker".to_string(),
                 "tun0".to_string(),
-                "10.126.126.0/24".to_string()
+                "198.51.100.0/24".to_string()
             ))
         );
         assert_eq!(

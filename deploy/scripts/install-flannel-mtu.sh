@@ -2,11 +2,12 @@
 # Put the flannel MTU rule on this node: one script under /usr/local/lib and a
 # timer that re-asks it.
 #
-# The rule reads the tunnel's interface size and keeps flannel's payload 50
-# bytes under it. It runs on the node because that is where the interfaces are;
-# k3s recreates flannel.1 on every start from the interface it was told to use,
-# so a node that reboots comes back at the LAN size unless something puts the
-# bound back.
+# The rule measures the largest frame each overlay peer actually returns, takes
+# the narrowest path, and keeps the tunnel device, flannel, the CNI subnet file
+# and running pod interfaces at that bound. It runs on the node because that is
+# where the interfaces are; k3s recreates flannel.1 on every start from the
+# interface it was told to use, so a node that reboots comes back at the LAN
+# size unless something puts the bound back.
 #
 # COGNEVA_INSTALL_RENDER_ONLY=1 renders the units into a temporary XDG directory
 # instead, which is how the timer-collision gate reads this installer's phase.
@@ -24,10 +25,11 @@ lib_path="${lib_dir}/ensure-flannel-mtu.sh"
 
 die() { printf 'install-flannel-mtu: %s\n' "$*" >&2; exit 2; }
 
-# Ten minutes, phase 2: flannel.1 only changes when k3s restarts, and a restart
-# is already minutes long; the timer's job is to converge after it, not to race
-# it. The phase avoids the grower (7) and the half-hour units (3, 13, 23, 33,
-# 43, 53).
+# Ten minutes, phase 2: the path a relay hands out has no event to subscribe
+# to, so the timer is the sampling; ten minutes bounds how long a bound may
+# outlive the path it was measured from, and a restart is already minutes long.
+# The phase avoids the grower (7) and the half-hour units (3, 13, 23, 33, 43,
+# 53).
 cadence_minutes=10
 phase_minute=2
 if [ $((60 % cadence_minutes)) -ne 0 ] || [ "${cadence_minutes}" -ge 60 ]; then
@@ -64,7 +66,7 @@ Wants=network-online.target
 Type=oneshot
 ExecStart=${exec_path}
 Nice=10
-TimeoutStartSec=60
+TimeoutStartSec=300
 EOF
 
 cat >"${unit_dir}/${unit_name}.timer" <<EOF

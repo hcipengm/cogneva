@@ -6,10 +6,14 @@
 //! 1. 显式 `COGNEVA_JOIN_SERVER`（兼容旧调用，优先级最高）；
 //! 2. 本机已有的 `/etc/rancher/k3s/config.yaml`（已经加入过，重启后仍认原 server）；
 //! 3. LAN 广播：向本网段问一句，站内成员（admitter）答 server 地址；
-//! 4. easytier 魔法 DNS：`cogneva.internal`；
-//! 5. rendezvous：`COGNEVA_JOIN_RENDEZVOUS` 指向的 HTTP(S) 地址。
+//! 4. easytier peer 名单：本机已是 overlay peer，`easytier-cli peer list` 给出
+//!    各站主机的短名（`host-a`…），按魔法 DNS 的 search domain 解析成 overlay 地址；
+//! 5. easytier 魔法 DNS：`cogneva.internal`（zone 根，只有网络侧给了别名才解析）；
+//! 6. rendezvous：`COGNEVA_JOIN_RENDEZVOUS` 指向的 HTTP(S) 地址。
 //!
-//! 顺序就是网络优先级：物理 LAN 先于跨站隧道，隧道先于公网。
+//! 顺序就是网络优先级：物理 LAN 先于跨站隧道，隧道先于公网。peer 名单排在魔法
+//! DNS 之前，是因为 zone 根本身不是主机名（2026-12-10 空白机实测不解析），而
+//! 短名既解析得开、又正好是服务端证书的 SAN（`host-a` 而不是 FQDN）。
 //!
 //! 发现只回答「server 在哪」。凭证是下一层：`acquire_token` 先看显式 token、
 //! 再看 token 文件，最后向 admitter 的接纳端点要一个短期凭证。
@@ -75,6 +79,7 @@ pub enum Source {
     Explicit,
     ExistingConfig,
     LanBroadcast,
+    OverlayPeers,
     MagicDns,
     Rendezvous,
 }
@@ -85,6 +90,7 @@ impl Source {
             Self::Explicit => JOIN_SERVER_ENV,
             Self::ExistingConfig => "本机已有 k3s 配置",
             Self::LanBroadcast => "LAN 广播",
+            Self::OverlayPeers => "easytier peer 名单",
             Self::MagicDns => "easytier 魔法 DNS",
             Self::Rendezvous => "rendezvous",
         }
@@ -174,7 +180,7 @@ pub fn candidates(
     out
 }
 
-/// 解析 LAN 应答。格式是 `{"server":"https://192.168.31.34:6443"}`，
+/// 解析 LAN 应答。格式是 `{"server":"https://192.0.2.34:6443"}`，
 /// 多余字段忽略；没有 server 或地址不合法就当这一包没答。
 pub fn parse_lan_response(bytes: &[u8]) -> Option<String> {
     let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
@@ -251,6 +257,66 @@ pub async fn lan_ask() -> Option<String> {
     }
 }
 
+/// Every peer hostname the local EasyTier CLI reports, in list order.
+///
+/// The table's first two columns are the overlay address and the hostname:
+/// `| 198.51.100.4/24 | host-a | p2p | ...`. Public relays have no overlay
+/// address, and the local row names this machine -- neither is a server to
+/// join. The names are short (`host-a`, not `host-a.cogneva.internal`) on
+/// purpose: that is what the magic DNS search domain resolves and what the
+/// serving certificates carry as a SAN.
+fn easytier_peer_hosts(list_output: &str) -> Vec<String> {
+    let mut hosts: Vec<String> = Vec::new();
+    for line in list_output.lines() {
+        let fields: Vec<&str> = line.split('|').map(str::trim).collect();
+        if fields.len() < 4 {
+            continue;
+        }
+        let address = fields[1];
+        let host = fields[2];
+        let cost = fields[3];
+        if host.is_empty() || host.starts_with("PublicServer") {
+            continue;
+        }
+        // The overlay's own table decides the range; refusing anything outside
+        // 10/8 made a 100.64/10 or an IPv6 overlay invisible to the ladder.
+        if address
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .parse::<std::net::IpAddr>()
+            .is_err()
+        {
+            continue;
+        }
+        // The local row's cost column says "Local"; it is this machine, not a
+        // server to join.
+        if cost == "Local" {
+            continue;
+        }
+        if !hosts.iter().any(|known| known == host) {
+            hosts.push(host.to_string());
+        }
+    }
+    hosts
+}
+
+/// Ask the local overlay for its peers. `None` when the CLI is absent or
+/// unreadable: a machine that reached the ladder without EasyTier simply has
+/// no peers to ask, and the next rung still gets its turn.
+async fn peers_ask() -> Option<Vec<String>> {
+    let out = tokio::process::Command::new("easytier-cli")
+        .args(["peer", "list"])
+        .output()
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let hosts = easytier_peer_hosts(&String::from_utf8_lossy(&out.stdout));
+    (!hosts.is_empty()).then_some(hosts)
+}
+
 async fn rendezvous_ask(url: &str) -> Option<String> {
     let client = reqwest::Client::new();
     let response = client
@@ -316,6 +382,21 @@ pub async fn discover_server() -> Result<Candidate> {
         }
     }
 
+    if let Some(hosts) = peers_ask().await {
+        for host in hosts {
+            let Some(server) = normalize_server(&host) else {
+                continue;
+            };
+            tried.push(format!("{}: {server}", Source::OverlayPeers.as_str()));
+            if reachable(&server).await {
+                return Ok(Candidate {
+                    server,
+                    source: Source::OverlayPeers,
+                });
+            }
+        }
+    }
+
     if let Some(server) = normalize_server(MAGIC_DNS_HOST) {
         tried.push(format!("{}: {server}", Source::MagicDns.as_str()));
         if reachable(&server).await {
@@ -357,12 +438,150 @@ pub fn local_peer_id() -> Option<String> {
     std::env::var("COGNEVA_PEER_ID")
         .ok()
         .filter(|id| !id.trim().is_empty())
+        .or_else(overlay_hostname)
         .or_else(|| {
             std::fs::read_to_string("/proc/sys/kernel/hostname")
                 .ok()
                 .map(|name| name.trim().to_string())
                 .filter(|name| !name.is_empty())
         })
+}
+
+/// This machine's name in the overlay, which is the identity the peer table and
+/// the admitter use.
+///
+/// The kernel hostname is not a substitute: cloud images name the VM
+/// (`cloud-vm`), while the peer joined the network as `worker-b`. Keying
+/// trust on the kernel name makes every such machine a stranger to the
+/// admitter, and the fix must not be a per-machine environment variable --
+/// that is the parameter the zero-parameter join exists to remove.
+fn overlay_hostname() -> Option<String> {
+    local_hostname_from_peer_list(&easytier_peer_table()?)
+}
+
+/// The device and address this machine's overlay identity lives on.
+///
+/// A blank machine's first interface is the cloud NIC, and letting K3s pick it
+/// registers the node -- and its pod subnet -- on a network the cluster cannot
+/// reach. The overlay's own table names the address; `ip` names the device
+/// that carries it. Both are read, neither is configured.
+pub fn overlay_identity() -> Option<(String, String)> {
+    let address = local_address_from_peer_list(&easytier_peer_table()?)?;
+    let out = std::process::Command::new("ip")
+        .args(["-o", "-4", "addr", "show"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        if !line.contains(&format!("inet {address}/")) {
+            continue;
+        }
+        // "2: tun0    inet 198.51.100.5/24 scope global tun0\..."
+        let device = line.split_whitespace().nth(1)?.trim_end_matches(':');
+        if !device.is_empty() {
+            return Some((device.to_string(), address));
+        }
+    }
+    None
+}
+
+fn easytier_peer_table() -> Option<String> {
+    let out = std::process::Command::new("easytier-cli")
+        .args(["peer", "list"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// The site label and the two annotations this machine would carry, derived
+/// from its own overlay address and interface table.
+pub fn local_placement() -> Option<(String, String, String)> {
+    let (_, address) = overlay_identity()?;
+    let out = std::process::Command::new("ip")
+        .args(["-o", "-4", "addr", "show"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let interfaces = crate::parse_ipv4_interfaces(&String::from_utf8_lossy(&out.stdout));
+    crate::node_placement_annotations(&interfaces, &address, false)
+}
+
+/// Report this machine's placement to the admitter, which writes the node
+/// labels and annotations a kubelet has no rights to write itself.
+///
+/// The report goes to the discovered server first and then to the other overlay
+/// peers: the admitter lives on one of them, not necessarily the one discovery
+/// picked. Best-effort -- the join has already succeeded either way.
+pub async fn record_placement(server: &str, site: &str, iface: &str, subnet: &str) -> bool {
+    let Some(peer) = local_peer_id() else {
+        return false;
+    };
+    // Plain query values: every field is a hostname, a site word, an interface
+    // name or a CIDR, and the admitter validates each against its own charset.
+    // Percent-encoding the CIDR's `/` produced `%2F`, which the admitter does
+    // not decode -- a placement that never landed and a node with no site.
+    let query = format!("peer={peer}&site={site}&iface={iface}&subnet={subnet}");
+    let mut hosts = Vec::new();
+    if let Some((host, _)) = host_port(server) {
+        hosts.push(host);
+    }
+    if let Some(peers) = peers_ask().await {
+        hosts.extend(peers);
+    }
+    let client = reqwest::Client::new();
+    for host in hosts {
+        let url = format!("http://{host}:{ADMISSION_PORT}/record-placement?{query}");
+        let Ok(response) = client
+            .get(&url)
+            .timeout(std::time::Duration::from_secs(75))
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if response.status().is_success() {
+            return true;
+        }
+    }
+    false
+}
+
+/// The address on the peer table's `Local` row, without its prefix length.
+fn local_address_from_peer_list(list_output: &str) -> Option<String> {
+    for line in list_output.lines() {
+        let fields: Vec<&str> = line.split('|').map(str::trim).collect();
+        if fields.len() < 4 || fields[3] != "Local" {
+            continue;
+        }
+        let address = fields[1].split('/').next().unwrap_or_default();
+        if !address.is_empty() {
+            return Some(address.to_string());
+        }
+    }
+    None
+}
+
+/// The hostname on the peer table's `Local` row.
+fn local_hostname_from_peer_list(list_output: &str) -> Option<String> {
+    for line in list_output.lines() {
+        let fields: Vec<&str> = line.split('|').map(str::trim).collect();
+        if fields.len() < 4 || fields[3] != "Local" {
+            continue;
+        }
+        let host = fields[2];
+        if !host.is_empty() {
+            return Some(host.to_string());
+        }
+    }
+    None
 }
 
 /// 把 peer 身份放进接纳请求。身份是查询参数而不是来源地址：peer 清单里
@@ -426,17 +645,33 @@ pub fn token_plan(
     out
 }
 
-fn parse_token_response(bytes: &[u8]) -> Option<String> {
+/// A join credential, and the k3s version the cluster runs when the admitter
+/// named one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Admission {
+    pub token: String,
+    /// The version the joining agent must install. The apiserver's `/version`
+    /// is not anonymous, so a blank machine cannot read it; the admitter runs
+    /// on a server and can.
+    pub k3s_version: Option<String>,
+}
+
+fn parse_token_response(bytes: &[u8]) -> Option<Admission> {
     let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     let token = value.get("token")?.as_str()?.trim().to_string();
     if token.is_empty() {
-        None
-    } else {
-        Some(token)
+        return None;
     }
+    let k3s_version = value
+        .get("k3s_version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    Some(Admission { token, k3s_version })
 }
 
-async fn admission_token(url: &str) -> Option<String> {
+async fn admission_token(url: &str) -> Option<Admission> {
     let client = reqwest::Client::new();
     let response = client.get(url).timeout(PROBE_TIMEOUT).send().await.ok()?;
     if !response.status().is_success() {
@@ -450,7 +685,7 @@ async fn admission_token(url: &str) -> Option<String> {
 ///
 /// 文件不存在不是错误——那只是这一级没给；最后一级（接纳端点）也不通时，
 /// 错误信息把试过的每一级都列出来，人一眼能看出是没 token 还是 admitter 没起。
-pub async fn acquire_token(server: &str) -> Result<String> {
+pub async fn acquire_token(server: &str) -> Result<Admission> {
     let explicit = std::env::var("COGNEVA_JOIN_TOKEN").ok();
     let file = std::env::var("COGNEVA_JOIN_TOKEN_FILE")
         .ok()
@@ -462,21 +697,48 @@ pub async fn acquire_token(server: &str) -> Result<String> {
     let mut tried = Vec::new();
     for source in plan {
         match source {
-            TokenSource::Explicit(token) => return Ok(token),
+            TokenSource::Explicit(token) => {
+                return Ok(Admission {
+                    token,
+                    k3s_version: None,
+                })
+            }
             TokenSource::File(path) => {
                 tried.push(format!("文件 {}", path.display()));
                 if let Ok(token) = std::fs::read_to_string(&path) {
                     let token = token.trim();
                     if !token.is_empty() {
-                        return Ok(token.to_string());
+                        return Ok(Admission {
+                            token: token.to_string(),
+                            k3s_version: None,
+                        });
                     }
                 }
             }
             TokenSource::Admission(url) => {
                 let url = with_peer_query(&url, local_peer_id().as_deref());
                 tried.push(format!("接纳端点 {url}"));
-                if let Some(token) = admission_token(&url).await {
-                    return Ok(token);
+                if let Some(admission) = admission_token(&url).await {
+                    return Ok(admission);
+                }
+                // The admitter runs on one server of the site, and discovery may
+                // have picked a different one (the first reachable peer). The
+                // token is cluster-wide, so ask the other overlay peers before
+                // giving up: a blank machine has no file to fall back to.
+                if let Some(hosts) = peers_ask().await {
+                    for host in hosts {
+                        let fallback = with_peer_query(
+                            &format!("http://{host}:{ADMISSION_PORT}/join-token"),
+                            local_peer_id().as_deref(),
+                        );
+                        if fallback == url {
+                            continue;
+                        }
+                        tried.push(format!("接纳端点 {fallback}"));
+                        if let Some(admission) = admission_token(&fallback).await {
+                            return Ok(admission);
+                        }
+                    }
                 }
             }
         }
@@ -519,12 +781,12 @@ mod tests {
     #[test]
     fn a_bare_address_gets_the_k3s_scheme_and_port() {
         assert_eq!(
-            normalize_server("10.126.126.2"),
-            Some("https://10.126.126.2:6443".into())
+            normalize_server("198.51.100.2"),
+            Some("https://198.51.100.2:6443".into())
         );
         assert_eq!(
-            normalize_server("https://10.126.126.2:6443/"),
-            Some("https://10.126.126.2:6443".into())
+            normalize_server("https://198.51.100.2:6443/"),
+            Some("https://198.51.100.2:6443".into())
         );
         assert_eq!(
             normalize_server("[fd00::1]:6443"),
@@ -536,14 +798,14 @@ mod tests {
 
     #[test]
     fn the_config_written_by_the_installer_is_read_back() {
-        let text = "server: \"https://10.126.126.1:6443\"\ntoken: \"K10\"\n";
+        let text = "server: \"https://198.51.100.1:6443\"\ntoken: \"K10\"\n";
         assert_eq!(
             server_from_config(text),
-            Some("https://10.126.126.1:6443".into())
+            Some("https://198.51.100.1:6443".into())
         );
         assert_eq!(
-            server_from_config("server: 192.168.31.34\n"),
-            Some("https://192.168.31.34:6443".into())
+            server_from_config("server: 192.0.2.34\n"),
+            Some("https://192.0.2.34:6443".into())
         );
         assert_eq!(server_from_config("token: x\n"), None);
     }
@@ -582,8 +844,8 @@ mod tests {
     #[test]
     fn a_lan_reply_has_to_carry_a_usable_server() {
         assert_eq!(
-            parse_lan_response(br#"{"server":"192.168.31.34:6443"}"#),
-            Some("https://192.168.31.34:6443".into())
+            parse_lan_response(br#"{"server":"192.0.2.34:6443"}"#),
+            Some("https://192.0.2.34:6443".into())
         );
         assert_eq!(parse_lan_response(br#"{"server":""}"#), None);
         assert_eq!(parse_lan_response(br#"{"other":"x"}"#), None);
@@ -648,10 +910,77 @@ mod tests {
     #[test]
     fn a_token_reply_is_only_a_token() {
         assert_eq!(
-            parse_token_response(br#"{"token":"K10abc::server:def"}"#),
+            parse_token_response(br#"{"token":"K10abc::server:def"}"#).map(|a| a.token),
             Some("K10abc::server:def".into())
         );
-        assert_eq!(parse_token_response(br#"{"token":"  "}"#), None);
-        assert_eq!(parse_token_response(br#"{"token_file":"/x"}"#), None);
+        assert!(parse_token_response(br#"{"token":"  "}"#).is_none());
+        assert!(parse_token_response(br#"{"token_file":"/x"}"#).is_none());
+    }
+
+    /// The version the joining agent must install travels with the token; a
+    /// reply that names no version leaves it unset rather than empty.
+    #[test]
+    fn the_token_reply_can_name_the_versions_to_install() {
+        let admission =
+            parse_token_response(br#"{"token":"K10","k3s_version":"v1.36.4+k3s1"}"#).unwrap();
+        assert_eq!(admission.token, "K10");
+        assert_eq!(admission.k3s_version.as_deref(), Some("v1.36.4+k3s1"));
+        let bare = parse_token_response(br#"{"token":"K10"}"#).unwrap();
+        assert!(bare.k3s_version.is_none());
+        let blank = parse_token_response(br#"{"token":"K10","k3s_version":"  "}"#).unwrap();
+        assert!(blank.k3s_version.is_none());
+    }
+
+    /// The peer list is the overlay's own answer to "who else is here": the
+    /// relay rows carry no overlay address and the local row says Local, so
+    /// neither may be treated as a server to join. Duplicates are folded
+    /// because the list is a snapshot, not a set.
+    #[test]
+    fn the_peer_list_names_servers_and_skips_relays_and_self() {
+        let table = "\
+| ipv4            | hostname                  | cost  | lat(ms) | loss |
+|-----------------|---------------------------|-------|---------|------|
+| 198.51.100.5/24 | worker-b                     | Local | -       | -    |
+|                 | PublicServer_et2.fuis.top | p2p   | 8.93    | 0.0% |
+| 198.51.100.2/24 | host-c                     | p2p   | 13.17   | 0.0% |
+| 198.51.100.4/24 | host-a                     | p2p   | 13.62   | 0.0% |
+| 198.51.100.4/24 | host-a                     | p2p   | 13.62   | 0.0% |
+";
+        assert_eq!(easytier_peer_hosts(table), vec!["host-c", "host-a"]);
+        assert!(easytier_peer_hosts("").is_empty());
+    }
+
+    /// The overlay's name for this machine is on the row whose cost column says
+    /// Local; the kernel hostname can be a different string entirely.
+    #[test]
+    fn the_local_row_names_this_machine_in_the_overlay() {
+        let table = "\
+| ipv4            | hostname | cost  | lat(ms) |
+|-----------------|----------|-------|---------|
+| 198.51.100.5/24 | worker-b    | Local | -       |
+| 198.51.100.4/24 | host-a    | p2p   | 13.62   |
+";
+        assert_eq!(
+            local_hostname_from_peer_list(table),
+            Some("worker-b".to_string())
+        );
+        assert_eq!(local_hostname_from_peer_list(""), None);
+    }
+
+    /// The address on the same row is the machine's overlay address, without
+    /// the prefix length `ip` would need.
+    #[test]
+    fn the_local_row_carries_the_overlay_address() {
+        let table = "\
+| ipv4            | hostname | cost  | lat(ms) |
+|-----------------|----------|-------|---------|
+| 198.51.100.5/24 | worker-b    | Local | -       |
+| 198.51.100.4/24 | host-a    | p2p   | 13.62   |
+";
+        assert_eq!(
+            local_address_from_peer_list(table),
+            Some("198.51.100.5".to_string())
+        );
+        assert_eq!(local_address_from_peer_list(""), None);
     }
 }

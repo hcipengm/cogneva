@@ -60,6 +60,25 @@ pub fn statements(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The relation name after `CREATE TABLE` / `ALTER TABLE`, with an optional schema
+/// qualifier removed.
+///
+/// A schema-qualified name is still one table: `ALTER TABLE public.entries ...` must
+/// produce `entries`, not a table named `public`. The census compares relation names
+/// against the DDL, so reading the schema as the table invents a table nobody created
+/// and hides the one the statement really names.
+fn relation_name(rest: &str) -> String {
+    let raw: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.' || *c == '"')
+        .collect();
+    raw.rsplit('.')
+        .next()
+        .unwrap_or("")
+        .trim_matches('"')
+        .to_string()
+}
+
 /// 一份 DDL/源码文本里的 `CREATE TABLE` 与它们的列名。
 ///
 /// 口径是声明点：迁移的 `.up.sql`（重放时建表）与 store 自己的 `CREATE TABLE IF

@@ -17,10 +17,10 @@ mkdir -p "${bin}"
 cat > "${bin}/kubectl" <<'SH'
 #!/usr/bin/env bash
 cat <<'OUT'
-node1 192.168.31.34 {"VNI":1,"VtepMAC":"1a:c0:bb:71:b1:2e"}
-node2 192.168.31.78 {"VNI":1,"VtepMAC":"02:35:64:e3:bf:ae"}
-node3 10.126.126.3 {"VNI":1,"VtepMAC":"62:64:ee:5b:6d:08"}
-node4 192.168.31.99 {"VNI":1,"VtepMAC":"aa:bb:cc:dd:ee:ff"}
+host-a 192.0.2.34 {"VNI":1,"VtepMAC":"1a:c0:bb:71:b1:2e"}
+host-b 192.0.2.78 {"VNI":1,"VtepMAC":"02:35:64:e3:bf:ae"}
+host-c 198.51.100.3 {"VNI":1,"VtepMAC":"62:64:ee:5b:6d:08"}
+node4 192.0.2.99 {"VNI":1,"VtepMAC":"aa:bb:cc:dd:ee:ff"}
 OUT
 SH
 
@@ -29,15 +29,15 @@ cat > "${bin}/easytier-cli" <<'SH'
 cat <<'OUT'
 | ipv4            | hostname                  | cost     | lat(ms) |
 |-----------------|---------------------------|----------|---------|
-| 10.126.126.1/24 | cogneva                   | Local    | -       |
-| 10.126.126.6/24 | node2                     | p2p      | 29.50   |
-| 10.126.126.3/24 | node3                     | p2p      | 19.00   |
-| 10.126.126.4/24 | node1                     | relay(2) | 26.00   |
+| 198.51.100.1/24 | cogneva                   | Local    | -       |
+| 198.51.100.6/24 | host-b                     | p2p      | 29.50   |
+| 198.51.100.3/24 | host-c                     | p2p      | 19.00   |
+| 198.51.100.4/24 | host-a                     | relay(2) | 26.00   |
 OUT
 SH
 
-# node3 is already at its overlay IP; node4 has no EasyTier peer. Only node1
-# and node2 must be rewritten.
+# host-c is already at its overlay IP; node4 has no EasyTier peer. Only host-a
+# and host-b must be rewritten.
 cat > "${bin}/bridge" <<SH
 #!/usr/bin/env bash
 case "\$1" in
@@ -55,10 +55,10 @@ SH
 chmod +x "${bin}/kubectl" "${bin}/easytier-cli" "${bin}/bridge"
 
 cat > "${tmp}/fdb" <<'OUT'
-02:35:64:e3:bf:ae dst 192.168.31.78 self permanent
-62:64:ee:5b:6d:08 dst 10.126.126.3 self permanent
-1a:c0:bb:71:b1:2e dst 192.168.31.34 self permanent
-aa:bb:cc:dd:ee:ff dst 192.168.31.99 self permanent
+02:35:64:e3:bf:ae dst 192.0.2.78 self permanent
+62:64:ee:5b:6d:08 dst 198.51.100.3 self permanent
+1a:c0:bb:71:b1:2e dst 192.0.2.34 self permanent
+aa:bb:cc:dd:ee:ff dst 192.0.2.99 self permanent
 OUT
 : > "${tmp}/calls"
 
@@ -67,8 +67,8 @@ PATH="${bin}:${PATH}" bash "${script}" >/dev/null
 want_one() {
   grep -q "$1" "${tmp}/calls" || fail "missing fdb replace: $1"
 }
-want_one 'fdb replace 02:35:64:e3:bf:ae dst 10.126.126.6 dev flannel.1 self permanent'
-want_one 'fdb replace 1a:c0:bb:71:b1:2e dst 10.126.126.4 dev flannel.1 self permanent'
+want_one 'fdb replace 02:35:64:e3:bf:ae dst 198.51.100.6 dev flannel.1 self permanent'
+want_one 'fdb replace 1a:c0:bb:71:b1:2e dst 198.51.100.4 dev flannel.1 self permanent'
 if grep -q '62:64:ee:5b:6d:08' "${tmp}/calls"; then
   fail "a node already at its overlay IP must not be rewritten"
 fi
@@ -79,10 +79,10 @@ echo "OK: remote nodes point at their overlay IPs, others are left alone"
 
 # Running it again over the rewritten table is a no-op.
 cat > "${tmp}/fdb" <<'OUT'
-02:35:64:e3:bf:ae dst 10.126.126.6 self permanent
-62:64:ee:5b:6d:08 dst 10.126.126.3 self permanent
-1a:c0:bb:71:b1:2e dst 10.126.126.4 self permanent
-aa:bb:cc:dd:ee:ff dst 192.168.31.99 self permanent
+02:35:64:e3:bf:ae dst 198.51.100.6 self permanent
+62:64:ee:5b:6d:08 dst 198.51.100.3 self permanent
+1a:c0:bb:71:b1:2e dst 198.51.100.4 self permanent
+aa:bb:cc:dd:ee:ff dst 192.0.2.99 self permanent
 OUT
 : > "${tmp}/calls"
 PATH="${bin}:${PATH}" bash "${script}" >/dev/null
