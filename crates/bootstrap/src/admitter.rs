@@ -1067,11 +1067,11 @@ mod tests {
     #[test]
     fn a_placement_report_is_validated_before_it_reaches_a_command_line() {
         let placement =
-            parse_placement("peer=uata2&site=worker&iface=tun0&subnet=10.126.126.0/24").unwrap();
-        assert_eq!(placement.peer, "uata2");
+            parse_placement("peer=worker-b&site=worker&iface=tun0&subnet=198.51.100.0/24").unwrap();
+        assert_eq!(placement.peer, "worker-b");
         assert_eq!(placement.site, "worker");
         assert_eq!(placement.iface, "tun0");
-        assert_eq!(placement.subnet, "10.126.126.0/24");
+        assert_eq!(placement.subnet, "198.51.100.0/24");
         assert!(parse_placement("peer=a;b&site=w&iface=i&subnet=1.2.3.0/24").is_none());
         assert!(parse_placement("peer=a&site=w&iface=i").is_none());
         assert!(parse_placement("peer=a&site=w&iface=i&subnet=").is_none());
