@@ -181,9 +181,6 @@ pub const REPLICA_POLICY_TOPOLOGY: &str = "topology";
 /// 副本跟执行器自报的编译队走：几位子、谁占着、谁在等。沙箱执行器用这条。
 pub const REPLICA_POLICY_QUEUE: &str = "queue";
 
-/// 工作负载选择「启动预算跟实测启动时长走」这件事的标记。只有带它的工作负载
-/// 的 startupProbe.failureThreshold 会被改写：其余探针的预算是探针契约。
-
 /// 副本下限：让队列驱动的负载在每个站至少留一副副本。
 ///
 /// 队列律本身只回答「多少工作在等、一副能跑几个」，它对「哪几个站」没有意见。
@@ -194,6 +191,9 @@ pub const SITE_FLOOR_ANNOTATION: &str = "cogneva.io/site-floor";
 
 /// [`SITE_FLOOR_ANNOTATION`] 的唯一取值：每个有就绪节点的站一副。
 pub const SITE_FLOOR_ONE_PER_SITE: &str = "one-per-site";
+
+/// 工作负载选择「启动预算跟实测启动时长走」这件事的标记。只有带它的工作负载
+/// 的 startupProbe.failureThreshold 会被改写：其余探针的预算是探针契约。
 pub const STARTUP_POLICY_ANNOTATION: &str = "cogneva.io/startup-policy";
 
 /// 副本目标。没有节点（或读不到）时没有答案。
