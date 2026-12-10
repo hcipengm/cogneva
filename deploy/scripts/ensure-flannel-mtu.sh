@@ -34,9 +34,38 @@ read -r -a NSENTER <<< "${NSENTER:-nsenter}"
 read -r -a KUBECTL <<< "${KUBECTL:-kubectl}"
 
 # VXLAN's own header: 8 bytes of VXLAN + 14 Ethernet + 20 IPv4 + 8 UDP.
-# cap: fixed — VXLAN 封装头的字节数，协议规定，不是本部署选的余量。环境变量
-# 只是本仓脚本判据要求的形式（顶层裸数值一律红），正常部署不会去改它。
+# cap: fixed — VXLAN 封装头的字节数，协议规定，不是本部署选的余量。
 VXLAN_OVERHEAD="${VXLAN_OVERHEAD:-50}"
+
+# The IP packet size a `ping -s N` produces: 20-byte IPv4 + 8-byte ICMP.
+# cap: fixed — RFC 791 / RFC 792 的头部长度。
+IPV4_ICMP_HEADER="${IPV4_ICMP_HEADER:-28}"
+
+# Probing starts at the IPv4 minimum reassembly buffer (RFC 791). The upper
+# end is not a constant: it is the size the tunnel device had before this rule
+# ever shrank it, remembered across runs so a path that recovers can raise the
+# bound again without the daemon being restarted.
+# cap: fixed — RFC 791 最小重组缓冲 576 字节。
+PROBE_FLOOR="${PROBE_FLOOR:-576}"
+ceiling_file="${FLANNEL_MTU_CEILING_FILE:-/run/cogneva-flannel-mtu.ceiling}"
+
+# A size passes when one echo out of this many returns. A frame over the path's
+# MTU is dropped whole, so a single reply proves the size got through; a lossy
+# path may need more than one attempt before that proof arrives.
+# cap: fixed — 「超界整包被丢」是判据本身决定的，不是采样偏好。
+PROBE_ATTEMPTS="${PROBE_ATTEMPTS:-3}"
+
+# The CLI that answers the peer table is not always on the service's PATH: on
+# some hosts it lives next to the daemon that is already running. It is
+# discovered from that process, not written down here.
+if ! command -v "${EASYTIER_CLI[0]}" >/dev/null 2>&1; then
+    for p in $(pgrep -f easytier-core 2>/dev/null || true); do
+        exe="$(readlink "/proc/$p/exe" 2>/dev/null || true)"
+        [ -n "$exe" ] || continue
+        candidate="$(dirname "$exe")/easytier-cli"
+        [ -x "$candidate" ] && { EASYTIER_CLI=("$candidate"); break; }
+    done
+fi
 
 flannel_dev="${FLANNEL_DEV:-flannel.1}"
 subnet_env="${FLANNEL_SUBNET_ENV:-/run/flannel/subnet.env}"
