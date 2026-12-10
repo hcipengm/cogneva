@@ -38,6 +38,15 @@ spec:
             # 回滚日志落在执行器自己的持久卷上：日志随进程一起消失的部署，等于没有回滚。
             - name: HOST_DOCS_JOURNAL_DIR
               value: "/opt/cogneva/sandbox/host-docs-journal"
+            # 三个单次操作的界，与 chart 在 scopes 非空时下发的是同一组数
+            # （values 的 hostDocuments.maxWriteBytes / maxReadBytes / maxPlanBytes，
+            # 也就是执行器自己的缺省）：少一条这侧就少一条界，而执行器会静默用缺省。
+            - name: HOST_DOCS_MAX_WRITE_BYTES
+              value: "8388608"
+            - name: HOST_DOCS_MAX_READ_BYTES
+              value: "8388608"
+            - name: HOST_DOCS_MAX_PLAN_BYTES
+              value: "8388608"
             # 暂存计划的窗口，同时也是"批准"的有效期：过期之后批过的计划照拒。
             - name: HOST_DOCS_APPROVAL_TTL_SECS
               value: "86400"

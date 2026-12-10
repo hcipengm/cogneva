@@ -1545,6 +1545,27 @@ hostDocuments:
   # with it on, bodies may enter a model through the audited channel. The judgement sits
   # in the gateway process -- the only place that can refuse the request; the executor
   # reads the same variable only to avoid sending a request bound to be refused.
+  # 一份文档的写/读上限与一份待批计划的上限：三个数都是「单次操作」的界，不是
+  # 容量。执行器自己声明了同样的缺省（`hostdocs.rs` 的 DEFAULT_MAX_*），这里下发
+  # 它们是为了让「部署写了多少」与「进程缺省是多少」在清单上读得出来；0 或空会被
+  # 执行器当成「没配」而回落到它自己的缺省。
+  # tunable:
+  # why: A per-operation bound, not a capacity: the largest document this deployment will rewrite. It
+  # why: answers to what a reader can open, not to free space, and the executor declares this same
+  # why: number as its own default (crates/cog-extension/src/hostdocs.rs DEFAULT_MAX_DOC_BYTES), so
+  # why: the two cannot drift silently.
+  # published: owner=crates/cog-extension/src/hostdocs.rs reason=same-default-as-the-executor
+  maxWriteBytes: 8388608
+  # tunable:
+  # why: See maxWriteBytes: the read bound is its own knob because one limits bytes taken into memory and
+  # why: the other bytes written down; the executor's default for it is the same constant.
+  # published: owner=crates/cog-extension/src/hostdocs.rs reason=same-default-as-the-executor
+  maxReadBytes: 8388608
+  # tunable:
+  # why: The staged plan's cap; a plan larger than a single write could never be approved into one, so it
+  # why: starts from the read bound and the executor treats the same number as its default.
+  # published: owner=crates/cog-extension/src/hostdocs.rs reason=same-default-as-the-executor
+  maxPlanBytes: 8388608
   bodyEgress: false
   # How long a staged plan stays approvable (seconds). **It is also the validity of an
   # approval**: past the window, an approved plan no longer executes -- approving
