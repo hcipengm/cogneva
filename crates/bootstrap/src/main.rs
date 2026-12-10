@@ -920,6 +920,7 @@ async fn join_cluster() -> Result<()> {
             // 已经入群的节点再跑一次，正是把缺失的站点注解补上的时刻：跳过的是
             // 安装，不是这台机器在集群里的身份。
             annotate_this_node().await;
+            report_placement(&server).await;
             return Ok(());
         }
         std::fs::copy(K3S_CONFIG_PATH, format!("{K3S_CONFIG_PATH}.bak-join"))
@@ -1041,7 +1042,26 @@ async fn join_cluster() -> Result<()> {
     .await?;
     info!("agent 安装完成，已加入 {server}");
     annotate_this_node().await;
+    report_placement(&server).await;
     Ok(())
+}
+
+/// Tell the admitter where this node sits so it can write the node label and
+/// annotations the kubelet has no rights to write itself. Best-effort: the join
+/// has already succeeded, and the next bootstrap run repairs a missed report.
+async fn report_placement(server: &str) {
+    let Some((site, iface, subnet)) = discovery::local_placement() else {
+        warn!("算不出本机的站点放置，未上报 site/iface/subnet");
+        return;
+    };
+    if discovery::record_placement(server, &site, &iface, &subnet).await {
+        info!(site, iface, subnet, "admitter 已写入节点放置");
+    } else {
+        warn!(
+            site,
+            iface, subnet, "放置上报失败；节点的 site/iface/subnet 可能缺失"
+        );
+    }
 }
 
 /// The `node-io` subcommand: derive this host's writeback watermarks from the

@@ -280,6 +280,92 @@ pub fn query_peer(query: &str) -> Option<&str> {
     })
 }
 
+/// The placement a joining node reports: the site label and the two
+/// annotations that make it visible to site rules.
+///
+/// The joining node cannot write these itself -- the Node authorizer does not
+/// let a kubelet modify its own metadata -- while the admitter runs with the
+/// server's admin rights. Every value is validated against the charset its
+/// field needs before it reaches a command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placement {
+    pub peer: String,
+    pub site: String,
+    pub iface: String,
+    pub subnet: String,
+}
+
+fn query_value<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    query.split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        (name == key && !value.is_empty()).then_some(value)
+    })
+}
+
+/// Parse and validate a placement report. `None` when a field is missing or
+/// carries anything outside its own charset; the caller refuses the report
+/// rather than handing it to `kubectl`.
+pub fn parse_placement(query: &str) -> Option<Placement> {
+    let allowed = |value: &str, extra: &str| {
+        !value.is_empty()
+            && value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+    };
+    let peer = query_value(query, "peer")?;
+    let site = query_value(query, "site")?;
+    let iface = query_value(query, "iface")?;
+    let subnet = query_value(query, "subnet")?;
+    if !allowed(peer, ".-")
+        || !allowed(site, "-")
+        || !allowed(iface, "_.")
+        || !allowed(subnet, "./")
+    {
+        return None;
+    }
+    Some(Placement {
+        peer: peer.to_string(),
+        site: site.to_string(),
+        iface: iface.to_string(),
+        subnet: subnet.to_string(),
+    })
+}
+
+/// Write the placement onto the node, waiting up to a minute for the node
+/// object to appear: the report is sent right after the agent starts, and the
+/// registration follows the agent.
+async fn apply_placement(placement: &Placement) -> bool {
+    let annotate = format!(
+        "kubectl annotate node {} cogneva.site={} cogneva.io/iface={} cogneva.io/subnet={} --overwrite",
+        placement.peer, placement.site, placement.iface, placement.subnet
+    );
+    let label = format!(
+        "kubectl label node {} cogneva.site={} --overwrite",
+        placement.peer, placement.site
+    );
+    for _ in 0..30 {
+        let annotated = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(&annotate)
+            .output()
+            .await
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        let labelled = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(&label)
+            .output()
+            .await
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if annotated && labelled {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+    false
+}
+
 /// 发现协议的应答：只认带版本的请求，答 server 地址。
 pub fn discover_reply(request: &[u8], server: &str) -> Option<String> {
     if request != DISCOVERY_REQUEST {
@@ -756,7 +842,7 @@ async fn serve_connection(mut stream: tokio::net::TcpStream, config: &Config) {
         .map(|addr| addr.ip())
         .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
 
-    let (route, _query) = path.split_once('?').unwrap_or((path, ""));
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
     let response = match (method, route) {
         // 密钥年龄面不依赖成员清单：peer/node 读不到时这两只读数也必须答得出来，
         // 否则接纳面一故障，密钥体检会被一起拖哑。
@@ -769,6 +855,18 @@ async fn serve_connection(mut stream: tokio::net::TcpStream, config: &Config) {
             PROMETHEUS_CONTENT_TYPE,
             key_metrics_text(&key_age_status(config)),
         ),
+        // 加入的节点没有改自己 Node 对象的权限，admitter 有：它把节点报告的
+        // site/iface/subnet 写上去，节点对象还没出现时最多等一分钟。
+        ("GET", "/record-placement") => match parse_placement(query) {
+            Some(placement) if apply_placement(&placement).await => {
+                HttpResponse::json(200, serde_json::json!({"recorded": placement.peer}))
+            }
+            Some(placement) => HttpResponse::json(
+                504,
+                serde_json::json!({"error": "node not registered", "peer": placement.peer}),
+            ),
+            None => HttpResponse::json(400, serde_json::json!({"error": "bad placement"})),
+        },
         _ => {
             let (Some(peers), Some(nodes)) = (
                 read_peers(config).await,
@@ -962,6 +1060,21 @@ mod tests {
             Some("fresh")
         );
         assert!(candidate_for_source("192.168.31.99".parse().unwrap(), &peers, &nodes).is_none());
+    }
+
+    /// A placement report carries four values that become command arguments:
+    /// anything outside a field's own charset is refused, not quoted.
+    #[test]
+    fn a_placement_report_is_validated_before_it_reaches_a_command_line() {
+        let placement =
+            parse_placement("peer=uata2&site=worker&iface=tun0&subnet=10.126.126.0/24").unwrap();
+        assert_eq!(placement.peer, "uata2");
+        assert_eq!(placement.site, "worker");
+        assert_eq!(placement.iface, "tun0");
+        assert_eq!(placement.subnet, "10.126.126.0/24");
+        assert!(parse_placement("peer=a;b&site=w&iface=i&subnet=1.2.3.0/24").is_none());
+        assert!(parse_placement("peer=a&site=w&iface=i").is_none());
+        assert!(parse_placement("peer=a&site=w&iface=i&subnet=").is_none());
     }
 
     #[test]
