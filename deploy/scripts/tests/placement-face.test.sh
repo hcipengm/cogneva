@@ -47,7 +47,12 @@ if missing:
 PY
 }
 
+# §1.5 splits the old "stateless" class in two now that a second site exists:
+# the request face follows the stateful腹地 to site=server by default, while
+# sandbox and the per-site registry stay free to land by site. This list is the
+# registry of that split; a workload changing class must change its row here.
 check_class stateful server postgres redis qdrant nats meilisearch seaweedfs cogneva-evolution
-check_class stateless worker cogneva cogneva-security-gateway cogneva-sandbox-executor cogneva-registry crawl4ai searxng
+check_class server server cogneva cogneva-security-gateway crawl4ai searxng
+check_class stateless worker cogneva-sandbox-executor cogneva-registry
 
 echo "PASS: placement face renders empty by default and pins both classes when set"
