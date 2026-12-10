@@ -273,10 +273,18 @@ fn easytier_peer_hosts(list_output: &str) -> Vec<String> {
         let address = fields[1];
         let host = fields[2];
         let cost = fields[3];
-        if !address.starts_with("10.") || !address.contains('/') {
+        if host.is_empty() || host.starts_with("PublicServer") {
             continue;
         }
-        if host.is_empty() || host.starts_with("PublicServer") {
+        // The overlay's own table decides the range; refusing anything outside
+        // 10/8 made a 100.64/10 or an IPv6 overlay invisible to the ladder.
+        if address
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .parse::<std::net::IpAddr>()
+            .is_err()
+        {
             continue;
         }
         // The local row's cost column says "Local"; it is this machine, not a
