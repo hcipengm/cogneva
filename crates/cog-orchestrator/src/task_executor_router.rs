@@ -317,6 +317,12 @@ pub fn spawn_claim_window_bound(
                     // 不把一次读失败折成零条。
                     let site_ceiling = site.as_ref().and_then(|s| s.ceiling(in_flight));
                     let ceiling = crate::lane_memory::site_share_ceiling(ceiling, site_ceiling);
+                    // 这一侧量到几，写回读数面：生效的界只有一个数，说是哪一侧
+                    // 把它压下来的只有这一行（量不到时它不在）。
+                    for stream in &streams {
+                        crate::observable::claim_slots_observable()
+                            .set_site_ceiling(stream, site_ceiling);
+                    }
                     if in_flight >= capacity {
                         ran_full = true;
                     }
@@ -3357,6 +3363,22 @@ mod claim_concurrency_tests {
             4,
             "站点那一侧量不到时，界应当留给窗口，而不是折成零条或一条"
         );
+        let site_reading = |metrics: &[cog_core::observability::RawMetric]| {
+            metrics
+                .iter()
+                .find(|m| {
+                    m.name == crate::observable::TASK_ROUTER_CLAIM_SITE_CEILING_METRIC
+                        && m.labels.get(crate::LABEL_STREAM).map(String::as_str)
+                            == Some(stream.as_str())
+                })
+                .map(|m| m.value)
+        };
+        let metrics = observer.collect_metrics("D8").await.expect("metrics");
+        assert_eq!(
+            site_reading(&metrics),
+            None,
+            "量不到的那一拍不发这一行：不发 0，也不发一个与窗口相等的数"
+        );
 
         // 第二拍：站点说装得下两条 ⇒ 界降到两条，读数跟着降。
         *site.0.lock().expect("scripted ceiling") = Some(2);
@@ -3381,6 +3403,11 @@ mod claim_concurrency_tests {
             Some(2.0),
             "读数面必须跟着许可走，否则报出去的是启动时的那个数"
         );
+        assert_eq!(
+            site_reading(&metrics),
+            Some(2.0),
+            "站点那一侧量到的数也要报出来：不然读者分不出这个界是被谁压下来的"
+        );
 
         // 第三拍：站点改口说一条 ⇒ 界跟着降到一条。
         *site.0.lock().expect("scripted ceiling") = Some(1);
@@ -3391,6 +3418,8 @@ mod claim_concurrency_tests {
             1,
             "站点读数变了界却没跟着变：这一份界又被写死了"
         );
+        let metrics = observer.collect_metrics("D8").await.expect("metrics");
+        assert_eq!(site_reading(&metrics), Some(1.0));
     }
 
     /// 写同一对进程级环境变量的用例之间的一把锁。
