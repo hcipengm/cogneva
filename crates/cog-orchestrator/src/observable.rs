@@ -345,8 +345,7 @@ pub const TASK_ROUTER_CLAIM_SLOTS_METRIC: &str = "cogneva_task_router_claim_slot
 /// 量到了、量到的又是几。这一条只在**量到**的那一拍发；还没量到一条任务的价钱
 /// 时不发这一行——不发 0，也不发一个「和窗口相等」的数，因为那两种都会让读者
 /// 以为本站容量参与过这一次判定。
-pub const TASK_ROUTER_CLAIM_SITE_CEILING_METRIC: &str =
-    "cogneva_task_router_claim_site_ceiling";
+pub const TASK_ROUTER_CLAIM_SITE_CEILING_METRIC: &str = "cogneva_task_router_claim_site_ceiling";
 
 /// 普通车道的认领上限算过几拍。
 ///
