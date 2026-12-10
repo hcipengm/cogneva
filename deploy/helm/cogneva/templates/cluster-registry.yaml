@@ -115,7 +115,7 @@ spec:
               fi
               exec registry garbage-collect -m /etc/docker/registry/config.yml
           resources:
-            {{- toYaml .Values.clusterRegistry.resources | nindent 12 }}
+            {{- toYaml (.Values.clusterRegistry.gcResources | default .Values.clusterRegistry.resources) | nindent 12 }}
           volumeMounts:
             # 与 registry 容器同一份挂载（GC 要删），根目录一处声明。
             - name: data
@@ -402,7 +402,7 @@ spec:
               fi
               exec registry garbage-collect -m /etc/docker/registry/config.yml
           resources:
-            {{- toYaml $.Values.clusterRegistry.resources | nindent 12 }}
+            {{- toYaml ($.Values.clusterRegistry.gcResources | default $.Values.clusterRegistry.resources) | nindent 12 }}
           volumeMounts:
             - name: data
               mountPath: {{ $.Values.clusterRegistry.rootDir }}

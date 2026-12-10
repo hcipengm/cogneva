@@ -2272,6 +2272,12 @@ clusterRegistry:
       # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=LIMIT_MEMORY_METRIC label=source cadence=periodic
       # proof: file=crates/cog-reflection/src/workload_resources.rs test=a_request_follows_the_measured_draw beat=the_evaluation_counter_keeps_time_when_the_target_does_not_move evidence=evaluations
       memory: 256Mi
+  # initContainer 里那次 `garbage-collect -m` 的资源声明。空 = 跟随上面
+  # registry 容器的声明（单站路径因此保持原字节）；多站 profile 给它一组更小的
+  # 值，因为回收是一次性、有界的扫描，不该占着 registry 进程的整份突发额度，
+  # 也不该让每多一个站就把命名空间的 limits 下限抬高一整份。GC 仍然受同一只
+  # ResourceQuota 记账，只是按它真实需要的那一档声明。
+  gcResources: {}
   # 走查是 readdir+stat，不吃 CPU；内存按目录树规模取，10Gi 的 store 远在这以内。
   walkerResources:
     requests:
