@@ -89,6 +89,13 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments", "daemonsets", "statefulsets"]
     verbs: ["get", "list", "watch", "create", "patch", "update"]
+  # HPA 是网关副本数的唯一写者；本进程的 workload_resources 回路只写 HPA
+  # 的 min/max/target 与读 status，不写 Deployment 的 replicas。
+  {{- if or .Values.gateway.autoscaling.enabled .Values.securityGateway.autoscaling.enabled }}
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list", "create", "patch"]
+  {{- end }}
   - apiGroups: [""]
     resources: ["configmaps", "services", "serviceaccounts", "persistentvolumeclaims"]
     verbs: ["get", "list", "watch", "create", "patch", "update"]

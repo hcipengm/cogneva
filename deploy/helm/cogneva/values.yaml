@@ -570,22 +570,29 @@ edge:
                   - worker
 
 gateway:
-  # 种子：运行时副本数跟着集群就绪节点数走（一节点一个、多节点两个——两个是
-  # 「任意一台可以不见」的最小集合，再多只是同一份凭证多存几份）。这个数只在
-  # 回路第一次读到节点数之前生效，之后由 `cogneva_workload_replicas` 发布实际值。
+  # HPA 开启时的 bootstrap seed，同时也是 HPA 的最小值种子：运行时的
+  # `minReplicas` 是 fixed 结构下限 1（只有声明每站一副的对象按站点数抬，
+  # 抬到 2 需要「单副本重启造成不可接受中断」的读数），副本数由 HPA 写；
+  # `maxReplicas` 由实测峰值 ÷ 每副本容量派生，不在这里再拍一个 cap。
   # tunable:
-  # why: Replicas are the number of failure domains that can be lost: one Ready node gets one replica, two or
-  # why: more get two. Two is the smallest set that survives any single node going away, and a third copy on
-  # why: a third node buys no new failure domain -- only another copy of the credential material. The
-  # why: workload-resources loop reads `/api/v1/nodes` every round, counts Ready nodes, and patches
-  # why: `/spec/replicas` on the Deployments carrying `cogneva.io/replica-policy: topology`; the seed applies
-  # why: only before the first round has read the cluster. The connection budget follows: the rendered
-  # why: `COGNEVA_PG_SHARING_PROCESSES` counts the worst-case replica count of every workload that shares the
-  # why: database, so a scale-out does not leave each process dividing the server's ceiling by a stale
-  # why: process count.
+  # why: The bootstrap seed for the HPA's minReplicas. The structural floor is fixed at one: raising it to two
+  # why: requires a reading that a single-replica restart is an unacceptable interruption, and no such reading is
+  # why: published yet. A workload that declares one replica per site keeps at least one per Ready site. The loop
+  # why: writes those bounds to the HPA; HPA is the only writer of Deployment.spec.replicas. It never writes a cap from this value:
+  # why: maxReplicas comes from measured peak demand divided by per-replica capacity at the target utilization.
   # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=REPLICAS_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-reflection/src/workload_resources.rs test=a_workload_replicas_follow_the_ready_node_count beat=the_replica_beat_counts_even_when_the_node_count_does_not_move evidence=replica_evaluations
+  # proof: file=crates/cog-reflection/src/workload_resources.rs test=an_hpa_min_stays_at_the_structural_floor beat=the_hpa_beat_counts_even_when_the_bounds_do_not_move evidence=hpa_evaluations
   replicas: 1
+  autoscaling:
+    # 开关本身是布尔，不需要 tunable 块；两个 K3s profile 都打开。
+    enabled: false
+    # tunable:
+    # why: CPU utilization is the HPA control metric, and this is a fixed protocol seed rather than a
+    # why: measurement: workload_resources collects no utilization-to-latency curve, so a knee picked from CPU
+    # why: alone would be a guess. 70% is a protocol choice: at the target a replica uses seven tenths of its
+    # why: CPU request and keeps three tenths for bursts. The loop publishes the number as source=seed, and a
+    # why: measured knee can replace it the day a curve exists.
+    targetCpuUtilizationPercent: 70
   # 主应用的五个端口。这五个数此前各写三到六遍：容器端口、Service、configmap 里的
   # env、files/cogneva.json（进程真正按它监听的那一份）、网络策略、ingress、
   # NOTES.txt 里的 port-forward。改一个端口要手工改七处，漏一处只在真流量上现形
@@ -712,18 +719,25 @@ gitIdentity:
 # 独立安全网关：代持全部敏感凭证，沙盒 Pod 零凭证
 securityGateway:
   enabled: true
-  # 种子：与主应用同一条副本律（就绪节点数，一到二）。运行时的值由
-  # `cogneva_workload_replicas` 发布。
+  # HPA 开启时的 bootstrap seed：运行时的 min/max 由回路写入 HPA，副本数由
+  # HPA 写；与主应用同一条 fixed 结构下限与容量律。
   # tunable:
-  # why: The same failure-domain law as the main gateway: one Ready node gets one replica, two or more get
-  # why: two, and the security gateway carries `cogneva.io/replica-policy: topology` so the
-  # why: workload-resources loop patches it from the live node count. The seed applies only until the first
-  # why: read. The rendered PostgreSQL sharing count budgets for the worst-case two replicas, so each
-  # why: credential-holding process divides the server's ceiling by the number of processes that can exist at
-  # why: once.
+  # why: The same fixed structural floor and capacity law as the main gateway. The security gateway carries
+  # why: `cogneva.io/replica-policy: hpa`; the loop writes the fixed min of one (or one per Ready site when
+  # why: declared), the max from measured peak demand, while HPA is the only writer of Deployment replicas. The seed
+  # why: applies only until the first read. The rendered PostgreSQL sharing count budgets for the
+  # why: worst-case two replicas, so each credential-holding process divides the server's ceiling by the
+  # why: number of processes that can exist at once.
   # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=REPLICAS_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-reflection/src/workload_resources.rs test=a_workload_replicas_follow_the_ready_node_count beat=the_replica_beat_counts_even_when_the_node_count_does_not_move evidence=replica_evaluations
+  # proof: file=crates/cog-reflection/src/workload_resources.rs test=an_hpa_min_stays_at_the_structural_floor beat=the_hpa_beat_counts_even_when_the_bounds_do_not_move evidence=hpa_evaluations
   replicas: 1
+  autoscaling:
+    enabled: false
+    # tunable:
+    # why: The same fixed protocol seed as the main gateway, for the same structural reason: the HPA control
+    # why: metric is CPU utilization, no utilization-to-latency curve is collected, and 70% keeps three tenths
+    # why: of the request for bursts. The loop publishes it as source=seed, never as a measured knee.
+    targetCpuUtilizationPercent: 70
   # 网关的三个监听面，与容器里的端口名一一对应（名字不改，Service 的 targetPort
   # 按名字引用它们）。这三个数此前写满整棵 chart：容器端口、Service、网络策略的
   # 两侧放行、webhook Service，以及主应用与进化 Pod 里九个指向
