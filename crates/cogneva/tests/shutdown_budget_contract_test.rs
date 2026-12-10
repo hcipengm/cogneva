@@ -55,7 +55,7 @@ const WORKLOADS: &[(&str, &str, &str)] = &[
     (
         "cogneva",
         "41-deployment-cogneva.yaml",
-        "templates/gateway.yaml",
+        "templates/_app-pod.tpl",
     ),
     (
         "cogneva-evolution",

@@ -255,7 +255,7 @@ done
 # the constant is what it has to agree with.
 sign_base="$(sed -n 's/.*const SIGN_BASE_ENV: &str = "\([^"]*\)".*/\1/p' "${platform_sign}")"
 [ -n "${sign_base}" ] || fail "没能从 ${platform_sign} 提取出签名借用面的 env 名"
-grep -qF "COGNEVA_GITHUB_API_BASE" "${repo}/deploy/helm/cogneva/templates/gateway.yaml" \
+grep -qF "COGNEVA_GITHUB_API_BASE" "${repo}/deploy/helm/cogneva/templates/_app-pod.tpl" \
   || fail "自检失败：借用面清单样本读不到已知的借用地址"
 
 rendered_apps=("${repo}"/deploy/rendered/*/41-deployment-cogneva.yaml)
@@ -264,7 +264,7 @@ rendered_evolution=("${repo}"/deploy/rendered/*/41-deployment-cogneva-evolution.
   || fail "找不到预渲染的业务工作负载清单，这一节会退化成只查 chart/k3s"
 
 app_workloads=(
-  "${repo}/deploy/helm/cogneva/templates/gateway.yaml"
+  "${repo}/deploy/helm/cogneva/templates/_app-pod.tpl"
   "${repo}/deploy/helm/cogneva/templates/evolution.yaml"
   "${repo}/deploy/k3s/deployment.yaml"
   "${repo}/deploy/k3s/evolution-deployment.yaml"

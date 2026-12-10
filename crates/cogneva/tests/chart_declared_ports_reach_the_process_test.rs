@@ -75,16 +75,16 @@ fn assert_derived_from(values_path: &str, body: &str, file: &str) {
 #[test]
 fn the_report_target_follows_the_chart_instead_of_its_own_constant() {
     let port = gateway_value("internalPort");
-    let chart = read_repo("deploy/helm/cogneva/templates/gateway.yaml");
+    let chart = read_repo("deploy/helm/cogneva/templates/_app-pod.tpl");
     let body = env_entry(
         &chart,
-        "deploy/helm/cogneva/templates/gateway.yaml",
+        "deploy/helm/cogneva/templates/_app-pod.tpl",
         "COGNEVA_PROCESS_REPORT_URL",
     );
     assert_derived_from(
         ".Values.gateway.internalPort",
         body,
-        "deploy/helm/cogneva/templates/gateway.yaml",
+        "deploy/helm/cogneva/templates/_app-pod.tpl",
     );
 
     let default = cogneva::process_report::DEFAULT_REPORT_URL;
