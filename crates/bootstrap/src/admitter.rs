@@ -463,7 +463,9 @@ pub fn evaluate_key_age(
     now_unix: i64,
     fallback_policy_max_seconds: u64,
 ) -> KeyAgeStatus {
-    let policy_max_seconds = record.policy_max_seconds.unwrap_or(fallback_policy_max_seconds);
+    let policy_max_seconds = record
+        .policy_max_seconds
+        .unwrap_or(fallback_policy_max_seconds);
     let Some(age) = now_unix.checked_sub(record.rotated_at_unix) else {
         return KeyAgeStatus::Unmeasurable {
             reason: UnmeasurableReason::ClockBehind,
@@ -745,16 +747,22 @@ async fn serve_connection(mut stream: tokio::net::TcpStream, config: &Config) {
                 read_peers(config).await,
                 read_nodes(&config.nodes_cmd).await,
             ) else {
-                let response = HttpResponse::json(
-                    503,
-                    serde_json::json!({"error": "membership unavailable"}),
-                );
+                let response =
+                    HttpResponse::json(503, serde_json::json!({"error": "membership unavailable"}));
                 let _ =
                     tokio::io::AsyncWriteExt::write_all(&mut stream, &response_bytes(&response))
                         .await;
                 return;
             };
-            handle_join(method, path, source, &peers, &nodes, &config.server, &config.token)
+            handle_join(
+                method,
+                path,
+                source,
+                &peers,
+                &nodes,
+                &config.server,
+                &config.token,
+            )
         }
     };
     let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, &response_bytes(&response)).await;
@@ -1012,14 +1020,16 @@ mod tests {
 
     #[test]
     fn a_rotation_record_parses_unix_and_rfc3339_timestamps() {
-        let from_unix =
-            parse_rotation_record(br#"{"rotated_at_unix": 1700000000, "policy_max_seconds": 3600, "note": "drill"}"#)
-                .unwrap();
+        let from_unix = parse_rotation_record(
+            br#"{"rotated_at_unix": 1700000000, "policy_max_seconds": 3600, "note": "drill"}"#,
+        )
+        .unwrap();
         assert_eq!(from_unix.rotated_at_unix, 1_700_000_000);
         assert_eq!(from_unix.policy_max_seconds, Some(3600));
         assert_eq!(from_unix.note.as_deref(), Some("drill"));
 
-        let from_rfc3339 = parse_rotation_record(br#"{"rotated_at": "2023-11-14T22:13:20Z"}"#).unwrap();
+        let from_rfc3339 =
+            parse_rotation_record(br#"{"rotated_at": "2023-11-14T22:13:20Z"}"#).unwrap();
         assert_eq!(from_rfc3339.rotated_at_unix, 1_700_000_000);
         assert_eq!(from_rfc3339.policy_max_seconds, None);
         assert_eq!(from_rfc3339.note, None);
@@ -1066,7 +1076,9 @@ mod tests {
         // 超过记录里声明的上限。
         match evaluate_key_age(&record, 1_600, 90) {
             KeyAgeStatus::Measured {
-                age_seconds, overdue, ..
+                age_seconds,
+                overdue,
+                ..
             } => {
                 assert_eq!(age_seconds, 600);
                 assert!(overdue);
@@ -1110,10 +1122,8 @@ mod tests {
 
     #[test]
     fn a_missing_broken_or_future_record_file_reads_as_unmeasurable() {
-        let dir = std::env::temp_dir().join(format!(
-            "admitter-key-file-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("admitter-key-file-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
 
         let missing = dir.join("absent.json");
@@ -1148,13 +1158,15 @@ mod tests {
 
     #[test]
     fn a_good_record_file_yields_a_measurement() {
-        let dir = std::env::temp_dir().join(format!(
-            "admitter-key-file-good-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("admitter-key-file-good-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let good = dir.join("key-rotation.json");
-        std::fs::write(&good, r#"{"rotated_at_unix": 1000, "policy_max_seconds": 300}"#).unwrap();
+        std::fs::write(
+            &good,
+            r#"{"rotated_at_unix": 1000, "policy_max_seconds": 300}"#,
+        )
+        .unwrap();
         match read_key_age_status(&good, 90, 1_100) {
             KeyAgeStatus::Measured {
                 rotated_at_unix,
@@ -1212,19 +1224,31 @@ mod tests {
             policy_max_seconds: 7_776_000,
             overdue: true,
         });
-        assert!(measured.contains("cogneva_easytier_key_present 1\n"), "{measured}");
-        assert!(measured.contains("cogneva_easytier_key_age_seconds 42\n"), "{measured}");
+        assert!(
+            measured.contains("cogneva_easytier_key_present 1\n"),
+            "{measured}"
+        );
+        assert!(
+            measured.contains("cogneva_easytier_key_age_seconds 42\n"),
+            "{measured}"
+        );
         assert!(
             measured.contains("cogneva_easytier_key_rotation_timestamp_seconds 1700000000\n"),
             "{measured}"
         );
-        assert!(measured.contains("cogneva_easytier_key_overdue 1\n"), "{measured}");
+        assert!(
+            measured.contains("cogneva_easytier_key_overdue 1\n"),
+            "{measured}"
+        );
 
         let unmeasurable = key_metrics_text(&KeyAgeStatus::Unmeasurable {
             reason: UnmeasurableReason::Malformed,
             rotated_at_unix: None,
         });
-        assert!(unmeasurable.contains("cogneva_easytier_key_present 0\n"), "{unmeasurable}");
+        assert!(
+            unmeasurable.contains("cogneva_easytier_key_present 0\n"),
+            "{unmeasurable}"
+        );
         // 量不到时年龄与时点序列整体缺席：「抓不到」不能读成「刚轮换完」。
         assert!(!unmeasurable.contains("cogneva_easytier_key_age_seconds"));
         assert!(!unmeasurable.contains("cogneva_easytier_key_rotation_timestamp_seconds"));
@@ -1233,10 +1257,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_key_age_and_metrics_endpoints_report_the_rotation_record() {
-        let dir = std::env::temp_dir().join(format!(
-            "admitter-key-http-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("admitter-key-http-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let rotation_file = dir.join("key-rotation.json");
         // 一份 2023 年的轮换记录：对本机 2026 年的钟必超限，
@@ -1292,10 +1314,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_key_endpoints_report_unmeasurable_instead_of_zero() {
-        let dir = std::env::temp_dir().join(format!(
-            "admitter-key-http-none-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("admitter-key-http-none-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (http_addr, _) = spawn(Config {
             server: "https://10.0.0.1:6443".into(),
