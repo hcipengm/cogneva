@@ -223,6 +223,131 @@ data:
             annotations:
               summary: "EasyTier key rotation record unreadable for 15m"
               description: "读数 cogneva_easytier_key_present=0 持续 15m：轮换记录缺失/损坏/时刻在未来；「量不到」不是年龄 0，先恢复 /var/lib/cogneva/admitter/key-rotation.json"
+          # reading: cogneva_workload_lane_waiting / cogneva_workload_lane_holding /
+          # cogneva_workload_lane_capacity / cogneva_workload_replicas{source}
+          # (workload_resources loop). bound: derived — the queue law sets
+          # target = ceil((holding + waiting) / lanes_per_replica), so whenever a
+          # replica reports lanes > 0 (source="derived"), capacity =
+          # lanes_per_replica * target >= holding + waiting. Firing means jobs
+          # are waiting while answered lane capacity cannot even hold the
+          # running jobs (capacity <= holding), or no answer carried a usable
+          # lane count so replicas sit at the seed (source="seed"). 15m is
+          # three 300s loop ticks; queue growth is immediate in one tick.
+          - alert: CognevaWorkloadQueueStarved
+            expr: |
+              (max by (workload) (cogneva_workload_lane_waiting) > 0)
+              and on (workload)
+              (
+                (
+                  max by (workload) (cogneva_workload_lane_capacity)
+                  <= on (workload) max by (workload) (cogneva_workload_lane_holding)
+                )
+                or on (workload)
+                (max by (workload) (cogneva_workload_replicas{source="seed"}) > 0)
+              )
+            for: 15m
+            labels: {severity: warning, cogneva_io_managed: "true"}
+            annotations:
+              summary: "{{ $labels.workload }} has waiting lane jobs but no lane capacity growth"
+              description: "{{ $labels.workload }} 有 {{ $value }} 份任务在等位子，但容量盖不住在跑任务或副本停在 seed；读数 cogneva_workload_lane_waiting / cogneva_workload_lane_holding / cogneva_workload_lane_capacity / cogneva_workload_replicas{source}，界 derived=lanes_per_replica×target ≥ holding+waiting（source=seed 表示无可用位子数，副本停在种子）"
+          # reading: cogneva_workload_replica_lane_readings (workload_resources
+          # loop). bound: fixed=0 — zero replicas answering GET /lane means the
+          # queue is unmeasured, not empty: the loop holds replicas at seed and
+          # publishes no lane_capacity. 15m outlasts three 300s ticks so one
+          # missed scrape or pod roll does not page.
+          - alert: CognevaWorkloadQueueUnanswered
+            expr: max by (workload) (cogneva_workload_replica_lane_readings) == 0
+            for: 15m
+            labels: {severity: warning, cogneva_io_managed: "true"}
+            annotations:
+              summary: "no {{ $labels.workload }} replica answered its lane queue for 15m"
+              description: "{{ $labels.workload }} 连续 15m 没有一副副本答上 GET /lane；读数 cogneva_workload_replica_lane_readings=0，界 fixed=0（0=量不到而非队空，副本停在 seed 且不发 lane_capacity）"
+          # reading: sum by (dir) (cogneva_build_target_bytes{dir,layer}) against
+          # cogneva_build_target_bytes_cap{dir,source} — the same walk total the
+          # reclaim pass checks (the task brief spelled the cap
+          # cogneva_build_target_cap_bytes; the emitter's name is
+          # cogneva_build_target_bytes_cap). bound: the cap series itself —
+          # derived when source="derived" (peak x 120% clamped by volume free
+          # space), fixed when source="override". 15m lets the next scan pass
+          # reclaim a build's transient overshoot before paging.
+          - alert: CognevaBuildCacheOverCap
+            expr: |
+              sum by (dir) (cogneva_build_target_bytes)
+              > on (dir) group_left (source)
+              max by (dir, source) (cogneva_build_target_bytes_cap)
+            for: 15m
+            labels: {severity: warning, cogneva_io_managed: "true"}
+            annotations:
+              summary: "build cache {{ $labels.dir }} is above its cap"
+              description: "构建缓存 {{ $labels.dir }} 各层合计超过上限（cap 来源 {{ $labels.source }}）；读数 sum by (dir) (cogneva_build_target_bytes) > cogneva_build_target_bytes_cap，界随 cap 读数走：derived=峰值×120%（受卷空闲钳制，source=derived）或 fixed=部署 override（source=override）"
+          # reading: cogneva_data_volume_used_bytes{persistentvolumeclaim=~
+          # "cogneva-registry(-[a-z0-9-]+)?-pvc"} /
+          # kube_persistentvolumeclaim_resource_requests_storage_bytes.
+          # Covers the writer claim and every per-site cache claim (writer
+          # `cogneva-registry-pvc`, cache `cogneva-registry-<site>-pvc`).
+          # The numerator is the registry sidecar's filesystem walk, NOT
+          # cogneva_registry_referenced_bytes: blobs no tag references still
+          # occupy the disk (2026-09-27: 3.74 GiB referenced vs 7.4 GiB used).
+          # bound: fixed=0.9 — the same 90% headroom line as CognevaQuotaAlmostFull
+          # (kube-prometheus KubeQuotaAlmostFull), below the 1.0 over-declared
+          # line so buildah push has room before the claim fills.
+          - alert: CognevaRegistryVolumeHigh
+            expr: |
+              max by (namespace, persistentvolumeclaim) (
+                cogneva_data_volume_used_bytes{persistentvolumeclaim=~"cogneva-registry(-[a-z0-9-]+)?-pvc"}
+              )
+              / on (namespace, persistentvolumeclaim)
+              kube_persistentvolumeclaim_resource_requests_storage_bytes{namespace="cogneva", persistentvolumeclaim=~"cogneva-registry(-[a-z0-9-]+)?-pvc"}
+              > 0.9
+            for: 15m
+            labels: {severity: warning, cogneva_io_managed: "true"}
+            annotations:
+              summary: "registry volume {{ $labels.persistentvolumeclaim }} is above 90% full"
+              description: "registry 卷 {{ $labels.persistentvolumeclaim }} 已用/声明={{ $value }}（>90%）；读数 cogneva_data_volume_used_bytes{persistentvolumeclaim=~\"cogneva-registry(-[a-z0-9-]+)?-pvc\"} / kube_persistentvolumeclaim_resource_requests_storage_bytes（不用 cogneva_registry_referenced_bytes：无 tag 引用的孤儿层仍占盘），界 fixed=0.9（同 KubeQuotaAlmostFull 水位线，低于 1.0 超声明线）"
+          # reading: cogneva_backup_run_readings{readout="offsite_remote_newest_age_seconds"}
+          # — newest snapshot age reported by the restic offsite repository
+          # itself, not the local backup package age (CognevaBackupStale).
+          # Companion freshness on cogneva_backup_run_readings_observed_timestamp_seconds
+          # drops a stopped publisher rather than reading its last age forever.
+          # bound: fixed=93600 (26h: daily schedule + startingDeadlineSeconds +
+          # runDeadlineSeconds + headroom, the backup family's shared bound);
+          # freshness bound derived=6 x 300s reading-loop pass (1800s).
+          - alert: CognevaBackupOffsiteStale
+            expr: |
+              max(
+                cogneva_backup_run_readings{readout="offsite_remote_newest_age_seconds"}
+                and (
+                  (time() - cogneva_backup_run_readings_observed_timestamp_seconds{readout="offsite_remote_newest_age_seconds"}) < 1800
+                )
+              ) > 93600
+            for: 15m
+            labels: {severity: critical, cogneva_io_managed: "true"}
+            annotations:
+              summary: "newest offsite repository snapshot is older than 26h"
+              description: "异地 restic 仓最新快照已 {{ $value }} 秒未更新（>26h）；读数 cogneva_backup_run_readings{readout=\"offsite_remote_newest_age_seconds\"}（仓自报快照年龄，区别于本地 CognevaBackupStale），界 fixed=93600（日排班+启动宽限+运行上限+余量），新鲜度合取 <1800s 为 derived=6×300s 读数拍距"
+          # reading: cogneva_volume_capacity_bytes{persistentvolumeclaim,state}
+          # with state="declared" vs state="granted". Opposite direction from
+          # CognevaVolumeDeclarationLagging (peak > declared): here the request
+          # was raised past what storage handed back, so used/declared reads
+          # diluted by capacity the volume does not have (local-path declares
+          # allowVolumeExpansion with no resizer). The second branch is the
+          # unmeasured case: a declared size with no granted series means the
+          # loop never read the claim's capacity, not that the gap is zero.
+          # bound: fixed=granted (0 gap); 1h excludes a normal CSI expansion.
+          - alert: CognevaVolumeDeclaredAheadOfGranted
+            expr: |
+              max by (persistentvolumeclaim) (cogneva_volume_capacity_bytes{state="declared"})
+              > on (persistentvolumeclaim)
+              max by (persistentvolumeclaim) (cogneva_volume_capacity_bytes{state="granted"})
+              or
+              max by (persistentvolumeclaim) (cogneva_volume_capacity_bytes{state="declared"})
+              unless on (persistentvolumeclaim)
+              max by (persistentvolumeclaim) (cogneva_volume_capacity_bytes{state="granted"})
+            for: 1h
+            labels: {severity: warning, cogneva_io_managed: "true"}
+            annotations:
+              summary: "PVC {{ $labels.persistentvolumeclaim }} has declared size ahead of or without a granted reading"
+              description: "PVC {{ $labels.persistentvolumeclaim }} 声明已抬但存储 1h 未授予，或 granted 读数缺失（声明={{ $value }} 字节）；读数 cogneva_volume_capacity_bytes{state=\"declared\"} vs {state=\"granted\"}，界 fixed=granted（差=0）；granted 缺失表示容量未被读到，不是差为零"
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
