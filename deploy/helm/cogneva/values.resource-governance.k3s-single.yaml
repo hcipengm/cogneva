@@ -15,9 +15,9 @@ resourceGovernance:
   quota:
     requestsCpu: "6"
     requestsMemory: 7Gi
-    limitsCpu: "54"
-    limitsMemory: 106Gi
-    pods: "66"
+    limitsCpu: "53"
+    limitsMemory: 105Gi
+    pods: "64"
     requestsStorage: 488Gi
   runtimeSum:
     limitsCpu: "0"

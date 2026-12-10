@@ -24,9 +24,9 @@ spec:
   hard:
     requests.cpu: "6"
     requests.memory: 7Gi
-    limits.cpu: "54"
-    limits.memory: 106Gi
-    pods: "66"
+    limits.cpu: "53"
+    limits.memory: 105Gi
+    pods: "64"
     requests.storage: 488Gi
 ---
 apiVersion: v1
