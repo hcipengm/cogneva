@@ -171,15 +171,20 @@ const INTERVAL_ENV: &str = "COGNEVA_WORKLOAD_RESOURCES_INTERVAL_SECS";
 pub const LOOP: &str = "workload_resources";
 
 /// 工作负载选择「副本由什么决定」这件事的标记。由 chart 写在对象上，值是下面
-/// 两条律之一；没有这个标记的对象，副本数是它自己的结构事实（单写者、单卷），
+/// 三条律之一；没有这个标记的对象，副本数是它自己的结构事实（单写者、单卷），
 /// 本回路不动。
 pub const REPLICA_POLICY_ANNOTATION: &str = "cogneva.io/replica-policy";
 
-/// 副本跟集群节点数走：一副副本落一个失败域。凭证持有者（网关、安全网关）用这条。
+/// 副本跟集群节点数走：一副副本落一个失败域。需要按失败域铺开的非 HPA 对象用这条。
 pub const REPLICA_POLICY_TOPOLOGY: &str = "topology";
 
 /// 副本跟执行器自报的编译队走：几位子、谁占着、谁在等。沙箱执行器用这条。
 pub const REPLICA_POLICY_QUEUE: &str = "queue";
+
+/// 副本由 HPA 写：本回路只写 HPA 的 min/max/target，不写 Deployment 的
+/// `spec/replicas`。网关与安全网关用这条，因为它们既要有结构下限保底，也要让
+/// CPU 需求在边界内自己扩缩。
+pub const REPLICA_POLICY_HPA: &str = "hpa";
 
 /// 副本下限：让队列驱动的负载在每个站至少留一副副本。
 ///
@@ -201,6 +206,27 @@ pub const REPLICAS_METRIC: &str = "cogneva_workload_replicas";
 
 /// 副本目标的求值次数。值不变是合法结果，拍子停没停靠这个数分辨。
 pub const REPLICAS_EVALUATIONS_METRIC: &str = "cogneva_workload_replicas_evaluations_total";
+
+/// HPA 的下限：协议结构下限 1；声明「每站一副」的对象按 Ready 站点数抬。
+/// 多台 Ready 本身不抬 min——抬到 2 需要「单副本重启造成不可接受中断」的读数。
+pub const HPA_MIN_REPLICAS_METRIC: &str = "cogneva_workload_hpa_min_replicas";
+
+/// HPA 的上限：窗口峰值需求 ÷ 每副本在目标利用率下的容量 × 共用余量。
+pub const HPA_MAX_REPLICAS_METRIC: &str = "cogneva_workload_hpa_max_replicas";
+
+/// HPA 的 CPU 设定点（百分比）。没有延迟拐点读数时这是 fixed seed，读数面用
+/// `source=seed` 标明；拐点存在时应由同一条窗口里的实测导出。
+pub const HPA_TARGET_CPU_METRIC: &str = "cogneva_workload_hpa_target_cpu_utilization_percent";
+
+/// HPA 当前希望达到的副本数，来自 `status.desiredReplicas`。
+pub const HPA_DESIRED_REPLICAS_METRIC: &str = "cogneva_workload_hpa_desired_replicas";
+
+/// HPA 的 ScalingActive 条件：1 表示它能读到指标，0 表示读不到或条件缺失。
+pub const HPA_SCALING_ACTIVE_METRIC: &str = "cogneva_workload_hpa_scaling_active";
+
+/// HPA 边界求值的拍数。与副本拍数分开，因为 HPA 的边界和 HPA 的 status 是两个
+/// 时间尺度：边界每拍都算，status 可能还没到。
+pub const HPA_EVALUATIONS_METRIC: &str = "cogneva_workload_hpa_evaluations_total";
 
 /// 这一拍问到了几副副本的队。0 是「没量到」，不是「没有人用这个执行面」。
 ///
@@ -262,6 +288,71 @@ pub const LIMIT_RANGE_LABEL: &str = "limitrange";
 /// 只决定「一还是二」，不决定「几」。
 pub fn replicas_for_ready_nodes(ready_nodes: usize) -> Option<u64> {
     (ready_nodes > 0).then(|| ready_nodes.min(2) as u64)
+}
+
+/// HPA 的结构下限：协议下限 1，只有声明了「每站一副」的对象按 Ready 站点数抬。
+///
+/// 多台节点 Ready **不会**把 min 自动抬到 2：验收原文要求抬到 2 及以上必须由
+/// 「单副本重启造成不可接受中断」的读数导出，这条读数当前还没有发布。节点数只
+/// 决定拓扑律的对象（Deployment 的副本数），不是 HPA 的下限。
+///
+/// `None` 只在没有任何 Ready 节点时出现：那时没有失败域可数，写下任何 min 都是
+/// 拿一个猜测替代结构事实。调用方保持 HPA 现值并发布 seed。
+pub fn hpa_min_replicas(
+    ready_nodes: usize,
+    ready_sites: usize,
+    site_floor: bool,
+) -> Option<u64> {
+    (ready_nodes > 0).then(|| {
+        if site_floor {
+            (ready_sites as u64).max(MIN_REPLICAS)
+        } else {
+            MIN_REPLICAS
+        }
+    })
+}
+
+/// HPA 的上限：窗口峰值需求 ÷ 每副本在目标利用率下的容量 × 共用余量。
+///
+/// 请求或目标是零时没有容量可除，返回 `None`；调用方不写上限，而不是拿一个
+/// 无穷大的边界去换一次 HPA 的意外扩容。`min_replicas` 是结构下限，结果不能
+/// 低于它——这不是另一条 cap，而是同一组结构事实的下界。
+pub fn hpa_max_replicas(
+    peak_cpu_millicores: u64,
+    cpu_request_millicores: u64,
+    target_cpu_utilization_percent: u64,
+    min_replicas: u64,
+) -> Option<u64> {
+    if cpu_request_millicores == 0 || target_cpu_utilization_percent == 0 {
+        return None;
+    }
+    let numerator = peak_cpu_millicores.saturating_mul(HEADROOM_PERCENT);
+    let denominator = cpu_request_millicores.saturating_mul(target_cpu_utilization_percent);
+    Some(numerator.div_ceil(denominator).max(min_replicas))
+}
+
+/// 从一个（CPU 利用率百分比，p95 延迟）曲线里找延迟拐点，返回拐点前最后一个
+/// 稳定桶的利用率。
+///
+/// 曲线还只有一桶、或延迟从头到尾没有离开基线时，没有拐点：返回 `None`，调用
+/// 方继续用 seed。抬高门槛用的是同一条 [`HEADROOM_PERCENT`]——它在这条律里的
+/// 含义是“允许的波动”，不是另一个人拍的延迟目标。
+pub fn hpa_target_from_latency_curve(curve: &[(u64, u64)]) -> Option<u64> {
+    let mut sorted = curve.to_vec();
+    sorted.sort_unstable_by_key(|(utilization, _)| *utilization);
+    sorted.dedup_by_key(|(utilization, _)| *utilization);
+    if sorted.len() < 2 {
+        return None;
+    }
+    let baseline = sorted[0].1;
+    let mut stable = sorted[0].0;
+    for &(utilization, latency) in sorted.iter().skip(1) {
+        if latency.saturating_mul(100) > baseline.saturating_mul(HEADROOM_PERCENT) {
+            return Some(stable.max(1));
+        }
+        stable = utilization;
+    }
+    None
 }
 
 /// 一副副本自报的队：几位子、几个人占着、几个人在等。
@@ -882,6 +973,16 @@ impl Window {
         self.entries.get(key).map(VecDeque::len).unwrap_or(0)
     }
 
+    /// 这一桶里 CPU 用量的峰值。HPA 的 `maxReplicas` 用整条窗口的峰值：
+    /// 平均值会把一次突发抹掉，而 HPA 要的正是“以后还能不能接住同一阵浪”。
+    pub fn peak_cpu(&self, key: &str) -> Option<u64> {
+        self.entries
+            .get(key)?
+            .iter()
+            .map(|sample| sample.cpu_millicores)
+            .max()
+    }
+
     /// 记一次成功启动的时长。
     ///
     /// 同一个值只留一份：一个活着的 Pod 每一拍都会被再看到一次，而这条律只
@@ -1094,6 +1195,39 @@ pub enum ReplicaPolicy {
     Topology,
     /// 一副副本落一条编译队，队里的人数决定它。
     Queue,
+    /// 副本由 HPA 写；本回路只写 HPA 的边界与目标。
+    Hpa,
+}
+
+/// 一份 `autoscaling/v2` HPA 在这一拍的样子。
+#[derive(Debug, Clone, PartialEq)]
+pub struct HpaSpec {
+    pub name: String,
+    pub target_kind: String,
+    pub target_name: String,
+    pub min_replicas: u64,
+    pub max_replicas: u64,
+    /// `spec.metrics` 原样保留；写回只替换 CPU 那一条，别的指标不能因为一次
+    /// 边界 patch 被删掉。
+    pub metrics: Vec<Value>,
+    pub target_cpu_utilization_percent: Option<u64>,
+    pub desired_replicas: Option<u64>,
+    pub current_replicas: Option<u64>,
+    pub scaling_active: Option<bool>,
+}
+
+impl HpaSpec {
+    fn target_key(&self) -> (String, String) {
+        (self.target_kind.clone(), self.target_name.clone())
+    }
+}
+
+/// 本回路这一拍给 HPA 算出的三个数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HpaBounds {
+    pub min_replicas: u64,
+    pub max_replicas: u64,
+    pub target_cpu_utilization_percent: u64,
 }
 
 /// 一个可 patch 的工作负载对象。
@@ -1342,6 +1476,8 @@ pub fn parse_workloads(list: &Value) -> Vec<WorkloadSpec> {
             Some(ReplicaPolicy::Topology)
         } else if annotated(REPLICA_POLICY_ANNOTATION, REPLICA_POLICY_QUEUE) {
             Some(ReplicaPolicy::Queue)
+        } else if annotated(REPLICA_POLICY_ANNOTATION, REPLICA_POLICY_HPA) {
+            Some(ReplicaPolicy::Hpa)
         } else {
             None
         };
@@ -1357,6 +1493,146 @@ pub fn parse_workloads(list: &Value) -> Vec<WorkloadSpec> {
         });
     }
     out
+}
+
+/// 从 `kubectl get hpa -n <ns> -o json` 的输出里读出 HPA。
+///
+/// HPA 与工作负载按 `scaleTargetRef` 对齐，而不是按名字猜：同名的 Deployment
+/// 与 StatefulSet 可以同时存在，HPA 的 target kind 是它自己声明的一部分。
+pub fn parse_hpas(list: &Value) -> Vec<HpaSpec> {
+    let Some(items) = list.get("items").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        if item.get("kind").and_then(Value::as_str) != Some("HorizontalPodAutoscaler") {
+            continue;
+        }
+        if item.pointer("/metadata/deletionTimestamp").is_some() {
+            continue;
+        }
+        let Some(name) = item.pointer("/metadata/name").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(target_kind) = item
+            .pointer("/spec/scaleTargetRef/kind")
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let Some(target_name) = item
+            .pointer("/spec/scaleTargetRef/name")
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let Some(max_replicas) = item.pointer("/spec/maxReplicas").and_then(Value::as_u64) else {
+            continue;
+        };
+        let metrics = item
+            .pointer("/spec/metrics")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let scaling_active = item
+            .pointer("/status/conditions")
+            .and_then(Value::as_array)
+            .and_then(|conditions| {
+                conditions.iter().find_map(|condition| {
+                    (condition.get("type").and_then(Value::as_str) == Some("ScalingActive"))
+                        .then(|| condition.get("status").and_then(Value::as_str) == Some("True"))
+                })
+            });
+        out.push(HpaSpec {
+            name: name.to_string(),
+            target_kind: target_kind.to_string(),
+            target_name: target_name.to_string(),
+            min_replicas: item
+                .pointer("/spec/minReplicas")
+                .and_then(Value::as_u64)
+                .unwrap_or(MIN_REPLICAS),
+            max_replicas,
+            target_cpu_utilization_percent: hpa_cpu_target(&metrics),
+            desired_replicas: item.pointer("/status/desiredReplicas").and_then(Value::as_u64),
+            current_replicas: item.pointer("/status/currentReplicas").and_then(Value::as_u64),
+            scaling_active,
+            metrics,
+        });
+    }
+    out
+}
+
+fn hpa_cpu_target(metrics: &[Value]) -> Option<u64> {
+    metrics.iter().find_map(|metric| {
+        (metric.get("type").and_then(Value::as_str) == Some("Resource")
+            && metric.pointer("/resource/name").and_then(Value::as_str) == Some("cpu")
+            && metric.pointer("/resource/target/type").and_then(Value::as_str)
+                == Some("Utilization"))
+        .then(|| {
+            metric
+                .pointer("/resource/target/averageUtilization")
+                .and_then(Value::as_u64)
+        })
+        .flatten()
+    })
+}
+
+/// 把 CPU 利用率目标写进原有 `metrics` 数组；没有 CPU 指标时补一条。
+fn set_hpa_cpu_target(metrics: &mut Vec<Value>, target: u64) -> bool {
+    for metric in metrics.iter_mut() {
+        if metric.get("type").and_then(Value::as_str) != Some("Resource")
+            || metric.pointer("/resource/name").and_then(Value::as_str) != Some("cpu")
+        {
+            continue;
+        }
+        let same = metric
+            .pointer("/resource/target/averageUtilization")
+            .and_then(Value::as_u64)
+            == Some(target)
+            && metric.pointer("/resource/target/type").and_then(Value::as_str)
+                == Some("Utilization");
+        if same {
+            return false;
+        }
+        if let Some(resource) = metric.get_mut("resource").and_then(Value::as_object_mut) {
+            resource.insert(
+                "target".to_string(),
+                json!({"type": "Utilization", "averageUtilization": target}),
+            );
+            return true;
+        }
+    }
+    metrics.push(json!({
+        "type": "Resource",
+        "resource": {
+            "name": "cpu",
+            "target": {"type": "Utilization", "averageUtilization": target},
+        },
+    }));
+    true
+}
+
+/// 把 HPA 的边界与目标移到 `bounds` 的 patch；已经在那儿时没有 patch。
+///
+/// 只 patch HPA，不碰 Deployment：HPA 是副本数的唯一写者。`metrics` 整组带上，
+/// 因为 merge patch 对数组是替换；整组保留让未来别的指标不会因为写 CPU 目标而
+/// 消失。
+pub fn hpa_patch_body(current: &HpaSpec, bounds: &HpaBounds) -> Option<Value> {
+    let mut metrics = current.metrics.clone();
+    let target_changed = set_hpa_cpu_target(&mut metrics, bounds.target_cpu_utilization_percent);
+    let bounds_changed = current.min_replicas != bounds.min_replicas
+        || current.max_replicas != bounds.max_replicas
+        || current.target_cpu_utilization_percent != Some(bounds.target_cpu_utilization_percent);
+    if !target_changed && !bounds_changed {
+        return None;
+    }
+    Some(json!({
+        "spec": {
+            "minReplicas": bounds.min_replicas,
+            "maxReplicas": bounds.max_replicas,
+            "metrics": metrics,
+        }
+    }))
 }
 
 /// Pod 是谁的：直接归属的工作负载，解析不到就是 `None`。
@@ -1622,6 +1898,22 @@ struct ReplicaRow {
     evaluations: u64,
     /// 队列这条律这一拍读到了什么。拓扑那条律没有这一格：它读的是节点，不是队。
     queue: Option<QueueReading>,
+    /// HPA 这条律这一拍写下的边界与观测。没有 HPA 的工作负载没有这一格。
+    hpa: Option<HpaRow>,
+}
+
+/// 一个工作负载的 HPA 边界与状态。
+#[derive(Debug, Clone)]
+struct HpaRow {
+    min_replicas: u64,
+    max_replicas: u64,
+    target_cpu_utilization_percent: u64,
+    min_source: &'static str,
+    max_source: &'static str,
+    target_source: &'static str,
+    desired_replicas: Option<u64>,
+    scaling_active: Option<bool>,
+    evaluations: u64,
 }
 
 /// 一个容器的启动失败预算。
@@ -1748,6 +2040,7 @@ impl WorkloadResourcesReadings {
                 source: SOURCE_SEED,
                 evaluations: 0,
                 queue: None,
+                hpa: None,
             });
         row.evaluations = row.evaluations.saturating_add(1);
     }
@@ -1763,6 +2056,7 @@ impl WorkloadResourcesReadings {
                 source,
                 evaluations: 0,
                 queue: None,
+                hpa: None,
             });
         row.replicas = replicas;
         row.source = source;
@@ -1780,8 +2074,84 @@ impl WorkloadResourcesReadings {
                 source: SOURCE_SEED,
                 evaluations: 0,
                 queue: Some(reading),
+                hpa: None,
             });
         row.queue = Some(reading);
+    }
+
+    /// 这一拍对某个工作负载的 HPA 边界求过值。
+    pub fn note_hpa_evaluated(&self, workload: &str) {
+        let mut rows = self.replicas.lock().unwrap();
+        let row = rows
+            .entry(workload.to_string())
+            .or_insert_with(|| ReplicaRow {
+                workload: workload.to_string(),
+                replicas: 0,
+                source: SOURCE_SEED,
+                evaluations: 0,
+                queue: None,
+                hpa: None,
+            });
+        let hpa = row.hpa.get_or_insert_with(|| HpaRow {
+            min_replicas: 0,
+            max_replicas: 0,
+            target_cpu_utilization_percent: 0,
+            min_source: SOURCE_SEED,
+            max_source: SOURCE_SEED,
+            target_source: SOURCE_SEED,
+            desired_replicas: None,
+            scaling_active: None,
+            evaluations: 0,
+        });
+        hpa.evaluations = hpa.evaluations.saturating_add(1);
+    }
+
+    /// 这一拍写下的 HPA 边界，以及 HPA 自己报出的目标副本与条件。
+    ///
+    /// `desired_replicas` 为 `None` 是「HPA 还没有 status」，不是「零副本」：读数
+    /// 面不把这两件事画成同一个零。`target_source` 单独给，因为目标在有延迟拐点
+    /// 时是 derived、没有拐点时是 seed；它与 min/max 不是同一个证据。
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_hpa(
+        &self,
+        workload: &str,
+        bounds: HpaBounds,
+        min_source: &'static str,
+        max_source: &'static str,
+        target_source: &'static str,
+        desired_replicas: Option<u64>,
+        scaling_active: Option<bool>,
+    ) {
+        let mut rows = self.replicas.lock().unwrap();
+        let row = rows
+            .entry(workload.to_string())
+            .or_insert_with(|| ReplicaRow {
+                workload: workload.to_string(),
+                replicas: bounds.min_replicas,
+                source: SOURCE_SEED,
+                evaluations: 0,
+                queue: None,
+                hpa: None,
+            });
+        let hpa = row.hpa.get_or_insert_with(|| HpaRow {
+            min_replicas: 0,
+            max_replicas: 0,
+            target_cpu_utilization_percent: 0,
+            min_source: SOURCE_SEED,
+            max_source: SOURCE_SEED,
+            target_source: SOURCE_SEED,
+            desired_replicas: None,
+            scaling_active: None,
+            evaluations: 0,
+        });
+        hpa.min_replicas = bounds.min_replicas;
+        hpa.max_replicas = bounds.max_replicas;
+        hpa.target_cpu_utilization_percent = bounds.target_cpu_utilization_percent;
+        hpa.min_source = min_source;
+        hpa.max_source = max_source;
+        hpa.target_source = target_source;
+        hpa.desired_replicas = desired_replicas;
+        hpa.scaling_active = scaling_active;
     }
 
     /// 这一拍对某个容器的启动预算求过值。
@@ -1828,6 +2198,18 @@ impl WorkloadResourcesReadings {
             .unwrap()
             .get(workload)
             .map(|row| row.evaluations)
+            .unwrap_or(0)
+    }
+
+    /// 这个工作负载的 HPA 边界求值次数。HPA 没有 status 时也在走：边界每
+    /// 拍都算，`desiredReplicas` 可能要等 HPA 下一拍才出现。
+    pub fn hpa_evaluations(&self, workload: &str) -> u64 {
+        self.replicas
+            .lock()
+            .unwrap()
+            .get(workload)
+            .and_then(|row| row.hpa.as_ref())
+            .map(|hpa| hpa.evaluations)
             .unwrap_or(0)
     }
 
@@ -1963,6 +2345,44 @@ impl Observable for WorkloadResourcesReadings {
                         .with_label(WORKLOAD_LABEL, row.workload.clone()),
                     );
                 }
+            }
+            if let Some(hpa) = &row.hpa {
+                for (metric, value, source) in [
+                    (HPA_MIN_REPLICAS_METRIC, hpa.min_replicas, hpa.min_source),
+                    (HPA_MAX_REPLICAS_METRIC, hpa.max_replicas, hpa.max_source),
+                    (
+                        HPA_TARGET_CPU_METRIC,
+                        hpa.target_cpu_utilization_percent,
+                        hpa.target_source,
+                    ),
+                ] {
+                    out.push(
+                        RawMetric::new(metric, value as f64)
+                            .with_label(WORKLOAD_LABEL, row.workload.clone())
+                            .with_label(SOURCE_LABEL, source),
+                    );
+                }
+                // `desiredReplicas` 缺失时这一条不发：HPA 还没有 status，与
+                // “它希望零副本”不是同一件事。`currentReplicas` 也不拿来顶替，
+                // 那会把“观测不到目标”画成“目标就是当前这个数”。
+                if let Some(desired) = hpa.desired_replicas {
+                    out.push(
+                        RawMetric::new(HPA_DESIRED_REPLICAS_METRIC, desired as f64)
+                            .with_label(WORKLOAD_LABEL, row.workload.clone())
+                            .with_label(SOURCE_LABEL, SOURCE_DERIVED),
+                    );
+                }
+                out.push(
+                    RawMetric::new(
+                        HPA_SCALING_ACTIVE_METRIC,
+                        u64::from(hpa.scaling_active.unwrap_or(false)) as f64,
+                    )
+                    .with_label(WORKLOAD_LABEL, row.workload.clone()),
+                );
+                out.push(
+                    RawMetric::new(HPA_EVALUATIONS_METRIC, hpa.evaluations as f64)
+                        .with_label(WORKLOAD_LABEL, row.workload.clone()),
+                );
             }
         }
         for row in self.startups.lock().unwrap().values() {
@@ -2330,6 +2750,12 @@ pub struct RoundSummary {
     pub patched: usize,
 }
 
+/// HPA 峰值需求在窗口里的桶名。它与容器桶分开：容器桶回答“一副副本里这个
+/// 容器用多少”，这桶回答“整个工作负载这一刻一共用多少”，HPA 的上限要的是后者。
+fn hpa_cpu_window_key(workload: &str) -> String {
+    format!("hpa/{workload}/cpu")
+}
+
 /// 这一拍的 OOM 证据被消费掉了：窗口里销账，读数面上的旗子随之落下。
 ///
 /// 只在写回落到对象上、或判定上限本来就够之后调用。patch 被拒时不调——那
@@ -2373,6 +2799,22 @@ pub async fn round(
     let known: std::collections::BTreeSet<String> =
         workloads.iter().map(|w| w.name.clone()).collect();
 
+    // HPA 读取失败不截断资源回路：没有 HPA 读数时，带 `replica-policy: hpa`
+    // 的工作负载保持现值并发布 seed，绝不会退回到直接写 Deployment 的旧路。
+    let hpas = match kubectl(&["get", "hpa", "-n", ns, "-o", "json"]).await {
+        Ok(raw) => serde_json::from_str::<Value>(&raw)
+            .map(|list| parse_hpas(&list))
+            .unwrap_or_default(),
+        Err(e) => {
+            warn!(error = %e, "workload resources: HPA objects were unreadable this round");
+            Vec::new()
+        }
+    };
+    let hpa_by_target: HashMap<(String, String), HpaSpec> = hpas
+        .into_iter()
+        .map(|hpa| (hpa.target_key(), hpa))
+        .collect();
+
     let pods: Value =
         serde_json::from_str(&kubectl(&["get", "pods", "-n", ns, "-o", "json"]).await?)
             .map_err(|e| format!("pods: {e}"))?;
@@ -2407,6 +2849,7 @@ pub async fn round(
 
     // 把这一拍的用量按 Pod 归属喂进窗口。
     let mut fed = 0usize;
+    let mut hpa_cpu_totals: HashMap<String, u64> = HashMap::new();
     for pod in pods
         .get("items")
         .and_then(Value::as_array)
@@ -2464,11 +2907,31 @@ pub async fn round(
         let Some(containers) = usage.get(pod_name) else {
             continue;
         };
+        if let Some(index) = by_name.get(&workload) {
+            if workloads[*index].replica_policy == Some(ReplicaPolicy::Hpa) {
+                let total: u64 = containers
+                    .values()
+                    .map(|sample| sample.cpu_millicores)
+                    .sum();
+                *hpa_cpu_totals.entry(workload.clone()).or_default() += total;
+            }
+        }
         for (container, sample) in containers {
             let key = format!("{kind}/{workload}/{container}");
             window.push(&key, Sample { at: now, ..*sample }, now);
             fed += 1;
         }
+    }
+    for (workload, total) in hpa_cpu_totals {
+        window.push(
+            &hpa_cpu_window_key(&workload),
+            Sample {
+                at: now,
+                cpu_millicores: total,
+                memory_bytes: 0,
+            },
+            now,
+        );
     }
     window.prune(now);
 
@@ -2562,6 +3025,100 @@ pub async fn round(
                     // 一副副本都没答上话：把现值按种子发布，写回留给下一拍。拿
                     // 「没人答」当「没人用」会把执行面缩到一副，而队可能正排着。
                     None => readings.observe_replicas(&workload.name, declared, SOURCE_SEED),
+                }
+            }
+            // HPA 是这套副本数的唯一写者。回路只改 HPA 的三个边界，并把
+            // status 里的目标转发到读数面；没有 HPA 或没有指标时保持 seed，
+            // 不改 Deployment。
+            Some(ReplicaPolicy::Hpa) => {
+                readings.note_replicas_evaluated(&workload.name);
+                readings.note_hpa_evaluated(&workload.name);
+                if let Some(hpa) =
+                    hpa_by_target.get(&(workload.kind.clone(), workload.name.clone()))
+                {
+                    let ready_sites = ready_site_count(&nodes);
+                    let min = hpa_min_replicas(ready_nodes, ready_sites, workload.site_floor);
+                    let min_value = min.unwrap_or(hpa.min_replicas.max(MIN_REPLICAS));
+                    let target = hpa.target_cpu_utilization_percent.unwrap_or(0);
+                    let request_cpu: u64 = workload
+                        .containers
+                        .iter()
+                        .filter_map(|container| {
+                            container
+                                .declared
+                                .and_then(|declared| declared.cpu_request_millicores)
+                        })
+                        .sum();
+                    let peak = window.peak_cpu(&hpa_cpu_window_key(&workload.name));
+                    let derived_max = peak.and_then(|peak| {
+                        hpa_max_replicas(peak, request_cpu, target, min_value)
+                    });
+                    let max_value = derived_max.unwrap_or(hpa.max_replicas.max(min_value));
+                    readings.observe_hpa(
+                        &workload.name,
+                        HpaBounds {
+                            min_replicas: min_value,
+                            max_replicas: max_value,
+                            target_cpu_utilization_percent: target,
+                        },
+                        if min.is_some() {
+                            SOURCE_DERIVED
+                        } else {
+                            SOURCE_SEED
+                        },
+                        if derived_max.is_some() {
+                            SOURCE_DERIVED
+                        } else {
+                            SOURCE_SEED
+                        },
+                        SOURCE_SEED,
+                        hpa.desired_replicas,
+                        hpa.scaling_active,
+                    );
+                    match hpa.desired_replicas {
+                        Some(desired) => {
+                            readings.observe_replicas(&workload.name, desired, SOURCE_DERIVED);
+                        }
+                        None => {
+                            readings.observe_replicas(&workload.name, min_value, SOURCE_SEED);
+                        }
+                    }
+                    // min 是结构下限，不依赖用量样本：只要数得出 Ready 节点，
+                    // 就把它写下去。max 没有派生答案时保留现值（并抬到不低于
+                    // min），用 seed 发布；这是结构约束，不是容量猜测。
+                    if min.is_some() && target > 0 {
+                        let bounds = HpaBounds {
+                            min_replicas: min_value,
+                            max_replicas: max_value,
+                            target_cpu_utilization_percent: target,
+                        };
+                        if let Some(body) = hpa_patch_body(hpa, &bounds) {
+                            let body = body.to_string();
+                            match kubectl(&[
+                                "patch",
+                                "hpa",
+                                &hpa.name,
+                                "-n",
+                                ns,
+                                "--type",
+                                "merge",
+                                "-p",
+                                &body,
+                            ])
+                            .await
+                            {
+                                Ok(_) => patched += 1,
+                                Err(e) => warn!(
+                                    workload = %workload.name,
+                                    error = %e,
+                                    "workload resources: the HPA bounds patch was refused; the object keeps its current bounds"
+                                ),
+                            }
+                        }
+                    }
+                } else {
+                    let seed = workload.replicas.unwrap_or(MIN_REPLICAS).max(MIN_REPLICAS);
+                    readings.observe_replicas(&workload.name, seed, SOURCE_SEED);
                 }
             }
             None => {}
@@ -3847,8 +4404,9 @@ mod tests {
         assert_eq!(memory_quantity(1024 * 1024 * 1024), "1Gi");
     }
 
-    /// 标记上的词决定哪条律：`topology` 读节点，`queue` 读每副副本的队，没有标记
-    /// 就是没有律。写错了词不会响亮失败，只会让那个对象不动——所以两个词都在这里。
+    /// 标记上的词决定哪条律：`topology` 读节点，`queue` 读每副副本的队，`hpa`
+    /// 把副本写权交给 HPA；没有标记就是没有律。写错了词不会响亮失败，只会让那个
+    /// 对象不动——所以三个词都在这里。
     #[test]
     fn the_replica_policy_annotation_names_the_law() {
         let policy = |annotation: &str| {
@@ -3875,7 +4433,142 @@ mod tests {
             Some(ReplicaPolicy::Topology)
         );
         assert_eq!(policy(REPLICA_POLICY_QUEUE), Some(ReplicaPolicy::Queue));
+        assert_eq!(policy(REPLICA_POLICY_HPA), Some(ReplicaPolicy::Hpa));
         assert_eq!(policy("something-else"), None);
+    }
+
+    // proves: gateway.replicas
+    // proves: securityGateway.replicas
+    /// HPA 的 min 是 fixed 结构下限：0 个 Ready 节点没有答案，1 到 9 个都是 1 副。
+    /// 把节点数换掉答案不变；抬到 2 必须由中断读数导出，而不是拓扑自己拍。
+    #[test]
+    fn an_hpa_min_stays_at_the_structural_floor() {
+        assert_eq!(hpa_min_replicas(0, 0, false), None);
+        assert_eq!(hpa_min_replicas(1, 1, false), Some(1));
+        assert_eq!(hpa_min_replicas(2, 2, false), Some(1));
+        assert_eq!(hpa_min_replicas(9, 9, false), Some(1));
+    }
+
+    /// 站点 floor 是结构下限，不是容量评分：Ready 站点比失败域多时，HPA 的
+    /// min 必须抬到站点数，不能因为节点只有两台就把第三个站点去掉。
+    #[test]
+    fn an_hpa_min_covers_the_site_floor() {
+        assert_eq!(hpa_min_replicas(2, 3, true), Some(3));
+        assert_eq!(hpa_min_replicas(2, 3, false), Some(1));
+        assert_eq!(hpa_min_replicas(1, 0, true), Some(1));
+    }
+
+    /// 延迟曲线有拐点时，目标取拐点前最后一个稳定桶；曲线没有离开基线时没有
+    /// 拐点，调用方继续用 seed。换一段曲线，答案必须跟着换。
+    #[test]
+    fn an_hpa_target_follows_the_latency_inflection() {
+        let knee = [(20, 100), (40, 105), (60, 110), (80, 200)];
+        assert_eq!(hpa_target_from_latency_curve(&knee), Some(60));
+        let flat = [(20, 100), (40, 105), (60, 110), (80, 115)];
+        assert_eq!(hpa_target_from_latency_curve(&flat), None);
+        assert_eq!(hpa_target_from_latency_curve(&[(20, 100)]), None);
+    }
+
+    /// max 是“窗口峰值 ÷ 每副本在目标利用率下的容量 × 共用余量”。需求翻倍、
+    /// 请求变大、目标利用率变化，结果都必须跟着变；min 是下界，不是 cap。
+    #[test]
+    fn an_hpa_max_follows_peak_demand_over_per_replica_capacity() {
+        let one = hpa_max_replicas(700, 1000, 70, 1);
+        let two = hpa_max_replicas(1400, 1000, 70, 1);
+        assert_eq!(one, Some(2));
+        assert_eq!(two, Some(3));
+        assert_ne!(one, two);
+        assert_eq!(hpa_max_replicas(1400, 2000, 70, 1), Some(2));
+        assert_eq!(hpa_max_replicas(1400, 1000, 50, 1), Some(4));
+        assert_eq!(hpa_max_replicas(10, 1000, 70, 3), Some(3));
+        assert_eq!(hpa_max_replicas(1400, 0, 70, 1), None);
+        assert_eq!(hpa_max_replicas(1400, 1000, 0, 1), None);
+    }
+
+    /// HPA patch 只写 HPA 的 spec；Deployment 的 `spec/replicas` 不出现在
+    /// 这份请求体里。这就是“一对象一个写者”的可证伪边界。
+    #[test]
+    fn the_hpa_owns_replicas_while_the_loop_owns_bounds() {
+        let list = json!({
+            "items": [{
+                "kind": "HorizontalPodAutoscaler",
+                "metadata": {"name": "cogneva"},
+                "spec": {
+                    "scaleTargetRef": {"kind": "Deployment", "name": "cogneva"},
+                    "minReplicas": 1,
+                    "maxReplicas": 1,
+                    "metrics": [{
+                        "type": "Resource",
+                        "resource": {"name": "cpu", "target": {"type": "Utilization", "averageUtilization": 70}}
+                    }]
+                },
+                "status": {
+                    "desiredReplicas": 2,
+                    "conditions": [{"type": "ScalingActive", "status": "True"}]
+                }
+            }]
+        });
+        let hpa = parse_hpas(&list).pop().expect("HPA parses");
+        assert_eq!(hpa.desired_replicas, Some(2));
+        assert_eq!(hpa.scaling_active, Some(true));
+        let body = hpa_patch_body(
+            &hpa,
+            &HpaBounds {
+                min_replicas: 2,
+                max_replicas: 4,
+                target_cpu_utilization_percent: 70,
+            },
+        )
+        .expect("bounds move");
+        assert_eq!(body.pointer("/spec/minReplicas"), Some(&json!(2)));
+        assert_eq!(body.pointer("/spec/maxReplicas"), Some(&json!(4)));
+        assert!(body.pointer("/spec/replicas").is_none());
+    }
+
+    /// 边界没动时 patch 为空，拍子仍在走：求值计数每拍加一。`gateway.replicas`
+    /// 与 `securityGateway.replicas` 的 beat 证据读的就是这条计数。
+    #[test]
+    fn the_hpa_beat_counts_even_when_the_bounds_do_not_move() {
+        let list = json!({
+            "items": [{
+                "kind": "HorizontalPodAutoscaler",
+                "metadata": {"name": "cogneva"},
+                "spec": {
+                    "scaleTargetRef": {"kind": "Deployment", "name": "cogneva"},
+                    "minReplicas": 1,
+                    "maxReplicas": 1,
+                    "metrics": [{
+                        "type": "Resource",
+                        "resource": {"name": "cpu", "target": {"type": "Utilization", "averageUtilization": 70}}
+                    }]
+                }
+            }]
+        });
+        let hpa = parse_hpas(&list).pop().expect("HPA parses");
+        let same = HpaBounds {
+            min_replicas: 1,
+            max_replicas: 1,
+            target_cpu_utilization_percent: 70,
+        };
+        let readings = WorkloadResourcesReadings::new();
+        for expected in 1..=3 {
+            readings.note_hpa_evaluated("gateway");
+            assert_eq!(
+                hpa_patch_body(&hpa, &same),
+                None,
+                "the bounds stand still, so no patch is emitted"
+            );
+            readings.observe_hpa(
+                "gateway",
+                same,
+                SOURCE_DERIVED,
+                SOURCE_DERIVED,
+                SOURCE_SEED,
+                None,
+                None,
+            );
+            assert_eq!(readings.hpa_evaluations("gateway"), expected);
+        }
     }
 
     fn workload(kind: &str, name: &str) -> WorkloadSpec {

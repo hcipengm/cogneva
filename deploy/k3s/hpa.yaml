@@ -1,0 +1,56 @@
+# 网关副本数的两个 HPA。Deployment 不再声明 spec.replicas；安装时的
+# min/max 是 bootstrap seed，运行期由 workload_resources 用 Ready 失败域与
+# 实测峰值重写。这里与 chart 的 k3s-single 渲染逐字段对齐。
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: cogneva
+  namespace: cogneva
+  labels:
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/component: gateway
+  annotations:
+    cogneva.io/replica-policy: hpa
+    cogneva.io/hpa-bounds-policy: topology-peak-capacity
+    cogneva.io/hpa-target-policy: protocol-seed
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: cogneva
+  minReplicas: 1
+  maxReplicas: 1
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: cogneva-security-gateway
+  namespace: cogneva
+  labels:
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/component: security-gateway
+  annotations:
+    cogneva.io/replica-policy: hpa
+    cogneva.io/hpa-bounds-policy: topology-peak-capacity
+    cogneva.io/hpa-target-policy: protocol-seed
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: cogneva-security-gateway
+  minReplicas: 1
+  maxReplicas: 1
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

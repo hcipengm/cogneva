@@ -639,6 +639,7 @@ const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("job", "batch", "jobs"),
     ("cronjob", "batch", "cronjobs"),
     ("replicaset", "apps", "replicasets"),
+    ("hpa", "autoscaling", "horizontalpodautoscalers"),
     ("networkpolicy", "networking.k8s.io", "networkpolicies"),
     ("ingress", "networking.k8s.io", "ingresses"),
 ];
