@@ -250,6 +250,11 @@ pub fn apply_claim_ceiling(
 /// `claim_slots` 会一直报进程启动时的那个数，而许可早已换成另一个——这正是这个
 /// 数被写死时没人看得见它的原因。
 ///
+/// `site` 是本站那一份额度：窗口付得起几条，与这台容器装得下几条，取小的
+/// （[`crate::lane_memory::site_share_ceiling`]）。多站时每个站在自己的容器里各算
+/// 一份，若只按窗口放，N 个站各开满同一条窗口就是把一份额度花了 N 遍；`None`
+/// 与「量不到」同义，此时窗口那一侧说了算。
+///
 /// 拍子与认领循环同一个 [`CLAIM_INTERVAL`]：上限的输入是池子对「一道活多贵」的
 /// 实测，那个测量在任务结束时就已在状态里，一拍一次足够它跟到下一拍；更密的轮询
 /// 买的只是同一个读数。
@@ -258,6 +263,7 @@ pub fn spawn_claim_window_bound(
     slots: Arc<tokio::sync::Semaphore>,
     seed: usize,
     source: Arc<dyn cog_core::LlmPoolStatusSource>,
+    site: Option<Arc<dyn crate::lane_memory::SiteCapacity>>,
     shutdown: ShutdownSignal,
 ) {
     if streams.is_empty() {
@@ -273,6 +279,7 @@ pub fn spawn_claim_window_bound(
             let slots = Arc::clone(&slots);
             let streams = streams.clone();
             let source = Arc::clone(&source);
+            let site = site.clone();
             // `capacity` 是真正发给信号量的许可条数；`seed` 是还没量到窗口时的
             // 起点。缩界时两者可以不相等：在跑的许可要等它们自己释放才收得回来。
             let mut capacity = seed;
@@ -306,6 +313,10 @@ pub fn spawn_claim_window_bound(
                     let in_flight = capacity
                         .saturating_sub(slots.available_permits())
                         .min(capacity);
+                    // 本站那一份：容器装得下几条。量不到（`None`）就只听窗口的，
+                    // 不把一次读失败折成零条。
+                    let site_ceiling = site.as_ref().and_then(|s| s.ceiling(in_flight));
+                    let ceiling = crate::lane_memory::site_share_ceiling(ceiling, site_ceiling);
                     if in_flight >= capacity {
                         ran_full = true;
                     }
@@ -322,10 +333,11 @@ pub fn spawn_claim_window_bound(
                             from = capacity,
                             to = applied,
                             ceiling,
+                            site_ceiling = ?site_ceiling,
                             allowance_tokens = status.pace.allowance_tokens,
                             spent_tokens = status.pace.spent_tokens,
                             reserve_tokens = status.pace.reserve_tokens,
-                            "claim bound moved with the pool's token window"
+                            "claim bound moved with the pool's token window and this site's share"
                         );
                         capacity = applied;
                     }
@@ -610,11 +622,19 @@ impl TaskExecutorRouter {
                     .filter(|stream| **stream != stop_the_line && **stream != local)
                     .cloned()
                     .collect();
+                // 本站容量那一份读数：这个进程所在的容器此刻装得下几条。读不到
+                // （没有上限、还不是容器）时这条循环只听窗口的，与之前一致。
+                let site: Arc<dyn crate::lane_memory::SiteCapacity> =
+                    Arc::new(crate::lane_memory::CgroupSiteCapacity::new(
+                        std::path::PathBuf::from(crate::lane_memory::CGROUP_ROOT),
+                        std::path::PathBuf::from(crate::lane_memory::PROC_SELF_CGROUP),
+                    ));
                 spawn_claim_window_bound(
                     ordinary,
                     claim_slots.clone(),
                     claim_concurrency,
                     pool_source,
+                    Some(site),
                     shutdown.clone(),
                 );
             }
@@ -3276,6 +3296,98 @@ mod claim_concurrency_tests {
             ),
             4.0,
             "each beat that evaluated the law is one count, whether or not the target moved"
+        );
+    }
+
+    /// 普通车道的界是「窗口付得起几条」与「本站装得下几条」里小的那个。
+    ///
+    /// 三拍判三件事：站点的容量读数量不到时，窗口那一侧的界原样生效（量不到不是
+    /// 零）；读数说 2 条时许可只剩 2 条；读数改说 1 条时许可跟着变成 1 条。最后一拍
+    /// 就是这条判据的「换输入 ⇒ 值跟着变」——把站点那一侧写成常量，这一拍不会动。
+    #[tokio::test(start_paused = true)]
+    async fn the_ordinary_lane_keeps_only_the_site_share_of_the_window() {
+        struct FixedPool(cog_core::LlmPoolStatus);
+        #[async_trait]
+        impl cog_core::LlmPoolStatusSource for FixedPool {
+            async fn status(&self) -> Option<cog_core::LlmPoolStatus> {
+                Some(self.0.clone())
+            }
+        }
+        /// 这一拍本站装得下几条；`Mutex<Option<usize>>` 让用例中途改读数。
+        struct Scripted(std::sync::Mutex<Option<usize>>);
+        impl crate::lane_memory::SiteCapacity for Scripted {
+            fn ceiling(&self, _in_flight: usize) -> Option<usize> {
+                *self.0.lock().expect("scripted ceiling")
+            }
+        }
+
+        let status = cog_core::LlmPoolStatus {
+            pace: cog_core::LlmWindowPace {
+                measured_upstreams: 1,
+                allowance_tokens: 500,
+                spent_tokens: 0,
+                // 五条活的价格都付得起。
+                reserve_tokens: 100,
+                ..cog_core::LlmWindowPace::default()
+            },
+            ..cog_core::LlmPoolStatus::default()
+        };
+        let stream = "ready:site-share:ordinary".to_string();
+        let observer = crate::observable::claim_slots_observable();
+        let slots = Arc::new(tokio::sync::Semaphore::new(4));
+        observer.register(&stream, slots.clone(), 4, crate::observable::SOURCE_DERIVED);
+        let site = Arc::new(Scripted(std::sync::Mutex::new(None)));
+        let shutdown = ShutdownSignal::new();
+        spawn_claim_window_bound(
+            vec![stream.clone()],
+            slots.clone(),
+            4,
+            Arc::new(FixedPool(status)),
+            Some(site.clone()),
+            shutdown.clone(),
+        );
+
+        // 第一拍：站点量不到 ⇒ 窗口的五条说了算，界停在四。
+        tokio::time::advance(CLAIM_INTERVAL).await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            slots.available_permits(),
+            4,
+            "站点那一侧量不到时，界应当留给窗口，而不是折成零条或一条"
+        );
+
+        // 第二拍：站点说装得下两条 ⇒ 界降到两条，读数跟着降。
+        *site.0.lock().expect("scripted ceiling") = Some(2);
+        tokio::time::advance(CLAIM_INTERVAL).await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            slots.available_permits(),
+            2,
+            "窗口付得起五条而本站只装得下两条时，许可应当是两条"
+        );
+        let metrics = observer.collect_metrics("D8").await.expect("metrics");
+        let observed = metrics
+            .iter()
+            .find(|m| {
+                m.name == crate::observable::TASK_ROUTER_CLAIM_SLOTS_METRIC
+                    && m.labels.get(crate::LABEL_STREAM).map(String::as_str)
+                        == Some(stream.as_str())
+            })
+            .map(|m| m.value);
+        assert_eq!(
+            observed,
+            Some(2.0),
+            "读数面必须跟着许可走，否则报出去的是启动时的那个数"
+        );
+
+        // 第三拍：站点改口说一条 ⇒ 界跟着降到一条。
+        *site.0.lock().expect("scripted ceiling") = Some(1);
+        tokio::time::advance(CLAIM_INTERVAL).await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            slots.available_permits(),
+            1,
+            "站点读数变了界却没跟着变：这一份界又被写死了"
         );
     }
 

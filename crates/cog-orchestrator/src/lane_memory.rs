@@ -269,6 +269,68 @@ pub fn derive_ceiling(limit: u64, footprint: &Footprint) -> usize {
     ((headroom / per_task) as usize).max(1)
 }
 
+/// 这一拍本站那一份认领额度：窗口付得起几条，与这台容器装得下几条，取小的。
+///
+/// 两条界量的是两件事：窗口是「上游还付得起几条」，容器是「本站装得下几条」。多站
+/// 时每个站在自己的容器里各算这一份——只按窗口放，N 个站各开满同一条窗口，合起来
+/// 就是把一份额度花了 N 遍；只按容器放，则在窗口已经付不起的时候还在往里塞。
+///
+/// 容器那一侧量不到时返回窗口：量不到不是零，把它折成零等于用一次读失败停掉整条
+/// 车道。这一格比 [`derive_ceiling`] 松：那里必须给个数（本地车道没有第二条界），
+/// 这里窗口那一侧已经有答案，所以不拿「至少一条」去替它做主。
+pub fn site_share_ceiling(window_ceiling: usize, site_ceiling: Option<usize>) -> usize {
+    match site_ceiling {
+        Some(site) => window_ceiling.min(site),
+        None => window_ceiling,
+    }
+}
+
+/// 本站这一拍还装得下几条在跑的活；`None` = 这一拍量不到，不是零。
+///
+/// 收 `in_flight` 而不是让实现自己数：一条任务按几条摊，只有拿着许可的那一侧数得准
+/// （见 [`Footprint::per_task_bytes`] 用同一口径摊价格）。
+pub trait SiteCapacity: Send + Sync {
+    fn ceiling(&self, in_flight: usize) -> Option<usize>;
+}
+
+/// 容器读数那一份：每次问都把 cgroup 读一遍，再按 [`derive_ceiling`] 算。
+///
+/// 与本地车道那条循环只差一格：这一条在「还没量到价格」时给 `None`，不是 1——
+/// 窗口那一侧已经把界给出来了，把「还没量到」折成 1 会让普通车道在进程刚起来、
+/// 一条任务都没跑过时被压到 1。
+pub struct CgroupSiteCapacity {
+    root: PathBuf,
+    proc_file: PathBuf,
+    footprint: std::sync::Mutex<Footprint>,
+}
+
+impl CgroupSiteCapacity {
+    pub fn new(root: PathBuf, proc_file: PathBuf) -> Self {
+        Self {
+            root,
+            proc_file,
+            footprint: std::sync::Mutex::new(Footprint::default()),
+        }
+    }
+}
+
+impl SiteCapacity for CgroupSiteCapacity {
+    fn ceiling(&self, in_flight: usize) -> Option<usize> {
+        let limit = read_memory_max_from(&self.root, &self.proc_file)?;
+        let current = read_memory_current_from(&self.root, &self.proc_file)?;
+        // 读数坏了不该把车道一起带走：这一格记的是计数器，最坏只是少一拍的账。
+        let mut footprint = self
+            .footprint
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        footprint.observe(current, in_flight, Instant::now());
+        if footprint.per_task_bytes().is_none() {
+            return None;
+        }
+        Some(derive_ceiling(limit, &footprint))
+    }
+}
+
 /// 这一拍该不该往上爬一格。
 ///
 /// 只有一条证据算数：**这个界被真的用满过，而且用满的那一拍仍在容器上限之下**。
@@ -743,5 +805,44 @@ mod tests {
         let proc_file = root.path().join("proc-self-cgroup");
         std::fs::write(&proc_file, "12:memory:/docker/abc\n").expect("proc");
         assert_eq!(read_memory_max_from(root.path(), &proc_file), None);
+    }
+
+    /// 站点那一份是两条界里小的那个；量不到时留给窗口，不是零。
+    ///
+    /// 后一格是这一条判据的一半：把「量不到」折成 0 就等于用一次读失败停掉整条
+    /// 车道，把「量不到」折成 1 则让进程刚起来时被压到一条。
+    #[test]
+    fn the_site_share_is_the_smaller_side_and_absence_leaves_the_window() {
+        assert_eq!(site_share_ceiling(5, Some(2)), 2);
+        assert_eq!(site_share_ceiling(2, Some(5)), 2);
+        assert_eq!(site_share_ceiling(5, None), 5);
+        assert_eq!(site_share_ceiling(0, Some(3)), 0);
+    }
+
+    /// 容器读数那一份跟着 `memory.max` 走，而且在还没量到价格之前不开口。
+    ///
+    /// 三拍：空载样本落进来时没有价格 ⇒ `None`（窗口说了算）；一条任务跑过一拍
+    /// 之后有价格 ⇒ 给出 1；把上限抬到三倍 ⇒ 给出 3。最后一格就是导出那一半的
+    /// 「换输入 ⇒ 值跟着变」。
+    #[test]
+    fn the_site_reading_moves_with_the_container_limit() {
+        let dir = fixture(&[
+            (MEMORY_MAX_FILE, "17179869184\n"),
+            (MEMORY_CURRENT_FILE, "3221225472\n"),
+        ]);
+        let proc_file = dir.path().join("proc-self-cgroup");
+        let capacity = CgroupSiteCapacity::new(dir.path().to_path_buf(), proc_file);
+
+        // 空载那一拍：还没有一条任务的价钱，"量不到"不是"零条"。
+        assert_eq!(capacity.ceiling(0), None);
+        assert_eq!(capacity.ceiling(1), None, "只有一个空载样本时仍然没有价格");
+
+        // 一条任务跑过一拍（占用抬到 15 GiB）⇒ 价格 12 GiB，16 GiB 里装得下一条。
+        std::fs::write(dir.path().join(MEMORY_CURRENT_FILE), "16106127360\n").expect("busy");
+        assert_eq!(capacity.ceiling(1), Some(1));
+
+        // 上限抬到三倍 ⇒ 同一个足迹下装得下三条。
+        std::fs::write(dir.path().join(MEMORY_MAX_FILE), "51539607552\n").expect("raise");
+        assert_eq!(capacity.ceiling(1), Some(3));
     }
 }
