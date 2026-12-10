@@ -2121,7 +2121,7 @@ pub fn ready_site_count(nodes: &Value) -> usize {
         let site = node
             .pointer("/metadata/labels")
             .and_then(Value::as_object)
-            .and_then(|labels| labels.get("cogneva.site"))
+            .and_then(|labels| labels.get(crate::capacity_vector::NODE_SITE_LABEL))
             .and_then(Value::as_str)
             .filter(|site| !site.is_empty());
         if let Some(site) = site {

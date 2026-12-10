@@ -39,11 +39,13 @@ const INTERVAL_ENV: &str = "COGNEVA_CAPACITY_VECTOR_INTERVAL_SECS";
 /// the speed of a scheduling decision, not at the speed of a scrape, and the
 /// vector is published from a snapshot rather than accumulated, so a slower
 /// tick loses no event.
+// cap: fixed — the loop is a snapshot reader; a slower tick loses no event and the
+// reason the value is not derived is that capacity has no rate to fit it to.
 const DEFAULT_INTERVAL_SECS: u64 = 60;
 
 /// The label that names a site. Placement decisions are made per site, never
 /// per hostname: a hostname changes when a machine is replaced, a site does not.
-pub const SITE_LABEL: &str = "cogneva.site";
+pub const NODE_SITE_LABEL: &str = "cogneva.site";
 
 pub const CAPACITY_CPU_MILLICORES: &str = "cogneva_site_capacity_cpu_millicores";
 pub const CAPACITY_MEMORY_BYTES: &str = "cogneva_site_capacity_memory_bytes";
@@ -108,7 +110,10 @@ impl CapacityVector {
         let mut out = Vec::new();
         let mut push = |name: &str, value: Option<u64>| {
             if let Some(value) = value {
-                out.push(RawMetric::new(name, value as f64).with_label("site", self.site.clone()));
+                out.push(
+                    RawMetric::new(name, value as f64)
+                        .with_label(crate::LABEL_SITE, self.site.clone()),
+                );
             }
         };
         push(
@@ -220,7 +225,7 @@ pub fn parse_bytes(raw: &str) -> Option<u64> {
 
 fn site_of(node: &Value) -> Option<String> {
     node.pointer("/metadata/labels")
-        .and_then(|labels| labels.get(SITE_LABEL))
+        .and_then(|labels| labels.get(NODE_SITE_LABEL))
         .and_then(Value::as_str)
         .filter(|site| !site.is_empty())
         .map(str::to_string)
@@ -574,6 +579,7 @@ pub fn spawn_capacity_vector_loop(
                 loop {
                     beat.beat();
                     tokio::select! {
+                        // select-sleep: pace — 取消的是等待本身，一拍做的是发布一份快照。
                         _ = ticker.tick() => {}
                         _ = shutdown.wait() => break,
                     }

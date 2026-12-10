@@ -60,6 +60,25 @@ pub fn statements(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The relation name after `CREATE TABLE` / `ALTER TABLE`, with an optional schema
+/// qualifier removed.
+///
+/// A schema-qualified name is still one table: `ALTER TABLE public.entries ...` must
+/// produce `entries`, not a table named `public`. The census compares relation names
+/// against the DDL, so reading the schema as the table invents a table nobody created
+/// and hides the one the statement really names.
+fn relation_name(rest: &str) -> String {
+    let raw: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.' || *c == '"')
+        .collect();
+    raw.rsplit('.')
+        .next()
+        .unwrap_or("")
+        .trim_matches('"')
+        .to_string()
+}
+
 /// 一份 DDL/源码文本里的 `CREATE TABLE` 与它们的列名。
 ///
 /// 口径是声明点：迁移的 `.up.sql`（重放时建表）与 store 自己的 `CREATE TABLE IF
@@ -92,10 +111,7 @@ pub fn tables_in(text: &str) -> BTreeMap<String, BTreeSet<String>> {
                 // `ALTER TABLE IF EXISTS <name>`：不剥掉这两个词，表名会被读成 `if`，
                 // 于是普查里多出一张不存在的表、真表那一列的来路也丢了。
                 let rest = rest.strip_prefix("if exists ").unwrap_or(rest);
-                let name: String = rest
-                    .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                    .collect();
+                let name = relation_name(rest);
                 if let Some(add) = lower.find(" add column ") {
                     let tail = &lower[add + " add column ".len()..];
                     let tail = tail.strip_prefix("if not exists ").unwrap_or(tail);
@@ -111,10 +127,7 @@ pub fn tables_in(text: &str) -> BTreeMap<String, BTreeSet<String>> {
             for opening in ["create table if not exists ", "create table "] {
                 if let Some(at) = lower.find(opening) {
                     let rest = &lower[at + opening.len()..];
-                    let name: String = rest
-                        .chars()
-                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                        .collect();
+                    let name = relation_name(rest);
                     if !name.is_empty() {
                         out.entry(name.clone()).or_default();
                         in_table = Some(name);
