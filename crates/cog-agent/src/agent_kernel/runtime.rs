@@ -1807,10 +1807,19 @@ impl AgentRuntime {
     fn actor_label(&self) -> String {
         self.actor_label.clone().unwrap_or_else(|| {
             let id = self.config.agent_id.trim();
+            let role_label = format!("agent:{}", self.config.role);
             if id.is_empty() {
-                format!("agent:{}", self.config.role)
+                return role_label;
+            }
+            let by_id = format!("agent:{id}");
+            // 名字读的是「谁」；这件活的身份另有 `x-cogneva-task` 那一格。一个不像人、
+            // 又长过网关上限的 id（`squad:<任务>-<角色>` 就是这种）如果照抄上去，这一跑
+            // 的**每一次**调用都会被网关拒付，而组件本身是健康的——2026-12-10 现网：
+            // 平台自己的修 CI 循环就这么一次也开不起来。装不下就署名角色，活归任务头。
+            if by_id.len() > cog_core::ACTOR_LABEL_MAX_BYTES {
+                role_label
             } else {
-                format!("agent:{id}")
+                by_id
             }
         })
     }
@@ -4861,6 +4870,42 @@ mod ledger_identity_tests {
 
     /// 一次运行的身份与它归属的任务是两件事，账要记在后者上。
     ///
+    /// 署名读的是「谁」，而网关只收短名字：装不下就署角色，不整跑被拒付。
+    ///
+    /// 2026-12-10 现网：squad 的 agent id 是 `squad:<任务>-<角色>`，拼成
+    /// `agent:squad:…` 超过网关的 32 字节上限，平台自己的修 CI 循环每一次调用都
+    /// 被 HTTP 400 拒掉，一次也开不起来。这条用例钉两个方向：短的人名照旧、
+    /// 长到装不下的退到角色；退出后的值一定在上限之内。
+    #[test]
+    fn an_actor_label_that_cannot_fit_is_the_role_not_the_whole_task_id() {
+        let (tx, _rx) = mpsc::channel(1);
+        let person = AgentRuntime::new(
+            RuntimeConfig {
+                agent_id: "E0412".into(),
+                role: cog_core::roles::PLANNER.into(),
+                ..Default::default()
+            },
+            tx,
+        );
+        assert_eq!(person.actor_label(), "agent:E0412");
+
+        let (tx, _rx) = mpsc::channel(1);
+        let squad = AgentRuntime::new(
+            RuntimeConfig {
+                agent_id: "squad:ci-red-de5455970bd9-2026-12-10-h1796872174-fix-r4-planner".into(),
+                role: cog_core::roles::PLANNER.into(),
+                ..Default::default()
+            },
+            tx,
+        );
+        let label = squad.actor_label();
+        assert_eq!(
+            label, "agent:planner",
+            "装不下的署名没有退回角色：这一跑的每一次调用都会被网关按「不在闭集里」拒付"
+        );
+        assert!(label.len() <= cog_core::ACTOR_LABEL_MAX_BYTES);
+    }
+
     /// 2026-10-26 的现场：账本里 13.7 万条带 id 的用量全是 `ralph-pipeline-*`，
     /// 与任务图 3831 个 id 交集为 0，于是挣值的实际成本恒为 0、计划预算那道闸
     /// 永远「读不到花销」而放行。这条用例把两个身份的优先级钉在这里：有归属
