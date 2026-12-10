@@ -1544,6 +1544,28 @@ enum IntentOutcome {
 /// The id is deterministic, so reading the task store first is what makes
 /// repeats across ticks and pod restarts idempotent — the orchestrator's
 /// self-evolution routing raises on a duplicate id instead of skipping it.
+/// 一条信号派活前先落到达事实。写不进去返回 `None`：那一行照常派，只是没有
+/// 可追的到达——谱系普查会点名，而不是被猜一个上游。
+async fn record_arrival(
+    writer: Option<&Arc<dyn cog_core::EventStore>>,
+    source: &str,
+    text: &str,
+) -> Option<String> {
+    let writer = writer?;
+    let event_id = writer.next_event_id();
+    let row = cog_core::IntentRow::new(source, source, "", text, None);
+    match writer
+        .append(cog_core::intent_received_event(&row, &event_id))
+        .await
+    {
+        Ok(()) => Some(event_id),
+        Err(e) => {
+            warn!(error = %e, "the signal arrived but its arrival fact did not land");
+            None
+        }
+    }
+}
+
 async fn submit_intent(
     orch: &Arc<dyn OrchestratorControl>,
     task_id: String,
@@ -1551,6 +1573,23 @@ async fn submit_intent(
     goal: String,
     detail: serde_json::Value,
     may_redrive: bool,
+) -> IntentOutcome {
+    submit_intent_with_arrival(orch, task_id, task_kind, goal, detail, may_redrive, None).await
+}
+
+/// 同一个提交口，另外把「这件事因哪一条到达而来」钉进任务输入。
+///
+/// `task_defined` 的因果由存储从 `input.intent_id` 取（见
+/// `scripts/db-generation-lineage-census.py`）；没有到达 id 的调用走上面那个壳，
+/// 不编造上游。
+async fn submit_intent_with_arrival(
+    orch: &Arc<dyn OrchestratorControl>,
+    task_id: String,
+    task_kind: &str,
+    goal: String,
+    detail: serde_json::Value,
+    may_redrive: bool,
+    intent_id: Option<&str>,
 ) -> IntentOutcome {
     // Submitting without this read is what the idempotence exists to prevent:
     // if the store still holds the row, the submission raises on the duplicate
@@ -1605,6 +1644,9 @@ async fn submit_intent(
                     (cog_core::INPUT_SIGNAL): detail,
                 }),
             );
+            if let Some(intent) = intent_id {
+                task.input["intent_id"] = serde_json::json!(intent);
+            }
             // The same defect the change ledger's handover had: the goal path
             // mints one id per submission when the task carries none, and this
             // watcher submits one task at a time, so every signal became a
@@ -1776,7 +1818,16 @@ async fn tick(
         if config.alert_channel_enabled {
             if let Some(source) = alert_source {
                 take_alerts_in(
-                    orch, config, source, &tasks, &mut state, &mut dirty, now, readings, false,
+                    orch,
+                    config,
+                    source,
+                    intent_writer,
+                    &tasks,
+                    &mut state,
+                    &mut dirty,
+                    now,
+                    readings,
+                    false,
                 )
                 .await;
             }
@@ -1832,7 +1883,8 @@ async fn tick(
             config.failure_window_secs,
             sample_ids.join(", ")
         );
-        let outcome = submit_intent(
+        let arrival = record_arrival(intent_writer, "signal-watcher", &goal).await;
+        let outcome = submit_intent_with_arrival(
             orch,
             format!("self-signal-failure-{hash}"),
             SIGNAL_TASK_TYPE,
@@ -1845,6 +1897,7 @@ async fn tick(
                 "sample_task_ids": sample_ids,
             }),
             true,
+            arrival.as_deref(),
         )
         .await;
         report_outcome(&mut state, &key, outcome, now, readings);
@@ -1867,7 +1920,8 @@ async fn tick(
                  tasks pending/scheduled (DLQ: {dlq}). Determine why tasks are not \
                  draining and fix the bottleneck."
             );
-            let outcome = submit_intent(
+            let arrival = record_arrival(intent_writer, "signal-watcher", &goal).await;
+            let outcome = submit_intent_with_arrival(
                 orch,
                 "self-signal-backlog".to_string(),
                 SIGNAL_TASK_TYPE,
@@ -1879,6 +1933,7 @@ async fn tick(
                     "threshold": config.backlog_threshold,
                 }),
                 true,
+                arrival.as_deref(),
             )
             .await;
             report_outcome(&mut state, &key, outcome, now, readings);
@@ -1903,7 +1958,8 @@ async fn tick(
                         description."
                 .to_string();
             let period = now.format("%Y%m%d").to_string();
-            let outcome = submit_intent(
+            let arrival = record_arrival(intent_writer, "signal-watcher", &goal).await;
+            let outcome = submit_intent_with_arrival(
                 orch,
                 key.clone(),
                 SELF_AUDIT_SIGNAL_KIND,
@@ -1913,6 +1969,7 @@ async fn tick(
                     "period": period,
                 }),
                 true,
+                arrival.as_deref(),
             )
             .await;
             // 节拍只在审计任务确实在手时才推进：提交没落地就撤销本轮，
@@ -1930,7 +1987,16 @@ async fn tick(
     if config.alert_channel_enabled {
         if let Some(source) = alert_source {
             take_alerts_in(
-                orch, config, source, &tasks, &mut state, &mut dirty, now, readings, true,
+                orch,
+                config,
+                source,
+                intent_writer,
+                &tasks,
+                &mut state,
+                &mut dirty,
+                now,
+                readings,
+                true,
             )
             .await;
         }
@@ -2031,13 +2097,15 @@ async fn tick(
                             continue;
                         }
                         let (goal, detail) = taste_intent(intent);
-                        let outcome = submit_intent(
+                        let arrival = record_arrival(intent_writer, "signal-watcher", &goal).await;
+                        let outcome = submit_intent_with_arrival(
                             orch,
                             task_id.clone(),
                             SIGNAL_TASK_TYPE,
                             goal,
                             detail,
                             true,
+                            arrival.as_deref(),
                         )
                         .await;
                         // Only a submission that reached the task layer gets a
@@ -2174,6 +2242,7 @@ async fn take_alerts_in(
     orch: &Arc<dyn OrchestratorControl>,
     config: &SignalWatcherConfig,
     source: &Arc<dyn cog_core::ActiveAlertSource>,
+    intent_writer: Option<&Arc<dyn cog_core::EventStore>>,
     tasks: &[Task],
     state: &mut SignalGuardState,
     dirty: &mut bool,
@@ -2232,13 +2301,16 @@ async fn take_alerts_in(
         let key = alert_signal_key(&alert.dedup_key);
         *dirty = true;
         let (goal, detail) = alert_intent(alert, config.alert_label_max_chars);
-        let outcome = submit_intent(
+        // 到达先落事实，再派活：这条告警是这一行活的来处。
+        let arrival = record_arrival(intent_writer, "signal-watcher", &goal).await;
+        let outcome = submit_intent_with_arrival(
             orch,
             alert_task_id(&alert.dedup_key),
             SIGNAL_TASK_TYPE,
             goal,
             detail,
             may_redrive,
+            arrival.as_deref(),
         )
         .await;
         // The report clock belongs to this function's state, so the account is
@@ -3039,6 +3111,7 @@ mod tests {
             &orch,
             &config,
             &source,
+            None,
             &[],
             &mut state,
             &mut dirty,
@@ -3102,6 +3175,7 @@ mod tests {
             &orch,
             &config,
             &source,
+            None,
             &[cleared],
             &mut state,
             &mut dirty,
@@ -3142,6 +3216,7 @@ mod tests {
             &orch,
             &config,
             &source,
+            None,
             &[live],
             &mut state,
             &mut dirty,
@@ -3183,6 +3258,7 @@ mod tests {
             &orch,
             &config,
             &source,
+            None,
             &[stranger],
             &mut state,
             &mut dirty,
@@ -3226,6 +3302,7 @@ mod tests {
             &orch,
             &config,
             &source,
+            None,
             &rows,
             &mut state,
             &mut dirty,
