@@ -514,13 +514,11 @@ pub async fn record_placement(server: &str, site: &str, iface: &str, subnet: &st
     let Some(peer) = local_peer_id() else {
         return false;
     };
-    let query = format!(
-        "peer={}&site={}&iface={}&subnet={}",
-        percent_encode(&peer),
-        percent_encode(site),
-        percent_encode(iface),
-        percent_encode(subnet)
-    );
+    // Plain query values: every field is a hostname, a site word, an interface
+    // name or a CIDR, and the admitter validates each against its own charset.
+    // Percent-encoding the CIDR's `/` produced `%2F`, which the admitter does
+    // not decode -- a placement that never landed and a node with no site.
+    let query = format!("peer={peer}&site={site}&iface={iface}&subnet={subnet}");
     let mut hosts = Vec::new();
     if let Some((host, _)) = host_port(server) {
         hosts.push(host);
