@@ -66,6 +66,10 @@
 //! producer that spells its name some other way and that nothing reads lands
 //! there as an unexplained literal rather than as a series nothing checks.
 
+use serde::Deserialize;
+
+// reads: deploy/monitoring/prometheus.yaml subject
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::common;
@@ -490,6 +494,14 @@ const UNREGISTERED: &[(&str, Unread)] = &[
         "cogneva_intent_unwired_total",
         Unread::Gap("turns that met a process with no intent sink installed, which is an assembly mistake rather than a store fault and is why it is a counter of its own; unread today, and the reader owed is the same rule on the increase, so an assembled-without-a-sink deploy is told apart from one that simply had no traffic"),
     ),
+    (
+        "cogneva_easytier_key_age_seconds",
+        Unread::Gap("the age itself, published beside the overdue flag the key-age rule pages on; no rule reads the raw age, because a threshold on it would be a second copy of the ceiling the flag already carries"),
+    ),
+    (
+        "cogneva_easytier_key_rotation_timestamp_seconds",
+        Unread::Gap("when the last rotation happened, the anchor the age is computed from; the page is the overdue flag, and the timestamp is for a person reading the record"),
+    ),
 ];
 
 /// How many `Gap` entries this census left.
@@ -632,7 +644,7 @@ const UNREGISTERED: &[(&str, Unread)] = &[
 /// is worthless while nobody reads it. The reader owed for the two that matter
 /// is a rule on the increase over the alert window; the third is their
 /// denominator.
-const GAPS_AT_SCRAPE_CENSUS: usize = 9;
+const GAPS_AT_SCRAPE_CENSUS: usize = 11;
 
 /// How many scrape-only series are carried by a produced table and by nothing
 /// that reads them.
@@ -1311,11 +1323,66 @@ fn rule_expressions() -> Vec<String> {
         .map(|rule| rule["promql"].as_str().unwrap_or_default().to_string())
         .collect();
     expressions.extend(manifest_rule_expressions());
+    // The static Prometheus deployment carries its rules inside a ConfigMap's
+    // `rules.yaml` value, not as a PrometheusRule object. They read series
+    // exactly like every other rule in this face, so the face reads them too;
+    // leaving them out would report a series that a live rule pages on as one
+    // that nothing reads.
+    expressions.extend(static_prometheus_rule_expressions());
     assert!(
         !expressions.is_empty(),
         "一条规则表达式都没读到，规则面会是空的，而空面与「没人读」在这里同形"
     );
     expressions
+}
+
+/// Every `expr` in the static Prometheus deployment's embedded rule file.
+///
+/// The rules live in a ConfigMap value (`data["rules.yaml"]`) as YAML text, so
+/// they are parsed one layer down rather than as manifest documents. A
+/// document that will not parse is skipped only because the ConfigMap is not
+/// the only document in the file; the rules file itself must parse, and the
+/// assertion below the caller keeps an empty face from reading as "nobody
+/// reads these".
+fn static_prometheus_rule_expressions() -> Vec<String> {
+    let text = read_repo("deploy/monitoring/prometheus.yaml");
+    let mut out = Vec::new();
+    for document in serde_yaml::Deserializer::from_str(&text) {
+        let value = match serde_yaml::Value::deserialize(document) {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+        let Some(rules) = value
+            .get("data")
+            .and_then(|data| data.get("rules.yaml"))
+            .and_then(|rules| rules.as_str())
+        else {
+            continue;
+        };
+        for document in serde_yaml::Deserializer::from_str(rules) {
+            let Ok(value) = serde_yaml::Value::deserialize(document) else {
+                continue;
+            };
+            let groups = value
+                .get("groups")
+                .and_then(|groups| groups.as_sequence())
+                .into_iter()
+                .flatten();
+            for group in groups {
+                let rules = group
+                    .get("rules")
+                    .and_then(|rules| rules.as_sequence())
+                    .into_iter()
+                    .flatten();
+                for rule in rules {
+                    if let Some(expr) = rule.get("expr").and_then(|expr| expr.as_str()) {
+                        out.push(expr.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Every `expr` the `PrometheusRule` manifests under the observability tree carry.

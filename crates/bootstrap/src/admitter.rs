@@ -21,6 +21,8 @@
 //! 等于把「谁已经在群里」这个判断丢掉，已有节点会被重复接纳。
 
 // file-axis: one-axis — 触发: `from_env` 读出的同一份配置；接纳端点与发现应答同一个进程、同生共死
+use cog_core::contract::net::CONTENT_TYPE_JSON;
+use cog_core::contract::observability::METRICS_PATH;
 use std::collections::HashSet;
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -36,7 +38,6 @@ pub use crate::discovery::ADMISSION_PORT;
 /// 一次请求头的读取上限。接纳请求只有一行请求行，给到 KiB 级足够，
 /// 同时把「一直不发完头部」的连接挡在内存之外。
 // cap: fixed — HTTP 请求行的结构上限，不是可调容量
-// keep: 删掉这个界：HTTP 请求行的结构上限，不是可调容量
 const MAX_REQUEST_BYTES: usize = 8 * 1024;
 
 /// 一个连接的读超时。
@@ -212,13 +213,10 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
-    // 同一份拼写只在契约里出现一次：这里读它，重写一遍就等于第二个会说谎的声明。
-    const JSON_CONTENT_TYPE: &'static str = cog_core::contract::net::CONTENT_TYPE_JSON;
-
     fn json(status: u16, body: serde_json::Value) -> Self {
         Self {
             status,
-            content_type: Self::JSON_CONTENT_TYPE,
+            content_type: CONTENT_TYPE_JSON,
             body: body.to_string(),
         }
     }
@@ -739,7 +737,7 @@ async fn serve_connection(mut stream: tokio::net::TcpStream, config: &Config) {
             200,
             key_age_body(&key_age_status(config), config.key_max_age_seconds),
         ),
-        ("GET", cog_core::contract::observability::METRICS_PATH) => HttpResponse::text(
+        ("GET", METRICS_PATH) => HttpResponse::text(
             200,
             PROMETHEUS_CONTENT_TYPE,
             key_metrics_text(&key_age_status(config)),
