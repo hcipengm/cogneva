@@ -446,6 +446,39 @@ pub fn local_peer_id() -> Option<String> {
 /// admitter, and the fix must not be a per-machine environment variable --
 /// that is the parameter the zero-parameter join exists to remove.
 fn overlay_hostname() -> Option<String> {
+    local_hostname_from_peer_list(&easytier_peer_table()?)
+}
+
+/// The device and address this machine's overlay identity lives on.
+///
+/// A blank machine's first interface is the cloud NIC, and letting K3s pick it
+/// registers the node -- and its pod subnet -- on a network the cluster cannot
+/// reach. The overlay's own table names the address; `ip` names the device
+/// that carries it. Both are read, neither is configured.
+pub fn overlay_identity() -> Option<(String, String)> {
+    let address = local_address_from_peer_list(&easytier_peer_table()?)?;
+    let out = std::process::Command::new("ip")
+        .args(["-o", "-4", "addr", "show"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        if !line.contains(&format!("inet {address}/")) {
+            continue;
+        }
+        // "2: tun0    inet 10.126.126.5/24 scope global tun0\..."
+        let device = line.split_whitespace().nth(1)?.trim_end_matches(':');
+        if !device.is_empty() {
+            return Some((device.to_string(), address));
+        }
+    }
+    None
+}
+
+fn easytier_peer_table() -> Option<String> {
     let out = std::process::Command::new("easytier-cli")
         .args(["peer", "list"])
         .output()
@@ -453,7 +486,22 @@ fn overlay_hostname() -> Option<String> {
     if !out.status.success() {
         return None;
     }
-    local_hostname_from_peer_list(&String::from_utf8_lossy(&out.stdout))
+    Some(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// The address on the peer table's `Local` row, without its prefix length.
+fn local_address_from_peer_list(list_output: &str) -> Option<String> {
+    for line in list_output.lines() {
+        let fields: Vec<&str> = line.split('|').map(str::trim).collect();
+        if fields.len() < 4 || fields[3] != "Local" {
+            continue;
+        }
+        let address = fields[1].split('/').next().unwrap_or_default();
+        if !address.is_empty() {
+            return Some(address.to_string());
+        }
+    }
+    None
 }
 
 /// The hostname on the peer table's `Local` row.
@@ -852,5 +900,22 @@ mod tests {
             Some("uata2".to_string())
         );
         assert_eq!(local_hostname_from_peer_list(""), None);
+    }
+
+    /// The address on the same row is the machine's overlay address, without
+    /// the prefix length `ip` would need.
+    #[test]
+    fn the_local_row_carries_the_overlay_address() {
+        let table = "\
+| ipv4            | hostname | cost  | lat(ms) |
+|-----------------|----------|-------|---------|
+| 10.126.126.5/24 | uata2    | Local | -       |
+| 10.126.126.4/24 | node1    | p2p   | 13.62   |
+";
+        assert_eq!(
+            local_address_from_peer_list(table),
+            Some("10.126.126.5".to_string())
+        );
+        assert_eq!(local_address_from_peer_list(""), None);
     }
 }
