@@ -17,6 +17,7 @@
 #   5. 没有任何工作负载挂到数据目录 -> 红（空不是绿）；
 #   6. 判词表登记了「不随包」的卷，备份没挂 -> 绿（判词是合法出处）；
 #   7. 判词表登记了「不随包」、备份又挂了 -> 红（两个出处打架）。
+#   8. 判词挂在 profile 而不是全局 values -> 绿（多站独有的卷按 profile 登记）。
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -174,4 +175,35 @@ YAML
 out="$(run_gate)" && fail "登记与挂载打架应当红，实际绿：${out}"
 grep -q "cogneva-data-pvc" <<<"${out}" || fail "红时没有点名打架的卷：${out}"
 
-echo "backup-coverage: 7 个用例全绿"
+# 8) 判词挂在 profile 上：多站独有的缓存卷不写进全局表（那会改 k3s-single
+#    的覆盖哈希），而是挂在 k3s-multi profile；门必须像遍历 profile 那样读它。
+mirror
+cat > "${work}/root/deploy/rendered/k3s-single/app.yaml" <<'YAML'
+kind: Deployment
+metadata: {name: demo}
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          volumeMounts:
+            - {name: v, mountPath: /var/lib/cogneva-data}
+            - {name: c, mountPath: /cache}
+      volumes:
+        - {name: v, persistentVolumeClaim: {claimName: cogneva-data-pvc}}
+        - {name: c, persistentVolumeClaim: {claimName: cache-pvc}}
+YAML
+out="$(run_gate)" && fail "profile 判词缺席时应当红，实际绿：${out}"
+grep -q "cache-pvc" <<<"${out}" || fail "红时没有点名缺判词的卷：${out}"
+mkdir -p "${work}/root/deploy/helm/cogneva/profiles"
+cat > "${work}/root/deploy/helm/cogneva/profiles/k3s-single.yaml" <<'YAML'
+backup:
+  coverage:
+    notCarried:
+      cache-pvc:
+        carriedBy: discardable
+YAML
+out="$(run_gate)" || fail "profile 里登记了判词应当绿，实际红：${out}"
+grep -q "cache-pvc" <<<"${out}" || fail "绿时没有报出 profile 判词面：${out}"
+
+echo "backup-coverage: 8 个用例全绿"
