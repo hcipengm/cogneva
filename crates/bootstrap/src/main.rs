@@ -1153,12 +1153,12 @@ async fn join_cluster() -> Result<()> {
     let name_env = discovery::local_peer_id()
         .map(|id| format!(" K3S_NODE_NAME={id}"))
         .unwrap_or_default();
-    let install_env = format!("K3S_URL={server} K3S_TOKEN={token}{version_env}{name_env}");
+    let base_env = format!("K3S_URL={server} K3S_TOKEN={token}{version_env}{name_env}");
     // Joining runs the same installer as the server path, so it must also skip
     // the SELinux policy RPM when the kernel has no policy state. Without this
     // an OpenCloudOS peer passes admission and then fails inside the installer,
     // leaving the join unit to restart forever.
-    let install_env = k3s_install_environment(&install_env, selinux_disabled());
+    let install_env = k3s_install_environment(&base_env, selinux_disabled());
     let download = |url: &str| {
         format!(
             "curl -fsSL --connect-timeout 15 --speed-limit 1 --speed-time 60 --retry 2 -o /tmp/cogneva-k3s-install.sh {url}"
@@ -1182,11 +1182,7 @@ async fn join_cluster() -> Result<()> {
         run("sh", &["-c", &download(K3S_INSTALL_SH_CN)]).await?;
         using_cn_script = true;
     }
-    let mirrored = if using_cn_script {
-        format!("INSTALL_K3S_MIRROR=cn {install_env}")
-    } else {
-        install_env.clone()
-    };
+    let mirrored = k3s_join_install_environment(using_cn_script, &base_env, selinux_disabled());
     let installed = run(
         "sh",
         &["-c", &format!("{mirrored} sh /tmp/cogneva-k3s-install.sh")],
