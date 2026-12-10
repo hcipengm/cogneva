@@ -176,9 +176,19 @@ done
 note "第一次跑：没有账的格子一律真跑"
 
 # 追踪只用来量作用域：只在追踪下失败的格子，判词必须是**不带追踪**那一次的绿。
-[ "$(cell_verdict "${out1}" hates-tracer.test.sh)" = ok ] ||
-    fail "只在被追踪时失败的那一格被判成了 $(cell_verdict "${out1}" hates-tracer.test.sh)：追踪下的判词被当成判词了"
-note "追踪下不是绿的格子，判词取自不带追踪的那一次"
+#
+# 例外只有一种，而且是这台机器的事实：这一份夹具本身被外层更宽的门套着 strace 跑时
+# （`check-before-push.sh` 会给每一格套一次），外层那条追踪会跟着 fork 到夹具起的每一个
+# 子进程，于是「不带追踪重跑」这一跑也在追踪之下——这一格要判的那个世界在这里不存在。
+# 这时说「判不了」，不把它读成绿，也不把它读成红：红会在读数的外壳上，而它判的是字节。
+outer_tracer="$(sed -n 's/^TracerPid:[[:space:]]*//p' /proc/self/status 2>/dev/null)"
+if [ -n "${outer_tracer}" ] && [ "${outer_tracer}" != 0 ]; then
+    note "外层已有追踪：hates-tracer 那一格在本机判不了（判不了不是通过）"
+else
+    [ "$(cell_verdict "${out1}" hates-tracer.test.sh)" = ok ] ||
+        fail "只在被追踪时失败的那一格被判成了 $(cell_verdict "${out1}" hates-tracer.test.sh)：追踪下的判词被当成判词了"
+    note "追踪下不是绿的格子，判词取自不带追踪的那一次"
+fi
 
 # ---- 2. 树没动：每一格都沿用 ----
 out2="$(run_gate unchanged)"
