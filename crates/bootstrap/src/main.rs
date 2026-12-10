@@ -885,6 +885,56 @@ async fn annotate_this_node() {
     }
 }
 
+/// Point containerd at this site's pull-through cache when the installer named
+/// one.
+///
+/// A site with its own cache keeps the image host the manifests name
+/// (`COGNEVA_REGISTRY_MIRROR_HOST`) and points that host at the site's cache
+/// (`COGNEVA_REGISTRY_MIRROR_ENDPOINT`). Both come from the install face — the
+/// chart knows the host and the cache's NodePort — and a node whose site has no
+/// cache runs without them and pulls from the writer.
+///
+/// Called on both paths: a fresh join (after the agent config is written) and a
+/// repeat join of an already-joined node. The second call is the one that lets a
+/// site add a cache later without asking the operator to hand-edit
+/// registries.yaml.
+fn write_registry_mirror_from_env() {
+    let (Ok(host), Ok(endpoint)) = (
+        std::env::var("COGNEVA_REGISTRY_MIRROR_HOST"),
+        std::env::var("COGNEVA_REGISTRY_MIRROR_ENDPOINT"),
+    ) else {
+        return;
+    };
+    const PATH: &str = "/etc/rancher/k3s/registries.yaml";
+    // An absent file is the ordinary no-mirrors case (the CN-mirror block above
+    // only writes one when that path is in play); any other read error is a fact
+    // the operator has to see, not a reason to pretend the file was empty and
+    // overwrite whatever it holds.
+    let existing = match std::fs::read_to_string(PATH) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        Err(error) => {
+            warn!(
+                path = PATH,
+                %error,
+                "registries.yaml 读不出来，未改；镜像仍走原 host"
+            );
+            None
+        }
+    };
+    let Some(existing) = existing else { return };
+    match cogneva_bootstrap::merge_registry_mirror(&existing, &host, &endpoint) {
+        Some(merged) => match std::fs::write(PATH, merged) {
+            Ok(()) => info!(host, endpoint, "registries.yaml 已指向本站缓存"),
+            Err(error) => warn!(path = PATH, %error, "registries.yaml 写入失败；镜像仍走原 host"),
+        },
+        None => warn!(
+            path = PATH,
+            "registries.yaml 读不懂，未改；镜像仍走原 host（不是覆盖一份看不见的清单）"
+        ),
+    }
+}
+
 /// The `join` subcommand: add this machine to an existing K3s server as an
 /// agent.
 ///
@@ -944,6 +994,11 @@ async fn join_cluster() -> Result<()> {
             // 安装，不是这台机器在集群里的身份。
             annotate_this_node().await;
             report_placement(&server).await;
+            // 同一个理由也适用于 registries.yaml：站点缓存的 mirror 是这台机器
+            // 的放置事实，不是安装的一次性副产物。旧节点第一次入群时若没有本站
+            // cache，后来补建 cache 后再跑 join 就应该能补上 mirror，而不是因为
+            // “已经入群”永远停在 writer 的 NodePort 上。
+            write_registry_mirror_from_env();
             return Ok(());
         }
         std::fs::copy(K3S_CONFIG_PATH, format!("{K3S_CONFIG_PATH}.bak-join"))
@@ -974,44 +1029,7 @@ async fn join_cluster() -> Result<()> {
         std::fs::write("/etc/rancher/k3s/registries.yaml", k3s_registries_yaml())?;
         info!("已写 docker.io 镜像站配置 → /etc/rancher/k3s/registries.yaml");
     }
-    // A site with its own pull-through cache keeps the image host the manifests
-    // name and points containerd at the cache for it. Both halves come from the
-    // install face (the chart knows the host and the cache's NodePort); a node
-    // whose site has no cache runs without them and pulls from the writer.
-    if let (Ok(host), Ok(endpoint)) = (
-        std::env::var("COGNEVA_REGISTRY_MIRROR_HOST"),
-        std::env::var("COGNEVA_REGISTRY_MIRROR_ENDPOINT"),
-    ) {
-        const PATH: &str = "/etc/rancher/k3s/registries.yaml";
-        // An absent file is the ordinary no-mirrors case (the block above only
-        // writes one when a CN mirror is in play); any other read error is a
-        // fact the operator has to see, not a reason to pretend the file was
-        // empty and overwrite whatever it holds.
-        let existing = match std::fs::read_to_string(PATH) {
-            Ok(text) => Some(text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
-            Err(error) => {
-                warn!(
-                    path = PATH,
-                    %error,
-                    "registries.yaml 读不出来，未改；镜像仍走原 host"
-                );
-                None
-            }
-        };
-        if let Some(existing) = existing {
-            match cogneva_bootstrap::merge_registry_mirror(&existing, &host, &endpoint) {
-                Some(merged) => {
-                    std::fs::write(PATH, merged)?;
-                    info!(host, endpoint, "registries.yaml 已指向本站缓存");
-                }
-                None => warn!(
-                    path = PATH,
-                    "registries.yaml 读不懂，未改；镜像仍走原 host（不是覆盖一份看不见的清单）"
-                ),
-            }
-        }
-    }
+    write_registry_mirror_from_env();
 
     // The agent's version must match the server's. Join has no kubectl to ask
     // the server, so the caller passes it when it knows it; without it the
