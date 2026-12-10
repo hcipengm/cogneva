@@ -38,10 +38,15 @@ struct Scratch {
 
 impl Scratch {
     async fn new(pool: &PgPool) -> Self {
+        // 名字还要带一个进程内序号：时钟在这些机器上可能只走到毫秒，同一毫秒里
+        // 两个用例各建一张表会撞在 `pg_type` 的唯一索引上（2026-12-10 CI 实测：
+        // `duplicate key value violates unique constraint "pg_type_typname_nsp_index"`）。
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let name = format!(
-            "cog_obs_event_cap_test_{}_{}",
+            "cog_obs_event_cap_test_{}_{}_{}",
             std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            Utc::now().timestamp_nanos_opt().unwrap_or_default(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
         );
         sqlx::query(&format!(
             "CREATE TABLE {name} (
