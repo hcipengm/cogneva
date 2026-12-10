@@ -31,7 +31,13 @@ if ! "${BRIDGE[@]}" link show "$DEV" >/dev/null 2>&1; then
     exit 0
 fi
 
-nodes="$("${KUBECTL[@]}" get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.addresses[?(@.type=="InternalIP")].address}{"\n"}{end}')" || {
+# Name, InternalIP, and the VXLAN VTEP MAC flannel recorded on the node. The
+# MAC is what makes this robust to address drift: the FDB entry's destination
+# may already be an old overlay IP (a peer that was renumbered), so matching
+# the entry by its current destination -- the node's LAN address -- finds
+# nothing and the script would report "already points at its overlay IP" while
+# the entry actually pointed at a peer that no longer exists.
+nodes="$("${KUBECTL[@]}" get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.addresses[?(@.type=="InternalIP")].address}{" "}{.metadata.annotations.flannel\.alpha\.coreos\.com/backend-data}{"\n"}{end}')" || {
     echo "cannot read nodes; leaving the FDB as it is" >&2
     exit 0
 }
@@ -49,17 +55,30 @@ done < <("${EASYTIER_CLI[@]}" peer 2>/dev/null | awk -F'|' '
             print ip, host
     }')
 
+mac_of() { # <backend-data json> -> VtepMAC or empty
+    printf '%s\n' "$1" | sed -n 's/.*"VtepMAC":"\([^"]*\)".*/\1/p'
+}
+
 changed=0
-while read -r name ip; do
+while read -r name ip backend; do
     [ -n "${name:-}" ] && [ -n "${ip:-}" ] || continue
     ov="${overlay[$name]:-}"
     [ -n "$ov" ] && [ "$ov" != "$ip" ] || continue
-    while read -r mac; do
+    # The annotation's MAC first (survives destination drift); the destination
+    # lookup stays as a fallback for nodes whose annotation has not been
+    # written yet.
+    macs="$(mac_of "${backend:-}")"
+    if [ -z "$macs" ]; then
+        macs="$("${BRIDGE[@]}" fdb show dev "$DEV" | awk -v dst="$ip" '$2 == "dst" && $3 == dst { print $1 }')"
+    fi
+    for mac in $macs; do
         [ -n "${mac:-}" ] || continue
+        current="$("${BRIDGE[@]}" fdb show dev "$DEV" | awk -v m="$mac" '$1 == m && $2 == "dst" { print $3 }')"
+        [ "$current" = "$ov" ] && continue
         "${BRIDGE[@]}" fdb replace "$mac" dst "$ov" dev "$DEV" self permanent
         echo "flannel vtep: $name $ip -> $ov ($mac)"
         changed=1
-    done < <("${BRIDGE[@]}" fdb show dev "$DEV" | awk -v dst="$ip" '$2 == "dst" && $3 == dst { print $1 }')
+    done
 done <<< "$nodes"
 
 [ "$changed" -eq 1 ] || echo "flannel vtep: every remote node already points at its overlay IP"
