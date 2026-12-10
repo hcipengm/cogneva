@@ -176,8 +176,11 @@ for path in sorted(glob.glob(os.path.join(target, "*.yaml"))):
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(replaced)
 PYEOF
-  bash "${gate}" "${mutated}" > "${work}/mutated-${profile}.out" 2>&1 \
-    || fail "the gate is red on the mutated ${profile}"
+  if ! bash "${gate}" "${mutated}" > "${work}/mutated-${profile}.out" 2>&1; then
+    # 红在这里等于「压低一个它读得到的数也让它红」——读的人需要门上那三行原文才
+    # 分得清是变异没落地、还是门因为别的数（投影与清单对不上）拒了。
+    fail "the gate is red on the mutated ${profile}: $(tail -5 "${work}/mutated-${profile}.out" | tr '\n' ' ')"
+  fi
   read -r _ mutated_together < <(read_cpu "${work}/mutated-${profile}.out")
   [ $(( mutated_together - alone )) -eq 500 ] \
     || fail "${profile}: moving the declared limit to 0.5 cores moved the reading to ${mutated_together}m from ${alone}m, not by 500m"
