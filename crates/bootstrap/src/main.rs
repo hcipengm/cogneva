@@ -148,7 +148,6 @@ fn requested_distro() -> Distro {
 /// 要求工作节点 SSH 免密可达），不过则告警并**自动回落 K3s**，元启动不中断。
 /// K3s 路径维持现状（内存 <2GB 或单节点 → 单节点，否则多节点）。
 async fn decide_provision(hw: &Hardware) -> ProvisionDecision {
-    let workers = cluster_nodes_env();
     let k3s_multi = hw.mem_total_mb >= 2048 && hw.nodes > 1;
     let fallback = |reason: String| {
         warn!("{reason}：自动回落 K3s 供给");
@@ -172,15 +171,10 @@ async fn decide_provision(hw: &Hardware) -> ProvisionDecision {
                     hw.mem_total_mb
                 ));
             }
-            for w in &workers {
-                if !kubespray::node_ssh_reachable(w).await {
-                    return fallback(format!("kubespray 工作节点 {w} SSH 免密不可达"));
-                }
-            }
             info!("资源门禁通过：使用 kubespray 新建标准 Kubernetes");
             ProvisionDecision {
                 distro: Distro::Kubespray,
-                multi: !workers.is_empty(),
+                multi: false,
                 fallback_reason: None,
             }
         }
@@ -233,9 +227,10 @@ struct IntentConfig {
     hardware: Hardware,
 }
 
-/// 节点数探测：env COGNEVA_NODES 显式覆盖优先；集群已存在时按预期最终数
-/// （现有节点 + 声明但未入群的 agent）；无集群但已声明 COGNEVA_CLUSTER_NODES
-/// 时按 server+agents 预期数；否则默认 1。
+/// 节点数探测：env COGNEVA_NODES 显式覆盖优先；否则读集群自己的 node 列表。
+///
+/// 没有集群时是 1——一台刚装好的机器就是它自己的全部，别的节点会自己加入。
+/// 这里没有、也不该有第二份节点清单：`kubectl get nodes` 是唯一事实源。
 async fn probe_nodes() -> usize {
     if let Ok(v) = std::env::var("COGNEVA_NODES") {
         if let Ok(n) = v.parse::<usize>() {
@@ -258,24 +253,11 @@ async fn probe_nodes() -> usize {
                 .filter(|l| !l.trim().is_empty())
                 .count();
             if n >= 1 {
-                // 分支决策看的是"预期最终节点数"：现有节点 + 声明但尚未
-                // 入群的 agent。只看现有数会把"已有多节点声明"错判成单节点
-                // K3s 分支，agent 永远装不上（2026-08-04 实测抓到）
-                let existing = cluster_internal_ips().await;
-                let new_agents = cluster_nodes_env()
-                    .iter()
-                    .filter(|t| !existing.iter().any(|ip| ip == &target_host(t)))
-                    .count();
-                return n + new_agents;
+                return n;
             }
         }
     }
-    let declared = cluster_nodes_env().len();
-    if declared > 0 {
-        1 + declared
-    } else {
-        1
-    }
+    1
 }
 
 /// The host's total memory in MiB, or 0 when `/proc/meminfo` cannot be read.
@@ -723,6 +705,135 @@ async fn install_admitter_unit() -> Result<()> {
     Ok(())
 }
 
+/// Let the declaration of a directory-backed claim grow.
+///
+/// K3s creates its default `local-path` class without online expansion. A claim
+/// on it can therefore never have its request raised, and the volume-capacity
+/// loop -- which learns the shortfall from `cogneva_data_volume_used_bytes` --
+/// has no way to say it: the API refuses the patch. Turning the flag on opens
+/// that path; the growth itself is the host grower's job, which extends the LV
+/// under the mount to the size the declaration now names.
+///
+/// Best-effort: a cluster without this class (standard Kubernetes, or a K3s
+/// whose default class was renamed) has its own storage decision, and a warning
+/// names what could not be turned on rather than failing an install over it.
+async fn ensure_default_local_class_expands() {
+    // K3s's packaged class name; not a topology fact we are choosing.
+    const CLASS: &str = "local-path";
+    let out = Command::new("kubectl")
+        .args([
+            "patch",
+            "storageclass",
+            CLASS,
+            "--type=merge",
+            "-p",
+            "{\"allowVolumeExpansion\":true}",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .await;
+    match out {
+        Ok(o) if o.status.success() => info!(class = CLASS, "默认本地存储类已允许在线扩容"),
+        Ok(o) => warn!(
+            class = CLASS,
+            error = %String::from_utf8_lossy(&o.stderr).trim(),
+            "默认本地存储类不能在线扩容：声明无法从用量抬高，卷只能停在当前大小"
+        ),
+        Err(e) => warn!(class = CLASS, error = %e, "无法执行 kubectl patch storageclass"),
+    }
+}
+
+/// Record the placement facts discovery used to place this node.
+///
+/// Three annotations, each a reading: `cogneva.site` is the role the node holds
+/// (control-plane nodes are servers, the rest are workers), `cogneva.io/iface`
+/// is the local interface that carries the address the apiserver registered,
+/// and `cogneva.io/subnet` is that address's own network. Nothing here is a
+/// declaration -- a node with several interfaces registers exactly one of them,
+/// and this names the same one from the machine's own table rather than a list
+/// somebody kept.
+///
+/// Best-effort on purpose: a node that has just joined may need a moment before
+/// its kubeconfig answers, and a missing annotation is a reading that has not
+/// landed yet, not a reason to fail the join.
+async fn annotate_this_node() {
+    const KUBECONFIG: &str = "/etc/rancher/k3s/k3s.yaml";
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if host.is_empty() {
+        warn!("读不到主机名，跳过站点注解");
+        return;
+    }
+    let jsonpath =
+        "jsonpath={.status.addresses[?(@.type==\"InternalIP\")].address}{\"\\n\"}{.metadata.labels.node-role\\.kubernetes\\.io/control-plane}";
+    let out = Command::new("kubectl")
+        .args(["get", "node", &host, "-o", jsonpath])
+        .env("KUBECONFIG", KUBECONFIG)
+        .stdin(Stdio::null())
+        .output()
+        .await;
+    let Ok(out) = out else {
+        warn!("kubectl 不可用，跳过站点注解");
+        return;
+    };
+    if !out.status.success() {
+        warn!("读不到本节点的地址/角色，跳过站点注解");
+        return;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines();
+    let ip = lines.next().unwrap_or("").trim();
+    let control_plane = lines.next().unwrap_or("").trim() == "true";
+    if ip.is_empty() {
+        warn!("本节点没有 InternalIP，跳过站点注解");
+        return;
+    }
+    let out = Command::new("ip")
+        .args(["-o", "-4", "addr", "show"])
+        .stdin(Stdio::null())
+        .output()
+        .await;
+    let Ok(out) = out else {
+        warn!("读不到本机接口表，跳过站点注解");
+        return;
+    };
+    let interfaces =
+        cogneva_bootstrap::parse_ipv4_interfaces(&String::from_utf8_lossy(&out.stdout));
+    let Some((site, iface, subnet)) =
+        cogneva_bootstrap::node_placement_annotations(&interfaces, ip, control_plane)
+    else {
+        warn!(ip, "本机接口表里没有这个地址，跳过站点注解");
+        return;
+    };
+    let out = Command::new("kubectl")
+        .args([
+            "annotate",
+            "node",
+            &host,
+            "--overwrite",
+            &format!("cogneva.site={site}"),
+            &format!("cogneva.io/iface={iface}"),
+            &format!("cogneva.io/subnet={subnet}"),
+        ])
+        .env("KUBECONFIG", KUBECONFIG)
+        .stdin(Stdio::null())
+        .output()
+        .await;
+    match out {
+        Ok(o) if o.status.success() => info!(
+            site,
+            iface, subnet, "站点注解已写入（site/iface/subnet 来自本机读数）"
+        ),
+        Ok(o) => warn!(
+            error = %String::from_utf8_lossy(&o.stderr).trim(),
+            "站点注解写入失败"
+        ),
+        Err(e) => warn!(error = %e, "站点注解写入失败"),
+    }
+}
+
 /// The `join` subcommand: add this machine to an existing K3s server as an
 /// agent.
 ///
@@ -764,6 +875,9 @@ async fn join_cluster() -> Result<()> {
             .unwrap_or(false);
         if discovery::join_already_done(Some(&existing), &server, active) {
             info!("已在 {server} 的集群中（k3s-agent active），跳过");
+            // 已经入群的节点再跑一次，正是把缺失的站点注解补上的时刻：跳过的是
+            // 安装，不是这台机器在集群里的身份。
+            annotate_this_node().await;
             return Ok(());
         }
         std::fs::copy(K3S_CONFIG_PATH, format!("{K3S_CONFIG_PATH}.bak-join"))
@@ -829,6 +943,7 @@ async fn join_cluster() -> Result<()> {
     )
     .await?;
     info!("agent 安装完成，已加入 {server}");
+    annotate_this_node().await;
     Ok(())
 }
 
@@ -1401,7 +1516,7 @@ fn home_dir(home_env: Option<&str>) -> Option<PathBuf> {
 /// CN 模式预置 K3s containerd 镜像站配置。K3s 系统镜像（coredns /
 /// local-path-provisioner / pause 等）全走 docker.io，CN 空白机直连必爬
 /// （2026-08-05 嵌套回归实测：coredns 23MB 镜像直连拉 10 分钟）。
-/// 必须在 k3s 首次启动前写入；agent 侧由 install_k3s_agents 远程预置同一文件。
+/// 必须在 k3s 首次启动前写入；加入的 agent 由它自己的 join 路径预置同一文件。
 /// endpoint 多列几家，containerd 按序自动回退，单站故障不阻塞装机。
 fn write_k3s_registries_cn() -> Result<()> {
     std::fs::create_dir_all("/etc/rancher/k3s")?;
@@ -1410,272 +1525,27 @@ fn write_k3s_registries_cn() -> Result<()> {
     Ok(())
 }
 
-/// 多节点声明：COGNEVA_CLUSTER_NODES="user@ip[:port],user@ip2,..."。
-/// 要求本机到各目标 SSH 免密可达（key 认证）。
-fn cluster_nodes_env() -> Vec<String> {
-    std::env::var("COGNEVA_CLUSTER_NODES")
-        .unwrap_or_default()
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
-}
-
-/// 解析 SSH 目标："user@host:port" / "user@host" / "host:port" / "host"。
-fn parse_ssh_target(target: &str) -> (String, Option<String>) {
-    let (user_part, host_part) = match target.split_once('@') {
-        Some((u, h)) => (format!("{u}@"), h.to_string()),
-        None => (String::new(), target.to_string()),
-    };
-    match host_part.rsplit_once(':') {
-        Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) => {
-            (format!("{user_part}{h}"), Some(p.to_string()))
-        }
-        _ => (format!("{user_part}{host_part}"), None),
-    }
-}
-
-fn target_host(target: &str) -> String {
-    let (ssh, _) = parse_ssh_target(target);
-    ssh.rsplit('@').next().unwrap_or(&ssh).to_string()
-}
-
-async fn first_ipv4() -> String {
-    let out = Command::new("sh")
-        .args(["-c", "hostname -I 2>/dev/null | awk '{print $1}'"])
-        .stdin(Stdio::null())
-        .output()
-        .await;
-    out.ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "127.0.0.1".to_string())
-}
-
-async fn cluster_internal_ips() -> Vec<String> {
-    let out = Command::new("kubectl")
-        .args([
-            "get",
-            "nodes",
-            "-o",
-            "jsonpath={.items[*].status.addresses[?(@.type==\"InternalIP\")].address}",
-        ])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .await;
-    out.ok()
-        .filter(|o| o.status.success())
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .split_whitespace()
-                .map(|s| s.to_string())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// K3s 多节点供给：本机作 server，再经 SSH 给声明的工作节点推装 agent。
+/// K3s 多节点供给：本机先成为 server，其余节点经自发现加入。
 ///
-/// 这是 **K3s 发行版**的多节点路径。K3s 能一键多节点，是因为它替用户做完了
-/// 那一整套集群底座决策（内置 CNI、embedded etcd、local-path 存储、自管证书），
-/// 代价是它是裁剪过的单二进制发行版、不是上游标准 Kubernetes。
-///
-/// 要新建**上游标准 Kubernetes（即 K8s）**不走这里——那是 `kubespray::run_kubespray`：
-/// 跑 kubespray 官方容器镜像，由 Ansible 承载 etcd 拓扑 / CNI / PKI / kubeadm
-/// token / CRI 版本对齐这整套决策（见 `kubespray` 模块）。用户既有集群（K3s
-/// 或标准 K8s）则只复用、不重建。
-///
-/// 已有可用集群时仅补齐声明中缺失的 agent；无集群且无节点声明 → 失败前置。
+/// 这里没有目标列表，也没有到节点的 SSH：节点自己按发现阶梯找到 server 并以 agent
+/// 加入（admitter 的候选是「可信 peer − 已是 node」）。本函数只负责让这一台成为
+/// server；已有集群时什么都不做。
 async fn ensure_multi_node_cluster(hw: &Hardware) -> Result<()> {
-    let agents = cluster_nodes_env();
-    if !cluster_ready().await {
-        if agents.is_empty() {
-            bail!(
-                "K3s 多节点分支需要多节点集群：请用 COGNEVA_CLUSTER_NODES=user@ip[,user@ip2...] \
-                 声明工作节点（本机将作为 server，需 SSH 免密可达），或预先搭建集群"
-            );
-        }
-        install_k3s(hw).await?;
-    }
-    if agents.is_empty() {
-        info!("未声明 COGNEVA_CLUSTER_NODES，使用现有集群节点");
+    if cluster_ready().await {
         return Ok(());
     }
-    install_k3s_agents(&agents).await?;
-    wait_all_nodes_ready(1 + agents.len()).await
-}
-
-async fn install_k3s_agents(agents: &[String]) -> Result<()> {
-    let token = std::fs::read_to_string("/var/lib/rancher/k3s/server/node-token")
-        .context("读取 K3s server token 失败（本机不是 K3s server？多节点要求本机先成为 server）")?
-        .trim()
-        .to_string();
-    let server_url = match std::env::var("COGNEVA_K3S_URL") {
-        Ok(u) => u,
-        Err(_) => format!("https://{}:6443", first_ipv4().await),
-    };
-    /// 查询 server 端 k3s 版本（如 v1.35.5+k3s1），查不到返回 None。
-    async fn server_k3s_version() -> Option<String> {
-        let out = Command::new("kubectl")
-            .args(["version", "-o", "json"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .await
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-        v["serverVersion"]["gitVersion"]
-            .as_str()
-            .map(|s| s.to_string())
-    }
-    // agent 版本必须与 server 对齐：不钉版本安装脚本会拉最新 stable，
-    // kubelet 比 apiserver 新违反 K8s 版本偏移策略（2026-08-04 实测 agent
-    // 装上 v1.36.2 而 server 是 v1.35.5）
-    let version_env = match server_k3s_version().await {
-        Some(v) => format!(" INSTALL_K3S_VERSION={v}"),
-        None => String::new(),
-    };
-    // 远端也先落盘再执行：`curl | sh` 的管道左侧失败在目标机上不可见（无 pipefail
-    // 时退出码取右侧），下载超时会被表现成"脚本什么都没做"。K3S_URL/K3S_TOKEN
-    // 必须作为执行脚本时的环境变量传入——过去写成管道右侧的前缀，脚本收不到会装成
-    // 独立 server（脑裂），2026-08-04 嵌套实测抓到：目标机起了 k3s.service 而非
-    // k3s-agent。
-    let script_url = if cn_mirror() {
-        K3S_INSTALL_SH_CN
-    } else {
-        K3S_INSTALL_SH_INTL
-    };
-    let mirror_env = if cn_mirror() {
-        "INSTALL_K3S_MIRROR=cn "
-    } else {
-        ""
-    };
-    let k3s_env = format!("K3S_URL={server_url} K3S_TOKEN={token}{version_env}");
-    let download = format!(
-        "curl -fsSL --connect-timeout 15 --speed-limit 1 --speed-time 60 --retry 2 -o /tmp/cogneva-k3s-install.sh {script_url}"
-    );
-    let run_remote = format!("{mirror_env}{k3s_env} sh /tmp/cogneva-k3s-install.sh");
-    let prep = if cn_mirror() {
-        // agent 同样要在 k3s-agent 首启前预置 registries.yaml（pause 等系统镜像走 docker.io）
-        let reg = k3s_registries_yaml()
-            .replace('\n', "\\n")
-            .replace('"', "\\\"");
-        format!(
-            "mkdir -p /etc/rancher/k3s && printf '{reg}' > /etc/rancher/k3s/registries.yaml && "
-        )
-    } else {
-        String::new()
-    };
-    let existing_ips = cluster_internal_ips().await;
-    for target in agents {
-        let host = target_host(target);
-        if existing_ips.iter().any(|ip| ip == &host) {
-            info!("节点已在集群中，跳过: {target}");
-            continue;
-        }
-        info!("安装 K3s agent: {target}（加入 {server_url}）...");
-        let (ssh_target, port) = parse_ssh_target(target);
-        // 每个 agent 按**它自己的**读数推导，而不是照抄 server 的：内存与核数
-        // 逐节点不同，同一份数字会让小节点留得过多、大节点留得过少。
-        // 镜像库的年龄上限不依赖这台节点的读数，所以两条分支都写它：读不到内存
-        // 的节点照样该有个有界的镜像库。
-        let image_gc = image_gc_remote_write();
-        let remote = match remote_qos_config(&ssh_target, port.as_ref()).await {
-            Some(qos) => format!(
-                "{prep}{}{image_gc}{download} && {run_remote}",
-                qos_remote_write(&qos)
-            ),
-            None => {
-                warn!(
-                    "读不到 {target} 的内存 / 核数，该节点将不带内存预留与驱逐阈值启动：\
-                     装完后按它自己的读数写 {K3S_CONFIG_PATH} 并重启 K3s"
-                );
-                format!("{prep}{image_gc}{download} && {run_remote}")
-            }
-        };
-        let mut args = crate::kubespray::base_ssh_args();
-        if let Some(p) = port {
-            args.push("-p".into());
-            args.push(p);
-        }
-        args.push(ssh_target);
-        args.push(remote);
-        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-        run("ssh", &arg_refs)
-            .await
-            .with_context(|| format!("agent 安装失败 {target}（需要本机到目标的 SSH 免密可达）"))?;
-    }
+    install_k3s(hw).await?;
+    // 这一台先 Ready；其余节点自己加入，不等它们——人工清单已经没有了。
+    wait_all_nodes_ready(1).await?;
+    annotate_this_node().await;
     Ok(())
 }
 
-/// SSH into a node and return its stdout, in the same invocation shape the
-/// install path uses (same options, so a node reachable there is reachable
-/// here). None covers every way the probe can fail: the reading is optional.
-async fn ssh_capture(ssh_target: &str, port: Option<&String>, command: &str) -> Option<String> {
-    // 与装机路径同一批 ssh 选项：两处各写一遍时，「那里连得上」不再推出「这里连得上」。
-    let mut args = crate::kubespray::base_ssh_args();
-    if let Some(p) = port {
-        args.push("-p".into());
-        args.push(p.clone());
-    }
-    args.push(ssh_target.to_string());
-    args.push(command.to_string());
-    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    let out = Command::new("ssh")
-        .args(&arg_refs)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .await
-        .ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-/// The QoS config an agent should start with, rendered from that node's own
-/// memory and CPU count.
-async fn remote_qos_config(ssh_target: &str, port: Option<&String>) -> Option<String> {
-    // MemTotal is in kB; nproc is the CPU count the kubelet will see.
-    let out = ssh_capture(ssh_target, port, &cogneva_bootstrap::node_capacity_probe()).await?;
-    let readings = cogneva_bootstrap::parse_node_readings(&out)?;
-    Some(cogneva_bootstrap::k3s_qos_config_yaml(
-        &cogneva_bootstrap::node_qos(readings.mem_total_mb, readings.cpu_cores),
-    ))
-}
-
-/// Write the config on the node before K3s' first start, keeping whatever file
-/// is already there. A heredoc rather than printf: the thresholds carry `%`,
-/// which printf would read as a conversion and eat.
-fn qos_remote_write(yaml: &str) -> String {
-    format!(
-        "if [ ! -f {K3S_CONFIG_PATH} ]; then mkdir -p /etc/rancher/k3s && \
-         cat > {K3S_CONFIG_PATH} <<'COGNEVA_QOS'\n{yaml}COGNEVA_QOS\nfi && "
-    )
-}
-
-/// The same pre-start write as above for the image-store drop-in, and on the
-/// same terms: before the agent's first start, and never over an existing file.
-/// Separate from the QoS write because it does not depend on the node's
-/// readings -- a node whose memory could not be read still gets its store
-/// bounded.
-fn image_gc_remote_write() -> String {
-    let path = format!(
-        "{K3S_KUBELET_DROPIN_DIR}/{}",
-        cogneva_bootstrap::K3S_IMAGE_GC_DROPIN_FILE
-    );
-    let yaml = cogneva_bootstrap::k3s_kubelet_image_gc_dropin_yaml();
-    format!(
-        "if [ ! -f {path} ]; then mkdir -p {K3S_KUBELET_DROPIN_DIR} && \
-         cat > {path} <<'COGNEVA_IMAGE_GC'\n{yaml}COGNEVA_IMAGE_GC\nfi && "
-    )
-}
-
+/// 节点齐了没有：读 `kubectl get nodes` 的逐行状态，读不出来算「这一眼看不清」。
+///
+/// 直接证据只有一条：本机这一副的 k3s unit 说自己失败（单节点装机时那副就是全部）。
+/// 别的节点的 kubelet 还没 Ready 不是失败，是还没到——它自己会把原因写在 Node 的
+/// 条件里，而那一条正是状态格里的内容：变了就算在动。
 async fn wait_all_nodes_ready(expected: usize) -> Result<()> {
     info!("等待 {expected} 个节点全部 Ready...");
     let state = wait_for_evidence(
@@ -1689,11 +1559,6 @@ async fn wait_all_nodes_ready(expected: usize) -> Result<()> {
     Ok(())
 }
 
-/// 节点齐了没有：读 `kubectl get nodes` 的逐行状态，读不出来算「这一眼看不清」。
-///
-/// 直接证据只有一条：本机这一副的 k3s unit 说自己失败（单节点装机时那副就是全部）。
-/// 别的节点的 kubelet 还没 Ready 不是失败，是还没到——它自己会把原因写在 Node 的
-/// 条件里，而那一条正是状态格里的内容：变了就算在动。
 struct NodesSettle {
     expected: usize,
 }
@@ -4873,11 +4738,17 @@ async fn main() -> Result<()> {
     // 投递方式探测需要知道集群是"本次安装"还是"复用既有"：安装前取样。
     let cluster_existed = cluster_ready().await;
     match decision.distro {
-        // K3s：单节点本机装 server；多节点 server + agents。
-        Distro::K3s if !decision.multi => install_k3s(&hw).await?,
+        // K3s：单节点本机装 server；多节点先起 server，其余节点自己加入。
+        Distro::K3s if !decision.multi => {
+            install_k3s(&hw).await?;
+            annotate_this_node().await;
+        }
         Distro::K3s => ensure_multi_node_cluster(&hw).await?,
-        // kubespray：跑官方镜像新建标准 Kubernetes（本机为控制面，声明节点作 worker）。
-        Distro::Kubespray => kubespray::run_kubespray(&cluster_nodes_env()).await?,
+        // kubespray：跑官方镜像新建标准 Kubernetes（本机为控制面）。
+        Distro::Kubespray => kubespray::run_kubespray(&[]).await?,
+    }
+    if decision.distro == Distro::K3s {
+        ensure_default_local_class_expands().await;
     }
     ensure_buildah().await?;
     ensure_buildah_mirror().await?;
@@ -5823,16 +5694,6 @@ mod node_qos_wiring_tests {
                 "async fn install_k3s(",
                 "write_k3s_kubelet_image_gc_dropin",
                 "run_k3s_install_script",
-            ),
-            (
-                "async fn install_k3s_agents(",
-                "qos_remote_write",
-                "run(\"ssh\"",
-            ),
-            (
-                "async fn install_k3s_agents(",
-                "image_gc_remote_write",
-                "run(\"ssh\"",
             ),
         ] {
             let body = src

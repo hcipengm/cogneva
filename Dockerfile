@@ -229,9 +229,12 @@ WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 # node:22-slim 自带 npm 版本有 "Exit handler never called!" bug（npm/cli 已知
 # 问题，CI 容器内稳定复现），先升级 npm 再 ci。
+# 重试与退避是给「包源在公网上」这一事实写的：ECONNRESET 在镜像站上不是罕见事件，
+# 而一次 25 分钟的镜像构建走到这里才断，重来的是整段。npm 对注册表请求的默认重试
+# 只有两次，且对连接被重置不够。--prefer-offline 让同一台构建机上的 npm 缓存先被用。
 RUN if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi && \
-    npm install -g npm@latest && \
-    npm ci
+    npm install -g npm@latest --fetch-retries=5 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=30000 && \
+    npm ci --fetch-retries=5 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=30000 --prefer-offline
 
 COPY web/ ./
 RUN npm run build

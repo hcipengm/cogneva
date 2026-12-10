@@ -12,4 +12,10 @@ metadata:
 provisioner: {{ .Values.storage.localRetainClass.provisioner }}
 reclaimPolicy: Retain
 volumeBindingMode: WaitForFirstConsumer
+# The declaration is allowed to grow even though the directory does not enforce
+# its size: the volume-capacity loop raises the request from the measured peak,
+# and the node-side grower extends the LV under the mount to match. Without this
+# flag the API refuses the raise, so the only party that can measure the
+# shortfall can never say so.
+allowVolumeExpansion: true
 {{- end }}

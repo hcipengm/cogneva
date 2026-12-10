@@ -441,6 +441,62 @@ pub fn k3s_agent_config_yaml(
     out
 }
 
+/// Read `ip -o -4 addr show` into `(interface, address/prefix)` pairs.
+///
+/// One line per address is all this needs: the interface that carries the
+/// address the apiserver registered is the one whose name belongs on the node.
+pub fn parse_ipv4_interfaces(out: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for line in out.lines() {
+        let mut parts = line.split_whitespace();
+        // `2: eno1np2    inet 192.168.31.34/24 brd ...`
+        let Some(_index) = parts.next() else { continue };
+        let Some(iface) = parts.next() else { continue };
+        let iface = iface.trim_end_matches(':').to_string();
+        let Some(kind) = parts.next() else { continue };
+        if kind != "inet" {
+            continue;
+        }
+        let Some(addr) = parts.next() else { continue };
+        if addr.contains('/') {
+            found.push((iface, addr.to_string()));
+        }
+    }
+    found
+}
+
+/// The placement facts discovery records on a node it admitted.
+///
+/// The machine measured its own interfaces; the address here is the one the
+/// apiserver registered. Naming the interface that carries that same address is
+/// what makes the annotation a reading rather than a guess, and the subnet is
+/// that address's own prefix rather than a house convention. `site` is the
+/// node's role: a control-plane node is a server, every other node is a worker.
+pub fn node_placement_annotations(
+    interfaces: &[(String, String)],
+    internal_ip: &str,
+    control_plane: bool,
+) -> Option<(String, String, String)> {
+    let (iface, cidr) = interfaces.iter().find_map(|(name, addr)| {
+        let (ip, prefix) = addr.split_once('/')?;
+        (ip == internal_ip).then(|| (name.clone(), prefix.to_string()))
+    })?;
+    let prefix: u8 = cidr.parse().ok()?;
+    if prefix > 32 {
+        return None;
+    }
+    let ip: std::net::Ipv4Addr = internal_ip.parse().ok()?;
+    let mask = if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefix)
+    };
+    let network = u32::from(ip) & mask;
+    let subnet = format!("{}/{}", std::net::Ipv4Addr::from(network), prefix);
+    let site = if control_plane { "server" } else { "worker" };
+    Some((site.to_string(), iface, subnet))
+}
+
 /// Where the drop-in that carries this node's disk writeback watermarks lands.
 ///
 /// `/etc/sysctl.d` rather than a line in `/etc/sysctl.conf`, because the number
@@ -1794,6 +1850,48 @@ mod tests {
         assert_eq!(
             values["backends"]["postgres"]["enabled"],
             serde_json::json!(true)
+        );
+    }
+
+    /// The annotation names the interface that carries the address the apiserver
+    /// registered, not the first interface on the machine: a node with a tunnel
+    /// and a LAN card must record the same one it joined with.
+    #[test]
+    fn the_placement_annotation_follows_the_registered_address() {
+        let out = "\
+1: lo    inet 127.0.0.1/8 scope host lo\n\
+2: eno1np2    inet 150.0.0.5/24 brd 150.0.0.255 scope global eno1np2\n\
+3: tun0    inet 10.126.126.1/24 scope global tun0\n";
+        let interfaces = parse_ipv4_interfaces(out);
+        assert_eq!(
+            interfaces,
+            vec![
+                ("lo".to_string(), "127.0.0.1/8".to_string()),
+                ("eno1np2".to_string(), "150.0.0.5/24".to_string()),
+                ("tun0".to_string(), "10.126.126.1/24".to_string()),
+            ]
+        );
+        assert_eq!(
+            node_placement_annotations(&interfaces, "10.126.126.1", false),
+            Some((
+                "worker".to_string(),
+                "tun0".to_string(),
+                "10.126.126.0/24".to_string()
+            ))
+        );
+        assert_eq!(
+            node_placement_annotations(&interfaces, "150.0.0.5", true),
+            Some((
+                "server".to_string(),
+                "eno1np2".to_string(),
+                "150.0.0.0/24".to_string()
+            ))
+        );
+        // An address this machine does not carry is not a placement it can
+        // annotate; saying nothing is the only honest answer.
+        assert_eq!(
+            node_placement_annotations(&interfaces, "150.0.0.6", false),
+            None
         );
     }
 }

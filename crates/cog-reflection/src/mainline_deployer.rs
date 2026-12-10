@@ -10161,8 +10161,13 @@ impl MainlineDeployer {
                 // "Exit handler never called!" 的已知 bug（npm/cli），在容器里稳定复现，
                 // 先升级 npm 再 `npm ci`。少了这一句，overlay 这一趟走的是全量构建
                 // 特意绕开的那条路——而 overlay 恰恰是每次换版都要跑的那一条。
-                "cd /src/web && npm install -g npm@latest --no-audit --no-fund \
-                 && npm ci --no-audit --no-fund && npm run build",
+                // Retries and backoff are for the registry being on the public network: a
+                // reset connection here costs the whole overlay build, and npm's default
+                // registry retry count is two. `--prefer-offline` lets this build host's
+                // own cache answer first.
+                // cap: fixed — npm 注册表重试的次数与退避毫秒数是 npm 自己的协议参数，不是本进程的界
+                // keep: 删掉后回到 npm 默认的两次注册表重试，公网一次连接重置就让整段 overlay 构建从头再来；由 npm 自身的重试与本地缓存兜住
+                "cd /src/web && npm install -g npm@latest --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=30000 && npm ci --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=30000 --prefer-offline && npm run build",
             ],
         )
         .await?;

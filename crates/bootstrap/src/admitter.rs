@@ -12,6 +12,10 @@
 //!   不靠一个拍出来的过期时间——过期的判据是「已经入群」，不是钟。
 //! - **LAN 应答**：同一个进程监听发现协议的端口，回答 server 地址，站内新节点
 //!   因此不必先解析魔法 DNS。
+//! - **密钥年龄是信任根的体检**：easytier 网络密钥是这张接纳面的信任根，轮换记录
+//!   由运维在轮换收尾时写下，这个进程只读不写，把记录换算成年龄/是否超声明上限，
+//!   暴露在 `/key-age` 与 `/metrics` 上。量不到就是量不到，不编 0——「抓不到读数」
+//!   与「刚轮换完、年龄为 0」在告警里必须能分开。
 //!
 //! 读不到 node 列表时**关闸**（不接纳任何人）：算不出 peer − node 就发凭证，
 //! 等于把「谁已经在群里」这个判断丢掉，已有节点会被重复接纳。
@@ -203,14 +207,28 @@ pub fn candidate_for_source<'a>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
+    pub content_type: &'static str,
     pub body: String,
 }
 
 impl HttpResponse {
+    const JSON_CONTENT_TYPE: &'static str = "application/json";
+
     fn json(status: u16, body: serde_json::Value) -> Self {
         Self {
             status,
+            content_type: Self::JSON_CONTENT_TYPE,
             body: body.to_string(),
+        }
+    }
+
+    /// 非 JSON 的应答面（现在是 /metrics 的 Prometheus 文本）从这一个口出，
+    /// Content-Type 由调用方按应答的协议给。
+    fn text(status: u16, content_type: &'static str, body: String) -> Self {
+        Self {
+            status,
+            content_type,
+            body,
         }
     }
 }
@@ -296,6 +314,8 @@ pub struct Config {
     pub peers_file: PathBuf,
     pub peers_cmd: String,
     pub nodes_cmd: String,
+    pub key_rotation_file: PathBuf,
+    pub key_max_age_seconds: u64,
     pub http_port: u16,
     pub udp_port: u16,
 }
@@ -323,10 +343,301 @@ impl Config {
                 .unwrap_or_else(|_| DEFAULT_PEERS_CMD.into()),
             nodes_cmd: std::env::var("COGNEVA_ADMITTER_NODES_CMD")
                 .unwrap_or_else(|_| DEFAULT_NODES_CMD.into()),
+            // 密钥年龄面读哪份记录、按哪个声明上限判超限：环境覆盖优先，值非法时
+            // 退回缺省，而不是让进程起不来——接纳面停了的代价远高于按缺省界读数。
+            key_rotation_file: std::env::var("COGNEVA_ADMITTER_KEY_ROTATION_FILE")
+                .unwrap_or_else(|_| DEFAULT_KEY_ROTATION_FILE.into())
+                .into(),
+            key_max_age_seconds: std::env::var("COGNEVA_ADMITTER_KEY_MAX_AGE_SECS")
+                .ok()
+                .and_then(|raw| raw.parse().ok())
+                .unwrap_or(DEFAULT_KEY_MAX_AGE_SECS),
             http_port: ADMISSION_PORT,
             udp_port: DISCOVERY_PORT,
         })
     }
+}
+
+/// 轮换记录的默认落点：运维在轮换收尾时把记录写成这个文件，admitter 只读不写。
+/// `COGNEVA_ADMITTER_KEY_ROTATION_FILE` 可以把读数指到别处（演练常用）。
+pub const DEFAULT_KEY_ROTATION_FILE: &str = "/var/lib/cogneva/admitter/key-rotation.json";
+
+/// 记录在文件里没写 `policy_max_seconds` 时用的声明上限（秒）。
+// cap: fixed — 策略声明的缺省界：年龄判据两侧都得有界，缺省按一季一换的节奏定；不是容量界
+// keep: 没有缺省界时「超限」这一侧没有判据，密钥可以无限期不轮换而读数不吭声
+const DEFAULT_KEY_MAX_AGE_SECS: u64 = 90 * 24 * 60 * 60;
+
+/// Prometheus 文本暴露格式的协议版本，抓取端按它解析应答体。
+// cap: fixed — exposition 格式的协议常量，随格式走，不是可调参数
+const PROMETHEUS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
+
+/// 序列名只在这一处拼写：metrics 应答与对着它写告警规则的人读的是同一份字面量。
+const METRIC_KEY_PRESENT: &str = "cogneva_easytier_key_present";
+const METRIC_KEY_AGE_SECONDS: &str = "cogneva_easytier_key_age_seconds";
+const METRIC_KEY_ROTATION_TS: &str = "cogneva_easytier_key_rotation_timestamp_seconds";
+const METRIC_KEY_OVERDUE: &str = "cogneva_easytier_key_overdue";
+
+/// 轮换记录：最后轮换时刻 + 策略上限 + 可选备注。时刻以 unix 秒为正字，
+/// 记录文件可以写 `rotated_at_unix`（整数）或 `rotated_at`（RFC3339 字符串）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyRotationRecord {
+    pub rotated_at_unix: i64,
+    pub policy_max_seconds: Option<u64>,
+    pub note: Option<String>,
+}
+
+/// 量不到的三种原因，与「年龄为 0」彻底分开：这三种情况里年龄根本不存在。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnmeasurableReason {
+    /// 记录文件不存在或读不进（权限、目录不在）。
+    Missing,
+    /// 文件在但解不开：坏 JSON、缺时刻、时刻非法。
+    Malformed,
+    /// 记录的时刻在本机时钟的未来。负年龄按「量不到」报，不按 0 报。
+    ClockBehind,
+}
+
+impl UnmeasurableReason {
+    /// 机器可读的原因名，进 JSON 应答与日志。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Malformed => "malformed",
+            Self::ClockBehind => "clock-behind",
+        }
+    }
+}
+
+/// 一次密钥年龄读数。easytier 网络密钥是 admitter 的信任根，「信任根多久没换了」
+/// 是安全读数：量不到时必须能被调用方认成「没有读数」，绝不能坍缩成 0。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyAgeStatus {
+    /// 没有读数。`rotated_at_unix` 只在「坏在时刻在未来」时携带那个未来时刻，
+    /// 另外两种原因里文件根本没给出一个可用时刻，没什么可报的。
+    Unmeasurable {
+        reason: UnmeasurableReason,
+        rotated_at_unix: Option<i64>,
+    },
+    /// 读数成立：时刻、年龄、算超限用的声明上限、是否超限。
+    Measured {
+        rotated_at_unix: i64,
+        age_seconds: u64,
+        policy_max_seconds: u64,
+        overdue: bool,
+    },
+}
+
+/// 解析轮换记录。坏 JSON、不是对象、两种时刻字段都缺或非法，一律 `None`：
+/// 解析层只分「解得开 / 解不开」，「这算哪种量不到」由调用方按原因细分。
+pub fn parse_rotation_record(bytes: &[u8]) -> Option<KeyRotationRecord> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    if !value.is_object() {
+        return None;
+    }
+    // 整数格优先；整数格被写成字符串之类时退回 RFC3339 那一格，而不是整份作废。
+    let rotated_at_unix = value
+        .get("rotated_at_unix")
+        .and_then(|v| v.as_i64())
+        .or_else(|| {
+            value
+                .get("rotated_at")
+                .and_then(|v| v.as_str())
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.timestamp())
+        })
+        .filter(|ts| *ts >= 0)?;
+    Some(KeyRotationRecord {
+        rotated_at_unix,
+        policy_max_seconds: value.get("policy_max_seconds").and_then(|v| v.as_u64()),
+        note: value
+            .get("note")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+    })
+}
+
+/// 由记录与时钟读数算年龄、是否超声明上限。纯函数：`now_unix` 从参数来，
+/// 测试能把钟钉住。记录没写上限时用 `fallback_policy_max_seconds`（调用方的
+/// 声明缺省）——「两侧都有界」这一半规则不因记录缺字段而消失。
+pub fn evaluate_key_age(
+    record: &KeyRotationRecord,
+    now_unix: i64,
+    fallback_policy_max_seconds: u64,
+) -> KeyAgeStatus {
+    let policy_max_seconds = record
+        .policy_max_seconds
+        .unwrap_or(fallback_policy_max_seconds);
+    let Some(age) = now_unix.checked_sub(record.rotated_at_unix) else {
+        return KeyAgeStatus::Unmeasurable {
+            reason: UnmeasurableReason::ClockBehind,
+            rotated_at_unix: Some(record.rotated_at_unix),
+        };
+    };
+    if age < 0 {
+        return KeyAgeStatus::Unmeasurable {
+            reason: UnmeasurableReason::ClockBehind,
+            rotated_at_unix: Some(record.rotated_at_unix),
+        };
+    }
+    let age_seconds = age as u64;
+    KeyAgeStatus::Measured {
+        rotated_at_unix: record.rotated_at_unix,
+        age_seconds,
+        policy_max_seconds,
+        overdue: age_seconds > policy_max_seconds,
+    }
+}
+
+/// 读记录文件并归类读数：文件读不进是 Missing，解不开是 Malformed。
+fn read_key_age_status(
+    path: &std::path::Path,
+    fallback_policy_max_seconds: u64,
+    now_unix: i64,
+) -> KeyAgeStatus {
+    let Ok(bytes) = std::fs::read(path) else {
+        return KeyAgeStatus::Unmeasurable {
+            reason: UnmeasurableReason::Missing,
+            rotated_at_unix: None,
+        };
+    };
+    match parse_rotation_record(&bytes) {
+        Some(record) => evaluate_key_age(&record, now_unix, fallback_policy_max_seconds),
+        None => KeyAgeStatus::Unmeasurable {
+            reason: UnmeasurableReason::Malformed,
+            rotated_at_unix: None,
+        },
+    }
+}
+
+/// unix 秒渲染成 UTC RFC3339（整秒精度）。chrono 表示范围装不下的值
+/// （坏记录里读出来的）退回数字本身，不编一个时刻。
+fn format_unix_rfc3339(unix_seconds: i64) -> String {
+    chrono::DateTime::from_timestamp(unix_seconds, 0)
+        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .unwrap_or_else(|| format!("{unix_seconds}"))
+}
+
+/// 每次读到记录都在日志里留一行带 `rotated_at` 与年龄的读数；量不到留原因。
+/// 验收与排障都要从日志对上「最后轮换时间」，所以每读必记，不缓存。
+fn log_key_age_status(status: &KeyAgeStatus) {
+    match status {
+        KeyAgeStatus::Measured {
+            rotated_at_unix,
+            age_seconds,
+            policy_max_seconds,
+            overdue,
+        } => {
+            let rotated_at = format_unix_rfc3339(*rotated_at_unix);
+            if *overdue {
+                tracing::warn!(
+                    rotated_at = %rotated_at,
+                    rotated_at_unix = *rotated_at_unix,
+                    age_seconds = *age_seconds,
+                    policy_max_seconds = *policy_max_seconds,
+                    "easytier 密钥年龄超过声明上限，该轮换"
+                );
+            } else {
+                tracing::info!(
+                    rotated_at = %rotated_at,
+                    rotated_at_unix = *rotated_at_unix,
+                    age_seconds = *age_seconds,
+                    policy_max_seconds = *policy_max_seconds,
+                    "easytier 密钥年龄读数"
+                );
+            }
+        }
+        KeyAgeStatus::Unmeasurable {
+            reason,
+            rotated_at_unix,
+        } => {
+            if let Some(ts) = rotated_at_unix {
+                tracing::warn!(
+                    reason = reason.as_str(),
+                    rotated_at = %format_unix_rfc3339(*ts),
+                    rotated_at_unix = *ts,
+                    "easytier 密钥年龄量不到：记录时刻在本机时钟的未来"
+                );
+            } else {
+                tracing::warn!(reason = reason.as_str(), "easytier 密钥年龄量不到");
+            }
+        }
+    }
+}
+
+/// 端点与启动路径共用的读数入口：现场读一次、记一行日志。
+fn key_age_status(config: &Config) -> KeyAgeStatus {
+    let status = read_key_age_status(
+        &config.key_rotation_file,
+        config.key_max_age_seconds,
+        chrono::Utc::now().timestamp(),
+    );
+    log_key_age_status(&status);
+    status
+}
+
+/// `/key-age` 的应答体。量到时给全五个字段；量不到只给 `present: false`、
+/// 原因与声明上限——`age_seconds` 与 `rotated_at` 整体缺席：编 0 会让「从没
+/// 轮换过」与「刚轮换完」在告警里无法区分。
+pub fn key_age_body(status: &KeyAgeStatus, fallback_policy_max_seconds: u64) -> serde_json::Value {
+    match status {
+        KeyAgeStatus::Measured {
+            rotated_at_unix,
+            age_seconds,
+            policy_max_seconds,
+            overdue,
+        } => serde_json::json!({
+            "present": true,
+            "rotated_at": format_unix_rfc3339(*rotated_at_unix),
+            "rotated_at_unix": rotated_at_unix,
+            "age_seconds": age_seconds,
+            "policy_max_seconds": policy_max_seconds,
+            "overdue": overdue,
+        }),
+        KeyAgeStatus::Unmeasurable { reason, .. } => serde_json::json!({
+            "present": false,
+            "reason": reason.as_str(),
+            "policy_max_seconds": fallback_policy_max_seconds,
+        }),
+    }
+}
+
+/// `/metrics` 的应答体（Prometheus 文本）。量不到时不发年龄与时点序列，
+/// 只发 `key_present 0`：抓取侧要把「抓不到」与「真的刚轮换完（年龄为 0）」
+/// 分开，这是这只读数能不能当告警源的底线。
+pub fn key_metrics_text(status: &KeyAgeStatus) -> String {
+    let mut out = format!(
+        "# HELP {METRIC_KEY_PRESENT} Whether the rotation record was readable at scrape time: 1 measured, 0 unmeasurable (absence of signal, not zero age).\n\
+         # TYPE {METRIC_KEY_PRESENT} gauge\n"
+    );
+    match status {
+        KeyAgeStatus::Measured { .. } => out.push_str(&format!("{METRIC_KEY_PRESENT} 1\n")),
+        KeyAgeStatus::Unmeasurable { .. } => out.push_str(&format!("{METRIC_KEY_PRESENT} 0\n")),
+    }
+    if let KeyAgeStatus::Measured {
+        rotated_at_unix,
+        age_seconds,
+        overdue,
+        ..
+    } = status
+    {
+        out.push_str(&format!(
+            "# HELP {METRIC_KEY_AGE_SECONDS} Seconds since the last EasyTier network key rotation; only emitted while a reading exists.\n\
+             # TYPE {METRIC_KEY_AGE_SECONDS} gauge\n\
+             {METRIC_KEY_AGE_SECONDS} {age_seconds}\n"
+        ));
+        out.push_str(&format!(
+            "# HELP {METRIC_KEY_ROTATION_TS} Unix time of the last EasyTier network key rotation.\n\
+             # TYPE {METRIC_KEY_ROTATION_TS} gauge\n\
+             {METRIC_KEY_ROTATION_TS} {rotated_at_unix}\n"
+        ));
+        out.push_str(&format!(
+            "# HELP {METRIC_KEY_OVERDUE} 1 when the key age exceeds the declared policy maximum.\n\
+             # TYPE {METRIC_KEY_OVERDUE} gauge\n\
+             {METRIC_KEY_OVERDUE} {}\n",
+            u8::from(*overdue)
+        ));
+    }
+    out
 }
 
 async fn run_capture(cmd: &str) -> Option<String> {
@@ -387,8 +698,9 @@ fn response_bytes(response: &HttpResponse) -> Vec<u8> {
         _ => "Not Found",
     };
     format!(
-        "HTTP/1.1 {} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         response.status,
+        response.content_type,
         response.body.len(),
         response.body
     )
@@ -418,25 +730,42 @@ async fn serve_connection(mut stream: tokio::net::TcpStream, config: &Config) {
         .map(|addr| addr.ip())
         .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
 
-    let (Some(peers), Some(nodes)) = (
-        read_peers(config).await,
-        read_nodes(&config.nodes_cmd).await,
-    ) else {
-        let response =
-            HttpResponse::json(503, serde_json::json!({"error": "membership unavailable"}));
-        let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, &response_bytes(&response)).await;
-        return;
+    let (route, _query) = path.split_once('?').unwrap_or((path, ""));
+    let response = match (method, route) {
+        // 密钥年龄面不依赖成员清单：peer/node 读不到时这两只读数也必须答得出来，
+        // 否则接纳面一故障，密钥体检会被一起拖哑。
+        ("GET", "/key-age") => HttpResponse::json(
+            200,
+            key_age_body(&key_age_status(config), config.key_max_age_seconds),
+        ),
+        ("GET", "/metrics") => HttpResponse::text(
+            200,
+            PROMETHEUS_CONTENT_TYPE,
+            key_metrics_text(&key_age_status(config)),
+        ),
+        _ => {
+            let (Some(peers), Some(nodes)) = (
+                read_peers(config).await,
+                read_nodes(&config.nodes_cmd).await,
+            ) else {
+                let response =
+                    HttpResponse::json(503, serde_json::json!({"error": "membership unavailable"}));
+                let _ =
+                    tokio::io::AsyncWriteExt::write_all(&mut stream, &response_bytes(&response))
+                        .await;
+                return;
+            };
+            handle_join(
+                method,
+                path,
+                source,
+                &peers,
+                &nodes,
+                &config.server,
+                &config.token,
+            )
+        }
     };
-
-    let response = handle_join(
-        method,
-        path,
-        source,
-        &peers,
-        &nodes,
-        &config.server,
-        &config.token,
-    );
     let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, &response_bytes(&response)).await;
 }
 
@@ -464,6 +793,9 @@ async fn serve_udp(socket: tokio::net::UdpSocket, server: String) {
 
 /// 绑端口并起两个循环。返回实际绑定的地址（端口传 0 时由内核分配，测试用）。
 pub async fn spawn(config: Config) -> Result<(std::net::SocketAddr, std::net::SocketAddr)> {
+    // 启动即留一行密钥年龄读数：进程起来后第一个翻日志的人就能看到「最后轮换时间」，
+    // 不必等第一次抓取。
+    key_age_status(&config);
     let config = std::sync::Arc::new(config);
     let http = tokio::net::TcpListener::bind(("0.0.0.0", config.http_port))
         .await
@@ -671,6 +1003,8 @@ mod tests {
             peers_file,
             peers_cmd: "false".into(),
             nodes_cmd: "printf '{\"items\":[]}'".into(),
+            key_rotation_file: dir.join("key-rotation.json"),
+            key_max_age_seconds: 90 * 24 * 60 * 60,
             http_port: 0,
             udp_port: 0,
         })
@@ -683,5 +1017,338 @@ mod tests {
         assert_eq!(response.status(), 200);
         let body: serde_json::Value = response.json().await.unwrap();
         assert_eq!(body["token"], "K10test");
+    }
+
+    #[test]
+    fn a_rotation_record_parses_unix_and_rfc3339_timestamps() {
+        let from_unix = parse_rotation_record(
+            br#"{"rotated_at_unix": 1700000000, "policy_max_seconds": 3600, "note": "drill"}"#,
+        )
+        .unwrap();
+        assert_eq!(from_unix.rotated_at_unix, 1_700_000_000);
+        assert_eq!(from_unix.policy_max_seconds, Some(3600));
+        assert_eq!(from_unix.note.as_deref(), Some("drill"));
+
+        let from_rfc3339 =
+            parse_rotation_record(br#"{"rotated_at": "2023-11-14T22:13:20Z"}"#).unwrap();
+        assert_eq!(from_rfc3339.rotated_at_unix, 1_700_000_000);
+        assert_eq!(from_rfc3339.policy_max_seconds, None);
+        assert_eq!(from_rfc3339.note, None);
+
+        // 整数格被写成字符串时退回 RFC3339 那一格，而不是整份作废。
+        let mixed = parse_rotation_record(
+            br#"{"rotated_at_unix": "1700000000", "rotated_at": "2023-11-14T22:13:20Z"}"#,
+        )
+        .unwrap();
+        assert_eq!(mixed.rotated_at_unix, 1_700_000_000);
+    }
+
+    #[test]
+    fn a_broken_rotation_record_is_unparseable_not_a_zero_timestamp() {
+        assert!(parse_rotation_record(b"not json").is_none());
+        assert!(parse_rotation_record(b"[1,2]").is_none());
+        assert!(parse_rotation_record(b"{}").is_none());
+        // 1970 年之前的时刻不是这份记录能表达的东西。
+        assert!(parse_rotation_record(br#"{"rotated_at_unix": -5}"#).is_none());
+        assert!(parse_rotation_record(br#"{"rotated_at": "yesterday"}"#).is_none());
+    }
+
+    #[test]
+    fn age_and_overdue_follow_the_recorded_policy_cap() {
+        let record = KeyRotationRecord {
+            rotated_at_unix: 1_000,
+            policy_max_seconds: Some(500),
+            note: None,
+        };
+        match evaluate_key_age(&record, 1_200, 90) {
+            KeyAgeStatus::Measured {
+                rotated_at_unix,
+                age_seconds,
+                policy_max_seconds,
+                overdue,
+            } => {
+                assert_eq!(rotated_at_unix, 1_000);
+                assert_eq!(age_seconds, 200);
+                assert_eq!(policy_max_seconds, 500);
+                assert!(!overdue);
+            }
+            other => panic!("expected a measurement, got {other:?}"),
+        }
+        // 超过记录里声明的上限。
+        match evaluate_key_age(&record, 1_600, 90) {
+            KeyAgeStatus::Measured {
+                age_seconds,
+                overdue,
+                ..
+            } => {
+                assert_eq!(age_seconds, 600);
+                assert!(overdue);
+            }
+            other => panic!("expected a measurement, got {other:?}"),
+        }
+        // 记录没写上限：用调用方的声明缺省，判据两侧都有界。
+        let bare = KeyRotationRecord {
+            rotated_at_unix: 1_000,
+            policy_max_seconds: None,
+            note: None,
+        };
+        match evaluate_key_age(&bare, 1_050, 90) {
+            KeyAgeStatus::Measured {
+                overdue,
+                policy_max_seconds,
+                ..
+            } => {
+                assert!(!overdue);
+                assert_eq!(policy_max_seconds, 90);
+            }
+            other => panic!("expected a measurement, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_rotation_timestamp_in_the_future_is_clock_behind_not_zero_age() {
+        let record = KeyRotationRecord {
+            rotated_at_unix: 2_000,
+            policy_max_seconds: None,
+            note: None,
+        };
+        assert_eq!(
+            evaluate_key_age(&record, 1_000, 90),
+            KeyAgeStatus::Unmeasurable {
+                reason: UnmeasurableReason::ClockBehind,
+                rotated_at_unix: Some(2_000),
+            }
+        );
+    }
+
+    #[test]
+    fn a_missing_broken_or_future_record_file_reads_as_unmeasurable() {
+        let dir =
+            std::env::temp_dir().join(format!("admitter-key-file-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let missing = dir.join("absent.json");
+        assert_eq!(
+            read_key_age_status(&missing, 90, 1_000),
+            KeyAgeStatus::Unmeasurable {
+                reason: UnmeasurableReason::Missing,
+                rotated_at_unix: None,
+            }
+        );
+
+        let broken = dir.join("broken.json");
+        std::fs::write(&broken, "{ not json").unwrap();
+        assert_eq!(
+            read_key_age_status(&broken, 90, 1_000),
+            KeyAgeStatus::Unmeasurable {
+                reason: UnmeasurableReason::Malformed,
+                rotated_at_unix: None,
+            }
+        );
+
+        let future = dir.join("future.json");
+        std::fs::write(&future, r#"{"rotated_at_unix": 2000}"#).unwrap();
+        assert_eq!(
+            read_key_age_status(&future, 90, 1_000),
+            KeyAgeStatus::Unmeasurable {
+                reason: UnmeasurableReason::ClockBehind,
+                rotated_at_unix: Some(2_000),
+            }
+        );
+    }
+
+    #[test]
+    fn a_good_record_file_yields_a_measurement() {
+        let dir =
+            std::env::temp_dir().join(format!("admitter-key-file-good-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("key-rotation.json");
+        std::fs::write(
+            &good,
+            r#"{"rotated_at_unix": 1000, "policy_max_seconds": 300}"#,
+        )
+        .unwrap();
+        match read_key_age_status(&good, 90, 1_100) {
+            KeyAgeStatus::Measured {
+                rotated_at_unix,
+                age_seconds,
+                policy_max_seconds,
+                overdue,
+            } => {
+                assert_eq!(rotated_at_unix, 1_000);
+                assert_eq!(age_seconds, 100);
+                assert_eq!(policy_max_seconds, 300);
+                assert!(!overdue);
+            }
+            other => panic!("expected a measurement, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_key_age_body_distinguishes_measured_from_unmeasurable() {
+        let measured = key_age_body(
+            &KeyAgeStatus::Measured {
+                rotated_at_unix: 1_700_000_000,
+                age_seconds: 42,
+                policy_max_seconds: 7_776_000,
+                overdue: false,
+            },
+            7_776_000,
+        );
+        assert_eq!(measured["present"], true);
+        assert_eq!(measured["rotated_at"], "2023-11-14T22:13:20Z");
+        assert_eq!(measured["rotated_at_unix"], 1_700_000_000);
+        assert_eq!(measured["age_seconds"], 42);
+        assert_eq!(measured["policy_max_seconds"], 7_776_000);
+        assert_eq!(measured["overdue"], false);
+
+        let unmeasurable = key_age_body(
+            &KeyAgeStatus::Unmeasurable {
+                reason: UnmeasurableReason::Missing,
+                rotated_at_unix: None,
+            },
+            7_776_000,
+        );
+        assert_eq!(unmeasurable["present"], false);
+        assert_eq!(unmeasurable["reason"], "missing");
+        assert_eq!(unmeasurable["policy_max_seconds"], 7_776_000);
+        // 量不到时年龄与时刻整体缺席：这里必须是「没有读数」，不是 0。
+        assert!(unmeasurable.get("age_seconds").is_none());
+        assert!(unmeasurable.get("rotated_at").is_none());
+    }
+
+    #[test]
+    fn the_metrics_body_keeps_absent_distinct_from_zero() {
+        let measured = key_metrics_text(&KeyAgeStatus::Measured {
+            rotated_at_unix: 1_700_000_000,
+            age_seconds: 42,
+            policy_max_seconds: 7_776_000,
+            overdue: true,
+        });
+        assert!(
+            measured.contains("cogneva_easytier_key_present 1\n"),
+            "{measured}"
+        );
+        assert!(
+            measured.contains("cogneva_easytier_key_age_seconds 42\n"),
+            "{measured}"
+        );
+        assert!(
+            measured.contains("cogneva_easytier_key_rotation_timestamp_seconds 1700000000\n"),
+            "{measured}"
+        );
+        assert!(
+            measured.contains("cogneva_easytier_key_overdue 1\n"),
+            "{measured}"
+        );
+
+        let unmeasurable = key_metrics_text(&KeyAgeStatus::Unmeasurable {
+            reason: UnmeasurableReason::Malformed,
+            rotated_at_unix: None,
+        });
+        assert!(
+            unmeasurable.contains("cogneva_easytier_key_present 0\n"),
+            "{unmeasurable}"
+        );
+        // 量不到时年龄与时点序列整体缺席：「抓不到」不能读成「刚轮换完」。
+        assert!(!unmeasurable.contains("cogneva_easytier_key_age_seconds"));
+        assert!(!unmeasurable.contains("cogneva_easytier_key_rotation_timestamp_seconds"));
+        assert!(!unmeasurable.contains("cogneva_easytier_key_overdue"));
+    }
+
+    #[tokio::test]
+    async fn the_key_age_and_metrics_endpoints_report_the_rotation_record() {
+        let dir =
+            std::env::temp_dir().join(format!("admitter-key-http-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rotation_file = dir.join("key-rotation.json");
+        // 一份 2023 年的轮换记录：对本机 2026 年的钟必超限，
+        // overdue 那一面也顺带被练到。
+        std::fs::write(
+            &rotation_file,
+            r#"{"rotated_at_unix": 1700000000, "policy_max_seconds": 7776000, "note": "drill"}"#,
+        )
+        .unwrap();
+        let (http_addr, _) = spawn(Config {
+            server: "https://10.0.0.1:6443".into(),
+            token: "K10test".into(),
+            peers_file: dir.join("peers"),
+            peers_cmd: "false".into(),
+            nodes_cmd: "printf '{\"items\":[]}'".into(),
+            key_rotation_file: rotation_file,
+            key_max_age_seconds: 7_776_000,
+            http_port: 0,
+            udp_port: 0,
+        })
+        .await
+        .unwrap();
+
+        let response = reqwest::get(format!("http://{http_addr}/key-age"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["present"], true);
+        assert_eq!(body["rotated_at"], "2023-11-14T22:13:20Z");
+        assert_eq!(body["rotated_at_unix"], 1_700_000_000);
+        assert_eq!(body["policy_max_seconds"], 7_776_000);
+        assert_eq!(body["overdue"], true);
+        assert!(body["age_seconds"].as_u64().unwrap() > 0);
+
+        let response = reqwest::get(format!("http://{http_addr}/metrics"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.headers()["content-type"],
+            "text/plain; version=0.0.4; charset=utf-8"
+        );
+        let text = response.text().await.unwrap();
+        assert!(text.contains("cogneva_easytier_key_present 1\n"), "{text}");
+        assert!(text.contains("cogneva_easytier_key_age_seconds "), "{text}");
+        assert!(
+            text.contains("cogneva_easytier_key_rotation_timestamp_seconds 1700000000\n"),
+            "{text}"
+        );
+        assert!(text.contains("cogneva_easytier_key_overdue 1\n"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn the_key_endpoints_report_unmeasurable_instead_of_zero() {
+        let dir =
+            std::env::temp_dir().join(format!("admitter-key-http-none-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (http_addr, _) = spawn(Config {
+            server: "https://10.0.0.1:6443".into(),
+            token: "K10test".into(),
+            peers_file: dir.join("peers"),
+            peers_cmd: "false".into(),
+            nodes_cmd: "printf '{\"items\":[]}'".into(),
+            key_rotation_file: dir.join("absent.json"),
+            key_max_age_seconds: 7_776_000,
+            http_port: 0,
+            udp_port: 0,
+        })
+        .await
+        .unwrap();
+
+        let response = reqwest::get(format!("http://{http_addr}/key-age"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["present"], false);
+        assert_eq!(body["reason"], "missing");
+        assert!(body.get("age_seconds").is_none());
+        assert!(body.get("rotated_at").is_none());
+
+        let response = reqwest::get(format!("http://{http_addr}/metrics"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let text = response.text().await.unwrap();
+        assert!(text.contains("cogneva_easytier_key_present 0\n"), "{text}");
+        assert!(!text.contains("cogneva_easytier_key_age_seconds"));
+        assert!(!text.contains("cogneva_easytier_key_rotation_timestamp_seconds"));
     }
 }
