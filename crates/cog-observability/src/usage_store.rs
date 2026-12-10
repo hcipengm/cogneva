@@ -630,6 +630,13 @@ CREATE TABLE IF NOT EXISTS gateway_llm_exchange (
     request_bytes       BIGINT NOT NULL DEFAULT 0,
     response_seen_bytes BIGINT NOT NULL DEFAULT 0,
     response_bytes      BIGINT,
+    -- Legacy columns kept for the rows that predate the Raw split: their bodies
+    -- are the only copy a sweep has not reached yet, and a backup exports them.
+    -- A fresh schema (a drill's scratch) must accept those columns too, or the
+    -- restore refuses the package over columns the target never had.
+    request_body        TEXT,
+    response_body       TEXT,
+    truncated           TEXT,
     request_raw         TEXT,
     response_raw        TEXT
 );
