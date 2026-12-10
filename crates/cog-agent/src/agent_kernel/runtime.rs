@@ -1811,15 +1811,14 @@ impl AgentRuntime {
             if id.is_empty() {
                 return role_label;
             }
-            let by_id = format!("agent:{id}");
-            // 名字读的是「谁」；这件活的身份另有 `x-cogneva-task` 那一格。一个不像人、
-            // 又长过网关上限的 id（`squad:<任务>-<角色>` 就是这种）如果照抄上去，这一跑
-            // 的**每一次**调用都会被网关拒付，而组件本身是健康的——2026-12-10 现网：
-            // 平台自己的修 CI 循环就这么一次也开不起来。装不下就署名角色，活归任务头。
-            if by_id.len() > cog_core::ACTOR_LABEL_MAX_BYTES {
+            // 名字读的是「谁」，而带冒号的 id 是**组件**（`squad:<任务>-<角色>`），
+            // 不是一个人：把它整条写上，网关会按「不在闭集里」拒付这一跑的每一次调用，
+            // 而组件本身是健康的——2026-12-10 现网：平台自己的修 CI 循环就这么一次也
+            // 开不起来。人（`E0412` 这类）照旧署名，组件署角色，活归任务头。
+            if id.contains(':') {
                 role_label
             } else {
-                by_id
+                format!("agent:{id}")
             }
         })
     }
@@ -4901,9 +4900,8 @@ mod ledger_identity_tests {
         let label = squad.actor_label();
         assert_eq!(
             label, "agent:planner",
-            "装不下的署名没有退回角色：这一跑的每一次调用都会被网关按「不在闭集里」拒付"
+            "组件的 id 被整条当成署名：这一跑的每一次调用都会被网关按「不在闭集里」拒付"
         );
-        assert!(label.len() <= cog_core::ACTOR_LABEL_MAX_BYTES);
     }
 
     /// 2026-10-26 的现场：账本里 13.7 万条带 id 的用量全是 `ralph-pipeline-*`，

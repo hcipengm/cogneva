@@ -347,6 +347,13 @@ RULES = {
         "host image-store layout: the two extra stores this host runs",
         "templates/host-claim-store.yaml",
     ),
+    "clusterRegistry.writerTagTimeoutSeconds": fixed(
+        5,
+        "a wait bound for reading one in-cluster tag list: five seconds outlasts a local read "
+        "by an order of magnitude, and a longer one only extends how long a restarting "
+        "registry stalls the retention pass",
+        "templates/cluster-registry.yaml",
+    ),
     "edge.replicas": fixed(
         1,
         "one edge belongs to the worker site by decision: it is that site's local read and UI "
