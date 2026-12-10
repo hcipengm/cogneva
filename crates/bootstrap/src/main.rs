@@ -412,6 +412,12 @@ async fn run_k3s_install_script(cn_mirror: bool, env: &str) -> Result<()> {
         .await
         .with_context(|| format!("下载 K3s 安装脚本失败: {url}"))?;
     let script = script_path.to_string_lossy().into_owned();
+    // OpenCloudOS ships a `/usr/share/selinux` directory even when SELinux is
+    // disabled, so the official installer still tries to pull k3s-selinux and
+    // then fails on a container-selinux version its repos do not carry. Skipping
+    // the policy RPM is the correct choice when the kernel has no SELinux state
+    // to enforce; leaving it unset would fail the node before K3s starts.
+    let env = k3s_install_environment(env, selinux_disabled());
     let cmd = if env.is_empty() {
         format!("sh '{script}'")
     } else {
@@ -434,6 +440,23 @@ async fn run_k3s_install_script(cn_mirror: bool, env: &str) -> Result<()> {
         bail!("K3s 安装脚本退出码 {:?}", status.code());
     }
     Ok(())
+}
+
+/// Whether this kernel exposes no SELinux enforcement state at all. A missing
+/// `/sys/fs/selinux/enforce` is "disabled" (or no SELinux), not a reading that
+/// should be guessed from a distro name.
+fn selinux_disabled() -> bool {
+    !Path::new("/sys/fs/selinux/enforce").exists()
+}
+
+/// Add the installer's skip switch only when SELinux is actually disabled. A
+/// host with SELinux enforcing must keep the policy package requirement.
+fn k3s_install_environment(env: &str, skip_selinux_rpm: bool) -> String {
+    if skip_selinux_rpm {
+        format!("INSTALL_K3S_SKIP_SELINUX_RPM=true {env}")
+    } else {
+        env.to_string()
+    }
 }
 
 /// K3s reads both the server's and an agent's settings from this file; it must
@@ -6550,6 +6573,20 @@ mod join_agent_unit_tests {
         let unit = join_agent_unit(true);
         assert!(unit.contains("Environment=\"COGNEVA_CN_MIRROR=1\""));
         assert!(unit.contains("ExecStart=/usr/local/bin/cogneva-bootstrap join"));
+    }
+
+    /// A host with no SELinux state must not be made to satisfy a package
+    /// dependency it cannot enforce; an enforcing host must keep the policy.
+    #[test]
+    fn only_a_host_without_selinux_state_skips_the_policy_rpm() {
+        assert_eq!(
+            k3s_install_environment("K3S_URL=https://example:6443", true),
+            "INSTALL_K3S_SKIP_SELINUX_RPM=true K3S_URL=https://example:6443"
+        );
+        assert_eq!(
+            k3s_install_environment("K3S_URL=https://example:6443", false),
+            "K3S_URL=https://example:6443"
+        );
     }
 
     /// Installing the trigger writes one unit file and starts it; it must not
