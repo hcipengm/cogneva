@@ -3042,7 +3042,7 @@ pub async fn round(
                         .filter_map(|container| {
                             container
                                 .declared
-                                .map(|declared| declared.cpu_request_millicores)
+                                .and_then(|declared| declared.cpu_request_millicores)
                         })
                         .sum();
                     let peak = window.peak_cpu(&hpa_cpu_window_key(&workload.name));
