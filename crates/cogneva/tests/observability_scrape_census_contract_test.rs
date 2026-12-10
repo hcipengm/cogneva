@@ -1334,6 +1334,11 @@ fn manifest_rule_expressions() -> Vec<String> {
     for path in files {
         let text =
             std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        // 目录里还有别的东西（监控栈自己的 Deployment 等）：只解析声明了规则的那几篇。
+        // 这不是「读不出就跳过」——它们本来就不是本门的人口。
+        if !text.contains("kind: PrometheusRule") {
+            continue;
+        }
         for doc in crate::common::yaml::docs(&text, &path.display().to_string()) {
             if doc["kind"].as_str() != Some("PrometheusRule") {
                 continue;
