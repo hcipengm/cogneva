@@ -756,7 +756,6 @@ async fn ensure_default_local_class_expands() {
 /// its kubeconfig answers, and a missing annotation is a reading that has not
 /// landed yet, not a reason to fail the join.
 async fn annotate_this_node() {
-    const KUBECONFIG: &str = "/etc/rancher/k3s/k3s.yaml";
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
         .unwrap_or_default()
         .trim()
@@ -769,7 +768,7 @@ async fn annotate_this_node() {
         "jsonpath={.status.addresses[?(@.type==\"InternalIP\")].address}{\"\\n\"}{.metadata.labels.node-role\\.kubernetes\\.io/control-plane}";
     let out = Command::new("kubectl")
         .args(["get", "node", &host, "-o", jsonpath])
-        .env("KUBECONFIG", KUBECONFIG)
+        .env("KUBECONFIG", K3S_KUBECONFIG)
         .stdin(Stdio::null())
         .output()
         .await;
@@ -816,7 +815,7 @@ async fn annotate_this_node() {
             &format!("cogneva.io/iface={iface}"),
             &format!("cogneva.io/subnet={subnet}"),
         ])
-        .env("KUBECONFIG", KUBECONFIG)
+        .env("KUBECONFIG", K3S_KUBECONFIG)
         .stdin(Stdio::null())
         .output()
         .await;

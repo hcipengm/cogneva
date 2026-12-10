@@ -60,6 +60,7 @@ spec:
       # 们分到不同站，而不是全堆在 server 站。maxSkew 1 是「差一副以内」；
       # ScheduleAnyway 让没有第二站的集群照常调度，不把单站部署卡成 Pending。
       topologySpreadConstraints:
+        {{- /* lit: 1 fixed — maxSkew 1: replicas may differ by at most one between sites */}}
         - maxSkew: 1
           topologyKey: cogneva.site
           whenUnsatisfiable: ScheduleAnyway
