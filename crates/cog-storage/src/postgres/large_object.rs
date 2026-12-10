@@ -44,9 +44,29 @@ pub async fn open(pool: &PgPool) -> SFResult<u32> {
         .fetch_one(pool)
         .await
         .map_err(|e| SFError::Database(format!("lo_create: {e}")))?;
-    row.try_get::<i64, _>("oid")
+    let oid = row
+        .try_get::<i64, _>("oid")
         .map(|v| v as u32)
-        .map_err(|e| SFError::Database(format!("lo_create returned nothing: {e}")))
+        .map_err(|e| SFError::Database(format!("lo_create returned nothing: {e}")))?;
+    // The backup exports every object by oid, and PostgreSQL has no default
+    // privilege for large objects: `pg_read_all_data` covers tables only, and
+    // `lo_open` checks the object's owner or an explicit grant. Handing the
+    // read privilege to the backup role here, in the transaction that creates
+    // the object, is what keeps a backup that runs later from failing 42501 on
+    // objects nobody remembered to grant. The role is absent on installs that
+    // have not run the role bootstrap; then there is nobody to grant to.
+    let grant = format!(
+        "DO $$ BEGIN \
+           IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cog_backup') THEN \
+             EXECUTE 'GRANT SELECT ON LARGE OBJECT {oid} TO cog_backup'; \
+           END IF; \
+         END $$;"
+    );
+    sqlx::query(&grant)
+        .execute(pool)
+        .await
+        .map_err(|e| SFError::Database(format!("large object grant: {e}")))?;
+    Ok(oid)
 }
 
 /// 写一块，落在 `offset` 上。块就是这一拍收到的字节，不合并、不切分。

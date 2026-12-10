@@ -55,7 +55,6 @@ const REGISTRY_SEED_RETRY_INTERVAL: Duration = Duration::from_secs(10);
 ///
 /// 这一步只提示、绝不阻塞命门链路：3s 之后就当官方没有新版本，静默返回。
 // cap: fixed — 这一步只提示、绝不阻塞命门链路：3s 之后就当官方没有新版本，静默返回
-// keep: 删掉这个界：这一步只提示、绝不阻塞命门链路：3s 之后就当官方没有新版本，静默返回
 // not-a-bound: 这一步只提示、绝不阻塞命门链路：3s 之后就当官方没有新版本，静默返回
 // wall: 等=官方版本接口的答复 / 等不到=这一提示整段跳过、静默返回，**绝不阻塞命门链路**——没有版本提示不是装机失败 / 续跑=不适用：这一步只提示
 const OUTDATED_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -757,9 +756,6 @@ async fn ensure_default_local_class_expands() {
 /// its kubeconfig answers, and a missing annotation is a reading that has not
 /// landed yet, not a reason to fail the join.
 async fn annotate_this_node() {
-    // 同一份文件在这棵树里只有一个名字（`K3S_KUBECONFIG`）：第二个字面量会让
-    // 改一处不动另一处，而「哪一个才是 K3s 落的那份」正是这条读数的全部内容。
-    const KUBECONFIG: &str = K3S_KUBECONFIG;
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
         .unwrap_or_default()
         .trim()
@@ -772,7 +768,7 @@ async fn annotate_this_node() {
         "jsonpath={.status.addresses[?(@.type==\"InternalIP\")].address}{\"\\n\"}{.metadata.labels.node-role\\.kubernetes\\.io/control-plane}";
     let out = Command::new("kubectl")
         .args(["get", "node", &host, "-o", jsonpath])
-        .env("KUBECONFIG", KUBECONFIG)
+        .env("KUBECONFIG", K3S_KUBECONFIG)
         .stdin(Stdio::null())
         .output()
         .await;
@@ -819,7 +815,7 @@ async fn annotate_this_node() {
             &format!("cogneva.io/iface={iface}"),
             &format!("cogneva.io/subnet={subnet}"),
         ])
-        .env("KUBECONFIG", KUBECONFIG)
+        .env("KUBECONFIG", K3S_KUBECONFIG)
         .stdin(Stdio::null())
         .output()
         .await;

@@ -106,9 +106,10 @@ const PRODUCERS: [(&str, &str, &str); 6] = [
         "data_volume::spawn_watchers(",
     ),
     (
-        // The same walker, in the pod that does the retention passes: it mounts
-        // the registry's claim too, so it declares (and measures) the same
-        // volume the registry itself does.
+        // A site's pull-through cache is the same shape as the writer registry:
+        // a foreign image writes the store and a sidecar walks the claim. One
+        // row per site's cache, because the workload name is the evidence the
+        // test matches against the delivered manifest.
         "cogneva-registry-worker",
         "crates/cogneva/src/volume_walker.rs",
         "data_volume::spawn_watchers(",

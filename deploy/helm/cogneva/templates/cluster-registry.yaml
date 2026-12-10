@@ -45,6 +45,7 @@ metadata:
     cogneva.io/registry-role: writer
     {{- end }}
 spec:
+  replicas: {{ .Values.clusterRegistry.replicas }}
   strategy:
     type: Recreate
   selector:
@@ -376,7 +377,8 @@ spec:
               # tag，只做下面的无引用回收——缓存少删一次不会丢东西，错删则会多走
               # 一次隧道。
               url="{{ printf "http://cogneva-registry.%s.svc.cluster.local:%d/v2/%s/tags/list" (include "cogneva.namespace" $) (int $.Values.clusterRegistry.port) $repoPath }}"
-              if wget -q -T {{ $.Values.clusterRegistry.writerTagTimeoutSeconds }} -O /tmp/writer-tags.json "$url" && grep -q '"tags"' /tmp/writer-tags.json; then
+              {{- /* lit: 5 fixed — the wget timeout for the writer's tag list, a shell tool's seconds */}}
+              if wget -q -T 5 -O /tmp/writer-tags.json "$url" && grep -q '"tags"' /tmp/writer-tags.json; then
                 keep="$(cat /tmp/writer-tags.json)"
                 for dir in "$root/docker/registry/v2/repositories/{{ $repoPath }}/_manifests/tags"/*; do
                   [ -d "$dir" ] || continue

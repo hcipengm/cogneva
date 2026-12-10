@@ -68,7 +68,7 @@ const DUPLICATE_IS_ACCEPTED: &[(&str, &str)] = &[
     ),
     (
         "cogneva-registry-worker",
-        "同 Pod 的 registry 容器只走 stdout、自己推不了，贴标签会让「镜像推不上去」的第一现场变哑；能自推的卷走查边车因此多采一份，按行可量，比让 registry 静默便宜",
+        "每站的 pull-through 缓存与 writer registry 同形：foreign 镜像 + 不推日志的搬移 sidecar",
     ),
 ];
 
