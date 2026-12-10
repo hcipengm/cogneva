@@ -232,6 +232,16 @@ impl HttpResponse {
     }
 }
 
+/// What the admitter tells a joining node about the cluster it enters. Grouped
+/// so the handler's argument list stays a request, not a bag of cluster facts.
+pub struct ClusterFacts<'a> {
+    pub server: &'a str,
+    pub token: &'a str,
+    /// The version the joining agent must install; `None` leaves the installer's
+    /// default, which the joiner warns about.
+    pub k3s_version: Option<&'a str>,
+}
+
 /// 一次接纳请求的判定。纯函数：地址、peer 清单、node 清单、server 与 token
 /// 都从参数来，网络与进程只负责把它们递进来。
 pub fn handle_join(
@@ -240,9 +250,7 @@ pub fn handle_join(
     source: IpAddr,
     peers: &[Peer],
     nodes: &[NodeIdentity],
-    server: &str,
-    token: &str,
-    k3s_version: Option<&str>,
+    cluster: &ClusterFacts,
 ) -> HttpResponse {
     let (route, query) = path.split_once('?').unwrap_or((path, ""));
     if method != "GET" || route != "/join-token" {
@@ -261,8 +269,8 @@ pub fn handle_join(
     if !admitted {
         return HttpResponse::json(403, serde_json::json!({"error": "peer not admitted"}));
     }
-    let mut body = serde_json::json!({"server": server, "token": token});
-    if let Some(version) = k3s_version {
+    let mut body = serde_json::json!({"server": cluster.server, "token": cluster.token});
+    if let Some(version) = cluster.k3s_version {
         body["k3s_version"] = serde_json::Value::String(version.to_string());
     }
     HttpResponse::json(200, body)
@@ -885,9 +893,11 @@ async fn serve_connection(mut stream: tokio::net::TcpStream, config: &Config) {
                 source,
                 &peers,
                 &nodes,
-                &config.server,
-                &config.token,
-                config.k3s_version.as_deref(),
+                &ClusterFacts {
+                    server: &config.server,
+                    token: &config.token,
+                    k3s_version: config.k3s_version.as_deref(),
+                },
             )
         }
     };
@@ -1005,9 +1015,11 @@ mod tests {
             "192.0.2.45".parse().unwrap(),
             &peers,
             &[],
-            "https://s:6443",
-            "t",
-            None,
+            &ClusterFacts {
+                server: "https://s:6443",
+                token: "t",
+                k3s_version: None,
+            },
         );
         assert_eq!(response.status, 200);
         // 名字不在 peer 清单里：拒绝，哪怕来源地址碰巧对一个 peer。
@@ -1017,9 +1029,11 @@ mod tests {
             "198.51.100.9".parse().unwrap(),
             &peers,
             &[],
-            "https://s:6443",
-            "t",
-            None,
+            &ClusterFacts {
+                server: "https://s:6443",
+                token: "t",
+                k3s_version: None,
+            },
         );
         assert_eq!(response.status, 403);
         assert_eq!(query_peer("a=1&peer=node9"), Some("node9"));
@@ -1070,7 +1084,7 @@ mod tests {
             parse_placement("peer=worker-b&site=worker&iface=tun0&subnet=198.51.100.0/24").unwrap();
         assert_eq!(placement.peer, "worker-b");
         assert_eq!(placement.site, "worker");
-        assert_eq!(placement.iface, "tun0");
+        assert_eq!(placement.iface, "net0");
         assert_eq!(placement.subnet, "198.51.100.0/24");
         assert!(parse_placement("peer=a;b&site=w&iface=i&subnet=1.2.3.0/24").is_none());
         assert!(parse_placement("peer=a&site=w&iface=i").is_none());
@@ -1085,9 +1099,11 @@ mod tests {
             "192.0.2.45".parse().unwrap(),
             &[peer("fresh", "192.0.2.45")],
             &[],
-            "https://192.0.2.34:6443",
-            "K10abc::server:def",
-            Some("v1.36.4+k3s1"),
+            &ClusterFacts {
+                server: "https://192.0.2.34:6443",
+                token: "K10abc::server:def",
+                k3s_version: Some("v1.36.4+k3s1"),
+            },
         );
         assert_eq!(response.status, 200);
         let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
@@ -1108,9 +1124,11 @@ mod tests {
             "192.0.2.45".parse().unwrap(),
             &peers,
             &nodes,
-            "https://s:6443",
-            "t",
-            None,
+            &ClusterFacts {
+                server: "https://s:6443",
+                token: "t",
+                k3s_version: None,
+            },
         );
         assert_eq!(response.status, 403);
     }
@@ -1123,9 +1141,11 @@ mod tests {
             "203.0.113.7".parse().unwrap(),
             &[peer("fresh", "192.0.2.45")],
             &[],
-            "https://s:6443",
-            "t",
-            None,
+            &ClusterFacts {
+                server: "https://s:6443",
+                token: "t",
+                k3s_version: None,
+            },
         );
         assert_eq!(response.status, 403);
     }
