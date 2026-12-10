@@ -1597,9 +1597,11 @@ fn write_k3s_registries_cn() -> Result<()> {
 ///
 /// 这里没有目标列表，也没有到节点的 SSH：节点自己按发现阶梯找到 server 并以 agent
 /// 加入（admitter 的候选是「可信 peer − 已是 node」）。本函数只负责让这一台成为
-/// server；已有集群时什么都不做。
+/// server；已有集群时不重装，但仍补写本节点的放置事实——重跑是修复旧节点缺少
+/// `cogneva.site` label 的时机，否则它的站点工作负载会永远 Pending。
 async fn ensure_multi_node_cluster(hw: &Hardware) -> Result<()> {
     if cluster_ready().await {
+        annotate_this_node().await;
         return Ok(());
     }
     install_k3s(hw).await?;
