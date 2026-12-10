@@ -178,9 +178,18 @@ fn queue_workloads_have_no_hpa_and_gateway_hpas_name_their_owner() {
         for file in files_under(&repo_root().join(root)) {
             let text = std::fs::read_to_string(&file).unwrap_or_default();
             let lowered = text.to_ascii_lowercase();
-            if text.contains("replica-policy: queue")
-                && (lowered.contains("maxreplicas") || lowered.contains("max_replicas"))
-            {
+            // 注释里点名这两个词是把判据讲清楚，不是在声明它们；只认非注释行上的
+            // YAML 键，否则 values.yaml 讲 HPA 的那段注释会被当成队列工作负载封顶。
+            let declares_queue_policy = text.lines().any(|line| {
+                let line = line.trim();
+                !line.starts_with('#') && line.contains("replica-policy: queue")
+            });
+            let declares_max_cap = text.lines().any(|line| {
+                let line = line.trim();
+                !line.starts_with('#')
+                    && (line.starts_with("maxReplicas:") || line.starts_with("max_replicas:"))
+            });
+            if declares_queue_policy && declares_max_cap {
                 offenders.push(format!("{} 给队列工作负载写了副本上限", file.display()));
             }
             if lowered.contains("kind: horizontalpodautoscaler") {
