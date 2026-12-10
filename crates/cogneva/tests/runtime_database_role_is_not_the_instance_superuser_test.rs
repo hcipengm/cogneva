@@ -135,7 +135,10 @@ fn yaml_files(dir: &Path) -> Vec<PathBuf> {
             p.is_file()
                 && matches!(
                     p.extension().and_then(|s| s.to_str()),
-                    Some("yaml") | Some("yml")
+                    // `.tpl` 也是这张图的一份：共享 Pod 模板把连接串从各工作负载的
+                    // yaml 里搬了进去，只读 yaml 的扫描会把带着 DSN 的那份文档漏掉，
+                    // 而漏扫与全合规在结果上是同一个空。
+                    Some("yaml") | Some("yml") | Some("tpl")
                 )
         })
         .collect();
@@ -489,7 +492,7 @@ fn the_scan_covers_every_workload_that_takes_a_database_url() {
     );
 
     for expected in [
-        "helm/cogneva/templates/gateway.yaml",
+        "helm/cogneva/templates/_app-pod.tpl",
         "helm/cogneva/templates/evolution.yaml",
         "helm/cogneva/templates/security-gateway.yaml",
         "helm/cogneva/templates/backup.yaml",
