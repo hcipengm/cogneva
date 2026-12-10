@@ -197,6 +197,32 @@ data:
             annotations:
               summary: "claim {{ $labels.persistentvolumeclaim }} outgrew its declaration"
               description: "读数 peak={{ $value }} 超过 declared；界 derived=declared（容量回路每拍应当抬到峰值之上）"
+          # reading: cogneva_easytier_key_overdue, the admitter's own verdict
+          # that the key age crossed the declared policy ceiling. bound: 1 is
+          # that verdict; the ceiling itself travels with the reading (record's
+          # policy_max_seconds, else COGNEVA_ADMITTER_KEY_MAX_AGE_SECS, else
+          # the 90-day default), so the rule never pins a second copy of it.
+          # 5m outlasts several 30s scrape intervals: one missed scrape must not
+          # page as a rotation.
+          - alert: CognevaEasytierKeyOverdue
+            expr: cogneva_easytier_key_overdue == 1
+            for: 5m
+            labels: {severity: critical, cogneva_io_managed: "true"}
+            annotations:
+              summary: "EasyTier network key is over the declared age ceiling"
+              description: "读数 cogneva_easytier_key_overdue=1 持续 5m：密钥年龄超过声明上限，按两阶段轮换 runbook 轮换；界 derived=admitter 记录里的 policy_max_seconds（缺省 90 天）"
+          # reading: cogneva_easytier_key_present, whether the admitter could
+          # read the rotation record at scrape time. bound: 0 means
+          # unmeasurable (record missing/broken, or its timestamp in the
+          # future) — absence of signal is not age 0, and a lost record must
+          # page instead of reading as a freshly rotated key.
+          - alert: CognevaEasytierKeyRotationUnreadable
+            expr: cogneva_easytier_key_present == 0
+            for: 15m
+            labels: {severity: warning, cogneva_io_managed: "true"}
+            annotations:
+              summary: "EasyTier key rotation record unreadable for 15m"
+              description: "读数 cogneva_easytier_key_present=0 持续 15m：轮换记录缺失/损坏/时刻在未来；「量不到」不是年龄 0，先恢复 /var/lib/cogneva/admitter/key-rotation.json"
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
