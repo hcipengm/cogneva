@@ -1554,17 +1554,14 @@ hostDocuments:
   # why: answers to what a reader can open, not to free space, and the executor declares this same
   # why: number as its own default (crates/cog-extension/src/hostdocs.rs DEFAULT_MAX_DOC_BYTES), so
   # why: the two cannot drift silently.
-  # published: owner=crates/cog-extension/src/hostdocs.rs reason=same-default-as-the-executor
   maxWriteBytes: 8388608
   # tunable:
   # why: See maxWriteBytes: the read bound is its own knob because one limits bytes taken into memory and
   # why: the other bytes written down; the executor's default for it is the same constant.
-  # published: owner=crates/cog-extension/src/hostdocs.rs reason=same-default-as-the-executor
   maxReadBytes: 8388608
   # tunable:
   # why: The staged plan's cap; a plan larger than a single write could never be approved into one, so it
   # why: starts from the read bound and the executor treats the same number as its default.
-  # published: owner=crates/cog-extension/src/hostdocs.rs reason=same-default-as-the-executor
   maxPlanBytes: 8388608
   bodyEgress: false
   # How long a staged plan stays approvable (seconds). **It is also the validity of an
