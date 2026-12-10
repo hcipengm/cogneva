@@ -68,6 +68,8 @@
 
 use serde::Deserialize;
 
+// reads: deploy/monitoring/prometheus.yaml subject
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::common;
