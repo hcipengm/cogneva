@@ -67,7 +67,10 @@ spec:
         # volume-walker 边车多进一份原始行——按行算得出量，比让 registry 变哑便宜。
     spec:
       {{- if $siteMode }}
-      {{- $selector := merge (dict $siteLabel $writerSite) (.Values.placement.stateless.nodeSelector | default dict) }}
+      {{- /* 显式 placement 优先：它是操作者对所有无状态负载的放置声明；writerSite 只在
+             它没给站点标签时补上默认值，避免与 A7 放置面打架。 */}}
+      {{- $selector := deepCopy (.Values.placement.stateless.nodeSelector | default dict) }}
+      {{- $selector = merge $selector (dict $siteLabel $writerSite) }}
       nodeSelector:
 {{ toYaml $selector | indent 8 }}
       {{- with .Values.placement.stateless.tolerations }}

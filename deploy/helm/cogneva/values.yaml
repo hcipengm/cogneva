@@ -2056,6 +2056,9 @@ clusterRegistry:
   # cogneva.site 的值，不是节点名。新站首台打上 label 后，站点 bootstrap 把该站
   # 加进这里（或 helm --set clusterRegistry.cacheSites.<site>），同一套模板就为它
   # 创建 PVC、Deployment 与 NodePort Service；不新增模板、不写节点名。
+  # writer 的放置以 placement.stateless.nodeSelector 里显式给的 cogneva.site
+  # 为准；writerSite 只在没有显式站点选择时补默认值，保证 A7 放置面对
+  # registry 仍然有效。
   #
   # 落点与路径：部署器仍只 push writer 站的 cogneva-registry Service；cacheSites
   # 里的每个站是一个 registry:2 proxy，只读、按 digest 缓存。writer 站节点直接
