@@ -704,6 +704,96 @@ async fn install_admitter_unit() -> Result<()> {
     Ok(())
 }
 
+/// Record the placement facts discovery used to place this node.
+///
+/// Three annotations, each a reading: `cogneva.site` is the role the node holds
+/// (control-plane nodes are servers, the rest are workers), `cogneva.io/iface`
+/// is the local interface that carries the address the apiserver registered,
+/// and `cogneva.io/subnet` is that address's own network. Nothing here is a
+/// declaration -- a node with several interfaces registers exactly one of them,
+/// and this names the same one from the machine's own table rather than a list
+/// somebody kept.
+///
+/// Best-effort on purpose: a node that has just joined may need a moment before
+/// its kubeconfig answers, and a missing annotation is a reading that has not
+/// landed yet, not a reason to fail the join.
+async fn annotate_this_node() {
+    const KUBECONFIG: &str = "/etc/rancher/k3s/k3s.yaml";
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if host.is_empty() {
+        warn!("读不到主机名，跳过站点注解");
+        return;
+    }
+    let jsonpath =
+        "jsonpath={.status.addresses[?(@.type==\"InternalIP\")].address}{\"\\n\"}{.metadata.labels.node-role\\.kubernetes\\.io/control-plane}";
+    let out = Command::new("kubectl")
+        .args(["get", "node", &host, "-o", jsonpath])
+        .env("KUBECONFIG", KUBECONFIG)
+        .stdin(Stdio::null())
+        .output()
+        .await;
+    let Ok(out) = out else {
+        warn!("kubectl 不可用，跳过站点注解");
+        return;
+    };
+    if !out.status.success() {
+        warn!("读不到本节点的地址/角色，跳过站点注解");
+        return;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut lines = text.lines();
+    let ip = lines.next().unwrap_or("").trim();
+    let control_plane = lines.next().unwrap_or("").trim() == "true";
+    if ip.is_empty() {
+        warn!("本节点没有 InternalIP，跳过站点注解");
+        return;
+    }
+    let out = Command::new("ip")
+        .args(["-o", "-4", "addr", "show"])
+        .stdin(Stdio::null())
+        .output()
+        .await;
+    let Ok(out) = out else {
+        warn!("读不到本机接口表，跳过站点注解");
+        return;
+    };
+    let interfaces = cogneva_bootstrap::parse_ipv4_interfaces(&String::from_utf8_lossy(&out.stdout));
+    let Some((site, iface, subnet)) =
+        cogneva_bootstrap::node_placement_annotations(&interfaces, ip, control_plane)
+    else {
+        warn!(ip, "本机接口表里没有这个地址，跳过站点注解");
+        return;
+    };
+    let out = Command::new("kubectl")
+        .args([
+            "annotate",
+            "node",
+            &host,
+            "--overwrite",
+            &format!("cogneva.site={site}"),
+            &format!("cogneva.io/iface={iface}"),
+            &format!("cogneva.io/subnet={subnet}"),
+        ])
+        .env("KUBECONFIG", KUBECONFIG)
+        .stdin(Stdio::null())
+        .output()
+        .await;
+    match out {
+        Ok(o) if o.status.success() => info!(
+            site,
+            iface, subnet, "站点注解已写入（site/iface/subnet 来自本机读数）"
+        ),
+        Ok(o) => warn!(
+            error = %String::from_utf8_lossy(&o.stderr).trim(),
+            "站点注解写入失败"
+        ),
+        Err(e) => warn!(error = %e, "站点注解写入失败"),
+    }
+}
+
 /// The `join` subcommand: add this machine to an existing K3s server as an
 /// agent.
 ///
@@ -745,6 +835,9 @@ async fn join_cluster() -> Result<()> {
             .unwrap_or(false);
         if discovery::join_already_done(Some(&existing), &server, active) {
             info!("已在 {server} 的集群中（k3s-agent active），跳过");
+            // 已经入群的节点再跑一次，正是把缺失的站点注解补上的时刻：跳过的是
+            // 安装，不是这台机器在集群里的身份。
+            annotate_this_node().await;
             return Ok(());
         }
         std::fs::copy(K3S_CONFIG_PATH, format!("{K3S_CONFIG_PATH}.bak-join"))
@@ -810,6 +903,7 @@ async fn join_cluster() -> Result<()> {
     )
     .await?;
     info!("agent 安装完成，已加入 {server}");
+    annotate_this_node().await;
     Ok(())
 }
 
@@ -1402,7 +1496,9 @@ async fn ensure_multi_node_cluster(hw: &Hardware) -> Result<()> {
     }
     install_k3s(hw).await?;
     // 这一台先 Ready；其余节点自己加入，不等它们——人工清单已经没有了。
-    wait_all_nodes_ready(1).await
+    wait_all_nodes_ready(1).await?;
+    annotate_this_node().await;
+    Ok(())
 }
 
 /// 节点齐了没有：读 `kubectl get nodes` 的逐行状态，读不出来算「这一眼看不清」。
@@ -4602,10 +4698,13 @@ async fn main() -> Result<()> {
     // 投递方式探测需要知道集群是"本次安装"还是"复用既有"：安装前取样。
     let cluster_existed = cluster_ready().await;
     match decision.distro {
-        // K3s：单节点本机装 server；多节点 server + agents。
-        Distro::K3s if !decision.multi => install_k3s(&hw).await?,
+        // K3s：单节点本机装 server；多节点先起 server，其余节点自己加入。
+        Distro::K3s if !decision.multi => {
+            install_k3s(&hw).await?;
+            annotate_this_node().await;
+        }
         Distro::K3s => ensure_multi_node_cluster(&hw).await?,
-        // kubespray：跑官方镜像新建标准 Kubernetes（本机为控制面，声明节点作 worker）。
+        // kubespray：跑官方镜像新建标准 Kubernetes（本机为控制面）。
         Distro::Kubespray => kubespray::run_kubespray(&[]).await?,
     }
     ensure_buildah().await?;
