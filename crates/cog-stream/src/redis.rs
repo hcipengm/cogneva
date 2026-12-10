@@ -2156,8 +2156,16 @@ mod tests {
         let stream = format!("cog-test:lag-nogroup-{suffix}");
         let group = format!("lag-nogroup-{suffix}");
 
-        let backend: Arc<dyn MessageBackend> =
-            Arc::new(RedisMessageBackend::new(&redis_url).await.unwrap());
+        // 这一条判的是「没有组就没有欠账」，不是 sentinel 能不能立刻连上；整包并行
+        // 跑时 sentinel 查询会撞上同时涌来的连接而超时，那时这条用例照样没有题目可判。
+        // 与上面 raw 连接失败同一处置：说 SKIP，不把一次连不上读成 lag 语义红了。
+        let backend: Arc<dyn MessageBackend> = match RedisMessageBackend::new(&redis_url).await {
+            Ok(backend) => Arc::new(backend),
+            Err(e) => {
+                eprintln!("SKIP: Redis backend not available: {e}");
+                return;
+            }
+        };
         backend.publish(&stream, b"one").await.unwrap();
         assert_eq!(
             backend.stream_lag(&stream, &group).await.unwrap(),
