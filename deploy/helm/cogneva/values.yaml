@@ -19,6 +19,13 @@ placement:
   stateless:
     nodeSelector: {}
     tolerations: []
+  # 默认落 server 站的无状态负载（主网关、安全网关、searxng、crawl4ai）。
+  # 单独一类而不是复用 stateful：它们没有本地卷，滚动时可以换节点；只是
+  # 默认与有状态腹地同站，避免请求面跨隧道。两站弹性的 sandbox 仍用
+  # stateless（不约束），例外不靠覆盖 server 类。
+  server:
+    nodeSelector: {}
+    tolerations: []
 
 # 存储类适配（空字符串 = 不设置 storageClassName，跟随集群默认 SC）：
 # postgres/redis/qdrant 一律跟随默认 SC（K3s 默认 local-path，生产设 Longhorn 为默认）；
