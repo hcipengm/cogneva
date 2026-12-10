@@ -35,7 +35,17 @@ impl Endpoint {
     /// Build the endpoint the deployment declares: sentinels when their list is
     /// configured, the URL otherwise.
     pub fn from_env(url: &str) -> Self {
-        let sentinels: Vec<String> = std::env::var(cog_core::env::REDIS_SENTINELS)
+        let sentinels = std::env::var(cog_core::env::REDIS_SENTINELS).ok();
+        let master = std::env::var(cog_core::env::REDIS_MASTER_NAME).ok();
+        Self::from_settings(url, sentinels.as_deref(), master.as_deref())
+    }
+
+    /// The same decision, with the deployment facts passed in: tests read this
+    /// instead of mutating the process environment, which is one variable
+    /// shared by every test thread and made an unrelated mock pick sentinel
+    /// mode for the length of the test that set it.
+    pub fn from_settings(url: &str, sentinels: Option<&str>, master: Option<&str>) -> Self {
+        let sentinels: Vec<String> = sentinels
             .unwrap_or_default()
             .split(',')
             .map(str::trim)
@@ -45,11 +55,11 @@ impl Endpoint {
         if sentinels.is_empty() {
             return Endpoint::Url(url.to_string());
         }
-        let master = std::env::var(cog_core::env::REDIS_MASTER_NAME)
-            .ok()
-            .map(|value| value.trim().to_string())
+        let master = master
+            .map(str::trim)
             .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "cogneva-master".to_string());
+            .unwrap_or("cogneva-master")
+            .to_string();
         let (username, password, db) = match redis::ConnectionInfo::from_str(url) {
             Ok(info) => (info.redis.username, info.redis.password, info.redis.db),
             Err(_) => (None, None, 0),
@@ -149,20 +159,17 @@ mod tests {
     /// the URL the deployment already carries, so both spellings agree.
     #[test]
     fn sentinels_take_over_from_the_url_only_when_declared() {
-        std::env::remove_var(cog_core::env::REDIS_SENTINELS);
-        std::env::remove_var(cog_core::env::REDIS_MASTER_NAME);
         assert_eq!(
-            Endpoint::from_env("redis://:pw@redis:6379/2"),
+            Endpoint::from_settings("redis://:pw@redis:6379/2", None, None),
             Endpoint::Url("redis://:pw@redis:6379/2".into())
         );
 
-        std::env::set_var(
-            cog_core::env::REDIS_SENTINELS,
-            "10.0.0.1:26379, 10.0.0.2:26379",
-        );
-        std::env::set_var(cog_core::env::REDIS_MASTER_NAME, "cogneva-master");
         assert_eq!(
-            Endpoint::from_env("redis://user:pw@redis:6379/2"),
+            Endpoint::from_settings(
+                "redis://user:pw@redis:6379/2",
+                Some("10.0.0.1:26379, 10.0.0.2:26379"),
+                Some("cogneva-master"),
+            ),
             Endpoint::Sentinel {
                 sentinels: vec!["10.0.0.1:26379".into(), "10.0.0.2:26379".into()],
                 master: "cogneva-master".into(),
@@ -171,8 +178,6 @@ mod tests {
                 db: 2,
             }
         );
-        std::env::remove_var(cog_core::env::REDIS_SENTINELS);
-        std::env::remove_var(cog_core::env::REDIS_MASTER_NAME);
     }
 
     #[tokio::test]
