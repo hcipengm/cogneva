@@ -66,7 +66,7 @@ use cog_reflection::DELIVERABLE_MANIFEST_TREES as DELIVERED;
 /// silently skip the workloads it cannot read. The marker is the call that
 /// constructs the producer on that workload's own entry path, not the name of
 /// the constant it passes.
-const PRODUCERS: [(&str, &str, &str); 6] = [
+const PRODUCERS: [(&str, &str, &str); 8] = [
     (
         // The full application: the observability plugin builds one observable
         // per declared volume and starts its watcher.
@@ -111,6 +111,16 @@ const PRODUCERS: [(&str, &str, &str); 6] = [
         // row per site's cache, because the workload name is the evidence the
         // test matches against the delivered manifest.
         "cogneva-registry-worker",
+        "crates/cogneva/src/volume_walker.rs",
+        "data_volume::spawn_watchers(",
+    ),
+    (
+        "cogneva-registry-uata1",
+        "crates/cogneva/src/volume_walker.rs",
+        "data_volume::spawn_watchers(",
+    ),
+    (
+        "cogneva-registry-uata2",
         "crates/cogneva/src/volume_walker.rs",
         "data_volume::spawn_watchers(",
     ),
