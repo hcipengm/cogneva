@@ -67,6 +67,10 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 // wall: 等=rendezvous HTTP 应答 / 等不到=返回 None / 续跑=调用方下一轮重试
 const RENDEZVOUS_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// 一次落点上报的总等待上界。
+// cap: fixed — 远端注册服务的应答预算，75 秒覆盖最坏一次排队；子探测另有 2/3 秒的界
+const PLACEMENT_REPORT_TIMEOUT: Duration = Duration::from_secs(75);
+
 /// 发现请求的字节。带上版本，答话方可以据此拒绝不认识的格式。
 // cap: fixed — 发现协议的报文格式
 // keep: 删掉这个界：发现协议的报文格式
@@ -541,7 +545,7 @@ pub async fn record_placement(server: &str, site: &str, iface: &str, subnet: &st
         let url = format!("http://{host}:{ADMISSION_PORT}/record-placement?{query}");
         let Ok(response) = client
             .get(&url)
-            .timeout(std::time::Duration::from_secs(75))
+            .timeout(PLACEMENT_REPORT_TIMEOUT)
             .send()
             .await
         else {

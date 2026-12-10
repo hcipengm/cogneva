@@ -46,6 +46,10 @@ const MAX_REQUEST_BYTES: usize = 8 * 1024;
 // wall: 等=对端把数据写进连接 / 等不到=这一次连接判失败，继续服务 / 续跑=admitter 循环不退出，下一次连接重新计
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// 一次准入判定的重试间隔。
+// cap: fixed — 准入是一问一答的短请求，2 秒是同一次尝试与下一次之间的间隔约定
+const ADMIT_RETRY_PAUSE: Duration = Duration::from_secs(2);
+
 /// 默认的 peer 清单落点：运维面把 easytier 的 peer 列表写成这个形状。
 ///
 /// 每行 `<peer_id> <addr>[,<addr>...]`，`#` 开头是注释。地址可以是 IPv4/IPv6，
@@ -369,7 +373,7 @@ async fn apply_placement(placement: &Placement) -> bool {
         if annotated && labelled {
             return true;
         }
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        tokio::time::sleep(ADMIT_RETRY_PAUSE).await;
     }
     false
 }
