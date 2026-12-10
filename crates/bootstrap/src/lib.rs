@@ -465,6 +465,44 @@ pub fn parse_ipv4_interfaces(out: &str) -> Vec<(String, String)> {
     found
 }
 
+/// Merge one mirror for a registry host into a containerd `registries.yaml`.
+///
+/// The image references every workload carries name the cluster's image host
+/// (`localhost:<writer port>/...`). A site that has its own pull-through cache
+/// keeps those references and gives containerd a different endpoint for that
+/// host; the cache answers from its own disk after the first pull. The file may
+/// already carry the CN docker.io mirrors, so this merges rather than replaces:
+/// the host's entry is set and every other mirror is left as it was.
+///
+/// Returns `None` when the existing text is not valid YAML or is not a mapping:
+/// writing a guessed file over an unparsable one would drop mirrors nobody can
+/// see are gone, and "the pull failed" would read as a registry problem.
+pub fn merge_registry_mirror(existing: &str, host: &str, endpoint: &str) -> Option<String> {
+    use serde_yaml::{Mapping, Value};
+
+    let mut root: Value = if existing.trim().is_empty() {
+        Value::Mapping(Mapping::new())
+    } else {
+        serde_yaml::from_str(existing).ok()?
+    };
+    let root_map = root.as_mapping_mut()?;
+    let mirrors_key = Value::String("mirrors".to_string());
+    let mirrors = root_map
+        .entry(mirrors_key)
+        .or_insert_with(|| Value::Mapping(Mapping::new()));
+    let mirrors_map = mirrors.as_mapping_mut()?;
+
+    let mut entry = Mapping::new();
+    entry.insert(
+        Value::String("endpoint".to_string()),
+        Value::Sequence(vec![Value::String(endpoint.to_string())]),
+    );
+    // `mirrors` 的键是 registry host，含端口时按原样写成字符串；YAML 的引号
+    // 由序列化器决定，不在这里手拼。
+    mirrors_map.insert(Value::String(host.to_string()), Value::Mapping(entry));
+    serde_yaml::to_string(&root).ok()
+}
+
 /// The placement facts discovery records on a node it admitted.
 ///
 /// The machine measured its own interfaces; the address here is the one the
@@ -1893,5 +1931,46 @@ mod tests {
             node_placement_annotations(&interfaces, "150.0.0.6", false),
             None
         );
+    }
+
+    /// A site cache is a mirror for the host the image names, not a new image
+    /// host: the docker.io mirrors beside it survive, and re-running replaces
+    /// the host's entry instead of appending a second one.
+    #[test]
+    fn a_site_mirror_merges_beside_the_mirrors_already_there() {
+        let existing = "mirrors:\n  docker.io:\n    endpoint:\n    - https://docker.m.daocloud.io\n";
+        let merged = merge_registry_mirror(existing, "localhost:30500", "http://localhost:30510")
+            .expect("valid YAML merges");
+        let value: serde_yaml::Value = serde_yaml::from_str(&merged).unwrap();
+        let mirrors = value.get("mirrors").unwrap().as_mapping().unwrap();
+        assert!(mirrors.contains_key(serde_yaml::Value::String("docker.io".into())));
+        let site = mirrors
+            .get(serde_yaml::Value::String("localhost:30500".into()))
+            .unwrap();
+        let endpoints = site.get("endpoint").unwrap().as_sequence().unwrap();
+        assert_eq!(endpoints.len(), 1);
+        assert_eq!(endpoints[0].as_str(), Some("http://localhost:30510"));
+
+        let again = merge_registry_mirror(&merged, "localhost:30500", "http://localhost:30511")
+            .expect("a second merge");
+        let value: serde_yaml::Value = serde_yaml::from_str(&again).unwrap();
+        let site = value
+            .get("mirrors")
+            .unwrap()
+            .as_mapping()
+            .unwrap()
+            .get(serde_yaml::Value::String("localhost:30500".into()))
+            .unwrap();
+        assert_eq!(
+            site.get("endpoint")
+                .unwrap()
+                .as_sequence()
+                .unwrap()
+                .len(),
+            1,
+            "the host keeps one endpoint, not one per run"
+        );
+        assert!(merge_registry_mirror("mirrors: []", "h", "e").is_none());
+        assert!(merge_registry_mirror("not: [valid", "h", "e").is_none());
     }
 }
