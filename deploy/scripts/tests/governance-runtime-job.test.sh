@@ -393,16 +393,33 @@ for profile_dir in "${rendered}"/*/; do
   # Change the declared value in place. A YAML dumper also rewrites quoting and
   # document markers, and the gate compares the projection with the manifest, so
   # a re-serialised tree can be refused for a reason this leg is not testing.
+  #
+  # The quota goes up by the same core. The projected quota is the declared sum
+  # rounded up to whole cores, so its headroom is whatever the rounding left --
+  # measured at 400m on this tree, below the 500m this leg adds. An operator who
+  # declares room for a runtime pod also raises the ceiling by that much (that is
+  # the ordinary procedure the annotation exists to record); mutating only the
+  # annotation would test whether the rounding slack happens to exceed the
+  # mutation, not whether the reading follows the declaration.
   python3 - "${mutated}" <<'PYEOF'
 import glob, os, re, sys
 
 pattern = re.compile(r'(cogneva\.io/runtime-pods-limits-cpu"?[ \t]*:[ \t]*)(?:"[^"\n]*"|[^\s\n]+)')
+quota = re.compile(r'(?m)^(\s*limits\.cpu:[ \t]*"?)([0-9]+)(m?)"?[ \t]*$')
 for path in sorted(glob.glob(os.path.join(sys.argv[1], "*.yaml"))):
     text = open(path, encoding="utf-8").read()
     replaced, hits = pattern.subn(r'\g<1>"0.5"', text)
-    if hits:
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(replaced)
+    if not hits:
+        continue
+    # Raise the ceiling by one core, keeping the file's own spelling (m or bare).
+    def bump(m):
+        room = int(m.group(2)) + (1000 if m.group(3) else 1)
+        return f'{m.group(1)}{room}{m.group(3)}"'
+    replaced, quota_hits = quota.subn(bump, replaced)
+    if not quota_hits:
+        sys.exit("the runtime-pod annotation was mutated but the quota's limits.cpu was not found")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(replaced)
 PYEOF
   bash "${gate}" "${mutated}" > "${work}/budget-mut-${profile}.out" 2>&1 \
     || fail "the gate is red on the mutated budget in ${profile}"
