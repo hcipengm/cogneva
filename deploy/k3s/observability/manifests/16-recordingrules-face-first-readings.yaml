@@ -29,3 +29,9 @@ spec:
       rules:
         - record: buildgate_refused_by_what
           expr: sum by (asker, reason) (increase(cogneva_build_gate_refused_total[1h]))
+        # 站点余量：容量向量发布的是容量、已分配、需求三组原始读数，而摆放要问的是
+        # 「还剩多少」。比值在这里算一次，面与告警读同一个名字，不在两处各算一遍。
+        - record: site_cpu_headroom_ratio
+          expr: 1 - (sum by (site) (cogneva_site_demand_cpu_millicores) / sum by (site) (cogneva_site_capacity_cpu_millicores))
+        - record: site_memory_headroom_ratio
+          expr: 1 - (sum by (site) (cogneva_site_demand_memory_bytes) / sum by (site) (cogneva_site_capacity_memory_bytes))
