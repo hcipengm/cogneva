@@ -3250,7 +3250,7 @@ const KUBERNETES_OWN_OBJECTS: [&str; 2] = ["serviceaccount/default", "configmap/
 /// 一次永远命不中的 kubectl，所以改成按种类整片读（见 `existing_cogneva_objects`），
 /// 与发布树的对齐由 `install_trace_tests` 钉住。`secret` 不在发布树里（内部密钥由
 /// init-secrets.sh 安装时生成），但它恰恰是"装到一半"最常见的痕迹，必须在。
-const TRACE_KINDS: [&str; 16] = [
+const TRACE_KINDS: [&str; 17] = [
     "deployment",
     "daemonset",
     "statefulset",
@@ -3267,6 +3267,7 @@ const TRACE_KINDS: [&str; 16] = [
     "networkpolicy",
     "resourcequota",
     "limitrange",
+    "horizontalpodautoscaler",
 ];
 
 /// 从 `kubectl get -o name` 的读数里取第一件**不是** Kubernetes 自建的对象。
