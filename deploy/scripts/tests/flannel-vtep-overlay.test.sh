@@ -17,10 +17,10 @@ mkdir -p "${bin}"
 cat > "${bin}/kubectl" <<'SH'
 #!/usr/bin/env bash
 cat <<'OUT'
-node1 192.168.31.34
-node2 192.168.31.78
-node3 10.126.126.3
-node4 192.168.31.99
+node1 192.168.31.34 {"VNI":1,"VtepMAC":"1a:c0:bb:71:b1:2e"}
+node2 192.168.31.78 {"VNI":1,"VtepMAC":"02:35:64:e3:bf:ae"}
+node3 10.126.126.3 {"VNI":1,"VtepMAC":"62:64:ee:5b:6d:08"}
+node4 192.168.31.99 {"VNI":1,"VtepMAC":"aa:bb:cc:dd:ee:ff"}
 OUT
 SH
 
@@ -30,7 +30,7 @@ cat <<'OUT'
 | ipv4            | hostname                  | cost     | lat(ms) |
 |-----------------|---------------------------|----------|---------|
 | 10.126.126.1/24 | cogneva                   | Local    | -       |
-| 10.126.126.2/24 | node2                     | p2p      | 29.50   |
+| 10.126.126.6/24 | node2                     | p2p      | 29.50   |
 | 10.126.126.3/24 | node3                     | p2p      | 19.00   |
 | 10.126.126.4/24 | node1                     | relay(2) | 26.00   |
 OUT
@@ -67,7 +67,7 @@ PATH="${bin}:${PATH}" bash "${script}" >/dev/null
 want_one() {
   grep -q "$1" "${tmp}/calls" || fail "missing fdb replace: $1"
 }
-want_one 'fdb replace 02:35:64:e3:bf:ae dst 10.126.126.2 dev flannel.1 self permanent'
+want_one 'fdb replace 02:35:64:e3:bf:ae dst 10.126.126.6 dev flannel.1 self permanent'
 want_one 'fdb replace 1a:c0:bb:71:b1:2e dst 10.126.126.4 dev flannel.1 self permanent'
 if grep -q '62:64:ee:5b:6d:08' "${tmp}/calls"; then
   fail "a node already at its overlay IP must not be rewritten"
@@ -79,7 +79,7 @@ echo "OK: remote nodes point at their overlay IPs, others are left alone"
 
 # Running it again over the rewritten table is a no-op.
 cat > "${tmp}/fdb" <<'OUT'
-02:35:64:e3:bf:ae dst 10.126.126.2 self permanent
+02:35:64:e3:bf:ae dst 10.126.126.6 self permanent
 62:64:ee:5b:6d:08 dst 10.126.126.3 self permanent
 1a:c0:bb:71:b1:2e dst 10.126.126.4 self permanent
 aa:bb:cc:dd:ee:ff dst 192.168.31.99 self permanent
