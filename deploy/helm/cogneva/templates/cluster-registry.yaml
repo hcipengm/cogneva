@@ -362,7 +362,6 @@ spec:
           command:
             - /bin/sh
             - -c
-            {{- /* lit: 0 fixed — a shell exit status in the init script, not a number anybody chose */}}
             - |
               set -eu
               root="{{ $.Values.clusterRegistry.rootDir }}"
