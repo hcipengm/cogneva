@@ -161,6 +161,10 @@ pub struct ReflectionPlugin {
     /// 容器资源请求/上限跟着实测用量走那条闭环的读数。同样无条件建：
     /// 只有跑构建那个进程会起循环，别处读到「没人在量」正是事实。
     workload_resources: Arc<crate::workload_resources::WorkloadResourcesReadings>,
+    /// 每站「能接多少 / 已经给了多少 / 实际用了多少」的读数面。放置仍由调度器按
+    /// 节点标签与 topology spread 做；这里只把容量向量发出来，让放置决策有读数可
+    /// 依。无条件建：没有回路报数的进程上，这一族序列的缺席就是「没人在量」。
+    capacity_vector: Arc<crate::capacity_vector::CapacityVectorReadings>,
 }
 
 impl ReflectionPlugin {
@@ -187,6 +191,7 @@ impl ReflectionPlugin {
             workload_resources: Arc::new(
                 crate::workload_resources::WorkloadResourcesReadings::new(),
             ),
+            capacity_vector: Arc::new(crate::capacity_vector::CapacityVectorReadings::new()),
             pacing: Arc::new(cog_core::pacing::PacingReadings::new()),
         }
     }
@@ -975,6 +980,10 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
                 // 由跑构建那个进程在 start() 起循环；别处读到的是「没人量」。
                 ctx.publish_observable(self.workload_resources.clone());
 
+                // 每站容量/已分配/需求。同样无条件发布；循环挂在有 kubectl 角色的
+                // 那个进程上（与 workload_resources 同一个）。
+                ctx.publish_observable(self.capacity_vector.clone());
+
                 // 按实测定节拍的回路的读数面。发布无条件：没有回路在这格上
                 // 报出自己的名字，正是「这一条没人在跑」。
                 ctx.publish_observable(self.pacing.clone());
@@ -1659,6 +1668,12 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
             drop(crate::workload_resources::spawn_workload_resources_loop(
                 self.workload_resources.clone(),
                 ctx.consume_service::<dyn cog_core::HttpClient>(),
+                shutdown.clone(),
+            ));
+            // 每站容量向量。与 workload_resources 同一个角色前提：只有这个进程
+            // 有读节点/ Pod / metrics-server 的 kubectl RBAC。
+            drop(crate::capacity_vector::spawn_capacity_vector_loop(
+                self.capacity_vector.clone(),
                 shutdown.clone(),
             ));
             drop(crate::volume_capacity::spawn_volume_capacity_loop(
