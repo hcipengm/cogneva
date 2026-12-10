@@ -571,6 +571,7 @@ gateway:
     # why: alone would be a guess. 70% is a protocol choice: at the target a replica uses seven tenths of its
     # why: CPU request and keeps three tenths for bursts. The loop publishes the number as source=seed, and a
     # why: measured knee can replace it the day a curve exists.
+    # fixed: HPA 的 CPU 利用率目标是一条协议约定——按请求的七成用、留三成给突发；templates/*hpa.yaml 读它
     targetCpuUtilizationPercent: 70
   # 主应用的五个端口。这五个数此前各写三到六遍：容器端口、Service、configmap 里的
   # env、files/cogneva.json（进程真正按它监听的那一份）、网络策略、ingress、
@@ -716,6 +717,7 @@ securityGateway:
     # why: The same fixed protocol seed as the main gateway, for the same structural reason: the HPA control
     # why: metric is CPU utilization, no utilization-to-latency curve is collected, and 70% keeps three tenths
     # why: of the request for bursts. The loop publishes it as source=seed, never as a measured knee.
+    # fixed: 与主网关同一条 HPA CPU 利用率协议（七成用、三成突发）；templates/*hpa.yaml 读它
     targetCpuUtilizationPercent: 70
   # 网关的三个监听面，与容器里的端口名一一对应（名字不改，Service 的 targetPort
   # 按名字引用它们）。这三个数此前写满整棵 chart：容器端口、Service、网络策略的
