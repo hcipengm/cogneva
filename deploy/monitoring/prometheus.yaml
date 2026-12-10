@@ -42,6 +42,25 @@ data:
         metrics_path: /metrics
         static_configs:
           - targets: ["cogneva-pg2.cogneva.svc.cluster.local:8008"]
+      # The EasyTier key-age readings come from the admitter, a host process on
+      # the server site rather than a Pod: the goal is a node target, selected by
+      # the label the bootstrap puts on the machine that armed it. No machine
+      # name is written here; a node that does not carry the label is not scraped,
+      # so "no admitter" stays visible as no series rather than a fake zero.
+      - job_name: cogneva-admitter
+        metrics_path: /metrics
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_node_label_cogneva_io_admitter]
+            regex: "true"
+            action: keep
+          - source_labels: [__meta_kubernetes_node_address_InternalIP]
+            regex: (.+)
+            replacement: $1:47894
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: node
     rule_files:
       - /etc/prometheus/rules.yaml
   rules.yaml: |
@@ -358,6 +377,36 @@ spec:
   accessModes: ["ReadWriteOnce"]
   resources: {requests: {storage: 30Gi}}
 ---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+  namespace: monitoring
+---
+# Node discovery is how the host-side readings get scraped without a machine
+# list. The role grants exactly the one object that discovery reads.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cogneva-prometheus-node-discovery
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cogneva-prometheus-node-discovery
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cogneva-prometheus-node-discovery
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    namespace: monitoring
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -372,6 +421,7 @@ spec:
     metadata:
       labels: {app: prometheus}
     spec:
+      serviceAccountName: prometheus
       nodeSelector:
         cogneva.site: server
       containers:
