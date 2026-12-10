@@ -704,6 +704,44 @@ async fn install_admitter_unit() -> Result<()> {
     Ok(())
 }
 
+/// Let the declaration of a directory-backed claim grow.
+///
+/// K3s creates its default `local-path` class without online expansion. A claim
+/// on it can therefore never have its request raised, and the volume-capacity
+/// loop -- which learns the shortfall from `cogneva_data_volume_used_bytes` --
+/// has no way to say it: the API refuses the patch. Turning the flag on opens
+/// that path; the growth itself is the host grower's job, which extends the LV
+/// under the mount to the size the declaration now names.
+///
+/// Best-effort: a cluster without this class (standard Kubernetes, or a K3s
+/// whose default class was renamed) has its own storage decision, and a warning
+/// names what could not be turned on rather than failing an install over it.
+async fn ensure_default_local_class_expands() {
+    // K3s's packaged class name; not a topology fact we are choosing.
+    const CLASS: &str = "local-path";
+    let out = Command::new("kubectl")
+        .args([
+            "patch",
+            "storageclass",
+            CLASS,
+            "--type=merge",
+            "-p",
+            "{\"allowVolumeExpansion\":true}",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .await;
+    match out {
+        Ok(o) if o.status.success() => info!(class = CLASS, "默认本地存储类已允许在线扩容"),
+        Ok(o) => warn!(
+            class = CLASS,
+            error = %String::from_utf8_lossy(&o.stderr).trim(),
+            "默认本地存储类不能在线扩容：声明无法从用量抬高，卷只能停在当前大小"
+        ),
+        Err(e) => warn!(class = CLASS, error = %e, "无法执行 kubectl patch storageclass"),
+    }
+}
+
 /// Record the placement facts discovery used to place this node.
 ///
 /// Three annotations, each a reading: `cogneva.site` is the role the node holds
@@ -4706,6 +4744,9 @@ async fn main() -> Result<()> {
         Distro::K3s => ensure_multi_node_cluster(&hw).await?,
         // kubespray：跑官方镜像新建标准 Kubernetes（本机为控制面）。
         Distro::Kubespray => kubespray::run_kubespray(&[]).await?,
+    }
+    if decision.distro == Distro::K3s {
+        ensure_default_local_class_expands().await;
     }
     ensure_buildah().await?;
     ensure_buildah_mirror().await?;
