@@ -36,12 +36,20 @@ struct Scratch {
     name: String,
 }
 
+/// Distinguishes two scratch tables made in the same process. The wall clock is
+/// not enough on its own: the two tests below run in parallel, and on a host
+/// whose clock advances in coarser steps than the format asks for they can read
+/// the same nanosecond -- measured in CI, where the collision surfaced as
+/// `duplicate key value violates unique constraint "pg_type_typname_nsp_index"`.
+static SCRATCH_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
 impl Scratch {
     async fn new(pool: &PgPool) -> Self {
         let name = format!(
-            "cog_obs_event_cap_test_{}_{}",
+            "cog_obs_event_cap_test_{}_{}_{}",
             std::process::id(),
-            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            Utc::now().timestamp_nanos_opt().unwrap_or_default(),
+            SCRATCH_COUNTER.fetch_add(1, Ordering::Relaxed)
         );
         sqlx::query(&format!(
             "CREATE TABLE {name} (
