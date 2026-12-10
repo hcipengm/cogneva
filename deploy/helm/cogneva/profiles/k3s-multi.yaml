@@ -21,8 +21,8 @@ ingress:
   # 才走 chart 的 traefik 分支（注解 + WebSocket/安全头 Middleware）。
   className: traefik
 
-# 多站也由 HPA 写两个网关的副本数；min 仍按本站 Ready 失败域与站点 floor，
-# 单节点 seed=1 不会因为 HPA 存在而多起副本。
+# 多站也由 HPA 写两个网关的副本数；min 是 fixed 结构下限 1（抬到 2 需要
+# 「单副本重启造成不可接受中断」的读数），单节点 seed=1 不会因为 HPA 存在而多起副本。
 gateway:
   autoscaling:
     enabled: true

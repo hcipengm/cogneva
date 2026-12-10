@@ -1,7 +1,7 @@
 {{- if .Values.gateway.autoscaling.enabled }}
 # HPA 是 cogneva 副本数的唯一写者。Deployment 在 HPA 开启时不渲染
 # spec.replicas；这里的 min/max 只是安装瞬间的 bootstrap seed，第一拍之后由
-# workload_resources 用 Ready 失败域与实测峰值重写。
+# workload_resources 用 fixed 结构下限与实测峰值重写。
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
@@ -31,7 +31,7 @@ spec:
 {{- end }}
 {{- if and .Values.securityGateway.enabled .Values.securityGateway.autoscaling.enabled }}
 ---
-# 安全网关同样由 HPA 写副本数；它的边界也来自 Ready 失败域与同一套 CPU
+# 安全网关同样由 HPA 写副本数；它的边界也来自 fixed 结构下限与同一套 CPU
 # 容量读数，凭证持有者的副本下限仍是结构下限。
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler

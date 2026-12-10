@@ -175,14 +175,14 @@ pub const LOOP: &str = "workload_resources";
 /// 本回路不动。
 pub const REPLICA_POLICY_ANNOTATION: &str = "cogneva.io/replica-policy";
 
-/// 副本跟集群节点数走：一副副本落一个失败域。凭证持有者（网关、安全网关）用这条。
+/// 副本跟集群节点数走：一副副本落一个失败域。需要按失败域铺开的非 HPA 对象用这条。
 pub const REPLICA_POLICY_TOPOLOGY: &str = "topology";
 
 /// 副本跟执行器自报的编译队走：几位子、谁占着、谁在等。沙箱执行器用这条。
 pub const REPLICA_POLICY_QUEUE: &str = "queue";
 
 /// 副本由 HPA 写：本回路只写 HPA 的 min/max/target，不写 Deployment 的
-/// `spec/replicas`。网关与安全网关用这条，因为它们既要按失败域保底，也要让
+/// `spec/replicas`。网关与安全网关用这条，因为它们既要有结构下限保底，也要让
 /// CPU 需求在边界内自己扩缩。
 pub const REPLICA_POLICY_HPA: &str = "hpa";
 
@@ -207,8 +207,8 @@ pub const REPLICAS_METRIC: &str = "cogneva_workload_replicas";
 /// 副本目标的求值次数。值不变是合法结果，拍子停没停靠这个数分辨。
 pub const REPLICAS_EVALUATIONS_METRIC: &str = "cogneva_workload_replicas_evaluations_total";
 
-/// HPA 的下限：结构下限与站点 floor 的较大值。它不是 HPA 自己拍的数，是本回路
-/// 每拍从 Ready 节点与 floor 读出来的。
+/// HPA 的下限：协议结构下限 1；声明「每站一副」的对象按 Ready 站点数抬。
+/// 多台 Ready 本身不抬 min——抬到 2 需要「单副本重启造成不可接受中断」的读数。
 pub const HPA_MIN_REPLICAS_METRIC: &str = "cogneva_workload_hpa_min_replicas";
 
 /// HPA 的上限：窗口峰值需求 ÷ 每副本在目标利用率下的容量 × 共用余量。
@@ -290,7 +290,11 @@ pub fn replicas_for_ready_nodes(ready_nodes: usize) -> Option<u64> {
     (ready_nodes > 0).then(|| ready_nodes.min(2) as u64)
 }
 
-/// HPA 的结构下限：失败域下限与站点 floor 取较大者，再抬到协议下限 1。
+/// HPA 的结构下限：协议下限 1，只有声明了「每站一副」的对象按 Ready 站点数抬。
+///
+/// 多台节点 Ready **不会**把 min 自动抬到 2：验收原文要求抬到 2 及以上必须由
+/// 「单副本重启造成不可接受中断」的读数导出，这条读数当前还没有发布。节点数只
+/// 决定拓扑律的对象（Deployment 的副本数），不是 HPA 的下限。
 ///
 /// `None` 只在没有任何 Ready 节点时出现：那时没有失败域可数，写下任何 min 都是
 /// 拿一个猜测替代结构事实。调用方保持 HPA 现值并发布 seed。
@@ -299,13 +303,13 @@ pub fn hpa_min_replicas(
     ready_sites: usize,
     site_floor: bool,
 ) -> Option<u64> {
-    let structural = replicas_for_ready_nodes(ready_nodes)?;
-    let floor = if site_floor {
-        (ready_sites as u64).max(MIN_REPLICAS)
-    } else {
-        MIN_REPLICAS
-    };
-    Some(structural.max(floor).max(MIN_REPLICAS))
+    (ready_nodes > 0).then(|| {
+        if site_floor {
+            (ready_sites as u64).max(MIN_REPLICAS)
+        } else {
+            MIN_REPLICAS
+        }
+    })
 }
 
 /// HPA 的上限：窗口峰值需求 ÷ 每副本在目标利用率下的容量 × 共用余量。
@@ -3079,7 +3083,7 @@ pub async fn round(
                             readings.observe_replicas(&workload.name, min_value, SOURCE_SEED);
                         }
                     }
-                    // min 是结构下限，不依赖用量样本：只要数得出 Ready 失败域，
+                    // min 是结构下限，不依赖用量样本：只要数得出 Ready 节点，
                     // 就把它写下去。max 没有派生答案时保留现值（并抬到不低于
                     // min），用 seed 发布；这是结构约束，不是容量猜测。
                     if min.is_some() && target > 0 {
@@ -4435,14 +4439,14 @@ mod tests {
 
     // proves: gateway.replicas
     // proves: securityGateway.replicas
-    /// HPA 的 min 跟 Ready 失败域走：0 个 Ready 节点没有答案，1 个一副，2 个
-    /// 及以上两副。把节点数换掉，答案跟着换，而不是从一个固定值开始。
+    /// HPA 的 min 是 fixed 结构下限：0 个 Ready 节点没有答案，1 到 9 个都是 1 副。
+    /// 把节点数换掉答案不变；抬到 2 必须由中断读数导出，而不是拓扑自己拍。
     #[test]
-    fn an_hpa_min_follows_the_ready_failure_domains() {
+    fn an_hpa_min_stays_at_the_structural_floor() {
         assert_eq!(hpa_min_replicas(0, 0, false), None);
         assert_eq!(hpa_min_replicas(1, 1, false), Some(1));
-        assert_eq!(hpa_min_replicas(2, 2, false), Some(2));
-        assert_eq!(hpa_min_replicas(9, 9, false), Some(2));
+        assert_eq!(hpa_min_replicas(2, 2, false), Some(1));
+        assert_eq!(hpa_min_replicas(9, 9, false), Some(1));
     }
 
     /// 站点 floor 是结构下限，不是容量评分：Ready 站点比失败域多时，HPA 的
@@ -4450,7 +4454,7 @@ mod tests {
     #[test]
     fn an_hpa_min_covers_the_site_floor() {
         assert_eq!(hpa_min_replicas(2, 3, true), Some(3));
-        assert_eq!(hpa_min_replicas(2, 3, false), Some(2));
+        assert_eq!(hpa_min_replicas(2, 3, false), Some(1));
         assert_eq!(hpa_min_replicas(1, 0, true), Some(1));
     }
 
