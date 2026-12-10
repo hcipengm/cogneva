@@ -380,20 +380,19 @@ for profile_dir in "${repo}"/deploy/rendered/*/; do
   # constant computed from something else.
   mutated="${work}/budget-mut-${profile}"
   cp -r "${dir}" "${mutated}"
+  # Change the declared value in place. A YAML dumper also rewrites quoting and
+  # document markers, and the gate compares the projection with the manifest, so
+  # a re-serialised tree can be refused for a reason this leg is not testing.
   python3 - "${mutated}" <<'PYEOF'
-import glob, os, sys, yaml
+import glob, os, re, sys
 
+pattern = re.compile(r'(cogneva\.io/runtime-pods-limits-cpu"?[ \t]*:[ \t]*)(?:"[^"\n]*"|[^\s\n]+)')
 for path in sorted(glob.glob(os.path.join(sys.argv[1], "*.yaml"))):
-    docs = [d for d in yaml.safe_load_all(open(path)) if d and d.get("kind")]
-    hit = False
-    for d in docs:
-        ann = ((d.get("metadata") or {}).get("annotations") or {})
-        if "cogneva.io/runtime-pods-limits-cpu" in ann:
-            ann["cogneva.io/runtime-pods-limits-cpu"] = "0.5"
-            hit = True
-    if hit:
-        with open(path, "w") as fh:
-            yaml.safe_dump_all(docs, fh)
+    text = open(path, encoding="utf-8").read()
+    replaced, hits = pattern.subn(r'\g<1>"0.5"', text)
+    if hits:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(replaced)
 PYEOF
   bash "${gate}" "${mutated}" > "${work}/budget-mut-${profile}.out" 2>&1 \
     || fail "the gate is red on the mutated budget in ${profile}"
@@ -407,19 +406,15 @@ PYEOF
   gone="${work}/budget-gone-${profile}"
   cp -r "${dir}" "${gone}"
   python3 - "${gone}" <<'PYEOF'
-import glob, os, sys, yaml
+import glob, os, re, sys
 
+pattern = re.compile(r'^[ \t]*"?cogneva\.io/runtime-pods-limits-memory"?[ \t]*:[^\n]*\n', re.M)
 for path in sorted(glob.glob(os.path.join(sys.argv[1], "*.yaml"))):
-    docs = [d for d in yaml.safe_load_all(open(path)) if d and d.get("kind")]
-    hit = False
-    for d in docs:
-        ann = ((d.get("metadata") or {}).get("annotations") or {})
-        if "cogneva.io/runtime-pods-limits-memory" in ann:
-            del ann["cogneva.io/runtime-pods-limits-memory"]
-            hit = True
-    if hit:
-        with open(path, "w") as fh:
-            yaml.safe_dump_all(docs, fh)
+    text = open(path, encoding="utf-8").read()
+    replaced = pattern.sub("", text)
+    if replaced != text:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(replaced)
 PYEOF
   if bash "${gate}" "${gone}" > "${work}/budget-gone-${profile}.out" 2>&1; then
     fail "${profile}: the gate stayed green with the runtime-pod budget annotation deleted"
@@ -432,19 +427,16 @@ PYEOF
   over="${work}/budget-over-${profile}"
   cp -r "${dir}" "${over}"
   python3 - "${over}" "${over_cores}" <<'PYEOF'
-import glob, os, sys, yaml
+import glob, os, re, sys
 
+pattern = re.compile(r'(cogneva\.io/runtime-pods-limits-cpu"?[ \t]*:[ \t]*)(?:"[^"\n]*"|[^\s\n]+)')
+replacement = '"' + sys.argv[2] + '"'
 for path in sorted(glob.glob(os.path.join(sys.argv[1], "*.yaml"))):
-    docs = [d for d in yaml.safe_load_all(open(path)) if d and d.get("kind")]
-    hit = False
-    for d in docs:
-        ann = ((d.get("metadata") or {}).get("annotations") or {})
-        if "cogneva.io/runtime-pods-limits-cpu" in ann:
-            ann["cogneva.io/runtime-pods-limits-cpu"] = sys.argv[2]
-            hit = True
-    if hit:
-        with open(path, "w") as fh:
-            yaml.safe_dump_all(docs, fh)
+    text = open(path, encoding="utf-8").read()
+    replaced, hits = pattern.subn(lambda m: m.group(1) + replacement, text)
+    if hits:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(replaced)
 PYEOF
   if bash "${gate}" "${over}" > "${work}/budget-over-${profile}.out" 2>&1; then
     fail "${profile}: the gate stayed green while rendered set + Job + budget passed the ceiling"
