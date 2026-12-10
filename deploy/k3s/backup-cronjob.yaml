@@ -152,6 +152,9 @@ spec:
                 # 由演练那一跑自己遍历目录来判。
                 - name: COGNEVA_BACKUP_OFFSITE_DIR
                   value: "/offsite"
+                # 控制面快照不在任何数据根里：k3s server 写在自己的数据目录下。
+                - name: COGNEVA_BACKUP_ETCD_SNAPSHOT_DIR
+                  value: "/etcd-snapshots"
               resources:
                 # 请求按流式作业实耗定（COPY→文件、tar.zst 流式压缩，常驻内存
                 # 极小）；定高了在资源紧张的小节点上会调度不出来。
@@ -187,6 +190,9 @@ spec:
                   mountPath: /backups
                 - name: offsite
                   mountPath: /offsite
+                - name: etcd-snapshots
+                  mountPath: /etcd-snapshots
+                  readOnly: true
                 - name: progress
                   mountPath: /var/run/cogneva-progress
           volumes:
@@ -212,4 +218,9 @@ spec:
             - name: offsite
               hostPath:
                 path: "/var/lib/cogneva-offsite"
+                type: DirectoryOrCreate
+            # k3s server 写快照的目录；单节点形态就是本机。
+            - name: etcd-snapshots
+              hostPath:
+                path: "/var/lib/rancher/k3s/server/db/snapshots"
                 type: DirectoryOrCreate

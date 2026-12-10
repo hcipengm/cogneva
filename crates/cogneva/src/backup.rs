@@ -273,6 +273,19 @@ pub struct BackupManifest {
     /// 还没 seed / 打包失败），此时 `lossy_surfaces` 里必须点名这一格。
     #[serde(default)]
     pub evolution_bundle: Option<EvolutionBundleReport>,
+    /// k3s server 写的最新 etcd 快照。`None` = 这个包没带（宿主没有快照目录，
+    /// 或旧包），此时 `lossy_surfaces` 里必须点名这一格。控制面从快照重建是
+    /// 站点级故障的第一步，所以「包里有没有它」要能从清单读出来。
+    #[serde(default)]
+    pub etcd_snapshot: Option<EtcdSnapshotReport>,
+}
+
+/// 包内 etcd 快照的读数：名字、字节数与摘要，恢复端据此核包内实测。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct EtcdSnapshotReport {
+    pub name: String,
+    pub bytes: u64,
+    pub digest: String,
 }
 
 /// 一段数据被取走的时刻。名字用段的身份（`postgres`／`qdrant`／`objects`／
@@ -352,6 +365,9 @@ pub struct BackupConfig {
     /// 备份 Pod 把进化卷**只读**挂进来，并靠同节点亲和避开 RWO 跨节点 attach
     /// 失败。名字是清单里的身份，不能重复、不能叫 `app`（主根的名字）。
     pub extra_data_roots: Vec<(String, PathBuf)>,
+    /// k3s server 的 etcd 快照目录（只读挂载）。`None` = 这次部署没有把它挂进来，
+    /// 包里就不带快照，清单的 `etcd-snapshot` 有损面会点名。
+    pub etcd_snapshot_dir: Option<PathBuf>,
     /// 保留几个包的**部署声明**（`COGNEVA_BACKUP_KEEP`，构造时 `unwrap_or(7)`）。
     ///
     /// 生效值每趟现算：[`effective_keep_count`] 读备份卷的容量和卷上现存包的实测
@@ -421,6 +437,10 @@ impl BackupConfig {
                 BACKUP_EXTRA_DATA_ROOTS_ENV,
                 std::env::var(BACKUP_EXTRA_DATA_ROOTS_ENV).ok(),
             )?,
+            etcd_snapshot_dir: std::env::var(BACKUP_ETCD_SNAPSHOT_DIR_ENV)
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
             keep_count: std::env::var("COGNEVA_BACKUP_KEEP")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -457,6 +477,10 @@ impl BackupConfig {
 ///
 /// 出包端与恢复端各读一个 env，名字只在这里各写一遍。
 const BACKUP_EXTRA_DATA_ROOTS_ENV: &str = "COGNEVA_BACKUP_EXTRA_DATA_ROOTS";
+/// 备份 Pod 里 etcd 快照目录的挂载点（宿主 k3s server 的数据目录，只读）。
+const BACKUP_ETCD_SNAPSHOT_DIR_ENV: &str = "COGNEVA_BACKUP_ETCD_SNAPSHOT_DIR";
+/// 恢复端把包内快照写回的目录；不设就只告警（控制面快照由宿主自己恢复）。
+const RESTORE_ETCD_SNAPSHOT_DIR_ENV: &str = "COGNEVA_RESTORE_ETCD_SNAPSHOT_DIR";
 const RESTORE_EXTRA_DATA_ROOTS_ENV: &str = "COGNEVA_RESTORE_EXTRA_DATA_ROOTS";
 
 /// 备份与恢复各读一个 env（[`BACKUP_EXTRA_DATA_ROOTS_ENV`] /
@@ -1276,6 +1300,58 @@ fn export_secret_manifests(
 
 /// 递归复制目录树，返回（文件数， 总字节）。源不存在时记 0——新装实例
 /// 可能还没有任何 raw 对象，这不是错误。
+/// Copy the newest etcd snapshot into the package.
+///
+/// k3s writes snapshots under the server's data directory on its own schedule;
+/// there is no hook and no manifest of them, so the newest file by mtime is the
+/// recovery point this package can carry. An absent or empty directory is not
+/// zero bytes of etcd -- it is "this package does not carry one", and the
+/// caller records that as a lossy surface instead of a number.
+fn copy_etcd_snapshot(
+    dir: Option<&Path>,
+    into: &Path,
+) -> Result<Option<EtcdSnapshotReport>, Box<dyn std::error::Error>> {
+    let Some(dir) = dir else {
+        return Ok(None);
+    };
+    let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        let meta = entry.metadata()?;
+        if !meta.is_file() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        if newest.as_ref().map(|(m, _)| modified > *m).unwrap_or(true) {
+            newest = Some((modified, path));
+        }
+    }
+    let Some((_, source)) = newest else {
+        return Ok(None);
+    };
+    std::fs::create_dir_all(into)?;
+    let name = source
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .ok_or("etcd snapshot has no file name")?;
+    let target = into.join(&name);
+    std::fs::copy(&source, &target)?;
+    let bytes = std::fs::metadata(&target)?.len();
+    let digest = package_digest(&target)?;
+    tracing::info!(snapshot = %name, bytes, "etcd snapshot copied into the package");
+    Ok(Some(EtcdSnapshotReport {
+        name,
+        bytes,
+        digest,
+    }))
+}
+
 pub fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<(u64, u64)> {
     if !src.exists() {
         return Ok((0, 0));
@@ -2518,6 +2594,20 @@ async fn run_backup_into(
     if evolution_bundle.is_some() {
         segments.push(segment_stamp("git-bundle"));
     }
+    // etcd 快照不在任何数据根里：k3s server 把它写在自己的数据目录下，备份 Pod
+    // 只读挂进来。取最新的一份进包；目录没配、不存在或为空，是「这份包没带」，
+    // 由 lossy_surfaces 点名——不记成 0 字节，也不让出包失败（其余状态照旧救得回）。
+    let etcd_snapshot =
+        match copy_etcd_snapshot(cfg.etcd_snapshot_dir.as_deref(), &staging.join(ETCD_DIR)) {
+            Ok(report) => report,
+            Err(e) => {
+                tracing::warn!(error = %e, "备份：etcd 快照拷不进包，这一格按有损面点名");
+                None
+            }
+        };
+    if etcd_snapshot.is_some() {
+        segments.push(segment_stamp("etcd"));
+    }
     let bound = segment_skew_bound(cfg.run_deadline_seconds);
     if let Ok((first, last, skew)) = segment_span(&segments) {
         if skew > bound as i64 {
@@ -2563,10 +2653,12 @@ async fn run_backup_into(
             evolution_bundle.is_some(),
             credentials_present,
             objects_dir.is_none(),
+            etcd_snapshot.is_some(),
         ),
         segments,
         max_segment_skew_seconds: bound,
         evolution_bundle,
+        etcd_snapshot,
     })
 }
 
@@ -2581,6 +2673,7 @@ const EVOLUTION_BUNDLE_FILE: &str = "evolution.bundle";
 
 /// 包里的 PG 段：一份 `pg_dump` 与全部序列的 `setval` 语句。
 const PACKAGE_PG_DIR: &str = "pg";
+const ETCD_DIR: &str = "etcd";
 
 /// PG 段里那串序列语句的文件名。写包的一侧拼它，核包与恢复的一侧再拼一遍。
 const SEQUENCES_FILE: &str = "sequences.sql";
@@ -2858,6 +2951,7 @@ fn lossy_surfaces(
     bundle_present: bool,
     credentials_present: bool,
     objects_absent: bool,
+    etcd_snapshot_present: bool,
 ) -> Vec<LossySurface> {
     let mut surfaces: Vec<LossySurface> = [
         (
@@ -2928,6 +3022,18 @@ fn lossy_surfaces(
                  它们放在自己那块卷上），这份包从来不带对象——换机后要由那项服务自己的备份\
                  恢复，或按 `change_ledger` 与工件重新生成。点名它是为了不让「一份都没带」\
                  读成「本来就一个对象都没有」"
+                    .to_string(),
+            recovery: SurfaceRecovery::NeedsFollowUp,
+        });
+    }
+    if !etcd_snapshot_present {
+        surfaces.push(LossySurface {
+            name: "etcd-snapshot".to_string(),
+            lost: "控制面 etcd 的最新快照（这个包没有带）".to_string(),
+            acceptable_because:
+                "出包宿主上有一个只读挂载的 k3s 快照目录；目录没配、为空或挂载失败时包里\
+                 就不带它。站点级故障从快照重建控制面，所以这一格缺席要在恢复之前点名；\
+                 宿主的 DR timer 另存了一份时，快照仍然拿得到"
                     .to_string(),
             recovery: SurfaceRecovery::NeedsFollowUp,
         });
@@ -3616,6 +3722,33 @@ fn verify_package_against_manifest(
         }
     }
 
+    // etcd：声明的快照必须在包里，字节数与摘要都要对得上——一份被截断的快照
+    // 在文件系统上「在」，在恢复那一刻却不是一个能读的恢复点。
+    if let Some(report) = &manifest.etcd_snapshot {
+        let path = pkg_dir.join(ETCD_DIR).join(&report.name);
+        match std::fs::metadata(&path) {
+            Err(_) => problems.push(format!(
+                "etcd: manifest declares snapshot {:?} but the package does not hold it",
+                report.name
+            )),
+            Ok(meta) if meta.len() != report.bytes => problems.push(format!(
+                "etcd: snapshot {:?} declared {} byte(s), package holds {}",
+                report.name,
+                report.bytes,
+                meta.len()
+            )),
+            Ok(_) => {
+                let digest = package_digest(&path)?;
+                if digest != report.digest {
+                    problems.push(format!(
+                        "etcd: snapshot {:?} digest {} does not match the declared {}",
+                        report.name, digest, report.digest
+                    ));
+                }
+            }
+        }
+    }
+
     // secrets：声明里每个键都属于某个对象，包内该对象的 `<对象名>.yaml` 必须在。
     // 只核对象粒度——键的内容是 base64，写进 manifest 的只有键名清单。
     if !manifest.secrets_keys.is_empty() {
@@ -3852,6 +3985,7 @@ pub async fn run_restore(pkg: &Path, overwrite: bool) -> Result<(), Box<dyn std:
     // （恢复脚本此刻正把写者停在 0 副本上），否则它先从一个只有公开 rev 的基线
     // 起步，而那之后没有任何读数会说少过东西。
     seed_evolution_bundle(&pkg_dir, &manifest)?;
+    restore_etcd_snapshot(&pkg_dir, &manifest)?;
 
     if let Some((root, _)) = &extract_root {
         cog_core::ignore_lost!(std::fs::remove_dir_all(root));
@@ -3867,6 +4001,49 @@ pub async fn run_restore(pkg: &Path, overwrite: bool) -> Result<(), Box<dyn std:
 /// 更新，把 ref 拨回去会让部署器看到一次倒退。所以逐个 ref 合：目标没有的建出来，
 /// 能快进的快进，已经分叉的原样不动并点名——包里的那份仍在包内，不会因为这一步
 /// 被抹掉。
+/// Put the package's etcd snapshot back where a server can pick it up.
+///
+/// The control plane is rebuilt from the snapshot by the host, not by this
+/// process; what this leg owns is "the bytes the package carried are now at the
+/// path the operator named, with the digest the manifest recorded". No target
+/// named = not a failure: the package still restores everything else, and the
+/// operator is told which file to place. A package with a declared snapshot
+/// whose bytes do not match would already have been refused by verification.
+fn restore_etcd_snapshot(
+    pkg_dir: &Path,
+    manifest: &BackupManifest,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(report) = &manifest.etcd_snapshot else {
+        return Ok(());
+    };
+    let source = pkg_dir.join(ETCD_DIR).join(&report.name);
+    let Some(target_dir) = std::env::var(RESTORE_ETCD_SNAPSHOT_DIR_ENV)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+    else {
+        tracing::warn!(
+            snapshot = %report.name,
+            bytes = report.bytes,
+            "package carries an etcd snapshot but no restore directory was named; place it by hand"
+        );
+        return Ok(());
+    };
+    std::fs::create_dir_all(&target_dir)?;
+    let target = target_dir.join(&report.name);
+    std::fs::copy(&source, &target)?;
+    let digest = package_digest(&target)?;
+    if digest != report.digest {
+        return Err(format!(
+            "etcd: restored snapshot digest {digest} does not match the manifest's {}",
+            report.digest
+        )
+        .into());
+    }
+    tracing::info!(snapshot = %target.display(), bytes = report.bytes, "etcd snapshot restored");
+    Ok(())
+}
+
 fn seed_evolution_bundle(
     pkg_dir: &Path,
     manifest: &BackupManifest,
@@ -7883,7 +8060,7 @@ mod tests {
             !out.exists(),
             "连那两行都不该落：一个空的 secrets/ 目录会读成「这一趟确实导过，只是没键」"
         );
-        let surfaces = lossy_surfaces(true, false, true);
+        let surfaces = lossy_surfaces(true, false, true, false);
         assert!(
             surfaces.iter().any(|s| s.name == "credentials"),
             "不导凭证必须被点名成有损面"
@@ -8254,13 +8431,14 @@ mod tests {
             artifacts: Vec::new(),
             image: "registry.example/cogneva:test".into(),
             schema_version: 1,
-            lossy_surfaces: lossy_surfaces(false, true, true),
+            lossy_surfaces: lossy_surfaces(false, true, true, false),
             segments: stamps(&[
                 ("postgres", "2026-10-19T00:00:00Z"),
                 ("artifacts", "2026-10-19T00:00:10Z"),
             ]),
             max_segment_skew_seconds: 300,
             evolution_bundle: None,
+            etcd_snapshot: None,
         }
     }
 
@@ -8411,6 +8589,7 @@ mod tests {
             oob_secrets_dir: dir.path().to_path_buf(),
             data_dir: dir.path().to_path_buf(),
             extra_data_roots: Vec::new(),
+            etcd_snapshot_dir: None,
             git_remote_dir: None,
             publish_dir: None,
             keep_count: 7,
@@ -8639,6 +8818,7 @@ mod tests {
             segments: Vec::new(),
             max_segment_skew_seconds: 0,
             evolution_bundle: None,
+            etcd_snapshot: None,
         }
     }
 
@@ -8721,6 +8901,50 @@ mod tests {
         assert!(check_provenance_against(&manifest, "def", 42, &wrong_package).is_err());
     }
 
+    /// The newest snapshot is the recovery point; an absent or empty directory is
+    /// "the package does not carry one", never a zero-byte snapshot.
+    #[test]
+    fn the_etcd_snapshot_taken_is_the_newest_one_and_absence_is_not_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshots = dir.path().join("snapshots");
+        std::fs::create_dir_all(&snapshots).unwrap();
+        let into = dir.path().join("pkg-etcd");
+
+        // No directory configured, and an empty one: both are absence.
+        assert!(copy_etcd_snapshot(None, &into).unwrap().is_none());
+        assert!(copy_etcd_snapshot(Some(&snapshots), &into)
+            .unwrap()
+            .is_none());
+
+        let older = snapshots.join("etcd-snapshot-old");
+        std::fs::write(&older, b"old").unwrap();
+        let newer = snapshots.join("etcd-snapshot-new");
+        std::fs::write(&newer, b"newer bytes").unwrap();
+        // mtimes decide, not names: set them explicitly so the test does not
+        // depend on how fast the two writes happened.
+        let old_time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        let new_time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(2_000);
+        filetime_set(&older, old_time);
+        filetime_set(&newer, new_time);
+
+        let report = copy_etcd_snapshot(Some(&snapshots), &into)
+            .unwrap()
+            .expect("a snapshot should be copied");
+        assert_eq!(report.name, "etcd-snapshot-new");
+        assert_eq!(report.bytes, b"newer bytes".len() as u64);
+        assert_eq!(
+            std::fs::read(into.join(&report.name)).unwrap(),
+            b"newer bytes"
+        );
+        assert!(report.digest.starts_with("sha256:"));
+    }
+
+    fn filetime_set(path: &Path, at: std::time::SystemTime) {
+        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(at))
+            .unwrap();
+    }
+
     /// 有损面每一条都要能回答「丢了什么、为什么可丢」；只有名字的条目等于把
     /// 问题留给下一个读包的人。
     #[test]
@@ -8729,46 +8953,58 @@ mod tests {
         for bundle_present in [false, true] {
             for credentials_present in [false, true] {
                 for objects_absent in [false, true] {
-                    let surfaces =
-                        lossy_surfaces(bundle_present, credentials_present, objects_absent);
-                    assert!(!surfaces.is_empty());
-                    for s in &surfaces {
-                        assert!(!s.name.is_empty());
-                        assert!(!s.lost.is_empty(), "{} 没写丢了什么", s.name);
-                        assert!(
-                            !s.acceptable_because.is_empty(),
-                            "{} 没写为什么可丢",
-                            s.name
+                    for etcd_present in [false, true] {
+                        let surfaces = lossy_surfaces(
+                            bundle_present,
+                            credentials_present,
+                            objects_absent,
+                            etcd_present,
+                        );
+                        assert!(!surfaces.is_empty());
+                        for s in &surfaces {
+                            assert!(!s.name.is_empty());
+                            assert!(!s.lost.is_empty(), "{} 没写丢了什么", s.name);
+                            assert!(
+                                !s.acceptable_because.is_empty(),
+                                "{} 没写为什么可丢",
+                                s.name
+                            );
+                        }
+                        let named = surfaces.iter().any(|s| s.name == "evolution-bare-repo");
+                        assert_eq!(named, !bundle_present, "bundle_present={bundle_present}");
+                        let named = surfaces.iter().any(|s| s.name == "credentials");
+                        assert_eq!(
+                            named, !credentials_present,
+                            "credentials_present={credentials_present}"
+                        );
+                        let named = surfaces.iter().any(|s| s.name == "objects");
+                        assert_eq!(named, objects_absent, "objects_absent={objects_absent}");
+                        let named = surfaces.iter().any(|s| s.name == "etcd-snapshot");
+                        assert_eq!(named, !etcd_present, "etcd_present={etcd_present}");
+                        // 只有「换机后得有人去做」的两面是这样；其余都是平台自己长回来，
+                        // 收尾那句话只点这一份名单。
+                        let mut expected: Vec<&str> = Vec::new();
+                        if objects_absent {
+                            expected.push("objects");
+                        }
+                        if !etcd_present {
+                            expected.push("etcd-snapshot");
+                        }
+                        if !credentials_present {
+                            expected.push("credentials");
+                        }
+                        let follow_up: Vec<&str> = surfaces
+                            .iter()
+                            .filter(|s| s.recovery == SurfaceRecovery::NeedsFollowUp)
+                            .map(|s| s.name.as_str())
+                            .collect();
+                        assert_eq!(
+                            follow_up, expected,
+                            "bundle_present={bundle_present} \
+                         credentials_present={credentials_present} objects_absent={objects_absent} \
+                         etcd_present={etcd_present}"
                         );
                     }
-                    let named = surfaces.iter().any(|s| s.name == "evolution-bare-repo");
-                    assert_eq!(named, !bundle_present, "bundle_present={bundle_present}");
-                    let named = surfaces.iter().any(|s| s.name == "credentials");
-                    assert_eq!(
-                        named, !credentials_present,
-                        "credentials_present={credentials_present}"
-                    );
-                    let named = surfaces.iter().any(|s| s.name == "objects");
-                    assert_eq!(named, objects_absent, "objects_absent={objects_absent}");
-                    // 只有「换机后得有人去做」的两面是这样；其余都是平台自己长回来，
-                    // 收尾那句话只点这一份名单。
-                    let mut expected: Vec<&str> = Vec::new();
-                    if objects_absent {
-                        expected.push("objects");
-                    }
-                    if !credentials_present {
-                        expected.push("credentials");
-                    }
-                    let follow_up: Vec<&str> = surfaces
-                        .iter()
-                        .filter(|s| s.recovery == SurfaceRecovery::NeedsFollowUp)
-                        .map(|s| s.name.as_str())
-                        .collect();
-                    assert_eq!(
-                        follow_up, expected,
-                        "bundle_present={bundle_present} \
-                         credentials_present={credentials_present} objects_absent={objects_absent}"
-                    );
                 }
             }
         }
@@ -8796,20 +9032,24 @@ mod tests {
 
         // 基础那几项（含数据根下不带走的子目录）都自己长回来，外加包带了对象与凭证：
         // 收尾不该点名任何东西。
-        manifest.lossy_surfaces = lossy_surfaces(true, true, false);
+        manifest.lossy_surfaces = lossy_surfaces(true, true, false, true);
         assert!(!manifest.lossy_surfaces.is_empty());
         assert_eq!(restore_summary(&manifest), "restore complete");
 
-        // 没带对象层、也没带凭证：这两样必须被点名，顺序照清单。
-        manifest.lossy_surfaces = lossy_surfaces(true, false, true);
+        // 没带对象层、没带控制面快照、也没带凭证：三样都必须被点名，顺序照清单。
+        manifest.lossy_surfaces = lossy_surfaces(true, false, true, false);
         let summary = restore_summary(&manifest);
         let objects = summary
             .find("objects")
             .unwrap_or_else(|| panic!("{summary}"));
+        let etcd = summary
+            .find("etcd-snapshot")
+            .unwrap_or_else(|| panic!("{summary}"));
         let credentials = summary
             .find("credentials")
             .unwrap_or_else(|| panic!("{summary}"));
-        assert!(objects < credentials, "{summary}");
+        assert!(objects < etcd, "{summary}");
+        assert!(etcd < credentials, "{summary}");
         for rebuilt in ["nats", "redis", "meilisearch", "cluster-registry"] {
             assert!(
                 !summary.contains(rebuilt),
