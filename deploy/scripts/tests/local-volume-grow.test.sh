@@ -20,11 +20,11 @@ cat > "${bin}/kubectl" <<'SH'
 case "$1 $2" in
     "get pv")
         printf '%s\n' \
-            $'pvc-small|/data/pvc-small||cogneva|small|node1' \
-            $'pvc-big|/data/pvc-big||cogneva|big|node1' \
-            $'pvc-clamped|/data-cold/pvc-clamped||cogneva|clamped|node1' \
-            $'pvc-elsewhere|/data/pvc-elsewhere||cogneva|other|node2' \
-            $'pvc-local||/data/pvc-local|cogneva|local-claim|node1'
+            $'pvc-small|/data/pvc-small||cogneva|small|host-a' \
+            $'pvc-big|/data/pvc-big||cogneva|big|host-a' \
+            $'pvc-clamped|/data-cold/pvc-clamped||cogneva|clamped|host-a' \
+            $'pvc-elsewhere|/data/pvc-elsewhere||cogneva|other|host-b' \
+            $'pvc-local||/data/pvc-local|cogneva|local-claim|host-a'
         ;;
     "get pvc")
         case "${5:-}" in
@@ -90,7 +90,7 @@ done
 chmod +x "${bin}"/*
 
 export PATH="${bin}:${PATH}"
-export NODE_NAME=node1
+export NODE_NAME=host-a
 export FAKE_LOG="${tmp}/issued.log"
 : > "${FAKE_LOG}"
 

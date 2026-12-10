@@ -232,6 +232,16 @@ impl HttpResponse {
     }
 }
 
+/// What the admitter tells a joining node about the cluster it enters. Grouped
+/// so the handler's argument list stays a request, not a bag of cluster facts.
+pub struct ClusterFacts<'a> {
+    pub server: &'a str,
+    pub token: &'a str,
+    /// The version the joining agent must install; `None` leaves the installer's
+    /// default, which the joiner warns about.
+    pub k3s_version: Option<&'a str>,
+}
+
 /// 一次接纳请求的判定。纯函数：地址、peer 清单、node 清单、server 与 token
 /// 都从参数来，网络与进程只负责把它们递进来。
 pub fn handle_join(
@@ -240,8 +250,7 @@ pub fn handle_join(
     source: IpAddr,
     peers: &[Peer],
     nodes: &[NodeIdentity],
-    server: &str,
-    token: &str,
+    cluster: &ClusterFacts,
 ) -> HttpResponse {
     let (route, query) = path.split_once('?').unwrap_or((path, ""));
     if method != "GET" || route != "/join-token" {
@@ -260,7 +269,11 @@ pub fn handle_join(
     if !admitted {
         return HttpResponse::json(403, serde_json::json!({"error": "peer not admitted"}));
     }
-    HttpResponse::json(200, serde_json::json!({"server": server, "token": token}))
+    let mut body = serde_json::json!({"server": cluster.server, "token": cluster.token});
+    if let Some(version) = cluster.k3s_version {
+        body["k3s_version"] = serde_json::Value::String(version.to_string());
+    }
+    HttpResponse::json(200, body)
 }
 
 /// 从查询串里取 `peer`。查询只有这一两个字段，不引一个解析库。
@@ -273,6 +286,92 @@ pub fn query_peer(query: &str) -> Option<&str> {
             None
         }
     })
+}
+
+/// The placement a joining node reports: the site label and the two
+/// annotations that make it visible to site rules.
+///
+/// The joining node cannot write these itself -- the Node authorizer does not
+/// let a kubelet modify its own metadata -- while the admitter runs with the
+/// server's admin rights. Every value is validated against the charset its
+/// field needs before it reaches a command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placement {
+    pub peer: String,
+    pub site: String,
+    pub iface: String,
+    pub subnet: String,
+}
+
+fn query_value<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    query.split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        (name == key && !value.is_empty()).then_some(value)
+    })
+}
+
+/// Parse and validate a placement report. `None` when a field is missing or
+/// carries anything outside its own charset; the caller refuses the report
+/// rather than handing it to `kubectl`.
+pub fn parse_placement(query: &str) -> Option<Placement> {
+    let allowed = |value: &str, extra: &str| {
+        !value.is_empty()
+            && value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+    };
+    let peer = query_value(query, "peer")?;
+    let site = query_value(query, "site")?;
+    let iface = query_value(query, "iface")?;
+    let subnet = query_value(query, "subnet")?;
+    if !allowed(peer, ".-")
+        || !allowed(site, "-")
+        || !allowed(iface, "_.")
+        || !allowed(subnet, "./")
+    {
+        return None;
+    }
+    Some(Placement {
+        peer: peer.to_string(),
+        site: site.to_string(),
+        iface: iface.to_string(),
+        subnet: subnet.to_string(),
+    })
+}
+
+/// Write the placement onto the node, waiting up to a minute for the node
+/// object to appear: the report is sent right after the agent starts, and the
+/// registration follows the agent.
+async fn apply_placement(placement: &Placement) -> bool {
+    let annotate = format!(
+        "kubectl annotate node {} cogneva.site={} cogneva.io/iface={} cogneva.io/subnet={} --overwrite",
+        placement.peer, placement.site, placement.iface, placement.subnet
+    );
+    let label = format!(
+        "kubectl label node {} cogneva.site={} --overwrite",
+        placement.peer, placement.site
+    );
+    for _ in 0..30 {
+        let annotated = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(&annotate)
+            .output()
+            .await
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        let labelled = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(&label)
+            .output()
+            .await
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if annotated && labelled {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+    false
 }
 
 /// 发现协议的应答：只认带版本的请求，答 server 地址。
@@ -310,6 +409,10 @@ pub fn systemd_unit(server: &str, peers_cmd: &str) -> String {
 pub struct Config {
     pub server: String,
     pub token: String,
+    /// The k3s version this site runs, read from the server's own binary. The
+    /// joining agent must install the same one; the apiserver's `/version` is
+    /// not anonymous, so a blank machine cannot read it itself.
+    pub k3s_version: Option<String>,
     pub peers_file: PathBuf,
     pub peers_cmd: String,
     pub nodes_cmd: String,
@@ -335,6 +438,7 @@ impl Config {
         Ok(Self {
             server,
             token,
+            k3s_version: k3s_version_from_binary(),
             peers_file: std::env::var("COGNEVA_ADMITTER_PEERS_FILE")
                 .unwrap_or_else(|_| DEFAULT_PEERS_FILE.into())
                 .into(),
@@ -355,6 +459,23 @@ impl Config {
             udp_port: DISCOVERY_PORT,
         })
     }
+}
+
+/// The k3s version this server runs, from its own binary: `k3s --version`
+/// prints `k3s version v1.36.4+k3s1 (hash)`. `None` when the binary cannot be
+/// read; the joiner then falls back to the installer's default and warns.
+fn k3s_version_from_binary() -> Option<String> {
+    let out = std::process::Command::new("k3s")
+        .arg("--version")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.split_whitespace()
+        .find(|word| word.starts_with('v') && word.contains('.'))
+        .map(|word| word.trim_matches(|c| c == '(' || c == ')').to_string())
 }
 
 /// 轮换记录的默认落点：运维在轮换收尾时把记录写成这个文件，admitter 只读不写。
@@ -729,7 +850,7 @@ async fn serve_connection(mut stream: tokio::net::TcpStream, config: &Config) {
         .map(|addr| addr.ip())
         .unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
 
-    let (route, _query) = path.split_once('?').unwrap_or((path, ""));
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
     let response = match (method, route) {
         // 密钥年龄面不依赖成员清单：peer/node 读不到时这两只读数也必须答得出来，
         // 否则接纳面一故障，密钥体检会被一起拖哑。
@@ -742,6 +863,18 @@ async fn serve_connection(mut stream: tokio::net::TcpStream, config: &Config) {
             PROMETHEUS_CONTENT_TYPE,
             key_metrics_text(&key_age_status(config)),
         ),
+        // 加入的节点没有改自己 Node 对象的权限，admitter 有：它把节点报告的
+        // site/iface/subnet 写上去，节点对象还没出现时最多等一分钟。
+        ("GET", "/record-placement") => match parse_placement(query) {
+            Some(placement) if apply_placement(&placement).await => {
+                HttpResponse::json(200, serde_json::json!({"recorded": placement.peer}))
+            }
+            Some(placement) => HttpResponse::json(
+                504,
+                serde_json::json!({"error": "node not registered", "peer": placement.peer}),
+            ),
+            None => HttpResponse::json(400, serde_json::json!({"error": "bad placement"})),
+        },
         _ => {
             let (Some(peers), Some(nodes)) = (
                 read_peers(config).await,
@@ -760,8 +893,11 @@ async fn serve_connection(mut stream: tokio::net::TcpStream, config: &Config) {
                 source,
                 &peers,
                 &nodes,
-                &config.server,
-                &config.token,
+                &ClusterFacts {
+                    server: &config.server,
+                    token: &config.token,
+                    k3s_version: config.k3s_version.as_deref(),
+                },
             )
         }
     };
@@ -832,9 +968,9 @@ mod tests {
 
     #[test]
     fn the_unit_carries_the_address_a_new_node_should_use() {
-        let unit = systemd_unit("https://192.168.31.34:6443", "easytier-cli peer");
+        let unit = systemd_unit("https://192.0.2.34:6443", "easytier-cli peer");
         assert!(unit.contains("ExecStart=/usr/local/bin/cogneva-bootstrap admitter"));
-        assert!(unit.contains("COGNEVA_ADMIT_SERVER=https://192.168.31.34:6443"));
+        assert!(unit.contains("COGNEVA_ADMIT_SERVER=https://192.0.2.34:6443"));
         assert!(unit.contains("COGNEVA_ADMITTER_PEERS_CMD=easytier-cli peer"));
         assert!(unit.contains("WantedBy=multi-user.target"));
         assert!(unit.contains("Restart=always"));
@@ -843,10 +979,10 @@ mod tests {
     #[test]
     fn a_peer_file_line_carries_an_identity_and_its_addresses() {
         let peers = parse_peers(
-            "# comment\nnode1 192.168.31.34,10.126.126.34\nbad-line-without-address\nnode2 [fd00::2]:6443\n",
+            "# comment\nhost-a 192.0.2.34,198.51.100.34\nbad-line-without-address\nhost-b [fd00::2]:6443\n",
         );
         assert_eq!(peers.len(), 2);
-        assert_eq!(peers[0].id, "node1");
+        assert_eq!(peers[0].id, "host-a");
         assert_eq!(peers[0].addresses.len(), 2);
         assert_eq!(peers[1].addresses[0], "fd00::2".parse::<IpAddr>().unwrap());
     }
@@ -856,42 +992,48 @@ mod tests {
         let table = "\
 | ipv4            | hostname | cost | lat(ms) |
 |-----------------|----------|------|---------|
-| 10.126.126.4/24 | node1    | Local| -       |
+| 198.51.100.4/24 | host-a    | Local| -       |
 |                 | PublicServer_x | p2p | 17.11 |
-| 10.126.126.6/24 | node2    | relay(2) | 40.00 |
+| 198.51.100.6/24 | host-b    | relay(2) | 40.00 |
 ";
         let peers = parse_easytier_peers(table);
         assert_eq!(peers.len(), 2);
-        assert_eq!(peers[0].id, "node1");
+        assert_eq!(peers[0].id, "host-a");
         assert_eq!(
             peers[0].addresses[0],
-            "10.126.126.4".parse::<IpAddr>().unwrap()
+            "198.51.100.4".parse::<IpAddr>().unwrap()
         );
-        assert_eq!(peers[1].id, "node2");
+        assert_eq!(peers[1].id, "host-b");
     }
 
     #[test]
     fn a_claimed_peer_is_matched_by_its_stable_name() {
-        let peers = vec![peer("node9", "10.126.126.9")];
+        let peers = vec![peer("node9", "198.51.100.9")];
         let response = handle_join(
             "GET",
             "/join-token?peer=node9",
-            "192.168.31.45".parse().unwrap(),
+            "192.0.2.45".parse().unwrap(),
             &peers,
             &[],
-            "https://s:6443",
-            "t",
+            &ClusterFacts {
+                server: "https://s:6443",
+                token: "t",
+                k3s_version: None,
+            },
         );
         assert_eq!(response.status, 200);
         // 名字不在 peer 清单里：拒绝，哪怕来源地址碰巧对一个 peer。
         let response = handle_join(
             "GET",
             "/join-token?peer=stranger",
-            "10.126.126.9".parse().unwrap(),
+            "198.51.100.9".parse().unwrap(),
             &peers,
             &[],
-            "https://s:6443",
-            "t",
+            &ClusterFacts {
+                server: "https://s:6443",
+                token: "t",
+                k3s_version: None,
+            },
         );
         assert_eq!(response.status, 403);
         assert_eq!(query_peer("a=1&peer=node9"), Some("node9"));
@@ -901,20 +1043,20 @@ mod tests {
     #[test]
     fn a_node_list_yields_names_and_status_addresses() {
         let json = br#"{"items":[
-            {"metadata":{"name":"cogneva"},"status":{"addresses":[{"type":"InternalIP","address":"10.126.126.1"}]}}
+            {"metadata":{"name":"cogneva"},"status":{"addresses":[{"type":"InternalIP","address":"198.51.100.1"}]}}
         ]}"#;
         let nodes = parse_nodes(json).unwrap();
-        assert_eq!(nodes, vec![node("cogneva", "10.126.126.1")]);
+        assert_eq!(nodes, vec![node("cogneva", "198.51.100.1")]);
     }
 
     #[test]
     fn a_peer_that_is_already_a_node_is_not_a_candidate_by_name_or_address() {
         let peers = vec![
-            peer("node1", "192.168.31.34"),
-            peer("renamed", "192.168.31.78"),
-            peer("fresh", "192.168.31.45"),
+            peer("host-a", "192.0.2.34"),
+            peer("renamed", "192.0.2.78"),
+            peer("fresh", "192.0.2.45"),
         ];
-        let nodes = vec![node("node1", "192.168.31.34")];
+        let nodes = vec![node("host-a", "192.0.2.34")];
         let got: Vec<_> = candidates(&peers, &nodes)
             .into_iter()
             .map(|p| p.id.as_str())
@@ -924,14 +1066,29 @@ mod tests {
 
     #[test]
     fn the_source_address_is_what_binds_a_request_to_a_peer() {
-        let peers = vec![peer("fresh", "192.168.31.45")];
-        let nodes = vec![node("node1", "192.168.31.34")];
+        let peers = vec![peer("fresh", "192.0.2.45")];
+        let nodes = vec![node("host-a", "192.0.2.34")];
         assert_eq!(
-            candidate_for_source("192.168.31.45".parse().unwrap(), &peers, &nodes)
+            candidate_for_source("192.0.2.45".parse().unwrap(), &peers, &nodes)
                 .map(|p| p.id.as_str()),
             Some("fresh")
         );
-        assert!(candidate_for_source("192.168.31.99".parse().unwrap(), &peers, &nodes).is_none());
+        assert!(candidate_for_source("192.0.2.99".parse().unwrap(), &peers, &nodes).is_none());
+    }
+
+    /// A placement report carries four values that become command arguments:
+    /// anything outside a field's own charset is refused, not quoted.
+    #[test]
+    fn a_placement_report_is_validated_before_it_reaches_a_command_line() {
+        let placement =
+            parse_placement("peer=worker-b&site=worker&iface=tun0&subnet=198.51.100.0/24").unwrap();
+        assert_eq!(placement.peer, "worker-b");
+        assert_eq!(placement.site, "worker");
+        assert_eq!(placement.iface, "tun0");
+        assert_eq!(placement.subnet, "198.51.100.0/24");
+        assert!(parse_placement("peer=a;b&site=w&iface=i&subnet=1.2.3.0/24").is_none());
+        assert!(parse_placement("peer=a&site=w&iface=i").is_none());
+        assert!(parse_placement("peer=a&site=w&iface=i&subnet=").is_none());
     }
 
     #[test]
@@ -939,30 +1096,39 @@ mod tests {
         let response = handle_join(
             "GET",
             "/join-token",
-            "192.168.31.45".parse().unwrap(),
-            &[peer("fresh", "192.168.31.45")],
+            "192.0.2.45".parse().unwrap(),
+            &[peer("fresh", "192.0.2.45")],
             &[],
-            "https://192.168.31.34:6443",
-            "K10abc::server:def",
+            &ClusterFacts {
+                server: "https://192.0.2.34:6443",
+                token: "K10abc::server:def",
+                k3s_version: Some("v1.36.4+k3s1"),
+            },
         );
         assert_eq!(response.status, 200);
         let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
         assert_eq!(body["token"], "K10abc::server:def");
-        assert_eq!(body["server"], "https://192.168.31.34:6443");
+        assert_eq!(body["server"], "https://192.0.2.34:6443");
+        // The joiner installs the version this site runs; the apiserver's
+        // /version is not anonymous, so this reply is where it comes from.
+        assert_eq!(body["k3s_version"], "v1.36.4+k3s1");
     }
 
     #[test]
     fn a_peer_that_already_joined_is_refused_after_it_appears_as_a_node() {
-        let peers = vec![peer("fresh", "192.168.31.45")];
-        let nodes = vec![node("fresh", "192.168.31.45")];
+        let peers = vec![peer("fresh", "192.0.2.45")];
+        let nodes = vec![node("fresh", "192.0.2.45")];
         let response = handle_join(
             "GET",
             "/join-token",
-            "192.168.31.45".parse().unwrap(),
+            "192.0.2.45".parse().unwrap(),
             &peers,
             &nodes,
-            "https://s:6443",
-            "t",
+            &ClusterFacts {
+                server: "https://s:6443",
+                token: "t",
+                k3s_version: None,
+            },
         );
         assert_eq!(response.status, 403);
     }
@@ -973,10 +1139,13 @@ mod tests {
             "GET",
             "/join-token",
             "203.0.113.7".parse().unwrap(),
-            &[peer("fresh", "192.168.31.45")],
+            &[peer("fresh", "192.0.2.45")],
             &[],
-            "https://s:6443",
-            "t",
+            &ClusterFacts {
+                server: "https://s:6443",
+                token: "t",
+                k3s_version: None,
+            },
         );
         assert_eq!(response.status, 403);
     }
@@ -999,6 +1168,7 @@ mod tests {
         let (http_addr, _) = spawn(Config {
             server: "https://10.0.0.1:6443".into(),
             token: "K10test".into(),
+            k3s_version: Some("v1.36.4+k3s1".to_string()),
             peers_file,
             peers_cmd: "false".into(),
             nodes_cmd: "printf '{\"items\":[]}'".into(),
@@ -1271,6 +1441,7 @@ mod tests {
         let (http_addr, _) = spawn(Config {
             server: "https://10.0.0.1:6443".into(),
             token: "K10test".into(),
+            k3s_version: Some("v1.36.4+k3s1".to_string()),
             peers_file: dir.join("peers"),
             peers_cmd: "false".into(),
             nodes_cmd: "printf '{\"items\":[]}'".into(),
@@ -1320,6 +1491,7 @@ mod tests {
         let (http_addr, _) = spawn(Config {
             server: "https://10.0.0.1:6443".into(),
             token: "K10test".into(),
+            k3s_version: Some("v1.36.4+k3s1".to_string()),
             peers_file: dir.join("peers"),
             peers_cmd: "false".into(),
             nodes_cmd: "printf '{\"items\":[]}'".into(),
