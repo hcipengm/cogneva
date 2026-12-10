@@ -7,13 +7,13 @@
 //! 2. 本机已有的 `/etc/rancher/k3s/config.yaml`（已经加入过，重启后仍认原 server）；
 //! 3. LAN 广播：向本网段问一句，站内成员（admitter）答 server 地址；
 //! 4. easytier peer 名单：本机已是 overlay peer，`easytier-cli peer list` 给出
-//!    各站主机的短名（`node1`…），按魔法 DNS 的 search domain 解析成 overlay 地址；
+//!    各站主机的短名（`host-a`…），按魔法 DNS 的 search domain 解析成 overlay 地址；
 //! 5. easytier 魔法 DNS：`cogneva.internal`（zone 根，只有网络侧给了别名才解析）；
 //! 6. rendezvous：`COGNEVA_JOIN_RENDEZVOUS` 指向的 HTTP(S) 地址。
 //!
 //! 顺序就是网络优先级：物理 LAN 先于跨站隧道，隧道先于公网。peer 名单排在魔法
 //! DNS 之前，是因为 zone 根本身不是主机名（2026-12-10 空白机实测不解析），而
-//! 短名既解析得开、又正好是服务端证书的 SAN（`node1` 而不是 FQDN）。
+//! 短名既解析得开、又正好是服务端证书的 SAN（`host-a` 而不是 FQDN）。
 //!
 //! 发现只回答「server 在哪」。凭证是下一层：`acquire_token` 先看显式 token、
 //! 再看 token 文件，最后向 admitter 的接纳端点要一个短期凭证。
@@ -178,7 +178,7 @@ pub fn candidates(
     out
 }
 
-/// 解析 LAN 应答。格式是 `{"server":"https://192.168.31.34:6443"}`，
+/// 解析 LAN 应答。格式是 `{"server":"https://192.0.2.34:6443"}`，
 /// 多余字段忽略；没有 server 或地址不合法就当这一包没答。
 pub fn parse_lan_response(bytes: &[u8]) -> Option<String> {
     let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
@@ -258,9 +258,9 @@ pub async fn lan_ask() -> Option<String> {
 /// Every peer hostname the local EasyTier CLI reports, in list order.
 ///
 /// The table's first two columns are the overlay address and the hostname:
-/// `| 10.126.126.4/24 | node1 | p2p | ...`. Public relays have no overlay
+/// `| 198.51.100.4/24 | host-a | p2p | ...`. Public relays have no overlay
 /// address, and the local row names this machine -- neither is a server to
-/// join. The names are short (`node1`, not `node1.cogneva.internal`) on
+/// join. The names are short (`host-a`, not `host-a.cogneva.internal`) on
 /// purpose: that is what the magic DNS search domain resolves and what the
 /// serving certificates carry as a SAN.
 fn easytier_peer_hosts(list_output: &str) -> Vec<String> {
@@ -441,7 +441,7 @@ pub fn local_peer_id() -> Option<String> {
 /// the admitter use.
 ///
 /// The kernel hostname is not a substitute: cloud images name the VM
-/// (`VM-0-6-ubuntu`), while the peer joined the network as `uata2`. Keying
+/// (`cloud-vm`), while the peer joined the network as `worker-b`. Keying
 /// trust on the kernel name makes every such machine a stranger to the
 /// admitter, and the fix must not be a per-machine environment variable --
 /// that is the parameter the zero-parameter join exists to remove.
@@ -469,7 +469,7 @@ pub fn overlay_identity() -> Option<(String, String)> {
         if !line.contains(&format!("inet {address}/")) {
             continue;
         }
-        // "2: tun0    inet 10.126.126.5/24 scope global tun0\..."
+        // "2: tun0    inet 198.51.100.5/24 scope global tun0\..."
         let device = line.split_whitespace().nth(1)?.trim_end_matches(':');
         if !device.is_empty() {
             return Some((device.to_string(), address));
@@ -771,12 +771,12 @@ mod tests {
     #[test]
     fn a_bare_address_gets_the_k3s_scheme_and_port() {
         assert_eq!(
-            normalize_server("10.126.126.2"),
-            Some("https://10.126.126.2:6443".into())
+            normalize_server("198.51.100.2"),
+            Some("https://198.51.100.2:6443".into())
         );
         assert_eq!(
-            normalize_server("https://10.126.126.2:6443/"),
-            Some("https://10.126.126.2:6443".into())
+            normalize_server("https://198.51.100.2:6443/"),
+            Some("https://198.51.100.2:6443".into())
         );
         assert_eq!(
             normalize_server("[fd00::1]:6443"),
@@ -788,14 +788,14 @@ mod tests {
 
     #[test]
     fn the_config_written_by_the_installer_is_read_back() {
-        let text = "server: \"https://10.126.126.1:6443\"\ntoken: \"K10\"\n";
+        let text = "server: \"https://198.51.100.1:6443\"\ntoken: \"K10\"\n";
         assert_eq!(
             server_from_config(text),
-            Some("https://10.126.126.1:6443".into())
+            Some("https://198.51.100.1:6443".into())
         );
         assert_eq!(
-            server_from_config("server: 192.168.31.34\n"),
-            Some("https://192.168.31.34:6443".into())
+            server_from_config("server: 192.0.2.34\n"),
+            Some("https://192.0.2.34:6443".into())
         );
         assert_eq!(server_from_config("token: x\n"), None);
     }
@@ -834,8 +834,8 @@ mod tests {
     #[test]
     fn a_lan_reply_has_to_carry_a_usable_server() {
         assert_eq!(
-            parse_lan_response(br#"{"server":"192.168.31.34:6443"}"#),
-            Some("https://192.168.31.34:6443".into())
+            parse_lan_response(br#"{"server":"192.0.2.34:6443"}"#),
+            Some("https://192.0.2.34:6443".into())
         );
         assert_eq!(parse_lan_response(br#"{"server":""}"#), None);
         assert_eq!(parse_lan_response(br#"{"other":"x"}"#), None);
@@ -930,13 +930,13 @@ mod tests {
         let table = "\
 | ipv4            | hostname                  | cost  | lat(ms) | loss |
 |-----------------|---------------------------|-------|---------|------|
-| 10.126.126.5/24 | uata2                     | Local | -       | -    |
+| 198.51.100.5/24 | worker-b                     | Local | -       | -    |
 |                 | PublicServer_et2.fuis.top | p2p   | 8.93    | 0.0% |
-| 10.126.126.2/24 | node3                     | p2p   | 13.17   | 0.0% |
-| 10.126.126.4/24 | node1                     | p2p   | 13.62   | 0.0% |
-| 10.126.126.4/24 | node1                     | p2p   | 13.62   | 0.0% |
+| 198.51.100.2/24 | host-c                     | p2p   | 13.17   | 0.0% |
+| 198.51.100.4/24 | host-a                     | p2p   | 13.62   | 0.0% |
+| 198.51.100.4/24 | host-a                     | p2p   | 13.62   | 0.0% |
 ";
-        assert_eq!(easytier_peer_hosts(table), vec!["node3", "node1"]);
+        assert_eq!(easytier_peer_hosts(table), vec!["host-c", "host-a"]);
         assert!(easytier_peer_hosts("").is_empty());
     }
 
@@ -947,12 +947,12 @@ mod tests {
         let table = "\
 | ipv4            | hostname | cost  | lat(ms) |
 |-----------------|----------|-------|---------|
-| 10.126.126.5/24 | uata2    | Local | -       |
-| 10.126.126.4/24 | node1    | p2p   | 13.62   |
+| 198.51.100.5/24 | worker-b    | Local | -       |
+| 198.51.100.4/24 | host-a    | p2p   | 13.62   |
 ";
         assert_eq!(
             local_hostname_from_peer_list(table),
-            Some("uata2".to_string())
+            Some("worker-b".to_string())
         );
         assert_eq!(local_hostname_from_peer_list(""), None);
     }
@@ -964,12 +964,12 @@ mod tests {
         let table = "\
 | ipv4            | hostname | cost  | lat(ms) |
 |-----------------|----------|-------|---------|
-| 10.126.126.5/24 | uata2    | Local | -       |
-| 10.126.126.4/24 | node1    | p2p   | 13.62   |
+| 198.51.100.5/24 | worker-b    | Local | -       |
+| 198.51.100.4/24 | host-a    | p2p   | 13.62   |
 ";
         assert_eq!(
             local_address_from_peer_list(table),
-            Some("10.126.126.5".to_string())
+            Some("198.51.100.5".to_string())
         );
         assert_eq!(local_address_from_peer_list(""), None);
     }

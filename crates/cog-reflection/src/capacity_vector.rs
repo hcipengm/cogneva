@@ -627,10 +627,10 @@ mod tests {
 
     fn nodes() -> Value {
         json!({"items": [
-            {"metadata": {"name": "node1", "labels": {"cogneva.site": "server"}},
+            {"metadata": {"name": "host-a", "labels": {"cogneva.site": "server"}},
              "status": {"conditions": [{"type": "Ready", "status": "True"}],
                         "allocatable": {"cpu": "8", "memory": "16Gi", "ephemeral-storage": "100Gi"}}},
-            {"metadata": {"name": "node2", "labels": {"cogneva.site": "server"}},
+            {"metadata": {"name": "host-b", "labels": {"cogneva.site": "server"}},
              "status": {"conditions": [{"type": "Ready", "status": "True"}],
                         "allocatable": {"cpu": "4", "memory": "8Gi", "ephemeral-storage": "50Gi"}}},
             {"metadata": {"name": "worker", "labels": {"cogneva.site": "worker"}},
@@ -644,10 +644,10 @@ mod tests {
 
     fn pods() -> Value {
         json!({"items": [
-            {"metadata": {"name": "a"}, "spec": {"nodeName": "node1",
+            {"metadata": {"name": "a"}, "spec": {"nodeName": "host-a",
              "containers": [{"resources": {"requests": {"cpu": "1", "memory": "2Gi"}}}]},
              "status": {"phase": "Running"}},
-            {"metadata": {"name": "b"}, "spec": {"nodeName": "node2",
+            {"metadata": {"name": "b"}, "spec": {"nodeName": "host-b",
              "containers": [{"resources": {"requests": {"cpu": "500m", "memory": "1Gi"}}}]},
              "status": {"phase": "Running"}},
             // Scheduled on the NotReady worker: not room the scheduler can use.
@@ -655,7 +655,7 @@ mod tests {
              "containers": [{"resources": {"requests": {"cpu": "8", "memory": "16Gi"}}}]},
              "status": {"phase": "Running"}},
             // Finished pods keep their requests but no longer consume anything.
-            {"metadata": {"name": "d"}, "spec": {"nodeName": "node1",
+            {"metadata": {"name": "d"}, "spec": {"nodeName": "host-a",
              "containers": [{"resources": {"requests": {"cpu": "2"}}}]},
              "status": {"phase": "Succeeded"}}
         ]})

@@ -958,9 +958,9 @@ mod tests {
 
     #[test]
     fn the_unit_carries_the_address_a_new_node_should_use() {
-        let unit = systemd_unit("https://192.168.31.34:6443", "easytier-cli peer");
+        let unit = systemd_unit("https://192.0.2.34:6443", "easytier-cli peer");
         assert!(unit.contains("ExecStart=/usr/local/bin/cogneva-bootstrap admitter"));
-        assert!(unit.contains("COGNEVA_ADMIT_SERVER=https://192.168.31.34:6443"));
+        assert!(unit.contains("COGNEVA_ADMIT_SERVER=https://192.0.2.34:6443"));
         assert!(unit.contains("COGNEVA_ADMITTER_PEERS_CMD=easytier-cli peer"));
         assert!(unit.contains("WantedBy=multi-user.target"));
         assert!(unit.contains("Restart=always"));
@@ -969,10 +969,10 @@ mod tests {
     #[test]
     fn a_peer_file_line_carries_an_identity_and_its_addresses() {
         let peers = parse_peers(
-            "# comment\nnode1 192.168.31.34,10.126.126.34\nbad-line-without-address\nnode2 [fd00::2]:6443\n",
+            "# comment\nnode1 192.0.2.34,198.51.100.34\nbad-line-without-address\nnode2 [fd00::2]:6443\n",
         );
         assert_eq!(peers.len(), 2);
-        assert_eq!(peers[0].id, "node1");
+        assert_eq!(peers[0].id, "host-a");
         assert_eq!(peers[0].addresses.len(), 2);
         assert_eq!(peers[1].addresses[0], "fd00::2".parse::<IpAddr>().unwrap());
     }
@@ -982,27 +982,27 @@ mod tests {
         let table = "\
 | ipv4            | hostname | cost | lat(ms) |
 |-----------------|----------|------|---------|
-| 10.126.126.4/24 | node1    | Local| -       |
+| 198.51.100.4/24 | host-a    | Local| -       |
 |                 | PublicServer_x | p2p | 17.11 |
-| 10.126.126.6/24 | node2    | relay(2) | 40.00 |
+| 198.51.100.6/24 | host-b    | relay(2) | 40.00 |
 ";
         let peers = parse_easytier_peers(table);
         assert_eq!(peers.len(), 2);
-        assert_eq!(peers[0].id, "node1");
+        assert_eq!(peers[0].id, "host-a");
         assert_eq!(
             peers[0].addresses[0],
-            "10.126.126.4".parse::<IpAddr>().unwrap()
+            "198.51.100.4".parse::<IpAddr>().unwrap()
         );
-        assert_eq!(peers[1].id, "node2");
+        assert_eq!(peers[1].id, "host-b");
     }
 
     #[test]
     fn a_claimed_peer_is_matched_by_its_stable_name() {
-        let peers = vec![peer("node9", "10.126.126.9")];
+        let peers = vec![peer("node9", "198.51.100.9")];
         let response = handle_join(
             "GET",
             "/join-token?peer=node9",
-            "192.168.31.45".parse().unwrap(),
+            "192.0.2.45".parse().unwrap(),
             &peers,
             &[],
             "https://s:6443",
@@ -1014,7 +1014,7 @@ mod tests {
         let response = handle_join(
             "GET",
             "/join-token?peer=stranger",
-            "10.126.126.9".parse().unwrap(),
+            "198.51.100.9".parse().unwrap(),
             &peers,
             &[],
             "https://s:6443",
@@ -1029,20 +1029,20 @@ mod tests {
     #[test]
     fn a_node_list_yields_names_and_status_addresses() {
         let json = br#"{"items":[
-            {"metadata":{"name":"cogneva"},"status":{"addresses":[{"type":"InternalIP","address":"10.126.126.1"}]}}
+            {"metadata":{"name":"cogneva"},"status":{"addresses":[{"type":"InternalIP","address":"198.51.100.1"}]}}
         ]}"#;
         let nodes = parse_nodes(json).unwrap();
-        assert_eq!(nodes, vec![node("cogneva", "10.126.126.1")]);
+        assert_eq!(nodes, vec![node("cogneva", "198.51.100.1")]);
     }
 
     #[test]
     fn a_peer_that_is_already_a_node_is_not_a_candidate_by_name_or_address() {
         let peers = vec![
-            peer("node1", "192.168.31.34"),
-            peer("renamed", "192.168.31.78"),
-            peer("fresh", "192.168.31.45"),
+            peer("host-a", "192.0.2.34"),
+            peer("renamed", "192.0.2.78"),
+            peer("fresh", "192.0.2.45"),
         ];
-        let nodes = vec![node("node1", "192.168.31.34")];
+        let nodes = vec![node("host-a", "192.0.2.34")];
         let got: Vec<_> = candidates(&peers, &nodes)
             .into_iter()
             .map(|p| p.id.as_str())
@@ -1052,14 +1052,14 @@ mod tests {
 
     #[test]
     fn the_source_address_is_what_binds_a_request_to_a_peer() {
-        let peers = vec![peer("fresh", "192.168.31.45")];
-        let nodes = vec![node("node1", "192.168.31.34")];
+        let peers = vec![peer("fresh", "192.0.2.45")];
+        let nodes = vec![node("host-a", "192.0.2.34")];
         assert_eq!(
-            candidate_for_source("192.168.31.45".parse().unwrap(), &peers, &nodes)
+            candidate_for_source("192.0.2.45".parse().unwrap(), &peers, &nodes)
                 .map(|p| p.id.as_str()),
             Some("fresh")
         );
-        assert!(candidate_for_source("192.168.31.99".parse().unwrap(), &peers, &nodes).is_none());
+        assert!(candidate_for_source("192.0.2.99".parse().unwrap(), &peers, &nodes).is_none());
     }
 
     /// A placement report carries four values that become command arguments:
@@ -1082,17 +1082,17 @@ mod tests {
         let response = handle_join(
             "GET",
             "/join-token",
-            "192.168.31.45".parse().unwrap(),
-            &[peer("fresh", "192.168.31.45")],
+            "192.0.2.45".parse().unwrap(),
+            &[peer("fresh", "192.0.2.45")],
             &[],
-            "https://192.168.31.34:6443",
+            "https://192.0.2.34:6443",
             "K10abc::server:def",
             Some("v1.36.4+k3s1"),
         );
         assert_eq!(response.status, 200);
         let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
         assert_eq!(body["token"], "K10abc::server:def");
-        assert_eq!(body["server"], "https://192.168.31.34:6443");
+        assert_eq!(body["server"], "https://192.0.2.34:6443");
         // The joiner installs the version this site runs; the apiserver's
         // /version is not anonymous, so this reply is where it comes from.
         assert_eq!(body["k3s_version"], "v1.36.4+k3s1");
@@ -1100,12 +1100,12 @@ mod tests {
 
     #[test]
     fn a_peer_that_already_joined_is_refused_after_it_appears_as_a_node() {
-        let peers = vec![peer("fresh", "192.168.31.45")];
-        let nodes = vec![node("fresh", "192.168.31.45")];
+        let peers = vec![peer("fresh", "192.0.2.45")];
+        let nodes = vec![node("fresh", "192.0.2.45")];
         let response = handle_join(
             "GET",
             "/join-token",
-            "192.168.31.45".parse().unwrap(),
+            "192.0.2.45".parse().unwrap(),
             &peers,
             &nodes,
             "https://s:6443",
@@ -1121,7 +1121,7 @@ mod tests {
             "GET",
             "/join-token",
             "203.0.113.7".parse().unwrap(),
-            &[peer("fresh", "192.168.31.45")],
+            &[peer("fresh", "192.0.2.45")],
             &[],
             "https://s:6443",
             "t",
