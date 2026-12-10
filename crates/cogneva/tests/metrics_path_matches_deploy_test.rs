@@ -21,7 +21,7 @@ const VALUES_KEY: &str = "metricsPath:";
 const CHART_VALUE: &str = ".Values.observability.metricsPath";
 
 const EVOLUTION: &str = "deploy/helm/cogneva/templates/evolution.yaml";
-const GATEWAY: &str = "deploy/helm/cogneva/templates/gateway.yaml";
+const GATEWAY: &str = "deploy/helm/cogneva/templates/_app-pod.tpl";
 const APP_CONFIG: &str = "deploy/helm/cogneva/templates/app-config.yaml";
 
 #[test]
