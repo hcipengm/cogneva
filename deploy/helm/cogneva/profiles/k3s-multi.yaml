@@ -73,10 +73,16 @@ clusterRegistry:
   # 唯一接收部署器 push 的站：server。其余站各渲染一份 registry:2 proxy
   # read-through 缓存；镜像引用仍是 localhost:30500/cogneva:<tag>，本站节点把
   # 这个镜像名 mirror 到本站缓存的 NodePort 上，同站第二次拉同一 digest 不再过隧道。
-  # 新站首台带上 cogneva.site=<site> 后，在这里加一个 cacheSites.<site> 条目
-  # （站点名，不是节点名），同一套模板就会建 PVC/Deployment/Service；站点
-  # bootstrap 把 localhost:30500 的 mirror endpoint 写成本站 cache 的 NodePort。
+  # 键是物理站标签 cogneva.io/site 的值，不是角色、也不是节点名：同一物理站
+  # 的第二台、第三台机器入群后自动共用这一份缓存。cogneva.site 仍只表达角色
+  # （server/worker），放置面读它；缓存与镜像 mirror 读物理站标签。
+  # 新站首台入群后在这里加一个 cacheSites.<site> 条目（values/GitOps 增键），
+  # 同一套模板就会建 PVC/Deployment/Service；站点 bootstrap 把
+  # localhost:30500 的 mirror endpoint 写成本站 cache 的 NodePort。
   writerSite: server
+  # 物理站标签。单站路径 writerSite 为空，模板不读它，所以 k3s-single 的
+  # 渲染字节不变。
+  siteLabel: cogneva.io/site
   # 本站缓存卷落 lv-work（HDD 大盘），与构建/评测的大写入同盘；不落根 LV。
   # 空 = 跟随集群默认 SC：本集群的默认类把卷目录放在 /data/k3s-storage，而 /data
   # 就是 lv-work。写死一个不存在的类名（例如 lv-work 本身是卷不是 StorageClass）
@@ -92,6 +98,17 @@ clusterRegistry:
       # why: agreement between the Service, containerd's mirror and the image
       # why: reference every workload already carries.
       nodePort: 30510
+    # uata2 是一个独立物理站（tun0 上的 EasyTier peer）。它的首台入群后
+    # 由 admitter 写 cogneva.io/site=uata2；这里先声明该站的缓存端点，模板
+    # 按标签放置，不写节点名。同一站后续机器共用这份缓存。
+    uata2:
+      # tunable:
+      # why: An address, not a size: this is the uata2 site's NodePort. The
+      # why: site's registries.yaml maps localhost:30500 onto this endpoint.
+      # why: No measurement moves a port; it is the agreement between the
+      # why: Service, containerd's mirror and the image reference every
+      # why: workload already carries.
+      nodePort: 30520
 
 buildah:
   containerdSocket: /run/k3s/containerd
