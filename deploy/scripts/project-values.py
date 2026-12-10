@@ -26,6 +26,7 @@ differs from the file, 0 when they are identical. `--write` replaces the file.
 """
 
 import argparse
+import os
 import re
 import sys
 from pathlib import Path
@@ -40,6 +41,10 @@ FIXED = "fixed"
 CONST = "const"
 FRAGMENT = "fragment"
 SAME = "same"
+READING = "reading"
+# A reading leaf whose export has no row: it is not generated. The sentinel keeps
+# "量不到" apart from every real value, including a zero.
+MISSING = object()
 
 
 def fixed(value, convention, consumer):
@@ -58,7 +63,21 @@ def same_as(path):
     return (SAME, path)
 
 
+def reading(metric: str, selector: str = "", fmt: str = "raw"):
+    """A leaf whose value is the latest sample of a published reading.
+
+    `metric` is the series name the publisher writes; `selector` is appended as
+    a PromQL selector; `fmt` converts the sample into the chart's unit.
+    """
+    return (READING, metric, selector, fmt)
+
+
 # path -> rule. The order written here is the order emitted.
+# The exported readings the `reading()` leaves resolve against, loaded once by
+# `--readings` (or COGNEVA_VALUES_READINGS). None means "no export": every
+# reading leaf is missing, which is the same answer an empty export gives.
+READINGS = None
+
 RULES = {
     "global.namespace": fixed(
         "cogneva",
@@ -1036,10 +1055,20 @@ def read_const(path, name):
     raise SystemExit(f"{path}: `const {name}` is not a literal this projector can read: {raw}")
 
 
+def reading_key(rule):
+    metric, selector, _ = rule[1], rule[2], rule[3]
+    return metric + ("{" + selector + "}" if selector else "")
+
+
 def value_of(rule):
     kind = rule[0]
     if kind == FIXED:
         return rule[1]
+    if kind == READING:
+        key = reading_key(rule)
+        if READINGS is None or key not in READINGS:
+            return MISSING
+        return READINGS[key]
     if kind == CONST:
         return read_const(rule[1], rule[2])
     if kind == FRAGMENT:
@@ -1057,17 +1086,24 @@ def source_line(rule):
         return f"# derived: const {rule[2]} in {rule[1]}"
     if rule[0] == SAME:
         return f"# derived: {rule[1]}"
+    if rule[0] == READING:
+        return f"# derived: {reading_key(rule)}"
     return f"# derived: {rule[1]}:{rule[2]}"
 
 
 def build_tree():
     tree = {}
     for path, rule in RULES.items():
+        value = value_of(rule)
+        if value is MISSING:
+            # 读数没导出来：这个叶子不生成（量不到 ≠ 猜一个），与「值恰好是零」
+            # 在产物上必须分得开。
+            continue
         node = tree
         parts = path.split(".")
         for part in parts[:-1]:
             node = node.setdefault(part, {})
-        node[parts[-1]] = (value_of(rule), source_line(rule))
+        node[parts[-1]] = (value, source_line(rule))
     return tree
 
 
@@ -1178,11 +1214,20 @@ def main():
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--write")
     parser.add_argument(
+        "--readings",
+        default=os.environ.get("COGNEVA_VALUES_READINGS", ""),
+        help="YAML export of published readings, path -> value",
+    )
+    parser.add_argument(
         "--sources",
         action="store_true",
         help="print `<path>\t<kind>` for every leaf the projector sources",
     )
     args = parser.parse_args()
+
+    global READINGS
+    if args.readings:
+        READINGS = yaml.safe_load(Path(args.readings).read_text()) or {}
 
     if args.sources:
         for path, rule in RULES.items():
@@ -1206,15 +1251,26 @@ def main():
         actual = yaml.safe_load(Path(args.values).read_text()) or {}
         drift = []
         for path, rule in RULES.items():
+            expected = value_of(rule)
             node = actual
             try:
                 for part in path.split("."):
                     node = node[part]
             except (KeyError, TypeError):
+                if expected is MISSING:
+                    continue
                 drift.append(f"{path}: not in {args.values}")
                 continue
-            if str(node) != str(value_of(rule)):
-                drift.append(f"{path}: file has {node!r}, rule says {value_of(rule)!r}")
+            if expected is MISSING:
+                # 这一次的导出里没有这一条读数：叶子应当不存在。文件里还写着它，
+                # 就是「量不到」被一份手写的数顶替了。
+                drift.append(
+                    f"{path}: file still declares it, but this export has no "
+                    f"{reading_key(rule)}"
+                )
+                continue
+            if str(node) != str(expected):
+                drift.append(f"{path}: file has {node!r}, rule says {expected!r}")
         if drift:
             print("\n".join(drift))
             return 1
