@@ -549,6 +549,25 @@ pub async fn acquire_token(server: &str) -> Result<String> {
                 if let Some(token) = admission_token(&url).await {
                     return Ok(token);
                 }
+                // The admitter runs on one server of the site, and discovery may
+                // have picked a different one (the first reachable peer). The
+                // token is cluster-wide, so ask the other overlay peers before
+                // giving up: a blank machine has no file to fall back to.
+                if let Some(hosts) = peers_ask().await {
+                    for host in hosts {
+                        let fallback = with_peer_query(
+                            &format!("http://{host}:{ADMISSION_PORT}/join-token"),
+                            local_peer_id().as_deref(),
+                        );
+                        if fallback == url {
+                            continue;
+                        }
+                        tried.push(format!("接纳端点 {fallback}"));
+                        if let Some(token) = admission_token(&fallback).await {
+                            return Ok(token);
+                        }
+                    }
+                }
             }
         }
     }
