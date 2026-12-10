@@ -66,6 +66,32 @@ pub fn statements(text: &str) -> Vec<String> {
 /// NOT EXISTS` 常量（首启时建表）都算。两条普查读同一张表就必须用同一个扫描器——
 /// 两份扫描器分开长的时候，一份认 `if not exists`、另一份不认，两份判词就关于两棵
 /// 不同的树，而两份都绿。
+
+/// 读一个表名：跳过可选的 schema 前缀（`public.`）。
+///
+/// 迁移可以合法地写 `ALTER TABLE public.gateway_llm_exchange …`：不剥前缀时表名被
+/// 读成 `public`，普查里于是多出一张不存在的表，而真表那一列的来路也丢了
+/// （2026-12-10 实测：156 的 up/down 都这样写，门报 `public` 未归类）。
+fn table_name_at(rest: &str) -> String {
+    let first: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    let after = &rest[first.len()..];
+    if first == "public" {
+        if let Some(tail) = after.strip_prefix('.') {
+            let name: String = tail
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !name.is_empty() {
+                return name;
+            }
+        }
+    }
+    first
+}
+
 pub fn tables_in(text: &str) -> BTreeMap<String, BTreeSet<String>> {
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut in_table: Option<String> = None;
@@ -92,10 +118,7 @@ pub fn tables_in(text: &str) -> BTreeMap<String, BTreeSet<String>> {
                 // `ALTER TABLE IF EXISTS <name>`：不剥掉这两个词，表名会被读成 `if`，
                 // 于是普查里多出一张不存在的表、真表那一列的来路也丢了。
                 let rest = rest.strip_prefix("if exists ").unwrap_or(rest);
-                let name: String = rest
-                    .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                    .collect();
+                let name: String = table_name_at(rest);
                 if let Some(add) = lower.find(" add column ") {
                     let tail = &lower[add + " add column ".len()..];
                     let tail = tail.strip_prefix("if not exists ").unwrap_or(tail);
@@ -111,10 +134,7 @@ pub fn tables_in(text: &str) -> BTreeMap<String, BTreeSet<String>> {
             for opening in ["create table if not exists ", "create table "] {
                 if let Some(at) = lower.find(opening) {
                     let rest = &lower[at + opening.len()..];
-                    let name: String = rest
-                        .chars()
-                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                        .collect();
+                    let name: String = table_name_at(rest);
                     if !name.is_empty() {
                         out.entry(name.clone()).or_default();
                         in_table = Some(name);
