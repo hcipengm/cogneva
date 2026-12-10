@@ -70,6 +70,14 @@ const DUPLICATE_IS_ACCEPTED: &[(&str, &str)] = &[
         "cogneva-registry-worker",
         "每站的 pull-through 缓存与 writer registry 同形：foreign 镜像 + 不推日志的搬移 sidecar",
     ),
+    (
+        "cogneva-registry-uata1",
+        "同 writer registry：foreign 的 registry 镜像只写 stdout，贴标签会把它那半边丢掉",
+    ),
+    (
+        "cogneva-registry-uata2",
+        "同 writer registry：foreign 的 registry 镜像只写 stdout，贴标签会把它那半边丢掉",
+    ),
 ];
 
 /// The subcommands that write log lines to Loki from inside the process.
