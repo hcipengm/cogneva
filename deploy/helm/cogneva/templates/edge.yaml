@@ -1,0 +1,53 @@
+{{- if .Values.edge.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cogneva-edge
+  namespace: {{ include "cogneva.namespace" . }}
+  labels:
+    {{- include "cogneva.labels" . | nindent 4 }}
+    app.kubernetes.io/component: edge
+spec:
+  replicas: {{ .Values.edge.replicas }}
+  # A rollout may keep one replacement pod beside the serving one; it never
+  # removes the only edge pod before its replacement is ready. This is a rollout
+  # window, not a second replica: there is no replica-policy annotation on this
+  # object, so no topology loop rewrites spec.replicas.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      {{- /* lit: 1 fixed — maxSurge 1: one replacement pod during a rollout */}}
+      maxSurge: 1
+      {{- /* lit: 0 fixed — maxUnavailable 0: the serving edge is replaced only after the new one is ready */}}
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cogneva
+      app.kubernetes.io/component: edge
+  template:
+    {{- include "cogneva.appPodTemplate" (dict "root" $ "component" "edge" "workloadName" "cogneva-edge" "nodeAffinity" .Values.edge.placement.nodeAffinity "persistent" false) | nindent 4 }}
+
+---
+# The edge's own service, so the worker site has an in-cluster name for local
+# reads and the UI. It selects only the edge component; the gateway's service
+# keeps selecting only the gateway, so neither role silently answers for the
+# other.
+apiVersion: v1
+kind: Service
+metadata:
+  name: cogneva-edge
+  namespace: {{ include "cogneva.namespace" . }}
+  labels:
+    {{- include "cogneva.labels" . | nindent 4 }}
+    app.kubernetes.io/component: edge
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/component: edge
+  ports:
+    - name: http
+      port: {{ .Values.gateway.httpPort }}
+      targetPort: http
+      protocol: TCP
+{{- end }}

@@ -12,3 +12,7 @@ metadata:
 provisioner: rancher.io/local-path
 reclaimPolicy: Retain
 volumeBindingMode: WaitForFirstConsumer
+# 目录型卷本身不执行声明大小；声明由卷容量回路抬高，盘的扩大由节点上的
+# grow-local-volumes 定时器做（lvextend + resize2fs）。这个开关只决定 API
+# 接不接受「抬高请求」这一步。
+allowVolumeExpansion: true

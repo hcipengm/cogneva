@@ -448,6 +448,32 @@ shutdown:
   # why: two leaves, and a margin living in Rust would leave the chart claiming a budget it had not computed.
   drainTeardownMarginMs: 15000
 
+# The worker-site application edge: the same image and process as the gateway,
+# pinned to the worker site to serve local reads and the UI. It is enabled only
+# by a profile that has a worker site, and it carries no replica policy that
+# would let a cluster loop scale it.
+edge:
+  enabled: false
+  # One edge belongs to the worker site by decision: it is that site's local
+  # read/UI face, not a horizontally scaled tier.
+  # tunable:
+  # why: Exactly one edge process serves the worker site. It is the site-local read and UI
+  # why: face rather than a scaled tier; a second copy adds credential and scheduling surface
+  # why: without adding another worker failure domain to survive.
+  replicas: 1
+  # The pin lives in values as node affinity, so the pod is placed by the site
+  # label rather than by a node name. The worker site is where local reads and
+  # the UI are served.
+  placement:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: cogneva.site
+                operator: In
+                values:
+                  - worker
+
 gateway:
   # 主应用的五个端口。这五个数此前各写三到六遍：容器端口、Service、configmap 里的
   # env、files/cogneva.json（进程真正按它监听的那一份）、网络策略、ingress、
@@ -3375,6 +3401,11 @@ mainlineDeployer:
   # published: owner=crates/cog-reflection/src/mainline_deployer.rs file=crates/cog-core/src/pacing.rs metric=TARGET_METRIC label=source cadence=periodic
   # proof: file=crates/cog-reflection/src/mainline_deployer.rs test=the_mainline_wait_follows_what_a_cycle_cost beat=the_mainline_wait_follows_what_a_cycle_cost evidence=evaluations
   pollIntervalSecs: 600
+  # npm registry the overlay's web build fetches from. Empty leaves the
+  # resolver's default (the CN mirror when CN mode is on). A deployment whose
+  # link to that mirror resets can name another here without rebuilding the
+  # running image: the address is read by the process that spawns the build.
+  npmRegistry: "https://mirrors.cloud.tencent.com/npm/"
   # tunable:
   # why: How long a rolled-out version runs before it is called good. Twice the measured soak phase, floored
   # why: at the protocol minimum for the host to schedule it, recomputed from each round's reading.

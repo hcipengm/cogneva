@@ -101,7 +101,6 @@ profile 没有可 apply 的对象，这时它以非零退出，而不是报一�
     COGNEVA_CN_MIRROR=1              强制国内镜像路径（0 强制海外），缺省自动探测
     COGNEVA_BOOTSTRAP_NONINTERACTIVE=1   全程不提问（无人值守）
     COGNEVA_CLUSTER_DISTRO           集群供给方式：k3s（默认）| kubespray
-    COGNEVA_CLUSTER_NODES            多节点供给的目标节点数
     COGNEVA_NODES                    节点清单（kubespray 通道）
     COGNEVA_IMAGE_REGISTRY           运行时镜像来源 registry 覆盖
     COGNEVA_IMAGE_URL                运行时镜像包下载地址覆盖
@@ -233,7 +232,6 @@ mod tests {
             "COGNEVA_CN_MIRROR",
             "COGNEVA_BOOTSTRAP_NONINTERACTIVE",
             "COGNEVA_CLUSTER_DISTRO",
-            "COGNEVA_CLUSTER_NODES",
             "COGNEVA_NODES",
             "COGNEVA_IMAGE_REGISTRY",
             "COGNEVA_IMAGE_URL",
