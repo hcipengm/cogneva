@@ -532,17 +532,33 @@ pub fn token_plan(
     out
 }
 
-fn parse_token_response(bytes: &[u8]) -> Option<String> {
+/// A join credential, and the k3s version the cluster runs when the admitter
+/// named one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Admission {
+    pub token: String,
+    /// The version the joining agent must install. The apiserver's `/version`
+    /// is not anonymous, so a blank machine cannot read it; the admitter runs
+    /// on a server and can.
+    pub k3s_version: Option<String>,
+}
+
+fn parse_token_response(bytes: &[u8]) -> Option<Admission> {
     let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     let token = value.get("token")?.as_str()?.trim().to_string();
     if token.is_empty() {
-        None
-    } else {
-        Some(token)
+        return None;
     }
+    let k3s_version = value
+        .get("k3s_version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    Some(Admission { token, k3s_version })
 }
 
-async fn admission_token(url: &str) -> Option<String> {
+async fn admission_token(url: &str) -> Option<Admission> {
     let client = reqwest::Client::new();
     let response = client.get(url).timeout(PROBE_TIMEOUT).send().await.ok()?;
     if !response.status().is_success() {
@@ -556,7 +572,7 @@ async fn admission_token(url: &str) -> Option<String> {
 ///
 /// 文件不存在不是错误——那只是这一级没给；最后一级（接纳端点）也不通时，
 /// 错误信息把试过的每一级都列出来，人一眼能看出是没 token 还是 admitter 没起。
-pub async fn acquire_token(server: &str) -> Result<String> {
+pub async fn acquire_token(server: &str) -> Result<Admission> {
     let explicit = std::env::var("COGNEVA_JOIN_TOKEN").ok();
     let file = std::env::var("COGNEVA_JOIN_TOKEN_FILE")
         .ok()
@@ -568,21 +584,29 @@ pub async fn acquire_token(server: &str) -> Result<String> {
     let mut tried = Vec::new();
     for source in plan {
         match source {
-            TokenSource::Explicit(token) => return Ok(token),
+            TokenSource::Explicit(token) => {
+                return Ok(Admission {
+                    token,
+                    k3s_version: None,
+                })
+            }
             TokenSource::File(path) => {
                 tried.push(format!("文件 {}", path.display()));
                 if let Ok(token) = std::fs::read_to_string(&path) {
                     let token = token.trim();
                     if !token.is_empty() {
-                        return Ok(token.to_string());
+                        return Ok(Admission {
+                            token: token.to_string(),
+                            k3s_version: None,
+                        });
                     }
                 }
             }
             TokenSource::Admission(url) => {
                 let url = with_peer_query(&url, local_peer_id().as_deref());
                 tried.push(format!("接纳端点 {url}"));
-                if let Some(token) = admission_token(&url).await {
-                    return Ok(token);
+                if let Some(admission) = admission_token(&url).await {
+                    return Ok(admission);
                 }
                 // The admitter runs on one server of the site, and discovery may
                 // have picked a different one (the first reachable peer). The
@@ -598,8 +622,8 @@ pub async fn acquire_token(server: &str) -> Result<String> {
                             continue;
                         }
                         tried.push(format!("接纳端点 {fallback}"));
-                        if let Some(token) = admission_token(&fallback).await {
-                            return Ok(token);
+                        if let Some(admission) = admission_token(&fallback).await {
+                            return Ok(admission);
                         }
                     }
                 }
@@ -773,11 +797,25 @@ mod tests {
     #[test]
     fn a_token_reply_is_only_a_token() {
         assert_eq!(
-            parse_token_response(br#"{"token":"K10abc::server:def"}"#),
+            parse_token_response(br#"{"token":"K10abc::server:def"}"#).map(|a| a.token),
             Some("K10abc::server:def".into())
         );
-        assert_eq!(parse_token_response(br#"{"token":"  "}"#), None);
-        assert_eq!(parse_token_response(br#"{"token_file":"/x"}"#), None);
+        assert!(parse_token_response(br#"{"token":"  "}"#).is_none());
+        assert!(parse_token_response(br#"{"token_file":"/x"}"#).is_none());
+    }
+
+    /// The version the joining agent must install travels with the token; a
+    /// reply that names no version leaves it unset rather than empty.
+    #[test]
+    fn the_token_reply_can_name_the_versions_to_install() {
+        let admission =
+            parse_token_response(br#"{"token":"K10","k3s_version":"v1.36.4+k3s1"}"#).unwrap();
+        assert_eq!(admission.token, "K10");
+        assert_eq!(admission.k3s_version.as_deref(), Some("v1.36.4+k3s1"));
+        let bare = parse_token_response(br#"{"token":"K10"}"#).unwrap();
+        assert!(bare.k3s_version.is_none());
+        let blank = parse_token_response(br#"{"token":"K10","k3s_version":"  "}"#).unwrap();
+        assert!(blank.k3s_version.is_none());
     }
 
     /// The peer list is the overlay's own answer to "who else is here": the

@@ -883,25 +883,6 @@ async fn annotate_this_node() {
 /// would leave the file and the process disagreeing until the next restart. The
 /// skip happens before the token is fetched, because a node that is already a
 /// member must not need an admitter to answer.
-/// The server's k3s version, from the apiserver's unauthenticated `/version`.
-///
-/// `None` when it cannot be read: the installer's default then applies and the
-/// mismatch is warned about rather than guessed. The read has its own short
-/// deadline because it sits on the join path before anything is installed.
-async fn server_version(server: &str) -> Option<String> {
-    let url = format!("{}/version", server.trim_end_matches('/'));
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(5))
-        .build()
-        .ok()?;
-    let body = client.get(&url).send().await.ok()?.text().await.ok()?;
-    let value: serde_json::Value = serde_json::from_str(&body).ok()?;
-    value
-        .get("gitVersion")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-}
-
 async fn join_cluster() -> Result<()> {
     let found = discovery::discover_server().await?;
     let server = found.server.clone();
@@ -934,7 +915,9 @@ async fn join_cluster() -> Result<()> {
             .with_context(|| format!("备份 {K3S_CONFIG_PATH} 失败"))?;
     }
 
-    let token = discovery::acquire_token(&server).await?;
+    let admission = discovery::acquire_token(&server).await?;
+    let token = admission.token.clone();
+    let admitted_version = admission.k3s_version.clone();
 
     if let Some(dir) = Path::new(K3S_CONFIG_PATH).parent() {
         std::fs::create_dir_all(dir)?;
@@ -1005,7 +988,7 @@ async fn join_cluster() -> Result<()> {
     // what puts an agent one minor version ahead of its server.
     let version = match std::env::var("COGNEVA_K3S_VERSION") {
         Ok(v) if !v.trim().is_empty() => Some(v),
-        _ => server_version(&server).await,
+        _ => admitted_version,
     };
     let version_env = match version {
         Some(v) => format!(" INSTALL_K3S_VERSION={v}"),
