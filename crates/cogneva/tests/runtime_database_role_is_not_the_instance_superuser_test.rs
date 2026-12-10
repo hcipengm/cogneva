@@ -489,7 +489,7 @@ fn the_scan_covers_every_workload_that_takes_a_database_url() {
     );
 
     for expected in [
-        "helm/cogneva/templates/gateway.yaml",
+        "helm/cogneva/templates/_app-pod.tpl",
         "helm/cogneva/templates/evolution.yaml",
         "helm/cogneva/templates/security-gateway.yaml",
         "helm/cogneva/templates/backup.yaml",
