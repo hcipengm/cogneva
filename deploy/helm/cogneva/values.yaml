@@ -26,6 +26,14 @@ placement:
   server:
     nodeSelector: {}
     tolerations: []
+  # 本地卷已经把 Pod 钉在卷所在节点、而卷本身还不在 server 站的负载
+  # （进化、备份）：落点由本地 PV 给出，这一层不再叠加站点选择。否则
+  # nodeSelector 与 PV 的 nodeAffinity 互相矛盾，Pod 永远 Pending。等 A36 的
+  # 重建/standby 路径把持久面搬进 PG/对象存储、卷可以重放后，这些负载改用
+  # stateful。
+  volumeBound:
+    nodeSelector: {}
+    tolerations: []
 
 # 存储类适配（空字符串 = 不设置 storageClassName，跟随集群默认 SC）：
 # postgres/redis/qdrant 一律跟随默认 SC（K3s 默认 local-path，生产设 Longhorn 为默认）；
