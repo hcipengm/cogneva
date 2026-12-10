@@ -54,7 +54,10 @@ clusterRegistry:
   # bootstrap 把 localhost:30500 的 mirror endpoint 写成本站 cache 的 NodePort。
   writerSite: server
   # 本站缓存卷落 lv-work（HDD 大盘），与构建/评测的大写入同盘；不落根 LV。
-  cacheStorageClass: lv-work
+  # 空 = 跟随集群默认 SC：本集群的默认类把卷目录放在 /data/k3s-storage，而 /data
+  # 就是 lv-work。写死一个不存在的类名（例如 lv-work 本身是卷不是 StorageClass）
+  # 会让 PVC 永远 Pending。
+  cacheStorageClass: ""
   cacheSites:
     worker:
       # tunable:
