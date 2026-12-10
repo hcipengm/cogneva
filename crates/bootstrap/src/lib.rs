@@ -535,6 +535,17 @@ pub fn node_placement_annotations(
     Some((site.to_string(), iface, subnet))
 }
 
+/// The `key=value` assignment that makes the site a scheduling fact.
+///
+/// The same word is written as an annotation for the discovery record, but the
+/// chart's `nodeSelector`, the site topology spread, and the capacity vector
+/// read `metadata.labels`. A node that carries only the annotation has joined
+/// and is still invisible to every site-placement rule -- the one state a new
+/// site's first node must not land in.
+pub fn node_site_label(site: &str) -> String {
+    format!("cogneva.site={site}")
+}
+
 /// Where the drop-in that carries this node's disk writeback watermarks lands.
 ///
 /// `/etc/sysctl.d` rather than a line in `/etc/sysctl.conf`, because the number
@@ -1889,6 +1900,15 @@ mod tests {
             values["backends"]["postgres"]["enabled"],
             serde_json::json!(true)
         );
+    }
+
+    /// The site is the scheduling key, so the assignment has to be a label
+    /// spelled exactly as the chart and the capacity vector read it. A typo
+    /// here joins the node and then leaves it invisible to every site rule.
+    #[test]
+    fn the_site_label_is_the_scheduling_key() {
+        assert_eq!(node_site_label("worker"), "cogneva.site=worker");
+        assert_eq!(node_site_label("server"), "cogneva.site=server");
     }
 
     /// The annotation names the interface that carries the address the apiserver
