@@ -145,11 +145,17 @@ fn the_teardown_margin_fits_inside_the_grace_period() {
 /// 每个跑 agent 回合的工作负载都从 values 取宽限，并注入算出来的预算。
 #[test]
 fn every_workload_template_derives_its_budget_from_the_grace() {
-    let grace = "terminationGracePeriodSeconds: {{ .Values.shutdown.terminationGraceSeconds }}";
+    // A template included from a `define` reaches the root as `$`, so the same
+    // derivation is spelled with `$.Values` there; both spellings read the one
+    // value, and neither is a number written in the template.
+    let grace = [
+        "terminationGracePeriodSeconds: {{ .Values.shutdown.terminationGraceSeconds }}",
+        "terminationGracePeriodSeconds: {{ $.Values.shutdown.terminationGraceSeconds }}",
+    ];
     for (name, _, template) in WORKLOADS {
         let text = read(&repo_root().join("deploy/helm/cogneva").join(template));
         assert!(
-            text.contains(grace),
+            grace.iter().any(|spelling| text.contains(spelling)),
             "{template} ({name}) must take the grace period from \
              values.shutdown.terminationGraceSeconds, not from a number written in the \
              template -- a pod that runs agent turns and is killed before its drain budget \
