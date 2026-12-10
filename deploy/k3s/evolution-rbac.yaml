@@ -30,7 +30,7 @@ rules:
   # HPA 是网关副本数的唯一写者；workload_resources 只写 HPA 边界与读 status。
   - apiGroups: ["autoscaling"]
     resources: ["horizontalpodautoscalers"]
-    verbs: ["get", "list", "patch"]
+    verbs: ["get", "list", "create", "patch"]
   - apiGroups: [""]
     resources: ["configmaps", "services", "serviceaccounts", "persistentvolumeclaims"]
     verbs: ["get", "list", "watch", "create", "patch", "update"]
