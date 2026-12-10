@@ -323,6 +323,24 @@ data:
             annotations:
               summary: "registry volume {{ $labels.persistentvolumeclaim }} is above 90% full"
               description: "registry 卷 {{ $labels.persistentvolumeclaim }} 已用/声明={{ $value }}（>90%）；读数 cogneva_data_volume_used_bytes{persistentvolumeclaim=~\"cogneva-registry(-[a-z0-9-]+)?-pvc\"} / kube_persistentvolumeclaim_resource_requests_storage_bytes（不用 cogneva_registry_referenced_bytes：无 tag 引用的孤儿层仍占盘），界 fixed=0.9（同 KubeQuotaAlmostFull 水位线，低于 1.0 超声明线）"
+          # reading: cogneva_registry_unreferenced_manifest_oldest_age_seconds,
+          # published by the registry volume-walker from the revision links no
+          # tag points at. The volume gauge and the referenced-bytes API cannot
+          # separate a fresh orphan from one a retention window should already
+          # have removed; this is the age of the oldest one.
+          # bound: fixed=604800 (7d) -- the deployer's tag retention window is
+          # the policy that decides what may stay, and an unreferenced manifest
+          # older than a week is debt a restart has not reclaimed.
+          - alert: CognevaRegistryUnreferencedManifestsOld
+            expr: |
+              max by (namespace, persistentvolumeclaim) (
+                cogneva_registry_unreferenced_manifest_oldest_age_seconds
+              ) > 604800
+            for: 1h
+            labels: {severity: warning, cogneva_io_managed: "true"}
+            annotations:
+              summary: "registry {{ $labels.persistentvolumeclaim }} has an unreferenced manifest older than 7d"
+              description: "registry 卷 {{ $labels.persistentvolumeclaim }} 最老的无 tag manifest 已 {{ $value }}s；读数 cogneva_registry_unreferenced_manifest_oldest_age_seconds，界 fixed=604800（7d，部署器 tag 保留窗）；配套的 cogneva_registry_unreferenced_manifest_{count,bytes} 说明债务大小，重启 registry 的 initContainer 会跑 garbage-collect -m"
           # reading: cogneva_backup_run_readings{readout="offsite_remote_newest_age_seconds"}
           # — newest snapshot age reported by the restic offsite repository
           # itself, not the local backup package age (CognevaBackupStale).

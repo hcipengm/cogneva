@@ -79,6 +79,10 @@ async fn metrics(State(state): State<WalkerState>) -> Response {
             ),
         }
     }
+    let gc = registry_gc::metrics(&state.observables);
+    if !gc.is_empty() {
+        body.push_str(&render_raw_metrics(&gc));
+    }
     let loops = cog_core::loop_health::observable();
     match loops.collect_metrics("").await {
         Ok(readings) => body.push_str(&render_raw_metrics(&readings)),
@@ -89,6 +93,240 @@ async fn metrics(State(state): State<WalkerState>) -> Response {
         .header(header::CONTENT_TYPE, "text/plain; version=0.0.4")
         .body(Body::from(body))
         .expect("static response")
+}
+
+/// GC-facing readings for the registry layout on a walked volume.
+///
+/// The deployer's retention loop can already see how many bytes the volume holds
+/// and how many the live tags reference. The difference is the mass no deletion
+/// has freed yet, but it says nothing about how old that mass is: a cache that
+/// has just fetched a new digest and one that has kept an orphan since last week
+/// read the same. This scan names the unreferenced manifest revisions directly —
+/// count, compressed bytes and the oldest age — so the restart that runs
+/// `garbage-collect -m` can be timed by a reading of the thing it removes.
+///
+/// A directory without `docker/registry/v2/repositories` is not a registry and
+/// produces no series: "this volume has no registry" and "the registry has no
+/// unreferenced manifests" are different answers, and only the second is a zero.
+mod registry_gc {
+    use super::DataVolumeObservable;
+    use std::collections::HashSet;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::time::SystemTime;
+
+    use cog_core::observability::RawMetric;
+
+    pub const UNREFERENCED_COUNT: &str = "cogneva_registry_unreferenced_manifest_count";
+    pub const UNREFERENCED_BYTES: &str = "cogneva_registry_unreferenced_manifest_bytes";
+    pub const UNREFERENCED_OLDEST_AGE: &str =
+        "cogneva_registry_unreferenced_manifest_oldest_age_seconds";
+
+    #[derive(Debug, Default, PartialEq, Eq)]
+    pub struct Readings {
+        pub count: u64,
+        pub bytes: u64,
+        pub oldest_age_seconds: u64,
+    }
+
+    /// Read one volume. `None` means the volume does not carry the registry
+    /// layout, not that every reading is zero.
+    pub fn scan(root: &Path) -> Option<Readings> {
+        let repositories = root.join("docker/registry/v2/repositories");
+        if !repositories.is_dir() {
+            return None;
+        }
+        let now = SystemTime::now();
+        let mut readings = Readings::default();
+        visit_manifest_dirs(&repositories, &mut |manifest_dir| {
+            scan_repository(root, manifest_dir, now, &mut readings);
+        });
+        Some(readings)
+    }
+
+    pub fn metrics(observables: &[Arc<DataVolumeObservable>]) -> Vec<RawMetric> {
+        let mut out = Vec::new();
+        for observable in observables {
+            let Some(readings) = scan(observable.dir()) else {
+                continue;
+            };
+            for (name, value) in [
+                (UNREFERENCED_COUNT, readings.count),
+                (UNREFERENCED_BYTES, readings.bytes),
+                (UNREFERENCED_OLDEST_AGE, readings.oldest_age_seconds),
+            ] {
+                out.push(
+                    RawMetric::new(name, value as f64)
+                        .with_label(cog_core::claim_footprint::CLAIM_LABEL, observable.claim()),
+                );
+            }
+        }
+        out
+    }
+
+    /// Repositories may be nested (`cogneva/sub`); every `_manifests` directory
+    /// is one repository's metadata root.
+    fn visit_manifest_dirs(dir: &Path, f: &mut impl FnMut(&Path)) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            if entry.file_name() == "_manifests" {
+                f(&path);
+            } else {
+                visit_manifest_dirs(&path, f);
+            }
+        }
+    }
+
+    fn scan_repository(root: &Path, manifests: &Path, now: SystemTime, out: &mut Readings) {
+        let referenced = referenced_revisions(&manifests.join("tags"));
+        let revisions = manifests.join("revisions/sha256");
+        let Ok(entries) = fs::read_dir(&revisions) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let hex = entry.file_name().to_string_lossy().to_string();
+            if referenced.contains(&hex) {
+                continue;
+            }
+            // The revision link is written when the manifest is stored and is
+            // not touched by later tag moves, so its mtime is the manifest's
+            // age, not the age of the last pull.
+            // The link file is written when the manifest is stored; the
+            // directory's own mtime can move for unrelated reasons.
+            let Some(modified) = fs::metadata(path.join("link"))
+                .and_then(|m| m.modified())
+                .ok()
+            else {
+                continue;
+            };
+            out.count += 1;
+            out.bytes += manifest_bytes(root, &hex);
+            out.oldest_age_seconds = out
+                .oldest_age_seconds
+                .max(now.duration_since(modified).unwrap_or_default().as_secs());
+        }
+    }
+
+    /// Every tag's `current/link` names one revision digest. A revision outside
+    /// this set has no tag pointing at it: it is what `garbage-collect -m`
+    /// removes.
+    fn referenced_revisions(tags: &Path) -> HashSet<String> {
+        let mut referenced = HashSet::new();
+        let Ok(entries) = fs::read_dir(tags) else {
+            return referenced;
+        };
+        for entry in entries.flatten() {
+            if let Some(digest) = read_digest(&entry.path().join("current/link")) {
+                referenced.insert(digest);
+            }
+        }
+        referenced
+    }
+
+    fn read_digest(path: &Path) -> Option<String> {
+        let raw = fs::read_to_string(path).ok()?;
+        let digest = raw.trim();
+        Some(digest.strip_prefix("sha256:").unwrap_or(digest).to_string())
+    }
+
+    /// Compressed bytes this manifest revision costs: the manifest itself, its
+    /// config and every layer it names, deduplicated by digest. An index is
+    /// followed one level so a multi-arch manifest is counted once per child.
+    fn manifest_bytes(root: &Path, hex: &str) -> u64 {
+        let mut seen = HashSet::new();
+        let mut total = 0;
+        sum_manifest(root, hex, &mut seen, &mut total, 0);
+        total
+    }
+
+    fn sum_manifest(
+        root: &Path,
+        hex: &str,
+        seen: &mut HashSet<String>,
+        total: &mut u64,
+        depth: usize,
+    ) {
+        let digest = format!("sha256:{hex}");
+        if !seen.insert(digest) {
+            return;
+        }
+        let blob = blob_path(root, hex);
+        if let Ok(meta) = fs::metadata(&blob) {
+            *total += meta.len();
+        }
+        let Ok(raw) = fs::read_to_string(&blob) else {
+            return;
+        };
+        let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return;
+        };
+        for key in ["config", "layers"] {
+            let Some(value) = manifest.get(key) else {
+                continue;
+            };
+            if let Some(items) = value.as_array() {
+                for item in items {
+                    add_descriptor(root, item, seen, total);
+                }
+            } else {
+                add_descriptor(root, value, seen, total);
+            }
+        }
+        if depth < 2 {
+            if let Some(children) = manifest.get("manifests").and_then(|v| v.as_array()) {
+                for child in children {
+                    if let Some(child_hex) = child
+                        .get("digest")
+                        .and_then(|v| v.as_str())
+                        .and_then(|d| d.strip_prefix("sha256:"))
+                    {
+                        sum_manifest(root, child_hex, seen, total, depth + 1);
+                    }
+                }
+            }
+        }
+    }
+
+    fn add_descriptor(
+        root: &Path,
+        item: &serde_json::Value,
+        seen: &mut HashSet<String>,
+        total: &mut u64,
+    ) {
+        let Some(digest) = item.get("digest").and_then(|v| v.as_str()) else {
+            return;
+        };
+        if !seen.insert(digest.to_string()) {
+            return;
+        }
+        if let Some(size) = item.get("size").and_then(|v| v.as_u64()) {
+            *total += size;
+            return;
+        }
+        if let Some(hex) = digest.strip_prefix("sha256:") {
+            if let Ok(meta) = fs::metadata(blob_path(root, hex)) {
+                *total += meta.len();
+            }
+        }
+    }
+
+    fn blob_path(root: &Path, hex: &str) -> PathBuf {
+        root.join("docker/registry/v2/blobs/sha256")
+            .join(&hex[..2.min(hex.len())])
+            .join(hex)
+            .join("data")
+    }
 }
 
 /// Router over a set of already-built observables.
@@ -158,6 +396,7 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     use crate::test_support::scrape;
+    use std::time::SystemTime;
 
     fn scratch(name: &str) -> cog_test_support::ScratchDir {
         cog_test_support::ScratchDir::new(&format!("volwalker-{name}"))
@@ -226,5 +465,117 @@ mod tests {
             !body.contains("cogneva_data_volume_used_bytes"),
             "no volume was declared but one was reported:\n{body}"
         );
+    }
+
+    /// A revision no tag points at is what `garbage-collect -m` removes. The
+    /// reading has to name it by itself: the volume gauge sees the same bytes
+    /// whether they are fresh or a week old, and the API's referenced-bytes
+    /// number cannot see them at all.
+    #[test]
+    fn an_unreferenced_revision_reports_count_bytes_and_age() {
+        let dir = scratch("registry-gc");
+        let root = dir.path();
+        let base = root.join("docker/registry/v2");
+        let repo = base.join("repositories/cogneva/_manifests");
+
+        let orphan = "11".repeat(32);
+        let tagged = "44".repeat(32);
+        let manifest = format!(
+            r#"{{"schemaVersion":2,"config":{{"digest":"sha256:{}","size":100}},"layers":[{{"digest":"sha256:{}","size":900}}]}}"#,
+            "22".repeat(32),
+            "33".repeat(32)
+        );
+        let blob = base
+            .join("blobs/sha256")
+            .join(&orphan[..2])
+            .join(&orphan)
+            .join("data");
+        std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        std::fs::write(&blob, &manifest).unwrap();
+
+        let revision = repo.join("revisions/sha256").join(&orphan);
+        std::fs::create_dir_all(&revision).unwrap();
+        let link = revision.join("link");
+        std::fs::write(&link, format!("sha256:{orphan}")).unwrap();
+        let old = SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&link)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+
+        let tagged_revision = repo.join("revisions/sha256").join(&tagged);
+        std::fs::create_dir_all(&tagged_revision).unwrap();
+        std::fs::write(tagged_revision.join("link"), format!("sha256:{tagged}")).unwrap();
+        let tag = repo.join("tags/local/current");
+        std::fs::create_dir_all(&tag).unwrap();
+        std::fs::write(tag.join("link"), format!("sha256:{tagged}")).unwrap();
+
+        let readings = registry_gc::scan(root).expect("the fixture is a registry");
+        assert_eq!(
+            readings.count, 1,
+            "only the revision with no tag is unreferenced"
+        );
+        assert_eq!(
+            readings.bytes,
+            manifest.len() as u64 + 100 + 900,
+            "the manifest, its config and its layer are the bytes the GC frees"
+        );
+        assert!(
+            readings.oldest_age_seconds >= 3500,
+            "age came from the revision link, not from the scan time: {}",
+            readings.oldest_age_seconds
+        );
+    }
+
+    /// A volume that does not carry the registry layout must not report three
+    /// zeroes: "no registry here" and "a registry with nothing to collect" are
+    /// different answers, and only the second one is a measured zero.
+    #[test]
+    fn a_volume_without_a_registry_layout_publishes_nothing() {
+        let dir = scratch("no-registry");
+        std::fs::write(dir.join("blob"), vec![0u8; 16]).unwrap();
+        assert!(registry_gc::scan(dir.path()).is_none());
+    }
+
+    /// The reading has to reach the scrape, not just the scanner: a module that
+    /// measures correctly but is never called from the handler publishes nothing.
+    #[tokio::test]
+    async fn the_registry_gc_family_is_on_the_scrape() {
+        let dir = scratch("registry-gc-scrape");
+        let base = dir.path().join("docker/registry/v2");
+        let repo = base.join("repositories/cogneva/_manifests");
+        let hex = "55".repeat(32);
+        let blob = base
+            .join("blobs/sha256")
+            .join(&hex[..2])
+            .join(&hex)
+            .join("data");
+        std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        std::fs::write(&blob, r#"{"schemaVersion":2}"#).unwrap();
+        let revision = repo.join("revisions/sha256").join(&hex);
+        std::fs::create_dir_all(&revision).unwrap();
+        std::fs::write(revision.join("link"), format!("sha256:{hex}")).unwrap();
+
+        let (observables, problems) = data_volume::observables_from_declaration(
+            None,
+            Some(&format!("cogneva-registry-pvc={}", dir.display())),
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        let (status, body) = scrape(router(observables), "/metrics").await;
+        assert_eq!(status, StatusCode::OK);
+        for name in [
+            registry_gc::UNREFERENCED_COUNT,
+            registry_gc::UNREFERENCED_BYTES,
+            registry_gc::UNREFERENCED_OLDEST_AGE,
+        ] {
+            assert!(
+                body.contains(&format!(
+                    "{name}{{persistentvolumeclaim=\"cogneva-registry-pvc\"}}"
+                )),
+                "{name} missing from the scrape:\n{body}"
+            );
+        }
     }
 }

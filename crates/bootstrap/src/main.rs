@@ -400,8 +400,8 @@ const K3S_INSTALL_SH_INTL: &str = "https://get.k3s.io";
 /// 不用 `curl ... | sh -`：管道左侧的失败在 POSIX sh 里看不见（没有 pipefail 时
 /// 退出码取的是右侧），curl 超时会被表现成 sh 的语法错误或"脚本里什么都没做"，
 /// 报错指向完全无关的地方。先落盘再执行，失败点才落在真正失败的那一步。
-async fn run_k3s_install_script(env: &str) -> Result<()> {
-    let url = if cn_mirror() {
+async fn run_k3s_install_script(cn_mirror: bool, env: &str) -> Result<()> {
+    let url = if cn_mirror {
         K3S_INSTALL_SH_CN
     } else {
         K3S_INSTALL_SH_INTL
@@ -412,6 +412,12 @@ async fn run_k3s_install_script(env: &str) -> Result<()> {
         .await
         .with_context(|| format!("下载 K3s 安装脚本失败: {url}"))?;
     let script = script_path.to_string_lossy().into_owned();
+    // OpenCloudOS ships a `/usr/share/selinux` directory even when SELinux is
+    // disabled, so the official installer still tries to pull k3s-selinux and
+    // then fails on a container-selinux version its repos do not carry. Skipping
+    // the policy RPM is the correct choice when the kernel has no SELinux state
+    // to enforce; leaving it unset would fail the node before K3s starts.
+    let env = k3s_install_environment(env, selinux_disabled());
     let cmd = if env.is_empty() {
         format!("sh '{script}'")
     } else {
@@ -434,6 +440,36 @@ async fn run_k3s_install_script(env: &str) -> Result<()> {
         bail!("K3s 安装脚本退出码 {:?}", status.code());
     }
     Ok(())
+}
+
+/// Whether this kernel exposes no SELinux enforcement state at all. A missing
+/// `/sys/fs/selinux/enforce` is "disabled" (or no SELinux), not a reading that
+/// should be guessed from a distro name.
+fn selinux_disabled() -> bool {
+    !Path::new("/sys/fs/selinux/enforce").exists()
+}
+
+/// Add the installer's skip switch only when SELinux is actually disabled. A
+/// host with SELinux enforcing must keep the policy package requirement.
+fn k3s_install_environment(env: &str, skip_selinux_rpm: bool) -> String {
+    if skip_selinux_rpm {
+        format!("INSTALL_K3S_SKIP_SELINUX_RPM=true {env}")
+    } else {
+        env.to_string()
+    }
+}
+
+/// The environment prefix handed to the installer on a *join*. Joining runs
+/// the same script as the server install, so it needs the same SELinux/skip
+/// switch; the CN mirror switch is orthogonal and must stay outermost so the
+/// installer's own URL selection sees it.
+fn k3s_join_install_environment(cn_mirror: bool, env: &str, skip_selinux_rpm: bool) -> String {
+    let env = k3s_install_environment(env, skip_selinux_rpm);
+    if cn_mirror {
+        format!("INSTALL_K3S_MIRROR=cn {env}")
+    } else {
+        env
+    }
 }
 
 /// K3s reads both the server's and an agent's settings from this file; it must
@@ -654,9 +690,69 @@ async fn join_if_discovered() -> Result<bool> {
 /// Path of the long-running admission unit installed on server nodes.
 const ADMITTER_UNIT_PATH: &str = "/etc/systemd/system/cogneva-admitter.service";
 
+/// Path of the node-side unit that retries the idempotent join until this host
+/// has become a cluster member. It is the trigger the one-shot command lacks:
+/// cloud-init can run before the overlay is reachable, and a host whose first
+/// boot is already over would otherwise stay a candidate forever.
+const JOIN_AGENT_UNIT_PATH: &str = "/etc/systemd/system/cogneva-join-agent.service";
+
 /// The binary the unit runs. The bootstrap may run from a temporary download
 /// that is gone after the install, so the unit needs its own copy.
 const ADMITTER_BIN_PATH: &str = "/usr/local/bin/cogneva-bootstrap";
+
+/// The unit body is kept as a pure function so its contract can be tested
+/// without writing to `/etc`. The service retries only failures: a successful
+/// join exits, and the next boot runs the same idempotent command again.
+fn join_agent_unit(cn_mirror: bool) -> String {
+    let environment = if cn_mirror {
+        "Environment=\"COGNEVA_BOOTSTRAP_NONINTERACTIVE=1\"\n\
+         Environment=\"COGNEVA_CN_MIRROR=1\"\n"
+    } else {
+        "Environment=\"COGNEVA_BOOTSTRAP_NONINTERACTIVE=1\"\n"
+    };
+    format!(
+        "[Unit]\n\
+         Description=Cogneva zero-touch join (this node runs its own agent join)\n\
+         After=network-online.target easytier.service\n\
+         Wants=network-online.target\n\
+         \n\
+         [Service]\n\
+         Type=simple\n\
+         {environment}\
+         ExecStart=/usr/local/bin/cogneva-bootstrap join\n\
+         Restart=on-failure\n\
+         RestartSec=30\n\
+         \n\
+         [Install]\n\
+         WantedBy=multi-user.target\n"
+    )
+}
+
+/// Install or refresh the node-side join trigger.
+///
+/// This deliberately refuses a host that already runs a K3s server: `join`
+/// would try to add that server to itself as an agent. The candidate side is
+/// the intended caller, and the join it starts remains the same idempotent
+/// path (same discovery ladder and same admitter token).
+async fn install_join_agent_unit() -> Result<()> {
+    if unit_active("k3s").await {
+        bail!("这台机器已运行 K3s server；join-agent 只装在候选 agent 节点上");
+    }
+    let exe = std::env::current_exe().context("读不到引导器自身路径")?;
+    if exe.as_path() != Path::new(ADMITTER_BIN_PATH) {
+        std::fs::copy(&exe, ADMITTER_BIN_PATH)
+            .with_context(|| format!("复制引导器到 {ADMITTER_BIN_PATH} 失败"))?;
+    }
+    std::fs::write(JOIN_AGENT_UNIT_PATH, join_agent_unit(cn_mirror()))
+        .with_context(|| format!("写 {JOIN_AGENT_UNIT_PATH} 失败"))?;
+    run("systemctl", &["daemon-reload"]).await?;
+    run("systemctl", &["enable", "cogneva-join-agent.service"]).await?;
+    run("systemctl", &["restart", "cogneva-join-agent.service"]).await?;
+    info!(
+        "节点侧自动入群单元已启用；join 失败会按 RestartSec 重试，成功后单元退出，重启再幂等检查"
+    );
+    Ok(())
+}
 
 /// Install or refresh the cluster-side admission unit on this server node.
 ///
@@ -885,6 +981,56 @@ async fn annotate_this_node() {
     }
 }
 
+/// Point containerd at this site's pull-through cache when the installer named
+/// one.
+///
+/// A site with its own cache keeps the image host the manifests name
+/// (`COGNEVA_REGISTRY_MIRROR_HOST`) and points that host at the site's cache
+/// (`COGNEVA_REGISTRY_MIRROR_ENDPOINT`). Both come from the install face — the
+/// chart knows the host and the cache's NodePort — and a node whose site has no
+/// cache runs without them and pulls from the writer.
+///
+/// Called on both paths: a fresh join (after the agent config is written) and a
+/// repeat join of an already-joined node. The second call is the one that lets a
+/// site add a cache later without asking the operator to hand-edit
+/// registries.yaml.
+fn write_registry_mirror_from_env() {
+    let (Ok(host), Ok(endpoint)) = (
+        std::env::var("COGNEVA_REGISTRY_MIRROR_HOST"),
+        std::env::var("COGNEVA_REGISTRY_MIRROR_ENDPOINT"),
+    ) else {
+        return;
+    };
+    const PATH: &str = "/etc/rancher/k3s/registries.yaml";
+    // An absent file is the ordinary no-mirrors case (the CN-mirror block above
+    // only writes one when that path is in play); any other read error is a fact
+    // the operator has to see, not a reason to pretend the file was empty and
+    // overwrite whatever it holds.
+    let existing = match std::fs::read_to_string(PATH) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        Err(error) => {
+            warn!(
+                path = PATH,
+                %error,
+                "registries.yaml 读不出来，未改；镜像仍走原 host"
+            );
+            None
+        }
+    };
+    let Some(existing) = existing else { return };
+    match cogneva_bootstrap::merge_registry_mirror(&existing, &host, &endpoint) {
+        Some(merged) => match std::fs::write(PATH, merged) {
+            Ok(()) => info!(host, endpoint, "registries.yaml 已指向本站缓存"),
+            Err(error) => warn!(path = PATH, %error, "registries.yaml 写入失败；镜像仍走原 host"),
+        },
+        None => warn!(
+            path = PATH,
+            "registries.yaml 读不懂，未改；镜像仍走原 host（不是覆盖一份看不见的清单）"
+        ),
+    }
+}
+
 /// The `join` subcommand: add this machine to an existing K3s server as an
 /// agent.
 ///
@@ -944,6 +1090,11 @@ async fn join_cluster() -> Result<()> {
             // 安装，不是这台机器在集群里的身份。
             annotate_this_node().await;
             report_placement(&server).await;
+            // 同一个理由也适用于 registries.yaml：站点缓存的 mirror 是这台机器
+            // 的放置事实，不是安装的一次性副产物。旧节点第一次入群时若没有本站
+            // cache，后来补建 cache 后再跑 join 就应该能补上 mirror，而不是因为
+            // “已经入群”永远停在 writer 的 NodePort 上。
+            write_registry_mirror_from_env();
             return Ok(());
         }
         std::fs::copy(K3S_CONFIG_PATH, format!("{K3S_CONFIG_PATH}.bak-join"))
@@ -974,44 +1125,7 @@ async fn join_cluster() -> Result<()> {
         std::fs::write("/etc/rancher/k3s/registries.yaml", k3s_registries_yaml())?;
         info!("已写 docker.io 镜像站配置 → /etc/rancher/k3s/registries.yaml");
     }
-    // A site with its own pull-through cache keeps the image host the manifests
-    // name and points containerd at the cache for it. Both halves come from the
-    // install face (the chart knows the host and the cache's NodePort); a node
-    // whose site has no cache runs without them and pulls from the writer.
-    if let (Ok(host), Ok(endpoint)) = (
-        std::env::var("COGNEVA_REGISTRY_MIRROR_HOST"),
-        std::env::var("COGNEVA_REGISTRY_MIRROR_ENDPOINT"),
-    ) {
-        const PATH: &str = "/etc/rancher/k3s/registries.yaml";
-        // An absent file is the ordinary no-mirrors case (the block above only
-        // writes one when a CN mirror is in play); any other read error is a
-        // fact the operator has to see, not a reason to pretend the file was
-        // empty and overwrite whatever it holds.
-        let existing = match std::fs::read_to_string(PATH) {
-            Ok(text) => Some(text),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
-            Err(error) => {
-                warn!(
-                    path = PATH,
-                    %error,
-                    "registries.yaml 读不出来，未改；镜像仍走原 host"
-                );
-                None
-            }
-        };
-        if let Some(existing) = existing {
-            match cogneva_bootstrap::merge_registry_mirror(&existing, &host, &endpoint) {
-                Some(merged) => {
-                    std::fs::write(PATH, merged)?;
-                    info!(host, endpoint, "registries.yaml 已指向本站缓存");
-                }
-                None => warn!(
-                    path = PATH,
-                    "registries.yaml 读不懂，未改；镜像仍走原 host（不是覆盖一份看不见的清单）"
-                ),
-            }
-        }
-    }
+    write_registry_mirror_from_env();
 
     // The agent's version must match the server's. Join has no kubectl to ask
     // the server, so the caller passes it when it knows it; without it the
@@ -1039,30 +1153,59 @@ async fn join_cluster() -> Result<()> {
     let name_env = discovery::local_peer_id()
         .map(|id| format!(" K3S_NODE_NAME={id}"))
         .unwrap_or_default();
-    let script_url = if cn_mirror() {
+    let base_env = format!("K3S_URL={server} K3S_TOKEN={token}{version_env}{name_env}");
+    // Joining runs the same installer as the server path, so it must also skip
+    // the SELinux policy RPM when the kernel has no policy state. Without this
+    // an OpenCloudOS peer passes admission and then fails inside the installer,
+    // leaving the join unit to restart forever.
+    let install_env = k3s_install_environment(&base_env, selinux_disabled());
+    let download = |url: &str| {
+        format!(
+            "curl -fsSL --connect-timeout 15 --speed-limit 1 --speed-time 60 --retry 2 -o /tmp/cogneva-k3s-install.sh {url}"
+        )
+    };
+    // A CN host without the explicit flag fails on the first hop (the
+    // installer script itself), before any mirror switch inside it can help.
+    // Fetching the Rancher CN script is therefore a separate fallback from
+    // retrying the already-downloaded script with INSTALL_K3S_MIRROR=cn.
+    let mut using_cn_script = cn_mirror();
+    let script_url = if using_cn_script {
         K3S_INSTALL_SH_CN
     } else {
         K3S_INSTALL_SH_INTL
     };
-    let mirror_env = if cn_mirror() {
-        "INSTALL_K3S_MIRROR=cn "
-    } else {
-        ""
-    };
-    let download = format!(
-        "curl -fsSL --connect-timeout 15 --speed-limit 1 --speed-time 60 --retry 2 -o /tmp/cogneva-k3s-install.sh {script_url}"
-    );
-    run("sh", &["-c", &download]).await?;
-    run(
+    if let Err(first) = run("sh", &["-c", &download(script_url)]).await {
+        if using_cn_script {
+            return Err(first);
+        }
+        warn!(error = %first, "国际 K3s 安装脚本下载失败，改用国内镜像脚本");
+        run("sh", &["-c", &download(K3S_INSTALL_SH_CN)]).await?;
+        using_cn_script = true;
+    }
+    let mirrored = k3s_join_install_environment(using_cn_script, &base_env, selinux_disabled());
+    let installed = run(
         "sh",
-        &[
-            "-c",
-            &format!(
-                "{mirror_env}K3S_URL={server} K3S_TOKEN={token}{version_env}{name_env} sh /tmp/cogneva-k3s-install.sh"
-            ),
-        ],
+        &["-c", &format!("{mirrored} sh /tmp/cogneva-k3s-install.sh")],
     )
-    .await?;
+    .await;
+    if let Err(first) = installed {
+        if using_cn_script {
+            return Err(first);
+        }
+        // The international release assets are the usual failure on a CN host
+        // whose bootstrap did not carry an explicit mirror flag. Retry once
+        // with the Rancher CN mirror instead of leaving the unit in a download
+        // loop that restarts from zero every time.
+        warn!(error = %first, "国际 K3s 安装源失败，改用国内镜像重试");
+        run(
+            "sh",
+            &[
+                "-c",
+                &format!("INSTALL_K3S_MIRROR=cn {install_env} sh /tmp/cogneva-k3s-install.sh"),
+            ],
+        )
+        .await?;
+    }
     info!("agent 安装完成，已加入 {server}");
     annotate_this_node().await;
     report_placement(&server).await;
@@ -1443,7 +1586,7 @@ async fn install_k3s(hw: &Hardware) -> Result<()> {
     } else {
         ""
     };
-    run_k3s_install_script(env).await?;
+    run_k3s_install_script(cn_mirror(), env).await?;
     // 等的是 apiserver 自己答话，不是「等满一分钟」。收尾只有两种：它答了，或者
     // unit 自己说了失败（`systemctl is-active` 报 failed，或 k3s 二进制不在）。
     // 「起得慢」不构成收尾——慢与起不来是两件事，前者不该被杀。
@@ -4742,6 +4885,7 @@ async fn main() -> Result<()> {
         | cli::Command::NodeIo
         | cli::Command::Governance
         | cli::Command::Join
+        | cli::Command::JoinAgentInstall
         | cli::Command::Admitter
         | cli::Command::AdmitterInstall => {}
     }
@@ -4777,6 +4921,14 @@ async fn main() -> Result<()> {
     // writes after a server is up, without touching the rest of the cluster.
     if command == cli::Command::AdmitterInstall {
         install_admitter_unit().await?;
+        return Ok(());
+    }
+
+    // `join-agent-install` writes the node-side trigger. It must run before
+    // asset unpacking: installing a unit is not a reason to leave a workdir on
+    // the host, and the unit runs the same `join` path directly.
+    if command == cli::Command::JoinAgentInstall {
+        install_join_agent_unit().await?;
         return Ok(());
     }
 
@@ -6418,5 +6570,90 @@ mod measured_mirror_tests {
         assert_eq!(choose_git_mirror(None, fast, true), GIT_MIRROR_GITHUB);
         assert_eq!(choose_git_mirror(None, None, true), GIT_MIRROR_GITEE);
         assert_eq!(choose_git_mirror(None, None, false), GIT_MIRROR_GITHUB);
+    }
+}
+
+#[cfg(test)]
+mod join_agent_unit_tests {
+    use super::*;
+
+    /// A peer is only a candidate until a node-side command runs. The trigger
+    /// must survive a boot where the overlay is not up yet, and must not keep
+    /// restarting after a successful join; otherwise the host either never
+    /// joins or loops forever.
+    #[test]
+    fn the_join_trigger_retries_failures_but_not_a_successful_join() {
+        let unit = join_agent_unit(false);
+        assert!(unit.contains("After=network-online.target easytier.service"));
+        assert!(unit.contains("ExecStart=/usr/local/bin/cogneva-bootstrap join"));
+        assert!(unit.contains("COGNEVA_BOOTSTRAP_NONINTERACTIVE=1"));
+        assert!(!unit.contains("COGNEVA_CN_MIRROR=1"));
+        assert!(unit.contains("Restart=on-failure"));
+        assert!(unit.contains("RestartSec=30"));
+        assert!(unit.contains("WantedBy=multi-user.target"));
+    }
+
+    /// The installer knows the site's network choice; the unit must carry it,
+    /// otherwise every restart repeats the unreachable international asset
+    /// download even though `join-agent-install` ran on a CN host.
+    #[test]
+    fn the_join_trigger_carries_the_installers_cn_mirror_choice() {
+        let unit = join_agent_unit(true);
+        assert!(unit.contains("Environment=\"COGNEVA_CN_MIRROR=1\""));
+        assert!(unit.contains("ExecStart=/usr/local/bin/cogneva-bootstrap join"));
+    }
+
+    /// A host with no SELinux state must not be made to satisfy a package
+    /// dependency it cannot enforce; an enforcing host must keep the policy.
+    #[test]
+    fn only_a_host_without_selinux_state_skips_the_policy_rpm() {
+        assert_eq!(
+            k3s_install_environment("K3S_URL=https://example:6443", true),
+            "INSTALL_K3S_SKIP_SELINUX_RPM=true K3S_URL=https://example:6443"
+        );
+        assert_eq!(
+            k3s_install_environment("K3S_URL=https://example:6443", false),
+            "K3S_URL=https://example:6443"
+        );
+    }
+
+    /// The join path runs the same installer as the server path. It must carry
+    /// the SELinux skip on a host without policy state, and the CN mirror
+    /// switch must stay outermost so the installer's URL selection sees it.
+    #[test]
+    fn join_install_environment_matches_the_server_path() {
+        assert_eq!(
+            k3s_join_install_environment(true, "K3S_URL=https://example:6443", true),
+            "INSTALL_K3S_MIRROR=cn INSTALL_K3S_SKIP_SELINUX_RPM=true K3S_URL=https://example:6443"
+        );
+        assert_eq!(
+            k3s_join_install_environment(false, "K3S_URL=https://example:6443", true),
+            "INSTALL_K3S_SKIP_SELINUX_RPM=true K3S_URL=https://example:6443"
+        );
+        assert_eq!(
+            k3s_join_install_environment(false, "K3S_URL=https://example:6443", false),
+            "K3S_URL=https://example:6443"
+        );
+    }
+
+    /// Installing the trigger writes one unit file and starts it; it must not
+    /// fall through to asset unpacking and leave a work directory behind.
+    #[test]
+    fn join_agent_install_stops_before_asset_unpacking() {
+        let main = include_str!("main.rs");
+        let body = main
+            .split("async fn main()")
+            .nth(1)
+            .expect("main 不在 main.rs 里");
+        let install_at = body
+            .find("install_join_agent_unit().await")
+            .expect("main 没有分派 join-agent-install");
+        let unpack_at = body
+            .find("materialize_assets()")
+            .expect("main 不再解包资产");
+        assert!(
+            install_at < unpack_at,
+            "join-agent-install 的分派必须排在解包资产之前"
+        );
     }
 }

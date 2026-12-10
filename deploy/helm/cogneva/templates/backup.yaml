@@ -203,6 +203,13 @@ spec:
                 - name: COGNEVA_BACKUP_OFFSITE_DIR
                   value: "/offsite"
                 {{- end }}
+                {{- if .Values.backup.etcdSnapshotHostPath }}
+                # 控制面快照不在任何数据根里：k3s server 写在自己的数据目录下。
+                # 这一格取最新的一份进包；目录为空时清单的 `etcd-snapshot` 有损面
+                # 会点名，不记成 0 字节。
+                - name: COGNEVA_BACKUP_ETCD_SNAPSHOT_DIR
+                  value: "/etcd-snapshots"
+                {{- end }}
               resources:
 {{ toYaml .Values.backup.resources | indent 16 }}
               volumeMounts:
@@ -254,6 +261,11 @@ spec:
                 - name: offsite
                   mountPath: /offsite
                 {{- end }}
+                {{- if .Values.backup.etcdSnapshotHostPath }}
+                - name: etcd-snapshots
+                  mountPath: /etcd-snapshots
+                  readOnly: true
+                {{- end }}
                 - name: progress
                   mountPath: /var/run/cogneva-progress
           volumes:
@@ -301,6 +313,14 @@ spec:
             # 宿主机上的一条路径，与备份卷不在同一个卷对象里：删 PVC、卷被回收
             # 都不动它。（同一个故障域，见 values.yaml 里的说明。）
             - name: offsite
+              hostPath:
+                path: {{ . | quote }}
+                type: DirectoryOrCreate
+            {{- end }}
+            {{- with .Values.backup.etcdSnapshotHostPath }}
+            # k3s server 写快照的目录。备份 Pod 可能落在任何一台 server 上，
+            # 所以读的是**它脚下那台**自己的快照；为空的节点由清单的有损面点名。
+            - name: etcd-snapshots
               hostPath:
                 path: {{ . | quote }}
                 type: DirectoryOrCreate

@@ -46,6 +46,15 @@ pub enum Command {
     /// `COGNEVA_NODE_IP` / `COGNEVA_FLANNEL_IFACE` still carry the network
     /// this node was declared with.
     Join,
+    /// Install or refresh the node-side unit that runs [`Command::Join`] when
+    /// the host boots.
+    ///
+    /// A one-shot join is enough only when cloud-init happens to run it after
+    /// the overlay is up. On a host whose first boot is already over -- or
+    /// whose overlay starts later -- the peer remains a candidate forever
+    /// because nothing invokes the command again. This installs the missing
+    /// trigger; the join itself is still the same idempotent path.
+    JoinAgentInstall,
     /// Install or refresh the admission unit on a server node, without a full
     /// install.
     ///
@@ -79,6 +88,7 @@ Cogneva 元启动引导器
     cogneva-bootstrap node-io     只用环境变量重写宿主脏页水位，不安装任何东西
     cogneva-bootstrap governance  把渲染产物里的 ResourceQuota/LimitRange apply 到集群
     cogneva-bootstrap join        以 agent 身份加入已有 K3s server（新节点自己执行）
+    cogneva-bootstrap join-agent-install  安装/刷新节点侧自动入群单元（首启与重启都生效）
     cogneva-bootstrap admitter    回答发现广播、给新 peer 发加入凭证（集群侧常驻）
     cogneva-bootstrap admitter-install  只安装/刷新 admitter 的 systemd 单元，不装别的
 
@@ -149,6 +159,8 @@ impl Command {
             Some("governance") => Err(args[1].clone()),
             Some("join") if args.len() == 1 => Ok(Self::Join),
             Some("join") => Err(args[1].clone()),
+            Some("join-agent-install") if args.len() == 1 => Ok(Self::JoinAgentInstall),
+            Some("join-agent-install") => Err(args[1].clone()),
             Some("admitter") if args.len() == 1 => Ok(Self::Admitter),
             Some("admitter") => Err(args[1].clone()),
             Some("admitter-install") if args.len() == 1 => Ok(Self::AdmitterInstall),
@@ -193,6 +205,11 @@ mod tests {
         // The join subcommand has the same shape: one word, environment in.
         assert_eq!(parse(&["join"]), Ok(Command::Join));
         assert_eq!(parse(&["join", "x"]), Err("x".into()));
+        assert_eq!(
+            parse(&["join-agent-install"]),
+            Ok(Command::JoinAgentInstall)
+        );
+        assert_eq!(parse(&["join-agent-install", "x"]), Err("x".into()));
         assert_eq!(parse(&["admitter"]), Ok(Command::Admitter));
         assert_eq!(parse(&["admitter", "x"]), Err("x".into()));
         assert_eq!(parse(&["admitter-install"]), Ok(Command::AdmitterInstall));

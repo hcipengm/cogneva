@@ -1,6 +1,7 @@
 {{- if .Values.clusterRegistry.enabled }}
 {{- $writerSite := .Values.clusterRegistry.writerSite | default "" }}
 {{- $siteLabel := .Values.clusterRegistry.siteLabel | default "cogneva.site" }}
+{{- $writerSiteLabel := .Values.clusterRegistry.writerSiteLabel | default "cogneva.site" }}
 {{- $siteMode := ne $writerSite "" }}
 # 集群内镜像仓库：GitOps L1 金丝雀镜像的秒级分发通道。
 # publisher（进化 Pod）把 overlay 镜像（cogneva 基镜像 + 新二进制一个层）
@@ -70,7 +71,9 @@ spec:
       {{- /* 显式 placement 优先：它是操作者对所有无状态负载的放置声明；writerSite 只在
              它没给站点标签时补上默认值，避免与 A7 放置面打架。 */}}
       {{- $selector := deepCopy (.Values.placement.stateless.nodeSelector | default dict) }}
-      {{- $selector = merge $selector (dict $siteLabel $writerSite) }}
+      {{- /* writerSite 是角色（server）：writer 的放置继续读角色标签，避免升级
+             顺序要求节点先有物理站标签；物理站标签只用于每站 cache 的放置。 */}}
+      {{- $selector = merge $selector (dict $writerSiteLabel $writerSite) }}
       nodeSelector:
 {{ toYaml $selector | indent 8 }}
       {{- with .Values.placement.stateless.tolerations }}
@@ -112,7 +115,7 @@ spec:
               fi
               exec registry garbage-collect -m /etc/docker/registry/config.yml
           resources:
-            {{- toYaml .Values.clusterRegistry.resources | nindent 12 }}
+            {{- toYaml (.Values.clusterRegistry.gcResources | default .Values.clusterRegistry.resources) | nindent 12 }}
           volumeMounts:
             # 与 registry 容器同一份挂载（GC 要删），根目录一处声明。
             - name: data
@@ -399,7 +402,7 @@ spec:
               fi
               exec registry garbage-collect -m /etc/docker/registry/config.yml
           resources:
-            {{- toYaml $.Values.clusterRegistry.resources | nindent 12 }}
+            {{- toYaml ($.Values.clusterRegistry.gcResources | default $.Values.clusterRegistry.resources) | nindent 12 }}
           volumeMounts:
             - name: data
               mountPath: {{ $.Values.clusterRegistry.rootDir }}
@@ -531,5 +534,30 @@ spec:
       targetPort: http
       protocol: TCP
 {{- end }}
+---
+# 站点 → 本站缓存端点。这张表是 values 的投影，不是第二份声明：站点 bootstrap
+# 读 `mirrorHost`（镜像名里那个稳定 host）与本站键，写进节点
+# `/etc/rancher/k3s/registries.yaml` 的 mirror；部署器仍只 push writer 站。
+# 没有 nodePort 的站（由 API server 分配）不出现在表里——那种站要在 Service
+# 建好后反查端口，不能从 values 猜一个。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cogneva-registry-sites
+  namespace: {{ include "cogneva.namespace" . }}
+  labels:
+    {{- include "cogneva.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cluster-registry
+    cogneva.io/registry-role: endpoints
+data:
+  writerSite: {{ $writerSite | quote }}
+  siteLabel: {{ $siteLabel | quote }}
+  mirrorHost: {{ printf "localhost:%d" (int .Values.clusterRegistry.nodePort) | quote }}
+  {{ $writerSite }}: {{ printf "http://127.0.0.1:%d" (int .Values.clusterRegistry.nodePort) | quote }}
+  {{- range $site, $cache := .Values.clusterRegistry.cacheSites }}
+  {{- with $cache.nodePort }}
+  {{ $site }}: {{ printf "http://127.0.0.1:%d" (int .) | quote }}
+  {{- end }}
+  {{- end }}
 {{- end }}
 {{- end }}
