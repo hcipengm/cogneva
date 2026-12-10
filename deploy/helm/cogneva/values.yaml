@@ -2169,7 +2169,8 @@ clusterRegistry:
   # used bytes 仍由 Pod 里的 volume-walker 按 PVC 名发布，供容量读数与告警使用。
   writerSite: ""
   # cacheSites.<site> 目前只读 nodePort（地址，见下方 profile）；键本身是
-  # cogneva.site 的值。给 nodePort 时站点 bootstrap 不必问集群就能写
+  # 物理站标签的值（多站 profile 用 cogneva.io/site；cogneva.site 仍是角色）。
+  # 同一个站的多台机器共用这一份缓存。给 nodePort 时站点 bootstrap 不必问集群就能写
   # registries.yaml；留空则由 API server 分配，bootstrap 从本站 Service 读回后
   # 写进 mirror endpoint。
   cacheSites: {}
@@ -2177,7 +2178,14 @@ clusterRegistry:
   # 多站 profile 给 lv-work，缓存卷因此与构建/评测的大写入同盘，不落根 LV。
   cacheStorageClass: ""
   # 站点标签键。模板按这个键取站点，不写节点名；单站路径没有该标签也不渲染 selector。
+  # 多站 profile 改成物理站键 cogneva.io/site：cogneva.site 是角色
+  # （server/worker），同一角色的两个物理站不能共用一份缓存。缺省保留角色键
+  # 只为让已有单站/标准 profile 的渲染字节不变。
   siteLabel: cogneva.site
+  # writer 的放置标签。writerSite 表达的是角色（server），不是物理站；writer
+  # 仍按角色标签落在 server 节点上，升级顺序因此不要求节点先有物理站标签。
+  # 每站 cache 才读上面的 siteLabel。
+  writerSiteLabel: cogneva.site
   # 缓存 Pod 里 volume-walker 边车的镜像仓库。空 = 把 image.repository 的
   # localhost:<nodePort> 换成 127.0.0.1:<nodePort>，直接问 writer 站的 NodePort：
   # 本站缓存还没起来时，节点 registries.yaml 会把 localhost:<nodePort> 指回这个
