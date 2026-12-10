@@ -2050,6 +2050,44 @@ clusterRegistry:
   # why: The node port kubelets pull from (localhost:30500, http because containerd treats localhost as
   # why: plain). It is written into image.repository, so it is an address, not a dial.
   nodePort: 30500
+  # 每站镜像缓存（A16/A40）。空 writerSite＝单站路径：底下这些值一个对象也不多
+  # 渲染，所以 k3s-single 的清单字节不变。多站 profile 把 writerSite 指到唯一
+  # 接收 push 的站，并把每个非 writer 站放进 cacheSites；每个键是节点标签
+  # cogneva.site 的值，不是节点名。新站首台打上 label 后，站点 bootstrap 把该站
+  # 加进这里（或 helm --set clusterRegistry.cacheSites.<site>），同一套模板就为它
+  # 创建 PVC、Deployment 与 NodePort Service；不新增模板、不写节点名。
+  #
+  # 落点与路径：部署器仍只 push writer 站的 cogneva-registry Service；cacheSites
+  # 里的每个站是一个 registry:2 proxy，只读、按 digest 缓存。writer 站节点直接
+  # 拉 writer；其余站的 registries.yaml 把稳定的镜像 host localhost:<nodePort>
+  # 指到本站 cache 的 NodePort。本站第一次拉某个 digest 时 proxy 经集群 DNS 向
+  # writer 取一次（跨站隧道只发生在这份新 digest 上），之后同站再拉由本站 PVC
+  # 服务。镜像身份仍是 digest；tag（main-<rev> / :local）只是指针。
+  #
+  # 回收：tag 保留策略仍归部署器（它读 writer 卷的 used/referenced/scan-age 与
+  # 每 rev 边际字节，决定保留窗）；cache 与 writer 共用 component=cluster-registry
+  # 标签，所以删 tag 后的那次重启会同时让每个 cache 的 initContainer 跑
+  # garbage-collect -m，清掉没有 tag 指向的 manifest 与独占 blob。cache 卷的
+  # used bytes 仍由 Pod 里的 volume-walker 按 PVC 名发布，供容量读数与告警使用。
+  writerSite: ""
+  # cacheSites.<site> 目前只读 nodePort（地址，见下方 profile）；键本身是
+  # cogneva.site 的值。给 nodePort 时站点 bootstrap 不必问集群就能写
+  # registries.yaml；留空则由 API server 分配，bootstrap 从本站 Service 读回后
+  # 写进 mirror endpoint。
+  cacheSites: {}
+  # 本站缓存 PVC 的 StorageClass。空字符串＝跟随集群默认 SC（单站路径保持原样）；
+  # 多站 profile 给 lv-work，缓存卷因此与构建/评测的大写入同盘，不落根 LV。
+  cacheStorageClass: ""
+  # 站点标签键。模板按这个键取站点，不写节点名；单站路径没有该标签也不渲染 selector。
+  siteLabel: cogneva.site
+  # 缓存 Pod 里 volume-walker 边车的镜像仓库。空 = 把 image.repository 的
+  # localhost:<nodePort> 换成 127.0.0.1:<nodePort>，直接问 writer 站的 NodePort：
+  # 本站缓存还没起来时，节点 registries.yaml 会把 localhost:<nodePort> 指回这个
+  # 缓存自己，边车从那个名字拉不到自己的镜像，Pod 就永远停在 ImagePullBackOff。
+  # 127.0.0.1:<nodePort> 是同一节点上的另一个 host 键，绕过 mirror；只有缓存 Pod
+  # 启动/重启时过这一次隧道，工作负载镜像仍走本站缓存。给值则用它（例如预加载到
+  # 节点后的 localhost/cogneva）。
+  cacheWalkerRepository: ""
   # 这张卷的名字声明一次，PVC 与"谁去量它"两处都从这里取：盘上占用由本 Pod 里
   # 那个只读走查边车量（第三方 registry 进程不发布指标，而它是这张卷唯一的写者），
   # 量出来的数按这个名字挂到声明量上。两处各写一份名字时改名会静默失配——量到的
