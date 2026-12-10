@@ -13,6 +13,20 @@
 image:
   tag: local
 
+# A28：站点放置的默认面由 values 表达，模板里没有节点名。
+# - stateful：PG/Redis/Qdrant/NATS/SeaweedFS/Meili/evolution，全部落 server 站；
+#   它们的本地卷本来就把 Pod 钉在卷所在节点，这里再把站点说清楚。
+# - server：默认落 server 站的无状态面（主网关、安全网关、searxng、crawl4ai）。
+# - stateless 故意留空：sandbox 副本按 cogneva.site 用 topologySpread 摊到两站，
+#   是 §1.5 的例外；edge 另有自己的 worker nodeAffinity。
+placement:
+  stateful:
+    nodeSelector:
+      cogneva.site: server
+  server:
+    nodeSelector:
+      cogneva.site: server
+
 secrets:
   create: false
 
