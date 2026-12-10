@@ -459,6 +459,19 @@ fn k3s_install_environment(env: &str, skip_selinux_rpm: bool) -> String {
     }
 }
 
+/// The environment prefix handed to the installer on a *join*. Joining runs
+/// the same script as the server install, so it needs the same SELinux/skip
+/// switch; the CN mirror switch is orthogonal and must stay outermost so the
+/// installer's own URL selection sees it.
+fn k3s_join_install_environment(cn_mirror: bool, env: &str, skip_selinux_rpm: bool) -> String {
+    let env = k3s_install_environment(env, skip_selinux_rpm);
+    if cn_mirror {
+        format!("INSTALL_K3S_MIRROR=cn {env}")
+    } else {
+        env
+    }
+}
+
 /// K3s reads both the server's and an agent's settings from this file; it must
 /// exist before the first start of the service.
 const K3S_CONFIG_PATH: &str = "/etc/rancher/k3s/config.yaml";
@@ -1140,28 +1153,47 @@ async fn join_cluster() -> Result<()> {
     let name_env = discovery::local_peer_id()
         .map(|id| format!(" K3S_NODE_NAME={id}"))
         .unwrap_or_default();
-    let script_url = if cn_mirror() {
+    let install_env = format!("K3S_URL={server} K3S_TOKEN={token}{version_env}{name_env}");
+    // Joining runs the same installer as the server path, so it must also skip
+    // the SELinux policy RPM when the kernel has no policy state. Without this
+    // an OpenCloudOS peer passes admission and then fails inside the installer,
+    // leaving the join unit to restart forever.
+    let install_env = k3s_install_environment(&install_env, selinux_disabled());
+    let download = |url: &str| {
+        format!(
+            "curl -fsSL --connect-timeout 15 --speed-limit 1 --speed-time 60 --retry 2 -o /tmp/cogneva-k3s-install.sh {url}"
+        )
+    };
+    // A CN host without the explicit flag fails on the first hop (the
+    // installer script itself), before any mirror switch inside it can help.
+    // Fetching the Rancher CN script is therefore a separate fallback from
+    // retrying the already-downloaded script with INSTALL_K3S_MIRROR=cn.
+    let mut using_cn_script = cn_mirror();
+    let script_url = if using_cn_script {
         K3S_INSTALL_SH_CN
     } else {
         K3S_INSTALL_SH_INTL
     };
-    let install_env = format!("K3S_URL={server} K3S_TOKEN={token}{version_env}{name_env}");
-    let mirrored = if cn_mirror() {
+    if let Err(first) = run("sh", &["-c", &download(script_url)]).await {
+        if using_cn_script {
+            return Err(first);
+        }
+        warn!(error = %first, "国际 K3s 安装脚本下载失败，改用国内镜像脚本");
+        run("sh", &["-c", &download(K3S_INSTALL_SH_CN)]).await?;
+        using_cn_script = true;
+    }
+    let mirrored = if using_cn_script {
         format!("INSTALL_K3S_MIRROR=cn {install_env}")
     } else {
         install_env.clone()
     };
-    let download = format!(
-        "curl -fsSL --connect-timeout 15 --speed-limit 1 --speed-time 60 --retry 2 -o /tmp/cogneva-k3s-install.sh {script_url}"
-    );
-    run("sh", &["-c", &download]).await?;
     let installed = run(
         "sh",
         &["-c", &format!("{mirrored} sh /tmp/cogneva-k3s-install.sh")],
     )
     .await;
     if let Err(first) = installed {
-        if cn_mirror() {
+        if using_cn_script {
             return Err(first);
         }
         // The international release assets are the usual failure on a CN host
@@ -6585,6 +6617,25 @@ mod join_agent_unit_tests {
         );
         assert_eq!(
             k3s_install_environment("K3S_URL=https://example:6443", false),
+            "K3S_URL=https://example:6443"
+        );
+    }
+
+    /// The join path runs the same installer as the server path. It must carry
+    /// the SELinux skip on a host without policy state, and the CN mirror
+    /// switch must stay outermost so the installer's URL selection sees it.
+    #[test]
+    fn join_install_environment_matches_the_server_path() {
+        assert_eq!(
+            k3s_join_install_environment(true, "K3S_URL=https://example:6443", true),
+            "INSTALL_K3S_MIRROR=cn INSTALL_K3S_SKIP_SELINUX_RPM=true K3S_URL=https://example:6443"
+        );
+        assert_eq!(
+            k3s_join_install_environment(false, "K3S_URL=https://example:6443", true),
+            "INSTALL_K3S_SKIP_SELINUX_RPM=true K3S_URL=https://example:6443"
+        );
+        assert_eq!(
+            k3s_join_install_environment(false, "K3S_URL=https://example:6443", false),
             "K3S_URL=https://example:6443"
         );
     }
