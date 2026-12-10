@@ -14,6 +14,7 @@ node affinity, and whether the role owns persistent state.
 {{- $component := .component }}
 {{- $workloadName := .workloadName }}
 {{- $nodeAffinity := .nodeAffinity }}
+{{- $placementClass := .placementClass | default "stateless" -}}
 {{- $persistent := .persistent -}}
 metadata:
   annotations:
@@ -30,7 +31,7 @@ metadata:
     cogneva.io/logs: self
     app.kubernetes.io/version: {{ $.Chart.AppVersion | quote }}
 spec:
-  {{- include "cogneva.placement" (dict "root" $ "class" "stateless") | nindent 2 }}
+  {{- include "cogneva.placement" (dict "root" $ "class" $placementClass) | nindent 2 }}
   serviceAccountName: cogneva
   {{- /* 关停面唯一的数：kubelet 到点 SIGKILL。进程的排空预算由它减去收尾余量算出
   （见 cogneva.drainBudgetEnv），所以「宽限短于预算」不是两个值之间的约定，而是

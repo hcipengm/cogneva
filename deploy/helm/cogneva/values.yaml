@@ -19,6 +19,21 @@ placement:
   stateless:
     nodeSelector: {}
     tolerations: []
+  # 默认落 server 站的无状态负载（主网关、安全网关、searxng、crawl4ai）。
+  # 单独一类而不是复用 stateful：它们没有本地卷，滚动时可以换节点；只是
+  # 默认与有状态腹地同站，避免请求面跨隧道。两站弹性的 sandbox 仍用
+  # stateless（不约束），例外不靠覆盖 server 类。
+  server:
+    nodeSelector: {}
+    tolerations: []
+  # 本地卷已经把 Pod 钉在卷所在节点、而卷本身还不在 server 站的负载
+  # （进化、备份）：落点由本地 PV 给出，这一层不再叠加站点选择。否则
+  # nodeSelector 与 PV 的 nodeAffinity 互相矛盾，Pod 永远 Pending。等 A36 的
+  # 重建/standby 路径把持久面搬进 PG/对象存储、卷可以重放后，这些负载改用
+  # stateful。
+  volumeBound:
+    nodeSelector: {}
+    tolerations: []
 
 # 存储类适配（空字符串 = 不设置 storageClassName，跟随集群默认 SC）：
 # postgres/redis/qdrant 一律跟随默认 SC（K3s 默认 local-path，生产设 Longhorn 为默认）；
@@ -534,6 +549,29 @@ edge:
                   - worker
 
 gateway:
+  # HPA 开启时的 bootstrap seed，同时也是 HPA 的最小值种子：运行时的
+  # `minReplicas` 是 fixed 结构下限 1（只有声明每站一副的对象按站点数抬，
+  # 抬到 2 需要「单副本重启造成不可接受中断」的读数），副本数由 HPA 写；
+  # `maxReplicas` 由实测峰值 ÷ 每副本容量派生，不在这里再拍一个 cap。
+  # tunable:
+  # why: The bootstrap seed for the HPA's minReplicas. The structural floor is fixed at one: raising it to two
+  # why: requires a reading that a single-replica restart is an unacceptable interruption, and no such reading is
+  # why: published yet. A workload that declares one replica per site keeps at least one per Ready site. The loop
+  # why: writes those bounds to the HPA; HPA is the only writer of Deployment.spec.replicas. It never writes a cap from this value:
+  # why: maxReplicas comes from measured peak demand divided by per-replica capacity at the target utilization.
+  # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=REPLICAS_METRIC label=source cadence=periodic
+  # proof: file=crates/cog-reflection/src/workload_resources.rs test=an_hpa_min_stays_at_the_structural_floor beat=the_hpa_beat_counts_even_when_the_bounds_do_not_move evidence=hpa_evaluations
+  replicas: 1
+  autoscaling:
+    # 开关本身是布尔，不需要 tunable 块；两个 K3s profile 都打开。
+    enabled: false
+    # tunable:
+    # why: CPU utilization is the HPA control metric, and this is a fixed protocol seed rather than a
+    # why: measurement: workload_resources collects no utilization-to-latency curve, so a knee picked from CPU
+    # why: alone would be a guess. 70% is a protocol choice: at the target a replica uses seven tenths of its
+    # why: CPU request and keeps three tenths for bursts. The loop publishes the number as source=seed, and a
+    # why: measured knee can replace it the day a curve exists.
+    targetCpuUtilizationPercent: 70
   # 主应用的五个端口。这五个数此前各写三到六遍：容器端口、Service、configmap 里的
   # env、files/cogneva.json（进程真正按它监听的那一份）、网络策略、ingress、
   # NOTES.txt 里的 port-forward。改一个端口要手工改七处，漏一处只在真流量上现形
@@ -660,6 +698,25 @@ gitIdentity:
 # 独立安全网关：代持全部敏感凭证，沙盒 Pod 零凭证
 securityGateway:
   enabled: true
+  # HPA 开启时的 bootstrap seed：运行时的 min/max 由回路写入 HPA，副本数由
+  # HPA 写；与主应用同一条 fixed 结构下限与容量律。
+  # tunable:
+  # why: The same fixed structural floor and capacity law as the main gateway. The security gateway carries
+  # why: `cogneva.io/replica-policy: hpa`; the loop writes the fixed min of one (or one per Ready site when
+  # why: declared), the max from measured peak demand, while HPA is the only writer of Deployment replicas. The seed
+  # why: applies only until the first read. The rendered PostgreSQL sharing count budgets for the
+  # why: worst-case two replicas, so each credential-holding process divides the server's ceiling by the
+  # why: number of processes that can exist at once.
+  # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=REPLICAS_METRIC label=source cadence=periodic
+  # proof: file=crates/cog-reflection/src/workload_resources.rs test=an_hpa_min_stays_at_the_structural_floor beat=the_hpa_beat_counts_even_when_the_bounds_do_not_move evidence=hpa_evaluations
+  replicas: 1
+  autoscaling:
+    enabled: false
+    # tunable:
+    # why: The same fixed protocol seed as the main gateway, for the same structural reason: the HPA control
+    # why: metric is CPU utilization, no utilization-to-latency curve is collected, and 70% keeps three tenths
+    # why: of the request for bursts. The loop publishes it as source=seed, never as a measured knee.
+    targetCpuUtilizationPercent: 70
   # 网关的三个监听面，与容器里的端口名一一对应（名字不改，Service 的 targetPort
   # 按名字引用它们）。这三个数此前写满整棵 chart：容器端口、Service、网络策略的
   # 两侧放行、webhook Service，以及主应用与进化 Pod 里九个指向

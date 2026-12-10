@@ -26,6 +26,16 @@ ingress:
   # chart 的 traefik 分支——除注解外还输出 WebSocket/安全头 Middleware。
   className: traefik
 
+# 单节点也使用同一套 HPA 所有权：HPA 写 Deployment 副本数，回路只写 HPA
+# 边界。单节点 min=1，且没有容量读数时 max 停在 seed，不会自己弹副本。
+gateway:
+  autoscaling:
+    enabled: true
+
+securityGateway:
+  autoscaling:
+    enabled: true
+
 evolution:
   gitRemote:
     # 单节点：git-remote 直挂宿主 bare 仓库目录（宿主 <-> Pod 双向同步通道，

@@ -316,10 +316,14 @@ def declared_workloads(docs, nodes, defaults=(0.0, 0.0, 0.0, 0.0)):
             and ((doc.get("metadata") or {}).get("annotations") or {}).get(
                 TOPOLOGY_REPLICA_ANNOTATION
             )
-            == "topology"
+            in ("topology", "hpa")
         ):
-            # 运行期这条律会把它改成 min(就绪节点数, 上限)；额度要按那个稳态算，
-            # 不是按渲染时的种子。nodes==0 时保留声明值：没有拓扑就没有律。
+            # 两条律的结构下限都是 min(就绪节点数, 上限)：topology 直接把它写成
+            # 副本数，hpa 把它写成 minReplicas。额度至少要容下这个下限，否则第二
+            # 副在准入处就被拒——那会读成容量不足，而实际是额度只按渲染种子算。
+            # hpa 的 maxReplicas 由实测峰值派生、没有静态上限；超出下限的那一段
+            # 是运行期容量读数与 ResourceQuota 的准入边界，不在投影里猜一个数。
+            # nodes==0 时保留声明值：没有拓扑就没有律。
             if nodes > 0:
                 replicas = min(nodes, TOPOLOGY_REPLICA_CAP)
         pod_spec = spec

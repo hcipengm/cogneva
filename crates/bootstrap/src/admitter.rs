@@ -46,9 +46,22 @@ const MAX_REQUEST_BYTES: usize = 8 * 1024;
 // wall: 等=对端把数据写进连接 / 等不到=这一次连接判失败，继续服务 / 续跑=admitter 循环不退出，下一次连接重新计
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// 一次准入判定的重试间隔。
-// cap: fixed — 准入是一问一答的短请求，2 秒是同一次尝试与下一次之间的间隔约定
-const ADMIT_RETRY_PAUSE: Duration = Duration::from_secs(2);
+/// 等节点对象出现时两轮尝试之间的间隔。
+///
+/// 节点注册跟在 agent 启动之后，通常几秒内出现；间隔取秒级是为了让一分钟的
+/// 等待窗口里有足够多轮，而不是每轮都打一次 `kubectl`。
+// cap: fixed — 等待窗口（30 轮）与一次注册的典型延迟共同定；它不是可调容量
+// keep: 没有间隔时循环变成忙等，一次入群会把 admitter 的单线程占满
+// wall: 等=节点对象出现在 apiserver / 等不到=这一轮写失败，下一轮重试 / 续跑=每轮独立，窗口用完返回 false
+pub(crate) const NODE_WAIT_INTERVAL: Duration = Duration::from_secs(2);
+
+/// 节点等待窗口的轮数：两秒一轮，合起来约一分钟。
+///
+/// 报告在 agent 启动后立刻发出，节点注册跟在 agent 后面；一分钟覆盖一次
+/// 慢启动，再长只会让 join 那一侧等一个不会来的答复。
+// cap: fixed — 一分钟的等待窗口除以两秒一轮；两半一起构成协议的一条约定
+// keep: 轮数去掉后循环没有收尾，placement 上报会一直占着连接
+pub(crate) const NODE_APPEARANCE_ATTEMPTS: u32 = 30;
 
 /// 默认的 peer 清单落点：运维面把 easytier 的 peer 列表写成这个形状。
 ///
@@ -355,7 +368,7 @@ async fn apply_placement(placement: &Placement) -> bool {
         "kubectl label node {} cogneva.site={} --overwrite",
         placement.peer, placement.site
     );
-    for _ in 0..30 {
+    for _ in 0..NODE_APPEARANCE_ATTEMPTS {
         let annotated = tokio::process::Command::new("sh")
             .arg("-c")
             .arg(&annotate)
@@ -373,7 +386,7 @@ async fn apply_placement(placement: &Placement) -> bool {
         if annotated && labelled {
             return true;
         }
-        tokio::time::sleep(ADMIT_RETRY_PAUSE).await;
+        tokio::time::sleep(NODE_WAIT_INTERVAL).await;
     }
     false
 }
