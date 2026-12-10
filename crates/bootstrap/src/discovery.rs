@@ -6,10 +6,14 @@
 //! 1. 显式 `COGNEVA_JOIN_SERVER`（兼容旧调用，优先级最高）；
 //! 2. 本机已有的 `/etc/rancher/k3s/config.yaml`（已经加入过，重启后仍认原 server）；
 //! 3. LAN 广播：向本网段问一句，站内成员（admitter）答 server 地址；
-//! 4. easytier 魔法 DNS：`cogneva.internal`；
-//! 5. rendezvous：`COGNEVA_JOIN_RENDEZVOUS` 指向的 HTTP(S) 地址。
+//! 4. easytier peer 名单：本机已是 overlay peer，`easytier-cli peer list` 给出
+//!    各站主机的短名（`node1`…），按魔法 DNS 的 search domain 解析成 overlay 地址；
+//! 5. easytier 魔法 DNS：`cogneva.internal`（zone 根，只有网络侧给了别名才解析）；
+//! 6. rendezvous：`COGNEVA_JOIN_RENDEZVOUS` 指向的 HTTP(S) 地址。
 //!
-//! 顺序就是网络优先级：物理 LAN 先于跨站隧道，隧道先于公网。
+//! 顺序就是网络优先级：物理 LAN 先于跨站隧道，隧道先于公网。peer 名单排在魔法
+//! DNS 之前，是因为 zone 根本身不是主机名（2026-12-10 空白机实测不解析），而
+//! 短名既解析得开、又正好是服务端证书的 SAN（`node1` 而不是 FQDN）。
 //!
 //! 发现只回答「server 在哪」。凭证是下一层：`acquire_token` 先看显式 token、
 //! 再看 token 文件，最后向 admitter 的接纳端点要一个短期凭证。
@@ -73,6 +77,7 @@ pub enum Source {
     Explicit,
     ExistingConfig,
     LanBroadcast,
+    OverlayPeers,
     MagicDns,
     Rendezvous,
 }
@@ -83,6 +88,7 @@ impl Source {
             Self::Explicit => JOIN_SERVER_ENV,
             Self::ExistingConfig => "本机已有 k3s 配置",
             Self::LanBroadcast => "LAN 广播",
+            Self::OverlayPeers => "easytier peer 名单",
             Self::MagicDns => "easytier 魔法 DNS",
             Self::Rendezvous => "rendezvous",
         }
@@ -249,6 +255,58 @@ pub async fn lan_ask() -> Option<String> {
     }
 }
 
+/// Every peer hostname the local EasyTier CLI reports, in list order.
+///
+/// The table's first two columns are the overlay address and the hostname:
+/// `| 10.126.126.4/24 | node1 | p2p | ...`. Public relays have no overlay
+/// address, and the local row names this machine -- neither is a server to
+/// join. The names are short (`node1`, not `node1.cogneva.internal`) on
+/// purpose: that is what the magic DNS search domain resolves and what the
+/// serving certificates carry as a SAN.
+fn easytier_peer_hosts(list_output: &str) -> Vec<String> {
+    let mut hosts: Vec<String> = Vec::new();
+    for line in list_output.lines() {
+        let fields: Vec<&str> = line.split('|').map(str::trim).collect();
+        if fields.len() < 4 {
+            continue;
+        }
+        let address = fields[1];
+        let host = fields[2];
+        let cost = fields[3];
+        if !address.starts_with("10.") || !address.contains('/') {
+            continue;
+        }
+        if host.is_empty() || host.starts_with("PublicServer") {
+            continue;
+        }
+        // The local row's cost column says "Local"; it is this machine, not a
+        // server to join.
+        if cost == "Local" {
+            continue;
+        }
+        if !hosts.iter().any(|known| known == host) {
+            hosts.push(host.to_string());
+        }
+    }
+    hosts
+}
+
+/// Ask the local overlay for its peers. `None` when the CLI is absent or
+/// unreadable: a machine that reached the ladder without EasyTier simply has
+/// no peers to ask, and the next rung still gets its turn.
+async fn peers_ask() -> Option<Vec<String>> {
+    let out = tokio::process::Command::new("easytier-cli")
+        .args(["peer", "list"])
+        .output()
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let hosts = easytier_peer_hosts(&String::from_utf8_lossy(&out.stdout));
+    (!hosts.is_empty()).then_some(hosts)
+}
+
 async fn rendezvous_ask(url: &str) -> Option<String> {
     let client = reqwest::Client::new();
     let response = client
@@ -311,6 +369,21 @@ pub async fn discover_server() -> Result<Candidate> {
                 server,
                 source: Source::LanBroadcast,
             });
+        }
+    }
+
+    if let Some(hosts) = peers_ask().await {
+        for host in hosts {
+            let Some(server) = normalize_server(&host) else {
+                continue;
+            };
+            tried.push(format!("{}: {server}", Source::OverlayPeers.as_str()));
+            if reachable(&server).await {
+                return Ok(Candidate {
+                    server,
+                    source: Source::OverlayPeers,
+                });
+            }
         }
     }
 
@@ -651,5 +724,24 @@ mod tests {
         );
         assert_eq!(parse_token_response(br#"{"token":"  "}"#), None);
         assert_eq!(parse_token_response(br#"{"token_file":"/x"}"#), None);
+    }
+
+    /// The peer list is the overlay's own answer to "who else is here": the
+    /// relay rows carry no overlay address and the local row says Local, so
+    /// neither may be treated as a server to join. Duplicates are folded
+    /// because the list is a snapshot, not a set.
+    #[test]
+    fn the_peer_list_names_servers_and_skips_relays_and_self() {
+        let table = "\
+| ipv4            | hostname                  | cost  | lat(ms) | loss |
+|-----------------|---------------------------|-------|---------|------|
+| 10.126.126.5/24 | uata2                     | Local | -       | -    |
+|                 | PublicServer_et2.fuis.top | p2p   | 8.93    | 0.0% |
+| 10.126.126.2/24 | node3                     | p2p   | 13.17   | 0.0% |
+| 10.126.126.4/24 | node1                     | p2p   | 13.62   | 0.0% |
+| 10.126.126.4/24 | node1                     | p2p   | 13.62   | 0.0% |
+";
+        assert_eq!(easytier_peer_hosts(table), vec!["node3", "node1"]);
+        assert!(easytier_peer_hosts("").is_empty());
     }
 }
