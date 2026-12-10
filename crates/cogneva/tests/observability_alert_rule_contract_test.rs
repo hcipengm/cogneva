@@ -715,6 +715,22 @@ const PRODUCED: &[(&str, &str)] = &[
         "crates/cog-reflection/src/signal_readings.rs",
     ),
     (
+        "cogneva_site_capacity_cpu_millicores",
+        "crates/cog-reflection/src/capacity_vector.rs",
+    ),
+    (
+        "cogneva_site_capacity_memory_bytes",
+        "crates/cog-reflection/src/capacity_vector.rs",
+    ),
+    (
+        "cogneva_site_demand_cpu_millicores",
+        "crates/cog-reflection/src/capacity_vector.rs",
+    ),
+    (
+        "cogneva_site_demand_memory_bytes",
+        "crates/cog-reflection/src/capacity_vector.rs",
+    ),
+    (
         "cogneva_stream_pending_claim_idle_seconds",
         "crates/cog-orchestrator/src/observable.rs",
     ),
