@@ -842,9 +842,9 @@ async fn a_changes_cost_is_summed_over_its_own_handovers() {
         "crates/cog-gateway/src",
         "literal-in-crates/cog-gateway/src",
     );
-    let ids = vec!["task-first".to_string(), "task-rearmed".to_string()];
+    let ids = ["task-first".to_string(), "task-rearmed".to_string()];
     let other = ChangeIdentity::new("grep", "crates/cog-gateway/src", "another literal");
-    let other_ids = vec!["task-other".to_string()];
+    let other_ids = ["task-other".to_string()];
 
     // Two handovers of this change spent; another change's task did too.
     let usage = Arc::new(FakeUsage {
@@ -942,8 +942,8 @@ async fn a_change_with_no_ledger_behind_it_costs_unknown_not_zero() {
 async fn each_row_of_the_page_carries_the_cost_of_that_change() {
     let a = ChangeIdentity::new("grep", "crates/a", "literal-in-crates/a");
     let b = ChangeIdentity::new("grep", "crates/b", "literal-in-crates/b");
-    let ids_a = vec!["task-a".to_string()];
-    let ids_b = vec!["task-b-first".to_string(), "task-b-later".to_string()];
+    let ids_a = ["task-a".to_string()];
+    let ids_b = ["task-b-first".to_string(), "task-b-later".to_string()];
 
     let usage = Arc::new(FakeUsage {
         spent: vec![

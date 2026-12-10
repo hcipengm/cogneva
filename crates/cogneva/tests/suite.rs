@@ -44,6 +44,14 @@
 //! admission condition. A name in a list is only a promise that the path was
 //! right once.
 
+// 被 `#[path]` 拉进来的用例文件各自 `mod common;` 一次，`common/` 下的每一份因此
+// 在这个二进制里被编好几遍——clippy 报 `duplicate_mod`。它建议的改法（留一个
+// `mod`，其余 `use`）在这里不成立：测试二进制之间没有共享的模块树，`use` 够不着
+// 别的目标里那一份。编两次是安全的，这些文件只放自由函数与夹具，不定义需要在副本
+// 之间保持同一身份的类型。允许写在每个 `mod common;` 上够不着被 `#[path]` 拉进来
+// 的那几处，所以放在整份文件上。
+#![allow(clippy::duplicate_mod)]
+
 #[path = "task_fields_match_the_storage_columns_test.rs"]
 mod task_fields_match_the_storage_columns_test;
 
@@ -64,11 +72,6 @@ pub mod cells_written;
 #[path = "common/closed_set.rs"]
 pub mod closed_set;
 #[path = "common/mod.rs"]
-// 这几个目标各自 `mod common;` 一次，`common/` 下的每一份因此被编进好几个二进制——
-// clippy 报 `duplicate_mod`。它建议的改法（留一个 `mod`，其余 `use`）在这里不成立：
-// 测试二进制之间没有共享的模块树，`use` 够不着别的目标里那一份。编两次是安全的，
-// 这些文件只放自由函数与夹具，不定义需要在副本之间保持同一身份的类型。
-#[allow(clippy::duplicate_mod)]
 pub mod common;
 #[path = "common/derivation.rs"]
 pub mod derivation;

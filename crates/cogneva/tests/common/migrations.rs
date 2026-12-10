@@ -79,13 +79,6 @@ fn relation_name(rest: &str) -> String {
         .to_string()
 }
 
-/// 一份 DDL/源码文本里的 `CREATE TABLE` 与它们的列名。
-///
-/// 口径是声明点：迁移的 `.up.sql`（重放时建表）与 store 自己的 `CREATE TABLE IF
-/// NOT EXISTS` 常量（首启时建表）都算。两条普查读同一张表就必须用同一个扫描器——
-/// 两份扫描器分开长的时候，一份认 `if not exists`、另一份不认，两份判词就关于两棵
-/// 不同的树，而两份都绿。
-
 /// 读一个表名：跳过可选的 schema 前缀（`public.`）。
 ///
 /// 迁移可以合法地写 `ALTER TABLE public.gateway_llm_exchange …`：不剥前缀时表名被
@@ -111,6 +104,12 @@ fn table_name_at(rest: &str) -> String {
     first
 }
 
+/// 一份 DDL/源码文本里的 `CREATE TABLE` 与它们的列名。
+///
+/// 口径是声明点：迁移的 `.up.sql`（重放时建表）与 store 自己的 `CREATE TABLE IF
+/// NOT EXISTS` 常量（首启时建表）都算。两条普查读同一张表就必须用同一个扫描器——
+/// 两份扫描器分开长的时候，一份认 `if not exists`、另一份不认，两份判词就关于两棵
+/// 不同的树，而两份都绿。
 pub fn tables_in(text: &str) -> BTreeMap<String, BTreeSet<String>> {
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut in_table: Option<String> = None;
