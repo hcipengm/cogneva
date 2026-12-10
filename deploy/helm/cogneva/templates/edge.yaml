@@ -26,4 +26,28 @@ spec:
       app.kubernetes.io/component: edge
   template:
     {{- include "cogneva.appPodTemplate" (dict "root" $ "component" "edge" "workloadName" "cogneva-edge" "nodeAffinity" .Values.edge.placement.nodeAffinity "persistent" false) | nindent 4 }}
+
+---
+# The edge's own service, so the worker site has an in-cluster name for local
+# reads and the UI. It selects only the edge component; the gateway's service
+# keeps selecting only the gateway, so neither role silently answers for the
+# other.
+apiVersion: v1
+kind: Service
+metadata:
+  name: cogneva-edge
+  namespace: {{ include "cogneva.namespace" . }}
+  labels:
+    {{- include "cogneva.labels" . | nindent 4 }}
+    app.kubernetes.io/component: edge
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/component: edge
+  ports:
+    - name: http
+      port: {{ .Values.gateway.httpPort }}
+      targetPort: http
+      protocol: TCP
 {{- end }}
