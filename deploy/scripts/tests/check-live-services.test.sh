@@ -133,6 +133,33 @@ if grep -q 'bash deploy/scripts/check-live-services.sh ' "${WORKFLOW}"; then
   fail "${WORKFLOW} passes the list an argument, which the local verification reads as a command it cannot reproduce and skips"
 fi
 
+# 7. 普查读的是 public 上的表，所以建表那一步必须在它们之前。这一跑自己的库是空
+#    的，前面那些用例各建各的 schema，没有一条把迁移落到 public 上。2026-12-11
+#    上游实测：`db-generation-lineage-census.py --check` 红在
+#    relation "cogneva_event" does not exist 上，而库没坏——只是没人建它。没有真
+#    服务就判不了「建完就查得到」，这里判的是顺序，以及建表问的是迁移正本
+#    （cog-migrate）而不是另抄一份 DDL：抄的那份会漂。普查的人口从清单自己算：
+#    清单里每一条 `*census*.py` 都得排在建表之后，这样将来加回来的那条也自动受判。
+migrate_line="$(grep -n '^live_check .*cog-migrate' "${SCRIPT}" | cut -d: -f1 || true)"
+if [ -z "${migrate_line}" ]; then
+  fail "the list never applies the migrations, so the censuses below read a database nothing built"
+else
+  censuses="$(grep '^live_check ' "${SCRIPT}" | grep -oE 'scripts/[A-Za-z0-9_-]*census[A-Za-z0-9_-]*\.py' | sort -u)"
+  # 这两条必须在清单里，否则上面那一圈判的就是空集，读起来与全过一样。
+  for required in db-bounds-census.py db-loss-census.py; do
+    grep -qx "scripts/${required}" <<<"${censuses}" ||
+      fail "the list no longer runs ${required}: the schema step and this ordering check would judge nothing"
+  done
+  for census in ${censuses}; do
+    census_line="$(grep -n "^live_check .*${census} " "${SCRIPT}" | cut -d: -f1 || true)"
+    if [ -z "${census_line}" ]; then
+      fail "this test found ${census} in the script but no live_check runs it"
+    elif [ "${migrate_line}" -ge "${census_line}" ]; then
+      fail "the migrations are applied at line ${migrate_line}, at or after ${census} (line ${census_line}): the census then reads an empty database"
+    fi
+  done
+fi
+
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} check(s) failed" >&2
   exit 1
