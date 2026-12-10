@@ -64,15 +64,15 @@ else
     mkdir -p "${lib_dir}" "${env_dir}"
     install -m 0755 "${rule}" "${lib_path}"
     if [ ! -f "${env_file}" ]; then
-        cat >"${env_file}" <<'EOF'
+        cat >"${env_file}" <<EOF
 # Where the etcd snapshot DR copy goes. Name the worker-site host (user@host);
 # the installer refuses to enable the timer while this is empty.
 COGNEVA_DR_SSH=
 # Run ssh as this user when the unit runs as root, if the key lives with a user.
 COGNEVA_DR_SSH_AS=
-COGNEVA_ETCD_SNAPSHOT_DIR=/var/lib/rancher/k3s/server/db/snapshots
-COGNEVA_DR_SNAPSHOT_DIR=/var/lib/rancher/k3s/server/db/snapshots
-COGNEVA_DR_KEEP=3
+COGNEVA_ETCD_SNAPSHOT_DIR=${COGNEVA_ETCD_SNAPSHOT_DIR:-/var/lib/rancher/k3s/server/db/snapshots}
+COGNEVA_DR_SNAPSHOT_DIR=${COGNEVA_DR_SNAPSHOT_DIR:-/var/lib/rancher/k3s/server/db/snapshots}
+COGNEVA_DR_KEEP=${COGNEVA_DR_KEEP:-3}
 EOF
         chmod 0600 "${env_file}"
     fi
