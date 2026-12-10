@@ -406,6 +406,11 @@ backup:
   # 空字符串 = 不配：两个 Job 都不挂载，于是「卷外一份都没有」由
   # `backup_offsite_copy_never_written` 报红，而不是悄悄当作已覆盖。
   offsiteHostPath: /var/lib/cogneva-offsite
+  # k3s server 写 etcd 快照的目录（宿主路径）。备份 Pod 只读挂进来，取最新的一份
+  # 进包；Pod 落在哪台 server 就读那台自己的快照，别的节点上的由本站的 DR 复制补。
+  # 空字符串 = 不挂：包里就没有 etcd 这一段，manifest 的 `etcd-snapshot` 有损面
+  # 会在恢复之前点名——「没带」不读成「0 字节的 etcd」。
+  etcdSnapshotHostPath: /var/lib/rancher/k3s/server/db/snapshots
   # 异地那一跑的**观察文件**落在宿主哪里。宿主 systemd 定时器把
   # `restic snapshots` / `restic key list` 读到的时刻写成一个文件（它的
   # StateDirectory，即 `/var/lib/cogneva-backup-offsite`），演练只读挂载它、
