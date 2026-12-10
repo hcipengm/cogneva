@@ -472,6 +472,32 @@ shutdown:
   # why: two leaves, and a margin living in Rust would leave the chart claiming a budget it had not computed.
   drainTeardownMarginMs: 15000
 
+# The worker-site application edge: the same image and process as the gateway,
+# pinned to the worker site to serve local reads and the UI. It is enabled only
+# by a profile that has a worker site, and it carries no replica policy that
+# would let a cluster loop scale it.
+edge:
+  enabled: false
+  # One edge belongs to the worker site by decision: it is that site's local
+  # read/UI face, not a horizontally scaled tier.
+  # tunable:
+  # why: Exactly one edge process serves the worker site. It is the site-local read and UI
+  # why: face rather than a scaled tier; a second copy adds credential and scheduling surface
+  # why: without adding another worker failure domain to survive.
+  replicas: 1
+  # The pin lives in values as node affinity, so the pod is placed by the site
+  # label rather than by a node name. The worker site is where local reads and
+  # the UI are served.
+  placement:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: cogneva.site
+                operator: In
+                values:
+                  - worker
+
 gateway:
   # 种子：运行时副本数跟着集群就绪节点数走（一节点一个、多节点两个——两个是
   # 「任意一台可以不见」的最小集合，再多只是同一份凭证多存几份）。这个数只在
