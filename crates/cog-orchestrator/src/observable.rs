@@ -339,6 +339,15 @@ impl Observable for StreamPendingObservable {
 /// but it is the same number on each of them.
 pub const TASK_ROUTER_CLAIM_SLOTS_METRIC: &str = "cogneva_task_router_claim_slots";
 
+/// 本站那一份额度：容器此刻装得下几条。
+///
+/// `claim_slots` 报的是两条界里生效的那一个，读者从它看不到本站那一侧是不是
+/// 量到了、量到的又是几。这一条只在**量到**的那一拍发；还没量到一条任务的价钱
+/// 时不发这一行——不发 0，也不发一个「和窗口相等」的数，因为那两种都会让读者
+/// 以为本站容量参与过这一次判定。
+pub const TASK_ROUTER_CLAIM_SITE_CEILING_METRIC: &str =
+    "cogneva_task_router_claim_site_ceiling";
+
 /// 普通车道的认领上限算过几拍。
 ///
 /// 窗口没变时界应当停在原地，所以「这个回路还在算」不能由界本身来答；没有这一条，
@@ -447,6 +456,8 @@ impl Drop for ClaimHold {
 struct ClaimStreamState {
     semaphore: Arc<tokio::sync::Semaphore>,
     slots: usize,
+    /// 本站那一侧这一拍量到的容量；`None` = 这一拍量不到（不发读数，不发 0）。
+    site_ceiling: Option<usize>,
     /// 这个界是从读数导出的，还是部署钉死的；见 [`SOURCE_DERIVED`] /
     /// [`SOURCE_OVERRIDE`]。两个数在读数上是同一个数，只有这个标签把它们分开。
     source: &'static str,
@@ -554,6 +565,7 @@ impl ClaimSlotsObservable {
                 semaphore,
                 slots,
                 source,
+                site_ceiling: None,
                 waiting_since: None,
                 held: HashMap::new(),
             });
@@ -569,6 +581,17 @@ impl ClaimSlotsObservable {
     pub fn set_slots(&self, stream: &str, slots: usize) {
         if let Some(state) = self.streams().get_mut(stream) {
             state.slots = slots;
+        }
+    }
+
+    /// 本站那一侧这一拍量到的容量，或「这一拍量不到」。
+    ///
+    /// 与 [`Self::set_slots`] 分开记：一个是生效的界，一个是其中一侧的读数。
+    /// 写回 `None` 是**撤掉**这一行（量不到），不是把它写成 0——0 是一个量到的
+    /// 数，读作「本站一条都装不下」。
+    pub fn set_site_ceiling(&self, stream: &str, ceiling: Option<usize>) {
+        if let Some(state) = self.streams().get_mut(stream) {
+            state.site_ceiling = ceiling;
         }
     }
 
@@ -659,6 +682,14 @@ impl Observable for ClaimSlotsObservable {
                     .with_label(crate::LABEL_STREAM, stream.as_str())
                     .with_label(CLAIM_SLOTS_SOURCE_LABEL, state.source),
             );
+            // 本站那一侧只在量到的时候有一行：量不到在这个面上是「这一行不在」，
+            // 而不是一个与窗口相等的数——后者会让读者以为本站容量参与过判定。
+            if let Some(site_ceiling) = state.site_ceiling {
+                out.push(
+                    RawMetric::new(TASK_ROUTER_CLAIM_SITE_CEILING_METRIC, site_ceiling as f64)
+                        .with_label(crate::LABEL_STREAM, stream.as_str()),
+                );
+            }
             for (name, value) in [
                 (TASK_ROUTER_CLAIM_IN_FLIGHT_METRIC, state.in_flight() as f64),
                 (
