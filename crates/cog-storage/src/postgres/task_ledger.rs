@@ -567,7 +567,37 @@ pub(crate) async fn save_definition(
         rev: next_rev,
         workspace_id: workspace_id.to_string(),
     });
-    let fields = payload.envelope(&definition_event_id(&task.id, next_rev), "storage", at);
+    let mut fields = payload.envelope(&definition_event_id(&task.id, next_rev), "storage", at);
+    // 任务是因一条到达事实而来的，就把它指回去：生成任务沿 `causation_id` 往上走
+    // 必须落在一条 `intent_received` 上（scripts/db-generation-lineage-census.py）。
+    // 写 `task_defined` 的入口只有这一处，所以因果只在这里接一次；输入里没有
+    // `intent_id` 的任务保持一线，不编造上游。
+    let mut intent = task
+        .input
+        .get("intent_id")
+        .and_then(|value| value.as_str())
+        .filter(|id| !id.is_empty())
+        .map(str::to_string);
+    // 子任务不各自记到达：一条意图派出的活会再派生活，派生出来的那一行沿用
+    // 父任务已经钉住的到达事实。查的是投影表里父任务最新一版——定义写入口与
+    // 重建都走这张表，两边读到的因此是同一格。
+    if intent.is_none() {
+        if let Some(parent) = task.parent_task_id.as_deref().filter(|id| !id.is_empty()) {
+            intent = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT (input::jsonb)->>'intent_id' FROM task_defined \
+                  WHERE task_id = $1 ORDER BY rev DESC LIMIT 1",
+            )
+            .bind(parent)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|e| SFError::Database(e.to_string()))?
+            .flatten()
+            .filter(|id| !id.is_empty());
+        }
+    }
+    if let Some(intent) = intent {
+        fields.causation_id = Some(intent);
+    }
     super::event_log::append_on(conn, &fields).await?;
     Ok(next_rev)
 }

@@ -183,6 +183,8 @@ pub struct BaselinePorter {
     /// 每轮结局读数的产出面。缺失时读数不写（与 GitOps 拉取端同：上报是尽力
     /// 而为，判据在启动时另行 log 一次）。
     metrics: Option<Arc<dyn cog_core::MetricsBackend>>,
+    /// 事件写口。缺失时移植任务不带到达事实——谱系普查会点名，不猜一个。
+    events: Option<Arc<dyn cog_core::EventStore>>,
 }
 
 /// 移植失败后回流给全进化回路的那一行，以及它要求的目标文本。
@@ -254,7 +256,14 @@ impl BaselinePorter {
             workspace: None,
             target_dir: None,
             metrics: None,
+            events: None,
         }
+    }
+
+    /// 注入事件写口。移植任务是系统自己派的活，它的「来处」也要先落成事实。
+    pub fn with_events(mut self, events: Arc<dyn cog_core::EventStore>) -> Self {
+        self.events = Some(events);
+        self
     }
 
     /// 注入编排主流程句柄（智能解决步骤的唯一通道）。
@@ -1057,6 +1066,7 @@ impl BaselinePorter {
             "Baseline port resolve; route to the sandbox evolution agent",
         ));
 
+        self.stamp_arrival(&mut task, &goal).await;
         match self.submit_and_wait(orch, task, goal).await? {
             Ok(_) => Ok(Ok(())),
             Err(reason) => Ok(Err(format!("resolve task {task_id} {reason}"))),
@@ -1088,11 +1098,30 @@ impl BaselinePorter {
         }
     }
 
+    /// 先落到达事实，再把它的 id 钉进任务输入。`task_defined` 的因果由存储从
+    /// 这一格取（见 `scripts/db-generation-lineage-census.py`）；没有事件写口时
+    /// 什么都不写，那一行会在普查里被点名。
+    async fn stamp_arrival(&self, task: &mut Task, goal: &str) {
+        let Some(events) = self.events.as_ref() else {
+            return;
+        };
+        let event_id = events.next_event_id();
+        let row = cog_core::IntentRow::new("baseline-port", "baseline-port", "", goal, None);
+        if events
+            .append(cog_core::intent_received_event(&row, &event_id))
+            .await
+            .is_ok()
+        {
+            task.input["intent_id"] = serde_json::json!(event_id);
+        }
+    }
+
     /// 3 轮失败后回流：提交 `baseline_port_rework` 任务给全进化回路下一轮
     /// 重新实现；无编排器时落文件兜底，绝不静默丢弃。
     async fn submit_rework(&self, change: &PromotedChange, new_tag: &str, reason: &str) {
         let intent = self.change_intent(change).await;
-        let (goal, task) = port_rework_task(&change.change_id, new_tag, &intent, reason);
+        let (goal, mut task) = port_rework_task(&change.change_id, new_tag, &intent, reason);
+        self.stamp_arrival(&mut task, &goal).await;
 
         let Some(orch) = self.llm_orchestrator() else {
             self.fs_rework_dump(change, new_tag, reason, &goal).await;
