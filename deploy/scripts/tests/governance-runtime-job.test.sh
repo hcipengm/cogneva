@@ -115,14 +115,21 @@ sys.exit("no enabled deployer ConfigMap declaring a rollout job cpu limit")
 PYEOF
 }
 
+# 额度里的节点数来自拓扑：CI 上没有集群可读，而 `deploy/rendered` 是别的测试在
+# 它自己的输入下留下的树，不是这份测试的夹具。给这份测试渲染自己的树，拓扑写死
+# 成 4 节点（与部署的 k3s-multi 同形），预算变异要的余量才是这份树的余量。
+rendered="${work}/rendered"
+COGNEVA_NODES="${COGNEVA_NODES:-4}" bash "${repo}/deploy/scripts/render-deploy.sh" --out "${rendered}" >/dev/null 2>&1 \
+  || fail "渲染这份测试自己的 profile 失败（COGNEVA_NODES=${COGNEVA_NODES:-4}）"
+
 # 形态的集合从树里读：判不判得出数值由门自己说（没有配额的那一种它印 GOVERNANCE
 # SKIP），这里只负责把每一种都交给它。写死几个名字，新增的形态就永远不会被交给门，
 # 而「不在名单里」与「判过了且干净」在这条测试里读起来一模一样。
 judged=0
-for profile_dir in "${repo}"/deploy/rendered/*/; do
+for profile_dir in "${rendered}"/*/; do
   [ -d "${profile_dir}" ] || continue
   profile="$(basename "${profile_dir}")"
-  dir="${repo}/deploy/rendered/${profile}"
+  dir="${rendered}/${profile}"
   bash "${gate}" "${dir}" > "${work}/${profile}.out" 2>&1 \
     || fail "the gate is red on ${profile}: $(tail -3 "${work}/${profile}.out")"
   if grep -q 'GOVERNANCE SKIP' "${work}/${profile}.out"; then
@@ -358,10 +365,10 @@ PYEOF
 }
 
 judged=0
-for profile_dir in "${repo}"/deploy/rendered/*/; do
+for profile_dir in "${rendered}"/*/; do
   [ -d "${profile_dir}" ] || continue
   profile="$(basename "${profile_dir}")"
-  dir="${repo}/deploy/rendered/${profile}"
+  dir="${rendered}/${profile}"
   bash "${gate}" "${dir}" > "${work}/budget-${profile}.out" 2>&1 \
     || fail "the gate is red on ${profile}: $(tail -3 "${work}/budget-${profile}.out")"
   if grep -q 'GOVERNANCE SKIP' "${work}/budget-${profile}.out"; then
