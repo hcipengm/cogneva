@@ -133,9 +133,13 @@ fn yaml_files(dir: &Path) -> Vec<PathBuf> {
         .map(|e| e.path())
         .filter(|p| {
             p.is_file()
+                // The application pod body lives in a `.tpl` partial that both
+                // the gateway and the worker edge render through; a scan that
+                // reads only `.yaml` would miss the DSN it carries and report
+                // the workload as absent rather than as unconsumed.
                 && matches!(
                     p.extension().and_then(|s| s.to_str()),
-                    Some("yaml") | Some("yml")
+                    Some("yaml") | Some("yml") | Some("tpl")
                 )
         })
         .collect();
