@@ -347,6 +347,12 @@ RULES = {
         "host image-store layout: the two extra stores this host runs",
         "templates/host-claim-store.yaml",
     ),
+    "edge.replicas": fixed(
+        1,
+        "one edge belongs to the worker site by decision: it is that site's local read and UI "
+        "face, not a horizontally scaled tier",
+        "templates/edge.yaml",
+    ),
     "hostLedger.enabled": fixed(
         True, "compose topology: the host cgroup ledger runs on every node", "templates/host-ledger.yaml"
     ),

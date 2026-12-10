@@ -268,6 +268,26 @@ const PRODUCED: &[(&str, &str)] = &[
         "cogneva_change_tier_total",
         "crates/cog-reflection/src/change_pipeline.rs",
     ),
+    // The easytier key's four readings, published by the bootstrap admitter's
+    // own text endpoint rather than by the metric store: the key is what the
+    // node's tunnel authenticates with, and the four answer "present", "how
+    // old", "when it rotated", and "overdue" as one question about one file.
+    (
+        "cogneva_easytier_key_present",
+        "crates/bootstrap/src/admitter.rs",
+    ),
+    (
+        "cogneva_easytier_key_age_seconds",
+        "crates/bootstrap/src/admitter.rs",
+    ),
+    (
+        "cogneva_easytier_key_rotation_timestamp_seconds",
+        "crates/bootstrap/src/admitter.rs",
+    ),
+    (
+        "cogneva_easytier_key_overdue",
+        "crates/bootstrap/src/admitter.rs",
+    ),
     // The change queue. The role flag is read on its own, because it is the only
     // one of the four a process publishes without draining the queue: the rule
     // that says no executor exists reads the flag rather than the depth, since
