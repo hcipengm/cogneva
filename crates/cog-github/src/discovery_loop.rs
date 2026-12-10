@@ -766,6 +766,15 @@ impl GitHubDiscoveryLoop {
         }
     }
 
+    /// 把到达事实的 id 钉进任务输入：`task_defined` 的因果由存储从这一格取
+    /// （见 `scripts/db-generation-lineage-census.py`）。没有到达事实时什么都不写，
+    /// 不拿一个空串占位——那会把「没记到达」与「到达是空 id」写成同一种。
+    fn stamp_intent(task: &mut cog_core::Task, arrival: &Option<String>) {
+        if let Some(id) = arrival {
+            task.input["intent_id"] = serde_json::json!(id);
+        }
+    }
+
     /// 派活之后写接手：到达→任务的边只在这里记一次。
     async fn record_triage(&self, arrival: Option<String>, task_id: &str) {
         let (Some(events), Some(arrival)) = (self.events.as_ref(), arrival) else {
@@ -1786,6 +1795,7 @@ impl GitHubDiscoveryLoop {
         ));
 
         let arrival = self.record_arrival(&goal).await;
+        Self::stamp_intent(&mut task, &arrival);
         let task_ids = orchestrator.submit_goal_auto(&goal, vec![task]).await?;
         if let Some(first) = task_ids.first() {
             self.record_triage(arrival, first).await;
@@ -2103,6 +2113,7 @@ impl GitHubDiscoveryLoop {
         task.add_how_it_ends(assess_acceptance(&task_id));
 
         let arrival = self.record_arrival(&goal).await;
+        Self::stamp_intent(&mut task, &arrival);
         let ids = orchestrator.submit_goal_auto(&goal, vec![task]).await?;
         if let Some(first) = ids.first() {
             self.record_triage(arrival, first).await;
@@ -2388,6 +2399,7 @@ impl GitHubDiscoveryLoop {
         ));
 
         let arrival = self.record_arrival(&goal).await;
+        Self::stamp_intent(&mut task, &arrival);
         let task_ids = orchestrator.submit_goal_auto(&goal, vec![task]).await?;
         if let Some(first) = task_ids.first() {
             self.record_triage(arrival, first).await;
@@ -2476,7 +2488,7 @@ impl GitHubDiscoveryLoop {
             pr.number, pr.title, pr.body
         );
 
-        let task = Task::new(
+        let mut task = Task::new(
             self.intent_task_id(IntentKind::Pr, pr.number),
             TaskType::Custom("platform_pr_intent".into()),
             serde_json::json!({
@@ -2491,6 +2503,7 @@ impl GitHubDiscoveryLoop {
         );
 
         let arrival = self.record_arrival(&goal).await;
+        Self::stamp_intent(&mut task, &arrival);
         let task_ids = orchestrator.submit_goal_auto(&goal, vec![task]).await?;
         if let Some(first) = task_ids.first() {
             self.record_triage(arrival, first).await;
@@ -2730,6 +2743,7 @@ impl GitHubDiscoveryLoop {
             task.declared_duration_seconds = CROSS_VALIDATE_TASK_DECLARED_SECS;
 
             let arrival = self.record_arrival(&goal).await;
+            Self::stamp_intent(&mut task, &arrival);
             match orchestrator.submit_goal_auto(&goal, vec![task]).await {
                 Ok(ids) => {
                     let id = ids.into_iter().next().unwrap_or(task_id);
