@@ -1568,6 +1568,7 @@ name = "cogneva-bootstrap"
 version = "0.5.10"
 dependencies = [
  "anyhow",
+ "chrono",
  "cog-core",
  "cog-test-support",
  "reqwest 0.12.28",
