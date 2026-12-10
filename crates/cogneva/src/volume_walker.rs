@@ -538,4 +538,44 @@ mod tests {
         std::fs::write(dir.join("blob"), vec![0u8; 16]).unwrap();
         assert!(registry_gc::scan(dir.path()).is_none());
     }
+
+    /// The reading has to reach the scrape, not just the scanner: a module that
+    /// measures correctly but is never called from the handler publishes nothing.
+    #[tokio::test]
+    async fn the_registry_gc_family_is_on_the_scrape() {
+        let dir = scratch("registry-gc-scrape");
+        let base = dir.path().join("docker/registry/v2");
+        let repo = base.join("repositories/cogneva/_manifests");
+        let hex = "55".repeat(32);
+        let blob = base
+            .join("blobs/sha256")
+            .join(&hex[..2])
+            .join(&hex)
+            .join("data");
+        std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        std::fs::write(&blob, r#"{"schemaVersion":2}"#).unwrap();
+        let revision = repo.join("revisions/sha256").join(&hex);
+        std::fs::create_dir_all(&revision).unwrap();
+        std::fs::write(revision.join("link"), format!("sha256:{hex}")).unwrap();
+
+        let (observables, problems) = data_volume::observables_from_declaration(
+            None,
+            Some(&format!("cogneva-registry-pvc={}", dir.display())),
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        let (status, body) = scrape(router(observables), "/metrics").await;
+        assert_eq!(status, StatusCode::OK);
+        for name in [
+            registry_gc::UNREFERENCED_COUNT,
+            registry_gc::UNREFERENCED_BYTES,
+            registry_gc::UNREFERENCED_OLDEST_AGE,
+        ] {
+            assert!(
+                body.contains(&format!(
+                    "{name}{{persistentvolumeclaim=\"cogneva-registry-pvc\"}}"
+                )),
+                "{name} missing from the scrape:\n{body}"
+            );
+        }
+    }
 }
