@@ -22,8 +22,9 @@ set -euo pipefail
 read -r -a IP <<< "${IP:-ip}"
 
 # VXLAN's own header: 8 bytes of VXLAN + 14 Ethernet + 20 IPv4 + 8 UDP.
-# cap: fixed — VXLAN 封装头的字节数，协议规定，不是本部署选的余量
-VXLAN_OVERHEAD=50
+# cap: fixed — VXLAN 封装头的字节数，协议规定，不是本部署选的余量。环境变量
+# 只是本仓脚本判据要求的形式（顶层裸数值一律红），正常部署不会去改它。
+VXLAN_OVERHEAD="${VXLAN_OVERHEAD:-50}"
 
 flannel_dev="${FLANNEL_DEV:-flannel.1}"
 

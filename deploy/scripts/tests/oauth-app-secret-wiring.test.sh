@@ -255,8 +255,12 @@ done
 # the constant is what it has to agree with.
 sign_base="$(sed -n 's/.*const SIGN_BASE_ENV: &str = "\([^"]*\)".*/\1/p' "${platform_sign}")"
 [ -n "${sign_base}" ] || fail "没能从 ${platform_sign} 提取出签名借用面的 env 名"
-grep -qF "COGNEVA_GITHUB_API_BASE" "${repo}/deploy/helm/cogneva/templates/gateway.yaml" \
+grep -qF "COGNEVA_GITHUB_API_BASE" "${repo}/deploy/helm/cogneva/templates/_app-pod.tpl" \
   || fail "自检失败：借用面清单样本读不到已知的借用地址"
+# 应用 Pod 的 env 块在共享模板里；光有 env 还不够，网关部署必须真的 include 它，
+# 否则这份地址只存在于一个没人引用的名字里。
+grep -qF "cogneva.appPodTemplate" "${repo}/deploy/helm/cogneva/templates/gateway.yaml" \
+  || fail "网关部署没有 include 共享 Pod 模板：借用地址到不了进程"
 
 rendered_apps=("${repo}"/deploy/rendered/*/41-deployment-cogneva.yaml)
 rendered_evolution=("${repo}"/deploy/rendered/*/41-deployment-cogneva-evolution.yaml)
@@ -264,7 +268,7 @@ rendered_evolution=("${repo}"/deploy/rendered/*/41-deployment-cogneva-evolution.
   || fail "找不到预渲染的业务工作负载清单，这一节会退化成只查 chart/k3s"
 
 app_workloads=(
-  "${repo}/deploy/helm/cogneva/templates/gateway.yaml"
+  "${repo}/deploy/helm/cogneva/templates/_app-pod.tpl"
   "${repo}/deploy/helm/cogneva/templates/evolution.yaml"
   "${repo}/deploy/k3s/deployment.yaml"
   "${repo}/deploy/k3s/evolution-deployment.yaml"
