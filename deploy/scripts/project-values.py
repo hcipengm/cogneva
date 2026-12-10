@@ -848,6 +848,175 @@ RULES = {
     "workspaceFetch.lowSpeedSecs": fixed(
         "20", "git HTTP stall wall: this long below the floor is a dead link", "templates/sandbox.yaml",
     ),
+
+    # ---- 结构叶：名字、地址、调度、开关与声明。它们不是可调的量，来源是约定。----
+    "global.timezone": fixed(
+        "Asia/Shanghai",
+        "deployment timezone convention — logs, date boundaries and the database session clock "
+        "all read this one value",
+        "templates/_app-pod.tpl TZ and the database's -c timezone",
+    ),
+    "backup.schedule": fixed(
+        "17 3 * * *",
+        "daily backup cadence agreed for this deployment: off the hour, once a day",
+        "templates/backup.yaml CronJob schedule",
+    ),
+    "backup.timeZone": fixed(
+        "Etc/UTC",
+        "CronJob timezone contract — the backup time is defined in UTC rather than in the host's "
+        "local clock",
+        "templates/backup.yaml CronJob timeZone",
+    ),
+    "backup.drillSchedule": fixed(
+        "47 3 * * *",
+        "the drill runs half an hour after the nightly package, on the same defined clock",
+        "templates/backup.yaml drill CronJob schedule",
+    ),
+    "backup.carrySeaweedfs": fixed(
+        False,
+        "the object store's bytes are carried by its own package, not by the data-plane backup",
+        "templates/backup.yaml",
+    ),
+    "backup.coverage.notCarried.seaweedfs-pvc.carriedBy": fixed(
+        "declaredLossy",
+        "backup coverage contract: seaweedfs bytes survive through the declared-lossy leg, not "
+        "through the data-plane package",
+        "templates/backup.yaml and the backup coverage census",
+    ),
+    "backup.coverage.notCarried.cogneva-git-mirror-pvc.carriedBy": fixed(
+        "discardable",
+        "backup coverage contract: the git mirror is rebuildable, so it is not carried",
+        "templates/backup.yaml and the backup coverage census",
+    ),
+    "backup.coverage.notCarried.qdrant-pvc.carriedBy": fixed(
+        "serviceExport",
+        "backup coverage contract: qdrant survives through the service's own export",
+        "templates/backup.yaml and the backup coverage census",
+    ),
+    "backup.coverage.notCarried.nats-pvc.carriedBy": fixed(
+        "discardable",
+        "backup coverage contract: bus messages are process-to-process, not durable work",
+        "templates/backup.yaml and the backup coverage census",
+    ),
+    "backup.coverage.notCarried.cogneva-evolution-pvc.carriedBy": fixed(
+        "discardable",
+        "backup coverage contract: workspace scratch is rebuilt from the bare repository",
+        "templates/backup.yaml and the backup coverage census",
+    ),
+    "backup.coverage.notCarried.cogneva-evolution-source-pvc.carriedBy": fixed(
+        "discardable",
+        "backup coverage contract: the source checkout is rebuilt from the bare repository",
+        "templates/backup.yaml and the backup coverage census",
+    ),
+    "backup.coverage.notCarried.meilisearch-pvc.carriedBy": fixed(
+        "discardable",
+        "backup coverage contract: the search index is rebuilt from the event stream",
+        "templates/backup.yaml and the backup coverage census",
+    ),
+    "backup.coverage.notCarried.cogneva-registry-pvc.carriedBy": fixed(
+        "discardable",
+        "backup coverage contract: image blobs are rebuilt by the next build",
+        "templates/backup.yaml and the backup coverage census",
+    ),
+    "backup.coverage.notCarried.cogneva-registry-worker-pvc.carriedBy": fixed(
+        "discardable",
+        "backup coverage contract: the worker-site registry cache is rebuilt by the next build",
+        "templates/backup.yaml and the backup coverage census",
+    ),
+    "edge.enabled": fixed(
+        False,
+        "compose topology: the worker-site edge is off unless a site overlay turns it on",
+        "templates/edge.yaml",
+    ),
+    "edge.placement.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms": fixed(
+        [
+            {
+                "matchExpressions": [
+                    {"key": "cogneva.site", "operator": "In", "values": ["worker"]}
+                ]
+            }
+        ],
+        "worker-site scheduling contract — the edge runs only on the node labelled worker",
+        "templates/edge.yaml",
+    ),
+    "securityGateway.metricsAllowedNamespaces": fixed(
+        ["monitoring"],
+        "the observability channel is reachable only to the monitoring namespace; the proxy "
+        "channels that inject credentials are not exposed to it",
+        "templates/network-policy.yaml",
+    ),
+    "observability.clickhouse.username": fixed(
+        "cogneva",
+        "ClickHouse account convention used by the observability export",
+        "templates/observability*.yaml",
+    ),
+    "sandboxExecutor.storageClass": fixed(
+        "",
+        "empty = follow the cluster's default StorageClass, the same policy as pg/redis/qdrant",
+        "templates/sandbox.yaml volumeClaimTemplates",
+    ),
+    "sandboxExecutor.gitSeedUrls": fixed(
+        ["https://github.com/hcipengm/cogneva.git", "https://gitee.com/hcipengm/cogneva.git"],
+        "workspace seed upstreams: the primary first, the fallback second; a single address leaves "
+        "the tree on an old main while that host is unreachable",
+        "templates/sandbox.yaml SANDBOX_REPO_SEED_URLS",
+    ),
+    "hostDocuments.bodyEgress": fixed(
+        False,
+        "document bodies stay on the host unless the audited channel is explicitly switched on",
+        "templates/sandbox.yaml and templates/security-gateway.yaml",
+    ),
+    "clusterRegistry.writerSite": fixed(
+        "",
+        "empty = the registry writer runs on every site (a single-site deployment)",
+        "templates/cluster-registry.yaml",
+    ),
+    "clusterRegistry.cacheStorageClass": fixed(
+        "",
+        "empty = the cache claim follows the cluster's default StorageClass",
+        "templates/cluster-registry.yaml",
+    ),
+    "clusterRegistry.siteLabel": fixed(
+        "cogneva.site",
+        "node label contract used by the placement rules",
+        "templates/cluster-registry.yaml",
+    ),
+    "clusterRegistry.cacheWalkerRepository": fixed(
+        "",
+        "empty = the walker reports the deployment's default registry",
+        "templates/cluster-registry.yaml",
+    ),
+    "backends.nats.replicas": fixed(
+        1,
+        "single-server bus topology; the server profile sets the node count",
+        "templates/backends/nats.yaml",
+    ),
+    "backends.nats.streamReplicas": fixed(
+        1,
+        "JetStream replicas equal the bus node count, which the deployment declares",
+        "templates/backends/nats.yaml",
+    ),
+    "gitops.clusterName": fixed(
+        "main",
+        "GitOps pull-side cluster identity convention",
+        "templates/configmap.yaml and the gateway's GitOps reader",
+    ),
+    "board.wipLimits": fixed(
+        "running=1",
+        "same-goal serialisation policy: one running change per goal, so a goal does not fan out",
+        "templates/configmap.yaml",
+    ),
+    "mainlineDeployer.npmRegistry": fixed(
+        "https://mirrors.cloud.tencent.com/npm/",
+        "npm mirror used by the rollout builds of this deployment",
+        "templates/evolution.yaml",
+    ),
+    "evolution.workspaces.targetMaxBytes": fixed(
+        "auto",
+        "auto = derive the build-cache cap from the volume's declared size minus its measured "
+        "occupants; not a hand-set byte count",
+        "templates/app-config.yaml and the sandbox's build-cache reader",
+    ),
 }
 
 CONST_RE = re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?const\s+([A-Za-z0-9_]+)\s*:\s*[^=]+=\s*([^;]+);", re.M)
@@ -912,13 +1081,25 @@ def render(node, indent=0):
         else:
             scalar, comment = value
             out.append(f"{pad}{comment}")
-            if isinstance(scalar, bool):
-                shown = "true" if scalar else "false"
-            elif isinstance(scalar, str):
-                shown = f'"{scalar}"'
+            if isinstance(scalar, (list, dict)):
+                # 列表与映射按 YAML block 形状落出来：`str(list)` 会写出 Python
+                # 的 `['...']`，那不是读者能装的 values。
+                dumped = yaml.safe_dump(
+                    {key: scalar},
+                    default_flow_style=False,
+                    sort_keys=False,
+                    allow_unicode=True,
+                    width=4096,
+                ).rstrip("\n")
+                out.extend(f"{pad}{line}" for line in dumped.splitlines())
             else:
-                shown = str(scalar)
-            out.append(f"{pad}{key}: {shown}")
+                if isinstance(scalar, bool):
+                    shown = "true" if scalar else "false"
+                elif isinstance(scalar, str):
+                    shown = f'"{scalar}"'
+                else:
+                    shown = str(scalar)
+                out.append(f"{pad}{key}: {shown}")
     return out
 
 
