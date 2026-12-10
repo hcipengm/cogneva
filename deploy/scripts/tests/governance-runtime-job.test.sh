@@ -153,21 +153,21 @@ for profile_dir in "${repo}"/deploy/rendered/*/; do
   # follows the declaration" without also pinning three other figures.
   mutated="${work}/mutated-${profile}"
   cp -r "${dir}" "${mutated}"
+  # Change the one declared value in place. Re-serialising the whole rendered
+  # tree with a YAML dumper rewrites quoting and document markers too, and a
+  # gate that compares the projection with the manifest can then refuse for a
+  # reason that has nothing to do with the number under test.
   python3 - "${mutated}" <<'PYEOF'
-import glob, os, sys, yaml
+import glob, os, re, sys
 
 target = os.path.join(sys.argv[1])
+pattern = re.compile(r'(COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT:[ \t]*)(?:"?[^"\n]*"?)')
 for path in sorted(glob.glob(os.path.join(target, "*.yaml"))):
-    docs = [d for d in yaml.safe_load_all(open(path)) if d and d.get("kind")]
-    hit = False
-    for d in docs:
-        data = d.get("data") or {}
-        if "COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT" in data:
-            data["COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT"] = "0.5"
-            hit = True
-    if hit:
-        with open(path, "w") as fh:
-            yaml.safe_dump_all(docs, fh)
+    text = open(path, encoding="utf-8").read()
+    replaced, hits = pattern.subn(r'\g<1>"0.5"', text)
+    if hits:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(replaced)
 PYEOF
   bash "${gate}" "${mutated}" > "${work}/mutated-${profile}.out" 2>&1 \
     || fail "the gate is red on the mutated ${profile}"
