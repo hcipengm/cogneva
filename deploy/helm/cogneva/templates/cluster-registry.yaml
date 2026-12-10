@@ -377,6 +377,7 @@ spec:
               # tag，只做下面的无引用回收——缓存少删一次不会丢东西，错删则会多走
               # 一次隧道。
               url="{{ printf "http://cogneva-registry.%s.svc.cluster.local:%d/v2/%s/tags/list" (include "cogneva.namespace" $) (int $.Values.clusterRegistry.port) $repoPath }}"
+              {{- /* lit: 5 fixed — wget 的秒级超时：读一次同命名空间内的 tag 列表，5 秒是「对面在重启时不要挂住这一趟」的取值，不是部署该调的旋钮 */}}
               if wget -q -T 5 -O /tmp/writer-tags.json "$url" && grep -q '"tags"' /tmp/writer-tags.json; then
                 keep="$(cat /tmp/writer-tags.json)"
                 for dir in "$root/docker/registry/v2/repositories/{{ $repoPath }}/_manifests/tags"/*; do

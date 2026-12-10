@@ -47,6 +47,13 @@
 //! patch 它会触发一次滚动——这正是回路的效果，不是副作用。窗口在卷上，
 //! 重启后目标不变、差值小于一格，于是只滚一次。
 
+/// 节点上标着「这台属于哪个站点」的那一格标签。
+///
+/// 本 crate 里几处读数（站点数、副本地板、资源分派）都按它分组：各处各拼一遍时，
+/// 改一处不会让另一处红，而读到的会是一族空向量——「没有站点标签」与「标签名拼错了」
+/// 在结果上同形。
+pub const SITE_LABEL: &str = "cogneva.site";
+
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -2123,7 +2130,7 @@ pub fn ready_site_count(nodes: &Value) -> usize {
         let site = node
             .pointer("/metadata/labels")
             .and_then(Value::as_object)
-            .and_then(|labels| labels.get("cogneva.site"))
+            .and_then(|labels| labels.get(SITE_LABEL))
             .and_then(Value::as_str)
             .filter(|site| !site.is_empty());
         if let Some(site) = site {

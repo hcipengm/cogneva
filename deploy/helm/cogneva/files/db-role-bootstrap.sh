@@ -109,10 +109,10 @@ END $do$;
 GRANT pg_read_all_data TO cog_backup;
 -- Large objects are not covered by pg_read_all_data: lo_open checks the object's
 -- owner or an explicit LARGE OBJECT grant, so the backup's first pg_largeobject
--- read fails 42501 even though it can read every table. Membership in cog_app
--- covers the objects that role owns (including ones it creates later); the loop
--- covers the ones that already exist under any owner.
-GRANT cog_app TO cog_backup;
+-- read fails 42501 even though it can read every table. The loop grants the
+-- objects that exist under any owner; membership in cog_app would cover the ones
+-- it creates later, but it also lets the drill role SET ROLE into the runtime
+-- role -- the two roles exist to be apart, so the loop is the whole of it.
 DO $$
 DECLARE o oid;
 BEGIN
