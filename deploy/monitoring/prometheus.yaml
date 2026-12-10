@@ -264,8 +264,6 @@ spec:
             timeoutSeconds: 10
             failureThreshold: 6
             httpGet: {path: /-/ready, port: http}
-            timeoutSeconds: 10
-            failureThreshold: 6
           resources:
             requests: {cpu: 200m, memory: 512Mi}
             limits: {cpu: 2, memory: 4Gi}
