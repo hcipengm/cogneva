@@ -1938,7 +1938,8 @@ mod tests {
     /// the host's entry instead of appending a second one.
     #[test]
     fn a_site_mirror_merges_beside_the_mirrors_already_there() {
-        let existing = "mirrors:\n  docker.io:\n    endpoint:\n    - https://docker.m.daocloud.io\n";
+        let existing =
+            "mirrors:\n  docker.io:\n    endpoint:\n    - https://docker.m.daocloud.io\n";
         let merged = merge_registry_mirror(existing, "localhost:30500", "http://localhost:30510")
             .expect("valid YAML merges");
         let value: serde_yaml::Value = serde_yaml::from_str(&merged).unwrap();
@@ -1962,11 +1963,7 @@ mod tests {
             .get(serde_yaml::Value::String("localhost:30500".into()))
             .unwrap();
         assert_eq!(
-            site.get("endpoint")
-                .unwrap()
-                .as_sequence()
-                .unwrap()
-                .len(),
+            site.get("endpoint").unwrap().as_sequence().unwrap().len(),
             1,
             "the host keeps one endpoint, not one per run"
         );

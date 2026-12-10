@@ -108,18 +108,25 @@ impl CapacityVector {
         let mut out = Vec::new();
         let mut push = |name: &str, value: Option<u64>| {
             if let Some(value) = value {
-                out.push(
-                    RawMetric::new(name, value as f64).with_label("site", self.site.clone()),
-                );
+                out.push(RawMetric::new(name, value as f64).with_label("site", self.site.clone()));
             }
         };
-        push(CAPACITY_CPU_MILLICORES, self.compute.allocatable_cpu_millicores);
+        push(
+            CAPACITY_CPU_MILLICORES,
+            self.compute.allocatable_cpu_millicores,
+        );
         push(CAPACITY_MEMORY_BYTES, self.compute.allocatable_memory_bytes);
-        push(ALLOCATED_CPU_MILLICORES, self.compute.requested_cpu_millicores);
+        push(
+            ALLOCATED_CPU_MILLICORES,
+            self.compute.requested_cpu_millicores,
+        );
         push(ALLOCATED_MEMORY_BYTES, self.compute.requested_memory_bytes);
         push(DEMAND_CPU_MILLICORES, self.compute.used_cpu_millicores);
         push(DEMAND_MEMORY_BYTES, self.compute.used_memory_bytes);
-        push(CAPACITY_STORAGE_BYTES, self.storage.ephemeral_capacity_bytes);
+        push(
+            CAPACITY_STORAGE_BYTES,
+            self.storage.ephemeral_capacity_bytes,
+        );
         out
     }
 }
@@ -242,10 +249,7 @@ fn add(slot: &mut Option<u64>, value: Option<u64>) {
 fn pod_requests(pod: &Value) -> (Option<u64>, Option<u64>) {
     let mut cpu = None;
     let mut memory = None;
-    if let Some(containers) = pod
-        .pointer("/spec/containers")
-        .and_then(Value::as_array)
-    {
+    if let Some(containers) = pod.pointer("/spec/containers").and_then(Value::as_array) {
         for container in containers {
             if let Some(requests) = container.pointer("/resources/requests") {
                 if let Some(raw) = requests.get("cpu").and_then(Value::as_str) {
@@ -309,10 +313,12 @@ pub fn capacity_vectors(nodes: &Value, pods: &Value, usage: Option<&Value>) -> V
             continue;
         }
         site_of_node_name.insert(name.to_string(), site.clone());
-        let vector = by_site.entry(site.clone()).or_insert_with(|| CapacityVector {
-            site,
-            ..CapacityVector::default()
-        });
+        let vector = by_site
+            .entry(site.clone())
+            .or_insert_with(|| CapacityVector {
+                site,
+                ..CapacityVector::default()
+            });
         let allocatable = node.pointer("/status/allocatable");
         if let Some(allocatable) = allocatable {
             add(
@@ -467,7 +473,11 @@ impl CapacityVectorReadings {
 #[async_trait::async_trait]
 impl Observable for CapacityVectorReadings {
     async fn collect_metrics(&self, _dimension: &str) -> SFResult<Vec<RawMetric>> {
-        Ok(self.last().iter().flat_map(CapacityVector::metrics).collect())
+        Ok(self
+            .last()
+            .iter()
+            .flat_map(CapacityVector::metrics)
+            .collect())
     }
 
     async fn collect_trace(&self, _task_id: &str) -> SFResult<Vec<TraceFragment>> {
