@@ -70,6 +70,7 @@ BACKUP_JOB_NAMES = {"cogneva-backup", "cogneva-backup-drill"}
 VERDICT_KINDS = {"serviceExport", "declaredLossy", "discardable"}
 
 VALUES = "deploy/helm/cogneva/values.yaml"
+PROFILES = "deploy/helm/cogneva/profiles"
 
 
 def pod_spec(doc):
@@ -135,18 +136,37 @@ def load_verdicts():
     return out
 
 
+def load_profile_verdicts(profile):
+    """该 profile 自己补登的判词。
+
+    站点缓存卷只在多站 profile 里存在，而全局 values 的覆盖登记会进
+    `cogneva.io/backup-coverage` 哈希——把多站才有的卷写进全局表，会改变
+    k3s-single 的渲染字节。判词登记因此必须能挂在 profile 上，门也得像它
+    遍历 profile 那样读这一层。profile 文件缺席时返回空表，夹具树行为不变。
+    """
+    path = os.path.join(PROFILES, f"{profile}.yaml")
+    if not os.path.isfile(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        values = yaml.safe_load(f) or {}
+    coverage = (values.get("backup") or {}).get("coverage") or {}
+    table = coverage.get("notCarried") or {}
+    return {claim: (entry or {}).get("carriedBy", "") for claim, entry in table.items()}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--json", action="store_true", help="机器可读输出")
     parser.add_argument("--profile", help="只查一个 profile")
     args = parser.parse_args()
 
-    verdicts = load_verdicts()
-    bad_verdicts = sorted(
+    base_verdicts = load_verdicts()
+    all_verdicts = dict(base_verdicts)
+    bad_verdicts = {
         f"{claim}={kind!r}"
-        for claim, kind in verdicts.items()
+        for claim, kind in base_verdicts.items()
         if kind not in VERDICT_KINDS
-    )
+    }
 
     base = "deploy/rendered"
     if not os.path.isdir(base):
@@ -167,6 +187,14 @@ def main():
     seen_claims = set()
     for profile_dir in profiles:
         profile = os.path.basename(profile_dir)
+        verdicts = dict(base_verdicts)
+        verdicts.update(load_profile_verdicts(profile))
+        all_verdicts.update(verdicts)
+        bad_verdicts.update(
+            f"{claim}={kind!r}"
+            for claim, kind in verdicts.items()
+            if kind not in VERDICT_KINDS
+        )
         workloads = load_profile(profile_dir)
         backup = [w for w in workloads if w["name"] == "cogneva-backup"]
         drill = [w for w in workloads if w["name"] == "cogneva-backup-drill"]
@@ -207,7 +235,7 @@ def main():
 
     # 判词表全局对账：登记了的卷至少在**一个** profile 里被工作负载用到，否则
     # 这张判词从未被任何普查面读过——多半是名字 typo，而 typo 的判词等于没写。
-    orphan_verdicts = sorted(set(verdicts) - seen_claims)
+    orphan_verdicts = sorted(set(all_verdicts) - seen_claims)
     if orphan_verdicts:
         failed = True
 

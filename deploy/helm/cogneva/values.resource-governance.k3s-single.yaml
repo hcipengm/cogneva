@@ -2,7 +2,7 @@
 # 输入：渲染集里各工作负载自己的声明（容器 limits/requests、副本数、滚动策略、
 #       PVC 声明）＋ DaemonSet 逐节点铺开时的节点数。输出：这套清单必须为
 #       自己留出的额度。换一套工作负载，这份数跟着变——它不描述任何一台机器。
-# topology-nodes: 5
+# topology-nodes: 6
 # ↑ 节点数取自渲染时连着的那个集群。没有集群的 --check 按这一行重算，所以它
 #   与下面那些数同属这份产物：拓扑变了，要在一份连得上目标集群的检出上重渲染。
 # pg-sharing: 6
@@ -14,10 +14,10 @@
 resourceGovernance:
   quota:
     requestsCpu: "6"
-    requestsMemory: 7Gi
-    limitsCpu: "57"
-    limitsMemory: 112Gi
-    pods: "74"
+    requestsMemory: 8Gi
+    limitsCpu: "60"
+    limitsMemory: 118Gi
+    pods: "82"
     requestsStorage: 488Gi
   runtimeSum:
     limitsCpu: "0"

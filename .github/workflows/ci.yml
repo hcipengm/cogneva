@@ -31,7 +31,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+        run: |
+          # apt on a hosted runner reaches an Azure mirror that intermittently
+          # answers 4xx/5xx; a failed `update` then fails the whole job before a
+          # single test runs (measured: exit 100 on three different jobs in one
+          # afternoon). Retry the pair, then keep the failure visible if none of
+          # the attempts works.
+          # Try the install first: the runner image usually carries the package
+          # index already, and `apt-get update` is the step that reaches the
+          # Azure mirror and fails. Only refresh the lists when the install
+          # cannot resolve the package.
+          for attempt in 1 2 3; do
+            if sudo apt-get install -y protobuf-compiler \
+              || { sudo apt-get update -o Acquire::Retries=3 \
+                   && sudo apt-get install -y protobuf-compiler; }; then
+              exit 0
+            fi
+            echo "apt attempt ${attempt} failed; retrying" >&2
+            sleep 10
+          done
+          exit 1
       # 编译这棵树就要渲染它：bootstrap 的构建脚本把部署清单从 chart 现场生成后
       # 打进二进制（产物不进仓），`cargo check` 也会跑那个构建脚本。版本从引导器
       # 的 HELM_VERSION 读——渲染字节随 helm 版本漂，两边各挑一个版本就会在不相关
@@ -99,7 +118,26 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+        run: |
+          # apt on a hosted runner reaches an Azure mirror that intermittently
+          # answers 4xx/5xx; a failed `update` then fails the whole job before a
+          # single test runs (measured: exit 100 on three different jobs in one
+          # afternoon). Retry the pair, then keep the failure visible if none of
+          # the attempts works.
+          # Try the install first: the runner image usually carries the package
+          # index already, and `apt-get update` is the step that reaches the
+          # Azure mirror and fails. Only refresh the lists when the install
+          # cannot resolve the package.
+          for attempt in 1 2 3; do
+            if sudo apt-get install -y protobuf-compiler \
+              || { sudo apt-get update -o Acquire::Retries=3 \
+                   && sudo apt-get install -y protobuf-compiler; }; then
+              exit 0
+            fi
+            echo "apt attempt ${attempt} failed; retrying" >&2
+            sleep 10
+          done
+          exit 1
       # 这棵树的两处构建期事实都要 helm：bootstrap 的构建脚本从 chart 现场生成
       # 部署清单（产物不进仓），而读渲染产物的契约测试在读的那一刻生成同一棵树。
       # 版本从引导器的 HELM_VERSION 读，不在 CI 里另抄一份。
@@ -217,7 +255,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+        run: |
+          # apt on a hosted runner reaches an Azure mirror that intermittently
+          # answers 4xx/5xx; a failed `update` then fails the whole job before a
+          # single test runs (measured: exit 100 on three different jobs in one
+          # afternoon). Retry the pair, then keep the failure visible if none of
+          # the attempts works.
+          # Try the install first: the runner image usually carries the package
+          # index already, and `apt-get update` is the step that reaches the
+          # Azure mirror and fails. Only refresh the lists when the install
+          # cannot resolve the package.
+          for attempt in 1 2 3; do
+            if sudo apt-get install -y protobuf-compiler \
+              || { sudo apt-get update -o Acquire::Retries=3 \
+                   && sudo apt-get install -y protobuf-compiler; }; then
+              exit 0
+            fi
+            echo "apt attempt ${attempt} failed; retrying" >&2
+            sleep 10
+          done
+          exit 1
       # 一条长链只有最后一条的结论会被看见，所以脚本自己不早退：每一条都跑，红了的
       # 全点名，整段的退出码最后再给。这里因此不需要在步骤之间摆 `if:`——那些判断现在
       # 在脚本里，而 `deploy/scripts/check-live-service-steps-run.py` 会看着它。
@@ -269,7 +326,26 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+        run: |
+          # apt on a hosted runner reaches an Azure mirror that intermittently
+          # answers 4xx/5xx; a failed `update` then fails the whole job before a
+          # single test runs (measured: exit 100 on three different jobs in one
+          # afternoon). Retry the pair, then keep the failure visible if none of
+          # the attempts works.
+          # Try the install first: the runner image usually carries the package
+          # index already, and `apt-get update` is the step that reaches the
+          # Azure mirror and fails. Only refresh the lists when the install
+          # cannot resolve the package.
+          for attempt in 1 2 3; do
+            if sudo apt-get install -y protobuf-compiler \
+              || { sudo apt-get update -o Acquire::Retries=3 \
+                   && sudo apt-get install -y protobuf-compiler; }; then
+              exit 0
+            fi
+            echo "apt attempt ${attempt} failed; retrying" >&2
+            sleep 10
+          done
+          exit 1
       # 与 check 同一个理由：clippy 也跑 bootstrap 的构建脚本，而那一步要 helm。
       - name: Resolve pinned Helm version
         id: helmver
@@ -882,7 +958,26 @@ jobs:
           components: llvm-tools-preview, rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+        run: |
+          # apt on a hosted runner reaches an Azure mirror that intermittently
+          # answers 4xx/5xx; a failed `update` then fails the whole job before a
+          # single test runs (measured: exit 100 on three different jobs in one
+          # afternoon). Retry the pair, then keep the failure visible if none of
+          # the attempts works.
+          # Try the install first: the runner image usually carries the package
+          # index already, and `apt-get update` is the step that reaches the
+          # Azure mirror and fails. Only refresh the lists when the install
+          # cannot resolve the package.
+          for attempt in 1 2 3; do
+            if sudo apt-get install -y protobuf-compiler \
+              || { sudo apt-get update -o Acquire::Retries=3 \
+                   && sudo apt-get install -y protobuf-compiler; }; then
+              exit 0
+            fi
+            echo "apt attempt ${attempt} failed; retrying" >&2
+            sleep 10
+          done
+          exit 1
       # 与 test 同一个理由：这一格跑的是同一套用例，构建期渲染与读渲染产物的
       # 测试都要 helm。
       - name: Resolve pinned Helm version
@@ -1142,7 +1237,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install protoc (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+        run: |
+          # apt on a hosted runner reaches an Azure mirror that intermittently
+          # answers 4xx/5xx; a failed `update` then fails the whole job before a
+          # single test runs (measured: exit 100 on three different jobs in one
+          # afternoon). Retry the pair, then keep the failure visible if none of
+          # the attempts works.
+          # Try the install first: the runner image usually carries the package
+          # index already, and `apt-get update` is the step that reaches the
+          # Azure mirror and fails. Only refresh the lists when the install
+          # cannot resolve the package.
+          for attempt in 1 2 3; do
+            if sudo apt-get install -y protobuf-compiler \
+              || { sudo apt-get update -o Acquire::Retries=3 \
+                   && sudo apt-get install -y protobuf-compiler; }; then
+              exit 0
+            fi
+            echo "apt attempt ${attempt} failed; retrying" >&2
+            sleep 10
+          done
+          exit 1
       - name: Install protoc (macOS)
         if: runner.os == 'macOS'
         run: brew install protobuf
@@ -1187,7 +1301,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+        run: |
+          # apt on a hosted runner reaches an Azure mirror that intermittently
+          # answers 4xx/5xx; a failed `update` then fails the whole job before a
+          # single test runs (measured: exit 100 on three different jobs in one
+          # afternoon). Retry the pair, then keep the failure visible if none of
+          # the attempts works.
+          # Try the install first: the runner image usually carries the package
+          # index already, and `apt-get update` is the step that reaches the
+          # Azure mirror and fails. Only refresh the lists when the install
+          # cannot resolve the package.
+          for attempt in 1 2 3; do
+            if sudo apt-get install -y protobuf-compiler \
+              || { sudo apt-get update -o Acquire::Retries=3 \
+                   && sudo apt-get install -y protobuf-compiler; }; then
+              exit 0
+            fi
+            echo "apt attempt ${attempt} failed; retrying" >&2
+            sleep 10
+          done
+          exit 1
       - name: Judge the version contract
         run: |
           cargo run -p cog-reflection --example version_contract -- --repo .git --rev HEAD
