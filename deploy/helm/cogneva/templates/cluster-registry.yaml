@@ -423,21 +423,23 @@ spec:
             - name: registry
               containerPort: {{ $.Values.clusterRegistry.port }}
               protocol: TCP
+          {{- with $ }}
           startupProbe:
             httpGet:
               path: /v2/
               port: registry
-{{ toYaml $.Values.healthProbes.startup | indent 12 }}
+{{ toYaml .Values.healthProbes.startup | indent 12 }}
           livenessProbe:
             httpGet:
               path: /v2/
               port: registry
-{{ toYaml $.Values.healthProbes.liveness | indent 12 }}
+{{ toYaml .Values.healthProbes.liveness | indent 12 }}
           readinessProbe:
             httpGet:
               path: /v2/
               port: registry
-{{ toYaml $.Values.healthProbes.readiness | indent 12 }}
+{{ toYaml .Values.healthProbes.readiness | indent 12 }}
+          {{- end }}
           resources:
             {{- toYaml $.Values.clusterRegistry.resources | nindent 12 }}
           volumeMounts:
@@ -469,21 +471,23 @@ spec:
             - name: http
               containerPort: {{ $.Values.clusterRegistry.walkerPort }}
               protocol: TCP
+          {{- with $ }}
           startupProbe:
             httpGet:
               path: /health/live
               port: http
-{{ toYaml $.Values.healthProbes.startup | indent 12 }}
+{{ toYaml .Values.healthProbes.startup | indent 12 }}
           livenessProbe:
             httpGet:
               path: /health/live
               port: http
-{{ toYaml $.Values.healthProbes.liveness | indent 12 }}
+{{ toYaml .Values.healthProbes.liveness | indent 12 }}
           readinessProbe:
             httpGet:
               path: /health/ready
               port: http
-{{ toYaml $.Values.healthProbes.readiness | indent 12 }}
+{{ toYaml .Values.healthProbes.readiness | indent 12 }}
+          {{- end }}
           resources:
             {{- toYaml $.Values.clusterRegistry.walkerResources | nindent 12 }}
           volumeMounts:
