@@ -1,15 +1,26 @@
 #!/usr/bin/env bash
-# 备份覆盖门：每个在工作负载里挂到应用数据目录的 PVC，都必须同时出现在备份
-# CronJob 的挂载面里。只比「有没有这个 claim」，不比工作负载名——同一块卷可以
-# 被多个进程挂，读者与写者都算；漏一个，换机恢复时那个数据根整个不在包里。
+# 备份覆盖门：渲染产物里**每一个**被工作负载挂载的 PVC，都要么随备份包走、要么
+# 有一句「换机不带它」的判词。
 #
-# 为什么按挂载点反查 claim，而不是维护一份 dataRoots 白名单：白名单要和渲染物
-# 各写一遍，漏写的那一项恰好是门看不见的那一项。渲染物是 bootstrap 真正 apply
-# 的东西，读它才是读安装面。
+# 判面是全部工作负载卷，不再只看数据目录那一个挂载点：SeaweedFS 的对象卷挂在
+# 别的路径上，旧判面完全看不见它——「备份照绿、演练照绿、包里少一棵树」正是这张
+# 面要防的形状。每一卷的去处只有两种合法值：
 #
-# 「每个数据根的一级子目录都被分类过」那一条**不在这里**：分类的判词长在备份逻辑
-# 自己旁边（`crates/cogneva/src/backup.rs` 的 `DATA_ROOT_SUBDIRS`），普查面必须跟着
-# 代码走，判据在 `crates/cogneva/tests/data_root_subdirs.rs`。这个脚本只管卷。
+#   1. 随包：被备份 CronJob 挂走（卷复制、服务级导出、git bundle，形式不限——
+#      「包里有它的字节或等价读数」是判据，挂载是形式）；
+#   2. 不随包：在 values 的 backup.coverage.notCarried 里登记一句判词
+#      （serviceExport = 服务级导出进包 / declaredLossy = 具名损失 /
+#      discardable = 可重建）。判词与普查分开：登记处只收判词，「这个卷存在」
+#      由渲染物回答，登记表自己不当普查面。
+#
+# 「每个数据根的一级子目录都被分类过」那一条**不在这里**：分类的判词长在备份
+# 逻辑自己旁边（`crates/cogneva/src/backup.rs` 的 `DATA_ROOT_SUBDIRS`），普查
+# 面必须跟着代码走，判据在 `crates/cogneva/tests/data_root_subdirs.rs`。这个
+# 脚本只管卷。
+#
+# 备份 Job 自己的工作卷（备份卷——演练也挂同一块）不参与「没人用」的判定：它是
+# 这一跑的落点，不是数据根。判词表里的名字在任何一个 profile 的工作负载里都不
+# 出现是红——登记了一个不存在的卷，多半是名字 typo，沉默等于那张判词从未被读过。
 #
 # 用法：
 #   bash deploy/scripts/check-backup-coverage.sh            # 人读，差异即失败
@@ -41,7 +52,6 @@ import argparse
 import glob
 import json
 import os
-import re
 import sys
 
 try:
@@ -50,21 +60,16 @@ except ImportError:
     print("缺少依赖：python3-yaml（CI 用 apt-get install python3-yaml）", file=sys.stderr)
     sys.exit(2)
 
-DEFAULT_DATA_DIR = "/var/lib/cogneva-data"
+# 备份 / 演练 CronJob 自己的名字：它们的卷声明是「谁被备份」与「这一跑的落点」
+# 两张面里的后者，不能把被备份方算进任一边——拿被备份方当自己的判据是自己跟
+# 自己比，恒绿。
+BACKUP_JOB_NAMES = {"cogneva-backup", "cogneva-backup-drill"}
 
+# 判词的三种合法出处。取值写错（拼歪的 carriedBy）是登记表自身的坏行，红——
+# 它读起来像一种没定义过的出处，而门只认这三种。
+VERDICT_KINDS = {"serviceExport", "declaredLossy", "discardable"}
 
-def data_dir() -> str:
-    """应用的 data_dir 以仓库里的配置为源；读不到才用默认值。"""
-    path = "deploy/helm/cogneva/files/cogneva.json"
-    try:
-        with open(path, encoding="utf-8") as f:
-            doc = json.load(f)
-        value = doc.get("app", {}).get("data_dir")
-        if isinstance(value, str) and value:
-            return value.rstrip("/")
-    except (OSError, json.JSONDecodeError):
-        pass
-    return DEFAULT_DATA_DIR
+VALUES = "deploy/helm/cogneva/values.yaml"
 
 
 def pod_spec(doc):
@@ -81,9 +86,9 @@ def pod_spec(doc):
 def claims_in(spec):
     """Pod 模板里出现的全部 PVC claim，不管挂在哪个路径。
 
-    备份 Job 读一个数据根时不要求路径与工作负载相同：进化卷在进化 Pod 里挂在
-    `/var/lib/cogneva-data`，在备份 Pod 里必须换个路径才能与主卷共存。判「这个根
-    进没进备份面」问的是 claim 在不在 Pod 的卷声明里，不是路径字面相等。
+    判面是「工作负载挂了哪些卷」，不是「挂在哪个路径」：同一个 claim 在备份
+    Pod 里换个路径挂是合法的（进化卷与主卷同路径会撞），按路径判会把合法的
+    覆盖读成漏挂。
     """
     out = []
     for volume in spec.get("volumes", []) or []:
@@ -93,34 +98,8 @@ def claims_in(spec):
     return out
 
 
-def mounts_at(spec, mount_path):
-    """把 Pod 模板里挂到 mount_path 的 claim 点出来，容器与 init 容器都算。"""
-    volumes = {}
-    for volume in spec.get("volumes", []) or []:
-        claim = (volume.get("persistentVolumeClaim") or {}).get("claimName")
-        if claim:
-            volumes[volume.get("name")] = claim
-    out = []
-    for key in ("initContainers", "containers"):
-        for container in spec.get(key, []) or []:
-            for mount in container.get("volumeMounts", []) or []:
-                path = (mount.get("mountPath") or "").rstrip("/")
-                if path != mount_path:
-                    continue
-                claim = volumes.get(mount.get("name"))
-                if not claim:
-                    continue
-                out.append(
-                    {
-                        "container": container.get("name"),
-                        "claim": claim,
-                        "read_only": bool(mount.get("readOnly", False)),
-                    }
-                )
-    return out
-
-
-def load_profile(profile_dir, mount_path):
+def load_profile(profile_dir):
+    """每个带 Pod 模板的对象一行：名字 + 卷声明里的 claim 集合。"""
     workloads = []
     for path in sorted(glob.glob(os.path.join(profile_dir, "*.yaml"))):
         with open(path, encoding="utf-8") as f:
@@ -128,18 +107,32 @@ def load_profile(profile_dir, mount_path):
                 if not doc or not doc.get("kind"):
                     continue
                 name = (doc.get("metadata") or {}).get("name", "")
-                spec = pod_spec(doc)
-                mounts = mounts_at(spec, mount_path)
-                if mounts:
-                    workloads.append(
-                        {
-                            "kind": doc["kind"],
-                            "name": name,
-                            "mounts": mounts,
-                            "claims": claims_in(spec),
-                        }
-                    )
+                workloads.append(
+                    {
+                        "kind": doc["kind"],
+                        "name": name,
+                        "claims": set(claims_in(pod_spec(doc))),
+                    }
+                )
     return workloads
+
+
+def load_verdicts():
+    """values 里 backup.coverage.notCarried 的判词表。
+
+    values.yaml 缺席时按空表读：夹具树只摆判据需要的最小面，「没有登记表」与
+    「登记表是空的」在判词面上同形——两张都收不出判词，门的另一支（随包）照常判。
+    """
+    if not os.path.isfile(VALUES):
+        return {}
+    with open(VALUES, encoding="utf-8") as f:
+        values = yaml.safe_load(f) or {}
+    coverage = (values.get("backup") or {}).get("coverage") or {}
+    table = coverage.get("notCarried") or {}
+    out = {}
+    for claim, entry in table.items():
+        out[claim] = (entry or {}).get("carriedBy", "")
+    return out
 
 
 def main():
@@ -148,7 +141,13 @@ def main():
     parser.add_argument("--profile", help="只查一个 profile")
     args = parser.parse_args()
 
-    mount_path = data_dir()
+    verdicts = load_verdicts()
+    bad_verdicts = sorted(
+        f"{claim}={kind!r}"
+        for claim, kind in verdicts.items()
+        if kind not in VERDICT_KINDS
+    )
+
     base = "deploy/rendered"
     if not os.path.isdir(base):
         print(f"找不到 {base}/：先跑 bash deploy/scripts/lib/rendered-cache.sh --ensure", file=sys.stderr)
@@ -164,57 +163,94 @@ def main():
         return 2
 
     result = {}
-    failed = False
+    failed = bool(bad_verdicts)
+    seen_claims = set()
     for profile_dir in profiles:
         profile = os.path.basename(profile_dir)
-        workloads = load_profile(profile_dir, mount_path)
+        workloads = load_profile(profile_dir)
         backup = [w for w in workloads if w["name"] == "cogneva-backup"]
-        # 数据根只从**别的**工作负载里取。备份 CronJob 自己也是 workload，把它算进
-        # 数据根会让两侧恒等：`extra`（备份挂了没人用的卷）永远空，而 `data_roots`
-        # 永远非空——「一个工作负载都没挂数据目录」也就永远读不成红。备份门拿被备份
-        # 方当自己的判据，是自己跟自己比。
-        data_roots = sorted(
-            {m["claim"] for w in workloads if w["name"] != "cogneva-backup" for m in w["mounts"]}
-        )
-        # 覆盖按 claim 判，不按挂载路径判：同一个 claim 在备份 Pod 里可以换个
-        # 路径（进化卷与主卷同路径会撞）。路径相同只在「备份 Pod 把数据目录
-        # 挂到了别的 claim」时才有意义，那一项仍由 extra 抓。
+        drill = [w for w in workloads if w["name"] == "cogneva-backup-drill"]
+        data_side = [w for w in workloads if w["name"] not in BACKUP_JOB_NAMES]
+
+        universe = sorted({c for w in data_side for c in w["claims"]})
         backup_claims = sorted({c for w in backup for c in w["claims"]})
-        backup_roots = sorted({m["claim"] for w in backup for m in w["mounts"]})
-        missing = sorted(set(data_roots) - set(backup_claims))
-        extra = sorted(set(backup_roots) - set(data_roots))
-        # 备份 CronJob 自己没挂到任何数据根，等于这一份 profile 完全没有覆盖：
-        # data_roots 与 backup_claims 都空时也不能读成绿。
-        no_backup_mount = not backup_claims
-        if missing or extra or no_backup_mount or not data_roots:
+        drill_claims = {c for w in drill for c in w["claims"]}
+        seen_claims.update(universe)
+
+        carried = sorted(set(universe) & set(backup_claims))
+        verdicted = sorted((set(universe) - set(backup_claims)) & set(verdicts))
+        # 没人说过它怎么办：备份没挂、判词表也没登记。空不是绿的那种空。
+        unverdicted = sorted(set(universe) - set(backup_claims) - set(verdicts))
+        # 两个出处打架：登记了「不随包」，又挂进了备份 Pod。两边必有一边是 lie。
+        contradiction = sorted(set(backup_claims) & set(verdicts))
+        # 备份挂了、却没有任何工作负载在用（备份卷自己除外——演练也挂它，它是这
+        # 一跑的落点不是数据根）。
+        extra = sorted((set(backup_claims) - set(universe)) - drill_claims)
+
+        if (
+            unverdicted
+            or contradiction
+            or extra
+            or not universe
+            or not backup_claims
+        ):
             failed = True
         result[profile] = {
-            "data_mount": mount_path,
-            "data_roots": data_roots,
-            "backup_roots": backup_roots,
-            "backup_claims": backup_claims,
-            "missing": missing,
+            "workload_claims": universe,
+            "carried": carried,
+            "verdicted": {c: verdicts[c] for c in verdicted},
+            "unverdicted": unverdicted,
+            "carried_but_verdicted": contradiction,
             "extra": extra,
-            "no_backup_mount": no_backup_mount,
-            "workloads": workloads,
+            "no_backup_mount": not backup_claims,
         }
 
+    # 判词表全局对账：登记了的卷至少在**一个** profile 里被工作负载用到，否则
+    # 这张判词从未被任何普查面读过——多半是名字 typo，而 typo 的判词等于没写。
+    orphan_verdicts = sorted(set(verdicts) - seen_claims)
+    if orphan_verdicts:
+        failed = True
+
     if args.json:
-        print(json.dumps({"profiles": result}, ensure_ascii=False, indent=2, sort_keys=True))
+        print(
+            json.dumps(
+                {
+                    "profiles": result,
+                    "bad_verdict_kinds": bad_verdicts,
+                    "orphan_verdicts": orphan_verdicts,
+                },
+                ensure_ascii=False,
+                indent=2,
+                sort_keys=True,
+            )
+        )
     else:
+        for kind in bad_verdicts:
+            print(f"红: 判词表的 carriedBy 不是三种出处之一：{kind}")
+        for claim in orphan_verdicts:
+            print(f"红: 判词表登记了 {claim}，但任何一个 profile 的工作负载都没用它（名字 typo？）")
         for profile, row in result.items():
-            print(f"[{profile}] data_dir={row['data_mount']}")
-            print(f"  数据根: {', '.join(row['data_roots']) or '(空)'}")
-            print(f"  备份挂载: {', '.join(row['backup_claims']) or '(空)'}")
+            print(f"[{profile}] 工作负载卷: {', '.join(row['workload_claims']) or '(空)'}")
+            print(f"  随包（备份挂载）: {', '.join(row['carried']) or '(空)'}")
+            verdict_list = [f"{c}（{row['verdicted'][c]}）" for c in sorted(row["verdicted"])]
+            print(f"  判词不随包: {', '.join(verdict_list) or '(空)'}")
             if row["no_backup_mount"]:
-                print("  红: 备份 CronJob 没有挂到数据目录")
-            for claim in row["missing"]:
-                print(f"  红: {claim} 挂在工作负载上，但不在备份 Job 的挂载面里")
+                print("  红: 备份 CronJob 没有挂到数据目录（空不是绿）")
+            for claim in row["unverdicted"]:
+                print(f"  红: {claim} 挂在工作负载上，备份没挂、判词表也没登记——没人说过它换机怎么办")
+            for claim in row["carried_but_verdicted"]:
+                print(f"  红: {claim} 既在判词表登记不随包、又挂进了备份 Pod——两个出处打架")
             for claim in row["extra"]:
                 print(f"  红: {claim} 只在备份 Job 里挂，没有工作负载使用它")
-            if not row["data_roots"]:
+            if not row["workload_claims"]:
                 print("  红: 没有任何工作负载挂到数据目录（空不是绿）")
-            if not (row["missing"] or row["extra"] or row["no_backup_mount"] or not row["data_roots"]):
+            if not (
+                row["unverdicted"]
+                or row["carried_but_verdicted"]
+                or row["extra"]
+                or row["no_backup_mount"]
+                or not row["workload_claims"]
+            ):
                 print("  绿")
     return 1 if failed else 0
 
