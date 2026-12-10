@@ -201,8 +201,8 @@ grep -q "声明 Deployment/meilisearch 读 cogneva-secrets/meili-master-key，�
 # 4) 声明里多了一个树上不存在的读者
 mirror
 edit "${work}/root/deploy/helm/cogneva/templates/secret.yaml" \
-  "# readers: Deployment/cogneva — 主应用会话签名，只给主应用" \
-  "# readers: Deployment/cogneva, Deployment/ghost — 主应用会话签名，只给主应用"
+  "# readers: Deployment/cogneva, Deployment/cogneva-edge — 主应用与边缘副本共用一个会话签名域，令牌在两侧互认" \
+  "# readers: Deployment/cogneva, Deployment/cogneva-edge, Deployment/ghost — 主应用与边缘副本共用一个会话签名域，令牌在两侧互认"
 out="$(run_gate)" && fail "声明一个不存在的读者时应当红，实际绿：${out}"
 grep -q "声明 Deployment/ghost 读 cogneva-secrets/jwt-secret" <<<"${out}" \
   || fail "没点名那个漂移的读者：${out}"

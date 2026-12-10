@@ -7,11 +7,11 @@
 #   与下面那些数同属这份产物：拓扑变了，要在一份连得上目标集群的检出上重渲染。
 resourceGovernance:
   quota:
-    requestsCpu: "4"
+    requestsCpu: "5"
     requestsMemory: 7Gi
-    limitsCpu: "40"
-    limitsMemory: 75Gi
-    pods: "40"
+    limitsCpu: "44"
+    limitsMemory: 87Gi
+    pods: "42"
     requestsStorage: 494Gi
   runtimeSum:
     limitsCpu: "0"

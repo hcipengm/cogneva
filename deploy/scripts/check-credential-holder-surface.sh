@@ -261,15 +261,38 @@ def surface(profile):
 
 surfaces = {profile: surface(profile) for profile in profiles}
 base = profiles[0]
-# 三种形态的持有面必须逐条相同：登记表不带形态维，而"哪一份清单里多挂了一个
-# 凭证"恰恰是最容易漏看的一种——只在 k8s-standard 里多挂的那一个，用 k3s 形态
-# 看清单永远看不见。
+# A holder that exists only where a profile declares the site it serves has no
+# counterpart in profiles that have no such site. That absence is named here,
+# with the exact profile set; it is not a blanket exemption. The edge is pinned
+# to the worker site, which only the multi-site profile has.
+PROFILE_ONLY = {
+    "Deployment/cogneva-edge": (
+        {"k3s-multi"},
+        "worker-site edge replica exists only where the profile declares a worker site",
+    ),
+}
+
+def profile_only_ok(token):
+    holder = token[3]
+    if holder not in PROFILE_ONLY:
+        return False
+    allowed = PROFILE_ONLY[holder][0]
+    present = {p for p in profiles if token in surfaces[p]}
+    return present == allowed
+
+# Otherwise the holder surfaces must match token for token across profiles:
+# the declaration table has no profile dimension, and a credential mounted in
+# only one profile is exactly what reading another profile's manifest misses.
 for profile in profiles[1:]:
     for t in sorted(set(surfaces[base]) - set(surfaces[profile])):
+        if profile_only_ok(t):
+            continue
         failures.append(
             f"[{profile}] 比 [{base}] 少一个持有者：{t[3]} 持有 {t[0]}/{t[1]}（{t[2]}）。"
             "持有面按形态各不相同，就没人能从一份清单读出边界")
     for t in sorted(set(surfaces[profile]) - set(surfaces[base])):
+        if profile_only_ok(t):
+            continue
         failures.append(
             f"[{profile}] 比 [{base}] 多一个持有者：{t[3]} 持有 {t[0]}/{t[1]}（{t[2]}）")
     for t in sorted(set(surfaces[profile]) & set(surfaces[base])):
@@ -339,7 +362,7 @@ print(
     f"CREDENTIAL HOLDER SURFACE OK：{len(observed)} 个持有者与键头上的 `# readers:` "
     f"逐条对齐（{OBJS[0]} {per_obj[OBJS[0]]} / {OBJS[1]} {per_obj[OBJS[1]]}）；"
     f"写者声明键 {sum(len(k) for k in declared_keys.values())} 个，读者面两侧都对上；"
-    f"{len(profiles)} 种形态的持有面逐条相同。"
+    f"{len(profiles)} 种形态的持有面除已声明只在指定形态出现的持有者外逐条相同。"
     f"其中 {api_rows} 条走 API 路径，本门只核代码指针"
 )
 if undeclared_optional:
