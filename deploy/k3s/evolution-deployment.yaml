@@ -161,6 +161,10 @@ spec:
             # 值的闭集在代码里，判据 deploy/scripts/check-llm-origin-wiring.sh。
             - name: COGNEVA_LLM_ORIGIN
               value: gateway_pool
+            # npm registry the overlay's web build fetches from（与 chart 同一处声明）：
+            # 这份静态基线是用 apply 路径投递的那一份，部署器的 node 构建容器读它。
+            - name: COGNEVA_NPM_REGISTRY
+              value: "https://mirrors.cloud.tencent.com/npm/"
             # 告警邮件出口的 SMTP 口令：凭证不进清单也不进 values，只认这个
             # Secret 键，缺省即不做鉴权。主应用 Pod 也跑同一条告警桥，两处同源。
             - name: COGNEVA_ALERTMANAGER_EMAIL_SMTP_PASSWORD

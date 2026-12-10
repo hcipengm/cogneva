@@ -3614,6 +3614,11 @@ mainlineDeployer:
   # published: owner=crates/cog-reflection/src/mainline_deployer.rs file=crates/cog-core/src/pacing.rs metric=TARGET_METRIC label=source cadence=periodic
   # proof: file=crates/cog-reflection/src/mainline_deployer.rs test=the_mainline_wait_follows_what_a_cycle_cost beat=the_mainline_wait_follows_what_a_cycle_cost evidence=evaluations
   pollIntervalSecs: 600
+  # npm registry the overlay's web build fetches from. Empty leaves the
+  # resolver's default (the CN mirror when CN mode is on). A deployment whose
+  # link to that mirror resets can name another here without rebuilding the
+  # running image: the address is read by the process that spawns the build.
+  npmRegistry: "https://mirrors.cloud.tencent.com/npm/"
   # tunable:
   # why: How long a rolled-out version runs before it is called good. Twice the measured soak phase, floored
   # why: at the protocol minimum for the host to schedule it, recomputed from each round's reading.
