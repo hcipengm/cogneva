@@ -489,6 +489,63 @@ fn easytier_peer_table() -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
+/// The site label and the two annotations this machine would carry, derived
+/// from its own overlay address and interface table.
+pub fn local_placement() -> Option<(String, String, String)> {
+    let (_, address) = overlay_identity()?;
+    let out = std::process::Command::new("ip")
+        .args(["-o", "-4", "addr", "show"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let interfaces = crate::parse_ipv4_interfaces(&String::from_utf8_lossy(&out.stdout));
+    crate::node_placement_annotations(&interfaces, &address, false)
+}
+
+/// Report this machine's placement to the admitter, which writes the node
+/// labels and annotations a kubelet has no rights to write itself.
+///
+/// The report goes to the discovered server first and then to the other overlay
+/// peers: the admitter lives on one of them, not necessarily the one discovery
+/// picked. Best-effort -- the join has already succeeded either way.
+pub async fn record_placement(server: &str, site: &str, iface: &str, subnet: &str) -> bool {
+    let Some(peer) = local_peer_id() else {
+        return false;
+    };
+    let query = format!(
+        "peer={}&site={}&iface={}&subnet={}",
+        percent_encode(&peer),
+        percent_encode(site),
+        percent_encode(iface),
+        percent_encode(subnet)
+    );
+    let mut hosts = Vec::new();
+    if let Some((host, _)) = host_port(server) {
+        hosts.push(host);
+    }
+    if let Some(peers) = peers_ask().await {
+        hosts.extend(peers);
+    }
+    let client = reqwest::Client::new();
+    for host in hosts {
+        let url = format!("http://{host}:{ADMISSION_PORT}/record-placement?{query}");
+        let Ok(response) = client
+            .get(&url)
+            .timeout(std::time::Duration::from_secs(75))
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if response.status().is_success() {
+            return true;
+        }
+    }
+    false
+}
+
 /// The address on the peer table's `Local` row, without its prefix length.
 fn local_address_from_peer_list(list_output: &str) -> Option<String> {
     for line in list_output.lines() {
