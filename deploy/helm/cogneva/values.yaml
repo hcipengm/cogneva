@@ -564,16 +564,17 @@ edge:
 
 gateway:
   # HPA 开启时的 bootstrap seed，同时也是 HPA 的最小值种子：运行时的
-  # `minReplicas` 由 Ready 失败域与站点 floor 派生，副本数由 HPA 写；
+  # `minReplicas` 是 fixed 结构下限 1（只有声明每站一副的对象按站点数抬，
+  # 抬到 2 需要「单副本重启造成不可接受中断」的读数），副本数由 HPA 写；
   # `maxReplicas` 由实测峰值 ÷ 每副本容量派生，不在这里再拍一个 cap。
   # tunable:
-  # why: The bootstrap seed for the HPA's minReplicas. Once the loop has read the live cluster, the floor is
-  # why: max(1, Ready failure domains, the site floor): one Ready node gets one replica, two or more get two,
-  # why: and a site-floor workload keeps at least one replica per Ready site. The loop writes those bounds to
-  # why: the HPA; HPA is the only writer of Deployment.spec.replicas. It never writes a cap from this value:
+  # why: The bootstrap seed for the HPA's minReplicas. The structural floor is fixed at one: raising it to two
+  # why: requires a reading that a single-replica restart is an unacceptable interruption, and no such reading is
+  # why: published yet. A workload that declares one replica per site keeps at least one per Ready site. The loop
+  # why: writes those bounds to the HPA; HPA is the only writer of Deployment.spec.replicas. It never writes a cap from this value:
   # why: maxReplicas comes from measured peak demand divided by per-replica capacity at the target utilization.
   # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=REPLICAS_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-reflection/src/workload_resources.rs test=an_hpa_min_follows_the_ready_failure_domains beat=the_hpa_beat_counts_even_when_the_bounds_do_not_move evidence=hpa_evaluations
+  # proof: file=crates/cog-reflection/src/workload_resources.rs test=an_hpa_min_stays_at_the_structural_floor beat=the_hpa_beat_counts_even_when_the_bounds_do_not_move evidence=hpa_evaluations
   replicas: 1
   autoscaling:
     # 开关本身是布尔，不需要 tunable 块；两个 K3s profile 都打开。
@@ -712,16 +713,16 @@ gitIdentity:
 securityGateway:
   enabled: true
   # HPA 开启时的 bootstrap seed：运行时的 min/max 由回路写入 HPA，副本数由
-  # HPA 写；与主应用同一条失败域与容量律。
+  # HPA 写；与主应用同一条 fixed 结构下限与容量律。
   # tunable:
-  # why: The same failure-domain and capacity law as the main gateway. The security gateway carries
-  # why: `cogneva.io/replica-policy: hpa`; the loop writes HPA min/max from Ready failure domains, the
-  # why: site floor, and measured peak demand, while HPA is the only writer of Deployment replicas. The seed
+  # why: The same fixed structural floor and capacity law as the main gateway. The security gateway carries
+  # why: `cogneva.io/replica-policy: hpa`; the loop writes the fixed min of one (or one per Ready site when
+  # why: declared), the max from measured peak demand, while HPA is the only writer of Deployment replicas. The seed
   # why: applies only until the first read. The rendered PostgreSQL sharing count budgets for the
   # why: worst-case two replicas, so each credential-holding process divides the server's ceiling by the
   # why: number of processes that can exist at once.
   # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=REPLICAS_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-reflection/src/workload_resources.rs test=an_hpa_min_follows_the_ready_failure_domains beat=the_hpa_beat_counts_even_when_the_bounds_do_not_move evidence=hpa_evaluations
+  # proof: file=crates/cog-reflection/src/workload_resources.rs test=an_hpa_min_stays_at_the_structural_floor beat=the_hpa_beat_counts_even_when_the_bounds_do_not_move evidence=hpa_evaluations
   replicas: 1
   autoscaling:
     enabled: false
