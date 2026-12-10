@@ -438,6 +438,12 @@ pub fn k3s_agent_config_yaml(
     if let Some(iface) = flannel_iface {
         out.push_str(&format!("flannel-iface: \"{iface}\"\n"));
     }
+    // An agent is a worker-site node, and K3s applies `node-label` when it
+    // registers. Writing the site here makes the node visible to site
+    // placement from its first Ready transition: no kubeconfig on an agent,
+    // no second pass after join, no RBAC for a node label.
+    out.push_str("node-label:\n");
+    out.push_str(&format!("  - \"{}\"\n", node_site_label("worker")));
     out
 }
 
@@ -1401,7 +1407,11 @@ mod tests {
         let bare = k3s_agent_config_yaml("https://10.126.126.1:6443", "t", None, None);
         assert!(!bare.contains("node-ip"));
         assert!(!bare.contains("flannel-iface"));
-        assert_eq!(bare.lines().count(), 2);
+        assert!(
+            bare.contains("node-label:\n  - \"cogneva.site=worker\"\n"),
+            "agent config must label the node as a worker site: {bare}"
+        );
+        assert_eq!(bare.lines().count(), 4);
     }
 
     #[test]
