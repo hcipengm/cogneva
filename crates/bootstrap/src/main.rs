@@ -752,6 +752,11 @@ async fn ensure_default_local_class_expands() {
 /// and this names the same one from the machine's own table rather than a list
 /// somebody kept.
 ///
+/// `cogneva.site` is also written as a **label**. The annotation is the
+/// discovery record; placement reads labels (`nodeSelector`, the site topology
+/// spread, and the capacity vector's `metadata.labels`). A node with only the
+/// annotation has joined and is still invisible to every site rule.
+///
 /// Best-effort on purpose: a node that has just joined may need a moment before
 /// its kubeconfig answers, and a missing annotation is a reading that has not
 /// landed yet, not a reason to fail the join.
@@ -829,6 +834,33 @@ async fn annotate_this_node() {
             "站点注解写入失败"
         ),
         Err(e) => warn!(error = %e, "站点注解写入失败"),
+    }
+
+    // The label is the scheduling face of the same fact. Best-effort like the
+    // annotation: failing to write it must not fail a join that already
+    // succeeded, but the warning names the consequence -- site placement will
+    // not see this node.
+    let out = Command::new("kubectl")
+        .args([
+            "label",
+            "node",
+            &host,
+            "--overwrite",
+            &cogneva_bootstrap::node_site_label(&site),
+        ])
+        .env("KUBECONFIG", K3S_KUBECONFIG)
+        .stdin(Stdio::null())
+        .output()
+        .await;
+    match out {
+        Ok(o) if o.status.success() => {
+            info!(site, "站点标签已写入（nodeSelector/topology/capacity vector 按 label 读）")
+        }
+        Ok(o) => warn!(
+            error = %String::from_utf8_lossy(&o.stderr).trim(),
+            "站点标签写入失败：该节点不会进入站点放置"
+        ),
+        Err(e) => warn!(error = %e, "kubectl 不可用，跳过站点标签"),
     }
 }
 
