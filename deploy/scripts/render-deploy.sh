@@ -223,7 +223,12 @@ if [ "$mode" = out ]; then
   PROFILES_DIR="$CHART_DIR/profiles"
   export COGNEVA_CHART="$CHART_DIR"
   for p in "${PROFILES[@]}"; do
-    helm_render "$p" "$stage/raw-$p.yaml" raw
+    # 投影的输入要和写回路径同形：raw 渲染会关掉治理整段，连 LimitRange 的
+    # 默认 requests/limits 一起消失，未声明资源的容器在投影里按 0 计，而准入
+    # 实际会给它们默认值。新增一份带 initContainer 的工作负载时，这个差足以让
+    # 干净树按旧拓扑重算出的 quota 比 check-governance-consistency 小一档；这里
+    # 直接用带（已提交）治理投影的渲染，和下面写回路径的第一次渲染一致。
+    helm_render "$p" "$stage/raw-$p.yaml"
     # 节点数优先读活集群：这一路是部署器在集群里渲染自己那套清单时走的，
     # 拓扑就是它脚下的集群。读不到（离线 CI、没有 kubectl）才落到副本里那份
     # 已提交的投影首部——那份是离线复算的标定，不是这台集群的拓扑。用错来源

@@ -45,6 +45,30 @@ mainlineDeployer:
   # deploy/k3s（两者逐字段对齐，parity 门禁守）。
   manifestDir: "deploy/rendered/k3s-multi"
 
+clusterRegistry:
+  # 唯一接收部署器 push 的站：server。其余站各渲染一份 registry:2 proxy
+  # read-through 缓存；镜像引用仍是 localhost:30500/cogneva:<tag>，本站节点把
+  # 这个镜像名 mirror 到本站缓存的 NodePort 上，同站第二次拉同一 digest 不再过隧道。
+  # 新站首台带上 cogneva.site=<site> 后，在这里加一个 cacheSites.<site> 条目
+  # （站点名，不是节点名），同一套模板就会建 PVC/Deployment/Service；站点
+  # bootstrap 把 localhost:30500 的 mirror endpoint 写成本站 cache 的 NodePort。
+  writerSite: server
+  # 本站缓存卷落 lv-work（HDD 大盘），与构建/评测的大写入同盘；不落根 LV。
+  # 空 = 跟随集群默认 SC：本集群的默认类把卷目录放在 /data/k3s-storage，而 /data
+  # 就是 lv-work。写死一个不存在的类名（例如 lv-work 本身是卷不是 StorageClass）
+  # 会让 PVC 永远 Pending。
+  cacheStorageClass: ""
+  cacheSites:
+    worker:
+      # tunable:
+      # why: An address, not a size: this is the worker site's NodePort. The worker
+      # why: nodes' registries.yaml maps the stable image host localhost:30500 onto
+      # why: this endpoint, and the site bootstrap reads the same number back to
+      # why: write that file. No measurement moves a port; the number is the
+      # why: agreement between the Service, containerd's mirror and the image
+      # why: reference every workload already carries.
+      nodePort: 30510
+
 buildah:
   containerdSocket: /run/k3s/containerd
 

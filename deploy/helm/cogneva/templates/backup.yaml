@@ -170,11 +170,15 @@ spec:
                 # 是空的，换机排障时就没有「这份字节是谁产出的」可对照。
                 - name: COGNEVA_IMAGE_REF
                   value: {{ include "cogneva.image" . | quote }}
-                {{- if .Values.evolution.enabled }}
-                # 第二个数据根：进化 Pod 的 data_dir。名字是清单里的身份，
-                # 恢复端按「根名 + 库名」定位，不按路径合并两套同名策略库。
+                {{- if or .Values.evolution.enabled .Values.backup.carrySeaweedfs }}
+                # 追加数据根（name=path 逗号串，出包端解析，名字是清单里的身份）：
+                # 进化 Pod 的 data_dir；carrySeaweedfs 打开时再加 SeaweedFS 的卷
+                # （该开关的翻转前置写在 values 里——载体没落地前打开，包里只会多一个
+                # 静默空根）。恢复端按「根名 + 库名」定位，不按路径合并两套同名策略库。
                 - name: COGNEVA_BACKUP_EXTRA_DATA_ROOTS
-                  value: "evolution=/var/lib/cogneva-evolution-data"
+                  value: '{{ if .Values.evolution.enabled }}evolution=/var/lib/cogneva-evolution-data{{ end }}{{ if and .Values.evolution.enabled .Values.backup.carrySeaweedfs }},{{ end }}{{ if .Values.backup.carrySeaweedfs }}seaweedfs=/var/lib/cogneva-seaweedfs{{ end }}'
+                {{- end }}
+                {{- if .Values.evolution.enabled }}
                 # 进化 bare 仓不在数据根里，是独立的一卷：已推的 rev 能从公开
                 # 远端重取，未推的不能，所以整仓打成 git bundle 进包。卷上还
                 # 没 seed 时这一格空着，manifest 的 lossy_surfaces 会点名。
@@ -194,6 +198,13 @@ spec:
                 - name: data
                   mountPath: /var/lib/cogneva-data
                   readOnly: true
+                {{- if .Values.backup.carrySeaweedfs }}
+                # 只读：备份从这个根只取字节、绝不改写。开关的翻转前置写在 values
+                # （carrySeaweedfs）——字节载体没落地前打开它，包里只会多一个静默空根。
+                - name: seaweedfs
+                  mountPath: /var/lib/cogneva-seaweedfs
+                  readOnly: true
+                {{- end }}
                 {{- if .Values.evolution.enabled }}
                 # 进化 Pod 的 data_dir：备份只读共挂。只取 policies/ 与
                 # meta_learning/decision_stats.json，工作树、数仓、日志不在这里
@@ -239,6 +250,11 @@ spec:
             - name: data
               persistentVolumeClaim:
                 claimName: cogneva-data-pvc
+            {{- if .Values.backup.carrySeaweedfs }}
+            - name: seaweedfs
+              persistentVolumeClaim:
+                claimName: seaweedfs-pvc
+            {{- end }}
             {{- if .Values.evolution.enabled }}
             - name: evolution-data
               persistentVolumeClaim:
