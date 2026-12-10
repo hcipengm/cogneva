@@ -1,4 +1,7 @@
 {{- if .Values.clusterRegistry.enabled }}
+{{- $writerSite := .Values.clusterRegistry.writerSite | default "" }}
+{{- $siteLabel := .Values.clusterRegistry.siteLabel | default "cogneva.site" }}
+{{- $siteMode := ne $writerSite "" }}
 # 集群内镜像仓库：GitOps L1 金丝雀镜像的秒级分发通道。
 # publisher（进化 Pod）把 overlay 镜像（cogneva 基镜像 + 新二进制一个层）
 # 经集群 DNS push 到本 Service:5000（http，insecure）；节点 kubelet/containerd
@@ -14,6 +17,10 @@ metadata:
   labels:
     {{- include "cogneva.labels" . | nindent 4 }}
     app.kubernetes.io/component: cluster-registry
+    {{- if $siteMode }}
+    cogneva.io/registry-site: {{ $writerSite | quote }}
+    cogneva.io/registry-role: writer
+    {{- end }}
   annotations:
     # 卸载不销毁数据卷：重装要接着用同一份状态（已分发的镜像层、身份、记忆、
     # 数仓、裸仓库），删掉就等于丢实例。
@@ -33,6 +40,10 @@ metadata:
   labels:
     {{- include "cogneva.labels" . | nindent 4 }}
     app.kubernetes.io/component: cluster-registry
+    {{- if $siteMode }}
+    cogneva.io/registry-site: {{ $writerSite | quote }}
+    cogneva.io/registry-role: writer
+    {{- end }}
 spec:
   replicas: {{ .Values.clusterRegistry.replicas }}
   strategy:
@@ -46,12 +57,26 @@ spec:
       labels:
         app.kubernetes.io/name: cogneva
         app.kubernetes.io/component: cluster-registry
+        {{- if $siteMode }}
+        cogneva.io/registry-site: {{ $writerSite | quote }}
+        cogneva.io/registry-role: writer
+        {{- end }}
         # 刻意**不**贴 `cogneva.io/logs: self`：节点级采集按 Pod 判，贴了这个标签，
         # 同 Pod 里 registry 容器（第三方镜像、日志只有 stdout）就一起被丢掉了，
         # 而「镜像推不上去」的第一现场正是它那几行。代价是这个 Pod 里会直推的
         # volume-walker 边车多进一份原始行——按行算得出量，比让 registry 变哑便宜。
     spec:
+      {{- if $siteMode }}
+      {{- $selector := merge (dict $siteLabel $writerSite) (.Values.placement.stateless.nodeSelector | default dict) }}
+      nodeSelector:
+{{ toYaml $selector | indent 8 }}
+      {{- with .Values.placement.stateless.tolerations }}
+      tolerations:
+{{ toYaml . | indent 8 }}
+      {{- end }}
+      {{- else }}
       {{- include "cogneva.placement" (dict "root" $ "class" "stateless") | nindent 6 }}
+      {{- end }}
       initContainers:
         # 回收。`garbage-collect -m` 删的是"没有任何 tag 指向的 manifest 及其独占层"，
         # 而这种东西正随每次收敛累积：浮动 `:local` 每次前移都留下一个孤儿 manifest，
@@ -199,6 +224,10 @@ metadata:
   labels:
     {{- include "cogneva.labels" . | nindent 4 }}
     app.kubernetes.io/component: cluster-registry
+    {{- if $siteMode }}
+    cogneva.io/registry-site: {{ $writerSite | quote }}
+    cogneva.io/registry-role: writer
+    {{- end }}
 spec:
   type: NodePort
   # 端点不看就绪：这个 Service 分发的是节点要拉取的镜像，而 Pod 的就绪还取决于
@@ -213,6 +242,10 @@ spec:
   selector:
     app.kubernetes.io/name: cogneva
     app.kubernetes.io/component: cluster-registry
+    {{- if $siteMode }}
+    cogneva.io/registry-site: {{ $writerSite | quote }}
+    cogneva.io/registry-role: writer
+    {{- end }}
   ports:
     - name: registry
       port: {{ .Values.clusterRegistry.port }}
@@ -225,4 +258,271 @@ spec:
       port: {{ .Values.clusterRegistry.walkerPort }}
       targetPort: http
       protocol: TCP
+{{- if $siteMode }}
+{{- range $site, $cache := .Values.clusterRegistry.cacheSites }}
+{{- $cacheName := printf "cogneva-registry-%s" $site }}
+{{- $claimName := printf "%s-pvc" $cacheName }}
+{{- if eq $site $writerSite }}
+{{- fail (printf "clusterRegistry.cacheSites must not contain the writer site %q: the writer already serves pulls there" $writerSite) }}
+{{- end }}
+{{- $repoPath := $.Values.image.repository }}
+{{- if contains "/" $repoPath }}
+{{- $repoPath = regexReplaceAll "^[^/]+/" $repoPath "" }}
+{{- end }}
+{{- $walkerRepository := $.Values.clusterRegistry.cacheWalkerRepository }}
+{{- if not $walkerRepository }}
+{{- $walkerRepository = printf "127.0.0.1:%d/%s" (int $.Values.clusterRegistry.nodePort) $repoPath }}
+{{- end }}
+{{- $walkerImage := printf "%s:%s" $walkerRepository (default $.Chart.AppVersion $.Values.image.tag) }}
+---
+# 本站只读 pull-through 缓存（registry:2 proxy）。push 仍然只落在 writer 站的
+# cogneva-registry Service；这里不接收 push，只按 digest 缓存从上游拉过的
+# manifest 与 blob。本站节点第一次拉某 digest 时由这里向上游取一次（跨站隧道
+# 只在这一次），之后同站再拉同一 digest 直接由本站卷服务。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $claimName }}
+  namespace: {{ include "cogneva.namespace" $ }}
+  labels:
+    {{- include "cogneva.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: cluster-registry
+    cogneva.io/registry-site: {{ $site | quote }}
+    cogneva.io/registry-role: cache
+  annotations:
+    # 卸载不销毁缓存卷：重装后已拉过的 digest 仍可本地命中。
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- with $.Values.clusterRegistry.cacheStorageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $.Values.clusterRegistry.storage }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $cacheName }}
+  namespace: {{ include "cogneva.namespace" $ }}
+  labels:
+    {{- include "cogneva.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: cluster-registry
+    cogneva.io/registry-site: {{ $site | quote }}
+    cogneva.io/registry-role: cache
+spec:
+  replicas: {{ $.Values.clusterRegistry.replicas }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cogneva
+      app.kubernetes.io/component: cluster-registry
+      cogneva.io/registry-site: {{ $site | quote }}
+      cogneva.io/registry-role: cache
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cogneva
+        app.kubernetes.io/component: cluster-registry
+        cogneva.io/registry-site: {{ $site | quote }}
+        cogneva.io/registry-role: cache
+        # 与 writer 站同一个理由不贴 `cogneva.io/logs: self`：registry 容器是
+        # 第三方镜像，日志只有 stdout；镜像拉不动的第一现场正是它们。
+    spec:
+      # 只按站点标签放置，不写节点名：新站首台入群并打上 label 后，同一份缓存
+      # Pod 就能落到那个站。站内由调度器选节点，缓存 Pod 只有一个副本。
+      {{- $cacheSelector := merge (dict $siteLabel $site) ($.Values.placement.stateless.nodeSelector | default dict) }}
+      nodeSelector:
+{{ toYaml $cacheSelector | indent 8 }}
+      {{- with $.Values.placement.stateless.tolerations }}
+      tolerations:
+{{ toYaml . | indent 8 }}
+      {{- end }}
+      # 这个 Deployment 刻意继续带 app.kubernetes.io/component=cluster-registry：
+      # 部署器的回收回路按这个标签列出所有 registry 工作负载，删掉 writer 站保留窗
+      # 之外的 tag 后会把它们一起重启一次。每一次重启就是一次本 Pod 的
+      # initContainer GC——缓存卷上那些已经没有 tag 指向的 manifest 与独占 blob
+      # 因此和 writer 站在同一拍被清掉，而不是各自单开一个定时器（registry 进程
+      # 还在写时不能安全地并发标记-清扫）。role/site 两个标签只用来把本站缓存与
+      # writer、与别的站分开。
+      initContainers:
+        - name: registry-gc
+          image: {{ $.Values.clusterRegistry.image }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY
+              value: {{ $.Values.clusterRegistry.rootDir }}
+            - name: REGISTRY_STORAGE_DELETE_ENABLED
+              value: "true"
+          command:
+            - /bin/sh
+            - -c
+            {{- /* lit: 0 fixed — a shell exit status in the init script, not a number anybody chose */}}
+            - |
+              set -eu
+              root="{{ $.Values.clusterRegistry.rootDir }}"
+              if [ ! -d "$root/docker/registry/v2/repositories" ]; then
+                echo "registry cache storage has no repositories directory yet; nothing to collect"
+                exit 0
+              fi
+              # 先让本站缓存的 tag 集跟着 writer 走：writer 的保留回路按未引用 rev 的
+              # 年龄与实测卷占用决定删哪个 tag，删完只留无 tag 的孤儿 manifest；
+              # 缓存这边若只看本地卷，就会把 writer 已经放弃的 tag 连同层一直留着。
+              # 读到 tag 列表才动手；读不到（writer 正在重启、首次安装）就保住本地
+              # tag，只做下面的无引用回收——缓存少删一次不会丢东西，错删则会多走
+              # 一次隧道。
+              url="{{ printf "http://cogneva-registry.%s.svc.cluster.local:%d/v2/%s/tags/list" (include "cogneva.namespace" $) (int $.Values.clusterRegistry.port) $repoPath }}"
+              if wget -q -T 5 -O /tmp/writer-tags.json "$url" && grep -q '"tags"' /tmp/writer-tags.json; then
+                keep="$(cat /tmp/writer-tags.json)"
+                for dir in "$root/docker/registry/v2/repositories/{{ $repoPath }}/_manifests/tags"/*; do
+                  [ -d "$dir" ] || continue
+                  tag="${dir##*/}"
+                  case "$tag" in
+                    local|seed) continue ;;
+                  esac
+                  case "$keep" in
+                    *"\"$tag\""*) ;;
+                    *)
+                      echo "cached tag $tag is no longer on the writer; dropping it"
+                      rm -rf "$dir"
+                      ;;
+                  esac
+                done
+              else
+                echo "writer tag list unavailable; keeping cached tags this start"
+              fi
+              exec registry garbage-collect -m /etc/docker/registry/config.yml
+          resources:
+            {{- toYaml $.Values.clusterRegistry.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ $.Values.clusterRegistry.rootDir }}
+      containers:
+        - name: registry
+          image: {{ $.Values.clusterRegistry.image }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY
+              value: {{ $.Values.clusterRegistry.rootDir }}
+            - name: REGISTRY_STORAGE_DELETE_ENABLED
+              value: "true"
+            - name: REGISTRY_HTTP_ADDR
+              value: {{ printf ":%d" (int $.Values.clusterRegistry.port) | quote }}
+            # read-through：上游就是 writer 站接受 push 的那一个 Service。部署器
+            # 不必知道本站缓存存在，仍按原路径推一次；本站节点第一次拉新 digest
+            # 时，这个 proxy 自己去上游取。
+            - name: REGISTRY_PROXY_REMOTEURL
+              value: {{ printf "http://cogneva-registry.%s.svc.cluster.local:%d" (include "cogneva.namespace" $) (int $.Values.clusterRegistry.port) | quote }}
+          ports:
+            - name: registry
+              containerPort: {{ $.Values.clusterRegistry.port }}
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /v2/
+              port: registry
+{{ toYaml $.Values.healthProbes.startup | indent 12 }}
+          livenessProbe:
+            httpGet:
+              path: /v2/
+              port: registry
+{{ toYaml $.Values.healthProbes.liveness | indent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /v2/
+              port: registry
+{{ toYaml $.Values.healthProbes.readiness | indent 12 }}
+          resources:
+            {{- toYaml $.Values.clusterRegistry.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ $.Values.clusterRegistry.rootDir }}
+        # 与 writer 站同一个只读走查边车：本站缓存卷的盘上占用必须由挂载它的
+        # 进程量，registry 进程自己不发布指标。GC 的所有者仍是部署器的容量回收
+        # 回路：它按走查序列与 PVC 声明量决定何时回收，再重启携带
+        # app.kubernetes.io/component=cluster-registry 的 Deployment，让 init 里的
+        # 先按 writer 的 tag 列表丢掉已回收的 tag，再让 garbage-collect 在 registry
+        # 起来前无竞态地扫掉无 tag 引用的 manifest 与层。
+        - name: volume-walker
+          # 不能写成 localhost:<nodePort>/...：那正是本站 registries.yaml 要映射到
+          # 这个缓存的名字，而缓存 Pod 起来之前它没有端点，边车永远拉不到自己的
+          # 镜像。默认从 127.0.0.1:<nodePort> 直问 writer 的 NodePort（同一节点上
+          # 的另一个 host 键，不经过本站 mirror），只在缓存启动时过这一次隧道。
+          image: {{ $walkerImage }}
+          command: ["/opt/cogneva/cogneva"]
+          args: ["volume-walker"]
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          env:
+            {{- include "cogneva.timeEnv" $ | nindent 12 }}
+            {{- include "cogneva.logEnv" $ | nindent 12 }}
+            - name: COGNEVA_DATA_VOLUME_MOUNTS
+              value: "{{ $claimName }}={{ $.Values.clusterRegistry.rootDir }}"
+            - name: COGNEVA_VOLUME_WALKER_PORT
+              value: "{{ $.Values.clusterRegistry.walkerPort }}"
+          ports:
+            - name: http
+              containerPort: {{ $.Values.clusterRegistry.walkerPort }}
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: http
+{{ toYaml $.Values.healthProbes.startup | indent 12 }}
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+{{ toYaml $.Values.healthProbes.liveness | indent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+{{ toYaml $.Values.healthProbes.readiness | indent 12 }}
+          resources:
+            {{- toYaml $.Values.clusterRegistry.walkerResources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ $.Values.clusterRegistry.rootDir }}
+              readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $claimName }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $cacheName }}
+  namespace: {{ include "cogneva.namespace" $ }}
+  labels:
+    {{- include "cogneva.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: cluster-registry
+    cogneva.io/registry-site: {{ $site | quote }}
+    cogneva.io/registry-role: cache
+spec:
+  type: NodePort
+  # 端点不看就绪：本站节点在缓存 Pod 的走查边车还没 ready 时就要能拉镜像。
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/component: cluster-registry
+    cogneva.io/registry-site: {{ $site | quote }}
+    cogneva.io/registry-role: cache
+  ports:
+    - name: registry
+      port: {{ $.Values.clusterRegistry.port }}
+      targetPort: registry
+      {{- with $cache.nodePort }}
+      nodePort: {{ . }}
+      {{- end }}
+      protocol: TCP
+    - name: http
+      port: {{ $.Values.clusterRegistry.walkerPort }}
+      targetPort: http
+      protocol: TCP
+{{- end }}
+{{- end }}
 {{- end }}
