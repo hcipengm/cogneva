@@ -1334,25 +1334,41 @@ fn manifest_rule_expressions() -> Vec<String> {
     for path in files {
         let text =
             std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        // 目录里还有别的东西（监控栈自己的 Deployment 等）：只解析声明了规则的那几篇。
-        // 这不是「读不出就跳过」——它们本来就不是本门的人口。
-        if !text.contains("kind: PrometheusRule") {
+        // 这一层里的规则有两种装法：独立的 `PrometheusRule`，以及监控栈那份 ConfigMap
+        // 里的 `rules.yaml` 文本。两种都要读——只认第一种时，第二种装着的那几条规则
+        // 读的序列会被本门报成「没有任何规则读它」。
+        let looks_like_rules = text.contains("kind: PrometheusRule") || text.contains("rules.yaml");
+        if !looks_like_rules {
             continue;
         }
         for doc in crate::common::yaml::docs(&text, &path.display().to_string()) {
-            if doc["kind"].as_str() != Some("PrometheusRule") {
-                continue;
-            }
-            for group in doc["spec"]["groups"].as_sequence().into_iter().flatten() {
-                for rule in group["rules"].as_sequence().into_iter().flatten() {
-                    if let Some(expr) = rule["expr"].as_str() {
-                        expressions.push(expr.to_string());
+            match doc["kind"].as_str() {
+                Some("PrometheusRule") => collect_rule_expressions(&doc["spec"], &mut expressions),
+                Some("ConfigMap") => {
+                    if let Some(rules) = doc["data"]["rules.yaml"].as_str() {
+                        let parsed: serde_yaml::Value =
+                            serde_yaml::from_str(rules).unwrap_or_else(|e| {
+                                panic!("{}: rules.yaml does not parse: {e}", path.display())
+                            });
+                        collect_rule_expressions(&parsed, &mut expressions);
                     }
                 }
+                _ => {}
             }
         }
     }
     expressions
+}
+
+/// 一组规则（`groups:` 那一层）里的每条 `expr`，追加进 `out`。
+fn collect_rule_expressions(rules: &serde_yaml::Value, out: &mut Vec<String>) {
+    for group in rules["groups"].as_sequence().into_iter().flatten() {
+        for rule in group["rules"].as_sequence().into_iter().flatten() {
+            if let Some(expr) = rule["expr"].as_str() {
+                out.push(expr.to_string());
+            }
+        }
+    }
 }
 
 /// The series names one produced table lists.
