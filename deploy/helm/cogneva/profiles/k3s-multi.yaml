@@ -171,3 +171,15 @@ backends:
 # leave the edge disabled.
 edge:
   enabled: true
+
+# 多站才有的缓存卷登记。放在 profile 而不是全局 values：覆盖登记会进
+# `cogneva.io/backup-coverage` 哈希，写进全局表会让 k3s-single 的渲染字节变化；
+# 这些卷只在多站 profile 里存在。缓存卷可按 digest 从 writer 重建（discardable），
+# 但「可重建」也要有人说过——新站加 cacheSites 时覆盖门会先红在这里。
+backup:
+  coverage:
+    notCarried:
+      cogneva-registry-uata1-pvc:
+        carriedBy: discardable
+      cogneva-registry-uata2-pvc:
+        carriedBy: discardable
