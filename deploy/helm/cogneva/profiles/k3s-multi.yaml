@@ -88,6 +88,45 @@ clusterRegistry:
   # 就是 lv-work。写死一个不存在的类名（例如 lv-work 本身是卷不是 StorageClass）
   # 会让 PVC 永远 Pending。
   cacheStorageClass: ""
+  # 回收 initContainer 是一次性、有界的扫描；给它与 registry 进程不同的声明，
+  # 否则每多一个站，命名空间 limits 下限就按一整份 registry 额度抬（4 个站
+  # 时会把 46 核的额度顶穿）。单站 profile 不设这个键，回落 registry 的声明，
+  # 渲染字节不变。
+  gcResources:
+    requests:
+      # tunable:
+      # why: The one-shot garbage-collect init container is a bounded directory
+      # why: scan, not the registry's steady-state burst. Its scheduling claim is
+      # why: the measured p95 rounded up to 10m, like every other container; the
+      # why: value here is only the seed before the window has samples.
+      # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=REQUEST_CPU_METRIC label=source cadence=periodic
+      # proof: file=crates/cog-reflection/src/workload_resources.rs test=a_request_follows_the_measured_draw beat=the_evaluation_counter_keeps_time_when_the_target_does_not_move evidence=evaluations
+      cpu: 10m
+      # tunable:
+      # why: Same seed rule for memory: the loop patches the request to the
+      # why: measured working-set p95 on its 16Mi quantum. A scan of a 10Gi store
+      # why: does not hold manifest bodies at once, so the seed is well below the
+      # why: registry container's.
+      # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=REQUEST_MEMORY_METRIC label=source cadence=periodic
+      # proof: file=crates/cog-reflection/src/workload_resources.rs test=a_request_follows_the_measured_draw beat=the_evaluation_counter_keeps_time_when_the_target_does_not_move evidence=evaluations
+      memory: 32Mi
+    limits:
+      # tunable:
+      # why: A CPU bound for a bounded scan: enough for one core-second of GC
+      # why: work to finish without being throttled to the registry's 100ms
+      # why: burst pattern, small enough that four site caches plus the writer
+      # why: still fit the namespace limits floor. The loop may raise it from
+      # why: the measured peak and never lowers it below this seed.
+      # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=LIMIT_CPU_METRIC label=source cadence=periodic
+      # proof: file=crates/cog-reflection/src/workload_resources.rs test=a_request_follows_the_measured_draw beat=the_evaluation_counter_keeps_time_when_the_target_does_not_move evidence=evaluations
+      cpu: 100m
+      # tunable:
+      # why: The GC scan holds one manifest at a time; 128Mi covers the Go
+      # why: runtime plus the largest manifest this store has produced. The loop
+      # why: may raise the bound from the measured peak, never lower it.
+      # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=LIMIT_MEMORY_METRIC label=source cadence=periodic
+      # proof: file=crates/cog-reflection/src/workload_resources.rs test=a_request_follows_the_measured_draw beat=the_evaluation_counter_keeps_time_when_the_target_does_not_move evidence=evaluations
+      memory: 128Mi
   cacheSites:
     worker:
       # tunable:
@@ -109,6 +148,16 @@ clusterRegistry:
       # why: Service, containerd's mirror and the image reference every
       # why: workload already carries.
       nodePort: 30520
+    # uata1 同样是一个独立物理站。30520 已被 uata2 占用，所以 uata1 用 30530。
+    # 模板按 cogneva.io/site=uata1 放置，不写节点名。
+    uata1:
+      # tunable:
+      # why: An address, not a size: this is the uata1 site's NodePort. The
+      # why: site's registries.yaml maps localhost:30500 onto this endpoint.
+      # why: No measurement moves a port; it is the agreement between the
+      # why: Service, containerd's mirror and the image reference every
+      # why: workload already carries.
+      nodePort: 30530
 
 buildah:
   containerdSocket: /run/k3s/containerd
