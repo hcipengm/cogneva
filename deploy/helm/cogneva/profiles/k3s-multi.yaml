@@ -21,6 +21,16 @@ ingress:
   # 才走 chart 的 traefik 分支（注解 + WebSocket/安全头 Middleware）。
   className: traefik
 
+# 多站也由 HPA 写两个网关的副本数；min 仍按本站 Ready 失败域与站点 floor，
+# 单节点 seed=1 不会因为 HPA 存在而多起副本。
+gateway:
+  autoscaling:
+    enabled: true
+
+securityGateway:
+  autoscaling:
+    enabled: true
+
 resourceGovernance:
   # 额度本身不用在这里给：它由渲染集投影出来（容器声明、副本数、滚动重叠），
   # 唯一跟节点数有关的是 DaemonSet 逐节点铺开后有几个 Pod，而节点数也不是这里

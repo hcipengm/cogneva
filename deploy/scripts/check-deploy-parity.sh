@@ -364,7 +364,7 @@ COVERED_KINDS = {
     'Role', 'ClusterRole', 'RoleBinding', 'ClusterRoleBinding',
     'ResourceQuota', 'LimitRange', 'PersistentVolumeClaim', 'ConfigMap',
     'NetworkPolicy', 'Ingress', 'StorageClass', 'Namespace', 'ServiceAccount',
-    'Middleware',
+    'Middleware', 'HorizontalPodAutoscaler',
 }
 
 k = load(sys.argv[1], 'deploy/k3s 渲染结果')
@@ -471,6 +471,12 @@ for name in sorted(both):
         # 治理对象与卷声明的数值是能力面的一部分（上限定小了扩容时新 Pod 会被
         # 直接拒绝，卷声明写小了应用会写爆也无人报错），所以整份 spec 逐字段
         # 比，不接受"名字对上就算对齐"。
+        for d in json_diff(k[name].get('spec'), h[name].get('spec'), 'spec'):
+            errors.append(f"{kind}/{name[1]}/{d}")
+    elif kind == 'HorizontalPodAutoscaler':
+        # 副本边界与目标利用率是能力面：min/max/target 任意一侧偏一格，
+        # 都会让 HPA 的扩缩结论与这棵树宣称的不同；scaleTargetRef 指错对象
+        # 则更难发现，所以整份 spec 逐字段比。
         for d in json_diff(k[name].get('spec'), h[name].get('spec'), 'spec'):
             errors.append(f"{kind}/{name[1]}/{d}")
     elif kind == 'ConfigMap':

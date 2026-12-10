@@ -1,0 +1,62 @@
+{{- if .Values.gateway.autoscaling.enabled }}
+# HPA 是 cogneva 副本数的唯一写者。Deployment 在 HPA 开启时不渲染
+# spec.replicas；这里的 min/max 只是安装瞬间的 bootstrap seed，第一拍之后由
+# workload_resources 用 Ready 失败域与实测峰值重写。
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: cogneva
+  namespace: {{ include "cogneva.namespace" . }}
+  labels:
+    {{- include "cogneva.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+  annotations:
+    cogneva.io/replica-policy: hpa
+    cogneva.io/hpa-bounds-policy: topology-peak-capacity
+    cogneva.io/hpa-target-policy: protocol-seed
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: cogneva
+  minReplicas: {{ .Values.gateway.replicas }}
+  maxReplicas: {{ .Values.gateway.replicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.gateway.autoscaling.targetCpuUtilizationPercent }}
+{{- end }}
+{{- if and .Values.securityGateway.enabled .Values.securityGateway.autoscaling.enabled }}
+---
+# 安全网关同样由 HPA 写副本数；它的边界也来自 Ready 失败域与同一套 CPU
+# 容量读数，凭证持有者的副本下限仍是结构下限。
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: cogneva-security-gateway
+  namespace: {{ include "cogneva.namespace" . }}
+  labels:
+    {{- include "cogneva.labels" . | nindent 4 }}
+    app.kubernetes.io/component: security-gateway
+  annotations:
+    cogneva.io/replica-policy: hpa
+    cogneva.io/hpa-bounds-policy: topology-peak-capacity
+    cogneva.io/hpa-target-policy: protocol-seed
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: cogneva-security-gateway
+  minReplicas: {{ .Values.securityGateway.replicas }}
+  maxReplicas: {{ .Values.securityGateway.replicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.securityGateway.autoscaling.targetCpuUtilizationPercent }}
+{{- end }}
