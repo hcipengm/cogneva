@@ -428,12 +428,47 @@ pub fn local_peer_id() -> Option<String> {
     std::env::var("COGNEVA_PEER_ID")
         .ok()
         .filter(|id| !id.trim().is_empty())
+        .or_else(overlay_hostname)
         .or_else(|| {
             std::fs::read_to_string("/proc/sys/kernel/hostname")
                 .ok()
                 .map(|name| name.trim().to_string())
                 .filter(|name| !name.is_empty())
         })
+}
+
+/// This machine's name in the overlay, which is the identity the peer table and
+/// the admitter use.
+///
+/// The kernel hostname is not a substitute: cloud images name the VM
+/// (`VM-0-6-ubuntu`), while the peer joined the network as `uata2`. Keying
+/// trust on the kernel name makes every such machine a stranger to the
+/// admitter, and the fix must not be a per-machine environment variable --
+/// that is the parameter the zero-parameter join exists to remove.
+fn overlay_hostname() -> Option<String> {
+    let out = std::process::Command::new("easytier-cli")
+        .args(["peer", "list"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    local_hostname_from_peer_list(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The hostname on the peer table's `Local` row.
+fn local_hostname_from_peer_list(list_output: &str) -> Option<String> {
+    for line in list_output.lines() {
+        let fields: Vec<&str> = line.split('|').map(str::trim).collect();
+        if fields.len() < 4 || fields[3] != "Local" {
+            continue;
+        }
+        let host = fields[2];
+        if !host.is_empty() {
+            return Some(host.to_string());
+        }
+    }
+    None
 }
 
 /// 把 peer 身份放进接纳请求。身份是查询参数而不是来源地址：peer 清单里
@@ -762,5 +797,22 @@ mod tests {
 ";
         assert_eq!(easytier_peer_hosts(table), vec!["node3", "node1"]);
         assert!(easytier_peer_hosts("").is_empty());
+    }
+
+    /// The overlay's name for this machine is on the row whose cost column says
+    /// Local; the kernel hostname can be a different string entirely.
+    #[test]
+    fn the_local_row_names_this_machine_in_the_overlay() {
+        let table = "\
+| ipv4            | hostname | cost  | lat(ms) |
+|-----------------|----------|-------|---------|
+| 10.126.126.5/24 | uata2    | Local | -       |
+| 10.126.126.4/24 | node1    | p2p   | 13.62   |
+";
+        assert_eq!(
+            local_hostname_from_peer_list(table),
+            Some("uata2".to_string())
+        );
+        assert_eq!(local_hostname_from_peer_list(""), None);
     }
 }

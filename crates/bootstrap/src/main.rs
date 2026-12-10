@@ -868,8 +868,11 @@ async fn annotate_this_node() {
 /// The node runs this itself (cloud-init or first boot) and needs no cluster
 /// credentials beforehand: the server is discovered through the fixed ladder
 /// (`COGNEVA_JOIN_SERVER` → this machine's existing config → LAN broadcast →
-/// easytier magic DNS → rendezvous), and the token comes from a token file or
-/// the admitter endpoint that discovered the server. `COGNEVA_NODE_IP` /
+/// easytier peer list → magic DNS → rendezvous), and the token comes from a
+/// token file or the admitter, asked at the discovered server and then at the
+/// other peers when that server does not host it. The node registers under the
+/// same name the overlay knows (`K3S_NODE_NAME`), and the agent version is read
+/// from the server's `/version`. `COGNEVA_NODE_IP` /
 /// `COGNEVA_FLANNEL_IFACE` still carry the network this node was declared with;
 /// without them a node with several interfaces joins with whichever address the
 /// installer picks, and every later change of that address drags the node's
@@ -880,6 +883,25 @@ async fn annotate_this_node() {
 /// would leave the file and the process disagreeing until the next restart. The
 /// skip happens before the token is fetched, because a node that is already a
 /// member must not need an admitter to answer.
+/// The server's k3s version, from the apiserver's unauthenticated `/version`.
+///
+/// `None` when it cannot be read: the installer's default then applies and the
+/// mismatch is warned about rather than guessed. The read has its own short
+/// deadline because it sits on the join path before anything is installed.
+async fn server_version(server: &str) -> Option<String> {
+    let url = format!("{}/version", server.trim_end_matches('/'));
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .ok()?;
+    let body = client.get(&url).send().await.ok()?.text().await.ok()?;
+    let value: serde_json::Value = serde_json::from_str(&body).ok()?;
+    value
+        .get("gitVersion")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+}
+
 async fn join_cluster() -> Result<()> {
     let found = discovery::discover_server().await?;
     let server = found.server.clone();
@@ -977,13 +999,28 @@ async fn join_cluster() -> Result<()> {
     // the server, so the caller passes it when it knows it; without it the
     // install script picks the latest stable, which can be newer than the
     // server and violate the version skew policy.
-    let version_env = match std::env::var("COGNEVA_K3S_VERSION") {
-        Ok(v) => format!(" INSTALL_K3S_VERSION={v}"),
-        Err(_) => {
-            warn!("未设置 COGNEVA_K3S_VERSION：agent 按安装脚本默认版本安装，可能与 server 不一致");
+    // The agent must run the server's version, and a blank machine has no way to
+    // know it. Ask the server: the apiserver's /version is unauthenticated, and
+    // the environment is only an override. Guessing the installer's default is
+    // what puts an agent one minor version ahead of its server.
+    let version = match std::env::var("COGNEVA_K3S_VERSION") {
+        Ok(v) if !v.trim().is_empty() => Some(v),
+        _ => server_version(&server).await,
+    };
+    let version_env = match version {
+        Some(v) => format!(" INSTALL_K3S_VERSION={v}"),
+        None => {
+            warn!("读不到 server 的版本，也未设置 COGNEVA_K3S_VERSION：agent 按安装脚本默认版本安装，可能与 server 不一致");
             String::new()
         }
     };
+    // The peer identity is this machine's name in the overlay. Registering the
+    // node under the kernel hostname instead would make the peer and the node
+    // two names for one machine, and the admitter's "peer minus node" rule
+    // would never see the peer become a node.
+    let name_env = discovery::local_peer_id()
+        .map(|id| format!(" K3S_NODE_NAME={id}"))
+        .unwrap_or_default();
     let script_url = if cn_mirror() {
         K3S_INSTALL_SH_CN
     } else {
@@ -1003,7 +1040,7 @@ async fn join_cluster() -> Result<()> {
         &[
             "-c",
             &format!(
-                "{mirror_env}K3S_URL={server} K3S_TOKEN={token}{version_env} sh /tmp/cogneva-k3s-install.sh"
+                "{mirror_env}K3S_URL={server} K3S_TOKEN={token}{version_env}{name_env} sh /tmp/cogneva-k3s-install.sh"
             ),
         ],
     )
