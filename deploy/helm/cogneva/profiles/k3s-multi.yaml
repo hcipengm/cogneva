@@ -121,12 +121,12 @@ clusterRegistry:
       # proof: file=crates/cog-reflection/src/workload_resources.rs test=a_request_follows_the_measured_draw beat=the_evaluation_counter_keeps_time_when_the_target_does_not_move evidence=evaluations
       cpu: 100m
       # tunable:
-      # why: The GC scan holds one manifest at a time; 128Mi covers the Go
+      # why: The GC scan holds one manifest at a time; 256Mi covers the Go
       # why: runtime plus the largest manifest this store has produced. The loop
       # why: may raise the bound from the measured peak, never lower it.
       # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=LIMIT_MEMORY_METRIC label=source cadence=periodic
       # proof: file=crates/cog-reflection/src/workload_resources.rs test=a_request_follows_the_measured_draw beat=the_evaluation_counter_keeps_time_when_the_target_does_not_move evidence=evaluations
-      memory: 128Mi
+      memory: 256Mi
   cacheSites:
     worker:
       # tunable:
