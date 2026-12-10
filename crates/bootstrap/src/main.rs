@@ -842,20 +842,17 @@ async fn annotate_this_node() {
     // succeeded, but the warning names the consequence -- site placement will
     // not see this node.
     let out = Command::new("kubectl")
-        .args([
-            "label",
-            "node",
-            &host,
-            "--overwrite",
-            &site_label,
-        ])
+        .args(["label", "node", &host, "--overwrite", &site_label])
         .env("KUBECONFIG", K3S_KUBECONFIG)
         .stdin(Stdio::null())
         .output()
         .await;
     match out {
         Ok(o) if o.status.success() => {
-            info!(site, "站点标签已写入（nodeSelector/topology/capacity vector 按 label 读）")
+            info!(
+                site,
+                "站点标签已写入（nodeSelector/topology/capacity vector 按 label 读）"
+            )
         }
         Ok(o) => warn!(
             error = %String::from_utf8_lossy(&o.stderr).trim(),
