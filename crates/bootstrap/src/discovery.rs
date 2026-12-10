@@ -66,6 +66,13 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 // wall: 等=rendezvous HTTP 应答 / 等不到=返回 None / 续跑=调用方下一轮重试
 const RENDEZVOUS_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// 一次 placement 上报的上限：admitter 收到后最多等一分钟让 Node 对象出现，
+/// 再写标签与注解；这里等的是那一分钟的答复，外加一个成交换的余量。
+// cap: fixed — 上报的等待窗口由 admitter 自己的节点等待（一分钟）加一次网络往返定
+// keep: 窗口短于 admitter 的等待，就会把「节点还没注册」读成「placement 没写进去」
+// wall: 等=admitter 写完 placement 的应答 / 等不到=试下一个 peer / 续跑=join 已成功，下一轮发现会重报
+const PLACEMENT_REPLY_TIMEOUT: Duration = Duration::from_secs(75);
+
 /// 发现请求的字节。带上版本，答话方可以据此拒绝不认识的格式。
 // cap: fixed — 发现协议的报文格式
 pub const DISCOVERY_REQUEST: &[u8] = b"COGNEVA-DISCOVER/1\n";
@@ -315,8 +322,18 @@ async fn peers_ask() -> Option<Vec<String>> {
     (!hosts.is_empty()).then_some(hosts)
 }
 
+/// 引导期的 HTTP 客户端，全 crate 唯一的构造点。
+///
+/// 引导器在读到任何部署配置之前就要发请求，`cog_net::build_client` 那份设置
+/// 在这里没有输入可读；因此这里自己构造一次，但只构造一次——每个请求各自带
+/// 自己的截止期（RENDEZVOUS_TIMEOUT / PROBE_TIMEOUT / PLACEMENT_REPLY_TIMEOUT），
+/// 连接池与代理的默认值在三个调用点之间不会各长一套。
+fn bootstrap_http_client() -> reqwest::Client {
+    reqwest::Client::new()
+}
+
 async fn rendezvous_ask(url: &str) -> Option<String> {
-    let client = reqwest::Client::new();
+    let client = bootstrap_http_client();
     let response = client
         .get(url)
         .timeout(RENDEZVOUS_TIMEOUT)
@@ -534,12 +551,12 @@ pub async fn record_placement(server: &str, site: &str, iface: &str, subnet: &st
     if let Some(peers) = peers_ask().await {
         hosts.extend(peers);
     }
-    let client = reqwest::Client::new();
+    let client = bootstrap_http_client();
     for host in hosts {
         let url = format!("http://{host}:{ADMISSION_PORT}/record-placement?{query}");
         let Ok(response) = client
             .get(&url)
-            .timeout(std::time::Duration::from_secs(75))
+            .timeout(PLACEMENT_REPLY_TIMEOUT)
             .send()
             .await
         else {
@@ -670,7 +687,7 @@ fn parse_token_response(bytes: &[u8]) -> Option<Admission> {
 }
 
 async fn admission_token(url: &str) -> Option<Admission> {
-    let client = reqwest::Client::new();
+    let client = bootstrap_http_client();
     let response = client.get(url).timeout(PROBE_TIMEOUT).send().await.ok()?;
     if !response.status().is_success() {
         return None;

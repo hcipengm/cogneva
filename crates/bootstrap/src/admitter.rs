@@ -46,6 +46,15 @@ const MAX_REQUEST_BYTES: usize = 8 * 1024;
 // wall: 等=对端把数据写进连接 / 等不到=这一次连接判失败，继续服务 / 续跑=admitter 循环不退出，下一次连接重新计
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// 等节点对象出现时两轮尝试之间的间隔。
+///
+/// 节点注册跟在 agent 启动之后，通常几秒内出现；间隔取秒级是为了让一分钟的
+/// 等待窗口里有足够多轮，而不是每轮都打一次 `kubectl`。
+// cap: fixed — 等待窗口（30 轮）与一次注册的典型延迟共同定；它不是可调容量
+// keep: 没有间隔时循环变成忙等，一次入群会把 admitter 的单线程占满
+// wall: 等=节点对象出现在 apiserver / 等不到=这一轮写失败，下一轮重试 / 续跑=每轮独立，窗口用完返回 false
+const NODE_WAIT_INTERVAL: Duration = Duration::from_secs(2);
+
 /// 默认的 peer 清单落点：运维面把 easytier 的 peer 列表写成这个形状。
 ///
 /// 每行 `<peer_id> <addr>[,<addr>...]`，`#` 开头是注释。地址可以是 IPv4/IPv6，
@@ -369,7 +378,7 @@ async fn apply_placement(placement: &Placement) -> bool {
         if annotated && labelled {
             return true;
         }
-        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        tokio::time::sleep(NODE_WAIT_INTERVAL).await;
     }
     false
 }
