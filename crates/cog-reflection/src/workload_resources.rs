@@ -49,10 +49,11 @@
 
 /// 节点上标着「这台属于哪个站点」的那一格标签。
 ///
-/// 本 crate 里几处读数（站点数、副本地板、资源分派）都按它分组：各处各拼一遍时，
-/// 改一处不会让另一处红，而读到的会是一族空向量——「没有站点标签」与「标签名拼错了」
-/// 在结果上同形。
-pub const SITE_LABEL: &str = "cogneva.site";
+/// 站点数、副本地板、资源分派几处读数都按它分组：各处各拼一遍时，改一处不会让
+/// 另一处红，而读到的会是一族空向量——「没有站点标签」与「标签名拼错了」同形。
+/// 名字里不带 LABEL：这是**节点的标签键**（`cogneva.site`），与指标上那一格叫
+/// `site` 的标签不是同一个词。
+pub const NODE_SITE_KEY: &str = "cogneva.site";
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -2130,7 +2131,7 @@ pub fn ready_site_count(nodes: &Value) -> usize {
         let site = node
             .pointer("/metadata/labels")
             .and_then(Value::as_object)
-            .and_then(|labels| labels.get(SITE_LABEL))
+            .and_then(|labels| labels.get(NODE_SITE_KEY))
             .and_then(Value::as_str)
             .filter(|site| !site.is_empty());
         if let Some(site) = site {

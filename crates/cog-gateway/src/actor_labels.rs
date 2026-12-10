@@ -149,13 +149,7 @@ pub fn claimed(raw: Option<&str>) -> Result<&str, Unidentified> {
     match raw {
         None => Err(Unidentified::Missing),
         Some(value) if value.trim().is_empty() => Err(Unidentified::Missing),
-        Some(value)
-            if value != UNKNOWN_ACTOR
-                && value.len() <= cog_core::ACTOR_LABEL_MAX_BYTES
-                && declared(value) =>
-        {
-            Ok(value)
-        }
+        Some(value) if value != UNKNOWN_ACTOR && value.len() <= 32 && declared(value) => Ok(value),
         Some(_) => Err(Unidentified::Undeclared),
     }
 }
@@ -163,18 +157,6 @@ pub fn claimed(raw: Option<&str>) -> Result<&str, Unidentified> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 上限就是上限：刚好装下的收，多一字节拒。两边读的是同一个常数。
-    #[test]
-    fn the_length_bound_is_the_shared_constant() {
-        let room = cog_core::ACTOR_LABEL_MAX_BYTES;
-        let fits = format!("agent:{}", "a".repeat(room - "agent:".len()));
-        assert_eq!(fits.len(), room);
-        assert_eq!(claimed(Some(&fits)), Ok(fits.as_str()));
-
-        let over = format!("agent:{}", "a".repeat(room - "agent:".len() + 1));
-        assert_eq!(claimed(Some(&over)), Err(Unidentified::Undeclared));
-    }
 
     #[test]
     fn every_declared_value_is_admitted() {

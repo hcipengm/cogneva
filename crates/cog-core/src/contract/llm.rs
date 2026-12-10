@@ -17,23 +17,6 @@ pub type AssistantMessageEventProducer = EventStreamProducer<AssistantMessageEve
 /// metrics so per-actor consumption (e.g. self-review) is observable.
 pub const LLM_ACTOR_HEADER: &str = "x-cogneva-actor";
 
-/// The longest actor label the gateway admits, in bytes.
-///
-/// It lives here rather than with the reader because two sides have to hold the
-/// same number: the gateway refuses anything longer, and a caller that stamps a
-/// longer value is refused on **every** call it makes. A squad-scoped run is
-/// exactly that case — its agent id is `squad:<task>-<role>`, and
-/// `agent:squad:<task>-<role>` runs past this bound, so the run's every call
-/// comes back `400` while the component itself is healthy (2026-12-10 live: the
-/// platform's own CI-repair loop was refused this way and could never start).
-///
-/// The label answers "who", and the job identity has its own header
-/// ([`LLM_TASK_HEADER`]); a caller whose person-like id does not fit therefore
-/// names the role and keeps the job on the task header, rather than widening
-/// the vocabulary the cost views are grouped by.
-// cap: bound — 网关在 claimed() 里拒收长于这个的标签；它钉的不是本机旋钮，而是两处共读的一条界：调用方按它收窄署名，网关按它拒付，改它要两边同时改
-pub const ACTOR_LABEL_MAX_BYTES: usize = 32;
-
 /// Inbound header carrying the environment a call was made from, alongside
 /// [`LLM_ACTOR_HEADER`] on the same proxied request.
 ///
