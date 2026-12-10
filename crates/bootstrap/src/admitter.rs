@@ -222,6 +222,76 @@ pub fn candidate_for_source<'a>(
         .find(|peer| peer.addresses.contains(&source))
 }
 
+/// A site endpoint is the one value the node needs from the cluster before it
+/// can write its own `registries.yaml`. It is a number, not a credential, so the
+/// admitter can answer it without minting a kubeconfig for the joining node.
+fn valid_site_name(site: &str) -> bool {
+    !site.is_empty()
+        && site
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '.')
+}
+
+async fn registry_endpoint(site: &str) -> Option<(String, String)> {
+    if !valid_site_name(site) {
+        return None;
+    }
+    let namespace = cog_core::topology::namespace();
+    let output = tokio::process::Command::new("kubectl")
+        .args([
+            "get",
+            "configmap",
+            cog_core::topology::REGISTRY_SITES_CONFIGMAP,
+            "-n",
+            &namespace,
+            "-o",
+            "json",
+        ])
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    let data = value.pointer("/data")?;
+    let host = data
+        .get("mirrorHost")
+        .and_then(serde_json::Value::as_str)?
+        .trim();
+    if host.is_empty() {
+        return None;
+    }
+    let endpoint = match data.get(site).and_then(serde_json::Value::as_str) {
+        Some(endpoint) => endpoint,
+        // A node's overlay name is not always its physical-site label: the
+        // built-in worker peer is named `cogneva` but labels itself `worker`.
+        // Resolve that one hop through the node label before giving up, so a
+        // repeat join still finds the cache that already exists for its site.
+        None => {
+            let label = node_physical_site(site).await?;
+            data.get(&label).and_then(serde_json::Value::as_str)?
+        }
+    };
+    if endpoint.trim().is_empty() {
+        return None;
+    }
+    Some((host.to_string(), endpoint.to_string()))
+}
+
+async fn node_physical_site(peer: &str) -> Option<String> {
+    let output = tokio::process::Command::new("kubectl")
+        .args(["get", "node", peer, "-o", crate::SITE_LABEL_JSONPATH])
+        .output()
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let label = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    valid_site_name(&label).then_some(label)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
@@ -316,6 +386,10 @@ pub fn query_peer(query: &str) -> Option<&str> {
 pub struct Placement {
     pub peer: String,
     pub site: String,
+    /// The physical site the peer's overlay hostname names. The role in `site`
+    /// ("worker") is shared by every remote site; this value distinguishes
+    /// uata1 from uata2 and is what the site-cache controller places by.
+    pub physical_site: Option<String>,
     pub iface: String,
     pub subnet: String,
 }
@@ -339,6 +413,7 @@ pub fn parse_placement(query: &str) -> Option<Placement> {
     };
     let peer = query_value(query, "peer")?;
     let site = query_value(query, "site")?;
+    let physical_site = query_value(query, "physical");
     let iface = query_value(query, "iface")?;
     let subnet = query_value(query, "subnet")?;
     if !allowed(peer, ".-")
@@ -348,9 +423,13 @@ pub fn parse_placement(query: &str) -> Option<Placement> {
     {
         return None;
     }
+    if physical_site.is_some_and(|value| !allowed(value, ".-")) {
+        return None;
+    }
     Some(Placement {
         peer: peer.to_string(),
         site: site.to_string(),
+        physical_site: physical_site.map(str::to_string),
         iface: iface.to_string(),
         subnet: subnet.to_string(),
     })
@@ -364,10 +443,14 @@ async fn apply_placement(placement: &Placement) -> bool {
         "kubectl annotate node {} cogneva.site={} cogneva.io/iface={} cogneva.io/subnet={} --overwrite",
         placement.peer, placement.site, placement.iface, placement.subnet
     );
-    let label = format!(
-        "kubectl label node {} cogneva.site={} --overwrite",
+    let mut label = format!(
+        "kubectl label node {} cogneva.site={}",
         placement.peer, placement.site
     );
+    if let Some(physical_site) = placement.physical_site.as_deref() {
+        label.push_str(&format!(" cogneva.io/site={physical_site}"));
+    }
+    label.push_str(" --overwrite");
     for _ in 0..NODE_APPEARANCE_ATTEMPTS {
         let annotated = tokio::process::Command::new("sh")
             .arg("-c")
@@ -950,6 +1033,23 @@ async fn serve_connection(mut stream: tokio::net::TcpStream, config: &Config) {
             ),
             None => HttpResponse::json(400, serde_json::json!({"error": "bad placement"})),
         },
+        // The node's registries.yaml is not a cluster credential: it only needs
+        // the site's NodePort. The admitter reads the chart's endpoint table so
+        // a cache created after the join can still be picked up on a repeat
+        // bootstrap run.
+        ("GET", "/registry-endpoint") => match query_value(query, "site") {
+            Some(site) if valid_site_name(site) => match registry_endpoint(site).await {
+                Some((host, endpoint)) => HttpResponse::json(
+                    200,
+                    serde_json::json!({"site": site, "host": host, "endpoint": endpoint}),
+                ),
+                None => HttpResponse::json(
+                    404,
+                    serde_json::json!({"error": "no endpoint for site", "site": site}),
+                ),
+            },
+            _ => HttpResponse::json(400, serde_json::json!({"error": "bad site"})),
+        },
         _ => {
             let (Some(peers), Some(nodes)) = (
                 read_peers(config).await,
@@ -1184,17 +1284,21 @@ mod tests {
         assert!(candidate_for_source("192.0.2.99".parse().unwrap(), &peers, &nodes).is_none());
     }
 
-    /// A placement report carries four values that become command arguments:
+    /// A placement report carries five values that become command arguments:
     /// anything outside a field's own charset is refused, not quoted.
     #[test]
     fn a_placement_report_is_validated_before_it_reaches_a_command_line() {
-        let placement =
-            parse_placement("peer=worker-b&site=worker&iface=tun0&subnet=198.51.100.0/24").unwrap();
+        let placement = parse_placement(
+            "peer=worker-b&site=worker&physical=uata1&iface=tun0&subnet=198.51.100.0/24",
+        )
+        .unwrap();
         assert_eq!(placement.peer, "worker-b");
         assert_eq!(placement.site, "worker");
+        assert_eq!(placement.physical_site.as_deref(), Some("uata1"));
         assert_eq!(placement.iface, "tun0");
         assert_eq!(placement.subnet, "198.51.100.0/24");
         assert!(parse_placement("peer=a;b&site=w&iface=i&subnet=1.2.3.0/24").is_none());
+        assert!(parse_placement("peer=a&site=w&physical=a;b&iface=i&subnet=1.2.3.0/24").is_none());
         assert!(parse_placement("peer=a&site=w&iface=i").is_none());
         assert!(parse_placement("peer=a&site=w&iface=i&subnet=").is_none());
     }

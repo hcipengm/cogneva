@@ -2110,6 +2110,10 @@ clusterRegistry:
   # registries.yaml；留空则由 API server 分配，bootstrap 从本站 Service 读回后
   # 写进 mirror endpoint。
   cacheSites: {}
+  # A40 自发现控制器给新站分配 NodePort 的区间。键是字符串形式的闭区间；
+  # 控制器先看命名空间里已占用的 NodePort，再取区间内最小的空位。区间不写进
+  # values 的 cacheSites，也不按节点名分配：新站标签出现后同一套对象自动落地。
+  siteNodePortRange: "30510-30599"
   # 本站缓存 PVC 的 StorageClass。空字符串＝跟随集群默认 SC（单站路径保持原样）；
   # 多站 profile 给 lv-work，缓存卷因此与构建/评测的大写入同盘，不落根 LV。
   cacheStorageClass: ""
