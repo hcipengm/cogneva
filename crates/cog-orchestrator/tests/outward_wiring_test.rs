@@ -28,10 +28,21 @@ fn text(relative: &str) -> String {
 
 /// The chart sets the variable the loop reads — the same string, not a spelling
 /// that happens to look similar.
+///
+/// The env block for every application pod lives in one shared template now
+/// (`_app-pod.tpl`); the gateway deployment is where it has to *reach*. Reading
+/// the shared file alone would pass on a chart whose deployment stopped
+/// including it, so both halves are judged here.
 #[test]
 fn the_deployment_sets_the_variable_the_loop_reads() {
     let var = cog_orchestrator::outward::QUERIES_ENV;
-    let template = text("deploy/helm/cogneva/templates/gateway.yaml");
+    let template = text("deploy/helm/cogneva/templates/_app-pod.tpl");
+    let gateway = text("deploy/helm/cogneva/templates/gateway.yaml");
+    assert!(
+        gateway.contains("cogneva.appPodTemplate"),
+        "the gateway deployment no longer includes the shared pod template: every env \
+         the process reads (including {var}) stops reaching it"
+    );
     assert!(
         template.contains(&format!("- name: {var}")),
         "the outward loop reads {var}, and the chart never sets it: {template_file} \
@@ -51,15 +62,15 @@ fn the_switch_is_a_value_whose_default_is_off() {
          becomes work somebody is asked to do, so a deployment that has not asked for \
          this must not make the outbound calls"
     );
-    let template = text("deploy/helm/cogneva/templates/gateway.yaml");
+    let template = text("deploy/helm/cogneva/templates/_app-pod.tpl");
     assert!(
-        template.contains("{{- if .Values.outward.queries }}"),
+        template.contains("{{- if $.Values.outward.queries }}"),
         "the variable is set unconditionally, so an empty value still reaches the \
          process and the deployment cannot tell 'asked for nothing' from 'the switch \
          is wired'"
     );
     assert!(
-        template.contains(".Values.outward.queries | toJson"),
+        template.contains("$.Values.outward.queries | toJson"),
         "values are a YAML list and the process parses JSON: rendering the list with \
          anything but toJson hands the loop a string it cannot read, and the readings \
          would say 'configured and unparsable' for a configuration that looks right \

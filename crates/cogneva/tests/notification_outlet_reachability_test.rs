@@ -63,7 +63,7 @@ const ALERT_VALUES_PREFIX: &str = ".Values.alertmanager.";
 
 /// 跑告警桥的 Pod：主应用与进化 Pod（两处都发告警，各自的 env 要齐）。
 const ALERT_POD_TEMPLATES: [&str; 2] = [
-    "deploy/helm/cogneva/templates/gateway.yaml",
+    "deploy/helm/cogneva/templates/_app-pod.tpl",
     "deploy/helm/cogneva/templates/evolution.yaml",
 ];
 

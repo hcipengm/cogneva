@@ -75,16 +75,18 @@ fn assert_derived_from(values_path: &str, body: &str, file: &str) {
 #[test]
 fn the_report_target_follows_the_chart_instead_of_its_own_constant() {
     let port = gateway_value("internalPort");
-    let chart = read_repo("deploy/helm/cogneva/templates/gateway.yaml");
+    // 应用 Pod 的 env 块在共享模板里（`_app-pod.tpl`），这里判它；上一格已经判过
+    // gateway 部署确实 include 了这份模板，两处合起来才是「这个地址真的送到进程」。
+    let chart = read_repo("deploy/helm/cogneva/templates/_app-pod.tpl");
     let body = env_entry(
         &chart,
-        "deploy/helm/cogneva/templates/gateway.yaml",
+        "deploy/helm/cogneva/templates/_app-pod.tpl",
         "COGNEVA_PROCESS_REPORT_URL",
     );
     assert_derived_from(
         ".Values.gateway.internalPort",
         body,
-        "deploy/helm/cogneva/templates/gateway.yaml",
+        "deploy/helm/cogneva/templates/_app-pod.tpl",
     );
 
     let default = cogneva::process_report::DEFAULT_REPORT_URL;
