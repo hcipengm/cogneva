@@ -37,9 +37,14 @@ jobs:
           # single test runs (measured: exit 100 on three different jobs in one
           # afternoon). Retry the pair, then keep the failure visible if none of
           # the attempts works.
+          # Try the install first: the runner image usually carries the package
+          # index already, and `apt-get update` is the step that reaches the
+          # Azure mirror and fails. Only refresh the lists when the install
+          # cannot resolve the package.
           for attempt in 1 2 3; do
-            if sudo apt-get update -o Acquire::Retries=3 \
-              && sudo apt-get install -y protobuf-compiler; then
+            if sudo apt-get install -y protobuf-compiler \
+              || { sudo apt-get update -o Acquire::Retries=3 \
+                   && sudo apt-get install -y protobuf-compiler; }; then
               exit 0
             fi
             echo "apt attempt ${attempt} failed; retrying" >&2
@@ -119,9 +124,14 @@ jobs:
           # single test runs (measured: exit 100 on three different jobs in one
           # afternoon). Retry the pair, then keep the failure visible if none of
           # the attempts works.
+          # Try the install first: the runner image usually carries the package
+          # index already, and `apt-get update` is the step that reaches the
+          # Azure mirror and fails. Only refresh the lists when the install
+          # cannot resolve the package.
           for attempt in 1 2 3; do
-            if sudo apt-get update -o Acquire::Retries=3 \
-              && sudo apt-get install -y protobuf-compiler; then
+            if sudo apt-get install -y protobuf-compiler \
+              || { sudo apt-get update -o Acquire::Retries=3 \
+                   && sudo apt-get install -y protobuf-compiler; }; then
               exit 0
             fi
             echo "apt attempt ${attempt} failed; retrying" >&2
@@ -251,9 +261,14 @@ jobs:
           # single test runs (measured: exit 100 on three different jobs in one
           # afternoon). Retry the pair, then keep the failure visible if none of
           # the attempts works.
+          # Try the install first: the runner image usually carries the package
+          # index already, and `apt-get update` is the step that reaches the
+          # Azure mirror and fails. Only refresh the lists when the install
+          # cannot resolve the package.
           for attempt in 1 2 3; do
-            if sudo apt-get update -o Acquire::Retries=3 \
-              && sudo apt-get install -y protobuf-compiler; then
+            if sudo apt-get install -y protobuf-compiler \
+              || { sudo apt-get update -o Acquire::Retries=3 \
+                   && sudo apt-get install -y protobuf-compiler; }; then
               exit 0
             fi
             echo "apt attempt ${attempt} failed; retrying" >&2
@@ -317,9 +332,14 @@ jobs:
           # single test runs (measured: exit 100 on three different jobs in one
           # afternoon). Retry the pair, then keep the failure visible if none of
           # the attempts works.
+          # Try the install first: the runner image usually carries the package
+          # index already, and `apt-get update` is the step that reaches the
+          # Azure mirror and fails. Only refresh the lists when the install
+          # cannot resolve the package.
           for attempt in 1 2 3; do
-            if sudo apt-get update -o Acquire::Retries=3 \
-              && sudo apt-get install -y protobuf-compiler; then
+            if sudo apt-get install -y protobuf-compiler \
+              || { sudo apt-get update -o Acquire::Retries=3 \
+                   && sudo apt-get install -y protobuf-compiler; }; then
               exit 0
             fi
             echo "apt attempt ${attempt} failed; retrying" >&2
@@ -944,9 +964,14 @@ jobs:
           # single test runs (measured: exit 100 on three different jobs in one
           # afternoon). Retry the pair, then keep the failure visible if none of
           # the attempts works.
+          # Try the install first: the runner image usually carries the package
+          # index already, and `apt-get update` is the step that reaches the
+          # Azure mirror and fails. Only refresh the lists when the install
+          # cannot resolve the package.
           for attempt in 1 2 3; do
-            if sudo apt-get update -o Acquire::Retries=3 \
-              && sudo apt-get install -y protobuf-compiler; then
+            if sudo apt-get install -y protobuf-compiler \
+              || { sudo apt-get update -o Acquire::Retries=3 \
+                   && sudo apt-get install -y protobuf-compiler; }; then
               exit 0
             fi
             echo "apt attempt ${attempt} failed; retrying" >&2
@@ -1218,9 +1243,14 @@ jobs:
           # single test runs (measured: exit 100 on three different jobs in one
           # afternoon). Retry the pair, then keep the failure visible if none of
           # the attempts works.
+          # Try the install first: the runner image usually carries the package
+          # index already, and `apt-get update` is the step that reaches the
+          # Azure mirror and fails. Only refresh the lists when the install
+          # cannot resolve the package.
           for attempt in 1 2 3; do
-            if sudo apt-get update -o Acquire::Retries=3 \
-              && sudo apt-get install -y protobuf-compiler; then
+            if sudo apt-get install -y protobuf-compiler \
+              || { sudo apt-get update -o Acquire::Retries=3 \
+                   && sudo apt-get install -y protobuf-compiler; }; then
               exit 0
             fi
             echo "apt attempt ${attempt} failed; retrying" >&2
@@ -1277,9 +1307,14 @@ jobs:
           # single test runs (measured: exit 100 on three different jobs in one
           # afternoon). Retry the pair, then keep the failure visible if none of
           # the attempts works.
+          # Try the install first: the runner image usually carries the package
+          # index already, and `apt-get update` is the step that reaches the
+          # Azure mirror and fails. Only refresh the lists when the install
+          # cannot resolve the package.
           for attempt in 1 2 3; do
-            if sudo apt-get update -o Acquire::Retries=3 \
-              && sudo apt-get install -y protobuf-compiler; then
+            if sudo apt-get install -y protobuf-compiler \
+              || { sudo apt-get update -o Acquire::Retries=3 \
+                   && sudo apt-get install -y protobuf-compiler; }; then
               exit 0
             fi
             echo "apt attempt ${attempt} failed; retrying" >&2
