@@ -347,6 +347,23 @@ RULES = {
         "host image-store layout: the two extra stores this host runs",
         "templates/host-claim-store.yaml",
     ),
+    "hostDocuments.maxWriteBytes": fixed(
+        8388608,
+        "a per-operation bound: the largest document this deployment rewrites, the same number the "
+        "executor declares as its own default",
+        "templates/sandbox.yaml",
+    ),
+    "hostDocuments.maxReadBytes": fixed(
+        8388608,
+        "the read side of the same per-operation bound, kept separate because it limits bytes taken into "
+        "memory rather than bytes written down",
+        "templates/sandbox.yaml",
+    ),
+    "hostDocuments.maxPlanBytes": fixed(
+        8388608,
+        "a staged plan may not exceed one write: a plan larger than that could never be approved into one",
+        "templates/sandbox.yaml",
+    ),
     "edge.replicas": fixed(
         1,
         "one edge belongs to the worker site by decision: it is that site's local read and UI "
