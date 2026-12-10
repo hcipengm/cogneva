@@ -3306,6 +3306,8 @@ mod claim_concurrency_tests {
     /// 就是这条判据的「换输入 ⇒ 值跟着变」——把站点那一侧写成常量，这一拍不会动。
     #[tokio::test(start_paused = true)]
     async fn the_ordinary_lane_keeps_only_the_site_share_of_the_window() {
+        use cog_core::Observable;
+
         struct FixedPool(cog_core::LlmPoolStatus);
         #[async_trait]
         impl cog_core::LlmPoolStatusSource for FixedPool {
