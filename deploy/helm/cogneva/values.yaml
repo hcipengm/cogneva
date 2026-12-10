@@ -1993,14 +1993,6 @@ clusterRegistry:
   # why: measures how large it should be -- a derived value would have to read the port the registry bound,
   # why: and the process reports no such reading.
   port: 5000
-  # 读同命名空间里 registry 的 tag 列表时的秒级超时：对面在重启、首次安装读不到
-  # 时，这一趟不该挂住；读不到就保住本地 tag，少删一次不丢东西。
-  # tunable:
-  # why: A wait bound, not a size: the retention pass reads one in-cluster tag list and must not hang a
-  # why: whole round on a registry that is restarting. Five seconds outlasts a local read by an order of
-  # why: magnitude; longer only extends how long a broken registry stalls the pass.
-  # published: owner=deploy/helm/cogneva/templates/cluster-registry.yaml reason=fixed
-  writerTagTimeoutSeconds: 5
   # 节点上以 localhost:<nodePort> pull（containerd 对 localhost 默认 http 免 TLS），
   # 部署器拼的 COGNEVA_MAINLINE_DEPLOYER_LOCAL_REGISTRY 也读它。
   # tunable:
