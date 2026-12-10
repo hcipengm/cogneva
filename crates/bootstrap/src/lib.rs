@@ -455,7 +455,7 @@ pub fn parse_ipv4_interfaces(out: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
     for line in out.lines() {
         let mut parts = line.split_whitespace();
-        // `2: eno1np2    inet 192.168.31.34/24 brd ...`
+        // `2: eno1np2    inet 192.0.2.34/24 brd ...`
         let Some(_index) = parts.next() else { continue };
         let Some(iface) = parts.next() else { continue };
         let iface = iface.trim_end_matches(':').to_string();
@@ -1393,18 +1393,18 @@ mod tests {
     #[test]
     fn a_join_config_carries_the_network_the_node_was_declared_with() {
         let yaml = k3s_agent_config_yaml(
-            "https://10.126.126.1:6443",
+            "https://198.51.100.1:6443",
             "K10abc::server:def",
-            Some("192.168.31.34"),
+            Some("192.0.2.34"),
             Some("eno1np2"),
         );
-        assert!(yaml.contains("server: \"https://10.126.126.1:6443\""));
+        assert!(yaml.contains("server: \"https://198.51.100.1:6443\""));
         assert!(yaml.contains("token: \"K10abc::server:def\""));
-        assert!(yaml.contains("node-ip: \"192.168.31.34\""));
+        assert!(yaml.contains("node-ip: \"192.0.2.34\""));
         assert!(yaml.contains("flannel-iface: \"eno1np2\""));
         // Undeclared network: neither key is written, so the installer keeps
         // deciding the address instead of being handed an empty one.
-        let bare = k3s_agent_config_yaml("https://10.126.126.1:6443", "t", None, None);
+        let bare = k3s_agent_config_yaml("https://198.51.100.1:6443", "t", None, None);
         assert!(!bare.contains("node-ip"));
         assert!(!bare.contains("flannel-iface"));
         assert!(
@@ -1929,22 +1929,22 @@ mod tests {
         let out = "\
 1: lo    inet 127.0.0.1/8 scope host lo\n\
 2: eno1np2    inet 150.0.0.5/24 brd 150.0.0.255 scope global eno1np2\n\
-3: tun0    inet 10.126.126.1/24 scope global tun0\n";
+3: tun0    inet 198.51.100.1/24 scope global tun0\n";
         let interfaces = parse_ipv4_interfaces(out);
         assert_eq!(
             interfaces,
             vec![
                 ("lo".to_string(), "127.0.0.1/8".to_string()),
                 ("eno1np2".to_string(), "150.0.0.5/24".to_string()),
-                ("tun0".to_string(), "10.126.126.1/24".to_string()),
+                ("tun0".to_string(), "198.51.100.1/24".to_string()),
             ]
         );
         assert_eq!(
-            node_placement_annotations(&interfaces, "10.126.126.1", false),
+            node_placement_annotations(&interfaces, "198.51.100.1", false),
             Some((
                 "worker".to_string(),
                 "tun0".to_string(),
-                "10.126.126.0/24".to_string()
+                "198.51.100.0/24".to_string()
             ))
         );
         assert_eq!(

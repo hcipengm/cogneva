@@ -25,7 +25,7 @@ fake_kubectl() { # $1 dir, $2 body
   chmod +x "$1/kubectl"
 }
 # A four-node cluster answering `get nodes --no-headers`.
-fake_kubectl "${work}/live" 'printf "node1\nnode2\nnode3\ncogneva\n"'
+fake_kubectl "${work}/live" 'printf "host-a\nnode2\nnode3\ncogneva\n"'
 # No cluster: the command fails, so the shell pipeline still prints wc's zero.
 fake_kubectl "${work}/down" 'exit 1'
 
