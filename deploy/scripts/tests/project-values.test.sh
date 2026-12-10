@@ -84,4 +84,51 @@ print("ok   every fixed rule agrees with the file and follows its input")
 PY
 [ $? -eq 0 ] || fail=1
 
+# --- 读数叶：值只从导出里来，导出里没有就不生成 -------------
+python3 - "$script" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("pv", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+key = 'cogneva_test_metric{workload="x"}'
+m.RULES = dict(m.RULES)
+m.RULES["gateway.testReading"] = m.reading("cogneva_test_metric", 'workload="x"')
+
+m.READINGS = {key: 123}
+assert m.build_tree()["gateway"]["testReading"][0] == 123
+m.READINGS = {key: 124}
+assert m.build_tree()["gateway"]["testReading"][0] == 124, "换输入 ⇒ 值跟着变"
+m.READINGS = {}
+assert "testReading" not in m.build_tree().get("gateway", {}), "量不到时这个叶子不存在"
+PY
+if [ $? -eq 0 ]; then ok "a reading leaf follows its export and is absent without one"; else bad "reading leaf plumbing"; fi
+
+# --- 读数导出：值按 chart 的单位写，来源答不上就不写这一行 -----------
+python3 - "$script" "$root/deploy/scripts/project-values-readings.py" <<'PY'
+import importlib.util, sys
+
+def load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+proj = load(sys.argv[1], "pv")
+exp = load(sys.argv[2], "pvr")
+proj.RULES = dict(proj.RULES)
+proj.RULES["gateway.readingCpu"] = proj.reading("m_cpu", 'w="x"', "cpu")
+proj.RULES["gateway.readingMem"] = proj.reading("m_mem", 'w="x"', "memory")
+
+answers = {'m_cpu{w="x"}': 500, 'm_mem{w="x"}': 2 * 1024 ** 3}
+rows, missing = exp.build_rows(proj, answers.get)
+assert rows["gateway.readingCpu"] == "500m", rows
+assert rows["gateway.readingMem"] == "2Gi", rows
+assert not missing
+
+rows, missing = exp.build_rows(proj, lambda key: None)
+assert rows == {}, "量不到就不写这一行"
+assert sorted(missing) == ["gateway.readingCpu", "gateway.readingMem"]
+PY
+if [ $? -eq 0 ]; then ok "the readings export follows its source and writes no guess"; else bad "readings export"; fi
+
 exit "$fail"
