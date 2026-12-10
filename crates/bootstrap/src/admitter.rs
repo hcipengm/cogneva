@@ -21,6 +21,8 @@
 //! 等于把「谁已经在群里」这个判断丢掉，已有节点会被重复接纳。
 
 // file-axis: one-axis — 触发: `from_env` 读出的同一份配置；接纳端点与发现应答同一个进程、同生共死
+use cog_core::contract::net::CONTENT_TYPE_JSON;
+use cog_core::contract::observability::METRICS_PATH;
 use std::collections::HashSet;
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -211,12 +213,10 @@ pub struct HttpResponse {
 }
 
 impl HttpResponse {
-    const JSON_CONTENT_TYPE: &'static str = "application/json";
-
     fn json(status: u16, body: serde_json::Value) -> Self {
         Self {
             status,
-            content_type: Self::JSON_CONTENT_TYPE,
+            content_type: CONTENT_TYPE_JSON,
             body: body.to_string(),
         }
     }
@@ -371,10 +371,10 @@ const DEFAULT_KEY_MAX_AGE_SECS: u64 = 90 * 24 * 60 * 60;
 const PROMETHEUS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
 /// 序列名只在这一处拼写：metrics 应答与对着它写告警规则的人读的是同一份字面量。
-const METRIC_KEY_PRESENT: &str = "cogneva_easytier_key_present";
-const METRIC_KEY_AGE_SECONDS: &str = "cogneva_easytier_key_age_seconds";
-const METRIC_KEY_ROTATION_TS: &str = "cogneva_easytier_key_rotation_timestamp_seconds";
-const METRIC_KEY_OVERDUE: &str = "cogneva_easytier_key_overdue";
+pub const METRIC_KEY_PRESENT: &str = "cogneva_easytier_key_present";
+pub const METRIC_KEY_AGE_SECONDS: &str = "cogneva_easytier_key_age_seconds";
+pub const METRIC_KEY_ROTATION_TS: &str = "cogneva_easytier_key_rotation_timestamp_seconds";
+pub const METRIC_KEY_OVERDUE: &str = "cogneva_easytier_key_overdue";
 
 /// 轮换记录：最后轮换时刻 + 策略上限 + 可选备注。时刻以 unix 秒为正字，
 /// 记录文件可以写 `rotated_at_unix`（整数）或 `rotated_at`（RFC3339 字符串）。
@@ -737,7 +737,7 @@ async fn serve_connection(mut stream: tokio::net::TcpStream, config: &Config) {
             200,
             key_age_body(&key_age_status(config), config.key_max_age_seconds),
         ),
-        ("GET", "/metrics") => HttpResponse::text(
+        ("GET", METRICS_PATH) => HttpResponse::text(
             200,
             PROMETHEUS_CONTENT_TYPE,
             key_metrics_text(&key_age_status(config)),

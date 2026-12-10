@@ -31,6 +31,15 @@ metadata:
   labels:
     app.kubernetes.io/name: cogneva
     app.kubernetes.io/component: backup
+  annotations:
+    # The verdict table the coverage gate reads, carried on the object it
+    # governs: changing any verdict changes this hash, so the CronJob itself
+    # says which volumes this deployment deliberately does not carry. The hash
+    # keeps the object small while every leaf still takes part in the render.
+    cogneva.io/backup-coverage: {{ toYaml .Values.backup.coverage.notCarried | sha256sum | quote }}
+    # Which offsite restore leg is configured; the restore script reads the
+    # value from this declaration when the restic pull is implemented.
+    cogneva.io/backup-offsite-restore-from-restic: {{ .Values.backup.offsiteRestoreFromRestic | quote }}
 spec:
   schedule: {{ .Values.backup.schedule | quote }}
   timeZone: {{ .Values.backup.timeZone | quote }}
