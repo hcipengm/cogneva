@@ -798,7 +798,8 @@ async fn annotate_this_node() {
         warn!("读不到本机接口表，跳过站点注解");
         return;
     };
-    let interfaces = cogneva_bootstrap::parse_ipv4_interfaces(&String::from_utf8_lossy(&out.stdout));
+    let interfaces =
+        cogneva_bootstrap::parse_ipv4_interfaces(&String::from_utf8_lossy(&out.stdout));
     let Some((site, iface, subnet)) =
         cogneva_bootstrap::node_placement_annotations(&interfaces, ip, control_plane)
     else {
