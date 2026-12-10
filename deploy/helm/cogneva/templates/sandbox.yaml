@@ -23,6 +23,11 @@ metadata:
     # `spec.replicas`。下面那个数是安装时的种子，第一拍之后由队回答——执行器扩的是
     # 容量，不是失败域，所以拓扑那条律不适用。
     cogneva.io/replica-policy: queue
+    # 每个有就绪节点的站至少一副副本。这条下限是结构性的（与 HPA 的 min 同类）：
+    # 队列只回答「多少工作在等」，一个空闲的 worker 站上没有任何副本就等于这个站
+    # 没有弹性容量，而验收要求 worker 至少承接一个容量单位。队列需求在这条下限
+    # 之上继续涨。
+    cogneva.io/site-floor: one-per-site
 spec:
   replicas: {{ .Values.sandboxExecutor.replicas }}
   # 序号是身份：同一个序号的 Pod 重建后拿到同一块卷，那块卷上「哪棵树属于哪个
@@ -51,6 +56,17 @@ spec:
         app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
     spec:
       {{- include "cogneva.placement" (dict "root" $ "class" "stateless") | nindent 6 }}
+      # 副本按站摊开：下限让每个站至少一副，副本数涨上来后调度器按站点标签把它
+      # 们分到不同站，而不是全堆在 server 站。maxSkew 1 是「差一副以内」；
+      # ScheduleAnyway 让没有第二站的集群照常调度，不把单站部署卡成 Pending。
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: cogneva.site
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: cogneva
+              app.kubernetes.io/component: sandbox-executor
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
