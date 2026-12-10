@@ -969,7 +969,7 @@ mod tests {
     #[test]
     fn a_peer_file_line_carries_an_identity_and_its_addresses() {
         let peers = parse_peers(
-            "# comment\nnode1 192.0.2.34,198.51.100.34\nbad-line-without-address\nnode2 [fd00::2]:6443\n",
+            "# comment\nhost-a 192.0.2.34,198.51.100.34\nbad-line-without-address\nhost-b [fd00::2]:6443\n",
         );
         assert_eq!(peers.len(), 2);
         assert_eq!(peers[0].id, "host-a");
