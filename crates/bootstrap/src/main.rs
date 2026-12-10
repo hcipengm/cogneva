@@ -904,6 +904,44 @@ async fn join_cluster() -> Result<()> {
         std::fs::write("/etc/rancher/k3s/registries.yaml", k3s_registries_yaml())?;
         info!("已写 docker.io 镜像站配置 → /etc/rancher/k3s/registries.yaml");
     }
+    // A site with its own pull-through cache keeps the image host the manifests
+    // name and points containerd at the cache for it. Both halves come from the
+    // install face (the chart knows the host and the cache's NodePort); a node
+    // whose site has no cache runs without them and pulls from the writer.
+    if let (Ok(host), Ok(endpoint)) = (
+        std::env::var("COGNEVA_REGISTRY_MIRROR_HOST"),
+        std::env::var("COGNEVA_REGISTRY_MIRROR_ENDPOINT"),
+    ) {
+        const PATH: &str = "/etc/rancher/k3s/registries.yaml";
+        // An absent file is the ordinary no-mirrors case (the block above only
+        // writes one when a CN mirror is in play); any other read error is a
+        // fact the operator has to see, not a reason to pretend the file was
+        // empty and overwrite whatever it holds.
+        let existing = match std::fs::read_to_string(PATH) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+            Err(error) => {
+                warn!(
+                    path = PATH,
+                    %error,
+                    "registries.yaml 读不出来，未改；镜像仍走原 host"
+                );
+                None
+            }
+        };
+        if let Some(existing) = existing {
+            match cogneva_bootstrap::merge_registry_mirror(&existing, &host, &endpoint) {
+                Some(merged) => {
+                    std::fs::write(PATH, merged)?;
+                    info!(host, endpoint, "registries.yaml 已指向本站缓存");
+                }
+                None => warn!(
+                    path = PATH,
+                    "registries.yaml 读不懂，未改；镜像仍走原 host（不是覆盖一份看不见的清单）"
+                ),
+            }
+        }
+    }
 
     // The agent's version must match the server's. Join has no kubectl to ask
     // the server, so the caller passes it when it knows it; without it the

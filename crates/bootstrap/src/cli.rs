@@ -103,6 +103,8 @@ profile 没有可 apply 的对象，这时它以非零退出，而不是报一�
     COGNEVA_CLUSTER_DISTRO           集群供给方式：k3s（默认）| kubespray
     COGNEVA_NODES                    节点清单（kubespray 通道）
     COGNEVA_IMAGE_REGISTRY           运行时镜像来源 registry 覆盖
+    COGNEVA_REGISTRY_MIRROR_HOST     节点 registries.yaml 里要改写的镜像 host（如 localhost:30500）
+    COGNEVA_REGISTRY_MIRROR_ENDPOINT 该 host 在本站的 endpoint（如 http://localhost:30510）
     COGNEVA_IMAGE_URL                运行时镜像包下载地址覆盖
     COGNEVA_REPO_ROOT                部署资产所在目录（缺省用二进制内嵌资产解包）
     COGNEVA_INTENT_CONFIG            intent_config.yaml 输出路径
@@ -234,6 +236,8 @@ mod tests {
             "COGNEVA_CLUSTER_DISTRO",
             "COGNEVA_NODES",
             "COGNEVA_IMAGE_REGISTRY",
+            "COGNEVA_REGISTRY_MIRROR_HOST",
+            "COGNEVA_REGISTRY_MIRROR_ENDPOINT",
             "COGNEVA_IMAGE_URL",
             "COGNEVA_REPO_ROOT",
             "COGNEVA_GOVERNANCE_PROFILE",
