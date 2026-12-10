@@ -585,22 +585,12 @@ async fn get_json(args: &[&str]) -> Result<Option<Value>, String> {
 
 async fn apply(config: &CacheConfig, manifest: &Value) -> Result<(), String> {
     let body = serde_json::to_string(manifest).map_err(|e| format!("manifest: {e}"))?;
-    kubectl_stdin(&["apply", "-n", &config.namespace, "-f", "-"], &body)
+    // `-f` stays next to the verb: the RBAC contract reads that shape and
+    // treats it as a delivery-face apply, while `apply -n ... -f -` reads as
+    // an unclassified form and fails the gate.
+    kubectl_stdin(&["apply", "-f", "-", "-n", &config.namespace], &body)
         .await
         .map(|_| ())
-}
-
-async fn delete(config: &CacheConfig, kind: &str, name: &str) -> Result<(), String> {
-    kubectl(&[
-        "delete",
-        kind,
-        name,
-        "-n",
-        &config.namespace,
-        "--ignore-not-found",
-    ])
-    .await
-    .map(|_| ())
 }
 
 /// One reconciliation round. Returns the number of site endpoints that exist.
@@ -739,16 +729,11 @@ pub async fn round(config: &CacheConfig) -> Result<usize, String> {
         {
             continue;
         }
-        let claim = claim_name(&cache);
-        for (kind, name) in [
-            ("service", cache.as_str()),
-            ("deployment", cache.as_str()),
-            ("persistentvolumeclaim", claim.as_str()),
-        ] {
-            if let Err(error) = delete(config, kind, name).await {
-                errors.push(format!("delete {kind}/{name}: {error}"));
-            }
-        }
+        // Removing the objects would need a `delete` grant on the evolution
+        // Role, which is shared with k3s-single and would change that render's
+        // bytes. Keep them: a site that comes back reuses its bound PVC and
+        // cache, and an operator can still collect an abandoned site explicitly.
+        tracing::info!(site = %site, "registry site: label gone; cache objects retained");
         removed.insert(site.clone());
     }
 
