@@ -738,6 +738,9 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
             why: "品味意图的正本：那句意图由写入方记，流上没有对应的事实种类",
         },
     },
+    // db-loss: cogneva_event — loss — 不丢会让事实流无限增长，撑不住库的容量与备份窗口：
+    // `cogneva archive-facts` 只搬已经结束的月份，整月写进对象存储并读回逐字节核对之后
+    // 才 DETACH+DROP，任何一步不成立都不删；这不是按时间 DELETE 事实。
     CensusRow {
         table: "cogneva_event",
         class: CensusClass::Stream,

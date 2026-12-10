@@ -1058,16 +1058,6 @@ fn landing_trailers(log: &str) -> HashMap<String, String> {
     landed
 }
 
-/// Which landing delivered each change, with "could not read the graph" kept
-/// apart from "there is nothing to carry".
-///
-/// The only edge from a landing to a change is the task row. Folded, a failed
-/// read answers "no task carried it", which is the same answer a change no task
-/// names would get -- so every row a task carried keeps reading as never
-/// delivered, stays owed, and is handed over a second time. `None` is that
-/// unread graph; the stamp says how many rows it could not answer for.
-///
-/// A deployment with no goal path is `Some` of the empty map and not `None`:
 /// How long the oldest of these landings has been waiting to run.
 ///
 /// `None` when nothing is waiting: an empty set has no oldest, and a zero would
@@ -1083,6 +1073,16 @@ fn oldest_landing_age(now_unix: i64, landing_times: impl IntoIterator<Item = i64
         .max()
 }
 
+/// Which landing delivered each change, with "could not read the graph" kept
+/// apart from "there is nothing to carry".
+///
+/// The only edge from a landing to a change is the task row. Folded, a failed
+/// read answers "no task carried it", which is the same answer a change no task
+/// names would get -- so every row a task carried keeps reading as never
+/// delivered, stays owed, and is handed over a second time. `None` is that
+/// unread graph; the stamp says how many rows it could not answer for.
+///
+/// A deployment with no goal path is `Some` of the empty map and not `None`:
 /// with nothing to hand anything over, no task exists, and that is a reading
 /// rather than a failure to read.
 async fn deliveries_by_change(
@@ -1105,6 +1105,31 @@ async fn deliveries_by_change(
     }
 }
 
+/// Start the loop. Not started when there is no ledger store (see the module
+/// header).
+///
+/// `orchestrator` is the goal path the pending set is handed to. It is optional
+/// for the same reason the lease role is: a process that cannot submit a goal
+/// still keeps an account, and refusing to run the loop at all would trade a
+/// missing driver for a missing ledger. Where it is absent the pass says so
+/// once, by name, rather than skipping the handover silently.
+///
+/// `principles` is the account the third intake reads. Also optional, and for
+/// the same reason: a deployment that publishes no principle ledger has no
+/// unpaid principles to read, which is different from having some and not
+/// looking.
+///
+/// `live_revision` is the second face of "is it done": a source that can read
+/// which revision the workloads are running, published by the component whose
+/// client and grants reach the cluster. Optional like the others, and the loop
+/// says which it is at start-up rather than measuring landed rows against
+/// nothing and reporting that as nothing being out of effect.
+///
+/// One parameter per collaborator the process may or may not publish, so the
+/// list grows with the number of source accounts rather than with anything this
+/// loop decides; grouping them into a struct would only move the same list to a
+/// type that exists to hold it.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_change_ledger_loop(
     store: Arc<dyn ChangeLedgerStore>,
     role: Option<Arc<dyn OwnerLeaseBroker>>,
@@ -3594,12 +3619,6 @@ async fn live_revision_pass_with_cells(
     }
 }
 
-/// How long the oldest of these landings has been waiting to run.
-///
-/// `None` when nothing is waiting: an empty set has no oldest, and a zero would
-/// read as "a landing arrived this second", which is a different fact from a
-/// line that is fully shipped. A landing stamped after `now` -- a clock that
-
 /// Stamp the revision that delivered each owed row, ahead of the measurement.
 ///
 /// The hand-over's own delivery write is kept below because it also carries the
@@ -3911,6 +3930,9 @@ impl DispatchReadout {
 /// record the row is: the pass already happened, and a loop that gave up the
 /// handover because the reading face was closed would trade the working half for
 /// the recorded half.
+// One cell of the account's reading per parameter: the counts come from
+// different sources and a struct would only move the same list elsewhere.
+#[allow(clippy::too_many_arguments)]
 async fn publish_account_cells(
     metrics: Option<&Arc<dyn MetricsBackend>>,
     pending: Option<u64>,
@@ -4866,23 +4888,6 @@ mod tests {
         }
     }
 
-    /// A row under work filed for a project says which change it owes; saying
-    /// nothing is not the same answer as owing nothing.
-    ///
-    /// The absence of a `change_identity` reads the same whichever way it came
-    /// about, so the row has to carry the third answer explicitly or the two
-    /// get confused with each other: work that lost its hand-over would be
-    /// read as work that never had one, and a row that genuinely belongs to no
-    /// change would be chased as a missing binding forever.
-
-    /// Work hung under a project the account hands changes over into must answer
-    /// the question, and the project's anchor is the one row that legitimately
-    /// does not.
-    ///
-    /// The anchor is where work hangs, not work: nothing reads it as a change
-    /// and nothing runs it, so asking it which change it owes would count every
-    /// project by its own anchor.
-
     /// A retirement that says another account answered it holds only while that
     /// account carries a gate.
     ///
@@ -5146,165 +5151,6 @@ mod tests {
              oldest measurement 2025-10-09T08:53:20+00:00"
         );
     }
-
-    /// The id has to be a function of the identity and of nothing else: this loop
-    /// re-reads the same outstanding set every period, and an id that moved
-    /// between passes would file the same change again on every one of them.
-
-    /// Two changes in the same part of the tree are two tasks of one project,
-    /// not two projects.
-    ///
-    /// This is the whole difference between a listing that can be summed and a
-    /// listing of one-row entries: the goal path mints an id per submission
-    /// when the task carries none, and this loop submits one task at a time, so
-    /// a task that leaves the loop without a goal lands as its own project. The
-    /// assertions are on the pairing -- same scope shares, different scope does
-    /// not, and the trailing slash is not a second directory -- rather than on
-    /// the literal id, because what has to hold is the grouping.
-
-    /// A project with no root is a group replanning cannot hang work on, and a
-    /// project with two roots is refused rather than guessed at -- so a
-    /// dispatched change must not be a root of its own project.
-    ///
-    /// Measured on 2026-10-29: 223 dispatched rows across 35 projects, every one
-    /// of them a root, six projects already holding two or more. Those six read
-    /// as projects replanning declines to touch, which is the same finding as a
-    /// project with no work in it from the outside.
-
-    /// However many changes one part of the tree holds, they name one anchor: a
-    /// second anchor would be the second root that gets the whole project
-    /// refused, and the id has to be stable for the batch to stay idempotent.
-
-    /// A project written before the anchor existed holds one root per change,
-    /// and replanning refuses a group with two roots rather than guessing. The
-    /// hand-over cannot fix a project it never touches again -- a project whose
-    /// changes have all finished is never handed anything -- so the settle pass
-    /// writes the anchor and hangs the strays under it.
-
-    /// The settle must be free when the graph is already in shape, or every
-    /// start would rewrite a project that never needed it -- and one root is a
-    /// shape: a project holding a single change is a project replanning can
-    /// hang work on.
-
-    /// A change handed over before the criterion existed carries none, and a
-    /// change that has stopped being owed is never handed over again -- so the
-    /// settle pass writes it. Measured on 2026-10-30: 2328 dispatched rows, none
-    /// of them carrying a criterion, which is the largest block of work the
-    /// project views draw with no answer to "is it finished".
-    ///
-    /// The scope is pinned too: this pass writes criteria on changes, and a row
-    /// of another kind is not one -- a blanket "fill every row" would rewrite
-    /// work whose "done" is somebody else's to define.
-
-    /// One settle writes a batch and reports the rest on `remaining`, so the
-    /// loop can come back instead of holding the pool against a burst of
-    /// thousands of writes.
-
-    /// 结算读不到图，不是「已经补完了」。
-    ///
-    /// 这一趟的进度只看 `remaining`：折叠读回一份空图，`remaining` 就是 0，
-    /// 调用方据此把 `parents_settled` 立起来，这一趟回填此后一辈子不再跑。所以
-    /// 读不到要有自己的答案（`None`），调用方见到它就不立这一格。
-
-    /// 回填普通行时读不到那一行，不是「这行不在了」：它留到下一拍。
-    ///
-    /// 当作行没了就会 `continue`，`remaining` 停在 0 —— 这一趟于是宣布自己补完了，
-    /// 而那一行的判据此后没人再写。
-
-    /// A dispatched change declares a rank below the one a task lands on by
-    /// default, and the rest of the row is unchanged by that.
-    ///
-    /// The rank is what admission reads, so this is the whole difference between
-    /// a customer's goal waiting behind a thousand housekeeping rows and not: the
-    /// loop states its own rank instead of leaving it at the default the graph
-    /// fills in. Asserting the payload too keeps the extraction honest -- moving
-    /// the construction into its own function must not quietly drop the marker
-    /// the change-generation path is routed on.
-
-    /// 一个派出项目说得出自己属于哪一面，而它的变更行不带面。
-    ///
-    /// 面写在锚点上，是因为分解器与归属读数都从目标那一行取：这条目标分解不了时，
-    /// 判退行带着的就是这一格；空着，那一行只能读成 `no_face`，谁也说不清该谁动
-    /// ——2026-11-03 实测的两条正 firing 里有一条就是这么来的。
-    ///
-    /// 变更行不带面是**故意的**：带上面它就成了某个面的活，而人员那一路会把该面
-    /// 所有没主的行绑到那个面上的人，等于把这几千条共享队列里的行交到一个人手上。
-    /// 所以这一格钉两头，缺一头都是错。
-
-    /// A stated band lifts the handover by exactly the band's own rank, so the
-    /// order the pass hands rows over in survives into the graph that decides
-    /// what runs next.
-    ///
-    /// Asserted as a ladder rather than as four literals: what has to hold is
-    /// that the rank rises with the band, that the least urgent stated band is
-    /// still above every unstated row, and that a row nobody prioritised keeps
-    /// the floor the previous rule established. Pinning the numbers would pass
-    /// for a mapping that is ordered and wrong about the floor.
-
-    /// A change holding the line is filed at P0 whatever its documents said.
-    ///
-    /// The rank is the account's own measured answer, not a document's claim:
-    /// a commit delivered this change and the tree has not confirmed it, so
-    /// everything else measured at that revision stands on it. The pass takes
-    /// it first, and filing the handover at the band its documents stated
-    /// would undo that ordering one step later -- which is exactly the fault
-    /// the band lift was added to fix.
-
-    /// Generation 0 is the identity alone -- the id every handover carried before
-    /// generations existed -- so a change dispatched earlier is still found under
-    /// its own id and read as in flight rather than filed a second time. A re-arm
-    /// is the one thing that moves it, and it has to move it, or the goal path
-    /// would take the repeated id for the handover already under way.
-
-    /// A reader that wants every id under which one change was worked has to be
-    /// handed the whole closed set by the crate that owns the rule. Two things
-    /// go wrong otherwise: a caller that recomputes them is a second copy of the
-    /// hash rule, and a caller that stops at generation 0 reports the tokens of
-    /// a re-armed change as its first attempt's alone -- an undercount that
-    /// reads exactly like a cheap change.
-
-    /// Two identities that render the same string must not share an id. The
-    /// flattened form separates its parts with the same character a literal is
-    /// full of, so a split of `a:b:c` is two changes by what they name and one
-    /// string by how they read -- and an id read off that string would hand over
-    /// whichever of them came second and leave the other owed forever.
-
-    /// The derivation is the edge between a ledger row and the product of its
-    /// handover: the graph's task table is pruned and cleared per workspace, so a
-    /// reader cannot join to it, but a ledger row is kept, and its identity fixes
-    /// the id of every handover it ever made. Recomputing the id and matching it
-    /// as a prefix against the event stream is how the product is found again --
-    /// which only works while this function still produces the id the graph was
-    /// actually given. The pairs below were read off the live platform; if this
-    /// function ever changes, those readers stop finding their rows and this goes
-    /// red first, so the change has to be a migration rather than a quiet edit.
-
-    /// A re-arm is a different row in the graph under a different id, and the
-    /// ledger fixes that id too -- so a reader looking for the product has to
-    /// reach the generation the change actually died on, not only the first.
-
-    /// The two verdicts a finished task can carry are opposites, and the row the
-    /// graph holds does not say which without being read. An environment refusal
-    /// leaves the change owed; the change's own failure does not.
-
-    /// The re-arm budget is read from the executor's own matrix rather than
-    /// written here: a literal would keep the two in step only until somebody
-    /// changed the declared budget. The executor's *effective* budget for these
-    /// failures is zero, and acting on that difference is what this module is.
-
-    /// The goal is the change's own words. A title is a reading's restatement of
-    /// what is wanted; the identity is only where to look, so it is the fallback
-    /// and not the first choice.
-
-    /// What was left out is on the line, by the reason it was left out.
-    /// Otherwise a ledger whose whole outstanding set is unmeasurable reads
-    /// exactly like one with nothing owed.
-
-    /// A `pending` row the pass could not settle is not handed over. It carries
-    /// the state work is handed over in -- an unsettled look moves no state, so
-    /// the row keeps whatever a document gave it -- and handing it over anyway
-    /// would put a task on the goal path that no artifact can ever close, for a
-    /// change the tree may already hold.
 
     /// A principle ledger row, with only the columns this intake reads set.
     fn principle_row(
@@ -6080,34 +5926,6 @@ mod tests {
             assert!(!lane.is_empty());
         }
     }
-
-    /// A snapshot saying no upstream can serve stops the pass, and the bound it
-    /// stops until is the earliest one the evidence supports -- here the instant
-    /// the upstream itself stated, which is sooner than our next probe would be.
-
-    /// With no instant stated, the only bound is our own probe cadence, and one
-    /// observation window is added to it: the pass may not resume at a probe it
-    /// has not yet seen the result of.
-
-    /// An unavailable pool with no bound in the future is a pause with no known
-    /// end, which is a state of its own -- not "resume now". Reading it as an
-    /// imminent recovery is exactly the reading a spent weekly quota produces.
-    ///
-    /// The stated instant is already past and no probe cadence is on record, so
-    /// nothing lies ahead: the contract's own function answers `None` and the
-    /// pass records no instant rather than inventing one.
-
-    /// A healthy pool dispatches, and the reading says the pass knew it could.
-
-    /// No snapshot is not a healthy pool: the pass proceeds -- a missing observer
-    /// must not become a driver -- but the reading keeps "dispatched blind" apart
-    /// from "dispatched behind a healthy pool".
-
-    /// The verdict carries the window only when one was measured, so "not paced"
-    /// and "a window measured to allow nothing" stay two readings.
-
-    /// The batch is what the remaining allowance pays for, never more than the
-    /// tick's ceiling, and never zero for a window nobody measured.
 
     // ── The pass's own arithmetic, driven end to end ──
     //
@@ -8018,92 +7836,6 @@ mod tests {
         }
     }
 
-    /// 没有开着的一轮：开一轮，批次就是这一刻可下发的那些。
-
-    /// 开着一轮时只发那一轮的：**这一条在没有钉批时是红的**——那版会把两条都发出去。
-
-    /// 一条都不欠了：关轮，再按这一刻欠着的开新的一轮。只钉不关会把循环钉死。
-
-    /// 读不到批次就这一拍不下发：退回「没有钉住」等于把这道判据静默关掉。
-
-    /// A pass says out loud how much work under a hand-over project never
-    /// answered which change it owes, and counts it without closing it.
-    ///
-    /// The row and the break look the same from the account's side: neither has
-    /// an identity. Counting is what tells the two apart -- a pass that stayed
-    /// silent let a decomposition lose its binding and nothing said so, and the
-    /// rows would keep being read as work that was never owed a change.
-
-    /// A settled account is not a reason to interrupt a run, and not a verdict
-    /// about a row the account has no opinion of.
-    ///
-    /// A running row may be writing the diff that lands next, so cancelling it
-    /// would discard the work in flight. A row whose identity the account does
-    /// not hold at all says nothing about whether the change is owed -- it is
-    /// counted and asked again rather than closed on a silence.
-
-    /// One hand-over carries every row it was given, and its goal names them
-    /// all.
-    ///
-    /// The two halves fail differently, which is why both are pinned. A payload
-    /// that named only the first row leaves the rest looking un-handed-over, and
-    /// the next pass files them again -- the batch would cost one task and be
-    /// paid for as many. A goal that described only the first row produces a
-    /// change that settles only the first: the batch lands one row of five and
-    /// the other four come back on the next pass, so every pass pays the whole
-    /// batch's price for a fifth of its work.
-
-    /// A hand-over of one row says exactly what it always said.
-    ///
-    /// Batching must not change the price of a single row's goal: every reading
-    /// of what a goal is worth was taken against that sentence, and a batch of
-    /// one that reworded it would move all of them for a reason that has nothing
-    /// to do with the goal.
-
-    /// A batch takes rows of one project up to the cap the deployment states,
-    /// and refuses a row of another project whatever room is left.
-    ///
-    /// Both refusals are the difference between one task and two wrong ones: a
-    /// batch past the cap comes back truncated and loses everything in it, and a
-    /// batch holding two projects files one project's work under another's
-    /// anchor. The cap is a parameter here rather than the constant, because
-    /// what a deployment states is exactly what has to be honoured.
-
-    /// The batch size a deployment states is read, and a value that cannot mean
-    /// a batch is refused with a reason rather than quietly replaced.
-
-    /// A batch the account has not fully settled stays open.
-    ///
-    /// This is the whole of the batching contract: what closes a hand-over is
-    /// every change it carried. A sweep that closed the task on its first row
-    /// would retire the queue's record of four changes that nobody settled --
-    /// exactly the state the sweep exists to prevent, arrived at from the other
-    /// side.
-
-    /// The generation a row's handover goes out under, read off the graph
-    /// without submitting anything: nothing held is generation zero, an
-    /// environment refusal moves it on, a hand-over this loop closed because the
-    /// account had settled the change moves it on as well (it never ran, so it is
-    /// not the change's answer), and anything else the graph holds is the row's
-    /// answer rather than a reason to file it again.
-
-    /// The delivery is stamped for a row that is still owed, from the commit
-    /// log alone -- and it is stamped *before* the measurement can settle the
-    /// row, which is the only order that catches a change whose diff and whose
-    /// check arrive in the same revision.
-    ///
-    /// Written as the two steps the pass runs rather than through the loop:
-    /// the loop's timer is virtual in this harness and the tree read is a real
-    /// subprocess, so a paused clock makes every look time out before it can
-    /// settle anything. What this pins is the pair, in order; the loop body
-    /// calls them in this same order and says why.
-
-    /// 读不到任务图时，一条都盖不了：任务行是落库与变更之间唯一的一条边，
-    /// 图没读到，这些欠账就记成「没量出来」，不记成「没交付」。
-    ///
-    /// 折叠读在这里的代价是它们永远读作「从没交付」：留在欠账集里，下一趟
-    /// 再被交出去一次，而库里其实已经有一笔跑完的活。
-
     /// 那一次读本身：读失败交 `None`，没有目标通路交 `Some(空)`。
     ///
     /// 两件事在折叠读里是一个答案，而这一个答案让被批次带过的每条欠账都读成
@@ -8125,72 +7857,6 @@ mod tests {
             "读不到图不能答成「一条任务都没有」"
         );
     }
-
-    // ── Getting back to what a handover produced ──
-
-    /// The id a change's handovers carry, and the one a re-arm moves.
-    ///
-    /// Read before anything is built on it, because everything is: the reader
-    /// below, and the graph's own answer about a change, both ask for the id of a
-    /// generation out of the identity alone. Generation zero is asserted to be
-    /// the bare prefix and not a prefix with a zero in it -- the ids handed out
-    /// before generations existed are the ones already in the stream, and a
-    /// reader that recomputed them differently would find nothing and call it a
-    /// product that was never kept.
-
-    /// The change's product is found from the identity, and what it produced is
-    /// what comes back.
-    ///
-    /// The id is recomputed from the identity and the events are read back
-    /// through it, with nothing stored to connect the two -- which is the whole
-    /// of what the identity edge is for. The diff comes back verbatim: a reader
-    /// that only counted the artifact would leave "it can be retrieved" and "the
-    /// count went up" as the same assertion, and they are not.
-
-    /// A handover that ran and recorded nothing is not a handover that is gone,
-    /// and the reading keeps the two apart.
-    ///
-    /// This is the shape production is in: the dispatched changes write their
-    /// iterations and their generation's artifacts come back empty, because the
-    /// pool refuses every one of them before the generator runs. Read as one
-    /// number, that is the same zero as a change nothing was ever handed to --
-    /// and a reader of the account would be told a product was lost.
-
-    /// The other segment's shape is read too, and the reading says which one it
-    /// came from.
-    ///
-    /// A run that goes through the roundtable records its deliverable per round
-    /// rather than once, and a reader that knew only the plan-generation path
-    /// would answer "produced nothing" about it. Which path it was found at is
-    /// part of the answer rather than a detail: it is how a reader tells which
-    /// segment of the run produced the change.
-
-    /// A deliverable the run recorded after more events than one page holds is
-    /// still found.
-    ///
-    /// Measured against the live stream before it was written: the longest task
-    /// holds 146 events and one of the deliverable-carrying events is the last of
-    /// them, so a reader that read one page and stopped would answer "produced
-    /// nothing" about the runs that took the longest -- the ones most likely to
-    /// have produced something.
-
-    /// Every count the pass holds is a cell a reader can name, and the cells
-    /// carry the numbers the row carries.
-    ///
-    /// One publish per readout, and the readout is the whole label set: the
-    /// reason is a family of its own, and what this pins is that the counts did
-    /// not take a label that moves. A count that carries the tick's reason is a
-    /// count whose series changes identity whenever the reason does, and every
-    /// identity the pass leaves behind is served for ever -- so the assertion
-    /// below is the one that caught the old shape being unreadable, in the
-    /// direction that matters: the frozen cell was the larger of the two and the
-    /// reader's `max` believed it.
-    ///
-    /// Both enumerations are published here because one metric carries both: the
-    /// pass's own counts and what the handovers had left when it read them. The
-    /// set asserted below is therefore their union, which is also what the panel
-    /// selects over -- a cell written under this name and left out of both
-    /// enumerations would be a series with no reader that nothing counts.
 
     /// Every face carries its undecided count, on every pass, at zero when it
     /// has none.
@@ -8312,16 +7978,6 @@ mod tests {
             "an unreadable census publishes no cells, not zero ones"
         );
     }
-
-    /// A pass that could not count the account publishes no band cell and no
-    /// state cell, rather than publishing zeros.
-    ///
-    /// A zero is not a neutral placeholder here: `owed_p0 = 0` says the urgent
-    /// work is done, and `state_pending = 0` says the account owes nothing;
-    /// either is an answer a reader will act on. A skipped cell leaves the
-    /// previous tick's count standing, and every write carries its own stamp, so
-    /// "how old is this number" is readable. The pass says it could not count in
-    /// its own log line.
 
     /// A pass that could not count the account publishes no band cell and no
     /// state cell, rather than publishing zeros.
