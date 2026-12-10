@@ -23,6 +23,8 @@ use std::time::Duration;
 
 use anyhow::{bail, Result};
 
+use crate::admitter::{NODE_APPEARANCE_ATTEMPTS, NODE_WAIT_INTERVAL};
+
 /// 发现协议在 LAN 内的问答端口。
 // cap: fixed — 这是发现协议自己的端口，客户端与 admitter 在同一处声明；不是容量界
 // keep: 两端必须读同一个数，写第二份就会一端问、另一端不听
@@ -66,12 +68,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 // wall: 等=rendezvous HTTP 应答 / 等不到=返回 None / 续跑=调用方下一轮重试
 const RENDEZVOUS_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// 一次 placement 上报的上限：admitter 收到后最多等一分钟让 Node 对象出现，
-/// 再写标签与注解；这里等的是那一分钟的答复，外加一个成交换的余量。
-// cap: bound — 由 admitter 自己的节点等待窗口（30 轮 × NODE_WAIT_INTERVAL = 60s）加一次网络往返钉住
-// keep: 窗口短于 admitter 的等待，就会把「节点还没注册」读成「placement 没写进去」
-// wall: 等=admitter 写完 placement 的应答 / 等不到=试下一个 peer / 续跑=join 已成功，下一轮发现会重报
-const PLACEMENT_REPLY_TIMEOUT: Duration = Duration::from_secs(75);
 
 /// 发现请求的字节。带上版本，答话方可以据此拒绝不认识的格式。
 // cap: fixed — 发现协议的报文格式
@@ -326,7 +322,8 @@ async fn peers_ask() -> Option<Vec<String>> {
 ///
 /// 引导器在读到任何部署配置之前就要发请求，`cog_net::build_client` 那份设置
 /// 在这里没有输入可读；因此这里自己构造一次，但只构造一次——每个请求各自带
-/// 自己的截止期（RENDEZVOUS_TIMEOUT / PROBE_TIMEOUT / PLACEMENT_REPLY_TIMEOUT），
+/// 自己的截止期（RENDEZVOUS_TIMEOUT / PROBE_TIMEOUT，placement 那趟按
+/// admitter 的节点等待窗口算出来），
 /// 连接池与代理的默认值在三个调用点之间不会各长一套。
 fn bootstrap_http_client() -> reqwest::Client {
     reqwest::Client::new()
@@ -556,7 +553,12 @@ pub async fn record_placement(server: &str, site: &str, iface: &str, subnet: &st
         let url = format!("http://{host}:{ADMISSION_PORT}/record-placement?{query}");
         let Ok(response) = client
             .get(&url)
-            .timeout(PLACEMENT_REPLY_TIMEOUT)
+            // The wait follows the protocol, not a chosen number: the admitter
+            // tries to write the placement for its own node-appearance window,
+            // and the reply can only arrive after that plus one round trip.
+            // A shorter deadline would read "the node has not registered yet"
+            // as "the placement was not written".
+            .timeout(NODE_WAIT_INTERVAL * NODE_APPEARANCE_ATTEMPTS + RENDEZVOUS_TIMEOUT)
             .send()
             .await
         else {

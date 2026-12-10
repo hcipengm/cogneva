@@ -53,7 +53,15 @@ const CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 // cap: fixed — 等待窗口（30 轮）与一次注册的典型延迟共同定；它不是可调容量
 // keep: 没有间隔时循环变成忙等，一次入群会把 admitter 的单线程占满
 // wall: 等=节点对象出现在 apiserver / 等不到=这一轮写失败，下一轮重试 / 续跑=每轮独立，窗口用完返回 false
-const NODE_WAIT_INTERVAL: Duration = Duration::from_secs(2);
+pub(crate) const NODE_WAIT_INTERVAL: Duration = Duration::from_secs(2);
+
+/// 节点等待窗口的轮数：两秒一轮，合起来约一分钟。
+///
+/// 报告在 agent 启动后立刻发出，节点注册跟在 agent 后面；一分钟覆盖一次
+/// 慢启动，再长只会让 join 那一侧等一个不会来的答复。
+// cap: fixed — 一分钟的等待窗口除以两秒一轮；两半一起构成协议的一条约定
+// keep: 轮数去掉后循环没有收尾，placement 上报会一直占着连接
+pub(crate) const NODE_APPEARANCE_ATTEMPTS: u32 = 30;
 
 /// 默认的 peer 清单落点：运维面把 easytier 的 peer 列表写成这个形状。
 ///
@@ -360,7 +368,7 @@ async fn apply_placement(placement: &Placement) -> bool {
         "kubectl label node {} cogneva.site={} --overwrite",
         placement.peer, placement.site
     );
-    for _ in 0..30 {
+    for _ in 0..NODE_APPEARANCE_ATTEMPTS {
         let annotated = tokio::process::Command::new("sh")
             .arg("-c")
             .arg(&annotate)
