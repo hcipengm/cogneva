@@ -373,10 +373,10 @@ const DEFAULT_KEY_MAX_AGE_SECS: u64 = 90 * 24 * 60 * 60;
 const PROMETHEUS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
 /// 序列名只在这一处拼写：metrics 应答与对着它写告警规则的人读的是同一份字面量。
-const METRIC_KEY_PRESENT: &str = "cogneva_easytier_key_present";
-const METRIC_KEY_AGE_SECONDS: &str = "cogneva_easytier_key_age_seconds";
-const METRIC_KEY_ROTATION_TS: &str = "cogneva_easytier_key_rotation_timestamp_seconds";
-const METRIC_KEY_OVERDUE: &str = "cogneva_easytier_key_overdue";
+pub const METRIC_KEY_PRESENT: &str = "cogneva_easytier_key_present";
+pub const METRIC_KEY_AGE_SECONDS: &str = "cogneva_easytier_key_age_seconds";
+pub const METRIC_KEY_ROTATION_TS: &str = "cogneva_easytier_key_rotation_timestamp_seconds";
+pub const METRIC_KEY_OVERDUE: &str = "cogneva_easytier_key_overdue";
 
 /// 轮换记录：最后轮换时刻 + 策略上限 + 可选备注。时刻以 unix 秒为正字，
 /// 记录文件可以写 `rotated_at_unix`（整数）或 `rotated_at`（RFC3339 字符串）。

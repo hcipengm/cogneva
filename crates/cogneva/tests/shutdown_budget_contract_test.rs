@@ -52,13 +52,26 @@ const STATIC_DEPLOYMENTS: &[(&str, &str)] = &[
 /// 而那样的 Pod 拿到的是脱清单默认值，正是本契约要防的那一格。
 #[test]
 fn every_workload_template_includes_the_shared_pod_spec() {
-    for deployment in ["templates/gateway.yaml", "templates/evolution.yaml"] {
+    // 进化 Pod 自带整段 spec（它不 include 共享模板），所以这里判的是它确实自己
+    // 带着那两格——两种形态各自成立，判据是「宽限与预算都到得了这个工作负载」。
+    for (deployment, own_spec) in [
+        ("templates/gateway.yaml", false),
+        ("templates/evolution.yaml", true),
+    ] {
         let path = repo_root().join("deploy/helm/cogneva").join(deployment);
         let text = read(&path);
-        assert!(
-            text.contains("cogneva.appPodTemplate"),
-            "{deployment} 不再 include 共享 Pod 模板：宽限期与排空预算都到不了这个工作负载"
-        );
+        if own_spec {
+            assert!(
+                text.contains("terminationGracePeriodSeconds")
+                    && text.contains("cogneva.drainBudgetEnv"),
+                "{deployment} 既不 include 共享模板，自己也没带宽限与预算：这个工作负载排空时会被 SIGKILL"
+            );
+        } else {
+            assert!(
+                text.contains("cogneva.appPodTemplate"),
+                "{deployment} 不再 include 共享 Pod 模板：宽限期与排空预算都到不了这个工作负载"
+            );
+        }
     }
 }
 
@@ -75,7 +88,7 @@ const WORKLOADS: &[(&str, &str, &str)] = &[
     (
         "cogneva-evolution",
         "41-deployment-cogneva-evolution.yaml",
-        "templates/_app-pod.tpl",
+        "templates/evolution.yaml",
     ),
 ];
 
@@ -160,11 +173,15 @@ fn the_teardown_margin_fits_inside_the_grace_period() {
 /// 每个跑 agent 回合的工作负载都从 values 取宽限，并注入算出来的预算。
 #[test]
 fn every_workload_template_derives_its_budget_from_the_grace() {
+    // 共享模板是 include，根写作 `$`；各工作负载自己的模板写 `.`。两种写法都是
+    // 「从 values 取」，判的是这一点，不是那一颗点。
     let grace = "terminationGracePeriodSeconds: {{ .Values.shutdown.terminationGraceSeconds }}";
+    let grace_from_root =
+        "terminationGracePeriodSeconds: {{ $.Values.shutdown.terminationGraceSeconds }}";
     for (name, _, template) in WORKLOADS {
         let text = read(&repo_root().join("deploy/helm/cogneva").join(template));
         assert!(
-            text.contains(grace),
+            text.contains(grace) || text.contains(grace_from_root),
             "{template} ({name}) must take the grace period from \
              values.shutdown.terminationGraceSeconds, not from a number written in the \
              template -- a pod that runs agent turns and is killed before its drain budget \
