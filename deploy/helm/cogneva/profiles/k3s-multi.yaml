@@ -79,10 +79,13 @@ clusterRegistry:
   # 新站首台入群后在这里加一个 cacheSites.<site> 条目（values/GitOps 增键），
   # 同一套模板就会建 PVC/Deployment/Service；站点 bootstrap 把
   # localhost:30500 的 mirror endpoint 写成本站 cache 的 NodePort。
+  # A40 自发现控制器也读同一个区间：标签出现但 values 没有该站时，它按
+  # siteNodePortRange 取最小空位，建出与上面的 cacheSites 相同形状的对象。
   writerSite: server
   # 物理站标签。单站路径 writerSite 为空，模板不读它，所以 k3s-single 的
   # 渲染字节不变。
   siteLabel: cogneva.io/site
+  siteNodePortRange: "30510-30599"
   # 本站缓存卷落 lv-work（HDD 大盘），与构建/评测的大写入同盘；不落根 LV。
   # 空 = 跟随集群默认 SC：本集群的默认类把卷目录放在 /data/k3s-storage，而 /data
   # 就是 lv-work。写死一个不存在的类名（例如 lv-work 本身是卷不是 StorageClass）

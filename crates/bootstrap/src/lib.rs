@@ -552,6 +552,11 @@ pub fn node_site_label(site: &str) -> String {
     format!("cogneva.site={site}")
 }
 
+/// Read back the physical-site label a node already carries. One spelling for
+/// the node-side repeat-join fallback and the admitter's endpoint lookup: a
+/// second copy would drift into reading an empty label without any error.
+pub const SITE_LABEL_JSONPATH: &str = "jsonpath={.metadata.labels.cogneva\\.io/site}";
+
 /// Where the drop-in that carries this node's disk writeback watermarks lands.
 ///
 /// `/etc/sysctl.d` rather than a line in `/etc/sysctl.conf`, because the number

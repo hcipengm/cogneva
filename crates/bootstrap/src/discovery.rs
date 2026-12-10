@@ -533,7 +533,13 @@ pub fn local_placement() -> Option<(String, String, String)> {
 /// The report goes to the discovered server first and then to the other overlay
 /// peers: the admitter lives on one of them, not necessarily the one discovery
 /// picked. Best-effort -- the join has already succeeded either way.
-pub async fn record_placement(server: &str, site: &str, iface: &str, subnet: &str) -> bool {
+pub async fn record_placement(
+    server: &str,
+    site: &str,
+    physical: &str,
+    iface: &str,
+    subnet: &str,
+) -> bool {
     let Some(peer) = local_peer_id() else {
         return false;
     };
@@ -541,7 +547,13 @@ pub async fn record_placement(server: &str, site: &str, iface: &str, subnet: &st
     // name or a CIDR, and the admitter validates each against its own charset.
     // Percent-encoding the CIDR's `/` produced `%2F`, which the admitter does
     // not decode -- a placement that never landed and a node with no site.
-    let query = format!("peer={peer}&site={site}&iface={iface}&subnet={subnet}");
+    // `site` is the role (worker/server); `physical` is the label value that
+    // names this site. Both are needed: the first places request-face workloads
+    // by role, the second selects the site's registry cache. The caller reads
+    // an existing label before falling back to the peer name, so a repeat join
+    // cannot turn the built-in `worker` site into a second `cogneva` site.
+    let query =
+        format!("peer={peer}&site={site}&physical={physical}&iface={iface}&subnet={subnet}");
     let mut hosts = Vec::new();
     if let Some((host, _)) = host_port(server) {
         hosts.push(host);
@@ -570,6 +582,73 @@ pub async fn record_placement(server: &str, site: &str, iface: &str, subnet: &st
         }
     }
     false
+}
+
+/// Ask the admitter for this site's registry cache endpoint.
+///
+/// The answer is an address (`http://127.0.0.1:<NodePort>`), not a credential.
+/// It is read from the same endpoint ConfigMap the cache controller maintains;
+/// a cache that appears after the join is therefore picked up by the next
+/// repeat bootstrap rather than requiring an operator to edit registries.yaml.
+pub async fn registry_endpoint(server: &str, site: &str) -> Option<(String, String)> {
+    if site.is_empty() {
+        return None;
+    }
+    let mut hosts = Vec::new();
+    if let Some((host, _)) = host_port(server) {
+        hosts.push(host);
+    }
+    if let Some(peers) = peers_ask().await {
+        hosts.extend(peers);
+    }
+    let client = bootstrap_http_client();
+    for host in hosts {
+        let url = format!("http://{host}:{ADMISSION_PORT}/registry-endpoint?site={site}");
+        let Ok(response) = client.get(&url).timeout(RENDEZVOUS_TIMEOUT).send().await else {
+            continue;
+        };
+        if !response.status().is_success() {
+            continue;
+        }
+        let Ok(body) = response.json::<serde_json::Value>().await else {
+            continue;
+        };
+        let (Some(host), Some(endpoint)) = (
+            body.get("host")
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.trim().is_empty()),
+            body.get("endpoint")
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.trim().is_empty()),
+        ) else {
+            continue;
+        };
+        return Some((host.to_string(), endpoint.to_string()));
+    }
+    None
+}
+
+/// The label value the cache controller places by. Servers share the writer
+/// site; each worker uses its own overlay name. Labelling a server with its
+/// hostname would make the controller build a cache for every control-plane
+/// machine even though the writer is already there.
+pub fn physical_site(role: &str, peer: &str) -> String {
+    if role == "server" {
+        "server".to_string()
+    } else {
+        peer.to_string()
+    }
+}
+
+#[cfg(test)]
+mod physical_site_tests {
+    use super::physical_site;
+
+    #[test]
+    fn servers_share_the_writer_site_and_workers_keep_their_peer_name() {
+        assert_eq!(physical_site("server", "node1"), "server");
+        assert_eq!(physical_site("worker", "uata1"), "uata1");
+    }
 }
 
 /// The address on the peer table's `Local` row, without its prefix length.
