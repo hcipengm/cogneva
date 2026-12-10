@@ -92,6 +92,9 @@ const SCANNED: &[&str] = &[
     // Spawned from the same plugin, in the same process and under the same
     // ServiceAccount: it reads the workload shapes and patches their request.
     "crates/cog-reflection/src/workload_resources.rs",
+    // Same process and ServiceAccount: it reads nodes and pods to publish what
+    // each site can take, has been asked for, and is using.
+    "crates/cog-reflection/src/capacity_vector.rs",
 ];
 
 /// Crate sources that do talk to the cluster under a **different** principal.

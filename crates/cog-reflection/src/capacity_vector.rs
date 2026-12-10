@@ -44,7 +44,7 @@ const DEFAULT_INTERVAL_SECS: u64 = 60;
 
 /// The label that names a site. Placement decisions are made per site, never
 /// per hostname: a hostname changes when a machine is replaced, a site does not.
-pub const SITE_LABEL: &str = "cogneva.site";
+pub const SITE_LABEL: &str = crate::workload_resources::NODE_SITE_KEY;
 
 pub const CAPACITY_CPU_MILLICORES: &str = "cogneva_site_capacity_cpu_millicores";
 pub const CAPACITY_MEMORY_BYTES: &str = "cogneva_site_capacity_memory_bytes";
@@ -109,7 +109,10 @@ impl CapacityVector {
         let mut out = Vec::new();
         let mut push = |name: &str, value: Option<u64>| {
             if let Some(value) = value {
-                out.push(RawMetric::new(name, value as f64).with_label("site", self.site.clone()));
+                out.push(
+                    RawMetric::new(name, value as f64)
+                        .with_label(crate::LABEL_SITE, self.site.clone()),
+                );
             }
         };
         push(
@@ -575,6 +578,7 @@ pub fn spawn_capacity_vector_loop(
                 loop {
                     beat.beat();
                     tokio::select! {
+                        // select-sleep: pace — 取消的是等待本身，一拍做的事在循环体里；等不到就再等下一拍，直到 shutdown。
                         _ = ticker.tick() => {}
                         _ = shutdown.wait() => break,
                     }
