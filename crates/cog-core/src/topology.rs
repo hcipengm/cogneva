@@ -45,6 +45,11 @@ pub const IMAGE_DISTRIBUTOR: &str = "cogneva-image-distributor";
 /// Deployment and reads the node port off the Service.
 pub const REGISTRY: &str = "cogneva-registry";
 
+/// The ConfigMap that lists the worker sites whose pull-through caches the
+/// chart renders. The cache objects themselves are named per site from that
+/// list, so they have no single constant.
+pub const REGISTRY_SITES_CONFIGMAP: &str = "cogneva-registry-sites";
+
 /// The ConfigMap the running configuration is mounted from (`cogneva.json`).
 pub const CONFIG_CONFIGMAP: &str = "cogneva-json";
 /// The ConfigMap the prompts are mounted from.
