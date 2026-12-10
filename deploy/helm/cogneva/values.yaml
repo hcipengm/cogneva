@@ -373,11 +373,6 @@ backup:
   # 与 `offsiteHostPath` 一样是宿主路径；空字符串 = 不挂，两个年龄读数读作
   # 「没量过」。定时器没装的时候它确实是没量过，不是零。
   offsiteStateHostPath: /var/lib/cogneva-backup-offsite
-  # 空白机恢复允许从 restic 仓库拉包（restore-blank-machine.sh 的输入腿）。false =
-  # 只接受属主带上宿主的那份包。推侧的参数由宿主单元持有（仓库地址与凭证不在
-  # values 里），不在这份文件里写第二份；这里只声明拉取开关——脚本那条腿落地之前
-  # 把它开着，等于把一条还不存在的路读成已具备。
-  offsiteRestoreFromRestic: false
   # 包级加密的口令（A7b）：写包、演练、恢复都用这一个变量名。**这个 Secret 必须
   # 由操作者在装之前带外写进命名空间**，chart 不生成它——口令与密文同一台机器、
   # 同一个 Secret 仓库，就不叫「不落在同一台机器上」。

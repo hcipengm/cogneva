@@ -950,6 +950,35 @@ fn consumed_values() -> Reads {
     reads
 }
 
+/// `deploy/scripts/` 下随包交付的脚本全文（shell 与 python）。
+fn shipped_script_text() -> String {
+    let dir = repo_root().join("deploy/scripts");
+    let mut files = Vec::new();
+    crate::common::fsio::walk(&dir, &["sh", "py"], &mut files);
+    let mut text = String::new();
+    for file in files {
+        text.push_str(&read(&file));
+        text.push('\n');
+    }
+    text
+}
+
+/// 一条叶子是否被某个随包脚本按**它所属的路径**读过。
+///
+/// 判的是祖先路径（至少两段，`backup.coverage` 这种）在脚本正文里出现：表格类
+/// 的值是整张表被读，行名由表本身决定，脚本里不会逐行拼一遍路径。
+fn read_by_a_shipped_script(leaf: &str, scripts: &str) -> bool {
+    let parts: Vec<&str> = leaf.split('.').collect();
+    parts
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index >= 2)
+        .any(|(index, _)| {
+            let ancestor = parts[..index].join(".");
+            !ancestor.is_empty() && scripts.contains(&ancestor)
+        })
+}
+
 /// `values.yaml` 的每一格都要有一个读者：一个没人读的叶子声明了一件谁都不为它
 /// 改变的部署事实。
 ///
@@ -973,7 +1002,16 @@ fn every_leaf_of_the_values_is_read_by_a_template() {
         "模板里一个 values 路径都没读到：读法坏了，下面会把每个叶子都判成没人读"
     );
 
-    let dead: Vec<&String> = leaves.iter().filter(|leaf| !reads.covers(leaf)).collect();
+    // 交付面带着的检查器也算读者：`backup.coverage.notCarried` 这张表是覆盖门
+    // （`deploy/scripts/check-backup-coverage.sh`）据以出判词的数据——改它，那份
+    // 判词就变。它不进渲染产物，但它决定交付的一件事实，所以按「它所属的路径被
+    // 一个随包交付的脚本读过」算被读；只看模板会把这类值判成没人读，而删掉它
+    // 等于把判词表从门里拿走。
+    let scripts = shipped_script_text();
+    let dead: Vec<&String> = leaves
+        .iter()
+        .filter(|leaf| !reads.covers(leaf) && !read_by_a_shipped_script(leaf, &scripts))
+        .collect();
     assert!(
         dead.is_empty(),
         "这些 values 叶子没有任何模板读它：改它渲染出来的清单一个字都不变，\

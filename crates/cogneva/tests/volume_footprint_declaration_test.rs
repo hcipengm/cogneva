@@ -66,7 +66,7 @@ use cog_reflection::DELIVERABLE_MANIFEST_TREES as DELIVERED;
 /// silently skip the workloads it cannot read. The marker is the call that
 /// constructs the producer on that workload's own entry path, not the name of
 /// the constant it passes.
-const PRODUCERS: [(&str, &str, &str); 5] = [
+const PRODUCERS: [(&str, &str, &str); 6] = [
     (
         // The full application: the observability plugin builds one observable
         // per declared volume and starts its watcher.
@@ -102,6 +102,14 @@ const PRODUCERS: [(&str, &str, &str); 5] = [
         // walk the mounted claim — same standalone entry shape as the gateway,
         // mounted on the volume the registry writes.
         "cogneva-registry",
+        "crates/cogneva/src/volume_walker.rs",
+        "data_volume::spawn_watchers(",
+    ),
+    (
+        // The same walker, in the pod that does the retention passes: it mounts
+        // the registry's claim too, so it declares (and measures) the same
+        // volume the registry itself does.
+        "cogneva-registry-worker",
         "crates/cogneva/src/volume_walker.rs",
         "data_volume::spawn_watchers(",
     ),

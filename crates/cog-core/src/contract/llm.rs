@@ -31,7 +31,7 @@ pub const LLM_ACTOR_HEADER: &str = "x-cogneva-actor";
 /// ([`LLM_TASK_HEADER`]); a caller whose person-like id does not fit therefore
 /// names the role and keeps the job on the task header, rather than widening
 /// the vocabulary the cost views are grouped by.
-// cap: fixed — 网关与调用方两侧共同约定的标签长度上限：同一个常数在两处读，改它是一次跨 crate 的约定变更，不是本机能调的量
+// cap: bound — 网关在 claimed() 里拒收长于这个的标签；它钉的不是本机旋钮，而是两处共读的一条界：调用方按它收窄署名，网关按它拒付，改它要两边同时改
 pub const ACTOR_LABEL_MAX_BYTES: usize = 32;
 
 /// Inbound header carrying the environment a call was made from, alongside
