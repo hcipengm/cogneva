@@ -795,6 +795,53 @@ async fn run_capture(cmd: &str) -> Option<String> {
     String::from_utf8(output.stdout).ok()
 }
 
+/// The service's PATH is not the login shell's: on hosts where EasyTier was
+/// unpacked next to its daemon, `easytier-cli` is not on it and the bare
+/// command in the unit fails, which makes the whole membership read come back
+/// empty and every join answer 503. When the configured command names the CLI
+/// by its bare name, ask the running daemon where it lives and run that path.
+fn names_the_cli_by_bare_name(cmd: &str) -> bool {
+    cmd.split_whitespace()
+        .next()
+        .and_then(|program| program.rsplit('/').next())
+        == Some("easytier-cli")
+}
+
+/// `easytier-cli peer` with its first word replaced by the discovered path.
+fn with_program(cmd: &str, program: &str) -> String {
+    match cmd.split_once(char::is_whitespace) {
+        Some((_, rest)) => format!("{program} {rest}"),
+        None => program.to_string(),
+    }
+}
+
+/// The CLI beside a daemon executable, if this host keeps them together.
+fn cli_beside_exe(exe: &std::path::Path) -> Option<std::path::PathBuf> {
+    if exe.file_name()? != std::ffi::OsStr::new("easytier-core") {
+        return None;
+    }
+    let cli = exe.parent()?.join("easytier-cli");
+    cli.is_file().then_some(cli)
+}
+
+/// Walk `/proc` for the running EasyTier daemon and take the CLI beside it.
+fn discover_running_cli() -> Option<std::path::PathBuf> {
+    for entry in std::fs::read_dir("/proc").ok()? {
+        let Ok(entry) = entry else { continue };
+        let name = entry.file_name();
+        if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(exe) = std::fs::read_link(entry.path().join("exe")) else {
+            continue;
+        };
+        if let Some(cli) = cli_beside_exe(&exe) {
+            return Some(cli);
+        }
+    }
+    None
+}
+
 /// peer 清单从现场读：先问 easytier CLI，失败才退回运维面写的文件。
 /// 两处都读不到返回 None——空集合会让所有 peer 都成候选，所以调用方
 /// 必须把「读不到」与「读到了空」分开。
@@ -803,6 +850,17 @@ async fn read_peers(config: &Config) -> Option<Vec<Peer>> {
         let peers = parse_easytier_peers(&text);
         if !peers.is_empty() {
             return Some(peers);
+        }
+    }
+    if names_the_cli_by_bare_name(&config.peers_cmd) {
+        if let Some(cli) = discover_running_cli() {
+            let cmd = with_program(&config.peers_cmd, &cli.to_string_lossy());
+            if let Some(text) = run_capture(&cmd).await {
+                let peers = parse_easytier_peers(&text);
+                if !peers.is_empty() {
+                    return Some(peers);
+                }
+            }
         }
     }
     std::fs::read_to_string(&config.peers_file)
@@ -991,6 +1049,39 @@ mod tests {
         assert!(unit.contains("COGNEVA_ADMITTER_PEERS_CMD=easytier-cli peer"));
         assert!(unit.contains("WantedBy=multi-user.target"));
         assert!(unit.contains("Restart=always"));
+    }
+
+    #[test]
+    fn the_cli_is_discovered_beside_the_daemon_when_it_is_not_on_the_path() {
+        assert!(names_the_cli_by_bare_name("easytier-cli peer"));
+        assert!(names_the_cli_by_bare_name(
+            "/usr/local/bin/easytier-cli peer"
+        ));
+        assert!(!names_the_cli_by_bare_name("false"));
+        assert!(!names_the_cli_by_bare_name("kubectl get nodes"));
+        assert_eq!(
+            with_program("easytier-cli peer", "/opt/easytier/easytier-cli"),
+            "/opt/easytier/easytier-cli peer"
+        );
+        assert_eq!(
+            with_program("easytier-cli", "/opt/easytier/easytier-cli"),
+            "/opt/easytier/easytier-cli"
+        );
+
+        let dir = std::env::temp_dir().join(format!("admitter-cli-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = dir.join("easytier-core");
+        let cli = dir.join("easytier-cli");
+        std::fs::write(&core, b"").unwrap();
+        assert_eq!(
+            cli_beside_exe(&core),
+            None,
+            "a daemon without its CLI has none"
+        );
+        std::fs::write(&cli, b"").unwrap();
+        assert_eq!(cli_beside_exe(&core), Some(cli.clone()));
+        assert_eq!(cli_beside_exe(&dir.join("other-binary")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
