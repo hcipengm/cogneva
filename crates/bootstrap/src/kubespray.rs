@@ -319,21 +319,6 @@ async fn sh_on_capture(target: &str, remote_cmd: &str) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// 资源门禁用：检查某节点是否 SSH 免密可达（10s 超时，BatchMode 绝不交互）。
-pub(crate) async fn node_ssh_reachable(target: &str) -> bool {
-    let args = ssh_args(target, "true");
-    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    Command::new("ssh")
-        .args(arg_refs)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
 /// 预检：python3（kubespray 目标节点依赖）+ 本机 SSH 自可达（all-in-one ansible
 /// 经 127.0.0.1 连本机）。target 为 None 表示本机。
 async fn ensure_python(target: Option<&str>) -> Result<()> {
@@ -478,7 +463,8 @@ async fn write_node_host_vars(work: &Path, workers: &[String]) -> Result<()> {
 }
 
 /// 供给标准 Kubernetes 集群：预检 → 渲染 inventory/group_vars → 跑 kubespray 容器
-/// → 接 kubeconfig。`workers` 为 `COGNEVA_CLUSTER_NODES` 声明的工作节点（空=单节点）。
+/// → 接 kubeconfig。`workers` 是调用方给的候选工作节点列表；元启动不再从环境
+/// 读一份人工清单，因此总是传空切片（单控制面），其余节点自发现加入。
 pub(crate) async fn run_kubespray(workers: &[String]) -> Result<()> {
     let cn = cn_mirror();
     let cni = std::env::var("COGNEVA_K8S_CNI").unwrap_or_else(|_| "calico".into());
