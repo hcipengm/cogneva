@@ -242,6 +242,7 @@ pub fn handle_join(
     nodes: &[NodeIdentity],
     server: &str,
     token: &str,
+    k3s_version: Option<&str>,
 ) -> HttpResponse {
     let (route, query) = path.split_once('?').unwrap_or((path, ""));
     if method != "GET" || route != "/join-token" {
@@ -260,7 +261,11 @@ pub fn handle_join(
     if !admitted {
         return HttpResponse::json(403, serde_json::json!({"error": "peer not admitted"}));
     }
-    HttpResponse::json(200, serde_json::json!({"server": server, "token": token}))
+    let mut body = serde_json::json!({"server": server, "token": token});
+    if let Some(version) = k3s_version {
+        body["k3s_version"] = serde_json::Value::String(version.to_string());
+    }
+    HttpResponse::json(200, body)
 }
 
 /// 从查询串里取 `peer`。查询只有这一两个字段，不引一个解析库。
@@ -310,6 +315,10 @@ pub fn systemd_unit(server: &str, peers_cmd: &str) -> String {
 pub struct Config {
     pub server: String,
     pub token: String,
+    /// The k3s version this site runs, read from the server's own binary. The
+    /// joining agent must install the same one; the apiserver's `/version` is
+    /// not anonymous, so a blank machine cannot read it itself.
+    pub k3s_version: Option<String>,
     pub peers_file: PathBuf,
     pub peers_cmd: String,
     pub nodes_cmd: String,
@@ -335,6 +344,7 @@ impl Config {
         Ok(Self {
             server,
             token,
+            k3s_version: k3s_version_from_binary(),
             peers_file: std::env::var("COGNEVA_ADMITTER_PEERS_FILE")
                 .unwrap_or_else(|_| DEFAULT_PEERS_FILE.into())
                 .into(),
@@ -355,6 +365,23 @@ impl Config {
             udp_port: DISCOVERY_PORT,
         })
     }
+}
+
+/// The k3s version this server runs, from its own binary: `k3s --version`
+/// prints `k3s version v1.36.4+k3s1 (hash)`. `None` when the binary cannot be
+/// read; the joiner then falls back to the installer's default and warns.
+fn k3s_version_from_binary() -> Option<String> {
+    let out = std::process::Command::new("k3s")
+        .arg("--version")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.split_whitespace()
+        .find(|word| word.starts_with('v') && word.contains('.'))
+        .map(|word| word.trim_matches(|c| c == '(' || c == ')').to_string())
 }
 
 /// 轮换记录的默认落点：运维在轮换收尾时把记录写成这个文件，admitter 只读不写。
@@ -762,6 +789,7 @@ async fn serve_connection(mut stream: tokio::net::TcpStream, config: &Config) {
                 &nodes,
                 &config.server,
                 &config.token,
+                config.k3s_version.as_deref(),
             )
         }
     };
@@ -881,6 +909,7 @@ mod tests {
             &[],
             "https://s:6443",
             "t",
+            None,
         );
         assert_eq!(response.status, 200);
         // 名字不在 peer 清单里：拒绝，哪怕来源地址碰巧对一个 peer。
@@ -892,6 +921,7 @@ mod tests {
             &[],
             "https://s:6443",
             "t",
+            None,
         );
         assert_eq!(response.status, 403);
         assert_eq!(query_peer("a=1&peer=node9"), Some("node9"));
@@ -944,11 +974,15 @@ mod tests {
             &[],
             "https://192.168.31.34:6443",
             "K10abc::server:def",
+            Some("v1.36.4+k3s1"),
         );
         assert_eq!(response.status, 200);
         let body: serde_json::Value = serde_json::from_str(&response.body).unwrap();
         assert_eq!(body["token"], "K10abc::server:def");
         assert_eq!(body["server"], "https://192.168.31.34:6443");
+        // The joiner installs the version this site runs; the apiserver's
+        // /version is not anonymous, so this reply is where it comes from.
+        assert_eq!(body["k3s_version"], "v1.36.4+k3s1");
     }
 
     #[test]
@@ -963,6 +997,7 @@ mod tests {
             &nodes,
             "https://s:6443",
             "t",
+            None,
         );
         assert_eq!(response.status, 403);
     }
@@ -977,6 +1012,7 @@ mod tests {
             &[],
             "https://s:6443",
             "t",
+            None,
         );
         assert_eq!(response.status, 403);
     }
@@ -999,6 +1035,7 @@ mod tests {
         let (http_addr, _) = spawn(Config {
             server: "https://10.0.0.1:6443".into(),
             token: "K10test".into(),
+            k3s_version: Some("v1.36.4+k3s1".to_string()),
             peers_file,
             peers_cmd: "false".into(),
             nodes_cmd: "printf '{\"items\":[]}'".into(),
@@ -1271,6 +1308,7 @@ mod tests {
         let (http_addr, _) = spawn(Config {
             server: "https://10.0.0.1:6443".into(),
             token: "K10test".into(),
+            k3s_version: Some("v1.36.4+k3s1".to_string()),
             peers_file: dir.join("peers"),
             peers_cmd: "false".into(),
             nodes_cmd: "printf '{\"items\":[]}'".into(),
@@ -1320,6 +1358,7 @@ mod tests {
         let (http_addr, _) = spawn(Config {
             server: "https://10.0.0.1:6443".into(),
             token: "K10test".into(),
+            k3s_version: Some("v1.36.4+k3s1".to_string()),
             peers_file: dir.join("peers"),
             peers_cmd: "false".into(),
             nodes_cmd: "printf '{\"items\":[]}'".into(),
