@@ -451,6 +451,9 @@ pub struct ReflectionEngine {
     /// live from `init()`. The plugin arms the gate and fills the slot; this
     /// engine only asks it whether it may submit.
     pub rework: Arc<crate::change_rework::ChangeReworkGate>,
+    /// 事件写口，由插件在装配时塞入。缺席时回流任务不带到达事实——谱系普查
+    /// 会点名，不猜一个上游。
+    pub events: Arc<std::sync::OnceLock<Arc<dyn cog_core::EventStore>>>,
     /// Per-trigger cooldown tracking to avoid spamming LLM calls.
     evolution_cooldowns:
         Arc<tokio::sync::Mutex<std::collections::HashMap<String, chrono::DateTime<chrono::Utc>>>>,
@@ -550,6 +553,7 @@ impl ReflectionEngine {
             evolution: None,
             discovery: None,
             rework: Arc::new(crate::change_rework::ChangeReworkGate::new()),
+            events: Arc::new(std::sync::OnceLock::new()),
             evolution_cooldowns: Arc::new(
                 tokio::sync::Mutex::new(std::collections::HashMap::new()),
             ),
@@ -644,6 +648,7 @@ impl ReflectionEngine {
             evolution: Some(evolution),
             discovery: Some(discovery),
             rework: Arc::new(crate::change_rework::ChangeReworkGate::new()),
+            events: Arc::new(std::sync::OnceLock::new()),
             evolution_cooldowns: Arc::new(
                 tokio::sync::Mutex::new(std::collections::HashMap::new()),
             ),
@@ -690,6 +695,7 @@ impl ReflectionEngine {
             evolution: None,
             discovery: None,
             rework: Arc::new(crate::change_rework::ChangeReworkGate::new()),
+            events: Arc::new(std::sync::OnceLock::new()),
             evolution_cooldowns: Arc::new(
                 tokio::sync::Mutex::new(std::collections::HashMap::new()),
             ),
@@ -735,6 +741,7 @@ impl ReflectionEngine {
             evolution: None,
             discovery: None,
             rework: Arc::new(crate::change_rework::ChangeReworkGate::new()),
+            events: Arc::new(std::sync::OnceLock::new()),
             evolution_cooldowns: Arc::new(
                 tokio::sync::Mutex::new(std::collections::HashMap::new()),
             ),
@@ -1011,6 +1018,19 @@ impl ReflectionEngine {
             refused_by_a_gate,
             "Handing a code defect back to the main flow"
         );
+        // 回流也是一条到达：被拒的变更要重新实现，这件事本身先落成事实，
+        // 任务定义才能沿因果追回它（见 scripts/db-generation-lineage-census.py）。
+        if let Some(events) = self.events.get() {
+            let event_id = events.next_event_id();
+            let row = cog_core::IntentRow::new("reflection", "reflection", "", &goal, None);
+            if events
+                .append(cog_core::intent_received_event(&row, &event_id))
+                .await
+                .is_ok()
+            {
+                task.input["intent_id"] = serde_json::json!(event_id);
+            }
+        }
         match orchestrator.submit_goal_auto(&goal, vec![task]).await {
             Ok(_) => self
                 .rework

@@ -2290,6 +2290,19 @@ async fn redrive(
         &record.landed_rev,
         &record.base,
     ));
+    // 回滚后的重驱动同样先落到达事实：`task_defined` 的因果由存储从
+    // `input.intent_id` 取。写不进去照常派活——那一行会在谱系普查里被点名。
+    if let Some(events) = LANDING_EVENTS.get() {
+        let event_id = events.next_event_id();
+        let row = cog_core::IntentRow::new("landing", "landing", "", &goal, None);
+        if events
+            .append(cog_core::intent_received_event(&row, &event_id))
+            .await
+            .is_ok()
+        {
+            task.input["intent_id"] = serde_json::json!(event_id);
+        }
+    }
     match orchestrator.submit_goal_auto(&goal, vec![task]).await {
         Ok(ids) => tracing::info!(
             change_id = %record.change.change_id,

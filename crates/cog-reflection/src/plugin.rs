@@ -596,6 +596,9 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
         // 份需求提交两遍。编排器句柄要等 `start()` 才拿得到，这里只定属主。
         if ctx.config().self_evolution.executor_enabled {
             engine.rework.arm();
+            if let Some(events) = ctx.consume_service::<dyn cog_core::EventStore>() {
+                let _ = engine.events.set(events);
+            }
         }
         ctx.publish_observable(engine.rework.clone());
         self.rework_gate = Some(engine.rework.clone());
@@ -1957,6 +1960,10 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
                     // 轮询节拍、启动/滚动/静置的申报界与两处冷却落进同一个读数面：
                     // 一行一条序列，标签就是登记表的键。
                     .with_pacing(self.pacing.clone());
+                let deployer = match ctx.consume_service::<dyn cog_core::EventStore>() {
+                    Some(events) => deployer.with_events(events),
+                    None => deployer,
+                };
                 let deployer = match retention_face {
                     Some(readings) => deployer.with_retention(readings),
                     None => deployer,
@@ -2098,6 +2105,9 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
         };
         if let Some(orch) = orchestrator {
             porter = porter.with_orchestrator(orch);
+        }
+        if let Some(events) = ctx.consume_service::<dyn cog_core::EventStore>() {
+            porter = porter.with_events(events);
         }
         // 池全灭时智能段（冲突解决/语义吸收/eval）退化，机械 cherry-pick 继续。
         if let Some(gate) = llm_gate {

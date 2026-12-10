@@ -3234,6 +3234,9 @@ pub struct MainlineDeployer {
     /// 上一次 tag 走查量到的一个 rev 占多少字节（独有层加元数据，按 rev 平分）。
     /// 阈值至少留出这一个 rev 的空间：安静期里也不能让一次推送把卷写满。
     registry_rev_footprint: std::sync::Mutex<Option<u64>>,
+    /// 事件写口。停线单是系统自己派的活，它的「来处」也要先落成事实；缺席时
+    /// 那一行没有可追的到达，谱系普查会点名。
+    events: Option<std::sync::Arc<dyn cog_core::EventStore>>,
 }
 
 /// 平台读失败的四支——只有在这一层还分得开。
@@ -3413,7 +3416,14 @@ impl MainlineDeployer {
             registry_cooldown_budget: std::sync::OnceLock::new(),
             registry_volume_seen: std::sync::Mutex::new(None),
             registry_rev_footprint: std::sync::Mutex::new(None),
+            events: None,
         }
+    }
+
+    /// 注入事件写口：停线单的到达事实先落，再派活。
+    pub fn with_events(mut self, events: std::sync::Arc<dyn cog_core::EventStore>) -> Self {
+        self.events = Some(events);
+        self
     }
 
     /// 装载节拍与时限的读数面。
@@ -6526,6 +6536,18 @@ impl MainlineDeployer {
              且新版 main 提交在上游 CI 的同一组检查上全绿、它取代了被判红的 {}——部署器放开滚动即算关闭。",
             rev12(rev)
         ));
+        if let Some(events) = self.events.as_ref() {
+            let event_id = events.next_event_id();
+            let row =
+                cog_core::IntentRow::new("mainline-deployer", "mainline-deployer", "", goal, None);
+            if events
+                .append(cog_core::intent_received_event(&row, &event_id))
+                .await
+                .is_ok()
+            {
+                task.input["intent_id"] = serde_json::json!(event_id);
+            }
+        }
         match orchestrator.submit_goal_auto(goal, vec![task]).await {
             Ok(added) => {
                 info!(
