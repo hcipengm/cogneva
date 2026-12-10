@@ -654,9 +654,61 @@ async fn join_if_discovered() -> Result<bool> {
 /// Path of the long-running admission unit installed on server nodes.
 const ADMITTER_UNIT_PATH: &str = "/etc/systemd/system/cogneva-admitter.service";
 
+/// Path of the node-side unit that retries the idempotent join until this host
+/// has become a cluster member. It is the trigger the one-shot command lacks:
+/// cloud-init can run before the overlay is reachable, and a host whose first
+/// boot is already over would otherwise stay a candidate forever.
+const JOIN_AGENT_UNIT_PATH: &str = "/etc/systemd/system/cogneva-join-agent.service";
+
 /// The binary the unit runs. The bootstrap may run from a temporary download
 /// that is gone after the install, so the unit needs its own copy.
 const ADMITTER_BIN_PATH: &str = "/usr/local/bin/cogneva-bootstrap";
+
+/// The unit body is kept as a pure function so its contract can be tested
+/// without writing to `/etc`. The service retries only failures: a successful
+/// join exits, and the next boot runs the same idempotent command again.
+fn join_agent_unit() -> &'static str {
+    "[Unit]\n\
+     Description=Cogneva zero-touch join (this node runs its own agent join)\n\
+     After=network-online.target easytier.service\n\
+     Wants=network-online.target\n\
+     \n\
+     [Service]\n\
+     Type=simple\n\
+     Environment=\"COGNEVA_BOOTSTRAP_NONINTERACTIVE=1\"\n\
+     ExecStart=/usr/local/bin/cogneva-bootstrap join\n\
+     Restart=on-failure\n\
+     RestartSec=30\n\
+     \n\
+     [Install]\n\
+     WantedBy=multi-user.target\n"
+}
+
+/// Install or refresh the node-side join trigger.
+///
+/// This deliberately refuses a host that already runs a K3s server: `join`
+/// would try to add that server to itself as an agent. The candidate side is
+/// the intended caller, and the join it starts remains the same idempotent
+/// path (same discovery ladder and same admitter token).
+async fn install_join_agent_unit() -> Result<()> {
+    if unit_active("k3s").await {
+        bail!("这台机器已运行 K3s server；join-agent 只装在候选 agent 节点上");
+    }
+    let exe = std::env::current_exe().context("读不到引导器自身路径")?;
+    if exe.as_path() != Path::new(ADMITTER_BIN_PATH) {
+        std::fs::copy(&exe, ADMITTER_BIN_PATH)
+            .with_context(|| format!("复制引导器到 {ADMITTER_BIN_PATH} 失败"))?;
+    }
+    std::fs::write(JOIN_AGENT_UNIT_PATH, join_agent_unit())
+        .with_context(|| format!("写 {JOIN_AGENT_UNIT_PATH} 失败"))?;
+    run("systemctl", &["daemon-reload"]).await?;
+    run("systemctl", &["enable", "cogneva-join-agent.service"]).await?;
+    run("systemctl", &["restart", "cogneva-join-agent.service"]).await?;
+    info!(
+        "节点侧自动入群单元已启用；join 失败会按 RestartSec 重试，成功后单元退出，重启再幂等检查"
+    );
+    Ok(())
+}
 
 /// Install or refresh the cluster-side admission unit on this server node.
 ///
@@ -4760,6 +4812,7 @@ async fn main() -> Result<()> {
         | cli::Command::NodeIo
         | cli::Command::Governance
         | cli::Command::Join
+        | cli::Command::JoinAgentInstall
         | cli::Command::Admitter
         | cli::Command::AdmitterInstall => {}
     }
@@ -4795,6 +4848,14 @@ async fn main() -> Result<()> {
     // writes after a server is up, without touching the rest of the cluster.
     if command == cli::Command::AdmitterInstall {
         install_admitter_unit().await?;
+        return Ok(());
+    }
+
+    // `join-agent-install` writes the node-side trigger. It must run before
+    // asset unpacking: installing a unit is not a reason to leave a workdir on
+    // the host, and the unit runs the same `join` path directly.
+    if command == cli::Command::JoinAgentInstall {
+        install_join_agent_unit().await?;
         return Ok(());
     }
 
@@ -6436,5 +6497,46 @@ mod measured_mirror_tests {
         assert_eq!(choose_git_mirror(None, fast, true), GIT_MIRROR_GITHUB);
         assert_eq!(choose_git_mirror(None, None, true), GIT_MIRROR_GITEE);
         assert_eq!(choose_git_mirror(None, None, false), GIT_MIRROR_GITHUB);
+    }
+}
+
+#[cfg(test)]
+mod join_agent_unit_tests {
+    use super::*;
+
+    /// A peer is only a candidate until a node-side command runs. The trigger
+    /// must survive a boot where the overlay is not up yet, and must not keep
+    /// restarting after a successful join; otherwise the host either never
+    /// joins or loops forever.
+    #[test]
+    fn the_join_trigger_retries_failures_but_not_a_successful_join() {
+        let unit = join_agent_unit();
+        assert!(unit.contains("After=network-online.target easytier.service"));
+        assert!(unit.contains("ExecStart=/usr/local/bin/cogneva-bootstrap join"));
+        assert!(unit.contains("COGNEVA_BOOTSTRAP_NONINTERACTIVE=1"));
+        assert!(unit.contains("Restart=on-failure"));
+        assert!(unit.contains("RestartSec=30"));
+        assert!(unit.contains("WantedBy=multi-user.target"));
+    }
+
+    /// Installing the trigger writes one unit file and starts it; it must not
+    /// fall through to asset unpacking and leave a work directory behind.
+    #[test]
+    fn join_agent_install_stops_before_asset_unpacking() {
+        let main = include_str!("main.rs");
+        let body = main
+            .split("async fn main()")
+            .nth(1)
+            .expect("main 不在 main.rs 里");
+        let install_at = body
+            .find("install_join_agent_unit().await")
+            .expect("main 没有分派 join-agent-install");
+        let unpack_at = body
+            .find("materialize_assets()")
+            .expect("main 不再解包资产");
+        assert!(
+            install_at < unpack_at,
+            "join-agent-install 的分派必须排在解包资产之前"
+        );
     }
 }
