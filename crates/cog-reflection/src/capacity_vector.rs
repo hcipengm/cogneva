@@ -402,7 +402,31 @@ pub fn capacity_vectors(nodes: &Value, pods: &Value, usage: Option<&Value>) -> V
         }
     }
 
+    // An empty answer is still an answer: a site with no pods was measured at
+    // zero allocation, and a site whose pods all report no usage was measured
+    // at zero demand. Only a source that could not be read at all stays absent.
+    // Without this, "nothing runs here" and "nobody looked" publish the same
+    // (nothing), and a placement decision cannot tell an idle site from an
+    // unmeasured one.
+    let pods_read = pods.get("items").and_then(Value::as_array).is_some();
+    let usage_read = usage.is_some();
     for vector in by_site.values_mut() {
+        if pods_read {
+            vector.compute.requested_cpu_millicores.get_or_insert(0);
+            vector.compute.requested_memory_bytes.get_or_insert(0);
+            vector
+                .sources
+                .entry("allocation".into())
+                .or_insert(Source::NodeStatus);
+        }
+        if usage_read {
+            vector.compute.used_cpu_millicores.get_or_insert(0);
+            vector.compute.used_memory_bytes.get_or_insert(0);
+            vector
+                .sources
+                .entry("demand".into())
+                .or_insert(Source::MetricsServer);
+        }
         vector
             .sources
             .entry("compute".into())
@@ -649,6 +673,20 @@ mod tests {
             server.compute.requested_memory_bytes,
             Some(3 * 1024u64.pow(3))
         );
+    }
+
+    #[test]
+    fn a_site_with_no_pods_has_a_measured_zero_not_an_absence() {
+        let vectors = capacity_vectors(&nodes(), &json!({"items": []}), None);
+        let server = &vectors[0];
+        assert_eq!(server.compute.requested_cpu_millicores, Some(0));
+        assert_eq!(server.compute.requested_memory_bytes, Some(0));
+        assert_eq!(server.sources.get("allocation"), Some(&Source::NodeStatus));
+        assert_eq!(
+            server.compute.used_cpu_millicores, None,
+            "usage was not read, so demand stays unmeasured"
+        );
+        assert_eq!(server.sources.get("demand"), Some(&Source::Unmeasured));
     }
 
     #[tokio::test]
