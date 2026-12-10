@@ -324,9 +324,8 @@ impl SiteCapacity for CgroupSiteCapacity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         footprint.observe(current, in_flight, Instant::now());
-        if footprint.per_task_bytes().is_none() {
-            return None;
-        }
+        // 还没有一条任务的价钱：这一拍量不到（`None`），不是零条。
+        footprint.per_task_bytes()?;
         Some(derive_ceiling(limit, &footprint))
     }
 }
