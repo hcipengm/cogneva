@@ -1323,7 +1323,31 @@ fn rule_expressions() -> Vec<String> {
 /// Recording rules count: "a series nothing publishes is read here" is the same
 /// defect whether the rule alerts on it or records it.
 fn manifest_rule_expressions() -> Vec<String> {
-    service_topology::prometheus_rule_expressions(&repo_root())
+    let mut expressions = service_topology::prometheus_rule_expressions(&repo_root());
+    // `deploy/monitoring/` 也带着 `PrometheusRule`：EasyTier 密钥那几条规则就在那里，
+    // 而它不在这条观测清单的目录里。只读一处时，那些被规则读着的序列会被本门报成
+    // 「没有任何规则或面板读它」——「读了」被读成「没人读」，是本门唯一赔不起的方向。
+    let monitoring = repo_root().join("deploy/monitoring");
+    let mut files = Vec::new();
+    crate::common::fsio::walk(&monitoring, &["yaml", "yml"], &mut files);
+    files.sort();
+    for path in files {
+        let text =
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        for doc in crate::common::yaml::docs(&text, &path.display().to_string()) {
+            if doc["kind"].as_str() != Some("PrometheusRule") {
+                continue;
+            }
+            for group in doc["spec"]["groups"].as_sequence().into_iter().flatten() {
+                for rule in group["rules"].as_sequence().into_iter().flatten() {
+                    if let Some(expr) = rule["expr"].as_str() {
+                        expressions.push(expr.to_string());
+                    }
+                }
+            }
+        }
+    }
+    expressions
 }
 
 /// The series names one produced table lists.
