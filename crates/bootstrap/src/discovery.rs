@@ -68,7 +68,7 @@ const RENDEZVOUS_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// 一次 placement 上报的上限：admitter 收到后最多等一分钟让 Node 对象出现，
 /// 再写标签与注解；这里等的是那一分钟的答复，外加一个成交换的余量。
-// cap: fixed — 上报的等待窗口由 admitter 自己的节点等待（一分钟）加一次网络往返定
+// cap: bound — 由 admitter 自己的节点等待窗口（30 轮 × NODE_WAIT_INTERVAL = 60s）加一次网络往返钉住
 // keep: 窗口短于 admitter 的等待，就会把「节点还没注册」读成「placement 没写进去」
 // wall: 等=admitter 写完 placement 的应答 / 等不到=试下一个 peer / 续跑=join 已成功，下一轮发现会重报
 const PLACEMENT_REPLY_TIMEOUT: Duration = Duration::from_secs(75);
