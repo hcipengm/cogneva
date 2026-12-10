@@ -377,7 +377,7 @@ spec:
               # tag，只做下面的无引用回收——缓存少删一次不会丢东西，错删则会多走
               # 一次隧道。
               url="{{ printf "http://cogneva-registry.%s.svc.cluster.local:%d/v2/%s/tags/list" (include "cogneva.namespace" $) (int $.Values.clusterRegistry.port) $repoPath }}"
-              if wget -q -T {{ .Values.clusterRegistry.writerTagTimeoutSeconds }} -O /tmp/writer-tags.json "$url" && grep -q '"tags"' /tmp/writer-tags.json; then
+              if wget -q -T {{ $.Values.clusterRegistry.writerTagTimeoutSeconds }} -O /tmp/writer-tags.json "$url" && grep -q '"tags"' /tmp/writer-tags.json; then
                 keep="$(cat /tmp/writer-tags.json)"
                 for dir in "$root/docker/registry/v2/repositories/{{ $repoPath }}/_manifests/tags"/*; do
                   [ -d "$dir" ] || continue
