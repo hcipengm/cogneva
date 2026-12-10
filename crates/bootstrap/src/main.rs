@@ -810,13 +810,14 @@ async fn annotate_this_node() {
         warn!(ip, "本机接口表里没有这个地址，跳过站点注解");
         return;
     };
+    let site_label = cogneva_bootstrap::node_site_label(&site);
     let out = Command::new("kubectl")
         .args([
             "annotate",
             "node",
             &host,
             "--overwrite",
-            &format!("cogneva.site={site}"),
+            &site_label,
             &format!("cogneva.io/iface={iface}"),
             &format!("cogneva.io/subnet={subnet}"),
         ])
@@ -846,7 +847,7 @@ async fn annotate_this_node() {
             "node",
             &host,
             "--overwrite",
-            &cogneva_bootstrap::node_site_label(&site),
+            &site_label,
         ])
         .env("KUBECONFIG", K3S_KUBECONFIG)
         .stdin(Stdio::null())
