@@ -891,8 +891,19 @@ async fn join_cluster() -> Result<()> {
         found.source.as_str()
     );
 
-    let node_ip = std::env::var("COGNEVA_NODE_IP").ok();
-    let iface = std::env::var("COGNEVA_FLANNEL_IFACE").ok();
+    let mut node_ip = std::env::var("COGNEVA_NODE_IP").ok();
+    let mut iface = std::env::var("COGNEVA_FLANNEL_IFACE").ok();
+    // The overlay knows the address this machine joined with and the device
+    // that carries it. Registering the VM's first NIC instead puts the node --
+    // and its pod subnet -- on a network the cluster cannot reach, and asking
+    // the operator for two per-machine values is the parameter the
+    // zero-parameter join exists to remove.
+    if node_ip.is_none() || iface.is_none() {
+        if let Some((device, address)) = discovery::overlay_identity() {
+            node_ip.get_or_insert(address);
+            iface.get_or_insert(device);
+        }
+    }
 
     if let Ok(existing) = std::fs::read_to_string(K3S_CONFIG_PATH) {
         let active = Command::new("systemctl")
