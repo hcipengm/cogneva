@@ -1566,23 +1566,12 @@ async fn record_arrival(
     }
 }
 
-async fn submit_intent(
-    orch: &Arc<dyn OrchestratorControl>,
-    task_id: String,
-    task_kind: &str,
-    goal: String,
-    detail: serde_json::Value,
-    may_redrive: bool,
-) -> IntentOutcome {
-    submit_intent_with_arrival(orch, task_id, task_kind, goal, detail, may_redrive, None).await
-}
-
-/// 同一个提交口，另外把「这件事因哪一条到达而来」钉进任务输入。
+/// 提交一条信号派出的活，并把「它因哪一条到达而来」钉进任务输入。
 ///
 /// `task_defined` 的因果由存储从 `input.intent_id` 取（见
-/// `scripts/db-generation-lineage-census.py`）；没有到达 id 的调用走上面那个壳，
+/// `scripts/db-generation-lineage-census.py`）；`intent_id` 为 `None` 时不写，
 /// 不编造上游。
-async fn submit_intent_with_arrival(
+async fn submit_intent(
     orch: &Arc<dyn OrchestratorControl>,
     task_id: String,
     task_kind: &str,
@@ -1884,7 +1873,7 @@ async fn tick(
             sample_ids.join(", ")
         );
         let arrival = record_arrival(intent_writer, "signal-watcher", &goal).await;
-        let outcome = submit_intent_with_arrival(
+        let outcome = submit_intent(
             orch,
             format!("self-signal-failure-{hash}"),
             SIGNAL_TASK_TYPE,
@@ -1921,7 +1910,7 @@ async fn tick(
                  draining and fix the bottleneck."
             );
             let arrival = record_arrival(intent_writer, "signal-watcher", &goal).await;
-            let outcome = submit_intent_with_arrival(
+            let outcome = submit_intent(
                 orch,
                 "self-signal-backlog".to_string(),
                 SIGNAL_TASK_TYPE,
@@ -1959,7 +1948,7 @@ async fn tick(
                 .to_string();
             let period = now.format("%Y%m%d").to_string();
             let arrival = record_arrival(intent_writer, "signal-watcher", &goal).await;
-            let outcome = submit_intent_with_arrival(
+            let outcome = submit_intent(
                 orch,
                 key.clone(),
                 SELF_AUDIT_SIGNAL_KIND,
@@ -2098,7 +2087,7 @@ async fn tick(
                         }
                         let (goal, detail) = taste_intent(intent);
                         let arrival = record_arrival(intent_writer, "signal-watcher", &goal).await;
-                        let outcome = submit_intent_with_arrival(
+                        let outcome = submit_intent(
                             orch,
                             task_id.clone(),
                             SIGNAL_TASK_TYPE,
@@ -2172,6 +2161,7 @@ async fn tick(
                         goal,
                         detail,
                         true,
+                        None,
                     )
                     .await;
                     // Marked on every outcome that reached the task layer,
@@ -2303,7 +2293,7 @@ async fn take_alerts_in(
         let (goal, detail) = alert_intent(alert, config.alert_label_max_chars);
         // 到达先落事实，再派活：这条告警是这一行活的来处。
         let arrival = record_arrival(intent_writer, "signal-watcher", &goal).await;
-        let outcome = submit_intent_with_arrival(
+        let outcome = submit_intent(
             orch,
             alert_task_id(&alert.dedup_key),
             SIGNAL_TASK_TYPE,
@@ -3355,6 +3345,7 @@ mod tests {
                 format!("修掉 pool_down，第 {round} 轮"),
                 detail.clone(),
                 true,
+                None,
             )
             .await;
             assert!(
@@ -3416,6 +3407,7 @@ mod tests {
             "修掉 pool_down".to_string(),
             detail.clone(),
             true,
+            None,
         )
         .await;
         assert!(matches!(outcome, IntentOutcome::Registered), "{outcome:?}");
@@ -3458,6 +3450,7 @@ mod tests {
             "修掉 pool_down".to_string(),
             detail.clone(),
             true,
+            None,
         )
         .await;
         assert!(matches!(outcome, IntentOutcome::Registered), "{outcome:?}");
@@ -3921,6 +3914,7 @@ mod tests {
             "goal".to_string(),
             serde_json::json!({"kind": "queue_backlog"}),
             true,
+            None,
         )
         .await;
 
@@ -4029,6 +4023,7 @@ mod tests {
             "修掉 CognevaHostReadingProducerDown".to_string(),
             alert,
             true,
+            None,
         )
         .await;
         let filed = orch.get_all_tasks().await;
