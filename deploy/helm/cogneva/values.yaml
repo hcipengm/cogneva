@@ -373,6 +373,11 @@ backup:
   # 与 `offsiteHostPath` 一样是宿主路径；空字符串 = 不挂，两个年龄读数读作
   # 「没量过」。定时器没装的时候它确实是没量过，不是零。
   offsiteStateHostPath: /var/lib/cogneva-backup-offsite
+  # 空白机恢复允许从 restic 仓库拉包（restore-blank-machine.sh 的输入腿）。false =
+  # 只接受属主带上宿主的那份包。推侧的参数由宿主单元持有（仓库地址与凭证不在
+  # values 里），不在这份文件里写第二份；这里只声明拉取开关——脚本那条腿落地之前
+  # 把它开着，等于把一条还不存在的路读成已具备。
+  offsiteRestoreFromRestic: false
   # 包级加密的口令（A7b）：写包、演练、恢复都用这一个变量名。**这个 Secret 必须
   # 由操作者在装之前带外写进命名空间**，chart 不生成它——口令与密文同一台机器、
   # 同一个 Secret 仓库，就不叫「不落在同一台机器上」。
@@ -385,6 +390,65 @@ backup:
     key: package-key
   # 空 = 跟随集群默认 SC（与 pg/redis/qdrant 同策略，不绑厂商）。
   storageClass: ""
+  # 把 SeaweedFS 的卷也纳入备份包：true = 备份 Pod 挂该卷（只读）并把 seaweedfs
+  # 注册为追加数据根。默认 false——追加根今天的收集语义只覆盖产物层三件（策略库、
+  # 决策统计、工作区），SeaweedFS 卷的原始字节没有进包的载体；现在打开它，包里只
+  # 会多一个「什么都没收到」的根，而那一格是静默的（产物核对逐项跳过空根）。翻转
+  # 前必须先在 Rust 侧落地：
+  #   1. DATA_ROOT_SUBDIRS 的 roots 白名单放开第三根（现只认 main/evolution，
+  #      同一条断言住在普查测试里，一起改），给 seaweedfs 根的子目录逐条判词；
+  #   2. 追加根新增「整树逐字节」段并写进 manifest 的文件数/字节数，恢复端对称
+  #      写回——现有的 artifacts 段只按名字收三件，不认任意树；
+  #   3. 演练按该段的计数核对，否则空根仍旧是 vacuous 绿；
+  #   4. restore-from-package.sh 的 COGNEVA_RESTORE_EXTRA_DATA_ROOTS 加同名根。
+  # 翻转日 = 这四处 + 本开关 + 删掉 coverage 里 seaweedfs-pvc 的登记行，门保持绿。
+  carrySeaweedfs: false
+  # 备份判词登记处。覆盖门（check-backup-coverage.sh）的判面是渲染产物里**全部**
+  # 被工作负载挂载的 PVC：每一卷要么被备份 CronJob 挂走（随包），要么在这里登记
+  # 一句判词，否则红——「没人说过它换机怎么办」与「已覆盖」在门的眼里必须是两种
+  # 颜色。名字是卷对象名；本表是全局的，某个 profile 没启用该组件时，那一行对它
+  # 只是缺席，不算漂移。
+  coverage:
+    notCarried:
+      seaweedfs-pvc:
+        # 对象 Raw 层与冷层住在这块卷上（providers.storage 默认指向它），而备份
+        # 进程按约定只看主数据根的 storage/ 子树：这个根的字节今天不进包，manifest
+        # 的 lossy_surfaces 以 objects 具名这处损失。换机后的恢复路径是那项服务
+        # 自己的快照/导出，或按 change_ledger 与工件重新生成。carrySeaweedfs 翻转
+        # 后本行删除。
+        carriedBy: declaredLossy
+      cogneva-git-mirror-pvc:
+        # 网关自持的 GitHub 裸镜像缓存：内容全部可从外部真相源重取，镜像缺失只
+        # 拉长拉取延迟，不丢数据。
+        carriedBy: discardable
+      qdrant-pvc:
+        # 向量数据由包里的服务端一致性快照承载（qdrant/<collection>.snapshot），
+        # 卷自身的字节不走包。
+        carriedBy: serviceExport
+      nats-pvc:
+        # JetStream 里未消费的消息与在途事件：权威状态在 PG 与对象层，消费者重连
+        # 后自重建（与 manifest lossy_surfaces 的 nats 面同一句判词）。
+        carriedBy: discardable
+      cogneva-evolution-pvc:
+        # 进化 Pod 的沙箱工作检出（/opt/cogneva/sandbox）：一次克隆的工作区，从
+        # 远端重新克隆即得。
+        carriedBy: discardable
+      cogneva-evolution-source-pvc:
+        # 进化的上游源码克隆：公开仓库可重取。
+        carriedBy: discardable
+      meilisearch-pvc:
+        # 搜索索引：由权威数据重建，恢复后按索引任务重跑（与 manifest lossy_surfaces
+        # 的 meilisearch 面同一句判词）。
+        carriedBy: discardable
+      cogneva-registry-pvc:
+        # 集群内 registry 的镜像存储：镜像是构建产物、不是权威面，由源码 rev 重建
+        # 或从 release 重新拉取（与 manifest lossy_surfaces 的 cluster-registry 面
+        # 同一句判词）。
+        carriedBy: discardable
+      cogneva-registry-worker-pvc:
+        # 本站 pull-through 缓存卷：内容是按 digest 缓存的镜像层，全部可从 writer
+        # 站的 registry 重新获取；缓存丢失只把下一次拉取拉长一次，不丢权威字节。
+        carriedBy: discardable
 
 image:
   # 工作负载统一从集群内 registry 的 NodePort 拉取（每个节点的 kubelet 经
@@ -719,7 +783,9 @@ securityGateway:
     # 镜像卷：<root>/github/<owner>/<repo>.git。它是本 chart 里唯一**不需要**
     # resource-policy: keep 的卷——内容全部可从一个外部真相源（GitHub）重建，
     # 标了 keep 只会在反复重装时堆出无主的陈旧镜像。5Gi 对 cogneva 仓库
-    # （含历史与 LFS 外的全部对象）绰绰有余。
+    # （含历史与 LFS 外的全部对象）绰绰有余。备份侧「换机不带它」的判词只写一份，
+    # 登记在 backup.coverage.notCarried 的 cogneva-git-mirror-pvc 一行——覆盖门
+    # 读那里，这里不重复第二份。
     # tunable:
     # why: The mirror volume, rebuildable from upstream, so the volume is not a durability question but a
     # why: capacity one. The loop reads its peak from the claim-store walker and raises the declaration when
@@ -1938,6 +2004,47 @@ clusterRegistry:
   # why: The node port kubelets pull from (localhost:30500, http because containerd treats localhost as
   # why: plain). It is written into image.repository, so it is an address, not a dial.
   nodePort: 30500
+  # 每站镜像缓存（A16/A40）。空 writerSite＝单站路径：底下这些值一个对象也不多
+  # 渲染，所以 k3s-single 的清单字节不变。多站 profile 把 writerSite 指到唯一
+  # 接收 push 的站，并把每个非 writer 站放进 cacheSites；每个键是节点标签
+  # cogneva.site 的值，不是节点名。新站首台打上 label 后，站点 bootstrap 把该站
+  # 加进这里（或 helm --set clusterRegistry.cacheSites.<site>），同一套模板就为它
+  # 创建 PVC、Deployment 与 NodePort Service；不新增模板、不写节点名。
+  # writer 的放置以 placement.stateless.nodeSelector 里显式给的 cogneva.site
+  # 为准；writerSite 只在没有显式站点选择时补默认值，保证 A7 放置面对
+  # registry 仍然有效。
+  #
+  # 落点与路径：部署器仍只 push writer 站的 cogneva-registry Service；cacheSites
+  # 里的每个站是一个 registry:2 proxy，只读、按 digest 缓存。writer 站节点直接
+  # 拉 writer；其余站的 registries.yaml 把稳定的镜像 host localhost:<nodePort>
+  # 指到本站 cache 的 NodePort。本站第一次拉某个 digest 时 proxy 经集群 DNS 向
+  # writer 取一次（跨站隧道只发生在这份新 digest 上），之后同站再拉由本站 PVC
+  # 服务。镜像身份仍是 digest；tag（main-<rev> / :local）只是指针。
+  #
+  # 回收：tag 保留策略仍归部署器（它读 writer 卷的 used/referenced/scan-age 与
+  # 每 rev 边际字节，决定保留窗）；cache 与 writer 共用 component=cluster-registry
+  # 标签，所以删 tag 后的那次重启会同时让每个 cache 的 initContainer 跑
+  # garbage-collect -m，清掉没有 tag 指向的 manifest 与独占 blob。cache 卷的
+  # used bytes 仍由 Pod 里的 volume-walker 按 PVC 名发布，供容量读数与告警使用。
+  writerSite: ""
+  # cacheSites.<site> 目前只读 nodePort（地址，见下方 profile）；键本身是
+  # cogneva.site 的值。给 nodePort 时站点 bootstrap 不必问集群就能写
+  # registries.yaml；留空则由 API server 分配，bootstrap 从本站 Service 读回后
+  # 写进 mirror endpoint。
+  cacheSites: {}
+  # 本站缓存 PVC 的 StorageClass。空字符串＝跟随集群默认 SC（单站路径保持原样）；
+  # 多站 profile 给 lv-work，缓存卷因此与构建/评测的大写入同盘，不落根 LV。
+  cacheStorageClass: ""
+  # 站点标签键。模板按这个键取站点，不写节点名；单站路径没有该标签也不渲染 selector。
+  siteLabel: cogneva.site
+  # 缓存 Pod 里 volume-walker 边车的镜像仓库。空 = 把 image.repository 的
+  # localhost:<nodePort> 换成 127.0.0.1:<nodePort>，直接问 writer 站的 NodePort：
+  # 本站缓存还没起来时，节点 registries.yaml 会把 localhost:<nodePort> 指回这个
+  # 缓存自己，边车从那个名字拉不到自己的镜像，Pod 就永远停在 ImagePullBackOff。
+  # 127.0.0.1:<nodePort> 是同一节点上的另一个 host 键，绕过 mirror；只有缓存 Pod
+  # 启动/重启时过这一次隧道，工作负载镜像仍走本站缓存。给值则用它（例如预加载到
+  # 节点后的 localhost/cogneva）。
+  cacheWalkerRepository: ""
   # 这张卷的名字声明一次，PVC 与"谁去量它"两处都从这里取：盘上占用由本 Pod 里
   # 那个只读走查边车量（第三方 registry 进程不发布指标，而它是这张卷唯一的写者），
   # 量出来的数按这个名字挂到声明量上。两处各写一份名字时改名会静默失配——量到的

@@ -47,7 +47,7 @@ fn the_deployment_sets_the_variable_the_loop_reads() {
         template.contains(&format!("- name: {var}")),
         "the outward loop reads {var}, and the chart never sets it: {template_file} \
          would carry the capability dormant in every deployment",
-        template_file = "deploy/helm/cogneva/templates/gateway.yaml"
+        template_file = "deploy/helm/cogneva/templates/_app-pod.tpl"
     );
 }
 

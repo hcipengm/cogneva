@@ -107,6 +107,19 @@ END $do$;
 -- 读全部表用预定义角色，不逐表 GRANT：逐表授的是一份快照，新建的表不在里面，
 -- 而演练的比对恰好会读每一张表——漏一张，那一张的行数就不在比对里，读起来像一致。
 GRANT pg_read_all_data TO cog_backup;
+-- Large objects are not covered by pg_read_all_data: lo_open checks the object's
+-- owner or an explicit LARGE OBJECT grant, so the backup's first pg_largeobject
+-- read fails 42501 even though it can read every table. Membership in cog_app
+-- covers the objects that role owns (including ones it creates later); the loop
+-- covers the ones that already exist under any owner.
+GRANT cog_app TO cog_backup;
+DO $$
+DECLARE o oid;
+BEGIN
+  FOR o IN SELECT oid FROM pg_largeobject_metadata LOOP
+    EXECUTE format('GRANT SELECT ON LARGE OBJECT %s TO cog_backup', o);
+  END LOOP;
+END $$;
 
 -- `backup_drills` 上的写权不在这里授：这张表由迁移建出来，而这个脚本跑在迁移之前
 -- （见文件上半段的顺序说明）。它在这个 heredoc 之后、等表出现之后再授。

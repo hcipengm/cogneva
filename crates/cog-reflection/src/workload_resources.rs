@@ -180,6 +180,17 @@ pub const REPLICA_POLICY_TOPOLOGY: &str = "topology";
 /// 副本跟执行器自报的编译队走：几位子、谁占着、谁在等。沙箱执行器用这条。
 pub const REPLICA_POLICY_QUEUE: &str = "queue";
 
+/// 副本下限：让队列驱动的负载在每个站至少留一副副本。
+///
+/// 队列律本身只回答「多少工作在等、一副能跑几个」，它对「哪几个站」没有意见。
+/// 但一台空闲的 worker 站上没有任何副本，就等于这个站没有弹性容量：工作要先
+/// 跨站到 server 站再排队，`cogneva.site=worker` 的读数永远为零。这个标记把
+/// 「每个站一副」写成结构下限（与 HPA 的 min 同类），队列需求在它之上继续涨。
+pub const SITE_FLOOR_ANNOTATION: &str = "cogneva.io/site-floor";
+
+/// [`SITE_FLOOR_ANNOTATION`] 的唯一取值：每个有就绪节点的站一副。
+pub const SITE_FLOOR_ONE_PER_SITE: &str = "one-per-site";
+
 /// 工作负载选择「启动预算跟实测启动时长走」这件事的标记。只有带它的工作负载
 /// 的 startupProbe.failureThreshold 会被改写：其余探针的预算是探针契约。
 pub const STARTUP_POLICY_ANNOTATION: &str = "cogneva.io/startup-policy";
@@ -306,6 +317,19 @@ const SHRINK_STEP_REPLICAS: u64 = 1;
 /// 那时任何目标都是编的，写回留给下一拍，读数把现值标成种子——「量不到」与「量到
 /// 零」必须分得开，两者在页面上不能是同一个数。
 pub fn replicas_for_the_queue(readings: &[LaneQueue], declared: u64) -> QueueReading {
+    replicas_for_the_queue_with_floor(readings, declared, MIN_REPLICAS)
+}
+
+/// The same law with a structural floor: a workload that must keep one replica
+/// per site passes the site count here, and the queue grows the count above it.
+/// The floor is a lower bound, not a target — an idle multi-site cluster keeps
+/// one per site, and a busy one still follows the queue.
+pub fn replicas_for_the_queue_with_floor(
+    readings: &[LaneQueue],
+    declared: u64,
+    floor: u64,
+) -> QueueReading {
+    let floor = floor.max(MIN_REPLICAS);
     let lanes_per_replica = readings
         .iter()
         .filter_map(|reading| reading.lanes)
@@ -325,7 +349,7 @@ pub fn replicas_for_the_queue(readings: &[LaneQueue], declared: u64) -> QueueRea
     let replicas = lanes_per_replica.map(|lanes| {
         let wanted = ((holding + waiting) as u64)
             .div_ceil(lanes as u64)
-            .max(MIN_REPLICAS);
+            .max(floor);
         if wanted >= declared {
             wanted
         } else {
@@ -1086,6 +1110,8 @@ pub struct WorkloadSpec {
     pub replica_policy: Option<ReplicaPolicy>,
     /// 这个对象的启动预算由实测启动时长决定（见 [`STARTUP_POLICY_ANNOTATION`]）。
     pub startup_policy: bool,
+    /// 这个对象的副本下限是「每个站一副」（见 [`SITE_FLOOR_ANNOTATION`]）。
+    pub site_floor: bool,
 }
 
 /// 一块以内存为介质的卷，以及挂载它的容器。
@@ -1327,6 +1353,7 @@ pub fn parse_workloads(list: &Value) -> Vec<WorkloadSpec> {
             replicas,
             replica_policy,
             startup_policy: annotated(STARTUP_POLICY_ANNOTATION, "measured"),
+            site_floor: annotated(SITE_FLOOR_ANNOTATION, SITE_FLOOR_ONE_PER_SITE),
         });
     }
     out
@@ -2064,6 +2091,59 @@ pub fn ready_node_count(nodes: &Value) -> usize {
         .unwrap_or(0)
 }
 
+/// How many distinct sites have at least one Ready node.
+///
+/// The site is the node's `cogneva.site` label; a cluster whose nodes carry no
+/// such label is one site, which is the same floor a single-site install has.
+/// The count is of sites, not nodes: two Ready nodes in one site are one failure
+/// domain for this purpose.
+pub fn ready_site_count(nodes: &Value) -> usize {
+    use std::collections::BTreeSet;
+    let mut sites = BTreeSet::new();
+    let mut any_ready = false;
+    for node in nodes
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let ready = node
+            .pointer("/status/conditions")
+            .and_then(Value::as_array)
+            .is_some_and(|conditions| {
+                conditions.iter().any(|condition| {
+                    condition.get("type").and_then(Value::as_str) == Some("Ready")
+                        && condition.get("status").and_then(Value::as_str) == Some("True")
+                })
+            });
+        if !ready {
+            continue;
+        }
+        any_ready = true;
+        let site = node
+            .pointer("/metadata/labels")
+            .and_then(Value::as_object)
+            .and_then(|labels| labels.get("cogneva.site"))
+            .and_then(Value::as_str)
+            .filter(|site| !site.is_empty());
+        if let Some(site) = site {
+            sites.insert(site.to_string());
+        }
+    }
+    // No site label anywhere: the cluster is one site. A node set with no Ready
+    // node has no failure domain either; the floor stays at one so the law does
+    // not invent a second replica out of an empty reading.
+    if sites.is_empty() {
+        if any_ready {
+            1
+        } else {
+            0
+        }
+    } else {
+        sites.len()
+    }
+}
+
 /// Seconds from a pod being started to it first reporting Ready. `None` for a
 /// pod that has never been Ready: a start that did not finish is not a
 /// measurement of how long a start takes.
@@ -2469,7 +2549,12 @@ pub async fn round(
                 }
                 // 现值是这一拍对象上的数；它是「上一拍写下的目标」，不是种子。
                 let declared = workload.replicas.unwrap_or(MIN_REPLICAS);
-                let reading = replicas_for_the_queue(&queues, declared);
+                let floor = if workload.site_floor {
+                    (ready_site_count(&nodes) as u64).max(MIN_REPLICAS)
+                } else {
+                    MIN_REPLICAS
+                };
+                let reading = replicas_for_the_queue_with_floor(&queues, declared, floor);
                 readings.observe_queue(&workload.name, reading);
                 match reading.replicas {
                     Some(target) => {
@@ -3832,6 +3917,7 @@ mod tests {
             replicas: Some(1),
             replica_policy: None,
             startup_policy: false,
+            site_floor: false,
         }
     }
 
@@ -4265,5 +4351,47 @@ mod tests {
             readings.observe_defaults(LIMIT_RANGE_NAME, same, SOURCE_DERIVED);
         }
         assert_eq!(readings.defaults_evaluations(), 3);
+    }
+
+    /// A multi-site cluster keeps one replica per ready site even when the
+    /// queue is empty; demand above that floor still wins. This is the
+    /// sandbox executor's structural share on the worker site.
+    #[test]
+    fn the_site_floor_keeps_one_replica_per_ready_site() {
+        let idle = [queue(Some(4), 0, 0)];
+        assert_eq!(
+            replicas_for_the_queue_with_floor(&idle, 1, 1).replicas,
+            Some(1)
+        );
+        assert_eq!(
+            replicas_for_the_queue_with_floor(&idle, 1, 2).replicas,
+            Some(2)
+        );
+        let busy = [queue(Some(2), 0, 10)];
+        // Ten waiting over two lanes each is five replicas; the floor of two
+        // does not hold it down.
+        assert_eq!(
+            replicas_for_the_queue_with_floor(&busy, 1, 2).replicas,
+            Some(5)
+        );
+    }
+
+    /// Sites are counted by label and only on Ready nodes: two nodes in one
+    /// site are one failure domain, and a NotReady node's site is not a place
+    /// a workload can be kept.
+    #[test]
+    fn the_site_count_reads_distinct_labels_of_ready_nodes() {
+        let nodes = serde_json::json!({"items": [
+            {"metadata": {"labels": {"cogneva.site": "server"}}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}},
+            {"metadata": {"labels": {"cogneva.site": "server"}}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}},
+            {"metadata": {"labels": {"cogneva.site": "worker"}}, "status": {"conditions": [{"type": "Ready", "status": "True"}]}},
+            {"metadata": {"labels": {"cogneva.site": "worker"}}, "status": {"conditions": [{"type": "Ready", "status": "False"}]}}
+        ]});
+        assert_eq!(ready_site_count(&nodes), 2);
+        assert_eq!(ready_site_count(&serde_json::json!({"items": []})), 0);
+        let unlabelled = serde_json::json!({"items": [
+            {"status": {"conditions": [{"type": "Ready", "status": "True"}]}}
+        ]});
+        assert_eq!(ready_site_count(&unlabelled), 1);
     }
 }
