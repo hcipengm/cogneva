@@ -48,6 +48,7 @@ fn declared() -> Vec<(&'static str, &'static str)> {
         ("Deployment", cog_core::topology::IMAGE_SERVER),
         ("DaemonSet", cog_core::topology::IMAGE_DISTRIBUTOR),
         ("Deployment", cog_core::topology::REGISTRY),
+        ("ConfigMap", cog_core::topology::REGISTRY_SITES_CONFIGMAP),
         ("ConfigMap", cog_core::topology::CONFIG_CONFIGMAP),
         ("ConfigMap", cog_core::topology::PROMPTS_CONFIGMAP),
         ("ConfigMap", cog_core::topology::EVOLUTION_CONFIG_CONFIGMAP),
