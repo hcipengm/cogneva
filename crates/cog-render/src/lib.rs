@@ -44,6 +44,14 @@ pub const SITE_SERVER: &str = "server";
 /// Pinned upstream images. Named fixed conventions: the platform chooses the
 /// image, the cluster never does; a version bump is a code change with a test.
 const NATS_IMAGE: &str = "nats:2.10-alpine";
+
+/// The NATS protocol's ports. Named fixed conventions, not settings: the
+/// client port is where every application client connects, the cluster port is
+/// the route's own, and the monitor port serves the health endpoint the probes
+/// below read. Changing one is a protocol change, not a deployment choice.
+const NATS_CLIENT_PORT: u16 = 4222;
+const NATS_CLUSTER_PORT: u16 = 6222;
+const NATS_MONITOR_PORT: u16 = 8222;
 const QDRANT_IMAGE: &str = "qdrant/qdrant:v1.13.4";
 const POSTGRES_IMAGE: &str = "postgres:16-alpine";
 const POSTGRES_EXPORTER_IMAGE: &str = "prometheuscommunity/postgres-exporter:v0.15.0";
@@ -225,15 +233,15 @@ fn nats_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
     let routes: Vec<String> = (0..replicas)
         .map(|i| {
             format!(
-                "nats://{}:6222",
+                "nats://{}:{NATS_CLUSTER_PORT}",
                 member_host(set, service, &inputs.namespace, i)
             )
         })
         .collect();
     let command = format!(
-        "exec nats-server --jetstream --store_dir=/data --http_port=8222 \
+        "exec nats-server --jetstream --store_dir=/data --http_port={NATS_MONITOR_PORT} \
          --server_name=$POD_NAME --cluster_name=cogneva \
-         --cluster=nats://0.0.0.0:6222 --routes={}",
+         --cluster=nats://0.0.0.0:{NATS_CLUSTER_PORT} --routes={}",
         routes.join(",")
     );
     stateful::BackendSpec {
@@ -247,15 +255,15 @@ fn nats_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
         ports: vec![
             stateful::Port {
                 name: "client".into(),
-                port: 4222,
+                port: NATS_CLIENT_PORT,
             },
             stateful::Port {
                 name: "cluster".into(),
-                port: 6222,
+                port: NATS_CLUSTER_PORT,
             },
             stateful::Port {
                 name: "monitor".into(),
-                port: 8222,
+                port: NATS_MONITOR_PORT,
             },
         ],
         mount_path: "/data".into(),
