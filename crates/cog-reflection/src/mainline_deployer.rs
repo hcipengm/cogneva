@@ -32353,7 +32353,16 @@ spec:
         let at = log
             .find(argv)
             .unwrap_or_else(|| panic!("清单包没有走服务端 apply: {log}"));
-        let body = log[at + argv.len()..].trim_start();
+        // The apply line may carry a trailing flag after the server-side pair
+        // (`--validate=ignore` stops kubectl downloading the schema first);
+        // the object is written on the line after the argv, whatever follows
+        // the flags. Skip the rest of the argv line, not just the flags the
+        // assertion knows about.
+        let rest = &log[at + argv.len()..];
+        let body = match rest.find('\n') {
+            Some(end) => rest[end + 1..].trim_start(),
+            None => "",
+        };
         assert!(
             body.starts_with('{') && body.contains("\"kind\": \"ConfigMap\""),
             "服务端 apply 之后紧跟的必须是清单包这个对象: {}",
