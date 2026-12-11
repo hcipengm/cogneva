@@ -79,6 +79,7 @@ pub enum Command {
     ExecuteChange,
     Backup,
     RegistryBackup,
+    RegistryRestore,
     Restore,
     BackupDrill,
     RebuildMetricProjections,
@@ -97,7 +98,7 @@ pub enum Command {
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 50] = [
+const SUBCOMMANDS: [(&str, Command); 51] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -111,6 +112,7 @@ const SUBCOMMANDS: [(&str, Command); 50] = [
     ("execute-change", Command::ExecuteChange),
     ("backup", Command::Backup),
     ("registry-backup", Command::RegistryBackup),
+    ("registry-restore", Command::RegistryRestore),
     ("restore", Command::Restore),
     ("backup-drill", Command::BackupDrill),
     (
@@ -218,6 +220,7 @@ COMMANDS:
     execute-change         Apply, verify, commit and build one evolution change, then exit
     backup                 Package the data plane into a backup file
     registry-backup        Archive the writer registry's store to the object store (writer-local Job)
+    registry-restore <id>  Restore a writer registry archive into an empty directory
     restore <package>      Restore the data plane from a backup file
     backup-drill [--package <name> | --also-unproven]
                            Restore a package into a scratch database, record what it held,
