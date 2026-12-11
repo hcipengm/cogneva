@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-llm-equality.sh 的判据：业务侧的清单/配置里不许出现上游身份面。
 #
 # 这条门最容易坏的两种坏法，夹具要各钉一边：

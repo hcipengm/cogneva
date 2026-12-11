@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `ready-servers.sh` 是「就绪 server 节点数」的唯一实现：渲染链与引导器都读它，
 # 两处各写一份解析就是两个答案。这条门判它的四种输入形态，以及离线入口的边界
 # （`--offline` 没有夹具时拒跑，而不是把空值当 0 传下去——0 是"读失败"，两者不同）。
@@ -37,7 +38,7 @@ nodes broken.json 'not json'
 [ "$(bash "${script}" --from-file "${work}/broken.json")" = 0 ] || fail "读不懂的输入应读成 0（0 由 chart 拒绝，不在这里猜）"
 
 [ "$(COGNEVA_READY_SERVERS=3 bash "${script}" --offline)" = 3 ] || fail "--offline 应读夹具值"
-if COGNEVA_READY_SERVERS="" bash "${script}" --offline >/dev/null 2>&1; then
+if COGNEVA_READY_SERVERS='' bash "${script}" --offline >/dev/null 2>&1; then
     fail "--offline 没有夹具时必须拒跑，不能把空值当 0"
 fi
 

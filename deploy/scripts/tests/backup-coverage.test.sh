@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # principle: feedback_a_census_needs_a_source_outside_itself
 # check-backup-coverage.sh 判的是「渲染产物里每一个被工作负载挂载的 PVC 都有去处」：
 # 要么被备份 CronJob 挂走（随包），要么在 values 的 backup.coverage.notCarried 里

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `deploy/scripts/check-file-axis-census.py` 的离线标本。
 #
 # 判据：探针找出「一个文件里有多个运行实体」的地方（只用来找到该问的地方），

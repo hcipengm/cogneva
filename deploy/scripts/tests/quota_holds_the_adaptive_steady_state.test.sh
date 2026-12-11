@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# lane: self-hosted
+# deps: kubectl(cluster),k3s
+# lane-status: pending-executor
 # 配额必须装得下「稳态占用 + 一次滚动的重叠」——这是 S75 的判据。
 #
 # 为什么不是「装下渲染集声明的量」：`workload_resources.rs` 会按实测把 Pod 的

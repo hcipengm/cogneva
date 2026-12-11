@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # principle: feedback_a_verdict_that_writes_no_state_is_invisible_to_a_reader_that_selects_by_state
 # 一批落地的顺序是一条跑法，不是一个约定：谁在前、停在哪、下一步是谁，都由它答。
 #

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # 推前门不再跑 clippy：lint 交给 CI，而这份绿必须自己说清它没判 lint。
 #
 # 属主 2026-11-19 定：clippy 红在 CI 上按红修就行——本机跑不跑都不改变要修的东西，CI 的

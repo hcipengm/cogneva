@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # A push may not add a reference or a module declaration its own tree cannot answer.
 #
 # The failure this pins is invisible to every local reading: on 2026-10-29 a

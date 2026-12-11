@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-web-observability-boards.sh 的判据：观测面必须是一排有读者的工具板。
 #
 # 这条门守的不是「页面长得对不对」，是**每块板有没有真读者、有没有把话说全**：

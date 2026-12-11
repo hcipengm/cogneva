@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # Gate for deploy/scripts/read-containerd-image-store.sh.
 #
 # The script exists to make a store that nothing in the cluster can see into a

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # principle: feedback_a_hand_kept_build_list_ships_an_image_missing_servers
 # principle: feedback_a_gate_whose_members_are_named_by_hand_must_scan_for_unlisted_members
 # 「装哪几个宿主单元」这件事，成员必须从树里来——判的是枚举本身，不是那四个名字。

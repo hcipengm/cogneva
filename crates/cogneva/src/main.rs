@@ -73,13 +73,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // 出站 HTTP 客户端由装配层造：实现住在 cog-net，而组件之间只许依赖
         // cog-core。这些模式不挂 cogneva.json，`HttpClientConfig::load` 读不到时
         // 退回默认值——它们唯一要够到的地址，是自己的 env 里那个 Loki 端点。
-        cog_observability::logs::init_from_env(service, || {
+        let make_client = || {
             let config = cog_net::HttpClientConfig::load()
                 .map_err(|e| format!("HTTP 客户端配置读不出来: {e}"))?;
             let client = cog_net::ReqwestHttpClient::from_config(&config)
                 .map_err(|e| format!("HTTP 客户端造不出来: {e}"))?;
             Ok(std::sync::Arc::new(client) as std::sync::Arc<dyn cog_core::HttpClient>)
-        });
+        };
+        if matches!(command, Command::RenderManifests) {
+            // 这条命令的 stdout 就是交付流，一行日志就会让 `kubectl apply -f -`
+            // 解析失败；诊断行走同一个容器的 stderr，流保持逐字节干净。
+            cog_observability::logs::init_from_env_to_stderr(service, make_client);
+        } else {
+            cog_observability::logs::init_from_env(service, make_client);
+        }
     }
 
     // 原则语料：配置了三样（包 key、原文哈希、发布公钥）就装载；装不成就空着
@@ -271,6 +278,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::ExecuteChange => cog_reflection::change_execution::run_execute_change_cli().await,
         // 数据面备份与恢复：CronJob 每日打包，换机/重装由一次性恢复 Job 消费。
         Command::Backup => cogneva::backup::run_backup_from_env().await,
+        // writer 站的 registry 卷在 writer 节点上是 local-path RWO，现有备份
+        // CronJob 在进化 Pod 的节点上挂不到它；这一条在 writer 本节点的 Job 里
+        // 把整棵 content-addressed store 流式写进同一节点的对象存储。
+        Command::RegistryBackup => cogneva::registry_backup::run_from_env().await,
+        // 备份包按 manifest 核摘要、字节数与文件数后解到空目录；路径穿越与
+        // 非普通文件在落盘前拒绝，供 A37 的恢复演练使用。
+        Command::RegistryRestore => cogneva::registry_restore::run_from_env().await,
         Command::Restore => cogneva::backup::run_restore_from_env().await,
         // 恢复演练：把最新一个包装进一个跑完迁移的空库，逐表对数、把账行与源库
         // 逐格比，然后删库。跑在独立的 CronJob 里，所以源库哪怕连不上也不影响
@@ -363,6 +377,7 @@ const STANDALONE_LOG_SERVICES: &[(Command, &str)] = &[
     (Command::RenderManifests, "cogneva-render-manifests"),
     (Command::ExecuteChange, "cogneva-execute-change"),
     (Command::Backup, "cogneva-backup"),
+    (Command::RegistryBackup, "registry-backup"),
     (Command::Restore, "cogneva-restore"),
     (Command::BackupDrill, "cogneva-backup-drill"),
 ];

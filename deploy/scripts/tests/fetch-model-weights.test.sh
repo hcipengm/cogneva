@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # Deterministic gate for the model weight fetcher.
 #
 # The fetcher is the only producer of the directory the model loaders read, and it writes a

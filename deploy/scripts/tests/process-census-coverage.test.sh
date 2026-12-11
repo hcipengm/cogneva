@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `check-process-census-coverage.sh` 的夹具：先证明它在缺东西时红，再证明完整树是绿的。
 #
 # 一份门禁自己的「红」也要被证明过：只跑真树的那一版在真树修好之后永远绿，

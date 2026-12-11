@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # Deterministic gate for "one value, one holder" on the Rust toolchain this
 # project compiles itself with.
 #

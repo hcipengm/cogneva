@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # 「入口脚本」这一格的检查只有一份正文，两处调用者共享：上游 CI 的 `entry-scripts`
 # 那一格，以及树自己的变更验证（名字以 `check-` 开头，被当成一条门禁问）。
 #

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-web-workload-inventory.sh 的判据：构建与部署那一屏必须列全它看得见的东西。
 #
 # 这条门守的不是「有没有数据」，是**看得见的工作负载有没有被列全**。它防的坏法全都是

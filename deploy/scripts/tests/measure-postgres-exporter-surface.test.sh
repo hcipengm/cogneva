@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `measure-postgres-exporter-surface.sh` 的定向测试：量完写回那一段会不会写错。
 #
 # 为什么要有这一层：这个脚本以前是一段贴在名单文件头里的配方，人照着抄。抄错一格不会

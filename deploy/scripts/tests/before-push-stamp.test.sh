@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: ci
+# deps: static
 # `--status` 判的是「这一笔提交验过没有」，不是「现在替我验一遍」，两者必须分得开。
 #
 # 为什么要有这一层：钩子最后一次问这条门的时候，问的是「验过没有」（`--status`）。这一问
@@ -54,7 +56,7 @@ trap 'rm -rf "${work}"' EXIT
 # 那一格自己的行为由它自己的测试判；这里只给一份退 0 的桩，让「整门绿」这一侧可复现。
 private_stub="${work}/private-stub"
 mkdir -p "${private_stub}/scripts/gates"
-printf '#!/usr/bin/env bash\nexit 0\n' \
+printf '#!/usr/bin/env bash\n# lane: local\nexit 0\n' \
     >"${private_stub}/scripts/gates/check-private-references.sh"
 chmod +x "${private_stub}/scripts/gates/check-private-references.sh"
 export COGNEVA_PRIVATE_ROOT="${private_stub}"
@@ -371,8 +373,8 @@ stub_cogneva "${mtree}"
 # 的 cargo（fmt / clippy 那一面故意说不认识，格式与 lint 的门就不进场）。变的那个文件由
 # CI 里的一步来改：门只回放 `run: bash …` 这一种写法，所以改树的是一个真脚本，而不是
 # 一段多行块——多行块会被跳过，那一跑就红了。
-printf '#!/usr/bin/env bash\nexit 0\n' >"${mtree}/deploy/scripts/tests/ok.test.sh"
-printf '#!/usr/bin/env bash\nexit 0\n' >"${mtree}/.github/scripts/tests/ok.test.sh"
+printf '#!/usr/bin/env bash\n# lane: local\nexit 0\n' >"${mtree}/deploy/scripts/tests/ok.test.sh"
+printf '#!/usr/bin/env bash\n# lane: local\nexit 0\n' >"${mtree}/.github/scripts/tests/ok.test.sh"
 # `bootstrap.ps1` 也是「它认得的那几件东西」之一，而且是最阴的一件：门那一步只在
 # 装了 pwsh 的机器上跑，没装就印 SKIP。夹具里缺这个文件时，本机（没有 pwsh）照样
 # 绿，CI（runner 自带 pwsh）上这一步去 `Get-Content bootstrap.ps1` 拿不到文件、
@@ -465,8 +467,8 @@ mkdir -p "${ftree}/deploy/scripts/tests" "${ftree}/.github/scripts/tests" \
     "${ftree}/.github/workflows" "${ftree}/bin" "${ftree}/crates/foo/src"
 stage_gate "${repo}" "${ftree}"
 stub_cogneva "${ftree}"
-printf '#!/usr/bin/env bash\nexit 0\n' >"${ftree}/deploy/scripts/tests/ok.test.sh"
-printf '#!/usr/bin/env bash\nexit 0\n' >"${ftree}/.github/scripts/tests/ok.test.sh"
+printf '#!/usr/bin/env bash\n# lane: local\nexit 0\n' >"${ftree}/deploy/scripts/tests/ok.test.sh"
+printf '#!/usr/bin/env bash\n# lane: local\nexit 0\n' >"${ftree}/.github/scripts/tests/ok.test.sh"
 cat >"${ftree}/bin/cargo" <<SH
 #!/usr/bin/env bash
 case "\$1" in
@@ -482,7 +484,7 @@ chmod +x "${ftree}/bin/cargo"
 # pwsh 那一格只在装了 pwsh 的机器上跑（没装就 SKIP），所以夹具缺这个文件时本机照绿、
 # CI 上一跑就红。真仓库里它永远在，夹具得连它一起造齐。
 printf 'Write-Host "fixture"\n' >"${ftree}/bootstrap.ps1"
-printf '#!/usr/bin/env bash\nexit 0\n' >"${ftree}/nothing.sh"
+printf '#!/usr/bin/env bash\n# lane: local\nexit 0\n' >"${ftree}/nothing.sh"
 printf '[workspace]\nmembers = ["crates/foo"]\n' >"${ftree}/Cargo.toml"
 printf '[package]\nname = "foo"\nversion = "0.0.0"\nedition = "2021"\n' >"${ftree}/crates/foo/Cargo.toml"
 printf 'pub fn one() -> u8 { 1 }\n' >"${ftree}/crates/foo/src/lib.rs"
@@ -529,8 +531,8 @@ mkdir -p "${rtree}/deploy/scripts/tests" "${rtree}/.github/scripts/tests" \
     "${rtree}/.github/workflows" "${rtree}/bin" "${rtree}/crates/cogneva/tests"
 stage_gate "${repo}" "${rtree}"
 stub_cogneva "${rtree}"
-printf '#!/usr/bin/env bash\nexit 0\n' >"${rtree}/deploy/scripts/tests/ok.test.sh"
-printf '#!/usr/bin/env bash\nexit 0\n' >"${rtree}/.github/scripts/tests/ok.test.sh"
+printf '#!/usr/bin/env bash\n# lane: local\nexit 0\n' >"${rtree}/deploy/scripts/tests/ok.test.sh"
+printf '#!/usr/bin/env bash\n# lane: local\nexit 0\n' >"${rtree}/.github/scripts/tests/ok.test.sh"
 printf 'fn main() {}\n' >"${rtree}/crates/cogneva/tests/rust_capacity_constants_registry_test.rs"
 cat >"${rtree}/bin/rustc" <<SH
 #!/usr/bin/env bash
@@ -541,7 +543,7 @@ while [ \$# -gt 0 ]; do
     case "\$1" in -o) out="\$2"; shift 2 ;; *) shift ;; esac
 done
 [ -n "\${out}" ] || exit 1
-printf '#!/usr/bin/env bash\nexit 0\n' >"\${out}"
+printf '#!/usr/bin/env bash\n# lane: local\nexit 0\n' >"\${out}"
 chmod +x "\${out}"
 SH
 chmod +x "${rtree}/bin/rustc"
@@ -560,7 +562,7 @@ chmod +x "${rtree}/bin/cargo"
 # pwsh 那一格只在装了 pwsh 的机器上跑（没装就 SKIP），所以夹具缺这个文件时本机照绿、
 # CI 上一跑就红。真仓库里它永远在，夹具得连它一起造齐。
 printf 'Write-Host "fixture"\n' >"${rtree}/bootstrap.ps1"
-printf '#!/usr/bin/env bash\nexit 0\n' >"${rtree}/nothing.sh"
+printf '#!/usr/bin/env bash\n# lane: local\nexit 0\n' >"${rtree}/nothing.sh"
 cat >"${rtree}/.github/workflows/ci.yml" <<'YAML'
 name: ci
 jobs:
@@ -603,8 +605,8 @@ mkdir -p "${gtree}/deploy/scripts/tests" "${gtree}/.github/scripts/tests" \
     "${gtree}/.github/workflows" "${gtree}/bin"
 stage_gate "${repo}" "${gtree}"
 stub_cogneva "${gtree}"
-printf '#!/usr/bin/env bash\nexit 0\n' >"${gtree}/deploy/scripts/tests/ok.test.sh"
-printf '#!/usr/bin/env bash\nexit 0\n' >"${gtree}/.github/scripts/tests/ok.test.sh"
+printf '#!/usr/bin/env bash\n# lane: local\nexit 0\n' >"${gtree}/deploy/scripts/tests/ok.test.sh"
+printf '#!/usr/bin/env bash\n# lane: local\nexit 0\n' >"${gtree}/.github/scripts/tests/ok.test.sh"
 cat >"${gtree}/bin/cargo" <<'SH'
 #!/usr/bin/env bash
 case "$1" in
@@ -645,7 +647,7 @@ YAML
     git config user.email gate@example.invalid
     git config user.name gate
     printf 'one\n' >tracked.txt
-    printf '#!/usr/bin/env bash\nexit 0\n' >nothing.sh
+    printf '#!/usr/bin/env bash\n# lane: local\nexit 0\n' >nothing.sh
     # pwsh 那一格只在装了 pwsh 的机器上跑（没装就 SKIP），所以夹具缺这个文件时本机照绿、
     # CI 上一跑就红。真仓库里它永远在，夹具得连它一起造齐。
     printf 'Write-Host "fixture"\n' >bootstrap.ps1
@@ -680,8 +682,8 @@ btree="${work}/btree"
 mkdir -p "${btree}/deploy/scripts/tests" "${btree}/.github/workflows" "${btree}/.github/scripts/tests" "${btree}/bin"
 stage_gate "${repo}" "${btree}"
 stub_cogneva "${btree}"
-printf '#!/usr/bin/env bash\nexit 0\n' >"${btree}/deploy/scripts/tests/ok.test.sh"
-printf '#!/usr/bin/env bash\nexit 0\n' >"${btree}/.github/scripts/tests/ok.test.sh"
+printf '#!/usr/bin/env bash\n# lane: local\nexit 0\n' >"${btree}/deploy/scripts/tests/ok.test.sh"
+printf '#!/usr/bin/env bash\n# lane: local\nexit 0\n' >"${btree}/.github/scripts/tests/ok.test.sh"
 printf 'Write-Host "fixture"\n' >"${btree}/bootstrap.ps1"
 cat >"${btree}/bin/cargo" <<'SH'
 #!/usr/bin/env bash
@@ -768,8 +770,8 @@ utree="${work}/utree"
 mkdir -p "${utree}/deploy/scripts/tests" "${utree}/.github/workflows" "${utree}/.github/scripts/tests" "${utree}/bin"
 stage_gate "${repo}" "${utree}"
 stub_cogneva "${utree}"
-printf '#!/usr/bin/env bash\nexit 0\n' >"${utree}/deploy/scripts/tests/ok.test.sh"
-printf '#!/usr/bin/env bash\nexit 0\n' >"${utree}/.github/scripts/tests/ok.test.sh"
+printf '#!/usr/bin/env bash\n# lane: local\nexit 0\n' >"${utree}/deploy/scripts/tests/ok.test.sh"
+printf '#!/usr/bin/env bash\n# lane: local\nexit 0\n' >"${utree}/.github/scripts/tests/ok.test.sh"
 printf 'Write-Host "fixture"\n' >"${utree}/bootstrap.ps1"
 cp "${btree}/bin/cargo" "${utree}/bin/cargo"
 chmod +x "${utree}/bin/cargo"

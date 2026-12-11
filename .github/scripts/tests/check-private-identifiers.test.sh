@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-private-identifiers.sh 的判据：公开树里只允许指到公开的那个仓。
 #
 # 这条门坏起来是**静默**的：判据锚错地方，它就对着一棵合规的树报红（于是被删掉），

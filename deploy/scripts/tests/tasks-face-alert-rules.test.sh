@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # 任务管理面那三条告警的夹具**自己**能不能红。
 #
 # 为什么要有这一层：`cogneva-json-tasks-face.test.yaml` 判的是「这三条会不会响」，

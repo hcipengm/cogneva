@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: ci
+# deps: postgres,migrations
 # principle: feedback_a_gate_whose_members_are_named_by_hand_must_scan_for_unlisted_members
 # principle: feedback_a_predicate_must_match_the_form_not_a_bare_substring
 # 角色引导脚本的对象属主循环：每一种取出来的 relkind 都要有它自己的 ALTER 关键字，

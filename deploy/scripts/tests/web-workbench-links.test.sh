@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-web-workbench-links.sh 的判据：工作台每一格、每一盏灯点进去都得真有一页。
 #
 # 这条门守的坏法全都不出声——数据照常读、格子照常画，只是每次点都落到别处或者落空。

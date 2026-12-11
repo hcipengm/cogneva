@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: ci
+# deps: postgres,migrations
 # principle: feedback_a_predicate_must_match_the_form_not_a_bare_substring
 # 角色引导脚本的**顺序**：先把 cog_app 做实，再去等迁移建出来的表。
 #

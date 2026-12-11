@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-container-headroom.sh 的定向测试。
 #
 # 这条读数判的是**单个容器**上「实际上限用量」与「声明的上限」之间的差，所以每个

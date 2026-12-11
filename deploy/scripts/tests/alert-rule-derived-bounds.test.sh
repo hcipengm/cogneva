@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # principle: feedback_a_threshold_must_be_derived_from_the_thing_it_measures
 # check-alert-rule-derived-bounds.py 的定向测试。
 #

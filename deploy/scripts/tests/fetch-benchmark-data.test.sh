@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # Deterministic gate for the benchmark data fetcher.
 #
 # The fetcher writes a directory nobody inspects by hand, and four of its failure modes are

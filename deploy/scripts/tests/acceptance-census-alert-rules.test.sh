@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: ci
+# deps: promtool
 # 验收普查四条告警的**夹具自己**能不能红。
 #
 # 为什么要有这一层：上面那份 promtool 单测判的是「规则会不会响」，而它自己也可能是一枚

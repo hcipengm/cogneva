@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: ci
+# deps: helm
 # principle: feedback_a_new_rule_lands_in_three_places_and_the_render_freshness_gate_names_the_one_you_forgot
 # render-deploy.sh --out 的定向测试。
 #
