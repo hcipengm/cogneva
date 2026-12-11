@@ -194,7 +194,6 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
 mod tests {
     use super::*;
     use crate::render::test_fixtures;
-    use crate::render::Profile;
 
     #[test]
     fn searxng_keeps_its_identity_probes_and_config_fingerprint() {
