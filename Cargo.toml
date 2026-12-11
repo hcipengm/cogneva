@@ -26,6 +26,7 @@ members = [
     "crates/cog-supervisor",
     "crates/cog-github",
     "crates/cog-test-support",
+    "crates/cog-render",
     "crates/bootstrap",
 ]
 resolver = "2"
