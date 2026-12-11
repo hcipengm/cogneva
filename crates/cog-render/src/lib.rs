@@ -17,14 +17,16 @@
 //!
 //! Ported so far: the stateful pair whose shape A44 fixes (NATS/Qdrant as
 //! StatefulSets with `volumeClaimTemplates` on the cluster's default
-//! local-path StorageClass, replicas `min(HA_TARGET, ready_servers)`). The
-//! remaining workloads move here workload by workload; the chart files are
-//! read-only until their port lands and are deleted as it completes.
+//! local-path StorageClass, replicas `min(HA_TARGET, ready_servers)`), the
+//! request face's autoscaler, the writer registry, and the three per-node
+//! readers. The remaining workloads move here workload by workload; the chart
+//! files are read-only until their port lands and are deleted as it completes.
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub mod agents;
 pub mod stateful;
 
 /// The HA ceiling for stateful members. A fixed bound, not an autoscaler: a
@@ -313,6 +315,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
         .collect::<Result<_, _>>()?;
     out.extend(registry_writer(inputs));
     out.push(gateway_hpa(inputs));
+    out.extend(agents::render(inputs));
     Ok(out)
 }
 
@@ -622,7 +625,10 @@ mod tests {
         assert_eq!(walker["image"], "localhost:30500/cogneva:main-rev42");
         let pvc = docs
             .iter()
-            .find(|d| d["kind"] == "PersistentVolumeClaim" && d["metadata"]["name"] == "cogneva-registry-pvc")
+            .find(|d| {
+                d["kind"] == "PersistentVolumeClaim"
+                    && d["metadata"]["name"] == "cogneva-registry-pvc"
+            })
             .expect("no registry claim");
         assert!(pvc["spec"].get("storageClassName").is_none());
         let service = docs
@@ -650,7 +656,10 @@ mod tests {
         assert_eq!(parsed.len(), docs.len());
         for (parsed, rendered) in parsed.iter().zip(docs.iter()) {
             assert_eq!(parsed["kind"], rendered["kind"]);
-            assert_eq!(parsed["metadata"]["namespace"], rendered["metadata"]["namespace"]);
+            assert_eq!(
+                parsed["metadata"]["namespace"],
+                rendered["metadata"]["namespace"]
+            );
         }
     }
 
