@@ -27,6 +27,7 @@ use std::fmt;
 
 pub mod export;
 pub mod ingress;
+pub mod redis;
 pub mod stateful;
 pub mod web_search;
 
@@ -265,6 +266,9 @@ fn nats_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
         anti_affinity: true,
         replicas: None,
         sidecars: Vec::new(),
+        init_containers: Vec::new(),
+        extra_mounts: Vec::new(),
+        empty_dir_volumes: Vec::new(),
         services: vec![
             stateful::BackendService {
                 name: service.into(),
@@ -332,6 +336,9 @@ fn qdrant_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
         anti_affinity: true,
         replicas: None,
         sidecars: Vec::new(),
+        init_containers: Vec::new(),
+        extra_mounts: Vec::new(),
+        empty_dir_volumes: Vec::new(),
         services: vec![
             stateful::BackendService {
                 name: service.into(),
@@ -394,6 +401,9 @@ fn postgres_backend() -> stateful::BackendSpec {
         pod_management_policy: String::new(),
         anti_affinity: false,
         replicas: Some(POSTGRES_REPLICAS),
+        init_containers: Vec::new(),
+        extra_mounts: Vec::new(),
+        empty_dir_volumes: Vec::new(),
         sidecars: vec![stateful::SidecarSpec {
             name: "postgres-exporter".into(),
             image: POSTGRES_EXPORTER_IMAGE.into(),
@@ -432,6 +442,7 @@ fn postgres_backend() -> stateful::BackendSpec {
                 10,
                 6,
             )),
+            mounts: Vec::new(),
         }],
         services: vec![stateful::BackendService {
             name: "postgres".into(),
@@ -451,6 +462,7 @@ fn stateful_input(inputs: &Inputs, replicas: usize) -> stateful::StatefulRenderI
             nats_backend(inputs, replicas),
             qdrant_backend(inputs, replicas),
             postgres_backend(),
+            redis::backend(inputs),
         ],
     }
 }
@@ -727,6 +739,57 @@ mod tests {
         assert_eq!(service["spec"]["ports"][0]["port"], 5432);
     }
 
+    /// Redis keeps its own shape: one member, the AOF repair init container,
+    /// the two reading sidecars, the 1Mi report volume and the headless
+    /// Service. The claim seed is 5Gi, not the quorum store's 10Gi.
+    #[test]
+    fn redis_keeps_its_repair_and_reading_sidecars() {
+        let docs = render(&inputs(Profile::Multi, 3)).expect("render");
+        let sts = docs
+            .iter()
+            .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "redis")
+            .expect("redis StatefulSet");
+        assert_eq!(sts["spec"]["replicas"], 1);
+        assert_eq!(
+            sts["spec"]["volumeClaimTemplates"][0]["spec"]["resources"]["requests"]["storage"],
+            "5Gi"
+        );
+        let pod = &sts["spec"]["template"]["spec"];
+        let init = pod["initContainers"].as_array().expect("init containers");
+        assert_eq!(init.len(), 1);
+        assert_eq!(init[0]["name"], "aof-repair");
+        let mounts: Vec<_> = init[0]["volumeMounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["name"].as_str().unwrap())
+            .collect();
+        assert!(mounts.contains(&"data"));
+        assert!(mounts.contains(&"aof-report"));
+        let containers = pod["containers"].as_array().unwrap();
+        let names: Vec<_> = containers
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            ["redis", "redis-info-exporter", "aof-report-exporter"]
+        );
+        assert_eq!(containers[2]["ports"][0]["containerPort"], 9100);
+        assert_eq!(
+            containers[2]["volumeMounts"][0]["readOnly"], true,
+            "the metrics exporter reads the report volume"
+        );
+        assert_eq!(pod["volumes"][0]["name"], "aof-report");
+        assert_eq!(pod["volumes"][0]["emptyDir"]["sizeLimit"], "1Mi");
+        let service = docs
+            .iter()
+            .find(|d| d["kind"] == "Service" && d["metadata"]["name"] == "redis")
+            .expect("redis Service");
+        assert_eq!(service["spec"]["clusterIP"], "None");
+        assert_eq!(service["spec"]["ports"][0]["port"], 6379);
+    }
+
     /// The member lists are derived from the same count: the NATS route list
     /// names exactly the members that exist, and Qdrant's bootstrap never
     /// names a member that does not.
@@ -957,7 +1020,13 @@ mod tests {
                 spec.get("storageClassName").is_none(),
                 "the claim must follow the cluster default StorageClass, not name one"
             );
-            assert_eq!(spec["resources"]["requests"]["storage"], STATEFUL_VOLUME);
+            let storage = spec["resources"]["requests"]["storage"]
+                .as_str()
+                .expect("storage declaration");
+            assert!(
+                ["10Gi", "5Gi"].contains(&storage),
+                "unexpected claim seed {storage}"
+            );
         }
     }
 
