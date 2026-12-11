@@ -29,6 +29,27 @@ const BACKOFF_BASE_MS: u64 = 100;
 pub type LogFilterHandle =
     tracing_subscriber::reload::Handle<EnvFilter, tracing_subscriber::Registry>;
 
+/// Where the console layer writes. Most processes log to stdout, but a command
+/// whose stdout is itself a protocol (the renderer's manifest stream) must keep
+/// that stream byte-clean while still letting its diagnostics reach the
+/// container log. stderr is the other half of the same container's logs.
+#[derive(Clone, Copy)]
+enum LogSink {
+    Stdout,
+    Stderr,
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogSink {
+    type Writer = Box<dyn std::io::Write + Send + 'a>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        match self {
+            LogSink::Stdout => Box::new(std::io::stdout()),
+            LogSink::Stderr => Box::new(std::io::stderr()),
+        }
+    }
+}
+
 /// 控制台日志的时间戳按容器本机时区打印，并把偏移量写进那一行。
 ///
 /// 默认定时器是 `SystemTime`：它一律按 UTC 打印、结尾写 `Z`。容器默认没有本地时区，
@@ -152,6 +173,7 @@ fn output_stack<S>(
     format: crate::LogFormat,
     pusher: Option<Arc<LokiBackgroundPusher>>,
     service: &str,
+    sink: LogSink,
 ) -> BoxedLayer<S>
 where
     S: Subscriber + for<'a> LookupSpan<'a> + 'static,
@@ -168,7 +190,8 @@ where
                 .with_thread_ids(true)
                 .with_line_number(true)
                 .with_file(true)
-                .flatten_event(true);
+                .flatten_event(true)
+                .with_writer(sink);
             Box::new(json_layer.and_then(SfContextLayer).and_then(loki_layer))
         }
         crate::LogFormat::Pretty => {
@@ -179,7 +202,8 @@ where
                 .with_target(true)
                 .with_thread_ids(true)
                 .with_line_number(true)
-                .with_file(true);
+                .with_file(true)
+                .with_writer(sink);
             Box::new(pretty_layer.and_then(SfContextLayer).and_then(loki_layer))
         }
     }
@@ -190,6 +214,15 @@ where
 /// without restarting the process.
 pub fn init_subscriber(log_level: &str, format: crate::LogFormat) -> LogFilterHandle {
     init_subscriber_with_pusher(log_level, format, None, "cogneva")
+}
+
+fn init_subscriber_on(
+    log_level: &str,
+    format: crate::LogFormat,
+    service: &str,
+    sink: LogSink,
+) -> LogFilterHandle {
+    init_subscriber_with_pusher_on(log_level, format, None, service, sink)
 }
 
 /// Same as [`init_subscriber`] but additionally mirrors every event into Loki
@@ -205,17 +238,27 @@ pub fn init_subscriber_with_pusher(
     pusher: Option<Arc<LokiBackgroundPusher>>,
     service: &str,
 ) -> LogFilterHandle {
+    init_subscriber_with_pusher_on(log_level, format, pusher, service, LogSink::Stdout)
+}
+
+fn init_subscriber_with_pusher_on(
+    log_level: &str,
+    format: crate::LogFormat,
+    pusher: Option<Arc<LokiBackgroundPusher>>,
+    service: &str,
+    sink: LogSink,
+) -> LogFilterHandle {
     let filter = EnvFilter::try_new(log_level).unwrap_or_else(|_| EnvFilter::new("info"));
 
     if let Some(handles) = early_handles() {
-        upgrade_early(handles, output_stack(format, pusher, service), filter);
+        upgrade_early(handles, output_stack(format, pusher, service, sink), filter);
         return handles.filter.clone();
     }
 
     let (reloadable_filter, handle) = tracing_subscriber::reload::Layer::new(filter);
     if let Err(e) = tracing_subscriber::registry()
         .with(reloadable_filter)
-        .with(output_stack(format, pusher, service))
+        .with(output_stack(format, pusher, service, sink))
         .try_init()
     {
         eprintln!("log subscriber not installed: {e}");
@@ -318,6 +361,25 @@ pub fn init_from_env<F>(service: &str, make_client: F) -> LogFilterHandle
 where
     F: FnOnce() -> Result<Arc<dyn HttpClient>, String>,
 {
+    init_from_env_on(service, make_client, LogSink::Stdout)
+}
+
+/// Same as [`init_from_env`], but the console layer writes to stderr.
+///
+/// For a process whose stdout is a protocol (the renderer's `kubectl apply -f -`
+/// stream), a single log line on stdout makes the whole stream unparseable.
+/// stderr still reaches the container log, so nothing is lost.
+pub fn init_from_env_to_stderr<F>(service: &str, make_client: F) -> LogFilterHandle
+where
+    F: FnOnce() -> Result<Arc<dyn HttpClient>, String>,
+{
+    init_from_env_on(service, make_client, LogSink::Stderr)
+}
+
+fn init_from_env_on<F>(service: &str, make_client: F, sink: LogSink) -> LogFilterHandle
+where
+    F: FnOnce() -> Result<Arc<dyn HttpClient>, String>,
+{
     let (level, format) = level_and_format();
 
     let config = match crate::ObservabilityExportersConfig::load() {
@@ -325,26 +387,26 @@ where
         Err(e) => {
             // The subscriber goes in first: the warning below is itself a
             // tracing event, and without a subscriber it lands nowhere.
-            let handle = init_subscriber(&level, format);
+            let handle = init_subscriber_on(&level, format, service, sink);
             tracing::warn!(
                 error = %e,
-                "观测配置读不出来，这个进程只写标准输出，日志随容器一起消失"
+                "观测配置读不出来，这个进程只写控制台，日志随容器一起消失"
             );
             return handle;
         }
     };
 
     if !config.loki.enabled {
-        return init_subscriber_with_pusher(&level, format, None, service);
+        return init_subscriber_with_pusher_on(&level, format, None, service, sink);
     }
 
     let client = match make_client() {
         Ok(client) => client,
         Err(e) => {
-            let handle = init_subscriber_with_pusher(&level, format, None, service);
+            let handle = init_subscriber_with_pusher_on(&level, format, None, service, sink);
             tracing::warn!(
                 error = %e,
-                "造不出出站 HTTP 客户端，日志只写标准输出，日志随容器一起消失"
+                "造不出出站 HTTP 客户端，日志只写控制台，日志随容器一起消失"
             );
             return handle;
         }
@@ -354,7 +416,8 @@ where
     // 另外两格声明 0 在 `ObservabilityExportersConfig::load_from` 按字段名拒绝
     // ——0 秒的刷盘间隔会让 `tokio::time::interval` panic，0 条的批则永远凑不满。
     let (_, pusher) = client_and_pusher(&config.loki, client, service);
-    let handle = init_subscriber_with_pusher(&level, format, Some(pusher.clone()), service);
+    let handle =
+        init_subscriber_with_pusher_on(&level, format, Some(pusher.clone()), service, sink);
 
     // `run_loop` spawns its own task, so there is nothing to await here — but
     // spawning needs a runtime. Every current caller is an async entry point;
