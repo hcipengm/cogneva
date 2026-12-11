@@ -69,8 +69,10 @@ spec:
               path: /
               port: http
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
+          {{- with .Values.backends.qdrant.resources }}
           resources:
-{{ toYaml .Values.backends.qdrant.resources | indent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: data
               mountPath: /qdrant/storage

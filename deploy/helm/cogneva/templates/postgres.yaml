@@ -71,8 +71,10 @@ spec:
             exec:
               command: ["pg_isready", "-U", "cog_user", "-d", "cogneva"]
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
+          {{- with .Values.backends.postgres.resources }}
           resources:
-{{ toYaml .Values.backends.postgres.resources | indent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data

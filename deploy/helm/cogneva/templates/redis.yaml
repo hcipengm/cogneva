@@ -59,8 +59,10 @@ spec:
                 echo "aof-repair: level=warn no verdict was published (rc=$rc); the AOF findings are unobservable"
               fi
               exit $rc
+          {{- with .Values.backends.redis.aofRepair.resources }}
           resources:
-{{ toYaml .Values.backends.redis.aofRepair.resources | indent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: data
               mountPath: /data
@@ -101,8 +103,10 @@ spec:
                 - -c
                 - redis-cli -a "$REDIS_PASSWORD" --no-auth-warning ping
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
+          {{- with .Values.backends.redis.resources }}
           resources:
-{{ toYaml .Values.backends.redis.resources | indent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: data
               mountPath: /data
@@ -201,8 +205,10 @@ spec:
                 fi
                 sleep "$interval"
               done
+          {{- with .Values.backends.redis.infoExporter.resources }}
           resources:
-{{ toYaml .Values.backends.redis.infoExporter.resources | indent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: aof-report
               mountPath: /report
@@ -223,8 +229,10 @@ spec:
             - name: aof-metrics
               containerPort: {{ .Values.backends.redis.aofReportExporter.port }}
               protocol: TCP
+          {{- with .Values.backends.redis.aofReportExporter.resources }}
           resources:
-{{ toYaml .Values.backends.redis.aofReportExporter.resources | indent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: aof-report
               mountPath: /report

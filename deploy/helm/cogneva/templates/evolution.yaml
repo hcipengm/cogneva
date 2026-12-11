@@ -550,8 +550,10 @@ spec:
               mountPath: /usr/local/bin/helm
               readOnly: true
             {{- end }}
+          {{- with .Values.evolution.resources }}
           resources:
-            {{- toYaml .Values.evolution.resources | nindent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
       volumes:
         - name: sandbox-data
           persistentVolumeClaim:

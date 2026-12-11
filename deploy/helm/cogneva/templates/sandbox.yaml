@@ -303,8 +303,10 @@ spec:
               path: /health/ready
               port: executor
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
+          {{- with .Values.sandboxExecutor.resources }}
           resources:
-            {{- toYaml .Values.sandboxExecutor.resources | nindent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: sandbox-data
               mountPath: /opt/cogneva/sandbox
@@ -426,8 +428,10 @@ spec:
           command: ["sleep", "infinity"]
           securityContext:
             privileged: true
+          {{- with .Values.buildah.resources }}
           resources:
-            {{- toYaml .Values.buildah.resources | nindent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: containers-storage
               mountPath: /var/lib/containers
