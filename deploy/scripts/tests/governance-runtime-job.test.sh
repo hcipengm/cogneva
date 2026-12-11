@@ -92,26 +92,29 @@ print(int(float(raw[:-1])) if raw.endswith("m") else int(float(raw) * 1000))
 PYEOF
 }
 
-# The Job's declared cpu limit, read from the same ConfigMap the deployer reads.
+# The Job's cpu limit: the ConfigMap override when the deployment writes one,
+# otherwise the LimitRange Container default that admission puts on it.
 declared_cpu_m() {
   python3 - "$1" <<'PYEOF'
 import glob, os, sys, yaml
 
+override = default = None
 for path in sorted(glob.glob(os.path.join(sys.argv[1], "*.yaml"))):
     for doc in yaml.safe_load_all(open(path)):
-        data = (doc or {}).get("data") or {}
-        if str(data.get("COGNEVA_MAINLINE_DEPLOYER_ENABLED", "")).lower() != "true":
-            continue
-        raw = data.get("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT")
-        if raw is None:
-            continue
-        text = str(raw).strip()
-        if text.endswith("m"):
-            print(int(float(text[:-1])))
-        else:
-            print(int(float(text) * 1000))
-        raise SystemExit
-sys.exit("no enabled deployer ConfigMap declaring a rollout job cpu limit")
+        doc = doc or {}
+        if doc.get("kind") == "ConfigMap":
+            data = doc.get("data") or {}
+            if str(data.get("COGNEVA_MAINLINE_DEPLOYER_ENABLED", "")).lower() == "true":
+                override = data.get("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT")
+        elif doc.get("kind") == "LimitRange":
+            for entry in doc.get("spec", {}).get("limits") or []:
+                if entry.get("type") == "Container":
+                    default = (entry.get("default") or {}).get("cpu")
+raw = override if override is not None else default
+if raw is None:
+    sys.exit("no rollout job cpu limit and no container default")
+text = str(raw).strip()
+print(int(float(text[:-1])) if text.endswith("m") else int(float(text) * 1000))
 PYEOF
 }
 
@@ -119,7 +122,7 @@ PYEOF
 # 它自己的输入下留下的树，不是这份测试的夹具。给这份测试渲染自己的树，拓扑写死
 # 成 4 节点（与部署的 k3s-multi 同形），预算变异要的余量才是这份树的余量。
 rendered="${work}/rendered"
-COGNEVA_NODES="${COGNEVA_NODES:-4}" bash "${repo}/deploy/scripts/render-deploy.sh" --out "${rendered}" >/dev/null 2>&1 \
+COGNEVA_READY_SERVERS="${COGNEVA_READY_SERVERS:-3}" COGNEVA_NODES="${COGNEVA_NODES:-4}" bash "${repo}/deploy/scripts/render-deploy.sh" --out "${rendered}" >/dev/null 2>&1 \
   || fail "渲染这份测试自己的 profile 失败（COGNEVA_NODES=${COGNEVA_NODES:-4}）"
 
 # 形态的集合从树里读：判不判得出数值由门自己说（没有配额的那一种它印 GOVERNANCE
@@ -164,17 +167,22 @@ for profile_dir in "${rendered}"/*/; do
   # tree with a YAML dumper rewrites quoting and document markers too, and a
   # gate that compares the projection with the manifest can then refuse for a
   # reason that has nothing to do with the number under test.
-  python3 - "${mutated}" <<'PYEOF'
+  python3 - "${mutated}" "${job_m}" <<'PYEOF'
 import glob, os, re, sys
 
-target = os.path.join(sys.argv[1])
-pattern = re.compile(r'(COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT:[ \t]*)(?:"?[^"\n]*"?)')
+target, job_m = os.path.join(sys.argv[1]), int(sys.argv[2])
+line = '  COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT: "%dm"\n' % (job_m + 500)
 for path in sorted(glob.glob(os.path.join(target, "*.yaml"))):
     text = open(path, encoding="utf-8").read()
-    replaced, hits = pattern.subn(r'\g<1>"0.5"', text)
+    if 'COGNEVA_MAINLINE_DEPLOYER_ENABLED: "true"' not in text:
+        continue
+    replaced, hits = re.subn(
+        r'(  COGNEVA_MAINLINE_DEPLOYER_ENABLED: "true"\n)', r'\g<1>' + line, text, count=1
+    )
     if hits:
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(replaced)
+        break
 PYEOF
   if ! bash "${gate}" "${mutated}" > "${work}/mutated-${profile}.out" 2>&1; then
     # 红在这里等于「压低一个它读得到的数也让它红」——读的人需要门上那三行原文才
@@ -182,8 +190,8 @@ PYEOF
     fail "the gate is red on the mutated ${profile}: $(tail -5 "${work}/mutated-${profile}.out" | tr '\n' ' ')"
   fi
   read -r _ mutated_together < <(read_cpu "${work}/mutated-${profile}.out")
-  [ $(( mutated_together - alone )) -eq 500 ] \
-    || fail "${profile}: moving the declared limit to 0.5 cores moved the reading to ${mutated_together}m from ${alone}m, not by 500m"
+  [ $(( mutated_together - together )) -eq 500 ] \
+    || fail "${profile}: raising the job's limit by 500m moved the reading to ${mutated_together}m from ${together}m"
 
   # Verdict control: once the rendered set plus the judgement Job passes the
   # ceiling the gate must go red -- the Job is inside the verdict now, not a note.
@@ -204,7 +212,7 @@ for path in sorted(glob.glob(os.path.join(target, "*.yaml"))):
     hit = False
     for d in docs:
         data = d.get("data") or {}
-        if "COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT" in data:
+        if str(data.get("COGNEVA_MAINLINE_DEPLOYER_ENABLED", "")).lower() == "true":
             data["COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT"] = sys.argv[2]
             hit = True
     if hit:

@@ -251,20 +251,36 @@ if lr_container:
 # Job 2000m > 配额 17，而头寸那一行照旧打「600m」，准入被拒时读文件读不出所以然。
 # 这里把它一起算进判词：这个 Job 每一次滚动都在，越界不是多节点外推而是每次都发生。
 def runtime_rollout_job():
+    # 部署面可以不写这四个覆盖值（现在的形态）：那时 Job 的容器不声明资源，
+    # 准入按 LimitRange 的 Container 默认值填。判词要按准入会填的那组算，
+    # 不是按 0 算——按 0 算的头寸恰好放不下这个 Job 自己的默认层。
+    defaults = {'limits': {}, 'requests': {}}
+    for entry in (limits[0].get('spec', {}).get('limits') or []) if limits else []:
+        if entry.get('type') == 'Container':
+            defaults = {
+                'limits': entry.get('default') or {},
+                'requests': entry.get('defaultRequest') or {},
+            }
+            break
     for cm in by_kind.get('ConfigMap', []):
         data = cm.get('data') or {}
         if str(data.get('COGNEVA_MAINLINE_DEPLOYER_ENABLED', '')).lower() != 'true':
             continue
-        limit = data.get('COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT')
-        if limit is None:
-            continue
-        return {
-            'config': cm['metadata']['name'],
+        declared = {
             'requests.cpu': data.get('COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_REQUEST'),
             'requests.memory': data.get('COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_MEMORY_REQUEST'),
-            'limits.cpu': limit,
+            'limits.cpu': data.get('COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT'),
             'limits.memory': data.get('COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_MEMORY_LIMIT'),
         }
+        for key, side, field in (
+            ('requests.cpu', 'requests', 'cpu'), ('requests.memory', 'requests', 'memory'),
+            ('limits.cpu', 'limits', 'cpu'), ('limits.memory', 'limits', 'memory'),
+        ):
+            if declared[key] is None:
+                declared[key] = defaults[side].get(field)
+        if declared['limits.cpu'] is None:
+            continue
+        return {'config': cm['metadata']['name'], **declared}
     return None
 
 

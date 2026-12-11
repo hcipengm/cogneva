@@ -22,10 +22,10 @@
 #   存储额度和单卷上限按它算，没有集群的 --check 按这两行重算。
 resourceGovernance:
   quota:
-    requestsCpu: "64"
-    requestsMemory: 116Gi
-    limitsCpu: "64"
-    limitsMemory: 116Gi
+    requestsCpu: "70"
+    requestsMemory: 127Gi
+    limitsCpu: "70"
+    limitsMemory: 127Gi
     pods: "46"
     requestsStorage: 2308Gi
   runtimeSum:

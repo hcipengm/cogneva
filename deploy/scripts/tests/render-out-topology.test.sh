@@ -48,8 +48,8 @@ quota_memory() {
     "$dir/k3s-multi/01-resourcequota-cogneva-quota.yaml"
 }
 
-PATH="${work}/live:${PATH}" bash "$render" --out "${work}/live-out" >/dev/null
-PATH="${work}/down:${PATH}" bash "$render" --out "${work}/down-out" >/dev/null
+COGNEVA_READY_SERVERS=3 PATH="${work}/live:${PATH}" bash "$render" --out "${work}/live-out" >/dev/null
+COGNEVA_READY_SERVERS=3 PATH="${work}/down:${PATH}" bash "$render" --out "${work}/down-out" >/dev/null
 
 live_mem="$(quota_memory "${work}/live-out")"
 down_mem="$(quota_memory "${work}/down-out")"
