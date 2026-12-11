@@ -377,6 +377,15 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         ],
     },
     PayloadField {
+        kind: "employee",
+        step: "renamed",
+        version: 1,
+        fields: &[
+            ("previous_name", "改名前用的名字（旧名必须留在流里）"),
+            ("next_name", "改名后用的名字"),
+        ],
+    },
+    PayloadField {
         kind: "round_opened",
         step: "open",
         version: 1,

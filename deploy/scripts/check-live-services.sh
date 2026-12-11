@@ -259,6 +259,7 @@ live_check db 'Live-DB principles bundle: a_sealed_bundle_declares_every_row_it_
 # 流上的那几个重建：删表 → 从事件重放 → 与行逐条相同。它们只在真库上有题目，
 # 而「标了 ignored」与「没有任何命令点名」在输出上同形——下面每一条就是它的点名。
 live_check db 'Live-DB stream: a_roster_rebuilds_from_the_stream' cargo test -p cog-storage --test a_roster_rebuilds_from_the_stream -- --ignored
+live_check db 'Live-DB identity history: join/rename/retirement' cargo test -p cog-storage --test identity_history_lands_join_rename_retire -- --ignored
 live_check db 'Live-DB stream: a_change_account_rebuilds_from_the_stream' cargo test -p cog-storage --test a_change_account_rebuilds_from_the_stream -- --ignored
 live_check db 'Live-DB stream: two_facts_read_back_from_the_stream' cargo test -p cog-storage --test two_facts_read_back_from_the_stream -- --ignored
 live_check db 'Live-DB stream: a_defined_row_carries_its_change_identities_as_rows' cargo test -p cog-storage --test a_defined_row_carries_its_change_identities_as_rows -- --ignored
