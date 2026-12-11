@@ -31,7 +31,7 @@ const MEILISEARCH_CPU_LIMIT: &str = "1000m";
 const MEILISEARCH_MEMORY_LIMIT: &str = "2Gi";
 
 /// Credentials are referenced, never carried.
-const SECRET_NAME: &str = "cogneva-secrets";
+const SECRET_NAME: &str = cog_core::topology::SECRET_INTERNAL;
 const MEILISEARCH_MASTER_KEY: &str = "meili-master-key";
 
 const MEILISEARCH_CLAIM: &str = "meilisearch-pvc";

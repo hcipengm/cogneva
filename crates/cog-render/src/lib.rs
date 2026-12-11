@@ -22,9 +22,14 @@
 //! readers. The remaining workloads move here workload by workload; the chart
 //! files are read-only until their port lands and are deleted as it completes.
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fmt;
+
+use cog_core::claim_footprint::{MOUNTS_ENV, WALKER_PORT_ENV};
+use cog_core::topology::{
+    COMPONENT_REGISTRY, LABEL_COMPONENT, LABEL_NAME, REGISTRY, REGISTRY_CLAIM, SECRET_INTERNAL,
+};
 
 pub mod agents;
 pub mod crawl4ai;
@@ -79,7 +84,7 @@ const POSTGRES_DB: &str = "cogneva";
 
 /// Credentials are referenced, never carried. The installer owns the Secret;
 /// the renderer only names the object and the key.
-const SECRET_NAME: &str = "cogneva-secrets";
+const SECRET_NAME: &str = SECRET_INTERNAL;
 const POSTGRES_PASSWORD_KEY: &str = "pg-password";
 
 /// The cluster's time reference. Logs, filenames and the server's own
@@ -568,19 +573,24 @@ fn security_gateway_hpa(inputs: &Inputs) -> Value {
     )
 }
 
+fn labels(name: &str, component: &str) -> Value {
+    let mut map = Map::new();
+    map.insert(LABEL_NAME.into(), json!(name));
+    map.insert(LABEL_COMPONENT.into(), json!(component));
+    Value::Object(map)
+}
+
 /// The writer registry: the store every site cache pulls through, plus its
 /// walker sidecar (the registry image writes the store; only the walker, which
 /// runs the platform's own binary, can measure the claim it is mounted on).
 fn registry_writer(inputs: &Inputs) -> Vec<Value> {
     let ns = &inputs.namespace;
-    let claim = "cogneva-registry-pvc";
+    let claim = REGISTRY_CLAIM;
+    let writer_labels = labels(REGISTRY, COMPONENT_REGISTRY);
     let pvc = json!({
         "apiVersion": "v1",
         "kind": "PersistentVolumeClaim",
-        "metadata": {"name": claim, "namespace": ns, "labels": {
-            "app.kubernetes.io/name": "cogneva-registry",
-            "app.kubernetes.io/component": "cluster-registry",
-        }},
+        "metadata": {"name": claim, "namespace": ns, "labels": writer_labels.clone()},
         "spec": {
             "accessModes": ["ReadWriteOnce"],
             "resources": {"requests": {"storage": STATEFUL_VOLUME}}
@@ -589,15 +599,12 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
     let deployment = json!({
         "apiVersion": "apps/v1",
         "kind": "Deployment",
-        "metadata": {"name": "cogneva-registry", "namespace": ns, "labels": {
-            "app.kubernetes.io/name": "cogneva-registry",
-            "app.kubernetes.io/component": "cluster-registry",
-        }},
+        "metadata": {"name": REGISTRY, "namespace": ns, "labels": writer_labels.clone()},
         "spec": {
             "replicas": 1,
-            "selector": {"matchLabels": {"app.kubernetes.io/name": "cogneva-registry", "app.kubernetes.io/component": "cluster-registry"}},
+            "selector": {"matchLabels": writer_labels.clone()},
             "template": {
-                "metadata": {"labels": {"app.kubernetes.io/name": "cogneva-registry", "app.kubernetes.io/component": "cluster-registry"}},
+                "metadata": {"labels": writer_labels.clone()},
                 "spec": {
                     "nodeSelector": {SITE_LABEL: SITE_SERVER},
                     "containers": [
@@ -616,8 +623,8 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
                             "command": ["/opt/cogneva/cogneva"],
                             "args": ["volume-walker"],
                             "env": [
-                                {"name": "COGNEVA_DATA_VOLUME_MOUNTS", "value": format!("{claim}={REGISTRY_ROOT}")},
-                                {"name": "COGNEVA_VOLUME_WALKER_PORT", "value": "9100"}
+                                {"name": MOUNTS_ENV, "value": format!("{claim}={REGISTRY_ROOT}")},
+                                {"name": WALKER_PORT_ENV, "value": "9100"}
                             ],
                             "ports": [{"name": "http", "containerPort": 9100}],
                             "volumeMounts": [{"name": "data", "mountPath": REGISTRY_ROOT}]
@@ -631,13 +638,10 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
     let service = json!({
         "apiVersion": "v1",
         "kind": "Service",
-        "metadata": {"name": "cogneva-registry", "namespace": ns, "labels": {
-            "app.kubernetes.io/name": "cogneva-registry",
-            "app.kubernetes.io/component": "cluster-registry",
-        }},
+        "metadata": {"name": REGISTRY, "namespace": ns, "labels": writer_labels.clone()},
         "spec": {
             "type": "NodePort",
-            "selector": {"app.kubernetes.io/name": "cogneva-registry", "app.kubernetes.io/component": "cluster-registry"},
+            "selector": writer_labels,
             "ports": [
                 {"name": "registry", "port": 5000, "targetPort": "registry", "nodePort": WRITER_REGISTRY_NODE_PORT},
                 {"name": "metrics", "port": 9100, "targetPort": "http"}
@@ -738,7 +742,7 @@ mod tests {
             .expect("password env");
         assert_eq!(
             password["valueFrom"]["secretKeyRef"],
-            json!({"name": "cogneva-secrets", "key": "pg-password"})
+            json!({"name": SECRET_NAME, "key": "pg-password"})
         );
         let args: Vec<_> = postgres["args"]
             .as_array()

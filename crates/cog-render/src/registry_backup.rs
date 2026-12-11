@@ -11,11 +11,21 @@
 //! carry the digest and the object key; retention stays the registry GC's job,
 //! distinct from backup retention.
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+
+use cog_core::env::{
+    IMAGE_REF, REGISTRY_BACKUP_CLAIM, REGISTRY_BACKUP_ID, REGISTRY_BACKUP_PREFIX,
+    REGISTRY_BACKUP_ROOT,
+};
+use cog_core::paths::{CONFIG_DIR, CONFIG_FILE_NAME, CONFIG_PATH_ENV};
+use cog_core::topology::{
+    COMPONENT_REGISTRY, CONFIG_CONFIGMAP, LABEL_COMPONENT, LABEL_NAME, REGISTRY, REGISTRY_BACKUP,
+    REGISTRY_CLAIM, SECRET_INTERNAL,
+};
 
 use crate::{Inputs, SITE_LABEL, SITE_SERVER};
 
-const WRITER_CLAIM: &str = "cogneva-registry-pvc";
+const WRITER_CLAIM: &str = REGISTRY_CLAIM;
 const REGISTRY_ROOT_MOUNT: &str = "/registry-data";
 
 // cap: fixed — the daily package backup is at 03:17 UTC; this run follows it by
@@ -49,22 +59,23 @@ const BACKUP_MEMORY_REQUEST: &str = "64Mi";
 const BACKUP_CPU_LIMIT: &str = "500m";
 const BACKUP_MEMORY_LIMIT: &str = "512Mi";
 
+fn labels(name: &str, component: &str) -> Value {
+    let mut map = Map::new();
+    map.insert(LABEL_NAME.into(), json!(name));
+    map.insert(LABEL_COMPONENT.into(), json!(component));
+    Value::Object(map)
+}
+
 pub fn render(inputs: &Inputs) -> Vec<Value> {
-    let labels = json!({
-        "app.kubernetes.io/name": "cogneva-registry-backup",
-        "app.kubernetes.io/component": "registry-backup",
-    });
-    let writer_labels = json!({
-        "app.kubernetes.io/name": "cogneva-registry",
-        "app.kubernetes.io/component": "cluster-registry",
-    });
-    let cronjob = json!({
+    let job_labels = labels(REGISTRY_BACKUP, "registry-backup");
+    let writer_labels = labels(REGISTRY, COMPONENT_REGISTRY);
+    let mut cronjob = json!({
         "apiVersion": "batch/v1",
         "kind": "CronJob",
         "metadata": {
-            "name": "cogneva-registry-backup",
+            "name": REGISTRY_BACKUP,
             "namespace": inputs.namespace,
-            "labels": labels,
+            "labels": job_labels,
         },
         "spec": {
             "schedule": BACKUP_SCHEDULE,
@@ -77,7 +88,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
                 "spec": {
                     "backoffLimit": BACKOFF_LIMIT,
                     "template": {
-                        "metadata": {"labels": labels},
+                        "metadata": {"labels": job_labels},
                         "spec": {
                             "restartPolicy": "Never",
                             "nodeSelector": {SITE_LABEL: SITE_SERVER},
@@ -100,19 +111,19 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
                                 "imagePullPolicy": "IfNotPresent",
                                 "args": ["registry-backup"],
                                 "env": [
-                                    {"name": "COGNEVA_REGISTRY_BACKUP_ROOT", "value": REGISTRY_ROOT_MOUNT},
-                                    {"name": "COGNEVA_REGISTRY_BACKUP_CLAIM", "value": WRITER_CLAIM},
-                                    {"name": "COGNEVA_REGISTRY_BACKUP_ID", "valueFrom": {"fieldRef": {
+                                    {"name": REGISTRY_BACKUP_ROOT, "value": REGISTRY_ROOT_MOUNT},
+                                    {"name": REGISTRY_BACKUP_CLAIM, "value": WRITER_CLAIM},
+                                    {"name": REGISTRY_BACKUP_ID, "valueFrom": {"fieldRef": {
                                         "fieldPath": "metadata.labels['job-name']",
                                     }}},
-                                    {"name": "COGNEVA_REGISTRY_BACKUP_PREFIX", "value": "registry-backups"},
-                                    {"name": "COGNEVA_CONFIG_PATH", "value": "/etc/cogneva/cogneva.json"},
-                                    {"name": "COGNEVA_IMAGE_REF", "value": inputs.image},
+                                    {"name": REGISTRY_BACKUP_PREFIX, "value": "registry-backups"},
+                                    {"name": CONFIG_PATH_ENV, "value": format!("{CONFIG_DIR}/{CONFIG_FILE_NAME}")},
+                                    {"name": IMAGE_REF, "value": inputs.image},
                                     {"name": "S3_ACCESS_KEY", "valueFrom": {"secretKeyRef": {
-                                        "name": "cogneva-secrets", "key": "s3-access-key",
+                                        "name": SECRET_INTERNAL, "key": "s3-access-key",
                                     }}},
                                     {"name": "S3_SECRET_KEY", "valueFrom": {"secretKeyRef": {
-                                        "name": "cogneva-secrets", "key": "s3-secret-key",
+                                        "name": SECRET_INTERNAL, "key": "s3-secret-key",
                                     }}},
                                 ],
                                 "resources": {
@@ -127,20 +138,30 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
                                 },
                                 "volumeMounts": [
                                     {"name": "registry-data", "mountPath": REGISTRY_ROOT_MOUNT, "readOnly": true},
-                                    {"name": "config", "mountPath": "/etc/cogneva", "readOnly": true},
+                                {"name": "config", "mountPath": CONFIG_DIR, "readOnly": true},
                                 ],
                             }],
                             "volumes": [
                                 {"name": "registry-data", "persistentVolumeClaim": {
                                     "claimName": WRITER_CLAIM, "readOnly": true,
                                 }},
-                                {"name": "config", "configMap": {"name": "cogneva-json"}},
+                                {"name": "config", "configMap": {"name": CONFIG_CONFIGMAP}},
                             ],
                         },
                     },
                 },
             },
         },
+    });
+    // The registry store is written by registry:2, which runs as root. The
+    // backup runs root as well so the read-only mount is readable; this is the
+    // same narrower exception the package backup's chown step uses, and the
+    // claim is mounted readOnly.
+    cronjob["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
+        ["securityContext"] = json!({
+        "runAsNonRoot": false,
+        "runAsUser": 0,
+        "runAsGroup": 0,
     });
     vec![cronjob]
 }
@@ -220,6 +241,20 @@ mod tests {
         for forbidden in ["hostPath", "nodeName", "10.126.", "/var/lib/"] {
             assert!(!text.contains(forbidden), "found {forbidden}");
         }
+    }
+
+    #[test]
+    fn the_backup_can_read_the_root_owned_registry_store() {
+        let docs = render(&inputs());
+        let container =
+            &docs[0]["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0];
+        assert_eq!(container["securityContext"]["runAsUser"], 0);
+        assert_eq!(container["securityContext"]["runAsNonRoot"], false);
+        assert_eq!(
+            docs[0]["spec"]["jobTemplate"]["spec"]["template"]["spec"]["volumes"][0]
+                ["persistentVolumeClaim"]["readOnly"],
+            true
+        );
     }
 
     #[test]

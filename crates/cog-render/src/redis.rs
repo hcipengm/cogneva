@@ -13,7 +13,7 @@ const REDIS_IMAGE: &str = "redis:7-alpine";
 const REDIS_PORT: u16 = 6379;
 const REDIS_STORAGE: &str = "5Gi";
 const REDIS_PASSWORD_KEY: &str = "redis-password";
-const SECRET_NAME: &str = "cogneva-secrets";
+const SECRET_NAME: &str = cog_core::topology::SECRET_INTERNAL;
 const AOF_REPORT_VOLUME: &str = "aof-report";
 const AOF_REPORT_PATH: &str = "/report";
 // cap: fixed — the sidecar's metrics port; the Service and scrape job name the same address.

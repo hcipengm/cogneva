@@ -370,7 +370,7 @@ const STANDALONE_LOG_SERVICES: &[(Command, &str)] = &[
     (Command::RenderManifests, "cogneva-render-manifests"),
     (Command::ExecuteChange, "cogneva-execute-change"),
     (Command::Backup, "cogneva-backup"),
-    (Command::RegistryBackup, "cogneva-registry-backup"),
+    (Command::RegistryBackup, "registry-backup"),
     (Command::Restore, "cogneva-restore"),
     (Command::BackupDrill, "cogneva-backup-drill"),
 ];
