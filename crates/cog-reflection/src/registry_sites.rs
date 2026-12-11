@@ -1,3 +1,4 @@
+// census-keep: shapes=file-destroys — 删除的目录都在本站缓存卷里：writer 的 tag 清单定义保留窗口，窗口外 tag 的目录是第二份，完整对象在 writer 存储里，由下一次按需重拉兜住
 //! Turn a site label into a registry cache without editing Helm values.
 //!
 //! The chart renders the writer plus every site it is told about. That is the
@@ -281,6 +282,12 @@ fn pvc_manifest(config: &CacheConfig, site: &str, cache: &str) -> Value {
     })
 }
 
+/// The cache's garbage-collection script: keep exactly the tags the writer
+/// still serves, drop the rest, then let `registry garbage-collect` reclaim
+/// the layers. The writer's tag list **is the retention window** — a tag the
+/// writer no longer lists is outside it, and the directory this cache holds
+/// for it is a second copy whose canonical bytes stay in the writer's
+/// storage (the cache refetches on demand if the tag comes back).
 fn gc_script(config: &CacheConfig) -> String {
     let url = format!(
         "http://{REGISTRY}.{}.svc:{}/v2/{IMAGE_REPOSITORY}/tags/list",
@@ -306,6 +313,7 @@ if wget -q -T 5 -O /tmp/writer-tags.json "$url" && grep -q '"tags"' /tmp/writer-
       :
     else
       echo "cached tag $tag is no longer on the writer; dropping it"
+      # keep: 删的是本缓存里已不在 writer 上的 tag 目录，完整对象在 writer 的库与上游镜像里；由 writer 的 tag 清单与下一次拉取的按需缓存兜住
       rm -rf "$dir"
     fi
   done
