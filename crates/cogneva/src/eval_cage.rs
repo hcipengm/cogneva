@@ -16,8 +16,8 @@ use async_trait::async_trait;
 use cog_core::contract::sandbox::{
     ResourceLimits, SandboxBackend, SandboxPayload, SandboxRequest, SandboxResult,
 };
-use cog_core::{SFError, SFResult};
-use cog_eval::scaffold::{CaseEnv, ToolExecutor};
+use cog_core::{SFError, SFResult, ToolExecutor};
+use cog_eval::scaffold::CaseEnv;
 use cog_eval::{CageForeignRunner, ExecSeam};
 
 /// 这道题在笼里的工作树：与 Job 路、与队列描述符里的常量是同一个目录。
