@@ -124,8 +124,10 @@ spec:
         # 数据库卷的声明大小。保留回路的容量一侧：每张表按自己的实测每行
         # 字节（或每日写入字节）从这里分到的那份卷里算出目标，改卷只需改
         # 这个值；表的实测成本来自表自身的读数，二者每拍重算。
+        {{- with $.Values.backends.postgres.storage }}
         - name: COGNEVA_DATABASE_STORAGE_BYTES
-          value: {{ $.Values.backends.postgres.storage | quote }}
+          value: {{ . | quote }}
+        {{- end }}
         # 观测事件日志的容量与读窗口。这条表只追加、且从没有过删除者，于是它的
         # 大小就是平台在线时长乘以事件速率——运维每天备份、演练每趟恢复的都是
         # 它。两个数是一对：容量是清理目标，读窗口是清理不许越过的线（历史事件

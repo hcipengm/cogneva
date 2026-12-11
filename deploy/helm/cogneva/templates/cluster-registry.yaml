@@ -29,11 +29,11 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
+  {{- with .Values.clusterRegistry.storage }}
   resources:
     requests:
-      {{- with .Values.clusterRegistry.storage }}
       storage: {{ . }}
-      {{- end }}
+  {{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -312,11 +312,11 @@ spec:
   {{- with $.Values.clusterRegistry.cacheStorageClass }}
   storageClassName: {{ . }}
   {{- end }}
+  {{- with $.Values.clusterRegistry.storage }}
   resources:
     requests:
-      {{- with $.Values.clusterRegistry.storage }}
       storage: {{ . }}
-      {{- end }}
+  {{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment

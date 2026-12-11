@@ -138,19 +138,21 @@ spec:
               path: /metrics
               port: pg-metrics
 {{ toYaml .Values.healthProbes.liveness | indent 12 }}
+          {{- with .Values.backends.postgres.exporterResources }}
           resources:
-{{ toYaml .Values.backends.postgres.exporterResources | indent 12 }}
+          {{- toYaml . | nindent 12 }}
+          {{- end }}
   volumeClaimTemplates:
     - metadata:
         name: data
       spec:
         accessModes:
           - ReadWriteOnce
+        {{- with .Values.backends.postgres.storage }}
         resources:
           requests:
-            {{- with .Values.backends.postgres.storage }}
             storage: {{ . }}
-            {{- end }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

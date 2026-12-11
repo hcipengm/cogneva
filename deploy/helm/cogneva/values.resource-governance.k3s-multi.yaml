@@ -11,19 +11,28 @@
 # pg-pool-max: 6
 # ↑ 连接上限的读数：每池实测并发峰值与当时的池上限（被上限截断时按「至少」读）；
 #   没有集群的 --check 按这几行重算，与 topology-nodes 同属这份产物。
+# capacity-cpu-milli: 92000
+# capacity-memory-bytes: 179166302208
+# capacity-slots: 72
+# ↑ 容量律的输入：全集群 allocatable 的 CPU/内存与本渲染集的最坏同时共存容器数。
+#   默认 request=limit=均等一份；没有集群的 --check 按这几行重算。
 resourceGovernance:
   quota:
-    requestsCpu: "7"
-    requestsMemory: 8Gi
-    limitsCpu: "64"
-    limitsMemory: 130Gi
-    pods: "84"
+    requestsCpu: "63"
+    requestsMemory: 114Gi
+    limitsCpu: "65"
+    limitsMemory: 115Gi
+    pods: "46"
     requestsStorage: 532Gi
   runtimeSum:
     limitsCpu: "0"
     limitsMemory: 0Gi
   limitRange:
-    maxCpu: "8"
-    maxMemory: 16Gi
+    defaultCpu: "1277m"
+    defaultMemory: 2373Mi
+    defaultRequestCpu: "1277m"
+    defaultRequestMemory: 2373Mi
+    maxCpu: "2"
+    maxMemory: 3Gi
     pvcMaxStorage: 192Gi
   postgresMaxConnections: 213

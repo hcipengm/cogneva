@@ -16,11 +16,11 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
+  {{- with .Values.backup.storage }}
   resources:
     requests:
-      {{- with .Values.backup.storage }}
       storage: {{ . }}
-      {{- end }}
+  {{- end }}
   {{- with .Values.backup.storageClass }}
   storageClassName: {{ . }}
   {{- end }}
@@ -472,8 +472,10 @@ spec:
                 - name: COGNEVA_BACKUP_OFFSITE_STATE_DIR
                   value: "/offsite-state"
                 {{- end }}
+              {{- with .Values.backup.drillResources }}
               resources:
-{{ toYaml .Values.backup.drillResources | indent 16 }}
+              {{- toYaml . | nindent 16 }}
+              {{- end }}
               volumeMounts:
                 # 只读：演练打开包，绝不写卷。保留的一份都不动。
                 - name: backup

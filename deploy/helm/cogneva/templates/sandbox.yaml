@@ -361,11 +361,11 @@ spec:
       spec:
         accessModes:
           - ReadWriteOnce
+        {{- with .Values.sandboxExecutor.storage }}
         resources:
           requests:
-            {{- with .Values.sandboxExecutor.storage }}
             storage: {{ . }}
-            {{- end }}
+        {{- end }}
         {{- with .Values.sandboxExecutor.storageClass }}
         storageClassName: {{ . }}
         {{- end }}

@@ -77,13 +77,6 @@ spec:
                 exit 0
               fi
               exec registry garbage-collect -m /etc/docker/registry/config.yml
-          resources:
-            requests:
-              cpu: 20m
-              memory: 32Mi
-            limits:
-              cpu: 500m
-              memory: 256Mi
           volumeMounts:
             # 与 registry 容器同一份挂载（GC 要删），根目录一处声明。
             - name: data
@@ -126,13 +119,6 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 10
             failureThreshold: 6
-          resources:
-            requests:
-              cpu: 20m
-              memory: 32Mi
-            limits:
-              cpu: 500m
-              memory: 256Mi
           volumeMounts:
             - name: data
               mountPath: /var/lib/registry
@@ -197,13 +183,6 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 10
             failureThreshold: 6
-          resources:
-            requests:
-              cpu: 20m
-              memory: 64Mi
-            limits:
-              cpu: 200m
-              memory: 256Mi
           volumeMounts:
             # 只读：走查不需要写权，挂成只读让"量一下"这件事不可能改到 store。
             - name: data

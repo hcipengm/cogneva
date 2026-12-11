@@ -235,22 +235,6 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 10
             failureThreshold: 6
-          # 取值理由在 chart values 的 `sandboxExecutor.resources`（单一源在那里），
-          # 这里只跟着它走。实测过的 1Gi→2Gi→3Gi 三档，量法与失效现场都写在那边；
-          # 2026-11-07 这一档：3Gi 时容器被内核按 cgroup 上限杀掉（实测两个并发
-          # build 的链接步各 1.09 GiB anon），4 分钟后**实测**又到上限的 99.2%，
-          # 而当时被指定为判据的 `sandbox_oom_kills_total` 读 0——它是进程内计数器，
-          # 容器级 OOM 把它连进程一起带走，它来不及写。改判容器级结局
-          # （`check-container-headroom.sh`），本机内存抬到 8Gi；CPU 同时从 1 抬到 4：
-          # 同一窗口**实测** cgroup 的 2099 个周期有 805 个被限流（38%），被限流的
-          # 容器连自己的健康探针都应答不了。
-          resources:
-            requests:
-              cpu: 100m
-              memory: 512Mi
-            limits:
-              cpu: "4"
-              memory: 8Gi
           volumeMounts:
             - name: sandbox-data
               mountPath: /opt/cogneva/sandbox

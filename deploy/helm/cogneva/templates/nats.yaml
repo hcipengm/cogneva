@@ -14,11 +14,11 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
+  {{- with .Values.backends.nats.storage }}
   resources:
     requests:
-      {{- with .Values.backends.nats.storage }}
       storage: {{ . }}
-      {{- end }}
+  {{- end }}
   {{- with .Values.storage.retain }}
   storageClassName: {{ . }}
   {{- end }}

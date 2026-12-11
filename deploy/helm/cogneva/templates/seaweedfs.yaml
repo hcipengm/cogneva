@@ -19,11 +19,11 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
+  {{- with .Values.backends.seaweedfs.storage }}
   resources:
     requests:
-      {{- with .Values.backends.seaweedfs.storage }}
       storage: {{ . }}
-      {{- end }}
+  {{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
