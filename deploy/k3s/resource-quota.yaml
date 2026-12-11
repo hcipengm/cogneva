@@ -27,7 +27,7 @@ spec:
     limits.cpu: "69"
     limits.memory: 126Gi
     pods: "44"
-    requests.storage: 488Gi
+    requests.storage: 2308Gi
 ---
 apiVersion: v1
 kind: LimitRange
@@ -53,7 +53,12 @@ spec:
         cpu: 10m
         memory: 16Mi
     - type: PersistentVolumeClaim
+      # 模板不再写 requests.storage：创建时准入把这张默认值填上去，卷容量
+      # 回路再把声明往实测抬。没有这一条，PVC 会带着空声明创建，回路读
+      # 不到起点（它只抬已有声明，不造声明）。默认值就是回路的量化格。
+      default:
+        storage: 1Gi
       max:
-        storage: 192Gi
+        storage: 935Gi
       min:
         storage: 1Gi

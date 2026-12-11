@@ -103,12 +103,22 @@ def pg_from_file(path):
 def generated_header(nodes, pg=None, capacity=None):
     capacity_lines = ""
     if capacity is not None:
+        storage_lines = ""
+        storage = capacity.get("storage")
+        if storage is not None:
+            storage_lines = (
+                f"# capacity-storage-bytes: {storage[0]}\n"
+                f"# capacity-storage-max-bytes: {storage[1]}\n"
+                "# ↑ 盘：Ready 节点 allocatable.ephemeral-storage 之和与单台最大值；\n"
+                "#   存储额度和单卷上限按它算，没有集群的 --check 按这两行重算。\n"
+            )
         capacity_lines = (
             f"# capacity-cpu-milli: {capacity['cpu']}\n"
             f"# capacity-memory-bytes: {capacity['mem']}\n"
             f"# capacity-slots: {capacity['slots']}\n"
             "# ↑ 容量律的输入：全集群 allocatable 的 CPU/内存与本渲染集的最坏同时共存容器数。\n"
             "#   默认 request=limit=均等一份；没有集群的 --check 按这几行重算。\n"
+            + storage_lines
         )
     pg_lines = ""
     if pg is not None:
@@ -358,23 +368,30 @@ def declared_workloads(docs, nodes, defaults=(0.0, 0.0, 0.0, 0.0)):
     return rows
 
 
-def pvc_bytes(docs):
+def pvc_bytes(docs, default_storage=0):
+    """卷声明的字节数，以及最大的一份。
+
+    没写 `requests.storage` 的声明按准入会填的默认值算（`default_storage`）：
+    模板现在不写这个尺寸，PVC 的 LimitRange `default` 在创建时补上，卷容量回路
+    再从那份声明往实测抬。按 0 算的话，额度换算出来的 requests.storage 恰好是
+    0——一张 PVC 也进不来，回路连起点都没有。
+    """
     total = 0
     largest = 0
     for doc in docs:
         kind = doc.get("kind")
         if kind == "PersistentVolumeClaim":
             spec = doc.get("spec") or {}
-            want = mem_bytes(
-                ((spec.get("resources") or {}).get("requests") or {}).get("storage")
-            )
+            raw = ((spec.get("resources") or {}).get("requests") or {}).get("storage")
+            want = mem_bytes(raw) if raw is not None and str(raw).strip() else default_storage
         elif kind == "StatefulSet":
             want = 0
             for tpl in (doc.get("spec") or {}).get("volumeClaimTemplates") or []:
-                want += mem_bytes(
-                    (((tpl.get("spec") or {}).get("resources") or {}).get("requests") or {}).get(
-                        "storage"
-                    )
+                raw = (
+                    ((tpl.get("spec") or {}).get("resources") or {}).get("requests") or {}
+                ).get("storage")
+                want += (
+                    mem_bytes(raw) if raw is not None and str(raw).strip() else default_storage
                 )
         else:
             continue
@@ -436,7 +453,14 @@ def deployer_job_size(docs, defaults=(0.0, 0.0, 0.0, 0.0)):
     }
 
 
-def project(docs, nodes, default_cpu="500m", default_memory="512Mi", pvc_min="1Gi"):
+def project(
+    docs,
+    nodes,
+    default_cpu="500m",
+    default_memory="512Mi",
+    pvc_min="1Gi",
+    storage_capacity=None,
+):
     rows = declared_workloads(docs, nodes, admission_defaults(docs))
     if not rows:
         raise SystemExit("渲染集里没有工作负载，投影没有输入")
@@ -459,8 +483,20 @@ def project(docs, nodes, default_cpu="500m", default_memory="512Mi", pvc_min="1G
 
     job = deployer_job_size(docs, admission_defaults(docs))
     pods_at_rest = sum(r["replicas"] for r in rows)
-    storage, largest_pvc = pvc_bytes(docs)
+    storage, largest_pvc = pvc_bytes(docs, mem_bytes(pvc_min))
     max_container_cpu, max_container_mem = largest_container(docs)
+
+    if storage_capacity is None:
+        # 量不到盘：额度只按这份渲染集自己的声明和留余量。它不是机器的规格，
+        # 但也不会是 0——卷声明缺席时上面已经把准入默认值算进来了。
+        storage_quota = f"{math.ceil(storage * STORAGE_HEADROOM / (1024**3))}Gi"
+        pvc_max_storage = f"{math.ceil(max(largest_pvc, mem_bytes(pvc_min)) / (1024**3))}Gi"
+    else:
+        storage_sum, storage_max = storage_capacity
+        storage_quota = f"{math.ceil(storage_sum / (1024**3))}Gi"
+        pvc_max_storage = (
+            f"{math.ceil(max(storage_max, largest_pvc, mem_bytes(pvc_min)) / (1024**3))}Gi"
+        )
 
     return {
         "limitsCpu": fmt_cpu(limits_cpu + job["limits_cpu"] + overlap_cpu),
@@ -471,14 +507,15 @@ def project(docs, nodes, default_cpu="500m", default_memory="512Mi", pvc_min="1G
         # 站着，运维临时 Pod 与判据 Job 也在同一个额度下。它跟着工作负载规模走，
         # 不跟着某一台机器的规格走。
         "pods": str(pods_at_rest + sum(r["surge"] for r in rows)),
-        # 存储的头寸见 STORAGE_HEADROOM：它既是「拒绝一份总量越界的清单」的那点余量，
-        # 也要把稳态占比压在上游告警阈值之下——稳态 used 就是这里的 storage。
-        "requestsStorage": f"{math.ceil(storage * STORAGE_HEADROOM / (1024**3))}Gi",
-        # 上限贴着最大的那份声明：没有更大的声明时，它同时也是 LimitRange 的
-        # 默认值能给出的最大尺寸（否则一份「只拿默认值」的容器反而进不来）。
+        # 存储额度的分子是目标集群的盘：Ready 节点 allocatable.ephemeral-storage
+        # 之和（命名空间的卷声明总量可以铺满这些盘），单卷上限取最大的一台
+        # （local-path 的卷落在一台节点上，一张卷不可能比最大的那张盘更大）。
+        # 渲染宿主量不到盘时退回「声明和 × 余量」：那是这套清单自己的体量，
+        # 不是机器的规格——它不会给出一张装不下的额度，但也长不出实测的上限。
+        "requestsStorage": storage_quota,
         "maxCpu": fmt_cpu(max(max_container_cpu, cpu_cores(default_cpu))),
         "maxMemory": fmt_mem(max(max_container_mem, mem_bytes(default_memory))),
-        "pvcMaxStorage": f"{math.ceil(max(largest_pvc, mem_bytes(pvc_min)) / (1024**3))}Gi",
+        "pvcMaxStorage": pvc_max_storage,
         "_detail": {
             "limits_cpu_declared": limits_cpu,
             "limits_mem_declared": limits_mem,
@@ -582,6 +619,11 @@ def quota_document(p, namespace="cogneva"):
         f"        cpu: {p['_min_cpu']}\n"
         f"        memory: {p['_min_mem']}\n"
         "    - type: PersistentVolumeClaim\n"
+        "      # 模板不再写 requests.storage：创建时准入把这张默认值填上去，卷容量\n"
+        "      # 回路再把声明往实测抬。没有这一条，PVC 会带着空声明创建，回路读\n"
+        "      # 不到起点（它只抬已有声明，不造声明）。默认值就是回路的量化格。\n"
+        "      default:\n"
+        f"        storage: {p['_pvc_min']}\n"
         "      max:\n"
         f"        storage: {p['pvcMaxStorage']}\n"
         "      min:\n"
@@ -638,10 +680,13 @@ def live_nodes():
 
 
 def live_capacity():
-    """目标集群每节点的 allocatable 之和（millicores, bytes）。
+    """目标集群每节点的 allocatable 之和（millicores, bytes, 盘的 (和, 最大))。
 
     容量是环境事实，不是参数：渲染宿主连得上集群时现读，读不到就拒绝出产物，
-    不用一份写死的规格顶上（量不到 ≠ 猜一个）。
+    不用一份写死的规格顶上（量不到 ≠ 猜一个）。盘的读数取自
+    `status.allocatable.ephemeral-storage`：它说的是节点上 kubelet 能用的那块
+    文件系统，也就是 local-path 卷躺着的地方。节点不报这一维时盘的那一项是
+    None——量不到，与"量到 0"分开。
     """
     kubectl = shlex.split(os.environ.get("COGNEVA_KUBECTL", "sudo -n k3s kubectl"))
     try:
@@ -661,6 +706,9 @@ def live_capacity():
         )
     cpu_milli = 0
     mem_bytes_total = 0
+    storage_sum = 0
+    storage_max = 0
+    storage_unreported = False
     ready = 0
     for item in items:
         status = item.get("status") or {}
@@ -675,11 +723,19 @@ def live_capacity():
         alloc = status.get("allocatable") or {}
         cpu_milli += int(cpu_cores(alloc.get("cpu")) * 1000)
         mem_bytes_total += mem_bytes(alloc.get("memory"))
+        raw_storage = alloc.get("ephemeral-storage")
+        if raw_storage is None:
+            storage_unreported = True
+        else:
+            disk = mem_bytes(raw_storage)
+            storage_sum += disk
+            storage_max = max(storage_max, disk)
     if ready == 0:
         refuse("live cluster 没有 Ready 节点：容量律的分母没有可落地的机器")
     if cpu_milli <= 0 or mem_bytes_total <= 0:
         refuse("live cluster 的 allocatable 报 0：容量律没有分子，不出产物")
-    return cpu_milli, mem_bytes_total
+    storage = None if storage_unreported or storage_sum <= 0 else (storage_sum, storage_max)
+    return (cpu_milli, mem_bytes_total), storage
 
 
 def capacity_from_file(path):
@@ -698,7 +754,14 @@ def capacity_from_file(path):
     mem = values.get("capacity-memory-bytes")
     if cpu is None or mem is None:
         return None
-    return cpu, mem
+    storage_sum = values.get("capacity-storage-bytes")
+    storage_max = values.get("capacity-storage-max-bytes")
+    storage = (
+        (storage_sum, storage_max)
+        if storage_sum is not None and storage_max is not None
+        else None
+    )
+    return (cpu, mem), storage
 
 
 def pod_slots(docs, nodes):
@@ -819,6 +882,16 @@ def main():
     ap.add_argument("--capacity-cpu-milli", type=int, help="容量律分子：全集群 allocatable 的 CPU（millicores）")
     ap.add_argument("--capacity-memory-bytes", type=int, help="容量律分子：全集群 allocatable 的内存（bytes）")
     ap.add_argument(
+        "--capacity-storage-bytes",
+        type=int,
+        help="盘的总量：Ready 节点 allocatable.ephemeral-storage 之和（bytes）",
+    )
+    ap.add_argument(
+        "--capacity-storage-max-bytes",
+        type=int,
+        help="盘的单台最大值：最大的一台 Ready 节点的 ephemeral-storage（bytes）",
+    )
+    ap.add_argument(
         "--capacity-from", help="从这份生成文件首部的 capacity-* 行重算（离线 --check 用）"
     )
     ap.add_argument("--default-cpu")
@@ -844,16 +917,31 @@ def main():
     # 容量律默认值：分子是目标集群的 allocatable，分母是本渲染集的共存槽位。
     # 输入只认三种：显式给（CI 夹具）、生成文件首部（离线）、live cluster。
     capacity = None
+    storage_capacity = None
     if args.capacity_from:
-        capacity = capacity_from_file(args.capacity_from)
-        if capacity is None:
+        loaded = capacity_from_file(args.capacity_from)
+        if loaded is None:
             refuse(
                 f"{args.capacity_from} 首部没有 capacity-* 读数；量不到不是给一个默认值"
             )
+        capacity, storage_capacity = loaded
     elif args.capacity_cpu_milli is not None or args.capacity_memory_bytes is not None:
         if args.capacity_cpu_milli is None or args.capacity_memory_bytes is None:
             refuse("容量律缺输入：--capacity-cpu-milli 与 --capacity-memory-bytes 要一起给")
         capacity = (args.capacity_cpu_milli, args.capacity_memory_bytes)
+        if args.capacity_storage_bytes is not None or args.capacity_storage_max_bytes is not None:
+            if (
+                args.capacity_storage_bytes is None
+                or args.capacity_storage_max_bytes is None
+            ):
+                refuse(
+                    "盘的容量缺输入：--capacity-storage-bytes 与 "
+                    "--capacity-storage-max-bytes 要一起给"
+                )
+            storage_capacity = (
+                args.capacity_storage_bytes,
+                args.capacity_storage_max_bytes,
+            )
     elif os.environ.get("COGNEVA_CAPACITY_CPU_MILLI") or os.environ.get(
         "COGNEVA_CAPACITY_MEMORY_BYTES"
     ):
@@ -865,8 +953,12 @@ def main():
                 "COGNEVA_CAPACITY_MEMORY_BYTES 要一起给"
             )
         capacity = (int(cpu_env), int(mem_env))
+        ssum = os.environ.get("COGNEVA_CAPACITY_STORAGE_BYTES")
+        smax = os.environ.get("COGNEVA_CAPACITY_STORAGE_MAX_BYTES")
+        if ssum and smax:
+            storage_capacity = (int(ssum), int(smax))
     else:
-        capacity = live_capacity()
+        capacity, storage_capacity = live_capacity()
     slots = pod_slots(docs, nodes)
     derived_cpu, derived_mem = capacity_defaults(capacity[0], capacity[1], slots)
 
@@ -885,13 +977,19 @@ def main():
         default_cpu=args.default_cpu,
         default_memory=args.default_memory,
         pvc_min=args.pvc_min,
+        storage_capacity=storage_capacity,
     )
     p.update(
         {
             "_nodes": nodes,
             "_runtime_cpu": fmt_cpu(0),
             "_runtime_mem": fmt_mem(0),
-            "_capacity": {"cpu": capacity[0], "mem": capacity[1], "slots": slots},
+            "_capacity": {
+                "cpu": capacity[0],
+                "mem": capacity[1],
+                "slots": slots,
+                "storage": storage_capacity,
+            },
             "_default_cpu": args.default_cpu,
             "_default_mem": args.default_memory,
             "_default_request_cpu": args.default_request_cpu,

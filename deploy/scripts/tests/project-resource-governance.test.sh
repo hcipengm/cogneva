@@ -24,7 +24,9 @@ profile="${repo}/deploy/helm/cogneva/profiles/k3s-single.yaml"
 # CI 没有集群：`--check` 按产物首部记下的拓扑重算。这份文件就是那份产物。
 recorded="${repo}/deploy/helm/cogneva/values.resource-governance.k3s-single.yaml"
 # CI 没有集群：容量律的分子按夹具给（全集群 allocatable 之和），分母由渲染集现算。
-capacity_args=(--capacity-cpu-milli 72000 --capacity-memory-bytes 399431958528)
+# 盘也一样：总量取 Ready 节点 ephemeral-storage 之和，单台最大值取最大的一台。
+capacity_args=(--capacity-cpu-milli 72000 --capacity-memory-bytes 399431958528 \
+    --capacity-storage-bytes 600000000000 --capacity-storage-max-bytes 200000000000)
 for f in "${rendered}" "${values}" "${profile}" "${recorded}"; do
     [ -e "${f}" ] || fail "缺输入：${f}"
 done
@@ -88,7 +90,7 @@ esac
 cat >"${work}/kubectl-three" <<'SH'
 #!/usr/bin/env bash
 # 假 kubectl：只回答 `get nodes -o json` 的那一问。
-printf '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"24","memory":"124Gi"}}},{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"24","memory":"124Gi"}}},{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"24","memory":"124Gi"}}}]}\n'
+printf '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"24","memory":"124Gi","ephemeral-storage":"100Gi"}}},{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"24","memory":"124Gi","ephemeral-storage":"100Gi"}}},{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"24","memory":"124Gi","ephemeral-storage":"100Gi"}}}]}\n'
 SH
 chmod +x "${work}/kubectl-three"
 
@@ -100,7 +102,10 @@ COGNEVA_KUBECTL="${work}/kubectl-three" python3 "${gate}" \
 grep -qx '# topology-nodes: 3' "${work}/live-nodes.yaml" \
     || fail "投影产物没有记下 live cluster 的拓扑（首部没有 '# topology-nodes: 3'）"
 python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
-    --nodes 3 "${capacity_args[@]}" --write-values "${work}/explicit-3.yaml" --quiet
+    --nodes 3 "${capacity_args[@]}" \
+    --capacity-storage-bytes $((3 * 100 * 1024 ** 3)) \
+    --capacity-storage-max-bytes $((100 * 1024 ** 3)) \
+    --write-values "${work}/explicit-3.yaml" --quiet
 cmp -s "${work}/live-nodes.yaml" "${work}/explicit-3.yaml" \
     || fail "从 live cluster 读到的 3 与显式 --nodes 3 投影出的不是同一份：节点数没有进算式"
 
@@ -351,3 +356,39 @@ written = m.deployer_job_size([cm({
 assert written["requests_cpu"] == 0.2 and written["limits_mem"] == 512 * 1024 ** 2, written
 PY
 echo "ok   the deployer job's undeclared dimensions come from the admission defaults"
+
+# --- 存储律：声明缺席按准入的 PVC 默认值计；额度与单卷上限按节点的盘算 ---
+python3 - "$gate" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("prg", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+def workload():
+    return {"kind": "Deployment", "metadata": {"name": "a"}, "spec": {
+        "replicas": 1, "strategy": {"type": "Recreate"},
+        "template": {"spec": {"volumes": [{"name": "v", "persistentVolumeClaim": {"claimName": "pvc-a"}}],
+                              "containers": [{"name": "c", "image": "x"}]}}}}
+
+def claim():
+    return {"kind": "PersistentVolumeClaim", "metadata": {"name": "pvc-a"},
+            "spec": {"accessModes": ["ReadWriteOnce"]}}
+
+gib = 1024 ** 3
+p = m.project([workload(), claim()], 1, pvc_min="1Gi",
+              storage_capacity=(600 * 10 ** 9, 200 * 10 ** 9))
+# 没写请求的 PVC：按 LimitRange 的默认值（= 回路量化格）计，不是按 0。
+assert p["_detail"]["storage"] == gib, p["_detail"]["storage"]
+assert p["requestsStorage"] == f"{-(-600 * 10**9 // gib)}Gi", p["requestsStorage"]
+assert p["pvcMaxStorage"] == f"{-(-200 * 10**9 // gib)}Gi", p["pvcMaxStorage"]
+
+# 量不到盘：额度退回「声明和 × 余量」，仍然非零（默认值已经把那一份算进去）。
+p2 = m.project([workload(), claim()], 1, pvc_min="1Gi", storage_capacity=None)
+assert p2["requestsStorage"] != "0Gi", p2["requestsStorage"]
+
+# 换输入（盘更大）⇒ 额度跟着变。
+p3 = m.project([workload(), claim()], 1, pvc_min="1Gi",
+               storage_capacity=(1200 * 10 ** 9, 200 * 10 ** 9))
+assert p3["requestsStorage"] != p["requestsStorage"], (p3["requestsStorage"], p["requestsStorage"])
+PY
+echo "ok   the storage quota follows the nodes' disks and the claim default"

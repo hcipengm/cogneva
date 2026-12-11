@@ -16,6 +16,10 @@
 # capacity-slots: 64
 # ↑ 容量律的输入：全集群 allocatable 的 CPU/内存与本渲染集的最坏同时共存容器数。
 #   默认 request=limit=均等一份；没有集群的 --check 按这几行重算。
+# capacity-storage-bytes: 2477916286468
+# capacity-storage-max-bytes: 1003912423456
+# ↑ 盘：Ready 节点 allocatable.ephemeral-storage 之和与单台最大值；
+#   存储额度和单卷上限按它算，没有集群的 --check 按这两行重算。
 resourceGovernance:
   quota:
     requestsCpu: "69"
@@ -23,7 +27,7 @@ resourceGovernance:
     limitsCpu: "69"
     limitsMemory: 126Gi
     pods: "44"
-    requestsStorage: 488Gi
+    requestsStorage: 2308Gi
   runtimeSum:
     limitsCpu: "0"
     limitsMemory: 0Gi
@@ -34,5 +38,5 @@ resourceGovernance:
     defaultRequestMemory: 2669Mi
     maxCpu: "2"
     maxMemory: 3Gi
-    pvcMaxStorage: 192Gi
+    pvcMaxStorage: 935Gi
   postgresMaxConnections: 213

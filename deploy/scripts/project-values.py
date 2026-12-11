@@ -1030,12 +1030,6 @@ RULES = {
         "npm mirror used by the rollout builds of this deployment",
         "templates/evolution.yaml",
     ),
-    "evolution.workspaces.targetMaxBytes": fixed(
-        "auto",
-        "auto = derive the build-cache cap from the volume's declared size minus its measured "
-        "occupants; not a hand-set byte count",
-        "templates/app-config.yaml and the sandbox's build-cache reader",
-    ),
 }
 
 CONST_RE = re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?const\s+([A-Za-z0-9_]+)\s*:\s*[^=]+=\s*([^;]+);", re.M)

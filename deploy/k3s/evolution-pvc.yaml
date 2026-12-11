@@ -12,9 +12,6 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
-  resources:
-    requests:
-      storage: 20Gi
   # Adjust to your K3s storage class (e.g., local-path, longhorn).
   storageClassName: local-path
 ---
@@ -31,7 +28,4 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
-  resources:
-    requests:
-      storage: 192Gi
   storageClassName: local-path

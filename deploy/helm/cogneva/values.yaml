@@ -142,23 +142,6 @@ resourceGovernance:
 # 也一并清零。主应用与进化 Pod 各挂一个卷：两者以不同 UID 运行，共享同一 RWO 卷
 # 时 kubelet 的 fsGroup 会互相改属主。
 appData:
-  # 声明量是策略的函数：稳态占用 ≈ 热窗口内的写入量 + 压缩后的 warm 层 +
-  # 记忆/数仓等杂项。热窗口内的写入量随 agent 活动量变化，是这里唯一必须由
-  # 部署方复核的输入（本机一整天全速跑：主应用 ≈ 18G 热 trace + 0.2G warm +
-  # 0.7G memory ≈ 19G，取 24Gi 留头寸）。写小了不会有任何系统报错——目录型
-  # 卷不强制 requests.storage，声明与实际之间没有对账机制；应用自己把实测
-  # 占用发成 cogneva_data_volume_used_bytes，由规则 data_volume_over_declared_size
-  # 比对，这是唯一能发现声明写小的观测面。
-  # tunable:
-  # why: The declaration the install starts from. The volume-capacity loop walks the claim, compares the peak
-  # why: of `cogneva_data_volume_used_bytes` over its recent rounds against this request with the same
-  # why: headroom the chart's declarations are sized by, and patches the claim up to it when the peak no
-  # why: longer fits -- bounded by the LimitRange's per-claim maximum and by quota room, and reporting a
-  # why: clamp instead of churning when either is in the way. A declaration that falls behind the writing
-  # why: therefore catches up on its own; this number is what it starts from, not what it stays at.
-  # published: owner=crates/cog-reflection/src/volume_capacity.rs file=crates/cog-reflection/src/volume_capacity.rs metric=BYTES_METRIC label=state cadence=periodic
-  # proof: file=crates/cog-reflection/src/volume_capacity.rs test=a_declaration_below_the_peak_is_raised_to_the_headroom_rounded_up beat=a_beat_whose_target_does_not_move_still_counts evidence=outcome_count
-  storage: 24Gi
   # 空 = 跟随集群默认 SC（与 pg/redis/qdrant 同策略，不绑厂商）。
   storageClass: ""
 
@@ -241,16 +224,6 @@ backup:
   # why: against the same inputs cannot change the verdict. The controller contract is "attempt once"; there
   # why: is nothing measured to move it.
   drillBackoffLimit: 0
-  # 备份与演练都是流式作业（COPY→文件、tar.zst 流式压缩），常驻内存极小；
-  # 请求按实耗定低，免得在资源紧张的小节点上调度不出来。两个 Job 各一份界，
-  # 写在 values 里才有判词（判词只挂在数值叶子上，非数值行不被枚举）。
-  # tunable:
-  # why: The backup volume. Keep count times package size is the flow into it, and the loop does not assume
-  # why: either: it reads the claim's used bytes from the walker and raises the declaration to the measured
-  # why: peak x 120% (whole GiB). A shrinking keep count never shrinks the claim -- PVCs cannot shrink -- so
-  # why: the reading only moves it up.
-  # published: owner=crates/cog-reflection/src/volume_capacity.rs file=crates/cog-reflection/src/volume_capacity.rs metric=BYTES_METRIC label=state cadence=periodic
-  storage: 10Gi
   # proof: file=crates/cog-reflection/src/volume_capacity.rs test=a_claim_target_follows_the_measured_used_bytes beat=a_beat_whose_target_does_not_move_still_counts evidence=outcome_count
   # 恢复演练：把最新一个包装进一个跑完迁移的空库，逐表对数、把账行与源库逐格比，
   # 然后删库，答案落进 `backup_drills`。排在备份之后半小时：装的是当晚刚出的那一
@@ -652,23 +625,6 @@ securityGateway:
   # HTTPS 透传、行为与从前一致——所以可以先开开关、后补凭证。
   gitMirror:
     enabled: true
-    # 镜像卷：<root>/github/<owner>/<repo>.git。它是本 chart 里唯一**不需要**
-    # resource-policy: keep 的卷——内容全部可从一个外部真相源（GitHub）重建，
-    # 标了 keep 只会在反复重装时堆出无主的陈旧镜像。5Gi 对 cogneva 仓库
-    # （含历史与 LFS 外的全部对象）绰绰有余。备份侧「换机不带它」的判词只写一份，
-    # 登记在 backup.coverage.notCarried 的 cogneva-git-mirror-pvc 一行——覆盖门
-    # 读那里，这里不重复第二份。
-    # tunable:
-    # why: The mirror volume, rebuildable from upstream, so the volume is not a durability question but a
-    # why: capacity one. The loop reads its peak from the claim-store walker and raises the declaration when
-    # why: peak x 120% no longer fits.
-    storage: 5Gi
-    # published: owner=crates/cog-reflection/src/volume_capacity.rs file=crates/cog-reflection/src/volume_capacity.rs metric=BYTES_METRIC label=state cadence=periodic
-    # proof: file=crates/cog-reflection/src/volume_capacity.rs test=a_claim_target_follows_the_measured_used_bytes beat=a_beat_whose_target_does_not_move_still_counts evidence=outcome_count
-  # 部署期网络画像盖章（restricted / open）。空 = 不盖章，由网关自己探。
-  # 它只是**首帧默认值**：网关启动就发起一次真实握手实测，结论落地即压过盖章
-  # （证据优先于部署时的猜测）。用途是让首批 git 请求不必先撞一次已知会挂的
-  # 通道——那类网络里探测本身就要几十秒才有结论。
   netProfile: ""
 
 # 观测栈的地址，两个进程共用：网关的上游池导出（cog-gateway，经 COGNEVA_LOKI_* /
@@ -816,44 +772,6 @@ evolution:
     seedUrls:
       - https://github.com/hcipengm/cogneva.git
       - https://gitee.com/hcipengm/cogneva.git
-    # tunable:
-    # why: The bare git mirror. Its size is a function of the repositories it carries, which the loop does not
-    # why: model: it reads the claim's peak from the claim-store walker and raises the declaration to peak x
-    # why: 120% (whole GiB) when the peak has outgrown it.
-    # published: owner=crates/cog-reflection/src/volume_capacity.rs file=crates/cog-reflection/src/volume_capacity.rs metric=BYTES_METRIC label=state cadence=periodic
-    # proof: file=crates/cog-reflection/src/volume_capacity.rs test=a_claim_target_follows_the_measured_used_bytes beat=a_beat_whose_target_does_not_move_still_counts evidence=outcome_count
-    storage: 5Gi
-  # tunable:
-  # why: The sandbox working area for evolution tasks. The loop walks this claim from inside the process (it
-  # why: is mounted) and raises the declaration when the measured peak x 120% exceeds it; task workspaces
-  sandboxStorage: 20Gi
-  # why: come and go, so the window's peak, not the current reading, is the input.
-  # published: owner=crates/cog-reflection/src/volume_capacity.rs file=crates/cog-reflection/src/volume_capacity.rs metric=BYTES_METRIC label=state cadence=periodic
-  # proof: file=crates/cog-reflection/src/volume_capacity.rs test=a_claim_target_follows_the_measured_used_bytes beat=a_beat_whose_target_does_not_move_still_counts evidence=outcome_count
-  # 源码卷：给共享 CARGO_TARGET_DIR 用的（工作树在它之外，可整棵重建而不丢
-  # 增量编译缓存）。这是全场最大的一笔，也是唯一一笔"声明写小了会直接卡住构建"
-  # 的（缓存被挤掉就每次全量重编）。2026-10-21 按缓存自己的分层读数重定：卷里
-  # 只有 `target/`，占用 149GiB，按层是 debug/deps 84.3GB、debug/incremental
-  # 60.9GB、release/deps 10.8GB、debug/examples 2.2GB、debug/build 1.0GB，其余
-  # 各为百兆级。旧的 72Gi 来自 2026-09 的 57Gi 实测，此后随每次构建涨到现在，
-  # 而声明量在 local-path 下不被强制，涨过去之后唯一的信号是
-  # `data_volume_over_declared_size` 一直开着——所以这个数按实测峰取，不按
-  # 当年写下的值。191GiB 的峰值上限（峰×1.2）也落在它里面：上限与声明量是
-  # 一对，缓存可以长到峰值的余量，但不能长到这张卷装不下。
-  # tunable:
-  # why: Holds the shared CARGO_TARGET_DIR; measured at 149GiB on 2026-11-12 against a 72Gi declaration, and
-  sourceStorage: 192Gi
-  # why: the loop raised it to 179Gi (120% of that measured peak). The reading is the walk's peak times 120%, rounded up to whole GiB, and
-  # why: it only moves up because the claim cannot shrink.
-  # published: owner=crates/cog-reflection/src/volume_capacity.rs file=crates/cog-reflection/src/volume_capacity.rs metric=BYTES_METRIC label=state cadence=periodic
-  # proof: file=crates/cog-reflection/src/volume_capacity.rs test=a_claim_target_follows_the_measured_used_bytes beat=a_beat_whose_target_does_not_move_still_counts evidence=outcome_count
-  # 进化 Pod 的 /var/lib/cogneva-data 是另一张卷、另一个写入者，声明必须分开：
-  # 同一路径两个进程，各自的卷互不相干，共用一份声明必然对其中一个说谎。
-  # 实测 49Gi（几乎全是 raw-logs 的存量轨迹），取 64Gi 留头寸。推导同
-  # appData.storage：raw-logs 只降层不删除，存量会随冷层长期停留。
-  # tunable:
-  # why: The evolution process's own data directory, a different claim from the app's. The loop measures it
-  dataStorage: 64Gi
   # why: from its own walk (this process mounts it) and raises the declaration to peak x 120%;
   # why: `cogneva_volume_capacity_bytes{claim,state}` publishes both the peak and what the round left
   # why: declared.
@@ -932,14 +850,6 @@ sandboxExecutor:
   replicas: 1
   # 每副副本的卷：自有裸仓库 + 每任务工作树 + 共享 CARGO_TARGET_DIR，
   # 与进化侧卷物理分离，互不共享工作树。卷名 `<sandbox-data>-<sts 名>-<序号>`。
-  storage: 5Gi
-  # tunable:
-  # why: The executor's own volume. How full it is, is measured: the loop walks the claim from the executor
-  # why: process and raises the declaration to the walk's peak x 120% (whole GiB). The number of task
-  # why: worktrees is the input it follows, not a figure the declaration names.
-  # published: owner=crates/cog-reflection/src/volume_capacity.rs file=crates/cog-reflection/src/volume_capacity.rs metric=BYTES_METRIC label=state cadence=periodic
-  # proof: file=crates/cog-reflection/src/volume_capacity.rs test=a_claim_target_follows_the_measured_used_bytes beat=a_beat_whose_target_does_not_move_still_counts evidence=outcome_count
-  # 空 = 跟随集群默认 SC（与 pg/redis 同策略，不绑厂商）。
   storageClass: ""
   # 空卷首挂时零凭证公开 https seed 裸仓库；后台按间隔 fetch（失败不阻塞）。
   # 有序镜像列表：第一个是首选上游，其余按序回退。单一地址会在该主机不可达
@@ -1247,19 +1157,6 @@ clusterRegistry:
   # why: address, not a dial.
   walkerPort: 9100
   # 金丝雀 overlay 逐 rev 累积，实测已 7.4Gi，取 10Gi。
-  storage: 10Gi
-  # tunable:
-  # why: Canary overlays accumulate per revision, and 7.4Gi was measured on a working deployment. The
-  # why: capacity loop reads the registry claim from the claim-store walker (the registry API reports
-  # why: referenced layers, a different figure) and raises the declaration to the measured peak x 120% when
-  # why: it no longer fits.
-  # published: owner=crates/cog-reflection/src/volume_capacity.rs file=crates/cog-reflection/src/volume_capacity.rs metric=BYTES_METRIC label=state cadence=periodic
-  # proof: file=crates/cog-reflection/src/volume_capacity.rs test=a_claim_target_follows_the_measured_used_bytes beat=a_beat_whose_target_does_not_move_still_counts evidence=outcome_count
-  # initContainer 里那次 `garbage-collect -m` 的资源声明。空 = 跟随上面
-  # registry 容器的声明（单站路径因此保持原字节）；多站 profile 给它一组更小的
-  # 值，因为回收是一次性、有界的扫描，不该占着 registry 进程的整份突发额度，
-  # 也不该让每多一个站就把命名空间的 limits 下限抬高一整份。GC 仍然受同一只
-  # ResourceQuota 记账，只是按它真实需要的那一档声明。
   gcResources: {}
   # 走查是 readdir+stat，不吃 CPU；内存按目录树规模取，10Gi 的 store 远在这以内。
 
@@ -1411,10 +1308,6 @@ backends:
     # 换 tag 要重跑 `deploy/scripts/measure-postgres-exporter-surface.sh`：它从跑着的
     # 边车上重抓一次 `deploy/images/postgres-exporter.series.yaml`。
     exporterImage: prometheuscommunity/postgres-exporter:v0.15.0
-    # 边车自己监听的那个端口：抓取端的 ServiceMonitor/抓取注解按它取数。
-    # tunable:
-    # why: The metrics sidecar's port beside the database. An address the scraper names.
-    storage: 10Gi
     exporterPort: 9187
     # tunable:
     # why: The database volume: tables plus WAL. The capacity loop reads the claim's used bytes from the
@@ -1441,11 +1334,6 @@ backends:
     # 没有连接」一样。
   redis:
     enabled: true
-    # 服务端口。它同时出现在容器端口、Service、网络策略与三个 DSN（主应用、进化、
-    # 安全网关）里；分成四份写就是四次机会让其中一处先动。
-    # tunable:
-    # why: The store's port, carried by the container port, the Service, four DSNs and the WAL census script
-    storage: 5Gi
     # why: that polls INFO from beside it. An address.
     port: 6379
     image: redis:7-alpine
@@ -1483,11 +1371,6 @@ backends:
   qdrant:
     enabled: true
     image: qdrant/qdrant:v1.13.4
-    # REST 与 gRPC 两个面：REST 是主应用与备份用的那个，gRPC 只给批量写入，
-    # 两者端口由 qdrant 自己定义、由 chart 声明，所以两个都在这里，不各写一份。
-    # tunable:
-    # why: Qdrant's REST port, the one the backup snapshots and the network policy use; gRPC has no snapshot
-    storage: 10Gi
     # why: API. An address.
     port: 6333
     # tunable:
@@ -1517,9 +1400,6 @@ backends:
     # fixed: JetStream replicas equal the NATS cluster node count
     streamReplicas: 1
     image: nats:2.10-alpine
-    # 客户端端口（进程间投递走它）与监控端口（/varz 一类的运维读数）。
-    # tunable:
-    storage: 10Gi
     # why: The bus's client port, used for inter-process delivery. An address.
     port: 4222
     # tunable:
@@ -1536,11 +1416,6 @@ backends:
   meilisearch:
     enabled: true
     image: getmeili/meilisearch:v1.10.3
-    storage: 5Gi
-    # HTTP 端口：主应用的 wiki 检索与进化 Pod 的启动健康检查都按它取地址。
-    # tunable:
-    # why: Meilisearch's HTTP port, which the evolution pod health-checks at startup and the app reads the wiki
-    # why: index from. An address.
     port: 7700
     # tunable:
     # why: The search index volume. The capacity loop reads this claim's used bytes from the claim-store walker
@@ -1565,9 +1440,6 @@ backends:
     # why: The master's port in the four-process single pod (it allocates volumes). An address, written in both
     # why: the args and the container port.
     masterPort: 9333
-    # tunable:
-    # why: The volume server's port, where objects actually live. An address.
-    storage: 20Gi
     volumePort: 8080
     # tunable:
     # why: The filer's port: the directory-shaped view over the volumes. An address.
