@@ -52,7 +52,7 @@ if peers:
         if host and host != 'hostname': ids.add(host)
         if '/' in addr: ids.add(addr.split('/')[0])
 # drop generic protocol values that are not host identities
-for generic in ('100.100.100.101', '127.0.0.1', 'localhost', 'worker', 'server', 'cogneva'):
+for generic in ('127.0.0.1', 'localhost', 'worker', 'server', 'cogneva'):
     ids.discard(generic)
 open(out, 'w', encoding='utf-8').write('\n'.join(sorted(ids)) + '\n')
 PY
@@ -70,9 +70,16 @@ fail=0
 while IFS= read -r id; do
     [ -n "$id" ] || continue
     pat="\\b${id//./\\.}\\b"
-    hits=$(grep -nE "$pat" "${list[@]}" 2>/dev/null | head -5 || true)
+    # Do not echo the identity or the matched line: this gate runs where the
+    # measured set is live, and its log must not become a copy of that set.
+    hits=$(grep -HnE "$pat" "${list[@]}" 2>/dev/null | head -5 | sed -E 's/^([^:]+:[0-9]+):.*/\1/' || true)
     if [ -n "$hits" ]; then
-        printf 'measured identity %s appears in the tree:\n%s\n' "$id" "$hits" >&2
+        ref=$(printf '%s' "$id" | sha256sum | cut -c1-12)
+        if [ "${COGNEVA_SHOW_IDENTITY:-0}" = 1 ]; then
+            printf 'measured identity %s (#%s) appears at:\n%s\n' "$id" "$ref" "$hits" >&2
+        else
+            printf 'measured identity #%s appears at:\n%s\n' "$ref" "$hits" >&2
+        fi
         fail=1
     fi
 done <"$tmp/ids"
