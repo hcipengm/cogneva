@@ -135,16 +135,24 @@ data:
   # 棵稳定工作树的路径，这里换到沙盒自己的树下，所以它们留在这里，不是复述。
   COGNEVA_SELF_EVOLUTION_BINARY_DIR: "/opt/cogneva/sandbox/bin"
   COGNEVA_SELF_EVOLUTION_BACKUP_DIR: "/opt/cogneva/sandbox/backups"
-  COGNEVA_SELF_EVOLUTION_POLL_INTERVAL_SECS: {{ .Values.evolution.pollIntervalSecs | int | quote }}
+  {{- with .Values.evolution.pollIntervalSecs }}
+  COGNEVA_SELF_EVOLUTION_POLL_INTERVAL_SECS: {{ . | int | quote  }}
+  {{- end }}
   # 工作树动态分配：部署器独占一棵稳定路径的检出，进化任务各取临时检出，
   # 互不影响；共享 CARGO_TARGET_DIR 在工作树之外，重建工作树不丢增量缓存。
   COGNEVA_SELF_EVOLUTION_WORKSPACES_ROOT: {{ .Values.evolution.workspaces.root | quote }}
   COGNEVA_SELF_EVOLUTION_WORKSPACES_TARGET_DIR: {{ .Values.evolution.workspaces.targetDir | quote }}
-  COGNEVA_SELF_EVOLUTION_WORKSPACES_EPHEMERAL_TTL_SECS: {{ .Values.evolution.workspaces.ephemeralTtlSecs | int | quote }}
+  {{- with .Values.evolution.workspaces.ephemeralTtlSecs }}
+  COGNEVA_SELF_EVOLUTION_WORKSPACES_EPHEMERAL_TTL_SECS: {{ . | int | quote  }}
+  {{- end }}
   # int 转换不可省：values 里的数字经 chart 解析成 float64，2592000 直接
   # quote 会渲染成 "2.592e+06"，落进 env 就是个解析不了的秒数。
-  COGNEVA_SELF_EVOLUTION_WORKSPACES_ORPHAN_BRANCH_TTL_SECS: {{ .Values.evolution.workspaces.orphanBranchTtlSecs | int | quote }}
-  COGNEVA_SELF_EVOLUTION_WORKSPACES_CACHE_SCAN_INTERVAL_SECS: {{ .Values.evolution.workspaces.cacheScanIntervalSecs | int | quote }}
+  {{- with .Values.evolution.workspaces.orphanBranchTtlSecs }}
+  COGNEVA_SELF_EVOLUTION_WORKSPACES_ORPHAN_BRANCH_TTL_SECS: {{ . | int | quote  }}
+  {{- end }}
+  {{- with .Values.evolution.workspaces.cacheScanIntervalSecs }}
+  COGNEVA_SELF_EVOLUTION_WORKSPACES_CACHE_SCAN_INTERVAL_SECS: {{ . | int | quote  }}
+  {{- end }}
   # 这里不能加 `int64`：`auto` 是字符串哨兵（由走查导出上限），`int64` 会把
   # 它转成 0——静默变回"只量不封顶"。数字走 quote 仍是原样的十进制串。
   COGNEVA_SELF_EVOLUTION_WORKSPACES_TARGET_MAX_BYTES: {{ .Values.evolution.workspaces.targetMaxBytes | quote }}
@@ -154,7 +162,9 @@ data:
   # 到点即拒，且被拒不算这次变更失败），轮询型步骤直接跳过等下一轮。
   COGNEVA_BUILD_GATE_ENABLED: {{ .Values.evolution.buildGate.enabled | quote }}
   COGNEVA_BUILD_GATE_MAX_CONCURRENT: {{ .Values.evolution.buildGate.maxConcurrent | int | quote }}
-  COGNEVA_BUILD_GATE_WAIT_SECS: {{ .Values.evolution.buildGate.waitSecs | int | quote }}
+  {{- with .Values.evolution.buildGate.waitSecs }}
+  COGNEVA_BUILD_GATE_WAIT_SECS: {{ . | int | quote  }}
+  {{- end }}
   COGNEVA_BUILD_GATE_LOCK_DIR: {{ .Values.evolution.buildGate.lockDir | quote }}
   # 晋级门（推送端）：沙盒验证全过的变更（change）经分级策略判定后，L0/L1 自动晋级
   # 走 GitOps 发布（annotated tag + evolution-release 分支推中央 bare 仓库），
