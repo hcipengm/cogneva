@@ -234,13 +234,17 @@ if [ "$mode" = out ]; then
     # 已提交的投影首部——那份是离线复算的标定，不是这台集群的拓扑。用错来源
     # 的后果是额度：4 节点集群按 1 节点铺 DaemonSet 的额度去切，滚动时新 Pod
     # 会被准入拒掉，理由写成别的维度的越界。
-    nodes_args=(
-      --nodes-from "$(generated_values "$p")"
-      --capacity-from "$(generated_values "$p")"
-    )
+    # 容量来源：显式环境（实测量到的值）优先；没给时才按生成文件首部那份
+    # 上一次的读数重算。拓扑与容量是两次读，节点列表读到了、allocatable 被
+    # API 抖动打断时，首部那份是这台集群量到过的数，不是猜一个规格。
+    capacity_args=()
+    if [ -z "${COGNEVA_CAPACITY_CPU_MILLI:-}" ] && [ -z "${COGNEVA_CAPACITY_MEMORY_BYTES:-}" ]; then
+      capacity_args=(--capacity-from "$(generated_values "$p")")
+    fi
+    nodes_args=(--nodes-from "$(generated_values "$p")" ${capacity_args[@]+"${capacity_args[@]}"})
     if live_nodes="$(kubectl get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')"; then
       if [ -n "$live_nodes" ] && [ "$live_nodes" -ge 1 ] 2>/dev/null; then
-        nodes_args=(--nodes "$live_nodes")
+        nodes_args=(--nodes "$live_nodes" ${capacity_args[@]+"${capacity_args[@]}"})
       fi
     fi
     project_governance "$p" "$stage/raw-$p.yaml" "$(generated_values "$p")" "" \
