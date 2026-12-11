@@ -779,6 +779,15 @@ fn join_agent_unit_path() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from(JOIN_AGENT_UNIT_PATH))
 }
 
+/// The k3s agent config the join writes. Production is `/etc/rancher/k3s/
+/// config.yaml`; the no-op harness points it at a temporary directory so it can
+/// assert the already-joined path writes nothing.
+fn k3s_config_path() -> PathBuf {
+    std::env::var("COGNEVA_K3S_CONFIG_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(K3S_CONFIG_PATH))
+}
+
 fn bootstrap_bin_path() -> PathBuf {
     std::env::var("COGNEVA_BOOTSTRAP_BIN_PATH")
         .map(PathBuf::from)
@@ -1218,20 +1227,21 @@ async fn join_cluster() -> Result<()> {
         refresh_registry_mirror(&server, Duration::ZERO).await;
         return Ok(());
     }
-    if Path::new(K3S_CONFIG_PATH).exists() {
-        std::fs::copy(K3S_CONFIG_PATH, format!("{K3S_CONFIG_PATH}.bak-join"))
-            .with_context(|| format!("备份 {K3S_CONFIG_PATH} 失败"))?;
+    let config_path = k3s_config_path();
+    if config_path.exists() {
+        std::fs::copy(&config_path, format!("{}.bak-join", config_path.display()))
+            .with_context(|| format!("备份 {} 失败", config_path.display()))?;
     }
 
     let admission = discovery::acquire_token(&server).await?;
     let token = admission.token.clone();
     let admitted_version = admission.k3s_version.clone();
 
-    if let Some(dir) = Path::new(K3S_CONFIG_PATH).parent() {
+    if let Some(dir) = config_path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     std::fs::write(
-        K3S_CONFIG_PATH,
+        &config_path,
         cogneva_bootstrap::k3s_agent_config_yaml(
             &server,
             &token,
@@ -6384,6 +6394,9 @@ mod kubeconfig_adoption_tests {
 
 #[cfg(test)]
 mod ingress_preflight_tests {
+    /// 环境变量是进程级的：会改 PATH/落点的测试必须串行，否则一条把另一条的桩
+    /// 目录换掉，并发测试会变成偶发失败。
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     use super::*;
 
     /// 声明的 IngressClass 按**对象内容**读，不按文件名读：渲染产物叫
@@ -6478,6 +6491,7 @@ mod ingress_preflight_tests {
     #[tokio::test]
     async fn installing_the_join_agent_writes_the_unit_and_starts_it() {
         use std::os::unix::fs::PermissionsExt;
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = std::env::temp_dir().join(format!("cogneva-a13-{}", std::process::id()));
         let bin_dir = root.join("bin");
         let sys_dir = root.join("systemd");
