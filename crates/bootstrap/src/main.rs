@@ -272,6 +272,58 @@ async fn probe_nodes() -> usize {
     1
 }
 
+/// Ready server-site nodes: the measured input every stateful replica count is
+/// derived from. `cogneva.site=server` is a **label** (written when the node
+/// joins); a node that has not reached Ready is not a replica yet, and asking
+/// the API for the count (rather than a values file) is what keeps the replica
+/// count a function of the cluster instead of a number someone typed.
+async fn probe_ready_servers() -> usize {
+    let out = Command::new("kubectl")
+        .args(["get", "nodes", "-o", "json"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .await;
+    match out {
+        Ok(o) if o.status.success() => count_ready_servers(&String::from_utf8_lossy(&o.stdout)),
+        // Nothing readable is not "a cluster with no servers": callers clamp
+        // with `min(HA, max(1, n))` and a silent zero would render a zero-replica
+        // StatefulSet. One is the only answer that is never a topology change.
+        _ => 0,
+    }
+}
+
+/// Pure half of [`probe_ready_servers`]: count the nodes labelled
+/// `cogneva.site=server` whose `Ready` condition is `True`.
+fn count_ready_servers(nodes_json: &str) -> usize {
+    let Ok(doc) = serde_json::from_str::<serde_json::Value>(nodes_json) else {
+        return 0;
+    };
+    doc.get("items")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter(|node| {
+                    node.pointer("/metadata/labels/cogneva.site")
+                        .and_then(|v| v.as_str())
+                        == Some("server")
+                        && node
+                            .pointer("/status/conditions")
+                            .and_then(|v| v.as_array())
+                            .map(|conditions| {
+                                conditions.iter().any(|c| {
+                                    c.get("type").and_then(|v| v.as_str()) == Some("Ready")
+                                        && c.get("status").and_then(|v| v.as_str()) == Some("True")
+                                })
+                            })
+                            .unwrap_or(false)
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
 /// The host's total memory in MiB, or 0 when `/proc/meminfo` cannot be read.
 ///
 /// Read from the kernel rather than from any config the installer wrote: this
@@ -3782,7 +3834,6 @@ async fn deploy_monitoring() -> Result<()> {
             "deploy/monitoring",
         ),
         ("Redis 主从与 3 哨兵，命名空间 cogneva", "deploy/redis-ha"),
-        ("NATS 三节点与 Qdrant 三节点，命名空间 cogneva", "deploy/ha"),
     ] {
         let dir = repo_root().join(relative);
         if !dir.is_dir() {
@@ -4148,6 +4199,13 @@ async fn deploy_via_helm(profile: Profile, namespace: &str) -> Result<()> {
     }
     // seed 地址按实测顺序覆盖；非 CN 也走这里，两条投递路径才有同一份顺序。
     overrides.extend(seed_url_value_overrides(preferred_git_mirror().await));
+    // 有状态副本数不是 values 里的一个数：chart 按这个实测输入算
+    // `min(HA, readyServers)`，节点增减后下一次投递自然换值。零（读不到）交给
+    // chart 的 floor 处理，这里不替它猜一个。
+    overrides.push((
+        "cluster.readyServers".to_string(),
+        probe_ready_servers().await.to_string(),
+    ));
     // 交付与预渲染必须拿到**逐字相同**的入参集合，否则清理所依据的清单不是交付的
     // 那一份（镜像站覆盖差异尤其隐蔽：渲染少一个 --set，对象与清单就对不上）。
     let common = helm_common_args(&chart, &values, &overrides, namespace);
@@ -6374,6 +6432,53 @@ mod ingress_preflight_tests {
                 "前门校验必须排在 {delivery} 之前（下发之后再校验，ingress 已经没人认领）"
             );
         }
+    }
+
+    /// 有状态副本数的输入是**测出来的节点**，不是 values 里的一个数：chart 拿到
+    /// `cluster.readyServers` 才算出 `min(HA, n)`。这条断言钉两处——纯函数的
+    /// 判据（label 与 Ready 两个条件都要看），以及 helm 投递确实把这个实测值
+    /// 送进渲染，而不是送一个字面量。
+    #[test]
+    fn stateful_replicas_come_from_the_measured_ready_servers() {
+        let nodes = r#"{"items":[
+            {"metadata":{"labels":{"cogneva.site":"server"}},
+             "status":{"conditions":[{"type":"Ready","status":"True"}]}},
+            {"metadata":{"labels":{"cogneva.site":"server"}},
+             "status":{"conditions":[{"type":"Ready","status":"False"}]}},
+            {"metadata":{"labels":{"cogneva.site":"worker"}},
+             "status":{"conditions":[{"type":"Ready","status":"True"}]}},
+            {"metadata":{"labels":{"cogneva.site":"worker"}},
+             "status":{"conditions":[]}}
+        ]}"#;
+        assert_eq!(count_ready_servers(nodes), 1);
+        assert_eq!(count_ready_servers("not json"), 0);
+        let src = include_str!("main.rs");
+        let body = src
+            .split("async fn deploy_via_helm(")
+            .nth(1)
+            .expect("deploy_via_helm 不在 main.rs 里");
+        assert!(
+            body.contains("cluster.readyServers") && body.contains("probe_ready_servers().await"),
+            "helm 投递没有把实测的 ready server 数送进渲染"
+        );
+    }
+
+    /// `deploy/ha` 是迁移期的第二份拓扑源：NATS/Qdrant 的形状由 chart 的
+    /// StatefulSet 渲染，bootstrap 不再 apply 一份静态清单。
+    #[test]
+    fn the_bootstrap_applies_no_static_ha_manifests() {
+        let src = include_str!("main.rs");
+        let body = src
+            .split("async fn deploy_monitoring(")
+            .nth(1)
+            .expect("deploy_monitoring 不在 main.rs 里")
+            .split("async fn deploy_manifests(")
+            .next()
+            .expect("deploy_monitoring 之后没有 deploy_manifests");
+        assert!(
+            !body.contains("deploy/ha"),
+            "bootstrap 仍在 apply deploy/ha：那会让 NATS/Qdrant 有第二份形状"
+        );
     }
 }
 
