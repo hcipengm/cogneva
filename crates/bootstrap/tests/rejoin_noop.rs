@@ -52,6 +52,7 @@ fn stubs(root: &Path) -> Stubs {
 printf '%s\n' "$*" >> '{}'
 case "$*" in
   "is-active k3s-agent") [ -f '{}' ] ;;
+  "is-active k3s") exit 1 ;;
   *) exit 0 ;;
 esac
 "#,

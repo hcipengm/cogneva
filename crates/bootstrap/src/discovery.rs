@@ -298,6 +298,19 @@ async fn peers_ask() -> Option<Vec<String>> {
     (!hosts.is_empty()).then_some(hosts)
 }
 
+/// Whether the local overlay can see at least one peer that is not a public
+/// relay and not this machine.
+///
+/// The onboarding decision needs this when discovery finds no reachable
+/// server: a blank first node at a new site has no peers and may greenfield,
+/// while a candidate whose overlay is up but whose probe lost the race must
+/// keep retrying the idempotent join instead of starting a second control
+/// plane. `peers_ask` already applies the relay/self filters; this only names
+/// the boolean the caller is allowed to read.
+pub async fn overlay_peer_present() -> bool {
+    peers_ask().await.is_some()
+}
+
 /// 引导期的 HTTP 客户端，全 crate 唯一的构造点。
 ///
 /// 引导器在读到任何部署配置之前就要发请求，`cog_net::build_client` 那份设置

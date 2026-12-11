@@ -721,10 +721,23 @@ async fn join_if_discovered() -> Result<bool> {
             join_cluster().await?;
             Ok(true)
         }
-        Err(e) => {
-            info!("未发现已有集群，按新集群安装（{e}）");
-            Ok(false)
-        }
+        Err(e) => on_discovery_error(e, discovery::overlay_peer_present().await).await,
+    }
+}
+
+/// An overlay with peers but no reachable server is a candidate that lost the
+/// discovery race, not a blank site. Greenfielding here would start a second
+/// control plane on a machine that is already meant to join one. The join unit
+/// retries the same idempotent command; a site with no peers is still allowed
+/// to become the first server.
+async fn on_discovery_error(e: anyhow::Error, peers_present: bool) -> Result<bool> {
+    if peers_present {
+        info!("overlay 有 peer 但没有可达 server（{e}）：按候选节点重试 join，不新建控制面");
+        install_join_agent_unit().await?;
+        Ok(true)
+    } else {
+        info!("未发现已有集群，按新集群安装（{e}）");
+        Ok(false)
     }
 }
 
@@ -1202,6 +1215,13 @@ async fn node_is_in_cluster() -> bool {
 }
 
 async fn join_cluster() -> Result<()> {
+    // A server must never add itself as an agent. The unit is only installed
+    // on candidates, but a stale unit or an operator running `join` directly
+    // would otherwise rewrite the server's own config and try to join itself.
+    if unit_active("k3s").await {
+        info!("本机已运行 K3s server；join 不把 server 自己加入为 agent");
+        return Ok(());
+    }
     let found = discovery::discover_server().await?;
     let server = found.server.clone();
     info!(
@@ -6606,6 +6626,95 @@ mod ingress_preflight_tests {
             !body.contains("deploy/ha"),
             "bootstrap 仍在 apply deploy/ha：那会让 NATS/Qdrant 有第二份形状"
         );
+    }
+
+    /// A machine whose overlay has peers but whose discovery probe has no
+    /// reachable server is a candidate, not a blank site. Greenfielding it
+    /// would start a second control plane on a machine that was meant to join
+    /// one; the run must install the retrying join unit and stop instead.
+    #[tokio::test]
+    async fn a_candidate_with_peers_but_no_server_installs_the_join_unit() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = ENV_LOCK.lock().await;
+        let root =
+            std::env::temp_dir().join(format!("cogneva-a13-candidate-{}", std::process::id()));
+        let bin_dir = root.join("bin");
+        let sys_dir = root.join("systemd");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&sys_dir).unwrap();
+        let log = root.join("systemctl.log");
+        let systemctl = bin_dir.join("systemctl");
+        std::fs::write(
+            &systemctl,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in \"is-active k3s\") exit 1 ;; esac\nexit 0\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let unit_path = sys_dir.join("cogneva-join-agent.service");
+        let bin_path = root.join("cogneva-bootstrap");
+        let old_path = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
+        std::env::set_var("COGNEVA_JOIN_AGENT_UNIT_PATH", &unit_path);
+        std::env::set_var("COGNEVA_BOOTSTRAP_BIN_PATH", &bin_path);
+
+        let result = on_discovery_error(anyhow::anyhow!("no reachable server"), true).await;
+
+        std::env::set_var("PATH", old_path);
+        std::env::remove_var("COGNEVA_JOIN_AGENT_UNIT_PATH");
+        std::env::remove_var("COGNEVA_BOOTSTRAP_BIN_PATH");
+        assert!(
+            result.expect("candidate decision"),
+            "the run must stop before provisioning"
+        );
+        let unit = std::fs::read_to_string(&unit_path).expect("join unit written");
+        assert!(unit.contains("Restart=on-failure"), "{unit}");
+        assert!(
+            unit.contains("ExecStart=/usr/local/bin/cogneva-bootstrap join"),
+            "{unit}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A server must not add itself as an agent even if a stale join unit or an
+    /// operator invokes `join` directly: the guard runs before discovery and
+    /// before any config write.
+    #[tokio::test]
+    async fn join_refuses_to_run_on_a_server() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = ENV_LOCK.lock().await;
+        let root = std::env::temp_dir().join(format!("cogneva-a13-server-{}", std::process::id()));
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let systemctl = bin_dir.join("systemctl");
+        std::fs::write(
+            &systemctl,
+            "#!/bin/sh\ncase \"$*\" in \"is-active k3s\") exit 0 ;; esac\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&systemctl, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = root.join("config.yaml");
+        let old_path = std::env::var("PATH").unwrap_or_default();
+        let old_config = std::env::var("COGNEVA_K3S_CONFIG_PATH").ok();
+        std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
+        std::env::set_var("COGNEVA_K3S_CONFIG_PATH", &config);
+
+        let result = join_cluster().await;
+
+        std::env::set_var("PATH", old_path);
+        match old_config {
+            Some(v) => std::env::set_var("COGNEVA_K3S_CONFIG_PATH", v),
+            None => std::env::remove_var("COGNEVA_K3S_CONFIG_PATH"),
+        }
+        assert!(result.is_ok(), "a server join is a no-op, not an error");
+        assert!(
+            !config.exists(),
+            "the server guard must run before writing config"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
