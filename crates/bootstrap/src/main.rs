@@ -273,55 +273,26 @@ async fn probe_nodes() -> usize {
 }
 
 /// Ready server-site nodes: the measured input every stateful replica count is
-/// derived from. `cogneva.site=server` is a **label** (written when the node
-/// joins); a node that has not reached Ready is not a replica yet, and asking
-/// the API for the count (rather than a values file) is what keeps the replica
-/// count a function of the cluster instead of a number someone typed.
+/// derived from. The count itself lives in `deploy/scripts/ready-servers.sh` —
+/// the render chain reads the same script, so the definition exists once. This
+/// side only runs it and parses the number: an unreadable answer is 0, and the
+/// multi-site chart refuses 0, so a delivery holds instead of shrinking
+/// NATS/Qdrant to one replica.
 async fn probe_ready_servers() -> usize {
-    let out = Command::new("kubectl")
-        .args(["get", "nodes", "-o", "json"])
+    let script = repo_root().join("deploy/scripts/ready-servers.sh");
+    let out = Command::new("bash")
+        .arg(&script)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
         .await;
     match out {
-        Ok(o) if o.status.success() => count_ready_servers(&String::from_utf8_lossy(&o.stdout)),
-        // Nothing readable is not "a cluster with no servers": callers clamp
-        // with `min(HA, max(1, n))` and a silent zero would render a zero-replica
-        // StatefulSet. One is the only answer that is never a topology change.
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .trim()
+            .parse::<usize>()
+            .unwrap_or(0),
         _ => 0,
     }
-}
-
-/// Pure half of [`probe_ready_servers`]: count the nodes labelled
-/// `cogneva.site=server` whose `Ready` condition is `True`.
-fn count_ready_servers(nodes_json: &str) -> usize {
-    let Ok(doc) = serde_json::from_str::<serde_json::Value>(nodes_json) else {
-        return 0;
-    };
-    doc.get("items")
-        .and_then(|v| v.as_array())
-        .map(|items| {
-            items
-                .iter()
-                .filter(|node| {
-                    node.pointer("/metadata/labels/cogneva.site")
-                        .and_then(|v| v.as_str())
-                        == Some("server")
-                        && node
-                            .pointer("/status/conditions")
-                            .and_then(|v| v.as_array())
-                            .map(|conditions| {
-                                conditions.iter().any(|c| {
-                                    c.get("type").and_then(|v| v.as_str()) == Some("Ready")
-                                        && c.get("status").and_then(|v| v.as_str()) == Some("True")
-                                })
-                            })
-                            .unwrap_or(false)
-                })
-                .count()
-        })
-        .unwrap_or(0)
 }
 
 /// The host's total memory in MiB, or 0 when `/proc/meminfo` cannot be read.
@@ -6435,24 +6406,21 @@ mod ingress_preflight_tests {
     }
 
     /// 有状态副本数的输入是**测出来的节点**，不是 values 里的一个数：chart 拿到
-    /// `cluster.readyServers` 才算出 `min(HA, n)`。这条断言钉两处——纯函数的
-    /// 判据（label 与 Ready 两个条件都要看），以及 helm 投递确实把这个实测值
-    /// 送进渲染，而不是送一个字面量。
+    /// `cluster.readyServers` 才算出 `min(HA, n)`。计数本身只有一份实现
+    /// （`deploy/scripts/ready-servers.sh`，渲染链与这里都读它，解析由
+    /// `deploy/scripts/tests/ready-servers.test.sh` 判）；这条断言钉引导器这一侧
+    /// 确实是**调那个脚本**、并把结果送进 helm 渲染，而不是自己再解析一遍。
     #[test]
     fn stateful_replicas_come_from_the_measured_ready_servers() {
-        let nodes = r#"{"items":[
-            {"metadata":{"labels":{"cogneva.site":"server"}},
-             "status":{"conditions":[{"type":"Ready","status":"True"}]}},
-            {"metadata":{"labels":{"cogneva.site":"server"}},
-             "status":{"conditions":[{"type":"Ready","status":"False"}]}},
-            {"metadata":{"labels":{"cogneva.site":"worker"}},
-             "status":{"conditions":[{"type":"Ready","status":"True"}]}},
-            {"metadata":{"labels":{"cogneva.site":"worker"}},
-             "status":{"conditions":[]}}
-        ]}"#;
-        assert_eq!(count_ready_servers(nodes), 1);
-        assert_eq!(count_ready_servers("not json"), 0);
         let src = include_str!("main.rs");
+        let probe = src
+            .split("async fn probe_ready_servers(")
+            .nth(1)
+            .expect("probe_ready_servers 不在 main.rs 里");
+        assert!(
+            probe.contains("deploy/scripts/ready-servers.sh"),
+            "引导器读的必须是渲染链那同一个脚本，不能自己再解析一遍节点"
+        );
         let body = src
             .split("async fn deploy_via_helm(")
             .nth(1)

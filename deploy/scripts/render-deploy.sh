@@ -55,48 +55,23 @@ QUOTA_BASELINE="$REPO_ROOT/deploy/k3s/resource-quota.yaml"
 # 入参集合不在这里拼：`render-chart.sh` 是它唯一的构造点，宿主机上量「交付时会是
 # 哪一份清单」的那几格读数也走同一个脚本。本脚本只是把它的输出落到文件里。
 # `raw` 是"先渲染一遍好让投影有输入"的那一遍，见 render-chart.sh 里那个开关。
-# 有状态副本数的实测输入：**就绪的** server 站节点数。读法与额度里那个节点数
-# 同一口径（有集群时现场读），离线渲染用 COGNEVA_READY_SERVERS 显式给；两样都没
-# 有时不传——chart 是多站 profile 时会把缺输入当渲染失败，而不是替它猜一个 1：
-# 猜小了的后果是一次投递把 NATS/Qdrant 缩成 1 副本，那是一次拓扑变更，不是渲染。
-ready_servers_arg() {
-  local n=""
-  if [ -n "${COGNEVA_READY_SERVERS:-}" ]; then
-    n="$COGNEVA_READY_SERVERS"
-  else
-    n="$(kubectl get nodes -l cogneva.site=server -o json 2>/dev/null | python3 -c '
-import json, sys
-try:
-    doc = json.load(sys.stdin)
-except Exception:
-    sys.exit(1)
-items = doc.get("items") or []
-ready = sum(
-    1
-    for node in items
-    if any(
-        c.get("type") == "Ready" and c.get("status") == "True"
-        for c in ((node.get("status") or {}).get("conditions") or [])
-    )
-)
-print(ready)
-' 2>/dev/null)" || n=""
-  fi
-  printf '%s' "$n"
-}
-
+# 有状态副本数的实测输入：**就绪的** server 站节点数。唯一实现在
+# `ready-servers.sh`（引导器的 helm 投递读同一个脚本）；这里的生产路径只读集群，
+# `COGNEVA_RENDER_OFFLINE=1` 才转成读夹具 `COGNEVA_READY_SERVERS`，那是没有集群的
+# 渲染机与测试的入口，不是生产开关。读不到时脚本给 0，多站 chart 会拒绝 0——
+# 一次投递因此停住，而不是把 NATS/Qdrant 悄悄缩成 1 副本。
 helm_render() {
   local profile="$1" out="$2" mode="${3:-governed}"
   local raw=0
   [ "$mode" = raw ] && raw=1
-  local ready=""
-  ready="$(ready_servers_arg)"
-  if [ -n "$ready" ]; then
-    COGNEVA_RENDER_RAW="$raw" bash "$SCRIPT_DIR/render-chart.sh" "$profile" -- \
-      --set "cluster.readyServers=$ready" > "$out"
-  else
-    COGNEVA_RENDER_RAW="$raw" bash "$SCRIPT_DIR/render-chart.sh" "$profile" > "$out"
+  local ready_args=()
+  if [ "${COGNEVA_RENDER_OFFLINE:-0}" = 1 ]; then
+    ready_args=("--offline")
   fi
+  local ready
+  ready="$(bash "$SCRIPT_DIR/ready-servers.sh" ${ready_args[@]+"${ready_args[@]}"})"
+  COGNEVA_RENDER_RAW="$raw" bash "$SCRIPT_DIR/render-chart.sh" "$profile" -- \
+    --set "cluster.readyServers=$ready" > "$out"
 }
 
 # 从一次渲染里投影出额度并写回。读的只有工作负载自己的声明、chart values 里的
