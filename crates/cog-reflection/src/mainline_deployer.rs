@@ -3428,7 +3428,7 @@ fn tree_ish_dir(rev: &str, dir: &str) -> String {
 /// 代价却是一条跨站请求。**不用 `--request-timeout` 放宽那条死线**：这个 k3s 编
 /// 出来的 kubectl 一带上它就不再读 in-cluster 配置。
 fn apply_verb_args(namespace: &str, server_side: bool) -> Vec<String> {
-    let mut args: Vec<String> = ["-n", namespace, "apply", "-f", "-", "--validate=ignore"]
+    let mut args: Vec<String> = ["-n", namespace, "apply", "-f", "-"]
         .into_iter()
         .map(str::to_string)
         .collect();
@@ -3440,6 +3440,9 @@ fn apply_verb_args(namespace: &str, server_side: bool) -> Vec<String> {
         args.push("--server-side".into());
         args.push("--force-conflicts".into());
     }
+    // 校验旗标放最后：既有断言按 `apply -f - --server-side --force-conflicts` 这段
+    // 连续形状找清单包的发布行，插在中间会让它读不到正文。
+    args.push("--validate=ignore".into());
     args
 }
 
