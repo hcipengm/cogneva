@@ -178,7 +178,12 @@ mod tests {
         assert_eq!(req.task_id, "task-9");
         assert_eq!(req.agent_id, "worker-a");
         assert_eq!(req.input, input);
-        assert_eq!(req.limits, limits());
+        // 逐字段比：`SandboxRequest` 没有 `PartialEq`，而这一条要判的正是每个上限都
+        // 原样带过去，不是「请求建出来了」。
+        assert_eq!(req.limits.max_cpu_millicores, 2000);
+        assert_eq!(req.limits.max_memory_mb, 4096);
+        assert_eq!(req.limits.max_disk_mb, 10240);
+        assert!(!req.limits.allow_network);
         match req.payload {
             SandboxPayload::Command { command } => assert_eq!(command, "./run.sh"),
             other => panic!("可信题应走一条命令，实际是 {other:?}"),
@@ -191,8 +196,9 @@ mod tests {
         let case = case(Isolation::Untrusted);
         assert_eq!(case.route(), Route::Job);
         assert_eq!(
-            case.sandbox_request("task-1", "worker-a", serde_json::json!({}), limits()),
-            Err(CaseError::UntrustedIsNotACage)
+            case.sandbox_request("task-1", "worker-a", serde_json::json!({}), limits())
+                .err(),
+            Some(CaseError::UntrustedIsNotACage)
         );
     }
 
