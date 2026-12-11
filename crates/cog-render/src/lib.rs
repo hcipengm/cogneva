@@ -21,8 +21,11 @@
 //! remaining workloads move here workload by workload; the chart files are
 //! read-only until their port lands and are deleted as it completes.
 
-use serde_json::{json, Value};
+use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fmt;
+
+pub mod stateful;
 
 /// The HA ceiling for stateful members. A fixed bound, not an autoscaler: a
 /// replica change on a quorum store is a topology change (join a member, move
@@ -55,12 +58,15 @@ pub enum Profile {
 }
 
 /// A value the renderer refuses to turn into an object.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RenderError {
     /// A multi-site delivery has no ready-server reading. Rendering one member
     /// would shrink a quorum store on a failed measurement, so the delivery
     /// holds instead.
     UnmeasuredServers,
+    /// The typed backend shape rejected an input (a service without a port,
+    /// a missing headless service, and so on).
+    Stateful(String),
 }
 
 impl fmt::Display for RenderError {
@@ -69,6 +75,7 @@ impl fmt::Display for RenderError {
             Self::UnmeasuredServers => {
                 write!(f, "multi-site delivery has no measured ready servers")
             }
+            Self::Stateful(reason) => write!(f, "stateful shape rejected: {reason}"),
         }
     }
 }
@@ -102,25 +109,51 @@ pub fn stateful_replicas(inputs: &Inputs) -> Result<usize, RenderError> {
     }
 }
 
-fn labels(name: &str, component: &str) -> Value {
-    json!({
-        "app.kubernetes.io/name": name,
-        "app.kubernetes.io/component": component,
-        "app.kubernetes.io/managed-by": "cogneva-render",
-    })
-}
-
 /// The member host name a StatefulSet gives pod `i` of `set` under `service`.
 fn member_host(set: &str, service: &str, namespace: &str, i: usize) -> String {
     format!("{set}-{i}.{service}.{namespace}.svc.cluster.local")
 }
 
-fn nats(inputs: &Inputs, replicas: usize) -> Vec<Value> {
-    let ns = &inputs.namespace;
+const NATS_RESOURCES: &str = r#"
+requests: { cpu: 100m, memory: 256Mi }
+limits: { cpu: 500m, memory: 1Gi }
+"#;
+
+const QDRANT_RESOURCES: &str = r#"
+requests: { cpu: 100m, memory: 512Mi }
+limits: { cpu: 1000m, memory: 2Gi }
+"#;
+
+fn resources(yaml: &str) -> serde_yaml::Value {
+    serde_yaml::from_str(yaml).expect("fixed resource convention")
+}
+
+fn env(name: &str, value: &str) -> stateful::EnvVar {
+    stateful::EnvVar {
+        name: name.into(),
+        value: value.into(),
+        field_path: None,
+    }
+}
+
+fn field_env(name: &str) -> stateful::EnvVar {
+    stateful::EnvVar {
+        name: name.into(),
+        value: String::new(),
+        field_path: Some("metadata.name".into()),
+    }
+}
+
+fn nats_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
     let set = "nats-cluster";
     let service = "nats-headless";
     let routes: Vec<String> = (0..replicas)
-        .map(|i| format!("nats://{}:6222", member_host(set, service, ns, i)))
+        .map(|i| {
+            format!(
+                "nats://{}:6222",
+                member_host(set, service, &inputs.namespace, i)
+            )
+        })
         .collect();
     let command = format!(
         "exec nats-server --jetstream --store_dir=/data --http_port=8222 \
@@ -128,197 +161,144 @@ fn nats(inputs: &Inputs, replicas: usize) -> Vec<Value> {
          --cluster=nats://0.0.0.0:6222 --routes={}",
         routes.join(",")
     );
-    let headless = json!({
-        "apiVersion": "v1",
-        "kind": "Service",
-        "metadata": {"name": service, "namespace": ns, "labels": labels("nats", "event-bus")},
-        "spec": {
-            "clusterIP": "None",
-            "publishNotReadyAddresses": true,
-            "selector": {"app.kubernetes.io/name": "nats", "app.kubernetes.io/component": "event-bus"},
-            "ports": [
-                {"name": "client", "port": 4222, "targetPort": "client"},
-                {"name": "cluster", "port": 6222, "targetPort": "cluster"},
-                {"name": "monitor", "port": 8222, "targetPort": "monitor"}
-            ]
-        }
-    });
-    let client = json!({
-        "apiVersion": "v1",
-        "kind": "Service",
-        "metadata": {"name": "nats-service", "namespace": ns, "labels": labels("nats", "event-bus")},
-        "spec": {
-            "type": "ClusterIP",
-            "selector": {"app.kubernetes.io/name": "nats", "app.kubernetes.io/component": "event-bus"},
-            "ports": [
-                {"name": "client", "port": 4222, "targetPort": "client", "protocol": "TCP"},
-                {"name": "monitor", "port": 8222, "targetPort": "monitor", "protocol": "TCP"}
-            ]
-        }
-    });
-    let sts = json!({
-        "apiVersion": "apps/v1",
-        "kind": "StatefulSet",
-        "metadata": {"name": set, "namespace": ns, "labels": labels("nats", "event-bus")},
-        "spec": {
-            "serviceName": service,
-            "replicas": replicas,
-            "podManagementPolicy": "Parallel",
-            "selector": {"matchLabels": {"app.kubernetes.io/name": "nats", "app.kubernetes.io/component": "event-bus"}},
-            "template": {
-                "metadata": {"labels": {"app.kubernetes.io/name": "nats", "app.kubernetes.io/component": "event-bus"}},
-                "spec": {
-                    "nodeSelector": {(SITE_LABEL): (SITE_SERVER)},
-                    "affinity": {"podAntiAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [{
-                        "weight": 100,
-                        "podAffinityTerm": {
-                            "topologyKey": "kubernetes.io/hostname",
-                            "labelSelector": {"matchLabels": {"app.kubernetes.io/name": "nats"}}
-                        }
-                    }]}},
-                    "containers": [{
-                        "name": "nats",
-                        "image": NATS_IMAGE,
-                        "imagePullPolicy": "IfNotPresent",
-                        "command": ["sh", "-c", command],
-                        "env": [{"name": "POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}}],
-                        "ports": [
-                            {"name": "client", "containerPort": 4222},
-                            {"name": "cluster", "containerPort": 6222},
-                            {"name": "monitor", "containerPort": 8222}
-                        ],
-                        "readinessProbe": {"httpGet": {"path": "/healthz", "port": "monitor"}, "periodSeconds": 10, "timeoutSeconds": 10, "failureThreshold": 6},
-                        "livenessProbe": {"httpGet": {"path": "/healthz", "port": "monitor"}, "periodSeconds": 20, "timeoutSeconds": 10, "failureThreshold": 6},
-                        "startupProbe": {"httpGet": {"path": "/healthz", "port": "monitor"}, "periodSeconds": 5, "timeoutSeconds": 5, "failureThreshold": 60},
-                        "resources": {"requests": {"cpu": "100m", "memory": "256Mi"}, "limits": {"cpu": "500m", "memory": "1Gi"}},
-                        "volumeMounts": [{"name": "data", "mountPath": "/data"}]
-                    }]
-                }
+    stateful::BackendSpec {
+        name: set.into(),
+        service_name: service.into(),
+        component: "event-bus".into(),
+        image: NATS_IMAGE.into(),
+        command: vec!["sh".into(), "-c".into(), command],
+        args: Vec::new(),
+        env: vec![field_env("POD_NAME")],
+        ports: vec![
+            stateful::Port {
+                name: "client".into(),
+                port: 4222,
             },
-            "volumeClaimTemplates": [{
-                "metadata": {"name": "data"},
-                "spec": {
-                    "accessModes": ["ReadWriteOnce"],
-                    "resources": {"requests": {"storage": STATEFUL_VOLUME}}
-                }
-            }]
-        }
-    });
-    vec![headless, client, sts]
+            stateful::Port {
+                name: "cluster".into(),
+                port: 6222,
+            },
+            stateful::Port {
+                name: "monitor".into(),
+                port: 8222,
+            },
+        ],
+        mount_path: "/data".into(),
+        storage: STATEFUL_VOLUME.into(),
+        resources: resources(NATS_RESOURCES),
+        probes: stateful::ProbeSet::stateful_http("/healthz", "monitor"),
+        pod_management_policy: "Parallel".into(),
+        anti_affinity: true,
+        services: vec![
+            stateful::BackendService {
+                name: service.into(),
+                headless: true,
+                port_names: vec!["client".into(), "cluster".into(), "monitor".into()],
+            },
+            stateful::BackendService {
+                name: "nats-service".into(),
+                headless: false,
+                port_names: vec!["client".into(), "monitor".into()],
+            },
+        ],
+    }
 }
 
-fn qdrant(inputs: &Inputs, replicas: usize) -> Vec<Value> {
-    let ns = &inputs.namespace;
+fn qdrant_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
     let set = "qdrant-cluster";
     let service = "qdrant-headless";
-    // Every member bootstraps through member 0; member 0 has nobody to ask.
-    // The command is built from the replica count, so a one-member cluster
-    // never names a member that does not exist.
     let command = if replicas <= 1 {
         format!(
-            "exec /qdrant/qdrant --uri \"http://$POD_NAME.{service}.{ns}.svc.cluster.local:6335\""
+            "exec /qdrant/qdrant --uri \"http://$POD_NAME.{service}.{}.svc.cluster.local:6335\"",
+            inputs.namespace
         )
     } else {
-        let bootstrap = member_host(set, service, ns, 0);
+        let bootstrap = member_host(set, service, &inputs.namespace, 0);
         format!(
             "if [ \"$POD_NAME\" = \"{set}-0\" ]; then \
-             exec /qdrant/qdrant --uri \"http://$POD_NAME.{service}.{ns}.svc.cluster.local:6335\"; \
-             else exec /qdrant/qdrant --uri \"http://$POD_NAME.{service}.{ns}.svc.cluster.local:6335\" \
-             --bootstrap http://{bootstrap}:6335; fi"
+             exec /qdrant/qdrant --uri \"http://$POD_NAME.{service}.{}.svc.cluster.local:6335\"; \
+             else exec /qdrant/qdrant --uri \"http://$POD_NAME.{service}.{}.svc.cluster.local:6335\" \
+             --bootstrap http://{bootstrap}:6335; fi",
+            inputs.namespace, inputs.namespace
         )
     };
-    let headless = json!({
-        "apiVersion": "v1",
-        "kind": "Service",
-        "metadata": {"name": service, "namespace": ns, "labels": labels("qdrant", "vector-db")},
-        "spec": {
-            "clusterIP": "None",
-            "publishNotReadyAddresses": true,
-            "selector": {"app.kubernetes.io/name": "qdrant", "app.kubernetes.io/component": "vector-db"},
-            "ports": [
-                {"name": "http", "port": 6333, "targetPort": "http"},
-                {"name": "grpc", "port": 6334, "targetPort": "grpc"},
-                {"name": "p2p", "port": 6335, "targetPort": "p2p"}
-            ]
-        }
-    });
-    let client = json!({
-        "apiVersion": "v1",
-        "kind": "Service",
-        "metadata": {"name": "qdrant", "namespace": ns, "labels": labels("qdrant", "vector-db")},
-        "spec": {
-            "type": "ClusterIP",
-            "selector": {"app.kubernetes.io/name": "qdrant", "app.kubernetes.io/component": "vector-db"},
-            "ports": [
-                {"name": "http", "port": 6333, "targetPort": "http", "protocol": "TCP"},
-                {"name": "grpc", "port": 6334, "targetPort": "grpc", "protocol": "TCP"}
-            ]
-        }
-    });
-    let sts = json!({
-        "apiVersion": "apps/v1",
-        "kind": "StatefulSet",
-        "metadata": {"name": set, "namespace": ns, "labels": labels("qdrant", "vector-db")},
-        "spec": {
-            "serviceName": service,
-            "replicas": replicas,
-            "podManagementPolicy": "Parallel",
-            "selector": {"matchLabels": {"app.kubernetes.io/name": "qdrant", "app.kubernetes.io/component": "vector-db"}},
-            "template": {
-                "metadata": {"labels": {"app.kubernetes.io/name": "qdrant", "app.kubernetes.io/component": "vector-db"}},
-                "spec": {
-                    "nodeSelector": {(SITE_LABEL): (SITE_SERVER)},
-                    "affinity": {"podAntiAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [{
-                        "weight": 100,
-                        "podAffinityTerm": {
-                            "topologyKey": "kubernetes.io/hostname",
-                            "labelSelector": {"matchLabels": {"app.kubernetes.io/name": "qdrant"}}
-                        }
-                    }]}},
-                    "containers": [{
-                        "name": "qdrant",
-                        "image": QDRANT_IMAGE,
-                        "imagePullPolicy": "IfNotPresent",
-                        "command": ["sh", "-c", command],
-                        "env": [
-                            {"name": "POD_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
-                            {"name": "QDRANT__CLUSTER__ENABLED", "value": "true"},
-                            {"name": "QDRANT__CLUSTER__P2P__PORT", "value": "6335"}
-                        ],
-                        "ports": [
-                            {"name": "http", "containerPort": 6333},
-                            {"name": "grpc", "containerPort": 6334},
-                            {"name": "p2p", "containerPort": 6335}
-                        ],
-                        "resources": {"requests": {"cpu": "100m", "memory": "512Mi"}, "limits": {"cpu": "1000m", "memory": "2Gi"}},
-                        "volumeMounts": [{"name": "data", "mountPath": "/qdrant/storage"}]
-                    }]
-                }
+    stateful::BackendSpec {
+        name: set.into(),
+        service_name: service.into(),
+        component: "vector-db".into(),
+        image: QDRANT_IMAGE.into(),
+        command: vec!["sh".into(), "-c".into(), command],
+        args: Vec::new(),
+        env: vec![
+            field_env("POD_NAME"),
+            env("QDRANT__CLUSTER__ENABLED", "true"),
+            env("QDRANT__CLUSTER__P2P__PORT", "6335"),
+        ],
+        ports: vec![
+            stateful::Port {
+                name: "http".into(),
+                port: 6333,
             },
-            "volumeClaimTemplates": [{
-                "metadata": {"name": "data"},
-                "spec": {
-                    "accessModes": ["ReadWriteOnce"],
-                    "resources": {"requests": {"storage": STATEFUL_VOLUME}}
-                }
-            }]
-        }
-    });
-    vec![headless, client, sts]
+            stateful::Port {
+                name: "grpc".into(),
+                port: 6334,
+            },
+            stateful::Port {
+                name: "p2p".into(),
+                port: 6335,
+            },
+        ],
+        mount_path: "/qdrant/storage".into(),
+        storage: STATEFUL_VOLUME.into(),
+        resources: resources(QDRANT_RESOURCES),
+        probes: stateful::ProbeSet::stateful_http("/", "http"),
+        pod_management_policy: "Parallel".into(),
+        anti_affinity: true,
+        services: vec![
+            stateful::BackendService {
+                name: service.into(),
+                headless: true,
+                port_names: vec!["http".into(), "grpc".into(), "p2p".into()],
+            },
+            stateful::BackendService {
+                name: "qdrant".into(),
+                headless: false,
+                port_names: vec!["http".into(), "grpc".into()],
+            },
+        ],
+    }
+}
+
+fn stateful_input(inputs: &Inputs, replicas: usize) -> stateful::StatefulRenderInput {
+    stateful::StatefulRenderInput {
+        namespace: inputs.namespace.clone(),
+        ready_servers: replicas,
+        storage_class: None,
+        node_selector: BTreeMap::from([(SITE_LABEL.into(), SITE_SERVER.into())]),
+        backends: vec![
+            nats_backend(inputs, replicas),
+            qdrant_backend(inputs, replicas),
+        ],
+    }
 }
 
 /// Render the ported objects for one delivery.
 pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     let replicas = stateful_replicas(inputs)?;
-    let mut out = Vec::new();
-    out.extend(nats(inputs, replicas));
-    out.extend(qdrant(inputs, replicas));
-    Ok(out)
+    let input = stateful_input(inputs, replicas);
+    let docs = stateful::render_stateful_backends(&input)
+        .map_err(|error| RenderError::Stateful(error.to_string()))?;
+    docs.into_iter()
+        .map(|doc| {
+            serde_json::to_value(doc).map_err(|error| RenderError::Stateful(error.to_string()))
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn inputs(profile: Profile, ready_servers: usize) -> Inputs {
         Inputs {
@@ -446,6 +426,28 @@ mod tests {
                 "{name} must select the pods of {workload}-cluster"
             );
         }
+    }
+
+    /// The stateful pair keeps the probe contract the chart carried: a
+    /// five-minute startup budget, liveness every 20 s and readiness every
+    /// 10 s, each with a 10 s timeout and six failures.
+    #[test]
+    fn stateful_probes_keep_the_chart_timing() {
+        let docs = render(&inputs(Profile::Multi, 1)).expect("render");
+        let nats = docs
+            .iter()
+            .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "nats-cluster")
+            .expect("nats stateful set");
+        let container = &nats["spec"]["template"]["spec"]["containers"][0];
+        assert_eq!(container["startupProbe"]["periodSeconds"], 5);
+        assert_eq!(container["startupProbe"]["timeoutSeconds"], 5);
+        assert_eq!(container["startupProbe"]["failureThreshold"], 60);
+        assert_eq!(container["livenessProbe"]["periodSeconds"], 20);
+        assert_eq!(container["livenessProbe"]["timeoutSeconds"], 10);
+        assert_eq!(container["livenessProbe"]["failureThreshold"], 6);
+        assert_eq!(container["readinessProbe"]["periodSeconds"], 10);
+        assert_eq!(container["readinessProbe"]["timeoutSeconds"], 10);
+        assert_eq!(container["readinessProbe"]["failureThreshold"], 6);
     }
 
     /// A44's storage shape: claims come from `volumeClaimTemplates` against the
