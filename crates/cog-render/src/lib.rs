@@ -32,12 +32,14 @@ pub mod export;
 pub mod ingress;
 pub mod meilisearch;
 pub mod redis;
+pub mod registry_backup;
 pub mod stateful;
 pub mod web_search;
 
 /// The HA ceiling for stateful members. A fixed bound, not an autoscaler: a
 /// replica change on a quorum store is a topology change (join a member, move
 /// data), triggered by a node change, never by a per-minute target.
+// cap: fixed — a quorum of 2f+1 with f=1: the HA ceiling is the product's availability arithmetic, not a capacity dial.
 pub const HA_TARGET: usize = 3;
 
 /// Node label written when a node joins; the placement reading asks for its
@@ -62,11 +64,14 @@ const POSTGRES_EXPORTER_IMAGE: &str = "prometheuscommunity/postgres-exporter:v0.
 
 /// The database protocol's port and the metrics sidecar's port. Addresses the
 /// application, the Service and the scraper all name, so they are one value.
+// cap: fixed — PostgreSQL's protocol port, not a deployment choice.
 const POSTGRES_PORT: u16 = 5432;
+// cap: fixed — postgres-exporter's published default; the Service and scrape job read it.
 const POSTGRES_EXPORTER_PORT: u16 = 9187;
 
 /// The database is a singleton: its topology is one member with its own claim,
 /// not a quorum that follows the ready-server reading.
+// cap: fixed — the database is one member; its role has no quorum to scale.
 const POSTGRES_REPLICAS: usize = 1;
 const POSTGRES_STORAGE: &str = "10Gi";
 const POSTGRES_USER: &str = "cog_user";
@@ -83,6 +88,7 @@ const CLUSTER_TIMEZONE: &str = "Asia/Shanghai";
 
 /// The server's connection ceiling. The storage layer divides it into each
 /// pool's quota, so it is the denominator of an allocation, not a per-pod dial.
+// cap: fixed — the server's connection ceiling is the allocation denominator, not a per-pod dial.
 const POSTGRES_MAX_CONNECTIONS: u32 = 213;
 
 /// The volume a stateful member asks for. Directory-backed claims do not
@@ -93,6 +99,7 @@ const STATEFUL_VOLUME: &str = "10Gi";
 /// The request face's CPU utilisation target. A named fixed: it is the
 /// threshold the HPA's decision is defined over, not a per-environment
 /// setting.
+// cap: fixed — the HPA decision threshold is the product's target, not a per-environment setting.
 const CPU_UTILISATION_TARGET: u32 = 70;
 
 /// The store image is a foreign one: the registry itself, not this platform's
@@ -100,6 +107,7 @@ const CPU_UTILISATION_TARGET: u32 = 70;
 const WRITER_REGISTRY_IMAGE: &str = "registry:2";
 /// Every node's `registries.yaml` points at this host port; it is part of the
 /// registry scheme (A40), not a per-site choice.
+// cap: fixed — the registry scheme's node port; every node's registries.yaml names it.
 const WRITER_REGISTRY_NODE_PORT: u16 = 30500;
 const REGISTRY_ROOT: &str = "/var/lib/registry";
 
@@ -494,6 +502,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
         })
         .collect::<Result<_, _>>()?;
     out.extend(registry_writer(inputs));
+    out.extend(registry_backup::render(inputs));
     out.push(gateway_hpa(inputs));
     out.push(security_gateway_hpa(inputs));
     out.extend(web_search::render(inputs));
@@ -590,6 +599,7 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
             "template": {
                 "metadata": {"labels": {"app.kubernetes.io/name": "cogneva-registry", "app.kubernetes.io/component": "cluster-registry"}},
                 "spec": {
+                    "nodeSelector": {SITE_LABEL: SITE_SERVER},
                     "containers": [
                         {
                             "name": "registry",
