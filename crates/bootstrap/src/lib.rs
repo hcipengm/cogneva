@@ -509,6 +509,29 @@ pub fn merge_registry_mirror(existing: &str, host: &str, endpoint: &str) -> Opti
     serde_yaml::to_string(&root).ok()
 }
 
+/// The cache walker names the writer's NodePort as `127.0.0.1:<writer port>`.
+///
+/// containerd gives `localhost` an HTTP exemption but treats a bare
+/// `127.0.0.1:<port>` as an HTTPS registry. That is why the walker's image pull
+/// asks for `https://127.0.0.1:30500/v2/` on a node whose writer NodePort is
+/// plain HTTP. Declaring the same host as an HTTP endpoint on this node keeps
+/// the walker on the writer's NodePort while `localhost:<writer port>` keeps
+/// going to the site cache for every workload image.
+///
+/// Returns `None` for any other mirror host, and for a host already written as
+/// `127.0.0.1:<port>` (the site entry and the walker entry would be the same
+/// key, so the caller must not overwrite one with the other).
+pub fn walker_mirror(host: &str, node_ip: &str) -> Option<(String, String)> {
+    let port = host.strip_prefix("localhost:")?;
+    if port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some((
+        format!("127.0.0.1:{port}"),
+        format!("http://{node_ip}:{port}"),
+    ))
+}
+
 /// The placement facts discovery records on a node it admitted.
 ///
 /// The machine measured its own interfaces; the address here is the one the
@@ -2004,5 +2027,48 @@ mod tests {
         );
         assert!(merge_registry_mirror("mirrors: []", "h", "e").is_none());
         assert!(merge_registry_mirror("not: [valid", "h", "e").is_none());
+    }
+
+    /// The cache walker's `127.0.0.1:<writer port>` is a second host key beside
+    /// the site's `localhost:<writer port>` key. It must point at this node's
+    /// writer NodePort over HTTP, not at the site cache (that would make the
+    /// walker pull its own image through the cache it is starting).
+    #[test]
+    fn the_walker_host_gets_an_http_entry_beside_the_site_mirror() {
+        assert_eq!(
+            walker_mirror("localhost:30500", "10.126.126.1"),
+            Some((
+                "127.0.0.1:30500".to_string(),
+                "http://10.126.126.1:30500".to_string()
+            ))
+        );
+        assert_eq!(walker_mirror("127.0.0.1:30500", "10.126.126.1"), None);
+        assert_eq!(walker_mirror("registry.example:5000", "10.126.126.1"), None);
+        assert_eq!(walker_mirror("localhost:not-a-port", "10.126.126.1"), None);
+
+        let existing =
+            "mirrors:\n  docker.io:\n    endpoint:\n    - https://docker.m.daocloud.io\n";
+        let merged = merge_registry_mirror(existing, "localhost:30500", "http://127.0.0.1:30510")
+            .expect("the site mirror merges");
+        let (walker_host, walker_endpoint) = walker_mirror("localhost:30500", "10.126.126.1")
+            .expect("a site host has a walker host");
+        let merged = merge_registry_mirror(&merged, &walker_host, &walker_endpoint)
+            .expect("the walker mirror merges");
+        let value: serde_yaml::Value = serde_yaml::from_str(&merged).unwrap();
+        let mirrors = value.get("mirrors").unwrap().as_mapping().unwrap();
+        let site = mirrors
+            .get(serde_yaml::Value::String("localhost:30500".into()))
+            .unwrap();
+        assert_eq!(
+            site.get("endpoint").unwrap().as_sequence().unwrap()[0].as_str(),
+            Some("http://127.0.0.1:30510")
+        );
+        let walker = mirrors
+            .get(serde_yaml::Value::String("127.0.0.1:30500".into()))
+            .unwrap();
+        assert_eq!(
+            walker.get("endpoint").unwrap().as_sequence().unwrap()[0].as_str(),
+            Some("http://10.126.126.1:30500")
+        );
     }
 }

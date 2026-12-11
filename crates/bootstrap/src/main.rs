@@ -1011,15 +1011,36 @@ fn write_registry_mirror(host: &str, endpoint: &str) {
         }
     };
     let Some(existing) = existing else { return };
-    match cogneva_bootstrap::merge_registry_mirror(&existing, host, endpoint) {
-        Some(merged) => match std::fs::write(PATH, merged) {
-            Ok(()) => info!(host, endpoint, "registries.yaml 已指向本站缓存"),
-            Err(error) => warn!(path = PATH, %error, "registries.yaml 写入失败；镜像仍走原 host"),
-        },
-        None => warn!(
+    let Some(mut merged) = cogneva_bootstrap::merge_registry_mirror(&existing, host, endpoint)
+    else {
+        warn!(
             path = PATH,
             "registries.yaml 读不懂，未改；镜像仍走原 host（不是覆盖一份看不见的清单）"
-        ),
+        );
+        return;
+    };
+    // The cache walker names the writer NodePort as 127.0.0.1:<port>. containerd
+    // treats that as HTTPS unless it has an explicit HTTP endpoint, unlike
+    // localhost. Point it at this node's writer NodePort; the site mirror above
+    // still points workload images at the local cache.
+    let node_ip = discovery::overlay_identity()
+        .map(|(_, address)| address)
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    if let Some((walker_host, walker_endpoint)) = cogneva_bootstrap::walker_mirror(host, &node_ip) {
+        let Some(with_walker) =
+            cogneva_bootstrap::merge_registry_mirror(&merged, &walker_host, &walker_endpoint)
+        else {
+            warn!(
+                path = PATH,
+                "registries.yaml 读不懂走查边车的 host，未改；镜像仍走原 host"
+            );
+            return;
+        };
+        merged = with_walker;
+    }
+    match std::fs::write(PATH, merged) {
+        Ok(()) => info!(host, endpoint, "registries.yaml 已指向本站缓存"),
+        Err(error) => warn!(path = PATH, %error, "registries.yaml 写入失败；镜像仍走原 host"),
     }
 }
 
