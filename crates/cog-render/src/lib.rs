@@ -90,7 +90,7 @@ const CLUSTER_TIMEZONE: &str = "Asia/Shanghai";
 
 /// The server's connection ceiling. The storage layer divides it into each
 /// pool's quota, so it is the denominator of an allocation, not a per-pod dial.
-// cap: bound — the ceiling the pool reading derives; this is the default until the peak is measured.
+// cap: fixed — the ceiling the projector derives from the pool reading; this is that number, not a dial.
 const POSTGRES_MAX_CONNECTIONS: u32 = 213;
 
 /// The volume a stateful member asks for. Directory-backed claims do not
@@ -101,7 +101,7 @@ const STATEFUL_VOLUME: &str = "10Gi";
 /// The request face's CPU utilisation target. A named fixed: it is the
 /// threshold the HPA's decision is defined over, not a per-environment
 /// setting.
-// cap: bound — the HPA utilisation target this deployment ships; the HPA bounds follow the queue.
+// cap: fixed — the HPA utilisation target this deployment is sized around; a deployment policy, not a measurement.
 const CPU_UTILISATION_TARGET: u32 = 70;
 
 /// The store image is a foreign one: the registry itself, not this platform's
