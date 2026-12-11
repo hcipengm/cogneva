@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 
 /// The request face's HTTP port. The same address the HPA's target and the
 /// gateway Service use, so the ingress cannot route to a port nothing serves.
+// cap: fixed — the gateway HTTP port the Service, ingress and HPA target all name.
 const GATEWAY_HTTP_PORT: u16 = 8080;
 const MIDDLEWARE_NAME: &str = "websocket-headers";
 
