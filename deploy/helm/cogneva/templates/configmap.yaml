@@ -68,16 +68,15 @@ data:
   # 读的每条就绪队列共用这一份许可。它是「全局一次跑几道」的那个数——看板的列
   # 上限按 goal 分区，管不到跨 goal 的并行。
   #
-  # 0 = 按池子的窗口导出：每拍读 `(额度-已花) ÷ 单任务价格`（价格是池子对已完成
-  # 任务的实测），把界写回 `cogneva_task_router_claim_slots` 并带 `source` 标签；
-  # 正数是钉死的覆盖位。两种情形报的都是真正在用的那个界。
-  COGNEVA_TASK_CLAIM_CONCURRENCY: {{ .Values.taskRouter.claimConcurrency | int | quote }}
+  # 部署**不写** `COGNEVA_TASK_CLAIM_CONCURRENCY`：变量缺席由池子的窗口导出
+  # （每拍读 `(额度-已花) ÷ 单任务价格`，价格是池子对已完成任务的实测），界写回
+  # `cogneva_task_router_claim_slots` 并带 `source` 标签。写一个正数才是钉死的
+  # 覆盖位——那是 override，本部署不用它。
 
   # 本地车道（`:local`）自己的在途上限。只有带 executor 角色的部署读这条流，变更
   # 任务全在它上面跑；与上面那格分开，因为一个进程读得到的别的流并不受这个数影响。
-  # 0 = 按读数导出（容器 `memory.max` 与本进程足迹，见 lane_memory.rs）；正数才是
-  # 钉死的覆盖位。两种情形下读数面报的都是真正在用的那个界，并带 `source` 标签区分。
-  COGNEVA_LOCAL_CLAIM_CONCURRENCY: {{ .Values.taskRouter.localClaimConcurrency | int | quote }}
+  # 同样不写变量：缺席按读数导出（容器 `memory.max` 与本进程足迹，见
+  # lane_memory.rs），读数面报真正在用的那个界并带 `source` 标签。
 
   # 变更账一拍把一个项目的几条欠账并成一道任务派出去。价格的大头是任务的固定部分
   # （一次规划、一轮上下文、一轮沙箱验证），它不随任务承载几条增长，所以并得越多、

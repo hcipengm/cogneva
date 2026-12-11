@@ -1,83 +1,85 @@
-//! 在途执行上限这条通路：代码里读的那个名字，必须能从 values 走到 Pod 的 env。
+//! The in-flight execution bound's deployment face: the process reads a name,
+//! and the deployment must leave that name **absent** so the window derives it.
 //!
-//! 要修的坏法是「开关在代码里、部署面没有它的名字」。这个数原本是写死在
-//! `task_executor_router` 里的 `4`，于是「一个进程同时跑几道任务」这件事没有
-//! 运维入口——而它决定的是**同时花 token 额度的条数**。实测 2026-11-01：两个
-//! 执行进程各 4 条在途（`cogneva_task_router_claim_slots` / `_in_flight` 都报 4），
-//! 看板上恰好 8 条 `running` 分属 8 个 goal，k3 的 5 小时窗口（1,670,569 token）
-//! 在开窗 10 分钟里被花掉 1,105,275，八道变更各走一半、一道也没走完。
+//! The failure this test first caught was the opposite: the bound was a constant
+//! `4` in `task_executor_router` and the deployment had no way to move it. The
+//! chart then shipped the name with `0`, the sentinel that also means "derive".
+//! That reads as an entry while changing nothing — a second spelling of the same
+//! absence, and the one that will be edited next time somebody reads the chart
+//! and believes the deployment chooses the bound.
 //!
-//! 这条通路有三环，缺任何一环断在不同地方：
+//! The contract now is one-sided: the name is written into the ConfigMap only
+//! for a pinned positive bound (an override, which this deployment does not
+//! use). Absence is the normal shape, and the reading keeps `source` so a pinned
+//! number and a derived one never look the same on the page.
 //!
-//! 1. chart 的 ConfigMap 把这个名字送进 Pod，且取值来自 `.Values`——写死的名字送
-//!    不进配置，只有名字没有值等于没有；
-//! 2. `values.yaml` 里真的有那个键：引用一个不存在的 `.Values` 键会渲染成空串而
-//!    不报错，parity 也因此照常绿（两侧都空）；
-//! 3. `deploy/k3s/` 的静态清单（parity 基线兼 GitOps 拉取端）也带着这个名字——
-//!    k3s 那条路径不经 helm，少了它，同一份 values 在两种投递方式下是两个行为。
-//!
-//! 名字从代码里的常量取，不在这里另抄一份：改名的正确做法是改常量并让这条测试
-//! 把部署面必须跟的三处一起点名。
+//! The static `deploy/k3s/` manifest is the parity baseline and the GitOps pull
+//! target; it goes through no helm. It must agree with the chart about the
+//! absence, or the same deployment behaves differently depending on how it was
+//! delivered.
 
 use crate::common;
 
 use common::routes::read_repo;
 
 const CHART_CONFIGMAP: &str = "deploy/helm/cogneva/templates/configmap.yaml";
-const VALUES_YAML: &str = "deploy/helm/cogneva/values.yaml";
 const K3S_CONFIGMAP: &str = "deploy/k3s/configmap.yaml";
-const VALUES_BLOCK: &str = "taskRouter:";
-const VALUES_KEY: &str = "claimConcurrency:";
 
-/// `values.yaml` 里 `taskRouter:` 段的 `claimConcurrency` 值（去掉引号与行尾注释）。
-fn values_claim_concurrency() -> Option<String> {
-    common::yaml::values_entry(VALUES_YAML, VALUES_BLOCK, VALUES_KEY)
-}
-
-/// 把 env 名送到 Pod 的那一行：名字在左，取值来自 `.Values`。
-#[test]
-fn the_chart_delivers_the_env_name_from_values() {
-    let name = cog_orchestrator::task_executor_router::CLAIM_CONCURRENCY_ENV;
-    let template = read_repo(CHART_CONFIGMAP);
-    let line = template
+fn written(template: &str, name: &str) -> Option<String> {
+    template
         .lines()
-        .find(|line| line.trim_start().starts_with(&format!("{name}:")));
-    let Some(line) = line else {
-        panic!("chart 的 ConfigMap 没有把 {name} 送进 Pod：进程读到的永远是写死的默认值");
-    };
-    assert!(
-        line.contains(".Values.taskRouter.claimConcurrency"),
-        "ConfigMap 里的 {name} 不是从 values 取的（这一行是 {line:?}）：写死的名字送不进配置"
-    );
+        .find(|line| line.trim_start().starts_with(&format!("{name}:")))
+        .map(|line| line.to_string())
 }
 
-/// 引用的那个 values 键必须真的存在，否则渲染成空串而不报错。
-///
-/// 值有两种合法形态，与进程读它的函数是同一套词：正数是覆盖位，`0` 是「按池子的
-/// 窗口导出」。`0` 不是停摆——导出循环每拍用「这一窗还付得起几条」重写这个界，
-/// 写坏的配置才退回导出并留一条警告。判据走 [`claim_concurrency_override`] 而
-/// 不是自己再认一遍这两个词，否则代码改了口径它还在判旧的。
+/// The chart must not write the name: absence is what asks for the derived bound.
 #[test]
-fn the_values_key_exists_and_reads_as_a_count() {
-    let value = values_claim_concurrency().unwrap_or_else(|| {
-        panic!("values.yaml 的 {VALUES_BLOCK} 段里没有 {VALUES_KEY}：引用不存在的键会渲染成空串")
-    });
-    let parsed = cog_orchestrator::task_executor_router::claim_concurrency_override(&value)
-        .unwrap_or_else(|problem| panic!("values.yaml 里的 {VALUES_KEY} 进程读不动：{problem}"));
-    if let Some(n) = parsed {
-        assert!(n > 0, "解析成功却得到 0 个许可：所有执行都会停摆");
+fn the_chart_leaves_the_claim_bound_to_its_reading() {
+    let template = read_repo(CHART_CONFIGMAP);
+    for name in [
+        cog_orchestrator::task_executor_router::CLAIM_CONCURRENCY_ENV,
+        cog_orchestrator::task_executor_router::LOCAL_CLAIM_CONCURRENCY_ENV,
+    ] {
+        if let Some(line) = written(&template, name) {
+            // A positive pin is still expressible; it just has to be a real
+            // override rather than the `0`/empty sentinel spelled out again.
+            let pinned = cog_orchestrator::task_executor_router::claim_concurrency_override(
+                line.rsplit(':')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_matches('"'),
+            );
+            assert!(
+                matches!(pinned, Ok(Some(n)) if n > 0),
+                "{name} 写进 ConfigMap 时只能是正数覆盖位；这一行是 {line:?}，\
+                 而 0/空串只是把「缺席」换了一个写法"
+            );
+        }
     }
 }
 
-/// 静态清单那条路径也要有这个名字：k3s 投递不经 helm，少了它就是两种投递两个行为。
+/// The static path must agree with the chart — same absence, same behaviour.
 #[test]
-fn the_k3s_static_configmap_carries_the_same_name() {
-    let name = cog_orchestrator::task_executor_router::CLAIM_CONCURRENCY_ENV;
-    let static_manifest = read_repo(K3S_CONFIGMAP);
-    assert!(
-        static_manifest
-            .lines()
-            .any(|line| line.trim_start().starts_with(&format!("{name}:"))),
-        "deploy/k3s/configmap.yaml 里没有 {name}：同一个部署经静态清单投递时这个开关不存在"
-    );
+fn the_k3s_static_configmap_agrees_about_the_absence() {
+    let template = read_repo(K3S_CONFIGMAP);
+    for name in [
+        cog_orchestrator::task_executor_router::CLAIM_CONCURRENCY_ENV,
+        cog_orchestrator::task_executor_router::LOCAL_CLAIM_CONCURRENCY_ENV,
+    ] {
+        if let Some(line) = written(&template, name) {
+            let pinned = cog_orchestrator::task_executor_router::claim_concurrency_override(
+                line.rsplit(':')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_matches('"'),
+            );
+            assert!(
+                matches!(pinned, Ok(Some(n)) if n > 0),
+                "deploy/k3s/configmap.yaml 里的 {name} 不是正数覆盖位：{line:?}——\
+                 静态清单与 chart 在这里必须同形"
+            );
+        }
+    }
 }
