@@ -52,7 +52,7 @@ if peers:
         if host and host != 'hostname': ids.add(host)
         if '/' in addr: ids.add(addr.split('/')[0])
 # drop generic protocol values that are not host identities
-for generic in ('100.100.100.101', '127.0.0.1', 'localhost'):
+for generic in ('100.100.100.101', '127.0.0.1', 'localhost', 'worker', 'server', 'cogneva'):
     ids.discard(generic)
 open(out, 'w', encoding='utf-8').write('\n'.join(sorted(ids)) + '\n')
 PY
