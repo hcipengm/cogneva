@@ -30,13 +30,63 @@ pub const CAGE_WORKSPACE_PATH: &str = crate::queue_case::WORKSPACE_MOUNT_PATH;
 
 /// 读补丁的那条命令：把未跟踪的文件也收进来，再把整棵树的改动打出来。
 ///
-/// `-c core.quotepath=false` 是给非 ASCII 路径的：默认的转义会让补丁里的路径变成
-/// 一串 `\346\226\207` 之类的字节，判分器按路径对不上，而它看起来像「这道题没改那个文件」。
+/// 这一条跑在**这道题自己的树旁边**，所以它读到的 `git` 与配置都在题的控制范围内。三处收紧：
+///
+/// - **绝对路径 + `env -i`**：`PATH` 里放一个假 `git` 是这道题最省事的伪造方式；环境清空后
+///   只有 `/usr/bin/git` 这条路，配置也只剩命令行这几项（`GIT_CONFIG_NOSYSTEM`、
+///   `GIT_CONFIG_GLOBAL=/dev/null`）；
+/// - **关掉会替这道题解释改动的那些扩展**：`--no-ext-diff`（`.gitattributes` 里的外部
+///   diff 驱动）、`--no-textconv`，以及仓库的 `core.hooksPath`/`core.fsmonitor`；
+/// - `core.quotepath=false` 是给非 ASCII 路径的：默认转义会把路径变成一串 `\346\226\207`，
+///   判分器按路径对不上，而它看起来像「这道题没改那个文件」。
 pub fn workspace_diff_command(workspace: &str) -> String {
+    let git = "/usr/bin/git";
+    let env = "env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null";
+    let cfg = "-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.attributesFile=/dev/null -c core.quotepath=false";
     format!(
-        "git -C {workspace} -c core.quotepath=false add -A && \
-         git -C {workspace} -c core.quotepath=false diff --cached --binary"
+        "{env} {git} -C {workspace} {cfg} add -A && \
+         {env} {git} -C {workspace} {cfg} diff --cached --binary --no-ext-diff --no-textconv"
     )
+}
+
+/// 补丁里出现的路径，从 `diff --git a/… b/…` 与 `+++ b/…` 两组行里取。
+///
+/// 只认这两组：`--- /dev/null`（新增文件的那一边）不是路径，文件名里带空格时 git 会加引号，
+/// 这一份解析取的是「能不能看出它在碰哪棵树」，不是精确的补丁解析。
+pub fn patch_paths(patch: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in patch.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            for part in rest.split_whitespace() {
+                if let Some(p) = part.strip_prefix("a/").or_else(|| part.strip_prefix("b/")) {
+                    out.push(p.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 这道题交回来的补丁能不能被信任成「对工作树的改动」。
+///
+/// 补丁的文本出自这道题自己（判分器可能拿它去打补丁），所以三样东西一律拒绝：
+/// 绝对路径、走出工作树的 `..`、以及 `.git/` 下的任何路径——后者能改写 hooks 与对象库，
+/// 等于让补丁自己批准自己。
+pub fn validate_patch(patch: &str) -> Result<(), String> {
+    for path in patch_paths(patch) {
+        if path.starts_with('/') {
+            return Err(format!("the patch names an absolute path: {path}"));
+        }
+        if path.split('/').any(|segment| segment == "..") {
+            return Err(format!("the patch climbs out of the workspace: {path}"));
+        }
+        if path == ".git" || path.starts_with(".git/") {
+            return Err(format!(
+                "the patch writes into the repository metadata: {path}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// 在平台的笼里跑一支外部流派。
@@ -129,6 +179,7 @@ impl ExecRunner for CageForeignRunner {
                 diff.stderr.trim()
             ));
         }
+        validate_patch(&diff.stdout)?;
         Ok(ExecOutcome {
             patch: diff.stdout,
             finish: finish_of(run.exit_code),
@@ -250,6 +301,42 @@ mod tests {
             .await
             .expect_err("an unreadable diff must not read as an empty one");
         assert!(err.to_string().contains("could not be diffed"), "{err}");
+    }
+
+    /// 补丁的文本出自这道题自己：绝对路径、`..`、`.git/` 一律拒绝。
+    ///
+    /// 判分器可能把这份补丁打进一棵树；`.git/hooks/*` 一类的条目等于让补丁自己批准自己。
+    #[test]
+    fn a_patch_that_leaves_the_workspace_or_writes_metadata_is_refused() {
+        assert!(validate_patch("diff --git a/src/x.rs b/src/x.rs\n+ok\n").is_ok());
+        for bad in [
+            "diff --git a/../../etc/passwd b/../../etc/passwd\n",
+            "diff --git a/.git/hooks/pre-commit b/.git/hooks/pre-commit\n",
+            "diff --git a//etc/shadow b//etc/shadow\n",
+        ] {
+            assert!(validate_patch(bad).is_err(), "should refuse: {bad}");
+        }
+        assert_eq!(
+            patch_paths("diff --git a/src/x.rs b/src/x.rs\n"),
+            vec!["src/x.rs".to_string(), "src/x.rs".to_string()]
+        );
+    }
+
+    /// 差分命令把「题能伪造读数」的那几处都关上：绝对路径的 git、清空的环境、
+    /// 不吃 .gitattributes 的外部 diff 与 textconv。
+    #[test]
+    fn the_diff_command_pins_the_git_it_runs_and_closes_its_extensions() {
+        let cmd = workspace_diff_command("/workspace");
+        for needle in [
+            "env -i",
+            "/usr/bin/git",
+            "GIT_CONFIG_NOSYSTEM=1",
+            "--no-ext-diff",
+            "--no-textconv",
+            "core.hooksPath=/dev/null",
+        ] {
+            assert!(cmd.contains(needle), "{needle} missing from: {cmd}");
+        }
     }
 
     /// 上限由组合根给，换算进笼的请求：换一组数，请求里的值跟着换。
