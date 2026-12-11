@@ -604,7 +604,7 @@ fn security_gateway_hpa(inputs: &Inputs) -> Value {
 /// runs the platform's own binary, can measure the claim it is mounted on).
 fn registry_writer(inputs: &Inputs) -> Vec<Value> {
     let ns = &inputs.namespace;
-    let claim = "cogneva-registry-pvc";
+    let claim = format!("{REGISTRY}-pvc");
     let pvc = json!({
         "apiVersion": "v1",
         "kind": "PersistentVolumeClaim",
