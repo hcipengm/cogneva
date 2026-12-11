@@ -22,6 +22,7 @@
 //! read-only until their port lands and are deleted as it completes.
 
 use serde_json::{json, Value};
+use std::fmt;
 
 /// The HA ceiling for stateful members. A fixed bound, not an autoscaler: a
 /// replica change on a quorum store is a topology change (join a member, move
@@ -53,6 +54,27 @@ pub enum Profile {
     Standard,
 }
 
+/// A value the renderer refuses to turn into an object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderError {
+    /// A multi-site delivery has no ready-server reading. Rendering one member
+    /// would shrink a quorum store on a failed measurement, so the delivery
+    /// holds instead.
+    UnmeasuredServers,
+}
+
+impl fmt::Display for RenderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnmeasuredServers => {
+                write!(f, "multi-site delivery has no measured ready servers")
+            }
+        }
+    }
+}
+
+impl std::error::Error for RenderError {}
+
 /// The closed set the renderer may read.
 #[derive(Debug, Clone)]
 pub struct Inputs {
@@ -69,11 +91,14 @@ pub struct Inputs {
 
 /// Stateful members: one per ready server up to the HA target. A single-node
 /// profile is one member regardless of the reading; a multi-site cluster with
-/// one server is one member until a second server is Ready.
-pub fn stateful_replicas(inputs: &Inputs) -> usize {
+/// one server is one member until a second server is Ready. A multi-site
+/// cluster with no reading is refused: zero is what a failed measurement looks
+/// like, and turning it into one would shrink a quorum store.
+pub fn stateful_replicas(inputs: &Inputs) -> Result<usize, RenderError> {
     match inputs.profile {
-        Profile::Single | Profile::Standard => 1,
-        Profile::Multi => inputs.ready_servers.clamp(1, HA_TARGET),
+        Profile::Single | Profile::Standard => Ok(1),
+        Profile::Multi if inputs.ready_servers == 0 => Err(RenderError::UnmeasuredServers),
+        Profile::Multi => Ok(inputs.ready_servers.min(HA_TARGET)),
     }
 }
 
@@ -283,12 +308,12 @@ fn qdrant(inputs: &Inputs, replicas: usize) -> Vec<Value> {
 }
 
 /// Render the ported objects for one delivery.
-pub fn render(inputs: &Inputs) -> Vec<Value> {
-    let replicas = stateful_replicas(inputs);
+pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
+    let replicas = stateful_replicas(inputs)?;
     let mut out = Vec::new();
     out.extend(nats(inputs, replicas));
     out.extend(qdrant(inputs, replicas));
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -319,16 +344,22 @@ mod tests {
     #[test]
     fn replicas_follow_the_measured_ready_servers() {
         for (ready, want) in [(1, 1), (2, 2), (3, 3), (5, HA_TARGET)] {
-            let docs = render(&inputs(Profile::Multi, ready));
+            let docs = render(&inputs(Profile::Multi, ready)).expect("render");
             assert_eq!(replicas_of(&docs, "nats-cluster"), want, "ready={ready}");
             assert_eq!(replicas_of(&docs, "qdrant-cluster"), want, "ready={ready}");
         }
         assert_eq!(
-            replicas_of(&render(&inputs(Profile::Single, 5)), "nats-cluster"),
+            replicas_of(
+                &render(&inputs(Profile::Single, 5)).expect("render"),
+                "nats-cluster",
+            ),
             1
         );
         assert_eq!(
-            replicas_of(&render(&inputs(Profile::Standard, 5)), "qdrant-cluster"),
+            replicas_of(
+                &render(&inputs(Profile::Standard, 5)).expect("render"),
+                "qdrant-cluster",
+            ),
             1
         );
     }
@@ -338,7 +369,7 @@ mod tests {
     /// names a member that does not.
     #[test]
     fn member_lists_name_only_members_that_exist() {
-        let docs = render(&inputs(Profile::Multi, 2));
+        let docs = render(&inputs(Profile::Multi, 2)).expect("render");
         let sts = docs
             .iter()
             .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "nats-cluster")
@@ -353,7 +384,7 @@ mod tests {
             "a two-member cluster must not route to a third member: {command}"
         );
 
-        let single = render(&inputs(Profile::Multi, 1));
+        let single = render(&inputs(Profile::Multi, 1)).expect("render");
         let q = single
             .iter()
             .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "qdrant-cluster")
@@ -373,7 +404,7 @@ mod tests {
     /// these names, so the port keeps both and proves selectors match the pods.
     #[test]
     fn client_services_keep_the_addresses_the_application_reads() {
-        let docs = render(&inputs(Profile::Multi, 2));
+        let docs = render(&inputs(Profile::Multi, 2)).expect("render");
 
         for (name, ports) in [
             (
@@ -422,7 +453,7 @@ mod tests {
     /// tree carries no static PV, host name, node IP or local path.
     #[test]
     fn stateful_storage_is_provisioned_and_carries_no_environment_identity() {
-        let docs = render(&inputs(Profile::Multi, 3));
+        let docs = render(&inputs(Profile::Multi, 3)).expect("render");
         let text = serde_json::to_string(&docs).unwrap();
         for forbidden in [
             "\"PersistentVolume\"",
@@ -461,9 +492,28 @@ mod tests {
     fn delivery_inputs_reach_the_objects() {
         let mut i = inputs(Profile::Multi, 2);
         i.namespace = "other-ns".into();
-        let docs = render(&i);
+        let docs = render(&i).expect("render");
         for doc in &docs {
             assert_eq!(doc["metadata"]["namespace"], "other-ns");
         }
+    }
+
+    /// A failed ready-server reading is not one member. This is the A44
+    /// fail-closed contract: a render that cannot measure the cluster holds,
+    /// while a single-node profile still has its fixed one-member shape.
+    #[test]
+    fn a_multi_site_cluster_with_no_reading_is_refused() {
+        assert_eq!(
+            render(&inputs(Profile::Multi, 0)).unwrap_err(),
+            RenderError::UnmeasuredServers
+        );
+        assert_eq!(
+            stateful_replicas(&inputs(Profile::Multi, 0)).unwrap_err(),
+            RenderError::UnmeasuredServers
+        );
+        assert_eq!(
+            stateful_replicas(&inputs(Profile::Single, 0)).expect("single profile"),
+            1
+        );
     }
 }
