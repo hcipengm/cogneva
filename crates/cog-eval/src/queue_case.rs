@@ -223,6 +223,8 @@ mod tests {
         let pod = &job["spec"]["template"]["spec"];
         assert_eq!(pod["restartPolicy"], "Never");
         assert_eq!(pod["serviceAccountName"], "cogneva-eval");
+        // 最小权限的第一层：这道题不拿任何集群凭证。
+        assert_eq!(pod["automountServiceAccountToken"], false);
         let container = &pod["containers"][0];
         assert_eq!(
             container["command"],
@@ -404,6 +406,9 @@ pub fn untrusted_job(
                 },
                 "spec": {
                     "serviceAccountName": spec.service_account,
+                    // 这道题不需要调用 API：不挂 token，最小权限从"不给凭证"开始。
+                    // 它要的文件在 workspace 卷上，要的网络由执行环境给。
+                    "automountServiceAccountToken": false,
                     "restartPolicy": "Never",
                     "containers": [{
                         "name": "eval-case",
