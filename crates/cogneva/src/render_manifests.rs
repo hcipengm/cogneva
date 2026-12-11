@@ -84,7 +84,10 @@ fn arg_value(name: &str) -> Option<String> {
 
 pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let inputs = inputs_from_env().map_err(|message| -> Box<dyn std::error::Error> {
-        Box::new(std::io::Error::new(std::io::ErrorKind::InvalidInput, message))
+        Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            message,
+        ))
     })?;
     let raw = arg_value("--format").unwrap_or_else(|| "yaml".to_string());
     let format = ExportFormat::parse(&raw).ok_or_else(|| -> Box<dyn std::error::Error> {
@@ -97,7 +100,12 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     match format {
         // 清单流：交给 `kubectl apply --server-side -f -`。
         ExportFormat::Yaml => {
-            let stream = export.files().into_iter().next().map(|f| f.contents).unwrap_or_default();
+            let stream = export
+                .files()
+                .into_iter()
+                .next()
+                .map(|f| f.contents)
+                .unwrap_or_default();
             // stdout 是一条管道：一次写完整份流，不按行 flush，免得下游 apply 读到半份。
             let mut out = std::io::stdout().lock();
             out.write_all(stream.as_bytes())?;
