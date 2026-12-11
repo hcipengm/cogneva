@@ -1332,29 +1332,6 @@ backends:
     # tunable:
     # why: The exporter sidecar's port beside the database, the one the scraper's ServiceMonitor names. An address.
     exporterPort: 9187
-    # tunable:
-    # why: The database volume: tables plus WAL. The capacity loop reads the claim's used bytes from the
-    # why: claim-store walker and raises the declaration to the measured peak x 120% (whole GiB) when the peak
-    # why: has outgrown it. It cannot read `pg_database_size` from inside the database and does not need to:
-    # why: the figure the declaration has to cover is the bytes on disk, which is what the walker reads.
-    # published: owner=crates/cog-reflection/src/volume_capacity.rs file=crates/cog-reflection/src/volume_capacity.rs metric=BYTES_METRIC label=state cadence=periodic
-    # proof: file=crates/cog-reflection/src/volume_capacity.rs test=a_claim_target_follows_the_measured_used_bytes beat=a_beat_whose_target_does_not_move_still_counts evidence=outcome_count
-    # Resource bounds live here, not in the template: this file's numeric leaves
-    # are exactly the ones that carry a `# tunable:` block, so a bound written into
-    # a template is a bound with no judgement and no reading can see it.
-    #
-    # 2026-11-01: the limit was 1000m and the database spent 0.55 of its
-    # periods throttled at an average of 253m -- a quota that a bursty
-    # single-connection-per-client workload exhausts in 100ms samples even
-    # though its average sits far below it. Every loop in the platform waits
-    # on this one, so the throttle is the latency of everything. Raised to
-    # 2000m and the request to match what it actually draws, which is also
-    # what the scheduler was under-provisioning: the namespace quota had 10.8
-    # of its 38 cores free and the node 24 idle.
-    # 边车只跑十来条只读查询，用量按抓取间隔计量；上限要覆盖的是 exporter 的
-    # Go 堆随抓取次数与库表数增长后的规模，而不是稳态均值——上限压得太贴近
-    # 均值，它会在连续抓取后被 OOM 重启，而重启的边车读数看起来和「数据库
-    # 没有连接」一样。
   redis:
     enabled: true
     # tunable:
@@ -1401,13 +1378,6 @@ backends:
     # tunable:
     # why: Qdrant's gRPC port, which the app's QDRANT_URL points at for batch writes. An address.
     grpcPort: 6334
-    # tunable:
-    # why: The vector store volume. The capacity loop measures this claim's peak from the claim-store walker
-    # why: and raises the declaration to peak x 120% (whole GiB). The number of indexed vectors decides it, but
-    # why: that count is not the figure the declaration needs: the bytes on the volume are, and those are read
-    # why: every round.
-    # published: owner=crates/cog-reflection/src/volume_capacity.rs file=crates/cog-reflection/src/volume_capacity.rs metric=BYTES_METRIC label=state cadence=periodic
-    # proof: file=crates/cog-reflection/src/volume_capacity.rs test=a_claim_target_follows_the_measured_used_bytes beat=a_beat_whose_target_does_not_move_still_counts evidence=outcome_count
   nats:
     enabled: true
     # 单节点总线：消息是进程间投递用的，不靠它做持久化队列，多副本要的是集群
@@ -1432,31 +1402,12 @@ backends:
     # why: The bus's monitoring endpoint (--http_port), carried in both the args and the container port. An
     # why: address.
     monitorPort: 8222
-    # tunable:
-    # why: JetStream stream storage, bounded by the retention the streams carry. The capacity loop measures the
-    # why: claim from the claim-store walker and raises the declaration when the measured peak, times the
-    # why: shared 120% headroom, exceeds it; the reading under `cogneva_volume_capacity_bytes{claim,state}`
-    # why: moves with what the streams actually hold.
-    # published: owner=crates/cog-reflection/src/volume_capacity.rs file=crates/cog-reflection/src/volume_capacity.rs metric=BYTES_METRIC label=state cadence=periodic
-    # proof: file=crates/cog-reflection/src/volume_capacity.rs test=a_claim_target_follows_the_measured_used_bytes beat=a_beat_whose_target_does_not_move_still_counts evidence=outcome_count
   meilisearch:
     enabled: true
     image: getmeili/meilisearch:v1.10.3
     # tunable:
     # why: Meilisearch's HTTP port, read by the wiki search and the evolution pod's startup health check. An address.
     port: 7700
-    # tunable:
-    # why: The search index volume. The capacity loop reads this claim's used bytes from the claim-store walker
-    # why: (no process of ours runs inside the backend Pod), keeps the peak over its window, and raises the
-    # why: declaration to peak x 120% rounded up to whole GiB when the peak no longer fits. A PVC cannot
-    # why: shrink, so the reading only ever moves the declaration up;
-    # why: `cogneva_volume_capacity_bytes{claim,state}` publishes the peak the round measured and the
-    # why: declaration it left on the object.
-    # published: owner=crates/cog-reflection/src/volume_capacity.rs file=crates/cog-reflection/src/volume_capacity.rs metric=BYTES_METRIC label=state cadence=periodic
-    # proof: file=crates/cog-reflection/src/volume_capacity.rs test=a_claim_target_follows_the_measured_used_bytes beat=a_beat_whose_target_does_not_move_still_counts evidence=outcome_count
-  # S3 兼容对象存储，承载永久记忆的 Raw 层与冷层。默认在集群内跑 SeaweedFS
-  # 单进程（master + volume + filer + S3 网关），禁用即把 providers.storage
-  # 指向外部 S3 兼容端点（MinIO / 云对象存储，代码路径相同）。
   seaweedfs:
     enabled: true
     image: chrislusf/seaweedfs:3.71
@@ -1479,12 +1430,6 @@ backends:
     # why: address.
     s3Port: 8333
     # 承载永久记忆的 Raw 层与冷层：只增不减，实测已 15Gi，取 20Gi。
-    # tunable:
-    # why: Write-once object storage for the permanent-memory raw records and cache. The loop reads the claim
-    # why: from the claim-store walker, keeps the peak, and raises the declaration when peak x 120% exceeds it;
-    # why: objects are never rewritten, so the figure only grows and the declaration follows it up.
-    # published: owner=crates/cog-reflection/src/volume_capacity.rs file=crates/cog-reflection/src/volume_capacity.rs metric=BYTES_METRIC label=state cadence=periodic
-    # proof: file=crates/cog-reflection/src/volume_capacity.rs test=a_claim_target_follows_the_measured_used_bytes beat=a_beat_whose_target_does_not_move_still_counts evidence=outcome_count
 
 # 明文默认值仅用于开发；生产请用 --set-file 或外部 Secret（然后 secrets.create=false）
 secrets:
