@@ -100,7 +100,6 @@ for path in sorted((repo / "deploy").rglob("*.yaml")):
 # 覆盖面 census：带探针的目录集合必须与声明一致。两个方向都会失败——新目录出现
 # （有人加了一份带探针的清单而没进判据）或目录消失（有人搬了树而声明没跟上）。
 declared_trees = {
-    "ha",
     "k3s",
     "k3s/observability/manifests",
     "k8s",

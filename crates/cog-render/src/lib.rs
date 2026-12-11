@@ -109,6 +109,7 @@ const CPU_UTILISATION_TARGET: u32 = 70;
 const WRITER_REGISTRY_IMAGE: &str = "registry:2";
 /// Every node's `registries.yaml` points at this host port; it is part of the
 /// registry scheme (A40), not a per-site choice.
+// cap: fixed — the writer registry NodePort every node's registries.yaml names (A40).
 const WRITER_REGISTRY_NODE_PORT: u16 = 30500;
 const REGISTRY_ROOT: &str = "/var/lib/registry";
 

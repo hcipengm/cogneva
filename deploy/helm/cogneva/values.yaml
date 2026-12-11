@@ -1329,6 +1329,8 @@ backends:
     # 换 tag 要重跑 `deploy/scripts/measure-postgres-exporter-surface.sh`：它从跑着的
     # 边车上重抓一次 `deploy/images/postgres-exporter.series.yaml`。
     exporterImage: prometheuscommunity/postgres-exporter:v0.15.0
+    # tunable:
+    # why: The exporter sidecar's port beside the database, the one the scraper's ServiceMonitor names. An address.
     exporterPort: 9187
     # tunable:
     # why: The database volume: tables plus WAL. The capacity loop reads the claim's used bytes from the
@@ -1355,7 +1357,8 @@ backends:
     # 没有连接」一样。
   redis:
     enabled: true
-    # why: that polls INFO from beside it. An address.
+    # tunable:
+    # why: The store's port, carried by the container port, the Service, four DSNs and the WAL census script that polls INFO from beside it. An address.
     port: 6379
     image: redis:7-alpine
     # tunable:
@@ -1392,7 +1395,8 @@ backends:
   qdrant:
     enabled: true
     image: qdrant/qdrant:v1.13.4
-    # why: API. An address.
+    # tunable:
+    # why: Qdrant's REST port, the one the backup snapshots and the network policy use; an address. The gRPC port is named separately below.
     port: 6333
     # tunable:
     # why: Qdrant's gRPC port, which the app's QDRANT_URL points at for batch writes. An address.
@@ -1421,6 +1425,7 @@ backends:
     # fixed: JetStream replicas equal the NATS cluster node count
     streamReplicas: 1
     image: nats:2.10-alpine
+    # tunable:
     # why: The bus's client port, used for inter-process delivery. An address.
     port: 4222
     # tunable:
@@ -1437,6 +1442,8 @@ backends:
   meilisearch:
     enabled: true
     image: getmeili/meilisearch:v1.10.3
+    # tunable:
+    # why: Meilisearch's HTTP port, read by the wiki search and the evolution pod's startup health check. An address.
     port: 7700
     # tunable:
     # why: The search index volume. The capacity loop reads this claim's used bytes from the claim-store walker
@@ -1461,6 +1468,8 @@ backends:
     # why: The master's port in the four-process single pod (it allocates volumes). An address, written in both
     # why: the args and the container port.
     masterPort: 9333
+    # tunable:
+    # why: The volume server's port, where objects actually live, written in both the args and the container port. An address.
     volumePort: 8080
     # tunable:
     # why: The filer's port: the directory-shaped view over the volumes. An address.
@@ -1708,7 +1717,6 @@ board:
   # 读到「变更多为什么排得慢」时先看 goal 的分布，别来抬这一格。
   wipLimits: "running=1"
 
-taskRouter:
 webSearch:
   enabled: true
   # 检索后端的端口：`base` 里的地址、容器端口、Service 与 egree 放行都按它取，
