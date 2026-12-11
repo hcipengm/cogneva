@@ -1,4 +1,4 @@
-// census-keep: shapes=file-destroys — 删除的目录都在本站缓存卷里：writer 的 tag 清单定义保留窗口，窗口外 tag 的目录是第二份，完整对象在 writer 存储里，由下一次按需重拉兜住
+// census-keep: shapes=file-destroys — 删掉的是 writer 已撤销的 cache tag 目录，完整 manifest 与 blob 仍在 writer 与 OCI digest 里，由 registry garbage-collect 和下一次按 digest 重新拉取兜住
 //! Turn a site label into a registry cache without editing Helm values.
 //!
 //! The chart renders the writer plus every site it is told about. That is the
@@ -68,11 +68,14 @@ const DEFAULT_CACHE_IMAGE: &str = "registry:2";
 const DEFAULT_STORAGE: &str = "10Gi";
 const DEFAULT_ROOT_DIR: &str = "/var/lib/registry";
 // cap: fixed — the registry protocol port; chart, probe and proxy all dial it
+// keep: 删掉后 chart、探针与 proxy 各写一份端口，任一处漂移会让本站 pull 404；由「协议端口只有一个声明」兜住
 const DEFAULT_PORT: u16 = 5000;
 // cap: fixed — the walker's own HTTP port; its probes and Service target it
+// keep: 删掉后 walker 的探针与 Service 各写一份端口，卷读数会指向空端口；由「walker 端口只有一个声明」兜住
 const DEFAULT_WALKER_PORT: u16 = 9100;
 // cap: fixed — one reconciliation round per minute; a shorter cadence only
 // re-reads the same node labels and objects
+// keep: 删掉后每一拍都重读同一批 node label 与对象，白烧 API；由「一拍一次 kubectl get」兜住
 const DEFAULT_INTERVAL_SECS: u64 = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
