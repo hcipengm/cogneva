@@ -30,6 +30,7 @@ pub mod eval_container;
 pub mod eval_hle;
 pub mod eval_mcp_in_pod;
 pub mod eval_platform;
+pub mod eval_sandbox;
 pub mod eval_subset;
 pub mod eval_table;
 pub mod eval_toolathlon;
