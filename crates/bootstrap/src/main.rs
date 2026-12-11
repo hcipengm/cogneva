@@ -6419,7 +6419,7 @@ mod kubeconfig_adoption_tests {
 mod ingress_preflight_tests {
     /// 环境变量是进程级的：会改 PATH/落点的测试必须串行，否则一条把另一条的桩
     /// 目录换掉，并发测试会变成偶发失败。
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     use super::*;
 
     /// 声明的 IngressClass 按**对象内容**读，不按文件名读：渲染产物叫
@@ -6514,9 +6514,7 @@ mod ingress_preflight_tests {
     #[tokio::test]
     async fn installing_the_join_agent_writes_the_unit_and_starts_it() {
         use std::os::unix::fs::PermissionsExt;
-        let _guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = ENV_LOCK.lock().await;
         let root = std::env::temp_dir().join(format!("cogneva-a13-{}", std::process::id()));
         let bin_dir = root.join("bin");
         let sys_dir = root.join("systemd");
