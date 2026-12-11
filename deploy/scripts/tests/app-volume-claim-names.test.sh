@@ -100,6 +100,20 @@ got = (pvcs(multi_path)[app_git].get("spec") or {}).get("storageClassName")
 if got != app_git_class:
     sys.exit(f"FAIL: {app_git} renders storageClassName={got!r}, profile says {app_git_class!r}")
 
+# 2b. the profile must not declare a top-level key twice: YAML keeps the last
+# one silently, so a second `backup:` block would drop the first one's verdicts
+# without any parser complaining (2026-12-11 measured: the app's git-remote
+# verdict sat in a shadowed section and the coverage gate stayed red).
+import re as _re
+top = {}
+for i, line in enumerate(open(profile_path, encoding="utf-8").read().splitlines(), 1):
+    m = _re.match(r"^([A-Za-z][A-Za-z0-9_-]*):", line)
+    if m:
+        top.setdefault(m.group(1), []).append(i)
+for key, lines in top.items():
+    if len(lines) > 1:
+        sys.exit(f"FAIL: profile declares top-level {key!r} more than once at lines {lines}; YAML keeps only the last")
+
 # 3. no literals left in the templates.
 import pathlib, re
 lit = re.compile(r"cogneva-data-pvc|cogneva-git-remote-pvc")
