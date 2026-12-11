@@ -179,7 +179,7 @@ mod tests {
         }
     }
 
-    async fn body(response: Response) -> (StatusCode, serde_json::Value) {
+    async fn read_body(response: Response) -> (StatusCode, serde_json::Value) {
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await
@@ -238,7 +238,7 @@ mod tests {
 
         let mut long = request("./run.sh");
         long.timeout_secs = 10_000_000;
-        let (status, _) = body(execute_case(Some(&b), long).await).await;
+        let (status, _) = read_body(execute_case(Some(&b), long).await).await;
         assert_eq!(status, StatusCode::OK);
         let seen = backend.seen.lock().expect("seen").clone();
         assert_eq!(
@@ -251,17 +251,17 @@ mod tests {
     #[tokio::test]
     async fn malformed_requests_and_a_missing_executor_have_their_own_answers() {
         let backend: Arc<dyn cog_core::SandboxBackend> = Arc::new(Recording::default());
-        let (status, body) = body(execute_case(Some(&backend), request("  ")).await).await;
+        let (status, body) = read_body(execute_case(Some(&backend), request("  ")).await).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"], "empty_entrypoint");
 
         let mut rel = request("./run.sh");
         rel.workspace = Some("relative/dir".into());
-        let (status, body) = body(execute_case(Some(&backend), rel).await).await;
+        let (status, body) = read_body(execute_case(Some(&backend), rel).await).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"], "workspace_not_absolute");
 
-        let (status, body) = body(execute_case(None, request("./run.sh")).await).await;
+        let (status, body) = read_body(execute_case(None, request("./run.sh")).await).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["error"], "sandbox_backend_not_configured");
     }
