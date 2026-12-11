@@ -30,6 +30,12 @@ use std::sync::Arc;
 /// Series carrying the measured footprint of a claim-backed directory.
 pub const USED_METRIC: &str = "cogneva_data_volume_used_bytes";
 
+/// GC-facing readings the registry volume walker publishes for one claim.
+pub const UNREFERENCED_MANIFEST_COUNT_METRIC: &str = "cogneva_registry_unreferenced_manifest_count";
+pub const UNREFERENCED_MANIFEST_BYTES_METRIC: &str = "cogneva_registry_unreferenced_manifest_bytes";
+pub const UNREFERENCED_MANIFEST_OLDEST_AGE_METRIC: &str =
+    "cogneva_registry_unreferenced_manifest_oldest_age_seconds";
+
 /// Label naming the claim the reading belongs to. The deployed rule divides the
 /// series by the request `kube-state-metrics` reports, joined on this label and
 /// the namespace — so a reading attributed to the wrong claim invents an overrun
@@ -172,12 +178,12 @@ pub fn quantity_bytes(text: &str) -> Option<f64> {
 /// volume's reading to another, and returning zero when nothing matches would
 /// read as an empty volume — the reading's whole purpose is to tell "nothing
 /// measured yet" apart from "nothing there".
-pub fn used_bytes_from_exposition(text: &str, claim: &str) -> Option<u64> {
+pub fn claim_metric_from_exposition(text: &str, metric: &str, claim: &str) -> Option<u64> {
     text.lines()
         .filter(|l| !l.starts_with('#'))
         .find_map(|line| {
             let (head, value) = line.rsplit_once(' ')?;
-            let rest = head.strip_prefix(USED_METRIC)?;
+            let rest = head.strip_prefix(metric)?;
             let labels = rest.strip_prefix('{')?.strip_suffix('}')?;
             let matched = labels.split(',').any(|pair| {
                 let Some((k, v)) = pair.split_once('=') else {
@@ -190,6 +196,10 @@ pub fn used_bytes_from_exposition(text: &str, claim: &str) -> Option<u64> {
             }
             value.trim().parse::<u64>().ok()
         })
+}
+
+pub fn used_bytes_from_exposition(text: &str, claim: &str) -> Option<u64> {
+    claim_metric_from_exposition(text, USED_METRIC, claim)
 }
 
 /// Mount points of this process's own mount namespace, unreadable ones and
@@ -502,6 +512,37 @@ mod tests {
         // A page whose value cannot be read is not a small volume.
         let bad = "cogneva_data_volume_used_bytes{persistentvolumeclaim=\"p\"} NaN\n";
         assert_eq!(used_bytes_from_exposition(bad, "p"), None);
+    }
+
+    /// The GC family is three separate readings on the same claim. The deployer
+    /// must be able to read each by its own name; matching a prefix would hand
+    /// the count to the byte reader and make an age look like a size.
+    #[test]
+    fn a_gc_reading_is_selected_by_its_own_metric_name() {
+        let page = "# HELP cogneva_registry_unreferenced_manifest_count ...\n\
+                    cogneva_registry_unreferenced_manifest_count{persistentvolumeclaim=\"registry-pvc\"} 3\n\
+                    cogneva_registry_unreferenced_manifest_bytes{persistentvolumeclaim=\"registry-pvc\"} 4096\n\
+                    cogneva_registry_unreferenced_manifest_oldest_age_seconds{persistentvolumeclaim=\"registry-pvc\"} 604800\n";
+        assert_eq!(
+            claim_metric_from_exposition(page, UNREFERENCED_MANIFEST_COUNT_METRIC, "registry-pvc"),
+            Some(3)
+        );
+        assert_eq!(
+            claim_metric_from_exposition(page, UNREFERENCED_MANIFEST_BYTES_METRIC, "registry-pvc"),
+            Some(4096)
+        );
+        assert_eq!(
+            claim_metric_from_exposition(
+                page,
+                UNREFERENCED_MANIFEST_OLDEST_AGE_METRIC,
+                "registry-pvc"
+            ),
+            Some(604800)
+        );
+        assert_eq!(
+            claim_metric_from_exposition(page, UNREFERENCED_MANIFEST_COUNT_METRIC, "other-pvc"),
+            None
+        );
     }
 
     #[test]

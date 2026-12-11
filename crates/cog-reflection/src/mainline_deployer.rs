@@ -714,6 +714,14 @@ struct RegistryTag {
     metadata_bytes: u64,
 }
 
+/// The registry walker's unreferenced-manifest family for one claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RegistryGcReadings {
+    count: u64,
+    bytes: u64,
+    oldest_age_seconds: u64,
+}
+
 /// 裸 tag 名 → rev 片段（只有 `main-<rev>` 是）。
 fn tag_rev(tag: &str) -> Option<&str> {
     tag.strip_prefix(MAIN_TAG_PREFIX)
@@ -970,6 +978,26 @@ fn maintenance_due(
         return false;
     }
     used as f64 / declared >= threshold
+}
+
+/// `true` when the oldest unreferenced manifest has crossed the age bound and
+/// the maintenance cooldown has elapsed. A missing reading is not old enough:
+/// the walker may simply not have run yet, and a restart has a real cost.
+///
+/// The bound is the same week the `CognevaRegistryUnreferencedManifestsOld`
+/// alert uses. It is a unit (`SECONDS_PER_WEEK`), not a new capacity constant:
+/// the walker's age reading is what decides whether a restart is due.
+fn orphan_gc_due(
+    oldest_age_seconds: Option<u64>,
+    last_run_unix: i64,
+    now_unix: i64,
+    cooldown_secs: u64,
+) -> bool {
+    let Some(age) = oldest_age_seconds else {
+        return false;
+    };
+    age >= cog_core::day::SECONDS_PER_WEEK as u64
+        && now_unix.saturating_sub(last_run_unix) >= cooldown_secs as i64
 }
 
 /// 命中即无自救可能的 Pod 等待态：镜像引用非法、挂载/配置错误、容器反复
@@ -7436,7 +7464,7 @@ impl MainlineDeployer {
     /// 取的是**盘上全部字节**：没有 tag 引用的孤儿层它也看得见，而 registry 自己
     /// 的 API 只报"活 tag 引用的层"（实测同一时刻 3.74 GiB 对 7.4 GiB）。声明量
     /// 比的、告警规则比的、回收该判的都是前者。读不到就是 `None`，不是 0。
-    async fn registry_volume_used_bytes(&self) -> Option<u64> {
+    async fn registry_walker_metrics(&self) -> Option<String> {
         let endpoint = self.push_endpoint();
         let (host, _) = endpoint_host_port(&endpoint)?;
         let port = self.cfg.registry_walker_port;
@@ -7447,10 +7475,40 @@ impl MainlineDeployer {
         if status != 200 {
             return None;
         }
-        cog_core::claim_footprint::used_bytes_from_exposition(
-            &String::from_utf8_lossy(&body),
-            &self.cfg.registry_claim,
-        )
+        Some(String::from_utf8_lossy(&body).into_owned())
+    }
+
+    async fn registry_volume_used_bytes(&self) -> Option<u64> {
+        let text = self.registry_walker_metrics().await?;
+        cog_core::claim_footprint::used_bytes_from_exposition(&text, &self.cfg.registry_claim)
+    }
+
+    /// The three readings the walker publishes for the thing `garbage-collect`
+    /// removes. All three are required: a count with no age cannot tell a fresh
+    /// orphan from last week's, and an age with no bytes cannot price the sweep.
+    async fn registry_gc_readings(&self) -> Option<RegistryGcReadings> {
+        let claim = self.cfg.registry_claim.trim();
+        if claim.is_empty() {
+            return None;
+        }
+        let text = self.registry_walker_metrics().await?;
+        Some(RegistryGcReadings {
+            count: cog_core::claim_footprint::claim_metric_from_exposition(
+                &text,
+                cog_core::claim_footprint::UNREFERENCED_MANIFEST_COUNT_METRIC,
+                claim,
+            )?,
+            bytes: cog_core::claim_footprint::claim_metric_from_exposition(
+                &text,
+                cog_core::claim_footprint::UNREFERENCED_MANIFEST_BYTES_METRIC,
+                claim,
+            )?,
+            oldest_age_seconds: cog_core::claim_footprint::claim_metric_from_exposition(
+                &text,
+                cog_core::claim_footprint::UNREFERENCED_MANIFEST_OLDEST_AGE_METRIC,
+                claim,
+            )?,
+        })
     }
 
     /// registry 那张卷声明的容量，取自 PVC 自己的声明（与告警规则的
@@ -7758,17 +7816,25 @@ impl MainlineDeployer {
                 .filter(|bytes| *bytes >= 1.0)
                 .map(|bytes| bytes as u64),
         );
+        let gc_readings = self.registry_gc_readings().await;
+        let orphan_due = orphan_gc_due(
+            gc_readings.map(|readings| readings.oldest_age_seconds),
+            state.registry_maintenance_unix,
+            now,
+            self.effective_registry_cooldown_secs(),
+        );
         if state.in_flight.is_some() {
             return;
         }
-        if !maintenance_due(
+        let volume_due = maintenance_due(
             used,
             declared,
             state.registry_maintenance_unix,
             now,
             threshold,
             self.effective_registry_cooldown_secs(),
-        ) {
+        );
+        if !volume_due && !orphan_due {
             // 不到回收的时候，但**上一轮欠的账还没还**：欠账跟冷却无关——冷却管的是
             // "多久回收一次"，这一笔说的是"上一次回收没做完"。让欠账成立的那个条件
             // 已经过去了（下一轮的 `removed` 是 0），所以不在这里还就没人会还。
@@ -7795,72 +7861,87 @@ impl MainlineDeployer {
         if let Err(e) = self.save_state(state) {
             warn!(error = %e, "could not record the maintenance run; the next cycle may repeat it");
         }
-        info!(used = ?used, declared = ?declared, "registry maintenance: pruning old revs and reclaiming");
-        let Retained { revs: keep, live } = match self.retained_revs(bare, images, state).await {
-            Ok(retained) => retained,
-            Err(e) => {
-                warn!(
-                    error = %e,
-                    "could not read the revisions live workloads reference; no tag was removed this round"
-                );
-                self.record_maintenance_round(0.0, 0.0, None).await;
-                return;
-            }
-        };
-        let tags = match self.registry_tags_with_readings().await {
-            Ok(tags) => tags,
-            Err(e) => {
-                warn!(error = %e, "registry tag walk failed; no tag was removed this round");
-                // 这一轮**跑过了**：冷却已消耗、状态已落盘，只是没走到"删"那一步。所以
-                // 它按"跑过一轮"记账，而完成时刻有意不动：两条合起来才是这一轮的读数，
-                // 只记时刻的话它与"压根没跑"同形，只记计数的话它与"跑完了一个都没删"同形。
-                self.record_maintenance_round(0.0, 0.0, None).await;
-                return;
-            }
-        };
-        // 走查量到的「一个 rev 占多少」留给下一拍算阈值：安静期里阈值也至少留出
-        // 一个 rev 的空间，一次推送不会在两次读数之间把卷写满。没有可数的 rev 时
-        // 不动这一格——那不是「每个 rev 零字节」，是这一拍没有量到。
-        let revs = tags.iter().filter(|t| tag_rev(&t.tag).is_some()).count();
-        if revs > 0 {
-            if let Some(total) = marginal_bytes_per_rev(&tags) {
-                *self.registry_rev_footprint.lock().unwrap() = Some(total / revs as u64);
-            }
-        }
-        // 保留窗口这一拍按实测的卷与每 rev 边际字节重算：声明里的数只是量不到时的
-        // 种子，不是这次删除的天花板。
-        let retention = self.effective_registry_retention(
-            &tags,
-            declared
-                .filter(|bytes| *bytes >= 1.0)
-                .map(|bytes| bytes as u64),
-        );
-        let doomed = prunable_tags(&tags, retention, &keep);
-        // 这一轮的读数：白名单有多大、里面哪些 rev 是"集群正在跑"读来的、窗外有几个
-        // 待删。少了它，一次把在跑的 rev 删掉与一次正常的回收在日志上同形。
         info!(
-            live_referenced = %live.join(","),
-            kept = keep.len(),
-            doomed = doomed.len(),
-            "registry maintenance: what the retention window and the live references protect"
+            used = ?used,
+            declared = ?declared,
+            orphan_count = ?gc_readings.map(|readings| readings.count),
+            orphan_bytes = ?gc_readings.map(|readings| readings.bytes),
+            orphan_oldest_age_seconds = ?gc_readings.map(|readings| readings.oldest_age_seconds),
+            orphan_gc_due = orphan_due,
+            "registry maintenance: pruning old revs and reclaiming"
         );
         let mut removed = 0.0f64;
         let mut failures = 0.0f64;
-        for tag in &doomed {
-            match self.registry_delete_manifest(&tag.digest).await {
-                Ok(()) => {
-                    removed += 1.0;
-                    info!(tag = %tag.tag, digest = %tag.digest, "registry tag removed; its blobs go when the next GC runs")
-                }
+        let mut tag_count = 0usize;
+        let mut candidate_count = 0usize;
+        if volume_due {
+            let Retained { revs: keep, live } = match self.retained_revs(bare, images, state).await
+            {
+                Ok(retained) => retained,
                 Err(e) => {
-                    failures += 1.0;
-                    warn!(tag = %tag.tag, error = %e, "could not remove a registry tag")
+                    warn!(
+                        error = %e,
+                        "could not read the revisions live workloads reference; no tag was removed this round"
+                    );
+                    self.record_maintenance_round(0.0, 0.0, None).await;
+                    return;
+                }
+            };
+            let tags = match self.registry_tags_with_readings().await {
+                Ok(tags) => tags,
+                Err(e) => {
+                    warn!(error = %e, "registry tag walk failed; no tag was removed this round");
+                    // 这一轮**跑过了**：冷却已消耗、状态已落盘，只是没走到"删"那一步。所以
+                    // 它按"跑过一轮"记账，而完成时刻有意不动：两条合起来才是这一轮的读数，
+                    // 只记时刻的话它与"压根没跑"同形，只记计数的话它与"跑完了一个都没删"同形。
+                    self.record_maintenance_round(0.0, 0.0, None).await;
+                    return;
+                }
+            };
+            tag_count = tags.len();
+            // 走查量到的「一个 rev 占多少」留给下一拍算阈值：安静期里阈值也至少留出
+            // 一个 rev 的空间，一次推送不会在两次读数之间把卷写满。没有可数的 rev 时
+            // 不动这一格——那不是「每个 rev 零字节」，是这一拍没有量到。
+            let revs = tags.iter().filter(|t| tag_rev(&t.tag).is_some()).count();
+            if revs > 0 {
+                if let Some(total) = marginal_bytes_per_rev(&tags) {
+                    *self.registry_rev_footprint.lock().unwrap() = Some(total / revs as u64);
+                }
+            }
+            // 保留窗口这一拍按实测的卷与每 rev 边际字节重算：声明里的数只是量不到时的
+            // 种子，不是这次删除的天花板。
+            let retention = self.effective_registry_retention(
+                &tags,
+                declared
+                    .filter(|bytes| *bytes >= 1.0)
+                    .map(|bytes| bytes as u64),
+            );
+            let doomed = prunable_tags(&tags, retention, &keep);
+            candidate_count = doomed.len();
+            // 这一轮的读数：白名单有多大、里面哪些 rev 是"集群正在跑"读来的、窗外有几个
+            // 待删。少了它，一次把在跑的 rev 删掉与一次正常的回收在日志上同形。
+            info!(
+                live_referenced = %live.join(","),
+                kept = keep.len(),
+                doomed = doomed.len(),
+                "registry maintenance: what the retention window and the live references protect"
+            );
+            for tag in &doomed {
+                match self.registry_delete_manifest(&tag.digest).await {
+                    Ok(()) => {
+                        removed += 1.0;
+                        info!(tag = %tag.tag, digest = %tag.digest, "registry tag removed; its blobs go when the next GC runs")
+                    }
+                    Err(e) => {
+                        failures += 1.0;
+                        warn!(tag = %tag.tag, error = %e, "could not remove a registry tag")
+                    }
                 }
             }
         }
         // 删掉的只是 manifest 上的引用：层还在盘上，直到 GC 跑一次。GC 是 registry
         // Pod 的 initContainer，所以"跑一次 GC"就是让那个 Deployment 重启一次。
-        if removed > 0.0 || state.registry_gc_owed {
+        if removed > 0.0 || state.registry_gc_owed || orphan_due {
             match self.restart_registry().await {
                 Ok(()) => {
                     // 重启只是"发下去了"：新 Pod 要把全库扫完才 ready，这中间 tag
@@ -7892,8 +7973,8 @@ impl MainlineDeployer {
             }
         }
         info!(
-            tags = tags.len(),
-            candidates = doomed.len(),
+            tags = tag_count,
+            candidates = candidate_count,
             removed,
             failures,
             "registry maintenance round finished"
@@ -24897,6 +24978,25 @@ exit 0
             hour - 6 * hour,
             hour,
             0.5,
+            6 * hour as u64
+        ));
+    }
+
+    #[test]
+    fn an_old_orphan_triggers_gc_without_a_volume_reading() {
+        let hour: i64 = 3600;
+        let week: u64 = 7 * 24 * hour as u64;
+        // A missing walker reading is not "old enough"; the walker may not have
+        // run yet, and a registry restart is expensive.
+        assert!(!orphan_gc_due(None, 0, hour, 0));
+        assert!(!orphan_gc_due(Some(week - 1), 0, hour, 0));
+        assert!(orphan_gc_due(Some(week), 0, hour, 0));
+        // The same cooldown that guards the volume trigger guards this one.
+        assert!(!orphan_gc_due(Some(week), hour - 60, hour, 6 * hour as u64));
+        assert!(orphan_gc_due(
+            Some(week),
+            hour - 6 * hour,
+            hour,
             6 * hour as u64
         ));
     }
