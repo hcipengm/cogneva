@@ -10,6 +10,10 @@ set -u
 cd "$(git rev-parse --show-toplevel)" || exit 2
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+if { [ "${CI:-}" = true ] || [ -n "${GITHUB_ACTIONS:-}" ]; } && [ "${COGNEVA_SHOW_IDENTITY:-0}" = 1 ]; then
+    echo "measured identities: refusing COGNEVA_SHOW_IDENTITY=1 in CI (logs are public)" >&2
+    exit 2
+fi
 nodes="${COGNEVA_NODES_JSON:-}"
 if [ -z "$nodes" ]; then
     command -v kubectl >/dev/null 2>&1 || { echo "measured identities: no kubectl; not judged" >&2; exit 2; }
@@ -23,9 +27,18 @@ elif command -v easytier-cli >/dev/null 2>&1; then
     easytier-cli peer >"$tmp/peers.txt" 2>/dev/null || true
     [ -s "$tmp/peers.txt" ] && peers="$tmp/peers.txt"
 fi
-python3 - "$nodes" "${peers:-}" "$tmp/ids" <<'PY'
+hostnames="$tmp/host.txt"
+{ hostname -f 2>/dev/null; hostname -s 2>/dev/null; } | sed '/^$/d' | sort -u >"$hostnames" || true
+ips="$tmp/ips.txt"
+ip -o -4 addr show scope global 2>/dev/null | awk '$2 !~ /^(cni|flannel|veth|docker|kube-ipvs|lo)/ {print $4}' | cut -d/ -f1 | grep -vE '^(127\.|169\.254\.)' | sort -u >"$ips" || true
+hosts="$tmp/hosts.txt"
+awk '{for (i=2;i<=NF;i++) print $i}' /etc/hosts 2>/dev/null | grep -vE '^#|^$|localhost' | sort -u >"$hosts" || true
+for f in "$hostnames" "$ips"; do
+    [ -s "$f" ] || { echo "measured identities: required source empty ($f); not judged" >&2; exit 2; }
+done
+python3 - "$nodes" "${peers:-}" "$hostnames" "$ips" "$hosts" "$tmp/ids" <<'PY'
 import json, re, sys
-nodes, peers, out = sys.argv[1], sys.argv[2], sys.argv[3]
+nodes, peers, hostnames, ips, hosts, out = sys.argv[1:7]
 ids = set()
 try:
     doc = json.load(open(nodes, encoding='utf-8'))
@@ -54,6 +67,11 @@ if peers:
 # drop generic protocol values that are not host identities
 for generic in ('127.0.0.1', 'localhost', 'worker', 'server', 'cogneva'):
     ids.discard(generic)
+for path in (hostnames, ips, hosts):
+    if path:
+        for line in open(path, encoding='utf-8', errors='replace'):
+            v = line.strip()
+            if v: ids.add(v)
 open(out, 'w', encoding='utf-8').write('\n'.join(sorted(ids)) + '\n')
 PY
 if [ ! -s "$tmp/ids" ]; then
