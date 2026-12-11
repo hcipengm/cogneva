@@ -252,7 +252,9 @@ spec:
           - ReadWriteOnce
         resources:
           requests:
-            storage: {{ .Values.backends.redis.storage }}
+            {{- with .Values.backends.redis.storage }}
+            storage: {{ . }}
+            {{- end }}
 ---
 apiVersion: v1
 kind: Service

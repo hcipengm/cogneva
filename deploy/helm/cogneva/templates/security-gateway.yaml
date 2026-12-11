@@ -482,6 +482,8 @@ spec:
     - ReadWriteOnce
   resources:
     requests:
-      storage: {{ .Values.securityGateway.gitMirror.storage }}
+      {{- with .Values.securityGateway.gitMirror.storage }}
+      storage: {{ . }}
+      {{- end }}
 {{- end }}
 {{- end }}
