@@ -77,15 +77,11 @@ YAML
 # 跑一次、记下它开了哪些路径。
 cat >"${tree}/deploy/scripts/tests/reads-x.test.sh" <<'SH'
 #!/usr/bin/env bash
-# lane: local
-# deps: none
 set -euo pipefail
 cat fixtures/input-x.txt >/dev/null
 SH
 cat >"${tree}/deploy/scripts/tests/reads-y.test.sh" <<'SH'
 #!/usr/bin/env bash
-# lane: local
-# deps: none
 set -euo pipefail
 cat fixtures/input-y.txt >/dev/null
 SH
@@ -95,15 +91,11 @@ SH
 # 计时的判据在追踪下反向，四格同时红）。
 cat >"${tree}/deploy/scripts/tests/hates-tracer.test.sh" <<'SH'
 #!/usr/bin/env bash
-# lane: local
-# deps: none
 set -euo pipefail
 [ "$(sed -n 's/^TracerPid:[[:space:]]*//p' /proc/self/status)" = 0 ]
 SH
 cat >"${tree}/.github/scripts/tests/noop.test.sh" <<'SH'
 #!/usr/bin/env bash
-# lane: local
-# deps: none
 set -euo pipefail
 exit 0
 SH
@@ -113,8 +105,6 @@ SH
 # 重判」与「一直绿」在读数上同形。所以它单独成一格，判据是「改了那个相对路径，这一格重判」。
 cat >"${tree}/deploy/scripts/tests/reads-rel.test.sh" <<'SH'
 #!/usr/bin/env bash
-# lane: local
-# deps: none
 set -euo pipefail
 cd fixtures
 cat input-rel.txt >/dev/null
@@ -126,8 +116,6 @@ SH
 outside="${work}/outside-flag"
 cat >"${tree}/deploy/scripts/tests/red-until-fixed.test.sh" <<SH
 #!/usr/bin/env bash
-# lane: local
-# deps: none
 set -euo pipefail
 [ "\$(cat ${outside})" = fixed ] || exit 1
 SH
@@ -145,6 +133,16 @@ exit 0
 SH
 chmod +x "${tree}/bin/cargo"
 
+# 夹具脚本也要带车道头，但它写在这里而不是 heredoc 里：门会数**本文件**里 `^# lane:`
+# 的行数，heredoc 里六个字面头会被读成六条声明。放在 init 之前，基础提交里就带着它。
+for t in "${tree}/deploy/scripts/tests/reads-x.test.sh" \
+         "${tree}/deploy/scripts/tests/reads-y.test.sh" \
+         "${tree}/deploy/scripts/tests/reads-rel.test.sh" \
+         "${tree}/deploy/scripts/tests/red-until-fixed.test.sh" \
+         "${tree}/deploy/scripts/tests/hates-tracer.test.sh" \
+         "${tree}/.github/scripts/tests/noop.test.sh"; do
+    { head -n 1 "${t}"; printf '%s\n' '# lane: local' '# deps: none'; tail -n +2 "${t}"; } >"${t}.new" && mv "${t}.new" "${t}"
+done
 (
     cd "${tree}" || exit 1
     git init -q .
