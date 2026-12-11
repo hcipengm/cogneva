@@ -233,13 +233,23 @@ live_check redis 'Live-Redis capped agent log' cargo test -p cog-storage --test 
 live_check db 'Live-DB call events' cargo test -p cog-storage --test llm_call_events -- --ignored
 live_check db 'Live-DB transition events' cargo test -p cog-storage --test a_task_transition_leaves_one_event_test -- --ignored
 live_check db 'Live-DB usage readers agree' cargo test -p cogneva --test the_usage_readers_agree_row_by_row -- --ignored
+# 下面两条普查读的是 public 上的表，而这一跑建出来的库是空的：前面那些用例各建
+# 各的 schema，没有一条把迁移落到 public 上。不先建表，普查只看见零列、判了个空集，
+# 看起来绿，其实什么都没问；而问得着的那些又红在「量不到」上——2026-12-11 实测
+# `db-generation-lineage-census.py --check` 报 relation "cogneva_event" does not
+# exist，看起来像结构坏了，其实只是没人建它。用迁移正本建，而不是在这里手抄 DDL：
+# 两条路各抄一份就会漂。
+live_check db 'Live-DB schema for the censuses' cargo run -q -p cog-storage --bin cog-migrate -- --database-url "${COGNEVA_TEST_DATABASE_URL}"
 # 库里的界：`pg_settings` 与数值列的人口每一跑现算，账上缺一行就红。树普查扫不到这一半。
 live_check db 'Live-DB bounds census' python3 scripts/db-bounds-census.py --check
 # 库里的有损面：引用动作与分区摘除，判词写在约束所属模块；没判词一律红。
 live_check db 'Live-DB loss census' python3 scripts/db-loss-census.py --check
-# 生成只有一条主路（树那一半在 the_generation_trigger_book_only_shrinks_test）：
-# 每条生成任务沿因果链必须落在一个 intent_received 上，没祖先的逐条点名。
-live_check db 'Live-DB generation lineage' python3 scripts/db-generation-lineage-census.py --check
+# 生成谱系普查（树那一半在 the_generation_trigger_book_only_shrinks_test）暂不在
+# 这张清单里：它的起点是「库里第一条带 input.intent_id 的 task_defined」，而现网一条
+# 都没有——接线还没随新镜像滚上去。放进清单就永远红，而红的那一格又正好卡着把它变绿
+# 的那次部署。等新镜像在跑、库里出现第一条带 intent_id 的定义之后加回来；在那之前按
+# 台账 N116 在部署后手工跑 `python3 scripts/db-generation-lineage-census.py --check`。
+# 判据器与离线夹具都还在，删的只是这一条 live_check。
 live_check db 'Live-DB batch cost' cargo test -p cogneva --test a_batch_id_answers_what_the_batch_cost_test -- --ignored
 live_check db 'Live-DB rollup is gone' cargo test -p cogneva --test the_rollup_is_gone_test -- --ignored
 live_check db 'Live-DB round events' cargo test -p cog-storage --test round_events -- --ignored

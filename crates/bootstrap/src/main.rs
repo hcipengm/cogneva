@@ -51,6 +51,19 @@ const NODES_READY_INTERVAL: Duration = Duration::from_secs(5);
 // keep: 删掉后同一个失败被立刻再问一遍，白占一次推送；由「一拍一次本地推送」兜住
 const REGISTRY_SEED_RETRY_INTERVAL: Duration = Duration::from_secs(10);
 
+/// One retry of the site-cache endpoint lookup. The admitter answers a
+/// ConfigMap read; a cache the controller is just creating appears within one
+/// reconciliation interval.
+// cap: fixed — one retry is one ConfigMap read over the overlay; a tighter loop only repeats the same 404
+// keep: 删掉后同一个 404 被立刻重问，白占一次 overlay 上的 ConfigMap 读；由「一拍一次端点查询」兜住
+const REGISTRY_ENDPOINT_RECHECK_PACE: Duration = Duration::from_secs(10);
+
+/// How long a fresh join waits for its site cache endpoint before leaving
+/// `registries.yaml` as it is (the next idempotent join repairs it).
+// cap: fixed — covers one controller interval plus the endpoint publish round trip
+// keep: 删掉后首台新站会在控制器建好 cache 前就去写镜像地址，留下一个空 endpoint 并要等下一次 join；由「一个控制器周期加发布往返」兜住
+const REGISTRY_ENDPOINT_WAIT: Duration = Duration::from_secs(120);
+
 /// 最佳努力的新版本探测单次上限。
 ///
 /// 这一步只提示、绝不阻塞命门链路：3s 之后就当官方没有新版本，静默返回。
@@ -981,26 +994,7 @@ async fn annotate_this_node() {
     }
 }
 
-/// Point containerd at this site's pull-through cache when the installer named
-/// one.
-///
-/// A site with its own cache keeps the image host the manifests name
-/// (`COGNEVA_REGISTRY_MIRROR_HOST`) and points that host at the site's cache
-/// (`COGNEVA_REGISTRY_MIRROR_ENDPOINT`). Both come from the install face — the
-/// chart knows the host and the cache's NodePort — and a node whose site has no
-/// cache runs without them and pulls from the writer.
-///
-/// Called on both paths: a fresh join (after the agent config is written) and a
-/// repeat join of an already-joined node. The second call is the one that lets a
-/// site add a cache later without asking the operator to hand-edit
-/// registries.yaml.
-fn write_registry_mirror_from_env() {
-    let (Ok(host), Ok(endpoint)) = (
-        std::env::var("COGNEVA_REGISTRY_MIRROR_HOST"),
-        std::env::var("COGNEVA_REGISTRY_MIRROR_ENDPOINT"),
-    ) else {
-        return;
-    };
+fn write_registry_mirror(host: &str, endpoint: &str) {
     const PATH: &str = "/etc/rancher/k3s/registries.yaml";
     // An absent file is the ordinary no-mirrors case (the CN-mirror block above
     // only writes one when that path is in play); any other read error is a fact
@@ -1019,15 +1013,79 @@ fn write_registry_mirror_from_env() {
         }
     };
     let Some(existing) = existing else { return };
-    match cogneva_bootstrap::merge_registry_mirror(&existing, &host, &endpoint) {
-        Some(merged) => match std::fs::write(PATH, merged) {
-            Ok(()) => info!(host, endpoint, "registries.yaml 已指向本站缓存"),
-            Err(error) => warn!(path = PATH, %error, "registries.yaml 写入失败；镜像仍走原 host"),
-        },
-        None => warn!(
+    let Some(mut merged) = cogneva_bootstrap::merge_registry_mirror(&existing, host, endpoint)
+    else {
+        warn!(
             path = PATH,
             "registries.yaml 读不懂，未改；镜像仍走原 host（不是覆盖一份看不见的清单）"
-        ),
+        );
+        return;
+    };
+    // The cache walker names the writer NodePort as 127.0.0.1:<port>. containerd
+    // treats that as HTTPS unless it has an explicit HTTP endpoint, unlike
+    // localhost. Point it at this node's writer NodePort; the site mirror above
+    // still points workload images at the local cache.
+    let node_ip = discovery::overlay_identity()
+        .map(|(_, address)| address)
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    if let Some((walker_host, walker_endpoint)) = cogneva_bootstrap::walker_mirror(host, &node_ip) {
+        let Some(with_walker) =
+            cogneva_bootstrap::merge_registry_mirror(&merged, &walker_host, &walker_endpoint)
+        else {
+            warn!(
+                path = PATH,
+                "registries.yaml 读不懂走查边车的 host，未改；镜像仍走原 host"
+            );
+            return;
+        };
+        merged = with_walker;
+    }
+    match std::fs::write(PATH, merged) {
+        Ok(()) => info!(host, endpoint, "registries.yaml 已指向本站缓存"),
+        Err(error) => warn!(path = PATH, %error, "registries.yaml 写入失败；镜像仍走原 host"),
+    }
+}
+
+/// Resolve this machine's site cache from the cluster's endpoint table.
+///
+/// The explicit env pair wins: an installer that already knows the NodePort does
+/// not need a round trip. Otherwise the node asks the admitter by its physical
+/// site. On a fresh join the label that makes the controller create the cache is
+/// written by `report_placement`, so the caller can wait one controller interval
+/// for the endpoint to appear.
+async fn refresh_registry_mirror(server: &str, wait: Duration) {
+    let explicit = (
+        std::env::var("COGNEVA_REGISTRY_MIRROR_HOST").ok(),
+        std::env::var("COGNEVA_REGISTRY_MIRROR_ENDPOINT").ok(),
+    );
+    if let (Some(host), Some(endpoint)) = explicit {
+        if !host.trim().is_empty() && !endpoint.trim().is_empty() {
+            write_registry_mirror(host.trim(), endpoint.trim());
+            return;
+        }
+    }
+    let Some((role, _, _)) = discovery::local_placement() else {
+        warn!("算不出本机站点，未刷新 registries.yaml 的镜像 mirror");
+        return;
+    };
+    let Some(physical) = physical_site_for_join(&role).await else {
+        warn!("读不到 EasyTier peer 名，未刷新 registries.yaml 的镜像 mirror");
+        return;
+    };
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        if let Some((host, endpoint)) = discovery::registry_endpoint(server, &physical).await {
+            write_registry_mirror(&host, &endpoint);
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            info!(
+                physical,
+                "本站 cache 端点尚未发布；registries.yaml 保持原状，下次 join 再刷新"
+            );
+            return;
+        }
+        tokio::time::sleep(REGISTRY_ENDPOINT_RECHECK_PACE).await;
     }
 }
 
@@ -1052,6 +1110,30 @@ fn write_registry_mirror_from_env() {
 /// would leave the file and the process disagreeing until the next restart. The
 /// skip happens before the token is fetched, because a node that is already a
 /// member must not need an admitter to answer.
+/// 本机是不是已经在集群的 node 列表里。判据是 API 的回答，不是本机文件：
+/// agent active 时 k3s 已经写好 kubeconfig，`kubectl get node <hostname>` 成功
+/// 就是"在"。读不到按"不在"——最坏是一次幂等的重加入。
+async fn node_is_in_cluster() -> bool {
+    let hostname = std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("HOSTNAME").ok().map(|s| s.to_lowercase()))
+        .unwrap_or_default();
+    if hostname.is_empty() {
+        return false;
+    }
+    Command::new("kubectl")
+        .args(["get", "node", &hostname, "-o", "name"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 async fn join_cluster() -> Result<()> {
     let found = discovery::discover_server().await?;
     let server = found.server.clone();
@@ -1074,29 +1156,29 @@ async fn join_cluster() -> Result<()> {
         }
     }
 
-    if let Ok(existing) = std::fs::read_to_string(K3S_CONFIG_PATH) {
-        let active = Command::new("systemctl")
-            .args(["is-active", "k3s-agent"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if discovery::join_already_done(Some(&existing), &server, active) {
-            info!("已在 {server} 的集群中（k3s-agent active），跳过");
-            // 已经入群的节点再跑一次，正是把缺失的站点注解补上的时刻：跳过的是
-            // 安装，不是这台机器在集群里的身份。
-            annotate_this_node().await;
-            report_placement(&server).await;
-            // 同一个理由也适用于 registries.yaml：站点缓存的 mirror 是这台机器
-            // 的放置事实，不是安装的一次性副产物。旧节点第一次入群时若没有本站
-            // cache，后来补建 cache 后再跑 join 就应该能补上 mirror，而不是因为
-            // “已经入群”永远停在 writer 的 NodePort 上。
-            write_registry_mirror_from_env();
-            return Ok(());
-        }
+    let active = Command::new("systemctl")
+        .args(["is-active", "k3s-agent"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if discovery::join_already_done(active, node_is_in_cluster().await) {
+        info!("已在 {server} 的集群中（k3s-agent active），跳过");
+        // 已经入群的节点再跑一次，正是把缺失的站点注解补上的时刻：跳过的是
+        // 安装，不是这台机器在集群里的身份。
+        annotate_this_node().await;
+        report_placement(&server).await;
+        // 同一个理由也适用于 registries.yaml：站点缓存的 mirror 是这台机器
+        // 的放置事实，不是安装的一次性副产物。旧节点第一次入群时若没有本站
+        // cache，后来补建 cache 后再跑 join 就应该能补上 mirror，而不是因为
+        // “已经入群”永远停在 writer 的 NodePort 上。
+        refresh_registry_mirror(&server, Duration::ZERO).await;
+        return Ok(());
+    }
+    if Path::new(K3S_CONFIG_PATH).exists() {
         std::fs::copy(K3S_CONFIG_PATH, format!("{K3S_CONFIG_PATH}.bak-join"))
             .with_context(|| format!("备份 {K3S_CONFIG_PATH} 失败"))?;
     }
@@ -1125,7 +1207,7 @@ async fn join_cluster() -> Result<()> {
         std::fs::write("/etc/rancher/k3s/registries.yaml", k3s_registries_yaml())?;
         info!("已写 docker.io 镜像站配置 → /etc/rancher/k3s/registries.yaml");
     }
-    write_registry_mirror_from_env();
+    refresh_registry_mirror(&server, Duration::ZERO).await;
 
     // The agent's version must match the server's. Join has no kubectl to ask
     // the server, so the caller passes it when it knows it; without it the
@@ -1209,6 +1291,10 @@ async fn join_cluster() -> Result<()> {
     info!("agent 安装完成，已加入 {server}");
     annotate_this_node().await;
     report_placement(&server).await;
+    // The label written above is what makes the controller build this site's
+    // cache. Wait one controller interval so the first boot can point at it
+    // instead of leaving the node on the writer's tunnel forever.
+    refresh_registry_mirror(&server, REGISTRY_ENDPOINT_WAIT).await;
     Ok(())
 }
 
@@ -1220,14 +1306,52 @@ async fn report_placement(server: &str) {
         warn!("算不出本机的站点放置，未上报 site/iface/subnet");
         return;
     };
-    if discovery::record_placement(server, &site, &iface, &subnet).await {
+    let Some(physical) = physical_site_for_join(&site).await else {
+        warn!("读不到本机的物理站名，未上报 site/iface/subnet");
+        return;
+    };
+    if discovery::record_placement(server, &site, &physical, &iface, &subnet).await {
         info!(site, iface, subnet, "admitter 已写入节点放置");
     } else {
         warn!(
             site,
-            iface, subnet, "放置上报失败；节点的 site/iface/subnet 可能缺失"
+            physical, iface, subnet, "放置上报失败；节点的 site/iface/subnet 可能缺失"
         );
     }
+}
+
+/// The physical-site label this node already carries, if it is already a node.
+///
+/// A repeat join must not relabel an existing site with the peer name: the
+/// built-in worker peer is called `cogneva` but its cache key is `worker`.
+/// Before the first join there is no node object, so the peer name is the only
+/// reading available -- and for a new site that is exactly the right one.
+async fn physical_site_for_join(role: &str) -> Option<String> {
+    if role == "server" {
+        return Some("server".to_string());
+    }
+    let peer = discovery::local_peer_id()?;
+    let existing = Command::new("kubectl")
+        .args([
+            "get",
+            "node",
+            &peer,
+            "-o",
+            cogneva_bootstrap::SITE_LABEL_JSONPATH,
+        ])
+        .env("KUBECONFIG", K3S_KUBECONFIG)
+        .stdin(Stdio::null())
+        .output()
+        .await;
+    if let Ok(output) = existing {
+        if output.status.success() {
+            let label = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !label.is_empty() {
+                return Some(label);
+            }
+        }
+    }
+    Some(peer)
 }
 
 /// The `node-io` subcommand: derive this host's writeback watermarks from the

@@ -102,6 +102,7 @@ pub mod promotion_trend;
 pub mod recorder;
 pub(crate) mod registry_endpoint;
 pub mod registry_footprint;
+pub mod registry_sites;
 pub mod reviewer;
 pub mod rollout_cadence;
 pub mod rollout_resources;

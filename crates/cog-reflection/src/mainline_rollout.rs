@@ -3558,8 +3558,20 @@ impl RolloutExecutor {
     /// 以及按 label 的尽力清扫可能没删掉的残件），冲突方不是别的写者——所以接管是对的。
     /// 缺了它，一条清理失败就会把发布永久卡死，而那正是这条路径要修的那种故障。
     async fn apply_manifest_file(&self, path: &str) -> SFResult<String> {
-        self.run_kubectl(&["apply", "-f", path, "--server-side", "--force-conflicts"])
-            .await
+        // `--validate=ignore`：客户端校验要先下载 `/openapi/v2`（本集群实测
+        // 3.17 MB，实测 2026-12-11），带着 32 秒的客户端死线；滚动 Job 可能落在 worker 站，那份
+        // 文档穿过站间隧道要一分钟以上，于是 apply 在交出正文之前就死在
+        // `context deadline exceeded` 上。服务端 apply 仍由 apiserver 按同一份
+        // schema 校验，客户端这一份只是把错误提前。
+        self.run_kubectl(&[
+            "apply",
+            "-f",
+            path,
+            "--server-side",
+            "--force-conflicts",
+            "--validate=ignore",
+        ])
+        .await
     }
 
     /// 落一份支撑清单；清单要改的是 pod 模板不可变的那类对象（`Job`）时，先把旧
@@ -6824,6 +6836,42 @@ fn immutable_object_in(error: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 滚动 Job 的 apply 必须先关掉客户端校验：`--validate=strict`（默认）在
+    /// 交出正文之前下载 `/openapi/v2`，本集群实测 3.17 MB，那条请求带 32 秒
+    /// 死线；Job 落在 worker 站时下载要穿站间隧道（一分钟以上），apply 会死在
+    /// `context deadline exceeded` 上。服务端 apply 仍由 apiserver 校验。
+    #[test]
+    fn the_rollout_apply_does_not_wait_for_the_openapi_document() {
+        let tmp = tempfile::tempdir().unwrap();
+        let log = tmp.path().join("kubectl.log");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\necho 'deployment.apps/cogneva serverside-applied'\n",
+            log = log.display()
+        );
+        let bin = crate::test_support::write_executable(tmp.path(), "fake-kubectl", &script);
+        let executor =
+            RolloutExecutor::new(bin.to_string_lossy().as_ref(), "cogneva", 0, 1, 300, 900);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            executor
+                .apply_manifest_file("/manifests/deploy-cogneva.yaml")
+                .await
+                .unwrap();
+        });
+        let argv = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            argv.contains("--validate=ignore"),
+            "the apply must not gate on a schema download: {argv}"
+        );
+        assert!(
+            !argv.contains("--request-timeout"),
+            "this flag breaks the k3s kubectl's in-cluster config: {argv}"
+        );
+    }
 
     /// 判词里贴上的现场采样，只能待在分隔符**之后**。
     ///
