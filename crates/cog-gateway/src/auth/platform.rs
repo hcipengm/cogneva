@@ -737,7 +737,7 @@ mod tests {
 
     #[test]
     fn the_stored_redirect_is_the_one_the_platform_was_given() {
-        let callback = "http://192.168.2.19/api/v1/auth/platform/callback/gitee";
+        let callback = "http://192.0.2.19/api/v1/auth/platform/callback/gitee";
         let landing = "https://hcipengm.github.io/cogneva/oauth-callback.html";
         // Without an override the browser comes back to our own callback.
         assert_eq!(effective_redirect(callback, None), callback);

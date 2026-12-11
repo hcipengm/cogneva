@@ -903,13 +903,13 @@ mod tests {
     #[test]
     fn sites_are_deduplicated_by_the_physical_label_not_the_role() {
         let nodes = json!({"items": [
-            {"metadata": {"labels": {"cogneva.io/site": "uata1", "cogneva.site": "worker"}}},
-            {"metadata": {"labels": {"cogneva.io/site": "uata1", "cogneva.site": "worker"}}},
-            {"metadata": {"labels": {"cogneva.io/site": "uata2", "cogneva.site": "worker"}}},
+            {"metadata": {"labels": {"cogneva.io/site": "site-a", "cogneva.site": "worker"}}},
+            {"metadata": {"labels": {"cogneva.io/site": "site-a", "cogneva.site": "worker"}}},
+            {"metadata": {"labels": {"cogneva.io/site": "site-b", "cogneva.site": "worker"}}},
             {"metadata": {"labels": {"cogneva.site": "worker"}}}
         ]});
         let sites = site_names(&nodes, "cogneva.io/site");
-        assert_eq!(sites, BTreeSet::from(["uata1".into(), "uata2".into()]));
+        assert_eq!(sites, BTreeSet::from(["site-a".into(), "site-b".into()]));
     }
 
     #[test]
@@ -923,17 +923,17 @@ mod tests {
 
     #[test]
     fn object_names_keep_the_chart_shape_for_normal_sites() {
-        assert_eq!(cache_name("uata2"), "cogneva-registry-uata2");
+        assert_eq!(cache_name("site-b"), "cogneva-registry-site-b");
         assert_eq!(cache_name("edge_2"), "cogneva-registry-edge-2");
     }
 
     #[test]
     fn the_controller_manifest_pins_the_physical_site_and_owns_its_objects() {
         let config = config();
-        let (_pvc, deployment, service) = manifests(&config, "uata2", 30520);
+        let (_pvc, deployment, service) = manifests(&config, "site-b", 30520);
         assert_eq!(
             deployment.pointer("/spec/template/spec/nodeSelector/cogneva.io~1site"),
-            Some(&json!("uata2"))
+            Some(&json!("site-b"))
         );
         assert_eq!(label_of(&deployment, OWNER_LABEL), Some(OWNER_VALUE));
         assert_eq!(
@@ -942,7 +942,7 @@ mod tests {
         );
         assert_eq!(
             service.pointer("/spec/selector/cogneva.io~1registry-site"),
-            Some(&json!("uata2"))
+            Some(&json!("site-b"))
         );
     }
 
@@ -956,10 +956,10 @@ mod tests {
 
     #[test]
     fn a_previous_endpoint_port_is_reused_when_its_service_is_gone() {
-        let config_map = json!({"data": {"uata2": "http://127.0.0.1:30520"}});
-        assert_eq!(previous_endpoint_port(&config_map, "uata2"), Some(30520));
+        let config_map = json!({"data": {"site-b": "http://127.0.0.1:30520"}});
+        assert_eq!(previous_endpoint_port(&config_map, "site-b"), Some(30520));
         assert_eq!(
-            reusable_endpoint_port(&config_map, "uata2", &BTreeSet::new()),
+            reusable_endpoint_port(&config_map, "site-b", &BTreeSet::new()),
             Some(30520)
         );
         assert_eq!(previous_endpoint_port(&config_map, "missing"), None);
@@ -967,8 +967,8 @@ mod tests {
 
     #[test]
     fn a_previous_endpoint_port_is_not_reused_when_another_service_owns_it() {
-        let config_map = json!({"data": {"uata2": "http://127.0.0.1:30520"}});
+        let config_map = json!({"data": {"site-b": "http://127.0.0.1:30520"}});
         let used = BTreeSet::from([30520]);
-        assert_eq!(reusable_endpoint_port(&config_map, "uata2", &used), None);
+        assert_eq!(reusable_endpoint_port(&config_map, "site-b", &used), None);
     }
 }

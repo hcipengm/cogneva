@@ -2036,21 +2036,21 @@ mod tests {
     #[test]
     fn the_walker_host_gets_an_http_entry_beside_the_site_mirror() {
         assert_eq!(
-            walker_mirror("localhost:30500", "10.126.126.1"),
+            walker_mirror("localhost:30500", "198.51.100.1"),
             Some((
                 "127.0.0.1:30500".to_string(),
-                "http://10.126.126.1:30500".to_string()
+                "http://198.51.100.1:30500".to_string()
             ))
         );
-        assert_eq!(walker_mirror("127.0.0.1:30500", "10.126.126.1"), None);
-        assert_eq!(walker_mirror("registry.example:5000", "10.126.126.1"), None);
-        assert_eq!(walker_mirror("localhost:not-a-port", "10.126.126.1"), None);
+        assert_eq!(walker_mirror("127.0.0.1:30500", "198.51.100.1"), None);
+        assert_eq!(walker_mirror("registry.example:5000", "198.51.100.1"), None);
+        assert_eq!(walker_mirror("localhost:not-a-port", "198.51.100.1"), None);
 
         let existing =
             "mirrors:\n  docker.io:\n    endpoint:\n    - https://docker.m.daocloud.io\n";
         let merged = merge_registry_mirror(existing, "localhost:30500", "http://127.0.0.1:30510")
             .expect("the site mirror merges");
-        let (walker_host, walker_endpoint) = walker_mirror("localhost:30500", "10.126.126.1")
+        let (walker_host, walker_endpoint) = walker_mirror("localhost:30500", "198.51.100.1")
             .expect("a site host has a walker host");
         let merged = merge_registry_mirror(&merged, &walker_host, &walker_endpoint)
             .expect("the walker mirror merges");
@@ -2068,7 +2068,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             walker.get("endpoint").unwrap().as_sequence().unwrap()[0].as_str(),
-            Some("http://10.126.126.1:30500")
+            Some("http://198.51.100.1:30500")
         );
     }
 }

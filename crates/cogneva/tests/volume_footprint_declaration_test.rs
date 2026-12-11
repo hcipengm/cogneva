@@ -115,12 +115,12 @@ const PRODUCERS: [(&str, &str, &str); 8] = [
         "data_volume::spawn_watchers(",
     ),
     (
-        "cogneva-registry-uata1",
+        "cogneva-registry-site-a",
         "crates/cogneva/src/volume_walker.rs",
         "data_volume::spawn_watchers(",
     ),
     (
-        "cogneva-registry-uata2",
+        "cogneva-registry-site-b",
         "crates/cogneva/src/volume_walker.rs",
         "data_volume::spawn_watchers(",
     ),

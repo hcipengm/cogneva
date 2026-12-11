@@ -619,8 +619,8 @@ mod physical_site_tests {
 
     #[test]
     fn servers_share_the_writer_site_and_workers_keep_their_peer_name() {
-        assert_eq!(physical_site("server", "node1"), "server");
-        assert_eq!(physical_site("worker", "uata1"), "uata1");
+        assert_eq!(physical_site("server", "server-node"), "server");
+        assert_eq!(physical_site("worker", "worker-node"), "worker-node");
     }
 }
 
@@ -946,8 +946,8 @@ mod tests {
     #[test]
     fn the_peer_identity_travels_in_the_query_not_in_the_address() {
         assert_eq!(
-            with_peer_query("http://10.0.0.1:47894/join-token", Some("node9")),
-            "http://10.0.0.1:47894/join-token?peer=node9"
+            with_peer_query("http://10.0.0.1:47894/join-token", Some("peer-x")),
+            "http://10.0.0.1:47894/join-token?peer=peer-x"
         );
         assert_eq!(
             with_peer_query("http://x/join-token?a=1", Some("n o")),
