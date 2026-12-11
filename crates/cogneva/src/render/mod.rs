@@ -61,6 +61,7 @@ pub mod ingress;
 pub mod meilisearch;
 pub mod redis;
 pub mod stateful;
+pub mod support;
 pub mod web_search;
 
 /// The HA ceiling for stateful members. A fixed bound, not an autoscaler: a
@@ -540,6 +541,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(ingress::render(inputs));
     out.extend(agents::render(inputs));
     out.extend(crawl4ai::render(inputs));
+    out.extend(support::render(inputs));
     Ok(out)
 }
 
@@ -1152,7 +1154,11 @@ mod tests {
         i.namespace = "other-ns".into();
         let docs = render(&i).expect("render");
         for doc in &docs {
-            assert_eq!(doc["metadata"]["namespace"], "other-ns");
+            match doc["kind"].as_str().expect("kind") {
+                "Namespace" => assert_eq!(doc["metadata"]["name"], "other-ns"),
+                "StorageClass" => assert!(doc["metadata"].get("namespace").is_none()),
+                _ => assert_eq!(doc["metadata"]["namespace"], "other-ns"),
+            }
         }
     }
 
