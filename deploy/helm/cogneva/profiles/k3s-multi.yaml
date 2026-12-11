@@ -137,38 +137,6 @@ clusterRegistry:
       # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=LIMIT_MEMORY_METRIC label=source cadence=periodic
       # proof: file=crates/cog-reflection/src/workload_resources.rs test=a_request_follows_the_measured_draw beat=the_evaluation_counter_keeps_time_when_the_target_does_not_move evidence=evaluations
       memory: 256Mi
-  cacheSites:
-    worker:
-      # tunable:
-      # why: An address, not a size: this is the worker site's NodePort. The worker
-      # why: nodes' registries.yaml maps the stable image host localhost:30500 onto
-      # why: this endpoint, and the site bootstrap reads the same number back to
-      # why: write that file. No measurement moves a port; the number is the
-      # why: agreement between the Service, containerd's mirror and the image
-      # why: reference every workload already carries.
-      nodePort: 30510
-    # uata2 是一个独立物理站（tun0 上的 EasyTier peer）。它的首台入群后
-    # 由 admitter 写 cogneva.io/site=uata2；这里先声明该站的缓存端点，模板
-    # 按标签放置，不写节点名。同一站后续机器共用这份缓存。
-    uata2:
-      # tunable:
-      # why: An address, not a size: this is the uata2 site's NodePort. The
-      # why: site's registries.yaml maps localhost:30500 onto this endpoint.
-      # why: No measurement moves a port; it is the agreement between the
-      # why: Service, containerd's mirror and the image reference every
-      # why: workload already carries.
-      nodePort: 30520
-    # uata1 同样是一个独立物理站。30520 已被 uata2 占用，所以 uata1 用 30530。
-    # 模板按 cogneva.io/site=uata1 放置，不写节点名。
-    uata1:
-      # tunable:
-      # why: An address, not a size: this is the uata1 site's NodePort. The
-      # why: site's registries.yaml maps localhost:30500 onto this endpoint.
-      # why: No measurement moves a port; it is the agreement between the
-      # why: Service, containerd's mirror and the image reference every
-      # why: workload already carries.
-      nodePort: 30530
-
 buildah:
   containerdSocket: /run/k3s/containerd
 
@@ -189,12 +157,8 @@ edge:
 backup:
   coverage:
     notCarried:
-      cogneva-registry-uata1-pvc:
-        carriedBy: discardable
       # 主应用自己的裸仓镜像（GitOps 拉取端读的是它）：字节是从上游克隆出来的
       # 缓存，换机后重新 seed/拉取即可重建；规范来源是进化侧那份随备份包走的
       # cogneva-git-remote-pvc 与公开仓库。
       app-git-remote-new:
-        carriedBy: discardable
-      cogneva-registry-uata2-pvc:
         carriedBy: discardable
