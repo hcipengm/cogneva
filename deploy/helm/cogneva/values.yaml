@@ -2115,7 +2115,9 @@ clusterRegistry:
   # values 的 cacheSites，也不按节点名分配：新站标签出现后同一套对象自动落地。
   siteNodePortRange: "30510-30599"
   # 本站缓存 PVC 的 StorageClass。空字符串＝跟随集群默认 SC（单站路径保持原样）；
-  # 多站 profile 给 lv-work，缓存卷因此与构建/评测的大写入同盘，不落根 LV。
+  # 多站 profile 也留空：lv-work 是卷不是 StorageClass，默认类把卷目录放在
+  # /data/k3s-storage（主站上 /data 就是 lv-work）。写死一个不存在的类名会让
+  # PVC 永远 Pending。
   cacheStorageClass: ""
   # 站点标签键。模板按这个键取站点，不写节点名；单站路径没有该标签也不渲染 selector。
   # 多站 profile 改成物理站键 cogneva.io/site：cogneva.site 是角色
