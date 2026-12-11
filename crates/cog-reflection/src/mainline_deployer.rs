@@ -3421,7 +3421,7 @@ fn tree_ish_dir(rev: &str, dir: &str) -> String {
 ///
 /// 为什么关掉客户端校验：kubectl 的 `--validate=strict`（默认值）在发出正文之前
 /// 先下载 `/openapi/v2` 来校验，而这条请求带 32 秒的客户端死线。本集群实测那份
-/// 文档 3.17 MB；部署器跑在 worker 站，下载要穿过站间隧道，60 秒才到 3.17 MB——
+/// 文档 3.17 MB（实测 2026-12-11）；部署器跑在 worker 站，下载要穿过站间隧道，60 秒才到 3.17 MB——
 /// 于是每一条 apply 都还没交正文就死在 `context deadline exceeded` 上。2026-12-11
 /// 现场：清单包 ConfigMap 每轮都停在这一步，发布一次也没派出去。服务端照样按同一
 /// 份 schema 校验（拒绝的理由会变成服务端的报错），客户端这一份只是把错误提前，
@@ -10729,7 +10729,7 @@ impl MainlineDeployer {
         body: &[u8],
     ) -> SFResult<(bool, String, String)> {
         // `--validate=ignore` 的理由见 [`apply_verb_args`]：客户端校验要先下载
-        // 3.17 MB 的 OpenAPI 文档，那条请求跨站过不了 32 秒死线。
+        // 3.17 MB 的 OpenAPI 文档（实测 2026-12-11），那条请求跨站过不了 32 秒死线。
         let mut child = tokio::process::Command::new(&self.cfg.kubectl_bin)
             .args(["-n", namespace, "apply", "-f", "-", "--validate=ignore"])
             .process_group(0)
@@ -13867,7 +13867,7 @@ mod tests {
         assert_eq!(rev12("short"), "short");
     }
 
-    /// apply 的实参里必须有 `--validate=ignore`：客户端校验要先下载 3.17 MB 的
+    /// apply 的实参里必须有 `--validate=ignore`：客户端校验要先下载 3.17 MB（实测 2026-12-11）的
     /// `/openapi/v2`，那条请求带 32 秒死线，而部署器在 worker 站、下载要穿站间
     /// 隧道——2026-12-11 现场每一条清单包 apply 都死在正文交出之前。
     #[test]
