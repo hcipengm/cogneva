@@ -5,7 +5,7 @@
 //! runs ingress-nginx. The host is deliberately absent: the chart's default was
 //! the catch-all route, and a cluster reading does not name a DNS name.
 
-use crate::{Inputs, Profile};
+use super::{Inputs, Profile};
 use serde_json::{json, Value};
 
 /// The request face's HTTP port. The same address the HPA's target and the

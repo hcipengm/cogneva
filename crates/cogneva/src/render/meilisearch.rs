@@ -7,7 +7,7 @@
 
 use serde_json::{json, Value};
 
-use crate::{stateful, Inputs, SITE_LABEL, SITE_SERVER};
+use super::{stateful, Inputs, SITE_LABEL, SITE_SERVER};
 
 /// The pinned upstream image. A version bump is a code change with a test.
 const MEILISEARCH_IMAGE: &str = "getmeili/meilisearch:v1.10.3";
@@ -136,7 +136,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Profile;
+    use crate::render::Profile;
 
     fn inputs() -> Inputs {
         Inputs {

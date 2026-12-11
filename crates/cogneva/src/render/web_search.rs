@@ -7,7 +7,7 @@
 //! `checksum/config` annotation is the same fingerprint the chart used, so a
 //! settings change rolls the pod.
 
-use crate::{Inputs, SITE_LABEL, SITE_SERVER};
+use super::{Inputs, SITE_LABEL, SITE_SERVER};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -195,7 +195,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Profile;
+    use crate::render::Profile;
 
     fn inputs() -> Inputs {
         Inputs {

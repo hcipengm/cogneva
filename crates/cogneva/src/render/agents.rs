@@ -6,7 +6,7 @@
 //! the namespace and the revision image; the ports, paths, probe timings and
 //! resource seeds are named conventions in this module.
 
-use crate::Inputs;
+use super::Inputs;
 use serde_json::{json, Value};
 
 const BINARY: &str = "/opt/cogneva/cogneva";
@@ -306,7 +306,7 @@ fn host_cgroup_volume() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Profile;
+    use crate::render::Profile;
 
     fn inputs() -> Inputs {
         Inputs {

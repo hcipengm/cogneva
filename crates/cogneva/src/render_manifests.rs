@@ -20,8 +20,8 @@
 //! 失败一律非零退出并说明是哪一项输入不成立：让一条投递停住，而不是打印半份
 //! 对象让 apply 去做它没打算做的拓扑变更。
 
-use cog_render::export::{render_export, ExportFormat};
-use cog_render::{Inputs, Profile};
+use crate::render::export::{render_export, ExportFormat};
+use crate::render::{Inputs, Profile};
 use std::io::Write;
 
 fn profile_from_env() -> Result<Profile, String> {

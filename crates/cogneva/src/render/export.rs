@@ -4,16 +4,16 @@
 //! delivery engine consumes exactly that export. Two formats are defined:
 //!
 //! - [`ExportFormat::Yaml`] is the delivery stream — one multi-document YAML,
-//!   the same value [`crate::render_yaml`] produces, for the apply path.
+//!   the same value [`super::render_yaml`] produces, for the apply path.
 //! - [`ExportFormat::HelmChart`] is a standard chart generated in memory from
 //!   the same object set: `Chart.yaml` plus one `templates/manifests.yaml`
 //!   carrying every document. Helm consumes it as the delivery engine; the
 //!   chart is never a source checked into the repository.
 //!
-//! Both formats call [`crate::render`] once, so the apply stream and the chart
+//! Both formats call [`super::render`] once, so the apply stream and the chart
 //! cannot describe different objects.
 
-use crate::{render, render_yaml, Inputs, RenderError};
+use super::{render, render_yaml, Inputs, RenderError};
 
 /// The two public faces the delivery path may ask for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,7 +115,7 @@ pub fn render_export(inputs: &Inputs, format: ExportFormat) -> Result<Export, Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Profile;
+    use crate::render::Profile;
 
     fn inputs() -> Inputs {
         Inputs {
