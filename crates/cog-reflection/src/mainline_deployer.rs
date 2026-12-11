@@ -3417,6 +3417,32 @@ fn tree_ish_dir(rev: &str, dir: &str) -> String {
     format!("{}:{}/", rev, dir.trim_matches('/'))
 }
 
+/// `kubectl apply` 的实参：命名空间、动词与实参正文，客户端校验一律关掉。
+///
+/// 为什么关掉客户端校验：kubectl 的 `--validate=strict`（默认值）在发出正文之前
+/// 先下载 `/openapi/v2` 来校验，而这条请求带 32 秒的客户端死线。本集群实测那份
+/// 文档 3.17 MB；部署器跑在 worker 站，下载要穿过站间隧道，60 秒才到 3.17 MB——
+/// 于是每一条 apply 都还没交正文就死在 `context deadline exceeded` 上。2026-12-11
+/// 现场：清单包 ConfigMap 每轮都停在这一步，发布一次也没派出去。服务端照样按同一
+/// 份 schema 校验（拒绝的理由会变成服务端的报错），客户端这一份只是把错误提前，
+/// 代价却是一条跨站请求。**不用 `--request-timeout` 放宽那条死线**：这个 k3s 编
+/// 出来的 kubectl 一带上它就不再读 in-cluster 配置。
+fn apply_verb_args(namespace: &str, server_side: bool) -> Vec<String> {
+    let mut args: Vec<String> = ["-n", namespace, "apply", "-f", "-", "--validate=ignore"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    if server_side {
+        // `--force-conflicts`：持有相反字段所有权的只可能是这边自己留下的旧对象
+        // （按 label 的清理是尽力而为，可能没删掉）或安装期的客户端 apply——冲突方
+        // 不是别的写者，所以接管是对的。缺了它，一条清理失败就会把发布永久卡死，
+        // 而那正是这条路径要修的那种故障。
+        args.push("--server-side".into());
+        args.push("--force-conflicts".into());
+    }
+    args
+}
+
 impl MainlineDeployer {
     pub fn new(
         cfg: MainlineDeployerConfig,
@@ -10616,15 +10642,7 @@ impl MainlineDeployer {
     }
 
     async fn apply_stdin_with(&self, body: &[u8], what: &str, server_side: bool) -> SFResult<()> {
-        let mut args: Vec<&str> = vec!["-n", &self.cfg.namespace, "apply", "-f", "-"];
-        if server_side {
-            // `--force-conflicts`：持有相反字段所有权的只可能是这边自己留下的旧对象
-            // （按 label 的清理是尽力而为，可能没删掉）或安装期的客户端 apply——冲突方
-            // 不是别的写者，所以接管是对的。缺了它，一条清理失败就会把发布永久卡死，
-            // 而那正是这条路径要修的那种故障。
-            args.push("--server-side");
-            args.push("--force-conflicts");
-        }
+        let args = apply_verb_args(&self.cfg.namespace, server_side);
         let mut child = tokio::process::Command::new(&self.cfg.kubectl_bin)
             .args(&args)
             // 自己的进程组，判停时整组一起收：只杀领头的那一个，它拉起的子命令
@@ -10710,8 +10728,10 @@ impl MainlineDeployer {
         namespace: &str,
         body: &[u8],
     ) -> SFResult<(bool, String, String)> {
+        // `--validate=ignore` 的理由见 [`apply_verb_args`]：客户端校验要先下载
+        // 3.17 MB 的 OpenAPI 文档，那条请求跨站过不了 32 秒死线。
         let mut child = tokio::process::Command::new(&self.cfg.kubectl_bin)
-            .args(["-n", namespace, "apply", "-f", "-"])
+            .args(["-n", namespace, "apply", "-f", "-", "--validate=ignore"])
             .process_group(0)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -13845,6 +13865,28 @@ mod tests {
     fn rev12_truncates() {
         assert_eq!(rev12("abcdef0123456789"), "abcdef012345");
         assert_eq!(rev12("short"), "short");
+    }
+
+    /// apply 的实参里必须有 `--validate=ignore`：客户端校验要先下载 3.17 MB 的
+    /// `/openapi/v2`，那条请求带 32 秒死线，而部署器在 worker 站、下载要穿站间
+    /// 隧道——2026-12-11 现场每一条清单包 apply 都死在正文交出之前。
+    #[test]
+    fn apply_closes_client_validation_before_it_sends_its_body() {
+        for server_side in [false, true] {
+            let args = apply_verb_args("cogneva", server_side);
+            assert!(
+                args.iter().any(|a| a == "--validate=ignore"),
+                "client validation must not gate the apply: {args:?}"
+            );
+            assert!(
+                !args.iter().any(|a| a == "--request-timeout"),
+                "this flag breaks the k3s kubectl's in-cluster config: {args:?}"
+            );
+        }
+        let ssa = apply_verb_args("cogneva", true);
+        assert_eq!(ssa[..5].to_vec(), vec!["-n", "cogneva", "apply", "-f", "-"]);
+        assert!(ssa.contains(&"--server-side".to_string()));
+        assert!(ssa.contains(&"--force-conflicts".to_string()));
     }
 
     /// kubectl 的调用不许带那个会毁掉它自己配置加载的旗标：外侧那层兜底可以等，
