@@ -324,3 +324,30 @@ YAML
         exit 1
     fi
 done
+
+# --- 部署器判据 Job：部署面不写那四个 env 时，按准入默认值计，不是按 0 计 ---
+# 它由代码在运行期建，渲染集里只有 configmap 里那四个覆盖值。四个都不写是
+# 现在的形态（默认值由容量律给）：按 0 算的额度刚好放不下这个 Job 自己的
+# 默认层，滚动时准入会拒掉它，理由却写在别的维度上。
+python3 - "$gate" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("prg", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+def cm(data):
+    return {"kind": "ConfigMap", "metadata": {"name": "cogneva-evolution-config"}, "data": data}
+
+defaults = (0.5, 512 * 1024 ** 2, 2.0, 2 * 1024 ** 3)
+absent = m.deployer_job_size([cm({})], defaults)
+assert absent == {"limits_cpu": 2.0, "limits_mem": 2 * 1024 ** 3,
+                  "requests_cpu": 0.5, "requests_mem": 512 * 1024 ** 2}, absent
+written = m.deployer_job_size([cm({
+    "COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_REQUEST": "200m",
+    "COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_MEMORY_REQUEST": "64Mi",
+    "COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT": "2",
+    "COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_MEMORY_LIMIT": "512Mi",
+})], defaults)
+assert written["requests_cpu"] == 0.2 and written["limits_mem"] == 512 * 1024 ** 2, written
+PY
+echo "ok   the deployer job's undeclared dimensions come from the admission defaults"

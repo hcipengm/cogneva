@@ -18,10 +18,10 @@
 #   默认 request=limit=均等一份；没有集群的 --check 按这几行重算。
 resourceGovernance:
   quota:
-    requestsCpu: "63"
-    requestsMemory: 114Gi
-    limitsCpu: "65"
-    limitsMemory: 115Gi
+    requestsCpu: "64"
+    requestsMemory: 116Gi
+    limitsCpu: "64"
+    limitsMemory: 116Gi
     pods: "46"
     requestsStorage: 532Gi
   runtimeSum:
