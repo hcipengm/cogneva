@@ -77,11 +77,15 @@ YAML
 # 跑一次、记下它开了哪些路径。
 cat >"${tree}/deploy/scripts/tests/reads-x.test.sh" <<'SH'
 #!/usr/bin/env bash
+# lane: local
+# deps: none
 set -euo pipefail
 cat fixtures/input-x.txt >/dev/null
 SH
 cat >"${tree}/deploy/scripts/tests/reads-y.test.sh" <<'SH'
 #!/usr/bin/env bash
+# lane: local
+# deps: none
 set -euo pipefail
 cat fixtures/input-y.txt >/dev/null
 SH
@@ -91,11 +95,15 @@ SH
 # 计时的判据在追踪下反向，四格同时红）。
 cat >"${tree}/deploy/scripts/tests/hates-tracer.test.sh" <<'SH'
 #!/usr/bin/env bash
+# lane: local
+# deps: none
 set -euo pipefail
 [ "$(sed -n 's/^TracerPid:[[:space:]]*//p' /proc/self/status)" = 0 ]
 SH
 cat >"${tree}/.github/scripts/tests/noop.test.sh" <<'SH'
 #!/usr/bin/env bash
+# lane: local
+# deps: none
 set -euo pipefail
 exit 0
 SH
@@ -105,6 +113,8 @@ SH
 # 重判」与「一直绿」在读数上同形。所以它单独成一格，判据是「改了那个相对路径，这一格重判」。
 cat >"${tree}/deploy/scripts/tests/reads-rel.test.sh" <<'SH'
 #!/usr/bin/env bash
+# lane: local
+# deps: none
 set -euo pipefail
 cd fixtures
 cat input-rel.txt >/dev/null
@@ -116,6 +126,8 @@ SH
 outside="${work}/outside-flag"
 cat >"${tree}/deploy/scripts/tests/red-until-fixed.test.sh" <<SH
 #!/usr/bin/env bash
+# lane: local
+# deps: none
 set -euo pipefail
 [ "\$(cat ${outside})" = fixed ] || exit 1
 SH
