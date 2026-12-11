@@ -1156,7 +1156,9 @@ mod tests {
         for doc in &docs {
             match doc["kind"].as_str().expect("kind") {
                 "Namespace" => assert_eq!(doc["metadata"]["name"], "other-ns"),
-                "StorageClass" => assert!(doc["metadata"].get("namespace").is_none()),
+                "StorageClass" | "ClusterRole" | "ClusterRoleBinding" => {
+                    assert!(doc["metadata"].get("namespace").is_none())
+                }
                 _ => assert_eq!(doc["metadata"]["namespace"], "other-ns"),
             }
         }
