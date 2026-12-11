@@ -43,6 +43,13 @@ pub struct PlatformRequest {
     pub seed: u64,
     /// 与其它三行同一份预算（步数、上下文上限、温度）。
     pub budget: Budget,
+    /// A39：这道题的工作树。`None` = 平台按自己的账检出（今天那些行），不是一张空树。
+    ///
+    /// 填了它，平台侧就必须在这棵树的那一版上干这道题——表里那一行的补丁才落在
+    /// 这道题的 checkout 上，而不是别人的。
+    pub workspace: Option<crate::queue_case::WorkspaceRef>,
+    /// A39：隔离等级。可信题进执行器的笼，不可信题由平台建 Job；两者共用同一条队列。
+    pub isolation: crate::queue_case::Isolation,
 }
 
 /// 平台交回来的一份结果。
@@ -78,6 +85,9 @@ impl AgentScaffold for Nql {
                 scaffold: ctx.scaffold.clone(),
                 seed: ctx.seed,
                 budget: ctx.budget,
+                // 这条外壳不知道题的工作树从哪检出：平台按自己的账检出（今天的行）。
+                workspace: None,
+                isolation: crate::queue_case::Isolation::Trusted,
             })
             .await?;
         // 平台侧的读数（task id）进 trace：一份没有出处的结果在表里是不可追溯的。
