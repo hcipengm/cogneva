@@ -191,7 +191,7 @@ mod tests {
     #[tokio::test]
     async fn a_case_runs_with_the_server_chosen_limits_and_default_workspace() {
         let backend = Arc::new(Recording::default());
-        let (status, reply) = body(
+        let (status, reply) = read_body(
             execute_case(
                 Some(&(backend.clone() as Arc<dyn cog_core::SandboxBackend>)),
                 request("./run.sh"),
@@ -223,7 +223,7 @@ mod tests {
     async fn the_wall_is_required_and_server_capped() {
         let backend = Arc::new(Recording::default());
         let b: Arc<dyn cog_core::SandboxBackend> = backend.clone();
-        let (status, _) = body(
+        let (status, _) = read_body(
             execute_case(
                 Some(&b),
                 EvalCaseExecuteRequest {
