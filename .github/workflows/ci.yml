@@ -131,7 +131,7 @@ jobs:
           COGNEVA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
         run: |
           command -v psql >/dev/null || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
-          for t in $(grep -l '^# lane: ci' deploy/scripts/tests/*.test.sh); do
+          for t in $(grep -l '^# lane: ci' deploy/scripts/tests/*.test.sh .github/scripts/tests/*.test.sh); do
             echo "== ${t}"
             bash "${t}"
           done
