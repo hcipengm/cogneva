@@ -179,7 +179,7 @@ impl ExecRunner for CageForeignRunner {
                 diff.stderr.trim()
             ));
         }
-        validate_patch(&diff.stdout)?;
+        validate_patch(&diff.stdout).map_err(|e| anyhow::anyhow!(e))?;
         Ok(ExecOutcome {
             patch: diff.stdout,
             finish: finish_of(run.exit_code),
