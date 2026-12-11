@@ -210,6 +210,17 @@ impl cog_core::SystemPlugin for StoragePlugin {
                     .min_connections(pg_min_connections)
                     .acquire_timeout(std::time::Duration::from_secs(pg_acquire_timeout_secs))
                     .idle_timeout(Some(std::time::Duration::from_secs(pg_idle_timeout_secs)))
+                    // 连接回池之前无条件回滚：一个在事务中途被取消的 future 会把
+                    // 带着事务（以及它持有的咨询锁）的连接还回池子，下一个借用者
+                    // 便继承了那把锁。2026-12-11 实测：任务转移的工作区锁在持有者
+                    // 被终止后，下一个等待者立刻拿到锁又停在同一处——锁跟着连接走。
+                    // 事务外 ROLLBACK 只是一条警告，代价是一次往返。
+                    .after_release(|mut conn, _meta| {
+                        Box::pin(async move {
+                            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                            Ok(true)
+                        })
+                    })
                     .connect(&u)
                     .await
                 {
