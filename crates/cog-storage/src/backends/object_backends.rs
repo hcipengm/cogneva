@@ -450,8 +450,19 @@ impl S3ObjectBackend {
         // Build header list: host + extras + x-amz-date + x-amz-content-sha256
         let mut headers: Vec<(String, String)> = Vec::with_capacity(extra_headers.len() + 3);
         headers.push(("host".to_string(), self.host()));
+        // The three names this function owns are added below; a caller that
+        // also passes one in `extra_headers` would put the same name in the
+        // header list twice. The canonical headers then carry two lines for
+        // it and `SignedHeaders` lists it twice, so the string-to-sign
+        // describes a different request than the one sent — the gateway
+        // answers SignatureDoesNotMatch while the same bytes sign correctly
+        // on a path that does not duplicate them.
         for (k, v) in extra_headers {
-            headers.push((k.to_lowercase(), v.clone()));
+            let key = k.to_lowercase();
+            if matches!(key.as_str(), "host" | "x-amz-date" | "x-amz-content-sha256") {
+                continue;
+            }
+            headers.push((key, v.clone()));
         }
         headers.push(("x-amz-date".to_string(), amz_date.clone()));
         headers.push(("x-amz-content-sha256".to_string(), payload_hash.to_string()));
@@ -1084,6 +1095,43 @@ impl ObjectBackend for S3ObjectBackend {
 
 #[cfg(test)]
 mod tests {
+    /// A caller-supplied copy of a header this function owns must not reach
+    /// the signed list twice: the canonical request would name it twice and
+    /// the gateway would compute a different signature.
+    #[test]
+    fn signing_does_not_list_a_header_the_function_owns_twice() {
+        let backend = super::S3ObjectBackend::new("http://127.0.0.1:1", "us-east-1", "cogneva", "ak", "sk");
+        let signed = backend.sign_request(
+            "PUT",
+            "/cogneva/key",
+            "partNumber=1&uploadId=x",
+            "abc",
+            &[
+                ("x-amz-content-sha256".to_string(), "abc".to_string()),
+                ("content-length".to_string(), "3".to_string()),
+            ],
+        );
+        let auth = signed
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+            .map(|(_, v)| v.clone())
+            .expect("authorization header");
+        let names = auth
+            .split("SignedHeaders=")
+            .nth(1)
+            .and_then(|rest| rest.split(',').next())
+            .expect("signed headers");
+        let seen: Vec<&str> = names.split(';').collect();
+        let unique = {
+            let mut v = seen.clone();
+            v.sort();
+            v.dedup();
+            v
+        };
+        assert_eq!(seen.len(), unique.len(), "duplicate signed header in {names}");
+        assert!(seen.contains(&"content-length"), "{names}");
+    }
+
     /// The canonical query string of a SigV4 request encodes the slash, even
     /// though a key's path does not: an upload id carrying one must be signed
     /// with `%2F` or every part PUT comes back 403.
