@@ -155,6 +155,8 @@ pub struct Inputs {
     /// capacity reading (demand measured against the site's allocatable
     /// capacity). A reading, never a chosen number.
     pub gateway_max_replicas: u32,
+    /// The security gateway's ceiling, from the same capacity reading.
+    pub security_gateway_max_replicas: u32,
 }
 
 /// Stateful members: one per ready server up to the HA target. A single-node
@@ -491,6 +493,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
         .collect::<Result<_, _>>()?;
     out.extend(registry_writer(inputs));
     out.push(gateway_hpa(inputs));
+    out.push(security_gateway_hpa(inputs));
     out.extend(web_search::render(inputs));
     out.extend(ingress::render(inputs));
     out.extend(agents::render(inputs));
@@ -518,25 +521,38 @@ pub fn render_yaml(inputs: &Inputs) -> Result<String, RenderError> {
 /// face has no reading to scale from); the ceiling is a reading and the
 /// utilisation target a named fixed. A zero (unmeasured) ceiling still renders
 /// the floor: it is an absent measurement, not a zero-pod face.
-fn gateway_hpa(inputs: &Inputs) -> Value {
+fn hpa(namespace: &str, name: &str, component: &str, ceiling: u32) -> Value {
     json!({
         "apiVersion": "autoscaling/v2",
         "kind": "HorizontalPodAutoscaler",
-        "metadata": {"name": "cogneva", "namespace": inputs.namespace, "labels": {
-            "app.kubernetes.io/name": "cogneva",
-            "app.kubernetes.io/component": "gateway",
+        "metadata": {"name": name, "namespace": namespace, "labels": {
+            "app.kubernetes.io/name": name,
+            "app.kubernetes.io/component": component,
             "app.kubernetes.io/managed-by": "cogneva-render",
         }},
         "spec": {
-            "scaleTargetRef": {"apiVersion": "apps/v1", "kind": "Deployment", "name": "cogneva"},
+            "scaleTargetRef": {"apiVersion": "apps/v1", "kind": "Deployment", "name": name},
             "minReplicas": 1,
-            "maxReplicas": inputs.gateway_max_replicas.max(1),
+            "maxReplicas": ceiling.max(1),
             "metrics": [{
                 "type": "Resource",
                 "resource": {"name": "cpu", "target": {"type": "Utilization", "averageUtilization": CPU_UTILISATION_TARGET}}
             }]
         }
     })
+}
+
+fn gateway_hpa(inputs: &Inputs) -> Value {
+    hpa(&inputs.namespace, "cogneva", "gateway", inputs.gateway_max_replicas)
+}
+
+fn security_gateway_hpa(inputs: &Inputs) -> Value {
+    hpa(
+        &inputs.namespace,
+        "cogneva-security-gateway",
+        "security-gateway",
+        inputs.security_gateway_max_replicas,
+    )
 }
 
 /// The writer registry: the store every site cache pulls through, plus its
@@ -630,6 +646,7 @@ mod tests {
             image: "localhost:30500/cogneva:main-test".into(),
             secrets_create: false,
             gateway_max_replicas: 2,
+            security_gateway_max_replicas: 2,
         }
     }
 
@@ -914,6 +931,23 @@ mod tests {
             .find(|d| d["kind"] == "HorizontalPodAutoscaler")
             .unwrap();
         assert_eq!(hpa["spec"]["maxReplicas"].as_u64().unwrap(), 1);
+
+        // The security gateway's ceiling is its own reading, and both HPAs
+        // name the Deployment they scale.
+        for (name, reading) in [("cogneva", 3u32), ("cogneva-security-gateway", 4)] {
+            let mut i = inputs(Profile::Multi, 2);
+            i.gateway_max_replicas = reading;
+            i.security_gateway_max_replicas = reading;
+            let docs = render(&i).expect("render");
+            let hpa = docs
+                .iter()
+                .find(|d| {
+                    d["kind"] == "HorizontalPodAutoscaler" && d["metadata"]["name"] == name
+                })
+                .unwrap_or_else(|| panic!("no HPA {name}"));
+            assert_eq!(hpa["spec"]["maxReplicas"].as_u64().unwrap(), reading as u64);
+            assert_eq!(hpa["spec"]["scaleTargetRef"]["name"], name);
+        }
     }
 
     /// The writer registry is part of the delivery: the walker sidecar runs
