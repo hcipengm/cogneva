@@ -38,6 +38,7 @@ pub mod web_search;
 /// The HA ceiling for stateful members. A fixed bound, not an autoscaler: a
 /// replica change on a quorum store is a topology change (join a member, move
 /// data), triggered by a node change, never by a per-minute target.
+// cap: fixed — the HA ceiling; replicas are min(3, ready servers), a topology change not a dial.
 pub const HA_TARGET: usize = 3;
 
 /// Node label written when a node joins; the placement reading asks for its
@@ -53,8 +54,11 @@ const NATS_IMAGE: &str = "nats:2.10-alpine";
 /// client port is where every application client connects, the cluster port is
 /// the route's own, and the monitor port serves the health endpoint the probes
 /// below read. Changing one is a protocol change, not a deployment choice.
+// cap: fixed — the NATS client protocol port.
 const NATS_CLIENT_PORT: u16 = 4222;
+// cap: fixed — the NATS cluster protocol port.
 const NATS_CLUSTER_PORT: u16 = 6222;
+// cap: fixed — the NATS monitoring protocol port.
 const NATS_MONITOR_PORT: u16 = 8222;
 const QDRANT_IMAGE: &str = "qdrant/qdrant:v1.13.4";
 const POSTGRES_IMAGE: &str = "postgres:16-alpine";
@@ -62,11 +66,14 @@ const POSTGRES_EXPORTER_IMAGE: &str = "prometheuscommunity/postgres-exporter:v0.
 
 /// The database protocol's port and the metrics sidecar's port. Addresses the
 /// application, the Service and the scraper all name, so they are one value.
+// cap: fixed — the database service port.
 const POSTGRES_PORT: u16 = 5432;
+// cap: fixed — the exporter sidecar port the scraper names.
 const POSTGRES_EXPORTER_PORT: u16 = 9187;
 
 /// The database is a singleton: its topology is one member with its own claim,
 /// not a quorum that follows the ready-server reading.
+// cap: fixed — a single-server database; no quorum follows the ready-server reading.
 const POSTGRES_REPLICAS: usize = 1;
 const POSTGRES_STORAGE: &str = "10Gi";
 const POSTGRES_USER: &str = "cog_user";
@@ -83,6 +90,7 @@ const CLUSTER_TIMEZONE: &str = "Asia/Shanghai";
 
 /// The server's connection ceiling. The storage layer divides it into each
 /// pool's quota, so it is the denominator of an allocation, not a per-pod dial.
+// cap: bound — the ceiling the pool reading derives; this is the default until the peak is measured.
 const POSTGRES_MAX_CONNECTIONS: u32 = 213;
 
 /// The volume a stateful member asks for. Directory-backed claims do not
@@ -93,6 +101,7 @@ const STATEFUL_VOLUME: &str = "10Gi";
 /// The request face's CPU utilisation target. A named fixed: it is the
 /// threshold the HPA's decision is defined over, not a per-environment
 /// setting.
+// cap: bound — the HPA utilisation target this deployment ships; the HPA bounds follow the queue.
 const CPU_UTILISATION_TARGET: u32 = 70;
 
 /// The store image is a foreign one: the registry itself, not this platform's
