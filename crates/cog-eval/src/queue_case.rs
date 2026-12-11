@@ -77,6 +77,16 @@ pub enum CaseError {
     NoTimeout,
     /// 不可信的题不能进笼：隔离等级是它的身份，不是提示。
     UntrustedIsNotACage,
+    /// 可信题不该被塞进 Job：它已经有一条更便宜的笼路。
+    TrustedIsNotAJob,
+    /// Job 没有命名空间。
+    NoJobNamespace,
+    /// Job 没有镜像：题面入口要在某个容器里跑。
+    NoJobImage,
+    /// Job 没有工作树卷：不可信的题不自己检出，平台先物化好。
+    NoWorkspaceClaim,
+    /// Job 没有服务账号：默认账号不是最小权限。
+    NoServiceAccount,
 }
 
 impl QueuedCase {
@@ -190,6 +200,83 @@ mod tests {
         }
     }
 
+    /// 不可信题的 Job 带着四样东西：工作树卷与工作目录、资源上限、这道题的墙（
+    /// `activeDeadlineSeconds`）、重试次数（`backoffLimit`）。少一样，这道题就跑在
+    /// 「别人替它说的机器、时长、次数」上。
+    #[test]
+    fn an_untrusted_case_becomes_a_job_that_carries_its_tree_limits_wall_and_retries() {
+        let mut case = case(Isolation::Untrusted);
+        case.retries = 2;
+        case.timeout_secs = 900;
+        let spec = JobSpec {
+            namespace: "cogneva".into(),
+            image: "registry/cogneva:eval".into(),
+            workspace_claim: "eval-workspace-1".into(),
+            service_account: "cogneva-eval".into(),
+        };
+        let job = untrusted_job(&case, &spec, "task-77").expect("an untrusted case builds a Job");
+        assert_eq!(job["apiVersion"], "batch/v1");
+        assert_eq!(job["kind"], "Job");
+        assert_eq!(job["metadata"]["namespace"], "cogneva");
+        assert_eq!(job["spec"]["activeDeadlineSeconds"], 900);
+        assert_eq!(job["spec"]["backoffLimit"], 2);
+        let pod = &job["spec"]["template"]["spec"];
+        assert_eq!(pod["restartPolicy"], "Never");
+        assert_eq!(pod["serviceAccountName"], "cogneva-eval");
+        let container = &pod["containers"][0];
+        assert_eq!(
+            container["command"],
+            serde_json::json!(["sh", "-c", "./run.sh"])
+        );
+        assert_eq!(container["workingDir"], WORKSPACE_MOUNT_PATH);
+        assert_eq!(container["volumeMounts"][0]["name"], "workspace");
+        assert_eq!(
+            pod["volumes"][0]["persistentVolumeClaim"]["claimName"],
+            "eval-workspace-1"
+        );
+        assert_eq!(container["resources"]["limits"]["cpu"], "2000m");
+        // 同一道题重跑两次是两个 Job：名字里带任务那一段。
+        let again = untrusted_job(&case, &spec, "task-78").expect("second run builds its own Job");
+        assert_ne!(job["metadata"]["name"], again["metadata"]["name"]);
+    }
+
+    /// 部署面的四个缺失各有一格；可信题也不该被塞进 Job。
+    #[test]
+    fn the_job_builder_names_each_missing_part_and_refuses_a_trusted_case() {
+        let untrusted = case(Isolation::Untrusted);
+        let good = JobSpec {
+            namespace: "cogneva".into(),
+            image: "img".into(),
+            workspace_claim: "claim".into(),
+            service_account: "sa".into(),
+        };
+        let blank = |f: fn(&mut JobSpec)| {
+            let mut s = good.clone();
+            f(&mut s);
+            s
+        };
+        assert_eq!(
+            untrusted_job(&untrusted, &blank(|s| s.namespace = " ".into()), "t").err(),
+            Some(CaseError::NoJobNamespace)
+        );
+        assert_eq!(
+            untrusted_job(&untrusted, &blank(|s| s.image = "".into()), "t").err(),
+            Some(CaseError::NoJobImage)
+        );
+        assert_eq!(
+            untrusted_job(&untrusted, &blank(|s| s.workspace_claim = "".into()), "t").err(),
+            Some(CaseError::NoWorkspaceClaim)
+        );
+        assert_eq!(
+            untrusted_job(&untrusted, &blank(|s| s.service_account = "".into()), "t").err(),
+            Some(CaseError::NoServiceAccount)
+        );
+        assert_eq!(
+            untrusted_job(&case(Isolation::Trusted), &good, "t").err(),
+            Some(CaseError::TrustedIsNotAJob)
+        );
+    }
+
     /// 不可信的题不进笼：它走 Job，而 Job 的 workspace/limits/timeout 由平台建。
     #[test]
     fn an_untrusted_case_is_refused_by_the_cage_route() {
@@ -250,4 +337,153 @@ mod tests {
         let back: QueuedCase = serde_json::from_value(json).expect("round trip");
         assert_eq!(back, case(Isolation::Untrusted));
     }
+}
+
+/// 不可信题那一个 Job 的部署面：谁拥有那台机器，谁决定用哪个镜像、哪块工作树卷、
+/// 哪个服务账号。本模块只定义形状，缺一项就拒绝建这份清单。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobSpec {
+    pub namespace: String,
+    /// 跑这道题的那个镜像（执行器镜像；题面的入口是容器里的命令）。
+    pub image: String,
+    /// 这道题的工作树落在哪个 claim 上：由平台按 [`WorkspaceRef`] 物化好再交给 Job，
+    /// Job 自己不检出（不可信的题不该拿到集群凭证）。
+    pub workspace_claim: String,
+    /// Job 用哪个服务账号：最小权限的那个，不是默认账号。
+    pub service_account: String,
+}
+
+/// 不可信题的 Job 清单（`batch/v1`）。
+///
+/// 四样东西一起进：**workspace**（卷与工作目录）、**limits**（容器资源）、**timeout**
+/// （`activeDeadlineSeconds` 就是这道题的墙）、**retries**（`backoffLimit`）。少了任何一样，
+/// 「一道题在一台别人的机器上跑、跑多久、失败重几次」就不再是这道题说的，而是别人替它说的。
+pub fn untrusted_job(
+    case: &QueuedCase,
+    spec: &JobSpec,
+    task_id: &str,
+) -> Result<serde_json::Value, CaseError> {
+    case.validate()?;
+    if case.route() != Route::Job {
+        return Err(CaseError::TrustedIsNotAJob);
+    }
+    if spec.namespace.trim().is_empty() {
+        return Err(CaseError::NoJobNamespace);
+    }
+    if spec.image.trim().is_empty() {
+        return Err(CaseError::NoJobImage);
+    }
+    if spec.workspace_claim.trim().is_empty() {
+        return Err(CaseError::NoWorkspaceClaim);
+    }
+    if spec.service_account.trim().is_empty() {
+        return Err(CaseError::NoServiceAccount);
+    }
+    let limits = default_limits();
+    Ok(serde_json::json!({
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+            "name": job_name(case, task_id),
+            "namespace": spec.namespace,
+            "labels": {
+                "app.kubernetes.io/name": "cogneva-eval-case",
+                "app.kubernetes.io/component": "eval-case",
+            },
+        },
+        "spec": {
+            "backoffLimit": case.retries,
+            "activeDeadlineSeconds": case.timeout_secs,
+            "ttlSecondsAfterFinished": JOB_TTL_SECONDS,
+            "template": {
+                "metadata": {
+                    "labels": {
+                        "app.kubernetes.io/name": "cogneva-eval-case",
+                        "app.kubernetes.io/component": "eval-case",
+                    },
+                },
+                "spec": {
+                    "serviceAccountName": spec.service_account,
+                    "restartPolicy": "Never",
+                    "containers": [{
+                        "name": "eval-case",
+                        "image": spec.image,
+                        "imagePullPolicy": "IfNotPresent",
+                        "workingDir": WORKSPACE_MOUNT_PATH,
+                        "command": ["sh", "-c", case.entrypoint.clone()],
+                        "env": [
+                            { "name": "COGNEVA_EVAL_DATASET", "value": case.dataset },
+                            { "name": "COGNEVA_EVAL_CASE", "value": case.case_id },
+                            { "name": "COGNEVA_EVAL_TASK", "value": task_id },
+                        ],
+                        "resources": {
+                            "limits": {
+                                "cpu": format!("{}m", limits.max_cpu_millicores),
+                                "memory": format!("{}Mi", limits.max_memory_mb),
+                            },
+                        },
+                        "volumeMounts": [{
+                            "name": "workspace",
+                            "mountPath": WORKSPACE_MOUNT_PATH,
+                        }],
+                    }],
+                    "volumes": [{
+                        "name": "workspace",
+                        "persistentVolumeClaim": { "claimName": spec.workspace_claim },
+                    }],
+                },
+            },
+        },
+    }))
+}
+
+/// 一道题在容器的笼或 Job 里跑时那组资源上限的缺省。
+///
+/// 两项都是**界**而不是可调量：一道题拿到多少核与多少内存，是平台给它的租约的一部分；
+/// 题面自己不能要更多（它值多少分与它要多少机器无关）。今晚的值与
+/// [`default_limits`] 一致；要改就是改这一处。
+pub fn default_limits() -> ResourceLimits {
+    ResourceLimits {
+        max_cpu_millicores: 2000,
+        max_memory_mb: 4096,
+        max_disk_mb: 10240,
+        allow_network: false,
+    }
+}
+
+/// Job 跑完留多久再回收。一天够一次表被读一遍，也不再无限占着已完成的对象。
+// cap: fixed — 完成对象保留一天；一次评测表从跑完到被人读，最快也要几十分钟
+const JOB_TTL_SECONDS: u64 = 86400;
+
+/// 工作树挂进来的那个目录：命令的工作目录与卷的挂载点是同一个常量。
+pub const WORKSPACE_MOUNT_PATH: &str = "/workspace";
+
+/// Job 名的形状：`eval-<dataset>-<case>-<task 的一段>`，只留 DNS 标签允许的字符。
+///
+/// 带任务那一段是故意的：同一道题重跑两次是两个 Job，名字撞了会让第二次被认成
+/// 「已经跑过」。
+fn job_name(case: &QueuedCase, task_id: &str) -> String {
+    let clip = |s: &str, n: usize| -> String {
+        s.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect::<String>()
+            .trim_matches('-')
+            .chars()
+            .take(n)
+            .collect::<String>()
+            .trim_end_matches('-')
+            .to_string()
+    };
+    format!(
+        "eval-{}-{}-{}",
+        clip(&case.dataset, 20),
+        clip(&case.case_id, 24),
+        clip(task_id, 10)
+    )
 }
