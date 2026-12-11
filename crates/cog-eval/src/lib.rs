@@ -14,6 +14,7 @@ pub mod adapters;
 pub mod admission;
 pub mod backoff;
 pub mod bench;
+pub mod cage_runner;
 pub mod comparator;
 pub mod cross_system;
 pub mod dataset;
@@ -51,6 +52,7 @@ pub use bench::{
     tools_bound_to, Benchmark, CaseJudge, CaseSource, EnvProvider, NoEnvProvider, ToolFactory,
     Toolkit, Verdict,
 };
+pub use cage_runner::CageForeignRunner;
 pub use comparator::{two_proportion_z_test, AbComparator, ComparisonReport, StatisticalTest};
 pub use cross_system::{
     CrossSystemBenchmark, CrossSystemReport, ExternalSystem, MethodologyConfig, SystemScore,
@@ -67,7 +69,9 @@ pub use long_run::{
     StabilityReport,
 };
 pub use metric::{EvalMetric, EvalResult, MetricValue, StepRecord};
-pub use queue_case::{CaseError, Isolation, QueuedCase, Route, WorkspaceRef};
+pub use queue_case::{
+    untrusted_job, CaseError, Isolation, JobSpec, QueuedCase, Route, WorkspaceRef,
+};
 pub use report::{DimensionSummary, EvalReport, MetricAggregate, PerCaseResult, ReportFormat};
 pub use rig::{Cell, CellStat, Checkpoint, Rig, RunConfig, SeedScore, Table, DATA_ROOT_ENV};
 pub use runner::{in_flight_cases, EvalRunner, InFlightCase, RunnerConfig};
