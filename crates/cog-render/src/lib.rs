@@ -561,7 +561,12 @@ fn hpa(namespace: &str, name: &str, component: &str, ceiling: u32) -> Value {
 }
 
 fn gateway_hpa(inputs: &Inputs) -> Value {
-    hpa(&inputs.namespace, "cogneva", "gateway", inputs.gateway_max_replicas)
+    hpa(
+        &inputs.namespace,
+        "cogneva",
+        "gateway",
+        inputs.gateway_max_replicas,
+    )
 }
 
 fn security_gateway_hpa(inputs: &Inputs) -> Value {
@@ -959,9 +964,7 @@ mod tests {
             let docs = render(&i).expect("render");
             let hpa = docs
                 .iter()
-                .find(|d| {
-                    d["kind"] == "HorizontalPodAutoscaler" && d["metadata"]["name"] == name
-                })
+                .find(|d| d["kind"] == "HorizontalPodAutoscaler" && d["metadata"]["name"] == name)
                 .unwrap_or_else(|| panic!("no HPA {name}"));
             assert_eq!(hpa["spec"]["maxReplicas"].as_u64().unwrap(), reading as u64);
             assert_eq!(hpa["spec"]["scaleTargetRef"]["name"], name);

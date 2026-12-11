@@ -1100,7 +1100,8 @@ mod tests {
     /// the gateway would compute a different signature.
     #[test]
     fn signing_does_not_list_a_header_the_function_owns_twice() {
-        let backend = super::S3ObjectBackend::new("http://127.0.0.1:1", "us-east-1", "cogneva", "ak", "sk");
+        let backend =
+            super::S3ObjectBackend::new("http://127.0.0.1:1", "us-east-1", "cogneva", "ak", "sk");
         let signed = backend.sign_request(
             "PUT",
             "/cogneva/key",
@@ -1128,7 +1129,11 @@ mod tests {
             v.dedup();
             v
         };
-        assert_eq!(seen.len(), unique.len(), "duplicate signed header in {names}");
+        assert_eq!(
+            seen.len(),
+            unique.len(),
+            "duplicate signed header in {names}"
+        );
         assert!(seen.contains(&"content-length"), "{names}");
     }
 

@@ -554,7 +554,8 @@ mod tests {
             }
         }
 
-        let root = std::env::temp_dir().join(format!("registry-backup-refused-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("registry-backup-refused-{}", std::process::id()));
         std::fs::create_dir_all(root.join("docker/registry/v2")).unwrap();
         std::fs::write(root.join("docker/registry/v2/marker"), b"x").unwrap();
         let error = run_with_backend(

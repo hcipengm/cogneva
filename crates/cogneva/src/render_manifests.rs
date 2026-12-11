@@ -60,10 +60,8 @@ fn inputs_from_env() -> Result<Inputs, String> {
         image,
         secrets_create: false,
         gateway_max_replicas: number_from_env("COGNEVA_GATEWAY_MAX_REPLICAS", 1)? as u32,
-        security_gateway_max_replicas: number_from_env(
-            "COGNEVA_SECURITY_GATEWAY_MAX_REPLICAS",
-            1,
-        )? as u32,
+        security_gateway_max_replicas: number_from_env("COGNEVA_SECURITY_GATEWAY_MAX_REPLICAS", 1)?
+            as u32,
     })
 }
 
@@ -94,9 +92,7 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
 /// the test passes a buffer and asserts the bytes are the stream and nothing
 /// else. stdout is data here; every log line goes to stderr (the binary's
 /// starting line already does).
-pub(crate) async fn run_with<W: Write>(
-    out: &mut W,
-) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) async fn run_with<W: Write>(out: &mut W) -> Result<(), Box<dyn std::error::Error>> {
     let inputs = inputs_from_env().map_err(|message| -> Box<dyn std::error::Error> {
         Box::new(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
