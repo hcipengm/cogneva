@@ -45,12 +45,19 @@ pub struct Port {
     pub port: u16,
 }
 
-/// An HTTP probe. The timing fields are the one convention shared by every
-/// stateful backend here, so they live in [`ProbeSet::http`].
+/// What a probe asks the kubelet to do. HTTP and exec are the two shapes the
+/// chart uses; a probe is one or the other, never both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProbeAction {
+    Http { path: String, port: String },
+    Exec { command: Vec<String> },
+}
+
+/// One probe. The timing fields are the convention shared by every stateful
+/// backend here, so they live beside the action rather than in each builder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Probe {
-    pub path: String,
-    pub port: String,
+    pub action: ProbeAction,
     // cap: fixed — kubelet probe timing; see ProbeSet::http for the reason.
     pub initial_delay_seconds: u32,
     // cap: fixed — kubelet probe timing.
@@ -78,8 +85,10 @@ impl ProbeSet {
         let path = path.into();
         let port = port.into();
         let probe = Probe {
-            path: path.clone(),
-            port: port.clone(),
+            action: ProbeAction::Http {
+                path: path.clone(),
+                port: port.clone(),
+            },
             // cap: fixed — five seconds is the probe bound the failure it
             // protects against needs; one second is kubelet's default and is
             // too short for a healthy Qdrant under segment merge.
@@ -109,8 +118,10 @@ impl ProbeSet {
         let path = path.into();
         let port = port.into();
         let probe = |initial: u32, period: u32, timeout: u32, failures: u32| Probe {
-            path: path.clone(),
-            port: port.clone(),
+            action: ProbeAction::Http {
+                path: path.clone(),
+                port: port.clone(),
+            },
             initial_delay_seconds: initial,
             period_seconds: period,
             timeout_seconds: timeout,
@@ -120,6 +131,49 @@ impl ProbeSet {
             startup: probe(0, 5, 5, 60),
             liveness: probe(0, 20, 10, 6),
             readiness: probe(0, 10, 10, 6),
+        }
+    }
+
+    /// The exec-probe contract: a startup budget for the slowest legitimate
+    /// start, then the liveness/readiness timings the chart used. `pg_isready`
+    /// can exceed one second while the server checkpoints, so the timeout is
+    /// the same ten seconds the chart gives it.
+    pub fn stateful_exec(command: Vec<String>) -> Self {
+        let probe = |initial: u32, period: u32, timeout: u32, failures: u32| Probe {
+            action: ProbeAction::Exec {
+                command: command.clone(),
+            },
+            initial_delay_seconds: initial,
+            period_seconds: period,
+            timeout_seconds: timeout,
+            failure_threshold: failures,
+        };
+        Self {
+            startup: probe(0, 5, 5, 60),
+            liveness: probe(0, 20, 10, 6),
+            readiness: probe(0, 10, 10, 6),
+        }
+    }
+
+    /// One probe with explicit timings, for a sidecar whose contract differs
+    /// from the stateful main container (the exporter has no startup probe).
+    pub fn http_with(
+        path: impl Into<String>,
+        port: impl Into<String>,
+        initial: u32,
+        period: u32,
+        timeout: u32,
+        failures: u32,
+    ) -> Probe {
+        Probe {
+            action: ProbeAction::Http {
+                path: path.into(),
+                port: port.into(),
+            },
+            initial_delay_seconds: initial,
+            period_seconds: period,
+            timeout_seconds: timeout,
+            failure_threshold: failures,
         }
     }
 }
@@ -144,6 +198,28 @@ pub struct BackendSpec {
     pub pod_management_policy: String,
     pub anti_affinity: bool,
     pub services: Vec<BackendService>,
+    /// A backend whose topology is fixed (a singleton database) sets this;
+    /// `None` follows the measured ready-server count.
+    pub replicas: Option<usize>,
+    /// Extra containers in the same pod. The exporter reads the database it
+    /// shares credentials with; it is not a second workload.
+    pub sidecars: Vec<SidecarSpec>,
+}
+
+/// One additional container in a stateful pod. It carries its own ports,
+/// probes and resources, and shares the pod's network and credential scope.
+#[derive(Debug, Clone)]
+pub struct SidecarSpec {
+    pub name: String,
+    pub image: String,
+    pub command: Vec<String>,
+    pub args: Vec<String>,
+    pub env: Vec<EnvVar>,
+    pub ports: Vec<Port>,
+    pub resources: Value,
+    pub startup_probe: Option<Probe>,
+    pub liveness_probe: Option<Probe>,
+    pub readiness_probe: Option<Probe>,
 }
 
 /// One Service in front of a stateful backend. The headless service must be
@@ -163,6 +239,15 @@ pub struct EnvVar {
     pub name: String,
     pub value: String,
     pub field_path: Option<String>,
+    pub secret_key_ref: Option<SecretKeyRef>,
+}
+
+/// A Secret key reference. The renderer never reads or carries the value;
+/// only the object and key names appear in the delivery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretKeyRef {
+    pub name: String,
+    pub key: String,
 }
 
 /// The minimal input closed set for the stateful slice.
@@ -190,7 +275,15 @@ pub fn render_stateful_backends(input: &StatefulRenderInput) -> Result<Vec<Value
             .sum(),
     );
     for backend in &input.backends {
-        docs.push(stateful_set(input, backend, replicas)?);
+        let backend_replicas = match backend.replicas {
+            Some(0) => bail!(
+                "backend {} asks for zero replicas: that is a missing reading, not a topology",
+                backend.name
+            ),
+            Some(fixed) => fixed.min(HA_TARGET_SERVERS),
+            None => replicas,
+        };
+        docs.push(stateful_set(input, backend, backend_replicas)?);
         for service in &backend.services {
             docs.push(service_object(input, backend, service)?);
         }
@@ -217,7 +310,9 @@ fn stateful_set(
     validate(backend)?;
     let labels = labels(backend);
     let mut pod_spec = Mapping::new();
-    pod_spec.insert(s("containers"), Value::Sequence(vec![container(backend)]));
+    let mut containers = vec![container(backend)];
+    containers.extend(backend.sidecars.iter().map(sidecar_container));
+    pod_spec.insert(s("containers"), Value::Sequence(containers));
     if backend.anti_affinity {
         pod_spec.insert(
             s("affinity"),
@@ -354,9 +449,9 @@ fn container(backend: &BackendSpec) -> Value {
         ("image", s(&backend.image)),
         ("imagePullPolicy", s("IfNotPresent")),
         ("ports", Value::Sequence(ports)),
-        ("startupProbe", probe(&backend.probes.startup)),
-        ("livenessProbe", probe(&backend.probes.liveness)),
-        ("readinessProbe", probe(&backend.probes.readiness)),
+        ("startupProbe", probe_value(&backend.probes.startup)),
+        ("livenessProbe", probe_value(&backend.probes.liveness)),
+        ("readinessProbe", probe_value(&backend.probes.readiness)),
         ("resources", backend.resources.clone()),
         (
             "volumeMounts",
@@ -369,27 +464,7 @@ fn container(backend: &BackendSpec) -> Value {
     if !backend.env.is_empty() {
         container.insert(
             s("env"),
-            Value::Sequence(
-                backend
-                    .env
-                    .iter()
-                    .map(|env| {
-                        let mut entry = mapping_map(vec![("name", s(&env.name))]);
-                        if let Some(field_path) = &env.field_path {
-                            entry.insert(
-                                s("valueFrom"),
-                                mapping(vec![(
-                                    "fieldRef",
-                                    mapping(vec![("fieldPath", s(field_path))]),
-                                )]),
-                            );
-                        } else {
-                            entry.insert(s("value"), s(&env.value));
-                        }
-                        Value::Mapping(entry)
-                    })
-                    .collect(),
-            ),
+            Value::Sequence(backend.env.iter().map(env_value).collect()),
         );
     }
     if !backend.command.is_empty() {
@@ -405,6 +480,79 @@ fn container(backend: &BackendSpec) -> Value {
         );
     }
     Value::Mapping(container)
+}
+
+fn sidecar_container(sidecar: &SidecarSpec) -> Value {
+    let ports = sidecar
+        .ports
+        .iter()
+        .map(|port| {
+            mapping(vec![
+                ("name", s(&port.name)),
+                ("containerPort", Value::Number(port.port.into())),
+                ("protocol", s("TCP")),
+            ])
+        })
+        .collect();
+    let mut container = mapping_map(vec![
+        ("name", s(&sidecar.name)),
+        ("image", s(&sidecar.image)),
+        ("imagePullPolicy", s("IfNotPresent")),
+        ("ports", Value::Sequence(ports)),
+        ("resources", sidecar.resources.clone()),
+    ]);
+    if let Some(probe) = &sidecar.startup_probe {
+        container.insert(s("startupProbe"), probe_value(probe));
+    }
+    if let Some(probe) = &sidecar.liveness_probe {
+        container.insert(s("livenessProbe"), probe_value(probe));
+    }
+    if let Some(probe) = &sidecar.readiness_probe {
+        container.insert(s("readinessProbe"), probe_value(probe));
+    }
+    if !sidecar.env.is_empty() {
+        container.insert(
+            s("env"),
+            Value::Sequence(sidecar.env.iter().map(env_value).collect()),
+        );
+    }
+    if !sidecar.command.is_empty() {
+        container.insert(
+            s("command"),
+            Value::Sequence(sidecar.command.iter().map(s).collect()),
+        );
+    }
+    if !sidecar.args.is_empty() {
+        container.insert(
+            s("args"),
+            Value::Sequence(sidecar.args.iter().map(s).collect()),
+        );
+    }
+    Value::Mapping(container)
+}
+
+fn env_value(env: &EnvVar) -> Value {
+    let mut entry = mapping_map(vec![("name", s(&env.name))]);
+    if let Some(secret) = &env.secret_key_ref {
+        entry.insert(
+            s("valueFrom"),
+            mapping(vec![(
+                "secretKeyRef",
+                mapping(vec![("name", s(&secret.name)), ("key", s(&secret.key))]),
+            )]),
+        );
+    } else if let Some(field_path) = &env.field_path {
+        entry.insert(
+            s("valueFrom"),
+            mapping(vec![(
+                "fieldRef",
+                mapping(vec![("fieldPath", s(field_path))]),
+            )]),
+        );
+    } else {
+        entry.insert(s("value"), s(&env.value));
+    }
+    Value::Mapping(entry)
 }
 
 fn volume_claim_template(backend: &BackendSpec, storage_class: Option<&str>) -> Value {
@@ -427,12 +575,22 @@ fn volume_claim_template(backend: &BackendSpec, storage_class: Option<&str>) -> 
     ])
 }
 
-fn probe(probe: &Probe) -> Value {
-    mapping(vec![
-        (
+fn probe_value(probe: &Probe) -> Value {
+    let action = match &probe.action {
+        ProbeAction::Http { path, port } => (
             "httpGet",
-            mapping(vec![("path", s(&probe.path)), ("port", s(&probe.port))]),
+            mapping(vec![("path", s(path)), ("port", s(port))]),
         ),
+        ProbeAction::Exec { command } => (
+            "exec",
+            mapping(vec![(
+                "command",
+                Value::Sequence(command.iter().map(s).collect()),
+            )]),
+        ),
+    };
+    mapping(vec![
+        action,
         (
             "initialDelaySeconds",
             Value::Number(probe.initial_delay_seconds.into()),
@@ -479,6 +637,14 @@ fn validate(backend: &BackendSpec) -> Result<()> {
     }
     if backend.ports.is_empty() {
         bail!("backend {} has no ports", backend.name);
+    }
+    for sidecar in &backend.sidecars {
+        if sidecar.name.trim().is_empty() || sidecar.image.trim().is_empty() {
+            bail!(
+                "backend {} has a sidecar without name or image",
+                backend.name
+            );
+        }
     }
     if !backend
         .services
@@ -551,6 +717,8 @@ mod tests {
             probes: ProbeSet::http("/healthz", "http"),
             pod_management_policy: "Parallel".into(),
             anti_affinity: true,
+            replicas: None,
+            sidecars: Vec::new(),
             services: vec![
                 BackendService {
                     name: format!("{name}-headless"),
