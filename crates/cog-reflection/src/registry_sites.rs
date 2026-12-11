@@ -496,11 +496,7 @@ fn previous_endpoint_port(config_map: &Value, site: &str) -> Option<u16> {
         .and_then(|port| port.trim_end_matches('/').parse().ok())
 }
 
-fn reusable_endpoint_port(
-    config_map: &Value,
-    site: &str,
-    used: &BTreeSet<u16>,
-) -> Option<u16> {
+fn reusable_endpoint_port(config_map: &Value, site: &str, used: &BTreeSet<u16>) -> Option<u16> {
     previous_endpoint_port(config_map, site).filter(|port| !used.contains(port))
 }
 
