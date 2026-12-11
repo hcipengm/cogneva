@@ -512,6 +512,11 @@ fn k3s_join_install_environment(cn_mirror: bool, env: &str, skip_selinux_rpm: bo
 /// exist before the first start of the service.
 const K3S_CONFIG_PATH: &str = "/etc/rancher/k3s/config.yaml";
 
+/// The mirror file K3s reads at start. Production is under `/etc/rancher`;
+/// the rejoin harness points it at a temporary file so a second join can be
+/// exercised without root and without touching the host's real mirrors.
+const K3S_REGISTRIES_PATH: &str = "/etc/rancher/k3s/registries.yaml";
+
 /// The directory K3s hands the kubelet as its config directory. Kubelet merges
 /// the `.conf` files in it in lexical order, later ones winning, on top of its
 /// own defaults and on top of K3s's generated `00-k3s-defaults.conf`. That is
@@ -788,6 +793,14 @@ fn k3s_config_path() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from(K3S_CONFIG_PATH))
 }
 
+/// The registry mirror file the join refreshes. Production is `/etc/rancher/
+/// k3s/registries.yaml`; the no-op harness points it at a temporary file.
+fn k3s_registries_path() -> PathBuf {
+    std::env::var("COGNEVA_K3S_REGISTRIES_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(K3S_REGISTRIES_PATH))
+}
+
 fn bootstrap_bin_path() -> PathBuf {
     std::env::var("COGNEVA_BOOTSTRAP_BIN_PATH")
         .map(PathBuf::from)
@@ -1044,17 +1057,17 @@ async fn annotate_this_node() {
 }
 
 fn write_registry_mirror(host: &str, endpoint: &str) {
-    const PATH: &str = "/etc/rancher/k3s/registries.yaml";
+    let path = k3s_registries_path();
     // An absent file is the ordinary no-mirrors case (the CN-mirror block above
     // only writes one when that path is in play); any other read error is a fact
     // the operator has to see, not a reason to pretend the file was empty and
     // overwrite whatever it holds.
-    let existing = match std::fs::read_to_string(PATH) {
+    let existing = match std::fs::read_to_string(&path) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
         Err(error) => {
             warn!(
-                path = PATH,
+                path = %path.display(),
                 %error,
                 "registries.yaml 读不出来，未改；镜像仍走原 host"
             );
@@ -1065,7 +1078,7 @@ fn write_registry_mirror(host: &str, endpoint: &str) {
     let Some(mut merged) = cogneva_bootstrap::merge_registry_mirror(&existing, host, endpoint)
     else {
         warn!(
-            path = PATH,
+            path = %path.display(),
             "registries.yaml 读不懂，未改；镜像仍走原 host（不是覆盖一份看不见的清单）"
         );
         return;
@@ -1082,16 +1095,21 @@ fn write_registry_mirror(host: &str, endpoint: &str) {
             cogneva_bootstrap::merge_registry_mirror(&merged, &walker_host, &walker_endpoint)
         else {
             warn!(
-                path = PATH,
+                path = %path.display(),
                 "registries.yaml 读不懂走查边车的 host，未改；镜像仍走原 host"
             );
             return;
         };
         merged = with_walker;
     }
-    match std::fs::write(PATH, merged) {
-        Ok(()) => info!(host, endpoint, "registries.yaml 已指向本站缓存"),
-        Err(error) => warn!(path = PATH, %error, "registries.yaml 写入失败；镜像仍走原 host"),
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    match std::fs::write(&path, merged) {
+        Ok(()) => info!(host, endpoint, path = %path.display(), "registries.yaml 已指向本站缓存"),
+        Err(error) => {
+            warn!(path = %path.display(), %error, "registries.yaml 写入失败；镜像仍走原 host")
+        }
     }
 }
 
@@ -1254,8 +1272,12 @@ async fn join_cluster() -> Result<()> {
     );
 
     if cn_mirror() {
-        std::fs::write("/etc/rancher/k3s/registries.yaml", k3s_registries_yaml())?;
-        info!("已写 docker.io 镜像站配置 → /etc/rancher/k3s/registries.yaml");
+        let registries_path = k3s_registries_path();
+        if let Some(dir) = registries_path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(&registries_path, k3s_registries_yaml())?;
+        info!(path = %registries_path.display(), "已写 docker.io 镜像站配置");
     }
     refresh_registry_mirror(&server, Duration::ZERO).await;
 
