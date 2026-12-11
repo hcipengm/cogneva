@@ -57,6 +57,12 @@ else
     generated="$CHART_DIR/values.resource-governance.$profile.yaml"
     [ -f "$generated" ] && overrides+=(-f "$generated")
 fi
+# 有状态副本数的实测输入。生产由 render-deploy.sh 现场读集群后经这个变量交进来；
+# 没有集群的渲染机与测试显式给（夹具）。两边都不给时 chart 的默认值是"没有读数"，
+# 多站模板会拒绝它——一次渲染因此失败，而不是替它拍一个副本数。
+if [ -n "${COGNEVA_READY_SERVERS:-}" ]; then
+    overrides+=(--set "cluster.readyServers=$COGNEVA_READY_SERVERS")
+fi
 if [ "${COGNEVA_RENDER_SECRETS_CREATE:-0}" = 1 ]; then
     overrides+=(--set secrets.create=true)
 fi
