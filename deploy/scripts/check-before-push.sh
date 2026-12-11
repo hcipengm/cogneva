@@ -776,7 +776,14 @@ lane_executor() {
     esac
 }
 mapfile -t script_tests < <(printf '%s\n' deploy/scripts/tests/*.test.sh .github/scripts/tests/*.test.sh)
+# 空 glob 在这里是**一个字面量**（`deploy/scripts/tests/*.test.sh` 本身），不是空表：
+# 夹具树（before-push.test.sh 的临时树）就是这种形状。把它当文件去 `sed` 会印一行
+# `sed: can't read …` 再把「没有 # lane: 声明」判红，而真正的问题是这一格什么都没读到。
+# 点名「零」而不是让一个字面量冒充一个文件——与 `git ls-files` 空表那一条同一个理由。
+scripts_seen=0
 for t in "${script_tests[@]}"; do
+    [ -f "$t" ] || continue
+    scripts_seen=$((scripts_seen + 1))
     lane="$(lane_of "$t")"
     if [ -z "$lane" ]; then
         echo "RED  ${t} 没有 # lane: 声明；先补头再跑。" >&2
@@ -789,6 +796,11 @@ for t in "${script_tests[@]}"; do
     # 按格记账：改一个测试文件，只有读了它的那几格重判，其余的沿用上一次的判词。
     run_cell_step "${t}" env "${git_locators[@]}" bash "${t}"
 done
+if [ "${scripts_seen}" -eq 0 ]; then
+    echo "RED  deploy/scripts/tests 与 .github/scripts/tests 里一个测试都没读到（glob 未展开）：" >&2
+    echo "     这一格什么都没跑，不是「全绿」——夹具树与写错目录都会长成这个样子" >&2
+    failures=$((failures + 1))
+fi
 
 # 容量登记表：`crates/cogneva/tests/rust_capacity_constants_registry_test.rs` 是**唯一**
 # 会因为「新写了一个 Rust 常量」而红的门，而它只住在 CI 的 Test 里。一夜三次实测
