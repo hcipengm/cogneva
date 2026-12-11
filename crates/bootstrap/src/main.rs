@@ -55,11 +55,13 @@ const REGISTRY_SEED_RETRY_INTERVAL: Duration = Duration::from_secs(10);
 /// ConfigMap read; a cache the controller is just creating appears within one
 /// reconciliation interval.
 // cap: fixed — one retry is one ConfigMap read over the overlay; a tighter loop only repeats the same 404
+// keep: 删掉后同一个 404 被立刻重问，白占一次 overlay 上的 ConfigMap 读；由「一拍一次端点查询」兜住
 const REGISTRY_ENDPOINT_RECHECK_PACE: Duration = Duration::from_secs(10);
 
 /// How long a fresh join waits for its site cache endpoint before leaving
 /// `registries.yaml` as it is (the next idempotent join repairs it).
 // cap: fixed — covers one controller interval plus the endpoint publish round trip
+// keep: 删掉后首台新站会在控制器建好 cache 前就去写镜像地址，留下一个空 endpoint 并要等下一次 join；由「一个控制器周期加发布往返」兜住
 const REGISTRY_ENDPOINT_WAIT: Duration = Duration::from_secs(120);
 
 /// 最佳努力的新版本探测单次上限。
