@@ -40,7 +40,7 @@ use cog_core::{Observable, ShutdownSignal};
 use cog_observability::data_volume::{self, DataVolumeObservable};
 
 /// Port this mode serves on.
-pub const PORT_ENV: &str = "COGNEVA_VOLUME_WALKER_PORT";
+pub const PORT_ENV: &str = cog_core::claim_footprint::WALKER_PORT_ENV;
 
 pub use crate::scraper_endpoint::DEFAULT_PORT;
 
