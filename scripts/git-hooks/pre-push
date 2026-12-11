@@ -21,13 +21,16 @@
 # requirement that day was flat -- every commit, whether a host session wrote it
 # or cogneva landed it, must have passed CI's own criteria on this machine
 # before it reaches the repository -- and the cheap legs above answer only two
-# of CI's nineteen job-steps. So the last leg here runs the repository's own
-# `deploy/scripts/check-before-push.sh` in full: the same `cargo fmt` / `check`
-# / `clippy` / `test --workspace` / version-contract commands CI runs, plus the
-# script jobs. That leg costs tens of minutes on a warm target directory; it is
-# the price of not pushing red, and it is paid once per push rather than once
-# per red CI round (30-40 minutes) with the deployment driver held for the whole
-# round.
+# of CI's nineteen job-steps. The last leg here therefore asks whether these
+# bytes carry a verification stamp from `deploy/scripts/check-before-push.sh`.
+# That script runs the **local lane**: `cargo fmt` / `check` / `clippy` /
+# `test --workspace` / version-contract plus the script cells marked
+# `# lane: local`. The `ci` lane (two Postgres tests) runs in the GitHub Test
+# job, and the `self-hosted` lane is pending an executor; a stamp is therefore
+# 'the local lane is green and the other lanes are named', not 'all CI is green'.
+# Running the local lane costs tens of minutes on a warm target directory; it is
+# paid once per pushed byte set and is reused by the content stamp, rather than
+# once per red CI round with the deployment driver held for the whole round.
 #
 # 2026-11-10: the remote carried eight branch heads besides main, and only one of
 # them (`master`) had content main did not. The others had landed long before and
