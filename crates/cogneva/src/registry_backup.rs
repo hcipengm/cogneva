@@ -91,12 +91,19 @@ async fn run_with_backend(
         }
         Ok(Err(error)) => {
             let _ = abort_tx.try_send(UploadMessage::Abort);
-            let _ = upload.await;
+            // The archive stops because the upload stopped: report the upload's
+            // own error, not the broken pipe it caused. The pipe error says
+            // "the sink went away"; the upload error says why.
+            if let Ok(Err(upload_error)) = upload.await {
+                return Err(upload_error);
+            }
             return Err(error.into());
         }
         Err(error) => {
             let _ = abort_tx.try_send(UploadMessage::Abort);
-            let _ = upload.await;
+            if let Ok(Err(upload_error)) = upload.await {
+                return Err(upload_error);
+            }
             return Err(error.into());
         }
     };
@@ -493,6 +500,77 @@ mod tests {
                 aborted: self.aborted.clone(),
             }))
         }
+    }
+
+    /// When the object store refuses a chunk, the archive build sees the
+    /// channel close as a broken pipe. What the operator needs is the upload's
+    /// reason, not the pipe's — the pipe is the symptom.
+    #[tokio::test]
+    async fn an_upload_failure_is_reported_as_its_own_reason() {
+        struct RefusingWrite;
+        #[async_trait::async_trait]
+        impl cog_core::ObjectWrite for RefusingWrite {
+            async fn write(&mut self, _chunk: &[u8]) -> cog_core::SFResult<()> {
+                Err(cog_core::SFError::Validation(
+                    "the object store refused the chunk".into(),
+                ))
+            }
+            async fn finish(self: Box<Self>) -> cog_core::SFResult<String> {
+                Ok("fake://refused".into())
+            }
+            async fn abort(self: Box<Self>) -> cog_core::SFResult<()> {
+                Ok(())
+            }
+        }
+        struct RefusingObjects;
+        #[async_trait::async_trait]
+        impl cog_core::ObjectBackend for RefusingObjects {
+            async fn put(&self, _key: &str, _data: &[u8]) -> cog_core::SFResult<String> {
+                Ok("fake://refused".into())
+            }
+            async fn get(&self, _key: &str) -> cog_core::SFResult<Option<Vec<u8>>> {
+                Ok(None)
+            }
+            async fn delete(&self, _key: &str) -> cog_core::SFResult<()> {
+                Ok(())
+            }
+            async fn presign_url(&self, _key: &str, _secs: u64) -> cog_core::SFResult<String> {
+                Ok("fake://refused".into())
+            }
+            async fn ensure_ready(&self) -> cog_core::SFResult<()> {
+                Ok(())
+            }
+            async fn exists(&self, _key: &str) -> cog_core::SFResult<bool> {
+                Ok(false)
+            }
+            async fn list(&self, _prefix: Option<&str>) -> cog_core::SFResult<Vec<String>> {
+                Ok(Vec::new())
+            }
+            async fn open_write(
+                &self,
+                _key: &str,
+            ) -> cog_core::SFResult<Box<dyn cog_core::ObjectWrite>> {
+                Ok(Box::new(RefusingWrite))
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!("registry-backup-refused-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("docker/registry/v2")).unwrap();
+        std::fs::write(root.join("docker/registry/v2/marker"), b"x").unwrap();
+        let error = run_with_backend(
+            &root,
+            "cogneva-registry-pvc",
+            "drill",
+            "registry-backups",
+            std::sync::Arc::new(RefusingObjects),
+        )
+        .await
+        .expect_err("the refusing store must fail the backup");
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            error.to_string().contains("refused the chunk"),
+            "the upload's own reason must reach the operator: {error}"
+        );
     }
 
     #[tokio::test]
