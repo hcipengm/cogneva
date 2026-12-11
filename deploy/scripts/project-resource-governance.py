@@ -24,8 +24,10 @@ Pod、PVC 声明了多少——额度必须装得下这些，一个字节也不�
 - 每个 Pod 的占用取 `max(Σ 业务容器, max init 容器)`，与 kubelet 的记账一致。
 - 副本数：Deployment/StatefulSet 取 `spec.replicas`（缺省 1）；DaemonSet 取
   集群节点数；Job/CronJob 取 `parallelism`（缺省 1）。
-- 替换重叠：滚动更新的 Deployment 会同时存在 `maxSurge` 个新 Pod 与旧 Pod，
-  额度必须容得下**最大的一份**（滚动一次只有一个 Deployment 在滚）。
+- 替换重叠：滚动更新的 Deployment 会同时存在 `maxSurge` 个新 Pod 与旧 Pod。
+  额度按**最坏同时滚动**算：主线一次 apply 可以改多个 Deployment，部署器会在
+  上一轮尚未收尾时进入下一轮，所以所有 Deployment 的 surge 之和都要装得下；
+  按「一次只滚一个」算的那一版被 2026-12-11 的滚动顶穿。
 - 声明和之外没有任何余量：向上取整到整数核 / 整 GiB 就是那点余量。
 
 用法
@@ -98,7 +100,16 @@ def pg_from_file(path):
     }
 
 
-def generated_header(nodes, pg=None):
+def generated_header(nodes, pg=None, capacity=None):
+    capacity_lines = ""
+    if capacity is not None:
+        capacity_lines = (
+            f"# capacity-cpu-milli: {capacity['cpu']}\n"
+            f"# capacity-memory-bytes: {capacity['mem']}\n"
+            f"# capacity-slots: {capacity['slots']}\n"
+            "# ↑ 容量律的输入：全集群 allocatable 的 CPU/内存与本渲染集的最坏同时共存容器数。\n"
+            "#   默认 request=limit=均等一份；没有集群的 --check 按这几行重算。\n"
+        )
     pg_lines = ""
     if pg is not None:
         pg_lines = (
@@ -118,6 +129,7 @@ def generated_header(nodes, pg=None):
         "# ↑ 节点数取自渲染时连着的那个集群。没有集群的 --check 按这一行重算，所以它\n"
         "#   与下面那些数同属这份产物：拓扑变了，要在一份连得上目标集群的检出上重渲染。\n"
         + pg_lines
+        + capacity_lines
     )
 
 # 存储额度的余量。它同时受两个约束，而这两个约束要的是同一个方向：
@@ -420,15 +432,17 @@ def project(docs, nodes, default_cpu="500m", default_memory="512Mi", pvc_min="1G
     limits_mem = sum(r["replicas"] * r["limits_mem"] for r in rows)
     requests_cpu = sum(r["replicas"] * r["requests_cpu"] for r in rows)
     requests_mem = sum(r["replicas"] * r["requests_mem"] for r in rows)
-    # 一次滚动只有一个 Deployment 在滚：重叠取**最大的一份**，不是求和。
-    overlap_cpu = max((r["surge"] * r["limits_cpu"] for r in rows), default=0.0)
-    overlap_mem = max((r["surge"] * r["limits_mem"] for r in rows), default=0)
+    # 最坏同时滚动：主线一次 apply 可以改多个 Deployment，部署器也可能在上一轮
+    # 尚未收尾时进入下一轮——所有 Deployment 的 surge 之和都要装得下。按「一次
+    # 只滚一个」取最大值的版本被 2026-12-11 的滚动顶穿（redis 重建被 quota 拒）。
+    overlap_cpu = sum(r["surge"] * r["limits_cpu"] for r in rows)
+    overlap_mem = sum(r["surge"] * r["limits_mem"] for r in rows)
     # 重叠在 requests 这一维同样存在：新 Pod 与旧 Pod 并排站着时，两者的 requests
     # 一起向调度器要位置。只把它算进 limits 会让 requests 的余量恰好为零——那时
     # 额度放得下新 Pod 的 limits，却放不下它自己的 requests，准入拒掉的理由会写在
     # 另一维上，读起来像另一件事。
-    overlap_req_cpu = max((r["surge"] * r["requests_cpu"] for r in rows), default=0.0)
-    overlap_req_mem = max((r["surge"] * r["requests_mem"] for r in rows), default=0)
+    overlap_req_cpu = sum(r["surge"] * r["requests_cpu"] for r in rows)
+    overlap_req_mem = sum(r["surge"] * r["requests_mem"] for r in rows)
 
     job = deployer_job_size(docs)
     pods_at_rest = sum(r["replicas"] for r in rows)
@@ -440,10 +454,10 @@ def project(docs, nodes, default_cpu="500m", default_memory="512Mi", pvc_min="1G
         "limitsMemory": fmt_mem(limits_mem + job["limits_mem"] + overlap_mem),
         "requestsCpu": fmt_cpu(requests_cpu + job["requests_cpu"] + overlap_req_cpu),
         "requestsMemory": fmt_mem(requests_mem + job["requests_mem"] + overlap_req_mem),
-        # Pod 数按两倍常驻算：一次滚动要把新旧两版同时在准入里放一遍，而运维
-        # 临时 Pod 与判据 Job 也在同一个额度下。比例而不是绝对值——它跟着
-        # 工作负载规模走，不跟着某一台机器的规格走。
-        "pods": str(2 * pods_at_rest),
+        # Pod 数按「常驻 + 最坏同时滚动的 surge 之和」算：新旧两版会同时在准入里
+        # 站着，运维临时 Pod 与判据 Job 也在同一个额度下。它跟着工作负载规模走，
+        # 不跟着某一台机器的规格走。
+        "pods": str(pods_at_rest + sum(r["surge"] for r in rows)),
         # 存储的头寸见 STORAGE_HEADROOM：它既是「拒绝一份总量越界的清单」的那点余量，
         # 也要把稳态占比压在上游告警阈值之下——稳态 used 就是这里的 storage。
         "requestsStorage": f"{math.ceil(storage * STORAGE_HEADROOM / (1024**3))}Gi",
@@ -474,7 +488,7 @@ def values_document(p):
     pg_line = ""
     if p.get("_pg"):
         pg_line = f"  postgresMaxConnections: {p['_pg']['max']}\n"
-    return generated_header(p["_nodes"], p.get("_pg")) + (
+    return generated_header(p["_nodes"], p.get("_pg"), p.get("_capacity")) + (
         "resourceGovernance:\n"
         "  quota:\n"
         f'    requestsCpu: "{p["requestsCpu"]}"\n'
@@ -492,6 +506,12 @@ def values_document(p):
         f'    limitsCpu: "{p["_runtime_cpu"]}"\n'
         f"    limitsMemory: {p['_runtime_mem']}\n"
         "  limitRange:\n"
+        # 容量律给的四格：默认 request=limit=均等一份。它们不是 values 的输入，
+        # 是这份渲染集与目标集群的函数；首部记着分子与分母，离线可重算。
+        f'    defaultCpu: "{p["_default_cpu"]}"\n'
+        f"    defaultMemory: {p['_default_mem']}\n"
+        f'    defaultRequestCpu: "{p["_default_request_cpu"]}"\n'
+        f"    defaultRequestMemory: {p['_default_request_mem']}\n"
         f'    maxCpu: "{p["maxCpu"]}"\n'
         f"    maxMemory: {p['maxMemory']}\n"
         f"    pvcMaxStorage: {p['pvcMaxStorage']}\n"
@@ -604,6 +624,106 @@ def live_nodes():
     return len(items)
 
 
+def live_capacity():
+    """目标集群每节点的 allocatable 之和（millicores, bytes）。
+
+    容量是环境事实，不是参数：渲染宿主连得上集群时现读，读不到就拒绝出产物，
+    不用一份写死的规格顶上（量不到 ≠ 猜一个）。
+    """
+    kubectl = shlex.split(os.environ.get("COGNEVA_KUBECTL", "sudo -n k3s kubectl"))
+    try:
+        out = subprocess.run(
+            kubectl + ["get", "nodes", "-o", "json"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        items = (json.loads(out.stdout) or {}).get("items") or []
+    except (OSError, subprocess.CalledProcessError, json.JSONDecodeError) as exc:
+        refuse(
+            f"读不到 live cluster 的容量（COGNEVA_KUBECTL={' '.join(kubectl)}）："
+            "容量律默认值来自节点 allocatable，量不到就不出产物；没有集群时用 "
+            "--capacity-from <生成文件> 按首部重算，或 --capacity-cpu-milli/"
+            "--capacity-memory-bytes 显式给。不猜一个规格。原始错误：" + str(exc)
+        )
+    cpu_milli = 0
+    mem_bytes_total = 0
+    for item in items:
+        alloc = ((item.get("status") or {}).get("allocatable")) or {}
+        cpu_milli += int(cpu_cores(alloc.get("cpu")) * 1000)
+        mem_bytes_total += mem_bytes(alloc.get("memory"))
+    if cpu_milli <= 0 or mem_bytes_total <= 0:
+        refuse("live cluster 的 allocatable 报 0：容量律没有分子，不出产物")
+    return cpu_milli, mem_bytes_total
+
+
+def capacity_from_file(path):
+    """生成文件首部的容量行，离线 --check 按它重算。"""
+    values = {}
+    try:
+        with open(path) as handle:
+            for line in handle:
+                if not line.startswith("# capacity-"):
+                    continue
+                key, _, value = line[2:].partition(": ")
+                values[key.strip()] = int(value.strip())
+    except (OSError, ValueError):
+        return None
+    cpu = values.get("capacity-cpu-milli")
+    mem = values.get("capacity-memory-bytes")
+    if cpu is None or mem is None:
+        return None
+    return cpu, mem
+
+
+def pod_slots(docs, nodes):
+    """一个节点上可能同时存在的容器数（容量律的分母）。
+
+    每个 Pod 的槽位取 max(业务容器数, init 容器数)：init 串行跑在业务容器之前，
+    不会与它们同时占位置。并发份数按最坏同时滚动算（副本 + maxSurge，DaemonSet
+    按节点数），与 quota 同一口径。
+    """
+    slots = 0
+    for doc in docs:
+        kind = doc.get("kind")
+        if kind not in ("Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob"):
+            continue
+        spec = doc.get("spec") or {}
+        if kind in ("Deployment", "StatefulSet"):
+            replicas = spec.get("replicas")
+        elif kind == "DaemonSet":
+            replicas = nodes
+        elif kind == "Job":
+            replicas = spec.get("parallelism")
+        else:  # CronJob
+            job_spec = ((spec.get("jobTemplate") or {}).get("spec")) or {}
+            replicas = job_spec.get("parallelism")
+        # HPA 管副本时模板故意不写 `replicas`（渲染成 `replicas:` 空值）：结构下限
+        # 仍是 1，容量律的分母按 1 算，与调度前的真实形态一致。
+        if replicas is None:
+            replicas = 1
+        pod = ((spec.get("template") or {}).get("spec")) or {}
+        if kind == "CronJob":
+            pod = (((job_spec.get("template") or {}).get("spec")) or {})
+        containers = len(pod.get("containers") or [])
+        inits = len(pod.get("initContainers") or [])
+        per_pod = max(containers, inits, 1)
+        slots += (replicas + surge_extra(doc, replicas)) * per_pod
+    return slots
+
+
+def capacity_defaults(cpu_milli, mem_bytes_total, slots):
+    """等分容量律：每个容器拿 allocatable 的均等一份，Guaranteed。
+
+    分母是上面算出的槽位数；floor 到 1m / 1Mi，保证所有容器的和不超过机器。
+    """
+    if slots <= 0:
+        refuse("渲染集里没有可共存的容器，容量律的分母是 0：这份清单算不出默认值")
+    cpu_share = max(1, int(cpu_milli // slots))
+    mem_share_mib = max(1, int(mem_bytes_total // slots // (1024**2)))
+    return f"{cpu_share}m", f"{mem_share_mib}Mi"
+
+
 def resolve_nodes(explicit, from_file):
     """`--nodes` > `--nodes-from` > `COGNEVA_NODES` > live cluster。
 
@@ -671,6 +791,11 @@ def main():
     )
     ap.add_argument("--write-values")
     ap.add_argument("--write-quota")
+    ap.add_argument("--capacity-cpu-milli", type=int, help="容量律分子：全集群 allocatable 的 CPU（millicores）")
+    ap.add_argument("--capacity-memory-bytes", type=int, help="容量律分子：全集群 allocatable 的内存（bytes）")
+    ap.add_argument(
+        "--capacity-from", help="从这份生成文件首部的 capacity-* 行重算（离线 --check 用）"
+    )
     ap.add_argument("--default-cpu")
     ap.add_argument("--default-memory")
     ap.add_argument("--default-request-cpu")
@@ -689,12 +814,35 @@ def main():
 
     declared = governance_inputs(args.values, args.profile)
     nodes = resolve_nodes(args.nodes, args.nodes_from)
-    for name in ("default_cpu", "default_memory", "default_request_cpu",
-                 "default_request_memory", "min_cpu", "min_memory", "pvc_min"):
-        if getattr(args, name) is None:
-            setattr(args, name, declared[name])
 
     docs = render_docs(args.rendered)
+    # 容量律默认值：分子是目标集群的 allocatable，分母是本渲染集的共存槽位。
+    # 输入只认三种：显式给（CI 夹具）、生成文件首部（离线）、live cluster。
+    capacity = None
+    if args.capacity_from:
+        capacity = capacity_from_file(args.capacity_from)
+        if capacity is None:
+            refuse(
+                f"{args.capacity_from} 首部没有 capacity-* 读数；量不到不是给一个默认值"
+            )
+    elif args.capacity_cpu_milli is not None or args.capacity_memory_bytes is not None:
+        if args.capacity_cpu_milli is None or args.capacity_memory_bytes is None:
+            refuse("容量律缺输入：--capacity-cpu-milli 与 --capacity-memory-bytes 要一起给")
+        capacity = (args.capacity_cpu_milli, args.capacity_memory_bytes)
+    else:
+        capacity = live_capacity()
+    slots = pod_slots(docs, nodes)
+    derived_cpu, derived_mem = capacity_defaults(capacity[0], capacity[1], slots)
+
+    for name in ("min_cpu", "min_memory", "pvc_min"):
+        if getattr(args, name) is None:
+            setattr(args, name, declared[name])
+    # 这四个不再从 values 读：容量律是唯一来源。显式 flag 只给夹具。
+    args.default_cpu = args.default_cpu or derived_cpu
+    args.default_memory = args.default_memory or derived_mem
+    args.default_request_cpu = args.default_request_cpu or derived_cpu
+    args.default_request_memory = args.default_request_memory or derived_mem
+
     p = project(
         docs,
         nodes,
@@ -707,6 +855,7 @@ def main():
             "_nodes": nodes,
             "_runtime_cpu": fmt_cpu(0),
             "_runtime_mem": fmt_mem(0),
+            "_capacity": {"cpu": capacity[0], "mem": capacity[1], "slots": slots},
             "_default_cpu": args.default_cpu,
             "_default_mem": args.default_memory,
             "_default_request_cpu": args.default_request_cpu,

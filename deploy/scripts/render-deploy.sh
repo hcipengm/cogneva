@@ -234,7 +234,10 @@ if [ "$mode" = out ]; then
     # 已提交的投影首部——那份是离线复算的标定，不是这台集群的拓扑。用错来源
     # 的后果是额度：4 节点集群按 1 节点铺 DaemonSet 的额度去切，滚动时新 Pod
     # 会被准入拒掉，理由写成别的维度的越界。
-    nodes_args=(--nodes-from "$(generated_values "$p")")
+    nodes_args=(
+      --nodes-from "$(generated_values "$p")"
+      --capacity-from "$(generated_values "$p")"
+    )
     if live_nodes="$(kubectl get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')"; then
       if [ -n "$live_nodes" ] && [ "$live_nodes" -ge 1 ] 2>/dev/null; then
         nodes_args=(--nodes "$live_nodes")
