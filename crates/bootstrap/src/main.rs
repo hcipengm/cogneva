@@ -6679,6 +6679,19 @@ mod ingress_preflight_tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The other side of the same rule: a host with no overlay peers is a
+    /// genuinely blank first node and must still become the server. Without
+    /// this assertion, a change that always treats a failed probe as a
+    /// candidate would make a new site unable to bootstrap itself.
+    #[tokio::test]
+    async fn a_peerless_host_still_greenfields() {
+        let result = on_discovery_error(anyhow::anyhow!("no peers"), false).await;
+        assert!(
+            !result.expect("greenfield decision"),
+            "a peerless host must run the install path"
+        );
+    }
+
     /// A server must not add itself as an agent even if a stale join unit or an
     /// operator invokes `join` directly: the guard runs before discovery and
     /// before any config write.
