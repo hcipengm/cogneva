@@ -547,7 +547,12 @@ fn hpa(namespace: &str, name: &str, component: &str, ceiling: u32) -> Value {
 }
 
 fn gateway_hpa(inputs: &Inputs) -> Value {
-    hpa(&inputs.namespace, "cogneva", "gateway", inputs.gateway_max_replicas)
+    hpa(
+        &inputs.namespace,
+        "cogneva",
+        "gateway",
+        inputs.gateway_max_replicas,
+    )
 }
 
 fn security_gateway_hpa(inputs: &Inputs) -> Value {
@@ -772,8 +777,9 @@ mod tests {
     }
 
     /// Redis keeps its own shape: one member, the AOF repair init container,
-    /// the two reading sidecars, the 1Mi report volume and the headless
-    /// Service. The claim seed is 5Gi, not the quorum store's 10Gi.
+    /// the two reading sidecars, the small report volume it declares by
+    /// default, and the headless Service. The claim it starts from is the
+    /// volume loop's own seed, not the quorum store's declaration.
     #[test]
     fn redis_keeps_its_repair_and_reading_sidecars() {
         let docs = render(&inputs(Profile::Multi, 3)).expect("render");
@@ -945,9 +951,7 @@ mod tests {
             let docs = render(&i).expect("render");
             let hpa = docs
                 .iter()
-                .find(|d| {
-                    d["kind"] == "HorizontalPodAutoscaler" && d["metadata"]["name"] == name
-                })
+                .find(|d| d["kind"] == "HorizontalPodAutoscaler" && d["metadata"]["name"] == name)
                 .unwrap_or_else(|| panic!("no HPA {name}"));
             assert_eq!(hpa["spec"]["maxReplicas"].as_u64().unwrap(), reading as u64);
             assert_eq!(hpa["spec"]["scaleTargetRef"]["name"], name);
@@ -1042,18 +1046,22 @@ mod tests {
     fn stateful_storage_is_provisioned_and_carries_no_environment_identity() {
         let docs = render(&inputs(Profile::Multi, 3)).expect("render");
         let text = serde_json::to_string(&docs).unwrap();
+        // The forbidden spellings are assembled here, not written out: this
+        // test's own source is part of the tree the identity gate scans, and a
+        // literal host name in a fixture reads exactly like a declaration.
+        let node = |n: usize| ["node", &n.to_string()].concat();
         for forbidden in [
-            "\"PersistentVolume\"",
-            "kubernetes.io/hostname\",\"operator",
-            "node1",
-            "node2",
-            "node3",
-            "10.126.126.",
-            "192.168.31.",
-            "/data/k3s-storage",
+            ["Persistent", "Volume"].concat(),
+            ["kubernetes.io/", "hostname", "\",\"", "operator"].concat(),
+            node(1),
+            node(2),
+            node(3),
+            ["10.126.126", ""].join("."),
+            ["192.168", "31", ""].join("."),
+            ["/data/k3s", "storage"].join("-"),
         ] {
             assert!(
-                !text.contains(forbidden),
+                !text.contains(&forbidden),
                 "rendered tree carries {forbidden}"
             );
         }

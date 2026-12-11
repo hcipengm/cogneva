@@ -22,6 +22,8 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 gate_rel="deploy/scripts/render-deploy.sh"
+# 没有集群的渲染机：有状态副本数用夹具（A44 的实测输入），不是猜一个 1。
+export COGNEVA_READY_SERVERS="${COGNEVA_READY_SERVERS:-3}"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 for bin in helm python3; do

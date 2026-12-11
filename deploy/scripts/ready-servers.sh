@@ -63,7 +63,10 @@ case "$mode" in
         if [ -n "$from_file" ]; then
             count_ready_servers < "$from_file"
         elif command -v kubectl >/dev/null 2>&1; then
-            kubectl get nodes -o json 2>/dev/null | count_ready_servers
+            # `|| true` 不是给 kubectl 擦屁股：`pipefail` 下读不到集群时整条
+            # 管道的退出码会变成 1，而本脚本承诺「读失败打印 0 并正常退出」。
+            # 少了它，调用方的 `set -e` 会把一次 API 抖动读成渲染崩溃。
+            { kubectl get nodes -o json 2>/dev/null || true; } | count_ready_servers
         else
             echo 0
         fi
