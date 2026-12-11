@@ -126,15 +126,6 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Lane ci tests (Postgres service)
-        env:
-          COGNEVA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
-        run: |
-          command -v psql >/dev/null || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
-          for t in $(grep -l '^# lane: ci' deploy/scripts/tests/*.test.sh .github/scripts/tests/*.test.sh); do
-            echo "== ${t}"
-            bash "${t}"
-          done
       - name: Install protoc
         run: |
           # apt on a hosted runner reaches an Azure mirror that intermittently
@@ -968,6 +959,15 @@ jobs:
       #
       # 这一步连真库。没有这个 `if:` 时，前面任何一处无关的红都会把它跳掉，而
       # 「跳过」在 job 摘要上与「通过」同形——库里那条链断没断，读的人看不出来。
+      - name: Lane ci tests (Postgres service)
+        env:
+          COGNEVA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
+        run: |
+          command -v psql >/dev/null || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
+          for t in $(grep -l '^# lane: ci' deploy/scripts/tests/*.test.sh .github/scripts/tests/*.test.sh); do
+            echo "== ${t}"
+            bash "${t}"
+          done
       - name: Entry scripts
         if: ${{ !cancelled() }}
         env:

@@ -35,10 +35,16 @@ while IFS= read -r t; do
             esac
             ;;
         ci)
-            case "$deps" in
-                postgres,migrations) ;;
-                *) echo "FAIL $t: ci deps=$deps (only postgres,migrations)" >&2; fail=1 ;;
-            esac
+            # GitHub runners provide these; the entry-scripts job installs them.
+            bad=""
+            IFS=',' read -ra parts <<<"$deps"
+            for d in "${parts[@]}"; do
+                case "$d" in
+                    postgres|migrations|promtool|pyyaml|helm|static) ;;
+                    *) bad="$d" ;;
+                esac
+            done
+            [ -z "$bad" ] || { echo "FAIL $t: ci deps=$deps (unknown '$bad')" >&2; fail=1; }
             ;;
         self-hosted)
             grep -q '^# lane-status: pending-executor' "$t" \
