@@ -88,7 +88,7 @@ esac
 cat >"${work}/kubectl-three" <<'SH'
 #!/usr/bin/env bash
 # 假 kubectl：只回答 `get nodes -o json` 的那一问。
-printf '{"items":[{"status":{"allocatable":{"cpu":"24","memory":"124Gi"}}},{"status":{"allocatable":{"cpu":"24","memory":"124Gi"}}},{"status":{"allocatable":{"cpu":"24","memory":"124Gi"}}}]}\n'
+printf '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"24","memory":"124Gi"}}},{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"24","memory":"124Gi"}}},{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"24","memory":"124Gi"}}}]}\n'
 SH
 chmod +x "${work}/kubectl-three"
 
