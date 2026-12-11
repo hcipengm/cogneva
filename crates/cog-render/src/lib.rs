@@ -27,6 +27,7 @@ use std::fmt;
 
 pub mod export;
 pub mod stateful;
+pub mod web_search;
 
 /// The HA ceiling for stateful members. A fixed bound, not an autoscaler: a
 /// replica change on a quorum store is a topology change (join a member, move
@@ -467,6 +468,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
         .collect::<Result<_, _>>()?;
     out.extend(registry_writer(inputs));
     out.push(gateway_hpa(inputs));
+    out.extend(web_search::render(inputs));
     Ok(out)
 }
 
