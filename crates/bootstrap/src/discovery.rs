@@ -4,7 +4,6 @@
 //! 所以按固定的阶梯找，前一级不通才走下一级：
 //!
 //! 1. 显式 `COGNEVA_JOIN_SERVER`（兼容旧调用，优先级最高）；
-//! 2. 本机已有的 `/etc/rancher/k3s/config.yaml`（已经加入过，重启后仍认原 server）；
 //! 3. LAN 广播：向本网段问一句，站内成员（admitter）答 server 地址；
 //! 4. easytier peer 名单：本机已是 overlay peer，`easytier-cli peer list` 给出
 //!    各站主机的短名（`host-a`…），按魔法 DNS 的 search domain 解析成 overlay 地址；
@@ -79,7 +78,6 @@ pub const DISCOVERY_REQUEST: &[u8] = b"COGNEVA-DISCOVER/1\n";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Explicit,
-    ExistingConfig,
     LanBroadcast,
     OverlayPeers,
     MagicDns,
@@ -90,7 +88,6 @@ impl Source {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Explicit => JOIN_SERVER_ENV,
-            Self::ExistingConfig => "本机已有 k3s 配置",
             Self::LanBroadcast => "LAN 广播",
             Self::OverlayPeers => "easytier peer 名单",
             Self::MagicDns => "easytier 魔法 DNS",
@@ -139,26 +136,9 @@ pub fn normalize_server(raw: &str) -> Option<String> {
     })
 }
 
-/// 从已有的 K3s 配置里读 `server:`。
-///
-/// 支持 installer 写出的双引号形式，也接受手写的裸值与单引号形式；
-/// 读不出来时返回 `None`，让阶梯继续往下走。
-pub fn server_from_config(text: &str) -> Option<String> {
-    for line in text.lines() {
-        let line = line.trim();
-        let Some(rest) = line.strip_prefix("server:") else {
-            continue;
-        };
-        let value = rest.trim().trim_matches('"').trim_matches('\'');
-        return normalize_server(value);
-    }
-    None
-}
-
 /// 按阶梯生成候选，同级内去重（同一个 server 被两级同时给出时只留先出现的那条）。
 pub fn candidates(
     explicit: Option<&str>,
-    existing_config: Option<&str>,
     lan: Option<&str>,
     magic_dns: Option<&str>,
     rendezvous: Option<&str>,
@@ -166,7 +146,6 @@ pub fn candidates(
     let mut out: Vec<Candidate> = Vec::new();
     for (raw, source) in [
         (explicit, Source::Explicit),
-        (existing_config, Source::ExistingConfig),
         (lan, Source::LanBroadcast),
         (magic_dns, Source::MagicDns),
         (rendezvous, Source::Rendezvous),
@@ -345,12 +324,12 @@ async fn rendezvous_ask(url: &str) -> Option<String> {
     parse_rendezvous_response(&bytes)
 }
 
-/// 已入群且 agent 活着：join 应该原地跳过，不重写 config。
+/// 已入群且 agent 活着：join 应该原地跳过。
 ///
-/// 判据是“同一 server”＋“agent active”两件事；只看其中一件会把一个指向旧
-/// server 的 active agent 当成已完成，或者把一个已停止的 agent 当成不需要写。
-pub fn join_already_done(existing_config: Option<&str>, server: &str, agent_active: bool) -> bool {
-    agent_active && existing_config.and_then(server_from_config).as_deref() == Some(server)
+/// 成员身份来自集群自身（node 列表里有这台机器）＋ agent active；不读本机
+/// 配置文件。文件是 k3s 的写入端，不是发现或判定的来源。
+pub fn join_already_done(agent_active: bool, node_in_cluster: bool) -> bool {
+    agent_active && node_in_cluster
 }
 
 /// 无参数启动时该装新集群还是加入已发现的集群。
@@ -367,15 +346,9 @@ pub fn should_join(local_server_active: bool, discovered: bool) -> bool {
 /// 足够时，不发多余的网络请求。
 pub async fn discover_server() -> Result<Candidate> {
     let explicit = std::env::var(JOIN_SERVER_ENV).ok();
-    let existing = std::fs::read_to_string("/etc/rancher/k3s/config.yaml").ok();
-    let existing = existing.as_deref().and_then(server_from_config);
-
     let mut tried: Vec<String> = Vec::new();
 
-    for (raw, source) in [
-        (explicit.as_deref(), Source::Explicit),
-        (existing.as_deref(), Source::ExistingConfig),
-    ] {
+    for (raw, source) in [(explicit.as_deref(), Source::Explicit)] {
         let Some(server) = raw.and_then(normalize_server) else {
             continue;
         };
@@ -853,17 +826,11 @@ mod tests {
 
     #[test]
     fn a_live_agent_on_the_same_server_is_left_alone() {
-        let cfg = "server: \"https://10.0.0.1:6443\"\n";
-        assert!(join_already_done(Some(cfg), "https://10.0.0.1:6443", true));
-        // Different server: the running agent is not the one we would join.
-        assert!(!join_already_done(Some(cfg), "https://10.0.0.2:6443", true));
-        // Same server but the agent is stopped: join still has work to do.
-        assert!(!join_already_done(
-            Some(cfg),
-            "https://10.0.0.1:6443",
-            false
-        ));
-        assert!(!join_already_done(None, "https://10.0.0.1:6443", true));
+        assert!(join_already_done(true, true));
+        // The agent runs but the cluster does not list this machine: join.
+        assert!(!join_already_done(true, false));
+        // The machine is a node but its agent is stopped: join has work to do.
+        assert!(!join_already_done(false, true));
     }
 
     #[test]
@@ -894,25 +861,10 @@ mod tests {
     }
 
     #[test]
-    fn the_config_written_by_the_installer_is_read_back() {
-        let text = "server: \"https://198.51.100.1:6443\"\ntoken: \"K10\"\n";
-        assert_eq!(
-            server_from_config(text),
-            Some("https://198.51.100.1:6443".into())
-        );
-        assert_eq!(
-            server_from_config("server: 192.0.2.34\n"),
-            Some("https://192.0.2.34:6443".into())
-        );
-        assert_eq!(server_from_config("token: x\n"), None);
-    }
-
-    #[test]
     fn the_ladder_keeps_priority_order_and_drops_duplicates() {
         let got = candidates(
             Some("https://a:6443"),
             Some("https://b:6443"),
-            Some("https://a:6443/"),
             Some(MAGIC_DNS_HOST),
             Some("https://c:6443"),
         );
@@ -927,14 +879,14 @@ mod tests {
             ]
         );
         assert_eq!(got[0].source, Source::Explicit);
-        assert_eq!(got[1].source, Source::ExistingConfig);
+        assert_eq!(got[1].source, Source::LanBroadcast);
         assert_eq!(got[2].source, Source::MagicDns);
         assert_eq!(got[3].source, Source::Rendezvous);
     }
 
     #[test]
     fn an_empty_source_is_skipped_not_rendered_as_a_server() {
-        let got = candidates(None, Some(""), None, None, None);
+        let got = candidates(None, Some(""), None, None);
         assert!(got.is_empty());
     }
 
