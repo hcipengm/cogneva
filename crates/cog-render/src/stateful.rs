@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 ///
 /// cap: fixed — the HA target is a quorum of 2f+1 with f=1, so it is the
 /// number of servers a stateful member set may use, not a capacity dial.
+// cap: fixed — the HA target is the product's quorum arithmetic, not a capacity dial.
 pub const HA_TARGET_SERVERS: usize = 3;
 
 /// One published reading: how many `cogneva.site=server` nodes are Ready.

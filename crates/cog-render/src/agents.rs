@@ -10,6 +10,7 @@ use crate::Inputs;
 use serde_json::{json, Value};
 
 const BINARY: &str = "/opt/cogneva/cogneva";
+// cap: fixed — the per-node readers' metrics port is the same address every dashboard and scraper names.
 const AGENT_PORT: u16 = 9100;
 const TIMEZONE: &str = "Asia/Shanghai";
 const LOKI_ENDPOINT: &str = "http://loki.monitoring.svc.cluster.local:3100";
@@ -27,7 +28,9 @@ const PODMAN_MOUNT: &str = "/host/podman";
 const BUILDAH_ROOT: &str = "/var/lib/cogneva-buildah";
 const BUILDAH_MOUNT: &str = "/host/buildah";
 
+// cap: fixed — the claim walk is a periodic reading; five minutes is the declared cadence, not a measured optimum.
 const CLAIM_SCAN_INTERVAL_SECS: u32 = 300;
+// cap: fixed — the image scan is slower than the claim walk; fifteen minutes keeps the reading fresh without waking every node constantly.
 const IMAGE_SCAN_INTERVAL_SECS: u32 = 900;
 
 /// Render every per-node reader. They intentionally have no replica count:

@@ -9,12 +9,14 @@ use crate::stateful;
 use crate::Inputs;
 
 const REDIS_IMAGE: &str = "redis:7-alpine";
+// cap: fixed — Redis's protocol port, the address its Service and clients share.
 const REDIS_PORT: u16 = 6379;
 const REDIS_STORAGE: &str = "5Gi";
 const REDIS_PASSWORD_KEY: &str = "redis-password";
 const SECRET_NAME: &str = "cogneva-secrets";
 const AOF_REPORT_VOLUME: &str = "aof-report";
 const AOF_REPORT_PATH: &str = "/report";
+// cap: fixed — the sidecar's metrics port; the Service and scrape job name the same address.
 const AOF_METRICS_PORT: u16 = 9100;
 const AOF_EXPORTER_IMAGE: &str = "quay.io/prometheus/node-exporter:v1.12.1-distroless";
 

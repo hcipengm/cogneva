@@ -271,6 +271,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::ExecuteChange => cog_reflection::change_execution::run_execute_change_cli().await,
         // 数据面备份与恢复：CronJob 每日打包，换机/重装由一次性恢复 Job 消费。
         Command::Backup => cogneva::backup::run_backup_from_env().await,
+        // writer 站的 registry 卷在 writer 节点上是 local-path RWO，现有备份
+        // CronJob 在进化 Pod 的节点上挂不到它；这一条在 writer 本节点的 Job 里
+        // 把整棵 content-addressed store 流式写进同一节点的对象存储。
+        Command::RegistryBackup => cogneva::registry_backup::run_from_env().await,
         Command::Restore => cogneva::backup::run_restore_from_env().await,
         // 恢复演练：把最新一个包装进一个跑完迁移的空库，逐表对数、把账行与源库
         // 逐格比，然后删库。跑在独立的 CronJob 里，所以源库哪怕连不上也不影响
@@ -363,6 +367,7 @@ const STANDALONE_LOG_SERVICES: &[(Command, &str)] = &[
     (Command::RenderManifests, "cogneva-render-manifests"),
     (Command::ExecuteChange, "cogneva-execute-change"),
     (Command::Backup, "cogneva-backup"),
+    (Command::RegistryBackup, "cogneva-registry-backup"),
     (Command::Restore, "cogneva-restore"),
     (Command::BackupDrill, "cogneva-backup-drill"),
 ];

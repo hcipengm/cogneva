@@ -14,9 +14,11 @@ use sha2::{Digest, Sha256};
 /// The pinned upstream image. A version bump is a code change with a test.
 const SEARXNG_IMAGE: &str = "docker.io/searxng/searxng:2026.9.8-3fdc6d753";
 /// The address the base URL, container port, Service and egress rule share.
+// cap: fixed — the search backend's HTTP port, shared by its Service and probes.
 const SEARXNG_PORT: u16 = 8080;
 /// The uid/gid the image's `searxng` user has; `runAsNonRoot` needs a real
 /// landing point, not just the flag.
+// cap: fixed — the uid the pinned image's searxng user has; the pod must land on it.
 const SEARXNG_UID: u32 = 977;
 const SETTINGS_NAME: &str = "searxng-settings";
 const SETTINGS_PATH: &str = "/etc/searxng/settings.yml";
