@@ -24,6 +24,7 @@ pub mod judge;
 pub mod long_run;
 pub mod metric;
 pub mod plugin;
+pub mod queue_case;
 pub mod report;
 pub mod rig;
 pub mod runner;
@@ -66,6 +67,7 @@ pub use long_run::{
     StabilityReport,
 };
 pub use metric::{EvalMetric, EvalResult, MetricValue, StepRecord};
+pub use queue_case::{CaseError, Isolation, QueuedCase, Route, WorkspaceRef};
 pub use report::{DimensionSummary, EvalReport, MetricAggregate, PerCaseResult, ReportFormat};
 pub use rig::{Cell, CellStat, Checkpoint, Rig, RunConfig, SeedScore, Table, DATA_ROOT_ENV};
 pub use runner::{in_flight_cases, EvalRunner, InFlightCase, RunnerConfig};
