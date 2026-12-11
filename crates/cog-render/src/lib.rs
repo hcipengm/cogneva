@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub mod export;
 pub mod stateful;
 
 /// The HA ceiling for stateful members. A fixed bound, not an autoscaler: a
@@ -80,6 +81,8 @@ pub enum RenderError {
     /// The typed backend shape rejected an input (a service without a port,
     /// a missing headless service, and so on).
     Stateful(String),
+    /// The export face could not serialise the object set.
+    Export(String),
 }
 
 impl fmt::Display for RenderError {
@@ -89,6 +92,7 @@ impl fmt::Display for RenderError {
                 write!(f, "multi-site delivery has no measured ready servers")
             }
             Self::Stateful(reason) => write!(f, "stateful shape rejected: {reason}"),
+            Self::Export(reason) => write!(f, "export rejected: {reason}"),
         }
     }
 }
@@ -681,7 +685,10 @@ mod tests {
         assert_eq!(walker["image"], "localhost:30500/cogneva:main-rev42");
         let pvc = docs
             .iter()
-            .find(|d| d["kind"] == "PersistentVolumeClaim" && d["metadata"]["name"] == "cogneva-registry-pvc")
+            .find(|d| {
+                d["kind"] == "PersistentVolumeClaim"
+                    && d["metadata"]["name"] == "cogneva-registry-pvc"
+            })
             .expect("no registry claim");
         assert!(pvc["spec"].get("storageClassName").is_none());
         let service = docs
@@ -709,7 +716,10 @@ mod tests {
         assert_eq!(parsed.len(), docs.len());
         for (parsed, rendered) in parsed.iter().zip(docs.iter()) {
             assert_eq!(parsed["kind"], rendered["kind"]);
-            assert_eq!(parsed["metadata"]["namespace"], rendered["metadata"]["namespace"]);
+            assert_eq!(
+                parsed["metadata"]["namespace"],
+                rendered["metadata"]["namespace"]
+            );
         }
     }
 
