@@ -3559,7 +3559,7 @@ impl RolloutExecutor {
     /// 缺了它，一条清理失败就会把发布永久卡死，而那正是这条路径要修的那种故障。
     async fn apply_manifest_file(&self, path: &str) -> SFResult<String> {
         // `--validate=ignore`：客户端校验要先下载 `/openapi/v2`（本集群实测
-        // 3.17 MB），带着 32 秒的客户端死线；滚动 Job 可能落在 worker 站，那份
+        // 3.17 MB，实测 2026-12-11），带着 32 秒的客户端死线；滚动 Job 可能落在 worker 站，那份
         // 文档穿过站间隧道要一分钟以上，于是 apply 在交出正文之前就死在
         // `context deadline exceeded` 上。服务端 apply 仍由 apiserver 按同一份
         // schema 校验，客户端这一份只是把错误提前。
