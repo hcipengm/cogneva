@@ -1,0 +1,132 @@
+//! The export face is what the delivery engine consumes.
+//!
+//! `cogneva::render::export` proves the object set in-process; this gate runs the
+//! real binary because the process can still write a log line to stdout or
+//! ignore `--out` while the library test passes. It also proves the reading
+//! reaches the chart: ready 2 -> replicas 2, ready 3 -> replicas 3.
+
+use serde::Deserialize;
+use serde_yaml::Value;
+use std::process::Command;
+
+fn export(ready_servers: &str) -> (tempfile::TempDir, std::process::Output) {
+    let dir = tempfile::tempdir().expect("a temporary chart directory");
+    let output = Command::new(env!("CARGO_BIN_EXE_cogneva"))
+        .args(["render-manifests", "--format=helm-chart", "--out"])
+        .arg(dir.path())
+        .env("COGNEVA_PROFILE", "multi")
+        .env("COGNEVA_READY_SERVERS", ready_servers)
+        .env("COGNEVA_IMAGE", "registry.example.invalid/cogneva:test")
+        .env("COGNEVA_LOG_LEVEL", "debug")
+        .env_remove("COGNEVA_LOKI_ENDPOINT")
+        .env_remove("RUST_LOG")
+        .output()
+        .expect("run `cogneva render-manifests --format=helm-chart`");
+    (dir, output)
+}
+
+fn chart_manifest(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("templates/manifests.yaml"))
+        .expect("the generated chart carries templates/manifests.yaml")
+}
+
+fn documents(manifest: &str) -> Vec<Value> {
+    serde_yaml::Deserializer::from_str(manifest)
+        .map(|document| Value::deserialize(document).expect("every chart document is YAML"))
+        .collect()
+}
+
+fn field<'a>(documents: &'a [Value], kind: &str, name: &str, path: &[&str]) -> &'a Value {
+    let document = documents
+        .iter()
+        .find(|document| {
+            document.get("kind").and_then(Value::as_str) == Some(kind)
+                && document
+                    .get("metadata")
+                    .and_then(|metadata| metadata.get("name"))
+                    .and_then(Value::as_str)
+                    == Some(name)
+        })
+        .unwrap_or_else(|| panic!("no {kind}/{name} in the exported chart"));
+    let mut value = document;
+    for key in path {
+        value = value
+            .get(*key)
+            .unwrap_or_else(|| panic!("{kind}/{name} has no {}", path.join(".")));
+    }
+    value
+}
+
+fn replicas(documents: &[Value], name: &str) -> u64 {
+    field(documents, "StatefulSet", name, &["spec", "replicas"])
+        .as_u64()
+        .expect("replicas is a number")
+}
+
+#[test]
+fn the_exported_chart_follows_the_reading_and_carries_no_secret() {
+    let (dir, output) = export("2");
+    assert!(
+        output.status.success(),
+        "the export failed; stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    let expected = dir.path().to_string_lossy();
+    assert_eq!(
+        stdout.trim(),
+        expected.as_ref(),
+        "stdout must carry only the chart path, not a log line"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("rendering the delivery stream"),
+        "the diagnostics did not reach stderr; stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let chart = std::fs::read_to_string(dir.path().join("Chart.yaml")).expect("Chart.yaml");
+    assert!(chart.contains("apiVersion: v2"));
+    assert!(chart.contains("name: cogneva"));
+
+    let manifest = chart_manifest(dir.path());
+    assert!(
+        !manifest.contains("{{"),
+        "the export is data, not a Helm template"
+    );
+    assert!(
+        !manifest.contains("kind: Secret"),
+        "the export must not carry a Secret object"
+    );
+
+    let two = documents(&manifest);
+    assert_eq!(two.len(), 28, "the multi profile renders 28 objects");
+    assert_eq!(replicas(&two, "nats-cluster"), 2);
+    assert_eq!(replicas(&two, "qdrant-cluster"), 2);
+    for name in ["nats-cluster", "qdrant-cluster"] {
+        assert!(
+            field(&two, "StatefulSet", name, &["spec", "volumeClaimTemplates"])
+                .as_sequence()
+                .is_some_and(|claims| !claims.is_empty()),
+            "{name} must carry its volumeClaimTemplates"
+        );
+    }
+
+    let (dir3, output3) = export("3");
+    assert!(
+        output3.status.success(),
+        "the ready=3 export failed; stderr:\n{}",
+        String::from_utf8_lossy(&output3.stderr)
+    );
+    let three = documents(&chart_manifest(dir3.path()));
+    assert_eq!(
+        replicas(&three, "nats-cluster"),
+        3,
+        "the reading must reach NATS"
+    );
+    assert_eq!(
+        replicas(&three, "qdrant-cluster"),
+        3,
+        "the reading must reach Qdrant"
+    );
+}
