@@ -466,6 +466,13 @@ impl PlatformApiRunner {
             "temperature": request.budget.temperature,
             "acceptance": [CASE_ACCEPTANCE],
         });
+        // A39：隔离等级与工作树随题走。等级总是有值（它决定谁执行：笼还是 Job）；
+        // 工作树只有在题自带一棵时才有——`None` 是「平台按自己的账检出」，不是空树，
+        // 两者在载荷上必须是两种形状。
+        input["isolation"] = serde_json::json!(request.isolation);
+        if let Some(workspace) = &request.workspace {
+            input["workspace"] = serde_json::to_value(workspace)?;
+        }
         input[cog_core::contract::prompt::PROMPT_CONTRACT_KEY] =
             serde_json::Value::String(CASE_CONTRACT.into());
         input[cog_core::contract::prompt::REQUEST_KEYS[0]] =
@@ -710,6 +717,8 @@ mod tests {
                 scaffold: "nql".into(),
                 seed: 0,
                 budget: Budget::default(),
+                workspace: None,
+                isolation: cog_eval::queue_case::Isolation::Trusted,
             })
             .await
             .expect_err("a missing platform must not answer");
@@ -987,6 +996,8 @@ mod tests {
                 max_context_tokens: 2048,
                 temperature: 0.5,
             },
+            workspace: None,
+            isolation: cog_eval::queue_case::Isolation::Trusted,
         }
     }
 
@@ -1097,6 +1108,13 @@ mod tests {
                 .is_some_and(|a| !a.trim().is_empty()),
             "a verified row must state what its answer has to look like"
         );
+        // A39：等级随题走，没带工作树的题在载荷上没有 `workspace` 这一格——那是
+        // 「平台自己检出」而不是「空树」。
+        assert_eq!(sent["tasks"][0]["input"]["isolation"], "trusted");
+        assert!(
+            sent["tasks"][0]["input"].get("workspace").is_none(),
+            "a case that carries no tree must not send an empty one"
+        );
         assert!(sent["tasks"][0]["declared_duration_seconds"]
             .as_u64()
             .is_some_and(|s| s > 0));
@@ -1107,6 +1125,45 @@ mod tests {
         assert_eq!(sent["tasks"][0]["input"]["seed"], 3);
         assert_eq!(sent["tasks"][0]["input"]["max_steps"], 7);
         assert_eq!(sent["tasks"][0]["input"]["max_context_tokens"], 2048);
+    }
+
+    /// 题自带一棵树时，那一版与那几条路径随题一起到平台。
+    ///
+    /// A39：工作树是这道题的坐标。不带它，平台按自己的账检出——对今天那些行是
+    /// 对的，对「这道题只在某个 rev 的那几条路径上成立」就是另一道题了。
+    #[tokio::test]
+    async fn a_case_that_carries_a_tree_sends_its_revision_and_paths() {
+        let id = case_task_id(&request("fix the bug", 1));
+        let fake = FakePlatform::new(
+            task_view(
+                &id,
+                cog_core::TaskStatus::Completed,
+                Some(serde_json::json!("done")),
+                None,
+            ),
+            trace_for(&id),
+        );
+        let served = Served::start(fake.clone()).await;
+        let mut req = request("fix the bug", 1);
+        req.workspace = Some(cog_eval::queue_case::WorkspaceRef {
+            rev: "abc123".into(),
+            paths: vec!["src/".into(), "tests/".into()],
+        });
+        req.isolation = cog_eval::queue_case::Isolation::Untrusted;
+        served
+            .runner(60)
+            .run(req)
+            .await
+            .expect("a completing platform answers");
+
+        let submitted = fake.submitted.lock().unwrap().clone();
+        let sent = submitted.first().expect("the case was submitted").clone();
+        assert_eq!(sent["tasks"][0]["input"]["isolation"], "untrusted");
+        assert_eq!(sent["tasks"][0]["input"]["workspace"]["rev"], "abc123");
+        assert_eq!(
+            sent["tasks"][0]["input"]["workspace"]["paths"],
+            serde_json::json!(["src/", "tests/"])
+        );
     }
 
     /// 接活的人交回的是 `{"result": …}` 信封：表里那一格要判的是信封里的正文。
