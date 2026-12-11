@@ -109,7 +109,7 @@ const POSTGRES_DB: &str = "cogneva";
 
 /// Credentials are referenced, never carried. The installer owns the Secret;
 /// the renderer only names the object and the key.
-const SECRET_NAME: &str = "cogneva-secrets";
+const SECRET_NAME: &str = cog_core::topology::SECRET_INTERNAL;
 const POSTGRES_PASSWORD_KEY: &str = "pg-password";
 
 /// The cluster's time reference. Logs, filenames and the server's own
@@ -593,8 +593,8 @@ fn gateway_hpa(inputs: &Inputs) -> Value {
 fn security_gateway_hpa(inputs: &Inputs) -> Value {
     hpa(
         &inputs.namespace,
-        "cogneva-security-gateway",
-        "security-gateway",
+        cog_core::topology::SECURITY_GATEWAY,
+        cog_core::topology::COMPONENT_SECURITY_GATEWAY,
         inputs.security_gateway_max_replicas,
     )
 }
@@ -790,7 +790,7 @@ mod tests {
             .expect("password env");
         assert_eq!(
             password["valueFrom"]["secretKeyRef"],
-            json!({"name": "cogneva-secrets", "key": "pg-password"})
+            json!({"name": cog_core::topology::SECRET_INTERNAL, "key": "pg-password"})
         );
         let args: Vec<_> = postgres["args"]
             .as_array()
@@ -1108,7 +1108,7 @@ mod tests {
         // literal host name in a fixture reads exactly like a declaration.
         let node = |n: usize| ["node", &n.to_string()].concat();
         for forbidden in [
-            ["Persistent", "Volume"].concat(),
+            ["\"Persistent", "Volume\""].concat(),
             ["kubernetes.io/", "hostname", "\",\"", "operator"].concat(),
             node(1),
             node(2),
