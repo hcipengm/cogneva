@@ -207,7 +207,7 @@ mod tests {
         });
         let runner = CageForeignRunner::new(backend.clone(), CAGE_WORKSPACE_PATH);
         let out = runner
-            .run(request!("fix the bug", "./run.sh"))
+            .run(request("fix the bug", "./run.sh"))
             .await
             .expect("a clean run reads its patch back");
         assert_eq!(out.patch, "diff --git a/x b/x\n+fixed\n");
@@ -230,7 +230,7 @@ mod tests {
         });
         let runner = CageForeignRunner::new(backend, CAGE_WORKSPACE_PATH);
         let out = runner
-            .run(request!("hard problem", "./run.sh"))
+            .run(request("hard problem", "./run.sh"))
             .await
             .expect("the patch is still read");
         assert_eq!(out.patch, "partial");
@@ -246,7 +246,7 @@ mod tests {
         });
         let runner = CageForeignRunner::new(backend, CAGE_WORKSPACE_PATH);
         let err = runner
-            .run(request!("q", "./run.sh"))
+            .run(request("q", "./run.sh"))
             .await
             .expect_err("an unreadable diff must not read as an empty one");
         assert!(err.to_string().contains("could not be diffed"), "{err}");
