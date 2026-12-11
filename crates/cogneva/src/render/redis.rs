@@ -186,7 +186,7 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
         init_containers: vec![stateful::SidecarSpec {
             name: "aof-repair".into(),
             image: inputs.image.clone(),
-            command: vec!["sh".into(), "-c".into(), aof_repair().into()],
+            command: vec!["sh".into(), "-c".into(), aof_repair()],
             args: Vec::new(),
             env: Vec::new(),
             ports: Vec::new(),
@@ -259,7 +259,6 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
 mod tests {
     use super::*;
     use crate::render::test_fixtures;
-    use crate::render::Profile;
 
     #[test]
     fn redis_is_one_member_with_the_repair_and_both_readers() {
