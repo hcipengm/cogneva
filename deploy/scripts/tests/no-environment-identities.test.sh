@@ -7,15 +7,17 @@
 # state/readings, or persist them in the event-stream database.
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 2
-name_pat='\b(node[0-9]+|uata[0-9]+|VM-0-[0-9]+)\b'
-addr_pat='(10\.126\.126\.|192\.168\.31\.|192\.168\.2\.|47\.103\.35\.100|47\.92\.208\.217)'
+# No naming scheme and no known address ranges here: those are the current
+# environment, not the rule. Real names/IPs are caught by the measured gate
+# (no-measured-environment-identities.test.sh, self-hosted), which derives the
+# set from kubectl/easytier at run time. This local gate only rejects shapes.
 static_pv_pat='kind:[[:space:]]*PersistentVolume$'
 affinity_pat='kubernetes\.io/hostname,[[:space:]]*operator:[[:space:]]*In,[[:space:]]*values:'
 sites_pat='^[[:space:]]+cacheSites:[[:space:]]*$'
 conf_rung='rancher/k3s/config\.yaml'
 fail=0
 while IFS= read -r f; do
-  hits=$(grep -nE "$name_pat|$addr_pat|$static_pv_pat|$affinity_pat|$sites_pat" "$f" 2>/dev/null || true)
+  hits=$(grep -nE "$static_pv_pat|$affinity_pat|$sites_pat" "$f" 2>/dev/null || true)
   if [ -n "$hits" ]; then printf '%s\n%s\n' "$f" "$hits"; fail=1; fi
 done < <(git ls-files)
 if grep -nE "$conf_rung" crates/bootstrap/src/discovery.rs >/dev/null 2>&1; then
