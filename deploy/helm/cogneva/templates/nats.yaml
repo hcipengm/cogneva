@@ -75,8 +75,10 @@ spec:
               path: /healthz
               port: monitor
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
+          {{- with .Values.backends.nats.resources }}
           resources:
-{{ toYaml .Values.backends.nats.resources | indent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: data
               mountPath: /data

@@ -91,8 +91,10 @@ spec:
               path: /health/ready
               port: http
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
+          {{- with .Values.hostLedger.resources }}
           resources:
-            {{- toYaml .Values.hostLedger.resources | nindent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

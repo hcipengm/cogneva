@@ -76,8 +76,10 @@ spec:
               path: /health
               port: http
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
+          {{- with .Values.backends.meilisearch.resources }}
           resources:
-{{ toYaml .Values.backends.meilisearch.resources | indent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: data
               mountPath: /meili_data

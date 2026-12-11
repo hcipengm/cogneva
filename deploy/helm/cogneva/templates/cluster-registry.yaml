@@ -114,8 +114,10 @@ spec:
                 exit 0
               fi
               exec registry garbage-collect -m /etc/docker/registry/config.yml
+          {{- with (.Values.clusterRegistry.gcResources | default .Values.clusterRegistry.resources) }}
           resources:
-            {{- toYaml (.Values.clusterRegistry.gcResources | default .Values.clusterRegistry.resources) | nindent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             # 与 registry 容器同一份挂载（GC 要删），根目录一处声明。
             - name: data
@@ -152,8 +154,10 @@ spec:
               path: /v2/
               port: registry
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
+          {{- with .Values.clusterRegistry.resources }}
           resources:
-            {{- toYaml .Values.clusterRegistry.resources | nindent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: data
               mountPath: {{ .Values.clusterRegistry.rootDir }}
@@ -210,8 +214,10 @@ spec:
               path: /health/ready
               port: http
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
+          {{- with .Values.clusterRegistry.walkerResources }}
           resources:
-            {{- toYaml .Values.clusterRegistry.walkerResources | nindent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             # 只读：走查不需要写权，挂成只读让"量一下"这件事不可能改到 store。
             - name: data
@@ -401,8 +407,10 @@ spec:
                 echo "writer tag list unavailable; keeping cached tags this start"
               fi
               exec registry garbage-collect -m /etc/docker/registry/config.yml
+          {{- with ($.Values.clusterRegistry.gcResources | default $.Values.clusterRegistry.resources) }}
           resources:
-            {{- toYaml ($.Values.clusterRegistry.gcResources | default $.Values.clusterRegistry.resources) | nindent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: data
               mountPath: {{ $.Values.clusterRegistry.rootDir }}
@@ -443,8 +451,10 @@ spec:
               port: registry
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
           {{- end }}
+          {{- with $.Values.clusterRegistry.resources }}
           resources:
-            {{- toYaml $.Values.clusterRegistry.resources | nindent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: data
               mountPath: {{ $.Values.clusterRegistry.rootDir }}
@@ -491,8 +501,10 @@ spec:
               port: http
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
           {{- end }}
+          {{- with $.Values.clusterRegistry.walkerResources }}
           resources:
-            {{- toYaml $.Values.clusterRegistry.walkerResources | nindent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
             - name: data
               mountPath: {{ $.Values.clusterRegistry.rootDir }}
