@@ -2,9 +2,9 @@
 """生成任务必须沿因果链落在一个意图上：数据面的「没有旁路」这一半。
 
 树上的 `the_generation_trigger_book_only_shrinks_test.rs` 只能看见**构造点**；
-一条旁路可以沿用旧的构造点、换一条触发链。这一门问库：每条
-`task_defined`（`input.evolution_mode = generate_change`）沿 `causation_id`
-向上走，链里必须有一条 `intent_received`。没有意图祖先的生成任务逐条点名。
+一条旁路可以沿用旧的构造点、换一条触发链。这一门问库：每个
+生成任务（`input.evolution_mode = generate_change`，按它第一次被定义的那条
+`task_defined`）沿 `causation_id` 向上走，链里必须有一条 `intent_received`。没有意图祖先的生成任务逐条点名。
 
 判据的起点由数据自己给：**第一条带 `input.intent_id` 的 task_defined** 就是接线
 生效的那一刻（存储把这一格写成那条定义事件的 `causation_id`）。它之前的任务没有
@@ -34,14 +34,25 @@ CREATE TEMP TABLE lineage_edges AS
 CREATE INDEX ON lineage_edges (event_id);
 """
 
-GEN = """
-SELECT e.event_id,
-       e.task_id,
-       COALESCE(e.attributes::jsonb #>> '{task,input,task_kind}', '') AS task_kind
-  FROM cogneva_event e
- WHERE e.kind = 'task_defined'
-   AND e.attributes::jsonb #>> '{task,input,evolution_mode}' = 'generate_change'
-   AND e.at >= TIMESTAMPTZ %(since)s
+# 每个任务看它**第一次**被定义的那条事件：判据问的是「这个任务出生时有没有
+# 意图祖先」。之后的每一版状态更新都重写一条 task_defined，按事件数会把同一个
+# 旧任务数很多遍，而那些重写也补不回出生时就没有的边。
+FIRST_DEF = """
+SELECT event_id, task_id, task_kind, at FROM (
+  SELECT DISTINCT ON (e.task_id)
+         e.event_id,
+         e.task_id,
+         COALESCE(e.attributes::jsonb #>> '{task,input,task_kind}', '') AS task_kind,
+         e.at
+    FROM cogneva_event e
+   WHERE e.kind = 'task_defined'
+     AND e.attributes::jsonb #>> '{task,input,evolution_mode}' = 'generate_change'
+   ORDER BY e.task_id, e.at ASC, e.event_id ASC
+) first_def
+"""
+
+GEN = FIRST_DEF + """
+ WHERE at >= TIMESTAMPTZ %(since)s
 """
 
 WALK = """
