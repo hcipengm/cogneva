@@ -32,7 +32,7 @@ hostnames="$tmp/host.txt"
 ips="$tmp/ips.txt"
 ip -o -4 addr show scope global 2>/dev/null | awk '$2 !~ /^(cni|flannel|veth|docker|kube-ipvs|lo)/ {print $4}' | cut -d/ -f1 | grep -vE '^(127\.|169\.254\.)' | sort -u >"$ips" || true
 hosts="$tmp/hosts.txt"
-awk '{for (i=2;i<=NF;i++) print $i}' /etc/hosts 2>/dev/null | grep -vE '^#|^$|localhost' | sort -u >"$hosts" || true
+awk '$1 !~ /^#/ {for (i=2;i<=NF;i++){if (\$i ~ /^#/) break; print \$i}}' /etc/hosts 2>/dev/null | grep -vE '^$|^localhost' | sort -u >"$hosts" || true
 for f in "$hostnames" "$ips"; do
     [ -s "$f" ] || { echo "measured identities: required source empty ($f); not judged" >&2; exit 2; }
 done
