@@ -23,7 +23,7 @@ const RESTORE_PREFIX_ENV: &str = "COGNEVA_REGISTRY_RESTORE_PREFIX";
 
 const RESTORE_DEFAULT_ROOT: &str = "/var/lib/registry";
 const RESTORE_DEFAULT_PREFIX: &str = "registry-backups";
-const RESTORE_MANIFEST_FORMAT: &str = "cogneva-registry-backup/v1";
+const RESTORE_MANIFEST_FORMAT: &str = "cogneva.registry.backup/v1";
 
 #[derive(Debug, Deserialize)]
 struct RestoreManifest {
@@ -480,7 +480,7 @@ mod tests {
         serde_json::to_vec(&serde_json::json!({
             "format": RESTORE_MANIFEST_FORMAT,
             "id": id,
-            "claim": "cogneva-registry-pvc",
+            "claim": "writer-claim",
             "root": "/var/lib/registry",
             "object_key": format!("registry-backups/{id}.tar.zst"),
             "uri": format!("fake://registry-backups/{id}.tar.zst"),

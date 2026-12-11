@@ -23,14 +23,14 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
-const ROOT_ENV: &str = "COGNEVA_REGISTRY_BACKUP_ROOT";
-const CLAIM_ENV: &str = "COGNEVA_REGISTRY_BACKUP_CLAIM";
-const ID_ENV: &str = "COGNEVA_REGISTRY_BACKUP_ID";
-const PREFIX_ENV: &str = "COGNEVA_REGISTRY_BACKUP_PREFIX";
+use cog_core::env::{
+    IMAGE_REF, REGISTRY_BACKUP_CLAIM as CLAIM_ENV, REGISTRY_BACKUP_ID as ID_ENV,
+    REGISTRY_BACKUP_PREFIX as PREFIX_ENV, REGISTRY_BACKUP_ROOT as ROOT_ENV,
+};
 
 const DEFAULT_ROOT: &str = "/var/lib/registry";
 const DEFAULT_PREFIX: &str = "registry-backups";
-const MANIFEST_FORMAT: &str = "cogneva-registry-backup/v1";
+const MANIFEST_FORMAT: &str = "cogneva.registry.backup/v1";
 
 // cap: fixed — zstd's balanced level; the archive is for restore, not a tuned
 // compression-ratio knob. The bytes are on the writer's disk either way.
@@ -116,7 +116,7 @@ async fn run_with_backend(
         files: report.files,
         source_bytes: report.bytes,
         created_at: chrono::Utc::now().to_rfc3339(),
-        image: std::env::var("COGNEVA_IMAGE_REF").unwrap_or_default(),
+        image: std::env::var(IMAGE_REF).unwrap_or_default(),
         revision: crate::build_info::GIT_REVISION,
     };
     let body = serde_json::to_vec_pretty(&manifest)?;

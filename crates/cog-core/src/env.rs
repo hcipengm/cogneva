@@ -65,6 +65,24 @@ pub fn process_identity(lookup: impl Fn(&str) -> Option<String>) -> String {
 /// as "the variable moved".
 pub const NODE_NAME: &str = "COGNEVA_NODE_NAME";
 
+/// The image the process is running, injected into every workload.
+///
+/// Backup and registry-backup record it in their manifests so a restore can say
+/// which revision produced the archive. Both commands and the renderer that
+/// schedules them read this one name.
+pub const IMAGE_REF: &str = "COGNEVA_IMAGE_REF";
+
+/// The writer registry's backup job: the root it archives, the claim it mounts,
+/// the id its object key comes from, and the object-store prefix.
+///
+/// The renderer sets these and the `registry-backup` command reads them; a
+/// second spelling on either side is a backup that writes to one key and a
+/// restore that looks under another.
+pub const REGISTRY_BACKUP_ROOT: &str = "COGNEVA_REGISTRY_BACKUP_ROOT";
+pub const REGISTRY_BACKUP_CLAIM: &str = "COGNEVA_REGISTRY_BACKUP_CLAIM";
+pub const REGISTRY_BACKUP_ID: &str = "COGNEVA_REGISTRY_BACKUP_ID";
+pub const REGISTRY_BACKUP_PREFIX: &str = "COGNEVA_REGISTRY_BACKUP_PREFIX";
+
 /// The fingerprint the installer injects. Agent naming and repository identity
 /// both read it; absent, each falls back to something that only holds until the
 /// next rollout, which is exactly what the fingerprint exists to stop.
