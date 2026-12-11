@@ -70,6 +70,9 @@ mod generation_batch_is_the_whole_set_test;
 #[path = "render_stream_stdout_is_manifests_only_test.rs"]
 mod render_stream_stdout_is_manifests_only_test;
 
+#[path = "render_export_is_the_chart_the_delivery_consumes_test.rs"]
+mod render_export_is_the_chart_the_delivery_consumes_test;
+
 #[path = "common/cells_written.rs"]
 pub mod cells_written;
 #[path = "common/closed_set.rs"]
