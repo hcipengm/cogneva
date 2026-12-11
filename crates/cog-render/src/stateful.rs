@@ -670,7 +670,7 @@ fn volume_claim_template(backend: &BackendSpec, storage_class: Option<&str>) -> 
     ])
 }
 
-fn probe_value(probe: &Probe) -> Value {
+pub(crate) fn probe_value(probe: &Probe) -> Value {
     let action = match &probe.action {
         ProbeAction::Http { path, port } => (
             "httpGet",

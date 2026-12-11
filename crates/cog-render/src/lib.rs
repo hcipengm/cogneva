@@ -29,6 +29,7 @@ use std::fmt;
 pub mod agents;
 pub mod export;
 pub mod ingress;
+pub mod meilisearch;
 pub mod redis;
 pub mod stateful;
 pub mod web_search;
@@ -495,6 +496,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.push(gateway_hpa(inputs));
     out.push(security_gateway_hpa(inputs));
     out.extend(web_search::render(inputs));
+    out.extend(meilisearch::render(inputs));
     out.extend(ingress::render(inputs));
     out.extend(agents::render(inputs));
     Ok(out)
