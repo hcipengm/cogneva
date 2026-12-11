@@ -21,7 +21,7 @@
 //! remaining workloads move here workload by workload; the chart files are
 //! read-only until their port lands and are deleted as it completes.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -46,6 +46,19 @@ const QDRANT_IMAGE: &str = "qdrant/qdrant:v1.13.4";
 /// enforce `storage`; the declaration is the seed the capacity loop grows
 /// from, so it stays a named constant rather than a per-environment value.
 const STATEFUL_VOLUME: &str = "10Gi";
+
+/// The request face's CPU utilisation target. A named fixed: it is the
+/// threshold the HPA's decision is defined over, not a per-environment
+/// setting.
+const CPU_UTILISATION_TARGET: u32 = 70;
+
+/// The store image is a foreign one: the registry itself, not this platform's
+/// binary. Pinned as a named fixed like the other upstream images.
+const WRITER_REGISTRY_IMAGE: &str = "registry:2";
+/// Every node's `registries.yaml` points at this host port; it is part of the
+/// registry scheme (A40), not a per-site choice.
+const WRITER_REGISTRY_NODE_PORT: u16 = 30500;
+const REGISTRY_ROOT: &str = "/var/lib/registry";
 
 /// Deliberately small profile enum: the shape differences are exactly these
 /// three, and which one applies is a reading of the environment
@@ -94,6 +107,10 @@ pub struct Inputs {
     /// Whether the Secrets are created by the delivery (helm path) or by the
     /// installer (apply path).
     pub secrets_create: bool,
+    /// The request face's replica ceiling, derived by the caller from the
+    /// capacity reading (demand measured against the site's allocatable
+    /// capacity). A reading, never a chosen number.
+    pub gateway_max_replicas: u32,
 }
 
 /// Stateful members: one per ready server up to the HA target. A single-node
@@ -288,11 +305,135 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     let input = stateful_input(inputs, replicas);
     let docs = stateful::render_stateful_backends(&input)
         .map_err(|error| RenderError::Stateful(error.to_string()))?;
-    docs.into_iter()
+    let mut out: Vec<Value> = docs
+        .into_iter()
         .map(|doc| {
             serde_json::to_value(doc).map_err(|error| RenderError::Stateful(error.to_string()))
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    out.extend(registry_writer(inputs));
+    out.push(gateway_hpa(inputs));
+    Ok(out)
+}
+
+/// The delivery stream: one multi-document YAML for `kubectl apply -f -`.
+///
+/// The apply path consumes exactly what [`render`] produced; writing it as a
+/// stream instead of a directory keeps "what this delivery applies" in one
+/// value, so the two delivery paths cannot diverge by reading different files.
+pub fn render_yaml(inputs: &Inputs) -> Result<String, RenderError> {
+    let docs = render(inputs)?;
+    docs.iter()
+        .map(|doc| {
+            serde_yaml::to_string(doc).map_err(|error| RenderError::Stateful(error.to_string()))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(|docs| docs.join("---\n"))
+}
+
+/// The request face's horizontal autoscaler.
+///
+/// `minReplicas` is the fixed floor of one serving pod (a zero-replica request
+/// face has no reading to scale from); the ceiling is a reading and the
+/// utilisation target a named fixed. A zero (unmeasured) ceiling still renders
+/// the floor: it is an absent measurement, not a zero-pod face.
+fn gateway_hpa(inputs: &Inputs) -> Value {
+    json!({
+        "apiVersion": "autoscaling/v2",
+        "kind": "HorizontalPodAutoscaler",
+        "metadata": {"name": "cogneva", "namespace": inputs.namespace, "labels": {
+            "app.kubernetes.io/name": "cogneva",
+            "app.kubernetes.io/component": "gateway",
+            "app.kubernetes.io/managed-by": "cogneva-render",
+        }},
+        "spec": {
+            "scaleTargetRef": {"apiVersion": "apps/v1", "kind": "Deployment", "name": "cogneva"},
+            "minReplicas": 1,
+            "maxReplicas": inputs.gateway_max_replicas.max(1),
+            "metrics": [{
+                "type": "Resource",
+                "resource": {"name": "cpu", "target": {"type": "Utilization", "averageUtilization": CPU_UTILISATION_TARGET}}
+            }]
+        }
+    })
+}
+
+/// The writer registry: the store every site cache pulls through, plus its
+/// walker sidecar (the registry image writes the store; only the walker, which
+/// runs the platform's own binary, can measure the claim it is mounted on).
+fn registry_writer(inputs: &Inputs) -> Vec<Value> {
+    let ns = &inputs.namespace;
+    let claim = "cogneva-registry-pvc";
+    let pvc = json!({
+        "apiVersion": "v1",
+        "kind": "PersistentVolumeClaim",
+        "metadata": {"name": claim, "namespace": ns, "labels": {
+            "app.kubernetes.io/name": "cogneva-registry",
+            "app.kubernetes.io/component": "cluster-registry",
+        }},
+        "spec": {
+            "accessModes": ["ReadWriteOnce"],
+            "resources": {"requests": {"storage": STATEFUL_VOLUME}}
+        }
+    });
+    let deployment = json!({
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {"name": "cogneva-registry", "namespace": ns, "labels": {
+            "app.kubernetes.io/name": "cogneva-registry",
+            "app.kubernetes.io/component": "cluster-registry",
+        }},
+        "spec": {
+            "replicas": 1,
+            "selector": {"matchLabels": {"app.kubernetes.io/name": "cogneva-registry", "app.kubernetes.io/component": "cluster-registry"}},
+            "template": {
+                "metadata": {"labels": {"app.kubernetes.io/name": "cogneva-registry", "app.kubernetes.io/component": "cluster-registry"}},
+                "spec": {
+                    "containers": [
+                        {
+                            "name": "registry",
+                            "image": WRITER_REGISTRY_IMAGE,
+                            "imagePullPolicy": "IfNotPresent",
+                            "ports": [{"name": "registry", "containerPort": 5000}],
+                            "readinessProbe": {"httpGet": {"path": "/v2/", "port": "registry"}, "periodSeconds": 10, "timeoutSeconds": 5, "failureThreshold": 6},
+                            "volumeMounts": [{"name": "data", "mountPath": REGISTRY_ROOT}]
+                        },
+                        {
+                            "name": "volume-walker",
+                            "image": inputs.image.clone(),
+                            "imagePullPolicy": "IfNotPresent",
+                            "command": ["/opt/cogneva/cogneva"],
+                            "args": ["volume-walker"],
+                            "env": [
+                                {"name": "COGNEVA_DATA_VOLUME_MOUNTS", "value": format!("{claim}={REGISTRY_ROOT}")},
+                                {"name": "COGNEVA_VOLUME_WALKER_PORT", "value": "9100"}
+                            ],
+                            "ports": [{"name": "http", "containerPort": 9100}],
+                            "volumeMounts": [{"name": "data", "mountPath": REGISTRY_ROOT}]
+                        }
+                    ],
+                    "volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": claim}}]
+                }
+            }
+        }
+    });
+    let service = json!({
+        "apiVersion": "v1",
+        "kind": "Service",
+        "metadata": {"name": "cogneva-registry", "namespace": ns, "labels": {
+            "app.kubernetes.io/name": "cogneva-registry",
+            "app.kubernetes.io/component": "cluster-registry",
+        }},
+        "spec": {
+            "type": "NodePort",
+            "selector": {"app.kubernetes.io/name": "cogneva-registry", "app.kubernetes.io/component": "cluster-registry"},
+            "ports": [
+                {"name": "registry", "port": 5000, "targetPort": "registry", "nodePort": WRITER_REGISTRY_NODE_PORT},
+                {"name": "metrics", "port": 9100, "targetPort": "http"}
+            ]
+        }
+    });
+    vec![pvc, deployment, service]
 }
 
 #[cfg(test)]
@@ -307,6 +448,7 @@ mod tests {
             ready_servers,
             image: "localhost:30500/cogneva:main-test".into(),
             secrets_create: false,
+            gateway_max_replicas: 2,
         }
     }
 
@@ -425,6 +567,90 @@ mod tests {
                 service["spec"]["selector"], set["spec"]["selector"]["matchLabels"],
                 "{name} must select the pods of {workload}-cluster"
             );
+        }
+    }
+
+    /// The request face's ceiling follows its reading; the floor and the
+    /// utilisation target are named fixed conventions.
+    #[test]
+    fn the_gateway_ceiling_follows_its_capacity_reading() {
+        for (reading, want) in [(1u32, 1u32), (2, 2), (4, 4)] {
+            let mut i = inputs(Profile::Multi, 3);
+            i.gateway_max_replicas = reading;
+            let hpa = render(&i)
+                .expect("render")
+                .into_iter()
+                .find(|d| d["kind"] == "HorizontalPodAutoscaler")
+                .expect("no HPA rendered");
+            assert_eq!(hpa["spec"]["maxReplicas"].as_u64().unwrap(), want as u64);
+            assert_eq!(hpa["spec"]["minReplicas"].as_u64().unwrap(), 1);
+            assert_eq!(
+                hpa["spec"]["metrics"][0]["resource"]["target"]["averageUtilization"]
+                    .as_u64()
+                    .unwrap(),
+                CPU_UTILISATION_TARGET as u64
+            );
+        }
+        let mut i = inputs(Profile::Multi, 3);
+        i.gateway_max_replicas = 0;
+        let hpa = render(&i)
+            .expect("render")
+            .into_iter()
+            .find(|d| d["kind"] == "HorizontalPodAutoscaler")
+            .unwrap();
+        assert_eq!(hpa["spec"]["maxReplicas"].as_u64().unwrap(), 1);
+    }
+
+    /// The writer registry is part of the delivery: the walker sidecar runs
+    /// the rev being delivered, the claim follows the default StorageClass,
+    /// and the scheme port is the named fixed.
+    #[test]
+    fn the_writer_registry_carries_the_rev_and_the_scheme_port() {
+        let mut i = inputs(Profile::Multi, 3);
+        i.image = "localhost:30500/cogneva:main-rev42".into();
+        let docs = render(&i).expect("render");
+        let deployment = docs
+            .iter()
+            .find(|d| d["kind"] == "Deployment" && d["metadata"]["name"] == "cogneva-registry")
+            .expect("no registry deployment");
+        let walker = deployment["spec"]["template"]["spec"]["containers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "volume-walker")
+            .expect("no walker sidecar");
+        assert_eq!(walker["image"], "localhost:30500/cogneva:main-rev42");
+        let pvc = docs
+            .iter()
+            .find(|d| d["kind"] == "PersistentVolumeClaim" && d["metadata"]["name"] == "cogneva-registry-pvc")
+            .expect("no registry claim");
+        assert!(pvc["spec"].get("storageClassName").is_none());
+        let service = docs
+            .iter()
+            .find(|d| d["kind"] == "Service" && d["metadata"]["name"] == "cogneva-registry")
+            .expect("no registry service");
+        assert!(service["spec"]["ports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["nodePort"].as_u64() == Some(WRITER_REGISTRY_NODE_PORT as u64)));
+    }
+
+    /// The delivery stream is the same objects as [`render`], one document
+    /// each: a delivery that pipes it into `kubectl apply -f -` applies
+    /// exactly what the tests judge.
+    #[test]
+    fn the_delivery_stream_is_the_rendered_objects() {
+        let i = inputs(Profile::Multi, 2);
+        let docs = render(&i).expect("render");
+        let yaml = render_yaml(&i).expect("render stream");
+        let parsed: Vec<Value> = serde_yaml::Deserializer::from_str(&yaml)
+            .map(|d| serde::Deserialize::deserialize(d).expect("document"))
+            .collect();
+        assert_eq!(parsed.len(), docs.len());
+        for (parsed, rendered) in parsed.iter().zip(docs.iter()) {
+            assert_eq!(parsed["kind"], rendered["kind"]);
+            assert_eq!(parsed["metadata"]["namespace"], rendered["metadata"]["namespace"]);
         }
     }
 
