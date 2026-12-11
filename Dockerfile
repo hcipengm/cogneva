@@ -123,6 +123,7 @@ COPY crates/cog-supervisor/Cargo.toml crates/cog-supervisor/
 COPY crates/cog-github/Cargo.toml crates/cog-github/
 COPY crates/bootstrap/Cargo.toml crates/bootstrap/
 COPY crates/cog-test-support/Cargo.toml crates/cog-test-support/
+COPY crates/cog-render/Cargo.toml crates/cog-render/
 
 # Create dummy sources so the dependency warm-up layer compiles.
 # lib 型 crate 必须补空 lib.rs；Cargo.toml 里显式声明的 target
@@ -130,7 +131,7 @@ COPY crates/cog-test-support/Cargo.toml crates/cog-test-support/
 RUN for crate in cog-core cog-storage cog-llm cog-agent cog-collaboration cog-orchestrator \
     cogneva cog-auth cog-quota cog-wiki cog-observability cog-memory cog-reflection cog-prompt \
     cog-eval cog-guardrail cog-protocol cog-stream cog-net cog-notification cog-extension \
-    cog-skill cog-gateway cog-supervisor cog-github bootstrap cog-test-support; do \
+    cog-skill cog-gateway cog-supervisor cog-github bootstrap cog-test-support cog-render; do \
     mkdir -p crates/$crate/src && \
     echo '' > crates/$crate/src/lib.rs && \
     echo 'fn main() {}' > crates/$crate/src/main.rs; \

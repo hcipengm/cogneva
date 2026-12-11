@@ -76,6 +76,12 @@ use common::rust_production::{
 /// 要么合并，要么在这里说明理由。
 const SAME_VALUE_DIFFERENT_THING: &[(&str, &str, &str)] = &[
     (
+        "cog-render",
+        "cogneva",
+        "`CHART_NAME` 是导出 chart 的名字，`POSTGRES_DB` 是数据库名：同一个词，\
+         一个是 chart 的身份，一个是库的身份，谁也不读对方的",
+    ),
+    (
         "cog-reflection",
         "seed",
         "`SEED_TAG` 是镜像被登记进仓库时打的标签，`SOURCE_SEED` 是读数上\
