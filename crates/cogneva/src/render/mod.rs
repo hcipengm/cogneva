@@ -541,6 +541,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(meilisearch::render(inputs));
     out.extend(ingress::render(inputs));
     out.extend(agents::render(inputs));
+    out.extend(agents::services(inputs));
     out.extend(crawl4ai::render(inputs));
     out.extend(rbac::render(inputs));
     out.extend(support::render(inputs));

@@ -56,6 +56,42 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
     ]
 }
 
+/// The scrape endpoints for the two readers that expose `/metrics`. Both are
+/// headless: a normal ClusterIP would hand the scraper one virtual address and
+/// hide the per-node pods the DaemonSets exist to create. The endpoint name
+/// `http` is part of the discovery contract, and `process-census` has no
+/// Service because it pushes its readings instead of serving a scrape port.
+pub fn services(inputs: &Inputs) -> Vec<Value> {
+    vec![
+        reader_service(inputs, "cogneva-claim-store", "claim-store"),
+        reader_service(inputs, "cogneva-host-ledger", "host-ledger"),
+    ]
+}
+
+fn reader_service(inputs: &Inputs, name: &str, component: &str) -> Value {
+    let selector = object_labels(component);
+    json!({
+        "apiVersion": "v1",
+        "kind": "Service",
+        "metadata": {
+            "name": name,
+            "namespace": inputs.namespace,
+            "labels": selector,
+        },
+        "spec": {
+            "type": "ClusterIP",
+            "clusterIP": "None",
+            "selector": selector,
+            "ports": [{
+                "name": "http",
+                "port": AGENT_PORT,
+                "targetPort": "http",
+                "protocol": "TCP",
+            }],
+        },
+    })
+}
+
 fn claim_store(inputs: &Inputs) -> Value {
     let name = "cogneva-claim-store";
     let component = "claim-store";
@@ -351,6 +387,26 @@ mod tests {
                 doc["spec"]["template"]["spec"]["tolerations"][0]["operator"],
                 "Exists"
             );
+        }
+    }
+
+    #[test]
+    fn the_two_reader_services_are_headless_scrape_endpoints() {
+        let docs = services(&inputs());
+        let names: Vec<_> = docs
+            .iter()
+            .map(|doc| doc["metadata"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["cogneva-claim-store", "cogneva-host-ledger"]);
+        for doc in docs {
+            assert_eq!(doc["kind"], "Service");
+            assert_eq!(doc["metadata"]["namespace"], "delivery-ns");
+            assert_eq!(doc["spec"]["type"], "ClusterIP");
+            assert_eq!(doc["spec"]["clusterIP"], "None");
+            assert_eq!(doc["spec"]["selector"], doc["metadata"]["labels"]);
+            assert_eq!(doc["spec"]["ports"][0]["name"], "http");
+            assert_eq!(doc["spec"]["ports"][0]["port"], AGENT_PORT);
+            assert_eq!(doc["spec"]["ports"][0]["targetPort"], "http");
         }
     }
 
