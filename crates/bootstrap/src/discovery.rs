@@ -724,6 +724,10 @@ pub struct Admission {
     /// is not anonymous, so a blank machine cannot read it; the admitter runs
     /// on a server and can.
     pub k3s_version: Option<String>,
+    /// Which rung supplied the token (explicit env, token file, or admitter
+    /// URL). The join logs this so a blank-machine log names the credential
+    /// path; the token itself is never logged.
+    pub source: String,
 }
 
 fn parse_token_response(bytes: &[u8]) -> Option<Admission> {
@@ -738,7 +742,11 @@ fn parse_token_response(bytes: &[u8]) -> Option<Admission> {
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(str::to_string);
-    Some(Admission { token, k3s_version })
+    Some(Admission {
+        token,
+        k3s_version,
+        source: String::new(),
+    })
 }
 
 async fn admission_token(url: &str) -> Option<Admission> {
@@ -748,7 +756,10 @@ async fn admission_token(url: &str) -> Option<Admission> {
         return None;
     }
     let bytes = response.bytes().await.ok()?;
-    parse_token_response(&bytes)
+    parse_token_response(&bytes).map(|mut admission| {
+        admission.source = format!("admitter {url}");
+        admission
+    })
 }
 
 /// 按 `token_plan` 的顺序取第一个能用的凭证。
@@ -771,6 +782,7 @@ pub async fn acquire_token(server: &str) -> Result<Admission> {
                 return Ok(Admission {
                     token,
                     k3s_version: None,
+                    source: "COGNEVA_JOIN_TOKEN".to_string(),
                 })
             }
             TokenSource::File(path) => {
@@ -781,6 +793,7 @@ pub async fn acquire_token(server: &str) -> Result<Admission> {
                         return Ok(Admission {
                             token: token.to_string(),
                             k3s_version: None,
+                            source: format!("token file {}", path.display()),
                         });
                     }
                 }
@@ -958,10 +971,11 @@ mod tests {
 
     #[test]
     fn a_token_reply_is_only_a_token() {
-        assert_eq!(
-            parse_token_response(br#"{"token":"K10abc::server:def"}"#).map(|a| a.token),
-            Some("K10abc::server:def".into())
-        );
+        let admission = parse_token_response(br#"{"token":"K10abc::server:def"}"#).unwrap();
+        assert_eq!(admission.token, "K10abc::server:def");
+        // The rung that asked knows its own name; the parser must not invent
+        // one, or a log would name a source that did not answer.
+        assert!(admission.source.is_empty());
         assert!(parse_token_response(br#"{"token":"  "}"#).is_none());
         assert!(parse_token_response(br#"{"token_file":"/x"}"#).is_none());
     }

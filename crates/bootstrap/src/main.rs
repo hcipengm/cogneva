@@ -1254,6 +1254,7 @@ async fn join_cluster() -> Result<()> {
     let admission = discovery::acquire_token(&server).await?;
     let token = admission.token.clone();
     let admitted_version = admission.k3s_version.clone();
+    info!(token_source = %admission.source, "已取得加入凭证");
 
     if let Some(dir) = config_path.parent() {
         std::fs::create_dir_all(dir)?;
