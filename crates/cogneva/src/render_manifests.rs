@@ -1,0 +1,142 @@
+//! 渲染器的交付流：把本次交付要 apply 的对象打到 stdout。
+//!
+//! 这个入口只做一件事——把**投递端已经读到的值**交给渲染器，再把渲染器给出的
+//! 多文档 YAML 原样打印。调用方（bootstrap 的 apply 路径、部署器的清单包组装）
+//! 把它接到 `kubectl apply --server-side -f -`，于是「组装的是哪一份」与「apply
+//! 的是哪一份」是同一个值的两次读，而不是两个读者各读一份文件。
+//!
+//! 输入全是读数，经环境变量传入（投递进程读到的现场，不是配置文件）：
+//!
+//! - `COGNEVA_READY_SERVERS`：就绪且带 `cogneva.site=server` 的节点数。多站
+//!   profile 下没有读数（0/缺席）时渲染器拒绝——那是测量失败，不是一台副本。
+//! - `COGNEVA_PROFILE`：`single` | `multi` | `standard`，由投递端从发行版与节点
+//!   集合推导。
+//! - `COGNEVA_IMAGE`：本次交付的镜像引用；渲染器里的运行侧车（卷走查）与平台
+//!   同 rev。
+//! - `COGNEVA_NAMESPACE`：目标命名空间（默认 `cogneva`）。
+//! - `COGNEVA_GATEWAY_MAX_REPLICAS`：容量读数给出的请求面副本上限（默认 1：
+//!   没有读数时的下限，不是拍出来的扩容目标）。
+//!
+//! 失败一律非零退出并说明是哪一项输入不成立：让一条投递停住，而不是打印半份
+//! 对象让 apply 去做它没打算做的拓扑变更。
+
+use cog_render::export::{render_export, ExportFormat};
+use cog_render::{Inputs, Profile};
+use std::io::Write;
+
+fn profile_from_env() -> Result<Profile, String> {
+    match std::env::var("COGNEVA_PROFILE").as_deref() {
+        Ok("single") => Ok(Profile::Single),
+        Ok("multi") => Ok(Profile::Multi),
+        Ok("standard") => Ok(Profile::Standard),
+        Ok(other) => Err(format!(
+            "COGNEVA_PROFILE={other} 不认识（single | multi | standard）"
+        )),
+        Err(_) => Err("COGNEVA_PROFILE 缺席：投递端必须说明它推导出的部署形态".into()),
+    }
+}
+
+fn number_from_env(name: &str, default: usize) -> Result<usize, String> {
+    match std::env::var(name) {
+        Ok(raw) => raw
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| format!("{name}={raw} 不是非负整数")),
+        Err(_) => Ok(default),
+    }
+}
+
+fn inputs_from_env() -> Result<Inputs, String> {
+    let image = std::env::var("COGNEVA_IMAGE")
+        .map_err(|_| "COGNEVA_IMAGE 缺席：交付的镜像引用是读数，不能由渲染器猜".to_string())?;
+    if image.trim().is_empty() {
+        return Err("COGNEVA_IMAGE 为空".into());
+    }
+    Ok(Inputs {
+        namespace: std::env::var("COGNEVA_NAMESPACE")
+            .unwrap_or_else(|_| cog_core::topology::namespace()),
+        profile: profile_from_env()?,
+        ready_servers: number_from_env("COGNEVA_READY_SERVERS", 0)?,
+        image,
+        secrets_create: false,
+        gateway_max_replicas: number_from_env("COGNEVA_GATEWAY_MAX_REPLICAS", 1)? as u32,
+        security_gateway_max_replicas: number_from_env(
+            "COGNEVA_SECURITY_GATEWAY_MAX_REPLICAS",
+            1,
+        )? as u32,
+    })
+}
+
+/// `--name=value` 或 `--name value`，只看子命令之后的参数。
+fn arg_value(name: &str) -> Option<String> {
+    let mut args = std::env::args().skip_while(|a| a != "render-manifests");
+    args.next()?;
+    let rest: Vec<String> = args.collect();
+    let mut index = 0;
+    while index < rest.len() {
+        let arg = &rest[index];
+        if let Some(value) = arg.strip_prefix(&format!("{name}=")) {
+            return Some(value.to_string());
+        }
+        if arg == name {
+            return rest.get(index + 1).cloned();
+        }
+        index += 1;
+    }
+    None
+}
+
+pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
+    let inputs = inputs_from_env().map_err(|message| -> Box<dyn std::error::Error> {
+        Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            message,
+        ))
+    })?;
+    let raw = arg_value("--format").unwrap_or_else(|| "yaml".to_string());
+    let format = ExportFormat::parse(&raw).ok_or_else(|| -> Box<dyn std::error::Error> {
+        Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("--format={raw} 不认识（yaml | helm-chart）"),
+        ))
+    })?;
+    let export = render_export(&inputs, format)?;
+    match format {
+        // 清单流：交给 `kubectl apply --server-side -f -`。
+        ExportFormat::Yaml => {
+            let stream = export
+                .files()
+                .into_iter()
+                .next()
+                .map(|f| f.contents)
+                .unwrap_or_default();
+            // stdout 是一条管道：一次写完整份流，不按行 flush，免得下游 apply 读到半份。
+            let mut out = std::io::stdout().lock();
+            out.write_all(stream.as_bytes())?;
+            out.flush()?;
+            Ok(())
+        }
+        // 导出面：标准 chart 目录，供交付引擎消费。生成物不落仓，落点由 --out 指定。
+        ExportFormat::HelmChart => {
+            let dir = arg_value("--out").ok_or_else(|| -> Box<dyn std::error::Error> {
+                Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "helm-chart 导出需要 --out <目录>",
+                ))
+            })?;
+            let root = std::path::Path::new(&dir);
+            if root.exists() {
+                std::fs::remove_dir_all(root)?;
+            }
+            for file in export.files() {
+                let target = root.join(&file.path);
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&target, file.contents)?;
+            }
+            println!("{dir}");
+            Ok(())
+        }
+    }
+}

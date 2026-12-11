@@ -272,6 +272,29 @@ async fn probe_nodes() -> usize {
     1
 }
 
+/// Ready server-site nodes: the measured input every stateful replica count is
+/// derived from. The count itself lives in `deploy/scripts/ready-servers.sh` —
+/// the render chain reads the same script, so the definition exists once. This
+/// side only runs it and parses the number: an unreadable answer is 0, and the
+/// multi-site chart refuses 0, so a delivery holds instead of shrinking
+/// NATS/Qdrant to one replica.
+async fn probe_ready_servers() -> usize {
+    let script = repo_root().join("deploy/scripts/ready-servers.sh");
+    let out = Command::new("bash")
+        .arg(&script)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .await;
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .trim()
+            .parse::<usize>()
+            .unwrap_or(0),
+        _ => 0,
+    }
+}
+
 /// The host's total memory in MiB, or 0 when `/proc/meminfo` cannot be read.
 ///
 /// Read from the kernel rather than from any config the installer wrote: this
@@ -747,17 +770,43 @@ fn join_agent_unit(cn_mirror: bool) -> String {
 /// would try to add that server to itself as an agent. The candidate side is
 /// the intended caller, and the join it starts remains the same idempotent
 /// path (same discovery ladder and same admitter token).
+/// 引导器落地的两个路径。生产是固定的 /etc 与 /usr/local/bin；单测把落点指到
+/// 临时目录（环境变量只在测试里出现），于是"写单元、调 systemctl"这条路径能在
+/// 不需要 root 的机器上整段跑一遍。
+fn join_agent_unit_path() -> PathBuf {
+    std::env::var("COGNEVA_JOIN_AGENT_UNIT_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(JOIN_AGENT_UNIT_PATH))
+}
+
+/// The k3s agent config the join writes. Production is `/etc/rancher/k3s/
+/// config.yaml`; the no-op harness points it at a temporary directory so it can
+/// assert the already-joined path writes nothing.
+fn k3s_config_path() -> PathBuf {
+    std::env::var("COGNEVA_K3S_CONFIG_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(K3S_CONFIG_PATH))
+}
+
+fn bootstrap_bin_path() -> PathBuf {
+    std::env::var("COGNEVA_BOOTSTRAP_BIN_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(ADMITTER_BIN_PATH))
+}
+
 async fn install_join_agent_unit() -> Result<()> {
     if unit_active("k3s").await {
         bail!("这台机器已运行 K3s server；join-agent 只装在候选 agent 节点上");
     }
     let exe = std::env::current_exe().context("读不到引导器自身路径")?;
-    if exe.as_path() != Path::new(ADMITTER_BIN_PATH) {
-        std::fs::copy(&exe, ADMITTER_BIN_PATH)
-            .with_context(|| format!("复制引导器到 {ADMITTER_BIN_PATH} 失败"))?;
+    let bin = bootstrap_bin_path();
+    if exe.as_path() != bin.as_path() {
+        std::fs::copy(&exe, &bin)
+            .with_context(|| format!("复制引导器到 {} 失败", bin.display()))?;
     }
-    std::fs::write(JOIN_AGENT_UNIT_PATH, join_agent_unit(cn_mirror()))
-        .with_context(|| format!("写 {JOIN_AGENT_UNIT_PATH} 失败"))?;
+    let unit_path = join_agent_unit_path();
+    std::fs::write(&unit_path, join_agent_unit(cn_mirror()))
+        .with_context(|| format!("写 {} 失败", unit_path.display()))?;
     run("systemctl", &["daemon-reload"]).await?;
     run("systemctl", &["enable", "cogneva-join-agent.service"]).await?;
     run("systemctl", &["restart", "cogneva-join-agent.service"]).await?;
@@ -1178,20 +1227,21 @@ async fn join_cluster() -> Result<()> {
         refresh_registry_mirror(&server, Duration::ZERO).await;
         return Ok(());
     }
-    if Path::new(K3S_CONFIG_PATH).exists() {
-        std::fs::copy(K3S_CONFIG_PATH, format!("{K3S_CONFIG_PATH}.bak-join"))
-            .with_context(|| format!("备份 {K3S_CONFIG_PATH} 失败"))?;
+    let config_path = k3s_config_path();
+    if config_path.exists() {
+        std::fs::copy(&config_path, format!("{}.bak-join", config_path.display()))
+            .with_context(|| format!("备份 {} 失败", config_path.display()))?;
     }
 
     let admission = discovery::acquire_token(&server).await?;
     let token = admission.token.clone();
     let admitted_version = admission.k3s_version.clone();
 
-    if let Some(dir) = Path::new(K3S_CONFIG_PATH).parent() {
+    if let Some(dir) = config_path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     std::fs::write(
-        K3S_CONFIG_PATH,
+        &config_path,
         cogneva_bootstrap::k3s_agent_config_yaml(
             &server,
             &token,
@@ -3806,7 +3856,6 @@ async fn deploy_monitoring() -> Result<()> {
             "deploy/monitoring",
         ),
         ("Redis 主从与 3 哨兵，命名空间 cogneva", "deploy/redis-ha"),
-        ("NATS 三节点与 Qdrant 三节点，命名空间 cogneva", "deploy/ha"),
     ] {
         let dir = repo_root().join(relative);
         if !dir.is_dir() {
@@ -4172,6 +4221,13 @@ async fn deploy_via_helm(profile: Profile, namespace: &str) -> Result<()> {
     }
     // seed 地址按实测顺序覆盖；非 CN 也走这里，两条投递路径才有同一份顺序。
     overrides.extend(seed_url_value_overrides(preferred_git_mirror().await));
+    // 有状态副本数不是 values 里的一个数：chart 按这个实测输入算
+    // `min(HA, readyServers)`，节点增减后下一次投递自然换值。零（读不到）交给
+    // chart 的 floor 处理，这里不替它猜一个。
+    overrides.push((
+        "cluster.readyServers".to_string(),
+        probe_ready_servers().await.to_string(),
+    ));
     // 交付与预渲染必须拿到**逐字相同**的入参集合，否则清理所依据的清单不是交付的
     // 那一份（镜像站覆盖差异尤其隐蔽：渲染少一个 --set，对象与清单就对不上）。
     let common = helm_common_args(&chart, &values, &overrides, namespace);
@@ -6338,6 +6394,9 @@ mod kubeconfig_adoption_tests {
 
 #[cfg(test)]
 mod ingress_preflight_tests {
+    /// 环境变量是进程级的：会改 PATH/落点的测试必须串行，否则一条把另一条的桩
+    /// 目录换掉，并发测试会变成偶发失败。
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     use super::*;
 
     /// 声明的 IngressClass 按**对象内容**读，不按文件名读：渲染产物叫
@@ -6398,6 +6457,120 @@ mod ingress_preflight_tests {
                 "前门校验必须排在 {delivery} 之前（下发之后再校验，ingress 已经没人认领）"
             );
         }
+    }
+
+    /// 有状态副本数的输入是**测出来的节点**，不是 values 里的一个数：chart 拿到
+    /// `cluster.readyServers` 才算出 `min(HA, n)`。计数本身只有一份实现
+    /// （`deploy/scripts/ready-servers.sh`，渲染链与这里都读它，解析由
+    /// `deploy/scripts/tests/ready-servers.test.sh` 判）；这条断言钉引导器这一侧
+    /// 确实是**调那个脚本**、并把结果送进 helm 渲染，而不是自己再解析一遍。
+    #[test]
+    fn stateful_replicas_come_from_the_measured_ready_servers() {
+        let src = include_str!("main.rs");
+        let probe = src
+            .split("async fn probe_ready_servers(")
+            .nth(1)
+            .expect("probe_ready_servers 不在 main.rs 里");
+        assert!(
+            probe.contains("deploy/scripts/ready-servers.sh"),
+            "引导器读的必须是渲染链那同一个脚本，不能自己再解析一遍节点"
+        );
+        let body = src
+            .split("async fn deploy_via_helm(")
+            .nth(1)
+            .expect("deploy_via_helm 不在 main.rs 里");
+        assert!(
+            body.contains("cluster.readyServers") && body.contains("probe_ready_servers().await"),
+            "helm 投递没有把实测的 ready server 数送进渲染"
+        );
+    }
+
+    /// 进程级 harness：把单元落点与二进制落点指到临时目录，`systemctl` 用桩
+    /// 记下每一次调用。判的是整段安装路径真的写下了单元、真的让 systemd 启用并
+    /// 重启了它——不碰 /etc，也不需要 root。
+    #[tokio::test]
+    async fn installing_the_join_agent_writes_the_unit_and_starts_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = std::env::temp_dir().join(format!("cogneva-a13-{}", std::process::id()));
+        let bin_dir = root.join("bin");
+        let sys_dir = root.join("systemd");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&sys_dir).unwrap();
+        let log = root.join("systemctl.log");
+        let stub = bin_dir.join("systemctl");
+        std::fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in \"is-active k3s\") exit 1 ;; esac\nexit 0\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let unit_path = sys_dir.join("cogneva-join-agent.service");
+        let bin_path = root.join("cogneva-bootstrap");
+        std::env::set_var("COGNEVA_JOIN_AGENT_UNIT_PATH", &unit_path);
+        std::env::set_var("COGNEVA_BOOTSTRAP_BIN_PATH", &bin_path);
+        let old_path = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
+
+        let result = install_join_agent_unit().await;
+
+        std::env::set_var("PATH", old_path);
+        std::env::remove_var("COGNEVA_JOIN_AGENT_UNIT_PATH");
+        std::env::remove_var("COGNEVA_BOOTSTRAP_BIN_PATH");
+        result.expect("install");
+
+        let unit = std::fs::read_to_string(&unit_path).expect("unit written");
+        assert!(unit.contains("Restart=on-failure"), "{unit}");
+        assert!(unit.contains("ExecStart=/usr/local/bin/cogneva-bootstrap join"), "{unit}");
+        let calls = std::fs::read_to_string(&log).expect("systemctl stub log");
+        for expected in [
+            "daemon-reload",
+            "enable cogneva-join-agent.service",
+            "restart cogneva-join-agent.service",
+        ] {
+            assert!(calls.contains(expected), "systemctl {expected} missing: {calls}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The node-side unit is the join trigger itself: it must restart on
+    /// failure (a CN mirror that is briefly unreachable is a retry, not a dead
+    /// node), run the same `join` the manual path runs, and carry the mirror
+    /// switch only when this host measured that it needs it.
+    #[test]
+    fn the_join_agent_unit_restarts_on_failure_and_carries_the_mirror_switch() {
+        let unit = join_agent_unit(false);
+        assert!(unit.contains("Restart=on-failure"), "{unit}");
+        assert!(unit.contains("ExecStart=/usr/local/bin/cogneva-bootstrap join"), "{unit}");
+        assert!(unit.contains("WantedBy=multi-user.target"), "{unit}");
+        assert!(
+            !unit.contains("COGNEVA_CN_MIRROR"),
+            "a host that did not measure the CN mirror must not be told to use it: {unit}"
+        );
+        let mirrored = join_agent_unit(true);
+        assert!(mirrored.contains("Environment=\"COGNEVA_CN_MIRROR=1\""), "{mirrored}");
+    }
+
+    /// `deploy/ha` 是迁移期的第二份拓扑源：NATS/Qdrant 的形状由 chart 的
+    /// StatefulSet 渲染，bootstrap 不再 apply 一份静态清单。
+    #[test]
+    fn the_bootstrap_applies_no_static_ha_manifests() {
+        let src = include_str!("main.rs");
+        let body = src
+            .split("async fn deploy_monitoring(")
+            .nth(1)
+            .expect("deploy_monitoring 不在 main.rs 里")
+            .split("async fn deploy_manifests(")
+            .next()
+            .expect("deploy_monitoring 之后没有 deploy_manifests");
+        assert!(
+            !body.contains("deploy/ha"),
+            "bootstrap 仍在 apply deploy/ha：那会让 NATS/Qdrant 有第二份形状"
+        );
     }
 }
 
