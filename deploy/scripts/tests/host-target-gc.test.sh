@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cell-stamp: untraced — 这一格要扫整棵 /proc；在每个 openat 上记一行把 35 秒的量放大到 805 秒（2026-12-11 实测），作用域账买不到这点复用。
 # principle: feedback_a_counter_incremented_inside_a_pipeline_is_lost_and_its_zero_reads_as_a_measurement
 # principle: feedback_a_generation_is_the_hash_not_the_file_that_carries_it
 # principle: feedback_a_tier_held_back_must_name_itself_in_the_ending
