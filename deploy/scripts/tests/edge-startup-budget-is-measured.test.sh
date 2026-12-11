@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: ci
+# deps: helm,pyyaml
 # 边缘的启动预算必须由**它自己实测的启动时长**决定，而不是别的站点的数字。
 #
 # 为什么有这条门：edge 跑在 worker 站上，一次启动里每个读数据库的插件都要把
