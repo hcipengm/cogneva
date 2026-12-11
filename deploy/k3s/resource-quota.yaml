@@ -22,10 +22,10 @@ metadata:
     app.kubernetes.io/component: resource-governance
 spec:
   hard:
-    requests.cpu: "68"
-    requests.memory: 123Gi
-    limits.cpu: "70"
-    limits.memory: 124Gi
+    requests.cpu: "69"
+    requests.memory: 126Gi
+    limits.cpu: "69"
+    limits.memory: 126Gi
     pods: "44"
     requests.storage: 488Gi
 ---

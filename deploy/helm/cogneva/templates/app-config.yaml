@@ -208,37 +208,23 @@ data:
   # 集群内 registry（Pod 内走 Service DNS:5000）→ 派独立 Job 经节点 NodePort
   # localhost:30500 滚动四部署。回滚目标由 Job 启动时快照，不在此配置。
   COGNEVA_MAINLINE_DEPLOYER_ENABLED: "true"
-  COGNEVA_MAINLINE_DEPLOYER_POLL_INTERVAL_SECS: {{ .Values.mainlineDeployer.pollIntervalSecs | int | quote }}
+  # 节奏、预算、回收判据与判定 Job 的资源面都不在这里写：缺席时用代码里的
+  # 默认值（与这些种子同值），而它们各自被实测替换——构建宽度读宿主的核数，
+  # 判定 Job 的资源面读它自己过去几跑的读数，回收的判据读卷占用。写在这里只是
+  # 把"写下那天"的数钉在部署面，之后读数的变化看不见它。
   # 两条 registry 端点（Service DNS / 节点 NodePort）在共用的 cogneva-config 里：
   # 拉取端在主应用 Pod，推给进化 Pod 的一份够不着它。
   COGNEVA_MAINLINE_DEPLOYER_NAMESPACE: {{ include "cogneva.namespace" . | quote }}
-  COGNEVA_MAINLINE_DEPLOYER_SOAK_SECS: {{ .Values.mainlineDeployer.soakSecs | int | quote }}
-  COGNEVA_MAINLINE_DEPLOYER_FAILURE_COOLDOWN_SECS: {{ .Values.mainlineDeployer.failureCooldownSecs | int | quote }}
-  COGNEVA_MAINLINE_DEPLOYER_CARGO_BUILD_JOBS: {{ .Values.mainlineDeployer.cargoBuildJobs | int | quote }}
   # 变更验证那一趟的编译宽度种子。两条构建路径（验证与主线）在派生子进程时都会用
   # 构建闸当拍量出的宽度覆盖它；这里只是没有闸、或还没有一拍测量时的种子。
   CARGO_BUILD_JOBS: {{ .Values.changeVerification.cargoBuildJobs | int | quote }}
   # 集群内 registry 那张卷的容量回收。声明量只有一个来源（PVC 自己的 spec），所以
-  # 这里不配"卷有多大"；这里配的是判据与保留策略，占用读数取自 registry Pod 里只读
-  # 走查那张卷的边车（Service 的 http 端点，端口与 registry 清单同源）。
+  # 这里不配"卷有多大"；占用读数取自 registry Pod 里只读走查那张卷的边车（Service
+  # 的 http 端点）。保留策略与冷却用代码默认值（20 个 rev、六小时一趟）。
   COGNEVA_MAINLINE_DEPLOYER_REGISTRY_WALKER_PORT: {{ .Values.clusterRegistry.walkerPort | int | quote }}
-  COGNEVA_MAINLINE_DEPLOYER_REGISTRY_RETENTION: {{ .Values.mainlineDeployer.registryMaintenance.retention | int | quote }}
-  COGNEVA_MAINLINE_DEPLOYER_REGISTRY_MAINTENANCE_THRESHOLD: {{ .Values.mainlineDeployer.registryMaintenance.threshold | quote }}
-  COGNEVA_MAINLINE_DEPLOYER_REGISTRY_MAINTENANCE_COOLDOWN_SECS: {{ .Values.mainlineDeployer.registryMaintenance.cooldownSecs | int | quote }}
   # 从裸仓库的哪个目录读清单。默认与代码默认值同源（deploy/k3s），暴露它是为了
   # 让"清单目录"成为可配置的部署面，而不是散在代码里的常量。
   COGNEVA_MAINLINE_DEPLOYER_MANIFEST_DIR: {{ .Values.mainlineDeployer.manifestDir | quote }}
-  # 启动阶段（Pod 的 init 容器未结束）的上界，与就绪预算分开计。
-  COGNEVA_MAINLINE_DEPLOYER_STARTUP_TIMEOUT_SECS: {{ .Values.mainlineDeployer.startupTimeoutSecs | int | quote }}
-  # 就绪阶段（init 全部结束后的滚动收敛）上界。默认与代码默认值同源，
-  # 保证"上界可调"不等于"默认被调"——病因不该靠放宽预算掩盖。
-  COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_TIMEOUT_SECS: {{ .Values.mainlineDeployer.rolloutTimeoutSecs | int | quote }}
-  # 滚动判定 Job 容器的资源面：它是决定"回滚不回滚"的进程，不能是
-  # BestEffort（节点内存压力下最先被驱逐的那一档）。
-  COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_REQUEST: {{ .Values.mainlineDeployer.rolloutJob.cpuRequest | quote }}
-  COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_MEMORY_REQUEST: {{ .Values.mainlineDeployer.rolloutJob.memoryRequest | quote }}
-  COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT: {{ .Values.mainlineDeployer.rolloutJob.cpuLimit | quote }}
-  COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_MEMORY_LIMIT: {{ .Values.mainlineDeployer.rolloutJob.memoryLimit | quote }}
   {{- if .Values.gitops.kubectlBin.enabled }}
   # 滚动 Job Pod 挂载宿主 k3s 二进制作为 kubectl（镜像不内置 kubectl）。
   COGNEVA_MAINLINE_DEPLOYER_KUBECTL_HOST_PATH: {{ .Values.gitops.kubectlBin.hostPath | quote }}
@@ -248,7 +234,6 @@ data:
   # 事没有判据（判据本身也住在同一套清单描述的栈里）。它不装 helm chart、不应用
   # Role/RoleBinding、不创建 Namespace——缺了会报出来。
   COGNEVA_MAINLINE_DEPLOYER_STACK_ENABLED: {{ .Values.mainlineDeployer.observabilityStack.enabled | quote }}
-  COGNEVA_MAINLINE_DEPLOYER_STACK_INTERVAL_SECS: {{ .Values.mainlineDeployer.observabilityStack.intervalSecs | int | quote }}
   COGNEVA_MAINLINE_DEPLOYER_STACK_MANIFEST_DIR: {{ .Values.mainlineDeployer.observabilityStack.manifestDir | quote }}
   COGNEVA_MAINLINE_DEPLOYER_STACK_NAMESPACE: {{ .Values.mainlineDeployer.observabilityStack.namespace | quote }}
   COGNEVA_MAINLINE_DEPLOYER_STACK_BACKENDS: {{ .Values.mainlineDeployer.observabilityStack.backends | quote }}

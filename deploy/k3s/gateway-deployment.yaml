@@ -37,7 +37,7 @@ spec:
       annotations:
         # 本 Pod 经 envFrom 取 cogneva-config。env 只在进程启动时读一次，所以
         # 只改配置的那次升级必须换掉这个模板，否则改完地址也不会生效。
-        checksum/config: f873207cfb09c3ba79c9a378ec2c24e82b7f96ba038ea75f8adaf69934d8b2e2
+        checksum/config: 62faffe065f163237201889059bc426648c3033bff9fa20a0db6355b2e77270c
       labels:
         app.kubernetes.io/name: cogneva
         app.kubernetes.io/component: security-gateway

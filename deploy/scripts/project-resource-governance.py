@@ -407,19 +407,32 @@ def _find(docs, kind, name):
     return None
 
 
-def deployer_job_size(docs):
-    """部署器判据 Job 的尺寸：它在集群里由代码建，声明在进化侧的 configmap 里。"""
+def deployer_job_size(docs, defaults=(0.0, 0.0, 0.0, 0.0)):
+    """部署器判据 Job 的尺寸：它在集群里由代码建。
+
+    部署面可以给它一组覆盖值（进化侧 configmap 的四个 env），也可以不写——
+    现在不写。没写的那几维在准入时由 LimitRange 的 Container 默认值填上，
+    所以这里必须用同一组默认值补，而不是按 0 算：按 0 算的额度刚好放不下
+    这个 Job 自己的默认层，滚动时准入会拒掉新 Pod，理由写在别的维度上。
+    """
+    d_cpu_r, d_mem_r, d_cpu_l, d_mem_l = defaults
     cm = _find(docs, "ConfigMap", "cogneva-evolution-config")
     data = (cm or {}).get("data") or {}
+
+    def pick(raw):
+        return str(raw).strip() if raw is not None else ""
+
+    limit_cpu_raw, limit_mem_raw = pick(
+        data.get("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT")
+    ), pick(data.get("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_MEMORY_LIMIT"))
+    req_cpu_raw, req_mem_raw = pick(
+        data.get("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_REQUEST")
+    ), pick(data.get("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_MEMORY_REQUEST"))
     return {
-        "limits_cpu": cpu_cores(data.get("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT")),
-        "limits_mem": mem_bytes(data.get("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_MEMORY_LIMIT")),
-        "requests_cpu": cpu_cores(
-            data.get("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_REQUEST")
-        ),
-        "requests_mem": mem_bytes(
-            data.get("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_MEMORY_REQUEST")
-        ),
+        "limits_cpu": cpu_cores(limit_cpu_raw) if limit_cpu_raw else d_cpu_l,
+        "limits_mem": mem_bytes(limit_mem_raw) if limit_mem_raw else d_mem_l,
+        "requests_cpu": cpu_cores(req_cpu_raw) if req_cpu_raw else d_cpu_r,
+        "requests_mem": mem_bytes(req_mem_raw) if req_mem_raw else d_mem_r,
     }
 
 
@@ -444,7 +457,7 @@ def project(docs, nodes, default_cpu="500m", default_memory="512Mi", pvc_min="1G
     overlap_req_cpu = sum(r["surge"] * r["requests_cpu"] for r in rows)
     overlap_req_mem = sum(r["surge"] * r["requests_mem"] for r in rows)
 
-    job = deployer_job_size(docs)
+    job = deployer_job_size(docs, admission_defaults(docs))
     pods_at_rest = sum(r["replicas"] for r in rows)
     storage, largest_pvc = pvc_bytes(docs)
     max_container_cpu, max_container_mem = largest_container(docs)
