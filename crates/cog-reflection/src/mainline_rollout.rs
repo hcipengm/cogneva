@@ -6850,14 +6850,8 @@ mod tests {
             log = log.display()
         );
         let bin = crate::test_support::write_executable(tmp.path(), "fake-kubectl", &script);
-        let executor = RolloutExecutor::new(
-            bin.to_string_lossy().as_ref(),
-            "cogneva",
-            0,
-            1,
-            300,
-            900,
-        );
+        let executor =
+            RolloutExecutor::new(bin.to_string_lossy().as_ref(), "cogneva", 0, 1, 300, 900);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
