@@ -8,3 +8,5 @@
 #
 # 2026-11-27：清空——最后一处（落地账的文件）现在只在写口或读口没接上时兜底；
 # 两边接上之后事实是正本，文件既不写也不读。
+crates/cogneva/src/registry_backup.rs	1
+crates/cogneva/src/registry_restore.rs	1

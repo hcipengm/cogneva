@@ -28,9 +28,9 @@ use cog_core::env::{
     REGISTRY_BACKUP_PREFIX as PREFIX_ENV, REGISTRY_BACKUP_ROOT as ROOT_ENV,
 };
 
-const DEFAULT_ROOT: &str = "/var/lib/registry";
-const DEFAULT_PREFIX: &str = "registry-backups";
-const MANIFEST_FORMAT: &str = "cogneva.registry.backup/v1";
+pub(crate) const DEFAULT_ROOT: &str = cog_core::paths::REGISTRY_ROOT;
+pub(crate) const DEFAULT_PREFIX: &str = "registry-backups";
+pub(crate) const MANIFEST_FORMAT: &str = "cogneva.registry.backup/v1";
 
 // cap: fixed — zstd's balanced level; the archive is for restore, not a tuned
 // compression-ratio knob. The bytes are on the writer's disk either way.
