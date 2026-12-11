@@ -146,6 +146,7 @@ mod tests {
             image: "localhost:30500/cogneva:test".into(),
             secrets_create: false,
             gateway_max_replicas: 1,
+            security_gateway_max_replicas: 2,
         }
     }
 
