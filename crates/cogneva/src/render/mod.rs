@@ -140,7 +140,7 @@ const WRITER_REGISTRY_IMAGE: &str = "registry:2";
 /// registry scheme (A40), not a per-site choice.
 // cap: fixed — the writer registry NodePort every node's registries.yaml names (A40).
 const WRITER_REGISTRY_NODE_PORT: u16 = 30500;
-const REGISTRY_ROOT: &str = "/var/lib/registry";
+const REGISTRY_ROOT: &str = cog_core::paths::REGISTRY_ROOT;
 
 /// Deliberately small profile enum: the shape differences are exactly these
 /// three, and which one applies is a reading of the environment

@@ -21,9 +21,9 @@ const RESTORE_ROOT_ENV: &str = "COGNEVA_REGISTRY_RESTORE_ROOT";
 const RESTORE_ID_ENV: &str = "COGNEVA_REGISTRY_RESTORE_ID";
 const RESTORE_PREFIX_ENV: &str = "COGNEVA_REGISTRY_RESTORE_PREFIX";
 
-const RESTORE_DEFAULT_ROOT: &str = "/var/lib/registry";
-const RESTORE_DEFAULT_PREFIX: &str = "registry-backups";
-const RESTORE_MANIFEST_FORMAT: &str = "cogneva.registry.backup/v1";
+const RESTORE_DEFAULT_ROOT: &str = cog_core::paths::REGISTRY_ROOT;
+const RESTORE_DEFAULT_PREFIX: &str = crate::registry_backup::DEFAULT_PREFIX;
+const RESTORE_MANIFEST_FORMAT: &str = crate::registry_backup::MANIFEST_FORMAT;
 
 #[derive(Debug, Deserialize)]
 struct RestoreManifest {
