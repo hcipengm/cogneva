@@ -21,7 +21,9 @@ spec:
     - ReadWriteOnce
   resources:
     requests:
-      storage: {{ .Values.backends.seaweedfs.storage }}
+      {{- with .Values.backends.seaweedfs.storage }}
+      storage: {{ . }}
+      {{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment

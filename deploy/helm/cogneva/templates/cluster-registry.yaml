@@ -31,7 +31,9 @@ spec:
     - ReadWriteOnce
   resources:
     requests:
-      storage: {{ .Values.clusterRegistry.storage }}
+      {{- with .Values.clusterRegistry.storage }}
+      storage: {{ . }}
+      {{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -312,7 +314,9 @@ spec:
   {{- end }}
   resources:
     requests:
-      storage: {{ $.Values.clusterRegistry.storage }}
+      {{- with $.Values.clusterRegistry.storage }}
+      storage: {{ . }}
+      {{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment

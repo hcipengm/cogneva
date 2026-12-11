@@ -16,7 +16,9 @@ spec:
     - ReadWriteOnce
   resources:
     requests:
-      storage: {{ .Values.backends.nats.storage }}
+      {{- with .Values.backends.nats.storage }}
+      storage: {{ . }}
+      {{- end }}
   {{- with .Values.storage.retain }}
   storageClassName: {{ . }}
   {{- end }}

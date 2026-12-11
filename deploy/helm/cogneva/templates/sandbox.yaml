@@ -208,8 +208,10 @@ spec:
             # 与进化侧那份分开声明**——同一串路径在两个 Pod 里落在两块不同的卷上，
             # 界只在给路径的那一侧成立。声明量本身是部署的输入，所以由这里传下去，
             # 不是让 Pod 去猜（目录型卷的 `statvfs` 报的是宿主盘，不是这张 claim）。
+            {{- with .Values.sandboxExecutor.storage }}
             - name: SANDBOX_VOLUME_CLAIM
-              value: "sandbox-data-$(POD_NAME)={{ .Values.sandboxExecutor.storage }}"
+              value: "sandbox-data-$(POD_NAME)={{ . }}"
+            {{- end }}
             {{- if hasKey .Values.sandboxExecutor "buildCacheMaxBytes" }}
             # 钉死时要显式给（`0` = 只量不封顶）。`hasKey` 而不是 `with`：模板里
             # `0` 是零值，`with` 会把「只量不封顶」这个选择读成「没配」。
@@ -343,7 +345,9 @@ spec:
           - ReadWriteOnce
         resources:
           requests:
-            storage: {{ .Values.sandboxExecutor.storage }}
+            {{- with .Values.sandboxExecutor.storage }}
+            storage: {{ . }}
+            {{- end }}
         {{- with .Values.sandboxExecutor.storageClass }}
         storageClassName: {{ . }}
         {{- end }}

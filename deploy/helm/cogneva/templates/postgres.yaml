@@ -148,7 +148,9 @@ spec:
           - ReadWriteOnce
         resources:
           requests:
-            storage: {{ .Values.backends.postgres.storage }}
+            {{- with .Values.backends.postgres.storage }}
+            storage: {{ . }}
+            {{- end }}
 ---
 apiVersion: v1
 kind: Service

@@ -16,7 +16,9 @@ spec:
     - ReadWriteOnce
   resources:
     requests:
-      storage: {{ .Values.evolution.sandboxStorage }}
+      {{- with .Values.evolution.sandboxStorage }}
+      storage: {{ . }}
+      {{- end }}
   {{- with .Values.storage.evolution }}
   storageClassName: {{ . }}
   {{- end }}
@@ -37,7 +39,9 @@ spec:
     - ReadWriteOnce
   resources:
     requests:
-      storage: {{ .Values.evolution.sourceStorage }}
+      {{- with .Values.evolution.sourceStorage }}
+      storage: {{ . }}
+      {{- end }}
   {{- with .Values.storage.evolution }}
   storageClassName: {{ . }}
   {{- end }}
@@ -58,7 +62,9 @@ spec:
     - ReadWriteOnce
   resources:
     requests:
-      storage: {{ .Values.evolution.dataStorage }}
+      {{- with .Values.evolution.dataStorage }}
+      storage: {{ . }}
+      {{- end }}
   {{- with .Values.appData.storageClass }}
   storageClassName: {{ . }}
   {{- end }}
@@ -642,6 +648,8 @@ spec:
   {{- end }}
   resources:
     requests:
-      storage: {{ .Values.evolution.gitRemote.storage }}
+      {{- with .Values.evolution.gitRemote.storage }}
+      storage: {{ . }}
+      {{- end }}
 {{- end }}
 {{- end }}

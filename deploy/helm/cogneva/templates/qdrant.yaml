@@ -16,7 +16,9 @@ spec:
     - ReadWriteOnce
   resources:
     requests:
-      storage: {{ .Values.backends.qdrant.storage }}
+      {{- with .Values.backends.qdrant.storage }}
+      storage: {{ . }}
+      {{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
