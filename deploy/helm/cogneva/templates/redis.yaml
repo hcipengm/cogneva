@@ -250,11 +250,11 @@ spec:
       spec:
         accessModes:
           - ReadWriteOnce
+        {{- with .Values.backends.redis.storage }}
         resources:
           requests:
-            {{- with .Values.backends.redis.storage }}
             storage: {{ . }}
-            {{- end }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

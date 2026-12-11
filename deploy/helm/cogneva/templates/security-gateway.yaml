@@ -480,10 +480,10 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
+  {{- with .Values.securityGateway.gitMirror.storage }}
   resources:
     requests:
-      {{- with .Values.securityGateway.gitMirror.storage }}
       storage: {{ . }}
-      {{- end }}
+  {{- end }}
 {{- end }}
 {{- end }}

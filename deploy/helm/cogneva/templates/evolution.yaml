@@ -14,11 +14,11 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
+  {{- with .Values.evolution.sandboxStorage }}
   resources:
     requests:
-      {{- with .Values.evolution.sandboxStorage }}
       storage: {{ . }}
-      {{- end }}
+  {{- end }}
   {{- with .Values.storage.evolution }}
   storageClassName: {{ . }}
   {{- end }}
@@ -37,11 +37,11 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
+  {{- with .Values.evolution.sourceStorage }}
   resources:
     requests:
-      {{- with .Values.evolution.sourceStorage }}
       storage: {{ . }}
-      {{- end }}
+  {{- end }}
   {{- with .Values.storage.evolution }}
   storageClassName: {{ . }}
   {{- end }}
@@ -60,11 +60,11 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
+  {{- with .Values.evolution.dataStorage }}
   resources:
     requests:
-      {{- with .Values.evolution.dataStorage }}
       storage: {{ . }}
-      {{- end }}
+  {{- end }}
   {{- with .Values.appData.storageClass }}
   storageClassName: {{ . }}
   {{- end }}
@@ -646,10 +646,10 @@ spec:
   {{- with .Values.storage.retain }}
   storageClassName: {{ . }}
   {{- end }}
+  {{- with .Values.evolution.gitRemote.storage }}
   resources:
     requests:
-      {{- with .Values.evolution.gitRemote.storage }}
       storage: {{ . }}
-      {{- end }}
+  {{- end }}
 {{- end }}
 {{- end }}

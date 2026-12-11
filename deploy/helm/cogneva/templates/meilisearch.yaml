@@ -13,11 +13,11 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
+  {{- with .Values.backends.meilisearch.storage }}
   resources:
     requests:
-      {{- with .Values.backends.meilisearch.storage }}
       storage: {{ . }}
-      {{- end }}
+  {{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment

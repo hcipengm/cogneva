@@ -129,26 +129,6 @@ spec:
             failureThreshold: 6
             periodSeconds: 10
             timeoutSeconds: 10
-          # CPU 上限按突发定，不按均值：200m 下平均只用 0.077 核却有 0.83 的 cfs
-          # 周期被限流，首拍被拖成 3m35s；给到 1 核后首拍 34.5s（同一棵树、同一进程）。
-          #
-          # 内存上限按**整个 cgroup**给，不按进程的 rss 给。192Mi 时期实测 usage
-          # 191.2Mi 贴着顶（rss 只有 41~63Mi，另外 112~137Mi 是走查那 134 万文件
-          # 带出来的页缓存），随后在 GFP_NOFS 分配上被内核 OOM 杀掉三次；它一走
-          # 20 条卷用量序列一起消失，claim_usage_unmeasured 因此亮了半天的灯。
-          # 抬到 512Mi 实测缓存又涨到 449Mi、usage 511Mi 继续贴顶。三档摆在一起
-          # 才看清那条律：cgroup 占用是 min(这棵树的足迹, 上限)——192Mi 停 191~192、
-          # 512Mi 停 506~512、1Gi 停 1023~1024 且缓存仍在往上要，足迹至少 1GiB。
-          # 上限卡在足迹上等于没有余量，所以给到 2Gi：预期占用稳在 1.0~1.4GiB 一带，
-          # 若仍涨到贴着 2Gi，说明足迹不固定，要改的是走查（分段走查、把每段带出来
-          # 的缓存还回去），不是这个数。
-          resources:
-            limits:
-              cpu: "1"
-              memory: 2Gi
-            requests:
-              cpu: 10m
-              memory: 32Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

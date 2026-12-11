@@ -64,11 +64,11 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
+  {{- with .Values.appData.storage }}
   resources:
     requests:
-      {{- with .Values.appData.storage }}
       storage: {{ . }}
-      {{- end }}
+  {{- end }}
   {{- with .Values.appData.storageClass }}
   storageClassName: {{ . }}
   {{- end }}

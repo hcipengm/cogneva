@@ -116,14 +116,6 @@ spec:
                 # 创建时刻。文件不在 = 这一面没量过，账本留空列。
                 - name: COGNEVA_BACKUP_OFFSITE_STATE_DIR
                   value: "/offsite-state"
-              resources:
-                # 与备份同档：恢复是流式 COPY，常驻内存小，重活在 PG 那一侧。
-                requests:
-                  cpu: 100m
-                  memory: 64Mi
-                limits:
-                  cpu: 1000m
-                  memory: 1Gi
               volumeMounts:
                 # 只读：演练打开包，绝不写卷。保留的一份都不动。
                 - name: backup

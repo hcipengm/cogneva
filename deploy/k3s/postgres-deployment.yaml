@@ -91,13 +91,6 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 10
             failureThreshold: 6
-          resources:
-            requests:
-              cpu: 500m
-              memory: 512Mi
-            limits:
-              cpu: 2000m
-              memory: 2Gi
           volumeMounts:
             - name: data
               mountPath: /var/lib/postgresql/data
@@ -149,13 +142,6 @@ spec:
             periodSeconds: 20
             timeoutSeconds: 10
             failureThreshold: 6
-          resources:
-            requests:
-              cpu: 10m
-              memory: 32Mi
-            limits:
-              cpu: 200m
-              memory: 256Mi
   volumeClaimTemplates:
     - metadata:
         name: data

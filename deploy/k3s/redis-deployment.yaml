@@ -58,13 +58,6 @@ spec:
                 echo "aof-repair: level=warn no verdict was published (rc=$rc); the AOF findings are unobservable"
               fi
               exit $rc
-          resources:
-            requests:
-              cpu: 10m
-              memory: 32Mi
-            limits:
-              cpu: 200m
-              memory: 256Mi
           volumeMounts:
             - name: data
               mountPath: /data
@@ -110,13 +103,6 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 10
             failureThreshold: 6
-          resources:
-            requests:
-              cpu: 100m
-              memory: 128Mi
-            limits:
-              cpu: 500m
-              memory: 2Gi
           volumeMounts:
             - name: data
               mountPath: /data
@@ -210,13 +196,6 @@ spec:
                 fi
                 sleep "$interval"
               done
-          resources:
-            requests:
-              cpu: 10m
-              memory: 16Mi
-            limits:
-              cpu: 500m
-              memory: 64Mi
           volumeMounts:
             - name: aof-report
               mountPath: /report
@@ -237,13 +216,6 @@ spec:
             - name: aof-metrics
               containerPort: 9100
               protocol: TCP
-          resources:
-            requests:
-              cpu: 10m
-              memory: 16Mi
-            limits:
-              cpu: 100m
-              memory: 64Mi
           volumeMounts:
             - name: aof-report
               mountPath: /report

@@ -131,8 +131,13 @@ def workload_claim_storage(doc):
     只数 PersistentVolumeClaim 对象会把这一份漏掉（漏掉的是配额账上真实存在
     的 15Gi）。"""
     out = []
-    for tpl in doc.get('spec', {}).get('volumeClaimTemplates') or []:
-        raw = tpl.get('spec', {}).get('resources', {}).get('requests', {}).get('storage')
+    for tpl in (doc.get('spec') or {}).get('volumeClaimTemplates') or []:
+        # 每一层都写 `or {}`：声明量缺席是合法形态（尺寸由命名空间的 PVC
+        # 默认值给，而那个默认值本身就是投影出来的）。上一版在这里直接
+        # `.get` 下一层，遇到 `requests:` 渲染成空（null）就让门崩成
+        # AttributeError——那是把「没声明」读成了「门坏了」。
+        raw = ((((tpl.get('spec') or {}).get('resources') or {}).get('requests') or {})
+               .get('storage'))
         if raw is not None:
             out.append((f"{doc['metadata']['name']}/{tpl.get('metadata', {}).get('name')}", raw))
     return out
@@ -140,7 +145,8 @@ def workload_claim_storage(doc):
 
 # 卷声明：逐条核单卷上限，再核总和与配额。
 declarations = [(d['metadata']['name'],
-                 d.get('spec', {}).get('resources', {}).get('requests', {}).get('storage'))
+                 ((((d.get('spec') or {}).get('resources') or {}).get('requests') or {})
+                  .get('storage')))
                 for d in claims]
 declarations = [(n, raw) for n, raw in declarations if raw is not None]
 for doc in workloads:
