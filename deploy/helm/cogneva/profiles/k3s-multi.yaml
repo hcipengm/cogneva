@@ -69,6 +69,8 @@ backup:
       # `cogneva.io/backup-coverage` 哈希，写进全局表会让 k3s-single 的渲染字节变化；
       # 这些卷只在多站 profile 里存在。缓存卷可按 digest 从 writer 重建（discardable），
       # 但「可重建」也要有人说过——新站加 cacheSites 时覆盖门会先红在这里。
+      cogneva-registry-worker-pvc:
+        carriedBy: discardable
       cogneva-registry-uata1-pvc:
         carriedBy: discardable
       cogneva-registry-uata2-pvc:
