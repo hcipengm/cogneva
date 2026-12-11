@@ -61,24 +61,10 @@ const OPT_OUT_VALUE: &str = "self";
 /// This is a list, not a count. A count would have let a fourth profile's copy
 /// of the same pod, or a second pod with the same problem, slide in without
 /// anyone deciding it was acceptable.
-const DUPLICATE_IS_ACCEPTED: &[(&str, &str)] = &[
-    (
-        "cogneva-registry",
-        "同 Pod 的卷搬移 sidecar 不推日志，贴标签会把它那半边也丢掉",
-    ),
-    (
-        "cogneva-registry-worker",
-        "每站的 pull-through 缓存与 writer registry 同形：foreign 镜像 + 不推日志的搬移 sidecar",
-    ),
-    (
-        "cogneva-registry-site-a",
-        "site-a 站的 pull-through 缓存与 writer registry 同形：foreign 镜像 + 不推日志的搬移 sidecar",
-    ),
-    (
-        "cogneva-registry-site-b",
-        "site-b 站的 pull-through 缓存与 writer registry 同形：foreign 镜像 + 不推日志的搬移 sidecar",
-    ),
-];
+const DUPLICATE_IS_ACCEPTED: &[(&str, &str)] = &[(
+    "cogneva-registry",
+    "同 Pod 的卷搬移 sidecar 不推日志，贴标签会把它那半边也丢掉",
+)];
 
 /// The subcommands that write log lines to Loki from inside the process.
 ///
