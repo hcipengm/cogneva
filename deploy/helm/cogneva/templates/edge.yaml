@@ -7,6 +7,18 @@ metadata:
   labels:
     {{- include "cogneva.labels" . | nindent 4 }}
     app.kubernetes.io/component: edge
+  annotations:
+    # The edge runs on the worker sites, and a worker-site start is a
+    # different quantity from a server-site one: every plugin init that reads
+    # the database streams its result set over the site link, so the start is
+    # bounded by the link, not by the process. The startup budget is therefore
+    # derived from the starts this deployment actually completed (longest in
+    # the seven-day window, with headroom), exactly like the gateway's and the
+    # claim store's: the workload-resources loop patches
+    # `startupProbe.failureThreshold` on the objects carrying this annotation.
+    # A same-site start never raises it, so the edge's slower starts are the
+    # only samples that move this budget.
+    cogneva.io/startup-policy: measured
 spec:
   replicas: {{ .Values.edge.replicas }}
   # A rollout may keep one replacement pod beside the serving one; it never
