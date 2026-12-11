@@ -64,14 +64,16 @@ helm_render() {
   local profile="$1" out="$2" mode="${3:-governed}"
   local raw=0
   [ "$mode" = raw ] && raw=1
-  local ready_args=()
-  if [ "${COGNEVA_RENDER_OFFLINE:-0}" = 1 ]; then
-    ready_args=("--offline")
-  fi
+  # 现场读集群；读不到（0）时不注入，让调用方的测试/离线夹具（COGNEVA_READY_SERVERS）
+  # 或 chart 的"没有读数"（多站拒绝）去决定。读到就注入实测值。
   local ready
-  ready="$(bash "$SCRIPT_DIR/ready-servers.sh" ${ready_args[@]+"${ready_args[@]}"})"
-  COGNEVA_RENDER_RAW="$raw" bash "$SCRIPT_DIR/render-chart.sh" "$profile" -- \
-    --set "cluster.readyServers=$ready" > "$out"
+  ready="$(bash "$SCRIPT_DIR/ready-servers.sh")"
+  if [ "$ready" != 0 ] && [ -z "${COGNEVA_READY_SERVERS:-}" ]; then
+    COGNEVA_READY_SERVERS="$ready" COGNEVA_RENDER_RAW="$raw" \
+      bash "$SCRIPT_DIR/render-chart.sh" "$profile" > "$out"
+  else
+    COGNEVA_RENDER_RAW="$raw" bash "$SCRIPT_DIR/render-chart.sh" "$profile" > "$out"
+  fi
 }
 
 # 从一次渲染里投影出额度并写回。读的只有工作负载自己的声明、chart values 里的
