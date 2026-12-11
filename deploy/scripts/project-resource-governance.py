@@ -648,10 +648,22 @@ def live_capacity():
         )
     cpu_milli = 0
     mem_bytes_total = 0
+    ready = 0
     for item in items:
-        alloc = ((item.get("status") or {}).get("allocatable")) or {}
+        status = item.get("status") or {}
+        is_ready = any(
+            c.get("type") == "Ready" and c.get("status") == "True"
+            for c in (status.get("conditions") or [])
+        )
+        # 不 Ready 的节点不能接收 Pod，它的容量不是分母能分给谁的东西。
+        if not is_ready:
+            continue
+        ready += 1
+        alloc = status.get("allocatable") or {}
         cpu_milli += int(cpu_cores(alloc.get("cpu")) * 1000)
         mem_bytes_total += mem_bytes(alloc.get("memory"))
+    if ready == 0:
+        refuse("live cluster 没有 Ready 节点：容量律的分母没有可落地的机器")
     if cpu_milli <= 0 or mem_bytes_total <= 0:
         refuse("live cluster 的 allocatable 报 0：容量律没有分子，不出产物")
     return cpu_milli, mem_bytes_total
