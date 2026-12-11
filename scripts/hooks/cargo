@@ -46,7 +46,10 @@ fi
 # 判据是「这一轮开工以来改了什么」，不是「工作树干不干净」：每做完一小块就提交的人，
 # 工作树永远是干净的，按脏树判等于把门整个跳过——而漏下的子集正是这样漏掉的。
 # 没有开着一轮、或者事件流读不到：**判不了**，不是「没有缺口」。判不了就不许编译。
-if [ -n "$ledger_bin" ] && [ -x "$ledger_bin" ]; then
+# A declared split already names the batch; the status read below answers the
+# same question and is the one that blocks on a contended database. When the
+# caller said `COGNEVA_BATCH_SPLIT=…`, use that and skip the read.
+if [ -n "$ledger_bin" ] && [ -x "$ledger_bin" ] && [ -z "${COGNEVA_BATCH_SPLIT:-}" ]; then
   if ! round_out=$("$ledger_bin" ledger status 2>&1); then
     case "$round_out" in
       *"条未完成"*) : ;;
