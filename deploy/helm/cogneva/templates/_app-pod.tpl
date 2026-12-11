@@ -386,8 +386,10 @@ spec:
           path: /health/ready
           port: http
 {{ toYaml $.Values.healthProbes.readiness | indent 8 }}
+      {{- with $.Values.gateway.resources }}
       resources:
-        {{- toYaml $.Values.gateway.resources | nindent 8 }}
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       volumeMounts:
         - name: data
           mountPath: /var/lib/sf-data
