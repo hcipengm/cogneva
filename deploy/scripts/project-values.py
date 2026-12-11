@@ -937,11 +937,6 @@ RULES = {
         "backup coverage contract: image blobs are rebuilt by the next build",
         "templates/backup.yaml and the backup coverage census",
     ),
-    "backup.coverage.notCarried.cogneva-registry-worker-pvc.carriedBy": fixed(
-        "discardable",
-        "backup coverage contract: the worker-site registry cache is rebuilt by the next build",
-        "templates/backup.yaml and the backup coverage census",
-    ),
     "edge.enabled": fixed(
         False,
         "compose topology: the worker-site edge is off unless a site overlay turns it on",

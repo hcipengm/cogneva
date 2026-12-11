@@ -1679,6 +1679,12 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
                 self.capacity_vector.clone(),
                 shutdown.clone(),
             ));
+            // A40: a new node's `cogneva.io/site` label becomes a cache without
+            // a values edit. The same kubectl role and namespace grants as the
+            // loops above; a process without them does not arm this one.
+            drop(crate::registry_sites::spawn_registry_sites_loop(
+                shutdown.clone(),
+            ));
             drop(crate::volume_capacity::spawn_volume_capacity_loop(
                 self.volume_capacity.clone(),
                 // The cache, so the same loop that measures the claim tells the

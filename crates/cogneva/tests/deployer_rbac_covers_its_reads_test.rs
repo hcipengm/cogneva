@@ -95,6 +95,9 @@ const SCANNED: &[&str] = &[
     // Same process and ServiceAccount: it reads nodes and pods to publish what
     // each site can take, has been asked for, and is using.
     "crates/cog-reflection/src/capacity_vector.rs",
+    // Same process and ServiceAccount: it reads node site labels and the
+    // endpoint ConfigMap, then applies and deletes the per-site cache objects.
+    "crates/cog-reflection/src/registry_sites.rs",
 ];
 
 /// Crate sources that do talk to the cluster under a **different** principal.

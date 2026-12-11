@@ -714,6 +714,14 @@ struct RegistryTag {
     metadata_bytes: u64,
 }
 
+/// The registry walker's unreferenced-manifest family for one claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RegistryGcReadings {
+    count: u64,
+    bytes: u64,
+    oldest_age_seconds: u64,
+}
+
 /// 裸 tag 名 → rev 片段（只有 `main-<rev>` 是）。
 fn tag_rev(tag: &str) -> Option<&str> {
     tag.strip_prefix(MAIN_TAG_PREFIX)
@@ -970,6 +978,26 @@ fn maintenance_due(
         return false;
     }
     used as f64 / declared >= threshold
+}
+
+/// `true` when the oldest unreferenced manifest has crossed the age bound and
+/// the maintenance cooldown has elapsed. A missing reading is not old enough:
+/// the walker may simply not have run yet, and a restart has a real cost.
+///
+/// The bound is the same week the `CognevaRegistryUnreferencedManifestsOld`
+/// alert uses. It is a unit (`SECONDS_PER_WEEK`), not a new capacity constant:
+/// the walker's age reading is what decides whether a restart is due.
+fn orphan_gc_due(
+    oldest_age_seconds: Option<u64>,
+    last_run_unix: i64,
+    now_unix: i64,
+    cooldown_secs: u64,
+) -> bool {
+    let Some(age) = oldest_age_seconds else {
+        return false;
+    };
+    age >= cog_core::day::SECONDS_PER_WEEK as u64
+        && now_unix.saturating_sub(last_run_unix) >= cooldown_secs as i64
 }
 
 /// 命中即无自救可能的 Pod 等待态：镜像引用非法、挂载/配置错误、容器反复
@@ -3387,6 +3415,35 @@ impl From<PlatformReadFailure> for CiNoVerdictReason {
 /// tree-ish，不是文件系统路径。
 fn tree_ish_dir(rev: &str, dir: &str) -> String {
     format!("{}:{}/", rev, dir.trim_matches('/'))
+}
+
+/// `kubectl apply` 的实参：命名空间、动词与实参正文，客户端校验一律关掉。
+///
+/// 为什么关掉客户端校验：kubectl 的 `--validate=strict`（默认值）在发出正文之前
+/// 先下载 `/openapi/v2` 来校验，而这条请求带 32 秒的客户端死线。本集群实测那份
+/// 文档 3.17 MB（实测 2026-12-11）；部署器跑在 worker 站，下载要穿过站间隧道，60 秒才到 3.17 MB——
+/// 于是每一条 apply 都还没交正文就死在 `context deadline exceeded` 上。2026-12-11
+/// 现场：清单包 ConfigMap 每轮都停在这一步，发布一次也没派出去。服务端照样按同一
+/// 份 schema 校验（拒绝的理由会变成服务端的报错），客户端这一份只是把错误提前，
+/// 代价却是一条跨站请求。**不用 `--request-timeout` 放宽那条死线**：这个 k3s 编
+/// 出来的 kubectl 一带上它就不再读 in-cluster 配置。
+fn apply_verb_args(namespace: &str, server_side: bool) -> Vec<String> {
+    let mut args: Vec<String> = ["-n", namespace, "apply", "-f", "-"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    if server_side {
+        // `--force-conflicts`：持有相反字段所有权的只可能是这边自己留下的旧对象
+        // （按 label 的清理是尽力而为，可能没删掉）或安装期的客户端 apply——冲突方
+        // 不是别的写者，所以接管是对的。缺了它，一条清理失败就会把发布永久卡死，
+        // 而那正是这条路径要修的那种故障。
+        args.push("--server-side".into());
+        args.push("--force-conflicts".into());
+    }
+    // 校验旗标放最后：既有断言按 `apply -f - --server-side --force-conflicts` 这段
+    // 连续形状找清单包的发布行，插在中间会让它读不到正文。
+    args.push("--validate=ignore".into());
+    args
 }
 
 impl MainlineDeployer {
@@ -7436,7 +7493,7 @@ impl MainlineDeployer {
     /// 取的是**盘上全部字节**：没有 tag 引用的孤儿层它也看得见，而 registry 自己
     /// 的 API 只报"活 tag 引用的层"（实测同一时刻 3.74 GiB 对 7.4 GiB）。声明量
     /// 比的、告警规则比的、回收该判的都是前者。读不到就是 `None`，不是 0。
-    async fn registry_volume_used_bytes(&self) -> Option<u64> {
+    async fn registry_walker_metrics(&self) -> Option<String> {
         let endpoint = self.push_endpoint();
         let (host, _) = endpoint_host_port(&endpoint)?;
         let port = self.cfg.registry_walker_port;
@@ -7447,10 +7504,40 @@ impl MainlineDeployer {
         if status != 200 {
             return None;
         }
-        cog_core::claim_footprint::used_bytes_from_exposition(
-            &String::from_utf8_lossy(&body),
-            &self.cfg.registry_claim,
-        )
+        Some(String::from_utf8_lossy(&body).into_owned())
+    }
+
+    async fn registry_volume_used_bytes(&self) -> Option<u64> {
+        let text = self.registry_walker_metrics().await?;
+        cog_core::claim_footprint::used_bytes_from_exposition(&text, &self.cfg.registry_claim)
+    }
+
+    /// The three readings the walker publishes for the thing `garbage-collect`
+    /// removes. All three are required: a count with no age cannot tell a fresh
+    /// orphan from last week's, and an age with no bytes cannot price the sweep.
+    async fn registry_gc_readings(&self) -> Option<RegistryGcReadings> {
+        let claim = self.cfg.registry_claim.trim();
+        if claim.is_empty() {
+            return None;
+        }
+        let text = self.registry_walker_metrics().await?;
+        Some(RegistryGcReadings {
+            count: cog_core::claim_footprint::claim_metric_from_exposition(
+                &text,
+                cog_core::claim_footprint::UNREFERENCED_MANIFEST_COUNT_METRIC,
+                claim,
+            )?,
+            bytes: cog_core::claim_footprint::claim_metric_from_exposition(
+                &text,
+                cog_core::claim_footprint::UNREFERENCED_MANIFEST_BYTES_METRIC,
+                claim,
+            )?,
+            oldest_age_seconds: cog_core::claim_footprint::claim_metric_from_exposition(
+                &text,
+                cog_core::claim_footprint::UNREFERENCED_MANIFEST_OLDEST_AGE_METRIC,
+                claim,
+            )?,
+        })
     }
 
     /// registry 那张卷声明的容量，取自 PVC 自己的声明（与告警规则的
@@ -7758,17 +7845,25 @@ impl MainlineDeployer {
                 .filter(|bytes| *bytes >= 1.0)
                 .map(|bytes| bytes as u64),
         );
+        let gc_readings = self.registry_gc_readings().await;
+        let orphan_due = orphan_gc_due(
+            gc_readings.map(|readings| readings.oldest_age_seconds),
+            state.registry_maintenance_unix,
+            now,
+            self.effective_registry_cooldown_secs(),
+        );
         if state.in_flight.is_some() {
             return;
         }
-        if !maintenance_due(
+        let volume_due = maintenance_due(
             used,
             declared,
             state.registry_maintenance_unix,
             now,
             threshold,
             self.effective_registry_cooldown_secs(),
-        ) {
+        );
+        if !volume_due && !orphan_due {
             // 不到回收的时候，但**上一轮欠的账还没还**：欠账跟冷却无关——冷却管的是
             // "多久回收一次"，这一笔说的是"上一次回收没做完"。让欠账成立的那个条件
             // 已经过去了（下一轮的 `removed` 是 0），所以不在这里还就没人会还。
@@ -7795,72 +7890,87 @@ impl MainlineDeployer {
         if let Err(e) = self.save_state(state) {
             warn!(error = %e, "could not record the maintenance run; the next cycle may repeat it");
         }
-        info!(used = ?used, declared = ?declared, "registry maintenance: pruning old revs and reclaiming");
-        let Retained { revs: keep, live } = match self.retained_revs(bare, images, state).await {
-            Ok(retained) => retained,
-            Err(e) => {
-                warn!(
-                    error = %e,
-                    "could not read the revisions live workloads reference; no tag was removed this round"
-                );
-                self.record_maintenance_round(0.0, 0.0, None).await;
-                return;
-            }
-        };
-        let tags = match self.registry_tags_with_readings().await {
-            Ok(tags) => tags,
-            Err(e) => {
-                warn!(error = %e, "registry tag walk failed; no tag was removed this round");
-                // 这一轮**跑过了**：冷却已消耗、状态已落盘，只是没走到"删"那一步。所以
-                // 它按"跑过一轮"记账，而完成时刻有意不动：两条合起来才是这一轮的读数，
-                // 只记时刻的话它与"压根没跑"同形，只记计数的话它与"跑完了一个都没删"同形。
-                self.record_maintenance_round(0.0, 0.0, None).await;
-                return;
-            }
-        };
-        // 走查量到的「一个 rev 占多少」留给下一拍算阈值：安静期里阈值也至少留出
-        // 一个 rev 的空间，一次推送不会在两次读数之间把卷写满。没有可数的 rev 时
-        // 不动这一格——那不是「每个 rev 零字节」，是这一拍没有量到。
-        let revs = tags.iter().filter(|t| tag_rev(&t.tag).is_some()).count();
-        if revs > 0 {
-            if let Some(total) = marginal_bytes_per_rev(&tags) {
-                *self.registry_rev_footprint.lock().unwrap() = Some(total / revs as u64);
-            }
-        }
-        // 保留窗口这一拍按实测的卷与每 rev 边际字节重算：声明里的数只是量不到时的
-        // 种子，不是这次删除的天花板。
-        let retention = self.effective_registry_retention(
-            &tags,
-            declared
-                .filter(|bytes| *bytes >= 1.0)
-                .map(|bytes| bytes as u64),
-        );
-        let doomed = prunable_tags(&tags, retention, &keep);
-        // 这一轮的读数：白名单有多大、里面哪些 rev 是"集群正在跑"读来的、窗外有几个
-        // 待删。少了它，一次把在跑的 rev 删掉与一次正常的回收在日志上同形。
         info!(
-            live_referenced = %live.join(","),
-            kept = keep.len(),
-            doomed = doomed.len(),
-            "registry maintenance: what the retention window and the live references protect"
+            used = ?used,
+            declared = ?declared,
+            orphan_count = ?gc_readings.map(|readings| readings.count),
+            orphan_bytes = ?gc_readings.map(|readings| readings.bytes),
+            orphan_oldest_age_seconds = ?gc_readings.map(|readings| readings.oldest_age_seconds),
+            orphan_gc_due = orphan_due,
+            "registry maintenance: pruning old revs and reclaiming"
         );
         let mut removed = 0.0f64;
         let mut failures = 0.0f64;
-        for tag in &doomed {
-            match self.registry_delete_manifest(&tag.digest).await {
-                Ok(()) => {
-                    removed += 1.0;
-                    info!(tag = %tag.tag, digest = %tag.digest, "registry tag removed; its blobs go when the next GC runs")
-                }
+        let mut tag_count = 0usize;
+        let mut candidate_count = 0usize;
+        if volume_due {
+            let Retained { revs: keep, live } = match self.retained_revs(bare, images, state).await
+            {
+                Ok(retained) => retained,
                 Err(e) => {
-                    failures += 1.0;
-                    warn!(tag = %tag.tag, error = %e, "could not remove a registry tag")
+                    warn!(
+                        error = %e,
+                        "could not read the revisions live workloads reference; no tag was removed this round"
+                    );
+                    self.record_maintenance_round(0.0, 0.0, None).await;
+                    return;
+                }
+            };
+            let tags = match self.registry_tags_with_readings().await {
+                Ok(tags) => tags,
+                Err(e) => {
+                    warn!(error = %e, "registry tag walk failed; no tag was removed this round");
+                    // 这一轮**跑过了**：冷却已消耗、状态已落盘，只是没走到"删"那一步。所以
+                    // 它按"跑过一轮"记账，而完成时刻有意不动：两条合起来才是这一轮的读数，
+                    // 只记时刻的话它与"压根没跑"同形，只记计数的话它与"跑完了一个都没删"同形。
+                    self.record_maintenance_round(0.0, 0.0, None).await;
+                    return;
+                }
+            };
+            tag_count = tags.len();
+            // 走查量到的「一个 rev 占多少」留给下一拍算阈值：安静期里阈值也至少留出
+            // 一个 rev 的空间，一次推送不会在两次读数之间把卷写满。没有可数的 rev 时
+            // 不动这一格——那不是「每个 rev 零字节」，是这一拍没有量到。
+            let revs = tags.iter().filter(|t| tag_rev(&t.tag).is_some()).count();
+            if revs > 0 {
+                if let Some(total) = marginal_bytes_per_rev(&tags) {
+                    *self.registry_rev_footprint.lock().unwrap() = Some(total / revs as u64);
+                }
+            }
+            // 保留窗口这一拍按实测的卷与每 rev 边际字节重算：声明里的数只是量不到时的
+            // 种子，不是这次删除的天花板。
+            let retention = self.effective_registry_retention(
+                &tags,
+                declared
+                    .filter(|bytes| *bytes >= 1.0)
+                    .map(|bytes| bytes as u64),
+            );
+            let doomed = prunable_tags(&tags, retention, &keep);
+            candidate_count = doomed.len();
+            // 这一轮的读数：白名单有多大、里面哪些 rev 是"集群正在跑"读来的、窗外有几个
+            // 待删。少了它，一次把在跑的 rev 删掉与一次正常的回收在日志上同形。
+            info!(
+                live_referenced = %live.join(","),
+                kept = keep.len(),
+                doomed = doomed.len(),
+                "registry maintenance: what the retention window and the live references protect"
+            );
+            for tag in &doomed {
+                match self.registry_delete_manifest(&tag.digest).await {
+                    Ok(()) => {
+                        removed += 1.0;
+                        info!(tag = %tag.tag, digest = %tag.digest, "registry tag removed; its blobs go when the next GC runs")
+                    }
+                    Err(e) => {
+                        failures += 1.0;
+                        warn!(tag = %tag.tag, error = %e, "could not remove a registry tag")
+                    }
                 }
             }
         }
         // 删掉的只是 manifest 上的引用：层还在盘上，直到 GC 跑一次。GC 是 registry
         // Pod 的 initContainer，所以"跑一次 GC"就是让那个 Deployment 重启一次。
-        if removed > 0.0 || state.registry_gc_owed {
+        if removed > 0.0 || state.registry_gc_owed || orphan_due {
             match self.restart_registry().await {
                 Ok(()) => {
                     // 重启只是"发下去了"：新 Pod 要把全库扫完才 ready，这中间 tag
@@ -7892,8 +8002,8 @@ impl MainlineDeployer {
             }
         }
         info!(
-            tags = tags.len(),
-            candidates = doomed.len(),
+            tags = tag_count,
+            candidates = candidate_count,
             removed,
             failures,
             "registry maintenance round finished"
@@ -10535,15 +10645,7 @@ impl MainlineDeployer {
     }
 
     async fn apply_stdin_with(&self, body: &[u8], what: &str, server_side: bool) -> SFResult<()> {
-        let mut args: Vec<&str> = vec!["-n", &self.cfg.namespace, "apply", "-f", "-"];
-        if server_side {
-            // `--force-conflicts`：持有相反字段所有权的只可能是这边自己留下的旧对象
-            // （按 label 的清理是尽力而为，可能没删掉）或安装期的客户端 apply——冲突方
-            // 不是别的写者，所以接管是对的。缺了它，一条清理失败就会把发布永久卡死，
-            // 而那正是这条路径要修的那种故障。
-            args.push("--server-side");
-            args.push("--force-conflicts");
-        }
+        let args = apply_verb_args(&self.cfg.namespace, server_side);
         let mut child = tokio::process::Command::new(&self.cfg.kubectl_bin)
             .args(&args)
             // 自己的进程组，判停时整组一起收：只杀领头的那一个，它拉起的子命令
@@ -10629,8 +10731,10 @@ impl MainlineDeployer {
         namespace: &str,
         body: &[u8],
     ) -> SFResult<(bool, String, String)> {
+        // `--validate=ignore` 的理由见 [`apply_verb_args`]：客户端校验要先下载
+        // 3.17 MB 的 OpenAPI 文档（实测 2026-12-11），那条请求跨站过不了 32 秒死线。
         let mut child = tokio::process::Command::new(&self.cfg.kubectl_bin)
-            .args(["-n", namespace, "apply", "-f", "-"])
+            .args(["-n", namespace, "apply", "-f", "-", "--validate=ignore"])
             .process_group(0)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -13764,6 +13868,28 @@ mod tests {
     fn rev12_truncates() {
         assert_eq!(rev12("abcdef0123456789"), "abcdef012345");
         assert_eq!(rev12("short"), "short");
+    }
+
+    /// apply 的实参里必须有 `--validate=ignore`：客户端校验要先下载 3.17 MB（实测 2026-12-11）的
+    /// `/openapi/v2`，那条请求带 32 秒死线，而部署器在 worker 站、下载要穿站间
+    /// 隧道——2026-12-11 现场每一条清单包 apply 都死在正文交出之前。
+    #[test]
+    fn apply_closes_client_validation_before_it_sends_its_body() {
+        for server_side in [false, true] {
+            let args = apply_verb_args("cogneva", server_side);
+            assert!(
+                args.iter().any(|a| a == "--validate=ignore"),
+                "client validation must not gate the apply: {args:?}"
+            );
+            assert!(
+                !args.iter().any(|a| a == "--request-timeout"),
+                "this flag breaks the k3s kubectl's in-cluster config: {args:?}"
+            );
+        }
+        let ssa = apply_verb_args("cogneva", true);
+        assert_eq!(ssa[..5].to_vec(), vec!["-n", "cogneva", "apply", "-f", "-"]);
+        assert!(ssa.contains(&"--server-side".to_string()));
+        assert!(ssa.contains(&"--force-conflicts".to_string()));
     }
 
     /// kubectl 的调用不许带那个会毁掉它自己配置加载的旗标：外侧那层兜底可以等，
@@ -24902,6 +25028,25 @@ exit 0
     }
 
     #[test]
+    fn an_old_orphan_triggers_gc_without_a_volume_reading() {
+        let hour: i64 = 3600;
+        let week: u64 = 7 * 24 * hour as u64;
+        // A missing walker reading is not "old enough"; the walker may not have
+        // run yet, and a registry restart is expensive.
+        assert!(!orphan_gc_due(None, 0, hour, 0));
+        assert!(!orphan_gc_due(Some(week - 1), 0, hour, 0));
+        assert!(orphan_gc_due(Some(week), 0, hour, 0));
+        // The same cooldown that guards the volume trigger guards this one.
+        assert!(!orphan_gc_due(Some(week), hour - 60, hour, 6 * hour as u64));
+        assert!(orphan_gc_due(
+            Some(week),
+            hour - 6 * hour,
+            hour,
+            6 * hour as u64
+        ));
+    }
+
+    #[test]
     fn the_created_time_is_read_from_the_image_config() {
         assert_eq!(
             created_of_config_blob(
@@ -32208,7 +32353,16 @@ spec:
         let at = log
             .find(argv)
             .unwrap_or_else(|| panic!("清单包没有走服务端 apply: {log}"));
-        let body = log[at + argv.len()..].trim_start();
+        // The apply line may carry a trailing flag after the server-side pair
+        // (`--validate=ignore` stops kubectl downloading the schema first);
+        // the object is written on the line after the argv, whatever follows
+        // the flags. Skip the rest of the argv line, not just the flags the
+        // assertion knows about.
+        let rest = &log[at + argv.len()..];
+        let body = match rest.find('\n') {
+            Some(end) => rest[end + 1..].trim_start(),
+            None => "",
+        };
         assert!(
             body.starts_with('{') && body.contains("\"kind\": \"ConfigMap\""),
             "服务端 apply 之后紧跟的必须是清单包这个对象: {}",

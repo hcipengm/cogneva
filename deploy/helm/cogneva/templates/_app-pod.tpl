@@ -306,7 +306,7 @@ spec:
         # 声明量与实际占用之间没有任何东西对账。进程知道自己写哪个目录、不知道
         # 目录背后是哪张 PVC，所以由部署侧指名（与上面挂载的 claimName 同一个）。
         - name: COGNEVA_DATA_VOLUME_CLAIM
-          value: "cogneva-data-pvc"
+          value: {{ $.Values.appData.claimName | quote }}
 {{- end }}
         {{- with $.Values.backup.packageKeySecret.name }}
         # 恢复端读的是**同一份**包级口令，来源也必须是同一个 Secret：`cogneva
@@ -416,7 +416,7 @@ spec:
     - name: app-data
 {{- if $persistent }}
       persistentVolumeClaim:
-        claimName: cogneva-data-pvc
+        claimName: {{ $.Values.appData.claimName }}
 {{- else }}
       emptyDir: {}
 {{- end }}
@@ -434,7 +434,7 @@ spec:
       {{- if eq $.Values.evolution.gitRemote.mode "pvc" }}
       # 多节点/生产：hostPath 只存在于单个节点，必须走集群卷
       persistentVolumeClaim:
-        claimName: cogneva-git-remote-pvc
+        claimName: {{ $.Values.appData.gitRemoteClaimName }}
       {{- else }}
       hostPath:
         path: {{ $.Values.evolution.gitRemote.hostPath }}
