@@ -51,6 +51,7 @@ pub struct Port {
 pub enum ProbeAction {
     Http { path: String, port: String },
     Exec { command: Vec<String> },
+    Tcp { port: String },
 }
 
 /// One probe. The timing fields are the convention shared by every stateful
@@ -176,6 +177,42 @@ impl ProbeSet {
             failure_threshold: failures,
         }
     }
+
+    /// A socket probe: the process is alive when the port accepts a
+    /// connection. Redis uses this for startup/liveness because it has no HTTP
+    /// endpoint; readiness is a separate exec probe.
+    pub fn tcp_probe(
+        port: impl Into<String>,
+        initial: u32,
+        period: u32,
+        timeout: u32,
+        failures: u32,
+    ) -> Probe {
+        Probe {
+            action: ProbeAction::Tcp { port: port.into() },
+            initial_delay_seconds: initial,
+            period_seconds: period,
+            timeout_seconds: timeout,
+            failure_threshold: failures,
+        }
+    }
+}
+
+/// A volume mounted into a container. The data claim is mounted by the
+/// renderer itself; this carries the extra mounts a workload names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VolumeMount {
+    pub name: String,
+    pub mount_path: String,
+    pub read_only: bool,
+}
+
+/// A pod-scoped emptyDir volume. Its size limit is the bound a broken writer
+/// cannot grow past.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmptyDirVolume {
+    pub name: String,
+    pub size_limit: Option<String>,
 }
 
 /// Everything that makes one stateful workload's objects, with no data hidden
@@ -204,6 +241,12 @@ pub struct BackendSpec {
     /// Extra containers in the same pod. The exporter reads the database it
     /// shares credentials with; it is not a second workload.
     pub sidecars: Vec<SidecarSpec>,
+    /// Containers that run before the main one (the AOF repair).
+    pub init_containers: Vec<SidecarSpec>,
+    /// Extra mounts on the main container beside the data claim.
+    pub extra_mounts: Vec<VolumeMount>,
+    /// Pod-scoped emptyDir volumes.
+    pub empty_dir_volumes: Vec<EmptyDirVolume>,
 }
 
 /// One additional container in a stateful pod. It carries its own ports,
@@ -220,6 +263,7 @@ pub struct SidecarSpec {
     pub startup_probe: Option<Probe>,
     pub liveness_probe: Option<Probe>,
     pub readiness_probe: Option<Probe>,
+    pub mounts: Vec<VolumeMount>,
 }
 
 /// One Service in front of a stateful backend. The headless service must be
@@ -313,6 +357,35 @@ fn stateful_set(
     let mut containers = vec![container(backend)];
     containers.extend(backend.sidecars.iter().map(sidecar_container));
     pod_spec.insert(s("containers"), Value::Sequence(containers));
+    if !backend.init_containers.is_empty() {
+        pod_spec.insert(
+            s("initContainers"),
+            Value::Sequence(
+                backend
+                    .init_containers
+                    .iter()
+                    .map(sidecar_container)
+                    .collect(),
+            ),
+        );
+    }
+    if !backend.empty_dir_volumes.is_empty() {
+        let volumes = backend
+            .empty_dir_volumes
+            .iter()
+            .map(|volume| {
+                let mut empty_dir = Mapping::new();
+                if let Some(limit) = &volume.size_limit {
+                    empty_dir.insert(s("sizeLimit"), s(limit));
+                }
+                mapping(vec![
+                    ("name", s(&volume.name)),
+                    ("emptyDir", Value::Mapping(empty_dir)),
+                ])
+            })
+            .collect();
+        pod_spec.insert(s("volumes"), Value::Sequence(volumes));
+    }
     if backend.anti_affinity {
         pod_spec.insert(
             s("affinity"),
@@ -453,13 +526,7 @@ fn container(backend: &BackendSpec) -> Value {
         ("livenessProbe", probe_value(&backend.probes.liveness)),
         ("readinessProbe", probe_value(&backend.probes.readiness)),
         ("resources", backend.resources.clone()),
-        (
-            "volumeMounts",
-            Value::Sequence(vec![mapping(vec![
-                ("name", s("data")),
-                ("mountPath", s(&backend.mount_path)),
-            ])]),
-        ),
+        ("volumeMounts", mounts_value(backend)),
     ]);
     if !backend.env.is_empty() {
         container.insert(
@@ -483,7 +550,7 @@ fn container(backend: &BackendSpec) -> Value {
 }
 
 fn sidecar_container(sidecar: &SidecarSpec) -> Value {
-    let ports = sidecar
+    let ports: Vec<Value> = sidecar
         .ports
         .iter()
         .map(|port| {
@@ -498,9 +565,11 @@ fn sidecar_container(sidecar: &SidecarSpec) -> Value {
         ("name", s(&sidecar.name)),
         ("image", s(&sidecar.image)),
         ("imagePullPolicy", s("IfNotPresent")),
-        ("ports", Value::Sequence(ports)),
         ("resources", sidecar.resources.clone()),
     ]);
+    if !ports.is_empty() {
+        container.insert(s("ports"), Value::Sequence(ports));
+    }
     if let Some(probe) = &sidecar.startup_probe {
         container.insert(s("startupProbe"), probe_value(probe));
     }
@@ -509,6 +578,12 @@ fn sidecar_container(sidecar: &SidecarSpec) -> Value {
     }
     if let Some(probe) = &sidecar.readiness_probe {
         container.insert(s("readinessProbe"), probe_value(probe));
+    }
+    if !sidecar.mounts.is_empty() {
+        container.insert(
+            s("volumeMounts"),
+            Value::Sequence(sidecar.mounts.iter().map(volume_mount).collect()),
+        );
     }
     if !sidecar.env.is_empty() {
         container.insert(
@@ -529,6 +604,26 @@ fn sidecar_container(sidecar: &SidecarSpec) -> Value {
         );
     }
     Value::Mapping(container)
+}
+
+fn mounts_value(backend: &BackendSpec) -> Value {
+    let mut mounts = vec![mapping(vec![
+        ("name", s("data")),
+        ("mountPath", s(&backend.mount_path)),
+    ])];
+    mounts.extend(backend.extra_mounts.iter().map(volume_mount));
+    Value::Sequence(mounts)
+}
+
+fn volume_mount(mount: &VolumeMount) -> Value {
+    let mut entry = mapping_map(vec![
+        ("name", s(&mount.name)),
+        ("mountPath", s(&mount.mount_path)),
+    ]);
+    if mount.read_only {
+        entry.insert(s("readOnly"), Value::Bool(true));
+    }
+    Value::Mapping(entry)
 }
 
 fn env_value(env: &EnvVar) -> Value {
@@ -588,6 +683,7 @@ fn probe_value(probe: &Probe) -> Value {
                 Value::Sequence(command.iter().map(s).collect()),
             )]),
         ),
+        ProbeAction::Tcp { port } => ("tcpSocket", mapping(vec![("port", s(port))])),
     };
     mapping(vec![
         action,
@@ -638,7 +734,7 @@ fn validate(backend: &BackendSpec) -> Result<()> {
     if backend.ports.is_empty() {
         bail!("backend {} has no ports", backend.name);
     }
-    for sidecar in &backend.sidecars {
+    for sidecar in backend.sidecars.iter().chain(&backend.init_containers) {
         if sidecar.name.trim().is_empty() || sidecar.image.trim().is_empty() {
             bail!(
                 "backend {} has a sidecar without name or image",
@@ -719,6 +815,9 @@ mod tests {
             anti_affinity: true,
             replicas: None,
             sidecars: Vec::new(),
+            init_containers: Vec::new(),
+            extra_mounts: Vec::new(),
+            empty_dir_volumes: Vec::new(),
             services: vec![
                 BackendService {
                     name: format!("{name}-headless"),
