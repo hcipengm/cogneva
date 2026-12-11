@@ -1383,9 +1383,10 @@ dependencies = [
 name = "cog-render"
 version = "0.5.10"
 dependencies = [
- "cog-core",
+ "anyhow",
  "serde",
  "serde_json",
+ "serde_yaml",
 ]
 
 [[package]]
