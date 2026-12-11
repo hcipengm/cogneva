@@ -273,7 +273,7 @@ spec:
               emptyDir: {}
             - name: data
               persistentVolumeClaim:
-                claimName: cogneva-data-pvc
+                claimName: {{ .Values.appData.claimName }}
             {{- if .Values.backup.carrySeaweedfs }}
             - name: seaweedfs
               persistentVolumeClaim:
@@ -288,7 +288,7 @@ spec:
             - name: git-remote
               {{- if eq .Values.evolution.gitRemote.mode "pvc" }}
               persistentVolumeClaim:
-                claimName: cogneva-git-remote-pvc
+                claimName: {{ .Values.evolution.gitRemote.claimName }}
               {{- else }}
               hostPath:
                 path: {{ .Values.evolution.gitRemote.hostPath | quote }}

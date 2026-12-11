@@ -615,7 +615,7 @@ spec:
           {{- if eq .Values.evolution.gitRemote.mode "pvc" }}
           # 多节点/生产：hostPath 只存在于单个节点，必须走集群卷
           persistentVolumeClaim:
-            claimName: cogneva-git-remote-pvc
+            claimName: {{ .Values.evolution.gitRemote.claimName }}
           {{- else }}
           hostPath:
             path: {{ .Values.evolution.gitRemote.hostPath }}
@@ -667,7 +667,7 @@ spec:
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: cogneva-git-remote-pvc
+  name: {{ .Values.evolution.gitRemote.claimName }}
   namespace: {{ include "cogneva.namespace" . }}
   labels:
     app.kubernetes.io/name: cogneva
@@ -677,7 +677,13 @@ metadata:
     helm.sh/resource-policy: keep
 spec:
   accessModes: ["ReadWriteOnce"]
-  {{- with .Values.storage.retain }}
+  {{- /* 卷类名是卷身份的一部分：已绑定的 PVC 上它是不可变的，所以「指到哪个卷」
+         包含「用哪个 StorageClass」。默认沿用 Retain 类；迁移过的集群在 profile
+         里写自己那个卷实际的类（2026-12-11：本集群的 app-git-remote-new 由操作者
+         以默认类 local-path 建立，声明成 Retain 会让整份 apply 停在 field is
+         immutable 上）。 */}}
+  {{- $sc := .Values.evolution.gitRemote.storageClass | default .Values.storage.retain }}
+  {{- with $sc }}
   storageClassName: {{ . }}
   {{- end }}
   resources:
