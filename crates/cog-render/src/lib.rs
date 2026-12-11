@@ -118,6 +118,19 @@ fn nats(inputs: &Inputs, replicas: usize) -> Vec<Value> {
             ]
         }
     });
+    let client = json!({
+        "apiVersion": "v1",
+        "kind": "Service",
+        "metadata": {"name": "nats-service", "namespace": ns, "labels": labels("nats", "event-bus")},
+        "spec": {
+            "type": "ClusterIP",
+            "selector": {"app.kubernetes.io/name": "nats", "app.kubernetes.io/component": "event-bus"},
+            "ports": [
+                {"name": "client", "port": 4222, "targetPort": "client", "protocol": "TCP"},
+                {"name": "monitor", "port": 8222, "targetPort": "monitor", "protocol": "TCP"}
+            ]
+        }
+    });
     let sts = json!({
         "apiVersion": "apps/v1",
         "kind": "StatefulSet",
@@ -166,7 +179,7 @@ fn nats(inputs: &Inputs, replicas: usize) -> Vec<Value> {
             }]
         }
     });
-    vec![headless, sts]
+    vec![headless, client, sts]
 }
 
 fn qdrant(inputs: &Inputs, replicas: usize) -> Vec<Value> {
@@ -201,6 +214,19 @@ fn qdrant(inputs: &Inputs, replicas: usize) -> Vec<Value> {
                 {"name": "http", "port": 6333, "targetPort": "http"},
                 {"name": "grpc", "port": 6334, "targetPort": "grpc"},
                 {"name": "p2p", "port": 6335, "targetPort": "p2p"}
+            ]
+        }
+    });
+    let client = json!({
+        "apiVersion": "v1",
+        "kind": "Service",
+        "metadata": {"name": "qdrant", "namespace": ns, "labels": labels("qdrant", "vector-db")},
+        "spec": {
+            "type": "ClusterIP",
+            "selector": {"app.kubernetes.io/name": "qdrant", "app.kubernetes.io/component": "vector-db"},
+            "ports": [
+                {"name": "http", "port": 6333, "targetPort": "http", "protocol": "TCP"},
+                {"name": "grpc", "port": 6334, "targetPort": "grpc", "protocol": "TCP"}
             ]
         }
     });
@@ -253,7 +279,7 @@ fn qdrant(inputs: &Inputs, replicas: usize) -> Vec<Value> {
             }]
         }
     });
-    vec![headless, sts]
+    vec![headless, client, sts]
 }
 
 /// Render the ported objects for one delivery.
@@ -297,8 +323,14 @@ mod tests {
             assert_eq!(replicas_of(&docs, "nats-cluster"), want, "ready={ready}");
             assert_eq!(replicas_of(&docs, "qdrant-cluster"), want, "ready={ready}");
         }
-        assert_eq!(replicas_of(&render(&inputs(Profile::Single, 5)), "nats-cluster"), 1);
-        assert_eq!(replicas_of(&render(&inputs(Profile::Standard, 5)), "qdrant-cluster"), 1);
+        assert_eq!(
+            replicas_of(&render(&inputs(Profile::Single, 5)), "nats-cluster"),
+            1
+        );
+        assert_eq!(
+            replicas_of(&render(&inputs(Profile::Standard, 5)), "qdrant-cluster"),
+            1
+        );
     }
 
     /// The member lists are derived from the same count: the NATS route list
@@ -335,6 +367,56 @@ mod tests {
         );
     }
 
+    /// The chart's client Service names are part of the application contract:
+    /// `nats-service:4222`, `qdrant:6333` and `qdrant:6334`. A headless member
+    /// Service alone cannot replace the chart because the application reads
+    /// these names, so the port keeps both and proves selectors match the pods.
+    #[test]
+    fn client_services_keep_the_addresses_the_application_reads() {
+        let docs = render(&inputs(Profile::Multi, 2));
+
+        for (name, ports) in [
+            (
+                "nats-service",
+                json!([
+                    {"name": "client", "port": 4222, "targetPort": "client", "protocol": "TCP"},
+                    {"name": "monitor", "port": 8222, "targetPort": "monitor", "protocol": "TCP"}
+                ]),
+            ),
+            (
+                "qdrant",
+                json!([
+                    {"name": "http", "port": 6333, "targetPort": "http", "protocol": "TCP"},
+                    {"name": "grpc", "port": 6334, "targetPort": "grpc", "protocol": "TCP"}
+                ]),
+            ),
+        ] {
+            let service = docs
+                .iter()
+                .find(|d| d["kind"] == "Service" && d["metadata"]["name"] == name)
+                .unwrap_or_else(|| panic!("no client Service {name}"));
+            assert_eq!(service["spec"]["type"], "ClusterIP");
+            assert_eq!(service["spec"]["ports"], ports);
+
+            let workload = if name == "nats-service" {
+                "nats"
+            } else {
+                "qdrant"
+            };
+            let set = docs
+                .iter()
+                .find(|d| {
+                    d["kind"] == "StatefulSet"
+                        && d["metadata"]["name"] == format!("{workload}-cluster")
+                })
+                .unwrap_or_else(|| panic!("no StatefulSet {workload}-cluster"));
+            assert_eq!(
+                service["spec"]["selector"], set["spec"]["selector"]["matchLabels"],
+                "{name} must select the pods of {workload}-cluster"
+            );
+        }
+    }
+
     /// A44's storage shape: claims come from `volumeClaimTemplates` against the
     /// cluster's default StorageClass (no `storageClassName`), and the rendered
     /// tree carries no static PV, host name, node IP or local path.
@@ -352,7 +434,10 @@ mod tests {
             "192.168.31.",
             "/data/k3s-storage",
         ] {
-            assert!(!text.contains(forbidden), "rendered tree carries {forbidden}");
+            assert!(
+                !text.contains(forbidden),
+                "rendered tree carries {forbidden}"
+            );
         }
         for doc in &docs {
             if doc["kind"] != "StatefulSet" {
