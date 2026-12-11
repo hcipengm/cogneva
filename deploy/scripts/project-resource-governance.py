@@ -829,6 +829,17 @@ def main():
         if args.capacity_cpu_milli is None or args.capacity_memory_bytes is None:
             refuse("容量律缺输入：--capacity-cpu-milli 与 --capacity-memory-bytes 要一起给")
         capacity = (args.capacity_cpu_milli, args.capacity_memory_bytes)
+    elif os.environ.get("COGNEVA_CAPACITY_CPU_MILLI") or os.environ.get(
+        "COGNEVA_CAPACITY_MEMORY_BYTES"
+    ):
+        cpu_env = os.environ.get("COGNEVA_CAPACITY_CPU_MILLI", "")
+        mem_env = os.environ.get("COGNEVA_CAPACITY_MEMORY_BYTES", "")
+        if not cpu_env or not mem_env:
+            refuse(
+                "容量律缺输入：COGNEVA_CAPACITY_CPU_MILLI 与 "
+                "COGNEVA_CAPACITY_MEMORY_BYTES 要一起给"
+            )
+        capacity = (int(cpu_env), int(mem_env))
     else:
         capacity = live_capacity()
     slots = pod_slots(docs, nodes)
