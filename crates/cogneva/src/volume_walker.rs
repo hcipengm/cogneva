@@ -118,10 +118,12 @@ mod registry_gc {
 
     use cog_core::observability::RawMetric;
 
-    pub const UNREFERENCED_COUNT: &str = "cogneva_registry_unreferenced_manifest_count";
-    pub const UNREFERENCED_BYTES: &str = "cogneva_registry_unreferenced_manifest_bytes";
+    pub const UNREFERENCED_COUNT: &str =
+        cog_core::claim_footprint::UNREFERENCED_MANIFEST_COUNT_METRIC;
+    pub const UNREFERENCED_BYTES: &str =
+        cog_core::claim_footprint::UNREFERENCED_MANIFEST_BYTES_METRIC;
     pub const UNREFERENCED_OLDEST_AGE: &str =
-        "cogneva_registry_unreferenced_manifest_oldest_age_seconds";
+        cog_core::claim_footprint::UNREFERENCED_MANIFEST_OLDEST_AGE_METRIC;
 
     #[derive(Debug, Default, PartialEq, Eq)]
     pub struct Readings {
