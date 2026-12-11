@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: ci
+# deps: static
 # `--status` 判的是「这一笔提交验过没有」，不是「现在替我验一遍」，两者必须分得开。
 #
 # 为什么要有这一层：钩子最后一次问这条门的时候，问的是「验过没有」（`--status`）。这一问
