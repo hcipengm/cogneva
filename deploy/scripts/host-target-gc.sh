@@ -290,8 +290,17 @@ collect_process_views() {
     : >"${busy}"
     : >"${unattributable}"
 
-    for name in "${writers[@]}"; do
-        while IFS= read -r pid; do
+    # 一次快照，不按写者名各扫一遍 /proc：14 个 pgrep 的版本在 2026-12-11 让这一格
+    # 实测 805 秒（strace 下），而且每个 pgrep 都在扫同一份进程表。`ps` 是同一份
+    # 快照的现成读法，按 comm 分桶与 pgrep -x 是同一个匹配口径。
+    declare -A writer_set=()
+    for name in "${writers[@]}"; do writer_set["${name}"]=1; done
+    local snap_pid snap_comm
+    while read -r snap_pid snap_comm; do
+        [ -n "${snap_pid}" ] || continue
+        [ -n "${writer_set[${snap_comm}]:-}" ] || continue
+        pid="${snap_pid}"
+        name="${snap_comm}"
             [ -n "${pid}" ] || continue
             # A process that exited between the listing and this read is not a
             # failure to attribute.
@@ -317,8 +326,7 @@ collect_process_views() {
             fi
             dir="$(build_dir_of "${pid}" "${cwd}")"
             printf '%s\t%s\tbuilds (%s)\n' "${dir}" "${pid}" "${name}" >>"${busy}"
-        done < <(pgrep -u "$(id -u)" -x "${name}" 2>/dev/null || true)
-    done
+    done < <(ps -u "$(id -u)" -o pid=,comm= 2>/dev/null || true)
 
     process_paths |
         awk -F'\t' '

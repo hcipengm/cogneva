@@ -212,6 +212,18 @@ cell_stored() { # cell_stored <id> <字段> —— 读上次记下的那一行�
     sed -n "/^$2=/ { s///; p; q }" "${file}"
 }
 
+# 这一格的测试是否在文件头声明了 `cell-stamp: untraced`（只读前 40 行）。
+cell_declares_untraced() {
+    local arg
+    for arg in "$@"; do
+        [ -f "${arg}" ] || continue
+        if head -n 40 -- "${arg}" 2>/dev/null | grep -q 'cell-stamp: untraced'; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 # 跑一格：键命中就沿用上次的判词，不命中就（在 strace 下）真跑一遍并记账。
 # 退出码与直接跑这条命令一样；判为红由调用方计入，这里只交出状态。
 cell_run() { # cell_run <说明> <命令…>
@@ -254,6 +266,15 @@ cell_run() { # cell_run <说明> <命令…>
     tracer_pid="$(sed -n 's/^TracerPid:[[:space:]]*//p' /proc/self/status 2>/dev/null)"
     if [ -n "${tracer_pid}" ] && [ "${tracer_pid}" != 0 ]; then
         printf '%s\n' "（这一格已经在上一层的门追踪之下：不量作用域，按不带追踪跑）"
+        "$@"
+        status=$?
+    elif cell_declares_untraced "$@"; then
+        # 有些格子的作用域测量本身比它贵一个数量级（host-target-gc 的整树扫描：
+        # 不带追踪 35 秒，在每个 openat 上记一行时 805 秒）。这一类由测试自己在
+        # 文件头写 `cell-stamp: untraced` 声明：不量作用域、不写账，每次都真跑。
+        # 代价是这一格没有「读的东西没变就沿用判词」的复用——所以声明它的测试
+        # 必须自己便宜（先把扫描改成一次快照，而不是拿这个声明换一个更慢的跑法）。
+        printf '%s\n' "（这一格声明了 cell-stamp: untraced：不量作用域，按不带追踪跑）"
         "$@"
         status=$?
     elif command -v strace >/dev/null 2>&1; then
