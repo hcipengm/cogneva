@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: local
+# deps: fake-kubectl
 # Gate for deploy/scripts/read-kubelet-image-gc.sh.
 #
 # The script exists to answer one question -- which of the kubelet's two image

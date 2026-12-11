@@ -66,6 +66,8 @@ pub mod process_census;
 pub mod process_report;
 pub mod put_object;
 pub mod read_surfaces;
+pub mod registry_backup;
+pub mod registry_restore;
 pub mod render;
 pub mod render_manifests;
 pub mod roster_rebuild;

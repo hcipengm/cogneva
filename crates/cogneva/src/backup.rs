@@ -73,7 +73,7 @@ const BACKUP_OFFSITE_DIR_ENV: &str = "COGNEVA_BACKUP_OFFSITE_DIR";
 /// 界本身不在这里：它是这个作业类上一次运行量到的最长间隔（`progress_bounds`），
 /// 开工时采纳（[`load_measured_bound`]）。量不到就不判停。
 const QDRANT_HTTP_URL_ENV: &str = "COGNEVA_QDRANT_HTTP_URL";
-const IMAGE_REF_ENV: &str = "COGNEVA_IMAGE_REF";
+const IMAGE_REF_ENV: &str = cog_core::env::IMAGE_REF;
 
 /// 一次运行开出来时记下的期限：只落进账本，不杀任何东西。
 ///

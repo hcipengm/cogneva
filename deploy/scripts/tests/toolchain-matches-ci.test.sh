@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # The compiler-drift gate answers two questions that only look like one.
 #
 # The structural half — the channel in rust-toolchain.toml, and no version

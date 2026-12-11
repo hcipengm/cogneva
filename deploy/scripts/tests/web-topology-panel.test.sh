@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-web-topology-panel.sh 的判据：拓扑那一屏必须说真话。
 #
 # 这条门守的不是「有没有数据」，是**数据有没有被说错**。它防的坏法全都是静默的：

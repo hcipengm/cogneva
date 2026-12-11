@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # Deterministic gate for "a commit message carries AI attribution".
 #
 # The failure this pins is silent by construction. The trailer lives in the

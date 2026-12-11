@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `scripts/bounds-census.py` 认形状的本事：每一面各带一组标本——该认出的与不该认出的。
 #
 # 为什么要有这一条：普查器读到 0 时，「这棵树真没有」与「这一段没认出来」在输出上

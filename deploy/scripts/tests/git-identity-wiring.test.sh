@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-git-identity-wiring.sh 的定向测试：它判的两件事都是**声明**——谁是自举循环
 # 的宿主（能不能读写那两个 Secret 对象）、哪一侧拿着基线仓库名。声明错了在渲染期
 # 没有症状：清单合法、parity 也绿、Pod 照常起来，只是自动登记那一支永远不触发

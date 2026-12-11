@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # 备份与演练的两个 Job 判停读的是**还在不在推进**，不是跑了多久。
 #
 # 这两个 Job 以前各带一个 `activeDeadlineSeconds`：到点由 kubelet 把容器杀掉。

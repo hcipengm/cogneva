@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: local
+# deps: fake-kubectl
 # The script runs on a host, not against the chart: the gate feeds it fake
 # kubectl/easytier-cli/bridge binaries and judges the commands it issues. A
 # node whose InternalIP is already the overlay IP, one without a peer, and a

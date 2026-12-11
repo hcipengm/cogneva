@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # principle: feedback_a_sample_i_write_myself_only_tests_the_gate_against_itself
 # 红证跑法：给它一笔提交，它答出「父树上红在哪一条判据上」。
 #

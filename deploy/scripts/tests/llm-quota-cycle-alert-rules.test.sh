@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: ci
+# deps: promtool,pyyaml
 # principle: feedback_an_admission_is_a_permit_not_a_success
 #
 # 「池掉了，而上游自己说额度周期用完了」那两条规则的夹具**自己**能不能红。

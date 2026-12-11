@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `scripts/gates/check-hand-tables.py` 的离线标本：人口现扫、交代两种形态、归档整片跳过。
 set -uo pipefail
 

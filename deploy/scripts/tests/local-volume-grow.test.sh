@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: local
+# deps: fake-kubectl
 # The grower runs on a node, not against the chart: the test feeds it a PV/PVC
 # table, a mount table and a volume group, and judges the commands it issues.
 # A claim that already fits must not be grown, a shortfall larger than the free

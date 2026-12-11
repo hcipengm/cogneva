@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-alert-rule-faces.sh 的定向测试：四件事各造一份真清单的副本，只隔离一件事。
 #
 # 为什么要有这份测试：这条门只有两种判词，而两种都可能**静默失效**——把 `labels:` 的

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # 两张账的保留期规则（任务事件档案 / token 账）那几份夹具**自己**能不能红。
 #
 # 为什么要有这一层：`cogneva-json-task-event-retention.test.yaml` 与

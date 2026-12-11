@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: local
+# deps: fake-kubectl
 # The MTU rule runs on a host, not against the chart: the test feeds it an
 # interface table, a peer table and a path with a known capacity, and judges
 # the sizes it derives. The point of the rule is that no size is written in it:

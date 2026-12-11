@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: local
+# deps: fake-kubectl
 # 可观测性栈安装脚本的确定性判据：安装期生成的凭证只允许经 --from-file 进 kubectl。
 #
 # 为什么需要它：`--from-literal=password=xxx` 与 `kubectl patch -p '{"data":...}'`

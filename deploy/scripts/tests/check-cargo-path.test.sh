@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `scripts/hooks/check-cargo-path.sh`：装完之后，PATH 上第一个 cargo 到底是不是转发器。
 #
 # 这一面要判的正是「装好了」与「装了但从不被调用」同形的那一格：

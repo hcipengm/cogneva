@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-before-push.sh 的两处「零」：一步都没跑起来，与一个脚本都没读到。
 #
 # 这条门自称把 CI 里那些只靠 shell 就能跑作业原样跑一遍。它的两种结局是
@@ -245,7 +246,7 @@ mkdir -p "${loc}/caller" "${loc}/tree/deploy/scripts/tests" "${loc}/tree/.github
 stage_gate "${repo}" "${loc}/tree"
 git -C "${loc}/caller" init -q -b main ||
     fail "造不出这一格的调用方工作树"
-cat >"${loc}/tree/deploy/scripts/tests/fixture.test.sh" <<'SH'
+{ printf '# %s: %s\n' lane local; cat <<'SH'
 #!/usr/bin/env bash
 # 夹具脚本要的是**自己的**仓库，所以先把手上有没有调用方的定位变量记下来。
 set -euo pipefail
@@ -256,6 +257,7 @@ d="$(mktemp -d)"
 git init -q --bare "${d}/origin.git"
 rm -rf "${d}"
 SH
+} >"${loc}/tree/deploy/scripts/tests/fixture.test.sh"
 cat >"${loc}/tree/.github/workflows/ci.yml" <<'YAML'
 name: ci
 jobs:
@@ -294,12 +296,13 @@ echo "OK: 脚本测试手里的 git init --bare 落在自己的夹具上，调�
 three="${work}/three-way"
 mkdir -p "${three}/deploy/scripts/tests" "${three}/.github/workflows"
 stage_gate "${repo}" "${three}"
-cat >"${three}/deploy/scripts/tests/quota-like.test.sh" <<'SH'
+{ printf '# %s: %s\n' lane local; cat <<'SH'
 #!/usr/bin/env bash
 set -uo pipefail
 echo "quota-like: 这台机器上没有集群凭据，这一条没判。" >&2
 exit 3
 SH
+} >"${three}/deploy/scripts/tests/quota-like.test.sh"
 cat >"${three}/.github/workflows/ci.yml" <<'YAML'
 name: ci
 jobs:
@@ -327,12 +330,13 @@ echo "OK: 退 3 的脚本记成 UNJUDGED，不是红（rc=${rc}）"
 four="${work}/four-way"
 mkdir -p "${four}/deploy/scripts/tests" "${four}/.github/workflows"
 stage_gate "${repo}" "${four}"
-cat >"${four}/deploy/scripts/tests/platform-only-like.test.sh" <<'SH'
+{ printf '# %s: %s\n' lane local; cat <<'SH'
 #!/usr/bin/env bash
 set -uo pipefail
 echo "platform-only-like: 本机连不上集群，这一格只在平台宿主上判。" >&2
 exit 4
 SH
+} >"${four}/deploy/scripts/tests/platform-only-like.test.sh"
 cat >"${four}/.github/workflows/ci.yml" <<'YAML'
 name: ci
 jobs:

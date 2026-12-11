@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # principle: feedback_a_comment_inside_an_unquoted_heredoc_is_still_executed
 # install-container-headroom.sh 的定向测试：判它**写出来的两份单元文件**本身。
 #

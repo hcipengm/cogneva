@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-web-project-write-paths.sh 的判据：项目面必须能从界面上被改。
 #
 # 这条门守的是一整条**每一段都能单独断**的链。断掉的每一段单独看都像「已经做完了」：

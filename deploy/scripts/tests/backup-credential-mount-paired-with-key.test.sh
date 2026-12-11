@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # 备份 Pod 持有凭证这件事，只允许出现在「包是密文」那一形态里。
 #
 # 凭证持有面门禁（check-credential-holder-surface.sh）判的是默认渲染产物，而备份

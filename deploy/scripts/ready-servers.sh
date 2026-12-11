@@ -60,15 +60,16 @@ case "$mode" in
         printf '%s\n' "$COGNEVA_READY_SERVERS"
         ;;
     live)
+        # 读失败统一打印 0 并正常退出：0 是「没有读数」，由多站 chart 拒绝它。
+        # 这里绝不能以非零退出——调用方会把一次读不到集群当成脚本自身坏了，
+        # 而它该得到的是"这次没有读数"。
         if [ -n "$from_file" ]; then
-            count_ready_servers < "$from_file"
-        elif command -v kubectl >/dev/null 2>&1; then
-            # `|| true` 不是给 kubectl 擦屁股：`pipefail` 下读不到集群时整条
-            # 管道的退出码会变成 1，而本脚本承诺「读失败打印 0 并正常退出」。
-            # 少了它，调用方的 `set -e` 会把一次 API 抖动读成渲染崩溃。
-            { kubectl get nodes -o json 2>/dev/null || true; } | count_ready_servers
-        else
+            count_ready_servers < "$from_file" || echo 0
+        elif ! command -v kubectl >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
             echo 0
+        else
+            nodes="$(kubectl get nodes -o json 2>/dev/null)" || { echo 0; exit 0; }
+            printf '%s' "$nodes" | count_ready_servers || echo 0
         fi
         ;;
 esac

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # principle: feedback_a_gate_that_only_reads_one_side_cannot_see_a_stale_row
 # check-host-credential-surface.sh 的定向测试。它判的是「宿主上的 systemd 单元
 # 碰得到哪个凭证」，而这个面出错时**运行时没有症状**：单元照常起、定时器照常跑，

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # principle: feedback_no_hardcoding_config_surface
 #
 # 部署脚本里**运行参数**不许写成裸字面量：`TIMEOUT=30` 只能改脚本才能改，

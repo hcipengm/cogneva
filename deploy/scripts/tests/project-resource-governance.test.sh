@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # project-resource-governance.py 的分档：`--check` 要比过至少一份投影产物才算判过，
 # 以及拓扑（节点数）从哪儿来——live cluster / 生成文件首部 / 显式参数，缺了就退 2，
 # 不猜一个 1。

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # 普查：`check-before-push.sh` 里**只有两个地方**会印 SKIP。
 #
 # 为什么要有这一条：判词末行现在会说「另有 M 面本机没验」，M 与名字都由 `skipped_faces`

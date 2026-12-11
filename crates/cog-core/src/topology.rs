@@ -44,6 +44,13 @@ pub const IMAGE_DISTRIBUTOR: &str = "cogneva-image-distributor";
 /// Deployment and its Service carry the same name; the installer waits on the
 /// Deployment and reads the node port off the Service.
 pub const REGISTRY: &str = "cogneva-registry";
+/// The writer registry's local-path claim. The writer, its volume walker and
+/// the writer-local backup job all mount this one object; a copy of the name in
+/// the backup renderer would archive a different claim after a rename.
+pub const REGISTRY_CLAIM: &str = "cogneva-registry-pvc";
+/// The writer-local CronJob that archives the registry claim. Its name is the
+/// Job's own object name; the renderer must not re-spell it beside the writer's.
+pub const REGISTRY_BACKUP: &str = "cogneva-registry-backup";
 /// The ConfigMap a node's bootstrap reads to learn its site cache endpoint.
 pub const REGISTRY_SITES_CONFIGMAP: &str = "cogneva-registry-sites";
 

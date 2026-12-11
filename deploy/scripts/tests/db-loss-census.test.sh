@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `scripts/db-loss-census.py` 的离线标本：库里的有损面（外键引用动作、分区摘除）与树那本
 # 同一条判据——默认无损，有损必须写出「不丢会撑不住什么」。
 #

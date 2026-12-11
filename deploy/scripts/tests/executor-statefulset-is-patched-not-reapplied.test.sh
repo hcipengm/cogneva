@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # 判据：换版脚本对 `deploy/k3s/sandbox-executor-statefulset.yaml` 的那一步，必须先问
 # 「这个 StatefulSet 在不在」——在就只 patch Pod 模板，不在才整份 apply。
 #

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # principle: feedback_a_gate_whose_members_are_named_by_hand_must_scan_for_unlisted_members
 # principle: feedback_a_handwritten_census_list_must_be_checked_against_the_whole_tree
 # 本仓安装脚本写出的宿主 timer 不许在同一周期里撞在同一个分钟——判的是**树里现在的

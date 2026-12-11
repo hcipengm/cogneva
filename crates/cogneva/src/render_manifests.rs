@@ -84,6 +84,14 @@ fn arg_value(name: &str) -> Option<String> {
 }
 
 pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
+    run_with(&mut std::io::stdout().lock()).await
+}
+
+/// The command with an explicit destination: the production path passes stdout,
+/// the test passes a buffer and asserts the bytes are the stream and nothing
+/// else. stdout is data here; every log line goes to stderr (the binary's
+/// starting line already does).
+pub(crate) async fn run_with<W: Write>(out: &mut W) -> Result<(), Box<dyn std::error::Error>> {
     let inputs = inputs_from_env().map_err(|message| -> Box<dyn std::error::Error> {
         Box::new(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -97,6 +105,13 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
             format!("--format={raw} 不认识（yaml | helm-chart）"),
         ))
     })?;
+    tracing::debug!(
+        profile = ?inputs.profile,
+        ready_servers = inputs.ready_servers,
+        gateway_max_replicas = inputs.gateway_max_replicas,
+        format = %raw,
+        "rendering the delivery stream"
+    );
     let export = render_export(&inputs, format)?;
     match format {
         // 清单流：交给 `kubectl apply --server-side -f -`。
@@ -108,7 +123,6 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
                 .map(|f| f.contents)
                 .unwrap_or_default();
             // stdout 是一条管道：一次写完整份流，不按行 flush，免得下游 apply 读到半份。
-            let mut out = std::io::stdout().lock();
             out.write_all(stream.as_bytes())?;
             out.flush()?;
             Ok(())
@@ -135,5 +149,54 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
             println!("{dir}");
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The delivery stream is the **only** thing on stdout. A consumer pipes it
+    /// into `kubectl apply -f -`; one log line among the documents makes the
+    /// whole apply fail to parse, so this is a contract, not cosmetics.
+    #[tokio::test]
+    async fn the_stream_is_the_only_thing_on_the_wire() {
+        std::env::set_var("COGNEVA_PROFILE", "multi");
+        std::env::set_var("COGNEVA_READY_SERVERS", "3");
+        std::env::set_var("COGNEVA_IMAGE", "localhost:30500/cogneva:rev-under-test");
+        let mut out = Vec::new();
+        let result = run_with(&mut out).await;
+        std::env::remove_var("COGNEVA_PROFILE");
+        std::env::remove_var("COGNEVA_READY_SERVERS");
+        std::env::remove_var("COGNEVA_IMAGE");
+        result.expect("render");
+
+        let text = String::from_utf8(out).expect("utf-8 stream");
+        assert!(
+            text.starts_with("apiVersion:"),
+            "the stream must begin with an object, not a log line: {}",
+            &text[..text.len().min(200)]
+        );
+        for line in text.lines() {
+            assert!(
+                !line.starts_with("cogneva starting"),
+                "stdout carries the start line; logs belong on stderr: {line}"
+            );
+            // A tracing line begins with its timestamp; an object line never
+            // does. (The substrings INFO/ERROR may legitimately appear inside
+            // a rendered value, e.g. a log level env — that is data.)
+            assert!(
+                !(line.len() > 10
+                    && line.as_bytes()[4] == b'-'
+                    && line.as_bytes()[7] == b'-'
+                    && line.contains('T')
+                    && line.contains("level")),
+                "stdout carries a tracing line: {line}"
+            );
+        }
+        assert!(
+            text.matches("kind:").count() >= 6,
+            "the stream must carry the rendered objects"
+        );
     }
 }
