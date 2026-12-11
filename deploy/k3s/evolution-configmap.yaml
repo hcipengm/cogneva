@@ -27,7 +27,6 @@ data:
   # MAX_CONCURRENT 默认不写死：0 = 按宿主实测导出（宿主的 cpu / 内存 / 磁盘，
   # 加上构建所在容器的内存上限，取最紧那一项），正数才是钉死它的覆盖位。
   COGNEVA_BUILD_GATE_ENABLED: "true"
-  COGNEVA_BUILD_GATE_MAX_CONCURRENT: "0"
   COGNEVA_BUILD_GATE_WAIT_SECS: "1800"
   COGNEVA_BUILD_GATE_LOCK_DIR: "/var/lib/cogneva-build-gate"
   COGNEVA_SELF_EVOLUTION_WORKSPACES_ROOT: "/opt/cogneva/sandbox/workspaces"
@@ -38,7 +37,6 @@ data:
   # 共享构建缓存上限；"auto" = 由 pre-reclaim 工作集峰值导出（7 天峰 × 1.2，
   # 夹在卷空闲之下），"0" = 只量不封顶，正整数 = 钉死。上限压在峰下会每轮回收、
   # 把增量缓存废掉；写死的数只在写下那天盖得住工作集，导出值每次走查重算。
-  COGNEVA_SELF_EVOLUTION_WORKSPACES_TARGET_MAX_BYTES: "auto"
   # 晋级门（推送端）：沙盒验证全过的变更（change） 经分级策略判定后，L0/L1 自动
   # 晋级走 GitOps 发布（annotated tag + evolution-release 分支推到中央
   # 仓库），L2 留审批台。中央仓库即本 Pod 挂载的宿主 bare 仓库 /host-git

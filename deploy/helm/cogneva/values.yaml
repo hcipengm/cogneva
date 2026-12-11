@@ -976,31 +976,6 @@ evolution:
     # published: owner=crates/cog-reflection/src/plugin.rs file=crates/cog-core/src/pacing.rs metric=TARGET_METRIC label=source cadence=periodic
     # proof: file=crates/cog-core/src/build_cache_readings.rs test=the_wait_between_passes_follows_what_the_last_pass_cost beat=the_wait_between_passes_follows_what_the_last_pass_cost evidence=evaluations
     cacheScanIntervalSecs: 300
-    # 共享构建缓存的容量上限。三态：`auto` = 由 pre-reclaim 工作集峰值导出
-    # （推荐，出厂值）；正整数 = 钉死这个数；0 = 只量不封顶。
-    #
-    # `auto` 的取法：每次走查先量"回收前"的缓存总量，取 7 天窗内的峰值，乘 1.2
-    # 留头寸（覆盖两次复测 cacheScanIntervalSecs 之间的写入），再夹在目录所在卷的
-    # 空闲字节之下——卷的空闲是唯一没有进程设置的界，超它就是承诺把节点盘撑满。
-    # 上限必须盖过工作集，不是拿它当预算去挤：实测 7 天峰值（按层求和）约 66 GiB，
-    # 那是跑一次完整构建自然会占到的量；上限压在峰下时每轮都会回收掉大半个缓存
-    # （实测单次超限 48 GiB），下一轮又整块重编，等于把增量缓存废掉。写死 80 GiB
-    # 的问题不是数不对，而是它只在写下的那天对：工作集涨过它时没有任何东西会
-    # 发现，于是那个数就从"峰值的余量"静默变成"每轮回收的阈值"。导出值每次走查
-    # 重算一次，读数 cogneva_build_target_bytes_cap 的 source 标签写 derived。
-    # 超过时先放弃只花时间的层（`tmp` / `incremental` / `build`），编译结果排在其后；
-    # 删除**只在持有构建槽位时**做，所以不会有构建正在读的文件被删掉。给得太小（小于每层
-    # 留一份的下限）会被显式报成"到不了上限"。
-    # tunable:
-    # why: The sentinel `auto` rather than a number: the cap is the pre-reclaim working set's peak over the
-    # why: last week with 20% headroom, held under the free space of the volume the directory sits on, and
-    # why: recomputed from every walk. A number here is the same measurement taken once by hand, and it stops
-    # why: being true the first time the cache outgrows it -- the growth the cap exists to catch, and the one a
-    # why: pinned value cannot notice. `0` still means measure without bounding, and a positive number still
-    # why: overrides.
-    # published: owner=crates/cog-reflection/src/plugin.rs file=crates/cog-core/src/build_cache_readings.rs metric=BUILD_TARGET_CAP_METRIC label=source cadence=periodic
-    # proof: file=crates/cog-core/src/build_cache_readings.rs test=a_derived_cap_follows_its_two_inputs beat=a_derived_cap_follows_its_two_inputs evidence=cap_evaluations
-    targetMaxBytes: auto
   # 宿主级构建闸门：同一宿主同时进行的编译 / 打镜像条数上限。构建与集群同宿主，
   # 多路叠加足以让整机进入换页，此后连"该把这件事报出来"的事件循环也一起退化。
   # maxConcurrent 默认不写死：0 = 按宿主实测导出（宿主的 cpu / 内存 / 磁盘，加上构建
@@ -1021,14 +996,6 @@ evolution:
   # 那会同时带回两个问题（fsGroup 互改属主、不受信方占住槽位），见 build_gate 的注解。
   buildGate:
     enabled: true
-    # tunable:
-    # why: The zero sentinel means "derive it": the gate takes the tightest of the host's CPU, memory, IO-stall
-    # why: and build-cgroup-memory dimensions and labels the published ceiling with the dimension that decided
-    # why: it. A positive value is the override branch, and that branch is published as dimension="override" so
-    # why: a pinned number and a measured one never read the same.
-    # published: owner=crates/cog-reflection/src/build_gate/mod.rs file=crates/cog-reflection/src/build_gate/mod.rs metric=BUILD_GATE_CEILING label=dimension cadence=periodic
-    # proof: file=crates/cog-reflection/src/build_gate/mod.rs test=the_ceiling_is_the_tightest_dimension beat=the_cargo_width_is_recomputed_every_window_and_published evidence=BUILD_GATE_CARGO_JOBS_EVALUATIONS_TOTAL
-    maxConcurrent: 0
     # tunable:
     # why: How long one build waits for a slot. The effective wait is the tail of the waits that actually
     # why: outlasted a poll, doubled and floored at two polls: a gate that queues produces waits, not a number
@@ -2181,147 +2148,6 @@ board:
   wipLimits: "running=1"
 
 taskRouter:
-  # 一个执行进程同时跑几道任务，也就是**同时花 token 额度的条数**。
-  #
-  # 进程级：一个进程读的每条就绪队列共用这一份许可，多读一条队列不会翻倍。
-  # 集群里有两个执行进程（`cogneva` 与 `cogneva-evolution`），所以全程最多是这个
-  # 数的两倍。
-  #
-  # 这里配 `1`，是属主 2026-11-01 定的口径：「就算有 2623 个 goal，需求大，那也是
-  # 串行一个个来解决」。当天的现场支持这个口径：额度窗口是 k3 的 5 小时窗
-  # 1,670,569 token，而最贵的一道变更量到 1,002,927 输入 token；8 条在途时开窗
-  # 10 分钟就花掉 1,105,275（66%），八道变更各走到一半、一道也没走完。串行的代价
-  # 是慢，并行的代价是每一道都停在半路、token 一分不剩。
-  #
-  # **2026-11-05 改回 3：那天的前提当天就没了。** 当天实测（00:00 至 22:00）
-  # `gateway_llm_usage` 里拒绝为 0 次、`refusal_kind` 全空，峰值一小时吃掉 7,300 万
-  # 输入 token（00 时段 4,220 万、03 时段 7,330 万），而配 `1` 的那几个小时只有
-  # 400~1,500 万。也就是说「并行会把额度耗尽」这一条今天一次也没发生，被耗尽的
-  # 是产能：两个执行进程每次只跑一道，平均一道 14.4 分钟，全天 31 笔落地，目标是
-  # 120 笔。额度面真要出事，读数是拒绝，不是慢——拒绝为 0 时把并发压到 1，等于
-  # 用一整天的产出换一个没有出现的风险。
-  #
-  # 进程里还有第二道闸：agent 池的并发（`agent_pool.worker_count`，见
-  # `cogneva.json`）。它按容器内存读数自算，而本平台的活跑在沙箱 Pod 里，这个
-  # 进程的内存读数不随任务变，于是池子永远停在 1 —— 光抬这一格不会多跑一条。
-  # 两格要一起抬，这也是这一笔同时改 `worker_count` 的原因。
-  #
-  # 它此前是写死在 `task_executor_router` 里的 4，只能改代码才能改；实测证据是
-  # `cogneva_task_router_claim_slots` 在两个 Pod 上都报 4、`_in_flight` 各报 4，
-  # 与看板上的 8 条 `running` 一一对应。改成可配置之后，这个指标仍然报每个流上
-  # 的预算，所以「配了多少」与「生效了多少」在读数面是同一个数。
-  #
-  # **2026-11-06 抬到 6：3 是量出来的天花板，不是要的产能。** 3 生效后的第一段读数
-  # （01:14 滚动完成起 40 分钟）：3 条变更在同一秒开跑，是此前 8 小时里第一次出现
-  # 多条变更并行——那 8 小时的变更开工只有 17:00、19:00、22:00 各一条。但
-  # 「进度 = 槽位 ÷ 单条时长」没变：这几条跑到 50 分钟仍未结束，与此前完工的
-  # 40~70 分钟一致，3 槽折合 3.6 笔/小时、约 86 笔/天，仍低于 120。队列不是瓶颈：
-  # 885 条 `scheduled` 变更分属 885 个不同 goal，没有一条被 `running=1` 拦住。
-  #
-  # 这一格的作用范围要读准：集群上限**就是**这个数，不是它的两倍。只有带 executor
-  # 角色的那个进程读本地就绪流（`consumed_ready_streams` 只在 `owns_executor_role`
-  # 时给出 `:local` 与 `:stop-the-line`），另一个进程只读共享流，而共享流的 lag
-  # 长期为 0。上面「最多是这个数的两倍」说的是许可的算式，不是变更的产能。
-  #
-  # 抬到 6 而不是 5：构建槽是 3 个（`/var/lib/cogneva-build-gate/slot-{0,1,2}.lock`），
-  # 但拿不到槽的变更不判负——`is_build_slot_refused` 那一路把变更留着、只重试验证，
-  # 所以多出来的槽位是在等构建，不是在丢变更。留出的一格给非变更任务：generator、
-  # intent-assess 也吃这同一份许可，否则它们照样能把变更挤出去。
-  #
-  # **2026-11-06 13:40 落回 2：上面那段只算了「会不会丢变更」，没算「每条在飞的要付多少钱」。**
-  # 一笔变更尝试是 102 次 LLM 调用、约 ¥1，付钱与它落不落地无关；槽位越多，单位时间付出的
-  # 尝试越多，而落地不由槽位决定。当天读数对照：11-05 全天 13 次 change-ledger 尝试、¥12.30、
-  # Luna 落地 30 笔；11-06 到 13:40 已是 72 次尝试、¥71.76，落地只有 9 笔，平台全天花费
-  # ¥48 → ¥123。多出来的 59 次尝试买到的是零笔落地。2 是把这条线压回 11-05 的量级（约
-  # ¥24/天），代价是排队更长——账上 1,600 余条待办本来也不是这几天能过完的，排队等
-  # 比排队烧钱好。要抬之前先看「每笔落地花了多少钱」，不要只看在飞条数。
-  #
-  # 不同步抬 `agent_pool.worker_count`：上面那段说的「池子按内存自算」只对投递到
-  # agent inbox 的活成立。squad 的 planner／generator／evaluator／moderator 是
-  # `AgentManager::create_agent` 直接建的，不经过 `pool_worker_handler` 里那道
-  # `gate.acquire()`，所以池子不是变更产能的上限，这一笔只动这一格。
-  #
-  # **2026-11-13 起 0 = 按池子的窗口导出。** 上面几次抬高／落回都是在猜「几条在飞
-  # 才不再烧钱」，而答案在池子自己的读数里：窗口还剩多少额度、一条活实测花多少
-  # （`reserve_tokens`，按已完成任务量），相除就是这一窗还付得起几条。这个数随窗口
-  # 滚动，配置里写下的任何正数都只是写下那天的窗口；所以这里交给导出，每拍重算并
-  # 写回 `cogneva_task_router_claim_slots` 与求值计数。正数仍是覆盖位。
-  # tunable:
-  # why: How many tasks one executing process runs at once -- the number of concurrent spenders of the token
-  # why: window, and the only global bound on parallelism: the board's column limits are per goal, so a
-  # why: `running=1` there holds each goal to one and says nothing about eight goals running eight tasks. The
-  # why: bound is now the pool's own arithmetic: once per claim interval
-  # why: `crates/cog-orchestrator/src/task_executor_router.rs` reads the pool's window status and divides
-  # why: what the window has left by what one whole job has actually cost -- `(allowance - spent) / reserve`,
-  # why: where the reserve is the supervisor's measure over finished jobs. The difference falls immediately
-  # why: (only idle permits can be taken back, in-flight work finishes), a rise climbs one step and only
-  # why: after the current bound was actually full, and a window that can pay for nothing closes the lane to
-  # why: zero. The ordinary read loops share the permits, so the new bound is written back to every one of
-  # why: their `claim_slots` readings and the evaluation counter rises on every beat that recomputed it,
-  # why: whether or not the number moved. The shipped 0 asks for that derivation; a positive value is still
-  # why: the override. The seed (4) applies only until the first window is read, and an unreadable or partial
-  # why: measurement leaves the bound where it is rather than treating silence as an empty window. Why the
-  # why: old pinned values are not kept: measured 2026-11-01, both processes held four and spent 1,105,275 of
-  # why: the k3 five-hour window's 1,670,569 tokens in the first ten minutes, none of the eight changes
-  # why: finishing; measured again 2026-11-05, zero refusals all day and a peak of 73 million input tokens an
-  # why: hour against 4-15 million in the hours pinned at one -- the recorded readings say the limit was
-  # why: never the token window, and no pinned number can follow the window as it rolls. The companion bound
-  # why: is `agent_pool.worker_count` in `cogneva.json`: nothing here is claimed until that pool has a turn,
-  # why: so the two numbers still have to move together.
-  # published: owner=crates/cog-orchestrator/src/task_executor_router.rs file=crates/cog-orchestrator/src/observable.rs metric=TASK_ROUTER_CLAIM_SLOTS_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-orchestrator/src/task_executor_router.rs test=the_claim_bound_is_republished_when_the_window_moves beat=the_claim_bound_is_republished_when_the_window_moves evidence=record_bound_evaluation
-  claimConcurrency: 0
-
-  # 本地车道（`:local`）的在途上限。这一条与上面那格分开算：只有带 executor 角色的
-  # 部署读本地就绪流，变更任务全在这条流上，别的部署配多少与它无关。
-  #
-  # **2026-11-07 06:0x 定 2：量出来的排队点在车道，不在构建。** 六小时读数：本地车道
-  # `avg_over_time(claim_in_flight[6h]) = 1.000`——每个承载它的 Pod 从生到死都是 1/1，
-  # 一刻没空过；`claim_wait_seconds` 836 s（更早一次 1,793 s）；账上还有 1,954 条欠账。
-  # 同期构建闸门的界是 1（dimension `io`）：19 次获取、六小时里占用 244/360 分钟
-  # （68%）、调用方合计只等了 31 分钟（平均 1.65 分钟，平均一次占 12.8 分钟），
-  # 满占用折合约 112 次/天，而现在只跑到约 76 次。
-  #
-  # **2026-11-07 06:2x 定回 1：这道门的墙不是闸门，是这个 Pod 的内存。** 上一条判据
-  # 的前提是「两个构建靠闸门串行，不会同时到峰值」，实测把这条前提否掉了：进化 Pod
-  # 六小时 `max_over_time(container_memory_working_set_bytes)` 峰值 15.96 GiB（实测
-  # 2026-11-07），容器上限 16 GiB，平均 8.27 GiB（实测 2026-11-07）——一道任务就把
-  # 上限顶满，余量为零。第二个许可接上去不是排队，是 OOM：Pod 一重启，两条在跑的都得
-  # 从头再来，比不抬更贵。
-  #
-  # 抬不动的原因在配额一侧，实测 2026-11-07：namespace `cogneva-quota` 的
-  # 本机 2026-11-07 实测：`limits.memory` 78Gi、已用 59.6Gi，再留一份滚动替换重叠
-  # 之后就没有余量了。
-  #
-  # 抬不抬由读数定，不再由人定（判据仍可照读）：`max_over_time(container_memory_working_set_bytes{pod=~"cogneva-evolution-.*"}[24h])`
-  # 实测 2026-11-07 压到 12 GiB 以下并保持一天，看的是 change-ledger completed 能否从 31 条/天上去、
-  # 构建闸门平均等待是否仍 < 5 分钟、`kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}`
-  # 增量为 0。峰值没下来之前抬，读到的是 OOM，不是产能。
-  #
-  # **0 = 按读数导出**（与 `buildGate.maxConcurrent: 0` 同一个口径；实现在
-  # `crates/cog-orchestrator/src/lane_memory.rs`）：每 30 秒读一次容器 `memory.max`
-  # 与本进程 `memory.current`，用空闲基线与一条任务的价格算出这一窗装得下几条，
-  # 下降立即、上升每窗一格。上面那条判据因此不再需要有人手动抬——峰值下来之后，
-  # 导出值自己会往上走；容器被抬到更大的上限时也一样。正数才是覆盖位：
-  # 钉死它时，读数面上的 `claim_slots` 就是这里写的那个数。
-  # tunable:
-  # why: How many change tasks the process-local lane runs at once -- the lane every change-generation task
-  # why: travels, so this number is the platform's change throughput. The chart ships 0, which asks for the
-  # why: bound to be derived: every window `crates/cog-orchestrator/src/lane_memory.rs` reads the container's
-  # why: `memory.max` and this process's `memory.current`, prices one task as the highest increment per task
-  # why: in flight over the last hour's samples (measured task life 12.8 minutes, so about five tasks), and
-  # why: divides the headroom by that price; the bound falls at once and climbs one step only after the
-  # why: current bound was actually run full. A positive number is the override seat and pins it. The two
-  # why: inputs are the reason it cannot be a constant: the 2026-11-07 reading that pinned it at 1 (peak
-  # why: 15.96 GiB of a 16 GiB ceiling, mean 8.27 GiB, measured) is a fact about the container as it was sized that
-  # why: day, and a number typed into the chart cannot see the container grow. What the loop cannot do is
-  # why: raise the ceiling itself: the namespace quota measured the same day holds 78Gi of limits.memory with
-  # why: 59.6Gi measured in use plus a roll's replacement overlap, so the derived bound stays at one until somebody
-  # why: raises the container and the loop reads the new `memory.max`.
-  # published: owner=crates/cog-orchestrator/src/lane_memory.rs file=crates/cog-orchestrator/src/observable.rs metric=TASK_ROUTER_CLAIM_SLOTS_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-orchestrator/src/lane_memory.rs test=the_bound_follows_the_container_limit beat=the_bound_beat_counts_even_when_the_container_does_not_move evidence=bound_evaluations
-  localClaimConcurrency: 0
-
 webSearch:
   enabled: true
   # 检索后端的端口：`base` 里的地址、容器端口、Service 与 egree 放行都按它取，

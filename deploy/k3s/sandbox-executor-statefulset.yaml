@@ -47,7 +47,7 @@ spec:
       annotations:
         # 本 Pod 经 envFrom 取 cogneva-config，理由同安全网关：env 只在启动时读一次，
         # 配置变了模板得跟着变，RollingUpdate 才会真的换掉它。
-        checksum/config: 903dd49098e215ea035252b0e707b34a509bca1e3dcb51356d5542fa8dc4b3d4
+        checksum/config: 0be663bf7835d159dc607a1c499faf7b87c3e2553b263bf2e0081998441d9655
       labels:
         app.kubernetes.io/name: cogneva
         app.kubernetes.io/component: sandbox-executor
