@@ -967,6 +967,7 @@ jobs:
       # 这一步连真库。没有这个 `if:` 时，前面任何一处无关的红都会把它跳掉，而
       # 「跳过」在 job 摘要上与「通过」同形——库里那条链断没断，读的人看不出来。
       - name: Lane ci tests (Postgres service)
+        if: ${{ !cancelled() }}
         env:
           COGNEVA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
         run: |
