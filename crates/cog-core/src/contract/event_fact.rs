@@ -59,6 +59,12 @@ pub enum EventPayload {
     /// 心跳不进流：它是一条**读数**（这个进程此刻还活着），每几十秒一次会让事件流
     /// 的写入速率变成心跳速率。名册的存活由注册表的 TTL 回答，不由事件条数回答。
     EmployeeRegistered(crate::contract::event_employee::EmployeeRegisteredFact),
+    /// 一个员工换了名字（同一个人，`agent_id` 不变；旧名留在流里）。
+    ///
+    /// 与注册分开成一步，是因为「这个人一直是谁」与「他现在叫什么」是两件事：
+    /// 把更名写成又一次注册，读历史的人会看见两个人；把旧名从流里抹掉，改名后的
+    /// 那一段就再也追不回同一个人。
+    EmployeeRenamed(crate::contract::employee_events::EmployeeRenamedFact),
     /// 一轮开工：这一批要做的那几条。
     RoundOpened(RoundOpened),
     /// 一轮收工。
@@ -153,6 +159,7 @@ impl EventPayload {
             | Self::TaskCompletionReviewed(..)
             | Self::TaskLeased(..)
             | Self::EmployeeRegistered(..)
+            | Self::EmployeeRenamed(..)
             | Self::RoundOpened { .. }
             | Self::RoundClosed(..)
             | Self::ChangeCandidate(..)
@@ -219,6 +226,7 @@ impl EventPayload {
             // 聚合词：`step` 说这一步是什么。
             EventPayload::TaskLeased(..) => "task.leased",
             EventPayload::EmployeeRegistered(..) => "employee",
+            EventPayload::EmployeeRenamed(..) => "employee",
             EventPayload::RoundOpened(_) => "round_opened",
             EventPayload::RoundClosed(..) => "round_closed",
             EventPayload::ChangeCandidate(..) => "change_candidate",
@@ -482,6 +490,23 @@ impl EventPayload {
                 workspace: Some(fact.workspace_id.clone()).filter(|w| !w.trim().is_empty()),
                 attributes: serde_json::to_value(fact)
                     .expect("EmployeeRegisteredFact is serializable")
+                    .to_string(),
+            },
+            EventPayload::EmployeeRenamed(fact) => Parts {
+                step: crate::contract::employee_events::RENAMED.into(),
+                agent_id: fact.agent_id.clone(),
+                task_id: None,
+                // 同一个人把同一个旧名换成同一个新名，同一毫秒重投是同一件事；
+                // 换个时刻再改一次名字是另一条事实。
+                idempotency_key: crate::contract::employee_events::renamed_idempotency(
+                    &fact.agent_id,
+                    &fact.previous_name,
+                    &fact.next_name,
+                    fact.at,
+                ),
+                workspace: None,
+                attributes: serde_json::to_value(fact)
+                    .expect("EmployeeRenamedFact is serializable")
                     .to_string(),
             },
             EventPayload::RoundOpened(round) => Parts {
@@ -1052,6 +1077,11 @@ mod tests {
             "004b0d33c2276f510b1594e13a365e076a9dc0b38eb904970aee103062001eb1",
         ),
         (
+            "employee",
+            "renamed",
+            "e48f539acd555c7efecf92354ce563bc312e0b63a18c83bb6724acd3d1dff14d",
+        ),
+        (
             "employee_retired",
             "retired",
             "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
@@ -1273,6 +1303,12 @@ mod tests {
                     number: Some(7),
                 },
             ),
+            EventPayload::EmployeeRenamed(crate::contract::employee_events::EmployeeRenamedFact {
+                at,
+                agent_id: "employee:7".into(),
+                previous_name: "pod-a".into(),
+                next_name: "pod-b".into(),
+            }),
             EventPayload::RoundOpened(RoundOpened {
                 round: "r-1".into(),
                 ledger_rev: "rev-1".into(),
