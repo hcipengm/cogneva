@@ -60,10 +60,8 @@ fn inputs_from_env() -> Result<Inputs, String> {
         image,
         secrets_create: false,
         gateway_max_replicas: number_from_env("COGNEVA_GATEWAY_MAX_REPLICAS", 1)? as u32,
-        security_gateway_max_replicas: number_from_env(
-            "COGNEVA_SECURITY_GATEWAY_MAX_REPLICAS",
-            1,
-        )? as u32,
+        security_gateway_max_replicas: number_from_env("COGNEVA_SECURITY_GATEWAY_MAX_REPLICAS", 1)?
+            as u32,
     })
 }
 

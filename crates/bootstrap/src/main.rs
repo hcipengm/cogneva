@@ -6491,7 +6491,9 @@ mod ingress_preflight_tests {
     #[tokio::test]
     async fn installing_the_join_agent_writes_the_unit_and_starts_it() {
         use std::os::unix::fs::PermissionsExt;
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = std::env::temp_dir().join(format!("cogneva-a13-{}", std::process::id()));
         let bin_dir = root.join("bin");
         let sys_dir = root.join("systemd");
@@ -6525,14 +6527,20 @@ mod ingress_preflight_tests {
 
         let unit = std::fs::read_to_string(&unit_path).expect("unit written");
         assert!(unit.contains("Restart=on-failure"), "{unit}");
-        assert!(unit.contains("ExecStart=/usr/local/bin/cogneva-bootstrap join"), "{unit}");
+        assert!(
+            unit.contains("ExecStart=/usr/local/bin/cogneva-bootstrap join"),
+            "{unit}"
+        );
         let calls = std::fs::read_to_string(&log).expect("systemctl stub log");
         for expected in [
             "daemon-reload",
             "enable cogneva-join-agent.service",
             "restart cogneva-join-agent.service",
         ] {
-            assert!(calls.contains(expected), "systemctl {expected} missing: {calls}");
+            assert!(
+                calls.contains(expected),
+                "systemctl {expected} missing: {calls}"
+            );
         }
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -6545,14 +6553,20 @@ mod ingress_preflight_tests {
     fn the_join_agent_unit_restarts_on_failure_and_carries_the_mirror_switch() {
         let unit = join_agent_unit(false);
         assert!(unit.contains("Restart=on-failure"), "{unit}");
-        assert!(unit.contains("ExecStart=/usr/local/bin/cogneva-bootstrap join"), "{unit}");
+        assert!(
+            unit.contains("ExecStart=/usr/local/bin/cogneva-bootstrap join"),
+            "{unit}"
+        );
         assert!(unit.contains("WantedBy=multi-user.target"), "{unit}");
         assert!(
             !unit.contains("COGNEVA_CN_MIRROR"),
             "a host that did not measure the CN mirror must not be told to use it: {unit}"
         );
         let mirrored = join_agent_unit(true);
-        assert!(mirrored.contains("Environment=\"COGNEVA_CN_MIRROR=1\""), "{mirrored}");
+        assert!(
+            mirrored.contains("Environment=\"COGNEVA_CN_MIRROR=1\""),
+            "{mirrored}"
+        );
     }
 
     /// `deploy/ha` 是迁移期的第二份拓扑源：NATS/Qdrant 的形状由 chart 的
