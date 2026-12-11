@@ -26,6 +26,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 pub mod export;
+pub mod ingress;
 pub mod stateful;
 pub mod web_search;
 
@@ -469,6 +470,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(registry_writer(inputs));
     out.push(gateway_hpa(inputs));
     out.extend(web_search::render(inputs));
+    out.extend(ingress::render(inputs));
     Ok(out)
 }
 
