@@ -248,6 +248,7 @@ git -C "${loc}/caller" init -q -b main ||
     fail "造不出这一格的调用方工作树"
 cat >"${loc}/tree/deploy/scripts/tests/fixture.test.sh" <<'SH'
 #!/usr/bin/env bash
+# lane: local
 # 夹具脚本要的是**自己的**仓库，所以先把手上有没有调用方的定位变量记下来。
 set -euo pipefail
 [ -z "${LOCATORS_MARKER:-}" ] ||
@@ -297,6 +298,7 @@ mkdir -p "${three}/deploy/scripts/tests" "${three}/.github/workflows"
 stage_gate "${repo}" "${three}"
 cat >"${three}/deploy/scripts/tests/quota-like.test.sh" <<'SH'
 #!/usr/bin/env bash
+# lane: local
 set -uo pipefail
 echo "quota-like: 这台机器上没有集群凭据，这一条没判。" >&2
 exit 3
@@ -330,6 +332,7 @@ mkdir -p "${four}/deploy/scripts/tests" "${four}/.github/workflows"
 stage_gate "${repo}" "${four}"
 cat >"${four}/deploy/scripts/tests/platform-only-like.test.sh" <<'SH'
 #!/usr/bin/env bash
+# lane: local
 set -uo pipefail
 echo "platform-only-like: 本机连不上集群，这一格只在平台宿主上判。" >&2
 exit 4
