@@ -67,6 +67,12 @@ pub const DEFAULT_SCAN_INTERVAL_SECS: u64 = 300;
 /// as a pod whose volumes are measured.
 pub const MOUNTS_ENV: &str = "COGNEVA_DATA_VOLUME_MOUNTS";
 
+/// Deployment variable naming the port the volume walker serves its readings
+/// on. Declared here because both the chart-rendered cache pod and the walker
+/// binary read it; a second spelling would silently leave the probe on a port
+/// nobody listens on.
+pub const WALKER_PORT_ENV: &str = "COGNEVA_VOLUME_WALKER_PORT";
+
 /// Deployment variable naming the claim behind the application data directory.
 ///
 /// Only a process that has that directory can act on it; the standalone entries

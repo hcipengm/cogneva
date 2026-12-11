@@ -28,12 +28,22 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 use tokio::io::AsyncWriteExt;
 
-use cog_core::topology::REGISTRY_SITES_CONFIGMAP;
+use cog_core::claim_footprint::{MOUNTS_ENV, WALKER_PORT_ENV};
+use cog_core::paths::APP_BINARY;
+use cog_core::topology::{
+    COMPONENT_REGISTRY, LABEL_COMPONENT, LABEL_NAME, REGISTRY, REGISTRY_SITES_CONFIGMAP,
+    WORKLOAD_NAME,
+};
+
+use crate::mainline_deployer::IMAGE_REPOSITORY;
 
 pub const LOOP: &str = "registry_sites";
 pub const OWNER_LABEL: &str = "cogneva.io/registry-owner";
 pub const OWNER_VALUE: &str = "site-controller";
 pub const CONTROLLER_SITES_ANNOTATION: &str = "cogneva.io/registry-controller-sites";
+const REGISTRY_SITE_LABEL: &str = "cogneva.io/registry-site";
+const REGISTRY_ROLE_LABEL: &str = "cogneva.io/registry-role";
+const MANAGED_BY_LABEL: &str = "app.kubernetes.io/managed-by";
 
 const INTERVAL_ENV: &str = "COGNEVA_REGISTRY_SITE_CONTROLLER_INTERVAL_SECS";
 const ENABLED_ENV: &str = "COGNEVA_REGISTRY_SITE_CONTROLLER";
@@ -46,7 +56,7 @@ const STORAGE_CLASS_ENV: &str = "COGNEVA_REGISTRY_SITE_STORAGE_CLASS";
 const STORAGE_ENV: &str = "COGNEVA_REGISTRY_SITE_STORAGE";
 const ROOT_DIR_ENV: &str = "COGNEVA_REGISTRY_SITE_ROOT_DIR";
 const PORT_ENV: &str = "COGNEVA_REGISTRY_SITE_PORT";
-const WALKER_PORT_ENV: &str = "COGNEVA_REGISTRY_SITE_WALKER_PORT";
+const SITE_WALKER_PORT_ENV: &str = "COGNEVA_REGISTRY_SITE_WALKER_PORT";
 const RESOURCES_ENV: &str = "COGNEVA_REGISTRY_SITE_RESOURCES_JSON";
 const GC_RESOURCES_ENV: &str = "COGNEVA_REGISTRY_SITE_GC_RESOURCES_JSON";
 const WALKER_RESOURCES_ENV: &str = "COGNEVA_REGISTRY_SITE_WALKER_RESOURCES_JSON";
@@ -56,10 +66,13 @@ const DEFAULT_NODE_PORT_RANGE: &str = "30510-30599";
 const DEFAULT_CACHE_IMAGE: &str = "registry:2";
 const DEFAULT_STORAGE: &str = "10Gi";
 const DEFAULT_ROOT_DIR: &str = "/var/lib/registry";
+// cap: fixed — the registry protocol port; chart, probe and proxy all dial it
 const DEFAULT_PORT: u16 = 5000;
+// cap: fixed — the walker's own HTTP port; its probes and Service target it
 const DEFAULT_WALKER_PORT: u16 = 9100;
+// cap: fixed — one reconciliation round per minute; a shorter cadence only
+// re-reads the same node labels and objects
 const DEFAULT_INTERVAL_SECS: u64 = 60;
-const REPOSITORY: &str = "cogneva";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NodePortRange {
@@ -119,7 +132,7 @@ impl CacheConfig {
             Some(format!(
                 "{}/{}:local",
                 local.replace("localhost", "127.0.0.1"),
-                REPOSITORY
+                IMAGE_REPOSITORY
             ))
         })?;
         let node_port_range = std::env::var(NODE_PORT_RANGE_ENV)
@@ -145,7 +158,7 @@ impl CacheConfig {
             root_dir: nonempty(std::env::var(ROOT_DIR_ENV).ok())
                 .unwrap_or_else(|| DEFAULT_ROOT_DIR.to_string()),
             port: env_u16(PORT_ENV, DEFAULT_PORT),
-            walker_port: env_u16(WALKER_PORT_ENV, DEFAULT_WALKER_PORT),
+            walker_port: env_u16(SITE_WALKER_PORT_ENV, DEFAULT_WALKER_PORT),
             resources: resources_from_env(RESOURCES_ENV, default_resources()),
             gc_resources: resources_from_env(GC_RESOURCES_ENV, default_gc_resources()),
             walker_resources: resources_from_env(WALKER_RESOURCES_ENV, default_walker_resources()),
@@ -215,13 +228,13 @@ pub fn site_names(nodes: &Value, label: &str) -> BTreeSet<String> {
 }
 
 pub fn cache_name(site: &str) -> String {
-    let mut name = String::from("cogneva-registry-");
+    let mut name = format!("{REGISTRY}-");
     for ch in site.chars() {
         let kept = ch.is_ascii_alphanumeric() || ch == '-' || ch == '.';
         name.push(if kept { ch.to_ascii_lowercase() } else { '-' });
     }
     let trimmed = name.trim_end_matches('-').to_string();
-    if trimmed == "cogneva-registry" {
+    if trimmed == REGISTRY {
         format!("{trimmed}-site")
     } else {
         trimmed
@@ -234,19 +247,16 @@ fn claim_name(cache: &str) -> String {
 
 fn stable_labels(site: &str) -> Map<String, Value> {
     let mut labels = Map::new();
-    labels.insert("app.kubernetes.io/name".into(), json!("cogneva"));
-    labels.insert(
-        "app.kubernetes.io/component".into(),
-        json!("cluster-registry"),
-    );
-    labels.insert("cogneva.io/registry-site".into(), json!(site));
-    labels.insert("cogneva.io/registry-role".into(), json!("cache"));
+    labels.insert(LABEL_NAME.into(), json!(WORKLOAD_NAME));
+    labels.insert(LABEL_COMPONENT.into(), json!(COMPONENT_REGISTRY));
+    labels.insert(REGISTRY_SITE_LABEL.into(), json!(site));
+    labels.insert(REGISTRY_ROLE_LABEL.into(), json!("cache"));
     labels
 }
 
 fn owned_labels(site: &str) -> Map<String, Value> {
     let mut labels = stable_labels(site);
-    labels.insert("app.kubernetes.io/managed-by".into(), json!(OWNER_VALUE));
+    labels.insert(MANAGED_BY_LABEL.into(), json!(OWNER_VALUE));
     labels.insert(OWNER_LABEL.into(), json!(OWNER_VALUE));
     labels
 }
@@ -273,8 +283,8 @@ fn pvc_manifest(config: &CacheConfig, site: &str, cache: &str) -> Value {
 
 fn gc_script(config: &CacheConfig) -> String {
     let url = format!(
-        "http://cogneva-registry.{}.svc.cluster.local:{}/v2/{}/tags/list",
-        config.namespace, config.port, REPOSITORY
+        "http://{REGISTRY}.{}.svc:{}/v2/{IMAGE_REPOSITORY}/tags/list",
+        config.namespace, config.port
     );
     format!(
         r#"set -eu
@@ -306,7 +316,7 @@ exec registry garbage-collect -m /etc/docker/registry/config.yml
 "#,
         root = config.root_dir,
         url = url,
-        repository = REPOSITORY
+        repository = IMAGE_REPOSITORY
     )
 }
 
@@ -329,10 +339,7 @@ fn deployment_manifest(config: &CacheConfig, site: &str, cache: &str) -> Value {
     let claim = claim_name(cache);
     let mut node_selector = Map::new();
     node_selector.insert(config.site_label.clone(), json!(site));
-    let writer = format!(
-        "http://cogneva-registry.{}.svc.cluster.local:{}",
-        config.namespace, config.port
-    );
+    let writer = format!("http://{REGISTRY}.{}.svc:{}", config.namespace, config.port,);
     json!({
         "apiVersion": "apps/v1",
         "kind": "Deployment",
@@ -383,12 +390,12 @@ fn deployment_manifest(config: &CacheConfig, site: &str, cache: &str) -> Value {
                             "name": "volume-walker",
                             "image": config.walker_image,
                             "imagePullPolicy": "Always",
-                            "command": ["/opt/cogneva/cogneva"],
+                            "command": [APP_BINARY],
                             "args": ["volume-walker"],
                             "env": [
                                 {"name": "TZ", "value": "Asia/Shanghai"},
-                                {"name": "COGNEVA_DATA_VOLUME_MOUNTS", "value": format!("{claim}={}", config.root_dir)},
-                                {"name": "COGNEVA_VOLUME_WALKER_PORT", "value": config.walker_port.to_string()}
+                                {"name": MOUNTS_ENV, "value": format!("{claim}={}", config.root_dir)},
+                                {"name": WALKER_PORT_ENV, "value": config.walker_port.to_string()}
                             ],
                             "ports": [{"name": "http", "containerPort": config.walker_port, "protocol": "TCP"}],
                             "startupProbe": probe("/health/live", "http", 60, 5, 5),
@@ -450,7 +457,7 @@ fn label_of<'a>(item: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 fn managed_by(item: &Value) -> Option<&str> {
-    label_of(item, "app.kubernetes.io/managed-by")
+    label_of(item, MANAGED_BY_LABEL)
 }
 
 fn owned_by_controller(item: &Value) -> bool {
@@ -630,7 +637,7 @@ pub async fn round(config: &CacheConfig) -> Result<usize, String> {
         "-n",
         &config.namespace,
         "-l",
-        "app.kubernetes.io/component=cluster-registry",
+        &format!("{LABEL_COMPONENT}={COMPONENT_REGISTRY}"),
         "-o",
         "json",
     ])
@@ -818,6 +825,7 @@ pub fn spawn_registry_sites_loop(
                 loop {
                     beat.beat();
                     tokio::select! {
+                        // select-sleep: pace — 取消的是等待本身；一拍就是控制器间隔，到点才重读节点标签与对象
                         _ = ticker.tick() => {}
                         _ = shutdown.wait() => break,
                     }

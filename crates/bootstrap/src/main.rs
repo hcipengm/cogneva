@@ -51,6 +51,17 @@ const NODES_READY_INTERVAL: Duration = Duration::from_secs(5);
 // keep: 删掉后同一个失败被立刻再问一遍，白占一次推送；由「一拍一次本地推送」兜住
 const REGISTRY_SEED_RETRY_INTERVAL: Duration = Duration::from_secs(10);
 
+/// One retry of the site-cache endpoint lookup. The admitter answers a
+/// ConfigMap read; a cache the controller is just creating appears within one
+/// reconciliation interval.
+// cap: fixed — one retry is one ConfigMap read over the overlay; a tighter loop only repeats the same 404
+const REGISTRY_ENDPOINT_RECHECK_PACE: Duration = Duration::from_secs(10);
+
+/// How long a fresh join waits for its site cache endpoint before leaving
+/// `registries.yaml` as it is (the next idempotent join repairs it).
+// cap: fixed — covers one controller interval plus the endpoint publish round trip
+const REGISTRY_ENDPOINT_WAIT: Duration = Duration::from_secs(120);
+
 /// 最佳努力的新版本探测单次上限。
 ///
 /// 这一步只提示、绝不阻塞命门链路：3s 之后就当官方没有新版本，静默返回。
@@ -1051,7 +1062,7 @@ async fn refresh_registry_mirror(server: &str, wait: Duration) {
             );
             return;
         }
-        tokio::time::sleep(Duration::from_secs(10)).await;
+        tokio::time::sleep(REGISTRY_ENDPOINT_RECHECK_PACE).await;
     }
 }
 
@@ -1236,7 +1247,7 @@ async fn join_cluster() -> Result<()> {
     // The label written above is what makes the controller build this site's
     // cache. Wait one controller interval so the first boot can point at it
     // instead of leaving the node on the writer's tunnel forever.
-    refresh_registry_mirror(&server, Duration::from_secs(120)).await;
+    refresh_registry_mirror(&server, REGISTRY_ENDPOINT_WAIT).await;
     Ok(())
 }
 
