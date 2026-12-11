@@ -1,0 +1,699 @@
+//! Typed construction of the workloads the delivery path applies (A45).
+//!
+//! The chart templates are a structure program with data mixed into them. This
+//! module is the first slice of the replacement: a caller supplies the minimal
+//! input (namespace, ready-server reading, storage class, placement labels and
+//! one [`BackendSpec`] per stateful backend), and the renderer returns the
+//! Kubernetes objects as typed YAML values. Nothing here reads a file, calls
+//! Helm or knows a node name.
+//!
+//! The shape is A44's: one StatefulSet per stateful backend, its volume in
+//! `volumeClaimTemplates`, the replica count from the measured ready-server
+//! count, and the cluster's default StorageClass when the reading does not
+//! name one. A standalone PersistentVolumeClaim is never emitted; a volume
+//! that is not bound to a StatefulSet replica is the static shape A44 removes.
+
+use anyhow::{bail, Result};
+use serde_yaml::{Mapping, Value};
+use std::collections::BTreeMap;
+
+/// The upper bound on a stateful backend's replicas.
+///
+/// cap: fixed — the HA target is a quorum of 2f+1 with f=1, so it is the
+/// number of servers a stateful member set may use, not a capacity dial.
+pub const HA_TARGET_SERVERS: usize = 3;
+
+/// One published reading: how many `cogneva.site=server` nodes are Ready.
+///
+/// The renderer never accepts zero. A zero is not "scale to nothing"; it is
+/// the absence of a measurement, and rendering it would delete the stateful
+/// members. The caller must refuse before calling, and this module refuses
+/// again so a future caller cannot bypass it.
+pub fn replicas_for(ready_servers: usize) -> Result<usize> {
+    if ready_servers == 0 {
+        bail!("ready_servers is 0: that is an unmeasured cluster, not a replica count");
+    }
+    Ok(ready_servers.min(HA_TARGET_SERVERS))
+}
+
+/// A named container port. `name` is also the Service targetPort.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Port {
+    pub name: String,
+    /// cap: fixed — a container port is an address the protocol assigns; the
+    /// caller supplies it rather than this module inventing one.
+    pub port: u16,
+}
+
+/// An HTTP probe. The timing fields are the one convention shared by every
+/// stateful backend here, so they live in [`ProbeSet::http`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    pub path: String,
+    pub port: String,
+    // cap: fixed — kubelet probe timing; see ProbeSet::http for the reason.
+    pub initial_delay_seconds: u32,
+    // cap: fixed — kubelet probe timing.
+    pub period_seconds: u32,
+    // cap: fixed — kubelet probe timing.
+    pub timeout_seconds: u32,
+    // cap: fixed — kubelet probe timing.
+    pub failure_threshold: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeSet {
+    pub startup: Probe,
+    pub liveness: Probe,
+    pub readiness: Probe,
+}
+
+impl ProbeSet {
+    /// One HTTP probe shape for all three phases.
+    ///
+    /// The timeout is at least five seconds rather than Kubernetes' one-second
+    /// default: Qdrant can exceed a second while merging segments, and a
+    /// restart there reloads the segment files for no reason.
+    pub fn http(path: impl Into<String>, port: impl Into<String>) -> Self {
+        let path = path.into();
+        let port = port.into();
+        let probe = Probe {
+            path: path.clone(),
+            port: port.clone(),
+            // cap: fixed — five seconds is the probe bound the failure it
+            // protects against needs; one second is kubelet's default and is
+            // too short for a healthy Qdrant under segment merge.
+            initial_delay_seconds: 5,
+            // cap: fixed — one probe every ten seconds is the sampling the
+            // restart/readiness decisions below are defined over.
+            period_seconds: 10,
+            // cap: fixed — the HTTP timeout; see initial_delay_seconds.
+            timeout_seconds: 5,
+            // cap: fixed — three consecutive failures is the definition of a
+            // failed phase; one sample is not a verdict.
+            failure_threshold: 3,
+        };
+        Self {
+            startup: probe.clone(),
+            liveness: probe.clone(),
+            readiness: probe,
+        }
+    }
+
+    /// The probe contract the stateful backends already carry: a five-minute
+    /// startup window, the liveness period chosen for a busy node, and the
+    /// readiness period the chart documented. The initial delay is zero
+    /// because these processes bind after their data is mounted, and the
+    /// chart did not delay the first probe.
+    pub fn stateful_http(path: impl Into<String>, port: impl Into<String>) -> Self {
+        let path = path.into();
+        let port = port.into();
+        let probe = |initial: u32, period: u32, timeout: u32, failures: u32| Probe {
+            path: path.clone(),
+            port: port.clone(),
+            initial_delay_seconds: initial,
+            period_seconds: period,
+            timeout_seconds: timeout,
+            failure_threshold: failures,
+        };
+        Self {
+            startup: probe(0, 5, 5, 60),
+            liveness: probe(0, 20, 10, 6),
+            readiness: probe(0, 10, 10, 6),
+        }
+    }
+}
+
+/// Everything that makes one stateful workload's objects, with no data hidden
+/// in this module. The caller reads `image`, ports, resources and probes from
+/// the deployment convention; only `replicas` is derived here.
+#[derive(Debug, Clone)]
+pub struct BackendSpec {
+    pub name: String,
+    pub service_name: String,
+    pub component: String,
+    pub image: String,
+    pub command: Vec<String>,
+    pub args: Vec<String>,
+    pub env: Vec<EnvVar>,
+    pub ports: Vec<Port>,
+    pub mount_path: String,
+    pub storage: String,
+    pub resources: Value,
+    pub probes: ProbeSet,
+    pub pod_management_policy: String,
+    pub anti_affinity: bool,
+    pub services: Vec<BackendService>,
+}
+
+/// One Service in front of a stateful backend. The headless service must be
+/// the one named by the StatefulSet; client services keep the names callers
+/// already resolve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackendService {
+    pub name: String,
+    pub headless: bool,
+    pub port_names: Vec<String>,
+}
+
+/// One environment value. A field reference reads the pod's own metadata; a
+/// literal is the deployment convention the image documents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvVar {
+    pub name: String,
+    pub value: String,
+    pub field_path: Option<String>,
+}
+
+/// The minimal input closed set for the stateful slice.
+#[derive(Debug, Clone)]
+pub struct StatefulRenderInput {
+    pub namespace: String,
+    pub ready_servers: usize,
+    pub storage_class: Option<String>,
+    pub node_selector: BTreeMap<String, String>,
+    pub backends: Vec<BackendSpec>,
+}
+
+/// Construct the StatefulSet and Service for every backend, in input order.
+///
+/// The return value is one YAML document per object. A caller that applies
+/// them never needs a chart; a caller that writes them to disk gets the same
+/// objects a later `kubectl apply -f -` reads.
+pub fn render_stateful_backends(input: &StatefulRenderInput) -> Result<Vec<Value>> {
+    let replicas = replicas_for(input.ready_servers)?;
+    let mut docs = Vec::with_capacity(
+        input
+            .backends
+            .iter()
+            .map(|backend| 1 + backend.services.len())
+            .sum(),
+    );
+    for backend in &input.backends {
+        docs.push(stateful_set(input, backend, replicas)?);
+        for service in &backend.services {
+            docs.push(service_object(input, backend, service)?);
+        }
+    }
+    Ok(docs)
+}
+
+/// Render the documents as one multi-document YAML stream.
+pub fn render_stateful_yaml(input: &StatefulRenderInput) -> Result<String> {
+    let docs = render_stateful_backends(input)?;
+    let mut out = String::new();
+    for doc in docs {
+        out.push_str("---\n");
+        out.push_str(&serde_yaml::to_string(&doc)?);
+    }
+    Ok(out)
+}
+
+fn stateful_set(
+    input: &StatefulRenderInput,
+    backend: &BackendSpec,
+    replicas: usize,
+) -> Result<Value> {
+    validate(backend)?;
+    let labels = labels(backend);
+    let mut pod_spec = Mapping::new();
+    pod_spec.insert(s("containers"), Value::Sequence(vec![container(backend)]));
+    if backend.anti_affinity {
+        pod_spec.insert(
+            s("affinity"),
+            mapping(vec![(
+                "podAntiAffinity",
+                mapping(vec![(
+                    "preferredDuringSchedulingIgnoredDuringExecution",
+                    Value::Sequence(vec![mapping(vec![
+                        ("weight", Value::Number(100.into())),
+                        (
+                            "podAffinityTerm",
+                            mapping(vec![
+                                (
+                                    "labelSelector",
+                                    mapping(vec![(
+                                        "matchLabels",
+                                        mapping(vec![("app.kubernetes.io/name", s(&backend.name))]),
+                                    )]),
+                                ),
+                                ("topologyKey", s("kubernetes.io/hostname")),
+                            ]),
+                        ),
+                    ])]),
+                )]),
+            )]),
+        );
+    }
+    if !input.node_selector.is_empty() {
+        let mut selector = Mapping::new();
+        for (key, value) in &input.node_selector {
+            selector.insert(s(key), s(value));
+        }
+        pod_spec.insert(s("nodeSelector"), Value::Mapping(selector));
+    }
+
+    let template = mapping(vec![
+        ("metadata", mapping(vec![("labels", labels.clone())])),
+        ("spec", Value::Mapping(pod_spec)),
+    ]);
+    let volume_claim = volume_claim_template(backend, input.storage_class.as_deref());
+
+    let mut spec = mapping_map(vec![
+        ("serviceName", s(&backend.service_name)),
+        ("replicas", Value::Number(replicas.into())),
+        ("selector", mapping(vec![("matchLabels", labels.clone())])),
+        ("template", template),
+        ("volumeClaimTemplates", Value::Sequence(vec![volume_claim])),
+    ]);
+    if !backend.pod_management_policy.is_empty() {
+        spec.insert(s("podManagementPolicy"), s(&backend.pod_management_policy));
+    }
+
+    Ok(mapping(vec![
+        ("apiVersion", s("apps/v1")),
+        ("kind", s("StatefulSet")),
+        ("metadata", metadata(input, backend, labels)),
+        ("spec", Value::Mapping(spec)),
+    ]))
+}
+
+fn service_object(
+    input: &StatefulRenderInput,
+    backend: &BackendSpec,
+    service: &BackendService,
+) -> Result<Value> {
+    validate(backend)?;
+    let labels = labels(backend);
+    let ports = service
+        .port_names
+        .iter()
+        .map(|name| {
+            backend
+                .ports
+                .iter()
+                .find(|port| &port.name == name)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "service {} names unknown port {} on backend {}",
+                        service.name,
+                        name,
+                        backend.name
+                    )
+                })
+        })
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .map(|port| {
+            mapping(vec![
+                ("name", s(&port.name)),
+                ("port", Value::Number(port.port.into())),
+                ("targetPort", s(&port.name)),
+                ("protocol", s("TCP")),
+            ])
+        })
+        .collect::<Vec<_>>();
+    let mut spec = mapping_map(vec![
+        ("type", s("ClusterIP")),
+        ("selector", labels.clone()),
+        ("ports", Value::Sequence(ports)),
+    ]);
+    if service.headless {
+        spec.insert(s("clusterIP"), s("None"));
+        spec.insert(s("publishNotReadyAddresses"), Value::Bool(true));
+    }
+    Ok(mapping(vec![
+        ("apiVersion", s("v1")),
+        ("kind", s("Service")),
+        (
+            "metadata",
+            mapping(vec![
+                ("name", s(&service.name)),
+                ("namespace", s(&input.namespace)),
+                ("labels", labels),
+            ]),
+        ),
+        ("spec", Value::Mapping(spec)),
+    ]))
+}
+
+fn container(backend: &BackendSpec) -> Value {
+    let ports = backend
+        .ports
+        .iter()
+        .map(|port| {
+            mapping(vec![
+                ("name", s(&port.name)),
+                ("containerPort", Value::Number(port.port.into())),
+                ("protocol", s("TCP")),
+            ])
+        })
+        .collect();
+    let mut container = mapping_map(vec![
+        ("name", s(&backend.name)),
+        ("image", s(&backend.image)),
+        ("imagePullPolicy", s("IfNotPresent")),
+        ("ports", Value::Sequence(ports)),
+        ("startupProbe", probe(&backend.probes.startup)),
+        ("livenessProbe", probe(&backend.probes.liveness)),
+        ("readinessProbe", probe(&backend.probes.readiness)),
+        ("resources", backend.resources.clone()),
+        (
+            "volumeMounts",
+            Value::Sequence(vec![mapping(vec![
+                ("name", s("data")),
+                ("mountPath", s(&backend.mount_path)),
+            ])]),
+        ),
+    ]);
+    if !backend.env.is_empty() {
+        container.insert(
+            s("env"),
+            Value::Sequence(
+                backend
+                    .env
+                    .iter()
+                    .map(|env| {
+                        let mut entry = mapping_map(vec![("name", s(&env.name))]);
+                        if let Some(field_path) = &env.field_path {
+                            entry.insert(
+                                s("valueFrom"),
+                                mapping(vec![(
+                                    "fieldRef",
+                                    mapping(vec![("fieldPath", s(field_path))]),
+                                )]),
+                            );
+                        } else {
+                            entry.insert(s("value"), s(&env.value));
+                        }
+                        Value::Mapping(entry)
+                    })
+                    .collect(),
+            ),
+        );
+    }
+    if !backend.command.is_empty() {
+        container.insert(
+            s("command"),
+            Value::Sequence(backend.command.iter().map(s).collect()),
+        );
+    }
+    if !backend.args.is_empty() {
+        container.insert(
+            s("args"),
+            Value::Sequence(backend.args.iter().map(s).collect()),
+        );
+    }
+    Value::Mapping(container)
+}
+
+fn volume_claim_template(backend: &BackendSpec, storage_class: Option<&str>) -> Value {
+    let mut spec = mapping_map(vec![
+        ("accessModes", Value::Sequence(vec![s("ReadWriteOnce")])),
+        (
+            "resources",
+            mapping(vec![(
+                "requests",
+                mapping(vec![("storage", s(&backend.storage))]),
+            )]),
+        ),
+    ]);
+    if let Some(storage_class) = storage_class {
+        spec.insert(s("storageClassName"), s(storage_class));
+    }
+    mapping(vec![
+        ("metadata", mapping(vec![("name", s("data"))])),
+        ("spec", Value::Mapping(spec)),
+    ])
+}
+
+fn probe(probe: &Probe) -> Value {
+    mapping(vec![
+        (
+            "httpGet",
+            mapping(vec![("path", s(&probe.path)), ("port", s(&probe.port))]),
+        ),
+        (
+            "initialDelaySeconds",
+            Value::Number(probe.initial_delay_seconds.into()),
+        ),
+        ("periodSeconds", Value::Number(probe.period_seconds.into())),
+        (
+            "timeoutSeconds",
+            Value::Number(probe.timeout_seconds.into()),
+        ),
+        (
+            "failureThreshold",
+            Value::Number(probe.failure_threshold.into()),
+        ),
+    ])
+}
+
+fn metadata(input: &StatefulRenderInput, backend: &BackendSpec, labels: Value) -> Value {
+    mapping(vec![
+        ("name", s(&backend.name)),
+        ("namespace", s(&input.namespace)),
+        ("labels", labels),
+    ])
+}
+
+fn labels(backend: &BackendSpec) -> Value {
+    mapping(vec![
+        ("app.kubernetes.io/name", s(&backend.name)),
+        ("app.kubernetes.io/component", s(&backend.component)),
+    ])
+}
+
+fn validate(backend: &BackendSpec) -> Result<()> {
+    for (field, value) in [
+        ("name", &backend.name),
+        ("service_name", &backend.service_name),
+        ("component", &backend.component),
+        ("image", &backend.image),
+        ("mount_path", &backend.mount_path),
+        ("storage", &backend.storage),
+    ] {
+        if value.trim().is_empty() {
+            bail!("backend {field} is empty");
+        }
+    }
+    if backend.ports.is_empty() {
+        bail!("backend {} has no ports", backend.name);
+    }
+    if !backend
+        .services
+        .iter()
+        .any(|service| service.headless && service.name == backend.service_name)
+    {
+        bail!(
+            "backend {} needs a headless service named {}",
+            backend.name,
+            backend.service_name
+        );
+    }
+    for service in &backend.services {
+        if service.name.trim().is_empty() {
+            bail!("backend {} has a service with an empty name", backend.name);
+        }
+        if service.port_names.is_empty() {
+            bail!("service {} has no ports", service.name);
+        }
+        for name in &service.port_names {
+            if !backend.ports.iter().any(|port| &port.name == name) {
+                bail!("service {} names unknown port {}", service.name, name);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn s(value: impl Into<String>) -> Value {
+    Value::String(value.into())
+}
+
+fn mapping(entries: Vec<(&str, Value)>) -> Value {
+    Value::Mapping(mapping_map(entries))
+}
+
+fn mapping_map(entries: Vec<(&str, Value)>) -> Mapping {
+    let mut map = Mapping::new();
+    for (key, value) in entries {
+        map.insert(s(key), value);
+    }
+    map
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn backend(name: &str, component: &str) -> BackendSpec {
+        BackendSpec {
+            name: name.into(),
+            service_name: format!("{name}-headless"),
+            component: component.into(),
+            image: format!("example/{name}:test"),
+            command: Vec::new(),
+            args: Vec::new(),
+            env: Vec::new(),
+            ports: vec![Port {
+                name: "http".into(),
+                port: 8080,
+            }],
+            mount_path: "/data".into(),
+            storage: "10Gi".into(),
+            resources: value(
+                r#"
+                requests: { cpu: 100m, memory: 128Mi }
+                limits: { cpu: 500m, memory: 512Mi }
+                "#,
+            ),
+            probes: ProbeSet::http("/healthz", "http"),
+            pod_management_policy: "Parallel".into(),
+            anti_affinity: true,
+            services: vec![
+                BackendService {
+                    name: format!("{name}-headless"),
+                    headless: true,
+                    port_names: vec!["http".into()],
+                },
+                BackendService {
+                    name: format!("{name}-service"),
+                    headless: false,
+                    port_names: vec!["http".into()],
+                },
+            ],
+        }
+    }
+
+    fn input(ready_servers: usize) -> StatefulRenderInput {
+        StatefulRenderInput {
+            namespace: "cogneva".into(),
+            ready_servers,
+            storage_class: None,
+            node_selector: BTreeMap::new(),
+            backends: vec![backend("nats", "event-bus"), backend("qdrant", "vector-db")],
+        }
+    }
+
+    fn value(yaml: &str) -> Value {
+        serde_yaml::from_str(yaml).expect("fixture yaml")
+    }
+
+    fn json(doc: &Value) -> serde_json::Value {
+        serde_json::to_value(doc).expect("yaml value is json-compatible")
+    }
+
+    #[test]
+    fn replicas_follow_the_ready_server_reading() {
+        for ready in 1..=3 {
+            let docs = render_stateful_backends(&input(ready)).expect("render");
+            for doc in docs
+                .iter()
+                .filter(|doc| doc.get("kind").and_then(Value::as_str) == Some("StatefulSet"))
+            {
+                assert_eq!(
+                    json(doc)
+                        .pointer("/spec/replicas")
+                        .and_then(serde_json::Value::as_u64),
+                    Some(ready as u64),
+                    "ready={ready} must move every stateful replica"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn more_than_the_ha_target_is_capped() {
+        let docs = render_stateful_backends(&input(9)).expect("render");
+        for doc in docs
+            .iter()
+            .filter(|doc| doc.get("kind").and_then(Value::as_str) == Some("StatefulSet"))
+        {
+            assert_eq!(
+                json(doc)
+                    .pointer("/spec/replicas")
+                    .and_then(serde_json::Value::as_u64),
+                Some(HA_TARGET_SERVERS as u64)
+            );
+        }
+    }
+
+    #[test]
+    fn zero_ready_servers_is_refused_not_rendered_as_zero() {
+        let error = render_stateful_backends(&input(0)).expect_err("zero must fail");
+        assert!(error.to_string().contains("unmeasured cluster"));
+    }
+
+    #[test]
+    fn the_volume_is_a_claim_template_not_a_standalone_claim() {
+        let docs = render_stateful_backends(&input(2)).expect("render");
+        assert!(
+            docs.iter()
+                .all(|doc| doc.get("kind").and_then(Value::as_str) != Some("PersistentVolumeClaim")),
+            "a standalone PVC is the static shape A44 removes"
+        );
+        for doc in docs
+            .iter()
+            .filter(|doc| doc.get("kind").and_then(Value::as_str) == Some("StatefulSet"))
+        {
+            let rendered = json(doc);
+            let claims = rendered
+                .pointer("/spec/volumeClaimTemplates")
+                .and_then(serde_json::Value::as_array)
+                .expect("volumeClaimTemplates");
+            assert_eq!(claims.len(), 1);
+            assert_eq!(
+                claims[0]
+                    .pointer("/metadata/name")
+                    .and_then(serde_json::Value::as_str),
+                Some("data")
+            );
+        }
+    }
+
+    #[test]
+    fn the_default_storage_class_is_omitted_and_a_named_one_is_set() {
+        let mut input = input(1);
+        let docs = render_stateful_backends(&input).expect("render");
+        assert!(docs.iter().all(|doc| {
+            json(doc)
+                .pointer("/spec/volumeClaimTemplates/0/spec/storageClassName")
+                .is_none()
+        }));
+
+        input.storage_class = Some("local-path".into());
+        let docs = render_stateful_backends(&input).expect("render");
+        for doc in docs
+            .iter()
+            .filter(|doc| doc.get("kind").and_then(Value::as_str) == Some("StatefulSet"))
+        {
+            assert_eq!(
+                json(doc)
+                    .pointer("/spec/volumeClaimTemplates/0/spec/storageClassName")
+                    .and_then(serde_json::Value::as_str),
+                Some("local-path")
+            );
+        }
+    }
+
+    #[test]
+    fn placement_is_a_label_selector_never_a_node_name() {
+        let mut input = input(1);
+        input
+            .node_selector
+            .insert("cogneva.site".into(), "server".into());
+        let docs = render_stateful_backends(&input).expect("render");
+        for doc in docs
+            .iter()
+            .filter(|doc| doc.get("kind").and_then(Value::as_str) == Some("StatefulSet"))
+        {
+            assert_eq!(
+                json(doc)
+                    .pointer("/spec/template/spec/nodeSelector/cogneva.site")
+                    .and_then(serde_json::Value::as_str),
+                Some("server")
+            );
+        }
+    }
+}
