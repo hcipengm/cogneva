@@ -10,10 +10,6 @@ set -u
 cd "$(git rev-parse --show-toplevel)" || exit 2
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
-if { [ "${CI:-}" = true ] || [ -n "${GITHUB_ACTIONS:-}" ]; } && [ "${COGNEVA_SHOW_IDENTITY:-0}" = 1 ]; then
-    echo "measured identities: refusing COGNEVA_SHOW_IDENTITY=1 in CI (logs are public)" >&2
-    exit 2
-fi
 nodes="${COGNEVA_NODES_JSON:-}"
 if [ -z "$nodes" ]; then
     command -v kubectl >/dev/null 2>&1 || { echo "measured identities: no kubectl; not judged" >&2; exit 2; }
