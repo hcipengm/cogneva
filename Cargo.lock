@@ -1387,6 +1387,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2",
 ]
 
 [[package]]
@@ -1536,6 +1537,7 @@ dependencies = [
  "cog-protocol",
  "cog-quota",
  "cog-reflection",
+ "cog-render",
  "cog-skill",
  "cog-storage",
  "cog-stream",

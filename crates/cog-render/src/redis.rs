@@ -1,0 +1,301 @@
+//! Redis: the persistence store behind the queues.
+//!
+//! One member with its own claim; a one-shot AOF repair before the server, and
+//! two sidecars that turn the server's text output into scraper-visible
+//! readings. Redis has no HTTP endpoint, so the startup/liveness probes are
+//! socket probes and readiness asks `redis-cli ping`.
+
+use crate::stateful;
+use crate::Inputs;
+
+const REDIS_IMAGE: &str = "redis:7-alpine";
+const REDIS_PORT: u16 = 6379;
+const REDIS_STORAGE: &str = "5Gi";
+const REDIS_PASSWORD_KEY: &str = "redis-password";
+const SECRET_NAME: &str = "cogneva-secrets";
+const AOF_REPORT_VOLUME: &str = "aof-report";
+const AOF_REPORT_PATH: &str = "/report";
+const AOF_METRICS_PORT: u16 = 9100;
+const AOF_EXPORTER_IMAGE: &str = "quay.io/prometheus/node-exporter:v1.12.1-distroless";
+
+const REDIS_RESOURCES: &str = r#"
+requests: { cpu: 100m, memory: 128Mi }
+limits: { cpu: 500m, memory: 2Gi }
+"#;
+const AOF_REPAIR_RESOURCES: &str = r#"
+requests: { cpu: 10m, memory: 32Mi }
+limits: { cpu: 200m, memory: 256Mi }
+"#;
+const AOF_EXPORTER_RESOURCES: &str = r#"
+requests: { cpu: 10m, memory: 16Mi }
+limits: { cpu: 100m, memory: 64Mi }
+"#;
+const INFO_EXPORTER_RESOURCES: &str = r#"
+requests: { cpu: 10m, memory: 16Mi }
+limits: { cpu: 500m, memory: 64Mi }
+"#;
+
+/// The one-shot AOF repair. The probe before the subcommand is deliberate: an
+/// image predating `repair-aof` must stand aside with a warning instead of
+/// holding the pod in Init.
+const AOF_REPAIR: &str = r#"report=/report/aof-repair.prom
+if ! /opt/cogneva/cogneva --help 2>&1 | grep -q 'repair-aof'; then
+  printf '%s 0\n' cogneva_aof_repair_verdict_published > "$report"
+  echo "aof-repair: level=warn this image predates the repair-aof command; nothing was inspected"
+  exit 0
+fi
+/opt/cogneva/cogneva repair-aof /data/appendonlydir --metrics-file "$report"
+rc=$?
+if [ ! -s "$report" ]; then
+  printf '%s 0\n' cogneva_aof_repair_verdict_published > "$report"
+  echo "aof-repair: level=warn no verdict was published (rc=$rc); the AOF findings are unobservable"
+fi
+exit $rc"#;
+
+/// The INFO poller and the WAL census. It writes the textfile the exporter
+/// serves; the cadence travels with the reading so staleness is measurable.
+const INFO_EXPORTER: &str = r#"report=/report/redis-info.prom
+props=/report/.redis-info.props
+walprops=/report/.redis-wal.props
+interval=30
+wal_interval=300
+# How many keys start with `wal:` and how long the longest one is.
+# The log list of each agent is never deleted, so this is the pair
+# that says whether the per-session cap is holding and how much of
+# the dataset the logs are. One EVAL walks the keyspace server side
+# and LLENs each match, because the shell would otherwise fork a
+# client per key; that walk is why it runs on its own slower clock
+# rather than with every INFO. It reads keys, never writes them.
+wal_census='local c=0 local n=0 local cur="0" repeat local r=redis.call("SCAN",cur,"MATCH","wal:*","COUNT",1000) cur=r[1] for i=1,#r[2] do local l=redis.call("LLEN",r[2][i]) if l>n then n=l end c=c+1 end until cur=="0" return {c,n}'
+value() { sed -n "s/^$1://p" "$props" | head -n 1 | tr -d '\r'; }
+line() { sed -n "$2p" "$1" 2>/dev/null | head -n 1; }
+scanned=0
+while true; do
+  if redis-cli -h 127.0.0.1 -p 6379 -a "$REDIS_PASSWORD" --no-auth-warning INFO \
+      > "$props" 2>/dev/null && grep -q '^used_memory:' "$props"; then
+    now=$(date +%s)
+    # The census writes its own file and is read back from it, so a
+    # failed scan leaves the last pair and an ageing timestamp
+    # rather than dropping the series out of the exposition.
+    if [ $((now - scanned)) -ge "$wal_interval" ]; then
+      census=$(redis-cli -h 127.0.0.1 -p 6379 -a "$REDIS_PASSWORD" --no-auth-warning \
+        EVAL "$wal_census" 0 2>/dev/null)
+      wal_keys=$(printf '%s\n' "$census" | sed -n '1p')
+      wal_max=$(printf '%s\n' "$census" | sed -n '2p')
+      case "$wal_keys$wal_max" in
+        ''|*[!0-9]*) : ;;
+        *) printf '%s\n%s\n%s\n' "$wal_keys" "$wal_max" "$now" \
+             > "$walprops.tmp" && mv "$walprops.tmp" "$walprops"
+           scanned=$now ;;
+      esac
+    fi
+    db0=$(value db0)
+    keys=${db0#*keys=}
+    keys=${keys%%,*}
+    {
+      printf '%s %s\n' "cogneva_redis_memory_used_bytes" "$(value used_memory)"
+      printf '%s %s\n' "cogneva_redis_memory_peak_bytes" "$(value used_memory_peak)"
+      printf '%s %s\n' "cogneva_redis_memory_max_bytes" "$(value maxmemory)"
+      printf '%s %s\n' "cogneva_redis_connected_clients" "$(value connected_clients)"
+      printf '%s %s\n' "cogneva_redis_maxclients" "$(value maxclients)"
+      printf '%s{db="db0"} %s\n' "cogneva_redis_db_keys" "${keys:-0}"
+      printf '%s %s\n' "cogneva_redis_info_interval_seconds" "$interval"
+      printf '%s %s\n' "cogneva_redis_info_updated_timestamp_seconds" "$now"
+      printf '%s %s\n' "cogneva_redis_wal_scan_interval_seconds" "$wal_interval"
+      wal_keys=$(line "$walprops" 1)
+      wal_max=$(line "$walprops" 2)
+      wal_at=$(line "$walprops" 3)
+      [ -n "$wal_keys" ] && printf '%s %s\n' "cogneva_redis_wal_keys" "$wal_keys"
+      [ -n "$wal_max" ] && printf '%s %s\n' "cogneva_redis_wal_max_length" "$wal_max"
+      [ -n "$wal_at" ] && printf '%s %s\n' "cogneva_redis_wal_scan_timestamp_seconds" "$wal_at"
+    } > "$report.tmp" && mv "$report.tmp" "$report"
+  fi
+  sleep "$interval"
+done"#;
+
+fn resources(yaml: &str) -> serde_yaml::Value {
+    serde_yaml::from_str(yaml).expect("fixed resource convention")
+}
+
+fn secret_env(name: &str, secret: &str, key: &str) -> stateful::EnvVar {
+    stateful::EnvVar {
+        name: name.into(),
+        value: String::new(),
+        field_path: None,
+        secret_key_ref: Some(stateful::SecretKeyRef {
+            name: secret.into(),
+            key: key.into(),
+        }),
+    }
+}
+
+fn mount(name: &str, path: &str) -> stateful::VolumeMount {
+    stateful::VolumeMount {
+        name: name.into(),
+        mount_path: path.into(),
+        read_only: false,
+    }
+}
+
+pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
+    let probes = stateful::ProbeSet {
+        startup: stateful::ProbeSet::tcp_probe("redis", 0, 5, 5, 60),
+        liveness: stateful::ProbeSet::tcp_probe("redis", 0, 20, 10, 6),
+        readiness: stateful::Probe {
+            action: stateful::ProbeAction::Exec {
+                command: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "redis-cli -a \"$REDIS_PASSWORD\" --no-auth-warning ping".into(),
+                ],
+            },
+            initial_delay_seconds: 0,
+            period_seconds: 10,
+            timeout_seconds: 10,
+            failure_threshold: 6,
+        },
+    };
+    stateful::BackendSpec {
+        name: "redis".into(),
+        service_name: "redis".into(),
+        component: "message-queue".into(),
+        image: REDIS_IMAGE.into(),
+        command: vec![
+            "sh".into(),
+            "-c".into(),
+            "redis-server --appendonly yes --dir /data --requirepass \"$REDIS_PASSWORD\"".into(),
+        ],
+        args: Vec::new(),
+        env: vec![secret_env(
+            "REDIS_PASSWORD",
+            SECRET_NAME,
+            REDIS_PASSWORD_KEY,
+        )],
+        ports: vec![stateful::Port {
+            name: "redis".into(),
+            port: REDIS_PORT,
+        }],
+        mount_path: "/data".into(),
+        storage: REDIS_STORAGE.into(),
+        resources: resources(REDIS_RESOURCES),
+        probes,
+        pod_management_policy: String::new(),
+        anti_affinity: false,
+        replicas: Some(1),
+        init_containers: vec![stateful::SidecarSpec {
+            name: "aof-repair".into(),
+            image: inputs.image.clone(),
+            command: vec!["sh".into(), "-c".into(), AOF_REPAIR.into()],
+            args: Vec::new(),
+            env: Vec::new(),
+            ports: Vec::new(),
+            resources: resources(AOF_REPAIR_RESOURCES),
+            startup_probe: None,
+            liveness_probe: None,
+            readiness_probe: None,
+            mounts: vec![
+                mount("data", "/data"),
+                mount(AOF_REPORT_VOLUME, AOF_REPORT_PATH),
+            ],
+        }],
+        sidecars: vec![
+            stateful::SidecarSpec {
+                name: "redis-info-exporter".into(),
+                image: REDIS_IMAGE.into(),
+                command: vec!["sh".into(), "-c".into(), INFO_EXPORTER.into()],
+                args: Vec::new(),
+                env: vec![secret_env(
+                    "REDIS_PASSWORD",
+                    SECRET_NAME,
+                    REDIS_PASSWORD_KEY,
+                )],
+                ports: Vec::new(),
+                resources: resources(INFO_EXPORTER_RESOURCES),
+                startup_probe: None,
+                liveness_probe: None,
+                readiness_probe: None,
+                mounts: vec![mount(AOF_REPORT_VOLUME, AOF_REPORT_PATH)],
+            },
+            stateful::SidecarSpec {
+                name: "aof-report-exporter".into(),
+                image: AOF_EXPORTER_IMAGE.into(),
+                command: Vec::new(),
+                args: vec![
+                    "--collector.disable-defaults".into(),
+                    "--collector.textfile".into(),
+                    format!("--collector.textfile.directory={AOF_REPORT_PATH}"),
+                ],
+                env: Vec::new(),
+                ports: vec![stateful::Port {
+                    name: "aof-metrics".into(),
+                    port: AOF_METRICS_PORT,
+                }],
+                resources: resources(AOF_EXPORTER_RESOURCES),
+                startup_probe: None,
+                liveness_probe: None,
+                readiness_probe: None,
+                mounts: vec![stateful::VolumeMount {
+                    name: AOF_REPORT_VOLUME.into(),
+                    mount_path: AOF_REPORT_PATH.into(),
+                    read_only: true,
+                }],
+            },
+        ],
+        extra_mounts: Vec::new(),
+        empty_dir_volumes: vec![stateful::EmptyDirVolume {
+            name: AOF_REPORT_VOLUME.into(),
+            size_limit: Some("1Mi".into()),
+        }],
+        services: vec![stateful::BackendService {
+            name: "redis".into(),
+            headless: true,
+            port_names: vec!["redis".into()],
+        }],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Profile;
+
+    fn inputs() -> Inputs {
+        Inputs {
+            namespace: "delivery-ns".into(),
+            profile: Profile::Multi,
+            ready_servers: 2,
+            image: "localhost:30500/cogneva:rev-42".into(),
+            secrets_create: false,
+            gateway_max_replicas: 2,
+        }
+    }
+
+    #[test]
+    fn redis_is_one_member_with_the_repair_and_both_readers() {
+        let spec = backend(&inputs());
+        assert_eq!(spec.replicas, Some(1));
+        assert_eq!(spec.storage, REDIS_STORAGE);
+        assert_eq!(spec.init_containers.len(), 1);
+        assert_eq!(spec.init_containers[0].name, "aof-repair");
+        assert_eq!(
+            spec.init_containers[0].image,
+            "localhost:30500/cogneva:rev-42"
+        );
+        assert!(spec.init_containers[0].command[2].contains("repair-aof"));
+        assert_eq!(spec.sidecars.len(), 2);
+        assert_eq!(spec.sidecars[0].name, "redis-info-exporter");
+        assert!(spec.sidecars[0].command[2].contains("cogneva_redis_memory_used_bytes"));
+        assert_eq!(spec.sidecars[1].name, "aof-report-exporter");
+        assert_eq!(spec.sidecars[1].ports[0].port, AOF_METRICS_PORT);
+        assert!(spec.sidecars[1].mounts[0].read_only);
+        assert_eq!(spec.empty_dir_volumes[0].size_limit.as_deref(), Some("1Mi"));
+        assert!(matches!(
+            spec.probes.startup.action,
+            stateful::ProbeAction::Tcp { .. }
+        ));
+        assert!(matches!(
+            spec.probes.readiness.action,
+            stateful::ProbeAction::Exec { .. }
+        ));
+    }
+}
