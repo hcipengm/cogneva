@@ -42,6 +42,33 @@ pub const SITE_SERVER: &str = "server";
 /// image, the cluster never does; a version bump is a code change with a test.
 const NATS_IMAGE: &str = "nats:2.10-alpine";
 const QDRANT_IMAGE: &str = "qdrant/qdrant:v1.13.4";
+const POSTGRES_IMAGE: &str = "postgres:16-alpine";
+const POSTGRES_EXPORTER_IMAGE: &str = "prometheuscommunity/postgres-exporter:v0.15.0";
+
+/// The database protocol's port and the metrics sidecar's port. Addresses the
+/// application, the Service and the scraper all name, so they are one value.
+const POSTGRES_PORT: u16 = 5432;
+const POSTGRES_EXPORTER_PORT: u16 = 9187;
+
+/// The database is a singleton: its topology is one member with its own claim,
+/// not a quorum that follows the ready-server reading.
+const POSTGRES_REPLICAS: usize = 1;
+const POSTGRES_STORAGE: &str = "10Gi";
+const POSTGRES_USER: &str = "cog_user";
+const POSTGRES_DB: &str = "cogneva";
+
+/// Credentials are referenced, never carried. The installer owns the Secret;
+/// the renderer only names the object and the key.
+const SECRET_NAME: &str = "cogneva-secrets";
+const POSTGRES_PASSWORD_KEY: &str = "pg-password";
+
+/// The cluster's time reference. Logs, filenames and the server's own
+/// `timezone` all read this value; the chart carried it as `global.timezone`.
+const CLUSTER_TIMEZONE: &str = "Asia/Shanghai";
+
+/// The server's connection ceiling. The storage layer divides it into each
+/// pool's quota, so it is the denominator of an allocation, not a per-pod dial.
+const POSTGRES_MAX_CONNECTIONS: u32 = 213;
 
 /// The volume a stateful member asks for. Directory-backed claims do not
 /// enforce `storage`; the declaration is the seed the capacity loop grows
@@ -145,6 +172,16 @@ requests: { cpu: 100m, memory: 512Mi }
 limits: { cpu: 1000m, memory: 2Gi }
 "#;
 
+const POSTGRES_RESOURCES: &str = r#"
+requests: { cpu: 500m, memory: 512Mi }
+limits: { cpu: 2000m, memory: 2Gi }
+"#;
+
+const POSTGRES_EXPORTER_RESOURCES: &str = r#"
+requests: { cpu: 10m, memory: 32Mi }
+limits: { cpu: 200m, memory: 256Mi }
+"#;
+
 fn resources(yaml: &str) -> serde_yaml::Value {
     serde_yaml::from_str(yaml).expect("fixed resource convention")
 }
@@ -154,6 +191,7 @@ fn env(name: &str, value: &str) -> stateful::EnvVar {
         name: name.into(),
         value: value.into(),
         field_path: None,
+        secret_key_ref: None,
     }
 }
 
@@ -162,6 +200,19 @@ fn field_env(name: &str) -> stateful::EnvVar {
         name: name.into(),
         value: String::new(),
         field_path: Some("metadata.name".into()),
+        secret_key_ref: None,
+    }
+}
+
+fn secret_env(name: &str, secret: &str, key: &str) -> stateful::EnvVar {
+    stateful::EnvVar {
+        name: name.into(),
+        value: String::new(),
+        field_path: None,
+        secret_key_ref: Some(stateful::SecretKeyRef {
+            name: secret.into(),
+            key: key.into(),
+        }),
     }
 }
 
@@ -210,6 +261,8 @@ fn nats_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
         probes: stateful::ProbeSet::stateful_http("/healthz", "monitor"),
         pod_management_policy: "Parallel".into(),
         anti_affinity: true,
+        replicas: None,
+        sidecars: Vec::new(),
         services: vec![
             stateful::BackendService {
                 name: service.into(),
@@ -275,6 +328,8 @@ fn qdrant_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
         probes: stateful::ProbeSet::stateful_http("/", "http"),
         pod_management_policy: "Parallel".into(),
         anti_affinity: true,
+        replicas: None,
+        sidecars: Vec::new(),
         services: vec![
             stateful::BackendService {
                 name: service.into(),
@@ -290,6 +345,100 @@ fn qdrant_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
     }
 }
 
+/// The database: one member with its own claim, the server sidecar that reads
+/// the same credentials the main container already has, and the headless
+/// Service that keeps the name resolvable while the database starts.
+fn postgres_backend() -> stateful::BackendSpec {
+    stateful::BackendSpec {
+        name: "postgres".into(),
+        service_name: "postgres".into(),
+        component: "database".into(),
+        image: POSTGRES_IMAGE.into(),
+        command: Vec::new(),
+        args: vec![
+            "-c".into(),
+            format!("timezone={CLUSTER_TIMEZONE}"),
+            "-c".into(),
+            format!("log_timezone={CLUSTER_TIMEZONE}"),
+            "-c".into(),
+            format!("max_connections={POSTGRES_MAX_CONNECTIONS}"),
+        ],
+        env: vec![
+            env("POSTGRES_USER", POSTGRES_USER),
+            secret_env("POSTGRES_PASSWORD", SECRET_NAME, POSTGRES_PASSWORD_KEY),
+            env("POSTGRES_DB", POSTGRES_DB),
+            env("TZ", CLUSTER_TIMEZONE),
+        ],
+        ports: vec![
+            stateful::Port {
+                name: "postgres".into(),
+                port: POSTGRES_PORT,
+            },
+            stateful::Port {
+                name: "pg-metrics".into(),
+                port: POSTGRES_EXPORTER_PORT,
+            },
+        ],
+        mount_path: "/var/lib/postgresql/data".into(),
+        storage: POSTGRES_STORAGE.into(),
+        resources: resources(POSTGRES_RESOURCES),
+        probes: stateful::ProbeSet::stateful_exec(vec![
+            "pg_isready".into(),
+            "-U".into(),
+            POSTGRES_USER.into(),
+            "-d".into(),
+            POSTGRES_DB.into(),
+        ]),
+        pod_management_policy: String::new(),
+        anti_affinity: false,
+        replicas: Some(POSTGRES_REPLICAS),
+        sidecars: vec![stateful::SidecarSpec {
+            name: "postgres-exporter".into(),
+            image: POSTGRES_EXPORTER_IMAGE.into(),
+            command: Vec::new(),
+            args: Vec::new(),
+            env: vec![
+                env(
+                    "DATA_SOURCE_URI",
+                    &format!("127.0.0.1:{POSTGRES_PORT}/{POSTGRES_DB}?sslmode=disable"),
+                ),
+                env("DATA_SOURCE_USER", POSTGRES_USER),
+                secret_env("DATA_SOURCE_PASS", SECRET_NAME, POSTGRES_PASSWORD_KEY),
+                env("PG_EXPORTER_AUTO_DISCOVER_DATABASES", "false"),
+                env("PG_EXPORTER_DISABLE_SETTINGS_METRICS", "false"),
+                env("PG_EXPORTER_INCLUDE_DATABASES", POSTGRES_DB),
+            ],
+            ports: vec![stateful::Port {
+                name: "pg-metrics".into(),
+                port: POSTGRES_EXPORTER_PORT,
+            }],
+            resources: resources(POSTGRES_EXPORTER_RESOURCES),
+            startup_probe: None,
+            liveness_probe: Some(stateful::ProbeSet::http_with(
+                "/metrics",
+                "pg-metrics",
+                0,
+                20,
+                10,
+                6,
+            )),
+            readiness_probe: Some(stateful::ProbeSet::http_with(
+                "/metrics",
+                "pg-metrics",
+                0,
+                10,
+                10,
+                6,
+            )),
+        }],
+        services: vec![stateful::BackendService {
+            name: "postgres".into(),
+            headless: true,
+            port_names: vec!["postgres".into()],
+        }],
+    }
+}
+
 fn stateful_input(inputs: &Inputs, replicas: usize) -> stateful::StatefulRenderInput {
     stateful::StatefulRenderInput {
         namespace: inputs.namespace.clone(),
@@ -299,6 +448,7 @@ fn stateful_input(inputs: &Inputs, replicas: usize) -> stateful::StatefulRenderI
         backends: vec![
             nats_backend(inputs, replicas),
             qdrant_backend(inputs, replicas),
+            postgres_backend(),
         ],
     }
 }
@@ -488,6 +638,89 @@ mod tests {
             ),
             1
         );
+    }
+
+    /// Postgres is a singleton topology: the ready-server reading moves the
+    /// quorum stores, never the database. Its volume is a claim template, its
+    /// password is a reference, and the reading sidecar shares the pod.
+    #[test]
+    fn postgres_is_one_member_with_its_claim_and_reading_sidecar() {
+        let docs = render(&inputs(Profile::Multi, 3)).expect("render");
+        let sts = docs
+            .iter()
+            .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "postgres")
+            .expect("postgres StatefulSet");
+        assert_eq!(sts["spec"]["replicas"], 1);
+
+        let claim = &sts["spec"]["volumeClaimTemplates"][0];
+        assert_eq!(claim["metadata"]["name"], "data");
+        assert_eq!(claim["spec"]["resources"]["requests"]["storage"], "10Gi");
+        assert!(
+            !docs.iter().any(
+                |d| d["kind"] == "PersistentVolumeClaim" && d["metadata"]["name"] == "postgres"
+            ),
+            "postgres must not add a standalone claim"
+        );
+
+        let containers = sts["spec"]["template"]["spec"]["containers"]
+            .as_array()
+            .expect("containers");
+        let names: Vec<_> = containers
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["postgres", "postgres-exporter"]);
+
+        let postgres = &containers[0];
+        let password = postgres["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == "POSTGRES_PASSWORD")
+            .expect("password env");
+        assert_eq!(
+            password["valueFrom"]["secretKeyRef"],
+            json!({"name": "cogneva-secrets", "key": "pg-password"})
+        );
+        let args: Vec<_> = postgres["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap())
+            .collect();
+        assert!(args.contains(&"timezone=Asia/Shanghai"));
+        assert!(args.contains(&"max_connections=213"));
+        assert_eq!(postgres["startupProbe"]["exec"]["command"][0], "pg_isready");
+        assert_eq!(postgres["startupProbe"]["failureThreshold"], 60);
+
+        let exporter = &containers[1];
+        assert_eq!(exporter["ports"][0]["containerPort"], 9187);
+        assert_eq!(
+            exporter["readinessProbe"]["httpGet"],
+            json!({"path": "/metrics", "port": "pg-metrics"})
+        );
+        assert!(
+            exporter.get("startupProbe").is_none(),
+            "the exporter has no startup probe in the chart"
+        );
+        let exporter_pass = exporter["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == "DATA_SOURCE_PASS")
+            .expect("exporter password env");
+        assert_eq!(
+            exporter_pass["valueFrom"]["secretKeyRef"]["key"],
+            "pg-password"
+        );
+
+        let service = docs
+            .iter()
+            .find(|d| d["kind"] == "Service" && d["metadata"]["name"] == "postgres")
+            .expect("postgres Service");
+        assert_eq!(service["spec"]["clusterIP"], "None");
+        assert_eq!(service["spec"]["publishNotReadyAddresses"], true);
+        assert_eq!(service["spec"]["ports"][0]["port"], 5432);
     }
 
     /// The member lists are derived from the same count: the NATS route list
