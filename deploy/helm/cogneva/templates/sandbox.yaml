@@ -193,12 +193,18 @@ spec:
             # 有序镜像列表（逗号分隔）：第一个首选，其余按序回退。
             - name: SANDBOX_REPO_SEED_URLS
               value: {{ join "," .Values.sandboxExecutor.gitSeedUrls | quote }}
+            {{- with .Values.sandboxExecutor.workspaceTtlSecs }}
             - name: SANDBOX_WORKSPACE_TTL_SECS
-              value: {{ .Values.sandboxExecutor.workspaceTtlSecs | quote }}
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.sandboxExecutor.workspaceGcIntervalSecs }}
             - name: SANDBOX_WORKSPACE_GC_INTERVAL_SECS
-              value: {{ .Values.sandboxExecutor.workspaceGcIntervalSecs | quote }}
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.sandboxExecutor.repoFetchIntervalSecs }}
             - name: SANDBOX_REPO_FETCH_INTERVAL_SECS
-              value: {{ .Values.sandboxExecutor.repoFetchIntervalSecs | quote }}
+              value: {{ . | quote }}
+            {{- end }}
             - name: SANDBOX_MAX_TASK_WORKSPACES
               value: {{ .Values.sandboxExecutor.maxTaskWorkspaces | quote }}
             - name: SANDBOX_WARM_TREES
@@ -218,8 +224,10 @@ spec:
             - name: SANDBOX_BUILD_CACHE_MAX_BYTES
               value: {{ .Values.sandboxExecutor.buildCacheMaxBytes | int64 | quote }}
             {{- end }}
+            {{- with .Values.sandboxExecutor.buildCacheScanIntervalSecs }}
             - name: SANDBOX_BUILD_CACHE_SCAN_INTERVAL_SECS
-              value: {{ .Values.sandboxExecutor.buildCacheScanIntervalSecs | int | quote }}
+              value: {{ . | int | quote }}
+            {{- end }}
             # 本 Pod 的卷只有这一张，而它既装着工作树又装着构建缓存，是沙箱里
             # 最可能先写满的卷；不声明就没人量它——同一个路径在本 Pod 里是这张
             # claim，在别的 Pod 里不是。子挂载（宿主文档范围）由进程读自己的
