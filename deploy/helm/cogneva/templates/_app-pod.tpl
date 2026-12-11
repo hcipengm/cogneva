@@ -128,40 +128,10 @@ spec:
         - name: COGNEVA_DATABASE_STORAGE_BYTES
           value: {{ . | quote }}
         {{- end }}
-        # 观测事件日志的容量与读窗口。这条表只追加、且从没有过删除者，于是它的
-        # 大小就是平台在线时长乘以事件速率——运维每天备份、演练每趟恢复的都是
-        # 它。两个数是一对：容量是清理目标，读窗口是清理不许越过的线（历史事件
-        # 读的就是最近这段，删进来等于让一个能答的查询静默缺一段）。属主由租约
-        # 选举，不由这个标志钉死；置 0 = 本 Pod 不参与清理，只量大小。
-        - name: COGNEVA_OBSERVABILITY_EVENT_MAX_ROWS
-          value: {{ $.Values.observability.eventLog.maxRows | int | quote }}
-        - name: COGNEVA_OBSERVABILITY_EVENT_READ_WINDOW_SECS
-          value: {{ $.Values.observability.eventLog.readWindowSeconds | int | quote }}
-        # 续跑点存储的容量。每轮巡检写一份新快照、把任务板指过去，然后才删
-        # 被替下的那份——所以任务板是指针的唯一权威，其余都是残物。任务结束
-        # 后最后那份没人删（任务板从不退役），于是这张表的大小是「活着的续跑点
-        # 加上每个跑完过的任务的最后一份」。容量是清理目标；任务板指针是清理
-        # 不许越过的那条线——删掉指针指着的那份等于让这个任务再也续不上，而
-        # 指针还在。属主由租约选举；置 0 = 本 Pod 不参与清理。
-        - name: COGNEVA_CHECKPOINT_MAX_ROWS
-          value: {{ $.Values.checkpointStore.maxRows | int | quote }}
-        # 提示词留底（gateway_llm_exchange）的保留期。保底的是「一次调用到底发了
-        # 什么、回来什么」这件事后能答而不必再买一次；成本由单次正文大小决定，
-        # 所以只按时间封顶。清理循环跑在主应用里而不是网关里——网关每次滚动都重启，
-        # 用它启动时删一遍是把「多久删一次」绑在部署习惯上。这个数会被循环发布成
-        # gateway_llm_exchange_keep_seconds，告警拿它和最老一行的年龄比，所以界跟着
-        # 这里走。1 以下退回 30。
-        - name: COGNEVA_LLM_EXCHANGE_KEEP_DAYS
-          value: {{ $.Values.llmExchangeRetention.keepDays | int | quote }}
-        # token 账（gateway_llm_usage）的逐次调用明细保留天数。这张表每次上游调用
-        # 一行，每小时的折叠面把窗口汇总一次并长期保留——按时间封顶的是「哪次调用
-        # 花了多少」这层明细。清理只删折叠面已覆盖到的行：折叠面是这个账的派生，删掉
-        # 没被任何窗口汇总过的行等于抹掉那份花费的唯一副本，聚合会永远把那小时报成
-        # 静默、也没有东西能重算。折叠面下界不够老时，清理把删不动的那部分发布成
-        # cogneva_llm_usage_uncovered_rows，告警拿它和最老那行的年龄配对判。
-        # 1 以下退回 30。
-        - name: COGNEVA_LLM_USAGE_KEEP_DAYS
-          value: {{ $.Values.llmUsageRetention.keepDays | int | quote }}
+        # 观测事件日志的容量与读窗口、续跑点容量、两份 LLM 留底的天数都不在这里
+        # 写：变量缺席时各用代码里的默认常量（事件日志 100 万行 / 一天、续跑点
+        # 4 万行、留底 30 天），并由清理循环按自己量到的速率/年龄替换。写在这里
+        # 只是把"写下那天"的数钉在部署面，之后测量动了它也不动。
         # 本进程的花费属于哪个环境。token 账按这条轴回答「哪个环境烧的」，
         # 与 actor 轴（哪个组件烧的）正交——同一个组件在多个环境里跑，两个
         # 问题互不蕴含。控制面自己驱动平台的任务池，所以是 gateway_pool；

@@ -248,13 +248,10 @@ spec:
             - name: HOST_DOCS_MAX_READ_BYTES
               value: {{ . | int64 | quote  }}
             {{- end }}
-            # The staged plan's window and cap: without them the approval gate either never
-            # expires or accepts a plan larger than a single write -- either way approving
-            # means nothing.
-            {{- with .Values.hostDocuments.approvalTtlSecs }}
-            - name: HOST_DOCS_APPROVAL_TTL_SECS
-              value: {{ . | int64 | quote  }}
-            {{- end }}
+            # The staged plan's window and cap come from the code defaults (a day,
+            # one write) until the approval loop's own measurements replace them;
+            # without a value the gate still expires and still refuses an oversized
+            # plan -- the constants are the seed, not a disable switch.
             {{- with .Values.hostDocuments.maxPlanBytes }}
             - name: HOST_DOCS_MAX_PLAN_BYTES
               value: {{ . | int64 | quote  }}
@@ -279,14 +276,8 @@ spec:
             # 与放行面是同一个事实。
             - name: HOST_DOCS_AUDITED_LLM_URL
               value: "http://cogneva-security-gateway-audited:{{ .Values.securityGateway.auditedLlmPort }}/v1/chat/completions"
-            {{- with .Values.hostDocuments.assistBodyBytes }}
-            - name: HOST_DOCS_ASSIST_BODY_BYTES
-              value: {{ . | int64 | quote  }}
-            {{- end }}
-            {{- with .Values.hostDocuments.assistMaxCandidates }}
-            - name: HOST_DOCS_ASSIST_MAX_CANDIDATES
-              value: {{ . | int64 | quote  }}
-            {{- end }}
+            # 分类问题的两个种子（每份正文的最小前缀、覆盖的最少文件数）用代码
+            # 默认常量；它们本来就是下限，实测会把这两头抬高。
             # 受审通道自己那条正文上限。执行器用它给探针封顶：超过它的问题注定被
             # 通道拒，而那道拒绝在读数面上与"上游撑不下"同形。两个值同源一次下发，
             # 各写一个数时执行器会一直探到通道拒绝为止。

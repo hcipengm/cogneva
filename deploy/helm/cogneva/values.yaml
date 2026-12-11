@@ -718,32 +718,6 @@ observability:
   # 的目标，readWindowSeconds 是清理不许越过的那条线（历史事件读的就是最近这段时间，
   # 删进来等于让一个能答的查询静默缺一段）。窗口自己就超过容量时，清理停手并把
   # cogneva_observability_events_over_capacity 置 1。maxRows 置 0 = 本部署不清理。
-  eventLog:
-    # 行数上限。约三天常规量、一天半最坏量。
-    # tunable:
-    # why: Rows the observability event log may hold. The sweep measures the table's held rows and bytes on
-    # why: every pass and divides the table's share of the declared database volume by the measured bytes per
-    # why: row; both directions move the answer without a restart -- a wider row buys fewer rows, a larger
-    # why: declared volume buys more. The declared million is the seed while the table is empty or the volume
-    # why: is not declared. The published target carries `source=derived` when the measurement was used and
-    # why: `source=seed` when it was not, and the evaluations counter rises on a pass whose target did not
-    # why: move.
-    # published: owner=crates/cog-storage/src/observability_event_cap.rs file=crates/cog-core/src/retention.rs metric=TARGET_METRIC label=source cadence=periodic
-    # proof: file=crates/cog-storage/src/observability_event_cap.rs test=a_beat_whose_target_does_not_move_still_counts beat=a_beat_whose_target_does_not_move_still_counts evidence=evaluations
-    maxRows: 1000000
-    # 不许删的时间窗（秒），与历史事件查询的默认窗口同值。
-    # tunable:
-    # why: The window inside which no row may be deleted, whatever the capacity says. Not a second retention
-    # why: knob: it is the floor, and it follows the widest span a historical query actually asked for -- the
-    # why: gateway records each answered span, and the sweep recomputes the floor on its next pass. It can only
-    # why: widen: a narrower question does not shrink a promise already made, and a quiet week must not turn
-    # why: yesterday's answer into a gap. The declared day matches the query's default window, so a reader
-    # why: asking for that default never sees a hole the sweep made; `source` on the published target says
-    # why: whether a measured span widened it.
-    # published: owner=crates/cog-storage/src/observability_event_cap.rs file=crates/cog-core/src/retention.rs metric=TARGET_METRIC label=source cadence=periodic
-    # proof: file=crates/cog-storage/src/observability_event_cap.rs test=the_read_window_follows_the_longest_question_asked beat=a_beat_whose_target_does_not_move_still_counts evidence=evaluations
-    readWindowSeconds: 86400
-
 # 续跑点存储（cog_snapshots）的容量声明。每轮巡检写一份新快照、把任务板指过去，然后才
 # 删被替下的那份——任务板因此是指针的唯一权威，其余都是残物。任务结束后最后一份没人删
 # （任务板从不退役），于是这张表是「活着的续跑点 ＋ 每个跑完过的任务的最后一份」。
@@ -756,21 +730,6 @@ observability:
 # 更硬的一条：任务板指向的是续跑点，一个根本不删的循环不可能把它弄丢，这比「删除时加一条
 # 地板」强。超了就是超了（cogneva_checkpoints_over_capacity=1），由人决定抬声明、退役
 # 已结束任务的板、还是不再声明容量。
-checkpointStore:
-  # 行数上限的部署声明。2026-10-27 活着的那部分是 14842 行，四万行给它留了翻几倍
-  # 的空间，同时远低于当时表里的 54452 行，所以眼下这个界卡住的是残物。生效值每拍
-  # 按卷容量与实测每行字节重算，这个数在量到之前顶着。
-  # tunable:
-  # why: Rows the checkpoint store may hold. The sweep measures the table's held rows and bytes on every pass
-  # why: and divides the table's share of the declared database volume by the measured bytes per row; a wider
-  # why: snapshot buys fewer rows, a larger declared volume buys more, and both follow the next pass without
-  # why: a restart. The declared forty thousand is the seed while the table is empty or the volume is not
-  # why: declared. The published target carries `source`, and the evaluations counter is what separates
-  # why: "nothing to do" from "the sweep stopped".
-  # published: owner=crates/cog-storage/src/checkpoint_cap.rs file=crates/cog-core/src/retention.rs metric=TARGET_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-storage/src/checkpoint_cap.rs test=a_beat_whose_target_does_not_move_still_counts beat=a_beat_whose_target_does_not_move_still_counts evidence=evaluations
-  maxRows: 40000
-
 # 提示词留底（gateway_llm_exchange）的**查询窗口**声明。这张表存着发给上游的 prompt 与
 # 回来的响应正文，好让「这次到底发了什么、回来什么」事后可答而不必再买一次。它的成本由
 # 单次正文大小决定而不是调用次数：2026-10-27 实测 30 天窗口内 9680 行，307 MB（同一天实测）。
@@ -780,22 +739,6 @@ checkpointStore:
 # 而这个问题本身在问一件不该发生的事。现在一行都不删——循环把「多少行 / 多老 / 多少字节 /
 # 本进程声明多长」发布成读数，告警拿最老年龄与声明的窗口比；「哪些行没有可读副本」交给
 # 备份演练，它本来就逐表走一遍。
-llmExchangeRetention:
-  # 保留天数。1 以下的值退回 30：保留期归零会让表每趟被清空，读起来像「清理生效」，
-  # 而这张表存在的理由——事后核对一次调用——就永远答不了。
-  # tunable:
-  # why: Days the prompt-and-response archive keeps a body. The sweep measures the archive's bytes and its
-  # why: oldest row's age on every pass and divides the table's share of the declared database volume by the
-  # why: measured daily write; the declared 30 days is the seed while the archive is empty or the volume is
-  # why: not declared. The loop still publishes the days in force as gateway_llm_exchange_keep_seconds, so
-  # why: `llm_exchange_retention_behind` judges the archive against the value this pass used rather than a
-  # why: constant in the rules file. The target carries `source` on the shared retention face, and the
-  # why: evaluations counter shows a pass counted even when the target did not move. A deployment that
-  # why: measures but does not retire still expresses that through its seed, not through a pinned day count.
-  # published: owner=crates/cog-observability/src/exchange_retention.rs file=crates/cog-core/src/retention.rs metric=TARGET_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-observability/src/exchange_retention.rs test=the_retention_follows_the_measured_daily_write beat=a_beat_whose_target_does_not_move_still_counts evidence=evaluations
-  keepDays: 30
-
 # token 账（gateway_llm_usage）的逐次调用明细保留期。
 #
 # 这张表每次上游调用一行；每小时的折叠面（cog_llm_usage_rollup）把窗口汇总一次并长期
@@ -809,20 +752,6 @@ llmExchangeRetention:
 # 这一对不再是「删不动的原因」，而是「这一段花费只能从明细里回答」这个事实。
 # 下面这个数是**对外承诺的查询窗口**（花费用量读的那一侧用它当上界），按卷大小与每天
 # 实测写入量导出；1 以下退回 30。
-llmUsageRetention:
-  # tunable:
-  # why: Days the token ledger keeps its per-call rows. The sweep measures the ledger's bytes and its oldest
-  # why: row's age on every pass and divides the table's share of the declared database volume by the
-  # why: measured daily write; the declared 30 days is the seed while the ledger is empty or the volume is
-  # why: not declared. Age is not the only cutoff: a row that no hourly fold window summed is the only copy
-  # why: of that spend, so the sweep deletes only what is both past the derived age and inside the fold's own
-  # why: range, and publishes the rows it cannot touch as cogneva_llm_usage_uncovered_rows. The days in force
-  # why: are published as gateway_llm_usage_keep_seconds, and the read side asks for the same value. The
-  # why: target carries `source`, and the evaluations counter is the beat evidence.
-  # published: owner=crates/cog-observability/src/usage_retention.rs file=crates/cog-core/src/retention.rs metric=TARGET_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-observability/src/usage_retention.rs test=the_retention_follows_the_measured_daily_write beat=a_beat_whose_target_does_not_move_still_counts evidence=evaluations
-  keepDays: 30
-
 # 公网 git 取数的界，两个 worker 共用。
 #
 # 进化侧与沙盒侧的 init 脚本都有一处「从镜像 seed/更新裸仓」的 clone 与 fetch，
@@ -1111,67 +1040,11 @@ hostDocuments:
   # why: starts from the read bound and the executor treats the same number as its default.
   maxPlanBytes: 8388608
   bodyEgress: false
-  # How long a staged plan stays approvable (seconds). **It is also the validity of an
-  # approval**: past the window, an approved plan no longer executes -- approving
-  # something nobody has looked at for a long time is no different from acting
-  # unattended in the middle of the night.
-  # A floor of 60s (the executor clamps anything smaller): a value far below the floor is
-  # almost certainly a unit mistake.
-  # tunable:
-  # why: How long a staged plan stays approvable, which is also the validity of an approval. Every approval
-  # why: records how long it sat between staging and approval; the window is 1.25x the slowest approval of
-  # why: the last 30 days, never below the declared seed. Only the observed tail can widen it: an approval
-  # why: that never happened is not a measurement, and shrinking on a quiet month would cut off the reader
-  # why: the window exists for. The published gauge `sandbox_host_docs_approval_ttl_seconds` carries
-  # why: `source=derived` once a measured approval sets it and `source=seed` while the declared value is in
-  # why: force; the evaluations counter is the beat evidence.
-  # published: owner=crates/cog-extension/src/hostdocs.rs file=crates/cog-extension/src/hostdocs.rs metric=APPROVAL_TTL_METRIC label=source cadence=event
-  # proof: file=crates/cog-extension/src/hostdocs.rs test=the_approval_window_follows_the_measured_latency beat=a_measured_approval_widens_the_next_window_and_the_beat_counts evidence=APPROVAL_TTL_EVALUATIONS_METRIC
-  approvalTtlSecs: 86400
   # The name-based classification table, `bucket:ext,ext;bucket:ext`. **Empty means the
   # table built into the process**, which is the default on purpose: a second copy of that
   # table here would be a second thing to keep in step, and its drift shows up as a folder
   # that is silently never sorted.
   classifyRules: ""
-  # The two seeds one classification question starts from: how many wire bytes of one body
-  # it may carry, and how many files it may cover. They are the floor the plan may raise but
-  # never lower -- the plan follows the largest question this channel answered, and probes a
-  # larger one only within the audited channel's bound (securityGateway.auditedLlmMaxBodyBytes).
-  # The numbers in force are published as `sandbox_host_docs_assist_body_bytes` and
-  # `sandbox_host_docs_assist_question_files` with a `source` label; a folder that does not
-  # fit is not asked about at all, because a partial answer would make the plan depend on
-  # which files happened to fit.
-  # tunable:
-  # why: How many wire bytes of one body a classification question carries. The plan is recomputed on every
-  # why: organize run that reaches the model station. Its window is the largest request this audited channel
-  # why: answered, floored by the deployment's own practice (this seed times the candidate seed plus the
-  # why: prompt's fixed text) and capped by the channel's audited body bound
-  # why: (`securityGateway.auditedLlmMaxBodyBytes`, handed over as `HOST_DOCS_ASSIST_AUDIT_BUDGET_BYTES`).
-  # why: The per-body prefix is at least this seed and at most what a typical file in the folder needs, so a
-  # why: question carries whole files when it can and never less of a body than the deployment called
-  # why: evidence. The request is counted in the bytes the channel's bound counts -- the serialized body,
-  # why: escapes included -- and a question larger than the window is only probed when the audit bound or a
-  # why: smaller failure says it fits; a probe that fails caps the next one at one byte under it. The two
-  # why: numbers in force are published as `sandbox_host_docs_assist_body_bytes` and
-  # why: `sandbox_host_docs_assist_question_files` under a `source` label, and each recompute is counted on
-  # why: `sandbox_host_docs_assist_plan_evaluations_total`: the value not moving and the loop not running
-  # why: have to be different readings. The seed is the floor while nothing has been measured, not a ceiling.
-  # published: owner=crates/cog-extension/src/hostdocs.rs file=crates/cog-extension/src/hostdocs.rs metric=ASSIST_BODY_BYTES_METRIC label=source cadence=event
-  # proof: file=crates/cog-extension/src/hostdocs.rs test=the_question_plan_follows_the_answered_question_and_the_beat_counts beat=the_question_plan_follows_the_answered_question_and_the_beat_counts evidence=ASSIST_PLAN_EVALUATIONS_METRIC
-  assistBodyBytes: 2048
-  # tunable:
-  # why: How many files one classification question covers. Same loop and same window as the body prefix
-  # why: above: the count in force is the window's capacity at that prefix, raised by what the channel has
-  # why: answered. A folder larger than the plan still covers is asked about in full only when a probe is
-  # why: allowed (the audited channel's bound, or a failure above the size being tried); otherwise the run is
-  # why: refused as `over_candidates` rather than asked about in part, because a partial answer would make
-  # why: the plan depend on which files happened to fit. The count in force is published as
-  # why: `sandbox_host_docs_assist_question_files` under `source`, with the same evaluation counter behind
-  # why: it. The seed is the floor, not a ceiling.
-  # published: owner=crates/cog-extension/src/hostdocs.rs file=crates/cog-extension/src/hostdocs.rs metric=ASSIST_QUESTION_FILES_METRIC label=source cadence=event
-  # proof: file=crates/cog-extension/src/hostdocs.rs test=the_question_plan_follows_the_answered_question_and_the_beat_counts beat=the_question_plan_follows_the_answered_question_and_the_beat_counts evidence=ASSIST_PLAN_EVALUATIONS_METRIC
-  assistMaxCandidates: 50
-
 # 节点镜像构建（buildah DaemonSet）：每节点提供 buildah 能力，产物导入节点
 # containerd 作暖缓存；工作负载运行时镜像权威走集群内 registry（见 image.repository）。
 # containerdSocket 是容器运行时 socket 在宿主的路径，随发行版不同：
