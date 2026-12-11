@@ -142,17 +142,8 @@ data:
   # 互不影响；共享 CARGO_TARGET_DIR 在工作树之外，重建工作树不丢增量缓存。
   COGNEVA_SELF_EVOLUTION_WORKSPACES_ROOT: {{ .Values.evolution.workspaces.root | quote }}
   COGNEVA_SELF_EVOLUTION_WORKSPACES_TARGET_DIR: {{ .Values.evolution.workspaces.targetDir | quote }}
-  {{- with .Values.evolution.workspaces.ephemeralTtlSecs }}
-  COGNEVA_SELF_EVOLUTION_WORKSPACES_EPHEMERAL_TTL_SECS: {{ . | int | quote  }}
-  {{- end }}
-  # int 转换不可省：values 里的数字经 chart 解析成 float64，2592000 直接
-  # quote 会渲染成 "2.592e+06"，落进 env 就是个解析不了的秒数。
-  {{- with .Values.evolution.workspaces.orphanBranchTtlSecs }}
-  COGNEVA_SELF_EVOLUTION_WORKSPACES_ORPHAN_BRANCH_TTL_SECS: {{ . | int | quote  }}
-  {{- end }}
-  {{- with .Values.evolution.workspaces.cacheScanIntervalSecs }}
-  COGNEVA_SELF_EVOLUTION_WORKSPACES_CACHE_SCAN_INTERVAL_SECS: {{ . | int | quote  }}
-  {{- end }}
+  # 三个工作树节奏（临时树寿命、孤立分支寿命、缓存重扫周期）都不写：缺席用
+  # config.rs 里各带 `// cap: fixed` 的种子常量，之后由维护拍的实测替换。
   # 共享缓存的上限不在这里写：变量缺席就是由走查导出（峰值 × 余量，压在卷的
   # 空闲字节之下）。写一个数字是把它钉死成"写下那天的大小"，而缓存长过它时
   # 没有任何东西会发现——那正是这个上限要接住的那次增长。

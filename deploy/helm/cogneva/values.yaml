@@ -936,46 +936,6 @@ evolution:
   workspaces:
     root: /opt/cogneva/sandbox/workspaces
     targetDir: /opt/cogneva/sandbox/src/target
-    # 临时工作树存活上限；要容得下一整轮演进，进程号不足以判断任务是否还活着。
-    # tunable:
-    # why: How long an ephemeral worktree may live. At every maintenance beat (the deployer's cycle, each poll
-    # why: interval) the manager measures how many trees arrived over the last week, the bytes of the average
-    # why: tree, and the free bytes of the volume they sit on, and takes half the time those arrivals need to
-    # why: fill the volume (`ttl_for_half_turnover`). The result is floored at the longest completed evolution
-    # why: round so a live tree is never collected mid-round; reclaimed trees do not feed that floor, or the
-    # why: loop would chase its own output. The declared 7 days is the seed when something cannot be measured
-    # why: -- no arrivals yet, no tree, a volume that will not answer -- and a zero seed turns derivation off.
-    # why: The published target carries `source=derived` when a measurement was used and `source=seed` when it
-    # why: was not; the evaluations counter shows the beat keeps running.
-    # published: owner=crates/cog-reflection/src/workspace.rs file=crates/cog-core/src/retention.rs metric=TARGET_METRIC label=source cadence=periodic
-    # proof: file=crates/cog-reflection/src/workspace.rs test=the_ephemeral_ttl_follows_the_measured_volume_and_arrivals beat=a_beat_whose_target_does_not_move_still_counts evidence=evaluations
-    ephemeralTtlSecs: 21600
-    # 身份轮换后遗留的 `evol/<旧id>` 分支回收判据：已并入 main 的立即回收，
-    # 未并入的等超过这个时长（默认 30 天）才回收。存活实例的分支每次移植都会
-    # 被强推刷新，长期不动即说明所属实例已不在。
-    # tunable:
-    # why: How long an `evol/<old-id>` branch may go untouched before reclamation. At every maintenance beat
-    # why: the manager counts how many branch names appeared over the last week (the first census is zero
-    # why: arrivals, not "all of them are new"), measures the bytes unique to those branches with `git rev-list
-    # why: --disk-usage --objects` excluding main, and divides the bare repository's free bytes by the time
-    # why: that arrival rate needs to fill it. A live instance's branch is force-pushed on every transplant, so
-    # why: it keeps arriving and stays outside the window. The declared 30 days is the seed when the repository
-    # why: cannot be measured; a zero seed disables collection. The published target carries `source` and an
-    # why: evaluations counter, so a quiet repository and a stopped loop do not look alike.
-    # published: owner=crates/cog-reflection/src/workspace.rs file=crates/cog-core/src/retention.rs metric=TARGET_METRIC label=source cadence=periodic
-    # proof: file=crates/cog-reflection/src/workspace.rs test=the_orphan_branch_ttl_follows_the_measured_repo_and_rotations beat=a_beat_whose_target_does_not_move_still_counts evidence=evaluations
-    orphanBranchTtlSecs: 2592000
-    # 共享构建缓存的复测周期（秒）。缓存的占用按层读成 cogneva_build_target_bytes，
-    # 是给容量上限用的读数；走一遍只取元数据，但树有几十万条、宿主同时在编译，
-    # 比分钟更勤没有价值。有下限兜底，取小于它的值等于取下限。
-    # tunable:
-    # why: How often the shared cache's size is re-read. The next wait follows what the last walk cost, times a
-    # why: factor that keeps the walk the same proportion of the period, floored at the declared value so
-    # why: scanning never becomes more frequent than the seed. The loop publishes its cadence and evaluation
-    # why: count, and declares PeriodicWithWork because a pass is not a fixed-duration beat.
-    # published: owner=crates/cog-reflection/src/plugin.rs file=crates/cog-core/src/pacing.rs metric=TARGET_METRIC label=source cadence=periodic
-    # proof: file=crates/cog-core/src/build_cache_readings.rs test=the_wait_between_passes_follows_what_the_last_pass_cost beat=the_wait_between_passes_follows_what_the_last_pass_cost evidence=evaluations
-    cacheScanIntervalSecs: 300
   # 宿主级构建闸门：同一宿主同时进行的编译 / 打镜像条数上限。构建与集群同宿主，
   # 多路叠加足以让整机进入换页，此后连"该把这件事报出来"的事件循环也一起退化。
   # maxConcurrent 默认不写死：0 = 按宿主实测导出（宿主的 cpu / 内存 / 磁盘，加上构建
@@ -1058,149 +1018,6 @@ sandboxExecutor:
   gitSeedUrls:
     - https://github.com/hcipengm/cogneva.git
     - https://gitee.com/hcipengm/cogneva.git
-  # 每任务工作树生命周期（秒）：空闲超 TTL 回收，数量超上限按 LRU 驱逐。
-  # **TTL 由两个读数推，不由「空闲多久后被复用」推**：后者有个自指陷阱——空闲超过
-  # TTL 的树已经被回收了，能观察到的间隔永远短于它要喂的那个数，按它调只会一轮轮
-  # 翻倍。现在用的是不依赖 TTL 的两头：卷实测能装多少棵树（见 maxTaskWorkspaces 那段）＋
-  # 新树到达的间隔（元数据里的 created_at 算出来），取「新树把半个卷填满要多久」。
-  # 树来得快、卷更小，TTL 就短；量不出来（不足两棵树）时才用这个数。
-  # tunable:
-  # why: How long an idle task worktree may live. The reclamation pass derives it from the two readings that
-  # why: do not depend on the TTL itself: how many trees the volume holds (the measured cap) and how far
-  # why: apart new trees arrive (from the sidecars' creation times). The hold is as long as it takes arrivals
-  # why: to refill half the volume, floored at an hour. The reuse history cannot set it -- a tree idle longer
-  # why: than the TTL is already gone, so every observed gap is shorter than the number it would feed and
-  # why: such a rule doubles forever while looking like a closed loop. The configured value applies until two
-  # why: trees exist to measure an arrival interval.
-  # why: `the_idle_ttl_follows_arrivals_and_capacity_not_reuse_gaps` drives the pure function with faster
-  # why: arrivals, a larger volume, one tree, and no span.
-  # published: owner=crates/cog-extension/src/workdir.rs file=crates/cog-extension/src/workdir.rs metric=TTL_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-extension/src/workdir.rs test=the_idle_ttl_follows_arrivals_and_capacity_not_reuse_gaps beat=the_ttl_beat_counts_even_when_the_hold_time_does_not_move evidence=ttl_evaluations
-  workspaceTtlSecs: 21600
-  # **只在第一次量出一次回收 pass 的耗时之前生效。** 之后间隔跟着实测走：取上一次
-  # pass 耗时的 20 倍（下限 30 秒），也就是让回收最多占掉二十分之一的时间——卷填得越满、
-  # 一次 pass 越慢，间隔跟着拉长，而不是把固定周期一直付下去。pass 只计回收本身的工作，
-  # 不含它被安排的等待，所以间隔不会反过来影响这个测量。循环按 30 秒的地板唤醒并上报
-  # 心跳，没到期就空转，所以「回收间隔」变长不会被误读成循环停摆。
-  # tunable:
-  # why: How long goes by between reclamation passes. The value the loop acts on is a multiple of the last
-  # why: pass's own duration, so the walk's cost stays a fixed share of the process as the volume fills and
-  # why: the pass gets slower; the floor is the pace the loop wakes at. This number is the seed used until a
-  # why: pass has been timed.
-  # published: owner=crates/cog-extension/src/workdir.rs file=crates/cog-extension/src/workdir.rs metric=GC_INTERVAL_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-extension/src/workdir.rs test=the_gc_interval_follows_the_slowest_pass_not_a_written_period beat=the_gc_beat_counts_even_when_the_interval_does_not_move evidence=gc_interval_evaluations
-  workspaceGcIntervalSecs: 600
-  # **只在第一次观察到 main 变动之前生效。** 之后抓取周期跟着实测走：裸仓里 `main`
-  # 多久没动过，就按那个间隔的一半轮询（下限 30 秒，低于它就是在问同一个 commit）。
-  # 上游一小时才推一次时，仍然每 5 分钟抓一遍是白花；反过来推得勤时又要跟上。循环
-  # 本身按地板节奏唤醒并上报心跳，所以「抓取间隔」变了不会被误读成循环停摆。
-  # tunable:
-  # why: How often the bare repository's main is fetched. The executor measures how long `main` stayed still
-  # why: before its last move -- the only reading anyone here has of the upstream push rate -- and polls at
-  # why: half that stillness, floored at 30s. The configured number is the seed: it applies until the first
-  # why: move is observed, and only then. `the_fetch_period_follows_how_long_main_was_still` drives the pure
-  # why: function with a busy repository, a quiet one, and no reading at all. The loop still wakes on a fixed
-  # why: floor and reports a beat on every waking, so a longer fetch interval is not reported as a stalled
-  # why: loop.
-  # published: owner=crates/cog-extension/src/workdir.rs file=crates/cog-extension/src/workdir.rs metric=FETCH_INTERVAL_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-extension/src/workdir.rs test=the_fetch_period_follows_how_long_main_was_still beat=the_fetch_beat_counts_even_when_the_period_does_not_move evidence=fetch_interval_evaluations
-  repoFetchIntervalSecs: 300
-  # **只在量出单树大小之前生效的种子。** 之后上限跟着实测走：每轮 GC 读 `df` 的
-  # 可用字节，除以同一次 GC 里量出的单树大小，留一棵树的余量给写入中的 git 命令
-  # （`workspace_cap`），读数报在 `sandbox_workspace_cap` 上，`source` 标明这一轮
-  # 用的是 seed 还是 measured。树随仓库变大、卷被同住者占满时，实测那头会自己降下来
-  # ——把某一天的树大小写进配置，之后它就不再跟着变了。还没有任何树时测不出单树大小，
-  # 这个数才生效。
-  #
-  # **2026-11-07：8 低于同时在干活的任务数，于是这条上限自己在制造它要避免的代价。**
-  # 实测 30 分钟内执行器见到 14 个不同的任务 id、建了 17 棵、回收了 18 棵——同一个任务
-  # 的工作树在 5 分钟里被回收再建 4 次（`reclaiming task worktree (LRU cap)` 与紧跟的
-  # `created per-task worktree` 同 id 成对出现）。每次重建在本机实测要 9 秒
-  # （`git worktree add --detach main`，本机实测 49 MB/棵），且重建出来的是**已提交的内容**：
-  # 任务写在树里还没提交的文件随回收一起没了——智能体下一步拿到的是一棵空树，
-  # 它于是重做一遍刚才的工作，「慢」有一半是这么来的。判据是同一任务两次
-  # `created per-task worktree` 的间隔：短于 TTL（`workspaceTtlSecs`）就说明
-  # 它是被上限挤掉的，不是空闲到期。
-  # 取值 32：实测到达率约 28 棵/小时，32 覆盖一整小时的活跃任务；32 棵 ≈ 1.6 GiB，
-  # 而这条卷所在的文件系统实测还有 329 GiB 可用。
-  # tunable:
-  # why: How many task worktrees the volume can hold at the size these trees actually measure. Every
-  # why: reclamation pass reads `df` available bytes on the workspaces root, divides by the size of one tree
-  # why: measured in that same pass, and keeps one tree's worth of room free for the git writes of the next
-  # why: cut. Trees growing with the repository and co-tenants filling the volume both move that reading, and
-  # why: the pass after either answers a different cap. The configured number is the seed: before any tree
-  # why: exists there is no per-tree figure to divide by, and it stops applying as soon as one does. What it
-  # why: was before this: a policy ceiling that stayed in force alongside the measurement, and on 2026-11-07,
-  # why: at 8 while 14 distinct tasks were active inside half an hour, it was the tighter of the two -- the
-  # why: executor built 17 trees and reclaimed 18 in that window, one task's tree was reclaimed and rebuilt
-  # why: four times in five minutes, and each rebuild costs 9 seconds here (measured) and restores only
-  # why: committed content, so an agent's uncommitted files went with the tree. A number about this volume
-  # why: cannot outlive this volume that way; the reading can only be as wrong as the next pass. On a
-  # why: directory-backed volume (local-path) `df` on the workspaces root describes the node's filesystem.
-  # why: That is the volume's backing store, so it is still the room these trees have -- what it does not
-  # why: give is a per-claim attribution, and nothing here needs one.
-  # published: owner=crates/cog-extension/src/workdir.rs file=crates/cog-extension/src/workdir.rs metric=WORKSPACE_CAP_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-extension/src/workdir.rs test=the_worktree_cap_is_recomputed_from_the_volume_on_the_next_pass beat=the_worktree_cap_is_recomputed_from_the_volume_on_the_next_pass evidence=cap_evaluations
-  maxTaskWorkspaces: 32
-  # 预先切好、新任务到达时直接领走的工作树数量（放在 `workspaces/.warm`）。
-  # **它买的是一个新对话的第一次工具调用。** 实测：某轮对话的第一次工具调用端到端
-  # 6.69 秒，其中 6.5 秒花在 `git worktree add`（本机 49 MB 一棵，单独实测 3403 ms）；
-  # 同一对话 5 分钟后的下一次工具调用 0.128 秒——同一条命令、同一个 Pod，区别只是树
-  # 已经在。所以「跟员工说话很慢」主要不是模型慢，是每个新对话先付一次检出。
-  # **只在量出来之前生效的种子。** 之后池子大小由两个读数推：到达率（每棵树被领走
-  # 的时间记进窗口）乘以一次检出的实测耗时（最近若干次 `git worktree add` 的中位数），
-  # 乘积就是一次检出期间有多少个到达在等树，读数报在 `sandbox_workspace_warm_trees` 上，`source` 标明用的是
-  # seed 还是 measured。到达更快或检出更贵，池子就更大；两者都不用时它自己缩回去。
-  # 池子另有一道约束，不用这个数兜底：永不大于当轮实测上限的一半，没到达的任务不许
-  # 挤掉正在跑的任务。
-  # 取值 2 是种子：实测到达率约 1.1 个任务/分钟、补一次池约 3.4 秒。
-  # tunable:
-  # why: How many trees are kept cut and waiting so an arriving task does not pay for a checkout. The size is
-  # why: Little's law over two measurements: how many lanes get a tree per second (arrival timestamps kept in
-  # why: a window), times how long one checkout costs (the median of the last successful `git worktree add`
-  # why: durations). Their product is how many arrivals are waiting while one tree is cut, which is exactly
-  # why: the pool that removes that wait. The target is clamped to half the measured task capacity: the pool
-  # why: exists to make arrivals cheap, and spending the capacity on trees no task has asked for would make
-  # why: the tasks themselves wait. The configured number is the seed, and only applies until both
-  # why: measurements exist. What it was measured at: a conversation's first tool call took 6.69 s end to
-  # why: end, 6.5 s of it `git worktree add` (3403 ms on its own for this repository at its measured 49 MB), against 0.128 s
-  # why: for the same command five minutes later in a tree that already existed. About 1.1 tasks a minute
-  # why: against a 3.4 s refill is what made 2 the seed. 2026-11-07, one former bound was the other way
-  # why: round: a refill stood down whenever the ceiling was full, and with the ceiling at 32 and the volume
-  # why: holding 32 the pool was drained by two hand-outs and never refilled again. What a slot costs now is
-  # why: the directory of one task tree the next arrival would have reclaimed anyway.
-  # published: owner=crates/cog-extension/src/workdir.rs file=crates/cog-extension/src/workdir.rs metric=WARM_TREES_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-extension/src/workdir.rs test=the_warm_pool_target_is_recomputed_on_the_next_reclamation_pass beat=the_warm_pool_target_is_recomputed_on_the_next_reclamation_pass evidence=warm_trees_evaluations
-  warmTrees: 2
-  # 本 Pod 自己那块构建缓存（`CARGO_TARGET_DIR`）的上限与复测周期。**它与进化侧
-  # 的 `evolution.workspaces.targetMaxBytes` 是两个对象，不是同一个旋钮的两种写法**：
-  # 那份认的是路径，而同一串路径在进化 Pod 里落在 `evolution-source-pvc` 上、在这里
-  # 落在本副本自己的 `sandbox-data-<sts>-<序号>` 上，界跟着路径走的时候卷不会跟着走。
-  #
-  # **上限这里没有数**：进程每轮按「这块卷的声明量减去同住者实测占用」重算一次
-  # （声明量由模板从下面的 `storage` 传下去，同住者由已有的卷足迹读数给）。写成
-  # 一个数就等于把某一天的实测封进配置——`CARGO_HOME` 会随依赖长、任务工作树会随
-  # 并发长，而那份手算结果不会跟着长，于是卷被顶到声明量以上时没人发现。
-  # 需要钉死时仍可覆盖：`--set sandboxExecutor.buildCacheMaxBytes=<字节>`，`0` 表示
-  # 只量不封顶。两种覆盖都会在 `cogneva_build_target_bytes_cap{source}` 上读得出来。
-  #
-  # 回收只在**本执行器没有命令在跑**时执行——槽位由命令的整个子进程寿命持有，
-  # 所以删除不会撞上正在编译的文件；代价是任务密集时它会一直报 `busy`。
-  # 复测周期（秒）：缓存的占用按层读成 `cogneva_build_target_bytes`。**这是种子**：
-  # 进程量出一次走一遍要多久之后，周期改成那个耗时的 20 倍（下限是共享的 60 秒），
-  # 也就是让走这一遍最多占掉二十分之一的时间——缓存越大、走一遍越慢，周期自己拉长。
-  # 发布出来的间隔是**实际生效的那个数**，不是这里的种子。循环按 60 秒地板唤醒并上报
-  # 心跳，没到期就空转，所以周期变长不会被误读成循环停摆。
-  # tunable:
-  # why: How often this executor's cache is re-walked and its cap re-enforced. The loop times each walk and
-  # why: keeps the period at twenty times the last walk's cost, so the walk stays one twentieth of the
-  # why: process as the cache grows, floored at the shared minimum. That floor also paces the loop's waking,
-  # why: and the loop beats on every waking, so a longer interval is not read as a stalled loop. The
-  # why: published interval is the one in force rather than this seed.
-  # why: `the_cache_walk_interval_follows_the_slowest_pass` holds the share.
-  # published: owner=crates/cog-extension/src/workdir.rs file=crates/cog-core/src/build_cache_readings.rs metric=BUILD_TARGET_SCAN_INTERVAL_METRIC label=dir cadence=periodic
-  # proof: file=crates/cog-extension/src/workdir.rs test=the_cache_walk_interval_follows_the_slowest_pass beat=the_cache_walk_beat_counts_even_when_the_interval_does_not_move evidence=scan_interval_evaluations
-  buildCacheScanIntervalSecs: 300
   # 本 Pod 的内存上限是**一次编译就够把它用完**的那种小，所以它不是一个并发旋钮。
   # 最初 1Gi 时一个 `cargo` 与它唯一的 `rustc` 就到上限的 99.6%（anon 669 MiB +
   # file 400 MiB），每十几分钟 OOM 一次、被杀的是 `rustc`/`cargo`——一轮变更验证整轮
@@ -1447,18 +1264,6 @@ claimStore:
   # why: The scrape port of the per-node account. An address; the headless Service and the container port are
   # why: both read from it.
   port: 9100
-  # 走查节奏。一次走查的成本是节点上那些卷的总量（本机 200GB 实测约 2s），所以它不
-  # 跟着抓取跑，抓取读的是上一拍的结果；`cogneva_claim_scan_age_seconds` 把「上一拍」
-  # 有多旧变成一条读数。规则 claim_scan_stale 的界是**三个这个节奏**，改这里要一起
-  # 改那条规则——界若等于节奏，健康节点在两拍之间也会亮。
-  # tunable:
-  # why: The claim walk's cadence. Each pass measures how long the walk took; the next beat is that pass
-  # why: against the seed, floored at the seed because a walk over the same disk should not run more often
-  # why: than declared, and the wait hands back what the pass left of the beat. The pacer is published with
-  # why: the walk's readings on the same scrape.
-  # published: owner=crates/cogneva/src/claim_store.rs file=crates/cog-core/src/pacing.rs metric=TARGET_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-observability/src/claim_store.rs test=the_wait_after_a_walk_follows_what_the_walk_cost beat=the_wait_after_a_walk_follows_what_the_walk_cost evidence=evaluations
-  scanIntervalSecs: 300
   # 镜像库（containerd 的根）：解出来的镜像层、容器层和 containerd 自己的日志都在
   # 这里。它们不挂在任何卷上，kubelet 报不出来（不是卷），运行时自己的镜像清单报的是
   # 压缩后的大小、且分担的层不重复计——只有走查目录得到的是这台盘上真实的字节数。
@@ -1479,16 +1284,6 @@ claimStore:
     - name: buildah
       hostPath: /var/lib/cogneva-buildah
       mountPath: /host/buildah
-  # 规则 image_store_scan_stale 的界是**三个这个节奏**，改这里要一起改那条规则。
-  # tunable:
-  # why: The image store walk's cadence, slower than the claim walk because the tree is larger and changes on
-  # why: image pulls. Same law: the beat is the larger of the seed and the pass, so a walk that outlasts its
-  # why: seed sets the next cadence instead of stacking a seed on top of it. Published beside the claim
-  # why: walk's pacing on the same scrape.
-  # published: owner=crates/cogneva/src/claim_store.rs file=crates/cog-core/src/pacing.rs metric=TARGET_METRIC label=source cadence=periodic
-  # proof: file=crates/cog-observability/src/image_store.rs test=the_wait_after_a_walk_follows_what_the_walk_cost beat=the_wait_after_a_walk_follows_what_the_walk_cost evidence=evaluations
-  imageScanIntervalSecs: 900
-
 # 集群内镜像仓库：GitOps L1 金丝雀镜像秒级分发通道。
 # publisher（进化 Pod）把 overlay 镜像（cogneva 基镜像 + 新二进制）push 到
 # Service:5000（集群 DNS，http）；节点 kubelet 经 NodePort 以 localhost:<nodePort>

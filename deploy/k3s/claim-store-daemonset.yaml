@@ -75,8 +75,6 @@ spec:
             # 走查节奏。序列的年龄由产出方按自己的节奏发布，规则拿它判「环还在不在
             # 转」——节奏改了而规则窗口没改，那条判据就会在健康节点上常亮，所以两
             # 个数一起读（见 values 里这个键上方的注解）。
-            - name: COGNEVA_CLAIM_SCAN_INTERVAL_SECS
-              value: "300"
             # 镜像库是同一份账的另一格：镜像解出来的层不在任何卷里，kubelet 看不见，
             # 而它花的正是这台节点的盘。走查它和走查存储根是同一件事——读一台机器上
             # root 本来就读得到的目录——所以留在同一个进程里，不另起特权容器。
@@ -88,8 +86,6 @@ spec:
             # 读数会合成一条序列，谁后走查谁的数字就是答案。
             - name: COGNEVA_IMAGE_STORE_ROOTS
               value: "containerd=/host/containerd,podman=/host/podman,buildah=/host/buildah"
-            - name: COGNEVA_IMAGE_SCAN_INTERVAL_SECS
-              value: "900"
             # 节点名从 fieldRef 取 spec.nodeName，由产出方自己盖成样本上的 `node`
             # 标签：抓取方给 DaemonSet 目标打的是 instance=<PodIP>，重建即变、且与
             # 任何别处携带的节点名对不上，判词就只能写成按节点分组而无从分组。

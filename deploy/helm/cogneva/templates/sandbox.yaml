@@ -193,22 +193,10 @@ spec:
             # 有序镜像列表（逗号分隔）：第一个首选，其余按序回退。
             - name: SANDBOX_REPO_SEED_URLS
               value: {{ join "," .Values.sandboxExecutor.gitSeedUrls | quote }}
-            {{- with .Values.sandboxExecutor.workspaceTtlSecs }}
-            - name: SANDBOX_WORKSPACE_TTL_SECS
-              value: {{ . | quote }}
-            {{- end }}
-            {{- with .Values.sandboxExecutor.workspaceGcIntervalSecs }}
-            - name: SANDBOX_WORKSPACE_GC_INTERVAL_SECS
-              value: {{ . | quote }}
-            {{- end }}
-            {{- with .Values.sandboxExecutor.repoFetchIntervalSecs }}
-            - name: SANDBOX_REPO_FETCH_INTERVAL_SECS
-              value: {{ . | quote }}
-            {{- end }}
-            - name: SANDBOX_MAX_TASK_WORKSPACES
-              value: {{ .Values.sandboxExecutor.maxTaskWorkspaces | quote }}
-            - name: SANDBOX_WARM_TREES
-              value: {{ .Values.sandboxExecutor.warmTrees | quote }}
+            # 工作树寿命、回收节奏、取回节奏、容量上限与预热池都不在这里写：
+            # 变量缺席时进程用自己的种子常量，并在第一次量到到达间隔 / 单树大小 /
+            # 卷余量之后由读数替换（见 cog-extension/src/workdir.rs 的 cap 行）。
+            # 部署面只提供路径与镜像列表。
             # 上面那条 `CARGO_TARGET_DIR` 的上限由进程自己算，这里不给数：这块卷
             # 的声明量减去同住者实测占用，就是缓存能拿的那份，每轮复测一次。**必须
             # 与进化侧那份分开声明**——同一串路径在两个 Pod 里落在两块不同的卷上，
@@ -224,10 +212,7 @@ spec:
             - name: SANDBOX_BUILD_CACHE_MAX_BYTES
               value: {{ .Values.sandboxExecutor.buildCacheMaxBytes | int64 | quote }}
             {{- end }}
-            {{- with .Values.sandboxExecutor.buildCacheScanIntervalSecs }}
-            - name: SANDBOX_BUILD_CACHE_SCAN_INTERVAL_SECS
-              value: {{ . | int | quote }}
-            {{- end }}
+            # 重扫周期同样不写：缺席用共享的地板常量（见 build_cache.rs 的 cap 行）。
             # 本 Pod 的卷只有这一张，而它既装着工作树又装着构建缓存，是沙箱里
             # 最可能先写满的卷；不声明就没人量它——同一个路径在本 Pod 里是这张
             # claim，在别的 Pod 里不是。子挂载（宿主文档范围）由进程读自己的
