@@ -6455,6 +6455,24 @@ mod ingress_preflight_tests {
         );
     }
 
+    /// The node-side unit is the join trigger itself: it must restart on
+    /// failure (a CN mirror that is briefly unreachable is a retry, not a dead
+    /// node), run the same `join` the manual path runs, and carry the mirror
+    /// switch only when this host measured that it needs it.
+    #[test]
+    fn the_join_agent_unit_restarts_on_failure_and_carries_the_mirror_switch() {
+        let unit = join_agent_unit(false);
+        assert!(unit.contains("Restart=on-failure"), "{unit}");
+        assert!(unit.contains("ExecStart=/usr/local/bin/cogneva-bootstrap join"), "{unit}");
+        assert!(unit.contains("WantedBy=multi-user.target"), "{unit}");
+        assert!(
+            !unit.contains("COGNEVA_CN_MIRROR"),
+            "a host that did not measure the CN mirror must not be told to use it: {unit}"
+        );
+        let mirrored = join_agent_unit(true);
+        assert!(mirrored.contains("Environment=\"COGNEVA_CN_MIRROR=1\""), "{mirrored}");
+    }
+
     /// `deploy/ha` 是迁移期的第二份拓扑源：NATS/Qdrant 的形状由 chart 的
     /// StatefulSet 渲染，bootstrap 不再 apply 一份静态清单。
     #[test]
