@@ -57,9 +57,26 @@ evolution:
   gitRemote:
     mode: pvc
 
+backup:
+  coverage:
+    notCarried:
+      app-git-remote-new:
+        # 主应用自己的裸仓镜像（GitOps 拉取端读的是它）：字节是从上游克隆出来的
+        # 缓存，换机后重新 seed/拉取即可重建；规范来源是进化侧那份随备份包走的
+        # cogneva-git-remote-pvc 与公开仓库。
+        carriedBy: discardable
+      # 多站才有的缓存卷登记。放在 profile 而不是全局 values：覆盖登记会进
+      # `cogneva.io/backup-coverage` 哈希，写进全局表会让 k3s-single 的渲染字节变化；
+      # 这些卷只在多站 profile 里存在。缓存卷可按 digest 从 writer 重建（discardable），
+      # 但「可重建」也要有人说过——新站加 cacheSites 时覆盖门会先红在这里。
+      cogneva-registry-uata1-pvc:
+        carriedBy: discardable
+      cogneva-registry-uata2-pvc:
+        carriedBy: discardable
+
 appData:
   claimName: app-data-new
-  # 主应用在 server-node、进化在 cogneva：两站的裸仓卷各一份，local-path 的 RWO 卷
+  # 主应用在 node1、进化在 cogneva：两站的裸仓卷各一份，local-path 的 RWO 卷
   # 不能跨节点共用。应用侧这个卷由操作者在 2026-12-09 迁移时以默认类建成。
   gitRemoteClaimName: app-git-remote-new
   gitRemoteStorageClass: local-path
@@ -137,6 +154,38 @@ clusterRegistry:
       # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=LIMIT_MEMORY_METRIC label=source cadence=periodic
       # proof: file=crates/cog-reflection/src/workload_resources.rs test=a_request_follows_the_measured_draw beat=the_evaluation_counter_keeps_time_when_the_target_does_not_move evidence=evaluations
       memory: 256Mi
+  cacheSites:
+    worker:
+      # tunable:
+      # why: An address, not a size: this is the worker site's NodePort. The worker
+      # why: nodes' registries.yaml maps the stable image host localhost:30500 onto
+      # why: this endpoint, and the site bootstrap reads the same number back to
+      # why: write that file. No measurement moves a port; the number is the
+      # why: agreement between the Service, containerd's mirror and the image
+      # why: reference every workload already carries.
+      nodePort: 30510
+    # uata2 是一个独立物理站（tun0 上的 EasyTier peer）。它的首台入群后
+    # 由 admitter 写 cogneva.io/site=uata2；这里先声明该站的缓存端点，模板
+    # 按标签放置，不写节点名。同一站后续机器共用这份缓存。
+    uata2:
+      # tunable:
+      # why: An address, not a size: this is the uata2 site's NodePort. The
+      # why: site's registries.yaml maps localhost:30500 onto this endpoint.
+      # why: No measurement moves a port; it is the agreement between the
+      # why: Service, containerd's mirror and the image reference every
+      # why: workload already carries.
+      nodePort: 30520
+    # uata1 同样是一个独立物理站。30520 已被 uata2 占用，所以 uata1 用 30530。
+    # 模板按 cogneva.io/site=uata1 放置，不写节点名。
+    uata1:
+      # tunable:
+      # why: An address, not a size: this is the uata1 site's NodePort. The
+      # why: site's registries.yaml maps localhost:30500 onto this endpoint.
+      # why: No measurement moves a port; it is the agreement between the
+      # why: Service, containerd's mirror and the image reference every
+      # why: workload already carries.
+      nodePort: 30530
+
 buildah:
   containerdSocket: /run/k3s/containerd
 
@@ -149,16 +198,3 @@ backends:
 # leave the edge disabled.
 edge:
   enabled: true
-
-# 多站才有的缓存卷登记。放在 profile 而不是全局 values：覆盖登记会进
-# `cogneva.io/backup-coverage` 哈希，写进全局表会让 k3s-single 的渲染字节变化；
-# 这些卷只在多站 profile 里存在。缓存卷可按 digest 从 writer 重建（discardable），
-# 但「可重建」也要有人说过——新站加 cacheSites 时覆盖门会先红在这里。
-backup:
-  coverage:
-    notCarried:
-      # 主应用自己的裸仓镜像（GitOps 拉取端读的是它）：字节是从上游克隆出来的
-      # 缓存，换机后重新 seed/拉取即可重建；规范来源是进化侧那份随备份包走的
-      # cogneva-git-remote-pvc 与公开仓库。
-      app-git-remote-new:
-        carriedBy: discardable
