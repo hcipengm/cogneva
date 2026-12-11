@@ -479,6 +479,31 @@ fn node_port_of(service: &Value) -> Option<u16> {
         .and_then(|port| u16::try_from(port).ok())
 }
 
+/// The site's endpoint as the previous round published it, e.g.
+/// `http://127.0.0.1:30520`. The endpoint table is the only record of the
+/// NodePort a controller-created cache had; when Helm removes that cache (the
+/// label-to-cache proof removes a `cacheSites` entry), the Service disappears
+/// with it. Reusing the recorded port keeps the node's existing
+/// `registries.yaml` mirror valid instead of silently moving the site to the
+/// first free port in the range.
+fn previous_endpoint_port(config_map: &Value, site: &str) -> Option<u16> {
+    config_map
+        .get("data")
+        .and_then(Value::as_object)
+        .and_then(|data| data.get(site))
+        .and_then(Value::as_str)
+        .and_then(|raw| raw.trim().strip_prefix("http://127.0.0.1:"))
+        .and_then(|port| port.trim_end_matches('/').parse().ok())
+}
+
+fn reusable_endpoint_port(
+    config_map: &Value,
+    site: &str,
+    used: &BTreeSet<u16>,
+) -> Option<u16> {
+    previous_endpoint_port(config_map, site).filter(|port| !used.contains(port))
+}
+
 fn used_node_ports(services: &Value) -> BTreeSet<u16> {
     services
         .get("items")
@@ -669,6 +694,9 @@ pub async fn round(config: &CacheConfig) -> Result<usize, String> {
         }
 
         let mut node_port = service.and_then(node_port_of);
+        if node_port.is_none() && service.is_none() {
+            node_port = reusable_endpoint_port(&config_map, site, &used_ports);
+        }
         if node_port.is_none() {
             if service.is_some() {
                 tracing::warn!(site = %site, cache = %cache, "registry site: service has no NodePort; leaving it alone");
@@ -680,6 +708,9 @@ pub async fn round(config: &CacheConfig) -> Result<usize, String> {
             };
             used_ports.insert(port);
             node_port = Some(port);
+        }
+        if let Some(port) = node_port {
+            used_ports.insert(port);
         }
         let Some(node_port) = node_port else {
             continue;
@@ -914,5 +945,23 @@ mod tests {
         assert!(script.contains("/v2/cogneva/tags/list"));
         assert!(script.contains("no longer on the writer"));
         assert!(script.contains("garbage-collect -m"));
+    }
+
+    #[test]
+    fn a_previous_endpoint_port_is_reused_when_its_service_is_gone() {
+        let config_map = json!({"data": {"uata2": "http://127.0.0.1:30520"}});
+        assert_eq!(previous_endpoint_port(&config_map, "uata2"), Some(30520));
+        assert_eq!(
+            reusable_endpoint_port(&config_map, "uata2", &BTreeSet::new()),
+            Some(30520)
+        );
+        assert_eq!(previous_endpoint_port(&config_map, "missing"), None);
+    }
+
+    #[test]
+    fn a_previous_endpoint_port_is_not_reused_when_another_service_owns_it() {
+        let config_map = json!({"data": {"uata2": "http://127.0.0.1:30520"}});
+        let used = BTreeSet::from([30520]);
+        assert_eq!(reusable_endpoint_port(&config_map, "uata2", &used), None);
     }
 }
