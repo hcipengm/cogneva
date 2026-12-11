@@ -23,6 +23,8 @@ values="${repo}/deploy/helm/cogneva/values.yaml"
 profile="${repo}/deploy/helm/cogneva/profiles/k3s-single.yaml"
 # CI 没有集群：`--check` 按产物首部记下的拓扑重算。这份文件就是那份产物。
 recorded="${repo}/deploy/helm/cogneva/values.resource-governance.k3s-single.yaml"
+# CI 没有集群：容量律的分子按夹具给（全集群 allocatable 之和），分母由渲染集现算。
+capacity_args=(--capacity-cpu-milli 72000 --capacity-memory-bytes 399431958528)
 for f in "${rendered}" "${values}" "${profile}" "${recorded}"; do
     [ -e "${f}" ] || fail "缺输入：${f}"
 done
@@ -31,7 +33,7 @@ run() { # <期望退出码> <输出里必须出现的串> <额外参数...>
     local want="$1" needle="$2" out rc=0
     shift 2
     out="$(python3 "${gate}" --rendered "${rendered}" --values "${values}" \
-        --profile "${profile}" --nodes-from "${recorded}" "$@" 2>&1)" || rc=$?
+        --profile "${profile}" --nodes-from "${recorded}" "${capacity_args[@]}" "$@" 2>&1)" || rc=$?
     if [ "${rc}" -ne "${want}" ]; then
         printf '%s\n' "${out}" >&2
         fail "exit ${rc}，期望 ${want}（参数：$*）"
@@ -62,7 +64,7 @@ run 1 '与投影不一致' --write-values "${work}/values.yaml" --check
 # 实测 requests.storage 391/430＝90.9%）。判据只有一条——额度对声明和的比值必须
 # 严格大于 1/0.9；两个数都从这一段自己印的读数里取，不在这里重算渲染集。
 projection="$(python3 "${gate}" --rendered "${rendered}" --values "${values}" \
-    --profile "${profile}" --nodes-from "${recorded}" 2>&1)"
+    --profile "${profile}" --nodes-from "${recorded}" "${capacity_args[@]}" 2>&1)"
 hard="$(sed -n 's/.*storage \([0-9]\+\)Gi（声明和 .*/\1/p' <<<"${projection}")"
 declared="$(sed -n 's/.*声明和 \([0-9.]\+\)GiB.*/\1/p' <<<"${projection}")"
 if [ -z "${hard}" ] || [ -z "${declared}" ]; then
@@ -86,7 +88,7 @@ esac
 cat >"${work}/kubectl-three" <<'SH'
 #!/usr/bin/env bash
 # 假 kubectl：只回答 `get nodes -o json` 的那一问。
-printf '{"items":[{},{},{}]}\n'
+printf '{"items":[{"status":{"allocatable":{"cpu":"24","memory":"124Gi"}}},{"status":{"allocatable":{"cpu":"24","memory":"124Gi"}}},{"status":{"allocatable":{"cpu":"24","memory":"124Gi"}}}]}\n'
 SH
 chmod +x "${work}/kubectl-three"
 
@@ -98,23 +100,24 @@ COGNEVA_KUBECTL="${work}/kubectl-three" python3 "${gate}" \
 grep -qx '# topology-nodes: 3' "${work}/live-nodes.yaml" \
     || fail "投影产物没有记下 live cluster 的拓扑（首部没有 '# topology-nodes: 3'）"
 python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
-    --nodes 3 --write-values "${work}/explicit-3.yaml" --quiet
+    --nodes 3 "${capacity_args[@]}" --write-values "${work}/explicit-3.yaml" --quiet
 cmp -s "${work}/live-nodes.yaml" "${work}/explicit-3.yaml" \
     || fail "从 live cluster 读到的 3 与显式 --nodes 3 投影出的不是同一份：节点数没有进算式"
 
 # 拓扑变了，额度必须跟着变（DaemonSet 逐节点铺开）。
 python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
-    --nodes 1 --write-values "${work}/explicit-1.yaml" --quiet
+    --nodes 1 "${capacity_args[@]}" --write-values "${work}/explicit-1.yaml" --quiet
 if cmp -s "${work}/explicit-1.yaml" "${work}/explicit-3.yaml"; then
     fail "3 节点的投影与 1 节点的逐字节相同：节点数没有进额度（DaemonSet 的副本数）"
 fi
 
 # --check 按产物首部重算：拿 3 节点那份核对自己必须绿；拿它按 1 节点重算必须红。
 python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
-    --nodes-from "${work}/explicit-3.yaml" --write-values "${work}/explicit-3.yaml" --check --quiet \
+    --nodes-from "${work}/explicit-3.yaml" --capacity-from "${work}/explicit-3.yaml" \
+    --write-values "${work}/explicit-3.yaml" --check --quiet \
     || fail "--check 没有按生成文件首部的拓扑重算（3 节点核对 3 节点失败）"
 if python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
-    --nodes 1 --write-values "${work}/explicit-3.yaml" --check --quiet 2>/dev/null; then
+    --nodes 1 "${capacity_args[@]}" --write-values "${work}/explicit-3.yaml" --check --quiet 2>/dev/null; then
     fail "按 1 节点重算与 3 节点的产物一致：核对没有读拓扑"
 fi
 
@@ -181,7 +184,8 @@ spec:
       defaultRequest: {cpu: 500m, memory: 128Mi}
 YAML
 requests_of() { # <rendered 文件>
-    python3 "${gate}" --rendered "$1" --nodes 1 --write-values "${work}/probe/out.yaml" --quiet 2>/dev/null
+    python3 "${gate}" --rendered "$1" --nodes 1 "${capacity_args[@]}" \
+        --write-values "${work}/probe/out.yaml" --quiet 2>/dev/null
     awk -F'"' '/requestsCpu:/ {print $2; exit}' "${work}/probe/out.yaml"
 }
 plain="$(requests_of "${probe}/plain.yaml")"
@@ -207,6 +211,81 @@ assert m.postgres_max_connections(3, 6, 6, 5) == 123, m.postgres_max_connections
 assert m.postgres_max_connections(6, 6, 7, 5) != m.postgres_max_connections(6, 6, 6, 5)
 PY
 echo "ok   postgres connection ceiling follows its measured inputs"
+
+# --- 最坏同时滚动：两个 Deployment 的 surge 同时计入，不是取最大的一份 ---
+python3 - "$gate" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("prg", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+def deployment(name, mem):
+    return {
+        "kind": "Deployment",
+        "metadata": {"name": name},
+        "spec": {
+            "replicas": 1,
+            "strategy": {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": 1}},
+            "template": {"spec": {"containers": [{
+                "name": "c",
+                "resources": {
+                    "requests": {"cpu": "100m", "memory": mem},
+                    "limits": {"cpu": "1", "memory": mem},
+                },
+            }]}},
+        },
+    }
+
+p = m.project([deployment("a", "1Gi"), deployment("b", "1Gi")], 1,
+              default_cpu="100m", default_memory="64Mi", pvc_min="1Gi")
+gib = 1024 ** 3
+assert p["_detail"]["overlap_mem"] == 2 * gib, p["_detail"]["overlap_mem"]
+assert p["_detail"]["overlap_cpu"] == 2.0, p["_detail"]["overlap_cpu"]
+assert p["pods"] == "4", p["pods"]
+PY
+echo "ok   worst-case simultaneous roll counts every deployment's surge"
+
+# --- 容量律：默认 request=limit=allocatable÷共存槽位；换容量或槽位，值跟着变 ---
+python3 - "$gate" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("prg", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+def pod(name, containers):
+    return {
+        "kind": "Deployment",
+        "metadata": {"name": name},
+        "spec": {
+            "replicas": 1,
+            "strategy": {"type": "Recreate"},
+            "template": {"spec": {"containers": [
+                {"name": f"c{i}", "image": "cogneva:x"} for i in range(containers)
+            ]}},
+        },
+    }
+
+docs = [pod("a", 2), pod("b", 2)]           # 4 个槽位
+cpu, mem = m.capacity_defaults(24000, 8 * 1024 ** 3, m.pod_slots(docs, 1))
+assert (cpu, mem) == ("6000m", "2048Mi"), (cpu, mem)
+
+# 换输入（容量翻倍）⇒ 值跟着变。
+cpu2, mem2 = m.capacity_defaults(48000, 16 * 1024 ** 3, m.pod_slots(docs, 1))
+assert (cpu2, mem2) == ("12000m", "4096Mi"), (cpu2, mem2)
+
+# 换输入（再加两份容器）⇒ 值跟着变小。
+cpu3, mem3 = m.capacity_defaults(24000, 8 * 1024 ** 3, m.pod_slots(docs + [pod("c", 4)], 1))
+assert (cpu3, mem3) == ("3000m", "1024Mi"), (cpu3, mem3)
+
+# 分子等不到：拒绝，不给默认值。
+try:
+    m.capacity_defaults(0, 0, 0)
+except SystemExit:
+    pass
+else:
+    raise AssertionError("槽位为 0 时应拒绝渲染")
+PY
+echo "ok   the capacity law divides allocatable by co-resident slots"
 # --- 副本律：标了 topology 或 hpa 的 Deployment 在 N 节点上的结构下限都是
 # min(N,2)。这份夹具的渲染声明是 1 副；4 节点的额度必须明显高于 1 节点的额度，
 # 否则第二副的 requests 没有位置（滚动时准入会以 requests.memory 拒绝）。
@@ -231,7 +310,8 @@ spec:
 YAML
     mem_at() { # <nodes>
         python3 "${gate}" --rendered "${work}/replica-law-${law}.yaml" --values "${values}" \
-            --profile "${profile}" --nodes "$1" --write-values "${work}/law-${law}-$1.yaml" --quiet 2>/dev/null
+            --profile "${profile}" --nodes "$1" "${capacity_args[@]}" \
+            --write-values "${work}/law-${law}-$1.yaml" --quiet 2>/dev/null
         awk '/requestsMemory:/ {print $2; exit}' "${work}/law-${law}-$1.yaml"
     }
     mem_one="$(mem_at 1)"
