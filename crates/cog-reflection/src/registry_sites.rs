@@ -66,7 +66,7 @@ const DEFAULT_SITE_LABEL: &str = "cogneva.io/site";
 const DEFAULT_NODE_PORT_RANGE: &str = "30510-30599";
 const DEFAULT_CACHE_IMAGE: &str = "registry:2";
 const DEFAULT_STORAGE: &str = "10Gi";
-const DEFAULT_ROOT_DIR: &str = "/var/lib/registry";
+const DEFAULT_ROOT_DIR: &str = cog_core::paths::REGISTRY_ROOT;
 // cap: fixed — the registry protocol port; chart, probe and proxy all dial it
 // keep: 删掉后 chart、探针与 proxy 各写一份端口，任一处漂移会让本站 pull 404；由「协议端口只有一个声明」兜住
 const DEFAULT_PORT: u16 = 5000;
