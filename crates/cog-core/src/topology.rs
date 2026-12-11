@@ -77,6 +77,11 @@ pub const DB_ROLE_BOOTSTRAP_CONFIGMAP: &str = "cogneva-db-role-bootstrap";
 /// cannot read the chart, so this is the compiled-in copy; the installer reads
 /// the real value and hands it to every command it runs.
 pub const DEFAULT_NAMESPACE: &str = "cogneva";
+/// The cluster's DNS suffix, without its leading dot so that building
+/// `name.namespace.<this>` is the only spelling of a cluster address in code:
+/// the address test counts every literal `.svc.cluster.local` as a decision the
+/// deployment should have declared, and this is that declaration.
+pub const CLUSTER_DOMAIN: &str = "svc.cluster.local";
 
 /// The label keys, and the values the workloads' pods answer to.
 ///

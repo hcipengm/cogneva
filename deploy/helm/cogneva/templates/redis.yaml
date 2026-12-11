@@ -187,19 +187,14 @@ spec:
                   keys=${keys%%,*}
                   {
                     printf '%s %s\n' "cogneva_redis_memory_used_bytes" "$(value used_memory)"
-                    printf '%s %s\n' "cogneva_redis_memory_peak_bytes" "$(value used_memory_peak)"
-                    printf '%s %s\n' "cogneva_redis_memory_max_bytes" "$(value maxmemory)"
                     printf '%s %s\n' "cogneva_redis_connected_clients" "$(value connected_clients)"
                     printf '%s %s\n' "cogneva_redis_maxclients" "$(value maxclients)"
-                    printf '%s{db="db0"} %s\n' "cogneva_redis_db_keys" "${keys:-0}"
                     printf '%s %s\n' "cogneva_redis_info_interval_seconds" "$interval"
                     printf '%s %s\n' "cogneva_redis_info_updated_timestamp_seconds" "$now"
                     printf '%s %s\n' "cogneva_redis_wal_scan_interval_seconds" "$wal_interval"
                     wal_keys=$(line "$walprops" 1)
                     wal_max=$(line "$walprops" 2)
                     wal_at=$(line "$walprops" 3)
-                    [ -n "$wal_keys" ] && printf '%s %s\n' "cogneva_redis_wal_keys" "$wal_keys"
-                    [ -n "$wal_max" ] && printf '%s %s\n' "cogneva_redis_wal_max_length" "$wal_max"
                     [ -n "$wal_at" ] && printf '%s %s\n' "cogneva_redis_wal_scan_timestamp_seconds" "$wal_at"
                   } > "$report.tmp" && mv "$report.tmp" "$report"
                 fi

@@ -6,9 +6,10 @@
 //! from its own measurement; there is no per-environment leaf and no static
 //! node identity.
 
+use super::labels;
 use serde_json::{json, Value};
 
-use super::{stateful, Inputs, SITE_LABEL, SITE_SERVER};
+use super::{stateful, Inputs, PLACEMENT_LABEL, SITE_SERVER};
 
 /// The pinned upstream image. A version bump is a code change with a test.
 const CRAWL4AI_IMAGE: &str = "docker.io/unclecode/crawl4ai:0.7.4";
@@ -36,10 +37,7 @@ const CRAWL4AI_MEMORY_LIMIT: &str = "3Gi";
 /// Render the web-fetch backend. The egress NetworkPolicy that limits its
 /// public outbound reach lives with the network-policy port, not here.
 pub fn render(inputs: &Inputs) -> Vec<Value> {
-    let labels = json!({
-        "app.kubernetes.io/name": "crawl4ai",
-        "app.kubernetes.io/component": "fetch",
-    });
+    let labels = json!(labels("crawl4ai", "fetch"));
     let probes = stateful::ProbeSet::stateful_http("/health", "http");
     let deployment = json!({
         "apiVersion": "apps/v1",
@@ -55,7 +53,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             "template": {
                 "metadata": {"labels": labels},
                 "spec": {
-                    "nodeSelector": {SITE_LABEL: SITE_SERVER},
+                    "nodeSelector": {PLACEMENT_LABEL: SITE_SERVER},
                     "automountServiceAccountToken": false,
                     "securityContext": {"seccompProfile": {"type": "RuntimeDefault"}},
                     "containers": [{
@@ -119,23 +117,12 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::test_fixtures;
     use crate::render::Profile;
-
-    fn inputs() -> Inputs {
-        Inputs {
-            namespace: "cogneva".into(),
-            profile: Profile::Multi,
-            ready_servers: 1,
-            image: "localhost:30500/cogneva:test".into(),
-            secrets_create: false,
-            gateway_max_replicas: 1,
-            security_gateway_max_replicas: 2,
-        }
-    }
 
     #[test]
     fn it_renders_the_deployment_and_its_service() {
-        let docs = render(&inputs());
+        let docs = render(&test_fixtures::a());
         assert_eq!(docs.len(), 2);
         assert_eq!(docs[0]["kind"], "Deployment");
         assert_eq!(docs[1]["kind"], "Service");
@@ -144,9 +131,9 @@ mod tests {
 
     #[test]
     fn placement_is_the_server_site_and_no_static_identity() {
-        let docs = render(&inputs());
+        let docs = render(&test_fixtures::a());
         let pod = &docs[0]["spec"]["template"]["spec"];
-        assert_eq!(pod["nodeSelector"][SITE_LABEL], SITE_SERVER);
+        assert_eq!(pod["nodeSelector"][PLACEMENT_LABEL], SITE_SERVER);
         let text = serde_json::to_string(&docs).unwrap();
         for forbidden in [
             "hostPath",
@@ -161,7 +148,7 @@ mod tests {
 
     #[test]
     fn the_shm_volume_and_probe_readings_are_the_named_conventions() {
-        let docs = render(&inputs());
+        let docs = render(&test_fixtures::a());
         let pod = &docs[0]["spec"]["template"]["spec"];
         let container = &pod["containers"][0];
         assert_eq!(container["volumeMounts"][0]["mountPath"], "/dev/shm");

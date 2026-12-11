@@ -23,6 +23,34 @@
 //! files are read-only until their port lands and are deleted as it completes.
 
 use serde_json::{json, Value};
+
+use cog_core::contract::observability::METRICS_PATH;
+use cog_core::paths::APP_DIR;
+use cog_core::topology::{
+    CLUSTER_DOMAIN, COMPONENT_REGISTRY, LABEL_COMPONENT, LABEL_NAME, REGISTRY,
+};
+
+/// A label map built from the declared keys. The keys are spelled in
+/// `cog_core::topology`; a selector that respells them matches nothing and reads
+/// as "the workload is not there".
+pub(crate) fn labels(name: &str, component: &str) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert(LABEL_NAME.to_string(), json!(name));
+    m.insert(LABEL_COMPONENT.to_string(), json!(component));
+    Value::Object(m)
+}
+
+pub(crate) fn labels_with_managed_by(name: &str, component: &str) -> Value {
+    let mut m = labels(name, component);
+    if let Value::Object(ref mut o) = m {
+        o.insert(
+            "app.kubernetes.io/managed-by".into(),
+            json!("cogneva-render"),
+        );
+    }
+    m
+}
+
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -43,7 +71,7 @@ pub const HA_TARGET: usize = 3;
 
 /// Node label written when a node joins; the placement reading asks for its
 /// `server` value.
-pub const SITE_LABEL: &str = "cogneva.site";
+pub const PLACEMENT_LABEL: &str = "cogneva.site";
 pub const SITE_SERVER: &str = "server";
 
 /// Pinned upstream images. Named fixed conventions: the platform chooses the
@@ -91,7 +119,8 @@ const CLUSTER_TIMEZONE: &str = "Asia/Shanghai";
 /// The server's connection ceiling. The storage layer divides it into each
 /// pool's quota, so it is the denominator of an allocation, not a per-pod dial.
 // cap: fixed — the ceiling the projector derives from the pool reading; this is that number, not a dial.
-const POSTGRES_MAX_CONNECTIONS: u32 = 213;
+// cap: fixed — the chart's session budget for this pool shape; the projector derives it, the renderer reads it here.
+const POSTGRES_SESSION_BUDGET: u32 = 213;
 
 /// The volume a stateful member asks for. Directory-backed claims do not
 /// enforce `storage`; the declaration is the seed the capacity loop grows
@@ -186,7 +215,7 @@ pub fn stateful_replicas(inputs: &Inputs) -> Result<usize, RenderError> {
 
 /// The member host name a StatefulSet gives pod `i` of `set` under `service`.
 fn member_host(set: &str, service: &str, namespace: &str, i: usize) -> String {
-    format!("{set}-{i}.{service}.{namespace}.svc.cluster.local")
+    format!("{set}-{i}.{service}.{namespace}.{CLUSTER_DOMAIN}")
 }
 
 const NATS_RESOURCES: &str = r#"
@@ -313,15 +342,15 @@ fn qdrant_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
     let service = "qdrant-headless";
     let command = if replicas <= 1 {
         format!(
-            "exec /qdrant/qdrant --uri \"http://$POD_NAME.{service}.{}.svc.cluster.local:6335\"",
+            "exec /qdrant/qdrant --uri \"http://$POD_NAME.{service}.{}.{CLUSTER_DOMAIN}:6335\"",
             inputs.namespace
         )
     } else {
         let bootstrap = member_host(set, service, &inputs.namespace, 0);
         format!(
             "if [ \"$POD_NAME\" = \"{set}-0\" ]; then \
-             exec /qdrant/qdrant --uri \"http://$POD_NAME.{service}.{}.svc.cluster.local:6335\"; \
-             else exec /qdrant/qdrant --uri \"http://$POD_NAME.{service}.{}.svc.cluster.local:6335\" \
+             exec /qdrant/qdrant --uri \"http://$POD_NAME.{service}.{}.{CLUSTER_DOMAIN}:6335\"; \
+             else exec /qdrant/qdrant --uri \"http://$POD_NAME.{service}.{}.{CLUSTER_DOMAIN}:6335\" \
              --bootstrap http://{bootstrap}:6335; fi",
             inputs.namespace, inputs.namespace
         )
@@ -394,7 +423,7 @@ fn postgres_backend() -> stateful::BackendSpec {
             "-c".into(),
             format!("log_timezone={CLUSTER_TIMEZONE}"),
             "-c".into(),
-            format!("max_connections={POSTGRES_MAX_CONNECTIONS}"),
+            format!("max_connections={POSTGRES_SESSION_BUDGET}"),
         ],
         env: vec![
             env("POSTGRES_USER", POSTGRES_USER),
@@ -451,7 +480,7 @@ fn postgres_backend() -> stateful::BackendSpec {
             resources: resources(POSTGRES_EXPORTER_RESOURCES),
             startup_probe: None,
             liveness_probe: Some(stateful::ProbeSet::http_with(
-                "/metrics",
+                METRICS_PATH,
                 "pg-metrics",
                 0,
                 20,
@@ -459,7 +488,7 @@ fn postgres_backend() -> stateful::BackendSpec {
                 6,
             )),
             readiness_probe: Some(stateful::ProbeSet::http_with(
-                "/metrics",
+                METRICS_PATH,
                 "pg-metrics",
                 0,
                 10,
@@ -481,7 +510,7 @@ fn stateful_input(inputs: &Inputs, replicas: usize) -> stateful::StatefulRenderI
         namespace: inputs.namespace.clone(),
         ready_servers: replicas,
         storage_class: None,
-        node_selector: BTreeMap::from([(SITE_LABEL.into(), SITE_SERVER.into())]),
+        node_selector: BTreeMap::from([(PLACEMENT_LABEL.into(), SITE_SERVER.into())]),
         backends: vec![
             nats_backend(inputs, replicas),
             qdrant_backend(inputs, replicas),
@@ -539,11 +568,7 @@ fn hpa(namespace: &str, name: &str, component: &str, ceiling: u32) -> Value {
     json!({
         "apiVersion": "autoscaling/v2",
         "kind": "HorizontalPodAutoscaler",
-        "metadata": {"name": name, "namespace": namespace, "labels": {
-            "app.kubernetes.io/name": name,
-            "app.kubernetes.io/component": component,
-            "app.kubernetes.io/managed-by": "cogneva-render",
-        }},
+        "metadata": {"name": name, "namespace": namespace, "labels": labels_with_managed_by(name, component)},
         "spec": {
             "scaleTargetRef": {"apiVersion": "apps/v1", "kind": "Deployment", "name": name},
             "minReplicas": 1,
@@ -583,10 +608,7 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
     let pvc = json!({
         "apiVersion": "v1",
         "kind": "PersistentVolumeClaim",
-        "metadata": {"name": claim, "namespace": ns, "labels": {
-            "app.kubernetes.io/name": "cogneva-registry",
-            "app.kubernetes.io/component": "cluster-registry",
-        }},
+        "metadata": {"name": claim, "namespace": ns, "labels": labels(REGISTRY, COMPONENT_REGISTRY)},
         "spec": {
             "accessModes": ["ReadWriteOnce"],
             "resources": {"requests": {"storage": STATEFUL_VOLUME}}
@@ -595,15 +617,12 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
     let deployment = json!({
         "apiVersion": "apps/v1",
         "kind": "Deployment",
-        "metadata": {"name": "cogneva-registry", "namespace": ns, "labels": {
-            "app.kubernetes.io/name": "cogneva-registry",
-            "app.kubernetes.io/component": "cluster-registry",
-        }},
+        "metadata": {"name": REGISTRY, "namespace": ns, "labels": labels(REGISTRY, COMPONENT_REGISTRY)},
         "spec": {
             "replicas": 1,
-            "selector": {"matchLabels": {"app.kubernetes.io/name": "cogneva-registry", "app.kubernetes.io/component": "cluster-registry"}},
+            "selector": {"matchLabels": labels(REGISTRY, COMPONENT_REGISTRY)},
             "template": {
-                "metadata": {"labels": {"app.kubernetes.io/name": "cogneva-registry", "app.kubernetes.io/component": "cluster-registry"}},
+                "metadata": {"labels": labels(REGISTRY, COMPONENT_REGISTRY)},
                 "spec": {
                     "containers": [
                         {
@@ -618,11 +637,11 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
                             "name": "volume-walker",
                             "image": inputs.image.clone(),
                             "imagePullPolicy": "IfNotPresent",
-                            "command": ["/opt/cogneva/cogneva"],
+                            "command": [format!("{APP_DIR}/cogneva")],
                             "args": ["volume-walker"],
                             "env": [
-                                {"name": "COGNEVA_DATA_VOLUME_MOUNTS", "value": format!("{claim}={REGISTRY_ROOT}")},
-                                {"name": "COGNEVA_VOLUME_WALKER_PORT", "value": "9100"}
+                                {"name": cog_core::claim_footprint::MOUNTS_ENV, "value": format!("{claim}={REGISTRY_ROOT}")},
+                                {"name": cog_core::claim_footprint::WALKER_PORT_ENV, "value": "9100"}
                             ],
                             "ports": [{"name": "http", "containerPort": 9100}],
                             "volumeMounts": [{"name": "data", "mountPath": REGISTRY_ROOT}]
@@ -636,13 +655,10 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
     let service = json!({
         "apiVersion": "v1",
         "kind": "Service",
-        "metadata": {"name": "cogneva-registry", "namespace": ns, "labels": {
-            "app.kubernetes.io/name": "cogneva-registry",
-            "app.kubernetes.io/component": "cluster-registry",
-        }},
+        "metadata": {"name": REGISTRY, "namespace": ns, "labels": labels(REGISTRY, COMPONENT_REGISTRY)},
         "spec": {
             "type": "NodePort",
-            "selector": {"app.kubernetes.io/name": "cogneva-registry", "app.kubernetes.io/component": "cluster-registry"},
+            "selector": labels(REGISTRY, COMPONENT_REGISTRY),
             "ports": [
                 {"name": "registry", "port": 5000, "targetPort": "registry", "nodePort": WRITER_REGISTRY_NODE_PORT},
                 {"name": "metrics", "port": 9100, "targetPort": "http"}
@@ -650,6 +666,37 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
         }
     });
     vec![pvc, deployment, service]
+}
+
+/// The two input fixtures the per-workload test modules share, defined once: a
+/// copy in each module is a body the duplicate detector reads as two authors.
+#[cfg(test)]
+pub(crate) mod test_fixtures {
+    use super::{Inputs, Profile};
+
+    pub(crate) fn a() -> Inputs {
+        Inputs {
+            namespace: "cogneva".into(),
+            profile: Profile::Multi,
+            ready_servers: 1,
+            image: "localhost:30500/cogneva:test".into(),
+            secrets_create: false,
+            gateway_max_replicas: 1,
+            security_gateway_max_replicas: 2,
+        }
+    }
+
+    pub(crate) fn b() -> Inputs {
+        Inputs {
+            namespace: "delivery-ns".into(),
+            profile: Profile::Multi,
+            ready_servers: 2,
+            image: "localhost:30500/cogneva:rev-42".into(),
+            secrets_create: false,
+            gateway_max_replicas: 2,
+            security_gateway_max_replicas: 2,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -760,7 +807,7 @@ mod tests {
         assert_eq!(exporter["ports"][0]["containerPort"], 9187);
         assert_eq!(
             exporter["readinessProbe"]["httpGet"],
-            json!({"path": "/metrics", "port": "pg-metrics"})
+            json!({"path": METRICS_PATH, "port": "pg-metrics"})
         );
         assert!(
             exporter.get("startupProbe").is_none(),
@@ -978,7 +1025,7 @@ mod tests {
         let docs = render(&i).expect("render");
         let deployment = docs
             .iter()
-            .find(|d| d["kind"] == "Deployment" && d["metadata"]["name"] == "cogneva-registry")
+            .find(|d| d["kind"] == "Deployment" && d["metadata"]["name"] == REGISTRY)
             .expect("no registry deployment");
         let walker = deployment["spec"]["template"]["spec"]["containers"]
             .as_array()
@@ -997,7 +1044,7 @@ mod tests {
         assert!(pvc["spec"].get("storageClassName").is_none());
         let service = docs
             .iter()
-            .find(|d| d["kind"] == "Service" && d["metadata"]["name"] == "cogneva-registry")
+            .find(|d| d["kind"] == "Service" && d["metadata"]["name"] == REGISTRY)
             .expect("no registry service");
         assert!(service["spec"]["ports"]
             .as_array()

@@ -5,6 +5,7 @@
 //! runs ingress-nginx. The host is deliberately absent: the chart's default was
 //! the catch-all route, and a cluster reading does not name a DNS name.
 
+use super::labels;
 use super::{Inputs, Profile};
 use serde_json::{json, Value};
 
@@ -41,10 +42,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
         "metadata": {
             "name": "cogneva",
             "namespace": inputs.namespace,
-            "labels": {
-                "app.kubernetes.io/name": "cogneva",
-                "app.kubernetes.io/component": "gateway"
-            },
+            "labels": labels("cogneva", "gateway"),
             "annotations": annotations
         },
         "spec": {
@@ -74,10 +72,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
         "metadata": {
             "name": MIDDLEWARE_NAME,
             "namespace": inputs.namespace,
-            "labels": {
-                "app.kubernetes.io/name": "cogneva",
-                "app.kubernetes.io/component": "gateway"
-            }
+            "labels": labels("cogneva", "gateway")
         },
         "spec": {
             "headers": {

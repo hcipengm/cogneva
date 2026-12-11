@@ -5,9 +5,10 @@
 //! text, so the claim is an independent discardable singleton (A44's four
 //! conditions), not a `volumeClaimTemplates` shape.
 
+use super::labels;
 use serde_json::{json, Value};
 
-use super::{stateful, Inputs, SITE_LABEL, SITE_SERVER};
+use super::{stateful, Inputs, PLACEMENT_LABEL, SITE_SERVER};
 
 /// The pinned upstream image. A version bump is a code change with a test.
 const MEILISEARCH_IMAGE: &str = "getmeili/meilisearch:v1.10.3";
@@ -31,16 +32,13 @@ const MEILISEARCH_CPU_LIMIT: &str = "1000m";
 const MEILISEARCH_MEMORY_LIMIT: &str = "2Gi";
 
 /// Credentials are referenced, never carried.
-const SECRET_NAME: &str = "cogneva-secrets";
+const SECRET_NAME: &str = cog_core::topology::SECRET_INTERNAL;
 const MEILISEARCH_MASTER_KEY: &str = "meili-master-key";
 
 const MEILISEARCH_CLAIM: &str = "meilisearch-pvc";
 
 pub fn render(inputs: &Inputs) -> Vec<Value> {
-    let labels = json!({
-        "app.kubernetes.io/name": "meilisearch",
-        "app.kubernetes.io/component": "search",
-    });
+    let labels = json!(labels("meilisearch", "search"));
     let probes = stateful::ProbeSet::stateful_http("/health", "http");
     let pvc = json!({
         "apiVersion": "v1",
@@ -70,7 +68,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             "template": {
                 "metadata": {"labels": labels},
                 "spec": {
-                    "nodeSelector": {SITE_LABEL: SITE_SERVER},
+                    "nodeSelector": {PLACEMENT_LABEL: SITE_SERVER},
                     "containers": [{
                         "name": "meilisearch",
                         "image": MEILISEARCH_IMAGE,
@@ -136,23 +134,12 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::test_fixtures;
     use crate::render::Profile;
-
-    fn inputs() -> Inputs {
-        Inputs {
-            namespace: "cogneva".into(),
-            profile: Profile::Multi,
-            ready_servers: 1,
-            image: "localhost:30500/cogneva:test".into(),
-            secrets_create: false,
-            gateway_max_replicas: 1,
-            security_gateway_max_replicas: 2,
-        }
-    }
 
     #[test]
     fn it_renders_the_claim_deployment_and_service() {
-        let docs = render(&inputs());
+        let docs = render(&test_fixtures::a());
         assert_eq!(docs.len(), 3);
         assert_eq!(docs[0]["kind"], "PersistentVolumeClaim");
         assert_eq!(
@@ -166,7 +153,7 @@ mod tests {
 
     #[test]
     fn the_master_key_is_a_reference_not_a_literal() {
-        let docs = render(&inputs());
+        let docs = render(&test_fixtures::a());
         let env = &docs[1]["spec"]["template"]["spec"]["containers"][0]["env"];
         let key = env
             .as_array()
@@ -185,9 +172,9 @@ mod tests {
 
     #[test]
     fn placement_is_the_server_site_and_no_static_identity() {
-        let docs = render(&inputs());
+        let docs = render(&test_fixtures::a());
         let pod = &docs[1]["spec"]["template"]["spec"];
-        assert_eq!(pod["nodeSelector"][SITE_LABEL], SITE_SERVER);
+        assert_eq!(pod["nodeSelector"][PLACEMENT_LABEL], SITE_SERVER);
         let text = serde_json::to_string(&docs).unwrap();
         for forbidden in ["hostPath", "nodeName", "10.126.", "/var/lib/"] {
             assert!(!text.contains(forbidden), "found {forbidden}");

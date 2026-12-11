@@ -56,6 +56,26 @@ const KEY: &str = "\"capabilities\":";
 /// new line.
 const KNOWN: &[(&str, usize, &str)] = &[
     (
+        "crates/cogneva/src/render/agents.rs",
+        3,
+        "three container securityContexts: the kernel capability sets the per-node \
+         readers drop or add. Not the platform's advertised capability promise -- \
+         there are no flags here, only the kernel's own vocabulary (drop ALL, add \
+         DAC_READ_SEARCH for the 0700 image layers)",
+    ),
+    (
+        "crates/cogneva/src/render/crawl4ai.rs",
+        1,
+        "the render pod's securityContext: drop ALL. A Linux capability set, not a \
+         promise about what the process can be asked to do",
+    ),
+    (
+        "crates/cogneva/src/render/web_search.rs",
+        1,
+        "the search pod's securityContext: drop ALL. The same kernel vocabulary as \
+         the other workloads, not the a2a/mcp capability table",
+    ),
+    (
         "crates/cog-gateway/src/a2a.rs",
         2,
         "two server replies, one per version served (the 0.3 card and the 1.0 \

@@ -873,9 +873,14 @@ impl Default for ElasticsearchConfig {
 /// and the deployside reachability gate reads it as such: a key nothing renders
 /// is a knob the deployment cannot turn, and at runtime such a knob is
 /// indistinguishable from one nobody set.
+/// The Loki settings' variable names, declared once: the mapping table and any
+/// renderer that writes the env read these instead of respelling them.
+pub const LOKI_ENABLED_ENV: &str = "COGNEVA_LOKI_ENABLED";
+pub const LOKI_ENDPOINT_ENV: &str = "COGNEVA_LOKI_ENDPOINT";
+
 pub const OBS_ENV: &[(&str, &str)] = &[
-    ("COGNEVA_LOKI_ENABLED", "loki.enabled"),
-    ("COGNEVA_LOKI_ENDPOINT", "loki.endpoint"),
+    (LOKI_ENABLED_ENV, "loki.enabled"),
+    (LOKI_ENDPOINT_ENV, "loki.endpoint"),
     ("COGNEVA_JAEGER_ENABLED", "jaeger.enabled"),
     ("COGNEVA_JAEGER_ENDPOINT", "jaeger.endpoint"),
     ("COGNEVA_CLICKHOUSE_ENABLED", "clickhouse.enabled"),
