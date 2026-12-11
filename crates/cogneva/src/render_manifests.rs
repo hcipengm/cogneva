@@ -20,6 +20,7 @@
 //! 失败一律非零退出并说明是哪一项输入不成立：让一条投递停住，而不是打印半份
 //! 对象让 apply 去做它没打算做的拓扑变更。
 
+use cog_render::export::{render_export, ExportFormat};
 use cog_render::{Inputs, Profile};
 use std::io::Write;
 
@@ -83,12 +84,28 @@ fn arg_value(name: &str) -> Option<String> {
 
 pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let inputs = inputs_from_env().map_err(|message| -> Box<dyn std::error::Error> {
-        Box::new(std::io::Error::new(std::io::ErrorKind::InvalidInput, message))
+        Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            message,
+        ))
     })?;
-    match arg_value("--format").as_deref().unwrap_or("yaml") {
+    let raw = arg_value("--format").unwrap_or_else(|| "yaml".to_string());
+    let format = ExportFormat::parse(&raw).ok_or_else(|| -> Box<dyn std::error::Error> {
+        Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("--format={raw} 不认识（yaml | helm-chart）"),
+        ))
+    })?;
+    let export = render_export(&inputs, format)?;
+    match format {
         // 清单流：交给 `kubectl apply --server-side -f -`。
-        "yaml" => {
-            let stream = cog_render::render_yaml(&inputs)?;
+        ExportFormat::Yaml => {
+            let stream = export
+                .files()
+                .into_iter()
+                .next()
+                .map(|f| f.contents)
+                .unwrap_or_default();
             // stdout 是一条管道：一次写完整份流，不按行 flush，免得下游 apply 读到半份。
             let mut out = std::io::stdout().lock();
             out.write_all(stream.as_bytes())?;
@@ -96,7 +113,7 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         // 导出面：标准 chart 目录，供交付引擎消费。生成物不落仓，落点由 --out 指定。
-        "helm-chart" => {
+        ExportFormat::HelmChart => {
             let dir = arg_value("--out").ok_or_else(|| -> Box<dyn std::error::Error> {
                 Box::new(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
@@ -107,19 +124,15 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
             if root.exists() {
                 std::fs::remove_dir_all(root)?;
             }
-            for (path, body) in cog_render::export_helm_chart(&inputs)? {
-                let target = root.join(&path);
+            for file in export.files() {
+                let target = root.join(&file.path);
                 if let Some(parent) = target.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
-                std::fs::write(&target, body)?;
+                std::fs::write(&target, file.contents)?;
             }
             println!("{dir}");
             Ok(())
         }
-        other => Err(Box::new(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("--format={other} 不认识（yaml | helm-chart）"),
-        ))),
     }
 }
