@@ -216,16 +216,22 @@ esac
 # approval window is a count too, in its own unit -- a float-form window would
 # fall back to the default and every plan would look stale (or never stale).
 render --set hostDocuments.scopes.alice=/srv/alice/Documents > "${work}/scopes.yaml"
+# 变量缺席是现在的形态：审批窗口用代码默认常量，清单不再声明它。写了的
+# 那个必须是十进制整数（float 形态会被静默读成默认值，看起来设了其实没设）。
 got="$(env_value "${work}/scopes.yaml" cogneva-sandbox-executor sandbox-executor HOST_DOCS_APPROVAL_TTL_SECS)"
-case "${got}" in
-  ''|*[!0-9]*) fail "HOST_DOCS_APPROVAL_TTL_SECS reads '${got}'; it must be a decimal integer second count" ;;
-esac
+if [ -n "${got}" ]; then
+  case "${got}" in
+    *[!0-9]*) fail "HOST_DOCS_APPROVAL_TTL_SECS reads '${got}'; it must be a decimal integer second count" ;;
+  esac
+fi
 for bound_env in HOST_DOCS_ASSIST_BODY_BYTES HOST_DOCS_ASSIST_MAX_CANDIDATES \
   HOST_DOCS_ASSIST_AUDIT_BUDGET_BYTES; do
   got="$(env_value "${work}/scopes.yaml" cogneva-sandbox-executor sandbox-executor "${bound_env}")"
-  case "${got}" in
-    ''|*[!0-9]*) fail "${bound_env} reads '${got}'; it must be a decimal integer count" ;;
-  esac
+  if [ -n "${got}" ]; then
+    case "${got}" in
+      *[!0-9]*) fail "${bound_env} reads '${got}'; it must be a decimal integer count" ;;
+    esac
+  fi
 done
 # The classification table is a deployment value with a code default, so the default
 # render must **not** carry one: a copy of the built-in table here is a second thing to

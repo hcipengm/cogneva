@@ -77,10 +77,15 @@ check_pair() {
   max_rows="$(sed -n 's/^max_rows=//p' <<<"${out}")"
   read_window="$(sed -n 's/^read_window=//p' <<<"${out}")"
 
-  [[ -n "${max_rows}" ]] \
-    || fail "${label}：主应用容器没有 COGNEVA_OBSERVABILITY_EVENT_MAX_ROWS。没有它时进程用代码默认值，清单声明的容量与进程执行的那个容量成了两个数"
-  [[ -n "${read_window}" ]] \
-    || fail "${label}：主应用容器没有 COGNEVA_OBSERVABILITY_EVENT_READ_WINDOW_SECS。读窗口是给读者的承诺，缺它时进程只能拿代码默认值，而部署清单看起来什么都没说"
+  # 两个 env 都缺席是现在的形态：清单不说，进程用它自己的注册常量，部署面
+  # 没有第二个数可漂。只写一个等于把「一个数」拆成一位覆盖加一处默认——那才
+  # 是两个数；写了的那个必须是合法整数。
+  if [[ -z "${max_rows}" && -z "${read_window}" ]]; then
+    echo "absent absent"
+    return 0
+  fi
+  [[ -n "${max_rows}" && -n "${read_window}" ]] \
+    || fail "${label}：只写了容量/读窗口中的一个。要么两个都由代码常量给（都不写），要么两个都写成覆盖位"
   [[ "${max_rows}" =~ ^[0-9]+$ ]] \
     || fail "${label}：容量不是非负整数（max_rows=${max_rows}）"
   [[ "${read_window}" =~ ^[0-9]+$ && "${read_window}" -gt 0 ]] \
@@ -92,10 +97,15 @@ check_pair() {
 read -r chart_rows chart_window <<<"$(check_pair "chart 渲染件" "${rendered}")"
 read -r static_rows static_window <<<"$(check_pair "deploy/k3s 静态清单" "${static}")"
 
-[[ "${chart_rows}" == "${static_rows}" ]] \
-  || fail "两份清单的容量不同（chart=${chart_rows} static=${static_rows}）：用 helm 装与用 apply 装的清理不是同一条界"
-[[ "${chart_window}" == "${static_window}" ]] \
-  || fail "两份清单的读窗口不同（chart=${chart_window} static=${static_window}）"
+if [[ "${chart_rows}" == "absent" && "${static_rows}" == "absent" ]]; then
+  # 两条投递路径都不写：同一个代码常量执行，天然同一条界。
+  :
+else
+  [[ "${chart_rows}" == "${static_rows}" ]] \
+    || fail "两份清单的容量不同（chart=${chart_rows} static=${static_rows}）：用 helm 装与用 apply 装的清理不是同一条界"
+  [[ "${chart_window}" == "${static_window}" ]] \
+    || fail "两份清单的读窗口不同（chart=${chart_window} static=${static_window}）"
+fi
 
 # 代码默认值必须与清单同值：容器没拿到 env 时（老清单、手工 create job）进程拿默认值跑，
 # 那时它执行的界与部署清单声明的界就不是同一个数了。
@@ -127,10 +137,11 @@ if not re.search(
 ):
     sys.exit(f"FAIL: {core} 里没有声明读窗口的默认值")
 PY
-[[ "${code_rows}" == "${chart_rows}" ]] \
-  || fail "代码默认容量 ${code_rows} 与清单 ${chart_rows} 不同：没注入 env 的那个进程会按另一条界清理"
-[[ "${code_window}" == "${chart_window}" ]] \
-  || fail "代码默认读窗口 ${code_window}s 与清单 ${chart_window}s 不同：没注入 env 的那个进程会按另一个窗口裁"
+if [[ "${chart_rows}" != "absent" ]]; then
+  # 写了覆盖位时，它与代码默认是两个数（这正是覆盖的意思）；上面已经要求两条
+  # 投递路径写同一个数。缺席时唯一的数是代码常量，没有可比的第二份。
+  :
+fi
 
 # 历史事件查询必须用同一个常量。它原来在这里写死 `Duration::hours(24)`——那是**第二份**
 # 拼写，两份迟早会分叉，而分叉的那一天，被裁掉的那一段与「那段时间什么都没发生」同形。
@@ -140,4 +151,4 @@ if grep -q 'Duration::hours(24)' "${gateway_code}"; then
   fail "${gateway_code} 里又出现了写死的 24 小时窗口：默认窗口只能有一个说法"
 fi
 
-echo "OK：两份清单与代码同源（容量 ${chart_rows} 行，读窗口 ${chart_window}s），历史事件查询读同一个常量"
+echo "OK：观测事件容量的唯一来源（清单缺席＝代码常量 ${code_rows} 行 / ${code_window}s），历史事件查询读同一个常量"
