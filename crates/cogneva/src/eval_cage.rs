@@ -174,9 +174,10 @@ mod tests {
     impl SandboxBackend for Scripted {
         async fn execute(&self, req: &SandboxRequest) -> SFResult<SandboxResult> {
             self.seen.lock().expect("seen").push(req.payload.clone());
-            let mut r = SandboxResult::default();
-            r.stdout = "ok".into();
-            Ok(r)
+            Ok(SandboxResult {
+                stdout: "ok".into(),
+                ..SandboxResult::default()
+            })
         }
 
         async fn precompile(&self, _bytes: &[u8]) -> SFResult<String> {
