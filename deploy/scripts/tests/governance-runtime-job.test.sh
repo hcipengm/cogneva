@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: ci
+# deps: pyyaml,helm
 # principle: feedback_a_test_that_asserts_there_is_still_room_is_pinned_to_its_neighbours
 # Deterministic gate for the headroom reading in check-governance-consistency.sh.
 #

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: ci
+# deps: promtool
 # 评测臂两条判词的 promtool 夹具**自己**能不能红。
 #
 # 为什么要有这一层：上面那份单测判的是「规则会不会响」，而它自己也可能是一枚橡皮图章
