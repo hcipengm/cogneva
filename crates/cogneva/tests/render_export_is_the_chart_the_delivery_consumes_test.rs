@@ -100,7 +100,11 @@ fn the_exported_chart_follows_the_reading_and_carries_no_secret() {
     );
 
     let two = documents(&manifest);
-    assert_eq!(two.len(), 28, "the multi profile renders 28 objects");
+    assert!(
+        two.len() >= 28,
+        "the multi profile must carry at least the 28-object baseline; \
+         the carrier grows as workloads port"
+    );
     assert_eq!(replicas(&two, "nats-cluster"), 2);
     assert_eq!(replicas(&two, "qdrant-cluster"), 2);
     for name in ["nats-cluster", "qdrant-cluster"] {
