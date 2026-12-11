@@ -165,8 +165,6 @@ spec:
               value: cogneva
             # 数据库卷的声明大小，与 chart 的 backends.postgres.storage 同源：保留回路
             # 的容量一侧，每张表按实测每行/每日字节从自己那份卷里算目标。
-            - name: COGNEVA_DATABASE_STORAGE_BYTES
-              value: "10Gi"
             # 观测事件日志的容量与读窗口，与 chart 的 observability.eventLog 同源。
             # 容量是清理目标，读窗口是清理不许越过的线；窗口自己就超过容量时清理停手
             # 并把 cogneva_observability_events_over_capacity 置 1。置 0 = 不清理。

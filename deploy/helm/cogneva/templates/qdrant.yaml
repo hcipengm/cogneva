@@ -14,11 +14,11 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
+  {{- with .Values.backends.qdrant.storage }}
   resources:
     requests:
-      {{- with .Values.backends.qdrant.storage }}
       storage: {{ . }}
-      {{- end }}
+  {{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment

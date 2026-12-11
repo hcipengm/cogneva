@@ -61,6 +61,11 @@ spec:
         cpu: {{ $l.minCpu | quote }}
         memory: {{ $l.minMemory | quote }}
     - type: PersistentVolumeClaim
+      # 模板不再写 requests.storage：创建时准入把这张默认值填上去，卷容量回路
+      # 再把声明往实测抬。默认值就是回路的量化格（min 同值）；没有它，PVC 带着
+      # 空声明创建，回路读不到起点——它只抬已有声明，不造声明。
+      default:
+        storage: {{ $l.pvcMinStorage | quote }}
       max:
         storage: {{ $l.pvcMaxStorage | quote }}
       min:
