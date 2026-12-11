@@ -17,14 +17,16 @@
 //!
 //! Ported so far: the stateful pair whose shape A44 fixes (NATS/Qdrant as
 //! StatefulSets with `volumeClaimTemplates` on the cluster's default
-//! local-path StorageClass, replicas `min(HA_TARGET, ready_servers)`). The
-//! remaining workloads move here workload by workload; the chart files are
-//! read-only until their port lands and are deleted as it completes.
+//! local-path StorageClass, replicas `min(HA_TARGET, ready_servers)`), the
+//! request face's autoscaler, the writer registry, and the three per-node
+//! readers. The remaining workloads move here workload by workload; the chart
+//! files are read-only until their port lands and are deleted as it completes.
 
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fmt;
 
+pub mod agents;
 pub mod export;
 pub mod ingress;
 pub mod redis;
@@ -491,6 +493,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.push(gateway_hpa(inputs));
     out.extend(web_search::render(inputs));
     out.extend(ingress::render(inputs));
+    out.extend(agents::render(inputs));
     Ok(out)
 }
 
