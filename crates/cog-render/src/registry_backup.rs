@@ -27,6 +27,9 @@ const BACKUP_TIME_ZONE: &str = "Etc/UTC";
 // cap: fixed — the same missed-schedule window as the package backup: a late
 // run is still the same nightly archive, and the controller records a miss
 // after this.
+// wall: waits for the scheduler to start the Job within the window; past it
+// Kubernetes records a missed start and the next nightly run is a new Job; the
+// upload can start over because a partial object is aborted, never finished.
 const STARTING_DEADLINE_SECONDS: u32 = 1800;
 // cap: fixed — two successful runs are enough to compare last night with the
 // night before; failures keep three so a repeat cause remains visible.
@@ -34,8 +37,8 @@ const SUCCESSFUL_JOBS_HISTORY: u32 = 2;
 // cap: fixed — one more failed run than successful ones: a repeat failure and
 // the last success beside it are the pair a reader compares.
 const FAILED_JOBS_HISTORY: u32 = 3;
-// cap: fixed — one retry: the next schedule is the real retry; a retry string
-// would only hit the same failed upload.
+// cap: bound — the next nightly schedule is the real retry; a retry count above
+// one would only repeat the same failed upload before that schedule.
 const BACKOFF_LIMIT: u32 = 1;
 
 // cap: bound — the archive is streaming; the request floor only has to schedule

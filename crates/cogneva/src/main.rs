@@ -275,6 +275,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // CronJob 在进化 Pod 的节点上挂不到它；这一条在 writer 本节点的 Job 里
         // 把整棵 content-addressed store 流式写进同一节点的对象存储。
         Command::RegistryBackup => cogneva::registry_backup::run_from_env().await,
+        // 备份包按 manifest 核摘要、字节数与文件数后解到空目录；路径穿越与
+        // 非普通文件在落盘前拒绝，供 A37 的恢复演练使用。
+        Command::RegistryRestore => cogneva::registry_restore::run_from_env().await,
         Command::Restore => cogneva::backup::run_restore_from_env().await,
         // 恢复演练：把最新一个包装进一个跑完迁移的空库，逐表对数、把账行与源库
         // 逐格比，然后删库。跑在独立的 CronJob 里，所以源库哪怕连不上也不影响
