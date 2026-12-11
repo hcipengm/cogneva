@@ -6,18 +6,30 @@
 //! the namespace and the revision image; the ports, paths, probe timings and
 //! resource seeds are named conventions in this module.
 
+use super::labels;
 use super::Inputs;
 use serde_json::{json, Value};
 
-const BINARY: &str = "/opt/cogneva/cogneva";
+use cog_core::env::NODE_NAME;
+use cog_core::paths::APP_DIR;
+use cog_core::topology::CLUSTER_DOMAIN;
+use cog_observability::claim_store as claim_env;
+use cog_observability::host_ledger as host_ledger_env;
+use cog_observability::image_store as image_env;
+
+fn binary() -> String {
+    format!("{APP_DIR}/cogneva")
+}
+fn loki_endpoint() -> String {
+    format!("http://loki.monitoring.{CLUSTER_DOMAIN}:3100")
+}
 // cap: fixed — the claim-store scrape port the Service endpoint and the scraper both name.
 const AGENT_PORT: u16 = 9100;
 const TIMEZONE: &str = "Asia/Shanghai";
-const LOKI_ENDPOINT: &str = "http://loki.monitoring.svc.cluster.local:3100";
 
 const HOST_CGROUP_PATH: &str = "/sys/fs/cgroup";
 const HOST_CGROUP_MOUNT: &str = "/host/cgroup";
-const PROCESS_CENSUS_MOUNT: &str = "/hostcgroup";
+const PROCESS_CENSUS_MOUNT: &str = crate::process_census::DEFAULT_ROOT;
 
 const CLAIM_STORAGE_ROOT: &str = "/var/lib/rancher/k3s/storage";
 const CLAIM_STORAGE_MOUNT: &str = "/host/storage";
@@ -82,18 +94,18 @@ fn claim_store_container(inputs: &Inputs) -> Value {
         "name": "claim-store",
         "image": inputs.image,
         "imagePullPolicy": "Always",
-        "command": [BINARY],
+        "command": [binary()],
         "args": ["claim-store"],
         "env": [
             env("TZ", TIMEZONE),
-            env("COGNEVA_LOKI_ENABLED", "true"),
-            env("COGNEVA_LOKI_ENDPOINT", LOKI_ENDPOINT),
-            env("COGNEVA_CLAIM_STORE_PORT", AGENT_PORT.to_string()),
-            env("COGNEVA_CLAIM_STORE_ROOT", CLAIM_STORAGE_MOUNT),
-            env("COGNEVA_CLAIM_SCAN_INTERVAL_SECS", CLAIM_SCAN_INTERVAL_SECS.to_string()),
-            env("COGNEVA_IMAGE_STORE_ROOTS", format!("containerd={CONTAINERD_MOUNT},podman={PODMAN_MOUNT},buildah={BUILDAH_MOUNT}")),
-            env("COGNEVA_IMAGE_SCAN_INTERVAL_SECS", IMAGE_SCAN_INTERVAL_SECS.to_string()),
-            field_env("COGNEVA_NODE_NAME", "spec.nodeName")
+            env(cog_observability::config::LOKI_ENABLED_ENV, "true"),
+            env(cog_observability::config::LOKI_ENDPOINT_ENV, loki_endpoint()),
+            env(crate::claim_store::PORT_ENV, AGENT_PORT.to_string()),
+            env(claim_env::ROOT_ENV, CLAIM_STORAGE_MOUNT),
+            env(claim_env::INTERVAL_ENV, CLAIM_SCAN_INTERVAL_SECS.to_string()),
+            env(image_env::ROOTS_ENV, format!("containerd={CONTAINERD_MOUNT},podman={PODMAN_MOUNT},buildah={BUILDAH_MOUNT}")),
+            env(image_env::INTERVAL_ENV, IMAGE_SCAN_INTERVAL_SECS.to_string()),
+            field_env(NODE_NAME, "spec.nodeName")
         ],
         "ports": [port("http", AGENT_PORT)],
         "startupProbe": http_probe("/health/live", 120),
@@ -162,15 +174,15 @@ fn host_ledger_container(inputs: &Inputs) -> Value {
         "name": "host-ledger",
         "image": inputs.image,
         "imagePullPolicy": "Always",
-        "command": [BINARY],
+        "command": [binary()],
         "args": ["host-ledger"],
         "env": [
             env("TZ", TIMEZONE),
-            env("COGNEVA_LOKI_ENABLED", "true"),
-            env("COGNEVA_LOKI_ENDPOINT", LOKI_ENDPOINT),
-            env("COGNEVA_HOST_LEDGER_PORT", AGENT_PORT.to_string()),
-            env("COGNEVA_HOST_CGROUP_ROOT", HOST_CGROUP_MOUNT),
-            field_env("COGNEVA_NODE_NAME", "spec.nodeName")
+            env(cog_observability::config::LOKI_ENABLED_ENV, "true"),
+            env(cog_observability::config::LOKI_ENDPOINT_ENV, loki_endpoint()),
+            env(crate::host_ledger::PORT_ENV, AGENT_PORT.to_string()),
+            env(host_ledger_env::ROOT_ENV, HOST_CGROUP_MOUNT),
+            field_env(NODE_NAME, "spec.nodeName")
         ],
         "ports": [port("http", AGENT_PORT)],
         "startupProbe": http_probe("/health/live", 60),
@@ -229,14 +241,14 @@ fn process_census_container(inputs: &Inputs) -> Value {
         "name": "process-census",
         "image": inputs.image,
         "imagePullPolicy": "Always",
-        "command": [BINARY],
+        "command": [binary()],
         "args": ["process-census"],
         "env": [
             env("TZ", TIMEZONE),
-            env("COGNEVA_LOKI_ENABLED", "true"),
-            env("COGNEVA_LOKI_ENDPOINT", LOKI_ENDPOINT),
-            env("COGNEVA_PROCESS_CENSUS_ROOT", PROCESS_CENSUS_MOUNT),
-            field_env("COGNEVA_NODE_NAME", "spec.nodeName")
+            env(cog_observability::config::LOKI_ENABLED_ENV, "true"),
+            env(cog_observability::config::LOKI_ENDPOINT_ENV, loki_endpoint()),
+            env(crate::process_census::ROOT_ENV, PROCESS_CENSUS_MOUNT),
+            field_env(NODE_NAME, "spec.nodeName")
         ],
         "resources": {
             "requests": {"cpu": "10m", "memory": "32Mi"},
@@ -252,26 +264,19 @@ fn process_census_container(inputs: &Inputs) -> Value {
 }
 
 fn object_labels(component: &str) -> Value {
-    json!({
-        "app.kubernetes.io/name": "cogneva",
-        "app.kubernetes.io/component": component,
-        "app.kubernetes.io/managed-by": "cogneva-render"
-    })
+    json!(labels("cogneva", component))
 }
 
 fn selector_labels(component: &str) -> Value {
-    json!({
-        "app.kubernetes.io/name": "cogneva",
-        "app.kubernetes.io/component": component
-    })
+    json!(labels("cogneva", component))
 }
 
 fn pod_labels(component: &str) -> Value {
-    json!({
-        "app.kubernetes.io/name": "cogneva",
-        "app.kubernetes.io/component": component,
-        "cogneva.io/logs": "self"
-    })
+    let mut m = labels("cogneva", component);
+    if let Value::Object(ref mut o) = m {
+        o.insert("cogneva.io/logs".into(), json!("self"));
+    }
+    m
 }
 
 fn env(name: &str, value: impl Into<String>) -> Value {

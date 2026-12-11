@@ -7,7 +7,8 @@
 //! `checksum/config` annotation is the same fingerprint the chart used, so a
 //! settings change rolls the pod.
 
-use super::{Inputs, SITE_LABEL, SITE_SERVER};
+use super::labels;
+use super::{Inputs, PLACEMENT_LABEL, SITE_SERVER};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -109,10 +110,7 @@ fn probe(path: &str, period: u32, timeout: u32, failures: u32) -> Value {
 }
 
 pub fn render(inputs: &Inputs) -> Vec<Value> {
-    let labels = json!({
-        "app.kubernetes.io/name": "searxng",
-        "app.kubernetes.io/component": "search"
-    });
+    let labels = json!(labels("searxng", "search"));
     let config_map = json!({
         "apiVersion": "v1",
         "kind": "ConfigMap",
@@ -139,7 +137,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
                     "labels": labels
                 },
                 "spec": {
-                    "nodeSelector": {SITE_LABEL: SITE_SERVER},
+                    "nodeSelector": {PLACEMENT_LABEL: SITE_SERVER},
                     "automountServiceAccountToken": false,
                     "securityContext": {
                         "runAsUser": SEARXNG_UID,
@@ -195,23 +193,12 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::test_fixtures;
     use crate::render::Profile;
-
-    fn inputs() -> Inputs {
-        Inputs {
-            namespace: "delivery-ns".into(),
-            profile: Profile::Multi,
-            ready_servers: 2,
-            image: "localhost:30500/cogneva:rev-42".into(),
-            secrets_create: false,
-            gateway_max_replicas: 2,
-            security_gateway_max_replicas: 2,
-        }
-    }
 
     #[test]
     fn searxng_keeps_its_identity_probes_and_config_fingerprint() {
-        let docs = render(&inputs());
+        let docs = render(&test_fixtures::b());
         let kinds: Vec<_> = docs.iter().map(|d| d["kind"].as_str().unwrap()).collect();
         assert_eq!(kinds, ["ConfigMap", "Deployment", "Service"]);
 
@@ -231,7 +218,7 @@ mod tests {
         );
         assert_eq!(checksum().len(), 64);
         let pod = &deployment["spec"]["template"]["spec"];
-        assert_eq!(pod["nodeSelector"][SITE_LABEL], SITE_SERVER);
+        assert_eq!(pod["nodeSelector"][PLACEMENT_LABEL], SITE_SERVER);
         assert_eq!(pod["automountServiceAccountToken"], false);
         assert_eq!(pod["securityContext"]["runAsUser"], SEARXNG_UID);
         assert_eq!(pod["securityContext"]["runAsNonRoot"], true);

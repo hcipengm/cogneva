@@ -7,13 +7,14 @@
 
 use super::stateful;
 use super::Inputs;
+use cog_core::paths::APP_DIR;
 
 const REDIS_IMAGE: &str = "redis:7-alpine";
 // cap: fixed — the redis protocol port the Service and DSNs name.
 const REDIS_PORT: u16 = 6379;
 const REDIS_STORAGE: &str = "5Gi";
 const REDIS_PASSWORD_KEY: &str = "redis-password";
-const SECRET_NAME: &str = "cogneva-secrets";
+const SECRET_NAME: &str = cog_core::topology::SECRET_INTERNAL;
 const AOF_REPORT_VOLUME: &str = "aof-report";
 const AOF_REPORT_PATH: &str = "/report";
 // cap: fixed — the exporter sidecar port beside the store.
@@ -40,19 +41,22 @@ limits: { cpu: 500m, memory: 64Mi }
 /// The one-shot AOF repair. The probe before the subcommand is deliberate: an
 /// image predating `repair-aof` must stand aside with a warning instead of
 /// holding the pod in Init.
-const AOF_REPAIR: &str = r#"report=/report/aof-repair.prom
-if ! /opt/cogneva/cogneva --help 2>&1 | grep -q 'repair-aof'; then
+const AOF_REPAIR_TEMPLATE: &str = r#"report=/report/aof-repair.prom
+if ! __COGNEVA_BIN__ --help 2>&1 | grep -q 'repair-aof'; then
   printf '%s 0\n' cogneva_aof_repair_verdict_published > "$report"
   echo "aof-repair: level=warn this image predates the repair-aof command; nothing was inspected"
   exit 0
 fi
-/opt/cogneva/cogneva repair-aof /data/appendonlydir --metrics-file "$report"
+__COGNEVA_BIN__ repair-aof /data/appendonlydir --metrics-file "$report"
 rc=$?
 if [ ! -s "$report" ]; then
   printf '%s 0\n' cogneva_aof_repair_verdict_published > "$report"
   echo "aof-repair: level=warn no verdict was published (rc=$rc); the AOF findings are unobservable"
 fi
 exit $rc"#;
+fn aof_repair() -> String {
+    AOF_REPAIR_TEMPLATE.replace("__COGNEVA_BIN__", &format!("{APP_DIR}/cogneva"))
+}
 
 /// The INFO poller and the WAL census. It writes the textfile the exporter
 /// serves; the cadence travels with the reading so staleness is measurable.
@@ -96,19 +100,14 @@ while true; do
     keys=${keys%%,*}
     {
       printf '%s %s\n' "cogneva_redis_memory_used_bytes" "$(value used_memory)"
-      printf '%s %s\n' "cogneva_redis_memory_peak_bytes" "$(value used_memory_peak)"
-      printf '%s %s\n' "cogneva_redis_memory_max_bytes" "$(value maxmemory)"
       printf '%s %s\n' "cogneva_redis_connected_clients" "$(value connected_clients)"
       printf '%s %s\n' "cogneva_redis_maxclients" "$(value maxclients)"
-      printf '%s{db="db0"} %s\n' "cogneva_redis_db_keys" "${keys:-0}"
       printf '%s %s\n' "cogneva_redis_info_interval_seconds" "$interval"
       printf '%s %s\n' "cogneva_redis_info_updated_timestamp_seconds" "$now"
       printf '%s %s\n' "cogneva_redis_wal_scan_interval_seconds" "$wal_interval"
       wal_keys=$(line "$walprops" 1)
       wal_max=$(line "$walprops" 2)
       wal_at=$(line "$walprops" 3)
-      [ -n "$wal_keys" ] && printf '%s %s\n' "cogneva_redis_wal_keys" "$wal_keys"
-      [ -n "$wal_max" ] && printf '%s %s\n' "cogneva_redis_wal_max_length" "$wal_max"
       [ -n "$wal_at" ] && printf '%s %s\n' "cogneva_redis_wal_scan_timestamp_seconds" "$wal_at"
     } > "$report.tmp" && mv "$report.tmp" "$report"
   fi
@@ -187,7 +186,7 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
         init_containers: vec![stateful::SidecarSpec {
             name: "aof-repair".into(),
             image: inputs.image.clone(),
-            command: vec!["sh".into(), "-c".into(), AOF_REPAIR.into()],
+            command: vec!["sh".into(), "-c".into(), aof_repair().into()],
             args: Vec::new(),
             env: Vec::new(),
             ports: Vec::new(),
@@ -259,23 +258,12 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::test_fixtures;
     use crate::render::Profile;
-
-    fn inputs() -> Inputs {
-        Inputs {
-            namespace: "delivery-ns".into(),
-            profile: Profile::Multi,
-            ready_servers: 2,
-            image: "localhost:30500/cogneva:rev-42".into(),
-            secrets_create: false,
-            gateway_max_replicas: 2,
-            security_gateway_max_replicas: 2,
-        }
-    }
 
     #[test]
     fn redis_is_one_member_with_the_repair_and_both_readers() {
-        let spec = backend(&inputs());
+        let spec = backend(&test_fixtures::b());
         assert_eq!(spec.replicas, Some(1));
         assert_eq!(spec.storage, REDIS_STORAGE);
         assert_eq!(spec.init_containers.len(), 1);

@@ -403,7 +403,10 @@ fn stateful_set(
                                     "labelSelector",
                                     mapping(vec![(
                                         "matchLabels",
-                                        mapping(vec![("app.kubernetes.io/name", s(&backend.name))]),
+                                        mapping(vec![(
+                                            cog_core::topology::LABEL_NAME,
+                                            s(&backend.name),
+                                        )]),
                                     )]),
                                 ),
                                 ("topologyKey", s("kubernetes.io/hostname")),
@@ -714,8 +717,8 @@ fn metadata(input: &StatefulRenderInput, backend: &BackendSpec, labels: Value) -
 
 fn labels(backend: &BackendSpec) -> Value {
     mapping(vec![
-        ("app.kubernetes.io/name", s(&backend.name)),
-        ("app.kubernetes.io/component", s(&backend.component)),
+        (cog_core::topology::LABEL_NAME, s(&backend.name)),
+        (cog_core::topology::LABEL_COMPONENT, s(&backend.component)),
     ])
 }
 

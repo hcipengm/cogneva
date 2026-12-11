@@ -69,26 +69,6 @@ const CHART_CONFIG: &str = "deploy/helm/cogneva/files/cogneva.json";
 /// can never fire.
 const PRODUCED: &[(&str, &str)] = &[
     (
-        "cogneva_redis_db_keys",
-        "deploy/helm/cogneva/templates/redis.yaml",
-    ),
-    (
-        "cogneva_redis_memory_max_bytes",
-        "deploy/helm/cogneva/templates/redis.yaml",
-    ),
-    (
-        "cogneva_redis_memory_peak_bytes",
-        "deploy/helm/cogneva/templates/redis.yaml",
-    ),
-    (
-        "cogneva_redis_wal_keys",
-        "deploy/helm/cogneva/templates/redis.yaml",
-    ),
-    (
-        "cogneva_redis_wal_max_length",
-        "deploy/helm/cogneva/templates/redis.yaml",
-    ),
-    (
         "cogneva_boot_rss_bytes",
         "crates/cog-observability/src/boot_footprint.rs",
     ),

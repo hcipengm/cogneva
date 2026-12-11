@@ -53,8 +53,7 @@ fn inputs_from_env() -> Result<Inputs, String> {
         return Err("COGNEVA_IMAGE 为空".into());
     }
     Ok(Inputs {
-        namespace: std::env::var("COGNEVA_NAMESPACE")
-            .unwrap_or_else(|_| cog_core::topology::namespace()),
+        namespace: cog_core::topology::namespace(),
         profile: profile_from_env()?,
         ready_servers: number_from_env("COGNEVA_READY_SERVERS", 0)?,
         image,
