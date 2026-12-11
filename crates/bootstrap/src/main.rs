@@ -770,17 +770,34 @@ fn join_agent_unit(cn_mirror: bool) -> String {
 /// would try to add that server to itself as an agent. The candidate side is
 /// the intended caller, and the join it starts remains the same idempotent
 /// path (same discovery ladder and same admitter token).
+/// 引导器落地的两个路径。生产是固定的 /etc 与 /usr/local/bin；单测把落点指到
+/// 临时目录（环境变量只在测试里出现），于是"写单元、调 systemctl"这条路径能在
+/// 不需要 root 的机器上整段跑一遍。
+fn join_agent_unit_path() -> PathBuf {
+    std::env::var("COGNEVA_JOIN_AGENT_UNIT_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(JOIN_AGENT_UNIT_PATH))
+}
+
+fn bootstrap_bin_path() -> PathBuf {
+    std::env::var("COGNEVA_BOOTSTRAP_BIN_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(ADMITTER_BIN_PATH))
+}
+
 async fn install_join_agent_unit() -> Result<()> {
     if unit_active("k3s").await {
         bail!("这台机器已运行 K3s server；join-agent 只装在候选 agent 节点上");
     }
     let exe = std::env::current_exe().context("读不到引导器自身路径")?;
-    if exe.as_path() != Path::new(ADMITTER_BIN_PATH) {
-        std::fs::copy(&exe, ADMITTER_BIN_PATH)
-            .with_context(|| format!("复制引导器到 {ADMITTER_BIN_PATH} 失败"))?;
+    let bin = bootstrap_bin_path();
+    if exe.as_path() != bin.as_path() {
+        std::fs::copy(&exe, &bin)
+            .with_context(|| format!("复制引导器到 {} 失败", bin.display()))?;
     }
-    std::fs::write(JOIN_AGENT_UNIT_PATH, join_agent_unit(cn_mirror()))
-        .with_context(|| format!("写 {JOIN_AGENT_UNIT_PATH} 失败"))?;
+    let unit_path = join_agent_unit_path();
+    std::fs::write(&unit_path, join_agent_unit(cn_mirror()))
+        .with_context(|| format!("写 {} 失败", unit_path.display()))?;
     run("systemctl", &["daemon-reload"]).await?;
     run("systemctl", &["enable", "cogneva-join-agent.service"]).await?;
     run("systemctl", &["restart", "cogneva-join-agent.service"]).await?;
@@ -6453,6 +6470,57 @@ mod ingress_preflight_tests {
             body.contains("cluster.readyServers") && body.contains("probe_ready_servers().await"),
             "helm 投递没有把实测的 ready server 数送进渲染"
         );
+    }
+
+    /// 进程级 harness：把单元落点与二进制落点指到临时目录，`systemctl` 用桩
+    /// 记下每一次调用。判的是整段安装路径真的写下了单元、真的让 systemd 启用并
+    /// 重启了它——不碰 /etc，也不需要 root。
+    #[tokio::test]
+    async fn installing_the_join_agent_writes_the_unit_and_starts_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("cogneva-a13-{}", std::process::id()));
+        let bin_dir = root.join("bin");
+        let sys_dir = root.join("systemd");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&sys_dir).unwrap();
+        let log = root.join("systemctl.log");
+        let stub = bin_dir.join("systemctl");
+        std::fs::write(
+            &stub,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\ncase \"$*\" in \"is-active k3s\") exit 1 ;; esac\nexit 0\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let unit_path = sys_dir.join("cogneva-join-agent.service");
+        let bin_path = root.join("cogneva-bootstrap");
+        std::env::set_var("COGNEVA_JOIN_AGENT_UNIT_PATH", &unit_path);
+        std::env::set_var("COGNEVA_BOOTSTRAP_BIN_PATH", &bin_path);
+        let old_path = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
+
+        let result = install_join_agent_unit().await;
+
+        std::env::set_var("PATH", old_path);
+        std::env::remove_var("COGNEVA_JOIN_AGENT_UNIT_PATH");
+        std::env::remove_var("COGNEVA_BOOTSTRAP_BIN_PATH");
+        result.expect("install");
+
+        let unit = std::fs::read_to_string(&unit_path).expect("unit written");
+        assert!(unit.contains("Restart=on-failure"), "{unit}");
+        assert!(unit.contains("ExecStart=/usr/local/bin/cogneva-bootstrap join"), "{unit}");
+        let calls = std::fs::read_to_string(&log).expect("systemctl stub log");
+        for expected in [
+            "daemon-reload",
+            "enable cogneva-join-agent.service",
+            "restart cogneva-join-agent.service",
+        ] {
+            assert!(calls.contains(expected), "systemctl {expected} missing: {calls}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The node-side unit is the join trigger itself: it must restart on
