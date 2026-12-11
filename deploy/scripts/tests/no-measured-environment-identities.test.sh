@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# lane: self-hosted
+# lane-status: pending-executor
+# deps: cluster
+# The identity rule is measured, not a naming-scheme deny list: read the real
+# node names, addresses and site labels from the cluster, read the overlay peer
+# names/addresses, then fail if any of them appears in the tracked tree. If the
+# cluster cannot be read, this is "not judged" (exit 2), never green.
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 2
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+nodes="${COGNEVA_NODES_JSON:-}"
+if [ -z "$nodes" ]; then
+    command -v kubectl >/dev/null 2>&1 || { echo "measured identities: no kubectl; not judged" >&2; exit 2; }
+    kubectl get nodes -o json >"$tmp/nodes.json" 2>/dev/null || { echo "measured identities: kubectl get nodes failed; not judged" >&2; exit 2; }
+    nodes="$tmp/nodes.json"
+fi
+peers=""
+if [ -n "${COGNEVA_EASYTIER_PEERS:-}" ]; then
+    printf '%s' "$COGNEVA_EASYTIER_PEERS" >"$tmp/peers.txt"; peers="$tmp/peers.txt"
+elif command -v easytier-cli >/dev/null 2>&1; then
+    easytier-cli peer >"$tmp/peers.txt" 2>/dev/null || true
+    [ -s "$tmp/peers.txt" ] && peers="$tmp/peers.txt"
+fi
+python3 - "$nodes" "${peers:-}" "$tmp/ids" <<'PY'
+import json, re, sys
+nodes, peers, out = sys.argv[1], sys.argv[2], sys.argv[3]
+ids = set()
+try:
+    doc = json.load(open(nodes, encoding='utf-8'))
+except Exception:
+    sys.exit(2)
+for node in doc.get('items') or []:
+    meta = node.get('metadata') or {}
+    name = meta.get('name')
+    if name: ids.add(name)
+    # `cogneva.site` is the class (server|worker), not an identity;
+    # the per-site key and the node name are identities.
+    for key in ('cogneva.io/site', 'kubernetes.io/hostname'):
+        v = (meta.get('labels') or {}).get(key)
+        if v: ids.add(v)
+    for addr in ((node.get('status') or {}).get('addresses') or []):
+        a = addr.get('address')
+        if a and a not in ('0.0.0.0',): ids.add(a)
+if peers:
+    for line in open(peers, encoding='utf-8', errors='replace'):
+        if not line.startswith('|'): continue
+        cells = [c.strip() for c in line.split('|')]
+        if len(cells) < 4: continue
+        addr, host = cells[1], cells[2]
+        if host and host != 'hostname': ids.add(host)
+        if '/' in addr: ids.add(addr.split('/')[0])
+# drop generic protocol values that are not host identities
+for generic in ('100.100.100.101', '127.0.0.1', 'localhost'):
+    ids.discard(generic)
+open(out, 'w', encoding='utf-8').write('\n'.join(sorted(ids)) + '\n')
+PY
+if [ ! -s "$tmp/ids" ]; then
+    echo "measured identities: no ids read; not judged" >&2
+    exit 2
+fi
+files="${COGNEVA_SCAN_FILES:-}"
+if [ -n "$files" ]; then
+    mapfile -t list < "$files"
+else
+    mapfile -t list < <(git ls-files)
+fi
+fail=0
+while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    pat="\\b${id//./\\.}\\b"
+    hits=$(grep -nE "$pat" "${list[@]}" 2>/dev/null | head -5 || true)
+    if [ -n "$hits" ]; then
+        printf 'measured identity %s appears in the tree:\n%s\n' "$id" "$hits" >&2
+        fail=1
+    fi
+done <"$tmp/ids"
+if [ "$fail" -ne 0 ]; then
+    echo "environment identities must be derived or persisted, never written in the tree" >&2
+    exit 1
+fi
+echo "PASS: no measured environment identity in the tracked tree"
