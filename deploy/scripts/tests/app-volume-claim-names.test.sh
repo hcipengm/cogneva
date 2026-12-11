@@ -5,7 +5,7 @@
 # 为什么有这条门：claim 名是卷身份。2026-12-11 现场，chart 仍写着
 # `cogneva-data-pvc` / `cogneva-git-remote-pvc`（两个 PV 留在 worker 站的旧卷
 # `appdata-old` / `git-remote-old` 上），而 2026-12-09 把主应用搬到 server 站时
-# 新写入已经落到 node1 的 `app-data-new` / `app-git-remote-new`。一次 chart
+# 新写入已经落到 server-node 的 `app-data-new` / `app-git-remote-new`。一次 chart
 # apply 把主应用改回旧 claim，Pod 的站点选择器与 PV 的节点亲和互相排斥，
 # 直接 Pending；备份 Job 与进化 Pod 也跟着挂错卷。
 #

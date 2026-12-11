@@ -388,7 +388,7 @@ pub struct Placement {
     pub site: String,
     /// The physical site the peer's overlay hostname names. The role in `site`
     /// ("worker") is shared by every remote site; this value distinguishes
-    /// uata1 from uata2 and is what the site-cache controller places by.
+    /// site-a from site-b and is what the site-cache controller places by.
     pub physical_site: Option<String>,
     pub iface: String,
     pub subnet: String,
@@ -1216,10 +1216,10 @@ mod tests {
 
     #[test]
     fn a_claimed_peer_is_matched_by_its_stable_name() {
-        let peers = vec![peer("node9", "198.51.100.9")];
+        let peers = vec![peer("peer-x", "198.51.100.9")];
         let response = handle_join(
             "GET",
-            "/join-token?peer=node9",
+            "/join-token?peer=peer-x",
             "192.0.2.45".parse().unwrap(),
             &peers,
             &[],
@@ -1244,7 +1244,7 @@ mod tests {
             },
         );
         assert_eq!(response.status, 403);
-        assert_eq!(query_peer("a=1&peer=node9"), Some("node9"));
+        assert_eq!(query_peer("a=1&peer=peer-x"), Some("peer-x"));
         assert_eq!(query_peer("peer="), None);
     }
 
@@ -1289,12 +1289,12 @@ mod tests {
     #[test]
     fn a_placement_report_is_validated_before_it_reaches_a_command_line() {
         let placement = parse_placement(
-            "peer=worker-b&site=worker&physical=uata1&iface=tun0&subnet=198.51.100.0/24",
+            "peer=worker-b&site=worker&physical=site-a&iface=tun0&subnet=198.51.100.0/24",
         )
         .unwrap();
         assert_eq!(placement.peer, "worker-b");
         assert_eq!(placement.site, "worker");
-        assert_eq!(placement.physical_site.as_deref(), Some("uata1"));
+        assert_eq!(placement.physical_site.as_deref(), Some("site-a"));
         assert_eq!(placement.iface, "tun0");
         assert_eq!(placement.subnet, "198.51.100.0/24");
         assert!(parse_placement("peer=a;b&site=w&iface=i&subnet=1.2.3.0/24").is_none());

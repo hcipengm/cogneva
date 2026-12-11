@@ -168,7 +168,7 @@ appData:
   # 指向同一个卷，三者不会各说各的。
   claimName: cogneva-data-pvc
   # 应用侧的裸仓卷与进化侧的裸仓卷是两份：两侧可以落在不同站点（本集群主应用在
-  # node1、进化在 cogneva），而 local-path 的 RWO 卷只在一个节点上。默认与进化侧
+  # server-node、进化在 cogneva），而 local-path 的 RWO 卷只在一个节点上。默认与进化侧
   # 同名（单节点上就是同一个卷，模板只建一份）；两站部署时 profile 把它们分开。
   gitRemoteClaimName: cogneva-git-remote-pvc
   # 空 = 沿用 storage.retain。已绑定卷上类名不可变，指到实际在用的那个类。

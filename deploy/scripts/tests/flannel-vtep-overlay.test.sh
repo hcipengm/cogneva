@@ -20,7 +20,7 @@ cat <<'OUT'
 host-a 192.0.2.34 {"VNI":1,"VtepMAC":"1a:c0:bb:71:b1:2e"}
 host-b 192.0.2.78 {"VNI":1,"VtepMAC":"02:35:64:e3:bf:ae"}
 host-c 198.51.100.3 {"VNI":1,"VtepMAC":"62:64:ee:5b:6d:08"}
-node4 192.0.2.99 {"VNI":1,"VtepMAC":"aa:bb:cc:dd:ee:ff"}
+host-d 192.0.2.99 {"VNI":1,"VtepMAC":"aa:bb:cc:dd:ee:ff"}
 OUT
 SH
 
@@ -36,7 +36,7 @@ cat <<'OUT'
 OUT
 SH
 
-# host-c is already at its overlay IP; node4 has no EasyTier peer. Only host-a
+# host-c is already at its overlay IP; host-d has no EasyTier peer. Only host-a
 # and host-b must be rewritten.
 cat > "${bin}/bridge" <<SH
 #!/usr/bin/env bash
