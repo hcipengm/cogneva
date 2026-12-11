@@ -222,6 +222,13 @@ jobs:
         run: |
           python3 -I deploy/scripts/check-hand-tables.py
           bash deploy/scripts/tests/hand-tables.test.sh
+      # values 的闭集门：每个数值叶子都必须有具名来源（fixed / const / same /
+      # fragment）；没有来源的叶子退 2 并点名，投影与文件不一致退 1。这条门
+      # 是「声明不是来源」这一条原则的机器面。
+      - name: Check every chart value has a named source
+        run: |
+          python3 -I deploy/scripts/project-values.py --check
+          bash deploy/scripts/tests/project-values.test.sh
       # 宿主读数聚合器与它的两个读取器：全是离线用例（生产者是临时脚本），不碰集群。
       - name: Check the host readings aggregator and its readers
         run: |
