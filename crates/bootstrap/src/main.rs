@@ -1110,6 +1110,30 @@ async fn refresh_registry_mirror(server: &str, wait: Duration) {
 /// would leave the file and the process disagreeing until the next restart. The
 /// skip happens before the token is fetched, because a node that is already a
 /// member must not need an admitter to answer.
+/// 本机是不是已经在集群的 node 列表里。判据是 API 的回答，不是本机文件：
+/// agent active 时 k3s 已经写好 kubeconfig，`kubectl get node <hostname>` 成功
+/// 就是"在"。读不到按"不在"——最坏是一次幂等的重加入。
+async fn node_is_in_cluster() -> bool {
+    let hostname = std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("HOSTNAME").ok().map(|s| s.to_lowercase()))
+        .unwrap_or_default();
+    if hostname.is_empty() {
+        return false;
+    }
+    Command::new("kubectl")
+        .args(["get", "node", &hostname, "-o", "name"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 async fn join_cluster() -> Result<()> {
     let found = discovery::discover_server().await?;
     let server = found.server.clone();
@@ -1132,29 +1156,29 @@ async fn join_cluster() -> Result<()> {
         }
     }
 
-    if let Ok(existing) = std::fs::read_to_string(K3S_CONFIG_PATH) {
-        let active = Command::new("systemctl")
-            .args(["is-active", "k3s-agent"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if discovery::join_already_done(Some(&existing), &server, active) {
-            info!("已在 {server} 的集群中（k3s-agent active），跳过");
-            // 已经入群的节点再跑一次，正是把缺失的站点注解补上的时刻：跳过的是
-            // 安装，不是这台机器在集群里的身份。
-            annotate_this_node().await;
-            report_placement(&server).await;
-            // 同一个理由也适用于 registries.yaml：站点缓存的 mirror 是这台机器
-            // 的放置事实，不是安装的一次性副产物。旧节点第一次入群时若没有本站
-            // cache，后来补建 cache 后再跑 join 就应该能补上 mirror，而不是因为
-            // “已经入群”永远停在 writer 的 NodePort 上。
-            refresh_registry_mirror(&server, Duration::ZERO).await;
-            return Ok(());
-        }
+    let active = Command::new("systemctl")
+        .args(["is-active", "k3s-agent"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if discovery::join_already_done(active, node_is_in_cluster().await) {
+        info!("已在 {server} 的集群中（k3s-agent active），跳过");
+        // 已经入群的节点再跑一次，正是把缺失的站点注解补上的时刻：跳过的是
+        // 安装，不是这台机器在集群里的身份。
+        annotate_this_node().await;
+        report_placement(&server).await;
+        // 同一个理由也适用于 registries.yaml：站点缓存的 mirror 是这台机器
+        // 的放置事实，不是安装的一次性副产物。旧节点第一次入群时若没有本站
+        // cache，后来补建 cache 后再跑 join 就应该能补上 mirror，而不是因为
+        // “已经入群”永远停在 writer 的 NodePort 上。
+        refresh_registry_mirror(&server, Duration::ZERO).await;
+        return Ok(());
+    }
+    if Path::new(K3S_CONFIG_PATH).exists() {
         std::fs::copy(K3S_CONFIG_PATH, format!("{K3S_CONFIG_PATH}.bak-join"))
             .with_context(|| format!("备份 {K3S_CONFIG_PATH} 失败"))?;
     }
