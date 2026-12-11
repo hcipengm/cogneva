@@ -74,6 +74,8 @@ pub enum Command {
     ValidateConfig,
     MainlineRollout,
     MainlineUndeliver,
+    /// 渲染器的交付流：把本次交付要 apply 的对象打到 stdout（`kubectl apply -f -`）。
+    RenderManifests,
     ExecuteChange,
     Backup,
     Restore,
@@ -94,7 +96,7 @@ pub enum Command {
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 48] = [
+const SUBCOMMANDS: [(&str, Command); 49] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -104,6 +106,7 @@ const SUBCOMMANDS: [(&str, Command); 48] = [
     ("validate-config", Command::ValidateConfig),
     ("mainline-rollout", Command::MainlineRollout),
     ("mainline-undeliver", Command::MainlineUndeliver),
+    ("render-manifests", Command::RenderManifests),
     ("execute-change", Command::ExecuteChange),
     ("backup", Command::Backup),
     ("restore", Command::Restore),
@@ -184,6 +187,7 @@ const READ_ONLY_SUBCOMMANDS: &[Command] = &[
     Command::Ledger,
     Command::VolumeWalker,
     Command::McpServe,
+    Command::RenderManifests,
 ];
 
 pub const USAGE: &str = "\
@@ -203,6 +207,7 @@ COMMANDS:
                            their footprints on /metrics
     validate-config        Validate configuration and dependencies, then exit non-zero on errors
     mainline-rollout       Roll the mainline revision across deployments (in-cluster Job)
+    render-manifests       Print the renderer's delivery stream (pipe into kubectl apply -f -)
     mainline-undeliver <rev> --to <rev> --actor <name> --reason <text>
                            Withdraw a revision: hold the mainline at --to and keep the withdrawn
                            one (and anything containing it) from rolling again; --clear removes

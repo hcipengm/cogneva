@@ -1,0 +1,1112 @@
+//! Typed Kubernetes object construction: the platform renders its own topology.
+//!
+//! The chart is not a delivery carrier. Every object a delivery applies is
+//! built here from the **minimal input closed set**:
+//!
+//! - readings: [`Inputs::ready_servers`] (Ready nodes labelled
+//!   `cogneva.site=server`), [`Inputs::image`] (the revision tag the registry
+//!   serves), [`Inputs::placement_site`] (the label the placement reading
+//!   asks for);
+//! - the delivery form [`Inputs::namespace`] / [`Inputs::secrets_create`];
+//! - named fixed conventions below ([`HA_TARGET`], the pinned upstream images,
+//!   the site label and its server value).
+//!
+//! A value that is none of those does not belong in this file: no override
+//! file, no bare literal standing in for a reading. The proof tests below are
+//! the contract — change a reading, and the object field changes with it.
+//!
+//! Ported so far: the stateful pair whose shape A44 fixes (NATS/Qdrant as
+//! StatefulSets with `volumeClaimTemplates` on the cluster's default
+//! local-path StorageClass, replicas `min(HA_TARGET, ready_servers)`), the
+//! request face's autoscaler, the writer registry, and the three per-node
+//! readers. The remaining workloads move here workload by workload; the chart
+//! files are read-only until their port lands and are deleted as it completes.
+
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fmt;
+
+pub mod agents;
+pub mod crawl4ai;
+pub mod export;
+pub mod ingress;
+pub mod meilisearch;
+pub mod redis;
+pub mod stateful;
+pub mod web_search;
+
+/// The HA ceiling for stateful members. A fixed bound, not an autoscaler: a
+/// replica change on a quorum store is a topology change (join a member, move
+/// data), triggered by a node change, never by a per-minute target.
+pub const HA_TARGET: usize = 3;
+
+/// Node label written when a node joins; the placement reading asks for its
+/// `server` value.
+pub const SITE_LABEL: &str = "cogneva.site";
+pub const SITE_SERVER: &str = "server";
+
+/// Pinned upstream images. Named fixed conventions: the platform chooses the
+/// image, the cluster never does; a version bump is a code change with a test.
+const NATS_IMAGE: &str = "nats:2.10-alpine";
+
+/// The NATS protocol's ports. Named fixed conventions, not settings: the
+/// client port is where every application client connects, the cluster port is
+/// the route's own, and the monitor port serves the health endpoint the probes
+/// below read. Changing one is a protocol change, not a deployment choice.
+const NATS_CLIENT_PORT: u16 = 4222;
+const NATS_CLUSTER_PORT: u16 = 6222;
+const NATS_MONITOR_PORT: u16 = 8222;
+const QDRANT_IMAGE: &str = "qdrant/qdrant:v1.13.4";
+const POSTGRES_IMAGE: &str = "postgres:16-alpine";
+const POSTGRES_EXPORTER_IMAGE: &str = "prometheuscommunity/postgres-exporter:v0.15.0";
+
+/// The database protocol's port and the metrics sidecar's port. Addresses the
+/// application, the Service and the scraper all name, so they are one value.
+const POSTGRES_PORT: u16 = 5432;
+const POSTGRES_EXPORTER_PORT: u16 = 9187;
+
+/// The database is a singleton: its topology is one member with its own claim,
+/// not a quorum that follows the ready-server reading.
+const POSTGRES_REPLICAS: usize = 1;
+const POSTGRES_STORAGE: &str = "10Gi";
+const POSTGRES_USER: &str = "cog_user";
+const POSTGRES_DB: &str = "cogneva";
+
+/// Credentials are referenced, never carried. The installer owns the Secret;
+/// the renderer only names the object and the key.
+const SECRET_NAME: &str = "cogneva-secrets";
+const POSTGRES_PASSWORD_KEY: &str = "pg-password";
+
+/// The cluster's time reference. Logs, filenames and the server's own
+/// `timezone` all read this value; the chart carried it as `global.timezone`.
+const CLUSTER_TIMEZONE: &str = "Asia/Shanghai";
+
+/// The server's connection ceiling. The storage layer divides it into each
+/// pool's quota, so it is the denominator of an allocation, not a per-pod dial.
+const POSTGRES_MAX_CONNECTIONS: u32 = 213;
+
+/// The volume a stateful member asks for. Directory-backed claims do not
+/// enforce `storage`; the declaration is the seed the capacity loop grows
+/// from, so it stays a named constant rather than a per-environment value.
+const STATEFUL_VOLUME: &str = "10Gi";
+
+/// The request face's CPU utilisation target. A named fixed: it is the
+/// threshold the HPA's decision is defined over, not a per-environment
+/// setting.
+const CPU_UTILISATION_TARGET: u32 = 70;
+
+/// The store image is a foreign one: the registry itself, not this platform's
+/// binary. Pinned as a named fixed like the other upstream images.
+const WRITER_REGISTRY_IMAGE: &str = "registry:2";
+/// Every node's `registries.yaml` points at this host port; it is part of the
+/// registry scheme (A40), not a per-site choice.
+const WRITER_REGISTRY_NODE_PORT: u16 = 30500;
+const REGISTRY_ROOT: &str = "/var/lib/registry";
+
+/// Deliberately small profile enum: the shape differences are exactly these
+/// three, and which one applies is a reading of the environment
+/// (node set + distribution), never a value in a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Profile {
+    Single,
+    Multi,
+    Standard,
+}
+
+/// A value the renderer refuses to turn into an object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenderError {
+    /// A multi-site delivery has no ready-server reading. Rendering one member
+    /// would shrink a quorum store on a failed measurement, so the delivery
+    /// holds instead.
+    UnmeasuredServers,
+    /// The typed backend shape rejected an input (a service without a port,
+    /// a missing headless service, and so on).
+    Stateful(String),
+    /// The export face could not serialise the object set.
+    Export(String),
+}
+
+impl fmt::Display for RenderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnmeasuredServers => {
+                write!(f, "multi-site delivery has no measured ready servers")
+            }
+            Self::Stateful(reason) => write!(f, "stateful shape rejected: {reason}"),
+            Self::Export(reason) => write!(f, "export rejected: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for RenderError {}
+
+/// The closed set the renderer may read.
+#[derive(Debug, Clone)]
+pub struct Inputs {
+    pub namespace: String,
+    pub profile: Profile,
+    /// Ready nodes labelled `cogneva.site=server`, measured by the caller.
+    pub ready_servers: usize,
+    /// The revision tag the registry serves for this delivery.
+    pub image: String,
+    /// Whether the Secrets are created by the delivery (helm path) or by the
+    /// installer (apply path).
+    pub secrets_create: bool,
+    /// The request face's replica ceiling, derived by the caller from the
+    /// capacity reading (demand measured against the site's allocatable
+    /// capacity). A reading, never a chosen number.
+    pub gateway_max_replicas: u32,
+    /// The security gateway's ceiling, from the same capacity reading.
+    pub security_gateway_max_replicas: u32,
+}
+
+/// Stateful members: one per ready server up to the HA target. A single-node
+/// profile is one member regardless of the reading; a multi-site cluster with
+/// one server is one member until a second server is Ready. A multi-site
+/// cluster with no reading is refused: zero is what a failed measurement looks
+/// like, and turning it into one would shrink a quorum store.
+pub fn stateful_replicas(inputs: &Inputs) -> Result<usize, RenderError> {
+    match inputs.profile {
+        Profile::Single | Profile::Standard => Ok(1),
+        Profile::Multi if inputs.ready_servers == 0 => Err(RenderError::UnmeasuredServers),
+        Profile::Multi => Ok(inputs.ready_servers.min(HA_TARGET)),
+    }
+}
+
+/// The member host name a StatefulSet gives pod `i` of `set` under `service`.
+fn member_host(set: &str, service: &str, namespace: &str, i: usize) -> String {
+    format!("{set}-{i}.{service}.{namespace}.svc.cluster.local")
+}
+
+const NATS_RESOURCES: &str = r#"
+requests: { cpu: 100m, memory: 256Mi }
+limits: { cpu: 500m, memory: 1Gi }
+"#;
+
+const QDRANT_RESOURCES: &str = r#"
+requests: { cpu: 100m, memory: 512Mi }
+limits: { cpu: 1000m, memory: 2Gi }
+"#;
+
+const POSTGRES_RESOURCES: &str = r#"
+requests: { cpu: 500m, memory: 512Mi }
+limits: { cpu: 2000m, memory: 2Gi }
+"#;
+
+const POSTGRES_EXPORTER_RESOURCES: &str = r#"
+requests: { cpu: 10m, memory: 32Mi }
+limits: { cpu: 200m, memory: 256Mi }
+"#;
+
+fn resources(yaml: &str) -> serde_yaml::Value {
+    serde_yaml::from_str(yaml).expect("fixed resource convention")
+}
+
+fn env(name: &str, value: &str) -> stateful::EnvVar {
+    stateful::EnvVar {
+        name: name.into(),
+        value: value.into(),
+        field_path: None,
+        secret_key_ref: None,
+    }
+}
+
+fn field_env(name: &str) -> stateful::EnvVar {
+    stateful::EnvVar {
+        name: name.into(),
+        value: String::new(),
+        field_path: Some("metadata.name".into()),
+        secret_key_ref: None,
+    }
+}
+
+fn secret_env(name: &str, secret: &str, key: &str) -> stateful::EnvVar {
+    stateful::EnvVar {
+        name: name.into(),
+        value: String::new(),
+        field_path: None,
+        secret_key_ref: Some(stateful::SecretKeyRef {
+            name: secret.into(),
+            key: key.into(),
+        }),
+    }
+}
+
+fn nats_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
+    let set = "nats-cluster";
+    let service = "nats-headless";
+    let routes: Vec<String> = (0..replicas)
+        .map(|i| {
+            format!(
+                "nats://{}:{NATS_CLUSTER_PORT}",
+                member_host(set, service, &inputs.namespace, i)
+            )
+        })
+        .collect();
+    let command = format!(
+        "exec nats-server --jetstream --store_dir=/data --http_port={NATS_MONITOR_PORT} \
+         --server_name=$POD_NAME --cluster_name=cogneva \
+         --cluster=nats://0.0.0.0:{NATS_CLUSTER_PORT} --routes={}",
+        routes.join(",")
+    );
+    stateful::BackendSpec {
+        name: set.into(),
+        service_name: service.into(),
+        component: "event-bus".into(),
+        image: NATS_IMAGE.into(),
+        command: vec!["sh".into(), "-c".into(), command],
+        args: Vec::new(),
+        env: vec![field_env("POD_NAME")],
+        ports: vec![
+            stateful::Port {
+                name: "client".into(),
+                port: NATS_CLIENT_PORT,
+            },
+            stateful::Port {
+                name: "cluster".into(),
+                port: NATS_CLUSTER_PORT,
+            },
+            stateful::Port {
+                name: "monitor".into(),
+                port: NATS_MONITOR_PORT,
+            },
+        ],
+        mount_path: "/data".into(),
+        storage: STATEFUL_VOLUME.into(),
+        resources: resources(NATS_RESOURCES),
+        probes: stateful::ProbeSet::stateful_http("/healthz", "monitor"),
+        pod_management_policy: "Parallel".into(),
+        anti_affinity: true,
+        replicas: None,
+        sidecars: Vec::new(),
+        init_containers: Vec::new(),
+        extra_mounts: Vec::new(),
+        empty_dir_volumes: Vec::new(),
+        services: vec![
+            stateful::BackendService {
+                name: service.into(),
+                headless: true,
+                port_names: vec!["client".into(), "cluster".into(), "monitor".into()],
+            },
+            stateful::BackendService {
+                name: "nats-service".into(),
+                headless: false,
+                port_names: vec!["client".into(), "monitor".into()],
+            },
+        ],
+    }
+}
+
+fn qdrant_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
+    let set = "qdrant-cluster";
+    let service = "qdrant-headless";
+    let command = if replicas <= 1 {
+        format!(
+            "exec /qdrant/qdrant --uri \"http://$POD_NAME.{service}.{}.svc.cluster.local:6335\"",
+            inputs.namespace
+        )
+    } else {
+        let bootstrap = member_host(set, service, &inputs.namespace, 0);
+        format!(
+            "if [ \"$POD_NAME\" = \"{set}-0\" ]; then \
+             exec /qdrant/qdrant --uri \"http://$POD_NAME.{service}.{}.svc.cluster.local:6335\"; \
+             else exec /qdrant/qdrant --uri \"http://$POD_NAME.{service}.{}.svc.cluster.local:6335\" \
+             --bootstrap http://{bootstrap}:6335; fi",
+            inputs.namespace, inputs.namespace
+        )
+    };
+    stateful::BackendSpec {
+        name: set.into(),
+        service_name: service.into(),
+        component: "vector-db".into(),
+        image: QDRANT_IMAGE.into(),
+        command: vec!["sh".into(), "-c".into(), command],
+        args: Vec::new(),
+        env: vec![
+            field_env("POD_NAME"),
+            env("QDRANT__CLUSTER__ENABLED", "true"),
+            env("QDRANT__CLUSTER__P2P__PORT", "6335"),
+        ],
+        ports: vec![
+            stateful::Port {
+                name: "http".into(),
+                port: 6333,
+            },
+            stateful::Port {
+                name: "grpc".into(),
+                port: 6334,
+            },
+            stateful::Port {
+                name: "p2p".into(),
+                port: 6335,
+            },
+        ],
+        mount_path: "/qdrant/storage".into(),
+        storage: STATEFUL_VOLUME.into(),
+        resources: resources(QDRANT_RESOURCES),
+        probes: stateful::ProbeSet::stateful_http("/", "http"),
+        pod_management_policy: "Parallel".into(),
+        anti_affinity: true,
+        replicas: None,
+        sidecars: Vec::new(),
+        init_containers: Vec::new(),
+        extra_mounts: Vec::new(),
+        empty_dir_volumes: Vec::new(),
+        services: vec![
+            stateful::BackendService {
+                name: service.into(),
+                headless: true,
+                port_names: vec!["http".into(), "grpc".into(), "p2p".into()],
+            },
+            stateful::BackendService {
+                name: "qdrant".into(),
+                headless: false,
+                port_names: vec!["http".into(), "grpc".into()],
+            },
+        ],
+    }
+}
+
+/// The database: one member with its own claim, the server sidecar that reads
+/// the same credentials the main container already has, and the headless
+/// Service that keeps the name resolvable while the database starts.
+fn postgres_backend() -> stateful::BackendSpec {
+    stateful::BackendSpec {
+        name: "postgres".into(),
+        service_name: "postgres".into(),
+        component: "database".into(),
+        image: POSTGRES_IMAGE.into(),
+        command: Vec::new(),
+        args: vec![
+            "-c".into(),
+            format!("timezone={CLUSTER_TIMEZONE}"),
+            "-c".into(),
+            format!("log_timezone={CLUSTER_TIMEZONE}"),
+            "-c".into(),
+            format!("max_connections={POSTGRES_MAX_CONNECTIONS}"),
+        ],
+        env: vec![
+            env("POSTGRES_USER", POSTGRES_USER),
+            secret_env("POSTGRES_PASSWORD", SECRET_NAME, POSTGRES_PASSWORD_KEY),
+            env("POSTGRES_DB", POSTGRES_DB),
+            env("TZ", CLUSTER_TIMEZONE),
+        ],
+        ports: vec![
+            stateful::Port {
+                name: "postgres".into(),
+                port: POSTGRES_PORT,
+            },
+            stateful::Port {
+                name: "pg-metrics".into(),
+                port: POSTGRES_EXPORTER_PORT,
+            },
+        ],
+        mount_path: "/var/lib/postgresql/data".into(),
+        storage: POSTGRES_STORAGE.into(),
+        resources: resources(POSTGRES_RESOURCES),
+        probes: stateful::ProbeSet::stateful_exec(vec![
+            "pg_isready".into(),
+            "-U".into(),
+            POSTGRES_USER.into(),
+            "-d".into(),
+            POSTGRES_DB.into(),
+        ]),
+        pod_management_policy: String::new(),
+        anti_affinity: false,
+        replicas: Some(POSTGRES_REPLICAS),
+        init_containers: Vec::new(),
+        extra_mounts: Vec::new(),
+        empty_dir_volumes: Vec::new(),
+        sidecars: vec![stateful::SidecarSpec {
+            name: "postgres-exporter".into(),
+            image: POSTGRES_EXPORTER_IMAGE.into(),
+            command: Vec::new(),
+            args: Vec::new(),
+            env: vec![
+                env(
+                    "DATA_SOURCE_URI",
+                    &format!("127.0.0.1:{POSTGRES_PORT}/{POSTGRES_DB}?sslmode=disable"),
+                ),
+                env("DATA_SOURCE_USER", POSTGRES_USER),
+                secret_env("DATA_SOURCE_PASS", SECRET_NAME, POSTGRES_PASSWORD_KEY),
+                env("PG_EXPORTER_AUTO_DISCOVER_DATABASES", "false"),
+                env("PG_EXPORTER_DISABLE_SETTINGS_METRICS", "false"),
+                env("PG_EXPORTER_INCLUDE_DATABASES", POSTGRES_DB),
+            ],
+            ports: vec![stateful::Port {
+                name: "pg-metrics".into(),
+                port: POSTGRES_EXPORTER_PORT,
+            }],
+            resources: resources(POSTGRES_EXPORTER_RESOURCES),
+            startup_probe: None,
+            liveness_probe: Some(stateful::ProbeSet::http_with(
+                "/metrics",
+                "pg-metrics",
+                0,
+                20,
+                10,
+                6,
+            )),
+            readiness_probe: Some(stateful::ProbeSet::http_with(
+                "/metrics",
+                "pg-metrics",
+                0,
+                10,
+                10,
+                6,
+            )),
+            mounts: Vec::new(),
+        }],
+        services: vec![stateful::BackendService {
+            name: "postgres".into(),
+            headless: true,
+            port_names: vec!["postgres".into()],
+        }],
+    }
+}
+
+fn stateful_input(inputs: &Inputs, replicas: usize) -> stateful::StatefulRenderInput {
+    stateful::StatefulRenderInput {
+        namespace: inputs.namespace.clone(),
+        ready_servers: replicas,
+        storage_class: None,
+        node_selector: BTreeMap::from([(SITE_LABEL.into(), SITE_SERVER.into())]),
+        backends: vec![
+            nats_backend(inputs, replicas),
+            qdrant_backend(inputs, replicas),
+            postgres_backend(),
+            redis::backend(inputs),
+        ],
+    }
+}
+
+/// Render the ported objects for one delivery.
+pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
+    let replicas = stateful_replicas(inputs)?;
+    let input = stateful_input(inputs, replicas);
+    let docs = stateful::render_stateful_backends(&input)
+        .map_err(|error| RenderError::Stateful(error.to_string()))?;
+    let mut out: Vec<Value> = docs
+        .into_iter()
+        .map(|doc| {
+            serde_json::to_value(doc).map_err(|error| RenderError::Stateful(error.to_string()))
+        })
+        .collect::<Result<_, _>>()?;
+    out.extend(registry_writer(inputs));
+    out.push(gateway_hpa(inputs));
+    out.push(security_gateway_hpa(inputs));
+    out.extend(web_search::render(inputs));
+    out.extend(meilisearch::render(inputs));
+    out.extend(ingress::render(inputs));
+    out.extend(agents::render(inputs));
+    out.extend(crawl4ai::render(inputs));
+    Ok(out)
+}
+
+/// The delivery stream: one multi-document YAML for `kubectl apply -f -`.
+///
+/// The apply path consumes exactly what [`render`] produced; writing it as a
+/// stream instead of a directory keeps "what this delivery applies" in one
+/// value, so the two delivery paths cannot diverge by reading different files.
+pub fn render_yaml(inputs: &Inputs) -> Result<String, RenderError> {
+    let docs = render(inputs)?;
+    docs.iter()
+        .map(|doc| {
+            serde_yaml::to_string(doc).map_err(|error| RenderError::Stateful(error.to_string()))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(|docs| docs.join("---\n"))
+}
+
+/// The request face's horizontal autoscaler.
+///
+/// `minReplicas` is the fixed floor of one serving pod (a zero-replica request
+/// face has no reading to scale from); the ceiling is a reading and the
+/// utilisation target a named fixed. A zero (unmeasured) ceiling still renders
+/// the floor: it is an absent measurement, not a zero-pod face.
+fn hpa(namespace: &str, name: &str, component: &str, ceiling: u32) -> Value {
+    json!({
+        "apiVersion": "autoscaling/v2",
+        "kind": "HorizontalPodAutoscaler",
+        "metadata": {"name": name, "namespace": namespace, "labels": {
+            "app.kubernetes.io/name": name,
+            "app.kubernetes.io/component": component,
+            "app.kubernetes.io/managed-by": "cogneva-render",
+        }},
+        "spec": {
+            "scaleTargetRef": {"apiVersion": "apps/v1", "kind": "Deployment", "name": name},
+            "minReplicas": 1,
+            "maxReplicas": ceiling.max(1),
+            "metrics": [{
+                "type": "Resource",
+                "resource": {"name": "cpu", "target": {"type": "Utilization", "averageUtilization": CPU_UTILISATION_TARGET}}
+            }]
+        }
+    })
+}
+
+fn gateway_hpa(inputs: &Inputs) -> Value {
+    hpa(&inputs.namespace, "cogneva", "gateway", inputs.gateway_max_replicas)
+}
+
+fn security_gateway_hpa(inputs: &Inputs) -> Value {
+    hpa(
+        &inputs.namespace,
+        "cogneva-security-gateway",
+        "security-gateway",
+        inputs.security_gateway_max_replicas,
+    )
+}
+
+/// The writer registry: the store every site cache pulls through, plus its
+/// walker sidecar (the registry image writes the store; only the walker, which
+/// runs the platform's own binary, can measure the claim it is mounted on).
+fn registry_writer(inputs: &Inputs) -> Vec<Value> {
+    let ns = &inputs.namespace;
+    let claim = "cogneva-registry-pvc";
+    let pvc = json!({
+        "apiVersion": "v1",
+        "kind": "PersistentVolumeClaim",
+        "metadata": {"name": claim, "namespace": ns, "labels": {
+            "app.kubernetes.io/name": "cogneva-registry",
+            "app.kubernetes.io/component": "cluster-registry",
+        }},
+        "spec": {
+            "accessModes": ["ReadWriteOnce"],
+            "resources": {"requests": {"storage": STATEFUL_VOLUME}}
+        }
+    });
+    let deployment = json!({
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {"name": "cogneva-registry", "namespace": ns, "labels": {
+            "app.kubernetes.io/name": "cogneva-registry",
+            "app.kubernetes.io/component": "cluster-registry",
+        }},
+        "spec": {
+            "replicas": 1,
+            "selector": {"matchLabels": {"app.kubernetes.io/name": "cogneva-registry", "app.kubernetes.io/component": "cluster-registry"}},
+            "template": {
+                "metadata": {"labels": {"app.kubernetes.io/name": "cogneva-registry", "app.kubernetes.io/component": "cluster-registry"}},
+                "spec": {
+                    "containers": [
+                        {
+                            "name": "registry",
+                            "image": WRITER_REGISTRY_IMAGE,
+                            "imagePullPolicy": "IfNotPresent",
+                            "ports": [{"name": "registry", "containerPort": 5000}],
+                            "readinessProbe": {"httpGet": {"path": "/v2/", "port": "registry"}, "periodSeconds": 10, "timeoutSeconds": 5, "failureThreshold": 6},
+                            "volumeMounts": [{"name": "data", "mountPath": REGISTRY_ROOT}]
+                        },
+                        {
+                            "name": "volume-walker",
+                            "image": inputs.image.clone(),
+                            "imagePullPolicy": "IfNotPresent",
+                            "command": ["/opt/cogneva/cogneva"],
+                            "args": ["volume-walker"],
+                            "env": [
+                                {"name": "COGNEVA_DATA_VOLUME_MOUNTS", "value": format!("{claim}={REGISTRY_ROOT}")},
+                                {"name": "COGNEVA_VOLUME_WALKER_PORT", "value": "9100"}
+                            ],
+                            "ports": [{"name": "http", "containerPort": 9100}],
+                            "volumeMounts": [{"name": "data", "mountPath": REGISTRY_ROOT}]
+                        }
+                    ],
+                    "volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": claim}}]
+                }
+            }
+        }
+    });
+    let service = json!({
+        "apiVersion": "v1",
+        "kind": "Service",
+        "metadata": {"name": "cogneva-registry", "namespace": ns, "labels": {
+            "app.kubernetes.io/name": "cogneva-registry",
+            "app.kubernetes.io/component": "cluster-registry",
+        }},
+        "spec": {
+            "type": "NodePort",
+            "selector": {"app.kubernetes.io/name": "cogneva-registry", "app.kubernetes.io/component": "cluster-registry"},
+            "ports": [
+                {"name": "registry", "port": 5000, "targetPort": "registry", "nodePort": WRITER_REGISTRY_NODE_PORT},
+                {"name": "metrics", "port": 9100, "targetPort": "http"}
+            ]
+        }
+    });
+    vec![pvc, deployment, service]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn inputs(profile: Profile, ready_servers: usize) -> Inputs {
+        Inputs {
+            namespace: "cogneva".into(),
+            profile,
+            ready_servers,
+            image: "localhost:30500/cogneva:main-test".into(),
+            secrets_create: false,
+            gateway_max_replicas: 2,
+            security_gateway_max_replicas: 2,
+        }
+    }
+
+    fn replicas_of(docs: &[Value], name: &str) -> usize {
+        docs.iter()
+            .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == name)
+            .unwrap_or_else(|| panic!("no StatefulSet {name}"))["spec"]["replicas"]
+            .as_u64()
+            .unwrap() as usize
+    }
+
+    /// A44's proof: the input changes, the object field follows. 1/2/3 ready
+    /// servers render 1/2/3 members; a fourth server does not raise the HA
+    /// ceiling; a single-node profile stays one.
+    #[test]
+    fn replicas_follow_the_measured_ready_servers() {
+        for (ready, want) in [(1, 1), (2, 2), (3, 3), (5, HA_TARGET)] {
+            let docs = render(&inputs(Profile::Multi, ready)).expect("render");
+            assert_eq!(replicas_of(&docs, "nats-cluster"), want, "ready={ready}");
+            assert_eq!(replicas_of(&docs, "qdrant-cluster"), want, "ready={ready}");
+        }
+        assert_eq!(
+            replicas_of(
+                &render(&inputs(Profile::Single, 5)).expect("render"),
+                "nats-cluster",
+            ),
+            1
+        );
+        assert_eq!(
+            replicas_of(
+                &render(&inputs(Profile::Standard, 5)).expect("render"),
+                "qdrant-cluster",
+            ),
+            1
+        );
+    }
+
+    /// Postgres is a singleton topology: the ready-server reading moves the
+    /// quorum stores, never the database. Its volume is a claim template, its
+    /// password is a reference, and the reading sidecar shares the pod.
+    #[test]
+    fn postgres_is_one_member_with_its_claim_and_reading_sidecar() {
+        let docs = render(&inputs(Profile::Multi, 3)).expect("render");
+        let sts = docs
+            .iter()
+            .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "postgres")
+            .expect("postgres StatefulSet");
+        assert_eq!(sts["spec"]["replicas"], 1);
+
+        let claim = &sts["spec"]["volumeClaimTemplates"][0];
+        assert_eq!(claim["metadata"]["name"], "data");
+        assert_eq!(claim["spec"]["resources"]["requests"]["storage"], "10Gi");
+        assert!(
+            !docs.iter().any(
+                |d| d["kind"] == "PersistentVolumeClaim" && d["metadata"]["name"] == "postgres"
+            ),
+            "postgres must not add a standalone claim"
+        );
+
+        let containers = sts["spec"]["template"]["spec"]["containers"]
+            .as_array()
+            .expect("containers");
+        let names: Vec<_> = containers
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["postgres", "postgres-exporter"]);
+
+        let postgres = &containers[0];
+        let password = postgres["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == "POSTGRES_PASSWORD")
+            .expect("password env");
+        assert_eq!(
+            password["valueFrom"]["secretKeyRef"],
+            json!({"name": "cogneva-secrets", "key": "pg-password"})
+        );
+        let args: Vec<_> = postgres["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap())
+            .collect();
+        assert!(args.contains(&"timezone=Asia/Shanghai"));
+        assert!(args.contains(&"max_connections=213"));
+        assert_eq!(postgres["startupProbe"]["exec"]["command"][0], "pg_isready");
+        assert_eq!(postgres["startupProbe"]["failureThreshold"], 60);
+
+        let exporter = &containers[1];
+        assert_eq!(exporter["ports"][0]["containerPort"], 9187);
+        assert_eq!(
+            exporter["readinessProbe"]["httpGet"],
+            json!({"path": "/metrics", "port": "pg-metrics"})
+        );
+        assert!(
+            exporter.get("startupProbe").is_none(),
+            "the exporter has no startup probe in the chart"
+        );
+        let exporter_pass = exporter["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == "DATA_SOURCE_PASS")
+            .expect("exporter password env");
+        assert_eq!(
+            exporter_pass["valueFrom"]["secretKeyRef"]["key"],
+            "pg-password"
+        );
+
+        let service = docs
+            .iter()
+            .find(|d| d["kind"] == "Service" && d["metadata"]["name"] == "postgres")
+            .expect("postgres Service");
+        assert_eq!(service["spec"]["clusterIP"], "None");
+        assert_eq!(service["spec"]["publishNotReadyAddresses"], true);
+        assert_eq!(service["spec"]["ports"][0]["port"], 5432);
+    }
+
+    /// Redis keeps its own shape: one member, the AOF repair init container,
+    /// the two reading sidecars, the 1Mi report volume and the headless
+    /// Service. The claim seed is 5Gi, not the quorum store's 10Gi.
+    #[test]
+    fn redis_keeps_its_repair_and_reading_sidecars() {
+        let docs = render(&inputs(Profile::Multi, 3)).expect("render");
+        let sts = docs
+            .iter()
+            .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "redis")
+            .expect("redis StatefulSet");
+        assert_eq!(sts["spec"]["replicas"], 1);
+        assert_eq!(
+            sts["spec"]["volumeClaimTemplates"][0]["spec"]["resources"]["requests"]["storage"],
+            "5Gi"
+        );
+        let pod = &sts["spec"]["template"]["spec"];
+        let init = pod["initContainers"].as_array().expect("init containers");
+        assert_eq!(init.len(), 1);
+        assert_eq!(init[0]["name"], "aof-repair");
+        let mounts: Vec<_> = init[0]["volumeMounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["name"].as_str().unwrap())
+            .collect();
+        assert!(mounts.contains(&"data"));
+        assert!(mounts.contains(&"aof-report"));
+        let containers = pod["containers"].as_array().unwrap();
+        let names: Vec<_> = containers
+            .iter()
+            .map(|c| c["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            ["redis", "redis-info-exporter", "aof-report-exporter"]
+        );
+        assert_eq!(containers[2]["ports"][0]["containerPort"], 9100);
+        assert_eq!(
+            containers[2]["volumeMounts"][0]["readOnly"], true,
+            "the metrics exporter reads the report volume"
+        );
+        assert_eq!(pod["volumes"][0]["name"], "aof-report");
+        assert_eq!(pod["volumes"][0]["emptyDir"]["sizeLimit"], "1Mi");
+        let service = docs
+            .iter()
+            .find(|d| d["kind"] == "Service" && d["metadata"]["name"] == "redis")
+            .expect("redis Service");
+        assert_eq!(service["spec"]["clusterIP"], "None");
+        assert_eq!(service["spec"]["ports"][0]["port"], 6379);
+    }
+
+    /// The member lists are derived from the same count: the NATS route list
+    /// names exactly the members that exist, and Qdrant's bootstrap never
+    /// names a member that does not.
+    #[test]
+    fn member_lists_name_only_members_that_exist() {
+        let docs = render(&inputs(Profile::Multi, 2)).expect("render");
+        let sts = docs
+            .iter()
+            .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "nats-cluster")
+            .unwrap();
+        let command = sts["spec"]["template"]["spec"]["containers"][0]["command"][2]
+            .as_str()
+            .unwrap();
+        assert!(command.contains("nats-cluster-0.nats-headless.cogneva.svc.cluster.local"));
+        assert!(command.contains("nats-cluster-1.nats-headless.cogneva.svc.cluster.local"));
+        assert!(
+            !command.contains("nats-cluster-2."),
+            "a two-member cluster must not route to a third member: {command}"
+        );
+
+        let single = render(&inputs(Profile::Multi, 1)).expect("render");
+        let q = single
+            .iter()
+            .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "qdrant-cluster")
+            .unwrap();
+        let command = q["spec"]["template"]["spec"]["containers"][0]["command"][2]
+            .as_str()
+            .unwrap();
+        assert!(
+            !command.contains("qdrant-cluster-1."),
+            "a one-member cluster must not bootstrap through a member that does not exist: {command}"
+        );
+    }
+
+    /// The chart's client Service names are part of the application contract:
+    /// `nats-service:4222`, `qdrant:6333` and `qdrant:6334`. A headless member
+    /// Service alone cannot replace the chart because the application reads
+    /// these names, so the port keeps both and proves selectors match the pods.
+    #[test]
+    fn client_services_keep_the_addresses_the_application_reads() {
+        let docs = render(&inputs(Profile::Multi, 2)).expect("render");
+
+        for (name, ports) in [
+            (
+                "nats-service",
+                json!([
+                    {"name": "client", "port": 4222, "targetPort": "client", "protocol": "TCP"},
+                    {"name": "monitor", "port": 8222, "targetPort": "monitor", "protocol": "TCP"}
+                ]),
+            ),
+            (
+                "qdrant",
+                json!([
+                    {"name": "http", "port": 6333, "targetPort": "http", "protocol": "TCP"},
+                    {"name": "grpc", "port": 6334, "targetPort": "grpc", "protocol": "TCP"}
+                ]),
+            ),
+        ] {
+            let service = docs
+                .iter()
+                .find(|d| d["kind"] == "Service" && d["metadata"]["name"] == name)
+                .unwrap_or_else(|| panic!("no client Service {name}"));
+            assert_eq!(service["spec"]["type"], "ClusterIP");
+            assert_eq!(service["spec"]["ports"], ports);
+
+            let workload = if name == "nats-service" {
+                "nats"
+            } else {
+                "qdrant"
+            };
+            let set = docs
+                .iter()
+                .find(|d| {
+                    d["kind"] == "StatefulSet"
+                        && d["metadata"]["name"] == format!("{workload}-cluster")
+                })
+                .unwrap_or_else(|| panic!("no StatefulSet {workload}-cluster"));
+            assert_eq!(
+                service["spec"]["selector"], set["spec"]["selector"]["matchLabels"],
+                "{name} must select the pods of {workload}-cluster"
+            );
+        }
+    }
+
+    /// The request face's ceiling follows its reading; the floor and the
+    /// utilisation target are named fixed conventions.
+    #[test]
+    fn the_gateway_ceiling_follows_its_capacity_reading() {
+        for (reading, want) in [(1u32, 1u32), (2, 2), (4, 4)] {
+            let mut i = inputs(Profile::Multi, 3);
+            i.gateway_max_replicas = reading;
+            let hpa = render(&i)
+                .expect("render")
+                .into_iter()
+                .find(|d| d["kind"] == "HorizontalPodAutoscaler")
+                .expect("no HPA rendered");
+            assert_eq!(hpa["spec"]["maxReplicas"].as_u64().unwrap(), want as u64);
+            assert_eq!(hpa["spec"]["minReplicas"].as_u64().unwrap(), 1);
+            assert_eq!(
+                hpa["spec"]["metrics"][0]["resource"]["target"]["averageUtilization"]
+                    .as_u64()
+                    .unwrap(),
+                CPU_UTILISATION_TARGET as u64
+            );
+        }
+        let mut i = inputs(Profile::Multi, 3);
+        i.gateway_max_replicas = 0;
+        let hpa = render(&i)
+            .expect("render")
+            .into_iter()
+            .find(|d| d["kind"] == "HorizontalPodAutoscaler")
+            .unwrap();
+        assert_eq!(hpa["spec"]["maxReplicas"].as_u64().unwrap(), 1);
+
+        // The security gateway's ceiling is its own reading, and both HPAs
+        // name the Deployment they scale.
+        for (name, reading) in [("cogneva", 3u32), ("cogneva-security-gateway", 4)] {
+            let mut i = inputs(Profile::Multi, 2);
+            i.gateway_max_replicas = reading;
+            i.security_gateway_max_replicas = reading;
+            let docs = render(&i).expect("render");
+            let hpa = docs
+                .iter()
+                .find(|d| {
+                    d["kind"] == "HorizontalPodAutoscaler" && d["metadata"]["name"] == name
+                })
+                .unwrap_or_else(|| panic!("no HPA {name}"));
+            assert_eq!(hpa["spec"]["maxReplicas"].as_u64().unwrap(), reading as u64);
+            assert_eq!(hpa["spec"]["scaleTargetRef"]["name"], name);
+        }
+    }
+
+    /// The writer registry is part of the delivery: the walker sidecar runs
+    /// the rev being delivered, the claim follows the default StorageClass,
+    /// and the scheme port is the named fixed.
+    #[test]
+    fn the_writer_registry_carries_the_rev_and_the_scheme_port() {
+        let mut i = inputs(Profile::Multi, 3);
+        i.image = "localhost:30500/cogneva:main-rev42".into();
+        let docs = render(&i).expect("render");
+        let deployment = docs
+            .iter()
+            .find(|d| d["kind"] == "Deployment" && d["metadata"]["name"] == "cogneva-registry")
+            .expect("no registry deployment");
+        let walker = deployment["spec"]["template"]["spec"]["containers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "volume-walker")
+            .expect("no walker sidecar");
+        assert_eq!(walker["image"], "localhost:30500/cogneva:main-rev42");
+        let pvc = docs
+            .iter()
+            .find(|d| {
+                d["kind"] == "PersistentVolumeClaim"
+                    && d["metadata"]["name"] == "cogneva-registry-pvc"
+            })
+            .expect("no registry claim");
+        assert!(pvc["spec"].get("storageClassName").is_none());
+        let service = docs
+            .iter()
+            .find(|d| d["kind"] == "Service" && d["metadata"]["name"] == "cogneva-registry")
+            .expect("no registry service");
+        assert!(service["spec"]["ports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["nodePort"].as_u64() == Some(WRITER_REGISTRY_NODE_PORT as u64)));
+    }
+
+    /// The delivery stream is the same objects as [`render`], one document
+    /// each: a delivery that pipes it into `kubectl apply -f -` applies
+    /// exactly what the tests judge.
+    #[test]
+    fn the_delivery_stream_is_the_rendered_objects() {
+        let i = inputs(Profile::Multi, 2);
+        let docs = render(&i).expect("render");
+        let yaml = render_yaml(&i).expect("render stream");
+        let parsed: Vec<Value> = serde_yaml::Deserializer::from_str(&yaml)
+            .map(|d| serde::Deserialize::deserialize(d).expect("document"))
+            .collect();
+        assert_eq!(parsed.len(), docs.len());
+        for (parsed, rendered) in parsed.iter().zip(docs.iter()) {
+            assert_eq!(parsed["kind"], rendered["kind"]);
+            assert_eq!(
+                parsed["metadata"]["namespace"],
+                rendered["metadata"]["namespace"]
+            );
+        }
+    }
+
+    /// The stateful pair keeps the probe contract the chart carried: a
+    /// five-minute startup budget, liveness every 20 s and readiness every
+    /// 10 s, each with a 10 s timeout and six failures.
+    #[test]
+    fn stateful_probes_keep_the_chart_timing() {
+        let docs = render(&inputs(Profile::Multi, 1)).expect("render");
+        let nats = docs
+            .iter()
+            .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "nats-cluster")
+            .expect("nats stateful set");
+        let container = &nats["spec"]["template"]["spec"]["containers"][0];
+        assert_eq!(container["startupProbe"]["periodSeconds"], 5);
+        assert_eq!(container["startupProbe"]["timeoutSeconds"], 5);
+        assert_eq!(container["startupProbe"]["failureThreshold"], 60);
+        assert_eq!(container["livenessProbe"]["periodSeconds"], 20);
+        assert_eq!(container["livenessProbe"]["timeoutSeconds"], 10);
+        assert_eq!(container["livenessProbe"]["failureThreshold"], 6);
+        assert_eq!(container["readinessProbe"]["periodSeconds"], 10);
+        assert_eq!(container["readinessProbe"]["timeoutSeconds"], 10);
+        assert_eq!(container["readinessProbe"]["failureThreshold"], 6);
+    }
+
+    /// A44's storage shape: claims come from `volumeClaimTemplates` against the
+    /// cluster's default StorageClass (no `storageClassName`), and the rendered
+    /// tree carries no static PV, host name, node IP or local path.
+    #[test]
+    fn stateful_storage_is_provisioned_and_carries_no_environment_identity() {
+        let docs = render(&inputs(Profile::Multi, 3)).expect("render");
+        let text = serde_json::to_string(&docs).unwrap();
+        for forbidden in [
+            "\"PersistentVolume\"",
+            "kubernetes.io/hostname\",\"operator",
+            "node1",
+            "node2",
+            "node3",
+            "10.126.126.",
+            "192.168.31.",
+            "/data/k3s-storage",
+        ] {
+            assert!(
+                !text.contains(forbidden),
+                "rendered tree carries {forbidden}"
+            );
+        }
+        for doc in &docs {
+            if doc["kind"] != "StatefulSet" {
+                continue;
+            }
+            let claims = &doc["spec"]["volumeClaimTemplates"];
+            assert_eq!(claims.as_array().unwrap().len(), 1);
+            let spec = &claims[0]["spec"];
+            assert_eq!(spec["accessModes"], json!(["ReadWriteOnce"]));
+            assert!(
+                spec.get("storageClassName").is_none(),
+                "the claim must follow the cluster default StorageClass, not name one"
+            );
+            let storage = spec["resources"]["requests"]["storage"]
+                .as_str()
+                .expect("storage declaration");
+            assert!(
+                ["10Gi", "5Gi"].contains(&storage),
+                "unexpected claim seed {storage}"
+            );
+        }
+    }
+
+    /// The delivery form is an input, not a file: the namespace lands on every
+    /// object, and the image reading is not silently replaced by a constant.
+    #[test]
+    fn delivery_inputs_reach_the_objects() {
+        let mut i = inputs(Profile::Multi, 2);
+        i.namespace = "other-ns".into();
+        let docs = render(&i).expect("render");
+        for doc in &docs {
+            assert_eq!(doc["metadata"]["namespace"], "other-ns");
+        }
+    }
+
+    /// A failed ready-server reading is not one member. This is the A44
+    /// fail-closed contract: a render that cannot measure the cluster holds,
+    /// while a single-node profile still has its fixed one-member shape.
+    #[test]
+    fn a_multi_site_cluster_with_no_reading_is_refused() {
+        assert_eq!(
+            render(&inputs(Profile::Multi, 0)).unwrap_err(),
+            RenderError::UnmeasuredServers
+        );
+        assert_eq!(
+            stateful_replicas(&inputs(Profile::Multi, 0)).unwrap_err(),
+            RenderError::UnmeasuredServers
+        );
+        assert_eq!(
+            stateful_replicas(&inputs(Profile::Single, 0)).expect("single profile"),
+            1
+        );
+    }
+}

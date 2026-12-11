@@ -55,11 +55,25 @@ QUOTA_BASELINE="$REPO_ROOT/deploy/k3s/resource-quota.yaml"
 # 入参集合不在这里拼：`render-chart.sh` 是它唯一的构造点，宿主机上量「交付时会是
 # 哪一份清单」的那几格读数也走同一个脚本。本脚本只是把它的输出落到文件里。
 # `raw` 是"先渲染一遍好让投影有输入"的那一遍，见 render-chart.sh 里那个开关。
+# 有状态副本数的实测输入：**就绪的** server 站节点数。唯一实现在
+# `ready-servers.sh`（引导器的 helm 投递读同一个脚本）；这里的生产路径只读集群，
+# `COGNEVA_RENDER_OFFLINE=1` 才转成读夹具 `COGNEVA_READY_SERVERS`，那是没有集群的
+# 渲染机与测试的入口，不是生产开关。读不到时脚本给 0，多站 chart 会拒绝 0——
+# 一次投递因此停住，而不是把 NATS/Qdrant 悄悄缩成 1 副本。
 helm_render() {
   local profile="$1" out="$2" mode="${3:-governed}"
   local raw=0
   [ "$mode" = raw ] && raw=1
-  COGNEVA_RENDER_RAW="$raw" bash "$SCRIPT_DIR/render-chart.sh" "$profile" > "$out"
+  # 现场读集群；读不到（0）时不注入，让调用方的测试/离线夹具（COGNEVA_READY_SERVERS）
+  # 或 chart 的"没有读数"（多站拒绝）去决定。读到就注入实测值。
+  local ready
+  ready="$(bash "$SCRIPT_DIR/ready-servers.sh")"
+  if [ "$ready" != 0 ] && [ -z "${COGNEVA_READY_SERVERS:-}" ]; then
+    COGNEVA_READY_SERVERS="$ready" COGNEVA_RENDER_RAW="$raw" \
+      bash "$SCRIPT_DIR/render-chart.sh" "$profile" > "$out"
+  else
+    COGNEVA_RENDER_RAW="$raw" bash "$SCRIPT_DIR/render-chart.sh" "$profile" > "$out"
+  fi
 }
 
 # 从一次渲染里投影出额度并写回。读的只有工作负载自己的声明、chart values 里的

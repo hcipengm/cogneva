@@ -999,6 +999,25 @@ mod tests {
         assert!(easytier_peer_hosts("").is_empty());
     }
 
+    /// The peer table is the overlay's own answer, and every row is judged by
+    /// what it says, not by a fixed address range: a 100.64/10 or an IPv6
+    /// overlay is a peer like any other, a relay that somehow carries an
+    /// address is still not a server to join, and a row without a usable
+    /// address is not a host name either.
+    #[test]
+    fn the_peer_table_admits_every_overlay_range_and_nothing_else() {
+        let table = "\
+| ipv4            | hostname                  | cost  | lat(ms) | loss |
+|-----------------|---------------------------|-------|---------|------|
+| 100.64.0.9/10   | host-cgn                   | p2p   | 9.10    | 0.0% |
+| fd00::9/64      | host-v6                    | p2p   | 9.20    | 0.0% |
+| 198.51.100.20/24| PublicServer_with_addr    | p2p   | 9.30    | 0.0% |
+| not-an-address  | host-dead                  | p2p   | 9.40    | 0.0% |
+| 198.51.100.30/24| host-cgn                   | p2p   | 9.50    | 0.0% |
+";
+        assert_eq!(easytier_peer_hosts(table), vec!["host-cgn", "host-v6"]);
+    }
+
     /// The overlay's name for this machine is on the row whose cost column says
     /// Local; the kernel hostname can be a different string entirely.
     #[test]

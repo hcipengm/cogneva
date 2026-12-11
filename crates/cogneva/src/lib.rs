@@ -66,6 +66,7 @@ pub mod process_census;
 pub mod process_report;
 pub mod put_object;
 pub mod read_surfaces;
+pub mod render_manifests;
 pub mod roster_rebuild;
 #[cfg(test)]
 pub(crate) mod roster_test_support;

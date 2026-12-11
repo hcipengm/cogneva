@@ -1,0 +1,411 @@
+//! Per-node readers: the host ledger, the claim store and the process census.
+//!
+//! These are DaemonSets, so their shape is the node set itself: one pod on
+//! every node, with a fixed command, a read-only host mount and the node name
+//! taken from the downward API. The only delivery values that reach them are
+//! the namespace and the revision image; the ports, paths, probe timings and
+//! resource seeds are named conventions in this module.
+
+use crate::Inputs;
+use serde_json::{json, Value};
+
+const BINARY: &str = "/opt/cogneva/cogneva";
+const AGENT_PORT: u16 = 9100;
+const TIMEZONE: &str = "Asia/Shanghai";
+const LOKI_ENDPOINT: &str = "http://loki.monitoring.svc.cluster.local:3100";
+
+const HOST_CGROUP_PATH: &str = "/sys/fs/cgroup";
+const HOST_CGROUP_MOUNT: &str = "/host/cgroup";
+const PROCESS_CENSUS_MOUNT: &str = "/hostcgroup";
+
+const CLAIM_STORAGE_ROOT: &str = "/var/lib/rancher/k3s/storage";
+const CLAIM_STORAGE_MOUNT: &str = "/host/storage";
+const CONTAINERD_ROOT: &str = "/var/lib/rancher/k3s/agent/containerd";
+const CONTAINERD_MOUNT: &str = "/host/containerd";
+const PODMAN_ROOT: &str = "/var/lib/containers";
+const PODMAN_MOUNT: &str = "/host/podman";
+const BUILDAH_ROOT: &str = "/var/lib/cogneva-buildah";
+const BUILDAH_MOUNT: &str = "/host/buildah";
+
+const CLAIM_SCAN_INTERVAL_SECS: u32 = 300;
+const IMAGE_SCAN_INTERVAL_SECS: u32 = 900;
+
+/// Render every per-node reader. They intentionally have no replica count:
+/// a DaemonSet's count is the set of schedulable nodes, which is a reading the
+/// scheduler takes, not a value a delivery chooses.
+pub fn render(inputs: &Inputs) -> Vec<Value> {
+    vec![
+        claim_store(inputs),
+        host_ledger(inputs),
+        process_census(inputs),
+    ]
+}
+
+fn claim_store(inputs: &Inputs) -> Value {
+    let name = "cogneva-claim-store";
+    let component = "claim-store";
+    json!({
+        "apiVersion": "apps/v1",
+        "kind": "DaemonSet",
+        "metadata": {
+            "name": name,
+            "namespace": inputs.namespace,
+            "labels": object_labels(component),
+            "annotations": {"cogneva.io/startup-policy": "measured"}
+        },
+        "spec": {
+            "selector": {"matchLabels": selector_labels(component)},
+            "template": {
+                "metadata": {"labels": pod_labels(component)},
+                "spec": {
+                    "automountServiceAccountToken": false,
+                    "securityContext": {
+                        "runAsNonRoot": false,
+                        "runAsUser": 0,
+                        "runAsGroup": 0,
+                        "seccompProfile": {"type": "RuntimeDefault"}
+                    },
+                    "containers": [claim_store_container(inputs)],
+                    "volumes": claim_store_volumes(),
+                    "tolerations": [{"operator": "Exists"}]
+                }
+            }
+        }
+    })
+}
+
+fn claim_store_container(inputs: &Inputs) -> Value {
+    json!({
+        "name": "claim-store",
+        "image": inputs.image,
+        "imagePullPolicy": "Always",
+        "command": [BINARY],
+        "args": ["claim-store"],
+        "env": [
+            env("TZ", TIMEZONE),
+            env("COGNEVA_LOKI_ENABLED", "true"),
+            env("COGNEVA_LOKI_ENDPOINT", LOKI_ENDPOINT),
+            env("COGNEVA_CLAIM_STORE_PORT", AGENT_PORT.to_string()),
+            env("COGNEVA_CLAIM_STORE_ROOT", CLAIM_STORAGE_MOUNT),
+            env("COGNEVA_CLAIM_SCAN_INTERVAL_SECS", CLAIM_SCAN_INTERVAL_SECS.to_string()),
+            env("COGNEVA_IMAGE_STORE_ROOTS", format!("containerd={CONTAINERD_MOUNT},podman={PODMAN_MOUNT},buildah={BUILDAH_MOUNT}")),
+            env("COGNEVA_IMAGE_SCAN_INTERVAL_SECS", IMAGE_SCAN_INTERVAL_SECS.to_string()),
+            field_env("COGNEVA_NODE_NAME", "spec.nodeName")
+        ],
+        "ports": [port("http", AGENT_PORT)],
+        "startupProbe": http_probe("/health/live", 120),
+        "livenessProbe": http_probe("/health/live", 6),
+        "readinessProbe": http_probe("/health/ready", 6),
+        "resources": {
+            "requests": {"cpu": "10m", "memory": "32Mi"},
+            "limits": {"cpu": "1", "memory": "2Gi"}
+        },
+        "securityContext": {
+            "allowPrivilegeEscalation": false,
+            "readOnlyRootFilesystem": true,
+            "capabilities": {"drop": ["ALL"], "add": ["DAC_READ_SEARCH"]}
+        },
+        "volumeMounts": [
+            read_only_mount("storage-root", CLAIM_STORAGE_MOUNT),
+            read_only_mount("image-store-root", CONTAINERD_MOUNT),
+            read_only_mount("image-store-podman", PODMAN_MOUNT),
+            read_only_mount("image-store-buildah", BUILDAH_MOUNT)
+        ]
+    })
+}
+
+fn claim_store_volumes() -> Value {
+    json!([
+        {"name": "storage-root", "hostPath": {"path": CLAIM_STORAGE_ROOT, "type": "Directory"}},
+        {"name": "image-store-root", "hostPath": {"path": CONTAINERD_ROOT, "type": "Directory"}},
+        {"name": "image-store-podman", "hostPath": {"path": PODMAN_ROOT, "type": "DirectoryOrCreate"}},
+        {"name": "image-store-buildah", "hostPath": {"path": BUILDAH_ROOT, "type": "DirectoryOrCreate"}}
+    ])
+}
+
+fn host_ledger(inputs: &Inputs) -> Value {
+    let name = "cogneva-host-ledger";
+    let component = "host-ledger";
+    json!({
+        "apiVersion": "apps/v1",
+        "kind": "DaemonSet",
+        "metadata": {
+            "name": name,
+            "namespace": inputs.namespace,
+            "labels": object_labels(component)
+        },
+        "spec": {
+            "selector": {"matchLabels": selector_labels(component)},
+            "template": {
+                "metadata": {"labels": pod_labels(component)},
+                "spec": {
+                    "securityContext": {
+                        "runAsNonRoot": true,
+                        "runAsUser": 65534,
+                        "runAsGroup": 65534,
+                        "seccompProfile": {"type": "RuntimeDefault"}
+                    },
+                    "containers": [host_ledger_container(inputs)],
+                    "volumes": [host_cgroup_volume()],
+                    "tolerations": [{"operator": "Exists"}]
+                }
+            }
+        }
+    })
+}
+
+fn host_ledger_container(inputs: &Inputs) -> Value {
+    json!({
+        "name": "host-ledger",
+        "image": inputs.image,
+        "imagePullPolicy": "Always",
+        "command": [BINARY],
+        "args": ["host-ledger"],
+        "env": [
+            env("TZ", TIMEZONE),
+            env("COGNEVA_LOKI_ENABLED", "true"),
+            env("COGNEVA_LOKI_ENDPOINT", LOKI_ENDPOINT),
+            env("COGNEVA_HOST_LEDGER_PORT", AGENT_PORT.to_string()),
+            env("COGNEVA_HOST_CGROUP_ROOT", HOST_CGROUP_MOUNT),
+            field_env("COGNEVA_NODE_NAME", "spec.nodeName")
+        ],
+        "ports": [port("http", AGENT_PORT)],
+        "startupProbe": http_probe("/health/live", 60),
+        "livenessProbe": http_probe("/health/live", 6),
+        "readinessProbe": http_probe("/health/ready", 6),
+        "resources": {
+            "requests": {"cpu": "10m", "memory": "32Mi"},
+            "limits": {"cpu": "100m", "memory": "128Mi"}
+        },
+        "securityContext": {
+            "allowPrivilegeEscalation": false,
+            "readOnlyRootFilesystem": true,
+            "capabilities": {"drop": ["ALL"]}
+        },
+        "volumeMounts": [read_only_mount("host-cgroup", HOST_CGROUP_MOUNT)]
+    })
+}
+
+fn process_census(inputs: &Inputs) -> Value {
+    let name = "cogneva-process-census";
+    let component = "process-census";
+    let mut labels = pod_labels(component);
+    labels["cogneva.io/readings-delivery"] = json!("push");
+    json!({
+        "apiVersion": "apps/v1",
+        "kind": "DaemonSet",
+        "metadata": {
+            "name": name,
+            "namespace": inputs.namespace,
+            "labels": object_labels(component)
+        },
+        "spec": {
+            "selector": {"matchLabels": selector_labels(component)},
+            "template": {
+                "metadata": {"labels": labels},
+                "spec": {
+                    "hostPID": true,
+                    "automountServiceAccountToken": false,
+                    "securityContext": {
+                        "runAsNonRoot": true,
+                        "runAsUser": 65534,
+                        "runAsGroup": 65534,
+                        "seccompProfile": {"type": "RuntimeDefault"}
+                    },
+                    "containers": [process_census_container(inputs)],
+                    "volumes": [host_cgroup_volume()],
+                    "tolerations": [{"operator": "Exists"}]
+                }
+            }
+        }
+    })
+}
+
+fn process_census_container(inputs: &Inputs) -> Value {
+    json!({
+        "name": "process-census",
+        "image": inputs.image,
+        "imagePullPolicy": "Always",
+        "command": [BINARY],
+        "args": ["process-census"],
+        "env": [
+            env("TZ", TIMEZONE),
+            env("COGNEVA_LOKI_ENABLED", "true"),
+            env("COGNEVA_LOKI_ENDPOINT", LOKI_ENDPOINT),
+            env("COGNEVA_PROCESS_CENSUS_ROOT", PROCESS_CENSUS_MOUNT),
+            field_env("COGNEVA_NODE_NAME", "spec.nodeName")
+        ],
+        "resources": {
+            "requests": {"cpu": "10m", "memory": "32Mi"},
+            "limits": {"cpu": "100m", "memory": "128Mi"}
+        },
+        "securityContext": {
+            "allowPrivilegeEscalation": false,
+            "readOnlyRootFilesystem": true,
+            "capabilities": {"drop": ["ALL"]}
+        },
+        "volumeMounts": [read_only_mount("host-cgroup", PROCESS_CENSUS_MOUNT)]
+    })
+}
+
+fn object_labels(component: &str) -> Value {
+    json!({
+        "app.kubernetes.io/name": "cogneva",
+        "app.kubernetes.io/component": component,
+        "app.kubernetes.io/managed-by": "cogneva-render"
+    })
+}
+
+fn selector_labels(component: &str) -> Value {
+    json!({
+        "app.kubernetes.io/name": "cogneva",
+        "app.kubernetes.io/component": component
+    })
+}
+
+fn pod_labels(component: &str) -> Value {
+    json!({
+        "app.kubernetes.io/name": "cogneva",
+        "app.kubernetes.io/component": component,
+        "cogneva.io/logs": "self"
+    })
+}
+
+fn env(name: &str, value: impl Into<String>) -> Value {
+    json!({"name": name, "value": value.into()})
+}
+
+fn field_env(name: &str, field_path: &str) -> Value {
+    json!({"name": name, "valueFrom": {"fieldRef": {"fieldPath": field_path}}})
+}
+
+fn port(name: &str, port: u16) -> Value {
+    json!({"name": name, "containerPort": port, "protocol": "TCP"})
+}
+
+fn http_probe(path: &str, failure_threshold: u32) -> Value {
+    json!({
+        "httpGet": {"path": path, "port": "http"},
+        "failureThreshold": failure_threshold,
+        "periodSeconds": 5,
+        "timeoutSeconds": 5
+    })
+}
+
+fn read_only_mount(name: &str, mount_path: &str) -> Value {
+    json!({"name": name, "mountPath": mount_path, "readOnly": true})
+}
+
+fn host_cgroup_volume() -> Value {
+    json!({"name": "host-cgroup", "hostPath": {"path": HOST_CGROUP_PATH, "type": "Directory"}})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Profile;
+
+    fn inputs() -> Inputs {
+        Inputs {
+            namespace: "delivery-ns".into(),
+            profile: Profile::Multi,
+            ready_servers: 2,
+            image: "localhost:30500/cogneva:rev-42".into(),
+            secrets_create: false,
+            gateway_max_replicas: 3,
+            security_gateway_max_replicas: 2,
+        }
+    }
+
+    #[test]
+    fn the_three_per_node_readers_are_one_daemonset_each() {
+        let docs = render(&inputs());
+        let names: Vec<_> = docs
+            .iter()
+            .map(|doc| doc["metadata"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "cogneva-claim-store",
+                "cogneva-host-ledger",
+                "cogneva-process-census"
+            ]
+        );
+        for doc in docs {
+            assert_eq!(doc["kind"], "DaemonSet");
+            assert_eq!(doc["metadata"]["namespace"], "delivery-ns");
+            assert_eq!(
+                doc["spec"]["template"]["spec"]["containers"][0]["image"],
+                "localhost:30500/cogneva:rev-42"
+            );
+            assert_eq!(
+                doc["spec"]["template"]["spec"]["tolerations"][0]["operator"],
+                "Exists"
+            );
+        }
+    }
+
+    #[test]
+    fn the_claim_store_keeps_only_the_privilege_its_walk_needs() {
+        let docs = render(&inputs());
+        let claim = docs
+            .iter()
+            .find(|doc| doc["metadata"]["name"] == "cogneva-claim-store")
+            .expect("claim store");
+        let pod = &claim["spec"]["template"]["spec"];
+        assert_eq!(pod["securityContext"]["runAsUser"], 0);
+        let container = &pod["containers"][0];
+        assert_eq!(
+            container["securityContext"]["capabilities"]["drop"],
+            json!(["ALL"])
+        );
+        assert_eq!(
+            container["securityContext"]["capabilities"]["add"],
+            json!(["DAC_READ_SEARCH"])
+        );
+        let mounts = container["volumeMounts"].as_array().unwrap();
+        assert!(mounts.iter().all(|mount| mount["readOnly"] == true));
+        assert!(mounts
+            .iter()
+            .any(|mount| mount["mountPath"] == CLAIM_STORAGE_MOUNT));
+    }
+
+    #[test]
+    fn the_process_census_reads_host_pids_without_a_service_account() {
+        let docs = render(&inputs());
+        let census = docs
+            .iter()
+            .find(|doc| doc["metadata"]["name"] == "cogneva-process-census")
+            .expect("process census");
+        let pod = &census["spec"]["template"]["spec"];
+        assert_eq!(pod["hostPID"], true);
+        assert_eq!(pod["automountServiceAccountToken"], false);
+        assert_eq!(
+            census["spec"]["template"]["metadata"]["labels"]["cogneva.io/readings-delivery"],
+            "push"
+        );
+    }
+
+    #[test]
+    fn the_host_ledger_mount_is_read_only_and_takes_the_node_name_from_the_api() {
+        let docs = render(&inputs());
+        let ledger = docs
+            .iter()
+            .find(|doc| doc["metadata"]["name"] == "cogneva-host-ledger")
+            .expect("host ledger");
+        let container = &ledger["spec"]["template"]["spec"]["containers"][0];
+        assert_eq!(container["volumeMounts"][0]["mountPath"], HOST_CGROUP_MOUNT);
+        assert_eq!(container["volumeMounts"][0]["readOnly"], true);
+        let node_env = container["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|env| env["name"] == "COGNEVA_NODE_NAME")
+            .expect("node name env");
+        assert_eq!(
+            node_env["valueFrom"]["fieldRef"]["fieldPath"],
+            "spec.nodeName"
+        );
+    }
+}
