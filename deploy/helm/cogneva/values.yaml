@@ -1338,22 +1338,6 @@ backends:
     # why: The store's port, carried by the container port, the Service, four DSNs and the WAL census script that polls INFO from beside it. An address.
     port: 6379
     image: redis:7-alpine
-    # tunable:
-    # why: The persistence volume. An AOF rewrite can briefly need almost twice the resident set, so the loop
-    # why: keeps the peak over its window and raises to peak x 120% rounded up to whole GiB; a transient spike
-    # why: carried in the window is what the headroom is for. The reading is published per claim.
-    # published: owner=crates/cog-reflection/src/volume_capacity.rs file=crates/cog-reflection/src/volume_capacity.rs metric=BYTES_METRIC label=state cadence=periodic
-    # proof: file=crates/cog-reflection/src/volume_capacity.rs test=a_claim_target_follows_the_measured_used_bytes beat=a_beat_whose_target_does_not_move_still_counts evidence=outcome_count
-    # 内存上限走 values，不再写死在模板里：数据集本身就有 485MB（启动日志里的
-    # 「RDB memory usage when created: 485.56 Mb」），512Mi 只剩约 27MB 给 AOF
-    # 增量与写缓冲，2026-10-19 的那一轮重建后每轮启动约 20 秒即 OOMKilled。
-    # 抬到 2Gi 买的是头寸、不丢数据、可回滚；它不是策略决定——`maxmemory`／淘汰
-    # 或清键会丢数据，属于「这个存储是缓存还是可靠队列」的属主决定，另案。
-    # 2Gi 而不是 1Gi：现网在崩溃循环里已经被就地 patch 到 2Gi 并恢复（pod 2/2、
-    # 0 次重启），chart 若按 1Gi 落地会在下一次 apply 时把它降回去——热修与正本
-    # 对不上时，让正本跟随已经在跑、且已验证稳定的那个值。
-    # The one-shot AOF repair runs before redis starts; its footprint is a fixed
-    # bound on a rewrite of the whole AOF, not a measurement.
     aofRepair: {}
     # Serves the AOF repair verdict beside redis as a scrapeable textfile gauge.
     # redis-server has no metrics endpoint of its own, so an exporter next to it
