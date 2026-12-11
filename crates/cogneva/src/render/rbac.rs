@@ -1,0 +1,193 @@
+//! Namespaced roles for the workloads that act on the cluster.
+//!
+//! These are fixed authority declarations: the verbs and resources name what
+//! each workload is allowed to do, not how much capacity it gets. The only
+//! delivery input they read is the namespace.
+
+use serde_json::{json, Value};
+
+use super::Inputs;
+
+/// Render the namespaced Role/RoleBinding pairs.
+pub fn render(inputs: &Inputs) -> Vec<Value> {
+    vec![
+        role(inputs, "cogneva-evolution", "evolution", evolution_rules()),
+        binding(
+            inputs,
+            "cogneva-evolution",
+            "evolution",
+            "cogneva-evolution",
+        ),
+        role(inputs, "cogneva-llm-admin", "gateway", llm_admin_rules()),
+        binding(inputs, "cogneva-llm-admin", "gateway", "cogneva"),
+        role(
+            inputs,
+            "cogneva-gitops-puller",
+            "gateway",
+            gitops_puller_rules(),
+        ),
+        binding(inputs, "cogneva-gitops-puller", "gateway", "cogneva"),
+        role(
+            inputs,
+            "cogneva-security-gateway",
+            "security-gateway",
+            security_gateway_rules(),
+        ),
+        binding(
+            inputs,
+            "cogneva-security-gateway",
+            "security-gateway",
+            "cogneva-security-gateway",
+        ),
+        role(
+            inputs,
+            "cogneva-backup-export",
+            "gateway",
+            backup_export_rules(),
+        ),
+        binding(inputs, "cogneva-backup-export", "gateway", "cogneva"),
+    ]
+}
+
+fn metadata(inputs: &Inputs, name: &str, component: &str) -> Value {
+    json!({
+        "name": name,
+        "namespace": inputs.namespace,
+        "labels": super::labels_with_managed_by("cogneva", component)
+    })
+}
+
+fn role(inputs: &Inputs, name: &str, component: &str, rules: Value) -> Value {
+    json!({
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "Role",
+        "metadata": metadata(inputs, name, component),
+        "rules": rules
+    })
+}
+
+fn binding(inputs: &Inputs, name: &str, component: &str, account: &str) -> Value {
+    json!({
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "RoleBinding",
+        "metadata": metadata(inputs, name, component),
+        "subjects": [{
+            "kind": "ServiceAccount",
+            "name": account,
+            "namespace": inputs.namespace
+        }],
+        "roleRef": {
+            "kind": "Role",
+            "name": name,
+            "apiGroup": "rbac.authorization.k8s.io"
+        }
+    })
+}
+
+fn evolution_rules() -> Value {
+    json!([
+        {"apiGroups": ["apps"], "resources": ["deployments", "daemonsets", "statefulsets"], "verbs": ["get", "list", "watch", "create", "patch", "update"]},
+        {"apiGroups": ["autoscaling"], "resources": ["horizontalpodautoscalers"], "verbs": ["get", "list", "create", "patch"]},
+        {"apiGroups": [""], "resources": ["configmaps", "services", "serviceaccounts", "persistentvolumeclaims"], "verbs": ["get", "list", "watch", "create", "patch", "update"]},
+        {"apiGroups": [""], "resources": ["configmaps"], "verbs": ["delete"]},
+        {"apiGroups": ["networking.k8s.io"], "resources": ["networkpolicies", "ingresses"], "verbs": ["get", "list", "watch", "create", "patch", "update"]},
+        {"apiGroups": ["traefik.io"], "resources": ["middlewares"], "verbs": ["get", "list", "watch", "create", "patch", "update"]},
+        {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch"]},
+        {"apiGroups": [""], "resources": ["resourcequotas", "limitranges"], "verbs": ["get", "list", "watch", "create", "patch", "update"]},
+        {"apiGroups": ["apps"], "resources": ["replicasets"], "verbs": ["get", "list"]},
+        {"apiGroups": [""], "resources": ["events"], "verbs": ["get", "list"]},
+        {"apiGroups": ["batch"], "resources": ["jobs", "cronjobs"], "verbs": ["create", "get", "list", "watch", "patch", "update", "delete"]}
+    ])
+}
+
+fn llm_admin_rules() -> Value {
+    json!([
+        {"apiGroups": ["apps"], "resources": ["deployments"], "resourceNames": ["cogneva-security-gateway"], "verbs": ["get", "patch"]},
+        {"apiGroups": [""], "resources": ["configmaps"], "resourceNames": ["cogneva-json"], "verbs": ["get", "patch"]},
+        {"apiGroups": ["apps"], "resources": ["deployments"], "resourceNames": ["cogneva", "cogneva-evolution", "cogneva-security-gateway"], "verbs": ["get", "patch"]}
+    ])
+}
+
+fn gitops_puller_rules() -> Value {
+    json!([
+        {"apiGroups": [""], "resources": ["configmaps"], "resourceNames": ["cogneva-json", "cogneva-prompts"], "verbs": ["get", "patch", "create"]},
+        {"apiGroups": ["apps"], "resources": ["deployments"], "resourceNames": ["cogneva"], "verbs": ["get", "list", "watch", "patch"]},
+        {"apiGroups": ["apps"], "resources": ["replicasets"], "verbs": ["get", "list"]},
+        {"apiGroups": ["apps"], "resources": ["deployments"], "resourceNames": ["cogneva", "cogneva-security-gateway", "cogneva-evolution"], "verbs": ["get"]},
+        {"apiGroups": ["apps"], "resources": ["statefulsets"], "resourceNames": ["cogneva-sandbox-executor"], "verbs": ["get"]},
+        {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch"]}
+    ])
+}
+
+fn security_gateway_rules() -> Value {
+    json!([
+        {"apiGroups": [""], "resources": ["secrets"], "resourceNames": ["cogneva-secrets", "cogneva-secrets-oob"], "verbs": ["get", "patch"]},
+        {"apiGroups": ["apps"], "resources": ["deployments"], "resourceNames": ["cogneva-security-gateway"], "verbs": ["get", "patch"]}
+    ])
+}
+
+fn backup_export_rules() -> Value {
+    json!([
+        {"apiGroups": ["batch"], "resources": ["cronjobs"], "resourceNames": ["cogneva-backup"], "verbs": ["get"]},
+        {"apiGroups": ["batch"], "resources": ["jobs"], "verbs": ["get", "list", "create"]}
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::Profile;
+
+    fn inputs() -> Inputs {
+        Inputs {
+            namespace: "delivery-ns".into(),
+            profile: Profile::Multi,
+            ready_servers: 2,
+            image: "localhost:30500/cogneva:rev-42".into(),
+            secrets_create: false,
+            gateway_max_replicas: 2,
+            security_gateway_max_replicas: 2,
+        }
+    }
+
+    #[test]
+    fn every_role_has_a_binding_in_the_delivery_namespace() {
+        let docs = render(&inputs());
+        assert_eq!(docs.len(), 10);
+        let roles: Vec<_> = docs.iter().filter(|doc| doc["kind"] == "Role").collect();
+        let bindings: Vec<_> = docs
+            .iter()
+            .filter(|doc| doc["kind"] == "RoleBinding")
+            .collect();
+        assert_eq!(roles.len(), 5);
+        assert_eq!(bindings.len(), 5);
+        for doc in &docs {
+            assert_eq!(doc["metadata"]["namespace"], "delivery-ns");
+        }
+        for binding in bindings {
+            let name = binding["metadata"]["name"].as_str().expect("name");
+            assert_eq!(binding["roleRef"]["name"], name);
+            assert_eq!(binding["subjects"][0]["namespace"], "delivery-ns");
+        }
+    }
+
+    #[test]
+    fn the_roles_keep_their_declared_authority() {
+        let docs = render(&inputs());
+        let find = |name: &str| {
+            docs.iter()
+                .find(|doc| doc["kind"] == "Role" && doc["metadata"]["name"] == name)
+                .unwrap_or_else(|| panic!("no Role/{name}"))
+        };
+        let text = serde_json::to_string(find("cogneva-evolution")).unwrap();
+        for word in ["deployments", "horizontalpodautoscalers", "jobs", "delete"] {
+            assert!(text.contains(word), "evolution role misses {word}");
+        }
+        let llm = serde_json::to_string(find("cogneva-llm-admin")).unwrap();
+        assert!(llm.contains("cogneva-security-gateway"));
+        let gateway = serde_json::to_string(find("cogneva-security-gateway")).unwrap();
+        assert!(gateway.contains("cogneva-secrets-oob"));
+        let backup = serde_json::to_string(find("cogneva-backup-export")).unwrap();
+        assert!(backup.contains("cogneva-backup"));
+    }
+}
