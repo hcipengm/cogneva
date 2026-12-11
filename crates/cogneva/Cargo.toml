@@ -91,7 +91,6 @@ path = "tests/generation_batch_is_the_whole_set_test.rs"
 
 [dependencies]
 cog-core = { workspace = true }
-cog-render = { path = "../cog-render" }
 cog-llm = { workspace = true }
 cog-agent = { workspace = true }
 cog-collaboration = { workspace = true }

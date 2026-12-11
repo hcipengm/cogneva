@@ -8,7 +8,7 @@
 
 use serde_json::{json, Value};
 
-use crate::{stateful, Inputs, SITE_LABEL, SITE_SERVER};
+use super::{stateful, Inputs, SITE_LABEL, SITE_SERVER};
 
 /// The pinned upstream image. A version bump is a code change with a test.
 const CRAWL4AI_IMAGE: &str = "docker.io/unclecode/crawl4ai:0.7.4";
@@ -119,7 +119,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Profile;
+    use crate::render::Profile;
 
     fn inputs() -> Inputs {
         Inputs {

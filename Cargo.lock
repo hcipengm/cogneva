@@ -1380,17 +1380,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cog-render"
-version = "0.5.10"
-dependencies = [
- "anyhow",
- "serde",
- "serde_json",
- "serde_yaml",
- "sha2",
-]
-
-[[package]]
 name = "cog-skill"
 version = "0.5.10"
 dependencies = [
@@ -1537,7 +1526,6 @@ dependencies = [
  "cog-protocol",
  "cog-quota",
  "cog-reflection",
- "cog-render",
  "cog-skill",
  "cog-storage",
  "cog-stream",

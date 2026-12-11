@@ -5,8 +5,8 @@
 //! readings. Redis has no HTTP endpoint, so the startup/liveness probes are
 //! socket probes and readiness asks `redis-cli ping`.
 
-use crate::stateful;
-use crate::Inputs;
+use super::stateful;
+use super::Inputs;
 
 const REDIS_IMAGE: &str = "redis:7-alpine";
 // cap: fixed — the redis protocol port the Service and DSNs name.
@@ -259,7 +259,7 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Profile;
+    use crate::render::Profile;
 
     fn inputs() -> Inputs {
         Inputs {
