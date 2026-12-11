@@ -27,6 +27,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 pub mod agents;
+pub mod crawl4ai;
 pub mod export;
 pub mod ingress;
 pub mod meilisearch;
@@ -499,6 +500,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(meilisearch::render(inputs));
     out.extend(ingress::render(inputs));
     out.extend(agents::render(inputs));
+    out.extend(crawl4ai::render(inputs));
     Ok(out)
 }
 
