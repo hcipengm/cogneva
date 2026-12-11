@@ -590,6 +590,30 @@ impl S3ObjectBackend {
 }
 
 /// Minimal percent-encoder for URI path components (RFC 3986 unreserved chars + `/`).
+/// Encode a **query** component for SigV4.
+///
+/// Differs from [`percent_encode`] in one way that matters to a signature: the
+/// slash. It is legal in a key's path and the path encoder keeps it literal,
+/// but the canonical query string must encode it as `%2F`. An upload id that
+/// carries a slash (some gateways hand those out) therefore signs correctly
+/// only with this encoder — with the path one the canonical query says `/`
+/// while the server computes `%2F`, and every part PUT comes back 403.
+fn query_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for byte in s.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => {
+                out.push('%');
+                out.push_str(&format!("{:02X}", byte));
+            }
+        }
+    }
+    out
+}
+
 fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for byte in s.bytes() {
@@ -700,7 +724,7 @@ impl S3Write {
         let canonical = self.backend.canonical_uri(&self.key);
         let query = format!(
             "partNumber={part_number}&uploadId={}",
-            percent_encode(&self.upload_id)
+            query_encode(&self.upload_id)
         );
         let extra = vec![
             ("content-length".to_string(), data.len().to_string()),
@@ -716,11 +740,15 @@ impl S3Write {
         }
         let resp = self.backend.client()?.execute(req).await?;
         if !resp.is_success() {
+            // The gateway's XML body names the reason (SignatureDoesNotMatch
+            // carries the canonical request it computed); without it a 403 is
+            // indistinguishable from a permission problem.
+            let body = resp.text().unwrap_or_default();
             return Err(SFError::Adapter {
                 provider: "s3".to_string(),
                 message: format!(
-                    "PUT part {part_number} of {} failed: {}",
-                    self.key, resp.status
+                    "PUT part {part_number} of {} failed: {} {}",
+                    self.key, resp.status, body
                 ),
             });
         }
@@ -759,7 +787,7 @@ impl cog_core::ObjectWrite for S3Write {
         let body = xml.into_bytes();
         let hash = S3ObjectBackend::sha256_hex(&body);
         let canonical = self.backend.canonical_uri(&self.key);
-        let query = format!("uploadId={}", percent_encode(&self.upload_id));
+        let query = format!("uploadId={}", query_encode(&self.upload_id));
         let extra = vec![
             ("content-length".to_string(), body.len().to_string()),
             ("x-amz-content-sha256".to_string(), hash.clone()),
@@ -786,7 +814,7 @@ impl cog_core::ObjectWrite for S3Write {
         // 不发 abort，S3 上会留一个永远不会被清理的分块上传，它占的空间在任何读数里
         // 都看不见。
         let canonical = self.backend.canonical_uri(&self.key);
-        let query = format!("uploadId={}", percent_encode(&self.upload_id));
+        let query = format!("uploadId={}", query_encode(&self.upload_id));
         let empty = S3ObjectBackend::sha256_hex(&[]);
         let signed = self
             .backend
@@ -1056,6 +1084,17 @@ impl ObjectBackend for S3ObjectBackend {
 
 #[cfg(test)]
 mod tests {
+    /// The canonical query string of a SigV4 request encodes the slash, even
+    /// though a key's path does not: an upload id carrying one must be signed
+    /// with `%2F` or every part PUT comes back 403.
+    #[test]
+    fn a_query_component_encodes_the_slash_the_path_keeps() {
+        assert_eq!(super::percent_encode("a/b"), "a/b");
+        assert_eq!(super::query_encode("a/b"), "a%2Fb");
+        assert_eq!(super::query_encode("a+b=c"), "a%2Bb%3Dc");
+        assert_eq!(super::query_encode("plain-_.~"), "plain-_.~");
+    }
+
     use super::*;
     use std::sync::Mutex;
 
