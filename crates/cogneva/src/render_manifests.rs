@@ -110,6 +110,13 @@ pub(crate) async fn run_with<W: Write>(
             format!("--format={raw} 不认识（yaml | helm-chart）"),
         ))
     })?;
+    tracing::debug!(
+        profile = ?inputs.profile,
+        ready_servers = inputs.ready_servers,
+        gateway_max_replicas = inputs.gateway_max_replicas,
+        format = %raw,
+        "rendering the delivery stream"
+    );
     let export = render_export(&inputs, format)?;
     match format {
         // 清单流：交给 `kubectl apply --server-side -f -`。

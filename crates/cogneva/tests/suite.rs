@@ -67,6 +67,9 @@ mod values_are_projected_or_absent_test;
 #[path = "generation_batch_is_the_whole_set_test.rs"]
 mod generation_batch_is_the_whole_set_test;
 
+#[path = "render_stream_stdout_is_manifests_only_test.rs"]
+mod render_stream_stdout_is_manifests_only_test;
+
 #[path = "common/cells_written.rs"]
 pub mod cells_written;
 #[path = "common/closed_set.rs"]

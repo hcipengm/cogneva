@@ -73,13 +73,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // 出站 HTTP 客户端由装配层造：实现住在 cog-net，而组件之间只许依赖
         // cog-core。这些模式不挂 cogneva.json，`HttpClientConfig::load` 读不到时
         // 退回默认值——它们唯一要够到的地址，是自己的 env 里那个 Loki 端点。
-        cog_observability::logs::init_from_env(service, || {
+        let make_client = || {
             let config = cog_net::HttpClientConfig::load()
                 .map_err(|e| format!("HTTP 客户端配置读不出来: {e}"))?;
             let client = cog_net::ReqwestHttpClient::from_config(&config)
                 .map_err(|e| format!("HTTP 客户端造不出来: {e}"))?;
             Ok(std::sync::Arc::new(client) as std::sync::Arc<dyn cog_core::HttpClient>)
-        });
+        };
+        if matches!(command, Command::RenderManifests) {
+            // 这条命令的 stdout 就是交付流，一行日志就会让 `kubectl apply -f -`
+            // 解析失败；诊断行走同一个容器的 stderr，流保持逐字节干净。
+            cog_observability::logs::init_from_env_to_stderr(service, make_client);
+        } else {
+            cog_observability::logs::init_from_env(service, make_client);
+        }
     }
 
     // 原则语料：配置了三样（包 key、原文哈希、发布公钥）就装载；装不成就空着
