@@ -1,5 +1,7 @@
 //! build.rs — auto-generate plugin registry from Cargo.toml dependencies.
-//! Scans `[dependencies]` for all `cog-*` crates (excluding `cog-core`)
+//! Scans `[dependencies]` for all `cog-*` crates (excluding the utility crates
+//! `cog-core` and `cog-render`, which expose types and object construction
+//! rather than a plugin descriptor)
 //! and emits `plugin_registry_generated.rs` into `$OUT_DIR`.
 //! Descriptors are topologically sorted at runtime by
 //! [`cog_core::PluginRunner::from_descriptors`]; the order in the generated
@@ -35,7 +37,7 @@ fn main() {
         }
         if in_deps && trimmed.starts_with("cog-") {
             let crate_name = trimmed.split('=').next().unwrap().trim();
-            if crate_name != "cog-core" {
+            if crate_name != "cog-core" && crate_name != "cog-render" {
                 cog_deps.push(crate_name.to_string());
             }
         }
