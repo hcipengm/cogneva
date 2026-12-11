@@ -47,6 +47,7 @@ pub mod dashboard;
 pub mod datasets;
 pub mod document_egress;
 pub mod error;
+pub mod eval_case_exec;
 pub mod eval_datasets;
 pub mod eval_reports;
 pub mod evolution;
@@ -919,6 +920,12 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         )
         .route("/api/v1/sandbox/execute", post(sandbox_execute_handler))
         .route("/api/v1/guard/check", post(guard_check_handler))
+        // A39（B 路线）：一道题在平台执行器的笼里跑一次。专用端点、服务端定上限，
+        // 不是通用 shell——理由与边界见 `eval_case_exec` 的模块注释。
+        .route(
+            "/api/v1/eval/cases/execute",
+            post(eval_case_execute_handler),
+        )
         .route("/api/v1/eval/run", post(eval_run_handler))
         .route("/api/v1/eval/compare", post(eval_compare_handler))
         .route("/api/v1/eval/datasets", get(eval_list_datasets_handler))
@@ -4359,6 +4366,13 @@ fn store_eval_report(state: &GatewayState, report: &serde_json::Value) -> Result
     let body = serde_json::to_string_pretty(report).map_err(|e| e.to_string())?;
     let (id, _path) = eval_reports::store_report(&dir, &id, &body).map_err(|e| e.to_string())?;
     Ok(id)
+}
+
+async fn eval_case_execute_handler(
+    State(state): State<Arc<GatewayState>>,
+    Json(req): Json<eval_case_exec::EvalCaseExecuteRequest>,
+) -> Response {
+    eval_case_exec::execute_case(state.sandbox_backend.as_ref(), req).await
 }
 
 async fn eval_run_handler(

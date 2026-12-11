@@ -1,0 +1,284 @@
+//! A39：一道评测题在平台执行器的笼里跑一次——**专用**端点，不是通用 shell。
+//!
+//! 与 `/api/v1/sandbox/execute` 差的不是路径，是权威面。那一条是字节码执行面（只收
+//! `wasm_bytes_b64`）；把它放宽成「任何已认证调用者可以提交任意命令」等于在执行器的笼上
+//! 开一个 shell API。这一条只收一种载荷——**一条题面入口命令**——并且：
+//!
+//! - **资源上限由服务端给**，调用方不能声明：一道题拿到多少核与多少内存是平台按场地定的，
+//!   不是题自带的（否则「这一格要更多机器」就成了可以自己答应自己的请求）；
+//! - **时限有上界**：调用方给的是一个数，服务端夹在 [`MIN_TIMEOUT_SECS`]..=[`MAX_TIMEOUT_SECS`]
+//!   之间；没有时限的题与没有上限的题在队列上是同一种坏形状；
+//! - **工作目录只能是绝对路径**，默认 [`DEFAULT_WORKSPACE`]；它由平台物化，题不自己检出。
+//!
+//! 这条端点本身不做授权：它挂在网关的授权层后面，与 `/api/v1/eval/*` 同一层——调用者要能
+//! 走到评测那一面。决策记录在 tasks/A39.md（B+C 路线，属主 2026-12-11）。
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use cog_core::contract::sandbox::{ResourceLimits, SandboxPayload, SandboxRequest};
+
+/// 题面入口默认落在哪。与 `cog_eval::queue_case::WORKSPACE_MOUNT_PATH` 同一个目录：
+/// 笼路与 Job 路对同一道题说的是同一棵树。
+pub const DEFAULT_WORKSPACE: &str = "/workspace";
+
+/// 时限的下界：一秒以下等于没有墙。
+pub const MIN_TIMEOUT_SECS: u64 = 1;
+/// 时限的上界：一小时。更长的题该拆，而不是让一条许可被一道题按住。
+// cap: fixed — 一道题一小时是这一面的界；更长的题要拆，不是把一条许可按更久
+pub const MAX_TIMEOUT_SECS: u64 = 3600;
+
+/// 一道题在笼里跑一次的请求。
+#[derive(Debug, Clone, Deserialize)]
+pub struct EvalCaseExecuteRequest {
+    /// 队列上的任务号或题号：进执行器的任务标签，也是这一跑在日志里的名字。
+    pub case_id: String,
+    /// 题面入口的那条命令（一条，不拼第二个 shell）。
+    pub entrypoint: String,
+    /// 工作树在笼里的路径；缺省是 [`DEFAULT_WORKSPACE`]。
+    #[serde(default)]
+    pub workspace: Option<String>,
+    /// 这道题的墙（秒）；服务端会夹在上下界之间。
+    pub timeout_secs: u64,
+}
+
+/// 一跑的结果。与 `SandboxResult` 的同名字段一一对应，故意不把 `output`/`resource_usage`
+/// 透出去：这一面只回答「这条命令跑出了什么」。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EvalCaseExecuteReply {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i32,
+    pub duration_ms: u64,
+}
+
+/// 服务端给这道题的资源上限。
+///
+/// 与 `cog_eval::queue_case::default_limits()` 同一组数（本 crate 不依赖 cog-eval：网关不能
+/// 为了一个常量把评测框架拉进依赖图）。改一处要同时改另一处，由 A39 的测试钉着。
+pub fn eval_case_limits() -> ResourceLimits {
+    ResourceLimits {
+        max_cpu_millicores: 2000,
+        max_memory_mb: 4096,
+        max_disk_mb: 10240,
+        allow_network: false,
+    }
+}
+
+/// 跑一道题。`backend` 为 `None` 时 503——「这个部署没接执行器」不是一道题的失败。
+pub async fn execute_case(
+    backend: Option<&Arc<dyn cog_core::SandboxBackend>>,
+    req: EvalCaseExecuteRequest,
+) -> Response {
+    let Some(backend) = backend else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "sandbox_backend_not_configured"})),
+        )
+            .into_response();
+    };
+    if req.entrypoint.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "empty_entrypoint"})),
+        )
+            .into_response();
+    }
+    let workspace = req
+        .workspace
+        .unwrap_or_else(|| DEFAULT_WORKSPACE.to_string());
+    if !workspace.starts_with('/') {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "workspace_not_absolute", "workspace": workspace})),
+        )
+            .into_response();
+    }
+    if req.timeout_secs < MIN_TIMEOUT_SECS {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "no_wall", "timeout_secs": req.timeout_secs})),
+        )
+            .into_response();
+    }
+    let timeout = req.timeout_secs.min(MAX_TIMEOUT_SECS);
+
+    let run = backend
+        .execute(&SandboxRequest {
+            task_id: req.case_id.clone(),
+            agent_id: "eval".to_string(),
+            payload: SandboxPayload::Command {
+                command: format!("cd {workspace} && {}", req.entrypoint),
+            },
+            input: json!({ "case_id": req.case_id, "timeout_secs": timeout }),
+            limits: eval_case_limits(),
+        })
+        .await;
+    match run {
+        Ok(result) => (
+            StatusCode::OK,
+            Json(json!({
+                "stdout": result.stdout,
+                "stderr": result.stderr,
+                "exit_code": result.exit_code,
+                "duration_ms": result.duration_ms,
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "execution_failed", "message": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    use async_trait::async_trait;
+    use cog_core::{SFError, SFResult};
+
+    #[derive(Default)]
+    struct Recording {
+        seen: Mutex<Vec<SandboxRequest>>,
+    }
+
+    #[async_trait]
+    impl cog_core::SandboxBackend for Recording {
+        async fn execute(
+            &self,
+            req: &SandboxRequest,
+        ) -> SFResult<cog_core::contract::sandbox::SandboxResult> {
+            self.seen.lock().expect("seen").push(req.clone());
+            Ok(cog_core::contract::sandbox::SandboxResult {
+                stdout: "done".into(),
+                exit_code: 0,
+                ..Default::default()
+            })
+        }
+
+        async fn precompile(&self, _bytes: &[u8]) -> SFResult<String> {
+            Err(SFError::Agent("not wasm".into()))
+        }
+    }
+
+    fn request(entry: &str) -> EvalCaseExecuteRequest {
+        EvalCaseExecuteRequest {
+            case_id: "case-1".into(),
+            entrypoint: entry.into(),
+            workspace: None,
+            timeout_secs: 600,
+        }
+    }
+
+    async fn body(response: Response) -> (StatusCode, serde_json::Value) {
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("body");
+        (status, serde_json::from_slice(&bytes).expect("json"))
+    }
+
+    /// 正常一跑：命令带着工作目录，资源上限由服务端给（调用方没有这一位），回答是结果本身。
+    #[tokio::test]
+    async fn a_case_runs_with_the_server_chosen_limits_and_default_workspace() {
+        let backend = Arc::new(Recording::default());
+        let (status, reply) = body(
+            execute_case(
+                Some(&(backend.clone() as Arc<dyn cog_core::SandboxBackend>)),
+                request("./run.sh"),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(reply["stdout"], "done");
+        let seen = backend.seen.lock().expect("seen").clone();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].task_id, "case-1");
+        assert_eq!(seen[0].agent_id, "eval");
+        assert_eq!(
+            seen[0].limits.max_cpu_millicores,
+            eval_case_limits().max_cpu_millicores
+        );
+        match &seen[0].payload {
+            SandboxPayload::Command { command } => {
+                assert_eq!(command, "cd /workspace && ./run.sh");
+            }
+            other => panic!("a case runs as one command, got {other:?}"),
+        }
+        assert_eq!(seen[0].input["timeout_secs"], 600);
+    }
+
+    /// 时限夹在界里：给 0 是「没有墙」，拒；给一年是「把许可按一年」，夹到一小时。
+    #[tokio::test]
+    async fn the_wall_is_required_and_server_capped() {
+        let backend = Arc::new(Recording::default());
+        let b: Arc<dyn cog_core::SandboxBackend> = backend.clone();
+        let (status, _) = body(
+            execute_case(
+                Some(&b),
+                EvalCaseExecuteRequest {
+                    timeout_secs: 0,
+                    ..request("./run.sh")
+                },
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let mut long = request("./run.sh");
+        long.timeout_secs = 10_000_000;
+        let (status, _) = body(execute_case(Some(&b), long).await).await;
+        assert_eq!(status, StatusCode::OK);
+        let seen = backend.seen.lock().expect("seen").clone();
+        assert_eq!(
+            seen.last().expect("ran").input["timeout_secs"],
+            MAX_TIMEOUT_SECS
+        );
+    }
+
+    /// 空入口与非绝对工作目录都拒；没有执行器是 503，不是一道题失败。
+    #[tokio::test]
+    async fn malformed_requests_and_a_missing_executor_have_their_own_answers() {
+        let backend: Arc<dyn cog_core::SandboxBackend> = Arc::new(Recording::default());
+        let (status, body) = body(execute_case(Some(&backend), request("  ")).await).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "empty_entrypoint");
+
+        let mut rel = request("./run.sh");
+        rel.workspace = Some("relative/dir".into());
+        let (status, body) = body(execute_case(Some(&backend), rel).await).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "workspace_not_absolute");
+
+        let (status, body) = body(execute_case(None, request("./run.sh")).await).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"], "sandbox_backend_not_configured");
+    }
+
+    /// 两个 crate 的默认上限是同一组数：这里改了而 cog-eval 没改，A39 的两条路会给同一道题
+    /// 两种机器。这一条在两边各钉一次（另一边是 `cog_eval::queue_case::default_limits` 的测试）。
+    #[test]
+    fn the_server_limits_are_the_documented_eval_limits() {
+        let l = eval_case_limits();
+        assert_eq!(
+            (
+                l.max_cpu_millicores,
+                l.max_memory_mb,
+                l.max_disk_mb,
+                l.allow_network
+            ),
+            (2000, 4096, 10240, false)
+        );
+    }
+}
