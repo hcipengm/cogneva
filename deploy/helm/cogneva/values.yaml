@@ -472,10 +472,6 @@ backup:
         # 或从 release 重新拉取（与 manifest lossy_surfaces 的 cluster-registry 面
         # 同一句判词）。
         carriedBy: discardable
-      cogneva-registry-worker-pvc:
-        # 本站 pull-through 缓存卷：内容是按 digest 缓存的镜像层，全部可从 writer
-        # 站的 registry 重新获取；缓存丢失只把下一次拉取拉长一次，不丢权威字节。
-        carriedBy: discardable
 
 image:
   # 工作负载统一从集群内 registry 的 NodePort 拉取（每个节点的 kubelet 经
