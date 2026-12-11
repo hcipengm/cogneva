@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-reconcile-series.sh 的定向测试。
 #
 # 这条门判的是「应到的拍子没到」，所以每个用例都从一份时刻精确可控的序列出发，

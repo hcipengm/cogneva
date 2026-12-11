@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # bootstrap.sh 的判据测试：受限网络分类、apt 源改写、权限结算。
 # 全程不联网——PATH 前置假 curl / 假 sudo / 假 id，注入"通/不通"与"是不是 root"。
 set -uo pipefail

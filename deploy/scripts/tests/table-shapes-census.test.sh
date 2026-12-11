@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `scripts/table-shapes-census.py` 的离线标本：表的三种形状只留两种。
 #
 # 判据：一份「权威文档」只有在 why 里点名**流里没有的那份输入**（凭据、外部身份、

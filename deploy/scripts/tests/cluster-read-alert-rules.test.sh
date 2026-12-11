@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `cluster_read_failed` 那份夹具**自己**能不能红。
 #
 # 为什么要有这一层：夹具判的是「集群读失败会不会变成一条告警」，而它自己也可能是

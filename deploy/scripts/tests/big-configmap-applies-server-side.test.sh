@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # 判据：凡是 apply `deploy/k3s/cogneva-json-configmap.yaml` 的那一行，必须带 `--server-side`。
 #
 # 为什么这一条要单独判：client-side apply 会把整份对象抄进

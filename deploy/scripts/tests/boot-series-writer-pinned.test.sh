@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `check-boot-series-writer-pinned.sh` 的定向测试：这条门自己会不会红。
 #
 # 为什么要有这一层：门读的是表达式结构，而「结构被改坏」与「结构从来就没对过」在真树上

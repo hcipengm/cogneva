@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `check-comment-capacity-figures.sh` 的离线测试：夹具是一棵小树，不是本仓。
 #
 # 判的是**「一台机器的容量」与「软件的属性」能不能在注释里分开**：

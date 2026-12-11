@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # principle: feedback_a_role_shift_is_not_a_change_of_rank
 # check-handover-verb.py 的定向测试。
 #

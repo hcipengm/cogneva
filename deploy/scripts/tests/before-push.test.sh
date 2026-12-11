@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-before-push.sh 的两处「零」：一步都没跑起来，与一个脚本都没读到。
 #
 # 这条门自称把 CI 里那些只靠 shell 就能跑作业原样跑一遍。它的两种结局是

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `check-compile-discipline.sh` 的离线测试：夹具是一本假账本 + 一棵小树。
 #
 # 判的是「一批编辑只付一次编译」这条纪律的两个方向：

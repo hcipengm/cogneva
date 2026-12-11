@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # The gate that keeps live-service steps from hiding behind an earlier failure
 # has to be able to say no. A gate whose only sample is the tree it guards
 # proves that the tree agrees with it, not that it would notice a disagreement:

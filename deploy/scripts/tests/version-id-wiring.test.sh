@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # Deterministic gate for the build label.
 #
 # The label exists because the declared version alone names many code states:

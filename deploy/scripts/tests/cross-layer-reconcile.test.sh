@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # principle: feedback_an_automatic_correction_is_bounded_by_a_measurement_not_by_a_direction
 # check-cross-layer-reconcile.sh 的定向测试。
 #

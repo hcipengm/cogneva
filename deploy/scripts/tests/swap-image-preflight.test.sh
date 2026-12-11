@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: local
+# deps: fake-kubectl
 # 换版脚本启动前校验的判据面：拒绝换版必须读 **registry 里的 :local**，
 # 而不是节点本地 tag。
 #

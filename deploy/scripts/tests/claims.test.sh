@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `check-claims.sh` 的离线测试：夹具是一棵小仓，提交信息是唯一的输入。
 #
 # 判的是三句话有没有出处：

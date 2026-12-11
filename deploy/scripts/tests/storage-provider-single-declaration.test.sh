@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # principle: feedback_a_copied_tool_brings_lists_the_test_does_not_own
 # 存储的 provider 只能有一处声明：`deploy/helm/cogneva/files/cogneva.json` 的
 # `providers.storage.provider`。其余各处都是它的投影，不是第二处声明。

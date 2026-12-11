@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-live-frames-have-producers.sh 的判据：面折进来的帧要有生产者，而**门自己不能失明**。
 #
 # 第二种是这里的主要题目。这条门曾经把「文件里第一处 `#[cfg(test)]` 到文件尾」当成测试区，

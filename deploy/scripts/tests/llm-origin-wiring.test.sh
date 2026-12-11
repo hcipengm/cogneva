@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-llm-origin-wiring.sh 的判据。
 #
 # 这条门的价值全在「清单里写错了会不会红」，所以夹具必须**每个失败臂各有一条**：

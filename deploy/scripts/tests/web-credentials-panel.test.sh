@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-web-credentials-panel.sh 的判据：代码平台那一格必须两家都报、且能在这里写。
 #
 # 这条门守的不是「有没有连上」，是**两家各自的连接状态有没有分开报出来**。它防的坏法

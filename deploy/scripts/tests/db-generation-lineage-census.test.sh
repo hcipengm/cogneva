@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `scripts/db-generation-lineage-census.py` 的离线标本：有意图祖先的生成任务放行，
 # 没有的逐条点名并非零；夹具走文件，不碰库。
 set -uo pipefail

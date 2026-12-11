@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # 包级口令的三个读者必须由同一个 values 键同时点亮，且指向同一个 Secret 的同一个键。
 #
 # 一个包被打开的地方有三处：写包（CronJob/cogneva-backup）、演练读包

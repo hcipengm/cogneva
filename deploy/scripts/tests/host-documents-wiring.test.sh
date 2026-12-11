@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # Deterministic gate for host document access.
 #
 # The capability mounts a host directory into the sandbox executor, so two

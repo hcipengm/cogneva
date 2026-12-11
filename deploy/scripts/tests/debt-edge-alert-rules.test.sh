@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # 依赖边那两条告警的**夹具自己**能不能红。
 #
 # 为什么要有这一层：`24-prometheusrule-debt-edge.test.yaml` 判的是「规则会不会响」，而它自己

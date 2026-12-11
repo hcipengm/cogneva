@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # principle: feedback_a_contract_member_list_marked_as_definition_is_a_gate_not_a_comment
 # check-readme-trait-members.sh 的判据：README 里标成 Trait「定义」的成员表，必须与源一致。
 #

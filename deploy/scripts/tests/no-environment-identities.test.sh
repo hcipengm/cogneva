@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # A tree may carry shapes and protocol constants, never an environment
 # identity. A host name, a site label, a real address, a static PV or a
 # discovery rung that reads a local file is an identity: it breaks when the
