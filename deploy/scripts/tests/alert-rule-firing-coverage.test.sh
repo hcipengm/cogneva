@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # principle: feedback_a_channel_that_can_run_a_rule_is_not_the_rules_having_been_run
 # principle: feedback_a_gate_self_test_must_mint_its_specimen_not_borrow_the_debt_it_polices
 # 「哪几条规则真的被证明过会响」这条门**自己**会不会红。

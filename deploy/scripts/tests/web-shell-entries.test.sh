@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-web-shell-entries.sh 的判据：问号、模型、设置三条路都得真的通。
 #
 # 这条门守的坏法全都是静默的：图标在、位置对，点下去什么都不发生；问号打开的是

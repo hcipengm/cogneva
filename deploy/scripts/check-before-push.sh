@@ -766,8 +766,26 @@ fi
 git_locators=(-u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY
               -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_NAMESPACE
               -u GIT_PREFIX)
+lane_of() { sed -n 's/^# lane: //p' "$1" | head -n1; }
+lane_executor() {
+    case "$1" in
+        local) printf 'host check-before-push' ;;
+        ci) printf 'GitHub Actions services.postgres' ;;
+        self-hosted) printf 'pending-executor (not green)' ;;
+        *) printf 'unknown' ;;
+    esac
+}
 mapfile -t script_tests < <(printf '%s\n' deploy/scripts/tests/*.test.sh .github/scripts/tests/*.test.sh)
 for t in "${script_tests[@]}"; do
+    lane="$(lane_of "$t")"
+    if [ -z "$lane" ]; then
+        echo "RED  ${t} 没有 # lane: 声明；先补头再跑。" >&2
+        exit 1
+    fi
+    if [ "$lane" != "local" ]; then
+        printf '== lane=%s 由 %s 判，本地跳过：%s\n' "$lane" "$(lane_executor "$lane")" "$t"
+        continue
+    fi
     # 按格记账：改一个测试文件，只有读了它的那几格重判，其余的沿用上一次的判词。
     run_cell_step "${t}" env "${git_locators[@]}" bash "${t}"
 done

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # sync-static-manifests.sh 的定向测试。
 #
 # 为什么要有这份测试：这条命令是「静态清单里那两块渲染值由机器写、不由人抄」的那

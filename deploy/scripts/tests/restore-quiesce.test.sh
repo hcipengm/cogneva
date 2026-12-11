@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: local
+# deps: fake-kubectl
 # 恢复前停写者：缩到 0、等 Pod 真没了、恢复完按原副本数放行。
 #
 # 变异测试要拦的三种写法都长得像对的：

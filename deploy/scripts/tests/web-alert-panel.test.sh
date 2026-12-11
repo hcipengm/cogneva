@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-web-alert-panel.sh 的判据：站内告警中心必须有一格**从入口可达、被渲染、
 # 同时接上列表与确认回调**的界面，且确认这一半在服务端闭合（写进表、读得出、
 # 重新 firing 会清）。

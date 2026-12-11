@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-web-face-visualization.sh 的判据：第 3 条（画出来的那几笔有没有可读名、
 # 每一格的原值还读不读得到）必须**认机制**，不能认属性名。
 #

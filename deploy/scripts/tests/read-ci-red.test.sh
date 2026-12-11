@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `read-ci-red.sh` 的离线标本：假代理按路径回 GitHub 的 JSON，判的是这条读回的形状。
 #
 # 钉四条：没有红 ⇒ 0；有红 ⇒ 1 并逐条印 job／step 与日志尾巴；没有这条 rev 的运行 ⇒ 3；

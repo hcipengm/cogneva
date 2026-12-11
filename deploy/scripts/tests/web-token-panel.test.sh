@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-web-token-panel.sh 的判据：令牌花销那条路由必须有一格**从入口可达、
 # 且被渲染出来**的消费者，而那一屏必须读响应的覆盖端点。
 #

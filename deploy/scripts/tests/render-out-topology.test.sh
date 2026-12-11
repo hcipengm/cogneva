@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `render-deploy.sh --out` used to derive the quota's node count from the
 # committed values header alone. That header records whichever cluster last
 # rendered it; a cluster-internal deployer rendering the same profile on a

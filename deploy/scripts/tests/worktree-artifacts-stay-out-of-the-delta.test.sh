@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # Deterministic gate for "a build artifact never enters the work-tree delta".
 #
 # The failure this pins is silent and expensive. The pre-push gate judges the

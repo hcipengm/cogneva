@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `scripts/db-bounds-census.py` 的离线标本：库里的界，处置写在**它自己的声明处**——
 # 设置写在 deploy/ 的声明里，列写在建表/读写那一行的 `// db-column:` 判词里。没有中央账。
 #

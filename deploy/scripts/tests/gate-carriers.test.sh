@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # principle: feedback_a_guard_that_nothing_asserts_can_be_deleted_in_silence
 # check-gate-carriers.py 的定向测试。
 #

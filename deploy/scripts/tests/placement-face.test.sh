@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # Gate for A7: the chart must expose a values-driven placement face. Empty
 # values render exactly as before (single-node path unchanged); setting a class
 # selector puts every workload of that class on that nodeSelector.

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # 观测事件日志的容量与读窗口是两个数、一条承诺。
 #
 # `cog_observability_events` 只追加，而且在清理循环出现之前**没有任何东西删过它的行**：

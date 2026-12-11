@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # principle: feedback_a_projection_needs_a_named_projector_or_it_is_just_a_copy
 #
 # 判的是 `deploy/scripts/check-judgment-inputs.py` 本尊：一张表被判词脚本读、却没有生产

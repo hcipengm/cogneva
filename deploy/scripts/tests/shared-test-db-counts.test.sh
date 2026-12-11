@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 #
 # `deploy/scripts/check-shared-test-db-counts.py` offline.
 #

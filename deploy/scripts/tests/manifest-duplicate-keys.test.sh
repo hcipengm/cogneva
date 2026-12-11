@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # `check-manifest-duplicate-keys.py` 的离线测试：夹具是一棵小树，不是本仓。
 #
 # 判的是**「同一个键在同一份清单里出现了两次」**——两笔改动各自都对，合起来是一份

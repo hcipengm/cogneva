@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # 部署面里每个 CronJob 都必须显式钉住 `spec.timeZone`。
 #
 # 为什么需要这条判据：`spec.timeZone` 留空时，触发时刻由 kube-controller-manager

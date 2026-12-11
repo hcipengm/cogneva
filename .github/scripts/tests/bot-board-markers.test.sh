@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # 贡献榜与生产端之间那份「标记格式」的判据。
 #
 # bot_board.py 不调用 Rust：它用正则去读交叉验证评论里的机器可读标记。这些标记

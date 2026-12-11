@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # principle: feedback_a_parity_baseline_synced_by_copying_the_rendered_file_absorbs_its_header_and_indent
 #
 # `deploy/k3s/` 下面是 **parity 基线兼 GitOps 拉取端**，不是渲染产物：它的缩进、头部、

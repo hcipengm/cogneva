@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: local
+# deps: fake-kubectl
 # Install-time key init against a control plane that is not settled yet.
 #
 # Background: on a blank machine the bootstrap imports a ~550MB image into

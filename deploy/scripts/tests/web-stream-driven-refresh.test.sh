@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# lane: local
 # check-web-stream-driven-refresh.sh 的判据里，与本轮改动相关的那一条：令牌面把
 # 池子的读数（额度窗）和花销几读一起交给 `usage` 帧。
 #
