@@ -23,7 +23,8 @@
 #
 # The zombie branch is 6b; the live-but-unreadable branch is 6b2 (a
 # non-dumpable process, added with 771e9f6d4); the pid that vanishes between the
-# listing and the read is 6d, deterministic through a fake pgrep.
+# listing and the read is 6d, deterministic through a fake `ps -u` snapshot and
+# a marker that proves the fake was actually called.
 #
 # The suite runs a copy of the script from a throwaway repo rather than the
 # checkout in place, and that is a consequence of one of the judgements under
@@ -449,19 +450,25 @@ done
   fail "自检失败：读不到的那个夹具进程没被清掉，后面的格子会被它挡成 probe_failed"
 
 # --- 6d) a pid that vanished between the listing and the read ----------------
-# The script lists writers with pgrep and then stats each pid. A pid that exits
+# The script takes one `ps -u` snapshot and then stats each pid. A pid that exits
 # between those two calls is ordinary churn, not a failure to attribute. A fake
-# pgrep hands it a pid that is already gone; the run must stay green and count
-# zero unreadable processes.
-mkdir -p "${work}/dead-pgrep"
-cat >"${work}/dead-pgrep/pgrep" <<'SH'
+# ps hands it a pid that is already gone; the run must stay green and count zero
+# unreadable processes. The marker proves the fake was actually called -- the
+# earlier fake pgrep passed while the script had moved to `ps`, which is the
+# vacuous shape this self-check exists to catch.
+mkdir -p "${work}/dead-ps"
+dead_marker="${work}/dead-ps-called"
+cat >"${work}/dead-ps/ps" <<SH
 #!/usr/bin/env bash
-printf '%s\n' 999999
+: >"${dead_marker}"
+printf '%s\n' '999999 deadpid'
 SH
-chmod +x "${work}/dead-pgrep/pgrep"
+chmod +x "${work}/dead-ps/ps"
 [ ! -d /proc/999999 ] || fail "自检失败：999999 在 /proc 里存在，下面的消失 pid 夹具不会消失"
-out="$(run_gc PATH="${work}/dead-pgrep:${PATH}" COGNEVA_TARGET_GC_WRITER_PROCESSES=deadpid \
+out="$(run_gc PATH="${work}/dead-ps:${PATH}" COGNEVA_TARGET_GC_WRITER_PROCESSES=deadpid \
   COGNEVA_TARGET_GC_PROFILE_TRIGGER_PCT=1 COGNEVA_TARGET_GC_TRIGGER_PCT=1 COGNEVA_TARGET_GC_FLOOR_PCT=0)"
+[ -f "${dead_marker}" ] \
+  || fail "假 ps 根本没被调用：6d 会空转，下面的 unreadable=0 不证明消失 pid 分支"
 grep -q 'unreadable=0' <<<"${out}" \
   || fail "扫描期间消失的 pid 被计成了无法归属的读数：${out}"
 
