@@ -222,6 +222,36 @@ tests:
         alertname: CognevaHostNvmeLeadTimeTooShort
         exp_alerts: []
 
+  # A6：5 分钟窗口里 util>50% 的占比。计数器每 15 秒一拍，每 5 分钟里
+  # 3 分钟满负荷（+15 秒/拍）、2 分钟空闲（+0），所以任一 5 分钟窗口的
+  # 占比都在 50% 以上，超过 20% 的界；`for: 5m` 后仍然越界，应当响。
+  - name: NVMe 5 分钟 util>50% 占比超过 20% 会响
+    interval: 15s
+    input_series:
+      - series: 'node_disk_io_time_seconds_total{job="node-exporter",instance="node2",node="node2",device="nvme0n1"}'
+        values: '0 15 30 45 60 75 90 105 120 135 150 165 180 180 180 180 180 180 180 180 180 195 210 225 240 255 270 285 300 315 330 345 360 360 360 360 360 360 360 360 360 375 390 405 420 435 450 465 480 495 510 525 540 540 540 540 540 540 540 540 540'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: CognevaHostNvmeUtilOverBudget
+        exp_alerts:
+          - exp_labels:
+              node: node2
+              device: nvme0n1
+              severity: warning
+              cogneva_io_managed: "true"
+              cogneva_io_face: "资源管理"
+
+  # 同一族在空闲盘上不能常亮：计数器不动，rate=0，占比 0，没有告警。
+  - name: NVMe 一直空闲不会响
+    interval: 15s
+    input_series:
+      - series: 'node_disk_io_time_seconds_total{job="node-exporter",instance="node2",node="node2",device="nvme0n1"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: CognevaHostNvmeUtilOverBudget
+        exp_alerts: []
+
   # ── cogneva-host-readings：产出者自己没了 ─────────────────────────────────
   # 有读数在抓取面上一条序列都没有：这一族此前只有「抓取目标掉了吗」的判据，
   # 而「目标都在、其中一条读数指着的指标根本没人产」是另一种断法——它的读数就是

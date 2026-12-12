@@ -1296,6 +1296,14 @@ const PRODUCED: &[(&str, &str)] = &[
         "cogneva_object_store_legacy_scan_unreadable",
         "crates/cog-storage/src/legacy_object_tree.rs",
     ),
+    // A recording rule is a producer too. It publishes the A6 fraction from the
+    // node-exporter device-time counter, and the alert below reads it by this
+    // name; listing it here is what keeps the alert from reading a name no
+    // shipped rule ever writes.
+    (
+        "cogneva_host_nvme_util_over_50_fraction_5m",
+        "deploy/k3s/observability/manifests/15-prometheusrule-host-readings.yaml",
+    ),
 ];
 
 /// Series the rules read that this workspace does not publish, with the owner.
@@ -1519,6 +1527,10 @@ const FOREIGN: &[(&str, &str)] = &[
     (
         "node_memory_Dirty_bytes",
         "node-exporter（/proc/meminfo 的 Dirty：此刻还没有写回设备的页）。它与设备吞吐配对才成判据——单看它只是一个数，除以设备此刻的写速才是「这些脏页要多久才写得完」，而那个时长正是 bootstrap 的 node-io 那一步要给 vm.dirty_bytes 定的大小",
+    ),
+    (
+        "node_disk_io_time_seconds_total",
+        "node-exporter（/proc/diskstats 的空闲计数器，按 device；1 − rate 是设备忙的比例）。A6 的 5 分钟 util>50% 占比读它，因为块设备的 `*_time_seconds_total` 在多队列下累加请求在飞时间、不是墙钟，`io_time` 是唯一被时钟界住的写法。规则只在序列已有至少 5 分钟历史时才发布占比（10 分钟计数 > 5 分钟计数），所以进程刚起时不会把一两个采样当成整窗判词",
     ),
     (
         "node_disk_written_bytes_total",
