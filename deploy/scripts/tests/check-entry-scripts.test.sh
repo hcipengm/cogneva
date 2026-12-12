@@ -5,7 +5,7 @@
 #
 # 这条测试判的是「共享」与「跑不了要说明白」这两件事，不是那 136 条脚本测试各自
 # 对不对——那些要 helm、kubectl、promtool、pwsh 和一张真库，而这里要能在没有它们
-# 的机器上跑。判六件事：
+# 的机器上跑。判七件事（第六条之后多了按 lane 选格）：
 #
 #   1. 缺工具时 exit 2，并逐个点名缺的是什么。全树的约定是「2 = 我跑不了」；把缺
 #      工具记成通过，就是这条脚本存在要消灭的那种读数。
@@ -130,25 +130,27 @@ printf 'deploy/scripts/check-entry-scripts.sh\n'
 EOF
 chmod +x "${WORK}/tools/git"
 
-# mk_tree <目录> <平台测试的正文>：一份最小的树，三处测试目录各一条，平台那一条的
-# 正文由调用方给——退 4 与退 1 的差只在它身上。
+# mk_tree <目录> <平台那一格的 lane> <平台测试的正文>：一份最小的树，三处测试目录各
+# 一条；a/c/d 是 local，b-platform 的 lane 与正文由调用方给——退 4、退 1 与「lane 不在
+# 本执行器上」三种处置的差只在它身上。
 mk_tree() {
-  local dir="$1" platform="$2"
+  local dir="$1" platform_lane="$2" platform="$3"
   mkdir -p "${dir}/deploy/scripts/tests" "${dir}/.github/scripts/tests" "${dir}/scripts/eval"
   cp "${SCRIPT}" "${dir}/deploy/scripts/check-entry-scripts.sh"
-  printf '#!/usr/bin/env bash\necho "ok - a"\nexit 0\n' \
+  printf '# lane: local\n#!/usr/bin/env bash\necho "ok - a"\nexit 0\n' \
     >"${dir}/deploy/scripts/tests/a-pass.test.sh"
-  printf '%s\n' "${platform}" >"${dir}/deploy/scripts/tests/b-platform.test.sh"
-  # 跑过就留一个记号：退 4 被跳过之后，后面那一条要真的还在跑。
-  printf '#!/usr/bin/env bash\nprintf "ran\\n" >"${MARKER}"\nexit 0\n' \
+  printf '# lane: %s\n%s\n' "${platform_lane}" "${platform}" \
+    >"${dir}/deploy/scripts/tests/b-platform.test.sh"
+  # 跑过就留一个记号：跳过一格之后，后面那一条要真的还在跑。
+  printf '# lane: local\n#!/usr/bin/env bash\nprintf "ran\\n" >"${MARKER}"\nexit 0\n' \
     >"${dir}/.github/scripts/tests/c-runs-after.test.sh"
-  printf '#!/usr/bin/env bash\nexit 0\n' >"${dir}/scripts/eval/d-pass.test.sh"
+  printf '# lane: local\n#!/usr/bin/env bash\nexit 0\n' >"${dir}/scripts/eval/d-pass.test.sh"
 }
 
 # 6a：退 4 —— 点名跳过、其余照跑、整段仍是 0。
 MARKER="${WORK}/c-ran"
 export MARKER
-mk_tree "${WORK}/trees/platform" '#!/usr/bin/env bash
+mk_tree "${WORK}/trees/platform" local '#!/usr/bin/env bash
 echo "quota: 本机连不上集群，这一格只在平台宿主上判。" >&2
 exit 4'
 COGNEVA_TEST_DATABASE_URL=postgres://x/y \
@@ -172,7 +174,7 @@ grep -q '三段都通过；上面点名的格子没在这台机器上判' "${WOR
   fail "收尾没有把「没判过」与「绿」分开说：$(tail -n 3 "${WORK}/skip-out")"
 
 # 6b：同一条退 1 仍是红——这一条是 6a 的反例，防「一律当跳过」。
-mk_tree "${WORK}/trees/red" '#!/usr/bin/env bash
+mk_tree "${WORK}/trees/red" local '#!/usr/bin/env bash
 echo "FAIL: 判了，不合" >&2
 exit 1'
 COGNEVA_TEST_DATABASE_URL=postgres://x/y \
@@ -185,6 +187,58 @@ if [ "${red_status}" -ne 1 ]; then
 fi
 grep -q 'b-platform.test.sh:1:1: failed' "${WORK}/red-err" "${WORK}/red-out" ||
   fail "退 1 的那一格没有被点名为红：$(tail -n 3 "${WORK}/red-err")"
+
+# 6c：按 lane 选格 —— CI/沙箱（默认 local,ci）不判 self-hosted 格。那一格即使自己会
+#     红也不该让这一格红；点名进「不在本执行器上判」，其余照跑。用
+#     COGNEVA_ENTRY_LANES=local,self-hosted 换执行器后，同一格要真的跑、真的红。
+mk_tree "${WORK}/trees/lane" self-hosted '#!/usr/bin/env bash
+echo "FAIL: 这一格要真集群，不该在无集群的执行器上跑" >&2
+exit 1'
+COGNEVA_TEST_DATABASE_URL=postgres://x/y \
+  PATH="${WORK}/tools:${PATH}" \
+  bash "${WORK}/trees/lane/deploy/scripts/check-entry-scripts.sh" \
+  >"${WORK}/lane-out" 2>"${WORK}/lane-err"
+lane_status=$?
+if [ "${lane_status}" -ne 0 ]; then
+  fail "self-hosted 格在默认执行器上把门禁拦红了（退出码 ${lane_status}）：这一格该由平台宿主判，CI 与沙箱没有集群"
+fi
+grep -q 'SKIP  deploy/scripts/tests/b-platform.test.sh（lane=self-hosted' "${WORK}/lane-out" ||
+  fail "self-hosted 格没有被点名跳过：$(cat "${WORK}/lane-out")"
+grep -q '不在本执行器上判' "${WORK}/lane-err" ||
+  fail "lane 不匹配的格子没有进「不在本执行器上判」那一栏：$(cat "${WORK}/lane-err")"
+[ -f "${MARKER}" ] ||
+  fail "跳过一个 lane 不匹配的格之后，剩下的脚本测试没有接着跑"
+
+COGNEVA_TEST_DATABASE_URL=postgres://x/y \
+  COGNEVA_ENTRY_LANES=local,self-hosted \
+  PATH="${WORK}/tools:${PATH}" \
+  bash "${WORK}/trees/lane/deploy/scripts/check-entry-scripts.sh" \
+  >"${WORK}/lane2-out" 2>"${WORK}/lane2-err"
+lane2_status=$?
+if [ "${lane2_status}" -ne 1 ]; then
+  fail "显式选上 self-hosted 后，同一格没有真的跑（退出码 ${lane2_status}）：选格不是「永远跳过」"
+fi
+grep -q 'b-platform.test.sh:1:1: failed' "${WORK}/lane2-err" "${WORK}/lane2-out" ||
+  fail "显式选上的 self-hosted 格没有被点名为红：$(tail -n 3 "${WORK}/lane2-err")"
+
+# 6d：没有 `# lane:` 头的格不在 lane 分区内（lane 覆盖门只扫两处测试目录，
+#     `scripts/eval/` 不在其中）：照跑、收尾点名，不静默少判、也不因此判红。
+mk_tree "${WORK}/trees/nolane" local '#!/usr/bin/env bash
+exit 0'
+printf '#!/usr/bin/env bash\nexit 0\n' \
+  >"${WORK}/trees/nolane/deploy/scripts/tests/e-no-lane.test.sh"
+COGNEVA_TEST_DATABASE_URL=postgres://x/y \
+  PATH="${WORK}/tools:${PATH}" \
+  bash "${WORK}/trees/nolane/deploy/scripts/check-entry-scripts.sh" \
+  >"${WORK}/nolane-out" 2>"${WORK}/nolane-err"
+nolane_status=$?
+if [ "${nolane_status}" -ne 0 ]; then
+  fail "没有 lane 头的格把门禁判红了（退出码 ${nolane_status}）：lane 覆盖门不覆盖 scripts/eval/，这些格要照跑"
+fi
+grep -q '没有 .# lane:. 头、按默认执行（不在 lane 分区内）' "${WORK}/nolane-err" ||
+  fail "没有 lane 头的格没有被点名：$(tail -n 3 "${WORK}/nolane-err")"
+grep -q 'e-no-lane.test.sh' "${WORK}/nolane-err" ||
+  fail "「不在 lane 分区内」那一栏没有点名是哪一格：$(tail -n 3 "${WORK}/nolane-err")"
 
 if [ "${failures}" -gt 0 ]; then
   printf '%d 条不满足\n' "${failures}" >&2
