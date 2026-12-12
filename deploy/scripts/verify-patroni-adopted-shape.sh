@@ -130,7 +130,17 @@ def parse_embedded(value):
         return None
     return doc if isinstance(doc, dict) else None
 
+# 运行期回路拥有的字段：请求/上限由资源治理回路按实测抬起，渲染器声明的初值与
+# 现场不相等是**正常**的（回路只升不降）。它们不进相等判据，只在末尾点名一句，
+# 免得一份永远红的门被关掉。
+LOOP_OWNED = ("resources.requests.", "resources.limits.")
+
+def loop_owned(path):
+    return any(part in path for part in LOOP_OWNED)
+
 def compare(path, src, got, out):
+    if loop_owned(path):
+        return
     if isinstance(src, str) and isinstance(got, str):
         a, b = parse_embedded(src), parse_embedded(got)
         if a is not None and b is not None:
@@ -209,5 +219,5 @@ if problems:
     for problem in problems:
         print(f"  {problem}", file=sys.stderr)
     sys.exit(1)
-print(f"verify-patroni-adopted-shape: {len(declared)} 个对象与现场逐字段相等（clusterIP 等 server-assigned 字段除外）")
+print(f"verify-patroni-adopted-shape: {len(declared)} 个对象与现场逐字段相等（clusterIP 等 server-assigned 字段与 resources.* 这类回路拥有的字段除外）")
 PY
