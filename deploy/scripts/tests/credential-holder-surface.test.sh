@@ -21,6 +21,7 @@
 #   3. 持有者消失了而声明还在 -> 红，点名那条陈旧的声明；
 #   3b. 只允许在指定形态出现的持有者（单副本 postgres 与引导 Job）：存在集合与允许集合
 #       不等（只从一种形态里拿掉）-> 红，点名形态集不等的持有者；
+#   3c. 反方向：把该持有者搬进不允许的形态，跨形态比较全绿，只有存在集合检查能拦；
 #   4. 声明里写了个树上不存在的读者 -> 红（声明漂移）；
 #   5. 写者声明的键头上没有 `# readers:` 行 -> 红，点名那个键；
 #   6. 读一个没人建的键却不是 optional -> 红，点名工作负载与键；
@@ -210,6 +211,15 @@ rm -f "${work}/root/deploy/rendered/k3s-single/90-job-cogneva-db-role-bootstrap.
 out="$(run_gate)" && fail "形态集不相等时应当红，实际绿：${out}"
 grep -q "Job/cogneva-db-role-bootstrap" <<<"${out}" \
   || fail "没点名形态集不等的持有者：${out}"
+
+# 3c) 反方向：把一个只允许在单/standard 出现的持有者（引导 Job）搬进 multi 的渲染，
+#     三种形态就都有它、跨形态比较全绿——只有「存在集合==允许集合」这一条能拦。
+mirror
+cp "${work}/root/deploy/rendered/k3s-single/90-job-cogneva-db-role-bootstrap.yaml" \
+   "${work}/root/deploy/rendered/k3s-multi/"
+out="$(run_gate)" && fail "持有者漂进不允许的形态时应当红，实际绿：${out}"
+grep -q "Job/cogneva-db-role-bootstrap" <<<"${out}" \
+  || fail "没点名漂进不允许形态的持有者：${out}"
 
 # 4) 声明里多了一个树上不存在的读者
 mirror
