@@ -270,6 +270,19 @@ PROFILE_ONLY = {
         {"k3s-multi"},
         "worker-site edge replica exists only where the profile declares a worker site",
     ),
+    # The multi-site database is the Patroni pair the renderer owns; the chart's
+    # single-replica Postgres and its role-bootstrap Job exist only where that
+    # backend still renders. Naming the exact profile set keeps the check honest:
+    # the pair disappears from a profile that still renders it, or reappears in
+    # multi, and the set no longer matches.
+    "StatefulSet/postgres": (
+        {"k3s-single", "k8s-standard"},
+        "single-replica postgres renders only in the profiles without the Patroni pair",
+    ),
+    "Job/cogneva-db-role-bootstrap": (
+        {"k3s-single", "k8s-standard"},
+        "role bootstrap runs only where the chart's postgres backend renders",
+    ),
 }
 
 def profile_only_ok(token):
@@ -300,6 +313,16 @@ for profile in profiles[1:]:
             failures.append(
                 f"[{profile}] 的 {t[3]} 对 {t[0]}/{t[1]} 是 {surfaces[profile][t]}，"
                 f"[{base}] 是 {surfaces[base][t]}：权限面在形态之间不同")
+# A holder allowed only in named profiles must appear in exactly that set: the
+# cross-profile comparison above only sees differences from the base, so a
+# holder that exists in the base *and* nowhere else would slip through. An
+# absent holder is left to the declaration check below (a stale declaration).
+for holder, (allowed, why) in sorted(PROFILE_ONLY.items()):
+    present = {p for p in profiles if any(t[3] == holder for t in surfaces[p])}
+    if present and present != allowed:
+        failures.append(
+            f"{holder} 出现在形态 {sorted(present)}，而它只允许在 {sorted(allowed)}：{why}")
+
 observed = surfaces[base]
 
 # 1) 树上的持有者 ⊆ 声明的读者。role 授予的是整个对象（key 记 `*`），它不按键声明，
@@ -335,6 +358,18 @@ for (obj, key), entries in sorted(declared.items()):
             continue
         if not any(o == obj and k == key and h == holder and p in ("env", "volume")
                    for (o, k, p, h) in observed):
+            # A declared reader may live only in the profiles its holder is
+            # allowed in (the single-replica database and its bootstrap Job).
+            # The presence set must equal that set exactly; a holder that
+            # vanished everywhere, or drifted to a profile it is not allowed
+            # in, still reds below.
+            present = {
+                p for p in profiles
+                if any(o == obj and k == key and h == holder and pth in ("env", "volume")
+                       for (o, k, pth, h) in surfaces[p])
+            }
+            if holder in PROFILE_ONLY and present == PROFILE_ONLY[holder][0]:
+                continue
             failures.append(
                 f"{TEMPLATES[obj]} 声明 {holder} 读 {obj}/{key}，渲染产物里找不到这个"
                 "读者：声明陈旧了，删掉它或改回真实读者")
