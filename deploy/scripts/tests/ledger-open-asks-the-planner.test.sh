@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # lane: platform
 # deps: binary
+# red-case: 台账读不到（指向一个目录）→ 开轮必须拒绝并说「这一批不成立，开不出轮」，不能编一份空计划
 # 开轮之前，这一批要交给平台的批计划器判一次（流程第 4 步：定批是固定程序）。
 #
 # 判的是**线接上了**：同一本台账，开轮那一句里说得出来「这一批的计划成立、几条、两种
@@ -55,6 +56,14 @@ out="$(cd "$tree" && COGNEVA_TODO_LEDGER="$ledger" "$bin" ledger open 2>&1)"; rc
 { [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "没有未完成的待办"; } \
   && ok "空台账：明说没有待办" \
   || bad "空台账的行为不对（rc=$rc）：$out"
+
+# 读不到台账：开轮必须拒绝。计划器没被问过时，一条「开不出轮」比一份编出来的空计划
+# 诚实——后者会在读数上写成「计划成立」。
+mkdir -p "$tmp/as-directory"
+out="$(cd "$tree" && COGNEVA_TODO_LEDGER="$tmp/as-directory" "$bin" ledger open 2>&1)"; rc=$?
+{ [ "$rc" -eq 1 ] && printf '%s' "$out" | grep -q "开不出轮"; } \
+  && ok "台账读不到：拒绝开轮并点名" \
+  || bad "台账读不到时的行为不对（rc=$rc）：$out"
 
 printf '\nledger-open-asks-the-planner.test.sh: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
