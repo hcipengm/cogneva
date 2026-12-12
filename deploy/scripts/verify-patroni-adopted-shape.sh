@@ -38,9 +38,10 @@ cd "$(git rev-parse --show-toplevel)" || exit 4
 
 namespace="${COGNEVA_NAMESPACE:-cogneva}"
 source_path="deploy/patroni/patroni.yaml"
+mode=manifest
 while [ "$#" -gt 0 ]; do
     case "$1" in
-    --rendered) source_path="$2"; shift 2 ;;
+    --rendered) source_path="$2"; mode=rendered; shift 2 ;;
     --namespace) namespace="$2"; shift 2 ;;
     *) echo "verify-patroni-adopted-shape: 不认识的参数 $1" >&2; exit 4 ;;
     esac
@@ -56,12 +57,13 @@ if ! kubectl -n "$namespace" get service postgres -o name >/dev/null 2>&1; then
 fi
 [ -e "$source_path" ] || { echo "verify-patroni-adopted-shape: 源不在：$source_path（exit 4）" >&2; exit 4; }
 
-COGNEVA_PATRONI_SOURCE="$source_path" COGNEVA_PATRONI_NAMESPACE="$namespace" python3 -I - <<'PY'
+COGNEVA_PATRONI_SOURCE="$source_path" COGNEVA_PATRONI_NAMESPACE="$namespace" COGNEVA_PATRONI_MODE="$mode" python3 -I - <<'PY'
 import os, subprocess, sys
 import yaml
 
 source_path = os.environ["COGNEVA_PATRONI_SOURCE"]
 namespace = os.environ["COGNEVA_PATRONI_NAMESPACE"]
+mode = os.environ.get("COGNEVA_PATRONI_MODE", "manifest")
 
 # Fields the API server assigns. A source that declares them is compared on
 # them; a source that leaves them out is not asking the live object to match.
@@ -185,34 +187,80 @@ if not source:
     print(f"verify-patroni-adopted-shape: 源里一个对象都没读到：{source_path}（exit 4）", file=sys.stderr)
     sys.exit(4)
 
-declared = {(d.get("kind"), (d.get("metadata") or {}).get("name")) for d in source}
-problems = []
-for d in source:
-    kind = d.get("kind")
-    name = (d.get("metadata") or {}).get("name")
-    if kind == "Secret":
-        # Secret values are written at install; its name and keys are the shape,
-        # and those are compared on the live object's metadata/keys only.
-        got = live(kind, name)
-        if got is None:
-            problems.append(f"{kind}/{name}: 活对象不存在")
-        continue
-    got = live(kind, name)
-    if got is None:
-        problems.append(f"{kind}/{name}: 活对象不存在")
-        continue
-    # 一次比整份对象：metadata/spec 顶层的 server-assigned 字段先剔掉，
-    # 否则同一个差异会被点名两遍（一份带 #spec 的假路径）。
-    compare(f"{kind}/{name}", strip(strip(d, "meta"), "spec"), strip(strip(got, "meta"), "spec"), problems)
-
 services = live_selector_services()
 if services is None:
     print("verify-patroni-adopted-shape: 读不到 Service 全集；量不到不是相等（exit 4）", file=sys.stderr)
     sys.exit(4)
-for svc in services:
-    name = (svc.get("metadata") or {}).get("name")
-    if ("Service", name) not in declared:
-        problems.append(f"Service/{name}: 活对象带 patroni 选择器，但源里没有它（孤儿对象会被一次 apply 删掉名字）")
+
+def by_identity(docs_list, kind, name):
+    for d in docs_list:
+        if d.get("kind") == kind and (d.get("metadata") or {}).get("name") == name:
+            return d
+    return None
+
+def compare_one(kind, name, src_doc, got):
+    if src_doc is None:
+        return f"{kind}/{name}: 源里没有发射它，而它是现场的一部分（一次 apply 不会删它，但交付面就没有声明它的形状）"
+    if got is None:
+        return f"{kind}/{name}: 活对象不存在"
+    if kind == "Secret":
+        # Secret 的值由安装期写入；名字与键集是形状，值不比。
+        return None
+    diffs = []
+    compare(f"{kind}/{name}", strip(strip(src_doc, "meta"), "spec"), strip(strip(got, "meta"), "spec"), diffs)
+    return None if not diffs else f"{kind}/{name}: " + "; ".join(diffs)
+
+problems = []
+declared = {(d.get("kind"), (d.get("metadata") or {}).get("name")) for d in source}
+
+if mode == "rendered":
+    # 渲染流是整份交付物；这里只判数据面：现场带 patroni 选择器的 Service、
+    # StatefulSet/patroni、ConfigMap/patroni-config、Secret/patroni-credentials。
+    # 其余对象（应用工作负载）不归 adopted-shape 判——它们的漂移是部署器与回路的事。
+    # The credential Secret is written at install by the bootstrap (the platform's
+    # zero-credentials rule: no Secret is rendered), so it is not part of what the
+    # renderer must emit; its live presence is the install's business.
+    live_set = [("StatefulSet", "patroni"), ("ConfigMap", "patroni-config")]
+    for svc in services:
+        live_set.append(("Service", (svc.get("metadata") or {}).get("name")))
+    for kind, name in live_set:
+        problem = compare_one(kind, name, by_identity(source, kind, name), live(kind, name))
+        if problem:
+            problems.append(problem)
+    # 旧形状不许再出现在渲染流里（A31：旧 postgres StatefulSet 0 副本、Service 的
+    # selector 跟 `role=primary`）。判 Service/postgres 看的是 selector：带 patroni
+    # 选择器的那一份是收养对象，合法；带 `app.kubernetes.io/name=postgres` 的那份是
+    # chart 的旧形状，退役。
+    for d in source:
+        kind = d.get("kind")
+        name = (d.get("metadata") or {}).get("name")
+        if kind == "StatefulSet" and name == "postgres":
+            problems.append(f"{kind}/{name}: 渲染流仍发射旧 postgres 数据面形状（A31 已判它退役）")
+        elif kind == "Service" and name == "postgres":
+            selector = (d.get("spec") or {}).get("selector") or {}
+            if selector.get("application") != "patroni" or selector.get("role") != "primary":
+                problems.append(
+                    f"{kind}/{name}: 渲染流发射的 postgres Service selector={selector}"
+                    "，不是 A31 说的 `role=primary`（chart 的旧形状退役）")
+        elif kind == "Job" and name == "cogneva-db-role-bootstrap":
+            problems.append(f"{kind}/{name}: 渲染流仍发射旧 postgres 数据面形状（A31 已判它退役）")
+else:
+    for d in source:
+        kind = d.get("kind")
+        name = (d.get("metadata") or {}).get("name")
+        got = live(kind, name)
+        if kind == "Secret":
+            if got is None:
+                problems.append(f"{kind}/{name}: 活对象不存在")
+            continue
+        if got is None:
+            problems.append(f"{kind}/{name}: 活对象不存在")
+            continue
+        compare(f"{kind}/{name}", strip(strip(d, "meta"), "spec"), strip(strip(got, "meta"), "spec"), problems)
+    for svc in services:
+        name = (svc.get("metadata") or {}).get("name")
+        if ("Service", name) not in declared:
+            problems.append(f"Service/{name}: 活对象带 patroni 选择器，但源里没有它（孤儿对象会被一次 apply 删掉名字）")
 
 if problems:
     print(f"verify-patroni-adopted-shape: {len(problems)} 处与现场不一致：", file=sys.stderr)
