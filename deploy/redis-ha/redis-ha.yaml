@@ -76,16 +76,31 @@ spec:
           command: ["sh","-c"]
           args:
             - |
-              master_ip=$(nslookup redis.cogneva.svc.cluster.local 10.43.0.10 2>/dev/null | awk '/^Address: / && $2 !~ /:/ {print $2}' | tail -n1)
-              [ -n "$master_ip" ] || master_ip=redis.cogneva.svc.cluster.local
+              # 监视**稳定名字**而不是抓取时的 Pod IP：redis-0 的 Pod IP 会随重建变
+              # （2026-12-12 实测 10.42.1.60 -> 10.42.1.189），sentinel 若存的是 IP，
+              # master 会永远 s_down、failover 报 NOGOODSLAVE。resolve-hostnames 让
+              # sentinel 保留并解析名字；下面的看护循环在名字解析出的地址与它记的
+              # 地址不一致时 reset 一次（reset 会重新解析 hostname 并重新发现副本）。
               cat > /data/sentinel.conf <<CONF
               port 26379
-              sentinel monitor cogneva-master $master_ip 6379 2
+              sentinel resolve-hostnames yes
+              sentinel announce-hostnames yes
+              sentinel monitor cogneva-master redis-0.redis.cogneva.svc.cluster.local 6379 2
               sentinel auth-pass cogneva-master $REDIS_PASSWORD
               sentinel down-after-milliseconds cogneva-master 5000
               sentinel failover-timeout cogneva-master 60000
               sentinel parallel-syncs cogneva-master 1
               CONF
+              (
+                while true; do
+                  sleep 30
+                  ip=$(nslookup redis-0.redis.cogneva.svc.cluster.local 10.43.0.10 2>/dev/null | awk '/^Address: / && $2 !~ /:/ {print $2}' | tail -n1)
+                  cur=$(redis-cli -p 26379 sentinel get-master-addr-by-name cogneva-master 2>/dev/null | sed -n 1p)
+                  if [ -n "$ip" ] && [ -n "$cur" ] && [ "$ip" != "$cur" ]; then
+                    redis-cli -p 26379 sentinel reset cogneva-master >/dev/null 2>&1 || true
+                  fi
+                done
+              ) &
               exec redis-server /data/sentinel.conf --sentinel
           env:
             - name: REDIS_PASSWORD
