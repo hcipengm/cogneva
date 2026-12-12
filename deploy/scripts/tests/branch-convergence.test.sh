@@ -20,6 +20,7 @@
 #   7. 远端：所有非 trunk 头都是 trunk 的祖先 ⇒ 0；
 #   8. 远端：有一个头不是祖先、对象在本地 ⇒ 1；
 #   9. 远端：头指向本地没有的对象 ⇒ 3（判不了 ≠ 合格）。
+# red-case: 分支上有 trunk 没有的提交 / 补丁以另一种写法已落 trunk → 判不能删并点名
 set -uo pipefail
 # 夹具里的 git 只该动夹具的仓。外层递下来的 `GIT_DIR` / `GIT_WORK_TREE` /
 # `GIT_INDEX_FILE`（提交落地器、提交钩子、快照都这么递）会让 `git -C <夹具>`
