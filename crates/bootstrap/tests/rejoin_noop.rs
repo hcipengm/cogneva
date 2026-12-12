@@ -232,10 +232,20 @@ fn the_first_join_installs_and_the_second_writes_nothing() {
         1,
         "the installer was not called once"
     );
+    let registries_after_first =
+        std::fs::read(&registries).expect("read registries after first join");
+    let registries_mtime_after_first = std::fs::metadata(&registries)
+        .and_then(|metadata| metadata.modified())
+        .expect("registries mtime");
 
     let second = run_join(&stubs, &server, &config, &registries);
     let second_config = std::fs::read(&config).expect("read config after second join");
     let backup_after = std::fs::read(&backup).expect("read backup");
+    let registries_after_second =
+        std::fs::read(&registries).expect("read registries after second join");
+    let registries_mtime_after_second = std::fs::metadata(&registries)
+        .and_then(|metadata| metadata.modified())
+        .expect("registries mtime");
     stop.store(true, Ordering::Relaxed);
     server_thread.join().expect("join listener");
 
@@ -254,6 +264,14 @@ fn the_first_join_installs_and_the_second_writes_nothing() {
         b"sentinel: keep
 ",
         "the second join overwrote the first join's backup"
+    );
+    assert_eq!(
+        registries_after_second, registries_after_first,
+        "the already-joined path rewrote registries.yaml"
+    );
+    assert_eq!(
+        registries_mtime_after_second, registries_mtime_after_first,
+        "the already-joined path touched registries.yaml despite identical content"
     );
     assert_eq!(
         install_calls(&stubs),
