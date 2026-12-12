@@ -59,10 +59,39 @@ pub async fn relay_outbox(
         )));
     }
 
+    let outcome = replay_locked(&mut conn, outbox, as_of_seq, records).await;
+
+    // The advisory lock is session-scoped: a pooled connection keeps it until
+    // the session ends, so every pass must release it before returning. If it
+    // is left held, the next pass lands on a different pooled connection and
+    // is refused as if another relay were running.
+    let unlock: Result<bool, sqlx::Error> =
+        sqlx::query_scalar("SELECT pg_advisory_unlock(hashtextextended($1, 0))")
+            .bind(format!("outbox-relay:{relay_id}"))
+            .fetch_one(&mut *conn)
+            .await;
+    match (outcome, unlock) {
+        (Ok(reading), Ok(_)) => Ok(reading),
+        (Ok(_), Err(e)) => Err(SFError::Database(format!(
+            "outbox relay finished but could not release the station lock: {e}"
+        ))),
+        (Err(e), Ok(_)) => Err(e),
+        (Err(e), Err(unlock)) => Err(SFError::Database(format!(
+            "{e}; additionally the station lock release failed: {unlock}"
+        ))),
+    }
+}
+
+async fn replay_locked(
+    conn: &mut sqlx::PgConnection,
+    outbox: &LocalOutbox,
+    as_of_seq: u64,
+    records: Vec<crate::local_outbox::OutboxRecord>,
+) -> SFResult<RelayReading> {
     let cursor = outbox.last_replayed_seq()?.unwrap_or(0);
     let mut replayed = 0u64;
     for record in records.into_iter().filter(|record| record.seq > cursor) {
-        let mut tx = (&mut *conn)
+        let mut tx = conn
             .begin()
             .await
             .map_err(|e| SFError::Database(e.to_string()))?;
