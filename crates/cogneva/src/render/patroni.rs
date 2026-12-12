@@ -411,6 +411,11 @@ mod tests {
         let sts = find(&docs, "StatefulSet", "patroni").expect("patroni StatefulSet");
         assert_eq!(sts["spec"]["replicas"], REPLICAS);
         assert_eq!(sts["spec"]["podManagementPolicy"], "Parallel");
+        assert_eq!(
+            sts["spec"]["template"]["spec"]["nodeSelector"][crate::render::PLACEMENT_LABEL],
+            crate::render::SITE_SERVER,
+            "the pair's placement is the renderer's declaration"
+        );
         let claim = &sts["spec"]["volumeClaimTemplates"][0];
         assert_eq!(claim["metadata"]["labels"][LABEL_DATABASE_VOLUME], "true");
         assert_eq!(claim["spec"]["storageClassName"], STORAGE_CLASS);
