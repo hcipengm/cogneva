@@ -35,7 +35,8 @@
 # them (`master`) had content main did not. The others had landed long before and
 # simply stayed; proving that afterwards costs a `git cherry` per branch against a
 # trunk two hundred commits further along. So this hook now refuses every pushed
-# head but `refs/heads/main` -- deletions stay allowed, because cleanup has to be
+# head but `refs/heads/main`, plus the transient `worker/*` and `verify/*` verification
+# branches -- deletions stay allowed, because cleanup has to be
 # possible without a waiver. The matching half, which erases heads that already
 # exist, is `deploy/scripts/check-branch-convergence.sh --single` run in CI: this
 # hook stops the next branch from being born, that one notices any that already was.
@@ -131,10 +132,17 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
     [ -n "${remote_sha:-}" ] || continue
     case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
     # 删分支（local_sha 全零）不受这条约束：清理必须走得动，否则规矩只能靠人一点点来。
-    if [ "$remote_ref" != "$trunk_ref" ] && [ "$local_sha" != "$zero" ]; then
-        refused_refs+=("$remote_ref")
-        refused_count=$((refused_count + 1))
-    fi
+    # 跨节点验证分支是例外：只允许 `worker/*` 与 `verify/*` 两个前缀，验证完就删；
+    # 其他分支头仍然拒绝。main 仍是唯一长期主干。
+    case "$remote_ref" in
+    "$trunk_ref" | refs/heads/worker/* | refs/heads/verify/*) ;;
+    *)
+        if [ "$local_sha" != "$zero" ]; then
+            refused_refs+=("$remote_ref")
+            refused_count=$((refused_count + 1))
+        fi
+        ;;
+    esac
     [ "$local_sha" = "$zero" ] && continue
     # A new branch has no revision behind it to diff against; what it carries is
     # still judged at the far end, by CI.
@@ -186,7 +194,7 @@ while read -r _local_ref local_sha remote_ref remote_sha; do
 done
 
 if [ "$refused_count" -gt 0 ]; then
-    echo "pre-push（分支头）: 这个远端只许有一个分支头 ${trunk_ref}；这一推要推：" >&2
+    echo "pre-push（分支头）: 这个远端只许有长期主干 ${trunk_ref}，验证分支只许 worker/* 或 verify/*；这一推要推：" >&2
     for r in "${refused_refs[@]}"; do printf '  - %s\n' "$r" >&2; done
     echo "  内容先落到 main（逐条 git cherry 证过），再把分支删掉：git push origin --delete <名字>。" >&2
     echo "  「分支存在」本身就要有人回答「它能不能删」，内容已经在 main 上不是留下来的理由。" >&2

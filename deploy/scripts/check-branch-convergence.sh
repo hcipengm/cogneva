@@ -20,8 +20,9 @@
 # 远端分支（`--remote <name>`）没有本地对象可走上面两条腿，只能判「它的 tip 是不是 trunk
 # 的祖先」。查不到对象时按「判不了」报，不按「合格」——读不到与合格是两件事。
 #
-# `--single`：另一种问法——**除 trunk 外一条分支头都不许有**，内容在不在 trunk 上不参与
-# 判定。默认那条判据只回答「能不能删」，它默认分支可以存在；而分支存在的代价不由它承担：
+# `--single`：另一种问法——**除 trunk 外一条长期分支头都不许有**；`worker/*` 与
+# `verify/*` 是跨节点验证用的临时分支，允许存在、单独计数、用完即删。内容在不在 trunk
+# 上不参与判定。默认那条判据只回答「能不能删」，它默认分支可以存在；而分支存在的代价不由它承担：
 # 2026-11-10 远端一度有 8 条头（`ahead8`/`ghost9`/`same`/`master`/`store-ledger` 之类），
 # 除 `master` 外每条的内容都早已在 main 上——每一条都是先被推上去，然后要有人在 211 笔
 # 之后回头用 cherry 逐条证一遍才敢删。一条分支从诞生到被删之间的每一刻，都得有人回答
@@ -66,6 +67,16 @@ fi
 judged=0
 uncontained=0
 unknown=0
+verification=0
+
+# 跨节点验证分支是临时的：worker/* 与 verify/* 允许存在，验证完即删。它们不是
+# 长期主干，也不参与「除 trunk 外一条头都不许有」的计数；其他非 trunk 头照旧红。
+is_verification_ref() { # $1 = 分支名
+    case "$1" in
+    worker/* | verify/*) return 0 ;;
+    *) return 1 ;;
+    esac
+}
 
 unmerged_count() { # $1=分支名，印出未上游补丁的条数；读不动印 `?`
     local n
@@ -89,6 +100,11 @@ while IFS= read -r branch; do
     # 给了 `--remote` 时这一档问的是**远端**的头：本机的分支是各会话的工作状态（工作树
     # 就得站在某条分支上），把它算进「远端只许一个」里，这条判据在每台工作机上都是红的。
     if [ "$single" -eq 1 ] && [ -n "$remote" ]; then continue; fi
+    if [ "$single" -eq 1 ] && is_verification_ref "$branch"; then
+        verification=$((verification + 1))
+        printf 'ok    - %s：验证分支（worker/* 或 verify/*，用完即删）\n' "$branch"
+        continue
+    fi
     judged=$((judged + 1))
     if [ "$single" -eq 1 ]; then
         # 内容在不在 trunk 上不读：这一档问的是「头有几个」，读内容会把「已合并且该删」
@@ -124,6 +140,11 @@ if [ -n "$remote" ]; then
         [ -z "${ref:-}" ] && continue
         name="${ref#refs/heads/}"
         [ "$name" = "$trunk" ] && continue
+        if [ "$single" -eq 1 ] && is_verification_ref "$name"; then
+            verification=$((verification + 1))
+            printf 'ok    - %s@%s：验证分支（worker/* 或 verify/*，用完即删）\n' "$name" "$sha"
+            continue
+        fi
         judged=$((judged + 1))
         if [ "$single" -eq 1 ]; then
             uncontained=$((uncontained + 1))
@@ -145,8 +166,8 @@ if [ -n "$remote" ]; then
     done <<<"$listing"
 fi
 
-printf 'check-branch-convergence: branches=%s uncontained=%s unknown=%s\n' \
-    "$judged" "$uncontained" "$unknown"
+printf 'check-branch-convergence: branches=%s uncontained=%s unknown=%s verification=%s\n' \
+    "$judged" "$uncontained" "$unknown" "$verification"
 if [ "$uncontained" -gt 0 ]; then exit 1; fi
 if [ "$unknown" -gt 0 ]; then exit 3; fi
 if [ "$single" -eq 1 ]; then
