@@ -24,6 +24,7 @@
 #     hands back zero hits, the same output a clean file gives.
 # Every fixture is a real file with a real extension handed to the checker by
 # path, so what is exercised is the reading, not a stub.
+# red-case: 注释点名一份私有文档或分区号 → 红并指到 file:line
 set -euo pipefail
 # A fixture repository is written through `git -C <dir>`, which changes the
 # starting worktree but not the repository: an absolute `GIT_DIR` /

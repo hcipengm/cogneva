@@ -25,6 +25,7 @@
 #      so an unreadable `include:` cannot turn into a green;
 #   7. the real tree passes, which is the only case that guards the declaration
 #      this repository actually ships.
+# red-case: required-check 点名一个 workflow 不产出的 context（改名之后）→ 红并点名那个 context
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
