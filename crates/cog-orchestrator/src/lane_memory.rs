@@ -836,7 +836,8 @@ mod tests {
         assert_eq!(capacity.ceiling(0), None);
         assert_eq!(capacity.ceiling(1), None, "只有一个空载样本时仍然没有价格");
 
-        // 一条任务跑过一拍（占用抬到 15 GiB）⇒ 价格 12 GiB，16 GiB 里装得下一条。
+        // 例如：一条任务跑过一拍（占用抬到 15 GiB）⇒ 价格 12 GiB，16 GiB 的界里
+        // 装得下一条。这几个数是这个用例的输入，不是规格里的容量。
         std::fs::write(dir.path().join(MEMORY_CURRENT_FILE), "16106127360\n").expect("busy");
         assert_eq!(capacity.ceiling(1), Some(1));
 
