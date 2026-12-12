@@ -686,8 +686,8 @@ mod tests {
                 "phase": "Pending",
                 "conditions": [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable"}]
             }},
-            {"metadata": {"name": "c"}, "spec": {"nodeName": "node1"}, "status": {"phase": "Pending"}},
-            {"metadata": {"name": "d"}, "spec": {"nodeName": "node1"}, "status": {"phase": "Running"}},
+            {"metadata": {"name": "c"}, "spec": {"nodeName": "node-a"}, "status": {"phase": "Pending"}},
+            {"metadata": {"name": "d"}, "spec": {"nodeName": "node-a"}, "status": {"phase": "Running"}},
             {"metadata": {"name": "e"}, "spec": {}, "status": {"phase": "Pending"}}
         ]});
         let pending = pending_reasons(&pods);
