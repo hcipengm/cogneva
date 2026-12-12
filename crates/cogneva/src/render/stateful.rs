@@ -654,6 +654,10 @@ fn env_value(env: &EnvVar) -> Value {
     Value::Mapping(entry)
 }
 
+/// 数据库卷的标签（N120）：写下它的那一侧按标签找卷，而不是按 `data-postgres-0` 这种
+/// 由 StatefulSet 序数拼出来的名字。名字随副本序数变、也随一次重建变；标签是声明的一部分。
+pub const DATABASE_VOLUME_LABEL: &str = "cogneva.io/database-volume";
+
 fn volume_claim_template(backend: &BackendSpec, storage_class: Option<&str>) -> Value {
     let mut spec = mapping_map(vec![
         ("accessModes", Value::Sequence(vec![s("ReadWriteOnce")])),
@@ -671,8 +675,17 @@ fn volume_claim_template(backend: &BackendSpec, storage_class: Option<&str>) -> 
     if let Some(storage_class) = storage_class {
         spec.insert(s("storageClassName"), s(storage_class));
     }
+    // 数据库那一个组件的卷带标签：按标签选卷的那一侧（备份/恢复的写者）不必知道
+    // 序数拼出来的 claim 名，也不必有人把那个名字写进代码。
+    let mut claim_metadata = mapping_map(vec![("name", s("data"))]);
+    if backend.component == "database" {
+        claim_metadata.insert(
+            s("labels"),
+            mapping(vec![(DATABASE_VOLUME_LABEL, s("true"))]),
+        );
+    }
     mapping(vec![
-        ("metadata", mapping(vec![("name", s("data"))])),
+        ("metadata", Value::Mapping(claim_metadata)),
         ("spec", Value::Mapping(spec)),
     ])
 }
@@ -856,6 +869,44 @@ mod tests {
 
     fn json(doc: &Value) -> serde_json::Value {
         serde_json::to_value(doc).expect("yaml value is json-compatible")
+    }
+
+    /// N120：数据库那一块卷带标签，别的有状态卷不带——按标签选卷的写者因此选不到缓存。
+    #[test]
+    fn only_the_database_claim_carries_the_database_volume_label() {
+        let mut with_db = input(3);
+        with_db.backends.push(backend("postgres", "database"));
+        let docs = render_stateful_backends(&with_db).expect("render");
+        let mut seen = 0;
+        for doc in docs
+            .iter()
+            .filter(|doc| doc.get("kind").and_then(Value::as_str) == Some("StatefulSet"))
+        {
+            let rendered = json(doc);
+            let name = rendered
+                .pointer("/metadata/name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let label = rendered
+                .pointer("/spec/volumeClaimTemplates/0/metadata/labels/cogneva.io~1database-volume")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string);
+            if name == "postgres" {
+                assert_eq!(
+                    label.as_deref(),
+                    Some("true"),
+                    "{name} claim must carry the label"
+                );
+                seen += 1;
+            } else {
+                assert!(
+                    label.is_none(),
+                    "{name} claim must not carry the database label"
+                );
+            }
+        }
+        assert_eq!(seen, 1, "exactly one database backend in the fixture");
     }
 
     #[test]
