@@ -9,13 +9,10 @@ deploy/scripts/check-live-services.sh	no-test
 deploy/scripts/check-llm-task-wiring.sh	no-test
 deploy/scripts/check-pg-sharing-processes.sh	no-test
 deploy/scripts/check-rendered-trees.sh	no-test
-deploy/scripts/check-shared-test-db-counts.py	no-red-case
-deploy/scripts/check-toolchain-matches-ci.sh	no-red-case
 deploy/scripts/check-web-audit-panel.sh	no-test
 deploy/scripts/check-web-backup-export-panel.sh	no-test
 deploy/scripts/check-web-cache-invariant.sh	no-test
 deploy/scripts/check-web-editing.sh	no-test
-deploy/scripts/check-web-face-visualization.sh	no-red-case
 deploy/scripts/check-web-frame-channels.sh	no-test
 deploy/scripts/check-web-live-alerts.sh	no-test
 deploy/scripts/check-web-live-comms.sh	no-test
@@ -36,7 +33,6 @@ deploy/scripts/check-web-topology-panel.sh	no-red-case
 deploy/scripts/check-web-workbench-links.sh	no-red-case
 deploy/scripts/check-web-workload-inventory.sh	no-red-case
 deploy/scripts/check-web-workspace.sh	no-test
-deploy/scripts/check-workload-reader-rbac.sh	no-red-case
 deploy/scripts/tests/big-configmap-applies-server-side.test.sh	no-red-case
 deploy/scripts/tests/compile-discipline.test.sh	no-red-case
 deploy/scripts/tests/executor-statefulset-is-patched-not-reapplied.test.sh	no-red-case

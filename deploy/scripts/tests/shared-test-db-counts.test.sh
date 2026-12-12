@@ -24,6 +24,7 @@
 # Everything here is synthetic: the fake tree lives under mktemp -d, and the
 # repository's own sources are not read.
 
+# red-case: 整表计数没有先清空 / 计的是别人留下的行 / 点名探针却整表数 → 红并点名 file:line
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 check="${here}/../check-shared-test-db-counts.py"
