@@ -157,6 +157,12 @@ buildah:
 backends:
   nats:
     streamReplicas: 3
+  # 多站里 PG 是 Patroni 的两实例同步复制（role=primary 的 Service 由 Patroni
+  # 维护），chart 不再渲染单副本 postgres：那套 StatefulSet/headless Service/Bootstrap
+  # Job 与现网对象的 clusterIP、Job 模板不可变字段冲突，2026-12-12 01:35Z 的 support
+  # apply 就是被它们拒掉的。单站 profile 保持 enabled。
+  postgres:
+    enabled: false
 
 # The worker site's local read/UI replica. Single-node and standard profiles
 # leave the edge disabled.
