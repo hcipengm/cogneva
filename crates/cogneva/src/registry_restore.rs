@@ -60,7 +60,7 @@ impl Spool {
             .unwrap_or(0);
         for attempt in 0..1000u32 {
             let path = directory.join(format!(
-                "cogneva-registry-restore-{}-{stamp}-{attempt}.tar.zst",
+                "registry-restore-{}-{stamp}-{attempt}.tar.zst",
                 std::process::id()
             ));
             let mut options = fs::OpenOptions::new();

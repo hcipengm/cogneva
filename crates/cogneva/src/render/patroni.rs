@@ -1,0 +1,467 @@
+//! The database's HA shape: Patroni over the Kubernetes API as its DCS.
+//!
+//! Why the renderer emits this instead of the chart's single-replica
+//! Postgres: the live multi-site data plane is Patroni with a synchronous pair,
+//! and the `postgres`/`postgres-nodeport` Services follow the leader through
+//! the `role=primary` selector. A delivery that also carried the chart's
+//! single-replica StatefulSet, its headless Service and the bootstrap Job was
+//! rejected on immutable fields (the Service's clusterIP, the Job's template)
+//! and stalled the deployer for eight hours. The profile now disables the
+//! single-replica shape; this module is what runs in its place.
+//!
+//! What is **not** here: the credentials Secret. The delivery never carries
+//! secret values (the export gate refuses them); `init-secrets.sh` creates
+//! `patroni-credentials` and the pod reads it at start, substituting the
+//! placeholders below. The ConfigMap therefore carries placeholders, not
+//! passwords.
+
+use serde_json::{json, Value};
+
+use super::{Inputs, Profile};
+use cog_core::topology::LABEL_DATABASE_VOLUME;
+
+/// The DCS scope and the cluster label every object of the pair agrees on.
+// cap: fixed — the Patroni scope is the cluster's identity in the DCS; a rename
+// would orphan the running leader's lock, not re-size anything.
+const CLUSTER: &str = "cogneva-pg2";
+/// The pair: a synchronous primary and its synchronous standby.
+// cap: fixed — the synchronous-replication pair is the shape the spec fixes
+// (A31), not a capacity the cluster can grow.
+const REPLICAS: u64 = 2;
+/// The Patroni image, built from `deploy/patroni/Dockerfile` and pushed to the
+/// site registry; the version is the image's own tag. The registry's node port
+/// is the renderer's declaration, not a second literal.
+// cap: fixed — an image reference, not a capacity.
+fn image() -> String {
+    format!("localhost:{}/patroni:16", super::WRITER_REGISTRY_NODE_PORT)
+}
+/// Where the credentials live. The Secret is created by the installer, never by
+/// this renderer.
+const CREDENTIALS_SECRET: &str = "patroni-credentials";
+// cap: fixed — the database volume's class: the hot disk the data lives on.
+// The claim is per instance (the volume template) and follows this class.
+const STORAGE_CLASS: &str = "local-path-hot";
+// cap: fixed — the database volume's request; the growth is a storage decision
+// (the quota's requests.storage), not a format.
+const STORAGE: &str = "10Gi";
+// cap: fixed — the database's protocol port (PostgreSQL).
+const POSTGRES_PORT: u16 = 5432;
+// cap: fixed — Patroni's REST API port (the DCS health face the probes read).
+const PATRONI_PORT: u16 = 8008;
+// cap: fixed — the NodePort outside clients already dial; changing it moves
+// every external client at once.
+const POSTGRES_NODE_PORT: u16 = 30432;
+
+// cap: fixed — the readiness probe contract (the live object's pair); the
+// kubelet defaults are idle-node numbers.
+// wall: waits for Patroni's /readiness inside the timeout / a miss leaves one
+// readiness failure and the pod leaves the endpoints, nothing restarts / it
+// resumes with the next probe.
+const READINESS_PERIOD_SECONDS: u64 = 10;
+// cap: fixed — the adopted object's timeout: Patroni's REST API answers over
+// the pod's own loopback, so 10s would be waiting on nothing.
+// wall: waits for one readiness answer inside the timeout / a miss leaves one
+// readiness failure and the pod leaves the endpoints / it resumes next probe.
+const READINESS_TIMEOUT_SECONDS: u64 = 1;
+// cap: fixed — the adopted object's failure budget; with a 10s period it keeps
+// the pod in the leader Service through two missed answers (30s).
+// wall: same contract, the failure budget half.
+const READINESS_FAILURE_THRESHOLD: u64 = 3;
+
+/// Render the Patroni pair for the multi-site profile; nothing elsewhere.
+pub fn render(inputs: &Inputs) -> Vec<Value> {
+    if inputs.profile != Profile::Multi {
+        return Vec::new();
+    }
+    vec![
+        service_account(inputs),
+        role(inputs),
+        role_binding(inputs),
+        config(inputs),
+        headless_service(inputs),
+        dcs_service(inputs),
+        primary_service(inputs),
+        primary_node_port_service(inputs),
+        stateful_set(inputs),
+    ]
+}
+
+fn labels() -> Value {
+    json!({"application": "patroni", "cluster-name": CLUSTER})
+}
+
+fn service_account(inputs: &Inputs) -> Value {
+    json!({
+        "apiVersion": "v1",
+        "kind": "ServiceAccount",
+        "metadata": {"name": "patroni", "namespace": inputs.namespace},
+    })
+}
+
+fn role(inputs: &Inputs) -> Value {
+    json!({
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "Role",
+        "metadata": {"name": "patroni", "namespace": inputs.namespace},
+        "rules": [
+            // The leader lock and the DCS state live in endpoints, configmaps
+            // and pods; Patroni 4 also stores the lock in a Lease.
+            {"apiGroups": [""], "resources": ["endpoints", "configmaps", "pods"],
+             "verbs": ["get", "list", "watch", "create", "update", "patch", "delete"]},
+            // The leader points the primary Services' Endpoints at itself.
+            {"apiGroups": [""], "resources": ["services"],
+             "verbs": ["get", "list", "watch", "create", "update", "patch"]},
+            // Without the Lease verbs the lock is refused and nobody bootstraps.
+            {"apiGroups": ["coordination.k8s.io"], "resources": ["leases"],
+             "verbs": ["get", "list", "watch", "create", "update", "patch", "delete"]},
+        ],
+    })
+}
+
+fn role_binding(inputs: &Inputs) -> Value {
+    json!({
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "RoleBinding",
+        "metadata": {"name": "patroni", "namespace": inputs.namespace},
+        "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "patroni"},
+        "subjects": [{"kind": "ServiceAccount", "name": "patroni", "namespace": inputs.namespace}],
+    })
+}
+
+/// The Patroni document: placeholders only, substituted from the credentials
+/// Secret by the pod at start.
+fn config(inputs: &Inputs) -> Value {
+    let document = format!(
+        r#"scope: {CLUSTER}
+namespace: {namespace}
+name: __PATRONI_NAME__
+kubernetes:
+  labels:
+    application: patroni
+    cluster-name: {CLUSTER}
+  role_label: role
+  use_endpoints: false
+  pod_ip: __POD_IP__
+  ports:
+    - {{name: postgresql, port: {POSTGRES_PORT}}}
+    - {{name: patroni, port: {PATRONI_PORT}}}
+bootstrap:
+  dcs:
+    # keep: without this expiry a dead primary's lock never leaves the DCS and
+    # the standby cannot take over; the lease's own clock is the only expiry.
+    ttl: 30
+    loop_wait: 10
+    retry_timeout: 10
+    maximum_lag_on_failover: 1048576
+    synchronous_mode: true
+    postgresql:
+      parameters:
+        max_connections: 200
+        unix_socket_directories: /tmp
+  initdb:
+    - encoding: UTF8
+    - data-checksums
+postgresql:
+  listen: 0.0.0.0:{POSTGRES_PORT}
+  connect_address: __POD_IP__:{POSTGRES_PORT}
+  data_dir: /home/postgres/pgdata
+  pg_hba:
+    - local all all trust
+    - host all all 0.0.0.0/0 md5
+    - host replication replicator 0.0.0.0/0 md5
+    - host replication replicator ::/0 md5
+  authentication:
+    superuser:
+      username: postgres
+      password: __SUPERUSER__
+    replication:
+      username: replicator
+      password: __REPLICATION__
+    rewind:
+      username: rewind_user
+      password: __REWIND__
+restapi:
+  listen: 0.0.0.0:{PATRONI_PORT}
+  connect_address: __POD_IP__:{PATRONI_PORT}
+"#,
+        namespace = inputs.namespace,
+    );
+    json!({
+        "apiVersion": "v1",
+        "kind": "ConfigMap",
+        "metadata": {"name": "patroni-config", "namespace": inputs.namespace},
+        "data": {"patroni.yml": document},
+    })
+}
+
+/// The per-instance DNS the StatefulSet's pods resolve through.
+fn headless_service(inputs: &Inputs) -> Value {
+    json!({
+        "apiVersion": "v1",
+        "kind": "Service",
+        "metadata": {"name": "patroni-headless", "namespace": inputs.namespace},
+        "spec": {
+            "clusterIP": "None",
+            // A standby that is not ready yet still has to be reachable: the
+            // primary's rewind and the bootstrap's discovery dial it by name.
+            "publishNotReadyAddresses": true,
+            "selector": labels(),
+            "ports": [
+                {"name": "postgresql", "port": POSTGRES_PORT, "targetPort": "postgresql"},
+                {"name": "patroni", "port": PATRONI_PORT, "targetPort": "patroni"},
+            ],
+        },
+    })
+}
+
+/// The DCS-named Service, also following the leader. The DCS itself is
+/// ConfigMaps (and, on Patroni 4, Leases) — `use_endpoints: false` — so nothing
+/// writes this Service's Endpoints, and a Service without a selector would have
+/// none. The live object carries the selector; a render that dropped it would
+/// leave the name resolvable but empty.
+fn dcs_service(inputs: &Inputs) -> Value {
+    let mut selector = labels();
+    if let Some(map) = selector.as_object_mut() {
+        map.insert("role".into(), json!("primary"));
+    }
+    json!({
+        "apiVersion": "v1",
+        "kind": "Service",
+        "metadata": {"name": CLUSTER, "namespace": inputs.namespace},
+        "spec": {
+            "selector": selector,
+            "ports": [
+                {"name": "postgresql", "port": POSTGRES_PORT, "targetPort": "postgresql"},
+                {"name": "patroni", "port": PATRONI_PORT, "targetPort": "patroni"},
+            ],
+        },
+    })
+}
+
+/// The application's read-write endpoint: follows the leader by its label.
+fn primary_service(inputs: &Inputs) -> Value {
+    let mut selector = labels();
+    if let Some(map) = selector.as_object_mut() {
+        map.insert("role".into(), json!("primary"));
+    }
+    json!({
+        "apiVersion": "v1",
+        "kind": "Service",
+        "metadata": {"name": "postgres", "namespace": inputs.namespace},
+        "spec": {
+            "selector": selector,
+            "ports": [{"name": "postgres", "port": POSTGRES_PORT, "targetPort": POSTGRES_PORT}],
+        },
+    })
+}
+
+/// The same leader for clients outside the cluster.
+fn primary_node_port_service(inputs: &Inputs) -> Value {
+    let mut selector = labels();
+    if let Some(map) = selector.as_object_mut() {
+        map.insert("role".into(), json!("primary"));
+    }
+    json!({
+        "apiVersion": "v1",
+        "kind": "Service",
+        "metadata": {"name": "postgres-nodeport", "namespace": inputs.namespace},
+        "spec": {
+            "type": "NodePort",
+            "selector": selector,
+            "ports": [{
+                "name": "postgres",
+                "port": POSTGRES_PORT,
+                "targetPort": POSTGRES_PORT,
+                "nodePort": POSTGRES_NODE_PORT,
+            }],
+        },
+    })
+}
+
+fn stateful_set(inputs: &Inputs) -> Value {
+    json!({
+        "apiVersion": "apps/v1",
+        "kind": "StatefulSet",
+        "metadata": {"name": "patroni", "namespace": inputs.namespace},
+        "spec": {
+            "serviceName": "patroni-headless",
+            "replicas": REPLICAS,
+            // Both instances may start together: the DCS elects one.
+            "podManagementPolicy": "Parallel",
+            "selector": {"matchLabels": labels()},
+            "template": {
+                "metadata": {"labels": labels()},
+                "spec": {
+                    "serviceAccountName": "patroni",
+                    "nodeSelector": {super::PLACEMENT_LABEL: super::SITE_SERVER},
+                    "affinity": {
+                        "podAntiAffinity": {
+                            "preferredDuringSchedulingIgnoredDuringExecution": [{
+                                "weight": 100,
+                                "podAffinityTerm": {
+                                    "topologyKey": "kubernetes.io/hostname",
+                                    "labelSelector": {"matchLabels": {"application": "patroni"}},
+                                },
+                            }],
+                        },
+                    },
+                    "securityContext": {"runAsUser": 70, "runAsGroup": 70, "fsGroup": 70},
+                    "containers": [{
+                        "name": "patroni",
+                        "image": image(),
+                        "imagePullPolicy": "IfNotPresent",
+                        "command": ["sh", "-c", SUBSTITUTE_SCRIPT],
+                        "env": [
+                            {"name": "PATRONI_NAME", "valueFrom": {"fieldRef": {"fieldPath": "metadata.name"}}},
+                            {"name": "PATRONI_KUBERNETES_NAMESPACE", "value": inputs.namespace},
+                            {"name": "PATRONI_KUBERNETES_POD_IP", "valueFrom": {"fieldRef": {"fieldPath": "status.podIP"}}},
+                            {"name": "PATRONI_SUPERUSER_PASSWORD", "valueFrom": {"secretKeyRef": {"name": CREDENTIALS_SECRET, "key": "superuser-password"}}},
+                            {"name": "PATRONI_REPLICATION_PASSWORD", "valueFrom": {"secretKeyRef": {"name": CREDENTIALS_SECRET, "key": "replication-password"}}},
+                            {"name": "PATRONI_REWIND_PASSWORD", "valueFrom": {"secretKeyRef": {"name": CREDENTIALS_SECRET, "key": "rewind-password"}}},
+                        ],
+                        "ports": [
+                            {"name": "postgresql", "containerPort": POSTGRES_PORT},
+                            {"name": "patroni", "containerPort": PATRONI_PORT},
+                        ],
+                        "readinessProbe": {
+                            "httpGet": {"path": "/readiness", "port": "patroni"},
+                            "periodSeconds": READINESS_PERIOD_SECONDS,
+                            "timeoutSeconds": READINESS_TIMEOUT_SECONDS,
+                            "failureThreshold": READINESS_FAILURE_THRESHOLD,
+                        },
+                        // The live pair's own numbers, set when it was
+                        // adopted; a render that declares the chart's smaller
+                        // defaults would take the primary's headroom away on the
+                        // next apply.
+                        "resources": {
+                            "requests": {"cpu": "2080m", "memory": "960Mi"},
+                            "limits": {"cpu": "2980m", "memory": "1600Mi"},
+                        },
+                        "volumeMounts": [
+                            {"name": "data", "mountPath": "/home/postgres"},
+                            {"name": "config", "mountPath": "/etc/patroni"},
+                        ],
+                    }],
+                    "volumes": [{"name": "config", "configMap": {"name": "patroni-config"}}],
+                },
+            },
+            "volumeClaimTemplates": [{
+                "metadata": {
+                    "name": "data",
+                    // The database volume's identity: the sweep and the capacity
+                    // loop find the database's claims by this label, never by a
+                    // name (patroni-0/1 suffixes move on migration).
+                    "labels": {LABEL_DATABASE_VOLUME: "true"},
+                },
+                "spec": {
+                    "accessModes": ["ReadWriteOnce"],
+                    "storageClassName": STORAGE_CLASS,
+                    "resources": {"requests": {"storage": STORAGE}},
+                },
+            }],
+        },
+    })
+}
+
+/// The start script: the pod renders the Patroni document from the ConfigMap's
+/// placeholders and the credentials Secret's values, then execs Patroni. The
+/// document never lands in the image or the delivery.
+const SUBSTITUTE_SCRIPT: &str = r#"sed -e "s|__POD_IP__|$PATRONI_KUBERNETES_POD_IP|g" \
+    -e "s|__PATRONI_NAME__|$PATRONI_NAME|g" \
+    -e "s|__SUPERUSER__|$PATRONI_SUPERUSER_PASSWORD|g" \
+    -e "s|__REPLICATION__|$PATRONI_REPLICATION_PASSWORD|g" \
+    -e "s|__REWIND__|$PATRONI_REWIND_PASSWORD|g" \
+    /etc/patroni/patroni.yml > /tmp/patroni.yml
+exec patroni /tmp/patroni.yml
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::Profile;
+
+    fn inputs(profile: Profile) -> Inputs {
+        Inputs {
+            namespace: "delivery-ns".into(),
+            profile,
+            ready_servers: 3,
+            image: "localhost:30500/cogneva:rev-42".into(),
+            secrets_create: false,
+            gateway_max_replicas: 1,
+            security_gateway_max_replicas: 2,
+        }
+    }
+
+    fn find<'a>(docs: &'a [Value], kind: &str, name: &str) -> Option<&'a Value> {
+        docs.iter()
+            .find(|doc| doc["kind"] == kind && doc["metadata"]["name"] == name)
+    }
+
+    #[test]
+    fn the_multi_profile_renders_the_pair_and_nothing_else_does() {
+        let multi = render(&inputs(Profile::Multi));
+        assert!(find(&multi, "StatefulSet", "patroni").is_some());
+        assert!(render(&inputs(Profile::Single)).is_empty());
+        assert!(render(&inputs(Profile::Standard)).is_empty());
+    }
+
+    #[test]
+    fn the_pair_is_synchronous_and_its_volume_is_identified_by_label() {
+        let docs = render(&inputs(Profile::Multi));
+        let sts = find(&docs, "StatefulSet", "patroni").expect("patroni StatefulSet");
+        assert_eq!(sts["spec"]["replicas"], REPLICAS);
+        assert_eq!(sts["spec"]["podManagementPolicy"], "Parallel");
+        let claim = &sts["spec"]["volumeClaimTemplates"][0];
+        assert_eq!(claim["metadata"]["labels"][LABEL_DATABASE_VOLUME], "true");
+        assert_eq!(claim["spec"]["storageClassName"], STORAGE_CLASS);
+        let config = find(&docs, "ConfigMap", "patroni-config").expect("patroni config");
+        let document = config["data"]["patroni.yml"].as_str().unwrap();
+        assert!(document.contains("synchronous_mode: true"));
+        assert!(document.contains("namespace: delivery-ns"));
+        assert!(document.contains(&format!("scope: {CLUSTER}")));
+    }
+
+    #[test]
+    fn the_leader_services_follow_the_primary_label_and_the_dcs_service_has_no_selector() {
+        let docs = render(&inputs(Profile::Multi));
+        for name in ["postgres", "postgres-nodeport"] {
+            let service = find(&docs, "Service", name).expect(name);
+            assert_eq!(service["spec"]["selector"]["role"], "primary", "{name}");
+            assert_eq!(
+                service["spec"]["selector"]["cluster-name"], CLUSTER,
+                "{name}"
+            );
+        }
+        let node_port = find(&docs, "Service", "postgres-nodeport").unwrap();
+        assert_eq!(
+            node_port["spec"]["ports"][0]["nodePort"],
+            POSTGRES_NODE_PORT
+        );
+        let dcs = find(&docs, "Service", CLUSTER).expect("the DCS-named Service");
+        assert_eq!(
+            dcs["spec"]["selector"]["role"], "primary",
+            "the DCS is configmaps, so this name needs its own selector"
+        );
+        let headless = find(&docs, "Service", "patroni-headless").expect("headless");
+        assert_eq!(headless["spec"]["clusterIP"], "None");
+        assert_eq!(headless["spec"]["publishNotReadyAddresses"], true);
+    }
+
+    #[test]
+    fn the_credentials_are_referenced_never_carried() {
+        let docs = render(&inputs(Profile::Multi));
+        let text = serde_json::to_string(&docs).unwrap();
+        assert!(!text.contains("\"kind\":\"Secret\""), "no Secret object");
+        for key in [
+            "superuser-password",
+            "replication-password",
+            "rewind-password",
+        ] {
+            assert!(
+                text.contains(&format!("\"key\":\"{key}\"")),
+                "{key} is a reference"
+            );
+        }
+        assert!(!text.contains("REPLACE_SUPERUSER"));
+    }
+}

@@ -304,11 +304,20 @@ mod tests {
                     "{} must not carry a Secret object",
                     file.path
                 );
-                assert!(
-                    !file.contents.contains("password:"),
-                    "{} must not carry a password value",
-                    file.path
-                );
+                // A `password:` line is a leak unless its value is a
+                // placeholder the pod substitutes from the credentials
+                // Secret (`__SUPERUSER__`); the Patroni document is built
+                // that way on purpose.
+                for line in file.contents.lines() {
+                    if let Some((_, value)) = line.split_once("password:") {
+                        let value = value.trim().trim_matches(|c| c == '"' || c == '\'');
+                        assert!(
+                            value.starts_with("__") && value.ends_with("__"),
+                            "{} carries a password value: {line}",
+                            file.path
+                        );
+                    }
+                }
             }
         }
     }
