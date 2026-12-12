@@ -9,6 +9,7 @@
 #   4. 代码里的容量常量（非注释）不读——那不是散文，是配置。
 #   5. `--stock` 只报不判，退 0。
 #   6. 读不动的路径 ⇒ 红：读失败交回来零命中，与「这行干净」同形。
+# red-case: 注释里一个没有归属的容量数字 / 基线之外新增一条 → 红并点名那一行
 set -uo pipefail
 # A fixture repository is written through `git -C <dir>` or a subshell `cd`,
 # and neither changes the repository: an absolute `GIT_DIR` / `GIT_WORK_TREE` /
