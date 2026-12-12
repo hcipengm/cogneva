@@ -3,7 +3,6 @@
 deploy/scripts/check-llm-task-wiring.sh	no-test
 deploy/scripts/check-web-audit-panel.sh	no-test
 deploy/scripts/check-web-backup-export-panel.sh	no-test
-deploy/scripts/check-web-cache-invariant.sh	no-test
 deploy/scripts/check-web-editing.sh	no-test
 deploy/scripts/check-web-frame-channels.sh	no-test
 deploy/scripts/check-web-live-alerts.sh	no-test
