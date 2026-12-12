@@ -226,11 +226,11 @@ ck_lacks "本机那条分支不点名" "$out" "local-work"
 # ---- case 14: --single 下 worker/* 与 verify/* 是临时验证分支，允许存在 ----
 r="$work/single-verification"; newrepo "$r"
 git -C "$r" branch worker/a45
-git -C "$r" branch verify/node2
+git -C "$r" branch verify/host-b
 out="$(bash "$gate" "$r" --single 2>&1)"; rc=$?
 ck_rc "--single：worker/verify 验证分支不拦 ⇒ 0" 0 "$rc"
 ck_has "判词点名 worker 验证分支" "$out" "ok    - worker/a45：验证分支"
-ck_has "判词点名 verify 验证分支" "$out" "ok    - verify/node2：验证分支"
+ck_has "判词点名 verify 验证分支" "$out" "ok    - verify/host-b：验证分支"
 ck_has "汇总把验证分支单独计数" "$out" "verification=2"
 
 # ---- case 15: --single --remote 下远端 worker/* 也是临时验证分支，允许 ----
