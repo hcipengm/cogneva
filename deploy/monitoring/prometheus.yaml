@@ -95,6 +95,32 @@ data:
             target_label: pod
           - source_labels: [__meta_kubernetes_pod_label_cogneva_io_registry_site]
             target_label: site
+      # 每个节点的镜像库走查（claim-store，DaemonSet）：它把本节点的 containerd /
+      # podman / buildah 目录量成 `cogneva_image_store_bytes{store,node,part}`，也是
+      # 构建缓存（A5）的读出面。按 Pod 发现而不写静态地址：节点增减就是发现面的
+      # 增减；没有该容器的节点不出序列，缺席不补 0。
+      - job_name: cogneva-claim-store
+        metrics_path: /metrics
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [cogneva]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+            regex: claim-store
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_container_name]
+            regex: claim-store
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_container_port_name]
+            regex: http
+            action: keep
+          - source_labels:
+              [__meta_kubernetes_pod_ip, __meta_kubernetes_pod_container_port_number]
+            separator: ":"
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: pod
     rule_files:
       - /etc/prometheus/rules.yaml
   rules.yaml: |
@@ -315,6 +341,21 @@ data:
             annotations:
               summary: "no {{ $labels.workload }} replica answered its lane queue for 15m"
               description: "{{ $labels.workload }} 连续 15m 没有一副副本答上 GET /lane；读数 cogneva_workload_replica_lane_readings=0，界 fixed=0（0=量不到而非队空，副本停在 seed 且不发 lane_capacity）"
+          # A5：把每节点 buildah 走查（job `cogneva-claim-store`, store="buildah"）
+          # 折成 build-target 的标签形状。值就是 claim-store 量到的字节；没有
+          # buildah 库的节点不出序列（缺席不补 0）。这条规则是下面
+          # CognevaBuildCacheOverCap 的输入——没有它，那条告警的表达式一直是空的。
+          - record: cogneva_build_target_bytes
+            expr: |
+              max by (node, dir, layer) (
+                label_replace(
+                  label_replace(
+                    sum by (node) (cogneva_image_store_bytes{store="buildah"}),
+                    "dir", "buildah:$1", "node", "(.*)"
+                  ),
+                  "layer", "buildah", "node", "(.*)"
+                )
+              )
           # reading: sum by (dir) (cogneva_build_target_bytes{dir,layer}) against
           # cogneva_build_target_bytes_cap{dir,source} — the same walk total the
           # reclaim pass checks (the task brief spelled the cap
