@@ -19,6 +19,7 @@
 #     comment floor satisfied, which is the only shape that tells them apart;
 #   - outside a git work tree it exits 3, because there is no population.
 # The real tree is judged last: green, and the reading it prints is non-zero.
+# red-case: 注释点名一个不存在的测试文件（三种合法写法之外的死指针）→ 红并印 file:line
 set -euo pipefail
 # Fixture repositories are written through `git -C`, which reads GIT_DIR /
 # GIT_WORK_TREE / GIT_INDEX_FILE from the environment when they are exported by

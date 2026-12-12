@@ -5,6 +5,7 @@
 #      两条不许混：一个没有规则就猜默认值的投影器，正是要删掉的手填数。
 #   2. 每条 `fixed` 规则的值都必须与 values.yaml 今天写的一致——规则不是投影器的
 #      私有看法，是把那一处数读回它的来源；不一致就红，直到迁移完成。
+# red-case: 叶子没有来源 / 某条 fixed 规则与 values.yaml 不一致 → 拒绝生成并点名
 set -uo pipefail
 root=$(git rev-parse --show-toplevel)
 script="$root/deploy/scripts/project-values.py"

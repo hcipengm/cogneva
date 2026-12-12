@@ -17,6 +17,7 @@
 # 不许把「没跑」报成「通过」。
 #
 # 跑法：bash deploy/scripts/tests/acceptance-census-alert-rules.test.sh
+# red-case: 把验收普查的规则改坏（>= 0 / for: 15y / 删掉 absent / unless 改 and）→ 对应那一格必须红
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

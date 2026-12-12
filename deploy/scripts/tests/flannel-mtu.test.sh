@@ -5,6 +5,7 @@
 # interface table, a peer table and a path with a known capacity, and judges
 # the sizes it derives. The point of the rule is that no size is written in it:
 # moving the path moves the bound, at every layer that has to agree with it.
+# red-case: 把接口表、对端表或路径容量改一处 → 推导出的尺寸必须随之变（不变就说明尺寸被写死）
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
