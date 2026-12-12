@@ -647,6 +647,40 @@ spec:
             summary: "NVMe 换盘提前期只有 {{ $value }} 天：导出的磨损界会贴到寿命尽头"
             description: "界 = 100 − 提前期 × 日磨损速率，提前期太短就没给采购与上门留出时间。默认 90 天，由 `COGNEVA_HOST_NVME_LEAD_DAYS` 调；调短要同时改换盘流程的时长，否则这一格只是把告警推迟到无可挽回之后。"
 
+        # A6：本机 NVMe 在 5 分钟窗口里 util 超过 50% 的占比。这里只读
+        # `node_disk_io_time_seconds_total`：块设备的 `*_time_seconds_total`
+        # 在多队列下累加的是请求在飞时间，不是墙钟；`io_time` 是唯一被时钟
+        # 界住的写法（仓库的告警契约专门放行这一条，别的拼写会红）。
+        # `> bool 0.5` 不能省：过滤比较会把「0」的采样整条丢掉，`avg_over_time`
+        # 就只平均剩下的 1，读成「忙的采样里有多大比例忙」，而不是整窗占比。
+        - record: "cogneva_host_nvme_util_over_50_fraction_5m"
+          expr: |
+            avg by (node, device) (
+              avg_over_time(
+                (rate(node_disk_io_time_seconds_total{device=~"nvme.+"}[1m]) > bool 0.5)[5m:1m]
+              )
+            )
+            and on (node, device)
+            (
+              count_over_time(node_disk_io_time_seconds_total{device=~"nvme.+"}[10m])
+              > count_over_time(node_disk_io_time_seconds_total{device=~"nvme.+"}[5m])
+            )
+
+        # A6 的界是规格里的固定比例：任一 5 分钟窗口里超过 50% 的占比不得超过
+        # 20%。`for: 5m` 要求连续两个窗口都越界，单次突发不报警；占比高说明
+        # 写载荷还在本机（构建缓存、镜像层、备份），先挪走写载荷，不要用这条
+        # 判换盘；盘寿命看 `cogneva_host_nvme_wear_headroom_pct` 那一族。
+        - alert: CognevaHostNvmeUtilOverBudget
+          expr: max by (node, device) (cogneva_host_nvme_util_over_50_fraction_5m) > 0.2
+          for: 5m
+          labels:
+            cogneva_io_managed: "true"
+            cogneva_io_face: "资源管理"
+            severity: warning
+          annotations:
+            summary: "NVMe {{ $labels.device }} 的 5 分钟 util>50% 占比是 {{ $value | humanizePercentage }}，超过 20%"
+            description: "读数 `cogneva_host_nvme_util_over_50_fraction_5m` 是 `node_disk_io_time_seconds_total` 的 1 分钟 rate 在 5 分钟窗口内超过 0.5 的采样占比；界 20% 来自 specs/multi-site-deployment.md A6。占比高说明写载荷还在本机（构建缓存/镜像层/备份），先挪走写载荷；盘本身的寿命看 `cogneva_host_nvme_wear_headroom_pct` 那一族，不要用这条判换盘。"
+
     # 文件拆分普查：一个文件里有多个运行实体时，它在文件头回答过「是不是同一条变更轴」
     # 没有。判据是变更轴（人答），探针是运行实体（机器数）；这两条规则只读「问了没有」。
     #
