@@ -23,6 +23,7 @@
 #   6. 两侧都多出一类没人决定怎么比的资源 -> 红；
 #   7. 同名资源渲染出两份 -> 红（后一份顶掉前一份，被顶掉的那份没人比）；
 #   8. 一侧渲染成空 -> 红（没有题目时全绿是句空话）。
+# red-case: 在真树副本上改坏一个资源的比对字段（Pod 模板 labels / Service selector 等）→ 红且只报那一处
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

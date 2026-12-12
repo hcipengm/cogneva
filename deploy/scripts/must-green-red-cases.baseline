@@ -1,14 +1,10 @@
 # N126 棘轮：must-green 门里还没有声明红反例的（gate <TAB> kind）。只许减。
 # 格式：<gate 路径> <TAB> no-test|no-red-case。加声明后把这行删掉，普查会拒绝过期的基线。
-deploy/scripts/check-boot-series-writer-pinned.sh	no-red-case
 deploy/scripts/check-branch-convergence.sh	no-red-case
 deploy/scripts/check-comment-capacity-figures.sh	no-red-case
 deploy/scripts/check-comment-doc-references.sh	no-red-case
 deploy/scripts/check-comment-test-references.py	no-red-case
 deploy/scripts/check-commit-attribution-ci.sh	no-test
-deploy/scripts/check-config-checksum-wiring.sh	no-red-case
-deploy/scripts/check-credential-holder-surface.sh	no-red-case
-deploy/scripts/check-deploy-parity.sh	no-red-case
 deploy/scripts/check-deployment-name-wiring.sh	no-test
 deploy/scripts/check-docker-context.sh	no-test
 deploy/scripts/check-entry-scripts.sh	no-test
