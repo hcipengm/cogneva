@@ -25,12 +25,6 @@ deploy/scripts/check-web-source-control.sh	no-test
 deploy/scripts/check-web-theme-picker.sh	no-test
 deploy/scripts/check-web-token-refresh.sh	no-test
 deploy/scripts/check-web-workspace.sh	no-test
-deploy/scripts/tests/big-configmap-applies-server-side.test.sh	no-red-case
-deploy/scripts/tests/compile-discipline.test.sh	no-red-case
-deploy/scripts/tests/executor-statefulset-is-patched-not-reapplied.test.sh	no-red-case
-deploy/scripts/tests/ledger-gate-says-unjudged-on-a-bad-url.test.sh	no-red-case
 deploy/scripts/tests/ledger-open-asks-the-planner.test.sh	no-red-case
-deploy/scripts/tests/one-batch-one-compile.test.sh	no-red-case
-deploy/scripts/tests/sandbox-replica-projection.test.sh	no-red-case
 scripts/bounds-census.py	no-test
 scripts/loss-census.py	no-test

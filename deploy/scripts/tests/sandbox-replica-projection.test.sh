@@ -17,6 +17,7 @@
 #
 # 需要的工具与 check-deploy-parity.sh 同一套：helm、python3-yaml。
 # 用法：bash deploy/scripts/tests/sandbox-replica-projection.test.sh
+# red-case: 副本数与卷模板或地址叶子对不上（换副本数后模板不跟着变）→ 红
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -13,6 +13,7 @@
 #   1. 真树里的换版脚本 ⇒ 绿（有这一行，且带 --server-side）。
 #   2. 夹具里同样的 apply 不带 --server-side ⇒ 红，并点名行号。
 #   3. 夹具里根本没有 apply 这一份 ⇒ 红（删掉那一步不能读成「判过了」）。
+# red-case: 有一行 apply cogneva-json-configmap.yaml 没带 --server-side → 红
 set -uo pipefail
 root=$(git rev-parse --show-toplevel)
 target="deploy/k3s/cogneva-json-configmap.yaml"
