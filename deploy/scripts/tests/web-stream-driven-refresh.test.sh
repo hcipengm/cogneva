@@ -8,6 +8,7 @@
 #
 # 夹具用**真树的 web/src**（这道门只读文本，不解析 import）：抄一份骨架就等于门
 # 在测自己，而这块恰恰是要跟着产品文件走的。
+# red-case: 剪掉 usage 帧里额度窗与花销的联动（两块各说一个时刻）→ 红
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

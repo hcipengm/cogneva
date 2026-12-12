@@ -20,14 +20,10 @@ deploy/scripts/check-web-live-frames.sh	no-test
 deploy/scripts/check-web-live-projects.sh	no-test
 deploy/scripts/check-web-live-pulse.sh	no-test
 deploy/scripts/check-web-notification-panel.sh	no-test
-deploy/scripts/check-web-observability-boards.sh	no-red-case
-deploy/scripts/check-web-project-write-paths.sh	no-red-case
 deploy/scripts/check-web-replace-semantics.sh	no-test
 deploy/scripts/check-web-shell-entries.sh	no-red-case
 deploy/scripts/check-web-source-control.sh	no-test
-deploy/scripts/check-web-stream-driven-refresh.sh	no-red-case
 deploy/scripts/check-web-theme-picker.sh	no-test
-deploy/scripts/check-web-token-panel.sh	no-red-case
 deploy/scripts/check-web-token-refresh.sh	no-test
 deploy/scripts/check-web-topology-panel.sh	no-red-case
 deploy/scripts/check-web-workbench-links.sh	no-red-case
