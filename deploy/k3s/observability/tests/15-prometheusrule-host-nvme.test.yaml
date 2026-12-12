@@ -228,14 +228,14 @@ tests:
   - name: NVMe 5 分钟 util>50% 占比超过 20% 会响
     interval: 15s
     input_series:
-      - series: 'node_disk_io_time_seconds_total{job="node-exporter",instance="node2",node="node2",device="nvme0n1"}'
+      - series: 'node_disk_io_time_seconds_total{job="node-exporter",instance="node-a",node="node-a",device="nvme0n1"}'
         values: '0 15 30 45 60 75 90 105 120 135 150 165 180 180 180 180 180 180 180 180 180 195 210 225 240 255 270 285 300 315 330 345 360 360 360 360 360 360 360 360 360 375 390 405 420 435 450 465 480 495 510 525 540 540 540 540 540 540 540 540 540'
     alert_rule_test:
       - eval_time: 15m
         alertname: CognevaHostNvmeUtilOverBudget
         exp_alerts:
           - exp_labels:
-              node: node2
+              node: node-a
               device: nvme0n1
               severity: warning
               cogneva_io_managed: "true"
@@ -245,7 +245,7 @@ tests:
   - name: NVMe 一直空闲不会响
     interval: 15s
     input_series:
-      - series: 'node_disk_io_time_seconds_total{job="node-exporter",instance="node2",node="node2",device="nvme0n1"}'
+      - series: 'node_disk_io_time_seconds_total{job="node-exporter",instance="node-a",node="node-a",device="nvme0n1"}'
         values: '0x60'
     alert_rule_test:
       - eval_time: 15m

@@ -72,8 +72,8 @@ backup:
 
 appData:
   claimName: app-data-new
-  # 主应用在 node1、进化在 cogneva：两站的裸仓卷各一份，local-path 的 RWO 卷
-  # 不能跨节点共用。应用侧这个卷由操作者在 2026-12-09 迁移时以默认类建成。
+  # 主应用在控制面站、进化在 worker 站：两站的裸仓卷各一份，local-path 的 RWO
+  # 卷不能跨节点共用。应用侧这个卷由操作者在迁移时以默认类建成。
   gitRemoteClaimName: app-git-remote-new
   gitRemoteStorageClass: local-path
 
