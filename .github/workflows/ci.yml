@@ -246,6 +246,12 @@ jobs:
         env:
           COGNEVA_BIN: ${{ github.workspace }}/target/debug/cogneva
         run: bash deploy/scripts/tests/ledger-open-asks-the-planner.test.sh
+      # 同一规矩：platform 格，二进制在 Test 作业里建。判的是门在坏库地址下的结局：
+      # 退 2（未判）、判词含「读不到」、不给放行、不写 stamp。
+      - name: Check the ledger gate answers unjudged when the database is unreachable
+        env:
+          COGNEVA_BIN: ${{ github.workspace }}/target/debug/cogneva
+        run: bash deploy/scripts/tests/ledger-gate-says-unjudged-on-a-bad-url.test.sh
   # 要真服务的检查单独成格：它们要一台 PostgreSQL 和一台 Redis，而套件那一格不需要。
   # 分开的好处是定位：红的是哪条从 job 名和那一条的注解就能看出来，不必在近千行日志里
   # 找；重跑也只重跑这一格，编译和整棵套件不必跟着再来一遍。
