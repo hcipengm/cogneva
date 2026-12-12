@@ -9,16 +9,17 @@
 # 判据（触发条件 + 判据，来自三方评审的 D1 立场与属主的「带内也走这个流程」）：
 #   - CI：该 rev（完整 SHA）的 `CI` run 存在且 conclusion=success；否则红（failure）或
 #     未判（没有 run / 查不到）。
-#   - self-hosted：最近一拍的 rev == 该 rev 且 verdict=ok；缺席或 rev 不匹配记未判。
-#   - **缺席不是绿**：任何一项读不到，退出码 2，落地停在证据这一步，不往前推。
+#   - self-hosted：**带内落地本身就在现网集群里，带内自己就是这条 lane 的执行器**——
+#     直接跑那两格，不等宿主 timer 的第二份读数。任何一格未判（exit 2/4）记未判，
+#     任何一格红记红。
+#   - **缺席不是绿**：任何一项读不到或未判，退出码 2，落地停在证据这一步，不往前推。
 #
 # 用法：verify-landing-evidence.sh <rev>
 # 环境缝（只给测试/网关用）：
 #   COGNEVA_CI_REPO          owner/name（默认从 origin 的 GitHub URL 解析）
 #   COGNEVA_CI_API_BASE      API 基址（默认 https://api.github.com）
 #   COGNEVA_CI_JSON_FILE     直接读一份 runs 列表 JSON（测试缝；不联网）
-#   COGNEVA_SELFHOSTED_READING  直接读一份 "rev<TAB>verdict<TAB>at" 文本（测试/宿主缝）
-#   COGNEVA_KUBECTL          kubectl 命令（默认 kubectl；用于读 ConfigMap）
+#   COGNEVA_SELFHOSTED_CELLS  self-hosted 两格的路径（测试缝；默认 deploy/scripts/tests 下两格）
 set -uo pipefail
 
 rev="${1:-}"
@@ -80,31 +81,31 @@ case "${ci_state}" in
         ;;
 esac
 
-# self-hosted lane 的最近一拍：优先读显式文件（宿主/测试缝），否则读集群里的
-# ConfigMap `cogneva-selfhosted-lane`（timer 发布；data: rev/verdict/at）。
-sh_line=""
-if [ -n "${COGNEVA_SELFHOSTED_READING:-}" ]; then
-    [ -f "${COGNEVA_SELFHOSTED_READING}" ] || { echo "verify-landing-evidence: 读不到 self-hosted 读数 ${COGNEVA_SELFHOSTED_READING}" >&2; exit 2; }
-    sh_line="$(head -n1 "${COGNEVA_SELFHOSTED_READING}")"
-else
-    kubectl="${COGNEVA_KUBECTL:-kubectl}"
-    if ! sh_line="$("${kubectl}" -n cogneva get configmap cogneva-selfhosted-lane \
-            -o jsonpath='{.data.rev}{"\t"}{.data.verdict}{"\t"}{.data.at}' 2>/dev/null)"; then
-        echo "verify-landing-evidence: self-hosted lane 的读数读不到（ConfigMap cogneva-selfhosted-lane）——未判，不记绿" >&2
-        exit 2
-    fi
-fi
-sh_rev="$(printf '%s' "${sh_line}" | cut -f1)"
-sh_verdict="$(printf '%s' "${sh_line}" | cut -f2)"
-sh_at="$(printf '%s' "${sh_line}" | cut -f3)"
-if [ "${sh_rev}" != "${rev}" ]; then
-    echo "verify-landing-evidence: self-hosted 最近一拍是 rev ${sh_rev:-<空>}（${sh_at:-?}），不是 ${rev}——未判，不记绿" >&2
-    exit 2
-fi
-if [ "${sh_verdict}" != "ok" ]; then
-    echo "verify-landing-evidence: self-hosted 在 ${rev} 上是「${sh_verdict:-<空>}」（${sh_at:-?}）——红，落地停在这里" >&2
+# self-hosted lane：带内落地跑在现网集群里，自己就是这条 lane 的执行器——直接跑那两格，
+# 不等宿主 timer 的第二份读数。0=绿；1=红；其它（2/4）记未判——缺席不是绿。
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+sh_cells="${COGNEVA_SELFHOSTED_CELLS:-${root}/deploy/scripts/tests/no-measured-environment-identities.test.sh ${root}/deploy/scripts/tests/quota_holds_the_adaptive_steady_state.test.sh}"
+sh_red=""
+sh_unjudged=""
+for cell in ${sh_cells}; do
+    log="$(mktemp)"
+    rc=0
+    bash "${cell}" >"${log}" 2>&1 || rc=$?
+    case "${rc}" in
+        0) ;;
+        1) sh_red+="${cell} "; tail -n 3 "${log}" >&2 ;;
+        *) sh_unjudged+="${cell}(rc=${rc}) " ;;
+    esac
+    rm -f "${log}"
+done
+if [ -n "${sh_red}" ]; then
+    echo "verify-landing-evidence: self-hosted 红：${sh_red}——落地停在这里" >&2
     exit 1
 fi
+if [ -n "${sh_unjudged}" ]; then
+    echo "verify-landing-evidence: self-hosted 未判：${sh_unjudged}——不记绿" >&2
+    exit 2
+fi
 
-printf 'verify-landing-evidence: %s CI=success self-hosted=ok@%s\n' "${rev}" "${sh_at:-?}"
+printf 'verify-landing-evidence: %s CI=success self-hosted=ok\n' "${rev}"
 exit 0
