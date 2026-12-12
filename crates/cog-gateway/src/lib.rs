@@ -3215,7 +3215,7 @@ mod answer_deadline_tests {
         started: std::sync::Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
     ) -> Router {
         Router::new().route(
-            "/slow",
+            "/api/v1/tasks/{id}",
             get(move || {
                 let started = started.clone();
                 async move {
@@ -3245,7 +3245,7 @@ mod answer_deadline_tests {
         let response = app
             .oneshot(
                 Request::builder()
-                    .uri("/slow")
+                    .uri("/api/v1/tasks/test")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
@@ -3263,12 +3263,12 @@ mod answer_deadline_tests {
     #[tokio::test]
     async fn a_request_inside_the_deadline_keeps_its_response() {
         let app = Router::new()
-            .route("/fast", get(|| async { "ok" }))
+            .route("/api/v1/tasks/{id}", get(|| async { "ok" }))
             .layer(from_fn(deadline_layer(|| 5)));
         let response = app
             .oneshot(
                 Request::builder()
-                    .uri("/fast")
+                    .uri("/api/v1/tasks/test")
                     .body(axum::body::Body::empty())
                     .unwrap(),
             )
