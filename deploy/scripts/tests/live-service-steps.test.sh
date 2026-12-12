@@ -20,6 +20,7 @@
 # can grow a `set -e` (the first red then hides every check after it -- the same
 # defect the per-step `if:` was for, one level down), and it can stop being
 # called at all.
+# red-case: 步骤把变量提到 job 级、从门的视野里挪出去 → 门必须红
 set -uo pipefail
 
 GATE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/check-live-service-steps-run.py"

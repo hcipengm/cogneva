@@ -63,6 +63,22 @@ def test_of(gate: str) -> pathlib.Path:
         for candidate in (tests / f"{stem}.test.sh", tests / f"{stem.removeprefix('check-')}.test.sh"):
             if candidate.is_file():
                 return candidate
+        # 第三种合法形状：测试名与门名对不上，但文件里点名了这道门（按路径引用）。
+        # 名字不是锚点，调用才是；按引用找一遍，比在基线里记一条别名诚实。
+        for directory in (
+            ROOT / "deploy/scripts/tests",
+            ROOT / ".github/scripts/tests",
+            ROOT / "scripts",
+        ):
+            if not directory.is_dir():
+                continue
+            for candidate in sorted(directory.rglob("*.test.sh")):
+                try:
+                    text = candidate.read_text(errors="replace")
+                    if gate in text or path.name in text:
+                        return candidate
+                except OSError:
+                    continue
         return tests / f"{stem.removeprefix('check-')}.test.sh"
     # scripts/host/foo.sh -> scripts/host/foo.test.sh
     return (ROOT / path).with_suffix(".test.sh")
