@@ -964,18 +964,10 @@ jobs:
       # 工作流跑这一行，沙箱的变更验证也跑这一行（名字以 `check-` 开头，按全树的
       # 约定被自动认成一条门禁）。两边是同一批字节，不是两份互相漂的抄写。
       #
-      # 这一步连真库。没有这个 `if:` 时，前面任何一处无关的红都会把它跳掉，而
-      # 「跳过」在 job 摘要上与「通过」同形——库里那条链断没断，读的人看不出来。
-      - name: Lane ci tests (Postgres service)
-        if: ${{ !cancelled() }}
-        env:
-          COGNEVA_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
-        run: |
-          command -v psql >/dev/null || { sudo apt-get update && sudo apt-get install -y postgresql-client; }
-          for t in $(grep -l '^# lane: ci' deploy/scripts/tests/*.test.sh .github/scripts/tests/*.test.sh); do
-            echo "== ${t}"
-            bash "${t}"
-          done
+      # 脚本测试的 lane 选格由脚本自己做（默认 local+ci）：ci 格在这条命令里跑一次，
+      # self-hosted 格不在这里跑、点名跳过。此前还有一个 `Lane ci tests` 步骤按
+      # `# lane: ci` grep 着跑同一批格，两边叠加＝ ci 格在同一 job 跑两次；2026-12-12
+      # 删掉那个步骤（选格只有一份，不在这里再抄一次名单）。
       - name: Entry scripts
         if: ${{ !cancelled() }}
         env:
