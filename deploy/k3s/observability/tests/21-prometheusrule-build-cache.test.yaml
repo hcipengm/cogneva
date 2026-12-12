@@ -114,13 +114,13 @@ tests:
   # 1000+2000 是同一节点上的两个 part，输出只应有一条 3000 的序列。
   - interval: 1m
     input_series:
-      - series: 'cogneva_image_store_bytes{store="buildah",part="overlay",node="node2"}'
+      - series: 'cogneva_image_store_bytes{store="buildah",part="overlay",node="node-a"}'
         values: '1000x10'
-      - series: 'cogneva_image_store_bytes{store="buildah",part="storage",node="node2"}'
+      - series: 'cogneva_image_store_bytes{store="buildah",part="storage",node="node-a"}'
         values: '2000x10'
     promql_expr_test:
       - expr: 'cogneva_build_target_bytes{layer="buildah"}'
         eval_time: 10m
         exp_samples:
-          - labels: 'cogneva_build_target_bytes{dir="buildah:node2",layer="buildah",node="node2"}'
+          - labels: 'cogneva_build_target_bytes{dir="buildah:node-a",layer="buildah",node="node-a"}'
             value: 3000
