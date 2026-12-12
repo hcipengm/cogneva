@@ -270,7 +270,9 @@ COMMANDS:
 MAINTENANCE COMMANDS:
     chat-rebuild <session>   Rebuild one conversation's turns from the stream
     roster-rebuild           Rebuild the employee roster from the stream
-    ledger-import <file>     Import a five-cell markdown ledger into the task graph
+    ledger-import <file> [workspace] [--open-only] [--only L1,P2]
+                             Import a five-cell markdown ledger into the task graph;
+                             ids are namespaced by file unless the file is work-ledger-next
     archive-events           Move landed events into the archive partition
     put-object <file> <key>  Store one file, read it back byte-for-byte, print key+sha256
     archive-facts <YYYY-MM>  Move one month's partition to the object store, then drop it
