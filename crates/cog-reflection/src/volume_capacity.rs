@@ -544,6 +544,8 @@ fn offer_cache_ceiling(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveClaim {
     pub name: String,
+    /// 这一张是数据库的卷吗（按固定标签判，不看名字）。
+    pub database_volume: bool,
     pub declared: u64,
     /// What the volume has actually been given. Behind `declared` while an
     /// expansion is being carried out by whoever owns the StorageClass.
@@ -649,8 +651,14 @@ fn claim_from_value(v: &serde_json::Value) -> Result<LiveClaim, String> {
         .pointer("/metadata/annotations/cogneva.io~1volume-shortfall-since")
         .and_then(|s| s.as_str())
         .and_then(|s| s.trim().parse::<u64>().ok());
+    let label_key = cog_core::topology::LABEL_DATABASE_VOLUME.replace('/', "~1");
+    let database_volume = v
+        .pointer(&format!("/metadata/labels/{label_key}"))
+        .and_then(|s| s.as_str())
+        .is_some_and(|s| s == cog_core::topology::DATABASE_VOLUME_LABEL_VALUE);
     Ok(LiveClaim {
         name,
+        database_volume,
         declared,
         capacity,
         class,
@@ -1304,6 +1312,75 @@ fn namespace() -> String {
     cog_core::topology::namespace()
 }
 
+/// The selector the `postgres` Service uses for the writable instance.
+const PRIMARY_SELECTOR: &str = "role=primary";
+
+/// The claim the primary Pod mounts, from the pods list.
+///
+/// `None` when the list is empty or the Pod mounts more than one claim: two
+/// candidates is a question this loop cannot answer, not a claim to guess.
+pub fn primary_claim_from_pods(json: &str) -> Result<Option<String>, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(json).map_err(|e| format!("pods list is not JSON: {e}"))?;
+    let items = v
+        .pointer("/items")
+        .and_then(|i| i.as_array())
+        .ok_or("pods list carries no items")?;
+    let Some(pod) = items.first() else {
+        return Ok(None);
+    };
+    let claims: Vec<String> = pod
+        .pointer("/spec/volumes")
+        .and_then(|v| v.as_array())
+        .map(|volumes| {
+            volumes
+                .iter()
+                .filter_map(|v| {
+                    v.pointer("/persistentVolumeClaim/claimName")
+                        .and_then(|s| s.as_str())
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(match claims.as_slice() {
+        [only] => Some(only.clone()),
+        _ => None,
+    })
+}
+
+/// The claim the primary runs on, read from the cluster this round.
+async fn primary_database_claim(ns: &str) -> Result<Option<String>, String> {
+    let json = kubectl(&[
+        "get",
+        "pods",
+        "-n",
+        ns,
+        "-l",
+        PRIMARY_SELECTOR,
+        "-o",
+        "json",
+    ])
+    .await?;
+    primary_claim_from_pods(&json)
+}
+
+/// 这一拍数据库卷的声明量：带固定标签的 claim 里，恰好是 primary 正在用的那一张。
+///
+/// `None` 表示这一拍量不到（调用方要清槽，让清扫退回种子、来源标签说出 `seed`）：
+/// 没有带标签的卷、primary 解析不出来、或者 primary 挂的不是带标签的卷，三种都
+/// 不能拿上一次的值冒充这一拍的测量。
+pub fn database_volume_declaration(
+    claims: Option<&[LiveClaim]>,
+    primary: Result<Option<String>, String>,
+) -> Option<u64> {
+    let primary = primary.ok().flatten()?;
+    claims?
+        .iter()
+        .find(|c| c.database_volume && c.name == primary)
+        .map(|c| c.declared)
+}
+
 /// This loop's name in the process liveness registry, and the value of
 /// `cogneva_loop_tick_age_seconds{loop=...}`.
 pub const LOOP: &str = "volume_capacity";
@@ -1839,12 +1916,12 @@ pub fn spawn_volume_capacity_loop(
                     // a claim other than the one about to be raised, and a read
                     // taken after the first raise would be answering the
                     // question too late to be acted on.
-                    let blocked_classes = match kubectl(&["get", "pvc", "-n", &ns, "-o", "json"])
+                    let listed = kubectl(&["get", "pvc", "-n", &ns, "-o", "json"])
                         .await
                         .map_err(|e| e.to_string())
-                        .and_then(|json| parse_claims(&json))
-                    {
-                        Ok(claims) => classes_that_do_not_expand(&claims, unix_now()),
+                        .and_then(|json| parse_claims(&json));
+                    let blocked_classes = match &listed {
+                        Ok(claims) => classes_that_do_not_expand(claims, unix_now()),
                         Err(e) => {
                             // The same API read that decides every claim's
                             // sizes below; if it fails they fail too and nothing
@@ -1859,6 +1936,14 @@ pub fn spawn_volume_capacity_loop(
                             std::collections::BTreeSet::new()
                         }
                     };
+                    // 数据库卷的声明每拍写给清扫：名字不写死（Patroni 每实例一张），
+                    // 判据是 claim 的固定标签 + 它是当前 primary 挂的那一张。量不到就
+                    // 清槽：上一次的值不能冒充这一拍的测量。
+                    let primary = primary_database_claim(&ns).await;
+                    match database_volume_declaration(listed.as_deref().ok(), primary) {
+                        Some(bytes) => cog_core::retention::observe_database_volume(bytes),
+                        None => cog_core::retention::clear_database_volume(),
+                    }
                     for target in &targets {
                         let state = states
                             .entry(target.claim.clone())
@@ -1922,6 +2007,97 @@ mod tests {
             },
         })
         .to_string()
+    }
+
+    /// 数据库卷按标签认，不按名字认：解析器把标签读成一格布尔量。
+    #[test]
+    fn a_claim_says_whether_it_is_the_database_volume() {
+        let labeled = serde_json::json!({
+            "metadata": {"name": "data-patroni-0",
+                         "labels": {"cogneva.io/database-volume": "true"}},
+            "spec": {"resources": {"requests": {"storage": "10Gi"}}},
+            "status": {"capacity": {"storage": "10Gi"}}
+        })
+        .to_string();
+        let claim = parse_claim(&labeled).expect("labeled claim parses");
+        assert!(claim.database_volume);
+        assert_eq!(claim.declared, 10 * GIB);
+
+        let plain = claim_json("10Gi", "10Gi");
+        assert!(
+            !parse_claim(&plain)
+                .expect("plain claim parses")
+                .database_volume
+        );
+    }
+
+    /// primary Pod 恰好挂一张 claim 时才是它；空列表或多张候选都答「判不了」。
+    #[test]
+    fn the_primary_claim_is_the_one_claim_its_pod_mounts() {
+        let one = r#"{"items":[{"spec":{"volumes":[
+            {"name":"data","persistentVolumeClaim":{"claimName":"data-patroni-0"}},
+            {"name":"config","configMap":{"name":"c"}}
+        ]}}]}"#;
+        assert_eq!(
+            primary_claim_from_pods(one).expect("pods list parses"),
+            Some("data-patroni-0".to_string())
+        );
+        assert_eq!(
+            primary_claim_from_pods(r#"{"items":[]}"#).expect("empty parses"),
+            None
+        );
+        let two = r#"{"items":[{"spec":{"volumes":[
+            {"persistentVolumeClaim":{"claimName":"a"}},
+            {"persistentVolumeClaim":{"claimName":"b"}}
+        ]}}]}"#;
+        assert_eq!(
+            primary_claim_from_pods(two).expect("two claims parse"),
+            None,
+            "两张候选是判不了，不是猜一张"
+        );
+    }
+
+    fn live(name: &str, database_volume: bool) -> LiveClaim {
+        LiveClaim {
+            name: name.to_string(),
+            database_volume,
+            declared: 10 * GIB,
+            capacity: 10 * GIB,
+            class: None,
+            resizing: false,
+            shortfall_since: None,
+        }
+    }
+
+    /// 声明只从「带标签 + 是 primary 挂的那一张」读出来；其它三种情形都是量不到，
+    /// 调用方要把槽清成「未测量」，不能让上一次的值冒充这一拍。
+    #[test]
+    fn the_declaration_comes_only_from_the_labeled_primary_claim() {
+        let claims = [live("data-patroni-0", true), live("data-patroni-1", true)];
+        assert_eq!(
+            database_volume_declaration(Some(&claims), Ok(Some("data-patroni-0".into()))),
+            Some(10 * GIB)
+        );
+        assert_eq!(
+            database_volume_declaration(Some(&claims), Ok(Some("elsewhere".into()))),
+            None,
+            "primary 挂的不是带标签的卷"
+        );
+        assert_eq!(database_volume_declaration(Some(&claims), Ok(None)), None);
+        assert_eq!(
+            database_volume_declaration(Some(&claims), Err("api down".into())),
+            None,
+            "解析不到 primary 不是拿到了一张卷"
+        );
+        let unlabeled = [live("data-patroni-0", false)];
+        assert_eq!(
+            database_volume_declaration(Some(&unlabeled), Ok(Some("data-patroni-0".into()))),
+            None
+        );
+        assert_eq!(
+            database_volume_declaration(None, Ok(Some("c".into()))),
+            None
+        );
     }
 
     #[test]

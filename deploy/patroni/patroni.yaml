@@ -185,7 +185,12 @@ spec:
         - name: config
           configMap: {name: patroni-config}
   volumeClaimTemplates:
-    - metadata: {name: data}
+    - metadata:
+        name: data
+        labels:
+          # 数据库卷的身份：清扫与容量回路按这个标签找库的卷，不写死名字——
+          # Patroni 每个实例一张 claim（data-patroni-0/1），序号随迁移变。
+          cogneva.io/database-volume: "true"
       spec:
         accessModes: ["ReadWriteOnce"]
         storageClassName: local-path-hot

@@ -473,6 +473,17 @@ mod tests {
             Some(20 * 1024 * 1024 * 1024),
             "零不是一次测量，不能把已量到的值抹成 0"
         );
+        clear_database_volume();
+        assert_eq!(
+            declared_database_volume(),
+            None,
+            "这一拍没量到时，槽要清掉：上一次的值不能冒充这一拍的测量"
+        );
+        assert_eq!(
+            database_volume_for_beat(Some(seed)),
+            Some(seed),
+            "清掉之后清扫退回种子，来源标签会说 seed"
+        );
     }
 
     /// 两种表态只在 `0` 上分道：同一个正数读数必须给出同一个天数。
@@ -937,6 +948,18 @@ pub fn observe_database_volume(bytes: u64) {
 /// 所以这条优先级就是「量不到 → 种子、量到 → 实测」的判据本身。
 pub fn database_volume_for_beat(seed: Option<u64>) -> Option<u64> {
     declared_database_volume().or(seed)
+}
+
+/// 这一拍没量到数据库卷的声明：把槽清掉。
+///
+/// 不清会让上一次的值继续冒充这一拍的测量——声明是回路**抬**上去的，旧值通常
+/// 更小，读者会按一个已经被抬过的声明去买天数，而读数面还写着 `derived`。
+pub fn clear_database_volume() {
+    if let Some(slot) = OBSERVED_DATABASE_VOLUME.get() {
+        if let Ok(mut guard) = slot.lock() {
+            *guard = None;
+        }
+    }
 }
 
 /// 测量侧最近一拍写进来的声明量；还没量到就是 `None`。
