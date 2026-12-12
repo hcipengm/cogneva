@@ -1230,10 +1230,15 @@ healthProbes:
     # why: the last declared number is how this loop would turn its own failure into silence. Only a slower
     # why: measured start raises it. The first start on 2026-11-06 measured 323 s (model load, a schema batch
     # why: queued behind other readers' locks, a collection create retrying through its own timeout), so 120
-    # why: attempts is the starting floor; the deployer's 900 s still bounds the whole rollout.
+    # why: attempts was the starting floor; the deployer's 900 s still bounds the whole rollout.
+    # why: 2026-12-12 the worker-site edge measured 4257 s from pod startTime to Ready across the site link,
+    # why: while a 120-attempt budget killed its container at 600 s every time (exit 137, logs still advancing).
+    # why: The floor follows the same arithmetic the loop uses: ceil(4257 × 1.2 ÷ 5) = 1022 attempts. A start
+    # why: slower than the budget never becomes a sample, so the floor has to cover the one measured cross-site
+    # why: start; only the deployer's rollout bound can end a genuinely broken image before this budget does.
     # published: owner=crates/cog-reflection/src/workload_resources.rs file=crates/cog-reflection/src/workload_resources.rs metric=STARTUP_THRESHOLD_METRIC label=source cadence=periodic
     # proof: file=crates/cog-reflection/src/workload_resources.rs test=the_startup_budget_follows_the_longest_measured_start beat=the_startup_beat_counts_even_when_the_longest_start_does_not_move evidence=startup_evaluations
-    failureThreshold: 120
+    failureThreshold: 1022
   # claim-store 那一档现在只是兜底：监听先起来，首趟走查（存储根 + 三个镜像库）
   # 跑在它后面，等待由 /health/ready 承担——走查跑完之前抓取端点不存在，
   # 首拍同样不会是空的，但「监听还没起」不再等于「进程没起来」。这一档留着是因为
