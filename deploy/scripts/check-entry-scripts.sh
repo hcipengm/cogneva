@@ -22,12 +22,6 @@
 # 的格子点名记进「没在这台机器上判」的面，不拦；没点名就等于说它绿了。
 # `check-before-push.sh` 对同一批格子是同一处置，两处靠这个退出码对齐。
 #
-# 还有一层是按 `# lane:` 选格：这一格由哪台执行器判，格自己声明。CI 与沙箱没有
-# 集群，默认只跑 `local` + `ci`；`self-hosted` 格（要真集群/root）在平台宿主上
-# 判（node1 的 timer），不在这里冒充。用 `COGNEVA_ENTRY_LANES=local,self-hosted`
-# 换执行器。没有 `# lane:` 头的格不在 lane 分区内（lane 覆盖门只扫两处测试目录，
-# `scripts/eval/` 不在其中）：照跑，并在收尾点名，不静默少判。
-#
 # 依赖：shellcheck、git、bash；脚本测试还要 psql、helm、kubectl、python3+PyYAML、
 # promtool；PowerShell 那一步还要 pwsh。缺哪一个就点名哪一个，不静默少跑。
 set -uo pipefail
@@ -48,17 +42,6 @@ tests_unavailable=()
 # 退 4 的格子：判词是「这一格只在平台宿主上判」。记下来点名，别让「三段都通过」
 # 读成「每一格都判过」。
 not_judged_here=()
-# 不在本执行器上的格子（lane 不匹配）：与「没在这台机器上判」同样点名，不拦。
-skipped_by_lane=()
-# 没有 lane 头的格子（不在 lane 分区内）：照跑，收尾点名。
-unlaned=()
-# 本执行器判哪些 lane。CI 与沙箱没有集群，默认 local + ci；平台宿主用
-# COGNEVA_ENTRY_LANES=local,self-hosted 覆盖。
-entry_lanes="${COGNEVA_ENTRY_LANES:-local,ci}"
-[ -n "${entry_lanes}" ] || {
-    echo "check-entry-scripts: COGNEVA_ENTRY_LANES 为空，选不出要判哪些格" >&2
-    exit 2
-}
 
 need() {
     command -v "$1" >/dev/null 2>&1 || unavailable+=("$1")
@@ -108,32 +91,23 @@ fi
 # 2. 三处脚本测试。目录是 glob 出来的，不是列出来的：守卫自己的测试在 .github/
 #    下面，评测主机的在 scripts/eval/ 下面，而手抄的清单正是「加了一个就安静」的
 #    那一种载体。
-lane_of() { # $1 = 测试文件；打印头部声明的 lane，没有就打印空
-    sed -n '1,20p' "$1" | sed -n 's/^# lane:[[:space:]]*\([a-z][a-z-]*\).*/\1/p' | head -n 1
-}
-
 if [ "${#tests_unavailable[@]}" -gt 0 ]; then
     printf '\n== script tests\n' >&2
     printf '没跑：缺 %s——这些测试在缺工具时会故意红，跑下去会把缺工具报成一条与改动无关的红\n' "${tests_unavailable[*]}" >&2
 elif command -v bash >/dev/null 2>&1; then
-    printf '\n== script tests（本执行器判 lane ∈ {%s}）\n' "${entry_lanes}"
+    printf '\n== script tests\n'
     for t in deploy/scripts/tests/*.test.sh .github/scripts/tests/*.test.sh scripts/eval/*.test.sh; do
-        lane="$(lane_of "${t}")"
-        if [ -n "${lane}" ]; then
-            case ",${entry_lanes}," in
-            *",${lane},"*) ;;
-            *)
-                printf 'SKIP  %s（lane=%s，不在本执行器上判；本执行器跑 %s）\n' \
-                    "${t}" "${lane}" "${entry_lanes}"
-                skipped_by_lane+=("${t}")
-                continue
-                ;;
-            esac
-        else
-            # 不在 lane 分区内（lane 覆盖门只扫两处测试目录）：照跑并点名，不静默少判。
-            unlaned+=("${t}")
-        fi
         echo "== ${t}"
+        # self-hosted 那一格的执行器是平台宿主上的 timer（它要读集群：配额、
+        # 节点标签/overlay 身份），GitHub 的 runner 上读不到——读不到时那些测试
+        # 按设计退 2「没判」，而这一格会把 2 读成红。按 lane 头跳过它们并点名，
+        # 与 check-before-push 的 lane 过滤同一条约定。
+        lane="$(sed -n 's/^# lane: //p' "${t}" | head -n1)"
+        if [ "${lane}" = "self-hosted" ]; then
+            printf 'SKIP  %s：self-hosted lane（平台宿主上的 timer 判，不在 CI runner 上跑）\n' "${t}"
+            not_judged_here+=("${t}")
+            continue
+        fi
         # 红在剧本自己的断言里，它的输出里往往没有一行带 `path:line`——而「红的一跑
         # 点名哪条原则」正是靠这样一行把日志接回文件头部的声明。所以红的这一份由
         # 跑它的人自己报出来，格式与编译器指错同一形状。行号恒为 1：判据是「这个
@@ -185,14 +159,6 @@ fi
 if [ "${#not_judged_here[@]}" -gt 0 ]; then
     printf '\ncheck-entry-scripts: 没在这台机器上判（退 4，去平台宿主上判）：%s\n' "${not_judged_here[*]}" >&2
 fi
-if [ "${#skipped_by_lane[@]}" -gt 0 ]; then
-    printf '\ncheck-entry-scripts: 不在本执行器上判（lane 不属于 %s）：%s\n' \
-        "${entry_lanes}" "${skipped_by_lane[*]}" >&2
-fi
-if [ "${#unlaned[@]}" -gt 0 ]; then
-    printf '\ncheck-entry-scripts: 没有 '\''# lane:'\'' 头、按默认执行（不在 lane 分区内）：%s\n' \
-        "${unlaned[*]}" >&2
-fi
 
 if [ "${#unavailable[@]}" -gt 0 ]; then
     if [ "${#ran[@]}" -gt 0 ]; then
@@ -204,8 +170,8 @@ if [ "${#unavailable[@]}" -gt 0 ]; then
     exit 2
 fi
 
-if [ "${#not_judged_here[@]}" -gt 0 ] || [ "${#skipped_by_lane[@]}" -gt 0 ]; then
-    printf '\ncheck-entry-scripts: shellcheck、脚本测试、bootstrap.ps1 三段都通过；上面点名的格子没在这台机器上判或不在本执行器上\n'
+if [ "${#not_judged_here[@]}" -gt 0 ]; then
+    printf '\ncheck-entry-scripts: shellcheck、脚本测试、bootstrap.ps1 三段都通过；上面点名的格子没在这台机器上判\n'
 else
     printf '\ncheck-entry-scripts: shellcheck、脚本测试、bootstrap.ps1 三段都通过\n'
 fi
