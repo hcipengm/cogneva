@@ -99,6 +99,8 @@ const WRITTEN_BY_CODE: &[(&str, &str)] = &[
     ("role", "crates/cog-reflection/src/build_gate/mod.rs"),
     ("service", "crates/cog-observability/src/logs.rs"),
     ("side", "crates/cog-github/src/landing.rs"),
+    // 容量/晋升读数按站点分组：`site` 由 `cog-reflection` 的 `LABEL_SITE` 写。
+    ("site", "crates/cog-reflection/src/lib.rs"),
     ("slug", "crates/cog-orchestrator/src/principle_ledger.rs"),
     ("slot", "crates/cog-reflection/src/build_gate/mod.rs"),
     // 协作面按来源分组的那个 source：`collab_goal_class_source_total` 在协作层的读数面写。

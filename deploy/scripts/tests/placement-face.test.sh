@@ -63,7 +63,10 @@ PY
 # node affinity and leave the pod Pending forever. The class stays empty in the
 # profile until the rebuild/standby path moves their durable state behind PG and
 # the object store; the set below proves it is a real class, not an exemption.
-check_class stateful server postgres redis qdrant nats meilisearch seaweedfs
+# The k3s-multi profile disables the chart's single-pod postgres (`backends.postgres.enabled:
+# false`): the multi-site data plane is the Patroni pair the renderer emits (A31). Reading
+# `postgres` here would demand a workload that profile deliberately does not render.
+check_class stateful server redis qdrant nats meilisearch seaweedfs
 check_class server server cogneva cogneva-security-gateway crawl4ai searxng
 check_class stateless worker cogneva-sandbox-executor cogneva-registry
 check_class volumeBound worker cogneva-evolution
