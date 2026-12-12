@@ -41,7 +41,9 @@ while IFS= read -r t; do
             IFS=',' read -ra parts <<<"$deps"
             for d in "${parts[@]}"; do
                 case "$d" in
-                    postgres|migrations|promtool|pyyaml|helm|static) ;;
+                    # GitHub 的托管 runner 自带 node（actions/* 本身就跑在 node 上），
+                    # 网页那几条门禁与它们的夹具都直接用它；这不是额外安装的依赖。
+                    node|postgres|migrations|promtool|pyyaml|helm|static) ;;
                     *) bad="$d" ;;
                 esac
             done

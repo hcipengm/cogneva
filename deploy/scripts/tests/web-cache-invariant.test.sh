@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: ci
 # deps: node
 # red-case: 分母函数重新收协议名 / 分母只取 input / 零分母印成 0% / 悬停只印一个数 → 门必须红
 # `check-web-cache-invariant.sh` 的离线夹具：一份可被 node 单独加载的 usageRows.ts，
