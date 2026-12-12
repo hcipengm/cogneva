@@ -19,6 +19,9 @@ set -euo pipefail
 NS="${COGNEVA_NS:-cogneva}"
 SECRET=cogneva-secrets
 OOB_SECRET=cogneva-secrets-oob
+# Patroni 的凭证自成一份：交付面只带它的形状（名字与类型，没有 data），值在这里
+# 生成——数据库的超级用户/复制/rewind 口令不该混进业务进程能按名读的那一份。
+PATRONI_SECRET=patroni-credentials
 
 # 带外半的键表。列出而不按"内部表之外的都搬"来推断：后者会把运维用 kubectl
 # 刚写进内部对象的新键也搬走，而那种搬移不报错、只在读它的那个进程那里变成
@@ -212,9 +215,10 @@ echo "==> 确保命名空间 ${NS} 存在"
 ns_manifest="$(kubectl_read create namespace "$NS" --dry-run=client -o yaml)"
 printf '%s' "${ns_manifest}" | kubectl_write apply -f -
 
-echo "==> 确保 Secret ${SECRET} / ${OOB_SECRET} 存在"
+echo "==> 确保 Secret ${SECRET} / ${OOB_SECRET} / ${PATRONI_SECRET} 存在"
 ensure_object "$SECRET"
 ensure_object "$OOB_SECRET"
+ensure_object "$PATRONI_SECRET"
 
 # 搬迁：老安装把带外键与内部键混在 cogneva-secrets 里，这里把它们搬到带外对象，
 # 再把副本从内部对象删掉。只搬不删等于没搬——内部对象是整对象 get，业务 Pod
@@ -242,18 +246,22 @@ done
 
 # 内部密钥：缺失（或为空）才生成随机值；非空则保留。
 ensure_random() {
-  local key="$1"
-  local cur
-  cur="$(secret_b64 "$key")"
+  ensure_random_in "$SECRET" "$1"
+}
+
+# 同一条「缺失才生成」，落在指定对象上。读不到与不存在是两件事：
+# secret_b64_of 在控制面没有回应时直接退出，不会把「读不到」当成「空的」。
+ensure_random_in() {
+  local object="$1" key="$2" cur val b64
+  cur="$(secret_b64_of "$object" "$key")"
   if [ -n "$cur" ]; then
-    echo "  ${key}: 已存在，保留不动"
+    echo "  ${object}/${key}: 已存在，保留不动"
     return
   fi
-  local val b64
   val="$(gen)"
   b64="$(printf '%s' "$val" | base64 | tr -d '\n')"
-  patch_key "$SECRET" "$key" "$b64"
-  echo "  ${key}: 已生成随机强密钥"
+  patch_key "$object" "$key" "$b64"
+  echo "  ${object}/${key}: 已生成随机强密钥"
 }
 
 # 实例身份指纹：必须随 Secret 存活，是实例身份的规范来源。容器里采集不到
@@ -420,6 +428,13 @@ ensure_random admin-password
 # 就等于鉴权域每轮换签。
 ensure_random evolution-jwt-secret
 ensure_random meili-master-key
+
+echo "==> Patroni 数据面凭证（缺失才创建）"
+# 两实例同步复制多站点的数据库 Pod 读这三把；交付面只声明对象与类型，
+# 值随安装生成，重装幂等保留。
+ensure_random_in "$PATRONI_SECRET" superuser-password
+ensure_random_in "$PATRONI_SECRET" replication-password
+ensure_random_in "$PATRONI_SECRET" rewind-password
 
 echo "==> 实例身份指纹（64 位十六进制，缺失才创建）"
 ensure_fingerprint
