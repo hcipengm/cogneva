@@ -16,6 +16,7 @@
 #   2. 夹具里同样的 apply 不判存在性 ⇒ 红，并点名行号。
 #   3. 夹具里判了存在性、但两支都 apply（没有 patch 分支）⇒ 红。
 #   4. 夹具里整步消失 ⇒ 红（删掉这一步不能读成「判过了」）。
+# red-case: 换版脚本整份 apply 那个 StatefulSet 而不是先问再 patch → 红
 set -uo pipefail
 root=$(git rev-parse --show-toplevel)
 target="deploy/k3s/sandbox-executor-statefulset.yaml"

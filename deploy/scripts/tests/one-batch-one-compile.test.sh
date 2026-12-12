@@ -5,6 +5,7 @@
 # 判的是「改一段编一段」这条习惯在读数上长什么样：同一棵树、同一个 HEAD、同一种
 # 编译命令出现第二次 ⇒ 拒，除非头提交写了 `Recompiled: <为什么上一次不够>`。
 # `build` 与 `test` 是两种命令，各一次不算重复；`check` 不产出可推的字节，不受限。
+# red-case: 同一棵树同一 HEAD 同一种命令再编一次，且头提交没有 Recompiled → 拒
 set -uo pipefail
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR COGNEVA_COMMIT_INDEX
 root=$(git rev-parse --show-toplevel)
