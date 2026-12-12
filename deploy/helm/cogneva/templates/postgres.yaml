@@ -145,6 +145,9 @@ spec:
   volumeClaimTemplates:
     - metadata:
         name: data
+        labels:
+          # 与 deploy/patroni/patroni.yaml 同一约定：数据库卷按标签认，不按名字认。
+          cogneva.io/database-volume: "true"
       spec:
         accessModes:
           - ReadWriteOnce

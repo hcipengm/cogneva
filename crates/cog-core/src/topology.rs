@@ -103,6 +103,14 @@ pub const CLUSTER_DOMAIN: &str = "svc.cluster.local";
 pub const LABEL_NAME: &str = "app.kubernetes.io/name";
 /// See [`LABEL_NAME`].
 pub const LABEL_COMPONENT: &str = "app.kubernetes.io/component";
+
+/// 数据库卷 claim 上的固定标签。
+///
+/// Patroni 每个实例一张 claim（`data-patroni-0/1`），名字随实例序号与迁移变；
+/// 读数按这个标签找库的卷，不写死名字。值是 `"true"`。
+pub const LABEL_DATABASE_VOLUME: &str = "cogneva.io/database-volume";
+/// [`LABEL_DATABASE_VOLUME`] 的唯一取值。
+pub const DATABASE_VOLUME_LABEL_VALUE: &str = "true";
 /// The `LABEL_NAME` value of the workloads [`MAIN_DEPLOYMENT`],
 /// [`SECURITY_GATEWAY`] and [`SANDBOX_EXECUTOR`] all answer to.
 pub const WORKLOAD_NAME: &str = "cogneva";
