@@ -84,6 +84,13 @@ fn owning_crate(file: &str) -> &str {
 /// rename turns both gates red rather than one.
 const EXEMPT: &[Exemption] = &[
     Exemption::new(
+        "crates/cogneva/src/render/rbac.rs",
+        "cogneva-backup-",
+        "Role 的对象名 `cogneva-backup-export`（授予备份导出动词的那条 Role）与备份包的\
+         文件名前缀 `BACKUP_PACKAGE_PREFIX` 同形不同物：前者是 RBAC 对象的名字，后者是\
+         归档包的名字，两者不互相派生",
+    ),
+    Exemption::new(
         "crates/cogneva/src/cli.rs",
         "change-ledger-",
         "CLI 子命令名 `change-ledger-parity` 与任务 id 前缀 `CHANGE_LEDGER_TASK_PREFIX`\

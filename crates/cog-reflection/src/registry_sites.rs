@@ -43,6 +43,10 @@ pub const OWNER_LABEL: &str = "cogneva.io/registry-owner";
 pub const OWNER_VALUE: &str = "site-controller";
 pub const CONTROLLER_SITES_ANNOTATION: &str = "cogneva.io/registry-controller-sites";
 const REGISTRY_SITE_LABEL: &str = "cogneva.io/registry-site";
+/// 自推日志的 Pod 标记：采集器按它跳过这个 Pod（同一条日志不采两遍）。
+const LOGS_LABEL: &str = "cogneva.io/logs";
+/// 上面那个标记的取值：容器自己把日志推给采集面。
+const LOGS_SELF: &str = "self";
 const REGISTRY_ROLE_LABEL: &str = "cogneva.io/registry-role";
 const MANAGED_BY_LABEL: &str = "app.kubernetes.io/managed-by";
 
@@ -266,7 +270,7 @@ fn owned_labels(site: &str) -> Map<String, Value> {
     // 节点上的采集器不该再采一遍：同一条日志采两遍是账单上的一笔。站点缓存的
     // Deployment 由这里现场渲染，标签也就必须由这里盖——清单里没有第二个地方
     // 能给它补。
-    labels.insert("cogneva.io/logs".into(), json!("self"));
+    labels.insert(LOGS_LABEL.into(), json!(LOGS_SELF));
     labels
 }
 

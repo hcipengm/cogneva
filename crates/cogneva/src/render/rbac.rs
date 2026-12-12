@@ -7,45 +7,65 @@
 use serde_json::{json, Value};
 
 use super::Inputs;
+use cog_core::topology::{
+    COMPONENT_EVOLUTION, COMPONENT_GATEWAY, COMPONENT_SECURITY_GATEWAY, CONFIG_CONFIGMAP,
+    EVOLUTION, PROMPTS_CONFIGMAP, SANDBOX_EXECUTOR, SECRET_INTERNAL, SECRET_OOB, SECURITY_GATEWAY,
+    WORKLOAD_NAME,
+};
 
 /// Render the namespaced Role/RoleBinding pairs.
 pub fn render(inputs: &Inputs) -> Vec<Value> {
     vec![
-        role(inputs, "cogneva-evolution", "evolution", evolution_rules()),
+        role(inputs, EVOLUTION, COMPONENT_EVOLUTION, evolution_rules()),
+        binding(inputs, EVOLUTION, COMPONENT_EVOLUTION, EVOLUTION),
+        role(
+            inputs,
+            "cogneva-llm-admin",
+            COMPONENT_GATEWAY,
+            llm_admin_rules(),
+        ),
         binding(
             inputs,
-            "cogneva-evolution",
-            "evolution",
-            "cogneva-evolution",
+            "cogneva-llm-admin",
+            COMPONENT_GATEWAY,
+            WORKLOAD_NAME,
         ),
-        role(inputs, "cogneva-llm-admin", "gateway", llm_admin_rules()),
-        binding(inputs, "cogneva-llm-admin", "gateway", "cogneva"),
         role(
             inputs,
             "cogneva-gitops-puller",
-            "gateway",
+            COMPONENT_GATEWAY,
             gitops_puller_rules(),
         ),
-        binding(inputs, "cogneva-gitops-puller", "gateway", "cogneva"),
+        binding(
+            inputs,
+            "cogneva-gitops-puller",
+            COMPONENT_GATEWAY,
+            WORKLOAD_NAME,
+        ),
         role(
             inputs,
-            "cogneva-security-gateway",
-            "security-gateway",
+            SECURITY_GATEWAY,
+            COMPONENT_SECURITY_GATEWAY,
             security_gateway_rules(),
         ),
         binding(
             inputs,
-            "cogneva-security-gateway",
-            "security-gateway",
-            "cogneva-security-gateway",
+            SECURITY_GATEWAY,
+            COMPONENT_SECURITY_GATEWAY,
+            SECURITY_GATEWAY,
         ),
         role(
             inputs,
             "cogneva-backup-export",
-            "gateway",
+            COMPONENT_GATEWAY,
             backup_export_rules(),
         ),
-        binding(inputs, "cogneva-backup-export", "gateway", "cogneva"),
+        binding(
+            inputs,
+            "cogneva-backup-export",
+            COMPONENT_GATEWAY,
+            WORKLOAD_NAME,
+        ),
     ]
 }
 
@@ -53,7 +73,7 @@ fn metadata(inputs: &Inputs, name: &str, component: &str) -> Value {
     json!({
         "name": name,
         "namespace": inputs.namespace,
-        "labels": super::labels_with_managed_by("cogneva", component)
+        "labels": super::labels_with_managed_by(WORKLOAD_NAME, component)
     })
 }
 
@@ -102,27 +122,27 @@ fn evolution_rules() -> Value {
 
 fn llm_admin_rules() -> Value {
     json!([
-        {"apiGroups": ["apps"], "resources": ["deployments"], "resourceNames": ["cogneva-security-gateway"], "verbs": ["get", "patch"]},
-        {"apiGroups": [""], "resources": ["configmaps"], "resourceNames": ["cogneva-json"], "verbs": ["get", "patch"]},
-        {"apiGroups": ["apps"], "resources": ["deployments"], "resourceNames": ["cogneva", "cogneva-evolution", "cogneva-security-gateway"], "verbs": ["get", "patch"]}
+        {"apiGroups": ["apps"], "resources": ["deployments"], "resourceNames": [SECURITY_GATEWAY], "verbs": ["get", "patch"]},
+        {"apiGroups": [""], "resources": ["configmaps"], "resourceNames": [CONFIG_CONFIGMAP], "verbs": ["get", "patch"]},
+        {"apiGroups": ["apps"], "resources": ["deployments"], "resourceNames": [WORKLOAD_NAME, EVOLUTION, SECURITY_GATEWAY], "verbs": ["get", "patch"]}
     ])
 }
 
 fn gitops_puller_rules() -> Value {
     json!([
-        {"apiGroups": [""], "resources": ["configmaps"], "resourceNames": ["cogneva-json", "cogneva-prompts"], "verbs": ["get", "patch", "create"]},
-        {"apiGroups": ["apps"], "resources": ["deployments"], "resourceNames": ["cogneva"], "verbs": ["get", "list", "watch", "patch"]},
+        {"apiGroups": [""], "resources": ["configmaps"], "resourceNames": [CONFIG_CONFIGMAP, PROMPTS_CONFIGMAP], "verbs": ["get", "patch", "create"]},
+        {"apiGroups": ["apps"], "resources": ["deployments"], "resourceNames": [WORKLOAD_NAME], "verbs": ["get", "list", "watch", "patch"]},
         {"apiGroups": ["apps"], "resources": ["replicasets"], "verbs": ["get", "list"]},
-        {"apiGroups": ["apps"], "resources": ["deployments"], "resourceNames": ["cogneva", "cogneva-security-gateway", "cogneva-evolution"], "verbs": ["get"]},
-        {"apiGroups": ["apps"], "resources": ["statefulsets"], "resourceNames": ["cogneva-sandbox-executor"], "verbs": ["get"]},
+        {"apiGroups": ["apps"], "resources": ["deployments"], "resourceNames": [WORKLOAD_NAME, SECURITY_GATEWAY, EVOLUTION], "verbs": ["get"]},
+        {"apiGroups": ["apps"], "resources": ["statefulsets"], "resourceNames": [SANDBOX_EXECUTOR], "verbs": ["get"]},
         {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch"]}
     ])
 }
 
 fn security_gateway_rules() -> Value {
     json!([
-        {"apiGroups": [""], "resources": ["secrets"], "resourceNames": ["cogneva-secrets", "cogneva-secrets-oob"], "verbs": ["get", "patch"]},
-        {"apiGroups": ["apps"], "resources": ["deployments"], "resourceNames": ["cogneva-security-gateway"], "verbs": ["get", "patch"]}
+        {"apiGroups": [""], "resources": ["secrets"], "resourceNames": [SECRET_INTERNAL, SECRET_OOB], "verbs": ["get", "patch"]},
+        {"apiGroups": ["apps"], "resources": ["deployments"], "resourceNames": [SECURITY_GATEWAY], "verbs": ["get", "patch"]}
     ])
 }
 

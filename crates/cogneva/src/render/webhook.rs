@@ -7,8 +7,8 @@
 
 use serde_json::{json, Value};
 
-use super::{labels, Inputs};
-use cog_core::topology::COMPONENT_SECURITY_GATEWAY;
+use super::{labels, labels_with_managed_by, Inputs};
+use cog_core::topology::{COMPONENT_SECURITY_GATEWAY, WORKLOAD_NAME};
 
 /// The Service object is named after the platform callback, not the workload:
 /// two external platforms share one entry point.
@@ -22,17 +22,14 @@ const WEBHOOK_PORT: u16 = 8082;
 const WEBHOOK_NODE_PORT: u16 = 30991;
 
 pub fn render(inputs: &Inputs) -> Vec<Value> {
-    let selector = json!({
-        "app.kubernetes.io/name": "cogneva",
-        "app.kubernetes.io/component": COMPONENT_SECURITY_GATEWAY,
-    });
+    let selector = labels(WORKLOAD_NAME, COMPONENT_SECURITY_GATEWAY);
     vec![json!({
         "apiVersion": "v1",
         "kind": "Service",
         "metadata": {
             "name": WEBHOOK_SERVICE,
             "namespace": inputs.namespace,
-            "labels": labels("cogneva", COMPONENT_SECURITY_GATEWAY),
+            "labels": labels_with_managed_by(WORKLOAD_NAME, COMPONENT_SECURITY_GATEWAY),
         },
         "spec": {
             "type": "NodePort",

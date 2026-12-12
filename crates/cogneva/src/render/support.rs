@@ -8,10 +8,27 @@
 
 use serde_json::{json, Value};
 
-use super::{Inputs, Profile};
+use super::{labels_with_managed_by, Inputs, Profile};
+use cog_core::topology::{
+    COMPONENT_EVOLUTION, COMPONENT_GATEWAY, COMPONENT_SECURITY_GATEWAY, EVOLUTION, LABEL_NAME,
+    SECURITY_GATEWAY, WORKLOAD_NAME,
+};
 
 const LOCAL_RETAIN_CLASS: &str = "cogneva-local-retain";
 const LOCAL_PATH_PROVISIONER: &str = "rancher.io/local-path";
+
+/// Labels for objects that carry the managed-by stamp and no component (the
+/// namespace). The keys come from the topology declaration; only the
+/// managed-by key is local to the renderer.
+fn managed_by_only(name: &str) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert(LABEL_NAME.to_string(), json!(name));
+    map.insert(
+        "app.kubernetes.io/managed-by".to_string(),
+        json!("cogneva-render"),
+    );
+    Value::Object(map)
+}
 
 /// Render the support objects that do not depend on a workload reading.
 pub fn render(inputs: &Inputs) -> Vec<Value> {
@@ -30,10 +47,7 @@ fn namespace(inputs: &Inputs) -> Value {
         "kind": "Namespace",
         "metadata": {
             "name": inputs.namespace,
-            "labels": {
-                "app.kubernetes.io/name": "cogneva",
-                "app.kubernetes.io/managed-by": "cogneva-render"
-            }
+            "labels": managed_by_only(WORKLOAD_NAME)
         }
     })
 }
@@ -44,11 +58,7 @@ fn local_retain_class() -> Value {
         "kind": "StorageClass",
         "metadata": {
             "name": LOCAL_RETAIN_CLASS,
-            "labels": {
-                "app.kubernetes.io/name": "cogneva",
-                "app.kubernetes.io/component": "storage",
-                "app.kubernetes.io/managed-by": "cogneva-render"
-            }
+            "labels": labels_with_managed_by(WORKLOAD_NAME, "storage")
         },
         "provisioner": LOCAL_PATH_PROVISIONER,
         "reclaimPolicy": "Retain",
@@ -59,9 +69,9 @@ fn local_retain_class() -> Value {
 
 fn service_accounts(inputs: &Inputs) -> Vec<Value> {
     [
-        ("cogneva", "gateway"),
-        ("cogneva-evolution", "evolution"),
-        ("cogneva-security-gateway", "security-gateway"),
+        (WORKLOAD_NAME, COMPONENT_GATEWAY),
+        (EVOLUTION, COMPONENT_EVOLUTION),
+        (SECURITY_GATEWAY, COMPONENT_SECURITY_GATEWAY),
     ]
     .into_iter()
     .map(|(name, component)| {
@@ -71,11 +81,7 @@ fn service_accounts(inputs: &Inputs) -> Vec<Value> {
             "metadata": {
                 "name": name,
                 "namespace": inputs.namespace,
-                "labels": {
-                    "app.kubernetes.io/name": "cogneva",
-                    "app.kubernetes.io/component": component,
-                    "app.kubernetes.io/managed-by": "cogneva-render"
-                }
+                "labels": labels_with_managed_by(WORKLOAD_NAME, component)
             }
         })
     })
@@ -83,11 +89,7 @@ fn service_accounts(inputs: &Inputs) -> Vec<Value> {
 }
 
 fn topology_reader(inputs: &Inputs) -> Vec<Value> {
-    let labels = json!({
-        "app.kubernetes.io/name": "cogneva",
-        "app.kubernetes.io/component": "gateway",
-        "app.kubernetes.io/managed-by": "cogneva-render"
-    });
+    let labels = labels_with_managed_by(WORKLOAD_NAME, COMPONENT_GATEWAY);
     vec![
         json!({
             "apiVersion": "rbac.authorization.k8s.io/v1",
@@ -115,8 +117,8 @@ fn topology_reader(inputs: &Inputs) -> Vec<Value> {
                 "labels": labels
             },
             "subjects": [
-                {"kind": "ServiceAccount", "name": "cogneva", "namespace": inputs.namespace},
-                {"kind": "ServiceAccount", "name": "cogneva-evolution", "namespace": inputs.namespace}
+                {"kind": "ServiceAccount", "name": WORKLOAD_NAME, "namespace": inputs.namespace},
+                {"kind": "ServiceAccount", "name": EVOLUTION, "namespace": inputs.namespace}
             ],
             "roleRef": {
                 "kind": "ClusterRole",
