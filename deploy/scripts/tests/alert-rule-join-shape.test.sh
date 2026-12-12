@@ -20,6 +20,7 @@
 #      现网补不齐，说不清不许当绿。
 #   5. 同一条规则里两个 on() 比较、只有一个缺 group_* -> 正好报 1 处，不多不少。
 #   6. 文件不存在 / JSON 读不了 -> rc=3，且判词说「看不了，不是一致」。
+# red-case: 摘掉 build_gate_slot_held_too_long 的 group_left () / 改坏 on() 的键集 → 门必须红并点名
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
