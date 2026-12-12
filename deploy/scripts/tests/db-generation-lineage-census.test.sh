@@ -48,3 +48,27 @@ rc=$?
 [ "$rc" -ne 0 ] || { echo "FAIL unreadable DB exited 0: $out" >&2; exit 1; }
 grep -q "量不到" <<<"$out" || { echo "FAIL unreadable DB reason: $out" >&2; exit 1; }
 echo "ok   an unreadable database is unmeasured, not empty"
+
+# 默认读法不写死 Pod 名：从活集群解析 Patroni 的 primary；解析不到时点名
+# COGNEVA_DB_CENSUS_PSQL（量不到不是 0 条）。判的是那条查询真的问向了
+# `role=primary` 选择子。
+mkdir -p "$fx/bin"
+cat >"$fx/bin/sudo" <<'SH'
+#!/usr/bin/env bash
+# 默认读法调用的是 `sudo -n kubectl …`：假 sudo 只把自己摘掉。
+[ "$1" = "-n" ] && shift
+exec "$@"
+SH
+cat >"$fx/bin/kubectl" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${KUBECTL_LOG}"
+exit 1
+SH
+chmod +x "$fx/bin/sudo" "$fx/bin/kubectl"
+out=$(KUBECTL_LOG="$fx/kubectl.log" PATH="$fx/bin:$PATH" python3 -I "$census" --since "$since" --check 2>&1)
+rc=$?
+[ "$rc" -ne 0 ] || { echo "FAIL unresolved primary exited 0: $out" >&2; exit 1; }
+grep -q "量不到" <<<"$out" || { echo "FAIL unresolved primary reason: $out" >&2; exit 1; }
+grep -q "COGNEVA_DB_CENSUS_PSQL" <<<"$out" || { echo "FAIL unresolved primary does not name the override: $out" >&2; exit 1; }
+grep -q -- "-l role=primary" "$fx/kubectl.log" || { echo "FAIL primary selector not asked: $(cat "$fx/kubectl.log")" >&2; exit 1; }
+echo "ok   the default reader resolves the Patroni primary and names the override when it cannot"

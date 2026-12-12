@@ -84,15 +84,43 @@ SELECT to_char(min(e.at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
 """
 
 
-def psql_rows(sql: str) -> list[list[str]]:
+def census_psql() -> list[str]:
+    """这一本库怎么问：显式命令优先，否则从活集群里解析 Patroni 的 primary。
+
+    不写死 Pod 名：2026-12 的 Pod 从 `postgres-0` 改名成 `patroni-0/1`，写死的
+    那个名字从改名那天起只会答「量不到」。选择子取自 `postgres` Service 的
+    selector（`role=primary`），换角色时解析跟着走。
+    """
     cmd = os.environ.get("COGNEVA_DB_CENSUS_PSQL", "").strip()
     if cmd:
-        argv = shlex.split(cmd) + ["-tA", "-F", "|", "-c", sql]
-    else:
-        argv = [
-            "sudo", "-n", "kubectl", "-n", "cogneva", "exec", "postgres-0", "--",
-            "psql", "-U", "cog_user", "-d", "cogneva", "-tA", "-F", "|", "-c", sql,
-        ]
+        return shlex.split(cmd)
+    ns = os.environ.get("COGNEVA_NS", "cogneva")
+    selector = os.environ.get("COGNEVA_DB_CENSUS_SELECTOR", "role=primary")
+    kubectl = ["sudo", "-n", "kubectl", "-n", ns]
+    out = subprocess.run(
+        kubectl
+        + [
+            "get",
+            "pods",
+            "-l",
+            selector,
+            "-o",
+            "jsonpath={.items[0].metadata.name}",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    pod = out.stdout.strip()
+    if out.returncode != 0 or not pod:
+        raise SystemExit(
+            "generation-lineage-census: 找不到 Patroni primary（选择子 %s）："
+            "设 COGNEVA_DB_CENSUS_PSQL 指定读法（量不到不是 0 条）" % selector
+        )
+    return kubectl + ["exec", pod, "--", "psql", "-U", "cog_user", "-d", "cogneva"]
+
+
+def psql_rows(sql: str) -> list[list[str]]:
+    argv = census_psql() + ["-tA", "-F", "|", "-c", sql]
     out = subprocess.run(argv, capture_output=True, text=True)
     if out.returncode != 0:
         raise SystemExit(
