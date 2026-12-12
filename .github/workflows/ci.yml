@@ -228,6 +228,12 @@ jobs:
         run: |
           python3 -I deploy/scripts/check-hand-tables.py
           bash deploy/scripts/tests/hand-tables.test.sh
+      # N126 普查：每道 must-green 门都声明了把它变红的夹具（`# red-case:`），
+      # 没有的进基线；基线只许减，过期条目本身红。
+      - name: Check every must-green gate names what turns it red
+        run: |
+          python3 -I deploy/scripts/check-must-green-red-cases.py
+          bash deploy/scripts/tests/must-green-red-cases.test.sh
       # values 的闭集门：每个数值叶子都必须有具名来源（fixed / const / same /
       # fragment）；没有来源的叶子退 2 并点名，投影与文件不一致退 1。这条门
       # 是「声明不是来源」这一条原则的机器面。
