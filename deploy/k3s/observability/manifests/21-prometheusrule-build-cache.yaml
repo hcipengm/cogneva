@@ -38,6 +38,23 @@ spec:
   groups:
     - name: cogneva-build-cache
       rules:
+        # A5：每站/每节点一条 build-target 读数。claim-store 已经在本节点走查
+        # `/var/lib/cogneva-buildah`（`cogneva_image_store_bytes{store="buildah",node=...}`），
+        # 这里只把它按节点求和并换成 A5 要求的标签形状：`dir="buildah:<node>"`、
+        # `layer="buildah"`。值就是 claim-store 量到的字节，不是常数、也不是另一次走查；
+        # 没有 buildah 库的节点不出序列（缺席≠0）。
+        - record: cogneva_build_target_bytes
+          expr: |
+            max by (node, dir, layer) (
+              label_replace(
+                label_replace(
+                  sum by (node) (cogneva_image_store_bytes{store="buildah"}),
+                  "dir", "buildah:$1", "node", "(.*)"
+                ),
+                "layer", "buildah", "node", "(.*)"
+              )
+            )
+
         # 一、回收跑过、够不着。`for` 取 15 分钟而不是更长：这一态不会自己好，等得
         # 越久只是越久没人动；而它也不会抖——够不着是缓存内容与界的关系，不是一次采样
         # 的涨落。
