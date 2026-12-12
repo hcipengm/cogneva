@@ -19,10 +19,14 @@ target
 node_modules
 dist
 
-# Local runtime config (shipped source: deploy/helm/cogneva/files/cogneva.json;
-# generate a standalone copy with deploy/scripts/gen-example-config.py)
+# Local runtime config (ship source: config/cogneva.json in the platform tree —
+# the A45 renderer embeds it; generate a standalone copy with
+# deploy/scripts/gen-example-config.py)
 cogneva.json
-# Exception: the Helm chart ships its default cogneva.json via .Files.Get
+# Exception: the platform config document the renderer ships
+!config/cogneva.json
+# Exception: the Helm chart still ships its copy via .Files.Get until the A45
+# carrier switch deletes the chart
 !deploy/helm/cogneva/files/cogneva.json
 
 # Rendered deploy trees are derived, not source: chart + profiles + the renderer
