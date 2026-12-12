@@ -1,25 +1,16 @@
 #!/usr/bin/env bash
-# Say whether a commit's bytes have passed CI's own criteria here. Never refuse.
+# Say whether a commit's bytes carry a local full-run stamp. Never refuse.
 #
-# The rule is about what reaches the repository: every revision
-# pushed there has passed CI's criteria on this machine first. A commit is not
-# a push -- it is a local, amendable, squashable thing that nobody else can see
-# yet -- and the push hook asks that question and stops the push when the answer
-# is no. This hook used to enforce the rule at the commit, and that was wrong in
-# a way that cost whole afternoons: judging takes hours in a build-gate slot, the
-# gate stamps the bytes it judged, and a clean-tree run (the shape that records
-# all three stamps, including the one a push asks for) requires the commit to
-# exist already. Refusing an unjudged commit therefore made the good order
-# impossible: commit -> judge -> push became judge -> commit, which leaves the
-# tree dirty at judging time and needs `--no-verify` to get the commit in at all.
+# The rule since 2026-12-12: the full suite runs on GitHub Actions, not on the
+# host; the host keeps its resources for editing. This hook still reads the
+# local stamp (a by-product of `deploy/scripts/check-before-push.sh`, which is
+# now an on-demand way to reproduce CI locally), and says what it says -- judged
+# (0), not judged or changed since (0, named), cannot tell (0, named). It never
+# refuses: the push does not require the stamp any more either.
 #
-# So this hook reads the same stamp and says what it says -- judged (0), not
-# judged or changed since (0, named), cannot tell (0, named) -- and leaves the
-# decision to the push, which is where the rule actually bites.
-#
-# What it still buys: a session that commits sees, at the moment it commits,
-# that these bytes have no green stamp, so a forgotten verification is visible
-# before it becomes a stack of unjudged commits.
+# Why it still exists: a session that commits sees, at that moment, whether the
+# bytes it is about to commit were ever run through the full suite locally. That
+# is information, not a gate -- CI is the authority.
 set -u
 
 top="$(git rev-parse --show-toplevel 2>/dev/null)" || top=""
@@ -54,9 +45,10 @@ case "$rc" in
     ;;
 1)
     printf '%s\n' "$out" >&2
-    printf 'pre-commit（CI 判据）: 这棵树的这份字节还没验过，这一笔照常提交。\n' >&2
-    printf '  验证是一步独立的命令，不挂在提交上：提交之后跑一遍整门，它在干净树上\n' >&2
-    printf '  一次记齐三把账；推之前 pre-push 会问同一件事，没验过的那一推会被拦下。\n' >&2
+    printf 'pre-commit（CI 判据）: 这棵树的这份字节没有本机整跑的戳，这一笔照常提交。\n' >&2
+    printf '  全量判据在 GitHub Actions（fmt/check/clippy/test 与 local+ci 脚本格），\n' >&2
+    printf '  self-hosted 格由平台宿主判；本机整跑（bash deploy/scripts/check-before-push.sh）\n' >&2
+    printf '  是按需复现 CI 用的，不再是提交或推送的前提。\n' >&2
     exit 0
     ;;
 *)

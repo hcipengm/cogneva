@@ -17,20 +17,19 @@
 # resolved against the pushed tip's own tree, and shellcheck over the `*.sh`
 # files those commits touch.
 #
-# The rest of the suite is no longer left to CI. The owner's
-# requirement that day was flat -- every commit, whether a host session wrote it
-# or cogneva landed it, must have passed CI's own criteria on this machine
-# before it reaches the repository -- and the cheap legs above answer only two
-# of CI's nineteen job-steps. The last leg here therefore asks whether these
-# bytes carry a verification stamp from `deploy/scripts/check-before-push.sh`.
-# That script runs the **local lane**: `cargo fmt` / `check` / `clippy` /
-# `test --workspace` / version-contract plus the script cells marked
-# `# lane: local`. The `ci` lane (two Postgres tests) runs in the GitHub Test
-# job, and the `self-hosted` lane is pending an executor; a stamp is therefore
-# 'the local lane is green and the other lanes are named', not 'all CI is green'.
-# Running the local lane costs tens of minutes on a warm target directory; it is
-# paid once per pushed byte set and is reused by the content stamp, rather than
-# once per red CI round with the deployment driver held for the whole round.
+# The rest of the suite is left to CI. Since 2026-12-12 the owner's rule is the
+# opposite of 2026-10-29's: the host keeps its resources for editing, and
+# everything that can run on GitHub runs there. The full suite is therefore the
+# GitHub Actions jobs -- `cargo fmt` / `check` / `clippy` / `test --workspace`
+# and the script cells marked `# lane: local` plus `# lane: ci` (the
+# entry-scripts checker selects by lane; a cluster-less runner no longer executes
+# a `self-hosted` cell). The `self-hosted` lane (real cluster/root) is judged by
+# the platform host's timer, not by any runner. This hook keeps only the
+# questions a push can answer from the pushed revisions: the references the push
+# adds, shellcheck over the scripts it touches, one trunk head, and the bounds/
+# loss census. It no longer asks for a verification stamp: a gate that has to
+# rebuild the whole workspace before every push is a second copy of CI's job,
+# paid with the editor's time.
 #
 # 2026-11-10: the remote carried eight branch heads besides main, and only one of
 # them (`master`) had content main did not. The others had landed long before and
@@ -212,91 +211,21 @@ if [ "$sh_failed" -gt 0 ]; then
     exit 1
 fi
 
-# ---- 最后一腿：这棵树的字节验过没有 ----
+# ---- 全量判在 CI，不在推之前 ----
 #
-# 判据只有一份，在 `deploy/scripts/check-before-push.sh` 里，它逐字照抄
-# `.github/workflows/ci.yml` 的命令（整棵工作区，不按改动收窄）。这里是它的调用点：
-# 见文件头那一段。
+# 这一推只判「推送这一刻还能回答」的问题：提交里的模块引用、改过的脚本在
+# `shellcheck -S warning` 下的答案、分支头恰好一个、界与有损的普查。整棵工作区的
+# 判据（`cargo fmt` / `check` / `clippy` / `test --workspace`、脚本格 local + ci）在
+# GitHub Actions 里跑——那里的 tools 与 runner 是现成的，本机把它们再跑一遍只是
+# 把同一份读数买两次，并把编辑时间换成排队。`self-hosted` 格（要真集群/root）不在
+# 任何 GitHub runner 上判，由平台宿主的 timer 判；它不在这一推的判词里。
 #
-# 这里问的是「验过没有」，不是「现在替我验一遍」：验证是独立的一步，
-# 一次几十多分钟的整棵编译，挂着构建槽排队，挂在一个推送前面没人受得了。戳按字节记，
-# 所以推的要是刚验过的那份字节，这一推秒过；不是，就点名并给出验证命令。
-# 别的仓库没有这个脚本，那一推就不跑——判词要说出来，跳过的绿与跑过的绿在读数上一样。
-gate="deploy/scripts/check-before-push.sh"
-head_sha="$(git rev-parse HEAD 2>/dev/null || true)"
-off_head=""
-head_base=""
-i=-1
-for sha in "${pushed_shas[@]+"${pushed_shas[@]}"}"; do
-    i=$((i + 1))
-    if [ "$sha" = "$head_sha" ]; then
-        head_base="${pushed_bases[$i]}"
-    else
-        off_head="$sha"
-    fi
-done
-if [ ! -f "$gate" ]; then
-    echo "pre-push: 这棵树上没有 ${gate}（不是 cogneva 的工作树），整棵 CI 判据这一推没跑。" >&2
-elif [ -n "$off_head" ]; then
-    echo "pre-push: 这一推推的有一笔是 ${off_head:0:12}，当前检出的是 ${head_sha:0:12}；" >&2
-    echo "  戳按工作树的字节记，判不了另一笔提交。CI 仍会整棵判。" >&2
-else
-    dirty="$(git status --porcelain 2>/dev/null | wc -l)"
-    # Three questions, asked in order of what they are worth to this push:
-    #
-    #   --status-patch <base>  was this delta judged? A rebase onto a moved
-    #       origin/main keeps the delta and changes the tree, which is the shape
-    #       that made every session re-run the whole suite -- 2026-11-08: the gate
-    #       runs two hours and the landing lands every 66 to 123 minutes, so a tree
-    #       verified here is never the tip by the time the run ends. The key is
-    #       `git patch-id --stable` over base..HEAD: it survives a rebase that
-    #       leaves the change sitting in the same surrounding text, and it does not
-    #       survive one that rewrites the lines around it or whose conflict
-    #       resolution changes the solution. Both are misses, which is the safe
-    #       direction -- a re-run, not an unjudged combination let through. It is
-    #       read from the committed tree on both sides -- the gate stamps the bytes
-    #       it judged, this asks base..HEAD -- so a peer's in-flight edit in a
-    #       shared working tree is in neither, and the question is asked whether or
-    #       not the tree is dirty.
-    #   --status-content       were these exact tree bytes judged? The commit that
-    #       follows a run does not change the tree, so this survives it.
-    #   --status               was HEAD judged against this origin/main? What is left
-    #       for a dirty tree, where the working tree is not what goes up.
-    #
-    # Each flag is probed in the gate's bytes before use: an older gate runs the
-    # whole suite on an argument it does not know.
-    patch_out=""
-    if [ -n "$head_base" ] && grep -q -- '--status-patch' "$gate"; then
-        patch_out="$(bash "$gate" --status-patch "$head_base" 2>&1)"
-        prc=$?
-        if [ "$prc" -eq 0 ]; then
-            echo "pre-push: $(printf '%s' "$patch_out")" >&2
-            exit 0
-        fi
-        # rc 2 is "cannot tell" -- not evidence either way, so fall through. rc 1 is
-        # a real miss; the whole-tree questions still get their say below, and only
-        # if they miss too does this push stop.
-        [ "$prc" -eq 2 ] && patch_out=""
-    fi
-    status_flag=--status
-    if [ "${dirty}" -eq 0 ] && grep -q -- '--status-content' "$gate"; then
-        status_flag=--status-content
-    elif [ "${dirty}" -gt 0 ]; then
-        echo "pre-push: 工作树上有 ${dirty} 处未提交改动；问的是 HEAD 的账，不是这棵脏树。" >&2
-    fi
-    out="$(bash "$gate" "$status_flag" 2>&1)"
-    rc=$?
-    if [ "$rc" -eq 1 ]; then
-        [ -n "$patch_out" ] && echo "$patch_out" >&2
-        echo "$out" >&2
-        echo "pre-push（CI 等价门）: 这一推的改动（或这棵树的这份字节）没验过，推上去红不红没人知道，这一推停下来。" >&2
-        echo "  要照常推：\`git push --no-verify\`，并在提交信息里写清为什么。" >&2
-        exit 1
-    fi
-    if [ "$rc" -ne 0 ]; then
-        echo "pre-push（CI 等价门）: 门自己说判不了（退出码 ${rc}），不拦；CI 仍会整棵判这一推。" >&2
-        exit 0
-    fi
-    echo "pre-push: $(printf '%s' "$out")" >&2
-fi
+# 2026-12-12 属主改口径：本机留资源给编辑，能放 GitHub 的全放 GitHub。于是这一腿
+# 不再要求 `deploy/scripts/check-before-push.sh` 的戳：那条脚本仍是**按需**的整跑
+# 入口（沙箱的变更验证、想在本机复现 CI 的时候），但不是一个推送的前提。
+#
+# 代价说清楚：CI 是上游权威，红会在推上去之后才被看见；推前的几问只覆盖推之前能
+# 回答的那几类。要在这条边界上少红，就把能在本地快速跑的检查写进上面那几腿，
+# 而不是把整棵套件搬回来。
+echo "pre-push: 全量判据在 CI（local+ci 脚本格、fmt/clippy/test/coverage）；self-hosted 格由平台宿主判。这一推只判推前能回答的几问。" >&2
 exit 0
