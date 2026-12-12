@@ -31,18 +31,27 @@ const S3_PORT: u16 = 8333;
 // five-minute budget for the slowest legitimate start.
 const STARTUP_PERIOD_SECONDS: u64 = 5;
 // cap: fixed — the startup probe contract's own timeout.
+// wall: waits for the master to answer one probe inside the timeout / a miss
+// leaves one startup-probe failure (the attempt budget decides whether the pod
+// restarts) / it resumes with the next attempt.
 const STARTUP_TIMEOUT_SECONDS: u64 = 5;
 // cap: fixed — the startup probe contract's attempt budget.
 const STARTUP_FAILURE_THRESHOLD: u64 = 60;
 // cap: fixed — the liveness probe cadence; a running master answers cheaply.
 const LIVENESS_PERIOD_SECONDS: u64 = 20;
 // cap: fixed — the liveness probe timeout.
+// wall: waits for one liveness answer inside the timeout / a miss leaves one
+// liveness failure (the failure budget decides the restart) / it resumes with
+// the next probe.
 const LIVENESS_TIMEOUT_SECONDS: u64 = 10;
 // cap: fixed — the liveness probe's failure budget.
 const LIVENESS_FAILURE_THRESHOLD: u64 = 6;
 // cap: fixed — the readiness probe cadence; the S3 gateway is checked there.
 const READINESS_PERIOD_SECONDS: u64 = 10;
 // cap: fixed — the readiness probe timeout.
+// wall: waits for the S3 gateway to answer the readiness path inside the
+// timeout / a miss leaves one readiness failure (the pod leaves the endpoints,
+// nothing restarts) / it resumes with the next probe.
 const READINESS_TIMEOUT_SECONDS: u64 = 10;
 // cap: fixed — the readiness probe's failure budget.
 const READINESS_FAILURE_THRESHOLD: u64 = 6;
