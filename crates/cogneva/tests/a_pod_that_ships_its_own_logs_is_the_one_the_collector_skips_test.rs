@@ -66,18 +66,6 @@ const DUPLICATE_IS_ACCEPTED: &[(&str, &str)] = &[
         "cogneva-registry",
         "同 Pod 的卷搬移 sidecar 不推日志，贴标签会把它那半边也丢掉",
     ),
-    (
-        "cogneva-registry-uata1",
-        "同 writer 站的卷搬移 sidecar：这是 uata1 站的只读缓存，形状与 registry 相同",
-    ),
-    (
-        "cogneva-registry-uata2",
-        "同 writer 站的卷搬移 sidecar：这是 uata2 站的只读缓存，形状与 registry 相同",
-    ),
-    (
-        "cogneva-registry-worker",
-        "同 writer 站的卷搬移 sidecar：这是 worker 站的只读缓存，形状与 registry 相同",
-    ),
 ];
 
 /// The subcommands that write log lines to Loki from inside the process.
