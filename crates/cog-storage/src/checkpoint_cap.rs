@@ -217,9 +217,12 @@ impl CheckpointCap {
     pub async fn measure_once(&self) -> SFResult<CheckpointReading> {
         let held = self.row_count().await?;
         let bytes = self.table_bytes().await;
+        // 每拍重新问一次声明量：容量回路刚抬上去的声明，这一拍就该用上；没有
+        // 测量值时退回部署种子（来源标签因此是 seed 而不是 derived）。
+        let volume = cog_core::retention::database_volume_for_beat(self.volume_bytes);
         let (target, target_source) =
-            row_budget_against_volume(self.seed_budget, self.volume_bytes, held, bytes);
-        let target = (self.seed_budget > 0 || self.volume_bytes.is_some()).then_some(target);
+            row_budget_against_volume(self.seed_budget, volume, held, bytes);
+        let target = (self.seed_budget > 0 || volume.is_some()).then_some(target);
         Ok(CheckpointReading {
             held,
             target,
@@ -422,5 +425,22 @@ mod tests {
             !source.to_uppercase().contains(&forbidden),
             "a delete statement came back into the measuring loop"
         );
+    }
+}
+
+/// 声明量换了，这一拍的行预算跟着换——回路抬声明与清扫用预算是同一份数。
+#[cfg(test)]
+mod declaration_follows_the_beat_tests {
+    use super::row_budget_against_volume;
+
+    /// 同一个实测成本（每行 1 字节，持有一千行）下，声明翻倍，预算就翻倍；
+    /// 读到声明的那一拍来源标签是 derived，不是 seed。
+    #[test]
+    fn a_raised_declaration_moves_the_row_budget() {
+        let (small, small_source) = row_budget_against_volume(1, Some(1 << 30), 1_000, Some(1_000));
+        let (big, big_source) = row_budget_against_volume(1, Some(2 << 30), 1_000, Some(1_000));
+        assert_eq!(big, small * 2, "声明翻倍，预算翻倍");
+        assert_eq!(small_source, big_source, "两个都是实测来源");
+        assert_ne!(small_source, cog_core::retention::SOURCE_SEED);
     }
 }

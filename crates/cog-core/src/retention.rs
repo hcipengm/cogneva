@@ -445,6 +445,36 @@ mod tests {
     const DEFAULT: i64 = 30;
     const MIN: i64 = 1;
 
+    /// 清扫每拍先问测量侧写进来的声明量，没有才用部署种子——「量到」与「还没
+    /// 量到」在同一拍的读数上必须是两个来源，而不是同一个数的两个写法。
+    #[test]
+    fn the_beat_prefers_the_measured_declaration_and_falls_back_to_the_seed() {
+        let seed = 7 * 1024 * 1024 * 1024;
+        assert_eq!(
+            database_volume_for_beat(Some(seed)),
+            Some(seed),
+            "还没量到时，种子就是这一拍的值"
+        );
+        observe_database_volume(10 * 1024 * 1024 * 1024);
+        assert_eq!(
+            database_volume_for_beat(Some(seed)),
+            Some(10 * 1024 * 1024 * 1024),
+            "测量值写进来后，种子不再盖过它"
+        );
+        observe_database_volume(20 * 1024 * 1024 * 1024);
+        assert_eq!(
+            database_volume_for_beat(None),
+            Some(20 * 1024 * 1024 * 1024),
+            "回路抬了声明，下一拍就该读到新值"
+        );
+        observe_database_volume(0);
+        assert_eq!(
+            declared_database_volume(),
+            Some(20 * 1024 * 1024 * 1024),
+            "零不是一次测量，不能把已量到的值抹成 0"
+        );
+    }
+
     /// 两种表态只在 `0` 上分道：同一个正数读数必须给出同一个天数。
     #[test]
     fn the_two_policies_disagree_on_zero_and_nowhere_else() {
@@ -873,8 +903,47 @@ mod readings {
 }
 
 /// 本进程声明的数据库卷字节数；没声明就是 `None`。
+///
+/// 这是**部署面写下的种子**：进程活多久就用多久。它回答不了「回路刚把声明抬上去
+/// 了没有」，所以清扫每拍要先用 [`database_volume_for_beat`] 问测量侧写进来的
+/// 当下值，只有那里还没量到时才退回这个种子。
 pub fn database_volume_from_env() -> Option<u64> {
     database_storage_bytes(std::env::var(DATABASE_STORAGE_ENV).ok().as_deref())
+}
+
+/// 测量侧每拍写进来的数据库卷声明量（进程内）。
+///
+/// 为什么不是再读一次环境：声明只在**改卷**时变（重装或容量回路抬上去），而回路
+/// 每拍都在看；把「刚抬上去的声明」留在一个进程内的槽里，清扫这一拍就能用上同
+/// 一个数，不必等重启。0 不是一次测量（没有卷是零字节），写进来会被忽略。
+static OBSERVED_DATABASE_VOLUME: std::sync::OnceLock<std::sync::Mutex<Option<u64>>> =
+    std::sync::OnceLock::new();
+
+/// 记下这一拍量到的数据库卷声明量；由容量回路在它读到声明的那一拍调用。
+pub fn observe_database_volume(bytes: u64) {
+    if bytes == 0 {
+        return;
+    }
+    let slot = OBSERVED_DATABASE_VOLUME.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(bytes);
+    }
+}
+
+/// 这一拍的声明量：测量侧写进来的当下值优先，没有才用部署给的种子。
+///
+/// 两个来源在读数面必须分得开：种子的来源标签是 `seed`（还没量到），测量的来源
+/// 标签是 `derived`——清扫拿到的 `budget_bytes` 是 `Some` 才会走 derived 那一支，
+/// 所以这条优先级就是「量不到 → 种子、量到 → 实测」的判据本身。
+pub fn database_volume_for_beat(seed: Option<u64>) -> Option<u64> {
+    declared_database_volume().or(seed)
+}
+
+/// 测量侧最近一拍写进来的声明量；还没量到就是 `None`。
+pub fn declared_database_volume() -> Option<u64> {
+    OBSERVED_DATABASE_VOLUME
+        .get()
+        .and_then(|slot| slot.lock().ok().and_then(|guard| *guard))
 }
 
 /// 观测事件读口的读窗口旋钮与它的部署声明。
