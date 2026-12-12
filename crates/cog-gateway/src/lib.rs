@@ -3152,17 +3152,50 @@ async fn quota_clear_limits_handler(
 fn answer_deadline(
     state: Arc<GatewayState>,
 ) -> impl Fn(Request, Next) -> std::pin::Pin<Box<dyn std::future::Future<Output = Response> + Send>>
-       + Clone {
+       + Clone
+       + Send
+       + Sync {
+    deadline_layer(move || {
+        state
+            .request_timeout_secs
+            .load(std::sync::atomic::Ordering::Relaxed)
+    })
+}
+
+/// The cover itself, with the deadline read from a closure so a test can set it
+/// without building a whole [`GatewayState`].
+///
+/// 处理跑在一个自己的任务里，期限取消的是**等待**，不是处理。这不是细节：
+/// 处理里会写库（`complete_task`/`fail_task`/`create_task` 这些 handler 直接在
+/// 请求 future 里落事务），`timeout(.., next.run(req))` 把整个处理当被取消的那
+/// 一支时，到期会把一个写到一半的事务连连接一起丢回池子——没有回滚时业务查询
+/// 立刻撞见「挂起」的旧连接，工作区咨询锁也被带到下一次借用。2026-12-12 的两次
+/// 台账写不进去查到的就是这条形状（网络黑洞是另一半）。`spawn` 之后到期只丢掉
+/// 回应的等待者，处理照旧走完——与上面那行 wall 的「续跑=能」是同一条判据。
+fn deadline_layer<F>(
+    timeout_secs: F,
+) -> impl Fn(Request, Next) -> std::pin::Pin<Box<dyn std::future::Future<Output = Response> + Send>>
+       + Clone
+       + Send
+       + Sync
+where
+    F: Fn() -> u64 + Clone + Send + Sync + 'static,
+{
     move |req: Request, next: Next| {
-        let state = state.clone();
+        let timeout_secs = timeout_secs.clone();
         Box::pin(async move {
-            let timeout_secs = state
-                .request_timeout_secs
-                .load(std::sync::atomic::Ordering::Relaxed);
-            let timeout = std::time::Duration::from_secs(timeout_secs);
+            let timeout = std::time::Duration::from_secs(timeout_secs());
+            let work = tokio::spawn(next.run(req));
             // wall: 等=一次请求的处理 / 等不到=按超时答复调用方 / 续跑=能，调用方重发
-            match tokio::time::timeout(timeout, next.run(req)).await {
-                Ok(response) => response,
+            match tokio::time::timeout(timeout, work).await {
+                Ok(Ok(response)) => response,
+                Ok(Err(_)) => {
+                    // 处理里 panic 了。spawn 之后 panic 不再沿请求 future 冒泡，
+                    // 在这里换成 500——不把「处理崩了」读成「请求成功」。
+                    let mut response = Response::new(axum::body::Body::empty());
+                    *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+                    response
+                }
                 Err(_) => {
                     let mut response = Response::new(axum::body::Body::empty());
                     *response.status_mut() = StatusCode::REQUEST_TIMEOUT;
@@ -3170,6 +3203,78 @@ fn answer_deadline(
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod answer_deadline_tests {
+    use super::*;
+    use tower::ServiceExt;
+
+    fn slow_route(
+        started: std::sync::Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    ) -> Router {
+        Router::new().route(
+            "/slow",
+            get(move || {
+                let started = started.clone();
+                async move {
+                    // 比期限长：期限先到，处理还没写完。
+                    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                    if let Some(tx) = started.lock().await.take() {
+                        let _ = tx.send(());
+                    }
+                    "ok"
+                }
+            }),
+        )
+    }
+
+    /// 期限到期只取消「等回应」，不取消处理本身。
+    ///
+    /// 处理照旧写完它要写的（这里用一条通知代表一次落库之后的那一步）：门后丢掉
+    /// 请求 future 不能连写事务一起扔掉。这是 2026-12-12 台账被堵的形状之一
+    /// （另一半是网络黑洞）：handler 直接在请求 future 里落库，到期取消把写到一半
+    /// 的事务连连接一起丢回池子。
+    #[tokio::test]
+    async fn an_expired_deadline_stops_the_wait_not_the_work() {
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        let started = std::sync::Arc::new(tokio::sync::Mutex::new(Some(done_tx)));
+        let app = slow_route(started).layer(from_fn(deadline_layer(|| 0)));
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/slow")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), done_rx)
+            .await
+            .expect("处理本身必须在期限之后继续走完")
+            .expect("处理走完的通知必须送出来");
+    }
+
+    /// 期限内的请求拿到的还是处理自己的回应——包一层自己的任务不改这条。
+    #[tokio::test]
+    async fn a_request_inside_the_deadline_keeps_its_response() {
+        let app = Router::new()
+            .route("/fast", get(|| async { "ok" }))
+            .layer(from_fn(deadline_layer(|| 5)));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/fast")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
     }
 }
 
