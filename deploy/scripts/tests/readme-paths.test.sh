@@ -15,6 +15,7 @@
 #
 # 最后一条断言是**在真文件上跑**：这份仓库根的两份 README 必须绿。夹具全绿而真 README
 # 红，说明这条门只是在测自己；夹具全绿而真 README 也绿，才说明它今天在守东西。
+# red-case: 文档点名一个今天不存在的 .rs 路径 → 红并指到那一行
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

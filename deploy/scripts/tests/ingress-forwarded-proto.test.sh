@@ -23,6 +23,7 @@
 #   - `customResponseHeaders` 里的同名头 ⇒ 不判：它发回客户端，到不了处理器；
 #   - 解析不了清单 ⇒ 3；一条 ingress 都没读到 ⇒ 3（「没判过」不许读作「干净」）；
 #   - 真树 ⇒ 绿且 routes ≥ 1（防空转：判据写得再对，读到 0 条路由也是没判）。
+# red-case: 明文路由的 middleware 写死 https / websecure 路由写死 http → 红并点名 ingress 与两个 scheme
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

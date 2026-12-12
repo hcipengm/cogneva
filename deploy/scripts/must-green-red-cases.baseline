@@ -10,10 +10,7 @@ deploy/scripts/check-docker-context.sh	no-test
 deploy/scripts/check-entry-scripts.sh	no-test
 deploy/scripts/check-file-axis-census.py	no-red-case
 deploy/scripts/check-gate-carriers.py	no-red-case
-deploy/scripts/check-git-identity-wiring.sh	no-red-case
 deploy/scripts/check-hand-tables.py	no-red-case
-deploy/scripts/check-host-credential-surface.sh	no-red-case
-deploy/scripts/check-ingress-forwarded-proto.py	no-red-case
 deploy/scripts/check-judgment-inputs.py	no-red-case
 deploy/scripts/check-live-frames-have-producers.sh	no-red-case
 deploy/scripts/check-live-service-steps-run.py	no-test
@@ -23,7 +20,6 @@ deploy/scripts/check-llm-task-wiring.sh	no-test
 deploy/scripts/check-manifest-duplicate-keys.py	no-red-case
 deploy/scripts/check-pg-sharing-processes.sh	no-test
 deploy/scripts/check-process-census-coverage.sh	no-red-case
-deploy/scripts/check-readme-paths.sh	no-red-case
 deploy/scripts/check-release-version-consistency.sh	no-red-case
 deploy/scripts/check-rendered-trees.sh	no-test
 deploy/scripts/check-required-checks.py	no-red-case
