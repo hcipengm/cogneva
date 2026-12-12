@@ -4,10 +4,6 @@ deploy/scripts/check-commit-attribution-ci.sh	no-test
 deploy/scripts/check-deployment-name-wiring.sh	no-test
 deploy/scripts/check-docker-context.sh	no-test
 deploy/scripts/check-entry-scripts.sh	no-test
-deploy/scripts/check-file-axis-census.py	no-red-case
-deploy/scripts/check-hand-tables.py	no-red-case
-deploy/scripts/check-judgment-inputs.py	no-red-case
-deploy/scripts/check-live-frames-have-producers.sh	no-red-case
 deploy/scripts/check-live-service-steps-run.py	no-test
 deploy/scripts/check-live-services.sh	no-test
 deploy/scripts/check-llm-task-wiring.sh	no-test
@@ -44,9 +40,6 @@ deploy/scripts/check-workload-reader-rbac.sh	no-red-case
 deploy/scripts/tests/big-configmap-applies-server-side.test.sh	no-red-case
 deploy/scripts/tests/compile-discipline.test.sh	no-red-case
 deploy/scripts/tests/executor-statefulset-is-patched-not-reapplied.test.sh	no-red-case
-deploy/scripts/tests/file-axis-census.test.sh	no-red-case
-deploy/scripts/tests/hand-tables.test.sh	no-red-case
-deploy/scripts/tests/judgment-inputs.test.sh	no-red-case
 deploy/scripts/tests/ledger-gate-says-unjudged-on-a-bad-url.test.sh	no-red-case
 deploy/scripts/tests/ledger-open-asks-the-planner.test.sh	no-red-case
 deploy/scripts/tests/one-batch-one-compile.test.sh	no-red-case
