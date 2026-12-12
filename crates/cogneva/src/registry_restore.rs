@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -41,6 +41,65 @@ struct RestoreManifest {
 struct ArchiveReport {
     files: u64,
     bytes: u64,
+}
+
+/// The archive while it is inspected and extracted: a private file, not a
+/// decoded `Vec`. The object store still returns the compressed archive as one
+/// `Vec` (the backend trait has no streaming get yet), but the decoded tree is
+/// streamed from this file twice instead of held in memory beside it.
+struct Spool {
+    path: PathBuf,
+}
+
+impl Spool {
+    fn from_bytes(bytes: &[u8]) -> io::Result<Self> {
+        let directory = std::env::temp_dir();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        for attempt in 0..1000u32 {
+            let path = directory.join(format!(
+                "cogneva-registry-restore-{}-{stamp}-{attempt}.tar.zst",
+                std::process::id()
+            ));
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&path) {
+                Ok(mut file) => {
+                    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+                        // keep: 删的是本进程刚创建、写失败的那一个临时文件——名字含
+                        // pid+时间戳+attempt 且 create_new 防撞，权限 0600，从不指向
+                        // 用户数据；删它是为了不留半截归档，丢掉的只是这次写失败本身。
+                        let _ = fs::remove_file(&path);
+                        return Err(error);
+                    }
+                    return Ok(Self { path });
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not create a unique registry restore spool",
+        ))
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for Spool {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
@@ -121,7 +180,9 @@ async fn restore_with_backend(
         .into());
     }
 
-    let report = inspect_archive(&archive)?;
+    let spool = Spool::from_bytes(&archive)?;
+    drop(archive);
+    let report = inspect_archive_file(spool.path())?;
     if report.files != manifest.files || report.bytes != manifest.source_bytes {
         return Err(format!(
             "registry archive {expected_key} holds {} files / {} bytes; manifest says {} files / {} bytes",
@@ -131,7 +192,7 @@ async fn restore_with_backend(
     }
 
     ensure_empty_dir(root)?;
-    if let Err(error) = extract_archive(&archive, root) {
+    if let Err(error) = extract_archive_file(spool.path(), root) {
         let cleanup = clear_dir(root);
         return Err(match cleanup {
             Ok(()) => error.to_string().into(),
@@ -185,9 +246,16 @@ fn env_prefix(name: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
-fn inspect_archive(archive: &[u8]) -> Result<ArchiveReport, Box<dyn std::error::Error>> {
-    let decoded = decode_archive(archive)?;
-    let mut entries = tar::Archive::new(decoded.as_slice());
+fn inspect_archive_file(path: &Path) -> Result<ArchiveReport, Box<dyn std::error::Error>> {
+    let file = fs::File::open(path)?;
+    let decoded = zstd::Decoder::new(io::BufReader::new(file))?;
+    inspect_archive_reader(decoded)
+}
+
+fn inspect_archive_reader<R: Read>(
+    decoded: R,
+) -> Result<ArchiveReport, Box<dyn std::error::Error>> {
+    let mut entries = tar::Archive::new(decoded);
     let mut report = ArchiveReport { files: 0, bytes: 0 };
     let mut seen = HashSet::new();
     for entry in entries.entries()? {
@@ -222,9 +290,17 @@ fn inspect_archive(archive: &[u8]) -> Result<ArchiveReport, Box<dyn std::error::
     Ok(report)
 }
 
-fn extract_archive(archive: &[u8], root: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let decoded = decode_archive(archive)?;
-    let mut entries = tar::Archive::new(decoded.as_slice());
+fn extract_archive_file(path: &Path, root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let file = fs::File::open(path)?;
+    let decoded = zstd::Decoder::new(io::BufReader::new(file))?;
+    extract_archive_reader(decoded, root)
+}
+
+fn extract_archive_reader<R: Read>(
+    decoded: R,
+    root: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut entries = tar::Archive::new(decoded);
     for entry in entries.entries()? {
         let mut entry = entry?;
         let path = safe_relative_path(&entry.path()?)?;
@@ -249,12 +325,6 @@ fn extract_archive(archive: &[u8], root: &Path) -> Result<(), Box<dyn std::error
         }
     }
     Ok(())
-}
-
-fn decode_archive(archive: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let mut decoded = Vec::new();
-    zstd::Decoder::new(archive)?.read_to_end(&mut decoded)?;
-    Ok(decoded)
 }
 
 fn safe_relative_path(path: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {

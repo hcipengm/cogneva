@@ -60,14 +60,17 @@ if peers:
         addr, host = cells[1], cells[2]
         if host and host != 'hostname': ids.add(host)
         if '/' in addr: ids.add(addr.split('/')[0])
-# drop generic protocol values that are not host identities
-for generic in ('127.0.0.1', 'localhost', 'worker', 'server', 'cogneva'):
-    ids.discard(generic)
 for path in (hostnames, ips, hosts):
     if path:
         for line in open(path, encoding='utf-8', errors='replace'):
             v = line.strip()
             if v: ids.add(v)
+# Drop generic protocol/product values that are not host identities. This runs
+# after every source: the worker host's own name is the product name, so a
+# discard applied only to the cluster list would re-enter through hostnames
+# and red every file that mentions the product (measured on the cogneva node).
+for generic in ('127.0.0.1', 'localhost', 'worker', 'server', 'cogneva'):
+    ids.discard(generic)
 open(out, 'w', encoding='utf-8').write('\n'.join(sorted(ids)) + '\n')
 PY
 if [ ! -s "$tmp/ids" ]; then
