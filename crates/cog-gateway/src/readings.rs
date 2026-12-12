@@ -1445,7 +1445,38 @@ pub const LLM_EXCHANGE_RATE: ReadingSpec = ReadingSpec {
     produced_by: "crates/cog-observability/src/exchange_retention.rs",
 };
 
-pub const READINGS: [&ReadingSpec; 71] = [
+/// 每个站点「还能接多少」：可分配量减去已分配的 requests，取最紧的那一站。
+///
+/// 由两族现算，不新增第三个产出者：分子分母都是 capacity_vector 已发布的同一拍读数，
+/// 相减是查询时的事。余量到零就是满——这是这个量的零点，不是一个人挑的界。
+pub const SITE_CPU_HEADROOM: ReadingSpec = ReadingSpec {
+    id: "site_cpu_headroom_millicores",
+    title: "站点 CPU 余量（最小）",
+    group: ReadingGroup::Delivery,
+    query: "min(cogneva_site_capacity_cpu_millicores - cogneva_site_allocated_cpu_millicores)",
+    unit: "毫核",
+    warn: Some(0.0),
+    crit: None,
+    higher_is_worse: false,
+    series: "cogneva_site_capacity_cpu_millicores - cogneva_site_allocated_cpu_millicores",
+    produced_by: "crates/cog-reflection/src/capacity_vector.rs",
+};
+
+/// 内存余量，与 CPU 同一口径：最紧的一站，零点就是满。
+pub const SITE_MEMORY_HEADROOM: ReadingSpec = ReadingSpec {
+    id: "site_memory_headroom_bytes",
+    title: "站点内存余量（最小）",
+    group: ReadingGroup::Delivery,
+    query: "min(cogneva_site_capacity_memory_bytes - cogneva_site_allocated_memory_bytes)",
+    unit: "字节",
+    warn: Some(0.0),
+    crit: None,
+    higher_is_worse: false,
+    series: "cogneva_site_capacity_memory_bytes - cogneva_site_allocated_memory_bytes",
+    produced_by: "crates/cog-reflection/src/capacity_vector.rs",
+};
+
+pub const READINGS: [&ReadingSpec; 73] = [
     &DISK_FREE,
     &EVENT_STREAM_VOLUME,
     &EVENT_UNDECODABLE,
@@ -1467,6 +1498,8 @@ pub const READINGS: [&ReadingSpec; 71] = [
     &BUILD_CACHE_OVER_CAP,
     &DISCOVERY_PROBES_UNANSWERED,
     &SITE_CPU_OVER_COMMIT,
+    &SITE_CPU_HEADROOM,
+    &SITE_MEMORY_HEADROOM,
     &LLM_POOL_BACKOFF,
     &LLM_POOL_RESERVE,
     &SHUTDOWN_DRAIN_LOSS,
