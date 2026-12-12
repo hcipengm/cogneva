@@ -854,6 +854,18 @@ jobs:
       - name: Check every face draws its own reading
         run: bash deploy/scripts/check-web-face-visualization.sh
 
+      # web lane 的格子：依赖 node 与 `web/node_modules` 里的 tsc，执行器就是这个作业
+      # （npm 依赖已经装好）。Entry Scripts 按 lane 跳过它们并点名；这里按 `# lane: web`
+      # 头把格子跑齐。一条都没有时说清楚——lane 头写错或目录搬了，空集不是绿。
+      - name: Run the web-lane gate fixtures
+        run: |
+          mapfile -t cells < <(grep -l '^# lane: web$' deploy/scripts/tests/*.test.sh || true)
+          [ "${#cells[@]}" -gt 0 ] || { echo "没有 web lane 的格子：lane 头或目录变了，不是绿"; exit 1; }
+          for t in "${cells[@]}"; do
+            echo "== $t"
+            bash "$t"
+          done
+
   entry-scripts:
     name: Entry Scripts Lint
     runs-on: ubuntu-latest
