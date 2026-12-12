@@ -46,6 +46,17 @@ mk_tree "${tree}"
 out="$(run_census "${tree}")" && rc=0 || rc=$?
 [ "${rc}" = 0 ] && ok "有测试且声明了红反例 ⇒ 绿" || fail "该绿的跑红了（rc=${rc}）：${out}"
 
+# 1b) 测试保留 `check-` 前缀也是合法命名（`check-bar.sh` -> `check-bar.test.sh`）。
+tree="${work}/prefixed"
+mk_tree "${tree}"
+sed -i 's|check-foo.sh|check-bar.sh|' "${tree}/.github/workflows/ci.yml"
+rm -f "${tree}/deploy/scripts/tests/foo.test.sh"
+printf '#!/usr/bin/env bash\n# red-case: a value without a source\nexit 0\n' \
+    >"${tree}/deploy/scripts/tests/check-bar.test.sh"
+out="$(run_census "${tree}")" && rc=0 || rc=$?
+[ "${rc}" = 0 ] && ok "保留 check- 前缀的测试命名也认" ||
+    fail "保留前缀的测试没被认成「有测试」（rc=${rc}）：${out}"
+
 # 2) 有测试但没声明 ⇒ 红，并且点名缺的是那一格。
 tree="${work}/empty-marker"
 mk_tree "${tree}"

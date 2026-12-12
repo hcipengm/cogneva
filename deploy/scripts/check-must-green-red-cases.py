@@ -55,10 +55,15 @@ def test_of(gate: str) -> pathlib.Path:
         return ROOT / path
     if "deploy/scripts/" in gate:
         name = path.name
-        if name.startswith("check-"):
-            name = name[len("check-") :]
         stem = name.rsplit(".", 1)[0]
-        return ROOT / "deploy/scripts/tests" / f"{stem}.test.sh"
+        tests = ROOT / "deploy/scripts/tests"
+        # 两种命名都合法：门自己的测试有的保留 `check-` 前缀
+        # （`check-foo.sh` -> `check-foo.test.sh`），有的去掉它（`foo.test.sh`）。
+        # 先认保留前缀的，再认去掉的——只认一种会把「有测试」报成「没有」。
+        for candidate in (tests / f"{stem}.test.sh", tests / f"{stem.removeprefix('check-')}.test.sh"):
+            if candidate.is_file():
+                return candidate
+        return tests / f"{stem.removeprefix('check-')}.test.sh"
     # scripts/host/foo.sh -> scripts/host/foo.test.sh
     return (ROOT / path).with_suffix(".test.sh")
 
