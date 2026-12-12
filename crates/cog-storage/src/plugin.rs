@@ -130,13 +130,14 @@ impl cog_core::SystemPlugin for StoragePlugin {
             match migrator.run(&url).await {
                 Ok(()) => info!("Database migrations applied successfully"),
                 Err(e) => {
+                    let detail = redact_error_text(&e.to_string(), &url);
                     if strict_persistence {
                         return Err(cog_core::SFError::Config(format!(
                             "Database migration failed (strict_persistence=true): {}",
-                            e
+                            detail
                         )));
                     }
-                    warn!("Database migration failed: {}", e);
+                    warn!("Database migration failed: {}", detail);
                 }
             }
 
@@ -215,7 +216,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
                     // 便继承了那把锁。2026-12-11 实测：任务转移的工作区锁在持有者
                     // 被终止后，下一个等待者立刻拿到锁又停在同一处——锁跟着连接走。
                     // 事务外 ROLLBACK 只是一条警告，代价是一次往返。
-                    .after_release(|mut conn, _meta| {
+                    .after_release(|conn, _meta| {
                         Box::pin(async move {
                             let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
                             Ok(true)
@@ -232,15 +233,17 @@ impl cog_core::SystemPlugin for StoragePlugin {
                         Ok(Some(pool))
                     }
                     Err(e) => {
+                        let redacted_url = redact_database_url(&u);
+                        let detail = redact_error_text(&e.to_string(), &u);
                         if strict_persistence {
                             return Err(format!(
                                 "Failed to create PostgreSQL pool for {} (strict_persistence=true): {}",
-                                u, e
+                                redacted_url, detail
                             ));
                         }
                         warn!(
                             "Failed to create PostgreSQL pool for {}: {}. Falling back to memory.",
-                            u, e
+                            redacted_url, detail
                         );
                         Ok(None)
                     }
@@ -2037,13 +2040,116 @@ const NOTIFICATION_KEEP_DAYS: i64 = 90;
 /// Read from the server rather than from our own configuration: the numbers
 /// that bind a pool are not the ones we set, they are the ones the database
 /// will honour when every process sharing it asks at once.
+/// Render a database URL with its password replaced.
+///
+/// This text reaches Pod status and logs, where anyone with `get pods` can
+/// read it. The host and database stay visible because they are what a reader
+/// needs to identify the target; the secret never does.
+fn redact_database_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return redact_query_passwords(url);
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(authority_end);
+    let Some(at) = authority.rfind('@') else {
+        return format!(
+            "{scheme}://{}",
+            redact_query_passwords(&format!("{authority}{tail}"))
+        );
+    };
+    let (userinfo, host) = authority.split_at(at);
+    let user = userinfo
+        .split_once(':')
+        .map(|(user, _)| user)
+        .unwrap_or(userinfo);
+    format!(
+        "{scheme}://{user}:***{host}{}",
+        redact_query_passwords(tail)
+    )
+}
+
+/// Catch `?password=...` / `&sslpassword=...` in a URL tail or in an error
+/// string that quotes only the query.
+fn redact_query_passwords(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = find_password_key(rest) {
+        let (before, from_key) = rest.split_at(index + "password=".len());
+        out.push_str(before);
+        let value_end = from_key
+            .find(['&', '#', ' ', '"', '\'', ')', ','])
+            .unwrap_or(from_key.len());
+        out.push_str("***");
+        rest = &from_key[value_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn find_password_key(text: &str) -> Option<usize> {
+    let mut offset = 0;
+    let mut rest = text;
+    loop {
+        let password = rest.find("password=")?;
+        let key_start = password + offset;
+        let before = rest[..password].chars().next_back();
+        if before.is_none_or(|c| matches!(c, '?' | '&' | ';')) {
+            return Some(key_start);
+        }
+        offset = key_start + "password=".len();
+        rest = &text[offset..];
+    }
+}
+
+/// Redact both the URL itself and any bare password it carries from an error
+/// string. A driver can quote the URL, the query, or only the secret.
+fn redact_error_text(text: &str, url: &str) -> String {
+    let mut out = text.to_string();
+    let redacted_url = redact_database_url(url);
+    if out.contains(url) {
+        out = out.replace(url, &redacted_url);
+    }
+    for secret in database_url_secrets(url) {
+        if !secret.is_empty() {
+            out = out.replace(&secret, "***");
+        }
+    }
+    redact_query_passwords(&out)
+}
+
+fn database_url_secrets(url: &str) -> Vec<String> {
+    let mut secrets = Vec::new();
+    if let Some((_, rest)) = url.split_once("://") {
+        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+        if let Some((userinfo, _)) = authority.rsplit_once('@') {
+            if let Some((_, password)) = userinfo.split_once(':') {
+                secrets.push(password.to_string());
+            }
+        }
+    }
+    let mut rest = url;
+    while let Some(index) = find_password_key(rest) {
+        let from_key = &rest[index + "password=".len()..];
+        let value_end = from_key
+            .find(['&', '#', ' ', '"', '\'', ')', ','])
+            .unwrap_or(from_key.len());
+        secrets.push(from_key[..value_end].to_string());
+        rest = &from_key[value_end..];
+    }
+    secrets
+}
+
 async fn server_connection_ceiling(url: &str) -> Option<(u32, u32)> {
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(CONNECTION_ACQUIRE_TIMEOUT)
         .connect(url)
         .await
-        .map_err(|err| tracing::debug!(error = ?err, "连不上库，读不到服务端的连接上限"))
+        .map_err(|err| {
+            let detail = redact_error_text(&err.to_string(), url);
+            tracing::debug!(error = %detail, "连不上库，读不到服务端的连接上限")
+        })
         .ok()?;
     let max = sqlx::query_scalar::<_, i64>(
         "select setting::bigint from pg_settings where name = 'max_connections'",
@@ -2097,6 +2203,42 @@ fn bound_and_source(configured: u32, derived: u32) -> (u32, &'static str) {
 #[cfg(test)]
 mod budget_tests {
     use super::*;
+
+    #[test]
+    fn a_database_url_keeps_its_identity_and_loses_its_password() {
+        assert_eq!(
+            redact_database_url("postgres://cog_app:s3cret@db:5432/cogneva"),
+            "postgres://cog_app:***@db:5432/cogneva"
+        );
+        assert_eq!(
+            redact_database_url("postgres://db:5432/cogneva"),
+            "postgres://db:5432/cogneva"
+        );
+        assert_eq!(
+            redact_database_url("postgres://db/cogneva?sslmode=require&password=s3cret"),
+            "postgres://db/cogneva?sslmode=require&password=***"
+        );
+    }
+
+    #[test]
+    fn an_error_string_cannot_carry_the_url_or_the_bare_password() {
+        let url = "postgres://cog_app:s3cret@db:5432/cogneva";
+        let error =
+            format!("Failed to create PostgreSQL pool for {url}: pool timed out (password s3cret)");
+        let redacted = redact_error_text(&error, url);
+        assert!(!redacted.contains("s3cret"), "{redacted}");
+        assert!(!redacted.contains(url), "{redacted}");
+        assert!(redacted.contains("postgres://cog_app:***@db:5432/cogneva"));
+        assert!(redacted.contains("password ***"));
+    }
+
+    #[test]
+    fn a_query_password_in_an_unrelated_error_is_redacted() {
+        let error = "connect failed: postgres://db/cogneva?password=s3cret&sslmode=disable";
+        let redacted = redact_error_text(error, "postgres://db/cogneva");
+        assert!(!redacted.contains("s3cret"), "{redacted}");
+        assert!(redacted.contains("password=***"), "{redacted}");
+    }
 
     #[test]
     fn the_budget_is_the_servers_allowance_divided_by_every_pool_that_shares_it() {
