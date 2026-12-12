@@ -1,0 +1,55 @@
+# 未调度 Pod 的原因读数单测：`cogneva_pods_pending{reason}` 按调度器的 `PodScheduled`
+# 原因分桶，界是「大于 0」——一个 Pending 的 Pod 就值得叫醒人，因为它的 requests 仍
+# 占着 namespace 配额，而它一个 CPU 都没分到。三格：
+#   - 界之下（0）静，证明它不是恒响；
+#   - 越过界（2）响，证明它真的会亮；
+#   - 两种原因各自成一条（身份由分桶决定），证明 `max by (reason)` 没把原因折叠掉。
+#
+# RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+# RULES_CASE=deploy/k3s/observability/tests/cogneva-json-pending.test.yaml \
+# bash deploy/scripts/test-acceptance-census-alert-rules.sh
+rule_files:
+  - ../../../../deploy/helm/cogneva/files/cogneva.json
+
+# rule: pods_pending_unschedulable
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'cogneva_pods_pending{reason="Unschedulable"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: pods_pending_unschedulable
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'cogneva_pods_pending{reason="Unschedulable"}'
+        values: '2x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: pods_pending_unschedulable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              reason: Unschedulable
+
+  - interval: 1m
+    input_series:
+      - series: 'cogneva_pods_pending{reason="Unschedulable"}'
+        values: '1x10'
+      - series: 'cogneva_pods_pending{reason="NodeAffinity"}'
+        values: '3x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: pods_pending_unschedulable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              reason: NodeAffinity
+          - exp_labels:
+              severity: warning
+              reason: Unschedulable
