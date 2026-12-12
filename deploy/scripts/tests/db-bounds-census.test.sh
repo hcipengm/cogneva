@@ -5,6 +5,7 @@
 #
 # 钉四种形状：改过的设置必须有 deploy 声明且值一致；服务端缺省不点名；界形状的列没有
 # 判词要点名、有判词要通过；判词比人口大也要红。另钉一条：`derived` 不点名来源当场拒绝。
+# red-case: 改过的设置没有 deploy 声明 / 界形状的列没有判词 / derived 不点名来源 → 各自红
 set -uo pipefail
 root=$(git rev-parse --show-toplevel)
 census="$root/scripts/db-bounds-census.py"

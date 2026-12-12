@@ -57,6 +57,17 @@ out="$(run_census "${tree}")" && rc=0 || rc=$?
 [ "${rc}" = 0 ] && ok "保留 check- 前缀的测试命名也认" ||
     fail "保留前缀的测试没被认成「有测试」（rc=${rc}）：${out}"
 
+# 1c) 测试名与门名对不上、但测试里点名了这道门，也是「有测试」：名字不是锚点，调用才是。
+tree="${work}/referenced"
+mk_tree "${tree}"
+sed -i 's|check-foo.sh|check-baz.sh|' "${tree}/.github/workflows/ci.yml"
+rm -f "${tree}/deploy/scripts/tests/foo.test.sh"
+printf '#!/usr/bin/env bash\n# red-case: a value without a source\nbash deploy/scripts/check-baz.sh --broken\nexit 0\n' \
+    >"${tree}/deploy/scripts/tests/renamed.test.sh"
+out="$(run_census "${tree}")" && rc=0 || rc=$?
+[ "${rc}" = 0 ] && ok "测试按路径点名门时也算有测试（名字可以不同）" ||
+    fail "按引用匹配的测试没被认出来（rc=${rc}）：${out}"
+
 # 2) 有测试但没声明 ⇒ 红，并且点名缺的是那一格。
 tree="${work}/empty-marker"
 mk_tree "${tree}"
