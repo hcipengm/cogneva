@@ -11,6 +11,7 @@
 #   3. 不同层里的同名不算重复（containers 里的 env 与容器自己的 name）。
 #   4. `volumeMounts` 里同名 ⇒ 红（这一族不止 env 一种列表）。
 #   5. 目录不存在 ⇒ 绿（没有清单不是坏清单）。
+# red-case: 同一份清单里同一个 env 键出现两次 / volumeMounts 同名 → 红并点名键与行号
 set -uo pipefail
 root=$(git rev-parse --show-toplevel)
 gate="$root/deploy/scripts/check-manifest-duplicate-keys.py"

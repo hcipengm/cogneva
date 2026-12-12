@@ -1,7 +1,6 @@
 # N126 棘轮：must-green 门里还没有声明红反例的（gate <TAB> kind）。只许减。
 # 格式：<gate 路径> <TAB> no-test|no-red-case。加声明后把这行删掉，普查会拒绝过期的基线。
 deploy/scripts/check-branch-convergence.sh	no-red-case
-deploy/scripts/check-comment-capacity-figures.sh	no-red-case
 deploy/scripts/check-comment-doc-references.sh	no-red-case
 deploy/scripts/check-comment-test-references.py	no-red-case
 deploy/scripts/check-commit-attribution-ci.sh	no-test
@@ -9,15 +8,12 @@ deploy/scripts/check-deployment-name-wiring.sh	no-test
 deploy/scripts/check-docker-context.sh	no-test
 deploy/scripts/check-entry-scripts.sh	no-test
 deploy/scripts/check-file-axis-census.py	no-red-case
-deploy/scripts/check-gate-carriers.py	no-red-case
 deploy/scripts/check-hand-tables.py	no-red-case
 deploy/scripts/check-judgment-inputs.py	no-red-case
 deploy/scripts/check-live-frames-have-producers.sh	no-red-case
 deploy/scripts/check-live-service-steps-run.py	no-test
 deploy/scripts/check-live-services.sh	no-test
-deploy/scripts/check-llm-origin-wiring.sh	no-red-case
 deploy/scripts/check-llm-task-wiring.sh	no-test
-deploy/scripts/check-manifest-duplicate-keys.py	no-red-case
 deploy/scripts/check-pg-sharing-processes.sh	no-test
 deploy/scripts/check-process-census-coverage.sh	no-red-case
 deploy/scripts/check-release-version-consistency.sh	no-red-case
@@ -65,7 +61,6 @@ deploy/scripts/tests/hand-tables.test.sh	no-red-case
 deploy/scripts/tests/judgment-inputs.test.sh	no-red-case
 deploy/scripts/tests/ledger-gate-says-unjudged-on-a-bad-url.test.sh	no-red-case
 deploy/scripts/tests/ledger-open-asks-the-planner.test.sh	no-red-case
-deploy/scripts/tests/manifest-duplicate-keys.test.sh	no-red-case
 deploy/scripts/tests/one-batch-one-compile.test.sh	no-red-case
 deploy/scripts/tests/project-values.test.sh	no-red-case
 deploy/scripts/tests/sandbox-replica-projection.test.sh	no-red-case

@@ -18,6 +18,7 @@
 #   8. CI 点名一个树里没有的 check-* → 红，判词是「陈旧的登记」；
 #   9. 目录里一个 check-* 都没有 → 2（判不了），不是 0；
 #  10. deploy/scripts 不在 → 2。
+# red-case: 一个 check-* 没有任何载体 / 只有一次「提及」而没有运行 → 红并点名它
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
