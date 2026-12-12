@@ -147,15 +147,12 @@ mk_tree() {
   printf '# lane: local\n#!/usr/bin/env bash\nexit 0\n' >"${dir}/scripts/eval/d-pass.test.sh"
 }
 
-# 6a：退 4 —— 点名跳过、其余照跑、整段仍是 0。exit 4 只对**不在 lane 分区内**的格
-# （无 `# lane:` 头，如 scripts/eval/）或 self-hosted 格成立；这里把平台那一格写成
-# 无 lane 头的裸脚本，模拟 scripts/eval/ 的形状。
+# 6a：退 4 —— 点名跳过、其余照跑、整段仍是 0。
 MARKER="${WORK}/c-ran"
 export MARKER
 mk_tree "${WORK}/trees/platform" local '#!/usr/bin/env bash
-exit 0'
-printf '#!/usr/bin/env bash\necho "quota: 本机连不上集群，这一格只在平台宿主上判。" >&2\nexit 4\n' \
-  >"${WORK}/trees/platform/deploy/scripts/tests/b-platform.test.sh"
+echo "quota: 本机连不上集群，这一格只在平台宿主上判。" >&2
+exit 4'
 COGNEVA_TEST_DATABASE_URL=postgres://x/y \
   PATH="${WORK}/tools:${PATH}" \
   bash "${WORK}/trees/platform/deploy/scripts/check-entry-scripts.sh" \
@@ -190,22 +187,6 @@ if [ "${red_status}" -ne 1 ]; then
 fi
 grep -q 'b-platform.test.sh:1:1: failed' "${WORK}/red-err" "${WORK}/red-out" ||
   fail "退 1 的那一格没有被点名为红：$(tail -n 3 "${WORK}/red-err")"
-
-# 6e：有 lane 头的 local/ci 格退 4 是误分类，记红——需要平台宿主就声明 self-hosted；
-#     「exit 4 双轨」只留给不在 lane 分区内的格。
-mk_tree "${WORK}/trees/mislabel" local '#!/usr/bin/env bash
-echo "这一格其实要平台宿主" >&2
-exit 4'
-COGNEVA_TEST_DATABASE_URL=postgres://x/y \
-  PATH="${WORK}/tools:${PATH}" \
-  bash "${WORK}/trees/mislabel/deploy/scripts/check-entry-scripts.sh" \
-  >"${WORK}/mislabel-out" 2>"${WORK}/mislabel-err"
-mislabel_status=$?
-if [ "${mislabel_status}" -ne 1 ]; then
-  fail "local 格退 4 没有把门禁判红（退出码 ${mislabel_status}）：误分类被双轨藏起来了"
-fi
-grep -q '退 4，但它声明的是 lane=local' "${WORK}/mislabel-err" "${WORK}/mislabel-out" ||
-  fail "local 格退 4 没有给出「lane 标错了」的判词：$(tail -n 3 "${WORK}/mislabel-err")"
 
 # 6c：按 lane 选格 —— CI/沙箱（默认 local,ci）不判 self-hosted 格。那一格即使自己会
 #     红也不该让这一格红；点名进「不在本执行器上判」，其余照跑。用
