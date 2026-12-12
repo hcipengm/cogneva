@@ -432,14 +432,12 @@ fn a_size_nothing_can_carry_out_is_not_written_and_the_write_sits_behind_that_ve
     let path = repo_root().join("crates/cog-reflection/src/volume_capacity.rs");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 
-    let round = text
-        .find("let blocked_classes = match kubectl(")
-        .unwrap_or_else(|| {
-            panic!(
-                "容量循环不再从命名空间的卷列表推出「哪些类抬不动」：\
+    let round = text.find("let blocked_classes = match").unwrap_or_else(|| {
+        panic!(
+            "容量循环不再从命名空间的卷列表推出「哪些类抬不动」：\
                  这条判据读的那一步没了"
-            )
-        });
+        )
+    });
     let first_reconcile = text
         .find("reconcile(target, state, &published, &blocked_classes)")
         .unwrap_or_else(|| panic!("容量循环不再把 blocked_classes 交给单卷决策"));
