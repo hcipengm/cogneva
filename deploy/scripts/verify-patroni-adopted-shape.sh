@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# reads: deploy/patroni/patroni.yaml subject
 # lane: self-hosted
 # deps: cluster
 # Judge that the patroni objects a delivery source would emit equal the live
