@@ -3,6 +3,5 @@
 deploy/scripts/check-web-live-projects.sh	no-test
 deploy/scripts/check-web-live-pulse.sh	no-test
 deploy/scripts/check-web-workspace.sh	no-test
-deploy/scripts/tests/ledger-open-asks-the-planner.test.sh	no-red-case
 scripts/loss-census.py	no-test
 scripts/bounds-census.py	no-test
