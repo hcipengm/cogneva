@@ -2,7 +2,6 @@
 # 格式：<gate 路径> <TAB> no-test|no-red-case。加声明后把这行删掉，普查会拒绝过期的基线。
 deploy/scripts/check-web-audit-panel.sh	no-test
 deploy/scripts/check-web-backup-export-panel.sh	no-test
-deploy/scripts/check-web-editing.sh	no-test
 deploy/scripts/check-web-frame-channels.sh	no-test
 deploy/scripts/check-web-live-alerts.sh	no-test
 deploy/scripts/check-web-live-comms.sh	no-test
