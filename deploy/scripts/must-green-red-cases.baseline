@@ -2,7 +2,6 @@
 # 格式：<gate 路径> <TAB> no-test|no-red-case。加声明后把这行删掉，普查会拒绝过期的基线。
 deploy/scripts/check-branch-convergence.sh	no-red-case
 deploy/scripts/check-comment-doc-references.sh	no-red-case
-deploy/scripts/check-comment-test-references.py	no-red-case
 deploy/scripts/check-commit-attribution-ci.sh	no-test
 deploy/scripts/check-deployment-name-wiring.sh	no-test
 deploy/scripts/check-docker-context.sh	no-test
@@ -46,19 +45,15 @@ deploy/scripts/check-web-workbench-links.sh	no-red-case
 deploy/scripts/check-web-workload-inventory.sh	no-red-case
 deploy/scripts/check-web-workspace.sh	no-test
 deploy/scripts/check-workload-reader-rbac.sh	no-red-case
-deploy/scripts/tests/acceptance-census-alert-rules.test.sh	no-red-case
 deploy/scripts/tests/big-configmap-applies-server-side.test.sh	no-red-case
-deploy/scripts/tests/comment-test-references.test.sh	no-red-case
 deploy/scripts/tests/compile-discipline.test.sh	no-red-case
 deploy/scripts/tests/executor-statefulset-is-patched-not-reapplied.test.sh	no-red-case
 deploy/scripts/tests/file-axis-census.test.sh	no-red-case
-deploy/scripts/tests/flannel-mtu.test.sh	no-red-case
 deploy/scripts/tests/hand-tables.test.sh	no-red-case
 deploy/scripts/tests/judgment-inputs.test.sh	no-red-case
 deploy/scripts/tests/ledger-gate-says-unjudged-on-a-bad-url.test.sh	no-red-case
 deploy/scripts/tests/ledger-open-asks-the-planner.test.sh	no-red-case
 deploy/scripts/tests/one-batch-one-compile.test.sh	no-red-case
-deploy/scripts/tests/project-values.test.sh	no-red-case
 deploy/scripts/tests/sandbox-replica-projection.test.sh	no-red-case
 scripts/bounds-census.py	no-test
 scripts/loss-census.py	no-test
