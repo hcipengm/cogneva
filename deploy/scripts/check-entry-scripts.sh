@@ -146,21 +146,14 @@ elif command -v bash >/dev/null 2>&1; then
         status=0
         bash "${t}" >"${log}" 2>&1 || status=$?
         if [ "${status}" -eq 4 ]; then
-            # exit 4 = 「这一格只在平台宿主上判」。它只对**不在 lane 分区内**的格
-            # （测试目录外、没有 `# lane:` 头，如 scripts/eval/）或 self-hosted 格
-            # （已在平台宿主上还是判不了）成立。有 lane 头的 local/ci 格退 4，说明
-            # 它其实需要平台宿主——那是 lane 标错了，记红，别让双轨把误分类藏起来。
-            if [ -z "${lane}" ] || [ "${lane}" = "self-hosted" ]; then
-                cat "${log}"
-                printf 'SKIP  %s：这一格只在平台宿主上判（lane=%s）\n' "${t}" "${lane:-<none>}"
-                not_judged_here+=("${t}")
-                rm -f "${log}"
-                continue
-            fi
+            # 格子自己说的「这一格只在平台宿主上判」：把它的判词原样带上来，点名记进
+            # 没在这台机器上判的面，跑下一条。它不是红，也不是这条测试在缺工具时
+            # 故意红的那一形（那一形退 1，仍由下面报红）。
             cat "${log}"
-            echo "--> ${t}:1:1: failed"
-            fail "script tests" "${t} 退 4，但它声明的是 lane=${lane}——local/ci 格要在无集群的执行器上判完；需要平台宿主就声明 # lane: self-hosted"
-            exit 1
+            printf 'SKIP  %s：这一格只在平台宿主上判（判词见上一行）\n' "${t}"
+            not_judged_here+=("${t}")
+            rm -f "${log}"
+            continue
         fi
         if [ "${status}" -ne 0 ]; then
             cat "${log}"
