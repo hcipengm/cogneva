@@ -116,7 +116,22 @@ def census_psql() -> list[str]:
             "generation-lineage-census: 找不到 Patroni primary（选择子 %s）："
             "设 COGNEVA_DB_CENSUS_PSQL 指定读法（量不到不是 0 条）" % selector
         )
-    return kubectl + ["exec", pod, "--", "psql", "-U", "cog_user", "-d", "cogneva"]
+    # 读法照旧：进程里的 peer 认证，不搬凭证。Patroni 镜像把 unix socket 放在
+    # /tmp（postgres.conf 的 unix_socket_directories），进程以 postgres 用户跑，
+    # 同名 OS 用户走 peer 直接进；旧的 `postgres-0` 用的是默认 /run/postgresql，
+    # 迁移后那个目录不存在。
+    return kubectl + [
+        "exec",
+        pod,
+        "--",
+        "psql",
+        "-h",
+        "/tmp",
+        "-U",
+        "postgres",
+        "-d",
+        "cogneva",
+    ]
 
 
 def psql_rows(sql: str) -> list[list[str]]:
