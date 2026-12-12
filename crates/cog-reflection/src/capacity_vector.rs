@@ -545,7 +545,8 @@ impl Observable for CapacityVectorReadings {
             .iter()
         {
             out.push(
-                RawMetric::new(PENDING_METRIC, *count as f64).with_label("reason", reason.clone()),
+                RawMetric::new(PENDING_METRIC, *count as f64)
+                    .with_label(crate::LABEL_REASON, reason.clone()),
             );
         }
         Ok(out)
