@@ -429,11 +429,24 @@ fn every_declaring_workload_is_one_a_producer_measures() {
     );
 
     let known: BTreeSet<&str> = PRODUCERS.iter().map(|(name, ..)| *name).collect();
-    let seen: BTreeSet<&str> = declared.iter().map(|(d, _)| d.workload.as_str()).collect();
+    // 站内缓存 registry 是同一个 entry（volume_walker）的现场渲染副本，名字带站点
+    // 后缀（`cogneva-registry-<site>`）：生产者与 `cogneva-registry` 是同一条，
+    // 表里不必为每个站点各写一行——新站点加进来时也不该因此变红。
+    fn producer_of(workload: &str) -> &str {
+        match workload.strip_prefix("cogneva-registry-") {
+            Some(suffix) if !suffix.is_empty() => "cogneva-registry",
+            _ => workload,
+        }
+    }
+    let seen: BTreeSet<&str> = declared
+        .iter()
+        .map(|(d, _)| producer_of(&d.workload))
+        .collect();
 
     for (declaration, _) in &declared {
+        let producer = producer_of(&declaration.workload);
         assert!(
-            known.contains(declaration.workload.as_str()),
+            known.contains(producer),
             "{}/{} (container {}): this workload declares a volume footprint and no process \
              measures it, so the series it names can never exist — wire a producer into the entry \
              that pod runs, or add the workload to PRODUCERS",
