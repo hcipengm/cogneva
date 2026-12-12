@@ -38,6 +38,19 @@ pub struct LedgerRow {
     pub status: String,
 }
 
+/// 新任务进 ready 前的终态合同：终态格必须写清判据、存量入口、touches、verifier。
+/// 只检查“写没写这四个键”，不替人判断内容质量；缺键的任务不导入，免得又长出一条
+/// 没有验收命令的模糊待办。全角/半角冒号都认。
+pub fn contract_gaps(row: &LedgerRow) -> Vec<&'static str> {
+    let has = |key: &str| {
+        row.terminal.contains(&format!("{key}:")) || row.terminal.contains(&format!("{key}："))
+    };
+    ["判据", "存量入口", "touches", "verifier"]
+        .into_iter()
+        .filter(|key| !has(key))
+        .collect()
+}
+
 /// 一行是不是五格表的数据行：以 `|` 包起来、第一格是「字母开头 + 至少一位数字」的编号。
 /// 五本会话台账用了 `L1`/`P2`/`R20`/`CC32`/`WE00` 等前缀，不能只认 `N`/`S`——那会把整本账
 /// 静默读成零行。
@@ -104,7 +117,7 @@ pub fn task_of(row: &LedgerRow, source: &str, task_id: &str) -> Task {
     task
 }
 
-/// `cogneva ledger-import <file> [workspace] [--open-only] [--only L1,P2]`：把五格表写进任务图。
+/// `cogneva ledger-import <file> [workspace] [--open-only] [--require-contract] [--only L1,P2]`：把五格表写进任务图。
 ///
 /// 写入口是状态后端的 `dag_set_task`：同一份 `Task`、同一条定义事实，不另造一种行。
 /// 台账文件不在这里删——先影子对账（文件与库逐格相同），再由退役那一步删。
@@ -116,11 +129,13 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let mut file: Option<String> = None;
     let mut workspace: Option<String> = None;
     let mut open_only = false;
+    let mut require_contract = false;
     let mut only: Option<std::collections::HashSet<String>> = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
             "--open-only" => open_only = true,
+            "--require-contract" => require_contract = true,
             "--only" => {
                 index += 1;
                 let wanted = args
@@ -136,7 +151,7 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
             arg if arg.starts_with("--") => {
-                return Err(format!("unknown option {arg}; usage: cogneva ledger-import <file> [workspace] [--open-only] [--only L1,P2]").into())
+                return Err(format!("unknown option {arg}; usage: cogneva ledger-import <file> [workspace] [--open-only] [--require-contract] [--only L1,P2]").into())
             }
             arg if file.is_none() => file = Some(arg.to_string()),
             arg if workspace.is_none() => workspace = Some(arg.to_string()),
@@ -144,8 +159,9 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
         }
         index += 1;
     }
-    let file =
-        file.ok_or("usage: cogneva ledger-import <file> [workspace] [--open-only] [--only L1,P2]")?;
+    let file = file.ok_or(
+        "usage: cogneva ledger-import <file> [workspace] [--open-only] [--require-contract] [--only L1,P2]",
+    )?;
     let workspace = workspace
         .or_else(|| std::env::var(cog_core::env::WORKSPACE_ID).ok())
         .filter(|workspace| !workspace.trim().is_empty())
@@ -158,6 +174,22 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     if rows.is_empty() {
         return Err("no five-cell rows found; nothing was written".into());
+    }
+    if require_contract {
+        let missing: Vec<String> = rows
+            .iter()
+            .filter_map(|row| {
+                let gaps = contract_gaps(row);
+                (!gaps.is_empty()).then(|| format!("{} ({})", row.id, gaps.join("/")))
+            })
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "--require-contract: these rows lack 判据/存量入口/touches/verifier: {}",
+                missing.join(", ")
+            )
+            .into());
+        }
     }
     let database = std::env::var(cog_core::env::DATABASE_URL)
         .map_err(|_| "set COGNEVA_DATABASE_URL to the task graph's database")?;
@@ -328,5 +360,24 @@ mod tests {
             should_import("已落", false),
             "不带 --open-only 时历史行也搬"
         );
+    }
+
+    #[test]
+    fn the_contract_names_the_four_keys_a_new_task_must_carry() {
+        let mut row = LedgerRow {
+            id: "P7".into(),
+            terminal: "做一个脚本".into(),
+            now: "没有".into(),
+            gap: "缺脚本".into(),
+            status: "未落".into(),
+        };
+        assert_eq!(
+            contract_gaps(&row),
+            vec!["判据", "存量入口", "touches", "verifier"]
+        );
+        row.terminal =
+            "判据：脚本退 0；存量入口：check-before-push.sh；touches：deploy/scripts/x.sh；verifier：node2"
+                .into();
+        assert!(contract_gaps(&row).is_empty());
     }
 }
