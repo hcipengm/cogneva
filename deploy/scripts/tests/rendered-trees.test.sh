@@ -6,6 +6,9 @@
 # 这条门的两面（产物不入仓、生成链跑得通）都只在读的那一刻成立，所以「它看得见」必须
 # 被证明过：只跑真树的版本在成链修好之后永远绿。
 set -uo pipefail
+# 夹具里的 git 只该动夹具的仓。外层递下来的 `GIT_DIR` / `GIT_WORK_TREE` / `GIT_INDEX_FILE`
+# 会让夹具里的 `git init` / `git add` 写进**调用方**的仓；`test-git-env.test.sh` 普查这一条。
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR COGNEVA_COMMIT_INDEX
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 gate_src="${here}/../check-rendered-trees.sh"
