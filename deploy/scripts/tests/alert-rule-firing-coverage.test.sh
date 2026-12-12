@@ -17,6 +17,7 @@
 # 另有两格证明它不会白红：真树必须绿；--stock 在有欠账时也退 0（它是读数不是判据）。
 #
 # 跑法：bash deploy/scripts/tests/alert-rule-firing-coverage.test.sh
+# red-case: 库里多一条没人跑过的规则 / 基线里多一条已证明的规则 / 夹具点名一条不存在的规则 → 门必须红
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
