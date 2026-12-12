@@ -21,7 +21,7 @@
 //! 对象让 apply 去做它没打算做的拓扑变更。
 
 use crate::render::export::{render_export, ExportFormat};
-use crate::render::{Inputs, Profile};
+use crate::render::{Inputs, Profile, RenderError};
 use std::io::Write;
 
 fn profile_from_env() -> Result<Profile, String> {
@@ -112,7 +112,18 @@ pub(crate) async fn run_with<W: Write>(out: &mut W) -> Result<(), Box<dyn std::e
         format = %raw,
         "rendering the delivery stream"
     );
-    let export = render_export(&inputs, format)?;
+    // `main` prints an error with its Debug form, so a bare `UnmeasuredServers`
+    // would tell an operator nothing about which input held the delivery. The
+    // refusal names the reading, the way the other input checks do.
+    let export = render_export(&inputs, format).map_err(|error| -> Box<dyn std::error::Error> {
+        match error {
+            RenderError::UnmeasuredServers => Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "COGNEVA_READY_SERVERS=0：ready_servers 是测量失败，不是一台副本；多站交付拒绝渲染",
+            )),
+            other => Box::new(other),
+        }
+    })?;
     match format {
         // 清单流：交给 `kubectl apply --server-side -f -`。
         ExportFormat::Yaml => {

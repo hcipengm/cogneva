@@ -3,7 +3,11 @@
 //! `cogneva::render::export` proves the object set in-process; this gate runs the
 //! real binary because the process can still write a log line to stdout or
 //! ignore `--out` while the library test passes. It also proves the reading
-//! reaches the chart: ready 2 -> replicas 2, ready 3 -> replicas 3.
+//! reaches the chart: ready 2 -> replicas 2, ready 3 -> replicas 3, and the
+//! number is the one `deploy/scripts/ready-servers.sh` took off the node list
+//! (one reader, one answer). A zero reading is a failed measurement, not a
+//! one-member cluster: the delivery must refuse, exit non-zero, and name the
+//! input rather than render zero replicas.
 
 use serde::Deserialize;
 use serde_yaml::Value;
@@ -132,5 +136,93 @@ fn the_exported_chart_follows_the_reading_and_carries_no_secret() {
         replicas(&three, "qdrant-cluster"),
         3,
         "the reading must reach Qdrant"
+    );
+}
+
+/// The shell count is the only reader of the node list; the binary's number has
+/// to be that same value, not a second parse. One JSON in, one count out, and
+/// the chart's replicas follow it.
+#[test]
+fn the_chart_renders_the_number_the_shell_script_read_off_the_nodes() {
+    let fixture = tempfile::tempdir().expect("a node-list directory");
+    let nodes = fixture.path().join("nodes.json");
+    std::fs::write(
+        &nodes,
+        r#"{"items":[
+  {"metadata":{"labels":{"cogneva.site":"server"}},"status":{"conditions":[{"type":"Ready","status":"True"}]}},
+  {"metadata":{"labels":{"cogneva.site":"server"}},"status":{"conditions":[{"type":"Ready","status":"True"}]}},
+  {"metadata":{"labels":{"cogneva.site":"server"}},"status":{"conditions":[{"type":"Ready","status":"False"}]}},
+  {"metadata":{"labels":{"cogneva.site":"worker"}},"status":{"conditions":[{"type":"Ready","status":"True"}]}},
+  {"metadata":{"labels":{}},"status":{"conditions":[{"type":"Ready","status":"True"}]}}
+]}"#,
+    )
+    .expect("write the node-list fixture");
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("deploy/scripts/ready-servers.sh");
+    let measured = Command::new("bash")
+        .arg(&script)
+        .arg("--from-file")
+        .arg(&nodes)
+        .output()
+        .expect("run deploy/scripts/ready-servers.sh");
+    assert!(
+        measured.status.success(),
+        "ready-servers.sh failed; stderr:\n{}",
+        String::from_utf8_lossy(&measured.stderr)
+    );
+    let reading = String::from_utf8(measured.stdout)
+        .expect("ready-servers.sh stdout is UTF-8")
+        .trim()
+        .to_string();
+    assert_eq!(reading, "2", "two ready servers, one NotReady, one worker");
+
+    let (dir, output) = export(&reading);
+    assert!(
+        output.status.success(),
+        "the export failed; stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let chart = documents(&chart_manifest(dir.path()));
+    assert_eq!(
+        replicas(&chart, "nats-cluster"),
+        2,
+        "the shell reading must reach NATS unchanged"
+    );
+    assert_eq!(
+        replicas(&chart, "qdrant-cluster"),
+        2,
+        "the shell reading must reach Qdrant unchanged"
+    );
+}
+
+/// Zero is what a failed measurement looks like; rendering it as replicas: 0
+/// would empty the cluster, and rendering it as 1 would invent a server. The
+/// delivery holds instead, and the message names the input that could not be
+/// measured. `main` prints the error's Debug form, so the name has to be in
+/// the error the process returns, not only in the renderer's Display impl.
+#[test]
+fn a_zero_ready_server_reading_holds_the_delivery_and_names_the_input() {
+    let (dir, output) = export("0");
+    assert!(
+        !output.status.success(),
+        "ready 0 must fail closed, not render a chart"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("ready_servers"),
+        "the refusal must name ready_servers; stderr:\n{stderr}"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "a refused export must not print a chart path; stdout:\n{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        std::fs::read_dir(dir.path())
+            .expect("the out directory exists")
+            .next()
+            .is_none(),
+        "a refused export must not write chart files"
     );
 }
