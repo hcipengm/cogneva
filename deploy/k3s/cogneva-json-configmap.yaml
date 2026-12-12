@@ -3158,7 +3158,7 @@ data:
                   "summary": "节点 {node} 的宿主账本跑起来了，但它能读到的 cgroup slice 少于 3 个（{value} 个，3 个是 user.slice / system.slice / kubepods.slice）。这不是「这个 slice 是空的」，是「这个节点的挂载点下面没有这些目录」——cgroup v1 的宿主上 /sys/fs/cgroup 存在，但里面不是这三个 slice 目录，于是账本进程一个 memory.stat 都读不到。产出方对 kubepods 这一格认两种拼法——systemd 的 kubepods.slice 与 cgroupfs 驱动的 kubepods（后者是没有 .slice 后缀的目录，kubelet 的默认驱动之一），两种都读不到才算缺席——所以这里数的是「读不到整棵树」，不是「这台节点的驱动名字和我们不一样」：一个用 cgroupfs 驱动的节点是健康的，把它报成故障只会让这条界常年红着、最后没人看。把这种情况报成 0 是错读数：0 是量出来的，看不见是没量到，而两者在图上同形。所以产出方把「读到几个」单独发成 cogneva_host_ledger_slices_readable，本规则读它；账本 Pod 自己也会在日志里按 slice 各打一条 warn。读数在读到 0 个时最危险也最容易混过去：那个节点上宿主侧的内存账整个是空的，而节点在场序列照发，所以另一条 host_ledger_node_unreported 不会报——两条规则各管一半，缺一不可。",
                   "face": "资源管理"
                 },
-                                {
+                {
                   "name": "backup_no_recent_success",
                   "promql": "max(cogneva_backup_run_readings{readout=\"latest_success_age_seconds\"} and ((time() - cogneva_backup_run_readings_observed_timestamp_seconds) < 1800))",
                   "condition": {
@@ -3910,6 +3910,16 @@ data:
                   "severity": "warning",
                   "summary": "An idle transaction has been open longer than the database's own `idle_in_transaction_session_timeout`, and the server has not ended it. The bound comes from the setting, not from this rule: when the setting is 0 (off) the second half is false and the rule stays silent, because there is no line to cross. An idle transaction holds a snapshot, so vacuum cannot reclaim behind it and every reader's view of the table stays old; the age series is published per state, which is why this reads one state rather than the maximum transaction age. A setting the server enforces and one it does not are different states with the same name, and this rule exists because only the settings gauge can say which one is in force.",
                   "face": "资源管理"
+                },
+                {
+                  "name": "pods_pending_unschedulable",
+                  "promql": "max by (reason) (cogneva_pods_pending)",
+                  "condition": {
+                    "greater_than": 0.0
+                  },
+                  "severity": "warning",
+                  "summary": "pods are Pending, grouped by the scheduler's reason ({reason}, {value} pods). A Pending pod is charged no CPU yet still holds its request against the namespace quota; the reason separates a full cluster from a placement or affinity mistake.",
+                  "face": "资源管理"
                 }
               ],
               "_comment_poll_interval_secs": "采集周期：连续几拍取不到数才算「断档」（`eval_failure_alert_after` 按拍计），所以改它等于改所有告警的时间分辨率；读侧取它和下限 30 秒（抓取间隔决定的新鲜度上限）中较大的那个，循环周期与规则停报的判定窗读同一个生效值。",
@@ -3940,7 +3950,57 @@ data:
           "pge": {
             "_comment": "PGE actor 输出契约。schemas 按 actor 名（planner/generator/evaluator/moderator/merger）配置 JSON Schema；配置后 schema 会注入 prompt 上下文并对 LLM 原始输出做校验，校验失败仅告警并回退宽松解析，不会中断流水线。默认为空 = 使用内置契约。",
             "_comment_local_repair_max": "局部修复预算：Evaluator 判失败后保持当前 Plan 不变、把 feedback 回传给 Generator 再生成的次数，耗尽才做全局重置（重跑 Planner）。0 = 关闭这条路径，于是每次失败都从新 Plan 重来。写在这里是因为 schemas 一旦配置就很难注意到这条键缺了，而缺了的读法是 0。",
-            "schemas": {"planner": {"type": "object", "required": ["summary"], "properties": {"summary": {"type": "string"}, "sub_tasks": {"type": "array"}, "items": {"type": "array", "description": "每一条待办三格。terminal＝这件事做完之后世界是什么样子：自然语言、精确、不举例，不是读数、不是判据清单、不是样板。now＝此刻树上的样子，读这一轮的工作树之后写成话。gap＝终态减现在，只写差的那一件。", "items": {"type": "object", "required": ["id", "terminal", "now", "gap", "state"], "properties": {"id": {"type": "string"}, "terminal": {"type": "string"}, "now": {"type": "string"}, "gap": {"type": "string"}, "state": {"type": "string", "enum": ["未落", "已落"]}}}}}}},
+            "schemas": {
+              "planner": {
+                "type": "object",
+                "required": [
+                  "summary"
+                ],
+                "properties": {
+                  "summary": {
+                    "type": "string"
+                  },
+                  "sub_tasks": {
+                    "type": "array"
+                  },
+                  "items": {
+                    "type": "array",
+                    "description": "每一条待办三格。terminal＝这件事做完之后世界是什么样子：自然语言、精确、不举例，不是读数、不是判据清单、不是样板。now＝此刻树上的样子，读这一轮的工作树之后写成话。gap＝终态减现在，只写差的那一件。",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "terminal",
+                        "now",
+                        "gap",
+                        "state"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "terminal": {
+                          "type": "string"
+                        },
+                        "now": {
+                          "type": "string"
+                        },
+                        "gap": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "未落",
+                            "已落"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "_comment_local_repair_max_value": "两条是默认值：Evaluator 判失败后先在原 Plan 上回传 feedback 让 Generator 重生成，两次都不过才重跑 Planner。改它要与代码里的 DEFAULT_LOCAL_REPAIR_MAX 一起改，否则部署里设的数与代码缺省不同源。"
           },
           "ralph": {
