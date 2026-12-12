@@ -8,6 +8,8 @@
 # 「没问」在读数上同形。
 set -uo pipefail
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR
+# 这一格只判临时 markdown 台账/临时 git 仓：把可能指向真任务图的地址也摘掉。
+unset COGNEVA_DATABASE_URL COGNEVA_TEST_DATABASE_URL COGNEVA_TODO_SOURCE COGNEVA_TODO_TASK_GRAPH
 root=$(git rev-parse --show-toplevel)
 bin="${COGNEVA_BIN:-$root/target/debug/cogneva}"
 [ -x "$bin" ] || { echo "没判：平台二进制不在：$bin（这一格需要构建产物，test 作业里判）"; exit 4; }
