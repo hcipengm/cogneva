@@ -157,6 +157,11 @@ fn run_join(stubs: &Stubs, server: &str, config: &Path, registries: &Path) -> st
         )
         .env("COGNEVA_CN_MIRROR", "0")
         .env("COGNEVA_BOOTSTRAP_NONINTERACTIVE", "1")
+        // The assertions read log lines by their text; the formatter emits ANSI
+        // colour codes when it thinks the terminal wants them, which splits the
+        // fields the test matches on (`token_source=` becomes two pieces). Pin
+        // the plain format for the child instead of parsing around colour.
+        .env("NO_COLOR", "1")
         .env_remove("COGNEVA_JOIN_TOKEN_FILE")
         .env_remove("COGNEVA_JOIN_TOKEN_URL")
         .env_remove("KUBECONFIG")
