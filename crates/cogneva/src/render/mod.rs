@@ -59,6 +59,7 @@ pub mod crawl4ai;
 pub mod export;
 pub mod ingress;
 pub mod meilisearch;
+pub mod patroni;
 pub mod rbac;
 pub mod redis;
 pub mod seaweedfs;
@@ -512,17 +513,25 @@ fn postgres_backend() -> stateful::BackendSpec {
 }
 
 fn stateful_input(inputs: &Inputs, replicas: usize) -> stateful::StatefulRenderInput {
+    let mut backends = vec![
+        nats_backend(inputs, replicas),
+        qdrant_backend(inputs, replicas),
+    ];
+    // The multi-site database is the Patroni pair (`patroni`), not this
+    // single-replica shape: two sources of the same object were exactly what
+    // the deployer could not reconcile — a StatefulSet whose volume claim
+    // template differs is immutable, and a second `postgres` Service would
+    // take the name the pair's leader Service publishes under.
+    if inputs.profile != Profile::Multi {
+        backends.push(postgres_backend());
+    }
+    backends.push(redis::backend(inputs));
     stateful::StatefulRenderInput {
         namespace: inputs.namespace.clone(),
         ready_servers: replicas,
         storage_class: None,
         node_selector: BTreeMap::from([(PLACEMENT_LABEL.into(), SITE_SERVER.into())]),
-        backends: vec![
-            nats_backend(inputs, replicas),
-            qdrant_backend(inputs, replicas),
-            postgres_backend(),
-            redis::backend(inputs),
-        ],
+        backends,
     }
 }
 
@@ -543,6 +552,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.push(security_gateway_hpa(inputs));
     out.extend(web_search::render(inputs));
     out.extend(meilisearch::render(inputs));
+    out.extend(patroni::render(inputs));
     out.extend(ingress::render(inputs));
     out.extend(agents::render(inputs));
     out.extend(agents::services(inputs));
@@ -809,12 +819,47 @@ mod tests {
         );
     }
 
-    /// Postgres is a singleton topology: the ready-server reading moves the
-    /// quorum stores, never the database. Its volume is a claim template, its
+    /// The multi-site database is the Patroni pair; the single-replica
+    /// StatefulSet (and its headless Service) belongs to the single-site
+    /// profiles only. Two manifests naming the same object is how the deployer
+    /// stalled: one of the two always asks for an immutable field to change.
+    #[test]
+    fn the_multi_profile_carries_only_the_patroni_database() {
+        let docs = render(&inputs(Profile::Multi, 3)).expect("render");
+        assert!(
+            !docs
+                .iter()
+                .any(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "postgres"),
+            "the single-replica database StatefulSet must not be in the multi render"
+        );
+        let postgres_services: Vec<_> = docs
+            .iter()
+            .filter(|d| d["kind"] == "Service" && d["metadata"]["name"] == "postgres")
+            .collect();
+        assert_eq!(
+            postgres_services.len(),
+            1,
+            "exactly one Service may take the name clients resolve"
+        );
+        assert_eq!(
+            postgres_services[0]["spec"]["selector"]["role"], "primary",
+            "the multi-site name follows the pair's leader"
+        );
+        assert!(
+            docs.iter()
+                .any(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "patroni"),
+            "the pair is rendered in its place"
+        );
+    }
+
+    /// Postgres is a singleton topology on the single-site profile: the
+    /// ready-server reading moves the quorum stores, never the database, and
+    /// the multi-site profile does not carry this shape at all (the Patroni
+    /// pair is the database there). Its volume is a claim template, its
     /// password is a reference, and the reading sidecar shares the pod.
     #[test]
     fn postgres_is_one_member_with_its_claim_and_reading_sidecar() {
-        let docs = render(&inputs(Profile::Multi, 3)).expect("render");
+        let docs = render(&inputs(Profile::Single, 3)).expect("render");
         let sts = docs
             .iter()
             .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "postgres")
@@ -1274,10 +1319,20 @@ mod tests {
             assert_eq!(claims.as_array().unwrap().len(), 1);
             let spec = &claims[0]["spec"];
             assert_eq!(spec["accessModes"], json!(["ReadWriteOnce"]));
-            assert!(
-                spec.get("storageClassName").is_none(),
-                "the claim must follow the cluster default StorageClass, not name one"
-            );
+            // The database's claim names the hot class on purpose: its data
+            // lives on the hot disk, and the live Patroni volume claims were
+            // created with it. Every other claim follows the cluster default.
+            if doc["metadata"]["name"] == "patroni" {
+                assert_eq!(
+                    spec["storageClassName"], "local-path-hot",
+                    "the database claim's class is the hot disk, declared once here"
+                );
+            } else {
+                assert!(
+                    spec.get("storageClassName").is_none(),
+                    "the claim must follow the cluster default StorageClass, not name one"
+                );
+            }
             let storage = spec["resources"]["requests"]["storage"]
                 .as_str()
                 .expect("storage declaration");

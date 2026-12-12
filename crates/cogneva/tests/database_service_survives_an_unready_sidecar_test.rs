@@ -23,21 +23,41 @@
 //! the rendered output, and a field that exists in `values`/templates but never
 //! reaches the render is a different way to have the same outage. The template
 //! is read too, because a re-render must not drop the field back out.
+//!
+//! The multi-site profile carries a different database: the Patroni pair, and
+//! its carrier is the typed renderer (the chart profile disables the
+//! single-replica shape, and the pair is delivered from the renderer's typed
+//! input). The headless Service there is judged on the same rule — a joining
+//! instance that is not Ready yet still needs its address published — while the
+//! leader Services gate on the `role=primary` label the pair writes.
 
 use crate::common;
 
 use common::routes::{read_repo, rendered_root};
 
-/// Every carrier of the database Service: the chart template that is the
-/// authority, the static copy the in-cluster puller applies, and the three
-/// rendered profiles.
-const CARRIERS: &[&str] = &[
+/// Every file carrier of the single-replica database Service: the chart
+/// template that is the authority, the static copy the in-cluster puller
+/// applies, and the two rendered profiles that still carry that shape.
+const FILE_CARRIERS: &[&str] = &[
     "deploy/helm/cogneva/templates/postgres.yaml",
     "deploy/k3s/postgres-service.yaml",
     "deploy/rendered/k3s-single/30-service-postgres.yaml",
-    "deploy/rendered/k3s-multi/30-service-postgres.yaml",
     "deploy/rendered/k8s-standard/30-service-postgres.yaml",
 ];
+
+/// The multi-site database's carrier: the typed renderer, read in-process.
+fn multi_render() -> Vec<serde_json::Value> {
+    let inputs = cogneva::render::Inputs {
+        namespace: "delivery-ns".into(),
+        profile: cogneva::render::Profile::Multi,
+        ready_servers: 3,
+        image: "registry.example.invalid/cogneva:test".into(),
+        secrets_create: false,
+        gateway_max_replicas: 1,
+        security_gateway_max_replicas: 1,
+    };
+    cogneva::render::render(&inputs).expect("the multi profile renders")
+}
 
 /// The YAML documents in a file, split the way `kubectl apply` splits them.
 fn documents(text: &str) -> Vec<&str> {
@@ -67,7 +87,7 @@ fn the_database_service_publishes_not_ready_addresses_in_every_carrier() {
     rendered_root();
     let mut found = 0;
     let mut failures = Vec::new();
-    for carrier in CARRIERS {
+    for carrier in FILE_CARRIERS {
         let text = read_repo(carrier);
         let services: Vec<&str> = documents(&text)
             .into_iter()
@@ -88,13 +108,34 @@ fn the_database_service_publishes_not_ready_addresses_in_every_carrier() {
             }
         }
     }
+
+    // The multi-site carrier: the pair's headless Service, which the
+    // StatefulSet names as its `serviceName`.
+    let docs = multi_render();
+    match docs
+        .iter()
+        .find(|doc| doc["kind"] == "Service" && doc["metadata"]["name"] == "patroni-headless")
+    {
+        Some(headless) => {
+            found += 1;
+            if headless["spec"]["publishNotReadyAddresses"] != serde_json::json!(true) {
+                failures.push(
+                    "multi (typed renderer): patroni-headless does not publish not-ready \
+                     addresses; a replica joining the pair could not resolve its peer"
+                        .into(),
+                );
+            }
+        }
+        None => failures.push("multi (typed renderer): no patroni-headless Service".into()),
+    }
+
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     // Control: the scan must have found the object it is judging. A renamed or
     // moved Service would otherwise leave this test vacuously green.
     assert_eq!(
         found,
-        CARRIERS.len(),
-        "expected exactly one postgres Service per carrier, found {found}"
+        FILE_CARRIERS.len() + 1,
+        "expected exactly one database Service per carrier, found {found}"
     );
 }
 
