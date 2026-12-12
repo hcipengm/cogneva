@@ -13,6 +13,7 @@
 # 另有一格自检：真树必须绿。
 #
 # 跑法：bash deploy/scripts/tests/boot-series-writer-pinned.test.sh
+# red-case: 规则退回 max by (phase) / 面板 target 按 phase 折叠 → 红；manifest 目录缺失退 3、规则文件缺失退 2
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
