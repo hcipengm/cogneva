@@ -81,10 +81,48 @@ const CHART_API_VERSION: &str = "v2";
 const CHART_NAME: &str = "cogneva";
 const CHART_VERSION: &str = "0.0.0+render";
 
+/// 一个**数据型**对象：内容是自由文本（prompt 本子、配置文档），可能带
+/// `{{ skill_json }}` 这种运行时占位符——它们是数据，不是模板动作。
+///
+/// 它不能走 `templates/`：Helm 会解析那里的一切 `{{`，导出门也要求模板里没有
+/// 动作。所以它逐字节落在 chart 的 `files/` 下（Helm 不解析 `files/`），由一条
+/// 通用模板用 `.Files.Get` 原样发出去。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DataManifest {
+    /// 对象在 chart 里的文件名（不含目录与扩展名），如 `cogneva-prompts`。
+    pub name: String,
+    /// 完整的对象 YAML，逐字节原样。
+    pub contents: String,
+}
+
 /// Render one export face from the same object set [`render`] constructs.
 pub fn render_export(inputs: &Inputs, format: ExportFormat) -> Result<Export, RenderError> {
+    render_export_with_data(inputs, format, &[])
+}
+
+/// Render one export face, carrying the data objects the renderer hands over.
+///
+/// The apply stream keeps the data objects inline (kubectl does not template);
+/// the generated chart carries each one under `files/` byte-identically and
+/// points at it from one generic template. The value objects stay in
+/// `templates/manifests.yaml`; a data object never appears there.
+pub fn render_export_with_data(
+    inputs: &Inputs,
+    format: ExportFormat,
+    data: &[DataManifest],
+) -> Result<Export, RenderError> {
     match format {
-        ExportFormat::Yaml => Ok(Export::Yaml(render_yaml(inputs)?)),
+        ExportFormat::Yaml => {
+            let mut stream = render_yaml(inputs)?;
+            for item in data {
+                if !stream.ends_with('\n') {
+                    stream.push('\n');
+                }
+                stream.push_str("---\n");
+                stream.push_str(&item.contents);
+            }
+            Ok(Export::Yaml(stream))
+        }
         ExportFormat::HelmChart => {
             let docs = render(inputs)?;
             let manifest = docs
@@ -106,6 +144,23 @@ pub fn render_export(inputs: &Inputs, format: ExportFormat) -> Result<Export, Re
                     contents: manifest,
                 },
             ];
+            if !data.is_empty() {
+                let mut carrier = String::new();
+                for item in data {
+                    files.push(ChartFile {
+                        path: format!("files/{}.yaml", item.name),
+                        contents: item.contents.clone(),
+                    });
+                    carrier.push_str(&format!(
+                        "{{{{ .Files.Get \"files/{}.yaml\" }}}}\n",
+                        item.name
+                    ));
+                }
+                files.push(ChartFile {
+                    path: "templates/data-manifests.yaml".into(),
+                    contents: carrier,
+                });
+            }
             files.sort_by(|a, b| a.path.cmp(&b.path));
             Ok(Export::HelmChart(files))
         }
@@ -184,6 +239,58 @@ mod tests {
         let exported = yaml_docs(&template.contents);
         let rendered = render(&inputs).expect("render");
         assert_eq!(exported, rendered, "the chart must carry the same objects");
+    }
+
+    #[test]
+    fn a_data_object_keeps_its_braces_and_ships_through_files() {
+        let data = vec![DataManifest {
+            name: "cogneva-prompts".into(),
+            contents: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cogneva-prompts\ndata:\n  default.yaml: |\n    {{ skill_json }}\n".into(),
+        }];
+        let Export::HelmChart(files) =
+            render_export_with_data(&inputs(), ExportFormat::HelmChart, &data).expect("export")
+        else {
+            panic!("helm chart format must return files")
+        };
+        let carrier = files
+            .iter()
+            .find(|file| file.path == "files/cogneva-prompts.yaml")
+            .expect("the data file must be carried verbatim");
+        assert_eq!(
+            carrier.contents, data[0].contents,
+            "data must be byte-identical"
+        );
+        let template = files
+            .iter()
+            .find(|file| file.path == "templates/data-manifests.yaml")
+            .expect("the generic carrier template");
+        assert_eq!(
+            template.contents, "{{ .Files.Get \"files/cogneva-prompts.yaml\" }}\n",
+            "the template must only point at the data file"
+        );
+        let manifest = files
+            .iter()
+            .find(|file| file.path == "templates/manifests.yaml")
+            .expect("value manifest");
+        assert!(
+            !manifest.contents.contains("skill_json"),
+            "a data object must not be inlined into the templated manifest"
+        );
+    }
+
+    #[test]
+    fn the_apply_stream_keeps_data_objects_inline() {
+        let data = vec![DataManifest {
+            name: "cogneva-prompts".into(),
+            contents: "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cogneva-prompts\ndata:\n  default.yaml: |\n    {{ skill_json }}\n".into(),
+        }];
+        let Export::Yaml(stream) =
+            render_export_with_data(&inputs(), ExportFormat::Yaml, &data).expect("export")
+        else {
+            panic!("yaml format must return the stream")
+        };
+        assert!(stream.contains("{{ skill_json }}"));
+        assert!(stream.contains("name: cogneva-prompts"));
     }
 
     #[test]
