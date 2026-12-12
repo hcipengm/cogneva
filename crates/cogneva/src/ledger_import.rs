@@ -4,7 +4,29 @@
 //! `terminal`／`now`／`gap`／`status`），所以这里只做搬运，不另造一种行。导入之后
 //! 读法统一走 `cogneva` 的任务命令面，`specs/work-ledger-next.md` 可以删掉。
 
+use std::path::Path;
+
 use cog_core::{StateBackend as _, Task, TaskStatus, TaskType};
+
+/// 状态词是否属于“还要做”的一类。`已落` 是历史，`已豁免` 是决定不做；
+/// `--open-only` 只搬这两类以外的行。
+pub fn should_import(status: &str, open_only: bool) -> bool {
+    !open_only || matches!(status, "未落" | "待定")
+}
+
+/// 台账行在任务图里的 id。台账的序号只在各自文件内唯一（`L1`/`P2` 在几本账里重名），
+/// 所以除历史入口 `work-ledger-next.md` 外，都用「文件名 + 序号」做命名空间。
+pub fn task_id_for(file: &str, row_id: &str) -> String {
+    let stem = Path::new(file)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("ledger");
+    if stem == "work-ledger-next" {
+        row_id.to_string()
+    } else {
+        format!("{stem}-{row_id}")
+    }
+}
 
 /// 台账里的一行。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,7 +38,9 @@ pub struct LedgerRow {
     pub status: String,
 }
 
-/// 一行是不是五格表的数据行：以 `|` 包起来、第一格像 `N12`／`S3` 这样的编号。
+/// 一行是不是五格表的数据行：以 `|` 包起来、第一格是「字母开头 + 至少一位数字」的编号。
+/// 五本会话台账用了 `L1`/`P2`/`R20`/`CC32`/`WE00` 等前缀，不能只认 `N`/`S`——那会把整本账
+/// 静默读成零行。
 fn is_row(line: &str) -> bool {
     let trimmed = line.trim();
     if !trimmed.starts_with('|') {
@@ -27,7 +51,12 @@ fn is_row(line: &str) -> bool {
     };
     let first = first.trim();
     let mut chars = first.chars();
-    matches!(chars.next(), Some('N' | 'S')) && chars.next().is_some_and(|c| c.is_ascii_digit())
+    let Some(head) = chars.next() else {
+        return false;
+    };
+    head.is_ascii_alphabetic()
+        && chars.clone().any(|c| c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_alphanumeric())
 }
 
 /// 把一份五格表读成行。表头、分隔行与非数据行跳过；格数不是五行的行也跳过——
@@ -60,11 +89,11 @@ pub fn parse_rows(markdown: &str) -> Vec<LedgerRow> {
 
 /// 五格 → 一条任务。状态词照台账的三种映射；不认识的状态词读成 `Pending`（未落），
 /// 因为把它读成已完成会让一件没做完的活在世界里消失。
-pub fn task_of(row: &LedgerRow) -> Task {
+pub fn task_of(row: &LedgerRow, source: &str, task_id: &str) -> Task {
     let mut task = Task::new(
-        row.id.clone(),
+        task_id,
         TaskType::Custom(cog_core::contract::ledger_item::LEDGER_ITEM_KIND.into()),
-        serde_json::json!({ "imported_from": "specs/work-ledger-next.md" }),
+        serde_json::json!({ "imported_from": source, "source_row": row.id }),
     );
     task = task.with_cells(row.terminal.clone(), row.now.clone(), row.gap.clone());
     task.status = match row.status.as_str() {
@@ -75,7 +104,7 @@ pub fn task_of(row: &LedgerRow) -> Task {
     task
 }
 
-/// `cogneva ledger-import <file> [workspace]`：把五格表写进任务图。
+/// `cogneva ledger-import <file> [workspace] [--open-only] [--only L1,P2]`：把五格表写进任务图。
 ///
 /// 写入口是状态后端的 `dag_set_task`：同一份 `Task`、同一条定义事实，不另造一种行。
 /// 台账文件不在这里删——先影子对账（文件与库逐格相同），再由退役那一步删。
@@ -84,17 +113,49 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
         .skip_while(|arg| arg != "ledger-import")
         .skip(1)
         .collect();
-    let file = args
-        .first()
-        .ok_or("usage: cogneva ledger-import <file> [workspace]")?;
-    let workspace = args
-        .get(1)
-        .cloned()
+    let mut file: Option<String> = None;
+    let mut workspace: Option<String> = None;
+    let mut open_only = false;
+    let mut only: Option<std::collections::HashSet<String>> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--open-only" => open_only = true,
+            "--only" => {
+                index += 1;
+                let wanted = args
+                    .get(index)
+                    .ok_or("--only needs a comma-separated list of row ids")?;
+                only = Some(
+                    wanted
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                );
+            }
+            arg if arg.starts_with("--") => {
+                return Err(format!("unknown option {arg}; usage: cogneva ledger-import <file> [workspace] [--open-only] [--only L1,P2]").into())
+            }
+            arg if file.is_none() => file = Some(arg.to_string()),
+            arg if workspace.is_none() => workspace = Some(arg.to_string()),
+            arg => return Err(format!("unexpected argument {arg}").into()),
+        }
+        index += 1;
+    }
+    let file =
+        file.ok_or("usage: cogneva ledger-import <file> [workspace] [--open-only] [--only L1,P2]")?;
+    let workspace = workspace
         .or_else(|| std::env::var(cog_core::env::WORKSPACE_ID).ok())
         .filter(|workspace| !workspace.trim().is_empty())
         .unwrap_or_else(|| "default".to_string());
-    let markdown = std::fs::read_to_string(file)?;
-    let rows = parse_rows(&markdown);
+    let markdown = std::fs::read_to_string(&file)?;
+    let rows: Vec<LedgerRow> = parse_rows(&markdown)
+        .into_iter()
+        .filter(|row| should_import(&row.status, open_only))
+        .filter(|row| only.as_ref().is_none_or(|wanted| wanted.contains(&row.id)))
+        .collect();
     if rows.is_empty() {
         return Err("no five-cell rows found; nothing was written".into());
     }
@@ -105,7 +166,8 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let mut written = 0usize;
     let mut mismatched = 0usize;
     for row in &rows {
-        let task = task_of(row);
+        let task_id = task_id_for(&file, &row.id);
+        let task = task_of(row, &file, &task_id);
         backend.dag_set_task(&workspace, &task.id, &task).await?;
         // 影子对账：写完立刻读回，五格逐格比。读不回来或哪一格不同都算没对上。
         match backend.dag_get_task(&workspace, &task.id).await? {
@@ -175,19 +237,96 @@ mod tests {
     #[test]
     fn the_five_cells_land_on_the_task_and_the_status_word_maps() {
         let rows = parse_rows(TABLE);
-        let open = task_of(&rows[0]);
+        let open = task_of(&rows[0], "specs/work-ledger-next.md", "N1");
         assert_eq!(open.id, "N1");
         assert_eq!(open.terminal, "门是绿的");
         assert_eq!(open.now, "门红在格式");
         assert_eq!(open.gap, "改格式");
         assert_eq!(open.status, TaskStatus::Pending);
-        assert_eq!(task_of(&rows[1]).status, TaskStatus::Completed);
-        assert_eq!(task_of(&rows[2]).status, TaskStatus::Cancelled);
+        assert_eq!(
+            task_of(&rows[1], "specs/work-ledger-next.md", "N2").status,
+            TaskStatus::Completed
+        );
+        assert_eq!(
+            task_of(&rows[2], "specs/work-ledger-next.md", "N3").status,
+            TaskStatus::Cancelled
+        );
     }
 
     #[test]
     fn a_row_with_the_wrong_cell_count_is_skipped() {
         let rows = parse_rows("| N9 | 只有四格 | 现在 | 状态 |\n");
         assert!(rows.is_empty(), "缺格的行不读成一条待办");
+    }
+
+    #[test]
+    fn the_session_ledgers_with_other_prefixes_are_read_not_silently_skipped() {
+        let table = "\
+| 序号 | 终态 | 现在 | 差距 | 状态 |
+|---|---|---|---|---|
+| L1 | 甲 | 乙 | 丙 | 未落 |
+| P2 | 甲 | 乙 | 丙 | 已落 |
+| R20 | 甲 | 乙 | 丙 | 未落 |
+| CC32 | 甲 | 乙 | 丙 | 未落 |
+| WE00 | 甲 | 乙 | 丙 | 已落 |
+";
+        let rows = parse_rows(table);
+        let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, vec!["L1", "P2", "R20", "CC32", "WE00"]);
+    }
+
+    #[test]
+    fn the_task_id_carries_the_ledger_name_and_the_source_path() {
+        assert_eq!(
+            task_id_for("specs/work-ledger-b6f42e.md", "P7"),
+            "work-ledger-b6f42e-P7"
+        );
+        assert_eq!(
+            task_id_for("specs/work-ledger-f5fecd9a.md", "P2"),
+            "work-ledger-f5fecd9a-P2"
+        );
+        // 历史入口保持裸 id，已导入的行不会换名字。
+        assert_eq!(task_id_for("specs/work-ledger-next.md", "N1"), "N1");
+    }
+
+    #[test]
+    fn two_ledgers_with_the_same_row_id_get_different_task_ids() {
+        let b6 = task_id_for("specs/work-ledger-b6f42e.md", "P5");
+        let f5 = task_id_for("specs/work-ledger-f5fecd9a.md", "P5");
+        assert_ne!(b6, f5, "P5 在两本账里是两件不同的活");
+    }
+
+    #[test]
+    fn the_task_records_where_it_came_from() {
+        let rows = parse_rows(TABLE);
+        let task = task_of(
+            &rows[0],
+            "specs/work-ledger-26aa989.md",
+            "work-ledger-26aa989-L1",
+        );
+        assert_eq!(
+            task.input
+                .get("imported_from")
+                .and_then(|value| value.as_str()),
+            Some("specs/work-ledger-26aa989.md")
+        );
+        assert_eq!(
+            task.input
+                .get("source_row")
+                .and_then(|value| value.as_str()),
+            Some("N1")
+        );
+    }
+
+    #[test]
+    fn open_only_keeps_the_rows_that_still_need_work() {
+        assert!(should_import("未落", true));
+        assert!(should_import("待定", true));
+        assert!(!should_import("已落", true));
+        assert!(!should_import("已豁免", true));
+        assert!(
+            should_import("已落", false),
+            "不带 --open-only 时历史行也搬"
+        );
     }
 }
