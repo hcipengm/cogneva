@@ -55,6 +55,14 @@ pub const DEMAND_MEMORY_BYTES: &str = "cogneva_site_demand_memory_bytes";
 /// Ephemeral-storage capacity, the same figure the scheduler admits against.
 pub const CAPACITY_STORAGE_BYTES: &str = "cogneva_site_capacity_storage_bytes";
 
+/// 未调度 Pod 按调度器给出的原因分桶的计数。
+///
+/// 一个 Pending 的 Pod 没有 site（`spec.nodeName` 为空），所以它不进任何站点的容量
+/// 向量；但它的 requests 仍然占着 namespace 配额，而「为什么没调度上」只有调度器的
+/// `PodScheduled` 条件说得出来（资源不够 / 亲和性 / 门控）。没有这条读数，那部分
+/// 配额消耗与它背后的原因在读数面上都不存在。
+pub const PENDING_METRIC: &str = "cogneva_pods_pending";
+
 /// Where a dimension's numbers came from. Kept in the model so a reader can say
 /// *why* a field is empty without guessing from its absence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -454,10 +462,54 @@ pub fn capacity_vectors(nodes: &Value, pods: &Value, usage: Option<&Value>) -> V
     by_site.into_values().collect()
 }
 
+/// 未调度 Pod（`phase=Pending` 且没有 `spec.nodeName`）的等待原因计数。
+///
+/// 原因取 `status.conditions[]` 里 `PodScheduled=False` 的 `reason`（调度器写的
+/// `Unschedulable` 等）；没有这一条时记 `Unknown`——「读不到原因」和「原因是别的」
+/// 是两件事，不许压成同一个桶。
+pub fn pending_reasons(pods: &Value) -> BTreeMap<String, u64> {
+    let mut out: BTreeMap<String, u64> = BTreeMap::new();
+    for pod in pods
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let phase = pod
+            .pointer("/status/phase")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if phase != "Pending" {
+            continue;
+        }
+        if pod
+            .pointer("/spec/nodeName")
+            .and_then(Value::as_str)
+            .is_some_and(|name| !name.is_empty())
+        {
+            continue;
+        }
+        let reason = pod
+            .pointer("/status/conditions")
+            .and_then(Value::as_array)
+            .and_then(|conditions| {
+                conditions
+                    .iter()
+                    .find(|c| c.get("type").and_then(Value::as_str) == Some("PodScheduled"))
+            })
+            .and_then(|condition| condition.get("reason").and_then(Value::as_str))
+            .unwrap_or("Unknown");
+        *out.entry(reason.to_string()).or_insert(0) += 1;
+    }
+    out
+}
+
 /// The latest vector set, in a shape a scrape can read.
 #[derive(Debug, Default)]
 pub struct CapacityVectorReadings {
     last: Mutex<Vec<CapacityVector>>,
+    /// 未调度 Pod 的原因计数，与站点向量一并发布（命名空间级的读数，不属于任何站点）。
+    pending: Mutex<BTreeMap<String, u64>>,
 }
 
 impl CapacityVectorReadings {
@@ -469,6 +521,10 @@ impl CapacityVectorReadings {
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) = vectors;
     }
 
+    pub fn record_pending(&self, pending: BTreeMap<String, u64>) {
+        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = pending;
+    }
+
     pub fn last(&self) -> Vec<CapacityVector> {
         self.last.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
@@ -477,11 +533,22 @@ impl CapacityVectorReadings {
 #[async_trait::async_trait]
 impl Observable for CapacityVectorReadings {
     async fn collect_metrics(&self, _dimension: &str) -> SFResult<Vec<RawMetric>> {
-        Ok(self
+        let mut out: Vec<RawMetric> = self
             .last()
             .iter()
             .flat_map(CapacityVector::metrics)
-            .collect())
+            .collect();
+        for (reason, count) in self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            out.push(
+                RawMetric::new(PENDING_METRIC, *count as f64).with_label("reason", reason.clone()),
+            );
+        }
+        Ok(out)
     }
 
     async fn collect_trace(&self, _task_id: &str) -> SFResult<Vec<TraceFragment>> {
@@ -545,9 +612,11 @@ async fn round(readings: &CapacityVectorReadings) -> Result<usize, String> {
         .await
         .ok()
         .and_then(|body| serde_json::from_str::<Value>(&body).ok());
+    let pending = pending_reasons(&pods);
     let vectors = capacity_vectors(&nodes, &pods, usage.as_ref());
     let sites = vectors.len();
     readings.record(vectors);
+    readings.record_pending(pending);
     Ok(sites)
 }
 
@@ -603,6 +672,32 @@ mod tests {
         metrics
             .iter()
             .find(|m| m.name == name && m.labels.get("site").map(String::as_str) == Some(site))
+    }
+
+    /// 未调度的 Pod 按调度器原因分桶；已调度的 Pending 与 Running 不进这一读。
+    #[test]
+    fn pending_pods_are_counted_by_the_scheduler_reason() {
+        let pods = json!({"items": [
+            {"metadata": {"name": "a"}, "spec": {}, "status": {
+                "phase": "Pending",
+                "conditions": [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable"}]
+            }},
+            {"metadata": {"name": "b"}, "spec": {}, "status": {
+                "phase": "Pending",
+                "conditions": [{"type": "PodScheduled", "status": "False", "reason": "Unschedulable"}]
+            }},
+            {"metadata": {"name": "c"}, "spec": {"nodeName": "node1"}, "status": {"phase": "Pending"}},
+            {"metadata": {"name": "d"}, "spec": {"nodeName": "node1"}, "status": {"phase": "Running"}},
+            {"metadata": {"name": "e"}, "spec": {}, "status": {"phase": "Pending"}}
+        ]});
+        let pending = pending_reasons(&pods);
+        assert_eq!(pending.get("Unschedulable"), Some(&2));
+        assert_eq!(
+            pending.get("Unknown"),
+            Some(&1),
+            "没有 PodScheduled 条件的未调度 Pod 记 Unknown，不并进别的原因"
+        );
+        assert_eq!(pending.len(), 2, "已调度或已运行的 Pod 不进这一读");
     }
 
     #[test]

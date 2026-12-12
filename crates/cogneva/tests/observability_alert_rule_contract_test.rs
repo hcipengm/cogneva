@@ -715,6 +715,10 @@ const PRODUCED: &[(&str, &str)] = &[
         "crates/cog-reflection/src/signal_readings.rs",
     ),
     (
+        "cogneva_pods_pending",
+        "crates/cog-reflection/src/capacity_vector.rs",
+    ),
+    (
         "cogneva_site_capacity_cpu_millicores",
         "crates/cog-reflection/src/capacity_vector.rs",
     ),
