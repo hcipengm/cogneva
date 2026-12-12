@@ -207,9 +207,14 @@ jobs:
             printf '::error::%s\n' "$body"
             exit 1
           }
-      # 二进制在这里已经建好（cargo test 建了它），编译纪律这一格在本作业里真判一次；
-      # Repo Conventions 与 Entry Scripts Lint 两格没有构建产物，按 4 记成未判。
+      # platform lane 的格要平台二进制。这里显式建一次 bin，不依赖 cargo test
+      # 是否顺手产出它；增量构建，缓存挂在同一个 job 上。Entry Scripts Lint 没有
+      # 构建产物，按 lane 跳过并点名。
+      - name: Build the platform binary for the platform-lane gates
+        run: cargo build --bin cogneva
       - name: Check the compile-discipline gate judges what it claims
+        env:
+          COGNEVA_BIN: ${{ github.workspace }}/target/debug/cogneva
         run: bash deploy/scripts/tests/compile-discipline.test.sh
       # 文件拆分普查：判据是变更轴（人答），探针是运行实体；门与它的标本
       # 都判公开树，所以住在这里而不是私有仓。
@@ -236,8 +241,10 @@ jobs:
           bash scripts/host/cogneva-host-readings.test.sh
           bash scripts/host/cogneva-readings-declared.test.sh
           bash scripts/host/cogneva-readings-roster.test.sh
-      # 与编译纪律同一条规矩：这一格要平台二进制，二进制在 test 作业里。
+      # 与编译纪律同一条规矩：这一格声明 `# lane: platform`，二进制在 test 作业里。
       - name: Check opening a round asks the batch planner
+        env:
+          COGNEVA_BIN: ${{ github.workspace }}/target/debug/cogneva
         run: bash deploy/scripts/tests/ledger-open-asks-the-planner.test.sh
   # 要真服务的检查单独成格：它们要一台 PostgreSQL 和一台 Redis，而套件那一格不需要。
   # 分开的好处是定位：红的是哪条从 job 名和那一条的注解就能看出来，不必在近千行日志里
@@ -458,31 +465,6 @@ jobs:
         run: bash deploy/scripts/tests/executor-statefulset-is-patched-not-reapplied.test.sh
       # 批次纪律那四道门各自的判据，在 CI 与本机跑同一份夹具：本机绿而 CI 红过一次
       # （或者反过来），说明判据在两边不是同一条。
-      # 这一格要平台二进制（判的是二进制里的那道门），而这一作业不编译：有构建产物的
-      # 地方是 `test` 作业。缺二进制时测试退 4（「这一格只在有构建产物的宿主上判」），
-      # 这里把它记成一条 annotation，而不是让「这台机器没编译过」顶着一条与改动无关的红。
-      - name: Check the compile-discipline gate judges what it claims
-        run: |
-          set +e
-          bash deploy/scripts/tests/compile-discipline.test.sh
-          code=$?
-          set -e
-          if [ "${code}" -eq 4 ]; then
-            echo "::warning title=compile-discipline::这一格要有平台二进制才判；本作业不编译，改在 test 作业里判"
-            exit 0
-          fi
-          exit "${code}"
-      - name: Check opening a round asks the batch planner
-        run: |
-          set +e
-          bash deploy/scripts/tests/ledger-open-asks-the-planner.test.sh
-          code=$?
-          set -e
-          if [ "${code}" -eq 4 ]; then
-            echo "::warning title=ledger-open::这一格要有平台二进制才判；本作业不编译，改在 test 作业里判"
-            exit 0
-          fi
-          exit "${code}"
       - name: Check one batch buys one compile
         run: bash deploy/scripts/tests/one-batch-one-compile.test.sh
       # 跑在共享测试库上的测试，不许把整张表数一遍。`COGNEVA_TEST_DATABASE_URL`
