@@ -55,6 +55,9 @@ const LAN_WINDOW: Duration = Duration::from_secs(2);
 
 /// 旧调用给的那一个地址；与别的地址来源并列，优先级最高。
 const JOIN_SERVER_ENV: &str = "COGNEVA_JOIN_SERVER";
+/// 显式给的那枚 token 的环境变量名。给的时候由它当发现阶梯的第一级，日志里
+/// 记的也是这个名字；两处各写一遍，改名时就只剩一处被改。
+pub const JOIN_TOKEN_ENV: &str = "COGNEVA_JOIN_TOKEN";
 
 /// 一次 TCP 可达性探测的上限。
 // cap: fixed — 与 K3s 安装脚本自己的连接超时同一量级；这里只判「这个候选答不答话」
@@ -780,7 +783,7 @@ async fn admission_token(url: &str) -> Option<Admission> {
 /// 文件不存在不是错误——那只是这一级没给；最后一级（接纳端点）也不通时，
 /// 错误信息把试过的每一级都列出来，人一眼能看出是没 token 还是 admitter 没起。
 pub async fn acquire_token(server: &str) -> Result<Admission> {
-    let explicit = std::env::var("COGNEVA_JOIN_TOKEN").ok();
+    let explicit = std::env::var(JOIN_TOKEN_ENV).ok();
     let file = std::env::var("COGNEVA_JOIN_TOKEN_FILE")
         .ok()
         .map(PathBuf::from)
@@ -795,7 +798,7 @@ pub async fn acquire_token(server: &str) -> Result<Admission> {
                 return Ok(Admission {
                     token,
                     k3s_version: None,
-                    source: "COGNEVA_JOIN_TOKEN".to_string(),
+                    source: JOIN_TOKEN_ENV.to_string(),
                 })
             }
             TokenSource::File(path) => {

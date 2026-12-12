@@ -262,6 +262,11 @@ fn owned_labels(site: &str) -> Map<String, Value> {
     let mut labels = stable_labels(site);
     labels.insert(MANAGED_BY_LABEL.into(), json!(OWNER_VALUE));
     labels.insert(OWNER_LABEL.into(), json!(OWNER_VALUE));
+    // 这个 Pod 自己把容器日志推给采集面（registry 镜像与走查边车都经 Loki），
+    // 节点上的采集器不该再采一遍：同一条日志采两遍是账单上的一笔。站点缓存的
+    // Deployment 由这里现场渲染，标签也就必须由这里盖——清单里没有第二个地方
+    // 能给它补。
+    labels.insert("cogneva.io/logs".into(), json!("self"));
     labels
 }
 
