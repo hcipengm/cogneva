@@ -95,6 +95,19 @@ data:
             target_label: pod
           - source_labels: [__meta_kubernetes_pod_label_cogneva_io_registry_site]
             target_label: site
+      # 每节点的节点级读数（node-exporter DaemonSet，hostNetwork :9100）：A6 的
+      # 磨损规则读 `node_disk_io_time_seconds_total`，这个面此前没有任何生产者。
+      # 按节点发现（role: node），地址取节点 InternalIP:9100；同站走 LAN、跨站走
+      # 隧道，与 pod 读数同一套站点事实。
+      - job_name: node-exporter
+        kubernetes_sd_configs:
+          - role: node
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_node_address_InternalIP]
+            target_label: __address__
+            replacement: ${1}:9100
+          - source_labels: [__meta_kubernetes_node_name]
+            target_label: node
       # 每个节点的镜像库走查（claim-store，DaemonSet）：它把本节点的 containerd /
       # podman / buildah 目录量成 `cogneva_image_store_bytes{store,node,part}`，也是
       # 构建缓存（A5）的读出面。按 Pod 发现而不写静态地址：节点增减就是发现面的
@@ -465,6 +478,38 @@ data:
             annotations:
               summary: "PVC {{ $labels.persistentvolumeclaim }} has declared size ahead of or without a granted reading"
               description: "PVC {{ $labels.persistentvolumeclaim }} 声明已抬但存储 1h 未授予，或 granted 读数缺失（声明={{ $value }} 字节）；读数 cogneva_volume_capacity_bytes{state=\"declared\"} vs {state=\"granted\"}，界 fixed=granted（差=0）；granted 缺失表示容量未被读到，不是差为零"
+
+          # A6：本机 NVMe 在 5 分钟窗口里 util 超过 50% 的占比（与 operator 清单
+          # 15-prometheusrule-host-readings 同一条规则；静态 Prometheus 只读这一份）。
+          # 只读 `node_disk_io_time_seconds_total`：`*_time_seconds_total` 在多队列下
+          # 累加的是请求在飞时间；`io_time` 是唯一被时钟界住的写法。`> bool 0.5`
+          # 不能省：过滤比较会把 0 的采样丢光，avg_over_time 就只平均剩下的 1。
+          - record: cogneva_host_nvme_util_over_50_fraction_5m
+            expr: |
+              avg by (node, device) (
+                avg_over_time(
+                  (rate(node_disk_io_time_seconds_total{device=~"nvme.+"}[1m]) > bool 0.5)[5m:1m]
+                )
+              )
+              and on (node, device)
+              (
+                count_over_time(node_disk_io_time_seconds_total{device=~"nvme.+"}[10m])
+                > count_over_time(node_disk_io_time_seconds_total{device=~"nvme.+"}[5m])
+              )
+          # A6 的界是规格里的固定比例：任一 5 分钟窗口里超过 50% 的占比不得超过 20%。
+          # `for: 5m` 要求连续两个窗口都越界；占比高说明写载荷还在本机（构建缓存、
+          # 镜像层、备份），先挪走写载荷，不要用这条判换盘。
+          - alert: CognevaHostNvmeUtilOverBudget
+            expr: max by (node, device) (cogneva_host_nvme_util_over_50_fraction_5m) > 0.2
+            for: 5m
+            labels:
+              cogneva_io_managed: "true"
+              cogneva_io_face: "资源管理"
+              severity: warning
+            annotations:
+              summary: "NVMe {{ $labels.device }} 的 5 分钟 util>50% 占比是 {{ $value | humanizePercentage }}，超过 20%"
+              description: "读数 cogneva_host_nvme_util_over_50_fraction_5m 是 node_disk_io_time_seconds_total 的 1 分钟 rate 在 5 分钟窗口内超过 0.5 的采样占比；界 20% 来自 specs/multi-site-deployment.md A6。占比高说明写载荷还在本机（构建缓存/镜像层/备份），先挪走写载荷；盘寿命看 cogneva_host_nvme_wear_headroom_pct 那一族。"
+
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
