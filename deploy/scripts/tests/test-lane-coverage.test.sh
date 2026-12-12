@@ -12,6 +12,7 @@ executor() {
         local) printf 'host check-before-push' ;;
         ci) printf 'GitHub Actions test/live/entry-scripts services.postgres' ;;
         self-hosted) printf 'pending-executor (not green)' ;;
+        platform) printf 'GitHub Actions test (platform binary)' ;;
         *) printf 'unknown' ;;
     esac
 }
@@ -45,6 +46,10 @@ while IFS= read -r t; do
                 esac
             done
             [ -z "$bad" ] || { echo "FAIL $t: ci deps=$deps (unknown '$bad')" >&2; fail=1; }
+            ;;
+        platform)
+            [ "$deps" = binary ] \
+                || { echo "FAIL $t: platform deps=$deps (only binary)" >&2; fail=1; }
             ;;
         self-hosted)
             grep -q '^# lane-status: pending-executor' "$t" \
