@@ -230,12 +230,9 @@ mod tests {
             assert!(text.contains(&port.to_string()), "arg port {port} missing");
         }
         assert_eq!(container["ports"][0]["containerPort"], S3_PORT);
-        assert_eq!(
-            container["readinessProbe"]["exec"]["command"][2]
-                .as_str()
-                .unwrap()
-                .contains(&format!("127.0.0.1:{S3_PORT}")),
-            true
-        );
+        assert!(container["readinessProbe"]["exec"]["command"][2]
+            .as_str()
+            .unwrap()
+            .contains(&format!("127.0.0.1:{S3_PORT}")));
     }
 }
