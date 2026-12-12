@@ -13,6 +13,9 @@ set -uo pipefail
 # 带进来的绝对 `GIT_DIR` / `GIT_WORK_TREE` / `GIT_INDEX_FILE` 会让每一次调用写进**调用方**
 # 的仓。一次清干净，文件作用域，后面的用例都覆盖。
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR COGNEVA_COMMIT_INDEX
+# 这一格只判临时 markdown 台账/临时 git 仓：把可能指向真任务图的地址也摘掉，
+# 免得在导出过 COGNEVA_DATABASE_URL 的开发机上读到或写到真库。
+unset COGNEVA_DATABASE_URL COGNEVA_TEST_DATABASE_URL COGNEVA_TODO_SOURCE COGNEVA_TODO_TASK_GRAPH
 root=$(git rev-parse --show-toplevel)
 gate="$root/deploy/scripts/check-compile-discipline.sh"
 bin="${COGNEVA_BIN:-$root/target/debug/cogneva}"
