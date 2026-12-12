@@ -263,10 +263,11 @@ else:
         if ("Service", name) not in declared:
             problems.append(f"Service/{name}: 活对象带 patroni 选择器，但源里没有它（孤儿对象会被一次 apply 删掉名字）")
 
+compared = len(live_set) if mode == "rendered" else len(declared)
 if problems:
-    print(f"verify-patroni-adopted-shape: {len(problems)} 处与现场不一致：", file=sys.stderr)
+    print(f"verify-patroni-adopted-shape: {len(problems)} 处与现场不一致（比了 {compared} 个对象）：", file=sys.stderr)
     for problem in problems:
         print(f"  {problem}", file=sys.stderr)
     sys.exit(1)
-print(f"verify-patroni-adopted-shape: {len(declared)} 个对象与现场逐字段相等（clusterIP 等 server-assigned 字段与 resources.* 这类回路拥有的字段除外）")
+print(f"verify-patroni-adopted-shape: {compared} 个对象与现场逐字段相等（clusterIP 等 server-assigned 字段与 resources.* 这类回路拥有的字段除外）")
 PY
