@@ -16,6 +16,7 @@
 #   - 动词从 list 变 get  → 集合级读取被拒（按名读的规则替代不了它）
 #
 # 夹具的形状是「真的两份清单各剪一刀」，每剪一刀必须红；最后在真树上跑一遍。
+# red-case: 某条投递路径的 ClusterRole 少授一种工作负载的 list / 动词从 list 变 get → 红
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -26,6 +26,7 @@
 #   4. a machine whose stable is behind is refused — but the same machine under
 #      GITHUB_ACTIONS is not. Case 4 is the one that goes red if the CI half is
 #      ever folded back in, and it needs no network and no real rustup.
+# red-case: rust-toolchain.toml 的 channel 与 CI 不一致 / workflow 里钉死版本 → 红
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
