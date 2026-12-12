@@ -13,7 +13,7 @@
 #   没有集群的 --check 按这几行重算，与 topology-nodes 同属这份产物。
 # capacity-cpu-milli: 92000
 # capacity-memory-bytes: 179166302208
-# capacity-slots: 66
+# capacity-slots: 60
 # ↑ 容量律的输入：全集群 allocatable 的 CPU/内存与本渲染集的最坏同时共存容器数。
 #   默认 request=limit=均等一份；没有集群的 --check 按这几行重算。
 # capacity-storage-bytes: 2477916286468
@@ -22,20 +22,20 @@
 #   存储额度和单卷上限按它算，没有集群的 --check 按这两行重算。
 resourceGovernance:
   quota:
-    requestsCpu: "70"
-    requestsMemory: 127Gi
-    limitsCpu: "70"
-    limitsMemory: 127Gi
-    pods: "46"
+    requestsCpu: "73"
+    requestsMemory: 131Gi
+    limitsCpu: "73"
+    limitsMemory: 131Gi
+    pods: "44"
     requestsStorage: 2308Gi
   runtimeSum:
     limitsCpu: "0"
     limitsMemory: 0Gi
   limitRange:
-    defaultCpu: "1393m"
-    defaultMemory: 2588Mi
-    defaultRequestCpu: "1393m"
-    defaultRequestMemory: 2588Mi
+    defaultCpu: "1533m"
+    defaultMemory: 2847Mi
+    defaultRequestCpu: "1533m"
+    defaultRequestMemory: 2847Mi
     maxCpu: "2"
     maxMemory: 3Gi
     pvcMaxStorage: 935Gi
