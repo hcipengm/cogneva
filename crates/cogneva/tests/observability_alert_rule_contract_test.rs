@@ -723,7 +723,15 @@ const PRODUCED: &[(&str, &str)] = &[
         "crates/cog-reflection/src/capacity_vector.rs",
     ),
     (
+        "cogneva_site_allocated_cpu_millicores",
+        "crates/cog-reflection/src/capacity_vector.rs",
+    ),
+    (
         "cogneva_site_capacity_memory_bytes",
+        "crates/cog-reflection/src/capacity_vector.rs",
+    ),
+    (
+        "cogneva_site_allocated_memory_bytes",
         "crates/cog-reflection/src/capacity_vector.rs",
     ),
     (
