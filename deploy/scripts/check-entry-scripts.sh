@@ -24,7 +24,7 @@
 #
 # 还有一层是按 `# lane:` 选格：这一格由哪台执行器判，格自己声明。CI 与沙箱没有
 # 集群，默认只跑 `local` + `ci`；`self-hosted` 格（要真集群/root）在平台宿主上
-# 判（node1 的 timer），不在这里冒充。用 `COGNEVA_ENTRY_LANES=local,self-hosted`
+# 判（平台宿主的 timer），不在这里冒充。用 `COGNEVA_ENTRY_LANES=local,self-hosted`
 # 换执行器。没有 `# lane:` 头的格不在 lane 分区内（lane 覆盖门只扫两处测试目录，
 # `scripts/eval/` 不在其中）：照跑，并在收尾点名，不静默少判。
 #
