@@ -84,6 +84,15 @@ const IGNORE_MARKER: &str = concat!("#[ig", "nore");
 /// made, which is the failure the test below exists to catch.
 const UNNAMED: &[(&str, &str)] = &[
     (
+        "crates/cog-storage/tests/outbox_relay_is_idempotent.rs",
+        "The P2 replay probe needs a throwaway PostgreSQL because it writes a
+         task_defined projection and its event in one transaction. The node that
+         wrote the probe has no database credential by design, and the CI service
+         containers do not carry this database. Run it manually on a host with
+         COGNEVA_TEST_DATABASE_URL; the local outbox and cursor tests run without
+         a database in the normal suite.",
+    ),
+    (
         "crates/cog-storage/src/db_surface.rs",
         "这条用例要连一个真库并把库面的读数逐项对一遍；它跑在 live 那一档，\n         \
          而那一档的步骤是按**测试目标**点名的，单元测试没有自己的目标，\n         \

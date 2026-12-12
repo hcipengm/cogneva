@@ -602,6 +602,63 @@ pub(crate) async fn save_definition(
     Ok(next_rev)
 }
 
+/// Apply a definition envelope that was written while the node was offline.
+///
+/// This is the relay's half of the outbox. It cannot call
+/// [`save_definition`]: that function allocates the next revision and its own
+/// event id, while the outbox already carries the exact envelope the node
+/// observed. The projection and the event still belong to one transaction, so a
+/// crash cannot leave `task_defined` without its `cogneva_event` row.
+pub(crate) async fn apply_definition_envelope(
+    conn: &mut PgConnection,
+    fields: &cog_core::EnvelopeFields,
+) -> Result<(), SFError> {
+    if fields.kind != "task_defined" {
+        return Err(SFError::Validation(format!(
+            "relay expected task_defined, got {}",
+            fields.kind
+        )));
+    }
+    let fact: cog_core::types::task::TaskDefinedFact = serde_json::from_str(&fields.attributes)?;
+    let workspace = fields
+        .workspace
+        .as_deref()
+        .filter(|workspace| !workspace.trim().is_empty())
+        .ok_or_else(|| {
+            SFError::Validation("a relayed task_defined needs its workspace".to_string())
+        })?;
+    if fact.rev <= 0 {
+        return Err(SFError::Validation(format!(
+            "task_defined for {} has revision {}; only positive revisions are facts",
+            fact.task.id, fact.rev
+        )));
+    }
+    if fields.task_id.as_deref() != Some(fact.task.id.as_str()) {
+        return Err(SFError::Validation(format!(
+            "task_defined envelope names {:?}, payload names {}",
+            fields.task_id, fact.task.id
+        )));
+    }
+
+    // The outbox may have been replayed after a crash between the database
+    // commit and the cursor write. The workspace lock serialises two relays;
+    // the presence check then makes the projection insert idempotent, while
+    // `append_on` still repairs an event that is missing for an existing row.
+    lock_workspace(conn, workspace).await?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM task_defined WHERE task_id = $1 AND rev = $2)",
+    )
+    .bind(&fact.task.id)
+    .bind(fact.rev)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|e| SFError::Database(e.to_string()))?;
+    if !exists {
+        insert_definition_row(conn, &fact.task, workspace, fact.rev, fields.at).await?;
+    }
+    super::event_log::append_on(conn, fields).await
+}
+
 /// 把一版定义写进 `task_defined`。写入口与重建都走它——两处各写一份绑定顺序，
 /// 重建出来的行就会与写进去的那一行差一格，而差的那一格不会自己红。
 pub(crate) async fn insert_definition_row(

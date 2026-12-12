@@ -18,7 +18,7 @@ use crate::contract::STORAGE_PRESSURE_KIND;
 /// 此前 `causation_id`/`batch_id` 走 `append_caused` 的旁路参数、`attempt`/
 /// `payload_version` 走库默认——于是「这一条的信封是什么」要看两处代码加一条 DDL
 /// 才答得全。现在一处：构造器填，写口只落。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EnvelopeFields {
     pub event_id: String,
     /// 这条事实被写下的时刻；载荷里的观测时刻是另一件事，不在这里。
