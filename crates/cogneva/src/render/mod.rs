@@ -143,6 +143,8 @@ const WRITER_REGISTRY_IMAGE: &str = "registry:2";
 // cap: fixed — the writer registry NodePort every node's registries.yaml names (A40).
 const WRITER_REGISTRY_NODE_PORT: u16 = 30500;
 const REGISTRY_ROOT: &str = cog_core::paths::REGISTRY_ROOT;
+// cap: fixed — the registry:2 image's own config path; the GC subcommand reads it.
+const REGISTRY_CONFIG_PATH: &str = "/etc/docker/registry/config.yml";
 
 /// Deliberately small profile enum: the shape differences are exactly these
 /// three, and which one applies is a reading of the environment
@@ -604,36 +606,79 @@ fn security_gateway_hpa(inputs: &Inputs) -> Value {
     )
 }
 
+/// The writer's labels. In a multi-site delivery the writer must be separable
+/// from the per-site caches that share `component=cluster-registry`: the cache
+/// objects are added by the site controller, so a writer Service that selects
+/// only name+component would route `localhost:30500` across the caches too.
+fn registry_labels(inputs: &Inputs) -> Value {
+    let mut labels = labels("cogneva", COMPONENT_REGISTRY);
+    if inputs.profile == Profile::Multi {
+        if let Value::Object(ref mut object) = labels {
+            object.insert("cogneva.io/registry-site".into(), json!(SITE_SERVER));
+            object.insert("cogneva.io/registry-role".into(), json!("writer"));
+        }
+    }
+    labels
+}
+
 /// The writer registry: the store every site cache pulls through, plus its
 /// walker sidecar (the registry image writes the store; only the walker, which
 /// runs the platform's own binary, can measure the claim it is mounted on).
 fn registry_writer(inputs: &Inputs) -> Vec<Value> {
     let ns = &inputs.namespace;
     let claim = format!("{REGISTRY}-pvc");
+    let object_labels = registry_labels(inputs);
+    let gc_script = format!(
+        "set -eu\n\
+         if [ ! -d \"{root}/docker/registry/v2/repositories\" ]; then\n\
+           echo \"registry storage has no repositories directory yet; nothing to collect\"\n\
+           exit 0\n\
+         fi\n\
+         exec registry garbage-collect -m {config}",
+        root = REGISTRY_ROOT,
+        config = REGISTRY_CONFIG_PATH,
+    );
     let pvc = json!({
         "apiVersion": "v1",
         "kind": "PersistentVolumeClaim",
-        "metadata": {"name": claim, "namespace": ns, "labels": labels(REGISTRY, COMPONENT_REGISTRY)},
+        "metadata": {
+            "name": claim,
+            "namespace": ns,
+            "labels": object_labels.clone(),
+            "annotations": {"helm.sh/resource-policy": "keep"}
+        },
         "spec": {
             "accessModes": ["ReadWriteOnce"],
             "resources": {"requests": {"storage": STATEFUL_VOLUME}}
         }
     });
-    let deployment = json!({
+    let mut deployment = json!({
         "apiVersion": "apps/v1",
         "kind": "Deployment",
-        "metadata": {"name": REGISTRY, "namespace": ns, "labels": labels(REGISTRY, COMPONENT_REGISTRY)},
+        "metadata": {"name": REGISTRY, "namespace": ns, "labels": object_labels.clone()},
         "spec": {
             "replicas": 1,
-            "selector": {"matchLabels": labels(REGISTRY, COMPONENT_REGISTRY)},
+            "strategy": {"type": "Recreate"},
+            "selector": {"matchLabels": object_labels.clone()},
             "template": {
-                "metadata": {"labels": labels(REGISTRY, COMPONENT_REGISTRY)},
+                "metadata": {"labels": object_labels.clone()},
                 "spec": {
+                    "initContainers": [{
+                        "name": "registry-gc",
+                        "image": WRITER_REGISTRY_IMAGE,
+                        "imagePullPolicy": "IfNotPresent",
+                        "command": ["/bin/sh", "-c", gc_script],
+                        "volumeMounts": [{"name": "data", "mountPath": REGISTRY_ROOT}]
+                    }],
                     "containers": [
                         {
                             "name": "registry",
                             "image": WRITER_REGISTRY_IMAGE,
                             "imagePullPolicy": "IfNotPresent",
+                            "env": [
+                                {"name": "REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY", "value": REGISTRY_ROOT},
+                                {"name": "REGISTRY_STORAGE_DELETE_ENABLED", "value": "true"}
+                            ],
                             "ports": [{"name": "registry", "containerPort": 5000}],
                             "readinessProbe": {"httpGet": {"path": "/v2/", "port": "registry"}, "periodSeconds": 10, "timeoutSeconds": 5, "failureThreshold": 6},
                             "volumeMounts": [{"name": "data", "mountPath": REGISTRY_ROOT}]
@@ -657,13 +702,18 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
             }
         }
     });
+    if inputs.profile == Profile::Multi {
+        deployment["spec"]["template"]["spec"]["nodeSelector"] =
+            json!({PLACEMENT_LABEL: SITE_SERVER});
+    }
     let service = json!({
         "apiVersion": "v1",
         "kind": "Service",
-        "metadata": {"name": REGISTRY, "namespace": ns, "labels": labels(REGISTRY, COMPONENT_REGISTRY)},
+        "metadata": {"name": REGISTRY, "namespace": ns, "labels": object_labels.clone()},
         "spec": {
             "type": "NodePort",
-            "selector": labels(REGISTRY, COMPONENT_REGISTRY),
+            "publishNotReadyAddresses": true,
+            "selector": object_labels,
             "ports": [
                 {"name": "registry", "port": 5000, "targetPort": "registry", "nodePort": WRITER_REGISTRY_NODE_PORT},
                 {"name": "metrics", "port": 9100, "targetPort": "http"}
@@ -1056,6 +1106,91 @@ mod tests {
             .unwrap()
             .iter()
             .any(|p| p["nodePort"].as_u64() == Some(WRITER_REGISTRY_NODE_PORT as u64)));
+    }
+
+    #[test]
+    fn the_writer_registry_keeps_the_server_placement_and_gc_shape() {
+        let docs = render(&inputs(Profile::Multi, 3)).expect("render");
+        let deployment = docs
+            .iter()
+            .find(|d| d["kind"] == "Deployment" && d["metadata"]["name"] == REGISTRY)
+            .expect("no registry deployment");
+        assert_eq!(
+            deployment["metadata"]["labels"]["app.kubernetes.io/name"],
+            "cogneva"
+        );
+        assert_eq!(deployment["spec"]["strategy"]["type"], "Recreate");
+        let pod = &deployment["spec"]["template"]["spec"];
+        assert_eq!(pod["nodeSelector"][PLACEMENT_LABEL], SITE_SERVER);
+        assert_eq!(pod["initContainers"][0]["name"], "registry-gc");
+        assert_eq!(pod["initContainers"][0]["volumeMounts"][0]["name"], "data");
+
+        let registry = pod["containers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|container| container["name"] == "registry")
+            .expect("no registry container");
+        let env = registry["env"].as_array().unwrap();
+        assert!(env.iter().any(|row| {
+            row["name"] == "REGISTRY_STORAGE_DELETE_ENABLED" && row["value"] == "true"
+        }));
+        assert!(env.iter().any(|row| {
+            row["name"] == "REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY"
+                && row["value"] == REGISTRY_ROOT
+        }));
+
+        let pvc = docs
+            .iter()
+            .find(|d| {
+                d["kind"] == "PersistentVolumeClaim"
+                    && d["metadata"]["name"] == "cogneva-registry-pvc"
+            })
+            .expect("no registry claim");
+        assert_eq!(
+            pvc["metadata"]["annotations"]["helm.sh/resource-policy"],
+            "keep"
+        );
+
+        let service = docs
+            .iter()
+            .find(|d| d["kind"] == "Service" && d["metadata"]["name"] == REGISTRY)
+            .expect("no registry service");
+        assert_eq!(service["spec"]["publishNotReadyAddresses"], true);
+        assert_eq!(
+            service["spec"]["selector"]["app.kubernetes.io/name"],
+            "cogneva"
+        );
+        assert_eq!(
+            service["spec"]["selector"]["cogneva.io/registry-site"],
+            SITE_SERVER
+        );
+        assert_eq!(
+            service["spec"]["selector"]["cogneva.io/registry-role"],
+            "writer"
+        );
+    }
+
+    #[test]
+    fn the_single_profile_writer_does_not_invent_a_site_role() {
+        let docs = render(&inputs(Profile::Single, 1)).expect("render");
+        let deployment = docs
+            .iter()
+            .find(|d| d["kind"] == "Deployment" && d["metadata"]["name"] == REGISTRY)
+            .expect("no registry deployment");
+        assert!(deployment["spec"]["template"]["spec"]
+            .get("nodeSelector")
+            .is_none());
+        let service = docs
+            .iter()
+            .find(|d| d["kind"] == "Service" && d["metadata"]["name"] == REGISTRY)
+            .expect("no registry service");
+        assert!(service["spec"]["selector"]
+            .get("cogneva.io/registry-site")
+            .is_none());
+        assert!(service["spec"]["selector"]
+            .get("cogneva.io/registry-role")
+            .is_none());
     }
 
     /// The delivery stream is the same objects as [`render`], one document
