@@ -1118,6 +1118,15 @@ fn write_registry_mirror(host: &str, endpoint: &str) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
+    if merged == existing {
+        info!(
+            host,
+            endpoint,
+            path = %path.display(),
+            "registries.yaml 已是本站缓存，未改写"
+        );
+        return;
+    }
     match std::fs::write(&path, merged) {
         Ok(()) => info!(host, endpoint, path = %path.display(), "registries.yaml 已指向本站缓存"),
         Err(error) => {
