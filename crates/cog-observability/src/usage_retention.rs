@@ -241,9 +241,10 @@ impl UsageRetention {
     /// what a day costs. The volume's declared share then buys a number of
     /// days; when any input is missing the deployment's seed stands.
     fn keep_for(&self, oldest_age_secs: i64, bytes: Option<u64>) -> (Duration, bool) {
+        // 每拍重新问一次声明量（见 cog_core::retention::database_volume_for_beat）。
         let (days, derived) = keep_days_against_volume(
             self.keep.as_secs() as i64 / 86_400,
-            self.volume_bytes,
+            cog_core::retention::database_volume_for_beat(self.volume_bytes),
             oldest_age_secs,
             bytes,
         );
