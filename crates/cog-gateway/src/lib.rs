@@ -2059,6 +2059,15 @@ pub const OBSERVABLES_REGISTERED_METRIC: &str = "cogneva_observables_registered"
 /// be read harder than one that can.
 const BACKEND_READ_CONCURRENCY: usize = cog_core::METRIC_BATCH_READ_CONCURRENCY;
 
+/// How long one observable may hold a scrape before the page moves on.
+///
+/// The observables are independent readers; a single reader that hangs (a
+/// query behind a stuck pool, a walk over an unavailable volume) must not take
+/// the whole exposition with it. The scrape's own timeout is 10 s, so this
+/// bound leaves room for the other readers while still returning a page.
+// cap: fixed — one observable may not hold the whole scrape past this bound.
+const OBSERVABLE_COLLECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// A label value with the three characters the text format reserves escaped.
 ///
 /// The values are series names, which are declared in this crate's own registry
@@ -2329,13 +2338,23 @@ async fn collect_observables_isolated(
                         .map(|spec| spec.name)
                         .collect();
                     let one = std::slice::from_ref(&observable);
-                    match std::panic::AssertUnwindSafe(cog_core::collect_metrics_for_dimensions(
-                        one, dimensions,
+                    match std::panic::AssertUnwindSafe(tokio::time::timeout(
+                        OBSERVABLE_COLLECT_TIMEOUT,
+                        cog_core::collect_metrics_for_dimensions(one, dimensions),
                     ))
                     .catch_unwind()
                     .await
                     {
-                        Ok(metrics) => metrics,
+                        Ok(Ok(metrics)) => metrics,
+                        Ok(Err(_elapsed)) => {
+                            tracing::warn!(
+                                index,
+                                declared = ?declared,
+                                timeout_secs = OBSERVABLE_COLLECT_TIMEOUT.as_secs(),
+                                "observable timed out while collecting metrics; serving the rest of the page"
+                            );
+                            Vec::new()
+                        }
                         Err(payload) => {
                             tracing::warn!(
                                 index,
@@ -4902,6 +4921,67 @@ mod metrics_exposition_tests {
             names,
             vec!["survivor"],
             "panic 掉的那个只该带走自己，其余的读数必须还在: {names:?}"
+        );
+    }
+
+    /// 一个 observable 卡住，不能把整页读数一起带走。
+    ///
+    /// 每个 observable 都是独立读者；其中一个卡在查询或卷走查里时，没有
+    /// per-observable 边界的 `buffered` 会把整次抓取拖到外层 30 s 期限，最后
+    /// 只回 408/0 字节。这里让一个替身永远 pending、另一个正常返回，断言正常
+    /// 读数仍在页面上，且卡住的那个只影响自己。
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_observable_leaves_the_other_readings_on_the_page() {
+        use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
+
+        struct Stub {
+            name: &'static str,
+            hangs: bool,
+        }
+
+        #[async_trait::async_trait]
+        impl Observable for Stub {
+            async fn collect_metrics(
+                &self,
+                _dimension: &str,
+            ) -> cog_core::SFResult<Vec<RawMetric>> {
+                if self.hangs {
+                    std::future::pending::<()>().await;
+                    unreachable!("pending never resolves");
+                }
+                Ok(vec![RawMetric::new(self.name, 1.0)])
+            }
+
+            async fn collect_trace(
+                &self,
+                _task_id: &str,
+            ) -> cog_core::SFResult<Vec<TraceFragment>> {
+                Ok(Vec::new())
+            }
+
+            fn available_dimensions(&self) -> Vec<DimensionSpec> {
+                Vec::new()
+            }
+        }
+
+        let observables: Vec<Arc<dyn Observable>> = vec![
+            Arc::new(Stub {
+                name: "hung",
+                hangs: true,
+            }),
+            Arc::new(Stub {
+                name: "survivor",
+                hangs: false,
+            }),
+        ];
+
+        let metrics = collect_observables_isolated(&observables, &[]).await;
+        let names: Vec<&str> = metrics.iter().map(|m| m.name.as_str()).collect();
+
+        assert_eq!(
+            names,
+            vec!["survivor"],
+            "卡住的那个只该带走自己，其余的读数必须还在: {names:?}"
         );
     }
 
