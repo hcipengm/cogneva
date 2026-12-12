@@ -11,7 +11,8 @@
 #   1 台账已提交、工作树干净      没有提交的改动不会被推上去，先拦
 #   2 重钉                        批次由这一轮钉住的那版台账定，台账变了要重钉
 #   3 批门                        这一批的每一行要么做完，要么按两条理由点名
-#   4 推前门                      在**要推的那棵树上**判，绿了才允许推
+#   4 落地证据                    这个 rev 的 CI 结论与 self-hosted 最近一拍；缺席记未判，停在
+#                                 这里（本机不再整跑——权威在 CI）
 #   5 双推                        每个远端推到同一个哈希，比对后印出来
 #   6 补记双推                    把 5 的两个哈希写回台账，再推一次台账
 #   7 关轮                        全部做完才能关
@@ -70,8 +71,8 @@ add_step rebound "重钉（这一轮钉住现在这版台账）" \
     "python3 ${here}/round.py rebound"
 add_step gate "批门（这一批做完了没有）" \
     "python3 ${here}/batch-gate.py --root ${root} --base origin/main"
-add_step prepush "推前门（推之前判这一棵树）" \
-    "bash ${root}/deploy/scripts/check-before-push.sh"
+add_step evidence "落地证据（CI 结论 + self-hosted 最近一拍）" \
+    "bash ${root}/scripts/hooks/verify-landing-evidence.sh \"$(git rev-parse HEAD)\""
 add_step push "双推（每个远端同一个哈希）" \
     "push_every_remote"
 add_step ledger "补记双推（把两个哈希写回台账并推台账）" \
@@ -83,7 +84,7 @@ add_step close "关轮（全部做完才关）" \
 # 前提。放进表里会让「停在 0」与「停在 1」看起来是同一种失败。
 dirty="$(git status --porcelain 2>/dev/null || true)"
 if [ -n "${dirty}" ]; then
-    say "先停：工作树不干净。没提交的改动不会被推上去，而推前门判的是要推的那棵树。"
+    say "先停：工作树不干净。没提交的改动不会被推上去，而落地证据判的是要推的那个 rev。"
     printf '%s\n' "${dirty}" | sed 's/^/land-batch:   /'
     exit 1
 fi
@@ -94,7 +95,7 @@ ahead="$(git rev-list --count origin/main..HEAD 2>/dev/null || printf '0')"
 behind="$(git rev-list --count HEAD..origin/main 2>/dev/null || printf '0')"
 if [ "${behind}" -gt 0 ]; then
     say "先停：本地比 origin/main 落后 ${behind} 个提交。先把它接上，再跑这一批——"
-    say "推前门判的是树，落后的树不是要推的那一棵。"
+    say "落地证据判的是 rev，落后的树不是要推的那一个。"
     exit 1
 fi
 if [ "${ahead}" -eq 0 ]; then

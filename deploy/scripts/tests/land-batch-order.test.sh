@@ -6,7 +6,7 @@
 # 判据三条：
 #   1. 全绿时六步按序各跑一次，日志的顺序就是表里的顺序；
 #   2. 某一步红时，它之前的那几步跑过、之后的没跑，退出码就是那一步的序号——
-#      读退出码的人分得出停在批门（2）还是停在推前门（3）；
+#      读退出码的人分得出停在批门（2）还是停在落地证据（3）；
 #   3. 停下的那句话点名下一步是哪一步，接手的人不必回头读脚本。
 #
 # 每一步跑什么由 `COGNEVA_LAND_BIN` 换成夹具里的可执行文件，所以这里判的是顺序
@@ -46,7 +46,7 @@ make_bin() { # <目录> <要红的步序号>
     local dir="$1" red="${2:-}"
     mkdir -p "${dir}"
     local pair
-    for pair in 1-rebound 2-gate 3-prepush 4-push 5-ledger 6-close; do
+    for pair in 1-rebound 2-gate 3-evidence 4-push 5-ledger 6-close; do
         local n="${pair%%-*}"
         local body="printf '%s\\n' '${pair}' >>\"\${LAND_LOG:?}\""
         if [ "${n}" = "${red}" ]; then
@@ -72,7 +72,7 @@ make_bin "${all}" ""
 run_land "${all}" "${all_log}" || fail "全绿的一批被判成没落地：$(cat "${all_log}.out")"
 want='1-rebound
 2-gate
-3-prepush
+3-evidence
 4-push
 5-ledger
 6-close'
