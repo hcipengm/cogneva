@@ -80,8 +80,36 @@ def test_of(gate: str) -> pathlib.Path:
                 except OSError:
                     continue
         return tests / f"{stem.removeprefix('check-')}.test.sh"
-    # scripts/host/foo.sh -> scripts/host/foo.test.sh
-    return (ROOT / path).with_suffix(".test.sh")
+    # scripts/host/foo.sh -> scripts/host/foo.test.sh；没有同名测试时按引用找
+    # （测试常常住在 deploy/scripts/tests 下，按路径点名这道门）。
+    sibling = (ROOT / path).with_suffix(".test.sh")
+    if sibling.is_file():
+        return sibling
+    # 先认同名测试（门在 scripts/、测试住在 deploy/scripts/tests/ 的同名文件），
+    # 再按引用找——按引用找时也要取**独占**这一道门的那个，不是先撞上的那个。
+    for directory in (
+        ROOT / "deploy/scripts/tests",
+        ROOT / ".github/scripts/tests",
+        ROOT / "scripts",
+    ):
+        exact = directory / f"{path.stem}.test.sh"
+        if exact.is_file():
+            return exact
+    for directory in (
+        ROOT / "deploy/scripts/tests",
+        ROOT / ".github/scripts/tests",
+        ROOT / "scripts",
+    ):
+        if not directory.is_dir():
+            continue
+        for candidate in sorted(directory.rglob("*.test.sh")):
+            try:
+                text = candidate.read_text(errors="replace")
+            except OSError:
+                continue
+            if gate in text or path.name in text:
+                return candidate
+    return sibling
 
 
 def baseline_pairs() -> set[tuple[str, str]]:
