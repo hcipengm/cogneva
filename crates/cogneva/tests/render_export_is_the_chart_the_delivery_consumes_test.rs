@@ -13,6 +13,8 @@ use serde::Deserialize;
 use serde_yaml::Value;
 use std::process::Command;
 
+use crate::common::root::repo_root;
+
 fn export(ready_servers: &str) -> (tempfile::TempDir, std::process::Output) {
     let dir = tempfile::tempdir().expect("a temporary chart directory");
     let output = Command::new(env!("CARGO_BIN_EXE_cogneva"))
@@ -139,6 +141,23 @@ fn the_exported_chart_follows_the_reading_and_carries_no_secret() {
     );
 }
 
+/// One server is a measured cluster, not the same state as a failed reading.
+/// The delivery must render one member rather than round the reading up or
+/// treat it like zero.
+#[test]
+fn one_ready_server_renders_a_one_member_chart() {
+    let (dir, output) = export("1");
+    assert!(
+        output.status.success(),
+        "the ready=1 export failed; stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let one = documents(&chart_manifest(dir.path()));
+    assert_eq!(replicas(&one, "nats-cluster"), 1);
+    assert_eq!(replicas(&one, "qdrant-cluster"), 1);
+}
+
 /// The shell count is the only reader of the node list; the binary's number has
 /// to be that same value, not a second parse. One JSON in, one count out, and
 /// the chart's replicas follow it.
@@ -157,9 +176,7 @@ fn the_chart_renders_the_number_the_shell_script_read_off_the_nodes() {
 ]}"#,
     )
     .expect("write the node-list fixture");
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join("deploy/scripts/ready-servers.sh");
+    let script = repo_root().join("deploy/scripts/ready-servers.sh");
     let measured = Command::new("bash")
         .arg(&script)
         .arg("--from-file")
