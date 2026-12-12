@@ -13,6 +13,7 @@ executor() {
         ci) printf 'GitHub Actions test/live/entry-scripts services.postgres' ;;
         self-hosted) printf 'pending-executor (not green)' ;;
         platform) printf 'GitHub Actions test (platform binary)' ;;
+        web) printf 'GitHub Actions web job (after npm ci)' ;;
         *) printf 'unknown' ;;
     esac
 }
@@ -52,6 +53,13 @@ while IFS= read -r t; do
         platform)
             [ "$deps" = binary ] \
                 || { echo "FAIL $t: platform deps=$deps (only binary)" >&2; fail=1; }
+            ;;
+        web)
+            # web lane 只在装过 npm 依赖的 web 作业里判：tsc 从 web/node_modules 取，
+            # node 由托管 runner 自带。词表统一写成 node,tsc，只用到其中一个的门也带齐，
+            # 免得同一执行器有两套依赖写法。
+            [ "$deps" = "node,tsc" ] \
+                || { echo "FAIL $t: web deps=$deps (only node,tsc)" >&2; fail=1; }
             ;;
         self-hosted)
             grep -q '^# lane-status: pending-executor' "$t" \
