@@ -15,6 +15,7 @@
 #   - values 的 tag 留空              → 绿（chart 里 default 到 appVersion）
 #   - 一个本平台工作负载都没有        → 判不了（退出码 2），不是全过
 # 最后在真树上跑一遍。
+# red-case: 某个工作负载没有版本标签 / 标签停在上一版 / values 的 tag 与声明版本不同 → 红
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
