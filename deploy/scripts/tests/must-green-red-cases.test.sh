@@ -46,7 +46,7 @@ mk_tree "${tree}"
 out="$(run_census "${tree}")" && rc=0 || rc=$?
 [ "${rc}" = 0 ] && ok "有测试且声明了红反例 ⇒ 绿" || fail "该绿的跑红了（rc=${rc}）：${out}"
 
-# 1b) 测试保留 `check-` 前缀也是合法命名（`check-bar.sh` -> `check-bar.test.sh`）。
+# 1b) 测试保留 `check-` 前缀也是合法命名（`check-bar.sh` 对应的测试文件名保留前缀）。
 tree="${work}/prefixed"
 mk_tree "${tree}"
 sed -i 's|check-foo.sh|check-bar.sh|' "${tree}/.github/workflows/ci.yml"
