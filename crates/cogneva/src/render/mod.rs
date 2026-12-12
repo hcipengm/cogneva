@@ -65,6 +65,7 @@ pub mod seaweedfs;
 pub mod stateful;
 pub mod support;
 pub mod web_search;
+pub mod webhook;
 
 /// The HA ceiling for stateful members. A fixed bound, not an autoscaler: a
 /// replica change on a quorum store is a topology change (join a member, move
@@ -547,6 +548,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(agents::services(inputs));
     out.extend(crawl4ai::render(inputs));
     out.extend(seaweedfs::render(inputs));
+    out.extend(webhook::render(inputs));
     out.extend(rbac::render(inputs));
     out.extend(support::render(inputs));
     Ok(out)
