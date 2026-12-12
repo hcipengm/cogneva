@@ -61,6 +61,7 @@ pub mod ingress;
 pub mod meilisearch;
 pub mod rbac;
 pub mod redis;
+pub mod seaweedfs;
 pub mod stateful;
 pub mod support;
 pub mod web_search;
@@ -545,6 +546,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(agents::render(inputs));
     out.extend(agents::services(inputs));
     out.extend(crawl4ai::render(inputs));
+    out.extend(seaweedfs::render(inputs));
     out.extend(rbac::render(inputs));
     out.extend(support::render(inputs));
     Ok(out)
