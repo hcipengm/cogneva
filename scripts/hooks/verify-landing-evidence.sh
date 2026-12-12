@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# 落地证据：这个 rev 的 CI 结论，以及 self-hosted lane 在该 rev 上的最近一拍。
+# 落地证据：这个 rev 的 CI 结论，以及带内直接在现网集群跑 self-hosted 两格。
 #
 # 为什么不再整跑：2026-12-12 起，编译与脚本格的权威在 GitHub（Format/Clippy/Test/
 # Coverage、Entry Scripts 的 local+ci、Test job 里的 platform 两格），self-hosted 两格
-# 在执行器宿主的 timer 上。带内落地（land-batch）若再整跑一遍，就是把同一读数买两次，
+# 由带内落地自己跑。带内落地若再整跑一遍，就是把同一读数买两次，
 # 并把落地窗口拖长。落地要回答的是另一个问题：**这个 rev 在上游判过没有、判成什么**。
 #
 # 判据（触发条件 + 判据，来自三方评审的 D1 立场与属主的「带内也走这个流程」）：
