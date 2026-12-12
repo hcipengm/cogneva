@@ -39,6 +39,7 @@ pub mod event_stream_census;
 pub mod inbox_orphan_readings;
 pub mod inbox_retirement;
 pub mod legacy_object_tree;
+pub mod local_outbox;
 pub mod pool_readings;
 pub mod pools;
 pub mod projection_readers;
@@ -80,6 +81,7 @@ pub use mem::{
 #[cfg(feature = "postgres")]
 pub use postgres::body_store::PostgresBodyStore;
 pub use postgres::llm_call_events::LlmCallEventStore;
+pub use postgres::relay_outbox;
 pub use postgres::round_events::RoundEventStore;
 pub use postgres::tool_call_events::ToolCallEventStore;
 pub use postgres::{
@@ -93,8 +95,8 @@ pub use postgres::{
     PostgresObservabilityGateway, PostgresPgeStageStore, PostgresPrincipleLedgerStore,
     PostgresRawLogIndexStore, PostgresResourceEventStore, PostgresRuntimePrincipleStore,
     PostgresSnapshotStore, PostgresStateBackend, PostgresTasteIntentStore, PostgresUserStore,
-    SendOutcome, DAG_LOCK_WORKSPACE_SQL, EVENTS_PAGE_SQL, LOG_LINES_PER_TASK, ROWS_KEPT_PER_PEER,
-    ROWS_KEPT_PER_SESSION,
+    RelayReading, SendOutcome, DAG_LOCK_WORKSPACE_SQL, EVENTS_PAGE_SQL, LOG_LINES_PER_TASK,
+    ROWS_KEPT_PER_PEER, ROWS_KEPT_PER_SESSION,
 };
 
 #[cfg(feature = "redis")]
@@ -132,6 +134,7 @@ pub use append_pressure_watch::StoragePressureWatch;
 pub use checkpoint_cap::{CheckpointCap, CheckpointReading};
 pub use db_surface::{DatabaseSurface, DbSurfaceReading};
 pub use dlq::MemoryDeadLetterQueue;
+pub use local_outbox::{LocalOutbox, OutboxRecord, OutboxSnapshot, OutboxState, OutboxStatus};
 pub use metrics_retirement::{
     MetricsRetirement, RetirementOutcome, RetirementPass, ROSTERED_LABEL_SERIES, ROSTER_FRESH_SECS,
     ROSTER_LABEL, ROSTER_SERIES, SUPERSEDED_QUIET_SECS, SUPERSEDED_SHAPES,

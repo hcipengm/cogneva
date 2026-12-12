@@ -92,13 +92,14 @@ pub enum Command {
     WriteRole,
     Governance,
     Work,
+    Outbox,
     Principles,
     WindowsService,
 }
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 51] = [
+const SUBCOMMANDS: [(&str, Command); 52] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -128,6 +129,7 @@ const SUBCOMMANDS: [(&str, Command); 51] = [
     ("write-role", Command::WriteRole),
     ("governance", Command::Governance),
     ("work", Command::Work),
+    ("outbox", Command::Outbox),
     ("principles", Command::Principles),
     // `batch-edit` 与 `batch-plan` 一直不在表里：枚举里有、分发里有，而 `parse` 查的是
     // 这张表——于是「这条命令不存在」，而代码看起来写完了（2026-11-23 实测：`BatchEdit`
@@ -258,6 +260,9 @@ COMMANDS:
     work <SUB> --unit <u>  Act on the tasks the graph assigns to one unit; <SUB> is one
                            of queue, claim, start, heartbeat, complete, fail, release,
                            inbox
+    outbox <SUB>           Node-local transfer buffer: append-task writes without a
+                           database, relay replays through the event identity,
+                           status prints state/depth/cursor/lag
     principles <SUB>       Read the rules the platform's employees work by, and decide
                            them; <SUB> is one of list, propose, approve, reject, retire
     batch-edit             Turn the current edit verdict into one generation request
