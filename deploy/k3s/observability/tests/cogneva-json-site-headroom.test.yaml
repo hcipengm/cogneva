@@ -1,0 +1,64 @@
+# 站点余量为负的两条规则：`cogneva_site_capacity_* − cogneva_site_allocated_*` 的差值
+# 低于 0，意思是这一站承诺出去的量已经超过它能分配的量，下一个 request 排不进来。
+# 界是 0，因为 0 就是「排满」的定义，不是量出来的阈值。三格：
+#   - 余量为正时静，证明它不是恒响；
+#   - CPU 余量为负时响，并带上出事的 site；
+#   - 内存余量为负时响，且不与 CPU 那条混成一条。
+#
+# RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+# RULES_CASE=deploy/k3s/observability/tests/cogneva-json-site-headroom.test.yaml \
+# bash deploy/scripts/test-acceptance-census-alert-rules.sh
+rule_files:
+  - ../../../../deploy/helm/cogneva/files/cogneva.json
+
+# rule: site_cpu_headroom_negative
+# rule: site_memory_headroom_negative
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'cogneva_site_capacity_cpu_millicores{site="site-a"}'
+        values: '4000x10'
+      - series: 'cogneva_site_allocated_cpu_millicores{site="site-a"}'
+        values: '1000x10'
+      - series: 'cogneva_site_capacity_memory_bytes{site="site-a"}'
+        values: '8589934592x10'
+      - series: 'cogneva_site_allocated_memory_bytes{site="site-a"}'
+        values: '1073741824x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: site_cpu_headroom_negative
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: site_memory_headroom_negative
+        exp_alerts: []
+
+  - interval: 1m
+    input_series:
+      - series: 'cogneva_site_capacity_cpu_millicores{site="site-a"}'
+        values: '4000x10'
+      - series: 'cogneva_site_allocated_cpu_millicores{site="site-a"}'
+        values: '4500x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: site_cpu_headroom_negative
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              site: site-a
+
+  - interval: 1m
+    input_series:
+      - series: 'cogneva_site_capacity_memory_bytes{site="site-b"}'
+        values: '8589934592x10'
+      - series: 'cogneva_site_allocated_memory_bytes{site="site-b"}'
+        values: '9663676416x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: site_memory_headroom_negative
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              site: site-b

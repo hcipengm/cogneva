@@ -3920,6 +3920,26 @@ data:
                   "severity": "warning",
                   "summary": "pods are Pending, grouped by the scheduler's reason ({reason}, {value} pods). A Pending pod is charged no CPU yet still holds its request against the namespace quota; the reason separates a full cluster from a placement or affinity mistake.",
                   "face": "资源管理"
+                },
+                {
+                  "name": "site_cpu_headroom_negative",
+                  "promql": "min by (site) (cogneva_site_capacity_cpu_millicores - cogneva_site_allocated_cpu_millicores)",
+                  "condition": {
+                    "less_than": 0.0
+                  },
+                  "severity": "warning",
+                  "summary": "site {site} has committed {value} more CPU than it can allocate. Zero is the line because it is the definition of a full site, not a measured bound: allocatable minus allocated at exactly zero means the next request there cannot be scheduled. The two series are the same ones the delivery reads to size replicas, so this is the node-level face of the capacity reduction that quota rules cannot see; the repair is to move work or add capacity, never to lower requests so the commitment fits.",
+                  "face": "资源管理"
+                },
+                {
+                  "name": "site_memory_headroom_negative",
+                  "promql": "min by (site) (cogneva_site_capacity_memory_bytes - cogneva_site_allocated_memory_bytes)",
+                  "condition": {
+                    "less_than": 0.0
+                  },
+                  "severity": "warning",
+                  "summary": "site {site} has committed {value} more memory than it can allocate. Zero is the line because it is the definition of a full site, not a measured bound: allocatable minus allocated at exactly zero means the next request there cannot be scheduled. The two series are the same ones the delivery reads to size replicas, so this is the node-level face of the capacity reduction that quota rules cannot see; the repair is to move work or add capacity, never to lower requests so the commitment fits.",
+                  "face": "资源管理"
                 }
               ],
               "_comment_poll_interval_secs": "采集周期：连续几拍取不到数才算「断档」（`eval_failure_alert_after` 按拍计），所以改它等于改所有告警的时间分辨率；读侧取它和下限 30 秒（抓取间隔决定的新鲜度上限）中较大的那个，循环周期与规则停报的判定窗读同一个生效值。",
