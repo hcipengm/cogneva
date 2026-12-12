@@ -19,6 +19,8 @@
 #   2b. 只在一种形态里多挂 -> 红，报出形态之间的持有面差异；
 #   2c. 整片挂上带外 Secret（整卷/int 对象读法）-> 红，整对象访问只给网关；
 #   3. 持有者消失了而声明还在 -> 红，点名那条陈旧的声明；
+#   3b. 只允许在指定形态出现的持有者（单副本 postgres 与引导 Job）：存在集合与允许集合
+#       不等（只从一种形态里拿掉）-> 红，点名形态集不等的持有者；
 #   4. 声明里写了个树上不存在的读者 -> 红（声明漂移）；
 #   5. 写者声明的键头上没有 `# readers:` 行 -> 红，点名那个键；
 #   6. 读一个没人建的键却不是 optional -> 红，点名工作负载与键；
@@ -199,6 +201,15 @@ done
 out="$(run_gate)" && fail "持有者消失时应当红，实际绿：${out}"
 grep -q "声明 Deployment/meilisearch 读 cogneva-secrets/meili-master-key，渲染产物里找不到这个读者" \
   <<<"${out}" || fail "没点名那条陈旧的声明：${out}"
+
+# 3b) 允许只在指定形态出现的持有者，其存在集合必须与允许集合**相等**：把引导 Job
+#     只从 k3s-single 的渲染里拿掉，它还留在 k8s-standard，集合就变成 {k8s-standard}，
+#     与允许的 {k3s-single,k8s-standard} 不等——仍要红（两份都在时用例 1 是真绿）。
+mirror
+rm -f "${work}/root/deploy/rendered/k3s-single/90-job-cogneva-db-role-bootstrap.yaml"
+out="$(run_gate)" && fail "形态集不相等时应当红，实际绿：${out}"
+grep -q "Job/cogneva-db-role-bootstrap" <<<"${out}" \
+  || fail "没点名形态集不等的持有者：${out}"
 
 # 4) 声明里多了一个树上不存在的读者
 mirror
