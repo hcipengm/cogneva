@@ -503,33 +503,67 @@ pub struct Declared {
     pub memory_limit_bytes: Option<u64>,
 }
 
-/// 上限只往上抬，从不往下压。
-///
-/// 请求是调度器的一次预约，量到多少就写多少：把预约报大了只是白占节点，报小了
-/// 也只是排得挤一点，一次采样就能把它改回来。上限不是这个形状——它是一个进程
-/// 被掐死之前能用到的那一格，而这个窗口报得出的是**它做过的最多**，不是**它会
-/// 做的最多**：每五分钟一拍，一拍看的是采样间隔内的平均，一次超过拍长的突发
-/// 只要没落进某一拍就根本不在读数里。于是「拿窗口里的峰值去压上限」压掉的是
-/// 没被看见的那一截。
-///
-/// 2026-11-24 的现网就是这一条：seaweedfs 空闲时 2m，窗口按 p95×1.2 把它的
-/// CPU 上限从 1000m 压到 10m；它连启动都不止这 10m，于是起不来、样本更小、
-/// 上限更小——一个容器被自己的空闲读数关在门外。同时被压到 10m 的还有 nats、
-/// qdrant、meilisearch 与 registry。
-///
-/// 所以上限的起点是对象上已经声明的那个数：**量到的峰值只能证明上限不够，
-/// 证明不了上限太高**。这一条不挡抬——量到的峰值乘余量高过声明值时照样抬起来。
-pub fn limits_only_rise(targets: &mut Targets, declared: &Declared) {
-    if let Some(limit) = declared.cpu_limit_millicores {
-        targets.cpu_limit_millicores = targets.cpu_limit_millicores.max(limit);
+/// 收缩允许与否的事实：与抬升共用同一扇窗与同一新鲜度判据，不新增第二个窗口。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LimitWindowFacts {
+    /// 窗口覆盖满：桶里最老的样本比窗口起点还老（整整一个 `WINDOW_SECS`）。
+    pub covered: bool,
+    /// 末尾静默：窗口内没有 OOMKilled（容器侧），且节流样本里没有超过目标的
+    /// 限流（Job 侧，阈值由 `THROTTLE_TARGET` 这唯一一处导出）。
+    pub quiet: bool,
+    /// 窗口内某次 OOMKilled 给出的地板（`limit_after_oom`）。
+    pub oom_floor_bytes: Option<u64>,
+}
+
+/// 上限的一步：抬按实测，降按同一扇窗的峰值，每拍至多一格，且不低于地板。
+pub fn limit_step(current: u64, desired: u64, floor: u64, quantum: u64) -> u64 {
+    if desired >= current {
+        return desired.max(floor);
     }
-    if let Some(limit) = declared.memory_limit_bytes {
-        targets.memory_limit_bytes = targets.memory_limit_bytes.max(limit);
+    current.saturating_sub(quantum).max(desired).max(floor)
+}
+
+/// 上限的单一路：窗口覆盖满且末尾静默时才允许收缩；其余情形与旧行为一致。
+///
+/// 历史：2026-11-24 的现网，seaweedfs 空闲读数把 CPU 上限从 1000m 压到 10m，
+/// 容器起不来、样本更小、上限更小——被自己的空闲读数关在门外。所以默认仍是
+/// **只抬不降**：峰值只能证明上限不够。只有在**整窗有证据（覆盖满）且没有
+/// 反例（窗口内无 OOMKilled、节流不超目标）**时，它才同时证明上限太高，此时
+/// 允许每拍降一格，且不低于请求与 OOM 反例给出的地板。
+pub fn limits_follow_the_window(
+    targets: &mut Targets,
+    declared: &Declared,
+    facts: &LimitWindowFacts,
+) {
+    let cpu_floor = targets.cpu_request_millicores;
+    let memory_floor = targets
+        .memory_request_bytes
+        .max(facts.oom_floor_bytes.unwrap_or(0));
+    let declared_cpu = declared.cpu_limit_millicores.unwrap_or(0);
+    let declared_memory = declared.memory_limit_bytes.unwrap_or(0);
+    if facts.covered && facts.quiet {
+        targets.cpu_limit_millicores = limit_step(
+            declared_cpu.max(cpu_floor),
+            targets.cpu_limit_millicores,
+            cpu_floor,
+            CPU_QUANTUM_MILLICORES,
+        );
+        targets.memory_limit_bytes = limit_step(
+            declared_memory.max(memory_floor),
+            targets.memory_limit_bytes,
+            memory_floor,
+            MEMORY_QUANTUM_BYTES,
+        );
+    } else {
+        targets.cpu_limit_millicores = targets
+            .cpu_limit_millicores
+            .max(declared_cpu)
+            .max(cpu_floor);
+        targets.memory_limit_bytes = targets
+            .memory_limit_bytes
+            .max(declared_memory)
+            .max(memory_floor);
     }
-    targets.cpu_limit_millicores = targets
-        .cpu_limit_millicores
-        .max(targets.cpu_request_millicores);
-    targets.memory_limit_bytes = targets.memory_limit_bytes.max(targets.memory_request_bytes);
 }
 
 /// 目标与现值差得够不够一次写回。
@@ -761,13 +795,15 @@ pub fn bounded_defaults(shape: Targets, range: &DefaultRange) -> Targets {
 pub fn default_layer_shape(measured: Targets, reading: &DefaultsReading) -> Targets {
     let mut shape = bounded_defaults(measured, &reading.range);
     let non_zero = |value: u64| Some(value).filter(|declared| *declared > 0);
-    limits_only_rise(
+    // 默认层没有容器窗口：事实按「窗口未覆盖」传，走的是同一条路上的只抬分支。
+    limits_follow_the_window(
         &mut shape,
         &Declared {
             cpu_limit_millicores: non_zero(reading.current.cpu_limit_millicores),
             memory_limit_bytes: non_zero(reading.current.memory_limit_bytes),
             ..Declared::default()
         },
+        &LimitWindowFacts::default(),
     );
     shape
 }
@@ -1094,6 +1130,18 @@ impl Window {
         cpu.sort_unstable();
         memory.sort_unstable();
         Some((percentile(&cpu, 99)?, percentile(&memory, 99)?))
+    }
+
+    /// 窗口覆盖满：桶里最老的样本比窗口起点还老（整整一个 `WINDOW_SECS`）。
+    ///
+    /// 收缩允许与否看的正是这一格：只量了半天就说「峰值降了」，那半天可能是
+    /// 一年里最闲的半天——峰值证明不了「做过的最大」，更证明不了「以后的最大」。
+    pub fn covers_window(&self, key: &str, now: u64) -> bool {
+        self.entries.get(key).is_some_and(|bucket| {
+            bucket
+                .front()
+                .is_some_and(|sample| sample.at <= now.saturating_sub(WINDOW_SECS))
+        })
     }
 
     /// 这一桶的目标；样本的跨度不到一个采样节拍时没有答案。
@@ -3197,7 +3245,14 @@ pub async fn round(
             }
             match window.targets(&key, interval_secs) {
                 Some(mut targets) => {
-                    limits_only_rise(&mut targets, &declared);
+                    // 上限的单一路：窗口覆盖满且末尾静默才允许逐拍降一格；
+                    // 其余情形（窗口未满、窗口内有 OOM、量不到）保持只抬。
+                    let limit_facts = LimitWindowFacts {
+                        covered: window.covers_window(&key, now),
+                        quiet: oom.is_none(),
+                        oom_floor_bytes: oom.map(|kill| limit_after_oom(kill.limit_bytes)),
+                    };
+                    limits_follow_the_window(&mut targets, &declared, &limit_facts);
                     // 被杀过的上限不是「够不够」的估计，是一个反例：容器带着
                     // 这个数被掐死过。它压过窗口读出来的那一个，也压过对象上
                     // 已经声明的（那可能正是被压坏后的呆值）。
@@ -3582,7 +3637,7 @@ mod tests {
             memory_limit_bytes: Some(1024 * 1024 * 1024),
         };
         let mut targets = size_targets(&[2; 12], &[20 * 1024 * 1024; 12]).unwrap();
-        limits_only_rise(&mut targets, &declared);
+        limits_follow_the_window(&mut targets, &declared, &LimitWindowFacts::default());
         assert_eq!(targets.cpu_request_millicores, 10);
         assert_eq!(targets.memory_request_bytes, 32 * 1024 * 1024);
         assert_eq!(targets.cpu_limit_millicores, 1000);
@@ -3597,7 +3652,7 @@ mod tests {
             ..Declared::default()
         };
         let mut targets = size_targets(&[800; 12], &[900 * 1024 * 1024; 12]).unwrap();
-        limits_only_rise(&mut targets, &declared);
+        limits_follow_the_window(&mut targets, &declared, &LimitWindowFacts::default());
         assert!(
             targets.cpu_limit_millicores >= 800,
             "量到的峰值高过声明值时上限要抬起来"
@@ -3605,6 +3660,124 @@ mod tests {
         assert!(
             targets.memory_limit_bytes >= 900 * 1024 * 1024,
             "内存上限同样要抬起来"
+        );
+    }
+
+    /// 整窗有证据且末尾静默：上限每拍降一格，且不低于 request。
+    #[test]
+    fn a_full_quiet_window_lowers_the_limit_one_step() {
+        let declared = Declared {
+            cpu_limit_millicores: Some(1000),
+            memory_limit_bytes: Some(1024 * 1024 * 1024),
+            ..Declared::default()
+        };
+        let mut targets = size_targets(&[2; 12], &[20 * 1024 * 1024; 12]).unwrap();
+        limits_follow_the_window(
+            &mut targets,
+            &declared,
+            &LimitWindowFacts {
+                covered: true,
+                quiet: true,
+                oom_floor_bytes: None,
+            },
+        );
+        assert_eq!(
+            targets.cpu_limit_millicores,
+            1000 - CPU_QUANTUM_MILLICORES,
+            "一整窗都静且没有反例时，CPU 上限只降一格"
+        );
+        assert_eq!(
+            targets.memory_limit_bytes,
+            1024 * 1024 * 1024 - MEMORY_QUANTUM_BYTES,
+            "内存上限同样只降一格"
+        );
+    }
+
+    /// 窗口内有 OOMKilled：不降，哪怕峰值说它闲了一整窗。
+    #[test]
+    fn an_oom_in_the_window_keeps_the_limit_where_it_is() {
+        let declared = Declared {
+            memory_limit_bytes: Some(1024 * 1024 * 1024),
+            ..Declared::default()
+        };
+        let mut targets = size_targets(&[2; 12], &[20 * 1024 * 1024; 12]).unwrap();
+        limits_follow_the_window(
+            &mut targets,
+            &declared,
+            &LimitWindowFacts {
+                covered: true,
+                quiet: false,
+                oom_floor_bytes: None,
+            },
+        );
+        assert_eq!(targets.memory_limit_bytes, 1024 * 1024 * 1024);
+    }
+
+    /// 窗口没覆盖满：不降——半窗的峰值证明不了「以后的最大」。
+    #[test]
+    fn an_uncovered_window_keeps_the_limit_where_it_is() {
+        let declared = Declared {
+            cpu_limit_millicores: Some(1000),
+            ..Declared::default()
+        };
+        let mut targets = size_targets(&[2; 12], &[20 * 1024 * 1024; 12]).unwrap();
+        limits_follow_the_window(
+            &mut targets,
+            &declared,
+            &LimitWindowFacts {
+                covered: false,
+                quiet: true,
+                oom_floor_bytes: None,
+            },
+        );
+        assert_eq!(targets.cpu_limit_millicores, 1000);
+    }
+
+    /// OOM 反例给的地板压过「降一格」：被杀那一刻的上限×余量不得被降穿。
+    #[test]
+    fn the_oom_floor_stops_the_step() {
+        let declared = Declared {
+            memory_limit_bytes: Some(1024 * 1024 * 1024),
+            ..Declared::default()
+        };
+        let floor = 1020 * 1024 * 1024; // 比「降一格」高、比声明低。
+        let mut targets = size_targets(&[2; 12], &[20 * 1024 * 1024; 12]).unwrap();
+        limits_follow_the_window(
+            &mut targets,
+            &declared,
+            &LimitWindowFacts {
+                covered: true,
+                quiet: true,
+                oom_floor_bytes: Some(floor),
+            },
+        );
+        assert_eq!(targets.memory_limit_bytes, floor);
+    }
+
+    /// 换峰值输入 ⇒ 目标跟着变：高峰值抬过声明，低峰值降一格。
+    #[test]
+    fn a_changed_peak_moves_the_limit() {
+        let declared = Declared {
+            cpu_limit_millicores: Some(1000),
+            ..Declared::default()
+        };
+        let facts = LimitWindowFacts {
+            covered: true,
+            quiet: true,
+            oom_floor_bytes: None,
+        };
+        let mut low = size_targets(&[10; 12], &[20 * 1024 * 1024; 12]).unwrap();
+        limits_follow_the_window(&mut low, &declared, &facts);
+        let mut high = size_targets(&[2000; 12], &[20 * 1024 * 1024; 12]).unwrap();
+        limits_follow_the_window(&mut high, &declared, &facts);
+        assert_eq!(
+            low.cpu_limit_millicores,
+            1000 - CPU_QUANTUM_MILLICORES,
+            "低峰值的整窗只降一格"
+        );
+        assert!(
+            high.cpu_limit_millicores > 1000,
+            "高峰值的同一扇窗把上限抬过声明值"
         );
     }
 
