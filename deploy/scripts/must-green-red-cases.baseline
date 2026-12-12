@@ -7,7 +7,6 @@ deploy/scripts/check-web-live-comms.sh	no-test
 deploy/scripts/check-web-live-frames.sh	no-test
 deploy/scripts/check-web-live-projects.sh	no-test
 deploy/scripts/check-web-live-pulse.sh	no-test
-deploy/scripts/check-web-notification-panel.sh	no-test
 deploy/scripts/check-web-source-control.sh	no-test
 deploy/scripts/check-web-theme-picker.sh	no-test
 deploy/scripts/check-web-token-refresh.sh	no-test
