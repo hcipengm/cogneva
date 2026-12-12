@@ -5,15 +5,15 @@
 # The identity rule is measured, not a naming-scheme deny list: read the real
 # node names, addresses and site labels from the cluster, read the overlay peer
 # names/addresses, then fail if any of them appears in the tracked tree. If the
-# cluster cannot be read, this is "not judged" (exit 2), never green.
+# cluster cannot be read, this is "not judged on this host" (exit 4), never green.
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 2
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 nodes="${COGNEVA_NODES_JSON:-}"
 if [ -z "$nodes" ]; then
-    command -v kubectl >/dev/null 2>&1 || { echo "measured identities: no kubectl; not judged" >&2; exit 2; }
-    kubectl get nodes -o json >"$tmp/nodes.json" 2>/dev/null || { echo "measured identities: kubectl get nodes failed; not judged" >&2; exit 2; }
+    command -v kubectl >/dev/null 2>&1 || { echo "measured identities: no kubectl; not judged here (exit 4)" >&2; exit 4; }
+    kubectl get nodes -o json >"$tmp/nodes.json" 2>/dev/null || { echo "measured identities: kubectl get nodes failed; not judged here (exit 4)" >&2; exit 4; }
     nodes="$tmp/nodes.json"
 fi
 peers=""
@@ -30,7 +30,7 @@ ip -o -4 addr show scope global 2>/dev/null | awk '$2 !~ /^(cni|flannel|veth|doc
 hosts="$tmp/hosts.txt"
 awk '$1 !~ /^#/ {for (i=2;i<=NF;i++){if (\$i ~ /^#/) break; print \$i}}' /etc/hosts 2>/dev/null | grep -vE '^$|^localhost' | sort -u >"$hosts" || true
 for f in "$hostnames" "$ips"; do
-    [ -s "$f" ] || { echo "measured identities: required source empty ($f); not judged" >&2; exit 2; }
+    [ -s "$f" ] || { echo "measured identities: required source empty ($f); not judged here (exit 4)" >&2; exit 4; }
 done
 python3 - "$nodes" "${peers:-}" "$hostnames" "$ips" "$hosts" "$tmp/ids" <<'PY'
 import json, re, sys
@@ -71,8 +71,8 @@ for path in (hostnames, ips, hosts):
 open(out, 'w', encoding='utf-8').write('\n'.join(sorted(ids)) + '\n')
 PY
 if [ ! -s "$tmp/ids" ]; then
-    echo "measured identities: no ids read; not judged" >&2
-    exit 2
+    echo "measured identities: no ids read; not judged here (exit 4)" >&2
+    exit 4
 fi
 files="${COGNEVA_SCAN_FILES:-}"
 if [ -n "$files" ]; then
