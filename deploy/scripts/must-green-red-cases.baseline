@@ -1,7 +1,6 @@
 # N126 棘轮：must-green 门里还没有声明红反例的（gate <TAB> kind）。只许减。
 # 格式：<gate 路径> <TAB> no-test|no-red-case。加声明后把这行删掉，普查会拒绝过期的基线。
 deploy/scripts/check-llm-task-wiring.sh	no-test
-deploy/scripts/check-pg-sharing-processes.sh	no-test
 deploy/scripts/check-rendered-trees.sh	no-test
 deploy/scripts/check-web-audit-panel.sh	no-test
 deploy/scripts/check-web-backup-export-panel.sh	no-test
