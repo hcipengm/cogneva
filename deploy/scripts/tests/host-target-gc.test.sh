@@ -21,10 +21,9 @@
 # sit at 80% and then at 40% between two tiers, so the reading itself is the
 # injected part, and the rest of the run is real.
 #
-# The fail-closed leg (a process of ours whose files cannot be read) has no
-# fixture: a process of ours is readable by us by construction, so it can only
-# arise from hidepid or a race. It is exercised by hand instead, and asserted
-# here only to the extent that the run reports the count.
+# The zombie branch is 6b; the live-but-unreadable branch is 6b2 (a
+# non-dumpable process, added with 771e9f6d4); the pid that vanishes between the
+# listing and the read is 6d, deterministic through a fake pgrep.
 #
 # The suite runs a copy of the script from a throwaway repo rather than the
 # checkout in place, and that is a consequence of one of the judgements under
@@ -448,6 +447,23 @@ while [ -d "/proc/${hidden_pid}" ] && [ "${waited}" -lt 10 ]; do
 done
 [ -d "/proc/${hidden_pid}" ] &&
   fail "自检失败：读不到的那个夹具进程没被清掉，后面的格子会被它挡成 probe_failed"
+
+# --- 6d) a pid that vanished between the listing and the read ----------------
+# The script lists writers with pgrep and then stats each pid. A pid that exits
+# between those two calls is ordinary churn, not a failure to attribute. A fake
+# pgrep hands it a pid that is already gone; the run must stay green and count
+# zero unreadable processes.
+mkdir -p "${work}/dead-pgrep"
+cat >"${work}/dead-pgrep/pgrep" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' 999999
+SH
+chmod +x "${work}/dead-pgrep/pgrep"
+[ ! -d /proc/999999 ] || fail "自检失败：999999 在 /proc 里存在，下面的消失 pid 夹具不会消失"
+out="$(run_gc PATH="${work}/dead-pgrep:${PATH}" COGNEVA_TARGET_GC_WRITER_PROCESSES=deadpid \
+  COGNEVA_TARGET_GC_PROFILE_TRIGGER_PCT=1 COGNEVA_TARGET_GC_TRIGGER_PCT=1 COGNEVA_TARGET_GC_FLOOR_PCT=0)"
+grep -q 'unreadable=0' <<<"${out}" \
+  || fail "扫描期间消失的 pid 被计成了无法归属的读数：${out}"
 
 # --- 6c) a gate run that has started but has not compiled yet ----------------
 # A gate takes its `.running` record before its first `cargo` (see
