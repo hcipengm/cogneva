@@ -11,7 +11,8 @@
 #   1 台账已提交、工作树干净      没有提交的改动不会被推上去，先拦
 #   2 重钉                        批次由这一轮钉住的那版台账定，台账变了要重钉
 #   3 批门                        这一批的每一行要么做完，要么按两条理由点名
-#   4 落地证据                    这个 rev 的 CI 结论与 self-hosted 最近一拍；缺席记未判，停在
+#   4 落地证据                    这个 rev 的 CI 结论与 self-hosted 两格（带内自己就是集群里的执行器）；
+#                                 缺席记未判，停在
 #                                 这里（本机不再整跑——权威在 CI）
 #   5 双推                        每个远端推到同一个哈希，比对后印出来
 #   6 补记双推                    把 5 的两个哈希写回台账，再推一次台账
@@ -71,7 +72,7 @@ add_step rebound "重钉（这一轮钉住现在这版台账）" \
     "python3 ${here}/round.py rebound"
 add_step gate "批门（这一批做完了没有）" \
     "python3 ${here}/batch-gate.py --root ${root} --base origin/main"
-add_step evidence "落地证据（CI 结论 + self-hosted 最近一拍）" \
+add_step evidence "落地证据（CI 结论 + 带内自跑 self-hosted 两格）" \
     "bash ${root}/scripts/hooks/verify-landing-evidence.sh \"$(git rev-parse HEAD)\""
 add_step push "双推（每个远端同一个哈希）" \
     "push_every_remote"
