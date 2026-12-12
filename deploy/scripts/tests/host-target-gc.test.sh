@@ -400,6 +400,55 @@ fi
 grep -q 'unreadable=0' <<<"${out}" \
   || fail "结束的进程被计成了无法归属的读数：${out}"
 
+# --- 6b2) a live process of ours whose files cannot be read ------------------
+# The other half of 6b: a process that is still running and still out of reach.
+# `prctl(PR_SET_DUMPABLE, 0)` is what makes a live process's cwd unreadable to
+# its own user (the kernel hands that file to root only), and `PR_SET_NAME`
+# makes it answer to `cargo` in the writer snapshot. This is not an exotic
+# state: any process that called setuid/setgid or dropped dumpable looks like
+# this, and reading it as ordinary churn would clear a tree it is building.
+mkdir -p "${work}/unreadable"
+python3 - "${work}/unreadable/pid" <<'PY2' &
+import ctypes, os, sys, time
+libc = ctypes.CDLL(None, use_errno=True)
+libc.prctl(15, b"cargo", 0, 0, 0)  # PR_SET_NAME
+libc.prctl(4, 0, 0, 0, 0)          # PR_SET_DUMPABLE = 0
+with open(sys.argv[1], "w") as f:
+    f.write("%d\n" % os.getpid())
+time.sleep(600)
+PY2
+fake_pids+=("$!")
+held=0
+deadline=$((SECONDS + 30))
+while [ "${SECONDS}" -lt "${deadline}" ]; do
+  if [ -s "${work}/unreadable/pid" ]; then
+    hidden_pid="$(head -n 1 "${work}/unreadable/pid")"
+    if [ "$(cat "/proc/${hidden_pid}/comm" 2>/dev/null)" = "cargo" ] &&
+      ! readlink "/proc/${hidden_pid}/cwd" >/dev/null 2>&1 &&
+      [ -d "/proc/${hidden_pid}" ]; then
+      held=1
+      break
+    fi
+  fi
+  sleep 0.2
+done
+[ "${held}" = 1 ] ||
+  fail "自检失败：30 秒内没造出「活着但 cwd 读不到」的 cargo，下面这条断言会永远通过"
+out="$(run_gc COGNEVA_TARGET_GC_PROFILE_TRIGGER_PCT=1 COGNEVA_TARGET_GC_TRIGGER_PCT=1 COGNEVA_TARGET_GC_FLOOR_PCT=0)"
+grep -q 'a process of ours is unreadable' <<<"${out}" \
+  || fail "活着但读不到的写者没有让这一轮停下：它可能在清一棵正在被写的树：${out}"
+grep -q 'unreadable=1' <<<"${out}" \
+  || fail "读不到的写者没有被计成读数：${out}"
+# 后面的格子要看到干净的快照：这个夹具活着时每条 run_gc 都会 fail-closed。
+kill "${hidden_pid}" 2>/dev/null
+waited=0
+while [ -d "/proc/${hidden_pid}" ] && [ "${waited}" -lt 10 ]; do
+  sleep 0.5
+  waited=$((waited + 1))
+done
+[ -d "/proc/${hidden_pid}" ] &&
+  fail "自检失败：读不到的那个夹具进程没被清掉，后面的格子会被它挡成 probe_failed"
+
 # --- 6c) a gate run that has started but has not compiled yet ----------------
 # A gate takes its `.running` record before its first `cargo` (see
 # `lib/gate-run-record.sh`), so there is a window in which it holds the tree its
