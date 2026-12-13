@@ -267,3 +267,56 @@ fn the_static_quota_is_the_single_node_projection() {
         "{STATIC_QUOTA}: the container ceiling has to be the projection's"
     );
 }
+
+/// The admission ceiling is not the rendered set's maximum: the adaptive loop raises
+/// container limits above what the chart declares (the evolution workload and the
+/// patroni statefulset are two live declarations the chart does not carry). A ceiling
+/// computed from the render
+/// set alone refuses those pods on their next recreation -- the refusal names the cap,
+/// while the deployer reads "this revision will not roll". So every generated ceiling
+/// carries the live reading it was derived from, and the printed ceiling is >= it.
+#[test]
+fn every_ceiling_admits_the_live_declaration_it_records() {
+    for profile in profiles() {
+        let path = generated_path(&profile);
+        let text = read(&path);
+        let recorded = |marker: &str| -> u64 {
+            let line = text
+                .lines()
+                .find(|l| l.starts_with(marker))
+                .unwrap_or_else(|| panic!("{}: missing `{marker}`", path.display()));
+            line.splitn(2, ':')
+                .nth(1)
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or_else(|| panic!("{}: `{line}` is not a number", path.display()))
+        };
+        let live_cpu_milli = recorded("# largest-limit-cpu-milli:");
+        let live_mem_bytes = recorded("# largest-limit-memory-bytes:");
+        assert!(
+            text.contains("# largest-limit-source:"),
+            "{}: the ceiling records a reading without saying where it came from",
+            path.display()
+        );
+        let docs = parse_documents(&text, &path.display().to_string());
+        let gov = docs
+            .iter()
+            .find_map(|d| d.get("resourceGovernance"))
+            .expect("resourceGovernance");
+        let limits = get(gov, "limitRange").expect("limitRange");
+        let max_cpu = scalar(get(limits, "maxCpu").expect("maxCpu"));
+        let max_mem = scalar(get(limits, "maxMemory").expect("maxMemory"));
+        let cpu_milli = (max_cpu.parse::<f64>().unwrap() * 1000.0) as u64;
+        let mem_gib: f64 = max_mem.trim_end_matches("Gi").parse().unwrap();
+        assert!(
+            cpu_milli >= live_cpu_milli,
+            "{}: maxCpu {max_cpu} is below the recorded live declaration ({live_cpu_milli}m); \
+             that pod's next recreation is refused at admission",
+            path.display()
+        );
+        assert!(
+            mem_gib * (1024.0 * 1024.0 * 1024.0) >= live_mem_bytes as f64,
+            "{}: maxMemory {max_mem} is below the recorded live declaration",
+            path.display()
+        );
+    }
+}
