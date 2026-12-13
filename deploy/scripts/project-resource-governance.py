@@ -132,11 +132,18 @@ def generated_header(nodes, pg=None, capacity=None, largest_limit=None):
         )
     largest_lines = ""
     if largest_limit is not None:
+        # `render-set` 是「没量到」：写数值 0 会被下一跑当成一次读数。只留来源，
+        # 读的人看到的是「这一份的天花板只按渲染集算」，不是一个测出来的数。
+        measured_lines = ""
+        if largest_limit.get("cpu_milli") is not None:
+            measured_lines = (
+                f"# largest-limit-cpu-milli: {largest_limit['cpu_milli']}\n"
+                f"# largest-limit-memory-bytes: {largest_limit['memory_bytes']}\n"
+            )
         largest_lines = (
-            f"# largest-limit-cpu-milli: {largest_limit['cpu_milli']}\n"
-            f"# largest-limit-memory-bytes: {largest_limit['memory_bytes']}\n"
-            f"# largest-limit-source: {largest_limit['source']}\n"
-            "# ↑ 活工作负载的最大单容器 limits（准入上限必须 ≥ 它）：渲染时从连着的\n"
+            measured_lines
+            + f"# largest-limit-source: {largest_limit['source']}\n"
+            + "# ↑ 活工作负载的最大单容器 limits（准入上限必须 ≥ 它）：渲染时从连着的\n"
             "#   集群量到；没有集群时按这份产物自己的首部重算，或显式给读数。\n"
         )
     return (
@@ -535,6 +542,8 @@ def project(
         "maxMemory": fmt_mem(
             max(max_container_mem, mem_bytes(default_memory), largest_limit_memory_bytes)
         ),
+        "_max_container_cpu": max_container_cpu,
+        "_max_container_mem": max_container_mem,
         "pvcMaxStorage": pvc_max_storage,
         "_detail": {
             "limits_cpu_declared": limits_cpu,
@@ -854,9 +863,10 @@ def recorded_largest_limit(path):
         return None
     cpu = _LARGEST_CPU_RE.search(text)
     mem = _LARGEST_MEMORY_RE.search(text)
-    if not cpu or not mem:
-        return None
     source = _LARGEST_SOURCE_RE.search(text)
+    # `render-set` 是「没量到」：哪怕数值行还在（旧产物），也不许当成一次读数。
+    if not cpu or not mem or (source and source.group(1) == "render-set"):
+        return None
     return int(cpu.group(1)), int(mem.group(1)), (source.group(1) if source else "recorded")
 
 
@@ -872,7 +882,7 @@ def live_workload_limits(namespace):
     kubectl = shlex.split(os.environ.get("COGNEVA_KUBECTL", "sudo -n k3s kubectl"))
     try:
         out = subprocess.run(
-            kubectl + ["get", "deploy,sts", "-n", namespace, "-o", "json"],
+            kubectl + ["get", "deploy,sts,ds,cronjob,job", "-n", namespace, "-o", "json"],
             capture_output=True,
             text=True,
             check=True,
@@ -882,13 +892,37 @@ def live_workload_limits(namespace):
         return None
     cpu_milli = 0
     mem = 0
+    measured = 0
     for item in items:
         spec = item.get("spec") or {}
+        if item.get("kind") == "CronJob":
+            spec = (spec.get("jobTemplate") or {}).get("spec") or {}
         pod = spec.get("template", {}).get("spec") or {}
         for c in (pod.get("containers") or []) + (pod.get("initContainers") or []):
-            lim = ((c.get("resources") or {}).get("limits")) or {}
-            cpu_milli = max(cpu_milli, int(round(cpu_cores(lim.get("cpu")) * 1000)))
-            mem = max(mem, mem_bytes(lim.get("memory")))
+            lim = (c.get("resources") or {}).get("limits") or {}
+            if lim.get("cpu"):
+                if not _CPU_RE.match(str(lim["cpu"]).strip()):
+                    refuse(
+                        f"{namespace}/{item.get('metadata', {}).get('name')} 的容器 "
+                        f"{c.get('name')} 声明了读不懂的 CPU limit {lim['cpu']!r}："
+                        "量不到不是按 0 算"
+                    )
+                measured += 1
+                cpu_milli = max(cpu_milli, int(round(cpu_cores(lim.get("cpu")) * 1000)))
+            if lim.get("memory"):
+                m = re.match(r"^([0-9.]+)([A-Za-z]+)$", str(lim["memory"]).strip())
+                if not m or m.group(2) not in _MEM_SUFFIX:
+                    refuse(
+                        f"{namespace}/{item.get('metadata', {}).get('name')} 的容器 "
+                        f"{c.get('name')} 声明了读不懂的内存 limit {lim['memory']!r}："
+                        "量不到不是按 0 算"
+                    )
+                measured += 1
+                mem = max(mem, mem_bytes(lim.get("memory")))
+    if measured == 0:
+        # 空列表、全无 limits、命名空间写错在 API 上都长这样。0 是一个「量到」的数，
+        # 而这里什么都没量到——返回 None 让调用方走「读不到」的回落与说明。
+        return None
     return cpu_milli, mem
 
 
@@ -939,7 +973,7 @@ def resolve_largest_limit(args):
         return {
             "cpu_milli": int(env_cpu),
             "memory_bytes": int(env_mem),
-            "source": "explicit",
+            "source": "env",
         }
     namespace = os.environ.get("COGNEVA_NAMESPACE", "cogneva")
     live = live_workload_limits(namespace)
@@ -972,7 +1006,7 @@ def resolve_largest_limit(args):
         "--largest-limit-cpu-milli/--largest-limit-memory-bytes 显式给读数。",
         file=sys.stderr,
     )
-    return {"cpu_milli": 0, "memory_bytes": 0, "source": "render-set"}
+    return {"cpu_milli": None, "memory_bytes": None, "source": "render-set"}
 
 
 def resolve_nodes(explicit, from_file):
@@ -1156,8 +1190,8 @@ def main():
         default_memory=args.default_memory,
         pvc_min=args.pvc_min,
         storage_capacity=storage_capacity,
-        largest_limit_cpu_milli=largest_limit["cpu_milli"],
-        largest_limit_memory_bytes=largest_limit["memory_bytes"],
+        largest_limit_cpu_milli=largest_limit["cpu_milli"] or 0,
+        largest_limit_memory_bytes=largest_limit["memory_bytes"] or 0,
     )
     p.update(
         {
@@ -1183,12 +1217,12 @@ def main():
 
     # 准入上限必须 ≥ 活声明：这条在算式里是 max()，恒成立；写在算完之后是为了守住
     # 「算式被人改小」这一类改动——那时它不红在最显眼的那一行，而是红成一次 FailedCreate。
-    if largest_limit["cpu_milli"] and cpu_cores(p["maxCpu"]) * 1000 < largest_limit["cpu_milli"]:
+    if largest_limit.get("cpu_milli") and cpu_cores(p["maxCpu"]) * 1000 < largest_limit["cpu_milli"]:
         refuse(
             f"投影的 maxCpu={p['maxCpu']} 小于活工作负载声明的最大 CPU limit "
             f"({largest_limit['cpu_milli']}m)：那份 Pod 下一次重建会被准入拒"
         )
-    if largest_limit["memory_bytes"] and mem_bytes(p["maxMemory"]) < largest_limit["memory_bytes"]:
+    if largest_limit.get("memory_bytes") and mem_bytes(p["maxMemory"]) < largest_limit["memory_bytes"]:
         refuse(
             f"投影的 maxMemory={p['maxMemory']} 小于活工作负载声明的最大内存 limit "
             f"({largest_limit['memory_bytes']} bytes)：那份 Pod 下一次重建会被准入拒"
@@ -1241,7 +1275,10 @@ def main():
     def document(path, kind):
         # 没有显式给读数时，比对按**这一份产物自己的首部**重算：离线 --check 与
         # 当初写出它的那一跑用同一组输入，读数不需要在调用处再传一遍。
-        if largest_limit["source"] != "explicit":
+        # 核对一份已有产物时，按**这一份自己的首部**重算：读数与天花板同源，
+        # 否则会写出「天花板按新读数、首部记旧读数」的自相矛盾产物，下一次核对
+        # 永远红。写回路径不在这里改：它一律用 resolve 出来的那份读数。
+        if args.check and largest_limit["source"] != "explicit":
             recorded = recorded_largest_limit(path)
             if recorded is not None:
                 p["_largest"] = {
@@ -1249,6 +1286,20 @@ def main():
                     "memory_bytes": recorded[1],
                     "source": recorded[2],
                 }
+                p["maxCpu"] = fmt_cpu(
+                    max(
+                        p.get("_max_container_cpu", 0.0),
+                        cpu_cores(p.get("_default_cpu")),
+                        recorded[0] / 1000.0,
+                    )
+                )
+                p["maxMemory"] = fmt_mem(
+                    max(
+                        p.get("_max_container_mem", 0),
+                        mem_bytes(p.get("_default_mem")),
+                        recorded[1],
+                    )
+                )
         target_pg = p.get("_pg")
         if target_pg is None:
             target_pg = pg_from_file(path)
