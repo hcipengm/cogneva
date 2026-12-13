@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # 按格记账：一格判过、它读的东西没变，下一次就不必再判一遍。
 #
 # 为什么要这一格：门的戳是整份的。整门实测 8107 秒，其中脚本测试段约 2500 秒，而改一个
@@ -141,7 +141,7 @@ for t in "${tree}/deploy/scripts/tests/reads-x.test.sh" \
          "${tree}/deploy/scripts/tests/red-until-fixed.test.sh" \
          "${tree}/deploy/scripts/tests/hates-tracer.test.sh" \
          "${tree}/.github/scripts/tests/noop.test.sh"; do
-    { head -n 1 "${t}"; printf '%s\n' '# lane: local' '# deps: none'; tail -n +2 "${t}"; } >"${t}.new" && mv "${t}.new" "${t}"
+    { head -n 1 "${t}"; printf '%s\n' '# lane: static' '# deps: none'; tail -n +2 "${t}"; } >"${t}.new" && mv "${t}.new" "${t}"
 done
 (
     cd "${tree}" || exit 1

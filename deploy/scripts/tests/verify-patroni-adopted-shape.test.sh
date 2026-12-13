@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # `deploy/scripts/verify-patroni-adopted-shape.sh` 的离线标本：假 kubectl 固定
 # 四种判词——逐字段相等（0）、有一处漂移（1 并点名）、源里没有的孤儿 Service
 # （1 并点名）、读不到集群（4）。

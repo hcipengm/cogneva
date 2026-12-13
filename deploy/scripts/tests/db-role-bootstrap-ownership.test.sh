@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: ci
+# lane: services
 # deps: postgres,migrations
 # principle: feedback_a_gate_whose_members_are_named_by_hand_must_scan_for_unlisted_members
 # principle: feedback_a_predicate_must_match_the_form_not_a_bare_substring

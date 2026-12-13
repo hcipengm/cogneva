@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # principle: feedback_a_branch_converges_into_the_trunk_only_after_its_content_is_proven_there
 # check-branch-convergence.sh 的定向测试。
 #

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # read-resource-account.sh 的离线测试：查询结果换成文件，不碰集群。
 #
 # 判的是判词那一层，不是时间戳排版：

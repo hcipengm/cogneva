@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # N126 普查门的夹具：must-green 的每道门要么有测试、要么在基线里；有测试的
 # 必须在头部声明它把什么改坏（`# red-case:`）；基线只许减。
 #

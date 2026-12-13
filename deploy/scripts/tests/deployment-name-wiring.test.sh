@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # red-case: COGNEVA_DEPLOYMENT_NAME 取 valueFrom / 值不等于自己的名字 / 两条共用同一个值 / 只有一条工作负载设了它 → 门必须红
 # `check-deployment-name-wiring.sh` 的离线夹具：一棵只有渲染产物的树，按四种坏法各剪一刀。
 #

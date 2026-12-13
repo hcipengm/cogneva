@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # 「入口脚本」这一格的检查只有一份正文，两处调用者共享：上游 CI 的 `entry-scripts`
 # 那一格，以及树自己的变更验证（名字以 `check-` 开头，被当成一条门禁问）。
 #
@@ -138,14 +138,14 @@ mk_tree() {
   local dir="$1" platform_lane="$2" platform="$3"
   mkdir -p "${dir}/deploy/scripts/tests" "${dir}/.github/scripts/tests" "${dir}/scripts/eval"
   cp "${SCRIPT}" "${dir}/deploy/scripts/check-entry-scripts.sh"
-  printf '# lane: local\n#!/usr/bin/env bash\necho "ok - a"\nexit 0\n' \
+  printf '# lane: static\n#!/usr/bin/env bash\necho "ok - a"\nexit 0\n' \
     >"${dir}/deploy/scripts/tests/a-pass.test.sh"
   printf '# lane: %s\n%s\n' "${platform_lane}" "${platform}" \
     >"${dir}/deploy/scripts/tests/b-platform.test.sh"
   # 跑过就留一个记号：跳过一格之后，后面那一条要真的还在跑。
-  printf '# lane: local\n#!/usr/bin/env bash\nprintf "ran\\n" >"${MARKER}"\nexit 0\n' \
+  printf '# lane: static\n#!/usr/bin/env bash\nprintf "ran\\n" >"${MARKER}"\nexit 0\n' \
     >"${dir}/.github/scripts/tests/c-runs-after.test.sh"
-  printf '# lane: local\n#!/usr/bin/env bash\nexit 0\n' >"${dir}/scripts/eval/d-pass.test.sh"
+  printf '# lane: static\n#!/usr/bin/env bash\nexit 0\n' >"${dir}/scripts/eval/d-pass.test.sh"
 }
 
 # 6a：退 4 —— 点名跳过、其余照跑、整段仍是 0。exit 4 只对**不在 lane 分区内**的格
@@ -153,7 +153,7 @@ mk_tree() {
 #     平台那一格写成无 lane 头的裸脚本，模拟 scripts/eval/ 的形状。
 MARKER="${WORK}/c-ran"
 export MARKER
-mk_tree "${WORK}/trees/platform" local '#!/usr/bin/env bash
+mk_tree "${WORK}/trees/platform" static '#!/usr/bin/env bash
 exit 0'
 printf '#!/usr/bin/env bash\necho "quota: 本机连不上集群，这一格只在平台宿主上判。" >&2\nexit 4\n' \
   >"${WORK}/trees/platform/deploy/scripts/tests/b-platform.test.sh"
@@ -178,7 +178,7 @@ grep -q '三段都通过；上面点名的格子没在这台机器上判' "${WOR
   fail "收尾没有把「没判过」与「绿」分开说：$(tail -n 3 "${WORK}/skip-out")"
 
 # 6b：同一条退 1 仍是红——这一条是 6a 的反例，防「一律当跳过」。
-mk_tree "${WORK}/trees/red" local '#!/usr/bin/env bash
+mk_tree "${WORK}/trees/red" static '#!/usr/bin/env bash
 echo "FAIL: 判了，不合" >&2
 exit 1'
 COGNEVA_TEST_DATABASE_URL=postgres://x/y \
@@ -194,7 +194,7 @@ grep -q 'b-platform.test.sh:1:1: failed' "${WORK}/red-err" "${WORK}/red-out" ||
 
 # 6e：有 lane 头的 local/ci 格退 4 是误分类，记红——需要平台宿主就声明 self-hosted
 #     或 platform；「exit 4 双轨」只留给不在 lane 分区内的格、self-hosted 与 platform。
-mk_tree "${WORK}/trees/mislabel" local '#!/usr/bin/env bash
+mk_tree "${WORK}/trees/mislabel" static '#!/usr/bin/env bash
 echo "这一格其实要平台宿主" >&2
 exit 4'
 COGNEVA_TEST_DATABASE_URL=postgres://x/y \
@@ -205,16 +205,16 @@ mislabel_status=$?
 if [ "${mislabel_status}" -ne 1 ]; then
   fail "local 格退 4 没有把门禁判红（退出码 ${mislabel_status}）：误分类被双轨藏起来了"
 fi
-grep -q '退 4，但它声明的是 lane=local' "${WORK}/mislabel-err" "${WORK}/mislabel-out" ||
+grep -q '退 4，但它声明的是 lane=static' "${WORK}/mislabel-err" "${WORK}/mislabel-out" ||
   fail "local 格退 4 没有给出「lane 标错了」的判词：$(tail -n 3 "${WORK}/mislabel-err")"
 
 # 6f：platform 格退 4 是合法的「本执行器没有构建产物」；显式把 platform 加进
 #     COGNEVA_ENTRY_LANES 后仍是 SKIP，不把缺二进制记成红。
-mk_tree "${WORK}/trees/platform-skip" platform '#!/usr/bin/env bash
+mk_tree "${WORK}/trees/platform-skip" binary '#!/usr/bin/env bash
 echo "这一格需要平台二进制，本执行器没装" >&2
 exit 4'
 COGNEVA_TEST_DATABASE_URL=postgres://x/y \
-  COGNEVA_ENTRY_LANES=local,ci,platform \
+  COGNEVA_ENTRY_LANES=static,services,binary \
   PATH="${WORK}/tools:${PATH}" \
   bash "${WORK}/trees/platform-skip/deploy/scripts/check-entry-scripts.sh" \
   >"${WORK}/platform-skip-out" 2>"${WORK}/platform-skip-err"
@@ -222,13 +222,13 @@ platform_skip_status=$?
 if [ "${platform_skip_status}" -ne 0 ]; then
   fail "platform 格退 4 被记成了红（退出码 ${platform_skip_status}）：缺构建产物不是 lane 标错"
 fi
-grep -q 'SKIP  deploy/scripts/tests/b-platform.test.sh：这一格只在平台宿主上判（lane=platform' "${WORK}/platform-skip-out" ||
+grep -q 'SKIP  deploy/scripts/tests/b-platform.test.sh：这一格只在平台宿主上判（lane=binary' "${WORK}/platform-skip-out" ||
   fail "platform 格退 4 没有被点名跳过：$(cat "${WORK}/platform-skip-out")"
 
-# 6c：按 lane 选格 —— CI/沙箱（默认 local,ci）不判 self-hosted 格。那一格即使自己会
+# 6c：按 lane 选格 —— CI/沙箱（默认 static,services）不判 self-hosted 格。那一格即使自己会
 #     红也不该让这一格红；点名进「不在本执行器上判」，其余照跑。用
-#     COGNEVA_ENTRY_LANES=local,self-hosted 换执行器后，同一格要真的跑、真的红。
-mk_tree "${WORK}/trees/lane" self-hosted '#!/usr/bin/env bash
+#     COGNEVA_ENTRY_LANES=static,cluster 换执行器后，同一格要真的跑、真的红。
+mk_tree "${WORK}/trees/lane" cluster '#!/usr/bin/env bash
 echo "FAIL: 这一格要真集群，不该在无集群的执行器上跑" >&2
 exit 1'
 COGNEVA_TEST_DATABASE_URL=postgres://x/y \
@@ -239,7 +239,7 @@ lane_status=$?
 if [ "${lane_status}" -ne 0 ]; then
   fail "self-hosted 格在默认执行器上把门禁拦红了（退出码 ${lane_status}）：这一格该由平台宿主判，CI 与沙箱没有集群"
 fi
-grep -q 'SKIP  deploy/scripts/tests/b-platform.test.sh（lane=self-hosted' "${WORK}/lane-out" ||
+grep -q 'SKIP  deploy/scripts/tests/b-platform.test.sh（lane=cluster' "${WORK}/lane-out" ||
   fail "self-hosted 格没有被点名跳过：$(cat "${WORK}/lane-out")"
 grep -q '不在本执行器上判' "${WORK}/lane-err" ||
   fail "lane 不匹配的格子没有进「不在本执行器上判」那一栏：$(cat "${WORK}/lane-err")"
@@ -247,7 +247,7 @@ grep -q '不在本执行器上判' "${WORK}/lane-err" ||
   fail "跳过一个 lane 不匹配的格之后，剩下的脚本测试没有接着跑"
 
 COGNEVA_TEST_DATABASE_URL=postgres://x/y \
-  COGNEVA_ENTRY_LANES=local,self-hosted \
+  COGNEVA_ENTRY_LANES=static,cluster \
   PATH="${WORK}/tools:${PATH}" \
   bash "${WORK}/trees/lane/deploy/scripts/check-entry-scripts.sh" \
   >"${WORK}/lane2-out" 2>"${WORK}/lane2-err"

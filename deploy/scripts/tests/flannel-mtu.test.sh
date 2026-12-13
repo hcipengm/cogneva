@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # deps: fake-kubectl
 # The MTU rule runs on a host, not against the chart: the test feeds it an
 # interface table, a peer table and a path with a known capacity, and judges

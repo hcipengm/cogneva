@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # deps: fake-kubectl
 # The host copy of the instance identity: the judgement is "is this still the
 # same instance after a reinstall".

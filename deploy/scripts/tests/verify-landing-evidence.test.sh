@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # deps: none
 # 带内落地的证据步：CI 在该 rev 的结论 + self-hosted 两格（带内自己就是集群里的执行器）。
 # 夹具替掉联网与真实集群：CI 是一份 runs JSON，self-hosted 是几个只回退出码的脚本。

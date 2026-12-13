@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: ci
+# lane: services
 # deps: helm
 # `render-deploy.sh --out` used to derive the quota's node count from the
 # committed values header alone. That header records whichever cluster last

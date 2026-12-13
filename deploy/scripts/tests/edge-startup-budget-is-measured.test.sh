@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: ci
+# lane: services
 # deps: helm,pyyaml
 # 边缘的启动预算必须由**它自己实测的启动时长**决定，而不是别的站点的数字。
 #

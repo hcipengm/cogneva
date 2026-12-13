@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: platform
+# lane: binary
 # deps: binary
 # red-case: 台账读不到（指向一个目录）→ 开轮必须拒绝并说「这一批不成立，开不出轮」，不能编一份空计划
 # 开轮之前，这一批要交给平台的批计划器判一次（流程第 4 步：定批是固定程序）。

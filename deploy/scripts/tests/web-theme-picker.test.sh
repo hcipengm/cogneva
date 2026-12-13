@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # red-case: 某个主题少一个颜色令牌 / :root 与默认主题不逐字相等 / 选择器少一个回调 / bootTheme 在 createRoot 之后 / 两个身份色几乎同色 / 顶栏不读身份色 → 门必须红
 # `check-web-theme-picker.sh` 的离线夹具：6 个主题 × 全部令牌 + :root + 入口 + 选择器接线，
 # 按六种坏法各剪一处。主题坏了不报错（继承上一个主题的颜色），所以门必须被证明看得见。

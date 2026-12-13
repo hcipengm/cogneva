@@ -46,7 +46,7 @@ case "$rc" in
 1)
     printf '%s\n' "$out" >&2
     printf 'pre-commit（CI 判据）: 这棵树的这份字节没有本机整跑的戳，这一笔照常提交。\n' >&2
-    printf '  全量判据在 GitHub Actions（fmt/check/clippy/test 与 local+ci 脚本格），\n' >&2
+    printf '  全量判据在 GitHub Actions（fmt/check/clippy/test 与 static+services 脚本格），\n' >&2
     printf '  self-hosted 格由平台宿主判；本机整跑（bash deploy/scripts/check-before-push.sh）\n' >&2
     printf '  是按需复现 CI 用的，不再是提交或推送的前提。\n' >&2
     exit 0

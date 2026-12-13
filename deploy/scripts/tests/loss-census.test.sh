@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # red-case: 截断没有处置 / 删文件的候选没有处置 / 处置的理由太短没说清 → 普查必须红并点名；带足够理由的文件级处置 → 绿
 # `scripts/loss-census.py --check` 的离线夹具：一棵小树，只摆普查认的那几种形状，
 # 按三种坏法与一种好法各摆一份。有损普查是 pre-push 的判据，它的「红」必须真跑出来。

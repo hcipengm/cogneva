@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # Gate for the two halves of every prompt: the declaration and its reader.
 #
 # `prompts/*.yaml` ships as a ConfigMap that a running process reads, so an entry

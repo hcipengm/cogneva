@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: ci
+# lane: services
 # deps: helm,pyyaml
 # principle: feedback_a_guard_that_nothing_asserts_can_be_deleted_in_silence
 # principle: feedback_a_new_rule_lands_in_three_places_and_the_render_freshness_gate_names_the_one_you_forgot

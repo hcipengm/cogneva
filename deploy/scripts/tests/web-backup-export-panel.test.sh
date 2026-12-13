@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # red-case: 少了「不加密」那句 / 设置面没渲染那一格 / 导出按钮不按 running 禁用 / 四个动作少一个 / 口令框不是 password → 门必须红
 # `check-web-backup-export-panel.sh` 的离线夹具：一棵三文件的最小前端树（入口→设置面→
 # 取数面），整屏接好是绿的，按五种坏法各剪一处。这一屏的失败全是「页面少一句/少一格」，

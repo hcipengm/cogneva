@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: ci
+# lane: services
 # deps: promtool
 # 验收普查四条告警的**夹具自己**能不能红。
 #

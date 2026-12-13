@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: self-hosted
+# lane: cluster
 # deps: kubectl(cluster),k3s
 # lane-status: pending-executor
 # 配额必须装得下「稳态占用 + 一次滚动的重叠」——这是 S75 的判据。

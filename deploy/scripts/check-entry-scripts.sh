@@ -23,8 +23,8 @@
 # `check-before-push.sh` 对同一批格子是同一处置，两处靠这个退出码对齐。
 #
 # 还有一层是按 `# lane:` 选格：这一格由哪台执行器判，格自己声明。CI 与沙箱没有
-# 集群，默认只跑 `local` + `ci`；`self-hosted` 格（要真集群/root）在平台宿主上
-# 判（平台宿主的 timer），不在这里冒充。用 `COGNEVA_ENTRY_LANES=local,self-hosted`
+# 集群，默认只跑 `static` + `services`；`cluster` 格（要真集群/root）在平台宿主上
+# 判（平台宿主的 timer），不在这里冒充。用 `COGNEVA_ENTRY_LANES=static,cluster`
 # 换执行器。没有 `# lane:` 头的格不在 lane 分区内（lane 覆盖门只扫两处测试目录，
 # `scripts/eval/` 不在其中）：照跑，并在收尾点名，不静默少判。
 #
@@ -52,9 +52,15 @@ not_judged_here=()
 skipped_by_lane=()
 # 没有 lane 头的格子（不在 lane 分区内）：照跑，收尾点名。
 unlaned=()
-# 本执行器判哪些 lane。CI 与沙箱没有集群，默认 local + ci；平台宿主用
-# COGNEVA_ENTRY_LANES=local,self-hosted 覆盖。
-entry_lanes="${COGNEVA_ENTRY_LANES:-local,ci}"
+# 本执行器判哪些 lane。CI 与沙箱没有集群，默认 static + services；平台宿主用
+# COGNEVA_ENTRY_LANES=static,cluster 覆盖。
+entry_lanes="${COGNEVA_ENTRY_LANES:-static,services}"
+# 旧词表兼容：`COGNEVA_ENTRY_LANES` 是宿主 timer 的输入缝，改词表不能把老调用者
+# 变成「一个格都不选」。旧名按新名读，新名原样通过。
+entry_lanes="${entry_lanes//local/static}"
+entry_lanes="${entry_lanes//self-hosted/cluster}"
+entry_lanes="${entry_lanes//platform/binary}"
+entry_lanes="${entry_lanes//ci/services}"
 [ -n "${entry_lanes}" ] || {
     echo "check-entry-scripts: COGNEVA_ENTRY_LANES 为空，选不出要判哪些格" >&2
     exit 2
@@ -147,11 +153,11 @@ elif command -v bash >/dev/null 2>&1; then
         bash "${t}" >"${log}" 2>&1 || status=$?
         if [ "${status}" -eq 4 ]; then
             # exit 4 = 「这一格只在平台宿主上判」。它只对**不在 lane 分区内**的格
-            # （测试目录外、没有 `# lane:` 头，如 scripts/eval/）、self-hosted 格
-            # （已在平台宿主上还是判不了）或 platform 格（需要平台构建产物，本
-            # 执行器没装）成立。有 lane 头的 local/ci 格退 4，说明它其实需要平台
-            # 宿主——那是 lane 标错了，记红，别让双轨把误分类藏起来。
-            if [ -z "${lane}" ] || [ "${lane}" = self-hosted ] || [ "${lane}" = platform ]; then
+            # （测试目录外、没有 `# lane:` 头，如 scripts/eval/）、cluster 格
+            # （已在平台宿主上还是判不了）或 binary 格（需要平台构建产物，本
+            # 执行器没装）成立。有 lane 头的 static/services 格退 4，说明它其实需要
+            # 平台宿主——那是 lane 标错了，记红，别让双轨把误分类藏起来。
+            if [ -z "${lane}" ] || [ "${lane}" = cluster ] || [ "${lane}" = binary ]; then
                 cat "${log}"
                 printf 'SKIP  %s：这一格只在平台宿主上判（lane=%s）\n' "${t}" "${lane:-<none>}"
                 not_judged_here+=("${t}")
@@ -160,7 +166,7 @@ elif command -v bash >/dev/null 2>&1; then
             fi
             cat "${log}"
             echo "--> ${t}:1:1: failed"
-            fail "script tests" "${t} 退 4，但它声明的是 lane=${lane}——local/ci 格要在无集群的执行器上判完；需要平台宿主就声明 # lane: self-hosted 或 # lane: platform"
+            fail "script tests" "${t} 退 4，但它声明的是 lane=${lane}——static/services 格要在无集群的执行器上判完；需要平台宿主就声明 # lane: cluster 或 # lane: binary"
             exit 1
         fi
         if [ "${status}" -ne 0 ]; then

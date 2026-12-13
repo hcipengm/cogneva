@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: platform
+# lane: binary
 # deps: binary
 # `check-compile-discipline.sh` 的离线测试：夹具是一本假账本 + 一棵小树。
 #

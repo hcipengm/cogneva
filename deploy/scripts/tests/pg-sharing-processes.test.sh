@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # red-case: 分滩份数少于常驻进程+滚动影子 / 一个连库 Deployment 都没有 / 声明不是整数或缺失 → 门必须红
 # `check-pg-sharing-processes.sh` 的离线夹具：一棵只有渲染产物的树，按四种坏法各剪一刀。
 #

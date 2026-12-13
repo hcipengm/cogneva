@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # red-case: 折叠模块没登记 / 登记的帧不在模块里 / 网关缺一族 / App 少订一族 / 订阅写法变了 → 门必须红
 # `check-web-frame-channels.sh` 的离线夹具：五道面的折叠模块 + 网关 event_channels 的
 # match 臂 + App 的订阅列表，按五种坏法各剪一处。少订一族时四条面门禁全绿而屏幕不动，

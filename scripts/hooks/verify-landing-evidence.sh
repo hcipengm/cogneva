@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 落地证据：这个 rev 的 CI 结论，以及带内直接在现网集群跑 self-hosted 两格。
+# 落地证据：这个 rev 的 CI 结论，以及带内直接在现网集群跑 cluster 两格。
 #
 # 为什么不再整跑：2026-12-12 起，编译与脚本格的权威在 GitHub（Format/Clippy/Test/
-# Coverage、Entry Scripts 的 local+ci、Test job 里的 platform 两格），self-hosted 两格
+# Coverage、Entry Scripts 的 static+services、Test job 里的 binary 两格），cluster 两格
 # 由带内落地自己跑。带内落地若再整跑一遍，就是把同一读数买两次，
 # 并把落地窗口拖长。落地要回答的是另一个问题：**这个 rev 在上游判过没有、判成什么**。
 #
@@ -19,7 +19,7 @@
 #   COGNEVA_CI_REPO          owner/name（默认从 origin 的 GitHub URL 解析）
 #   COGNEVA_CI_API_BASE      API 基址（默认 https://api.github.com）
 #   COGNEVA_CI_JSON_FILE     直接读一份 runs 列表 JSON（测试缝；不联网）
-#   COGNEVA_SELFHOSTED_CELLS  self-hosted 两格的路径（测试缝；默认 deploy/scripts/tests 下两格）
+#   COGNEVA_SELFHOSTED_CELLS  cluster 两格的路径（测试缝；默认 deploy/scripts/tests 下两格）
 set -uo pipefail
 
 rev="${1:-}"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # deps: fake-kubectl
 # The script runs on a host, not against the chart: the gate feeds it fake
 # kubectl/easytier-cli/bridge binaries and judges the commands it issues. A

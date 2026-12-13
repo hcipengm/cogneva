@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: ci
+# lane: services
 # deps: static
 # 一族的**总判据**：任何一条门，在一棵空树上都不许退 0。
 #

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # `scripts/gates/check-hand-tables.py` 的离线标本：人口现扫、交代两种形态、归档整片跳过。
 # red-case: 一张 .tsv/.csv 既没有写者也没有新鲜度门（或表放错归档片没跳过）→ 红并点名
 set -uo pipefail

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: ci
+# lane: services
 # deps: promtool,pyyaml
 # principle: feedback_an_admission_is_a_permit_not_a_success
 #

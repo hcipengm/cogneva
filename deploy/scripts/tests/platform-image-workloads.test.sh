@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # 「这一趟会滚哪些工作负载」的判据来自交付树，不是脚本里的一份名单。
 #
 # 为什么要有这一格：镜像不只有几个 Deployment 在用——宿主账本 / 进程普查 /

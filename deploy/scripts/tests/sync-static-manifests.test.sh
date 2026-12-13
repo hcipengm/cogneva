@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: ci
+# lane: services
 # deps: pyyaml,helm
 # sync-static-manifests.sh 的定向测试。
 #

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # red-case: 内嵌文件被 .dockerignore 排除 / Dockerfile 没有 COPY 它 / 内嵌解析到仓库树之外 → 门必须红并点名
 # `check-docker-context.sh` 的离线夹具：一棵最小树（一份工作区、一个 crate、一条内嵌），
 # 按三种坏法各剪一刀。这道门的失败只在 tag 发版的镜像路上现形，所以「它看得见缺文件」

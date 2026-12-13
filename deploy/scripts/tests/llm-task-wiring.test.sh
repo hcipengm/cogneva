@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # red-case: 头名字面量在别处又写一遍 / 网关不读它 / 台账缺 task_id 加列或 INSERT / 运行时漏盖任务身份 → 门必须红
 # `check-llm-task-wiring.sh` 的离线夹具：一棵只摆这道门读的那几个文件的最小 crates 树，
 # 按四种坏法各剪一刀。这条轴的失败是「账照落、那一列空着」，所以「它看得见没接」必须被证明。

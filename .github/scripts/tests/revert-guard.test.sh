@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 #
 # The guard's verdict fold is the one piece of it that can be wrong quietly: a
 # fold that returns "green" where the contract says "red" makes the guard stand

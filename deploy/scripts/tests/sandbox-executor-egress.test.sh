@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # Deterministic gate for the sandbox executor's egress face.
 #
 # The property this pins is not "a policy exists" but "the passthrough LLM port is

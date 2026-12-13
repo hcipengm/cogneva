@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # deps: fake-kubectl
 # The grower runs on a node, not against the chart: the test feeds it a PV/PVC
 # table, a mount table and a volume group, and judges the commands it issues.

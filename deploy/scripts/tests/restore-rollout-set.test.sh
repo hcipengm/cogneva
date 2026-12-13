@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # deps: fake-kubectl
 # Deterministic gate for "the restore restarts every deployment that has to replay
 # in-memory state after the persistent layer is put back".

@@ -207,10 +207,10 @@ jobs:
             printf '::error::%s\n' "$body"
             exit 1
           }
-      # platform lane 的格要平台二进制。这里显式建一次 bin，不依赖 cargo test
+      # binary lane 的格要平台二进制。这里显式建一次 bin，不依赖 cargo test
       # 是否顺手产出它；增量构建，缓存挂在同一个 job 上。Entry Scripts Lint 没有
       # 构建产物，按 lane 跳过并点名。
-      - name: Build the platform binary for the platform-lane gates
+      - name: Build the platform binary for the binary-lane gates
         run: cargo build --bin cogneva
       - name: Check the compile-discipline gate judges what it claims
         env:
@@ -247,7 +247,7 @@ jobs:
           bash scripts/host/cogneva-host-readings.test.sh
           bash scripts/host/cogneva-readings-declared.test.sh
           bash scripts/host/cogneva-readings-roster.test.sh
-      # 与编译纪律同一条规矩：这一格声明 `# lane: platform`，二进制在 test 作业里。
+      # 与编译纪律同一条规矩：这一格声明 `# lane: binary`，二进制在 test 作业里。
       - name: Check opening a round asks the batch planner
         env:
           COGNEVA_BIN: ${{ github.workspace }}/target/debug/cogneva
@@ -970,9 +970,9 @@ jobs:
       # 工作流跑这一行，沙箱的变更验证也跑这一行（名字以 `check-` 开头，按全树的
       # 约定被自动认成一条门禁）。两边是同一批字节，不是两份互相漂的抄写。
       #
-      # 脚本测试的 lane 选格由脚本自己做（默认 local+ci）：ci 格在这条命令里跑一次，
+      # 脚本测试的 lane 选格由脚本自己做（默认 static+services）：services 格在这条命令里跑一次，
       # self-hosted 格不在这里跑、点名跳过。此前还有一个 `Lane ci tests` 步骤按
-      # `# lane: ci` grep 着跑同一批格，两边叠加＝ ci 格在同一 job 跑两次；2026-12-12
+      # `# lane: services` grep 着跑同一批格，两边叠加＝ services 格在同一 job 跑两次；2026-12-12
       # 删掉那个步骤（选格只有一份，不在这里再抄一次名单）。
       - name: Entry scripts
         if: ${{ !cancelled() }}
