@@ -376,7 +376,7 @@ mod tests {
             vec!["判据", "存量入口", "touches", "verifier"]
         );
         row.terminal =
-            "判据：脚本退 0；存量入口：check-before-push.sh；touches：deploy/scripts/x.sh；verifier：node2"
+            "判据：脚本退 0；存量入口：check-before-push.sh；touches：deploy/scripts/x.sh；verifier：verifier-a"
                 .into();
         assert!(contract_gaps(&row).is_empty());
     }
