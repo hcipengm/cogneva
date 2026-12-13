@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # 节点日志采集器四条告警的**夹具自己**能不能红。
 #
 # 判据与证明是同两件事：`28-prometheusrule-log-collector.test.yaml` 判「规则会不会响」，

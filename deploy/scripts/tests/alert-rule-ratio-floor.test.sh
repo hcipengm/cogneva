@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # principle: feedback_a_rate_reading_and_a_rate_rule_are_two_different_numbers
 # check-alert-rule-ratio-floor.py 的定向测试。
 #

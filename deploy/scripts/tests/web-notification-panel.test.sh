@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # red-case: 传输层把 notification 走 onEvent / 没有那一支 / 没有一格渲染的组件接 items 与 unreadCount / 取数函数没调用 / 推送没接消费者 → 门必须红
 # `check-web-notification-panel.sh` 的离线夹具：一棵从入口可达的最小前端树，整条链接好是
 # 绿的，按五种坏法各剪一处（剪在可达图里、不剪死文件）。这一屏的失败是「推送被静默丢掉、

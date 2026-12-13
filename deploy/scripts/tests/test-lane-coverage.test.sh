@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
-# lane: local
-# Every test file declares exactly one lane. Local tests may only use a fake
-# kubectl; ci tests may only need Postgres+migrations; self-hosted tests must
-# say they are waiting for an executor (and therefore are not green).
+# lane: static
+# Every test file declares exactly one lane, named for what the cell needs
+# rather than where it runs: `static` (the checkout and a fake kubectl), `services`
+# (Postgres/migrations and the CI toolchain), `binary` (the platform binary),
+# `cluster` (a live cluster), `web` (node/tsc). Every lane runs in CI; the names
+# no longer claim a host.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 fail=0
 count=0
 executor() {
     case "$1" in
-        local) printf 'host check-before-push' ;;
-        ci) printf 'GitHub Actions test/live/entry-scripts services.postgres' ;;
-        self-hosted) printf 'pending-executor (not green)' ;;
-        platform) printf 'GitHub Actions test (platform binary)' ;;
+        static) printf 'host check-before-push' ;;
+        services) printf 'GitHub Actions test/live/entry-scripts services.postgres' ;;
+        cluster) printf 'pending-executor (not green)' ;;
+        binary) printf 'GitHub Actions test (platform binary)' ;;
         web) printf 'GitHub Actions web job (after npm ci)' ;;
         *) printf 'unknown' ;;
     esac
@@ -30,13 +32,13 @@ while IFS= read -r t; do
     deps=$(sed -n 's/^# deps: //p' "$t" | head -n1)
     [ -n "$deps" ] || deps=none
     case "$lane" in
-        local)
+        static)
             case "$deps" in
                 none|fake-kubectl) ;;
                 *) echo "FAIL $t: local deps=$deps (only none|fake-kubectl)" >&2; fail=1 ;;
             esac
             ;;
-        ci)
+        services)
             # GitHub runners provide these; the entry-scripts job installs them.
             bad=""
             IFS=',' read -ra parts <<<"$deps"
@@ -50,7 +52,7 @@ while IFS= read -r t; do
             done
             [ -z "$bad" ] || { echo "FAIL $t: ci deps=$deps (unknown '$bad')" >&2; fail=1; }
             ;;
-        platform)
+        binary)
             [ "$deps" = binary ] \
                 || { echo "FAIL $t: platform deps=$deps (only binary)" >&2; fail=1; }
             ;;
@@ -61,7 +63,7 @@ while IFS= read -r t; do
             [ "$deps" = "node,tsc" ] \
                 || { echo "FAIL $t: web deps=$deps (only node,tsc)" >&2; fail=1; }
             ;;
-        self-hosted)
+        cluster)
             grep -q '^# lane-status: pending-executor' "$t" \
                 || { echo "FAIL $t: self-hosted needs '# lane-status: pending-executor'" >&2; fail=1; }
             ;;

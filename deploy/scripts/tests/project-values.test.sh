@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # `project-values.py` 的两问：
 #   1. 有叶子没有来源时，投影器拒绝生成并点名它们；全部有来源时，`--check` 必须绿。
 #      两条不许混：一个没有规则就猜默认值的投影器，正是要删掉的手填数。

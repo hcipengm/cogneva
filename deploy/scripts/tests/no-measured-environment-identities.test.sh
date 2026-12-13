@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: self-hosted
+# lane: cluster
 # lane-status: pending-executor
 # deps: cluster
 # The identity rule is measured, not a naming-scheme deny list: read the real

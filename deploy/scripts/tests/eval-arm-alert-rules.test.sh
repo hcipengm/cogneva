@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: ci
+# lane: services
 # deps: promtool
 # 评测臂两条判词的 promtool 夹具**自己**能不能红。
 #

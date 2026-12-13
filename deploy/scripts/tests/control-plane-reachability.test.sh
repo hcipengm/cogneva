@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: ci
+# lane: services
 # deps: pyyaml
 # principle: feedback_agreement_between_copies_says_nothing_about_the_relations_inside_them
 # check-control-plane-reachability.sh 的定向测试：门禁只读退出码，所以「它判得出来」

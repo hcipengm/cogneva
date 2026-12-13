@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # principle: feedback_a_bound_that_already_has_a_messenger_gets_no_second_one
 # check-alert-rule-duplicate-bounds.py 的定向测试。
 #

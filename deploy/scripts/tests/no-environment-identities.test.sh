@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # A tree may carry shapes and protocol constants, never an environment
 # identity. A host name, a site label, a real address, a static PV or a
 # discovery rung that reads a local file is an identity: it breaks when the
@@ -34,7 +34,7 @@ fi
 # 测量读集（nodes JSON + 本机 hostname/ip 桩），把列表外的 hostname 与 IP 注入三处
 # ——真实清单、注释、夹具——测量门必须红且逐一点名；把同一批位置换成合法占位，必须
 # 绿（注释与夹具的拼写不得误报）；读集缺失必须 4（量不到不是相等）。全程用桩，不碰
-# 集群，因此这一格仍然是 lane=local。
+# 集群，因此这一格仍然是 lane=static。
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/tree"

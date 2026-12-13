@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # red-case: 调用点没传齐筛选参数 / ActivityId 与 VIEW_TITLES 少 audit / 活动栏没有那一格 / registry 没有 case / 服务端丢一个筛选参数 / 页面出现写调用 → 门必须红
 # `check-web-audit-panel.sh` 的离线夹具：一棵从入口可达的最小前端树 + 网关的两份文件，
 # 整条链接好是绿的，按六种坏法各剪一处。审计面的坏法全是「文件在、界面打不开/请求永远

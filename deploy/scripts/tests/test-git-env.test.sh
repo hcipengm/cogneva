@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # A test that builds a scratch repository must not write into the caller's.
 #
 # Why this is a gate and not a convention: `git -C <dir>` changes the starting

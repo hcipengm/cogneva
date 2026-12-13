@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # red-case: 渲染产物被提交进仓 / 某个 profile 渲染不出任何清单 / 没有 profile 或不是 git 树 → 门必须红或退 2
 # `check-rendered-trees.sh` 的离线夹具：一棵带假渲染器的 git 树，按四种坏法各剪一刀。
 #

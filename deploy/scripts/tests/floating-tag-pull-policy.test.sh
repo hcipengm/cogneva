@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # Deterministic gate for "a container that consumes this cluster's own image
 # distribution runs whatever the node happened to cache under that name".
 #

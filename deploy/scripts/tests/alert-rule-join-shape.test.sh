@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # principle: feedback_a_structure_the_gate_cannot_read_should_not_be_built_outside_its_reach
 #
 # check-alert-rule-join-shape.sh 的定向测试：判词必须由**表达式结构**推出来，

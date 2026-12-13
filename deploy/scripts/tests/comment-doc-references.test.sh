@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # Deterministic gate for "a code comment points the reader at a document".
 #
 # The failure this pins is silent by construction. The private design, audit and

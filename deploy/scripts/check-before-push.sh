@@ -769,9 +769,11 @@ git_locators=(-u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECT
 lane_of() { sed -n 's/^# lane: //p' "$1" | head -n1; }
 lane_executor() {
     case "$1" in
-        local) printf 'host check-before-push' ;;
-        ci) printf 'GitHub Actions services.postgres' ;;
-        self-hosted) printf 'pending-executor (not green)' ;;
+        static) printf 'host check-before-push' ;;
+        services) printf 'GitHub Actions services.postgres' ;;
+        cluster) printf 'pending-executor (not green)' ;;
+        binary) printf 'GitHub Actions test (platform binary)' ;;
+        web) printf 'GitHub Actions web job (after npm ci)' ;;
         *) printf 'unknown' ;;
     esac
 }
@@ -789,7 +791,7 @@ for t in "${script_tests[@]}"; do
         echo "RED  ${t} 没有 # lane: 声明；先补头再跑。" >&2
         exit 1
     fi
-    if [ "$lane" != "local" ]; then
+    if [ "$lane" != "static" ]; then
         printf '== lane=%s 由 %s 判，本地跳过：%s\n' "$lane" "$(lane_executor "$lane")" "$t"
         continue
     fi

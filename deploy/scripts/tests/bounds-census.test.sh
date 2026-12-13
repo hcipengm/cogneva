@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # red-case: 像界的 const 没有 keep 判词 / 只写 cap: derived 不算处置 / 树不像可普查的树退 2 → 普查必须红或退 2；写了「删掉会怎样、由什么兜住」→ 绿
 # `scripts/bounds-census.py --surface consts --check` 的离线夹具：一棵小树只摆一个像界的
 # const，按三种坏法与一种好法各摆一份。界普查是 pre-push 的判据，它的红必须真跑出来。

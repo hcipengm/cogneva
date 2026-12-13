@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # 部署面读权限门禁的夹具测试。
 #
 # 「构建与部署」那一屏读五种工作负载，而读不读得到由 RBAC 决定：接口改完了、镜像

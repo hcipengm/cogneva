@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # deps: fake-kubectl
 # 可观测性栈安装脚本的确定性判据：安装期生成的凭证只允许经 --from-file 进 kubectl。
 #

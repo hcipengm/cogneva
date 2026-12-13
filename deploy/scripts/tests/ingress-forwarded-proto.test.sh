@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # principle: feedback_a_proxy_that_rewrites_a_header_makes_a_synthetic_header_test_blind
 # check-ingress-forwarded-proto.py 的定向测试。
 #

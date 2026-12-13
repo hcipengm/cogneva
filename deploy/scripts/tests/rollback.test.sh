@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # deps: fake-kubectl
 # rollback.sh 的定向测试：这条路径是「改坏了怎么退回去」唯一的入口，而它的每一格
 # 都只在真出事的那一晚被走到。所以每一格单独造一份仓，断言**它拒绝那一句 / 它执行那一条**，

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # principle: feedback_a_jump_on_the_window_start_is_outside_the_increase
 # check-alert-rule-fixture-window-jump.py 的定向测试。
 #

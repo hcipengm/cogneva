@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # Deterministic gate for "a comment points the reader at a test file that is gone".
 #
 # The failure is silent by construction: the reader follows the name, finds no

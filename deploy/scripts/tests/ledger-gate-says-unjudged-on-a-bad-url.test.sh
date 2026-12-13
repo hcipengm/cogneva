@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: platform
+# lane: binary
 # deps: binary
 # `ledger gate` 的「读不到」永远不是绿：库连不上时退 2（未判），判词点名缺的
 # 那一个变量与「读不到」，不给放行判词，也不写任何 stamp。
