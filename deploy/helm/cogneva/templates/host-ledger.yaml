@@ -91,10 +91,9 @@ spec:
               path: /health/ready
               port: http
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
-          {{- with .Values.hostLedger.resources }}
+          {{- $hostLedgerResources := .Values.hostLedger.resources | default (dict "requests" (dict "cpu" "10m" "memory" "16Mi") "limits" (dict "cpu" "100m" "memory" "128Mi")) }}
           resources:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- toYaml $hostLedgerResources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

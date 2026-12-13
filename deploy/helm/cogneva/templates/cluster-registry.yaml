@@ -116,10 +116,9 @@ spec:
                 exit 0
               fi
               exec registry garbage-collect -m /etc/docker/registry/config.yml
-          {{- with (.Values.clusterRegistry.gcResources | default .Values.clusterRegistry.resources) }}
+          {{- $gcResources := .Values.clusterRegistry.gcResources | default (dict "requests" (dict "cpu" "20m" "memory" "32Mi") "limits" (dict "cpu" "200m" "memory" "256Mi")) }}
           resources:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- toYaml $gcResources | nindent 12 }}
           volumeMounts:
             # 与 registry 容器同一份挂载（GC 要删），根目录一处声明。
             - name: data
@@ -156,10 +155,9 @@ spec:
               path: /v2/
               port: registry
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
-          {{- with .Values.clusterRegistry.resources }}
+          {{- $registryResources := .Values.clusterRegistry.resources | default (dict "requests" (dict "cpu" "20m" "memory" "32Mi") "limits" (dict "cpu" "200m" "memory" "256Mi")) }}
           resources:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- toYaml $registryResources | nindent 12 }}
           volumeMounts:
             - name: data
               mountPath: {{ .Values.clusterRegistry.rootDir }}
@@ -420,10 +418,9 @@ spec:
               {{- /* lit: 2 fixed — one writer probe timeout and the pause between probes, in seconds */}}
               timeout 60 sh -c 'until wget -q -T 2 -O /dev/null "$1"; do sleep 2; done' _ "$base/v2/" \
                 || echo "writer /v2/ still unavailable after the rollout window; starting the proxy anyway"
-          {{- with ($.Values.clusterRegistry.gcResources | default $.Values.clusterRegistry.resources) }}
+          {{- $cacheGcResources := $.Values.clusterRegistry.gcResources | default (dict "requests" (dict "cpu" "10m" "memory" "32Mi") "limits" (dict "cpu" "100m" "memory" "256Mi")) }}
           resources:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- toYaml $cacheGcResources | nindent 12 }}
           volumeMounts:
             - name: data
               mountPath: {{ $.Values.clusterRegistry.rootDir }}
@@ -464,10 +461,9 @@ spec:
               port: registry
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
           {{- end }}
-          {{- with $.Values.clusterRegistry.resources }}
+          {{- $cacheRegistryResources := $.Values.clusterRegistry.resources | default (dict "requests" (dict "cpu" "20m" "memory" "32Mi") "limits" (dict "cpu" "200m" "memory" "256Mi")) }}
           resources:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- toYaml $cacheRegistryResources | nindent 12 }}
           volumeMounts:
             - name: data
               mountPath: {{ $.Values.clusterRegistry.rootDir }}
