@@ -4941,6 +4941,32 @@ mod metrics_exposition_tests {
         );
     }
 
+    /// 单个 observable 的边界必须跟着请求窗口走，且有 1 秒下限。
+    ///
+    /// 这里不判“有没有超时”，而判这个数从哪来：宽窗口的一半留出了让页面
+    /// 其余部分答完的时间，窄窗口的下限保证读者不会在开始前就被取消。
+    #[test]
+    fn the_observable_bound_is_half_the_request_window_with_a_one_second_floor() {
+        use std::time::Duration;
+
+        assert_eq!(
+            observable_collect_timeout(Duration::from_secs(30)),
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            observable_collect_timeout(Duration::from_secs(4)),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            observable_collect_timeout(Duration::from_secs(2)),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            observable_collect_timeout(Duration::from_millis(500)),
+            Duration::from_secs(1)
+        );
+    }
+
     /// 一个 observable 卡住，不能把整页读数一起带走。
     ///
     /// 每个 observable 都是独立读者；其中一个卡在查询或卷走查里时，没有
