@@ -44,6 +44,10 @@ spec:
     spec:
       containers:
         - name: seaweedfs
+          resources:
+            requests:
+              cpu: 10m
+              memory: 112Mi
           image: chrislusf/seaweedfs:3.71
           imagePullPolicy: IfNotPresent
           args:

@@ -27,6 +27,9 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
+  resources:
+    requests:
+      storage: 24Gi
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim

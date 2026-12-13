@@ -55,6 +55,13 @@ spec:
           type: RuntimeDefault
       containers:
         - name: claim-store
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 1
+              memory: 2Gi
           image: localhost:30500/cogneva:local
           imagePullPolicy: Always
           # 子命令是这里的全部内容：不带它，镜像入口跑的是完整应用，而这个 Pod 里

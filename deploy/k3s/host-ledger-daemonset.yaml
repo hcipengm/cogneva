@@ -45,6 +45,13 @@ spec:
           type: RuntimeDefault
       containers:
         - name: host-ledger
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
           image: localhost:30500/cogneva:local
           # 浮动签必须配 Always：`local` 这个名字由分发面在一轮收敛之后重指，新 rev
           # 的二进制就挂在这个名字下，而 IfNotPresent 让节点内容库成为无人更新的
