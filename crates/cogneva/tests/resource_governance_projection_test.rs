@@ -285,8 +285,8 @@ fn every_ceiling_admits_the_live_declaration_it_records() {
                 .lines()
                 .find(|l| l.starts_with(marker))
                 .unwrap_or_else(|| panic!("{}: missing `{marker}`", path.display()));
-            line.splitn(2, ':')
-                .nth(1)
+            line.split_once(':')
+                .map(|(_, value)| value)
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .unwrap_or_else(|| panic!("{}: `{line}` is not a number", path.display()))
         };
