@@ -137,4 +137,45 @@ rc=$?
 grep -q "exit 4" "${fx}/err3" || { echo "FAIL 没说明为什么判不了" >&2; exit 1; }
 echo "ok   没有 kubectl 是未判（4）"
 
+# --- 渲染流模式：只判数据面，且旧形状不许出现 ------------------------------
+# `--rendered` 给的是整份交付流；这里只该判 patroni 数据面，其余应用对象不归这一门。
+python3 -I - "${fx}/live" "${fx}" <<'PY'
+import os, sys, yaml
+live_dir, out = sys.argv[1], sys.argv[2]
+docs = []
+for name in sorted(os.listdir(live_dir)):
+    if name == 'services.yaml' or not name.endswith('.yaml'):
+        continue
+    docs.append(yaml.safe_load(open(os.path.join(live_dir, name), encoding='utf-8')))
+with open(os.path.join(out, 'render-equal.yaml'), 'w', encoding='utf-8') as f:
+    yaml.safe_dump_all(docs, f)
+missing = [d for d in docs if not (d.get('kind') == 'StatefulSet' and d['metadata']['name'] == 'patroni')]
+with open(os.path.join(out, 'render-missing.yaml'), 'w', encoding='utf-8') as f:
+    yaml.safe_dump_all(missing, f)
+retired = yaml.safe_load(yaml.safe_dump(docs))
+for d in retired:
+    if d.get('kind') == 'Service' and d['metadata']['name'] == 'postgres':
+        d['spec']['selector'] = {'app.kubernetes.io/name': 'postgres'}
+with open(os.path.join(out, 'render-retired.yaml'), 'w', encoding='utf-8') as f:
+    yaml.safe_dump_all(retired, f)
+PY
+run_render() { PATH="${fx}/bin:$PATH" FAKE_DIR="${fx}/$1" bash "$script" --rendered "${fx}/$2"; }
+
+run_render live render-equal.yaml >/dev/null 2>"${fx}/errR0"
+rc=$?
+[ "$rc" -eq 0 ] || { echo "FAIL 渲染流与现场相等应退 0，实得 $rc: $(cat "${fx}/errR0")" >&2; exit 1; }
+echo "ok   渲染流模式：数据面相等退 0"
+
+run_render live render-missing.yaml >/dev/null 2>"${fx}/errR1"
+rc=$?
+[ "$rc" -eq 1 ] || { echo "FAIL 渲染流缺 patroni 应退 1，实得 $rc" >&2; exit 1; }
+grep -q "StatefulSet/patroni" "${fx}/errR1" || { echo "FAIL 缺的 patroni 没点名: $(cat "${fx}/errR1")" >&2; exit 1; }
+echo "ok   渲染流模式：缺 patroni 点名"
+
+run_render live render-retired.yaml >/dev/null 2>"${fx}/errR2"
+rc=$?
+[ "$rc" -eq 1 ] || { echo "FAIL 旧 Service/postgres 形状应退 1，实得 $rc" >&2; exit 1; }
+grep -q "旧形状退役" "${fx}/errR2" || { echo "FAIL 旧 Service 形状没点名: $(cat "${fx}/errR2")" >&2; exit 1; }
+echo "ok   渲染流模式：旧 Service 形状点名"
+
 echo "verify-patroni-adopted-shape: all checks passed"
