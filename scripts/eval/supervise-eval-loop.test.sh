@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: static
+# deps: none
 # principle: feedback_a_reader_that_waits_for_the_next_sample_must_keep_the_sampler_alive
 # principle: feedback_a_sampling_period_coarser_than_the_shortest_event_reports_absence_as_fact
 # principle: feedback_a_sample_i_write_myself_only_tests_the_gate_against_itself

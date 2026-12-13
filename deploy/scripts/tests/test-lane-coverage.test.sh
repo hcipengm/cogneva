@@ -73,7 +73,7 @@ while IFS= read -r t; do
             ;;
     esac
     printf '%-55s %-12s %-24s %s\n' "${t#deploy/scripts/tests/}" "$lane" "$deps" "$(executor "$lane")"
-done < <(printf '%s\n' deploy/scripts/tests/*.test.sh .github/scripts/tests/*.test.sh)
+done < <(printf '%s\n' deploy/scripts/tests/*.test.sh .github/scripts/tests/*.test.sh scripts/eval/*.test.sh)
 if [ "$fail" -ne 0 ]; then
     echo "test-lane-coverage: FAIL ($count files)" >&2
     exit 1

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: static
+# deps: none
 # principle: feedback_a_binary_gauge_that_merges_spent_with_ramping_hides_a_computable_open_time
 # principle: feedback_a_check_that_cannot_run_must_not_answer_absent
 # 池子探针的解析器：429 正文里的四个量要读得出来，读不到时**不许印 0**。

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: static
+# deps: none
 # principle: feedback_a_progress_bound_finer_than_the_persisted_unit_is_what_tells_a_long_call_from_a_wedged_one
 # principle: feedback_a_consumer_side_counter_cannot_tell_idle_from_wedged
 # 续跑循环的停滞判据回放：两个数都平才判停，io 在动就不许杀。

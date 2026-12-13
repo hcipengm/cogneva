@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: static
+# deps: none
 # principle: feedback_a_blocked_verdict_must_name_its_cause_and_when_to_come_back
 # principle: feedback_a_count_that_adds_not_started_with_started_and_stopped_must_be_split_by_outcome
 # principle: feedback_a_backlog_reading_needs_its_inflow_or_the_wait_has_no_terminator

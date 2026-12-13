@@ -777,7 +777,7 @@ lane_executor() {
         *) printf 'unknown' ;;
     esac
 }
-mapfile -t script_tests < <(printf '%s\n' deploy/scripts/tests/*.test.sh .github/scripts/tests/*.test.sh)
+mapfile -t script_tests < <(printf '%s\n' deploy/scripts/tests/*.test.sh .github/scripts/tests/*.test.sh scripts/eval/*.test.sh)
 # 空 glob 在这里是**一个字面量**（`deploy/scripts/tests/*.test.sh` 本身），不是空表：
 # 夹具树（before-push.test.sh 的临时树）就是这种形状。把它当文件去 `sed` 会印一行
 # `sed: can't read …` 再把「没有 # lane: 声明」判红，而真正的问题是这一格什么都没读到。
