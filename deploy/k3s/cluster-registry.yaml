@@ -20,6 +20,9 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
+  resources:
+    requests:
+      storage: 12Gi
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -57,6 +60,13 @@ spec:
         # 窗口）。代价是它只在 Pod 启动时跑一次，所以它回收的是"上次启动以来"的孤儿；
         # 定时触发是另一件事（见任务树 C31），不该用定时任务直接跑 GC 换来这个窗口。
         - name: registry-gc
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
           image: registry:2
           imagePullPolicy: IfNotPresent
           # 全新卷上没有 `repositories` 目录，`garbage-collect -m` 会直接报
@@ -80,6 +90,13 @@ spec:
               mountPath: /var/lib/registry
       containers:
         - name: registry
+          resources:
+            requests:
+              cpu: 20m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
           image: registry:2
           imagePullPolicy: IfNotPresent
           env:

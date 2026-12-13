@@ -125,6 +125,13 @@ spec:
               mountPath: /opt/cogneva/sandbox
       containers:
         - name: sandbox-executor
+          resources:
+            requests:
+              cpu: 50m
+              memory: 144Mi
+            limits:
+              cpu: 4
+              memory: 8Gi
           image: localhost:30500/cogneva:local
           # 必须 Always：静态清单把部署指回浮动签 :local，内容可被 bootstrap/
           # swap-image 重新播种；IfNotPresent 会无限期复用节点缓存里的旧内容。
@@ -153,6 +160,8 @@ spec:
               value: sandbox
             - name: SANDBOX_EXECUTOR_PORT
               value: "9090"
+            - name: SANDBOX_VOLUME_CLAIM
+              value: sandbox-data-$(POD_NAME)=5Gi
             # 卷名是 `<模板名>-<StatefulSet 名>-<序号>`，序号只在本 Pod 里知道；
             # 下面的 claim 变量靠 `$(POD_NAME)` 展开拼出自己那块。K8s 只展开
             # **本列表里排在前面**的变量，所以这一条必须留在使用它的两条之前。

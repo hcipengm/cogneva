@@ -41,6 +41,10 @@ spec:
     spec:
       containers:
         - name: meilisearch
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
           image: getmeili/meilisearch:v1.10.3
           imagePullPolicy: IfNotPresent
           ports:

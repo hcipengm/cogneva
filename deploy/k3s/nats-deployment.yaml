@@ -26,6 +26,13 @@ spec:
     spec:
       containers:
         - name: nats
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 500m
+              memory: 1Gi
           image: nats:2.10-alpine
           imagePullPolicy: IfNotPresent
           args:
@@ -83,4 +90,7 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
   storageClassName: cogneva-local-retain

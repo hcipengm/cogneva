@@ -144,6 +144,10 @@ resourceGovernance:
 appData:
   # 空 = 跟随集群默认 SC（与 pg/redis/qdrant 同策略，不绑厂商）。
   storageClass: ""
+  # tunable:
+  # why: The volume's declared size, 实测 2026-12-13 from the live claim; the volume loop can
+  # why: only raise a request that is already declared, so the declaration is its starting point.
+  storage: 24Gi
   # 数据卷的**名字**也是集群身份的一部分：主应用的数据目录（身份、记忆、数仓、
   # 原始日志）就在这个 claim 里，换一个名字等于换一个卷。默认名给全新安装；
   # 迁移过的集群（例如把主应用搬到 server 站时新建了卷）在 profile 里指到
@@ -443,6 +447,12 @@ edge:
                   - worker
 
 gateway:
+  # tunable:
+  # why: The delivery keeps declaring what the live pod runs; the capacity loop raises these from measured
+  # why: draws, and the LimitRange max is projected from the largest declaration here.
+  resources:
+    requests: {cpu: 230m, memory: 1104Mi}
+    limits: {cpu: 4, memory: 12Gi}
   # HPA 开启时的 bootstrap seed，同时也是 HPA 的最小值种子：运行时的
   # `minReplicas` 是 fixed 结构下限 1（只有声明每站一副的对象按站点数抬，
   # 抬到 2 需要「单副本重启造成不可接受中断」的读数），副本数由 HPA 写；
@@ -544,6 +554,12 @@ gitIdentity:
 # 独立安全网关：代持全部敏感凭证，沙盒 Pod 零凭证
 securityGateway:
   enabled: true
+  # tunable:
+  # why: The delivery keeps declaring what the live pod runs; the capacity loop raises these from measured
+  # why: draws, and the LimitRange max is projected from the largest declaration here.
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {cpu: 500m, memory: 512Mi}
   # HPA 开启时的 bootstrap seed：运行时的 min/max 由回路写入 HPA，副本数由
   # HPA 写；与主应用同一条 fixed 结构下限与容量律。
   # tunable:
@@ -633,6 +649,9 @@ securityGateway:
   # HTTPS 透传、行为与从前一致——所以可以先开开关、后补凭证。
   gitMirror:
     enabled: true
+    # tunable:
+    # why: The gateway's git mirror volume, 实测 2026-12-13 from the live claim.
+    storage: 5Gi
   netProfile: ""
 
 # 观测栈的地址，两个进程共用：网关的上游池导出（cog-gateway，经 COGNEVA_LOKI_* /
@@ -754,6 +773,12 @@ workspaceFetch:
 evolution:
   enabled: true
   # tunable:
+  # why: The delivery keeps declaring what the live pod runs; the capacity loop raises these from measured
+  # why: draws, and the LimitRange max is projected from the largest declaration here.
+  resources:
+    requests: {cpu: 2050m, memory: 3408Mi}
+    limits: {cpu: 8, memory: 16Gi}
+  # tunable:
   # why: How often the self-evolution loop looks for new work. The beat is the larger of the configured seed
   # why: and the round that just ran: a round stacks probes and waits for their outcomes, so the interval the
   # why: loop actually keeps is its own cost. The seed is the floor -- polling the same machinery faster than
@@ -773,6 +798,9 @@ evolution:
   gitRemote:
     mode: pvc
     hostPath: /var/lib/cogneva-data/git-remote
+    # tunable:
+    # why: The bare-repo volume, 实测 2026-12-13 from the live claim.
+    storage: 5Gi
     # 与 appData.claimName 同一条规矩：默认名给全新安装，迁移过的集群在
     # profile 里指到自己实际在用的裸仓卷；进化 Pod、备份 Job 与 PVC 模板
     # 读的是同一个名字。
@@ -833,6 +861,15 @@ evolution:
 # 不挂 Secret、不挂 ServiceAccount token；关掉后主应用/进化的工具调用将无执行面。
 sandboxExecutor:
   enabled: true
+  # tunable:
+  # why: The delivery keeps declaring what the live pod runs; the capacity loop raises these from measured
+  # why: draws, and the LimitRange max is projected from the largest declaration here.
+  resources:
+    requests: {cpu: 50m, memory: 144Mi}
+    limits: {cpu: 4, memory: 8Gi}
+  # tunable:
+  # why: The executor's own volume, 实测 2026-12-13 from the live claim.
+  storage: 5Gi
   # 执行器的指标面：主应用与进化 Pod 都按它取执行器的读数。该 Pod 零凭证，
   # 指标面是它唯一对外的面。
   # tunable:
@@ -980,6 +1017,11 @@ hostDocuments:
 buildah:
   enabled: true
   image: quay.io/buildah/stable:latest
+  # tunable:
+  # why: The delivery keeps declaring what the live pod runs; the capacity loop raises these from measured
+  # why: draws, and the LimitRange max is projected from the largest declaration here.
+  resources:
+    requests: {cpu: 10m, memory: 16Mi}
   # 与业务镜像分策略：这是外部第三方镜像，不是集群内 registry 的浮动签。
   # 不跟 image.pullPolicy 的 Always——外网不可达时 Always 会让容器起不来，
   # 直接废掉构建能力；这份 :latest 只在节点首次需要时拉一次。
@@ -1011,6 +1053,12 @@ processCensus:
 
 hostLedger:
   enabled: true
+  # tunable:
+  # why: The delivery keeps declaring what the live pod runs; the capacity loop raises these from measured
+  # why: draws, and the LimitRange max is projected from the largest declaration here.
+  resources:
+    requests: {cpu: 10m, memory: 16Mi}
+    limits: {cpu: 100m, memory: 128Mi}
   # 宿主 cgroup v2 根。cgroup v1 宿主也照挂（目录存在），只是下面找不到 slice，
   # 于是什么都不报——不造假根：这里用 Directory 而不是 DirectoryOrCreate。
   # 这一段是整个宿主账本里唯一一处**按节点**的东西，而且它只在这台节点上成立：
@@ -1053,6 +1101,12 @@ hostLedger:
 # 根本不存在——开着的唯一后果是一个起不来的 DaemonSet。
 claimStore:
   enabled: true
+  # tunable:
+  # why: The delivery keeps declaring what the live pod runs; the capacity loop raises these from measured
+  # why: draws, and the LimitRange max is projected from the largest declaration here.
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {cpu: 1, memory: 2Gi}
   # 节点存储根：provisioner 在这里为每个 claim 建一个 `pvc-<uid>_<ns>_<claim>` 目录。
   # 名字里的两段身份就是这个读数的全部归属来源（不查 API），所以目录名认不出来的
   # 条目不会被猜着记到某张卷上，只计入 skipped。
@@ -1090,6 +1144,20 @@ claimStore:
 clusterRegistry:
   enabled: true
   image: registry:2
+  # tunable:
+  # why: The delivery keeps declaring what the live pod runs; the capacity loop raises these from measured
+  # why: draws, and the LimitRange max is projected from the largest declaration here.
+  resources:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {cpu: 200m, memory: 256Mi}
+  # tunable:
+  # why: The garbage collector's own declaration, from the live workload.
+  gcResources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {cpu: 100m, memory: 256Mi}
+  # tunable:
+  # why: The registry's volume, 实测 2026-12-13 from the live claim; the footprint reading only grows.
+  storage: 12Gi
   # 仓库在集群内的服务端口：Service、containerPort、部署器拼的 Service DNS、以及
   # network-policy 里放行的那条都读这一个值。四处各写 5000 时，改一处就有一条路径
   # 静默指向不存在的端口——push 报连接拒绝、或者更糟，策略放行了一个没人听的端口。
@@ -1319,6 +1387,15 @@ healthProbes:
 backends:
   postgres:
     enabled: true
+    # tunable:
+    # why: The delivery keeps declaring what the live pod runs; the capacity loop raises these from measured
+    # why: draws, and the LimitRange max is projected from the largest declaration here.
+    resources:
+      requests: {cpu: 500m, memory: 512Mi}
+      limits: {cpu: 2, memory: 2Gi}
+    # tunable:
+    # why: The volume's declared size; the loop can only raise a declared request.
+    storage: 10Gi
     # 库的服务端口。写在这里而不是各清单各写一遍：DSN 分散在四个工作负载的 env、
     # Service、容器端口与网络策略里，五处各写一个数时，改端口的那个部署会得到
     # "连接被拒"与"策略丢包"两种都读起来像宕机的症状。
@@ -1340,14 +1417,33 @@ backends:
   redis:
     enabled: true
     # tunable:
+    # why: The delivery keeps declaring what the live pod runs; the capacity loop raises these from measured
+    # why: draws, and the LimitRange max is projected from the largest declaration here.
+    resources:
+      requests: {cpu: 100m, memory: 128Mi}
+      limits: {cpu: 500m, memory: 2Gi}
+    # tunable:
+    # why: The volume's declared size; the loop can only raise a declared request.
+    storage: 5Gi
+    # tunable:
     # why: The store's port, carried by the container port, the Service, four DSNs and the WAL census script that polls INFO from beside it. An address.
     port: 6379
     image: redis:7-alpine
-    aofRepair: {}
+    aofRepair:
+      # tunable:
+      # why: The one-shot repair container's declaration, from the live pod.
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {cpu: 200m, memory: 256Mi}
     # Serves the AOF repair verdict beside redis as a scrapeable textfile gauge.
     # redis-server has no metrics endpoint of its own, so an exporter next to it
     # is the only way a one-shot container's reading can reach a scraper.
     aofReportExporter:
+      # tunable:
+      # why: The AOF report exporter's declaration, from the live pod.
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {cpu: 100m, memory: 64Mi}
       image: quay.io/prometheus/node-exporter:v1.12.1-distroless
       # 边车暴露 textfile 目录的那个端口：抓取端按它取回 AOF 修复的判词。
       # tunable:
@@ -1357,9 +1453,23 @@ backends:
     # the exporter above serves. The interval is published with the reading, so
     # the staleness bound is derived from the period the writer actually runs at
     # rather than from a constant written next to the alert rule.
-    infoExporter: {}
+    infoExporter:
+      # tunable:
+      # why: The info exporter's declaration, from the live pod.
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {cpu: 500m, memory: 64Mi}
   qdrant:
     enabled: true
+    # tunable:
+    # why: The delivery keeps declaring what the live pod runs; the capacity loop raises these from measured
+    # why: draws, and the LimitRange max is projected from the largest declaration here.
+    resources:
+      requests: {cpu: 10m, memory: 128Mi}
+      limits: {cpu: 2, memory: 4Gi}
+    # tunable:
+    # why: The volume's declared size; the loop can only raise a declared request.
+    storage: 10Gi
     image: qdrant/qdrant:v1.13.4
     # tunable:
     # why: Qdrant's REST port, the one the backup snapshots and the network policy use; an address. The gRPC port is named separately below.
@@ -1369,6 +1479,15 @@ backends:
     grpcPort: 6334
   nats:
     enabled: true
+    # tunable:
+    # why: The delivery keeps declaring what the live pod runs; the capacity loop raises these from measured
+    # why: draws, and the LimitRange max is projected from the largest declaration here.
+    resources:
+      requests: {cpu: 10m, memory: 16Mi}
+      limits: {cpu: 500m, memory: 1Gi}
+    # tunable:
+    # why: The volume's declared size; the loop can only raise a declared request.
+    storage: 10Gi
     # 单节点总线：消息是进程间投递用的，不靠它做持久化队列，多副本要的是集群
     # 路由与流复制，不是把这个数加一。
     # tunable:
@@ -1393,12 +1512,22 @@ backends:
     monitorPort: 8222
   meilisearch:
     enabled: true
+    # tunable:
+    # why: The delivery keeps declaring what the live pod runs; the capacity loop raises these from measured
+    # why: draws, and the LimitRange max is projected from the largest declaration here.
+    resources:
+      requests: {cpu: 10m, memory: 16Mi}
     image: getmeili/meilisearch:v1.10.3
     # tunable:
     # why: Meilisearch's HTTP port, read by the wiki search and the evolution pod's startup health check. An address.
     port: 7700
   seaweedfs:
     enabled: true
+    # tunable:
+    # why: The delivery keeps declaring what the live pod runs; the capacity loop raises these from measured
+    # why: draws, and the LimitRange max is projected from the largest declaration here.
+    resources:
+      requests: {cpu: 10m, memory: 112Mi}
     image: chrislusf/seaweedfs:3.71
     # 四个进程同 Pod，四个端口各是一个面：master 管卷的分配，volume 存实际对象，
     # filer 是带目录结构的视图，s3 是主应用读写 Raw 层走的那一个。它们必须与
@@ -1653,6 +1782,11 @@ board:
 
 webSearch:
   enabled: true
+  # tunable:
+  # why: The delivery keeps declaring what the live pod runs; the capacity loop raises these from measured
+  # why: draws, and the LimitRange max is projected from the largest declaration here.
+  resources:
+    requests: {cpu: 10m, memory: 80Mi}
   # 检索后端的端口：`base` 里的地址、容器端口、Service 与 egree 放行都按它取，
   # 而 base 与策略各写一个字面量时，改一处的那次查询被策略静默丢弃。
   # tunable:
@@ -1684,6 +1818,11 @@ webSearch:
 # 每回合都可能调的动作，按次计费的服务端抓取工具会把「读一下这一页」变成账单。
 webFetch:
   enabled: true
+  # tunable:
+  # why: The delivery keeps declaring what the live pod runs; the capacity loop raises these from measured
+  # why: draws, and the LimitRange max is projected from the largest declaration here.
+  resources:
+    requests: {cpu: 10m, memory: 160Mi}
   # 渲染后端的端口：与 webSearch.port 同一处置——地址、容器端口、Service、egress
   # 放行四处同源，否则改一处等于换了一条没人放行的路。
   # tunable:

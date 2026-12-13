@@ -28,6 +28,10 @@ spec:
       hostPID: true
       containers:
         - name: buildah
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
           # 与宿主构建环境一致的 buildah 镜像；可按需替换为内部镜像仓库地址
           image: quay.io/buildah/stable:latest
           imagePullPolicy: IfNotPresent
