@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: static
+# deps: none
 # principle: feedback_a_guard_that_hands_its_lock_to_the_child_it_starts_excludes_itself
 # principle: feedback_a_locks_body_is_its_last_holder_not_its_current_one
 # principle: feedback_a_sample_i_write_myself_only_tests_the_gate_against_itself

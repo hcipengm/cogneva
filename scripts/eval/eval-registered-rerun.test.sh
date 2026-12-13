@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: static
+# deps: fake-kubectl
 # principle: feedback_a_clock_reset_by_any_byte_movement_cannot_tell_a_spin_from_a_long_generation
 #
 # `eval-registered-rerun.sh --dry-run` 的回放测试：只喂合成采样，不连集群、不建 Pod。

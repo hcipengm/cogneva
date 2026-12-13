@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: static
+# deps: fake-kubectl
 # principle: feedback_a_store_guard_that_snapshots_is_not_a_lock
 # principle: feedback_running_the_eval_arm_turns_the_commit_gate_red
 #

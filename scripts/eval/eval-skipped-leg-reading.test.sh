@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: static
+# deps: none
 # principle: feedback_a_sample_i_write_myself_only_tests_the_gate_against_itself
 #
 # `eval-skipped-leg-reading.sh` 的夹具：只喂合成报表，不连集群、不调模型。

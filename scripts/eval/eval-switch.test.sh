@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: static
+# deps: fake-kubectl
 # `eval-switch.sh` 的夹具：只判盘上能判的结局——关的时候标记写成什么、在跑的那一轮被不
 # 被叫停、开的时候清掉哪几个文件、`status` 读不读得到「谁在看着开关」。
 #
