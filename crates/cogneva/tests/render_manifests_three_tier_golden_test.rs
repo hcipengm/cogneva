@@ -1,0 +1,83 @@
+//! `cogneva render-manifests` stdout is a fixed proof: three readings, three
+//! byte-for-byte goldens.
+//!
+//! The stream is what `kubectl apply --server-side -f -` consumes. A field that
+//! changes shape with no test noticing is how a delivery stalls in the cluster;
+//! the golden makes every change to the stream a reviewed diff instead of a
+//! surprise. The zero reading has no stream at all: its golden is the empty
+//! file, and its proof is the non-zero exit that names the input.
+
+use crate::common::root::repo_root;
+use std::process::Command;
+
+const IMAGE: &str = "registry.example.invalid/cogneva:render-golden";
+
+fn render(ready_servers: &str) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_cogneva"))
+        .arg("render-manifests")
+        .env("COGNEVA_PROFILE", "multi")
+        .env("COGNEVA_READY_SERVERS", ready_servers)
+        .env("COGNEVA_IMAGE", IMAGE)
+        .env("COGNEVA_LOG_LEVEL", "error")
+        .env_remove("COGNEVA_LOKI_ENDPOINT")
+        .env_remove("RUST_LOG")
+        .output()
+        .expect("run `cogneva render-manifests`")
+}
+
+fn golden(ready_servers: &str) -> String {
+    let path = repo_root()
+        .join("crates/cogneva/tests/golden")
+        .join(format!("render-manifests-ready-{ready_servers}.yaml"));
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+}
+
+fn first_difference(actual: &str, expected: &str) -> String {
+    for (index, (a, e)) in actual.lines().zip(expected.lines()).enumerate() {
+        if a != e {
+            return format!("line {}:\n  actual:   {a}\n  expected: {e}", index + 1);
+        }
+    }
+    format!(
+        "actual has {} lines, expected {}",
+        actual.lines().count(),
+        expected.lines().count()
+    )
+}
+
+#[test]
+fn the_stream_is_byte_for_byte_the_reviewed_golden_at_one_and_three_servers() {
+    for ready in ["1", "3"] {
+        let output = render(ready);
+        assert!(
+            output.status.success(),
+            "ready={ready} failed; stderr:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let actual = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+        let expected = golden(ready);
+        assert_eq!(
+            actual,
+            expected,
+            "ready={ready} differs from the golden at {}",
+            first_difference(&actual, &expected)
+        );
+    }
+}
+
+#[test]
+fn the_zero_reading_prints_no_stream_and_names_the_input() {
+    let output = render("0");
+    assert!(!output.status.success(), "ready=0 must fail closed");
+    assert_eq!(
+        output.stdout,
+        golden("0").into_bytes(),
+        "ready=0 must print an empty stream"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("ready_servers"),
+        "the refusal must name the input; stderr:\n{stderr}"
+    );
+}
