@@ -2059,15 +2059,6 @@ pub const OBSERVABLES_REGISTERED_METRIC: &str = "cogneva_observables_registered"
 /// be read harder than one that can.
 const BACKEND_READ_CONCURRENCY: usize = cog_core::METRIC_BATCH_READ_CONCURRENCY;
 
-/// How long one observable may hold a scrape before the page moves on.
-///
-/// The observables are independent readers; a single reader that hangs (a
-/// query behind a stuck pool, a walk over an unavailable volume) must not take
-/// the whole exposition with it. The scrape's own timeout is 10 s, so this
-/// bound leaves room for the other readers while still returning a page.
-// cap: fixed — one observable may not hold the whole scrape past this bound.
-const OBSERVABLE_COLLECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-
 /// A label value with the three characters the text format reserves escaped.
 ///
 /// The values are series names, which are declared in this crate's own registry
@@ -2308,12 +2299,26 @@ async fn render_backend_metrics(mb: &dyn cog_core::MetricsBackend) -> String {
 ///
 /// 所以每个 observable 各自包一层 `catch_unwind`。panic 掉的那个按它声明的维度
 /// 记进日志——契约里没有名字，声明的维度就是它唯一的身份。
+///
+/// One observable may hold half of the request's answer deadline, never less
+/// than a second. The deadline is the runtime setting
+/// `gateway.request_timeout_secs`, so a deployment that widens or narrows the
+/// request window moves this bound with it instead of pinning a second,
+/// independently edited number here. Halving leaves the rest of the page room
+/// to answer before the cover closes; the one-second floor keeps a very short
+/// window from cancelling every reader before it starts.
+fn observable_collect_timeout(request_timeout: std::time::Duration) -> std::time::Duration {
+    (request_timeout / 2).max(std::time::Duration::from_secs(1))
+}
+
 async fn collect_observables_isolated(
     observables: &[Arc<dyn cog_core::Observable>],
     dimensions: &[String],
+    request_timeout: std::time::Duration,
 ) -> Vec<cog_core::RawMetric> {
     use futures::stream::StreamExt as _;
     use futures::FutureExt as _;
+    let per_observable_timeout = observable_collect_timeout(request_timeout);
     // The observables are independent readers, so the sweep runs them side by
     // side under the same bound the store reads use: one slow reader (a query
     // behind the shared pool, a walk over a volume) otherwise adds its whole
@@ -2338,8 +2343,9 @@ async fn collect_observables_isolated(
                         .map(|spec| spec.name)
                         .collect();
                     let one = std::slice::from_ref(&observable);
+                    // wall: 等=一个 observable 的采集 / 等不到=只跳过它，页面继续 / 续跑=能，下一次抓取重新开始
                     match std::panic::AssertUnwindSafe(tokio::time::timeout(
-                        OBSERVABLE_COLLECT_TIMEOUT,
+                        per_observable_timeout,
                         cog_core::collect_metrics_for_dimensions(one, dimensions),
                     ))
                     .catch_unwind()
@@ -2350,7 +2356,7 @@ async fn collect_observables_isolated(
                             tracing::warn!(
                                 index,
                                 declared = ?declared,
-                                timeout_secs = OBSERVABLE_COLLECT_TIMEOUT.as_secs(),
+                                timeout_secs = per_observable_timeout.as_secs(),
                                 "observable timed out while collecting metrics; serving the rest of the page"
                             );
                             Vec::new()
@@ -2415,8 +2421,17 @@ async fn prometheus_metrics_handler(State(state): State<Arc<GatewayState>>) -> R
     // not a literal: an observable answers only the dimensions it branches on,
     // so a dimension left out here is a metric that is counted and exported by
     // nobody, with nothing failing to say so.
-    let observable_metrics =
-        collect_observables_isolated(&state.observables, &state.metrics_dimensions).await;
+    let request_timeout = std::time::Duration::from_secs(
+        state
+            .request_timeout_secs
+            .load(std::sync::atomic::Ordering::Relaxed),
+    );
+    let observable_metrics = collect_observables_isolated(
+        &state.observables,
+        &state.metrics_dimensions,
+        request_timeout,
+    )
+    .await;
     if !observable_metrics.is_empty() {
         if !body.is_empty() {
             body.push('\n');
@@ -4914,7 +4929,9 @@ mod metrics_exposition_tests {
             }),
         ];
 
-        let metrics = collect_observables_isolated(&observables, &[]).await;
+        let metrics =
+            collect_observables_isolated(&observables, &[], std::time::Duration::from_secs(10))
+                .await;
         let names: Vec<&str> = metrics.iter().map(|m| m.name.as_str()).collect();
 
         assert_eq!(
@@ -4975,7 +4992,9 @@ mod metrics_exposition_tests {
             }),
         ];
 
-        let metrics = collect_observables_isolated(&observables, &[]).await;
+        let metrics =
+            collect_observables_isolated(&observables, &[], std::time::Duration::from_secs(10))
+                .await;
         let names: Vec<&str> = metrics.iter().map(|m| m.name.as_str()).collect();
 
         assert_eq!(
@@ -5037,7 +5056,9 @@ mod metrics_exposition_tests {
             })
             .collect();
 
-        let metrics = collect_observables_isolated(&observables, &[]).await;
+        let metrics =
+            collect_observables_isolated(&observables, &[], std::time::Duration::from_secs(10))
+                .await;
 
         assert_eq!(metrics.len(), 8, "每个 observable 的读数都要进页面");
         let peak = peak.load(Ordering::SeqCst);
