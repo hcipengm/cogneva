@@ -439,7 +439,7 @@ async fn run(request: Request) -> Result<(), Box<dyn Error>> {
             // 拓扑由接活的人定，所以它写在**认领这一次写**里：接走的那一刻
             // 行上就带着这个决定，此后任何一次运行读到的都是同一条。
             declare_team(&mut row, team)?;
-            let deps = dependency_state(&*backend, workspace).await?;
+            let deps = dependency_state_of(&*backend, workspace, &row).await?;
             if !row.is_ready(&deps) {
                 return Err(format!(
                     "task {} is waiting on dependencies that are not completed",
@@ -464,7 +464,7 @@ async fn run(request: Request) -> Result<(), Box<dyn Error>> {
         Action::Start { task } => {
             let task = owned_task(&*backend, workspace, &task, unit).await?;
             if task.status == TaskStatus::Pending {
-                let deps = dependency_state(&*backend, workspace).await?;
+                let deps = dependency_state_of(&*backend, workspace, &task).await?;
                 if !task.is_ready(&deps) {
                     return Err(format!(
                         "task {} is waiting on dependencies that are not completed",
@@ -923,7 +923,28 @@ fn require_running(task: &Task) -> Result<(), Box<dyn Error>> {
     .into())
 }
 
-/// Every task in the graph, indexed for the readiness check.
+/// The dependencies of one row, indexed for the readiness check.
+///
+/// `is_ready` looks at `blocked_by` and nothing else, so a claim or a start
+/// needs those rows and no others. Reading the whole graph here made every
+/// pick-up pay for the size of the ledger -- on 2026-12-13 the read took
+/// longer than a minute and `work claim` timed out before it could move a row.
+async fn dependency_state_of(
+    backend: &dyn StateBackend,
+    workspace: &str,
+    task: &Task,
+) -> Result<HashMap<String, Task>, Box<dyn Error>> {
+    let mut tasks = HashMap::new();
+    for dep_id in &task.blocked_by {
+        if let Some(dep) = backend.dag_get_task(workspace, dep_id).await? {
+            tasks.insert(dep_id.clone(), dep);
+        }
+    }
+    Ok(tasks)
+}
+
+/// Every task in the graph, indexed for the readiness check. `next` needs the
+/// whole set to choose from; a claim needs only the rows it checks.
 async fn dependency_state(
     backend: &dyn StateBackend,
     workspace: &str,
@@ -1298,6 +1319,26 @@ mod tests {
 
     fn args(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// A pickup reads the dependencies it checks, not the whole ledger. The
+    /// whole-graph read is `next`'s job; on `claim`/`start` it made one row's
+    /// readiness pay for every row in the graph.
+    #[test]
+    fn a_pickup_reads_only_the_dependencies_it_checks() {
+        let src = include_str!("work.rs");
+        for marker in [
+            "Action::Claim { task, team } =>",
+            "Action::Start { task } =>",
+        ] {
+            let body = src.split(marker).nth(1).expect("动作的正文");
+            let body = body.split("Action::").next().unwrap_or(body);
+            assert!(
+                body.contains("dependency_state_of"),
+                "{marker} 没有按依赖取行"
+            );
+            assert!(!body.contains("dag_get_all_tasks"), "{marker} 仍然读整张图");
+        }
     }
 
     #[test]
