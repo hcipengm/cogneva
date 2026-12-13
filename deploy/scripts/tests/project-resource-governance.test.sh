@@ -36,7 +36,8 @@ run() { # <期望退出码> <输出里必须出现的串> <额外参数...>
     local want="$1" needle="$2" out rc=0
     shift 2
     out="$(python3 "${gate}" --rendered "${rendered}" --values "${values}" \
-        --profile "${profile}" --nodes-from "${recorded}" "${capacity_args[@]}" "$@" 2>&1)" || rc=$?
+        --profile "${profile}" --nodes-from "${recorded}" "${capacity_args[@]}" \
+        --largest-limit-from "${recorded}" "$@" 2>&1)" || rc=$?
     if [ "${rc}" -ne "${want}" ]; then
         printf '%s\n' "${out}" >&2
         fail "exit ${rc}，期望 ${want}（参数：$*）"
@@ -90,8 +91,16 @@ esac
 # 时退 2，不猜一个 1——猜 1 与真只有 1 个节点在产物上完全同形。
 cat >"${work}/kubectl-three" <<'SH'
 #!/usr/bin/env bash
-# 假 kubectl：只回答 `get nodes -o json` 的那一问。
-printf '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"24","memory":"124Gi","ephemeral-storage":"100Gi"}}},{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"24","memory":"124Gi","ephemeral-storage":"100Gi"}}},{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"24","memory":"124Gi","ephemeral-storage":"100Gi"}}}]}\n'
+# 假 kubectl：`get nodes` 答拓扑；`get deploy,sts` 答活工作负载的最大单容器声明
+# （高于 chart 的声明），与真实集群上自适应循环抬到的那一格同形。
+case "$*" in
+  *"get deploy,sts"*)
+    printf '{"items":[{"spec":{"template":{"spec":{"containers":[{"name":"cogneva","resources":{"limits":{"cpu":"8","memory":"16Gi"}}}]}}}}]}\n'
+    ;;
+  *)
+    printf '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"24","memory":"124Gi","ephemeral-storage":"100Gi"}}},{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"24","memory":"124Gi","ephemeral-storage":"100Gi"}}},{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"24","memory":"124Gi","ephemeral-storage":"100Gi"}}}]}\n'
+    ;;
+esac
 SH
 chmod +x "${work}/kubectl-three"
 
@@ -106,13 +115,19 @@ python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${pro
     --nodes 3 "${capacity_args[@]}" \
     --capacity-storage-bytes $((3 * 100 * 1024 ** 3)) \
     --capacity-storage-max-bytes $((100 * 1024 ** 3)) \
+    --largest-limit-cpu-milli 8000 --largest-limit-memory-bytes 17179869184 \
     --write-values "${work}/explicit-3.yaml" --quiet
-cmp -s "${work}/live-nodes.yaml" "${work}/explicit-3.yaml" \
+# 首部的 `largest-limit-source` 是有意记录「量到的」与「给的」之别，两跑必然
+# 一个 live 一个 explicit；除这一行外其余字节必须相同，才说明节点数真的进了算式。
+diff -q <(grep -v '^# largest-limit-source:' "${work}/live-nodes.yaml") \
+    <(grep -v '^# largest-limit-source:' "${work}/explicit-3.yaml") >/dev/null \
     || fail "从 live cluster 读到的 3 与显式 --nodes 3 投影出的不是同一份：节点数没有进算式"
 
 # 拓扑变了，额度必须跟着变（DaemonSet 逐节点铺开）。
 python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
-    --nodes 1 "${capacity_args[@]}" --write-values "${work}/explicit-1.yaml" --quiet
+    --nodes 1 "${capacity_args[@]}" \
+    --largest-limit-cpu-milli 8000 --largest-limit-memory-bytes 17179869184 \
+    --write-values "${work}/explicit-1.yaml" --quiet
 if cmp -s "${work}/explicit-1.yaml" "${work}/explicit-3.yaml"; then
     fail "3 节点的投影与 1 节点的逐字节相同：节点数没有进额度（DaemonSet 的副本数）"
 fi
@@ -120,10 +135,12 @@ fi
 # --check 按产物首部重算：拿 3 节点那份核对自己必须绿；拿它按 1 节点重算必须红。
 python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
     --nodes-from "${work}/explicit-3.yaml" --capacity-from "${work}/explicit-3.yaml" \
+    --largest-limit-from "${work}/explicit-3.yaml" \
     --write-values "${work}/explicit-3.yaml" --check --quiet \
     || fail "--check 没有按生成文件首部的拓扑重算（3 节点核对 3 节点失败）"
 if python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
-    --nodes 1 "${capacity_args[@]}" --write-values "${work}/explicit-3.yaml" --check --quiet 2>/dev/null; then
+    --nodes 1 "${capacity_args[@]}" --largest-limit-from "${work}/explicit-3.yaml" \
+    --write-values "${work}/explicit-3.yaml" --check --quiet 2>/dev/null; then
     fail "按 1 节点重算与 3 节点的产物一致：核对没有读拓扑"
 fi
 
@@ -146,6 +163,40 @@ case "${out}" in
     *'不猜一个 1'*) ;;
     *) fail "拓扑问不到时没有说清「不猜 1」：${out}" ;;
 esac
+
+
+# --- 活声明上限：LimitRange max 必须 ≥ 活工作负载声明的最大单容器 limits，
+# 换读数就跟着变。只按渲染集算（app/evolution 在 chart 里没有 limits）会得到一个低于活声明的上限，
+# 而活对象被自适应循环抬到渲染集之上——下一次重建就被准入拒掉。这一格钉两件事：
+# 读数进算式，以及产物首部记下读数供离线重算。
+python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
+    --nodes-from "${recorded}" "${capacity_args[@]}" \
+    --largest-limit-cpu-milli 8000 --largest-limit-memory-bytes 17179869184 \
+    --write-values "${work}/largest-8.yaml" --quiet
+grep -qx '    maxCpu: "8"' "${work}/largest-8.yaml" \
+    || fail "活声明 8000m 时投影 maxCpu 不是 8：$(grep maxCpu "${work}/largest-8.yaml")"
+grep -qx '    maxMemory: 16Gi' "${work}/largest-8.yaml" \
+    || fail "活声明 16Gi 时投影 maxMemory 不是 16Gi：$(grep maxMemory "${work}/largest-8.yaml")"
+grep -qx '# largest-limit-cpu-milli: 8000' "${work}/largest-8.yaml" \
+    || fail "产物首部没有记下活声明读数（离线 --check 没法重算）"
+python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
+    --nodes-from "${recorded}" "${capacity_args[@]}" \
+    --largest-limit-cpu-milli 4000 --largest-limit-memory-bytes 12884901888 \
+    --write-values "${work}/largest-4.yaml" --quiet
+grep -qx '    maxCpu: "4"' "${work}/largest-4.yaml" \
+    || fail "读数换成 4000m 后投影 maxCpu 没跟着变：$(grep maxCpu "${work}/largest-4.yaml")"
+grep -qx '    maxMemory: 12Gi' "${work}/largest-4.yaml" \
+    || fail "读数换成 12Gi 后投影 maxMemory 没跟着变：$(grep maxMemory "${work}/largest-4.yaml")"
+if cmp -s "${work}/largest-8.yaml" "${work}/largest-4.yaml"; then
+    fail "两次读数不同而产物逐字节相同：活声明没有进算式"
+fi
+# 首部里记的读数小于活声明时，按首部重算的产物必须与它不一致（红）。
+if python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
+    --nodes 6 --capacity-from "${recorded}" \
+    --largest-limit-cpu-milli 4000 --largest-limit-memory-bytes 12884901888 \
+    --write-values "${work}/largest-8.yaml" --check --quiet 2>/dev/null; then
+    fail "首部读数 4000m 时核对 8000m 的产物仍是绿的：核对没有读活声明读数"
+fi
 
 echo "project-resource-governance.test: all checks passed"
 

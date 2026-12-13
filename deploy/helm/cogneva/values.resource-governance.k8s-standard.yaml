@@ -20,6 +20,11 @@
 # capacity-storage-max-bytes: 1003912423456
 # ↑ 盘：Ready 节点 allocatable.ephemeral-storage 之和与单台最大值；
 #   存储额度和单卷上限按它算，没有集群的 --check 按这两行重算。
+# largest-limit-cpu-milli: 8000
+# largest-limit-memory-bytes: 17179869184
+# largest-limit-source: live
+# ↑ 活工作负载的最大单容器 limits（准入上限必须 ≥ 它）：渲染时从连着的
+#   集群量到；没有集群时按这份产物自己的首部重算，或显式给读数。
 resourceGovernance:
   quota:
     requestsCpu: "0"
@@ -36,7 +41,7 @@ resourceGovernance:
     defaultMemory: 3051Mi
     defaultRequestCpu: "1642m"
     defaultRequestMemory: 3051Mi
-    maxCpu: "2"
-    maxMemory: 3Gi
+    maxCpu: "8"
+    maxMemory: 16Gi
     pvcMaxStorage: 935Gi
   postgresMaxConnections: 213

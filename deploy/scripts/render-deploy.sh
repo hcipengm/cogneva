@@ -255,10 +255,16 @@ if [ "$mode" = out ]; then
     if [ -z "${COGNEVA_CAPACITY_CPU_MILLI:-}" ] && [ -z "${COGNEVA_CAPACITY_MEMORY_BYTES:-}" ]; then
       capacity_args=(--capacity-from "$(generated_values "$p")")
     fi
-    nodes_args=(--nodes-from "$(generated_values "$p")" ${capacity_args[@]+"${capacity_args[@]}"})
+    # 活声明上限（LimitRange max 的派生输入）：连得上集群时那条路自己现读；
+    # 这一路（--out，离线复算）按产物首部记下的读数重算，与节点数同一处置。
+    largest_args=()
+    if [ -z "${COGNEVA_LARGEST_LIMIT_CPU_MILLI:-}" ] && [ -z "${COGNEVA_LARGEST_LIMIT_MEMORY_BYTES:-}" ]; then
+      largest_args=(--largest-limit-from "$(generated_values "$p")")
+    fi
+    nodes_args=(--nodes-from "$(generated_values "$p")" ${capacity_args[@]+"${capacity_args[@]}"} ${largest_args[@]+"${largest_args[@]}"})
     if live_nodes="$(kubectl get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')"; then
       if [ -n "$live_nodes" ] && [ "$live_nodes" -ge 1 ] 2>/dev/null; then
-        nodes_args=(--nodes "$live_nodes" ${capacity_args[@]+"${capacity_args[@]}"})
+        nodes_args=(--nodes "$live_nodes" ${capacity_args[@]+"${capacity_args[@]}"} ${largest_args[@]+"${largest_args[@]}"})
       fi
     fi
     project_governance "$p" "$stage/raw-$p.yaml" "$(generated_values "$p")" "" \
