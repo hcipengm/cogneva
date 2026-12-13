@@ -226,10 +226,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
                     .await
                 {
                     Ok(pool) => {
-                        info!(
-                            "PostgreSQL pool created: {}",
-                            u.rsplit('/').next().unwrap_or(&u)
-                        );
+                        info!("PostgreSQL pool created: {}", redact_database_url(&u));
                         Ok(Some(pool))
                     }
                     Err(e) => {
@@ -2044,28 +2041,21 @@ const NOTIFICATION_KEEP_DAYS: i64 = 90;
 ///
 /// This text reaches Pod status and logs, where anyone with `get pods` can
 /// read it. The host and database stay visible because they are what a reader
-/// needs to identify the target; the secret never does.
+/// needs to identify the target; the userinfo (which credential this is) and
+/// every password form do not. Dropping the whole userinfo rather than masking
+/// its password is deliberate: a password is one parsing bug away from being
+/// printed again, and no log reader needs to know the role it belonged to.
 fn redact_database_url(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return redact_query_passwords(url);
     };
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (authority, tail) = rest.split_at(authority_end);
-    let Some(at) = authority.rfind('@') else {
-        return format!(
-            "{scheme}://{}",
-            redact_query_passwords(&format!("{authority}{tail}"))
-        );
-    };
-    let (userinfo, host) = authority.split_at(at);
-    let user = userinfo
-        .split_once(':')
-        .map(|(user, _)| user)
-        .unwrap_or(userinfo);
-    format!(
-        "{scheme}://{user}:***{host}{}",
-        redact_query_passwords(tail)
-    )
+    let host = authority
+        .rsplit_once('@')
+        .map(|(_, host)| host)
+        .unwrap_or(authority);
+    format!("{scheme}://{host}{}", redact_query_passwords(tail))
 }
 
 /// Catch `?password=...` / `&sslpassword=...` in a URL tail or in an error
@@ -2205,10 +2195,10 @@ mod budget_tests {
     use super::*;
 
     #[test]
-    fn a_database_url_keeps_its_identity_and_loses_its_password() {
+    fn a_database_url_keeps_its_host_and_database_and_loses_every_credential() {
         assert_eq!(
             redact_database_url("postgres://cog_app:s3cret@db:5432/cogneva"),
-            "postgres://cog_app:***@db:5432/cogneva"
+            "postgres://db:5432/cogneva"
         );
         assert_eq!(
             redact_database_url("postgres://db:5432/cogneva"),
@@ -2217,6 +2207,12 @@ mod budget_tests {
         assert_eq!(
             redact_database_url("postgres://db/cogneva?sslmode=require&password=s3cret"),
             "postgres://db/cogneva?sslmode=require&password=***"
+        );
+        // No path: a naive last-segment read would print the whole authority,
+        // password included. The host is the only thing that may survive.
+        assert_eq!(
+            redact_database_url("postgres://cog_app:s3cret@db:5432"),
+            "postgres://db:5432"
         );
     }
 
@@ -2228,8 +2224,30 @@ mod budget_tests {
         let redacted = redact_error_text(&error, url);
         assert!(!redacted.contains("s3cret"), "{redacted}");
         assert!(!redacted.contains(url), "{redacted}");
-        assert!(redacted.contains("postgres://cog_app:***@db:5432/cogneva"));
+        assert!(redacted.contains("postgres://db:5432/cogneva"));
         assert!(redacted.contains("password ***"));
+    }
+
+    /// The bytes a reader could copy out of a log: no password form survives,
+    /// not the userinfo one, not the percent-encoded one, not the query one.
+    #[test]
+    fn pool_messages_never_carry_the_password() {
+        for url in [
+            "postgres://cog_app:s3cret@db:5432/cogneva",
+            "postgres://cog_app:s3cret@db:5432",
+            "postgres://cog_app:p%40ss%3Aw0rd@db:5432/cogneva",
+            "postgres://db/cogneva?password=s3cret&sslmode=require",
+        ] {
+            let redacted = redact_database_url(url);
+            assert!(!redacted.contains("s3cret"), "{redacted}");
+            assert!(!redacted.contains("p%40ss"), "{redacted}");
+            assert!(!redacted.contains("w0rd"), "{redacted}");
+            let error = format!("error communicating with database: {url}");
+            let detail = redact_error_text(&error, url);
+            assert!(!detail.contains("s3cret"), "{detail}");
+            assert!(!detail.contains("p%40ss"), "{detail}");
+            assert!(!detail.contains("w0rd"), "{detail}");
+        }
     }
 
     #[test]
