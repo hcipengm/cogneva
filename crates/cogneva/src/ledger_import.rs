@@ -180,7 +180,7 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
             .iter()
             .filter_map(|row| {
                 let gaps = contract_gaps(row);
-                (!gaps.is_empty()).then(|| format!("{} ({})", row.id, gaps.join("/")))
+                (!gaps.is_empty()).then(|| format!("{} ({})", row.id, gaps.join(", ")))
             })
             .collect();
         if !missing.is_empty() {
