@@ -76,7 +76,7 @@ spec:
               port: http
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
           resources:
-{{ toYaml .Values.webFetch.resources | indent 12 }}
+{{ toYaml (.Values.webFetch.resources | default (dict "requests" (dict "cpu" "10m" "memory" "160Mi"))) | indent 12 }}
       volumes:
         - name: shm
           emptyDir:

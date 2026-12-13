@@ -358,10 +358,9 @@ spec:
           path: /health/ready
           port: http
 {{ toYaml $.Values.healthProbes.readiness | indent 8 }}
-      {{- with $.Values.gateway.resources }}
+      {{- $gatewayResources := $.Values.gateway.resources | default (dict "requests" (dict "cpu" "230m" "memory" "1104Mi") "limits" (dict "cpu" "4" "memory" "12Gi")) }}
       resources:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+        {{- toYaml $gatewayResources | nindent 8 }}
       volumeMounts:
         - name: data
           mountPath: /var/lib/sf-data

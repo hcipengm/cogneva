@@ -421,10 +421,12 @@ spec:
               value: {{ .Values.clusterRegistry.port | int | quote }}
             - name: COGNEVA_REGISTRY_SITE_WALKER_PORT
               value: {{ .Values.clusterRegistry.walkerPort | int | quote }}
+            {{- $registryResources := .Values.clusterRegistry.resources | default (dict "requests" (dict "cpu" "20m" "memory" "32Mi") "limits" (dict "cpu" "200m" "memory" "256Mi")) }}
+            {{- $registryGcResources := .Values.clusterRegistry.gcResources | default $registryResources }}
             - name: COGNEVA_REGISTRY_SITE_RESOURCES_JSON
-              value: {{ toJson .Values.clusterRegistry.resources | quote }}
+              value: {{ toJson $registryResources | quote }}
             - name: COGNEVA_REGISTRY_SITE_GC_RESOURCES_JSON
-              value: {{ toJson (.Values.clusterRegistry.gcResources | default .Values.clusterRegistry.resources) | quote }}
+              value: {{ toJson $registryGcResources | quote }}
             - name: COGNEVA_REGISTRY_SITE_WALKER_RESOURCES_JSON
               value: {{ toJson .Values.clusterRegistry.walkerResources | quote }}
             {{- end }}
@@ -598,10 +600,9 @@ spec:
               mountPath: /usr/local/bin/helm
               readOnly: true
             {{- end }}
-          {{- with .Values.evolution.resources }}
+          {{- $evolutionResources := .Values.evolution.resources | default (dict "requests" (dict "cpu" "2050m" "memory" "3408Mi") "limits" (dict "cpu" "8" "memory" "16Gi")) }}
           resources:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- toYaml $evolutionResources | nindent 12 }}
       volumes:
         - name: sandbox-data
           persistentVolumeClaim:

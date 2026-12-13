@@ -125,10 +125,9 @@ spec:
               path: /health/ready
               port: http
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
-          {{- with .Values.claimStore.resources }}
+          {{- $claimStoreResources := .Values.claimStore.resources | default (dict "requests" (dict "cpu" "10m" "memory" "32Mi") "limits" (dict "cpu" "1" "memory" "2Gi")) }}
           resources:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- toYaml $claimStoreResources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

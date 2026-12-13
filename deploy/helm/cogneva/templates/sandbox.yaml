@@ -299,10 +299,9 @@ spec:
               path: /health/ready
               port: executor
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
-          {{- with .Values.sandboxExecutor.resources }}
+          {{- $sandboxExecutorResources := .Values.sandboxExecutor.resources | default (dict "requests" (dict "cpu" "50m" "memory" "144Mi") "limits" (dict "cpu" "4" "memory" "8Gi")) }}
           resources:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- toYaml $sandboxExecutorResources | nindent 12 }}
           volumeMounts:
             - name: sandbox-data
               mountPath: /opt/cogneva/sandbox
@@ -426,10 +425,9 @@ spec:
           command: ["sleep", "infinity"]
           securityContext:
             privileged: true
-          {{- with .Values.buildah.resources }}
+          {{- $buildahResources := .Values.buildah.resources | default (dict "requests" (dict "cpu" "10m" "memory" "16Mi")) }}
           resources:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- toYaml $buildahResources | nindent 12 }}
           volumeMounts:
             - name: containers-storage
               mountPath: /var/lib/containers

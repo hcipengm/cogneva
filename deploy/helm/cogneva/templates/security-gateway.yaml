@@ -358,10 +358,9 @@ spec:
               path: /health/ready
               port: egress-proxy
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
-          {{- with .Values.securityGateway.resources }}
+          {{- $securityGatewayResources := .Values.securityGateway.resources | default (dict "requests" (dict "cpu" "10m" "memory" "32Mi") "limits" (dict "cpu" "500m" "memory" "512Mi")) }}
           resources:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- toYaml $securityGatewayResources | nindent 12 }}
           {{- if .Values.securityGateway.gitMirror.enabled }}
           volumeMounts:
             - name: git-mirror
