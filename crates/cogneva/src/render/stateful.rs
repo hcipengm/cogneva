@@ -920,6 +920,20 @@ mod tests {
                     .and_then(serde_json::Value::as_str),
                 Some("data")
             );
+            assert_eq!(
+                claims[0]
+                    .pointer("/spec/volumeMode")
+                    .and_then(serde_json::Value::as_str),
+                Some("Filesystem"),
+                "the immutable claim template must declare the API default"
+            );
+            assert!(
+                claims[0]
+                    .pointer("/spec/resources/requests/storage")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|size| !size.is_empty()),
+                "the claim template must carry a storage request"
+            );
         }
     }
 
