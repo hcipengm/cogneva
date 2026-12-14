@@ -9,9 +9,13 @@
 
 use super::configmaps::helm_labels;
 use super::{Inputs, RenderError, PLACEMENT_LABEL};
+use cog_core::claim_footprint::MOUNTS_ENV;
 use cog_core::paths::APP_DIR;
-use cog_core::topology::{COMPONENT_SANDBOX_EXECUTOR, SANDBOX_EXECUTOR};
-use serde_json::{json, Value};
+use cog_core::topology::{
+    COMPONENT_SANDBOX_EXECUTOR, CONFIG_CONFIGMAP, ENV_CONFIGMAP, LABEL_COMPONENT, LABEL_NAME,
+    SANDBOX_EXECUTOR,
+};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 // cap: fixed — the executor's single outward port (metrics and HTTP), named by
@@ -73,7 +77,6 @@ const SANDBOX_CARGO_HOME: &str = "/opt/cogneva/sandbox/cargo-home";
 const SANDBOX_BARE_REPO: &str = "/opt/cogneva/sandbox/repo.git";
 const CLUSTER_TIMEZONE: &str = "Asia/Shanghai";
 const LOKI_ENDPOINT: &str = "http://loki.monitoring.svc.cluster.local:3100";
-const CONFIGMAP_NAME: &str = "cogneva-config";
 const CLAIM_NAME: &str = "sandbox-data";
 
 fn env(name: &str, value: &str) -> Value {
@@ -162,7 +165,7 @@ fn config_checksum(inputs: &Inputs) -> Result<String, RenderError> {
         .filter(|doc| {
             matches!(
                 doc["metadata"]["name"].as_str(),
-                Some("cogneva-config") | Some("cogneva-json")
+                Some(ENV_CONFIGMAP) | Some(CONFIG_CONFIGMAP)
             )
         })
         .collect();
@@ -187,18 +190,33 @@ fn resources(inputs: &Inputs) -> Result<Value, RenderError> {
     }))
 }
 
+fn selector_labels() -> Value {
+    let mut m = Map::new();
+    m.insert(LABEL_NAME.to_string(), Value::String("cogneva".into()));
+    m.insert(
+        LABEL_COMPONENT.to_string(),
+        Value::String(COMPONENT_SANDBOX_EXECUTOR.into()),
+    );
+    Value::Object(m)
+}
+
+fn template_labels() -> Value {
+    let mut m = match selector_labels() {
+        Value::Object(m) => m,
+        _ => unreachable!(),
+    };
+    m.insert("cogneva.io/logs".to_string(), Value::String("self".into()));
+    m.insert(
+        "app.kubernetes.io/version".to_string(),
+        Value::String(env!("CARGO_PKG_VERSION").into()),
+    );
+    Value::Object(m)
+}
+
 fn stateful_set(inputs: &Inputs, checksum: String) -> Result<Value, RenderError> {
     let labels = helm_labels(COMPONENT_SANDBOX_EXECUTOR);
-    let selector = json!({
-        "app.kubernetes.io/name": "cogneva",
-        "app.kubernetes.io/component": COMPONENT_SANDBOX_EXECUTOR,
-    });
-    let template_labels = json!({
-        "app.kubernetes.io/name": "cogneva",
-        "app.kubernetes.io/component": COMPONENT_SANDBOX_EXECUTOR,
-        "cogneva.io/logs": "self",
-        "app.kubernetes.io/version": env!("CARGO_PKG_VERSION"),
-    });
+    let selector = selector_labels();
+    let template_labels = template_labels();
     let claim = json!({
         "name": CLAIM_NAME,
         "mountPath": SANDBOX_ROOT,
@@ -230,22 +248,22 @@ fn stateful_set(inputs: &Inputs, checksum: String) -> Result<Value, RenderError>
             &format!("{CLAIM_NAME}-$(POD_NAME)={SANDBOX_STORAGE}"),
         ),
         env(
-            "COGNEVA_DATA_VOLUME_MOUNTS",
+            MOUNTS_ENV,
             &format!("{CLAIM_NAME}-$(POD_NAME)={SANDBOX_ROOT}\n"),
         ),
     ];
     let main = json!({
-        "name": "sandbox-executor",
+        "name": COMPONENT_SANDBOX_EXECUTOR,
         "image": inputs.image,
         "imagePullPolicy": "Always",
         "command": [format!("{APP_DIR}/cogneva")],
-        "args": ["sandbox-executor"],
+        "args": [COMPONENT_SANDBOX_EXECUTOR],
         "ports": [{
             "name": "executor",
             "containerPort": SANDBOX_PORT,
             "protocol": "TCP",
         }],
-        "envFrom": [{"configMapRef": {"name": CONFIGMAP_NAME}}],
+        "envFrom": [{"configMapRef": {"name": ENV_CONFIGMAP}}],
         "env": main_env,
         "startupProbe": probe(
             "/health/live",
@@ -325,10 +343,7 @@ fn stateful_set(inputs: &Inputs, checksum: String) -> Result<Value, RenderError>
 
 fn service(namespace: &str, name: &str, headless: bool) -> Value {
     let labels = helm_labels(COMPONENT_SANDBOX_EXECUTOR);
-    let selector = json!({
-        "app.kubernetes.io/name": "cogneva",
-        "app.kubernetes.io/component": COMPONENT_SANDBOX_EXECUTOR,
-    });
+    let selector = selector_labels();
     if headless {
         json!({
             "apiVersion": "v1",

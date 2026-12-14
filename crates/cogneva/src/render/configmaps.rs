@@ -11,7 +11,17 @@
 //! ConfigMap.
 
 use super::{Inputs, Profile, RenderError};
-use cog_core::env::{REDIS_MASTER_NAME, REDIS_SENTINELS};
+use cog_core::config::BOARD_WIP_LIMITS_ENV;
+use cog_core::env::{
+    LOG_LEVEL, PROMETHEUS_URL as PROMETHEUS_URL_ENV, REDIS_MASTER_NAME, REDIS_SENTINELS,
+    WORKSPACE_ID,
+};
+use cog_core::paths::{APP_DIR_ENV, CONFIG_FILE_NAME, DATA_DIR_ENV};
+use cog_core::topology::{
+    COMPONENT_REGISTRY, CONFIG_CONFIGMAP, DB_ROLE_BOOTSTRAP_CONFIGMAP, ENV_CONFIGMAP,
+    EVOLUTION_CONFIG_CONFIGMAP, LABEL_COMPONENT, LABEL_NAME, PROMPTS_CONFIGMAP,
+    REGISTRY_SITES_CONFIGMAP,
+};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -46,7 +56,7 @@ const ALERTMANAGER_SMTP_PORT: u16 = 587;
 const ALERTMANAGER_FROM: &str = "alerts@cogneva.local";
 // cap: fixed — the monitoring stack's Prometheus address named by the
 // observability contract.
-const PROMETHEUS_URL: &str = "http://cog-observability-prometheus.monitoring:9090";
+const PROMETHEUS_ADDRESS: &str = "http://cog-observability-prometheus.monitoring:9090";
 
 /// The multi-site Redis Sentinel environment: the stable Sentinel Service and
 /// master name for this namespace. Shared by the ConfigMap and the security
@@ -81,13 +91,25 @@ pub struct ConfigInputs {
 }
 
 pub(crate) fn helm_labels(component: &str) -> Value {
-    json!({
-        "app.kubernetes.io/name": "cogneva",
-        "app.kubernetes.io/instance": "cogneva",
-        "app.kubernetes.io/managed-by": "Helm",
-        "app.kubernetes.io/version": env!("CARGO_PKG_VERSION"),
-        "app.kubernetes.io/component": component,
-    })
+    let mut labels = Map::new();
+    labels.insert(LABEL_NAME.to_string(), Value::String("cogneva".into()));
+    labels.insert(
+        "app.kubernetes.io/instance".to_string(),
+        Value::String("cogneva".into()),
+    );
+    labels.insert(
+        "app.kubernetes.io/managed-by".to_string(),
+        Value::String("Helm".into()),
+    );
+    labels.insert(
+        "app.kubernetes.io/version".to_string(),
+        Value::String(env!("CARGO_PKG_VERSION").into()),
+    );
+    labels.insert(
+        LABEL_COMPONENT.to_string(),
+        Value::String(component.to_string()),
+    );
+    Value::Object(labels)
 }
 
 fn config_map(
@@ -173,6 +195,11 @@ fn transform_cogneva_json(raw: &str, namespace: &str) -> Result<String, RenderEr
     if out.contains(&sandbox_from) {
         out = out.replace(&sandbox_from, &sandbox_to);
     }
+    // The chart's `|-` block scalar strips the file's trailing newline; the
+    // ConfigMap data must carry the same bytes whoever reads it.
+    while out.ends_with('\n') || out.ends_with('\r') {
+        out.pop();
+    }
     Ok(out)
 }
 
@@ -212,9 +239,9 @@ fn cogneva_config_data(
     let ns = inputs.namespace.as_str();
     insert(&mut data, "COGNEVA_APP_NAME", app_name);
     insert(&mut data, "COGNEVA_APP_VERSION", env!("CARGO_PKG_VERSION"));
-    insert(&mut data, "COGNEVA_LOG_LEVEL", log_level);
-    insert(&mut data, "COGNEVA_DATA_DIR", data_dir);
-    insert(&mut data, "COGNEVA_APP_DIR", app_dir);
+    insert(&mut data, LOG_LEVEL, log_level);
+    insert(&mut data, DATA_DIR_ENV, data_dir);
+    insert(&mut data, APP_DIR_ENV, app_dir);
     insert(&mut data, "COGNEVA_WEB_DIR", "/opt/cogneva/web");
     insert(&mut data, "COGNEVA_DB_PROVIDER", db_provider);
     insert(&mut data, "COGNEVA_PG_PROVIDER", pg_provider);
@@ -230,9 +257,9 @@ fn cogneva_config_data(
     );
     insert(&mut data, "COGNEVA_MEDIA_PROVIDER", media_provider);
     insert(&mut data, "COGNEVA_STORAGE_PROVIDER", storage_provider);
-    insert(&mut data, "COGNEVA_WORKSPACE_ID", workspace_id);
+    insert(&mut data, WORKSPACE_ID, workspace_id);
     insert(&mut data, "COGNEVA_CONSUMER_GROUP", consumer_group);
-    insert(&mut data, "COGNEVA_BOARD_WIP_LIMITS", BOARD_WIP_LIMITS);
+    insert(&mut data, BOARD_WIP_LIMITS_ENV, BOARD_WIP_LIMITS);
     insert(
         &mut data,
         "COGNEVA_HTTP_PORT",
@@ -249,7 +276,7 @@ fn cogneva_config_data(
         "COGNEVA_SECURITY_GATEWAY_BASE",
         format!("http://cogneva-security-gateway:{SECURITY_LLM_PROXY_PORT}"),
     );
-    insert(&mut data, "COGNEVA_PROMETHEUS_URL", PROMETHEUS_URL);
+    insert(&mut data, PROMETHEUS_URL_ENV, PROMETHEUS_ADDRESS);
     insert(&mut data, "COGNEVA_GRAFANA_URL", "");
     insert(
         &mut data,
@@ -310,27 +337,27 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     let mut out = Vec::new();
 
     let config_data = cogneva_config_data(inputs, &parsed)?;
-    out.push(config_map("cogneva-config", ns, "config", config_data));
+    out.push(config_map(ENV_CONFIGMAP, ns, "config", config_data));
 
     let mut json_data = BTreeMap::new();
-    json_data.insert("cogneva.json".to_string(), transformed);
-    out.push(config_map("cogneva-json", ns, "config", json_data));
+    json_data.insert(CONFIG_FILE_NAME.to_string(), transformed);
+    out.push(config_map(CONFIG_CONFIGMAP, ns, "config", json_data));
 
     if config.prompts.is_empty() {
         return Err(RenderError::Config(
             "config.prompts 缺席：cogneva-prompts 的内容必须由调用方喂入".into(),
         ));
     }
-    out.push(config_map(
-        "cogneva-prompts",
-        ns,
-        "config",
-        config.prompts.clone(),
-    ));
+    let prompts: BTreeMap<String, String> = config
+        .prompts
+        .iter()
+        .map(|(k, v)| (k.clone(), v.trim_end_matches(['\r', '\n']).to_string()))
+        .collect();
+    out.push(config_map(PROMPTS_CONFIGMAP, ns, "config", prompts));
 
     let evolution = parse_kv("config.evolution_config", &config.evolution_config)?;
     out.push(config_map(
-        "cogneva-evolution-config",
+        EVOLUTION_CONFIG_CONFIGMAP,
         ns,
         "evolution",
         evolution,
@@ -339,7 +366,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     if inputs.profile != Profile::Multi {
         let bootstrap = parse_kv("config.db_role_bootstrap", &config.db_role_bootstrap)?;
         out.push(config_map(
-            "cogneva-db-role-bootstrap",
+            DB_ROLE_BOOTSTRAP_CONFIGMAP,
             ns,
             "database-bootstrap",
             bootstrap,
@@ -348,7 +375,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
 
     if inputs.profile == Profile::Multi {
         let sites = parse_kv("config.registry_sites", &config.registry_sites)?;
-        let mut doc = config_map("cogneva-registry-sites", ns, "cluster-registry", sites);
+        let mut doc = config_map(REGISTRY_SITES_CONFIGMAP, ns, COMPONENT_REGISTRY, sites);
         if let Some(labels) = doc
             .pointer_mut("/metadata/labels")
             .and_then(Value::as_object_mut)
@@ -455,6 +482,22 @@ mod tests {
             "{body}"
         );
         assert!(!body.contains("http://cogneva-sandbox-executor:9090"));
+    }
+
+    #[test]
+    fn the_config_data_has_the_chart_keys_and_no_extra() {
+        let docs = render(&inputs(Profile::Single)).unwrap();
+        let cfg = named(&docs, "cogneva-config").unwrap();
+        assert_eq!(cfg["data"].as_object().unwrap().len(), 37);
+        assert!(cfg["data"].get("COGNEVA_LOKI_ENDPOINT").is_none());
+        assert_eq!(
+            cfg["data"]["COGNEVA_SECURITY_GATEWAY_BASE"],
+            "http://cogneva-security-gateway:8081"
+        );
+        let multi = render(&inputs(Profile::Multi)).unwrap();
+        let cfg = named(&multi, "cogneva-config").unwrap();
+        assert_eq!(cfg["data"].as_object().unwrap().len(), 39);
+        assert_eq!(cfg["data"][REDIS_MASTER_NAME], "cogneva-master");
     }
 
     #[test]

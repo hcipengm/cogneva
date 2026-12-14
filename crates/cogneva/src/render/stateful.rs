@@ -658,10 +658,6 @@ fn env_value(env: &EnvVar) -> Value {
     Value::Mapping(entry)
 }
 
-/// 数据库卷的标签（N120）：写下它的那一侧按标签找卷，而不是按 `data-postgres-0` 这种
-/// 由 StatefulSet 序数拼出来的名字。名字随副本序数变、也随一次重建变；标签是声明的一部分。
-pub const DATABASE_VOLUME_LABEL: &str = "cogneva.io/database-volume";
-
 fn volume_claim_template(backend: &BackendSpec, storage_class: Option<&str>) -> Value {
     let mut spec = mapping_map(vec![
         ("accessModes", Value::Sequence(vec![s("ReadWriteOnce")])),
@@ -685,7 +681,10 @@ fn volume_claim_template(backend: &BackendSpec, storage_class: Option<&str>) -> 
     if backend.component == "database" {
         claim_metadata.insert(
             s("labels"),
-            mapping(vec![(DATABASE_VOLUME_LABEL, s("true"))]),
+            mapping(vec![(
+                cog_core::topology::LABEL_DATABASE_VOLUME,
+                s(cog_core::topology::DATABASE_VOLUME_LABEL_VALUE),
+            )]),
         );
     }
     mapping(vec![
@@ -893,7 +892,8 @@ mod tests {
                 .unwrap_or_default()
                 .to_string();
             let label = rendered
-                .pointer("/spec/volumeClaimTemplates/0/metadata/labels/cogneva.io~1database-volume")
+                .pointer("/spec/volumeClaimTemplates/0/metadata/labels")
+                .and_then(|labels| labels.get(cog_core::topology::LABEL_DATABASE_VOLUME))
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string);
             if name == "postgres" {
