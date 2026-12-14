@@ -243,6 +243,7 @@ mod tests {
             gateway_max_replicas: 1,
             security_gateway_max_replicas: 1,
             limit_range: lr,
+            workload_resources: fixture_workload_resources(),
         }
     }
 

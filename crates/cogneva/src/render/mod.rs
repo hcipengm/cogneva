@@ -240,8 +240,6 @@ pub struct LimitRangeInputs {
     pub largest_source: LargestLimitSource,
 }
 
-/// The closed set the renderer may read.
-#[derive(Debug, Clone)]
 /// One workload's live declaration reading: the requests/limits the renderer
 /// writes into its container (same source as the LimitRange reading).
 #[derive(Debug, Clone, Default)]
@@ -252,6 +250,8 @@ pub struct ContainerResources {
     pub limits_memory: String,
 }
 
+/// The closed set the renderer may read.
+#[derive(Debug, Clone)]
 pub struct Inputs {
     pub namespace: String,
     pub profile: Profile,
