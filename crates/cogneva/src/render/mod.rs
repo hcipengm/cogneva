@@ -64,6 +64,7 @@ pub mod patroni;
 pub mod rbac;
 pub mod redis;
 pub mod seaweedfs;
+pub mod security_gateway;
 pub mod stateful;
 pub mod support;
 pub mod web_search;
@@ -609,6 +610,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(webhook::render(inputs));
     out.extend(rbac::render(inputs));
     out.extend(support::render(inputs));
+    out.push(security_gateway::render(inputs)?);
     out.push(limitrange::render(inputs, &out)?);
     Ok(out)
 }
