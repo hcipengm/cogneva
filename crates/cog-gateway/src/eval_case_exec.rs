@@ -6,8 +6,8 @@
 //!
 //! - **资源上限由服务端给**，调用方不能声明：一道题拿到多少核与多少内存是平台按场地定的，
 //!   不是题自带的（否则「这一格要更多机器」就成了可以自己答应自己的请求）；
-//! - **时限有上界**：调用方给的是一个数，服务端夹在 [`MIN_TIMEOUT_SECS`]..=[`MAX_TIMEOUT_SECS`]
-//!   之间；没有时限的题与没有上限的题在队列上是同一种坏形状；
+//! - **时限须为正且有上界**：调用方给的是一个数，零与没有时限同形，服务端拒掉它，
+//!   并把上界夹到 [`MAX_TIMEOUT_SECS`]；没有时限的题与没有上限的题在队列上是同一种坏形状；
 //! - **工作目录只能是绝对路径**，默认 [`DEFAULT_WORKSPACE`]；它由平台物化，题不自己检出。
 //!
 //! 这条端点本身不做授权：它挂在网关的授权层后面，与 `/api/v1/eval/*` 同一层——调用者要能
@@ -27,8 +27,6 @@ use cog_core::contract::sandbox::{ResourceLimits, SandboxPayload, SandboxRequest
 /// 笼路与 Job 路对同一道题说的是同一棵树。
 pub const DEFAULT_WORKSPACE: &str = "/workspace";
 
-/// 时限的下界：一秒以下等于没有墙。
-pub const MIN_TIMEOUT_SECS: u64 = 1;
 /// 时限的上界：一小时。更长的题该拆，而不是让一条许可被一道题按住。
 // cap: fixed — 一道题一小时是这一面的界；更长的题要拆，不是把一条许可按更久
 pub const MAX_TIMEOUT_SECS: u64 = 3600;
@@ -136,7 +134,8 @@ pub async fn execute_case(
         )
             .into_response();
     }
-    if req.timeout_secs < MIN_TIMEOUT_SECS {
+    // Zero is not a wall: a request that names no timeout is refused, not clamped.
+    if req.timeout_secs == 0 {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({"error": "no_wall", "timeout_secs": req.timeout_secs})),
