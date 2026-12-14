@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 const SECURITY_WEBHOOK_PORT: u16 = 8082;
 // cap: fixed — the PostgreSQL service port the data plane serves on.
 // keep: 删掉后进化 Pod 的迁移连不上库；由「数据库服务端口」兜住
-const POSTGRES_PORT: u16 = 5432;
+pub(crate) const POSTGRES_PORT: u16 = 5432;
 // cap: fixed — MySQL protocol port the data plane policy has always allowed.
 // keep: 删掉后旧数据面客户端被策略静默丢弃；由「数据面放行块」兜住
 const MYSQL_PORT: u16 = 3306;
@@ -29,10 +29,10 @@ const MYSQL_PORT: u16 = 3306;
 const REDIS_PORT: u16 = 6379;
 // cap: fixed — NATS client protocol port the message bus uses.
 // keep: 删掉后总线连接被丢弃；由「NATS 客户端端口」兜住
-const NATS_PORT: u16 = 4222;
+pub(crate) const NATS_PORT: u16 = 4222;
 // cap: fixed — Qdrant HTTP port the vector store serves on.
 // keep: 删掉后向量库连接被丢弃；由「Qdrant HTTP 端口」兜住
-const QDRANT_PORT: u16 = 6333;
+pub(crate) const QDRANT_PORT: u16 = 6333;
 // cap: fixed — Meilisearch HTTP port the wiki search backend serves on.
 // keep: 删掉后进化 Pod 的健康检查连不上；由「Meilisearch HTTP 端口」兜住
 const MEILISEARCH_PORT: u16 = 7700;
@@ -50,16 +50,16 @@ const CLUSTER_REGISTRY_WALKER_PORT: u16 = 9100;
 const CLAIM_STORE_PORT: u16 = 9100;
 // cap: fixed — the SearXNG web-search backend port.
 // keep: 删掉后 web_search 连不上检索后端；由「SearXNG HTTP 端口」兜住
-const WEB_SEARCH_PORT: u16 = 8080;
+pub(crate) const WEB_SEARCH_PORT: u16 = 8080;
 // cap: fixed — the Crawl4AI render backend port web_fetch hands pages to.
 // keep: 删掉后 web_fetch 拿不到渲染结果；由「Crawl4AI HTTP 端口」兜住
-const WEB_FETCH_PORT: u16 = 11235;
+pub(crate) const WEB_FETCH_PORT: u16 = 11235;
 // cap: fixed — Prometheus HTTP port in the monitoring namespace.
 // keep: 删掉后 infra_watch 的 PromQL 查询超时；由「Prometheus HTTP 端口」兜住
 const PROMETHEUS_PORT: u16 = 9090;
 // cap: fixed — Loki push port the in-process log shipper delivers to.
 // keep: 删掉后日志推送被静默丢弃；由「Loki push 端口」兜住
-const LOKI_PUSH_PORT: u16 = 3100;
+pub(crate) const LOKI_PUSH_PORT: u16 = 3100;
 // cap: fixed — HTTPS port: apiserver Service ClusterIP and external fetches.
 // keep: 删掉后 apiserver 与上游拉取都被丢弃；由「HTTPS 协议端口」兜住
 const HTTPS_PORT: u16 = 443;
