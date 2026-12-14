@@ -63,6 +63,7 @@ pub mod ingress;
 pub mod limitrange;
 pub mod meilisearch;
 pub mod patroni;
+pub mod profile_shapes;
 pub mod rbac;
 pub mod redis;
 pub mod seaweedfs;
