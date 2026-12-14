@@ -58,7 +58,7 @@ mkdir -p "${unit_dir}"
 
 cat >"${unit_dir}/${unit_name}.service" <<EOF
 [Unit]
-Description=Keep flannel's VXLAN MTU inside the cross-site tunnel
+Description=Keep pod MTU inside the cross-site tunnel (VXLAN or one overlay)
 After=network-online.target k3s.service
 Wants=network-online.target
 
