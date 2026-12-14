@@ -56,6 +56,7 @@ use std::fmt;
 
 pub mod agents;
 pub mod app;
+pub mod batch;
 pub mod crawl4ai;
 pub mod evolution;
 pub mod export;
@@ -634,6 +635,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.push(security_gateway::render(inputs)?);
     out.extend(app::render(inputs)?);
     out.push(evolution::render(inputs)?);
+    out.extend(batch::render(inputs));
     out.extend(services::render(inputs));
     out.extend(network_policies::render(inputs));
     out.push(limitrange::render(inputs, &out)?);

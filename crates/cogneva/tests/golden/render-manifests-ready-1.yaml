@@ -3603,6 +3603,330 @@ spec:
           type: File
         name: kubectl-bin
 ---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  annotations:
+    cogneva.io/backup-coverage: a8325bf61ec22120dcffc198754f7d1073e24d8bd3dabc256f83b20f2360241f
+    cogneva.io/backup-offsite-restore-from-restic: null
+  labels:
+    app.kubernetes.io/component: backup
+    app.kubernetes.io/name: cogneva
+  name: cogneva-backup
+  namespace: cogneva
+spec:
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/component: backup
+            app.kubernetes.io/name: cogneva
+            cogneva.io/logs: self
+        spec:
+          affinity:
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/component: evolution
+                    app.kubernetes.io/name: cogneva-evolution
+                topologyKey: kubernetes.io/hostname
+          containers:
+          - args:
+            - backup
+            env:
+            - name: TZ
+              value: Asia/Shanghai
+            - name: COGNEVA_LOKI_ENABLED
+              value: 'true'
+            - name: COGNEVA_LOKI_ENDPOINT
+              value: http://loki.monitoring.svc.cluster.local:3100
+            - name: COGNEVA_PROGRESS_FILE
+              value: /var/run/cogneva-progress/beat
+            - name: APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  key: app-password
+                  name: cogneva-secrets
+            - name: COGNEVA_DATABASE_URL
+              value: postgres://cog_app:$(APP_PASSWORD)@postgres.cogneva.svc.cluster.local:5432/cogneva
+            - name: COGNEVA_QDRANT_HTTP_URL
+              value: http://qdrant.cogneva.svc.cluster.local:6333
+            - name: COGNEVA_INSTANCE_FINGERPRINT
+              valueFrom:
+                secretKeyRef:
+                  key: instance-fingerprint
+                  name: cogneva-secrets
+                  optional: true
+            - name: COGNEVA_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: COGNEVA_IMAGE_REF
+              value: registry.example.invalid/cogneva:render-golden
+            - name: COGNEVA_BACKUP_EXTRA_DATA_ROOTS
+              value: evolution=/var/lib/cogneva-evolution-data
+            - name: COGNEVA_BACKUP_GIT_REMOTE_DIR
+              value: /git-remote
+            - name: COGNEVA_BACKUP_OFFSITE_DIR
+              value: /offsite
+            - name: COGNEVA_BACKUP_ETCD_SNAPSHOT_DIR
+              value: /etcd-snapshots
+            image: registry.example.invalid/cogneva:render-golden
+            imagePullPolicy: Always
+            livenessProbe:
+              exec:
+                command:
+                - sh
+                - -c
+                - f="$COGNEVA_PROGRESS_FILE"; if [ -z "$f" ] || [ ! -f "$f" ]; then echo "no progress file (COGNEVA_PROGRESS_FILE='$f')"; exit 1; fi; age=$(( $(date +%s) - $(date -r "$f" +%s) )); win=$(cat "$f"); echo "quiet ${age}s, window ${win}"; if [ "$win" = "unbounded" ]; then exit 0; fi; [ "$age" -le "$win" ]
+              failureThreshold: 3
+              initialDelaySeconds: 120
+              periodSeconds: 30
+              timeoutSeconds: 10
+            name: backup
+            resources: null
+            volumeMounts:
+            - mountPath: /var/lib/cogneva-data
+              name: data
+              readOnly: true
+            - mountPath: /var/lib/cogneva-evolution-data
+              name: evolution-data
+              readOnly: true
+            - mountPath: /git-remote
+              name: git-remote
+              readOnly: true
+            - mountPath: /backups
+              name: backup
+            - mountPath: /offsite
+              name: offsite
+            - mountPath: /etcd-snapshots
+              name: etcd-snapshots
+              readOnly: true
+            - mountPath: /var/run/cogneva-progress
+              name: progress
+          initContainers:
+          - command:
+            - sh
+            - -c
+            - chown -R 1001:1001 /backups /offsite && chmod 0700 /backups /offsite
+            image: registry.example.invalid/cogneva:render-golden
+            imagePullPolicy: Always
+            name: tighten-credential-surface
+            securityContext:
+              runAsNonRoot: false
+              runAsUser: 0
+            volumeMounts:
+            - mountPath: /backups
+              name: backup
+            - mountPath: /offsite
+              name: offsite
+          restartPolicy: Never
+          securityContext:
+            runAsGroup: 1001
+            runAsNonRoot: true
+            runAsUser: 1001
+          volumes:
+          - emptyDir: {}
+            name: progress
+          - name: data
+            persistentVolumeClaim:
+              claimName: app-data-new
+          - name: evolution-data
+            persistentVolumeClaim:
+              claimName: cogneva-evolution-data-pvc
+          - name: git-remote
+            persistentVolumeClaim:
+              claimName: cogneva-git-remote-pvc
+          - name: backup
+            persistentVolumeClaim:
+              claimName: cogneva-backup-pvc
+          - hostPath:
+              path: /var/lib/cogneva-offsite
+              type: DirectoryOrCreate
+            name: offsite
+          - hostPath:
+              path: /var/lib/rancher/k3s/server/db/snapshots
+              type: DirectoryOrCreate
+            name: etcd-snapshots
+  schedule: 17 3 * * *
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 2
+  timeZone: Etc/UTC
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  labels:
+    app.kubernetes.io/component: backup-drill
+    app.kubernetes.io/name: cogneva
+  name: cogneva-backup-drill
+  namespace: cogneva
+spec:
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/component: backup-drill
+            app.kubernetes.io/name: cogneva
+            cogneva.io/logs: self
+        spec:
+          containers:
+          - args:
+            - backup-drill
+            - --also-unproven
+            env:
+            - name: TZ
+              value: Asia/Shanghai
+            - name: COGNEVA_LOKI_ENABLED
+              value: 'true'
+            - name: COGNEVA_LOKI_ENDPOINT
+              value: http://loki.monitoring.svc.cluster.local:3100
+            - name: COGNEVA_PROGRESS_FILE
+              value: /var/run/cogneva-progress/beat
+            - name: BACKUP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  key: backup-password
+                  name: cogneva-secrets
+            - name: COGNEVA_DATABASE_URL
+              value: postgres://cog_backup:$(BACKUP_PASSWORD)@postgres.cogneva.svc.cluster.local:5432/cogneva
+            - name: COGNEVA_BACKUP_OFFSITE_DIR
+              value: /offsite
+            - name: COGNEVA_BACKUP_OFFSITE_STATE_DIR
+              value: /offsite-state
+            image: registry.example.invalid/cogneva:render-golden
+            imagePullPolicy: Always
+            livenessProbe:
+              exec:
+                command:
+                - sh
+                - -c
+                - f="$COGNEVA_PROGRESS_FILE"; if [ -z "$f" ] || [ ! -f "$f" ]; then echo "no progress file (COGNEVA_PROGRESS_FILE='$f')"; exit 1; fi; age=$(( $(date +%s) - $(date -r "$f" +%s) )); win=$(cat "$f"); echo "quiet ${age}s, window ${win}"; if [ "$win" = "unbounded" ]; then exit 0; fi; [ "$age" -le "$win" ]
+              failureThreshold: 3
+              initialDelaySeconds: 120
+              periodSeconds: 30
+              timeoutSeconds: 10
+            name: drill
+            volumeMounts:
+            - mountPath: /backups
+              name: backup
+              readOnly: true
+            - mountPath: /offsite
+              name: offsite
+              readOnly: true
+            - mountPath: /offsite-state
+              name: offsite-state
+              readOnly: true
+            - mountPath: /var/run/cogneva-progress
+              name: progress
+          initContainers:
+          - command:
+            - sh
+            - -c
+            - chown -R 1001:1001 /backups /offsite /offsite-state && chmod 0700 /backups /offsite /offsite-state
+            image: registry.example.invalid/cogneva:render-golden
+            imagePullPolicy: Always
+            name: tighten-credential-surface
+            securityContext:
+              runAsNonRoot: false
+              runAsUser: 0
+            volumeMounts:
+            - mountPath: /backups
+              name: backup
+            - mountPath: /offsite
+              name: offsite
+            - mountPath: /offsite-state
+              name: offsite-state
+          restartPolicy: Never
+          securityContext:
+            runAsGroup: 1001
+            runAsNonRoot: true
+            runAsUser: 1001
+          volumes:
+          - emptyDir: {}
+            name: progress
+          - name: backup
+            persistentVolumeClaim:
+              claimName: cogneva-backup-pvc
+          - hostPath:
+              path: /var/lib/cogneva-offsite
+              type: DirectoryOrCreate
+            name: offsite
+          - hostPath:
+              path: /var/lib/cogneva-backup-offsite
+              type: DirectoryOrCreate
+            name: offsite-state
+  schedule: 47 3 * * *
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 2
+  timeZone: Etc/UTC
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  labels:
+    app.kubernetes.io/component: image-builder
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-buildah
+  namespace: cogneva
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: image-builder
+      app.kubernetes.io/name: cogneva
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: image-builder
+        app.kubernetes.io/name: cogneva
+    spec:
+      containers:
+      - command:
+        - sleep
+        - infinity
+        image: quay.io/buildah/stable:latest
+        imagePullPolicy: IfNotPresent
+        name: buildah
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        securityContext:
+          privileged: true
+        volumeMounts:
+        - mountPath: /var/lib/containers
+          name: containers-storage
+        - mountPath: /run/k3s/containerd
+          name: containerd-socket
+        - mountPath: /workspace
+          name: build-workspace
+      hostPID: true
+      tolerations:
+      - operator: Exists
+      volumes:
+      - hostPath:
+          path: /var/lib/cogneva-buildah
+          type: DirectoryOrCreate
+        name: containers-storage
+      - hostPath:
+          path: /run/k3s/containerd
+          type: Directory
+        name: containerd-socket
+      - emptyDir: {}
+        name: build-workspace
+---
 apiVersion: v1
 kind: Service
 metadata:
