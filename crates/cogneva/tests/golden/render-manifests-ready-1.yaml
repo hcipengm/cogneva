@@ -561,7 +561,10 @@ metadata:
     helm.sh/resource-policy: keep
   labels:
     app.kubernetes.io/component: cluster-registry
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
     cogneva.io/registry-role: writer
     cogneva.io/registry-site: server
   name: cogneva-registry-pvc
@@ -571,33 +574,36 @@ spec:
   - ReadWriteOnce
   resources:
     requests:
-      storage: 10Gi
+      storage: 12Gi
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   labels:
     app.kubernetes.io/component: cluster-registry
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
     cogneva.io/registry-role: writer
     cogneva.io/registry-site: server
   name: cogneva-registry
   namespace: cogneva
 spec:
-  replicas: 1
   selector:
     matchLabels:
       app.kubernetes.io/component: cluster-registry
       app.kubernetes.io/name: cogneva
-      cogneva.io/registry-role: writer
-      cogneva.io/registry-site: server
   strategy:
     type: Recreate
   template:
     metadata:
       labels:
         app.kubernetes.io/component: cluster-registry
+        app.kubernetes.io/instance: cogneva
+        app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/name: cogneva
+        app.kubernetes.io/version: 0.5.10
         cogneva.io/registry-role: writer
         cogneva.io/registry-site: server
     spec:
@@ -609,16 +615,38 @@ spec:
           value: 'true'
         image: registry:2
         imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /v2/
+            port: registry
+          periodSeconds: 20
+          timeoutSeconds: 10
         name: registry
         ports:
         - containerPort: 5000
           name: registry
+          protocol: TCP
         readinessProbe:
           failureThreshold: 6
           httpGet:
             path: /v2/
             port: registry
           periodSeconds: 10
+          timeoutSeconds: 10
+        resources:
+          limits:
+            cpu: 200m
+            memory: 256Mi
+          requests:
+            cpu: 20m
+            memory: 32Mi
+        startupProbe:
+          failureThreshold: 60
+          httpGet:
+            path: /v2/
+            port: registry
+          periodSeconds: 5
           timeoutSeconds: 5
         volumeMounts:
         - mountPath: /var/lib/registry
@@ -628,19 +656,48 @@ spec:
         command:
         - /opt/cogneva/cogneva
         env:
+        - name: TZ
+          value: Asia/Shanghai
+        - name: COGNEVA_LOKI_ENABLED
+          value: 'true'
+        - name: COGNEVA_LOKI_ENDPOINT
+          value: http://loki.monitoring.svc.cluster.local:3100
         - name: COGNEVA_DATA_VOLUME_MOUNTS
           value: cogneva-registry-pvc=/var/lib/registry
         - name: COGNEVA_VOLUME_WALKER_PORT
           value: '9100'
         image: registry.example.invalid/cogneva:render-golden
         imagePullPolicy: Always
+        livenessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/live
+            port: http
+          periodSeconds: 20
+          timeoutSeconds: 10
         name: volume-walker
         ports:
         - containerPort: 9100
           name: http
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/ready
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 10
+        startupProbe:
+          failureThreshold: 60
+          httpGet:
+            path: /health/live
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 5
         volumeMounts:
         - mountPath: /var/lib/registry
           name: data
+          readOnly: true
       initContainers:
       - command:
         - /bin/sh
@@ -655,6 +712,13 @@ spec:
         image: registry:2
         imagePullPolicy: IfNotPresent
         name: registry-gc
+        resources:
+          limits:
+            cpu: 200m
+            memory: 256Mi
+          requests:
+            cpu: 20m
+            memory: 32Mi
         volumeMounts:
         - mountPath: /var/lib/registry
           name: data
@@ -670,7 +734,10 @@ kind: Service
 metadata:
   labels:
     app.kubernetes.io/component: cluster-registry
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
     cogneva.io/registry-role: writer
     cogneva.io/registry-site: server
   name: cogneva-registry
@@ -680,14 +747,19 @@ spec:
   - name: registry
     nodePort: 30500
     port: 5000
+    protocol: TCP
     targetPort: registry
-  - name: metrics
+  - name: http
     port: 9100
+    protocol: TCP
     targetPort: http
   publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/component: cluster-registry
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
     cogneva.io/registry-role: writer
     cogneva.io/registry-site: server
   type: NodePort
@@ -697,8 +769,10 @@ kind: HorizontalPodAutoscaler
 metadata:
   labels:
     app.kubernetes.io/component: gateway
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva
   namespace: cogneva
 spec:
@@ -721,8 +795,10 @@ kind: HorizontalPodAutoscaler
 metadata:
   labels:
     app.kubernetes.io/component: security-gateway
-    app.kubernetes.io/managed-by: cogneva-render
-    app.kubernetes.io/name: cogneva-security-gateway
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva-security-gateway
   namespace: cogneva
 spec:
@@ -1351,7 +1427,10 @@ metadata:
     traefik.ingress.kubernetes.io/router.middlewares: cogneva-websocket-headers@kubernetescrd
   labels:
     app.kubernetes.io/component: gateway
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva
   namespace: cogneva
 spec:
@@ -1370,9 +1449,6 @@ spec:
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
-  labels:
-    app.kubernetes.io/component: gateway
-    app.kubernetes.io/name: cogneva
   name: websocket-headers
   namespace: cogneva
 spec:
@@ -1949,8 +2025,10 @@ kind: Service
 metadata:
   labels:
     app.kubernetes.io/component: security-gateway
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva-github-webhook
   namespace: cogneva
 spec:
@@ -1969,8 +2047,10 @@ kind: Role
 metadata:
   labels:
     app.kubernetes.io/component: evolution
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva-evolution
   namespace: cogneva
 rules:
@@ -2092,8 +2172,10 @@ kind: RoleBinding
 metadata:
   labels:
     app.kubernetes.io/component: evolution
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva-evolution
   namespace: cogneva
 roleRef:
@@ -2110,8 +2192,10 @@ kind: Role
 metadata:
   labels:
     app.kubernetes.io/component: gateway
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva-llm-admin
   namespace: cogneva
 rules:
@@ -2150,8 +2234,10 @@ kind: RoleBinding
 metadata:
   labels:
     app.kubernetes.io/component: gateway
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva-llm-admin
   namespace: cogneva
 roleRef:
@@ -2168,8 +2254,10 @@ kind: Role
 metadata:
   labels:
     app.kubernetes.io/component: gateway
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva-gitops-puller
   namespace: cogneva
 rules:
@@ -2234,8 +2322,10 @@ kind: RoleBinding
 metadata:
   labels:
     app.kubernetes.io/component: gateway
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva-gitops-puller
   namespace: cogneva
 roleRef:
@@ -2252,8 +2342,10 @@ kind: Role
 metadata:
   labels:
     app.kubernetes.io/component: security-gateway
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva-security-gateway
   namespace: cogneva
 rules:
@@ -2282,8 +2374,10 @@ kind: RoleBinding
 metadata:
   labels:
     app.kubernetes.io/component: security-gateway
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva-security-gateway
   namespace: cogneva
 roleRef:
@@ -2300,8 +2394,10 @@ kind: Role
 metadata:
   labels:
     app.kubernetes.io/component: gateway
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva-backup-export
   namespace: cogneva
 rules:
@@ -2327,8 +2423,10 @@ kind: RoleBinding
 metadata:
   labels:
     app.kubernetes.io/component: gateway
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva-backup-export
   namespace: cogneva
 roleRef:
@@ -2344,8 +2442,10 @@ apiVersion: v1
 kind: Namespace
 metadata:
   labels:
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva
 ---
 apiVersion: v1
@@ -2353,8 +2453,10 @@ kind: ServiceAccount
 metadata:
   labels:
     app.kubernetes.io/component: gateway
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva
   namespace: cogneva
 ---
@@ -2363,8 +2465,10 @@ kind: ServiceAccount
 metadata:
   labels:
     app.kubernetes.io/component: evolution
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva-evolution
   namespace: cogneva
 ---
@@ -2373,8 +2477,10 @@ kind: ServiceAccount
 metadata:
   labels:
     app.kubernetes.io/component: security-gateway
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva-security-gateway
   namespace: cogneva
 ---
@@ -2383,8 +2489,10 @@ kind: ClusterRole
 metadata:
   labels:
     app.kubernetes.io/component: gateway
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva-topology-reader
 rules:
 - apiGroups:
@@ -2455,8 +2563,10 @@ kind: ClusterRoleBinding
 metadata:
   labels:
     app.kubernetes.io/component: gateway
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva-topology-reader
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -2476,8 +2586,10 @@ kind: StorageClass
 metadata:
   labels:
     app.kubernetes.io/component: storage
-    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
   name: cogneva-local-retain
 provisioner: rancher.io/local-path
 reclaimPolicy: Retain
@@ -4991,9 +5103,9 @@ metadata:
   namespace: cogneva
 spec:
   hard:
-    limits.cpu: '70'
-    limits.memory: 131Gi
+    limits.cpu: '68'
+    limits.memory: 128Gi
     pods: '47'
-    requests.cpu: '20'
-    requests.memory: 32Gi
+    requests.cpu: '18'
+    requests.memory: 29Gi
     requests.storage: 2308Gi

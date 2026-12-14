@@ -10,8 +10,9 @@ use serde_json::{json, Value};
 
 use super::{labels_with_managed_by, Inputs, Profile};
 use cog_core::topology::{
-    COMPONENT_EVOLUTION, COMPONENT_GATEWAY, COMPONENT_SECURITY_GATEWAY, EVOLUTION, LABEL_NAME,
-    SECURITY_GATEWAY, WORKLOAD_NAME,
+    COMPONENT_EVOLUTION, COMPONENT_GATEWAY, COMPONENT_SECURITY_GATEWAY, EVOLUTION,
+    K8S_INSTANCE_LABEL, K8S_VERSION_LABEL, LABEL_NAME, MANAGED_BY_LABEL, SECURITY_GATEWAY,
+    WORKLOAD_NAME,
 };
 
 pub(crate) const LOCAL_RETAIN_CLASS: &str = "cogneva-local-retain";
@@ -23,9 +24,11 @@ const LOCAL_PATH_PROVISIONER: &str = "rancher.io/local-path";
 fn managed_by_only(name: &str) -> Value {
     let mut map = serde_json::Map::new();
     map.insert(LABEL_NAME.to_string(), json!(name));
+    map.insert(K8S_INSTANCE_LABEL.to_string(), json!(WORKLOAD_NAME));
+    map.insert(MANAGED_BY_LABEL.to_string(), json!("Helm"));
     map.insert(
-        cog_core::topology::MANAGED_BY_LABEL.to_string(),
-        json!("cogneva-render"),
+        K8S_VERSION_LABEL.to_string(),
+        json!(env!("CARGO_PKG_VERSION")),
     );
     Value::Object(map)
 }
