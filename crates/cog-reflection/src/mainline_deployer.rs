@@ -19351,11 +19351,6 @@ exit 0
         );
     }
 
-    /// 一次都没问到不是「还没被判红」：连接/响应坏了的那一版不能进兜底。
-    ///
-    /// 但一次读失败也不该挡住更旧的明确绿：C 读不到、B 绿时仍滚 B；只有
-    /// 读不到的那一版可挑时，这一轮不滚，而不是把它当「没验过」送上线。
-    #[tokio::test]
     /// The hosted check-runs being green is one leg. A red or unjudged
     /// self-hosted leg means no target; both green means the hosted-green rev.
     #[tokio::test]
@@ -19409,6 +19404,11 @@ exit 0
         }
     }
 
+    /// 一次都没问到不是「还没被判红」：连接/响应坏了的那一版不能进兜底。
+    ///
+    /// 但一次读失败也不该挡住更旧的明确绿：C 读不到、B 绿时仍滚 B；只有
+    /// 读不到的那一版可挑时，这一轮不滚，而不是把它当「没验过」送上线。
+    #[tokio::test]
     async fn an_unreadable_ci_answer_is_not_a_fallback_target() {
         let _env = ENV_LOCK.lock().await;
         let tmp = tempfile::tempdir().unwrap();
