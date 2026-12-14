@@ -5,7 +5,6 @@
 //! runs ingress-nginx. The host is deliberately absent: the chart's default was
 //! the catch-all route, and a cluster reading does not name a DNS name.
 
-use super::labels;
 use super::{Inputs, Profile};
 use serde_json::{json, Value};
 
@@ -42,7 +41,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
         "metadata": {
             "name": "cogneva",
             "namespace": inputs.namespace,
-            "labels": labels("cogneva", "gateway"),
+            "labels": super::configmaps::helm_labels("gateway"),
             "annotations": annotations
         },
         "spec": {
@@ -72,7 +71,6 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
         "metadata": {
             "name": MIDDLEWARE_NAME,
             "namespace": inputs.namespace,
-            "labels": labels("cogneva", "gateway")
         },
         "spec": {
             "headers": {

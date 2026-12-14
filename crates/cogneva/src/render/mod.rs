@@ -27,8 +27,8 @@ use serde_json::{json, Value};
 use cog_core::contract::observability::METRICS_PATH;
 use cog_core::paths::APP_DIR;
 use cog_core::topology::{
-    CLUSTER_DOMAIN, COMPONENT_REGISTRY, LABEL_COMPONENT, LABEL_NAME, MANAGED_BY_LABEL, REGISTRY,
-    REGISTRY_ROLE_LABEL,
+    CLUSTER_DOMAIN, COMPONENT_REGISTRY, LABEL_COMPONENT, LABEL_NAME, REGISTRY, REGISTRY_ROLE_LABEL,
+    WORKLOAD_NAME,
 };
 
 /// A label map built from the declared keys. The keys are spelled in
@@ -41,12 +41,8 @@ pub(crate) fn labels(name: &str, component: &str) -> Value {
     Value::Object(m)
 }
 
-pub(crate) fn labels_with_managed_by(name: &str, component: &str) -> Value {
-    let mut m = labels(name, component);
-    if let Value::Object(ref mut o) = m {
-        o.insert(MANAGED_BY_LABEL.into(), json!("cogneva-render"));
-    }
-    m
+pub(crate) fn labels_with_managed_by(_name: &str, component: &str) -> Value {
+    configmaps::helm_labels(component)
 }
 
 use std::collections::BTreeMap;
@@ -159,6 +155,26 @@ const WRITER_REGISTRY_NODE_PORT: u16 = 30500;
 const REGISTRY_ROOT: &str = cog_core::paths::REGISTRY_ROOT;
 // cap: fixed — the registry:2 image's own config path; the GC subcommand reads it.
 const REGISTRY_CONFIG_PATH: &str = "/etc/docker/registry/config.yml";
+// cap: fixed — the registry startup budget, five seconds per attempt.
+const REGISTRY_STARTUP_PERIOD_SECS: u32 = 5;
+// cap: fixed — the registry startup attempt budget.
+const REGISTRY_STARTUP_ATTEMPTS: u32 = 60;
+// cap: fixed — one registry startup probe answer window.
+const REGISTRY_STARTUP_ANSWER_SECS: u32 = 5;
+// cap: fixed — the registry liveness probe period.
+const REGISTRY_LIVENESS_PERIOD_SECS: u32 = 20;
+// cap: fixed — the registry liveness probe answer window.
+const REGISTRY_LIVENESS_ANSWER_SECS: u32 = 10;
+// cap: fixed — liveness misses before the registry restarts.
+const REGISTRY_LIVENESS_MISSES: u32 = 6;
+// cap: fixed — the registry readiness probe period.
+const REGISTRY_READINESS_PERIOD_SECS: u32 = 10;
+// cap: fixed — the registry readiness probe answer window.
+const REGISTRY_READINESS_ANSWER_SECS: u32 = 10;
+// cap: fixed — readiness misses before taking the registry out of endpoints.
+const REGISTRY_READINESS_MISSES: u32 = 6;
+// cap: fixed — the writer registry claim's declared starting size in the chart convention.
+const REGISTRY_STORAGE: &str = "12Gi";
 
 /// Deliberately small profile enum: the shape differences are exactly these
 /// three, and which one applies is a reading of the environment
@@ -735,7 +751,7 @@ fn security_gateway_hpa(inputs: &Inputs) -> Value {
 /// objects are added by the site controller, so a writer Service that selects
 /// only name+component would route `localhost:30500` across the caches too.
 fn registry_labels(inputs: &Inputs) -> Value {
-    let mut labels = labels("cogneva", COMPONENT_REGISTRY);
+    let mut labels = configmaps::helm_labels(COMPONENT_REGISTRY);
     if inputs.profile == Profile::Multi {
         if let Value::Object(ref mut object) = labels {
             object.insert("cogneva.io/registry-site".into(), json!(SITE_SERVER));
@@ -752,6 +768,7 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
     let ns = &inputs.namespace;
     let claim = format!("{REGISTRY}-pvc");
     let object_labels = registry_labels(inputs);
+    let selector_labels = labels(WORKLOAD_NAME, COMPONENT_REGISTRY);
     let gc_script = format!(
         "set -eu\n\
          if [ ! -d \"{root}/docker/registry/v2/repositories\" ]; then\n\
@@ -762,6 +779,18 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
         root = REGISTRY_ROOT,
         config = REGISTRY_CONFIG_PATH,
     );
+    let probe = |path: &str, port: &str, misses: u32, period: u32, answer: u32| {
+        json!({
+            "httpGet": {"path": path, "port": port},
+            "failureThreshold": misses,
+            "periodSeconds": period,
+            "timeoutSeconds": answer,
+        })
+    };
+    let registry_resources = json!({
+        "requests": {"cpu": "20m", "memory": "32Mi"},
+        "limits": {"cpu": "200m", "memory": "256Mi"},
+    });
     let pvc = json!({
         "apiVersion": "v1",
         "kind": "PersistentVolumeClaim",
@@ -773,17 +802,20 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
         },
         "spec": {
             "accessModes": ["ReadWriteOnce"],
-            "resources": {"requests": {"storage": STATEFUL_VOLUME}}
+            "resources": {"requests": {"storage": REGISTRY_STORAGE}}
         }
     });
+    let walker_endpoint = format!(
+        "http://loki.monitoring.{CLUSTER_DOMAIN}:{}",
+        network_policies::LOKI_PUSH_PORT
+    );
     let mut deployment = json!({
         "apiVersion": "apps/v1",
         "kind": "Deployment",
         "metadata": {"name": REGISTRY, "namespace": ns, "labels": object_labels.clone()},
         "spec": {
-            "replicas": 1,
             "strategy": {"type": "Recreate"},
-            "selector": {"matchLabels": object_labels.clone()},
+            "selector": {"matchLabels": selector_labels},
             "template": {
                 "metadata": {"labels": object_labels.clone()},
                 "spec": {
@@ -792,6 +824,7 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
                         "image": WRITER_REGISTRY_IMAGE,
                         "imagePullPolicy": "IfNotPresent",
                         "command": ["/bin/sh", "-c", gc_script],
+                        "resources": registry_resources,
                         "volumeMounts": [{"name": "data", "mountPath": REGISTRY_ROOT}]
                     }],
                     "containers": [
@@ -803,8 +836,11 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
                                 {"name": "REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY", "value": REGISTRY_ROOT},
                                 {"name": "REGISTRY_STORAGE_DELETE_ENABLED", "value": "true"}
                             ],
-                            "ports": [{"name": "registry", "containerPort": 5000}],
-                            "readinessProbe": {"httpGet": {"path": "/v2/", "port": "registry"}, "periodSeconds": 10, "timeoutSeconds": 5, "failureThreshold": 6},
+                            "ports": [{"name": "registry", "containerPort": 5000, "protocol": "TCP"}],
+                            "startupProbe": probe("/v2/", "registry", REGISTRY_STARTUP_ATTEMPTS, REGISTRY_STARTUP_PERIOD_SECS, REGISTRY_STARTUP_ANSWER_SECS),
+                            "livenessProbe": probe("/v2/", "registry", REGISTRY_LIVENESS_MISSES, REGISTRY_LIVENESS_PERIOD_SECS, REGISTRY_LIVENESS_ANSWER_SECS),
+                            "readinessProbe": probe("/v2/", "registry", REGISTRY_READINESS_MISSES, REGISTRY_READINESS_PERIOD_SECS, REGISTRY_READINESS_ANSWER_SECS),
+                            "resources": registry_resources,
                             "volumeMounts": [{"name": "data", "mountPath": REGISTRY_ROOT}]
                         },
                         {
@@ -817,11 +853,17 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
                             "command": [format!("{APP_DIR}/cogneva")],
                             "args": ["volume-walker"],
                             "env": [
+                                {"name": "TZ", "value": CLUSTER_TIMEZONE},
+                                {"name": cog_core::env::LOKI_ENABLED_ENV, "value": "true"},
+                                {"name": cog_core::env::LOKI_ENDPOINT_ENV, "value": walker_endpoint},
                                 {"name": cog_core::claim_footprint::MOUNTS_ENV, "value": format!("{claim}={REGISTRY_ROOT}")},
                                 {"name": cog_core::claim_footprint::WALKER_PORT_ENV, "value": "9100"}
                             ],
-                            "ports": [{"name": "http", "containerPort": 9100}],
-                            "volumeMounts": [{"name": "data", "mountPath": REGISTRY_ROOT}]
+                            "ports": [{"name": "http", "containerPort": 9100, "protocol": "TCP"}],
+                            "startupProbe": probe("/health/live", "http", REGISTRY_STARTUP_ATTEMPTS, REGISTRY_STARTUP_PERIOD_SECS, REGISTRY_STARTUP_ANSWER_SECS),
+                            "livenessProbe": probe("/health/live", "http", REGISTRY_LIVENESS_MISSES, REGISTRY_LIVENESS_PERIOD_SECS, REGISTRY_LIVENESS_ANSWER_SECS),
+                            "readinessProbe": probe("/health/ready", "http", REGISTRY_READINESS_MISSES, REGISTRY_READINESS_PERIOD_SECS, REGISTRY_READINESS_ANSWER_SECS),
+                            "volumeMounts": [{"name": "data", "mountPath": REGISTRY_ROOT, "readOnly": true}]
                         }
                     ],
                     "volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": claim}}]
@@ -842,8 +884,8 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
             "publishNotReadyAddresses": true,
             "selector": object_labels,
             "ports": [
-                {"name": "registry", "port": 5000, "targetPort": "registry", "nodePort": WRITER_REGISTRY_NODE_PORT},
-                {"name": "metrics", "port": 9100, "targetPort": "http"}
+                {"name": "registry", "port": 5000, "targetPort": "registry", "nodePort": WRITER_REGISTRY_NODE_PORT, "protocol": "TCP"},
+                {"name": "http", "port": 9100, "targetPort": "http", "protocol": "TCP"}
             ]
         }
     });
