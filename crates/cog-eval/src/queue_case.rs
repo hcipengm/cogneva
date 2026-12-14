@@ -455,17 +455,17 @@ fn eval_case_labels() -> serde_json::Value {
 /// 题面自己不能要更多（它值多少分与它要多少机器无关）。今晚的值与
 /// [`default_limits`] 一致；要改就是改这一处。
 // cap: fixed — 一道评测题在不可信容器里的资源上限形状：默认 2 核 / 默认 4 GiB 内存 / 默认 10 GiB 工作盘，题面不能自行扩大
-const DEFAULT_EVAL_CASE_MAX_CPU_MILLICORES: u32 = 2000;
+const EVAL_CASE_CPU_MILLICORES: u32 = 2000;
 // cap: fixed — 同上，一道评测题的默认内存上限
-const DEFAULT_EVAL_CASE_MAX_MEMORY_MB: u32 = 4096;
+const EVAL_CASE_MEMORY_MB: u32 = 4096;
 // cap: fixed — 同上，一道评测题的默认工作盘上限
-const DEFAULT_EVAL_CASE_MAX_DISK_MB: u32 = 10240;
+const EVAL_CASE_DISK_MB: u32 = 10240;
 
 pub fn default_limits() -> ResourceLimits {
     ResourceLimits {
-        max_cpu_millicores: DEFAULT_EVAL_CASE_MAX_CPU_MILLICORES,
-        max_memory_mb: DEFAULT_EVAL_CASE_MAX_MEMORY_MB,
-        max_disk_mb: DEFAULT_EVAL_CASE_MAX_DISK_MB,
+        max_cpu_millicores: EVAL_CASE_CPU_MILLICORES,
+        max_memory_mb: EVAL_CASE_MEMORY_MB,
+        max_disk_mb: EVAL_CASE_DISK_MB,
         allow_network: false,
     }
 }
