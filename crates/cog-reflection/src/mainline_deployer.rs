@@ -19356,6 +19356,59 @@ exit 0
     /// 但一次读失败也不该挡住更旧的明确绿：C 读不到、B 绿时仍滚 B；只有
     /// 读不到的那一版可挑时，这一轮不滚，而不是把它当「没验过」送上线。
     #[tokio::test]
+    /// The hosted check-runs being green is one leg. A red or unjudged
+    /// self-hosted leg means no target; both green means the hosted-green rev.
+    #[tokio::test]
+    async fn a_hosted_green_rev_builds_only_when_the_self_hosted_leg_is_green() {
+        let _env = ENV_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (bare, work, rev_a, _rev_b) = setup_repos(root).await;
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let buildah = fake_buildah(&bin_dir, "");
+        let deployed = main_image("localhost:30500", &rev_a);
+        let kubectl = fake_kubectl(&bin_dir, &deployed);
+        let head = real_git_stdout(&work, &["rev-parse", "HEAD"]).await;
+        let ci = move |path: &str| -> String {
+            if path.contains("/status ") {
+                return HTTP_404.to_string();
+            }
+            http_200(r#"{"check_runs":[{"name":"Test","conclusion":"success"}]}"#)
+        };
+        let (endpoint, _seen) = fake_ci_by_rev(ci).await;
+        let mut cfg = test_config(root, &bare, &buildah, &kubectl);
+        cfg.upstreams = vec![crate::config::UpstreamTrackConfig {
+            platform: crate::config::CodePlatform::Github,
+            repo: "owner/repo".into(),
+            api_base: Some(format!("http://{endpoint}/github")),
+        }];
+        let deployer = MainlineDeployer::new(cfg, test_workspaces(root, &bare));
+        for (name, code, want) in [
+            ("red", 1, None),
+            ("unjudged", 2, None),
+            ("green", 0, Some(head.clone())),
+        ] {
+            let stub = root.join(format!("landing-{name}.sh"));
+            std::fs::write(&stub, format!("#!/usr/bin/env bash\nexit {code}\n")).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            std::env::set_var("COGNEVA_LANDING_EVIDENCE_SCRIPT", &stub);
+            let picked = deployer
+                .newest_ci_green_revision(&head, Some(&rev_a), 12, None)
+                .await;
+            assert_eq!(
+                picked.and_then(|p| p.target),
+                want,
+                "{name}: hosted green + self-hosted {name} must {} build",
+                if want.is_some() { "allow" } else { "not" }
+            );
+        }
+    }
+
     async fn an_unreadable_ci_answer_is_not_a_fallback_target() {
         let _env = ENV_LOCK.lock().await;
         let tmp = tempfile::tempdir().unwrap();
