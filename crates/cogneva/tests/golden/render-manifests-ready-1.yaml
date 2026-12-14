@@ -2479,6 +2479,284 @@ provisioner: rancher.io/local-path
 reclaimPolicy: Retain
 volumeBindingMode: WaitForFirstConsumer
 ---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    cogneva.io/replica-policy: hpa
+  labels:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-security-gateway
+  namespace: cogneva
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: security-gateway
+      app.kubernetes.io/name: cogneva
+  strategy:
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+    type: RollingUpdate
+  template:
+    metadata:
+      annotations:
+        checksum/config: 83abb9f0097ebb837f2cef0ba3f8adb9efec8e3b921062201148460ec4278128
+      labels:
+        app.kubernetes.io/component: security-gateway
+        app.kubernetes.io/name: cogneva
+        app.kubernetes.io/version: 0.5.10
+        cogneva.io/logs: self
+    spec:
+      containers:
+      - args:
+        - security-gateway
+        command:
+        - /opt/cogneva/cogneva
+        env:
+        - name: TZ
+          value: Asia/Shanghai
+        - name: COGNEVA_LLM_UPSTREAMS
+          valueFrom:
+            secretKeyRef:
+              key: llm-upstreams
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_LLM_POOL_MIN_HEALTHY
+          valueFrom:
+            secretKeyRef:
+              key: llm-pool-min-healthy
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_SG_SEARCH_FALLBACK_UPSTREAMS
+          valueFrom:
+            secretKeyRef:
+              key: search-fallback-upstreams
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_MEMORY_API_BASE
+          value: http://cogneva:8085
+        - name: COGNEVA_GITHUB_TOKEN
+          valueFrom:
+            secretKeyRef:
+              key: github-token
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_GITHUB_APP_ID
+          valueFrom:
+            secretKeyRef:
+              key: github-app-id
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_GITHUB_APP_INSTALLATION_ID
+          valueFrom:
+            secretKeyRef:
+              key: github-app-installation-id
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_GITHUB_APP_KEY
+          valueFrom:
+            secretKeyRef:
+              key: github-app-private-key
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_GITEE_TOKEN
+          valueFrom:
+            secretKeyRef:
+              key: gitee-token
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_GATEWAY_GIT_MIRROR_ROOT
+          value: /var/lib/cogneva-git-mirror
+        - name: COGNEVA_GATEWAY_GIT_MIRROR_ENABLED
+          value: 'true'
+        - name: COGNEVA_DATA_VOLUME_MOUNTS
+          value: |
+            cogneva-git-mirror-pvc=/var/lib/cogneva-git-mirror
+        - name: COGNEVA_GATEWAY_GIT_SSH_KEY
+          value: /etc/cogneva/git-ssh/id_ed25519
+        - name: COGNEVA_GATEWAY_GIT_IDENTITY_REPO
+          value: hcipengm/cogneva
+        - name: COGNEVA_CREDENTIAL_LOOP_OWNER
+          value: 'true'
+        - name: COGNEVA_GATEWAY_NET_PROFILE
+          value: ''
+        - name: COGNEVA_GITEE_OAUTH_CLIENT_ID
+          value: 52f5294997d7a9f7046ca0bc7bf7f05da7a293a01800b5df6565be88539e2ea6
+        - name: COGNEVA_GITEE_OAUTH_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: gitee-oauth-client-secret
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_GITHUB_OAUTH_CLIENT_ID
+          value: Ov23liz35yGbAC5vO0OP
+        - name: COGNEVA_GITHUB_OAUTH_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: github-oauth-client-secret
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_GITHUB_WEBHOOK_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: github-webhook-secret
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_GITEE_WEBHOOK_TOKEN
+          valueFrom:
+            secretKeyRef:
+              key: gitee-webhook-token
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_NOTIFICATION_DINGTALK_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: notification-dingtalk-secret
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_NOTIFICATION_FEISHU_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: notification-feishu-secret
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_WEBHOOK_INTERNAL_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: webhook-internal
+              name: cogneva-secrets
+              optional: true
+        - name: APP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: app-password
+              name: cogneva-secrets
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: redis-password
+              name: cogneva-secrets
+        - name: COGNEVA_DATABASE_URL
+          value: postgres://cog_app:$(APP_PASSWORD)@postgres.cogneva.svc.cluster.local:5432/cogneva
+        - name: COGNEVA_REDIS_URL
+          value: redis://:$(REDIS_PASSWORD)@redis-0.redis.cogneva.svc.cluster.local:6379
+        - name: COGNEVA_LOKI_ENABLED
+          value: 'true'
+        - name: COGNEVA_LOKI_ENDPOINT
+          value: http://loki.monitoring.svc.cluster.local:3100
+        - name: COGNEVA_CLICKHOUSE_ENABLED
+          value: 'true'
+        - name: COGNEVA_CLICKHOUSE_BASE_URL
+          value: http://clickhouse.monitoring.svc.cluster.local:8123
+        - name: COGNEVA_CLICKHOUSE_DATABASE
+          value: cogneva
+        - name: COGNEVA_CLICKHOUSE_TABLE
+          value: llm_events
+        - name: COGNEVA_CLICKHOUSE_USERNAME
+          value: cogneva
+        - name: COGNEVA_CLICKHOUSE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-password
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_SG_EGRESS_PORT
+          value: '8080'
+        - name: COGNEVA_SG_LLM_PORT
+          value: '8081'
+        - name: COGNEVA_SG_WEBHOOK_PORT
+          value: '8082'
+        - name: COGNEVA_WEBHOOK_FORWARD_URL
+          value: http://cogneva:9091
+        - name: COGNEVA_SG_METRICS_PORT
+          value: '9090'
+        - name: COGNEVA_SG_AUDITED_LLM_PORT
+          value: '8083'
+        - name: COGNEVA_SG_AUDITED_MAX_BODY_BYTES
+          value: '8388608'
+        - name: HOST_DOCS_BODY_EGRESS_ENABLED
+          value: 'false'
+        envFrom:
+        - configMapRef:
+            name: cogneva-config
+        image: registry.example.invalid/cogneva:render-golden
+        imagePullPolicy: Always
+        livenessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/live
+            port: egress-proxy
+          periodSeconds: 20
+          timeoutSeconds: 10
+        name: security-gateway
+        ports:
+        - containerPort: 8080
+          name: egress-proxy
+          protocol: TCP
+        - containerPort: 8081
+          name: llm-proxy
+          protocol: TCP
+        - containerPort: 8082
+          name: webhook
+          protocol: TCP
+        - containerPort: 9090
+          name: metrics
+          protocol: TCP
+        - containerPort: 8083
+          name: audited-llm
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/ready
+            port: egress-proxy
+          periodSeconds: 10
+          timeoutSeconds: 10
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        startupProbe:
+          failureThreshold: 60
+          httpGet:
+            path: /health/live
+            port: egress-proxy
+          periodSeconds: 5
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /var/lib/cogneva-git-mirror
+          name: git-mirror
+        - mountPath: /etc/cogneva/git-ssh
+          name: git-ssh-key
+          readOnly: true
+      nodeSelector:
+        cogneva.site: server
+      securityContext:
+        fsGroup: 1001
+        runAsNonRoot: true
+        runAsUser: 1001
+      serviceAccountName: cogneva-security-gateway
+      volumes:
+      - name: git-mirror
+        persistentVolumeClaim:
+          claimName: cogneva-git-mirror-pvc
+      - name: git-ssh-key
+        secret:
+          defaultMode: 256
+          items:
+          - key: git-ssh-private-key
+            path: id_ed25519
+          optional: true
+          secretName: cogneva-secrets-oob
+---
 apiVersion: v1
 kind: LimitRange
 metadata:
