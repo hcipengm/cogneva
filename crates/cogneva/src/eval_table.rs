@@ -2421,7 +2421,7 @@ mod tests {
             row.scope,
             MissingScope::Column("platform-shell".to_string())
         );
-        assert_eq!(row.absence, Absence::NotWired);
+        assert_eq!(row.kind, Absence::NotWired);
 
         let wiring = Wiring {
             platform_shell: Some(Arc::new(|case: &cog_eval::EvalCase| {
