@@ -225,7 +225,8 @@ pub fn render(inputs: &super::Inputs, docs: &[Value]) -> Result<Value, RenderErr
 #[cfg(test)]
 mod tests {
     use super::super::{
-        fixture_limit_range, Inputs, LargestLimitSource, LimitRangeInputs, Profile,
+        fixture_limit_range, fixture_workload_resources, Inputs, LargestLimitSource,
+        LimitRangeInputs, Profile,
     };
     use super::*;
 
