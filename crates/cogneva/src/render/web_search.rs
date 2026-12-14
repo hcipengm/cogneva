@@ -8,7 +8,7 @@
 //! settings change rolls the pod.
 
 use super::labels;
-use super::{Inputs, PLACEMENT_LABEL, SITE_SERVER};
+use super::{Inputs, Profile, PLACEMENT_LABEL, SITE_SERVER};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -26,8 +26,7 @@ const SETTINGS_PATH: &str = "/etc/searxng/settings.yml";
 const CACHE_PATH: &str = "/var/cache/searxng";
 
 const SEARXNG_RESOURCES: &str = r#"
-requests: { cpu: 100m, memory: 256Mi }
-limits: { cpu: 1000m, memory: 1Gi }
+requests: { cpu: 10m, memory: 80Mi }
 "#;
 
 /// The engine table and server settings. The comment block is part of the
@@ -121,7 +120,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
         },
         "data": {"settings.yml": SETTINGS}
     });
-    let deployment = json!({
+    let mut deployment = json!({
         "apiVersion": "apps/v1",
         "kind": "Deployment",
         "metadata": {
@@ -173,6 +172,12 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             }
         }
     });
+    if inputs.profile != Profile::Multi {
+        deployment["spec"]["template"]["spec"]
+            .as_object_mut()
+            .expect("pod spec is an object")
+            .remove("nodeSelector");
+    }
     let service = json!({
         "apiVersion": "v1",
         "kind": "Service",
@@ -240,7 +245,8 @@ mod tests {
         assert_eq!(container["startupProbe"]["httpGet"]["path"], "/healthz");
         assert_eq!(container["livenessProbe"]["periodSeconds"], 20);
         assert_eq!(container["readinessProbe"]["periodSeconds"], 10);
-        assert_eq!(container["resources"]["limits"]["memory"], "1Gi");
+        assert_eq!(container["resources"]["requests"]["memory"], "80Mi");
+        assert!(container["resources"].get("limits").is_none());
 
         let service = &docs[2];
         assert_eq!(service["metadata"]["name"], "searxng");

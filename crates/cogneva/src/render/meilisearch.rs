@@ -8,7 +8,7 @@
 use super::labels;
 use serde_json::{json, Value};
 
-use super::{stateful, Inputs, PLACEMENT_LABEL, SITE_SERVER};
+use super::{stateful, Inputs, Profile, PLACEMENT_LABEL, SITE_SERVER};
 
 /// The pinned upstream image. A version bump is a code change with a test.
 const MEILISEARCH_IMAGE: &str = "getmeili/meilisearch:v1.10.3";
@@ -17,15 +17,10 @@ const MEILISEARCH_IMAGE: &str = "getmeili/meilisearch:v1.10.3";
 // both derive the address from it.
 const MEILISEARCH_PORT: u16 = 7700;
 
-// cap: bound — the request floor; the workload-resources loop moves it to the
-// measured p95 and never below this seed.
-const MEILISEARCH_CPU_REQUEST: &str = "100m";
-// cap: bound — the memory request floor; see the CPU request.
-const MEILISEARCH_MEMORY_REQUEST: &str = "256Mi";
-// cap: bound — the limit floor; the loop raises it from the measured peak.
-const MEILISEARCH_CPU_LIMIT: &str = "1000m";
-// cap: bound — the memory limit floor; see the CPU limit.
-const MEILISEARCH_MEMORY_LIMIT: &str = "2Gi";
+// cap: fixed — the chart's declared seed request (no limit is declared; the
+// admission default and the workload-resources loop own the ceiling).
+const MEILISEARCH_CPU_REQUEST: &str = "10m";
+const MEILISEARCH_MEMORY_REQUEST: &str = "16Mi";
 
 /// Credentials are referenced, never carried.
 const SECRET_NAME: &str = cog_core::topology::SECRET_INTERNAL;
@@ -49,7 +44,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             "accessModes": ["ReadWriteOnce"],
         },
     });
-    let deployment = json!({
+    let mut deployment = json!({
         "apiVersion": "apps/v1",
         "kind": "Deployment",
         "metadata": {
@@ -90,10 +85,6 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
                                 "cpu": MEILISEARCH_CPU_REQUEST,
                                 "memory": MEILISEARCH_MEMORY_REQUEST,
                             },
-                            "limits": {
-                                "cpu": MEILISEARCH_CPU_LIMIT,
-                                "memory": MEILISEARCH_MEMORY_LIMIT,
-                            },
                         },
                         "volumeMounts": [{"name": "data", "mountPath": "/meili_data"}],
                     }],
@@ -104,6 +95,12 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             },
         },
     });
+    if inputs.profile != Profile::Multi {
+        deployment["spec"]["template"]["spec"]
+            .as_object_mut()
+            .expect("pod spec is an object")
+            .remove("nodeSelector");
+    }
     let service = json!({
         "apiVersion": "v1",
         "kind": "Service",
