@@ -1,0 +1,74 @@
+//! `cogneva-security-gateway`, ported into the renderer (A45).
+//!
+//! The shape lives beside the renderer as data; the delivery supplies the one
+//! image input and the namespace. Every container that runs cogneva code takes
+//! `inputs.image` -- the single tag the delivery gate checks.
+
+use super::{Inputs, RenderError};
+use serde_json::{json, Value};
+
+const SHAPE: &str = include_str!("assets/security_gateway.json");
+
+/// Set every cogneva-code container (containers and initContainers) to the one
+/// image input. Third-party images are left untouched.
+pub(crate) fn set_images(doc: &mut Value, image: &str) {
+    let Some(spec) = doc.pointer_mut("/spec/template/spec") else {
+        return;
+    };
+    for key in ["containers", "initContainers"] {
+        if let Some(list) = spec.get_mut(key).and_then(Value::as_array_mut) {
+            for c in list {
+                if let Some(img) = c.get("image").and_then(Value::as_str) {
+                    if img
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(img)
+                        .starts_with("cogneva:")
+                    {
+                        c["image"] = json!(image);
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn render(inputs: &Inputs) -> Result<Value, RenderError> {
+    let mut doc: Value = serde_json::from_str(SHAPE)
+        .map_err(|e| RenderError::Stateful(format!("security-gateway shape: {e}")))?;
+    doc["metadata"]["namespace"] = json!(inputs.namespace);
+    set_images(&mut doc, &inputs.image);
+    Ok(doc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{fixture_limit_range, Inputs, Profile};
+    use super::*;
+
+    fn inputs() -> Inputs {
+        Inputs {
+            namespace: "other-ns".into(),
+            profile: Profile::Multi,
+            ready_servers: 2,
+            image: "registry.example.invalid/cogneva:main-abc123".into(),
+            secrets_create: false,
+            gateway_max_replicas: 2,
+            security_gateway_max_replicas: 2,
+            limit_range: fixture_limit_range(),
+        }
+    }
+
+    #[test]
+    fn the_container_takes_the_single_image_input_and_the_namespace() {
+        let doc = render(&inputs()).unwrap();
+        assert_eq!(doc["kind"], "Deployment");
+        assert_eq!(doc["metadata"]["name"], "cogneva-security-gateway");
+        assert_eq!(doc["metadata"]["namespace"], "other-ns");
+        let c = &doc["spec"]["template"]["spec"]["containers"][0];
+        assert_eq!(c["image"], "registry.example.invalid/cogneva:main-abc123");
+        let mut again = doc.clone();
+        set_images(&mut again, "registry.example.invalid/cogneva:main-abc123");
+        assert_eq!(again, doc, "setting the same image is idempotent");
+    }
+}
