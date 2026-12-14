@@ -14,8 +14,6 @@
 #   check-single-cogneva-image.sh --image REPO:TAG --live
 # Exit: 0 one tag / 1 two or more (each named) / 3 unreadable input / 4 not judged (live cluster unreachable)
 set -uo pipefail
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="$(cd "${here}/../.." && pwd)"
 image=""; rendered=""; live=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
