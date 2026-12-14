@@ -61,11 +61,11 @@ fn format_cpu(milli: u64) -> String {
 }
 
 fn format_memory(bytes: u64) -> String {
-    // cap: fixed — Kubernetes quantity 的二进制容量单位（Gi，协议约定）
-    // keep: 删掉后 memory 量的单位换算丢失，max/格式化失真；由 k8s quantity 约定与 golden 兜住
+    // cap: fixed — binary unit definition (GiB prefix), not a dial.
+    // keep: 删掉后 Gi 的换算没有单一来源；由「Gi/Mi 是二进制单位定义」兜住
     const GI: u64 = 1 << 30;
-    // cap: fixed — Kubernetes quantity 的二进制容量单位（Mi，协议约定）
-    // keep: 删掉后 memory 量的单位换算丢失；由 k8s quantity 约定与 golden 兜住
+    // cap: fixed — binary unit definition (MiB prefix), not a dial.
+    // keep: 删掉后 Mi 的换算没有单一来源；由「Gi/Mi 是二进制单位定义」兜住
     const MI: u64 = 1 << 20;
     if bytes >= GI && bytes % GI == 0 {
         format!("{}Gi", bytes / GI)
