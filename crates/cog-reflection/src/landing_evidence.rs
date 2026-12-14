@@ -7,11 +7,11 @@
 //! reading as green — the same rule the script itself follows (exit 2 is not a
 //! pass).
 //!
-//! The reading is taken by `scripts/hooks/verify-landing-evidence.sh <rev>`:
-//! exit 0 = both legs green, 1 = a cell is red, 2/4/other = unjudged (the rev
-//! either has no CI run, the cluster was unreachable, or the evidence could not
-//! be read). Every non-zero answer carries the rev it was asked about, so a
-//! verdict can never be reused for a different head.
+//! The reading is taken by the same combined delivery gate the delivery path
+//! runs — `check-a45-delivery.sh --rev <rev> --evidence-only` — and this module
+//! only reads its exit code: 0 = green, 1 = red, 2/other = unjudged (hold).
+//! There is one script, one parser (the evidence script it calls), and one
+//! answer; this module does not re-combine verdicts of its own.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -42,7 +42,7 @@ pub async fn read(script: &Path, rev: &str) -> LandingEvidence {
     }
     let run = tokio::process::Command::new("bash")
         .arg(script)
-        .arg(rev)
+        .args(["--rev", rev, "--evidence-only"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -58,20 +58,6 @@ pub async fn read(script: &Path, rev: &str) -> LandingEvidence {
     }
 }
 
-/// Combine the hosted-CI verdict with the self-hosted reading.
-///
-/// `Some(true)` only when both legs are green; `Some(false)` when the hosted leg
-/// is green and the self-hosted leg is red; `None` for everything else (no
-/// hosted verdict yet, or the self-hosted leg was not judged) — the caller holds
-/// the delivery rather than reading an absent verdict as a pass.
-pub fn admits(hosted_green: Option<bool>, self_hosted: &LandingEvidence) -> Option<bool> {
-    match (hosted_green, self_hosted) {
-        (Some(true), LandingEvidence::Green) => Some(true),
-        (Some(true), LandingEvidence::Red) => Some(false),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,16 +70,27 @@ mod tests {
         path
     }
 
-    /// A CI-green rev with a red self-hosted cell is not deliverable, and an
-    /// unjudged self-hosted leg holds instead of passing. The two cases are the
-    /// whole point of the second leg.
-    #[test]
-    fn a_delivery_needs_both_legs_and_an_absent_verdict_holds() {
-        assert_eq!(admits(Some(true), &LandingEvidence::Green), Some(true));
-        assert_eq!(admits(Some(true), &LandingEvidence::Red), Some(false));
-        assert_eq!(admits(Some(true), &LandingEvidence::Unjudged), None);
-        assert_eq!(admits(None, &LandingEvidence::Green), None);
-        assert_eq!(admits(Some(false), &LandingEvidence::Green), None);
+    /// The module asks the combined gate in evidence-only mode for this exact
+    /// rev: the rev is the identity of the answer, and only exit 0 is green.
+    #[tokio::test]
+    async fn it_asks_the_combined_gate_the_evidence_only_question_for_the_rev() {
+        let dir = tempfile::tempdir().unwrap();
+        let args_file = dir.path().join("args");
+        let script = stub(
+            dir.path(),
+            "gate",
+            &format!(
+                "#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '{}'\nexit 0\n",
+                args_file.display()
+            ),
+        );
+        let rev = "a".repeat(40);
+        assert_eq!(read(&script, &rev).await, LandingEvidence::Green);
+        let seen = std::fs::read_to_string(&args_file).unwrap();
+        assert_eq!(
+            seen.trim().lines().collect::<Vec<_>>(),
+            ["--rev", rev.as_str(), "--evidence-only"]
+        );
     }
 
     #[tokio::test]

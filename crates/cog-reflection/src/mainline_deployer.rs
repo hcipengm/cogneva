@@ -3454,7 +3454,7 @@ fn apply_verb_args(namespace: &str, server_side: bool) -> Vec<String> {
 fn landing_evidence_script() -> std::path::PathBuf {
     std::env::var("COGNEVA_LANDING_EVIDENCE_SCRIPT")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from("scripts/hooks/verify-landing-evidence.sh"))
+        .unwrap_or_else(|_| std::path::PathBuf::from("deploy/scripts/check-a45-delivery.sh"))
 }
 
 impl MainlineDeployer {
@@ -4080,8 +4080,8 @@ impl MainlineDeployer {
                 Some(true) => {
                     let evidence =
                         crate::landing_evidence::read(&self.landing_evidence_script, rev).await;
-                    match crate::landing_evidence::admits(Some(true), &evidence) {
-                        Some(true) => {
+                    match evidence {
+                        crate::landing_evidence::LandingEvidence::Green => {
                             return Some(CiPick {
                                 target: Some(rev.to_string()),
                                 waived,
@@ -4090,12 +4090,12 @@ impl MainlineDeployer {
                                 head_waived_reasons,
                             })
                         }
-                        Some(false) => {
+                        crate::landing_evidence::LandingEvidence::Red => {
                             if newest_red.is_none() {
                                 newest_red = Some(rev.to_string());
                             }
                         }
-                        None => {
+                        crate::landing_evidence::LandingEvidence::Unjudged => {
                             if rev == tip {
                                 head_verdict = None;
                             }
