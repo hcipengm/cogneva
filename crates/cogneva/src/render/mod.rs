@@ -255,8 +255,6 @@ pub struct ContainerResources {
     pub limits_memory: String,
 }
 
-/// The closed set the renderer may read.
-#[derive(Debug, Clone)]
 /// Topology and disk readings the delivery takes from the cluster (not from the
 /// rendered set): total nodes for per-node DaemonSets, and the cluster's
 /// allocatable disk for the storage quota.
@@ -266,6 +264,8 @@ pub struct TopologyReadings {
     pub cluster_disk_capacity_bytes: u64,
 }
 
+/// The closed set the renderer may read.
+#[derive(Debug, Clone)]
 pub struct Inputs {
     pub namespace: String,
     pub profile: Profile,
