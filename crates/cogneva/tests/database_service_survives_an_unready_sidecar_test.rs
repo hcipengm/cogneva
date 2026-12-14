@@ -89,6 +89,7 @@ fn multi_render() -> Vec<serde_json::Value> {
             }
             m
         },
+        topology: Default::default(),
     };
     cogneva::render::render(&inputs).expect("the multi profile renders")
 }
