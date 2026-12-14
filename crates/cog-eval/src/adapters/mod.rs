@@ -11,6 +11,7 @@ pub mod agentbench_loader;
 pub mod gaia_runner;
 pub mod hle;
 pub mod humaneval_loader;
+pub mod platform_shell;
 pub mod swe_pro;
 pub mod swebench_runner;
 pub mod toolathlon;
