@@ -3160,6 +3160,9 @@ struct MainlineState {
 
 pub struct MainlineDeployer {
     cfg: MainlineDeployerConfig,
+    /// 自托管那一腿的证据脚本。放在实例上而不是每次读进程 env：测试夹具会并发
+    /// 构造部署器，进程级 env 会让一个测试的红/未判桩被另一个测试的绿桩覆盖。
+    landing_evidence_script: std::path::PathBuf,
     /// 部署器独占一棵稳定路径的工作树。与进化任务的工作树互不干涉：这里是
     /// 唯一能自由 `reset --hard` 的检出，任何第三方检出停在哪里都不影响它。
     workspaces: std::sync::Arc<crate::workspace::WorkspaceManager>,
@@ -3461,6 +3464,7 @@ impl MainlineDeployer {
     ) -> Self {
         Self {
             cfg,
+            landing_evidence_script: landing_evidence_script(),
             workspaces,
             upstream_note: std::sync::Mutex::new("pending".to_string()),
             metrics: None,
@@ -4074,8 +4078,8 @@ impl MainlineDeployer {
                 // 往回找两腿都绿的版本。`ci.yml` 按 lane 跳过 self-hosted，所以只问
                 // check-runs 的判词里这一格永远是空的。
                 Some(true) => {
-                    let script = landing_evidence_script();
-                    let evidence = crate::landing_evidence::read(&script, rev).await;
+                    let evidence =
+                        crate::landing_evidence::read(&self.landing_evidence_script, rev).await;
                     match crate::landing_evidence::admits(Some(true), &evidence) {
                         Some(true) => {
                             return Some(CiPick {
@@ -19384,7 +19388,7 @@ exit 0
             repo: "owner/repo".into(),
             api_base: Some(format!("http://{endpoint}/github")),
         }];
-        let deployer = MainlineDeployer::new(cfg, test_workspaces(root, &bare));
+        let mut deployer = MainlineDeployer::new(cfg, test_workspaces(root, &bare));
         for (name, code, want) in [
             ("red", 1, None),
             ("unjudged", 2, None),
@@ -19397,7 +19401,7 @@ exit 0
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
-            std::env::set_var("COGNEVA_LANDING_EVIDENCE_SCRIPT", &stub);
+            deployer.landing_evidence_script = stub.clone();
             let picked = deployer
                 .newest_ci_green_revision(&rev_c, Some(&rev_a), 12, None)
                 .await;
