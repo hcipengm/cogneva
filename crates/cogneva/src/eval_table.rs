@@ -2403,6 +2403,41 @@ pub async fn run_from_args() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
+    /// A39：`platform-shell` 是注册列；没有平台执行器时记 `NotWired` 并带原因，有工厂时能建出来。
+    #[test]
+    fn the_platform_shell_column_is_registered_and_reports_its_executor() {
+        let missing = missing_dependencies(
+            ToolArm::Platform,
+            &["platform-shell"],
+            &[],
+            &[],
+            &Wiring::default(),
+        );
+        let row = missing
+            .iter()
+            .find(|m| m.subject == "platform-shell")
+            .expect("without an executor the column is declared missing");
+        assert_eq!(
+            row.scope,
+            MissingScope::Column("platform-shell".to_string())
+        );
+        assert_eq!(row.absence, Absence::NotWired);
+
+        let wiring = Wiring {
+            platform_shell: Some(Arc::new(|case: &cog_eval::EvalCase| {
+                Arc::new(cog_eval::scaffold::NoEnv) as Arc<dyn cog_eval::scaffold::CaseEnv>
+            })),
+            ..Default::default()
+        };
+        let missing =
+            missing_dependencies(ToolArm::Platform, &["platform-shell"], &[], &[], &wiring);
+        assert!(!missing.iter().any(|m| m.subject == "platform-shell"));
+        let bench = build_benchmark("platform-shell", None, &wiring, ToolArm::Platform)
+            .expect("wired column builds");
+        assert_eq!(bench.name, "platform-shell");
+        assert_eq!(bench.metric, "resolved@1");
+    }
+
     use super::*;
     // 逐格读数要能在夹具里摆出来，才有东西可测 `## per seed` 那一段。
     use cog_eval::{Cell, SeedScore};
