@@ -242,6 +242,7 @@ pub struct LimitRangeInputs {
     pub largest_cpu_milli: Option<u64>,
     pub largest_memory_bytes: Option<u64>,
     pub largest_source: LargestLimitSource,
+    topology: Default::default(),
 }
 
 /// One workload's live declaration reading: the requests/limits the renderer
@@ -256,6 +257,15 @@ pub struct ContainerResources {
 
 /// The closed set the renderer may read.
 #[derive(Debug, Clone)]
+/// Topology and disk readings the delivery takes from the cluster (not from the
+/// rendered set): total nodes for per-node DaemonSets, and the cluster's
+/// allocatable disk for the storage quota.
+#[derive(Debug, Clone, Default)]
+pub struct TopologyReadings {
+    pub total_nodes: usize,
+    pub cluster_disk_capacity_bytes: u64,
+}
+
 pub struct Inputs {
     pub namespace: String,
     pub profile: Profile,
@@ -277,6 +287,8 @@ pub struct Inputs {
     /// Per-workload live declaration readings; the renderer writes these into
     /// the containers (no frozen resources in the embedded shapes).
     pub workload_resources: std::collections::BTreeMap<String, ContainerResources>,
+    /// Cluster readings: node count and allocatable disk.
+    pub topology: TopologyReadings,
 }
 
 /// Stateful members: one per ready server up to the HA target. A single-node
@@ -856,6 +868,7 @@ pub(crate) fn fixture_limit_range() -> LimitRangeInputs {
         largest_cpu_milli: None,
         largest_memory_bytes: None,
         largest_source: LargestLimitSource::Unmeasured,
+        topology: Default::default(),
     }
 }
 
@@ -874,6 +887,7 @@ pub(crate) mod test_fixtures {
             security_gateway_max_replicas: 2,
             limit_range: fixture_limit_range(),
             workload_resources: fixture_workload_resources(),
+            topology: Default::default(),
         }
     }
 
@@ -888,6 +902,7 @@ pub(crate) mod test_fixtures {
             security_gateway_max_replicas: 2,
             limit_range: fixture_limit_range(),
             workload_resources: fixture_workload_resources(),
+            topology: Default::default(),
         }
     }
 }
@@ -908,6 +923,7 @@ mod tests {
             security_gateway_max_replicas: 2,
             limit_range: crate::render::fixture_limit_range(),
             workload_resources: crate::render::fixture_workload_resources(),
+            topology: Default::default(),
         }
     }
 

@@ -46,6 +46,7 @@ mod tests {
             security_gateway_max_replicas: 2,
             limit_range: fixture_limit_range(),
             workload_resources: fixture_workload_resources(),
+            topology: Default::default(),
         }
     }
 
