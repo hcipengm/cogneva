@@ -96,6 +96,9 @@ fn limit_range_from_env() -> Result<LimitRangeInputs, String> {
         request_memory: text_optional("COGNEVA_DEFAULT_REQUEST_MEMORY"),
         min_cpu: text_required("COGNEVA_MIN_CPU")?,
         min_memory: text_required("COGNEVA_MIN_MEMORY")?,
+        pvc_default_storage: text_required("COGNEVA_PVC_DEFAULT_STORAGE")?,
+        pvc_max_storage: text_required("COGNEVA_PVC_MAX_STORAGE")?,
+        pvc_min_storage: text_required("COGNEVA_PVC_MIN_STORAGE")?,
         largest_cpu_milli,
         largest_memory_bytes,
         largest_source,
@@ -236,6 +239,9 @@ mod tests {
         std::env::set_var("COGNEVA_DEFAULT_MEMORY", "2669Mi");
         std::env::set_var("COGNEVA_MIN_CPU", "10m");
         std::env::set_var("COGNEVA_MIN_MEMORY", "16Mi");
+        std::env::set_var("COGNEVA_PVC_DEFAULT_STORAGE", "1Gi");
+        std::env::set_var("COGNEVA_PVC_MAX_STORAGE", "935Gi");
+        std::env::set_var("COGNEVA_PVC_MIN_STORAGE", "1Gi");
         std::env::set_var("COGNEVA_LARGEST_LIMIT_CPU_MILLI", "8000");
         std::env::set_var("COGNEVA_LARGEST_LIMIT_MEMORY_BYTES", "17179869184");
         std::env::set_var("COGNEVA_LARGEST_LIMIT_SOURCE", "live");
@@ -249,6 +255,9 @@ mod tests {
             "COGNEVA_DEFAULT_MEMORY",
             "COGNEVA_MIN_CPU",
             "COGNEVA_MIN_MEMORY",
+            "COGNEVA_PVC_DEFAULT_STORAGE",
+            "COGNEVA_PVC_MAX_STORAGE",
+            "COGNEVA_PVC_MIN_STORAGE",
             "COGNEVA_LARGEST_LIMIT_CPU_MILLI",
             "COGNEVA_LARGEST_LIMIT_MEMORY_BYTES",
             "COGNEVA_LARGEST_LIMIT_SOURCE",
