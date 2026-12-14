@@ -13,7 +13,8 @@ pub struct RedisBackend {
 impl RedisBackend {
     /// Create a new backend from a Redis URL (e.g. `redis://127.0.0.1:6379`).
     pub async fn new(redis_url: &str) -> SFResult<Self> {
-        let client = redis::Client::open(redis_url).map_err(|e| SFError::Adapter {
+        let endpoint = crate::redis::endpoint::Endpoint::from_env(redis_url);
+        let client = endpoint.client().await.map_err(|e| SFError::Adapter {
             provider: "redis".into(),
             message: format!("open client failed: {}", e),
         })?;

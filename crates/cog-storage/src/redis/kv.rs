@@ -93,7 +93,7 @@ impl RedisKeyValueStore {
         // The parse is a configuration check at construction; the channel
         // itself re-resolves its client per attempt so a sentinel failover
         // moves this store with the master.
-        redis::Client::open(redis_url).map_err(err)?;
+        crate::redis::endpoint::Endpoint::validate(redis_url).map_err(err)?;
         Ok(Self {
             connection: Connection::OnDemand(Arc::new(
                 crate::redis::Reconnecting::from_url_with_budget(redis_url, budget),

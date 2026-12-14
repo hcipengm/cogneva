@@ -835,7 +835,10 @@ impl cog_core::SystemPlugin for StoragePlugin {
         info!("StoragePlugin vector backend published");
 
         // ── Redis client ──
-        let redis_client = redis::Client::open(redis_url.clone())
+        let redis_endpoint = crate::redis::endpoint::Endpoint::from_env(&redis_url);
+        let redis_client = redis_endpoint
+            .client()
+            .await
             .map_err(|e| cog_core::SFError::Config(format!("Redis client open failed: {}", e)))?;
         let redis_conn = crate::redis::connect(&redis_client)
             .await

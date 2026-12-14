@@ -468,8 +468,11 @@ impl RedisWalBackend {
     }
 
     pub async fn new(redis_url: &str) -> Result<Self, WalError> {
-        let client =
-            redis::Client::open(redis_url).map_err(|e| WalError::Backend(e.to_string()))?;
+        let endpoint = crate::redis::endpoint::Endpoint::from_env(redis_url);
+        let client = endpoint
+            .client()
+            .await
+            .map_err(|e| WalError::Backend(e.to_string()))?;
         let conn = crate::redis::connect(&client)
             .await
             .map_err(|e| WalError::Backend(e.to_string()))?;
