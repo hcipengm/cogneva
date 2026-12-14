@@ -242,7 +242,11 @@ mod tests {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
-            self.seen.lock().unwrap().push(format!("{name}:{command}"));
+            self.seen
+                .calls
+                .lock()
+                .unwrap()
+                .push(format!("{name}:{command}"));
             Ok(serde_json::json!({
                 "stdout": "ok",
                 "stderr": "",
@@ -334,7 +338,7 @@ mod tests {
             .unwrap();
         assert!(!verdict.resolved, "{verdict:?}");
         assert!(verdict.detail.contains("exited 1"), "{}", verdict.detail);
-        let calls = seen.lock().unwrap().clone();
+        let calls = seen.calls.lock().unwrap().clone();
         assert!(calls.contains(&format!("{SWE_PRO_TOOL_BASH}:test -f a.txt")));
     }
 
