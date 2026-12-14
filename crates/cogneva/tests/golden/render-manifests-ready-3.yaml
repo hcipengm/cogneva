@@ -4427,6 +4427,150 @@ spec:
   - Ingress
 ---
 apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/component: backup
+    app.kubernetes.io/name: cogneva
+  name: cogneva-backup-pvc
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/component: evolution
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-evolution-pvc
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+  storageClassName: local-path
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/component: evolution-source
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-evolution-source-pvc
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+  storageClassName: local-path
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/component: evolution-data
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-evolution-data-pvc
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/component: gateway-data
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: app-data-new
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 24Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  labels:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-git-mirror-pvc
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/component: evolution
+    app.kubernetes.io/name: cogneva
+  name: cogneva-git-remote-pvc
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: cogneva-local-retain
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/component: gateway-git-remote
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: app-git-remote-new
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: local-path
+---
+apiVersion: v1
 kind: LimitRange
 metadata:
   annotations:
