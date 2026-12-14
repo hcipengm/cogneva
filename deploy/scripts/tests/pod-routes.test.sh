@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# lane: static
+# deps: fake-kubectl
 # The route publisher runs on a host, not against the chart. This gate feeds it
 # a fake node list and a fake route table and judges the commands it issues.
 #
