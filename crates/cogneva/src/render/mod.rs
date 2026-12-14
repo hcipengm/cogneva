@@ -873,7 +873,6 @@ pub(crate) fn fixture_limit_range() -> LimitRangeInputs {
         largest_cpu_milli: None,
         largest_memory_bytes: None,
         largest_source: LargestLimitSource::Unmeasured,
-        topology: Default::default(),
     }
 }
 
