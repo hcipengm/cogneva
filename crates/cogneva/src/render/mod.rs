@@ -242,7 +242,6 @@ pub struct LimitRangeInputs {
     pub largest_cpu_milli: Option<u64>,
     pub largest_memory_bytes: Option<u64>,
     pub largest_source: LargestLimitSource,
-    topology: Default::default(),
 }
 
 /// One workload's live declaration reading: the requests/limits the renderer
