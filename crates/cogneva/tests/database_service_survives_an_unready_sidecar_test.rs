@@ -68,6 +68,7 @@ fn multi_render() -> Vec<serde_json::Value> {
             largest_cpu_milli: None,
             largest_memory_bytes: None,
             largest_source: cogneva::render::LargestLimitSource::Unmeasured,
+            topology: Default::default(),
         },
         workload_resources: {
             let mut m = std::collections::BTreeMap::new();

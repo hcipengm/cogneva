@@ -23,6 +23,7 @@
 use crate::render::export::{render_export, ExportFormat};
 use crate::render::{
     ContainerResources, Inputs, LargestLimitSource, LimitRangeInputs, Profile, RenderError,
+    TopologyReadings,
 };
 use std::io::Write;
 
@@ -158,6 +159,13 @@ fn inputs_from_env() -> Result<Inputs, String> {
             as u32,
         limit_range: limit_range_from_env()?,
         workload_resources: workload_resources_from_env()?,
+        topology: TopologyReadings {
+            total_nodes: number_from_env("COGNEVA_TOTAL_NODES", 0)?,
+            cluster_disk_capacity_bytes: std::env::var("COGNEVA_CLUSTER_DISK_CAPACITY_BYTES")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(0),
+        },
     })
 }
 

@@ -144,6 +144,7 @@ mod tests {
             security_gateway_max_replicas: 1,
             limit_range: crate::render::fixture_limit_range(),
             workload_resources: crate::render::fixture_workload_resources(),
+            topology: Default::default(),
         }
     }
 
