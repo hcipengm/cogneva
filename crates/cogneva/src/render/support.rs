@@ -142,6 +142,7 @@ mod tests {
             secrets_create: false,
             gateway_max_replicas: 1,
             security_gateway_max_replicas: 1,
+            limit_range: crate::render::fixture_limit_range(),
         }
     }
 

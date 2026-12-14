@@ -55,6 +55,17 @@ fn multi_render() -> Vec<serde_json::Value> {
         secrets_create: false,
         gateway_max_replicas: 1,
         security_gateway_max_replicas: 1,
+        limit_range: cogneva::render::LimitRangeInputs {
+            default_cpu: "1437m".into(),
+            default_memory: "2669Mi".into(),
+            request_cpu: String::new(),
+            request_memory: String::new(),
+            min_cpu: "10m".into(),
+            min_memory: "16Mi".into(),
+            largest_cpu_milli: None,
+            largest_memory_bytes: None,
+            largest_source: cogneva::render::LargestLimitSource::Unmeasured,
+        },
     };
     cogneva::render::render(&inputs).expect("the multi profile renders")
 }

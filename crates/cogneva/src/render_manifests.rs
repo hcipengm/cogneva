@@ -21,7 +21,7 @@
 //! 对象让 apply 去做它没打算做的拓扑变更。
 
 use crate::render::export::{render_export, ExportFormat};
-use crate::render::{Inputs, Profile, RenderError};
+use crate::render::{Inputs, LargestLimitSource, LimitRangeInputs, Profile, RenderError};
 use std::io::Write;
 
 fn profile_from_env() -> Result<Profile, String> {
@@ -46,6 +46,62 @@ fn number_from_env(name: &str, default: usize) -> Result<usize, String> {
     }
 }
 
+fn text_required(name: &str) -> Result<String, String> {
+    match std::env::var(name) {
+        Ok(raw) if !raw.trim().is_empty() => Ok(raw.trim().to_string()),
+        _ => Err(format!(
+            "{name} 缺席：准入层的默认/最小格是容量律读数与约定值，渲染器不落一个猜的数"
+        )),
+    }
+}
+
+fn text_optional(name: &str) -> String {
+    std::env::var(name)
+        .map(|v| v.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn option_u64_from_env(name: &str) -> Result<Option<u64>, String> {
+    match std::env::var(name) {
+        Ok(raw) if !raw.trim().is_empty() => raw
+            .trim()
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|_| format!("{name}={raw} 不是非负整数")),
+        _ => Ok(None),
+    }
+}
+
+fn limit_range_from_env() -> Result<LimitRangeInputs, String> {
+    let source_raw = text_optional("COGNEVA_LARGEST_LIMIT_SOURCE");
+    let largest_source = LargestLimitSource::parse(&source_raw).ok_or_else(|| {
+        format!("COGNEVA_LARGEST_LIMIT_SOURCE={source_raw} 不认识（published | live | unmeasured）")
+    })?;
+    let largest_cpu_milli = option_u64_from_env("COGNEVA_LARGEST_LIMIT_CPU_MILLI")?;
+    let largest_memory_bytes = option_u64_from_env("COGNEVA_LARGEST_LIMIT_MEMORY_BYTES")?;
+    let measured = matches!(
+        largest_source,
+        LargestLimitSource::Published | LargestLimitSource::Live
+    );
+    if measured && (largest_cpu_milli.is_none() || largest_memory_bytes.is_none()) {
+        return Err("COGNEVA_LARGEST_LIMIT_SOURCE 说已量到，但 COGNEVA_LARGEST_LIMIT_CPU_MILLI/MEMORY_BYTES 缺一：量不到与量到 0 是两件事".into());
+    }
+    if !measured && (largest_cpu_milli.is_some() || largest_memory_bytes.is_some()) {
+        return Err("给了 largest-limit 读数数值，但 COGNEVA_LARGEST_LIMIT_SOURCE 不是 published/live——来源必须写清".into());
+    }
+    Ok(LimitRangeInputs {
+        default_cpu: text_required("COGNEVA_DEFAULT_CPU")?,
+        default_memory: text_required("COGNEVA_DEFAULT_MEMORY")?,
+        request_cpu: text_optional("COGNEVA_DEFAULT_REQUEST_CPU"),
+        request_memory: text_optional("COGNEVA_DEFAULT_REQUEST_MEMORY"),
+        min_cpu: text_required("COGNEVA_MIN_CPU")?,
+        min_memory: text_required("COGNEVA_MIN_MEMORY")?,
+        largest_cpu_milli,
+        largest_memory_bytes,
+        largest_source,
+    })
+}
+
 fn inputs_from_env() -> Result<Inputs, String> {
     let image = std::env::var("COGNEVA_IMAGE")
         .map_err(|_| "COGNEVA_IMAGE 缺席：交付的镜像引用是读数，不能由渲染器猜".to_string())?;
@@ -61,6 +117,7 @@ fn inputs_from_env() -> Result<Inputs, String> {
         gateway_max_replicas: number_from_env("COGNEVA_GATEWAY_MAX_REPLICAS", 1)? as u32,
         security_gateway_max_replicas: number_from_env("COGNEVA_SECURITY_GATEWAY_MAX_REPLICAS", 1)?
             as u32,
+        limit_range: limit_range_from_env()?,
     })
 }
 
@@ -175,11 +232,29 @@ mod tests {
         std::env::set_var("COGNEVA_PROFILE", "multi");
         std::env::set_var("COGNEVA_READY_SERVERS", "3");
         std::env::set_var("COGNEVA_IMAGE", "localhost:30500/cogneva:rev-under-test");
+        std::env::set_var("COGNEVA_DEFAULT_CPU", "1437m");
+        std::env::set_var("COGNEVA_DEFAULT_MEMORY", "2669Mi");
+        std::env::set_var("COGNEVA_MIN_CPU", "10m");
+        std::env::set_var("COGNEVA_MIN_MEMORY", "16Mi");
+        std::env::set_var("COGNEVA_LARGEST_LIMIT_CPU_MILLI", "8000");
+        std::env::set_var("COGNEVA_LARGEST_LIMIT_MEMORY_BYTES", "17179869184");
+        std::env::set_var("COGNEVA_LARGEST_LIMIT_SOURCE", "live");
         let mut out = Vec::new();
         let result = run_with(&mut out).await;
         std::env::remove_var("COGNEVA_PROFILE");
         std::env::remove_var("COGNEVA_READY_SERVERS");
         std::env::remove_var("COGNEVA_IMAGE");
+        for name in [
+            "COGNEVA_DEFAULT_CPU",
+            "COGNEVA_DEFAULT_MEMORY",
+            "COGNEVA_MIN_CPU",
+            "COGNEVA_MIN_MEMORY",
+            "COGNEVA_LARGEST_LIMIT_CPU_MILLI",
+            "COGNEVA_LARGEST_LIMIT_MEMORY_BYTES",
+            "COGNEVA_LARGEST_LIMIT_SOURCE",
+        ] {
+            std::env::remove_var(name);
+        }
         result.expect("render");
 
         let text = String::from_utf8(out).expect("utf-8 stream");

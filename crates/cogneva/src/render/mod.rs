@@ -58,6 +58,7 @@ pub mod agents;
 pub mod crawl4ai;
 pub mod export;
 pub mod ingress;
+pub mod limitrange;
 pub mod meilisearch;
 pub mod patroni;
 pub mod rbac;
@@ -189,6 +190,51 @@ impl std::error::Error for RenderError {}
 
 /// The closed set the renderer may read.
 #[derive(Debug, Clone)]
+/// Where the largest-limit reading came from: a published reading, a live
+/// cluster read, or "not measured" (no numeric annotation is written then).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LargestLimitSource {
+    Published,
+    Live,
+    #[default]
+    Unmeasured,
+}
+
+impl LargestLimitSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Published => "published",
+            Self::Live => "live",
+            Self::Unmeasured => "unmeasured",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "published" => Some(Self::Published),
+            "live" => Some(Self::Live),
+            "unmeasured" | "" => Some(Self::Unmeasured),
+            _ => None,
+        }
+    }
+}
+
+/// The LimitRange inputs: the equal-share default layer (a capacity-law
+/// reading), the min layer (a convention value the operator states), and the
+/// largest-limit reading the ceiling must admit.
+#[derive(Debug, Clone, Default)]
+pub struct LimitRangeInputs {
+    pub default_cpu: String,
+    pub default_memory: String,
+    pub request_cpu: String,
+    pub request_memory: String,
+    pub min_cpu: String,
+    pub min_memory: String,
+    pub largest_cpu_milli: Option<u64>,
+    pub largest_memory_bytes: Option<u64>,
+    pub largest_source: LargestLimitSource,
+}
+
 pub struct Inputs {
     pub namespace: String,
     pub profile: Profile,
@@ -205,6 +251,8 @@ pub struct Inputs {
     pub gateway_max_replicas: u32,
     /// The security gateway's ceiling, from the same capacity reading.
     pub security_gateway_max_replicas: u32,
+    /// The admission layer this delivery emits (A45: the renderer owns it).
+    pub limit_range: LimitRangeInputs,
 }
 
 /// Stateful members: one per ready server up to the HA target. A single-node
@@ -561,6 +609,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(webhook::render(inputs));
     out.extend(rbac::render(inputs));
     out.extend(support::render(inputs));
+    out.push(limitrange::render(inputs, &out)?);
     Ok(out)
 }
 
@@ -740,8 +789,23 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
 /// The two input fixtures the per-workload test modules share, defined once: a
 /// copy in each module is a body the duplicate detector reads as two authors.
 #[cfg(test)]
+pub(crate) fn fixture_limit_range() -> LimitRangeInputs {
+    LimitRangeInputs {
+        default_cpu: "1437m".into(),
+        default_memory: "2669Mi".into(),
+        request_cpu: String::new(),
+        request_memory: String::new(),
+        min_cpu: "10m".into(),
+        min_memory: "16Mi".into(),
+        largest_cpu_milli: None,
+        largest_memory_bytes: None,
+        largest_source: LargestLimitSource::Unmeasured,
+    }
+}
+
+#[cfg(test)]
 pub(crate) mod test_fixtures {
-    use super::{Inputs, Profile};
+    use super::{fixture_limit_range, Inputs, Profile};
 
     pub(crate) fn a() -> Inputs {
         Inputs {
@@ -752,6 +816,7 @@ pub(crate) mod test_fixtures {
             secrets_create: false,
             gateway_max_replicas: 1,
             security_gateway_max_replicas: 2,
+            limit_range: fixture_limit_range(),
         }
     }
 
@@ -764,6 +829,7 @@ pub(crate) mod test_fixtures {
             secrets_create: false,
             gateway_max_replicas: 2,
             security_gateway_max_replicas: 2,
+            limit_range: fixture_limit_range(),
         }
     }
 }
@@ -782,6 +848,7 @@ mod tests {
             secrets_create: false,
             gateway_max_replicas: 2,
             security_gateway_max_replicas: 2,
+            limit_range: crate::render::fixture_limit_range(),
         }
     }
 
