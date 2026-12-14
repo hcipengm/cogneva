@@ -212,7 +212,8 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    use crate::scaffold::{FinishReason, ToolExecutor};
+    use crate::scaffold::FinishReason;
+    use cog_core::ToolExecutor;
 
     #[derive(Default)]
     struct Seen {
