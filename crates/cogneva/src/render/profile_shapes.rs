@@ -4635,11 +4635,12 @@ mod tests {
             }
         }
         assert!(!has_placeholder(&doc), "a named convention did not resolve");
-        assert_eq!(doc["spec"]["replicas"], 1);
         assert_eq!(
             doc["spec"]["template"]["spec"]["terminationGracePeriodSeconds"],
             45
         );
+        let edge = materialize(shape("cogneva-edge", Profile::Multi).unwrap()).unwrap();
+        assert_eq!(edge["spec"]["replicas"], 1);
         assert!(doc["spec"]["template"]["spec"]["containers"][0]
             .get("resources")
             .is_none());
