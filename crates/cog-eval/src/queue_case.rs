@@ -388,10 +388,7 @@ pub fn untrusted_job(
         "metadata": {
             "name": job_name(case, task_id),
             "namespace": spec.namespace,
-            "labels": {
-                "app.kubernetes.io/name": "cogneva-eval-case",
-                "app.kubernetes.io/component": "eval-case",
-            },
+            "labels": eval_case_labels(),
         },
         "spec": {
             "backoffLimit": case.retries,
@@ -399,10 +396,7 @@ pub fn untrusted_job(
             "ttlSecondsAfterFinished": JOB_TTL_SECONDS,
             "template": {
                 "metadata": {
-                    "labels": {
-                        "app.kubernetes.io/name": "cogneva-eval-case",
-                        "app.kubernetes.io/component": "eval-case",
-                    },
+                    "labels": eval_case_labels(),
                 },
                 "spec": {
                     "serviceAccountName": spec.service_account,
@@ -442,16 +436,36 @@ pub fn untrusted_job(
     }))
 }
 
+fn eval_case_labels() -> serde_json::Value {
+    let mut labels = serde_json::Map::new();
+    labels.insert(
+        cog_core::topology::LABEL_NAME.to_string(),
+        "cogneva-eval-case".into(),
+    );
+    labels.insert(
+        cog_core::topology::LABEL_COMPONENT.to_string(),
+        "eval-case".into(),
+    );
+    serde_json::Value::Object(labels)
+}
+
 /// 一道题在容器的笼或 Job 里跑时那组资源上限的缺省。
 ///
 /// 两项都是**界**而不是可调量：一道题拿到多少核与多少内存，是平台给它的租约的一部分；
 /// 题面自己不能要更多（它值多少分与它要多少机器无关）。今晚的值与
 /// [`default_limits`] 一致；要改就是改这一处。
+// cap: fixed — 一道评测题在不可信容器里的资源上限形状：默认 2 核 / 默认 4 GiB 内存 / 默认 10 GiB 工作盘，题面不能自行扩大
+const DEFAULT_EVAL_CASE_MAX_CPU_MILLICORES: u32 = 2000;
+// cap: fixed — 同上，一道评测题的默认内存上限
+const DEFAULT_EVAL_CASE_MAX_MEMORY_MB: u32 = 4096;
+// cap: fixed — 同上，一道评测题的默认工作盘上限
+const DEFAULT_EVAL_CASE_MAX_DISK_MB: u32 = 10240;
+
 pub fn default_limits() -> ResourceLimits {
     ResourceLimits {
-        max_cpu_millicores: 2000,
-        max_memory_mb: 4096,
-        max_disk_mb: 10240,
+        max_cpu_millicores: DEFAULT_EVAL_CASE_MAX_CPU_MILLICORES,
+        max_memory_mb: DEFAULT_EVAL_CASE_MAX_MEMORY_MB,
+        max_disk_mb: DEFAULT_EVAL_CASE_MAX_DISK_MB,
         allow_network: false,
     }
 }
