@@ -36,6 +36,7 @@ mod tests {
             limit_range: fixture_limit_range(),
             workload_resources: fixture_workload_resources(),
             topology: Default::default(),
+            config: crate::render::fixture_config(),
         };
         let doc = render(&inputs).unwrap();
         let pod = &doc["spec"]["template"]["spec"];

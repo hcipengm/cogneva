@@ -366,6 +366,7 @@ mod tests {
             limit_range: crate::render::fixture_limit_range(),
             workload_resources: crate::render::fixture_workload_resources(),
             topology: Default::default(),
+            config: crate::render::fixture_config(),
         }
     }
 
