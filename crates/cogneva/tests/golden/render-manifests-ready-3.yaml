@@ -930,12 +930,9 @@ spec:
           periodSeconds: 10
           timeoutSeconds: 10
         resources:
-          limits:
-            cpu: 1000m
-            memory: 1Gi
           requests:
-            cpu: 100m
-            memory: 256Mi
+            cpu: 10m
+            memory: 80Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -1062,12 +1059,9 @@ spec:
           periodSeconds: 10
           timeoutSeconds: 10
         resources:
-          limits:
-            cpu: 1000m
-            memory: 2Gi
           requests:
-            cpu: 100m
-            memory: 256Mi
+            cpu: 10m
+            memory: 16Mi
         startupProbe:
           failureThreshold: 60
           httpGet:
@@ -1831,12 +1825,9 @@ spec:
           periodSeconds: 10
           timeoutSeconds: 10
         resources:
-          limits:
-            cpu: 2000m
-            memory: 3Gi
           requests:
-            cpu: 200m
-            memory: 512Mi
+            cpu: 10m
+            memory: 160Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -1958,6 +1949,10 @@ spec:
           failureThreshold: 6
           periodSeconds: 10
           timeoutSeconds: 10
+        resources:
+          requests:
+            cpu: 10m
+            memory: 112Mi
         startupProbe:
           failureThreshold: 60
           httpGet:
@@ -5088,8 +5083,8 @@ metadata:
 spec:
   hard:
     limits.cpu: '79'
-    limits.memory: 149Gi
+    limits.memory: 152Gi
     pods: '51'
-    requests.cpu: '27'
-    requests.memory: 46Gi
+    requests.cpu: '25'
+    requests.memory: 42Gi
     requests.storage: 2308Gi

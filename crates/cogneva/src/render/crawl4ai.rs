@@ -9,7 +9,7 @@
 use super::labels;
 use serde_json::{json, Value};
 
-use super::{stateful, Inputs, PLACEMENT_LABEL, SITE_SERVER};
+use super::{stateful, Inputs, Profile, PLACEMENT_LABEL, SITE_SERVER};
 
 /// The pinned upstream image. A version bump is a code change with a test.
 const CRAWL4AI_IMAGE: &str = "docker.io/unclecode/crawl4ai:0.7.4";
@@ -23,23 +23,17 @@ const CRAWL4AI_PORT: u16 = 11235;
 // floor, not a per-environment choice.
 const CRAWL4AI_SHM: &str = "1Gi";
 
-// cap: bound — the declared request floor. The workload-resources loop moves
-// it to the measured p95 and never below this seed.
-const CRAWL4AI_CPU_REQUEST: &str = "200m";
-// cap: bound — the declared request floor for memory; see the CPU request.
-const CRAWL4AI_MEMORY_REQUEST: &str = "512Mi";
-// cap: bound — the declared limit floor; the loop raises it from the measured
-// peak and never lowers it below this seed.
-const CRAWL4AI_CPU_LIMIT: &str = "2000m";
-// cap: bound — the declared limit floor for memory; see the CPU limit.
-const CRAWL4AI_MEMORY_LIMIT: &str = "3Gi";
+// cap: fixed — the chart's declared seed request (no limit is declared; the
+// admission default and the workload-resources loop own the ceiling).
+const CRAWL4AI_CPU_REQUEST: &str = "10m";
+const CRAWL4AI_MEMORY_REQUEST: &str = "160Mi";
 
 /// Render the web-fetch backend. The egress NetworkPolicy that limits its
 /// public outbound reach lives with the network-policy port, not here.
 pub fn render(inputs: &Inputs) -> Vec<Value> {
     let labels = json!(labels("crawl4ai", "fetch"));
     let probes = stateful::ProbeSet::stateful_http("/health", "http");
-    let deployment = json!({
+    let mut deployment = json!({
         "apiVersion": "apps/v1",
         "kind": "Deployment",
         "metadata": {
@@ -78,10 +72,6 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
                                 "cpu": CRAWL4AI_CPU_REQUEST,
                                 "memory": CRAWL4AI_MEMORY_REQUEST,
                             },
-                            "limits": {
-                                "cpu": CRAWL4AI_CPU_LIMIT,
-                                "memory": CRAWL4AI_MEMORY_LIMIT,
-                            },
                         },
                     }],
                     "volumes": [{
@@ -92,6 +82,12 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             },
         },
     });
+    if inputs.profile != Profile::Multi {
+        deployment["spec"]["template"]["spec"]
+            .as_object_mut()
+            .expect("pod spec is an object")
+            .remove("nodeSelector");
+    }
     let service = json!({
         "apiVersion": "v1",
         "kind": "Service",
