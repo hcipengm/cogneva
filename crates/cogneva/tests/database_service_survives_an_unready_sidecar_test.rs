@@ -90,6 +90,13 @@ fn multi_render() -> Vec<serde_json::Value> {
             m
         },
         topology: Default::default(),
+        config: cogneva::render::ConfigInputs {
+            cogneva_json: r#"{"app":{"name":"cogneva","log_level":"info","data_dir":"/var/lib/cogneva-data","app_dir":"/opt/cogneva"},"providers":{"db":{"provider":"mysql"},"pg":{"provider":"postgres"},"media":{"provider":"local-sfu"},"storage":{"provider":"seaweedfs"}},"dag_executor":{"workspace_id":"default","consumer_group":"cogneva"},"sandbox_executor_url":"http://cogneva-sandbox-executor:9090","redis_host":"redis-0.redis.cogneva.svc.cluster.local:6379"}"#.into(),
+            prompts: std::collections::BTreeMap::from([("default.yaml".to_string(), "# fixture\n".to_string())]),
+            evolution_config: r#"{"COGNEVA_SELF_EVOLUTION_EXECUTOR_ENABLED":"true"}"#.into(),
+            db_role_bootstrap: r##"{"db-role-bootstrap.sh":"#!/bin/sh\n"}"##.into(),
+            registry_sites: r#"{"writerSite":"server","siteLabel":"cogneva.io/site","mirrorHost":"localhost:30500","server":"http://127.0.0.1:30500"}"#.into(),
+        },
     };
     cogneva::render::render(&inputs).expect("the multi profile renders")
 }

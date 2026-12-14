@@ -166,6 +166,7 @@ fn inputs_from_env() -> Result<Inputs, String> {
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .unwrap_or(0),
         },
+        config: Default::default(),
     })
 }
 

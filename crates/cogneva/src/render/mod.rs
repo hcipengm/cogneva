@@ -57,6 +57,7 @@ use std::fmt;
 pub mod agents;
 pub mod app;
 pub mod batch;
+pub mod configmaps;
 pub mod crawl4ai;
 pub mod evolution;
 pub mod export;
@@ -70,6 +71,8 @@ pub mod pvcs;
 pub mod quota;
 pub mod rbac;
 pub mod redis;
+pub mod sandbox;
+pub use configmaps::ConfigInputs;
 pub mod seaweedfs;
 pub mod security_gateway;
 pub mod services;
@@ -181,6 +184,8 @@ pub enum RenderError {
     Stateful(String),
     /// The export face could not serialise the object set.
     Export(String),
+    /// The config/content face rejected a missing or malformed input.
+    Config(String),
 }
 
 impl fmt::Display for RenderError {
@@ -191,6 +196,7 @@ impl fmt::Display for RenderError {
             }
             Self::Stateful(reason) => write!(f, "stateful shape rejected: {reason}"),
             Self::Export(reason) => write!(f, "export rejected: {reason}"),
+            Self::Config(reason) => write!(f, "config rejected: {reason}"),
         }
     }
 }
@@ -289,6 +295,8 @@ pub struct Inputs {
     pub workload_resources: std::collections::BTreeMap<String, ContainerResources>,
     /// Cluster readings: node count and allocatable disk.
     pub topology: TopologyReadings,
+    /// Content assets supplied by the delivery caller (ConfigMaps).
+    pub config: ConfigInputs,
 }
 
 /// Stateful members: one per ready server up to the HA target. A single-node
@@ -659,6 +667,8 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     if inputs.profile != Profile::Standard {
         out.push(limitrange::render(inputs, &out)?);
     }
+    out.extend(configmaps::render(inputs)?);
+    out.extend(sandbox::render(inputs)?);
     if let Some(quota) = quota::render(inputs, &out) {
         out.push(quota);
     }
@@ -859,7 +869,30 @@ pub(crate) fn fixture_workload_resources() -> std::collections::BTreeMap<String,
     add("cogneva-edge", "500m", "512Mi", "2", "3Gi");
     add("cogneva-evolution", "2050m", "3408Mi", "8", "16Gi");
     add("cogneva-security-gateway", "10m", "32Mi", "500m", "512Mi");
+    add("cogneva-sandbox-executor", "50m", "144Mi", "4", "8Gi");
     m
+}
+
+/// A minimal content fixture for the ConfigMap inputs. The real bodies are
+/// content assets; tests only need forms that carry the fields the renderer
+/// reads and the namespace-bearing tokens it rewrites.
+#[cfg(test)]
+pub(crate) fn fixture_config() -> configmaps::ConfigInputs {
+    use std::collections::BTreeMap;
+    let mut prompts = BTreeMap::new();
+    prompts.insert(
+        "default.yaml".to_string(),
+        "# fixture prompts
+"
+        .to_string(),
+    );
+    configmaps::ConfigInputs {
+        cogneva_json: r#"{"app":{"name":"cogneva","log_level":"info","data_dir":"/var/lib/cogneva-data","app_dir":"/opt/cogneva"},"providers":{"db":{"provider":"mysql"},"pg":{"provider":"postgres"},"media":{"provider":"local-sfu"},"storage":{"provider":"seaweedfs"}},"dag_executor":{"workspace_id":"default","consumer_group":"cogneva"},"sandbox_executor_url":"http://cogneva-sandbox-executor:9090","redis_host":"redis-0.redis.cogneva.svc.cluster.local:6379"}"#.to_string(),
+        prompts,
+        evolution_config: r#"{"COGNEVA_SELF_EVOLUTION_EXECUTOR_ENABLED":"true"}"#.to_string(),
+        db_role_bootstrap: r##"{"db-role-bootstrap.sh":"#!/bin/sh"}"##.to_string(),
+        registry_sites: r#"{"writerSite":"server","siteLabel":"cogneva.io/site","mirrorHost":"localhost:30500","server":"http://127.0.0.1:30500"}"#.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -896,6 +929,7 @@ pub(crate) mod test_fixtures {
             limit_range: fixture_limit_range(),
             workload_resources: fixture_workload_resources(),
             topology: Default::default(),
+            config: crate::render::fixture_config(),
         }
     }
 
@@ -911,6 +945,7 @@ pub(crate) mod test_fixtures {
             limit_range: fixture_limit_range(),
             workload_resources: fixture_workload_resources(),
             topology: Default::default(),
+            config: crate::render::fixture_config(),
         }
     }
 }
@@ -932,6 +967,7 @@ mod tests {
             limit_range: crate::render::fixture_limit_range(),
             workload_resources: crate::render::fixture_workload_resources(),
             topology: Default::default(),
+            config: crate::render::fixture_config(),
         }
     }
 
