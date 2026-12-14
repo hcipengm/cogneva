@@ -41,11 +41,6 @@ const PODMAN_MOUNT: &str = "/host/podman";
 pub(crate) const BUILDAH_ROOT: &str = "/var/lib/cogneva-buildah";
 const BUILDAH_MOUNT: &str = "/host/buildah";
 
-// cap: fixed — the claim walk floor; the loop replaces it from its own measured pass interval.
-const CLAIM_SCAN_INTERVAL_SECS: u32 = 300;
-// cap: fixed — the image walk floor, slower than the claim walk by convention.
-const IMAGE_SCAN_INTERVAL_SECS: u32 = 900;
-
 /// Render every per-node reader. They intentionally have no replica count:
 /// a DaemonSet's count is the set of schedulable nodes, which is a reading the
 /// scheduler takes, not a value a delivery chooses.
@@ -144,15 +139,13 @@ fn claim_store_container(inputs: &Inputs) -> Value {
             env(cog_observability::config::LOKI_ENDPOINT_ENV, loki_endpoint()),
             env(crate::claim_store::PORT_ENV, AGENT_PORT.to_string()),
             env(claim_env::ROOT_ENV, CLAIM_STORAGE_MOUNT),
-            env(claim_env::INTERVAL_ENV, CLAIM_SCAN_INTERVAL_SECS.to_string()),
             env(image_env::ROOTS_ENV, format!("containerd={CONTAINERD_MOUNT},podman={PODMAN_MOUNT},buildah={BUILDAH_MOUNT}")),
-            env(image_env::INTERVAL_ENV, IMAGE_SCAN_INTERVAL_SECS.to_string()),
             field_env(NODE_NAME, "spec.nodeName")
         ],
         "ports": [port("http", AGENT_PORT)],
         "startupProbe": http_probe("/health/live", 120),
-        "livenessProbe": http_probe("/health/live", 6),
-        "readinessProbe": http_probe("/health/ready", 6),
+        "livenessProbe": http_probe_at("/health/live", 6, 20, 10),
+        "readinessProbe": http_probe_at("/health/ready", 6, 10, 10),
         "resources": {
             "requests": {"cpu": "10m", "memory": "32Mi"},
             "limits": {"cpu": "1", "memory": "2Gi"}
@@ -228,10 +221,10 @@ fn host_ledger_container(inputs: &Inputs) -> Value {
         ],
         "ports": [port("http", AGENT_PORT)],
         "startupProbe": http_probe("/health/live", 60),
-        "livenessProbe": http_probe("/health/live", 6),
-        "readinessProbe": http_probe("/health/ready", 6),
+        "livenessProbe": http_probe_at("/health/live", 6, 20, 10),
+        "readinessProbe": http_probe_at("/health/ready", 6, 10, 10),
         "resources": {
-            "requests": {"cpu": "10m", "memory": "32Mi"},
+            "requests": {"cpu": "10m", "memory": "16Mi"},
             "limits": {"cpu": "100m", "memory": "128Mi"}
         },
         "securityContext": {
@@ -292,10 +285,6 @@ fn process_census_container(inputs: &Inputs) -> Value {
             env(crate::process_census::ROOT_ENV, PROCESS_CENSUS_MOUNT),
             field_env(NODE_NAME, "spec.nodeName")
         ],
-        "resources": {
-            "requests": {"cpu": "10m", "memory": "32Mi"},
-            "limits": {"cpu": "100m", "memory": "128Mi"}
-        },
         "securityContext": {
             "allowPrivilegeEscalation": false,
             "readOnlyRootFilesystem": true,
@@ -334,11 +323,15 @@ fn port(name: &str, port: u16) -> Value {
 }
 
 fn http_probe(path: &str, failure_threshold: u32) -> Value {
+    http_probe_at(path, failure_threshold, 5, 5)
+}
+
+fn http_probe_at(path: &str, failure_threshold: u32, period: u32, timeout: u32) -> Value {
     json!({
         "httpGet": {"path": path, "port": "http"},
         "failureThreshold": failure_threshold,
-        "periodSeconds": 5,
-        "timeoutSeconds": 5
+        "periodSeconds": period,
+        "timeoutSeconds": timeout
     })
 }
 

@@ -278,6 +278,7 @@ pub struct SidecarSpec {
 pub struct BackendService {
     pub name: String,
     pub headless: bool,
+    pub publish_not_ready_addresses: bool,
     pub port_names: Vec<String>,
 }
 
@@ -496,7 +497,9 @@ fn service_object(
     ]);
     if service.headless {
         spec.insert(s("clusterIP"), s("None"));
-        spec.insert(s("publishNotReadyAddresses"), Value::Bool(true));
+        if service.publish_not_ready_addresses {
+            spec.insert(s("publishNotReadyAddresses"), Value::Bool(true));
+        }
     }
     Ok(mapping(vec![
         ("apiVersion", s("v1")),
@@ -573,8 +576,10 @@ fn sidecar_container(sidecar: &SidecarSpec) -> Value {
         ("name", s(&sidecar.name)),
         ("image", s(&sidecar.image)),
         ("imagePullPolicy", s(sidecar.image_pull_policy)),
-        ("resources", sidecar.resources.clone()),
     ]);
+    if !sidecar.resources.is_null() {
+        container.insert(s("resources"), sidecar.resources.clone());
+    }
     if !ports.is_empty() {
         container.insert(s("ports"), Value::Sequence(ports));
     }
@@ -661,9 +666,6 @@ fn env_value(env: &EnvVar) -> Value {
 fn volume_claim_template(backend: &BackendSpec, storage_class: Option<&str>) -> Value {
     let mut spec = mapping_map(vec![
         ("accessModes", Value::Sequence(vec![s("ReadWriteOnce")])),
-        // The live claim declares volumeMode; a claim template is immutable, so
-        // omitting the API default here makes the next apply a rejection.
-        ("volumeMode", s("Filesystem")),
         (
             "resources",
             mapping(vec![(
@@ -845,11 +847,13 @@ mod tests {
                 BackendService {
                     name: format!("{name}-headless"),
                     headless: true,
+                    publish_not_ready_addresses: true,
                     port_names: vec!["http".into()],
                 },
                 BackendService {
                     name: format!("{name}-service"),
                     headless: false,
+                    publish_not_ready_addresses: false,
                     port_names: vec!["http".into()],
                 },
             ],
@@ -978,12 +982,9 @@ mod tests {
                     .and_then(serde_json::Value::as_str),
                 Some("data")
             );
-            assert_eq!(
-                claims[0]
-                    .pointer("/spec/volumeMode")
-                    .and_then(serde_json::Value::as_str),
-                Some("Filesystem"),
-                "the immutable claim template must declare the API default"
+            assert!(
+                claims[0].pointer("/spec/volumeMode").is_none(),
+                "the claim template omits the API default, as the chart did"
             );
             assert!(
                 claims[0]

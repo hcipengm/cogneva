@@ -346,11 +346,6 @@ requests: { cpu: 500m, memory: 512Mi }
 limits: { cpu: 2000m, memory: 2Gi }
 "#;
 
-const POSTGRES_EXPORTER_RESOURCES: &str = r#"
-requests: { cpu: 10m, memory: 32Mi }
-limits: { cpu: 200m, memory: 256Mi }
-"#;
-
 fn resources(yaml: &str) -> serde_yaml::Value {
     serde_yaml::from_str(yaml).expect("fixed resource convention")
 }
@@ -439,11 +434,13 @@ fn nats_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
             stateful::BackendService {
                 name: service.into(),
                 headless: true,
+                publish_not_ready_addresses: true,
                 port_names: vec!["client".into(), "cluster".into(), "monitor".into()],
             },
             stateful::BackendService {
                 name: "nats-service".into(),
                 headless: false,
+                publish_not_ready_addresses: false,
                 port_names: vec!["client".into(), "monitor".into()],
             },
         ],
@@ -509,11 +506,13 @@ fn qdrant_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
             stateful::BackendService {
                 name: service.into(),
                 headless: true,
+                publish_not_ready_addresses: true,
                 port_names: vec!["http".into(), "grpc".into(), "p2p".into()],
             },
             stateful::BackendService {
                 name: "qdrant".into(),
                 headless: false,
+                publish_not_ready_addresses: false,
                 port_names: vec!["http".into(), "grpc".into()],
             },
         ],
@@ -544,16 +543,10 @@ fn postgres_backend() -> stateful::BackendSpec {
             env("POSTGRES_DB", POSTGRES_DB),
             env("TZ", CLUSTER_TIMEZONE),
         ],
-        ports: vec![
-            stateful::Port {
-                name: "postgres".into(),
-                port: POSTGRES_PORT,
-            },
-            stateful::Port {
-                name: "pg-metrics".into(),
-                port: POSTGRES_EXPORTER_PORT,
-            },
-        ],
+        ports: vec![stateful::Port {
+            name: "postgres".into(),
+            port: POSTGRES_PORT,
+        }],
         mount_path: "/var/lib/postgresql/data".into(),
         storage: POSTGRES_STORAGE.into(),
         resources: resources(POSTGRES_RESOURCES),
@@ -591,7 +584,7 @@ fn postgres_backend() -> stateful::BackendSpec {
                 name: "pg-metrics".into(),
                 port: POSTGRES_EXPORTER_PORT,
             }],
-            resources: resources(POSTGRES_EXPORTER_RESOURCES),
+            resources: serde_yaml::Value::Null,
             startup_probe: None,
             liveness_probe: Some(stateful::ProbeSet::http_with(
                 METRICS_PATH,
@@ -614,6 +607,7 @@ fn postgres_backend() -> stateful::BackendSpec {
         services: vec![stateful::BackendService {
             name: "postgres".into(),
             headless: true,
+            publish_not_ready_addresses: true,
             port_names: vec!["postgres".into()],
         }],
     }
@@ -637,7 +631,11 @@ fn stateful_input(inputs: &Inputs, replicas: usize) -> stateful::StatefulRenderI
         namespace: inputs.namespace.clone(),
         ready_servers: replicas,
         storage_class: None,
-        node_selector: BTreeMap::from([(PLACEMENT_LABEL.into(), SITE_SERVER.into())]),
+        node_selector: if inputs.profile == Profile::Multi {
+            BTreeMap::from([(PLACEMENT_LABEL.into(), SITE_SERVER.into())])
+        } else {
+            BTreeMap::new()
+        },
         backends,
     }
 }
@@ -715,7 +713,16 @@ fn hpa(namespace: &str, name: &str, component: &str, ceiling: u32) -> Value {
     json!({
         "apiVersion": "autoscaling/v2",
         "kind": "HorizontalPodAutoscaler",
-        "metadata": {"name": name, "namespace": namespace, "labels": labels_with_managed_by(name, component)},
+        "metadata": {
+            "name": name,
+            "namespace": namespace,
+            "labels": labels_with_managed_by("cogneva", component),
+            "annotations": {
+                "cogneva.io/replica-policy": "hpa",
+                "cogneva.io/hpa-bounds-policy": "topology-peak-capacity",
+                "cogneva.io/hpa-target-policy": "protocol-seed"
+            }
+        },
         "spec": {
             "scaleTargetRef": {"apiVersion": "apps/v1", "kind": "Deployment", "name": name},
             "minReplicas": 1,
