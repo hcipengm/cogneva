@@ -98,6 +98,7 @@ fn multi_render() -> Vec<serde_json::Value> {
             db_role_bootstrap: r##"{"db-role-bootstrap.sh":"#!/bin/sh\n"}"##.into(),
             registry_sites: r#"{"writerSite":"server","siteLabel":"cogneva.io/site","mirrorHost":"localhost:30500","server":"http://127.0.0.1:30500"}"#.into(),
         },
+        raw: false,
     };
     cogneva::render::render(&inputs).expect("the multi profile renders")
 }
