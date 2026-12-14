@@ -614,6 +614,8 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(rbac::render(inputs));
     out.extend(support::render(inputs));
     out.push(security_gateway::render(inputs)?);
+    out.extend(app::render(inputs)?);
+    out.push(evolution::render(inputs)?);
     out.push(limitrange::render(inputs, &out)?);
     Ok(out)
 }
