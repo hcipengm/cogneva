@@ -57,6 +57,34 @@ pub struct EvalCaseExecuteReply {
     pub duration_ms: u64,
 }
 
+/// 工作目录是不是一条路径：绝对、无空白/引号/分号等 shell 字符、无 `..` 段。
+fn workspace_allowed(workspace: &str) -> bool {
+    workspace.starts_with('/')
+        && !workspace.split('/').any(|seg| seg == "..")
+        && workspace
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'))
+}
+
+/// 单引号包住一段文本（shell 转义：内部的 `'` 写成 `'\''`）。
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// 这道题在笼里实际跑的那条命令。
+///
+/// 两处不是装饰：工作目录与入口**各自**单引号转义（入口里本来就有引号与管道，不能再套一层
+/// `sh -c "…"`）；时限交给 `timeout`——只把秒数写进 `input` 是给执行器看的建议，这一条
+/// 命令自己带的墙才在笼里真的收住它（超时退出码 124）。
+pub fn cage_command(workspace: &str, entrypoint: &str, timeout_secs: u64) -> String {
+    format!(
+        "cd -- {} && exec timeout -k 5 {}s sh -c {}",
+        shell_quote(workspace),
+        timeout_secs,
+        shell_quote(entrypoint)
+    )
+}
+
 /// 服务端给这道题的资源上限。
 ///
 /// 与 `cog_eval::queue_case::default_limits()` 同一组数（本 crate 不依赖 cog-eval：网关不能
@@ -99,6 +127,15 @@ pub async fn execute_case(
         )
             .into_response();
     }
+    // 工作目录进的是 shell 命令行。只放行路径里本来就有的字符，且不许 `..` 段：
+    // 一个带空格、分号或引号的「路径」在请求里看着像目录，拼进 `cd` 之后就是另一条命令。
+    if !workspace_allowed(&workspace) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "workspace_not_a_path", "workspace": workspace})),
+        )
+            .into_response();
+    }
     if req.timeout_secs < MIN_TIMEOUT_SECS {
         return (
             StatusCode::BAD_REQUEST,
@@ -113,7 +150,7 @@ pub async fn execute_case(
             task_id: req.case_id.clone(),
             agent_id: "eval".to_string(),
             payload: SandboxPayload::Command {
-                command: format!("cd {workspace} && {}", req.entrypoint),
+                command: cage_command(&workspace, &req.entrypoint, timeout),
             },
             input: json!({ "case_id": req.case_id, "timeout_secs": timeout }),
             limits: eval_case_limits(),
@@ -211,7 +248,11 @@ mod tests {
         );
         match &seen[0].payload {
             SandboxPayload::Command { command } => {
-                assert_eq!(command, "cd /workspace && ./run.sh");
+                // 工作目录与入口各自单引号转义，墙由 timeout 真正带在命令上。
+                assert_eq!(
+                    command,
+                    "cd -- '/workspace' && exec timeout -k 5 600s sh -c './run.sh'"
+                );
             }
             other => panic!("a case runs as one command, got {other:?}"),
         }
@@ -264,6 +305,45 @@ mod tests {
         let (status, body) = read_body(execute_case(None, request("./run.sh")).await).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["error"], "sandbox_backend_not_configured");
+    }
+
+    /// 工作目录只放行路径字符、不许 `..`；带分号/空格/引号的「路径」在请求里像目录，
+    /// 拼进 `cd` 之后就是另一条命令。
+    #[tokio::test]
+    async fn a_workspace_that_is_not_a_plain_path_is_refused() {
+        let backend: Arc<dyn cog_core::SandboxBackend> = Arc::new(Recording::default());
+        for bad in [
+            "/workspace; rm -rf /",
+            "/a b",
+            "/x/y\n",
+            "/../../etc",
+            "/ws'",
+        ] {
+            let mut req = request("./run.sh");
+            req.workspace = Some(bad.into());
+            let (status, body) = read_body(execute_case(Some(&backend), req).await).await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "workspace {bad:?} must be refused"
+            );
+            assert_eq!(body["error"], "workspace_not_a_path", "{bad:?}: {body}");
+        }
+        let mut good = request("./run.sh");
+        good.workspace = Some("/var/lib/cogneva/work-1".into());
+        let (status, _) = read_body(execute_case(Some(&backend), good).await).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    /// 入口本身可以带引号与管道：它整段被单引号包住、内部的 `'` 被转义，仍是**一条**
+    /// 题面入口，而不是第二条命令。
+    #[test]
+    fn the_entrypoint_is_quoted_as_one_command_with_its_wall() {
+        let cmd = cage_command("/workspace", "echo 'hi' && ./run.sh | tee out", 30);
+        assert_eq!(
+            cmd,
+            "cd -- '/workspace' && exec timeout -k 5 30s sh -c 'echo '\\''hi'\\'' && ./run.sh | tee out'"
+        );
     }
 
     /// 两个 crate 的默认上限是同一组数：这里改了而 cog-eval 没改，A39 的两条路会给同一道题
