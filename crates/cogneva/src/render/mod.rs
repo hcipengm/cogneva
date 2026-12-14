@@ -55,7 +55,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 pub mod agents;
+pub mod app;
 pub mod crawl4ai;
+pub mod evolution;
 pub mod export;
 pub mod ingress;
 pub mod limitrange;
