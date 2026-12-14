@@ -1824,9 +1824,9 @@ mod tests {
         let env: HashMap<&str, &str> = [
             ("COGNEVA_MAINLINE_DEPLOYER_ENABLED", "true"),
             ("COGNEVA_MAINLINE_DEPLOYER_POLL_INTERVAL_SECS", "30"),
-            (cog_core::env::MAINLINE_DEPLOYER_REGISTRY, "reg.local:5000"),
+            ("COGNEVA_MAINLINE_DEPLOYER_REGISTRY", "reg.local:5000"),
             (
-                cog_core::env::MAINLINE_DEPLOYER_LOCAL_REGISTRY,
+                "COGNEVA_MAINLINE_DEPLOYER_LOCAL_REGISTRY",
                 "localhost:30500",
             ),
             ("COGNEVA_MAINLINE_DEPLOYER_CARGO_BUILD_JOBS", "1"),
@@ -1857,7 +1857,7 @@ mod tests {
     fn an_enabled_deployer_without_a_declared_registry_refuses_to_start() {
         let env: HashMap<&str, &str> = [
             ("COGNEVA_MAINLINE_DEPLOYER_ENABLED", "true"),
-            (cog_core::env::MAINLINE_DEPLOYER_REGISTRY, "reg.local:5000"),
+            ("COGNEVA_MAINLINE_DEPLOYER_REGISTRY", "reg.local:5000"),
         ]
         .into_iter()
         .collect();
@@ -1867,7 +1867,7 @@ mod tests {
             .unwrap_err();
         assert!(
             err.to_string()
-                .contains(cog_core::env::MAINLINE_DEPLOYER_LOCAL_REGISTRY),
+                .contains("COGNEVA_MAINLINE_DEPLOYER_LOCAL_REGISTRY"),
             "缺的那条要点名，否则部署器跑起来才在拉镜像时现形：{err}"
         );
 
