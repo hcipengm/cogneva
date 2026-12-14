@@ -2478,3 +2478,31 @@ metadata:
 provisioner: rancher.io/local-path
 reclaimPolicy: Retain
 volumeBindingMode: WaitForFirstConsumer
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  annotations:
+    cogneva.io/largest-limit-cpu-milli: 8000
+    cogneva.io/largest-limit-memory-bytes: 17179869184
+    cogneva.io/largest-limit-source: live
+  labels:
+    app.kubernetes.io/component: resource-governance
+    app.kubernetes.io/name: cogneva
+  name: cogneva-limits
+  namespace: cogneva
+spec:
+  limits:
+  - default:
+      cpu: 1437m
+      memory: 2669Mi
+    defaultRequest:
+      cpu: 1437m
+      memory: 2669Mi
+    max:
+      cpu: '8'
+      memory: 16Gi
+    min:
+      cpu: 10m
+      memory: 16Mi
+    type: Container
