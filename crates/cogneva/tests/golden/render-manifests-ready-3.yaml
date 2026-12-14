@@ -596,10 +596,7 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/component: cluster-registry
-        app.kubernetes.io/instance: cogneva
-        app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/name: cogneva
-        app.kubernetes.io/version: 0.5.10
         cogneva.io/registry-role: writer
         cogneva.io/registry-site: server
     spec:
@@ -698,7 +695,7 @@ spec:
       - command:
         - /bin/sh
         - -c
-        - |-
+        - |
           set -eu
           if [ ! -d "/var/lib/registry/docker/registry/v2/repositories" ]; then
           echo "registry storage has no repositories directory yet; nothing to collect"
@@ -710,10 +707,10 @@ spec:
         name: registry-gc
         resources:
           limits:
-            cpu: 200m
+            cpu: 100m
             memory: 256Mi
           requests:
-            cpu: 20m
+            cpu: 10m
             memory: 32Mi
         volumeMounts:
         - mountPath: /var/lib/registry
@@ -752,10 +749,7 @@ spec:
   publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/component: cluster-registry
-    app.kubernetes.io/instance: cogneva
-    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
-    app.kubernetes.io/version: 0.5.10
     cogneva.io/registry-role: writer
     cogneva.io/registry-site: server
   type: NodePort
