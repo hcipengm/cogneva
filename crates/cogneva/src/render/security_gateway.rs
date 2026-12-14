@@ -30,7 +30,7 @@ pub(crate) fn set_resources(
 }
 
 pub(crate) fn set_images(doc: &mut Value, image: &str) {
-    let Some(spec) = doc.pointer_mut("/spec/template/spec") else {
+    let Some(spec) = doc.pointer_mut(cog_core::contract::env_supersede::POD_TEMPLATE) else {
         return;
     };
     for key in ["containers", "initContainers"] {
@@ -52,15 +52,15 @@ pub(crate) fn set_images(doc: &mut Value, image: &str) {
 }
 
 pub fn render(inputs: &Inputs) -> Result<Value, RenderError> {
-    let text = super::profile_shapes::shape("cogneva-security-gateway", inputs.profile)
+    let text = super::profile_shapes::shape(cog_core::topology::SECURITY_GATEWAY, inputs.profile)
         .ok_or_else(|| {
-            RenderError::Stateful("security-gateway shape missing for this profile".into())
-        })?;
+        RenderError::Stateful("security-gateway shape missing for this profile".into())
+    })?;
     let mut doc: Value = super::profile_shapes::materialize(text)
         .map_err(|e| RenderError::Stateful(format!("security-gateway shape: {e}")))?;
     doc["metadata"]["namespace"] = json!(inputs.namespace);
     set_images(&mut doc, &inputs.image);
-    set_resources(&mut doc, "cogneva-security-gateway", inputs)?;
+    set_resources(&mut doc, cog_core::topology::SECURITY_GATEWAY, inputs)?;
     if inputs.profile == Profile::Multi {
         if let Some(envs) = doc
             .pointer_mut("/spec/template/spec/containers/0/env")
