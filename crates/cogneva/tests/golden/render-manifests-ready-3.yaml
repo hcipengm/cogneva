@@ -97,7 +97,6 @@ spec:
       resources:
         requests:
           storage: 10Gi
-      volumeMode: Filesystem
 ---
 apiVersion: v1
 kind: Service
@@ -254,7 +253,6 @@ spec:
       resources:
         requests:
           storage: 10Gi
-      volumeMode: Filesystem
 ---
 apiVersion: v1
 kind: Service
@@ -388,7 +386,7 @@ spec:
       - command:
         - sh
         - -c
-        - |-
+        - |
           report=/report/redis-info.prom
           props=/report/.redis-info.props
           walprops=/report/.redis-wal.props
@@ -487,7 +485,7 @@ spec:
       - command:
         - sh
         - -c
-        - |-
+        - |
           report=/report/aof-repair.prom
           if ! /opt/cogneva/cogneva --help 2>&1 | grep -q 'repair-aof'; then
             printf '%s 0\n' cogneva_aof_repair_verdict_published > "$report"
@@ -531,7 +529,6 @@ spec:
       resources:
         requests:
           storage: 5Gi
-      volumeMode: Filesystem
 ---
 apiVersion: v1
 kind: Service
@@ -548,7 +545,6 @@ spec:
     port: 6379
     protocol: TCP
     targetPort: redis
-  publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/component: message-queue
     app.kubernetes.io/name: redis
@@ -767,6 +763,10 @@ spec:
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
+  annotations:
+    cogneva.io/hpa-bounds-policy: topology-peak-capacity
+    cogneva.io/hpa-target-policy: protocol-seed
+    cogneva.io/replica-policy: hpa
   labels:
     app.kubernetes.io/component: gateway
     app.kubernetes.io/instance: cogneva
@@ -793,6 +793,10 @@ spec:
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
+  annotations:
+    cogneva.io/hpa-bounds-policy: topology-peak-capacity
+    cogneva.io/hpa-target-policy: protocol-seed
+    cogneva.io/replica-policy: hpa
   labels:
     app.kubernetes.io/component: security-gateway
     app.kubernetes.io/instance: cogneva
@@ -1495,12 +1499,8 @@ spec:
           value: '9100'
         - name: COGNEVA_CLAIM_STORE_ROOT
           value: /host/storage
-        - name: COGNEVA_CLAIM_SCAN_INTERVAL_SECS
-          value: '300'
         - name: COGNEVA_IMAGE_STORE_ROOTS
           value: containerd=/host/containerd,podman=/host/podman,buildah=/host/buildah
-        - name: COGNEVA_IMAGE_SCAN_INTERVAL_SECS
-          value: '900'
         - name: COGNEVA_NODE_NAME
           valueFrom:
             fieldRef:
@@ -1512,8 +1512,8 @@ spec:
           httpGet:
             path: /health/live
             port: http
-          periodSeconds: 5
-          timeoutSeconds: 5
+          periodSeconds: 20
+          timeoutSeconds: 10
         name: claim-store
         ports:
         - containerPort: 9100
@@ -1524,8 +1524,8 @@ spec:
           httpGet:
             path: /health/ready
             port: http
-          periodSeconds: 5
-          timeoutSeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 10
         resources:
           limits:
             cpu: '1'
@@ -1634,8 +1634,8 @@ spec:
           httpGet:
             path: /health/live
             port: http
-          periodSeconds: 5
-          timeoutSeconds: 5
+          periodSeconds: 20
+          timeoutSeconds: 10
         name: host-ledger
         ports:
         - containerPort: 9100
@@ -1646,15 +1646,15 @@ spec:
           httpGet:
             path: /health/ready
             port: http
-          periodSeconds: 5
-          timeoutSeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 10
         resources:
           limits:
             cpu: 100m
             memory: 128Mi
           requests:
             cpu: 10m
-            memory: 32Mi
+            memory: 16Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -1729,13 +1729,6 @@ spec:
         image: registry.example.invalid/cogneva:render-golden
         imagePullPolicy: Always
         name: process-census
-        resources:
-          limits:
-            cpu: 100m
-            memory: 128Mi
-          requests:
-            cpu: 10m
-            memory: 32Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -5103,9 +5096,9 @@ metadata:
   namespace: cogneva
 spec:
   hard:
-    limits.cpu: '71'
-    limits.memory: 134Gi
+    limits.cpu: '79'
+    limits.memory: 149Gi
     pods: '51'
-    requests.cpu: '19'
-    requests.memory: 30Gi
+    requests.cpu: '27'
+    requests.memory: 46Gi
     requests.storage: 2308Gi

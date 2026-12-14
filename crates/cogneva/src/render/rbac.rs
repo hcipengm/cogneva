@@ -2,11 +2,13 @@
 //!
 //! These are fixed authority declarations: the verbs and resources name what
 //! each workload is allowed to do, not how much capacity it gets. The only
-//! delivery input they read is the namespace.
+//! delivery inputs they read are the namespace and the profile (the standard
+//! profile enables neither autoscaling, Traefik middlewares nor resource
+//! governance, so those grants are not issued there).
 
 use serde_json::{json, Value};
 
-use super::Inputs;
+use super::{Inputs, Profile};
 use cog_core::topology::{
     COMPONENT_EVOLUTION, COMPONENT_GATEWAY, COMPONENT_SECURITY_GATEWAY, CONFIG_CONFIGMAP,
     EVOLUTION, PROMPTS_CONFIGMAP, SANDBOX_EXECUTOR, SECRET_INTERNAL, SECRET_OOB, SECURITY_GATEWAY,
@@ -16,7 +18,12 @@ use cog_core::topology::{
 /// Render the namespaced Role/RoleBinding pairs.
 pub fn render(inputs: &Inputs) -> Vec<Value> {
     vec![
-        role(inputs, EVOLUTION, COMPONENT_EVOLUTION, evolution_rules()),
+        role(
+            inputs,
+            EVOLUTION,
+            COMPONENT_EVOLUTION,
+            evolution_rules(inputs.profile),
+        ),
         binding(inputs, EVOLUTION, COMPONENT_EVOLUTION, EVOLUTION),
         role(
             inputs,
@@ -104,20 +111,30 @@ fn binding(inputs: &Inputs, name: &str, component: &str, account: &str) -> Value
     })
 }
 
-fn evolution_rules() -> Value {
-    json!([
-        {"apiGroups": ["apps"], "resources": ["deployments", "daemonsets", "statefulsets"], "verbs": ["get", "list", "watch", "create", "patch", "update"]},
-        {"apiGroups": ["autoscaling"], "resources": ["horizontalpodautoscalers"], "verbs": ["get", "list", "create", "patch"]},
-        {"apiGroups": [""], "resources": ["configmaps", "services", "serviceaccounts", "persistentvolumeclaims"], "verbs": ["get", "list", "watch", "create", "patch", "update"]},
-        {"apiGroups": [""], "resources": ["configmaps"], "verbs": ["delete"]},
-        {"apiGroups": ["networking.k8s.io"], "resources": ["networkpolicies", "ingresses"], "verbs": ["get", "list", "watch", "create", "patch", "update"]},
-        {"apiGroups": ["traefik.io"], "resources": ["middlewares"], "verbs": ["get", "list", "watch", "create", "patch", "update"]},
-        {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch"]},
-        {"apiGroups": [""], "resources": ["resourcequotas", "limitranges"], "verbs": ["get", "list", "watch", "create", "patch", "update"]},
-        {"apiGroups": ["apps"], "resources": ["replicasets"], "verbs": ["get", "list"]},
-        {"apiGroups": [""], "resources": ["events"], "verbs": ["get", "list"]},
-        {"apiGroups": ["batch"], "resources": ["jobs", "cronjobs"], "verbs": ["create", "get", "list", "watch", "patch", "update", "delete"]}
-    ])
+fn evolution_rules(profile: Profile) -> Value {
+    let mut rules = vec![
+        json!({"apiGroups": ["apps"], "resources": ["deployments", "daemonsets", "statefulsets"], "verbs": ["get", "list", "watch", "create", "patch", "update"]}),
+    ];
+    if profile != Profile::Standard {
+        rules.push(json!({"apiGroups": ["autoscaling"], "resources": ["horizontalpodautoscalers"], "verbs": ["get", "list", "create", "patch"]}));
+    }
+    rules.push(json!({"apiGroups": [""], "resources": ["configmaps", "services", "serviceaccounts", "persistentvolumeclaims"], "verbs": ["get", "list", "watch", "create", "patch", "update"]}));
+    rules.push(json!({"apiGroups": [""], "resources": ["configmaps"], "verbs": ["delete"]}));
+    rules.push(json!({"apiGroups": ["networking.k8s.io"], "resources": ["networkpolicies", "ingresses"], "verbs": ["get", "list", "watch", "create", "patch", "update"]}));
+    if profile != Profile::Standard {
+        rules.push(json!({"apiGroups": ["traefik.io"], "resources": ["middlewares"], "verbs": ["get", "list", "watch", "create", "patch", "update"]}));
+    }
+    rules
+        .push(json!({"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list", "watch"]}));
+    if profile != Profile::Standard {
+        rules.push(json!({"apiGroups": [""], "resources": ["resourcequotas", "limitranges"], "verbs": ["get", "list", "watch", "create", "patch", "update"]}));
+    }
+    rules.push(
+        json!({"apiGroups": ["apps"], "resources": ["replicasets"], "verbs": ["get", "list"]}),
+    );
+    rules.push(json!({"apiGroups": [""], "resources": ["events"], "verbs": ["get", "list"]}));
+    rules.push(json!({"apiGroups": ["batch"], "resources": ["jobs", "cronjobs"], "verbs": ["create", "get", "list", "watch", "patch", "update", "delete"]}));
+    Value::Array(rules)
 }
 
 fn llm_admin_rules() -> Value {
@@ -213,5 +230,36 @@ mod tests {
         assert!(gateway.contains("cogneva-secrets-oob"));
         let backup = serde_json::to_string(find("cogneva-backup-export")).unwrap();
         assert!(backup.contains("cogneva-backup"));
+    }
+
+    #[test]
+    fn the_standard_profile_does_not_grant_absent_features() {
+        let mut standard = inputs();
+        standard.profile = Profile::Standard;
+        let docs = render(&standard);
+        let role = docs
+            .iter()
+            .find(|doc| doc["kind"] == "Role" && doc["metadata"]["name"] == "cogneva-evolution")
+            .expect("evolution role");
+        let rules = role["rules"].as_array().expect("rules");
+        assert_eq!(rules.len(), 8);
+        let text = serde_json::to_string(role).unwrap();
+        for word in [
+            "horizontalpodautoscalers",
+            "middlewares",
+            "resourcequotas",
+            "limitranges",
+        ] {
+            assert!(
+                !text.contains(word),
+                "standard evolution role must not grant {word}"
+            );
+        }
+        let multi = render(&inputs());
+        let role = multi
+            .iter()
+            .find(|doc| doc["kind"] == "Role" && doc["metadata"]["name"] == "cogneva-evolution")
+            .expect("evolution role");
+        assert_eq!(role["rules"].as_array().expect("rules").len(), 11);
     }
 }

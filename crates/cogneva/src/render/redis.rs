@@ -54,7 +54,8 @@ if [ ! -s "$report" ]; then
   printf '%s 0\n' cogneva_aof_repair_verdict_published > "$report"
   echo "aof-repair: level=warn no verdict was published (rc=$rc); the AOF findings are unobservable"
 fi
-exit $rc"#;
+exit $rc
+"#;
 fn aof_repair() -> String {
     AOF_REPAIR_TEMPLATE.replace("__COGNEVA_BIN__", &format!("{APP_DIR}/cogneva"))
 }
@@ -113,7 +114,8 @@ while true; do
     } > "$report.tmp" && mv "$report.tmp" "$report"
   fi
   sleep "$interval"
-done"#;
+done
+"#;
 
 fn resources(yaml: &str) -> serde_yaml::Value {
     serde_yaml::from_str(yaml).expect("fixed resource convention")
@@ -259,6 +261,7 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
         services: vec![stateful::BackendService {
             name: "redis".into(),
             headless: true,
+            publish_not_ready_addresses: false,
             port_names: vec!["redis".into()],
         }],
     }
