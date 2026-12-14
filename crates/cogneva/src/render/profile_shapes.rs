@@ -7,131 +7,131 @@ use super::Profile;
 use serde_json::Value;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: affinity_weight_100
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_AFFINITY_WEIGHT_100: i64 = 100;
+const SHAPE_AFFINITY_WEIGHT_100: i64 = 100;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: livenessProbe_failureThreshold_6
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_LIVENESSPROBE_FAILURETHRESHOLD_6: i64 = 6;
+const SHAPE_LIVENESSPROBE_FAILURETHRESHOLD_6: i64 = 6;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: livenessProbe_periodSeconds_20
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_LIVENESSPROBE_PERIODSECONDS_20: i64 = 20;
+const SHAPE_LIVENESSPROBE_PERIODSECONDS_20: i64 = 20;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: livenessProbe_timeoutSeconds_10
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_LIVENESSPROBE_TIMEOUTSECONDS_10: i64 = 10;
+const SHAPE_LIVENESSPROBE_TIMEOUTSECONDS_10: i64 = 10;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: port_audited-llm_8083
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_PORT_AUDITED_LLM_8083: i64 = 8083;
+const SHAPE_PORT_AUDITED_LLM_8083: i64 = 8083;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: port_egress-proxy_8080
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_PORT_EGRESS_PROXY_8080: i64 = 8080;
+const SHAPE_PORT_EGRESS_PROXY_8080: i64 = 8080;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: port_http_8080
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_PORT_HTTP_8080: i64 = 8080;
+const SHAPE_PORT_HTTP_8080: i64 = 8080;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: port_internal_8085
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_PORT_INTERNAL_8085: i64 = 8085;
+const SHAPE_PORT_INTERNAL_8085: i64 = 8085;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: port_llm-proxy_8081
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_PORT_LLM_PROXY_8081: i64 = 8081;
+const SHAPE_PORT_LLM_PROXY_8081: i64 = 8081;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: port_metrics_9090
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_PORT_METRICS_9090: i64 = 9090;
+const SHAPE_PORT_METRICS_9090: i64 = 9090;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: port_webhook_8082
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_PORT_WEBHOOK_8082: i64 = 8082;
+const SHAPE_PORT_WEBHOOK_8082: i64 = 8082;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: port_webhook_9091
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_PORT_WEBHOOK_9091: i64 = 9091;
+const SHAPE_PORT_WEBHOOK_9091: i64 = 9091;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: readinessProbe_failureThreshold_6
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_READINESSPROBE_FAILURETHRESHOLD_6: i64 = 6;
+const SHAPE_READINESSPROBE_FAILURETHRESHOLD_6: i64 = 6;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: readinessProbe_periodSeconds_10
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_READINESSPROBE_PERIODSECONDS_10: i64 = 10;
+const SHAPE_READINESSPROBE_PERIODSECONDS_10: i64 = 10;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: readinessProbe_timeoutSeconds_10
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_READINESSPROBE_TIMEOUTSECONDS_10: i64 = 10;
+const SHAPE_READINESSPROBE_TIMEOUTSECONDS_10: i64 = 10;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: replicas_1
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_REPLICAS_1: i64 = 1;
+const SHAPE_REPLICAS_1: i64 = 1;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: rolling_maxSurge_0
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_ROLLING_MAXSURGE_0: i64 = 0;
+const SHAPE_ROLLING_MAXSURGE_0: i64 = 0;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: rolling_maxSurge_1
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_ROLLING_MAXSURGE_1: i64 = 1;
+const SHAPE_ROLLING_MAXSURGE_1: i64 = 1;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: rolling_maxUnavailable_0
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_ROLLING_MAXUNAVAILABLE_0: i64 = 0;
+const SHAPE_ROLLING_MAXUNAVAILABLE_0: i64 = 0;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: rolling_maxUnavailable_1
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_ROLLING_MAXUNAVAILABLE_1: i64 = 1;
+const SHAPE_ROLLING_MAXUNAVAILABLE_1: i64 = 1;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: secret_default_mode_256
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_SECRET_DEFAULT_MODE_256: i64 = 256;
+const SHAPE_SECRET_DEFAULT_MODE_256: i64 = 256;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: security_fsGroup_0
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_SECURITY_FSGROUP_0: i64 = 0;
+const SHAPE_SECURITY_FSGROUP_0: i64 = 0;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: security_fsGroup_1001
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_SECURITY_FSGROUP_1001: i64 = 1001;
+const SHAPE_SECURITY_FSGROUP_1001: i64 = 1001;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: security_runAsGroup_0
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_SECURITY_RUNASGROUP_0: i64 = 0;
+const SHAPE_SECURITY_RUNASGROUP_0: i64 = 0;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: security_runAsUser_0
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_SECURITY_RUNASUSER_0: i64 = 0;
+const SHAPE_SECURITY_RUNASUSER_0: i64 = 0;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: security_runAsUser_1001
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_SECURITY_RUNASUSER_1001: i64 = 1001;
+const SHAPE_SECURITY_RUNASUSER_1001: i64 = 1001;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: startupProbe_failureThreshold_1022
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_STARTUPPROBE_FAILURETHRESHOLD_1022: i64 = 1022;
+const SHAPE_STARTUPPROBE_FAILURETHRESHOLD_1022: i64 = 1022;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: startupProbe_failureThreshold_60
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_STARTUPPROBE_FAILURETHRESHOLD_60: i64 = 60;
+const SHAPE_STARTUPPROBE_FAILURETHRESHOLD_60: i64 = 60;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: startupProbe_periodSeconds_5
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_STARTUPPROBE_PERIODSECONDS_5: i64 = 5;
+const SHAPE_STARTUPPROBE_PERIODSECONDS_5: i64 = 5;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: startupProbe_timeoutSeconds_5
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_STARTUPPROBE_TIMEOUTSECONDS_5: i64 = 5;
+const SHAPE_STARTUPPROBE_TIMEOUTSECONDS_5: i64 = 5;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: termination_grace_45
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const CAP_TERMINATION_GRACE_45: i64 = 45;
+const SHAPE_TERMINATION_GRACE_45: i64 = 45;
 
 pub fn number(key: &str) -> Option<i64> {
     match key {
-        "affinity_weight_100" => Some(CAP_AFFINITY_WEIGHT_100),
-        "livenessProbe_failureThreshold_6" => Some(CAP_LIVENESSPROBE_FAILURETHRESHOLD_6),
-        "livenessProbe_periodSeconds_20" => Some(CAP_LIVENESSPROBE_PERIODSECONDS_20),
-        "livenessProbe_timeoutSeconds_10" => Some(CAP_LIVENESSPROBE_TIMEOUTSECONDS_10),
-        "port_audited-llm_8083" => Some(CAP_PORT_AUDITED_LLM_8083),
-        "port_egress-proxy_8080" => Some(CAP_PORT_EGRESS_PROXY_8080),
-        "port_http_8080" => Some(CAP_PORT_HTTP_8080),
-        "port_internal_8085" => Some(CAP_PORT_INTERNAL_8085),
-        "port_llm-proxy_8081" => Some(CAP_PORT_LLM_PROXY_8081),
-        "port_metrics_9090" => Some(CAP_PORT_METRICS_9090),
-        "port_webhook_8082" => Some(CAP_PORT_WEBHOOK_8082),
-        "port_webhook_9091" => Some(CAP_PORT_WEBHOOK_9091),
-        "readinessProbe_failureThreshold_6" => Some(CAP_READINESSPROBE_FAILURETHRESHOLD_6),
-        "readinessProbe_periodSeconds_10" => Some(CAP_READINESSPROBE_PERIODSECONDS_10),
-        "readinessProbe_timeoutSeconds_10" => Some(CAP_READINESSPROBE_TIMEOUTSECONDS_10),
-        "replicas_1" => Some(CAP_REPLICAS_1),
-        "rolling_maxSurge_0" => Some(CAP_ROLLING_MAXSURGE_0),
-        "rolling_maxSurge_1" => Some(CAP_ROLLING_MAXSURGE_1),
-        "rolling_maxUnavailable_0" => Some(CAP_ROLLING_MAXUNAVAILABLE_0),
-        "rolling_maxUnavailable_1" => Some(CAP_ROLLING_MAXUNAVAILABLE_1),
-        "secret_default_mode_256" => Some(CAP_SECRET_DEFAULT_MODE_256),
-        "security_fsGroup_0" => Some(CAP_SECURITY_FSGROUP_0),
-        "security_fsGroup_1001" => Some(CAP_SECURITY_FSGROUP_1001),
-        "security_runAsGroup_0" => Some(CAP_SECURITY_RUNASGROUP_0),
-        "security_runAsUser_0" => Some(CAP_SECURITY_RUNASUSER_0),
-        "security_runAsUser_1001" => Some(CAP_SECURITY_RUNASUSER_1001),
-        "startupProbe_failureThreshold_1022" => Some(CAP_STARTUPPROBE_FAILURETHRESHOLD_1022),
-        "startupProbe_failureThreshold_60" => Some(CAP_STARTUPPROBE_FAILURETHRESHOLD_60),
-        "startupProbe_periodSeconds_5" => Some(CAP_STARTUPPROBE_PERIODSECONDS_5),
-        "startupProbe_timeoutSeconds_5" => Some(CAP_STARTUPPROBE_TIMEOUTSECONDS_5),
-        "termination_grace_45" => Some(CAP_TERMINATION_GRACE_45),
+        "affinity_weight_100" => Some(SHAPE_AFFINITY_WEIGHT_100),
+        "livenessProbe_failureThreshold_6" => Some(SHAPE_LIVENESSPROBE_FAILURETHRESHOLD_6),
+        "livenessProbe_periodSeconds_20" => Some(SHAPE_LIVENESSPROBE_PERIODSECONDS_20),
+        "livenessProbe_timeoutSeconds_10" => Some(SHAPE_LIVENESSPROBE_TIMEOUTSECONDS_10),
+        "port_audited-llm_8083" => Some(SHAPE_PORT_AUDITED_LLM_8083),
+        "port_egress-proxy_8080" => Some(SHAPE_PORT_EGRESS_PROXY_8080),
+        "port_http_8080" => Some(SHAPE_PORT_HTTP_8080),
+        "port_internal_8085" => Some(SHAPE_PORT_INTERNAL_8085),
+        "port_llm-proxy_8081" => Some(SHAPE_PORT_LLM_PROXY_8081),
+        "port_metrics_9090" => Some(SHAPE_PORT_METRICS_9090),
+        "port_webhook_8082" => Some(SHAPE_PORT_WEBHOOK_8082),
+        "port_webhook_9091" => Some(SHAPE_PORT_WEBHOOK_9091),
+        "readinessProbe_failureThreshold_6" => Some(SHAPE_READINESSPROBE_FAILURETHRESHOLD_6),
+        "readinessProbe_periodSeconds_10" => Some(SHAPE_READINESSPROBE_PERIODSECONDS_10),
+        "readinessProbe_timeoutSeconds_10" => Some(SHAPE_READINESSPROBE_TIMEOUTSECONDS_10),
+        "replicas_1" => Some(SHAPE_REPLICAS_1),
+        "rolling_maxSurge_0" => Some(SHAPE_ROLLING_MAXSURGE_0),
+        "rolling_maxSurge_1" => Some(SHAPE_ROLLING_MAXSURGE_1),
+        "rolling_maxUnavailable_0" => Some(SHAPE_ROLLING_MAXUNAVAILABLE_0),
+        "rolling_maxUnavailable_1" => Some(SHAPE_ROLLING_MAXUNAVAILABLE_1),
+        "secret_default_mode_256" => Some(SHAPE_SECRET_DEFAULT_MODE_256),
+        "security_fsGroup_0" => Some(SHAPE_SECURITY_FSGROUP_0),
+        "security_fsGroup_1001" => Some(SHAPE_SECURITY_FSGROUP_1001),
+        "security_runAsGroup_0" => Some(SHAPE_SECURITY_RUNASGROUP_0),
+        "security_runAsUser_0" => Some(SHAPE_SECURITY_RUNASUSER_0),
+        "security_runAsUser_1001" => Some(SHAPE_SECURITY_RUNASUSER_1001),
+        "startupProbe_failureThreshold_1022" => Some(SHAPE_STARTUPPROBE_FAILURETHRESHOLD_1022),
+        "startupProbe_failureThreshold_60" => Some(SHAPE_STARTUPPROBE_FAILURETHRESHOLD_60),
+        "startupProbe_periodSeconds_5" => Some(SHAPE_STARTUPPROBE_PERIODSECONDS_5),
+        "startupProbe_timeoutSeconds_5" => Some(SHAPE_STARTUPPROBE_TIMEOUTSECONDS_5),
+        "termination_grace_45" => Some(SHAPE_TERMINATION_GRACE_45),
         _ => None,
     }
 }
