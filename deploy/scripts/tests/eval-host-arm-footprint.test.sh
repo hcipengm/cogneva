@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane: local
+# lane: static
 # A39：评测不能由宿主上的评测臂拉起。终态是「评测与 sandbox 共用一套队列/租约/资源账」，
 # 那条臂（`cogneva eval-table` 与 `scripts/eval/` 下那几支脚本）连同部署面的对端登记一起
 # 退场，判据是 `gone eval-table deploy/ scripts/`。
