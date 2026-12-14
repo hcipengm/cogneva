@@ -91,6 +91,17 @@ const EXEMPT: &[Exemption] = &[
          归档包的名字，两者不互相派生",
     ),
     Exemption::new(
+        "crates/cogneva/src/render/batch.rs",
+        "cogneva-backup-",
+        "备份声明的 PVC 名 `cogneva-backup-pvc` 与演练 CronJob 对象名 `cogneva-backup-drill`\
+         都以这个前缀拼；它们是集群对象的名字，不是归档包名 `BACKUP_PACKAGE_PREFIX` 的读者",
+    ),
+    Exemption::new(
+        "crates/cogneva/src/render/pvcs.rs",
+        "cogneva-backup-",
+        "备份声明的 PVC 名 `cogneva-backup-pvc` 与归档包名前缀同形不同物：PVC 是集群对象名",
+    ),
+    Exemption::new(
         "crates/cogneva/src/cli.rs",
         "change-ledger-",
         "CLI 子命令名 `change-ledger-parity` 与任务 id 前缀 `CHANGE_LEDGER_TASK_PREFIX`\
