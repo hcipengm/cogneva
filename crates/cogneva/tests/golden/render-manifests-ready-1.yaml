@@ -3604,6 +3604,505 @@ spec:
         name: kubectl-bin
 ---
 apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva
+  namespace: cogneva
+spec:
+  ports:
+  - name: http
+    port: 8080
+    protocol: TCP
+    targetPort: http
+  - name: webhook
+    port: 9091
+    protocol: TCP
+    targetPort: webhook
+  - name: internal
+    port: 8085
+    protocol: TCP
+    targetPort: internal
+  selector:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/name: cogneva
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: edge
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-edge
+  namespace: cogneva
+spec:
+  ports:
+  - name: http
+    port: 8080
+    protocol: TCP
+    targetPort: http
+  selector:
+    app.kubernetes.io/component: edge
+    app.kubernetes.io/name: cogneva
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: evolution
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-evolution
+  namespace: cogneva
+spec:
+  ports:
+  - name: http
+    port: 8080
+    protocol: TCP
+    targetPort: http
+  selector:
+    app.kubernetes.io/component: evolution
+    app.kubernetes.io/name: cogneva-evolution
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-security-gateway
+  namespace: cogneva
+spec:
+  ports:
+  - name: egress-proxy
+    port: 8080
+    protocol: TCP
+    targetPort: egress-proxy
+  - name: llm-proxy
+    port: 8081
+    protocol: TCP
+    targetPort: llm-proxy
+  - name: metrics
+    port: 9090
+    protocol: TCP
+    targetPort: metrics
+  selector:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/name: cogneva
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-security-gateway-audited
+  namespace: cogneva
+spec:
+  ports:
+  - name: audited-llm
+    port: 8083
+    protocol: TCP
+    targetPort: audited-llm
+  selector:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/name: cogneva
+  type: ClusterIP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: evolution
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-evolution-deny-egress
+  namespace: cogneva
+spec:
+  egress:
+  - ports:
+    - port: 8080
+      protocol: TCP
+    - port: 8081
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: security-gateway
+  - ports:
+    - port: 5432
+      protocol: TCP
+    - port: 3306
+      protocol: TCP
+    - port: 6379
+      protocol: TCP
+    - port: 4222
+      protocol: TCP
+    - port: 6333
+      protocol: TCP
+    - port: 7700
+      protocol: TCP
+    - port: 9090
+      protocol: TCP
+    - port: 8085
+      protocol: TCP
+    - port: 5000
+      protocol: TCP
+    - port: 9100
+      protocol: TCP
+    to:
+    - podSelector: {}
+  - ports:
+    - port: 9100
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: claim-store
+  - ports:
+    - port: 8080
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: searxng
+  - ports:
+    - port: 11235
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: crawl4ai
+  - ports:
+    - port: 9090
+      protocol: TCP
+    - port: 3100
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+  - ports:
+    - port: 443
+      protocol: TCP
+    - port: 6443
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 10.43.0.0/16
+    - ipBlock:
+        cidr: 0.0.0.0/0
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: evolution
+  policyTypes:
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-internal-ingress
+  namespace: cogneva
+spec:
+  ingress:
+  - ports:
+    - port: 8080
+      protocol: TCP
+    - port: 9091
+      protocol: TCP
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: evolution
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: cogneva
+    ports:
+    - port: 8085
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: gateway
+      app.kubernetes.io/name: cogneva
+  policyTypes:
+  - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: mainline-rollout
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-mainline-rollout-egress
+  namespace: cogneva
+spec:
+  egress:
+  - ports:
+    - port: 443
+      protocol: TCP
+    - port: 6443
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 10.43.0.0/16
+    - ipBlock:
+        cidr: 0.0.0.0/0
+  - ports:
+    - port: 8081
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: security-gateway
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: mainline-rollout
+  policyTypes:
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: sandbox-executor
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-sandbox-executor-egress
+  namespace: cogneva
+spec:
+  egress:
+  - ports:
+    - port: 8083
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: security-gateway
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  - ports:
+    - port: 443
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+  - ports:
+    - port: 3100
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: sandbox-executor
+  policyTypes:
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-security-gateway
+  namespace: cogneva
+spec:
+  egress:
+  - {}
+  ingress:
+  - from:
+    - podSelector: {}
+    ports:
+    - port: 8080
+      protocol: TCP
+    - port: 8081
+      protocol: TCP
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: sandbox-executor
+    ports:
+    - port: 8083
+      protocol: TCP
+  - ports:
+    - port: 8082
+      protocol: TCP
+  - from:
+    - namespaceSelector:
+        matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values:
+          - monitoring
+    ports:
+    - port: 9090
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: security-gateway
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: fetch
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: crawl4ai-egress
+  namespace: cogneva
+spec:
+  egress:
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  - ports:
+    - port: 80
+      protocol: TCP
+    - port: 443
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 127.0.0.0/8
+        - 169.254.0.0/16
+        - 100.64.0.0/10
+    - ipBlock:
+        cidr: ::/0
+        except:
+        - ::1/128
+        - fc00::/7
+        - fe80::/10
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: fetch
+      app.kubernetes.io/name: crawl4ai
+  policyTypes:
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: fetch
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: crawl4ai-ingress
+  namespace: cogneva
+spec:
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: gateway
+          app.kubernetes.io/name: cogneva
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: evolution
+    - podSelector:
+        matchLabels:
+          app: eval-table
+    ports:
+    - port: 11235
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: fetch
+      app.kubernetes.io/name: crawl4ai
+  policyTypes:
+  - Ingress
+---
+apiVersion: v1
 kind: LimitRange
 metadata:
   annotations:

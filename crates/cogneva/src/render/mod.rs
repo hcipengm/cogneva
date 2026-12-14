@@ -62,12 +62,14 @@ pub mod export;
 pub mod ingress;
 pub mod limitrange;
 pub mod meilisearch;
+pub mod network_policies;
 pub mod patroni;
 pub mod profile_shapes;
 pub mod rbac;
 pub mod redis;
 pub mod seaweedfs;
 pub mod security_gateway;
+pub mod services;
 pub mod stateful;
 pub mod support;
 pub mod web_search;
@@ -632,6 +634,8 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.push(security_gateway::render(inputs)?);
     out.extend(app::render(inputs)?);
     out.push(evolution::render(inputs)?);
+    out.extend(services::render(inputs));
+    out.extend(network_policies::render(inputs));
     out.push(limitrange::render(inputs, &out)?);
     Ok(out)
 }
