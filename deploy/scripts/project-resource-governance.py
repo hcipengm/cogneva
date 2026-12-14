@@ -130,6 +130,15 @@ def generated_header(nodes, pg=None, capacity=None, largest_limit=None):
             "# ↑ 连接上限的读数：每池实测并发峰值与当时的池上限（被上限截断时按「至少」读）；\n"
             "#   没有集群的 --check 按这几行重算，与 topology-nodes 同属这份产物。\n"
         )
+    workload_lines = ""
+    if largest_limit is not None and largest_limit.get("workloads"):
+        workload_lines = (
+            "# 实测 workload-resources-json: "
+            + json.dumps(largest_limit["workloads"], sort_keys=True, separators=(",", ":"))
+            + "\n"
+            + "# ↑ 每工作负载第一容器的活 requests/limits 读数：渲染集里不声明 resources\n"
+            + "#   的工作负载由回路按实测抬高，这份读数就是下一次渲染要写回去的值。\n"
+        )
     largest_lines = ""
     if largest_limit is not None:
         # `render-set` 是「没量到」：写数值 0 会被下一跑当成一次读数。只留来源，
@@ -157,6 +166,7 @@ def generated_header(nodes, pg=None, capacity=None, largest_limit=None):
         + pg_lines
         + capacity_lines
         + largest_lines
+        + workload_lines
     )
 
 # 存储额度的余量。它同时受两个约束，而这两个约束要的是同一个方向：
@@ -597,7 +607,33 @@ def values_document(p):
         f"    maxMemory: {p['maxMemory']}\n"
         f"    pvcMaxStorage: {p['pvcMaxStorage']}\n"
         + pg_line
+        + workloads_block(p)
     )
+
+
+def workloads_block(p):
+    """每工作负载的活声明读数：模板发出 resources 的唯一来源。
+
+    空表时整段不写：模板回落到 limitRange 的 equal-share 默认层（首启没有活工作
+    负载，那正是该用默认层的场景）。写一个空 workloads: 会让读者以为量到了。
+    """
+    workloads = (p.get("_largest") or {}).get("workloads") or {}
+    if not workloads:
+        return ""
+    out = ["  workloads:\n"]
+    for name in sorted(workloads):
+        w = workloads[name]
+        req, lim = w.get("requests") or {}, w.get("limits") or {}
+        out.append(f"    {name}:\n")
+        out.append(
+            "      requests: {cpu: \"%s\", memory: \"%s\"}\n"
+            % (req.get("cpu", ""), req.get("memory", ""))
+        )
+        out.append(
+            "      limits: {cpu: \"%s\", memory: \"%s\"}\n"
+            % (lim.get("cpu", ""), lim.get("memory", ""))
+        )
+    return "".join(out)
 
 
 def quota_document(p, namespace="cogneva"):
@@ -870,6 +906,23 @@ def recorded_largest_limit(path):
     return int(cpu.group(1)), int(mem.group(1)), (source.group(1) if source else "recorded")
 
 
+_WORKLOADS_RE = re.compile(r"(?m)^# 实测 workload-resources-json: (\{.*\})$")
+
+
+def recorded_workloads(path):
+    try:
+        text = open(path).read()
+    except OSError:
+        return None
+    m = _WORKLOADS_RE.search(text)
+    if not m:
+        return None
+    try:
+        return json.loads(m.group(1))
+    except json.JSONDecodeError:
+        return None
+
+
 def live_workload_limits(namespace):
     """活工作负载的最大单容器 limits（millicores, bytes）；量不到返回 None。
 
@@ -919,11 +972,34 @@ def live_workload_limits(namespace):
                     )
                 measured += 1
                 mem = max(mem, mem_bytes(lim.get("memory")))
+    workloads = {}
+    for item in items:
+        name = (item.get("metadata") or {}).get("name")
+        spec = item.get("spec") or {}
+        if item.get("kind") == "CronJob":
+            spec = (spec.get("jobTemplate") or {}).get("spec") or {}
+        pod = spec.get("template", {}).get("spec") or {}
+        containers = (pod.get("containers") or []) + (pod.get("initContainers") or [])
+        if not name or not containers:
+            continue
+        c = containers[0]
+        res = c.get("resources") or {}
+        req = res.get("requests") or {}
+        lim = res.get("limits") or {}
+        if not lim:
+            continue
+        workloads[name] = {
+            "requests": {
+                "cpu": str(req.get("cpu", lim.get("cpu", ""))).strip(),
+                "memory": str(req.get("memory", lim.get("memory", ""))).strip(),
+            },
+            "limits": {"cpu": str(lim.get("cpu", "")).strip(), "memory": str(lim.get("memory", "")).strip()},
+        }
     if measured == 0:
         # 空列表、全无 limits、命名空间写错在 API 上都长这样。0 是一个「量到」的数，
         # 而这里什么都没量到——返回 None 让调用方走「读不到」的回落与说明。
         return None
-    return cpu_milli, mem
+    return {"cpu_milli": cpu_milli, "memory_bytes": mem, "workloads": workloads}
 
 
 def resolve_largest_limit(args):
@@ -949,6 +1025,7 @@ def resolve_largest_limit(args):
             "cpu_milli": int(args.largest_limit_cpu_milli),
             "memory_bytes": int(args.largest_limit_memory_bytes),
             "source": "explicit",
+            "workloads": (recorded_workloads(args.largest_limit_from) if args.largest_limit_from else {}) or {},
         }
     if args.largest_limit_from:
         recorded = recorded_largest_limit(args.largest_limit_from)
@@ -961,6 +1038,7 @@ def resolve_largest_limit(args):
             "cpu_milli": recorded[0],
             "memory_bytes": recorded[1],
             "source": recorded[2],
+            "workloads": (recorded_workloads(args.largest_limit_from) if args.largest_limit_from else {}) or {},
         }
     env_cpu = os.environ.get("COGNEVA_LARGEST_LIMIT_CPU_MILLI")
     env_mem = os.environ.get("COGNEVA_LARGEST_LIMIT_MEMORY_BYTES")
@@ -979,9 +1057,10 @@ def resolve_largest_limit(args):
     live = live_workload_limits(namespace)
     if live is not None:
         return {
-            "cpu_milli": live[0],
-            "memory_bytes": live[1],
+            "cpu_milli": live["cpu_milli"],
+            "memory_bytes": live["memory_bytes"],
             "source": "live",
+            "workloads": live["workloads"],
         }
     # 写回路径在没有集群的构建环境里：上一份产物首部记着的读数就是这台集群量到
     # 过的数（与 pg-* 同一处置）。用它而不是回落渲染集——构建期把 max 写回 2/3Gi
@@ -998,6 +1077,7 @@ def resolve_largest_limit(args):
                 "cpu_milli": recorded[0],
                 "memory_bytes": recorded[1],
                 "source": recorded[2],
+                "workloads": recorded_workloads(args.write_values) or {},
             }
     print(
         "NOTE: 读不到活集群里工作负载的 limits（COGNEVA_NAMESPACE="
@@ -1183,6 +1263,20 @@ def main():
     args.default_request_memory = args.default_request_memory or derived_mem
 
     largest_limit = resolve_largest_limit(args)
+    # 只记渲染集里点名的那些工作负载：活读里还有部署器自己建的判据 Job、评测台
+    # 临时 Pod 之类，它们每次运行换名字；带进产物会让「重渲染」每次都不同，而
+    # 模板只消费渲染集里的 workload。
+    declared_names = {
+        (doc.get("metadata") or {}).get("name")
+        for doc in docs
+        if doc.get("kind") in ("Deployment", "StatefulSet", "DaemonSet", "Job", "CronJob")
+    }
+    if largest_limit.get("workloads"):
+        largest_limit["workloads"] = {
+            name: spec
+            for name, spec in largest_limit["workloads"].items()
+            if name in declared_names
+        }
     p = project(
         docs,
         nodes,
@@ -1285,6 +1379,7 @@ def main():
                     "cpu_milli": recorded[0],
                     "memory_bytes": recorded[1],
                     "source": recorded[2],
+                    "workloads": recorded_workloads(path) or {},
                 }
                 p["maxCpu"] = fmt_cpu(
                     max(

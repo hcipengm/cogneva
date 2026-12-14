@@ -5,13 +5,16 @@
 # topology-nodes: 6
 # ↑ 节点数取自渲染时连着的那个集群。没有集群的 --check 按这一行重算，所以它
 #   与下面那些数同属这份产物：拓扑变了，要在一份连得上目标集群的检出上重渲染。
-# 本文件是 parity 基线兼 GitOps 消费物：数值由 chart 渲染集投影，与 chart
-# 渲染出的 spec 逐字段相等（check-deploy-parity.sh 会比）。
 # largest-limit-cpu-milli: 8000
 # largest-limit-memory-bytes: 17179869184
 # largest-limit-source: live
 # ↑ 活工作负载的最大单容器 limits（准入上限必须 ≥ 它）：渲染时从连着的
 #   集群量到；没有集群时按这份产物自己的首部重算，或显式给读数。
+# 实测 workload-resources-json: {"cogneva":{"limits":{"cpu":"4","memory":"12Gi"},"requests":{"cpu":"230m","memory":"1104Mi"}},"cogneva-claim-store":{"limits":{"cpu":"1","memory":"2Gi"},"requests":{"cpu":"10m","memory":"32Mi"}},"cogneva-evolution":{"limits":{"cpu":"8","memory":"16Gi"},"requests":{"cpu":"2050m","memory":"3408Mi"}},"cogneva-host-ledger":{"limits":{"cpu":"100m","memory":"128Mi"},"requests":{"cpu":"10m","memory":"16Mi"}},"cogneva-registry":{"limits":{"cpu":"200m","memory":"256Mi"},"requests":{"cpu":"20m","memory":"32Mi"}},"cogneva-sandbox-executor":{"limits":{"cpu":"4","memory":"8Gi"},"requests":{"cpu":"50m","memory":"144Mi"}},"cogneva-security-gateway":{"limits":{"cpu":"500m","memory":"512Mi"},"requests":{"cpu":"10m","memory":"32Mi"}},"postgres":{"limits":{"cpu":"2","memory":"2Gi"},"requests":{"cpu":"500m","memory":"512Mi"}},"redis":{"limits":{"cpu":"500m","memory":"2Gi"},"requests":{"cpu":"100m","memory":"128Mi"}}}
+# ↑ 每工作负载第一容器的活 requests/limits 读数：渲染集里不声明 resources
+#   的工作负载由回路按实测抬高，这份读数就是下一次渲染要写回去的值。
+# 本文件是 parity 基线兼 GitOps 消费物：数值由 chart 渲染集投影，与 chart
+# 渲染出的 spec 逐字段相等（check-deploy-parity.sh 会比）。
 apiVersion: v1
 kind: ResourceQuota
 metadata:
@@ -27,10 +30,10 @@ metadata:
     app.kubernetes.io/component: resource-governance
 spec:
   hard:
-    requests.cpu: "69"
-    requests.memory: 126Gi
-    limits.cpu: "69"
-    limits.memory: 126Gi
+    requests.cpu: "21"
+    requests.memory: 40Gi
+    limits.cpu: "71"
+    limits.memory: 143Gi
     pods: "44"
     requests.storage: 2308Gi
 ---

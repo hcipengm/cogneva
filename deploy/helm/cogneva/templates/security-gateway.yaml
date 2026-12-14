@@ -358,9 +358,17 @@ spec:
               path: /health/ready
               port: egress-proxy
 {{ toYaml .Values.healthProbes.readiness | indent 12 }}
-          {{- $securityGatewayResources := .Values.securityGateway.resources | default (dict "requests" (dict "cpu" "10m" "memory" "32Mi") "limits" (dict "cpu" "500m" "memory" "512Mi")) }}
+          {{- $lr := .Values.resourceGovernance.limitRange }}
+          {{- $w := index (.Values.resourceGovernance.workloads | default dict) "cogneva-security-gateway" | default dict }}
+          {{- $wreq := index $w "requests" | default dict }}
+          {{- $wlim := index $w "limits" | default dict }}
           resources:
-            {{- toYaml $securityGatewayResources | nindent 12 }}
+            requests:
+              cpu: {{ index $wreq "cpu" | default $lr.defaultRequestCpu | quote }}
+              memory: {{ index $wreq "memory" | default $lr.defaultRequestMemory | quote }}
+            limits:
+              cpu: {{ index $wlim "cpu" | default $lr.defaultCpu | quote }}
+              memory: {{ index $wlim "memory" | default $lr.defaultMemory | quote }}
           {{- if .Values.securityGateway.gitMirror.enabled }}
           volumeMounts:
             - name: git-mirror
