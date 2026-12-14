@@ -812,7 +812,10 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
                         {
                             "name": "volume-walker",
                             "image": inputs.image.clone(),
-                            "imagePullPolicy": "IfNotPresent",
+                            // The project image is delivered under a moving rev
+                            // tag; IfNotPresent would let a cached previous rev
+                            // keep running while the manifest matches.
+                            "imagePullPolicy": "Always",
                             "command": [format!("{APP_DIR}/cogneva")],
                             "args": ["volume-walker"],
                             "env": [
@@ -1339,6 +1342,10 @@ mod tests {
             .find(|c| c["name"] == "volume-walker")
             .expect("no walker sidecar");
         assert_eq!(walker["image"], "localhost:30500/cogneva:main-rev42");
+        assert_eq!(
+            walker["imagePullPolicy"], "Always",
+            "the walker follows a moving rev tag; a cached previous rev would keep the registry GC readings absent"
+        );
         let pvc = docs
             .iter()
             .find(|d| {
