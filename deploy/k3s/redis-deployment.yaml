@@ -92,10 +92,14 @@ spec:
                 secretKeyRef:
                   name: cogneva-secrets
                   key: redis-password
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
           command:
             - sh
             - -c
-            - redis-server --appendonly yes --dir /data --requirepass "$REDIS_PASSWORD"
+            - redis-server --appendonly yes --dir /data --requirepass "$REDIS_PASSWORD" --masterauth "$REDIS_PASSWORD" --replica-announce-ip "$POD_NAME.redis.cogneva.svc.cluster.local" --replica-announce-port 6379
           startupProbe:
             tcpSocket:
               port: redis

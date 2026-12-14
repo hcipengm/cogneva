@@ -82,10 +82,15 @@ spec:
                 secretKeyRef:
                   name: cogneva-secrets
                   key: redis-password
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
           command:
             - sh
             - -c
-            - redis-server --appendonly yes --dir /data --requirepass "$REDIS_PASSWORD"
+            {{- /* lit: 6379 fixed — the Redis protocol port the Service and DSNs name; a deployment changes the Service port, not the server's bound port */}}
+            - redis-server --appendonly yes --dir /data --requirepass "$REDIS_PASSWORD" --masterauth "$REDIS_PASSWORD" --replica-announce-ip "$POD_NAME.redis.cogneva.svc.cluster.local" --replica-announce-port 6379
           # 启动预算单独给：加载 40Mi 级 AOF 的耗时由数据量决定，与"运行中还
           # 能不能应答"是两件事；混用会让数据一多就把健康的实例判死。
           startupProbe:

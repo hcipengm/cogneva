@@ -4,7 +4,7 @@
 //! image input and the namespace. Every container that runs cogneva code takes
 //! `inputs.image` -- the single tag the delivery gate checks.
 
-use super::{ContainerResources, Inputs, RenderError};
+use super::{ContainerResources, Inputs, Profile, RenderError};
 use serde_json::{json, Value};
 
 /// Set every cogneva-code container (containers and initContainers) to the one
@@ -61,6 +61,16 @@ pub fn render(inputs: &Inputs) -> Result<Value, RenderError> {
     doc["metadata"]["namespace"] = json!(inputs.namespace);
     set_images(&mut doc, &inputs.image);
     set_resources(&mut doc, "cogneva-security-gateway", inputs)?;
+    if inputs.profile == Profile::Multi {
+        if let Some(envs) = doc
+            .pointer_mut("/spec/template/spec/containers/0/env")
+            .and_then(Value::as_array_mut)
+        {
+            for (name, value) in super::configmaps::redis_sentinel_env(&inputs.namespace) {
+                envs.push(json!({"name": name, "value": value}));
+            }
+        }
+    }
     Ok(doc)
 }
 
@@ -108,5 +118,25 @@ mod tests {
             doc2["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["cpu"], "900m",
             "a changed reading moves the rendered resources"
         );
+    }
+
+    #[test]
+    fn the_multi_profile_names_the_sentinel_endpoint_and_others_do_not() {
+        let multi = render(&inputs()).unwrap();
+        let env = multi["spec"]["template"]["spec"]["containers"][0]["env"]
+            .as_array()
+            .unwrap();
+        assert!(env.iter().any(|e| e["name"] == "COGNEVA_REDIS_SENTINELS"
+            && e["value"] == "redis-sentinel.other-ns.svc.cluster.local:26379"));
+        assert!(env
+            .iter()
+            .any(|e| e["name"] == "COGNEVA_REDIS_MASTER_NAME" && e["value"] == "cogneva-master"));
+        let mut single = inputs();
+        single.profile = Profile::Single;
+        let single_doc = render(&single).unwrap();
+        let env = single_doc["spec"]["template"]["spec"]["containers"][0]["env"]
+            .as_array()
+            .unwrap();
+        assert!(!env.iter().any(|e| e["name"] == "COGNEVA_REDIS_SENTINELS"));
     }
 }

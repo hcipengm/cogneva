@@ -6,8 +6,9 @@
 //! socket probes and readiness asks `redis-cli ping`.
 
 use super::stateful;
-use super::Inputs;
+use super::{field_env, Inputs};
 use cog_core::paths::APP_DIR;
+use cog_core::topology::CLUSTER_DOMAIN;
 
 const REDIS_IMAGE: &str = "redis:7-alpine";
 // cap: fixed — the redis protocol port the Service and DSNs name.
@@ -164,14 +165,19 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
         command: vec![
             "sh".into(),
             "-c".into(),
-            "redis-server --appendonly yes --dir /data --requirepass \"$REDIS_PASSWORD\"".into(),
+            format!(
+                "redis-server --appendonly yes --dir /data \
+                 --requirepass \"$REDIS_PASSWORD\" --masterauth \"$REDIS_PASSWORD\" \
+                 --replica-announce-ip \"$POD_NAME.redis.{}.{CLUSTER_DOMAIN}\" \
+                 --replica-announce-port {REDIS_PORT}",
+                inputs.namespace
+            ),
         ],
         args: Vec::new(),
-        env: vec![secret_env(
-            "REDIS_PASSWORD",
-            SECRET_NAME,
-            REDIS_PASSWORD_KEY,
-        )],
+        env: vec![
+            secret_env("REDIS_PASSWORD", SECRET_NAME, REDIS_PASSWORD_KEY),
+            field_env("POD_NAME"),
+        ],
         ports: vec![stateful::Port {
             name: "redis".into(),
             port: REDIS_PORT,
@@ -186,6 +192,7 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
         init_containers: vec![stateful::SidecarSpec {
             name: "aof-repair".into(),
             image: inputs.image.clone(),
+            image_pull_policy: "Always",
             command: vec!["sh".into(), "-c".into(), aof_repair()],
             args: Vec::new(),
             env: Vec::new(),
@@ -203,6 +210,7 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
             stateful::SidecarSpec {
                 name: "redis-info-exporter".into(),
                 image: REDIS_IMAGE.into(),
+                image_pull_policy: "IfNotPresent",
                 command: vec!["sh".into(), "-c".into(), INFO_EXPORTER.into()],
                 args: Vec::new(),
                 env: vec![secret_env(
@@ -220,6 +228,7 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
             stateful::SidecarSpec {
                 name: "aof-report-exporter".into(),
                 image: AOF_EXPORTER_IMAGE.into(),
+                image_pull_policy: "IfNotPresent",
                 command: Vec::new(),
                 args: vec![
                     "--collector.disable-defaults".into(),
@@ -272,7 +281,12 @@ mod tests {
             "localhost:30500/cogneva:rev-42"
         );
         assert!(spec.init_containers[0].command[2].contains("repair-aof"));
+        assert_eq!(spec.init_containers[0].image_pull_policy, "Always");
+        assert!(spec.command[2].contains("--masterauth \"$REDIS_PASSWORD\""));
+        assert!(spec.command[2].contains("--replica-announce-ip"));
+        assert!(spec.env.iter().any(|e| e.name == "POD_NAME"));
         assert_eq!(spec.sidecars.len(), 2);
+        assert_eq!(spec.sidecars[0].image_pull_policy, "IfNotPresent");
         assert_eq!(spec.sidecars[0].name, "redis-info-exporter");
         assert!(spec.sidecars[0].command[2].contains("cogneva_redis_memory_used_bytes"));
         assert_eq!(spec.sidecars[1].name, "aof-report-exporter");

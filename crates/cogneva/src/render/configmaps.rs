@@ -48,6 +48,19 @@ const ALERTMANAGER_FROM: &str = "alerts@cogneva.local";
 // observability contract.
 const PROMETHEUS_URL: &str = "http://cog-observability-prometheus.monitoring:9090";
 
+/// The multi-site Redis Sentinel environment: the stable Sentinel Service and
+/// master name for this namespace. Shared by the ConfigMap and the security
+/// gateway so both name the same endpoint.
+pub(crate) fn redis_sentinel_env(namespace: &str) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            REDIS_SENTINELS,
+            format!("redis-sentinel.{namespace}.svc.cluster.local:{REDIS_SENTINEL_PORT}"),
+        ),
+        (REDIS_MASTER_NAME, REDIS_MASTER.to_string()),
+    ]
+}
+
 /// Content assets supplied to the renderer by the delivery caller.
 ///
 /// The large bodies (the application config JSON, prompt files, bootstrap
@@ -275,12 +288,9 @@ fn cogneva_config_data(
     );
     insert(&mut data, "COGNEVA_ALERTMANAGER_EMAIL_USE_TLS", "true");
     if inputs.profile == Profile::Multi {
-        insert(
-            &mut data,
-            REDIS_SENTINELS,
-            format!("redis-sentinel.{ns}.svc.cluster.local:{REDIS_SENTINEL_PORT}"),
-        );
-        insert(&mut data, REDIS_MASTER_NAME, REDIS_MASTER);
+        for (key, value) in redis_sentinel_env(ns) {
+            insert(&mut data, key, value);
+        }
     }
     Ok(data)
 }
