@@ -17143,6 +17143,17 @@ exit 0
         buildah: &str,
         kubectl: &str,
     ) -> MainlineDeployerConfig {
+        // The self-hosted leg is read from a script; the fixtures run it too, so
+        // give it a green stub by default. A test that wants red/unjudged
+        // overwrites this seam while holding ENV_LOCK.
+        let landing = root.join("landing-evidence-green.sh");
+        std::fs::write(&landing, "#!/usr/bin/env bash\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&landing, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::env::set_var("COGNEVA_LANDING_EVIDENCE_SCRIPT", &landing);
         MainlineDeployerConfig {
             enabled: true,
             poll_interval_secs: 60,
