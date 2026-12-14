@@ -9,7 +9,8 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let redis_url = std::env::var(cog_core::env::REDIS_URL)
         .map_err(|_| "set COGNEVA_REDIS_URL to the registry's Redis")?;
     let pool = sqlx::PgPool::connect(&database).await?;
-    let client = redis::Client::open(redis_url)?;
+    let endpoint = cog_storage::redis::endpoint::Endpoint::from_env(&redis_url);
+    let client = endpoint.client().await?;
     let connection = cog_storage::redis::connect(&client).await?;
     let registry = cog_storage::RedisAgentRegistry::new(connection);
     let rows = registry.rebuild_roster(&pool).await?;

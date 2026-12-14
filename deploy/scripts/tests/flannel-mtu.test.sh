@@ -84,16 +84,29 @@ cat > "${bin}/ping" <<'SH'
 #!/usr/bin/env bash
 size=""
 peer=""
+count=1
 while [ $# -gt 0 ]; do
     case "$1" in
         -s) size="$2"; shift 2 ;;
-        -c|-W|-i) shift 2 ;;
+        -c) count="$2"; shift 2 ;;
+        -W|-i) shift 2 ;;
         -M) shift 2 ;;
         *) peer="$1"; shift ;;
     esac
 done
 cap="$(cat "${FAKE_PATH:?}")"
-printf '%s %s\n' "$peer" "$size" >> "${FAKE_PING_LOG:?}"
+n0="$(wc -l < "${FAKE_PING_LOG:?}")"
+for ((k = 1; k <= count; k++)); do
+    printf '%s %s\n' "$peer" "$size" >> "${FAKE_PING_LOG:?}"
+done
+if [ "${FAKE_FLAKY:-0}" = "1" ]; then
+    for ((k = 1; k <= count; k++)); do
+        if [ $(( (n0 + k - 1) % 16 )) -eq 5 ] && [ $((size + 28)) -le "$cap" ]; then
+            exit 0
+        fi
+    done
+    exit 1
+fi
 [ $((size + 28)) -le "$cap" ]
 SH
 chmod +x "${bin}/ping"
@@ -248,11 +261,20 @@ grep -q 'did not answer at the smallest probed size\|no peer carried a frame' "$
 [ "$(issues flannel.1)" = "0" ] || fail "an unusable path still rewrote the bound"
 echo "OK: an unusable path changes nothing"
 
-# No flannel device: nothing to bound, and nothing invented.
+# No flannel device (the one-overlay shape): the tunnel MTU is the pod MTU,
+# with no VXLAN subtraction, and no flannel device is invented.
+echo 1240 > "${FAKE_PATH}"
+printf '1302\n' > "${FAKE_POD_DIR}/pod-4001"
+printf '1302\n' > "${FAKE_POD_DIR}/pod-4002"
 : > "${FAKE_LOG}"
 FLANNEL_DEV=flannel.9 bash "${script}" > "${tmp}/none.txt"
-grep -q 'no flannel.9' "${tmp}/none.txt" || fail "a host without flannel was not named"
-[ ! -s "${FAKE_LOG}" ] || fail "a host without flannel had a command issued"
+grep -q 'no VXLAN' "${tmp}/none.txt" || fail "the one-overlay branch was not named"
+[ "$(tunnel_mtu)" = "1240" ] || fail "the one-overlay tunnel did not take the measured path"
+[ "$(cat "${FAKE_POD_DIR}/pod-4001")" = "1240" ] || fail "a pod did not take the tunnel MTU directly"
+if grep -q 'flannel.9' "${FAKE_LOG}"; then
+    fail "a host without flannel still had a flannel command issued"
+fi
+echo "OK: without flannel the pod MTU is the tunnel MTU"
 
 # Dry run decides the same thing and touches nothing.
 echo 1240 > "${FAKE_PATH}"
@@ -265,10 +287,32 @@ grep -q 'would set' "${tmp}/dry.txt" || fail "the dry run did not judge the chan
 # over this host's own: frames leave here and land there, so the bound they must
 # obey is the one the landing side measured.
 echo 1240 > "${FAKE_PATH}"
-printf '1150\n1240\n' > "${FAKE_CLUSTER_READING}"
+printf '1150|%s\n1240|%s\n' "$(date +%s)" "$(date +%s)" > "${FAKE_CLUSTER_READING}"
 : > "${FAKE_LOG}"
 bash "${script}" > "${tmp}/cluster.txt"
 [ "$(flannel_mtu)" = "1100" ] || fail "a narrower reading elsewhere did not bound this host: $(cat "${tmp}/cluster.txt")"
 echo "OK: the cluster's narrowest reading bounds every host"
+
+# A stale reading from a host that stopped running the rule must not pin the
+# cluster: only fresh readings bound this host.
+echo 1240 > "${FAKE_PATH}"
+old="$(( $(date +%s) - 7200 ))"
+printf '900|%s\n' "$old" > "${FAKE_CLUSTER_READING}"
+: > "${FAKE_LOG}"
+bash "${script}" > "${tmp}/stale.txt"
+[ "$(flannel_mtu)" = "1190" ] || fail "a stale cluster reading still bounded this host: $(cat "${tmp}/stale.txt")"
+echo "OK: a stale cluster reading is ignored"
+
+# A lossy path that still carries the frame must not be read as a small MTU.
+# The fake path loses 15 of every 16 probes regardless of size; a size that
+# fits still proves itself within the attempt window, while a size that does not
+# fit never returns. The old 3-attempt rule shrank this path on loss alone.
+echo 900 > "${FAKE_PATH}"
+: > "${FAKE_CLUSTER_READING}"
+: > "${FAKE_LOG}"
+FAKE_FLAKY=1 bash "${script}" > "${tmp}/flaky.txt"
+[ "$(tunnel_mtu)" = "900" ] || fail "a lossy path was misread as a smaller MTU: $(cat "${tmp}/flaky.txt")"
+[ "$(flannel_mtu)" = "850" ] || fail "flannel did not follow the lossy path's true size: $(cat "${tmp}/flaky.txt")"
+echo "OK: packet loss alone does not shrink the bound"
 
 echo "flannel-mtu: ok"
