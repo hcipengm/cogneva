@@ -2299,12 +2299,26 @@ async fn render_backend_metrics(mb: &dyn cog_core::MetricsBackend) -> String {
 ///
 /// 所以每个 observable 各自包一层 `catch_unwind`。panic 掉的那个按它声明的维度
 /// 记进日志——契约里没有名字，声明的维度就是它唯一的身份。
+///
+/// One observable may hold half of the request's answer deadline, never less
+/// than a second. The deadline is the runtime setting
+/// `gateway.request_timeout_secs`, so a deployment that widens or narrows the
+/// request window moves this bound with it instead of pinning a second,
+/// independently edited number here. Halving leaves the rest of the page room
+/// to answer before the cover closes; the one-second floor keeps a very short
+/// window from cancelling every reader before it starts.
+fn observable_collect_timeout(request_timeout: std::time::Duration) -> std::time::Duration {
+    (request_timeout / 2).max(std::time::Duration::from_secs(1))
+}
+
 async fn collect_observables_isolated(
     observables: &[Arc<dyn cog_core::Observable>],
     dimensions: &[String],
+    request_timeout: std::time::Duration,
 ) -> Vec<cog_core::RawMetric> {
     use futures::stream::StreamExt as _;
     use futures::FutureExt as _;
+    let per_observable_timeout = observable_collect_timeout(request_timeout);
     // The observables are independent readers, so the sweep runs them side by
     // side under the same bound the store reads use: one slow reader (a query
     // behind the shared pool, a walk over a volume) otherwise adds its whole
@@ -2329,13 +2343,24 @@ async fn collect_observables_isolated(
                         .map(|spec| spec.name)
                         .collect();
                     let one = std::slice::from_ref(&observable);
-                    match std::panic::AssertUnwindSafe(cog_core::collect_metrics_for_dimensions(
-                        one, dimensions,
+                    // wall: 等=一个 observable 的采集 / 等不到=只跳过它，页面继续 / 续跑=能，下一次抓取重新开始
+                    match std::panic::AssertUnwindSafe(tokio::time::timeout(
+                        per_observable_timeout,
+                        cog_core::collect_metrics_for_dimensions(one, dimensions),
                     ))
                     .catch_unwind()
                     .await
                     {
-                        Ok(metrics) => metrics,
+                        Ok(Ok(metrics)) => metrics,
+                        Ok(Err(_elapsed)) => {
+                            tracing::warn!(
+                                index,
+                                declared = ?declared,
+                                timeout_secs = per_observable_timeout.as_secs(),
+                                "observable timed out while collecting metrics; serving the rest of the page"
+                            );
+                            Vec::new()
+                        }
                         Err(payload) => {
                             tracing::warn!(
                                 index,
@@ -2396,8 +2421,17 @@ async fn prometheus_metrics_handler(State(state): State<Arc<GatewayState>>) -> R
     // not a literal: an observable answers only the dimensions it branches on,
     // so a dimension left out here is a metric that is counted and exported by
     // nobody, with nothing failing to say so.
-    let observable_metrics =
-        collect_observables_isolated(&state.observables, &state.metrics_dimensions).await;
+    let request_timeout = std::time::Duration::from_secs(
+        state
+            .request_timeout_secs
+            .load(std::sync::atomic::Ordering::Relaxed),
+    );
+    let observable_metrics = collect_observables_isolated(
+        &state.observables,
+        &state.metrics_dimensions,
+        request_timeout,
+    )
+    .await;
     if !observable_metrics.is_empty() {
         if !body.is_empty() {
             body.push('\n');
@@ -4895,13 +4929,104 @@ mod metrics_exposition_tests {
             }),
         ];
 
-        let metrics = collect_observables_isolated(&observables, &[]).await;
+        let metrics =
+            collect_observables_isolated(&observables, &[], std::time::Duration::from_secs(10))
+                .await;
         let names: Vec<&str> = metrics.iter().map(|m| m.name.as_str()).collect();
 
         assert_eq!(
             names,
             vec!["survivor"],
             "panic 掉的那个只该带走自己，其余的读数必须还在: {names:?}"
+        );
+    }
+
+    /// 单个 observable 的边界必须跟着请求窗口走，且有 1 秒下限。
+    ///
+    /// 这里不判“有没有超时”，而判这个数从哪来：宽窗口的一半留出了让页面
+    /// 其余部分答完的时间，窄窗口的下限保证读者不会在开始前就被取消。
+    #[test]
+    fn the_observable_bound_is_half_the_request_window_with_a_one_second_floor() {
+        use std::time::Duration;
+
+        assert_eq!(
+            observable_collect_timeout(Duration::from_secs(30)),
+            Duration::from_secs(15)
+        );
+        assert_eq!(
+            observable_collect_timeout(Duration::from_secs(4)),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            observable_collect_timeout(Duration::from_secs(2)),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            observable_collect_timeout(Duration::from_millis(500)),
+            Duration::from_secs(1)
+        );
+    }
+
+    /// 一个 observable 卡住，不能把整页读数一起带走。
+    ///
+    /// 每个 observable 都是独立读者；其中一个卡在查询或卷走查里时，没有
+    /// per-observable 边界的 `buffered` 会把整次抓取拖到外层 30 s 期限，最后
+    /// 只回 408/0 字节。这里让一个替身永远 pending、另一个正常返回，断言正常
+    /// 读数仍在页面上，且卡住的那个只影响自己。
+    #[tokio::test(start_paused = true)]
+    async fn a_hung_observable_leaves_the_other_readings_on_the_page() {
+        use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
+
+        struct Stub {
+            name: &'static str,
+            hangs: bool,
+        }
+
+        #[async_trait::async_trait]
+        impl Observable for Stub {
+            async fn collect_metrics(
+                &self,
+                _dimension: &str,
+            ) -> cog_core::SFResult<Vec<RawMetric>> {
+                if self.hangs {
+                    std::future::pending::<()>().await;
+                    unreachable!("pending never resolves");
+                }
+                Ok(vec![RawMetric::new(self.name, 1.0)])
+            }
+
+            async fn collect_trace(
+                &self,
+                _task_id: &str,
+            ) -> cog_core::SFResult<Vec<TraceFragment>> {
+                Ok(Vec::new())
+            }
+
+            fn available_dimensions(&self) -> Vec<DimensionSpec> {
+                Vec::new()
+            }
+        }
+
+        let observables: Vec<Arc<dyn Observable>> = vec![
+            Arc::new(Stub {
+                name: "hung",
+                hangs: true,
+            }),
+            Arc::new(Stub {
+                name: "survivor",
+                hangs: false,
+            }),
+        ];
+
+        let metrics =
+            collect_observables_isolated(&observables, &[], std::time::Duration::from_secs(10))
+                .await;
+        let names: Vec<&str> = metrics.iter().map(|m| m.name.as_str()).collect();
+
+        assert_eq!(
+            names,
+            vec!["survivor"],
+            "卡住的那个只该带走自己，其余的读数必须还在: {names:?}"
         );
     }
 
@@ -4957,7 +5082,9 @@ mod metrics_exposition_tests {
             })
             .collect();
 
-        let metrics = collect_observables_isolated(&observables, &[]).await;
+        let metrics =
+            collect_observables_isolated(&observables, &[], std::time::Duration::from_secs(10))
+                .await;
 
         assert_eq!(metrics.len(), 8, "每个 observable 的读数都要进页面");
         let peak = peak.load(Ordering::SeqCst);

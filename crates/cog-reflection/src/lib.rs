@@ -299,6 +299,7 @@ pub const LABEL_REV: &str = "rev";
 /// 读数按「哪条工作流」归属时用的标签键。
 pub const LABEL_WORKFLOW: &str = "workflow";
 
+pub mod landing_evidence;
 pub mod platform_http;
 pub mod plugin;
 

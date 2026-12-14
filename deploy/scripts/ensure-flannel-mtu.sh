@@ -24,6 +24,10 @@
 #
 # Only live interfaces are touched: taking flannel.1 down flushes the node
 # routes flannel installed, and `ip link set mtu` on a live device is atomic.
+#
+# The one-overlay shape (`flannel-backend=none`, the pod-network-one-overlay
+# spec) has no flannel.1. There the pod MTU is the tunnel MTU itself, with no
+# VXLAN header; this rule keeps that single source in place.
 set -euo pipefail
 
 read -r -a IP <<< "${IP:-ip}"
@@ -49,11 +53,25 @@ IPV4_ICMP_HEADER="${IPV4_ICMP_HEADER:-28}"
 PROBE_FLOOR="${PROBE_FLOOR:-576}"
 ceiling_file="${FLANNEL_MTU_CEILING_FILE:-/run/cogneva-flannel-mtu.ceiling}"
 
-# A size passes when one echo out of this many returns. A frame over the path's
-# MTU is dropped whole, so a single reply proves the size got through; a lossy
-# path may need more than one attempt before that proof arrives.
-# cap: fixed — 「超界整包被丢」是判据本身决定的，不是采样偏好。
-PROBE_ATTEMPTS="${PROBE_ATTEMPTS:-3}"
+# A size passes when *one* echo out of a single burst of this many returns. A
+# frame over the path's MTU is dropped whole, so one reply proves the size got
+# through; at a size that does not fit the reply count is still exactly zero.
+# The burst only has to be long enough that random loss does not hide a reply:
+# at 40% loss 8 probes miss with probability 0.4^8 = 0.07%, and at the 65% loss
+# this fault report measured, 16 probes miss with probability 0.65^16 = 0.1%.
+# The probes are sent in one `ping -c N` burst, not N serial one-second waits:
+# a serial window over every peer and every binary-search step would exceed
+# the timer's 300 s start budget on a lossy path.
+# cap: fixed — 「超界整包被丢」是判据本身决定的；16 次只是把随机丢包从判据里排掉。
+PROBE_ATTEMPTS="${PROBE_ATTEMPTS:-16}"
+
+# A peer's published reading is only a reading of the path it saw. A host that
+# stopped running this rule keeps yesterday's number on its Node object, and
+# taking the cluster minimum over stale numbers would pin every host to a bound
+# nobody measures any more. Three beats of the installer's 10-minute timer is
+# the freshness window; a reading without a timestamp is treated as stale.
+# cap: fixed — 3× 安装器的 10 分钟节拍。
+CLUSTER_READING_MAX_AGE="${CLUSTER_READING_MAX_AGE:-1800}"
 
 # The CLI that answers the peer table is not always on the service's PATH: on
 # some hosts it lives next to the daemon that is already running. It is
@@ -80,9 +98,13 @@ set_mtu() { # <dev> <mtu> <what>
     echo "flannel-mtu: $what $dev -> $mtu"
 }
 
-if ! "${IP[@]}" link show "$flannel_dev" >/dev/null 2>&1; then
-    echo "flannel-mtu: no $flannel_dev on this host; nothing to bound"
-    exit 0
+# With the one-overlay shape there is no flannel.1: the pod interface is sized
+# directly from the tunnel, with no VXLAN header to subtract. Keep the same
+# measured bound in both shapes, so the switch does not leave pods at the old
+# size.
+flannel_present=0
+if "${IP[@]}" link show "$flannel_dev" >/dev/null 2>&1; then
+    flannel_present=1
 fi
 
 # The tunnel is the point-to-point device that carries the overlay. A host
@@ -152,15 +174,19 @@ if [ "${DRY_RUN:-0}" != "1" ]; then
 fi
 
 passes() { # <peer> <payload>
-    local peer="$1" payload="$2" i
-    for ((i = 0; i < PROBE_ATTEMPTS; i++)); do
-        "${PING[@]}" -M "do" -s "$payload" -c 1 -W 1 "$peer" >/dev/null 2>&1 && return 0
-    done
-    return 1
+    local peer="$1" payload="$2"
+    # One burst: at least one reply proves the size fits, and a whole-frame
+    # drop yields zero replies. -W 1 bounds each probe; -i 0.2 is the smallest
+    # interval an unprivileged run allows.
+    "${PING[@]}" -M "do" -s "$payload" -c "$PROBE_ATTEMPTS" -i 0.2 -W 1 "$peer" >/dev/null 2>&1
 }
 
 largest_passing() { # <peer> <max payload> -> payload, empty when nothing passes
     local peer="$1" hi="$2" lo=$((PROBE_FLOOR - IPV4_ICMP_HEADER)) mid best=""
+    # A converged or recovered path answers at its old ceiling immediately, so
+    # the common case costs one burst instead of a full binary search. Only a
+    # path that fails there needs the search below.
+    passes "$peer" "$hi" && { printf '%s' "$hi"; return 0; }
     passes "$peer" "$lo" || return 0
     best="$lo"
     while [ "$lo" -le "$hi" ]; do
@@ -202,10 +228,15 @@ fi
 # narrowest reading, so each host publishes what it measured and everyone takes
 # the smallest. A cluster that cannot be read leaves the local reading standing.
 node_name="$(hostname)"
+now="$(date +%s)"
 [ "${DRY_RUN:-0}" = "1" ] || \
-    "${KUBECTL[@]}" annotate node "$node_name" "cogneva.io/tunnel-mtu=$inner" --overwrite >/dev/null 2>&1 || true
-cluster_inner="$("${KUBECTL[@]}" get nodes -o jsonpath='{range .items[*]}{.metadata.annotations.cogneva\.io/tunnel-mtu}{"\n"}{end}' 2>/dev/null \
-    | awk 'NF && $1 ~ /^[0-9]+$/ { if (min == "" || $1 < min) min = $1 } END { print min }')"
+    "${KUBECTL[@]}" annotate node "$node_name" "cogneva.io/tunnel-mtu=$inner" "cogneva.io/tunnel-mtu-at=$now" --overwrite >/dev/null 2>&1 || true
+cluster_inner="$("${KUBECTL[@]}" get nodes -o jsonpath='{range .items[*]}{.metadata.annotations.cogneva\.io/tunnel-mtu}{"|"}{.metadata.annotations.cogneva\.io/tunnel-mtu-at}{"\n"}{end}' 2>/dev/null \
+    | awk -F'|' -v now="$now" -v max_age="$CLUSTER_READING_MAX_AGE" '
+        $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && now - $2 <= max_age {
+            if (min == "" || $1 < min) min = $1
+        }
+        END { print min }' || true)"
 case "${cluster_inner:-}" in
     ''|*[!0-9]*) ;;
     *) if [ "$cluster_inner" -lt "$inner" ]; then
@@ -214,8 +245,12 @@ case "${cluster_inner:-}" in
        fi ;;
 esac
 
-target_flannel=$((inner - VXLAN_OVERHEAD))
-[ "$target_flannel" -ge "$PROBE_FLOOR" ] || {
+if [ "$flannel_present" = 1 ]; then
+    target_pod=$((inner - VXLAN_OVERHEAD))
+else
+    target_pod="$inner"
+fi
+[ "$target_pod" -ge "$PROBE_FLOOR" ] || {
     if [ "${DRY_RUN:-0}" != "1" ] && [ "$device_mtu" -lt "$ceiling" ]; then
         "${IP[@]}" link set dev "$tunnel" mtu "$device_mtu"
     fi
@@ -224,26 +259,32 @@ target_flannel=$((inner - VXLAN_OVERHEAD))
 }
 
 if [ "${DRY_RUN:-0}" = "1" ]; then
-    echo "flannel-mtu: would set $tunnel $device_mtu -> $inner, $flannel_dev -> $target_flannel (narrowest path $narrowest carries $inner)"
+    if [ "$flannel_present" = 1 ]; then
+        echo "flannel-mtu: would set $tunnel $device_mtu -> $inner, $flannel_dev -> $target_pod (narrowest path $narrowest carries $inner, minus VXLAN $VXLAN_OVERHEAD)"
+    else
+        echo "flannel-mtu: would set $tunnel $device_mtu -> $inner and pod eth0 -> $target_pod (narrowest path $narrowest carries $inner; no VXLAN)"
+    fi
     exit 0
 fi
 
 [ "$device_mtu" -eq "$inner" ] || set_mtu "$tunnel" "$inner" "tunnel"
 
-current_flannel="$(link_mtu "$flannel_dev")"
-if [ -n "$current_flannel" ] && [ "$current_flannel" != "$target_flannel" ]; then
-    set_mtu "$flannel_dev" "$target_flannel" "vxlan"
+if [ "$flannel_present" = 1 ]; then
+    current_flannel="$(link_mtu "$flannel_dev")"
+    if [ -n "$current_flannel" ] && [ "$current_flannel" != "$target_pod" ]; then
+        set_mtu "$flannel_dev" "$target_pod" "vxlan"
+    fi
 fi
 
 # New pods take their interface size from the CNI subnet file, which k3s wrote
 # at startup from the old bound; pods already running keep the size they were
 # created with. Both are brought to the same measured bound so a frame crosses
 # either way.
-if [ -f "$subnet_env" ]; then
-    if ! grep -q "^FLANNEL_MTU=${target_flannel}$" "$subnet_env"; then
+if [ "$flannel_present" = 1 ] && [ -f "$subnet_env" ]; then
+    if ! grep -q "^FLANNEL_MTU=${target_pod}$" "$subnet_env"; then
         sed -i "/^FLANNEL_MTU=/d" "$subnet_env"
-        printf 'FLANNEL_MTU=%s\n' "$target_flannel" >> "$subnet_env"
-        echo "flannel-mtu: $subnet_env FLANNEL_MTU -> $target_flannel"
+        printf 'FLANNEL_MTU=%s\n' "$target_pod" >> "$subnet_env"
+        echo "flannel-mtu: $subnet_env FLANNEL_MTU -> $target_pod"
     fi
 fi
 
@@ -259,9 +300,13 @@ while read -r id; do
     [ -n "$host_net" ] && [ "$host_net" = "$pod_net" ] && continue
     current_pod="$("${NSENTER[@]}" -t "$pid" -n "${IP[@]}" -o link show eth0 2>/dev/null | sed -n 's/.* mtu \([0-9][0-9]*\).*/\1/p' || true)"
     [ -n "$current_pod" ] || continue
-    [ "$current_pod" = "$target_flannel" ] && continue
-    "${NSENTER[@]}" -t "$pid" -n "${IP[@]}" link set dev eth0 mtu "$target_flannel" 2>/dev/null \
-        && echo "flannel-mtu: pod $id eth0 $current_pod -> $target_flannel"
+    [ "$current_pod" = "$target_pod" ] && continue
+    "${NSENTER[@]}" -t "$pid" -n "${IP[@]}" link set dev eth0 mtu "$target_pod" 2>/dev/null \
+        && echo "flannel-mtu: pod $id eth0 $current_pod -> $target_pod"
 done <<< "$containers"
 
-echo "flannel-mtu: bound $target_flannel (narrowest path $narrowest carries $inner, minus VXLAN $VXLAN_OVERHEAD)"
+if [ "$flannel_present" = 1 ]; then
+    echo "flannel-mtu: bound $target_pod (narrowest path $narrowest carries $inner, minus VXLAN $VXLAN_OVERHEAD)"
+else
+    echo "flannel-mtu: bound $target_pod (narrowest path $narrowest carries $inner; no VXLAN, pod MTU = tunnel MTU)"
+fi

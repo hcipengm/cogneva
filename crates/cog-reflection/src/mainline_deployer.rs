@@ -3160,6 +3160,9 @@ struct MainlineState {
 
 pub struct MainlineDeployer {
     cfg: MainlineDeployerConfig,
+    /// 自托管那一腿的证据脚本。放在实例上而不是每次读进程 env：测试夹具会并发
+    /// 构造部署器，进程级 env 会让一个测试的红/未判桩被另一个测试的绿桩覆盖。
+    landing_evidence_script: std::path::PathBuf,
     /// 部署器独占一棵稳定路径的工作树。与进化任务的工作树互不干涉：这里是
     /// 唯一能自由 `reset --hard` 的检出，任何第三方检出停在哪里都不影响它。
     workspaces: std::sync::Arc<crate::workspace::WorkspaceManager>,
@@ -3446,6 +3449,14 @@ fn apply_verb_args(namespace: &str, server_side: bool) -> Vec<String> {
     args
 }
 
+/// The landing-evidence script for this deployment. Tests inject a stub through
+/// the env seam; production runs the one in the delivery worktree.
+fn landing_evidence_script() -> std::path::PathBuf {
+    std::env::var("COGNEVA_LANDING_EVIDENCE_SCRIPT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("deploy/scripts/check-a45-delivery.sh"))
+}
+
 impl MainlineDeployer {
     pub fn new(
         cfg: MainlineDeployerConfig,
@@ -3453,6 +3464,7 @@ impl MainlineDeployer {
     ) -> Self {
         Self {
             cfg,
+            landing_evidence_script: landing_evidence_script(),
             workspaces,
             upstream_note: std::sync::Mutex::new("pending".to_string()),
             metrics: None,
@@ -4025,14 +4037,23 @@ impl MainlineDeployer {
                 CiAsk::PickTarget
             };
             let (verdict, failed_checks, reasons, _, cancelled_checks) =
-                self.ci_verdict_with_failures(rev, ask).await;
+                self.ci_verdict_with_reasons(rev, ask).await;
             let held_verdict = verdict;
+            // 这一问有没有真的发生：连接/响应/配置坏了是没有回答，不是「还没判红」。
+            // 它不能进下面「没验过」的兜底，否则一次读失败就把没人核对过的版本送上线。
+            let unreadable = reasons.iter().any(|(_, reason)| {
+                reason.is_absent_answer() || *reason == CiNoVerdictReason::BadApiBase
+            });
+            let reason_slugs: Vec<String> = reasons
+                .iter()
+                .map(|(platform, reason)| format!("{platform}:{}", reason.label()))
+                .collect();
             // 红的**全是取消**、而这段扣住已经等满窗口：上游没有给出结论，这一版
             // 不算红。判词与「扣住」那一侧走同一个函数、同一个时钟，两处不能各判各的
             // ——一边放行了、另一边还把同一版当红挡着，主线就永远停在这里。
             let (verdict, waived_reasons) = Self::waive_a_hold_that_only_cancellations_hold_up(
                 verdict,
-                reasons,
+                reason_slugs,
                 &failed_checks,
                 &cancelled_checks,
                 hold_since_unix,
@@ -4051,15 +4072,35 @@ impl MainlineDeployer {
                 head_waived_reasons = waived_reasons;
             }
             match verdict {
-                // 最新的绿树就是它，往回不必再问。
+                // 最新的绿树就是它——但它只是**hosted**那一腿。另一腿（要现网集群
+                // 的 self-hosted 格）按同一个 rev 读一次：两腿都绿才交付；红了记
+                // 红；未判（没跑、读不到、脚本不在）不是绿，这一版不放行，继续
+                // 往回找两腿都绿的版本。`ci.yml` 按 lane 跳过 self-hosted，所以只问
+                // check-runs 的判词里这一格永远是空的。
                 Some(true) => {
-                    return Some(CiPick {
-                        target: Some(rev.to_string()),
-                        waived,
-                        newest_red,
-                        head_verdict,
-                        head_waived_reasons,
-                    })
+                    let evidence =
+                        crate::landing_evidence::read(&self.landing_evidence_script, rev).await;
+                    match evidence {
+                        crate::landing_evidence::LandingEvidence::Green => {
+                            return Some(CiPick {
+                                target: Some(rev.to_string()),
+                                waived,
+                                newest_red,
+                                head_verdict,
+                                head_waived_reasons,
+                            })
+                        }
+                        crate::landing_evidence::LandingEvidence::Red => {
+                            if newest_red.is_none() {
+                                newest_red = Some(rev.to_string());
+                            }
+                        }
+                        crate::landing_evidence::LandingEvidence::Unjudged => {
+                            if rev == tip {
+                                head_verdict = None;
+                            }
+                        }
+                    }
                 }
                 // 红的记下来，继续往回找绿的那一版。
                 Some(false) => {
@@ -4067,6 +4108,9 @@ impl MainlineDeployer {
                         newest_red = Some(rev.to_string());
                     }
                 }
+                // 一次都没问到（连接/响应坏了/配置缺基址）：这不是「还没被判红」，
+                // 不能进兜底。继续往回找明确绿的；找不到就这一轮不滚。
+                None if unreadable => {}
                 // 没有判词、也没有取消：它算兜底候选（最新的一版「还没被判红」），
                 // 但继续往回找那一版明确绿的——绿的比「没验过」值得滚。
                 None if cancelled_checks.is_empty() => {
@@ -5924,14 +5968,14 @@ impl MainlineDeployer {
     /// 被排除的那几条另起一列而不是混进失败名：这一列是「上游有一条红检查，而判词
     /// 仍然放行」的唯一凭据。它为空与「没有排除任何检查」同形，所以它每次只带本轮
     /// 实际排掉的那几条，不做累计。
-    async fn ci_verdict_with_failures(
+    async fn ci_verdict_with_reasons(
         &self,
         rev: &str,
         ask: CiAsk,
     ) -> (
         Option<bool>,
         Vec<String>,
-        Vec<String>,
+        Vec<(&'static str, CiNoVerdictReason)>,
         Vec<String>,
         Vec<CancelledCheck>,
     ) {
@@ -5999,6 +6043,23 @@ impl MainlineDeployer {
         // 靠另一端照常前进」在读数面上完全不存在——2026-10-30 实测：Gitee 的 401 在
         // 计数面上是一行都没有的，只有 Job 日志里那一句。
         self.record_ci_verdict_reason_reading(&reasons, ask).await;
+        (verdict, failed, reasons, excluded, cancelled)
+    }
+
+    /// 与 [`Self::ci_verdict_with_reasons`] 同一份判据，原因折成 `平台:原因` 串。
+    async fn ci_verdict_with_failures(
+        &self,
+        rev: &str,
+        ask: CiAsk,
+    ) -> (
+        Option<bool>,
+        Vec<String>,
+        Vec<String>,
+        Vec<String>,
+        Vec<CancelledCheck>,
+    ) {
+        let (verdict, failed, reasons, excluded, cancelled) =
+            self.ci_verdict_with_reasons(rev, ask).await;
         // 原因按「平台:原因」拼回去，与原因计数器同一套取值域；判出结论的轮次没有原因。
         let reason_slugs: Vec<String> = reasons
             .iter()
@@ -17086,6 +17147,17 @@ exit 0
         buildah: &str,
         kubectl: &str,
     ) -> MainlineDeployerConfig {
+        // The self-hosted leg is read from a script; the fixtures run it too, so
+        // give it a green stub by default. A test that wants red/unjudged
+        // overwrites this seam while holding ENV_LOCK.
+        let landing = root.join("landing-evidence-green.sh");
+        std::fs::write(&landing, "#!/usr/bin/env bash\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&landing, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        std::env::set_var("COGNEVA_LANDING_EVIDENCE_SCRIPT", &landing);
         MainlineDeployerConfig {
             enabled: true,
             poll_interval_secs: 60,
@@ -19280,6 +19352,137 @@ exit 0
                 head_verdict: None,
             }),
             "窗口里有红、没有绿：这一轮没有一版能滚，不能拿没验过的头去顶"
+        );
+    }
+
+    /// The hosted check-runs being green is one leg. A red or unjudged
+    /// self-hosted leg means no target; both green means the hosted-green rev.
+    #[tokio::test]
+    async fn a_hosted_green_rev_builds_only_when_the_self_hosted_leg_is_green() {
+        let _env = ENV_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (bare, work, rev_a, _rev_b) = setup_repos(root).await;
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let buildah = fake_buildah(&bin_dir, "");
+        let deployed = main_image("localhost:30500", &rev_a);
+        let kubectl = fake_kubectl(&bin_dir, &deployed);
+        real_git(&work, &["fetch", "local", "main"]).await;
+        real_git(&work, &["reset", "--hard", "FETCH_HEAD"]).await;
+        std::fs::write(work.join("lib.rs"), "fn c() {}\n").unwrap();
+        real_git(&work, &["add", "."]).await;
+        real_git(&work, &["commit", "-m", "c"]).await;
+        real_git(&work, &["push", "local", "HEAD:main"]).await;
+        let rev_c = real_git_stdout(&work, &["rev-parse", "HEAD"]).await;
+        let ci = move |path: &str| -> String {
+            if path.contains("/status ") {
+                return HTTP_404.to_string();
+            }
+            http_200(r#"{"check_runs":[{"name":"Test","conclusion":"success"}]}"#)
+        };
+        let (endpoint, _seen) = fake_ci_by_rev(ci).await;
+        let mut cfg = test_config(root, &bare, &buildah, &kubectl);
+        cfg.upstreams = vec![crate::config::UpstreamTrackConfig {
+            platform: crate::config::CodePlatform::Github,
+            repo: "owner/repo".into(),
+            api_base: Some(format!("http://{endpoint}/github")),
+        }];
+        let mut deployer = MainlineDeployer::new(cfg, test_workspaces(root, &bare));
+        for (name, code, want) in [
+            ("red", 1, None),
+            ("unjudged", 2, None),
+            ("green", 0, Some(rev_c.clone())),
+        ] {
+            let stub = root.join(format!("landing-{name}.sh"));
+            std::fs::write(&stub, format!("#!/usr/bin/env bash\nexit {code}\n")).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            deployer.landing_evidence_script = stub.clone();
+            let picked = deployer
+                .newest_ci_green_revision(&rev_c, Some(&rev_a), 12, None)
+                .await;
+            assert_eq!(
+                picked.and_then(|p| p.target),
+                want,
+                "{name}: hosted green + self-hosted {name} must {} build",
+                if want.is_some() { "allow" } else { "not" }
+            );
+        }
+    }
+
+    /// 一次都没问到不是「还没被判红」：连接/响应坏了的那一版不能进兜底。
+    ///
+    /// 但一次读失败也不该挡住更旧的明确绿：C 读不到、B 绿时仍滚 B；只有
+    /// 读不到的那一版可挑时，这一轮不滚，而不是把它当「没验过」送上线。
+    #[tokio::test]
+    async fn an_unreadable_ci_answer_is_not_a_fallback_target() {
+        let _env = ENV_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (bare, work, rev_a, rev_b) = setup_repos(root).await;
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let buildah = fake_buildah(&bin_dir, "");
+        let deployed = main_image("localhost:30500", &rev_a);
+        let kubectl = fake_kubectl(&bin_dir, &deployed);
+
+        real_git(&work, &["fetch", "local", "main"]).await;
+        real_git(&work, &["reset", "--hard", "FETCH_HEAD"]).await;
+        std::fs::write(work.join("lib.rs"), "fn c() {}\n").unwrap();
+        real_git(&work, &["add", "."]).await;
+        real_git(&work, &["commit", "-m", "c"]).await;
+        real_git(&work, &["push", "local", "HEAD:main"]).await;
+        let rev_c = real_git_stdout(&work, &["rev-parse", "HEAD"]).await;
+
+        // C 的两条 CI 接口都回了 200 但 body 读不成；B 是明确绿。
+        let broken = rev_c.clone();
+        let ci = move |path: &str| -> String {
+            if path.contains(&broken) {
+                return http_200("not json");
+            }
+            if path.contains("/status ") {
+                return HTTP_404.to_string();
+            }
+            http_200(r#"{"check_runs":[{"name":"Test","conclusion":"success"}]}"#)
+        };
+        let (endpoint, _seen) = fake_ci_by_rev(ci).await;
+        let mut cfg = test_config(root, &bare, &buildah, &kubectl);
+        cfg.upstreams = vec![crate::config::UpstreamTrackConfig {
+            platform: crate::config::CodePlatform::Github,
+            repo: "owner/repo".into(),
+            api_base: Some(format!("http://{endpoint}/github")),
+        }];
+        let deployer = MainlineDeployer::new(cfg, test_workspaces(root, &bare));
+
+        assert_eq!(
+            deployer
+                .newest_ci_green_revision(&rev_c, Some(&rev_a), 12, None)
+                .await,
+            Some(CiPick {
+                waived: None,
+                head_waived_reasons: Vec::new(),
+                target: Some(rev_b.clone()),
+                newest_red: None,
+                head_verdict: None,
+            }),
+            "C 读不到时仍要滚更旧的明确绿 B，不能因一次读失败停住"
+        );
+        assert_eq!(
+            deployer
+                .newest_ci_green_revision(&rev_c, Some(&rev_b), 12, None)
+                .await,
+            Some(CiPick {
+                waived: None,
+                head_waived_reasons: Vec::new(),
+                target: None,
+                newest_red: None,
+                head_verdict: None,
+            }),
+            "只有读不到的 C 可挑时这一轮不滚，不能把读失败当「没判红」"
         );
     }
 
