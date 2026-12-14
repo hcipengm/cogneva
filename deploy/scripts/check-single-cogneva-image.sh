@@ -26,6 +26,12 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 [ -n "${image}" ] || { echo "缺少 --image REPO:TAG：这份清单要统一到的唯一镜像" >&2; exit 3; }
+ref="${image##*/}"
+case "${ref}" in
+    *@sha256:*) : ;;
+    *:*) tag="${ref##*:}"; case "${tag}" in local|latest|"") echo "浮动 tag ${tag:-<none>} 不是可钉住的 CI revision：先固定唯一输入（exit 1）" >&2; exit 1 ;; esac ;;
+    *) echo "image 没有 tag：先固定唯一输入（exit 1）" >&2; exit 1 ;;
+esac
 want_tag="${image##*:}"
 report="$(mktemp)"; trap 'rm -f "${report}"' EXIT
 if [ "${live}" = 1 ]; then

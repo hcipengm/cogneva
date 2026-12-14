@@ -29,6 +29,17 @@ YAML
 out="$(bash "${gate}" --image registry.example.invalid/cogneva:main-abc --rendered "${one}" 2>&1)" && rc=0 || rc=$?
 [ "${rc}" -eq 0 ] && ok "同一 tag ⇒ 绿" || bad "同一 tag 判红（rc=${rc}）：${out}"
 
+floating="${work}/floating.yaml"
+cat >"${floating}" <<'YAML'
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: app}
+spec: {template: {spec: {containers: [{name: app, image: "registry.example.invalid/cogneva:local"}]}}}
+YAML
+out="$(bash "${gate}" --image registry.example.invalid/cogneva:local --rendered "${floating}" 2>&1)" && rc=0 || rc=$?
+{ [ "${rc}" -eq 1 ] && grep -q '浮动 tag' <<<"${out}"; } \
+  && ok "唯一输入是 :local ⇒ 红，不按单 tag 放行" || bad "唯一输入 :local 被判绿（rc=${rc}）：${out}"
+
 two="${work}/two.yaml"
 cat >"${two}" <<'YAML'
 apiVersion: apps/v1
