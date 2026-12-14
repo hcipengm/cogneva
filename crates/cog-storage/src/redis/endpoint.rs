@@ -70,6 +70,15 @@ impl Endpoint {
         }
     }
 
+    /// Check the URL parses without opening a connection. Every storage
+    /// constructor still has to reject a malformed declaration at build time;
+    /// asking a sentinel would be a network attempt, and a face that can only
+    /// be built against a live sentinel is a face a process loses when it
+    /// starts one second early.
+    pub fn validate(url: &str) -> redis::RedisResult<()> {
+        redis::ConnectionInfo::from_str(url).map(|_| ())
+    }
+
     /// A client for the master as of this call. In sentinel mode this asks the
     /// sentinels every time, which is what makes a failover visible.
     pub async fn client(&self) -> redis::RedisResult<redis::Client> {
@@ -151,6 +160,8 @@ async fn lookup_master(sentinels: &[String], master: &str) -> redis::RedisResult
 mod tests {
     use super::*;
 
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// The sentinel list is a deployment fact; the credentials and db come from
     /// the URL the deployment already carries, so both spellings agree.
     #[test]
@@ -180,5 +191,70 @@ mod tests {
     async fn a_url_endpoint_opens_the_client_it_names() {
         let endpoint = Endpoint::Url("redis://127.0.0.1:6379".into());
         assert!(endpoint.client().await.is_ok());
+    }
+
+    /// The deployment facts are read from the two names the chart injects;
+    /// credentials and db still come from the URL. This is the only place the
+    /// environment is read, so a constructor that opens a raw client bypasses
+    /// the whole failover contract.
+    #[test]
+    fn from_env_reads_the_declared_sentinels() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var(
+            cog_core::env::REDIS_SENTINELS,
+            "redis-sentinel.cogneva.svc:26379",
+        );
+        std::env::set_var(cog_core::env::REDIS_MASTER_NAME, "cogneva-master");
+
+        assert_eq!(
+            Endpoint::from_env("redis://:pw@redis:6379/2"),
+            Endpoint::Sentinel {
+                sentinels: vec!["redis-sentinel.cogneva.svc:26379".into()],
+                master: "cogneva-master".into(),
+                username: None,
+                password: Some("pw".into()),
+                db: 2,
+            }
+        );
+
+        std::env::remove_var(cog_core::env::REDIS_SENTINELS);
+        std::env::remove_var(cog_core::env::REDIS_MASTER_NAME);
+    }
+
+    /// The bypasses named in D4 all construct through this module. A later
+    /// `redis::Client::open(redis_url)` in one of these files would silently
+    /// reintroduce the fixed-endpoint failure after a sentinel promotion.
+    #[test]
+    fn every_storage_constructor_goes_through_the_endpoint() {
+        let sources = [
+            ("redis/kv.rs", include_str!("kv.rs")),
+            ("redis/backend.rs", include_str!("backend.rs")),
+            ("redis/registry.rs", include_str!("registry.rs")),
+            ("dlq.rs", include_str!("../dlq.rs")),
+            ("plugin.rs", include_str!("../plugin.rs")),
+            (
+                "backends/redis_state.rs",
+                include_str!("../backends/redis_state.rs"),
+            ),
+            ("wal/mod.rs", include_str!("../wal/mod.rs")),
+        ];
+        for (name, source) in sources {
+            assert!(
+                !source.contains("redis::Client::open"),
+                "{name} opens a raw URL client; construct it through Endpoint::from_env"
+            );
+        }
+
+        for (name, source) in &sources[1..] {
+            assert!(
+                source.contains("Endpoint::from_env"),
+                "{name} does not name Endpoint::from_env"
+            );
+        }
+        assert!(
+            sources[0].1.contains("Endpoint::validate")
+                && sources[0].1.contains("Reconnecting::from_url_with_budget"),
+            "redis/kv.rs no longer validates the URL and hands the endpoint to the reconnecting channel"
+        );
     }
 }

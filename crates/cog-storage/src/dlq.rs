@@ -23,7 +23,11 @@ pub struct RedisDeadLetterQueue {
 #[cfg(feature = "redis")]
 impl RedisDeadLetterQueue {
     pub async fn new(redis_url: &str, queue_key: impl Into<String>) -> SFResult<Self> {
-        let client = redis::Client::open(redis_url).map_err(|e| SFError::Redis(e.to_string()))?;
+        let endpoint = crate::redis::endpoint::Endpoint::from_env(redis_url);
+        let client = endpoint
+            .client()
+            .await
+            .map_err(|e| SFError::Redis(e.to_string()))?;
         let connection = crate::redis::connect(&client)
             .await
             .map_err(|e| SFError::Redis(e.to_string()))?;
