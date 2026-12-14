@@ -781,9 +781,20 @@ fn container_resource_bounds_in_templates_come_from_values() {
             if !carries_bounds {
                 continue;
             }
-            let by_reference = block
-                .iter()
-                .any(|child| child.contains("toYaml") || child.contains("include"));
+            // A bound may also come from values through an explicit lookup: the
+            // governance projection writes the live workload resources into
+            // `resourceGovernance.workloads`, and the templates fall back to
+            // `limitRange` defaults first-boot. Those are still references to a
+            // values leaf; only a typed literal (cpu: 100m) has no judgement.
+            let by_reference = block.iter().any(|child| {
+                child.contains("toYaml")
+                    || child.contains("include")
+                    || (child.contains("{{")
+                        && (child.contains("$wreq")
+                            || child.contains("$wlim")
+                            || child.contains("$lr.")
+                            || child.contains(".Values")))
+            });
             if !by_reference {
                 let shown = path
                     .strip_prefix(repo_root())
