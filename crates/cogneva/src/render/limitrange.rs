@@ -149,8 +149,14 @@ pub fn render(inputs: &super::Inputs, docs: &[Value]) -> Result<Value, RenderErr
             };
             max_cpu = max_cpu.max(cpu);
             max_mem = max_mem.max(mem);
-            annotations.insert("cogneva.io/largest-limit-cpu-milli".into(), json!(cpu));
-            annotations.insert("cogneva.io/largest-limit-memory-bytes".into(), json!(mem));
+            annotations.insert(
+                "cogneva.io/largest-limit-cpu-milli".into(),
+                json!(cpu.to_string()),
+            );
+            annotations.insert(
+                "cogneva.io/largest-limit-memory-bytes".into(),
+                json!(mem.to_string()),
+            );
         }
     }
     // Invariant: the ceiling admits every container this delivery declares.
@@ -180,6 +186,15 @@ pub fn render(inputs: &super::Inputs, docs: &[Value]) -> Result<Value, RenderErr
     }
     let min_cpu = lr.min_cpu.trim().to_string();
     let min_mem = lr.min_memory.trim().to_string();
+    if lr.pvc_default_storage.trim().is_empty()
+        || lr.pvc_max_storage.trim().is_empty()
+        || lr.pvc_min_storage.trim().is_empty()
+    {
+        return Err(RenderError::Stateful(
+            "limit range: PVC admission layer missing (default/max/min storage are readings)"
+                .into(),
+        ));
+    }
     Ok(json!({
         "apiVersion": "v1",
         "kind": "LimitRange",
@@ -198,6 +213,11 @@ pub fn render(inputs: &super::Inputs, docs: &[Value]) -> Result<Value, RenderErr
             "defaultRequest": {"cpu": request_cpu, "memory": request_mem},
             "max": {"cpu": format_cpu(max_cpu), "memory": format_memory(max_mem)},
             "min": {"cpu": min_cpu, "memory": min_mem}
+        }, {
+            "type": "PersistentVolumeClaim",
+            "default": {"storage": lr.pvc_default_storage.trim()},
+            "max": {"storage": lr.pvc_max_storage.trim()},
+            "min": {"storage": lr.pvc_min_storage.trim()}
         }]}
     }))
 }
