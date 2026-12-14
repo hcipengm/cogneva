@@ -657,6 +657,9 @@ fn env_value(env: &EnvVar) -> Value {
 fn volume_claim_template(backend: &BackendSpec, storage_class: Option<&str>) -> Value {
     let mut spec = mapping_map(vec![
         ("accessModes", Value::Sequence(vec![s("ReadWriteOnce")])),
+        // The live claim declares volumeMode; a claim template is immutable, so
+        // omitting the API default here makes the next apply a rejection.
+        ("volumeMode", s("Filesystem")),
         (
             "resources",
             mapping(vec![(
