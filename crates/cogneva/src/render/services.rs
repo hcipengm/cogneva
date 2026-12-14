@@ -10,8 +10,9 @@
 
 use super::{Inputs, Profile};
 use cog_core::topology::{
-    COMPONENT_EVOLUTION, COMPONENT_GATEWAY, COMPONENT_SECURITY_GATEWAY, EVOLUTION, LABEL_COMPONENT,
-    LABEL_NAME, SECURITY_GATEWAY,
+    COMPONENT_EVOLUTION, COMPONENT_GATEWAY, COMPONENT_SECURITY_GATEWAY, EVOLUTION,
+    K8S_INSTANCE_LABEL, K8S_VERSION_LABEL, LABEL_COMPONENT, LABEL_NAME, MANAGED_BY_LABEL,
+    SECURITY_GATEWAY, SECURITY_GATEWAY_AUDITED,
 };
 use serde_json::{json, Map, Value};
 
@@ -50,15 +51,15 @@ fn labels(component: &str) -> Value {
     let mut m = Map::new();
     m.insert(LABEL_NAME.to_string(), Value::String("cogneva".into()));
     m.insert(
-        "app.kubernetes.io/instance".to_string(),
+        K8S_INSTANCE_LABEL.to_string(),
         Value::String(INSTANCE.into()),
     );
     m.insert(
-        "app.kubernetes.io/managed-by".to_string(),
+        MANAGED_BY_LABEL.to_string(),
         Value::String(MANAGED_BY.into()),
     );
     m.insert(
-        "app.kubernetes.io/version".to_string(),
+        K8S_VERSION_LABEL.to_string(),
         Value::String(env!("CARGO_PKG_VERSION").into()),
     );
     m.insert(LABEL_COMPONENT.to_string(), Value::String(component.into()));
@@ -154,7 +155,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
     ));
     out.push(service(
         ns,
-        "cogneva-security-gateway-audited",
+        SECURITY_GATEWAY_AUDITED,
         COMPONENT_SECURITY_GATEWAY,
         "cogneva",
         COMPONENT_SECURITY_GATEWAY,
@@ -165,24 +166,9 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{fixture_limit_range, Inputs, Profile};
+    use super::super::fixture_inputs_delivery as inputs;
+    use super::super::Profile;
     use super::*;
-
-    fn inputs(profile: Profile) -> Inputs {
-        Inputs {
-            namespace: "delivery-ns".into(),
-            profile,
-            ready_servers: 2,
-            image: "registry.example.invalid/cogneva:main-abc123".into(),
-            secrets_create: false,
-            gateway_max_replicas: 1,
-            security_gateway_max_replicas: 1,
-            limit_range: fixture_limit_range(),
-            workload_resources: crate::render::fixture_workload_resources(),
-            topology: Default::default(),
-            config: crate::render::fixture_config(),
-        }
-    }
 
     fn by_name<'a>(docs: &'a [Value], name: &str) -> &'a Value {
         docs.iter()
@@ -198,7 +184,7 @@ mod tests {
                 "cogneva",
                 "cogneva-evolution",
                 "cogneva-security-gateway",
-                "cogneva-security-gateway-audited",
+                SECURITY_GATEWAY_AUDITED,
             ] {
                 let svc = by_name(&docs, name);
                 assert_eq!(svc["metadata"]["namespace"], "delivery-ns");

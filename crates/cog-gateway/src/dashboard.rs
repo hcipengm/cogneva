@@ -22,7 +22,7 @@ const INDEX_FILE_NAME: &str = "index.html";
 /// 不内嵌任何编译期绝对路径：二进制随整个目录树搬迁到任何位置，只要
 /// web 与二进制的相对布局不变就能找到；显式 env 仍是第一优先级。
 pub fn web_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("COGNEVA_WEB_DIR") {
+    if let Ok(dir) = std::env::var(cog_core::env::WEB_DIR) {
         return PathBuf::from(dir);
     }
     if let Ok(path) = std::env::var(DASHBOARD_PATH_ENV) {

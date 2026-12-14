@@ -27,7 +27,8 @@ use serde_json::{json, Value};
 use cog_core::contract::observability::METRICS_PATH;
 use cog_core::paths::APP_DIR;
 use cog_core::topology::{
-    CLUSTER_DOMAIN, COMPONENT_REGISTRY, LABEL_COMPONENT, LABEL_NAME, REGISTRY,
+    CLUSTER_DOMAIN, COMPONENT_REGISTRY, LABEL_COMPONENT, LABEL_NAME, MANAGED_BY_LABEL, REGISTRY,
+    REGISTRY_ROLE_LABEL,
 };
 
 /// A label map built from the declared keys. The keys are spelled in
@@ -43,10 +44,7 @@ pub(crate) fn labels(name: &str, component: &str) -> Value {
 pub(crate) fn labels_with_managed_by(name: &str, component: &str) -> Value {
     let mut m = labels(name, component);
     if let Value::Object(ref mut o) = m {
-        o.insert(
-            "app.kubernetes.io/managed-by".into(),
-            json!("cogneva-render"),
-        );
+        o.insert(MANAGED_BY_LABEL.into(), json!("cogneva-render"));
     }
     m
 }
@@ -741,7 +739,7 @@ fn registry_labels(inputs: &Inputs) -> Value {
     if inputs.profile == Profile::Multi {
         if let Value::Object(ref mut object) = labels {
             object.insert("cogneva.io/registry-site".into(), json!(SITE_SERVER));
-            object.insert("cogneva.io/registry-role".into(), json!("writer"));
+            object.insert(REGISTRY_ROLE_LABEL.into(), json!("writer"));
         }
     }
     labels
@@ -880,6 +878,40 @@ pub(crate) fn fixture_workload_resources() -> std::collections::BTreeMap<String,
 /// A minimal content fixture for the ConfigMap inputs. The real bodies are
 /// content assets; tests only need forms that carry the fields the renderer
 /// reads and the namespace-bearing tokens it rewrites.
+#[cfg(test)]
+pub(crate) fn fixture_inputs_delivery(profile: Profile) -> Inputs {
+    Inputs {
+        namespace: "delivery-ns".into(),
+        profile,
+        ready_servers: 2,
+        image: "registry.example.invalid/cogneva:main-abc123".into(),
+        secrets_create: false,
+        gateway_max_replicas: 1,
+        security_gateway_max_replicas: 1,
+        limit_range: fixture_limit_range(),
+        workload_resources: fixture_workload_resources(),
+        topology: Default::default(),
+        config: fixture_config(),
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_inputs_other(profile: Profile) -> Inputs {
+    Inputs {
+        namespace: "other-ns".into(),
+        profile,
+        ready_servers: 2,
+        image: "registry.example.invalid/cogneva:main-abc123".into(),
+        secrets_create: false,
+        gateway_max_replicas: 2,
+        security_gateway_max_replicas: 2,
+        limit_range: fixture_limit_range(),
+        workload_resources: fixture_workload_resources(),
+        topology: Default::default(),
+        config: fixture_config(),
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn fixture_config() -> configmaps::ConfigInputs {
     use std::collections::BTreeMap;

@@ -111,6 +111,28 @@ pub const LABEL_COMPONENT: &str = "app.kubernetes.io/component";
 pub const LABEL_DATABASE_VOLUME: &str = "cogneva.io/database-volume";
 /// [`LABEL_DATABASE_VOLUME`] 的唯一取值。
 pub const DATABASE_VOLUME_LABEL_VALUE: &str = "true";
+/// Additional fixed Kubernetes label keys carried by the rendered objects.
+///
+/// The names are declared here so the renderer and the readers that select
+/// the same objects do not spell them twice.
+pub const K8S_INSTANCE_LABEL: &str = "app.kubernetes.io/instance";
+pub const MANAGED_BY_LABEL: &str = "app.kubernetes.io/managed-by";
+pub const K8S_VERSION_LABEL: &str = "app.kubernetes.io/version";
+pub const REGISTRY_ROLE_LABEL: &str = "cogneva.io/registry-role";
+pub const LOGS_LABEL: &str = "cogneva.io/logs";
+/// The evolution loop's claim objects; names carry the evolution Deployment
+/// prefix but are cluster objects of their own.
+pub const EVOLUTION_CLAIM: &str = "cogneva-evolution-pvc";
+pub const EVOLUTION_SOURCE_CLAIM: &str = "cogneva-evolution-source-pvc";
+pub const EVOLUTION_DATA_CLAIM: &str = "cogneva-evolution-data-pvc";
+/// The sandbox executor's headless per-replica Service and its egress policy.
+pub const SANDBOX_PODS_SERVICE: &str = "cogneva-sandbox-executor-pods";
+pub const SANDBOX_EGRESS_POLICY: &str = "cogneva-sandbox-executor-egress";
+/// The audited channel Service in front of the security gateway.
+pub const SECURITY_GATEWAY_AUDITED: &str = "cogneva-security-gateway-audited";
+/// The evolution deny-egress NetworkPolicy object.
+pub const EVOLUTION_DENY_EGRESS_POLICY: &str = "cogneva-evolution-deny-egress";
+
 /// The `LABEL_NAME` value of the workloads [`MAIN_DEPLOYMENT`],
 /// [`SECURITY_GATEWAY`] and [`SANDBOX_EXECUTOR`] all answer to.
 pub const WORKLOAD_NAME: &str = "cogneva";
@@ -185,7 +207,7 @@ pub const SERVICE_ACCOUNT_TOKEN_FILE: &str = service_account_file!("token");
 /// `--set global.namespace=<other>` only the first two are right, and a wrong
 /// namespace does not fail loudly -- `get` returns an empty list.
 pub fn namespace() -> String {
-    if let Ok(from_env) = std::env::var("COGNEVA_NAMESPACE") {
+    if let Ok(from_env) = std::env::var(crate::env::NAMESPACE) {
         let trimmed = from_env.trim();
         if !trimmed.is_empty() {
             return trimmed.to_string();

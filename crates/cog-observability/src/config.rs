@@ -875,8 +875,8 @@ impl Default for ElasticsearchConfig {
 /// indistinguishable from one nobody set.
 /// The Loki settings' variable names, declared once: the mapping table and any
 /// renderer that writes the env read these instead of respelling them.
-pub const LOKI_ENABLED_ENV: &str = "COGNEVA_LOKI_ENABLED";
-pub const LOKI_ENDPOINT_ENV: &str = "COGNEVA_LOKI_ENDPOINT";
+pub const LOKI_ENABLED_ENV: &str = cog_core::env::LOKI_ENABLED_ENV;
+pub const LOKI_ENDPOINT_ENV: &str = cog_core::env::LOKI_ENDPOINT_ENV;
 
 pub const OBS_ENV: &[(&str, &str)] = &[
     (LOKI_ENABLED_ENV, "loki.enabled"),
@@ -890,23 +890,23 @@ pub const OBS_ENV: &[(&str, &str)] = &[
     ("COGNEVA_CLICKHOUSE_USERNAME", "clickhouse.username"),
     ("COGNEVA_CLICKHOUSE_PASSWORD", "clickhouse.password"),
     (
-        "COGNEVA_ALERTMANAGER_WEBHOOK_URL",
+        cog_core::env::ALERTMANAGER_WEBHOOK_URL,
         "alertmanager.webhook_url",
     ),
     (
-        "COGNEVA_ALERTMANAGER_EMAIL_RECIPIENTS",
+        cog_core::env::ALERTMANAGER_EMAIL_RECIPIENTS,
         "alertmanager.email.recipients",
     ),
     (
-        "COGNEVA_ALERTMANAGER_EMAIL_SMTP_HOST",
+        cog_core::env::ALERTMANAGER_EMAIL_SMTP_HOST,
         "alertmanager.email.smtp_host",
     ),
     (
-        "COGNEVA_ALERTMANAGER_EMAIL_SMTP_PORT",
+        cog_core::env::ALERTMANAGER_EMAIL_SMTP_PORT,
         "alertmanager.email.smtp_port",
     ),
     (
-        "COGNEVA_ALERTMANAGER_EMAIL_SMTP_USERNAME",
+        cog_core::env::ALERTMANAGER_EMAIL_SMTP_USERNAME,
         "alertmanager.email.smtp_username",
     ),
     (
@@ -914,23 +914,23 @@ pub const OBS_ENV: &[(&str, &str)] = &[
         "alertmanager.email.smtp_password",
     ),
     (
-        "COGNEVA_ALERTMANAGER_EMAIL_FROM",
+        cog_core::env::ALERTMANAGER_EMAIL_FROM,
         "alertmanager.email.from_address",
     ),
     (
-        "COGNEVA_ALERTMANAGER_EMAIL_USE_TLS",
+        cog_core::env::ALERTMANAGER_EMAIL_USE_TLS,
         "alertmanager.email.use_tls",
     ),
     (
-        "COGNEVA_ALERTMANAGER_EMAIL_SUBJECT_TEMPLATE",
+        cog_core::env::ALERTMANAGER_EMAIL_SUBJECT_TEMPLATE,
         "alertmanager.email.subject_template",
     ),
     (
-        "COGNEVA_ALERTMANAGER_SLACK_WEBHOOK_URL",
+        cog_core::env::ALERTMANAGER_SLACK_WEBHOOK_URL,
         "alertmanager.slack.webhook_url",
     ),
     (
-        "COGNEVA_ALERTMANAGER_SLACK_CHANNEL",
+        cog_core::env::ALERTMANAGER_SLACK_CHANNEL,
         "alertmanager.slack.channel",
     ),
     ("COGNEVA_INFRA_WATCH_ENABLED", "infra_watch.enabled"),

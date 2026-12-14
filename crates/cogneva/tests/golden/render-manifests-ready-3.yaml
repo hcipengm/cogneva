@@ -1,0 +1,4999 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app.kubernetes.io/component: event-bus
+    app.kubernetes.io/name: nats-cluster
+  name: nats-cluster
+  namespace: cogneva
+spec:
+  podManagementPolicy: Parallel
+  replicas: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: event-bus
+      app.kubernetes.io/name: nats-cluster
+  serviceName: nats-headless
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: event-bus
+        app.kubernetes.io/name: nats-cluster
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: nats-cluster
+              topologyKey: kubernetes.io/hostname
+            weight: 100
+      containers:
+      - command:
+        - sh
+        - -c
+        - exec nats-server --jetstream --store_dir=/data --http_port=8222 --server_name=$POD_NAME --cluster_name=cogneva --cluster=nats://0.0.0.0:6222 --routes=nats://nats-cluster-0.nats-headless.cogneva.svc.cluster.local:6222,nats://nats-cluster-1.nats-headless.cogneva.svc.cluster.local:6222,nats://nats-cluster-2.nats-headless.cogneva.svc.cluster.local:6222
+        env:
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        image: nats:2.10-alpine
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /healthz
+            port: monitor
+          initialDelaySeconds: 0
+          periodSeconds: 20
+          timeoutSeconds: 10
+        name: nats-cluster
+        ports:
+        - containerPort: 4222
+          name: client
+          protocol: TCP
+        - containerPort: 6222
+          name: cluster
+          protocol: TCP
+        - containerPort: 8222
+          name: monitor
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /healthz
+            port: monitor
+          initialDelaySeconds: 0
+          periodSeconds: 10
+          timeoutSeconds: 10
+        resources:
+          limits:
+            cpu: 500m
+            memory: 1Gi
+          requests:
+            cpu: 100m
+            memory: 256Mi
+        startupProbe:
+          failureThreshold: 60
+          httpGet:
+            path: /healthz
+            port: monitor
+          initialDelaySeconds: 0
+          periodSeconds: 5
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /data
+          name: data
+      nodeSelector:
+        cogneva.site: server
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: 10Gi
+      volumeMode: Filesystem
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: event-bus
+    app.kubernetes.io/name: nats-cluster
+  name: nats-headless
+  namespace: cogneva
+spec:
+  clusterIP: None
+  ports:
+  - name: client
+    port: 4222
+    protocol: TCP
+    targetPort: client
+  - name: cluster
+    port: 6222
+    protocol: TCP
+    targetPort: cluster
+  - name: monitor
+    port: 8222
+    protocol: TCP
+    targetPort: monitor
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/component: event-bus
+    app.kubernetes.io/name: nats-cluster
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: event-bus
+    app.kubernetes.io/name: nats-cluster
+  name: nats-service
+  namespace: cogneva
+spec:
+  ports:
+  - name: client
+    port: 4222
+    protocol: TCP
+    targetPort: client
+  - name: monitor
+    port: 8222
+    protocol: TCP
+    targetPort: monitor
+  selector:
+    app.kubernetes.io/component: event-bus
+    app.kubernetes.io/name: nats-cluster
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app.kubernetes.io/component: vector-db
+    app.kubernetes.io/name: qdrant-cluster
+  name: qdrant-cluster
+  namespace: cogneva
+spec:
+  podManagementPolicy: Parallel
+  replicas: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: vector-db
+      app.kubernetes.io/name: qdrant-cluster
+  serviceName: qdrant-headless
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: vector-db
+        app.kubernetes.io/name: qdrant-cluster
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: qdrant-cluster
+              topologyKey: kubernetes.io/hostname
+            weight: 100
+      containers:
+      - command:
+        - sh
+        - -c
+        - if [ "$POD_NAME" = "qdrant-cluster-0" ]; then exec /qdrant/qdrant --uri "http://$POD_NAME.qdrant-headless.cogneva.svc.cluster.local:6335"; else exec /qdrant/qdrant --uri "http://$POD_NAME.qdrant-headless.cogneva.svc.cluster.local:6335" --bootstrap http://qdrant-cluster-0.qdrant-headless.cogneva.svc.cluster.local:6335; fi
+        env:
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: QDRANT__CLUSTER__ENABLED
+          value: 'true'
+        - name: QDRANT__CLUSTER__P2P__PORT
+          value: '6335'
+        image: qdrant/qdrant:v1.13.4
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /
+            port: http
+          initialDelaySeconds: 0
+          periodSeconds: 20
+          timeoutSeconds: 10
+        name: qdrant-cluster
+        ports:
+        - containerPort: 6333
+          name: http
+          protocol: TCP
+        - containerPort: 6334
+          name: grpc
+          protocol: TCP
+        - containerPort: 6335
+          name: p2p
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /
+            port: http
+          initialDelaySeconds: 0
+          periodSeconds: 10
+          timeoutSeconds: 10
+        resources:
+          limits:
+            cpu: 1000m
+            memory: 2Gi
+          requests:
+            cpu: 100m
+            memory: 512Mi
+        startupProbe:
+          failureThreshold: 60
+          httpGet:
+            path: /
+            port: http
+          initialDelaySeconds: 0
+          periodSeconds: 5
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /qdrant/storage
+          name: data
+      nodeSelector:
+        cogneva.site: server
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: 10Gi
+      volumeMode: Filesystem
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: vector-db
+    app.kubernetes.io/name: qdrant-cluster
+  name: qdrant-headless
+  namespace: cogneva
+spec:
+  clusterIP: None
+  ports:
+  - name: http
+    port: 6333
+    protocol: TCP
+    targetPort: http
+  - name: grpc
+    port: 6334
+    protocol: TCP
+    targetPort: grpc
+  - name: p2p
+    port: 6335
+    protocol: TCP
+    targetPort: p2p
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/component: vector-db
+    app.kubernetes.io/name: qdrant-cluster
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: vector-db
+    app.kubernetes.io/name: qdrant-cluster
+  name: qdrant
+  namespace: cogneva
+spec:
+  ports:
+  - name: http
+    port: 6333
+    protocol: TCP
+    targetPort: http
+  - name: grpc
+    port: 6334
+    protocol: TCP
+    targetPort: grpc
+  selector:
+    app.kubernetes.io/component: vector-db
+    app.kubernetes.io/name: qdrant-cluster
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app.kubernetes.io/component: message-queue
+    app.kubernetes.io/name: redis
+  name: redis
+  namespace: cogneva
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: message-queue
+      app.kubernetes.io/name: redis
+  serviceName: redis
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: message-queue
+        app.kubernetes.io/name: redis
+    spec:
+      containers:
+      - command:
+        - sh
+        - -c
+        - redis-server --appendonly yes --dir /data --requirepass "$REDIS_PASSWORD" --masterauth "$REDIS_PASSWORD" --replica-announce-ip "$POD_NAME.redis.cogneva.svc.cluster.local" --replica-announce-port 6379
+        env:
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: redis-password
+              name: cogneva-secrets
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        image: redis:7-alpine
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 6
+          initialDelaySeconds: 0
+          periodSeconds: 20
+          tcpSocket:
+            port: redis
+          timeoutSeconds: 10
+        name: redis
+        ports:
+        - containerPort: 6379
+          name: redis
+          protocol: TCP
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - redis-cli -a "$REDIS_PASSWORD" --no-auth-warning ping
+          failureThreshold: 6
+          initialDelaySeconds: 0
+          periodSeconds: 10
+          timeoutSeconds: 10
+        resources:
+          limits:
+            cpu: 500m
+            memory: 2Gi
+          requests:
+            cpu: 100m
+            memory: 128Mi
+        startupProbe:
+          failureThreshold: 60
+          initialDelaySeconds: 0
+          periodSeconds: 5
+          tcpSocket:
+            port: redis
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /data
+          name: data
+      - command:
+        - sh
+        - -c
+        - |-
+          report=/report/redis-info.prom
+          props=/report/.redis-info.props
+          walprops=/report/.redis-wal.props
+          interval=30
+          wal_interval=300
+          # How many keys start with `wal:` and how long the longest one is.
+          # The log list of each agent is never deleted, so this is the pair
+          # that says whether the per-session cap is holding and how much of
+          # the dataset the logs are. One EVAL walks the keyspace server side
+          # and LLENs each match, because the shell would otherwise fork a
+          # client per key; that walk is why it runs on its own slower clock
+          # rather than with every INFO. It reads keys, never writes them.
+          wal_census='local c=0 local n=0 local cur="0" repeat local r=redis.call("SCAN",cur,"MATCH","wal:*","COUNT",1000) cur=r[1] for i=1,#r[2] do local l=redis.call("LLEN",r[2][i]) if l>n then n=l end c=c+1 end until cur=="0" return {c,n}'
+          value() { sed -n "s/^$1://p" "$props" | head -n 1 | tr -d '\r'; }
+          line() { sed -n "$2p" "$1" 2>/dev/null | head -n 1; }
+          scanned=0
+          while true; do
+            if redis-cli -h 127.0.0.1 -p 6379 -a "$REDIS_PASSWORD" --no-auth-warning INFO \
+                > "$props" 2>/dev/null && grep -q '^used_memory:' "$props"; then
+              now=$(date +%s)
+              # The census writes its own file and is read back from it, so a
+              # failed scan leaves the last pair and an ageing timestamp
+              # rather than dropping the series out of the exposition.
+              if [ $((now - scanned)) -ge "$wal_interval" ]; then
+                census=$(redis-cli -h 127.0.0.1 -p 6379 -a "$REDIS_PASSWORD" --no-auth-warning \
+                  EVAL "$wal_census" 0 2>/dev/null)
+                wal_keys=$(printf '%s\n' "$census" | sed -n '1p')
+                wal_max=$(printf '%s\n' "$census" | sed -n '2p')
+                case "$wal_keys$wal_max" in
+                  ''|*[!0-9]*) : ;;
+                  *) printf '%s\n%s\n%s\n' "$wal_keys" "$wal_max" "$now" \
+                       > "$walprops.tmp" && mv "$walprops.tmp" "$walprops"
+                     scanned=$now ;;
+                esac
+              fi
+              db0=$(value db0)
+              keys=${db0#*keys=}
+              keys=${keys%%,*}
+              {
+                printf '%s %s\n' "cogneva_redis_memory_used_bytes" "$(value used_memory)"
+                printf '%s %s\n' "cogneva_redis_connected_clients" "$(value connected_clients)"
+                printf '%s %s\n' "cogneva_redis_maxclients" "$(value maxclients)"
+                printf '%s %s\n' "cogneva_redis_info_interval_seconds" "$interval"
+                printf '%s %s\n' "cogneva_redis_info_updated_timestamp_seconds" "$now"
+                printf '%s %s\n' "cogneva_redis_wal_scan_interval_seconds" "$wal_interval"
+                wal_keys=$(line "$walprops" 1)
+                wal_max=$(line "$walprops" 2)
+                wal_at=$(line "$walprops" 3)
+                [ -n "$wal_at" ] && printf '%s %s\n' "cogneva_redis_wal_scan_timestamp_seconds" "$wal_at"
+              } > "$report.tmp" && mv "$report.tmp" "$report"
+            fi
+            sleep "$interval"
+          done
+        env:
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: redis-password
+              name: cogneva-secrets
+        image: redis:7-alpine
+        imagePullPolicy: IfNotPresent
+        name: redis-info-exporter
+        resources:
+          limits:
+            cpu: 500m
+            memory: 64Mi
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        volumeMounts:
+        - mountPath: /report
+          name: aof-report
+      - args:
+        - --collector.disable-defaults
+        - --collector.textfile
+        - --collector.textfile.directory=/report
+        image: quay.io/prometheus/node-exporter:v1.12.1-distroless
+        imagePullPolicy: IfNotPresent
+        name: aof-report-exporter
+        ports:
+        - containerPort: 9100
+          name: aof-metrics
+          protocol: TCP
+        resources:
+          limits:
+            cpu: 100m
+            memory: 64Mi
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        volumeMounts:
+        - mountPath: /report
+          name: aof-report
+          readOnly: true
+      initContainers:
+      - command:
+        - sh
+        - -c
+        - |-
+          report=/report/aof-repair.prom
+          if ! /opt/cogneva/cogneva --help 2>&1 | grep -q 'repair-aof'; then
+            printf '%s 0\n' cogneva_aof_repair_verdict_published > "$report"
+            echo "aof-repair: level=warn this image predates the repair-aof command; nothing was inspected"
+            exit 0
+          fi
+          /opt/cogneva/cogneva repair-aof /data/appendonlydir --metrics-file "$report"
+          rc=$?
+          if [ ! -s "$report" ]; then
+            printf '%s 0\n' cogneva_aof_repair_verdict_published > "$report"
+            echo "aof-repair: level=warn no verdict was published (rc=$rc); the AOF findings are unobservable"
+          fi
+          exit $rc
+        image: registry.example.invalid/cogneva:render-golden
+        imagePullPolicy: Always
+        name: aof-repair
+        resources:
+          limits:
+            cpu: 200m
+            memory: 256Mi
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        volumeMounts:
+        - mountPath: /data
+          name: data
+        - mountPath: /report
+          name: aof-report
+      nodeSelector:
+        cogneva.site: server
+      volumes:
+      - emptyDir:
+          sizeLimit: 1Mi
+        name: aof-report
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: 5Gi
+      volumeMode: Filesystem
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: message-queue
+    app.kubernetes.io/name: redis
+  name: redis
+  namespace: cogneva
+spec:
+  clusterIP: None
+  ports:
+  - name: redis
+    port: 6379
+    protocol: TCP
+    targetPort: redis
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/component: message-queue
+    app.kubernetes.io/name: redis
+  type: ClusterIP
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/component: cluster-registry
+    app.kubernetes.io/name: cogneva
+    cogneva.io/registry-role: writer
+    cogneva.io/registry-site: server
+  name: cogneva-registry-pvc
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/component: cluster-registry
+    app.kubernetes.io/name: cogneva
+    cogneva.io/registry-role: writer
+    cogneva.io/registry-site: server
+  name: cogneva-registry
+  namespace: cogneva
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: cluster-registry
+      app.kubernetes.io/name: cogneva
+      cogneva.io/registry-role: writer
+      cogneva.io/registry-site: server
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: cluster-registry
+        app.kubernetes.io/name: cogneva
+        cogneva.io/registry-role: writer
+        cogneva.io/registry-site: server
+    spec:
+      containers:
+      - env:
+        - name: REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY
+          value: /var/lib/registry
+        - name: REGISTRY_STORAGE_DELETE_ENABLED
+          value: 'true'
+        image: registry:2
+        imagePullPolicy: IfNotPresent
+        name: registry
+        ports:
+        - containerPort: 5000
+          name: registry
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /v2/
+            port: registry
+          periodSeconds: 10
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /var/lib/registry
+          name: data
+      - args:
+        - volume-walker
+        command:
+        - /opt/cogneva/cogneva
+        env:
+        - name: COGNEVA_DATA_VOLUME_MOUNTS
+          value: cogneva-registry-pvc=/var/lib/registry
+        - name: COGNEVA_VOLUME_WALKER_PORT
+          value: '9100'
+        image: registry.example.invalid/cogneva:render-golden
+        imagePullPolicy: Always
+        name: volume-walker
+        ports:
+        - containerPort: 9100
+          name: http
+        volumeMounts:
+        - mountPath: /var/lib/registry
+          name: data
+      initContainers:
+      - command:
+        - /bin/sh
+        - -c
+        - |-
+          set -eu
+          if [ ! -d "/var/lib/registry/docker/registry/v2/repositories" ]; then
+          echo "registry storage has no repositories directory yet; nothing to collect"
+          exit 0
+          fi
+          exec registry garbage-collect -m /etc/docker/registry/config.yml
+        image: registry:2
+        imagePullPolicy: IfNotPresent
+        name: registry-gc
+        volumeMounts:
+        - mountPath: /var/lib/registry
+          name: data
+      nodeSelector:
+        cogneva.site: server
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: cogneva-registry-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: cluster-registry
+    app.kubernetes.io/name: cogneva
+    cogneva.io/registry-role: writer
+    cogneva.io/registry-site: server
+  name: cogneva-registry
+  namespace: cogneva
+spec:
+  ports:
+  - name: registry
+    nodePort: 30500
+    port: 5000
+    targetPort: registry
+  - name: metrics
+    port: 9100
+    targetPort: http
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/component: cluster-registry
+    app.kubernetes.io/name: cogneva
+    cogneva.io/registry-role: writer
+    cogneva.io/registry-site: server
+  type: NodePort
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  labels:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva
+  namespace: cogneva
+spec:
+  maxReplicas: 1
+  metrics:
+  - resource:
+      name: cpu
+      target:
+        averageUtilization: 70
+        type: Utilization
+    type: Resource
+  minReplicas: 1
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: cogneva
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  labels:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva-security-gateway
+  name: cogneva-security-gateway
+  namespace: cogneva
+spec:
+  maxReplicas: 1
+  metrics:
+  - resource:
+      name: cpu
+      target:
+        averageUtilization: 70
+        type: Utilization
+    type: Resource
+  minReplicas: 1
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: cogneva-security-gateway
+---
+apiVersion: v1
+data:
+  settings.yml: |
+    # 引擎表是按实测选的，不是按镜像默认值。三条读数（2026-11-07 在本部署的
+    # 出口上量）：
+    #
+    # 1. bing 对多词查询只答第一个词。整句查询确实送到了——返回页的标题和搜索
+    #    框里是整句——结果却是首词的：`黑神话悟空 混铁棍 怎么获得` 返回「黑
+    #    （汉语文字）_百度百科」，`black myth wukong mixed iron staff` 返回
+    #    BLACK 的英文词典；更坏的是它偶尔回一批完全无关的页面（同一分钟里拿到
+    #    过汇率和一部电影的条目）。单词查询它是好的，但「大部分查询会拿到错误
+    #    答案」这件事比「少一个快引擎」贵得多，所以它不在这张表里。
+    #
+    #    把它放回来的前提是包装层先有判据：`crates/cog-agent/src/web.rs` 里的
+    #    `DEGRADED_ENGINES` 会在「命中全部来自它、且查询不止一个词」时改问后备
+    #    出口。那条判据随镜像生效，不随这份清单生效——清单先加引擎，就会先有
+    #    一天的错误答案。
+    # 2. 360search 与 sogou 从这台主机出去是被按 IP 限流的：so.com 直接回「访问
+    #    异常页面」，sogou 302 到 antispider 后崩在 `sogou.py` 的
+    #    `resp.next_request`（本镜像的响应对象没有这个属性），故障记进
+    #    `unresponsive_engines`、零条结果。它们留在表里，是因为没被限流时出的是
+    #    整批正确的命中；限流时它们只是沉默，沉默会走「自建沉默 → 后备」那条路。
+    # 3. 镜像默认开着的那一群（brave、duckduckgo、google cse、startpage、baidu）
+    #    在境内一律不可达：各自超时或「Network is unreachable」，HTTP 仍是 200，
+    #    读起来像「网上没有」。
+    #
+    # 判据：表里每个引擎的沉默都必须是**可归因**的——要么限流、要么不可达，写在
+    # 上面；一旦某家每次都崩且不再偶尔答对，就从表里删掉，而不是留着当噪音。
+    use_default_settings:
+      engines:
+        keep_only:
+          - 360search
+          - sogou
+    engines:
+      # keep_only 只是留下条目，它们默认仍是关的，必须逐个打开。
+      - name: 360search
+        disabled: false
+      # sogou 每次 302 都崩在 `sogou.py` 的 `resp.next_request`，故障进
+      # `unresponsive_engines`、零条结果。它仍然开着：没被限流时它出的是整批
+      # 正确的命中，而那一条假警报的代价小于它答对一次。
+      - name: sogou
+        disabled: false
+    general:
+      instance_name: "cogneva"
+    server:
+      # 限流与图片代理都不开：本实例只服务集群内一个零凭证的工具调用方，没有对外
+      # 的匿名入口要限；图片代理会把外部图片拉过本 Pod，这里没有 UI 需要它。
+      limiter: false
+      image_proxy: false
+      # SearXNG 拒绝在没有这个值时启动。它签的是限流与图片代理两件事的令牌，而这两件
+      # 都已关闭，所以它不是凭证：没有任何外部方认它，换掉它只影响本 Pod 自己的内存。
+      secret_key: "cogneva-cluster-internal-searxng"
+      # JSON 默认不开。`web_search` 读的就是这一面——少了这行，工具每次拿回 403，
+      # 错误里会点名这一项。
+    search:
+      formats:
+        - html
+        - json
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/component: search
+    app.kubernetes.io/name: searxng
+  name: searxng-settings
+  namespace: cogneva
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/component: search
+    app.kubernetes.io/name: searxng
+  name: searxng
+  namespace: cogneva
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: search
+      app.kubernetes.io/name: searxng
+  template:
+    metadata:
+      annotations:
+        checksum/config: 411c218347d5a53acf129c9c5d838b44102723fccae86be711188c573686cf28
+      labels:
+        app.kubernetes.io/component: search
+        app.kubernetes.io/name: searxng
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - env:
+        - name: SEARXNG_SETTINGS_PATH
+          value: /etc/searxng/settings.yml
+        image: docker.io/searxng/searxng:2026.9.8-3fdc6d753
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 0
+          periodSeconds: 20
+          timeoutSeconds: 10
+        name: searxng
+        ports:
+        - containerPort: 8080
+          name: http
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 0
+          periodSeconds: 10
+          timeoutSeconds: 10
+        resources:
+          limits:
+            cpu: 1000m
+            memory: 1Gi
+          requests:
+            cpu: 100m
+            memory: 256Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        startupProbe:
+          failureThreshold: 60
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 0
+          periodSeconds: 5
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /etc/searxng
+          name: settings
+          readOnly: true
+        - mountPath: /var/cache/searxng
+          name: cache
+      nodeSelector:
+        cogneva.site: server
+      securityContext:
+        fsGroup: 977
+        runAsGroup: 977
+        runAsNonRoot: true
+        runAsUser: 977
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - configMap:
+          name: searxng-settings
+        name: settings
+      - emptyDir: {}
+        name: cache
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: search
+    app.kubernetes.io/name: searxng
+  name: searxng
+  namespace: cogneva
+spec:
+  ports:
+  - name: http
+    port: 8080
+    protocol: TCP
+    targetPort: http
+  selector:
+    app.kubernetes.io/component: search
+    app.kubernetes.io/name: searxng
+  type: ClusterIP
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/component: search
+    app.kubernetes.io/name: meilisearch
+  name: meilisearch-pvc
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/component: search
+    app.kubernetes.io/name: meilisearch
+  name: meilisearch
+  namespace: cogneva
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: search
+      app.kubernetes.io/name: meilisearch
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: search
+        app.kubernetes.io/name: meilisearch
+    spec:
+      containers:
+      - env:
+        - name: MEILI_ENV
+          value: production
+        - name: MEILI_HTTP_ADDR
+          value: 0.0.0.0:7700
+        - name: MEILI_NO_ANALYTICS
+          value: 'true'
+        - name: MEILI_MASTER_KEY
+          valueFrom:
+            secretKeyRef:
+              key: meili-master-key
+              name: cogneva-secrets
+        image: getmeili/meilisearch:v1.10.3
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 0
+          periodSeconds: 20
+          timeoutSeconds: 10
+        name: meilisearch
+        ports:
+        - containerPort: 7700
+          name: http
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 0
+          periodSeconds: 10
+          timeoutSeconds: 10
+        resources:
+          limits:
+            cpu: 1000m
+            memory: 2Gi
+          requests:
+            cpu: 100m
+            memory: 256Mi
+        startupProbe:
+          failureThreshold: 60
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 0
+          periodSeconds: 5
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /meili_data
+          name: data
+      nodeSelector:
+        cogneva.site: server
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: meilisearch-pvc
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: search
+    app.kubernetes.io/name: meilisearch
+  name: meilisearch
+  namespace: cogneva
+spec:
+  ports:
+  - name: http
+    port: 7700
+    protocol: TCP
+    targetPort: http
+  selector:
+    app.kubernetes.io/component: search
+    app.kubernetes.io/name: meilisearch
+  type: ClusterIP
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: patroni
+  namespace: cogneva
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: patroni
+  namespace: cogneva
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - endpoints
+  - configmaps
+  - pods
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+- apiGroups:
+  - ''
+  resources:
+  - services
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+- apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: patroni
+  namespace: cogneva
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: patroni
+subjects:
+- kind: ServiceAccount
+  name: patroni
+  namespace: cogneva
+---
+apiVersion: v1
+data:
+  patroni.yml: |
+    scope: cogneva-pg2
+    namespace: cogneva
+    name: __PATRONI_NAME__
+    kubernetes:
+      labels:
+        application: patroni
+        cluster-name: cogneva-pg2
+      role_label: role
+      use_endpoints: false
+      pod_ip: __POD_IP__
+      ports:
+        - {name: postgresql, port: 5432}
+        - {name: patroni, port: 8008}
+    bootstrap:
+      dcs:
+        # keep: without this expiry a dead primary's lock never leaves the DCS and
+        # the standby cannot take over; the lease's own clock is the only expiry.
+        ttl: 30
+        loop_wait: 10
+        retry_timeout: 10
+        maximum_lag_on_failover: 1048576
+        synchronous_mode: true
+        postgresql:
+          parameters:
+            max_connections: 200
+            unix_socket_directories: /tmp
+      initdb:
+        - encoding: UTF8
+        - data-checksums
+    postgresql:
+      listen: 0.0.0.0:5432
+      connect_address: __POD_IP__:5432
+      data_dir: /home/postgres/pgdata
+      pg_hba:
+        - local all all trust
+        - host all all 0.0.0.0/0 md5
+        - host replication replicator 0.0.0.0/0 md5
+        - host replication replicator ::/0 md5
+      authentication:
+        superuser:
+          username: postgres
+          password: __SUPERUSER__
+        replication:
+          username: replicator
+          password: __REPLICATION__
+        rewind:
+          username: rewind_user
+          password: __REWIND__
+    restapi:
+      listen: 0.0.0.0:8008
+      connect_address: __POD_IP__:8008
+kind: ConfigMap
+metadata:
+  name: patroni-config
+  namespace: cogneva
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: patroni-headless
+  namespace: cogneva
+spec:
+  clusterIP: None
+  ports:
+  - name: postgresql
+    port: 5432
+    targetPort: postgresql
+  - name: patroni
+    port: 8008
+    targetPort: patroni
+  publishNotReadyAddresses: true
+  selector:
+    application: patroni
+    cluster-name: cogneva-pg2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cogneva-pg2
+  namespace: cogneva
+spec:
+  ports:
+  - name: postgresql
+    port: 5432
+    targetPort: postgresql
+  - name: patroni
+    port: 8008
+    targetPort: patroni
+  selector:
+    application: patroni
+    cluster-name: cogneva-pg2
+    role: primary
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: cogneva
+spec:
+  ports:
+  - name: postgres
+    port: 5432
+    targetPort: 5432
+  selector:
+    application: patroni
+    cluster-name: cogneva-pg2
+    role: primary
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-nodeport
+  namespace: cogneva
+spec:
+  ports:
+  - name: postgres
+    nodePort: 30432
+    port: 5432
+    targetPort: 5432
+  selector:
+    application: patroni
+    cluster-name: cogneva-pg2
+    role: primary
+  type: NodePort
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: patroni
+  namespace: cogneva
+spec:
+  podManagementPolicy: Parallel
+  replicas: 2
+  selector:
+    matchLabels:
+      application: patroni
+      cluster-name: cogneva-pg2
+  serviceName: patroni-headless
+  template:
+    metadata:
+      labels:
+        application: patroni
+        cluster-name: cogneva-pg2
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  application: patroni
+              topologyKey: kubernetes.io/hostname
+            weight: 100
+      containers:
+      - command:
+        - sh
+        - -c
+        - |
+          sed -e "s|__POD_IP__|$PATRONI_KUBERNETES_POD_IP|g" \
+              -e "s|__PATRONI_NAME__|$PATRONI_NAME|g" \
+              -e "s|__SUPERUSER__|$PATRONI_SUPERUSER_PASSWORD|g" \
+              -e "s|__REPLICATION__|$PATRONI_REPLICATION_PASSWORD|g" \
+              -e "s|__REWIND__|$PATRONI_REWIND_PASSWORD|g" \
+              /etc/patroni/patroni.yml > /tmp/patroni.yml
+          exec patroni /tmp/patroni.yml
+        env:
+        - name: PATRONI_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: PATRONI_KUBERNETES_NAMESPACE
+          value: cogneva
+        - name: PATRONI_KUBERNETES_POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        - name: PATRONI_SUPERUSER_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: superuser-password
+              name: patroni-credentials
+        - name: PATRONI_REPLICATION_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: replication-password
+              name: patroni-credentials
+        - name: PATRONI_REWIND_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: rewind-password
+              name: patroni-credentials
+        image: localhost:30500/patroni:16
+        imagePullPolicy: IfNotPresent
+        name: patroni
+        ports:
+        - containerPort: 5432
+          name: postgresql
+        - containerPort: 8008
+          name: patroni
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /readiness
+            port: patroni
+          periodSeconds: 10
+          timeoutSeconds: 1
+        resources:
+          limits:
+            cpu: 2980m
+            memory: 1600Mi
+          requests:
+            cpu: 2080m
+            memory: 960Mi
+        volumeMounts:
+        - mountPath: /home/postgres
+          name: data
+        - mountPath: /etc/patroni
+          name: config
+      nodeSelector:
+        cogneva.site: server
+      securityContext:
+        fsGroup: 70
+        runAsGroup: 70
+        runAsUser: 70
+      serviceAccountName: patroni
+      volumes:
+      - configMap:
+          name: patroni-config
+        name: config
+  volumeClaimTemplates:
+  - metadata:
+      labels:
+        cogneva.io/database-volume: 'true'
+      name: data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: 10Gi
+      storageClassName: local-path-hot
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: web
+    traefik.ingress.kubernetes.io/router.middlewares: cogneva-websocket-headers@kubernetescrd
+  labels:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/name: cogneva
+  name: cogneva
+  namespace: cogneva
+spec:
+  ingressClassName: traefik
+  rules:
+  - http:
+      paths:
+      - backend:
+          service:
+            name: cogneva
+            port:
+              number: 8080
+        path: /
+        pathType: Prefix
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  labels:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/name: cogneva
+  name: websocket-headers
+  namespace: cogneva
+spec:
+  headers:
+    customResponseHeaders:
+      X-Frame-Options: SAMEORIGIN
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  annotations:
+    cogneva.io/startup-policy: measured
+  labels:
+    app.kubernetes.io/component: claim-store
+    app.kubernetes.io/name: cogneva
+  name: cogneva-claim-store
+  namespace: cogneva
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: claim-store
+      app.kubernetes.io/name: cogneva
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: claim-store
+        app.kubernetes.io/name: cogneva
+        cogneva.io/logs: self
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - claim-store
+        command:
+        - /opt/cogneva/cogneva
+        env:
+        - name: TZ
+          value: Asia/Shanghai
+        - name: COGNEVA_LOKI_ENABLED
+          value: 'true'
+        - name: COGNEVA_LOKI_ENDPOINT
+          value: http://loki.monitoring.svc.cluster.local:3100
+        - name: COGNEVA_CLAIM_STORE_PORT
+          value: '9100'
+        - name: COGNEVA_CLAIM_STORE_ROOT
+          value: /host/storage
+        - name: COGNEVA_CLAIM_SCAN_INTERVAL_SECS
+          value: '300'
+        - name: COGNEVA_IMAGE_STORE_ROOTS
+          value: containerd=/host/containerd,podman=/host/podman,buildah=/host/buildah
+        - name: COGNEVA_IMAGE_SCAN_INTERVAL_SECS
+          value: '900'
+        - name: COGNEVA_NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        image: registry.example.invalid/cogneva:render-golden
+        imagePullPolicy: Always
+        livenessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/live
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 5
+        name: claim-store
+        ports:
+        - containerPort: 9100
+          name: http
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/ready
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 5
+        resources:
+          limits:
+            cpu: '1'
+            memory: 2Gi
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            add:
+            - DAC_READ_SEARCH
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        startupProbe:
+          failureThreshold: 120
+          httpGet:
+            path: /health/live
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /host/storage
+          name: storage-root
+          readOnly: true
+        - mountPath: /host/containerd
+          name: image-store-root
+          readOnly: true
+        - mountPath: /host/podman
+          name: image-store-podman
+          readOnly: true
+        - mountPath: /host/buildah
+          name: image-store-buildah
+          readOnly: true
+      securityContext:
+        runAsGroup: 0
+        runAsNonRoot: false
+        runAsUser: 0
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+      - operator: Exists
+      volumes:
+      - hostPath:
+          path: /var/lib/rancher/k3s/storage
+          type: Directory
+        name: storage-root
+      - hostPath:
+          path: /var/lib/rancher/k3s/agent/containerd
+          type: Directory
+        name: image-store-root
+      - hostPath:
+          path: /var/lib/containers
+          type: DirectoryOrCreate
+        name: image-store-podman
+      - hostPath:
+          path: /var/lib/cogneva-buildah
+          type: DirectoryOrCreate
+        name: image-store-buildah
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  labels:
+    app.kubernetes.io/component: host-ledger
+    app.kubernetes.io/name: cogneva
+  name: cogneva-host-ledger
+  namespace: cogneva
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: host-ledger
+      app.kubernetes.io/name: cogneva
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: host-ledger
+        app.kubernetes.io/name: cogneva
+        cogneva.io/logs: self
+    spec:
+      containers:
+      - args:
+        - host-ledger
+        command:
+        - /opt/cogneva/cogneva
+        env:
+        - name: TZ
+          value: Asia/Shanghai
+        - name: COGNEVA_LOKI_ENABLED
+          value: 'true'
+        - name: COGNEVA_LOKI_ENDPOINT
+          value: http://loki.monitoring.svc.cluster.local:3100
+        - name: COGNEVA_HOST_LEDGER_PORT
+          value: '9100'
+        - name: COGNEVA_HOST_CGROUP_ROOT
+          value: /host/cgroup
+        - name: COGNEVA_NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        image: registry.example.invalid/cogneva:render-golden
+        imagePullPolicy: Always
+        livenessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/live
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 5
+        name: host-ledger
+        ports:
+        - containerPort: 9100
+          name: http
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/ready
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 5
+        resources:
+          limits:
+            cpu: 100m
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        startupProbe:
+          failureThreshold: 60
+          httpGet:
+            path: /health/live
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /host/cgroup
+          name: host-cgroup
+          readOnly: true
+      securityContext:
+        runAsGroup: 65534
+        runAsNonRoot: true
+        runAsUser: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+      - operator: Exists
+      volumes:
+      - hostPath:
+          path: /sys/fs/cgroup
+          type: Directory
+        name: host-cgroup
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  labels:
+    app.kubernetes.io/component: process-census
+    app.kubernetes.io/name: cogneva
+  name: cogneva-process-census
+  namespace: cogneva
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: process-census
+      app.kubernetes.io/name: cogneva
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: process-census
+        app.kubernetes.io/name: cogneva
+        cogneva.io/logs: self
+        cogneva.io/readings-delivery: push
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - process-census
+        command:
+        - /opt/cogneva/cogneva
+        env:
+        - name: TZ
+          value: Asia/Shanghai
+        - name: COGNEVA_LOKI_ENABLED
+          value: 'true'
+        - name: COGNEVA_LOKI_ENDPOINT
+          value: http://loki.monitoring.svc.cluster.local:3100
+        - name: COGNEVA_PROCESS_CENSUS_ROOT
+          value: /hostcgroup
+        - name: COGNEVA_NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        image: registry.example.invalid/cogneva:render-golden
+        imagePullPolicy: Always
+        name: process-census
+        resources:
+          limits:
+            cpu: 100m
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        - mountPath: /hostcgroup
+          name: host-cgroup
+          readOnly: true
+      hostPID: true
+      securityContext:
+        runAsGroup: 65534
+        runAsNonRoot: true
+        runAsUser: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+      - operator: Exists
+      volumes:
+      - hostPath:
+          path: /sys/fs/cgroup
+          type: Directory
+        name: host-cgroup
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: claim-store
+    app.kubernetes.io/name: cogneva
+  name: cogneva-claim-store
+  namespace: cogneva
+spec:
+  clusterIP: None
+  ports:
+  - name: http
+    port: 9100
+    protocol: TCP
+    targetPort: http
+  selector:
+    app.kubernetes.io/component: claim-store
+    app.kubernetes.io/name: cogneva
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: host-ledger
+    app.kubernetes.io/name: cogneva
+  name: cogneva-host-ledger
+  namespace: cogneva
+spec:
+  clusterIP: None
+  ports:
+  - name: http
+    port: 9100
+    protocol: TCP
+    targetPort: http
+  selector:
+    app.kubernetes.io/component: host-ledger
+    app.kubernetes.io/name: cogneva
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/component: fetch
+    app.kubernetes.io/name: crawl4ai
+  name: crawl4ai
+  namespace: cogneva
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: fetch
+      app.kubernetes.io/name: crawl4ai
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: fetch
+        app.kubernetes.io/name: crawl4ai
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - image: docker.io/unclecode/crawl4ai:0.7.4
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 0
+          periodSeconds: 20
+          timeoutSeconds: 10
+        name: crawl4ai
+        ports:
+        - containerPort: 11235
+          name: http
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 0
+          periodSeconds: 10
+          timeoutSeconds: 10
+        resources:
+          limits:
+            cpu: 2000m
+            memory: 3Gi
+          requests:
+            cpu: 200m
+            memory: 512Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        startupProbe:
+          failureThreshold: 60
+          httpGet:
+            path: /health
+            port: http
+          initialDelaySeconds: 0
+          periodSeconds: 5
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /dev/shm
+          name: shm
+      nodeSelector:
+        cogneva.site: server
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+      - emptyDir:
+          medium: Memory
+          sizeLimit: 1Gi
+        name: shm
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: fetch
+    app.kubernetes.io/name: crawl4ai
+  name: crawl4ai
+  namespace: cogneva
+spec:
+  ports:
+  - name: http
+    port: 11235
+    protocol: TCP
+    targetPort: http
+  selector:
+    app.kubernetes.io/component: fetch
+    app.kubernetes.io/name: crawl4ai
+  type: ClusterIP
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/component: objectstore
+    app.kubernetes.io/name: seaweedfs
+  name: seaweedfs-pvc
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/component: objectstore
+    app.kubernetes.io/name: seaweedfs
+  name: seaweedfs
+  namespace: cogneva
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: objectstore
+      app.kubernetes.io/name: seaweedfs
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: objectstore
+        app.kubernetes.io/name: seaweedfs
+    spec:
+      containers:
+      - args:
+        - server
+        - -dir=/data
+        - -master.port=9333
+        - -volume.port=8080
+        - -filer
+        - -filer.port=8888
+        - -s3
+        - -s3.port=8333
+        - -s3.config=/etc/seaweedfs/s3.json
+        image: chrislusf/seaweedfs:3.71
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /cluster/status
+            port: master
+          periodSeconds: 20
+          timeoutSeconds: 10
+        name: seaweedfs
+        ports:
+        - containerPort: 8333
+          name: s3
+          protocol: TCP
+        - containerPort: 9333
+          name: master
+          protocol: TCP
+        - containerPort: 8888
+          name: filer
+          protocol: TCP
+        readinessProbe:
+          exec:
+            command:
+            - /bin/sh
+            - -c
+            - wget -qS -O /dev/null http://127.0.0.1:8333/ 2>&1 | grep -q 'HTTP/1.1'
+          failureThreshold: 6
+          periodSeconds: 10
+          timeoutSeconds: 10
+        startupProbe:
+          failureThreshold: 60
+          httpGet:
+            path: /cluster/status
+            port: master
+          periodSeconds: 5
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /data
+          name: data
+        - mountPath: /etc/seaweedfs
+          name: s3-config
+          readOnly: true
+      nodeSelector:
+        cogneva.site: server
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: seaweedfs-pvc
+      - name: s3-config
+        secret:
+          items:
+          - key: seaweedfs-s3.json
+            path: s3.json
+          optional: true
+          secretName: cogneva-secrets
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: objectstore
+    app.kubernetes.io/name: seaweedfs
+  name: seaweedfs
+  namespace: cogneva
+spec:
+  ports:
+  - name: s3
+    port: 8333
+    protocol: TCP
+    targetPort: s3
+  selector:
+    app.kubernetes.io/component: objectstore
+    app.kubernetes.io/name: seaweedfs
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva-github-webhook
+  namespace: cogneva
+spec:
+  ports:
+  - name: webhook
+    nodePort: 30991
+    port: 8082
+    targetPort: webhook
+  selector:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/name: cogneva
+  type: NodePort
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/component: evolution
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva-evolution
+  namespace: cogneva
+rules:
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  - daemonsets
+  - statefulsets
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - patch
+  - update
+- apiGroups:
+  - autoscaling
+  resources:
+  - horizontalpodautoscalers
+  verbs:
+  - get
+  - list
+  - create
+  - patch
+- apiGroups:
+  - ''
+  resources:
+  - configmaps
+  - services
+  - serviceaccounts
+  - persistentvolumeclaims
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - patch
+  - update
+- apiGroups:
+  - ''
+  resources:
+  - configmaps
+  verbs:
+  - delete
+- apiGroups:
+  - networking.k8s.io
+  resources:
+  - networkpolicies
+  - ingresses
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - patch
+  - update
+- apiGroups:
+  - traefik.io
+  resources:
+  - middlewares
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - patch
+  - update
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ''
+  resources:
+  - resourcequotas
+  - limitranges
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - patch
+  - update
+- apiGroups:
+  - apps
+  resources:
+  - replicasets
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - ''
+  resources:
+  - events
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  - cronjobs
+  verbs:
+  - create
+  - get
+  - list
+  - watch
+  - patch
+  - update
+  - delete
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: evolution
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva-evolution
+  namespace: cogneva
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cogneva-evolution
+subjects:
+- kind: ServiceAccount
+  name: cogneva-evolution
+  namespace: cogneva
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva-llm-admin
+  namespace: cogneva
+rules:
+- apiGroups:
+  - apps
+  resourceNames:
+  - cogneva-security-gateway
+  resources:
+  - deployments
+  verbs:
+  - get
+  - patch
+- apiGroups:
+  - ''
+  resourceNames:
+  - cogneva-json
+  resources:
+  - configmaps
+  verbs:
+  - get
+  - patch
+- apiGroups:
+  - apps
+  resourceNames:
+  - cogneva
+  - cogneva-evolution
+  - cogneva-security-gateway
+  resources:
+  - deployments
+  verbs:
+  - get
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva-llm-admin
+  namespace: cogneva
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cogneva-llm-admin
+subjects:
+- kind: ServiceAccount
+  name: cogneva
+  namespace: cogneva
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva-gitops-puller
+  namespace: cogneva
+rules:
+- apiGroups:
+  - ''
+  resourceNames:
+  - cogneva-json
+  - cogneva-prompts
+  resources:
+  - configmaps
+  verbs:
+  - get
+  - patch
+  - create
+- apiGroups:
+  - apps
+  resourceNames:
+  - cogneva
+  resources:
+  - deployments
+  verbs:
+  - get
+  - list
+  - watch
+  - patch
+- apiGroups:
+  - apps
+  resources:
+  - replicasets
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - apps
+  resourceNames:
+  - cogneva
+  - cogneva-security-gateway
+  - cogneva-evolution
+  resources:
+  - deployments
+  verbs:
+  - get
+- apiGroups:
+  - apps
+  resourceNames:
+  - cogneva-sandbox-executor
+  resources:
+  - statefulsets
+  verbs:
+  - get
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva-gitops-puller
+  namespace: cogneva
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cogneva-gitops-puller
+subjects:
+- kind: ServiceAccount
+  name: cogneva
+  namespace: cogneva
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva-security-gateway
+  namespace: cogneva
+rules:
+- apiGroups:
+  - ''
+  resourceNames:
+  - cogneva-secrets
+  - cogneva-secrets-oob
+  resources:
+  - secrets
+  verbs:
+  - get
+  - patch
+- apiGroups:
+  - apps
+  resourceNames:
+  - cogneva-security-gateway
+  resources:
+  - deployments
+  verbs:
+  - get
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva-security-gateway
+  namespace: cogneva
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cogneva-security-gateway
+subjects:
+- kind: ServiceAccount
+  name: cogneva-security-gateway
+  namespace: cogneva
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva-backup-export
+  namespace: cogneva
+rules:
+- apiGroups:
+  - batch
+  resourceNames:
+  - cogneva-backup
+  resources:
+  - cronjobs
+  verbs:
+  - get
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  verbs:
+  - get
+  - list
+  - create
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva-backup-export
+  namespace: cogneva
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cogneva-backup-export
+subjects:
+- kind: ServiceAccount
+  name: cogneva
+  namespace: cogneva
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva
+  namespace: cogneva
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/component: evolution
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva-evolution
+  namespace: cogneva
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva-security-gateway
+  namespace: cogneva
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva-topology-reader
+rules:
+- apiGroups:
+  - ''
+  resources:
+  - nodes
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - ''
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - metrics.k8s.io
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - ''
+  resources:
+  - resourcequotas
+  - limitranges
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  - statefulsets
+  - daemonsets
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - batch
+  resources:
+  - jobs
+  - cronjobs
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - ''
+  resources:
+  - events
+  - persistentvolumeclaims
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - ''
+  resources:
+  - services
+  - endpoints
+  verbs:
+  - get
+  - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva-topology-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cogneva-topology-reader
+subjects:
+- kind: ServiceAccount
+  name: cogneva
+  namespace: cogneva
+- kind: ServiceAccount
+  name: cogneva-evolution
+  namespace: cogneva
+---
+allowVolumeExpansion: true
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  labels:
+    app.kubernetes.io/component: storage
+    app.kubernetes.io/managed-by: cogneva-render
+    app.kubernetes.io/name: cogneva
+  name: cogneva-local-retain
+provisioner: rancher.io/local-path
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    cogneva.io/replica-policy: hpa
+  labels:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-security-gateway
+  namespace: cogneva
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: security-gateway
+      app.kubernetes.io/name: cogneva
+  strategy:
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+    type: RollingUpdate
+  template:
+    metadata:
+      annotations:
+        checksum/config: 83abb9f0097ebb837f2cef0ba3f8adb9efec8e3b921062201148460ec4278128
+      labels:
+        app.kubernetes.io/component: security-gateway
+        app.kubernetes.io/name: cogneva
+        app.kubernetes.io/version: 0.5.10
+        cogneva.io/logs: self
+    spec:
+      containers:
+      - args:
+        - security-gateway
+        command:
+        - /opt/cogneva/cogneva
+        env:
+        - name: TZ
+          value: Asia/Shanghai
+        - name: COGNEVA_LLM_UPSTREAMS
+          valueFrom:
+            secretKeyRef:
+              key: llm-upstreams
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_LLM_POOL_MIN_HEALTHY
+          valueFrom:
+            secretKeyRef:
+              key: llm-pool-min-healthy
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_SG_SEARCH_FALLBACK_UPSTREAMS
+          valueFrom:
+            secretKeyRef:
+              key: search-fallback-upstreams
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_MEMORY_API_BASE
+          value: http://cogneva:8085
+        - name: COGNEVA_GITHUB_TOKEN
+          valueFrom:
+            secretKeyRef:
+              key: github-token
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_GITHUB_APP_ID
+          valueFrom:
+            secretKeyRef:
+              key: github-app-id
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_GITHUB_APP_INSTALLATION_ID
+          valueFrom:
+            secretKeyRef:
+              key: github-app-installation-id
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_GITHUB_APP_KEY
+          valueFrom:
+            secretKeyRef:
+              key: github-app-private-key
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_GITEE_TOKEN
+          valueFrom:
+            secretKeyRef:
+              key: gitee-token
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_GATEWAY_GIT_MIRROR_ROOT
+          value: /var/lib/cogneva-git-mirror
+        - name: COGNEVA_GATEWAY_GIT_MIRROR_ENABLED
+          value: 'true'
+        - name: COGNEVA_DATA_VOLUME_MOUNTS
+          value: |
+            cogneva-git-mirror-pvc=/var/lib/cogneva-git-mirror
+        - name: COGNEVA_GATEWAY_GIT_SSH_KEY
+          value: /etc/cogneva/git-ssh/id_ed25519
+        - name: COGNEVA_GATEWAY_GIT_IDENTITY_REPO
+          value: hcipengm/cogneva
+        - name: COGNEVA_CREDENTIAL_LOOP_OWNER
+          value: 'true'
+        - name: COGNEVA_GATEWAY_NET_PROFILE
+          value: ''
+        - name: COGNEVA_GITEE_OAUTH_CLIENT_ID
+          value: 52f5294997d7a9f7046ca0bc7bf7f05da7a293a01800b5df6565be88539e2ea6
+        - name: COGNEVA_GITEE_OAUTH_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: gitee-oauth-client-secret
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_GITHUB_OAUTH_CLIENT_ID
+          value: Ov23liz35yGbAC5vO0OP
+        - name: COGNEVA_GITHUB_OAUTH_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: github-oauth-client-secret
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_GITHUB_WEBHOOK_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: github-webhook-secret
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_GITEE_WEBHOOK_TOKEN
+          valueFrom:
+            secretKeyRef:
+              key: gitee-webhook-token
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_NOTIFICATION_DINGTALK_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: notification-dingtalk-secret
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_NOTIFICATION_FEISHU_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: notification-feishu-secret
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_WEBHOOK_INTERNAL_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: webhook-internal
+              name: cogneva-secrets
+              optional: true
+        - name: APP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: app-password
+              name: cogneva-secrets
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: redis-password
+              name: cogneva-secrets
+        - name: COGNEVA_DATABASE_URL
+          value: postgres://cog_app:$(APP_PASSWORD)@postgres.cogneva.svc.cluster.local:5432/cogneva
+        - name: COGNEVA_REDIS_URL
+          value: redis://:$(REDIS_PASSWORD)@redis-0.redis.cogneva.svc.cluster.local:6379
+        - name: COGNEVA_LOKI_ENABLED
+          value: 'true'
+        - name: COGNEVA_LOKI_ENDPOINT
+          value: http://loki.monitoring.svc.cluster.local:3100
+        - name: COGNEVA_CLICKHOUSE_ENABLED
+          value: 'true'
+        - name: COGNEVA_CLICKHOUSE_BASE_URL
+          value: http://clickhouse.monitoring.svc.cluster.local:8123
+        - name: COGNEVA_CLICKHOUSE_DATABASE
+          value: cogneva
+        - name: COGNEVA_CLICKHOUSE_TABLE
+          value: llm_events
+        - name: COGNEVA_CLICKHOUSE_USERNAME
+          value: cogneva
+        - name: COGNEVA_CLICKHOUSE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: clickhouse-password
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_SG_EGRESS_PORT
+          value: '8080'
+        - name: COGNEVA_SG_LLM_PORT
+          value: '8081'
+        - name: COGNEVA_SG_WEBHOOK_PORT
+          value: '8082'
+        - name: COGNEVA_WEBHOOK_FORWARD_URL
+          value: http://cogneva:9091
+        - name: COGNEVA_SG_METRICS_PORT
+          value: '9090'
+        - name: COGNEVA_SG_AUDITED_LLM_PORT
+          value: '8083'
+        - name: COGNEVA_SG_AUDITED_MAX_BODY_BYTES
+          value: '8388608'
+        - name: HOST_DOCS_BODY_EGRESS_ENABLED
+          value: 'false'
+        - name: COGNEVA_REDIS_SENTINELS
+          value: redis-sentinel.cogneva.svc.cluster.local:26379
+        - name: COGNEVA_REDIS_MASTER_NAME
+          value: cogneva-master
+        envFrom:
+        - configMapRef:
+            name: cogneva-config
+        image: registry.example.invalid/cogneva:render-golden
+        imagePullPolicy: Always
+        livenessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/live
+            port: egress-proxy
+          periodSeconds: 20
+          timeoutSeconds: 10
+        name: security-gateway
+        ports:
+        - containerPort: 8080
+          name: egress-proxy
+          protocol: TCP
+        - containerPort: 8081
+          name: llm-proxy
+          protocol: TCP
+        - containerPort: 8082
+          name: webhook
+          protocol: TCP
+        - containerPort: 9090
+          name: metrics
+          protocol: TCP
+        - containerPort: 8083
+          name: audited-llm
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/ready
+            port: egress-proxy
+          periodSeconds: 10
+          timeoutSeconds: 10
+        resources:
+          limits:
+            cpu: 500m
+            memory: 512Mi
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        startupProbe:
+          failureThreshold: 60
+          httpGet:
+            path: /health/live
+            port: egress-proxy
+          periodSeconds: 5
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /var/lib/cogneva-git-mirror
+          name: git-mirror
+        - mountPath: /etc/cogneva/git-ssh
+          name: git-ssh-key
+          readOnly: true
+      nodeSelector:
+        cogneva.site: server
+      securityContext:
+        fsGroup: 1001
+        runAsNonRoot: true
+        runAsUser: 1001
+      serviceAccountName: cogneva-security-gateway
+      volumes:
+      - name: git-mirror
+        persistentVolumeClaim:
+          claimName: cogneva-git-mirror-pvc
+      - name: git-ssh-key
+        secret:
+          defaultMode: 256
+          items:
+          - key: git-ssh-private-key
+            path: id_ed25519
+          optional: true
+          secretName: cogneva-secrets-oob
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    cogneva.io/replica-policy: hpa
+    cogneva.io/startup-policy: measured
+  labels:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva
+  namespace: cogneva
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: gateway
+      app.kubernetes.io/name: cogneva
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    type: RollingUpdate
+  template:
+    metadata:
+      annotations:
+        checksum/config: 83abb9f0097ebb837f2cef0ba3f8adb9efec8e3b921062201148460ec4278128
+      labels:
+        app.kubernetes.io/component: gateway
+        app.kubernetes.io/name: cogneva
+        app.kubernetes.io/version: 0.5.10
+        cogneva.io/logs: self
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app.kubernetes.io/name
+                  operator: In
+                  values:
+                  - cogneva
+              topologyKey: kubernetes.io/hostname
+            weight: 100
+      containers:
+      - env:
+        - name: TZ
+          value: Asia/Shanghai
+        - name: COGNEVA_SHUTDOWN_TIMEOUT_MS
+          value: '30000'
+        - name: COGNEVA_BUILD_GATE_LOCK_DIR
+          value: /var/lib/cogneva-build-gate
+        - name: APP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: app-password
+              name: cogneva-secrets
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: redis-password
+              name: cogneva-secrets
+        - name: COGNEVA_DATABASE_URL
+          value: postgres://cog_app:$(APP_PASSWORD)@postgres.cogneva.svc.cluster.local:5432/cogneva
+        - name: COGNEVA_ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: admin-password
+              name: cogneva-secrets
+              optional: true
+        - name: COGNEVA_DEPLOYMENT_NAME
+          value: cogneva
+        - name: COGNEVA_DATABASE_STORAGE_BYTES
+          value: 10Gi
+        - name: COGNEVA_LLM_ORIGIN
+          value: gateway_pool
+        - name: COGNEVA_ALERTMANAGER_EMAIL_SMTP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: smtp-password
+              name: cogneva-secrets
+              optional: true
+        - name: COGNEVA_GRAFANA_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: grafana-admin-password
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_GITHUB_API_BASE
+          value: http://cogneva-security-gateway:8081/github
+        - name: COGNEVA_GITEE_API_BASE
+          value: http://cogneva-security-gateway:8081/gitee
+        - name: COGNEVA_NOTIFICATION_SIGN_BASE
+          value: http://cogneva-security-gateway:8081
+        - name: COGNEVA_GIT_PROXY_BASE
+          value: http://cogneva-security-gateway:8081/git
+        - name: COGNEVA_NATS_STREAM_REPLICAS
+          value: '3'
+        - name: COGNEVA_TASK_FACE_SOURCES
+          valueFrom:
+            secretKeyRef:
+              key: task-face-sources
+              name: cogneva-secrets
+              optional: true
+        - name: COGNEVA_MEMORY_API_BASE
+          value: http://127.0.0.1:8085
+        - name: COGNEVA_PROCESS_REPORT_URL
+          value: http://cogneva:8085/api/v1/cluster/process-report
+        - name: COGNEVA_WEB_SEARCH_BASE
+          value: http://searxng:8080
+        - name: COGNEVA_WEB_SEARCH_FALLBACK_BASE
+          value: http://cogneva-security-gateway:8081/search-fallback
+        - name: COGNEVA_WEB_FETCH_BASE
+          value: http://crawl4ai:11235
+        - name: COGNEVA_GATEWAY_GIT_IDENTITY_REPO
+          value: hcipengm/cogneva
+        - name: COGNEVA_WEBHOOK_INTERNAL_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: webhook-internal
+              name: cogneva-secrets
+              optional: true
+        - name: COGNEVA_JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: jwt-secret
+              name: cogneva-secrets
+              optional: true
+        - name: COGNEVA_INSTANCE_FINGERPRINT
+          valueFrom:
+            secretKeyRef:
+              key: instance-fingerprint
+              name: cogneva-secrets
+              optional: true
+        - name: COGNEVA_AGENT_GROUP
+          value: main
+        - name: MEILI_MASTER_KEY
+          valueFrom:
+            secretKeyRef:
+              key: meili-master-key
+              name: cogneva-secrets
+        - name: S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-access-key
+              name: cogneva-secrets
+        - name: S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-secret-key
+              name: cogneva-secrets
+        - name: COGNEVA_GITHUB_OAUTH_CLIENT_ID
+          value: Ov23liz35yGbAC5vO0OP
+        - name: COGNEVA_GITEE_OAUTH_REDIRECT_URI
+          value: https://hcipengm.github.io/cogneva/oauth-callback.html
+        - name: COGNEVA_GITOPS_ENABLED
+          value: 'true'
+        - name: COGNEVA_GITOPS_REPO_URL
+          value: /host-git
+        - name: COGNEVA_CLUSTER_NAME
+          value: main
+        - name: COGNEVA_GITOPS_METRICS_URL
+          value: http://localhost:8080/metrics
+        - name: COGNEVA_DATA_VOLUME_CLAIM
+          value: app-data-new
+        - name: COGNEVA_SELF_EVOLUTION_EXECUTOR_ENABLED
+          value: 'false'
+        envFrom:
+        - configMapRef:
+            name: cogneva-config
+        image: registry.example.invalid/cogneva:render-golden
+        imagePullPolicy: Always
+        livenessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/live
+            port: http
+          periodSeconds: 20
+          timeoutSeconds: 10
+        name: cogneva
+        ports:
+        - containerPort: 8080
+          name: http
+          protocol: TCP
+        - containerPort: 9091
+          name: webhook
+          protocol: TCP
+        - containerPort: 8085
+          name: internal
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/ready
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 10
+        resources:
+          limits:
+            cpu: '4'
+            memory: 12Gi
+          requests:
+            cpu: 230m
+            memory: 1104Mi
+        startupProbe:
+          failureThreshold: 1022
+          httpGet:
+            path: /health/live
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /var/lib/sf-data
+          name: data
+        - mountPath: /var/lib/cogneva-data
+          name: app-data
+        - mountPath: /etc/cogneva
+          name: cogneva-json
+          readOnly: true
+        - mountPath: /etc/cogneva/prompts
+          name: prompts
+          readOnly: true
+        - mountPath: /host-git
+          name: git-remote
+          readOnly: true
+        - mountPath: /usr/local/bin/kubectl
+          name: kubectl-bin
+          readOnly: true
+        - mountPath: /var/lib/cogneva-build-gate
+          name: build-gate
+          readOnly: true
+      nodeSelector:
+        cogneva.site: server
+      securityContext:
+        fsGroup: 1001
+        runAsNonRoot: true
+        runAsUser: 1001
+      serviceAccountName: cogneva
+      terminationGracePeriodSeconds: 45
+      volumes:
+      - emptyDir: {}
+        name: data
+      - name: app-data
+        persistentVolumeClaim:
+          claimName: app-data-new
+      - configMap:
+          name: cogneva-json
+          optional: true
+        name: cogneva-json
+      - configMap:
+          name: cogneva-prompts
+          optional: true
+        name: prompts
+      - name: git-remote
+        persistentVolumeClaim:
+          claimName: app-git-remote-new
+      - hostPath:
+          path: /usr/local/bin/k3s
+          type: File
+        name: kubectl-bin
+      - hostPath:
+          path: /var/lib/cogneva-build-gate
+          type: DirectoryOrCreate
+        name: build-gate
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    cogneva.io/startup-policy: measured
+  labels:
+    app.kubernetes.io/component: edge
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-edge
+  namespace: cogneva
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: edge
+      app.kubernetes.io/name: cogneva
+  strategy:
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+    type: RollingUpdate
+  template:
+    metadata:
+      annotations:
+        checksum/config: 83abb9f0097ebb837f2cef0ba3f8adb9efec8e3b921062201148460ec4278128
+      labels:
+        app.kubernetes.io/component: edge
+        app.kubernetes.io/name: cogneva
+        app.kubernetes.io/version: 0.5.10
+        cogneva.io/logs: self
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: cogneva.site
+                operator: In
+                values:
+                - worker
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app.kubernetes.io/name
+                  operator: In
+                  values:
+                  - cogneva
+              topologyKey: kubernetes.io/hostname
+            weight: 100
+      containers:
+      - env:
+        - name: TZ
+          value: Asia/Shanghai
+        - name: COGNEVA_SHUTDOWN_TIMEOUT_MS
+          value: '30000'
+        - name: COGNEVA_BUILD_GATE_LOCK_DIR
+          value: /var/lib/cogneva-build-gate
+        - name: APP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: app-password
+              name: cogneva-secrets
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: redis-password
+              name: cogneva-secrets
+        - name: COGNEVA_DATABASE_URL
+          value: postgres://cog_app:$(APP_PASSWORD)@postgres.cogneva.svc.cluster.local:5432/cogneva
+        - name: COGNEVA_ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: admin-password
+              name: cogneva-secrets
+              optional: true
+        - name: COGNEVA_DEPLOYMENT_NAME
+          value: cogneva-edge
+        - name: COGNEVA_DATABASE_STORAGE_BYTES
+          value: 10Gi
+        - name: COGNEVA_LLM_ORIGIN
+          value: gateway_pool
+        - name: COGNEVA_ALERTMANAGER_EMAIL_SMTP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: smtp-password
+              name: cogneva-secrets
+              optional: true
+        - name: COGNEVA_GRAFANA_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: grafana-admin-password
+              name: cogneva-secrets-oob
+              optional: true
+        - name: COGNEVA_GITHUB_API_BASE
+          value: http://cogneva-security-gateway:8081/github
+        - name: COGNEVA_GITEE_API_BASE
+          value: http://cogneva-security-gateway:8081/gitee
+        - name: COGNEVA_NOTIFICATION_SIGN_BASE
+          value: http://cogneva-security-gateway:8081
+        - name: COGNEVA_GIT_PROXY_BASE
+          value: http://cogneva-security-gateway:8081/git
+        - name: COGNEVA_NATS_STREAM_REPLICAS
+          value: '3'
+        - name: COGNEVA_TASK_FACE_SOURCES
+          valueFrom:
+            secretKeyRef:
+              key: task-face-sources
+              name: cogneva-secrets
+              optional: true
+        - name: COGNEVA_MEMORY_API_BASE
+          value: http://127.0.0.1:8085
+        - name: COGNEVA_PROCESS_REPORT_URL
+          value: http://cogneva:8085/api/v1/cluster/process-report
+        - name: COGNEVA_WEB_SEARCH_BASE
+          value: http://searxng:8080
+        - name: COGNEVA_WEB_SEARCH_FALLBACK_BASE
+          value: http://cogneva-security-gateway:8081/search-fallback
+        - name: COGNEVA_WEB_FETCH_BASE
+          value: http://crawl4ai:11235
+        - name: COGNEVA_GATEWAY_GIT_IDENTITY_REPO
+          value: hcipengm/cogneva
+        - name: COGNEVA_WEBHOOK_INTERNAL_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: webhook-internal
+              name: cogneva-secrets
+              optional: true
+        - name: COGNEVA_JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: jwt-secret
+              name: cogneva-secrets
+              optional: true
+        - name: COGNEVA_INSTANCE_FINGERPRINT
+          valueFrom:
+            secretKeyRef:
+              key: instance-fingerprint
+              name: cogneva-secrets
+              optional: true
+        - name: COGNEVA_AGENT_GROUP
+          value: main
+        - name: MEILI_MASTER_KEY
+          valueFrom:
+            secretKeyRef:
+              key: meili-master-key
+              name: cogneva-secrets
+        - name: S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-access-key
+              name: cogneva-secrets
+        - name: S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-secret-key
+              name: cogneva-secrets
+        - name: COGNEVA_GITHUB_OAUTH_CLIENT_ID
+          value: Ov23liz35yGbAC5vO0OP
+        - name: COGNEVA_GITEE_OAUTH_REDIRECT_URI
+          value: https://hcipengm.github.io/cogneva/oauth-callback.html
+        - name: COGNEVA_GITOPS_ENABLED
+          value: 'false'
+        - name: COGNEVA_GITOPS_REPO_URL
+          value: /host-git
+        - name: COGNEVA_CLUSTER_NAME
+          value: main
+        - name: COGNEVA_GITOPS_METRICS_URL
+          value: http://localhost:8080/metrics
+        - name: COGNEVA_SELF_EVOLUTION_EXECUTOR_ENABLED
+          value: 'false'
+        envFrom:
+        - configMapRef:
+            name: cogneva-config
+        image: registry.example.invalid/cogneva:render-golden
+        imagePullPolicy: Always
+        livenessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/live
+            port: http
+          periodSeconds: 20
+          timeoutSeconds: 10
+        name: cogneva
+        ports:
+        - containerPort: 8080
+          name: http
+          protocol: TCP
+        - containerPort: 9091
+          name: webhook
+          protocol: TCP
+        - containerPort: 8085
+          name: internal
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/ready
+            port: http
+          periodSeconds: 10
+          timeoutSeconds: 10
+        resources:
+          limits:
+            cpu: '2'
+            memory: 3Gi
+          requests:
+            cpu: 500m
+            memory: 512Mi
+        startupProbe:
+          failureThreshold: 1022
+          httpGet:
+            path: /health/live
+            port: http
+          periodSeconds: 5
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /var/lib/sf-data
+          name: data
+        - mountPath: /var/lib/cogneva-data
+          name: app-data
+        - mountPath: /etc/cogneva
+          name: cogneva-json
+          readOnly: true
+        - mountPath: /etc/cogneva/prompts
+          name: prompts
+          readOnly: true
+        - mountPath: /usr/local/bin/kubectl
+          name: kubectl-bin
+          readOnly: true
+        - mountPath: /var/lib/cogneva-build-gate
+          name: build-gate
+          readOnly: true
+      securityContext:
+        fsGroup: 1001
+        runAsNonRoot: true
+        runAsUser: 1001
+      serviceAccountName: cogneva
+      terminationGracePeriodSeconds: 45
+      volumes:
+      - emptyDir: {}
+        name: data
+      - emptyDir: {}
+        name: app-data
+      - configMap:
+          name: cogneva-json
+          optional: true
+        name: cogneva-json
+      - configMap:
+          name: cogneva-prompts
+          optional: true
+        name: prompts
+      - hostPath:
+          path: /usr/local/bin/k3s
+          type: File
+        name: kubectl-bin
+      - hostPath:
+          path: /var/lib/cogneva-build-gate
+          type: DirectoryOrCreate
+        name: build-gate
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/component: evolution
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-evolution
+  namespace: cogneva
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: evolution
+      app.kubernetes.io/name: cogneva-evolution
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        checksum/config: 83abb9f0097ebb837f2cef0ba3f8adb9efec8e3b921062201148460ec4278128
+      labels:
+        app.kubernetes.io/component: evolution
+        app.kubernetes.io/name: cogneva-evolution
+        app.kubernetes.io/version: 0.5.10
+        cogneva.io/logs: self
+    spec:
+      containers:
+      - env:
+        - name: TZ
+          value: Asia/Shanghai
+        - name: COGNEVA_SHUTDOWN_TIMEOUT_MS
+          value: '30000'
+        - name: COGNEVA_CONFIG_PATH
+          value: /etc/cogneva/cogneva.json
+        - name: COGNEVA_POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: COGNEVA_DEPLOYMENT_NAME
+          value: cogneva-evolution
+        - name: COGNEVA_NPM_REGISTRY
+          value: https://mirrors.cloud.tencent.com/npm/
+        - name: COGNEVA_LLM_ORIGIN
+          value: gateway_pool
+        - name: COGNEVA_ALERTMANAGER_EMAIL_SMTP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: smtp-password
+              name: cogneva-secrets
+              optional: true
+        - name: COGNEVA_REQUIRE_TOOL_IDENTITY
+          value: 'true'
+        - name: COGNEVA_DECOMPOSITION_ORPHAN_WATCH_ENABLED
+          value: 'false'
+        - name: COGNEVA_DATA_VOLUME_CLAIM
+          value: cogneva-evolution-data-pvc
+        - name: COGNEVA_DATA_VOLUME_MOUNTS
+          value: |
+            cogneva-evolution-data-pvc=/var/lib/cogneva-data
+            cogneva-evolution-pvc=/opt/cogneva/sandbox
+            cogneva-evolution-source-pvc=/opt/cogneva/sandbox/src
+        - name: COGNEVA_CLAIM_STORE_METRICS_URL
+          value: http://cogneva-claim-store.cogneva.svc:9100/metrics
+        - name: COGNEVA_REGISTRY_CLAIM
+          value: cogneva-registry-pvc
+        - name: COGNEVA_REGISTRY_SITE_CONTROLLER
+          value: 'true'
+        - name: COGNEVA_REGISTRY_SITE_LABEL
+          value: cogneva.io/site
+        - name: COGNEVA_REGISTRY_SITE_WRITER
+          value: server
+        - name: COGNEVA_REGISTRY_SITE_NODEPORT_RANGE
+          value: 30510-30599
+        - name: COGNEVA_REGISTRY_SITE_CACHE_IMAGE
+          value: registry:2
+        - name: COGNEVA_REGISTRY_SITE_WALKER_IMAGE
+          value: 127.0.0.1:30500/cogneva:local
+        - name: COGNEVA_REGISTRY_SITE_STORAGE_CLASS
+          value: ''
+        - name: COGNEVA_REGISTRY_SITE_STORAGE
+          value: 12Gi
+        - name: COGNEVA_REGISTRY_SITE_ROOT_DIR
+          value: /var/lib/registry
+        - name: COGNEVA_REGISTRY_SITE_PORT
+          value: '5000'
+        - name: COGNEVA_REGISTRY_SITE_WALKER_PORT
+          value: '9100'
+        - name: COGNEVA_REGISTRY_SITE_RESOURCES_JSON
+          value: '{"limits":{"cpu":"200m","memory":"256Mi"},"requests":{"cpu":"20m","memory":"32Mi"}}'
+        - name: COGNEVA_REGISTRY_SITE_GC_RESOURCES_JSON
+          value: '{"limits":{"cpu":"100m","memory":"256Mi"},"requests":{"cpu":"10m","memory":"32Mi"}}'
+        - name: COGNEVA_REGISTRY_SITE_WALKER_RESOURCES_JSON
+          value: 'null'
+        - name: COGNEVA_JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: evolution-jwt-secret
+              name: cogneva-secrets
+              optional: true
+        - name: APP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: app-password
+              name: cogneva-secrets
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: redis-password
+              name: cogneva-secrets
+        - name: COGNEVA_DATABASE_URL
+          value: postgres://cog_app:$(APP_PASSWORD)@postgres.cogneva.svc.cluster.local:5432/cogneva
+        - name: TEST_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: test-password
+              name: cogneva-secrets
+        - name: COGNEVA_TEST_DATABASE_URL
+          value: postgres://cog_test:$(TEST_PASSWORD)@postgres.cogneva.svc.cluster.local:5432/cogneva_test
+        - name: COGNEVA_TEST_REDIS_URL
+          value: redis://:$(REDIS_PASSWORD)@redis-0.redis.cogneva.svc.cluster.local:6379/15
+        - name: COGNEVA_GITHUB_API_BASE
+          value: http://cogneva-security-gateway:8081/github
+        - name: COGNEVA_GITEE_API_BASE
+          value: http://cogneva-security-gateway:8081/gitee
+        - name: COGNEVA_NOTIFICATION_SIGN_BASE
+          value: http://cogneva-security-gateway:8081
+        - name: COGNEVA_GIT_PROXY_BASE
+          value: http://cogneva-security-gateway:8081/git
+        - name: COGNEVA_MEMORY_API_BASE
+          value: http://cogneva:8085
+        - name: COGNEVA_WEB_SEARCH_BASE
+          value: http://searxng:8080
+        - name: COGNEVA_WEB_SEARCH_FALLBACK_BASE
+          value: http://cogneva-security-gateway:8081/search-fallback
+        - name: COGNEVA_WEB_FETCH_BASE
+          value: http://crawl4ai:11235
+        - name: COGNEVA_INSTANCE_FINGERPRINT
+          valueFrom:
+            secretKeyRef:
+              key: instance-fingerprint
+              name: cogneva-secrets
+              optional: true
+        - name: COGNEVA_AGENT_GROUP
+          value: evolution
+        - name: MEILI_MASTER_KEY
+          valueFrom:
+            secretKeyRef:
+              key: meili-master-key
+              name: cogneva-secrets
+        - name: S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-access-key
+              name: cogneva-secrets
+        - name: S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-secret-key
+              name: cogneva-secrets
+        envFrom:
+        - configMapRef:
+            name: cogneva-config
+        - configMapRef:
+            name: cogneva-evolution-config
+        image: registry.example.invalid/cogneva:render-golden
+        imagePullPolicy: Always
+        lifecycle:
+          postStart:
+            exec:
+              command:
+              - sh
+              - -c
+              - |
+                git config --global --add safe.directory /host-git
+                git config --global --add safe.directory /opt/cogneva/sandbox/workspaces
+        name: cogneva
+        ports:
+        - containerPort: 8080
+          name: http
+          protocol: TCP
+        resources:
+          limits:
+            cpu: '8'
+            memory: 16Gi
+          requests:
+            cpu: 2050m
+            memory: 3408Mi
+        securityContext:
+          allowPrivilegeEscalation: true
+          privileged: true
+          readOnlyRootFilesystem: false
+          runAsUser: 0
+        volumeMounts:
+        - mountPath: /opt/cogneva/sandbox
+          name: sandbox-data
+        - mountPath: /opt/cogneva/sandbox/src
+          name: source
+        - mountPath: /var/lib/cogneva-data
+          name: app-data
+        - mountPath: /host-git
+          name: git-remote
+          readOnly: false
+        - mountPath: /var/lib/cogneva-build-gate
+          name: build-gate
+        - mountPath: /etc/cogneva
+          name: cogneva-json
+          readOnly: true
+        - mountPath: /etc/cogneva/prompts
+          name: prompts
+          readOnly: true
+        - mountPath: /usr/local/bin/kubectl
+          name: kubectl-bin
+          readOnly: true
+        workingDir: /opt/cogneva/sandbox/workspaces
+      initContainers:
+      - command:
+        - sh
+        - -c
+        - |
+          set -e
+          git config --global --add safe.directory /host-git
+          git config --global --add safe.directory /opt/cogneva/sandbox/workspaces
+          # 镜像按序尝试，第一个可达的胜出：可达性按主机不对称（实测本集群
+          # github 间歇黑洞、gitee 秒级应答），只配一个地址时该主机不可达期间
+          # 既 seed 不出空卷、也刷不到新 release tag。
+          # 这里的界全是「网络还在不在动」：`http.connectTimeout` 管镜像根本
+          # 不答，`http.lowSpeedLimit/lowSpeedTime` 管传输速率掉到
+          # `workspaceFetch.lowSpeedLimitBytesPerSec` 以下、并一直持续到
+          # `workspaceFetch.lowSpeedSecs`。没有一道按「跑了多久」收尾的钟——实测
+          # 一次 fetch 在很慢但仍在推进的链路上一度跑到十四分钟，按挂钟砍掉它只是
+          # 把已经传过的字节作废、下一轮从零再来。真死的传输由 git 自己那两条界判。
+          mirrors="https://github.com/hcipengm/cogneva.git,https://gitee.com/hcipengm/cogneva.git"
+          # gitRemote.mode=pvc 时首挂是空卷，从公开仓库 seed；
+          # hostPath 模式宿主已预 seed，本步自动跳过。
+          # 全部镜像失败不阻塞启动：离线集群用本地已有状态，下次重启 init 再试。
+          if [ ! -f /host-git/HEAD ]; then
+            for m in $(echo "$mirrors" | tr ',' ' '); do
+              echo "git-remote is empty; seeding bare repo from $m ..."
+              rc=0
+              git -c http.connectTimeout=15 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 clone --bare "$m" /tmp/seed.git || rc=$?
+              if [ "$rc" = 0 ]; then
+                cp -a /tmp/seed.git/. /host-git/
+                rm -rf /tmp/seed.git
+                break
+              fi
+              echo "WARN: git-remote seed from $m failed (rc=$rc)"
+              rm -rf /tmp/seed.git
+            done
+            [ -f /host-git/HEAD ] || echo "WARN: git-remote seed failed on every mirror (no mirror answered); starting without a seeded baseline"
+          fi
+          if [ -f /host-git/HEAD ]; then
+            # bare 保持一个指向上游的 upstream remote，启动时拉最新 main 与
+            # release tag；首选不可达就换下一个，全部失败只告警——离线时用
+            # seed 已带的 tag（当前部署版本的 tag 在 seed 时就存在）。
+            for m in $(echo "$mirrors" | tr ',' ' '); do
+              git --git-dir=/host-git remote remove upstream 2>/dev/null || true
+              git --git-dir=/host-git remote add upstream "$m"
+              rc=0
+              git --git-dir=/host-git -c http.connectTimeout=15 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 fetch upstream --tags --force || rc=$?
+              if [ "$rc" = 0 ]; then
+                break
+              fi
+              echo "WARN: fetch upstream tags from $m failed (rc=$rc); trying the next mirror"
+            done
+          fi
+          # 工作树由分配器按需从裸仓库切出（零克隆、共享对象库），这里只清掉
+          # 崩溃留下的孤儿登记，并备好工作树根目录（app 容器的 workingDir）。
+          git --git-dir=/host-git worktree prune
+          mkdir -p /opt/cogneva/sandbox/workspaces
+        image: registry.example.invalid/cogneva:render-golden
+        imagePullPolicy: Always
+        name: seed-source
+        volumeMounts:
+        - mountPath: /opt/cogneva/sandbox/src
+          name: source
+        - mountPath: /opt/cogneva/sandbox
+          name: sandbox-data
+        - mountPath: /host-git
+          name: git-remote
+      securityContext:
+        fsGroup: 0
+        runAsGroup: 0
+        runAsUser: 0
+      serviceAccountName: cogneva-evolution
+      terminationGracePeriodSeconds: 45
+      volumes:
+      - name: sandbox-data
+        persistentVolumeClaim:
+          claimName: cogneva-evolution-pvc
+      - name: source
+        persistentVolumeClaim:
+          claimName: cogneva-evolution-source-pvc
+      - name: app-data
+        persistentVolumeClaim:
+          claimName: cogneva-evolution-data-pvc
+      - hostPath:
+          path: /var/lib/cogneva-build-gate
+          type: DirectoryOrCreate
+        name: build-gate
+      - name: git-remote
+        persistentVolumeClaim:
+          claimName: cogneva-git-remote-pvc
+      - configMap:
+          name: cogneva-json
+        name: cogneva-json
+      - configMap:
+          name: cogneva-prompts
+        name: prompts
+      - hostPath:
+          path: /usr/local/bin/k3s
+          type: File
+        name: kubectl-bin
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  annotations:
+    cogneva.io/backup-coverage: a8325bf61ec22120dcffc198754f7d1073e24d8bd3dabc256f83b20f2360241f
+    cogneva.io/backup-offsite-restore-from-restic: null
+  labels:
+    app.kubernetes.io/component: backup
+    app.kubernetes.io/name: cogneva
+  name: cogneva-backup
+  namespace: cogneva
+spec:
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/component: backup
+            app.kubernetes.io/name: cogneva
+            cogneva.io/logs: self
+        spec:
+          affinity:
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/component: evolution
+                    app.kubernetes.io/name: cogneva-evolution
+                topologyKey: kubernetes.io/hostname
+          containers:
+          - args:
+            - backup
+            env:
+            - name: TZ
+              value: Asia/Shanghai
+            - name: COGNEVA_LOKI_ENABLED
+              value: 'true'
+            - name: COGNEVA_LOKI_ENDPOINT
+              value: http://loki.monitoring.svc.cluster.local:3100
+            - name: COGNEVA_PROGRESS_FILE
+              value: /var/run/cogneva-progress/beat
+            - name: APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  key: app-password
+                  name: cogneva-secrets
+            - name: COGNEVA_DATABASE_URL
+              value: postgres://cog_app:$(APP_PASSWORD)@postgres.cogneva.svc.cluster.local:5432/cogneva
+            - name: COGNEVA_QDRANT_HTTP_URL
+              value: http://qdrant.cogneva.svc.cluster.local:6333
+            - name: COGNEVA_INSTANCE_FINGERPRINT
+              valueFrom:
+                secretKeyRef:
+                  key: instance-fingerprint
+                  name: cogneva-secrets
+                  optional: true
+            - name: COGNEVA_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: COGNEVA_IMAGE_REF
+              value: registry.example.invalid/cogneva:render-golden
+            - name: COGNEVA_BACKUP_EXTRA_DATA_ROOTS
+              value: /var/lib/cogneva-evolution-data
+            - name: COGNEVA_BACKUP_GIT_REMOTE_DIR
+              value: /git-remote
+            - name: COGNEVA_BACKUP_OFFSITE_DIR
+              value: /offsite
+            - name: COGNEVA_BACKUP_ETCD_SNAPSHOT_DIR
+              value: /etcd-snapshots
+            image: registry.example.invalid/cogneva:render-golden
+            imagePullPolicy: Always
+            livenessProbe:
+              exec:
+                command:
+                - sh
+                - -c
+                - f="$COGNEVA_PROGRESS_FILE"; if [ -z "$f" ] || [ ! -f "$f" ]; then echo "no progress file (COGNEVA_PROGRESS_FILE='$f')"; exit 1; fi; age=$(( $(date +%s) - $(date -r "$f" +%s) )); win=$(cat "$f"); echo "quiet ${age}s, window ${win}"; if [ "$win" = "unbounded" ]; then exit 0; fi; [ "$age" -le "$win" ]
+              failureThreshold: 3
+              initialDelaySeconds: 120
+              periodSeconds: 30
+              timeoutSeconds: 10
+            name: backup
+            resources: null
+            volumeMounts:
+            - mountPath: /var/lib/cogneva-data
+              name: data
+              readOnly: true
+            - mountPath: /var/lib/cogneva-evolution-data
+              name: evolution-data
+              readOnly: true
+            - mountPath: /git-remote
+              name: git-remote
+              readOnly: true
+            - mountPath: /backups
+              name: backup
+            - mountPath: /offsite
+              name: offsite
+            - mountPath: /etcd-snapshots
+              name: etcd-snapshots
+              readOnly: true
+            - mountPath: /var/run/cogneva-progress
+              name: progress
+          initContainers:
+          - command:
+            - sh
+            - -c
+            - chown -R 1001:1001 /backups /offsite && chmod 0700 /backups /offsite
+            image: registry.example.invalid/cogneva:render-golden
+            imagePullPolicy: Always
+            name: tighten-credential-surface
+            securityContext:
+              runAsNonRoot: false
+              runAsUser: 0
+            volumeMounts:
+            - mountPath: /backups
+              name: backup
+            - mountPath: /offsite
+              name: offsite
+          restartPolicy: Never
+          securityContext:
+            runAsGroup: 1001
+            runAsNonRoot: true
+            runAsUser: 1001
+          volumes:
+          - emptyDir: {}
+            name: progress
+          - name: data
+            persistentVolumeClaim:
+              claimName: app-data-new
+          - name: evolution-data
+            persistentVolumeClaim:
+              claimName: cogneva-evolution-data-pvc
+          - name: git-remote
+            persistentVolumeClaim:
+              claimName: cogneva-git-remote-pvc
+          - name: backup
+            persistentVolumeClaim:
+              claimName: cogneva-backup-pvc
+          - hostPath:
+              path: /var/lib/cogneva-offsite
+              type: DirectoryOrCreate
+            name: offsite
+          - hostPath:
+              path: /var/lib/rancher/k3s/server/db/snapshots
+              type: DirectoryOrCreate
+            name: etcd-snapshots
+  schedule: 17 3 * * *
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 2
+  timeZone: Etc/UTC
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  labels:
+    app.kubernetes.io/component: backup-drill
+    app.kubernetes.io/name: cogneva
+  name: cogneva-backup-drill
+  namespace: cogneva
+spec:
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/component: backup-drill
+            app.kubernetes.io/name: cogneva
+            cogneva.io/logs: self
+        spec:
+          containers:
+          - args:
+            - backup-drill
+            - --also-unproven
+            env:
+            - name: TZ
+              value: Asia/Shanghai
+            - name: COGNEVA_LOKI_ENABLED
+              value: 'true'
+            - name: COGNEVA_LOKI_ENDPOINT
+              value: http://loki.monitoring.svc.cluster.local:3100
+            - name: COGNEVA_PROGRESS_FILE
+              value: /var/run/cogneva-progress/beat
+            - name: BACKUP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  key: backup-password
+                  name: cogneva-secrets
+            - name: COGNEVA_DATABASE_URL
+              value: postgres://cog_backup:$(BACKUP_PASSWORD)@postgres.cogneva.svc.cluster.local:5432/cogneva
+            - name: COGNEVA_BACKUP_OFFSITE_DIR
+              value: /offsite
+            - name: COGNEVA_BACKUP_OFFSITE_STATE_DIR
+              value: /offsite-state
+            image: registry.example.invalid/cogneva:render-golden
+            imagePullPolicy: Always
+            livenessProbe:
+              exec:
+                command:
+                - sh
+                - -c
+                - f="$COGNEVA_PROGRESS_FILE"; if [ -z "$f" ] || [ ! -f "$f" ]; then echo "no progress file (COGNEVA_PROGRESS_FILE='$f')"; exit 1; fi; age=$(( $(date +%s) - $(date -r "$f" +%s) )); win=$(cat "$f"); echo "quiet ${age}s, window ${win}"; if [ "$win" = "unbounded" ]; then exit 0; fi; [ "$age" -le "$win" ]
+              failureThreshold: 3
+              initialDelaySeconds: 120
+              periodSeconds: 30
+              timeoutSeconds: 10
+            name: drill
+            volumeMounts:
+            - mountPath: /backups
+              name: backup
+              readOnly: true
+            - mountPath: /offsite
+              name: offsite
+              readOnly: true
+            - mountPath: /offsite-state
+              name: offsite-state
+              readOnly: true
+            - mountPath: /var/run/cogneva-progress
+              name: progress
+          initContainers:
+          - command:
+            - sh
+            - -c
+            - chown -R 1001:1001 /backups /offsite /offsite-state && chmod 0700 /backups /offsite /offsite-state
+            image: registry.example.invalid/cogneva:render-golden
+            imagePullPolicy: Always
+            name: tighten-credential-surface
+            securityContext:
+              runAsNonRoot: false
+              runAsUser: 0
+            volumeMounts:
+            - mountPath: /backups
+              name: backup
+            - mountPath: /offsite
+              name: offsite
+            - mountPath: /offsite-state
+              name: offsite-state
+          restartPolicy: Never
+          securityContext:
+            runAsGroup: 1001
+            runAsNonRoot: true
+            runAsUser: 1001
+          volumes:
+          - emptyDir: {}
+            name: progress
+          - name: backup
+            persistentVolumeClaim:
+              claimName: cogneva-backup-pvc
+          - hostPath:
+              path: /var/lib/cogneva-offsite
+              type: DirectoryOrCreate
+            name: offsite
+          - hostPath:
+              path: /var/lib/cogneva-backup-offsite
+              type: DirectoryOrCreate
+            name: offsite-state
+  schedule: 47 3 * * *
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 2
+  timeZone: Etc/UTC
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  labels:
+    app.kubernetes.io/component: image-builder
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-buildah
+  namespace: cogneva
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: image-builder
+      app.kubernetes.io/name: cogneva
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: image-builder
+        app.kubernetes.io/name: cogneva
+    spec:
+      containers:
+      - command:
+        - sleep
+        - infinity
+        image: quay.io/buildah/stable:latest
+        imagePullPolicy: IfNotPresent
+        name: buildah
+        resources:
+          requests:
+            cpu: 10m
+            memory: 16Mi
+        securityContext:
+          privileged: true
+        volumeMounts:
+        - mountPath: /var/lib/containers
+          name: containers-storage
+        - mountPath: /run/k3s/containerd
+          name: containerd-socket
+        - mountPath: /workspace
+          name: build-workspace
+      hostPID: true
+      tolerations:
+      - operator: Exists
+      volumes:
+      - hostPath:
+          path: /var/lib/cogneva-buildah
+          type: DirectoryOrCreate
+        name: containers-storage
+      - hostPath:
+          path: /run/k3s/containerd
+          type: Directory
+        name: containerd-socket
+      - emptyDir: {}
+        name: build-workspace
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva
+  namespace: cogneva
+spec:
+  ports:
+  - name: http
+    port: 8080
+    protocol: TCP
+    targetPort: http
+  - name: webhook
+    port: 9091
+    protocol: TCP
+    targetPort: webhook
+  - name: internal
+    port: 8085
+    protocol: TCP
+    targetPort: internal
+  selector:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/name: cogneva
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: edge
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-edge
+  namespace: cogneva
+spec:
+  ports:
+  - name: http
+    port: 8080
+    protocol: TCP
+    targetPort: http
+  selector:
+    app.kubernetes.io/component: edge
+    app.kubernetes.io/name: cogneva
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: evolution
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-evolution
+  namespace: cogneva
+spec:
+  ports:
+  - name: http
+    port: 8080
+    protocol: TCP
+    targetPort: http
+  selector:
+    app.kubernetes.io/component: evolution
+    app.kubernetes.io/name: cogneva-evolution
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-security-gateway
+  namespace: cogneva
+spec:
+  ports:
+  - name: egress-proxy
+    port: 8080
+    protocol: TCP
+    targetPort: egress-proxy
+  - name: llm-proxy
+    port: 8081
+    protocol: TCP
+    targetPort: llm-proxy
+  - name: metrics
+    port: 9090
+    protocol: TCP
+    targetPort: metrics
+  selector:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/name: cogneva
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-security-gateway-audited
+  namespace: cogneva
+spec:
+  ports:
+  - name: audited-llm
+    port: 8083
+    protocol: TCP
+    targetPort: audited-llm
+  selector:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/name: cogneva
+  type: ClusterIP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: evolution
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-evolution-deny-egress
+  namespace: cogneva
+spec:
+  egress:
+  - ports:
+    - port: 8080
+      protocol: TCP
+    - port: 8081
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: security-gateway
+  - ports:
+    - port: 5432
+      protocol: TCP
+    - port: 3306
+      protocol: TCP
+    - port: 6379
+      protocol: TCP
+    - port: 4222
+      protocol: TCP
+    - port: 6333
+      protocol: TCP
+    - port: 7700
+      protocol: TCP
+    - port: 9090
+      protocol: TCP
+    - port: 8085
+      protocol: TCP
+    - port: 5000
+      protocol: TCP
+    - port: 9100
+      protocol: TCP
+    to:
+    - podSelector: {}
+  - ports:
+    - port: 9100
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: claim-store
+  - ports:
+    - port: 8080
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: searxng
+  - ports:
+    - port: 11235
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: crawl4ai
+  - ports:
+    - port: 9090
+      protocol: TCP
+    - port: 3100
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+  - ports:
+    - port: 443
+      protocol: TCP
+    - port: 6443
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 10.43.0.0/16
+    - ipBlock:
+        cidr: 0.0.0.0/0
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: evolution
+  policyTypes:
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-internal-ingress
+  namespace: cogneva
+spec:
+  ingress:
+  - ports:
+    - port: 8080
+      protocol: TCP
+    - port: 9091
+      protocol: TCP
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: evolution
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/name: cogneva
+    ports:
+    - port: 8085
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: gateway
+      app.kubernetes.io/name: cogneva
+  policyTypes:
+  - Ingress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: mainline-rollout
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-mainline-rollout-egress
+  namespace: cogneva
+spec:
+  egress:
+  - ports:
+    - port: 443
+      protocol: TCP
+    - port: 6443
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 10.43.0.0/16
+    - ipBlock:
+        cidr: 0.0.0.0/0
+  - ports:
+    - port: 8081
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: security-gateway
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: mainline-rollout
+  policyTypes:
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: sandbox-executor
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-sandbox-executor-egress
+  namespace: cogneva
+spec:
+  egress:
+  - ports:
+    - port: 8083
+      protocol: TCP
+    to:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: security-gateway
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  - ports:
+    - port: 443
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+  - ports:
+    - port: 3100
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: sandbox-executor
+  policyTypes:
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-security-gateway
+  namespace: cogneva
+spec:
+  egress:
+  - {}
+  ingress:
+  - from:
+    - podSelector: {}
+    ports:
+    - port: 8080
+      protocol: TCP
+    - port: 8081
+      protocol: TCP
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: sandbox-executor
+    ports:
+    - port: 8083
+      protocol: TCP
+  - ports:
+    - port: 8082
+      protocol: TCP
+  - from:
+    - namespaceSelector:
+        matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values:
+          - monitoring
+    ports:
+    - port: 9090
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: security-gateway
+  policyTypes:
+  - Ingress
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: fetch
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: crawl4ai-egress
+  namespace: cogneva
+spec:
+  egress:
+  - ports:
+    - port: 53
+      protocol: UDP
+    - port: 53
+      protocol: TCP
+    to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+  - ports:
+    - port: 80
+      protocol: TCP
+    - port: 443
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+        except:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+        - 127.0.0.0/8
+        - 169.254.0.0/16
+        - 100.64.0.0/10
+    - ipBlock:
+        cidr: ::/0
+        except:
+        - ::1/128
+        - fc00::/7
+        - fe80::/10
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: fetch
+      app.kubernetes.io/name: crawl4ai
+  policyTypes:
+  - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: fetch
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: crawl4ai-ingress
+  namespace: cogneva
+spec:
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: gateway
+          app.kubernetes.io/name: cogneva
+    - podSelector:
+        matchLabels:
+          app.kubernetes.io/component: evolution
+    - podSelector:
+        matchLabels:
+          app: eval-table
+    ports:
+    - port: 11235
+      protocol: TCP
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: fetch
+      app.kubernetes.io/name: crawl4ai
+  policyTypes:
+  - Ingress
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/component: backup
+    app.kubernetes.io/name: cogneva
+  name: cogneva-backup-pvc
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/component: evolution
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-evolution-pvc
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+  storageClassName: local-path
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/component: evolution-source
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-evolution-source-pvc
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+  storageClassName: local-path
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/component: evolution-data
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-evolution-data-pvc
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/component: gateway-data
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: app-data-new
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 24Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  labels:
+    app.kubernetes.io/component: security-gateway
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-git-mirror-pvc
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/component: evolution
+    app.kubernetes.io/name: cogneva
+  name: cogneva-git-remote-pvc
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: cogneva-local-retain
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    app.kubernetes.io/component: gateway-git-remote
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: app-git-remote-new
+  namespace: cogneva
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: local-path
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  annotations:
+    cogneva.io/largest-limit-cpu-milli: '8000'
+    cogneva.io/largest-limit-memory-bytes: '17179869184'
+    cogneva.io/largest-limit-source: live
+  labels:
+    app.kubernetes.io/component: resource-governance
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-limits
+  namespace: cogneva
+spec:
+  limits:
+  - default:
+      cpu: 1437m
+      memory: 2669Mi
+    defaultRequest:
+      cpu: 1437m
+      memory: 2669Mi
+    max:
+      cpu: '8'
+      memory: 16Gi
+    min:
+      cpu: 10m
+      memory: 16Mi
+    type: Container
+  - default:
+      storage: 1Gi
+    max:
+      storage: 935Gi
+    min:
+      storage: 1Gi
+    type: PersistentVolumeClaim
+---
+apiVersion: v1
+data:
+  COGNEVA_ALERTMANAGER_EMAIL_FROM: alerts@cogneva.local
+  COGNEVA_ALERTMANAGER_EMAIL_RECIPIENTS: ''
+  COGNEVA_ALERTMANAGER_EMAIL_SMTP_HOST: ''
+  COGNEVA_ALERTMANAGER_EMAIL_SMTP_PORT: '587'
+  COGNEVA_ALERTMANAGER_EMAIL_SMTP_USERNAME: ''
+  COGNEVA_ALERTMANAGER_EMAIL_SUBJECT_TEMPLATE: ''
+  COGNEVA_ALERTMANAGER_EMAIL_USE_TLS: 'true'
+  COGNEVA_ALERTMANAGER_SLACK_CHANNEL: ''
+  COGNEVA_ALERTMANAGER_SLACK_WEBHOOK_URL: ''
+  COGNEVA_ALERTMANAGER_WEBHOOK_URL: ''
+  COGNEVA_APP_DIR: /opt/cogneva
+  COGNEVA_APP_NAME: cogneva
+  COGNEVA_APP_VERSION: 0.5.10
+  COGNEVA_BOARD_WIP_LIMITS: running=1
+  COGNEVA_CONSUMER_GROUP: cogneva
+  COGNEVA_DATA_DIR: /var/lib/cogneva-data
+  COGNEVA_DB_PROVIDER: mysql
+  COGNEVA_GRAFANA_URL: ''
+  COGNEVA_HTTP_PORT: '8080'
+  COGNEVA_LOG_LEVEL: info
+  COGNEVA_MAINLINE_DEPLOYER_LOCAL_REGISTRY: localhost:30500
+  COGNEVA_MAINLINE_DEPLOYER_REGISTRY: cogneva-registry.cogneva.svc.cluster.local:5000
+  COGNEVA_MEDIA_PROVIDER: local-sfu
+  COGNEVA_METRICS_PORT: '9090'
+  COGNEVA_NOTIFICATION_DINGTALK_URL: ''
+  COGNEVA_NOTIFICATION_FEISHU_URL: ''
+  COGNEVA_NOTIFICATION_WEBHOOK_URL: ''
+  COGNEVA_NOTIFICATION_WECHAT_WORK_URL: ''
+  COGNEVA_PG_PROVIDER: postgres
+  COGNEVA_PG_SHARING_PROCESSES: '6'
+  COGNEVA_PROMETHEUS_URL: http://cog-observability-prometheus.monitoring:9090
+  COGNEVA_REDIS_MASTER_NAME: cogneva-master
+  COGNEVA_REDIS_SENTINELS: redis-sentinel.cogneva.svc.cluster.local:26379
+  COGNEVA_SECURITY_GATEWAY_BASE: http://cogneva-security-gateway:8081
+  COGNEVA_STORAGE_PROVIDER: seaweedfs
+  COGNEVA_WEB_DIR: /opt/cogneva/web
+  COGNEVA_WORKSPACE_ID: default
+  COGNEVA_WS_PORT: '8081'
+  QDRANT_URL: http://qdrant.cogneva.svc.cluster.local:6334
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/component: config
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-config
+  namespace: cogneva
+---
+apiVersion: v1
+data:
+  cogneva.json: '{"app":{"name":"cogneva","log_level":"info","data_dir":"/var/lib/cogneva-data","app_dir":"/opt/cogneva"},"providers":{"db":{"provider":"mysql"},"pg":{"provider":"postgres"},"media":{"provider":"local-sfu"},"storage":{"provider":"seaweedfs"}},"dag_executor":{"workspace_id":"default","consumer_group":"cogneva"},"sandbox_executor_url":"dns://cogneva-sandbox-executor-pods:9090","redis_host":"redis-0.redis.cogneva.svc.cluster.local:6379"}'
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/component: config
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-json
+  namespace: cogneva
+---
+apiVersion: v1
+data:
+  default.yaml: prompts
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/component: config
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-prompts
+  namespace: cogneva
+---
+apiVersion: v1
+data:
+  COGNEVA_SELF_EVOLUTION_EXECUTOR_ENABLED: 'true'
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/component: evolution
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-evolution-config
+  namespace: cogneva
+---
+apiVersion: v1
+data:
+  mirrorHost: localhost:30500
+  server: http://127.0.0.1:30500
+  siteLabel: cogneva.io/site
+  writerSite: server
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/component: cluster-registry
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+    cogneva.io/registry-role: endpoints
+  name: cogneva-registry-sites
+  namespace: cogneva
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  annotations:
+    cogneva.io/replica-policy: queue
+    cogneva.io/site-floor: one-per-site
+  labels:
+    app.kubernetes.io/component: sandbox-executor
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-sandbox-executor
+  namespace: cogneva
+spec:
+  podManagementPolicy: Parallel
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: sandbox-executor
+      app.kubernetes.io/name: cogneva
+  serviceName: cogneva-sandbox-executor-pods
+  template:
+    metadata:
+      annotations:
+        checksum/config: 5c57b726727b77975428083ead57f295f4d8ec940bc7ce42e43a120eff13209c
+      labels:
+        app.kubernetes.io/component: sandbox-executor
+        app.kubernetes.io/name: cogneva
+        app.kubernetes.io/version: 0.5.10
+        cogneva.io/logs: self
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - sandbox-executor
+        command:
+        - /opt/cogneva/cogneva
+        env:
+        - name: TZ
+          value: Asia/Shanghai
+        - name: COGNEVA_LOKI_ENABLED
+          value: 'true'
+        - name: COGNEVA_LOKI_ENDPOINT
+          value: http://loki.monitoring.svc.cluster.local:3100
+        - name: COGNEVA_LLM_ORIGIN
+          value: sandbox
+        - name: SANDBOX_EXECUTOR_PORT
+          value: '9090'
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: SANDBOX_EGRESS_POLICY
+          value: cogneva-sandbox-executor-egress
+        - name: SANDBOX_WORKSPACES_ROOT
+          value: /opt/cogneva/sandbox/workspaces
+        - name: SANDBOX_BARE_REPO
+          value: /opt/cogneva/sandbox/repo.git
+        - name: CARGO_TARGET_DIR
+          value: /opt/cogneva/sandbox/src/target
+        - name: CARGO_HOME
+          value: /opt/cogneva/sandbox/cargo-home
+        - name: SANDBOX_REPO_SEED_URLS
+          value: https://github.com/hcipengm/cogneva.git,https://gitee.com/hcipengm/cogneva.git
+        - name: SANDBOX_VOLUME_CLAIM
+          value: sandbox-data-$(POD_NAME)=5Gi
+        - name: COGNEVA_DATA_VOLUME_MOUNTS
+          value: |
+            sandbox-data-$(POD_NAME)=/opt/cogneva/sandbox
+        envFrom:
+        - configMapRef:
+            name: cogneva-config
+        image: registry.example.invalid/cogneva:render-golden
+        imagePullPolicy: Always
+        livenessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/live
+            port: executor
+          periodSeconds: 20
+          timeoutSeconds: 10
+        name: sandbox-executor
+        ports:
+        - containerPort: 9090
+          name: executor
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 6
+          httpGet:
+            path: /health/ready
+            port: executor
+          periodSeconds: 10
+          timeoutSeconds: 10
+        resources:
+          limits:
+            cpu: '4'
+            memory: 8Gi
+          requests:
+            cpu: 50m
+            memory: 144Mi
+        startupProbe:
+          failureThreshold: 60
+          httpGet:
+            path: /health/live
+            port: executor
+          periodSeconds: 5
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /opt/cogneva/sandbox
+          name: sandbox-data
+      initContainers:
+      - command:
+        - sh
+        - -c
+        - |
+          set -e
+          root=/opt/cogneva/sandbox
+          mkdir -p "$root/workspaces" "$root/src/target" "$root/repo.git" "$root/cargo-home"
+          # CARGO_HOME 换到卷上之后，镜像里那份 sparse 镜像配置不会自动跟过来，
+          # 缺了它 cargo 直连 crates.io；一次性把镜像内配置带到卷上。
+          if [ ! -f "$root/cargo-home/config.toml" ] && [ -f /usr/local/cargo/config.toml ]; then
+            cp /usr/local/cargo/config.toml "$root/cargo-home/config.toml"
+          fi
+          # 镜像按序尝试，第一个可达的胜出：可达性按主机不对称（实测本集群
+          # github 间歇黑洞、gitee 秒级应答），只配一个地址时该主机不可达期间
+          # 空卷种子会失败、工作树会静默停在旧 main。
+          mirrors="https://github.com/hcipengm/cogneva.git,https://gitee.com/hcipengm/cogneva.git"
+          if [ ! -f "$root/repo.git/HEAD" ]; then
+            # 种子失败不阻塞启动：主进程见裸仓缺失即回落无工作树模式，
+            # 下次重启 init 再试，离线集群不会因此永久卡在 Init 阶段。
+            # 这里的界全是「网络还在不在动」：`http.connectTimeout` 管镜像
+            # 根本不答，`http.lowSpeedLimit/lowSpeedTime` 管传输速率掉到
+            # `workspaceFetch.lowSpeedLimitBytesPerSec` 以下、并一直持续到
+            # `workspaceFetch.lowSpeedSecs`。没有一道按「跑了多久」收尾的钟——
+            # 实测一次 fetch 在很慢但仍在推进的链路上一度跑到十四分钟，按挂钟
+            # 砍掉它只是把已经传过的字节作废、下一轮从零再来。真死的传输由 git
+            # 自己那两条界判。
+            for m in $(echo "$mirrors" | tr ',' ' '); do
+              echo "sandbox volume empty; seeding bare repo from $m ..."
+              rc=0
+              git -c http.connectTimeout=15 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 clone --bare "$m" /tmp/seed.git || rc=$?
+              if [ "$rc" = 0 ]; then
+                cp -a /tmp/seed.git/. "$root/repo.git/"
+                rm -rf /tmp/seed.git
+                break
+              fi
+              echo "WARN: sandbox bare repo seed from $m failed (rc=$rc)"
+              rm -rf /tmp/seed.git
+            done
+            [ -f "$root/repo.git/HEAD" ] || echo "WARN: sandbox bare repo seed failed on every mirror (no mirror answered); executor starts without per-task worktrees"
+          fi
+          if [ -f "$root/repo.git/HEAD" ]; then
+            for m in $(echo "$mirrors" | tr ',' ' '); do
+              git --git-dir="$root/repo.git" remote remove upstream 2>/dev/null || true
+              git --git-dir="$root/repo.git" remote add upstream "$m"
+              # +main:main advances the local main that task worktrees are cut
+              # from; a plain fetch would only update remote-tracking refs.
+              rc=0
+              git --git-dir="$root/repo.git" -c http.connectTimeout=15 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 fetch upstream --tags --force '+main:main' || rc=$?
+              if [ "$rc" = 0 ]; then
+                break
+              fi
+              echo "WARN: sandbox seed fetch from $m failed (rc=$rc); trying the next mirror"
+            done
+            git --git-dir="$root/repo.git" worktree prune || true
+          fi
+        image: registry.example.invalid/cogneva:render-golden
+        imagePullPolicy: Always
+        name: seed-sandbox
+        volumeMounts:
+        - mountPath: /opt/cogneva/sandbox
+          name: sandbox-data
+      securityContext:
+        fsGroup: 1001
+        runAsNonRoot: true
+        runAsUser: 1001
+      topologySpreadConstraints:
+      - labelSelector:
+          matchLabels:
+            app.kubernetes.io/component: sandbox-executor
+            app.kubernetes.io/name: cogneva
+        maxSkew: 1
+        topologyKey: cogneva.site
+        whenUnsatisfiable: ScheduleAnyway
+  updateStrategy:
+    type: RollingUpdate
+  volumeClaimTemplates:
+  - metadata:
+      labels:
+        app.kubernetes.io/component: sandbox-executor
+        app.kubernetes.io/instance: cogneva
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/name: cogneva
+        app.kubernetes.io/version: 0.5.10
+      name: sandbox-data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: 5Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: sandbox-executor
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-sandbox-executor-pods
+  namespace: cogneva
+spec:
+  clusterIP: None
+  ports:
+  - name: executor
+    port: 9090
+    protocol: TCP
+    targetPort: executor
+  selector:
+    app.kubernetes.io/component: sandbox-executor
+    app.kubernetes.io/name: cogneva
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: sandbox-executor
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-sandbox-executor
+  namespace: cogneva
+spec:
+  ports:
+  - name: http
+    port: 9090
+    protocol: TCP
+    targetPort: executor
+  selector:
+    app.kubernetes.io/component: sandbox-executor
+    app.kubernetes.io/name: cogneva
+  type: ClusterIP
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  annotations:
+    cogneva.io/runtime-pods-limits-cpu: '0'
+    cogneva.io/runtime-pods-limits-memory: 0Gi
+  labels:
+    app.kubernetes.io/component: resource-governance
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-quota
+  namespace: cogneva
+spec:
+  hard:
+    limits.cpu: '73'
+    limits.memory: 137Gi
+    pods: '51'
+    requests.cpu: '20'
+    requests.memory: 33Gi
+    requests.storage: 2308Gi

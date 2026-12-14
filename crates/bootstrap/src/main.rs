@@ -3681,7 +3681,7 @@ async fn existing_cogneva_objects(namespace: &str) -> Option<String> {
 /// helm 归属三件套的键。helm 只接管**带自己标记**的对象：切投递方式时，命名空间
 /// 里已有的对象缺这三样，helm install 会直接拒绝渲染结果（报"已存在且无法并入
 /// 当前 release"的归属校验错误，提示里的 `--force` 是陷阱——它会重建资源）。
-const HELM_MANAGED_BY_KEY: &str = "app.kubernetes.io/managed-by";
+const HELM_MANAGED_BY_KEY: &str = cog_core::topology::MANAGED_BY_LABEL;
 const HELM_MANAGED_BY_VALUE: &str = "Helm";
 const HELM_RELEASE_NAME_KEY: &str = "meta.helm.sh/release-name";
 const HELM_RELEASE_NS_KEY: &str = "meta.helm.sh/release-namespace";

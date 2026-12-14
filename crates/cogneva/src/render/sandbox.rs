@@ -8,12 +8,14 @@
 //! public mirrors in order, with git's own liveness bounds.
 
 use super::configmaps::helm_labels;
+use super::network_policies::LOKI_PUSH_PORT;
 use super::{Inputs, RenderError, PLACEMENT_LABEL};
 use cog_core::claim_footprint::MOUNTS_ENV;
 use cog_core::paths::APP_DIR;
 use cog_core::topology::{
-    COMPONENT_SANDBOX_EXECUTOR, CONFIG_CONFIGMAP, ENV_CONFIGMAP, LABEL_COMPONENT, LABEL_NAME,
-    SANDBOX_EXECUTOR,
+    CLUSTER_DOMAIN, COMPONENT_SANDBOX_EXECUTOR, CONFIG_CONFIGMAP, ENV_CONFIGMAP, K8S_VERSION_LABEL,
+    LABEL_COMPONENT, LABEL_NAME, LOGS_LABEL, SANDBOX_EGRESS_POLICY, SANDBOX_EXECUTOR,
+    SANDBOX_PODS_SERVICE,
 };
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -68,15 +70,16 @@ const SEED_URLS: [&str; 2] = [
     "https://gitee.com/hcipengm/cogneva.git",
 ];
 
-const SANDBOX_PODS_SERVICE: &str = "cogneva-sandbox-executor-pods";
-const SANDBOX_EGRESS_POLICY: &str = "cogneva-sandbox-executor-egress";
-const SANDBOX_ROOT: &str = "/opt/cogneva/sandbox";
-const SANDBOX_WORKSPACES_ROOT: &str = "/opt/cogneva/sandbox/workspaces";
-const SANDBOX_TARGET_DIR: &str = "/opt/cogneva/sandbox/src/target";
-const SANDBOX_CARGO_HOME: &str = "/opt/cogneva/sandbox/cargo-home";
-const SANDBOX_BARE_REPO: &str = "/opt/cogneva/sandbox/repo.git";
+const SANDBOX_ROOT: &str = cog_core::app_path_literal!("sandbox");
+const SANDBOX_WORKSPACES_ROOT: &str = cog_core::app_path_literal!("sandbox", "workspaces");
+const SANDBOX_TARGET_DIR: &str = cog_core::app_path_literal!("sandbox", "src", "target");
+const SANDBOX_CARGO_HOME: &str = cog_core::app_path_literal!("sandbox", "cargo-home");
+const SANDBOX_BARE_REPO: &str = cog_core::app_path_literal!("sandbox", "repo.git");
 const CLUSTER_TIMEZONE: &str = "Asia/Shanghai";
-const LOKI_ENDPOINT: &str = "http://loki.monitoring.svc.cluster.local:3100";
+
+fn loki_endpoint() -> String {
+    format!("http://loki.monitoring.{CLUSTER_DOMAIN}:{LOKI_PUSH_PORT}")
+}
 const CLAIM_NAME: &str = "sandbox-data";
 
 fn env(name: &str, value: &str) -> Value {
@@ -91,7 +94,7 @@ fn seed_script() -> String {
     let mirrors = SEED_URLS.join(",");
     format!(
         r##"set -e
-root=/opt/cogneva/sandbox
+root={sandbox_root}
 mkdir -p "$root/workspaces" "$root/src/target" "$root/repo.git" "$root/cargo-home"
 # CARGO_HOME 换到卷上之后，镜像里那份 sparse 镜像配置不会自动跟过来，
 # 缺了它 cargo 直连 crates.io；一次性把镜像内配置带到卷上。
@@ -143,6 +146,7 @@ if [ -f "$root/repo.git/HEAD" ]; then
 fi
 "##,
         mirrors = mirrors,
+        sandbox_root = SANDBOX_ROOT,
         connect_secs = SEED_CONNECT_SECS,
         low_speed_bytes = SEED_LOW_SPEED_BYTES_PER_SEC,
         low_speed_secs = SEED_LOW_SPEED_SECS,
@@ -205,9 +209,9 @@ fn template_labels() -> Value {
         Value::Object(m) => m,
         _ => unreachable!(),
     };
-    m.insert("cogneva.io/logs".to_string(), Value::String("self".into()));
+    m.insert(LOGS_LABEL.to_string(), Value::String("self".into()));
     m.insert(
-        "app.kubernetes.io/version".to_string(),
+        K8S_VERSION_LABEL.to_string(),
         Value::String(env!("CARGO_PKG_VERSION").into()),
     );
     Value::Object(m)
@@ -232,9 +236,9 @@ fn stateful_set(inputs: &Inputs, checksum: String) -> Result<Value, RenderError>
     let mirror_list = SEED_URLS.join(",");
     let main_env = vec![
         env("TZ", CLUSTER_TIMEZONE),
-        env("COGNEVA_LOKI_ENABLED", "true"),
-        env("COGNEVA_LOKI_ENDPOINT", LOKI_ENDPOINT),
-        env("COGNEVA_LLM_ORIGIN", "sandbox"),
+        env(cog_core::env::LOKI_ENABLED_ENV, "true"),
+        env(cog_core::env::LOKI_ENDPOINT_ENV, &loki_endpoint()),
+        env(cog_core::env::LLM_ORIGIN, "sandbox"),
         env("SANDBOX_EXECUTOR_PORT", &SANDBOX_PORT.to_string()),
         field_env("POD_NAME"),
         env("SANDBOX_EGRESS_POLICY", SANDBOX_EGRESS_POLICY),
@@ -391,25 +395,9 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{fixture_config, fixture_limit_range, fixture_workload_resources};
+    use super::super::fixture_inputs_other as inputs;
     use super::*;
     use crate::render::Profile;
-
-    fn inputs(profile: Profile) -> Inputs {
-        Inputs {
-            namespace: "other-ns".into(),
-            profile,
-            ready_servers: 2,
-            image: "registry.example.invalid/cogneva:main-abc123".into(),
-            secrets_create: false,
-            gateway_max_replicas: 2,
-            security_gateway_max_replicas: 2,
-            limit_range: fixture_limit_range(),
-            workload_resources: fixture_workload_resources(),
-            topology: Default::default(),
-            config: fixture_config(),
-        }
-    }
 
     #[test]
     fn the_executor_takes_the_single_image_input_and_live_resources() {

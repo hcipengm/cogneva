@@ -15,7 +15,8 @@ use super::services::{
 use super::{Inputs, Profile};
 use cog_core::topology::{
     COMPONENT_EVOLUTION, COMPONENT_GATEWAY, COMPONENT_SANDBOX_EXECUTOR, COMPONENT_SECURITY_GATEWAY,
-    LABEL_COMPONENT, LABEL_NAME, SECURITY_GATEWAY, WORKLOAD_NAME,
+    EVOLUTION_DENY_EGRESS_POLICY, K8S_INSTANCE_LABEL, K8S_VERSION_LABEL, LABEL_COMPONENT,
+    LABEL_NAME, MANAGED_BY_LABEL, SANDBOX_EGRESS_POLICY, SECURITY_GATEWAY, WORKLOAD_NAME,
 };
 use serde_json::{json, Map, Value};
 
@@ -147,15 +148,12 @@ fn labels(component: &str) -> Value {
     let mut m = Map::new();
     m.insert(LABEL_NAME.to_string(), Value::String("cogneva".into()));
     m.insert(
-        "app.kubernetes.io/instance".to_string(),
+        K8S_INSTANCE_LABEL.to_string(),
         Value::String("cogneva".into()),
     );
+    m.insert(MANAGED_BY_LABEL.to_string(), Value::String("Helm".into()));
     m.insert(
-        "app.kubernetes.io/managed-by".to_string(),
-        Value::String("Helm".into()),
-    );
-    m.insert(
-        "app.kubernetes.io/version".to_string(),
+        K8S_VERSION_LABEL.to_string(),
         Value::String(env!("CARGO_PKG_VERSION").into()),
     );
     m.insert(LABEL_COMPONENT.to_string(), Value::String(component.into()));
@@ -230,7 +228,7 @@ fn evolution_deny_egress(namespace: &str, profile: Profile) -> Value {
     egress.push(dns_rule());
     policy(
         namespace,
-        "cogneva-evolution-deny-egress",
+        EVOLUTION_DENY_EGRESS_POLICY,
         "evolution",
         json!({"matchLabels": component(COMPONENT_EVOLUTION)}),
         vec!["Egress"],
@@ -280,7 +278,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
         ),
         policy(
             ns,
-            cog_core::topology::SANDBOX_EXECUTOR,
+            SANDBOX_EGRESS_POLICY,
             COMPONENT_SANDBOX_EXECUTOR,
             json!({"matchLabels": component(COMPONENT_SANDBOX_EXECUTOR)}),
             vec!["Egress"],
@@ -380,24 +378,9 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{fixture_limit_range, Inputs, Profile};
+    use super::super::fixture_inputs_delivery as inputs;
+    use super::super::Profile;
     use super::*;
-
-    fn inputs(profile: Profile) -> Inputs {
-        Inputs {
-            namespace: "delivery-ns".into(),
-            profile,
-            ready_servers: 2,
-            image: "registry.example.invalid/cogneva:main-abc123".into(),
-            secrets_create: false,
-            gateway_max_replicas: 1,
-            security_gateway_max_replicas: 1,
-            limit_range: fixture_limit_range(),
-            workload_resources: crate::render::fixture_workload_resources(),
-            topology: Default::default(),
-            config: crate::render::fixture_config(),
-        }
-    }
 
     fn find<'a>(docs: &'a [Value], name: &str) -> &'a Value {
         docs.iter()
@@ -411,10 +394,10 @@ mod tests {
             let docs = render(&inputs(profile));
             assert_eq!(docs.len(), 7);
             for name in [
-                "cogneva-evolution-deny-egress",
+                EVOLUTION_DENY_EGRESS_POLICY,
                 "cogneva-internal-ingress",
                 "cogneva-mainline-rollout-egress",
-                "cogneva-sandbox-executor-egress",
+                SANDBOX_EGRESS_POLICY,
                 "cogneva-security-gateway",
                 "crawl4ai-egress",
                 "crawl4ai-ingress",

@@ -33,7 +33,7 @@ fn export(ready_servers: &str) -> (tempfile::TempDir, std::process::Output) {
         .env("COGNEVA_LARGEST_LIMIT_CPU_MILLI", "8000")
         .env("COGNEVA_LARGEST_LIMIT_MEMORY_BYTES", "17179869184")
         .env("COGNEVA_LARGEST_LIMIT_SOURCE", "live")
-        .env("COGNEVA_CONFIG_JSON", r#"{"app":{"name":"cogneva"},"dag_executor":{"workspace_id":"default"}}"#)
+        .env("COGNEVA_CONFIG_JSON", r#"{"app":{"name":"cogneva","log_level":"info","data_dir":"/var/lib/cogneva-data","app_dir":"/opt/cogneva"},"providers":{"db":{"provider":"mysql"},"pg":{"provider":"postgres"},"media":{"provider":"local-sfu"},"storage":{"provider":"seaweedfs"}},"dag_executor":{"workspace_id":"default","consumer_group":"cogneva"},"sandbox_executor_url":"http://cogneva-sandbox-executor:9090","redis_host":"redis-0.redis.cogneva.svc.cluster.local:6379"}"#)
         .env("COGNEVA_PROMPTS_JSON", r#"{"default.yaml":"prompts"}"#)
         .env(
             "COGNEVA_EVOLUTION_CONFIG_JSON",

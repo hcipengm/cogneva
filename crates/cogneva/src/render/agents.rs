@@ -8,6 +8,7 @@
 
 use super::labels;
 use super::Inputs;
+use cog_core::topology::LOGS_LABEL;
 use serde_json::{json, Value};
 
 use cog_core::env::NODE_NAME;
@@ -35,9 +36,9 @@ const CLAIM_STORAGE_ROOT: &str = "/var/lib/rancher/k3s/storage";
 const CLAIM_STORAGE_MOUNT: &str = "/host/storage";
 const CONTAINERD_ROOT: &str = "/var/lib/rancher/k3s/agent/containerd";
 const CONTAINERD_MOUNT: &str = "/host/containerd";
-const PODMAN_ROOT: &str = "/var/lib/containers";
+pub(crate) const PODMAN_ROOT: &str = "/var/lib/containers";
 const PODMAN_MOUNT: &str = "/host/podman";
-const BUILDAH_ROOT: &str = "/var/lib/cogneva-buildah";
+pub(crate) const BUILDAH_ROOT: &str = "/var/lib/cogneva-buildah";
 const BUILDAH_MOUNT: &str = "/host/buildah";
 
 // cap: fixed — the claim walk floor; the loop replaces it from its own measured pass interval.
@@ -315,7 +316,7 @@ fn selector_labels(component: &str) -> Value {
 fn pod_labels(component: &str) -> Value {
     let mut m = labels("cogneva", component);
     if let Value::Object(ref mut o) = m {
-        o.insert("cogneva.io/logs".into(), json!("self"));
+        o.insert(LOGS_LABEL.into(), json!("self"));
     }
     m
 }

@@ -7,17 +7,17 @@
 //! admission layer (LimitRange's PersistentVolumeClaim defaults) supplies it.
 
 use super::{Inputs, Profile};
-use cog_core::topology::{COMPONENT_SECURITY_GATEWAY, LABEL_COMPONENT, LABEL_NAME};
+use cog_core::topology::{
+    COMPONENT_SECURITY_GATEWAY, EVOLUTION_CLAIM, EVOLUTION_DATA_CLAIM, EVOLUTION_SOURCE_CLAIM,
+    K8S_INSTANCE_LABEL, K8S_VERSION_LABEL, LABEL_COMPONENT, LABEL_NAME, MANAGED_BY_LABEL,
+};
 use serde_json::{json, Map, Value};
 
 const BACKUP_CLAIM: &str = "cogneva-backup-pvc";
-const EVOLUTION_CLAIM: &str = "cogneva-evolution-pvc";
-const EVOLUTION_SOURCE_CLAIM: &str = "cogneva-evolution-source-pvc";
-const EVOLUTION_DATA_CLAIM: &str = "cogneva-evolution-data-pvc";
 const GIT_MIRROR_CLAIM: &str = "cogneva-git-mirror-pvc";
 const GIT_REMOTE_CLAIM: &str = "cogneva-git-remote-pvc";
-const APP_DATA_CLAIM_SINGLE: &str = "cogneva-data-pvc";
-const APP_DATA_CLAIM_MULTI: &str = "app-data-new";
+pub(crate) const APP_DATA_CLAIM_SINGLE: &str = "cogneva-data-pvc";
+pub(crate) const APP_DATA_CLAIM_MULTI: &str = "app-data-new";
 const APP_GIT_REMOTE_MULTI: &str = "app-git-remote-new";
 
 // cap: fixed — the live claim's declared starting size; the volume loop raises
@@ -28,7 +28,6 @@ const APP_DATA_STORAGE: &str = "24Gi";
 const GIT_STORAGE: &str = "5Gi";
 
 const LOCAL_PATH_CLASS: &str = "local-path";
-const RETAIN_CLASS: &str = "cogneva-local-retain";
 const MANAGED_BY: &str = "Helm";
 const INSTANCE: &str = "cogneva";
 
@@ -36,15 +35,15 @@ fn helm_labels(component: &str) -> Value {
     let mut m = Map::new();
     m.insert(LABEL_NAME.to_string(), Value::String("cogneva".into()));
     m.insert(
-        "app.kubernetes.io/instance".to_string(),
+        K8S_INSTANCE_LABEL.to_string(),
         Value::String(INSTANCE.into()),
     );
     m.insert(
-        "app.kubernetes.io/managed-by".to_string(),
+        MANAGED_BY_LABEL.to_string(),
         Value::String(MANAGED_BY.into()),
     );
     m.insert(
-        "app.kubernetes.io/version".to_string(),
+        K8S_VERSION_LABEL.to_string(),
         Value::String(env!("CARGO_PKG_VERSION").into()),
     );
     m.insert(LABEL_COMPONENT.to_string(), Value::String(component.into()));
@@ -158,7 +157,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
     // multi-site and standard profiles only.
     if inputs.profile != Profile::Single {
         let remote_class = match inputs.profile {
-            Profile::Multi => Some(RETAIN_CLASS),
+            Profile::Multi => Some(super::support::LOCAL_RETAIN_CLASS),
             Profile::Standard => None,
             Profile::Single => unreachable!(),
         };

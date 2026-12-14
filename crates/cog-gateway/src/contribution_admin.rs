@@ -300,7 +300,7 @@ pub(crate) fn oauth_client_id(explicit: Option<&str>) -> Option<String> {
 /// 没声明就报错，不猜集群内地址：猜错的症状是「向导说网关不可达」，而真正
 /// 的原因在清单里，两个面隔着一层，读的人会先去查那个进程。
 pub(crate) fn security_gateway_base() -> Result<String, String> {
-    std::env::var("COGNEVA_SECURITY_GATEWAY_BASE")
+    std::env::var(cog_core::env::SECURITY_GATEWAY_BASE)
         .ok()
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())

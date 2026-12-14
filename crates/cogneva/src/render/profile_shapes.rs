@@ -17,6 +17,7 @@ const SHAPE_LIVENESSPROBE_FAILURETHRESHOLD_6: i64 = 6;
 const SHAPE_LIVENESSPROBE_PERIODSECONDS_20: i64 = 20;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: livenessProbe_timeoutSeconds_10
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+// wall: 等=探针一次应答 / 等不到=本次探针失败并按周期重试 / 续跑=下一个探针周期重新问
 const SHAPE_LIVENESSPROBE_TIMEOUTSECONDS_10: i64 = 10;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: port_audited-llm_8083
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
@@ -50,6 +51,7 @@ const SHAPE_READINESSPROBE_FAILURETHRESHOLD_6: i64 = 6;
 const SHAPE_READINESSPROBE_PERIODSECONDS_10: i64 = 10;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: readinessProbe_timeoutSeconds_10
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+// wall: 等=探针一次应答 / 等不到=本次探针失败并按周期重试 / 续跑=下一个探针周期重新问
 const SHAPE_READINESSPROBE_TIMEOUTSECONDS_10: i64 = 10;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: replicas_1
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
@@ -95,6 +97,7 @@ const SHAPE_STARTUPPROBE_FAILURETHRESHOLD_60: i64 = 60;
 const SHAPE_STARTUPPROBE_PERIODSECONDS_5: i64 = 5;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: startupProbe_timeoutSeconds_5
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+// wall: 等=探针一次应答 / 等不到=本次探针失败并按周期重试 / 续跑=下一个探针周期重新问
 const SHAPE_STARTUPPROBE_TIMEOUTSECONDS_5: i64 = 5;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: termination_grace_45
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住

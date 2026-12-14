@@ -56,7 +56,7 @@ const TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%SZ";
 /// 一处不会报错，另一处会读到一个再没人设置的名字，而「读不到」在调用点上
 /// 与「没配」同形。
 const BACKUP_DIR_ENV: &str = "COGNEVA_BACKUP_DIR";
-const BACKUP_OFFSITE_DIR_ENV: &str = "COGNEVA_BACKUP_OFFSITE_DIR";
+const BACKUP_OFFSITE_DIR_ENV: &str = cog_core::env::BACKUP_OFFSITE_DIR;
 /// 演练静默多久算停：**这一步之内也没有一处推进**，不是这一步走了多久，也不是部署里
 /// 写死的一个数。
 ///
@@ -72,7 +72,7 @@ const BACKUP_OFFSITE_DIR_ENV: &str = "COGNEVA_BACKUP_OFFSITE_DIR";
 ///
 /// 界本身不在这里：它是这个作业类上一次运行量到的最长间隔（`progress_bounds`），
 /// 开工时采纳（[`load_measured_bound`]）。量不到就不判停。
-const QDRANT_HTTP_URL_ENV: &str = "COGNEVA_QDRANT_HTTP_URL";
+const QDRANT_HTTP_URL_ENV: &str = cog_core::env::QDRANT_HTTP_URL;
 const IMAGE_REF_ENV: &str = cog_core::env::IMAGE_REF;
 
 /// 一次运行开出来时记下的期限：只落进账本，不杀任何东西。
@@ -453,7 +453,7 @@ impl BackupConfig {
                 .ok()
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
-            git_remote_dir: std::env::var("COGNEVA_BACKUP_GIT_REMOTE_DIR")
+            git_remote_dir: std::env::var(cog_core::env::BACKUP_GIT_REMOTE_DIR)
                 .ok()
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
@@ -476,9 +476,9 @@ impl BackupConfig {
 /// 解析 `name=path[,name=path]`。
 ///
 /// 出包端与恢复端各读一个 env，名字只在这里各写一遍。
-const BACKUP_EXTRA_DATA_ROOTS_ENV: &str = "COGNEVA_BACKUP_EXTRA_DATA_ROOTS";
+const BACKUP_EXTRA_DATA_ROOTS_ENV: &str = cog_core::env::BACKUP_EXTRA_DATA_ROOTS;
 /// 备份 Pod 里 etcd 快照目录的挂载点（宿主 k3s server 的数据目录，只读）。
-const BACKUP_ETCD_SNAPSHOT_DIR_ENV: &str = "COGNEVA_BACKUP_ETCD_SNAPSHOT_DIR";
+const BACKUP_ETCD_SNAPSHOT_DIR_ENV: &str = cog_core::env::BACKUP_ETCD_SNAPSHOT_DIR;
 /// 恢复端把包内快照写回的目录；不设就只告警（控制面快照由宿主自己恢复）。
 const RESTORE_ETCD_SNAPSHOT_DIR_ENV: &str = "COGNEVA_RESTORE_ETCD_SNAPSHOT_DIR";
 const RESTORE_EXTRA_DATA_ROOTS_ENV: &str = "COGNEVA_RESTORE_EXTRA_DATA_ROOTS";
@@ -4714,7 +4714,7 @@ impl DrillConfig {
                 .ok()
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
-            offsite_state_dir: std::env::var("COGNEVA_BACKUP_OFFSITE_STATE_DIR")
+            offsite_state_dir: std::env::var(cog_core::env::BACKUP_OFFSITE_STATE_DIR)
                 .ok()
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
@@ -8745,7 +8745,7 @@ mod tests {
 
     #[test]
     fn extra_data_roots_must_name_their_path_and_not_collide() {
-        let var = "COGNEVA_BACKUP_EXTRA_DATA_ROOTS";
+        let var = cog_core::env::BACKUP_EXTRA_DATA_ROOTS;
         assert!(parse_extra_data_roots(var, None).unwrap().is_empty());
         assert!(parse_extra_data_roots(var, Some("  ".into()))
             .unwrap()
