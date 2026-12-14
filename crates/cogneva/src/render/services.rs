@@ -9,7 +9,11 @@
 //! a render.
 
 use super::{Inputs, Profile};
-use serde_json::{json, Value};
+use cog_core::topology::{
+    COMPONENT_EVOLUTION, COMPONENT_GATEWAY, COMPONENT_SECURITY_GATEWAY, EVOLUTION, LABEL_COMPONENT,
+    LABEL_NAME, SECURITY_GATEWAY,
+};
+use serde_json::{json, Map, Value};
 
 // cap: fixed — the gateway HTTP port the Service, the probes and every HTTP client name.
 // keep: 删掉后 Service 端口与 Pod 容器端口各写一份；由「Service 的 targetPort 是容器端口名」兜住
@@ -43,13 +47,22 @@ const MANAGED_BY: &str = "Helm";
 const INSTANCE: &str = "cogneva";
 
 fn labels(component: &str) -> Value {
-    json!({
-        "app.kubernetes.io/name": "cogneva",
-        "app.kubernetes.io/instance": INSTANCE,
-        "app.kubernetes.io/managed-by": MANAGED_BY,
-        "app.kubernetes.io/version": env!("CARGO_PKG_VERSION"),
-        "app.kubernetes.io/component": component,
-    })
+    let mut m = Map::new();
+    m.insert(LABEL_NAME.to_string(), Value::String("cogneva".into()));
+    m.insert(
+        "app.kubernetes.io/instance".to_string(),
+        Value::String(INSTANCE.into()),
+    );
+    m.insert(
+        "app.kubernetes.io/managed-by".to_string(),
+        Value::String(MANAGED_BY.into()),
+    );
+    m.insert(
+        "app.kubernetes.io/version".to_string(),
+        Value::String(env!("CARGO_PKG_VERSION").into()),
+    );
+    m.insert(LABEL_COMPONENT.to_string(), Value::String(component.into()));
+    Value::Object(m)
 }
 
 fn port(name: &str, port: u16) -> Value {
@@ -59,6 +72,13 @@ fn port(name: &str, port: u16) -> Value {
         "targetPort": name,
         "protocol": "TCP",
     })
+}
+
+fn selector_map(name: &str, component: &str) -> Value {
+    let mut m = Map::new();
+    m.insert(LABEL_NAME.to_string(), Value::String(name.into()));
+    m.insert(LABEL_COMPONENT.to_string(), Value::String(component.into()));
+    Value::Object(m)
 }
 
 fn service(
@@ -79,10 +99,7 @@ fn service(
         },
         "spec": {
             "type": "ClusterIP",
-            "selector": {
-                "app.kubernetes.io/name": selector_name,
-                "app.kubernetes.io/component": selector_component,
-            },
+            "selector": selector_map(selector_name, selector_component),
             "ports": ports,
         }
     })
@@ -96,9 +113,9 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
     let mut out = vec![service(
         ns,
         "cogneva",
-        "gateway",
+        COMPONENT_GATEWAY,
         "cogneva",
-        "gateway",
+        COMPONENT_GATEWAY,
         vec![
             port("http", GATEWAY_HTTP_PORT),
             port("webhook", GATEWAY_WEBHOOK_PORT),
@@ -117,18 +134,18 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
     }
     out.push(service(
         ns,
-        "cogneva-evolution",
-        "evolution",
-        "cogneva-evolution",
-        "evolution",
+        EVOLUTION,
+        COMPONENT_EVOLUTION,
+        EVOLUTION,
+        COMPONENT_EVOLUTION,
         vec![port("http", EVOLUTION_HTTP_PORT)],
     ));
     out.push(service(
         ns,
-        "cogneva-security-gateway",
-        "security-gateway",
+        SECURITY_GATEWAY,
+        COMPONENT_SECURITY_GATEWAY,
         "cogneva",
-        "security-gateway",
+        COMPONENT_SECURITY_GATEWAY,
         vec![
             port("egress-proxy", SECURITY_EGRESS_PROXY_PORT),
             port("llm-proxy", SECURITY_LLM_PROXY_PORT),
@@ -138,9 +155,9 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
     out.push(service(
         ns,
         "cogneva-security-gateway-audited",
-        "security-gateway",
+        COMPONENT_SECURITY_GATEWAY,
         "cogneva",
-        "security-gateway",
+        COMPONENT_SECURITY_GATEWAY,
         vec![port("audited-llm", SECURITY_AUDITED_LLM_PORT)],
     ));
     out

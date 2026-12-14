@@ -1,0 +1,432 @@
+{
+ "apiVersion": "apps/v1",
+ "kind": "Deployment",
+ "metadata": {
+  "name": "cogneva",
+  "namespace": "cogneva",
+  "labels": {
+   "app.kubernetes.io/name": "cogneva",
+   "app.kubernetes.io/instance": "cogneva",
+   "app.kubernetes.io/managed-by": "Helm",
+   "app.kubernetes.io/version": "0.5.10",
+   "app.kubernetes.io/component": "gateway"
+  },
+  "annotations": {
+   "cogneva.io/replica-policy": "topology",
+   "cogneva.io/startup-policy": "measured"
+  }
+ },
+ "spec": {
+  "replicas": "__N:replicas_1__",
+  "strategy": {
+   "type": "RollingUpdate",
+   "rollingUpdate": {
+    "maxSurge": "__N:rolling_maxSurge_1__",
+    "maxUnavailable": "__N:rolling_maxUnavailable_0__"
+   }
+  },
+  "selector": {
+   "matchLabels": {
+    "app.kubernetes.io/name": "cogneva",
+    "app.kubernetes.io/component": "gateway"
+   }
+  },
+  "template": {
+   "metadata": {
+    "annotations": {
+     "checksum/config": "a36c035107a5c60b02e08bbc7e434a02a9c8e7c72eba50bf9d6c141e6200089f"
+    },
+    "labels": {
+     "app.kubernetes.io/name": "cogneva",
+     "app.kubernetes.io/component": "gateway",
+     "cogneva.io/logs": "self",
+     "app.kubernetes.io/version": "0.5.10"
+    }
+   },
+   "spec": {
+    "serviceAccountName": "cogneva",
+    "terminationGracePeriodSeconds": "__N:termination_grace_45__",
+    "affinity": {
+     "podAntiAffinity": {
+      "preferredDuringSchedulingIgnoredDuringExecution": [
+       {
+        "weight": "__N:affinity_weight_100__",
+        "podAffinityTerm": {
+         "labelSelector": {
+          "matchExpressions": [
+           {
+            "key": "app.kubernetes.io/name",
+            "operator": "In",
+            "values": [
+             "cogneva"
+            ]
+           }
+          ]
+         },
+         "topologyKey": "kubernetes.io/hostname"
+        }
+       }
+      ]
+     }
+    },
+    "containers": [
+     {
+      "name": "cogneva",
+      "image": "localhost:30500/cogneva:local",
+      "imagePullPolicy": "Always",
+      "ports": [
+       {
+        "name": "http",
+        "containerPort": "__N:port_http_8080__",
+        "protocol": "TCP"
+       },
+       {
+        "name": "webhook",
+        "containerPort": "__N:port_webhook_9091__",
+        "protocol": "TCP"
+       },
+       {
+        "name": "internal",
+        "containerPort": "__N:port_internal_8085__",
+        "protocol": "TCP"
+       }
+      ],
+      "envFrom": [
+       {
+        "configMapRef": {
+         "name": "cogneva-config"
+        }
+       }
+      ],
+      "env": [
+       {
+        "name": "TZ",
+        "value": "Asia/Shanghai"
+       },
+       {
+        "name": "COGNEVA_SHUTDOWN_TIMEOUT_MS",
+        "value": "30000"
+       },
+       {
+        "name": "COGNEVA_BUILD_GATE_LOCK_DIR",
+        "value": "/var/lib/cogneva-build-gate"
+       },
+       {
+        "name": "APP_PASSWORD",
+        "valueFrom": {
+         "secretKeyRef": {
+          "name": "cogneva-secrets",
+          "key": "app-password"
+         }
+        }
+       },
+       {
+        "name": "REDIS_PASSWORD",
+        "valueFrom": {
+         "secretKeyRef": {
+          "name": "cogneva-secrets",
+          "key": "redis-password"
+         }
+        }
+       },
+       {
+        "name": "COGNEVA_DATABASE_URL",
+        "value": "postgres://cog_app:$(APP_PASSWORD)@postgres.cogneva.svc.cluster.local:5432/cogneva"
+       },
+       {
+        "name": "COGNEVA_ADMIN_PASSWORD",
+        "valueFrom": {
+         "secretKeyRef": {
+          "name": "cogneva-secrets",
+          "key": "admin-password",
+          "optional": true
+         }
+        }
+       },
+       {
+        "name": "COGNEVA_DEPLOYMENT_NAME",
+        "value": "cogneva"
+       },
+       {
+        "name": "COGNEVA_DATABASE_STORAGE_BYTES",
+        "value": "10Gi"
+       },
+       {
+        "name": "COGNEVA_LLM_ORIGIN",
+        "value": "gateway_pool"
+       },
+       {
+        "name": "COGNEVA_ALERTMANAGER_EMAIL_SMTP_PASSWORD",
+        "valueFrom": {
+         "secretKeyRef": {
+          "name": "cogneva-secrets",
+          "key": "smtp-password",
+          "optional": true
+         }
+        }
+       },
+       {
+        "name": "COGNEVA_GRAFANA_PASSWORD",
+        "valueFrom": {
+         "secretKeyRef": {
+          "name": "cogneva-secrets-oob",
+          "key": "grafana-admin-password",
+          "optional": true
+         }
+        }
+       },
+       {
+        "name": "COGNEVA_GITHUB_API_BASE",
+        "value": "http://cogneva-security-gateway:8081/github"
+       },
+       {
+        "name": "COGNEVA_GITEE_API_BASE",
+        "value": "http://cogneva-security-gateway:8081/gitee"
+       },
+       {
+        "name": "COGNEVA_NOTIFICATION_SIGN_BASE",
+        "value": "http://cogneva-security-gateway:8081"
+       },
+       {
+        "name": "COGNEVA_GIT_PROXY_BASE",
+        "value": "http://cogneva-security-gateway:8081/git"
+       },
+       {
+        "name": "COGNEVA_NATS_STREAM_REPLICAS",
+        "value": "1"
+       },
+       {
+        "name": "COGNEVA_TASK_FACE_SOURCES",
+        "valueFrom": {
+         "secretKeyRef": {
+          "name": "cogneva-secrets",
+          "key": "task-face-sources",
+          "optional": true
+         }
+        }
+       },
+       {
+        "name": "COGNEVA_MEMORY_API_BASE",
+        "value": "http://127.0.0.1:8085"
+       },
+       {
+        "name": "COGNEVA_PROCESS_REPORT_URL",
+        "value": "http://cogneva:8085/api/v1/cluster/process-report"
+       },
+       {
+        "name": "COGNEVA_WEB_SEARCH_BASE",
+        "value": "http://searxng:8080"
+       },
+       {
+        "name": "COGNEVA_WEB_SEARCH_FALLBACK_BASE",
+        "value": "http://cogneva-security-gateway:8081/search-fallback"
+       },
+       {
+        "name": "COGNEVA_WEB_FETCH_BASE",
+        "value": "http://crawl4ai:11235"
+       },
+       {
+        "name": "COGNEVA_GATEWAY_GIT_IDENTITY_REPO",
+        "value": "hcipengm/cogneva"
+       },
+       {
+        "name": "COGNEVA_WEBHOOK_INTERNAL_SECRET",
+        "valueFrom": {
+         "secretKeyRef": {
+          "name": "cogneva-secrets",
+          "key": "webhook-internal",
+          "optional": true
+         }
+        }
+       },
+       {
+        "name": "COGNEVA_JWT_SECRET",
+        "valueFrom": {
+         "secretKeyRef": {
+          "name": "cogneva-secrets",
+          "key": "jwt-secret",
+          "optional": true
+         }
+        }
+       },
+       {
+        "name": "COGNEVA_INSTANCE_FINGERPRINT",
+        "valueFrom": {
+         "secretKeyRef": {
+          "name": "cogneva-secrets",
+          "key": "instance-fingerprint",
+          "optional": true
+         }
+        }
+       },
+       {
+        "name": "COGNEVA_AGENT_GROUP",
+        "value": "main"
+       },
+       {
+        "name": "MEILI_MASTER_KEY",
+        "valueFrom": {
+         "secretKeyRef": {
+          "name": "cogneva-secrets",
+          "key": "meili-master-key"
+         }
+        }
+       },
+       {
+        "name": "S3_ACCESS_KEY",
+        "valueFrom": {
+         "secretKeyRef": {
+          "name": "cogneva-secrets",
+          "key": "s3-access-key"
+         }
+        }
+       },
+       {
+        "name": "S3_SECRET_KEY",
+        "valueFrom": {
+         "secretKeyRef": {
+          "name": "cogneva-secrets",
+          "key": "s3-secret-key"
+         }
+        }
+       },
+       {
+        "name": "COGNEVA_GITHUB_OAUTH_CLIENT_ID",
+        "value": "Ov23liz35yGbAC5vO0OP"
+       },
+       {
+        "name": "COGNEVA_GITEE_OAUTH_REDIRECT_URI",
+        "value": "https://hcipengm.github.io/cogneva/oauth-callback.html"
+       },
+       {
+        "name": "COGNEVA_GITOPS_ENABLED",
+        "value": "false"
+       },
+       {
+        "name": "COGNEVA_GITOPS_REPO_URL",
+        "value": "/host-git"
+       },
+       {
+        "name": "COGNEVA_CLUSTER_NAME",
+        "value": "main"
+       },
+       {
+        "name": "COGNEVA_GITOPS_METRICS_URL",
+        "value": "http://localhost:8080/metrics"
+       },
+       {
+        "name": "COGNEVA_DATA_VOLUME_CLAIM",
+        "value": "cogneva-data-pvc"
+       },
+       {
+        "name": "COGNEVA_SELF_EVOLUTION_EXECUTOR_ENABLED",
+        "value": "false"
+       }
+      ],
+      "startupProbe": {
+       "httpGet": {
+        "path": "/health/live",
+        "port": "http"
+       },
+       "failureThreshold": "__N:startupProbe_failureThreshold_1022__",
+       "periodSeconds": "__N:startupProbe_periodSeconds_5__",
+       "timeoutSeconds": "__N:startupProbe_timeoutSeconds_5__"
+      },
+      "livenessProbe": {
+       "httpGet": {
+        "path": "/health/live",
+        "port": "http"
+       },
+       "failureThreshold": "__N:livenessProbe_failureThreshold_6__",
+       "periodSeconds": "__N:livenessProbe_periodSeconds_20__",
+       "timeoutSeconds": "__N:livenessProbe_timeoutSeconds_10__"
+      },
+      "readinessProbe": {
+       "httpGet": {
+        "path": "/health/ready",
+        "port": "http"
+       },
+       "failureThreshold": "__N:readinessProbe_failureThreshold_6__",
+       "periodSeconds": "__N:readinessProbe_periodSeconds_10__",
+       "timeoutSeconds": "__N:readinessProbe_timeoutSeconds_10__"
+      },
+      "volumeMounts": [
+       {
+        "name": "data",
+        "mountPath": "/var/lib/sf-data"
+       },
+       {
+        "name": "app-data",
+        "mountPath": "/var/lib/cogneva-data"
+       },
+       {
+        "name": "cogneva-json",
+        "mountPath": "/etc/cogneva",
+        "readOnly": true
+       },
+       {
+        "name": "prompts",
+        "mountPath": "/etc/cogneva/prompts",
+        "readOnly": true
+       },
+       {
+        "name": "git-remote",
+        "mountPath": "/host-git",
+        "readOnly": true
+       },
+       {
+        "name": "build-gate",
+        "mountPath": "/var/lib/cogneva-build-gate",
+        "readOnly": true
+       }
+      ]
+     }
+    ],
+    "volumes": [
+     {
+      "name": "data",
+      "emptyDir": {}
+     },
+     {
+      "name": "app-data",
+      "persistentVolumeClaim": {
+       "claimName": "cogneva-data-pvc"
+      }
+     },
+     {
+      "name": "cogneva-json",
+      "configMap": {
+       "name": "cogneva-json",
+       "optional": true
+      }
+     },
+     {
+      "name": "prompts",
+      "configMap": {
+       "name": "cogneva-prompts",
+       "optional": true
+      }
+     },
+     {
+      "name": "git-remote",
+      "persistentVolumeClaim": {
+       "claimName": "cogneva-git-remote-pvc"
+      }
+     },
+     {
+      "name": "build-gate",
+      "hostPath": {
+       "path": "/var/lib/cogneva-build-gate",
+       "type": "DirectoryOrCreate"
+      }
+     }
+    ],
+    "securityContext": {
+     "runAsNonRoot": true,
+     "runAsUser": "__N:security_runAsUser_1001__",
+     "fsGroup": "__N:security_fsGroup_1001__"
+    }
+   }
+  }
+ }
+}

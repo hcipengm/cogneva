@@ -205,10 +205,7 @@ pub fn render(inputs: &super::Inputs, docs: &[Value]) -> Result<Value, RenderErr
         "metadata": {
             "name": "cogneva-limits",
             "namespace": inputs.namespace,
-            "labels": {
-                "app.kubernetes.io/name": "cogneva",
-                "app.kubernetes.io/component": "resource-governance"
-            },
+            "labels": super::configmaps::helm_labels("resource-governance"),
             "annotations": Value::Object(annotations),
         },
         "spec": {"limits": [{

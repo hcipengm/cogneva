@@ -13,16 +13,20 @@
 
 use super::network_policies::{LOKI_PUSH_PORT, POSTGRES_PORT, QDRANT_PORT};
 use super::{Inputs, Profile};
-use serde_json::{json, Value};
+use cog_core::env::{DATABASE_URL, IMAGE_REF, INSTANCE_FINGERPRINT};
+use cog_core::paths::{DATA_DIR, PROGRESS_DIR, PROGRESS_FILE};
+use cog_core::progress::PROGRESS_FILE_ENV;
+use cog_core::topology::{
+    CLUSTER_DOMAIN, DB_ROLE_BOOTSTRAP_CONFIGMAP, EVOLUTION, LABEL_COMPONENT, LABEL_NAME,
+    REGISTRY_CLAIM,
+};
+use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 const SECRET_NAME: &str = cog_core::topology::SECRET_INTERNAL;
-const CLUSTER_DOMAIN: &str = "svc.cluster.local";
 const CLUSTER_TIMEZONE: &str = "Asia/Shanghai";
 const POSTGRES_IMAGE: &str = "postgres:16-alpine";
 const BUILDAH_IMAGE: &str = "quay.io/buildah/stable:latest";
-const PROGRESS_DIR: &str = "/var/run/cogneva-progress";
-const PROGRESS_FILE: &str = "/var/run/cogneva-progress/beat";
 const LOKI_ENDPOINT_HOST: &str = "loki.monitoring.svc.cluster.local";
 const K3S_CONTAINERD_PATH: &str = "/run/k3s/containerd";
 const KUBE_CONTAINERD_PATH: &str = "/run/containerd";
@@ -82,17 +86,39 @@ const BOOTSTRAP_HOOK_WEIGHT: &str = "-5";
 /// still alive; a progress file whose age exceeds the window is not.
 const PROGRESS_PROBE_COMMAND: &str = "f=\"$COGNEVA_PROGRESS_FILE\"; if [ -z \"$f\" ] || [ ! -f \"$f\" ]; then echo \"no progress file (COGNEVA_PROGRESS_FILE='$f')\"; exit 1; fi; age=$(( $(date +%s) - $(date -r \"$f\" +%s) )); win=$(cat \"$f\"); echo \"quiet ${age}s, window ${win}\"; if [ \"$win\" = \"unbounded\" ]; then exit 0; fi; [ \"$age\" -le \"$win\" ]";
 
+fn labels_named(name: &str, component: &str) -> Value {
+    let mut m = Map::new();
+    m.insert(LABEL_NAME.to_string(), Value::String(name.to_string()));
+    m.insert(
+        LABEL_COMPONENT.to_string(),
+        Value::String(component.to_string()),
+    );
+    Value::Object(m)
+}
+
 fn labels(component: &str, instance: bool) -> Value {
-    let mut m = json!({
-        "app.kubernetes.io/name": "cogneva",
-        "app.kubernetes.io/component": component,
-    });
+    let mut m = match labels_named("cogneva", component) {
+        Value::Object(m) => m,
+        _ => unreachable!(),
+    };
     if instance {
-        m["app.kubernetes.io/instance"] = json!("cogneva");
-        m["app.kubernetes.io/managed-by"] = json!("Helm");
-        m["app.kubernetes.io/version"] = json!(env!("CARGO_PKG_VERSION"));
+        m.insert("app.kubernetes.io/instance".to_string(), json!("cogneva"));
+        m.insert("app.kubernetes.io/managed-by".to_string(), json!("Helm"));
+        m.insert(
+            "app.kubernetes.io/version".to_string(),
+            json!(env!("CARGO_PKG_VERSION")),
+        );
     }
-    m
+    Value::Object(m)
+}
+
+fn pod_labels(component: &str) -> Value {
+    let mut m = match labels(component, false) {
+        Value::Object(m) => m,
+        _ => unreachable!(),
+    };
+    m.insert("cogneva.io/logs".to_string(), json!("self"));
+    Value::Object(m)
 }
 
 fn secret_env(name: &str, key: &str, optional: bool) -> Value {
@@ -167,7 +193,7 @@ pub fn db_role_bootstrap_job(inputs: &Inputs) -> Value {
         "apiVersion": "batch/v1",
         "kind": "Job",
         "metadata": {
-            "name": "cogneva-db-role-bootstrap",
+            "name": DB_ROLE_BOOTSTRAP_CONFIGMAP,
             "namespace": ns,
             "labels": labels("database-bootstrap", true),
             "annotations": {
@@ -179,10 +205,7 @@ pub fn db_role_bootstrap_job(inputs: &Inputs) -> Value {
         "spec": {
             "template": {
                 "metadata": {
-                    "labels": {
-                        "app.kubernetes.io/name": "cogneva-db-role-bootstrap",
-                        "app.kubernetes.io/component": "database-bootstrap",
-                    }
+                    "labels": labels_named(DB_ROLE_BOOTSTRAP_CONFIGMAP, "database-bootstrap")
                 },
                 "spec": {
                     "restartPolicy": "OnFailure",
@@ -207,7 +230,7 @@ pub fn db_role_bootstrap_job(inputs: &Inputs) -> Value {
                     }],
                     "volumes": [{
                         "name": "bootstrap-script",
-                        "configMap": {"name": "cogneva-db-role-bootstrap"},
+                        "configMap": {"name": DB_ROLE_BOOTSTRAP_CONFIGMAP},
                     }],
                 }
             }
@@ -219,7 +242,7 @@ const COVERAGE_COMMON: &[(&str, &str)] = &[
     ("cogneva-evolution-pvc", "discardable"),
     ("cogneva-evolution-source-pvc", "discardable"),
     ("cogneva-git-mirror-pvc", "discardable"),
-    ("cogneva-registry-pvc", "discardable"),
+    (REGISTRY_CLAIM, "discardable"),
     ("meilisearch-pvc", "discardable"),
     ("nats-pvc", "discardable"),
     ("qdrant-pvc", "serviceExport"),
@@ -281,20 +304,13 @@ fn backup_job(inputs: &Inputs) -> Value {
                     "backoffLimit": BACKUP_BACKOFF_COUNT,
                     "template": {
                         "metadata": {
-                            "labels": {
-                                "app.kubernetes.io/name": "cogneva",
-                                "app.kubernetes.io/component": "backup",
-                                "cogneva.io/logs": "self",
-                            }
+                            "labels": pod_labels("backup")
                         },
                         "spec": {
                             "restartPolicy": "Never",
                             "securityContext": security_context(),
                             "affinity": {"podAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [{
-                                "labelSelector": {"matchLabels": {
-                                    "app.kubernetes.io/name": "cogneva-evolution",
-                                    "app.kubernetes.io/component": "evolution",
-                                }},
+                                "labelSelector": {"matchLabels": labels_named(EVOLUTION, "evolution")},
                                 "topologyKey": "kubernetes.io/hostname",
                             }]}},
                             "initContainers": [tighten_init(
@@ -311,13 +327,13 @@ fn backup_job(inputs: &Inputs) -> Value {
                                     value_env("TZ", CLUSTER_TIMEZONE),
                                     value_env("COGNEVA_LOKI_ENABLED", "true"),
                                     value_env("COGNEVA_LOKI_ENDPOINT", &format!("http://{LOKI_ENDPOINT_HOST}:{LOKI_PUSH_PORT}")),
-                                    value_env("COGNEVA_PROGRESS_FILE", PROGRESS_FILE),
+                                    value_env(PROGRESS_FILE_ENV, PROGRESS_FILE),
                                     secret_env("APP_PASSWORD", "app-password", false),
-                                    value_env("COGNEVA_DATABASE_URL", &format!("postgres://cog_app:$(APP_PASSWORD)@{}:{}/cogneva", host("postgres"), POSTGRES_PORT)),
+                                    value_env(DATABASE_URL, &format!("postgres://cog_app:$(APP_PASSWORD)@{}:{}/cogneva", host("postgres"), POSTGRES_PORT)),
                                     value_env("COGNEVA_QDRANT_HTTP_URL", &format!("http://{}:{}", host("qdrant"), QDRANT_PORT)),
-                                    secret_env("COGNEVA_INSTANCE_FINGERPRINT", "instance-fingerprint", true),
+                                    secret_env(INSTANCE_FINGERPRINT, "instance-fingerprint", true),
                                     {"name": "COGNEVA_NAMESPACE", "valueFrom": {"fieldRef": {"fieldPath": "metadata.namespace"}}},
-                                    value_env("COGNEVA_IMAGE_REF", &inputs.image),
+                                    value_env(IMAGE_REF, &inputs.image),
                                     value_env("COGNEVA_BACKUP_EXTRA_DATA_ROOTS", "evolution=/var/lib/cogneva-evolution-data"),
                                     value_env("COGNEVA_BACKUP_GIT_REMOTE_DIR", "/git-remote"),
                                     value_env("COGNEVA_BACKUP_OFFSITE_DIR", "/offsite"),
@@ -325,7 +341,7 @@ fn backup_job(inputs: &Inputs) -> Value {
                                 ],
                                 "resources": null,
                                 "volumeMounts": [
-                                    {"name": "data", "mountPath": "/var/lib/cogneva-data", "readOnly": true},
+                                    {"name": "data", "mountPath": DATA_DIR, "readOnly": true},
                                     {"name": "evolution-data", "mountPath": "/var/lib/cogneva-evolution-data", "readOnly": true},
                                     {"name": "git-remote", "mountPath": "/git-remote", "readOnly": true},
                                     {"name": "backup", "mountPath": "/backups"},
@@ -375,11 +391,7 @@ fn backup_drill_job(inputs: &Inputs) -> Value {
                     "backoffLimit": DRILL_BACKOFF_COUNT,
                     "template": {
                         "metadata": {
-                            "labels": {
-                                "app.kubernetes.io/name": "cogneva",
-                                "app.kubernetes.io/component": "backup-drill",
-                                "cogneva.io/logs": "self",
-                            }
+                            "labels": pod_labels("backup-drill")
                         },
                         "spec": {
                             "restartPolicy": "Never",
@@ -398,9 +410,9 @@ fn backup_drill_job(inputs: &Inputs) -> Value {
                                     value_env("TZ", CLUSTER_TIMEZONE),
                                     value_env("COGNEVA_LOKI_ENABLED", "true"),
                                     value_env("COGNEVA_LOKI_ENDPOINT", &format!("http://{LOKI_ENDPOINT_HOST}:{LOKI_PUSH_PORT}")),
-                                    value_env("COGNEVA_PROGRESS_FILE", PROGRESS_FILE),
+                                    value_env(PROGRESS_FILE_ENV, PROGRESS_FILE),
                                     secret_env("BACKUP_PASSWORD", "backup-password", false),
-                                    value_env("COGNEVA_DATABASE_URL", &format!("postgres://cog_backup:$(BACKUP_PASSWORD)@{}:{}/cogneva", host("postgres"), POSTGRES_PORT)),
+                                    value_env(DATABASE_URL, &format!("postgres://cog_backup:$(BACKUP_PASSWORD)@{}:{}/cogneva", host("postgres"), POSTGRES_PORT)),
                                     value_env("COGNEVA_BACKUP_OFFSITE_DIR", "/offsite"),
                                     value_env("COGNEVA_BACKUP_OFFSITE_STATE_DIR", "/offsite-state"),
                                 ],
@@ -444,15 +456,9 @@ pub fn buildah_daemonset(inputs: &Inputs) -> Value {
             "labels": labels("image-builder", true),
         },
         "spec": {
-            "selector": {"matchLabels": {
-                "app.kubernetes.io/name": "cogneva",
-                "app.kubernetes.io/component": "image-builder",
-            }},
+            "selector": {"matchLabels": labels_named("cogneva", "image-builder")},
             "template": {
-                "metadata": {"labels": {
-                    "app.kubernetes.io/name": "cogneva",
-                    "app.kubernetes.io/component": "image-builder",
-                }},
+                "metadata": {"labels": labels_named("cogneva", "image-builder")},
                 "spec": {
                     "hostPID": true,
                     "containers": [{
