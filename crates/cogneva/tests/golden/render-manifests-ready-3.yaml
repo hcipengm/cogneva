@@ -73,8 +73,8 @@ spec:
             cpu: 500m
             memory: 1Gi
           requests:
-            cpu: 100m
-            memory: 256Mi
+            cpu: 10m
+            memory: 16Mi
         startupProbe:
           failureThreshold: 60
           httpGet:
@@ -226,11 +226,11 @@ spec:
           timeoutSeconds: 10
         resources:
           limits:
-            cpu: 1000m
-            memory: 2Gi
+            cpu: '2'
+            memory: 4Gi
           requests:
-            cpu: 100m
-            memory: 512Mi
+            cpu: 10m
+            memory: 128Mi
         startupProbe:
           failureThreshold: 60
           httpGet:
@@ -5082,9 +5082,9 @@ metadata:
   namespace: cogneva
 spec:
   hard:
-    limits.cpu: '79'
-    limits.memory: 152Gi
+    limits.cpu: '82'
+    limits.memory: 158Gi
     pods: '51'
     requests.cpu: '25'
-    requests.memory: 42Gi
+    requests.memory: 40Gi
     requests.storage: 2308Gi

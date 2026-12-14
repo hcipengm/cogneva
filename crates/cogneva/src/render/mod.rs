@@ -336,13 +336,13 @@ fn member_host(set: &str, service: &str, namespace: &str, i: usize) -> String {
 }
 
 const NATS_RESOURCES: &str = r#"
-requests: { cpu: 100m, memory: 256Mi }
+requests: { cpu: 10m, memory: 16Mi }
 limits: { cpu: 500m, memory: 1Gi }
 "#;
 
 const QDRANT_RESOURCES: &str = r#"
-requests: { cpu: 100m, memory: 512Mi }
-limits: { cpu: 1000m, memory: 2Gi }
+requests: { cpu: 10m, memory: 128Mi }
+limits: { cpu: "2", memory: 4Gi }
 "#;
 
 const POSTGRES_RESOURCES: &str = r#"
