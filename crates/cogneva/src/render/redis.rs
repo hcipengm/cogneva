@@ -280,6 +280,8 @@ mod tests {
             spec.init_containers[0].image,
             "localhost:30500/cogneva:rev-42"
         );
+        assert_eq!(spec.init_containers[0].image_pull_policy, "Always");
+        assert_eq!(spec.sidecars[0].image_pull_policy, "IfNotPresent");
         assert!(spec.init_containers[0].command[2].contains("repair-aof"));
         assert_eq!(spec.init_containers[0].image_pull_policy, "Always");
         assert!(spec.command[2].contains("--masterauth \"$REDIS_PASSWORD\""));
