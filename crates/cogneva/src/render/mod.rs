@@ -67,6 +67,7 @@ pub mod network_policies;
 pub mod patroni;
 pub mod profile_shapes;
 pub mod pvcs;
+pub mod quota;
 pub mod rbac;
 pub mod redis;
 pub mod seaweedfs;
@@ -657,6 +658,9 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     // The standard profile does not turn resourceGovernance on: no admission layer.
     if inputs.profile != Profile::Standard {
         out.push(limitrange::render(inputs, &out)?);
+    }
+    if let Some(quota) = quota::render(inputs, &out) {
+        out.push(quota);
     }
     Ok(out)
 }
