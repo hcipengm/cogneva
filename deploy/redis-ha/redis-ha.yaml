@@ -5,12 +5,25 @@ spec:
   accessModes: ["ReadWriteOnce"]
   resources: {requests: {storage: 5Gi}}
 ---
-apiVersion: apps/v1
-kind: Deployment
+# A promoted replica must keep a name after its Pod is recreated. A
+# Deployment's generated Pod name is not that name; this StatefulSet's
+# redis-replica-0 is. Migration: delete Deployment/redis-replica before
+# applying this file, then let the StatefulSet adopt the existing claim.
+apiVersion: v1
+kind: Service
 metadata: {name: redis-replica, namespace: cogneva}
 spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {app: redis-replica}
+  ports: [{name: redis, port: 6379, targetPort: redis}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: redis-replica, namespace: cogneva}
+spec:
+  serviceName: redis-replica
   replicas: 1
-  strategy: {type: Recreate}
   selector:
     matchLabels: {app: redis-replica}
   template:
@@ -27,10 +40,14 @@ spec:
             - |
               exec redis-server --appendonly yes --dir /data \
                 --requirepass "$REDIS_PASSWORD" --masterauth "$REDIS_PASSWORD" \
-                --replicaof redis.cogneva.svc.cluster.local 6379
+                --replicaof redis.cogneva.svc.cluster.local 6379 \
+                --replica-announce-ip "$POD_NAME.redis-replica.cogneva.svc.cluster.local" \
+                --replica-announce-port 6379
           env:
             - name: REDIS_PASSWORD
               valueFrom: {secretKeyRef: {name: cogneva-secrets, key: redis-password}}
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
           ports: [{name: redis, containerPort: 6379}]
           resources:
             requests: {cpu: 50m, memory: 128Mi}

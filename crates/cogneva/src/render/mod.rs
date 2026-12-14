@@ -559,6 +559,7 @@ fn postgres_backend() -> stateful::BackendSpec {
         sidecars: vec![stateful::SidecarSpec {
             name: "postgres-exporter".into(),
             image: POSTGRES_EXPORTER_IMAGE.into(),
+            image_pull_policy: "IfNotPresent",
             command: Vec::new(),
             args: Vec::new(),
             env: vec![
@@ -1159,6 +1160,20 @@ mod tests {
         assert_eq!(
             names,
             ["redis", "redis-info-exporter", "aof-report-exporter"]
+        );
+        let redis_command = containers[0]["command"]
+            .as_array()
+            .unwrap()
+            .last()
+            .and_then(|v| v.as_str())
+            .expect("redis command");
+        assert!(
+            redis_command.contains("--masterauth \"$REDIS_PASSWORD\""),
+            "a demoted primary must authenticate to its new master: {redis_command}"
+        );
+        assert!(
+            redis_command.contains("--replica-announce-ip \"$POD_NAME.redis."),
+            "the primary needs a stable name after demotion: {redis_command}"
         );
         assert_eq!(containers[2]["ports"][0]["containerPort"], 9100);
         assert_eq!(
