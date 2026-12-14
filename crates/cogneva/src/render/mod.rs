@@ -632,8 +632,11 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
         })
         .collect::<Result<_, _>>()?;
     out.extend(registry_writer(inputs));
-    out.push(gateway_hpa(inputs));
-    out.push(security_gateway_hpa(inputs));
+    // The standard profile keeps autoscaling off (chart default, not overridden).
+    if inputs.profile != Profile::Standard {
+        out.push(gateway_hpa(inputs));
+        out.push(security_gateway_hpa(inputs));
+    }
     out.extend(web_search::render(inputs));
     out.extend(meilisearch::render(inputs));
     out.extend(patroni::render(inputs));
@@ -652,7 +655,10 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(services::render(inputs));
     out.extend(network_policies::render(inputs));
     out.extend(pvcs::render(inputs));
-    out.push(limitrange::render(inputs, &out)?);
+    // The standard profile does not turn resourceGovernance on: no admission layer.
+    if inputs.profile != Profile::Standard {
+        out.push(limitrange::render(inputs, &out)?);
+    }
     Ok(out)
 }
 

@@ -49,11 +49,14 @@ const IMAGE_SCAN_INTERVAL_SECS: u32 = 900;
 /// a DaemonSet's count is the set of schedulable nodes, which is a reading the
 /// scheduler takes, not a value a delivery chooses.
 pub fn render(inputs: &Inputs) -> Vec<Value> {
-    vec![
-        claim_store(inputs),
-        host_ledger(inputs),
-        process_census(inputs),
-    ]
+    let mut out = Vec::new();
+    // The standard profile does not enable claim-store (chart: claimStore.enabled=false).
+    if inputs.profile != super::Profile::Standard {
+        out.push(claim_store(inputs));
+    }
+    out.push(host_ledger(inputs));
+    out.push(process_census(inputs));
+    out
 }
 
 /// The scrape endpoints for the two readers that expose `/metrics`. Both are
@@ -62,10 +65,12 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
 /// `http` is part of the discovery contract, and `process-census` has no
 /// Service because it pushes its readings instead of serving a scrape port.
 pub fn services(inputs: &Inputs) -> Vec<Value> {
-    vec![
-        reader_service(inputs, "cogneva-claim-store", "claim-store"),
-        reader_service(inputs, "cogneva-host-ledger", "host-ledger"),
-    ]
+    let mut out = Vec::new();
+    if inputs.profile != super::Profile::Standard {
+        out.push(reader_service(inputs, "cogneva-claim-store", "claim-store"));
+    }
+    out.push(reader_service(inputs, "cogneva-host-ledger", "host-ledger"));
+    out
 }
 
 fn reader_service(inputs: &Inputs, name: &str, component: &str) -> Value {
