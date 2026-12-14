@@ -2424,7 +2424,7 @@ mod tests {
         assert_eq!(row.kind, Absence::NotWired);
 
         let wiring = Wiring {
-            platform_shell: Some(Arc::new(|case: &cog_eval::EvalCase| {
+            platform_shell: Some(Arc::new(|_case: &cog_eval::EvalCase| {
                 Arc::new(cog_eval::scaffold::NoEnv) as Arc<dyn cog_eval::scaffold::CaseEnv>
             })),
             ..Default::default()
