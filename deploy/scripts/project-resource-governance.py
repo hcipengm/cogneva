@@ -1108,38 +1108,31 @@ def resolve_nodes(explicit, from_file):
     return nodes
 
 
-def governance_inputs(values_path, profile_path):
-    """chart values 与 profile 里的 LimitRange 策略。
+# cap: fixed — the admission floor is the resource loop's own quantization grid
+# (CPU_QUANTUM_MILLICORES = 10m); a different floor would refuse what the loop can express.
+LIMIT_RANGE_MIN_CPU = "10m"
+# cap: fixed — the admission floor is the resource loop's memory grid (16Mi).
+LIMIT_RANGE_MIN_MEMORY = "16Mi"
+# cap: fixed — the smallest PVC admitted is the volume loop's whole-GiB grid (1Gi).
+LIMIT_RANGE_PVC_MIN = "1Gi"
+# cap: fixed — the default request/limit seeds before the capacity law computes
+# the equal-share values; they are the seeds of one container, not a dial.
+LIMIT_RANGE_SEED_CPU = "500m"
+LIMIT_RANGE_SEED_MEMORY = "512Mi"
+LIMIT_RANGE_SEED_REQUEST_CPU = "50m"
+LIMIT_RANGE_SEED_REQUEST_MEMORY = "64Mi"
 
-    LimitRange 的默认值/上下限是量纲上的策略（最小 10m 是 K8s 的取整步长，
-    最大那份贴着渲染集里最大的容器声明），不是这套清单的函数，所以它们仍是
-    输入；节点数不在这里，见 `resolve_nodes`。
-    """
-    def load(path):
-        if not path:
-            return {}
-        with open(path) as fh:
-            return yaml.safe_load(fh) or {}
 
-    merged = {}
-    for src in (load(values_path), load(profile_path)):
-        gov = src.get("resourceGovernance") if isinstance(src, dict) else None
-        if not isinstance(gov, dict):
-            continue
-        for key, val in gov.items():
-            if isinstance(val, dict):
-                merged.setdefault(key, {}).update(val)
-            else:
-                merged[key] = val
-    limit_range = merged.get("limitRange") or {}
+def governance_inputs(_values_path=None, _profile_path=None):
+    """Fixed LimitRange policy values; profile switches live in the renderer."""
     return {
-        "default_cpu": limit_range.get("defaultCpu", "500m"),
-        "default_memory": limit_range.get("defaultMemory", "512Mi"),
-        "default_request_cpu": limit_range.get("defaultRequestCpu", "50m"),
-        "default_request_memory": limit_range.get("defaultRequestMemory", "64Mi"),
-        "min_cpu": limit_range.get("minCpu", "10m"),
-        "min_memory": limit_range.get("minMemory", "16Mi"),
-        "pvc_min": limit_range.get("pvcMinStorage", "1Gi"),
+        "default_cpu": LIMIT_RANGE_SEED_CPU,
+        "default_memory": LIMIT_RANGE_SEED_MEMORY,
+        "default_request_cpu": LIMIT_RANGE_SEED_REQUEST_CPU,
+        "default_request_memory": LIMIT_RANGE_SEED_REQUEST_MEMORY,
+        "min_cpu": LIMIT_RANGE_MIN_CPU,
+        "min_memory": LIMIT_RANGE_MIN_MEMORY,
+        "pvc_min": LIMIT_RANGE_PVC_MIN,
     }
 
 
@@ -1198,6 +1191,11 @@ def main():
         help="从这份生成文件首部的 largest-limit-* 行重算（离线 --check 用）",
     )
     ap.add_argument("--check", action="store_true")
+    ap.add_argument(
+        "--render-env",
+        action="store_true",
+        help="print the COGNEVA_* env the renderer consumes for the LimitRange inputs",
+    )
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
 
@@ -1359,6 +1357,36 @@ def main():
             pg["in_use_peak"], pg["pool_max"], pg["sharing"], pg["pools"]
         )
     p["_pg"] = pg
+
+    if args.render_env:
+        largest = p.get("_largest") or {}
+        source = largest.get("source")
+        if source == "live":
+            render_source = "live"
+        elif source in ("explicit", "env"):
+            render_source = "published"
+        else:
+            render_source = "unmeasured"
+        env_lines = {
+            "COGNEVA_DEFAULT_CPU": p["_default_cpu"],
+            "COGNEVA_DEFAULT_MEMORY": p["_default_mem"],
+            "COGNEVA_DEFAULT_REQUEST_CPU": p["_default_request_cpu"],
+            "COGNEVA_DEFAULT_REQUEST_MEMORY": p["_default_request_mem"],
+            "COGNEVA_MIN_CPU": p["_min_cpu"],
+            "COGNEVA_MIN_MEMORY": p["_min_mem"],
+            "COGNEVA_PVC_DEFAULT_STORAGE": p["_pvc_min"],
+            "COGNEVA_PVC_MAX_STORAGE": p["pvcMaxStorage"],
+            "COGNEVA_PVC_MIN_STORAGE": p["_pvc_min"],
+            "COGNEVA_LARGEST_LIMIT_SOURCE": render_source,
+        }
+        if render_source != "unmeasured":
+            env_lines["COGNEVA_LARGEST_LIMIT_CPU_MILLI"] = largest.get("cpu_milli", 0)
+            env_lines["COGNEVA_LARGEST_LIMIT_MEMORY_BYTES"] = largest.get(
+                "memory_bytes", 0
+            )
+        for key, value in env_lines.items():
+            print(f"{key}={shlex.quote(str(value))}")
+        return 0
 
     targets = []
     if args.write_values:

@@ -178,7 +178,15 @@ fn config_from_env() -> Result<crate::render::configmaps::ConfigInputs, String> 
     })
 }
 
+fn raw_mode_from_env() -> bool {
+    matches!(
+        std::env::var("COGNEVA_RENDER_RAW").as_deref(),
+        Ok("1") | Ok("true")
+    )
+}
+
 fn inputs_from_env() -> Result<Inputs, String> {
+    let raw = raw_mode_from_env();
     let image = std::env::var("COGNEVA_IMAGE")
         .map_err(|_| "COGNEVA_IMAGE 缺席：交付的镜像引用是读数，不能由渲染器猜".to_string())?;
     if image.trim().is_empty() {
@@ -193,7 +201,11 @@ fn inputs_from_env() -> Result<Inputs, String> {
         gateway_max_replicas: number_from_env("COGNEVA_GATEWAY_MAX_REPLICAS", 1)? as u32,
         security_gateway_max_replicas: number_from_env("COGNEVA_SECURITY_GATEWAY_MAX_REPLICAS", 1)?
             as u32,
-        limit_range: limit_range_from_env()?,
+        limit_range: if raw {
+            LimitRangeInputs::default()
+        } else {
+            limit_range_from_env()?
+        },
         workload_resources: workload_resources_from_env()?,
         topology: TopologyReadings {
             total_nodes: number_from_env("COGNEVA_TOTAL_NODES", 0)?,
@@ -203,6 +215,7 @@ fn inputs_from_env() -> Result<Inputs, String> {
                 .unwrap_or(0),
         },
         config: config_from_env()?,
+        raw,
     })
 }
 

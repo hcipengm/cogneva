@@ -489,3 +489,14 @@ p3 = m.project([workload(), claim()], 1, pvc_min="1Gi",
 assert p3["requestsStorage"] != p["requestsStorage"], (p3["requestsStorage"], p["requestsStorage"])
 PY
 echo "ok   the storage quota follows the nodes' disks and the claim default"
+
+# --- renderer env：投影把 LimitRange 的输入打成可 eval 的 COGNEVA_* 行 ---
+env_out="$(python3 "${gate}" --rendered "${rendered}" \
+    --nodes-from "${recorded}" --capacity-from "${recorded}" \
+    --largest-limit-from "${recorded}" --render-env 2>/dev/null)"
+eval "${env_out}"
+[ "${COGNEVA_MIN_CPU}" = "10m" ] || { echo "FAIL: render-env min cpu=${COGNEVA_MIN_CPU}" >&2; exit 1; }
+[ "${COGNEVA_MIN_MEMORY}" = "16Mi" ] || { echo "FAIL: render-env min memory=${COGNEVA_MIN_MEMORY}" >&2; exit 1; }
+[ "${COGNEVA_PVC_MIN_STORAGE}" = "1Gi" ] || { echo "FAIL: render-env pvc min=${COGNEVA_PVC_MIN_STORAGE}" >&2; exit 1; }
+[ -n "${COGNEVA_DEFAULT_CPU}" ] || { echo "FAIL: render-env default cpu missing" >&2; exit 1; }
+echo "ok   render-env prints the LimitRange inputs the renderer consumes"

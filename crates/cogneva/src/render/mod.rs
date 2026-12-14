@@ -311,6 +311,10 @@ pub struct Inputs {
     pub topology: TopologyReadings,
     /// Content assets supplied by the delivery caller (ConfigMaps).
     pub config: ConfigInputs,
+    /// Raw mode: skip the admission layer (LimitRange and its derived quota) so
+    /// the projection pass can read workload declarations before the readings
+    /// that the final pass needs are known.
+    pub raw: bool,
 }
 
 /// Stateful members: one per ready server up to the HA target. A single-node
@@ -677,13 +681,15 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(network_policies::render(inputs));
     out.extend(pvcs::render(inputs));
     // The standard profile does not turn resourceGovernance on: no admission layer.
-    if inputs.profile != Profile::Standard {
+    if !inputs.raw && inputs.profile != Profile::Standard {
         out.push(limitrange::render(inputs, &out)?);
     }
     out.extend(configmaps::render(inputs)?);
     out.extend(sandbox::render(inputs)?);
-    if let Some(quota) = quota::render(inputs, &out) {
-        out.push(quota);
+    if !inputs.raw {
+        if let Some(quota) = quota::render(inputs, &out) {
+            out.push(quota);
+        }
     }
     Ok(out)
 }
@@ -941,6 +947,7 @@ pub(crate) fn fixture_inputs_delivery(profile: Profile) -> Inputs {
         workload_resources: fixture_workload_resources(),
         topology: Default::default(),
         config: fixture_config(),
+        raw: false,
     }
 }
 
@@ -958,6 +965,7 @@ pub(crate) fn fixture_inputs_other(profile: Profile) -> Inputs {
         workload_resources: fixture_workload_resources(),
         topology: Default::default(),
         config: fixture_config(),
+        raw: false,
     }
 }
 
@@ -1015,6 +1023,7 @@ pub(crate) mod test_fixtures {
             workload_resources: fixture_workload_resources(),
             topology: Default::default(),
             config: crate::render::fixture_config(),
+            raw: false,
         }
     }
 
@@ -1031,6 +1040,7 @@ pub(crate) mod test_fixtures {
             workload_resources: fixture_workload_resources(),
             topology: Default::default(),
             config: crate::render::fixture_config(),
+            raw: false,
         }
     }
 }
@@ -1053,7 +1063,22 @@ mod tests {
             workload_resources: crate::render::fixture_workload_resources(),
             topology: Default::default(),
             config: crate::render::fixture_config(),
+            raw: false,
         }
+    }
+
+    #[test]
+    fn raw_render_skips_the_admission_layer_and_its_quota() {
+        let full = render(&inputs(Profile::Multi, 2)).expect("full render");
+        assert!(full.iter().any(|d| d["kind"] == "LimitRange"));
+        assert!(full.iter().any(|d| d["kind"] == "ResourceQuota"));
+        let mut raw = inputs(Profile::Multi, 2);
+        raw.raw = true;
+        raw.limit_range = LimitRangeInputs::default();
+        let docs = render(&raw).expect("raw render");
+        assert!(!docs.iter().any(|d| d["kind"] == "LimitRange"));
+        assert!(!docs.iter().any(|d| d["kind"] == "ResourceQuota"));
+        assert!(docs.iter().any(|d| d["kind"] == "Deployment"));
     }
 
     fn replicas_of(docs: &[Value], name: &str) -> usize {
