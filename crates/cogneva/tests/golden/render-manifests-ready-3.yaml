@@ -4604,3 +4604,23 @@ spec:
     min:
       storage: 1Gi
     type: PersistentVolumeClaim
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  annotations:
+    cogneva.io/runtime-pods-limits-cpu: '0'
+    cogneva.io/runtime-pods-limits-memory: 0Gi
+  labels:
+    app.kubernetes.io/component: resource-governance
+    app.kubernetes.io/name: cogneva
+  name: cogneva-quota
+  namespace: cogneva
+spec:
+  hard:
+    limits.cpu: '48'
+    limits.memory: 87Gi
+    pods: '24'
+    requests.cpu: '18'
+    requests.memory: 29Gi
+    requests.storage: 118Gi
