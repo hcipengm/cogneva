@@ -95,7 +95,7 @@ cat >"${work}/kubectl-three" <<'SH'
 # （高于 chart 的声明），与真实集群上自适应循环抬到的那一格同形。
 case "$*" in
   *"get deploy,sts"*)
-    printf '{"items":[{"spec":{"template":{"spec":{"containers":[{"name":"cogneva","resources":{"limits":{"cpu":"8","memory":"16Gi"}}}]}}}}]}\n'
+    printf '{"items":[{"metadata":{"name":"cogneva"},"spec":{"template":{"spec":{"containers":[{"name":"cogneva","resources":{"requests":{"cpu":"230m","memory":"1104Mi"},"limits":{"cpu":"8","memory":"16Gi"}}}]}}}}]}\n'
     ;;
   *)
     printf '{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"24","memory":"124Gi","ephemeral-storage":"100Gi"}}},{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"24","memory":"124Gi","ephemeral-storage":"100Gi"}}},{"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"24","memory":"124Gi","ephemeral-storage":"100Gi"}}}]}\n'
@@ -116,12 +116,20 @@ python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${pro
     --capacity-storage-bytes $((3 * 100 * 1024 ** 3)) \
     --capacity-storage-max-bytes $((100 * 1024 ** 3)) \
     --largest-limit-cpu-milli 8000 --largest-limit-memory-bytes 17179869184 \
+    --largest-limit-from "${work}/live-nodes.yaml" \
     --write-values "${work}/explicit-3.yaml" --quiet
 # 首部的 `largest-limit-source` 是有意记录「量到的」与「给的」之别，两跑必然
 # 一个 live 一个 explicit；除这一行外其余字节必须相同，才说明节点数真的进了算式。
 diff -q <(grep -v '^# largest-limit-source:' "${work}/live-nodes.yaml") \
     <(grep -v '^# largest-limit-source:' "${work}/explicit-3.yaml") >/dev/null \
     || fail "从 live cluster 读到的 3 与显式 --nodes 3 投影出的不是同一份：节点数没有进算式"
+
+# 活读数进产物：每工作负载第一容器的 requests/limits 是模板发 resources 的来源，
+# 不是 values 里的常量。换读数要跟着变——这是那条「换输入 ⇒ 值跟着变」的证明。
+grep -q '^    cogneva:$' "${work}/live-nodes.yaml" \
+    || fail "产物里没有 cogneva 的活读数块：$(grep -n 'workloads:' "${work}/live-nodes.yaml")"
+grep -q 'limits: {cpu: "8", memory: "16Gi"}' "${work}/live-nodes.yaml" \
+    || fail "活读数块没有记下 live 的 8/16Gi：$(grep -A2 'cogneva:' "${work}/live-nodes.yaml")"
 
 # 拓扑变了，额度必须跟着变（DaemonSet 逐节点铺开）。
 python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \

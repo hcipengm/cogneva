@@ -358,9 +358,20 @@ spec:
           path: /health/ready
           port: http
 {{ toYaml $.Values.healthProbes.readiness | indent 8 }}
-      {{- $gatewayResources := $.Values.gateway.resources | default (dict "requests" (dict "cpu" "230m" "memory" "1104Mi") "limits" (dict "cpu" "4" "memory" "12Gi")) }}
+      {{- /* 活读数优先：回路按实测抬上去的 limits 必须原样写回。只按模板常量发，
+             下一次滚动就会把它降回常量；只在首启（还没有活工作负载）时落
+             limitRange 的 equal-share 默认层。 */}}
+      {{- $lr := $.Values.resourceGovernance.limitRange }}
+      {{- $w := index ($.Values.resourceGovernance.workloads | default dict) $workloadName | default dict }}
+      {{- $wreq := index $w "requests" | default dict }}
+      {{- $wlim := index $w "limits" | default dict }}
       resources:
-        {{- toYaml $gatewayResources | nindent 8 }}
+        requests:
+          cpu: {{ index $wreq "cpu" | default $lr.defaultRequestCpu | quote }}
+          memory: {{ index $wreq "memory" | default $lr.defaultRequestMemory | quote }}
+        limits:
+          cpu: {{ index $wlim "cpu" | default $lr.defaultCpu | quote }}
+          memory: {{ index $wlim "memory" | default $lr.defaultMemory | quote }}
       volumeMounts:
         - name: data
           mountPath: /var/lib/sf-data
