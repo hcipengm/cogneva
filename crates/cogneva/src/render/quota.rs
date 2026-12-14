@@ -15,7 +15,7 @@
 use super::{Inputs, Profile};
 use serde_json::{json, Value};
 
-const QUOTA_NAME: &str = "cogneva-quota";
+const QUOTA_NAME: &str = cog_core::topology::QUOTA;
 // cap: fixed — the runtime-pods annotation seeds the runtime loop raises from readings; zero before the first measurement.
 // keep: 删掉后读侧拿不到这两格的初值；由「运行期 Pod 的额度读数由循环写回」兜住
 const RUNTIME_PODS_SEED_CPU: &str = "0";
@@ -35,7 +35,7 @@ const STORAGE_HEADROOM_DENOMINATOR: u64 = 4;
 // keep: 删掉后字节到 GiB 的换算没有单一来源；由「GiB 是二进制单位定义」兜住
 const GIB: u128 = 1 << 30;
 const TOPOLOGY_REPLICA_ANNOTATION: &str = "cogneva.io/replica-policy";
-const EVOLUTION_CONFIG: &str = "cogneva-evolution-config";
+const EVOLUTION_CONFIG: &str = cog_core::topology::EVOLUTION_CONFIG_CONFIGMAP;
 const JOB_CPU_LIMIT_KEY: &str = "COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT";
 const JOB_MEMORY_LIMIT_KEY: &str = "COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_MEMORY_LIMIT";
 const JOB_CPU_REQUEST_KEY: &str = "COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_REQUEST";
@@ -417,10 +417,7 @@ pub fn render(inputs: &Inputs, docs: &[Value]) -> Option<Value> {
                 "cogneva.io/runtime-pods-limits-cpu": RUNTIME_PODS_SEED_CPU,
                 "cogneva.io/runtime-pods-limits-memory": RUNTIME_PODS_SEED_MEMORY,
             },
-            "labels": {
-                "app.kubernetes.io/name": "cogneva",
-                "app.kubernetes.io/component": "resource-governance",
-            },
+            "labels": super::configmaps::helm_labels("resource-governance"),
         },
         "spec": {"hard": {
             "requests.cpu": cpu_str(req_cpu + job.req_cpu + overlap_req_cpu),

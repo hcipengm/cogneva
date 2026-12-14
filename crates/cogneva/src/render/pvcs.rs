@@ -7,7 +7,8 @@
 //! admission layer (LimitRange's PersistentVolumeClaim defaults) supplies it.
 
 use super::{Inputs, Profile};
-use serde_json::{json, Value};
+use cog_core::topology::{COMPONENT_SECURITY_GATEWAY, LABEL_COMPONENT, LABEL_NAME};
+use serde_json::{json, Map, Value};
 
 const BACKUP_CLAIM: &str = "cogneva-backup-pvc";
 const EVOLUTION_CLAIM: &str = "cogneva-evolution-pvc";
@@ -32,20 +33,29 @@ const MANAGED_BY: &str = "Helm";
 const INSTANCE: &str = "cogneva";
 
 fn helm_labels(component: &str) -> Value {
-    json!({
-        "app.kubernetes.io/name": "cogneva",
-        "app.kubernetes.io/instance": INSTANCE,
-        "app.kubernetes.io/managed-by": MANAGED_BY,
-        "app.kubernetes.io/version": env!("CARGO_PKG_VERSION"),
-        "app.kubernetes.io/component": component,
-    })
+    let mut m = Map::new();
+    m.insert(LABEL_NAME.to_string(), Value::String("cogneva".into()));
+    m.insert(
+        "app.kubernetes.io/instance".to_string(),
+        Value::String(INSTANCE.into()),
+    );
+    m.insert(
+        "app.kubernetes.io/managed-by".to_string(),
+        Value::String(MANAGED_BY.into()),
+    );
+    m.insert(
+        "app.kubernetes.io/version".to_string(),
+        Value::String(env!("CARGO_PKG_VERSION").into()),
+    );
+    m.insert(LABEL_COMPONENT.to_string(), Value::String(component.into()));
+    Value::Object(m)
 }
 
 fn name_component(component: &str) -> Value {
-    json!({
-        "app.kubernetes.io/name": "cogneva",
-        "app.kubernetes.io/component": component,
-    })
+    let mut m = Map::new();
+    m.insert(LABEL_NAME.to_string(), Value::String("cogneva".into()));
+    m.insert(LABEL_COMPONENT.to_string(), Value::String(component.into()));
+    Value::Object(m)
 }
 
 fn claim(
@@ -138,7 +148,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
     out.push(claim(
         ns,
         GIT_MIRROR_CLAIM,
-        helm_labels("security-gateway"),
+        helm_labels(COMPONENT_SECURITY_GATEWAY),
         false,
         None,
         Some(GIT_STORAGE),

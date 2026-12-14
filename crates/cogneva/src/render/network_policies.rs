@@ -13,7 +13,11 @@ use super::services::{
     SECURITY_EGRESS_PROXY_PORT, SECURITY_LLM_PROXY_PORT, SECURITY_METRICS_PORT,
 };
 use super::{Inputs, Profile};
-use serde_json::{json, Value};
+use cog_core::topology::{
+    COMPONENT_EVOLUTION, COMPONENT_GATEWAY, COMPONENT_SANDBOX_EXECUTOR, COMPONENT_SECURITY_GATEWAY,
+    LABEL_COMPONENT, LABEL_NAME, SECURITY_GATEWAY, WORKLOAD_NAME,
+};
+use serde_json::{json, Map, Value};
 
 // cap: fixed — the security gateway webhook port the NodePort callback lands on.
 // keep: 删掉后集群外回调打不到网关；由「与容器端口名 webhook 同名」兜住
@@ -97,11 +101,22 @@ fn pod_selector(labels: Value) -> Value {
 }
 
 fn component(component: &str) -> Value {
-    json!({"app.kubernetes.io/component": component})
+    let mut m = Map::new();
+    m.insert(LABEL_COMPONENT.to_string(), Value::String(component.into()));
+    Value::Object(m)
 }
 
 fn name_is(name: &str) -> Value {
-    json!({"app.kubernetes.io/name": name})
+    let mut m = Map::new();
+    m.insert(LABEL_NAME.to_string(), Value::String(name.into()));
+    Value::Object(m)
+}
+
+fn name_component(name: &str, component: &str) -> Value {
+    let mut m = Map::new();
+    m.insert(LABEL_NAME.to_string(), Value::String(name.into()));
+    m.insert(LABEL_COMPONENT.to_string(), Value::String(component.into()));
+    Value::Object(m)
 }
 
 fn namespace_selector(ns: &str) -> Value {
@@ -129,13 +144,22 @@ fn apiserver_rule() -> Value {
 }
 
 fn labels(component: &str) -> Value {
-    json!({
-        "app.kubernetes.io/name": "cogneva",
-        "app.kubernetes.io/instance": "cogneva",
-        "app.kubernetes.io/managed-by": "Helm",
-        "app.kubernetes.io/version": env!("CARGO_PKG_VERSION"),
-        "app.kubernetes.io/component": component,
-    })
+    let mut m = Map::new();
+    m.insert(LABEL_NAME.to_string(), Value::String("cogneva".into()));
+    m.insert(
+        "app.kubernetes.io/instance".to_string(),
+        Value::String("cogneva".into()),
+    );
+    m.insert(
+        "app.kubernetes.io/managed-by".to_string(),
+        Value::String("Helm".into()),
+    );
+    m.insert(
+        "app.kubernetes.io/version".to_string(),
+        Value::String(env!("CARGO_PKG_VERSION").into()),
+    );
+    m.insert(LABEL_COMPONENT.to_string(), Value::String(component.into()));
+    Value::Object(m)
 }
 
 fn policy(
@@ -171,7 +195,7 @@ fn policy(
 fn evolution_deny_egress(namespace: &str, profile: Profile) -> Value {
     let mut egress = vec![
         json!({
-            "to": [pod_selector(component("security-gateway"))],
+            "to": [pod_selector(component(COMPONENT_SECURITY_GATEWAY))],
             "ports": [tcp(SECURITY_EGRESS_PROXY_PORT), tcp(SECURITY_LLM_PROXY_PORT)],
         }),
         json!({
@@ -208,7 +232,7 @@ fn evolution_deny_egress(namespace: &str, profile: Profile) -> Value {
         namespace,
         "cogneva-evolution-deny-egress",
         "evolution",
-        json!({"matchLabels": {"app.kubernetes.io/component": "evolution"}}),
+        json!({"matchLabels": component(COMPONENT_EVOLUTION)}),
         vec!["Egress"],
         None,
         Some(egress),
@@ -224,10 +248,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             ns,
             "cogneva-internal-ingress",
             "gateway",
-            json!({"matchLabels": {
-                "app.kubernetes.io/name": "cogneva",
-                "app.kubernetes.io/component": "gateway"
-            }}),
+            json!({"matchLabels": name_component(WORKLOAD_NAME, COMPONENT_GATEWAY)}),
             vec!["Ingress"],
             Some(vec![
                 json!({"ports": [tcp(GATEWAY_HTTP_PORT), tcp(GATEWAY_WEBHOOK_PORT)]}),
@@ -245,13 +266,13 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             ns,
             "cogneva-mainline-rollout-egress",
             "mainline-rollout",
-            json!({"matchLabels": {"app.kubernetes.io/component": "mainline-rollout"}}),
+            json!({"matchLabels": component("mainline-rollout")}),
             vec!["Egress"],
             None,
             Some(vec![
                 apiserver_rule(),
                 json!({
-                    "to": [pod_selector(component("security-gateway"))],
+                    "to": [pod_selector(component(COMPONENT_SECURITY_GATEWAY))],
                     "ports": [tcp(SECURITY_LLM_PROXY_PORT)],
                 }),
                 dns_rule(),
@@ -259,14 +280,14 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
         ),
         policy(
             ns,
-            "cogneva-sandbox-executor-egress",
-            "sandbox-executor",
-            json!({"matchLabels": {"app.kubernetes.io/component": "sandbox-executor"}}),
+            cog_core::topology::SANDBOX_EXECUTOR,
+            COMPONENT_SANDBOX_EXECUTOR,
+            json!({"matchLabels": component(COMPONENT_SANDBOX_EXECUTOR)}),
             vec!["Egress"],
             None,
             Some(vec![
                 json!({
-                    "to": [pod_selector(component("security-gateway"))],
+                    "to": [pod_selector(component(COMPONENT_SECURITY_GATEWAY))],
                     "ports": [tcp(SECURITY_AUDITED_LLM_PORT)],
                 }),
                 dns_rule(),
@@ -282,9 +303,9 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
         ),
         policy(
             ns,
-            "cogneva-security-gateway",
-            "security-gateway",
-            json!({"matchLabels": {"app.kubernetes.io/component": "security-gateway"}}),
+            SECURITY_GATEWAY,
+            COMPONENT_SECURITY_GATEWAY,
+            json!({"matchLabels": component(COMPONENT_SECURITY_GATEWAY)}),
             vec!["Ingress", "Egress"],
             Some(vec![
                 json!({
@@ -292,7 +313,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
                     "ports": [tcp(SECURITY_EGRESS_PROXY_PORT), tcp(SECURITY_LLM_PROXY_PORT)],
                 }),
                 json!({
-                    "from": [pod_selector(component("sandbox-executor"))],
+                    "from": [pod_selector(component(COMPONENT_SANDBOX_EXECUTOR))],
                     "ports": [tcp(SECURITY_AUDITED_LLM_PORT)],
                 }),
                 json!({"ports": [tcp(SECURITY_WEBHOOK_PORT)]}),
@@ -315,10 +336,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             ns,
             "crawl4ai-egress",
             "fetch",
-            json!({"matchLabels": {
-                "app.kubernetes.io/name": "crawl4ai",
-                "app.kubernetes.io/component": "fetch"
-            }}),
+            json!({"matchLabels": name_component("crawl4ai", "fetch")}),
             vec!["Egress"],
             None,
             Some(vec![
@@ -345,17 +363,11 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             ns,
             "crawl4ai-ingress",
             "fetch",
-            json!({"matchLabels": {
-                "app.kubernetes.io/name": "crawl4ai",
-                "app.kubernetes.io/component": "fetch"
-            }}),
+            json!({"matchLabels": name_component("crawl4ai", "fetch")}),
             vec!["Ingress"],
             Some(vec![json!({
                 "from": [
-                    pod_selector(json!({
-                        "app.kubernetes.io/name": "cogneva",
-                        "app.kubernetes.io/component": "gateway"
-                    })),
+                    pod_selector(name_component(WORKLOAD_NAME, COMPONENT_GATEWAY)),
                     pod_selector(component("evolution")),
                     pod_selector(json!({"app": "eval-table"})),
                 ],
