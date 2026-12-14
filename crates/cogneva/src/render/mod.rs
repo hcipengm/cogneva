@@ -66,6 +66,7 @@ pub mod meilisearch;
 pub mod network_policies;
 pub mod patroni;
 pub mod profile_shapes;
+pub mod pvcs;
 pub mod rbac;
 pub mod redis;
 pub mod seaweedfs;
@@ -638,6 +639,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(batch::render(inputs));
     out.extend(services::render(inputs));
     out.extend(network_policies::render(inputs));
+    out.extend(pvcs::render(inputs));
     out.push(limitrange::render(inputs, &out)?);
     Ok(out)
 }
