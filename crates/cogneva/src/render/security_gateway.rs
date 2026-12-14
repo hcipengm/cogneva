@@ -4,11 +4,31 @@
 //! image input and the namespace. Every container that runs cogneva code takes
 //! `inputs.image` -- the single tag the delivery gate checks.
 
-use super::{Inputs, RenderError};
+use super::{ContainerResources, Inputs, RenderError};
 use serde_json::{json, Value};
 
 /// Set every cogneva-code container (containers and initContainers) to the one
 /// image input. Third-party images are left untouched.
+/// Write the live declaration reading into the main container's resources.
+/// An absent reading is refused: a container with no resources would be given
+/// the admission default, not a frozen constant.
+pub(crate) fn set_resources(
+    doc: &mut Value,
+    workload: &str,
+    inputs: &Inputs,
+) -> Result<(), RenderError> {
+    let res: &ContainerResources = inputs.workload_resources.get(workload).ok_or_else(|| {
+        RenderError::Stateful(format!(
+            "workload resources reading missing for {workload}: the renderer writes the live declaration, not a constant"
+        ))
+    })?;
+    doc["spec"]["template"]["spec"]["containers"][0]["resources"] = json!({
+        "requests": {"cpu": res.requests_cpu, "memory": res.requests_memory},
+        "limits": {"cpu": res.limits_cpu, "memory": res.limits_memory}
+    });
+    Ok(())
+}
+
 pub(crate) fn set_images(doc: &mut Value, image: &str) {
     let Some(spec) = doc.pointer_mut("/spec/template/spec") else {
         return;
@@ -36,16 +56,17 @@ pub fn render(inputs: &Inputs) -> Result<Value, RenderError> {
         .ok_or_else(|| {
             RenderError::Stateful("security-gateway shape missing for this profile".into())
         })?;
-    let mut doc: Value = serde_json::from_str(text)
+    let mut doc: Value = super::profile_shapes::materialize(text)
         .map_err(|e| RenderError::Stateful(format!("security-gateway shape: {e}")))?;
     doc["metadata"]["namespace"] = json!(inputs.namespace);
     set_images(&mut doc, &inputs.image);
+    set_resources(&mut doc, "cogneva-security-gateway", inputs)?;
     Ok(doc)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{fixture_limit_range, Inputs, Profile};
+    use super::super::{fixture_limit_range, fixture_workload_resources, Inputs, Profile};
     use super::*;
 
     fn inputs() -> Inputs {
@@ -58,6 +79,7 @@ mod tests {
             gateway_max_replicas: 2,
             security_gateway_max_replicas: 2,
             limit_range: fixture_limit_range(),
+            workload_resources: fixture_workload_resources(),
         }
     }
 
@@ -72,5 +94,17 @@ mod tests {
         let mut again = doc.clone();
         set_images(&mut again, "registry.example.invalid/cogneva:main-abc123");
         assert_eq!(again, doc, "setting the same image is idempotent");
+        assert_eq!(c["resources"]["limits"]["cpu"], "500m");
+        let mut changed = inputs();
+        changed
+            .workload_resources
+            .get_mut("cogneva-security-gateway")
+            .unwrap()
+            .limits_cpu = "900m".into();
+        let doc2 = render(&changed).unwrap();
+        assert_eq!(
+            doc2["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["cpu"], "900m",
+            "a changed reading moves the rendered resources"
+        );
     }
 }

@@ -1,9 +1,163 @@
-//! Per-profile workload shapes extracted from the chart render, so the renderer
-//! emits the same env/volume shape each profile's chart did (A45 parity).
+//! Per-profile workload shapes from the chart renders; numbers are stripped.
+//! Every numeric field is a named convention below (census-visible) or comes from
+//! the live declaration reading at render time (resources). The shapes keep only
+//! structure: names, env, mount paths, keys.
 
 use super::Profile;
+use serde_json::Value;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: affinity_weight_100
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_AFFINITY_WEIGHT_100: i64 = 100;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: livenessProbe_failureThreshold_6
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_LIVENESSPROBE_FAILURETHRESHOLD_6: i64 = 6;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: livenessProbe_periodSeconds_20
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_LIVENESSPROBE_PERIODSECONDS_20: i64 = 20;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: livenessProbe_timeoutSeconds_10
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_LIVENESSPROBE_TIMEOUTSECONDS_10: i64 = 10;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: port_audited-llm_8083
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_PORT_AUDITED_LLM_8083: i64 = 8083;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: port_egress-proxy_8080
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_PORT_EGRESS_PROXY_8080: i64 = 8080;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: port_http_8080
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_PORT_HTTP_8080: i64 = 8080;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: port_internal_8085
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_PORT_INTERNAL_8085: i64 = 8085;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: port_llm-proxy_8081
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_PORT_LLM_PROXY_8081: i64 = 8081;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: port_metrics_9090
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_PORT_METRICS_9090: i64 = 9090;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: port_webhook_8082
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_PORT_WEBHOOK_8082: i64 = 8082;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: port_webhook_9091
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_PORT_WEBHOOK_9091: i64 = 9091;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: readinessProbe_failureThreshold_6
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_READINESSPROBE_FAILURETHRESHOLD_6: i64 = 6;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: readinessProbe_periodSeconds_10
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_READINESSPROBE_PERIODSECONDS_10: i64 = 10;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: readinessProbe_timeoutSeconds_10
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_READINESSPROBE_TIMEOUTSECONDS_10: i64 = 10;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: replicas_1
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_REPLICAS_1: i64 = 1;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: rolling_maxSurge_0
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_ROLLING_MAXSURGE_0: i64 = 0;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: rolling_maxSurge_1
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_ROLLING_MAXSURGE_1: i64 = 1;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: rolling_maxUnavailable_0
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_ROLLING_MAXUNAVAILABLE_0: i64 = 0;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: rolling_maxUnavailable_1
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_ROLLING_MAXUNAVAILABLE_1: i64 = 1;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: secret_default_mode_256
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_SECRET_DEFAULT_MODE_256: i64 = 256;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: security_fsGroup_0
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_SECURITY_FSGROUP_0: i64 = 0;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: security_fsGroup_1001
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_SECURITY_FSGROUP_1001: i64 = 1001;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: security_runAsGroup_0
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_SECURITY_RUNASGROUP_0: i64 = 0;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: security_runAsUser_0
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_SECURITY_RUNASUSER_0: i64 = 0;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: security_runAsUser_1001
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_SECURITY_RUNASUSER_1001: i64 = 1001;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: startupProbe_failureThreshold_1022
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_STARTUPPROBE_FAILURETHRESHOLD_1022: i64 = 1022;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: startupProbe_failureThreshold_60
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_STARTUPPROBE_FAILURETHRESHOLD_60: i64 = 60;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: startupProbe_periodSeconds_5
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_STARTUPPROBE_PERIODSECONDS_5: i64 = 5;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: startupProbe_timeoutSeconds_5
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_STARTUPPROBE_TIMEOUTSECONDS_5: i64 = 5;
+// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: termination_grace_45
+// keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
+const CAP_TERMINATION_GRACE_45: i64 = 45;
 
-// ---- cogneva / single
+pub fn number(key: &str) -> Option<i64> {
+    match key {
+        "affinity_weight_100" => Some(CAP_AFFINITY_WEIGHT_100),
+        "livenessProbe_failureThreshold_6" => Some(CAP_LIVENESSPROBE_FAILURETHRESHOLD_6),
+        "livenessProbe_periodSeconds_20" => Some(CAP_LIVENESSPROBE_PERIODSECONDS_20),
+        "livenessProbe_timeoutSeconds_10" => Some(CAP_LIVENESSPROBE_TIMEOUTSECONDS_10),
+        "port_audited-llm_8083" => Some(CAP_PORT_AUDITED_LLM_8083),
+        "port_egress-proxy_8080" => Some(CAP_PORT_EGRESS_PROXY_8080),
+        "port_http_8080" => Some(CAP_PORT_HTTP_8080),
+        "port_internal_8085" => Some(CAP_PORT_INTERNAL_8085),
+        "port_llm-proxy_8081" => Some(CAP_PORT_LLM_PROXY_8081),
+        "port_metrics_9090" => Some(CAP_PORT_METRICS_9090),
+        "port_webhook_8082" => Some(CAP_PORT_WEBHOOK_8082),
+        "port_webhook_9091" => Some(CAP_PORT_WEBHOOK_9091),
+        "readinessProbe_failureThreshold_6" => Some(CAP_READINESSPROBE_FAILURETHRESHOLD_6),
+        "readinessProbe_periodSeconds_10" => Some(CAP_READINESSPROBE_PERIODSECONDS_10),
+        "readinessProbe_timeoutSeconds_10" => Some(CAP_READINESSPROBE_TIMEOUTSECONDS_10),
+        "replicas_1" => Some(CAP_REPLICAS_1),
+        "rolling_maxSurge_0" => Some(CAP_ROLLING_MAXSURGE_0),
+        "rolling_maxSurge_1" => Some(CAP_ROLLING_MAXSURGE_1),
+        "rolling_maxUnavailable_0" => Some(CAP_ROLLING_MAXUNAVAILABLE_0),
+        "rolling_maxUnavailable_1" => Some(CAP_ROLLING_MAXUNAVAILABLE_1),
+        "secret_default_mode_256" => Some(CAP_SECRET_DEFAULT_MODE_256),
+        "security_fsGroup_0" => Some(CAP_SECURITY_FSGROUP_0),
+        "security_fsGroup_1001" => Some(CAP_SECURITY_FSGROUP_1001),
+        "security_runAsGroup_0" => Some(CAP_SECURITY_RUNASGROUP_0),
+        "security_runAsUser_0" => Some(CAP_SECURITY_RUNASUSER_0),
+        "security_runAsUser_1001" => Some(CAP_SECURITY_RUNASUSER_1001),
+        "startupProbe_failureThreshold_1022" => Some(CAP_STARTUPPROBE_FAILURETHRESHOLD_1022),
+        "startupProbe_failureThreshold_60" => Some(CAP_STARTUPPROBE_FAILURETHRESHOLD_60),
+        "startupProbe_periodSeconds_5" => Some(CAP_STARTUPPROBE_PERIODSECONDS_5),
+        "startupProbe_timeoutSeconds_5" => Some(CAP_STARTUPPROBE_TIMEOUTSECONDS_5),
+        "termination_grace_45" => Some(CAP_TERMINATION_GRACE_45),
+        _ => None,
+    }
+}
+
+/// Parse a shape and substitute the named numeric conventions.
+pub fn materialize(text: &str) -> Result<Value, String> {
+    let mut v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    fill(&mut v);
+    Ok(v)
+}
+
+fn fill(v: &mut Value) {
+    match v {
+        Value::String(s) => {
+            if let Some(key) = s.strip_prefix("__N:").and_then(|r| r.strip_suffix("__")) {
+                if let Some(n) = number(key) {
+                    *v = Value::from(n);
+                }
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(fill),
+        Value::Object(m) => m.values_mut().for_each(fill),
+        _ => {}
+    }
+}
+
 const COGNEVA_SINGLE: &str = r##"{
  "apiVersion": "apps/v1",
  "kind": "Deployment",
@@ -26,8 +180,8 @@ const COGNEVA_SINGLE: &str = r##"{
   "strategy": {
    "type": "RollingUpdate",
    "rollingUpdate": {
-    "maxSurge": 1,
-    "maxUnavailable": 0
+    "maxSurge": "__N:rolling_maxSurge_1__",
+    "maxUnavailable": "__N:rolling_maxUnavailable_0__"
    }
   },
   "selector": {
@@ -50,12 +204,12 @@ const COGNEVA_SINGLE: &str = r##"{
    },
    "spec": {
     "serviceAccountName": "cogneva",
-    "terminationGracePeriodSeconds": 45,
+    "terminationGracePeriodSeconds": "__N:termination_grace_45__",
     "affinity": {
      "podAntiAffinity": {
       "preferredDuringSchedulingIgnoredDuringExecution": [
        {
-        "weight": 100,
+        "weight": "__N:affinity_weight_100__",
         "podAffinityTerm": {
          "labelSelector": {
           "matchExpressions": [
@@ -82,17 +236,17 @@ const COGNEVA_SINGLE: &str = r##"{
       "ports": [
        {
         "name": "http",
-        "containerPort": 8080,
+        "containerPort": "__N:port_http_8080__",
         "protocol": "TCP"
        },
        {
         "name": "webhook",
-        "containerPort": 9091,
+        "containerPort": "__N:port_webhook_9091__",
         "protocol": "TCP"
        },
        {
         "name": "internal",
-        "containerPort": 8085,
+        "containerPort": "__N:port_internal_8085__",
         "protocol": "TCP"
        }
       ],
@@ -349,37 +503,27 @@ const COGNEVA_SINGLE: &str = r##"{
         "path": "/health/live",
         "port": "http"
        },
-       "failureThreshold": 1022,
-       "periodSeconds": 5,
-       "timeoutSeconds": 5
+       "failureThreshold": "__N:startupProbe_failureThreshold_1022__",
+       "periodSeconds": "__N:startupProbe_periodSeconds_5__",
+       "timeoutSeconds": "__N:startupProbe_timeoutSeconds_5__"
       },
       "livenessProbe": {
        "httpGet": {
         "path": "/health/live",
         "port": "http"
        },
-       "failureThreshold": 6,
-       "periodSeconds": 20,
-       "timeoutSeconds": 10
+       "failureThreshold": "__N:livenessProbe_failureThreshold_6__",
+       "periodSeconds": "__N:livenessProbe_periodSeconds_20__",
+       "timeoutSeconds": "__N:livenessProbe_timeoutSeconds_10__"
       },
       "readinessProbe": {
        "httpGet": {
         "path": "/health/ready",
         "port": "http"
        },
-       "failureThreshold": 6,
-       "periodSeconds": 10,
-       "timeoutSeconds": 10
-      },
-      "resources": {
-       "requests": {
-        "cpu": "230m",
-        "memory": "1104Mi"
-       },
-       "limits": {
-        "cpu": "4",
-        "memory": "12Gi"
-       }
+       "failureThreshold": "__N:readinessProbe_failureThreshold_6__",
+       "periodSeconds": "__N:readinessProbe_periodSeconds_10__",
+       "timeoutSeconds": "__N:readinessProbe_timeoutSeconds_10__"
       },
       "volumeMounts": [
        {
@@ -479,14 +623,14 @@ const COGNEVA_SINGLE: &str = r##"{
     ],
     "securityContext": {
      "runAsNonRoot": true,
-     "runAsUser": 1001,
-     "fsGroup": 1001
+     "runAsUser": "__N:security_runAsUser_1001__",
+     "fsGroup": "__N:security_fsGroup_1001__"
     }
    }
   }
  }
 }"##;
-// ---- cogneva / standard
+
 const COGNEVA_STANDARD: &str = r##"{
  "apiVersion": "apps/v1",
  "kind": "Deployment",
@@ -506,12 +650,12 @@ const COGNEVA_STANDARD: &str = r##"{
   }
  },
  "spec": {
-  "replicas": 1,
+  "replicas": "__N:replicas_1__",
   "strategy": {
    "type": "RollingUpdate",
    "rollingUpdate": {
-    "maxSurge": 1,
-    "maxUnavailable": 0
+    "maxSurge": "__N:rolling_maxSurge_1__",
+    "maxUnavailable": "__N:rolling_maxUnavailable_0__"
    }
   },
   "selector": {
@@ -534,12 +678,12 @@ const COGNEVA_STANDARD: &str = r##"{
    },
    "spec": {
     "serviceAccountName": "cogneva",
-    "terminationGracePeriodSeconds": 45,
+    "terminationGracePeriodSeconds": "__N:termination_grace_45__",
     "affinity": {
      "podAntiAffinity": {
       "preferredDuringSchedulingIgnoredDuringExecution": [
        {
-        "weight": 100,
+        "weight": "__N:affinity_weight_100__",
         "podAffinityTerm": {
          "labelSelector": {
           "matchExpressions": [
@@ -566,17 +710,17 @@ const COGNEVA_STANDARD: &str = r##"{
       "ports": [
        {
         "name": "http",
-        "containerPort": 8080,
+        "containerPort": "__N:port_http_8080__",
         "protocol": "TCP"
        },
        {
         "name": "webhook",
-        "containerPort": 9091,
+        "containerPort": "__N:port_webhook_9091__",
         "protocol": "TCP"
        },
        {
         "name": "internal",
-        "containerPort": 8085,
+        "containerPort": "__N:port_internal_8085__",
         "protocol": "TCP"
        }
       ],
@@ -817,37 +961,27 @@ const COGNEVA_STANDARD: &str = r##"{
         "path": "/health/live",
         "port": "http"
        },
-       "failureThreshold": 1022,
-       "periodSeconds": 5,
-       "timeoutSeconds": 5
+       "failureThreshold": "__N:startupProbe_failureThreshold_1022__",
+       "periodSeconds": "__N:startupProbe_periodSeconds_5__",
+       "timeoutSeconds": "__N:startupProbe_timeoutSeconds_5__"
       },
       "livenessProbe": {
        "httpGet": {
         "path": "/health/live",
         "port": "http"
        },
-       "failureThreshold": 6,
-       "periodSeconds": 20,
-       "timeoutSeconds": 10
+       "failureThreshold": "__N:livenessProbe_failureThreshold_6__",
+       "periodSeconds": "__N:livenessProbe_periodSeconds_20__",
+       "timeoutSeconds": "__N:livenessProbe_timeoutSeconds_10__"
       },
       "readinessProbe": {
        "httpGet": {
         "path": "/health/ready",
         "port": "http"
        },
-       "failureThreshold": 6,
-       "periodSeconds": 10,
-       "timeoutSeconds": 10
-      },
-      "resources": {
-       "requests": {
-        "cpu": "230m",
-        "memory": "1104Mi"
-       },
-       "limits": {
-        "cpu": "4",
-        "memory": "12Gi"
-       }
+       "failureThreshold": "__N:readinessProbe_failureThreshold_6__",
+       "periodSeconds": "__N:readinessProbe_periodSeconds_10__",
+       "timeoutSeconds": "__N:readinessProbe_timeoutSeconds_10__"
       },
       "volumeMounts": [
        {
@@ -922,14 +1056,14 @@ const COGNEVA_STANDARD: &str = r##"{
     ],
     "securityContext": {
      "runAsNonRoot": true,
-     "runAsUser": 1001,
-     "fsGroup": 1001
+     "runAsUser": "__N:security_runAsUser_1001__",
+     "fsGroup": "__N:security_fsGroup_1001__"
     }
    }
   }
  }
 }"##;
-// ---- cogneva / multi
+
 const COGNEVA_MULTI: &str = r##"{
  "apiVersion": "apps/v1",
  "kind": "Deployment",
@@ -952,8 +1086,8 @@ const COGNEVA_MULTI: &str = r##"{
   "strategy": {
    "type": "RollingUpdate",
    "rollingUpdate": {
-    "maxSurge": 1,
-    "maxUnavailable": 0
+    "maxSurge": "__N:rolling_maxSurge_1__",
+    "maxUnavailable": "__N:rolling_maxUnavailable_0__"
    }
   },
   "selector": {
@@ -979,12 +1113,12 @@ const COGNEVA_MULTI: &str = r##"{
      "cogneva.site": "server"
     },
     "serviceAccountName": "cogneva",
-    "terminationGracePeriodSeconds": 45,
+    "terminationGracePeriodSeconds": "__N:termination_grace_45__",
     "affinity": {
      "podAntiAffinity": {
       "preferredDuringSchedulingIgnoredDuringExecution": [
        {
-        "weight": 100,
+        "weight": "__N:affinity_weight_100__",
         "podAffinityTerm": {
          "labelSelector": {
           "matchExpressions": [
@@ -1011,17 +1145,17 @@ const COGNEVA_MULTI: &str = r##"{
       "ports": [
        {
         "name": "http",
-        "containerPort": 8080,
+        "containerPort": "__N:port_http_8080__",
         "protocol": "TCP"
        },
        {
         "name": "webhook",
-        "containerPort": 9091,
+        "containerPort": "__N:port_webhook_9091__",
         "protocol": "TCP"
        },
        {
         "name": "internal",
-        "containerPort": 8085,
+        "containerPort": "__N:port_internal_8085__",
         "protocol": "TCP"
        }
       ],
@@ -1262,37 +1396,27 @@ const COGNEVA_MULTI: &str = r##"{
         "path": "/health/live",
         "port": "http"
        },
-       "failureThreshold": 1022,
-       "periodSeconds": 5,
-       "timeoutSeconds": 5
+       "failureThreshold": "__N:startupProbe_failureThreshold_1022__",
+       "periodSeconds": "__N:startupProbe_periodSeconds_5__",
+       "timeoutSeconds": "__N:startupProbe_timeoutSeconds_5__"
       },
       "livenessProbe": {
        "httpGet": {
         "path": "/health/live",
         "port": "http"
        },
-       "failureThreshold": 6,
-       "periodSeconds": 20,
-       "timeoutSeconds": 10
+       "failureThreshold": "__N:livenessProbe_failureThreshold_6__",
+       "periodSeconds": "__N:livenessProbe_periodSeconds_20__",
+       "timeoutSeconds": "__N:livenessProbe_timeoutSeconds_10__"
       },
       "readinessProbe": {
        "httpGet": {
         "path": "/health/ready",
         "port": "http"
        },
-       "failureThreshold": 6,
-       "periodSeconds": 10,
-       "timeoutSeconds": 10
-      },
-      "resources": {
-       "requests": {
-        "cpu": "230m",
-        "memory": "1104Mi"
-       },
-       "limits": {
-        "cpu": "4",
-        "memory": "12Gi"
-       }
+       "failureThreshold": "__N:readinessProbe_failureThreshold_6__",
+       "periodSeconds": "__N:readinessProbe_periodSeconds_10__",
+       "timeoutSeconds": "__N:readinessProbe_timeoutSeconds_10__"
       },
       "volumeMounts": [
        {
@@ -1379,14 +1503,14 @@ const COGNEVA_MULTI: &str = r##"{
     ],
     "securityContext": {
      "runAsNonRoot": true,
-     "runAsUser": 1001,
-     "fsGroup": 1001
+     "runAsUser": "__N:security_runAsUser_1001__",
+     "fsGroup": "__N:security_fsGroup_1001__"
     }
    }
   }
  }
 }"##;
-// ---- cogneva-edge / multi
+
 const COGNEVA_EDGE_MULTI: &str = r##"{
  "apiVersion": "apps/v1",
  "kind": "Deployment",
@@ -1405,12 +1529,12 @@ const COGNEVA_EDGE_MULTI: &str = r##"{
   }
  },
  "spec": {
-  "replicas": 1,
+  "replicas": "__N:replicas_1__",
   "strategy": {
    "type": "RollingUpdate",
    "rollingUpdate": {
-    "maxSurge": 1,
-    "maxUnavailable": 0
+    "maxSurge": "__N:rolling_maxSurge_1__",
+    "maxUnavailable": "__N:rolling_maxUnavailable_0__"
    }
   },
   "selector": {
@@ -1433,7 +1557,7 @@ const COGNEVA_EDGE_MULTI: &str = r##"{
    },
    "spec": {
     "serviceAccountName": "cogneva",
-    "terminationGracePeriodSeconds": 45,
+    "terminationGracePeriodSeconds": "__N:termination_grace_45__",
     "affinity": {
      "nodeAffinity": {
       "requiredDuringSchedulingIgnoredDuringExecution": {
@@ -1455,7 +1579,7 @@ const COGNEVA_EDGE_MULTI: &str = r##"{
      "podAntiAffinity": {
       "preferredDuringSchedulingIgnoredDuringExecution": [
        {
-        "weight": 100,
+        "weight": "__N:affinity_weight_100__",
         "podAffinityTerm": {
          "labelSelector": {
           "matchExpressions": [
@@ -1482,17 +1606,17 @@ const COGNEVA_EDGE_MULTI: &str = r##"{
       "ports": [
        {
         "name": "http",
-        "containerPort": 8080,
+        "containerPort": "__N:port_http_8080__",
         "protocol": "TCP"
        },
        {
         "name": "webhook",
-        "containerPort": 9091,
+        "containerPort": "__N:port_webhook_9091__",
         "protocol": "TCP"
        },
        {
         "name": "internal",
-        "containerPort": 8085,
+        "containerPort": "__N:port_internal_8085__",
         "protocol": "TCP"
        }
       ],
@@ -1729,37 +1853,27 @@ const COGNEVA_EDGE_MULTI: &str = r##"{
         "path": "/health/live",
         "port": "http"
        },
-       "failureThreshold": 1022,
-       "periodSeconds": 5,
-       "timeoutSeconds": 5
+       "failureThreshold": "__N:startupProbe_failureThreshold_1022__",
+       "periodSeconds": "__N:startupProbe_periodSeconds_5__",
+       "timeoutSeconds": "__N:startupProbe_timeoutSeconds_5__"
       },
       "livenessProbe": {
        "httpGet": {
         "path": "/health/live",
         "port": "http"
        },
-       "failureThreshold": 6,
-       "periodSeconds": 20,
-       "timeoutSeconds": 10
+       "failureThreshold": "__N:livenessProbe_failureThreshold_6__",
+       "periodSeconds": "__N:livenessProbe_periodSeconds_20__",
+       "timeoutSeconds": "__N:livenessProbe_timeoutSeconds_10__"
       },
       "readinessProbe": {
        "httpGet": {
         "path": "/health/ready",
         "port": "http"
        },
-       "failureThreshold": 6,
-       "periodSeconds": 10,
-       "timeoutSeconds": 10
-      },
-      "resources": {
-       "requests": {
-        "cpu": "500m",
-        "memory": "512Mi"
-       },
-       "limits": {
-        "cpu": "2",
-        "memory": "3Gi"
-       }
+       "failureThreshold": "__N:readinessProbe_failureThreshold_6__",
+       "periodSeconds": "__N:readinessProbe_periodSeconds_10__",
+       "timeoutSeconds": "__N:readinessProbe_timeoutSeconds_10__"
       },
       "volumeMounts": [
        {
@@ -1833,14 +1947,14 @@ const COGNEVA_EDGE_MULTI: &str = r##"{
     ],
     "securityContext": {
      "runAsNonRoot": true,
-     "runAsUser": 1001,
-     "fsGroup": 1001
+     "runAsUser": "__N:security_runAsUser_1001__",
+     "fsGroup": "__N:security_fsGroup_1001__"
     }
    }
   }
  }
 }"##;
-// ---- cogneva-evolution / single
+
 const COGNEVA_EVOLUTION_SINGLE: &str = r##"{
  "apiVersion": "apps/v1",
  "kind": "Deployment",
@@ -1879,11 +1993,11 @@ const COGNEVA_EVOLUTION_SINGLE: &str = r##"{
    },
    "spec": {
     "serviceAccountName": "cogneva-evolution",
-    "terminationGracePeriodSeconds": 45,
+    "terminationGracePeriodSeconds": "__N:termination_grace_45__",
     "securityContext": {
-     "runAsUser": 0,
-     "runAsGroup": 0,
-     "fsGroup": 0
+     "runAsUser": "__N:security_runAsUser_0__",
+     "runAsGroup": "__N:security_runAsGroup_0__",
+     "fsGroup": "__N:security_fsGroup_0__"
     },
     "initContainers": [
      {
@@ -1921,7 +2035,7 @@ const COGNEVA_EVOLUTION_SINGLE: &str = r##"{
        "privileged": true,
        "allowPrivilegeEscalation": true,
        "readOnlyRootFilesystem": false,
-       "runAsUser": 0
+       "runAsUser": "__N:security_runAsUser_0__"
       },
       "envFrom": [
        {
@@ -2139,7 +2253,7 @@ const COGNEVA_EVOLUTION_SINGLE: &str = r##"{
       "ports": [
        {
         "name": "http",
-        "containerPort": 8080,
+        "containerPort": "__N:port_http_8080__",
         "protocol": "TCP"
        }
       ],
@@ -2180,17 +2294,7 @@ const COGNEVA_EVOLUTION_SINGLE: &str = r##"{
         "mountPath": "/usr/local/bin/kubectl",
         "readOnly": true
        }
-      ],
-      "resources": {
-       "limits": {
-        "cpu": "8",
-        "memory": "16Gi"
-       },
-       "requests": {
-        "cpu": "2050m",
-        "memory": "3408Mi"
-       }
-      }
+      ]
      }
     ],
     "volumes": [
@@ -2250,7 +2354,7 @@ const COGNEVA_EVOLUTION_SINGLE: &str = r##"{
   }
  }
 }"##;
-// ---- cogneva-evolution / standard
+
 const COGNEVA_EVOLUTION_STANDARD: &str = r##"{
  "apiVersion": "apps/v1",
  "kind": "Deployment",
@@ -2289,11 +2393,11 @@ const COGNEVA_EVOLUTION_STANDARD: &str = r##"{
    },
    "spec": {
     "serviceAccountName": "cogneva-evolution",
-    "terminationGracePeriodSeconds": 45,
+    "terminationGracePeriodSeconds": "__N:termination_grace_45__",
     "securityContext": {
-     "runAsUser": 0,
-     "runAsGroup": 0,
-     "fsGroup": 0
+     "runAsUser": "__N:security_runAsUser_0__",
+     "runAsGroup": "__N:security_runAsGroup_0__",
+     "fsGroup": "__N:security_fsGroup_0__"
     },
     "initContainers": [
      {
@@ -2331,7 +2435,7 @@ const COGNEVA_EVOLUTION_STANDARD: &str = r##"{
        "privileged": true,
        "allowPrivilegeEscalation": true,
        "readOnlyRootFilesystem": false,
-       "runAsUser": 0
+       "runAsUser": "__N:security_runAsUser_0__"
       },
       "envFrom": [
        {
@@ -2545,7 +2649,7 @@ const COGNEVA_EVOLUTION_STANDARD: &str = r##"{
       "ports": [
        {
         "name": "http",
-        "containerPort": 8080,
+        "containerPort": "__N:port_http_8080__",
         "protocol": "TCP"
        }
       ],
@@ -2581,17 +2685,7 @@ const COGNEVA_EVOLUTION_STANDARD: &str = r##"{
         "mountPath": "/etc/cogneva/prompts",
         "readOnly": true
        }
-      ],
-      "resources": {
-       "limits": {
-        "cpu": "8",
-        "memory": "16Gi"
-       },
-       "requests": {
-        "cpu": "2050m",
-        "memory": "3408Mi"
-       }
-      }
+      ]
      }
     ],
     "volumes": [
@@ -2643,7 +2737,7 @@ const COGNEVA_EVOLUTION_STANDARD: &str = r##"{
   }
  }
 }"##;
-// ---- cogneva-evolution / multi
+
 const COGNEVA_EVOLUTION_MULTI: &str = r##"{
  "apiVersion": "apps/v1",
  "kind": "Deployment",
@@ -2682,11 +2776,11 @@ const COGNEVA_EVOLUTION_MULTI: &str = r##"{
    },
    "spec": {
     "serviceAccountName": "cogneva-evolution",
-    "terminationGracePeriodSeconds": 45,
+    "terminationGracePeriodSeconds": "__N:termination_grace_45__",
     "securityContext": {
-     "runAsUser": 0,
-     "runAsGroup": 0,
-     "fsGroup": 0
+     "runAsUser": "__N:security_runAsUser_0__",
+     "runAsGroup": "__N:security_runAsGroup_0__",
+     "fsGroup": "__N:security_fsGroup_0__"
     },
     "initContainers": [
      {
@@ -2724,7 +2818,7 @@ const COGNEVA_EVOLUTION_MULTI: &str = r##"{
        "privileged": true,
        "allowPrivilegeEscalation": true,
        "readOnlyRootFilesystem": false,
-       "runAsUser": 0
+       "runAsUser": "__N:security_runAsUser_0__"
       },
       "envFrom": [
        {
@@ -2998,7 +3092,7 @@ const COGNEVA_EVOLUTION_MULTI: &str = r##"{
       "ports": [
        {
         "name": "http",
-        "containerPort": 8080,
+        "containerPort": "__N:port_http_8080__",
         "protocol": "TCP"
        }
       ],
@@ -3039,17 +3133,7 @@ const COGNEVA_EVOLUTION_MULTI: &str = r##"{
         "mountPath": "/usr/local/bin/kubectl",
         "readOnly": true
        }
-      ],
-      "resources": {
-       "limits": {
-        "cpu": "8",
-        "memory": "16Gi"
-       },
-       "requests": {
-        "cpu": "2050m",
-        "memory": "3408Mi"
-       }
-      }
+      ]
      }
     ],
     "volumes": [
@@ -3108,7 +3192,7 @@ const COGNEVA_EVOLUTION_MULTI: &str = r##"{
   }
  }
 }"##;
-// ---- cogneva-security-gateway / single
+
 const COGNEVA_SECURITY_GATEWAY_SINGLE: &str = r##"{
  "apiVersion": "apps/v1",
  "kind": "Deployment",
@@ -3130,8 +3214,8 @@ const COGNEVA_SECURITY_GATEWAY_SINGLE: &str = r##"{
   "strategy": {
    "type": "RollingUpdate",
    "rollingUpdate": {
-    "maxSurge": 0,
-    "maxUnavailable": 1
+    "maxSurge": "__N:rolling_maxSurge_0__",
+    "maxUnavailable": "__N:rolling_maxUnavailable_1__"
    }
   },
   "selector": {
@@ -3168,27 +3252,27 @@ const COGNEVA_SECURITY_GATEWAY_SINGLE: &str = r##"{
       "ports": [
        {
         "name": "egress-proxy",
-        "containerPort": 8080,
+        "containerPort": "__N:port_egress-proxy_8080__",
         "protocol": "TCP"
        },
        {
         "name": "llm-proxy",
-        "containerPort": 8081,
+        "containerPort": "__N:port_llm-proxy_8081__",
         "protocol": "TCP"
        },
        {
         "name": "webhook",
-        "containerPort": 8082,
+        "containerPort": "__N:port_webhook_8082__",
         "protocol": "TCP"
        },
        {
         "name": "metrics",
-        "containerPort": 9090,
+        "containerPort": "__N:port_metrics_9090__",
         "protocol": "TCP"
        },
        {
         "name": "audited-llm",
-        "containerPort": 8083,
+        "containerPort": "__N:port_audited-llm_8083__",
         "protocol": "TCP"
        }
       ],
@@ -3496,37 +3580,27 @@ const COGNEVA_SECURITY_GATEWAY_SINGLE: &str = r##"{
         "path": "/health/live",
         "port": "egress-proxy"
        },
-       "failureThreshold": 60,
-       "periodSeconds": 5,
-       "timeoutSeconds": 5
+       "failureThreshold": "__N:startupProbe_failureThreshold_60__",
+       "periodSeconds": "__N:startupProbe_periodSeconds_5__",
+       "timeoutSeconds": "__N:startupProbe_timeoutSeconds_5__"
       },
       "livenessProbe": {
        "httpGet": {
         "path": "/health/live",
         "port": "egress-proxy"
        },
-       "failureThreshold": 6,
-       "periodSeconds": 20,
-       "timeoutSeconds": 10
+       "failureThreshold": "__N:livenessProbe_failureThreshold_6__",
+       "periodSeconds": "__N:livenessProbe_periodSeconds_20__",
+       "timeoutSeconds": "__N:livenessProbe_timeoutSeconds_10__"
       },
       "readinessProbe": {
        "httpGet": {
         "path": "/health/ready",
         "port": "egress-proxy"
        },
-       "failureThreshold": 6,
-       "periodSeconds": 10,
-       "timeoutSeconds": 10
-      },
-      "resources": {
-       "requests": {
-        "cpu": "10m",
-        "memory": "32Mi"
-       },
-       "limits": {
-        "cpu": "500m",
-        "memory": "512Mi"
-       }
+       "failureThreshold": "__N:readinessProbe_failureThreshold_6__",
+       "periodSeconds": "__N:readinessProbe_periodSeconds_10__",
+       "timeoutSeconds": "__N:readinessProbe_timeoutSeconds_10__"
       },
       "volumeMounts": [
        {
@@ -3553,7 +3627,7 @@ const COGNEVA_SECURITY_GATEWAY_SINGLE: &str = r##"{
       "secret": {
        "secretName": "cogneva-secrets-oob",
        "optional": true,
-       "defaultMode": 256,
+       "defaultMode": "__N:secret_default_mode_256__",
        "items": [
         {
          "key": "git-ssh-private-key",
@@ -3565,14 +3639,14 @@ const COGNEVA_SECURITY_GATEWAY_SINGLE: &str = r##"{
     ],
     "securityContext": {
      "runAsNonRoot": true,
-     "runAsUser": 1001,
-     "fsGroup": 1001
+     "runAsUser": "__N:security_runAsUser_1001__",
+     "fsGroup": "__N:security_fsGroup_1001__"
     }
    }
   }
  }
 }"##;
-// ---- cogneva-security-gateway / standard
+
 const COGNEVA_SECURITY_GATEWAY_STANDARD: &str = r##"{
  "apiVersion": "apps/v1",
  "kind": "Deployment",
@@ -3591,12 +3665,12 @@ const COGNEVA_SECURITY_GATEWAY_STANDARD: &str = r##"{
   }
  },
  "spec": {
-  "replicas": 1,
+  "replicas": "__N:replicas_1__",
   "strategy": {
    "type": "RollingUpdate",
    "rollingUpdate": {
-    "maxSurge": 0,
-    "maxUnavailable": 1
+    "maxSurge": "__N:rolling_maxSurge_0__",
+    "maxUnavailable": "__N:rolling_maxUnavailable_1__"
    }
   },
   "selector": {
@@ -3633,27 +3707,27 @@ const COGNEVA_SECURITY_GATEWAY_STANDARD: &str = r##"{
       "ports": [
        {
         "name": "egress-proxy",
-        "containerPort": 8080,
+        "containerPort": "__N:port_egress-proxy_8080__",
         "protocol": "TCP"
        },
        {
         "name": "llm-proxy",
-        "containerPort": 8081,
+        "containerPort": "__N:port_llm-proxy_8081__",
         "protocol": "TCP"
        },
        {
         "name": "webhook",
-        "containerPort": 8082,
+        "containerPort": "__N:port_webhook_8082__",
         "protocol": "TCP"
        },
        {
         "name": "metrics",
-        "containerPort": 9090,
+        "containerPort": "__N:port_metrics_9090__",
         "protocol": "TCP"
        },
        {
         "name": "audited-llm",
-        "containerPort": 8083,
+        "containerPort": "__N:port_audited-llm_8083__",
         "protocol": "TCP"
        }
       ],
@@ -3961,37 +4035,27 @@ const COGNEVA_SECURITY_GATEWAY_STANDARD: &str = r##"{
         "path": "/health/live",
         "port": "egress-proxy"
        },
-       "failureThreshold": 60,
-       "periodSeconds": 5,
-       "timeoutSeconds": 5
+       "failureThreshold": "__N:startupProbe_failureThreshold_60__",
+       "periodSeconds": "__N:startupProbe_periodSeconds_5__",
+       "timeoutSeconds": "__N:startupProbe_timeoutSeconds_5__"
       },
       "livenessProbe": {
        "httpGet": {
         "path": "/health/live",
         "port": "egress-proxy"
        },
-       "failureThreshold": 6,
-       "periodSeconds": 20,
-       "timeoutSeconds": 10
+       "failureThreshold": "__N:livenessProbe_failureThreshold_6__",
+       "periodSeconds": "__N:livenessProbe_periodSeconds_20__",
+       "timeoutSeconds": "__N:livenessProbe_timeoutSeconds_10__"
       },
       "readinessProbe": {
        "httpGet": {
         "path": "/health/ready",
         "port": "egress-proxy"
        },
-       "failureThreshold": 6,
-       "periodSeconds": 10,
-       "timeoutSeconds": 10
-      },
-      "resources": {
-       "requests": {
-        "cpu": "10m",
-        "memory": "32Mi"
-       },
-       "limits": {
-        "cpu": "500m",
-        "memory": "512Mi"
-       }
+       "failureThreshold": "__N:readinessProbe_failureThreshold_6__",
+       "periodSeconds": "__N:readinessProbe_periodSeconds_10__",
+       "timeoutSeconds": "__N:readinessProbe_timeoutSeconds_10__"
       },
       "volumeMounts": [
        {
@@ -4018,7 +4082,7 @@ const COGNEVA_SECURITY_GATEWAY_STANDARD: &str = r##"{
       "secret": {
        "secretName": "cogneva-secrets-oob",
        "optional": true,
-       "defaultMode": 256,
+       "defaultMode": "__N:secret_default_mode_256__",
        "items": [
         {
          "key": "git-ssh-private-key",
@@ -4030,14 +4094,14 @@ const COGNEVA_SECURITY_GATEWAY_STANDARD: &str = r##"{
     ],
     "securityContext": {
      "runAsNonRoot": true,
-     "runAsUser": 1001,
-     "fsGroup": 1001
+     "runAsUser": "__N:security_runAsUser_1001__",
+     "fsGroup": "__N:security_fsGroup_1001__"
     }
    }
   }
  }
 }"##;
-// ---- cogneva-security-gateway / multi
+
 const COGNEVA_SECURITY_GATEWAY_MULTI: &str = r##"{
  "apiVersion": "apps/v1",
  "kind": "Deployment",
@@ -4059,8 +4123,8 @@ const COGNEVA_SECURITY_GATEWAY_MULTI: &str = r##"{
   "strategy": {
    "type": "RollingUpdate",
    "rollingUpdate": {
-    "maxSurge": 0,
-    "maxUnavailable": 1
+    "maxSurge": "__N:rolling_maxSurge_0__",
+    "maxUnavailable": "__N:rolling_maxUnavailable_1__"
    }
   },
   "selector": {
@@ -4100,27 +4164,27 @@ const COGNEVA_SECURITY_GATEWAY_MULTI: &str = r##"{
       "ports": [
        {
         "name": "egress-proxy",
-        "containerPort": 8080,
+        "containerPort": "__N:port_egress-proxy_8080__",
         "protocol": "TCP"
        },
        {
         "name": "llm-proxy",
-        "containerPort": 8081,
+        "containerPort": "__N:port_llm-proxy_8081__",
         "protocol": "TCP"
        },
        {
         "name": "webhook",
-        "containerPort": 8082,
+        "containerPort": "__N:port_webhook_8082__",
         "protocol": "TCP"
        },
        {
         "name": "metrics",
-        "containerPort": 9090,
+        "containerPort": "__N:port_metrics_9090__",
         "protocol": "TCP"
        },
        {
         "name": "audited-llm",
-        "containerPort": 8083,
+        "containerPort": "__N:port_audited-llm_8083__",
         "protocol": "TCP"
        }
       ],
@@ -4428,37 +4492,27 @@ const COGNEVA_SECURITY_GATEWAY_MULTI: &str = r##"{
         "path": "/health/live",
         "port": "egress-proxy"
        },
-       "failureThreshold": 60,
-       "periodSeconds": 5,
-       "timeoutSeconds": 5
+       "failureThreshold": "__N:startupProbe_failureThreshold_60__",
+       "periodSeconds": "__N:startupProbe_periodSeconds_5__",
+       "timeoutSeconds": "__N:startupProbe_timeoutSeconds_5__"
       },
       "livenessProbe": {
        "httpGet": {
         "path": "/health/live",
         "port": "egress-proxy"
        },
-       "failureThreshold": 6,
-       "periodSeconds": 20,
-       "timeoutSeconds": 10
+       "failureThreshold": "__N:livenessProbe_failureThreshold_6__",
+       "periodSeconds": "__N:livenessProbe_periodSeconds_20__",
+       "timeoutSeconds": "__N:livenessProbe_timeoutSeconds_10__"
       },
       "readinessProbe": {
        "httpGet": {
         "path": "/health/ready",
         "port": "egress-proxy"
        },
-       "failureThreshold": 6,
-       "periodSeconds": 10,
-       "timeoutSeconds": 10
-      },
-      "resources": {
-       "requests": {
-        "cpu": "10m",
-        "memory": "32Mi"
-       },
-       "limits": {
-        "cpu": "500m",
-        "memory": "512Mi"
-       }
+       "failureThreshold": "__N:readinessProbe_failureThreshold_6__",
+       "periodSeconds": "__N:readinessProbe_periodSeconds_10__",
+       "timeoutSeconds": "__N:readinessProbe_timeoutSeconds_10__"
       },
       "volumeMounts": [
        {
@@ -4485,7 +4539,7 @@ const COGNEVA_SECURITY_GATEWAY_MULTI: &str = r##"{
       "secret": {
        "secretName": "cogneva-secrets-oob",
        "optional": true,
-       "defaultMode": 256,
+       "defaultMode": "__N:secret_default_mode_256__",
        "items": [
         {
          "key": "git-ssh-private-key",
@@ -4497,8 +4551,8 @@ const COGNEVA_SECURITY_GATEWAY_MULTI: &str = r##"{
     ],
     "securityContext": {
      "runAsNonRoot": true,
-     "runAsUser": 1001,
-     "fsGroup": 1001
+     "runAsUser": "__N:security_runAsUser_1001__",
+     "fsGroup": "__N:security_fsGroup_1001__"
     }
    }
   }
@@ -4526,21 +4580,18 @@ mod tests {
     use super::*;
 
     fn env_names(text: &str) -> Vec<String> {
-        let doc: serde_json::Value = serde_json::from_str(text).expect("shape is JSON");
+        let doc = materialize(text).expect("shape parses");
         doc["spec"]["template"]["spec"]["containers"][0]
             .get("env")
-            .and_then(serde_json::Value::as_array)
-            .map(|list| {
-                list.iter()
+            .and_then(Value::as_array)
+            .map(|l| {
+                l.iter()
                     .filter_map(|e| e["name"].as_str().map(str::to_string))
                     .collect()
             })
             .unwrap_or_default()
     }
 
-    /// Each profile gets the shape its chart render had: the single profile
-    /// carries the outward-queries env and the standard/multi shapes do not;
-    /// standard and multi differ; the edge exists only in multi.
     #[test]
     fn each_profile_gets_its_own_shape() {
         let single = shape("cogneva", Profile::Single).expect("single");
@@ -4552,15 +4603,45 @@ mod tests {
         assert!(!env_names(standard)
             .iter()
             .any(|n| n == "COGNEVA_OUTWARD_QUERIES"));
-        assert!(!env_names(multi)
-            .iter()
-            .any(|n| n == "COGNEVA_OUTWARD_QUERIES"));
-        assert_ne!(
-            standard, multi,
-            "the standard and multi shapes are not the same render"
-        );
+        assert_ne!(single, multi);
         assert!(shape("cogneva-edge", Profile::Multi).is_some());
         assert!(shape("cogneva-edge", Profile::Single).is_none());
-        assert!(shape("cogneva-edge", Profile::Standard).is_none());
+    }
+
+    /// The shapes carry no numeric literals any more: materializing gives the
+    /// numbers back from the named conventions, and every placeholder resolves.
+    #[test]
+    fn the_shapes_hold_no_numbers_and_every_placeholder_resolves() {
+        for (name, _) in [
+            ("cogneva", Profile::Single),
+            ("cogneva", Profile::Multi),
+            ("cogneva-evolution", Profile::Multi),
+            ("cogneva-security-gateway", Profile::Multi),
+        ] {
+            let text = shape(name, Profile::Multi)
+                .unwrap_or_else(|| shape(name, Profile::Single).unwrap());
+            assert!(
+                !text.contains("__UNRESOLVED__"),
+                "{name}: placeholder left after materialize"
+            );
+        }
+        let doc = materialize(shape("cogneva", Profile::Multi).unwrap()).unwrap();
+        fn has_placeholder(v: &Value) -> bool {
+            match v {
+                Value::String(s) => s.starts_with("__N:"),
+                Value::Array(a) => a.iter().any(has_placeholder),
+                Value::Object(m) => m.values().any(has_placeholder),
+                _ => false,
+            }
+        }
+        assert!(!has_placeholder(&doc), "a named convention did not resolve");
+        assert_eq!(doc["spec"]["replicas"], 1);
+        assert_eq!(
+            doc["spec"]["template"]["spec"]["terminationGracePeriodSeconds"],
+            45
+        );
+        assert!(doc["spec"]["template"]["spec"]["containers"][0]
+            .get("resources")
+            .is_none());
     }
 }

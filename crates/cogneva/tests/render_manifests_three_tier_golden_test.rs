@@ -28,6 +28,10 @@ fn render(ready_servers: &str) -> std::process::Output {
         .env("COGNEVA_LARGEST_LIMIT_CPU_MILLI", "8000")
         .env("COGNEVA_LARGEST_LIMIT_MEMORY_BYTES", "17179869184")
         .env("COGNEVA_LARGEST_LIMIT_SOURCE", "live")
+        .env(
+            "COGNEVA_WORKLOAD_RESOURCES_JSON",
+            r#"{"cogneva":{"requests_cpu":"230m","requests_memory":"1104Mi","limits_cpu":"4","limits_memory":"12Gi"},"cogneva-edge":{"requests_cpu":"500m","requests_memory":"512Mi","limits_cpu":"2","limits_memory":"3Gi"},"cogneva-evolution":{"requests_cpu":"2050m","requests_memory":"3408Mi","limits_cpu":"8","limits_memory":"16Gi"},"cogneva-security-gateway":{"requests_cpu":"10m","requests_memory":"32Mi","limits_cpu":"500m","limits_memory":"512Mi"}}"#,
+        )
         .env("COGNEVA_LOG_LEVEL", "error")
         .env_remove("COGNEVA_LOKI_ENDPOINT")
         .env_remove("RUST_LOG")

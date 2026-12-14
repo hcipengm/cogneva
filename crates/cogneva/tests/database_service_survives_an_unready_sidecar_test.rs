@@ -69,6 +69,26 @@ fn multi_render() -> Vec<serde_json::Value> {
             largest_memory_bytes: None,
             largest_source: cogneva::render::LargestLimitSource::Unmeasured,
         },
+        workload_resources: {
+            let mut m = std::collections::BTreeMap::new();
+            for (name, rc, rm, lc, lm) in [
+                ("cogneva", "230m", "1104Mi", "4", "12Gi"),
+                ("cogneva-edge", "500m", "512Mi", "2", "3Gi"),
+                ("cogneva-evolution", "2050m", "3408Mi", "8", "16Gi"),
+                ("cogneva-security-gateway", "10m", "32Mi", "500m", "512Mi"),
+            ] {
+                m.insert(
+                    name.to_string(),
+                    cogneva::render::ContainerResources {
+                        requests_cpu: rc.into(),
+                        requests_memory: rm.into(),
+                        limits_cpu: lc.into(),
+                        limits_memory: lm.into(),
+                    },
+                );
+            }
+            m
+        },
     };
     cogneva::render::render(&inputs).expect("the multi profile renders")
 }

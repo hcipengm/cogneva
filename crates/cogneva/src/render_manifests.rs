@@ -21,7 +21,9 @@
 //! 对象让 apply 去做它没打算做的拓扑变更。
 
 use crate::render::export::{render_export, ExportFormat};
-use crate::render::{Inputs, LargestLimitSource, LimitRangeInputs, Profile, RenderError};
+use crate::render::{
+    ContainerResources, Inputs, LargestLimitSource, LimitRangeInputs, Profile, RenderError,
+};
 use std::io::Write;
 
 fn profile_from_env() -> Result<Profile, String> {
@@ -105,6 +107,40 @@ fn limit_range_from_env() -> Result<LimitRangeInputs, String> {
     })
 }
 
+fn workload_resources_from_env(
+) -> Result<std::collections::BTreeMap<String, ContainerResources>, String> {
+    let raw = std::env::var("COGNEVA_WORKLOAD_RESOURCES_JSON").map_err(|_| {
+        "COGNEVA_WORKLOAD_RESOURCES_JSON 缺席：每负载容器的 requests/limits 是活声明读数，渲染器不写死常量".to_string()
+    })?;
+    #[derive(serde::Deserialize)]
+    struct Rec {
+        #[serde(default)]
+        requests_cpu: String,
+        #[serde(default)]
+        requests_memory: String,
+        #[serde(default)]
+        limits_cpu: String,
+        #[serde(default)]
+        limits_memory: String,
+    }
+    let map: std::collections::BTreeMap<String, Rec> = serde_json::from_str(&raw)
+        .map_err(|e| format!("COGNEVA_WORKLOAD_RESOURCES_JSON 读不懂：{e}"))?;
+    Ok(map
+        .into_iter()
+        .map(|(k, r)| {
+            (
+                k,
+                ContainerResources {
+                    requests_cpu: r.requests_cpu,
+                    requests_memory: r.requests_memory,
+                    limits_cpu: r.limits_cpu,
+                    limits_memory: r.limits_memory,
+                },
+            )
+        })
+        .collect())
+}
+
 fn inputs_from_env() -> Result<Inputs, String> {
     let image = std::env::var("COGNEVA_IMAGE")
         .map_err(|_| "COGNEVA_IMAGE 缺席：交付的镜像引用是读数，不能由渲染器猜".to_string())?;
@@ -121,6 +157,7 @@ fn inputs_from_env() -> Result<Inputs, String> {
         security_gateway_max_replicas: number_from_env("COGNEVA_SECURITY_GATEWAY_MAX_REPLICAS", 1)?
             as u32,
         limit_range: limit_range_from_env()?,
+        workload_resources: workload_resources_from_env()?,
     })
 }
 
@@ -245,6 +282,10 @@ mod tests {
         std::env::set_var("COGNEVA_LARGEST_LIMIT_CPU_MILLI", "8000");
         std::env::set_var("COGNEVA_LARGEST_LIMIT_MEMORY_BYTES", "17179869184");
         std::env::set_var("COGNEVA_LARGEST_LIMIT_SOURCE", "live");
+        std::env::set_var(
+            "COGNEVA_WORKLOAD_RESOURCES_JSON",
+            r#"{"cogneva":{"requests_cpu":"230m","requests_memory":"1104Mi","limits_cpu":"4","limits_memory":"12Gi"}}"#,
+        );
         let mut out = Vec::new();
         let result = run_with(&mut out).await;
         std::env::remove_var("COGNEVA_PROFILE");
@@ -261,6 +302,7 @@ mod tests {
             "COGNEVA_LARGEST_LIMIT_CPU_MILLI",
             "COGNEVA_LARGEST_LIMIT_MEMORY_BYTES",
             "COGNEVA_LARGEST_LIMIT_SOURCE",
+            "COGNEVA_WORKLOAD_RESOURCES_JSON",
         ] {
             std::env::remove_var(name);
         }

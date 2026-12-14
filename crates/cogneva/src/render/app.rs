@@ -4,17 +4,21 @@
 //! supplies the single image input and the namespace. The edge exists only in
 //! the multi-site profile. Every cogneva-code container takes `inputs.image`.
 
-use super::{security_gateway::set_images, Inputs, Profile, RenderError};
+use super::{
+    security_gateway::{set_images, set_resources},
+    Inputs, Profile, RenderError,
+};
 use serde_json::{json, Value};
 
 fn shape(workload: &'static str, inputs: &Inputs) -> Result<Value, RenderError> {
     let text = super::profile_shapes::shape(workload, inputs.profile).ok_or_else(|| {
         RenderError::Stateful(format!("{workload} shape missing for this profile"))
     })?;
-    let mut doc: Value = serde_json::from_str(text)
+    let mut doc: Value = super::profile_shapes::materialize(text)
         .map_err(|e| RenderError::Stateful(format!("app workload shape: {e}")))?;
     doc["metadata"]["namespace"] = json!(inputs.namespace);
     set_images(&mut doc, &inputs.image);
+    set_resources(&mut doc, workload, inputs)?;
     Ok(doc)
 }
 
@@ -28,7 +32,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{fixture_limit_range, Inputs, Profile};
+    use super::super::{fixture_limit_range, fixture_workload_resources, Inputs, Profile};
     use super::*;
 
     fn inputs(profile: Profile) -> Inputs {
@@ -41,6 +45,7 @@ mod tests {
             gateway_max_replicas: 2,
             security_gateway_max_replicas: 2,
             limit_range: fixture_limit_range(),
+            workload_resources: fixture_workload_resources(),
         }
     }
 
@@ -60,5 +65,20 @@ mod tests {
         let single = render(&inputs(Profile::Single)).unwrap();
         assert_eq!(single.len(), 1);
         assert_eq!(single[0]["metadata"]["name"], "cogneva");
+        assert_eq!(
+            single[0]["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"],
+            "12Gi"
+        );
+        let mut changed = inputs(Profile::Single);
+        changed
+            .workload_resources
+            .get_mut("cogneva")
+            .unwrap()
+            .limits_memory = "10Gi".into();
+        let doc = render(&changed).unwrap();
+        assert_eq!(
+            doc[0]["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"],
+            "10Gi"
+        );
     }
 }
