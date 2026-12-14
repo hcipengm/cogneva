@@ -782,13 +782,20 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
     let claim = format!("{REGISTRY}-pvc");
     let object_labels = registry_labels(inputs);
     let selector_labels = labels(WORKLOAD_NAME, COMPONENT_REGISTRY);
+    let mut pod_labels = selector_labels.clone();
+    if inputs.profile == Profile::Multi {
+        if let Value::Object(ref mut o) = pod_labels {
+            o.insert("cogneva.io/registry-site".into(), json!(SITE_SERVER));
+            o.insert(REGISTRY_ROLE_LABEL.into(), json!("writer"));
+        }
+    }
     let gc_script = format!(
         "set -eu\n\
          if [ ! -d \"{root}/docker/registry/v2/repositories\" ]; then\n\
            echo \"registry storage has no repositories directory yet; nothing to collect\"\n\
            exit 0\n\
          fi\n\
-         exec registry garbage-collect -m {config}",
+         exec registry garbage-collect -m {config}\n",
         root = REGISTRY_ROOT,
         config = REGISTRY_CONFIG_PATH,
     );
@@ -804,6 +811,14 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
         "requests": {"cpu": "20m", "memory": "32Mi"},
         "limits": {"cpu": "200m", "memory": "256Mi"},
     });
+    let gc_resources = if inputs.profile == Profile::Multi {
+        json!({
+            "requests": {"cpu": "10m", "memory": "32Mi"},
+            "limits": {"cpu": "100m", "memory": "256Mi"},
+        })
+    } else {
+        registry_resources.clone()
+    };
     let pvc = json!({
         "apiVersion": "v1",
         "kind": "PersistentVolumeClaim",
@@ -830,14 +845,14 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
             "strategy": {"type": "Recreate"},
             "selector": {"matchLabels": selector_labels},
             "template": {
-                "metadata": {"labels": object_labels.clone()},
+                "metadata": {"labels": pod_labels.clone()},
                 "spec": {
                     "initContainers": [{
                         "name": "registry-gc",
                         "image": WRITER_REGISTRY_IMAGE,
                         "imagePullPolicy": "IfNotPresent",
                         "command": ["/bin/sh", "-c", gc_script],
-                        "resources": registry_resources,
+                        "resources": gc_resources,
                         "volumeMounts": [{"name": "data", "mountPath": REGISTRY_ROOT}]
                     }],
                     "containers": [
@@ -895,7 +910,7 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
         "spec": {
             "type": "NodePort",
             "publishNotReadyAddresses": true,
-            "selector": object_labels,
+            "selector": pod_labels,
             "ports": [
                 {"name": "registry", "port": 5000, "targetPort": "registry", "nodePort": WRITER_REGISTRY_NODE_PORT, "protocol": "TCP"},
                 {"name": "http", "port": 9100, "targetPort": "http", "protocol": "TCP"}
