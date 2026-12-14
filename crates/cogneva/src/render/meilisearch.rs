@@ -17,10 +17,6 @@ const MEILISEARCH_IMAGE: &str = "getmeili/meilisearch:v1.10.3";
 // both derive the address from it.
 const MEILISEARCH_PORT: u16 = 7700;
 
-// cap: bound — the declared index volume; the capacity loop raises it from the
-// claim-store peak and a PVC cannot shrink.
-const MEILISEARCH_STORAGE: &str = "5Gi";
-
 // cap: bound — the request floor; the workload-resources loop moves it to the
 // measured p95 and never below this seed.
 const MEILISEARCH_CPU_REQUEST: &str = "100m";
@@ -51,7 +47,6 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
         },
         "spec": {
             "accessModes": ["ReadWriteOnce"],
-            "resources": {"requests": {"storage": MEILISEARCH_STORAGE}},
         },
     });
     let deployment = json!({
@@ -144,6 +139,10 @@ mod tests {
         assert_eq!(
             docs[0]["metadata"]["annotations"]["helm.sh/resource-policy"],
             "keep"
+        );
+        assert!(
+            docs[0]["spec"].get("resources").is_none(),
+            "the chart leaves the index claim's size to the PVC admission default"
         );
         assert_eq!(docs[1]["kind"], "Deployment");
         assert_eq!(docs[2]["kind"], "Service");
