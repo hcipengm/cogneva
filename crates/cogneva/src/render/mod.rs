@@ -242,6 +242,16 @@ pub struct LimitRangeInputs {
 
 /// The closed set the renderer may read.
 #[derive(Debug, Clone)]
+/// One workload's live declaration reading: the requests/limits the renderer
+/// writes into its container (same source as the LimitRange reading).
+#[derive(Debug, Clone, Default)]
+pub struct ContainerResources {
+    pub requests_cpu: String,
+    pub requests_memory: String,
+    pub limits_cpu: String,
+    pub limits_memory: String,
+}
+
 pub struct Inputs {
     pub namespace: String,
     pub profile: Profile,
@@ -260,6 +270,9 @@ pub struct Inputs {
     pub security_gateway_max_replicas: u32,
     /// The admission layer this delivery emits (A45: the renderer owns it).
     pub limit_range: LimitRangeInputs,
+    /// Per-workload live declaration readings; the renderer writes these into
+    /// the containers (no frozen resources in the embedded shapes).
+    pub workload_resources: std::collections::BTreeMap<String, ContainerResources>,
 }
 
 /// Stateful members: one per ready server up to the HA target. A single-node
@@ -799,6 +812,28 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
 /// The two input fixtures the per-workload test modules share, defined once: a
 /// copy in each module is a body the duplicate detector reads as two authors.
 #[cfg(test)]
+pub(crate) fn fixture_workload_resources() -> std::collections::BTreeMap<String, ContainerResources>
+{
+    let mut m = std::collections::BTreeMap::new();
+    let mut add = |name: &str, rc: &str, rm: &str, lc: &str, lm: &str| {
+        m.insert(
+            name.to_string(),
+            ContainerResources {
+                requests_cpu: rc.into(),
+                requests_memory: rm.into(),
+                limits_cpu: lc.into(),
+                limits_memory: lm.into(),
+            },
+        );
+    };
+    add("cogneva", "230m", "1104Mi", "4", "12Gi");
+    add("cogneva-edge", "500m", "512Mi", "2", "3Gi");
+    add("cogneva-evolution", "2050m", "3408Mi", "8", "16Gi");
+    add("cogneva-security-gateway", "10m", "32Mi", "500m", "512Mi");
+    m
+}
+
+#[cfg(test)]
 pub(crate) fn fixture_limit_range() -> LimitRangeInputs {
     LimitRangeInputs {
         default_cpu: "1437m".into(),
@@ -818,7 +853,7 @@ pub(crate) fn fixture_limit_range() -> LimitRangeInputs {
 
 #[cfg(test)]
 pub(crate) mod test_fixtures {
-    use super::{fixture_limit_range, Inputs, Profile};
+    use super::{fixture_limit_range, fixture_workload_resources, Inputs, Profile};
 
     pub(crate) fn a() -> Inputs {
         Inputs {
@@ -830,6 +865,7 @@ pub(crate) mod test_fixtures {
             gateway_max_replicas: 1,
             security_gateway_max_replicas: 2,
             limit_range: fixture_limit_range(),
+            workload_resources: fixture_workload_resources(),
         }
     }
 
@@ -843,6 +879,7 @@ pub(crate) mod test_fixtures {
             gateway_max_replicas: 2,
             security_gateway_max_replicas: 2,
             limit_range: fixture_limit_range(),
+            workload_resources: fixture_workload_resources(),
         }
     }
 }
@@ -862,6 +899,7 @@ mod tests {
             gateway_max_replicas: 2,
             security_gateway_max_replicas: 2,
             limit_range: crate::render::fixture_limit_range(),
+            workload_resources: crate::render::fixture_workload_resources(),
         }
     }
 

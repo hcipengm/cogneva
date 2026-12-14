@@ -1,22 +1,26 @@
 //! `cogneva-evolution`, ported into the renderer (A45), including its init
 //! container `seed-source`. Both containers take the single image input.
 
-use super::{security_gateway::set_images, Inputs, RenderError};
+use super::{
+    security_gateway::{set_images, set_resources},
+    Inputs, RenderError,
+};
 use serde_json::{json, Value};
 
 pub fn render(inputs: &Inputs) -> Result<Value, RenderError> {
     let text = super::profile_shapes::shape("cogneva-evolution", inputs.profile)
         .ok_or_else(|| RenderError::Stateful("evolution shape missing for this profile".into()))?;
-    let mut doc: Value = serde_json::from_str(text)
+    let mut doc: Value = super::profile_shapes::materialize(text)
         .map_err(|e| RenderError::Stateful(format!("evolution shape: {e}")))?;
     doc["metadata"]["namespace"] = json!(inputs.namespace);
     set_images(&mut doc, &inputs.image);
+    set_resources(&mut doc, "cogneva-evolution", inputs)?;
     Ok(doc)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{fixture_limit_range, Inputs, Profile};
+    use super::super::{fixture_limit_range, fixture_workload_resources, Inputs, Profile};
     use super::*;
 
     #[test]
@@ -30,6 +34,7 @@ mod tests {
             gateway_max_replicas: 2,
             security_gateway_max_replicas: 2,
             limit_range: fixture_limit_range(),
+            workload_resources: fixture_workload_resources(),
         };
         let doc = render(&inputs).unwrap();
         let pod = &doc["spec"]["template"]["spec"];
