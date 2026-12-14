@@ -296,6 +296,11 @@ pub const READ_SURFACES: &[ReadSurface] = &[
         delegates: "o.lines(",
     },
     ReadSurface {
+        function: "read",
+        path: "crates/cog-reflection/src/landing_evidence.rs",
+        delegates: "tokio::process::Command::new(\"bash\")",
+    },
+    ReadSurface {
         function: "load",
         path: "crates/cog-reflection/src/meta_learning.rs",
         delegates: "self.path.display(",
