@@ -188,8 +188,6 @@ impl fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
-/// The closed set the renderer may read.
-#[derive(Debug, Clone)]
 /// Where the largest-limit reading came from: a published reading, a live
 /// cluster read, or "not measured" (no numeric annotation is written then).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -235,6 +233,8 @@ pub struct LimitRangeInputs {
     pub largest_source: LargestLimitSource,
 }
 
+/// The closed set the renderer may read.
+#[derive(Debug, Clone)]
 pub struct Inputs {
     pub namespace: String,
     pub profile: Profile,
