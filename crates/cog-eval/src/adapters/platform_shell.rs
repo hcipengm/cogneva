@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use cog_core::{Tool, ToolDefinition};
+use cog_core::Tool;
 
 use crate::bench::{Benchmark, CaseJudge, CaseSource, EnvProvider, ToolFactory, Toolkit, Verdict};
 use crate::dataset::EvalCase;
@@ -213,7 +213,7 @@ mod tests {
     use std::sync::Mutex;
 
     use crate::scaffold::FinishReason;
-    use cog_core::ToolExecutor;
+    use cog_core::{ToolDefinition, ToolExecutor};
 
     #[derive(Default)]
     struct Seen {
