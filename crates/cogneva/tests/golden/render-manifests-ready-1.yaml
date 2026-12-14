@@ -698,8 +698,8 @@ spec:
         - |
           set -eu
           if [ ! -d "/var/lib/registry/docker/registry/v2/repositories" ]; then
-          echo "registry storage has no repositories directory yet; nothing to collect"
-          exit 0
+            echo "registry storage has no repositories directory yet; nothing to collect"
+            exit 0
           fi
           exec registry garbage-collect -m /etc/docker/registry/config.yml
         image: registry:2

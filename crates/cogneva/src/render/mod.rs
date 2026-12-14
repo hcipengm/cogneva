@@ -790,12 +790,7 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
         }
     }
     let gc_script = format!(
-        "set -eu\n\
-         if [ ! -d \"{root}/docker/registry/v2/repositories\" ]; then\n\
-           echo \"registry storage has no repositories directory yet; nothing to collect\"\n\
-           exit 0\n\
-         fi\n\
-         exec registry garbage-collect -m {config}\n",
+        "set -eu\nif [ ! -d \"{root}/docker/registry/v2/repositories\" ]; then\n  echo \"registry storage has no repositories directory yet; nothing to collect\"\n  exit 0\nfi\nexec registry garbage-collect -m {config}\n",
         root = REGISTRY_ROOT,
         config = REGISTRY_CONFIG_PATH,
     );
