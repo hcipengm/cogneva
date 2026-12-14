@@ -19364,7 +19364,13 @@ exit 0
         let buildah = fake_buildah(&bin_dir, "");
         let deployed = main_image("localhost:30500", &rev_a);
         let kubectl = fake_kubectl(&bin_dir, &deployed);
-        let head = real_git_stdout(&work, &["rev-parse", "HEAD"]).await;
+        real_git(&work, &["fetch", "local", "main"]).await;
+        real_git(&work, &["reset", "--hard", "FETCH_HEAD"]).await;
+        std::fs::write(work.join("lib.rs"), "fn c() {}\n").unwrap();
+        real_git(&work, &["add", "."]).await;
+        real_git(&work, &["commit", "-m", "c"]).await;
+        real_git(&work, &["push", "local", "HEAD:main"]).await;
+        let rev_c = real_git_stdout(&work, &["rev-parse", "HEAD"]).await;
         let ci = move |path: &str| -> String {
             if path.contains("/status ") {
                 return HTTP_404.to_string();
@@ -19382,7 +19388,7 @@ exit 0
         for (name, code, want) in [
             ("red", 1, None),
             ("unjudged", 2, None),
-            ("green", 0, Some(head.clone())),
+            ("green", 0, Some(rev_c.clone())),
         ] {
             let stub = root.join(format!("landing-{name}.sh"));
             std::fs::write(&stub, format!("#!/usr/bin/env bash\nexit {code}\n")).unwrap();
@@ -19393,7 +19399,7 @@ exit 0
             }
             std::env::set_var("COGNEVA_LANDING_EVIDENCE_SCRIPT", &stub);
             let picked = deployer
-                .newest_ci_green_revision(&head, Some(&rev_a), 12, None)
+                .newest_ci_green_revision(&rev_c, Some(&rev_a), 12, None)
                 .await;
             assert_eq!(
                 picked.and_then(|p| p.target),
