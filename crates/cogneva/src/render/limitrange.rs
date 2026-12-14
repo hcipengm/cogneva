@@ -292,11 +292,11 @@ mod tests {
         );
         assert_eq!(
             big["metadata"]["annotations"]["cogneva.io/largest-limit-cpu-milli"],
-            8000
+            "8000"
         );
         assert_eq!(
             big["metadata"]["annotations"]["cogneva.io/largest-limit-memory-bytes"],
-            16u64 << 30
+            (16u64 << 30).to_string()
         );
     }
 
