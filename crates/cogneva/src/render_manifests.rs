@@ -142,6 +142,42 @@ fn workload_resources_from_env(
         .collect())
 }
 
+fn load_text_env(inline: &str, file: &str) -> Result<String, String> {
+    if let Ok(v) = std::env::var(inline) {
+        if !v.trim().is_empty() {
+            return Ok(v);
+        }
+    }
+    if let Ok(p) = std::env::var(file) {
+        if !p.trim().is_empty() {
+            return std::fs::read_to_string(p.trim()).map_err(|e| format!("{file}={p}: {e}"));
+        }
+    }
+    Err(format!(
+        "{inline}/{file} 缺席：ConfigMap 的内容是交付输入，渲染器不内嵌一份副本"
+    ))
+}
+
+fn config_from_env() -> Result<crate::render::configmaps::ConfigInputs, String> {
+    let cogneva_json = load_text_env("COGNEVA_CONFIG_JSON", "COGNEVA_CONFIG_JSON_FILE")?;
+    let prompts_raw = load_text_env("COGNEVA_PROMPTS_JSON", "COGNEVA_PROMPTS_JSON_FILE")?;
+    let prompts: std::collections::BTreeMap<String, String> = serde_json::from_str(&prompts_raw)
+        .map_err(|e| {
+            format!("COGNEVA_PROMPTS_JSON 读不懂（想要的是一份名称到正文的 JSON 对象）：{e}")
+        })?;
+    let evolution_config = load_text_env(
+        "COGNEVA_EVOLUTION_CONFIG_JSON",
+        "COGNEVA_EVOLUTION_CONFIG_JSON_FILE",
+    )?;
+    Ok(crate::render::configmaps::ConfigInputs {
+        cogneva_json,
+        prompts,
+        evolution_config,
+        db_role_bootstrap: text_optional("COGNEVA_DB_ROLE_BOOTSTRAP_JSON"),
+        registry_sites: text_optional("COGNEVA_REGISTRY_SITES_JSON"),
+    })
+}
+
 fn inputs_from_env() -> Result<Inputs, String> {
     let image = std::env::var("COGNEVA_IMAGE")
         .map_err(|_| "COGNEVA_IMAGE 缺席：交付的镜像引用是读数，不能由渲染器猜".to_string())?;
@@ -166,7 +202,7 @@ fn inputs_from_env() -> Result<Inputs, String> {
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .unwrap_or(0),
         },
-        config: Default::default(),
+        config: config_from_env()?,
     })
 }
 
@@ -295,6 +331,15 @@ mod tests {
             "COGNEVA_WORKLOAD_RESOURCES_JSON",
             r#"{"cogneva":{"requests_cpu":"230m","requests_memory":"1104Mi","limits_cpu":"4","limits_memory":"12Gi"}}"#,
         );
+        std::env::set_var(
+            "COGNEVA_CONFIG_JSON",
+            r#"{"app":{"name":"cogneva"},"dag_executor":{"workspace_id":"default"}}"#,
+        );
+        std::env::set_var("COGNEVA_PROMPTS_JSON", r#"{"default.yaml":"prompts"}"#);
+        std::env::set_var(
+            "COGNEVA_EVOLUTION_CONFIG_JSON",
+            r#"{"COGNEVA_SELF_EVOLUTION_EXECUTOR_ENABLED":"true"}"#,
+        );
         let mut out = Vec::new();
         let result = run_with(&mut out).await;
         std::env::remove_var("COGNEVA_PROFILE");
@@ -312,6 +357,9 @@ mod tests {
             "COGNEVA_LARGEST_LIMIT_MEMORY_BYTES",
             "COGNEVA_LARGEST_LIMIT_SOURCE",
             "COGNEVA_WORKLOAD_RESOURCES_JSON",
+            "COGNEVA_CONFIG_JSON",
+            "COGNEVA_PROMPTS_JSON",
+            "COGNEVA_EVOLUTION_CONFIG_JSON",
         ] {
             std::env::remove_var(name);
         }
