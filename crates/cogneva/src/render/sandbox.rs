@@ -436,7 +436,7 @@ mod tests {
         );
         let svc = docs
             .iter()
-            .find(|d| d["metadata"]["name"] == SANDBOX_EXECUTOR)
+            .find(|d| d["kind"] == "Service" && d["metadata"]["name"] == SANDBOX_EXECUTOR)
             .unwrap();
         assert_eq!(svc["spec"]["ports"][0]["name"], "http");
         assert_eq!(svc["spec"]["ports"][0]["port"], SANDBOX_PORT);
