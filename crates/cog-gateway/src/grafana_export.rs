@@ -295,7 +295,7 @@ pub fn catalog_from_exposition(live: &[String]) -> Vec<Panel> {
 ///
 /// Spelt once: a second literal is a rename that silently leaves one reader
 /// looking for a name nobody sets any more.
-pub const GRAFANA_URL_ENV: &str = "COGNEVA_GRAFANA_URL";
+pub const GRAFANA_URL_ENV: &str = cog_core::env::GRAFANA_URL;
 
 /// Where the boards are sent, and what proves they arrived.
 ///
@@ -843,9 +843,12 @@ mod tests {
     #[test]
     fn an_undeclared_endpoint_says_what_is_missing() {
         let no_url = GrafanaEndpoint::from_parts(None, Some("pw")).unwrap_err();
-        assert!(no_url.contains("COGNEVA_GRAFANA_URL"), "{no_url}");
+        assert!(no_url.contains(cog_core::env::GRAFANA_URL), "{no_url}");
         let blank_url = GrafanaEndpoint::from_parts(Some("   "), Some("pw")).unwrap_err();
-        assert!(blank_url.contains("COGNEVA_GRAFANA_URL"), "{blank_url}");
+        assert!(
+            blank_url.contains(cog_core::env::GRAFANA_URL),
+            "{blank_url}"
+        );
         let no_password = GrafanaEndpoint::from_parts(Some("http://g"), None).unwrap_err();
         assert!(
             no_password.contains("COGNEVA_GRAFANA_PASSWORD"),

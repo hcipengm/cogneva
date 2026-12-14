@@ -76,6 +76,7 @@ fn multi_render() -> Vec<serde_json::Value> {
                 ("cogneva-edge", "500m", "512Mi", "2", "3Gi"),
                 ("cogneva-evolution", "2050m", "3408Mi", "8", "16Gi"),
                 ("cogneva-security-gateway", "10m", "32Mi", "500m", "512Mi"),
+                ("cogneva-sandbox-executor", "50m", "144Mi", "4", "8Gi"),
             ] {
                 m.insert(
                     name.to_string(),

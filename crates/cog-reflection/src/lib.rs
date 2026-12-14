@@ -100,7 +100,7 @@ pub mod promotion_switch;
 pub(crate) mod promotion_tag;
 pub mod promotion_trend;
 pub mod recorder;
-pub(crate) mod registry_endpoint;
+pub mod registry_endpoint;
 pub mod registry_footprint;
 pub mod registry_sites;
 pub mod reviewer;

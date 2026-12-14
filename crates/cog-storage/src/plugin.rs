@@ -157,7 +157,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
             // pool cannot borrow from its siblings. The number that binds is the
             // server's, divided among the processes and pools that share it; the
             // configured value is only an upper bound this may lower.
-            let sharing_processes: u32 = std::env::var("COGNEVA_PG_SHARING_PROCESSES")
+            let sharing_processes: u32 = std::env::var(cog_core::env::PG_SHARING_PROCESSES)
                 .ok()
                 .and_then(|v| v.parse::<u32>().ok())
                 .filter(|n| *n > 0)

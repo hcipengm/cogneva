@@ -44,11 +44,11 @@ pub const OWNER_VALUE: &str = "site-controller";
 pub const CONTROLLER_SITES_ANNOTATION: &str = "cogneva.io/registry-controller-sites";
 const REGISTRY_SITE_LABEL: &str = "cogneva.io/registry-site";
 /// 自推日志的 Pod 标记：采集器按它跳过这个 Pod（同一条日志不采两遍）。
-const LOGS_LABEL: &str = "cogneva.io/logs";
+const LOGS_LABEL: &str = cog_core::topology::LOGS_LABEL;
 /// 上面那个标记的取值：容器自己把日志推给采集面。
 const LOGS_SELF: &str = "self";
-const REGISTRY_ROLE_LABEL: &str = "cogneva.io/registry-role";
-const MANAGED_BY_LABEL: &str = "app.kubernetes.io/managed-by";
+const REGISTRY_ROLE_LABEL: &str = cog_core::topology::REGISTRY_ROLE_LABEL;
+const MANAGED_BY_LABEL: &str = cog_core::topology::MANAGED_BY_LABEL;
 
 const INTERVAL_ENV: &str = "COGNEVA_REGISTRY_SITE_CONTROLLER_INTERVAL_SECS";
 const ENABLED_ENV: &str = "COGNEVA_REGISTRY_SITE_CONTROLLER";

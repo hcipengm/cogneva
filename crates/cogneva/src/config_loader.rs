@@ -58,20 +58,26 @@ impl Deref for AppConfig {
 fn default_env_mappings() -> HashMap<String, String> {
     let mut m = HashMap::new();
     // app
-    m.insert("COGNEVA_APP_NAME".into(), "app.name".into());
-    m.insert("COGNEVA_APP_VERSION".into(), "app.version".into());
+    m.insert(cog_core::env::APP_NAME.into(), "app.name".into());
+    m.insert(cog_core::env::APP_VERSION.into(), "app.version".into());
     m.insert(cog_core::env::LOG_LEVEL.into(), "app.log_level".into());
     m.insert(cog_core::paths::DATA_DIR_ENV.into(), "app.data_dir".into());
     m.insert(cog_core::paths::APP_DIR_ENV.into(), "app.app_dir".into());
     // providers
-    m.insert("COGNEVA_DB_PROVIDER".into(), "providers.db.provider".into());
-    m.insert("COGNEVA_PG_PROVIDER".into(), "providers.pg.provider".into());
     m.insert(
-        "COGNEVA_MEDIA_PROVIDER".into(),
+        cog_core::env::DB_PROVIDER.into(),
+        "providers.db.provider".into(),
+    );
+    m.insert(
+        cog_core::env::PG_PROVIDER.into(),
+        "providers.pg.provider".into(),
+    );
+    m.insert(
+        cog_core::env::MEDIA_PROVIDER.into(),
         "providers.media.provider".into(),
     );
     m.insert(
-        "COGNEVA_STORAGE_PROVIDER".into(),
+        cog_core::env::STORAGE_PROVIDER.into(),
         "providers.storage.provider".into(),
     );
     m.insert(
@@ -105,7 +111,7 @@ fn default_env_mappings() -> HashMap<String, String> {
         "dag_executor.workspace_id".into(),
     );
     m.insert(
-        "COGNEVA_CONSUMER_GROUP".into(),
+        cog_core::env::CONSUMER_GROUP.into(),
         "dag_executor.consumer_group".into(),
     );
     m.insert(
@@ -160,9 +166,12 @@ fn default_env_mappings() -> HashMap<String, String> {
         "COGNEVA_DAG_TASK_CHECKPOINT_INTERVAL_SECS".into(),
         "dag_executor.task_checkpoint_interval_secs".into(),
     );
-    m.insert("COGNEVA_HTTP_PORT".into(), "gateway.http_port".into());
-    m.insert("COGNEVA_WS_PORT".into(), "gateway.ws_port".into());
-    m.insert("COGNEVA_METRICS_PORT".into(), "gateway.metrics_port".into());
+    m.insert(cog_core::env::HTTP_PORT.into(), "gateway.http_port".into());
+    m.insert(cog_core::env::WS_PORT.into(), "gateway.ws_port".into());
+    m.insert(
+        cog_core::env::METRICS_PORT.into(),
+        "gateway.metrics_port".into(),
+    );
     // Throwaway demo images flip the no-user-store demo login via env;
     // production installs leave it unset (false).
     m.insert(
@@ -419,7 +428,7 @@ fn default_env_mappings() -> HashMap<String, String> {
         "gateway.contribution_oauth_refresh_threshold_secs".into(),
     );
     m.insert(
-        "COGNEVA_NOTIFICATION_WEBHOOK_URL".into(),
+        cog_core::env::NOTIFICATION_WEBHOOK_URL.into(),
         "gateway.notification_webhook_url".into(),
     );
     // The platform robots answer to an address just like the generic webhook
@@ -427,15 +436,15 @@ fn default_env_mappings() -> HashMap<String, String> {
     // from any deployment, and that reads as "no address configured" — a
     // legitimate state — rather than as an unreachable feature.
     m.insert(
-        "COGNEVA_NOTIFICATION_DINGTALK_URL".into(),
+        cog_core::env::NOTIFICATION_DINGTALK_URL.into(),
         "gateway.notification_dingtalk.webhook_url".into(),
     );
     m.insert(
-        "COGNEVA_NOTIFICATION_FEISHU_URL".into(),
+        cog_core::env::NOTIFICATION_FEISHU_URL.into(),
         "gateway.notification_feishu.webhook_url".into(),
     );
     m.insert(
-        "COGNEVA_NOTIFICATION_WECHAT_WORK_URL".into(),
+        cog_core::env::NOTIFICATION_WECHAT_WORK_URL.into(),
         "gateway.notification_wechat_work.webhook_url".into(),
     );
     // 以上四条都只是地址。平台机器人的**验签密钥**没有投递键，也不该有：密钥只
@@ -2092,7 +2101,7 @@ mod tests {
         .unwrap();
 
         let _g1 = EnvGuard::set("COGNEVA_CONFIG_PATH", base_path.to_str().unwrap());
-        let _g2 = EnvGuard::set("COGNEVA_APP_NAME", "env-app");
+        let _g2 = EnvGuard::set(cog_core::env::APP_NAME, "env-app");
         let _g3 = EnvGuard::remove("COGNEVA_ENV");
 
         let config = load();
@@ -2346,7 +2355,7 @@ mod tests {
         config
             .core
             .env
-            .insert("COGNEVA_APP_NAME".into(), "app.name".into());
+            .insert(cog_core::env::APP_NAME.into(), "app.name".into());
         apply_env_overrides(&mut config);
         assert!(
             !config.self_evolution.executor_enabled,
@@ -2410,7 +2419,7 @@ mod tests {
         let path = dir.path().join("cogneva.json");
         std::fs::write(&path, b"{ this is not json").unwrap();
         let _g = EnvGuard::set("COGNEVA_CONFIG_PATH", &path.to_string_lossy());
-        let _g2 = EnvGuard::set("COGNEVA_APP_NAME", "from-env");
+        let _g2 = EnvGuard::set(cog_core::env::APP_NAME, "from-env");
 
         let config = load();
         assert_eq!(

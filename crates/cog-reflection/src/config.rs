@@ -1240,16 +1240,16 @@ impl MainlineDeployerConfig {
         if let Some(v) = knob("COGNEVA_MAINLINE_DEPLOYER_STARTUP_TIMEOUT_SECS", &get)? {
             self.startup_timeout_secs = v;
         }
-        if let Some(v) = get("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_REQUEST") {
+        if let Some(v) = get(cog_core::env::ROLLOUT_JOB_CPU_REQUEST) {
             self.job_cpu_request = v;
         }
-        if let Some(v) = get("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_MEMORY_REQUEST") {
+        if let Some(v) = get(cog_core::env::ROLLOUT_JOB_MEMORY_REQUEST) {
             self.job_memory_request = v;
         }
-        if let Some(v) = get("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT") {
+        if let Some(v) = get(cog_core::env::ROLLOUT_JOB_CPU_LIMIT) {
             self.job_cpu_limit = v;
         }
-        if let Some(v) = get("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_MEMORY_LIMIT") {
+        if let Some(v) = get(cog_core::env::ROLLOUT_JOB_MEMORY_LIMIT) {
             self.job_memory_limit = v;
         }
         if let Some(v) = knob("COGNEVA_MAINLINE_DEPLOYER_HEARTBEAT_LOG_SECS", &get)? {
@@ -1824,9 +1824,9 @@ mod tests {
         let env: HashMap<&str, &str> = [
             ("COGNEVA_MAINLINE_DEPLOYER_ENABLED", "true"),
             ("COGNEVA_MAINLINE_DEPLOYER_POLL_INTERVAL_SECS", "30"),
-            ("COGNEVA_MAINLINE_DEPLOYER_REGISTRY", "reg.local:5000"),
+            (cog_core::env::MAINLINE_DEPLOYER_REGISTRY, "reg.local:5000"),
             (
-                "COGNEVA_MAINLINE_DEPLOYER_LOCAL_REGISTRY",
+                cog_core::env::MAINLINE_DEPLOYER_LOCAL_REGISTRY,
                 "localhost:30500",
             ),
             ("COGNEVA_MAINLINE_DEPLOYER_CARGO_BUILD_JOBS", "1"),
@@ -1857,7 +1857,7 @@ mod tests {
     fn an_enabled_deployer_without_a_declared_registry_refuses_to_start() {
         let env: HashMap<&str, &str> = [
             ("COGNEVA_MAINLINE_DEPLOYER_ENABLED", "true"),
-            ("COGNEVA_MAINLINE_DEPLOYER_REGISTRY", "reg.local:5000"),
+            (cog_core::env::MAINLINE_DEPLOYER_REGISTRY, "reg.local:5000"),
         ]
         .into_iter()
         .collect();
@@ -1867,7 +1867,7 @@ mod tests {
             .unwrap_err();
         assert!(
             err.to_string()
-                .contains("COGNEVA_MAINLINE_DEPLOYER_LOCAL_REGISTRY"),
+                .contains(cog_core::env::MAINLINE_DEPLOYER_LOCAL_REGISTRY),
             "缺的那条要点名，否则部署器跑起来才在拉镜像时现形：{err}"
         );
 
@@ -1881,16 +1881,10 @@ mod tests {
     fn rollout_budget_and_job_resources_come_from_the_config_surface() {
         let env: HashMap<&str, &str> = [
             ("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_TIMEOUT_SECS", "420"),
-            ("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_REQUEST", "20m"),
-            (
-                "COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_MEMORY_REQUEST",
-                "64Mi",
-            ),
-            ("COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT", "1"),
-            (
-                "COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_MEMORY_LIMIT",
-                "512Mi",
-            ),
+            (cog_core::env::ROLLOUT_JOB_CPU_REQUEST, "20m"),
+            (cog_core::env::ROLLOUT_JOB_MEMORY_REQUEST, "64Mi"),
+            (cog_core::env::ROLLOUT_JOB_CPU_LIMIT, "1"),
+            (cog_core::env::ROLLOUT_JOB_MEMORY_LIMIT, "512Mi"),
         ]
         .into_iter()
         .collect();

@@ -25,7 +25,7 @@ use std::sync::OnceLock;
 /// executor, and which one it is is decided by where it was deployed, not by
 /// the image. Setting it is what makes a process's spend attributable; leaving
 /// it unset is a supported state and reads as "nothing was declared".
-pub const LLM_ORIGIN_ENV: &str = "COGNEVA_LLM_ORIGIN";
+pub const LLM_ORIGIN_ENV: &str = cog_core::env::LLM_ORIGIN;
 
 /// The origin this process declared, read once and kept.
 ///

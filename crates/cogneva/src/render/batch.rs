@@ -11,14 +11,17 @@
 //! with sorted keys and no trailing newline — the same bytes the chart hashed,
 //! so the coverage gate reads the same verdict from either render.
 
+use super::agents::{BUILDAH_ROOT, PODMAN_ROOT};
 use super::network_policies::{LOKI_PUSH_PORT, POSTGRES_PORT, QDRANT_PORT};
+use super::pvcs::{APP_DATA_CLAIM_MULTI, APP_DATA_CLAIM_SINGLE};
 use super::{Inputs, Profile};
 use cog_core::env::{DATABASE_URL, IMAGE_REF, INSTANCE_FINGERPRINT};
 use cog_core::paths::{DATA_DIR, PROGRESS_DIR, PROGRESS_FILE};
 use cog_core::progress::PROGRESS_FILE_ENV;
 use cog_core::topology::{
-    CLUSTER_DOMAIN, DB_ROLE_BOOTSTRAP_CONFIGMAP, EVOLUTION, LABEL_COMPONENT, LABEL_NAME,
-    REGISTRY_CLAIM,
+    CLUSTER_DOMAIN, DB_ROLE_BOOTSTRAP_CONFIGMAP, EVOLUTION, EVOLUTION_CLAIM, EVOLUTION_DATA_CLAIM,
+    EVOLUTION_SOURCE_CLAIM, K8S_INSTANCE_LABEL, K8S_VERSION_LABEL, LABEL_COMPONENT, LABEL_NAME,
+    LOGS_LABEL, MANAGED_BY_LABEL, REGISTRY_CLAIM,
 };
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -27,28 +30,22 @@ const SECRET_NAME: &str = cog_core::topology::SECRET_INTERNAL;
 const CLUSTER_TIMEZONE: &str = "Asia/Shanghai";
 const POSTGRES_IMAGE: &str = "postgres:16-alpine";
 const BUILDAH_IMAGE: &str = "quay.io/buildah/stable:latest";
-const LOKI_ENDPOINT_HOST: &str = "loki.monitoring.svc.cluster.local";
 const K3S_CONTAINERD_PATH: &str = "/run/k3s/containerd";
 const KUBE_CONTAINERD_PATH: &str = "/run/containerd";
 const K3S_SNAPSHOT_DIR: &str = "/var/lib/rancher/k3s/server/db/snapshots";
 const OFFSITE_DIR: &str = "/var/lib/cogneva-offsite";
 const OFFSITE_STATE_DIR: &str = "/var/lib/cogneva-backup-offsite";
-const APP_GIT_REMOTE_HOST_PATH: &str = "/var/lib/cogneva-data/git-remote";
 const GIT_REMOTE_CLAIM: &str = "cogneva-git-remote-pvc";
-const DATA_CLAIM: &str = "cogneva-data-pvc";
-const MULTI_DATA_CLAIM: &str = "app-data-new";
-const EVOLUTION_DATA_CLAIM: &str = "cogneva-evolution-data-pvc";
 const BACKUP_CLAIM: &str = "cogneva-backup-pvc";
 const BACKUP_SCHEDULE: &str = "17 3 * * *";
 const DRILL_SCHEDULE: &str = "47 3 * * *";
 const CRON_TIMEZONE: &str = "Etc/UTC";
-const BUILD_ROOT: &str = "/var/lib/cogneva-buildah";
 const BUILD_WORKSPACE: &str = "/workspace";
-const CONTAINERS_STORAGE: &str = "/var/lib/containers";
 const BUILD_CPU_REQUEST: &str = "10m";
 const BUILD_MEMORY_REQUEST: &str = "16Mi";
 
 // cap: fixed — the CronJob schedule deadline: a missed slot starts within half an hour of it.
+// wall: 等=错过周期的 Job 允许起步的宽限 / 等不到=这一拍不启动，留待下一个周期 / 续跑=下一个周期重新排
 // keep: 删掉后错过起点的周期没有宽限；由「备份窗口的半小时宽限」兜住
 const BACKUP_STARTING_DEADLINE_SECONDS: u64 = 1800;
 // cap: fixed — the completed backup jobs the history keeps for inspection.
@@ -102,10 +99,10 @@ fn labels(component: &str, instance: bool) -> Value {
         _ => unreachable!(),
     };
     if instance {
-        m.insert("app.kubernetes.io/instance".to_string(), json!("cogneva"));
-        m.insert("app.kubernetes.io/managed-by".to_string(), json!("Helm"));
+        m.insert(K8S_INSTANCE_LABEL.to_string(), json!("cogneva"));
+        m.insert(MANAGED_BY_LABEL.to_string(), json!("Helm"));
         m.insert(
-            "app.kubernetes.io/version".to_string(),
+            K8S_VERSION_LABEL.to_string(),
             json!(env!("CARGO_PKG_VERSION")),
         );
     }
@@ -117,7 +114,7 @@ fn pod_labels(component: &str) -> Value {
         Value::Object(m) => m,
         _ => unreachable!(),
     };
-    m.insert("cogneva.io/logs".to_string(), json!("self"));
+    m.insert(LOGS_LABEL.to_string(), json!("self"));
     Value::Object(m)
 }
 
@@ -239,8 +236,8 @@ pub fn db_role_bootstrap_job(inputs: &Inputs) -> Value {
 }
 
 const COVERAGE_COMMON: &[(&str, &str)] = &[
-    ("cogneva-evolution-pvc", "discardable"),
-    ("cogneva-evolution-source-pvc", "discardable"),
+    (EVOLUTION_CLAIM, "discardable"),
+    (EVOLUTION_SOURCE_CLAIM, "discardable"),
     ("cogneva-git-mirror-pvc", "discardable"),
     (REGISTRY_CLAIM, "discardable"),
     ("meilisearch-pvc", "discardable"),
@@ -268,18 +265,18 @@ fn coverage_hash(profile: Profile) -> String {
 
 fn backup_job(inputs: &Inputs) -> Value {
     let ns = inputs.namespace.as_str();
-    let (data_claim, git_remote_volume) = if inputs.profile == Profile::Multi {
-        (
-            MULTI_DATA_CLAIM,
-            json!({"name": "git-remote", "persistentVolumeClaim": {"claimName": GIT_REMOTE_CLAIM}}),
-        )
+    let data_claim = if inputs.profile == Profile::Multi {
+        APP_DATA_CLAIM_MULTI
     } else {
-        (
-            DATA_CLAIM,
-            json!({"name": "git-remote", "hostPath": {"path": APP_GIT_REMOTE_HOST_PATH, "type": "Directory"}}),
-        )
+        APP_DATA_CLAIM_SINGLE
+    };
+    let git_remote_volume = if inputs.profile == Profile::Single {
+        json!({"name": "git-remote", "hostPath": {"path": format!("{}/git-remote", DATA_DIR), "type": "Directory"}})
+    } else {
+        json!({"name": "git-remote", "persistentVolumeClaim": {"claimName": GIT_REMOTE_CLAIM}})
     };
     let host = |service: &str| format!("{service}.{ns}.{CLUSTER_DOMAIN}");
+    let evolution_data_dir = format!("/var/lib/{EVOLUTION}-data");
     let doc = json!({
         "apiVersion": "batch/v1",
         "kind": "CronJob",
@@ -325,24 +322,24 @@ fn backup_job(inputs: &Inputs) -> Value {
                                 "livenessProbe": progress_probe(),
                                 "env": [
                                     value_env("TZ", CLUSTER_TIMEZONE),
-                                    value_env("COGNEVA_LOKI_ENABLED", "true"),
-                                    value_env("COGNEVA_LOKI_ENDPOINT", &format!("http://{LOKI_ENDPOINT_HOST}:{LOKI_PUSH_PORT}")),
+                                    value_env(cog_core::env::LOKI_ENABLED_ENV, "true"),
+                                    value_env(cog_core::env::LOKI_ENDPOINT_ENV, &format!("http://loki.monitoring.{CLUSTER_DOMAIN}:{LOKI_PUSH_PORT}")),
                                     value_env(PROGRESS_FILE_ENV, PROGRESS_FILE),
                                     secret_env("APP_PASSWORD", "app-password", false),
                                     value_env(DATABASE_URL, &format!("postgres://cog_app:$(APP_PASSWORD)@{}:{}/cogneva", host("postgres"), POSTGRES_PORT)),
-                                    value_env("COGNEVA_QDRANT_HTTP_URL", &format!("http://{}:{}", host("qdrant"), QDRANT_PORT)),
+                                    value_env(cog_core::env::QDRANT_HTTP_URL, &format!("http://{}:{}", host("qdrant"), QDRANT_PORT)),
                                     secret_env(INSTANCE_FINGERPRINT, "instance-fingerprint", true),
-                                    {"name": "COGNEVA_NAMESPACE", "valueFrom": {"fieldRef": {"fieldPath": "metadata.namespace"}}},
+                                    {"name": cog_core::env::NAMESPACE, "valueFrom": {"fieldRef": {"fieldPath": "metadata.namespace"}}},
                                     value_env(IMAGE_REF, &inputs.image),
-                                    value_env("COGNEVA_BACKUP_EXTRA_DATA_ROOTS", "evolution=/var/lib/cogneva-evolution-data"),
-                                    value_env("COGNEVA_BACKUP_GIT_REMOTE_DIR", "/git-remote"),
-                                    value_env("COGNEVA_BACKUP_OFFSITE_DIR", "/offsite"),
-                                    value_env("COGNEVA_BACKUP_ETCD_SNAPSHOT_DIR", "/etcd-snapshots"),
+                                    value_env(cog_core::env::BACKUP_EXTRA_DATA_ROOTS, &evolution_data_dir),
+                                    value_env(cog_core::env::BACKUP_GIT_REMOTE_DIR, "/git-remote"),
+                                    value_env(cog_core::env::BACKUP_OFFSITE_DIR, "/offsite"),
+                                    value_env(cog_core::env::BACKUP_ETCD_SNAPSHOT_DIR, "/etcd-snapshots"),
                                 ],
                                 "resources": null,
                                 "volumeMounts": [
                                     {"name": "data", "mountPath": DATA_DIR, "readOnly": true},
-                                    {"name": "evolution-data", "mountPath": "/var/lib/cogneva-evolution-data", "readOnly": true},
+                                    {"name": "evolution-data", "mountPath": evolution_data_dir, "readOnly": true},
                                     {"name": "git-remote", "mountPath": "/git-remote", "readOnly": true},
                                     {"name": "backup", "mountPath": "/backups"},
                                     {"name": "offsite", "mountPath": "/offsite"},
@@ -408,13 +405,13 @@ fn backup_drill_job(inputs: &Inputs) -> Value {
                                 "livenessProbe": progress_probe(),
                                 "env": [
                                     value_env("TZ", CLUSTER_TIMEZONE),
-                                    value_env("COGNEVA_LOKI_ENABLED", "true"),
-                                    value_env("COGNEVA_LOKI_ENDPOINT", &format!("http://{LOKI_ENDPOINT_HOST}:{LOKI_PUSH_PORT}")),
+                                    value_env(cog_core::env::LOKI_ENABLED_ENV, "true"),
+                                    value_env(cog_core::env::LOKI_ENDPOINT_ENV, &format!("http://loki.monitoring.{CLUSTER_DOMAIN}:{LOKI_PUSH_PORT}")),
                                     value_env(PROGRESS_FILE_ENV, PROGRESS_FILE),
                                     secret_env("BACKUP_PASSWORD", "backup-password", false),
                                     value_env(DATABASE_URL, &format!("postgres://cog_backup:$(BACKUP_PASSWORD)@{}:{}/cogneva", host("postgres"), POSTGRES_PORT)),
-                                    value_env("COGNEVA_BACKUP_OFFSITE_DIR", "/offsite"),
-                                    value_env("COGNEVA_BACKUP_OFFSITE_STATE_DIR", "/offsite-state"),
+                                    value_env(cog_core::env::BACKUP_OFFSITE_DIR, "/offsite"),
+                                    value_env(cog_core::env::BACKUP_OFFSITE_STATE_DIR, "/offsite-state"),
                                 ],
                                 "volumeMounts": [
                                     {"name": "backup", "mountPath": "/backups", "readOnly": true},
@@ -469,13 +466,13 @@ pub fn buildah_daemonset(inputs: &Inputs) -> Value {
                         "securityContext": {"privileged": true},
                         "resources": {"requests": {"cpu": BUILD_CPU_REQUEST, "memory": BUILD_MEMORY_REQUEST}},
                         "volumeMounts": [
-                            {"name": "containers-storage", "mountPath": CONTAINERS_STORAGE},
+                            {"name": "containers-storage", "mountPath": PODMAN_ROOT},
                             {"name": "containerd-socket", "mountPath": containerd},
                             {"name": "build-workspace", "mountPath": BUILD_WORKSPACE},
                         ],
                     }],
                     "volumes": [
-                        {"name": "containers-storage", "hostPath": {"path": BUILD_ROOT, "type": "DirectoryOrCreate"}},
+                        {"name": "containers-storage", "hostPath": {"path": BUILDAH_ROOT, "type": "DirectoryOrCreate"}},
                         {"name": "containerd-socket", "hostPath": {"path": containerd, "type": "Directory"}},
                         {"name": "build-workspace", "emptyDir": {}},
                     ],
@@ -502,24 +499,9 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{fixture_limit_range, Inputs, Profile};
+    use super::super::fixture_inputs_delivery as inputs;
+    use super::super::Profile;
     use super::*;
-
-    fn inputs(profile: Profile) -> Inputs {
-        Inputs {
-            namespace: "delivery-ns".into(),
-            profile,
-            ready_servers: 2,
-            image: "registry.example.invalid/cogneva:main-abc123".into(),
-            secrets_create: false,
-            gateway_max_replicas: 1,
-            security_gateway_max_replicas: 1,
-            limit_range: fixture_limit_range(),
-            workload_resources: crate::render::fixture_workload_resources(),
-            topology: Default::default(),
-            config: crate::render::fixture_config(),
-        }
-    }
 
     fn by_kind<'a>(docs: &'a [Value], kind: &str, name: &str) -> &'a Value {
         docs.iter()

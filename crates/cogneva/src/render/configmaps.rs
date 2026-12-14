@@ -16,11 +16,12 @@ use cog_core::env::{
     LOG_LEVEL, PROMETHEUS_URL as PROMETHEUS_URL_ENV, REDIS_MASTER_NAME, REDIS_SENTINELS,
     WORKSPACE_ID,
 };
-use cog_core::paths::{APP_DIR_ENV, CONFIG_FILE_NAME, DATA_DIR_ENV};
+use cog_core::paths::{APP_DIR_ENV, APP_WEB_DIR, CONFIG_FILE_NAME, DATA_DIR_ENV};
 use cog_core::topology::{
-    COMPONENT_REGISTRY, CONFIG_CONFIGMAP, DB_ROLE_BOOTSTRAP_CONFIGMAP, ENV_CONFIGMAP,
-    EVOLUTION_CONFIG_CONFIGMAP, LABEL_COMPONENT, LABEL_NAME, PROMPTS_CONFIGMAP,
-    REGISTRY_SITES_CONFIGMAP,
+    CLUSTER_DOMAIN, COMPONENT_REGISTRY, CONFIG_CONFIGMAP, DB_ROLE_BOOTSTRAP_CONFIGMAP,
+    ENV_CONFIGMAP, EVOLUTION_CONFIG_CONFIGMAP, K8S_INSTANCE_LABEL, K8S_VERSION_LABEL,
+    LABEL_COMPONENT, LABEL_NAME, MANAGED_BY_LABEL, PROMPTS_CONFIGMAP, REGISTRY,
+    REGISTRY_ROLE_LABEL, REGISTRY_SITES_CONFIGMAP, SANDBOX_EXECUTOR, SECURITY_GATEWAY,
 };
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -65,7 +66,7 @@ pub(crate) fn redis_sentinel_env(namespace: &str) -> Vec<(&'static str, String)>
     vec![
         (
             REDIS_SENTINELS,
-            format!("redis-sentinel.{namespace}.svc.cluster.local:{REDIS_SENTINEL_PORT}"),
+            format!("redis-sentinel.{namespace}.{CLUSTER_DOMAIN}:{REDIS_SENTINEL_PORT}"),
         ),
         (REDIS_MASTER_NAME, REDIS_MASTER.to_string()),
     ]
@@ -94,15 +95,12 @@ pub(crate) fn helm_labels(component: &str) -> Value {
     let mut labels = Map::new();
     labels.insert(LABEL_NAME.to_string(), Value::String("cogneva".into()));
     labels.insert(
-        "app.kubernetes.io/instance".to_string(),
+        K8S_INSTANCE_LABEL.to_string(),
         Value::String("cogneva".into()),
     );
+    labels.insert(MANAGED_BY_LABEL.to_string(), Value::String("Helm".into()));
     labels.insert(
-        "app.kubernetes.io/managed-by".to_string(),
-        Value::String("Helm".into()),
-    );
-    labels.insert(
-        "app.kubernetes.io/version".to_string(),
+        K8S_VERSION_LABEL.to_string(),
         Value::String(env!("CARGO_PKG_VERSION").into()),
     );
     labels.insert(
@@ -170,7 +168,7 @@ fn cogneva_json_field<'a>(
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| {
             RenderError::Config(format!(
-                "cogneva_json 缺少 {label}（{pointer}）：cogneva-config 从这份文件取该值"
+                "配置文档缺少 {label}（{pointer}）：{ENV_CONFIGMAP} 从这份文件取该值"
             ))
         })
 }
@@ -180,18 +178,18 @@ fn cogneva_json_field<'a>(
 /// sandbox executor URL points at the headless per-replica Service.
 fn transform_cogneva_json(raw: &str, namespace: &str) -> Result<String, RenderError> {
     let mut out = raw.to_string();
-    let ns_from = "cogneva.svc.cluster.local";
-    let ns_to = format!("{namespace}.svc.cluster.local");
-    if out.contains(ns_from) {
-        out = out.replace(ns_from, &ns_to);
+    let ns_from = format!("cogneva.{CLUSTER_DOMAIN}");
+    let ns_to = format!("{namespace}.{CLUSTER_DOMAIN}");
+    if out.contains(&ns_from) {
+        out = out.replace(&ns_from, &ns_to);
     }
     let literal_from = "namespace=\\\"cogneva\\\"";
     let literal_to = format!("namespace=\\\"{namespace}\\\"");
     if out.contains(literal_from) {
         out = out.replace(literal_from, &literal_to);
     }
-    let sandbox_from = format!("http://cogneva-sandbox-executor:{GATEWAY_METRICS_PORT}");
-    let sandbox_to = format!("dns://cogneva-sandbox-executor-pods:{GATEWAY_METRICS_PORT}");
+    let sandbox_from = format!("http://{SANDBOX_EXECUTOR}:{GATEWAY_METRICS_PORT}");
+    let sandbox_to = format!("dns://{SANDBOX_EXECUTOR}-pods:{GATEWAY_METRICS_PORT}");
     if out.contains(&sandbox_from) {
         out = out.replace(&sandbox_from, &sandbox_to);
     }
@@ -237,83 +235,91 @@ fn cogneva_config_data(
     )?;
 
     let ns = inputs.namespace.as_str();
-    insert(&mut data, "COGNEVA_APP_NAME", app_name);
-    insert(&mut data, "COGNEVA_APP_VERSION", env!("CARGO_PKG_VERSION"));
+    insert(&mut data, cog_core::env::APP_NAME, app_name);
+    insert(
+        &mut data,
+        cog_core::env::APP_VERSION,
+        env!("CARGO_PKG_VERSION"),
+    );
     insert(&mut data, LOG_LEVEL, log_level);
     insert(&mut data, DATA_DIR_ENV, data_dir);
     insert(&mut data, APP_DIR_ENV, app_dir);
-    insert(&mut data, "COGNEVA_WEB_DIR", "/opt/cogneva/web");
-    insert(&mut data, "COGNEVA_DB_PROVIDER", db_provider);
-    insert(&mut data, "COGNEVA_PG_PROVIDER", pg_provider);
+    insert(&mut data, cog_core::env::WEB_DIR, APP_WEB_DIR);
+    insert(&mut data, cog_core::env::DB_PROVIDER, db_provider);
+    insert(&mut data, cog_core::env::PG_PROVIDER, pg_provider);
     insert(
         &mut data,
-        "COGNEVA_PG_SHARING_PROCESSES",
+        cog_core::env::PG_SHARING_PROCESSES,
         PG_SHARING_PROCESSES,
     );
     insert(
         &mut data,
         "QDRANT_URL",
-        format!("http://qdrant.{ns}.svc.cluster.local:{QDRANT_GRPC_PORT}"),
+        format!("http://qdrant.{ns}.{CLUSTER_DOMAIN}:{QDRANT_GRPC_PORT}"),
     );
-    insert(&mut data, "COGNEVA_MEDIA_PROVIDER", media_provider);
-    insert(&mut data, "COGNEVA_STORAGE_PROVIDER", storage_provider);
+    insert(&mut data, cog_core::env::MEDIA_PROVIDER, media_provider);
+    insert(&mut data, cog_core::env::STORAGE_PROVIDER, storage_provider);
     insert(&mut data, WORKSPACE_ID, workspace_id);
-    insert(&mut data, "COGNEVA_CONSUMER_GROUP", consumer_group);
+    insert(&mut data, cog_core::env::CONSUMER_GROUP, consumer_group);
     insert(&mut data, BOARD_WIP_LIMITS_ENV, BOARD_WIP_LIMITS);
     insert(
         &mut data,
-        "COGNEVA_HTTP_PORT",
+        cog_core::env::HTTP_PORT,
         GATEWAY_HTTP_PORT.to_string(),
     );
-    insert(&mut data, "COGNEVA_WS_PORT", GATEWAY_WS_PORT.to_string());
     insert(
         &mut data,
-        "COGNEVA_METRICS_PORT",
+        cog_core::env::WS_PORT,
+        GATEWAY_WS_PORT.to_string(),
+    );
+    insert(
+        &mut data,
+        cog_core::env::METRICS_PORT,
         GATEWAY_METRICS_PORT.to_string(),
     );
     insert(
         &mut data,
-        "COGNEVA_SECURITY_GATEWAY_BASE",
-        format!("http://cogneva-security-gateway:{SECURITY_LLM_PROXY_PORT}"),
+        cog_core::env::SECURITY_GATEWAY_BASE,
+        format!("http://{SECURITY_GATEWAY}:{SECURITY_LLM_PROXY_PORT}"),
     );
     insert(&mut data, PROMETHEUS_URL_ENV, PROMETHEUS_ADDRESS);
-    insert(&mut data, "COGNEVA_GRAFANA_URL", "");
+    insert(&mut data, cog_core::env::GRAFANA_URL, "");
     insert(
         &mut data,
-        "COGNEVA_MAINLINE_DEPLOYER_REGISTRY",
-        format!("cogneva-registry.{ns}.svc.cluster.local:{REGISTRY_SERVICE_PORT}"),
+        cog_reflection::registry_endpoint::REGISTRY_ENV,
+        format!("{REGISTRY}.{ns}.{CLUSTER_DOMAIN}:{REGISTRY_SERVICE_PORT}"),
     );
     insert(
         &mut data,
-        "COGNEVA_MAINLINE_DEPLOYER_LOCAL_REGISTRY",
+        cog_reflection::registry_endpoint::LOCAL_REGISTRY_ENV,
         format!("localhost:{REGISTRY_NODE_PORT}"),
     );
     for key in [
-        "COGNEVA_NOTIFICATION_WEBHOOK_URL",
-        "COGNEVA_NOTIFICATION_DINGTALK_URL",
-        "COGNEVA_NOTIFICATION_FEISHU_URL",
-        "COGNEVA_NOTIFICATION_WECHAT_WORK_URL",
-        "COGNEVA_ALERTMANAGER_WEBHOOK_URL",
-        "COGNEVA_ALERTMANAGER_EMAIL_RECIPIENTS",
-        "COGNEVA_ALERTMANAGER_EMAIL_SMTP_HOST",
-        "COGNEVA_ALERTMANAGER_EMAIL_SMTP_USERNAME",
-        "COGNEVA_ALERTMANAGER_EMAIL_SUBJECT_TEMPLATE",
-        "COGNEVA_ALERTMANAGER_SLACK_WEBHOOK_URL",
-        "COGNEVA_ALERTMANAGER_SLACK_CHANNEL",
+        cog_core::env::NOTIFICATION_WEBHOOK_URL,
+        cog_core::env::NOTIFICATION_DINGTALK_URL,
+        cog_core::env::NOTIFICATION_FEISHU_URL,
+        cog_core::env::NOTIFICATION_WECHAT_WORK_URL,
+        cog_core::env::ALERTMANAGER_WEBHOOK_URL,
+        cog_core::env::ALERTMANAGER_EMAIL_RECIPIENTS,
+        cog_core::env::ALERTMANAGER_EMAIL_SMTP_HOST,
+        cog_core::env::ALERTMANAGER_EMAIL_SMTP_USERNAME,
+        cog_core::env::ALERTMANAGER_EMAIL_SUBJECT_TEMPLATE,
+        cog_core::env::ALERTMANAGER_SLACK_WEBHOOK_URL,
+        cog_core::env::ALERTMANAGER_SLACK_CHANNEL,
     ] {
         insert(&mut data, key, "");
     }
     insert(
         &mut data,
-        "COGNEVA_ALERTMANAGER_EMAIL_SMTP_PORT",
+        cog_core::env::ALERTMANAGER_EMAIL_SMTP_PORT,
         ALERTMANAGER_SMTP_PORT.to_string(),
     );
     insert(
         &mut data,
-        "COGNEVA_ALERTMANAGER_EMAIL_FROM",
+        cog_core::env::ALERTMANAGER_EMAIL_FROM,
         ALERTMANAGER_FROM,
     );
-    insert(&mut data, "COGNEVA_ALERTMANAGER_EMAIL_USE_TLS", "true");
+    insert(&mut data, cog_core::env::ALERTMANAGER_EMAIL_USE_TLS, "true");
     if inputs.profile == Profile::Multi {
         for (key, value) in redis_sentinel_env(ns) {
             insert(&mut data, key, value);
@@ -326,12 +332,12 @@ fn cogneva_config_data(
 pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     let config = &inputs.config;
     if config.cogneva_json.trim().is_empty() {
-        return Err(RenderError::Config(
-            "config.cogneva_json 缺席：cogneva-json 的内容必须由调用方喂入".into(),
-        ));
+        return Err(RenderError::Config(format!(
+            "config 的配置文档缺席：{ENV_CONFIGMAP} 的内容必须由调用方喂入"
+        )));
     }
     let parsed: Value = serde_json::from_str(&config.cogneva_json)
-        .map_err(|e| RenderError::Config(format!("config.cogneva_json 不是合法 JSON：{e}")))?;
+        .map_err(|e| RenderError::Config(format!("config 的配置文档不是合法 JSON：{e}")))?;
     let transformed = transform_cogneva_json(&config.cogneva_json, &inputs.namespace)?;
     let ns = inputs.namespace.as_str();
     let mut out = Vec::new();
@@ -344,9 +350,9 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.push(config_map(CONFIG_CONFIGMAP, ns, "config", json_data));
 
     if config.prompts.is_empty() {
-        return Err(RenderError::Config(
-            "config.prompts 缺席：cogneva-prompts 的内容必须由调用方喂入".into(),
-        ));
+        return Err(RenderError::Config(format!(
+            "config.prompts 缺席：{PROMPTS_CONFIGMAP} 的内容必须由调用方喂入"
+        )));
     }
     let prompts: BTreeMap<String, String> = config
         .prompts
@@ -381,7 +387,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
             .and_then(Value::as_object_mut)
         {
             labels.insert(
-                "cogneva.io/registry-role".to_string(),
+                REGISTRY_ROLE_LABEL.to_string(),
                 Value::String("endpoints".to_string()),
             );
         }
@@ -392,24 +398,9 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::fixture_inputs_other as inputs;
     use super::*;
-    use crate::render::{fixture_config, fixture_limit_range, fixture_workload_resources, Profile};
-
-    fn inputs(profile: Profile) -> Inputs {
-        Inputs {
-            namespace: "other-ns".into(),
-            profile,
-            ready_servers: 2,
-            image: "registry.example.invalid/cogneva:main-abc123".into(),
-            secrets_create: false,
-            gateway_max_replicas: 2,
-            security_gateway_max_replicas: 2,
-            limit_range: fixture_limit_range(),
-            workload_resources: fixture_workload_resources(),
-            topology: Default::default(),
-            config: fixture_config(),
-        }
-    }
+    use crate::render::Profile;
 
     fn named<'a>(docs: &'a [Value], name: &str) -> Option<&'a Value> {
         docs.iter().find(|d| d["metadata"]["name"] == name)
@@ -467,7 +458,7 @@ mod tests {
         let mut missing = inputs(Profile::Single);
         missing.config.cogneva_json.clear();
         let err = render(&missing).unwrap_err().to_string();
-        assert!(err.contains("cogneva_json"), "{err}");
+        assert!(err.contains("配置文档"), "{err}");
     }
 
     #[test]
@@ -489,9 +480,9 @@ mod tests {
         let docs = render(&inputs(Profile::Single)).unwrap();
         let cfg = named(&docs, "cogneva-config").unwrap();
         assert_eq!(cfg["data"].as_object().unwrap().len(), 37);
-        assert!(cfg["data"].get("COGNEVA_LOKI_ENDPOINT").is_none());
+        assert!(cfg["data"].get(cog_core::env::LOKI_ENDPOINT_ENV).is_none());
         assert_eq!(
-            cfg["data"]["COGNEVA_SECURITY_GATEWAY_BASE"],
+            cfg["data"][cog_core::env::SECURITY_GATEWAY_BASE],
             "http://cogneva-security-gateway:8081"
         );
         let multi = render(&inputs(Profile::Multi)).unwrap();

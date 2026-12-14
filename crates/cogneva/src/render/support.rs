@@ -14,7 +14,7 @@ use cog_core::topology::{
     SECURITY_GATEWAY, WORKLOAD_NAME,
 };
 
-const LOCAL_RETAIN_CLASS: &str = "cogneva-local-retain";
+pub(crate) const LOCAL_RETAIN_CLASS: &str = "cogneva-local-retain";
 const LOCAL_PATH_PROVISIONER: &str = "rancher.io/local-path";
 
 /// Labels for objects that carry the managed-by stamp and no component (the
@@ -24,7 +24,7 @@ fn managed_by_only(name: &str) -> Value {
     let mut map = serde_json::Map::new();
     map.insert(LABEL_NAME.to_string(), json!(name));
     map.insert(
-        "app.kubernetes.io/managed-by".to_string(),
+        cog_core::topology::MANAGED_BY_LABEL.to_string(),
         json!("cogneva-render"),
     );
     Value::Object(map)
