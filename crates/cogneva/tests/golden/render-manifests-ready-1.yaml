@@ -97,6 +97,7 @@ spec:
       resources:
         requests:
           storage: 10Gi
+      volumeMode: Filesystem
 ---
 apiVersion: v1
 kind: Service
@@ -253,6 +254,7 @@ spec:
       resources:
         requests:
           storage: 10Gi
+      volumeMode: Filesystem
 ---
 apiVersion: v1
 kind: Service
@@ -525,6 +527,7 @@ spec:
       resources:
         requests:
           storage: 5Gi
+      volumeMode: Filesystem
 ---
 apiVersion: v1
 kind: Service
