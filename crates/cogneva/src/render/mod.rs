@@ -467,6 +467,7 @@ fn postgres_backend() -> stateful::BackendSpec {
         sidecars: vec![stateful::SidecarSpec {
             name: "postgres-exporter".into(),
             image: POSTGRES_EXPORTER_IMAGE.into(),
+            image_pull_policy: "IfNotPresent",
             command: Vec::new(),
             args: Vec::new(),
             env: vec![
@@ -700,7 +701,15 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
                         {
                             "name": "volume-walker",
                             "image": inputs.image.clone(),
-                            "imagePullPolicy": "IfNotPresent",
+                            // The project image is delivered under a moving rev
+                            // tag. `IfNotPresent` makes the node's cached binary
+                            // the authority: the manifest matches and the pod is
+                            // Running, but the walker is still the previous rev
+                            // (the live writer ran `cogneva:local` this way and
+                            // exported no registry GC readings). The per-site
+                            // cache renderer already pulls `Always` for the same
+                            // sidecar; the writer must not be the exception.
+                            "imagePullPolicy": "Always",
                             "command": [format!("{APP_DIR}/cogneva")],
                             "args": ["volume-walker"],
                             "env": [
@@ -1138,6 +1147,11 @@ mod tests {
             .find(|c| c["name"] == "volume-walker")
             .expect("no walker sidecar");
         assert_eq!(walker["image"], "localhost:30500/cogneva:main-rev42");
+        assert_eq!(
+            walker["imagePullPolicy"], "Always",
+            "the walker follows a moving rev tag; a cached previous rev would keep \
+             the registry GC readings absent"
+        );
         let pvc = docs
             .iter()
             .find(|d| {

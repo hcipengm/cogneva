@@ -256,6 +256,10 @@ pub struct BackendSpec {
 pub struct SidecarSpec {
     pub name: String,
     pub image: String,
+    /// `Always` for the project image (its rev tag moves), `IfNotPresent` for a
+    /// pinned third-party image. The renderer does not guess this from the
+    /// image string: the sidecar that runs our binary has to say so.
+    pub image_pull_policy: &'static str,
     pub command: Vec<String>,
     pub args: Vec<String>,
     pub env: Vec<EnvVar>,
@@ -568,7 +572,7 @@ fn sidecar_container(sidecar: &SidecarSpec) -> Value {
     let mut container = mapping_map(vec![
         ("name", s(&sidecar.name)),
         ("image", s(&sidecar.image)),
-        ("imagePullPolicy", s("IfNotPresent")),
+        ("imagePullPolicy", s(sidecar.image_pull_policy)),
         ("resources", sidecar.resources.clone()),
     ]);
     if !ports.is_empty() {

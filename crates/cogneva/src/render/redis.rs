@@ -186,6 +186,7 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
         init_containers: vec![stateful::SidecarSpec {
             name: "aof-repair".into(),
             image: inputs.image.clone(),
+            image_pull_policy: "Always",
             command: vec!["sh".into(), "-c".into(), aof_repair()],
             args: Vec::new(),
             env: Vec::new(),
@@ -203,6 +204,7 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
             stateful::SidecarSpec {
                 name: "redis-info-exporter".into(),
                 image: REDIS_IMAGE.into(),
+                image_pull_policy: "IfNotPresent",
                 command: vec!["sh".into(), "-c".into(), INFO_EXPORTER.into()],
                 args: Vec::new(),
                 env: vec![secret_env(
@@ -220,6 +222,7 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
             stateful::SidecarSpec {
                 name: "aof-report-exporter".into(),
                 image: AOF_EXPORTER_IMAGE.into(),
+                image_pull_policy: "IfNotPresent",
                 command: Vec::new(),
                 args: vec![
                     "--collector.disable-defaults".into(),
@@ -271,6 +274,8 @@ mod tests {
             spec.init_containers[0].image,
             "localhost:30500/cogneva:rev-42"
         );
+        assert_eq!(spec.init_containers[0].image_pull_policy, "Always");
+        assert_eq!(spec.sidecars[0].image_pull_policy, "IfNotPresent");
         assert!(spec.init_containers[0].command[2].contains("repair-aof"));
         assert_eq!(spec.sidecars.len(), 2);
         assert_eq!(spec.sidecars[0].name, "redis-info-exporter");
