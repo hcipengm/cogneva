@@ -2761,8 +2761,8 @@ apiVersion: v1
 kind: LimitRange
 metadata:
   annotations:
-    cogneva.io/largest-limit-cpu-milli: 8000
-    cogneva.io/largest-limit-memory-bytes: 17179869184
+    cogneva.io/largest-limit-cpu-milli: '8000'
+    cogneva.io/largest-limit-memory-bytes: '17179869184'
     cogneva.io/largest-limit-source: live
   labels:
     app.kubernetes.io/component: resource-governance
@@ -2784,3 +2784,10 @@ spec:
       cpu: 10m
       memory: 16Mi
     type: Container
+  - default:
+      storage: 1Gi
+    max:
+      storage: 935Gi
+    min:
+      storage: 1Gi
+    type: PersistentVolumeClaim
