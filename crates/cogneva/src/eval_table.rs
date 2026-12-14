@@ -56,7 +56,7 @@ use crate::eval_platform::{
 ///
 /// 表要能两次跑逐字节相等，列序就不能由命令行给的先后决定——那会让两次「同一组基准」
 /// 因为参数顺序不同而产出两张排不上版的表。
-pub const BENCHMARKS: [&str; 3] = ["hle", "swe-bench-pro", "toolathlon"];
+pub const BENCHMARKS: [&str; 4] = ["hle", "platform-shell", "swe-bench-pro", "toolathlon"];
 
 /// 表里的列名 → 取数脚本目录里的名字。
 ///
@@ -814,6 +814,11 @@ pub struct Wiring {
     /// `hle` 为 `None` 时的那句原因，与上面两条同一个理由：缺的可能是端点（网页检索 /
     /// 抓取没接）、执行面（没有沙箱执行器），每一件的处置不同，所以照原因念。
     pub hle_reason: Option<String>,
+    /// `platform-shell` 那一列的环境工厂（A39）：按题造一个 `CageCaseEnv`（平台执行器的笼）。
+    /// 这一列的环境就是平台执行器本身，不是每题一台镜像。
+    pub platform_shell: Option<Arc<cog_eval::adapters::platform_shell::EnvFactory>>,
+    /// `platform_shell` 为 `None` 时的那句原因。
+    pub platform_shell_reason: Option<String>,
     /// 这次声明进来的外部流派（按声明顺序）。空 ＝ 这次跑只有仓里那四行。
     pub foreign_flows: Vec<crate::eval_container::ForeignFlowSpec>,
     /// 声明读不出来时的那句原因。它是**整块**不成立的原因：一块声明里有一行写坏，
@@ -1257,6 +1262,17 @@ fn missing_dependencies(
     }
     // 这一条与 swe-bench-pro 同形：树里有实现（Pod 后端与工具面都在），缺的只可能是这次
     // 没把它接进来。写成 `NotImplemented` 会把读的人送去等一个已经落地的功能。
+    if benchmarks.contains(&"platform-shell") && wiring.platform_shell.is_none() {
+        missing.push(Missing::new(
+            "platform-shell",
+            MissingScope::Column("platform-shell".to_string()),
+            Absence::NotWired,
+            wiring
+                .platform_shell_reason
+                .clone()
+                .unwrap_or_else(|| "the platform executor is not wired into this run".to_string()),
+        ));
+    }
     if benchmarks.contains(&"toolathlon") && wiring.toolathlon.is_none() {
         missing.push(Missing::new(
             "toolathlon",
@@ -1545,6 +1561,27 @@ pub(crate) fn build_benchmark(
                 HleToolkit::without_tools()
             },
         ),
+        "platform-shell" => {
+            // 没有平台执行器时给一个 NoEnv：判分读不到执行面会明确报错，`missing_dependencies`
+            // 同时把这一列记为 `NotWired`——「这一跑没接上」与「这道题没有环境」分开。
+            let env_factory = wiring.platform_shell.clone().unwrap_or_else(|| {
+                Arc::new(|_case: &cog_eval::EvalCase| {
+                    Arc::new(cog_eval::scaffold::NoEnv) as Arc<dyn cog_eval::scaffold::CaseEnv>
+                })
+            });
+            cog_eval::adapters::platform_shell::platform_shell_benchmark(
+                env_factory,
+                if with_tools {
+                    cog_eval::adapters::platform_shell::PlatformShellToolkit::with_factory(
+                        Arc::new(|_case, env| {
+                            cog_eval::adapters::platform_shell::platform_shell_tools(env)
+                        }),
+                    )
+                } else {
+                    cog_eval::adapters::platform_shell::PlatformShellToolkit::without_tools()
+                },
+            )
+        }
         "swe-bench-pro" => swe_pro_benchmark(
             wiring.swe_pro.clone(),
             if with_tools {
@@ -1565,7 +1602,10 @@ pub(crate) fn build_benchmark(
 /// 与 [`build_benchmark`] 分开，是为了让「哪一列收工具臂」是一条**读得出来的**判据，而不是
 /// 埋在 match 分支里的一个 if：加一列的工具实现时，改的是这里一处。
 fn has_tool_implementations(name: &str) -> bool {
-    matches!(name, "hle" | "swe-bench-pro" | "toolathlon")
+    matches!(
+        name,
+        "hle" | "platform-shell" | "swe-bench-pro" | "toolathlon"
+    )
 }
 
 /// toolathlon 那一列的工具面：带工具臂时绑上**按题现造**的工厂，只有诊断臂才关掉。
@@ -2103,6 +2143,15 @@ async fn wiring_from_config(args: &EvalTableArgs) -> Wiring {
             Some(http) => {
                 match cog_extension::executor_backend(system.sandbox_executor_url.clone()) {
                     Ok(sandbox) => {
+                        // A39：`platform-shell` 每一题的环境就是平台执行器的笼——同一份执行器
+                        // 后端按题造一个 `CageCaseEnv`，工具与判分都落在那只笼里。
+                        let shell_backend = sandbox.clone();
+                        wiring.platform_shell = Some(Arc::new(move |case: &cog_eval::EvalCase| {
+                            Arc::new(crate::eval_cage::CageCaseEnv::new(
+                                shell_backend.clone(),
+                                case.id.clone(),
+                            )) as Arc<dyn cog_eval::scaffold::CaseEnv>
+                        }));
                         match crate::eval_hle::hle_tool_factory(crate::eval_hle::HleToolInputs {
                             http: http.clone(),
                             web_search_base: web.web_search_base.clone(),
@@ -2118,7 +2167,10 @@ async fn wiring_from_config(args: &EvalTableArgs) -> Wiring {
                     Err(why) => {
                         wiring.hle_reason = Some(format!(
                             "no sandbox executor for HLE's `python` tool: {why}"
-                        ))
+                        ));
+                        wiring.platform_shell_reason = Some(format!(
+                            "no sandbox executor for platform-shell cases: {why}"
+                        ));
                     }
                 }
             }
