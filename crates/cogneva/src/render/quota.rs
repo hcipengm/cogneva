@@ -79,11 +79,11 @@ fn parse_memory_bytes(text: &str) -> Option<u64> {
 }
 
 fn cpu_str(milli: u64) -> String {
-    ((milli + 999) / 1000).to_string()
+    milli.div_ceil(1000).to_string()
 }
 
 fn mem_str(bytes: u128) -> String {
-    let gib = (bytes + GIB - 1) / GIB;
+    let gib = bytes.div_ceil(GIB);
     format!("{gib}Gi")
 }
 
@@ -378,7 +378,7 @@ pub fn render(inputs: &Inputs, docs: &[Value]) -> Option<Value> {
                         .pointer("/spec/resources/requests/storage")
                         .and_then(Value::as_str)
                         .and_then(parse_memory_bytes);
-                    storage += raw.map(u64::from).unwrap_or(0) as u128;
+                    storage += raw.unwrap_or(0) as u128;
                     if raw.is_none() {
                         storage += default_storage;
                     }
@@ -394,7 +394,7 @@ pub fn render(inputs: &Inputs, docs: &[Value]) -> Option<Value> {
                             .pointer("/spec/resources/requests/storage")
                             .and_then(Value::as_str)
                             .and_then(parse_memory_bytes);
-                        storage += raw.map(u64::from).unwrap_or(0) as u128;
+                        storage += raw.unwrap_or(0) as u128;
                         if raw.is_none() {
                             storage += default_storage;
                         }
