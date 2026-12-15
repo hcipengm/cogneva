@@ -58,6 +58,7 @@ pub mod app;
 pub mod batch;
 pub mod configmaps;
 pub mod crawl4ai;
+pub mod defaults;
 pub mod evolution;
 pub mod export;
 pub mod ingress;

@@ -1,103 +1,155 @@
 //! 部署侧拼 `/metrics` 的 URL 与 Rust 常量必须指向同一个值。
 //!
 //! 生产源里路径只声明一次（`cog-core::contract::observability::METRICS_PATH`），
-//! 但 Helm 读不到 Rust 常量，部署侧的 URL 只能从 chart 的值拼。两边各写一份时，
-//! 改路径不会报错：Rust 在旧路径上答、抓取端在新路径上拿 404，读数看起来只是
-//! 「这个 Pod 很安静」。所以这里把 chart 的值与 Rust 常量逐字比对，并把三个
-//! 拼 URL 的站点钉在同一个 values 键上——部署侧不做 import，靠的就是这条门。
+//! 渲染器把它写进交付清单的抓取 URL。两边各写一份时，改路径不会报错：Rust 在
+//! 旧路径上答、抓取端在新路径上拿 404，读数看起来只是「这个 Pod 很安静」。所以
+//! 这里把每个 profile 现场渲染出来的清单里的抓取 URL 与 Rust 常量逐字比对。
 //!
-//! `templates/postgres.yaml` 的路径属于 Postgres exporter 自己的面，不在此列；
-//! 渲染产物由读者现场生成（`deploy/scripts/lib/rendered-cache.sh`），不在仓里，
-//! 也没有「新鲜度」可比，这里不重复。
+//! `42-statefulset-postgres.yaml` 里 Postgres exporter 自己的 `path: /metrics`
+//! 属于它的面，不走这些 env，不在此列；`/metrics` 只出现在注释或这个 exporter
+//! 抓取面时不算第二份路径。
 
 use crate::common;
 
-use common::routes::read_repo;
-use common::yaml::values_entry;
+use common::routes::{read, rendered_root, walk};
+use common::yaml::docs;
 
-const VALUES_YAML: &str = "deploy/helm/cogneva/values.yaml";
-const VALUES_BLOCK: &str = "observability:";
-const VALUES_KEY: &str = "metricsPath:";
-const CHART_VALUE: &str = ".Values.observability.metricsPath";
+fn profiles_in(root: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(root)
+        .unwrap_or_else(|e| panic!("{}: {e}", root.display()))
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    assert!(
+        !names.is_empty(),
+        "{} 下一个 profile 渲染目录都没有：判据没有题目",
+        root.display()
+    );
+    names
+}
 
-const EVOLUTION: &str = "deploy/helm/cogneva/templates/evolution.yaml";
-const GATEWAY: &str = "deploy/helm/cogneva/templates/_app-pod.tpl";
-const APP_CONFIG: &str = "deploy/helm/cogneva/templates/app-config.yaml";
+fn env_values(doc: &serde_yaml::Value, name: &str, out: &mut Vec<String>) {
+    match doc {
+        serde_yaml::Value::Mapping(map) => {
+            if map.get("name").and_then(|v| v.as_str()) == Some(name) {
+                if let Some(value) = map.get("value").and_then(|v| v.as_str()) {
+                    out.push(value.to_string());
+                }
+            }
+            for (_, child) in map {
+                env_values(child, name, out);
+            }
+        }
+        serde_yaml::Value::Sequence(items) => {
+            for item in items {
+                env_values(item, name, out);
+            }
+        }
+        _ => {}
+    }
+}
 
 #[test]
-fn the_chart_and_the_rust_constant_name_the_same_metrics_path() {
-    let chart_path = values_entry(VALUES_YAML, VALUES_BLOCK, VALUES_KEY).unwrap_or_else(|| {
-        panic!(
-            "values.yaml 的 {VALUES_BLOCK} 段里没有 {VALUES_KEY}：引用不存在的键会渲染成空串，\
-             抓取地址会静默落回旧路径"
-        )
-    });
-    assert_eq!(
-        chart_path,
-        cog_core::contract::observability::METRICS_PATH,
-        "chart 的 {VALUES_KEY} 与 Rust 常量不是同一个值：部署侧会去抓旧路径，\
-         而进程在另一个路径上答"
+fn every_rendered_scrape_url_ends_at_the_rust_metrics_path() {
+    let root = rendered_root();
+    let expected = cog_core::contract::observability::METRICS_PATH;
+    let mut seen = 0usize;
+    for profile in profiles_in(&root) {
+        let mut files = Vec::new();
+        walk(&root.join(&profile), &["yaml", "yml"], &mut files);
+        files.sort();
+        for path in files {
+            let text = read(&path);
+            for doc in docs(&text, &path.display().to_string()) {
+                for env_name in [
+                    "COGNEVA_CLAIM_STORE_METRICS_URL",
+                    "COGNEVA_GITOPS_METRICS_URL",
+                ] {
+                    let mut values = Vec::new();
+                    env_values(&doc, env_name, &mut values);
+                    for value in values {
+                        let url = value.trim_end_matches('/');
+                        assert!(
+                            url.ends_with(&format!("/{}", expected.trim_start_matches('/'))),
+                            "{} 的 {env_name} 是 {value:?}，没有落在 Rust 常量 {expected:?} 上：\
+                             部署侧会去抓旧路径，而进程在另一个路径上答",
+                            path.display()
+                        );
+                        seen += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        seen >= 2,
+        "只找到 {seen} 处抓取 URL（至少要覆盖 claim-store 与 gitops 两处）：判据没有题目"
     );
 }
 
 #[test]
-fn every_deploy_side_scrape_url_reads_the_chart_value() {
-    for (file, marker) in [
-        (EVOLUTION, "COGNEVA_CLAIM_STORE_METRICS_URL"),
-        (GATEWAY, "COGNEVA_GITOPS_METRICS_URL"),
-        (APP_CONFIG, "\"localhost:8080/metrics\""),
-    ] {
-        let text = read_repo(file);
-        let lines: Vec<&str> = text.lines().collect();
-        let index = lines
-            .iter()
-            .position(|line| line.contains(marker))
-            .unwrap_or_else(|| {
-                panic!("{file} 里找不到 {marker}：抓取地址被搬走或改名，本门盯着的站点不在了")
-            });
-        // env 名与它的值不在同一行：名字是 `- name:`，取值是下一行。两行一起看，
-        // 但不越到更远的地方——越远就可能读到隔壁无关的 `.Values` 引用。
-        let site = lines[index..lines.len().min(index + 2)].join("\n");
-        assert!(
-            site.contains(CHART_VALUE),
-            "{file} 的 {marker} 没有从 {CHART_VALUE} 拼（这一处是 {site:?}）：\
-             改 chart 的值不会改到这个 URL"
-        );
+fn rendered_containers_do_not_compose_a_second_metrics_path() {
+    let root = rendered_root();
+    let expected = cog_core::contract::observability::METRICS_PATH.trim_start_matches('/');
+    let mut offenders = Vec::new();
+    let mut seen = 0usize;
+    for profile in profiles_in(&root) {
+        let mut files = Vec::new();
+        walk(&root.join(&profile), &["yaml", "yml"], &mut files);
+        files.sort();
+        for path in files {
+            let text = read(&path);
+            for doc in docs(&text, &path.display().to_string()) {
+                let mut envs = Vec::new();
+                collect_metrics_envs(&doc, &mut envs);
+                for (name, value) in envs {
+                    if !value.contains("://") {
+                        continue;
+                    }
+                    seen += 1;
+                    if !value
+                        .trim_end_matches('/')
+                        .ends_with(&format!("/{expected}"))
+                    {
+                        offenders.push(format!("{} {name}={value}", path.display()));
+                    }
+                }
+            }
+        }
     }
-}
-
-#[test]
-fn the_templates_do_not_compose_a_second_metrics_path() {
-    for file in [EVOLUTION, GATEWAY] {
-        let text = read_repo(file);
-        let offenders: Vec<String> = text
-            .lines()
-            .enumerate()
-            .filter(|(_, line)| !line.trim_start().starts_with('#'))
-            .filter(|(_, line)| line.contains("/metrics"))
-            .map(|(number, line)| format!("{file}:{}: {line}", number + 1))
-            .collect();
-        assert!(
-            offenders.is_empty(),
-            "部署侧还在自己拼指标路径；改 chart 的值不会改到它们：\n{}",
-            offenders.join("\n")
-        );
-    }
-
-    // app-config 的端口替换表要按 `files/cogneva.json` 里的字面量做 `from` 匹配，
-    // 所以那一行会带一个源字面量；允许它，是因为同一行右侧的 `to` 是从 chart 取的。
-    let text = read_repo(APP_CONFIG);
-    let offenders: Vec<String> = text
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| !line.trim_start().starts_with('#'))
-        .filter(|(_, line)| line.contains("/metrics"))
-        .filter(|(_, line)| !line.contains(CHART_VALUE))
-        .map(|(number, line)| format!("{APP_CONFIG}:{}: {line}", number + 1))
-        .collect();
     assert!(
         offenders.is_empty(),
-        "app-config 的指标路径没有全部从 chart 取：\n{}",
+        "渲染产物里出现了指向别的 metrics 路径的抓取地址：\n{}",
         offenders.join("\n")
     );
+    assert!(
+        seen >= 2,
+        "只找到 {seen} 处 METRICS 类 URL env（至少要覆盖 claim-store 与 gitops）：判据没有题目"
+    );
+}
+
+fn collect_metrics_envs(doc: &serde_yaml::Value, out: &mut Vec<(String, String)>) {
+    match doc {
+        serde_yaml::Value::Mapping(map) => {
+            if let (Some(name), Some(value)) = (
+                map.get("name").and_then(|v| v.as_str()),
+                map.get("value").and_then(|v| v.as_str()),
+            ) {
+                if name.ends_with("METRICS_URL") || name.contains("METRICS_URL") {
+                    out.push((name.to_string(), value.to_string()));
+                }
+            }
+            for (_, child) in map {
+                collect_metrics_envs(child, out);
+            }
+        }
+        serde_yaml::Value::Sequence(items) => {
+            for item in items {
+                collect_metrics_envs(item, out);
+            }
+        }
+        _ => {}
+    }
 }
