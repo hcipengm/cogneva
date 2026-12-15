@@ -597,8 +597,8 @@ fn capability_cell(inventory: &crate::capabilities::Inventory) -> Cell {
 ///
 /// - **窗口是进程的**：计数器在被调起工具的那个进程里，重启清零。所以它是「本进程自
 ///   启动以来」，不是「历史上」；把两个读数并排看之前先看这一句。
-/// - **哪几层没计数**：插件与 MCP 那两层没有计数器（见清单里 `calls` 的来源说明）。
-///   求和时它们不贡献，一行字把它们点出来，否则「插件 7 项」会被读成「7 项没人点」。
+/// - **哪几层没计数**：对话层没有计数器（见清单里 `calls` 的来源说明）。求和时它
+///   不贡献，一行字把它点出来，否则「对话 7 项」会被读成「7 项没人点」。
 fn usage_reading(inventory: &crate::capabilities::Inventory) -> Reading {
     let Some((total, without_counter)) = inventory.call_total() else {
         // 一层都没有计数器时才到这里。这不是 0：`0` 是量到的「没人点」。
@@ -988,17 +988,17 @@ mod tests {
                     },
                 ),
                 (
-                    crate::capabilities::Source::Plugin,
+                    crate::capabilities::Source::Conversation,
                     crate::capabilities::SourceReading::Measured {
                         entries: 1,
-                        callable: 0,
+                        callable: 1,
                     },
                 ),
             ],
             entries: vec![
                 entry("read_file", crate::capabilities::Source::Builtin, Some(4)),
                 entry("write_file", crate::capabilities::Source::Builtin, Some(1)),
-                entry("helper", crate::capabilities::Source::Plugin, None),
+                entry("helper", crate::capabilities::Source::Conversation, None),
             ],
             ..Default::default()
         };
@@ -1022,8 +1022,8 @@ mod tests {
             "这个数的窗口是进程的，必须与数一起印：{note:?}"
         );
         assert!(
-            note.contains("plugin"),
-            "没有计数器的那一层要点名，否则「插件 1 项」被读成「1 项没人点」：{note:?}"
+            note.contains("conversation"),
+            "没有计数器的那一层要点名，否则「对话 1 项」被读成「1 项没人点」：{note:?}"
         );
     }
 

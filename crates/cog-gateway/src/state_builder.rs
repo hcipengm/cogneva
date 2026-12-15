@@ -178,6 +178,7 @@ pub async fn build_gateway_state(
         session_manager: Some(session_manager.clone()),
         sandbox_backend: Some(sandbox_backend.clone()),
         plugin_registry: Some(plugin_registry.clone()),
+        plugin_call_counts: Some(Arc::new(crate::plugin_calls::PluginCallCounts::new())),
         guardrail: Some(guardrail.clone()),
         eval_service: eval_service.clone(),
         observables,

@@ -177,6 +177,7 @@ async fn spawn_app_full(
         metrics_dimensions: Vec::new(),
         mcp_client: None,
         mcp_call_counts: None,
+        plugin_call_counts: None,
         workspace_store: None,
         governance_store: None,
         security_keys: None,
