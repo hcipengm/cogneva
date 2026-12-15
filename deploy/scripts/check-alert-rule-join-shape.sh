@@ -43,7 +43,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-CONFIG="${1:-${ROOT}/deploy/helm/cogneva/files/cogneva.json}"
+CONFIG="${1:-${ROOT}/deploy/assets/files/cogneva.json}"
 MANIFESTS="${2:-${ROOT}/deploy/k3s/observability/manifests}"
 
 command -v python3 >/dev/null || { echo "缺少依赖：python3" >&2; exit 3; }

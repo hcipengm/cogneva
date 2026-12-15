@@ -31,7 +31,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/../.." && pwd)
 
 # 覆盖口只给夹具用：它把配置复制到临时文件里加一条规则，看这一笔会不会红。
-config="${COGNEVA_ALERT_CONFIG:-${root}/deploy/helm/cogneva/files/cogneva.json}"
+config="${COGNEVA_ALERT_CONFIG:-${root}/deploy/assets/files/cogneva.json}"
 fixtures_dir="${COGNEVA_ALERT_FIXTURES:-${root}/deploy/k3s/observability/tests}"
 baseline_file="${COGNEVA_ALERT_COVERAGE_BASELINE:-${here}/alert-rule-firing-coverage.baseline}"
 

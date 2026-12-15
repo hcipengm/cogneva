@@ -26,7 +26,7 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 gate="${repo}/deploy/scripts/check-alert-rule-join-shape.sh"
-config="${repo}/deploy/helm/cogneva/files/cogneva.json"
+config="${repo}/deploy/assets/files/cogneva.json"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { printf 'ok    %s\n' "$*"; }
 

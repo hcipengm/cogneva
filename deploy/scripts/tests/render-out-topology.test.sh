@@ -36,7 +36,7 @@ fake_kubectl() { # $1 dir, $2 body
 # four-node cluster) and a fake live cluster saying 4 are the same input, and
 # equality would then read as "the live count was ignored".
 header_nodes="$(awk '/^# topology-nodes:/{print $3; exit}' \
-  "$repo/deploy/helm/cogneva/values.resource-governance.k3s-multi.yaml")"
+  "$repo/deploy/assets/values.resource-governance.k3s-multi.yaml")"
 case "${header_nodes}" in
   ''|*[!0-9]*) fail "the committed governance header for k3s-multi has no node count" ;;
 esac

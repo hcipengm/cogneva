@@ -17,11 +17,11 @@
 # buildah 两条：`round_incomplete` 是「一小时里跑过」与「读数超过十二小时没更新」的合取
 # （界比别的族宽得多——构建存储的读数本来就慢）；`live_refs_empty` 判的是唯一活镜像数掉到 1 以下。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-dag-skill-restore-upgrade.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: dag_task_stalled_after_ready
 # rule: dag_task_reclaimed_despite_backlog

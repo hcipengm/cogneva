@@ -28,11 +28,11 @@
 # 只判响不响的夹具对这一族缺陷完全失明。表达式用 `'__rule_promql:<名字>'` 占位，由跑者
 # 换成发货那一份；抄进夹具的那一份在规则被改回去时不会红，等于没判。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-store-counter-window.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: change_tier_routing_inert
 

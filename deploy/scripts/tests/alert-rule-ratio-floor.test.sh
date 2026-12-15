@@ -44,7 +44,7 @@ trap 'rm -rf "$work"' EXIT
 # 「全都合规」在汇总行上同形），所以只用清单的格子也要往进程内库放一条不判的占位规则，
 # 只用进程内库的格子也要往清单里放。占位规则是普通阈值，不进 ratio 家族。
 seed() {
-  mkdir -p "$1/deploy/k3s/observability/manifests" "$1/deploy/helm/cogneva/files"
+  mkdir -p "$1/deploy/k3s/observability/manifests" "$1/deploy/assets/files"
   printf 'PlaceholderJSON|max(node_inodes_pct) > 85\n' | json_rules "$1"
   yaml_rule "$1" PlaceholderYAML 'max(node_inodes_pct) > 85'
 }
@@ -61,7 +61,7 @@ for line in sys.stdin.read().splitlines():
 json.dump({"observability": {"infra_watch": {"rules": rules}}},
           open(sys.argv[1], "w", encoding="utf-8"), indent=2)
 PY
-  python3 "$work/.json-maker.py" "$1/deploy/helm/cogneva/files/cogneva.json"
+  python3 "$work/.json-maker.py" "$1/deploy/assets/files/cogneva.json"
 }
 
 yaml_rule() { # $1=树 $2=告警名 $3=表达式
@@ -84,7 +84,7 @@ YAML
 
 run() { # $1=树 [args...]
   local tree="$1"; shift
-  python3 "$gate" "$tree/deploy/helm/cogneva/files/cogneva.json" \
+  python3 "$gate" "$tree/deploy/assets/files/cogneva.json" \
                   "$tree/deploy/k3s/observability/manifests" "$@" 2>&1
 }
 

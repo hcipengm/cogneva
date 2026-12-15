@@ -125,7 +125,7 @@ def main(argv):
         elif a.startswith("-"):
             print(f"check-alert-rule-ratio-floor: unknown argument {a}", file=sys.stderr)
             return 2
-    config = args[0] if args else "deploy/helm/cogneva/files/cogneva.json"
+    config = args[0] if args else "deploy/assets/files/cogneva.json"
     manifests = args[1] if len(args) > 1 else "deploy/k3s/observability/manifests"
 
     try:

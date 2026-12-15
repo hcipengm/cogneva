@@ -25,7 +25,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
-sql_file="${repo}/deploy/helm/cogneva/files/db-role-bootstrap.sh"
+sql_file="${repo}/deploy/assets/files/db-role-bootstrap.sh"
 fail() { echo "FAIL: $*"; exit 1; }
 
 [ -f "${sql_file}" ] || fail "引导脚本不在树里：${sql_file}"

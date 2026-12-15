@@ -209,7 +209,7 @@ impl ChangeLedgerStore for DeclarationLog {
 
 fn arguments() -> serde_json::Value {
     serde_json::json!({
-        "path": "deploy/helm/cogneva/files/cogneva.json",
+        "path": "deploy/assets/files/cogneva.json",
         "literal": "\"skill_cache_ttl_secs\": 30",
         "why": "技能清单几乎不变，而这棵树里的缓存每 30 秒就重读一遍，白白占了每一轮的读预算",
     })

@@ -16,8 +16,7 @@ YAML 解析——chart 的模板里有 Go 模板语法，解析器进不去，�
 写得清清楚楚：块的第一条列表项的缩进就是这一层的缩进，只有同缩进的条目属于同一层
 （更深的是它们的子列表，例如 containers 里的 env）。
 
-读的文件：`deploy/k3s/` 下的静态清单与 `deploy/helm/cogneva/templates/` 下的模板。
-`deploy/rendered/` 按既有约定不读——它是渲染产物，同一句话在拥有它的模板里判。
+读的文件：`deploy/k3s/` 下的静态清单（渲染产物由渲染器写出时的 StrictLoader 判重键）。
 """
 
 from __future__ import annotations
@@ -43,7 +42,6 @@ LIST_KEYS = (
 SOURCES = (
     "deploy/k3s/*.yaml",
     "deploy/k3s/observability/manifests/*.yaml",
-    "deploy/helm/cogneva/templates/*.yaml",
 )
 
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# reads: deploy/helm/cogneva/profiles/*.yaml subject
-# reads: deploy/assets/{evolution-config,registry-sites.json} fixed data assets
+# reads: renderer profile list (cogneva render-manifests --list-profiles)
+# reads: deploy/assets/ fixed data assets (files/, evolution-config, registry-sites)
 # writes: deploy/rendered/*/* generated
-# writes: deploy/helm/cogneva/values.resource-governance.*.yaml generated
+# writes: deploy/assets/values.resource-governance.*.yaml generated
 # writes: deploy/k3s/resource-quota.yaml generated
 # 预渲染部署 profile：渲染器（`cogneva render-manifests`）是唯一渲染实现，本脚本
 # 把它的输出落成 standalone YAML（deploy/rendered/<profile>/），供元启动
@@ -31,30 +31,13 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-CHART_DIR="$REPO_ROOT/deploy/helm/cogneva"
-PROFILES_DIR="$CHART_DIR/profiles"
 ASSETS_DIR="$REPO_ROOT/deploy/assets"
+GOVERNANCE_DIR="$ASSETS_DIR"
 RENDERED_DIR="$REPO_ROOT/deploy/rendered"
 
-# profile 的集合是**读出来的**：deploy/helm/cogneva/profiles/ 下的每个 `<名字>.yaml` 就是
-# 一个 profile。写死一份名单，新增的那一个会安静地不渲染，
-# `deploy/rendered/<新名字>/` 也不会出现——下游按目录读 profile 的那几条门（采集器覆盖、
-# 读权限载体）于是也看不见它，几处一起空白，而空白读作「本来就没有这个 profile」。
-PROFILES=()
-for profile_file in "$PROFILES_DIR"/*.yaml; do
-    [ -e "$profile_file" ] || continue
-    PROFILES+=("$(basename "$profile_file" .yaml)")
-done
-if [ "${#PROFILES[@]}" -eq 0 ]; then
-    echo "FAIL: ${PROFILES_DIR} 下一个 profile 都没有——判不了该渲染哪些，这不等于全过" >&2
-    exit 2
-fi
-
-# 额度是投影出来的产物，不是 values 里手写的一段：见 project-resource-governance.py
-# 的头部。它单独成文件，是因为 values.yaml 里全是人写的注释，而投影要整份重写；
-# 又按 profile 各一份，因为同一份清单在不同拓扑下声明的卷与副本并不相同（生产
-# profile 不建本地 Retain StorageClass，卷就少一条），投影也就不是同一个数。
-generated_values() { echo "$CHART_DIR/values.resource-governance.$1.yaml"; }
+# 额度是投影出来的产物，按 profile 各一份：同一份清单在不同拓扑下声明的卷与副本
+# 并不相同，投影也就不是同一个数。
+generated_values() { echo "$GOVERNANCE_DIR/values.resource-governance.$1.yaml"; }
 # deploy/k3s 的配额清单是 parity 基线兼 GitOps 消费物，与 k3s-single 的投影同源。
 QUOTA_BASELINE="$REPO_ROOT/deploy/k3s/resource-quota.yaml"
 
@@ -94,10 +77,17 @@ resolve_renderer() {
   return 1
 }
 
-# 模板资产（尚未搬到 deploy/assets/files）：prompts 组装成渲染器要的「文件名→正文」
+RENDERER_BIN="$(resolve_renderer)" || exit 2
+# profile 的集合由渲染器给出：写死名单会让新增 profile 安静地不渲染。
+mapfile -t PROFILES < <("$RENDERER_BIN" render-manifests --list-profiles)
+if [ "${#PROFILES[@]}" -eq 0 ]; then
+    echo "FAIL: 渲染器没有列出任何 profile——判不了该渲染哪些，这不等于全过" >&2
+    exit 2
+fi
+
 # 对象，db-role-bootstrap 同样包成一个键的 JSON（渲染器只认内联 env）。
 prepare_aux_assets() {
-  python3 - "$CHART_DIR/files" "$AUX_DIR" <<'PY'
+  python3 - "$ASSETS_DIR/files" "$AUX_DIR" <<'PY'
 import json, os, sys
 
 files_dir, out_dir = sys.argv[1], sys.argv[2]
@@ -133,8 +123,7 @@ renderer_render() {
   local raw=0
   [ "$mode" = raw ] && raw=1
   local renderer_profile="${profile##*-}"
-  local bin
-  bin="$(resolve_renderer)" || return 1
+  local bin="$RENDERER_BIN"
   # 现场读集群；读不到（0）时不注入，让调用方的测试/离线夹具（COGNEVA_READY_SERVERS）
   # 或渲染器的"没有读数"（多站拒绝）去决定。读到就注入实测值。
   local ready="${COGNEVA_READY_SERVERS:-}"
@@ -144,23 +133,7 @@ renderer_render() {
   fi
   local image="${COGNEVA_IMAGE:-}"
   if [ -z "$image" ]; then
-    # 过渡期（chart 尚未删除）：调用方没给唯一镜像输入时，沿用现行交付来源——
-    # values 的 repository 与 profile 的 tag（现在还是 :local）。chart 退役后
-    # 这两个文件不再存在，届时 COGNEVA_IMAGE 必须由交付方给出。
-    image="$(python3 - "$CHART_DIR/values.yaml" "$PROFILES_DIR/$profile.yaml" <<'PY'
-import sys, yaml
-base = yaml.safe_load(open(sys.argv[1])) or {}
-profile = yaml.safe_load(open(sys.argv[2])) or {}
-img = base.get("image") or {}
-pimg = profile.get("image") or {}
-repository = pimg.get("repository", img.get("repository", ""))
-tag = pimg.get("tag", img.get("tag", ""))
-print(f"{repository}:{tag}" if repository and tag else "")
-PY
-)"
-  fi
-  if [ -z "$image" ]; then
-    echo "render-deploy: COGNEVA_IMAGE 缺席，profile 里也没有可沿用的镜像引用：交付的镜像引用是读数，渲染器不替它猜一个" >&2
+    echo "render-deploy: COGNEVA_IMAGE 缺席：交付的镜像引用是读数，渲染器不替它猜一个" >&2
     return 2
   fi
   local evolution_config="$ASSETS_DIR/evolution-config-$renderer_profile.json"
@@ -207,7 +180,7 @@ PY
     export COGNEVA_IMAGE="$image"
     [ -z "$ready" ] || export COGNEVA_READY_SERVERS="$ready"
     export COGNEVA_WORKLOAD_RESOURCES_JSON="$workload_json"
-    export COGNEVA_CONFIG_JSON_FILE="$CHART_DIR/files/cogneva.json"
+    export COGNEVA_CONFIG_JSON_FILE="$ASSETS_DIR/files/cogneva.json"
     export COGNEVA_PROMPTS_JSON_FILE="$AUX_DIR/prompts.json"
     export COGNEVA_EVOLUTION_CONFIG_JSON_FILE="$evolution_config"
     [ -z "$db_bootstrap" ] || export COGNEVA_DB_ROLE_BOOTSTRAP_JSON="$db_bootstrap"
@@ -221,8 +194,8 @@ PY
   )
 }
 
-# 从一次渲染里投影出额度并写回。读的只有工作负载自己的声明、chart values 里的
-# LimitRange 策略，以及拓扑（节点数）：写回的那一路从 live cluster 读，`--out`
+# 从一次渲染里投影出额度并写回。读的只有工作负载自己的声明、渲染器的固定策略，
+# 以及拓扑（节点数）：写回的那一路从 live cluster 读，`--out`
 # 那一路按生成文件首部记下的拓扑重算（不需要集群）。
 project_governance() {
   local profile="$1" raw="$2" values_out="$3" quota_out="$4"
@@ -231,8 +204,6 @@ project_governance() {
   [ -n "$quota_out" ] && quota_args=(--write-quota "$quota_out")
   python3 "$SCRIPT_DIR/project-resource-governance.py" \
     --rendered "$raw" \
-    --values "$CHART_DIR/values.yaml" \
-    --profile "$PROFILES_DIR/$profile.yaml" \
     --write-values "$values_out" \
     ${quota_args[@]+"${quota_args[@]}"} \
     "$@"
@@ -240,8 +211,6 @@ project_governance() {
   # 两次解析的输入逐项相同：节点、容量、最大声明都按同一组参数解析。
   python3 "$SCRIPT_DIR/project-resource-governance.py" \
     --rendered "$raw" \
-    --values "$CHART_DIR/values.yaml" \
-    --profile "$PROFILES_DIR/$profile.yaml" \
     --write-values "$values_out" \
     "$@" \
     --render-env > "$(render_env_file "$profile")"
@@ -389,10 +358,9 @@ if [ "$mode" = out ]; then
   out_dir="$(cd "$out_dir" && pwd)"
   stage="$(mktemp -d)"
   CLEANUP_DIRS+=("$stage")
-  mkdir -p "$stage/chart"
-  cp -a "$CHART_DIR/." "$stage/chart/"
-  CHART_DIR="$stage/chart"
-  PROFILES_DIR="$CHART_DIR/profiles"
+  mkdir -p "$stage/governance"
+  cp -a "$GOVERNANCE_DIR"/values.resource-governance.*.yaml "$stage/governance/"
+  GOVERNANCE_DIR="$stage/governance"
   prepare_aux_assets
   for p in "${PROFILES[@]}"; do
     # raw 一遍：治理层关闭，给投影当输入（工作负载声明一分不少）。
@@ -416,7 +384,8 @@ if [ "$mode" = out ]; then
       largest_args=(--largest-limit-from "$(generated_values "$p")")
     fi
     nodes_args=(--nodes-from "$(generated_values "$p")" ${capacity_args[@]+"${capacity_args[@]}"} ${largest_args[@]+"${largest_args[@]}"})
-    if live_nodes="$(kubectl get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')"; then
+    if [ "${COGNEVA_RENDER_OFFLINE:-0}" != 1 ] && \
+       live_nodes="$(kubectl get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')"; then
       if [ -n "$live_nodes" ] && [ "$live_nodes" -ge 1 ] 2>/dev/null; then
         nodes_args=(--nodes "$live_nodes" ${capacity_args[@]+"${capacity_args[@]}"} ${largest_args[@]+"${largest_args[@]}"})
       fi

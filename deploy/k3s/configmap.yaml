@@ -35,7 +35,7 @@ data:
   # Media provider (local-sfu / trtc)
   COGNEVA_MEDIA_PROVIDER: "local-sfu"
 
-  # Storage provider：与 `deploy/helm/cogneva/files/cogneva.json` 的
+  # Storage provider：与 `deploy/assets/files/cogneva.json` 的
   # `providers.storage.provider` 同值——那一处是唯一声明，这里只是把它摆到 env 层。
   # 曾经写死 `local-fs`，env 映射优先级高于 json，于是集群里开着 SeaweedFS、进程却
   # 写本地卷：两处声明差一个值，读的人看不出哪一处是死的。

@@ -22,11 +22,11 @@
 # 另一件事：拒绝那一格读的是「决定不生成」，这一格读的是「付过账的生成根本没开始」，两者
 # 互不代替，所以第六格里 `reason="other"` 涨九次它也必须静。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-container-redrive.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: container_memory_limit_sits_under_its_page_cache
 # rule: container_cpu_throttled

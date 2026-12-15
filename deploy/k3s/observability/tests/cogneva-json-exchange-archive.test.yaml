@@ -6,11 +6,11 @@
 # 两条都是「每秒计数在涨就响」的形状，所以每一条都配一格**不涨**的静格：恒响的规则
 # 与恒静的在读数上一样糟，而恒响会让整条告警被静音——包括它本该报的那一次。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-exchange-archive.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: agent_context_limit_refused
 

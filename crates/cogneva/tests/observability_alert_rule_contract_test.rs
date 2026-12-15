@@ -61,7 +61,7 @@ use promql::{
 };
 use unread::{unresolved_readers, Unread};
 
-const CHART_CONFIG: &str = "deploy/helm/cogneva/files/cogneva.json";
+const CHART_CONFIG: &str = "deploy/assets/files/cogneva.json";
 
 /// Series this workspace publishes, with the source file that publishes them.
 /// The file is read and searched for the name: an entry here whose producer was

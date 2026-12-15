@@ -85,7 +85,7 @@ use crate::unread;
 use promql::metric_names_in;
 use unread::{unresolved_readers, Unread};
 
-const CHART_CONFIG: &str = "deploy/helm/cogneva/files/cogneva.json";
+const CHART_CONFIG: &str = "deploy/assets/files/cogneva.json";
 
 /// 生产代码里至少该读到多少条被 `query_*` 点名的序列。
 ///

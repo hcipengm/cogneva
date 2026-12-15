@@ -61,8 +61,6 @@ mod planner_schema_matches_the_ledger_item;
 #[path = "no_time_delete_on_the_fact_stream_test.rs"]
 mod no_time_delete_on_the_fact_stream_test;
 
-#[path = "values_are_projected_or_absent_test.rs"]
-mod values_are_projected_or_absent_test;
 
 #[path = "generation_batch_is_the_whole_set_test.rs"]
 mod generation_batch_is_the_whole_set_test;
@@ -398,8 +396,6 @@ mod an_occupied_id_is_not_work_in_hand_test;
 mod an_optimization_proves_the_output_identical_test;
 #[path = "anonymous_requests_cannot_tell_paths_apart.rs"]
 mod anonymous_requests_cannot_tell_paths_apart;
-#[path = "app_config_substitutions_contract_test.rs"]
-mod app_config_substitutions_contract_test;
 #[path = "assistant_event_tags_compared_are_tags_the_enum_writes_test.rs"]
 mod assistant_event_tags_compared_are_tags_the_enum_writes_test;
 #[path = "atomic_replace_is_written_once_test.rs"]
@@ -443,8 +439,6 @@ mod change_kind_vocabulary_test;
 mod change_ledger_read_face;
 #[path = "chart_declared_ports_reach_the_process_test.rs"]
 mod chart_declared_ports_reach_the_process_test;
-#[path = "chart_template_literals_contract_test.rs"]
-mod chart_template_literals_contract_test;
 #[path = "chat_quota_read_face.rs"]
 mod chat_quota_read_face;
 #[path = "chat_reply_points_at_a_badge_the_client_draws_test.rs"]
@@ -829,12 +823,8 @@ mod todo_panel_shows_one_list_test;
 mod trace_header_names_contract_test;
 #[path = "treatment_is_decided_without_the_label_test.rs"]
 mod treatment_is_decided_without_the_label_test;
-#[path = "tunable_registry_contract_test.rs"]
-mod tunable_registry_contract_test;
 #[path = "unwired_modules_contract_test.rs"]
 mod unwired_modules_contract_test;
-#[path = "values_leaves_have_one_source_test.rs"]
-mod values_leaves_have_one_source_test;
 #[path = "volume_footprint_declaration_test.rs"]
 mod volume_footprint_declaration_test;
 #[path = "wal_event_round_trip_test.rs"]

@@ -14,11 +14,11 @@
 #     于是静格照样绿而它没在判任何东西——只有「快满」那格会露馅（它要这条真的响起来）。
 #   - `host_ledger_node_unreported`：台账里点了名的节点不报；只报台账从没见过的。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-host-readings.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: host_disk_trend_approaching_full
 # rule: host_build_volume_free_low

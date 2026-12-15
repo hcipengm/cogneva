@@ -9,11 +9,11 @@
 # 会偏小。所以 0.15 是「缓存基本没在工作」这条线，不是健康水位——这一格不判
 # 正常面能到多高，只判它有没有掉下来。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-llm-cache-hit.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: llm_cache_hit_share_collapsed
 

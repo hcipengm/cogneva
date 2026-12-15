@@ -11,11 +11,11 @@
 #     用量计数器一小时没动过）。
 # 另外三条（盲账、拒绝、池掉线）各带一条**新鲜度腿**：观测时间戳旧了就不是当前状态。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-llm-pool.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: llm_usage_verdict_unmeasured
 # rule: llm_tool_calls_verdict_unmeasured

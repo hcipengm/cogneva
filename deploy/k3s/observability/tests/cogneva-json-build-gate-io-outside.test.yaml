@@ -8,11 +8,11 @@
 # 五小时（300 秒）是一小时里的阀，不是目标：一次门外构建能把盘压住几十分钟，按第一分钟
 # 就亮的话这条规则会变成一盏常亮的灯。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-build-gate-io-outside.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: build_gate_io_stalled_outside
 

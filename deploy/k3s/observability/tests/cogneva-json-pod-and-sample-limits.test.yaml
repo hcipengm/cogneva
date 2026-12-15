@@ -7,11 +7,11 @@
 #   - `metrics_log_at_floor_capacity`：顶到容量了，还要求**这条读数是新的**。写者停摆时
 #     最后一拍的值会一直挂着，那是写者不在，不是容量到头。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-pod-and-sample-limits.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: pod_oom_killed
 # rule: pod_restarting_repeatedly

@@ -17,11 +17,11 @@
 # supervisor 一族是五条同形的「某一类巡检全失败」：失败在涨、而同一类的成功没涨。
 # 每条都配了「两半都在」的静格（第六格），删掉任一条 `unless` 那一格会响。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-volume-supervisor.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: volume_capacity_clamped_by_admission
 # rule: volume_capacity_cannot_expand

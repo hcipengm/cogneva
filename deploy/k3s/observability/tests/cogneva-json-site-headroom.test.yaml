@@ -5,11 +5,11 @@
 #   - CPU 余量为负时响，并带上出事的 site；
 #   - 内存余量为负时响，且不与 CPU 那条混成一条。
 #
-# RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+# RULES_MANIFEST=deploy/assets/files/cogneva.json \
 # RULES_CASE=deploy/k3s/observability/tests/cogneva-json-site-headroom.test.yaml \
 # bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: site_cpu_headroom_negative
 # rule: site_memory_headroom_negative

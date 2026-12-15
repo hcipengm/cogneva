@@ -1,4 +1,4 @@
-// reads: deploy/helm/cogneva/files/cogneva.json subject
+// reads: deploy/assets/files/cogneva.json subject
 //! principle: feedback_a_whole_tree_census_reads_shapes_so_new_artifacts_must_declare_themselves
 //!
 //! 交付文档里的每一个数，都是「这个部署决定用这个数」的一句话。但这句话有一个完全
@@ -55,7 +55,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// 交付的配置文档：本判据判的那一层。
-const CHART_DOC: &str = "deploy/helm/cogneva/files/cogneva.json";
+const CHART_DOC: &str = "deploy/assets/files/cogneva.json";
 
 /// 路径上的一步：进对象的一个键，或者进数组的一个下标。
 #[derive(Debug, Clone, PartialEq, Eq)]

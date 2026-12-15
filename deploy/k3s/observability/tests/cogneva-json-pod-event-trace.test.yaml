@@ -19,11 +19,11 @@
 #   - `migration_stale` 的界是 6 × 自报的扫描间隔：第六格把间隔调到 200 秒，同样的 1600 秒
 #     迟滞就不越界了——证明界确实从读数来。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-pod-event-trace.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: pod_restarting_fast
 # rule: pod_failed_without_a_restart

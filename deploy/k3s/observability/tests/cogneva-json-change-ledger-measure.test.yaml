@@ -13,11 +13,11 @@
 #   不是常亮的。写者的死活由读时间戳的那一族规则管（`change_landed_but_not_running`），
 #   两种语义不并进一条——一条靠冻结样本点亮的规则没有修法能熄灭它。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-change-ledger-measure.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: change_ledger_measure_blind
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# reads: deploy/helm/cogneva/profiles/*.yaml subject
+# reads: deploy/assets + renderer (via rendered-cache)
 #
 # 渲染产物只有一种存在方式：读者在读的那一刻从 chart 生成它。
 #
@@ -7,8 +7,7 @@
 #   1. 仓里没有 `deploy/rendered/` 的任何字节。提交了的那天，读者就有了一份可以
 #      读到旧值的副本——副本不会报错，只会过期；而「过期」与「就是这一版」在字节
 #      上一样，没有任何东西能分辨。
-#   2. 这条生成链此刻跑得通：每个 profile 都能从 `deploy/helm/cogneva/profiles/`
-#      渲染出一棵有清单的目录。跑不通时读者会拿到空目录，而空目录在读它的每一条
+#   2. 这条生成链此刻跑得通：渲染器把每个 profile 渲染成一棵有清单的目录。跑不通时读者会拿到空目录，而空目录在读它的每一条
 #      判据里都读作「本来就没有东西」。
 #
 # 所以它不是新鲜度门：没有一份「已提交的产物」可以比。它判的是「源决定产物」这条
@@ -36,19 +35,18 @@ if [ -n "$tracked" ]; then
     exit 1
 fi
 
-# 现场生成一次：这就是每个读者的第一读。夹具树（没有 chart）由缓存脚本原样放过，
-# 但这条门跑在真树上，没有 chart 时下面按「一个 profile 都没读到」判红。
+# 现场生成一次：这就是每个读者的第一读。夹具树（没有 deploy/assets）由缓存脚本原样放过，
+# 但这条门跑在真树上，渲染不出 profile 时下面按「一个 profile 都没读到」判红。
 # shellcheck source=lib/rendered-cache.sh
 source "${here}/lib/rendered-cache.sh"
 ensure_rendered "$ROOT" || exit 2
 
 profiles=0
 missing=()
-for profile_file in "$ROOT"/deploy/helm/cogneva/profiles/*.yaml; do
-    [ -e "$profile_file" ] || continue
-    name="$(basename "$profile_file" .yaml)"
+for dir in "$ROOT"/deploy/rendered/*/; do
+    [ -d "$dir" ] || continue
     profiles=$((profiles + 1))
-    dir="$ROOT/deploy/rendered/$name"
+    name="$(basename "$dir")"
     count="$(find "$dir" -maxdepth 1 -name '*.yaml' -type f 2>/dev/null | wc -l || true)"
     if [ "$count" -eq 0 ]; then
         missing+=("$name")
@@ -56,7 +54,7 @@ for profile_file in "$ROOT"/deploy/helm/cogneva/profiles/*.yaml; do
 done
 
 if [ "$profiles" -eq 0 ]; then
-    echo "RENDERED-TREES: 判不了：deploy/helm/cogneva/profiles/ 下一个 profile 都没有" >&2
+    echo "RENDERED-TREES: 判不了：deploy/rendered/ 下一个 profile 目录都没有" >&2
     exit 2
 fi
 if [ "${#missing[@]}" -gt 0 ]; then
@@ -64,4 +62,4 @@ if [ "${#missing[@]}" -gt 0 ]; then
     exit 1
 fi
 
-echo "RENDERED-TREES OK: 仓里没有渲染产物，$profiles 个 profile 都从 chart 现场生成得出来"
+echo "RENDERED-TREES OK: 仓里没有渲染产物，$profiles 个 profile 都由渲染器现场生成"

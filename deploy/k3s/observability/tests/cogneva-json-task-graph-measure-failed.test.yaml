@@ -16,7 +16,7 @@
 #   三、退潮格：十五分钟前涨过一次、之后不动 ⇒ 先响后静。两格同一组序列、
 #      只挪 eval_time，证窗口真的在起作用。
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: task_graph_measure_failed
 

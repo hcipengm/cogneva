@@ -29,7 +29,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-CONFIG="${1:-${ROOT}/deploy/helm/cogneva/files/cogneva.json}"
+CONFIG="${1:-${ROOT}/deploy/assets/files/cogneva.json}"
 MANIFESTS="${2:-${ROOT}/deploy/k3s/observability/manifests}"
 
 [ -f "${CONFIG}" ] || { echo "找不到规则文件：${CONFIG}" >&2; exit 2; }

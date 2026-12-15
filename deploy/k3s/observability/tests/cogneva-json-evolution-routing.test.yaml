@@ -16,11 +16,11 @@
 #     两条腿各有一格静格（时间戳新鲜 / 根本没有失败）。
 #   - `landing_mirror_behind` 与 `tool_output_archive_failing` 只判值，标签是对外的身份。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-evolution-routing.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: declared_failure_class_unrecorded
 # rule: goal_class_not_carried

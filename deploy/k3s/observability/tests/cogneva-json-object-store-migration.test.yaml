@@ -6,11 +6,11 @@
 # 并成一条（读不出写 0，或者加个 `outcome` 标签共用一条名字），「没挂上」就会被
 # 读成「已经搬完了」，而这两种情形要做的动作正相反。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-object-store-migration.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: object_store_legacy_objects_left_behind
 # rule: object_store_legacy_tree_unreadable

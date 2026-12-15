@@ -24,11 +24,11 @@
 # `baseline_port_tick_failing_every_round` 要求「两小时里每一分钟都在失败」且「读数存在超过两小时」，
 #   所以它要跑满四小时；用 `_` 空采样把「读数刚出现」造出来，证第二条腿。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-infra-floors.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: namespace_quota_near_ceiling
 # rule: sandbox_command_oom_killed

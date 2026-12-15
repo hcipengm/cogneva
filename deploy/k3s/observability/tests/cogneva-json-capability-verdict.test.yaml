@@ -2,9 +2,9 @@
 #
 # 这一族读的序列由应用发布（`cogneva_capability_*`，每个能力一条），它的规则不在
 # PrometheusRule 清单里，而在部署配置的进程内 watcher 那一库——所以这里点名规则名，
-# 由跑者从 `deploy/helm/cogneva/files/cogneva.json` 按名字取正文：
+# 由跑者从 `deploy/assets/files/cogneva.json` 按名字取正文：
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-capability-verdict.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 #
@@ -18,7 +18,7 @@
 #     没有」时还存在的那条序列——其余序列连声明都不存在时一起消失，而消失读起来与安静
 #     一模一样。
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: capability_verdict_red
 # rule: capability_cannot_be_judged

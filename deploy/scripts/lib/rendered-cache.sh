@@ -23,7 +23,6 @@ rendered_digest() {
     local root="$1"
     local inputs=(
         deploy/scripts/render-deploy.sh
-        deploy/scripts/render-chart.sh
         deploy/scripts/project-resource-governance.py
         deploy/scripts/check-governance-consistency.sh
         deploy/k3s/resource-quota.yaml
@@ -44,7 +43,7 @@ rendered_digest() {
     (
         cd "$root" || exit 1
         {
-            find deploy/helm/cogneva deploy/assets -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+            find deploy/assets -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
             sha256sum "${inputs[@]}"
         } | sha256sum | awk '{print $1}'
     )
@@ -53,7 +52,7 @@ rendered_digest() {
 # 这棵树是不是一份「渲染产物已经就位」的真树：有 chart、有渲染器。
 rendered_tree_is_renderable() {
     local root="$1"
-    [ -d "$root/deploy/helm/cogneva" ] && [ -f "$root/deploy/scripts/render-deploy.sh" ]
+    [ -d "$root/deploy/assets" ] && [ -f "$root/deploy/scripts/render-deploy.sh" ]
 }
 
 # 产物树真的在，而且是**这一版渲染器写出的那一整棵**。
@@ -73,12 +72,6 @@ rendered_tree_is_complete() {
         [ -n "$line" ] || continue
         [ -f "$dir/$line" ] || return 1
     done <"$dir/.manifest"
-    for p in "$root/deploy/helm/cogneva/profiles"/*.yaml; do
-        [ -e "$p" ] || continue
-        name="$(basename "$p" .yaml)"
-        [ -n "$(find "$dir/$name" -maxdepth 1 -name '*.yaml' -type f -print -quit 2>/dev/null)" ] \
-            || return 1
-    done
     return 0
 }
 
@@ -101,11 +94,6 @@ ensure_rendered() {
         && [ -f "$dir/.stamp" ] && [ "$(cat "$dir/.stamp")" = "$digest" ]; then
         return 0
     fi
-    if ! command -v helm >/dev/null 2>&1; then
-        echo "rendered-tree: 产物不在或已过期，而本机没有 helm——它由 chart 现场渲染，" >&2
-        echo "              装一个 helm 再读（产物不进仓，没有可回落的提交物）。" >&2
-        return 2
-    fi
     lock="$root/deploy/.rendered.lock"
     # 一把锁包住「判摘要 → 渲染 → 换树」：多个测试二进制与门会同时醒来。
     # 整段放进 if 的条件里：调用方的 `set -e` 不该把一次可读的失败变成整份脚本消失。
@@ -121,7 +109,10 @@ ensure_rendered() {
         tmp="$root/deploy/.rendered.tmp.$$"
         old="$root/deploy/.rendered.old.$$"
         rm -rf "$tmp" "$old"
-        if ! bash "$root/deploy/scripts/render-deploy.sh" --out "$tmp" >&2; then
+        if ! COGNEVA_RENDER_OFFLINE=1 COGNEVA_KUBECTL=false \
+            COGNEVA_READY_SERVERS="${COGNEVA_READY_SERVERS:-3}" \
+            COGNEVA_IMAGE="${COGNEVA_IMAGE:-localhost:30500/cogneva:local}" \
+            bash "$root/deploy/scripts/render-deploy.sh" --out "$tmp" >&2; then
             rm -rf "$tmp"
             exit 1
         fi
@@ -135,7 +126,7 @@ ensure_rendered() {
         fi
         mv "$tmp" "$dir"
         rm -rf "$old"
-        echo "rendered-tree: 已从 chart/profile 现场生成 $dir（$digest）" >&2
+        echo "rendered-tree: 已从渲染器与 deploy/assets 现场生成 $dir（$digest）" >&2
     ) 9>"$lock"; then
         return 0
     else

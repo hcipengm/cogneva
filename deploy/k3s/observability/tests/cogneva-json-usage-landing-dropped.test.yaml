@@ -4,7 +4,7 @@
 # 丢掉之后永远亮着，把「修好了」读成「还在丢」。反过来若判成「某个窗口里出现过非零」，
 # 一次瞬时故障也会长期占着告警面。
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: llm_usage_landing_dropped
 

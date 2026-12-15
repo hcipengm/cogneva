@@ -8,11 +8,11 @@
 # 另有三条只有新鲜度腿（凭据面）或根本没有腿（持有序列、基准载荷、审计请求），
 # 夹具只给响格与静格，不假装有可消融的腿。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-flush-verification.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: verification_stopped_moving
 # rule: deployment_stopped_moving

@@ -2878,7 +2878,7 @@ mod tests {
             cog_core::topology::CONFIG_CONFIGMAP
         );
         let carriers = [
-            "deploy/helm/cogneva/files/cogneva.json",
+            "deploy/assets/files/cogneva.json",
             k3s_configmap.as_str(),
         ];
         let mut declared = Vec::new();

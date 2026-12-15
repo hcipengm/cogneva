@@ -12,11 +12,11 @@
 #   一格「一分钟一次、连续一小时」：规划器一直没收单子，规则响，且只带 severity 一个标签。
 #
 # 跑法：
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-face-remediation.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: face_remediation_could_not_be_submitted
 

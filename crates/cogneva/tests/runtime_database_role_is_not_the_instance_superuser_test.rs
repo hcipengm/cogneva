@@ -182,7 +182,7 @@ fn deployed_dsn_roles(root: &Path) -> Vec<(String, usize, Option<String>, String
 
     let mut sources: Vec<PathBuf> = yaml_files(&crate::common::routes::rendered_root());
     sources.extend(yaml_files(&root.join("deploy/k3s")));
-    sources.push(root.join("deploy/helm/cogneva/files/cogneva.json"));
+    sources.push(root.join("deploy/assets/files/cogneva.json"));
     sources.push(root.join("deploy/k3s/cogneva-json-configmap.yaml"));
 
     for path in sources {
@@ -296,7 +296,7 @@ fn drill_document(root: &Path, file: &str, index: usize) -> bool {
 fn the_restricted_role_is_created_before_anything_uses_it() {
     let root = repo_root();
 
-    let bootstrap = root.join("deploy/helm/cogneva/files/db-role-bootstrap.sh");
+    let bootstrap = root.join("deploy/assets/files/db-role-bootstrap.sh");
     let script = read(&bootstrap);
 
     // 角色本身：能登录、不是超级用户、不能建库也不能建角色。少写一条，
@@ -385,7 +385,7 @@ fn the_restricted_role_is_created_before_anything_uses_it() {
 #[test]
 fn the_drill_role_carries_only_what_the_drill_needs() {
     let root = repo_root();
-    let script = read(&root.join("deploy/helm/cogneva/files/db-role-bootstrap.sh"));
+    let script = read(&root.join("deploy/assets/files/db-role-bootstrap.sh"));
 
     for clause in [
         "CREATE ROLE cog_backup LOGIN NOSUPERUSER CREATEDB NOCREATEROLE NOREPLICATION",
@@ -498,7 +498,7 @@ fn the_scan_covers_every_workload_that_takes_a_database_url() {
         "rendered/k3s-single/41-deployment-cogneva-security-gateway.yaml",
         "rendered/k3s-single/90-cronjob-cogneva-backup.yaml",
         "rendered/k3s-single/90-cronjob-cogneva-backup-drill.yaml",
-        "helm/cogneva/files/cogneva.json",
+        "assets/files/cogneva.json",
         "k3s/deployment.yaml",
         "k3s/gateway-deployment.yaml",
         "k3s/evolution-deployment.yaml",
