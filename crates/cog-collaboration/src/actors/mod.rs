@@ -258,9 +258,13 @@ pub(crate) fn review_basis(
 /// already deterministic, for instance — never reaches [`maybe_self_review`],
 /// and the calls it saved would otherwise be indistinguishable from a stage
 /// that stopped being reached at all.
-pub(crate) async fn note_self_review_settled_without_a_call(stage: &str, reason: &'static str) {
+pub(crate) async fn note_self_review_settled_without_a_call(
+    stage: &str,
+    reason: &'static str,
+    task_id: Option<&str>,
+) {
     crate::observable::global_observable()
-        .record_self_review_settled_without_a_call(stage, reason)
+        .record_self_review_settled_without_a_call(stage, reason, task_id)
         .await;
 }
 
@@ -315,6 +319,7 @@ pub(crate) async fn maybe_self_review(
             .record_self_review_settled_without_a_call(
                 agent_kind,
                 crate::observable::SELF_REVIEW_DECIDED_BY_DISABLED,
+                Some(task_id),
             )
             .await;
         return None;
@@ -323,7 +328,7 @@ pub(crate) async fn maybe_self_review(
         ReviewBasis::HeldTo(spec) => spec,
         ReviewBasis::Passed(reason) => {
             observable
-                .record_self_review_settled_without_a_call(agent_kind, reason)
+                .record_self_review_settled_without_a_call(agent_kind, reason, Some(task_id))
                 .await;
             return None;
         }

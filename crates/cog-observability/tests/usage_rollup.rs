@@ -794,6 +794,7 @@ async fn the_account_read_returns_the_savings_and_the_judgements_it_was_given() 
         .record(&cog_core::LlmSkipRecord {
             stage: stage.clone(),
             reason: "upstream_unavailable",
+            task_id: None,
         })
         .await
         .expect("record a saving");
@@ -801,6 +802,7 @@ async fn the_account_read_returns_the_savings_and_the_judgements_it_was_given() 
         .record(&cog_core::LlmSkipRecord {
             stage: stage.clone(),
             reason: "upstream_unavailable",
+            task_id: None,
         })
         .await
         .expect("record the same saving again");
