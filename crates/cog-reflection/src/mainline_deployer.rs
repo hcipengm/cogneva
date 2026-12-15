@@ -32967,7 +32967,7 @@ exit 0
         let targets = MainlineDeployerConfig::default().targets;
         let mut checked: Vec<(String, String)> = Vec::new();
         for (profile, dir) in [
-            ("k3s-single", "deploy/k3s"),
+            ("k3s-single", "deploy/rendered/k3s-single"),
             ("k3s-multi", "deploy/rendered/k3s-multi"),
             ("k8s-standard", "deploy/rendered/k8s-standard"),
         ] {
