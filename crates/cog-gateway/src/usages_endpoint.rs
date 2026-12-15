@@ -65,7 +65,7 @@ fn positive_u64(
     issue: &'static str,
     issues: &mut Vec<&'static str>,
 ) -> Option<u64> {
-    let Some(value) = value else { return None };
+    let value = value?;
     let parsed = match value {
         Value::Number(n) => n.as_u64(),
         Value::String(s) => {
@@ -91,7 +91,7 @@ fn parse_reset(
     issue: &'static str,
     issues: &mut Vec<&'static str>,
 ) -> Option<i64> {
-    let Some(value) = value else { return None };
+    let value = value?;
     let Some(raw) = value.as_str() else {
         issues.push(issue);
         return None;
