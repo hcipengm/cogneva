@@ -42,6 +42,9 @@ const GIB: u64 = 1 << 30;
 // cap: fixed — one mebibyte in bytes, a unit definition.
 const MIB: u64 = 1 << 20;
 
+/// The cluster's civil timezone, written into every container and the database.
+pub const CLUSTER_TIMEZONE: &str = "Asia/Shanghai";
+
 /// Fixed LimitRange policy before any reading is applied. The equal-share
 /// default layer is replaced by the governed pass; the fields here are the
 /// convention floor (min) and the PVC floor.

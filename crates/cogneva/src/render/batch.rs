@@ -12,6 +12,7 @@
 //! so the coverage gate reads the same verdict from either render.
 
 use super::agents::{BUILDAH_ROOT, PODMAN_ROOT};
+use super::defaults::CLUSTER_TIMEZONE;
 use super::network_policies::{LOKI_PUSH_PORT, POSTGRES_PORT, QDRANT_PORT};
 use super::pvcs::{APP_DATA_CLAIM_MULTI, APP_DATA_CLAIM_SINGLE};
 use super::{Inputs, Profile};
@@ -27,7 +28,6 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 const SECRET_NAME: &str = cog_core::topology::SECRET_INTERNAL;
-const CLUSTER_TIMEZONE: &str = "Asia/Shanghai";
 const POSTGRES_IMAGE: &str = "postgres:16-alpine";
 const BUILDAH_IMAGE: &str = "quay.io/buildah/stable:latest";
 const K3S_CONTAINERD_PATH: &str = "/run/k3s/containerd";
