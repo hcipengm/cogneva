@@ -1138,30 +1138,49 @@ mod tests {
             .unwrap() as usize
     }
 
+    fn stream_replicas_of(docs: &[Value], workload: &str) -> Option<usize> {
+        docs.iter()
+            .find(|d| d["metadata"]["name"] == workload)
+            .and_then(|d| d["spec"]["template"]["spec"]["containers"].as_array())
+            .and_then(|containers| {
+                containers
+                    .iter()
+                    .filter_map(|c| c["env"].as_array())
+                    .flatten()
+                    .find(|e| e["name"] == "COGNEVA_NATS_STREAM_REPLICAS")
+                    .and_then(|e| e["value"].as_str())
+                    .and_then(|v| v.parse().ok())
+            })
+    }
+
     /// A44's proof: the input changes, the object field follows. 1/2/3 ready
     /// servers render 1/2/3 members; a fourth server does not raise the HA
-    /// ceiling; a single-node profile stays one.
+    /// ceiling; a single-node profile stays one. The stream replication factor
+    /// follows the same member count so a stream never asks for more replicas
+    /// than the StatefulSet has.
     #[test]
     fn replicas_follow_the_measured_ready_servers() {
         for (ready, want) in [(1, 1), (2, 2), (3, 3), (5, HA_TARGET)] {
             let docs = render(&inputs(Profile::Multi, ready)).expect("render");
             assert_eq!(replicas_of(&docs, "nats-cluster"), want, "ready={ready}");
             assert_eq!(replicas_of(&docs, "qdrant-cluster"), want, "ready={ready}");
+            assert_eq!(
+                stream_replicas_of(&docs, "cogneva"),
+                Some(want),
+                "app stream replicas, ready={ready}"
+            );
+            assert_eq!(
+                stream_replicas_of(&docs, "cogneva-edge"),
+                Some(want),
+                "edge stream replicas, ready={ready}"
+            );
         }
-        assert_eq!(
-            replicas_of(
-                &render(&inputs(Profile::Single, 5)).expect("render"),
-                "nats-cluster",
-            ),
-            1
-        );
-        assert_eq!(
-            replicas_of(
-                &render(&inputs(Profile::Standard, 5)).expect("render"),
-                "qdrant-cluster",
-            ),
-            1
-        );
+        let single = render(&inputs(Profile::Single, 5)).expect("render");
+        assert_eq!(replicas_of(&single, "nats-cluster"), 1);
+        assert_eq!(stream_replicas_of(&single, "cogneva"), Some(1));
+        let standard = render(&inputs(Profile::Standard, 5)).expect("render");
+        assert_eq!(replicas_of(&standard, "qdrant-cluster"), 1);
+        assert_eq!(stream_replicas_of(&standard, "cogneva"), Some(1));
     }
 
     /// The multi-site database is the Patroni pair; the single-replica
