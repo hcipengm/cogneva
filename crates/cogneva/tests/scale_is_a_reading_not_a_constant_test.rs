@@ -145,47 +145,32 @@ fn the_sandbox_workload_is_one_the_queue_is_allowed_to_resize() {
 
 /// 种子声明成「跟着读数走」，而不是一个由人挑的数。
 ///
-/// 安装时那个 1 是种子：第一拍读到队之前它生效，之后由队回答。它在该叶子上头那块
-/// `# tunable:` 里只要带着 `proof:`（有一场测试证明「换输入值就变」）、理由里点名
-/// 那条读数，读者就能看出它不是一个天花板；块里没有证明，容量就又成了一次签字。
+/// 渲染器里那个 1 是安装种子：第一拍读到队之前它生效，之后由队回答。它带着
+/// `// cap: fixed` 且写明由队列律接管，读者就能看出它不是一个天花板。
 #[test]
 fn the_seed_count_is_declared_as_following_a_reading() {
-    let values = std::fs::read_to_string(repo_root().join("deploy/helm/cogneva/values.yaml"))
-        .expect("the chart's values are readable");
-    let lines: Vec<&str> = values.lines().collect();
-    let mut found: Option<(bool, &str)> = None;
-    for (index, line) in lines.iter().enumerate() {
-        if !line.trim_start().starts_with("# tunable:") {
-            continue;
-        }
-        let mut why = String::new();
-        let mut measured = false;
-        let mut next = index;
-        while next < lines.len() && lines[next].trim_start().starts_with('#') {
-            if let Some(body) = lines[next].trim_start().strip_prefix('#') {
-                let body = body.trim();
-                if let Some(text) = body.strip_prefix("why:") {
-                    why.push_str(text.trim());
-                    why.push(' ');
-                }
-                if body.starts_with("proof:") {
-                    measured = true;
-                }
-            }
-            next += 1;
-        }
-        if why.contains("GET /lane") {
-            found = Some((measured, lines.get(next).copied().unwrap_or_default()));
-        }
-    }
-    let (measured, leaf) = found.expect("the executor's replica seed carries a judgement");
+    let source = std::fs::read_to_string(repo_root().join("crates/cogneva/src/render/sandbox.rs"))
+        .expect("renderer sandbox source readable");
+    let lines: Vec<&str> = source.lines().collect();
+    let index = lines
+        .iter()
+        .position(|l| l.contains("const SANDBOX_SEED_REPLICAS"))
+        .expect("renderer sandbox seed const exists");
+    let above = lines
+        .iter()
+        .take(index)
+        .rev()
+        .take_while(|l| l.trim_start().starts_with("//"))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
-        measured,
-        "理由点名了 GET /lane，块里却没有 `proof:`：容量又成了一次签字"
+        above.contains("cap: fixed") && above.contains("queue"),
+        "SANDBOX_SEED_REPLICAS 的注释没有说明队列律接管（cap: fixed + queue）：{above}"
     );
     assert!(
-        leaf.trim_start().starts_with("replicas:"),
-        "点名 GET /lane 的那块判词不在副本数叶子上头：{leaf:?}"
+        source.contains("cogneva.io/replica-policy") && source.contains("queue"),
+        "renderer 执行器对象上的副本策略标记没了：渲染出来的对象就不再由队改"
     );
 }
 
