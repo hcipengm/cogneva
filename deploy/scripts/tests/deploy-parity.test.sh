@@ -232,10 +232,14 @@ grep -q 'image' <<<"${out}" || fail "判红却没点名镜像那一格：${out}"
 #     渲染器哈希配置模型），门按形状归一后不比字面量，但把一格改成不是 sha256
 #     的值必须红——那是声明面坏掉的注解，不是同一个指纹的另一种写法。
 d="$(case_dir bad-checksum)"
-edit_doc "${d}/deploy/k3s/deployment.yaml" \
-  'kind: Deployment' \
-  '        checksum/config: 23ddad0c7dc39e0e68e027b8c61f238dd873e2d7ab08f604ae2dcb836269713d' \
-  '        checksum/config: not-a-sha256'
+python3 - "${d}/deploy/k3s/deployment.yaml" <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+new, n = re.subn(r'(?m)^(\s*checksum/config:\s*)[0-9a-f]{64}\s*$', r'\1not-a-sha256', s)
+assert n == 1, f"expected exactly one checksum/config line, got {n}"
+p.write_text(new)
+PY
 if out="$(run "${d}")"; then fail "checksum/config 不是 sha256 却判绿：${out}"; fi
 one_error "${out}" "checksum/config 形状"
 grep -q 'Deployment/cogneva templateAnnotations' <<<"${out}" \
