@@ -128,7 +128,9 @@ use cog_core::{
     RemeasureBacklog, RetireReason, SFResult, ShutdownSignal, WriteWindow,
 };
 
-use crate::change_measure::{CheckOutcome, CheckTree, Reach, Snapshot, UnsettledReason, GREP_KIND};
+use crate::change_measure::{
+    CheckOutcome, CheckTree, Reach, Snapshot, UnsettledReason, DEV_DEPENDENCY_EDGE_KIND, GREP_KIND,
+};
 use crate::principle_measure::HOST_REGISTRY_READ_NO_GATE;
 
 /// This loop's name in the process liveness registry, and the value of
@@ -2244,6 +2246,16 @@ fn relocated_scope<'a>(
     (scope != &identity.scope).then_some(scope.as_str())
 }
 
+/// The retirement a row is owed because the registry that declared it has
+/// itself been retired: `dev_dependency_edge` rows came from the private
+/// code-debt registry, whose declaration no longer exists, and the public
+/// crate contract now says a dev-dependency edge onto an unshipped crate is
+/// legal. The row keeps its identity and is retired with a reason instead of
+/// being deleted; a later measurement never needs to look at it again.
+fn retired_declarer_reason(identity: &ChangeIdentity) -> Option<RetireReason> {
+    (identity.kind == DEV_DEPENDENCY_EDGE_KIND).then_some(RetireReason::DeclarerRetired)
+}
+
 async fn measure_pass(
     store: &dyn ChangeLedgerStore,
     tree: &CheckTree,
@@ -2357,6 +2369,27 @@ async fn measure_pass(
                     error = %e,
                     "change ledger: the row's declaration moved and the row could not be retired, \
                      so it stays outstanding under a root that no longer carries it"
+                ),
+            }
+            continue;
+        }
+        if let Some(reason) = retired_declarer_reason(&row.identity) {
+            let retirement = ChangeMeasurement::retired(row.identity.clone(), reason);
+            match store.apply_measurement(&retirement).await {
+                Ok(()) => {
+                    retired += 1;
+                    unsettled.remove(&row.identity);
+                    warn!(
+                        change = %row.identity,
+                        reason = reason.as_str(),
+                        "change ledger: the registry that declared this row was retired, so the                          row is retired by identity"
+                    );
+                }
+                Err(e) => warn!(
+                    change = %row.identity,
+                    reason = reason.as_str(),
+                    error = %e,
+                    "change ledger: the row's declaring registry is retired and the row could                      not be retired, so it stays outstanding"
                 ),
             }
             continue;
@@ -2811,6 +2844,27 @@ async fn reopen_pass(
                     error = %e,
                     "change ledger: the row's declaration moved and the row could not be retired, \
                      so it stays outstanding under a root that no longer carries it"
+                ),
+            }
+            continue;
+        }
+        if let Some(reason) = retired_declarer_reason(&row.identity) {
+            let retirement = ChangeMeasurement::retired(row.identity.clone(), reason);
+            match store.apply_measurement(&retirement).await {
+                Ok(()) => {
+                    pass.retired += 1;
+                    unsettled.remove(&row.identity);
+                    warn!(
+                        change = %row.identity,
+                        reason = reason.as_str(),
+                        "change ledger: the registry that declared this row was retired, so the                          row is retired by identity"
+                    );
+                }
+                Err(e) => warn!(
+                    change = %row.identity,
+                    reason = reason.as_str(),
+                    error = %e,
+                    "change ledger: the row's declaring registry is retired and the row could                      not be retired, so it stays outstanding"
                 ),
             }
             continue;
@@ -5556,6 +5610,47 @@ mod tests {
             )),
             "a retired row is not left waiting to be asked again"
         );
+    }
+
+    /// A dev-dependency-edge row was declared by a registry that has since been
+    /// retired, and the public crate contract says those edges are legal. The
+    /// pass retires it by identity with its own reason; no look at the tree is
+    /// asked, because no look can answer a demand whose declarer is gone.
+    #[tokio::test]
+    async fn a_dev_dependency_edge_row_is_retired_by_its_retired_declarer() {
+        let dir = repo_holding(&[(
+            "crates/cog-agent/Cargo.toml",
+            "[dev-dependencies]\ncog-test-support = { path = \"../cog-test-support\" }\n",
+        )]);
+        let tree = CheckTree::new(dir.path().join("bare"), "main");
+        let store = FakeLedger {
+            rows: vec![ChangeLedgerRow {
+                identity: ChangeIdentity::new(
+                    DEV_DEPENDENCY_EDGE_KIND,
+                    "crates/cog-agent/Cargo.toml",
+                    "cog-test-support",
+                ),
+                ..row(ChangeState::Pending, None)
+            }],
+            ..Default::default()
+        };
+        let mut unsettled = HashMap::new();
+
+        measure_pass(&store, &tree, &mut unsettled, &[], None).await;
+
+        let measurements = store.measurements();
+        assert_eq!(measurements.len(), 1, "{measurements:?}");
+        assert_eq!(
+            measurements[0].state,
+            ChangeState::Pending,
+            "a retirement keeps the row in the account, it does not land it"
+        );
+        assert_eq!(
+            measurements[0].retire_reason,
+            Some(RetireReason::DeclarerRetired),
+            "the row is retired by the reason that its declaring registry is gone"
+        );
+        assert!(unsettled.is_empty(), "a retired row is not left waiting");
     }
 
     /// The reading that mints an unpaid rule's row asks it of the root the gate
