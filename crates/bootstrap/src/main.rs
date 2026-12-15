@@ -3933,26 +3933,7 @@ async fn deploy_manifests(cluster_existed: bool, namespace: &str) -> Result<()> 
     // 测（同一条测量腿），不再经 ConfigMap 传——那份对象没人写进交付清单，读它的
     // env 是一处交付树里不存在的引用。
     info!(remote = %git_mirror_word(preferred_git_mirror().await), "measured clone source");
-    match detect_delivery(cluster_existed, namespace).await {
-        Delivery::Apply => deploy_via_apply(profile, namespace).await,
-        Delivery::Helm => match deploy_via_helm(profile, namespace).await {
-            Ok(()) => Ok(()),
-            Err(e) if helm_release_exceeds_object_limit(&format!("{e:#}")) => {
-                // 这不是这台机器上的一次偶发失败：helm 把整份渲染集写进一个
-                // release Secret，而 API 对单个对象的上限默认是 1MiB。同一份渲染集
-                // 用 apply 交付时每个对象都各自装得下，所以换轨是**结构性**的，
-                // 重试或调大任何数都不会变。代价说清楚：这条集群上没有 release
-                // 记录，GitOps 工具接不了手。
-                warn!(
-                    "helm 装不下这次渲染集（release Secret 超过 API 单对象上限），\
-                     改由预渲染清单 apply 交付；代价是这台集群没有 helm release 记录，\
-                     GitOps 工具不能接管。原因：{e:#}"
-                );
-                deploy_via_apply(profile, namespace).await
-            }
-            Err(e) => Err(e),
-        },
-    }
+    deploy_via_apply(profile, namespace).await
 }
 
 /// helm 失败里唯一一种该换投递方式的：它要写的那个对象超过 API 的单对象上限。
