@@ -187,7 +187,7 @@ fn raw_mode_from_env() -> bool {
 
 fn inputs_from_env() -> Result<Inputs, String> {
     let raw = raw_mode_from_env();
-    let image = std::env::var("COGNEVA_IMAGE")
+    let image = std::env::var(cog_core::env::DELIVERY_IMAGE)
         .map_err(|_| "COGNEVA_IMAGE 缺席：交付的镜像引用是读数，不能由渲染器猜".to_string())?;
     if image.trim().is_empty() {
         return Err("COGNEVA_IMAGE 为空".into());

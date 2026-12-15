@@ -399,10 +399,7 @@ mod tests {
             "deploy/k3s/{}-configmap.yaml",
             cog_core::topology::CONFIG_CONFIGMAP
         );
-        for relative in [
-            "deploy/assets/files/cogneva.json",
-            k3s_configmap.as_str(),
-        ] {
+        for relative in ["deploy/assets/files/cogneva.json", k3s_configmap.as_str()] {
             out.push((relative.to_string(), read_config(&root.join(relative))));
         }
         let rendered = rendered_root();

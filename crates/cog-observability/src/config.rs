@@ -16,8 +16,7 @@ use cog_core::{SFError, SFResult};
 /// both. Compiled in rather than read from disk: this is the reference side of
 /// a judgement about what *was* delivered, and a reference the deployment could
 /// rewrite would answer nothing.
-pub const DECLARED_CONFIG_JSON: &str =
-    include_str!("../../../deploy/assets/files/cogneva.json");
+pub const DECLARED_CONFIG_JSON: &str = include_str!("../../../deploy/assets/files/cogneva.json");
 
 /// Where this process reads its configuration document.
 ///

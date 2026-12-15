@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# reads: renderer profile list (cogneva render-manifests --list-profiles)
-# reads: deploy/assets/ fixed data assets (files/, evolution-config, registry-sites)
+# reads: deploy/assets/evolution-config-*.json subject
+# reads: deploy/assets/registry-sites.json subject
+# reads: deploy/assets/files/* subject
 # writes: deploy/rendered/*/* generated
 # writes: deploy/assets/values.resource-governance.*.yaml generated
+# 固定输入：deploy/assets/files/、deploy/assets/evolution-config-*.json、
+# deploy/assets/registry-sites.json；写回 deploy/assets/values.resource-governance.*.yaml 与 deploy/rendered/。
 # writes: deploy/k3s/resource-quota.yaml generated
 # 预渲染部署 profile：渲染器（`cogneva render-manifests`）是唯一渲染实现，本脚本
 # 把它的输出落成 standalone YAML（deploy/rendered/<profile>/），供元启动

@@ -71,6 +71,8 @@ pub const NODE_NAME: &str = "COGNEVA_NODE_NAME";
 /// which revision produced the archive. Both commands and the renderer that
 /// schedules them read this one name.
 pub const IMAGE_REF: &str = "COGNEVA_IMAGE_REF";
+/// The single delivery image reference input (all cogneva containers share it).
+pub const DELIVERY_IMAGE: &str = "COGNEVA_IMAGE";
 
 /// The writer registry's backup job: the root it archives, the claim it mounts,
 /// the id its object key comes from, and the object-store prefix.
