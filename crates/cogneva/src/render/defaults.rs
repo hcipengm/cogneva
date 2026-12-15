@@ -501,29 +501,39 @@ mod tests {
 
     #[test]
     fn all_profiles_render_end_to_end_from_the_repo_assets() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy");
-        let files = root.join("assets/files");
-        let read = |p: std::path::PathBuf| {
-            std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
-        };
+        let cogneva_json = include_str!("../../../../deploy/assets/files/cogneva.json").to_string();
         let mut prompts = BTreeMap::new();
         prompts.insert(
             "default.yaml".into(),
-            read(files.join("prompts-default.yaml")),
+            include_str!("../../../../deploy/assets/files/prompts-default.yaml").to_string(),
         );
         prompts.insert(
             "system_prompts.yaml".into(),
-            read(files.join("prompts-system.yaml")),
+            include_str!("../../../../deploy/assets/files/prompts-system.yaml").to_string(),
         );
         let db_bootstrap = serde_json::json!({
-            "db-role-bootstrap.sh": read(files.join("db-role-bootstrap.sh"))
+            "db-role-bootstrap.sh":
+                include_str!("../../../../deploy/assets/files/db-role-bootstrap.sh")
         })
         .to_string();
-        let registry_sites = read(root.join("assets/registry-sites.json"));
-        for (profile, name) in [
-            (Profile::Single, "single"),
-            (Profile::Multi, "multi"),
-            (Profile::Standard, "standard"),
+        let registry_sites =
+            include_str!("../../../../deploy/assets/registry-sites.json").to_string();
+        for (profile, name, evolution_config) in [
+            (
+                Profile::Single,
+                "single",
+                include_str!("../../../../deploy/assets/evolution-config-single.json"),
+            ),
+            (
+                Profile::Multi,
+                "multi",
+                include_str!("../../../../deploy/assets/evolution-config-multi.json"),
+            ),
+            (
+                Profile::Standard,
+                "standard",
+                include_str!("../../../../deploy/assets/evolution-config-standard.json"),
+            ),
         ] {
             let r = DeliveryReadings {
                 namespace: "cogneva".into(),
@@ -536,11 +546,9 @@ mod tests {
                 cluster_allocatable_cpu_milli: 24_000,
                 cluster_allocatable_memory_bytes: 48 * GIB,
                 config: ConfigInputs {
-                    cogneva_json: read(root.join("assets/files/cogneva.json")),
+                    cogneva_json: cogneva_json.clone(),
                     prompts: prompts.clone(),
-                    evolution_config: read(
-                        root.join(format!("assets/evolution-config-{name}.json")),
-                    ),
+                    evolution_config: evolution_config.to_string(),
                     db_role_bootstrap: db_bootstrap.clone(),
                     registry_sites: registry_sites.clone(),
                 },

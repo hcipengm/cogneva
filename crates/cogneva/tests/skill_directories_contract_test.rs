@@ -60,7 +60,11 @@ fn main_app_mounts() -> Vec<String> {
             .unwrap_or_else(|e| panic!("{} 读不到：{e}", path.display()));
         let mut found = 0;
         for line in text.lines() {
-            let Some(rest) = line.trim().strip_prefix("mountPath:") else {
+            let Some(rest) = line
+                .trim()
+                .strip_prefix("- mountPath:")
+                .or_else(|| line.trim().strip_prefix("mountPath:"))
+            else {
                 continue;
             };
             found += 1;
