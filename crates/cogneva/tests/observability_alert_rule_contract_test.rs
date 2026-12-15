@@ -680,23 +680,23 @@ const PRODUCED: &[(&str, &str)] = &[
     ),
     (
         "cogneva_redis_info_interval_seconds",
-        "deploy/helm/cogneva/templates/redis.yaml",
+        "crates/cogneva/src/render/redis.rs",
     ),
     (
         "cogneva_redis_info_updated_timestamp_seconds",
-        "deploy/helm/cogneva/templates/redis.yaml",
+        "crates/cogneva/src/render/redis.rs",
     ),
     (
         "cogneva_redis_memory_used_bytes",
-        "deploy/helm/cogneva/templates/redis.yaml",
+        "crates/cogneva/src/render/redis.rs",
     ),
     (
         "cogneva_redis_wal_scan_interval_seconds",
-        "deploy/helm/cogneva/templates/redis.yaml",
+        "crates/cogneva/src/render/redis.rs",
     ),
     (
         "cogneva_redis_wal_scan_timestamp_seconds",
-        "deploy/helm/cogneva/templates/redis.yaml",
+        "crates/cogneva/src/render/redis.rs",
     ),
     (
         "cogneva_redrive_budget_losses_total",

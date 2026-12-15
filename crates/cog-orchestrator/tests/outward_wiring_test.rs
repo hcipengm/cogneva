@@ -26,78 +26,92 @@ fn text(relative: &str) -> String {
     fsio::read(&repo_root().join(relative))
 }
 
-/// The chart sets the variable the loop reads — the same string, not a spelling
-/// that happens to look similar.
-///
-/// The env block for every application pod lives in one shared template now
-/// (`_app-pod.tpl`); the gateway deployment is where it has to *reach*. Reading
-/// the shared file alone would pass on a chart whose deployment stopped
-/// including it, so both halves are judged here.
+/// Read the rendered delivery trees and collect every value set for an env name.
+fn rendered_env_values(var: &str) -> Vec<(String, String)> {
+    let root = repo_root().join("deploy/rendered");
+    let mut out = Vec::new();
+    let mut stack = vec![root];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) != Some("yaml") {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let lines: Vec<&str> = text.lines().collect();
+            let needle = format!("- name: {var}");
+            for (i, line) in lines.iter().enumerate() {
+                if line.trim() != needle {
+                    continue;
+                }
+                for follower in lines.iter().skip(i + 1).take(3) {
+                    if let Some(rest) = follower.trim().strip_prefix("value:") {
+                        let raw = rest.trim();
+                        let value = serde_yaml::from_str::<serde_yaml::Value>(raw)
+                            .ok()
+                            .and_then(|v| v.as_str().map(str::to_string))
+                            .unwrap_or_else(|| raw.trim_matches('"').to_string());
+                        out.push((path.display().to_string(), value));
+                    }
+                    if follower.trim_start().starts_with("- name:") {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The rendered delivery sets the variable the loop reads, and the single-node
+/// profile turns it on with real queries while the default stays off.
 #[test]
 fn the_deployment_sets_the_variable_the_loop_reads() {
     let var = cog_orchestrator::outward::QUERIES_ENV;
-    let template = text("deploy/helm/cogneva/templates/_app-pod.tpl");
-    let gateway = text("deploy/helm/cogneva/templates/gateway.yaml");
+    let values = rendered_env_values(var);
     assert!(
-        gateway.contains("cogneva.appPodTemplate"),
-        "the gateway deployment no longer includes the shared pod template: every env \
-         the process reads (including {var}) stops reaching it"
+        !values.is_empty(),
+        "the outward loop reads {var}, and no rendered delivery sets it"
     );
+    let mut single_queries: Option<serde_json::Value> = None;
+    for (path, value) in &values {
+        if value.trim().is_empty() {
+            continue;
+        }
+        let parsed: serde_json::Value = serde_json::from_str(value)
+            .unwrap_or_else(|e| panic!("{path}: {var} is not JSON: {e}"));
+        let items = parsed
+            .as_array()
+            .unwrap_or_else(|| panic!("{path}: {var} is not a JSON list"));
+        if path.contains("k3s-single") {
+            single_queries = Some(parsed.clone());
+            for item in items {
+                assert!(
+                    item.get("query")
+                        .and_then(|q| q.as_str())
+                        .is_some_and(|q| !q.is_empty()),
+                    "{path}: outward query entry has no query subject: {item}"
+                );
+            }
+        } else {
+            panic!("{path}: profile outside k3s-single turns on {var} = {value}");
+        }
+    }
+    let queries = single_queries.unwrap_or_else(|| {
+        panic!("k3s-single renders no {var}: the loop this platform runs is dark there")
+    });
     assert!(
-        template.contains(&format!("- name: {var}")),
-        "the outward loop reads {var}, and the chart never sets it: {template_file} \
-         would carry the capability dormant in every deployment",
-        template_file = "deploy/helm/cogneva/templates/_app-pod.tpl"
-    );
-}
-
-/// The switch is under the operator's hand: a values key names the queries, and
-/// the template only sets the variable when that key is non-empty.
-#[test]
-fn the_switch_is_a_value_whose_default_is_off() {
-    let values = text("deploy/helm/cogneva/values.yaml");
-    assert!(
-        values.contains("outward:\n  queries: []"),
-        "outward.queries must default to an empty list: every result the loop finds \
-         becomes work somebody is asked to do, so a deployment that has not asked for \
-         this must not make the outbound calls"
-    );
-    let template = text("deploy/helm/cogneva/templates/_app-pod.tpl");
-    assert!(
-        template.contains("{{- if $.Values.outward.queries }}"),
-        "the variable is set unconditionally, so an empty value still reaches the \
-         process and the deployment cannot tell 'asked for nothing' from 'the switch \
-         is wired'"
-    );
-    assert!(
-        template.contains("$.Values.outward.queries | toJson"),
-        "values are a YAML list and the process parses JSON: rendering the list with \
-         anything but toJson hands the loop a string it cannot read, and the readings \
-         would say 'configured and unparsable' for a configuration that looks right \
-         in the values file"
-    );
-}
-
-/// The one profile this platform actually runs on turns the loop on.
-///
-/// This is a decision on record, not a mechanism: the chart default stays empty so
-/// that whoever deploys decides for themselves. Our own single-node deployment
-/// decided, and a capability that is built but dark in every deployment has no
-/// reading that ever says it works -- the configuration cell sits at "unset" and
-/// nobody is told the system is blind to everything outside it. Turning it back
-/// off is fine; doing it silently is what this assertion refuses.
-#[test]
-fn the_profile_we_run_names_something_to_look_for() {
-    let profile = text("deploy/helm/cogneva/profiles/k3s-single.yaml");
-    assert!(
-        profile.contains("\n  queries:\n") || profile.contains("\n  queries: ["),
-        "the k3s-single profile names no outward queries, so the loop this platform \
-         runs is dark there: nothing outside the tree is ever read"
-    );
-    assert!(
-        profile.contains("query: \""),
-        "the profile has a queries key but no subject in it: an empty list still \
-         leaves the loop dark"
+        queries.as_array().is_some_and(|a| !a.is_empty()),
+        "k3s-single names {var} but the list is empty"
     );
 }
 
