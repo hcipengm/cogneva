@@ -2340,6 +2340,19 @@ async fn redrive(
 // keep: 删掉后照约定写的标题在主题里被裁，读起来像约定没被执行；由「整句留在主题里」兜住
 const SUBJECT_LIMIT: usize = 76;
 
+/// The task the change was handed over under, when its unit of work names one.
+///
+/// The ledger joins a landing trailer to a change through the task row: the
+/// trailer names the task and the row names the change. Writing the change id
+/// there instead leaves that join empty for every change the landing channel
+/// delivers. Non-task landings keep naming the change id so the revert guard
+/// still recognises them as landings.
+fn landing_task_id(change: &GeneratedChange) -> Option<&str> {
+    let unit = change.unit_of_work.as_deref()?.trim();
+    let id = unit.strip_prefix("task:")?.trim();
+    (!id.is_empty()).then_some(id)
+}
+
 /// Commit message for a landed change: what it does, why, and the trailer the
 /// landing idempotency check reads.
 ///
@@ -2348,18 +2361,6 @@ const SUBJECT_LIMIT: usize = 76;
 /// shortened in place and not stored elsewhere is lost; keeping the whole goal
 /// one paragraph below the header is what makes the loss impossible rather
 /// than merely unlikely.
-/// The task the change was handed over under, when its unit of work names one.
-///
-/// The ledger joins a landing trailer to a change through the task row: the
-/// trailer names the task and the row names the change. Writing the change id
-/// there instead leaves that join empty for every change the landing channel
-/// delivers.
-fn landing_task_id(change: &GeneratedChange) -> Option<&str> {
-    let unit = change.unit_of_work.as_deref()?.trim();
-    let id = unit.strip_prefix("task:")?.trim();
-    (!id.is_empty()).then_some(id)
-}
-
 fn commit_message(identity: &BotIdentityConfig, change: &GeneratedChange) -> String {
     let summary = goal_summary(change);
     let mut body = format!(
@@ -2371,9 +2372,8 @@ fn commit_message(identity: &BotIdentityConfig, change: &GeneratedChange) -> Str
         body.push_str(goal);
         body.push_str("\n\n");
     }
-    if let Some(task_id) = landing_task_id(change) {
-        body.push_str(&format!("{}{}\n", cog_core::LANDING_TRAILER, task_id));
-    }
+    let landing_id = landing_task_id(change).unwrap_or(change.change_id.as_str());
+    body.push_str(&format!("{}{}\n", cog_core::LANDING_TRAILER, landing_id));
     if let Some(ref rationale) = change.rationale {
         body.push_str(&format!("\n## Rationale\n\n{rationale}\n"));
     }
@@ -4150,6 +4150,17 @@ mod tests {
             !msg.lines()
                 .any(|line| line.trim() == "Landing change chg-42"),
             "the change id belongs in Change-Id, not in the task trailer: {msg}"
+        );
+    }
+
+    #[test]
+    fn a_non_task_landing_keeps_the_change_id_in_the_landing_trailer() {
+        let ch = change("chg-42", "diff");
+        let msg = commit_message(&BotIdentityConfig::default(), &ch);
+        assert!(
+            msg.lines()
+                .any(|line| line.trim() == "Landing change chg-42"),
+            "a change with no task row must still be recognised as a landing: {msg}"
         );
     }
 
