@@ -26,20 +26,35 @@ fn every_progress_probe_is_the_canonical_text() {
         canonical
     );
 
-    // chart 两处（备份与演练各一条 Job），静态 k3s 清单各一处。
-    let expected = [
-        ("deploy/helm/cogneva/templates/backup.yaml", 2usize),
-        ("deploy/k3s/backup-cronjob.yaml", 1),
-        ("deploy/k3s/backup-drill-cronjob.yaml", 1),
-    ];
+    // 渲染产物三个 profile，各有一份备份与一份演练 CronJob；静态 k3s 清单各一处。
+    let rendered = root.join("deploy/rendered");
+    let mut profiles: Vec<_> = std::fs::read_dir(&rendered)
+        .unwrap_or_else(|e| panic!("{}: {e}", rendered.display()))
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    profiles.sort();
+    assert!(profiles.len() >= 3, "rendered profiles missing");
+    let mut expected: Vec<(std::path::PathBuf, usize)> = Vec::new();
+    for dir in &profiles {
+        expected.push((dir.join("90-cronjob-cogneva-backup.yaml"), 1));
+        expected.push((dir.join("90-cronjob-cogneva-backup-drill.yaml"), 1));
+    }
+    expected.push((root.join("deploy/k3s/backup-cronjob.yaml"), 1));
+    expected.push((root.join("deploy/k3s/backup-drill-cronjob.yaml"), 1));
     for (path, want) in expected {
-        let text =
-            std::fs::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let shown = path
+            .strip_prefix(&root)
+            .unwrap_or(&path)
+            .display()
+            .to_string();
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{shown}: {e}"));
         let flat = collapsed(&text);
         let found = flat.matches(&canonical).count();
         assert_eq!(
             found, want,
-            "{path}: 应有 {want} 处与 PROGRESS_PROBE_COMMAND 逐字一致的探针，找到 {found} 处。\
+            "{shown}: 应有 {want} 处与 PROGRESS_PROBE_COMMAND 逐字一致的探针，找到 {found} 处。\
              手抄的那一份漂了——漂掉的正是 `unbounded` 那一支，它会让探针把一个还没有\
              实测窗口的作业在几分钟后杀掉"
         );
