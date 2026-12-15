@@ -19,7 +19,7 @@ use super::routes::{read, route_entries_in, walk};
 use super::rust_production::{production_text, relative_name};
 
 /// 唯一声明本项目镜像名的地方。
-pub const CHART_VALUES: &str = "deploy/helm/cogneva/values.yaml";
+pub const CHART_VALUES: &str = "deploy/assets/fixture-values.yaml";
 /// 子命令的 argv 词表（词 → 枚举变体）。
 pub const CLI: &str = "crates/cogneva/src/cli.rs";
 /// 枚举变体 → 模块（子命令实际起的那份代码）。

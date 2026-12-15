@@ -419,7 +419,7 @@ const MONITOR_FILE: &str = "deploy/k3s/observability/manifests/04-servicemonitor
 
 fn base(monitor: &(&'static str, String)) -> Vec<(&'static str, String)> {
     vec![
-        ("deploy/helm/cogneva/values.yaml", VALUES.to_string()),
+        ("deploy/assets/fixture-values.yaml", VALUES.to_string()),
         ("crates/cogneva/src/cli.rs", CLI_TABLE.to_string()),
         ("crates/cogneva/src/main.rs", MAIN_ARMS.to_string()),
         ("crates/cogneva/src/claim_store.rs", CLAIM_STORE.to_string()),
@@ -583,7 +583,7 @@ fn a_monitor_pointing_at_a_foreign_namespace_is_out_of_scope() {
 #[test]
 fn a_chart_that_names_no_image_is_not_green() {
     let mut files = base(&(MONITOR_FILE, service_monitor("http", "/metrics")));
-    files.retain(|(path, _)| *path != "deploy/helm/cogneva/values.yaml");
+    files.retain(|(path, _)| *path != "deploy/assets/fixture-values.yaml");
     let found = run(&files);
     assert!(
         found.iter().any(|c| c.contains("image.repository")),

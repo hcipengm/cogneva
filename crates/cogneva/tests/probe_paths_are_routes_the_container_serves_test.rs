@@ -187,7 +187,7 @@ fn the_fixture_is_green_when_the_probe_asks_for_a_route_the_component_registers(
     );
     assert_eq!(
         fixture(&[
-            ("deploy/helm/cogneva/values.yaml", VALUES),
+            ("deploy/assets/fixture-values.yaml", VALUES),
             ("crates/cogneva/src/cli.rs", CLI_TABLE),
             ("crates/cogneva/src/main.rs", MAIN_ARMS),
             ("crates/cogneva/src/claim_store.rs", CLAIM_STORE),
@@ -209,7 +209,7 @@ fn a_probe_asking_for_another_components_route_is_reported() {
     let elsewhere = "pub fn run() {\n    let app = Router::new().route(\"/health/other\", \
                      get(other));\n}\n";
     let found = fixture(&[
-        ("deploy/helm/cogneva/values.yaml", VALUES),
+        ("deploy/assets/fixture-values.yaml", VALUES),
         ("crates/cogneva/src/cli.rs", CLI_TABLE),
         ("crates/cogneva/src/main.rs", MAIN_ARMS),
         ("crates/cogneva/src/claim_store.rs", CLAIM_STORE),
@@ -239,7 +239,7 @@ fn a_rendered_profile_with_a_stale_probe_path_is_reported() {
         &[("readinessProbe", "/health/readyz")],
     );
     let found = fixture(&[
-        ("deploy/helm/cogneva/values.yaml", VALUES),
+        ("deploy/assets/fixture-values.yaml", VALUES),
         ("crates/cogneva/src/cli.rs", CLI_TABLE),
         ("crates/cogneva/src/main.rs", MAIN_ARMS),
         ("crates/cogneva/src/claim_store.rs", CLAIM_STORE),
@@ -271,7 +271,7 @@ fn a_route_registered_only_in_a_test_block_is_not_served() {
                       fn app() -> Router {\n        Router::new().route(\"/health/ready\", \
                       get(ready))\n    }\n}\n";
     let found = fixture(&[
-        ("deploy/helm/cogneva/values.yaml", VALUES),
+        ("deploy/assets/fixture-values.yaml", VALUES),
         ("crates/cogneva/src/cli.rs", CLI_TABLE),
         ("crates/cogneva/src/main.rs", MAIN_ARMS),
         ("crates/cogneva/src/claim_store.rs", with_tests),
@@ -299,7 +299,7 @@ fn a_container_running_another_image_is_not_judged() {
         &[("livenessProbe", "/health/live")],
     );
     let found = fixture(&[
-        ("deploy/helm/cogneva/values.yaml", VALUES),
+        ("deploy/assets/fixture-values.yaml", VALUES),
         ("crates/cogneva/src/cli.rs", CLI_TABLE),
         ("crates/cogneva/src/main.rs", MAIN_ARMS),
         ("crates/cogneva/src/claim_store.rs", CLAIM_STORE),
@@ -319,7 +319,7 @@ fn a_tree_with_no_container_running_the_project_image_is_not_green() {
         &[("livenessProbe", "/health")],
     );
     let found = fixture(&[
-        ("deploy/helm/cogneva/values.yaml", VALUES),
+        ("deploy/assets/fixture-values.yaml", VALUES),
         ("crates/cogneva/src/cli.rs", CLI_TABLE),
         ("crates/cogneva/src/main.rs", MAIN_ARMS),
         ("crates/cogneva/src/claim_store.rs", CLAIM_STORE),
@@ -337,7 +337,7 @@ fn a_subcommand_the_cli_does_not_declare_is_reported() {
         &[("livenessProbe", "/health/live")],
     );
     let found = fixture(&[
-        ("deploy/helm/cogneva/values.yaml", VALUES),
+        ("deploy/assets/fixture-values.yaml", VALUES),
         ("crates/cogneva/src/cli.rs", CLI_TABLE),
         ("crates/cogneva/src/main.rs", MAIN_ARMS),
         ("crates/cogneva/src/claim_store.rs", CLAIM_STORE),
@@ -375,7 +375,7 @@ fn the_main_application_is_judged_against_every_route_in_the_tree() {
         &[("livenessProbe", "/health/live")],
     );
     let found = fixture(&[
-        ("deploy/helm/cogneva/values.yaml", VALUES),
+        ("deploy/assets/fixture-values.yaml", VALUES),
         ("crates/cogneva/src/cli.rs", CLI_TABLE),
         ("crates/cogneva/src/main.rs", MAIN_ARMS),
         ("crates/cogneva/src/claim_store.rs", CLAIM_STORE),
