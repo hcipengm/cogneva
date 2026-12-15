@@ -263,6 +263,7 @@ impl EventPayload {
             EventPayload::ToolCall(call) => {
                 Some(call.unit_of_work.clone()).filter(|t| !t.trim().is_empty())
             }
+            EventPayload::LlmSkip(fact) => fact.task_id.clone().filter(|t| !t.trim().is_empty()),
             _ => None,
         }
     }
@@ -549,16 +550,28 @@ impl EventPayload {
                     .expect("KeyRevokedFact is serializable")
                     .to_string(),
             },
-            EventPayload::LlmSkip(fact) => Parts {
-                step: "skipped".into(),
-                agent_id: fact.stage.clone(),
-                task_id: fact.task_id.clone(),
-                idempotency_key: format!("{}:skip:{}:{}", fact.stage, fact.at_millis, fact.reason),
-                workspace: None,
-                attributes: serde_json::to_value(fact)
-                    .expect("LlmSkipFact is serializable")
-                    .to_string(),
-            },
+            EventPayload::LlmSkip(fact) => {
+                let task_id = fact.task_id.clone().filter(|t| !t.trim().is_empty());
+                Parts {
+                    step: "skipped".into(),
+                    agent_id: fact.stage.clone(),
+                    task_id,
+                    idempotency_key: format!(
+                        "{}:{}:skip:{}:{}",
+                        fact.stage,
+                        fact.task_id
+                            .as_deref()
+                            .filter(|t| !t.trim().is_empty())
+                            .unwrap_or("-"),
+                        fact.at_millis,
+                        fact.reason
+                    ),
+                    workspace: None,
+                    attributes: serde_json::to_value(fact)
+                        .expect("LlmSkipFact is serializable")
+                        .to_string(),
+                }
+            }
             EventPayload::SpendVerdict(fact) => Parts {
                 step: "judged".into(),
                 agent_id: fact.actor.clone(),
