@@ -1,62 +1,101 @@
 //! principle: feedback_no_hardcoding_config_surface
-//! Two addresses in the code name a port the chart owns, and neither had a
-//! route from `values.yaml` to the process that uses it:
+//! Two addresses in the code name a port the delivery owns, and both must reach
+//! the process instead of falling back to a stale literal:
 //!
-//!   - the container self-report target (`http://cogneva:<internalPort>/...`),
-//!     read by every container running this image;
-//!   - the verified-webhook forward base (`http://cogneva:<webhookPort>`), read
-//!     by the security gateway after it attaches the internal HMAC.
+//!   - the container self-report target (`COGNEVA_PROCESS_REPORT_URL`);
+//!   - the verified-webhook forward base (`COGNEVA_WEBHOOK_FORWARD_URL`).
 //!
-//! Both are `std::env::var(...).unwrap_or_else(<literal>)`, which reads like a
-//! configurable knob and is not one: `COGNEVA_PROCESS_REPORT_URL` and
-//! `COGNEVA_WEBHOOK_FORWARD_URL` were set nowhere in `deploy/`, so the literal
-//! was the only source. Move `gateway.internalPort` or `gateway.webhookPort` and
-//! the container port, the Service, the NetworkPolicy and `cogneva.json` all
-//! follow the new value while these two keep posting to the old one. What comes
-//! back is a connection refused or a timeout, which every caller in this tree
-//! reports as "the other side is down" -- the incident starts on the wrong
-//! machine, and the process-report reading shows the same empty cell it shows
-//! for a third-party image that never reported at all.
-//!
-//! What this asserts, in order of how far it reaches:
-//!
-//!   1. the chart sets each variable, and the value it sets is derived from the
-//!      `values.yaml` key rather than typed as a port;
-//!   2. the compiled default agrees with that key, so the fallback is not a
-//!      second opinion about the same port;
-//!   3. the static manifest carries the rendered value, so the GitOps pull path
-//!      and the helm path hand the process the same address.
-//!
-//! The ports are read from `values.yaml`, not written here: a gate that repeats
-//! the number it guards would red on the change that moves the port, which is
-//! the change it exists to permit.
+//! The judgement reads the rendered delivery trees (the renderer is the single
+//! source): each env value's port must agree with the compiled fallback in the
+//! process and with the static manifest carrier.
 
 use crate::common;
 
-use common::routes::{read_repo, repo_root};
+use common::routes::{read, read_repo, rendered_root, walk};
+use common::yaml::docs;
 
-/// The `values.yaml` number under `gateway.<key>`, read from the chart.
-fn gateway_value(key: &str) -> u64 {
-    let path = repo_root().join("deploy/helm/cogneva/values.yaml");
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let parsed: serde_yaml::Value =
-        serde_yaml::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    parsed
-        .get("gateway")
-        .and_then(|gateway| gateway.get(key))
-        .and_then(|value| value.as_u64())
-        .unwrap_or_else(|| panic!("deploy/helm/cogneva/values.yaml has no gateway.{key}"))
+fn rendered_env_values(env: &str) -> Vec<(String, String)> {
+    let root = rendered_root();
+    let profiles: Vec<String> = std::fs::read_dir(&root)
+        .unwrap_or_else(|e| panic!("{}: {e}", root.display()))
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    let mut out = Vec::new();
+    for profile in profiles {
+        let mut files = Vec::new();
+        walk(&root.join(&profile), &["yaml", "yml"], &mut files);
+        files.sort();
+        for path in files {
+            let text = read(&path);
+            for doc in docs(&text, &path.display().to_string()) {
+                collect_env(&doc, env, &mut |value| {
+                    out.push((format!("{}:{}", profile, path.display()), value.to_string()))
+                });
+            }
+        }
+    }
+    out
 }
 
-/// The rendered `- name: <env>` entry and the line under it, or a panic naming
-/// the file. Every env entry in this chart is name-then-value; an entry that
-/// takes its value from a Secret has no `value:` line and is returned as such.
+fn collect_env(value: &serde_yaml::Value, env: &str, emit: &mut impl FnMut(&str)) {
+    match value {
+        serde_yaml::Value::Mapping(map) => {
+            if map.get("name").and_then(|v| v.as_str()) == Some(env) {
+                if let Some(v) = map.get("value").and_then(|v| v.as_str()) {
+                    emit(v);
+                }
+            }
+            for (_, child) in map {
+                collect_env(child, env, emit);
+            }
+        }
+        serde_yaml::Value::Sequence(items) => {
+            for item in items {
+                collect_env(item, env, emit);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn url_port(url: &str) -> u64 {
+    let authority = url
+        .split("://")
+        .nth(1)
+        .unwrap_or(url)
+        .split('/')
+        .next()
+        .unwrap_or("");
+    authority
+        .rsplit_once(':')
+        .and_then(|(_, port)| port.parse::<u64>().ok())
+        .unwrap_or_else(|| panic!("address {url:?} has no numeric port"))
+}
+
+fn single_port(env: &str) -> u64 {
+    let values = rendered_env_values(env);
+    assert!(
+        !values.is_empty(),
+        "rendered trees never set {env}: the code's fallback is then the only source"
+    );
+    let ports: Vec<u64> = values.iter().map(|(_, v)| url_port(v)).collect();
+    let first = ports[0];
+    assert!(
+        ports.iter().all(|p| *p == first),
+        "{env} disagrees across rendered entries: {:?}",
+        values
+    );
+    first
+}
+
 fn env_entry<'a>(text: &'a str, file: &str, env: &str) -> &'a str {
     let needle = format!("- name: {env}");
     let start = text.find(&needle).unwrap_or_else(|| {
         panic!(
             "{file} never sets {env}: the code's fallback is then the only source, and it \
-             carries a port no `--set` can move"
+             carries a port no render can move"
         )
     });
     let rest = &text[start + needle.len()..];
@@ -64,35 +103,13 @@ fn env_entry<'a>(text: &'a str, file: &str, env: &str) -> &'a str {
     &rest[..end]
 }
 
-fn assert_derived_from(values_path: &str, body: &str, file: &str) {
-    assert!(
-        body.contains(values_path),
-        "{file}: the env value does not read `{values_path}`, so moving that key moves the \
-         Service and the NetworkPolicy but not the address the process posts to. Entry was:\n{body}"
-    );
-}
-
 #[test]
-fn the_report_target_follows_the_chart_instead_of_its_own_constant() {
-    let port = gateway_value("internalPort");
-    // 应用 Pod 的 env 块在共享模板里（`_app-pod.tpl`），这里判它；上一格已经判过
-    // gateway 部署确实 include 了这份模板，两处合起来才是「这个地址真的送到进程」。
-    let chart = read_repo("deploy/helm/cogneva/templates/_app-pod.tpl");
-    let body = env_entry(
-        &chart,
-        "deploy/helm/cogneva/templates/_app-pod.tpl",
-        "COGNEVA_PROCESS_REPORT_URL",
-    );
-    assert_derived_from(
-        ".Values.gateway.internalPort",
-        body,
-        "deploy/helm/cogneva/templates/_app-pod.tpl",
-    );
-
+fn the_report_target_follows_the_rendered_delivery_instead_of_its_own_constant() {
+    let port = single_port("COGNEVA_PROCESS_REPORT_URL");
     let default = cogneva::process_report::DEFAULT_REPORT_URL;
     assert!(
         default.contains(&format!(":{port}/")),
-        "the compiled fallback says `{default}` while the chart declares internalPort={port}: \
+        "the compiled fallback says `{default}` while the rendered delivery uses port {port}: \
          with the variable unset the reporter would post to a port the Service does not publish"
     );
 
@@ -104,33 +121,21 @@ fn the_report_target_follows_the_chart_instead_of_its_own_constant() {
     );
     assert!(
         body.contains(&format!(":{port}/")),
-        "deploy/k3s/deployment.yaml carries a different port than values.yaml ({port}); the \
-         GitOps pull path would hand the process another address than helm does. Entry was:\n{body}"
+        "deploy/k3s/deployment.yaml carries a different port than the rendered delivery ({port}); \
+         the GitOps pull path would hand the process another address. Entry was:\n{body}"
     );
 }
 
 #[test]
-fn the_webhook_forward_base_follows_the_chart_instead_of_its_own_constant() {
-    let port = gateway_value("webhookPort");
-    let chart = read_repo("deploy/helm/cogneva/templates/security-gateway.yaml");
-    let body = env_entry(
-        &chart,
-        "deploy/helm/cogneva/templates/security-gateway.yaml",
-        "COGNEVA_WEBHOOK_FORWARD_URL",
-    );
-    assert_derived_from(
-        ".Values.gateway.webhookPort",
-        body,
-        "deploy/helm/cogneva/templates/security-gateway.yaml",
-    );
-
+fn the_webhook_forward_base_follows_the_rendered_delivery_instead_of_its_own_constant() {
+    let port = single_port("COGNEVA_WEBHOOK_FORWARD_URL");
     let source = read_repo("crates/cog-gateway/src/security_gateway.rs");
     let default = format!("http://cogneva:{port}");
     assert!(
         source.contains(&default),
         "the compiled fallback in crates/cog-gateway/src/security_gateway.rs is not `{default}` \
-         while the chart declares webhookPort={port}: with the variable unset the gateway would \
-         forward verified webhooks to a closed port and the upstream would see a timeout"
+         while the rendered delivery uses port {port}: with the variable unset the gateway would \
+         forward verified webhooks to a closed port"
     );
 
     let static_manifest = read_repo("deploy/k3s/gateway-deployment.yaml");
@@ -141,7 +146,7 @@ fn the_webhook_forward_base_follows_the_chart_instead_of_its_own_constant() {
     );
     assert!(
         body.contains(&format!(":{port}")),
-        "deploy/k3s/gateway-deployment.yaml carries a different port than values.yaml ({port}). \
+        "deploy/k3s/gateway-deployment.yaml carries a different port than the rendered delivery ({port}). \
          Entry was:\n{body}"
     );
 }
