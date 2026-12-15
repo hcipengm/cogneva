@@ -45,6 +45,11 @@ pub(crate) fn labels_with_managed_by(_name: &str, component: &str) -> Value {
     configmaps::helm_labels(component)
 }
 
+/// The declared CPU request seed shared by the auxiliary/helper workloads
+/// whose resources the admission default and the workload-resources loop own.
+// cap: fixed — the chart's declared seed request, not a tuned dial; the loop raises it from measurements.
+pub(crate) const AUX_CPU_REQUEST_SEED: &str = "10m";
+
 use std::collections::BTreeMap;
 use std::fmt;
 

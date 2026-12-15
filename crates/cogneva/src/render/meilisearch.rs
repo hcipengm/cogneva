@@ -17,9 +17,6 @@ const MEILISEARCH_IMAGE: &str = "getmeili/meilisearch:v1.10.3";
 // both derive the address from it.
 const MEILISEARCH_PORT: u16 = 7700;
 
-// cap: fixed — the chart's declared seed request (no limit is declared; the
-// admission default and the workload-resources loop own the ceiling).
-const MEILISEARCH_CPU_REQUEST: &str = "10m";
 const MEILISEARCH_MEMORY_REQUEST: &str = "16Mi";
 
 /// Credentials are referenced, never carried.
@@ -82,7 +79,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
                         "readinessProbe": stateful::probe_value(&probes.readiness),
                         "resources": {
                             "requests": {
-                                "cpu": MEILISEARCH_CPU_REQUEST,
+                                "cpu": super::AUX_CPU_REQUEST_SEED,
                                 "memory": MEILISEARCH_MEMORY_REQUEST,
                             },
                         },

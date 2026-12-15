@@ -41,7 +41,6 @@ const BACKUP_SCHEDULE: &str = "17 3 * * *";
 const DRILL_SCHEDULE: &str = "47 3 * * *";
 const CRON_TIMEZONE: &str = "Etc/UTC";
 const BUILD_WORKSPACE: &str = "/workspace";
-const BUILD_CPU_REQUEST: &str = "10m";
 const BUILD_MEMORY_REQUEST: &str = "16Mi";
 
 // cap: fixed — the CronJob schedule deadline: a missed slot starts within half an hour of it.
@@ -464,7 +463,7 @@ pub fn buildah_daemonset(inputs: &Inputs) -> Value {
                         "imagePullPolicy": "IfNotPresent",
                         "command": ["sleep", "infinity"],
                         "securityContext": {"privileged": true},
-                        "resources": {"requests": {"cpu": BUILD_CPU_REQUEST, "memory": BUILD_MEMORY_REQUEST}},
+                        "resources": {"requests": {"cpu": super::AUX_CPU_REQUEST_SEED, "memory": BUILD_MEMORY_REQUEST}},
                         "volumeMounts": [
                             {"name": "containers-storage", "mountPath": PODMAN_ROOT},
                             {"name": "containerd-socket", "mountPath": containerd},
