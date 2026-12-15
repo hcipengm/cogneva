@@ -21,7 +21,8 @@
 
 use crate::common;
 
-use common::routes::{read_repo, repo_root};
+use common::routes::{read, read_repo, rendered_root, repo_root, walk};
+use common::yaml::docs;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -36,7 +37,6 @@ const MANIFEST_DIR: &str = "deploy/k3s/observability/manifests";
 const INSTALL_SH: &str = "deploy/k3s/observability/scripts/install.sh";
 const RBAC_FILE: &str = "12-stack-convergence-rbac.yaml";
 const K3S_CONFIGMAP: &str = "deploy/k3s/evolution-configmap.yaml";
-const VALUES_YAML: &str = "deploy/helm/cogneva/values.yaml";
 const PLUGIN_RS: &str = "crates/cog-reflection/src/plugin.rs";
 
 fn manifest_dir() -> PathBuf {
@@ -438,50 +438,69 @@ fn the_deploy_surfaces_and_the_code_default_agree_on_where_the_stack_lives() {
         "{K3S_CONFIGMAP} 里的命名空间与清单声明的不一致"
     );
 
-    // chart 是拓扑的权威源：values.yaml 里也要有这两项，且指向同一处。
-    let values = read_repo(VALUES_YAML);
-    let block = yaml_block(&values, "  observabilityStack:");
-    let expected_dir = format!("\"{MANIFEST_DIR}\"");
-    assert_eq!(
-        block.get("manifestDir").map(String::as_str),
-        Some(expected_dir.as_str()),
-        "{VALUES_YAML} 的 mainlineDeployer.observabilityStack.manifestDir 与代码默认不一致"
-    );
-    assert_eq!(
-        block.get("namespace").map(String::as_str),
-        Some(declared.as_str()),
-        "{VALUES_YAML} 的 mainlineDeployer.observabilityStack.namespace 与清单声明不一致"
-    );
+    // 渲染产物里的 evolution-config 必须携带同样两项，且每个 profile 都一致。
+    for (env, expected) in [
+        ("COGNEVA_MAINLINE_DEPLOYER_STACK_MANIFEST_DIR", MANIFEST_DIR),
+        (
+            "COGNEVA_MAINLINE_DEPLOYER_STACK_NAMESPACE",
+            declared.as_str(),
+        ),
+    ] {
+        let values = rendered_evolution_env(env);
+        assert!(
+            values.len() >= 3,
+            "rendered evolution-config 只有 {} 个 profile 带 {env}",
+            values.len()
+        );
+        for (profile, value) in values {
+            assert_eq!(
+                value, expected,
+                "{profile} 的 evolution-config 里 {env}={value:?}，与声明 {expected:?} 不一致"
+            );
+        }
+    }
 
     // 自我告警的规则名不能落在配置的规则集里：否则另一个消费者会把它当自己的
     // 行 adopt/resolve（同 observability_alert_rule_contract_test.rs 的判据）。
     assert!(!STACK_NOT_CONVERGED_RULE.is_empty());
 }
 
-/// 读一个两空格缩进的 YAML 块（chart values 的手写风格），返回块内的标量。
-fn yaml_block(text: &str, header: &str) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    let mut inside = false;
-    for line in text.lines() {
-        if line.trim_end() == header.trim_end() {
-            inside = true;
-            continue;
-        }
-        if !inside {
-            continue;
-        }
-        // 回到同级或更外层，块结束。
-        if !line.starts_with("    ") {
-            if line.trim().is_empty() || line.starts_with('#') {
-                continue;
+/// 每个渲染 profile 的 `cogneva-evolution-config` ConfigMap 里某个键的取值。
+fn rendered_evolution_env(key: &str) -> Vec<(String, String)> {
+    let root = rendered_root();
+    let mut profiles: Vec<PathBuf> = std::fs::read_dir(&root)
+        .unwrap_or_else(|e| panic!("{}: {e}", root.display()))
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    profiles.sort();
+    let mut out = Vec::new();
+    for dir in profiles {
+        let profile = dir
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let mut files = Vec::new();
+        walk(&dir, &["yaml", "yml"], &mut files);
+        files.sort();
+        let mut found = None;
+        for path in files {
+            let text = read(&path);
+            for doc in docs(&text, &path.display().to_string()) {
+                if doc["kind"].as_str() == Some("ConfigMap")
+                    && doc["metadata"]["name"].as_str()
+                        == Some(cog_core::topology::EVOLUTION_CONFIG_CONFIGMAP)
+                {
+                    if let Some(value) = doc["data"][key].as_str() {
+                        found = Some(value.to_string());
+                    }
+                }
             }
-            break;
         }
-        if line.trim_start().starts_with('#') {
-            continue;
-        }
-        if let Some((k, v)) = line.trim().split_once(':') {
-            out.insert(k.trim().to_string(), v.trim().to_string());
+        if let Some(value) = found {
+            out.push((profile, value));
         }
     }
     out
