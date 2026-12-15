@@ -575,6 +575,42 @@ pub fn pod_labels(root: &Path) -> Vec<(String, BTreeMap<String, String>)> {
 
 /// 本项目镜像的仓库名（不含 tag），取自 chart values。
 pub fn our_image(root: &Path) -> Option<String> {
+    if let Some(found) = chart_values_image(root) {
+        return Some(found);
+    }
+    // The chart is retired; the canonical image input is rendered into the
+    // rendered trees. Derive the repository from the delivered manifests: the
+    // first container image whose final path segment is the project image.
+    for tree in [RENDERED] {
+        let base = root.join(tree);
+        if !base.exists() {
+            continue;
+        }
+        let mut files = Vec::new();
+        walk(&base, &["yaml", "yml"], &mut files);
+        files.sort();
+        for path in files {
+            let text = match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            for doc in super::yaml::docs(&text, &path.display().to_string()) {
+                let mut images = Vec::new();
+                collect_images(&doc, &mut images);
+                for image in images {
+                    if let Some(repo) = image_repository(&image) {
+                        if repo.rsplit('/').next() == Some("cogneva") {
+                            return Some(repo);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn chart_values_image(root: &Path) -> Option<String> {
     let text = std::fs::read_to_string(root.join(CHART_VALUES)).ok()?;
     let mut in_image = false;
     for line in text.lines() {
@@ -593,6 +629,36 @@ pub fn our_image(root: &Path) -> Option<String> {
         }
     }
     None
+}
+
+fn image_repository(image: &str) -> Option<String> {
+    let no_digest = image.split('@').next().unwrap_or(image);
+    let last_colon = no_digest.rfind(':')?;
+    let last_slash = no_digest.rfind('/').unwrap_or(0);
+    if last_colon > last_slash {
+        Some(no_digest[..last_colon].to_string())
+    } else {
+        Some(no_digest.to_string())
+    }
+}
+
+fn collect_images(value: &serde_yaml::Value, out: &mut Vec<String>) {
+    match value {
+        serde_yaml::Value::Mapping(map) => {
+            if let Some(serde_yaml::Value::String(s)) = map.get("image") {
+                out.push(s.clone());
+            }
+            for (_, child) in map {
+                collect_images(child, out);
+            }
+        }
+        serde_yaml::Value::Sequence(items) => {
+            for item in items {
+                collect_images(item, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// `cli.rs` 里 `SUBCOMMANDS` 声明的 argv 词 → 枚举变体。
