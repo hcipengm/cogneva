@@ -6,8 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cog_core::types::task::EvolutionIntent;
+use cog_core::Observable;
 use cog_reflection::evolution_build_readings::{
-    build_outcomes_from_metrics, BuildEnding, EvolutionBuildReadings,
+    build_outcomes_from_metrics, BuildEnding, EvolutionBuildReadings, BUILD_OUTCOMES_TOTAL_METRIC,
 };
 use cog_test_support::MemoryMetricsBackend;
 
@@ -39,4 +40,23 @@ async fn a_build_that_finished_in_another_process_is_visible() {
     let totals = seen.expect("the build outcome published from another process is visible");
     assert_eq!(totals.built, 1, "{totals:?}");
     assert_eq!(totals.total, 1, "{totals:?}");
+}
+
+#[tokio::test]
+async fn a_shared_backend_suppresses_the_process_local_outcome_series() {
+    let backend = Arc::new(MemoryMetricsBackend::new());
+    let readings = EvolutionBuildReadings::new().with_metrics_backend(backend);
+    readings.record(
+        "chg-2",
+        Some(EvolutionIntent::SelfEvolution),
+        BuildEnding::Failed(Duration::from_secs(3)),
+        None,
+    );
+    let metrics = readings.collect_metrics("").await.unwrap();
+    assert!(
+        !metrics
+            .iter()
+            .any(|m| m.name == BUILD_OUTCOMES_TOTAL_METRIC),
+        "the shared store is the only publisher of the outcome series once it is wired"
+    );
 }
