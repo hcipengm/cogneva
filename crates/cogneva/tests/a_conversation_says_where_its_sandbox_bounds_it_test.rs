@@ -268,18 +268,14 @@ fn the_page_shows_which_kind_of_sandbox_it_is() {
         let text = read(&path);
         let lines: Vec<&str> = text.lines().collect();
         for (i, line) in lines.iter().enumerate() {
-            if line.trim().ends_with(": SANDBOX_EGRESS_POLICY")
-                || line.contains("name: COGNEVA_SANDBOX_EGRESS_POLICY")
-                || line.contains("SANDBOX_EGRESS_POLICY")
-            {
-                if lines
+            if line.contains("SANDBOX_EGRESS_POLICY")
+                && lines
                     .iter()
                     .skip(i)
                     .take(4)
                     .any(|l| l.contains(EGRESS_POLICY))
-                {
-                    env_declared = true;
-                }
+            {
+                env_declared = true;
             }
             if line.trim() == format!("name: {EGRESS_POLICY}")
                 && text.contains("kind: NetworkPolicy")
