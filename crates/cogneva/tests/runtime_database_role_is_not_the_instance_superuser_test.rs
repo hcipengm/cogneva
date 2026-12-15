@@ -31,7 +31,6 @@ use crate::common;
 
 use common::routes::{read, repo_root};
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 /// 一段 Rust 源码里「写哪张表」的那些点名：`INSERT INTO <表>` 与 `UPDATE <表>`。
