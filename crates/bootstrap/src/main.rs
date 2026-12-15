@@ -336,32 +336,6 @@ async fn run(cmd: &str, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// 与 `run` 相同，但把子进程自己的话（stdout / stderr）收进错误里，同时照原样
-/// 打到控制台。
-///
-/// `run` 的错误里只有命令行和退出码；一条失败的原因常常只写在那条命令自己的
-/// 输出里（helm 说 release Secret 超限、kubectl 说字段冲突），收进来的那一句
-/// 才是上层能据以判"这是不是换条路就装得下的失败"的证据。
-async fn run_capturing_output(cmd: &str, args: &[&str]) -> Result<()> {
-    let out = Command::new(cmd)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .with_context(|| format!("无法执行 {cmd}"))?;
-    print!("{}", String::from_utf8_lossy(&out.stdout));
-    eprint!("{}", String::from_utf8_lossy(&out.stderr));
-    if !out.status.success() {
-        bail!(
-            "{cmd} {:?} 退出码 {:?}：{}",
-            args,
-            out.status.code(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(())
-}
-
 /// `run`, with a set of environment variables for that child only. The caller's
 /// environment is the installer's; a sub-script that has to agree with the
 /// manifests gets told what they say instead of inheriting a default.
@@ -2223,10 +2197,6 @@ const RENDERED_DEPLOY_SUBDIR: &str = "deploy/rendered";
 const FIXED_CONTENT_ASSET_DIR: &str = "deploy/assets/files";
 const DELIVERY_ASSET_DIR: &str = "deploy/assets";
 
-/// chart 的基础 values。命名空间与几条网络适配都从这里读，各拼一遍时改另一处
-/// 只会让其中一条对着一个不存在的文件，读失败在那条路径上是一句「读不到配置」。
-const CHART_VALUES_FILE: &str = "deploy/helm/cogneva/values.yaml";
-
 /// KVM 设备节点。硬件探测报它、Firecracker 安装再判一次「能不能装」：两处各写
 /// 一遍时，改名只会让其中一处永远报「KVM 不可用」。
 const KVM_DEVICE: &str = "/dev/kvm";
@@ -2940,47 +2910,24 @@ async fn render_distributor_manifest(namespace: &str) -> Result<String> {
         .replace("__IMAGE_TAG__", env!("CARGO_PKG_VERSION")))
 }
 
-/// 这套部署声明的命名空间，读自 chart 的 `global.namespace`。
+/// 这套部署声明的命名空间。
 ///
-/// 代码不抄这个名字。抄下来的那一份写在今天是对的，因为 `values.yaml` 里现在是
-/// `cogneva`；但它会动——运维把 `global.namespace` 改了、重新渲染之后，清单里的
-/// 对象会全部搬进新名字，而代码里每一处 `-n cogneva` 仍然去旧的名字里建、等、删、
-/// 读。这些命令没有一条会因为"走错了命名空间"报错：`get` 在空的命名空间里读到空集，
-/// `delete` 报 not found 之后照样退出 0，`create namespace` 甚至会顺手把旧名字重新
-/// 建出来。所以名字从声明里读，而且只读这一处。
-///
-/// 读 chart 而不是渲染产物，是因为这一步要在集群存在之前就能跑：管理计划在装机
-/// 之前生成，那时没有节点可供 `detect_profile` 判断 profile。chart 是拓扑的权威源，
-/// 渲染产物由它生成；两者是否一致由 `namespace_tests` 对着三份渲染清单逐个核对，
-/// 不靠这里"应该一样"的假设。
+/// The renderer reads the same compiled declaration (`cog_core::topology`), so the
+/// install path and the delivered Namespace object cannot name two namespaces.
 fn declared_namespace() -> Result<String> {
-    declared_namespace_in(&repo_root())
-}
-
-fn declared_namespace_in(root: &Path) -> Result<String> {
-    let values = root.join(CHART_VALUES_FILE);
-    let text = std::fs::read_to_string(&values)
-        .with_context(|| format!("读取 {} 失败", values.display()))?;
-    let parsed: serde_json::Value = serde_yaml::from_str(&text)
-        .with_context(|| format!("{} 不是可读的 YAML", values.display()))?;
-    let name = parsed
-        .pointer("/global/namespace")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .with_context(|| {
-            format!(
-                "{} 没有声明 `global.namespace`：引导器不猜一个命名空间往下走",
-                values.display()
-            )
-        })?;
-    Ok(name.to_string())
+    Ok(cog_core::topology::namespace())
 }
 
 /// 清单文本里那个 Namespace 对象的名字。
 ///
 /// 坏文档整体失败而不是跳过，理由同 `rendered_object_ids`：`serde_yaml` 出错时交回
 /// 的迭代项不推进游标，一次 `continue` 就是永不返回的循环。
+#[cfg(test)]
+#[cfg(test)]
+fn declared_namespace_in(_root: &Path) -> Result<String> {
+    declared_namespace()
+}
+
 #[cfg(test)]
 fn namespace_declared_in(text: &str) -> Result<Option<String>> {
     for doc in serde_yaml::Deserializer::from_str(text) {
@@ -3553,355 +3500,12 @@ async fn ensure_internal_secrets(namespace: &str) -> Result<()> {
     run_with_env("bash", &[script.as_str()], &[("COGNEVA_NS", namespace)]).await
 }
 
-/// 投递方式：预渲染清单 kubectl apply（引导链零 helm 依赖，命门链路最稳），
-/// 或 helm upgrade --install（release 可被 ArgoCD 等 GitOps 工具链接管）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Delivery {
-    Apply,
-    Helm,
-}
-
-/// 探测投递方式。规则按"既有管理状态优先、不中途换轨"设计：
-/// - 已有同名 helm release 且**最新一版是 deployed** → helm upgrade（release
-///   生命周期不能被 apply 接管）；
-/// - 已有**任何** cogneva 管理对象，但没有一条被 helm 走通的 release（不存在，
-///   或最新一版是 failed/pending/uninstalling）→ 保持 apply。release 对象的**存在**
-///   只说明有人试过 helm，不说明这台归 helm 管：2026-10-19 一次升级失败留下的
-///   failed release 至今还在，而对象一直由 apply 链在写；只看"存在"会让下一次
-///   元启动把一台好好的 apply 集群翻到 helm 路径，chart 渲染的是 `:local` 浮动签，
-///   翻转当场抹掉落地读数依赖的 `main-<rev>` tag，并立刻撞上字段所有权冲突；
-/// - 绿地 + 复用的既有集群 → helm install（release 可被 GitOps 接管，获得升级
-///   回滚管理）；本机没有 helm 就自动装（CN 走国内镜像，见 ensure_helm），
-///   装不上才回落 apply；
-/// - 元启动自建集群 → 预渲染清单 apply（命门链路零额外下载，最稳）。
-async fn detect_delivery(cluster_existed: bool, namespace: &str) -> Delivery {
-    let helm = command_exists("helm").await;
-    if helm {
-        match helm_release_status(namespace).await {
-            Some(status) if release_authorizes_helm(Some(&status)) => {
-                info!(
-                    "投递探测: 检测到既有 helm release cogneva（{status}）→ helm upgrade（保持 release 管理）"
-                );
-                return Delivery::Helm;
-            }
-            Some(status) => {
-                // 不在这里就地下结论：下面按对象痕迹判，但把理由说清楚，免得
-                // 读日志的人以为 helm 被漏看了。
-                warn!(
-                    "投递探测: helm release cogneva 最新一版是 {status}（不是 deployed），不作为换轨依据"
-                );
-            }
-            None => {}
-        }
-    }
-    if let Some(found) = existing_cogneva_objects(namespace).await {
-        info!(
-            "投递探测: 已存在 cogneva 对象（{found}），没有走通的 helm release → 保持 apply（避免资源归属冲突与 tag 翻转）"
-        );
-        return Delivery::Apply;
-    }
-    if cluster_existed {
-        if helm || ensure_helm().await {
-            info!("投递探测: 复用既有集群 → helm install（release 可被 GitOps 接管）");
-            return Delivery::Helm;
-        }
-        info!("投递探测: 复用既有集群但 helm 不可用 → 预渲染清单 apply（引导链零 helm 依赖）");
-        return Delivery::Apply;
-    }
-    info!("投递探测: 元启动自建集群 → 预渲染清单 apply（命门链路零额外依赖）");
-    Delivery::Apply
-}
-
-/// 命名空间里 Kubernetes 自己就会建、因此**不算** cogneva 痕迹的对象：任何命名空间
-/// 都有这两样（k8s 1.20 起每个命名空间都带 root CA ConfigMap，default
-/// ServiceAccount 更是从有命名空间起就有），探测读数要把它们剔掉。
-const KUBERNETES_OWN_OBJECTS: [&str; 2] = ["serviceaccount/default", "configmap/kube-root-ca.crt"];
-
-/// 痕迹探测面：命名空间里 cogneva 可能留下的对象种类。
-///
-/// 这份清单是**读**发布树读出来的，不是想出来的——早先的手写名单里
-/// `statefulset/cogneva-postgres` 在集群与仓库里都不存在（真名是 `postgres`），而
-/// 真在发布的 `daemonset/cogneva-buildah` 没人探：手写的名字错了不会报错，只会变成
-/// 一次永远命不中的 kubectl，所以改成按种类整片读（见 `existing_cogneva_objects`），
-/// 与发布树的对齐由 `install_trace_tests` 钉住。`secret` 不在发布树里（内部密钥由
-/// init-secrets.sh 安装时生成），但它恰恰是"装到一半"最常见的痕迹，必须在。
-const TRACE_KINDS: [&str; 17] = [
-    "deployment",
-    "daemonset",
-    "statefulset",
-    "cronjob",
-    "job",
-    "configmap",
-    "secret",
-    "serviceaccount",
-    "persistentvolumeclaim",
-    "service",
-    "ingress",
-    "role",
-    "rolebinding",
-    "networkpolicy",
-    "resourcequota",
-    "limitrange",
-    "horizontalpodautoscaler",
-];
-
-/// 从 `kubectl get -o name` 的读数里取第一件**不是** Kubernetes 自建的对象。
-///
-/// 单独成函数是为了让判据能脱离 kubectl 被读：读数里只有 `default`
-/// ServiceAccount 与 `kube-root-ca.crt` 时必须报"没有痕迹"（否则绿地安装会永远
-/// 停在 apply 投递上）。
-fn first_cogneva_trace(listing: &str) -> Option<&str> {
-    listing
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !KUBERNETES_OWN_OBJECTS.contains(line))
-}
-
-/// 命名空间里是否已有 cogneva 管理的对象，返回第一个命中的名字（没有则 None）。
-///
-/// 判据刻意**不**只查 `deployment/cogneva`：真正要防的是"把别人管理的资源拿 helm
-/// 再管一遍"。上一轮安装可能只走到一半（namespace 建了、Secret 建了、Deployment
-/// 还没建），这时只查 Deployment 会得出"绿地"的结论，于是切到 helm install ——
-/// helm 撞上已存在的 Namespace/Secret 直接失败，或者更糟：把 npm 的对象接管成
-/// 自己的。所以对象面要从"工作负载"放宽到"这个命名空间里有没有 cogneva 的痕迹"。
-/// 放宽的方式是把 `TRACE_KINDS` 整片一次读回来，而不是手写一串名字：名字错了没人
-/// 报错，种类的键错了 kubectl 会拒（且测试会红）。
-async fn existing_cogneva_objects(namespace: &str) -> Option<String> {
-    let kinds = TRACE_KINDS.join(",");
-    let out = Command::new("kubectl")
-        .args(["-n", namespace, "get", &kinds, "-o", "name"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .await;
-    match out {
-        Ok(o) if o.status.success() => {
-            let stdout = String::from_utf8_lossy(&o.stdout);
-            first_cogneva_trace(&stdout).map(str::to_string)
-        }
-        // 命名空间不存在（绿地安装）时 kubectl 非零退出，这正是"没有痕迹"。
-        _ => None,
-    }
-}
-
-/// helm 归属三件套的键。helm 只接管**带自己标记**的对象：切投递方式时，命名空间
-/// 里已有的对象缺这三样，helm install 会直接拒绝渲染结果（报"已存在且无法并入
-/// 当前 release"的归属校验错误，提示里的 `--force` 是陷阱——它会重建资源）。
-const HELM_MANAGED_BY_KEY: &str = cog_core::topology::MANAGED_BY_LABEL;
-const HELM_MANAGED_BY_VALUE: &str = "Helm";
-const HELM_RELEASE_NAME_KEY: &str = "meta.helm.sh/release-name";
-const HELM_RELEASE_NS_KEY: &str = "meta.helm.sh/release-namespace";
-const HELM_RELEASE_NAME: &str = "cogneva";
-
-/// 归属补标的 merge patch 体。构造与断言都用这几个常量，避免手写 JSON 与常量
-/// 各自漂移（打错了键名 helm 照样拒，而报错只会说"归属校验失败"）。
-fn helm_ownership_patch(namespace: &str) -> String {
-    format!(
-        "{{\"metadata\":{{\"labels\":{{\"{HELM_MANAGED_BY_KEY}\":\"{HELM_MANAGED_BY_VALUE}\"}},\
-         \"annotations\":{{\"{HELM_RELEASE_NAME_KEY}\":\"{HELM_RELEASE_NAME}\",\
-         \"{HELM_RELEASE_NS_KEY}\":\"{namespace}\"}}}}}}"
-    )
-}
-
-/// 从 apply 投递切到 helm 之前，给已存在的 cogneva 对象补归属标记。
-///
-/// 补标的面有**两个**，不是一个：
-///
-/// - **命名空间本身**：chart 自己渲染 Namespace，复用一个上一次 apply 建的、或使用者
-///   手建的命名空间时 helm 会因它"存在但无归属标记"而拒绝。命名空间不在
-///   `existing_cogneva_objects` 的读数里（它不是命名空间内的对象），所以这一件必须
-///   单独补。
-/// - **渲染清单里的每个对象**：库里的对象也会缺标记，条件是 **release 先存在、对象
-///   后到**——演化部署器的 `kubectl apply`、上一轮的预渲染 apply、或手敲，都在 release
-///   之外建对象。此时 `detect_delivery` 先看 release、照旧选 helm（release 生命周期
-///   不能被 apply 接管；判据是它**最新一版 deployed**，failed 的 release 不算），
-///   而 helm 4 拒绝接管任何"存在但没带三件套"的对象，升级当场
-///   被拒、一个对象都没动。2026-10-11 实测就是这么卡住的：6 个对象（两个
-///   NetworkPolicy、两个 host-ledger、一个 audit Service、一个 git-mirror PVC）由部署面
-///   建出来、不带 release 标记，`helm upgrade` 直接失败。
-///
-/// 早先只补命名空间，依据的是一条**顺序假设**——"命名空间里有对象就说明还没建 release，
-/// 探测会停在 apply"。它只在对象全部先于 release 出现时成立；release 先建、对象后到就
-/// 破了，而那恰恰是"装完之后再演化"的常态，Cogneva 自己的部署器正是"后到"的那一类。
-///
-/// 补标的范围取**渲染清单里的对象**而不是命名空间里的全部对象：helm 只校验新清单里
-/// 已有的对象，清单外的对象本就不该被这个 release 接管（例如 init-secrets.sh 建的
-/// Secret 在 `secrets.create=false` 时并不随 chart 走）。渲染拿不到（`None`）时只补
-/// 命名空间——绿地路径本来就一个对象都不存在，其余情况交付自己的报错更准确。
-/// 补标用 merge patch，对象不存在时 kubectl 报 NotFound，按正常路径跳过。
-async fn ensure_helm_ownership(rendered: Option<&str>, namespace: &str) -> Result<()> {
-    let patch = helm_ownership_patch(namespace);
-    let mut targets: Vec<String> = vec![format!("namespace/{namespace}")];
-    if let Some(text) = rendered {
-        for id in rendered_object_ids(text)? {
-            if !targets.contains(&id) {
-                targets.push(id);
-            }
-        }
-    }
-    let mut targeted = 0;
-    for kind in &targets {
-        let out = Command::new("kubectl")
-            .args(["patch", kind, "-n", namespace, "--type=merge", "-p", &patch])
-            .stdin(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-            .await;
-        match out {
-            Ok(o) if o.status.success() => targeted += 1,
-            Ok(o) => {
-                let err = String::from_utf8_lossy(&o.stderr);
-                if !err.contains("NotFound") && !err.contains("not found") {
-                    warn!("补 helm 归属标记失败 {kind}: {}", err.trim());
-                }
-            }
-            Err(e) => warn!("补 helm 归属标记无法执行 {kind}: {e}"),
-        }
-    }
-    if targeted > 0 {
-        info!("已为 {targeted} 个既有对象补 helm 归属标记（managed-by=Helm / release=cogneva）");
-    }
-    Ok(())
-}
-
-/// 渲染文本里每个文档的 `kind/name`（kind 一律小写，kubectl 认），用于补归属标记。
-///
-/// 读不出来的文档不跳过而是整体失败，与 `clear_superseded_env_values` 同一个理由：
-/// `serde_yaml` 出错时交回的迭代项不推进游标，一次 `continue` 就是永不返回的循环。
-/// 这份文本是 helm 刚渲染成功交给我们的，读不出来是我们自己的问题，不该静默少补几个
-/// 对象——少补的后果是 helm 升级在一个没说出口的对象上被拒。
-fn rendered_object_ids(text: &str) -> Result<Vec<String>> {
-    let mut out = Vec::new();
-    for doc in serde_yaml::Deserializer::from_str(text) {
-        let doc =
-            serde_yaml::Value::deserialize(doc).with_context(|| "清单里有读不出来的 YAML 文档")?;
-        let desired = serde_json::to_value(&doc)
-            .with_context(|| "清单文档无法表达成 JSON（如非字符串键）")?;
-        let (Some(kind), Some(name)) = (
-            desired.get("kind").and_then(|v| v.as_str()),
-            desired
-                .get("metadata")
-                .and_then(|m| m.get("name"))
-                .and_then(|v| v.as_str()),
-        ) else {
-            continue;
-        };
-        out.push(format!("{}/{}", kind.to_lowercase(), name));
-    }
-    Ok(out)
-}
-
 /// helm 客户端版本的唯一权威源。安装期按它下载 helm，CI 的部署 parity 与渲染产物
 /// 门禁也按它装同一个版本——它们从 chart 现场渲染再比对清单，而不同 helm 版本渲染
 /// 块标量的尾随空白不同，放任 CI 自行取版本会让门禁在与代码无关的地方红。
+// cap: fixed — the helm toolchain pin read by the Dockerfile image stage; the delivery consumer image retains helm.
+#[allow(dead_code)]
 const HELM_VERSION: &str = "v4.2.4";
-
-/// 确保 helm 客户端可用。仅在"复用既有集群、绿地部署、需要 helm 投递"时调用——
-/// 元启动自建集群的命门链路永远走预渲染 apply，不下载 helm。
-/// 下载候选：CN 首选华为云 helm 镜像（get.helm.sh 背后是 GitHub releases，
-/// CN 直连不稳），海外首选 get.helm.sh；逐候选尝试，全失败返回 false 由调用方回落。
-async fn ensure_helm() -> bool {
-    if command_exists("helm").await {
-        return true;
-    }
-    // helm 3/4 包内布局相同（linux-<arch>/helm）。
-    let version = HELM_VERSION;
-    let arch = match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
-        other => {
-            warn!("helm 自动安装不支持架构 {other}，回落 apply");
-            return false;
-        }
-    };
-    let huawei = format!(
-        "https://mirrors.huaweicloud.com/helm/{version}/helm-{version}-linux-{arch}.tar.gz"
-    );
-    let official = format!("https://get.helm.sh/helm-{version}-linux-{arch}.tar.gz");
-    let candidates = if cn_mirror() {
-        [huawei, official]
-    } else {
-        [official, huawei]
-    };
-    info!("未检测到 helm，自动安装（多候选，失败自动换下一个）...");
-    for url in candidates {
-        let dir = match make_workdir("helm") {
-            Ok(d) => d,
-            Err(e) => {
-                warn!("创建 helm 安装工作目录失败（{e:#}），回落 apply");
-                return false;
-            }
-        };
-        let tgz = dir.join("helm.tgz");
-        // 过去这里只有 --connect-timeout：连接建得起来但被限速到 KB/s 时永远不返回。
-        let ok = match curl_to_file(&url, &tgz, MANDATORY).await {
-            Ok(()) => run(
-                "sh",
-                &[
-                    "-c",
-                    &format!(
-                        "tar -xzf '{tgz}' -C '{dir}' && install -m 0755 '{dir}/linux-{arch}/helm' /usr/local/bin/helm",
-                        tgz = tgz.display(),
-                        dir = dir.display(),
-                    ),
-                ],
-            )
-            .await
-            .is_ok(),
-            Err(_) => false,
-        };
-        cog_core::ignore_lost!(std::fs::remove_dir_all(&dir));
-        if ok {
-            info!("helm 安装完成（来源 {url}）");
-            return true;
-        }
-        warn!("helm 下载/安装失败，换下一个候选: {url}");
-    }
-    warn!("helm 自动安装失败（所有候选不可达），回落预渲染清单 apply");
-    false
-}
-
-/// 集群里是否已有同名 helm release（helm 3，release 存为集群内 Secret）。
-/// release 最新一版的 status（`deployed` / `failed` / `pending-*` / …），没有同名
-/// release 或读不出来时返回 `None`。
-///
-/// 用 `-o json` 而不是默认表格：`STATUS` 在表格里按空白列切，而 `UPDATED` 自带空格，
-/// 列位一旦错开就会把一列时间读成状态——判据读错列比读不到更坏，因为它照样给出
-/// 一个像样的字符串。
-async fn helm_release_status(namespace: &str) -> Option<String> {
-    let out = Command::new("helm")
-        .args(["list", "-n", namespace, "-o", "json"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .await
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    release_status_from_list_json(&out.stdout)
-}
-
-/// 从 `helm list -o json` 的输出里取同名 release 的 status。拆出来是为了让夹具能拿
-/// 真实输出（2026-10-19 那次失败留下的 `"status":"failed"`）当样本，而不是自己拼一个
-/// 形状——自己写的标本只证明解析器认得自己写的那份。
-fn release_status_from_list_json(stdout: &[u8]) -> Option<String> {
-    let releases: serde_json::Value = serde_json::from_slice(stdout).ok()?;
-    releases
-        .as_array()?
-        .iter()
-        .find(|r| r.get("name").and_then(|v| v.as_str()) == Some(HELM_RELEASE_NAME))
-        .and_then(|r| r.get("status"))
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-}
-
-/// 一条 release 能不能独自决定投递方式：只有**最新一版 deployed** 才算这台集群
-/// 归 helm 管。`failed` 说明上一次 helm 交付没走完，`pending-*` 说明它还没走完——
-/// 两种都不是"helm 管着这台"的证据，用它们换轨等于让一次失败替一台健康的集群选路。
-fn release_authorizes_helm(status: Option<&str>) -> bool {
-    status == Some("deployed")
-}
 
 /// The observability stack is not part of the application chart: its endpoints
 /// are consumed through `cogneva-json`, and the chart documents them as an
@@ -3925,7 +3529,7 @@ async fn deploy_monitoring() -> Result<()> {
     Ok(())
 }
 
-async fn deploy_manifests(cluster_existed: bool, namespace: &str) -> Result<()> {
+async fn deploy_manifests(_cluster_existed: bool, namespace: &str) -> Result<()> {
     let profile = detect_profile().await?;
     ensure_profile_fits_nodes(profile).await?;
     ensure_ingress_class_serves(profile).await?;
@@ -3936,18 +3540,10 @@ async fn deploy_manifests(cluster_existed: bool, namespace: &str) -> Result<()> 
     deploy_via_apply(profile, namespace).await
 }
 
-/// helm 失败里唯一一种该换投递方式的：它要写的那个对象超过 API 的单对象上限。
-///
-/// 判据盯的是 release Secret 自己的名字（`sh.helm.release.v1.*`），不是"Too long"
-/// 一句话：渲染产物的某个对象自己超限时，apply 也会以同样的原因失败，换轨只会把
-/// 一条真错变成两次；而 release Secret 超限时，对象本身一个都没超。
-fn helm_release_exceeds_object_limit(message: &str) -> bool {
-    message.contains(".helm.release.") && message.contains("Too long")
-}
-
 async fn deploy_via_apply(profile: Profile, namespace: &str) -> Result<()> {
-    let image = std::env::var("COGNEVA_IMAGE")
-        .unwrap_or_else(|_| format!("localhost:30500/cogneva:{}", env!("CARGO_PKG_VERSION")));
+    let image = std::env::var("COGNEVA_IMAGE").unwrap_or_else(|_| {
+        cogneva::render::defaults::local_registry_image(env!("CARGO_PKG_VERSION"))
+    });
     render_delivery::prepare_profile_dir(profile, namespace, &image).await?;
     let dir = rendered_manifest_dir(profile);
     if !dir.is_dir() {
@@ -4238,173 +3834,6 @@ async fn live_claim_storage(name: &str, namespace: &str) -> Option<String> {
     }
 }
 
-/// helm 投递：chart + 同一套 profile values。profile 为渲染 apply 固化了
-/// secrets.create=false，这里改回 true——helm install 时 lookup+randAlphaNum
-/// 安装时生成密钥（升级复用既有 Secret，不轮换），无需 init-secrets.sh。
-/// CN 网络用 --post-renderer 复用与 apply 路径同一张镜像/seed 替换表。
-async fn deploy_via_helm(profile: Profile, namespace: &str) -> Result<()> {
-    let chart = repo_root().join("deploy/helm/cogneva");
-    let values = repo_root().join(format!(
-        "deploy/helm/cogneva/profiles/{}.yaml",
-        profile.dir_name()
-    ));
-    if !chart.is_dir() || !values.is_file() {
-        bail!(
-            "Helm chart 或 profile values 缺失（源码不完整？请重新获取仓库）: {} / {}",
-            chart.display(),
-            values.display()
-        );
-    }
-    let mut overrides: Vec<(String, String)> = Vec::new();
-    if cn_mirror() {
-        // CN 适配走 values 覆盖（镜像站前缀），不依赖 helm
-        // 版本相关的 post-renderer 机制，release 元数据完整保留。
-        overrides = cn_helm_value_overrides(docker_mirror_host().await)?;
-    }
-    // seed 地址按实测顺序覆盖；非 CN 也走这里，两条投递路径才有同一份顺序。
-    overrides.extend(seed_url_value_overrides(preferred_git_mirror().await));
-    // 有状态副本数不是 values 里的一个数：chart 按这个实测输入算
-    // `min(HA, readyServers)`，节点增减后下一次投递自然换值。零（读不到）交给
-    // chart 的 floor 处理，这里不替它猜一个。
-    overrides.push((
-        "cluster.readyServers".to_string(),
-        probe_ready_servers().await.to_string(),
-    ));
-    // 交付与预渲染必须拿到**逐字相同**的入参集合，否则清理所依据的清单不是交付的
-    // 那一份（镜像站覆盖差异尤其隐蔽：渲染少一个 --set，对象与清单就对不上）。
-    let common = helm_common_args(&chart, &values, &overrides, namespace);
-    let args = helm_upgrade_args(&common);
-
-    // 交付前先渲染一遍：既给残留 env 清理提供"将交付什么"的事实——最典型的是 env
-    // 从字面量改成 valueFrom 后对象上残留的 value（详见 clear_superseded_env_values）
-    // ——也给归属补标提供"这个 release 会接管哪些对象"。渲染失败不当门禁：交付自己的
-    // 报错更准确，这里只少一次清理与一次补标。
-    let rendered = helm_render(&common).await;
-    if let Err(e) = &rendered {
-        warn!("helm template 预渲染失败，跳过残留 env 清理: {e}");
-    }
-    // 补归属标记必须在交付**之前**：库里已有、却缺 release 三件套的对象会让 helm
-    // 拒绝升级（详见 ensure_helm_ownership）。
-    ensure_helm_ownership(rendered.as_deref().ok(), namespace).await?;
-    if let Ok(text) = &rendered {
-        let cleared = clear_superseded_env_values(text, namespace).await?;
-        if cleared > 0 {
-            info!(
-                count = cleared,
-                "cleared env the chart no longer declares, and env values it now injects from a source"
-            );
-        }
-    }
-    info!(
-        "helm 投递 {} profile（upgrade --install，幂等）",
-        profile.dir_name()
-    );
-    let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    // 收下 helm 自己的话：换投递方式的判据（release Secret 超过 API 单对象
-    // 上限）只写在它的 stderr 里，`run` 的错误值里看不到。
-    run_capturing_output("helm", &refs).await
-}
-
-/// `upgrade --install` 与 `template` 的公共入参（release 名、chart、命名空间、
-/// values、镜像站覆盖）。两处共用一份，是为了让"清理依据的清单"与"交付的清单"
-/// 不可能不同。
-///
-/// `mainlineDeployer.enabled=false` 不是默认值覆盖，而是**单写者边界**：helm 投递
-/// 的集群里，chart 自带的部署器会用 `kubectl apply` 写同一批对象（Deployment 的
-/// image、支撑 ConfigMap 等），而 helm 下一次升级走 server-side apply，会在这些
-/// 字段上与 `kubectl-client-side-apply` 冲突——2026-10-19 实测，一次从未改过拓扑的
-/// 升级失败在 20+ 个对象的所有权上。部署器那侧也不该反向拿起 helm：它的 Role
-/// 刻意没有 Secret 与集群级写权限，而 helm 要写 release 状态 Secret。所以在
-/// helm 投递的集群上关掉它，交付路径只剩 helm 一个写者；apply 投递的集群由
-/// `deploy/k3s` 里的 `COGNEVA_MAINLINE_DEPLOYER_ENABLED=true` 打开，那条链上
-/// 只有 kubectl apply 一个写者。
-fn helm_common_args(
-    chart: &Path,
-    values: &Path,
-    overrides: &[(String, String)],
-    namespace: &str,
-) -> Vec<String> {
-    // 额度产物按 profile 各一份（同一份清单在不同拓扑下声明的卷不同，投影也就
-    // 不是同一个数），文件名的主干与 profile values 相同。
-    let governed_values = chart.join(format!(
-        "values.resource-governance.{}.yaml",
-        values
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    ));
-    let mut out: Vec<String> = vec![
-        HELM_RELEASE_NAME.into(),
-        chart.to_string_lossy().into_owned(),
-        "-n".into(),
-        namespace.into(),
-        "-f".into(),
-        values.to_string_lossy().into_owned(),
-        // 额度不写在 values.yaml 里，它是渲染集的投影产物（见
-        // deploy/scripts/project-resource-governance.py）。两条投递路径读同一个
-        // 文件，否则 helm 装出来的命名空间没有额度，而 apply 装出来的有。
-        "-f".into(),
-        governed_values.to_string_lossy().into_owned(),
-        "--set".into(),
-        "secrets.create=true".into(),
-        "--set".into(),
-        "mainlineDeployer.enabled=false".into(),
-    ];
-    for (key, val) in overrides {
-        out.push("--set".into());
-        out.push(format!("{key}={val}"));
-    }
-    out
-}
-
-/// `upgrade --install` 在公共入参之外还要带的两项，单独成函数是为了让它们能被
-/// 不带集群地断言。
-///
-/// `--force-conflicts` 不是保险位，是换轨那一刻的必需项：helm 4 用 server-side
-/// apply 交付，而在被 apply 链写过的集群上，`kubectl` 之类的 field manager 已经
-/// 持有 `spec.template.spec` 里的字段（最典型是容器 image）。SSA 遇到"同一字段
-/// 另一个 manager 持有且值不同"就 409，整个升级失败，而**服务端 dry-run 照样
-/// rc=0**——它不写字段、因而不触发冲突，所以 dry-run 在这一类失败上没有信息量
-/// （2026-10-20 实测：同一组入参 dry-run 绿、真跑 20+ 对象冲突）。
-///
-/// 2026-10-20 在隔离命名空间里把这条链完整跑过一遍：先用 `kubectl set image`
-/// 让 `kubectl-set` 持有容器 image，再跑同一条 upgrade，复现出与现网逐字相同的
-/// `Apply failed with 1 conflict: conflict with "kubectl-set" … [name="cogneva"].image`；
-/// 加上 `--force-conflicts` 重跑，rc=0、release deployed，事后 managedFields 里
-/// 只剩 helm 一个写者。
-///
-/// 夺字段所有权与"关掉 apply 部署器"是同一个决定的另一半：单写者边界已经声明
-/// 交付路径只剩 helm（见公共入参里的 `mainlineDeployer.enabled=false`），那么
-/// 升级就该把已经存在的第二写者留下的字段收回来；不收回，第一次升级永远过不去，
-/// release 就永远停在 failed。
-fn helm_upgrade_args(common: &[String]) -> Vec<String> {
-    let mut args: Vec<String> = vec!["upgrade".into(), "--install".into()];
-    args.extend(common.iter().cloned());
-    args.push("--create-namespace".into());
-    args.push("--force-conflicts".into());
-    args
-}
-
-/// 渲染 chart（不落地）：给交付前的一致性清理提供"将交付什么"的事实。
-async fn helm_render(common: &[String]) -> Result<String> {
-    let mut args: Vec<String> = vec!["template".into()];
-    args.extend(common.iter().cloned());
-    let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    let out = Command::new("helm")
-        .args(&refs)
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .context("执行 helm template 失败")?;
-    if !out.status.success() {
-        bail!(
-            "helm template 退出码非零: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
 /// 公开镜像引用加国内镜像站前缀，规则与 K3s containerd registries / apply 路径
 /// 的镜像站前缀同源：docker hub 官方镜像（无 `/`）补 `library/`，docker hub
 /// 用户镜像（首段无 `.`）直接加前缀，quay.io 走南大 quay 站（daocloud 系未收录）。
@@ -4424,109 +3853,6 @@ fn cn_mirror_image(image: &str, mirror: &str) -> String {
         format!("{mirror}/{hub}")
     } else {
         format!("{mirror}/library/{hub}")
-    }
-}
-
-/// CN 网络下的 helm values 覆盖：镜像 tag 直接从 chart values.yaml 读取再改
-/// 前缀（不硬编码 tag，chart 升版不漂移），seed 镜像列表整体倒序成 Gitee 优先
-/// ——与 render_manifests_for_cluster 的整表旋转同义，两条投递路径网络适配一致。
-/// 只置首位会把另一个镜像挤掉，CN 下 Gitee 不可达时就没有回退项了。
-fn cn_helm_value_overrides(mirror: &str) -> Result<Vec<(String, String)>> {
-    let parsed = chart_values()?;
-    let mut out = cn_helm_image_overrides(&parsed, mirror);
-    // seed 地址由 deploy_via_helm 按实测顺序单独追加，这里只管镜像前缀。
-    let _ = &mut out;
-    Ok(out)
-}
-
-/// seed 镜像列表的实测顺序：首选上游在前，另一个做回退。两条投递路径
-/// （helm --set 与预渲染清单旋转）都从同一份实测结果取地址，不各写一份。
-fn seed_url_value_overrides(preferred: &str) -> Vec<(String, String)> {
-    let (first, second) = if preferred == GIT_MIRROR_GITEE {
-        (GIT_MIRROR_GITEE, GIT_MIRROR_GITHUB)
-    } else {
-        (GIT_MIRROR_GITHUB, GIT_MIRROR_GITEE)
-    };
-    [
-        ("evolution.gitRemote.seedUrls[0]", first),
-        ("evolution.gitRemote.seedUrls[1]", second),
-        ("sandboxExecutor.gitSeedUrls[0]", first),
-        ("sandboxExecutor.gitSeedUrls[1]", second),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_string(), v.to_string()))
-    .collect()
-}
-
-/// 镜像部分的覆盖表（seed 地址另算），由 values.yaml **遍历生成**。
-///
-/// 这里从前是手写清单：六条镜像逐条列出，漏了 `backends.meilisearch` 与
-/// `backends.seaweedfs`（两个都会走 docker.io 直连），而手写清单与 values.yaml
-/// 是两份事实，chart 里每加一个后端就漂一次。改成遍历后，"values.yaml 里有什么
-/// 镜像"就是唯一事实源。
-///
-/// 跳过集群内 registry 引用：那些镜像由 bootstrap 自己导入节点，加公网前缀反而
-/// 会让 kubelet 去公网找一个不存在的仓库。
-fn cn_helm_image_overrides(values: &serde_yaml::Value, mirror: &str) -> Vec<(String, String)> {
-    public_image_refs(values)
-        .into_iter()
-        .map(|(key, reference)| (key, cn_mirror_image(&reference, mirror)))
-        .collect()
-}
-
-/// values.yaml 里的全部**公开**镜像引用（遍历收集 + 去掉集群内 registry）。
-/// 两条网络适配路径（helm `--set` 与清单文本替换）都从这一个函数取数，避免各自
-/// 走一遍遍历、各自漏各自的。
-fn public_image_refs(values: &serde_yaml::Value) -> Vec<(String, String)> {
-    let mut refs = Vec::new();
-    collect_image_refs(values, "", &mut refs);
-    refs.retain(|(_, reference)| !is_in_cluster_image(reference));
-    refs
-}
-
-/// 递归收集 YAML 里所有镜像引用，返回 (dotted 路径, 引用)。
-///
-/// 两种形态都收：`image: postgres:16-alpine`（字符串）与
-/// `image: {repository: …, tag: …}`（映射，取 repository）。只认字符串形态会
-/// 静默漏掉映射形态，而漏掉的后果是那个镜像在 CN 下走直连。
-fn collect_image_refs(value: &serde_yaml::Value, path: &str, out: &mut Vec<(String, String)>) {
-    match value {
-        serde_yaml::Value::Mapping(map) => {
-            for (k, v) in map {
-                let Some(key) = k.as_str() else { continue };
-                let child = if path.is_empty() {
-                    key.to_string()
-                } else {
-                    format!("{path}.{key}")
-                };
-                match key {
-                    "image" => match v {
-                        serde_yaml::Value::String(s) => out.push((child, s.clone())),
-                        serde_yaml::Value::Mapping(_) => {
-                            if let Some(serde_yaml::Value::String(repo)) = v.get("repository") {
-                                out.push((format!("{child}.repository"), repo.clone()));
-                            }
-                        }
-                        _ => {}
-                    },
-                    // `<某某>Image` 是本 chart 给「不是工作负载自己的那个镜像」起的
-                    // 名字（容器边车、导出器）。同一个收集器要认它们：漏一个的后果不
-                    // 是少一行日志，而是这个 Pod 在 CN 安装里直连 docker.io 拉到超时。
-                    k if k.ends_with("Image") => {
-                        if let serde_yaml::Value::String(s) = v {
-                            out.push((child, s.clone()));
-                        }
-                    }
-                    _ => collect_image_refs(v, &child, out),
-                }
-            }
-        }
-        serde_yaml::Value::Sequence(seq) => {
-            for (i, item) in seq.iter().enumerate() {
-                collect_image_refs(item, &format!("{path}[{i}]"), out);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -4577,7 +3903,8 @@ async fn render_manifests_for_cluster(dir: &Path) -> Result<PathBuf> {
     // 替换表读不出来即失败：静默退回空表等于 CN 下公开镜像全走直连（必挂），
     // 而失败点会落在几十分钟后的镜像拉取超时上，看不见这里才是真因。
     let image_map = if cn {
-        cn_image_map(&chart_values()?, docker_mirror_host().await)
+        let refs = rendered_image_refs(dir)?;
+        cn_image_map(&refs, docker_mirror_host().await)
     } else {
         Vec::new()
     };
@@ -4599,29 +3926,37 @@ async fn render_manifests_for_cluster(dir: &Path) -> Result<PathBuf> {
     Ok(out)
 }
 
+/// Public image references found in a rendered delivery tree.
+fn rendered_image_refs(dir: &Path) -> Result<std::collections::BTreeSet<String>> {
+    let mut refs = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("yaml") {
+            continue;
+        }
+        for line in std::fs::read_to_string(&path)?.lines() {
+            let Some(rest) = line.trim_start().strip_prefix("image:") else {
+                continue;
+            };
+            let raw = rest.trim().trim_matches('"').trim_matches('\'');
+            if !raw.is_empty() {
+                refs.insert(raw.to_string());
+            }
+        }
+    }
+    Ok(refs)
+}
+
 /// CN 模式公开镜像替换表：按探活选定的 docker 镜像站生成前缀，
 /// 单站故障时下次安装自动换站（清单内嵌完整主机名，不走 containerd 回退）。
-///
-/// 替换项由 chart values.yaml 遍历生成，与 helm 投递的 --set 覆盖同源——两条投递
-/// 路径过去各自手写一份清单，于是各自漏各自的（本路径漏 meilisearch / seaweedfs，
-/// 还留着一个早已不在任何清单里的 mysql 条目）。清单文本层面替换，不解析重写
-/// YAML：渲染产物里的注释与缩进保持原样。
-fn cn_image_map(values: &serde_yaml::Value, mirror: &str) -> Vec<(String, String)> {
-    public_image_refs(values)
-        .into_iter()
-        .map(|(_, reference)| {
-            let mirrored = cn_mirror_image(&reference, mirror);
+fn cn_image_map(refs: &std::collections::BTreeSet<String>, mirror: &str) -> Vec<(String, String)> {
+    refs.iter()
+        .filter(|reference| !is_in_cluster_image(reference))
+        .map(|reference| {
+            let mirrored = cn_mirror_image(reference, mirror);
             (format!("image: {reference}"), format!("image: {mirrored}"))
         })
         .collect()
-}
-
-/// chart 基础 values.yaml 解析结果（两条网络适配路径共用一份读入与解析）。
-fn chart_values() -> Result<serde_yaml::Value> {
-    let path = repo_root().join(CHART_VALUES_FILE);
-    let text =
-        std::fs::read_to_string(&path).with_context(|| format!("读取 {} 失败", path.display()))?;
-    Ok(serde_yaml::from_str(&text)?)
 }
 
 /// 等一个工作负载就绪时的轮询节拍。
@@ -5172,7 +4507,7 @@ async fn main() -> Result<()> {
     // 两种情况保持磁盘源码树优先：bootstrap.sh 源码构建会显式 export
     // COGNEVA_REPO_ROOT；开发者在仓库根直接运行时 cwd 下就是 deploy/。
     if std::env::var(REPO_ROOT_ENV).is_err()
-        && !Path::new("deploy/helm/cogneva/Chart.yaml").is_file()
+        && !Path::new("deploy/assets/files/cogneva.json").is_file()
     {
         let assets = materialize_assets()?;
         std::env::set_var(REPO_ROOT_ENV, &assets);
@@ -5392,32 +4727,6 @@ mod namespace_tests {
         assert_eq!(checked, 3, "三套 profile 都要核对，实际核对了 {checked} 套");
     }
 
-    /// profile 覆盖不许改命名空间：管理计划在集群存在之前用 chart 的默认值生成，
-    /// 某个 profile 一旦在这里覆盖，计划与真正交付的对象就会落在两个命名空间里。
-    #[test]
-    fn no_profile_overrides_the_declared_namespace() {
-        let root = tree().join("deploy/helm/cogneva/profiles");
-        let mut seen = 0;
-        for entry in std::fs::read_dir(&root).unwrap_or_else(|e| panic!("{}: {e}", root.display()))
-        {
-            let path = entry.unwrap().path();
-            if path.extension().and_then(|e| e.to_str()) != Some("yaml") {
-                continue;
-            }
-            let text = std::fs::read_to_string(&path).unwrap();
-            let parsed: serde_json::Value = serde_yaml::from_str(&text)
-                .unwrap_or_else(|e| panic!("{} 不是可读的 YAML: {e}", path.display()));
-            assert!(
-                parsed.pointer("/global/namespace").is_none(),
-                "{} 覆盖了 global.namespace：管理计划读的是 chart 默认值，覆盖之后计划与\
-                 交付会分叉",
-                path.display()
-            );
-            seen += 1;
-        }
-        assert_eq!(seen, 3, "三套 profile 都要核对，实际核对了 {seen} 套");
-    }
-
     /// 多文档一次读：只认 Namespace 那一条。别的 kind 带的 `namespace:` 是对象落在
     /// 哪里，不是这套部署的落点。
     #[test]
@@ -5469,23 +4778,6 @@ mod profile_tests {
         let mut declared: Vec<&str> = cogneva_bootstrap::PROFILE_NAMES.to_vec();
         declared.sort_unstable();
 
-        let chart_profiles = root.join("deploy/helm/cogneva/profiles");
-        let mut on_chart: Vec<String> = std::fs::read_dir(&chart_profiles)
-            .unwrap_or_else(|e| panic!("{}: {e}", chart_profiles.display()))
-            .filter_map(|entry| {
-                let path = entry.ok()?.path();
-                if path.extension()? != "yaml" {
-                    return None;
-                }
-                Some(path.file_stem()?.to_string_lossy().into_owned())
-            })
-            .collect();
-        on_chart.sort_unstable();
-        assert_eq!(
-            on_chart, declared,
-            "Helm profile 文件名与代码里的名字不一致"
-        );
-
         let rendered = rendered_root();
         let mut on_rendered: Vec<String> = std::fs::read_dir(&rendered)
             .unwrap_or_else(|e| panic!("{}: {e}", rendered.display()))
@@ -5503,39 +4795,13 @@ mod profile_tests {
             "渲染目录名与代码里的名字不一致：目录是按 chart 的 profile 现场生成的，差的那一个就是代码里多写或漏写的名字"
         );
 
-        // 脚本的 profile 集合现在是从目录里读出来的，所以这里判的不是「两份名单一样」，
-        // 而是「脚本读的就是上面刚核过的那个目录」——脚本里再写一份名单，正是新 profile
-        // 文件存在、却没有任何东西去渲染它的那个形状，也是唯一能与上面两条断言对不上的形状。
+        // 脚本从渲染器自己的名单读 profile，不另写一份。
         let script = root.join("deploy/scripts/render-deploy.sh");
         let text = std::fs::read_to_string(&script)
             .unwrap_or_else(|e| panic!("{}: {e}", script.display()));
-        let assignment = |name: &str| -> String {
-            text.lines()
-                .find_map(|line| {
-                    let rest = line.trim().strip_prefix(&format!("{name}="))?;
-                    Some(rest.trim().trim_matches('"').to_string())
-                })
-                .unwrap_or_else(|| panic!("render-deploy.sh 里找不到 {name}= 这一行"))
-        };
         assert!(
-            assignment("CHART_DIR").ends_with("/deploy/helm/cogneva"),
-            "render-deploy.sh 的 CHART_DIR 不再指向 deploy/helm/cogneva：{}",
-            assignment("CHART_DIR")
-        );
-        assert_eq!(
-            assignment("PROFILES_DIR"),
-            "$CHART_DIR/profiles",
-            "render-deploy.sh 的 PROFILE 集合既然是从目录读的，这个目录就必须是上面刚核过的那个"
-        );
-        assert_eq!(
-            assignment("PROFILES"),
-            "()",
-            "render-deploy.sh 的 PROFILES 又变回一份写死的名单了：新加的 profile 不会渲染、\
-             不会有产物树、也没有任何判据去读它，而这一切读起来都只是「这个 profile 不存在」"
-        );
-        assert!(
-            text.contains("for profile_file in \"$PROFILES_DIR\"/*.yaml"),
-            "render-deploy.sh 不再从 $PROFILES_DIR/*.yaml 列举 profile"
+            text.contains("render-manifests --list-profiles"),
+            "render-deploy.sh 不再从渲染器列出 profile"
         );
     }
 
@@ -5747,93 +5013,22 @@ mod install_claim_tests {
 /// 几十分钟后的镜像拉取超时上，与替换表毫无关联，排查时根本不会往这儿看。
 #[cfg(test)]
 mod cn_image_tests {
-    use super::{
-        cn_helm_image_overrides, cn_image_map, cn_mirror_image, collect_image_refs,
-        is_in_cluster_image,
-    };
-    use std::path::{Path, PathBuf};
-
-    pub(super) fn repo_file(rel: &str) -> PathBuf {
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).join(rel)
-    }
-
-    fn chart_values() -> serde_yaml::Value {
-        let path = repo_file("deploy/helm/cogneva/values.yaml");
-        serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap())
-            .unwrap_or_else(|e| panic!("解析 {} 失败: {e}", path.display()))
-    }
-
-    /// values.yaml 里的公开镜像一个都不能漏，集群内 registry 引用一个都不能动。
-    #[test]
-    fn every_public_image_is_overridden_and_in_cluster_refs_are_not() {
-        let values = chart_values();
-        let mut refs = Vec::new();
-        collect_image_refs(&values, "", &mut refs);
-        let public: Vec<&(String, String)> = refs
-            .iter()
-            .filter(|(_, r)| !is_in_cluster_image(r))
-            .collect();
-        // 遍历自身要有效：values 被重构成另一种形态、walk 静默退化成空表时这里红
-        assert!(
-            public.len() >= 7,
-            "values.yaml 只遍历到 {} 个公开镜像（共 {} 条镜像字段）: {refs:?}",
-            public.len(),
-            refs.len()
-        );
-        let overrides = cn_helm_image_overrides(&values, "MIRROR");
-        for (path, reference) in &public {
-            assert!(
-                overrides.iter().any(|(k, _)| k == path),
-                "镜像 {reference}（{path}）没有进 CN 覆盖表"
-            );
-        }
-        // 上一版手写清单漏掉的两个后端镜像（这两个都真会走 docker.io 直连）
-        for path in ["backends.meilisearch.image", "backends.seaweedfs.image"] {
-            assert!(
-                overrides.iter().any(|(k, _)| k == path),
-                "{path} 缺 CN 覆盖"
-            );
-        }
-        // 集群内 registry（localhost:30500/cogneva）遍历得到但绝不覆盖
-        assert!(refs.iter().any(|(k, _)| k == "image.repository"));
-        assert!(overrides.iter().all(|(k, _)| k != "image.repository"));
-        assert!(overrides.iter().all(|(_, v)| !v.contains("localhost")));
-    }
-
-    /// 文本替换表与 `--set` 表同源：同一批引用、同一个镜像站前缀。
-    #[test]
-    fn text_map_and_set_map_agree() {
-        let values = chart_values();
-        let set = cn_helm_image_overrides(&values, "MIRROR");
-        let text = cn_image_map(&values, "MIRROR");
-        let mut refs = Vec::new();
-        collect_image_refs(&values, "", &mut refs);
-        for (_, reference) in refs.iter().filter(|(_, r)| !is_in_cluster_image(r)) {
-            let mirrored = cn_mirror_image(reference, "MIRROR");
-            assert!(
-                text.contains(&(format!("image: {reference}"), format!("image: {mirrored}"))),
-                "文本替换表缺 {reference} → {mirrored}"
-            );
-            assert!(set.iter().any(|(_, v)| v == &mirrored));
-        }
-        assert_eq!(text.len(), set.len(), "两张表的镜像条数应一致");
-    }
-
+    use super::{cn_image_map, is_in_cluster_image};
     /// 端到端：**真正会被 apply 的**渲染产物里，每个公开镜像都要能被替换表认出来。
-    /// 这条读的是产出物而不是 values.yaml，所以它同时守着"清单里出现了 values.yaml
-    /// 没登记的镜像"这种漏法。
     #[test]
     fn rendered_manifests_reference_no_uncovered_public_image() {
-        let text = cn_image_map(&chart_values(), "MIRROR");
-        let covered: Vec<String> = text.into_iter().map(|(from, _)| from).collect();
+        use super::rendered_image_refs;
+        let root = crate::checkout::rendered_root();
         let mut checked = 0;
-        for file in deployed_manifests() {
-            let content = std::fs::read_to_string(&file).unwrap();
-            for line in content.lines() {
-                let Some(rest) = line.trim().strip_prefix("image: ") else {
-                    continue;
-                };
-                let reference = rest.trim().trim_matches('"');
+        for dir in std::fs::read_dir(&root).unwrap() {
+            let path = dir.unwrap().path();
+            if !path.is_dir() {
+                continue;
+            }
+            let refs = rendered_image_refs(&path).unwrap();
+            let map = cn_image_map(&refs, "MIRROR");
+            let covered: Vec<String> = map.into_iter().map(|(from, _)| from).collect();
+            for reference in &refs {
                 if is_in_cluster_image(reference) {
                     continue;
                 }
@@ -5841,7 +5036,7 @@ mod cn_image_tests {
                 assert!(
                     covered.contains(&format!("image: {reference}")),
                     "{} 引用 {reference}，但它不在 CN 替换表里（CN 下这条会走 docker.io 直连）",
-                    file.display()
+                    path.display()
                 );
             }
         }
@@ -5849,48 +5044,6 @@ mod cn_image_tests {
             checked >= 5,
             "只扫到 {checked} 条公开镜像引用，扫描路径疑似失效"
         );
-    }
-
-    /// cogneva 交付面（chart 渲染产物 + 集群静态清单）下的全部 YAML。
-    /// 观测栈（`deploy/k3s/observability/`）不在其中：它有独立安装脚本与生命周期，
-    /// 镜像地址由它自己处理。
-    fn deployed_manifests() -> Vec<PathBuf> {
-        let mut files = Vec::new();
-        // 预渲染那一半由 chart 现场生成，读之前先让它就位。
-        let _ = crate::checkout::rendered_root();
-        for dir in ["deploy/rendered", "deploy/k3s"] {
-            let root = repo_file(dir);
-            let Ok(entries) = std::fs::read_dir(&root) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    if path.file_name().and_then(|n| n.to_str()) == Some("observability") {
-                        continue;
-                    }
-                    collect_yaml(&path, &mut files);
-                } else if path.extension().and_then(|e| e.to_str()) == Some("yaml") {
-                    files.push(path);
-                }
-            }
-        }
-        assert!(!files.is_empty(), "未找到任何交付清单，路径解析有误");
-        files
-    }
-
-    fn collect_yaml(dir: &Path, out: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                collect_yaml(&path, out);
-            } else if path.extension().and_then(|e| e.to_str()) == Some("yaml") {
-                out.push(path);
-            }
-        }
     }
 
     /// 集群内 registry 判据本身：`registry:2` 的 `:2` 是 tag 不是端口。
@@ -5903,259 +5056,6 @@ mod cn_image_tests {
         assert!(!is_in_cluster_image("quay.io/buildah/stable:latest"));
         assert!(!is_in_cluster_image("qdrant/qdrant:v1.13.4"));
         assert!(!is_in_cluster_image("getmeili/meilisearch:v1.10.3"));
-    }
-
-    /// helm 归属补标的 JSON 必须带齐三件套：键名打错 helm 一样拒，而报错只会说
-    /// "归属校验失败"，与真正的错因（键名拼错）隔着好几层。
-    #[test]
-    fn helm_ownership_patch_carries_the_three_marks() {
-        let patch: serde_json::Value =
-            serde_json::from_str(&super::helm_ownership_patch("cogneva"))
-                .expect("补标 JSON 不可解析");
-        let meta = &patch["metadata"];
-        assert_eq!(meta["labels"]["app.kubernetes.io/managed-by"], "Helm");
-        assert_eq!(meta["annotations"]["meta.helm.sh/release-name"], "cogneva");
-        assert_eq!(
-            meta["annotations"]["meta.helm.sh/release-namespace"],
-            "cogneva"
-        );
-    }
-
-    /// 补标清单必须把渲染文本里**每个带 kind/name 的文档**都读出来，且 kind 与
-    /// kubectl 的拼法一致（小写）：漏一个就少补一个对象，而少补的那一个正是
-    /// helm 升级会拒绝接管的那个——报错只说"归属校验失败"，指不到这里。
-    #[test]
-    fn rendered_object_ids_reads_every_document_kind_and_name() {
-        let manifest = "---\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: cogneva\n---\napiVersion: networking.k8s.io/v1\nkind: NetworkPolicy\nmetadata:\n  name: cogneva-sandbox-executor-egress\n  namespace: cogneva\n---\n# 只有注释的文档：跳过，不是失败\n---\napiVersion: v1\nkind: Service\nmetadata:\n  labels:\n    app: x\n";
-        let ids = super::rendered_object_ids(manifest).expect("读得出每个文档");
-        assert!(ids.contains(&"namespace/cogneva".to_string()), "{ids:?}");
-        assert!(
-            ids.contains(&"networkpolicy/cogneva-sandbox-executor-egress".to_string()),
-            "{ids:?}"
-        );
-        // 没有 metadata.name 的文档读不出对象身份，跳过而不是猜一个。
-        assert_eq!(ids.len(), 2, "只有两个文档有名字：{ids:?}");
-    }
-}
-
-#[cfg(test)]
-mod install_trace_tests {
-    use super::cn_image_tests::repo_file;
-    use super::{first_cogneva_trace, TRACE_KINDS};
-    use serde::Deserialize;
-
-    /// 发布树里出现、但**不能**这样读的种类：集群级对象与不是 k8s 对象的清单文件。
-    ///
-    /// 集群级对象不是「读不到」，而是「读出来不是这一命名空间的」：`-n cogneva` 对
-    /// ClusterRole / ClusterRoleBinding 不起作用，命令会把 `cluster-admin`、
-    /// `system:*` 与别的软件装的权限一并印出来——探针按「有没有输出」判痕迹，于是
-    /// **任何一台崭新的集群都会被读成已经装过 cogneva**，投递永远停在 apply，拿不到
-    /// helm 的升级与回滚管理。所以它们既不能进 TRACE_KINDS，也不能只是"没登记就跳过"：
-    /// 交付了就必须在这张表上写明理由，这张表本身就是判据。
-    const NOT_NAMESPACED: [&str; 5] = [
-        "Namespace",
-        "StorageClass",
-        "Kustomization",
-        "ClusterRole",
-        "ClusterRoleBinding",
-    ];
-
-    /// 交付了、`kubectl get` 也读得到、但**仍然不进痕迹探测面**的种类：CRD 支持的
-    /// 第三方对象。
-    ///
-    /// 探针把 `TRACE_KINDS` 拼成**一条** `kubectl get` 一次读回来，判据是整条命令的
-    /// 退出码。只要其中一个种类的 CRD 在目标集群不存在（装 nginx 的集群上没有 traefik
-    /// 的 `Middleware`，装 traefik 的集群上没有 nginx 的 `Ingress` 之外的 CRD，方向对称），
-    /// 这条命令就非零退出，于是**一个已经有 cogneva 对象的命名空间被读成绿地**——
-    /// 正是这个探针要防的那件事。这类对象由 apply 自己交付，缺 CRD 时 apply 当场报错，
-    /// 不需要探针替它兜底。
-    const CRD_BACKED_NOT_PROBED: [&str; 1] = ["Middleware"];
-
-    /// 安装时才生成、因此不在发布树里的痕迹种类。
-    const GENERATED_AT_INSTALL: [&str; 1] = ["secret"];
-
-    /// 发布树里每个文档的 kind。`deploy/k3s/` 按 kustomization 的 `resources` 列
-    /// （那份清单就是 `kubectl apply -k` 交付的对象集，目录里其余 yaml 是 values
-    /// 之类不交付的文件），外加 bootstrap 自己 apply 的镜像分发器清单。
-    fn delivered_kinds() -> Vec<String> {
-        let kustomization =
-            std::fs::read_to_string(repo_file("deploy/k3s/kustomization.yaml")).unwrap();
-        let manifest: serde_yaml::Value =
-            serde_yaml::from_str(&kustomization).expect("kustomization.yaml 不可解析");
-        let files = manifest["resources"]
-            .as_sequence()
-            .expect("kustomization 没有 resources 列表")
-            .iter()
-            .map(|f| format!("deploy/k3s/{}", f.as_str().expect("resources 里不是文件名")))
-            .chain(["deploy/k8s/image-distributor.yaml".to_string()]);
-
-        let mut kinds = Vec::new();
-        for rel in files {
-            let text = std::fs::read_to_string(repo_file(&rel))
-                .unwrap_or_else(|e| panic!("读不到 {rel}: {e}"));
-            for document in serde_yaml::Deserializer::from_str(&text) {
-                let doc = serde_yaml::Value::deserialize(document)
-                    .unwrap_or_else(|e| panic!("{rel} 的文档不可解析: {e}"));
-                if let Some(kind) = doc.get("kind").and_then(|k| k.as_str()) {
-                    kinds.push(kind.to_string());
-                }
-            }
-        }
-        kinds
-    }
-
-    /// 痕迹探测面必须与发布树对齐。少一种，装到一半只剩那种对象的集群就会被读成
-    /// 绿地，于是 helm install 去撞已存在的资源；多一种不交付的，就是一次永远命不
-    /// 中的 kubectl（手写名单里的 `statefulset/cogneva-postgres` 正是这么烂掉的：
-    /// 集群与仓库里都没有这个对象，真名是 `postgres`）。不交付的两类（集群级对象、
-    /// CRD 支持的第三方对象）显式登记，理由写在各自常量上。
-    #[test]
-    fn the_trace_probe_covers_every_namespaced_kind_the_release_delivers() {
-        let mut kinds = delivered_kinds();
-        kinds.sort();
-        kinds.dedup();
-        assert!(
-            kinds.len() > 5,
-            "发布树只读出 {} 种对象，判据本身大概是瞎的",
-            kinds.len()
-        );
-
-        for kind in &kinds {
-            let noun = kind.to_ascii_lowercase();
-            if NOT_NAMESPACED.contains(&kind.as_str())
-                || CRD_BACKED_NOT_PROBED.contains(&kind.as_str())
-            {
-                assert!(
-                    !TRACE_KINDS.contains(&noun.as_str()),
-                    "{kind} 不进痕迹探测面，就不该出现在 TRACE_KINDS 里"
-                );
-                continue;
-            }
-            assert!(
-                TRACE_KINDS.contains(&noun.as_str()),
-                "发布树交付 {kind}，痕迹探测面里却没有它：装到一半只剩这种对象的集群会被读成绿地"
-            );
-        }
-        for noun in TRACE_KINDS {
-            assert_eq!(
-                noun,
-                noun.to_ascii_lowercase(),
-                "痕迹探测面里的种类名是 kubectl 的键，必须全小写"
-            );
-            let delivered = kinds.iter().any(|k| k.eq_ignore_ascii_case(noun));
-            assert!(
-                delivered || GENERATED_AT_INSTALL.contains(&noun),
-                "痕迹探测面探 {noun}，发布树里却没有任何清单交付它（安装时才生成的种类要显式登记）"
-            );
-        }
-    }
-
-    /// 钩子跑完就被清掉的对象，痕迹探测面再也看不见它。
-    ///
-    /// 发布树里有一种对象只在安装期跑一次（`db-role-bootstrap` 的 Job），它进了
-    /// `TRACE_KINDS` 之后，「一个装好的集群还有没有 cogneva 的痕迹」就取决于这条钩子
-    /// 收工时**不被删**。`hook-delete-policy: hook-succeeded` 是更常见的写法，也常被
-    /// 当成「装完顺手清干净」——改成它的那一天，提示符会在每一个装好的集群上说「没有
-    /// 痕迹」，投递判断整条反过来，而发布树、CI 与现网读数都不会红。
-    ///
-    /// 判的是预渲染产物：那是 apply 路径真正交给集群的字节。按**种类**认而不是按对象
-    /// 名认，下一个只在安装期跑一次的钩子对象同样受这条约束；一条都没走到时也判红，
-    /// 否则这条判据会随对象改名安静地变成空转。
-    #[test]
-    fn a_hook_the_trace_probe_covers_survives_its_own_success() {
-        // 产物不进仓：这条判据读的就是「此刻 chart 渲染出来的字节」，读之前先让它就位。
-        let rendered = crate::checkout::rendered_root();
-        let mut judged = 0;
-        let mut deleted = Vec::new();
-        let mut profiles: Vec<std::path::PathBuf> = std::fs::read_dir(&rendered)
-            .unwrap_or_else(|e| panic!("读不到 {}: {e}", rendered.display()))
-            .map(|entry| entry.expect("rendered 下的目录项").path())
-            .filter(|path| path.is_dir())
-            .collect();
-        profiles.sort();
-        assert!(
-            !profiles.is_empty(),
-            "{} 下一个 profile 都没有",
-            rendered.display()
-        );
-        for dir in profiles {
-            let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
-                .unwrap_or_else(|e| panic!("读不到 {}: {e}", dir.display()))
-                .map(|entry| entry.expect("rendered 下的文件项").path())
-                .filter(|path| path.extension().is_some_and(|ext| ext == "yaml"))
-                .collect();
-            files.sort();
-            for path in files {
-                let text = std::fs::read_to_string(&path)
-                    .unwrap_or_else(|e| panic!("读不到 {}: {e}", path.display()));
-                for document in serde_yaml::Deserializer::from_str(&text) {
-                    let doc = serde_yaml::Value::deserialize(document)
-                        .unwrap_or_else(|e| panic!("{} 的文档不可解析: {e}", path.display()));
-                    let Some(kind) = doc.get("kind").and_then(|k| k.as_str()) else {
-                        continue;
-                    };
-                    let noun = kind.to_ascii_lowercase();
-                    if !TRACE_KINDS.contains(&noun.as_str()) {
-                        continue;
-                    }
-                    let metadata = doc.get("metadata");
-                    let Some(annotations) = metadata
-                        .and_then(|m| m.get("annotations"))
-                        .and_then(|a| a.as_mapping())
-                    else {
-                        continue;
-                    };
-                    if !annotations.contains_key(serde_yaml::Value::from("helm.sh/hook")) {
-                        continue;
-                    }
-                    judged += 1;
-                    let policy = annotations
-                        .get(serde_yaml::Value::from("helm.sh/hook-delete-policy"))
-                        .and_then(|p| p.as_str())
-                        .unwrap_or("");
-                    if policy
-                        .split(',')
-                        .any(|word| word.trim() == "hook-succeeded")
-                    {
-                        let name = metadata
-                            .and_then(|m| m.get("name"))
-                            .and_then(|n| n.as_str())
-                            .unwrap_or("<unnamed>");
-                        deleted.push(format!("{}: {kind}/{name} = {policy}", path.display()));
-                    }
-                }
-            }
-        }
-        assert!(
-            judged > 0,
-            "发布树里一个被探测面覆盖的钩子对象都没读到，这条判据在空转"
-        );
-        assert!(
-            deleted.is_empty(),
-            "这些钩子对象在成功之后被删掉，而痕迹探测面靠它们判断命名空间里有没有 cogneva：\
-             装好的集群会被读成绿地，投递走到 helm install 去撞已有资源：{deleted:#?}"
-        );
-    }
-
-    /// 读数里只有 Kubernetes 自建的那两样时必须报"没有痕迹"：报错了，绿地安装会
-    /// 永远停在 apply 投递上、拿不到 helm 的升级与回滚管理。
-    #[test]
-    fn a_namespace_holding_only_kubernetes_own_objects_has_no_trace() {
-        assert_eq!(first_cogneva_trace(""), None);
-        assert_eq!(first_cogneva_trace("\n"), None);
-        assert_eq!(
-            first_cogneva_trace("serviceaccount/default\nconfigmap/kube-root-ca.crt\n"),
-            None
-        );
-        assert_eq!(
-            first_cogneva_trace("configmap/kube-root-ca.crt\ndeployment.apps/cogneva\n"),
-            Some("deployment.apps/cogneva")
-        );
-        // 装到一半最常见的痕迹是密钥：发布树里没有它，安装时才生成。
-        assert_eq!(
-            first_cogneva_trace("secret/cogneva-secrets\n"),
-            Some("secret/cogneva-secrets")
-        );
     }
 }
 
@@ -6309,32 +5209,6 @@ mod node_qos_wiring_tests {
 }
 
 #[cfg(test)]
-mod delivery_fallback_tests {
-    use super::*;
-
-    /// 判据拿 2026-11-19 真机上 helm 的原话当样本：只有 release Secret 自己超限
-    /// 才换轨。换成别的 helm 错（比如对象已存在）不换——那条错 apply 也救不了，
-    /// 换了只会把同一条错再报一次、还多一层掩盖。
-    #[test]
-    fn only_an_oversized_release_secret_moves_the_delivery_to_apply() {
-        let oversized =
-            "Error: create: failed to create: Secret \"sh.helm.release.v1.cogneva.v1\" \
-                         is invalid: data: Too long: may not be more than 1048576 bytes";
-        assert!(helm_release_exceeds_object_limit(oversized));
-        for other in [
-            "Error: UPGRADE FAILED: rendered manifests contain a resource that already exists",
-            "Error: INSTALLATION FAILED: unable to build kubernetes objects: error validating \"\": error validating data: apiVersion not set",
-            "Error: create: failed to create: ConfigMap \"cogneva-json\" is invalid: data: Too long: may not be more than 1048576 bytes",
-        ] {
-            assert!(
-                !helm_release_exceeds_object_limit(other),
-                "不该为这条换轨: {other}"
-            );
-        }
-    }
-}
-
-#[cfg(test)]
 mod kubeconfig_adoption_tests {
     use super::*;
 
@@ -6482,13 +5356,10 @@ mod ingress_preflight_tests {
             probe.contains("deploy/scripts/ready-servers.sh"),
             "引导器读的必须是渲染链那同一个脚本，不能自己再解析一遍节点"
         );
-        let body = src
-            .split("async fn deploy_via_helm(")
-            .nth(1)
-            .expect("deploy_via_helm 不在 main.rs 里");
+        let delivery = include_str!("render_delivery.rs");
         assert!(
-            body.contains("cluster.readyServers") && body.contains("probe_ready_servers().await"),
-            "helm 投递没有把实测的 ready server 数送进渲染"
+            delivery.contains("probe_ready_servers().await") && delivery.contains("ready_servers"),
+            "渲染投递没有把实测的 ready server 数送进渲染器"
         );
     }
 
@@ -6692,106 +5563,6 @@ mod ingress_preflight_tests {
             "the server guard must run before writing config"
         );
         let _ = std::fs::remove_dir_all(&root);
-    }
-}
-
-#[cfg(test)]
-mod helm_delivery_single_writer_tests {
-    use super::*;
-
-    /// helm 投递的集群上不能同时跑 apply 部署器：部署器用 `kubectl apply` 写
-    /// Deployment 的 image 与支撑 ConfigMap，helm 下一次升级走 server-side apply，
-    /// 会在这些字段上与 `kubectl-client-side-apply` 冲突。断言钉在**公共入参**里，
-    /// 因为 `template` 与 `upgrade` 共用同一份——只给 `upgrade` 加，清理依据的
-    /// 清单就会与真正交付的清单不同。
-    #[test]
-    fn helm_delivery_turns_the_apply_deployer_off() {
-        let args = helm_common_args(
-            Path::new("/repo/deploy/helm/cogneva"),
-            Path::new("/repo/deploy/helm/cogneva/profiles/k3s-single.yaml"),
-            &[],
-            "cogneva",
-        );
-        let sets: Vec<&str> = args
-            .windows(2)
-            .filter(|w| w[0] == "--set")
-            .map(|w| w[1].as_str())
-            .collect();
-        assert!(
-            sets.contains(&"mainlineDeployer.enabled=false"),
-            "helm 投递必须关掉 apply 部署器，否则下一次 upgrade 会撞字段所有权；实得 {args:?}"
-        );
-        assert!(
-            sets.contains(&"secrets.create=true"),
-            "helm 投递仍要由 chart 生成安装期 Secret；实得 {args:?}"
-        );
-    }
-
-    /// 升级必须带 `--force-conflicts`：另一个 field manager 持有容器 image 时，
-    /// 不带它整次升级 409、release 停在 failed，而服务端 dry-run 仍然是绿的。
-    /// 这条断言挂着的是"单写者边界要落到字段所有权上"，不只是关掉部署器。
-    #[test]
-    fn helm_upgrade_takes_the_fields_another_manager_still_owns() {
-        let common = helm_common_args(
-            Path::new("/repo/deploy/helm/cogneva"),
-            Path::new("/repo/deploy/helm/cogneva/profiles/k3s-single.yaml"),
-            &[],
-            "cogneva",
-        );
-        let args = helm_upgrade_args(&common);
-        assert_eq!(args[0], "upgrade");
-        assert_eq!(args[1], "--install");
-        assert!(
-            args.iter().any(|a| a == "--force-conflicts"),
-            "升级不带 --force-conflicts 时，另一个 manager 持有的字段会让整次升级失败；实得 {args:?}"
-        );
-        // 渲染给清理用的那一份不能带它：helm template 不认这个旗标，带上就渲染不出来，
-        // 而渲染失败会静默跳过残留 env 清理与归属补标。
-        assert!(
-            !common.iter().any(|a| a == "--force-conflicts"),
-            "公共入参同时喂给 helm template，那里不许出现 --force-conflicts"
-        );
-    }
-
-    /// 换轨依据是「最新一版 deployed」，不是「release 对象存在」。这条夹具用的是
-    /// 2026-10-19 那次失败留在现网上的真实输出：一条 failed 的 release 后面站着一台
-    /// 由 apply 链正常滚动的集群；把它读成"归 helm 管"，下一次元启动就会把集群翻到
-    /// helm 路径——chart 渲染 `:local` 浮动签，抹掉落地读数依赖的 `main-<rev>` tag，
-    /// 并在 20+ 个对象的字段所有权上立刻失败。谁把这条改回"存在即 helm"，这里变红。
-    /// principle: feedback_a_failed_release_does_not_authorize_helm_delivery
-    #[test]
-    fn a_failed_release_does_not_authorize_helm() {
-        let live = br#"[{"name":"cogneva","namespace":"cogneva","revision":"2",
-            "updated":"2026-10-19 18:06:13.536236263 +0800 CST","status":"failed",
-            "chart":"cogneva-0.5.8","app_version":"0.5.8"}]"#;
-        let status = release_status_from_list_json(live);
-        assert_eq!(status.as_deref(), Some("failed"), "实得 {status:?}");
-        assert!(
-            !release_authorizes_helm(status.as_deref()),
-            "failed 的 release 不能决定投递方式"
-        );
-        assert!(release_authorizes_helm(Some("deployed")));
-        for not_a_winner in [
-            None,
-            Some("pending-install"),
-            Some("pending-upgrade"),
-            Some("uninstalling"),
-        ] {
-            assert!(
-                !release_authorizes_helm(not_a_winner),
-                "{not_a_winner:?} 不该被读成 helm 管着这台集群"
-            );
-        }
-    }
-
-    /// 没有同名 release 时解析必须交回 `None`，而不是拿到数组里第一条的 status：
-    /// 同一命名空间里有别的 release 是常态，误取等于让别人的 release 替这台选路。
-    #[test]
-    fn another_release_status_is_not_this_clusters() {
-        let other = br#"[{"name":"other","status":"deployed"}]"#;
-        assert_eq!(release_status_from_list_json(other), None);
-        assert_eq!(release_status_from_list_json(b"[]"), None);
-        assert_eq!(release_status_from_list_json(b"not json"), None);
     }
 }
 

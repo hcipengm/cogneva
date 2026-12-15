@@ -50,11 +50,6 @@ const HOME: &str = "crates/cog-test-support/src/literals.rs";
 /// 每条都要点名理由：与共享读法同形的，改读共享读法；不同形的，写清楚为什么。
 const OTHER_READERS: &[(&str, &str)] = &[
     (
-        "crates/cogneva/tests/chart_template_literals_contract_test.rs",
-        "读的是 Helm 模板里的 YAML 数字与 `{{ }}` action 里的词，不是 Rust 双引号字符串；\
-         模板里没有注释与转义的同一套规则，套用共享读法会把整段模板读成代码",
-    ),
-    (
         "crates/cogneva/tests/store_tables_are_in_the_restore_bundle_test.rs",
         "从 Rust 源码里取 `const NAME: &str = \"…\"` 声明，带块注释与嵌套括号；\
          它读的是「哪条声明」，不是「这一行里有几个字面量」",
@@ -85,7 +80,7 @@ const INLINE_FLOOR: usize = 400;
 const USER_FLOOR: usize = 8;
 
 /// 至少还要读到这么多个「另一种方言」的读取器：登记表里的每一条都必须真是读取器。
-const OTHER_FLOOR: usize = 4;
+const OTHER_FLOOR: usize = 3;
 
 /// 一份要读的源码：相对名与这一次要读的文本。
 ///

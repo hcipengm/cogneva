@@ -52,6 +52,14 @@ pub const SHUTDOWN_TEARDOWN_MARGIN_MS: u64 = 15_000;
 // cap: fixed — derived from SHUTDOWN_GRACE_SECONDS and SHUTDOWN_TEARDOWN_MARGIN_MS, not a dial.
 pub const SHUTDOWN_BUDGET_MS: u64 = SHUTDOWN_GRACE_SECONDS * 1000 - SHUTDOWN_TEARDOWN_MARGIN_MS;
 
+/// The in-cluster registry image reference a node pulls for the given tag.
+pub fn local_registry_image(tag: &str) -> String {
+    format!(
+        "localhost:{}/cogneva:{tag}",
+        super::configmaps::REGISTRY_NODE_PORT
+    )
+}
+
 /// The cluster's civil timezone, written into every container and the database.
 pub const CLUSTER_TIMEZONE: &str = "Asia/Shanghai";
 

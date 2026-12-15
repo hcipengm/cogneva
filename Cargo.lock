@@ -1571,6 +1571,7 @@ dependencies = [
  "chrono",
  "cog-core",
  "cog-test-support",
+ "cogneva",
  "reqwest 0.12.28",
  "serde",
  "serde_json",

@@ -224,7 +224,8 @@ fn every_entrance_read_is_probed_and_granted() {
     let role =
         read(&rendered_root().join("k3s-single/16-clusterrole-cogneva-topology-reader.yaml"));
     assert!(
-        role.contains("resources: [\"services\", \"endpoints\"]"),
+        role.lines().any(|l| l.trim() == "- services")
+            && role.lines().any(|l| l.trim() == "- endpoints"),
         "渲染出来的 ClusterRole 没有授权 services 与 endpoints：代码读它们，而集群\
          会 403——入口那一段永远空着"
     );

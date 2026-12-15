@@ -25,8 +25,8 @@ pub enum Distro {
 
 /// 三种部署 profile 的名字，各写一次。
 ///
-/// 同一个名字同时是 Helm 的 `deploy/helm/cogneva/profiles/<name>.yaml`、CI 预渲染
-/// 的 `deploy/rendered/<name>/`、以及计划里部署分支的序列化值。这几处只要有一处
+/// 同一个名字同时是渲染器的 profile 目录名 `deploy/rendered/<name>/` 与计划里
+/// 部署分支的序列化值。这几处只要有一处
 /// 拼错，元启动就会按一个渲染器没产出过的名字去找目录：读出来是空的，而「目录不
 /// 存在」和「这个 profile 没有渲染产物」在调用点长得一样，于是它安静地退回默认
 /// 分支，部署到的是另一种形态的集群。
@@ -261,7 +261,7 @@ impl ManagementPlan {
         serde_yaml::from_str(s)
     }
 
-    /// 渲染为 Helm values（deploy/helm/cogneva）：统一计划的执行视图。
+    /// 计划的执行视图（values 形态），供交付引擎消费。
     pub fn to_helm_values(&self) -> serde_json::Value {
         let backend = |kind: &str| {
             self.spec
@@ -281,52 +281,6 @@ impl ManagementPlan {
                 "nats": { "enabled": backend("nats") },
             },
         })
-    }
-
-    /// 将计划同步到所有目标集群：每目标生成 values 文件并执行
-    /// `helm upgrade --install`。返回每个目标的结果。
-    pub async fn sync(&self) -> Vec<(String, anyhow::Result<()>)> {
-        let mut results = Vec::new();
-        let values =
-            serde_yaml::to_string(&self.to_helm_values()).unwrap_or_else(|_| "{}".to_string());
-        for target in &self.spec.sync_targets {
-            let r = self.sync_target(target, &values).await;
-            results.push((target.cluster.clone(), r));
-        }
-        results
-    }
-
-    async fn sync_target(&self, target: &SyncTarget, values: &str) -> anyhow::Result<()> {
-        let tmp = std::env::temp_dir().join(format!("cogneva-plan-values-{}.yaml", target.cluster));
-        tokio::fs::write(&tmp, values).await?;
-
-        let mut args = vec![
-            "upgrade".to_string(),
-            "--install".to_string(),
-            self.metadata.name.clone(),
-            "deploy/helm/cogneva".to_string(),
-            "-n".to_string(),
-            self.spec.namespace.clone(),
-            "--create-namespace".to_string(),
-            "-f".to_string(),
-            tmp.to_string_lossy().to_string(),
-        ];
-        if !target.kubeconfig.is_empty() {
-            args.push("--kubeconfig".to_string());
-            args.push(target.kubeconfig.clone());
-        }
-        let output = tokio::process::Command::new("helm")
-            .args(&args)
-            .output()
-            .await?;
-        if !output.status.success() {
-            anyhow::bail!(
-                "helm sync to {} failed: {}",
-                target.cluster,
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-        Ok(())
     }
 }
 
