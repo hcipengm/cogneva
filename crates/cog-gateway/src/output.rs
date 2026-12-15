@@ -329,12 +329,12 @@ pub fn build(inputs: Inputs<'_>) -> Outputs {
 
     let builds = match inputs.shared_builds {
         Some(Err(e)) => Reading::unread(format!("读跨进程构建结局失败：{e}")),
-        Some(Ok(shared)) => Reading::measured(Builds {
+        Some(Ok(shared)) if shared.total > 0 => Reading::measured(Builds {
             built: shared.built,
             total: shared.total,
-            note: Some("跨进程构建结局计数（指标后端持久，重启不清零，含别的进程）".into()),
+            note: Some("跨进程构建结局计数（指标后端中的累计值；Postgres 后端跨重启保留）".into()),
         }),
-        None => match inputs.builds {
+        _ => match inputs.builds {
             None => Reading::unwired("这个部署没有演进管理面"),
             Some(Err(e)) => Reading::unread(format!("读构建跑次失败：{e}")),
             Some(Ok(view)) if !view.attached => {
