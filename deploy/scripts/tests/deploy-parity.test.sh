@@ -29,6 +29,13 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
+# 副本树里没有 crates/ 与 target/：副本上的 rendered-cache 重新渲染时，
+# 渲染器二进制经 COGNEVA_BIN 指向真树的构建产物（与 render-freshness 同口径）。
+export COGNEVA_BIN="${COGNEVA_BIN:-${repo}/target/debug/cogneva}"
+[ -x "${COGNEVA_BIN}" ] || {
+  echo "缺少依赖：渲染器二进制 ${COGNEVA_BIN}（先 cargo build --bin cogneva）" >&2
+  exit 2
+}
 gate="${repo}/deploy/scripts/check-deploy-parity.sh"
 fail() { echo "FAIL: $*"; exit 1; }
 
