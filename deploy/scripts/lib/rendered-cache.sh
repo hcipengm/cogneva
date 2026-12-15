@@ -17,7 +17,8 @@
 #   bash deploy/scripts/lib/rendered-cache.sh --ensure [<树根>]
 
 # 摘要覆盖「决定产物字节」的每一份输入：chart 整棵树（含已提交的治理投影，
-# 它们是渲染入参）、渲染链的三个脚本、以及 k3s-single 的额度基线。
+# 它们是渲染入参）、deploy/assets 的固定数据资产、渲染链的脚本、以及 k3s-single
+# 的额度基线。
 rendered_digest() {
     local root="$1"
     local inputs=(
@@ -34,12 +35,16 @@ rendered_digest() {
             return 1
         }
     done
+    [ -d "$root/deploy/assets" ] || {
+        echo "rendered-tree: 缺少渲染输入目录：$root/deploy/assets" >&2
+        return 1
+    }
     # 摘要按**树内相对路径**算：同一棵树的两份副本（测试的复制、别处的检出）必须
     # 得到同一个摘要，否则每份副本都会重渲一次，而重渲会把测试摆出来的夹具覆盖掉。
     (
         cd "$root" || exit 1
         {
-            find deploy/helm/cogneva -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+            find deploy/helm/cogneva deploy/assets -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
             sha256sum "${inputs[@]}"
         } | sha256sum | awk '{print $1}'
     )

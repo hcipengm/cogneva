@@ -24,6 +24,7 @@ use cog_core::topology::{
     REGISTRY_ROLE_LABEL, REGISTRY_SITES_CONFIGMAP, SANDBOX_EXECUTOR, SECURITY_GATEWAY,
 };
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 /// Fixed protocol/address conventions the shared environment publishes. Each
@@ -394,6 +395,27 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
         out.push(doc);
     }
     Ok(out)
+}
+
+/// The `checksum/config` fingerprint every workload that reads the shared config
+/// set carries. The input is the rendered `cogneva-config` and `cogneva-json`
+/// documents; all consumers hash the same bytes so a config change moves every
+/// Pod template together (a single algorithm, no per-workload literal).
+pub(crate) fn config_checksum(inputs: &Inputs) -> Result<String, RenderError> {
+    let docs = render(inputs)?;
+    let selected: Vec<&Value> = docs
+        .iter()
+        .filter(|doc| {
+            matches!(
+                doc["metadata"]["name"].as_str(),
+                Some(ENV_CONFIGMAP) | Some(CONFIG_CONFIGMAP)
+            )
+        })
+        .collect();
+    let bytes = serde_json::to_vec(&selected)
+        .map_err(|e| RenderError::Config(format!("config checksum input: {e}")))?;
+    let digest = Sha256::digest(&bytes);
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[cfg(test)]

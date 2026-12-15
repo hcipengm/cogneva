@@ -208,4 +208,36 @@ YAML
 out="$(run_gate)" || fail "profile 里登记了判词应当绿，实际红：${out}"
 grep -q "cache-pvc" <<<"${out}" || fail "绿时没有报出 profile 判词面：${out}"
 
-echo "backup-coverage: 8 个用例全绿"
+# 9) StatefulSet 的 volumeClaimTemplates 也是持久卷声明：登记按模板族
+#    `<模板>-<StatefulSet>`（实际 PVC 名再带序号），缺判词要红、有判词才绿。
+mirror
+cat > "${work}/root/deploy/rendered/k3s-single/app.yaml" <<'YAML'
+kind: StatefulSet
+metadata: {name: demo}
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          volumeMounts:
+            - {name: v, mountPath: /var/lib/cogneva-data}
+            - {name: d, mountPath: /data}
+      volumes:
+        - {name: v, persistentVolumeClaim: {claimName: cogneva-data-pvc}}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+YAML
+out="$(run_gate)" && fail "StatefulSet 卷模板没有判词应当红，实际绿：${out}"
+grep -q "data-demo" <<<"${out}" || fail "红时没有点名卷模板族 data-demo：${out}"
+cat > "${work}/root/deploy/helm/cogneva/values.yaml" <<'YAML'
+backup:
+  coverage:
+    notCarried:
+      data-demo:
+        carriedBy: discardable
+YAML
+out="$(run_gate)" || fail "StatefulSet 卷模板登记判词后应当绿，实际红：${out}"
+grep -q "data-demo" <<<"${out}" || fail "绿时没有报出卷模板族的判词：${out}"
+
+echo "backup-coverage: 9 个用例全绿"

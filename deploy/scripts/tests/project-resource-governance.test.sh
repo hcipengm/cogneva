@@ -500,3 +500,54 @@ eval "${env_out}"
 [ "${COGNEVA_PVC_MIN_STORAGE}" = "1Gi" ] || { echo "FAIL: render-env pvc min=${COGNEVA_PVC_MIN_STORAGE}" >&2; exit 1; }
 [ -n "${COGNEVA_DEFAULT_CPU}" ] || { echo "FAIL: render-env default cpu missing" >&2; exit 1; }
 echo "ok   render-env prints the LimitRange inputs the renderer consumes"
+
+# --- 拓扑与盘也从 render-env 交给渲染器（同一次投影的读数） ---
+header_nodes="$(awk '/^# topology-nodes:/{print $3; exit}' "${recorded}")"
+header_storage="$(awk '/^# capacity-storage-bytes:/{print $3; exit}' "${recorded}")"
+[ -n "${header_nodes}" ] || { echo "FAIL: recorded header has no topology-nodes" >&2; exit 1; }
+[ -n "${header_storage}" ] || { echo "FAIL: recorded header has no capacity-storage-bytes" >&2; exit 1; }
+[ "${COGNEVA_TOTAL_NODES}" = "${header_nodes}" ] \
+  || { echo "FAIL: render-env nodes=${COGNEVA_TOTAL_NODES}, header=${header_nodes}" >&2; exit 1; }
+[ "${COGNEVA_CLUSTER_DISK_CAPACITY_BYTES}" = "${header_storage}" ] \
+  || { echo "FAIL: render-env disk=${COGNEVA_CLUSTER_DISK_CAPACITY_BYTES}, header=${header_storage}" >&2; exit 1; }
+echo "ok   render-env carries the topology and disk readings the renderer consumes"
+
+# --- workload-resources-json：活集群优先，读不到按记录快照，两处都没有就拒绝 ---
+live_json="${work}/live-workloads.json"
+cat > "${live_json}" <<'JSON'
+{"items":[{"kind":"Deployment","metadata":{"name":"cogneva"},"spec":{"template":{"spec":{"containers":[{"name":"cogneva","resources":{"requests":{"cpu":"111m","memory":"222Mi"},"limits":{"cpu":"9","memory":"9Gi"}}}]}}}}]}
+JSON
+live_kubectl="${work}/fake-kubectl"
+cat > "${live_kubectl}" <<SH
+#!/bin/sh
+cat "${live_json}"
+SH
+chmod +x "${live_kubectl}"
+
+live_out="$(COGNEVA_KUBECTL="${live_kubectl}" python3 "${gate}" \
+    --workload-resources-json --workload-resources-from "${recorded}" 2>/dev/null)"
+python3 - "${live_out}" <<'PY' || { echo "FAIL: live workload reading did not win over the snapshot" >&2; exit 1; }
+import json, sys
+d = json.loads(sys.argv[1])
+c = d.get("cogneva")
+assert c == {"requests_cpu": "111m", "requests_memory": "222Mi",
+             "limits_cpu": "9", "limits_memory": "9Gi"}, c
+PY
+
+recorded_out="$(COGNEVA_KUBECTL=false python3 "${gate}" \
+    --workload-resources-json --workload-resources-from "${recorded}" 2>/dev/null)"
+python3 - "${recorded_out}" <<'PY' || { echo "FAIL: recorded workload snapshot did not produce the renderer shape" >&2; exit 1; }
+import json, sys
+d = json.loads(sys.argv[1])
+for name in ("cogneva", "cogneva-evolution", "cogneva-security-gateway", "cogneva-sandbox-executor"):
+    rec = d.get(name)
+    assert rec and all(rec.get(k) for k in ("requests_cpu", "requests_memory", "limits_cpu", "limits_memory")), (name, rec)
+PY
+
+rc=0
+COGNEVA_KUBECTL=false python3 "${gate}" --workload-resources-json \
+    --workload-resources-from "${work}/no-such-snapshot" >"${work}/wr.out" 2>"${work}/wr.err" || rc=$?
+[ "${rc}" -eq 2 ] || { echo "FAIL: missing both live and snapshot exited ${rc}, want 2" >&2; exit 1; }
+grep -q '量不到' "${work}/wr.err" || { echo "FAIL: refusal did not name the missing reading: $(cat "${work}/wr.err")" >&2; exit 1; }
+[ -s "${work}/wr.out" ] && { echo "FAIL: refusal printed JSON on stdout" >&2; exit 1; }
+echo "ok   workload-resources-json prefers live, falls back to the snapshot, refuses when neither exists"

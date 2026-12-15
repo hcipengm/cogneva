@@ -1306,6 +1306,8 @@ spec:
   serviceName: patroni-headless
   template:
     metadata:
+      annotations:
+        checksum/config: 6af41ba05bf3856c8c34aefe520b79dd5f840d2a171d56ffc5ec05ac0c3d915b
       labels:
         application: patroni
         cluster-name: cogneva-pg2
@@ -2600,7 +2602,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 83abb9f0097ebb837f2cef0ba3f8adb9efec8e3b921062201148460ec4278128
+        checksum/config: 5c57b726727b77975428083ead57f295f4d8ec940bc7ce42e43a120eff13209c
       labels:
         app.kubernetes.io/component: security-gateway
         app.kubernetes.io/name: cogneva
@@ -2883,7 +2885,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 83abb9f0097ebb837f2cef0ba3f8adb9efec8e3b921062201148460ec4278128
+        checksum/config: 5c57b726727b77975428083ead57f295f4d8ec940bc7ce42e43a120eff13209c
       labels:
         app.kubernetes.io/component: gateway
         app.kubernetes.io/name: cogneva
@@ -3150,7 +3152,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 83abb9f0097ebb837f2cef0ba3f8adb9efec8e3b921062201148460ec4278128
+        checksum/config: 5c57b726727b77975428083ead57f295f4d8ec940bc7ce42e43a120eff13209c
       labels:
         app.kubernetes.io/component: edge
         app.kubernetes.io/name: cogneva
@@ -3408,7 +3410,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 83abb9f0097ebb837f2cef0ba3f8adb9efec8e3b921062201148460ec4278128
+        checksum/config: 5c57b726727b77975428083ead57f295f4d8ec940bc7ce42e43a120eff13209c
       labels:
         app.kubernetes.io/component: evolution
         app.kubernetes.io/name: cogneva-evolution
@@ -3706,7 +3708,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   annotations:
-    cogneva.io/backup-coverage: a8325bf61ec22120dcffc198754f7d1073e24d8bd3dabc256f83b20f2360241f
+    cogneva.io/backup-coverage: 236cee92743dc4b3a7c388be786c57598d2098dffcffff3709502549a2118ba2
     cogneva.io/backup-offsite-restore-from-restic: null
   labels:
     app.kubernetes.io/component: backup

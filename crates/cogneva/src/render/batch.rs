@@ -240,8 +240,14 @@ const COVERAGE_COMMON: &[(&str, &str)] = &[
     ("cogneva-git-mirror-pvc", "discardable"),
     (REGISTRY_CLAIM, "discardable"),
     ("meilisearch-pvc", "discardable"),
-    ("nats-pvc", "discardable"),
-    ("qdrant-pvc", "serviceExport"),
+    // StatefulSet volumeClaimTemplates are named by template + set (the actual
+    // claim appends the ordinal): data-<set> is the template's claim family.
+    ("data-nats-cluster", "discardable"),
+    ("data-qdrant-cluster", "serviceExport"),
+    ("data-postgres", "serviceExport"),
+    ("data-patroni", "serviceExport"),
+    ("data-redis", "discardable"),
+    ("sandbox-data-cogneva-sandbox-executor", "discardable"),
     ("seaweedfs-pvc", "declaredLossy"),
 ];
 
@@ -551,15 +557,15 @@ mod tests {
     fn the_coverage_hash_is_the_same_bytes_the_chart_hashed() {
         assert_eq!(
             coverage_hash(Profile::Single),
-            "98b984b1c8ffc21645e17ab780a51d9314aa809bd937ff31b4b772e374d00305"
+            "b2733b6b5c6105abfc398c794711e66faa53c45977d360157b5f2d068b3051e4"
         );
         assert_eq!(
             coverage_hash(Profile::Standard),
-            "98b984b1c8ffc21645e17ab780a51d9314aa809bd937ff31b4b772e374d00305"
+            "b2733b6b5c6105abfc398c794711e66faa53c45977d360157b5f2d068b3051e4"
         );
         assert_eq!(
             coverage_hash(Profile::Multi),
-            "a8325bf61ec22120dcffc198754f7d1073e24d8bd3dabc256f83b20f2360241f"
+            "236cee92743dc4b3a7c388be786c57598d2098dffcffff3709502549a2118ba2"
         );
     }
 

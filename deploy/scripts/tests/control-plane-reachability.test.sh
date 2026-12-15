@@ -335,4 +335,19 @@ set -e
 printf '%s' "${out}" | grep -Fq "判不了" || fail "runtime-pods-broken: 输出里没有「判不了」；输出：${out}"
 echo "ok   runtime-pods-broken：登记读不懂时退出码 2（不是 0）"
 
-echo "control-plane-reachability.test.sh: 26 用例全过"
+# 27. 运行时打标：Patroni 的 Pod 模板只有静态标签，`role: primary` 由它在
+#     配置里声明的 role_label 写入；门禁从它挂载的 ConfigMap 读出这个键才算数。
+#     把 role_label 声明删掉，选主 Service 立刻读成「选不中任何工作负载」——证明
+#     放它过的是配置里的声明，不是判据被整体放宽。
+expect_red "runtime-role-label-undeclared" "Service cogneva-pg2 的 selector" '
+def mutate(d):
+    if d.get("kind") != "ConfigMap" or d["metadata"]["name"] != "patroni-config":
+        return
+    data = d.get("data") or {}
+    text = data.get("patroni.yml", "")
+    assert "role_label: role" in text
+    data["patroni.yml"] = text.replace("  role_label: role\n", "")
+edit("10-configmap-patroni-config.yaml", mutate)
+' "deploy/rendered/k3s-multi"
+
+echo "control-plane-reachability.test.sh: 27 用例全过"

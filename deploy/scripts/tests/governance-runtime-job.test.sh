@@ -41,6 +41,9 @@ gate="${repo}/deploy/scripts/check-governance-consistency.sh"
 fail() { echo "FAIL: $*"; exit 1; }
 
 command -v python3 >/dev/null || { echo "missing dependency: python3" >&2; exit 2; }
+export COGNEVA_BIN="${COGNEVA_BIN:-$repo/target/debug/cogneva}"
+export COGNEVA_KUBECTL="${COGNEVA_KUBECTL:-false}"
+[ -x "$COGNEVA_BIN" ] || { echo "missing dependency: renderer binary $COGNEVA_BIN (cargo build --bin cogneva)" >&2; exit 2; }
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
@@ -165,25 +168,25 @@ for profile_dir in "${rendered}"/*/; do
   # follows the declaration" without also pinning three other figures.
   mutated="${work}/mutated-${profile}"
   cp -r "${dir}" "${mutated}"
-  # Change the one declared value in place. Re-serialising the whole rendered
-  # tree with a YAML dumper rewrites quoting and document markers too, and a
-  # gate that compares the projection with the manifest can then refuse for a
-  # reason that has nothing to do with the number under test.
+  # Change the one declared value in place. Parse the document and rewrite the
+  # one data key rather than matching serialiser spelling: helm and the renderer
+  # quote scalars differently ('true' vs "true"), and the mutation must follow
+  # the declaration, not one renderer's bytes.
   python3 - "${mutated}" "${job_m}" <<'PYEOF'
-import glob, os, re, sys
+import glob, os, sys, yaml
 
 target, job_m = os.path.join(sys.argv[1]), int(sys.argv[2])
-line = '  COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT: "%dm"\n' % (job_m + 500)
 for path in sorted(glob.glob(os.path.join(target, "*.yaml"))):
-    text = open(path, encoding="utf-8").read()
-    if 'COGNEVA_MAINLINE_DEPLOYER_ENABLED: "true"' not in text:
-        continue
-    replaced, hits = re.subn(
-        r'(  COGNEVA_MAINLINE_DEPLOYER_ENABLED: "true"\n)', r'\g<1>' + line, text, count=1
-    )
-    if hits:
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(replaced)
+    docs = [d for d in yaml.safe_load_all(open(path)) if d]
+    hit = False
+    for d in docs:
+        data = d.get("data") or {}
+        if str(data.get("COGNEVA_MAINLINE_DEPLOYER_ENABLED", "")).lower() == "true":
+            data["COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_JOB_CPU_LIMIT"] = "%dm" % (job_m + 500)
+            hit = True
+    if hit:
+        with open(path, "w") as fh:
+            yaml.safe_dump_all(docs, fh)
         break
 PYEOF
   if ! bash "${gate}" "${mutated}" > "${work}/mutated-${profile}.out" 2>&1; then
@@ -400,9 +403,9 @@ for profile_dir in "${rendered}"/*/; do
   # constant computed from something else.
   mutated="${work}/budget-mut-${profile}"
   cp -r "${dir}" "${mutated}"
-  # Change the declared value in place. A YAML dumper also rewrites quoting and
-  # document markers, and the gate compares the projection with the manifest, so
-  # a re-serialised tree can be refused for a reason this leg is not testing.
+  # Change the declared value in place by parsing the document, not by matching
+  # serialiser spelling: helm and the renderer quote scalars differently
+  # ('0' vs "0"). Re-serialising is semantically the same tree for the gate.
   #
   # The quota goes up by the same core. The projected quota is the declared sum
   # rounded up to whole cores, so its headroom is whatever the rounding left --
@@ -412,24 +415,31 @@ for profile_dir in "${rendered}"/*/; do
   # annotation would test whether the rounding slack happens to exceed the
   # mutation, not whether the reading follows the declaration.
   python3 - "${mutated}" <<'PYEOF'
-import glob, os, re, sys
+import glob, os, sys, yaml
 
-pattern = re.compile(r'(cogneva\.io/runtime-pods-limits-cpu"?[ \t]*:[ \t]*)(?:"[^"\n]*"|[^\s\n]+)')
-quota = re.compile(r'(?m)^(\s*limits\.cpu:[ \t]*"?)([0-9]+)(m?)"?[ \t]*$')
 for path in sorted(glob.glob(os.path.join(sys.argv[1], "*.yaml"))):
-    text = open(path, encoding="utf-8").read()
-    replaced, hits = pattern.subn(r'\g<1>"0.5"', text)
-    if not hits:
-        continue
-    # Raise the ceiling by one core, keeping the file's own spelling (m or bare).
-    def bump(m):
-        room = int(m.group(2)) + (1000 if m.group(3) else 1)
-        return f'{m.group(1)}{room}{m.group(3)}"'
-    replaced, quota_hits = quota.subn(bump, replaced)
-    if not quota_hits:
-        sys.exit("the runtime-pod annotation was mutated but the quota's limits.cpu was not found")
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(replaced)
+    docs = [d for d in yaml.safe_load_all(open(path)) if d]
+    hit = False
+    for d in docs:
+        if d.get("kind") != "ResourceQuota":
+            continue
+        ann = (d.get("metadata") or {}).get("annotations") or {}
+        if "cogneva.io/runtime-pods-limits-cpu" not in ann:
+            continue
+        ann["cogneva.io/runtime-pods-limits-cpu"] = "0.5"
+        hard = (d.get("spec") or {}).get("hard") or {}
+        raw = str(hard.get("limits.cpu"))
+        if raw.endswith("m"):
+            hard["limits.cpu"] = f"{int(raw[:-1]) + 1000}m"
+        else:
+            hard["limits.cpu"] = str(int(raw) + 1)
+        hit = True
+    if hit:
+        with open(path, "w") as fh:
+            yaml.safe_dump_all(docs, fh)
+        break
+else:
+    sys.exit("the runtime-pod annotation was mutated but the quota's limits.cpu was not found")
 PYEOF
   bash "${gate}" "${mutated}" > "${work}/budget-mut-${profile}.out" 2>&1 \
     || fail "the gate is red on the mutated budget in ${profile}"

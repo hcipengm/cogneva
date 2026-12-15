@@ -16,6 +16,7 @@
 //! passwords.
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use super::{Inputs, Profile};
 use cog_core::topology::LABEL_DATABASE_VOLUME;
@@ -278,7 +279,14 @@ fn primary_node_port_service(inputs: &Inputs) -> Value {
     })
 }
 
+fn config_checksum(inputs: &Inputs) -> String {
+    let doc = config(inputs);
+    let text = doc["data"]["patroni.yml"].as_str().unwrap_or_default();
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
 fn stateful_set(inputs: &Inputs) -> Value {
+    let checksum = config_checksum(inputs);
     json!({
         "apiVersion": "apps/v1",
         "kind": "StatefulSet",
@@ -290,7 +298,10 @@ fn stateful_set(inputs: &Inputs) -> Value {
             "podManagementPolicy": "Parallel",
             "selector": {"matchLabels": labels()},
             "template": {
-                "metadata": {"labels": labels()},
+                "metadata": {
+                    "labels": labels(),
+                    "annotations": {"checksum/config": checksum},
+                },
                 "spec": {
                     "serviceAccountName": "patroni",
                     "nodeSelector": {super::PLACEMENT_LABEL: super::SITE_SERVER},

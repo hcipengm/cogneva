@@ -72,6 +72,11 @@ jobs:
       - name: Install pyyaml
         run: sudo apt-get update && sudo apt-get install -y python3-yaml
 
+      # bootstrap 的构建脚本在编译期就调渲染链（`cogneva render-manifests`），
+      # 渲染器二进制要先于 workspace 构建生成；下面的产物复用同一份 target。
+      - name: Build the renderer binary
+        run: cargo build --release --locked --bin cogneva
+
       - name: Build release binary
         # --locked: resolve from the committed Cargo.lock; fresh resolution
         # pulls crate releases that may require a newer rustc than pinned.
