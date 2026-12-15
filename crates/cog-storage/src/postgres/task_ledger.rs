@@ -491,11 +491,16 @@ pub(crate) async fn save_definition(
     let task = &lifted;
     let kind = kind_of(&task.task_type);
     let input = serde_json::to_string(&task.input)?;
+    // Revisions are keyed by (task_id, rev), so the next one is allocated past
+    // every workspace's latest row; a same-row match only counts when that
+    // latest row belongs to this workspace. Filtering the probe by workspace
+    // read zero beside another workspace's row and reused its rev 1.
     let (rev, same): (i64, bool) = sqlx::query_as(
         r#"
         SELECT COALESCE(MAX(rev), 0),
                COALESCE(bool_or(
-                   kind = $3 AND input = $4 AND created_at = $5
+                   workspace_id = $2
+                   AND kind = $3 AND input = $4 AND created_at = $5
                    AND priority = $6 AND max_retries = $7
                    AND declared_duration_seconds = $8 AND is_executable = $9
                    AND blocked_by = $10
@@ -514,7 +519,6 @@ pub(crate) async fn save_definition(
                ), FALSE)
           FROM task_defined
          WHERE task_id = $1 AND rev = (SELECT MAX(rev) FROM task_defined WHERE task_id = $1)
-           AND workspace_id = $2
         "#,
     )
     .bind(&task.id)

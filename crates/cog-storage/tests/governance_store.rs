@@ -273,6 +273,52 @@ async fn only_the_reserved_workspace_rows_typed_as_faces_are_faces() {
     );
 }
 
+/// A face id that already exists as a row in a product workspace can still be
+/// imported into the reserved workspace: the revision is allocated across
+/// workspaces because `task_defined` is keyed by `(task_id, rev)`, while only
+/// the reserved workspace's rows are faces. Filtering the revision probe by
+/// workspace made it read zero and insert rev 1 over the product row.
+#[tokio::test]
+#[ignore = "needs a live PostgreSQL via COGNEVA_TEST_DATABASE_URL"]
+async fn a_face_import_allocates_its_revision_past_a_product_row_with_the_same_id() {
+    let pool = PgPool::connect(&database_url())
+        .await
+        .expect("connect to the test database");
+    let backend = PostgresStateBackend::new(pool.clone());
+    backend.init_schema().await.expect("init the schema");
+    cog_test_support::event_stream(&pool).await;
+    let store = PostgresGovernanceStore::new(pool.clone());
+
+    let prefix = begin(&pool).await;
+    let face_id = format!("{prefix}:face");
+    backend
+        .dag_set_task(
+            "test-product-workspace",
+            &face_id,
+            &face_node(&face_id, "8b", 1),
+        )
+        .await
+        .expect("seed a look-alike row in a product workspace");
+    store
+        .save_face_node(&face_node(&face_id, "8b", 1))
+        .await
+        .expect("import the face into the reserved workspace");
+
+    let faces: Vec<Face> = store
+        .face_nodes()
+        .await
+        .expect("read the roster")
+        .iter()
+        .filter_map(Face::from_task)
+        .collect();
+    assert!(
+        faces.iter().any(|face| face.face_id == face_id),
+        "the imported face must be readable from the reserved workspace"
+    );
+
+    clean(&pool, &prefix).await;
+}
+
 /// Open work for a face is every non-terminal row that names it, in any product
 /// workspace, and nothing else. A finished task cannot drift, a row without a
 /// face belongs to no face's reading, and a face node in the reserved
