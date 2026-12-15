@@ -153,6 +153,11 @@ metric_names! {
     // different facts.
     SELF_EVOLUTION_CHANGE_YIELD_TOTAL => "self_evolution_change_yield_total",
     COLLAB_CHANGE_DIFF_SOURCE_TOTAL => "collab_change_diff_source_total",
+    // A release build's outcome, written to the shared metrics store so the
+    // gateway's output face can read builds that finished in another process
+    // and survive a restart. The label pair is the one the observable already
+    // publishes: intent and outcome.
+    EVOLUTION_BUILD_OUTCOMES_TOTAL => "cogneva_evolution_build_outcomes_total",
 
     // cog-memory — operation counters, latency, and ingest reconciliation.
     MEMORY_OPERATIONS_TOTAL => "memory_operations_total",

@@ -487,6 +487,15 @@ const COUNTER_HELP: &[(&str, &str)] = &[
          re-asserts 'nothing has ever yielded'",
     ),
     (
+        "cogneva_evolution_build_outcomes_total",
+        "Release builds that ended, one increment per attempt, by intent and \
+         outcome (built, failed, stalled, unstarted). Written to the shared \
+         metrics store as well as the process observable, so the output face \
+         can count builds that finished in another process and keep them \
+         across restarts. The outcome cells are the denominator for the build \
+         seconds series beside them",
+    ),
+    (
         "collab_change_diff_source_total",
         "Where a generation round's change diff came from, by source: tree (a \
          diff read out of the checkout the run edited, so git derived its \
