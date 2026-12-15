@@ -3965,6 +3965,9 @@ fn helm_release_exceeds_object_limit(message: &str) -> bool {
 }
 
 async fn deploy_via_apply(profile: Profile, namespace: &str) -> Result<()> {
+    let image = std::env::var("COGNEVA_IMAGE")
+        .unwrap_or_else(|_| format!("localhost:30500/cogneva:{}", env!("CARGO_PKG_VERSION")));
+    render_delivery::prepare_profile_dir(profile, namespace, &image).await?;
     let dir = rendered_manifest_dir(profile);
     if !dir.is_dir() {
         bail!(
