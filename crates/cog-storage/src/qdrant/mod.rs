@@ -44,6 +44,15 @@ pub const QDRANT_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::fro
 
 pub struct QdrantVectorBackend {
     client: qdrant_client::Qdrant,
+    /// Same derived member count as the NATS stream replication factor; absent
+    /// when the deployment delivered no reading (a single-node default then
+    /// applies in Qdrant, never a guessed value from this crate).
+    replication_factor: Option<u32>,
+}
+
+fn replication_factor_from(raw: Option<&str>) -> Option<u32> {
+    raw.and_then(|value| value.trim().parse::<u32>().ok())
+        .filter(|n| *n > 0)
 }
 
 impl QdrantVectorBackend {
@@ -60,7 +69,17 @@ impl QdrantVectorBackend {
                 .timeout(QDRANT_REQUEST_TIMEOUT),
         )
         .map_err(|e| SFError::Validation(format!("qdrant connect failed: {e}")))?;
-        Ok(Self { client })
+        let raw = std::env::var(cog_core::env::NATS_STREAM_REPLICAS).ok();
+        Ok(Self {
+            client,
+            replication_factor: replication_factor_from(raw.as_deref()),
+        })
+    }
+
+    /// The derived replication factor this backend will apply to new
+    /// collections (test seam; `None` when the env reading was absent).
+    pub fn replication_factor(&self) -> Option<u32> {
+        self.replication_factor
     }
 }
 
@@ -108,6 +127,7 @@ impl VectorBackend for QdrantVectorBackend {
             collection_name: collection.to_string(),
             vectors_config: Some(vectors_config),
             sparse_vectors_config: Some(sparse_vectors_config),
+            replication_factor: self.replication_factor,
             ..Default::default()
         };
 
@@ -386,7 +406,16 @@ impl VectorBackend for QdrantVectorBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::point_id_for;
+    use super::{point_id_for, replication_factor_from};
+
+    #[test]
+    fn the_stream_replicas_reading_becomes_the_collection_replication_factor() {
+        assert_eq!(replication_factor_from(Some("2")), Some(2));
+        assert_eq!(replication_factor_from(Some(" 3 ")), Some(3));
+        assert_eq!(replication_factor_from(None), None);
+        assert_eq!(replication_factor_from(Some("0")), None);
+        assert_eq!(replication_factor_from(Some("junk")), None);
+    }
 
     /// 生产里真实撞墙的 id 形状：摄取器把整条 issue 标题绑进 agent id，
     /// summary id 是 `summary-` 前缀加绑定的超长字符串，Qdrant 只认

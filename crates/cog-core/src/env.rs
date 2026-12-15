@@ -243,6 +243,10 @@ pub const ROLLOUT_JOB_MEMORY_REQUEST: &str = "COGNEVA_MAINLINE_DEPLOYER_ROLLOUT_
 pub const MEDIA_PROVIDER: &str = "COGNEVA_MEDIA_PROVIDER";
 pub const METRICS_PORT: &str = "COGNEVA_METRICS_PORT";
 pub const NAMESPACE: &str = "COGNEVA_NAMESPACE";
+/// The derived NATS stream replication factor; Qdrant collections use the same
+/// member count so a vector collection never asks for more replicas than the
+/// stateful pair has.
+pub const NATS_STREAM_REPLICAS: &str = "COGNEVA_NATS_STREAM_REPLICAS";
 pub const NOTIFICATION_DINGTALK_URL: &str = "COGNEVA_NOTIFICATION_DINGTALK_URL";
 pub const NOTIFICATION_FEISHU_URL: &str = "COGNEVA_NOTIFICATION_FEISHU_URL";
 pub const NOTIFICATION_WEBHOOK_URL: &str = "COGNEVA_NOTIFICATION_WEBHOOK_URL";

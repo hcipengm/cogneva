@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 /// The NATS stream replication factor is the same derived member count as the
 /// NATS StatefulSet: a multi-site cluster with two ready servers has two NATS
 /// members, and a stream asking for three cannot be satisfied by two.
-const NATS_STREAM_REPLICAS_ENV: &str = "COGNEVA_NATS_STREAM_REPLICAS";
+const NATS_STREAM_REPLICAS_ENV: &str = cog_core::env::NATS_STREAM_REPLICAS;
 
 fn set_stream_replicas(doc: &mut Value, replicas: usize) -> Result<(), RenderError> {
     let value = json!(replicas.to_string());
