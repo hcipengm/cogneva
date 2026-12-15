@@ -70,13 +70,6 @@ data:
                 "why": "同上一条：写进任务契约的是提交方的预期，平台不按它掐活；交叉验证跑得久只说明它还在跑，放弃等待的是调用方那一侧，而不是把正在复核的东西扔掉。"
               },
               {
-                "id": "mirror-op-timeout",
-                "file": "crates/cog-gateway/src/git_mirror.rs",
-                "symbol": "DEFAULT_MIRROR_OP_TIMEOUT_SECS",
-                "value": "1800s",
-                "why": "它现在只决定「比预期慢了要说一声」，不决定收不收：过了这个点登一行告警，然后继续等这次传输自己结束。唯一还会杀进程的是 stall 判据——传输静默了（没有任何进度输出），那判的不是「慢」而是「已经死了」，而且杀的是整个进程组，不是只收走那个壳。按总时长的钟已经拆掉：一次还在传的 fetch/push 被杀掉，作废的是已经传过去的那一段，下一次还得从头再传。"
-              },
-              {
                 "id": "retry-matrix",
                 "file": "crates/cog-orchestrator/src/dag_executor/retry_matrix.rs",
                 "symbol": "RetryMatrix::defaults",
