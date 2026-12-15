@@ -39,14 +39,7 @@ fn main() {
 
     let mut entries: Vec<(String, PathBuf)> = Vec::new();
     for (rel, recursive) in asset_roots {
-        // 预渲染那三棵从刚生成的树里取，其余从仓里取；写进产物的相对名不变，
-        // 运行时的解包路径因此一个字节都不用改。
-        let abs = match rel.strip_prefix("deploy/rendered/") {
-            // 非 Linux 目标不内嵌交付清单（理由见上）。
-            Some(_) if rendered.is_none() => continue,
-            Some(rest) => rendered.as_ref().unwrap().join(rest),
-            None => repo_root.join(rel),
-        };
+        let abs = repo_root.join(rel);
         if *recursive {
             collect_files(&repo_root, &abs, &mut entries);
         } else {
