@@ -52,6 +52,9 @@ pub const LABEL_REASON: &str = "reason";
 /// 两个键，比例的分母就会把自由文本也算进去。
 pub const LABEL_CAUSE: &str = "cause";
 
+/// 读数按分数档归属时用的标签键。
+pub const LABEL_BAND: &str = "band";
+
 /// 读数按「走到哪一步」归属时用的标签键。
 pub const LABEL_STAGE: &str = "stage";
 
