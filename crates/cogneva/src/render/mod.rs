@@ -423,6 +423,7 @@ fn nats_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
     );
     stateful::BackendSpec {
         name: set.into(),
+        app_name: "nats".into(),
         service_name: service.into(),
         component: "event-bus".into(),
         image: NATS_IMAGE.into(),
@@ -445,6 +446,7 @@ fn nats_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
         ],
         mount_path: "/data".into(),
         storage: STATEFUL_VOLUME.into(),
+        storage_class: Some(support::LOCAL_RETAIN_CLASS.into()),
         resources: resources(NATS_RESOURCES),
         probes: stateful::ProbeSet::stateful_http("/healthz", "monitor"),
         pod_management_policy: "Parallel".into(),
@@ -491,6 +493,7 @@ fn qdrant_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
     };
     stateful::BackendSpec {
         name: set.into(),
+        app_name: "qdrant".into(),
         service_name: service.into(),
         component: "vector-db".into(),
         image: QDRANT_IMAGE.into(),
@@ -517,6 +520,7 @@ fn qdrant_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
         ],
         mount_path: "/qdrant/storage".into(),
         storage: STATEFUL_VOLUME.into(),
+        storage_class: Some(patroni::STORAGE_CLASS.into()),
         resources: resources(QDRANT_RESOURCES),
         probes: stateful::ProbeSet::stateful_http("/", "http"),
         pod_management_policy: "Parallel".into(),
@@ -549,6 +553,7 @@ fn qdrant_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
 fn postgres_backend() -> stateful::BackendSpec {
     stateful::BackendSpec {
         name: "postgres".into(),
+        app_name: "postgres".into(),
         service_name: "postgres".into(),
         component: "database".into(),
         image: POSTGRES_IMAGE.into(),
@@ -573,6 +578,7 @@ fn postgres_backend() -> stateful::BackendSpec {
         }],
         mount_path: "/var/lib/postgresql/data".into(),
         storage: POSTGRES_STORAGE.into(),
+        storage_class: None,
         resources: resources(POSTGRES_RESOURCES),
         probes: stateful::ProbeSet::stateful_exec(vec![
             "pg_isready".into(),
@@ -1629,6 +1635,67 @@ mod tests {
         assert_eq!(container["readinessProbe"]["failureThreshold"], 6);
     }
 
+    /// The live NATS and Qdrant StatefulSets were created with the component's
+    /// short name as `app.kubernetes.io/name`, and their selector/claim
+    /// templates are immutable. Rendering a different label or claim class
+    /// makes the whole support apply fail with `spec: Forbidden` before any
+    /// workload rolls, so the renderer must keep the deployed identity.
+    #[test]
+    fn stateful_member_selectors_match_the_live_immutable_identity() {
+        let docs = render(&inputs(Profile::Multi, 3)).expect("render");
+        for (set, app, component, class, services) in [
+            (
+                "nats-cluster",
+                "nats",
+                "event-bus",
+                "cogneva-local-retain",
+                &["nats-headless", "nats-service"][..],
+            ),
+            (
+                "qdrant-cluster",
+                "qdrant",
+                "vector-db",
+                "local-path-hot",
+                &["qdrant-headless", "qdrant"][..],
+            ),
+        ] {
+            let sts = docs
+                .iter()
+                .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == set)
+                .unwrap_or_else(|| panic!("missing StatefulSet {set}"));
+            let want = json!({
+                "app.kubernetes.io/name": app,
+                "app.kubernetes.io/component": component,
+            });
+            assert_eq!(
+                sts["spec"]["selector"]["matchLabels"], want,
+                "{set} selector"
+            );
+            assert_eq!(
+                sts["spec"]["template"]["metadata"]["labels"], want,
+                "{set} pod labels"
+            );
+            assert_eq!(
+                sts["spec"]["template"]["spec"]["containers"][0]["name"], app,
+                "{set} container name"
+            );
+            assert_eq!(
+                sts["spec"]["volumeClaimTemplates"][0]["spec"]["storageClassName"], class,
+                "{set} claim class"
+            );
+            for service in services {
+                let svc = docs
+                    .iter()
+                    .find(|d| d["kind"] == "Service" && d["metadata"]["name"] == *service)
+                    .unwrap_or_else(|| panic!("missing Service {service}"));
+                assert_eq!(
+                    svc["spec"]["selector"], want,
+                    "{service} must select the member pods the live selector matches"
+                );
+            }
+        }
+    }
+
     /// A44's storage shape: claims come from `volumeClaimTemplates` against the
     /// cluster's default StorageClass (no `storageClassName`), and the rendered
     /// tree carries no static PV, host name, node IP or local path.
@@ -1663,19 +1730,24 @@ mod tests {
             assert_eq!(claims.as_array().unwrap().len(), 1);
             let spec = &claims[0]["spec"];
             assert_eq!(spec["accessModes"], json!(["ReadWriteOnce"]));
-            // The database's claim names the hot class on purpose: its data
-            // lives on the hot disk, and the live Patroni volume claims were
-            // created with it. Every other claim follows the cluster default.
-            if doc["metadata"]["name"] == "patroni" {
-                assert_eq!(
-                    spec["storageClassName"], "local-path-hot",
-                    "the database claim's class is the hot disk, declared once here"
-                );
-            } else {
-                assert!(
+            // Existing StatefulSet claim templates are immutable. The classes
+            // below are the ones the live claims for these members were
+            // created with: NATS keeps its retained data class, Qdrant and
+            // Patroni keep the hot disk. Redis follows the cluster default.
+            let expected_class = match doc["metadata"]["name"].as_str().unwrap() {
+                "nats-cluster" => Some("cogneva-local-retain"),
+                "qdrant-cluster" | "patroni" => Some("local-path-hot"),
+                _ => None,
+            };
+            match expected_class {
+                Some(class) => assert_eq!(
+                    spec["storageClassName"], class,
+                    "the member's claim class matches the class its existing claim was created with"
+                ),
+                None => assert!(
                     spec.get("storageClassName").is_none(),
                     "the claim must follow the cluster default StorageClass, not name one"
-                );
+                ),
             }
             let storage = spec["resources"]["requests"]["storage"]
                 .as_str()

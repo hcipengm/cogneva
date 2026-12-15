@@ -221,7 +221,15 @@ pub struct EmptyDirVolume {
 /// the deployment convention; only `replicas` is derived here.
 #[derive(Debug, Clone)]
 pub struct BackendSpec {
+    /// The object name of the StatefulSet (and the prefix of its pod names).
     pub name: String,
+    /// The `app.kubernetes.io/name` label value, Service selector label and
+    /// main container name. Kept apart from `name` because the live member
+    /// sets were created with the component's short name (`nats`, `qdrant`)
+    /// while their StatefulSet object names carry the `-cluster` suffix: the
+    /// selector is immutable once created, so the label must stay the one the
+    /// existing pods and claims already carry.
+    pub app_name: String,
     pub service_name: String,
     pub component: String,
     pub image: String,
@@ -231,6 +239,11 @@ pub struct BackendSpec {
     pub ports: Vec<Port>,
     pub mount_path: String,
     pub storage: String,
+    /// The StorageClass this backend's claim template was provisioned with.
+    /// `None` follows the cluster default; a backend whose existing claims
+    /// were created under a named class keeps that class because the claim
+    /// template is immutable on a StatefulSet.
+    pub storage_class: Option<String>,
     pub resources: Value,
     pub probes: ProbeSet,
     pub pod_management_policy: String,
@@ -410,7 +423,7 @@ fn stateful_set(
                                         "matchLabels",
                                         mapping(vec![(
                                             cog_core::topology::LABEL_NAME,
-                                            s(&backend.name),
+                                            s(&backend.app_name),
                                         )]),
                                     )]),
                                 ),
@@ -434,7 +447,13 @@ fn stateful_set(
         ("metadata", mapping(vec![("labels", labels.clone())])),
         ("spec", Value::Mapping(pod_spec)),
     ]);
-    let volume_claim = volume_claim_template(backend, input.storage_class.as_deref());
+    let volume_claim = volume_claim_template(
+        backend,
+        backend
+            .storage_class
+            .as_deref()
+            .or(input.storage_class.as_deref()),
+    );
 
     let mut spec = mapping_map(vec![
         ("serviceName", s(&backend.service_name)),
@@ -529,7 +548,7 @@ fn container(backend: &BackendSpec) -> Value {
         })
         .collect();
     let mut container = mapping_map(vec![
-        ("name", s(&backend.name)),
+        ("name", s(&backend.app_name)),
         ("image", s(&backend.image)),
         ("imagePullPolicy", s("IfNotPresent")),
         ("ports", Value::Sequence(ports)),
@@ -738,7 +757,7 @@ fn metadata(input: &StatefulRenderInput, backend: &BackendSpec, labels: Value) -
 
 fn labels(backend: &BackendSpec) -> Value {
     mapping(vec![
-        (cog_core::topology::LABEL_NAME, s(&backend.name)),
+        (cog_core::topology::LABEL_NAME, s(&backend.app_name)),
         (cog_core::topology::LABEL_COMPONENT, s(&backend.component)),
     ])
 }
@@ -746,6 +765,7 @@ fn labels(backend: &BackendSpec) -> Value {
 fn validate(backend: &BackendSpec) -> Result<()> {
     for (field, value) in [
         ("name", &backend.name),
+        ("app_name", &backend.app_name),
         ("service_name", &backend.service_name),
         ("component", &backend.component),
         ("image", &backend.image),
@@ -817,6 +837,7 @@ mod tests {
     fn backend(name: &str, component: &str) -> BackendSpec {
         BackendSpec {
             name: name.into(),
+            app_name: name.into(),
             service_name: format!("{name}-headless"),
             component: component.into(),
             image: format!("example/{name}:test"),
@@ -829,6 +850,7 @@ mod tests {
             }],
             mount_path: "/data".into(),
             storage: "10Gi".into(),
+            storage_class: None,
             resources: value(
                 r#"
                 requests: { cpu: 100m, memory: 128Mi }

@@ -6,7 +6,7 @@ kind: StatefulSet
 metadata:
   labels:
     app.kubernetes.io/component: event-bus
-    app.kubernetes.io/name: nats-cluster
+    app.kubernetes.io/name: nats
   name: nats-cluster
   namespace: cogneva
 spec:
@@ -15,13 +15,13 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/component: event-bus
-      app.kubernetes.io/name: nats-cluster
+      app.kubernetes.io/name: nats
   serviceName: nats-headless
   template:
     metadata:
       labels:
         app.kubernetes.io/component: event-bus
-        app.kubernetes.io/name: nats-cluster
+        app.kubernetes.io/name: nats
     spec:
       affinity:
         podAntiAffinity:
@@ -29,7 +29,7 @@ spec:
           - podAffinityTerm:
               labelSelector:
                 matchLabels:
-                  app.kubernetes.io/name: nats-cluster
+                  app.kubernetes.io/name: nats
               topologyKey: kubernetes.io/hostname
             weight: 100
       containers:
@@ -52,7 +52,7 @@ spec:
           initialDelaySeconds: 0
           periodSeconds: 20
           timeoutSeconds: 10
-        name: nats-cluster
+        name: nats
         ports:
         - containerPort: 4222
           name: client
@@ -98,3 +98,4 @@ spec:
       resources:
         requests:
           storage: 10Gi
+      storageClassName: cogneva-local-retain

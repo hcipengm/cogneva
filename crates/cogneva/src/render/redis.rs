@@ -161,6 +161,7 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
     };
     stateful::BackendSpec {
         name: "redis".into(),
+        app_name: "redis".into(),
         service_name: "redis".into(),
         component: "message-queue".into(),
         image: REDIS_IMAGE.into(),
@@ -186,6 +187,7 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
         }],
         mount_path: "/data".into(),
         storage: REDIS_STORAGE.into(),
+        storage_class: None,
         resources: resources(REDIS_RESOURCES),
         probes,
         pod_management_policy: String::new(),

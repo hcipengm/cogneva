@@ -6,7 +6,7 @@ kind: Service
 metadata:
   labels:
     app.kubernetes.io/component: vector-db
-    app.kubernetes.io/name: qdrant-cluster
+    app.kubernetes.io/name: qdrant
   name: qdrant-headless
   namespace: cogneva
 spec:
@@ -27,5 +27,5 @@ spec:
   publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/component: vector-db
-    app.kubernetes.io/name: qdrant-cluster
+    app.kubernetes.io/name: qdrant
   type: ClusterIP

@@ -6,7 +6,7 @@ kind: Service
 metadata:
   labels:
     app.kubernetes.io/component: event-bus
-    app.kubernetes.io/name: nats-cluster
+    app.kubernetes.io/name: nats
   name: nats-headless
   namespace: cogneva
 spec:
@@ -27,5 +27,5 @@ spec:
   publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/component: event-bus
-    app.kubernetes.io/name: nats-cluster
+    app.kubernetes.io/name: nats
   type: ClusterIP
