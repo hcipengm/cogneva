@@ -164,7 +164,7 @@ def renderer_verdicts(profile=None):
         lambda mm: '"' + "".join(re.findall(r'"([^"]*)"', mm.group(1))) + '"',
         m.group(1),
     )
-    for lit, ident, kind in re.findall(r'\(\s*(?:"([^"]+)"|([A-Z0-9_]+))\s*,\s*"([^"]+)"\s*\)', body):
+    for lit, ident, kind in re.findall(r'\(\s*(?:"([^"]+)"|([A-Z0-9_]+))\s*,\s*"([^"]+)"\s*,?\s*\)', body):
         name = lit or consts.get(ident, "")
         if name:
             out[name] = kind

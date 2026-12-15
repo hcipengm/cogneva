@@ -49,7 +49,11 @@ fn rendered_env(text: &str, name: &str) -> Option<String> {
         }
         for follower in lines.iter().skip(index + 1).take(3) {
             if let Some(rest) = follower.trim().strip_prefix("value:") {
-                return Some(rest.trim().trim_matches('"').to_string());
+                return Some(
+                    rest.trim()
+                        .trim_matches(|c| c == '"' || c == '\'')
+                        .to_string(),
+                );
             }
         }
     }
