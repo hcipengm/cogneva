@@ -57,24 +57,13 @@ fn args_of(container: &serde_yaml::Mapping) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn field<'a>(value: &'a serde_yaml::Value, path: &[&str]) -> Option<&'a str> {
-    let mut cur = value;
-    for key in path {
-        cur = cur.get(*key)?;
-    }
-    cur.as_str()
-}
-
 #[test]
 fn every_container_carries_the_clusters_timezone_including_the_database() {
     let root = repo_root();
-    let values: serde_yaml::Value =
-        serde_yaml::from_str(&read(&root.join("deploy/helm/cogneva/values.yaml")))
-            .expect("values.yaml parses");
-    let timezone = field(&values, &["global", "timezone"])
-        .expect("values.yaml 的 global.timezone 没有值：清单里那一处就是集群的民用时间");
-    let app_repo = field(&values, &["image", "repository"]).expect("image.repository");
-    let pg_image = field(&values, &["backends", "postgres", "image"]).expect("postgres image");
+    let timezone = cogneva::render::defaults::CLUSTER_TIMEZONE;
+    let app_repo = common::service_topology::our_image(&root)
+        .expect("rendered delivery has no project image repository");
+    let pg_image = "postgres:";
 
     let mut files = Vec::new();
     walk(&rendered_root(), &["yaml"], &mut files);
@@ -107,7 +96,7 @@ fn every_container_carries_the_clusters_timezone_including_the_database() {
                     .unwrap_or_default();
                 let env = env_pairs(container);
 
-                if image.starts_with(app_repo) {
+                if image.starts_with(&app_repo) {
                     checked += 1;
                     match env.iter().find(|(n, _)| n == "TZ") {
                         Some((_, Some(value))) if value == timezone => {}

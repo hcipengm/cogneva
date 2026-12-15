@@ -8,6 +8,7 @@
 //! public mirrors in order, with git's own liveness bounds.
 
 use super::configmaps::helm_labels;
+use super::defaults::CLUSTER_TIMEZONE;
 use super::network_policies::LOKI_PUSH_PORT;
 use super::{Inputs, RenderError, PLACEMENT_LABEL};
 use cog_core::claim_footprint::MOUNTS_ENV;
@@ -75,7 +76,6 @@ const SANDBOX_WORKSPACES_ROOT: &str = cog_core::app_path_literal!("sandbox", "wo
 const SANDBOX_TARGET_DIR: &str = cog_core::app_path_literal!("sandbox", "src", "target");
 const SANDBOX_CARGO_HOME: &str = cog_core::app_path_literal!("sandbox", "cargo-home");
 const SANDBOX_BARE_REPO: &str = cog_core::app_path_literal!("sandbox", "repo.git");
-const CLUSTER_TIMEZONE: &str = "Asia/Shanghai";
 
 fn loki_endpoint() -> String {
     format!("http://loki.monitoring.{CLUSTER_DOMAIN}:{LOKI_PUSH_PORT}")

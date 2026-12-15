@@ -132,7 +132,7 @@ const POSTGRES_PASSWORD_KEY: &str = "pg-password";
 
 /// The cluster's time reference. Logs, filenames and the server's own
 /// `timezone` all read this value; the chart carried it as `global.timezone`.
-const CLUSTER_TIMEZONE: &str = "Asia/Shanghai";
+use self::defaults::CLUSTER_TIMEZONE;
 
 /// The server's connection ceiling. The storage layer divides it into each
 /// pool's quota, so it is the denominator of an allocation, not a per-pod dial.
