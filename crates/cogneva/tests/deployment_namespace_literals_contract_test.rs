@@ -28,29 +28,55 @@
 
 use crate::common;
 
-use common::routes::repo_root;
+use common::routes::{read, rendered_root, repo_root, walk};
+use common::yaml::docs;
 
 use common::rust_production::{production_sources, production_text, relative_name};
 
 /// The namespace the chart declares. Read, not written down here — that is the
 /// whole point of the gate.
 fn declared_namespace() -> String {
-    let path = repo_root().join("deploy/helm/cogneva/values.yaml");
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let parsed: serde_json::Value =
-        serde_yaml::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    parsed
-        .pointer("/global/namespace")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            panic!(
-                "{} 没有声明 global.namespace：这条判据无从判起，也不该猜一个名字",
-                path.display()
-            )
-        })
-        .to_string()
+    let root = rendered_root();
+    let mut dirs: Vec<_> = std::fs::read_dir(&root)
+        .unwrap_or_else(|e| panic!("{}: {e}", root.display()))
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for dir in dirs {
+        let profile = dir
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let mut files = Vec::new();
+        walk(&dir, &["yaml", "yml"], &mut files);
+        files.sort();
+        for path in files {
+            let text = read(&path);
+            for doc in docs(&text, &path.display().to_string()) {
+                if doc["kind"].as_str() == Some("Namespace") {
+                    if let Some(name) = doc["metadata"]["name"].as_str() {
+                        seen.push((profile.clone(), name.to_string()));
+                    }
+                }
+            }
+        }
+    }
+    seen.sort();
+    let names: Vec<String> = {
+        let mut n: Vec<String> = seen.iter().map(|(_, name)| name.clone()).collect();
+        n.sort();
+        n.dedup();
+        n
+    };
+    match names.as_slice() {
+        [] => panic!("rendered delivery declares no Namespace: cannot judge a namespace name"),
+        [only] => only.clone(),
+        many => panic!("rendered profiles declare different namespaces: {many:?}"),
+    }
 }
 
 /// Every `*.rs` file under `crates/*/src`, relative to the repo root.
