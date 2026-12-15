@@ -2220,7 +2220,7 @@ const RENDERED_DEPLOY_SUBDIR: &str = "deploy/rendered";
 
 /// Fixed delivery content assets embedded in the binary (interim path; moves to
 /// deploy/assets/files with the chart deletion). One const so the move is one line.
-const FIXED_CONTENT_ASSET_DIR: &str = "deploy/helm/cogneva/files";
+const FIXED_CONTENT_ASSET_DIR: &str = "deploy/assets/files";
 const DELIVERY_ASSET_DIR: &str = "deploy/assets";
 
 /// chart 的基础 values。命名空间与几条网络适配都从这里读，各拼一遍时改另一处
@@ -5613,10 +5613,10 @@ mod profile_tests {
             .collect();
         for required in [
             "deploy/scripts/init-secrets.sh",
-            "deploy/helm/cogneva/files/cogneva.json",
-            "deploy/helm/cogneva/files/prompts-default.yaml",
-            "deploy/helm/cogneva/files/prompts-system.yaml",
-            "deploy/helm/cogneva/files/db-role-bootstrap.sh",
+            "deploy/assets/files/cogneva.json",
+            "deploy/assets/files/prompts-default.yaml",
+            "deploy/assets/files/prompts-system.yaml",
+            "deploy/assets/files/db-role-bootstrap.sh",
             "deploy/assets/registry-sites.json",
             "deploy/assets/evolution-config-single.json",
             "deploy/assets/evolution-config-multi.json",
@@ -5630,7 +5630,7 @@ mod profile_tests {
     fn materialized_assets_are_readable() {
         let dir = super::materialize_assets().expect("资产解包成功");
         assert!(dir.join("deploy/scripts/init-secrets.sh").is_file());
-        assert!(dir.join("deploy/helm/cogneva/files/cogneva.json").is_file());
+        assert!(dir.join("deploy/assets/files/cogneva.json").is_file());
         assert!(dir.join("deploy/assets/registry-sites.json").is_file());
     }
 
