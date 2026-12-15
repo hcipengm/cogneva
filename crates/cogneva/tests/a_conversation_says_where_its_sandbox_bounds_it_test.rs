@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use crate::common::routes::read_repo;
+use crate::common::routes::{read, read_repo, rendered_root, walk};
 use cog_core::{
     BoundaryLine, SFError, SFResult, SandboxBackend, SandboxBoundary, SandboxRequest, SandboxResult,
 };
@@ -258,18 +258,42 @@ fn the_page_shows_which_kind_of_sandbox_it_is() {
     // 部署里那一条策略名要与执行器读的变量对上：面板上「部署声明」那一行说
     // 的就是这个名字；改了一处没改另一处，它说的就是另一条策略。
     const EGRESS_POLICY: &str = "cogneva-sandbox-executor-egress";
-    let chart = read_repo("deploy/helm/cogneva/templates/sandbox.yaml");
+    let mut files = Vec::new();
+    walk(&rendered_root(), &["yaml", "yml"], &mut files);
+    files.sort();
+    assert!(!files.is_empty(), "rendered delivery has no manifests");
+    let mut env_declared = false;
+    let mut policy_defined = false;
+    for path in files {
+        let text = read(&path);
+        let lines: Vec<&str> = text.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            if line.trim().ends_with(": SANDBOX_EGRESS_POLICY")
+                || line.contains("name: COGNEVA_SANDBOX_EGRESS_POLICY")
+                || line.contains("SANDBOX_EGRESS_POLICY")
+            {
+                if lines
+                    .iter()
+                    .skip(i)
+                    .take(4)
+                    .any(|l| l.contains(EGRESS_POLICY))
+                {
+                    env_declared = true;
+                }
+            }
+            if line.trim() == format!("name: {EGRESS_POLICY}")
+                && text.contains("kind: NetworkPolicy")
+            {
+                policy_defined = true;
+            }
+        }
+    }
     assert!(
-        chart.contains("SANDBOX_EGRESS_POLICY"),
-        "chart 没有声明执行器该读哪条网络策略：网络那一行会永远读成 unknown"
+        env_declared,
+        "渲染产物没有声明执行器该读哪条网络策略：网络那一行会永远读成 unknown"
     );
     assert!(
-        chart.contains(EGRESS_POLICY),
-        "执行器读的策略名不是部署里那条：面板上的「部署声明」说的是另一条策略"
-    );
-    let policy = read_repo("deploy/helm/cogneva/templates/network-policy.yaml");
-    assert!(
-        policy.contains(EGRESS_POLICY),
-        "chart 里没有叫 {EGRESS_POLICY} 的网络策略：执行器报的是一个不存在的名字"
+        policy_defined,
+        "渲染产物里没有叫 {EGRESS_POLICY} 的网络策略：执行器报的是一个不存在的名字"
     );
 }
