@@ -10,6 +10,38 @@ use super::{
 };
 use serde_json::{json, Value};
 
+/// The NATS stream replication factor is the same derived member count as the
+/// NATS StatefulSet: a multi-site cluster with two ready servers has two NATS
+/// members, and a stream asking for three cannot be satisfied by two.
+const NATS_STREAM_REPLICAS_ENV: &str = "COGNEVA_NATS_STREAM_REPLICAS";
+
+fn set_stream_replicas(doc: &mut Value, replicas: usize) -> Result<(), RenderError> {
+    let value = json!(replicas.to_string());
+    let mut seen = false;
+    for section in ["containers", "initContainers"] {
+        let Some(containers) = doc["spec"]["template"]["spec"][section].as_array_mut() else {
+            continue;
+        };
+        for container in containers {
+            let Some(env) = container.get_mut("env").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for entry in env {
+                if entry.get("name").and_then(Value::as_str) == Some(NATS_STREAM_REPLICAS_ENV) {
+                    entry["value"] = value.clone();
+                    seen = true;
+                }
+            }
+        }
+    }
+    if !seen {
+        return Err(RenderError::Stateful(format!(
+            "workload shape has no {NATS_STREAM_REPLICAS_ENV} env to tie to the derived replicas"
+        )));
+    }
+    Ok(())
+}
+
 fn shape(workload: &'static str, inputs: &Inputs) -> Result<Value, RenderError> {
     let text = super::profile_shapes::shape(workload, inputs.profile).ok_or_else(|| {
         RenderError::Stateful(format!("{workload} shape missing for this profile"))
@@ -20,6 +52,8 @@ fn shape(workload: &'static str, inputs: &Inputs) -> Result<Value, RenderError> 
     set_images(&mut doc, &inputs.image);
     set_resources(&mut doc, workload, inputs)?;
     set_config_checksum(&mut doc, inputs)?;
+    let replicas = super::stateful_replicas(inputs)?;
+    set_stream_replicas(&mut doc, replicas)?;
     Ok(doc)
 }
 

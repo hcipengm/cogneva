@@ -3210,7 +3210,7 @@ spec:
         - name: COGNEVA_GIT_PROXY_BASE
           value: http://cogneva-security-gateway:8081/git
         - name: COGNEVA_NATS_STREAM_REPLICAS
-          value: '3'
+          value: '1'
         - name: COGNEVA_TASK_FACE_SOURCES
           valueFrom:
             secretKeyRef:
@@ -3486,7 +3486,7 @@ spec:
         - name: COGNEVA_GIT_PROXY_BASE
           value: http://cogneva-security-gateway:8081/git
         - name: COGNEVA_NATS_STREAM_REPLICAS
-          value: '3'
+          value: '1'
         - name: COGNEVA_TASK_FACE_SOURCES
           valueFrom:
             secretKeyRef:
