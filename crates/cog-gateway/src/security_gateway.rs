@@ -6109,6 +6109,48 @@ async fn refresh_window_pace(state: &AppState, readings: &[UpstreamReading]) -> 
     let mut by_upstream = std::collections::HashMap::new();
     let mut rulers = Vec::with_capacity(readings.len());
     for reading in readings {
+        // 上游自己的 /usages 端点是候选尺子：按拍限速
+        // ≤1 次/分钟/上游抓一次；只有 window 长度、limit 与 reset 三个都自述时
+        // 才落成第四档 source=usages_endpoint 的窗口，缺字段的读数只留在解析器
+        // 的具名问题里，绝不拿默认值补。
+        if let Some(upstream) = state
+            .config
+            .llm_upstreams
+            .iter()
+            .find(|u| LlmHealthTable::key(u) == reading.key)
+        {
+            if let Some(ruler) = crate::usages_endpoint::probe(
+                &state.client,
+                &reading.key,
+                &upstream.base_url,
+                &upstream.api_key,
+                &upstream.api_style,
+            )
+            .await
+            {
+                if let Some((window_secs, limit_tokens, reset_unix)) =
+                    crate::usages_endpoint::usable_ruler(&ruler)
+                {
+                    let stored = cog_core::StoredWindow {
+                        upstream: reading.key.clone(),
+                        capacity_tokens: limit_tokens,
+                        window_secs,
+                        boundary_unix: reset_unix,
+                        source: crate::window_pace::BoundarySource::UsagesEndpoint
+                            .as_str()
+                            .to_string(),
+                        declared_reset_unix: Some(reset_unix),
+                    };
+                    if let Err(e) = store.record_window(&stored).await {
+                        tracing::warn!(
+                            upstream = %reading.key,
+                            error = %e,
+                            "窗口配速：上游 /usages 读数没落库"
+                        );
+                    }
+                }
+            }
+        }
         // 一家的额度可能被不止一把尺子管着（5 小时的突发上限套在 7 天的总量
         // 里），而池的和是**按成员**加的：一家只能进一次和。加两把会把同一个
         // 账户算两遍，加最新那次拒绝点名的那把则让界取决于最近撞的是哪堵墙
