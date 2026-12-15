@@ -697,4 +697,42 @@ mod tests {
         assert!(text.ends_with('…'));
         assert_eq!(text.chars().count(), RESULT_EXCERPT_CHARS + 1);
     }
+
+    #[test]
+    fn shared_build_totals_come_from_the_other_process_not_the_local_window() {
+        let shared = CrossProcessBuilds { built: 3, total: 5 };
+        let outputs = build(Inputs {
+            now: Utc::now(),
+            window_hours: 24,
+            tasks: None,
+            builds: None,
+            shared_builds: Some(&Ok(shared)),
+            funnel: None,
+        });
+        let builds = outputs
+            .builds
+            .value()
+            .expect("shared outcomes are measured");
+        assert_eq!(builds.built, 3);
+        assert_eq!(builds.total, 5);
+        assert!(builds.note.clone().unwrap_or_default().contains("跨进程"));
+    }
+
+    #[test]
+    fn an_empty_shared_store_falls_through_to_the_local_unwired_state() {
+        let shared = CrossProcessBuilds::default();
+        let outputs = build(Inputs {
+            now: Utc::now(),
+            window_hours: 24,
+            tasks: None,
+            builds: None,
+            shared_builds: Some(&Ok(shared)),
+            funnel: None,
+        });
+        assert_eq!(
+            outputs.builds,
+            Reading::unwired("这个部署没有演进管理面"),
+            "an empty shared store must not erase the unwired state"
+        );
+    }
 }
