@@ -534,8 +534,9 @@ impl LLMProvider for OpenAIProvider {
             }
 
             // kimi-k2.6 and other reasoning models can stream for 90-120 s per
-            // turn; use a generous per-request timeout so the pipeline is not
-            // cut off mid-stream.
+            // turn. The client is the streaming one (`StreamingHttpClient`): it
+            // sets no overall deadline, only the configured connect timeout, so
+            // the stream is not cut off mid-turn.
             let mut req = cog_core::HttpRequest::post(&url)
                 .header("Authorization", format!("Bearer {}", api_key))
                 .header("Content-Type", cog_core::CONTENT_TYPE_JSON)

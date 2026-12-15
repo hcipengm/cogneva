@@ -48,11 +48,15 @@ impl cog_core::SystemPlugin for LlmPlugin {
             .require::<cog_core::StreamingHttpClient>()?
             .as_ref()
             .clone();
+        // 非流式的裸请求（Ollama 的健康检查）仍要一个明确的请求级期限：
+        // 流式客户端没有整体期限，不能把那个数再写一遍，取 `net` 发布的那一个。
+        let request_timeout_secs = ctx.require::<cog_core::HttpRequestTimeout>()?.0.as_secs();
         let provider = build_llm_provider(
             stream_capacity,
             anthropic_default_max_tokens,
             &llm_routing,
             Some(http_client),
+            Some(request_timeout_secs),
         )?;
         // 每一发调用也写成事件流上的一行（正本）；进程内计数仍是旁路的读数。
         // 取不到那一条流不挡这一路：只留计数，装配时告警说清。
@@ -276,6 +280,7 @@ pub fn build_single_provider(
     stream_capacity: usize,
     anthropic_default_max_tokens: u32,
     http_client: Option<cog_core::StreamingHttpClient>,
+    request_timeout_secs: Option<u64>,
 ) -> Arc<dyn cog_core::LlmClient> {
     let mut model = match backend.api_style.as_str() {
         crate::anthropic::API_STYLE => default_model_for(crate::Provider::Anthropic),
@@ -317,6 +322,7 @@ pub fn build_single_provider(
         "ollama" => {
             let mut p =
                 crate::ollama::OllamaProvider::new(model).with_stream_capacity(stream_capacity);
+            p = p.with_request_timeout_secs(request_timeout_secs);
             if let Some(ref c) = http_client {
                 p = p.with_client(c.0.clone());
             }
@@ -347,6 +353,7 @@ pub fn build_llm_provider(
     anthropic_default_max_tokens: u32,
     llm_routing: &crate::LLMRoutingConfig,
     http_client: Option<cog_core::StreamingHttpClient>,
+    request_timeout_secs: Option<u64>,
 ) -> cog_core::SFResult<Arc<dyn cog_core::LlmClient>> {
     let backends: Vec<Arc<dyn cog_core::LlmClient>> = llm_routing
         .backends
@@ -358,6 +365,7 @@ pub fn build_llm_provider(
                 stream_capacity,
                 anthropic_default_max_tokens,
                 http_client.clone(),
+                request_timeout_secs,
             )
         })
         .collect();
@@ -462,6 +470,7 @@ mod tests {
                 8,
                 4096,
                 Some(cog_core::StreamingHttpClient(recorder.clone())),
+                None,
             );
             let mut stream = provider
                 .chat_stream(&[Message::user("hi")], &ChatOptions::default())
@@ -493,6 +502,10 @@ mod tests {
         assert!(
             !production.contains("dyn cog_core::HttpClient"),
             "LlmPlugin::init must not take the ordinary HttpClient (it carries the short-exchange deadline)"
+        );
+        assert!(
+            production.contains("HttpRequestTimeout"),
+            "the bare non-stream request deadline must come from the published timeout"
         );
     }
 

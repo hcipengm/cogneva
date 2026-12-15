@@ -72,6 +72,7 @@ fn build_agent() -> Result<Arc<dyn cog_core::Agent>, Box<dyn std::error::Error>>
         .map(|client| {
             cog_core::StreamingHttpClient(Arc::new(cog_net::ReqwestHttpClient::new(client)))
         });
+    let llm_request_timeout_secs = http_config.as_ref().ok().map(|config| config.timeout_secs);
     cog_agent::tools::builtins::register_builtins(
         &registry,
         cog_agent::tools::builtins::BuiltinInputs {
@@ -95,7 +96,13 @@ fn build_agent() -> Result<Arc<dyn cog_core::Agent>, Box<dyn std::error::Error>>
         .map(|t| t.stream_capacity)
         .unwrap_or_default();
     let max_tokens = system.anthropic_default_max_tokens;
-    let llm = cog_llm::plugin::build_llm_provider(capacity, max_tokens, &routing, llm_http_client)?;
+    let llm = cog_llm::plugin::build_llm_provider(
+        capacity,
+        max_tokens,
+        &routing,
+        llm_http_client,
+        llm_request_timeout_secs,
+    )?;
     // 与主应用同一条观测路径：每一笔调用在把流交回下游之前写一行（任务、主体、模型、
     // 用量）。存储由插件在 init 时挂上；这个进程里没挂时只剩进程内计数——那是这一
     // 模式的事实，不在这里另写一份账。

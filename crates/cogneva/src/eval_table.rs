@@ -2063,13 +2063,17 @@ fn http_client() -> Result<Arc<dyn HttpClient>, String> {
 
 /// 骨干那一路的客户端：同一份 `http_client` 配置，去掉整体期限（一次 LLM 回合
 /// 是流，首包可能比短交换的期限来得久；见 `StreamingHttpClient`）。
-fn llm_http_client() -> Result<Arc<dyn HttpClient>, String> {
+fn llm_http_client() -> Result<(Arc<dyn HttpClient>, u64), String> {
     let config = cog_net::HttpClientConfig::load().unwrap_or_else(|e| {
         tracing::warn!("http client config is unreadable ({e}); the configured defaults are used");
         Default::default()
     });
+    let timeout_secs = config.timeout_secs;
     match cog_net::build_streaming_client(&config) {
-        Ok(client) => Ok(Arc::new(cog_net::ReqwestHttpClient::new(client))),
+        Ok(client) => Ok((
+            Arc::new(cog_net::ReqwestHttpClient::new(client)),
+            timeout_secs,
+        )),
         Err(e) => Err(format!(
             "cannot build a streaming http client from http_client ({e})"
         )),
@@ -2274,8 +2278,8 @@ async fn wiring_from_config(args: &EvalTableArgs) -> Wiring {
         // 下面每一步都是为了建一个能发请求的骨干，而它已经建不出来了。
         return wiring;
     }
-    let llm_http = match llm_http_client() {
-        Ok(client) => cog_core::StreamingHttpClient(client),
+    let (llm_http, llm_request_timeout_secs) = match llm_http_client() {
+        Ok((client, timeout_secs)) => (cog_core::StreamingHttpClient(client), timeout_secs),
         Err(why) => {
             tracing::warn!(
                 "no streaming http client could be built ({why}); the backbone is absent"
@@ -2284,7 +2288,13 @@ async fn wiring_from_config(args: &EvalTableArgs) -> Wiring {
             return wiring;
         }
     };
-    match cog_llm::plugin::build_llm_provider(capacity, max_tokens, &routing, Some(llm_http)) {
+    match cog_llm::plugin::build_llm_provider(
+        capacity,
+        max_tokens,
+        &routing,
+        Some(llm_http),
+        Some(llm_request_timeout_secs),
+    ) {
         Ok(llm) => {
             // 骨干与裁判今天是同一个上游：判分那一路的模型选择属配置面（llm_routing
             // 单入口），不在这里再开一个。

@@ -15,6 +15,7 @@ pub struct OllamaProvider {
     client: Option<Arc<dyn cog_core::HttpClient>>,
     model: Model,
     stream_capacity: usize,
+    request_timeout_secs: Option<u64>,
 }
 
 impl OllamaProvider {
@@ -23,6 +24,7 @@ impl OllamaProvider {
             client: None,
             model,
             stream_capacity: crate::DEFAULT_STREAM_CAPACITY,
+            request_timeout_secs: None,
         }
     }
 
@@ -33,6 +35,13 @@ impl OllamaProvider {
 
     pub fn with_client(mut self, client: Arc<dyn cog_core::HttpClient>) -> Self {
         self.client = Some(client);
+        self
+    }
+
+    /// The deadline for the non-stream health check, taken from the published
+    /// `HttpRequestTimeout`; streaming calls keep no overall deadline.
+    pub fn with_request_timeout_secs(mut self, secs: Option<u64>) -> Self {
+        self.request_timeout_secs = secs;
         self
     }
 
@@ -497,7 +506,10 @@ impl LLMProvider for OllamaProvider {
             Some(c) => c,
             None => return false,
         };
-        let req = cog_core::HttpRequest::get(format!("{}/api/tags", self.model.base_url));
+        let mut req = cog_core::HttpRequest::get(format!("{}/api/tags", self.model.base_url));
+        if let Some(secs) = self.request_timeout_secs {
+            req = req.timeout(secs);
+        }
         match client.execute(req).await {
             Ok(r) => r.is_success(),
             Err(e) => {
@@ -505,5 +517,51 @@ impl LLMProvider for OllamaProvider {
                 false
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct TimeoutRecorder {
+        seen: std::sync::Mutex<Option<Option<u64>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::HttpClient for TimeoutRecorder {
+        async fn execute(&self, req: cog_core::HttpRequest) -> SFResult<cog_core::HttpResponse> {
+            *self.seen.lock().unwrap() = Some(req.timeout_secs);
+            Ok(cog_core::HttpResponse {
+                status: 200,
+                headers: std::collections::HashMap::new(),
+                body: Vec::new(),
+            })
+        }
+
+        async fn execute_stream(
+            &self,
+            _req: cog_core::HttpRequest,
+        ) -> SFResult<cog_core::HttpStreamResponse> {
+            unreachable!("health check is a bare request")
+        }
+    }
+
+    #[tokio::test]
+    async fn health_check_carries_the_published_request_deadline() {
+        let recorder = Arc::new(TimeoutRecorder {
+            seen: std::sync::Mutex::new(None),
+        });
+        let provider =
+            OllamaProvider::new(crate::plugin::default_model_for(crate::Provider::Ollama))
+                .with_client(recorder.clone())
+                .with_request_timeout_secs(Some(7));
+        assert!(provider.health_check().await);
+        assert_eq!(
+            *recorder.seen.lock().unwrap(),
+            Some(Some(7)),
+            "the bare health check must carry the published deadline"
+        );
     }
 }
