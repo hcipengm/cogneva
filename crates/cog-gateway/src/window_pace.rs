@@ -296,6 +296,11 @@ pub enum BoundarySource {
     /// The live health reading said the outstanding refusal is a spent cycle
     /// and named when the quota returns.
     ObservedReset,
+    /// The upstream's own `/usages` endpoint named both the window length and
+    /// the reset instant. Experimental evidence, never a contract: the row
+    /// carries this source so a reader can tell it apart from the three
+    /// observations above.
+    UsagesEndpoint,
 }
 
 impl BoundarySource {
@@ -305,6 +310,7 @@ impl BoundarySource {
             BoundarySource::NamedReset => "named_reset",
             BoundarySource::LastResume => "last_resume",
             BoundarySource::ObservedReset => "observed_reset",
+            BoundarySource::UsagesEndpoint => "usages_endpoint",
         }
     }
 }
