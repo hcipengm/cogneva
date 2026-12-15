@@ -475,6 +475,9 @@ pub async fn run_app() -> Result<(), Box<dyn std::error::Error>> {
         let llm_http_client = ctx
             .consume::<cog_core::StreamingHttpClient>()
             .map(|s| s.as_ref().clone());
+        let llm_request_timeout_secs = ctx
+            .consume::<cog_core::HttpRequestTimeout>()
+            .map(|t| t.0.as_secs());
 
         // llm_routing / tuning 已下沉 cog-llm（core Config 不再聚合）：
         // 初始与每轮热重载都经 cog-llm 自载器读 cogneva.json。
@@ -566,6 +569,7 @@ pub async fn run_app() -> Result<(), Box<dyn std::error::Error>> {
                             new_config.system.anthropic_default_max_tokens,
                             &new_llm_routing,
                             llm_http_client.clone(),
+                            llm_request_timeout_secs,
                         ) {
                             Ok(p) => Some(p),
                             Err(e) => {
