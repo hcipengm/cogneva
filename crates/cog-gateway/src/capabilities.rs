@@ -29,9 +29,10 @@
 //!   表」，单独一栏列出，不摊到每个动作上。
 //!
 //! **使用次数只在有计数器的那一层是读数。** 内建这一层由 `cog-agent` 在派发点计
-//! （`execute_scoped_checked` 是每一次调用的唯一漏斗），所以那一栏的 0 是真的没人
-//! 点过。插件层与远端层没有计数器，那一栏印 `null` 并说清是哪一层缺——0 与 null 要
-//! 采取的动作相反：一个去查「为什么没人用」，一个去接计数器。
+//! （`execute_scoped_checked` 是每一次调用的唯一漏斗）；插件层有随注册表装配的
+//! `PluginCallCounts`；远端 MCP 层由网关的 `/protocol/mcp/tools/call` 路由计。
+//! 这三层那一栏的 0 都是真的没人点过。对话层没有计数器，那一栏印 `null` 并说清是
+//! 哪一层缺——0 与 null 要采取的动作相反：一个去查「为什么没人用」，一个去接计数器。
 //!
 //! **有名字不等于能调。** 三要件里的「有调用点」这一条今天三层各不相同，所以每一项
 //! 都带 `reach`：内建名字来自 `ToolRegistry` 自己的登记（`register` 与 `execute` 是
@@ -294,10 +295,9 @@ impl Inventory {
     /// 器」在读数面上必须分得开，所以这里不给 0。有计数器的一层报 `Some(0)` 是量到
     /// 的零（「量过，没人点」），它照常参与求和。
     ///
-    /// 里层那串来源是缺计数器的层：少算了几层要让读者看得见，否则「插件 7 项」会被
-    /// 读成「这 7 项没人点」。今天缺的是插件、MCP 与对话层——插件声明的动作本来
-    /// 就没人能调，MCP 的调用走网关自己的路由，对话层那几只装在每一轮私有的表上，
-    /// 三条理由都写在 `Entry` 的 `calls` 那一栏上。
+    /// 里层那串来源是缺计数器的层：少算了几层要让读者看得见，否则「对话 7 项」会被
+    /// 读成「这 7 项没人点」。今天缺的是对话层——那几只装在每一轮私有的表上，
+    /// 理由写在 `Entry` 的 `calls` 那一栏上。
     ///
     /// 求和而不是按层印：工作台那一行问的是「有没有人在点这些动作」，一层一条会把
     /// 一格的明细撑成一张表，而那几层在这个问题上不是分开的答案。
@@ -338,6 +338,14 @@ impl Inventory {
 /// 第二种会被当成第一种，而第一种会被当成「没人用」。
 fn calls_of_this_layer(
     counts: Option<&crate::mcp_calls::McpCallCounts>,
+    tool: &str,
+) -> Option<u64> {
+    counts.and_then(|counts| counts.count(tool))
+}
+
+/// 插件层的同一问：有计数器就报它的数（没点过是 0），没有就 `None`。
+fn calls_of_plugin_layer(
+    counts: Option<&crate::plugin_calls::PluginCallCounts>,
     tool: &str,
 ) -> Option<u64> {
     counts.and_then(|counts| counts.count(tool))
@@ -385,6 +393,7 @@ pub async fn read(state: &GatewayState) -> Inventory {
     sources.push((Source::Builtin, builtin));
 
     // ── 插件 ──
+    let plugin_calls = state.plugin_call_counts.clone();
     let plugin = match state.plugin_registry.as_ref() {
         None => SourceReading::Unwired {
             because: "这个部署没有插件注册表".into(),
@@ -416,9 +425,9 @@ pub async fn read(state: &GatewayState) -> Inventory {
                                     // 插件清单只报名字、说明与参数，不报实现：它在哪里
                                     // 跑这一面读不到，所以这一栏是 `None`，不是猜一个。
                                     runs_in: None,
-                                    // 这层没有计数器，而且今天也没有调用点：印 0 会
-                                    // 读成「量过，没人用」。
-                                    calls: None,
+                                    // 插件层有自己的计数器（与注册表一起装配）；
+                                    // 派发点接上之后这里的数会跟着动，没点过是 0。
+                                    calls: calls_of_plugin_layer(plugin_calls.as_deref(), name),
                                     allowed_roles: None,
                                 });
                                 count += 1;
@@ -842,14 +851,14 @@ mod tests {
 
     /// 「这一层没有计数器」与「有计数器、数是 0」在线上要分得开。
     ///
-    /// 内建这一层量到 0 是真的没人点过；插件与远端那一栏是 `null`，因为没有任何
-    /// 东西在数。合成一个 0 之后，读的人会去查「为什么这个工具没人用」，而实际要
-    /// 修的是「这里根本没人记」。
+    /// 内建、插件与 MCP 三层的 0 是真的量过没人点；对话层那一栏是 `null`，因为没有
+    /// 计数器。合成一个 0 之后，读的人会去查「为什么这个工具没人用」，而实际要修的
+    /// 是「这里根本没人记」。
     #[test]
     fn a_layer_without_a_counter_reports_null_rather_than_zero() {
         let uncounted = serde_json::to_value(Entry {
             name: "search".into(),
-            source: Source::Plugin,
+            source: Source::Conversation,
             reach: Reach::DeclaredOnly,
             description: None,
             boundary: None,
@@ -874,18 +883,20 @@ mod tests {
         assert_eq!(counted["calls"], 0);
     }
 
-    /// 一次派发数进来之后，那一层就从「没有计数器」变成「有计数器」。
+    /// 一次派发数进来之后，那一层的数与总和跟着变——MCP 与插件两层各有一本计数器。
     ///
     /// 这一格钉的是计数器与能力行之间那条缝：MCP 的派发点在网关自己的路由上
-    /// （`/api/v1/protocol/mcp/tools/call`），不经过内建那张登记表，所以它此前
-    /// 在这一栏上永远是 `null`——读的人分不清「这一层没接计数器」与「接了、没人点」。
-    /// 没有这条改动时，`counts.count()` 的数进不了 `call_total()` 的和。
+    /// （`/api/v1/protocol/mcp/tools/call`），插件层随注册表装配计数器；两条都不经过
+    /// 内建那张登记表，所以在此之前它们在 `calls` 那一栏上是 `null`——读的人分不清
+    /// 「这一层没接计数器」与「接了、没人点」。没有这条改动时，`counts.count()` 的数
+    /// 进不了 `call_total()` 的和。
     #[test]
     fn a_call_from_a_layer_with_a_counter_adds_one_to_the_total() {
-        let counts = crate::mcp_calls::McpCallCounts::new();
-        let row = |name: &str, calls| Entry {
+        let mcp_counts = crate::mcp_calls::McpCallCounts::new();
+        let plugin_counts = crate::plugin_calls::PluginCallCounts::new();
+        let row = |name: &str, source, calls| Entry {
             name: name.into(),
-            source: Source::Mcp,
+            source,
             reach: Reach::Callable,
             description: None,
             boundary: None,
@@ -894,9 +905,20 @@ mod tests {
             allowed_roles: None,
         };
 
-        // 派发之前：有计数器，量到 0。
+        // 派发之前：两层都有计数器，量到 0。
         let before = Inventory {
-            entries: vec![row("search", calls_of_this_layer(Some(&counts), "search"))],
+            entries: vec![
+                row(
+                    "search",
+                    Source::Mcp,
+                    calls_of_this_layer(Some(&mcp_counts), "search"),
+                ),
+                row(
+                    "helper",
+                    Source::Plugin,
+                    calls_of_plugin_layer(Some(&plugin_counts), "helper"),
+                ),
+            ],
             ..Default::default()
         };
         assert_eq!(
@@ -905,24 +927,33 @@ mod tests {
             "接了计数器的层在没人点时是量到的 0，不是缺口"
         );
 
-        // 派发一次：那一行变 1，和也跟着变。
-        counts.record("search");
+        // 各派发一次：两行各变 1，总和是 2。
+        mcp_counts.record("search");
+        plugin_counts.record("helper");
         let after = Inventory {
-            entries: vec![row("search", calls_of_this_layer(Some(&counts), "search"))],
+            entries: vec![
+                row(
+                    "search",
+                    Source::Mcp,
+                    calls_of_this_layer(Some(&mcp_counts), "search"),
+                ),
+                row(
+                    "helper",
+                    Source::Plugin,
+                    calls_of_plugin_layer(Some(&plugin_counts), "helper"),
+                ),
+            ],
             ..Default::default()
         };
         assert_eq!(
             after.call_total(),
-            Some((1, Vec::new())),
-            "一次派发要进到那一行的数、再进到总和"
+            Some((2, Vec::new())),
+            "两层各自的派发都要进到那一行的数、再进到总和"
         );
 
         // 没有计数器时仍是 None：这两件事在线上一眼要分得开。
-        assert_eq!(
-            calls_of_this_layer(None, "search"),
-            None,
-            "这一层根本没有计数器"
-        );
+        assert_eq!(calls_of_this_layer(None, "search"), None);
+        assert_eq!(calls_of_plugin_layer(None, "helper"), None);
     }
 
     /// 次数之和按行加，缺计数器的层要点名；一层都没有计数器时不算出 0。
@@ -946,15 +977,15 @@ mod tests {
             ..Default::default()
         };
 
-        // 内建两层各有计数，插件那一层没有：和是两个内建的和，缺口点名插件。
+        // 内建两层各有计数，对话层没有：和是两个内建的和，缺口点名对话层。
         let mixed = inventory(vec![
             row("read_file", Source::Builtin, Some(3)),
             row("write_file", Source::Builtin, Some(0)),
-            row("helper", Source::Plugin, None),
+            row("helper", Source::Conversation, None),
         ]);
         assert_eq!(
             mixed.call_total(),
-            Some((3, vec![Source::Plugin])),
+            Some((3, vec![Source::Conversation])),
             "有计数器的层（含量到 0 的）参与求和，没有计数器的层被点名"
         );
 
@@ -964,7 +995,7 @@ mod tests {
 
         // 一项都没有：尚未量到。把它读成 0 次会让人以为是「查过了，没人用」。
         assert_eq!(inventory(Vec::new()).call_total(), None);
-        let uncounted = inventory(vec![row("helper", Source::Plugin, None)]);
+        let uncounted = inventory(vec![row("helper", Source::Conversation, None)]);
         assert_eq!(
             uncounted.call_total(),
             None,

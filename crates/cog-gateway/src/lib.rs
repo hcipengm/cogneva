@@ -76,6 +76,7 @@ pub mod output;
 pub mod output_reading;
 pub mod pace_reservations;
 pub mod plugin;
+pub mod plugin_calls;
 pub mod pricing;
 pub mod pricing_watch;
 pub mod process_reports;
@@ -351,6 +352,9 @@ pub struct GatewayState {
     /// 能力格那一栏就答 `null`（没有计数器），而不是 `0`（量过、没人用）。
     /// 口径是进程内、累计——与内建注册表的 `calls()` 同一条。
     pub mcp_call_counts: Option<Arc<crate::mcp_calls::McpCallCounts>>,
+    /// 插件这一层的调用计数。与 `plugin_registry` 一起装配；口径与 MCP 和
+    /// 内建注册表相同：进程内、累计、按工具名。缺它时能力行仍答 `null`。
+    pub plugin_call_counts: Option<Arc<crate::plugin_calls::PluginCallCounts>>,
     /// Object storage backend for file uploads/downloads.
     pub object_backend: Option<Arc<dyn cog_core::ObjectBackend>>,
     /// Notification store (per-process in-memory by default; replace with persistent store when needed).
