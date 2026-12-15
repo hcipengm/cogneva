@@ -71,7 +71,7 @@ rendered_tree_is_renderable() {
 # 所以渲染时把**自己写出的文件清单**记进 `.manifest`，完整性按那份清单逐条判。
 # 清单与产物同生同灭：少一份文件就整棵重渲，而不是把「剩下的还非空」当完整。
 rendered_tree_is_complete() {
-    local root="$1" dir="$2" p name line
+    local root="$1" dir="$2" line
     [ -f "$dir/.manifest" ] || return 1
     while IFS= read -r line; do
         [ -n "$line" ] || continue
