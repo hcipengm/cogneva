@@ -22,7 +22,7 @@ spec:
       - cogneva
   selector:
     matchLabels:
-      app.kubernetes.io/name: qdrant
+      app.kubernetes.io/name: qdrant-cluster
   endpoints:
     - port: http
       path: /metrics

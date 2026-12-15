@@ -146,13 +146,10 @@ fn the_host_directories_are_the_ones_the_chart_declares() {
     let mut mirror_declared = false;
     for path in files {
         let text = read(&path);
-        if text.contains(&format!(
-            "COGNEVA_BUILD_GATE_LOCK_DIR: \"{}\"",
-            cog_core::paths::BUILD_GATE_LOCK_DIR
-        )) || text.contains(&format!(
-            "- name: COGNEVA_BUILD_GATE_LOCK_DIR\n              value: \"{}\"",
-            cog_core::paths::BUILD_GATE_LOCK_DIR
-        )) {
+        if text.lines().any(|line| {
+            line.contains("COGNEVA_BUILD_GATE_LOCK_DIR")
+                && line.contains(cog_core::paths::BUILD_GATE_LOCK_DIR)
+        }) {
             lock_declared = true;
         }
         if text.contains(cog_core::paths::GIT_MIRROR_ROOT) {

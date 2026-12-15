@@ -393,6 +393,9 @@ def set_version_in_block(lines, start, want):
 
 for yml in sorted(static_dir.glob("*.yaml")):
     original = yml.read_text()
+    # 镜像文件已经在上一步逐字节抄成渲染产物；这里再动标签只会把它改回不一致。
+    if CLAIM in original:
+        continue
     lines = original.splitlines(keepends=True)
     # 文档边界按 `---` 切，再逐段解析：整份一起解析会让「第几段」与「第几个对象」对不上，
     # 而这段代码要在**具体那一段**的文本里动手。
