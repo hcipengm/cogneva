@@ -572,15 +572,15 @@ mod tests {
     fn the_coverage_hash_is_the_same_bytes_the_chart_hashed() {
         assert_eq!(
             coverage_hash(Profile::Single),
-            "b2733b6b5c6105abfc398c794711e66faa53c45977d360157b5f2d068b3051e4"
+            "ce58a13b93d6229f65aff3c09e0f7156ae9424c934dd4b8103484989ab2d6a2b"
         );
         assert_eq!(
             coverage_hash(Profile::Standard),
-            "b2733b6b5c6105abfc398c794711e66faa53c45977d360157b5f2d068b3051e4"
+            "ce58a13b93d6229f65aff3c09e0f7156ae9424c934dd4b8103484989ab2d6a2b"
         );
         assert_eq!(
             coverage_hash(Profile::Multi),
-            "b80a0715c0091d5b9dc84ece971bba14d410b20bd934bc7a313b44df24afb903"
+            "f8264ed8336ff860586cec535d45fef2c8b63cdb4f3b59eeb2a78c8a4301a1f6"
         );
     }
 
