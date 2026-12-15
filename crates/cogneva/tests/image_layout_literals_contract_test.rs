@@ -16,7 +16,7 @@
 
 use crate::common;
 
-use common::routes::repo_root;
+use common::routes::{read, rendered_root, repo_root, walk};
 
 use common::rust_production::{production_sources, production_text, relative_name};
 
@@ -108,18 +108,19 @@ fn only_the_declaration_names_the_roots() {
     );
 }
 
-/// The mounted roots are the chart's to place. A constant naming a directory the
-/// chart never mounts reads an empty directory -- which says "no data yet", not
-/// "nothing is mounted here".
+/// The mounted roots are the delivery's to place. A constant naming a directory
+/// no rendered workload mounts reads an empty directory -- which says "no data
+/// yet", not "nothing is mounted here".
 #[test]
 fn the_mounted_roots_are_mounted_by_the_chart() {
-    let templates = repo_root().join("deploy/helm/cogneva/templates");
+    let mut files = Vec::new();
+    walk(&rendered_root(), &["yaml", "yml"], &mut files);
+    files.sort();
+    assert!(!files.is_empty(), "rendered delivery has no manifests");
     let mut text = String::new();
-    for entry in std::fs::read_dir(&templates).expect("chart templates/ 不在仓库里") {
-        let path = entry.expect("读 templates/ 失败").path();
-        if path.extension().and_then(|e| e.to_str()) == Some("yaml") {
-            text.push_str(&std::fs::read_to_string(&path).unwrap_or_default());
-        }
+    for path in files {
+        text.push_str(&read(&path));
+        text.push('\n');
     }
     for root in [
         cog_core::paths::DATA_DIR,
@@ -128,36 +129,44 @@ fn the_mounted_roots_are_mounted_by_the_chart() {
     ] {
         assert!(
             text.contains(&format!("mountPath: {root}")),
-            "chart 里没有任何工作负载把 {root} 挂进来：这个常量指着一个装着空气的目录"
+            "rendered delivery has no workload mounting {root}: the constant points at an empty directory"
         );
     }
 }
 
-/// The two host directories are declared by the chart's values, not by a
-/// `mountPath`: the build-gate lock is a hostPath the same loop reads, and the
-/// mirror root is the gateway's own working directory. Each is checked against
-/// the place the chart actually puts it -- a lock dir changed in values must
-/// change here too, or the loop takes a lock nobody else takes.
+/// The two host directories are declared by the rendered delivery, not by a
+/// `mountPath` alone: the build-gate lock is a hostPath the same loop reads, and
+/// the mirror root is the gateway's own working directory.
 #[test]
 fn the_host_directories_are_the_ones_the_chart_declares() {
-    let values_path = repo_root().join("deploy/helm/cogneva/values.yaml");
-    let values = std::fs::read_to_string(&values_path)
-        .unwrap_or_else(|e| panic!("{}: {e}", values_path.display()));
-    assert!(
-        values.contains(&format!(
-            "lockDir: {}",
+    let mut files = Vec::new();
+    walk(&rendered_root(), &["yaml", "yml"], &mut files);
+    files.sort();
+    let mut lock_declared = false;
+    let mut mirror_declared = false;
+    for path in files {
+        let text = read(&path);
+        if text.contains(&format!(
+            "COGNEVA_BUILD_GATE_LOCK_DIR: \"{}\"",
             cog_core::paths::BUILD_GATE_LOCK_DIR
-        )),
-        "values.yaml 的 lockDir 与 cog_core::paths::BUILD_GATE_LOCK_DIR 不一致：\
-         进程锁的是另一个目录，两台构建就不会互相看见"
-    );
-    let gateway = std::fs::read_to_string(
-        repo_root().join("deploy/helm/cogneva/templates/security-gateway.yaml"),
-    )
-    .unwrap_or_default();
+        )) || text.contains(&format!(
+            "- name: COGNEVA_BUILD_GATE_LOCK_DIR\n              value: \"{}\"",
+            cog_core::paths::BUILD_GATE_LOCK_DIR
+        )) {
+            lock_declared = true;
+        }
+        if text.contains(cog_core::paths::GIT_MIRROR_ROOT) {
+            mirror_declared = true;
+        }
+    }
     assert!(
-        gateway.contains(cog_core::paths::GIT_MIRROR_ROOT),
-        "security-gateway 模板里没有 {}, 镜像根常量指向一个 chart 从不使用的目录",
+        lock_declared,
+        "rendered delivery does not declare lock dir {}: the loop locks another directory",
+        cog_core::paths::BUILD_GATE_LOCK_DIR
+    );
+    assert!(
+        mirror_declared,
+        "rendered delivery does not mention mirror root {}: the constant points at a directory nothing uses",
         cog_core::paths::GIT_MIRROR_ROOT
     );
 }
