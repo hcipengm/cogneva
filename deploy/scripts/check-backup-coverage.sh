@@ -52,6 +52,7 @@ import argparse
 import glob
 import json
 import os
+import re
 import sys
 
 try:
@@ -68,10 +69,6 @@ BACKUP_JOB_NAMES = {"cogneva-backup", "cogneva-backup-drill"}
 # 判词的三种合法出处。取值写错（拼歪的 carriedBy）是登记表自身的坏行，红——
 # 它读起来像一种没定义过的出处，而门只认这三种。
 VERDICT_KINDS = {"serviceExport", "declaredLossy", "discardable"}
-
-VALUES = "deploy/helm/cogneva/values.yaml"
-PROFILES = "deploy/helm/cogneva/profiles"
-
 
 def pod_spec(doc):
     kind = doc.get("kind")
@@ -138,40 +135,45 @@ def load_profile(profile_dir):
     return workloads
 
 
-def load_verdicts():
-    """values 里 backup.coverage.notCarried 的判词表。
+def renderer_verdicts(profile=None):
+    """The not-carried verdict table lives in the renderer's coverage policy.
 
-    values.yaml 缺席时按空表读：夹具树只摆判据需要的最小面，「没有登记表」与
-    「登记表是空的」在判词面上同形——两张都收不出判词，门的另一支（随包）照常判。
+    Read `COVERAGE_COMMON` (and, for the multi-site profile, the extra cache
+    claim pushed in `coverage_hash`) from `crates/cogneva/src/render/batch.rs`.
+    Fixture trees without the renderer source read an empty table.
     """
-    if not os.path.isfile(VALUES):
+    topology = "crates/cog-core/src/topology.rs"
+    batch = "crates/cogneva/src/render/batch.rs"
+    if not os.path.isfile(batch):
         return {}
-    with open(VALUES, encoding="utf-8") as f:
-        values = yaml.safe_load(f) or {}
-    coverage = (values.get("backup") or {}).get("coverage") or {}
-    table = coverage.get("notCarried") or {}
+    consts = {}
+    for path in (topology, batch):
+        if not os.path.isfile(path):
+            continue
+        for line in open(path, encoding="utf-8"):
+            m = re.match(r'\s*(?:pub\s+)?const\s+([A-Z0-9_]+)\s*:\s*&str\s*=\s*"([^"]*)"', line)
+            if m:
+                consts[m.group(1)] = m.group(2)
+    text = open(batch, encoding="utf-8").read()
+    m = re.search(r"const\s+COVERAGE_COMMON\s*:\s*&\[\(&str,\s*&str\)\]\s*=\s*&\[(.*?)\];", text, re.S)
+    if not m:
+        return {}
     out = {}
-    for claim, entry in table.items():
-        out[claim] = (entry or {}).get("carriedBy", "")
+    body = re.sub(
+        r"concat!\(([^)]*)\)",
+        lambda mm: '"' + "".join(re.findall(r'"([^"]*)"', mm.group(1))) + '"',
+        m.group(1),
+    )
+    for lit, ident, kind in re.findall(r'\(\s*(?:"([^"]+)"|([A-Z0-9_]+))\s*,\s*"([^"]+)"\s*\)', body):
+        name = lit or consts.get(ident, "")
+        if name:
+            out[name] = kind
+    if profile == "k3s-multi":
+        hm = re.search(r"fn\s+coverage_hash.*?if\s+profile\s*==\s*Profile::Multi\s*\{(.*?)\}", text, re.S)
+        if hm:
+            for name, kind in re.findall(r'entries\.push\(\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\)\)', hm.group(1)):
+                out[name] = kind
     return out
-
-
-def load_profile_verdicts(profile):
-    """该 profile 自己补登的判词。
-
-    站点缓存卷只在多站 profile 里存在，而全局 values 的覆盖登记会进
-    `cogneva.io/backup-coverage` 哈希——把多站才有的卷写进全局表，会改变
-    k3s-single 的渲染字节。判词登记因此必须能挂在 profile 上，门也得像它
-    遍历 profile 那样读这一层。profile 文件缺席时返回空表，夹具树行为不变。
-    """
-    path = os.path.join(PROFILES, f"{profile}.yaml")
-    if not os.path.isfile(path):
-        return {}
-    with open(path, encoding="utf-8") as f:
-        values = yaml.safe_load(f) or {}
-    coverage = (values.get("backup") or {}).get("coverage") or {}
-    table = coverage.get("notCarried") or {}
-    return {claim: (entry or {}).get("carriedBy", "") for claim, entry in table.items()}
 
 
 def main():
@@ -180,7 +182,7 @@ def main():
     parser.add_argument("--profile", help="只查一个 profile")
     args = parser.parse_args()
 
-    base_verdicts = load_verdicts()
+    base_verdicts = renderer_verdicts()
     all_verdicts = dict(base_verdicts)
     bad_verdicts = {
         f"{claim}={kind!r}"
@@ -208,7 +210,7 @@ def main():
     for profile_dir in profiles:
         profile = os.path.basename(profile_dir)
         verdicts = dict(base_verdicts)
-        verdicts.update(load_profile_verdicts(profile))
+        verdicts.update(renderer_verdicts(profile))
         all_verdicts.update(verdicts)
         bad_verdicts.update(
             f"{claim}={kind!r}"

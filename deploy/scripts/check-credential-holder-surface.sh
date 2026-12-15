@@ -9,7 +9,7 @@
 # （非 optional 的 secretKeyRef 缺键即起不来），或者更安静——读者拿到空值继续跑。
 #
 # 判据面「能推导的就不手写」：
-#   1. 写者声明的键集合从 chart 的两份 Secret 模板解析（`stringData` 的键），不手抄；
+#   1. 写者声明的键集合从两份 Secret 键表资产解析（`stringData` 的键），不手抄；
 #      解析出空集合直接判判据失效——空集合会让"每个声明键都有登记"这条恒真。
 #   2. 持有者从渲染产物反查，三条路径：
 #        env     键级注入（哪个工作负载读哪个键）；
@@ -45,7 +45,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 [ "${1:-}" = "" ] || ROOT="$1"
 cd "$ROOT"
 
-# 渲染产物不进仓：读之前让 chart 现场生成（输入没变就是一次摘要比较）。
+# 渲染产物不进仓：读之前让渲染器现场生成（输入没变就是一次摘要比较）。
 # 夹具树只摆自己判的那几个文件、没有生成器，缺它时按「这里没有产物要生成」跳过。
 if [ -f "${ROOT}/deploy/scripts/lib/rendered-cache.sh" ]; then
     # shellcheck source=lib/rendered-cache.sh
@@ -59,8 +59,8 @@ import glob, os, re, sys, yaml
 
 RENDERED = "deploy/rendered"
 TEMPLATES = {
-    "cogneva-secrets": "deploy/helm/cogneva/templates/secret.yaml",
-    "cogneva-secrets-oob": "deploy/helm/cogneva/templates/secret-oob.yaml",
+    "cogneva-secrets": "deploy/assets/secret-keys-internal.yaml",
+    "cogneva-secrets-oob": "deploy/assets/secret-keys-oob.yaml",
 }
 OBJS = tuple(TEMPLATES)
 PATHS = ("env", "volume", "role", "api", "none")

@@ -43,10 +43,13 @@ const GIB: u64 = 1 << 30;
 const MIB: u64 = 1 << 20;
 
 /// Pod termination grace period, the one enforced shutdown bound.
+// cap: fixed — the kubelet termination grace convention the delivery declares; budget and margin are derived from it.
 pub const SHUTDOWN_GRACE_SECONDS: u64 = 45;
 /// Teardown margin held back from the grace period before the drain budget.
+// cap: fixed — the named teardown margin convention held back before the drain budget.
 pub const SHUTDOWN_TEARDOWN_MARGIN_MS: u64 = 15_000;
 /// Drain budget passed to the process: the grace period minus the teardown margin.
+// cap: fixed — derived from SHUTDOWN_GRACE_SECONDS and SHUTDOWN_TEARDOWN_MARGIN_MS, not a dial.
 pub const SHUTDOWN_BUDGET_MS: u64 = SHUTDOWN_GRACE_SECONDS * 1000 - SHUTDOWN_TEARDOWN_MARGIN_MS;
 
 /// The cluster's civil timezone, written into every container and the database.

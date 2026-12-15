@@ -6,6 +6,7 @@ kind: DaemonSet
 metadata:
   labels:
     app.kubernetes.io/component: process-census
+    app.kubernetes.io/version: "0.5.10"
     app.kubernetes.io/name: cogneva
   name: cogneva-process-census
   namespace: cogneva
@@ -19,6 +20,7 @@ spec:
       labels:
         app.kubernetes.io/component: process-census
         app.kubernetes.io/name: cogneva
+        app.kubernetes.io/version: "0.5.10"
         cogneva.io/logs: self
         cogneva.io/readings-delivery: push
     spec:

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use cog_core::env::NODE_NAME;
 use cog_core::paths::APP_DIR;
-use cog_core::topology::CLUSTER_DOMAIN;
+use cog_core::topology::{CLUSTER_DOMAIN, K8S_VERSION_LABEL};
 use cog_observability::claim_store as claim_env;
 use cog_observability::host_ledger as host_ledger_env;
 use cog_observability::image_store as image_env;
@@ -241,6 +241,7 @@ fn process_census(inputs: &Inputs) -> Value {
     let component = "process-census";
     let mut labels = pod_labels(component);
     labels["cogneva.io/readings-delivery"] = json!("push");
+    labels[K8S_VERSION_LABEL] = json!(env!("CARGO_PKG_VERSION"));
     json!({
         "apiVersion": "apps/v1",
         "kind": "DaemonSet",

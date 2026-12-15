@@ -531,4 +531,21 @@ mod tests {
             "endpoints"
         );
     }
+    #[test]
+    fn changing_a_config_input_moves_every_checksum() {
+        let base = inputs(Profile::Single);
+        let before = config_checksum(&base).unwrap();
+        assert_eq!(before.len(), 64);
+        assert!(before
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        let mut changed = base.clone();
+        changed.config.cogneva_json = changed
+            .config
+            .cogneva_json
+            .replace("\"log_level\":\"info\"", "\"log_level\":\"debug\"");
+        assert_ne!(changed.config.cogneva_json, base.config.cogneva_json);
+        let after = config_checksum(&changed).unwrap();
+        assert_ne!(before, after, "config input change must move the checksum");
+    }
 }

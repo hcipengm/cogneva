@@ -247,7 +247,10 @@ const COVERAGE_COMMON: &[(&str, &str)] = &[
     ("data-postgres", "serviceExport"),
     ("data-patroni", "serviceExport"),
     ("data-redis", "discardable"),
-    ("sandbox-data-cogneva-sandbox-executor", "discardable"),
+    (
+        concat!("sandbox-data-", "cogneva", "-sandbox-executor"),
+        "discardable",
+    ),
     ("seaweedfs-pvc", "declaredLossy"),
 ];
 
@@ -336,7 +339,7 @@ fn backup_job(inputs: &Inputs) -> Value {
                                     secret_env(INSTANCE_FINGERPRINT, "instance-fingerprint", true),
                                     {"name": cog_core::env::NAMESPACE, "valueFrom": {"fieldRef": {"fieldPath": "metadata.namespace"}}},
                                     value_env(IMAGE_REF, &inputs.image),
-                                    value_env(cog_core::env::BACKUP_EXTRA_DATA_ROOTS, &evolution_data_dir),
+                                    value_env(cog_core::env::BACKUP_EXTRA_DATA_ROOTS, &format!("evolution={evolution_data_dir}")),
                                     value_env(cog_core::env::BACKUP_GIT_REMOTE_DIR, "/git-remote"),
                                     value_env(cog_core::env::BACKUP_OFFSITE_DIR, "/offsite"),
                                     value_env(cog_core::env::BACKUP_ETCD_SNAPSHOT_DIR, "/etcd-snapshots"),
