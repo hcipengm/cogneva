@@ -157,6 +157,7 @@ async fn skip_fact(pool: &PgPool, stage: &str, reason: &str, at: DateTime<Utc>) 
         cog_core::contract::event_spend::LlmSkipFact {
             stage: stage.to_string(),
             reason: reason.to_string(),
+            task_id: None,
             at_millis: at.timestamp_millis(),
         },
     ));
@@ -210,19 +211,38 @@ async fn a_saving_written_through_the_sink_is_read_back_by_stage_and_reason() {
     // the stage away, or the reason away, shows up as a different number rather
     // than as an empty answer.
     let sink: &dyn LlmSkipSink = &store;
-    for (stage, reason) in [
+    for (i, (stage, reason)) in [
         ("planner", "disabled"),
         ("planner", "disabled"),
         ("planner", "self_evolution"),
         ("moderator", "self_evolution"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         sink.record_skip(&LlmSkipRecord {
             stage: stage.to_string(),
             reason,
+            task_id: (i < 2).then(|| "task-that-skipped".to_string()),
         })
         .await
         .expect("recording a saving");
     }
+    let with_task: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM cog_llm_skip WHERE task_id = 'task-that-skipped'")
+            .fetch_one(&probe.pool)
+            .await
+            .expect("counting the task-bound savings");
+    let without_task: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM cog_llm_skip WHERE task_id IS NULL")
+            .fetch_one(&probe.pool)
+            .await
+            .expect("counting the task-less savings");
+    assert_eq!(
+        (with_task, without_task),
+        (2, 2),
+        "the saved calls must keep the task they belong to apart from a skip that names no task"
+    );
 
     let rows = store
         .skips_between(

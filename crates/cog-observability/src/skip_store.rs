@@ -51,12 +51,14 @@ pub struct StageSkip {
 /// This store's schema, and the one a restore replays.
 pub const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS cog_llm_skip (
-                id     UUID PRIMARY KEY,
-                ts     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                stage  TEXT NOT NULL,
-                reason TEXT NOT NULL
+                id      UUID PRIMARY KEY,
+                ts      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                stage   TEXT NOT NULL,
+                reason  TEXT NOT NULL,
+                task_id TEXT
             )
 ;
+ALTER TABLE cog_llm_skip ADD COLUMN IF NOT EXISTS task_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_cog_llm_skip_ts ON cog_llm_skip (ts);
 "#;
 
@@ -100,11 +102,12 @@ impl LlmSkipStore {
     pub async fn record(&self, record: &cog_core::LlmSkipRecord) -> anyhow::Result<()> {
         let now = chrono::Utc::now();
         sqlx::query(&format!(
-            "INSERT INTO {SKIP_TABLE} (id, stage, reason) VALUES ($1, $2, $3)"
+            "INSERT INTO {SKIP_TABLE} (id, stage, reason, task_id) VALUES ($1, $2, $3, $4)"
         ))
         .bind(uuid::Uuid::new_v4())
         .bind(&record.stage)
         .bind(record.reason)
+        .bind(record.task_id.as_deref())
         .execute(&self.pool)
         .await?;
         // 同一次「省下」也落一条事实：这段为什么没花钱，三面（花销/结局/拒绝）
@@ -114,6 +117,7 @@ impl LlmSkipStore {
                 cog_core::contract::event_spend::LlmSkipFact {
                     stage: record.stage.clone(),
                     reason: record.reason.to_string(),
+                    task_id: record.task_id.clone(),
                     at_millis: now.timestamp_millis(),
                 },
             ));

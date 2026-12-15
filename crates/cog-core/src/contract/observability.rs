@@ -828,6 +828,11 @@ pub struct LlmSkipRecord {
     /// could open a cell no reader was ever told about while looking exactly
     /// like a reason that stopped happening.
     pub reason: &'static str,
+    /// The task whose call was saved; `None` when the skip is not tied to a
+    /// task (for example a gate decided before any task was created). Keeping
+    /// the task nullable is the same choice the usage ledger makes: an unnamed
+    /// skip is a state of its own, not a placeholder gathered into a task.
+    pub task_id: Option<String>,
 }
 
 /// Writing face of the saved-call ledger.

@@ -552,7 +552,7 @@ impl EventPayload {
             EventPayload::LlmSkip(fact) => Parts {
                 step: "skipped".into(),
                 agent_id: fact.stage.clone(),
-                task_id: None,
+                task_id: fact.task_id.clone(),
                 idempotency_key: format!("{}:skip:{}:{}", fact.stage, fact.at_millis, fact.reason),
                 workspace: None,
                 attributes: serde_json::to_value(fact)
@@ -1177,6 +1177,7 @@ mod tests {
             EventPayload::LlmSkip(crate::contract::event_spend::LlmSkipFact {
                 stage: "planner".into(),
                 reason: "no new work".into(),
+                task_id: None,
                 at_millis: 1,
             }),
             EventPayload::SpendVerdict(crate::contract::event_spend::SpendVerdictFact {

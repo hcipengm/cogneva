@@ -419,6 +419,7 @@ impl EvaluatorActor {
             crate::actors::note_self_review_settled_without_a_call(
                 cog_core::roles::EVALUATOR,
                 crate::observable::SELF_REVIEW_DECIDED_BY_SELF_EVOLUTION,
+                Some(task.id.as_str()),
             )
             .await;
             let _ = output_str;

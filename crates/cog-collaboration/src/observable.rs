@@ -885,6 +885,7 @@ impl CollaborationObservable {
         &self,
         stage: &str,
         reason: &'static str,
+        task_id: Option<&str>,
     ) {
         let verdict = if reason == SELF_REVIEW_DECIDED_BY_UPSTREAM_UNAVAILABLE {
             SELF_REVIEW_VERDICT_NOT_JUDGED
@@ -922,6 +923,7 @@ impl CollaborationObservable {
         let record = cog_core::LlmSkipRecord {
             stage: stage.to_string(),
             reason,
+            task_id: task_id.map(str::to_string),
         };
         if let Err(e) = sink.record_skip(&record).await {
             tracing::warn!(stage, reason, error = %e, "saved-call write failed");
@@ -1739,11 +1741,13 @@ mod tests {
         obs.record_self_review_settled_without_a_call(
             "planner",
             SELF_REVIEW_DECIDED_BY_PROGRAM_JUDGED,
+            None,
         )
         .await;
         obs.record_self_review_settled_without_a_call(
             "generator",
             SELF_REVIEW_DECIDED_BY_UPSTREAM_UNAVAILABLE,
+            None,
         )
         .await;
 

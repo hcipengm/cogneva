@@ -6,6 +6,11 @@ use serde::{Deserialize, Serialize};
 pub struct LlmSkipFact {
     pub stage: String,
     pub reason: String,
+    /// The task whose call was saved, if this skip belongs to one. Carried in
+    /// the event envelope's `task_id` column (see `event_fact::Parts`), so it
+    /// does not repeat in the payload attributes.
+    #[serde(skip)]
+    pub task_id: Option<String>,
     #[serde(skip)]
     pub at_millis: i64,
 }
