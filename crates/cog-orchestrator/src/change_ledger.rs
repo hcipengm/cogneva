@@ -1037,7 +1037,9 @@ async fn declare_unclaimed_commits(
     }
 }
 
-fn landing_trailers(log: &str) -> HashMap<String, String> {
+/// The change ids each landing commit in `log` names, with the newest commit
+/// winning when a change was landed more than once.
+pub fn landing_trailers(log: &str) -> HashMap<String, String> {
     let mut landed = HashMap::new();
     for record in log.split('\u{1e}') {
         let mut fields = record.splitn(2, '\u{1f}');
