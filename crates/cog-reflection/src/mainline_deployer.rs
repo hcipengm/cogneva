@@ -8923,13 +8923,21 @@ impl MainlineDeployer {
                     );
                     return Ok(());
                 }
-                // 判定者不在（被清理）而镜像又没到位：维持原判据，等下一轮。
+                // 判定者不在（被清理）而镜像又没到位：这份 in_flight 已经没有
+                // 人能给出判词了。留着它会让每次 poll 都在这里早退，永远到不了
+                // 新主线——2026-12-16 实测：暂停期间旧 Job 被清掉，state 里还挂着
+                // Dispatched 的旧 rev，恢复后轮询每拍都读到 NotFound 后 return，
+                // 集群停在三个旧镜像上十几分钟不动。清掉这条失效的在飞记录，让
+                // 下一拍照常追当前最新的双绿主线；这里不把旧 rev 写成 failed_rev，
+                // 因为它从未被判过，把「没判」记成「失败」会误触版本类重试语义。
                 Some(JobStatus::NotFound) => {
                     warn!(
                         rev = %rev12(&inflight.rev),
                         job = %job,
-                        "the dispatched rollout job is gone and the deployments are not on its revision; nothing to judge"
+                        "the dispatched rollout job is gone and the deployments are not on its revision; dropping the stale in-flight record so the next poll can advance"
                     );
+                    state.in_flight = None;
+                    self.save_state(&state)?;
                     return Ok(());
                 }
                 Some(JobStatus::Complete) => {
@@ -25539,6 +25547,71 @@ exit 0
             state.last_good_unix > 0 && state.last_good_unix <= now,
             "收敛时要写下落地时刻，记到的是 {}",
             state.last_good_unix
+        );
+    }
+
+    /// 已派出的判定 Job 被清理而部署不在它的 rev 上时，旧的 in_flight 不再
+    /// 能被任何人判出结果；它不能把之后每一拍都卡在 NotFound 的早退上，否则
+    /// 恢复 deployer 后集群会永远停在旧混合镜像。清掉这条失效记录并把状态落盘，
+    /// 同时不把这份未判的 rev 记成 failed_*（未判不是版本结论）。
+    #[tokio::test]
+    async fn a_dispatched_job_that_disappeared_is_dropped_without_becoming_a_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (bare, _work, _rev_a, rev_b) = setup_repos(root).await;
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let buildah = fake_buildah(&bin_dir, "");
+        let log = bin_dir.join("kubectl.log");
+        let script = format!(
+            r#"#!/bin/sh
+printf '%s\n' "$*" >> '{log}'
+case "$*" in
+  *"get deployment"*|*"get statefulset"*) echo "localhost:30500/cogneva:main-old" ;;
+  *"get job"*) echo "not found" >&2; exit 1 ;;
+  *) echo ok ;;
+esac
+exit 0
+"#,
+            log = log.display()
+        );
+        write_fake_bin(&bin_dir, "fake-kubectl", &script);
+        let kubectl = bin_dir.join("fake-kubectl").to_string_lossy().to_string();
+        let cfg = test_config(root, &bare, &buildah, &kubectl);
+        let deployer = MainlineDeployer::new(cfg, test_workspaces(root, &bare));
+        let state_dir = root.join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let state = MainlineState {
+            in_flight: Some(InFlight {
+                rev: rev_b.clone(),
+                phase: Phase::Dispatched,
+            }),
+            failed_rev: Some("oldfailedrev0000".into()),
+            failed_class: FailureClass::Version,
+            failed_signatures: vec![Some("version:known".to_string())],
+            failed_repeated: true,
+            ..Default::default()
+        };
+        std::fs::write(
+            state_dir.join("state.json"),
+            serde_json::to_string(&state).unwrap(),
+        )
+        .unwrap();
+
+        deployer.poll_once().await.unwrap();
+
+        let state: MainlineState =
+            serde_json::from_str(&std::fs::read_to_string(state_dir.join("state.json")).unwrap())
+                .unwrap();
+        assert!(
+            state.in_flight.is_none(),
+            "a dispatched job that vanished must not leave a permanent in-flight record"
+        );
+        assert_eq!(state.failed_rev.as_deref(), Some("oldfailedrev0000"));
+        assert!(state.failed_repeated);
+        assert_eq!(
+            state.failed_signatures,
+            vec![Some("version:known".to_string())]
         );
     }
 
