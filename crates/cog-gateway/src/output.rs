@@ -69,6 +69,48 @@ pub struct Builds {
     pub note: Option<String>,
 }
 
+/// Outcome totals read from the shared metrics store, across processes and
+/// restarts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CrossProcessBuilds {
+    pub built: usize,
+    pub total: usize,
+}
+
+/// Read the shared build-outcome counter when a metrics backend is wired.
+///
+/// `None` means this deployment has no shared metrics store; `Some(Err(_))`
+/// means the store could not be read and must stay unread rather than be
+/// folded into a zero.
+pub async fn read_shared_builds(
+    state: &GatewayState,
+) -> Option<Result<CrossProcessBuilds, String>> {
+    let backend = state.metrics_backend.as_ref()?;
+    let result = backend
+        .query_counter_totals(cog_core::metric_names::EVOLUTION_BUILD_OUTCOMES_TOTAL.as_str())
+        .await
+        .map(|samples| {
+            let mut built = 0u64;
+            let mut total = 0u64;
+            for sample in samples {
+                if !sample.value.is_finite() || sample.value < 0.0 {
+                    continue;
+                }
+                let count = sample.value as u64;
+                total = total.saturating_add(count);
+                if sample.labels.get("outcome").map(String::as_str) == Some("built") {
+                    built = built.saturating_add(count);
+                }
+            }
+            CrossProcessBuilds {
+                built: built as usize,
+                total: total as usize,
+            }
+        })
+        .map_err(|e| e.to_string());
+    Some(result)
+}
+
 /// 这一窗口里带着提交落地的变更。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Commits {
@@ -145,6 +187,9 @@ pub struct Inputs<'a> {
     pub tasks: Option<&'a [cog_core::Task]>,
     /// 构建跑次。外层 `None` 是没有演进管理面。
     pub builds: Option<&'a Result<cog_core::BuildRunsView, String>>,
+    /// Shared build outcome totals from the metrics store. `None` falls back to
+    /// the process-local window above.
+    pub shared_builds: Option<&'a Result<CrossProcessBuilds, String>>,
     /// 变更漏斗的日账。外层 `None` 是没有变更账。
     pub funnel: Option<
         &'a Result<Vec<cog_core::contract::change_ledger::ChangeFunnelDay>, cog_core::SFError>,
@@ -162,6 +207,7 @@ impl Default for Outputs {
             window_hours: crate::observability::spend_window_hours(),
             tasks: None,
             builds: None,
+            shared_builds: None,
             funnel: None,
         })
     }
@@ -281,24 +327,32 @@ pub fn build(inputs: Inputs<'_>) -> Outputs {
         }
     };
 
-    let builds = match inputs.builds {
-        None => Reading::unwired("这个部署没有演进管理面"),
-        Some(Err(e)) => Reading::unread(format!("读构建跑次失败：{e}")),
-        Some(Ok(view)) if !view.attached => {
-            Reading::unwired("这个进程没挂构建读数，空名单不是「没构建过」")
-        }
-        Some(Ok(view)) => {
-            let built = view.runs.iter().filter(|r| r.outcome == "built").count();
-            Reading::measured(Builds {
-                built,
-                total: view.runs.len(),
-                // 这一层读的是**本进程**挂着的那份构建读数。构建在另一个进程里跑
-                // （同一个镜像的另一份进程、或沙盒执行器）时，这里读到的是一个空
-                // 窗口——0 不是「没构建过」，是「没在这一份读数里」。把这句与数一起
-                // 印，读者才知道 0 该去找谁。
-                note: Some("本进程的构建读数窗口，重启清零；别的进程里的构建不在这里".into()),
-            })
-        }
+    let builds = match inputs.shared_builds {
+        Some(Err(e)) => Reading::unread(format!("读跨进程构建结局失败：{e}")),
+        Some(Ok(shared)) => Reading::measured(Builds {
+            built: shared.built,
+            total: shared.total,
+            note: Some("跨进程构建结局计数（指标后端持久，重启不清零，含别的进程）".into()),
+        }),
+        None => match inputs.builds {
+            None => Reading::unwired("这个部署没有演进管理面"),
+            Some(Err(e)) => Reading::unread(format!("读构建跑次失败：{e}")),
+            Some(Ok(view)) if !view.attached => {
+                Reading::unwired("这个进程没挂构建读数，空名单不是「没构建过」")
+            }
+            Some(Ok(view)) => {
+                let built = view.runs.iter().filter(|r| r.outcome == "built").count();
+                Reading::measured(Builds {
+                    built,
+                    total: view.runs.len(),
+                    // 这一层读的是**本进程**挂着的那份构建读数。构建在另一个进程里跑
+                    // （同一个镜像的另一份进程、或沙盒执行器）时，这里读到的是一个空
+                    // 窗口——0 不是「没构建过」，是「没在这一份读数里」。把这句与数一起
+                    // 印，读者才知道 0 该去找谁。
+                    note: Some("本进程的构建读数窗口，重启清零；别的进程里的构建不在这里".into()),
+                })
+            }
+        },
     };
 
     // 带提交落地的变更。`NotImplemented` 与别的读失败要分开：前者是这一栏根本没接通
@@ -378,11 +432,13 @@ pub async fn read(state: &GatewayState) -> Outputs {
         None => None,
         Some(ledger) => Some(ledger.funnel(funnel_days(window_hours)).await),
     };
+    let shared_builds = read_shared_builds(state).await;
     build(Inputs {
         now,
         window_hours,
         tasks: tasks.as_deref(),
         builds: builds.as_ref(),
+        shared_builds: shared_builds.as_ref(),
         funnel: funnel.as_ref(),
     })
 }
@@ -409,6 +465,7 @@ mod tests {
             window_hours: 24,
             tasks,
             builds: None,
+            shared_builds: None,
             funnel: None,
         })
     }
@@ -468,6 +525,7 @@ mod tests {
             window_hours: 24,
             tasks: None,
             builds: None,
+            shared_builds: None,
             funnel: Some(funnel),
         })
     }
@@ -545,6 +603,7 @@ mod tests {
             window_hours: 24,
             tasks: Some(&[task("a", TaskStatus::Completed, 5, true)]),
             builds: Some(&Ok(view)),
+            shared_builds: None,
             funnel: None,
         });
 

@@ -35,8 +35,10 @@
 //! the producer, not a gap in the reading.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use cog_core::MetricsBackend;
 
 use cog_core::observability::{DimensionSpec, Observable, RawMetric, TraceFragment};
 use cog_core::types::task::EvolutionIntent;
@@ -191,18 +193,69 @@ struct IntentRow {
 // keep: 删掉后这份窗口没有上界，读数活不过重启的形状也没了；由「静默丢掉最旧一行」兜住
 pub const BUILD_RUN_WINDOW: usize = 64;
 
+/// Outcome totals for the output face, read back from the shared metrics store.
+///
+/// The process-local window cannot answer for a build that ran in another
+/// process; the store can, because every recorded ending increments the
+/// shared outcome counter there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BuildOutcomeTotals {
+    pub built: u64,
+    pub total: u64,
+}
+
+/// Read the shared outcome totals, summing every label set the backend holds.
+pub async fn build_outcomes_from_metrics(
+    backend: &dyn MetricsBackend,
+) -> SFResult<BuildOutcomeTotals> {
+    let samples = backend
+        .query_counter_totals(BUILD_OUTCOMES_TOTAL_METRIC)
+        .await?;
+    let mut totals = BuildOutcomeTotals::default();
+    for sample in samples {
+        if !sample.value.is_finite() || sample.value < 0.0 {
+            continue;
+        }
+        let count = sample.value as u64;
+        totals.total = totals.total.saturating_add(count);
+        if sample.labels.get(OUTCOME_LABEL).map(String::as_str) == Some("built") {
+            totals.built = totals.built.saturating_add(count);
+        }
+    }
+    Ok(totals)
+}
+
 /// The builds this process ran, by change kind, plus the last few as rows.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct EvolutionBuildReadings {
     rows: Mutex<BTreeMap<&'static str, IntentRow>>,
     /// 最近 [`BUILD_RUN_WINDOW`] 次尝试，新在前。与计数在同一个锁序里写，所以
     /// 行数与计数不会互相漂移——两处分别记就会有一个先写一个后写。
     runs: Mutex<VecDeque<cog_core::BuildRunInfo>>,
+    /// Shared metrics store for outcomes that outlive this process. `None` is
+    /// the in-process-only construction used by unit tests and callers with no
+    /// backend, which keeps the old local-window behavior.
+    shared_metrics: Option<Arc<dyn MetricsBackend>>,
+}
+
+impl std::fmt::Debug for EvolutionBuildReadings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EvolutionBuildReadings")
+            .field("shared_metrics", &self.shared_metrics.is_some())
+            .finish()
+    }
 }
 
 impl EvolutionBuildReadings {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Publish each ending to the shared metrics store so another process can
+    /// read the outcome totals after a restart.
+    pub fn with_metrics_backend(mut self, backend: Arc<dyn MetricsBackend>) -> Self {
+        self.shared_metrics = Some(backend);
+        self
     }
 
     /// Record one build attempt and how it ended.
@@ -253,6 +306,26 @@ impl EvolutionBuildReadings {
         });
         while runs.len() > BUILD_RUN_WINDOW {
             runs.pop_back();
+        }
+        drop(runs);
+
+        if let Some(backend) = self.shared_metrics.clone() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let intent = key.to_string();
+                let outcome = ending.outcome().to_string();
+                handle.spawn(async move {
+                    let mut labels = std::collections::HashMap::new();
+                    labels.insert(INTENT_LABEL.to_string(), intent);
+                    labels.insert(OUTCOME_LABEL.to_string(), outcome);
+                    let _ = backend
+                        .record_counter(
+                            cog_core::metric_names::EVOLUTION_BUILD_OUTCOMES_TOTAL,
+                            1.0,
+                            labels,
+                        )
+                        .await;
+                });
+            }
         }
     }
 

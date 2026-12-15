@@ -765,11 +765,13 @@ pub async fn read(state: &GatewayState) -> Workbench {
 
     // 产出那一格与产出面共用这一次读：任务图与构建跑次各读两遍，会在同一次请求里
     // 给出两个版本，而格子与页面就在同一屏上。
+    let shared_builds = crate::output::read_shared_builds(state).await;
     let outputs = crate::output::build(crate::output::Inputs {
         now,
         window_hours,
         tasks: tasks.as_deref(),
         builds: builds.as_ref(),
+        shared_builds: shared_builds.as_ref(),
         funnel: funnel.as_ref(),
     });
 

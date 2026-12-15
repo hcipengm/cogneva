@@ -854,9 +854,11 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
                 // failure, a budget kill and a refusal are three different
                 // things to do about, and one "build failed" count cannot tell
                 // which of them a run of failures was.
-                let build_readings = std::sync::Arc::new(
-                    crate::evolution_build_readings::EvolutionBuildReadings::new(),
-                );
+                let build_readings = std::sync::Arc::new(match metrics_backend.clone() {
+                    Some(metrics) => crate::evolution_build_readings::EvolutionBuildReadings::new()
+                        .with_metrics_backend(metrics),
+                    None => crate::evolution_build_readings::EvolutionBuildReadings::new(),
+                });
 
                 let deployer = crate::EvolutionDeployer::new(
                     &project_root,
