@@ -101,16 +101,6 @@ const DEFAULT_MIRROR_STALL_SECS: u64 = 180;
 // cap: fixed — 静默判死的下限；部署面可调小，但不许小到把正常传输误杀
 // keep: 删掉这个界：静默判死的下限；部署面可调小，但不许小到把正常传输误杀
 const MIRROR_STALL_FLOOR_SECS: u64 = 30;
-/// 单次 clone/fetch/push **预期**要跑多久（秒）。过了这个点登一行告警，然后继续等。
-///
-/// 它从来不是「到点就杀」的刀。曾经是：那时它治的是「远端一直在吐进度却永远不
-/// 结束」。可一个还在吐进度的传输就是在干活——按钟把它切断，作废的是已经传了一半
-/// 的对象，下一次从头再传一遍。真正说得出口的判据是**静默**（[`DEFAULT_MIRROR_STALL_SECS`]）：
-/// 没有新字节才是「没在动」。这个数现在只负责让「慢」在读数面上不隐形。
-// cap: bound — 量不到时的种子：有样本后这个界由 git 传输的 pacing 尾部实测导出（crates/cog-core/src/pacing.rs），过点只告警、从不切传输
-// keep: 删掉这个界：只决定「超过多久说一声」；过点之后继续等，从不丢弃仍在跑的传输
-// wall: 等=一次镜像操作（clone/fetch）的进度 / 等不到=只发布一行「比预期慢」，**过点之后继续等**，从不丢弃仍在跑的传输 / 续跑=不适用：这一格不结束任何东西
-const DEFAULT_MIRROR_OP_TIMEOUT_SECS: u64 = 1800;
 /// 失败信息里保留的 stderr 尾巴长度：传输失败的**原因在最后几行**，而前几千行
 /// 是进度刷屏。留尾部才留得住原因，同时也别让一条日志带上几 MB。
 // cap: fixed — 只留尾部才留得住原因，同时别让一条日志带上几 MB
@@ -151,7 +141,9 @@ impl GitMirrorConfig {
             ssh_base,
             git_bin: PathBuf::from(DEFAULT_GIT_BIN),
             stall: std::time::Duration::from_secs(DEFAULT_MIRROR_STALL_SECS),
-            op_timeout: std::time::Duration::from_secs(DEFAULT_MIRROR_OP_TIMEOUT_SECS),
+            // 没有实测样本时没有“预期工期”：零是哨兵，op_expectation 退回
+            // 静默窗（唯一有出处的固定约定）；有成功样本后由 pacing 尾部导出。
+            op_timeout: std::time::Duration::ZERO,
             pacing_floor: None,
         }
     }
@@ -795,9 +787,15 @@ impl GitExec {
         self.stall_budget.target()
     }
 
-    /// 这一拍生效的预期工期（只用于「慢」的读数，不杀任何东西）。
+    /// 这一拍生效的预期工期（只用于「慢」的读数，不杀任何东西）。还没有样本时
+    /// 不发明一个数：退回静默窗，等第一条成功传输把工期尾部量出来。
     fn op_expectation(&self) -> std::time::Duration {
-        self.op_budget.target()
+        let expected = self.op_budget.target();
+        if expected.is_zero() {
+            self.stall_window()
+        } else {
+            expected
+        }
     }
 
     /// 记一次成功传输的两个读数：它最长静默了多久、它总共跑了多久。
