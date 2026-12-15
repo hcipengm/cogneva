@@ -103,6 +103,22 @@ gate_dir="${COGNEVA_BUILD_GATE_LOCK_DIR:-/var/lib/cogneva-build-gate}"
 # because a run that decided on a substitute reading must not look like a run
 # that decided on the disk.
 disk_reader="${COGNEVA_TARGET_GC_DISK_READER:-}"
+# 按速率刹车的读数（可选命令，测试/注入用）：输出
+# "<io_some_avg60_pct> <dirty_bytes> <dirty_limit_bytes> <dirty_background_bytes> <write_bytes_per_sec> <dirty_expire_secs>"。
+# 界不写死在脚本里：写率界 = (dirty_limit - dirty_background) / dirty_expire_secs，
+# 两个水位与期限都来自本机内核设置（由安装期按设备实测吞吐导出），PSI 越界就是满格。
+rate_reader="${COGNEVA_TARGET_GC_RATE_READER:-}"
+rate_io_pct=""
+rate_dirty_bytes=""
+rate_dirty_limit_bytes=""
+rate_dirty_background_bytes=""
+rate_write_bps=""
+rate_limit_bps=""
+rate_trigger=""
+rate_unread=""
+triggered_by_rate=0
+rate_only=0
+rate_braked=0
 state_file="${COGNEVA_TARGET_GC_STATE:-${XDG_STATE_HOME:-${HOME:?}/.local/state}/cogneva/target-gc.json}"
 # This file is the code that deletes, so it is also the thing whose identity the
 # readings carry. Not configured: a path that is passed in could disagree with
@@ -198,6 +214,149 @@ read_disk() {
     disk_pct="${disk_pct%\%}"
     case "${disk_used_kb}" in '' | *[!0-9]*) die "the disk reading of $1 is not \"<used_kb> <percent>\": ${reading}" ;; esac
     case "${disk_pct}" in '' | *[!0-9]*) die "the disk reading of $1 is not \"<used_kb> <percent>\": ${reading}" ;; esac
+}
+
+# 读速率刹车的原始读数：/proc/pressure/io、/proc/meminfo、/proc/sys/vm 水位数与
+# 整盘 /proc/diskstats 的写字节增量。任何一项读不到/非法都输出 "-"（不是 0），
+# 由 measure_rate 逐项记成 rate_unread；写率第一次没有上一拍样本也输出 "-"。
+read_rate_proc() {
+    local mem_kb dirty_kb limit_bytes bg_bytes ratio bg_ratio expire_cs io_some
+    local rate_state now bytes old_ts old_bytes dt bps dev name matched disk_ok sector_sum
+    local out_io="-" out_dirty="-" out_limit="-" out_bg="-" out_bps="-" out_expire="-"
+    if [ -r /proc/pressure/io ]; then
+        io_some="$(awk '/^some/ { for (i = 1; i <= NF; i++) if ($i ~ /^avg60=/) { split($i, a, "="); print a[2]; exit } }' /proc/pressure/io)"
+        case "${io_some}" in '' | *[!0-9.]* | *.*.*) ;; *) out_io="${io_some}" ;; esac
+    fi
+    if [ -r /proc/meminfo ]; then
+        mem_kb="$(awk '$1 == "MemTotal:" { print $2; exit }' /proc/meminfo)"
+        dirty_kb="$(awk '$1 == "Dirty:" { print $2; exit }' /proc/meminfo)"
+        case "${dirty_kb}" in '' | *[!0-9]*) ;; *) out_dirty="$((dirty_kb * 1024))" ;; esac
+    fi
+    limit_bytes="$(cat /proc/sys/vm/dirty_bytes 2>/dev/null || echo '')"
+    bg_bytes="$(cat /proc/sys/vm/dirty_background_bytes 2>/dev/null || echo '')"
+    ratio="$(cat /proc/sys/vm/dirty_ratio 2>/dev/null || echo '')"
+    bg_ratio="$(cat /proc/sys/vm/dirty_background_ratio 2>/dev/null || echo '')"
+    expire_cs="$(cat /proc/sys/vm/dirty_expire_centisecs 2>/dev/null || echo '')"
+    case "${limit_bytes}" in '' | *[!0-9]*) ;; *)
+        if [ "${limit_bytes}" -gt 0 ]; then
+            out_limit="${limit_bytes}"
+        elif [ -n "${mem_kb:-}" ] && [ -n "${ratio:-}" ]; then
+            case "${mem_kb}${ratio}" in *[!0-9]*) ;; *)
+                out_limit=$((mem_kb * 1024 * ratio / 100))
+                [ "${out_limit}" -gt 0 ] || out_limit="-"
+                ;;
+            esac
+        fi
+        ;;
+    esac
+    case "${bg_bytes}" in '' | *[!0-9]*) ;; *)
+        if [ "${bg_bytes}" -gt 0 ]; then
+            out_bg="${bg_bytes}"
+        elif [ -n "${mem_kb:-}" ] && [ -n "${bg_ratio:-}" ]; then
+            case "${mem_kb}${bg_ratio}" in *[!0-9]*) ;; *)
+                out_bg=$((mem_kb * 1024 * bg_ratio / 100))
+                ;;
+            esac
+        fi
+        ;;
+    esac
+    case "${expire_cs}" in '' | *[!0-9]*) ;; *)
+        if [ "${expire_cs}" -gt 0 ]; then
+            out_expire=$((expire_cs / 100))
+            [ "${out_expire}" -ge 1 ] || out_expire=1
+        fi
+        ;;
+    esac
+    if [ -r /proc/diskstats ] && [ -d /sys/block ]; then
+        bytes=0
+        matched=0
+        disk_ok=1
+        for dev in /sys/block/*; do
+            [ -e "${dev}" ] || continue
+            name="${dev##*/}"
+            case "${name}" in loop* | ram* | dm-* | sr* | zram*) continue ;; esac
+            case "${name}" in
+            '' | *[!A-Za-z0-9_-]*) disk_ok=0; break ;;
+            esac
+            if ! sector_sum="$(awk -v d="${name}" '$3 == d && NF >= 14 { seen = 1; s += $10 * 512 } END { if (!seen) exit 1; print s + 0 }' /proc/diskstats 2>/dev/null)"; then
+                disk_ok=0
+                break
+            fi
+            matched=$((matched + 1))
+            bytes=$((bytes + sector_sum))
+        done
+        if [ "${disk_ok}" = 1 ] && [ "${matched}" -gt 0 ]; then
+            rate_state="${state_file}.rate"
+            now="$(date +%s)"
+            if [ -r "${rate_state}" ]; then
+                read -r old_ts old_bytes <"${rate_state}" || true
+                case "${old_ts:-}${old_bytes:-}" in
+                *[!0-9]* | '') ;;
+                *)
+                    dt=$((now - old_ts))
+                    if [ "${dt}" -gt 0 ] && [ "${bytes}" -ge "${old_bytes}" ]; then
+                        out_bps=$(((bytes - old_bytes) / dt))
+                    fi
+                    ;;
+                esac
+            fi
+            mkdir -p -- "$(dirname -- "${rate_state}")" 2>/dev/null || true
+            printf '%s %s\n' "${now}" "${bytes}" >"${rate_state}" 2>/dev/null || true
+        fi
+    fi
+    printf '%s %s %s %s %s %s\n' "${out_io}" "${out_dirty}" "${out_limit}" "${out_bg}" "${out_bps}" "${out_expire}"
+}
+
+# 速率刹车的判决：可读的项独立判，读不到的记 rate_unread，不折 0，也不阻断
+# 其他已可读的触发。脏页越 watermark 或写率会把整份 dirty 预算在一枚内核回写
+# 期限里填满时触发；PSI io 到 100%（满格）也触发——百分比满格是单位约定。
+measure_rate() {
+    rate_io_pct=""
+    rate_dirty_bytes=""
+    rate_dirty_limit_bytes=""
+    rate_dirty_background_bytes=""
+    rate_write_bps=""
+    rate_limit_bps=""
+    rate_trigger=""
+    rate_unread=""
+    local reading io dirty limit bg bps expire extra limit_bps unread=""
+    if [ -n "${rate_reader}" ]; then
+        reading="$("${rate_reader}" 2>/dev/null)" || { rate_unread="reader_failed"; return 0; }
+    else
+        reading="$(read_rate_proc 2>/dev/null)" || { rate_unread="proc_unreadable"; return 0; }
+    fi
+    read -r io dirty limit bg bps expire extra <<<"${reading}" || true
+    io="${io:-}"; dirty="${dirty:-}"; limit="${limit:-}"; bg="${bg:-}"; bps="${bps:-}"; expire="${expire:-}"; extra="${extra:-}"
+    case "${io}" in '' | - | *[!0-9.]* | *.*.* | .* | *.) unread="${unread:+${unread},}io_unread" ;; *) rate_io_pct="${io}" ;; esac
+    case "${dirty}" in '' | *[!0-9]*) unread="${unread:+${unread},}dirty_unread" ;; *) rate_dirty_bytes="${dirty}" ;; esac
+    case "${limit}" in '' | *[!0-9]*) unread="${unread:+${unread},}limit_unread" ;; *)
+        if [ "${limit}" -gt 0 ]; then rate_dirty_limit_bytes="${limit}"; else unread="${unread:+${unread},}limit_unread"; fi
+        ;;
+    esac
+    case "${bg}" in '' | *[!0-9]*) unread="${unread:+${unread},}bg_unread" ;; *) rate_dirty_background_bytes="${bg}" ;; esac
+    case "${bps}" in '' | - | *[!0-9]*) unread="${unread:+${unread},}bps_unread" ;; *) rate_write_bps="${bps}" ;; esac
+    case "${expire}" in '' | *[!0-9]* | 0*) unread="${unread:+${unread},}expire_unread" ;; esac
+    [ -z "${extra}" ] || unread="${unread:+${unread},}extra_fields"
+    rate_unread="${unread}"
+    if [ -n "${rate_io_pct}" ] && awk -v io="${rate_io_pct}" 'BEGIN { exit !(io + 0 >= 100) }'; then
+        rate_trigger="io_stall"
+    fi
+    if [ -n "${rate_dirty_bytes}" ] && [ -n "${rate_dirty_limit_bytes}" ] &&
+        [ "${rate_dirty_bytes}" -ge "${rate_dirty_limit_bytes}" ]; then
+        rate_trigger="${rate_trigger:+${rate_trigger},}dirty_watermark"
+    fi
+    if [ -n "${rate_dirty_limit_bytes}" ] && [ -n "${rate_dirty_background_bytes}" ] &&
+        [ -n "${rate_write_bps}" ] && [ -n "${expire}" ] && [ "${expire}" -ge 1 ] 2>/dev/null; then
+        if [ "${rate_dirty_limit_bytes}" -gt "${rate_dirty_background_bytes}" ]; then
+            limit_bps=$(((rate_dirty_limit_bytes - rate_dirty_background_bytes) / expire))
+            rate_limit_bps="${limit_bps}"
+            if [ "${limit_bps}" -gt 0 ] && [ "${rate_write_bps}" -ge "${limit_bps}" ]; then
+                rate_trigger="${rate_trigger:+${rate_trigger},}write_rate"
+            fi
+        else
+            rate_unread="${rate_unread:+${rate_unread},}watermark_order"
+        fi
+    fi
 }
 
 human_kb() {
@@ -697,7 +856,7 @@ write_state() { # outcome, released_kb, gap_pct, targets, skipped, unreadable, u
     local tmp
     tmp="$(mktemp "${state_file}.XXXXXX")"
     cat >"${tmp}" <<EOF
-{"last_run":"$(date -u +%Y-%m-%dT%H:%M:%SZ)","outcome":"$1","trigger_pct":${trigger_pct},"floor_pct":${floor_pct},"used_pct_before":${before_pct},"used_pct_after":${disk_pct},"released_bytes":$(( $2 * 1024 )),"gap_pct":$3,"targets":$4,"skipped":$5,"unreadable":$6,"unlabelled":$7,"deferred_tier":"$8","deferred_need_pct":${9:-null},"tag_reached":${10:-0},"left_alone":${left_alone:-null},"scan":"${scan_coverage:-}","dry_run":${dry_run},"rev":"${script_rev}","rev_state":"${script_state}","script":"${script_sha}"}
+{"last_run":"$(date -u +%Y-%m-%dT%H:%M:%SZ)","outcome":"$1","trigger_pct":${trigger_pct},"floor_pct":${floor_pct},"used_pct_before":${before_pct},"used_pct_after":${disk_pct},"released_bytes":$(( $2 * 1024 )),"gap_pct":$3,"targets":$4,"skipped":$5,"unreadable":$6,"unlabelled":$7,"deferred_tier":"$8","deferred_need_pct":${9:-null},"tag_reached":${10:-0},"left_alone":${left_alone:-null},"scan":"${scan_coverage:-}","rate_trigger":"${rate_trigger}","rate_unread":"${rate_unread}","rate_io_pct":$(case "${rate_io_pct}" in ''|-) echo null ;; *) echo "${rate_io_pct}" ;; esac),"rate_dirty_bytes":$(case "${rate_dirty_bytes}" in ''|-) echo null ;; *) echo "${rate_dirty_bytes}" ;; esac),"rate_dirty_limit_bytes":$(case "${rate_dirty_limit_bytes}" in ''|-) echo null ;; *) echo "${rate_dirty_limit_bytes}" ;; esac),"rate_write_bps":$(case "${rate_write_bps}" in ''|-) echo null ;; *) echo "${rate_write_bps}" ;; esac),"rate_limit_bps":$(case "${rate_limit_bps}" in ''|-) echo null ;; *) echo "${rate_limit_bps}" ;; esac),"dry_run":${dry_run},"rev":"${script_rev}","rev_state":"${script_state}","script":"${script_sha}"}
 EOF
     mv -f -- "${tmp}" "${state_file}"
 }
@@ -711,10 +870,11 @@ report() { # outcome, released_kb, covered, skipped, unreadable, unlabelled, def
     local gap=0
     [ "${disk_pct}" -gt "${floor_pct}" ] && gap=$((disk_pct - floor_pct))
     local reached="${9:-0}"
-    printf 'target-gc: outcome=%s trigger=%s%% floor=%s%% before=%s%% after=%s%% released=%s gap=%s%% caches=%s skipped=%s left_alone=%s unlabelled=%s unreadable=%s tag_reached=%s scan=%s deferred_tier=%s deferred_need_pct=%s rev=%s rev_state=%s script=%s\n' \
+    printf 'target-gc: outcome=%s trigger=%s%% floor=%s%% before=%s%% after=%s%% released=%s gap=%s%% caches=%s skipped=%s left_alone=%s unlabelled=%s unreadable=%s tag_reached=%s scan=%s deferred_tier=%s deferred_need_pct=%s rate_trigger=%s rate_unread=%s rate_io_pct=%s rate_dirty_bytes=%s rate_write_bps=%s rate_limit_bps=%s rev=%s rev_state=%s script=%s\n' \
         "$1" "${trigger_pct}" "${floor_pct}" "${before_pct}" "${disk_pct}" \
         "$(human_kb "$2")" "${gap}" "$3" "$4" "${left_alone:--}" "$6" "$5" "${reached}" \
         "${scan_coverage:-}" "${7:-}" "${8:-}" \
+        "${rate_trigger:--}" "${rate_unread:--}" "${rate_io_pct:--}" "${rate_dirty_bytes:--}" "${rate_write_bps:--}" "${rate_limit_bps:--}" \
         "${script_rev}" "${script_state}" "${script_sha}"
     # A plan is not a run, so it does not become the last run. The state file is
     # what the exported reading reports as "what this actor last decided"; a dry
@@ -737,6 +897,8 @@ flock -n 9 || die "another run holds the lock"
 
 read_disk "${work_root}"
 [ -z "${disk_reader}" ] || log "warning: the disk reading comes from ${disk_reader}, not from the filesystem"
+measure_rate
+[ -z "${rate_reader}" ] || log "warning: the rate reading comes from ${rate_reader}, not from /proc"
 before_pct="${disk_pct}"
 before_used_kb="${disk_used_kb}"
 readonly before_pct before_used_kb
@@ -890,15 +1052,27 @@ fi
 if [ "${disk_pct}" -lt "${trigger_pct}" ]; then
     # A dry run is a question about what the plan would be, not about whether
     # today is the day: it answers the same way at 33% as at 80%. A real run
-    # below the trigger releases nothing, so what it has to say is what it can
-    # see -- the inventory above is the reading, and it is the same one the
-    # triggered runs report.
-    if [ "${dry_run}" != 1 ]; then
-        log "below trigger: ${disk_pct}% used, trigger ${trigger_pct}%"
+    # below the trigger releases nothing unless the rate brake trips: disk
+    # usage alone is a lagging water level and a write storm can fill the dirty
+    # budget before the usage percentage moves.
+    if [ -n "${rate_trigger}" ] && [ "${dry_run}" != 1 ]; then
+        log "rate brake: disk below trigger (${disk_pct}% < ${trigger_pct}%) but ${rate_trigger} (io=${rate_io_pct}% dirty=${rate_dirty_bytes} write_bps=${rate_write_bps} limit_bps=${rate_limit_bps})"
+        triggered_by_rate=1
+        rate_only=1
+        rate_braked=1
+    elif [ -n "${rate_trigger}" ]; then
+        log "below trigger: ${disk_pct}% used, trigger ${trigger_pct}%, rate brake would trip: ${rate_trigger} (io=${rate_io_pct}% dirty=${rate_dirty_bytes} write_bps=${rate_write_bps} limit_bps=${rate_limit_bps}) -- this is a dry run, so the plan below is what a run would do on the day the trigger is reached"
+    elif [ "${dry_run}" != 1 ]; then
+        log "below trigger: ${disk_pct}% used, trigger ${trigger_pct}%$(
+            [ -z "${rate_unread}" ] || printf ' (rate_unread=%s)' "${rate_unread}"
+        )"
         report below_trigger 0 "${covered}" "${skipped}" 0 "${unlabelled}" "" "" "${tag_reached}"
         exit 0
+    else
+        log "below trigger: ${disk_pct}% used, trigger ${trigger_pct}%$(
+            [ -z "${rate_unread}" ] || printf ' (rate_unread=%s)' "${rate_unread}"
+        ) -- this is a dry run, so the plan below is what a run would do on the day the trigger is reached"
     fi
-    log "below trigger: ${disk_pct}% used, trigger ${trigger_pct}% -- this is a dry run, so the plan below is what a run would do on the day the trigger is reached"
 fi
 
 if [ "${covered}" -eq 0 ]; then
@@ -956,6 +1130,9 @@ for tier in ${TIERS}; do
         # is what makes it a plan rather than a first step.
         if [ "${dry_run}" != 1 ]; then
             [ "${disk_pct}" -gt "${floor_pct}" ] || break
+            if [ "${rate_only}" = 1 ] && [ "${triggered_by_rate}" != 1 ]; then
+                break
+            fi
         fi
         if [ "$(fs_identity "${target}")" != "${work_fs}" ]; then
             continue
@@ -970,6 +1147,10 @@ for tier in ${TIERS}; do
         any_progress=1
         release_tier "${tier}" "${target}"
         read_disk "${work_root}"
+        if [ "${triggered_by_rate}" = 1 ]; then
+            measure_rate
+            [ -n "${rate_trigger}" ] || triggered_by_rate=0
+        fi
     done
 
     if [ "${dry_run}" = 1 ]; then
@@ -998,6 +1179,8 @@ if [ "${outcome}" != probe_failed ]; then
         # Nothing was released, so "released" and "floor_unreachable" would both
         # be statements about a run that did not happen: the plan is the reading.
         outcome="planned"
+    elif [ "${rate_braked}" = 1 ]; then
+        outcome="rate_brake"
     elif [ "${disk_pct}" -le "${floor_pct}" ]; then
         outcome="released"
     elif [ "${any_progress:-0}" = 1 ]; then

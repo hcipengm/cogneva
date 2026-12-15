@@ -124,6 +124,15 @@ git -C "${fixture_repo}" -c user.email=gate@example.invalid -c user.name=gate \
   commit -qm 'the reclaimer under test'
 gc_run="${fixture_repo}/scripts/host-target-gc.sh"
 
+# 速率刹车的默认夹具：每拍都低于任何界，现有用例不受真实宿主 /proc 状态影响；
+# 速率刹车自己的用例在命令行显式覆盖这个变量。
+cat >"${work}/rate-calm" <<'EOF'
+#!/usr/bin/env bash
+echo '0 100 1000 500 0 30'
+EOF
+chmod +x "${work}/rate-calm"
+export COGNEVA_TARGET_GC_RATE_READER="${work}/rate-calm"
+
 readonly signature='Signature: 8a477f597d28d172789f06886806bc55'
 
 # --- fixtures ----------------------------------------------------------------
@@ -916,6 +925,108 @@ if out="$(run_gc COGNEVA_TARGET_GC_GENERATIONS_KEEP=0 COGNEVA_TARGET_GC_PROFILE_
 fi
 grep -q 'keeping zero generations deletes the artifacts' <<<"${out}" \
   || fail "拒绝保留零代时没有说清理由：${out}"
+
+run_rate_gc() { # root state disk_reader rate_reader
+    local root="$1" state="$2" disk="$3" rate="$4"
+    env COGNEVA_HOST_WORK_ROOT="${root}" COGNEVA_TARGET_GC_DELETE_UNDER="${root}" \
+        COGNEVA_TARGET_GC_STATE="${state}" COGNEVA_TARGET_GC_DISK_READER="${disk}" \
+        COGNEVA_TARGET_GC_RATE_READER="${rate}" \
+        COGNEVA_TARGET_GC_TRIGGER_PCT=70 COGNEVA_TARGET_GC_FLOOR_PCT=50 \
+        bash "${gc_run}" 2>&1
+}
+
+# --- 10d) rate brake: below water trigger, dirty / IO / write rate can still trip -
+# The disk water level is a lagging brake: a write storm can fill the dirty budget
+# long before the usage percentage moves. The rate brake reads PSI io, Dirty_bytes
+# and write throughput; its limits come from the kernel dirty watermarks and expiry
+# window, not from a hand-picked constant. Unreadable readings are reported, not zeroed.
+rate_reader="${work}/reader-60"
+cat >"${rate_reader}" <<'EOF'
+#!/usr/bin/env bash
+echo '600000 60'
+EOF
+chmod +x "${rate_reader}"
+
+rate_tree="$(new_tree rate-brake "${signature}")"
+rt="${work}/rate-trigger"
+cat >"${rt}" <<EOF
+#!/usr/bin/env bash
+if [ -e "${work}/rate-trigger.fired" ]; then echo '0 100 1000 500 0 30'; else : >"${work}/rate-trigger.fired"; echo '100 100 1000 500 0 30'; fi
+EOF
+chmod +x "${rt}"
+out="$(run_rate_gc "$(dirname "${rate_tree}")" "${work}/state-rate-1.json" "${rate_reader}" "${rt}")"
+grep -q 'outcome=rate_brake' <<<"${out}" || fail "盘水位未到但 IO 满格/脏页/写率越界时没有报 rate_brake：${out}"
+grep -q 'rate brake: .*io_stall' <<<"${out}" || fail "rate brake 没有点名触发维度：${out}"
+grep -q 'rate brake: .*io=100%' <<<"${out}" || fail "读数里没有速率原始值：${out}"
+[ -f "${rate_tree}/debug/deps/libstale.rlib" ] && fail "rate_brake 触发后没有真的释放缓存"
+[ -f "${rate_tree}/debug/deps/libfresh.rlib" ] || fail "rate_brake 清除后仍然继续删；触发清除就该停"
+[ -d "${rate_tree}/debug/incremental" ] || fail "rate_brake 清除后仍动了下一档"
+
+# The same write bytes below the derived limit do not trip; raising them past
+# (dirty_limit - dirty_background) / dirty_expire_secs does. The threshold is
+# read from the limit fields, not a constant in the script.
+rate_tree="$(new_tree rate-low "${signature}")"
+low="${work}/rate-low"; high="${work}/rate-high"
+cat >"${low}" <<'EOF'
+#!/usr/bin/env bash
+echo '0 100 1000 500 10 10'
+EOF
+cat >"${high}" <<'EOF'
+#!/usr/bin/env bash
+echo '0 100 1000 500 60 10'
+EOF
+chmod +x "${low}" "${high}"
+out="$(run_rate_gc "$(dirname "${rate_tree}")" "${work}/state-rate-2.json" "${rate_reader}" "${low}")"
+grep -q 'outcome=below_trigger' <<<"${out}" || fail "写率低于导出界时误触发：${out}"
+[ -f "${rate_tree}/debug/deps/libstale.rlib" ] || fail "低于导出界时删了文件"
+out="$(run_rate_gc "$(dirname "${rate_tree}")" "${work}/state-rate-3.json" "${rate_reader}" "${high}")"
+grep -q 'outcome=rate_brake' <<<"${out}" || fail "写率超过导出界没有触发 rate_brake：${out}"
+grep -q 'rate_trigger=write_rate' <<<"${out}" || fail "写率触发维度没点名：${out}"
+grep -q 'rate_limit_bps=50' <<<"${out}" || fail "写率界不是由水位与 expiry 导出的：${out}"
+
+# Dirty bytes at the kernel watermark also trips.
+rate_tree="$(new_tree rate-dirty "${signature}")"
+dirty_rt="${work}/rate-dirty-reader"
+cat >"${dirty_rt}" <<'EOF'
+#!/usr/bin/env bash
+echo '0 1000 1000 500 0 10'
+EOF
+chmod +x "${dirty_rt}"
+out="$(run_rate_gc "$(dirname "${rate_tree}")" "${work}/state-rate-4.json" "${rate_reader}" "${dirty_rt}")"
+grep -q 'outcome=rate_brake' <<<"${out}" || fail "Dirty_bytes 到 watermark 没有触发 rate_brake：${out}"
+grep -q 'rate_trigger=.*dirty_watermark' <<<"${out}" || fail "dirty 触发维度没点名：${out}"
+
+# Unreadable rate fields are reported, never folded to zero; the disk run stays
+# below_trigger and deletes nothing.
+rate_tree="$(new_tree rate-unread "${signature}")"
+unread_io="${work}/rate-unread-io"
+cat >"${unread_io}" <<'EOF'
+#!/usr/bin/env bash
+echo '- 100 1000 500 - 10'
+EOF
+chmod +x "${unread_io}"
+out="$(run_rate_gc "$(dirname "${rate_tree}")" "${work}/state-rate-5.json" "${rate_reader}" "${unread_io}")"
+grep -q 'outcome=below_trigger' <<<"${out}" || fail "读数不可读时误触发：${out}"
+grep -q 'rate_unread=.*io_unread' <<<"${out}" || fail "不可读的 PSI 没被报成 io_unread：${out}"
+grep -q 'rate_unread=.*bps_unread' <<<"${out}" || fail "写率不可读没被报成 bps_unread：${out}"
+python3 - "${work}/state-rate-5.json" <<'PY' || fail "状态文件把不可读的速率读数写成 0/null 时没有交代"
+import json, sys
+state = json.load(open(sys.argv[1]))
+assert "io_unread" in state.get("rate_unread", ""), state
+assert state.get("rate_write_bps") is None, state
+PY
+[ -f "${rate_tree}/debug/deps/libstale.rlib" ] || fail "不可读的速率读数触发了删除"
+
+# A failing reader is named reader_failed instead of silently disabling the brake.
+failing="${work}/rate-failing"
+cat >"${failing}" <<'EOF'
+#!/usr/bin/env bash
+exit 1
+EOF
+chmod +x "${failing}"
+out="$(run_rate_gc "$(dirname "${rate_tree}")" "${work}/state-rate-6.json" "${rate_reader}" "${failing}")"
+grep -q 'outcome=below_trigger' <<<"${out}" || fail "rate reader 失败时没有安全停下：${out}"
+grep -q 'rate_unread=reader_failed' <<<"${out}" || fail "rate reader 失败没报 reader_failed：${out}"
 
 # --- 11) only the committed version of this file may delete -------------------
 # The unit runs the file straight out of the checkout, so an edit in progress is
