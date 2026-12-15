@@ -30,7 +30,7 @@ use cog_reflection::workload_resources::{replicas_for_the_queue, LaneQueue};
 
 use crate::common;
 
-use common::routes::repo_root;
+use common::routes::{rendered_root, repo_root};
 
 /// 一副副本这一拍说了什么。
 fn one_replica(lanes: Option<usize>, holding: usize, waiting: usize) -> LaneQueue {
@@ -109,13 +109,38 @@ fn the_sandbox_workload_is_one_the_queue_is_allowed_to_resize() {
         "{} 上的副本策略不是 queue，回路就不会按队改它的副本数",
         static_manifest.display()
     );
-    let template =
-        std::fs::read_to_string(repo_root().join("deploy/helm/cogneva/templates/sandbox.yaml"))
-            .expect("the chart template is readable");
+    let mut rendered_sandbox = Vec::new();
+    let mut pending = vec![rendered_root()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with("-statefulset-cogneva-sandbox-executor.yaml"))
+            {
+                rendered_sandbox.push(path);
+            }
+        }
+    }
     assert!(
-        template.contains("cogneva.io/replica-policy: queue"),
-        "chart 里执行器对象上的副本策略标记没了：渲染出来的对象就不再由队改"
+        rendered_sandbox.len() >= 3,
+        "rendered profiles have {} sandbox executor manifests: expected one per profile",
+        rendered_sandbox.len()
     );
+    for path in rendered_sandbox {
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            text.contains("cogneva.io/replica-policy: queue"),
+            "{} 里执行器对象上的副本策略标记没了：渲染出来的对象就不再由队改",
+            path.display()
+        );
+    }
 }
 
 /// 种子声明成「跟着读数走」，而不是一个由人挑的数。
@@ -174,8 +199,8 @@ fn the_seed_count_is_declared_as_following_a_reading() {
 fn queue_workloads_have_no_hpa_and_gateway_hpas_name_their_owner() {
     let mut offenders = Vec::new();
     let mut gateway_hpas = Vec::new();
-    for root in ["deploy/helm/cogneva", "deploy/k3s"] {
-        for file in files_under(&repo_root().join(root)) {
+    for root in [rendered_root(), repo_root().join("deploy/k3s")] {
+        for file in files_under(&root) {
             let text = std::fs::read_to_string(&file).unwrap_or_default();
             let lowered = text.to_ascii_lowercase();
             // 注释里点名这两个词是把判据讲清楚，不是在声明它们；只认非注释行上的
