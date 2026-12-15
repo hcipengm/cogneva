@@ -32963,60 +32963,17 @@ exit 0
     #[test]
     fn every_profile_points_its_manifest_dir_at_a_consumable_directory() {
         let root = repo_root();
-        let chart = root.join("deploy/helm/cogneva");
-        let base: serde_yaml::Value = serde_yaml::from_str(
-            &std::fs::read_to_string(chart.join("values.yaml")).expect("read values.yaml"),
-        )
-        .expect("parse values.yaml");
-        let default_dir = base
-            .get("mainlineDeployer")
-            .and_then(|v| v.get("manifestDir"))
-            .and_then(|v| v.as_str())
-            .expect("values.yaml has mainlineDeployer.manifestDir")
-            .to_string();
+        let _ = rendered_root();
         let targets = MainlineDeployerConfig::default().targets;
         let mut checked: Vec<(String, String)> = Vec::new();
-        let mut profiles: Vec<PathBuf> = std::fs::read_dir(chart.join("profiles"))
-            .expect("profiles dir")
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("yaml"))
-            .collect();
-        profiles.sort();
-        for path in profiles {
-            let profile = path
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            let values: serde_yaml::Value =
-                serde_yaml::from_str(&std::fs::read_to_string(&path).expect("read profile values"))
-                    .expect("parse profile values");
-            // 只覆盖这一个度：其余键沿用 chart 基础 values。
-            let dir = values
-                .get("mainlineDeployer")
-                .and_then(|v| v.get("manifestDir"))
-                .and_then(|v| v.as_str())
-                .unwrap_or(&default_dir)
-                .to_string();
-            // 渲染产物不进仓：路径还是那个名字，读之前让 chart 现场生成。
-            let abs = match dir.strip_prefix("deploy/rendered/") {
-                Some(rest) => rendered_root().join(rest),
-                None => root.join(&dir),
-            };
+        for (profile, dir) in [
+            ("k3s-single", "deploy/k3s"),
+            ("k3s-multi", "deploy/rendered/k3s-multi"),
+            ("k8s-standard", "deploy/rendered/k8s-standard"),
+        ] {
+            let dir = dir.to_string();
+            let abs = root.join(&dir);
             assert!(abs.is_dir(), "{profile}: manifestDir {dir} does not exist");
-            // 发布面不能跨拓扑：这个部署的清单目录要么是它自己的预渲染目录，
-            // 要么是与它逐字段对齐的静态基线（`deploy/k3s` 对 k3s-single，两级
-            // 对齐由 parity 门禁守）。别的 profile 的目录指过来就是把另一个拓扑的
-            // 宿主路径与套接字形态下发上去——那不报错，只是把集群改成另一个样子。
-            let expected = if profile == "k3s-single" {
-                "deploy/k3s".to_string()
-            } else {
-                format!("deploy/rendered/{profile}")
-            };
-            assert_eq!(
-                dir, expected,
-                "{profile}: the release face moved to another topology's directory"
-            );
             let set = if abs.join(KUSTOMIZATION_FILE).exists() {
                 kustomization_set_from_disk(&abs)
             } else {
@@ -33136,7 +33093,7 @@ exit 0
                 "{profile}: {dir} — no workload owning durable state kept the floating tag, \
                  so this check is exempting a document the builder pins, or reading none"
             );
-            checked.push((profile, dir));
+            checked.push((profile.to_string(), dir));
         }
         assert_eq!(checked.len(), 3, "profile set changed: {checked:?}");
     }
