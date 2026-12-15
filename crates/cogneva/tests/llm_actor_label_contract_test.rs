@@ -733,3 +733,26 @@ fn a_call_site_that_stamps_an_actor_is_one_the_literal_census_sees() {
          读不出只有两种可能——它其实在往下传（改成 `Forwards`），或者它把身份忘了。"
     );
 }
+
+/// The LLM plugin's `init` must take the published streaming client and the
+/// published request timeout, not the ordinary `HttpClient` whose overall
+/// deadline cuts a streaming turn's first chunk. The source face is read
+/// through the shared production cut so test bodies cannot satisfy it.
+#[test]
+fn the_llm_plugin_init_takes_the_streaming_client_and_published_timeout() {
+    let path = repo_root().join("crates/cog-llm/src/plugin.rs");
+    let text = std::fs::read_to_string(&path).expect("read the LLM plugin source");
+    let production = production_text(&text);
+    assert!(
+        production.contains("require::<cog_core::StreamingHttpClient>()"),
+        "LlmPlugin::init must require the published StreamingHttpClient"
+    );
+    assert!(
+        !production.contains("dyn cog_core::HttpClient"),
+        "LlmPlugin::init must not take the ordinary HttpClient (it carries the short-exchange deadline)"
+    );
+    assert!(
+        production.contains("HttpRequestTimeout"),
+        "the bare non-stream request deadline must come from the published timeout"
+    );
+}

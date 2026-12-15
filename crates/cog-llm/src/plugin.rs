@@ -485,30 +485,6 @@ mod tests {
         }
     }
 
-    /// The LLM turn is a stream: its first chunk can take longer than the
-    /// short-exchange deadline. The plugin must take the published streaming
-    /// client, not the ordinary `HttpClient` whose overall timeout would abort
-    /// the wait and surface as an upstream transport refusal.
-    #[test]
-    fn the_provider_holds_the_streaming_client_not_the_short_exchange_one() {
-        let production = include_str!("plugin.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .expect("production code precedes the test module");
-        assert!(
-            production.contains("require::<cog_core::StreamingHttpClient>()"),
-            "LlmPlugin::init must require the published StreamingHttpClient"
-        );
-        assert!(
-            !production.contains("dyn cog_core::HttpClient"),
-            "LlmPlugin::init must not take the ordinary HttpClient (it carries the short-exchange deadline)"
-        );
-        assert!(
-            production.contains("HttpRequestTimeout"),
-            "the bare non-stream request deadline must come from the published timeout"
-        );
-    }
-
     /// 四张内置模型卡上的数只有一处声明：`default_model_for` 读卡，卡上才写数。
     ///
     /// 两个面一起钉——运行时每个字段都与卡相等（改卡就改模型），守的是「没有
