@@ -245,13 +245,13 @@ mod tests {
             kind: "task_defined".into(),
             step: "defined".into(),
             payload_version: 1,
-            agent_id: "node2".into(),
+            agent_id: "agent-a".into(),
             task_id: Some("p2-test".into()),
             causation_id: None,
             idempotency_key: "p2-test:defined:1".into(),
             session: None,
             workspace: Some("default".into()),
-            writer: "node2".into(),
+            writer: "agent-a".into(),
             attributes: "{}".into(),
         }
     }

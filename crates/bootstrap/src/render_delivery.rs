@@ -226,8 +226,8 @@ mod tests {
     #[test]
     fn nodes_json_sums_ready_allocatable_and_disk() {
         let text = r#"{"items":[
-          {"metadata":{"name":"node1","labels":{"cogneva.site":"server"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4","memory":"16Gi","ephemeral-storage":"100Gi"}}},
-          {"metadata":{"name":"node2","labels":{"cogneva.site":"server"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"8000m","memory":"32Gi","ephemeral-storage":"200Gi"}}},
+          {"metadata":{"name":"server-a","labels":{"cogneva.site":"server"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4","memory":"16Gi","ephemeral-storage":"100Gi"}}},
+          {"metadata":{"name":"server-b","labels":{"cogneva.site":"server"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"8000m","memory":"32Gi","ephemeral-storage":"200Gi"}}},
           {"metadata":{"name":"w1","labels":{"cogneva.site":"worker"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"2","memory":"8Gi","ephemeral-storage":"50Gi"}}}
         ]}"#;
         let c = parse_nodes_capacity(text).unwrap();

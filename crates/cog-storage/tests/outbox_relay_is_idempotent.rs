@@ -38,8 +38,8 @@ async fn a_relayed_definition_lands_once_and_the_cursor_tracks_it() {
         TaskType::DagNode,
         serde_json::json!({ "goal": "relay this once" }),
     );
-    task.owner_unit = Some("node2".into());
-    task.submitted_by = Some("node2".into());
+    task.owner_unit = Some("agent-a".into());
+    task.submitted_by = Some("agent-a".into());
     task.workspace_id = Some(workspace.into());
     task.terminal = "one task_defined row and one event".into();
 
@@ -51,7 +51,7 @@ async fn a_relayed_definition_lands_once_and_the_cursor_tracks_it() {
         rev: 1,
         workspace_id: workspace.into(),
     })
-    .envelope(&event_id, "node2", at);
+    .envelope(&event_id, "agent-a", at);
     outbox.append(&envelope).expect("offline append");
 
     // The local status is unread before the relay has acknowledged anything.
