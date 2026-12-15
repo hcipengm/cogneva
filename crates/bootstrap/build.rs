@@ -48,14 +48,13 @@ fn main() {
     // Directory-level watches for the fixed asset trees so adding/removing a
     // file also re-runs the build script (per-file watches below only catch the
     // files that existed last time).
-    for rel in ["deploy/assets", "deploy/helm/cogneva/files"] {
+    for rel in ["deploy/assets"] {
         println!("cargo:rerun-if-changed={}", repo_root.join(rel).display());
     }
 
     // (相对仓库根的路径, 是否递归目录)
     let asset_roots: &[(&str, bool)] = &[
         ("deploy/scripts/init-secrets.sh", false),
-        ("deploy/helm/cogneva/files", true),
         ("deploy/assets", true),
     ];
 
