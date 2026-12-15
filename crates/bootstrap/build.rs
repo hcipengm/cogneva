@@ -45,6 +45,13 @@ fn main() {
         None
     };
 
+    // Directory-level watches for the fixed asset trees so adding/removing a
+    // file also re-runs the build script (per-file watches below only catch the
+    // files that existed last time).
+    for rel in ["deploy/assets", "deploy/helm/cogneva/files"] {
+        println!("cargo:rerun-if-changed={}", repo_root.join(rel).display());
+    }
+
     // (相对仓库根的路径, 是否递归目录)
     let asset_roots: &[(&str, bool)] = &[
         ("deploy/rendered/k3s-single", true),
@@ -52,6 +59,7 @@ fn main() {
         ("deploy/rendered/k8s-standard", true),
         ("deploy/scripts/init-secrets.sh", false),
         ("deploy/helm/cogneva", true),
+        ("deploy/assets", true),
     ];
 
     let mut entries: Vec<(String, PathBuf)> = Vec::new();
