@@ -26,6 +26,13 @@ repo="$(cd "${here}/../../.." && pwd)"
 gate_rel="deploy/scripts/render-deploy.sh"
 # 没有集群的渲染机：有状态副本数用夹具（A44 的实测输入），不是猜一个 1。
 export COGNEVA_READY_SERVERS="${COGNEVA_READY_SERVERS:-3}"
+# 副本树里没有 target/：渲染器二进制经 COGNEVA_BIN 指向真树的构建产物。
+export COGNEVA_BIN="${COGNEVA_BIN:-$repo/target/debug/cogneva}"
+export COGNEVA_KUBECTL="${COGNEVA_KUBECTL:-false}"
+[ -x "$COGNEVA_BIN" ] || {
+  echo "缺少依赖：渲染器二进制 $COGNEVA_BIN（先 cargo build --bin cogneva）" >&2
+  exit 2
+}
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 for bin in helm python3; do
@@ -38,6 +45,8 @@ python3 -c 'import yaml' 2>/dev/null || {
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
+# 渲染链不再走 helm：把它指到不存在的路径，旧实现（render-chart.sh）会当场失败。
+export COGNEVA_HELM="${work}/no-helm"
 
 # 基线是**真树的 deploy/**：门只读 chart、profiles 与 scripts 三处。
 case_dir() { # case_dir <名字> -> 打印一份可以随便改的树根
@@ -103,45 +112,88 @@ if out="$(bash "${d}/${gate_rel}" --check 2>&1)"; then
 fi
 grep -q 'usage' <<<"${out}" || fail "拒绝 --check 时没说它是用法错：${out}"
 
-# 用例 4：模板里写重了一个键 -> 渲染直接拒绝写产物。
+# 用例 4：渲染器产出里写重了一个键 -> 拒绝写产物。
 #
 # 重复键的产物**能渲染出来也能提交上去**；它违反的是「产物能被解析」。真实故障：
-# 一份 NetworkPolicy 的 metadata.labels 先由 chart 助手写了 app.kubernetes.io/name，
-# 模板里又手写了一遍，helm template 成功、文件写进了树，等到 API server 与部署器的
-# 清单读取器解析时才被整份拒绝，装机和 4 条部署器测试同时红。写出点自己先把每份
-# 文档解析一遍——现在这是唯一的守卫。
+# 一份 NetworkPolicy 的 metadata.labels 先由助手写了一边，模板里又手写了一遍，
+# 渲染成功、文件写进了树，等到 API server 与部署器的清单读取器解析时才被整份
+# 拒绝。写出点自己先把每份文档解析一遍——现在这是唯一的守卫。用假渲染器把
+# 带重复键的流喂进来，证明这道守卫还在。
+fake_renderer() { # fake_renderer <目录> <YAML 正文> -> 打印假渲染器路径
+  local dir="$1" body="$2"
+  mkdir -p "$dir"
+  {
+    printf '#!/bin/sh\ncat <<'"'"'YAML'"'"'\n'
+    printf '%s\n' "$body"
+    printf 'YAML\n'
+  } > "$dir/cogneva"
+  chmod +x "$dir/cogneva"
+  printf '%s' "$dir/cogneva"
+}
+
+dup_body='apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cogneva-test
+  namespace: cogneva
+  labels:
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/name: duplicate
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: test
+  template:
+    metadata:
+      labels:
+        app: test
+    spec:
+      containers:
+        - name: c
+          image: x
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 128Mi}'
 d="$(case_dir duplicate-key)"
-edit_once "${d}/deploy/helm/cogneva/templates/network-policy.yaml" \
-  '  name: crawl4ai-ingress
-  namespace: {{ include "cogneva.namespace" . }}
-  labels:
-    {{- include "cogneva.labels" . | nindent 4 }}
-    app.kubernetes.io/component: fetch
-' \
-  '  name: crawl4ai-ingress
-  namespace: {{ include "cogneva.namespace" . }}
-  labels:
-    {{- include "cogneva.labels" . | nindent 4 }}
-    app.kubernetes.io/name: crawl4ai
-    app.kubernetes.io/component: fetch
-'
-if out="$(render_out "${d}" "${work}/out-dup" 2>&1)"; then
-  fail "模板里写重了键，渲染仍然写出了产物（解析不了的清单会一直被提交）：${out}"
+fake="$(fake_renderer "${work}/fake-dup" "${dup_body}")"
+if out="$(COGNEVA_BIN="${fake}" bash "${d}/${gate_rel}" --out "${work}/out-dup" 2>&1)"; then
+  fail "渲染产出里写重了键，渲染仍然写出了产物（解析不了的清单会一直被提交）：${out}"
 fi
 grep -q "duplicate key 'app.kubernetes.io/name'" <<<"${out}" \
   || fail "红了，但没报出重复的那个键：${out}"
 
-# 用例 5：容器端口名超过 15 字符 -> 渲染直接拒绝写产物。
+# 用例 5：容器端口名超过 15 字符 -> 拒绝写产物。
 #
 # `postgres-metrics` 有 16 个字符，yaml 层面完全合法，CI 也全绿，直到部署器把这批
 # 清单 apply 上去时整份 StatefulSet 被拒——落地通道为此停了 12 小时。
+port_body='apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cogneva-test
+  namespace: cogneva
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: test
+  template:
+    metadata:
+      labels:
+        app: test
+    spec:
+      containers:
+        - name: c
+          image: x
+          ports:
+            - name: postgres-metrics
+              containerPort: 9090
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 128Mi}'
 d="$(case_dir long-port-name)"
-edit_once "${d}/deploy/helm/cogneva/templates/postgres.yaml" \
-  '            - name: pg-metrics
-' \
-  '            - name: postgres-metrics
-'
-if out="$(render_out "${d}" "${work}/out-port" 2>&1)"; then
+fake="$(fake_renderer "${work}/fake-port" "${port_body}")"
+if out="$(COGNEVA_BIN="${fake}" bash "${d}/${gate_rel}" --out "${work}/out-port" 2>&1)"; then
   fail "端口名超过 15 字符，渲染仍然写出了产物（apply 会整份拒掉）：${out}"
 fi
 grep -q "超过 15 的上限" <<<"${out}" \
@@ -169,4 +221,55 @@ ensure || fail "清单丢失之后 --ensure 失败"
 [ -f "${d}/deploy/rendered/.manifest" ] \
   || fail "清单丢了而 --ensure 没重渲（没有清单就判不了完整，不该沿用）"
 
-echo "OK: --out 写出每个 profile 的整棵、不改树、两次渲染字节相同；--check 已退场；模板写重键与超长端口名时渲染拒绝写出；产物缺件或清单丢失时 --ensure 重渲"
+# 用例 8：交付输入从这里进渲染器——COGNEVA_IMAGE 传到产物，固定数据从
+# deploy/assets 读（改资产，产物跟着变）。
+d="$(case_dir switch-inputs)"
+python3 - "${d}/deploy/assets/evolution-config-single.json" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+old, new = '"CARGO_BUILD_JOBS": "3"', '"CARGO_BUILD_JOBS": "9"'
+assert text.count(old) == 1, f"{path}: anchor {old!r} not unique"
+open(path, "w", encoding="utf-8").write(text.replace(old, new, 1))
+PY
+custom="registry.example.invalid/cogneva:switch-test"
+out_img="${work}/out-switch"
+if ! COGNEVA_IMAGE="${custom}" bash "${d}/${gate_rel}" --out "${out_img}" >/dev/null 2>&1; then
+  fail "带 COGNEVA_IMAGE 与改动资产的渲染失败"
+fi
+python3 - "${out_img}/k3s-single" "${custom}" <<'PY' || fail "渲染器输入没有从 env / deploy/assets 进产物"
+import glob, os, sys, yaml
+
+directory, image = sys.argv[1], sys.argv[2]
+docs = []
+for path in sorted(glob.glob(os.path.join(directory, "*.yaml"))):
+    docs.extend(d for d in yaml.safe_load_all(open(path)) if d)
+
+
+def find(kind, name):
+    for doc in docs:
+        if doc.get("kind") == kind and (doc.get("metadata") or {}).get("name") == name:
+            return doc
+    raise SystemExit(f"missing {kind}/{name}")
+
+
+evolution_config = find("ConfigMap", "cogneva-evolution-config")["data"]
+if evolution_config.get("CARGO_BUILD_JOBS") != "9":
+    raise SystemExit(
+        f"deploy/assets change did not reach the ConfigMap: {evolution_config.get('CARGO_BUILD_JOBS')!r}"
+    )
+gateway = find("Deployment", "cogneva")
+image_in_manifest = gateway["spec"]["template"]["spec"]["containers"][0]["image"]
+if image_in_manifest != image:
+    raise SystemExit(f"COGNEVA_IMAGE did not reach the Deployment: {image_in_manifest!r}")
+evolution = find("Deployment", "cogneva-evolution")
+pod = evolution["spec"]["template"]["spec"]
+for container in pod.get("containers", []) + pod.get("initContainers", []):
+    if container.get("name") in ("cogneva", "seed-source"):
+        if container.get("image") != image:
+            raise SystemExit(
+                f"COGNEVA_IMAGE did not reach evolution/{container.get('name')}: {container.get('image')!r}"
+            )
+PY
+
+echo "OK: --out 写出每个 profile 的整棵、不改树、两次渲染字节相同；--check 已退场；渲染产出写重键与超长端口名时渲染拒绝写出；产物缺件或清单丢失时 --ensure 重渲；COGNEVA_IMAGE 与 deploy/assets 进渲染器"

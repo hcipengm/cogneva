@@ -5,7 +5,7 @@
 //! the multi-site profile. Every cogneva-code container takes `inputs.image`.
 
 use super::{
-    security_gateway::{set_images, set_resources},
+    security_gateway::{set_config_checksum, set_images, set_resources},
     Inputs, Profile, RenderError,
 };
 use serde_json::{json, Value};
@@ -19,6 +19,7 @@ fn shape(workload: &'static str, inputs: &Inputs) -> Result<Value, RenderError> 
     doc["metadata"]["namespace"] = json!(inputs.namespace);
     set_images(&mut doc, &inputs.image);
     set_resources(&mut doc, workload, inputs)?;
+    set_config_checksum(&mut doc, inputs)?;
     Ok(doc)
 }
 

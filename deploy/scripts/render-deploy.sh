@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # reads: deploy/helm/cogneva/profiles/*.yaml subject
+# reads: deploy/assets/{evolution-config,registry-sites.json} fixed data assets
 # writes: deploy/rendered/*/* generated
 # writes: deploy/helm/cogneva/values.resource-governance.*.yaml generated
 # writes: deploy/k3s/resource-quota.yaml generated
-# 预渲染部署 profile：Helm chart 为拓扑唯一权威源，本脚本把 chart + profile
-# values 渲染成 standalone YAML（deploy/rendered/<profile>/），供元启动
-# "读目录 -> kubectl apply" 消费——引导链零 helm 依赖。
+# 预渲染部署 profile：渲染器（`cogneva render-manifests`）是唯一渲染实现，本脚本
+# 把它的输出落成 standalone YAML（deploy/rendered/<profile>/），供元启动
+# "读目录 -> kubectl apply" 消费。两遍渲染：raw 一遍（治理层关闭）喂给治理投影，
+# 投影产出 LimitRange/配额读数后，再带完整 env 渲染最终清单。
 #
 # 用法：
 #   bash deploy/scripts/render-deploy.sh           # 渲染全部 profile，写回 deploy/rendered/
@@ -13,14 +15,17 @@
 #
 # `deploy/rendered/` 不进仓：读者（引导器构建、契约测试、部署门、集群内落地端）在
 # **读的那一刻**生成它，入口是 scripts/lib/rendered-cache.sh；它调这里的 `--out`。
-# `--out` 先把 chart 复制到临时目录再渲染——治理投影写进那份副本，所以整条渲染链
-# 不写仓。没有「产物是否新鲜」这道门：够了就现场生成，生成物不是被比对的对象。
+# `--out` 先把治理投影写进临时副本——整条渲染链不写仓。没有「产物是否新鲜」这道门：
+# 够了就现场生成，生成物不是被比对的对象。
 #
 # 额度里的节点数（DaemonSet 逐节点铺开）在写回的那一路从当前连着的集群读；
 # 没有集群的机器要显式给拓扑：COGNEVA_NODES=N bash deploy/scripts/render-deploy.sh。
 # `--out` 只按生成文件首部记下的拓扑重算，不需要集群。
 #
-# 渲染产物是构建产物，不要手改；改拓扑请动 chart templates / values / profile，
+# 渲染器二进制经 `COGNEVA_BIN` 指定；缺省按 target/{debug,release}/cogneva、
+# COGNEVA_APP_DIR/cogneva、PATH 顺序找。镜像引用 `COGNEVA_IMAGE` 是交付输入，必填。
+#
+# 渲染产物是构建产物，不要手改；改渲染输入请动渲染器或 deploy/assets，
 # 让读它的人在读的那一刻重新生成。
 set -euo pipefail
 
@@ -28,6 +33,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 CHART_DIR="$REPO_ROOT/deploy/helm/cogneva"
 PROFILES_DIR="$CHART_DIR/profiles"
+ASSETS_DIR="$REPO_ROOT/deploy/assets"
 RENDERED_DIR="$REPO_ROOT/deploy/rendered"
 
 # profile 的集合是**读出来的**：deploy/helm/cogneva/profiles/ 下的每个 `<名字>.yaml` 就是
@@ -60,20 +66,159 @@ QUOTA_BASELINE="$REPO_ROOT/deploy/k3s/resource-quota.yaml"
 # `COGNEVA_RENDER_OFFLINE=1` 才转成读夹具 `COGNEVA_READY_SERVERS`，那是没有集群的
 # 渲染机与测试的入口，不是生产开关。读不到时脚本给 0，多站 chart 会拒绝 0——
 # 一次投递因此停住，而不是把 NATS/Qdrant 悄悄缩成 1 副本。
-helm_render() {
+resolve_renderer() {
+  local candidate
+  if [ -n "${COGNEVA_BIN:-}" ]; then
+    [ -x "$COGNEVA_BIN" ] || {
+      echo "render-deploy: COGNEVA_BIN=$COGNEVA_BIN 不可执行" >&2
+      return 1
+    }
+    printf '%s\n' "$COGNEVA_BIN"
+    return 0
+  fi
+  for candidate in \
+    "$REPO_ROOT/target/debug/cogneva" \
+    "$REPO_ROOT/target/release/cogneva" \
+    "${COGNEVA_APP_DIR:-/opt/cogneva}/cogneva"; do
+    if [ -x "$candidate" ]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  candidate="$(command -v cogneva 2>/dev/null || true)"
+  if [ -n "$candidate" ]; then
+    printf '%s\n' "$candidate"
+    return 0
+  fi
+  echo "render-deploy: 找不到渲染器二进制 cogneva（设 COGNEVA_BIN，或先 cargo build --bin cogneva）" >&2
+  return 1
+}
+
+# 模板资产（尚未搬到 deploy/assets/files）：prompts 组装成渲染器要的「文件名→正文」
+# 对象，db-role-bootstrap 同样包成一个键的 JSON（渲染器只认内联 env）。
+prepare_aux_assets() {
+  python3 - "$CHART_DIR/files" "$AUX_DIR" <<'PY'
+import json, os, sys
+
+files_dir, out_dir = sys.argv[1], sys.argv[2]
+prompts = {
+    "default.yaml": open(os.path.join(files_dir, "prompts-default.yaml")).read(),
+    "system_prompts.yaml": open(os.path.join(files_dir, "prompts-system.yaml")).read(),
+}
+with open(os.path.join(out_dir, "prompts.json"), "w") as fh:
+    json.dump(prompts, fh)
+bootstrap = {
+    "db-role-bootstrap.sh": open(os.path.join(files_dir, "db-role-bootstrap.sh")).read()
+}
+with open(os.path.join(out_dir, "db-role-bootstrap.json"), "w") as fh:
+    json.dump(bootstrap, fh, separators=(",", ":"))
+PY
+}
+
+workload_resources_file() { echo "$AUX_DIR/workload-resources-$1.json"; }
+render_env_file() { echo "$AUX_DIR/render-env-$1.env"; }
+
+ensure_workload_resources_json() {
+  local profile="$1" out
+  out="$(workload_resources_file "$profile")"
+  [ -s "$out" ] && return 0
+  python3 "$SCRIPT_DIR/project-resource-governance.py" \
+    --workload-resources-json \
+    --workload-resources-from "$(generated_values "$profile")" \
+    > "$out"
+}
+
+renderer_render() {
   local profile="$1" out="$2" mode="${3:-governed}"
   local raw=0
   [ "$mode" = raw ] && raw=1
+  local renderer_profile="${profile##*-}"
+  local bin
+  bin="$(resolve_renderer)" || return 1
   # 现场读集群；读不到（0）时不注入，让调用方的测试/离线夹具（COGNEVA_READY_SERVERS）
-  # 或 chart 的"没有读数"（多站拒绝）去决定。读到就注入实测值。
-  local ready
-  ready="$(bash "$SCRIPT_DIR/ready-servers.sh")"
-  if [ "$ready" != 0 ] && [ -z "${COGNEVA_READY_SERVERS:-}" ]; then
-    COGNEVA_READY_SERVERS="$ready" COGNEVA_RENDER_RAW="$raw" \
-      bash "$SCRIPT_DIR/render-chart.sh" "$profile" > "$out"
-  else
-    COGNEVA_RENDER_RAW="$raw" bash "$SCRIPT_DIR/render-chart.sh" "$profile" > "$out"
+  # 或渲染器的"没有读数"（多站拒绝）去决定。读到就注入实测值。
+  local ready="${COGNEVA_READY_SERVERS:-}"
+  if [ -z "$ready" ]; then
+    ready="$(bash "$SCRIPT_DIR/ready-servers.sh")"
+    [ "$ready" != 0 ] || ready=""
   fi
+  local image="${COGNEVA_IMAGE:-}"
+  if [ -z "$image" ]; then
+    # 过渡期（chart 尚未删除）：调用方没给唯一镜像输入时，沿用现行交付来源——
+    # values 的 repository 与 profile 的 tag（现在还是 :local）。chart 退役后
+    # 这两个文件不再存在，届时 COGNEVA_IMAGE 必须由交付方给出。
+    image="$(python3 - "$CHART_DIR/values.yaml" "$PROFILES_DIR/$profile.yaml" <<'PY'
+import sys, yaml
+base = yaml.safe_load(open(sys.argv[1])) or {}
+profile = yaml.safe_load(open(sys.argv[2])) or {}
+img = base.get("image") or {}
+pimg = profile.get("image") or {}
+repository = pimg.get("repository", img.get("repository", ""))
+tag = pimg.get("tag", img.get("tag", ""))
+print(f"{repository}:{tag}" if repository and tag else "")
+PY
+)"
+  fi
+  if [ -z "$image" ]; then
+    echo "render-deploy: COGNEVA_IMAGE 缺席，profile 里也没有可沿用的镜像引用：交付的镜像引用是读数，渲染器不替它猜一个" >&2
+    return 2
+  fi
+  local evolution_config="$ASSETS_DIR/evolution-config-$renderer_profile.json"
+  [ -f "$evolution_config" ] || {
+    echo "render-deploy: 缺少 evolution-config 资产：$evolution_config" >&2
+    return 2
+  }
+  local registry_sites=""
+  if [ "$renderer_profile" = multi ]; then
+    [ -f "$ASSETS_DIR/registry-sites.json" ] || {
+      echo "render-deploy: 缺少 registry-sites 资产：$ASSETS_DIR/registry-sites.json" >&2
+      return 2
+    }
+    registry_sites="$(cat "$ASSETS_DIR/registry-sites.json")"
+  fi
+  local db_bootstrap=""
+  if [ "$renderer_profile" != multi ]; then
+    db_bootstrap="$(cat "$AUX_DIR/db-role-bootstrap.json")"
+  fi
+  ensure_workload_resources_json "$profile"
+  local workload_json
+  workload_json="$(cat "$(workload_resources_file "$profile")")"
+
+  (
+    unset COGNEVA_DEFAULT_CPU COGNEVA_DEFAULT_MEMORY \
+          COGNEVA_DEFAULT_REQUEST_CPU COGNEVA_DEFAULT_REQUEST_MEMORY \
+          COGNEVA_MIN_CPU COGNEVA_MIN_MEMORY \
+          COGNEVA_PVC_DEFAULT_STORAGE COGNEVA_PVC_MAX_STORAGE COGNEVA_PVC_MIN_STORAGE \
+          COGNEVA_LARGEST_LIMIT_SOURCE COGNEVA_LARGEST_LIMIT_CPU_MILLI \
+          COGNEVA_LARGEST_LIMIT_MEMORY_BYTES \
+          COGNEVA_TOTAL_NODES COGNEVA_CLUSTER_DISK_CAPACITY_BYTES \
+          COGNEVA_RENDER_RAW COGNEVA_PROFILE COGNEVA_READY_SERVERS COGNEVA_IMAGE \
+          COGNEVA_CONFIG_JSON COGNEVA_CONFIG_JSON_FILE \
+          COGNEVA_PROMPTS_JSON COGNEVA_PROMPTS_JSON_FILE \
+          COGNEVA_EVOLUTION_CONFIG_JSON COGNEVA_EVOLUTION_CONFIG_JSON_FILE \
+          COGNEVA_DB_ROLE_BOOTSTRAP_JSON COGNEVA_REGISTRY_SITES_JSON
+    if [ "$raw" = 0 ]; then
+      set -a
+      # shellcheck disable=SC1090
+      . "$(render_env_file "$profile")"
+      set +a
+    fi
+    export COGNEVA_PROFILE="$renderer_profile"
+    export COGNEVA_IMAGE="$image"
+    [ -z "$ready" ] || export COGNEVA_READY_SERVERS="$ready"
+    export COGNEVA_WORKLOAD_RESOURCES_JSON="$workload_json"
+    export COGNEVA_CONFIG_JSON_FILE="$CHART_DIR/files/cogneva.json"
+    export COGNEVA_PROMPTS_JSON_FILE="$AUX_DIR/prompts.json"
+    export COGNEVA_EVOLUTION_CONFIG_JSON_FILE="$evolution_config"
+    [ -z "$db_bootstrap" ] || export COGNEVA_DB_ROLE_BOOTSTRAP_JSON="$db_bootstrap"
+    [ -z "$registry_sites" ] || export COGNEVA_REGISTRY_SITES_JSON="$registry_sites"
+    if [ "$raw" = 1 ]; then
+      export COGNEVA_RENDER_RAW=1
+    else
+      unset COGNEVA_RENDER_RAW
+    fi
+    "$bin" render-manifests > "$out"
+  )
 }
 
 # 从一次渲染里投影出额度并写回。读的只有工作负载自己的声明、chart values 里的
@@ -91,13 +236,22 @@ project_governance() {
     --write-values "$values_out" \
     ${quota_args[@]+"${quota_args[@]}"} \
     "$@"
+  # 渲染器读的准入层输入（默认值/上下限/最大活声明/拓扑）从同一次投影读出，
+  # 两次解析的输入逐项相同：节点、容量、最大声明都按同一组参数解析。
+  python3 "$SCRIPT_DIR/project-resource-governance.py" \
+    --rendered "$raw" \
+    --values "$CHART_DIR/values.yaml" \
+    --profile "$PROFILES_DIR/$profile.yaml" \
+    --write-values "$values_out" \
+    "$@" \
+    --render-env > "$(render_env_file "$profile")"
 }
 
 render_profile() {
   local profile="$1" out_dir="$2"
   mkdir -p "$out_dir"
   find "$out_dir" -name '*.yaml' -delete
-  helm_render "$profile" "$out_dir/.rendered.yaml"
+  renderer_render "$profile" "$out_dir/.rendered.yaml"
   python3 - "$out_dir/.rendered.yaml" "$out_dir" "$profile" <<'PY'
 import os, re, sys
 
@@ -105,8 +259,8 @@ src, out_dir, profile = sys.argv[1], sys.argv[2], sys.argv[3]
 text = open(src).read()
 header = (
     "# GENERATED by deploy/scripts/render-deploy.sh — DO NOT EDIT.\n"
-    f"# Source: helm chart deploy/helm/cogneva + profiles/{profile}.yaml\n"
-    "# Change chart templates / values / profile, then re-run render-deploy.sh.\n"
+    "# Source: cogneva render-manifests (inputs: deploy/assets + measured readings)\n"
+    "# Change the renderer inputs, then re-run render-deploy.sh.\n"
 )
 docs = re.split(r"(?m)^---\s*$", text)
 
@@ -212,6 +366,10 @@ PY
 
 mode="write"
 out_dir=""
+AUX_DIR="$(mktemp -d)"
+CLEANUP_DIRS=("$AUX_DIR")
+cleanup() { local d; for d in "${CLEANUP_DIRS[@]}"; do rm -rf "$d"; done; }
+trap cleanup EXIT
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --out)
@@ -230,19 +388,15 @@ if [ "$mode" = out ]; then
   mkdir -p "$out_dir"
   out_dir="$(cd "$out_dir" && pwd)"
   stage="$(mktemp -d)"
-  trap 'rm -rf "$stage"' EXIT
+  CLEANUP_DIRS+=("$stage")
   mkdir -p "$stage/chart"
   cp -a "$CHART_DIR/." "$stage/chart/"
   CHART_DIR="$stage/chart"
   PROFILES_DIR="$CHART_DIR/profiles"
-  export COGNEVA_CHART="$CHART_DIR"
+  prepare_aux_assets
   for p in "${PROFILES[@]}"; do
-    # 投影的输入要和写回路径同形：raw 渲染会关掉治理整段，连 LimitRange 的
-    # 默认 requests/limits 一起消失，未声明资源的容器在投影里按 0 计，而准入
-    # 实际会给它们默认值。新增一份带 initContainer 的工作负载时，这个差足以让
-    # 干净树按旧拓扑重算出的 quota 比 check-governance-consistency 小一档；这里
-    # 直接用带（已提交）治理投影的渲染，和下面写回路径的第一次渲染一致。
-    helm_render "$p" "$stage/raw-$p.yaml"
+    # raw 一遍：治理层关闭，给投影当输入（工作负载声明一分不少）。
+    renderer_render "$p" "$stage/raw-$p.yaml" raw
     # 节点数优先读活集群：这一路是部署器在集群里渲染自己那套清单时走的，
     # 拓扑就是它脚下的集群。读不到（离线 CI、没有 kubectl）才落到副本里那份
     # 已提交的投影首部——那份是离线复算的标定，不是这台集群的拓扑。用错来源
@@ -281,11 +435,12 @@ fi
 # 写回的是投影产物（`values.resource-governance.*.yaml` 与 k3s 的配额基线）；
 # 读者要的是渲染产物本身，那条入口是上面的 `--out`。
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+CLEANUP_DIRS+=("$tmp")
+prepare_aux_assets
 # 投影要一次渲染当输入，而渲染又要读投影产物。先渲染一遍（额度那时是上一版
 # 或空，而额度不影响任何工作负载的声明），算出这一版，再渲染正式产物。
 for p in "${PROFILES[@]}"; do
-  helm_render "$p" "$tmp/raw-$p.yaml"
+  renderer_render "$p" "$tmp/raw-$p.yaml" raw
   if [ "$p" = k3s-single ]; then
     project_governance "$p" "$tmp/raw-$p.yaml" "$(generated_values "$p")" "$QUOTA_BASELINE"
   else

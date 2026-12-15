@@ -217,4 +217,17 @@ if out="$(run "${d}")"; then fail "镜像只改了一侧却判绿：${out}"; fi
 one_error "${out}" "容器镜像"
 grep -q 'image' <<<"${out}" || fail "判红却没点名镜像那一格：${out}"
 
+# 10. checksum/config 必须是 sha256：两侧的取值按构造不同（helm 哈希模板正文，
+#     渲染器哈希配置模型），门按形状归一后不比字面量，但把一格改成不是 sha256
+#     的值必须红——那是声明面坏掉的注解，不是同一个指纹的另一种写法。
+d="$(case_dir bad-checksum)"
+edit_doc "${d}/deploy/k3s/deployment.yaml" \
+  'kind: Deployment' \
+  '        checksum/config: 23ddad0c7dc39e0e68e027b8c61f238dd873e2d7ab08f604ae2dcb836269713d' \
+  '        checksum/config: not-a-sha256'
+if out="$(run "${d}")"; then fail "checksum/config 不是 sha256 却判绿：${out}"; fi
+one_error "${out}" "checksum/config 形状"
+grep -q 'Deployment/cogneva templateAnnotations' <<<"${out}" \
+  || fail "判红却没点名那处模板注解：${out}"
+
 echo "DEPLOY PARITY GATE TESTS OK"

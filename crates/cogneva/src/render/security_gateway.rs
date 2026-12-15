@@ -29,6 +29,21 @@ pub(crate) fn set_resources(
     Ok(())
 }
 
+/// Write the shared config fingerprint into the Pod template's annotations.
+pub(crate) fn set_config_checksum(doc: &mut Value, inputs: &Inputs) -> Result<(), RenderError> {
+    let checksum = super::configmaps::config_checksum(inputs)?;
+    let annotations = doc
+        .pointer_mut("/spec/template/metadata/annotations")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| {
+            RenderError::Stateful(
+                "Pod template has no annotations object for checksum/config".into(),
+            )
+        })?;
+    annotations.insert("checksum/config".into(), json!(checksum));
+    Ok(())
+}
+
 pub(crate) fn set_images(doc: &mut Value, image: &str) {
     let Some(spec) = doc.pointer_mut(cog_core::contract::env_supersede::POD_TEMPLATE) else {
         return;
@@ -61,6 +76,7 @@ pub fn render(inputs: &Inputs) -> Result<Value, RenderError> {
     doc["metadata"]["namespace"] = json!(inputs.namespace);
     set_images(&mut doc, &inputs.image);
     set_resources(&mut doc, cog_core::topology::SECURITY_GATEWAY, inputs)?;
+    set_config_checksum(&mut doc, inputs)?;
     if inputs.profile == Profile::Multi {
         if let Some(envs) = doc
             .pointer_mut("/spec/template/spec/containers/0/env")

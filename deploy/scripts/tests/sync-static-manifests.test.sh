@@ -31,6 +31,9 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
+export COGNEVA_BIN="${COGNEVA_BIN:-$repo/target/debug/cogneva}"
+export COGNEVA_KUBECTL="${COGNEVA_KUBECTL:-false}"
+[ -x "$COGNEVA_BIN" ] || { echo "缺少依赖：渲染器二进制 $COGNEVA_BIN（先 cargo build --bin cogneva）" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "缺少依赖：python3" >&2; exit 2; }
 python3 -c 'import yaml' 2>/dev/null || { echo "缺少依赖：python3-yaml" >&2; exit 2; }
 

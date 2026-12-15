@@ -99,6 +99,24 @@ def claims_in(spec):
     return out
 
 
+def volume_template_claims(doc):
+    """StatefulSet 的 volumeClaimTemplates 也是持久卷声明。
+
+    实际 PVC 名是 `<模板>-<StatefulSet>-<序号>`；判词表登记的是模板族
+    `<模板>-<StatefulSet>`（去掉随副本数变的序号）。`data-nats-cluster` 等
+    就是这一列。
+    """
+    if doc.get("kind") != "StatefulSet":
+        return []
+    name = (doc.get("metadata") or {}).get("name", "")
+    out = []
+    for template in (doc.get("spec") or {}).get("volumeClaimTemplates") or []:
+        template_name = (template.get("metadata") or {}).get("name")
+        if template_name:
+            out.append(f"{template_name}-{name}")
+    return out
+
+
 def load_profile(profile_dir):
     """每个带 Pod 模板的对象一行：名字 + 卷声明里的 claim 集合。"""
     workloads = []
@@ -108,11 +126,13 @@ def load_profile(profile_dir):
                 if not doc or not doc.get("kind"):
                     continue
                 name = (doc.get("metadata") or {}).get("name", "")
+                claims = set(claims_in(pod_spec(doc)))
+                claims.update(volume_template_claims(doc))
                 workloads.append(
                     {
                         "kind": doc["kind"],
                         "name": name,
-                        "claims": set(claims_in(pod_spec(doc))),
+                        "claims": claims,
                     }
                 )
     return workloads

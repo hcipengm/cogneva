@@ -86,6 +86,7 @@ python3 - deploy/rendered deploy/k3s <<'PYEOF'
 import glob
 import json
 import os
+import re
 import sys
 
 import yaml
@@ -144,6 +145,43 @@ def port_numbers(tmpl):
 
 def selector_matches(selector, labels):
     return bool(selector) and all(labels.get(k) == v for k, v in selector.items())
+
+
+def dynamic_label_keys(tmpl, configmap_text, podspec):
+    """Pod labels a process writes itself, read from the ConfigMap it mounts.
+
+    Patroni's Kubernetes DCS config declares `role_label: <key>` and labels its
+    Pods primary/replica at runtime; the Pod template can only carry the static
+    labels. The declaration lives in the workload's own ConfigMap, so the gate
+    reads the keys from there instead of hard-coding patroni's name: a selector
+    key that the workload's config says is runtime-assigned matches even though
+    the template does not spell it. Every other key still has to match statically.
+    """
+    out = set()
+    for volume in podspec.get("volumes") or []:
+        if not isinstance(volume, dict):
+            continue
+        name = (volume.get("configMap") or {}).get("name")
+        if not name:
+            continue
+        for text in configmap_text.get(name, []):
+            for match in re.finditer(r"(?m)^\s*role_label:\s*([A-Za-z0-9_.-]+)\s*$", text):
+                out.add(match.group(1))
+    return out
+
+
+def selector_matches_with_dynamic(selector, labels, dynamic):
+    if not selector:
+        return False
+    static_hit = False
+    for key, value in selector.items():
+        if labels.get(key) == value:
+            static_hit = True
+        elif key in dynamic:
+            continue
+        else:
+            return False
+    return static_hit
 
 
 def label_selector_matches(selector, labels):
@@ -357,6 +395,20 @@ for pname, sources in trees:
     services = [d for d in docs if d.get("kind") == "Service"]
     pvcs = {d["metadata"]["name"] for d in docs if d.get("kind") == "PersistentVolumeClaim"}
     configmaps = {d["metadata"]["name"] for d in docs if d.get("kind") == "ConfigMap"}
+    configmap_text = {}
+    for doc in docs:
+        if doc.get("kind") != "ConfigMap":
+            continue
+        name = (doc.get("metadata") or {}).get("name")
+        if not name:
+            continue
+        configmap_text[name] = [
+            text for text in (doc.get("data") or {}).values() if isinstance(text, str)
+        ]
+    workload_dynamic = {
+        id(d): dynamic_label_keys(t, configmap_text, t.get("spec") or {})
+        for (d, t) in workloads
+    }
     secrets_present = {d["metadata"]["name"] for d in docs if d.get("kind") == "Secret"}
     service_ports = {}
     for svc in services:
@@ -376,7 +428,9 @@ for pname, sources in trees:
             continue
         selected = [
             (d, t) for (d, t) in workloads
-            if selector_matches(selector, t["metadata"].get("labels") or {})
+            if selector_matches_with_dynamic(
+                selector, t["metadata"].get("labels") or {}, workload_dynamic.get(id(d), set())
+            )
         ]
         if not selected:
             fail("%s：Service %s 的 selector %r 没有选中任何工作负载（它的 endpoints 会为空）"

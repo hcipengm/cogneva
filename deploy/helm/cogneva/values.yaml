@@ -334,13 +334,29 @@ backup:
         # 网关自持的 GitHub 裸镜像缓存：内容全部可从外部真相源重取，镜像缺失只
         # 拉长拉取延迟，不丢数据。
         carriedBy: discardable
-      qdrant-pvc:
+      data-qdrant-cluster:
         # 向量数据由包里的服务端一致性快照承载（qdrant/<collection>.snapshot），
-        # 卷自身的字节不走包。
+        # 卷自身的字节不走包。名字是 StatefulSet 卷模板的 claim 前缀
+        # （<模板>-<StatefulSet>，实际卷名再带序号）。
         carriedBy: serviceExport
-      nats-pvc:
+      data-nats-cluster:
         # JetStream 里未消费的消息与在途事件：权威状态在 PG 与对象层，消费者重连
         # 后自重建（与 manifest lossy_surfaces 的 nats 面同一句判词）。
+        carriedBy: discardable
+      data-postgres:
+        # 单机数据库的卷：恢复数据由包里的 pg_dump（postgres/ 段）承载，卷自身的
+        # 字节不走包。
+        carriedBy: serviceExport
+      data-patroni:
+        # 多站 Patroni 实例的卷：数据库数据同样由包里的 pg_dump 承载。
+        carriedBy: serviceExport
+      data-redis:
+        # 缓存、租约与去重计数：全部是可重建的派生状态（与 lossy_surfaces 的
+        # redis 面同一句判词）。
+        carriedBy: discardable
+      sandbox-data-cogneva-sandbox-executor:
+        # 沙盒执行器每副本的工作区（worktree 与构建缓存）：任务从源仓库重建，换机
+        # 后不留存。
         carriedBy: discardable
       cogneva-evolution-pvc:
         # 进化 Pod 的沙箱工作检出（/opt/cogneva/sandbox）：一次克隆的工作区，从

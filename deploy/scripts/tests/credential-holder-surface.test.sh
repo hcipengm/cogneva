@@ -119,12 +119,13 @@ p = sys.argv[1]
 lines = open(p).read().split("\n")
 for i, line in enumerate(lines):
     if line.strip() == "- name: COGNEVA_GITHUB_API_BASE":
+        indent = line[: len(line) - len(line.lstrip())]
         lines[i:i] = [
-            '            - name: COGNEVA_LEAKED_TOKEN',
-            '              valueFrom:',
-            '                secretKeyRef:',
-            '                  name: cogneva-secrets-oob',
-            '                  key: github-token',
+            indent + "- name: COGNEVA_LEAKED_TOKEN",
+            indent + "  valueFrom:",
+            indent + "    secretKeyRef:",
+            indent + "      name: cogneva-secrets-oob",
+            indent + "      key: github-token",
         ]
         break
 else:
@@ -145,12 +146,13 @@ p = sys.argv[1]
 lines = open(p).read().split("\n")
 for i, line in enumerate(lines):
     if line.strip() == "- name: COGNEVA_GITHUB_API_BASE":
+        indent = line[: len(line) - len(line.lstrip())]
         lines[i:i] = [
-            '            - name: COGNEVA_LEAKED_TOKEN',
-            '              valueFrom:',
-            '                secretKeyRef:',
-            '                  name: cogneva-secrets-oob',
-            '                  key: github-token',
+            indent + "- name: COGNEVA_LEAKED_TOKEN",
+            indent + "  valueFrom:",
+            indent + "    secretKeyRef:",
+            indent + "      name: cogneva-secrets-oob",
+            indent + "      key: github-token",
         ]
         break
 else:
@@ -165,14 +167,18 @@ grep -q "\[k3s-single\] 比 \[k3s-multi\] 多一个持有者：Deployment/cognev
 #     所以这条不走键头上的声明，走的是「谁都不许整片拿」那条判据。
 mirror
 for prof in "${PROFILES[@]}"; do
-  edit "${work}/root/deploy/rendered/${prof}/41-deployment-cogneva.yaml" \
-    "      volumes:
-        - name: data" \
-    "      volumes:
-        - name: leaked-oob
-          secret:
-            secretName: cogneva-secrets-oob
-        - name: data"
+  python3 - "${work}/root/deploy/rendered/${prof}/41-deployment-cogneva.yaml" <<'PY'
+import sys, yaml
+
+p = sys.argv[1]
+docs = [d for d in yaml.safe_load_all(open(p)) if d]
+for d in docs:
+    if d.get("kind") == "Deployment" and d["metadata"]["name"] == "cogneva":
+        volumes = d["spec"]["template"]["spec"]["volumes"]
+        volumes.insert(0, {"name": "leaked-oob", "secret": {"secretName": "cogneva-secrets-oob"}})
+with open(p, "w") as fh:
+    yaml.safe_dump_all(docs, fh)
+PY
 done
 out="$(run_gate)" && fail "整片挂上带外 Secret 时应当红，实际绿：${out}"
 grep -q "Deployment/cogneva 对 cogneva-secrets-oob 有整对象访问（路径 volume，read）" <<<"${out}" \
@@ -242,16 +248,30 @@ grep -q "clickhouse-password 上方没有 \`# readers:\` 行" <<<"${out}" \
 # 6) 读一个没人建的键却不是 optional
 mirror
 python3 - "${work}/root/${APP_DEPLOY}" <<'PY'
-import sys
+import sys, yaml
+
 p = sys.argv[1]
-lines = open(p).read().split("\n")
-for i, line in enumerate(lines):
-    if line.strip() == "key: smtp-password" and lines[i + 1].strip() == "optional: true":
-        del lines[i + 1]
-        break
-else:
-    raise SystemExit("副本里 smtp-password 不是 optional 形态，用例失效")
-open(p, "w").write("\n".join(lines))
+docs = [d for d in yaml.safe_load_all(open(p)) if d]
+hit = False
+for d in docs:
+    if d.get("kind") != "Deployment":
+        continue
+    for c in d["spec"]["template"]["spec"].get("containers", []):
+        for env in c.get("env", []) or []:
+            ref = ((env.get("valueFrom") or {}).get("secretKeyRef") or {})
+            if ref.get("key") == "smtp-password":
+                ref.pop("optional", None)
+                hit = True
+    for c in d["spec"]["template"]["spec"].get("initContainers", []) or []:
+        for env in c.get("env", []) or []:
+            ref = ((env.get("valueFrom") or {}).get("secretKeyRef") or {})
+            if ref.get("key") == "smtp-password":
+                ref.pop("optional", None)
+                hit = True
+if not hit:
+    raise SystemExit("副本里没有 smtp-password 读点，用例失效")
+with open(p, "w") as fh:
+    yaml.safe_dump_all(docs, fh)
 PY
 out="$(run_gate)" && fail "非 optional 读未声明键时应当红，实际绿：${out}"
 grep -q "Deployment/cogneva/.*按名读 cogneva-secrets/smtp-password" <<<"${out}" \
@@ -268,13 +288,19 @@ grep -q "Role/cogneva-security-gateway 授了 Secret 的 read,write，却没有 
 mirror
 # 三种形态都改：只改一种会先红在「形态之间持有面不一致」上，那是另一条判据。
 for prof in "${PROFILES[@]}"; do
-  edit "${work}/root/deploy/rendered/${prof}/17-rolebinding-cogneva-security-gateway.yaml" \
-    "subjects:
-  - kind: ServiceAccount
-    name: cogneva-security-gateway" \
-    "subjects:
-  - kind: ServiceAccount
-    name: cogneva-evolution"
+  python3 - "${work}/root/deploy/rendered/${prof}/17-rolebinding-cogneva-security-gateway.yaml" <<'PY'
+import sys, yaml
+
+p = sys.argv[1]
+docs = [d for d in yaml.safe_load_all(open(p)) if d]
+for d in docs:
+    if d.get("kind") == "RoleBinding":
+        for subject in d.get("subjects") or []:
+            if subject.get("name") == "cogneva-security-gateway":
+                subject["name"] = "cogneva-evolution"
+with open(p, "w") as fh:
+    yaml.safe_dump_all(docs, fh)
+PY
 done
 out="$(run_gate)" && fail "整对象权限给了别的身份时应当红，实际绿：${out}"
 grep -q "ServiceAccount/cogneva-evolution 对 cogneva-secrets-oob 有整对象访问" <<<"${out}" \

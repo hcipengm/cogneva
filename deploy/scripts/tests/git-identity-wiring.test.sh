@@ -89,10 +89,23 @@ grep -q "COGNEVA_GATEWAY_GIT_IDENTITY_REPO" <<<"${out}" || fail "没点名缺的
 # 3) 两侧取值不同
 reset_tree
 python3 - "${work}/root/${GW_DEPLOY}" <<'PY'
-import sys
+import sys, yaml
+
 p = sys.argv[1]
-s = open(p).read().replace('value: "hcipengm/cogneva"', 'value: "someone-else/other"')
-open(p, "w").write(s)
+docs = [d for d in yaml.safe_load_all(open(p)) if d]
+hit = False
+for d in docs:
+    if d.get("kind") != "Deployment":
+        continue
+    for c in d["spec"]["template"]["spec"].get("containers", []):
+        for env in c.get("env", []) or []:
+            if env.get("name") == "COGNEVA_GATEWAY_GIT_IDENTITY_REPO":
+                env["value"] = "someone-else/other"
+                hit = True
+if not hit:
+    raise SystemExit("副本里没有基线仓库 env，用例失效")
+with open(p, "w") as fh:
+    yaml.safe_dump_all(docs, fh)
 PY
 out="$(run_gate)" && fail "两侧取值不同时应当红，实际绿：${out}"
 grep -q "出现了多个取值" <<<"${out}" || fail "没报出取值冲突：${out}"
@@ -100,17 +113,29 @@ grep -q "出现了多个取值" <<<"${out}" || fail "没报出取值冲突：${o
 # 4) 归属声明多写了一处
 reset_tree
 python3 - "${work}/root/${APP_DEPLOY}" <<'PY'
-import sys
+import sys, yaml
+
 p = sys.argv[1]
-lines = open(p).read().split("\n")
-for i, line in enumerate(lines):
-    if line.strip() == 'value: "hcipengm/cogneva"':
-        lines[i + 1:i + 1] = ['            - name: COGNEVA_CREDENTIAL_LOOP_OWNER',
-                              '              value: "true"']
-        break
-else:
+docs = [d for d in yaml.safe_load_all(open(p)) if d]
+hit = False
+for d in docs:
+    if d.get("kind") != "Deployment":
+        continue
+    for c in d["spec"]["template"]["spec"].get("containers", []):
+        env = c.get("env")
+        if not env:
+            continue
+        for entry in env:
+            if entry.get("name") == "COGNEVA_GATEWAY_GIT_IDENTITY_REPO":
+                env.append({"name": "COGNEVA_CREDENTIAL_LOOP_OWNER", "value": "true"})
+                hit = True
+                break
+        if hit:
+            break
+if not hit:
     raise SystemExit("副本里没有基线仓库 env，用例失效")
-open(p, "w").write("\n".join(lines))
+with open(p, "w") as fh:
+    yaml.safe_dump_all(docs, fh)
 PY
 out="$(run_gate)" && fail "两个属主时应当红，实际绿：${out}"
 grep -q "有 2 个" <<<"${out}" || fail "没报出属主个数：${out}"
@@ -118,13 +143,23 @@ grep -q "有 2 个" <<<"${out}" || fail "没报出属主个数：${out}"
 # 5) 取值不是 Rust 侧认的真值
 reset_tree
 python3 - "${work}/root/${GW_DEPLOY}" <<'PY'
-import sys
+import sys, yaml
+
 p = sys.argv[1]
-s = open(p).read().replace(
-    'COGNEVA_CREDENTIAL_LOOP_OWNER\n              value: "true"',
-    'COGNEVA_CREDENTIAL_LOOP_OWNER\n              value: "yes"')
-assert 'value: "yes"' in s
-open(p, "w").write(s)
+docs = [d for d in yaml.safe_load_all(open(p)) if d]
+hit = False
+for d in docs:
+    if d.get("kind") != "Deployment":
+        continue
+    for c in d["spec"]["template"]["spec"].get("containers", []):
+        for env in c.get("env", []) or []:
+            if env.get("name") == "COGNEVA_CREDENTIAL_LOOP_OWNER":
+                env["value"] = "yes"
+                hit = True
+if not hit:
+    raise SystemExit("副本里没有归属声明 env，用例失效")
+with open(p, "w") as fh:
+    yaml.safe_dump_all(docs, fh)
 PY
 out="$(run_gate)" && fail "归属声明写成非真值时应当红，实际绿：${out}"
 grep -q "'yes'" <<<"${out}" || fail "没点名那个字面量：${out}"
@@ -135,27 +170,39 @@ grep -q "'yes'" <<<"${out}" || fail "没点名那个字面量：${out}"
 # Secret 写权的 SA 上，才能单独钉住「声明 ∩ 写权」这一次比对。
 reset_tree
 python3 - "${work}/root/${GW_DEPLOY}" "${work}/root/${EVO_DEPLOY}" <<'PY'
-import sys
+import sys, yaml
+
 gw, evo = sys.argv[1], sys.argv[2]
-pair = ["            - name: COGNEVA_CREDENTIAL_LOOP_OWNER",
-        '              value: "true"']
-lines = open(gw).read().split("\n")
-out, i = [], 0
-while i < len(lines):
-    if lines[i:i + 2] == pair:
-        i += 2
+gw_docs = [d for d in yaml.safe_load_all(open(gw)) if d]
+evo_docs = [d for d in yaml.safe_load_all(open(evo)) if d]
+pair = {"name": "COGNEVA_CREDENTIAL_LOOP_OWNER", "value": "true"}
+removed = False
+for d in gw_docs:
+    if d.get("kind") != "Deployment":
         continue
-    out.append(lines[i])
-    i += 1
-open(gw, "w").write("\n".join(out))
-lines = open(evo).read().split("\n")
-for i, line in enumerate(lines):
-    if line.strip() == "env:":
-        lines[i + 1:i + 1] = pair
+    for c in d["spec"]["template"]["spec"].get("containers", []):
+        env = c.get("env") or []
+        c["env"] = [e for e in env if e.get("name") != pair["name"]]
+        if len(c["env"]) != len(env):
+            removed = True
+inserted = False
+for d in evo_docs:
+    if d.get("kind") != "Deployment":
+        continue
+    for c in d["spec"]["template"]["spec"].get("containers", []):
+        env = c.get("env")
+        if env is not None:
+            env.append(dict(pair))
+            inserted = True
+            break
+    if inserted:
         break
-else:
-    raise SystemExit("副本里没有 env 块，用例失效")
-open(evo, "w").write("\n".join(lines))
+if not removed or not inserted:
+    raise SystemExit("副本里没有可挪动的归属声明，用例失效")
+with open(gw, "w") as fh:
+    yaml.safe_dump_all(gw_docs, fh)
+with open(evo, "w") as fh:
+    yaml.safe_dump_all(evo_docs, fh)
 PY
 out="$(run_gate)" && fail "属主没有 Secret 写权时应当红，实际绿：${out}"
 grep -q "不在持有 Secret 写权的 SA 集合" <<<"${out}" || fail "没报出声明与授权对不上：${out}"

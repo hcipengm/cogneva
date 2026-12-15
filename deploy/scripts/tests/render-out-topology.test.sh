@@ -16,6 +16,9 @@ repo="$(cd "${here}/../../.." && pwd)"
 render="${repo}/deploy/scripts/render-deploy.sh"
 fail() { echo "FAIL: $*"; exit 1; }
 
+export COGNEVA_BIN="${COGNEVA_BIN:-$repo/target/debug/cogneva}"
+export COGNEVA_KUBECTL="${COGNEVA_KUBECTL:-false}"
+[ -x "$COGNEVA_BIN" ] || { echo "missing dependency: renderer binary $COGNEVA_BIN (cargo build --bin cogneva)" >&2; exit 2; }
 command -v helm >/dev/null || { echo "missing dependency: helm" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "missing dependency: python3" >&2; exit 2; }
 

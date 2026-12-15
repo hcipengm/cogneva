@@ -89,7 +89,7 @@ spec:
       annotations:
         # searxng-settings 的指纹：只改配置的那次升级也必须换 Pod，否则进程仍按
         # 启动时读到的 settings.yml 跑（文件由 kubelet 就地更新，进程不会重读）。
-        checksum/config: b73d81e84b48f76239b5c68c7da87d9527993e963946f090feece0b72db17eb9
+        checksum/config: 411c218347d5a53acf129c9c5d838b44102723fccae86be711188c573686cf28
       labels:
         app.kubernetes.io/name: searxng
         app.kubernetes.io/component: search

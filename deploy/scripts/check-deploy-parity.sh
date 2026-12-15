@@ -67,7 +67,7 @@ kubectl kustomize deploy/k3s > "$TMP/k3s.yaml"
 bash deploy/scripts/render-chart.sh k3s-single > "$TMP/helm.yaml"
 
 python3 - "$TMP/k3s.yaml" "$TMP/helm.yaml" <<'PYEOF'
-import sys, json, yaml
+import sys, json, re, yaml
 
 def load(path, side):
     """Documents by (kind, name).
@@ -119,6 +119,25 @@ POD_INSTALL_LABELS = OBJECT_INSTALL_LABELS - {'app.kubernetes.io/name'}
 
 def strip_labels(labels, drop):
     return {k: v for k, v in (labels or {}).items() if k not in drop}
+
+def template_annotations_sig(annotations):
+    """Pod template annotations, normalising the config digest's *value* only.
+
+    `checksum/config` digests the rendered templates' bytes themselves: helm's
+    helper hashes the template text (comments and all), the renderer hashes its
+    config model, so the two hex strings differ by construction for the same
+    config content. What parity must hold is that both sides carry the annotation
+    and that it is a sha256; the content it covers is compared directly through
+    the ConfigMap objects below.
+    """
+    out = dict(annotations or {})
+    if 'checksum/config' in out:
+        raw = str(out['checksum/config'])
+        out['checksum/config'] = (
+            '<sha256>' if re.fullmatch(r'[0-9a-f]{64}', raw)
+            else f'<not-a-sha256:{raw}>'
+        )
+    return json.dumps(out, sort_keys=True)
 
 def obj_sig(doc, drop=OBJECT_INSTALL_LABELS):
     """对象里「它是干什么的」那一份：整份对象减 apiVersion/kind 与安装来源标签。
@@ -255,7 +274,7 @@ def workload(doc):
            # 部署来源、镜像版本这类标签两侧按构造不同，剔除（见文件头）。
            'templateLabels': json.dumps(strip_labels(pm.get('labels'), POD_INSTALL_LABELS),
                                         sort_keys=True),
-           'templateAnnotations': json.dumps(pm.get('annotations') or {}, sort_keys=True),
+           'templateAnnotations': template_annotations_sig(pm.get('annotations')),
            'volumes': sorted(vol_sig(v) for v in ps.get('volumes', []))}
     conts = {}
     for c in ps.get('containers', []) + ps.get('initContainers', []):

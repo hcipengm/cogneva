@@ -58,6 +58,8 @@ if [ "${1:-}" = "--list-keys" ]; then
   {
     sed -n 's/^[[:space:]]*ensure_random \([A-Za-z0-9._-]*\).*/\1/p' "${BASH_SOURCE[0]}" | sort -u |
       while IFS= read -r k; do printf '%s\t%s\n' "${SECRET}" "$k"; done
+    sed -n 's/^[[:space:]]*ensure_random_in "\$PATRONI_SECRET" \([A-Za-z0-9._-]*\).*/\1/p' "${BASH_SOURCE[0]}" | sort -u |
+      while IFS= read -r k; do printf '%s\t%s\n' "${PATRONI_SECRET}" "$k"; done
     printf '%s\t%s\n' "${SECRET}" instance-fingerprint
     printf '%s\t%s\n' "${SECRET}" seaweedfs-s3.json
     for k in "${OOB_KEYS[@]}"; do printf '%s\t%s\n' "${OOB_SECRET}" "$k"; done

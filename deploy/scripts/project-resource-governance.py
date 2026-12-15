@@ -1136,9 +1136,56 @@ def governance_inputs(_values_path=None, _profile_path=None):
     }
 
 
+def emit_workload_resources_json(args):
+    """渲染器要的 COGNEVA_WORKLOAD_RESOURCES_JSON：活集群优先，读不到按记录快照。
+
+    每一格 requests/limits 都是读数：量不到活集群时回落到投影产物首部记下的
+    上一次读数；两处都没有就拒绝出数，而不是编一份默认声明。输出是写进
+    COGNEVA_WORKLOAD_RESOURCES_JSON 的扁平对象（渲染器的形状）；来源打在
+    stderr，stdout 只有那一份 JSON。
+    """
+    namespace = os.environ.get("COGNEVA_NAMESPACE", "cogneva")
+    workloads = None
+    source = None
+    live = live_workload_limits(namespace)
+    if live is not None:
+        workloads = live["workloads"]
+        source = "live"
+    else:
+        snapshot = args.workload_resources_from or args.write_values
+        if snapshot:
+            recorded = recorded_workloads(snapshot)
+            if recorded:
+                workloads = recorded
+                source = "recorded"
+    if workloads is None:
+        where = args.workload_resources_from or args.write_values
+        print(
+            "FAIL: 读不到活集群里工作负载的 requests/limits（COGNEVA_NAMESPACE="
+            f"{namespace}），也没有可回落的记录快照"
+            + (f"（{where} 首部没有 `# 实测 workload-resources-json:`）" if where else "")
+            + "：COGNEVA_WORKLOAD_RESOURCES_JSON 是渲染输入，量不到不编一个数。",
+            file=sys.stderr,
+        )
+        return 2
+    flat = {}
+    for name, spec in workloads.items():
+        req = spec.get("requests") or {}
+        lim = spec.get("limits") or {}
+        flat[name] = {
+            "requests_cpu": str(req.get("cpu", "")).strip(),
+            "requests_memory": str(req.get("memory", "")).strip(),
+            "limits_cpu": str(lim.get("cpu", "")).strip(),
+            "limits_memory": str(lim.get("memory", "")).strip(),
+        }
+    print(f"NOTE: workload resources came from {source}", file=sys.stderr)
+    print(json.dumps(flat, sort_keys=True, separators=(",", ":")))
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--rendered", required=True, help="渲染产物目录或单个 YAML")
+    ap.add_argument("--rendered", help="渲染产物目录或单个 YAML")
     ap.add_argument(
         "--values", help="chart values.yaml（读 LimitRange 默认值/上下限）"
     )
@@ -1196,8 +1243,22 @@ def main():
         action="store_true",
         help="print the COGNEVA_* env the renderer consumes for the LimitRange inputs",
     )
+    ap.add_argument(
+        "--workload-resources-json",
+        action="store_true",
+        help="print COGNEVA_WORKLOAD_RESOURCES_JSON (live cluster first, recorded snapshot fallback)",
+    )
+    ap.add_argument(
+        "--workload-resources-from",
+        help="从这份生成文件首部的 `# 实测 workload-resources-json:` 读记录快照（离线复算用）",
+    )
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
+
+    if args.workload_resources_json:
+        return emit_workload_resources_json(args)
+    if not args.rendered:
+        ap.error("--rendered is required unless --workload-resources-json is given")
 
     declared = governance_inputs(args.values, args.profile)
     nodes = resolve_nodes(args.nodes, args.nodes_from)
@@ -1384,6 +1445,10 @@ def main():
             env_lines["COGNEVA_LARGEST_LIMIT_MEMORY_BYTES"] = largest.get(
                 "memory_bytes", 0
             )
+        env_lines["COGNEVA_TOTAL_NODES"] = p["_nodes"]
+        storage = (p.get("_capacity") or {}).get("storage")
+        if storage:
+            env_lines["COGNEVA_CLUSTER_DISK_CAPACITY_BYTES"] = storage[0]
         for key, value in env_lines.items():
             print(f"{key}={shlex.quote(str(value))}")
         return 0

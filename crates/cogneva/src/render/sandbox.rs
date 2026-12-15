@@ -14,12 +14,10 @@ use super::{Inputs, RenderError, PLACEMENT_LABEL};
 use cog_core::claim_footprint::MOUNTS_ENV;
 use cog_core::paths::APP_DIR;
 use cog_core::topology::{
-    CLUSTER_DOMAIN, COMPONENT_SANDBOX_EXECUTOR, CONFIG_CONFIGMAP, ENV_CONFIGMAP, K8S_VERSION_LABEL,
-    LABEL_COMPONENT, LABEL_NAME, LOGS_LABEL, SANDBOX_EGRESS_POLICY, SANDBOX_EXECUTOR,
-    SANDBOX_PODS_SERVICE,
+    CLUSTER_DOMAIN, COMPONENT_SANDBOX_EXECUTOR, ENV_CONFIGMAP, K8S_VERSION_LABEL, LABEL_COMPONENT,
+    LABEL_NAME, LOGS_LABEL, SANDBOX_EGRESS_POLICY, SANDBOX_EXECUTOR, SANDBOX_PODS_SERVICE,
 };
 use serde_json::{json, Map, Value};
-use sha2::{Digest, Sha256};
 
 // cap: fixed — the executor's single outward port (metrics and HTTP), named by
 // its Services, probes and the application's config document.
@@ -163,20 +161,7 @@ fn probe(path: &str, attempts: u32, period: u32, answer: u32) -> Value {
 }
 
 fn config_checksum(inputs: &Inputs) -> Result<String, RenderError> {
-    let docs = super::configmaps::render(inputs)?;
-    let selected: Vec<&Value> = docs
-        .iter()
-        .filter(|doc| {
-            matches!(
-                doc["metadata"]["name"].as_str(),
-                Some(ENV_CONFIGMAP) | Some(CONFIG_CONFIGMAP)
-            )
-        })
-        .collect();
-    let bytes = serde_json::to_vec(&selected)
-        .map_err(|e| RenderError::Config(format!("sandbox checksum input: {e}")))?;
-    let digest = Sha256::digest(&bytes);
-    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+    super::configmaps::config_checksum(inputs)
 }
 
 fn resources(inputs: &Inputs) -> Result<Value, RenderError> {
