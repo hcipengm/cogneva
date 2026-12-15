@@ -220,10 +220,9 @@ fn inputs_from_env() -> Result<Inputs, String> {
 }
 
 /// `--name=value` 或 `--name value`，只看子命令之后的参数。
-fn arg_value(name: &str) -> Option<String> {
-    let mut args = std::env::args().skip_while(|a| a != "render-manifests");
-    args.next()?;
-    let rest: Vec<String> = args.collect();
+fn arg_value(args: &[String], name: &str) -> Option<String> {
+    let start = args.iter().position(|a| a == "render-manifests")? + 1;
+    let rest = &args[start..];
     let mut index = 0;
     while index < rest.len() {
         let arg = &rest[index];
@@ -238,6 +237,16 @@ fn arg_value(name: &str) -> Option<String> {
     None
 }
 
+/// Whether a bare flag appears after the subcommand (`--flag` or `--flag=...`).
+fn has_flag(args: &[String], name: &str) -> bool {
+    let Some(start) = args.iter().position(|a| a == "render-manifests") else {
+        return false;
+    };
+    args[start + 1..]
+        .iter()
+        .any(|a| a == name || a.starts_with(&format!("{name}=")))
+}
+
 pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     run_with(&mut std::io::stdout().lock()).await
 }
@@ -247,7 +256,15 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
 /// else. stdout is data here; every log line goes to stderr (the binary's
 /// starting line already does).
 pub(crate) async fn run_with<W: Write>(out: &mut W) -> Result<(), Box<dyn std::error::Error>> {
-    if arg_value("--list-profiles").is_some() {
+    let args: Vec<String> = std::env::args().collect();
+    run_with_args(&args, out).await
+}
+
+pub(crate) async fn run_with_args<W: Write>(
+    args: &[String],
+    out: &mut W,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if has_flag(args, "--list-profiles") {
         for profile in Profile::ALL {
             writeln!(out, "{}", profile.dir_name())?;
         }
@@ -259,7 +276,7 @@ pub(crate) async fn run_with<W: Write>(out: &mut W) -> Result<(), Box<dyn std::e
             message,
         ))
     })?;
-    let raw = arg_value("--format").unwrap_or_else(|| "yaml".to_string());
+    let raw = arg_value(args, "--format").unwrap_or_else(|| "yaml".to_string());
     let format = ExportFormat::parse(&raw).ok_or_else(|| -> Box<dyn std::error::Error> {
         Box::new(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -301,7 +318,7 @@ pub(crate) async fn run_with<W: Write>(out: &mut W) -> Result<(), Box<dyn std::e
         }
         // 导出面：标准 chart 目录，供交付引擎消费。生成物不落仓，落点由 --out 指定。
         ExportFormat::HelmChart => {
-            let dir = arg_value("--out").ok_or_else(|| -> Box<dyn std::error::Error> {
+            let dir = arg_value(args, "--out").ok_or_else(|| -> Box<dyn std::error::Error> {
                 Box::new(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,
                     "helm-chart 导出需要 --out <目录>",
@@ -415,6 +432,20 @@ mod tests {
         assert!(
             text.matches("kind:").count() >= 6,
             "the stream must carry the rendered objects"
+        );
+    }
+    #[tokio::test]
+    async fn list_profiles_prints_all_profiles_without_other_inputs() {
+        let mut out = Vec::new();
+        let args = vec![
+            "cogneva".to_string(),
+            "render-manifests".to_string(),
+            "--list-profiles".to_string(),
+        ];
+        run_with_args(&args, &mut out).await.expect("list profiles");
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "k3s-single\nk3s-multi\nk8s-standard\n"
         );
     }
 }

@@ -3,6 +3,8 @@
 //! the live declaration reading at render time (resources). The shapes keep only
 //! structure: names, env, mount paths, keys.
 
+use super::defaults::{SHUTDOWN_BUDGET_MS, SHUTDOWN_GRACE_SECONDS};
+
 use super::Profile;
 use cog_core::topology::{EVOLUTION, SECURITY_GATEWAY};
 use serde_json::Value;
@@ -101,7 +103,7 @@ const SHAPE_STARTUPPROBE_PERIODSECONDS_5: i64 = 5;
 const SHAPE_STARTUPPROBE_TIMEOUTSECONDS_5: i64 = 5;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: termination_grace_45
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
-const SHAPE_TERMINATION_GRACE_45: i64 = 45;
+const SHAPE_TERMINATION_GRACE_45: i64 = SHUTDOWN_GRACE_SECONDS as i64;
 
 pub fn number(key: &str) -> Option<i64> {
     match key {
@@ -144,7 +146,26 @@ pub fn number(key: &str) -> Option<i64> {
 pub fn materialize(text: &str) -> Result<Value, String> {
     let mut v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     fill(&mut v);
+    fill_shutdown_budget(&mut v);
     Ok(v)
+}
+
+/// Every workload shape carries the drain budget derived from the shutdown
+/// policy constants, never a literal frozen in the shape JSON.
+fn fill_shutdown_budget(v: &mut Value) {
+    const SHUTDOWN_TIMEOUT_ENV: &str = "COGNEVA_SHUTDOWN_TIMEOUT_MS";
+    match v {
+        Value::Array(a) => a.iter_mut().for_each(fill_shutdown_budget),
+        Value::Object(m) => {
+            if m.get("name").and_then(Value::as_str) == Some(SHUTDOWN_TIMEOUT_ENV) {
+                if let Some(value) = m.get_mut("value") {
+                    *value = Value::String(SHUTDOWN_BUDGET_MS.to_string());
+                }
+            }
+            m.values_mut().for_each(fill_shutdown_budget);
+        }
+        _ => {}
+    }
 }
 
 fn fill(v: &mut Value) {
