@@ -80,11 +80,35 @@ pub fn canonical_workload_resources() -> BTreeMap<String, ContainerResources> {
             },
         );
     };
-    add("cogneva", "230m", "1104Mi", "4", "12Gi");
+    add(
+        cog_core::topology::MAIN_DEPLOYMENT,
+        "230m",
+        "1104Mi",
+        "4",
+        "12Gi",
+    );
     add("cogneva-edge", "500m", "512Mi", "2", "3Gi");
-    add("cogneva-evolution", "2050m", "3408Mi", "8", "16Gi");
-    add("cogneva-security-gateway", "10m", "32Mi", "500m", "512Mi");
-    add("cogneva-sandbox-executor", "50m", "144Mi", "4", "8Gi");
+    add(
+        cog_core::topology::EVOLUTION,
+        "2050m",
+        "3408Mi",
+        "8",
+        "16Gi",
+    );
+    add(
+        cog_core::topology::SECURITY_GATEWAY,
+        "10m",
+        "32Mi",
+        "500m",
+        "512Mi",
+    );
+    add(
+        cog_core::topology::SANDBOX_EXECUTOR,
+        "50m",
+        "144Mi",
+        "4",
+        "8Gi",
+    );
     m
 }
 

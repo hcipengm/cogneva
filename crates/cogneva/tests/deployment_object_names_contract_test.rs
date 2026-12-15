@@ -31,7 +31,7 @@ use std::path::PathBuf;
 
 use crate::common;
 
-use common::routes::repo_root;
+use common::routes::{rendered_root, repo_root, walk};
 
 use common::rust_production::{production_sources, production_text, relative_name};
 
@@ -74,17 +74,11 @@ fn product_objects(created: &[(String, String)]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The manifest files that create workloads: the chart's templates plus the
-/// manifests the installer applies itself.
+/// The manifest files that create workloads: every rendered delivery tree
+/// plus the manifests the installer applies itself.
 fn workload_manifests() -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let templates = repo_root().join("deploy/helm/cogneva/templates");
-    for entry in std::fs::read_dir(&templates).expect("chart templates/ 不在仓库里") {
-        let path = entry.expect("读 templates/ 失败").path();
-        if path.extension().and_then(|e| e.to_str()) == Some("yaml") {
-            out.push(path);
-        }
-    }
+    walk(&rendered_root(), &["yaml", "yml"], &mut out);
     let k8s = repo_root().join("deploy/k8s");
     for entry in std::fs::read_dir(&k8s).expect("deploy/k8s 不在仓库里") {
         let path = entry.expect("读 deploy/k8s 失败").path();
@@ -145,6 +139,20 @@ fn every_declared_name_is_one_the_manifests_create() {
             std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         for pair in workloads_in(&text) {
             created.push(pair);
+        }
+    }
+    // Secrets are created by the installer script, not rendered as objects.
+    let init_secrets = std::fs::read_to_string(repo_root().join("deploy/scripts/init-secrets.sh"))
+        .expect("deploy/scripts/init-secrets.sh unreadable");
+    for line in init_secrets.lines() {
+        let line = line.trim();
+        for prefix in ["SECRET=", "OOB_SECRET="] {
+            if let Some(rest) = line.strip_prefix(prefix) {
+                let name = rest.trim().trim_matches('"').trim_matches('\'');
+                if !name.is_empty() {
+                    created.push(("Secret".to_string(), name.to_string()));
+                }
+            }
         }
     }
     let missing: Vec<(&str, &str)> = declared()
