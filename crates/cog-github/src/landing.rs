@@ -2348,6 +2348,18 @@ const SUBJECT_LIMIT: usize = 76;
 /// shortened in place and not stored elsewhere is lost; keeping the whole goal
 /// one paragraph below the header is what makes the loss impossible rather
 /// than merely unlikely.
+/// The task the change was handed over under, when its unit of work names one.
+///
+/// The ledger joins a landing trailer to a change through the task row: the
+/// trailer names the task and the row names the change. Writing the change id
+/// there instead leaves that join empty for every change the landing channel
+/// delivers.
+fn landing_task_id(change: &GeneratedChange) -> Option<&str> {
+    let unit = change.unit_of_work.as_deref()?.trim();
+    let id = unit.strip_prefix("task:")?.trim();
+    (!id.is_empty()).then_some(id)
+}
+
 fn commit_message(identity: &BotIdentityConfig, change: &GeneratedChange) -> String {
     let summary = goal_summary(change);
     let mut body = format!(
@@ -2359,11 +2371,9 @@ fn commit_message(identity: &BotIdentityConfig, change: &GeneratedChange) -> Str
         body.push_str(goal);
         body.push_str("\n\n");
     }
-    body.push_str(&format!(
-        "{}{}\n",
-        cog_core::LANDING_TRAILER,
-        change.change_id
-    ));
+    if let Some(task_id) = landing_task_id(change) {
+        body.push_str(&format!("{}{}\n", cog_core::LANDING_TRAILER, task_id));
+    }
     if let Some(ref rationale) = change.rationale {
         body.push_str(&format!("\n## Rationale\n\n{rationale}\n"));
     }
@@ -4124,6 +4134,23 @@ mod tests {
         let msg = commit_message(&BotIdentityConfig::default(), &change("chg-42", "diff"));
         assert!(msg.contains("Change-Id: chg-42"));
         assert!(msg.contains("Signed-off-by:"));
+    }
+
+    #[test]
+    fn a_task_backed_landing_names_the_handover_task_in_the_trailer() {
+        let mut ch = change("chg-42", "diff");
+        ch.unit_of_work = Some("task:task-that-handled-it".into());
+        let msg = commit_message(&BotIdentityConfig::default(), &ch);
+        assert!(
+            msg.lines()
+                .any(|line| line.trim() == "Landing change task-that-handled-it"),
+            "the landing trailer must name the task the ledger joins the change through: {msg}"
+        );
+        assert!(
+            !msg.lines()
+                .any(|line| line.trim() == "Landing change chg-42"),
+            "the change id belongs in Change-Id, not in the task trailer: {msg}"
+        );
     }
 
     /// A landed change is a change to the tree, so it is filed under the type
