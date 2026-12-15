@@ -19130,7 +19130,7 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         assert!(attach_platform("evil.com").is_none());
         assert!(attach_platform("169.254.169.254").is_none());
         assert!(attach_platform("localhost").is_none());
-        assert!(attach_platform("10.0.0.6").is_none());
+        assert!(attach_platform("192.0.2.10").is_none());
         // 大小写归一。
         assert!(attach_platform("GitHub.com").is_some());
     }
