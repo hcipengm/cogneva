@@ -239,7 +239,10 @@ const COVERAGE_COMMON: &[(&str, &str)] = &[
     (EVOLUTION_CLAIM, "discardable"),
     (EVOLUTION_SOURCE_CLAIM, "discardable"),
     ("cogneva-git-mirror-pvc", "discardable"),
-    (REGISTRY_CLAIM, "discardable"),
+    // Owner ruling: the writer's build is not reproducible, so its claim is
+    // persistent and its service-level export (registry-backup CronJob) is the
+    // backup path, not discardable.
+    (REGISTRY_CLAIM, "serviceExport"),
     ("meilisearch-pvc", "discardable"),
     // StatefulSet volumeClaimTemplates are named by template + set (the actual
     // claim appends the ordinal): data-<set> is the template's claim family.
