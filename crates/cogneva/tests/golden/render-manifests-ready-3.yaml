@@ -1691,6 +1691,7 @@ spec:
       labels:
         app.kubernetes.io/component: process-census
         app.kubernetes.io/name: cogneva
+        app.kubernetes.io/version: 0.5.10
         cogneva.io/logs: self
         cogneva.io/readings-delivery: push
     spec:
@@ -3770,7 +3771,7 @@ spec:
             - name: COGNEVA_IMAGE_REF
               value: registry.example.invalid/cogneva:render-golden
             - name: COGNEVA_BACKUP_EXTRA_DATA_ROOTS
-              value: /var/lib/cogneva-evolution-data
+              value: evolution=/var/lib/cogneva-evolution-data
             - name: COGNEVA_BACKUP_GIT_REMOTE_DIR
               value: /git-remote
             - name: COGNEVA_BACKUP_OFFSITE_DIR

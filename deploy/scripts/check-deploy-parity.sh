@@ -233,8 +233,20 @@ def norm_resources(r):
     return json.dumps(out, default=str, sort_keys=True)
 
 def norm_probes(c):
-    return json.dumps({k: c[k] for k in ('startupProbe', 'livenessProbe', 'readinessProbe') if k in c},
-                      sort_keys=True)
+    """Probe timing with Kubernetes-default zeros folded into absence.
+
+    `initialDelaySeconds: 0` is the API default: one side spelling the zero and
+    the other omitting it is the same probe schedule, not a behaviour difference.
+    """
+    probes = {}
+    for k in ('startupProbe', 'livenessProbe', 'readinessProbe'):
+        if k not in c:
+            continue
+        probe = dict(c[k])
+        if probe.get('initialDelaySeconds') == 0:
+            probe.pop('initialDelaySeconds')
+        probes[k] = probe
+    return json.dumps(probes, sort_keys=True)
 
 def norm_command(c):
     """Shell bodies (init container scripts) exist twice: once in the chart

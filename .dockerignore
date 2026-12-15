@@ -55,15 +55,14 @@ scripts
 #   deploy/assets/files/cogneva.json      已发布配置文档的参照副本
 #                                               （crates/cog-observability/src/config.rs）
 #   deploy/assets/projected-config-paths.txt
-#                                               chart 渲染期改写的配置叶子登记表
+#                                               渲染器改写配置叶子的登记表
 #                                               （crates/cog-core/src/config_sections.rs）
 # Docker 的忽略规则不允许在**父目录被排除**的情况下重新包含其子文件，所以要
 # 逐层放行目录再放行文件。哪一处在不在上下文里由 deploy/scripts/check-docker-context.sh
 # 判，不要靠这条注释。
 deploy/*
 !deploy/overlay-assets.json
-!deploy/helm
-!deploy/helm/cogneva
+!deploy/assets
 !deploy/assets/files
 !deploy/assets/files/cogneva.json
 !deploy/assets/projected-config-paths.txt

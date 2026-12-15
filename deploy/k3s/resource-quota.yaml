@@ -30,11 +30,11 @@ metadata:
     app.kubernetes.io/component: resource-governance
 spec:
   hard:
-    requests.cpu: "21"
-    requests.memory: 40Gi
+    requests.cpu: "22"
+    requests.memory: 42Gi
     limits.cpu: "71"
-    limits.memory: 143Gi
-    pods: "44"
+    limits.memory: 144Gi
+    pods: "45"
     requests.storage: 2308Gi
 ---
 apiVersion: v1
@@ -49,11 +49,11 @@ spec:
   limits:
     - type: Container
       default:
-        cpu: 1437m
-        memory: 2669Mi
+        cpu: 1393m
+        memory: 2588Mi
       defaultRequest:
-        cpu: 1437m
-        memory: 2669Mi
+        cpu: 1393m
+        memory: 2588Mi
       max:
         cpu: "8"
         memory: 16Gi

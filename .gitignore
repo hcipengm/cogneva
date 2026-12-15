@@ -25,8 +25,7 @@ dist
 cogneva.json
 # Exception: the platform config document the renderer ships
 !config/cogneva.json
-# Exception: the Helm chart still ships its copy via .Files.Get until the A45
-# carrier switch deletes the chart
+# Exception: the fixed delivery content assets ship this copy to the renderer.
 !deploy/assets/files/cogneva.json
 
 # Rendered deploy trees are derived, not source: chart + profiles + the renderer
