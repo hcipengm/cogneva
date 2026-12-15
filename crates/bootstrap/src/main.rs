@@ -125,6 +125,7 @@ mod apt;
 mod download;
 mod kubespray;
 mod privileges;
+mod render_delivery;
 
 /// 构建期内嵌的部署资产（预渲染清单 / init-secrets 脚本 / helm chart），
 /// 由 build.rs 从 deploy/ 打包生成。
