@@ -87,6 +87,7 @@ pub mod table_census;
 pub mod table_copy;
 pub mod table_digest;
 pub mod table_swap;
+pub mod token_faces;
 pub mod usage_landing_tx;
 pub mod usage_parity;
 pub mod validate_config;

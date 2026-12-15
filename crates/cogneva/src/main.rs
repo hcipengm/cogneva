@@ -228,6 +228,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Command::UsageParity => cogneva::usage_parity::run_from_env().await,
+        Command::TokenFaces => cogneva::token_faces::run_from_env().await,
         Command::BatchPlan => cog_orchestrator::batch_plan::run_from_stdin().await,
         Command::Ledger => {
             // 五格住在任务图里时，这一侧要有库连接才读得到（文件退役之后，这是

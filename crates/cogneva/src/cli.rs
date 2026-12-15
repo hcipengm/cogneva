@@ -64,6 +64,8 @@ pub enum Command {
     StoragePressure,
     /// 用量行与事件流在同一窗口里的逐项对照（停写行之前盯它）。
     UsageParity,
+    /// 按平台面汇总 LLM token（input/output/cached），无归属行落 unknown。
+    TokenFaces,
     BatchPlan,
     /// 五格台账的读法与批次规则：`cogneva ledger status`。
     Ledger,
@@ -99,7 +101,7 @@ pub enum Command {
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 52] = [
+const SUBCOMMANDS: [(&str, Command); 53] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -157,6 +159,7 @@ const SUBCOMMANDS: [(&str, Command); 52] = [
     ("db-pressure", Command::DbPressure),
     ("storage-pressure", Command::StoragePressure),
     ("usage-parity", Command::UsageParity),
+    ("token-faces", Command::TokenFaces),
     ("ledger", Command::Ledger),
 ];
 
@@ -194,6 +197,7 @@ const READ_ONLY_SUBCOMMANDS: &[Command] = &[
     Command::VolumeWalker,
     Command::McpServe,
     Command::RenderManifests,
+    Command::TokenFaces,
 ];
 
 pub const USAGE: &str = "\
@@ -297,6 +301,7 @@ MAINTENANCE COMMANDS:
     db-pressure              Print the database's own pressure readings
     storage-pressure         Judge storage pressure, or record a decision
     usage-parity             Compare the usage rows with the events they came from
+    token-faces              Sum LLM tokens by platform face (unknown for unbound rows)
 
 OPTIONS:
     -h, --help             Print this help and exit
