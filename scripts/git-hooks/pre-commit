@@ -255,7 +255,7 @@ fi
 #
 # 删掉一份清单也在判据里：`--diff-filter` 不设，删除同样是拓扑的一次改动。
 staged_deploy="$(git diff --cached --name-only -- \
-  deploy/helm deploy/rendered deploy/k3s)" || staged_deploy=""
+  deploy/assets deploy/rendered deploy/k3s)" || staged_deploy=""
 if [ -n "$staged_deploy" ]; then
   parity="$top/deploy/scripts/check-deploy-parity.sh"
 

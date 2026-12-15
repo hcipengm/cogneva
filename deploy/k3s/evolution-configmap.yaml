@@ -108,7 +108,7 @@ data:
   # 让"清单目录"成为可配置的部署面，而不是散在代码里的常量。指向
   # deploy/rendered/<profile>/ 也受支持：那是平铺清单（没有 kustomization.yaml），
   # 落地端按该 rev 自己的 chart 现场渲染；产物不进仓，老 rev 读它当时提交的字节。
-  COGNEVA_MAINLINE_DEPLOYER_MANIFEST_DIR: "deploy/k3s"
+  COGNEVA_MAINLINE_DEPLOYER_MANIFEST_DIR: "deploy/rendered/k3s-single"
   # 启动阶段（Pod 的 init 容器未结束）的上界，与就绪预算分开计。
   # 就绪阶段（init 全部结束后的滚动收敛）上界，与代码默认值同为 300s：
   # 只把上界变成可调，不借调参掩盖病因。

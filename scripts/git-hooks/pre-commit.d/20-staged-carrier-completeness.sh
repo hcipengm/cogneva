@@ -51,7 +51,7 @@ repo="$(env -u GIT_DIR -u GIT_WORK_TREE git rev-parse --show-toplevel 2>/dev/nul
 [ -n "${repo:-}" ] || exit 0
 cd "$repo" || exit 0
 
-carrier_dirs="deploy/helm deploy/k3s"
+carrier_dirs="deploy/assets deploy/k3s"
 
 staged="$(git diff --cached --name-only -- $carrier_dirs 2>/dev/null)" || exit 0
 [ -n "$staged" ] || exit 0
@@ -111,9 +111,9 @@ fi
 
 {
     printf 'pre-commit（生成物载体）: 这一笔提交里的载体与它自己的 chart 对不上。\n'
-    printf '  这些文件是脚本从 deploy/helm 生成的；本机的门读工作树，那里刚生成过所以一定\n'
+    printf '  这些文件由渲染器从 deploy/assets 生成；本机的门读工作树，那里刚生成过所以一定\n'
     printf '  对得上，而 commit 只带走点名的路径——CI 读的是提交，那一头会红。\n'
-    printf '  修法：chart 变了就重跑 `bash deploy/scripts/sync-static-manifests.sh`（落配置正文\n'
+    printf '  修法：渲染输入变了就重跑 `bash deploy/scripts/sync-static-manifests.sh`（落配置正文\n'
     printf '  与指纹），并把 deploy/k3s 那一侧按渲染结果同步（parity 比的是它），一起暂存。\n'
     if [ "$checksum_stale" -eq 1 ]; then
         printf '%s\n' "$checksum_out" | grep -E 'FAILED|^  - ' | head -8
