@@ -19,25 +19,22 @@
 
 use crate::common;
 
-use common::routes::{read_repo, repo_root};
+use common::routes::{read, rendered_root, repo_root, walk};
+use common::yaml::docs;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::Deserialize;
 
-/// The chart's values, where the endpoints are named.
-const VALUES: &str = "deploy/helm/cogneva/values.yaml";
-
 /// The stack's own manifests, where the ports are opened.
 const MANIFESTS: &str = "deploy/k3s/observability/manifests";
 
-/// The endpoints the chart must not disagree with the stack about, spelled as
-/// dotted paths into [`VALUES`].
+/// The rendered env names whose URLs must agree with the stack manifests.
 const ENDPOINTS: &[&str] = &[
-    "observability.loki.endpoint",
-    "observability.clickhouse.baseUrl",
-    "observability.infraWatch.prometheusUrl",
+    "COGNEVA_LOKI_ENDPOINT",
+    "COGNEVA_CLICKHOUSE_BASE_URL",
+    "COGNEVA_PROMETHEUS_URL",
 ];
 
 /// Services whose port this tree cannot read, and why that is not a hole.
@@ -133,21 +130,63 @@ fn endpoint_address(url: &str) -> Option<(String, String, u64)> {
     Some((service, namespace, port))
 }
 
-/// The dotted path's value in a parsed `values.yaml`.
-fn value_at<'a>(root: &'a serde_yaml::Value, path: &str) -> Option<&'a serde_yaml::Value> {
-    let mut current = root;
-    for part in path.split('.') {
-        current = current
-            .as_mapping()?
-            .get(serde_yaml::Value::String(part.into()))?;
+fn rendered_endpoint_url(env: &str) -> Option<(String, String)> {
+    let root = rendered_root();
+    let mut profiles: Vec<PathBuf> = std::fs::read_dir(&root)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    profiles.sort();
+    for dir in profiles {
+        let mut files = Vec::new();
+        walk(&dir, &["yaml", "yml"], &mut files);
+        files.sort();
+        for path in files {
+            let text = read(&path);
+            for doc in docs(&text, &path.display().to_string()) {
+                if doc["kind"].as_str() == Some("ConfigMap") {
+                    if let Some(url) = doc["data"][env].as_str() {
+                        if !url.is_empty() {
+                            return Some((format!("rendered:{env}"), url.to_string()));
+                        }
+                    }
+                }
+                let mut found = Vec::new();
+                collect_env_url(&doc, env, &mut found);
+                if let Some(url) = found.into_iter().next() {
+                    return Some((format!("rendered:{env}"), url));
+                }
+            }
+        }
     }
-    Some(current)
+    None
+}
+
+fn collect_env_url(value: &serde_yaml::Value, env: &str, out: &mut Vec<String>) {
+    match value {
+        serde_yaml::Value::Mapping(map) => {
+            if map.get("name").and_then(|v| v.as_str()) == Some(env) {
+                if let Some(v) = map.get("value").and_then(|v| v.as_str()) {
+                    out.push(v.to_string());
+                }
+            }
+            for (_, child) in map {
+                collect_env_url(child, env, out);
+            }
+        }
+        serde_yaml::Value::Sequence(items) => {
+            for item in items {
+                collect_env_url(item, env, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[test]
 fn the_chart_points_at_the_ports_the_stack_opens() {
-    let values: serde_yaml::Value =
-        serde_yaml::from_str(&read_repo(VALUES)).unwrap_or_else(|e| panic!("{VALUES}: {e}"));
     let services = services();
     assert!(
         !services.is_empty(),
@@ -158,14 +197,15 @@ fn the_chart_points_at_the_ports_the_stack_opens() {
     let mut wrong = Vec::new();
     let mut verified = 0;
     for path in ENDPOINTS {
-        let Some(url) = value_at(&values, path).and_then(|v| v.as_str()) else {
+        let Some((_, url)) = rendered_endpoint_url(path) else {
             wrong.push(format!(
-                "{VALUES} no longer carries `{path}` as a string, so the endpoint this \
-                 test reads is gone -- update the path here rather than deleting the \
+                "rendered trees no longer carry `{path}` as an env URL, so the endpoint this \
+                 test reads is gone -- update the name here rather than deleting the \
                  check"
             ));
             continue;
         };
+        let url = url.as_str();
         let Some((service, namespace, port)) = endpoint_address(url) else {
             wrong.push(format!(
                 "{path} = {url:?} is not a `scheme://host:port` address, so nothing can \
