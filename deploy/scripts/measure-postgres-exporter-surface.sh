@@ -32,9 +32,9 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-# 两张名单的落点与那个钉住镜像的 values 文件。都从脚本位置算出来，不写死绝对路径。
+# 两张名单的落点与那份钉住镜像的交付清单。都从脚本位置算出来，不写死绝对路径。
 INVENTORY="$REPO_ROOT/deploy/images/postgres-exporter.series.yaml"
-VALUES="$REPO_ROOT/deploy/helm/cogneva/values.yaml"
+MANIFEST="$REPO_ROOT/deploy/k3s/postgres-deployment.yaml"
 
 # 探针用的本地端口。可覆盖：同一台机器上两条测量并排跑时，第二个得换一个。
 PROBE_PORT="${COGNEVA_EXPORTER_PROBE_PORT:-19190}"
@@ -142,20 +142,20 @@ done
 grep -q '^image:' "$INVENTORY" ||
     die 2 "$INVENTORY 里没有顶格的 image: 行——分不出哪一段是表头，改写会把表头吃掉"
 
-# values.yaml 里钉住的镜像。改成从文件里读而不是在这里再写一份：写两份的那一天，
+# 交付清单里钉住的镜像。改成从文件里读而不是在这里再写一份：写两份的那一天，
 # 量的是其中一份、写回的是另一份，而两边都是合法镜像名。
 pinned_image() {
-    awk '/^[[:space:]]*exporterImage:/{
-             sub(/^[[:space:]]*exporterImage:[[:space:]]*/, "")
+    awk '/^[[:space:]]*image:[[:space:]]*.*postgres-exporter/{
+             sub(/^[[:space:]]*image:[[:space:]]*/, "")
              sub(/[[:space:]]+$/, "")
              print
              exit
-         }' "$VALUES"
+         }' "$MANIFEST"
 }
 
 if [ -z "$IMAGE" ]; then
     IMAGE="$(pinned_image)"
-    [ -n "$IMAGE" ] || die 2 "$VALUES 里找不到 exporterImage:，也就没有要量的镜像"
+    [ -n "$IMAGE" ] || die 2 "$MANIFEST 里找不到 postgres-exporter 的 image:，也就没有要量的镜像"
 fi
 
 # 决定用哪个 kubectl。k3s 上 `kubectl` 常在 PATH 里而权限在 sudo 后面，所以这条路

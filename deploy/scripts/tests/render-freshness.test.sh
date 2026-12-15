@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # lane: services
-# deps: helm
 # principle: feedback_a_new_rule_lands_in_three_places_and_the_render_freshness_gate_names_the_one_you_forgot
 # render-deploy.sh --out 的定向测试。
 #
@@ -29,15 +28,14 @@ export COGNEVA_READY_SERVERS="${COGNEVA_READY_SERVERS:-3}"
 # 副本树里没有 target/：渲染器二进制经 COGNEVA_BIN 指向真树的构建产物。
 export COGNEVA_BIN="${COGNEVA_BIN:-$repo/target/debug/cogneva}"
 export COGNEVA_KUBECTL="${COGNEVA_KUBECTL:-false}"
+export COGNEVA_IMAGE="${COGNEVA_IMAGE:-localhost:30500/cogneva:local}"
 [ -x "$COGNEVA_BIN" ] || {
   echo "缺少依赖：渲染器二进制 $COGNEVA_BIN（先 cargo build --bin cogneva）" >&2
   exit 2
 }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-for bin in helm python3; do
-  command -v "${bin}" >/dev/null || { echo "缺少依赖：${bin}" >&2; exit 2; }
-done
+command -v python3 >/dev/null || { echo "缺少依赖：python3" >&2; exit 2; }
 python3 -c 'import yaml' 2>/dev/null || {
   echo "缺少依赖：python3-yaml" >&2
   exit 2
@@ -45,10 +43,7 @@ python3 -c 'import yaml' 2>/dev/null || {
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
-# 渲染链不再走 helm：把它指到不存在的路径，旧实现（render-chart.sh）会当场失败。
-export COGNEVA_HELM="${work}/no-helm"
-
-# 基线是**真树的 deploy/**：门只读 chart、profiles 与 scripts 三处。
+# 基线是**真树的 deploy/**：门只读 deploy/assets 与 scripts。
 case_dir() { # case_dir <名字> -> 打印一份可以随便改的树根
   local d="${work}/$1"
   mkdir -p "${d}"
@@ -91,10 +86,9 @@ fi
 after="$(tree_digest "${d}")"
 [ "${before}" = "${after}" ] \
   || fail "--out 改了树：渲染输入被写回仓，读者之间会互相踩（差在 deploy/ 下，逐文件比对）"
-profiles="$(find "${d}/deploy/helm/cogneva/profiles" -maxdepth 1 -name '*.yaml' -type f | wc -l)"
-[ "${profiles}" -gt 0 ] || fail "chart 里一个 profile 都没有，这个用例没有题目"
-for p in "${d}/deploy/helm/cogneva/profiles"/*.yaml; do
-  name="$(basename "$p" .yaml)"
+mapfile -t profiles < <("${COGNEVA_BIN}" render-manifests --list-profiles)
+[ "${#profiles[@]}" -gt 0 ] || fail "渲染器一个 profile 都没有列出，这个用例没有题目"
+for name in "${profiles[@]}"; do
   count="$(find "${work}/out-1/${name}" -maxdepth 1 -name '*.yaml' -type f 2>/dev/null | wc -l || true)"
   [ "${count}" -gt 0 ] || fail "${name} 渲染后一个清单都没有（空目录读作「本来就没有东西」）"
 done
@@ -123,7 +117,11 @@ fake_renderer() { # fake_renderer <目录> <YAML 正文> -> 打印假渲染器�
   local dir="$1" body="$2"
   mkdir -p "$dir"
   {
-    printf '#!/bin/sh\ncat <<'"'"'YAML'"'"'\n'
+    printf '#!/bin/sh\n'
+    printf 'if [ "$1" = render-manifests ] && [ "$2" = --list-profiles ]; then\n'
+    printf '  printf "k3s-single\\nk3s-multi\\nk8s-standard\\n"; exit 0\n'
+    printf 'fi\n'
+    printf 'cat <<'"'"'YAML'"'"'\n'
     printf '%s\n' "$body"
     printf 'YAML\n'
   } > "$dir/cogneva"

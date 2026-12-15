@@ -13,7 +13,7 @@
 #
 # 这条门量四件事，缺一条就是旧的形状会重新长回来：
 #
-#   1. chart 渲染件里两个 CronJob 的容器都带存活探针与 COGNEVA_PROGRESS_FILE；
+#   1. 渲染器交付的渲染产物里两个 CronJob 的容器都带存活探针与 COGNEVA_PROGRESS_FILE；
 #   2. 静态清单 deploy/k3s/backup-cronjob.yaml 与 backup-drill-cronjob.yaml 同样有；
 #   3. 两个 Job 上都没有 activeDeadlineSeconds（它杀的是时长，不是停滞）；
 #   4. 进度文件落在挂进来的那一卷上（不落在容器的可写层：根文件系统只读时写不进去，
@@ -25,21 +25,12 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
-chart="${repo}/deploy/helm/cogneva"
-profile="${chart}/profiles/k3s-single.yaml"
-
-command -v helm >/dev/null || { echo "缺少依赖：helm" >&2; exit 2; }
-
 fail() { echo "FAIL: $*" >&2; exit 1; }
+command -v python3 >/dev/null || { echo "缺少依赖：python3" >&2; exit 2; }
+python3 -c 'import yaml' 2>/dev/null || { echo "缺少依赖：python3-yaml" >&2; exit 2; }
 
-work="$(mktemp -d)"
-trap 'rm -rf "${work}"' EXIT
-
-rendered="${work}/jobs.yaml"
-helm template cogneva "${chart}" \
-  -f "${profile}" \
-  --set resourceGovernance.enabled=false \
-  --namespace cogneva > "${rendered}"
+bash "${here}/../lib/rendered-cache.sh" --ensure "${repo}" \
+  || { echo "真树的渲染产物生成失败：deploy/rendered" >&2; exit 2; }
 
 # 从一份清单里取某一个 CronJob 的三件事。渲染件是多文档、静态清单是单文档，
 # 同一个读法都能吃。
@@ -104,8 +95,8 @@ check() {
     || fail "${label}：${dir} 挂在卷 ${mount_name} 上，但 Pod 没有声明它（volumes=${volumes}）"
 }
 
-check "chart 渲染件/备份" "${rendered}" "cogneva-backup"
-check "chart 渲染件/演练" "${rendered}" "cogneva-backup-drill"
+check "渲染产物/备份" "${repo}/deploy/rendered/k3s-single/90-cronjob-cogneva-backup.yaml" "cogneva-backup"
+check "渲染产物/演练" "${repo}/deploy/rendered/k3s-single/90-cronjob-cogneva-backup-drill.yaml" "cogneva-backup-drill"
 check "deploy/k3s 静态清单/备份" "${repo}/deploy/k3s/backup-cronjob.yaml" "cogneva-backup"
 check "deploy/k3s 静态清单/演练" "${repo}/deploy/k3s/backup-drill-cronjob.yaml" "cogneva-backup-drill"
 
@@ -114,14 +105,12 @@ check "deploy/k3s 静态清单/演练" "${repo}/deploy/k3s/backup-drill-cronjob.
 # 这里曾经量的是「两份清单与代码默认值同值」。那个界 3600 s 是一颗挑出来的数：部署里
 # 调它，等于让人用一个事先定的值决定一件可能还在干的活的死活。现在没有这一格可调——
 # 作业类自己量出来的极值在库里，量不到就不判停。所以这条门改成量**它没有回来**：
-# 两份清单里都不许再出现那个 env，`values.yaml` 里不许再有那一格。
-for manifest in "${rendered}" "${repo}/deploy/k3s/backup-drill-cronjob.yaml"; do
+# 渲染产物与静态清单里都不许再出现那个 env。
+for manifest in "${repo}"/deploy/rendered/*/90-cronjob-cogneva-backup-drill.yaml \
+                "${repo}/deploy/k3s/backup-drill-cronjob.yaml"; do
   if grep -q 'COGNEVA_BACKUP_DRILL_STEP_SILENCE_SECS' "${manifest}"; then
     fail "${manifest}：单步静默界又长回清单里了。界是 progress_bounds 里的实测值，不是部署可调的数"
   fi
 done
-if grep -qE '^[[:space:]]*drillStepSilenceSeconds:' "${repo}/deploy/helm/cogneva/values.yaml"; then
-  fail "values.yaml：drillStepSilenceSeconds 又长回来了。一个事先挑好的数不该决定一件还在干的活的死活"
-fi
 
 echo "OK：两个 Job 都没有 activeDeadlineSeconds，判停读进度文件；静默界是 progress_bounds 里的实测值，部署里没有这一格可调"

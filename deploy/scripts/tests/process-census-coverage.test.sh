@@ -10,6 +10,9 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 checker="${repo}/deploy/scripts/check-process-census-coverage.sh"
+# 渲染产物不进仓：真树的 profile 集合要现场生成出来，夹具才知道要镜像哪些形态。
+bash "${here}/../lib/rendered-cache.sh" --ensure "${repo}" \
+  || { echo "真树的渲染产物生成失败：deploy/rendered" >&2; exit 2; }
 fail() { echo "FAIL: $*"; exit 1; }
 
 work="$(mktemp -d)"
@@ -18,7 +21,6 @@ trap 'rm -rf "${work}"' EXIT
 fixture() {
   rm -rf "${work}/crates" "${work}/deploy"
   mkdir -p "${work}/crates/cogneva/src" \
-    "${work}/deploy/helm/cogneva/templates" \
     "${work}/deploy/k3s"
   # 形态的集合从真树读。夹具自称「完整树」，而写死的三种在新增 profile 之后就不再
   # 完整——负例 3（某一种没渲染出这份 DaemonSet）也就只覆盖得到老的那三种，新增的
@@ -45,15 +47,6 @@ pub const DEFAULT_URL: &str = "http://cogneva:8085/api/v1/cluster/process-report
 EOF
   cat >"${work}/crates/cogneva/src/process_report.rs" <<'EOF'
 pub const DEFAULT_REPORT_URL: &str = "http://cogneva:8085/api/v1/cluster/process-report";
-EOF
-
-  cat >"${work}/deploy/helm/cogneva/templates/process-census.yaml" <<'EOF'
-spec:
-  hostPID: true
-  automountServiceAccountToken: false
-  volumeMounts:
-    - mountPath: /hostcgroup
-      readOnly: true
 EOF
 
   for profile_dir in "${work}"/deploy/rendered/*/; do

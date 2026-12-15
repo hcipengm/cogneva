@@ -41,16 +41,14 @@
 # `backup_never_succeeded` / `backup_run_abandoned` / `backup_run_over_its_own_deadline`
 # 用的是 `> 0` 那一档，不在这条判据里（那份测试的最后一格就是拿它们当负对照）。
 #
-# 用法：bash deploy/scripts/check-backup-rule-bound.sh [cogneva.json] [values.yaml] [backup.yaml]
+# 用法：bash deploy/scripts/check-backup-rule-bound.sh [cogneva.json] [backup-cronjob.yaml]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-CHART="${ROOT}/deploy/helm/cogneva"
-CONFIG="${1:-${CHART}/files/cogneva.json}"
-VALUES="${2:-${CHART}/values.yaml}"
-TEMPLATE="${3:-${CHART}/templates/backup.yaml}"
+CONFIG="${1:-${ROOT}/deploy/assets/files/cogneva.json}"
+MANIFEST="${2:-${ROOT}/deploy/k3s/backup-cronjob.yaml}"
 
-for f in "${CONFIG}" "${VALUES}" "${TEMPLATE}"; do
+for f in "${CONFIG}" "${MANIFEST}"; do
     [ -f "${f}" ] || { echo "找不到文件：${f}" >&2; exit 2; }
 done
 
@@ -58,13 +56,13 @@ command -v python3 >/dev/null || { echo "缺少依赖：python3" >&2; exit 2; }
 
 COGNEVA_BACKUP_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 export COGNEVA_BACKUP_REPO
-python3 - "${CONFIG}" "${VALUES}" "${TEMPLATE}" <<'PYEOF'
+python3 - "${CONFIG}" "${MANIFEST}" <<'PYEOF'
 import json
 import os
 import re
 import sys
 
-config_path, values_path, template_path = sys.argv[1:4]
+config_path, manifest_path = sys.argv[1:3]
 
 # 日尺度的那几条：界写在 condition 上。
 #
@@ -150,14 +148,11 @@ if carriers:
         f"宽限 / 运行时长改动时不会被这里核到"
     )
 
-# 从 chart 自己读那两个操作数，不抄。
-values_text = open(values_path, encoding="utf-8").read()
-block = re.search(r"^backup:\n((?:[ \t].*\n|\n)*)", values_text, re.MULTILINE)
-if block is None:
-    fail(f"{values_path} 里没有顶层 `backup:` 块，读不到排班")
-sched = re.search(r"^\s+schedule:\s*[\"']?([^\"'\n#]+?)[\"']?\s*(?:#.*)?$", block.group(1), re.MULTILINE)
+# 从交付清单（静态备份 CronJob）读那两个操作数，不抄。
+manifest_text = open(manifest_path, encoding="utf-8").read()
+sched = re.search(r"(?m)^\s+schedule:\s*[\"']?([^\"'\n#]+?)[\"']?\s*(?:#.*)?$", manifest_text)
 if sched is None:
-    fail(f"{values_path} 的 `backup:` 块里没有 `schedule`，读不到排班周期")
+    fail(f"{manifest_path} 里没有 `schedule`，读不到排班周期")
 schedule = sched.group(1).strip()
 
 fields = schedule.split()
@@ -173,24 +168,9 @@ if dom != "*" or dow != "*" or not minute.isdigit() or not hour.isdigit():
     )
 period = 24 * 60 * 60
 
-template_text = open(template_path, encoding="utf-8").read()
-# 迟到宽限与另外两个操作数一样住在 values 的 `backup:` 块里。读它之前先确认模板
-# 要的是**这一个**键：模板里若还写着字面量，装进集群的是那个数，而门禁算的是
-# values 里这个——两边各走各的，界被核的是一份没人用的数。
-ref = re.compile(r"startingDeadlineSeconds:\s*\{\{\s*\.Values\.backup\.startingDeadlineSeconds\s*\}\}")
-stated = [line.strip() for line in template_text.splitlines() if line.strip().startswith("startingDeadlineSeconds:")]
-if not stated:
-    fail(f"{template_path} 里没有 startingDeadlineSeconds，读不到迟到宽限")
-wrong = [line for line in stated if not ref.fullmatch(line)]
-if wrong:
-    fail(
-        f"{template_path} 有 {len(wrong)} 处 startingDeadlineSeconds 不是从 "
-        f"`backup.startingDeadlineSeconds` 取的（{wrong[0]}）：模板写死一个字面量时，"
-        f"生效的是它，而本门禁核的是 values 里那个数——两个数就此各走各的"
-    )
-grace_field = re.search(r"^\s+startingDeadlineSeconds:\s*(\d+)\s*(?:#.*)?$", block.group(1), re.MULTILINE)
+grace_field = re.search(r"(?m)^\s+startingDeadlineSeconds:\s*(\d+)\s*(?:#.*)?$", manifest_text)
 if grace_field is None:
-    fail(f"{values_path} 的 `backup:` 块里没有 startingDeadlineSeconds，读不到迟到宽限")
+    fail(f"{manifest_path} 里没有 startingDeadlineSeconds，读不到迟到宽限")
 grace = int(grace_field.group(1))
 
 # 第三个操作数：一次运行被允许跑多久。它是代码常量（chart 不下发这一格），读真正
@@ -338,7 +318,7 @@ print(
     f"runDeadlineSeconds——自己点名，或点名它复用界的那条）；"
     f"摘要里点名的派生数（整点小时数 == {bound:g}、余量 == {bound - floor:g}）"
     f"与门算出的相符；"
-    f"带的端点由 chart 推得：下 {floor}（排班 `{schedule}` → {period} ＋ "
+    f"带的端点由交付清单推得：下 {floor}（排班 `{schedule}` → {period} ＋ "
     f"startingDeadlineSeconds {grace} ＋ runDeadlineSeconds {run_seconds}）、"
     f"上 {ceiling}（两天）"
 )

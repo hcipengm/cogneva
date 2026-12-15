@@ -43,6 +43,7 @@ fail() { echo "FAIL: $*"; exit 1; }
 command -v python3 >/dev/null || { echo "missing dependency: python3" >&2; exit 2; }
 export COGNEVA_BIN="${COGNEVA_BIN:-$repo/target/debug/cogneva}"
 export COGNEVA_KUBECTL="${COGNEVA_KUBECTL:-false}"
+export COGNEVA_IMAGE="${COGNEVA_IMAGE:-localhost:30500/cogneva:local}"
 [ -x "$COGNEVA_BIN" ] || { echo "missing dependency: renderer binary $COGNEVA_BIN (cargo build --bin cogneva)" >&2; exit 2; }
 
 work="$(mktemp -d)"

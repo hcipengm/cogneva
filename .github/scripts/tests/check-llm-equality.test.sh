@@ -36,7 +36,7 @@ trap 'rm -rf "${work}"' EXIT
 fixture="${work}/fixture"
 git -C "${work}" init -q fixture
 mkdir -p "${fixture}/deploy/rendered" "${fixture}/deploy/k3s" \
-         "${fixture}/deploy/helm/cogneva"
+         "${fixture}/deploy/assets/files"
 
 # 基线：合法形状全上，必须绿。这一段是这条门**今天不会误报**的证据。
 cat >"${fixture}/deploy/rendered/llm.yaml" <<'YAML'
@@ -112,8 +112,8 @@ case_red deploy/rendered/lookalike.yaml \
 #     否则放行的是一条指向空服务的 URL，而红的是真的网关。
 stem="$(sed -n "s/^ALLOWED_ENDPOINT_HOST='\(.*\)'\$/\1/p" "${gate}")"
 [ -n "${stem}" ] || fail "从门里读不出允许的宿主词干"
-grep -qE "^  name: ${stem}\$" "${repo}/deploy/helm/cogneva/templates/security-gateway.yaml" \
-  || fail "门的宿主词干 ${stem} 不是 chart 里任何一个网关 Service 的名字"
+grep -qE "^  name: ${stem}\$" "${repo}/deploy/k3s/gateway-service.yaml" \
+  || fail "门的宿主词干 ${stem} 不是静态清单里网关 Service 的名字"
 
 # 3：厂商域名。这里刻意不带 `/v1`，也不含任何厂商身份词，只撞这一条。
 case_red deploy/rendered/docs.yaml \
