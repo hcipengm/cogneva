@@ -39,6 +39,12 @@ bad() { fail=$((fail + 1)); printf 'FAIL- %s\n' "$1"; }
 # 声明过的整份镜像。一行的格式是 `<相对 deploy/k3s 的文件名><TAB><为什么它是整份镜像>`。
 declared=(
     $'process-census-daemonset.yaml\t由渲染产物整份对齐（sync-static-manifests.sh 第 3 段），字段与头部都不是手写的'
+    $'nats-cluster-statefulset.yaml\t由渲染产物整份对齐（sync-static-manifests.sh 第 3 段），chart 删除后改由渲染器写出'
+    $'nats-headless.yaml\t由渲染产物整份对齐（sync-static-manifests.sh 第 3 段），chart 删除后改由渲染器写出'
+    $'nats-service.yaml\t由渲染产物整份对齐（sync-static-manifests.sh 第 3 段），chart 删除后改由渲染器写出'
+    $'qdrant-cluster-statefulset.yaml\t由渲染产物整份对齐（sync-static-manifests.sh 第 3 段），chart 删除后改由渲染器写出'
+    $'qdrant-headless.yaml\t由渲染产物整份对齐（sync-static-manifests.sh 第 3 段），chart 删除后改由渲染器写出'
+    $'qdrant-service.yaml\t由渲染产物整份对齐（sync-static-manifests.sh 第 3 段），chart 删除后改由渲染器写出'
 )
 
 if [ ! -d "$static_dir" ]; then
@@ -101,9 +107,11 @@ trap 'rm -rf "$work"' EXIT
 fixture() { # <用例名> [额外文件…]；印出树根
     local d="$work/$1"; shift
     mkdir -p "$d/deploy/k3s"
-    printf '%s\n' "$claim" > "$d/deploy/k3s/process-census-daemonset.yaml"
-    printf 'apiVersion: v1\nkind: Service\n' >> "$d/deploy/k3s/process-census-daemonset.yaml"
-    local f
+    local entry f
+    for entry in "${declared[@]}"; do
+        f="${entry%%$'\t'*}"
+        { printf '%s\n' "$claim"; printf 'apiVersion: v1\nkind: Service\n'; } > "$d/deploy/k3s/$f"
+    done
     for f in "$@"; do
         { printf '%s\n' "$claim"; printf 'apiVersion: v1\nkind: Service\n'; } > "$d/deploy/k3s/$f"
     done
