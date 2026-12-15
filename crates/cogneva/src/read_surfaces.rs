@@ -166,6 +166,11 @@ pub const READ_SURFACES: &[ReadSurface] = &[
         delegates: "state.evolution_admin.as_ref(",
     },
     ReadSurface {
+        function: "read_shared_builds",
+        path: "crates/cog-gateway/src/output.rs",
+        delegates: "state.metrics_backend.as_ref(",
+    },
+    ReadSurface {
         function: "read_progress",
         path: "crates/cog-gateway/src/progress.rs",
         delegates: "state.orchestrator.as_ref(",
