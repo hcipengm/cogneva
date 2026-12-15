@@ -123,6 +123,10 @@ RECLAIM_ONLY=${RECLAIM_ONLY:-}
 # 等一个正在终止的 Pod 消失的界。Pod 的终止宽限默认 30 秒，kubelet 杀掉之后还要回收；
 # 留四倍宽限够它走完，又不至于把「持有者不是我们的」拖成一小时的空等。
 RECLAIM_WAIT=${RECLAIM_WAIT:-120}
+# 总开关键：循环启动前先读暂停标记，关着就不起任何一轮。
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=eval-pause-flag.sh
+. "$SCRIPT_DIR/eval-pause-flag.sh"
 
 usage() {
   sed -n '2,30p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -652,6 +656,11 @@ if [ -n "$RECLAIM_ONLY" ]; then
     *) echo "reclaim=unreadable checkpoint=$CKPT" ;;
   esac
   exit "$rc"
+fi
+
+if eval_paused; then
+  log "the eval switch is off ($PAUSE_FLAG); no round started"
+  exit 0
 fi
 
 # 前置条件问不出来就判 3，别让它跑成一串「0 例」。
