@@ -65,11 +65,17 @@ case "$mode" in
         # 而它该得到的是"这次没有读数"。
         if [ -n "$from_file" ]; then
             count_ready_servers < "$from_file" || echo 0
-        elif ! command -v kubectl >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
-            echo 0
         else
-            nodes="$(kubectl get nodes -o json 2>/dev/null)" || { echo 0; exit 0; }
-            printf '%s' "$nodes" | count_ready_servers || echo 0
+            kubectl_cmd="${COGNEVA_KUBECTL:-kubectl}"
+            if [ "$kubectl_cmd" = false ] || [ -z "$kubectl_cmd" ]; then
+                echo 0
+            elif ! command -v "${kubectl_cmd%% *}" >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then
+                echo 0
+            else
+                read -r -a kb <<<"$kubectl_cmd"
+                nodes="$("${kb[@]}" get nodes -o json 2>/dev/null)" || { echo 0; exit 0; }
+                printf '%s' "$nodes" | count_ready_servers || echo 0
+            fi
         fi
         ;;
 esac

@@ -384,10 +384,14 @@ if [ "$mode" = out ]; then
       largest_args=(--largest-limit-from "$(generated_values "$p")")
     fi
     nodes_args=(--nodes-from "$(generated_values "$p")" ${capacity_args[@]+"${capacity_args[@]}"} ${largest_args[@]+"${largest_args[@]}"})
-    if [ "${COGNEVA_RENDER_OFFLINE:-0}" != 1 ] && \
-       live_nodes="$(kubectl get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')"; then
-      if [ -n "$live_nodes" ] && [ "$live_nodes" -ge 1 ] 2>/dev/null; then
-        nodes_args=(--nodes "$live_nodes" ${capacity_args[@]+"${capacity_args[@]}"} ${largest_args[@]+"${largest_args[@]}"})
+    kubectl_cmd="${COGNEVA_KUBECTL:-kubectl}"
+    if [ "${COGNEVA_RENDER_OFFLINE:-0}" != 1 ] && [ "$kubectl_cmd" != false ] && [ -n "$kubectl_cmd" ] && \
+       command -v "${kubectl_cmd%% *}" >/dev/null 2>&1; then
+      read -r -a kb <<<"$kubectl_cmd"
+      if live_nodes="$("${kb[@]}" get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')"; then
+        if [ -n "$live_nodes" ] && [ "$live_nodes" -ge 1 ] 2>/dev/null; then
+          nodes_args=(--nodes "$live_nodes" ${capacity_args[@]+"${capacity_args[@]}"} ${largest_args[@]+"${largest_args[@]}"})
+        fi
       fi
     fi
     project_governance "$p" "$stage/raw-$p.yaml" "$(generated_values "$p")" "" \

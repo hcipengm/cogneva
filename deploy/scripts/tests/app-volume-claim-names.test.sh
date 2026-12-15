@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # lane: static
-# deps: pyyaml
 # 主应用、进化与备份三处挂的卷必须指到各自 profile 实际在用的 claim / 宿主路径，
 # 且渲染出的 PVC 不重复、卷类正确。
 #

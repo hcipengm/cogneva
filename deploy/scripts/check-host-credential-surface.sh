@@ -73,7 +73,7 @@ import sys
 
 LIVE = sys.argv[1] == "1"
 UNIT_DIR = "deploy/systemd"
-# 部署面（渲染物 + chart + k3s 清单）的文件数下限。这条面判的是「这些文件里没有
+# 部署面（渲染物 + 固定资产 + k3s 清单）的文件数下限。这条面判的是「这些文件里没有
 # RESTIC_PASSWORD」，而一份没读到的部署面与一份干净的同形；真树今天 4 百多个文件。
 SURFACE_FILES_FLOOR = 100
 INSTALLER = "deploy/scripts/install-backup-offsite.sh"
@@ -222,7 +222,7 @@ def check_no_password_in_rendered():
     # 部署面一个文件都没读到的时候，grep 的「零命中」与「部署面里没有这个变量」印的是
     # 同一句话。grep 自己的退出码要先收下：>1 是它读不动（目录不在、权限），1 才是没有
     # 命中——那正是这条判据要找的绿。
-    surface = ["deploy/rendered", "deploy/helm", "deploy/k3s"]
+    surface = ["deploy/rendered", "deploy/assets", "deploy/k3s"]
     missing = [d for d in surface if not os.path.isdir(d)]
     if missing:
         fail(f"{missing} 不在树里：没读到部署面就判不了它里面有没有 RESTIC_PASSWORD")
