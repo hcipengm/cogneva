@@ -22,7 +22,8 @@
 
 use crate::common;
 
-use common::routes::{rendered_root, repo_root};
+use common::routes::{read, rendered_root, repo_root, walk};
+use common::yaml::docs;
 
 use std::path::Path;
 
@@ -121,14 +122,47 @@ fn postgres_exporter_args() -> Vec<String> {
     args
 }
 
-/// The image the chart pins, as the values file spells it.
+/// The exporter image the rendered delivery pins.
 fn pinned_exporter_image() -> String {
-    let path = repo_root().join("deploy/helm/cogneva/values.yaml");
-    let text = read_file(&path);
-    text.lines()
-        .find_map(|line| line.trim().strip_prefix("exporterImage:"))
-        .map(|rest| rest.trim().to_string())
-        .unwrap_or_else(|| panic!("{} has no exporterImage: line", path.display()))
+    let root = rendered_root();
+    let mut files = Vec::new();
+    walk(&root, &["yaml", "yml"], &mut files);
+    files.sort();
+    let mut images = Vec::new();
+    for path in files {
+        let text = read(&path);
+        for doc in docs(&text, &path.display().to_string()) {
+            collect_exporter_images(&doc, &mut images);
+        }
+    }
+    images.sort();
+    images.dedup();
+    match images.as_slice() {
+        [only] => only.clone(),
+        [] => panic!("rendered delivery has no postgres-exporter image"),
+        many => panic!("rendered delivery pins more than one exporter image: {many:?}"),
+    }
+}
+
+fn collect_exporter_images(value: &serde_yaml::Value, out: &mut Vec<String>) {
+    match value {
+        serde_yaml::Value::Mapping(map) => {
+            if let Some(serde_yaml::Value::String(image)) = map.get("image") {
+                if image.contains("postgres-exporter") {
+                    out.push(image.clone());
+                }
+            }
+            for (_, child) in map {
+                collect_exporter_images(child, out);
+            }
+        }
+        serde_yaml::Value::Sequence(items) => {
+            for item in items {
+                collect_exporter_images(item, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The mapping is only true of the image it was measured on, so the two have to
