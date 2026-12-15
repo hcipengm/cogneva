@@ -476,8 +476,8 @@ async fn the_metered_dimensions_reach_the_ledger_and_the_column_migration_spares
         .expect("record a paced refusal with its evidence");
     let row = sqlx::query(
         "SELECT pace_measured_upstreams, pace_allowance_tokens, pace_spent_tokens, \
-                pace_reserve_tokens, pace_window_start_unix, pace_upstreams \
-           FROM gateway_llm_usage WHERE actor = $1",
+                pace_reserve_tokens, pace_reserve_population, pace_window_start_unix, \
+                pace_upstreams FROM gateway_llm_usage WHERE actor = $1",
     )
     .bind(&paced_evidence)
     .fetch_one(&pool)
@@ -493,6 +493,13 @@ async fn the_metered_dimensions_reach_the_ledger_and_the_column_migration_spares
     );
     assert_eq!(row.get::<Option<i64>, _>("pace_spent_tokens"), Some(1_200));
     assert_eq!(row.get::<Option<i64>, _>("pace_reserve_tokens"), Some(300));
+    assert_eq!(
+        row.get::<Option<i64>, _>("pace_reserve_population"),
+        Some(9),
+        "the population the reserve was measured over has to land beside the reserve \
+         itself; a percentile over nine jobs and one over five hundred otherwise read \
+         as the same number"
+    );
     assert_eq!(
         row.get::<Option<i64>, _>("pace_window_start_unix"),
         Some(1_700_000_000),
@@ -519,8 +526,8 @@ async fn the_metered_dimensions_reach_the_ledger_and_the_column_migration_spares
     // which is the one thing an unpaced row never said.
     let row = sqlx::query(
         "SELECT pace_measured_upstreams, pace_allowance_tokens, pace_spent_tokens, \
-                pace_reserve_tokens, pace_window_start_unix, pace_upstreams \
-           FROM gateway_llm_usage WHERE actor = $1",
+                pace_reserve_tokens, pace_reserve_population, pace_window_start_unix, \
+                pace_upstreams FROM gateway_llm_usage WHERE actor = $1",
     )
     .bind(&unpriced)
     .fetch_one(&pool)
@@ -530,6 +537,7 @@ async fn the_metered_dimensions_reach_the_ledger_and_the_column_migration_spares
     assert_eq!(row.get::<Option<i64>, _>("pace_allowance_tokens"), None);
     assert_eq!(row.get::<Option<i64>, _>("pace_spent_tokens"), None);
     assert_eq!(row.get::<Option<i64>, _>("pace_reserve_tokens"), None);
+    assert_eq!(row.get::<Option<i64>, _>("pace_reserve_population"), None);
     assert_eq!(row.get::<Option<i64>, _>("pace_window_start_unix"), None);
     assert_eq!(row.get::<Option<String>, _>("pace_upstreams"), None);
     let pace_shape = sqlx::query(

@@ -440,6 +440,11 @@ ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS pace_measured_upstreams S
 ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS pace_allowance_tokens BIGINT;
 ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS pace_spent_tokens BIGINT;
 ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS pace_reserve_tokens BIGINT;
+-- 尺子的样本量：这一拍 reserve 是从多少件任务量出来的。它与 reserve 同拍落库，
+-- 否则 5 件任务量出的分位与 500 件任务量出的分位在账上是同一个形状，读的人分不开
+-- 量出来的数和拍的数。可空、无默认值：非配速行没有这一拍，`0` 是「这一拍量到
+-- 没有样本」，两者不是一件事。
+ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS pace_reserve_population BIGINT;
 ALTER TABLE gateway_llm_usage ADD COLUMN IF NOT EXISTS pace_window_start_unix BIGINT;
 -- 候选上游的名单：整块证据，没有一条 SQL 按里面的键筛过行，所以存 text。
 -- 先 ADD（老库上是 JSONB）再 TYPE：`ADD COLUMN IF NOT EXISTS` 对已经存在的列
@@ -769,12 +774,13 @@ impl LlmUsageStore {
                  tokens_input, tokens_output, tokens_cached, tokens_cache_created,
                  estimated_input, task_id, latency_ms, refusal_kind, retry_after_secs,
                  pace_measured_upstreams, pace_allowance_tokens, pace_spent_tokens,
-                 pace_reserve_tokens, pace_window_start_unix, pace_upstreams,
-                 usage_outcome, owner_id, refused_scope, finish_reason, ttft_ms, prompt_manifest,
-                 prompt_dropped, cost_micros, price_book, tokens_reasoning, session_id)
+                 pace_reserve_tokens, pace_reserve_population, pace_window_start_unix,
+                 pace_upstreams, usage_outcome, owner_id, refused_scope, finish_reason,
+                 ttft_ms, prompt_manifest, prompt_dropped, cost_micros, price_book,
+                 tokens_reasoning, session_id)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
                     $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27,
-                    $28, $29, $30, $31, $32, $33)
+                    $28, $29, $30, $31, $32, $33, $34)
             "#,
         )
         .bind(row_id)
@@ -797,6 +803,7 @@ impl LlmUsageStore {
         .bind(r.pace.as_ref().map(|p| p.allowance_tokens as i64))
         .bind(r.pace.as_ref().map(|p| p.spent_tokens as i64))
         .bind(r.pace.as_ref().map(|p| p.reserve_tokens as i64))
+        .bind(r.pace.as_ref().map(|p| p.reserve_population as i64))
         .bind(r.pace.as_ref().map(|p| p.window_start_unix))
         .bind(pace_upstreams)
         .bind(r.usage_outcome.map(|o| o.as_str()))
