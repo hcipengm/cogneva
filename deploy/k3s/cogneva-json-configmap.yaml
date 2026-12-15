@@ -1803,7 +1803,7 @@ data:
                 },
                 {
                   "name": "evolution_build_failed",
-                  "promql": "sum by (intent) (increase(cogneva_evolution_build_outcomes_total{outcome=\"failed\"}[6h]))",
+                  "promql": "max by (intent) (max_over_time((max by (intent) (cogneva_evolution_build_outcomes_total{outcome=\"failed\"}))[6h:1m]) - min_over_time((max by (intent) (cogneva_evolution_build_outcomes_total{outcome=\"failed\"}))[6h:1m]))",
                   "condition": {
                     "greater_than": 0.0
                   },
