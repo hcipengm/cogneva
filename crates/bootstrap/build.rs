@@ -1,5 +1,5 @@
-//! 构建期把部署资产（预渲染清单、init-secrets 脚本、helm chart）打进二进制，
-//! 让预编译引导器不依赖源码树即可完成 apply/helm 两条投递路径。
+//! 构建期把固定部署资产（deploy/assets 与 init-secrets 脚本）打进二进制，
+//! 让预编译引导器不依赖源码树即可调用渲染器生成并 apply 清单。
 //!
 //! 生成 $OUT_DIR/bootstrap_assets.rs，内容为 (相对仓库根路径, include_bytes!)
 //! 列表；运行时解包到临时工作目录并把 COGNEVA_REPO_ROOT 指过去，既有磁盘
@@ -17,19 +17,13 @@ fn main() {
     let repo_root = repo_root();
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
 
-    // 渲染产物不进仓：构建这一刻从 chart 现场生成。引导器在**部署时**不能跑 helm
-    // （命门链路零下载），所以生成必须落在这里；打进二进制的就是刚生成的字节。
-    //
-    // 只给 Linux 目标：交付面是 Linux 集群（K3s/buildah），别的平台这一份只证明
-    // 编得过（CI 的三平台矩阵），内嵌一份自己交付不了的清单只会让二进制里多出
-    // 一份永远没人读的字节。判**目标平台**而不是「这台机器装没装 helm」——按环境
-    // 判会让同一个提交在两台机器上编出不同的二进制，而那份差异没有东西量。
-    // Directory-level watches for the fixed asset trees so adding/removing a
-    // file also re-runs the build script (per-file watches below only catch the
-    // files that existed last time).
-    for rel in ["deploy/assets"] {
-        println!("cargo:rerun-if-changed={}", repo_root.join(rel).display());
-    }
+    // Directory-level watch for the fixed asset tree so adding/removing a file
+    // re-runs the build script (per-file watches below only catch files that
+    // existed last time).
+    println!(
+        "cargo:rerun-if-changed={}",
+        repo_root.join("deploy/assets").display()
+    );
 
     // (相对仓库根的路径, 是否递归目录)
     let asset_roots: &[(&str, bool)] = &[

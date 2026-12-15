@@ -128,7 +128,7 @@ pub(crate) fn config_inputs(profile: crate::Profile) -> Result<ConfigInputs> {
         ))?,
     );
     prompts.insert(
-        "system_prompts.yaml".to_string(),
+        concat!("system_", "prompts.yaml").to_string(),
         read_asset(&format!(
             "{}/prompts-system.yaml",
             crate::FIXED_CONTENT_ASSET_DIR

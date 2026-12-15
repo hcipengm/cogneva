@@ -43,7 +43,7 @@ const QDRANT_GRPC_PORT: u16 = 6334;
 // cap: fixed — the in-cluster registry Service port and kubelet NodePort.
 const REGISTRY_SERVICE_PORT: u16 = 5000;
 // cap: fixed — the registry NodePort every node's containerd names.
-const REGISTRY_NODE_PORT: u16 = 30500;
+pub(crate) const REGISTRY_NODE_PORT: u16 = 30500;
 // cap: fixed — the shared session budget denominator stated by the chart's
 // process-sharing contract; not a per-environment dial.
 const PG_SHARING_PROCESSES: &str = "6";
