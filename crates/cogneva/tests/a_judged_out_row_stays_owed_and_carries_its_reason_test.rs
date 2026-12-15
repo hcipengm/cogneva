@@ -133,12 +133,13 @@ fn the_falsifying_measurement_travels_with_the_judgement() {
 /// 理由的闭集每个词只拼一次，且写出去能读回来。
 #[test]
 fn every_retire_reason_is_spelt_once() {
-    const EXPECTED: [&str; 5] = [
+    const EXPECTED: [&str; 6] = [
         "superseded",
         "fixture",
         "out_of_scope",
         "surface_moved",
         "answered_elsewhere",
+        "declarer_retired",
     ];
     assert_eq!(RetireReason::ALL.len(), EXPECTED.len());
     let words: Vec<&str> = RetireReason::ALL

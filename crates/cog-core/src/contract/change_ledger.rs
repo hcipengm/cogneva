@@ -217,16 +217,22 @@ pub enum RetireReason {
     /// it can: the other account dropping the gate is what brings it back, and
     /// that is a fact readable from that account on any pass.
     AnsweredElsewhere,
+    /// The registry that declared this row has itself been retired, so no
+    /// measurement can settle it: its identity names an artifact the public
+    /// contract now declares legal (a dev edge to an unshipped crate), and the
+    /// rule that produced the demand no longer has a declarer to revise it.
+    DeclarerRetired,
 }
 
 impl RetireReason {
     /// Every reason, in the order the readings group them.
-    pub const ALL: [RetireReason; 5] = [
+    pub const ALL: [RetireReason; 6] = [
         RetireReason::Superseded,
         RetireReason::Fixture,
         RetireReason::OutOfScope,
         RetireReason::SurfaceMoved,
         RetireReason::AnsweredElsewhere,
+        RetireReason::DeclarerRetired,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -236,6 +242,7 @@ impl RetireReason {
             RetireReason::OutOfScope => "out_of_scope",
             RetireReason::SurfaceMoved => "surface_moved",
             RetireReason::AnsweredElsewhere => "answered_elsewhere",
+            RetireReason::DeclarerRetired => "declarer_retired",
         }
     }
 }
