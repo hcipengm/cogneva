@@ -4155,13 +4155,16 @@ mod tests {
 
     #[test]
     fn a_non_task_landing_keeps_the_change_id_in_the_landing_trailer() {
-        let ch = change("chg-42", "diff");
-        let msg = commit_message(&BotIdentityConfig::default(), &ch);
-        assert!(
-            msg.lines()
-                .any(|line| line.trim() == "Landing change chg-42"),
-            "a change with no task row must still be recognised as a landing: {msg}"
-        );
+        for unit in [None, Some("issue:123"), Some("task:   ")] {
+            let mut ch = change("chg-42", "diff");
+            ch.unit_of_work = unit.map(str::to_string);
+            let msg = commit_message(&BotIdentityConfig::default(), &ch);
+            assert!(
+                msg.lines()
+                    .any(|line| line.trim() == "Landing change chg-42"),
+                "a change with no usable task row must still be recognised as a landing: {msg}"
+            );
+        }
     }
 
     /// A landed change is a change to the tree, so it is filed under the type
