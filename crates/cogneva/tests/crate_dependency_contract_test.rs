@@ -40,14 +40,20 @@ use std::process::Command;
 /// The crate every other crate may reach, and which reaches nothing here.
 const BASE: &str = "cog-core";
 
-/// The crate whose job is to put the others together.
+/// The crates whose job is to put the others together.
 ///
-/// One exception, named once. It is the assembly: the process that hands each
-/// crate its work and the only place the pieces are allowed to meet. Everything
-/// else is a component, and a component that reaches another component has
-/// become a library with two names -- every change to one is a change to the
-/// other, and every rebuild of one rebuilds both.
+/// Two shipped programs assemble components: the main runtime (`cogneva`) and
+/// the installer (`cogneva-bootstrap`, which calls the renderer in-process to
+/// generate the delivery before applying it). Everything else is a component,
+/// and a component that reaches another component has become a library with
+/// two names -- every change to one is a change to the other, and every
+/// rebuild of one rebuilds both.
 const ASSEMBLY: &str = "cogneva";
+const ASSEMBLIES: &[&str] = &["cogneva", "cogneva-bootstrap"];
+
+fn is_assembly(name: &str) -> bool {
+    ASSEMBLIES.contains(&name)
+}
 
 /// A census that read fewer crates than this has gone wrong, and every rule
 /// below would pass over the empty set.
@@ -179,19 +185,19 @@ fn the_graph_was_read() {
         "{BASE} is not a workspace member any more; the rules below name a crate \
          that no longer exists and would pass by measuring nothing"
     );
-    assert!(
-        g.members.contains(ASSEMBLY),
-        "{ASSEMBLY} is not a workspace member any more; the one exemption in this \
-         file would then apply to no crate at all, and the direction rule would \
-         silently become 'everything reaches only the base' with no assembly"
-    );
-    assert!(
-        g.programs.contains(ASSEMBLY),
-        "{ASSEMBLY} is exempt from the direction rule because it is the process \
-         that assembles the components, but its package no longer has a \
-         `src/main.rs` -- the exemption now covers a library, and the one place \
-         the pieces meet is somewhere else"
-    );
+    for assembly in ASSEMBLIES {
+        assert!(
+            g.members.contains(*assembly),
+            "{assembly} is not a workspace member any more; an assembly exemption \
+             would then apply to no crate at all"
+        );
+        assert!(
+            g.programs.contains(*assembly),
+            "{assembly} is exempt from the direction rule because it is a process \
+             that assembles components, but its package no longer has a \
+             `src/main.rs` -- the exemption now covers a library"
+        );
+    }
     println!(
         "{} crates, {} shipped edges, {} dev edges, {} programs",
         g.members.len(),
@@ -226,7 +232,7 @@ fn the_base_crate_depends_on_nothing_here() {
 fn sideways(g: &Graph) -> Vec<String> {
     g.normal
         .iter()
-        .filter(|(consumer, dependency)| consumer != ASSEMBLY && dependency != BASE)
+        .filter(|(consumer, dependency)| !is_assembly(consumer) && dependency != BASE)
         .map(name)
         .collect()
 }

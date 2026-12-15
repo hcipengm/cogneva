@@ -127,24 +127,8 @@ fn dsn_roles(text: &str) -> Vec<(Option<String>, String)> {
 }
 
 fn yaml_files(dir: &Path) -> Vec<PathBuf> {
-    fn visit(dir: &Path, out: &mut Vec<PathBuf>) {
-        let entries = fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-        for entry in entries.filter_map(|e| e.ok()) {
-            let path = entry.path();
-            if path.is_dir() {
-                visit(&path, out);
-                continue;
-            }
-            if matches!(
-                path.extension().and_then(|s| s.to_str()),
-                Some("yaml") | Some("yml") | Some("tpl")
-            ) {
-                out.push(path);
-            }
-        }
-    }
     let mut found = Vec::new();
-    visit(dir, &mut found);
+    crate::common::routes::walk(dir, &["yaml", "yml", "tpl"], &mut found);
     found.sort();
     assert!(
         !found.is_empty(),

@@ -9,7 +9,6 @@ license.workspace = true
 
 [dependencies]
 cog-core = { workspace = true }
-cogneva = { path = "../cogneva" }
 tokio = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "http2"] }
 serde = { workspace = true }
@@ -19,6 +18,11 @@ chrono = { workspace = true }
 anyhow = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+# The renderer assembly is Unix-hosted; the Windows cross-platform gate only
+# checks that the installer itself compiles, so the edge is absent there.
+[target.'cfg(not(windows))'.dependencies]
+cogneva = { path = "../cogneva" }
 
 [dev-dependencies]
 # 单测里的字面量读法只有 `cog-test-support` 那一份；产物不链接它

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# reads: deploy/assets + renderer (via rendered-cache)
 #
 # 渲染产物只有一种存在方式：读者在读的那一刻从 chart 生成它。
 #

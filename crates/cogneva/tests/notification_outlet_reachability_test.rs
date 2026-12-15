@@ -110,7 +110,7 @@ fn rendered_config_map() -> (BTreeMap<String, String>, usize) {
             if doc["kind"].as_str() == Some("ConfigMap")
                 && doc["metadata"]["name"].as_str() == Some(cog_core::topology::ENV_CONFIGMAP)
             {
-                if let Some(rel) = path.strip_prefix(&root).ok() {
+                if let Ok(rel) = path.strip_prefix(&root) {
                     if let Some(profile) = rel.components().next() {
                         profiles.insert(profile.as_os_str().to_string_lossy().to_string());
                     }

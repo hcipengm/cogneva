@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# reads: deploy/assets/secret-keys-*.yaml subject
 # 凭证持有面门禁：谁碰得到 cogneva-secrets / cogneva-secrets-oob 里的哪个键，必须
 # 与每个键自己的读者声明逐条对齐。
 #

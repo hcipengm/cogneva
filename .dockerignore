@@ -64,7 +64,8 @@ deploy/*
 !deploy/overlay-assets.json
 !deploy/assets
 !deploy/assets/files
-!deploy/assets/files/cogneva.json
+!deploy/assets/files/*
+!deploy/assets/*.json
 !deploy/assets/projected-config-paths.txt
 
 # Local data

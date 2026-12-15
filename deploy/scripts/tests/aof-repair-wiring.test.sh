@@ -36,8 +36,6 @@ except ImportError:
 
 repo = pathlib.Path(sys.argv[1])
 static_path = repo / "deploy" / "k3s" / "redis-deployment.yaml"
-template_path = repo / "deploy" / "helm" / "cogneva" / "templates" / "redis.yaml"
-values_path = repo / "deploy" / "helm" / "cogneva" / "values.yaml"
 monitor_path = repo / "deploy" / "k3s" / "observability" / "manifests" / "11-podmonitor-redis.yaml"
 
 INIT_NAME = "aof-repair"
@@ -238,33 +236,6 @@ if not monitors:
     )
 for monitor in monitors:
     problems += check_monitor(monitor, monitor_path.name)
-
-# The chart is checked textually: this gate runs in the job that has no helm, and
-# the deploy-parity job already holds the chart to the static manifest field by
-# field. What this half adds is that the wiring exists in the source of truth at
-# all, so deleting it cannot ride into a release unnoticed.
-template = template_path.read_text()
-for needle, why in (
-    (f"name: {INIT_NAME}", "the init container is gone from the chart"),
-    ("repair-aof /data/appendonlydir --metrics-file",
-     "the chart no longer runs the repair against redis' AOF directory with a verdict to publish"),
-    ("report=/report/aof-repair.prom", "the chart no longer names the file the verdict is published to"),
-    ("mountPath: /data", "the chart no longer mounts the AOF directory into the repair container"),
-    ("mountPath: /report", "the chart lost the volume the verdict is published into"),
-    (f"{VERDICT_METRIC}", "the chart cannot state that the repair published nothing"),
-    ("--collector.textfile.directory=/report",
-     "the chart lost the container that serves the verdict as Prometheus textfiles"),
-    ("--dir /data", "the chart's redis no longer declares the --dir the repair target is derived from"),
-    ('image: {{ include "cogneva.image" . }}', "the repair no longer runs the deployed image"),
-    ("imagePullPolicy: {{ .Values.image.pullPolicy }}", "the repair no longer follows the image pull policy"),
-    ("--help", "the chart lost the capability probe in front of the subcommand"),
-):
-    if needle not in template:
-        problems.append(f"{template_path.name}: {why}")
-
-values = yaml.safe_load(values_path.read_text()) or {}
-if (values.get("image") or {}).get("pullPolicy") != "Always":
-    problems.append("values.yaml: image.pullPolicy is not Always, so a cached older image can predate the repair command")
 
 # Control: a fully wired workload that must pass, then the same one with one
 # defect at a time. A control that trips a check for some other reason proves

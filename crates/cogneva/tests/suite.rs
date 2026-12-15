@@ -61,7 +61,6 @@ mod planner_schema_matches_the_ledger_item;
 #[path = "no_time_delete_on_the_fact_stream_test.rs"]
 mod no_time_delete_on_the_fact_stream_test;
 
-
 #[path = "generation_batch_is_the_whole_set_test.rs"]
 mod generation_batch_is_the_whole_set_test;
 

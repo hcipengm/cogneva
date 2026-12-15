@@ -125,7 +125,21 @@ mod apt;
 mod download;
 mod kubespray;
 mod privileges;
+#[cfg(not(windows))]
 mod render_delivery;
+#[cfg(windows)]
+mod render_delivery {
+    use anyhow::{bail, Result};
+    use std::path::PathBuf;
+
+    pub(crate) async fn prepare_profile_dir(
+        _profile: crate::Profile,
+        _namespace: &str,
+        _image: &str,
+    ) -> Result<PathBuf> {
+        bail!("bootstrap delivery renders in-process on Unix hosts")
+    }
+}
 
 /// 构建期内嵌的部署资产（预渲染清单 / init-secrets 脚本 / helm chart），
 /// 由 build.rs 从 deploy/ 打包生成。
@@ -3540,10 +3554,19 @@ async fn deploy_manifests(_cluster_existed: bool, namespace: &str) -> Result<()>
     deploy_via_apply(profile, namespace).await
 }
 
+#[cfg(not(windows))]
+fn default_delivery_image() -> String {
+    cogneva::render::defaults::local_registry_image(env!("CARGO_PKG_VERSION"))
+}
+
+#[cfg(windows)]
+fn default_delivery_image() -> String {
+    format!("cogneva:{}", env!("CARGO_PKG_VERSION"))
+}
+
 async fn deploy_via_apply(profile: Profile, namespace: &str) -> Result<()> {
-    let image = std::env::var("COGNEVA_IMAGE").unwrap_or_else(|_| {
-        cogneva::render::defaults::local_registry_image(env!("CARGO_PKG_VERSION"))
-    });
+    let image =
+        std::env::var(cog_core::env::DELIVERY_IMAGE).unwrap_or_else(|_| default_delivery_image());
     render_delivery::prepare_profile_dir(profile, namespace, &image).await?;
     let dir = rendered_manifest_dir(profile);
     if !dir.is_dir() {

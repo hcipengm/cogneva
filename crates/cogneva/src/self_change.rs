@@ -304,10 +304,7 @@ mod tests {
         .expect("一条正当的申请");
 
         assert_eq!(reading.identity.kind, "grep");
-        assert_eq!(
-            reading.identity.scope,
-            "deploy/assets/files/cogneva.json"
-        );
+        assert_eq!(reading.identity.scope, "deploy/assets/files/cogneva.json");
         assert_eq!(reading.identity.literal, "\"skill_cache_ttl_secs\": 60");
         assert_eq!(reading.source.doc, "self-change:employee-7");
         assert_eq!(reading.source.priority, ChangePriority::Unstated);

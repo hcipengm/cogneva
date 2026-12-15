@@ -373,7 +373,7 @@ pub const STALL_GAP_SAMPLES_METRIC: &str = "cogneva_stall_gap_samples";
 /// 同一个数有两种来路：一条读数每窗算出来的界，和部署钉死的一个数。没有这个
 /// 标签时两者在抓取面上完全同形——而「界不再跟着内存走了」这件事，正是它被钉死
 /// 之后唯一看得见的样子。注册表的 `derived` 行要求发布方自己说出这一格（见
-/// 叶子头上的 `# tunable:` 块与 `tunable_registry_contract_test.rs`）。
+/// 叶子头上的 `# tunable:` 块）。
 pub const CLAIM_SLOTS_SOURCE_LABEL: &str = crate::outward::LABEL_SOURCE;
 /// 界由读数导出：`lane_memory` 每窗按容器内存重算，普通车道每窗按池子的额度
 /// 窗口重算。
@@ -1532,7 +1532,7 @@ mod tests {
             4.0
         );
         // 界是导出的还是钉死的，必须由读数自己说出来：注册表里那条 `derived`
-        // 行指的正是这个标签（`tunable_registry_contract_test.rs` 会来查）。
+        // 行指的正是这个标签。
         assert_eq!(
             metric(&metrics, TASK_ROUTER_CLAIM_SLOTS_METRIC)
                 .unwrap()
