@@ -20,9 +20,9 @@
 
 use crate::common;
 
-use common::routes::read_repo;
+use common::routes::{read, read_repo, rendered_root, walk};
+use common::yaml::docs;
 
-const CHART_CONFIGMAP: &str = "deploy/helm/cogneva/templates/configmap.yaml";
 const K3S_CONFIGMAP: &str = "deploy/k3s/configmap.yaml";
 
 fn written(template: &str, name: &str) -> Option<String> {
@@ -32,31 +32,63 @@ fn written(template: &str, name: &str) -> Option<String> {
         .map(|line| line.to_string())
 }
 
-/// The chart must not write the name: absence is what asks for the derived bound.
+/// The rendered ConfigMaps must not write the name: absence is what asks for the derived bound.
 #[test]
-fn the_chart_leaves_the_claim_bound_to_its_reading() {
-    let template = read_repo(CHART_CONFIGMAP);
-    for name in [
-        cog_orchestrator::task_executor_router::CLAIM_CONCURRENCY_ENV,
-        cog_orchestrator::task_executor_router::LOCAL_CLAIM_CONCURRENCY_ENV,
-    ] {
-        if let Some(line) = written(&template, name) {
-            // A positive pin is still expressible; it just has to be a real
-            // override rather than the `0`/empty sentinel spelled out again.
-            let pinned = cog_orchestrator::task_executor_router::claim_concurrency_override(
-                line.rsplit(':')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .trim_matches('"'),
-            );
-            assert!(
-                matches!(pinned, Ok(Some(n)) if n > 0),
-                "{name} 写进 ConfigMap 时只能是正数覆盖位；这一行是 {line:?}，\
-                 而 0/空串只是把「缺席」换了一个写法"
-            );
+fn the_rendered_config_leaves_the_claim_bound_to_its_reading() {
+    let root = rendered_root();
+    let mut dirs: Vec<_> = std::fs::read_dir(&root)
+        .unwrap_or_else(|e| panic!("{}: {e}", root.display()))
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    let mut checked_profiles = 0usize;
+    for dir in dirs {
+        checked_profiles += 1;
+        let mut files = Vec::new();
+        walk(&dir, &["yaml", "yml"], &mut files);
+        files.sort();
+        let mut saw_configmap = false;
+        for path in files {
+            let text = read(&path);
+            for doc in docs(&text, &path.display().to_string()) {
+                if doc["kind"].as_str() != Some("ConfigMap")
+                    || doc["metadata"]["name"].as_str() != Some(cog_core::topology::ENV_CONFIGMAP)
+                {
+                    continue;
+                }
+                saw_configmap = true;
+                for name in [
+                    cog_orchestrator::task_executor_router::CLAIM_CONCURRENCY_ENV,
+                    cog_orchestrator::task_executor_router::LOCAL_CLAIM_CONCURRENCY_ENV,
+                ] {
+                    if let Some(value) = doc["data"][name].as_str() {
+                        let pinned =
+                            cog_orchestrator::task_executor_router::claim_concurrency_override(
+                                value,
+                            );
+                        assert!(
+                            matches!(pinned, Ok(Some(n)) if n > 0),
+                            "{} 把 {name}={value:?} 写进了 ConfigMap：只有正数覆盖位才该出现，\
+                             0/空串只是把「缺席」换了一个写法",
+                            path.display()
+                        );
+                    }
+                }
+            }
         }
+        assert!(
+            saw_configmap,
+            "{} 没有渲染出 {} ConfigMap：判据没有题目",
+            dir.display(),
+            cog_core::topology::ENV_CONFIGMAP
+        );
     }
+    assert!(
+        checked_profiles >= 3,
+        "只检查了 {checked_profiles} 个渲染 profile"
+    );
 }
 
 /// The static path must agree with the chart — same absence, same behaviour.
