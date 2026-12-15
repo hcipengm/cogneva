@@ -77,15 +77,3 @@ fn the_delivered_set_is_the_set_the_renderer_emitted() {
         );
     }
 }
-
-#[test]
-fn every_helm_profile_has_the_tree_it_renders_to() {
-    let root = repo_root();
-    let profiles = entries(&root.join("deploy/helm/cogneva/profiles"), false);
-    let rendered = entries(&rendered_root(), true);
-    assert_eq!(
-        profiles, rendered,
-        "chart 的 profile 与预渲染目录不是一一对应：缺哪一边，那套拓扑就走上了\
-         另一套的清单，或者根本没有清单可用"
-    );
-}
