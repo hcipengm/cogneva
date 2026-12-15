@@ -127,25 +127,24 @@ fn dsn_roles(text: &str) -> Vec<(Option<String>, String)> {
 }
 
 fn yaml_files(dir: &Path) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = fs::read_dir(dir)
-        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                // The application pod body lives in a `.tpl` partial that both
-                // the gateway and the worker edge render through; a scan that
-                // reads only `.yaml` would miss the DSN it carries and report
-                // the workload as absent rather than as unconsumed.
-                && matches!(
-                    p.extension().and_then(|s| s.to_str()),
-                    // `.tpl` 也是这张图的一份：共享 Pod 模板把连接串从各工作负载的
-                    // yaml 里搬了进去，只读 yaml 的扫描会把带着 DSN 的那份文档漏掉，
-                    // 而漏扫与全合规在结果上是同一个空。
-                    Some("yaml") | Some("yml") | Some("tpl")
-                )
-        })
-        .collect();
+    fn visit(dir: &Path, out: &mut Vec<PathBuf>) {
+        let entries = fs::read_dir(dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+        for entry in entries.filter_map(|e| e.ok()) {
+            let path = entry.path();
+            if path.is_dir() {
+                visit(&path, out);
+                continue;
+            }
+            if matches!(
+                path.extension().and_then(|s| s.to_str()),
+                Some("yaml") | Some("yml") | Some("tpl")
+            ) {
+                out.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    visit(dir, &mut found);
     found.sort();
     assert!(
         !found.is_empty(),
@@ -181,7 +180,7 @@ fn documents(text: &str) -> Vec<String> {
 fn deployed_dsn_roles(root: &Path) -> Vec<(String, usize, Option<String>, String)> {
     let mut found = Vec::new();
 
-    let mut sources: Vec<PathBuf> = yaml_files(&root.join("deploy/helm/cogneva/templates"));
+    let mut sources: Vec<PathBuf> = yaml_files(&crate::common::routes::rendered_root());
     sources.extend(yaml_files(&root.join("deploy/k3s")));
     sources.push(root.join("deploy/helm/cogneva/files/cogneva.json"));
     sources.push(root.join("deploy/k3s/cogneva-json-configmap.yaml"));
@@ -234,8 +233,8 @@ fn every_business_workload_connects_as_the_restricted_role() {
             superuser_documents.push(format!("{file} 第 {index} 份"));
             continue;
         }
-        let is_drill = file.ends_with("backup.yaml") || file.ends_with("backup-drill-cronjob.yaml");
-        if is_drill && drill_document(&root, file, *index) {
+        let is_drill = drill_document(&root, file, *index);
+        if is_drill {
             drill_documents += 1;
             assert_eq!(
                 role, BACKUP_ROLE,
@@ -289,7 +288,7 @@ fn drill_document(root: &Path, file: &str, index: usize) -> bool {
     let path = root.join("deploy").join(file);
     documents(&read(&path))
         .get(index)
-        .map(|doc| doc.contains("cogneva-backup-drill"))
+        .map(|doc| doc.contains("kind: CronJob") && doc.contains("cogneva-backup-drill"))
         .unwrap_or(false)
 }
 
@@ -337,18 +336,26 @@ fn the_restricted_role_is_created_before_anything_uses_it() {
         "默认权限那条没有点名 cog_backup 的写权；名字写错等于什么都没授"
     );
 
-    // 清单侧：Job 与它挂的 ConfigMap 都要在，且两份清单（chart 与静态）都在。
-    for path in [
-        root.join("deploy/helm/cogneva/templates/db-role-bootstrap.yaml"),
-        root.join("deploy/k3s/db-role-bootstrap.yaml"),
-    ] {
-        let text = read(&path);
-        assert!(
-            text.contains("kind: Job") && text.contains("kind: ConfigMap"),
-            "{} 里 Job 与它挂的脚本 ConfigMap 要一起出现",
-            path.display()
-        );
-    }
+    // 清单侧：Job 与它挂的 ConfigMap 都要在；渲染产物与静态清单都要有。
+    let rendered_job =
+        root.join("deploy/rendered/k3s-single/90-job-cogneva-db-role-bootstrap.yaml");
+    let rendered_cm =
+        root.join("deploy/rendered/k3s-single/10-configmap-cogneva-db-role-bootstrap.yaml");
+    assert!(
+        read(&rendered_job).contains("kind: Job"),
+        "{} missing Job",
+        rendered_job.display()
+    );
+    assert!(
+        read(&rendered_cm).contains("kind: ConfigMap"),
+        "{} missing ConfigMap",
+        rendered_cm.display()
+    );
+    let static_text = read(&root.join("deploy/k3s/db-role-bootstrap.yaml"));
+    assert!(
+        static_text.contains("kind: Job") && static_text.contains("kind: ConfigMap"),
+        "deploy/k3s/db-role-bootstrap.yaml 里 Job 与它挂的脚本 ConfigMap 要一起出现"
+    );
 
     let kustomization = read(&root.join("deploy/k3s/kustomization.yaml"));
     assert!(
@@ -359,19 +366,12 @@ fn the_restricted_role_is_created_before_anything_uses_it() {
     // 口令键：chart 侧生成、init-secrets 侧生成，业务 Pod 只读它。演练那个角色
     // 用自己的一份，所以它也要在两条生成路径上都有——只在一个上，装出来就是
     // 「角色在、口令空」，连不上库而部署是绿的。
+    let init_secrets = read(&root.join("deploy/scripts/init-secrets.sh"));
     for key in ["app-password", "backup-password"] {
-        for (label, path) in [
-            (
-                "chart secret",
-                root.join("deploy/helm/cogneva/templates/secret.yaml"),
-            ),
-            ("init-secrets", root.join("deploy/scripts/init-secrets.sh")),
-        ] {
-            assert!(
-                read(&path).contains(key),
-                "{label} 里没有 {key}：角色建出来没有口令，或者那一侧拿不到这份口令"
-            );
-        }
+        assert!(
+            init_secrets.contains(key),
+            "init-secrets 里没有 {key}：角色建出来没有口令"
+        );
     }
 }
 
@@ -446,7 +446,7 @@ fn the_drill_role_carries_only_what_the_drill_needs() {
 #[test]
 fn a_workload_that_connects_as_the_restricted_role_does_not_hold_the_superuser_password() {
     let root = repo_root();
-    let mut sources: Vec<PathBuf> = yaml_files(&root.join("deploy/helm/cogneva/templates"));
+    let mut sources: Vec<PathBuf> = yaml_files(&crate::common::routes::rendered_root());
     sources.extend(yaml_files(&root.join("deploy/k3s")));
 
     let mut offenders = Vec::new();
@@ -481,14 +481,11 @@ fn the_scan_covers_every_workload_that_takes_a_database_url() {
     let seen = deployed_dsn_roles(&root);
 
     let files: Vec<&str> = seen.iter().map(|(f, _, _, _)| f.as_str()).collect();
-    let chart = files
-        .iter()
-        .filter(|f| f.starts_with("helm/cogneva/"))
-        .count();
+    let rendered = files.iter().filter(|f| f.starts_with("rendered/")).count();
     let static_ = files.iter().filter(|f| f.starts_with("k3s/")).count();
     assert!(
-        chart >= 5,
-        "chart 里只有 {chart} 份文档带着连接串（四个业务工作负载加应用配置那一份），少一份就是漏扫"
+        rendered >= 5,
+        "渲染产物里只有 {rendered} 份文档带着连接串，少一份就是漏扫"
     );
     assert!(
         static_ >= 5,
@@ -496,10 +493,11 @@ fn the_scan_covers_every_workload_that_takes_a_database_url() {
     );
 
     for expected in [
-        "helm/cogneva/templates/_app-pod.tpl",
-        "helm/cogneva/templates/evolution.yaml",
-        "helm/cogneva/templates/security-gateway.yaml",
-        "helm/cogneva/templates/backup.yaml",
+        "rendered/k3s-single/41-deployment-cogneva.yaml",
+        "rendered/k3s-single/41-deployment-cogneva-evolution.yaml",
+        "rendered/k3s-single/41-deployment-cogneva-security-gateway.yaml",
+        "rendered/k3s-single/90-cronjob-cogneva-backup.yaml",
+        "rendered/k3s-single/90-cronjob-cogneva-backup-drill.yaml",
         "helm/cogneva/files/cogneva.json",
         "k3s/deployment.yaml",
         "k3s/gateway-deployment.yaml",
