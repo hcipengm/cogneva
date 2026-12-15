@@ -192,6 +192,20 @@ pub enum Profile {
     Standard,
 }
 
+impl Profile {
+    /// Every deployment profile, in delivery order.
+    pub const ALL: [Profile; 3] = [Profile::Single, Profile::Multi, Profile::Standard];
+
+    /// The directory name a profile's rendered tree carries.
+    pub fn dir_name(self) -> &'static str {
+        match self {
+            Profile::Single => "k3s-single",
+            Profile::Multi => "k3s-multi",
+            Profile::Standard => "k8s-standard",
+        }
+    }
+}
+
 /// A value the renderer refuses to turn into an object.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RenderError {

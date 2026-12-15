@@ -247,6 +247,12 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
 /// else. stdout is data here; every log line goes to stderr (the binary's
 /// starting line already does).
 pub(crate) async fn run_with<W: Write>(out: &mut W) -> Result<(), Box<dyn std::error::Error>> {
+    if arg_value("--list-profiles").is_some() {
+        for profile in Profile::ALL {
+            writeln!(out, "{}", profile.dir_name())?;
+        }
+        return Ok(());
+    }
     let inputs = inputs_from_env().map_err(|message| -> Box<dyn std::error::Error> {
         Box::new(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
