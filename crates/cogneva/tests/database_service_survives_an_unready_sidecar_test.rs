@@ -35,11 +35,10 @@ use crate::common;
 
 use common::routes::{read_repo, rendered_root};
 
-/// Every file carrier of the single-replica database Service: the chart
-/// template that is the authority, the static copy the in-cluster puller
-/// applies, and the two rendered profiles that still carry that shape.
+/// Every file carrier of the single-replica database Service: the static copy
+/// the in-cluster puller applies and the two rendered profiles that still
+/// carry that shape.
 const FILE_CARRIERS: &[&str] = &[
-    "deploy/helm/cogneva/templates/postgres.yaml",
     "deploy/k3s/postgres-service.yaml",
     "deploy/rendered/k3s-single/30-service-postgres.yaml",
     "deploy/rendered/k8s-standard/30-service-postgres.yaml",
