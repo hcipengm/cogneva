@@ -465,6 +465,89 @@ mod tests {
     }
 
     #[test]
+    fn all_profiles_render_end_to_end_from_the_repo_assets() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy");
+        let files = root.join("helm/cogneva/files");
+        let read = |p: std::path::PathBuf| {
+            std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+        };
+        let mut prompts = BTreeMap::new();
+        prompts.insert(
+            "default.yaml".into(),
+            read(files.join("prompts-default.yaml")),
+        );
+        prompts.insert(
+            "system_prompts.yaml".into(),
+            read(files.join("prompts-system.yaml")),
+        );
+        let db_bootstrap = serde_json::json!({
+            "db-role-bootstrap.sh": read(files.join("db-role-bootstrap.sh"))
+        })
+        .to_string();
+        let registry_sites = read(root.join("assets/registry-sites.json"));
+        for (profile, name) in [
+            (Profile::Single, "single"),
+            (Profile::Multi, "multi"),
+            (Profile::Standard, "standard"),
+        ] {
+            let r = DeliveryReadings {
+                namespace: "cogneva".into(),
+                profile,
+                image: "registry.example.invalid/cogneva:main-abc".into(),
+                ready_servers: if profile == Profile::Multi { 3 } else { 1 },
+                total_nodes: if profile == Profile::Multi { 6 } else { 1 },
+                cluster_disk_capacity_bytes: 500 * GIB,
+                cluster_disk_max_bytes: 100 * GIB,
+                cluster_allocatable_cpu_milli: 24_000,
+                cluster_allocatable_memory_bytes: 48 * GIB,
+                config: ConfigInputs {
+                    cogneva_json: read(root.join("helm/cogneva/files/cogneva.json")),
+                    prompts: prompts.clone(),
+                    evolution_config: read(
+                        root.join(format!("assets/evolution-config-{name}.json")),
+                    ),
+                    db_role_bootstrap: db_bootstrap.clone(),
+                    registry_sites: registry_sites.clone(),
+                },
+                workload_resources: None,
+                largest_limit: None,
+                gateway_max_replicas: 2,
+                security_gateway_max_replicas: 1,
+            };
+            let raw = super::super::render(&r.raw_inputs().unwrap()).unwrap();
+            let governed = r.governed_inputs(&raw).unwrap();
+            let docs = super::super::render(&governed).unwrap();
+            if profile == Profile::Standard {
+                assert!(
+                    !docs.iter().any(|d| d["kind"] == "LimitRange"),
+                    "{name}: standard profile must not carry the admission layer"
+                );
+            } else {
+                assert!(
+                    docs.iter().any(|d| d["kind"] == "LimitRange"),
+                    "{name}: no LimitRange emitted"
+                );
+                assert!(
+                    docs.iter().any(|d| d["kind"] == "ResourceQuota"),
+                    "{name}: no ResourceQuota emitted"
+                );
+            }
+            if profile == Profile::Multi {
+                assert!(
+                    docs.iter()
+                        .any(|d| d["metadata"]["name"] == "cogneva-registry-sites"),
+                    "multi: missing registry-sites ConfigMap"
+                );
+            }
+            let yaml = super::super::render_yaml(&governed).unwrap();
+            assert!(
+                yaml.len() > 1000,
+                "{name}: rendered yaml is suspiciously small"
+            );
+        }
+    }
+
+    #[test]
     fn a_live_largest_limit_reading_is_marked_live() {
         let mut r = readings();
         r.largest_limit = Some((6000, 20 * GIB));
