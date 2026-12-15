@@ -1282,7 +1282,7 @@ impl Observable for CollaborationObservable {
                     metrics.push(
                         RawMetric::new("self_evolution_verdict_score_total", count as f64)
                             .with_label(crate::LABEL_CAUSE, cause)
-                            .with_label("band", band),
+                            .with_label(crate::LABEL_BAND, band),
                     );
                 }
             }
