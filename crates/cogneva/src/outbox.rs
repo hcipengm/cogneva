@@ -246,9 +246,9 @@ mod tests {
             "--goal",
             "probe the relay",
             "--unit",
-            "node2",
+            "agent-a",
             "--writer",
-            "node2",
+            "agent-a",
         ]))
         .unwrap();
         assert_eq!(request.outbox, PathBuf::from("/tmp/probe"));
@@ -262,8 +262,8 @@ mod tests {
             } => {
                 assert_eq!(task, "p2-test");
                 assert_eq!(goal, "probe the relay");
-                assert_eq!(unit, "node2");
-                assert_eq!(writer, "node2");
+                assert_eq!(unit, "agent-a");
+                assert_eq!(writer, "agent-a");
             }
             other => panic!("expected append-task, got {other:?}"),
         }
