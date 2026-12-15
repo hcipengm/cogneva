@@ -98,7 +98,7 @@ pub async fn read_shared_builds(
                 }
                 let count = sample.value as u64;
                 total = total.saturating_add(count);
-                if sample.labels.get("outcome").map(String::as_str) == Some("built") {
+                if sample.labels.get(crate::LABEL_OUTCOME).map(String::as_str) == Some("built") {
                     built = built.saturating_add(count);
                 }
             }
