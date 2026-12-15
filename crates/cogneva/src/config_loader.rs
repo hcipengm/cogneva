@@ -1634,7 +1634,7 @@ mod tests {
     /// the override table a deployment reads out of it.
     #[test]
     fn shipped_deploy_configs_parse_as_json() {
-        let chart_path = deploy_file("helm/cogneva/files/cogneva.json");
+        let chart_path = deploy_file("assets/files/cogneva.json");
         let chart_raw = std::fs::read_to_string(&chart_path)
             .unwrap_or_else(|e| panic!("read {}: {e}", chart_path.display()));
         let chart: serde_json::Value = serde_json::from_str(&chart_raw)
@@ -1688,7 +1688,7 @@ mod tests {
 
     /// The two carriers have to be one document, and nothing compared them.
     ///
-    /// `deploy/helm/cogneva/files/cogneva.json` travels through Helm; the blob
+    /// `deploy/assets/files/cogneva.json` travels through Helm; the blob
     /// inside `deploy/k3s/cogneva-json-configmap.yaml` travels through the static
     /// tree the in-cluster deployer applies. Every gate that reads both checks
     /// what each document says about *itself* — this section has a disposition,
@@ -1762,7 +1762,7 @@ mod tests {
              {} registration(s) chart no longer projects: {stale:#?}\n\
              这两个文件是同一份文档的两个载体：抄歪一节，apply 路径的集群就继续跑旧的\
              那一节，而「这一项配了」与「只在另一套拓扑上配了」在读数上分不开。\
-             登记表在 deploy/helm/cogneva/projected-config-paths.txt，chart 在渲染时\
+             登记表在 deploy/assets/projected-config-paths.txt，chart 在渲染时\
              真的改写了哪几片叶子，就只登记哪几片",
             unregistered.len(),
             stale.len()
@@ -1809,7 +1809,7 @@ mod tests {
     /// gate that must hold for what the cluster receives reads the blob rather
     /// than assuming the chart's copy is the same document.
     fn shipped_documents() -> Vec<(&'static str, serde_json::Value)> {
-        let chart_path = deploy_file("helm/cogneva/files/cogneva.json");
+        let chart_path = deploy_file("assets/files/cogneva.json");
         let chart_raw = std::fs::read_to_string(&chart_path)
             .unwrap_or_else(|e| panic!("read {}: {e}", chart_path.display()));
         let chart: serde_json::Value = serde_json::from_str(&chart_raw)

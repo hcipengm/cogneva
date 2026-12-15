@@ -38,7 +38,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-CONFIG="${1:-${ROOT}/deploy/helm/cogneva/files/cogneva.json}"
+CONFIG="${1:-${ROOT}/deploy/assets/files/cogneva.json}"
 CHART_ONLY=0
 if [ "${2:-}" = "--chart-only" ]; then
     # 只判 chart 那一份规则的口子。它是显式选的，不是「目录恰好没读到」——

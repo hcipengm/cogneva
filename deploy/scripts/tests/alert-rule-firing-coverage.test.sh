@@ -23,7 +23,7 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 gate="${repo}/deploy/scripts/check-alert-rule-firing-coverage.sh"
-config="${repo}/deploy/helm/cogneva/files/cogneva.json"
+config="${repo}/deploy/assets/files/cogneva.json"
 fixtures="${repo}/deploy/k3s/observability/tests"
 baseline="${repo}/deploy/scripts/alert-rule-firing-coverage.baseline"
 proven="boot_phase_footprint_grew"

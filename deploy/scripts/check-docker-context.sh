@@ -6,7 +6,7 @@
 # 住在被排除目录里的文件在开发树里永远存在，本机发布（`build-release-image.sh`
 # 用整棵树）也永远编得过；只有从构建上下文里编才会失败——而那条路
 # （`release.yml` 的镜像 job）只在 tag 上跑。2026-10-19 实测：
-# `deploy/helm/cogneva/files/cogneva.json` 自 2026-09-25 起被 cog-observability
+# `deploy/assets/files/cogneva.json` 自 2026-09-25 起被 cog-observability
 # 用 `include_str!` 编进二进制，镜像路径因此红了一个多月，期间没有一次普通推送
 # 会碰到它——错的不是那一行 COPY，是「谁该在上下文里」这件事没有判据。
 #

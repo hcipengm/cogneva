@@ -8,11 +8,11 @@
 #     最后一笔值永远送出去，靠冻结样本点亮的规则没有修法能熄灭它；该响的是写者本身
 #     （`cogneva_loop_tick_age_seconds` 那条）。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-change-ledger-remeasure.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: change_ledger_remeasure_stuck
 

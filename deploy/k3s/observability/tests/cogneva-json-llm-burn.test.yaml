@@ -13,11 +13,11 @@
 #   - 用例三：与用例二同形，只有池子已经读成不可用 ⇒ 静。那已经是烧穿之后的状态，由
 #     `llm_pool_down_on_a_quota_cycle` 一族负责，这条不在别人的现场重复喊一遍。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-llm-burn.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: llm_pool_window_will_be_gone_before_it_resets
 

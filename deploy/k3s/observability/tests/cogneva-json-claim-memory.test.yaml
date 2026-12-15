@@ -17,11 +17,11 @@
 # 「没有增长」。所以它的两格分开：一格 13 小时、覆盖腿成立（响），一格 60 分钟、覆盖腿
 # 不成立（静）——后者正是这条腿的反例，删掉覆盖腿它就会亮。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-claim-memory.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: claim_fill_level_high
 # rule: claim_usage_unmeasured

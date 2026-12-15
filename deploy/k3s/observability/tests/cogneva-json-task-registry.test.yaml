@@ -15,11 +15,11 @@
 #   - `reclaim_debt_unpaid` 的 `and` 两侧标签要对齐：`gc_owed` 与它的观测时间戳必须带同一组
 #     `pod/container/instance`，否则匹配不上、恒静。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-task-registry.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: task_checkpoint_not_persisted
 # rule: task_checkpoint_not_superseded

@@ -355,7 +355,7 @@ mod tests {
     #[test]
     fn the_shipped_config_writes_no_iteration_ceiling() {
         let root = crate::checkout::repo_root();
-        for rel in ["deploy/helm/cogneva/files/cogneva.json"] {
+        for rel in ["deploy/assets/files/cogneva.json"] {
             let path = root.join(rel);
             let text = std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("{} unreadable: {e}", path.display()));
@@ -380,7 +380,7 @@ mod tests {
     /// 它的环境变量映射一起删掉了，不是改成「写 null」。
     #[test]
     fn the_document_has_no_window_slot() {
-        let rel = "deploy/helm/cogneva/files/cogneva.json";
+        let rel = "deploy/assets/files/cogneva.json";
         let path = crate::checkout::repo_root().join(rel);
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("{} unreadable: {e}", path.display()));

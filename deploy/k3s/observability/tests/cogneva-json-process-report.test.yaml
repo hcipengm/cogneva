@@ -12,11 +12,11 @@
 #     `outcome` 筛掉与否在这里分得开——没有这一格，规则漏掉 `outcome="accepted"`
 #     时前两格照样绿，而那时它响的是「有人被拒」。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-process-report.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: process_report_path_silent
 

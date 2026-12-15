@@ -1,7 +1,7 @@
 //! 部署里写的 planner 答案形状，与树里那条待办的类型是同一组字段。
 //!
 //! 写计划的那次调用要交出「每一条待办的三格」（终态／现在／差距）＋序号与状态；这
-//! 一形状写在 `deploy/helm/cogneva/files/cogneva.json` 的 `pge.schemas.planner` 里，
+//! 一形状写在 `deploy/assets/files/cogneva.json` 的 `pge.schemas.planner` 里，
 //! 而读它的那一侧是 `cog_core::contract::ledger_item::LedgerItem`。两处各写一份字段名
 //! 时，改名只会让一边悄悄不认——模型照着一边写，另一边读出来是空的，而两边都不报错。
 //!
@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 fn config() -> serde_json::Value {
     // 仓库根只有一份算法（`common::routes::repo_root()`）：这里自己往上找两级
     // 就等于第二个答案，根一漂读数就变成零，与「没有这份配置」同形。
-    let path = crate::common::routes::repo_root().join("deploy/helm/cogneva/files/cogneva.json");
+    let path = crate::common::routes::repo_root().join("deploy/assets/files/cogneva.json");
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("配置读不到：{}（{e}）", path.display()));
     serde_json::from_str(&text).expect("配置不是 JSON")

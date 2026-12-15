@@ -41,31 +41,24 @@ repo = pathlib.Path(sys.argv[1])
 check_only = sys.argv[2] == "check"
 
 src_dir = repo / "prompts"
-helm_dir = repo / "deploy/helm/cogneva/files"
-helm_tpl = repo / "deploy/helm/cogneva/templates/app-config.yaml"
+asset_dir = repo / "deploy/assets/files"
 k3s_path = repo / "deploy/k3s/prompts-configmap.yaml"
 
 sources = sorted(p for p in src_dir.glob("*.yaml") if p.is_file())
 if not sources:
     sys.exit("sync-prompts: no prompt sources under prompts/*.yaml")
 
-# Which Helm file carries which source is declared by the chart template itself:
-# the ConfigMap's data key is the file name the process will read, and the
-# `Files.Get` beside it is the copy that ships. Read the mapping from there so a
-# new source cannot quietly go unshipped — an unmapped source is an error, not a
-# file that renders while its prompt stays behind.
-tpl = helm_tpl.read_text()
-helm_copy = {}
-pair = re.compile(r'^  (\S+\.ya?ml): \|-\n\{\{ \.Files\.Get "files/([^"]+)" \| indent 4 \}\}$', re.M)
-for data_key, path in pair.findall(tpl):
-    helm_copy[data_key] = helm_dir / pathlib.Path(path).name
+# The fixed content assets carry the prompt bodies under their delivery names.
+asset_names = {
+    "default.yaml": "prompts-default.yaml",
+    "system_prompts.yaml": "prompts-system.yaml",
+}
+helm_copy = {name: asset_dir / asset for name, asset in asset_names.items()}
 
 missing = [p.name for p in sources if p.name not in helm_copy]
 if missing:
     sys.exit(
-        "sync-prompts: no Helm data entry for "
-        + ", ".join(missing)
-        + " in deploy/helm/cogneva/templates/app-config.yaml"
+        "sync-prompts: no delivery asset name for " + ", ".join(missing)
     )
 
 drift = []
@@ -113,7 +106,7 @@ def apply(path: pathlib.Path, wanted: str) -> None:
     path.write_text(wanted)
 
 
-# 1. The Helm chart reads its copies straight off disk.
+# 1. The renderer reads its fixed prompt assets straight off disk.
 for src in sources:
     apply(helm_copy[src.name], src.read_text())
 

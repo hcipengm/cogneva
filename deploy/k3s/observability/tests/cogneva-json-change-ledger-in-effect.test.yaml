@@ -15,11 +15,11 @@
 #   让「等了一小时」与「这一读取不到」都不再响——一条靠冻结样本点亮的规则没有任何修法能
 #   熄灭它。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-change-ledger-in-effect.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: change_landed_but_not_running
 # rule: change_ledger_in_effect_unmeasured

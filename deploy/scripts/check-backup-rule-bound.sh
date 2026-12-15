@@ -3,7 +3,7 @@
 #
 # 为什么需要这条门禁：三份规则摘要都写着「93600 不是新数……三条不会在『一天』上漂开」，
 # 而 `93600` 只活在配置载体里——`grep -rn 93600` 除 `deploy/rendered/` 外只命中
-# `deploy/helm/cogneva/files/cogneva.json` 与 `deploy/k3s/cogneva-json-configmap.yaml`，
+# `deploy/assets/files/cogneva.json` 与 `deploy/k3s/cogneva-json-configmap.yaml`，
 # **没有任何测试或脚本读过它**。于是那句承诺靠人记得。它推自的两个操作数都在别处，
 # 而且两个都改得动：
 #   - 排班周期：`values.yaml` 的 `backup.schedule`（cron 串，`17 3 * * *`）；

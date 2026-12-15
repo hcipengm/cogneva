@@ -1652,7 +1652,7 @@ fn rename_case(name: &str, rename_all: Option<&str>) -> String {
 pub fn shipped_configs(root: &Path) -> Vec<(String, Value)> {
     let mut out = Vec::new();
     for relative in [
-        "deploy/helm/cogneva/files/cogneva.json",
+        "deploy/assets/files/cogneva.json",
         "deploy/k3s/cogneva-json-configmap.yaml",
     ] {
         out.push((relative.to_string(), read_config(&root.join(relative))));

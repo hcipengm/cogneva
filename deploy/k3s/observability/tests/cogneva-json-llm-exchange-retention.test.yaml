@@ -15,11 +15,11 @@
 # 告警标签只留 `deployment` 和 `severity`：两条都用 `without (pod, container,
 # instance)` 把进程维度的标签收掉，部署维度是「这是哪一本账」的身份。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-llm-exchange-retention.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: llm_exchange_retention_behind
 # rule: llm_exchange_retention_pass_failed

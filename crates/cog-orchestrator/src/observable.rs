@@ -1457,7 +1457,7 @@ mod tests {
     /// rules are pinned against the metric names this module publishes.
     #[test]
     fn deployed_rules_query_the_metrics_this_module_publishes() {
-        let chart = repo_root().join("deploy/helm/cogneva/files/cogneva.json");
+        let chart = repo_root().join("deploy/assets/files/cogneva.json");
         let text = std::fs::read_to_string(&chart)
             .unwrap_or_else(|e| panic!("{} unreadable: {e}", chart.display()));
         let root: serde_json::Value = serde_json::from_str(&text).expect("chart config is JSON");

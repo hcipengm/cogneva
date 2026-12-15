@@ -37,7 +37,7 @@ use common::root::repo_root;
 use serde_json::Value;
 
 pub(crate) fn read_registry() -> Value {
-    let path = repo_root().join("deploy/helm/cogneva/files/cogneva.json");
+    let path = repo_root().join("deploy/assets/files/cogneva.json");
     let text =
         std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("读不到 {}: {e}", path.display()));
     let doc: Value = serde_json::from_str(&text)

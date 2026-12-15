@@ -13,11 +13,11 @@
 # 执行者不止一个、队列不排空、常驻索引活得比变更还久、变更在飞超预算。
 # 其中三条是「A 成立、而 B 没发生」的反事实形状，每条都配了「两半都在」的静格。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-build-evolution.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: build_gate_host_readings_unpublished
 # rule: build_gate_refused

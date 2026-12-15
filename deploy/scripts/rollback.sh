@@ -119,26 +119,26 @@ if ! git -C "$repo" merge-base --is-ancestor "$full_rev" HEAD 2>/dev/null; then
 fi
 
 rendered_rel="deploy/rendered/$profile"
-profile_rel="deploy/helm/cogneva/profiles/$profile.yaml"
+assets_rel="deploy/assets"
 # 这个 profile 在那一版里存不存在有两个证据：产物曾经被提交过（老版本），或者
-# chart 里还有它的 profile（新版本——产物由读者现场渲染）。两个都没有就是没有。
+# 那一版带着渲染输入 deploy/assets（新版本——产物由读者现场渲染）。两个都没有就是没有。
 has_rendered=0
-has_profile=0
+has_assets=0
 git -C "$repo" ls-tree -d --name-only "$full_rev" -- "$rendered_rel" 2>/dev/null \
     | grep -qx "$rendered_rel" && has_rendered=1 || true
-git -C "$repo" ls-tree --name-only "$full_rev" -- "$profile_rel" 2>/dev/null \
-    | grep -qx "$profile_rel" && has_profile=1 || true
-if [ "$has_rendered" -eq 0 ] && [ "$has_profile" -eq 0 ]; then
-    printf 'rollback: %s 里没有 %s/（也没有 %s）——那一版没有可回滚的清单\n' \
-        "${full_rev:0:12}" "$rendered_rel" "$profile_rel" >&2
+git -C "$repo" ls-tree -d --name-only "$full_rev" -- "$assets_rel" 2>/dev/null \
+    | grep -qx "$assets_rel" && has_assets=1 || true
+if [ "$has_rendered" -eq 0 ] && [ "$has_assets" -eq 0 ]; then
+    printf 'rollback: %s 里没有 %s/（也没有 %s/）——那一版没有可回滚的清单\n' \
+        "${full_rev:0:12}" "$rendered_rel" "$assets_rel" >&2
     exit 2
 fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
-# 那一版提交过产物就读它（交付时就是这份字节）；没提交过就从它自己的 chart
-# 现场渲染——用的也是**那一版**的渲染器，产物随它的树走。
+# 那一版提交过产物就读它（交付时就是这份字节）；没提交过就从它自己的
+# 渲染输入现场渲染——用的也是**那一版**的渲染器，产物随它的树走。
 if [ "$has_rendered" -eq 1 ]; then
     if ! git -C "$repo" archive "$full_rev" "$rendered_rel" | tar -x -C "$work"; then
         printf 'rollback: 取不出 %s 的清单（git archive 失败）\n' "${full_rev:0:12}" >&2
@@ -146,17 +146,19 @@ if [ "$has_rendered" -eq 1 ]; then
     fi
     manifest_dir="$work/$rendered_rel"
 else
-    command -v helm >/dev/null 2>&1 || {
-        printf 'rollback: %s 没有提交渲染产物，要从它的 chart 现场渲染，而本机没有 helm\n' \
+    image="$(git -C "$repo" show "$full_rev:deploy/k3s/deployment.yaml" 2>/dev/null \
+        | awk '/^[[:space:]]*image: .*cogneva/{print $2; exit}')"
+    if [ -z "$image" ]; then
+        printf 'rollback: %s 的静态清单里读不到本平台镜像引用——渲染器不替它猜一个\n' \
             "${full_rev:0:12}" >&2
         exit 2
-    }
-    if ! git -C "$repo" archive "$full_rev" deploy/helm deploy/scripts deploy/k3s | tar -x -C "$work"; then
-        printf 'rollback: 取不出 %s 的 chart（git archive 失败）\n' "${full_rev:0:12}" >&2
+    fi
+    if ! git -C "$repo" archive "$full_rev" deploy/assets deploy/scripts deploy/k3s | tar -x -C "$work"; then
+        printf 'rollback: 取不出 %s 的渲染输入（git archive 失败）\n' "${full_rev:0:12}" >&2
         exit 2
     fi
-    if ! bash "$work/deploy/scripts/render-deploy.sh" --out "$work/rendered" >&2; then
-        printf 'rollback: %s 的 chart 渲染失败——不把「渲不出来」当「没有清单」\n' \
+    if ! COGNEVA_IMAGE="$image" bash "$work/deploy/scripts/render-deploy.sh" --out "$work/rendered" >&2; then
+        printf 'rollback: %s 的清单渲染失败——不把「渲不出来」当「没有清单」\n' \
             "${full_rev:0:12}" >&2
         exit 2
     fi

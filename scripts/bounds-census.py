@@ -177,7 +177,7 @@ def surface_config(root: Path):
                 "detail": f"{ty} = {body.strip()[:100]}",
             }
 
-    config = root / "deploy/helm/cogneva/files/cogneva.json"
+    config = root / "deploy/assets/files/cogneva.json"
     if not config.exists():
         return
     data = json.loads(config.read_text())

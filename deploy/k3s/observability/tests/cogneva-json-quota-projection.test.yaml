@@ -7,7 +7,7 @@
 # 结构门对这两种一视同仁地绿，promtool 跑一遍夹具才会红。
 
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: quota_projection_failing_every_pass
 

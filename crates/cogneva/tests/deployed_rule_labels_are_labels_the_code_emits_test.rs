@@ -193,7 +193,7 @@ fn grouping_labels(expression: &str) -> BTreeSet<String> {
 #[test]
 fn every_label_the_rules_group_by_is_one_the_tree_writes() {
     let root = repo_root();
-    let path = root.join("deploy/helm/cogneva/files/cogneva.json");
+    let path = root.join("deploy/assets/files/cogneva.json");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let document: serde_json::Value =
         serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));

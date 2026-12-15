@@ -14,11 +14,11 @@
 #     算进去这一族容器每次发布留下的 Job Pod 都在加分，读数随发布次数单调上涨。
 #     另有一格专证这一腿（死的 Pod 加起来越过界、活的远没到，结果必须静）。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-node.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: node_disk_usage_high
 # rule: node_disk_usage_critical

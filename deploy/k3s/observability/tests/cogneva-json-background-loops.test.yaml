@@ -18,11 +18,11 @@
 #     那一腿时，十秒的池超时会把这个行挂满一小时，而循环早就回去问了——一行说着「停了」
 #     而循环在转，读的人迟早学会跳过它。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-background-loops.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: background_loop_stalled
 # rule: background_loop_died

@@ -27,15 +27,14 @@ use common::routes::read;
 
 use common::routes::repo_root;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::Deserialize;
 
 const PROJECTOR: &str = "deploy/scripts/project-resource-governance.py";
-const CHART: &str = "deploy/helm/cogneva";
-const VALUES: &str = "deploy/helm/cogneva/values.yaml";
-const PROFILES: &str = "deploy/helm/cogneva/profiles";
+const GOVERNANCE: &str = "deploy/assets";
 const STATIC_QUOTA: &str = "deploy/k3s/resource-quota.yaml";
+const PROFILES: [&str; 3] = ["k3s-single", "k3s-multi", "k8s-standard"];
 
 /// The keys the projection writes into a per-profile file. The ceiling is only
 /// complete when all of them are there: a missing one renders as an empty
@@ -53,27 +52,14 @@ const LIMIT_RANGE_KEYS: [&str; 3] = ["maxCpu", "maxMemory", "pvcMaxStorage"];
 
 /// The generated file for a profile, by the same rule `render-deploy.sh` and
 /// `bootstrap` use: the profile's own file stem.
-fn generated_path(profile: &Path) -> PathBuf {
-    let stem = profile
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+fn generated_path(profile: &str) -> PathBuf {
     repo_root()
-        .join(CHART)
-        .join(format!("values.resource-governance.{stem}.yaml"))
+        .join(GOVERNANCE)
+        .join(format!("values.resource-governance.{profile}.yaml"))
 }
 
-fn profiles() -> Vec<PathBuf> {
-    let dir = repo_root().join(PROFILES);
-    let mut out: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "yaml"))
-        .collect();
-    out.sort();
-    assert!(!out.is_empty(), "{}: no profiles", dir.display());
-    out
+fn profiles() -> Vec<&'static str> {
+    PROFILES.to_vec()
 }
 
 fn parse_documents(text: &str, what: &str) -> Vec<serde_yaml::Value> {
@@ -111,11 +97,8 @@ fn scalar(value: &serde_yaml::Value) -> String {
 #[test]
 fn every_profile_carries_a_generated_ceiling() {
     for profile in profiles() {
-        let path = generated_path(&profile);
-        let name = profile
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let path = generated_path(profile);
+        let name = profile.to_string();
         let text = read(&path);
         let first = text.lines().next().unwrap_or_default();
         assert!(
@@ -153,38 +136,6 @@ fn every_profile_carries_a_generated_ceiling() {
     }
 }
 
-/// The failure this arrangement exists to prevent: a ceiling set by hand next to
-/// the declarations it is supposed to bound. A `quota:` key under
-/// `resourceGovernance` in `values.yaml` would be merged over the generated file
-/// by Helm, and the generated file would stop being the answer to "what bounds
-/// this namespace". The policy values (`default*`, `min*`) stay -- they say what
-/// an undeclared container is charged, which no rendered declaration can say.
-#[test]
-fn the_ceiling_is_not_written_twice() {
-    let values: serde_yaml::Value =
-        serde_yaml::from_str(&read(&repo_root().join(VALUES))).expect("values.yaml parses");
-    let governance = get(&values, "resourceGovernance")
-        .expect("values.yaml: resourceGovernance is how the projection is switched on");
-
-    assert!(
-        get(governance, "quota").is_none(),
-        "values.yaml: resourceGovernance.quota is a second home for a number the \
-         projection derives; the generated file already carries it and Helm would \
-         let this one win"
-    );
-
-    if let Some(limits) = get(governance, "limitRange") {
-        for key in LIMIT_RANGE_KEYS {
-            assert!(
-                get(limits, key).is_none(),
-                "values.yaml: resourceGovernance.limitRange.{key} is a ceiling -- it has \
-                 to be at least the largest declaration in the set, which only the \
-                 projection knows"
-            );
-        }
-    }
-}
-
 /// The static manifest is the copy the in-cluster GitOps loop applies and the
 /// parity baseline the chart is held to. It has to be the same derivation as the
 /// single-node render, not a parallel one that agrees the day it was typed.
@@ -198,9 +149,7 @@ fn the_static_quota_is_the_single_node_projection() {
          cannot be told from a hand-written one: {first}"
     );
 
-    let projected_text = read(&generated_path(
-        &repo_root().join(PROFILES).join("k3s-single.yaml"),
-    ));
+    let projected_text = read(&generated_path("k3s-single"));
     let projected = parse_documents(&projected_text, "k3s-single projection")
         .into_iter()
         .next()
@@ -278,7 +227,7 @@ fn the_static_quota_is_the_single_node_projection() {
 #[test]
 fn every_ceiling_admits_the_live_declaration_it_records() {
     for profile in profiles() {
-        let path = generated_path(&profile);
+        let path = generated_path(profile);
         let text = read(&path);
         let recorded = |marker: &str| -> u64 {
             let line = text

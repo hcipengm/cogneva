@@ -348,7 +348,7 @@ impl ConfigDeclaration {
 /// comparing, so a projection cannot read as "the deployed document is not the
 /// one this revision declares".
 pub const PROJECTED_CONFIG_PATHS: &str =
-    include_str!("../../../deploy/helm/cogneva/projected-config-paths.txt");
+    include_str!("../../../deploy/assets/projected-config-paths.txt");
 
 /// The registered projection paths, parsed: comments and blank lines skipped.
 pub fn projected_config_paths() -> Vec<Vec<&'static str>> {

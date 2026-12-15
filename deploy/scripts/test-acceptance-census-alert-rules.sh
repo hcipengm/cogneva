@@ -13,7 +13,7 @@
 # `spec.groups` 写成临时规则文件再指给测试用。规则只有一份，测试读的就是发出去的那份。
 #
 # 另一类清单没有 CRD：进程内 watcher 那一库规则是部署配置里的
-# `observability.infra_watch.rules`（`deploy/helm/cogneva/files/cogneva.json`），
+# `observability.infra_watch.rules`（`deploy/assets/files/cogneva.json`），
 # 由应用自己拿去查 Prometheus，从不渲染成 PrometheusRule。它们的表达式与 CRD 那批同形，
 # 所以这里也认 `.json`：按夹具头部的 `# rule: <名字>` 从那一库里**按名字取**规则，
 # 规则正文仍然来自发货的那一份，不是夹具里抄的。只取点名的几条，是因为 promtool 会

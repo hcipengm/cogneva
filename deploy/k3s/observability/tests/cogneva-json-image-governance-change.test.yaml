@@ -16,11 +16,11 @@
 # 漏斗里有归属不明的、落地失败的理由（五种算，别的不算）、分档路由从没走过真闸。
 # 五条里有三条是「A 在涨、B 没涨」的形状，第七格是它们的「两半都在」静格。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-image-governance-change.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: image_store_bytes_high
 # rule: image_store_scan_stale

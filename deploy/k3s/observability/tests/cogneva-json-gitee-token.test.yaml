@@ -18,11 +18,11 @@
 # 那一项，缺了它规则整条不响，用例会以「本该响」红掉，而不是以「伴生钟没被读」红掉。
 # 新鲜的那份用 `0+60x…`（每分钟涨 60，等于 `time()`），停了的那份用常数。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-gitee-token.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: gitee_token_not_rotated
 

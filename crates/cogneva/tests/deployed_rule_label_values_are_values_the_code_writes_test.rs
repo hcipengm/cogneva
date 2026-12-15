@@ -57,7 +57,7 @@ use common::rust_production::{production_lines, production_sources, sources_of_t
 /// its panels draw series that exist by construction and hold no label value of
 /// their own for this gate to compare. What decides on a label value now is a
 /// rule, and the rule file is what is left to read.
-const DOCUMENTS: &[(&str, &str)] = &[("deploy/helm/cogneva/files/cogneva.json", "promql")];
+const DOCUMENTS: &[(&str, &str)] = &[("deploy/assets/files/cogneva.json", "promql")];
 
 /// Metric prefixes that belong to another exporter. A selector on `kube_pod_*`
 /// names a vocabulary this tree does not write, and holding it to this tree
@@ -323,7 +323,7 @@ fn every_value_a_rule_selects_on_is_a_value_the_tree_writes() {
 fn a_value_no_source_spells_is_reported_missing() {
     let dir = tempfile::tempdir().expect("temp dir");
     let root = dir.path();
-    let rules = root.join("deploy/helm/cogneva/files");
+    let rules = root.join("deploy/assets/files");
     std::fs::create_dir_all(&rules).expect("rules dir");
     std::fs::write(
         rules.join("cogneva.json"),

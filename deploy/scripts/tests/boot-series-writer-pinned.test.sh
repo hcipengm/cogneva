@@ -19,7 +19,7 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 gate="${repo}/deploy/scripts/check-boot-series-writer-pinned.sh"
-config="${repo}/deploy/helm/cogneva/files/cogneva.json"
+config="${repo}/deploy/assets/files/cogneva.json"
 manifests="${repo}/deploy/k3s/observability/manifests"
 
 pass=0; fail=0

@@ -18,11 +18,11 @@
 # 26 小时的界都在 `interval: 1h` 的格子里问，求值点取 30h——promtool 的 `time()` 从
 # 测试起点（零）算起，所以 CronJob 的创建/调度时间取 0 就是「三十小时前」。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-backup.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: backup_no_recent_success
 # rule: backup_never_succeeded

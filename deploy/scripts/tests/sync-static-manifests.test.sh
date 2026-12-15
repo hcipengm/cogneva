@@ -82,7 +82,7 @@ import sys, pathlib
 root = pathlib.Path(sys.argv[1])
 old, new = '"pg_max_connections": 16', '"pg_max_connections": 20'
 # 真树上是 render-deploy.sh 先重渲染、配置正文两侧一起变；夹具只改这两个文件。
-for rel in ("deploy/helm/cogneva/files/cogneva.json",
+for rel in ("deploy/assets/files/cogneva.json",
             "deploy/rendered/k3s-single/10-configmap-cogneva-json.yaml"):
     p = root / rel
     s = p.read_text()

@@ -1,5 +1,5 @@
 deploy/README.md
-deploy/helm/cogneva/files/cogneva.json
+deploy/assets/files/cogneva.json
 deploy/helm/cogneva/templates/network-policy.yaml
 deploy/helm/cogneva/values.yaml
 deploy/k3s/cogneva-json-configmap.yaml

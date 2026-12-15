@@ -3278,7 +3278,7 @@ mod tests {
     fn whitelist_carries_the_deployment_topology() {
         for path in [
             "deploy/helm/cogneva/values.yaml",
-            "deploy/helm/cogneva/files/cogneva.json",
+            "deploy/assets/files/cogneva.json",
             "deploy/helm/cogneva/templates/evolution.yaml",
             "deploy/k3s/evolution-deployment.yaml",
             "deploy/rendered/k3s-single/cogneva.yaml",
@@ -3664,7 +3664,7 @@ mod tests {
     /// empty set for any of them would make the assertions below pass for the
     /// wrong reason, so each one panics with the text it looked for.
     fn alert_selector_categories() -> Vec<String> {
-        const CHART: &str = include_str!("../../../deploy/helm/cogneva/files/cogneva.json");
+        const CHART: &str = include_str!("../../../deploy/assets/files/cogneva.json");
         const MARKER: &str = "cogneva_landing_failures_total{category=~\\\"";
         const END: &str = "\\\"";
 

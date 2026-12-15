@@ -14,11 +14,11 @@
 # worktree 一族三条的新鲜度门槛是**三小时**（索引重建要几十分钟，读数慢是正常的），
 # 所以「过期」那一格必须把时间戳钉到窗口起点都够不着的位置，不能只放到一小时前。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-self-version-worktree.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: self_evolution_yields_no_change
 # rule: self_evolution_has_no_change_sink

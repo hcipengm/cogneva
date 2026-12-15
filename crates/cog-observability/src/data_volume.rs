@@ -757,7 +757,7 @@ mod tests {
     /// signal silently absent, so the two are pinned against each other here.
     #[test]
     fn deployed_rule_queries_the_metric_this_module_publishes() {
-        let chart = repo_root().join("deploy/helm/cogneva/files/cogneva.json");
+        let chart = repo_root().join("deploy/assets/files/cogneva.json");
         let text = fs::read_to_string(&chart)
             .unwrap_or_else(|e| panic!("{} unreadable: {e}", chart.display()));
         let root: serde_json::Value = serde_json::from_str(&text).expect("chart config is JSON");
@@ -789,7 +789,7 @@ mod tests {
     /// join keys is what keeps the two readings collapsing into one.
     #[test]
     fn rollout_overlap_cannot_break_the_volume_rule() {
-        let chart = repo_root().join("deploy/helm/cogneva/files/cogneva.json");
+        let chart = repo_root().join("deploy/assets/files/cogneva.json");
         let text = fs::read_to_string(&chart).expect("chart config readable");
         let root: serde_json::Value = serde_json::from_str(&text).expect("chart config is JSON");
         let rule = root

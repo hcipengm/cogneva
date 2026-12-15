@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # reads: deploy/k3s/observability/manifests/*.yaml subject
-# reads: deploy/helm/cogneva/files/cogneva.json subject
+# reads: deploy/assets/files/cogneva.json subject
 # principle: feedback_the_missing_hop_of_ownership_belongs_on_the_rule_not_in_a_join_table
 # 告警的「归谁」那一跳：一条会被投递出去（带 `cogneva_io_managed`）的规则，必须同时申报
 # 它判的是哪个面（`cogneva_io_face`）。
@@ -26,7 +26,7 @@
 #   1. `deploy/k3s/observability/manifests/` 里的 PrometheusRule 清单（Prometheus 求值、
 #      镜像进表）。这里判两向：带 `cogneva_io_managed` 的缺面即红；面标签挂在不投递的
 #      规则上也红。
-#   2. chart 里那套由进程自己求值的规则（`deploy/helm/cogneva/files/cogneva.json` 的
+#   2. chart 里那套由进程自己求值的规则（`deploy/assets/files/cogneva.json` 的
 #      `observability.infra_watch.rules`）。它们的配置结构里有独立的 `face` 一格，进程把它
 #      写进存库行的 `cogneva_io_face` 标签，读法两边一致。这里判一向：每条规则都要有面。
 #      **这一套才是现网最响的那一半**——2026-10-23 实测正 firing 的十一行里八行出自它，
@@ -41,7 +41,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 MANIFESTS="${1:-${ROOT}/deploy/k3s/observability/manifests}"
-CHART_CONFIG="${2:-${ROOT}/deploy/helm/cogneva/files/cogneva.json}"
+CHART_CONFIG="${2:-${ROOT}/deploy/assets/files/cogneva.json}"
 [ -d "${MANIFESTS}" ] || { echo "找不到规则目录：${MANIFESTS}" >&2; exit 2; }
 [ -f "${CHART_CONFIG}" ] || { echo "找不到 chart 配置：${CHART_CONFIG}" >&2; exit 2; }
 

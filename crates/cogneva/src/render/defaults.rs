@@ -491,7 +491,7 @@ mod tests {
     #[test]
     fn all_profiles_render_end_to_end_from_the_repo_assets() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy");
-        let files = root.join("helm/cogneva/files");
+        let files = root.join("assets/files");
         let read = |p: std::path::PathBuf| {
             std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
         };
@@ -525,7 +525,7 @@ mod tests {
                 cluster_allocatable_cpu_milli: 24_000,
                 cluster_allocatable_memory_bytes: 48 * GIB,
                 config: ConfigInputs {
-                    cogneva_json: read(root.join("helm/cogneva/files/cogneva.json")),
+                    cogneva_json: read(root.join("assets/files/cogneva.json")),
                     prompts: prompts.clone(),
                     evolution_config: read(
                         root.join(format!("assets/evolution-config-{name}.json")),

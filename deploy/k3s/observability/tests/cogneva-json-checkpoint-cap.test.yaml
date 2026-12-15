@@ -12,11 +12,11 @@
 #   * `checkpoint_store_sweep_failed` 与另两条日志的同名规则同形：写的是「这一趟没跑完」，
 #     读数冻结时另外两条读到的是旧值。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-checkpoint-cap.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: checkpoint_store_over_capacity
 # rule: checkpoint_store_unpruned

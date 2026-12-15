@@ -41,7 +41,7 @@ trap 'rm -rf "${work}"' EXIT
 empty_root() {
     local root="$1"
     mkdir -p "${root}/deploy/scripts" "${root}/deploy/rendered" \
-             "${root}/deploy/k3s" "${root}/deploy/helm/cogneva/files" \
+             "${root}/deploy/k3s" "${root}/deploy/assets/files" \
              "${root}/crates" "${root}/.github/workflows" "${root}/web/src"
 }
 

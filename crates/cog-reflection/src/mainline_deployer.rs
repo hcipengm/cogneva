@@ -11169,7 +11169,7 @@ impl MainlineDeployer {
                 "--format=tar",
                 &format!("--output={tar_s}"),
                 rev,
-                "deploy/helm",
+                "deploy/assets",
                 "deploy/scripts",
                 "deploy/k3s",
             ],
@@ -11185,8 +11185,14 @@ impl MainlineDeployer {
             .to_string_lossy()
             .into_owned();
         let rendered_s = rendered.to_string_lossy().into_owned();
-        self.run_cmd("bash", &[&script_s, "--out", &rendered_s], None)
-            .await?;
+        let image = main_image(&self.pull_endpoint(), rev);
+        let image_env = format!("COGNEVA_IMAGE={image}");
+        self.run_cmd(
+            "env",
+            &[&image_env, "bash", &script_s, "--out", &rendered_s],
+            None,
+        )
+        .await?;
         let out = rendered.join(profile);
         let entries = std::fs::read_dir(&out).map_err(|e| {
             SFError::Config(format!(

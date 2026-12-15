@@ -16,11 +16,11 @@
 # 值再大也不算，那是写者不在，不是当前慢。最后一格专门把所有观测时间戳停在起点、
 # 在八小时后问它们——三条都必须静。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-mainline.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: mainline_ci_verdict_failed
 # rule: mainline_ci_verdict_unreadable

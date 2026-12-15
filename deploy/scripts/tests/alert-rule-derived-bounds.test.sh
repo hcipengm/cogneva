@@ -38,7 +38,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 seed() { # $1=用例目录：两套库都在
-  mkdir -p "$1/deploy/k3s/observability/manifests" "$1/deploy/helm/cogneva/files"
+  mkdir -p "$1/deploy/k3s/observability/manifests" "$1/deploy/assets/files"
 }
 # 进程内规则：stdin 每行 name|promql|condkey|num
 json_rules() { # $1=树，stdin 每行一条。生成器单独落盘：`python3 - <<PY` 会吃掉调用方的管道
@@ -54,7 +54,7 @@ for line in sys.stdin.read().splitlines():
 json.dump({"observability": {"infra_watch": {"rules": rules}}},
           open(sys.argv[1], "w", encoding="utf-8"), indent=2)
 PY
-  python3 "$work/.json-maker.py" "$1/deploy/helm/cogneva/files/cogneva.json"
+  python3 "$work/.json-maker.py" "$1/deploy/assets/files/cogneva.json"
 }
 yaml_rule() { # $1=树 $2=告警名 $3=表达式（原样写进 expr:）
   cat >"$1/deploy/k3s/observability/manifests/10-$2.yaml" <<YAML
@@ -75,7 +75,7 @@ YAML
 }
 run() { # $1=树 [args...]
   local tree="$1"; shift
-  python3 "$gate" "$tree/deploy/helm/cogneva/files/cogneva.json" \
+  python3 "$gate" "$tree/deploy/assets/files/cogneva.json" \
                   "$tree/deploy/k3s/observability/manifests" "$@" 2>&1
 }
 
@@ -150,7 +150,7 @@ out="$(run "$t" --report)"; ck_rc "10. --report 下有违规 ⇒ 0" 0 "$?"
 ck_has "10. --report 仍然印红" "$out" "RED"
 
 # 11. 清单目录不在 ⇒ 3，不是 0
-t="$work/no-manifests"; mkdir -p "$t/deploy/helm/cogneva/files"
+t="$work/no-manifests"; mkdir -p "$t/deploy/assets/files"
 printf 'disk_high|node_disk_usage_pct|greater_than|85\n' | json_rules "$t"
 out="$(run "$t")"; ck_rc "11. 清单目录不在 ⇒ 3" 3 "$?"
 ck_has "11. 说清是哪一边读不到" "$out" "manifest directory is not there"
@@ -169,7 +169,7 @@ out="$(run "$t")"; ck_rc "13. 进程内规则文件不在 ⇒ 3" 3 "$?"
 
 # 14. 进程内规则库里一条规则都没有：文件在、结构变了 ⇒ 3，并点名是哪一边
 t="$work/empty-config"; seed "$t"
-printf '{"observability": {}}\n' >"$t/deploy/helm/cogneva/files/cogneva.json"
+printf '{"observability": {}}\n' >"$t/deploy/assets/files/cogneva.json"
 yaml_rule "$t" Unrelated 'max(node_inodes_pct) > 85'
 out="$(run "$t")"; ck_rc "14. 进程内库读到零条 ⇒ 3" 3 "$?"
 ck_has "14. 点名是这一边" "$out" "cogneva.json 里一条规则都没有读到"

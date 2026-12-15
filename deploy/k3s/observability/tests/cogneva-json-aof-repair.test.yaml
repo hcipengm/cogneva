@@ -12,11 +12,11 @@
 #   - `aof_repair_reading_absent`：两边**数**出来的差，不是假设：跑着 aof-repair 初始化容器
 #     却没有任何修复读数 ⇒ 响；redis 缩到零副本 ⇒ 两边都是零 ⇒ 静（缩容不是故障）。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-aof-repair.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: aof_repair_gave_up_bytes
 # rule: aof_repair_untouched_torn_tail

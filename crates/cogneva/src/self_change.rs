@@ -260,7 +260,7 @@ fn build(
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "相对树根的路径，例如 deploy/helm/cogneva/files/cogneva.json"
+                    "description": "相对树根的路径，例如 deploy/assets/files/cogneva.json"
                 },
                 "literal": {
                     "type": "string",
@@ -297,7 +297,7 @@ mod tests {
     #[test]
     fn a_proposal_becomes_one_grep_row_and_claims_no_state() {
         let reading = proposal(
-            "deploy/helm/cogneva/files/cogneva.json",
+            "deploy/assets/files/cogneva.json",
             "\"skill_cache_ttl_secs\": 60",
         )
         .reading("employee-7")
@@ -306,7 +306,7 @@ mod tests {
         assert_eq!(reading.identity.kind, "grep");
         assert_eq!(
             reading.identity.scope,
-            "deploy/helm/cogneva/files/cogneva.json"
+            "deploy/assets/files/cogneva.json"
         );
         assert_eq!(reading.identity.literal, "\"skill_cache_ttl_secs\": 60");
         assert_eq!(reading.source.doc, "self-change:employee-7");
@@ -368,7 +368,7 @@ mod tests {
     #[test]
     fn its_own_runtime_configuration_is_accepted() {
         for path in [
-            "deploy/helm/cogneva/files/cogneva.json",
+            "deploy/assets/files/cogneva.json",
             "./cogneva.json",
             "crates/cog-agent/src/config.rs",
         ] {
@@ -423,7 +423,7 @@ mod tests {
             panic!("不是原生工具");
         };
         let answer = handler(serde_json::json!({
-            "path": "deploy/helm/cogneva/files/cogneva.json",
+            "path": "deploy/assets/files/cogneva.json",
             "literal": "\"a\": 1",
             "why": "因为"
         }))

@@ -31,7 +31,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-CHART_JSON="${REPO_ROOT}/deploy/helm/cogneva/files/cogneva.json"
+CHART_JSON="${REPO_ROOT}/deploy/assets/files/cogneva.json"
 STATIC_CONFIG="${REPO_ROOT}/deploy/k3s/cogneva-json-configmap.yaml"
 RENDERED="${REPO_ROOT}/deploy/rendered/k3s-single"
 
@@ -65,7 +65,7 @@ from pathlib import Path
 
 root = Path(sys.argv[1])
 mode = sys.argv[2]
-chart_json = root / "deploy/helm/cogneva/files/cogneva.json"
+chart_json = root / "deploy/assets/files/cogneva.json"
 static_config = root / "deploy/k3s/cogneva-json-configmap.yaml"
 static_dir = root / "deploy/k3s"
 rendered_dir = root / "deploy/rendered/k3s-single"
@@ -98,7 +98,7 @@ def write(path, text):
 # 登记表只有一份，在 chart 目录里：运行时那条投递判据（`cog_core::config_sections`）
 # 读的是同一份。两边各写一份时，一侧加了投影而另一侧没加，会得到「判据说这一节变
 # 了、同步脚本说两份必须一致」这种互相打架的判词，而两份文档各自都自洽。
-PROJECTED_REGISTRY = root / "deploy/helm/cogneva/projected-config-paths.txt"
+PROJECTED_REGISTRY = root / "deploy/assets/projected-config-paths.txt"
 try:
     PROJECTED_PATHS = {
         tuple(line.split("."))
@@ -164,7 +164,7 @@ else:
     if drift:
         problems.append(
             f"deploy/k3s/cogneva-json-configmap.yaml 的正文取自 {projection_yml.relative_to(root)}，"
-            "而它与 deploy/helm/cogneva/files/cogneva.json 的差不止登记过的投影："
+            "而它与 deploy/assets/files/cogneva.json 的差不止登记过的投影："
             f"{sorted(map(str, drift))[:5]}。重跑 render-deploy.sh 让投影跟上；若这是 chart "
             "新加的投影，把它登记进 PROJECTED_PATHS"
         )

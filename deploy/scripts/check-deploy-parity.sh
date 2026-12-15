@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # reads: deploy/k3s/*.yaml subject
-# 部署拓扑 parity 校验：Helm chart 是应用拓扑的唯一权威源，deploy/k3s/ 静态清单
-# （bootstrap 消费）必须与 chart 的 k3s profile 渲染结果能力对齐。任何一侧改动后
+# 部署拓扑 parity 校验：渲染器输出是应用拓扑的唯一权威源，deploy/k3s/ 静态清单
+# （bootstrap 消费）必须与渲染器 k3s-single 输出能力对齐。任何一侧改动后
 # 跑本脚本，差异即失败。
 #
 # 比什么：资源集合一个不少不多，且两侧都不是空的；每工作负载的 sa/automount/pod
@@ -39,7 +39,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 [ "${1:-}" = "" ] || ROOT="$1"
 cd "$ROOT"
 
-for bin in helm kubectl python3; do
+for bin in kubectl python3; do
   command -v "$bin" >/dev/null || { echo "缺少依赖：$bin" >&2; exit 2; }
 done
 
@@ -48,23 +48,15 @@ trap 'rm -rf "$TMP"' EXIT
 
 kubectl kustomize deploy/k3s > "$TMP/k3s.yaml"
 
-# k3s profile：单节点 K3s 形态（与 deploy/k3s 静态清单语义一一对应）。
+# k3s-single：渲染器输出（与 deploy/k3s 静态清单语义一一对应）。
 # 渲染 apply 路径不带 Secret（内部密钥由 init-secrets.sh 安装时生成）。
-#
-# 这里读 profile 文件本身，不把 profile 的差异再手抄成一行行 --set：同一份差异
-# 有两处声明时，两边会各自漂。漏抄的那一项下，本门禁把 deploy/k3s 对齐到一份
-# **不是** deploy/rendered/k3s-single 的渲染上，于是「静态清单与 profile 渲染对齐」
-# 这句话对那一项恒真而两边其实不同——两个都叫 k3s 单节点的产物分叉，没有任何
-# 门禁会响。profile 文件是声明差异的唯一处（render-deploy.sh 也从它渲染）。
-# 额度是投影产物，不是 values.yaml 里的一段（见 project-resource-governance.py）：
-# 不带上它，这一侧渲染出的 ResourceQuota/LimitRange 是空的，而 deploy/k3s 里那份
-# 是有数的——差值会全部记在"k3s 有、helm 没有"上，读起来像静态清单多写了东西。
-#
-# 入参不在这里拼：`render-chart.sh` 是唯一的构造点（render-deploy.sh 与宿主机上
-# 量交付清单的那几格读数走同一个）。这里自己拼过一遍的代价是实测过的：chart 把
-# 额度改成必填之后，两格宿主机读数静默渲染失败，而本脚本因为恰好带了那个文件
-# 才没跟着瞎——同一件事三处写法，只有一处跟着 chart 走。
-bash deploy/scripts/render-chart.sh k3s-single > "$TMP/helm.yaml"
+# shellcheck source=lib/rendered-cache.sh
+source deploy/scripts/lib/rendered-cache.sh
+ensure_rendered "$ROOT" || exit $?
+for f in "$ROOT"/deploy/rendered/k3s-single/*.yaml; do
+  cat "$f"
+  printf '\n---\n'
+done > "$TMP/helm.yaml"
 
 python3 - "$TMP/k3s.yaml" "$TMP/helm.yaml" <<'PYEOF'
 import sys, json, re, yaml

@@ -23,7 +23,7 @@ rendered="${repo}/deploy/rendered/k3s-single"
 values="${repo}/deploy/helm/cogneva/values.yaml"
 profile="${repo}/deploy/helm/cogneva/profiles/k3s-single.yaml"
 # CI 没有集群：`--check` 按产物首部记下的拓扑重算。这份文件就是那份产物。
-recorded="${repo}/deploy/helm/cogneva/values.resource-governance.k3s-single.yaml"
+recorded="${repo}/deploy/assets/values.resource-governance.k3s-single.yaml"
 # CI 没有集群：容量律的分子按夹具给（全集群 allocatable 之和），分母由渲染集现算。
 # 盘也一样：总量取 Ready 节点 ephemeral-storage 之和，单台最大值取最大的一台。
 capacity_args=(--capacity-cpu-milli 72000 --capacity-memory-bytes 399431958528 \

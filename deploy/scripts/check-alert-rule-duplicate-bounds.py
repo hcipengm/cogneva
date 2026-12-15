@@ -2,7 +2,7 @@
 """Two rule libraries, one question: does the same bound have two messengers?
 
 `deploy/k3s/observability/manifests/*.yaml` (PrometheusRule) and
-`deploy/helm/cogneva/files/cogneva.json` (`observability.infra_watch.rules`,
+`deploy/assets/files/cogneva.json` (`observability.infra_watch.rules`,
 evaluated inside the application process) are separate libraries maintained by
 different rounds. Nothing has ever compared them. A bound that lives in both is
 not automatically wrong -- copying a threshold is sometimes the right call --
@@ -51,7 +51,7 @@ REPO = Path(
     or Path(__file__).resolve().parents[2]
 )
 MANIFEST_DIR = REPO / "deploy/k3s/observability/manifests"
-CHART_RULES = REPO / "deploy/helm/cogneva/files/cogneva.json"
+CHART_RULES = REPO / "deploy/assets/files/cogneva.json"
 
 SEL = r"[a-zA-Z_:][a-zA-Z0-9_:]*(?:\{[^}]*\})?"
 CMP = r"(>=|<=|==|!=|>|<)"

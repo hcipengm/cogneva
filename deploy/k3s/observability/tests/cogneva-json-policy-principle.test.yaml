@@ -15,11 +15,11 @@
 #   - `ledger_census_stopped` 的「没有」是**子查询里没有点**，不是「没有这条序列」：
 #     第五条给出序列但把时间戳钉死，让子查询每个点都判不过——删掉新鲜度那半这一格会静。
 #
-#   RULES_MANIFEST=deploy/helm/cogneva/files/cogneva.json \
+#   RULES_MANIFEST=deploy/assets/files/cogneva.json \
 #   RULES_CASE=deploy/k3s/observability/tests/cogneva-json-policy-principle.test.yaml \
 #   bash deploy/scripts/test-acceptance-census-alert-rules.sh
 rule_files:
-  - ../../../../deploy/helm/cogneva/files/cogneva.json
+  - ../../../../deploy/assets/files/cogneva.json
 
 # rule: policy_evolution_rounds_all_failed
 # rule: policy_store_announced_without_a_version
