@@ -5613,42 +5613,16 @@ mod profile_tests {
             .collect();
         for required in [
             "deploy/scripts/init-secrets.sh",
-            "deploy/helm/cogneva/Chart.yaml",
-            "deploy/helm/cogneva/values.yaml",
-            "deploy/helm/cogneva/profiles/k3s-single.yaml",
-            "deploy/helm/cogneva/templates/secret.yaml",
-            "deploy/rendered/k3s-single/00-namespace-cogneva.yaml",
-            "deploy/rendered/k3s-single/41-deployment-cogneva.yaml",
-            "deploy/rendered/k3s-multi/20-persistentvolumeclaim-cogneva-git-remote-pvc.yaml",
-            "deploy/rendered/k8s-standard/60-ingress-cogneva.yaml",
+            "deploy/helm/cogneva/files/cogneva.json",
+            "deploy/helm/cogneva/files/prompts-default.yaml",
+            "deploy/helm/cogneva/files/prompts-system.yaml",
+            "deploy/helm/cogneva/files/db-role-bootstrap.sh",
+            "deploy/assets/registry-sites.json",
+            "deploy/assets/evolution-config-single.json",
+            "deploy/assets/evolution-config-multi.json",
+            "deploy/assets/evolution-config-standard.json",
         ] {
             assert!(assets.contains(&required), "内嵌资产缺失: {required}");
-        }
-        // 每个 profile 的渲染产物必须成套（38/39/37 量级，这里只断言下限防漏嵌）。
-        // 形态的集合从树里读：写死三个名字，新增的那一种漏嵌了也没人问——它不在
-        // 名单里，而「不在名单里」与「嵌齐了」在这里读起来一样。
-        let rendered = rendered_root();
-        let mut profiles: Vec<String> = std::fs::read_dir(&rendered)
-            .unwrap_or_else(|e| panic!("{}: {e}", rendered.display()))
-            .map(|entry| entry.expect("readable entry").path())
-            .filter(|path| path.is_dir())
-            .filter_map(|path| {
-                path.file_name()
-                    .map(|name| name.to_string_lossy().to_string())
-            })
-            .collect();
-        profiles.sort();
-        assert!(
-            !profiles.is_empty(),
-            "{} 下一个形态目录都没有——这一趟什么都没验",
-            rendered.display()
-        );
-        for profile in &profiles {
-            let n = assets
-                .iter()
-                .filter(|p| p.starts_with(&format!("deploy/rendered/{profile}/")))
-                .count();
-            assert!(n >= 30, "profile {profile} 内嵌清单数异常: {n}");
         }
     }
 
@@ -5656,13 +5630,8 @@ mod profile_tests {
     fn materialized_assets_are_readable() {
         let dir = super::materialize_assets().expect("资产解包成功");
         assert!(dir.join("deploy/scripts/init-secrets.sh").is_file());
-        assert!(dir.join("deploy/helm/cogneva/Chart.yaml").is_file());
-        // 交付清单只内嵌进 Linux 目标，与上面那条断言同一个理由。
-        if cfg!(target_os = "linux") {
-            assert!(dir
-                .join("deploy/rendered/k3s-single/00-namespace-cogneva.yaml")
-                .is_file());
-        }
+        assert!(dir.join("deploy/helm/cogneva/files/cogneva.json").is_file());
+        assert!(dir.join("deploy/assets/registry-sites.json").is_file());
     }
 
     #[test]
@@ -6487,18 +6456,14 @@ mod ingress_preflight_tests {
         let check_at = body
             .find("ensure_ingress_class_serves(profile).await")
             .expect("deploy_manifests 没有做前门校验");
-        for delivery in [
-            "deploy_via_apply(profile, namespace)",
-            "deploy_via_helm(profile, namespace)",
-        ] {
-            let at = body
-                .find(delivery)
-                .unwrap_or_else(|| panic!("deploy_manifests 没有调用 {delivery}"));
-            assert!(
-                check_at < at,
-                "前门校验必须排在 {delivery} 之前（下发之后再校验，ingress 已经没人认领）"
-            );
-        }
+        let delivery = "deploy_via_apply(profile, namespace)";
+        let at = body
+            .find(delivery)
+            .unwrap_or_else(|| panic!("deploy_manifests 没有调用 {delivery}"));
+        assert!(
+            check_at < at,
+            "前门校验必须排在 {delivery} 之前（下发之后再校验，ingress 已经没人认领）"
+        );
     }
 
     /// 有状态副本数的输入是**测出来的节点**，不是 values 里的一个数：chart 拿到
