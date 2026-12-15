@@ -23,9 +23,6 @@ const CRAWL4AI_PORT: u16 = 11235;
 // floor, not a per-environment choice.
 const CRAWL4AI_SHM: &str = "1Gi";
 
-// cap: fixed — the chart's declared seed request (no limit is declared; the
-// admission default and the workload-resources loop own the ceiling).
-const CRAWL4AI_CPU_REQUEST: &str = "10m";
 const CRAWL4AI_MEMORY_REQUEST: &str = "160Mi";
 
 /// Render the web-fetch backend. The egress NetworkPolicy that limits its
@@ -69,7 +66,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
                         "readinessProbe": stateful::probe_value(&probes.readiness),
                         "resources": {
                             "requests": {
-                                "cpu": CRAWL4AI_CPU_REQUEST,
+                                "cpu": super::AUX_CPU_REQUEST_SEED,
                                 "memory": CRAWL4AI_MEMORY_REQUEST,
                             },
                         },

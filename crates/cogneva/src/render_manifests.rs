@@ -342,16 +342,20 @@ mod tests {
         std::env::set_var("COGNEVA_LARGEST_LIMIT_SOURCE", "live");
         std::env::set_var(
             "COGNEVA_WORKLOAD_RESOURCES_JSON",
-            r#"{"cogneva":{"requests_cpu":"230m","requests_memory":"1104Mi","limits_cpu":"4","limits_memory":"12Gi"}}"#,
+            r#"{"cogneva":{"requests_cpu":"230m","requests_memory":"1104Mi","limits_cpu":"4","limits_memory":"12Gi"},"cogneva-edge":{"requests_cpu":"500m","requests_memory":"512Mi","limits_cpu":"2","limits_memory":"3Gi"},"cogneva-evolution":{"requests_cpu":"2050m","requests_memory":"3408Mi","limits_cpu":"8","limits_memory":"16Gi"},"cogneva-security-gateway":{"requests_cpu":"10m","requests_memory":"32Mi","limits_cpu":"500m","limits_memory":"512Mi"},"cogneva-sandbox-executor":{"requests_cpu":"50m","requests_memory":"144Mi","limits_cpu":"4","limits_memory":"8Gi"}}"#,
         );
         std::env::set_var(
             "COGNEVA_CONFIG_JSON",
-            r#"{"app":{"name":"cogneva"},"dag_executor":{"workspace_id":"default"}}"#,
+            r#"{"app":{"name":"cogneva","log_level":"info","data_dir":"/var/lib/cogneva-data","app_dir":"/opt/cogneva"},"providers":{"db":{"provider":"mysql"},"pg":{"provider":"postgres"},"media":{"provider":"local-sfu"},"storage":{"provider":"seaweedfs"}},"dag_executor":{"workspace_id":"default","consumer_group":"cogneva"}}"#,
         );
         std::env::set_var("COGNEVA_PROMPTS_JSON", r#"{"default.yaml":"prompts"}"#);
         std::env::set_var(
             "COGNEVA_EVOLUTION_CONFIG_JSON",
             r#"{"COGNEVA_SELF_EVOLUTION_EXECUTOR_ENABLED":"true"}"#,
+        );
+        std::env::set_var(
+            "COGNEVA_REGISTRY_SITES_JSON",
+            r#"{"writerSite":"server","siteLabel":"cogneva.io/site","mirrorHost":"localhost:30500","server":"http://127.0.0.1:30500"}"#,
         );
         let mut out = Vec::new();
         let result = run_with(&mut out).await;
@@ -373,6 +377,7 @@ mod tests {
             "COGNEVA_CONFIG_JSON",
             "COGNEVA_PROMPTS_JSON",
             "COGNEVA_EVOLUTION_CONFIG_JSON",
+            "COGNEVA_REGISTRY_SITES_JSON",
         ] {
             std::env::remove_var(name);
         }
