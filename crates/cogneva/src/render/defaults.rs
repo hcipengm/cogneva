@@ -37,7 +37,9 @@ pub const MIN_MEMORY: &str = "16Mi";
 // cap: fixed — the smallest PVC admitted is the volume loop's whole-GiB quantization grid.
 pub const PVC_MIN_STORAGE: &str = "1Gi";
 
+// cap: fixed — one gibibyte in bytes, a unit definition.
 const GIB: u64 = 1 << 30;
+// cap: fixed — one mebibyte in bytes, a unit definition.
 const MIB: u64 = 1 << 20;
 
 /// Fixed LimitRange policy before any reading is applied. The equal-share
