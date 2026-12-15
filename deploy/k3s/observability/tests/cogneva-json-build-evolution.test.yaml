@@ -263,53 +263,53 @@ tests:
   - interval: 1m
     input_series:
       - series: 'cogneva_evolution_build_outcomes_total{intent="fix",outcome="failed"}'
-        values: '0x40 2x20'
+        values: '0x400 2x20'
       - series: 'cogneva_evolution_learning_recurrence_at_threshold_total{gate="hook",recurrence="1"}'
-        values: '0x40 30x20'
+        values: '0x400 30x20'
       - series: 'cogneva_evolution_learning_recurrence_at_threshold_total{gate="hook",recurrence="2"}'
-        values: '0x40 10x20'
+        values: '0x400 10x20'
       - series: 'cogneva_evolution_learning_recurrence_at_threshold_total{gate="hook",recurrence="3"}'
-        values: '0x60'
+        values: '0x420'
       - series: 'cogneva_evolution_learning_recurrence_at_threshold_total{gate="hook",recurrence="4+"}'
-        values: '0x60'
+        values: '0x420'
       - series: 'cogneva_evolution_change_queue_owner{dir="/work"}'
-        values: '1x20 0x40'
+        values: '1x20 0x400'
       - series: 'cogneva_evolution_change_queue_oldest_seconds{dir="/work"}'
-        values: '700x60'
+        values: '700x420'
       - series: 'cogneva_evolution_change_queue_poll_interval_seconds{dir="/work"}'
-        values: '60x60'
+        values: '60x420'
       - series: 'cogneva_evolution_change_queue_pending{dir="/work"}'
-        values: '3x60'
+        values: '3x420'
       - series: 'cogneva_evolution_resident_results{dir="/work"}'
-        values: '10x60'
+        values: '10x420'
       - series: 'cogneva_evolution_change_queue_files{dir="/work"}'
-        values: '5x60'
+        values: '5x420'
       - series: 'cogneva_evolution_change_flight_seconds{dir="/work"}'
-        values: '900x60'
+        values: '900x420'
     alert_rule_test:
-      - eval_time: 60m
+      - eval_time: 420m
         alertname: evolution_build_failed
         exp_alerts:
           - exp_labels:
               severity: warning
               intent: fix
-      - eval_time: 60m
+      - eval_time: 420m
         alertname: evolution_learning_recurrence_never_climbs
         exp_alerts:
           - exp_labels:
               severity: warning
-      - eval_time: 60m
+      - eval_time: 420m
         alertname: evolution_queue_has_no_executor
         exp_alerts:
           - exp_labels:
               severity: warning
-      - eval_time: 60m
+      - eval_time: 420m
         alertname: evolution_queue_not_draining
         exp_alerts:
           - exp_labels:
               severity: warning
               dir: /work
-      - eval_time: 60m
+      - eval_time: 420m
         alertname: evolution_resident_index_outlives_its_changes
         exp_alerts:
           - exp_labels:

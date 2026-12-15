@@ -20,7 +20,7 @@ spec:
       annotations:
         # 同主应用：这个 Pod 也挂 cogneva-json、也经 envFrom 取 cogneva-config，
         # 两份配置里任何一份变了它都得跟着重启，否则进程读到的仍是启动时那份。
-        checksum/config: 6d7742a9657c7d143186ed06289187421c32cb77c46e1e29fff53daf9a9b7f61
+        checksum/config: 7e44b340999fa85c0483f30681f91af22d39a38bf1d5fcee9ab4786ada47d1ba
       labels:
         app.kubernetes.io/name: cogneva-evolution
         app.kubernetes.io/component: evolution
