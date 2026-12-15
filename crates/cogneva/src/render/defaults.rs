@@ -356,16 +356,33 @@ fn pod_slots(docs: &[Value], nodes: usize) -> usize {
 
 fn largest_pvc_bytes(docs: &[Value]) -> u64 {
     let mut largest = 0u64;
-    for doc in docs {
-        if doc.get("kind").and_then(Value::as_str) != Some("PersistentVolumeClaim") {
-            continue;
+    let mut consider = |raw: Option<&str>| {
+        if let Some(bytes) = raw.and_then(parse_memory_bytes) {
+            largest = largest.max(bytes);
         }
-        if let Some(storage) = doc
-            .pointer("/spec/resources/requests/storage")
-            .and_then(Value::as_str)
-            .and_then(parse_memory_bytes)
-        {
-            largest = largest.max(storage);
+    };
+    for doc in docs {
+        match doc.get("kind").and_then(Value::as_str) {
+            Some("PersistentVolumeClaim") => {
+                consider(
+                    doc.pointer("/spec/resources/requests/storage")
+                        .and_then(Value::as_str),
+                );
+            }
+            Some("StatefulSet") => {
+                for tpl in doc
+                    .pointer("/spec/volumeClaimTemplates")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    consider(
+                        tpl.pointer("/spec/resources/requests/storage")
+                            .and_then(Value::as_str),
+                    );
+                }
+            }
+            _ => {}
         }
     }
     largest
