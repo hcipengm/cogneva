@@ -44,6 +44,10 @@ fail() { echo "FAIL: $*"; exit 1; }
 
 command -v python3 >/dev/null || { echo "缺少依赖：python3" >&2; exit 2; }
 
+# 渲染产物不进仓：夹具要从真树的 deploy/rendered 摆一份出来，先现场生成。
+bash "${here}/../lib/rendered-cache.sh" --ensure "${repo}" \
+  || { echo "真树的渲染产物生成失败：deploy/rendered" >&2; exit 2; }
+
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 
@@ -53,10 +57,11 @@ mirror() {
   cp -r "${repo}/deploy/systemd" "${work}/root/deploy/systemd"
   cp "${repo}/${installer}" "${work}/root/${installer}"
   cp "${repo}/deploy/scripts/backup-offsite-restic.sh" "${work}/root/deploy/scripts/"
-  # 门禁要扫渲染物/chart/k3s 里有没有 RESTIC_PASSWORD。副本里摆一棵小树就够——
+  # 门禁要扫渲染物/assets/k3s 里有没有 RESTIC_PASSWORD。副本里摆一棵小树就够——
   # 这些检查只关心"有没有出现"，不解析内容。
-  mkdir -p "${work}/root/deploy/rendered" "${work}/root/deploy/helm" "${work}/root/deploy/k3s"
+  mkdir -p "${work}/root/deploy/rendered" "${work}/root/deploy/k3s"
   cp -r "${repo}/deploy/rendered/." "${work}/root/deploy/rendered/" 2>/dev/null || true
+  cp -r "${repo}/deploy/assets" "${work}/root/deploy/assets"
 }
 mirror
 
@@ -253,13 +258,13 @@ grep -q "除本仓 deploy/systemd 外没有一个带凭证指令" <<<"${out}" \
 
 # 5b) 部署面读不到，与「部署面里零 RESTIC_PASSWORD」印的是同一句话
 mirror
-rm -rf "${work}/root/deploy/helm"
-out="$(run_gate)" && fail "chart 目录不在时应当红，实际绿：${out}"
+rm -rf "${work}/root/deploy/assets"
+out="$(run_gate)" && fail "assets 目录不在时应当红，实际绿：${out}"
 grep -q "不在树里" <<<"${out}" || fail "红时没有说清目录不在：${out}"
 
 mirror
 find "${work}/root/deploy/rendered" -type f -delete
-out="$(run_gate)" && fail "部署面零个文件时应当红，实际绿：${out}"
-grep -q "只读到 0 个文件" <<<"${out}" || fail "红时没有说清读到零个文件：${out}"
+out="$(run_gate)" && fail "渲染产物被删空、部署面不足下限时应当红，实际绿：${out}"
+grep -q "只读到" <<<"${out}" || fail "红时没有说清读到多少文件：${out}"
 
 echo "host-credential-surface: 18 个用例全绿"
