@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 #[path = "../cogneva/tests/common/root.rs"]
 mod root;
 
-use root::{rendered_root, repo_root};
+use root::repo_root;
 
 fn main() {
     let repo_root = repo_root();
@@ -24,27 +24,6 @@ fn main() {
     // 编得过（CI 的三平台矩阵），内嵌一份自己交付不了的清单只会让二进制里多出
     // 一份永远没人读的字节。判**目标平台**而不是「这台机器装没装 helm」——按环境
     // 判会让同一个提交在两台机器上编出不同的二进制，而那份差异没有东西量。
-    let linux_target = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux");
-    let rendered = if linux_target {
-        // 渲染产物的输入变了要重跑这份构建脚本：目录级声明会递归盯住 chart 整棵树，
-        // 渲染链的脚本和额度基线各点一处。不声明就会拿着一份上一版的产物编译，
-        // 而「没重渲染」与「chart 没变」在产物上同形。
-        for rel in [
-            "deploy/helm/cogneva",
-            "deploy/scripts/render-deploy.sh",
-            "deploy/scripts/render-chart.sh",
-            "deploy/scripts/project-resource-governance.py",
-            "deploy/scripts/check-governance-consistency.sh",
-            "deploy/scripts/lib/rendered-cache.sh",
-            "deploy/k3s/resource-quota.yaml",
-        ] {
-            println!("cargo:rerun-if-changed={}", repo_root.join(rel).display());
-        }
-        Some(rendered_root())
-    } else {
-        None
-    };
-
     // Directory-level watches for the fixed asset trees so adding/removing a
     // file also re-runs the build script (per-file watches below only catch the
     // files that existed last time).
