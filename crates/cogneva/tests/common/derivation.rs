@@ -249,7 +249,7 @@ pub const METRIC_DERIVATIONS: &[(&str, MetricDerivation)] = &[
     ),
     (
         "cogneva_evolution_build_outcomes_total",
-        MetricDerivation::Process,
+        MetricDerivation::Store,
     ),
     (
         "cogneva_mirror_push_failures_total",

@@ -317,14 +317,21 @@ impl EvolutionBuildReadings {
                     let mut labels = std::collections::HashMap::new();
                     labels.insert(INTENT_LABEL.to_string(), intent);
                     labels.insert(OUTCOME_LABEL.to_string(), outcome);
-                    let _ = backend
+                    if let Err(e) = backend
                         .record_counter(
                             cog_core::metric_names::EVOLUTION_BUILD_OUTCOMES_TOTAL,
                             1.0,
                             labels,
                         )
-                        .await;
+                        .await
+                    {
+                        tracing::warn!(error = %e, "build outcome counter was not recorded");
+                    }
                 });
+            } else {
+                tracing::warn!(
+                    "build outcome counter was not recorded: no tokio runtime for the shared store"
+                );
             }
         }
     }
@@ -343,19 +350,22 @@ impl EvolutionBuildReadings {
 impl Observable for EvolutionBuildReadings {
     async fn collect_metrics(&self, _dimension: &str) -> SFResult<Vec<RawMetric>> {
         let rows = self.rows.lock().unwrap_or_else(|e| e.into_inner());
+        let shared_outcomes = self.shared_metrics.is_some();
         let mut out = Vec::with_capacity(EvolutionIntent::ALL.len() * (BUILD_OUTCOMES.len() + 2));
         for intent in EvolutionIntent::ALL {
             let key = intent.as_str();
             let row = rows.get(key);
             for outcome in BUILD_OUTCOMES {
-                let count = row
-                    .and_then(|r| r.counts.get(outcome).copied())
-                    .unwrap_or(0);
-                out.push(
-                    RawMetric::new(BUILD_OUTCOMES_TOTAL_METRIC, count as f64)
-                        .with_label(INTENT_LABEL, key)
-                        .with_label(OUTCOME_LABEL, outcome),
-                );
+                if !shared_outcomes {
+                    let count = row
+                        .and_then(|r| r.counts.get(outcome).copied())
+                        .unwrap_or(0);
+                    out.push(
+                        RawMetric::new(BUILD_OUTCOMES_TOTAL_METRIC, count as f64)
+                            .with_label(INTENT_LABEL, key)
+                            .with_label(OUTCOME_LABEL, outcome),
+                    );
+                }
                 // A build that never reached cargo has no seconds to report.
                 // Its row exists in the attempt counter and nowhere else,
                 // rather than as a zero a reader could divide by.
