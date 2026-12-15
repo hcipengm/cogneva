@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # lane: services
-# deps: helm
+# deps: pyyaml
 # `render-deploy.sh --out` used to derive the quota's node count from the
 # committed values header alone. That header records whichever cluster last
 # rendered it; a cluster-internal deployer rendering the same profile on a
@@ -17,10 +17,8 @@ render="${repo}/deploy/scripts/render-deploy.sh"
 fail() { echo "FAIL: $*"; exit 1; }
 
 export COGNEVA_BIN="${COGNEVA_BIN:-$repo/target/debug/cogneva}"
-export COGNEVA_KUBECTL="${COGNEVA_KUBECTL:-false}"
 export COGNEVA_IMAGE="${COGNEVA_IMAGE:-localhost:30500/cogneva:local}"
 [ -x "$COGNEVA_BIN" ] || { echo "missing dependency: renderer binary $COGNEVA_BIN (cargo build --bin cogneva)" >&2; exit 2; }
-command -v helm >/dev/null || { echo "missing dependency: helm" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "missing dependency: python3" >&2; exit 2; }
 
 work="$(mktemp -d)"
@@ -54,8 +52,10 @@ quota_memory() {
     "$dir/k3s-multi/01-resourcequota-cogneva-quota.yaml"
 }
 
-COGNEVA_READY_SERVERS=3 PATH="${work}/live:${PATH}" bash "$render" --out "${work}/live-out" >/dev/null
-COGNEVA_READY_SERVERS=3 PATH="${work}/down:${PATH}" bash "$render" --out "${work}/down-out" >/dev/null
+COGNEVA_READY_SERVERS=3 COGNEVA_KUBECTL="${work}/live/kubectl" PATH="${work}/live:${PATH}" \
+  bash "$render" --out "${work}/live-out" >/dev/null
+COGNEVA_READY_SERVERS=3 COGNEVA_KUBECTL="${work}/down/kubectl" PATH="${work}/down:${PATH}" \
+  bash "$render" --out "${work}/down-out" >/dev/null
 
 live_mem="$(quota_memory "${work}/live-out")"
 down_mem="$(quota_memory "${work}/down-out")"
