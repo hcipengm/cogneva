@@ -2,20 +2,18 @@
 # lane: static
 # 发布版本一致性门禁的夹具测试。
 #
-# 判据是「交付物里写着发布版本的每一处都等于声明版本」，集合从树里读出来：
-# chart 的 version/appVersion、values 的 image.tag、deploy/k3s 下每个本平台工作负载
-# 的 Pod 模板标签、configmap 的 COGNEVA_APP_VERSION。这条门原先是一份写死的四文件
-# 名单，树里另外五个跑本平台镜像的工作负载不在名单上——它们的标签停在上一版，
-# 而门读作绿。所以这里每个负例都是「树上多出/改坏一处」，而不是「名单少一项」：
+# 判据是「交付清单里写着发布版本的每一处都等于声明版本」，集合从树里读出来：
+# deploy/k3s 下每个本平台工作负载的 Pod 模板标签与 configmap 的 COGNEVA_APP_VERSION。
+# 这条门原先是一份写死的四文件名单，树里另外五个跑本平台镜像的工作负载不在名单
+# 上——它们的标签停在上一版，而门读作绿。所以这里每个负例都是「树上多出/改坏一处」，
+# 而不是「名单少一项」：
 #   - 第 5 个工作负载没有版本标签   → 红（名单时代它是绿的）
 #   - 某个工作负载的标签是上一版     → 红
 #   - 新工作负载的标签是上一版       → 红（它从来不进名单）
 #   - 第三方工作负载的标签是自己的版本 → 不判（拿发布版本去比是错的）
-#   - values 的 tag 与声明版本不同    → 红
-#   - values 的 tag 留空              → 绿（chart 里 default 到 appVersion）
 #   - 一个本平台工作负载都没有        → 判不了（退出码 2），不是全过
 # 最后在真树上跑一遍。
-# red-case: 某个工作负载没有版本标签 / 标签停在上一版 / values 的 tag 与声明版本不同 → 红
+# red-case: 某个工作负载没有版本标签 / 标签停在上一版 / 新工作负载带旧版本 → 红
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,11 +28,11 @@ fail() { echo "FAIL: $*"; exit 1; }
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 
-# 一份最小但形状相同的树：声明版本、chart、values、主应用 configmap，两个本平台的
-# 工作负载（一个 Deployment、一个 DaemonSet），一个第三方的 StatefulSet。
+# 一份最小但形状相同的树：声明版本、主应用 configmap，两个本平台的工作负载
+# （一个 Deployment、一个 DaemonSet），一个第三方的 StatefulSet。
 fixture() {
     rm -rf "${work}/Cargo.toml" "${work}/deploy"
-    mkdir -p "${work}/deploy/helm/cogneva" "${work}/deploy/k3s" "${work}/deploy/scripts"
+    mkdir -p "${work}/deploy/k3s" "${work}/deploy/scripts"
     cp "${repo}/deploy/scripts/declared-version.sh" "${work}/deploy/scripts/"
     cat >"${work}/Cargo.toml" <<'EOF'
 [workspace]
@@ -42,17 +40,6 @@ members = []
 
 [workspace.package]
 version = "9.9.9"
-EOF
-    cat >"${work}/deploy/helm/cogneva/Chart.yaml" <<'EOF'
-apiVersion: v2
-name: cogneva
-version: 9.9.9
-appVersion: "9.9.9"
-EOF
-    cat >"${work}/deploy/helm/cogneva/values.yaml" <<'EOF'
-image:
-  repository: localhost:30500/cogneva
-  tag: "9.9.9"
 EOF
     cat >"${work}/deploy/k3s/configmap.yaml" <<'EOF'
 apiVersion: v1
@@ -200,20 +187,6 @@ pass=$((pass + 1))
 # 5. 第三方工作负载写的是它自己的版本（postgres 16）：不归这条判，不能红。
 fixture
 if ! out="$(run)"; then fail "第三方工作负载的版本标签被误判：${out}"; fi
-pass=$((pass + 1))
-
-# 6. values.yaml 的 image.tag 与声明版本不同。
-fixture
-sed -i 's/tag: "9.9.9"/tag: "9.9.8"/' "${work}/deploy/helm/cogneva/values.yaml"
-if out="$(run)"; then fail "values 的 tag 漂移应当红却绿了：${out}"; fi
-grep -q "image.tag" <<<"${out}" || fail "报错没有点名 image.tag：${out}"
-pass=$((pass + 1))
-
-# 6b. values 的 image.tag 留空：合法——chart 的镜像助手 default 到 appVersion，
-# 而 appVersion 上面已经判过。留空正是「版本号只写一处」的形态，不能红。
-fixture
-sed -i 's/tag: "9.9.9"/tag: ""/' "${work}/deploy/helm/cogneva/values.yaml"
-if ! out="$(run)"; then fail "留空的 image.tag 被当成漂移：${out}"; fi
 pass=$((pass + 1))
 
 # 7. 树上一个本平台工作负载都没有：判不了，退出码 2，不是全过。

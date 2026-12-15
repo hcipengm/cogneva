@@ -7,7 +7,7 @@
 # 当天那份包九个多小时，推的是昨天那份——而推成功是绿的，没有任何东西会红。换成别的
 # 字面值也一样：只要它是照着排期手算的，时区一变就又漂一次（2026-09-26 已经漂过一次）。
 #
-# 所以这里不钉 12:47，判的是等式：把 values.yaml 的排期按时区换成绝对时刻，加上
+# 所以这里不钉 12:47，判的是等式：把交付清单 backup-cronjob.yaml 的排期按时区换成绝对时刻，加上
 # startingDeadlineSeconds 与 runDeadlineSeconds，再换成宿主本地时刻，必须等于渲染出来的
 # OnCalendar。最后一条用旧的 02:17 做反例：它必须**不**满足这个等式，否则这条测试对
 # 「推得早」这种错没有分辨力。
@@ -18,7 +18,7 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 installer="${repo}/deploy/scripts/install-backup-offsite.sh"
-values="${repo}/deploy/helm/cogneva/values.yaml"
+values="${repo}/deploy/k3s/backup-cronjob.yaml"
 fail() { echo "FAIL: $*"; exit 1; }
 
 [ -f "${installer}" ] || fail "安装脚本不存在：${installer}"

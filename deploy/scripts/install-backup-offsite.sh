@@ -24,16 +24,17 @@ UNIT_DST=/etc/systemd/system
 CRED_DST=/etc/cogneva/credentials
 ENV_FILE=/etc/cogneva/backup-offsite.env
 LIB_DST=/usr/local/lib/cogneva/backup-offsite-restic.sh
-VALUES="$REPO_ROOT/deploy/helm/cogneva/values.yaml"
+CRONJOB="$REPO_ROOT/deploy/k3s/backup-cronjob.yaml"
 
 die() { printf 'install-backup-offsite: %s\n' "$*" >&2; exit 1; }
 
-# 推的时点不写死。备份作业的排期、它的时区、以及它的两个界都在 values.yaml 里，
-# 这里读出来算：备份**最晚可能跑完**的时刻 = 排期 + startingDeadlineSeconds（控制器
-# 允许迟到起跑的上限）+ runDeadlineSeconds（Job 到点被杀）。早于这一刻推，推到的还是
-# 上一份包，而推成功是绿的——2026-10-19 写下的 02:17 就是这样：它照着 03:17 排的，
-# 可那个 03:17 属于 Etc/UTC（= 本地 11:17），于是每天的推都早于当天那份包九个多小时。
-value_of() { # <values.yaml 里的叶子名> -> 去引号、去行尾注释的值
+# 推的时点不写死。备份作业的排期、它的时区、以及它的边界都在交付清单的
+# backup-cronjob.yaml 里，这里读出来算：备份**最晚可能跑完**的时刻 = 排期 +
+# startingDeadlineSeconds（控制器允许迟到起跑的上限）+ runDeadlineSeconds（Job 到点
+# 被杀）。早于这一刻推，推到的还是上一份包，而推成功是绿的——2026-10-19 写下的
+# 02:17 就是这样：它照着 03:17 排的，可那个 03:17 属于 Etc/UTC（= 本地 11:17），
+# 于是每天的推都早于当天那份包九个多小时。
+value_of() { # <backup-cronjob.yaml 里的叶子名> -> 去引号、去行尾注释的值
     awk -v key="$1" '
         $0 ~ "^[[:space:]]*" key ":" {
             sub("^[[:space:]]*" key ":[[:space:]]*", "")
@@ -41,17 +42,17 @@ value_of() { # <values.yaml 里的叶子名> -> 去引号、去行尾注释的�
             gsub(/"/, "")
             sub(/[[:space:]]+$/, "")
             print; exit
-        }' "$VALUES"
+        }' "$CRONJOB"
 }
 
-[ -f "$VALUES" ] || die "读不到 ${VALUES}：推的时点是从它算的，缺了就不猜"
+[ -f "$CRONJOB" ] || die "读不到 ${CRONJOB}：推的时点是从它算的，缺了就不猜"
 schedule="$(value_of schedule)"
 tz="$(value_of timeZone)"
 run_deadline="$(sed -n 's/^const DEFAULT_RUN_DEADLINE_SECONDS: i32 = \([0-9]*\);$/\1/p' "${REPO_ROOT}/crates/cogneva/src/backup.rs")"
 start_deadline="$(value_of startingDeadlineSeconds)"
 for pair in "schedule=$schedule" "timeZone=$tz" \
             "runDeadlineSeconds=$run_deadline" "startingDeadlineSeconds=$start_deadline"; do
-    [ -n "${pair#*=}" ] || die "values.yaml 里没有 ${pair%%=*}：推的时点算不出来"
+    [ -n "${pair#*=}" ] || die "backup-cronjob.yaml 里没有 ${pair%%=*}：推的时点算不出来"
 done
 case "$tz" in
 */*|UTC) ;;

@@ -28,65 +28,41 @@
 # as re-pointable, which is the safe direction: over-requiring `Always` costs a
 # manifest fetch, under-requiring it costs a silent stale binary.
 #
-# Three surfaces are read: the chart rendered with each profile values file (the
-# authority), the static bootstrap manifests (what a from-scratch cluster
-# applies), and every committed rendered profile -- the GitOps path applies those
-# without ever reading either of the first two.
+# Two surfaces are read: the static bootstrap manifests (what a from-scratch cluster
+# applies) and every rendered profile -- the GitOps path applies those without ever
+# reading the static list.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
-chart="${repo}/deploy/helm/cogneva"
 fail() { echo "FAIL: $*"; exit 1; }
 
-command -v helm >/dev/null || { echo "missing dependency: helm" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "missing dependency: python3" >&2; exit 2; }
+python3 -c 'import yaml' 2>/dev/null || { echo "missing dependency: python3-yaml" >&2; exit 2; }
 
+bash "${here}/../lib/rendered-cache.sh" --ensure "${repo}" \
+  || { echo "真树的渲染产物生成失败：deploy/rendered" >&2; exit 2; }
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 
-# Which references this project publishes, read from the same value the image
-# helper renders (`{{ .Values.image.repository }}`) plus any profile override. A
-# repository string that a manifest uses but this set does not carry would be
-# silently out of scope, so the set is printed and an empty one is fatal.
-own_csv="$(python3 - "${chart}" <<'PYEOF'
-import glob, os, sys, yaml
+# Which references this project publishes, read from the rendered delivery's own
+# app image (repository part). A repository string that a manifest uses but this
+# set does not carry would be silently out of scope, so the set is printed and
+# an empty one is fatal.
+own_csv="$(python3 - "${repo}/deploy/rendered/k3s-single/41-deployment-cogneva.yaml" <<'PYEOF'
+import sys, yaml
 
-chart = sys.argv[1]
-repos = []
-
-def pull(path):
-    try:
-        doc = yaml.safe_load(open(path))
-    except Exception:
-        return
-    repo = ((doc or {}).get("image") or {}).get("repository")
-    if repo:
-        repos.append(repo)
-
-pull(os.path.join(chart, "values.yaml"))
-for profile in sorted(glob.glob(os.path.join(chart, "profiles", "*.yaml"))):
-    pull(profile)
-repos = sorted(set(repos))
-if not repos:
-    sys.exit("no image.repository declared in the chart: cannot tell which "
-             "references this project publishes, so nothing would be in scope")
-print(",".join(repos))
+doc = next(d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d.get("kind") == "Deployment")
+image = doc["spec"]["template"]["spec"]["containers"][0]["image"]
+head, sep, last = image.rpartition("/")
+base = last.split(":", 1)[0]
+repo = f"{head}/{base}" if sep else base
+if not repo:
+    sys.exit("no app image in the rendered deployment: cannot tell which references this project publishes")
+print(repo)
 PYEOF
 )"
 echo "own image repository: ${own_csv}"
-
-# 额度是渲染集投影出来的（见 templates/resource-quota.yaml），这里不核治理，
-# 所以关掉它而不是传一份没有的投影产物。
-# 形态的集合从 chart 的 profiles 目录读，不在测试里抄一份：新增的 profile 不在名单里
-# 就永远不会被渲染进这一趟，而「没渲染」与「渲染了且合规」在这里同形。
-for profile_file in "${chart}"/profiles/*.yaml; do
-  [ -e "${profile_file}" ] || continue
-  profile="$(basename "${profile_file}" .yaml)"
-  helm template cogneva "${chart}" -f "${profile_file}" \
-    --set resourceGovernance.enabled=false \
-    --namespace cogneva > "${work}/chart-${profile}.yaml"
-done
 
 # require_floating is asserted per real surface: a surface that carries no
 # floating reference at all would pass while checking nothing about the policy.
@@ -168,11 +144,6 @@ PYEOF
   echo "${out}"
 }
 
-for profile_file in "${chart}"/profiles/*.yaml; do
-  [ -e "${profile_file}" ] || continue
-  profile="$(basename "${profile_file}" .yaml)"
-  check "chart ${profile}" 1 "${work}/chart-${profile}.yaml"
-done
 check "static deploy/k3s" 1 "${repo}"/deploy/k3s/*.yaml
 for profile_dir in "${repo}"/deploy/rendered/*/; do
   [ -d "${profile_dir}" ] || continue

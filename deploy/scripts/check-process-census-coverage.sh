@@ -11,7 +11,7 @@
 #
 # 判据：要让**所有**容器都有进程表，就得有一个不依赖容器配合的读法，而它必须是：
 #   1. 二进制里真有一条 `process-census` 子命令（cli 映射 + main 分派 + 模块）；
-#   2. chart 里真有一份 `cogneva-process-census` DaemonSet，且带 `hostPID: true`
+#   2. 交付清单里真有一份 `cogneva-process-census` DaemonSet，且带 `hostPID: true`
 #      ——没有它 `/proc` 里只有本容器自己，第三方容器一个都读不到；
 #   3. 它把宿主 cgroup 根**只读**挂进来——容器实例的边界只能从那里数出来；
 #   4. 它不给自己发 SA token（它不跟 apiserver 说话）；
@@ -28,7 +28,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 [ "${1:-}" = "" ] || ROOT="$1"
 cd "$ROOT"
 
-# 渲染产物不进仓：读之前让 chart 现场生成（输入没变就是一次摘要比较）。
+# 渲染产物不进仓：读之前让渲染器现场生成（输入没变就是一次摘要比较）。
 # 夹具树只摆自己判的那几个文件、没有生成器，缺它时按「这里没有产物要生成」跳过。
 if [ -f "${ROOT}/deploy/scripts/lib/rendered-cache.sh" ]; then
     # shellcheck source=lib/rendered-cache.sh
@@ -107,16 +107,6 @@ def check_daemonset(label, docs):
         problems.append(f"{label}: cgroup 挂载不是只读——「看一眼」变成了能改宿主")
 
 
-chart = read("deploy/helm/cogneva/templates/process-census.yaml")
-if chart:
-    # chart 是模板，helm 值没展开；hostPID 这类字面量直接读文本即可。
-    if not re.search(r"^\s+hostPID: true$", chart, re.M):
-        problems.append("chart process-census.yaml: 没有 hostPID: true")
-    if not re.search(r"^\s+automountServiceAccountToken: false$", chart, re.M):
-        problems.append("chart process-census.yaml: 没有 automountServiceAccountToken: false")
-    if "readOnly: true" not in chart:
-        problems.append("chart process-census.yaml: cgroup 挂载没有 readOnly")
-
 # profile 的集合在这里是**读出来的**，不是写出来的：每一棵交付树都是 deploy/rendered/
 # 下的一个目录。写死一份名单，新增的那一个 profile 就会安静地从这条判据里消失——它装上
 # 有没有采集器，判词一个字节都不会变。
@@ -154,6 +144,6 @@ if problems:
         "而空格读作「里面没有进程」。"
     )
 
-print("ok：process-census 子命令、chart、%d 个 profile 的渲染产物与静态清单都在，hostPID 与只读 cgroup 挂载齐"
+print("ok：process-census 子命令、%d 个 profile 的渲染产物与静态清单都在，hostPID 与只读 cgroup 挂载齐"
       % len(PROFILES))
 PYEOF

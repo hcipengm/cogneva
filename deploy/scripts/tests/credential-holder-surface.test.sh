@@ -39,7 +39,7 @@ repo="$(cd "${here}/../../.." && pwd)"
 bash "${here}/../lib/rendered-cache.sh" --ensure "${repo}" \
     || { echo "真树的渲染产物生成失败：deploy/rendered" >&2; exit 2; }
 gate="${repo}/deploy/scripts/check-credential-holder-surface.sh"
-secret_tpl="deploy/helm/cogneva/templates/secret-oob.yaml"
+secret_tpl="deploy/assets/secret-keys-oob.yaml"
 # 形态的集合从 `deploy/rendered/` 下真实存在的目录读，不在这里抄一份：抄的那份
 # 在新增 profile 后只会覆盖老的三个，用例 2 想在所有形态里挂同一个持有者，于是
 # 挂漏的那一种会和其余形态显出差异，用例假红——而红在报「形态之间持有面不一致」，
@@ -62,16 +62,16 @@ trap 'rm -rf "${work}"' EXIT
 
 mirror() {
   rm -rf "${work}/root"
-  mkdir -p "${work}/root/deploy/helm/cogneva"
+  mkdir -p "${work}/root/deploy/assets"
   cp -r "${repo}/deploy/rendered" "${work}/root/deploy/rendered"
-  cp -r "${repo}/deploy/helm/cogneva/templates" "${work}/root/deploy/helm/cogneva/templates"
+  cp "${repo}/deploy/assets/secret-keys-internal.yaml" "${repo}/deploy/assets/secret-keys-oob.yaml" "${work}/root/deploy/assets/"
   # api 路径那条路只有代码指针，门禁核两件事：文件在不在树上、文件里还出不出现那个
   # 键名。副本里得把这些文件也摆出来，否则用例 1 会因为"副本里没有源码"而红。
   while read -r ev; do
     [ -n "${ev}" ] || continue
     mkdir -p "${work}/root/$(dirname "${ev}")"
     cp "${repo}/${ev}" "${work}/root/${ev}"
-  done < <(grep -ho '(api: [^)]*)' "${repo}/deploy/helm/cogneva/templates/"*.yaml \
+  done < <(grep -ho '(api: [^)]*)' "${repo}/deploy/assets/secret-keys-"*.yaml \
              | sed 's/^(api: *//; s/)$//' | sort -u)
 }
 mirror
@@ -229,7 +229,7 @@ grep -q "Job/cogneva-db-role-bootstrap" <<<"${out}" \
 
 # 4) 声明里多了一个树上不存在的读者
 mirror
-edit "${work}/root/deploy/helm/cogneva/templates/secret.yaml" \
+edit "${work}/root/deploy/assets/secret-keys-internal.yaml" \
   "# readers: Deployment/cogneva, Deployment/cogneva-edge — 主应用与边缘副本共用一个会话签名域，令牌在两侧互认" \
   "# readers: Deployment/cogneva, Deployment/cogneva-edge, Deployment/ghost — 主应用与边缘副本共用一个会话签名域，令牌在两侧互认"
 out="$(run_gate)" && fail "声明一个不存在的读者时应当红，实际绿：${out}"

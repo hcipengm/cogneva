@@ -20,15 +20,13 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
-chart="${repo}/deploy/helm/cogneva"
 static_policy="${repo}/deploy/k3s/network-policy.yaml"
 fail() { echo "FAIL: $*"; exit 1; }
 
-command -v helm >/dev/null || { echo "missing dependency: helm" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "missing dependency: python3" >&2; exit 2; }
-
-work="$(mktemp -d)"
-trap 'rm -rf "${work}"' EXIT
+python3 -c 'import yaml' 2>/dev/null || { echo "missing dependency: python3-yaml" >&2; exit 2; }
+bash "${here}/../lib/rendered-cache.sh" --ensure "${repo}" \
+  || { echo "真树的渲染产物生成失败：deploy/rendered" >&2; exit 2; }
 
 # The audited port is rendered, not hardcoded: the caller side and the policy side
 # read the same value, so it is taken from the render here too -- change the port
@@ -39,11 +37,6 @@ audited_port=8083
 # every widening: the port is a fact about the monitoring endpoint (the chart's
 # `cogneva.lokiPushPort`), not something this pod may choose.
 loki_push_port=3100
-# 额度是渲染集投影出来的（见 templates/resource-quota.yaml），这里不核治理，
-# 所以关掉它而不是传一份没有的投影产物。
-helm template cogneva "${chart}" --set secrets.create=false \
-  --set securityGateway.auditedLlmPort="${audited_port}" \
-  --set resourceGovernance.enabled=false > "${work}/rendered.yaml"
 
 check_file() {
   python3 - "${1}" "${audited_port}" "${loki_push_port}" <<'PYEOF'
@@ -97,13 +90,13 @@ print(
 PYEOF
 }
 
-echo "-- chart render"
-check_file "${work}/rendered.yaml"
+echo "-- rendered delivery"
+check_file "${repo}/deploy/rendered/k3s-single/50-networkpolicy-cogneva-sandbox-executor-egress.yaml"
 echo "-- static bootstrap baseline"
 check_file "${static_policy}"
 
-# On this point the static baseline and the chart render have to yield the same port
-# set, otherwise a bootstrap-installed cluster and the chart describe different bounds.
+# On this point the static baseline and the rendered delivery have to yield the same port
+# set, otherwise a bootstrap-installed cluster and the render describe different bounds.
 grep -q "port: ${audited_port}" "${static_policy}" \
   || fail "the static baseline carries no audited channel port ${audited_port}"
 echo "OK: sandbox executor egress gate"

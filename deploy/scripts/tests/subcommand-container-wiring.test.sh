@@ -28,19 +28,15 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
-chart="${repo}/deploy/helm/cogneva"
 fail() { echo "FAIL: $*"; exit 1; }
 
-command -v helm >/dev/null || { echo "missing dependency: helm" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "missing dependency: python3" >&2; exit 2; }
+python3 -c 'import yaml' 2>/dev/null || { echo "missing dependency: python3-yaml" >&2; exit 2; }
+bash "${here}/../lib/rendered-cache.sh" --ensure "${repo}" \
+  || { echo "真树的渲染产物生成失败：deploy/rendered" >&2; exit 2; }
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
-
-# 额度是渲染集投影出来的（见 templates/resource-quota.yaml），这里不核治理，
-# 所以关掉它而不是传一份没有的投影产物。
-helm template cogneva "${chart}" --set secrets.create=false \
-  --set resourceGovernance.enabled=false > "${work}/chart.yaml"
 
 # The subcommand names are the ones the binary actually dispatches on
 # (crates/cogneva/src/cli.rs SUBCOMMANDS); reading them from there keeps this gate
@@ -98,7 +94,6 @@ check_file "${repo}/deploy/k3s/cluster-registry.yaml"
 check_file "${repo}/deploy/k3s/gateway-deployment.yaml"
 check_file "${repo}/deploy/k3s/sandbox-executor-statefulset.yaml"
 check_file "${repo}/deploy/k3s/host-ledger-daemonset.yaml"
-check_file "${work}/chart.yaml"
 # 形态的集合从树里读：新增的 profile 不在名单里就没有任何一个容器被这一趟看过，
 # 而「没看过」与「看过了且合规」在这里同形。
 for profile_dir in "${repo}"/deploy/rendered/*/; do

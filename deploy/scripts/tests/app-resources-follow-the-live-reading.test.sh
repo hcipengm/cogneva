@@ -1,51 +1,56 @@
 #!/usr/bin/env bash
 # lane: services
-# deps: helm,pyyaml
+# deps: pyyaml
 # The app and security-gateway containers take their resources from the live
-# workload reading the projector records, not from a constant in the template.
-# A constant would be applied on the next roll and would drop a container the
-# adaptive loop had raised (8 CPU/16Gi, measured live on 2026-12-14) back to that constant; the render
-# must instead carry the reading, and change when the reading changes.
-set -uo pipefail
+# workload reading (COGNEVA_WORKLOAD_RESOURCES_JSON), not from a constant.
+# A constant would drop a container the adaptive loop raised back to the
+# constant on the next roll; an absent reading must be refused, not replaced by
+# a guessed default.
+set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="$(cd "${here}/../../.." && pwd)"
-chart="${root}/deploy/helm/cogneva"
-gov="${chart}/values.resource-governance.k3s-single.yaml"
-[ -f "${gov}" ] || { echo "FAIL: 缺 ${gov}" >&2; exit 1; }
-work="$(mktemp -d)"; trap 'rm -rf "${work}"' EXIT
+repo="$(cd "${here}/../../.." && pwd)"
+export COGNEVA_BIN="${COGNEVA_BIN:-$repo/target/debug/cogneva}"
+[ -x "${COGNEVA_BIN}" ] || { echo "缺渲染器二进制：${COGNEVA_BIN}（先 cargo build --bin cogneva）" >&2; exit 2; }
+command -v python3 >/dev/null || { echo "缺少依赖：python3" >&2; exit 2; }
 
-render() { # <workloads-yaml-block-or-empty> <out>
-    python3 - "${gov}" "$1" "$2" <<'PY'
-import sys, yaml
-gov, block, out = sys.argv[1:4]
-doc = yaml.safe_load(open(gov))
-rg = doc["resourceGovernance"]
-if block:
-    rg["workloads"] = yaml.safe_load(block)
-else:
-    rg.pop("workloads", None)
-yaml.safe_dump(doc, open(out + ".gov.yaml", "w"), sort_keys=False)
+work="$(mktemp -d)"; trap 'rm -rf "${work}"' EXIT
+printf '{"default.yaml":"prompts","system_prompts.yaml":"system"}' >"${work}/prompts.json"
+bootstrap_json="$(python3 - "${repo}/deploy/assets/files/db-role-bootstrap.sh" <<'PY'
+import json, sys
+print(json.dumps({"db-role-bootstrap.sh": open(sys.argv[1], encoding="utf-8").read()}, separators=(",", ":")))
 PY
-    helm template cogneva "${chart}" \
-        -f "${chart}/values.yaml" -f "${chart}/profiles/k3s-single.yaml" \
-        -f "$2.gov.yaml" >"$2" 2>"$2.err" || { echo "FAIL: helm template 失败：$(tail -3 "$2.err")" >&2; return 1; }
+)"
+
+render() { # <workload-resources-json> <out> <err>
+    env -u COGNEVA_MIN_CPU -u COGNEVA_DEFAULT_CPU -u COGNEVA_DEFAULT_MEMORY \
+        -u COGNEVA_PVC_DEFAULT_STORAGE -u COGNEVA_PVC_MAX_STORAGE -u COGNEVA_PVC_MIN_STORAGE \
+        -u COGNEVA_LARGEST_LIMIT_SOURCE -u COGNEVA_LARGEST_LIMIT_CPU_MILLI -u COGNEVA_LARGEST_LIMIT_MEMORY_BYTES \
+        COGNEVA_PROFILE=single COGNEVA_READY_SERVERS=3 \
+        COGNEVA_IMAGE=registry.example.invalid/cogneva:test \
+        COGNEVA_RENDER_RAW=1 \
+        COGNEVA_CONFIG_JSON_FILE="${repo}/deploy/assets/files/cogneva.json" \
+        COGNEVA_PROMPTS_JSON_FILE="${work}/prompts.json" \
+        COGNEVA_EVOLUTION_CONFIG_JSON_FILE="${repo}/deploy/assets/evolution-config-single.json" \
+        COGNEVA_DB_ROLE_BOOTSTRAP_JSON="${bootstrap_json}" \
+        COGNEVA_WORKLOAD_RESOURCES_JSON="$1" \
+        "${COGNEVA_BIN}" render-manifests >"$2" 2>"$3"
 }
 
 resources() { # <manifest> <deployment> <container>
     python3 - "$1" "$2" "$3" <<'PY'
 import sys, yaml
-docs=[d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
 for d in docs:
-    if d.get("kind")=="Deployment" and d.get("metadata",{}).get("name")==sys.argv[2]:
+    if d.get("kind") == "Deployment" and d.get("metadata", {}).get("name") == sys.argv[2]:
         for c in d["spec"]["template"]["spec"]["containers"]:
-            if c.get("name")==sys.argv[3]:
+            if c.get("name") == sys.argv[3]:
                 print(yaml.safe_dump(c.get("resources"), sort_keys=True)); raise SystemExit
 raise SystemExit(f"no {sys.argv[2]}/{sys.argv[3]}")
 PY
 }
 
-block='{cogneva: {requests: {cpu: "230m", memory: "1104Mi"}, limits: {cpu: "8", memory: "16Gi"}}, cogneva-security-gateway: {requests: {cpu: "10m", memory: "32Mi"}, limits: {cpu: "900m", memory: "1Gi"}}}'
-render "${block}" "${work}/live.yaml" || exit 1
+block='{"cogneva":{"requests_cpu":"230m","requests_memory":"1104Mi","limits_cpu":"8","limits_memory":"16Gi"},"cogneva-evolution":{"requests_cpu":"2050m","requests_memory":"3408Mi","limits_cpu":"8","limits_memory":"16Gi"},"cogneva-security-gateway":{"requests_cpu":"10m","requests_memory":"32Mi","limits_cpu":"900m","limits_memory":"1Gi"},"cogneva-sandbox-executor":{"requests_cpu":"50m","requests_memory":"144Mi","limits_cpu":"4","limits_memory":"8Gi"}}'
+render "${block}" "${work}/live.yaml" "${work}/live.err" || { echo "FAIL: renderer failed: $(cat "${work}/live.err")" >&2; exit 1; }
 app="$(resources "${work}/live.yaml" cogneva cogneva)"
 sg="$(resources "${work}/live.yaml" cogneva-security-gateway security-gateway)"
 grep -q "cpu: '8'" <<<"${app}" || { echo "FAIL: app limits 没按活读数 8：${app}" >&2; exit 1; }
@@ -53,14 +58,16 @@ grep -q 'memory: 16Gi' <<<"${app}" || { echo "FAIL: app limits 没按活读数 1
 grep -q 'cpu: 900m' <<<"${sg}" || { echo "FAIL: 安全网关没按活读数 900m：${sg}" >&2; exit 1; }
 grep -q 'memory: 1Gi' <<<"${sg}" || { echo "FAIL: 安全网关没按活读数 1Gi：${sg}" >&2; exit 1; }
 
-block2='{cogneva: {requests: {cpu: "230m", memory: "1104Mi"}, limits: {cpu: "10", memory: "20Gi"}}}'
-render "${block2}" "${work}/changed.yaml" || exit 1
+block2='{"cogneva":{"requests_cpu":"230m","requests_memory":"1104Mi","limits_cpu":"10","limits_memory":"20Gi"},"cogneva-evolution":{"requests_cpu":"2050m","requests_memory":"3408Mi","limits_cpu":"8","limits_memory":"16Gi"},"cogneva-security-gateway":{"requests_cpu":"10m","requests_memory":"32Mi","limits_cpu":"900m","limits_memory":"1Gi"},"cogneva-sandbox-executor":{"requests_cpu":"50m","requests_memory":"144Mi","limits_cpu":"4","limits_memory":"8Gi"}}'
+render "${block2}" "${work}/changed.yaml" "${work}/changed.err" || { echo "FAIL: second render failed: $(cat "${work}/changed.err")" >&2; exit 1; }
 grep -q "cpu: '10'" <<<"$(resources "${work}/changed.yaml" cogneva cogneva)" \
     || { echo "FAIL: 换读数后 app limits 没跟着变" >&2; exit 1; }
 
-# 首启没有活工作负载：回落 limitRange 的 equal-share 默认层（这是默认层的用途）。
-render "" "${work}/first-boot.yaml" || exit 1
-app0="$(resources "${work}/first-boot.yaml" cogneva cogneva)"
-grep -q "cpu: 1437m" <<<"${app0}" || { echo "FAIL: 首启没有回落默认层：${app0}" >&2; exit 1; }
+# 首启没有活工作负载：读数缺席被拒绝，不猜一个默认资源声明写进容器。
+rc=0
+render '{}' "${work}/missing.yaml" "${work}/missing.err" || rc=$?
+[ "${rc}" -ne 0 ] || { echo "FAIL: missing workload reading was accepted" >&2; exit 1; }
+grep -q "workload resources reading missing" "${work}/missing.err" \
+    || { echo "FAIL: refusal did not name the missing reading: $(cat "${work}/missing.err")" >&2; exit 1; }
 
 echo "app-resources-follow-the-live-reading: ok"

@@ -31,8 +31,30 @@ command -v python3 >/dev/null || { echo "缺少依赖：python3" >&2; exit 2; }
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 
+# 判词表从渲染器的 batch.rs 读：夹具把语义相同的最小片段写进副本的源码路径。
+set_verdicts() { # <claim> <kind> [profile-push-claim profile-push-kind]
+  mkdir -p "${work}/root/crates/cogneva/src/render"
+  {
+    printf 'const COVERAGE_COMMON: &[(&str, &str)] = &[\n'
+    printf '    ("%s", "%s"),\n' "$1" "$2"
+    printf '];\n'
+    if [ -n "${3:-}" ]; then
+      cat <<YAML
+fn coverage_hash(profile: Profile) -> String {
+    let mut entries: Vec<(&str, &str)> = COVERAGE_COMMON.to_vec();
+    if profile == Profile::Multi {
+        entries.push(("$3", "$4"));
+    }
+    entries.sort_by_key(|(name, _)| *name);
+    String::new()
+}
+YAML
+    fi
+  } > "${work}/root/crates/cogneva/src/render/batch.rs"
+}
+
 # 门禁读渲染物与判词表两处；副本里两处都要有，但可以很小——判据只有「工作负载
-# 卷声明」与「备份 CronJob 的卷声明」两张集合，加上 values 里的判词登记。
+# 卷声明」与「备份 CronJob 的卷声明」两张集合，加上渲染器源码里的判词登记。
 mirror() {
   rm -rf "${work}/root"
   mkdir -p "${work}/root/deploy/rendered/k3s-single" \
@@ -140,13 +162,7 @@ grep -q "没有任何工作负载挂到数据目录" <<<"${out}" || fail "红时
 
 # 6) 判词表登记了「不随包」的卷，备份没挂 -> 绿
 mirror
-cat > "${work}/root/deploy/helm/cogneva/values.yaml" <<'YAML'
-backup:
-  coverage:
-    notCarried:
-      cache-pvc:
-        carriedBy: discardable
-YAML
+set_verdicts cache-pvc discardable
 cat > "${work}/root/deploy/rendered/k3s-single/app.yaml" <<'YAML'
 kind: Deployment
 metadata: {name: demo}
@@ -167,20 +183,15 @@ grep -q "cache-pvc" <<<"${out}" || fail "绿时没有报出判词面：${out}"
 
 # 7) 判词表登记了「不随包」、备份又挂了 -> 红（两个出处打架）
 mirror
-cat > "${work}/root/deploy/helm/cogneva/values.yaml" <<'YAML'
-backup:
-  coverage:
-    notCarried:
-      cogneva-data-pvc:
-        carriedBy: discardable
-YAML
+set_verdicts cogneva-data-pvc discardable
 out="$(run_gate)" && fail "登记与挂载打架应当红，实际绿：${out}"
 grep -q "cogneva-data-pvc" <<<"${out}" || fail "红时没有点名打架的卷：${out}"
 
-# 8) 判词挂在 profile 上：多站独有的缓存卷不写进全局表（那会改 k3s-single
-#    的覆盖哈希），而是挂在 k3s-multi profile；门必须像遍历 profile 那样读它。
+# 8) 多站独有的缓存卷判词挂在 coverage_hash 的 Profile::Multi 分支上；
+#    门必须像渲染器那样在 k3s-multi 那一跑把它读出来，缺它时红。
 mirror
-cat > "${work}/root/deploy/rendered/k3s-single/app.yaml" <<'YAML'
+mv "${work}/root/deploy/rendered/k3s-single" "${work}/root/deploy/rendered/k3s-multi"
+cat > "${work}/root/deploy/rendered/k3s-multi/app.yaml" <<'YAML'
 kind: Deployment
 metadata: {name: demo}
 spec:
@@ -195,18 +206,23 @@ spec:
         - {name: v, persistentVolumeClaim: {claimName: cogneva-data-pvc}}
         - {name: c, persistentVolumeClaim: {claimName: cache-pvc}}
 YAML
-out="$(run_gate)" && fail "profile 判词缺席时应当红，实际绿：${out}"
+out="$(run_gate)" && fail "multi 判词缺席时应当红，实际绿：${out}"
 grep -q "cache-pvc" <<<"${out}" || fail "红时没有点名缺判词的卷：${out}"
-mkdir -p "${work}/root/deploy/helm/cogneva/profiles"
-cat > "${work}/root/deploy/helm/cogneva/profiles/k3s-single.yaml" <<'YAML'
-backup:
-  coverage:
-    notCarried:
-      cache-pvc:
-        carriedBy: discardable
-YAML
-out="$(run_gate)" || fail "profile 里登记了判词应当绿，实际红：${out}"
-grep -q "cache-pvc" <<<"${out}" || fail "绿时没有报出 profile 判词面：${out}"
+set_verdicts cogneva-data-pvc discardable cache-pvc discardable
+# 用假判词表时 cogneva-data-pvc 与挂载冲突；把全局表改成空表只留 multi push。
+cat > "${work}/root/crates/cogneva/src/render/batch.rs" <<'RS'
+const COVERAGE_COMMON: &[(&str, &str)] = &[];
+fn coverage_hash(profile: Profile) -> String {
+    let mut entries: Vec<(&str, &str)> = COVERAGE_COMMON.to_vec();
+    if profile == Profile::Multi {
+        entries.push(("cache-pvc", "discardable"));
+    }
+    entries.sort_by_key(|(name, _)| *name);
+    String::new()
+}
+RS
+out="$(run_gate)" || fail "multi 分支登记了判词应当绿，实际红：${out}"
+grep -q "cache-pvc" <<<"${out}" || fail "绿时没有报出 multi 判词面：${out}"
 
 # 9) StatefulSet 的 volumeClaimTemplates 也是持久卷声明：登记按模板族
 #    `<模板>-<StatefulSet>`（实际 PVC 名再带序号），缺判词要红、有判词才绿。
@@ -230,13 +246,7 @@ spec:
 YAML
 out="$(run_gate)" && fail "StatefulSet 卷模板没有判词应当红，实际绿：${out}"
 grep -q "data-demo" <<<"${out}" || fail "红时没有点名卷模板族 data-demo：${out}"
-cat > "${work}/root/deploy/helm/cogneva/values.yaml" <<'YAML'
-backup:
-  coverage:
-    notCarried:
-      data-demo:
-        carriedBy: discardable
-YAML
+set_verdicts data-demo discardable
 out="$(run_gate)" || fail "StatefulSet 卷模板登记判词后应当绿，实际红：${out}"
 grep -q "data-demo" <<<"${out}" || fail "绿时没有报出卷模板族的判词：${out}"
 

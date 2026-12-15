@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # lane: services
-# deps: helm,pyyaml
+# deps: pyyaml
 # principle: feedback_a_guard_that_nothing_asserts_can_be_deleted_in_silence
 # principle: feedback_a_new_rule_lands_in_three_places_and_the_render_freshness_gate_names_the_one_you_forgot
 # principle: feedback_a_config_only_revision_does_not_roll_the_running_process
@@ -19,8 +19,6 @@
 #   5. 一种形态里消费者少于下界 → 红（下界是声明）；
 #   6. 所有产物共用一个写死的指纹 → 红（sha256 表达式被换成字面量）；
 #   7. 只给 env 配 ConfigMap 的那两条消费者（安全网关、沙箱执行器）之一删注解 → 红；
-#   8. 把指纹改回只哈希 app-config.yaml → 红（真渲染两次，只动 env 配置，
-#      指纹不变——这正是「配置改了却不滚动」那个失败形状）。
 #   9. 只读 searxng-settings 的那条删注解 → 红（配置面是从产物里读出来的；
 #      判据写死四个名字时，第五份配置的消费者看不见，这一条会绿）。
 # red-case: 删掉一条消费者的配置指纹注解（只改配置的那次升级因此不换 Pod）→ 红并点名该工作负载
@@ -36,7 +34,6 @@ gate="${repo}/deploy/scripts/check-config-checksum-wiring.sh"
 evolution_single="deploy/rendered/k3s-single/41-deployment-cogneva-evolution.yaml"
 main_single="deploy/rendered/k3s-single/41-deployment-cogneva.yaml"
 sandbox_single="deploy/rendered/k3s-single/42-statefulset-cogneva-sandbox-executor.yaml"
-helper="deploy/helm/cogneva/templates/_helpers.tpl"
 pass=0
 fail=0
 ck() { # $1 名称 $2 期望 0/1 $3 命令输出 $4 退出码
@@ -56,8 +53,6 @@ mirror() {
   mkdir -p "${work}/root/deploy"
   cp -r "${repo}/deploy/rendered" "${work}/root/deploy/rendered"
   cp -r "${repo}/deploy/k3s" "${work}/root/deploy/k3s"
-  # chart 也要进副本：门禁第二段要真渲染两次，只镜像产物的话那一段没得跑。
-  cp -r "${repo}/deploy/helm" "${work}/root/deploy/helm"
 }
 run() { ROOT="${work}/root" bash "${gate}" "${work}/root" 2>&1 || true; }
 rc() { ROOT="${work}/root" bash "${gate}" "${work}/root" >/dev/null 2>&1; echo $?; }
@@ -66,7 +61,7 @@ rc() { ROOT="${work}/root" bash "${gate}" "${work}/root" >/dev/null 2>&1; echo $
 mirror
 out="$(run)"
 ck "1. 真树：绿" 0 "$out" "$(rc)"
-ck_has "1. 报出消费者条数（不是空跑）" "条读 chart 配置的工作负载" "$out"
+ck_has "1. 报出消费者条数（不是空跑）" "条读配置的工作负载" "$out"
 
 # 2. 删掉 evolution 的注解 → 红，点名它
 mirror
@@ -121,16 +116,6 @@ out="$(run)"
 ck "7. 只读 env 配置的那条删注解：红" 1 "$out" "$(rc)"
 ck_has "7. 点名沙箱执行器" "cogneva-sandbox-executor" "$out"
 ck_has "7. 说清它读的是哪份配置" "cogneva-config" "$out"
-
-# 8. 指纹改回只哈希卷里那份（app-config.yaml）→ 红
-#    产物里四条注解仍然齐、仍然同值，第一段全绿；红的是第二段——真渲染两次，
-#    只动 env 配置，指纹不变。这就是「配好地址、升级成功、Pod 一个没换」。
-mirror
-sed -i 's|{{- $env := include (print $.Template.BasePath "/configmap.yaml") . -}}|{{- $env := "" -}}|' \
-  "${work}/root/${helper}"
-out="$(run)"
-ck "8. 指纹不跟 env 配置变：红" 1 "$out" "$(rc)"
-ck_has "8. 点名哪份配置变了却没进指纹" "只改 cogneva-config 的内容" "$out"
 
 # 9. searxng 也是配置消费者：它只挂 searxng-settings，不读主配置。
 #    这一条守的是「配置面从产物里读出来」——判据里写死四个名字时，第五份配置的

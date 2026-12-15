@@ -20,23 +20,21 @@ work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 
 rendered="${repo}/deploy/rendered/k3s-single"
-values="${repo}/deploy/helm/cogneva/values.yaml"
-profile="${repo}/deploy/helm/cogneva/profiles/k3s-single.yaml"
 # CI 没有集群：`--check` 按产物首部记下的拓扑重算。这份文件就是那份产物。
 recorded="${repo}/deploy/assets/values.resource-governance.k3s-single.yaml"
 # CI 没有集群：容量律的分子按夹具给（全集群 allocatable 之和），分母由渲染集现算。
 # 盘也一样：总量取 Ready 节点 ephemeral-storage 之和，单台最大值取最大的一台。
 capacity_args=(--capacity-cpu-milli 72000 --capacity-memory-bytes 399431958528 \
     --capacity-storage-bytes 600000000000 --capacity-storage-max-bytes 200000000000)
-for f in "${rendered}" "${values}" "${profile}" "${recorded}"; do
+for f in "${rendered}" "${recorded}"; do
     [ -e "${f}" ] || fail "缺输入：${f}"
 done
 
 run() { # <期望退出码> <输出里必须出现的串> <额外参数...>
     local want="$1" needle="$2" out rc=0
     shift 2
-    out="$(python3 "${gate}" --rendered "${rendered}" --values "${values}" \
-        --profile "${profile}" --nodes-from "${recorded}" "${capacity_args[@]}" \
+    out="$(python3 "${gate}" --rendered "${rendered}" \
+        --nodes-from "${recorded}" "${capacity_args[@]}" \
         --largest-limit-from "${recorded}" "$@" 2>&1)" || rc=$?
     if [ "${rc}" -ne "${want}" ]; then
         printf '%s\n' "${out}" >&2
@@ -67,8 +65,8 @@ run 1 '与投影不一致' --write-values "${work}/values.yaml" --check
 # 过 0.9 时报警：余量 1.1 落在 0.909，那盏灯从装机那一刻起就是红的（2026-10-30 现网
 # 实测 requests.storage 391/430＝90.9%）。判据只有一条——额度对声明和的比值必须
 # 严格大于 1/0.9；两个数都从这一段自己印的读数里取，不在这里重算渲染集。
-projection="$(python3 "${gate}" --rendered "${rendered}" --values "${values}" \
-    --profile "${profile}" --nodes-from "${recorded}" "${capacity_args[@]}" 2>&1)"
+projection="$(python3 "${gate}" --rendered "${rendered}" \
+    --nodes-from "${recorded}" "${capacity_args[@]}" 2>&1)"
 hard="$(sed -n 's/.*storage \([0-9]\+\)Gi（声明和 .*/\1/p' <<<"${projection}")"
 declared="$(sed -n 's/.*声明和 \([0-9.]\+\)GiB.*/\1/p' <<<"${projection}")"
 if [ -z "${hard}" ] || [ -z "${declared}" ]; then
@@ -107,11 +105,11 @@ chmod +x "${work}/kubectl-three"
 # live cluster 说 3 个节点 → 产物首部记 3，并且这一跑的数值与显式 --nodes 3 逐字节相同
 # （说明它真的把 3 用进了算式，而不是只记在首部）。
 COGNEVA_KUBECTL="${work}/kubectl-three" python3 "${gate}" \
-    --rendered "${rendered}" --values "${values}" --profile "${profile}" \
+    --rendered "${rendered}" \
     --write-values "${work}/live-nodes.yaml" --quiet
 grep -qx '# topology-nodes: 3' "${work}/live-nodes.yaml" \
     || fail "投影产物没有记下 live cluster 的拓扑（首部没有 '# topology-nodes: 3'）"
-python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
+python3 "${gate}" --rendered "${rendered}" \
     --nodes 3 "${capacity_args[@]}" \
     --capacity-storage-bytes $((3 * 100 * 1024 ** 3)) \
     --capacity-storage-max-bytes $((100 * 1024 ** 3)) \
@@ -132,7 +130,7 @@ grep -q 'limits: {cpu: "8", memory: "16Gi"}' "${work}/live-nodes.yaml" \
     || fail "活读数块没有记下 live 的 8/16Gi：$(grep -A2 'cogneva:' "${work}/live-nodes.yaml")"
 
 # 拓扑变了，额度必须跟着变（DaemonSet 逐节点铺开）。
-python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
+python3 "${gate}" --rendered "${rendered}" \
     --nodes 1 "${capacity_args[@]}" \
     --largest-limit-cpu-milli 8000 --largest-limit-memory-bytes 17179869184 \
     --write-values "${work}/explicit-1.yaml" --quiet
@@ -141,12 +139,12 @@ if cmp -s "${work}/explicit-1.yaml" "${work}/explicit-3.yaml"; then
 fi
 
 # --check 按产物首部重算：拿 3 节点那份核对自己必须绿；拿它按 1 节点重算必须红。
-python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
+python3 "${gate}" --rendered "${rendered}" \
     --nodes-from "${work}/explicit-3.yaml" --capacity-from "${work}/explicit-3.yaml" \
     --largest-limit-from "${work}/explicit-3.yaml" \
     --write-values "${work}/explicit-3.yaml" --check --quiet \
     || fail "--check 没有按生成文件首部的拓扑重算（3 节点核对 3 节点失败）"
-if python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
+if python3 "${gate}" --rendered "${rendered}" \
     --nodes 1 "${capacity_args[@]}" --largest-limit-from "${work}/explicit-3.yaml" \
     --write-values "${work}/explicit-3.yaml" --check --quiet 2>/dev/null; then
     fail "按 1 节点重算与 3 节点的产物一致：核对没有读拓扑"
@@ -155,7 +153,7 @@ fi
 # 首部没有记录的文件不能拿来核对：那是在按一个不知道的拓扑重算。
 printf 'resourceGovernance:\n  quota:\n    limitsCpu: "1"\n' >"${work}/no-topology.yaml"
 out=$(COGNEVA_KUBECTL=/bin/false python3 "${gate}" \
-    --rendered "${rendered}" --values "${values}" --profile "${profile}" \
+    --rendered "${rendered}" \
     --nodes-from "${work}/no-topology.yaml" 2>&1) && rc=0 || rc=$?
 [ "${rc}" -eq 2 ] || fail "首部没有拓扑时期望退 2，实得 ${rc}（${out}）"
 case "${out}" in
@@ -165,7 +163,7 @@ esac
 
 # 一条来源都没有（无集群、无 --nodes、无 --nodes-from、无 COGNEVA_NODES）→ 退 2，不猜 1。
 out=$(COGNEVA_KUBECTL=/bin/false python3 "${gate}" \
-    --rendered "${rendered}" --values "${values}" --profile "${profile}" 2>&1) && rc=0 || rc=$?
+    --rendered "${rendered}" 2>&1) && rc=0 || rc=$?
 [ "${rc}" -eq 2 ] || fail "拓扑一问三不知时期望退 2，实得 ${rc}（${out}）"
 case "${out}" in
     *'不猜一个 1'*) ;;
@@ -177,7 +175,7 @@ esac
 # 换读数就跟着变。只按渲染集算（app/evolution 在 chart 里没有 limits）会得到一个低于活声明的上限，
 # 而活对象被自适应循环抬到渲染集之上——下一次重建就被准入拒掉。这一格钉两件事：
 # 读数进算式，以及产物首部记下读数供离线重算。
-python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
+python3 "${gate}" --rendered "${rendered}" \
     --nodes-from "${recorded}" "${capacity_args[@]}" \
     --largest-limit-cpu-milli 10000 --largest-limit-memory-bytes 21474836480 \
     --write-values "${work}/largest-10.yaml" --quiet
@@ -187,7 +185,7 @@ grep -qx '    maxMemory: 20Gi' "${work}/largest-10.yaml" \
     || fail "活声明 20Gi 时投影 maxMemory 不是 20Gi：$(grep maxMemory "${work}/largest-10.yaml")"
 grep -qx '# largest-limit-cpu-milli: 10000' "${work}/largest-10.yaml" \
     || fail "产物首部没有记下活声明读数（离线 --check 没法重算）"
-python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
+python3 "${gate}" --rendered "${rendered}" \
     --nodes-from "${recorded}" "${capacity_args[@]}" \
     --largest-limit-cpu-milli 12000 --largest-limit-memory-bytes 25769803776 \
     --write-values "${work}/largest-12.yaml" --quiet
@@ -199,7 +197,7 @@ if cmp -s "${work}/largest-10.yaml" "${work}/largest-12.yaml"; then
     fail "两次读数不同而产物逐字节相同：活声明没有进算式"
 fi
 # 首部里记的读数小于活声明时，按首部重算的产物必须与它不一致（红）。
-if python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
+if python3 "${gate}" --rendered "${rendered}" \
     --nodes 6 --capacity-from "${recorded}" \
     --largest-limit-cpu-milli 12000 --largest-limit-memory-bytes 25769803776 \
     --write-values "${work}/largest-10.yaml" --check --quiet 2>/dev/null; then
@@ -230,14 +228,14 @@ printf '{"items":[{"spec":{"template":{"spec":{"containers":[{"name":"cogneva","
 SH
 chmod +x "${work}/kubectl-live"
 COGNEVA_KUBECTL="${work}/kubectl-live" python3 "${gate}" \
-    --rendered "${rendered}" --values "${values}" --profile "${profile}" \
+    --rendered "${rendered}" \
     --nodes-from "${work}/writeback.yaml" --capacity-from "${work}/writeback.yaml" \
     --write-values "${work}/writeback.yaml" --quiet
 grep -qx '# largest-limit-cpu-milli: 10000' "${work}/writeback.yaml" \
     || fail "写回没有把 live 读数记进首部：$(grep 'largest-limit-cpu' "${work}/writeback.yaml")"
 grep -qx '    maxCpu: "10"' "${work}/writeback.yaml" \
     || fail "写回的天花板没有按 live 读数算：$(grep maxCpu "${work}/writeback.yaml")"
-python3 "${gate}" --rendered "${rendered}" --values "${values}" --profile "${profile}" \
+python3 "${gate}" --rendered "${rendered}" \
     --nodes-from "${work}/writeback.yaml" --capacity-from "${work}/writeback.yaml" \
     --largest-limit-from "${work}/writeback.yaml" \
     --write-values "${work}/writeback.yaml" --check --quiet \
@@ -411,8 +409,8 @@ spec:
             limits: {cpu: 1, memory: 2Gi}
 YAML
     mem_at() { # <nodes>
-        python3 "${gate}" --rendered "${work}/replica-law-${law}.yaml" --values "${values}" \
-            --profile "${profile}" --nodes "$1" "${capacity_args[@]}" \
+        python3 "${gate}" --rendered "${work}/replica-law-${law}.yaml" \
+            --nodes "$1" "${capacity_args[@]}" \
             --write-values "${work}/law-${law}-$1.yaml" --quiet 2>/dev/null
         awk '/requestsMemory:/ {print $2; exit}' "${work}/law-${law}-$1.yaml"
     }

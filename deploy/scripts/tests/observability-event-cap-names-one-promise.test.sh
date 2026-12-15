@@ -22,24 +22,17 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
-chart="${repo}/deploy/helm/cogneva"
-profile="${chart}/profiles/k3s-single.yaml"
 static="${repo}/deploy/k3s/deployment.yaml"
 gateway_code="${repo}/crates/cog-storage/src/postgres/observability_gateway.rs"
 cap_code="${repo}/crates/cog-storage/src/observability_event_cap.rs"
 
-command -v helm >/dev/null || { echo "缺少依赖：helm" >&2; exit 2; }
-
+command -v python3 >/dev/null || { echo "缺少依赖：python3" >&2; exit 2; }
+python3 -c 'import yaml' 2>/dev/null || { echo "缺少依赖：python3-yaml" >&2; exit 2; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-work="$(mktemp -d)"
-trap 'rm -rf "${work}"' EXIT
-
-rendered="${work}/app.yaml"
-helm template cogneva "${chart}" \
-  -f "${profile}" \
-  --set resourceGovernance.enabled=false \
-  --namespace cogneva > "${rendered}"
+bash "${here}/../lib/rendered-cache.sh" --ensure "${repo}" \
+  || { echo "真树的渲染产物生成失败：deploy/rendered" >&2; exit 2; }
+rendered="${repo}/deploy/rendered/k3s-single/41-deployment-cogneva.yaml"
 
 # 从一份清单里取主应用 Deployment 容器的两个 env。渲染件是多文档，静态清单是单文档，
 # 同一个读法都能吃。输出两行：max_rows=… / read_window=…
@@ -95,7 +88,7 @@ check_pair() {
   echo "${max_rows} ${read_window}"
 }
 
-read -r chart_rows chart_window <<<"$(check_pair "chart 渲染件" "${rendered}")"
+read -r chart_rows chart_window <<<"$(check_pair "渲染产物" "${rendered}")"
 read -r static_rows static_window <<<"$(check_pair "deploy/k3s 静态清单" "${static}")"
 
 if [[ "${chart_rows}" == "absent" && "${static_rows}" == "absent" ]]; then
@@ -103,9 +96,9 @@ if [[ "${chart_rows}" == "absent" && "${static_rows}" == "absent" ]]; then
   :
 else
   [[ "${chart_rows}" == "${static_rows}" ]] \
-    || fail "两份清单的容量不同（chart=${chart_rows} static=${static_rows}）：用 helm 装与用 apply 装的清理不是同一条界"
+    || fail "两份清单的容量不同（rendered=${chart_rows} static=${static_rows}）：渲染投递与 apply 装的清理不是同一条界"
   [[ "${chart_window}" == "${static_window}" ]] \
-    || fail "两份清单的读窗口不同（chart=${chart_window} static=${static_window}）"
+    || fail "两份清单的读窗口不同（rendered=${chart_window} static=${static_window}）"
 fi
 
 # 代码默认值必须与清单同值：容器没拿到 env 时（老清单、手工 create job）进程拿默认值跑，

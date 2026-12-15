@@ -25,25 +25,22 @@ ok() { echo "ok   - $1"; }
 
 mk_tree() { # <dir> — 门、假渲染器、一个 profile、一个 git 树
     local dir="$1"
-    mkdir -p "${dir}/deploy/scripts/lib" "${dir}/deploy/helm/cogneva/profiles"
+    mkdir -p "${dir}/deploy/scripts/lib" "${dir}/deploy/assets/files"
     cp "${gate_src}" "${dir}/deploy/scripts/check-rendered-trees.sh"
     cat >"${dir}/deploy/scripts/lib/rendered-cache.sh" <<'SH'
 # 假渲染器：按 RENDER_MODE 决定是否产出清单。夹具只判门的两种结局，不判渲染本身。
 ensure_rendered() {
     local root="$1"
-    [ "${RENDER_MODE:-ok}" = "empty" ] && return 0
-    local profile
-    for profile_file in "${root}"/deploy/helm/cogneva/profiles/*.yaml; do
-        [ -e "${profile_file}" ] || continue
-        local name
-        name="$(basename "${profile_file}" .yaml)"
-        mkdir -p "${root}/deploy/rendered/${name}"
-        printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n' "${name}" \
-            >"${root}/deploy/rendered/${name}/cm.yaml"
-    done
+    case "${RENDER_MODE:-ok}" in
+        none) return 0 ;;
+        empty) mkdir -p "${root}/deploy/rendered/p1"; return 0 ;;
+    esac
+    mkdir -p "${root}/deploy/rendered/p1"
+    printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: p1\n' \
+        >"${root}/deploy/rendered/p1/cm.yaml"
 }
 SH
-    printf 'namespace: cogneva\n' >"${dir}/deploy/helm/cogneva/profiles/p1.yaml"
+    printf 'namespace: cogneva\n' >"${dir}/deploy/assets/files/cogneva.json"
     git -C "${dir}" init -q
     git -C "${dir}" config user.email t@t.invalid
     git -C "${dir}" config user.name t
@@ -85,13 +82,12 @@ out="$(run_gate "${tree}" RENDER_MODE=empty)" && rc=0 || rc=$?
     ok "空渲染 ⇒ 红" ||
     fail "空渲染没有判红（rc=${rc}）：${out}"
 
-# 4) 一个 profile 都没有 ⇒ 退 2（判不了）。
+# 4) 渲染器一个 profile 目录都没产出 ⇒ 退 2（判不了）。
 tree="${work}/no-profile"
 mk_tree "${tree}"
-rm -f "${tree}/deploy/helm/cogneva/profiles/p1.yaml"
 git -C "${tree}" add -A
 git -C "${tree}" commit -qm base
-out="$(run_gate "${tree}")" && rc=0 || rc=$?
+out="$(run_gate "${tree}" RENDER_MODE=none)" && rc=0 || rc=$?
 [ "${rc}" = 2 ] && grep -q '判不了' <<<"${out}" &&
     ok "没有 profile ⇒ 2，不是绿" ||
     fail "没有 profile 时退 ${rc}，不是 2：${out}"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # lane: static
-# reads: deploy/helm/cogneva/templates/*.yaml subject
+# reads: deploy/k3s/*.yaml + deploy/rendered/k3s-single subject
 # check-deploy-parity.sh 的定向测试：比对面是**声明**出来的，而声明比实际做得宽不会
 # 报错——比对落到名字上时，一类资源改哪个字段它都绿，判词照样写着「全对齐」。
 #
@@ -31,21 +31,24 @@ repo="$(cd "${here}/../../.." && pwd)"
 gate="${repo}/deploy/scripts/check-deploy-parity.sh"
 fail() { echo "FAIL: $*"; exit 1; }
 
-for bin in helm kubectl python3; do
+for bin in kubectl python3; do
   command -v "${bin}" >/dev/null || { echo "缺少依赖：${bin}" >&2; exit 2; }
 done
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 
-# 基线是**真树**的那两份渲染输入：门禁只读 deploy/k3s（kustomize）与 deploy/helm
-# （chart），复制别的目录只会让「只改了一处」这件事变得难以相信。
+# 渲染产物不进仓：先把真树的渲染产物生成出来（摘要稳定后副本里直接沿用）。
+bash "${here}/../lib/rendered-cache.sh" --ensure "${repo}" \
+  || { echo "真树的渲染产物生成失败：deploy/rendered" >&2; exit 2; }
+
+# 基线是**真树**的两份交付字节：deploy/k3s（kustomize）与渲染产物
+# deploy/rendered（含 .stamp/.manifest，副本里不必重渲）。
 mkdir -p "${work}/base/deploy"
 cp -a "${repo}/deploy/k3s" "${work}/base/deploy/k3s"
-cp -a "${repo}/deploy/helm" "${work}/base/deploy/helm"
-# 渲染入参的构造点（deploy/scripts/render-chart.sh）也要在副本里：门禁按 cwd 找它，
-# 与它找 deploy/k3s、deploy/helm 是同一套约定。少了它，真树那一趟会直接报「找不到命令」。
+cp -a "${repo}/deploy/assets" "${work}/base/deploy/assets"
 cp -a "${repo}/deploy/scripts" "${work}/base/deploy/scripts"
+cp -a "${repo}/deploy/rendered" "${work}/base/deploy/rendered"
 
 case_dir() { # case_dir <名字> -> 打印一份可以随便改的树根
   local d="${work}/$1"
@@ -167,7 +170,7 @@ spec:
     matchLabels:
       app.kubernetes.io/component: gateway
 YAML
-cat > "${d}/deploy/helm/cogneva/templates/pdb-test.yaml" <<'YAML'
+cat > "${d}/deploy/rendered/k3s-single/90-pdb-test.yaml" <<'YAML'
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
@@ -187,7 +190,7 @@ grep -q '资源类型 PodDisruptionBudget 两侧都有' <<<"${out}" \
 # 7. 同名资源渲染出两份：后一份顶掉前一份，被顶掉的那份从没进过比对（kustomize 自己
 # 会拒重复 id，chart 不会——两个模板文件写出了同一个名字就是这种形状）。
 d="$(case_dir duplicate-name)"
-cat > "${d}/deploy/helm/cogneva/templates/duplicate-namespace.yaml" <<'YAML'
+cat > "${d}/deploy/rendered/k3s-single/91-namespace-duplicate.yaml" <<'YAML'
 apiVersion: v1
 kind: Namespace
 metadata:
