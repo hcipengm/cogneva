@@ -3,7 +3,7 @@ kind: StatefulSet
 metadata:
   labels:
     app.kubernetes.io/component: event-bus
-    app.kubernetes.io/name: nats-cluster
+    app.kubernetes.io/name: nats
   name: nats-cluster
   namespace: cogneva
 spec:
@@ -12,13 +12,13 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/component: event-bus
-      app.kubernetes.io/name: nats-cluster
+      app.kubernetes.io/name: nats
   serviceName: nats-headless
   template:
     metadata:
       labels:
         app.kubernetes.io/component: event-bus
-        app.kubernetes.io/name: nats-cluster
+        app.kubernetes.io/name: nats
     spec:
       affinity:
         podAntiAffinity:
@@ -26,7 +26,7 @@ spec:
           - podAffinityTerm:
               labelSelector:
                 matchLabels:
-                  app.kubernetes.io/name: nats-cluster
+                  app.kubernetes.io/name: nats
               topologyKey: kubernetes.io/hostname
             weight: 100
       containers:
@@ -49,7 +49,7 @@ spec:
           initialDelaySeconds: 0
           periodSeconds: 20
           timeoutSeconds: 10
-        name: nats-cluster
+        name: nats
         ports:
         - containerPort: 4222
           name: client
@@ -97,13 +97,14 @@ spec:
       resources:
         requests:
           storage: 10Gi
+      storageClassName: cogneva-local-retain
 ---
 apiVersion: v1
 kind: Service
 metadata:
   labels:
     app.kubernetes.io/component: event-bus
-    app.kubernetes.io/name: nats-cluster
+    app.kubernetes.io/name: nats
   name: nats-headless
   namespace: cogneva
 spec:
@@ -124,7 +125,7 @@ spec:
   publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/component: event-bus
-    app.kubernetes.io/name: nats-cluster
+    app.kubernetes.io/name: nats
   type: ClusterIP
 ---
 apiVersion: v1
@@ -132,7 +133,7 @@ kind: Service
 metadata:
   labels:
     app.kubernetes.io/component: event-bus
-    app.kubernetes.io/name: nats-cluster
+    app.kubernetes.io/name: nats
   name: nats-service
   namespace: cogneva
 spec:
@@ -147,7 +148,7 @@ spec:
     targetPort: monitor
   selector:
     app.kubernetes.io/component: event-bus
-    app.kubernetes.io/name: nats-cluster
+    app.kubernetes.io/name: nats
   type: ClusterIP
 ---
 apiVersion: apps/v1
@@ -155,7 +156,7 @@ kind: StatefulSet
 metadata:
   labels:
     app.kubernetes.io/component: vector-db
-    app.kubernetes.io/name: qdrant-cluster
+    app.kubernetes.io/name: qdrant
   name: qdrant-cluster
   namespace: cogneva
 spec:
@@ -164,13 +165,13 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/component: vector-db
-      app.kubernetes.io/name: qdrant-cluster
+      app.kubernetes.io/name: qdrant
   serviceName: qdrant-headless
   template:
     metadata:
       labels:
         app.kubernetes.io/component: vector-db
-        app.kubernetes.io/name: qdrant-cluster
+        app.kubernetes.io/name: qdrant
     spec:
       affinity:
         podAntiAffinity:
@@ -178,7 +179,7 @@ spec:
           - podAffinityTerm:
               labelSelector:
                 matchLabels:
-                  app.kubernetes.io/name: qdrant-cluster
+                  app.kubernetes.io/name: qdrant
               topologyKey: kubernetes.io/hostname
             weight: 100
       containers:
@@ -205,7 +206,7 @@ spec:
           initialDelaySeconds: 0
           periodSeconds: 20
           timeoutSeconds: 10
-        name: qdrant-cluster
+        name: qdrant
         ports:
         - containerPort: 6333
           name: http
@@ -253,13 +254,14 @@ spec:
       resources:
         requests:
           storage: 10Gi
+      storageClassName: local-path-hot
 ---
 apiVersion: v1
 kind: Service
 metadata:
   labels:
     app.kubernetes.io/component: vector-db
-    app.kubernetes.io/name: qdrant-cluster
+    app.kubernetes.io/name: qdrant
   name: qdrant-headless
   namespace: cogneva
 spec:
@@ -280,7 +282,7 @@ spec:
   publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/component: vector-db
-    app.kubernetes.io/name: qdrant-cluster
+    app.kubernetes.io/name: qdrant
   type: ClusterIP
 ---
 apiVersion: v1
@@ -288,7 +290,7 @@ kind: Service
 metadata:
   labels:
     app.kubernetes.io/component: vector-db
-    app.kubernetes.io/name: qdrant-cluster
+    app.kubernetes.io/name: qdrant
   name: qdrant
   namespace: cogneva
 spec:
@@ -303,7 +305,7 @@ spec:
     targetPort: grpc
   selector:
     app.kubernetes.io/component: vector-db
-    app.kubernetes.io/name: qdrant-cluster
+    app.kubernetes.io/name: qdrant
   type: ClusterIP
 ---
 apiVersion: apps/v1

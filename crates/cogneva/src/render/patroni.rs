@@ -41,7 +41,7 @@ fn image() -> String {
 const CREDENTIALS_SECRET: &str = "patroni-credentials";
 // cap: fixed — the database volume's class: the hot disk the data lives on.
 // The claim is per instance (the volume template) and follows this class.
-const STORAGE_CLASS: &str = "local-path-hot";
+pub(crate) const STORAGE_CLASS: &str = "local-path-hot";
 // cap: fixed — the database volume's request; the growth is a storage decision
 // (the quota's requests.storage), not a format.
 const STORAGE: &str = "10Gi";
