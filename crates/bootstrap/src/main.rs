@@ -2217,6 +2217,11 @@ fn ensure_model_weights_dir() -> Result<()> {
 /// chart 预渲染产物的目录：元启动按 profile 从这里读 standalone YAML。
 const RENDERED_DEPLOY_SUBDIR: &str = "deploy/rendered";
 
+/// Fixed delivery content assets embedded in the binary (interim path; moves to
+/// deploy/assets/files with the chart deletion). One const so the move is one line.
+const FIXED_CONTENT_ASSET_DIR: &str = "deploy/helm/cogneva/files";
+const DELIVERY_ASSET_DIR: &str = "deploy/assets";
+
 /// chart 的基础 values。命名空间与几条网络适配都从这里读，各拼一遍时改另一处
 /// 只会让其中一条对着一个不存在的文件，读失败在那条路径上是一句「读不到配置」。
 const CHART_VALUES_FILE: &str = "deploy/helm/cogneva/values.yaml";

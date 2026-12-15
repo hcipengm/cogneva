@@ -54,11 +54,8 @@ fn main() {
 
     // (相对仓库根的路径, 是否递归目录)
     let asset_roots: &[(&str, bool)] = &[
-        ("deploy/rendered/k3s-single", true),
-        ("deploy/rendered/k3s-multi", true),
-        ("deploy/rendered/k8s-standard", true),
         ("deploy/scripts/init-secrets.sh", false),
-        ("deploy/helm/cogneva", true),
+        ("deploy/helm/cogneva/files", true),
         ("deploy/assets", true),
     ];
 
