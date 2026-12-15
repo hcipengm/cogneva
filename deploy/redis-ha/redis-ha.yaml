@@ -93,11 +93,10 @@ spec:
           command: ["sh","-c"]
           args:
             - |
-              # 监视**稳定名字**而不是抓取时的 Pod IP：redis-0 的 Pod IP 会随重建变
-              # （2026-12-12 实测 10.42.1.60 -> 10.42.1.189），sentinel 若存的是 IP，
-              # master 会永远 s_down、failover 报 NOGOODSLAVE。resolve-hostnames 让
-              # sentinel 保留并解析名字；下面的看护循环在名字解析出的地址与它记的
-              # 地址不一致时 reset 一次（reset 会重新解析 hostname 并重新发现副本）。
+              # 监视稳定名字，并在解析地址变化时把 sentinel 的 master 指到新地址：
+              # Redis Pod 重建会换 IP，而 sentinel 会把自己的配置文件覆盖成当时解析到的 IP；
+              # 单靠 reset 会继续读回旧 IP。这里在地址不一致时 remove + monitor 新 IP，
+              # 并重新设回鉴权与超时参数，保证后续 Pod 重建也能跟上。
               cat > /data/sentinel.conf <<CONF
               port 26379
               sentinel resolve-hostnames yes
@@ -110,11 +109,16 @@ spec:
               CONF
               (
                 while true; do
-                  sleep 30
+                  sleep 5
                   ip=$(nslookup redis-0.redis.cogneva.svc.cluster.local 10.43.0.10 2>/dev/null | awk '/^Address: / && $2 !~ /:/ {print $2}' | tail -n1)
                   cur=$(redis-cli -p 26379 sentinel get-master-addr-by-name cogneva-master 2>/dev/null | sed -n 1p)
                   if [ -n "$ip" ] && [ -n "$cur" ] && [ "$ip" != "$cur" ]; then
-                    redis-cli -p 26379 sentinel reset cogneva-master >/dev/null 2>&1 || true
+                    redis-cli -p 26379 sentinel remove cogneva-master >/dev/null 2>&1 || true
+                    redis-cli -p 26379 sentinel monitor cogneva-master "$ip" 6379 2 >/dev/null 2>&1 || true
+                    redis-cli -p 26379 sentinel set cogneva-master auth-pass "$REDIS_PASSWORD" >/dev/null 2>&1 || true
+                    redis-cli -p 26379 sentinel set cogneva-master down-after-milliseconds 5000 >/dev/null 2>&1 || true
+                    redis-cli -p 26379 sentinel set cogneva-master failover-timeout 60000 >/dev/null 2>&1 || true
+                    redis-cli -p 26379 sentinel set cogneva-master parallel-syncs 1 >/dev/null 2>&1 || true
                   fi
                 done
               ) &
