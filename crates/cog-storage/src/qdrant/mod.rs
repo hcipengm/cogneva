@@ -7,10 +7,11 @@
 use async_trait::async_trait;
 use cog_core::{SFError, SFResult, VectorBackend, VectorSearchResult};
 use qdrant_client::qdrant::{
-    CollectionExistsRequest, CreateCollection, DeleteCollection, DeletePoints, Distance,
-    PointStruct, PointsIdsList, PointsSelector, SearchPoints, SparseIndexConfig, SparseIndices,
-    SparseVectorConfig, SparseVectorParams, UpsertPoints, Value as QdrantValue, Vector,
-    VectorParams, VectorParamsMap, Vectors, VectorsConfig,
+    CollectionExistsRequest, CollectionParamsDiff, CreateCollection, DeleteCollection,
+    DeletePoints, Distance, PointStruct, PointsIdsList, PointsSelector, SearchPoints,
+    SparseIndexConfig, SparseIndices, SparseVectorConfig, SparseVectorParams, UpdateCollection,
+    UpsertPoints, Value as QdrantValue, Vector, VectorParams, VectorParamsMap, Vectors,
+    VectorsConfig,
 };
 use serde_json::Value;
 use sha2::Digest;
@@ -95,6 +96,29 @@ impl VectorBackend for QdrantVectorBackend {
             .map_err(|e| SFError::Validation(format!("qdrant collection check failed: {e}")))?;
 
         if exists {
+            if let Some(want) = self.replication_factor {
+                let info = self.client.collection_info(collection).await.map_err(|e| {
+                    SFError::Validation(format!("qdrant collection info failed: {e}"))
+                })?;
+                let have = info
+                    .result
+                    .and_then(|result| result.config)
+                    .and_then(|config| config.params)
+                    .and_then(|params| params.replication_factor);
+                if have != Some(want) {
+                    let update = UpdateCollection {
+                        collection_name: collection.to_string(),
+                        params: Some(CollectionParamsDiff {
+                            replication_factor: Some(want),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    };
+                    self.client.update_collection(update).await.map_err(|e| {
+                        SFError::Validation(format!("qdrant update replication factor failed: {e}"))
+                    })?;
+                }
+            }
             return Ok(());
         }
 
