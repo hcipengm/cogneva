@@ -382,6 +382,19 @@ pub const SELF_EVOLUTION_VERDICT_CAUSES: [&str; 5] = [
     SELF_EVOLUTION_VERDICT_WELL_FORMED,
 ];
 
+/// Closed set of score bands for self-evolution verdicts.
+pub const SELF_EVOLUTION_SCORE_BANDS: [&str; 5] = ["0-19", "20-59", "60-84", "85-100", "none"];
+
+pub(crate) fn self_evolution_score_band(score: Option<u32>) -> &'static str {
+    match score {
+        None => "none",
+        Some(score) if score < 20 => "0-19",
+        Some(score) if score < 60 => "20-59",
+        Some(score) if score < 85 => "60-84",
+        Some(_) => "85-100",
+    }
+}
+
 /// Where a self-evolution run's yield ended, and why.
 ///
 /// Closed set: the metric labels it, and an outcome nobody named would be
@@ -706,6 +719,10 @@ pub struct CollaborationObservable {
     /// are: a cell that stops moving is a rule that stopped firing, and that is
     /// a different fact from a cell nobody ever wrote.
     self_evolution_verdicts: Arc<std::sync::Mutex<HashMap<&'static str, u64>>>,
+    /// Self-evolution verdicts by cause and score band, so the planner's
+    /// 20-point partial-coverage judgments can be counted against the pass.
+    self_evolution_verdict_scores:
+        Arc<std::sync::Mutex<HashMap<(&'static str, &'static str), u64>>>,
 }
 
 impl CollaborationObservable {
@@ -1081,6 +1098,16 @@ impl CollaborationObservable {
         *map.entry(cause).or_insert(0) += 1;
     }
 
+    /// Record the score band of a self-evolution verdict beside its cause.
+    pub fn record_self_evolution_verdict_score(&self, cause: &'static str, score: Option<u32>) {
+        let band = self_evolution_score_band(score);
+        let mut map = self
+            .self_evolution_verdict_scores
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *map.entry((cause, band)).or_insert(0) += 1;
+    }
+
     /// Record one resume outcome. A synchronous lock: this counter is the only
     /// evidence that a resumed task was resumed at all, so a dropped count
     /// would read as a chain that never ran.
@@ -1243,6 +1270,21 @@ impl Observable for CollaborationObservable {
                     RawMetric::new("self_evolution_verdict_total", count as f64)
                         .with_label(crate::LABEL_CAUSE, cause),
                 );
+            }
+            let verdict_scores = self
+                .self_evolution_verdict_scores
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            for cause in SELF_EVOLUTION_VERDICT_CAUSES {
+                for band in SELF_EVOLUTION_SCORE_BANDS {
+                    let count = verdict_scores.get(&(cause, band)).copied().unwrap_or(0);
+                    metrics.push(
+                        RawMetric::new("self_evolution_verdict_score_total", count as f64)
+                            .with_label(crate::LABEL_CAUSE, cause)
+                            .with_label("band", band),
+                    );
+                }
             }
             // Every cell of the yield, published at zero once one run has
             // finished. The cells partition the runs, so after the first one
@@ -2487,6 +2529,38 @@ mod tests {
             ),
             0.0,
             "counting one verdict twice must not move another"
+        );
+    }
+
+    #[tokio::test]
+    async fn self_evolution_verdict_scores_are_counted_by_cause_and_band() {
+        let obs = CollaborationObservable::new();
+        obs.record_self_evolution_verdict_score(SELF_EVOLUTION_VERDICT_AIMED_ELSEWHERE, Some(20));
+        obs.record_self_evolution_verdict_score(SELF_EVOLUTION_VERDICT_AIMED_ELSEWHERE, Some(46));
+        obs.record_self_evolution_verdict_score(SELF_EVOLUTION_VERDICT_WELL_FORMED, Some(85));
+        let metrics = obs.collect_metrics("D8").await.unwrap();
+        let score_cell = |cause: &str, band: &str| {
+            metrics
+                .iter()
+                .find(|m| {
+                    m.name == "self_evolution_verdict_score_total"
+                        && m.labels.get("cause").map(String::as_str) == Some(cause)
+                        && m.labels.get("band").map(String::as_str) == Some(band)
+                })
+                .map(|m| m.value)
+                .unwrap_or_else(|| panic!("missing score cell cause={cause} band={band}"))
+        };
+        assert_eq!(
+            score_cell(SELF_EVOLUTION_VERDICT_AIMED_ELSEWHERE, "20-59"),
+            2.0
+        );
+        assert_eq!(
+            score_cell(SELF_EVOLUTION_VERDICT_AIMED_ELSEWHERE, "85-100"),
+            0.0
+        );
+        assert_eq!(
+            score_cell(SELF_EVOLUTION_VERDICT_WELL_FORMED, "85-100"),
+            1.0
         );
     }
 

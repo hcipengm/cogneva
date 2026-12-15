@@ -410,6 +410,8 @@ impl EvaluatorActor {
             // this path: the planner's calls are a line in the ledger either
             // way, and without this one there is nothing to weigh them against.
             crate::observable::global_observable().record_self_evolution_verdict(cause);
+            crate::observable::global_observable()
+                .record_self_evolution_verdict_score(cause, output.score);
             let output_str = serde_json::to_string_pretty(&output).unwrap_or_default();
             // Self-review for self-evolution is skipped for the same reason: the
             // deterministic change validation already answers the measurable
