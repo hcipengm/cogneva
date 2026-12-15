@@ -49,15 +49,29 @@ fn build_agent() -> Result<Arc<dyn cog_core::Agent>, Box<dyn std::error::Error>>
             cog_guardrail::InMemoryAuditRecorder::new(),
         )));
     // HTTP 客户端按「尽力而为」建：建不出来只少 `http_request` 一个工具，生成照跑。
-    let http_client: Option<Arc<dyn cog_core::HttpClient>> = match cog_net::HttpClientConfig::load()
-        .and_then(|config| cog_net::ReqwestHttpClient::from_config(&config))
-    {
-        Ok(client) => Some(Arc::new(client)),
+    let http_config = cog_net::HttpClientConfig::load();
+    let http_client: Option<Arc<dyn cog_core::HttpClient>> = match &http_config {
+        Ok(config) => match cog_net::ReqwestHttpClient::from_config(config) {
+            Ok(client) => Some(Arc::new(client)),
+            Err(e) => {
+                tracing::warn!(error = %e, "batch-edit: no HTTP client; http_request is not offered");
+                None
+            }
+        },
         Err(e) => {
             tracing::warn!(error = %e, "batch-edit: no HTTP client; http_request is not offered");
             None
         }
     };
+    // 生成那一路是一次 LLM 流，不能用带短交换整体期限的普通客户端（见
+    // `StreamingHttpClient`）：同一份 `http_client` 配置，只去掉整体期限。
+    let llm_http_client = http_config
+        .as_ref()
+        .ok()
+        .and_then(|config| cog_net::build_streaming_client(config).ok())
+        .map(|client| {
+            cog_core::StreamingHttpClient(Arc::new(cog_net::ReqwestHttpClient::new(client)))
+        });
     cog_agent::tools::builtins::register_builtins(
         &registry,
         cog_agent::tools::builtins::BuiltinInputs {
@@ -81,7 +95,7 @@ fn build_agent() -> Result<Arc<dyn cog_core::Agent>, Box<dyn std::error::Error>>
         .map(|t| t.stream_capacity)
         .unwrap_or_default();
     let max_tokens = system.anthropic_default_max_tokens;
-    let llm = cog_llm::plugin::build_llm_provider(capacity, max_tokens, &routing, http_client)?;
+    let llm = cog_llm::plugin::build_llm_provider(capacity, max_tokens, &routing, llm_http_client)?;
     // 与主应用同一条观测路径：每一笔调用在把流交回下游之前写一行（任务、主体、模型、
     // 用量）。存储由插件在 init 时挂上；这个进程里没挂时只剩进程内计数——那是这一
     // 模式的事实，不在这里另写一份账。

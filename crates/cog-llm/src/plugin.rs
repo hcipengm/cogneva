@@ -41,11 +41,18 @@ impl cog_core::SystemPlugin for LlmPlugin {
         // Drop config borrow before publishing
         let _ = config;
 
+        // 一次 LLM 回合是一条流：推理模型可能要想很久才发第一个字。短交换用的普通
+        // 客户端带着整体期限，超过就会在等待首包时断掉、读数变成上游 transport 拒绝；
+        // 所以这里取不带整体期限的那一份（由 `net` 发布），见 `StreamingHttpClient`。
+        let http_client = ctx
+            .require::<cog_core::StreamingHttpClient>()?
+            .as_ref()
+            .clone();
         let provider = build_llm_provider(
             stream_capacity,
             anthropic_default_max_tokens,
             &llm_routing,
-            ctx.consume_service::<dyn cog_core::HttpClient>(),
+            Some(http_client),
         )?;
         // 每一发调用也写成事件流上的一行（正本）；进程内计数仍是旁路的读数。
         // 取不到那一条流不挡这一路：只留计数，装配时告警说清。
@@ -268,7 +275,7 @@ pub fn build_single_provider(
     backend: &crate::LLMBackendConfig,
     stream_capacity: usize,
     anthropic_default_max_tokens: u32,
-    http_client: Option<Arc<dyn cog_core::HttpClient>>,
+    http_client: Option<cog_core::StreamingHttpClient>,
 ) -> Arc<dyn cog_core::LlmClient> {
     let mut model = match backend.api_style.as_str() {
         crate::anthropic::API_STYLE => default_model_for(crate::Provider::Anthropic),
@@ -295,7 +302,7 @@ pub fn build_single_provider(
                 .with_stream_capacity(stream_capacity)
                 .with_default_max_tokens(anthropic_default_max_tokens);
             if let Some(ref c) = http_client {
-                p = p.with_client(c.clone());
+                p = p.with_client(c.0.clone());
             }
             Arc::new(p)
         }
@@ -303,7 +310,7 @@ pub fn build_single_provider(
             let mut p = crate::google::GoogleProvider::new(model, &backend.api_key)
                 .with_stream_capacity(stream_capacity);
             if let Some(ref c) = http_client {
-                p = p.with_client(c.clone());
+                p = p.with_client(c.0.clone());
             }
             Arc::new(p)
         }
@@ -311,7 +318,7 @@ pub fn build_single_provider(
             let mut p =
                 crate::ollama::OllamaProvider::new(model).with_stream_capacity(stream_capacity);
             if let Some(ref c) = http_client {
-                p = p.with_client(c.clone());
+                p = p.with_client(c.0.clone());
             }
             Arc::new(p)
         }
@@ -319,7 +326,7 @@ pub fn build_single_provider(
             let mut p = crate::responses::OpenAIResponsesProvider::new(model, &backend.api_key)
                 .with_stream_capacity(stream_capacity);
             if let Some(ref c) = http_client {
-                p = p.with_client(c.clone());
+                p = p.with_client(c.0.clone());
             }
             Arc::new(p)
         }
@@ -327,7 +334,7 @@ pub fn build_single_provider(
             let mut p = crate::openai::OpenAIProvider::new(model, &backend.api_key)
                 .with_stream_capacity(stream_capacity);
             if let Some(ref c) = http_client {
-                p = p.with_client(c.clone());
+                p = p.with_client(c.0.clone());
             }
             Arc::new(p)
         }
@@ -339,7 +346,7 @@ pub fn build_llm_provider(
     stream_capacity: usize,
     anthropic_default_max_tokens: u32,
     llm_routing: &crate::LLMRoutingConfig,
-    http_client: Option<Arc<dyn cog_core::HttpClient>>,
+    http_client: Option<cog_core::StreamingHttpClient>,
 ) -> cog_core::SFResult<Arc<dyn cog_core::LlmClient>> {
     let backends: Vec<Arc<dyn cog_core::LlmClient>> = llm_routing
         .backends
@@ -450,7 +457,12 @@ mod tests {
             let recorder = Arc::new(AddressRecorder {
                 seen: Mutex::new(Vec::new()),
             });
-            let provider = build_single_provider(&backend(style), 8, 4096, Some(recorder.clone()));
+            let provider = build_single_provider(
+                &backend(style),
+                8,
+                4096,
+                Some(cog_core::StreamingHttpClient(recorder.clone())),
+            );
             let mut stream = provider
                 .chat_stream(&[Message::user("hi")], &ChatOptions::default())
                 .await
@@ -462,6 +474,26 @@ mod tests {
                 "style {style}"
             );
         }
+    }
+
+    /// The LLM turn is a stream: its first chunk can take longer than the
+    /// short-exchange deadline. The plugin must take the published streaming
+    /// client, not the ordinary `HttpClient` whose overall timeout would abort
+    /// the wait and surface as an upstream transport refusal.
+    #[test]
+    fn the_provider_holds_the_streaming_client_not_the_short_exchange_one() {
+        let production = include_str!("plugin.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("production code precedes the test module");
+        assert!(
+            production.contains("require::<cog_core::StreamingHttpClient>()"),
+            "LlmPlugin::init must require the published StreamingHttpClient"
+        );
+        assert!(
+            !production.contains("dyn cog_core::HttpClient"),
+            "LlmPlugin::init must not take the ordinary HttpClient (it carries the short-exchange deadline)"
+        );
     }
 
     /// 四张内置模型卡上的数只有一处声明：`default_model_for` 读卡，卡上才写数。

@@ -60,6 +60,12 @@ const INIT_CONSUMES: &[(&str, &str)] = &[
     // client is built in the same `init` and takes the plain HttpClient service,
     // so all three reads have to be ordered behind `net`.
     ("protocol", "net"),
+    // StreamingHttpClient — the LLM provider is built at init and must hold the
+    // client without the short-exchange deadline: an LLM turn is a stream whose
+    // first chunk can take longer than `http_client.timeout_secs`, and the
+    // ordinary client cuts it off as an upstream transport refusal.
+    // StreamingHttpClient
+    ("llm", "net"),
 ];
 
 /// Every plugin `name` transitively depends on.

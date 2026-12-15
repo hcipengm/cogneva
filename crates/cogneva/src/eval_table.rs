@@ -2061,6 +2061,21 @@ fn http_client() -> Result<Arc<dyn HttpClient>, String> {
     }
 }
 
+/// 骨干那一路的客户端：同一份 `http_client` 配置，去掉整体期限（一次 LLM 回合
+/// 是流，首包可能比短交换的期限来得久；见 `StreamingHttpClient`）。
+fn llm_http_client() -> Result<Arc<dyn HttpClient>, String> {
+    let config = cog_net::HttpClientConfig::load().unwrap_or_else(|e| {
+        tracing::warn!("http client config is unreadable ({e}); the configured defaults are used");
+        Default::default()
+    });
+    match cog_net::build_streaming_client(&config) {
+        Ok(client) => Ok(Arc::new(cog_net::ReqwestHttpClient::new(client))),
+        Err(e) => Err(format!(
+            "cannot build a streaming http client from http_client ({e})"
+        )),
+    }
+}
+
 /// 把一份端点配置变成平台端口，并把它的身份一并交出。端点从环境读还是从别处读与这里无关，
 /// 所以这段能被单测钉住，而不用去动进程的环境变量。
 ///
@@ -2254,13 +2269,22 @@ async fn wiring_from_config(args: &EvalTableArgs) -> Wiring {
         .core
         .system
         .anthropic_default_max_tokens;
-    let http = match http {
-        Some(http) => http,
+    if http.is_none() {
         // 传输这一条已经记在 `no_transport` 里，`missing` 那一行照着它写。这里不再往下走：
         // 下面每一步都是为了建一个能发请求的骨干，而它已经建不出来了。
-        None => return wiring,
+        return wiring;
+    }
+    let llm_http = match llm_http_client() {
+        Ok(client) => cog_core::StreamingHttpClient(client),
+        Err(why) => {
+            tracing::warn!(
+                "no streaming http client could be built ({why}); the backbone is absent"
+            );
+            wiring.no_transport = Some(why);
+            return wiring;
+        }
     };
-    match cog_llm::plugin::build_llm_provider(capacity, max_tokens, &routing, Some(http)) {
+    match cog_llm::plugin::build_llm_provider(capacity, max_tokens, &routing, Some(llm_http)) {
         Ok(llm) => {
             // 骨干与裁判今天是同一个上游：判分那一路的模型选择属配置面（llm_routing
             // 单入口），不在这里再开一个。

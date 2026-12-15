@@ -472,7 +472,9 @@ pub async fn run_app() -> Result<(), Box<dyn std::error::Error>> {
             .clone();
         let gateway_state = ctx.require::<cog_gateway::GatewayState>()?;
         let llm_hot_swap = ctx.consume::<cog_llm::HotSwappableLlmClient>();
-        let llm_http_client = ctx.consume_service::<dyn cog_core::HttpClient>();
+        let llm_http_client = ctx
+            .consume::<cog_core::StreamingHttpClient>()
+            .map(|s| s.as_ref().clone());
 
         // llm_routing / tuning 已下沉 cog-llm（core Config 不再聚合）：
         // 初始与每轮热重载都经 cog-llm 自载器读 cogneva.json。
