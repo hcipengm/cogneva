@@ -610,6 +610,26 @@ jobs:
       - name: Check the delivery screen lists every workload kind it can see
         run: bash deploy/scripts/check-web-workload-inventory.sh
 
+      # 从这一关起，判词要读渲染产物（渲染器是唯一正本，仓库里不再提交 chart
+      # 模板或 rendered 树）：现场生成它需要这枚渲染器二进制与 PyYAML。放在第一次
+      # 用到的位置，不要求前面纯文本的门也等一次编译。
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install protoc
+        run: |
+          command -v protoc >/dev/null 2>&1 || {
+            sudo apt-get install -y protobuf-compiler \
+              || { sudo apt-get update -qq || true; sudo apt-get install -y protobuf-compiler; }
+          }
+          protoc --version
+      - name: Install pyyaml
+        run: |
+          python3 -c 'import yaml' 2>/dev/null \
+            || sudo apt-get install -y python3-yaml \
+            || { sudo apt-get update -qq || true; sudo apt-get install -y python3-yaml; }
+      - name: Build the renderer binary
+        run: cargo build --bin cogneva
+
       # 上一关判的是「代码读五种、屏上分得出」；这一关判的是**读得读不到**。实测：
       # 接口改成读五种之后，镜像发了、屏也换了，端点自己答的是「读不到 StatefulSet：
       # 403」——ClusterRole 只授了 deployments，而屏上照样是一张看起来完整的表。门把
