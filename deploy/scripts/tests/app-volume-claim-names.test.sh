@@ -7,7 +7,8 @@
 #   1. k3s-single：git-remote 是宿主目录 hostPath（/var/lib/cogneva-data/git-remote），
 #      主应用与进化与备份三处一致；主应用数据卷是 cogneva-data-pvc；
 #   2. k3s-multi：主应用挂 app-data-new 与 app-git-remote-new，进化挂
-#      cogneva-git-remote-pvc（不与主应用共用）；这些 PVC 对象都在，卷类为 local-path；
+#      cogneva-evolution-v2-sandbox / cogneva-evolution-v2-data / cogneva-git-remote-v2；
+#      这些 PVC 对象都在，卷类为 local-path；
 #   3. 任何 profile 里同名 PVC 只渲染一份。
 set -euo pipefail
 
@@ -83,9 +84,13 @@ if claim(m_app, "app-data") != "app-data-new":
     sys.exit(f"FAIL: multi app mounts {claim(m_app, 'app-data')!r}, want app-data-new")
 if claim(m_app, "git-remote") != "app-git-remote-new":
     sys.exit(f"FAIL: multi app mounts {claim(m_app, 'git-remote')!r}, want app-git-remote-new")
-if claim(m_evo, "git-remote") != "cogneva-git-remote-pvc":
-    sys.exit(f"FAIL: multi evolution mounts {claim(m_evo, 'git-remote')!r}, want cogneva-git-remote-pvc")
-for name in ("app-data-new", "app-git-remote-new", "cogneva-git-remote-pvc"):
+if claim(m_evo, "git-remote") != "cogneva-git-remote-v2":
+    sys.exit(f"FAIL: multi evolution mounts {claim(m_evo, 'git-remote')!r}, want cogneva-git-remote-v2")
+if claim(m_evo, "sandbox-data") != "cogneva-evolution-v2-sandbox":
+    sys.exit(f"FAIL: multi evolution mounts {claim(m_evo, 'sandbox-data')!r}, want cogneva-evolution-v2-sandbox")
+if claim(m_evo, "app-data") != "cogneva-evolution-v2-data":
+    sys.exit(f"FAIL: multi evolution mounts {claim(m_evo, 'app-data')!r}, want cogneva-evolution-v2-data")
+for name in ("app-data-new", "app-git-remote-new", "cogneva-evolution-v2-sandbox", "cogneva-evolution-v2-data", "cogneva-git-remote-v2"):
     if name not in m_pvcs:
         sys.exit(f"FAIL: {name} is mounted but not rendered as a PVC")
 if (m_pvcs["app-git-remote-new"].get("spec") or {}).get("storageClassName") != "local-path":

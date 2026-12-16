@@ -240,14 +240,20 @@ EVOLUTION_ENV=""
 EVOLUTION_MOUNTS=""
 EVOLUTION_VOLUMES=""
 EVOLUTION_AFFINITY=""
-if kubectl -n "$NS" get pvc cogneva-evolution-data-pvc >/dev/null 2>&1; then
+# The evolution data claim is read off the live deployment's app-data volume,
+# falling back to the pre-migration name; the multi-site claim was rebuilt as
+# cogneva-evolution-v2-data and a hardcoded old name restores no data root.
+EVOLUTION_DATA_CLAIM="$(kubectl -n "$NS" get deployment cogneva-evolution \
+    -o jsonpath='{.spec.template.spec.volumes[?(@.name=="app-data")].persistentVolumeClaim.claimName}' 2>/dev/null || true)"
+[ -n "$EVOLUTION_DATA_CLAIM" ] || EVOLUTION_DATA_CLAIM=cogneva-evolution-data-pvc
+if kubectl -n "$NS" get pvc "$EVOLUTION_DATA_CLAIM" >/dev/null 2>&1; then
     EVOLUTION_ENV='            - name: COGNEVA_RESTORE_EXTRA_DATA_ROOTS
               value: "evolution=/var/lib/cogneva-evolution-data"'
     EVOLUTION_MOUNTS='            - name: evolution-data
               mountPath: /var/lib/cogneva-evolution-data'
-    EVOLUTION_VOLUMES='        - name: evolution-data
+    EVOLUTION_VOLUMES="        - name: evolution-data
           persistentVolumeClaim:
-            claimName: cogneva-evolution-data-pvc'
+            claimName: $EVOLUTION_DATA_CLAIM"
     # 进化卷是 RWO：只有与持有它的 Pod 落在同一节点才挂得上。进化 Pod 不在场时
     # 加这条会让 Job 永远调度不上（required 亲和找不到目标），所以只在场才钉。
     if kubectl -n "$NS" get pods \
@@ -273,9 +279,12 @@ GIT_VOLUMES=""
 GIT_VOLUME_JSON="$(kubectl -n "$NS" get deployment cogneva-evolution \
     -o jsonpath='{.spec.template.spec.volumes[?(@.name=="git-remote")]}' 2>/dev/null || true)"
 if printf '%s' "$GIT_VOLUME_JSON" | grep -q '"persistentVolumeClaim"'; then
-    GIT_VOLUMES='        - name: git-remote
+    GIT_CLAIM="$(printf '%s' "$GIT_VOLUME_JSON" | python3 -c \
+        'import json,sys; print(json.load(sys.stdin)["persistentVolumeClaim"]["claimName"])' 2>/dev/null || true)"
+    [ -n "$GIT_CLAIM" ] || GIT_CLAIM=cogneva-git-remote-pvc
+    GIT_VOLUMES="        - name: git-remote
           persistentVolumeClaim:
-            claimName: cogneva-git-remote-pvc'
+            claimName: $GIT_CLAIM"
 elif printf '%s' "$GIT_VOLUME_JSON" | grep -q '"hostPath"'; then
     GIT_HOST_PATH="$(printf '%s' "$GIT_VOLUME_JSON" | python3 -c \
         'import json,sys; print(json.load(sys.stdin)["hostPath"]["path"])' 2>/dev/null || true)"

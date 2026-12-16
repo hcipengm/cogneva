@@ -11168,6 +11168,35 @@ impl MainlineDeployer {
             .map_err(|e| SFError::IO(format!("create a scratch directory: {e}")))?;
         let work_s = work.path().to_string_lossy().into_owned();
         let tar_s = work.path().join("rev.tar").to_string_lossy().into_owned();
+        // The renderer is platform code, so "that revision's renderer" means
+        // that revision's compiled binary, not whatever binary happens to be
+        // running this loop. The source has just been built at `rev` into the
+        // shared target directory; pass it explicitly to render-deploy.sh.
+        // Without this, the deployer renders a new revision's assets with the
+        // old binary's renderer and a renderer change can never land.
+        let renderer = self
+            .target_dir()
+            .join(CARGO_RELEASE_SUBDIR)
+            .join(cog_core::paths::APP_BINARY_NAME);
+        let renderer_s = renderer.to_string_lossy().into_owned();
+        let version = self
+            .run_cmd(&renderer_s, &["--version"], None)
+            .await
+            .map_err(|e| {
+                SFError::Config(format!(
+                    "the renderer binary at {renderer_s} could not report its revision while \
+                     rendering {}: {e}",
+                    rev12(rev)
+                ))
+            })?;
+        if !version.contains(rev12(rev)) {
+            return Err(SFError::Config(format!(
+                "the renderer binary at {renderer_s} reports {version:?}, which is not revision \
+                 {}; refusing to render that revision's release set with another revision's \
+                 renderer",
+                rev12(rev)
+            )));
+        }
         self.run_cmd(
             "git",
             &[
@@ -11195,9 +11224,17 @@ impl MainlineDeployer {
         let rendered_s = rendered.to_string_lossy().into_owned();
         let image = main_image(&self.pull_endpoint(), rev);
         let image_env = format!("COGNEVA_IMAGE={image}");
+        let bin_env = format!("COGNEVA_BIN={renderer_s}");
         self.run_cmd(
             "env",
-            &[&image_env, "bash", &script_s, "--out", &rendered_s],
+            &[
+                &image_env,
+                &bin_env,
+                "bash",
+                &script_s,
+                "--out",
+                &rendered_s,
+            ],
             None,
         )
         .await?;

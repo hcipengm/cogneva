@@ -54,10 +54,6 @@
       ],
       "volumeMounts": [
        {
-        "name": "source",
-        "mountPath": "/opt/cogneva/sandbox/src"
-       },
-       {
         "name": "sandbox-data",
         "mountPath": "/opt/cogneva/sandbox"
        },
@@ -145,11 +141,11 @@
        },
        {
         "name": "COGNEVA_DATA_VOLUME_CLAIM",
-        "value": "cogneva-evolution-data-pvc"
+        "value": "cogneva-evolution-v2-data"
        },
        {
         "name": "COGNEVA_DATA_VOLUME_MOUNTS",
-        "value": "cogneva-evolution-data-pvc=/var/lib/cogneva-data\ncogneva-evolution-pvc=/opt/cogneva/sandbox\ncogneva-evolution-source-pvc=/opt/cogneva/sandbox/src\n"
+        "value": "cogneva-evolution-v2-data=/var/lib/cogneva-data\ncogneva-evolution-v2-sandbox=/opt/cogneva/sandbox\n"
        },
        {
         "name": "COGNEVA_CLAIM_STORE_METRICS_URL",
@@ -362,10 +358,6 @@
         "mountPath": "/opt/cogneva/sandbox"
        },
        {
-        "name": "source",
-        "mountPath": "/opt/cogneva/sandbox/src"
-       },
-       {
         "name": "app-data",
         "mountPath": "/var/lib/cogneva-data"
        },
@@ -400,19 +392,13 @@
      {
       "name": "sandbox-data",
       "persistentVolumeClaim": {
-       "claimName": "cogneva-evolution-pvc"
-      }
-     },
-     {
-      "name": "source",
-      "persistentVolumeClaim": {
-       "claimName": "cogneva-evolution-source-pvc"
+       "claimName": "cogneva-evolution-v2-sandbox"
       }
      },
      {
       "name": "app-data",
       "persistentVolumeClaim": {
-       "claimName": "cogneva-evolution-data-pvc"
+       "claimName": "cogneva-evolution-v2-data"
       }
      },
      {
@@ -425,7 +411,7 @@
      {
       "name": "git-remote",
       "persistentVolumeClaim": {
-       "claimName": "cogneva-git-remote-pvc"
+       "claimName": "cogneva-git-remote-v2"
       }
      },
      {
