@@ -372,6 +372,76 @@ impl EvaluatorActor {
             .await
     }
 
+    /// Independent second pass over the same terminal/now/gap and design-doc
+    /// references. The completion gate accepts the task only when both passes
+    /// cite the exact task references.
+    async fn completion_verifier_with_design_docs(
+        &self,
+        goal: &str,
+        items: &[cog_core::contract::ledger_item::LedgerItem],
+        definition: Option<&str>,
+        design_docs: &[cog_core::DesignDocRef],
+    ) -> Option<CompletionAnswer> {
+        use crate::squad::pge::types::CriterionVerdict;
+        if items.is_empty() {
+            return None;
+        }
+        let payload = serde_json::json!({
+            "goal": goal,
+            "definition": definition,
+            "design_docs": design_docs,
+            "items": items
+                .iter()
+                .map(|i| serde_json::json!({
+                    "id": &i.id,
+                    "terminal": &i.terminal,
+                    "now": &i.now,
+                    "gap": &i.gap,
+                }))
+                .collect::<Vec<_>>(),
+            "instructions": "You are the independent verifier. Re-check the working tree NOW against each terminal description and re-read every cited design document independently. Record every reference you actually read as {\"doc_path\", \"source_rev\", \"sha256\"} in design_docs_read on each verdict. Answer one JSON object: {\"verdicts\": [{\"id\": \"...\", \"ok\": true|false, \"reason\": \"...\", \"design_docs_read\": [...]}]}. A reference you did not verify or a terminal you could not locate is not ok.",
+        });
+        let task = Task::new(
+            "completion-verifier",
+            TaskType::Custom("completion_verifier".into()),
+            payload,
+        );
+        let answer = match self
+            .agent
+            .prompt_for_task(&task.id, task.input.clone())
+            .await
+        {
+            Ok(value) => value,
+            Err(_) => return None,
+        };
+        if crate::squad::pge::types::answer_names_its_own_cause(&answer).is_some() {
+            return None;
+        }
+        let given: Vec<CriterionVerdict> = answer
+            .get("verdicts")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| serde_json::from_value::<CriterionVerdict>(v.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(CompletionAnswer::Judged(
+            items
+                .iter()
+                .map(|i| match given.iter().find(|v| v.id == i.id) {
+                    Some(v) => Self::enforce_design_docs_evidence(v.clone(), design_docs),
+                    None => CriterionVerdict {
+                        id: i.id.clone(),
+                        ok: false,
+                        reason: "the independent verifier answered nothing for this item".into(),
+                        design_docs_read: Vec::new(),
+                    },
+                })
+                .collect(),
+        ))
+    }
+
     /// 完成判的 [`EvaluationResult`] 形态，带上任务引用的设计文档；判词
     /// 的 `design_docs_read` 随 `details` 返回，证据自身可见。
     pub async fn completion_evaluation_with_design_docs(
@@ -417,13 +487,44 @@ impl EvaluatorActor {
             }
             None => Vec::new(),
         };
+        let mut verifier_verdicts: Vec<crate::squad::pge::types::CriterionVerdict> = Vec::new();
+        let mut verifier_unanswered = false;
+        if !design_docs.is_empty() {
+            match self
+                .completion_verifier_with_design_docs(goal, items, definition, design_docs)
+                .await
+            {
+                Some(CompletionAnswer::Judged(verdicts)) => verifier_verdicts = verdicts,
+                _ => verifier_unanswered = true,
+            }
+        }
         let total = items.len().max(1);
-        let gaps: Vec<String> = verdicts
+        let mut gaps: Vec<String> = verdicts
             .iter()
             .filter(|v| !v.ok)
             .map(|v| format!("{}: {}", v.id, v.reason))
             .collect();
+        if !design_docs.is_empty() {
+            if verifier_unanswered {
+                gaps.push("independent verifier did not answer".into());
+            } else {
+                gaps.extend(
+                    verifier_verdicts
+                        .iter()
+                        .filter(|v| !v.ok)
+                        .map(|v| format!("verifier {}: {}", v.id, v.reason)),
+                );
+            }
+        }
         let ok = verdicts.iter().filter(|v| v.ok).count();
+        let details = if design_docs.is_empty() {
+            serde_json::json!(verdicts)
+        } else {
+            serde_json::json!({
+                "verdicts": verdicts,
+                "verifier_verdicts": verifier_verdicts,
+            })
+        };
         EvaluationResult {
             verdict: if !verdicts.is_empty() && gaps.is_empty() {
                 Verdict::Pass
@@ -433,7 +534,7 @@ impl EvaluatorActor {
             feedback: gaps.join("\n"),
             score: Some((ok * 100 / total) as u32),
             criteria: Vec::new(),
-            details: Some(serde_json::json!(verdicts)),
+            details: Some(details),
         }
     }
 
