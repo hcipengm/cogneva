@@ -3,10 +3,16 @@
 
 use super::{
     security_gateway::{set_config_checksum, set_images, set_resources},
-    Inputs, RenderError,
+    Inputs, RenderError, PLACEMENT_LABEL,
 };
-use cog_core::topology::EVOLUTION;
+use cog_core::topology::{EVOLUTION, SECRET_INTERNAL};
 use serde_json::{json, Value};
+
+const STANDBY_NAME: &str = "evolution-standby";
+const RECONCILE_NAME: &str = "evolution-standby-reconcile";
+// cap: fixed — Kubernetes CronJob cadence for watching the advisory-lock lease;
+// the observer is a short read+scale and the lease itself releases on TCP close.
+const RECONCILE_SCHEDULE: &str = "* * * * *";
 
 pub fn render(inputs: &Inputs) -> Result<Value, RenderError> {
     let text = super::profile_shapes::shape(EVOLUTION, inputs.profile)
@@ -18,6 +24,164 @@ pub fn render(inputs: &Inputs) -> Result<Value, RenderError> {
     set_resources(&mut doc, EVOLUTION, inputs)?;
     set_config_checksum(&mut doc, inputs)?;
     Ok(doc)
+}
+
+/// Multi-site evolution standby plus its external reconciler.
+///
+/// The standby starts at zero replicas on a worker node with disposable local
+/// workspace volumes; it waits on the same Postgres advisory lock the primary
+/// holds (`hold`). The CronJob observes the lock from outside the lease holder:
+/// while the primary lock is held it keeps the standby at zero, and once the
+/// primary connection is gone it scales the standby to one; the standby then
+/// acquires the lease and marks itself active so later ticks leave it alone.
+pub fn standby_objects(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
+    if inputs.profile != super::Profile::Multi {
+        return Ok(Vec::new());
+    }
+    let mut doc = render(inputs)?;
+    doc["metadata"]["name"] = json!(STANDBY_NAME);
+    doc["metadata"]["labels"]["app.kubernetes.io/name"] = json!(STANDBY_NAME);
+    doc["spec"]["replicas"] = json!(0);
+    doc["spec"]["selector"]["matchLabels"]["app.kubernetes.io/name"] = json!(STANDBY_NAME);
+    doc["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/name"] = json!(STANDBY_NAME);
+    let pod = doc["spec"]["template"]["spec"]
+        .as_object_mut()
+        .ok_or_else(|| RenderError::Stateful("evolution standby pod missing".into()))?;
+    pod.remove("nodeSelector");
+    pod.insert(
+        "affinity".into(),
+        json!({
+            "nodeAffinity": {
+                "requiredDuringSchedulingIgnoredDuringExecution": {
+                    "nodeSelectorTerms": [{
+                        "matchExpressions": [{
+                            "key": PLACEMENT_LABEL,
+                            "operator": "In",
+                            "values": ["worker"],
+                        }],
+                    }],
+                },
+            },
+        }),
+    );
+    if let Some(containers) = pod.get_mut("containers").and_then(Value::as_array_mut) {
+        for container in containers {
+            if let Some(env) = container.get_mut("env").and_then(Value::as_array_mut) {
+                for entry in env {
+                    match entry.get("name").and_then(Value::as_str) {
+                        Some("COGNEVA_EVOLUTION_LEASE_MODE") => entry["value"] = json!("wait"),
+                        Some("COGNEVA_DEPLOYMENT_NAME") => entry["value"] = json!(STANDBY_NAME),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    if let Some(volumes) = pod.get_mut("volumes").and_then(Value::as_array_mut) {
+        for volume in volumes {
+            match volume.get("name").and_then(Value::as_str) {
+                Some("app-data") | Some("sandbox-data") => {
+                    *volume = json!({
+                        "name": volume["name"].clone(),
+                        "emptyDir": {},
+                    });
+                }
+                Some("git-remote") => {
+                    *volume = json!({
+                        "name": "git-remote",
+                        "hostPath": {
+                            "path": "/var/lib/cogneva-data/git-remote",
+                            "type": "DirectoryOrCreate",
+                        },
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let labels = super::labels(STANDBY_NAME, "reconcile");
+    let namespace = inputs.namespace.as_str();
+    let database_url = format!(
+        "postgres://cog_app:$(APP_PASSWORD)@postgres.{namespace}.svc.cluster.local:5432/cogneva"
+    );
+    let sa = json!({
+        "apiVersion": "v1",
+        "kind": "ServiceAccount",
+        "metadata": {"name": RECONCILE_NAME, "namespace": namespace, "labels": labels},
+    });
+    let role = json!({
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "Role",
+        "metadata": {"name": RECONCILE_NAME, "namespace": namespace, "labels": labels},
+        "rules": [{
+            "apiGroups": ["apps"],
+            "resources": ["deployments/scale"],
+            "resourceNames": [STANDBY_NAME],
+            "verbs": ["get", "patch", "update"],
+        }],
+    });
+    let binding = json!({
+        "apiVersion": "rbac.authorization.k8s.io/v1",
+        "kind": "RoleBinding",
+        "metadata": {"name": RECONCILE_NAME, "namespace": namespace, "labels": labels},
+        "subjects": [{
+            "kind": "ServiceAccount",
+            "name": RECONCILE_NAME,
+            "namespace": namespace,
+        }],
+        "roleRef": {
+            "apiGroup": "rbac.authorization.k8s.io",
+            "kind": "Role",
+            "name": RECONCILE_NAME,
+        },
+    });
+    let cronjob = json!({
+        "apiVersion": "batch/v1",
+        "kind": "CronJob",
+        "metadata": {"name": RECONCILE_NAME, "namespace": namespace, "labels": labels},
+        "spec": {
+            "schedule": RECONCILE_SCHEDULE,
+            "timeZone": super::defaults::CLUSTER_TIMEZONE,
+            "concurrencyPolicy": "Forbid",
+            "successfulJobsHistoryLimit": 1,
+            "failedJobsHistoryLimit": 1,
+            "jobTemplate": {
+                "spec": {
+                    "backoffLimit": 1,
+                    "template": {
+                        "metadata": {"labels": labels},
+                        "spec": {
+                            "restartPolicy": "Never",
+                            "serviceAccountName": RECONCILE_NAME,
+                            "securityContext": {
+                                "runAsNonRoot": true,
+                                "runAsUser": 1001,
+                                "runAsGroup": 1001,
+                            },
+                            "containers": [{
+                                "name": "reconcile",
+                                "image": inputs.image,
+                                "imagePullPolicy": "IfNotPresent",
+                                "args": ["evolution-standby-reconcile"],
+                                "env": [
+                                    {
+                                        "name": "APP_PASSWORD",
+                                        "valueFrom": {"secretKeyRef": {
+                                            "name": SECRET_INTERNAL,
+                                            "key": "app-password",
+                                        }},
+                                    },
+                                    {"name": cog_core::env::DATABASE_URL, "value": database_url},
+                                ],
+                            }],
+                        },
+                    },
+                },
+            },
+        },
+    });
+    Ok(vec![doc, sa, role, binding, cronjob])
 }
 
 #[cfg(test)]
@@ -133,5 +297,48 @@ mod tests {
             "registry.example.invalid/cogneva:main-abc123"
         );
         assert_eq!(doc["metadata"]["namespace"], "other-ns");
+    }
+    #[test]
+    fn multi_profile_renders_a_zero_replica_worker_standby_and_reconciler() {
+        let inputs = Inputs {
+            namespace: "cogneva".into(),
+            profile: Profile::Multi,
+            ready_servers: 3,
+            image: "registry.example.invalid/cogneva:main-abc123".into(),
+            secrets_create: false,
+            gateway_max_replicas: 2,
+            security_gateway_max_replicas: 2,
+            limit_range: fixture_limit_range(),
+            workload_resources: fixture_workload_resources(),
+            topology: Default::default(),
+            config: crate::render::fixture_config(),
+            raw: false,
+        };
+        let objects = standby_objects(&inputs).unwrap();
+        assert_eq!(objects.len(), 5);
+        let standby = &objects[0];
+        assert_eq!(standby["metadata"]["name"], "evolution-standby");
+        assert_eq!(standby["spec"]["replicas"], 0);
+        let pod = &standby["spec"]["template"]["spec"];
+        assert_eq!(
+            pod["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+                ["nodeSelectorTerms"][0]["matchExpressions"][0]["values"][0],
+            "worker"
+        );
+        let env = pod["containers"][0]["env"].as_array().unwrap();
+        assert!(env
+            .iter()
+            .any(|e| e["name"] == "COGNEVA_EVOLUTION_LEASE_MODE" && e["value"] == "wait"));
+        let cron = &objects[4];
+        assert_eq!(cron["kind"], "CronJob");
+        assert_eq!(
+            cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["args"][0],
+            "evolution-standby-reconcile"
+        );
+        let single = Inputs {
+            profile: Profile::Single,
+            ..inputs
+        };
+        assert!(standby_objects(&single).unwrap().is_empty());
     }
 }

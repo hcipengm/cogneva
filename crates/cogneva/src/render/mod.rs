@@ -716,6 +716,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.push(security_gateway::render(inputs)?);
     out.extend(app::render(inputs)?);
     out.push(evolution::render(inputs)?);
+    out.extend(evolution::standby_objects(inputs)?);
     out.extend(batch::render(inputs));
     out.extend(registry_backup::render(inputs)?);
     out.extend(services::render(inputs));
