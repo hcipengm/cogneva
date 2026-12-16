@@ -1388,6 +1388,17 @@ spec:
           name: data
         - mountPath: /etc/patroni
           name: config
+      initContainers:
+      - command:
+        - sh
+        - -c
+        - if [ -d /home/postgres/pgdata ]; then chmod 0700 /home/postgres/pgdata; fi
+        image: localhost:30500/patroni:16
+        imagePullPolicy: IfNotPresent
+        name: fix-data-permissions
+        volumeMounts:
+        - mountPath: /home/postgres
+          name: data
       nodeSelector:
         cogneva.site: server
       securityContext:
@@ -5089,8 +5100,8 @@ metadata:
 spec:
   hard:
     limits.cpu: '82'
-    limits.memory: 158Gi
+    limits.memory: 160Gi
     pods: '51'
     requests.cpu: '25'
-    requests.memory: 40Gi
+    requests.memory: 44Gi
     requests.storage: 2308Gi
