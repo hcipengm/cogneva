@@ -94,6 +94,8 @@ pub enum Command {
     WalArchiveServer,
     PgBasebackupShip,
     RestorePgPhysical,
+    BackupWorkerCopy,
+    ObjectReplicator,
     McpServe,
     WriteRole,
     Governance,
@@ -105,7 +107,7 @@ pub enum Command {
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 57] = [
+const SUBCOMMANDS: [(&str, Command); 59] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -138,6 +140,8 @@ const SUBCOMMANDS: [(&str, Command); 57] = [
     ("wal-archive-server", Command::WalArchiveServer),
     ("pg-basebackup-ship", Command::PgBasebackupShip),
     ("restore-pg-physical", Command::RestorePgPhysical),
+    ("backup-worker-copy", Command::BackupWorkerCopy),
+    ("object-replicator", Command::ObjectReplicator),
     ("mcp-serve", Command::McpServe),
     ("write-role", Command::WriteRole),
     ("governance", Command::Governance),
@@ -272,6 +276,10 @@ COMMANDS:
     restore-pg-physical <package> <target-pgdata> [--target-time <rfc3339>] [--overwrite]
                            Extract the physical base backup and archived WAL into a target
                            data directory and prepare recovery.signal for PostgreSQL replay
+    backup-worker-copy     Copy the latest uploaded backup package onto the worker site's
+                           local disk, verifying its digest
+    object-replicator      Copy object-store keys after the persisted cursor onto the
+                           worker site's local disk without re-fetching old objects
     mcp-serve              Serve this machine's tool set to an MCP client on stdin/stdout
     write-role [OPTIONS]   Ask the shared write-role lease from outside the process that
                            usually holds it; --holder names this writer, --role picks the

@@ -4526,6 +4526,8 @@ spec:
               value: pg-wal/cogneva-pg2
             - name: COGNEVA_PG_BASEBACKUP_PREFIX
               value: pg-basebackup/cogneva-pg2
+            - name: COGNEVA_BACKUP_OBJECT_PREFIX
+              value: backup-packages
             - name: S3_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
@@ -4710,6 +4712,194 @@ spec:
               name: cogneva-json
             name: cogneva-config
   schedule: 47 2 * * *
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 2
+  timeZone: Etc/UTC
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  labels:
+    app.kubernetes.io/component: backup-worker-copy
+    app.kubernetes.io/name: cogneva
+  name: cogneva-backup-worker-copy
+  namespace: cogneva
+spec:
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          annotations:
+            checksum/config: 5c57b726727b77975428083ead57f295f4d8ec940bc7ce42e43a120eff13209c
+          labels:
+            app.kubernetes.io/component: backup-worker-copy
+            app.kubernetes.io/name: cogneva
+            cogneva.io/logs: self
+        spec:
+          containers:
+          - args:
+            - backup-worker-copy
+            env:
+            - name: TZ
+              value: Asia/Shanghai
+            - name: COGNEVA_CONFIG_PATH
+              value: /etc/cogneva/cogneva.json
+            - name: COGNEVA_BACKUP_OBJECT_PREFIX
+              value: backup-packages
+            - name: COGNEVA_WORKER_OFFSITE_DIR
+              value: /worker-offsite
+            - name: S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: s3-access-key
+                  name: cogneva-secrets
+            - name: S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: s3-secret-key
+                  name: cogneva-secrets
+            image: registry.example.invalid/cogneva:render-golden
+            imagePullPolicy: IfNotPresent
+            name: backup-worker-copy
+            resources:
+              limits:
+                cpu: 500m
+                memory: 512Mi
+              requests:
+                cpu: 50m
+                memory: 64Mi
+            volumeMounts:
+            - mountPath: /worker-offsite
+              name: worker-offsite
+            - mountPath: /etc/cogneva
+              name: cogneva-config
+              readOnly: true
+          initContainers:
+          - command:
+            - sh
+            - -c
+            - chown -R 1001:1001 /worker-offsite
+            image: registry.example.invalid/cogneva:render-golden
+            imagePullPolicy: Always
+            name: tighten-credential-surface
+            securityContext:
+              runAsNonRoot: false
+              runAsUser: 0
+            volumeMounts:
+            - mountPath: /worker-offsite
+              name: worker-offsite
+          nodeSelector:
+            cogneva.site: worker
+          restartPolicy: Never
+          securityContext:
+            runAsGroup: 1001
+            runAsNonRoot: true
+            runAsUser: 1001
+          volumes:
+          - hostPath:
+              path: /var/lib/cogneva-worker-offsite
+              type: DirectoryOrCreate
+            name: worker-offsite
+          - configMap:
+              name: cogneva-json
+            name: cogneva-config
+  schedule: 47 4 * * *
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 2
+  timeZone: Etc/UTC
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  labels:
+    app.kubernetes.io/component: object-replicator
+    app.kubernetes.io/name: cogneva
+  name: cogneva-object-replicator
+  namespace: cogneva
+spec:
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          annotations:
+            checksum/config: 5c57b726727b77975428083ead57f295f4d8ec940bc7ce42e43a120eff13209c
+          labels:
+            app.kubernetes.io/component: object-replicator
+            app.kubernetes.io/name: cogneva
+            cogneva.io/logs: self
+        spec:
+          containers:
+          - args:
+            - object-replicator
+            env:
+            - name: TZ
+              value: Asia/Shanghai
+            - name: COGNEVA_CONFIG_PATH
+              value: /etc/cogneva/cogneva.json
+            - name: COGNEVA_OBJECT_REPLICATOR_DIR
+              value: /worker-objects
+            - name: S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: s3-access-key
+                  name: cogneva-secrets
+            - name: S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: s3-secret-key
+                  name: cogneva-secrets
+            image: registry.example.invalid/cogneva:render-golden
+            imagePullPolicy: IfNotPresent
+            name: object-replicator
+            resources:
+              limits:
+                cpu: 500m
+                memory: 512Mi
+              requests:
+                cpu: 50m
+                memory: 128Mi
+            volumeMounts:
+            - mountPath: /worker-objects
+              name: worker-objects
+            - mountPath: /etc/cogneva
+              name: cogneva-config
+              readOnly: true
+          initContainers:
+          - command:
+            - sh
+            - -c
+            - chown -R 1001:1001 /worker-objects
+            image: registry.example.invalid/cogneva:render-golden
+            imagePullPolicy: Always
+            name: tighten-credential-surface
+            securityContext:
+              runAsNonRoot: false
+              runAsUser: 0
+            volumeMounts:
+            - mountPath: /worker-objects
+              name: worker-objects
+          nodeSelector:
+            cogneva.site: worker
+          restartPolicy: Never
+          securityContext:
+            runAsGroup: 1001
+            runAsNonRoot: true
+            runAsUser: 1001
+          volumes:
+          - hostPath:
+              path: /var/lib/cogneva-worker-objects
+              type: DirectoryOrCreate
+            name: worker-objects
+          - configMap:
+              name: cogneva-json
+            name: cogneva-config
+  schedule: '*/15 * * * *'
   startingDeadlineSeconds: 1800
   successfulJobsHistoryLimit: 2
   timeZone: Etc/UTC
@@ -6023,9 +6213,9 @@ metadata:
   namespace: cogneva
 spec:
   hard:
-    limits.cpu: '87'
-    limits.memory: 167Gi
-    pods: '59'
-    requests.cpu: '26'
-    requests.memory: 47Gi
+    limits.cpu: '90'
+    limits.memory: 172Gi
+    pods: '61'
+    requests.cpu: '29'
+    requests.memory: 52Gi
     requests.storage: 2308Gi

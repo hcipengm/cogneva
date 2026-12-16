@@ -161,6 +161,8 @@ spec:
                   value: "pg-wal/cogneva-pg2"
                 - name: COGNEVA_PG_BASEBACKUP_PREFIX
                   value: "pg-basebackup/cogneva-pg2"
+                - name: COGNEVA_BACKUP_OBJECT_PREFIX
+                  value: "backup-packages"
                 - name: S3_ACCESS_KEY
                   valueFrom:
                     secretKeyRef:

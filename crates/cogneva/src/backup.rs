@@ -460,6 +460,9 @@ pub struct BackupConfig {
     pub wal_archive_prefix: Option<String>,
     /// Object-store prefix of the physical PG basebackup to pull into the package.
     pub pg_basebackup_prefix: Option<String>,
+    /// Object-store prefix where the finished package is uploaded for the
+    /// worker-site local disk copy.
+    pub object_prefix: Option<String>,
     pub namespace: String,
 }
 
@@ -519,6 +522,10 @@ impl BackupConfig {
                 .filter(|v| !v.trim().is_empty())
                 .map(|v| v.trim().to_string()),
             pg_basebackup_prefix: std::env::var(crate::pg_wal_archive::PG_BASEBACKUP_PREFIX_ENV)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .map(|v| v.trim().to_string()),
+            object_prefix: std::env::var(crate::pg_wal_archive::BACKUP_OBJECT_PREFIX_ENV)
                 .ok()
                 .filter(|v| !v.trim().is_empty())
                 .map(|v| v.trim().to_string()),
@@ -2546,6 +2553,22 @@ async fn finish_backup(
                         dir = %dir.display(),
                         backfilled,
                         "offsite backfill caught up on packages written before the copy existed"
+                    );
+                }
+            }
+            if let Some(prefix) = &cfg.object_prefix {
+                let uploaded: Result<(), Box<dyn std::error::Error>> = async {
+                    let config = crate::config_loader::load();
+                    let backend = crate::object_store::backend(&config)?;
+                    crate::pg_wal_archive::upload_backup_package(&backend, prefix, &package)
+                        .await?;
+                    Ok(())
+                }
+                .await;
+                if let Err(e) = uploaded {
+                    tracing::warn!(
+                        error = %e,
+                        "备份：包上传对象存储失败，worker 站点本地副本这一跑不会更新"
                     );
                 }
             }
@@ -9156,6 +9179,7 @@ mod tests {
             publish_dir: None,
             wal_archive_prefix: None,
             pg_basebackup_prefix: None,
+            object_prefix: None,
             keep_count: 7,
             run_deadline_seconds: DEFAULT_RUN_DEADLINE_SECONDS,
             offsite_dir: None,

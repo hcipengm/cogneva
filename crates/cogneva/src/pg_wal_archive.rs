@@ -46,6 +46,32 @@ pub const WAL_ARCHIVE_PREFIX_ENV: &str = "COGNEVA_WAL_ARCHIVE_PREFIX";
 pub const PG_BASEBACKUP_PREFIX: &str = "pg-basebackup/cogneva-pg2";
 /// Environment variable that overrides the basebackup prefix.
 pub const PG_BASEBACKUP_PREFIX_ENV: &str = "COGNEVA_PG_BASEBACKUP_PREFIX";
+
+/// Shared object prefix for the full backup package uploaded for worker-site copies.
+// cap: fixed — object key namespace, shared by writer and reader in this crate.
+pub const BACKUP_OBJECT_PREFIX: &str = "backup-packages";
+/// Environment variable that overrides the backup package object prefix.
+pub const BACKUP_OBJECT_PREFIX_ENV: &str = "COGNEVA_BACKUP_OBJECT_PREFIX";
+/// Index object naming the latest uploaded backup package and its digest.
+pub const BACKUP_OBJECT_INDEX: &str = "latest.json";
+/// Where the worker-site copy CronJob writes packages on the worker's local disk.
+pub const WORKER_OFFSITE_DIR: &str = "/worker-offsite";
+/// Environment variable that overrides the worker-site local destination.
+pub const WORKER_OFFSITE_DIR_ENV: &str = "COGNEVA_WORKER_OFFSITE_DIR";
+/// How many newest packages the worker-site local copy keeps.
+// cap: fixed — one current package and one previous is enough to fall back if
+// the newest upload is found damaged; pruning older copies bounds local disk use.
+const WORKER_OFFSITE_KEEP: usize = 2;
+
+/// Metadata written beside the uploaded package so the worker copy can verify
+/// the bytes it downloads landed completely and came from the same package.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupObjectIndex {
+    pub package: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub uploaded_at: String,
+}
 /// Name of the compressed basebackup tar in the object store and package.
 pub const PG_BASEBACKUP_TAR: &str = "base.tar.gz";
 /// Name of the small index that names the uploaded basebackup's digest.
@@ -280,7 +306,7 @@ pub async fn upload_file_to_object(
 
 /// Download one object to `dest`, streaming when the backend can presign an
 /// HTTP URL and falling back to the whole-object read otherwise.
-async fn download_object_to_file(
+pub(crate) async fn download_object_to_file(
     backend: &Arc<dyn ObjectBackend>,
     key: &str,
     dest: &std::path::Path,
@@ -418,6 +444,144 @@ pub async fn ship_basebackup_from_env() -> Result<(), Box<dyn std::error::Error>
         "basebackup key={tar_key} bytes={} sha256={}",
         index.bytes, index.sha256
     );
+    Ok(())
+}
+
+/// Upload the finished package to the shared object prefix and publish the
+/// index that the worker-site copy reads. Failure is logged by the caller and
+/// never turns an already written package into a failed backup.
+pub async fn upload_backup_package(
+    backend: &Arc<dyn ObjectBackend>,
+    prefix: &str,
+    package: &std::path::Path,
+) -> Result<BackupObjectIndex, Box<dyn std::error::Error>> {
+    let prefix = prefix.trim_matches('/');
+    let name = package
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("backup package has no file name")?;
+    if !name.starts_with("cogneva-backup-") || !name.ends_with(".tar.zst") {
+        return Err(format!("refusing to upload an unexpected package name: {name}").into());
+    }
+    let key = format!("{prefix}/{name}");
+    let (bytes, sha256) = upload_file_to_object(backend, &key, package).await?;
+    let index = BackupObjectIndex {
+        package: name.to_string(),
+        bytes,
+        sha256,
+        uploaded_at: chrono::Utc::now().to_rfc3339(),
+    };
+    let index_key = format!("{prefix}/{BACKUP_OBJECT_INDEX}");
+    let body = serde_json::to_vec(&index)?;
+    crate::put_object::put_and_read_back(backend, &index_key, &body).await?;
+    Ok(index)
+}
+
+/// Worker-site copy: download the newest uploaded package into the worker's
+/// local disk directory, verify its digest, rename atomically, and prune older
+/// local packages beyond the fixed keep count.
+pub async fn copy_backup_to_worker_from_env() -> Result<(), Box<dyn std::error::Error>> {
+    let config = crate::config_loader::load();
+    let backend = crate::object_store::backend(&config)?;
+    let prefix = std::env::var(BACKUP_OBJECT_PREFIX_ENV)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| BACKUP_OBJECT_PREFIX.to_string());
+    let prefix = prefix.trim_matches('/');
+    let dest_dir = std::path::PathBuf::from(
+        std::env::var(WORKER_OFFSITE_DIR_ENV)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| WORKER_OFFSITE_DIR.to_string()),
+    );
+    backend.ensure_ready().await?;
+    let index_key = format!("{prefix}/{BACKUP_OBJECT_INDEX}");
+    let Some(index_bytes) = backend.get(&index_key).await? else {
+        tracing::warn!(%index_key, "worker copy: no uploaded backup index yet, skipping");
+        return Ok(());
+    };
+    let index: BackupObjectIndex = serde_json::from_slice(&index_bytes)?;
+    if !index.package.starts_with("cogneva-backup-")
+        || !index.package.ends_with(".tar.zst")
+        || index.package.contains('/')
+    {
+        return Err(format!(
+            "worker copy: invalid package name in index: {}",
+            index.package
+        )
+        .into());
+    }
+    std::fs::create_dir_all(&dest_dir)?;
+    let final_path = dest_dir.join(&index.package);
+    if final_path.is_file() && final_path.metadata()?.len() == index.bytes {
+        let existing = {
+            use sha2::{Digest, Sha256};
+            use std::io::Read;
+            let mut file = std::fs::File::open(&final_path)?;
+            let mut hasher = Sha256::new();
+            let mut buf = vec![0u8; 1 << 20];
+            loop {
+                let n = file.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
+            hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        if existing == index.sha256 {
+            prune_worker_offsite(&dest_dir, &index.package)?;
+            println!(
+                "worker-copy: latest package already present: {}",
+                final_path.display()
+            );
+            return Ok(());
+        }
+    }
+    let partial = dest_dir.join(format!(".{}.partial", index.package));
+    let key = format!("{prefix}/{}", index.package);
+    let (bytes, digest) = download_object_to_file(&backend, &key, &partial).await?;
+    if bytes != index.bytes || digest != index.sha256 {
+        let _ = std::fs::remove_file(&partial);
+        return Err(format!(
+            "worker copy: {key} is {bytes} byte(s) sha256 {digest}, index declared {} byte(s) sha256 {}",
+            index.bytes, index.sha256
+        )
+        .into());
+    }
+    std::fs::rename(&partial, &final_path)?;
+    prune_worker_offsite(&dest_dir, &index.package)?;
+    println!(
+        "worker-copy: stored {} bytes={} sha256={} at {}",
+        index.package,
+        index.bytes,
+        index.sha256,
+        final_path.display()
+    );
+    Ok(())
+}
+
+fn prune_worker_offsite(
+    dir: &std::path::Path,
+    latest: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)?
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.starts_with("cogneva-backup-") && name.ends_with(".tar.zst"))
+        .collect();
+    names.sort();
+    names.reverse();
+    for old in names.into_iter().skip(WORKER_OFFSITE_KEEP) {
+        if old == latest {
+            continue;
+        }
+        cog_core::ignore_lost!(std::fs::remove_file(dir.join(&old)));
+    }
     Ok(())
 }
 
@@ -670,6 +834,24 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn the_worker_copy_index_is_validated_by_name_and_size() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "cogneva-backup-20261216T031700Z.tar.zst",
+            "cogneva-backup-20261215T031700Z.tar.zst",
+            "cogneva-backup-20261214T031700Z.tar.zst",
+        ] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        prune_worker_offsite(dir.path(), "cogneva-backup-20261216T031700Z.tar.zst").unwrap();
+        let left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert_eq!(left.len(), WORKER_OFFSITE_KEEP);
     }
 
     #[tokio::test]

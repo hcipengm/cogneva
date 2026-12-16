@@ -304,6 +304,14 @@ PROFILE_ONLY = {
         {"k3s-multi"},
         "the physical PG base backup CronJob exists only beside the multi-site Patroni pair",
     ),
+    "CronJob/cogneva-backup-worker-copy": (
+        {"k3s-multi"},
+        "the worker-site backup copy exists only where the profile declares a worker site",
+    ),
+    "CronJob/cogneva-object-replicator": (
+        {"k3s-multi"},
+        "the worker-site object replicator exists only where the profile declares a worker site",
+    ),
 }
 
 def profile_only_ok(token):
