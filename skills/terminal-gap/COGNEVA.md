@@ -2,12 +2,11 @@
 
 `SKILL.md` 是通用规程；这一份只写 cogneva 仓库与协作现场的落点，避免把“任务事实”读成某一份手写索引。
 
-## 任务事实的来源
+## 任务事实正本与来源
 
-- 任务行：任务图 `task_defined` / `task_current` 的五格（终态 `terminal`、现在 `now`、差距 `gap` 等），以及导出快照 `coordination/task-graph-ledger-items.tsv`。
-- 集群 A 项：`specs/multi-site-deployment.md` A1–A45 与 `coordination/tasks/A*.md`、`coordination/tasks/*-runbook.md`。
-- 流程账本：`specs/work-ledger-*.md` 的活跃未落行，以及 `specs/ledger/BACKLOG.md` / 其台账行。
-- 协作流程与队列入口：`coordination/WORKFLOW.md`、`coordination/two-family-coverage-index.md`（只作索引与状态镜像，**不是终态正本**；以任务行/源账行为的终态原文为准）。
+- **正本**：事件流 `task_defined` 的五格任务（终态 `terminal`、现在 `now`、差距 `gap`、状态等），`task_current` 是它的只读投影。取任务从正本取；`coordination/task-graph-ledger-items.tsv` 只是某一刻的导出快照，不是第二本正本。
+- **五类来源已全部导入正本**（`imported_from` 指回来源文件）：五本 `specs/work-ledger-*.md`（223 行）、`specs/multi-site-deployment.md` A1–A45（45 行）、`specs/ledger/BACKLOG.md`（213 行）、已退役 `specs/work-ledger-next.md`（169 行及后来 N110–N129），以及 board/`coordination/tasks/A*.md` 的任务行。来源文档只是离线输入、交接与证据，不再充当执行状态；需要原文时按 `imported_from` 读原文件。见 `specs/work-ledger-index.md` 的入流与完成态复核。
+- 设计文档与队列：`coordination/WORKFLOW.md` 是协作流程，`coordination/two-family-coverage-index.md` 是索引/队列投影，均不是终态正本；终态以任务行的 `terminal` 原文为准。
 
 ## 终态设计文档在哪里
 
