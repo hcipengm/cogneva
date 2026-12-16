@@ -12,8 +12,8 @@ description: 按任务事实里的终态、现在、差距严格改代码的工�
 1. **任务事实正本只有一份**：事件流里的 `task_defined` 五格任务（`terminal` 终态、`now` 现在、`gap` 差距、状态等），`task_current` 是它的投影。从正本取一格：记录 `task_id`、`owner`、`verifier`、`touches`（文件边界）、终态原文与 `imported_from`。
 2. **终态只认任务里的自然语言描述**（任务行的终态字段）。不要改写、压缩成形式约束，也不要把 grep 字面量、身份名、某一条断言当成终态本身。
 3. 同时抄下“现在”和“差距”作为工作假设；它们指出起点，不是终点。
-4. 五类来源（五本 `specs/work-ledger-*.md`、`specs/multi-site-deployment.md` A1–A45、`specs/ledger/BACKLOG.md`、board/A 任务与已退役的 work-ledger-next）已经导入任务事实正本，来源路径只作为 `imported_from` 的原始依据/交接文档；**Markdown、board、规格表不是第二本执行状态，状态以任务事实正本为准**。需要读来源原文时按 `imported_from` 找文件。
-5. 找到该行链接的**终态设计文档**（规格、internal-docs、设计稿）并把相关章节读完。设计文档的多项要求、约束、禁止项都要进清单；不能只读标题或含关键词的一段。
+4. 来源文档（任务账、规格表、板/任务文件）已导入任务事实正本，来源路径只作为 `imported_from` 的原始依据/交接文档；**来源文档不是第二本执行状态，状态以任务事实正本为准**。需要读来源原文时按 `imported_from` 找文件。
+5. 找到该行链接的**终态设计文档**（规格、设计稿、设计文档）并把相关章节读完。设计文档的多项要求、约束、禁止项都要进清单；不能只读标题或含关键词的一段。
 
 ## 二、读“现在”：仓库树和代码，不是只 grep
 
@@ -53,7 +53,7 @@ description: 按任务事实里的终态、现在、差距严格改代码的工�
 
 ## 在 cogneva 仓库里的落点
 
-- 任务事实正本：事件流 `task_defined` 的 `terminal/now/gap` 五格任务，`task_current` 是其投影；读取走任务事实/台账入口（`cogneva ledger ...` 或任务图查询），`coordination/task-graph-ledger-items.tsv` 只是某一刻的导出快照。五类来源（五本 `specs/work-ledger-*.md`、`specs/multi-site-deployment.md` A1–A45、`specs/ledger/BACKLOG.md`、board/A 任务、已退役 `work-ledger-next.md`）已全部导入正本，`imported_from` 指回来源；来源 Markdown/board/A 文件是离线输入、交接与证据，不是第二本执行状态。`coordination/WORKFLOW.md` 是流程，`coordination/two-family-coverage-index.md` 只是队列/索引投影。
-- 终态设计文档：任务行/账行链接的 `specs/*.md` 与 另一棵文档树里 `internal-docs/*.md`；集群 A 项先读 `specs/multi-site-deployment.md` A1–A45 和对应 `internal-docs/` 设计篇，流程项读五本账链接的存储终态、事件流、无硬编码等规格。
+- 任务事实正本：事件流 `task_defined` 的 `terminal/now/gap` 五格任务，`task_current` 是其投影；读取走任务事实/台账入口（`cogneva ledger ...` 或任务图查询），导出快照不是正本。所有来源文档已导入正本，`imported_from` 指回来源；来源文档只是离线输入、交接与证据，不是第二本执行状态。协作流程与队列索引只是调度投影，不是终态正本。
+- 终态设计文档：任务行/账行链接的规格与设计稿（通常不在本仓）；按任务原文里的文档名/链接读取相关章节，读不到就如实写“设计文档不可达”，不要用代码字面量代当设计。
 - 代码落点：功能/性能代码在 `crates/`，交付渲染在 `crates/cogneva/src/render/`，部署输入/资产在 `deploy/assets/` 与 `deploy/scripts/`，随镜像发布的技能在 `skills/`。先复用现有入口与契约，不另开脚本、临时表或第二套渲染/账本路径。
 - 数值界遵守仓库规则：由实测推导（`derived`）或点名协议/地址/结构约定（`fixed`）；答不出由哪条实测导出的界先不要加。

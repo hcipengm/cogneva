@@ -4,15 +4,9 @@
 
 ## 任务事实正本与来源
 
-- **正本**：事件流 `task_defined` 的五格任务（终态 `terminal`、现在 `now`、差距 `gap`、状态等），`task_current` 是它的只读投影。取任务从正本取；`coordination/task-graph-ledger-items.tsv` 只是某一刻的导出快照，不是第二本正本。
-- **五类来源已全部导入正本**（`imported_from` 指回来源文件）：五本 `specs/work-ledger-*.md`（223 行）、`specs/multi-site-deployment.md` A1–A45（45 行）、`specs/ledger/BACKLOG.md`（213 行）、已退役 `specs/work-ledger-next.md`（169 行及后来 N110–N129），以及 board/`coordination/tasks/A*.md` 的任务行。来源文档只是离线输入、交接与证据，不再充当执行状态；需要原文时按 `imported_from` 读原文件。见 `specs/work-ledger-index.md` 的入流与完成态复核。
-- 设计文档与队列：`coordination/WORKFLOW.md` 是协作流程，`coordination/two-family-coverage-index.md` 是索引/队列投影，均不是终态正本；终态以任务行的 `terminal` 原文为准。
-
-## 终态设计文档在哪里
-
-- 任务行/账行里链接的规格在 `specs/`，设计稿与现场读数在 另一棵文档树的 `internal-docs/`（cogneva 仓库本身不签入 internal-docs；读不到时按任务里的文档名到另一棵文档树找，仍找不到就写清“设计文档不可达”，不要用代码字面量代当设计）。
-- 集群终态设计：`internal-docs/2026-12-11_自治集群终态_测量推导chart与动态建卷.md` §10/§11 与 `specs/multi-site-deployment.md` A1–A45。
-- 流程终态设计：五本 `specs/work-ledger-*.md` 及其链接的存储终态、无硬编码、事件流、任务/变更账、执行压力等规格。
+- **正本**：事件流 `task_defined` 的五格任务（终态 `terminal`、现在 `now`、差距 `gap`、状态等），`task_current` 是它的只读投影。取任务从正本取；任何导出快照、索引或队列文件都只是投影，不是第二本正本。
+- **来源文档已全部导入正本**：`imported_from` 指回各自的来源文件；来源文档只是离线输入、交接与证据，不再充当执行状态，需要原文时按 `imported_from` 读原文件。
+- 终态以任务行的 `terminal` 原文为准；设计文档由任务行/账行链接，按任务原文里的文档名或链接读取（不在本仓时如实标“设计文档不可达”，不要用代码字面量代当设计）。
 
 ## 代码落点与边界
 
