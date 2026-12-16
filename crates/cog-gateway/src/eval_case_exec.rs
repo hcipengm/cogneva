@@ -86,8 +86,8 @@ pub fn cage_command(workspace: &str, entrypoint: &str, timeout_secs: u64) -> Str
 
 /// 服务端给这道题的资源上限。
 ///
-/// 与 `cog_eval::queue_case::default_limits()` 同一组数（本 crate 不依赖 cog-eval：网关不能
-/// 为了一个常量把评测框架拉进依赖图）。改一处要同时改另一处，由 A39 的测试钉着。
+/// 与 `cog_eval::queue_case::default_limits()` 同一组数；平台 Job 清单直接复用
+/// `cog_eval::queue_case::untrusted_job`，两条路共享同一份资源界定义。
 pub fn eval_case_limits() -> ResourceLimits {
     ResourceLimits {
         max_cpu_millicores: 2000,
@@ -170,6 +170,92 @@ pub async fn execute_case(
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error": "execution_failed", "message": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+/// Request to submit an untrusted/heterogeneous eval case as a platform Job.
+#[derive(Debug, Clone, Deserialize)]
+pub struct EvalCaseJobRequest {
+    pub task_id: String,
+    pub case: cog_eval::queue_case::QueuedCase,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub workspace_claim: Option<String>,
+    #[serde(default)]
+    pub service_account: Option<String>,
+}
+
+fn env_nonempty(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Build the batch Job manifest from the request and platform defaults.
+pub fn untrusted_job_manifest(
+    req: &EvalCaseJobRequest,
+    namespace: &str,
+) -> Result<serde_json::Value, String> {
+    let image = req
+        .image
+        .clone()
+        .or_else(|| env_nonempty(cog_core::env::IMAGE_REF))
+        .ok_or_else(|| "eval Job image is not configured".to_string())?;
+    let workspace_claim = req
+        .workspace_claim
+        .clone()
+        .or_else(|| env_nonempty("COGNEVA_EVAL_WORKSPACE_CLAIM"))
+        .ok_or_else(|| "eval Job workspace_claim is not configured".to_string())?;
+    let service_account = req
+        .service_account
+        .clone()
+        .or_else(|| env_nonempty("COGNEVA_EVAL_SERVICE_ACCOUNT"))
+        .unwrap_or_else(|| "cogneva-eval".to_string());
+    let spec = cog_eval::queue_case::JobSpec {
+        namespace: namespace.to_string(),
+        image,
+        workspace_claim,
+        service_account,
+    };
+    cog_eval::queue_case::untrusted_job(&req.case, &spec, &req.task_id)
+        .map_err(|e| format!("invalid eval Job request: {e:?}"))
+}
+
+/// `POST /api/v1/eval/cases/job` — platform-created Job for untrusted cases.
+pub async fn submit_case_job(req: EvalCaseJobRequest) -> Response {
+    let client = match crate::llm_admin::KubeClient::in_cluster() {
+        Ok(client) => client,
+        Err(error) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error": "cluster_client_unavailable", "message": error})),
+            )
+                .into_response()
+        }
+    };
+    let namespace = client.namespace().to_string();
+    let job = match untrusted_job_manifest(&req, &namespace) {
+        Ok(job) => job,
+        Err(error) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "invalid_eval_job", "message": error})),
+            )
+                .into_response()
+        }
+    };
+    match client
+        .post_json(&format!("/apis/batch/v1/namespaces/{namespace}/jobs"), job)
+        .await
+    {
+        Ok(created) => (StatusCode::CREATED, Json(json!({"job": created}))).into_response(),
+        Err(error) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error": "job_create_failed", "message": error})),
         )
             .into_response(),
     }
@@ -359,6 +445,39 @@ mod tests {
                 l.allow_network
             ),
             (2000, 4096, 10240, false)
+        );
+    }
+    #[test]
+    fn an_untrusted_eval_job_manifest_carries_platform_labels_limits_and_wall() {
+        let case = cog_eval::queue_case::QueuedCase {
+            dataset: "swe".into(),
+            case_id: "case-9".into(),
+            entrypoint: "./run.sh".into(),
+            workspace: cog_eval::queue_case::WorkspaceRef {
+                rev: "abc123".into(),
+                paths: vec!["src/".into()],
+            },
+            isolation: cog_eval::queue_case::Isolation::Untrusted,
+            timeout_secs: 900,
+            retries: 2,
+        };
+        let req = EvalCaseJobRequest {
+            task_id: "task-9".into(),
+            case,
+            image: Some("registry.example/cogneva:eval".into()),
+            workspace_claim: Some("eval-workspace-claim".into()),
+            service_account: Some("cogneva-eval".into()),
+        };
+        let job = untrusted_job_manifest(&req, "cogneva").expect("manifest");
+        assert_eq!(job["metadata"]["labels"]["app"], "eval-table");
+        assert_eq!(job["spec"]["activeDeadlineSeconds"], 900);
+        assert_eq!(job["spec"]["backoffLimit"], 2);
+        let pod = &job["spec"]["template"]["spec"];
+        assert_eq!(pod["serviceAccountName"], "cogneva-eval");
+        assert_eq!(pod["automountServiceAccountToken"], false);
+        assert_eq!(
+            pod["volumes"][0]["persistentVolumeClaim"]["claimName"],
+            "eval-workspace-claim"
         );
     }
 }

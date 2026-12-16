@@ -446,6 +446,9 @@ fn eval_case_labels() -> serde_json::Value {
         cog_core::topology::LABEL_COMPONENT.to_string(),
         "eval-case".into(),
     );
+    // The platform Job selector used by the cluster NetworkPolicy and the
+    // A27 acceptance reading; it is not the host eval arm's label owner.
+    labels.insert("app".to_string(), "eval-table".into());
     serde_json::Value::Object(labels)
 }
 
