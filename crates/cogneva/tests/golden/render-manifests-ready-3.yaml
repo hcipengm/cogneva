@@ -4318,6 +4318,8 @@ spec:
       backoffLimit: 1
       template:
         metadata:
+          annotations:
+            checksum/config: 5c57b726727b77975428083ead57f295f4d8ec940bc7ce42e43a120eff13209c
           labels:
             app.kubernetes.io/component: registry-backup
             app.kubernetes.io/name: cogneva-registry-backup

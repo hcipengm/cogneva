@@ -204,12 +204,31 @@ impl EvaluatorActor {
             })
             .map(|wanted| format!("{}@{}", wanted.doc_path, wanted.source_rev))
             .collect();
-        if !missing.is_empty() {
+        let unexpected: Vec<String> = verdict
+            .design_docs_read
+            .iter()
+            .filter(|cited| {
+                !design_docs.iter().any(|wanted| {
+                    cited.doc_path == wanted.doc_path
+                        && cited.source_rev == wanted.source_rev
+                        && cited.sha256 == wanted.sha256
+                })
+            })
+            .map(|cited| format!("{}@{}", cited.doc_path, cited.source_rev))
+            .collect();
+        if !missing.is_empty() || !unexpected.is_empty() {
             verdict.ok = false;
-            verdict.reason = format!(
-                "FAIL(doc_ref_unverified): the completion review did not cite {}",
-                missing.join(", ")
-            );
+            let mut parts = Vec::new();
+            if !missing.is_empty() {
+                parts.push(format!("did not cite {}", missing.join(", ")));
+            }
+            if !unexpected.is_empty() {
+                parts.push(format!(
+                    "cited unverified references {}",
+                    unexpected.join(", ")
+                ));
+            }
+            verdict.reason = format!("FAIL(doc_ref_unverified): {}", parts.join("; "));
         }
         verdict
     }
@@ -1097,6 +1116,19 @@ mod tests {
         let passed =
             EvaluatorActor::enforce_design_docs_evidence(cited, std::slice::from_ref(&reference));
         assert!(passed.ok);
+
+        let extra = cog_core::DesignDocRef {
+            source_rev: "oldrev".into(),
+            ..reference.clone()
+        };
+        let stray = crate::squad::pge::types::CriterionVerdict {
+            design_docs_read: vec![reference.clone(), extra],
+            ..passed
+        };
+        let refused =
+            EvaluatorActor::enforce_design_docs_evidence(stray, std::slice::from_ref(&reference));
+        assert!(!refused.ok);
+        assert!(refused.reason.contains("unverified references"));
     }
 
     fn generation_with_diff(diff: &str) -> serde_json::Value {
