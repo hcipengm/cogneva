@@ -87,6 +87,10 @@ data:
   # localhost:30500 门禁滚动四部署，失败自动回滚。依赖 evolution Role 扩权、
   # NetworkPolicy 放行 apiserver、kubectl-bin 挂载（均见同目录清单）。
   COGNEVA_MAINLINE_DEPLOYER_ENABLED: "true"
+  # The evolution Pod carries the kubectl host binary but has no sudo or k3s
+  # wrapper; every child script it runs (render-deploy, governance projection,
+  # landing evidence) resolves kubectl through this variable.
+  COGNEVA_KUBECTL: "kubectl"
   # 两条 registry 端点（Service DNS / 节点 NodePort）在共用的 cogneva-config 里：
   # 拉取端在主应用 Pod，只给进化 Pod 的一份够不着它。
   COGNEVA_MAINLINE_DEPLOYER_NAMESPACE: "cogneva"

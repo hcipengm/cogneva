@@ -3450,11 +3450,22 @@ fn apply_verb_args(namespace: &str, server_side: bool) -> Vec<String> {
 }
 
 /// The landing-evidence script for this deployment. Tests inject a stub through
-/// the env seam; production runs the one in the delivery worktree.
-fn landing_evidence_script() -> std::path::PathBuf {
-    std::env::var("COGNEVA_LANDING_EVIDENCE_SCRIPT")
+/// the env seam; production runs the one in the delivery worktree, resolved
+/// from the workspace manager rather than the process's working directory.
+fn landing_evidence_script_from(
+    configured: Option<String>,
+    deployer_workspace: &std::path::Path,
+) -> std::path::PathBuf {
+    configured
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|_| std::path::PathBuf::from("deploy/scripts/check-a45-delivery.sh"))
+        .unwrap_or_else(|| deployer_workspace.join("deploy/scripts/check-a45-delivery.sh"))
+}
+
+fn landing_evidence_script(workspaces: &crate::workspace::WorkspaceManager) -> std::path::PathBuf {
+    landing_evidence_script_from(
+        std::env::var("COGNEVA_LANDING_EVIDENCE_SCRIPT").ok(),
+        &workspaces.deployer_workspace(),
+    )
 }
 
 impl MainlineDeployer {
@@ -3462,9 +3473,10 @@ impl MainlineDeployer {
         cfg: MainlineDeployerConfig,
         workspaces: std::sync::Arc<crate::workspace::WorkspaceManager>,
     ) -> Self {
+        let landing_evidence_script = landing_evidence_script(workspaces.as_ref());
         Self {
             cfg,
-            landing_evidence_script: landing_evidence_script(),
+            landing_evidence_script,
             workspaces,
             upstream_note: std::sync::Mutex::new("pending".to_string()),
             metrics: None,
@@ -36263,5 +36275,23 @@ exit 0
             second.decided_unix
         );
         handle.await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod landing_evidence_script_path_tests {
+    use super::landing_evidence_script_from;
+    use std::path::Path;
+
+    #[test]
+    fn the_default_evidence_script_is_resolved_in_the_deployer_workspace() {
+        assert_eq!(
+            landing_evidence_script_from(None, Path::new("/ws")),
+            Path::new("/ws/deploy/scripts/check-a45-delivery.sh")
+        );
+        assert_eq!(
+            landing_evidence_script_from(Some("/stub.sh".into()), Path::new("/ws")),
+            Path::new("/stub.sh")
+        );
     }
 }

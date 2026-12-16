@@ -32,7 +32,7 @@ kube() { ${kubectl_cmd} "$@"; }
 # 「连不上集群」与「连上了但配额读不出来」是两件事：前者是这台机器不是判这一格的地方
 # （平台宿主判），后者是判了但没判成。前者退 4（这一格不在这里判），后者退 3（没判成）——
 # 两者都答不出「够了没有」，但动作相反：前者换地方，后者要人去看。
-kube version --request-timeout=5s >/dev/null 2>&1 ||
+kube get nodes >/dev/null 2>&1 ||
     { echo "quota: 本机连不上集群，这一格只在平台宿主上判。" >&2; exit 4; }
 
 hard=$(kube -n "$ns" get quota cogneva-quota -o jsonpath='{.spec.hard.requests\.cpu}' 2>/dev/null) || exit 3

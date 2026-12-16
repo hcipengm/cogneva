@@ -16,7 +16,7 @@
 #
 # 用法：verify-landing-evidence.sh <rev>
 # 环境缝（只给测试/网关用）：
-#   COGNEVA_CI_REPO          owner/name（默认从 origin 的 GitHub URL 解析）
+#   COGNEVA_CI_REPO          owner/name（默认从本地包的 GitHub/Gitee remote URL 解析）
 #   COGNEVA_CI_API_BASE      API 基址（默认 https://api.github.com）
 #   COGNEVA_CI_JSON_FILE     直接读一份 runs 列表 JSON（测试缝；不联网）
 #   COGNEVA_SELFHOSTED_CELLS  cluster 两格的路径（测试缝；默认 deploy/scripts/tests 下两格）
@@ -32,8 +32,12 @@ esac
 
 repo="${COGNEVA_CI_REPO:-}"
 if [ -z "${repo}" ]; then
-    url="$(git remote get-url origin 2>/dev/null || true)"
-    repo="$(printf '%s' "${url}" | sed -n 's#.*github\.com[:/]\([^/]*/[^/. ]*\)\(\.git\)\?$#\1#p')"
+    while IFS= read -r remote; do
+        [ -n "${remote}" ] || continue
+        url="$(git remote get-url "${remote}" 2>/dev/null || true)"
+        repo="$(printf '%s' "${url}" | sed -n 's#.*\(github\.com\|gitee\.com\)[:/]\([^/]*/[^/. ]*\)\(\.git\)\?$#\2#p')"
+        [ -n "${repo}" ] && break
+    done < <(git remote 2>/dev/null || true)
 fi
 [ -n "${repo}" ] || { echo "verify-landing-evidence: 解析不出 GitHub owner/name（设 COGNEVA_CI_REPO）" >&2; exit 2; }
 
