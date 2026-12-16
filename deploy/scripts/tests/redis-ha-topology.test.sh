@@ -77,6 +77,22 @@ if (service.get("selector") or {}).get("app") != "redis-replica":
 if objects("Deployment", "redis-replica"):
     sys.exit("Deployment/redis-replica still exists; it has no stable member name")
 
+if objects("PersistentVolumeClaim", "redis-replica-data"):
+    sys.exit("redis-replica-data is a static PVC; the member's claim must be a volumeClaimTemplate")
+claim_templates = sts.get("spec", {}).get("volumeClaimTemplates") or []
+if not claim_templates:
+    sys.exit("StatefulSet/redis-replica needs a volumeClaimTemplate so its volume follows its node")
+anti = (
+    pod.get("affinity", {})
+    .get("podAntiAffinity", {})
+    .get("requiredDuringSchedulingIgnoredDuringExecution", [])
+)
+if not any(
+    (term.get("labelSelector", {}).get("matchLabels") or {}).get("app.kubernetes.io/name") == "redis"
+    for term in anti
+):
+    sys.exit("replica must be required to run on a different node than the redis primary")
+
 sentinels = objects("Deployment", "redis-sentinel")
 if len(sentinels) != 1 or sentinels[0].get("spec", {}).get("replicas") != 3:
     sys.exit("A31 needs three Sentinel replicas")
