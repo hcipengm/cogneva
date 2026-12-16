@@ -1392,6 +1392,7 @@ spec:
         cogneva.site: server
       securityContext:
         fsGroup: 70
+        fsGroupChangePolicy: OnRootMismatch
         runAsGroup: 70
         runAsUser: 70
       serviceAccountName: patroni

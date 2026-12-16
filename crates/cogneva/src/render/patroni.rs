@@ -316,7 +316,12 @@ fn stateful_set(inputs: &Inputs) -> Value {
                             }],
                         },
                     },
-                    "securityContext": {"runAsUser": 70, "runAsGroup": 70, "fsGroup": 70},
+                    "securityContext": {
+                        "runAsUser": 70,
+                        "runAsGroup": 70,
+                        "fsGroup": 70,
+                        "fsGroupChangePolicy": "OnRootMismatch",
+                    },
                     "containers": [{
                         "name": "patroni",
                         "image": image(),
@@ -419,6 +424,21 @@ mod tests {
         assert!(find(&multi, "StatefulSet", "patroni").is_some());
         assert!(render(&inputs(Profile::Single)).is_empty());
         assert!(render(&inputs(Profile::Standard)).is_empty());
+    }
+
+    #[test]
+    fn the_data_volume_keeps_its_private_permissions_across_pod_restarts() {
+        let docs = render(&inputs(Profile::Multi));
+        let sts = find(&docs, "StatefulSet", "patroni").expect("patroni StatefulSet");
+        let security = &sts["spec"]["template"]["spec"]["securityContext"];
+        assert_eq!(security["runAsUser"], 70);
+        assert_eq!(security["runAsGroup"], 70);
+        assert_eq!(security["fsGroup"], 70);
+        assert_eq!(
+            security["fsGroupChangePolicy"], "OnRootMismatch",
+            "the default recursive fsGroup pass would rewrite an existing pgdata to 2770 on \
+             restart, which PostgreSQL rejects as an insecure data directory"
+        );
     }
 
     #[test]
