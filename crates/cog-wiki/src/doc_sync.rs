@@ -94,10 +94,18 @@ fn safe_doc_path(doc_path: &str) -> SFResult<()> {
         source_rev: "x".into(),
         sha256: "0".repeat(64),
     };
-    match reference.malformed_reason() {
-        Some(reason) => Err(SFError::Validation(reason.to_string())),
-        None => Ok(()),
+    if let Some(reason) = reference.malformed_reason() {
+        return Err(SFError::Validation(reason.to_string()));
     }
+    if !doc_path.starts_with("internal-docs/")
+        && !doc_path.starts_with("specs/")
+        && !doc_path.starts_with("principles/")
+    {
+        return Err(SFError::Validation(format!(
+            "design-doc path {doc_path:?} is outside the document roots"
+        )));
+    }
+    Ok(())
 }
 
 /// The synchronization engine operating on one repository and one wiki.
