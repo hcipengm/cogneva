@@ -15,6 +15,7 @@ pub struct WikiDocSyncService {
     wiki: Arc<dyn WikiBackend>,
     events: Arc<dyn EventStore>,
     principle_verify_key_b64: Option<String>,
+    principle_key_id: Option<String>,
 }
 
 impl WikiDocSyncService {
@@ -28,11 +29,17 @@ impl WikiDocSyncService {
             wiki,
             events,
             principle_verify_key_b64: None,
+            principle_key_id: None,
         }
     }
 
     pub fn with_principle_key(mut self, key_b64: impl Into<String>) -> Self {
         self.principle_verify_key_b64 = Some(key_b64.into());
+        self
+    }
+
+    pub fn with_principle_key_id(mut self, key_id: impl Into<String>) -> Self {
+        self.principle_key_id = Some(key_id.into());
         self
     }
 
@@ -212,13 +219,22 @@ impl DocSyncService for WikiDocSyncService {
         }
         let engine = self.engine();
         let key = self.principle_verify_key_b64.as_deref().unwrap_or_default();
+        let key_id_mismatch = self.principle_key_id.as_deref().is_some_and(|expected| {
+            serde_json::from_slice::<cog_core::SealedBundle>(sealed_envelope)
+                .map(|sealed| sealed.key_id != expected)
+                .unwrap_or(true)
+        });
         // The proposal must be recorded before resolution, including when the
         // sealed bundle fails verification: an unsigned edit is still a fact.
-        let proposal_content = match cog_core::open_sealed(sealed_envelope, key) {
-            Ok(payload) => String::from_utf8(payload).map_err(|e| {
-                SFError::Validation(format!("sealed bundle payload is not UTF-8: {e}"))
-            })?,
-            Err(_) => String::from_utf8_lossy(sealed_envelope).into_owned(),
+        let proposal_content = if key_id_mismatch {
+            String::from_utf8_lossy(sealed_envelope).into_owned()
+        } else {
+            match cog_core::open_sealed(sealed_envelope, key) {
+                Ok(payload) => String::from_utf8(payload).map_err(|e| {
+                    SFError::Validation(format!("sealed bundle payload is not UTF-8: {e}"))
+                })?,
+                Err(_) => String::from_utf8_lossy(sealed_envelope).into_owned(),
+            }
         };
         let proposal = engine.propose_writeback(
             doc_path,
@@ -230,9 +246,15 @@ impl DocSyncService for WikiDocSyncService {
             task_id,
         )?;
         self.record(vec![proposal.clone()]).await?;
-        let resolution = engine
-            .resolve_principle_writeback(&proposal, sealed_envelope, key)
-            .await?;
+        let resolution = if key_id_mismatch {
+            engine
+                .resolve_principle_writeback(&proposal, sealed_envelope, "")
+                .await?
+        } else {
+            engine
+                .resolve_principle_writeback(&proposal, sealed_envelope, key)
+                .await?
+        };
         let mut chain = vec![proposal];
         chain.extend(resolution.clone());
         self.record(resolution).await?;
@@ -472,6 +494,45 @@ mod tests {
                 .encode(key.sign(payload).to_bytes()),
         };
         serde_json::to_vec(&sealed).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_mismatched_principle_key_id_stays_a_conflict() {
+        use base64::Engine as _;
+        let key = ed25519_dalek::SigningKey::from_bytes(&[11u8; 32]);
+        let key_b64 =
+            base64::engine::general_purpose::STANDARD.encode(key.verifying_key().to_bytes());
+        let repo = Arc::new(FakeRepo::default());
+        repo.seed("principles/no-hardcoding.md", "old principle");
+        let wiki = Arc::new(FakeWiki::default());
+        let events = Arc::new(RecordingEvents {
+            events: Mutex::new(Vec::new()),
+        });
+        let service = WikiDocSyncService::new(repo.clone(), wiki.clone(), events)
+            .with_principle_key(key_b64)
+            .with_principle_key_id("other-key");
+        let base = repo.read("principles/no-hardcoding.md").await.unwrap();
+        let chain = service
+            .submit_principle_writeback(
+                "principles/no-hardcoding.md",
+                &sealed_envelope(&key, b"new principle"),
+                &base.source_rev,
+                &sha256_hex(base.content.as_bytes()),
+                "doc-sync/sealed",
+                Some("editor"),
+                None,
+            )
+            .await
+            .unwrap();
+        let actions: Vec<&str> = chain.iter().map(|f| f.action.as_str()).collect();
+        assert_eq!(actions, vec!["writeback_proposed", "conflict"]);
+        assert_eq!(
+            repo.read("principles/no-hardcoding.md")
+                .await
+                .unwrap()
+                .content,
+            "old principle"
+        );
     }
 
     #[tokio::test]

@@ -1513,6 +1513,10 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             post(wiki::doc_sync_rebuild_handler),
         )
         .route(
+            "/api/v1/wiki/doc-sync/retry-writebacks",
+            post(wiki::doc_sync_retry_writebacks_handler),
+        )
+        .route(
             "/api/v1/wiki/doc-sync/project",
             post(wiki::doc_sync_project_handler),
         )
