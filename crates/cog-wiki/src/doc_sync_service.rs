@@ -82,8 +82,41 @@ impl DocSyncService for WikiDocSyncService {
         agent_id: Option<&str>,
         task_id: Option<&str>,
     ) -> SFResult<Vec<DocSyncFact>> {
-        let facts = self.engine().project_snapshot(agent_id, task_id).await?;
-        self.record(facts).await
+        let head = self.repository.snapshot().await?;
+        if head.source_rev.trim().is_empty() {
+            return Err(SFError::Validation(
+                "repository snapshot has no source revision".into(),
+            ));
+        }
+        let engine = self.engine();
+        let mut facts = Vec::with_capacity(head.documents.len());
+        let mut failed = 0usize;
+        for doc in &head.documents {
+            let mut doc = doc.clone();
+            if doc.source_rev.trim().is_empty() {
+                doc.source_rev = head.source_rev.clone();
+            }
+            match engine.write_wiki_and_verify(&doc, agent_id, task_id).await {
+                Ok(fact) => {
+                    self.record(vec![fact.clone()]).await?;
+                    facts.push(fact);
+                }
+                Err(error) => {
+                    failed += 1;
+                    tracing::warn!(
+                        doc_path = %doc.doc_path,
+                        error = %error,
+                        "design-document projection failed; the previous projection stays readable"
+                    );
+                }
+            }
+        }
+        if failed > 0 && facts.is_empty() {
+            return Err(SFError::Validation(format!(
+                "no design document could be projected ({failed} failed)"
+            )));
+        }
+        Ok(facts)
     }
 
     async fn submit_design_writeback(
