@@ -5365,7 +5365,13 @@ impl MainlineDeployer {
     // cap: fixed — 实测（2026-10-27 窗口 1~3 秒；2026-12-17 现网 rolling Job 在 7.5 秒内
     // 仍被拒，最终 connect_failed 使 rollout 停在 apply 前）。阶梯翻倍到 60 秒余量，
     // 覆盖策略面慢于旧实测的窗口；窗口变窄时再下调。
+    #[cfg(not(test))]
     const CI_ASK_RETRY_DELAYS_MS: [u64; 7] = [500, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
+    // Unit tests deliberately point at a refused port to prove the no-verdict path;
+    // keep the pre-fix fast ladder there so the suite does not wait a minute per case.
+    // cap: fixed — test-only ladder; production uses the seven-entry ladder above.
+    #[cfg(test)]
+    const CI_ASK_RETRY_DELAYS_MS: [u64; 4] = [500, 1_000, 2_000, 4_000];
 
     /// 问一次，按这一次的回答给出结论（复问的循环在上面那一层）。
     /// 一次 check run 的新旧次序。
