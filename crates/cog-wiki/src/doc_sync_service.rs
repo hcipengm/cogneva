@@ -8,7 +8,7 @@ use cog_core::contract::event_doc_sync::{DocSyncFact, DocSyncService};
 use cog_core::contract::event_fact::{EventPayload, EventStore, FactEvent};
 use cog_core::{SFError, SFResult, WikiBackend};
 
-use crate::doc_sync::{DocSyncEngine, DocumentRepository};
+use crate::doc_sync::{is_sha256_hex, DocSyncEngine, DocumentRepository};
 
 pub struct WikiDocSyncService {
     repository: Arc<dyn DocumentRepository>,
@@ -40,8 +40,32 @@ impl WikiDocSyncService {
         DocSyncEngine::new(self.repository.as_ref(), self.wiki.as_ref())
     }
 
+    fn validate_fact(&self, fact: &DocSyncFact) -> SFResult<()> {
+        if !fact.is_known_action() {
+            return Err(SFError::Validation(format!(
+                "doc_sync action {:?} is outside the closed set",
+                fact.action
+            )));
+        }
+        for (field, value) in [
+            ("sha256", fact.sha256.as_deref()),
+            ("base_sha256", fact.base_sha256.as_deref()),
+            ("proposed_sha256", fact.proposed_sha256.as_deref()),
+        ] {
+            if let Some(value) = value {
+                if !is_sha256_hex(value) {
+                    return Err(SFError::Validation(format!(
+                        "doc_sync.{field} must be 64 lowercase hex characters"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn record(&self, facts: Vec<DocSyncFact>) -> SFResult<Vec<DocSyncFact>> {
         for fact in &facts {
+            self.validate_fact(fact)?;
             let event_id = self.events.next_event_id();
             let mut event = FactEvent::new(EventPayload::DocSync(fact.clone()));
             event.event_id = Some(event_id);
@@ -72,6 +96,11 @@ impl DocSyncService for WikiDocSyncService {
         agent_id: Option<&str>,
         task_id: Option<&str>,
     ) -> SFResult<Vec<DocSyncFact>> {
+        if doc_path.starts_with("principles/") {
+            return Err(SFError::Validation(format!(
+                "principle document {doc_path} must go through the sealed-bundle writeback path"
+            )));
+        }
         let engine = self.engine();
         let proposal = engine.propose_writeback(
             doc_path,
@@ -100,6 +129,11 @@ impl DocSyncService for WikiDocSyncService {
         agent_id: Option<&str>,
         task_id: Option<&str>,
     ) -> SFResult<Vec<DocSyncFact>> {
+        if !doc_path.starts_with("principles/") {
+            return Err(SFError::Validation(format!(
+                "sealed-bundle writeback only applies to principles/, got {doc_path}"
+            )));
+        }
         let engine = self.engine();
         let key = self.principle_verify_key_b64.as_deref().unwrap_or_default();
         // The proposal must be recorded before resolution, including when the

@@ -691,6 +691,12 @@ fn submitted_tasks(
                 meta.timestamp = Some(chrono::Utc::now());
             }
         }
+        // 请求体里自带的交付记录先丢掉：那一格是服务端写的，里面有「谁说的」。
+        if let Some(fields) = task.input.as_object_mut() {
+            fields.remove(cog_core::types::task::INPUT_DELIVERABLE_RECORD);
+            fields.remove(cog_core::types::task::INPUT_DELIVERABLE_SUPERSEDED);
+        }
+        task.settle_deliverable();
         if req.intent_kind == IntentKind::Task
             && task.is_executable
             && task.requires_design_docs()
@@ -702,12 +708,6 @@ fn submitted_tasks(
             ))
             .with_code("design_doc_missing"));
         }
-        // 请求体里自带的交付记录先丢掉：那一格是服务端写的，里面有「谁说的」。
-        if let Some(fields) = task.input.as_object_mut() {
-            fields.remove(cog_core::types::task::INPUT_DELIVERABLE_RECORD);
-            fields.remove(cog_core::types::task::INPUT_DELIVERABLE_SUPERSEDED);
-        }
-        task.settle_deliverable();
         rows.push(task);
     }
     // 门每组都落一条根行：`goal_id` 就是它的 `task_id`，不是第四个 id。
@@ -993,9 +993,60 @@ fn task_reply(task: Task) -> serde_json::Value {
     reply
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The projection's event fold is not enough: the wiki bytes themselves must
+/// still hash to the reference sha256, otherwise the reference reads unjudged.
+async fn wiki_reference_problem(
+    state: &GatewayState,
+    reference: &cog_core::DesignDocRef,
+    wiki_path: Option<&str>,
+) -> Option<String> {
+    let Some(adapter) = state.wiki_adapter.as_ref() else {
+        return Some(format!(
+            "design_docs.unjudged: wiki backend is not wired to verify {}@{}",
+            reference.doc_path, reference.source_rev
+        ));
+    };
+    let Some(path) = wiki_path else {
+        return Some(format!(
+            "design_docs.unprojected: {} has no wiki projection path",
+            reference.doc_path
+        ));
+    };
+    match adapter.read_document(path).await {
+        Ok(doc) => {
+            let actual = sha256_hex(doc.content.as_bytes());
+            if actual != reference.sha256 {
+                Some(format!(
+                    "design_docs.conflict: wiki page {path} has sha256 {actual}, expected {}",
+                    reference.sha256
+                ))
+            } else {
+                None
+            }
+        }
+        Err(error) => Some(format!(
+            "design_docs.unjudged: wiki page {path} could not be read: {error}"
+        )),
+    }
+}
+
 /// Why one task's design-document references do not satisfy the precondition.
 async fn design_doc_problems(state: &GatewayState, task: &Task) -> Vec<String> {
     let mut problems = Vec::new();
+    if task.is_executable && task.requires_design_docs() && task.design_docs.is_empty() {
+        problems.push(format!(
+            "task {}: design_docs.missing: changes code or a system without a design reference",
+            task.id
+        ));
+    }
     for reference in &task.design_docs {
         let Some(reader) = state.design_doc_status.as_ref() else {
             problems.push(format!(
@@ -1005,7 +1056,13 @@ async fn design_doc_problems(state: &GatewayState, task: &Task) -> Vec<String> {
             continue;
         };
         match reader.design_doc_status(reference).await {
-            Ok(view) if view.is_verified() => {}
+            Ok(view) if view.is_verified() => {
+                if let Some(problem) =
+                    wiki_reference_problem(state, reference, view.wiki_path.as_deref()).await
+                {
+                    problems.push(format!("task {}: {problem}", task.id));
+                }
+            }
             Ok(view) => problems.push(format!(
                 "task {}: {}",
                 task.id,
@@ -1027,7 +1084,7 @@ async fn ensure_design_docs_verified(state: &GatewayState, task: &Task) -> Resul
         return Ok(());
     }
     Err(ApiError::bad_request(format!(
-        "task {} cannot be completed while design-document references are not verified: {}",
+        "task {} cannot proceed while design-document references are not verified: {}",
         task.id,
         problems.join("; ")
     ))
@@ -1052,6 +1109,24 @@ fn ensure_design_docs_evidence(
         ))
         .with_code("design_doc_evidence_missing"));
     };
+    for (label, cited) in [
+        ("semantic verdict", &evidence.verdict),
+        ("independent verifier", &evidence.verifier),
+    ] {
+        for doc in cited {
+            if !task.design_docs.iter().any(|reference| {
+                doc.doc_path == reference.doc_path
+                    && doc.source_rev == reference.source_rev
+                    && doc.sha256 == reference.sha256
+            }) {
+                return Err(ApiError::bad_request(format!(
+                    "task {} cannot be completed: the {label} cited an unverified reference {}@{}",
+                    task.id, doc.doc_path, doc.source_rev
+                ))
+                .with_code("design_doc_evidence_missing"));
+            }
+        }
+    }
     for reference in &task.design_docs {
         for (label, cited) in [
             ("semantic verdict", &evidence.verdict),
@@ -1083,14 +1158,30 @@ async fn design_doc_statuses(state: &GatewayState, task: &Task) -> Vec<serde_jso
             None => None,
         };
         rows.push(match view {
-            Some(view) => serde_json::json!({
-                "doc_path": reference.doc_path,
-                "source_rev": reference.source_rev,
-                "sha256": reference.sha256,
-                "state": view.state,
-                "wiki_path": view.wiki_path,
-                "problem": view.problem,
-            }),
+            Some(view) => {
+                let mut state_word = view.state.clone();
+                let mut problem = view.problem.clone();
+                if view.is_verified() {
+                    if let Some(wiki_problem) =
+                        wiki_reference_problem(state, reference, view.wiki_path.as_deref()).await
+                    {
+                        state_word = if wiki_problem.starts_with("design_docs.conflict") {
+                            "conflict".into()
+                        } else {
+                            "unprojected".into()
+                        };
+                        problem = Some(wiki_problem);
+                    }
+                }
+                serde_json::json!({
+                    "doc_path": reference.doc_path,
+                    "source_rev": reference.source_rev,
+                    "sha256": reference.sha256,
+                    "state": state_word,
+                    "wiki_path": view.wiki_path,
+                    "problem": problem,
+                })
+            }
             None => serde_json::json!({
                 "doc_path": reference.doc_path,
                 "source_rev": reference.source_rev,
@@ -1221,6 +1312,9 @@ pub async fn get_ready_tasks_handler(
         .collect();
     let mut replies = Vec::with_capacity(rows.len());
     for task in rows {
+        if !design_doc_problems(&state, &task).await.is_empty() {
+            continue;
+        }
         replies.push(task_reply_with_docs(&state, task).await);
     }
     Ok(Json(replies))
@@ -1230,6 +1324,9 @@ pub async fn schedule_task_handler(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
+    if let Some(task) = task_from_reading(state.orchestrator.get_task_checked(&id).await)? {
+        ensure_design_docs_verified(&state, &task).await?;
+    }
     state
         .orchestrator
         .schedule_task(&id)
@@ -1243,6 +1340,9 @@ pub async fn start_task_handler(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
+    if let Some(task) = task_from_reading(state.orchestrator.get_task_checked(&id).await)? {
+        ensure_design_docs_verified(&state, &task).await?;
+    }
     state
         .orchestrator
         .start_task(&id)
@@ -1650,6 +1750,10 @@ pub struct UpdateTaskRequest {
     /// 全部替换，不是追加：验收标准是一份清单，改它的人手里有完整的那一版。
     #[serde(default)]
     pub acceptance: Option<Vec<String>>,
+    /// 重新绑定设计文档引用（文档前进后的新 `(doc_path, source_rev, sha256)`）；
+    /// 新引用必须在本刻的投影与 wiki 字节上都 verified。
+    #[serde(default)]
+    pub design_docs: Option<Vec<cog_core::DesignDocRef>>,
 }
 
 fn double_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -1749,6 +1853,27 @@ pub async fn update_task_handler(
     }
     if let Some(acceptance) = req.acceptance.as_ref() {
         task.terminal = acceptance.join("；");
+    }
+    if let Some(design_docs) = req.design_docs.as_ref() {
+        for doc in design_docs {
+            if let Some(reason) = doc.malformed_reason() {
+                return Err(ApiError::bad_request(format!(
+                    "task {} has a malformed design reference: {reason}",
+                    task.id
+                ))
+                .with_code("design_doc_malformed"));
+            }
+        }
+        task.design_docs = design_docs.clone();
+        let problems = design_doc_problems(&state, &task).await;
+        if !problems.is_empty() {
+            return Err(ApiError::bad_request(format!(
+                "task {} cannot rebind design documents: {}",
+                task.id,
+                problems.join("; ")
+            ))
+            .with_code("design_doc_unverified"));
+        }
     }
 
     if let Some(parent) = req.parent_task_id.as_ref() {

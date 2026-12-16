@@ -90,6 +90,17 @@ impl DesignDocStatusView {
     }
 }
 
+/// One projected revision in the audit history of a document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocRevisionView {
+    pub doc_path: String,
+    pub source_rev: String,
+    pub sha256: String,
+    pub wiki_path: String,
+    pub projected_at: String,
+    pub first_event_id: String,
+}
+
 /// Read face for design-document reference status, published by the storage
 /// layer so task doors and task cards do not each rebuild the fold.
 #[async_trait::async_trait]
@@ -98,6 +109,9 @@ pub trait DesignDocStatusReader: Send + Sync {
         &self,
         reference: &crate::DesignDocRef,
     ) -> crate::SFResult<DesignDocStatusView>;
+
+    /// Every projected revision in event order, for audit reads of old revs.
+    async fn design_doc_revisions(&self) -> crate::SFResult<Vec<DocRevisionView>>;
 }
 
 /// Production entry for the bidirectional synchronization protocol. The

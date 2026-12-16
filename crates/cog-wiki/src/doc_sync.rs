@@ -13,6 +13,14 @@ use cog_core::contract::event_doc_sync::DocSyncFact;
 use cog_core::{DesignDocRef, SFError, SFResult, WikiBackend};
 use sha2::{Digest, Sha256};
 
+/// Whether `text` is a 64-character lowercase hexadecimal sha256.
+pub(crate) fn is_sha256_hex(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// Lowercase hex sha256 of the exact document bytes.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
@@ -189,7 +197,7 @@ impl<'a> DocSyncEngine<'a> {
         task_id: Option<&str>,
     ) -> SFResult<DocSyncFact> {
         safe_doc_path(doc_path)?;
-        if base_rev.trim().is_empty() || base_sha256.len() != 64 {
+        if base_rev.trim().is_empty() || !is_sha256_hex(base_sha256) {
             return Err(SFError::Validation(
                 "a writeback proposal needs its base revision and base sha256".into(),
             ));
