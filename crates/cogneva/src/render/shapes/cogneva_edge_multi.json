@@ -12,7 +12,8 @@
    "app.kubernetes.io/component": "edge"
   },
   "annotations": {
-   "cogneva.io/startup-policy": "measured"
+   "cogneva.io/startup-policy": "measured",
+   "cogneva.io/rollout-settle": "non-blocking"
   }
  },
  "spec": {

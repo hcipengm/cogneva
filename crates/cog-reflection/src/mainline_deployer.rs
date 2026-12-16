@@ -28194,6 +28194,31 @@ echo "||1"
         );
     }
 
+    /// A support workload whose declaration says its startup is non-blocking
+    /// must not join the settle gate: the worker edge's measured startup is
+    /// tens of minutes and the server rollout cannot wait behind it.
+    #[tokio::test]
+    async fn a_non_blocking_support_workload_does_not_join_the_settle_gate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin_dir = tmp.path().to_path_buf();
+        write_fake_bin(
+            &bin_dir,
+            "fake-kubectl",
+            "#!/bin/sh\ncase \"$*\" in\n  *\"get deployment\"*) printf 'cogneva-edge 4 non-blocking\\nmeilisearch 2\\n' ;;\n  *\"get statefulset\"*) echo 'redis 3' ;;\n  *) exit 0 ;;\nesac\nexit 0\n",
+        );
+        let kubectl = bin_dir.join("fake-kubectl").to_string_lossy().into_owned();
+        let executor = RolloutExecutor::new(kubectl, "cogneva", 1, 1, 8, 900);
+
+        let workloads = executor.support_workloads().await.unwrap();
+        let names: Vec<&str> = workloads.iter().map(|w| w.name.as_str()).collect();
+        assert!(names.contains(&"meilisearch"), "{workloads:?}");
+        assert!(names.contains(&"redis"), "{workloads:?}");
+        assert!(
+            !names.contains(&"cogneva-edge"),
+            "a non-blocking edge must not be part of support settle: {workloads:?}"
+        );
+    }
+
     /// The ConfigMap-consumer read is the third pre-flight read taken before
     /// anything changes, and it is retried for the same reason as the other
     /// two: the failure it would otherwise report is "no conclusion was
