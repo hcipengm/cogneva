@@ -1,14 +1,9 @@
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata: {name: redis-replica-data, namespace: cogneva}
-spec:
-  accessModes: ["ReadWriteOnce"]
-  resources: {requests: {storage: 5Gi}}
----
 # A promoted replica must keep a name after its Pod is recreated. A
 # Deployment's generated Pod name is not that name; this StatefulSet's
-# redis-replica-0 is. Migration: delete Deployment/redis-replica before
-# applying this file, then let the StatefulSet adopt the existing claim.
+# redis-replica-0 is. The replica is kept off the primary's node and its
+# volume is a volumeClaimTemplate so it follows that placement; migration:
+# delete Deployment/redis-replica (and any old static redis-replica-data claim)
+# before applying this file.
 apiVersion: v1
 kind: Service
 metadata: {name: redis-replica, namespace: cogneva}
@@ -32,6 +27,12 @@ spec:
     spec:
       nodeSelector:
         cogneva.site: server
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels: {"app.kubernetes.io/name": redis}
       containers:
         - name: redis
           image: redis:7-alpine
@@ -53,9 +54,11 @@ spec:
             requests: {cpu: 50m, memory: 128Mi}
             limits: {cpu: 500m, memory: 1Gi}
           volumeMounts: [{name: data, mountPath: /data}]
-      volumes:
-        - name: data
-          persistentVolumeClaim: {claimName: redis-replica-data}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources: {requests: {storage: 5Gi}}
 ---
 apiVersion: v1
 kind: Service
