@@ -13,7 +13,7 @@ use sqlx::{PgConnection, PgPool};
 
 use cog_core::contract::event_doc_sync::{
     DesignDocStatusReader, DesignDocStatusView, DocRevisionView, DocSyncFact, DocSyncRebuildReport,
-    DOC_SYNC_ACTIONS, DOC_SYNC_CONFLICT_REASONS,
+    DocWritebackView, DOC_SYNC_ACTIONS, DOC_SYNC_CONFLICT_REASONS,
 };
 use cog_core::{DesignDocRef, EventLog, EventPayload, EventStore, FactEvent, SFError, SFResult};
 
@@ -658,6 +658,24 @@ impl DesignDocStatusReader for PgDesignDocStatusReader {
 
     async fn rebuild_projections(&self) -> SFResult<DocSyncRebuildReport> {
         rebuild_doc_sync_projections(&self.pool).await
+    }
+
+    async fn pending_writebacks(&self) -> SFResult<Vec<DocWritebackView>> {
+        let state = doc_sync_state(&self.pool).await?;
+        Ok(state
+            .writebacks
+            .into_iter()
+            .filter(|w| w.state == "pending")
+            .map(|w| DocWritebackView {
+                doc_path: w.doc_path,
+                base_rev: w.base_rev,
+                base_sha256: w.base_sha256,
+                proposed_sha256: w.proposed_sha256,
+                object_ref: w.object_ref,
+                author: w.author,
+                at: w.at.to_rfc3339(),
+            })
+            .collect())
     }
 }
 

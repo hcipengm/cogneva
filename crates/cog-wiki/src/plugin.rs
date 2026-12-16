@@ -67,6 +67,11 @@ impl cog_core::SystemPlugin for WikiPlugin {
                                 service = service.with_principle_key(key);
                             }
                         }
+                        if let Ok(key_id) = std::env::var("COGNEVA_PRINCIPLE_KEY_ID") {
+                            if !key_id.trim().is_empty() {
+                                service = service.with_principle_key_id(key_id);
+                            }
+                        }
                         let service: Arc<dyn cog_core::contract::event_doc_sync::DocSyncService> =
                             Arc::new(service);
                         ctx.publish_service(service.clone());
@@ -140,6 +145,58 @@ impl cog_core::SystemPlugin for WikiPlugin {
                     error = %error,
                     "design-document startup projection failed; the previous projection stays readable"
                 ),
+            }
+            let reader = _ctx
+                .consume_service::<dyn cog_core::contract::event_doc_sync::DesignDocStatusReader>();
+            let objects = _ctx.consume_service::<dyn cog_core::ObjectBackend>();
+            if let (Some(reader), Some(objects)) = (reader, objects) {
+                match reader.pending_writebacks().await {
+                    Ok(pending) => {
+                        for wb in pending {
+                            let key = format!("doc-sync/{}", wb.proposed_sha256);
+                            match objects.get(&key).await {
+                                Ok(Some(bytes)) => match String::from_utf8(bytes) {
+                                    Ok(content) => {
+                                        if let Err(error) = service
+                                            .submit_design_writeback(
+                                                &wb.doc_path,
+                                                &content,
+                                                &wb.base_rev,
+                                                &wb.base_sha256,
+                                                &wb.object_ref,
+                                                Some(wb.author.as_str()),
+                                                None,
+                                            )
+                                            .await
+                                        {
+                                            warn!(
+                                                doc_path = %wb.doc_path,
+                                                error = %error,
+                                                "pending writeback retry failed"
+                                            );
+                                        }
+                                    }
+                                    Err(error) => warn!(
+                                        doc_path = %wb.doc_path,
+                                        error = %error,
+                                        "pending writeback bytes are not UTF-8"
+                                    ),
+                                },
+                                Ok(None) => warn!(
+                                    doc_path = %wb.doc_path,
+                                    key = %key,
+                                    "pending writeback object is missing"
+                                ),
+                                Err(error) => warn!(
+                                    doc_path = %wb.doc_path,
+                                    error = %error,
+                                    "pending writeback object read failed"
+                                ),
+                            }
+                        }
+                    }
+                    Err(error) => warn!(error = %error, "could not read pending writebacks"),
+                }
             }
         }
         Ok(())

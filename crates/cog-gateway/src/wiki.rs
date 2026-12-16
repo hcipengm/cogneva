@@ -381,6 +381,73 @@ pub async fn doc_sync_project_handler(
     }
 }
 
+/// `POST /api/v1/wiki/doc-sync/retry-writebacks` — retry pending proposals
+/// whose bytes are already in the content-addressed object store.
+pub async fn doc_sync_retry_writebacks_handler(State(state): State<Arc<GatewayState>>) -> Response {
+    let Some(service) = state.doc_sync_service.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "design-document sync service is not configured"})),
+        )
+            .into_response();
+    };
+    let Some(reader) = state.design_doc_status.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "design-document status reader is not configured"})),
+        )
+            .into_response();
+    };
+    let Some(objects) = state.object_backend.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "object storage is not configured for writeback proposals"})),
+        )
+            .into_response();
+    };
+    let pending = match reader.pending_writebacks().await {
+        Ok(pending) => pending,
+        Err(error) => return sync_error_response(error),
+    };
+    let mut retried = Vec::new();
+    let mut errors = Vec::new();
+    for wb in pending {
+        let key = format!("doc-sync/{}", wb.proposed_sha256);
+        match objects.get(&key).await {
+            Ok(Some(bytes)) => match String::from_utf8(bytes) {
+                Ok(content) => match service
+                    .submit_design_writeback(
+                        &wb.doc_path,
+                        &content,
+                        &wb.base_rev,
+                        &wb.base_sha256,
+                        &wb.object_ref,
+                        Some(wb.author.as_str()),
+                        None,
+                    )
+                    .await
+                {
+                    Ok(facts) => retried.push(json!({"doc_path": wb.doc_path, "facts": facts})),
+                    Err(error) => {
+                        errors.push(json!({"doc_path": wb.doc_path, "error": error.to_string()}))
+                    }
+                },
+                Err(error) => {
+                    errors.push(json!({"doc_path": wb.doc_path, "error": error.to_string()}))
+                }
+            },
+            Ok(None) => errors
+                .push(json!({"doc_path": wb.doc_path, "error": format!("missing object {key}")})),
+            Err(error) => errors.push(json!({"doc_path": wb.doc_path, "error": error.to_string()})),
+        }
+    }
+    (
+        StatusCode::OK,
+        Json(json!({"retried": retried, "errors": errors})),
+    )
+        .into_response()
+}
+
 /// `POST /api/v1/wiki/doc-sync/rebuild` — rebuild the materialized doc_sync
 /// projection tables from the append-only event stream.
 pub async fn doc_sync_rebuild_handler(State(state): State<Arc<GatewayState>>) -> Response {

@@ -101,6 +101,18 @@ pub struct DocRevisionView {
     pub first_event_id: String,
 }
 
+/// One pending writeback proposal read from the derived state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocWritebackView {
+    pub doc_path: String,
+    pub base_rev: String,
+    pub base_sha256: String,
+    pub proposed_sha256: String,
+    pub object_ref: String,
+    pub author: String,
+    pub at: String,
+}
+
 /// Result of rebuilding the materialized doc_sync projection tables.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocSyncRebuildReport {
@@ -126,6 +138,9 @@ pub trait DesignDocStatusReader: Send + Sync {
 
     /// Rebuild the derived projection tables from the doc_sync event stream.
     async fn rebuild_projections(&self) -> crate::SFResult<DocSyncRebuildReport>;
+
+    /// Pending writeback proposals that have not reached committed or conflict.
+    async fn pending_writebacks(&self) -> crate::SFResult<Vec<DocWritebackView>>;
 }
 
 /// Production entry for the bidirectional synchronization protocol. The
