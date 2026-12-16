@@ -6,13 +6,22 @@
 //! socket probes and readiness asks `redis-cli ping`.
 
 use super::stateful;
-use super::{field_env, Inputs};
+use super::{field_env, labels, Inputs, Profile, PLACEMENT_LABEL, SITE_SERVER};
 use cog_core::paths::APP_DIR;
 use cog_core::topology::CLUSTER_DOMAIN;
+use serde_json::{json, Value};
 
 const REDIS_IMAGE: &str = "redis:7-alpine";
 // cap: fixed — the redis protocol port the Service and DSNs name.
 const REDIS_PORT: u16 = 6379;
+// cap: fixed — the Redis Sentinel port the sentinel contract names.
+const SENTINEL_PORT: u16 = 26379;
+// cap: fixed — one Sentinel per server site node; quorum 2 of 3 tolerates one.
+const SENTINEL_REPLICAS: usize = 3;
+const SENTINEL_RESOURCES: &str = r#"
+requests: { cpu: 20m, memory: 32Mi }
+limits: { cpu: 200m, memory: 128Mi }
+"#;
 const REDIS_STORAGE: &str = "5Gi";
 const REDIS_PASSWORD_KEY: &str = "redis-password";
 const SECRET_NAME: &str = cog_core::topology::SECRET_INTERNAL;
@@ -269,6 +278,178 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
     }
 }
 
+/// The replica member: a stable StatefulSet identity with its own dynamic
+/// claim, following the primary Service by DNS. The renderer injects the
+/// required anti-affinity against the primary in `render/mod.rs`.
+pub fn replica_backend(inputs: &Inputs) -> stateful::BackendSpec {
+    let probes = stateful::ProbeSet {
+        startup: stateful::ProbeSet::tcp_probe("redis", 0, 5, 5, 60),
+        liveness: stateful::ProbeSet::tcp_probe("redis", 0, 20, 10, 6),
+        readiness: stateful::Probe {
+            action: stateful::ProbeAction::Exec {
+                command: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    "redis-cli -a \"$REDIS_PASSWORD\" --no-auth-warning ping".into(),
+                ],
+            },
+            initial_delay_seconds: 0,
+            period_seconds: 10,
+            timeout_seconds: 10,
+            failure_threshold: 6,
+        },
+    };
+    stateful::BackendSpec {
+        name: "redis-replica".into(),
+        app_name: "redis-replica".into(),
+        service_name: "redis-replica".into(),
+        component: "message-queue".into(),
+        image: REDIS_IMAGE.into(),
+        command: vec![
+            "sh".into(),
+            "-c".into(),
+            format!(
+                "exec redis-server --appendonly yes --dir /data \
+                 --requirepass \"$REDIS_PASSWORD\" --masterauth \"$REDIS_PASSWORD\" \
+                 --replicaof redis.{}.{} {REDIS_PORT} \
+                 --replica-announce-ip \"$POD_NAME.redis-replica.{}.{}\" \
+                 --replica-announce-port {REDIS_PORT}",
+                inputs.namespace, CLUSTER_DOMAIN, inputs.namespace, CLUSTER_DOMAIN,
+            ),
+        ],
+        args: Vec::new(),
+        env: vec![
+            secret_env("REDIS_PASSWORD", SECRET_NAME, REDIS_PASSWORD_KEY),
+            field_env("POD_NAME"),
+        ],
+        ports: vec![stateful::Port {
+            name: "redis".into(),
+            port: REDIS_PORT,
+        }],
+        mount_path: "/data".into(),
+        storage: REDIS_STORAGE.into(),
+        storage_class: None,
+        resources: resources(REDIS_RESOURCES),
+        probes,
+        pod_management_policy: String::new(),
+        anti_affinity: false,
+        replicas: Some(1),
+        init_containers: Vec::new(),
+        sidecars: Vec::new(),
+        extra_mounts: Vec::new(),
+        empty_dir_volumes: Vec::new(),
+        services: vec![stateful::BackendService {
+            name: "redis-replica".into(),
+            headless: true,
+            publish_not_ready_addresses: true,
+            port_names: vec!["redis".into()],
+        }],
+    }
+}
+
+/// Three Sentinels watching the stable primary member name. The sidecar loop
+/// follows redis-0's Pod IP only while redis-0 is still the active master; it
+/// never drags an active promoted master back to the demoted redis-0.
+pub fn sentinel(inputs: &Inputs) -> Vec<Value> {
+    let labels = json!(labels("redis-sentinel", "message-queue"));
+    let ns = &inputs.namespace;
+    let primary = format!("redis-0.redis.{ns}.{CLUSTER_DOMAIN}");
+    let ns = ns.clone();
+    let command = format!(
+        r#"cat > /data/sentinel.conf <<CONF
+port {SENTINEL_PORT}
+sentinel resolve-hostnames yes
+sentinel announce-hostnames yes
+sentinel monitor cogneva-master {primary} {REDIS_PORT} 2
+sentinel auth-pass cogneva-master $REDIS_PASSWORD
+sentinel down-after-milliseconds cogneva-master 5000
+sentinel failover-timeout cogneva-master 60000
+sentinel parallel-syncs cogneva-master 1
+CONF
+(
+  while true; do
+    sleep 5
+    ip=$(nslookup {primary} 2>/dev/null | awk '/^Address: / && $2 !~ /:/ {{print $2}}' | tail -n1)
+    [ -n "$ip" ] || continue
+    prev=$(cat /data/redis-0.last-ip 2>/dev/null || true)
+    if [ -z "$prev" ]; then
+      echo "$ip" > /data/redis-0.last-ip
+      continue
+    fi
+    cur=$(redis-cli -p {SENTINEL_PORT} sentinel get-master-addr-by-name cogneva-master 2>/dev/null | sed -n 1p)
+    primary_identity=0
+    case "$cur" in
+      "$prev"|{primary}) primary_identity=1 ;;
+    esac
+    if [ "$ip" != "$prev" ] && [ "$primary_identity" = 1 ]; then
+      redis-cli -p {SENTINEL_PORT} sentinel remove cogneva-master >/dev/null 2>&1 || true
+      redis-cli -p {SENTINEL_PORT} sentinel monitor cogneva-master "$ip" {REDIS_PORT} 2 >/dev/null 2>&1 || true
+      redis-cli -p {SENTINEL_PORT} sentinel set cogneva-master auth-pass "$REDIS_PASSWORD" >/dev/null 2>&1 || true
+      redis-cli -p {SENTINEL_PORT} sentinel set cogneva-master down-after-milliseconds 5000 >/dev/null 2>&1 || true
+      redis-cli -p {SENTINEL_PORT} sentinel set cogneva-master failover-timeout 60000 >/dev/null 2>&1 || true
+      redis-cli -p {SENTINEL_PORT} sentinel set cogneva-master parallel-syncs 1 >/dev/null 2>&1 || true
+    fi
+    if [ "$ip" != "$prev" ]; then
+      echo "$ip" > /data/redis-0.last-ip
+    fi
+  done
+) &
+exec redis-server /data/sentinel.conf --sentinel
+"#
+    );
+    let service = json!({
+        "apiVersion": "v1",
+        "kind": "Service",
+        "metadata": {"name": "redis-sentinel", "namespace": ns, "labels": labels},
+        "spec": {
+            "clusterIP": "None",
+            "publishNotReadyAddresses": true,
+            "selector": labels,
+            "ports": [{"name": "sentinel", "port": SENTINEL_PORT, "targetPort": "sentinel"}],
+        },
+    });
+    let mut pod = json!({
+        "containers": [{
+            "name": "sentinel",
+            "image": REDIS_IMAGE,
+            "imagePullPolicy": "IfNotPresent",
+            "command": ["sh", "-c"],
+            "args": [command],
+            "env": [{"name": "REDIS_PASSWORD", "valueFrom": {"secretKeyRef": {
+                "name": SECRET_NAME, "key": REDIS_PASSWORD_KEY,
+            }}}],
+            "ports": [{"name": "sentinel", "containerPort": SENTINEL_PORT}],
+            "resources": resources(SENTINEL_RESOURCES),
+            "volumeMounts": [{"name": "data", "mountPath": "/data"}],
+        }],
+        "affinity": {"podAntiAffinity": {"preferredDuringSchedulingIgnoredDuringExecution": [{
+            "weight": 100,
+            "podAffinityTerm": {
+                "topologyKey": "kubernetes.io/hostname",
+                "labelSelector": {"matchLabels": {"app": "redis-sentinel"}},
+            },
+        }]}},
+        "volumes": [{"name": "data", "emptyDir": {}}],
+    });
+    if inputs.profile == Profile::Multi {
+        pod["nodeSelector"] = json!({PLACEMENT_LABEL: SITE_SERVER});
+    }
+    let deployment = json!({
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {"name": "redis-sentinel", "namespace": ns, "labels": labels},
+        "spec": {
+            "replicas": SENTINEL_REPLICAS,
+            "selector": {"matchLabels": labels},
+            "template": {
+                "metadata": {"labels": labels},
+                "spec": pod,
+            },
+        },
+    });
+    vec![service, deployment]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -308,5 +489,43 @@ mod tests {
             spec.probes.readiness.action,
             stateful::ProbeAction::Exec { .. }
         ));
+    }
+
+    #[test]
+    fn the_replica_is_a_stable_member_following_the_primary_service() {
+        let spec = replica_backend(&test_fixtures::a());
+        assert_eq!(spec.name, "redis-replica");
+        assert_eq!(spec.app_name, "redis-replica");
+        assert_eq!(spec.service_name, "redis-replica");
+        assert_eq!(spec.replicas, Some(1));
+        let command = &spec.command[2];
+        assert!(command.contains("--masterauth \"$REDIS_PASSWORD\""));
+        assert!(command.contains("--replicaof redis.cogneva.svc.cluster.local 6379"));
+        assert!(command.contains(
+            "--replica-announce-ip \"$POD_NAME.redis-replica.cogneva.svc.cluster.local\""
+        ));
+        assert!(spec
+            .services
+            .iter()
+            .any(|s| s.name == "redis-replica" && s.headless && s.publish_not_ready_addresses));
+    }
+
+    #[test]
+    fn three_sentinels_watch_the_stable_primary_name_without_reverting_failover() {
+        let docs = sentinel(&test_fixtures::a());
+        assert_eq!(docs[0]["kind"], "Service");
+        assert_eq!(docs[0]["spec"]["clusterIP"], "None");
+        assert_eq!(docs[1]["kind"], "Deployment");
+        assert_eq!(docs[1]["spec"]["replicas"], 3);
+        let script = docs[1]["spec"]["template"]["spec"]["containers"][0]["args"][0]
+            .as_str()
+            .expect("sentinel script");
+        assert!(script.contains("sentinel resolve-hostnames yes"));
+        assert!(script.contains(
+            "sentinel monitor cogneva-master redis-0.redis.cogneva.svc.cluster.local 6379 2"
+        ));
+        assert!(script.contains("redis-0.last-ip"));
+        assert!(script.contains("primary_identity=0"));
+        assert!(docs[1]["spec"]["template"]["spec"]["nodeSelector"]["cogneva.site"] == "server");
     }
 }

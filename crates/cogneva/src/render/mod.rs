@@ -657,6 +657,7 @@ fn stateful_input(inputs: &Inputs, replicas: usize) -> stateful::StatefulRenderI
         backends.push(postgres_backend());
     }
     backends.push(redis::backend(inputs));
+    backends.push(redis::replica_backend(inputs));
     stateful::StatefulRenderInput {
         namespace: inputs.namespace.clone(),
         ready_servers: replicas,
@@ -682,6 +683,18 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
             serde_json::to_value(doc).map_err(|error| RenderError::Stateful(error.to_string()))
         })
         .collect::<Result<_, _>>()?;
+    if let Some(replica) = out
+        .iter_mut()
+        .find(|doc| doc["kind"] == "StatefulSet" && doc["metadata"]["name"] == "redis-replica")
+    {
+        replica["spec"]["template"]["spec"]["affinity"] = json!({
+            "podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [{
+                "topologyKey": "kubernetes.io/hostname",
+                "labelSelector": {"matchLabels": {"app.kubernetes.io/name": "redis"}},
+            }]}
+        });
+    }
+    out.extend(redis::sentinel(inputs));
     out.extend(registry_writer(inputs));
     // The standard profile keeps autoscaling off (chart default, not overridden).
     if inputs.profile != Profile::Standard {

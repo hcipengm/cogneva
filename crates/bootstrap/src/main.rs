@@ -3526,13 +3526,10 @@ const HELM_VERSION: &str = "v4.2.4";
 /// operator-provided service. The manifests live in the repository so the same
 /// install applies them, and re-applying is idempotent.
 async fn deploy_monitoring() -> Result<()> {
-    for (label, relative) in [
-        (
-            "观测栈（Loki / Prometheus，命名空间 monitoring）",
-            "deploy/monitoring",
-        ),
-        ("Redis 主从与 3 哨兵，命名空间 cogneva", "deploy/redis-ha"),
-    ] {
+    for (label, relative) in [(
+        "观测栈（Loki / Prometheus，命名空间 monitoring）",
+        "deploy/monitoring",
+    )] {
         let dir = repo_root().join(relative);
         if !dir.is_dir() {
             bail!("清单目录不存在: {}", dir.display());
