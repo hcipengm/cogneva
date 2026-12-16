@@ -10,6 +10,8 @@
 
 pub mod distiller;
 pub mod doc_sync;
+pub mod doc_sync_git;
+pub mod doc_sync_service;
 pub mod indexer;
 pub mod manager;
 pub mod meilisearch;
@@ -19,6 +21,8 @@ pub mod unified_knowledge_backend;
 pub mod vector_index;
 
 pub use distiller::{OrchestratorHandoff, WorkItemDistiller, WorkItemHandoff};
+pub use doc_sync_git::LocalGitDocumentRepository;
+pub use doc_sync_service::WikiDocSyncService;
 pub use indexer::{WikiIndexEntry, WikiIndexer};
 pub use manager::WikiManager;
 pub use page::{WikiPage, WikiPageType};

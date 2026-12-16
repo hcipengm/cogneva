@@ -146,6 +146,10 @@ pub struct CriterionVerdict {
     /// 不成立时，缺的是什么（点名到「不是做完的样子 / 判不了 / 不是意图要的」哪一问）。
     #[serde(default)]
     pub reason: String,
+    /// 完成判读过的设计文档引用：判词必须逐条记下 `doc_path + source_rev + sha256`，
+    /// 缺一条或与任务引用不一致都不能算通过。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub design_docs_read: Vec<cog_core::DesignDocRef>,
 }
 
 #[cfg(test)]

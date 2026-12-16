@@ -677,10 +677,11 @@ impl PgeRoundtable {
 
         let mut evaluation = self
             .evaluator
-            .completion_evaluation(
+            .completion_evaluation_with_design_docs(
                 roundtable_goal(task),
                 &plan.items,
                 plan.definition.as_deref(),
+                &task.design_docs,
             )
             .await;
         evaluation.enforce_change_artifact_integrity(generation.change_artifact_defect(task));
@@ -795,10 +796,11 @@ impl PgeRoundtable {
                 }
 
                 let mut evaluation = evaluator
-                    .completion_evaluation(
+                    .completion_evaluation_with_design_docs(
                         roundtable_goal(&task),
                         &plan.items,
                         plan.definition.as_deref(),
+                        &task.design_docs,
                     )
                     .await;
                 evaluation

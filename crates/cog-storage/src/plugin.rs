@@ -562,6 +562,11 @@ impl cog_core::SystemPlugin for StoragePlugin {
             ctx.publish_service::<dyn cog_core::LandingFactReader>(std::sync::Arc::new(
                 crate::postgres::landing_states::PostgresLandingFacts::new(pool.clone()),
             ));
+            ctx.publish_service::<dyn cog_core::contract::event_doc_sync::DesignDocStatusReader>(
+                std::sync::Arc::new(
+                    crate::postgres::doc_sync_store::PgDesignDocStatusReader::new(pool.clone()),
+                ),
+            );
 
             // 意图到达与接手：写面给对话那一屏，读面给把意图变成待办的那条循环。
             let intents = std::sync::Arc::new(

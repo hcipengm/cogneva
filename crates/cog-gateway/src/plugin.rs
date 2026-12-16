@@ -124,6 +124,10 @@ impl cog_core::SystemPlugin for GatewayPlugin {
         let agent_registry = ctx.require_service::<dyn cog_core::AgentRegistry>()?;
         let observability_gateway = ctx.consume_service::<dyn cog_core::ObservabilityGateway>();
         let wiki_adapter = ctx.consume_service::<dyn cog_core::WikiBackend>();
+        let design_doc_status =
+            ctx.consume_service::<dyn cog_core::contract::event_doc_sync::DesignDocStatusReader>();
+        let doc_sync_service =
+            ctx.consume_service::<dyn cog_core::contract::event_doc_sync::DocSyncService>();
         let wiki_distiller = ctx.consume_service::<dyn cog_core::WikiDistiller>();
         let supervisor: Arc<dyn cog_core::Supervisor> =
             ctx.require_service::<dyn cog_core::Supervisor>()?.clone();
@@ -280,6 +284,8 @@ impl cog_core::SystemPlugin for GatewayPlugin {
             &agent_registry,
             &observability_gateway,
             &wiki_adapter,
+            &design_doc_status,
+            &doc_sync_service,
             &wiki_distiller,
             &knowledge_backend,
             &supervisor,

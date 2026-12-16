@@ -518,6 +518,8 @@ fn build(
         observability_gateway: None,
         connection_manager: None,
         wiki_adapter: None,
+        design_doc_status: None,
+        doc_sync_service: None,
         wiki_distiller: None,
         knowledge_backend: None,
         user_store: None,
