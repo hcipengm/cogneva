@@ -113,7 +113,7 @@ impl<'a> DocSyncEngine<'a> {
 
     /// Project every document in the repository snapshot into the wiki,
     /// returning one `projected` fact per verified write.
-    async fn write_wiki_and_verify(
+    pub(crate) async fn write_wiki_and_verify(
         &self,
         doc: &RepoDocument,
         agent_id: Option<&str>,
