@@ -28,7 +28,7 @@ const APP_DATA_STORAGE: &str = "24Gi";
 // see APP_DATA_STORAGE for why it is a starting declaration, not a dial.
 const GIT_STORAGE: &str = "5Gi";
 // cap: fixed — the multi-site evolution claims' declared starting sizes; the
-// claims were rebuilt on node1 from measured usage, and a bound local-path
+// claims were rebuilt from measured usage, and a bound local-path
 // claim cannot shrink, so these stay their starting declaration.
 const EVOLUTION_SANDBOX_STORAGE: &str = "30Gi";
 const EVOLUTION_DATA_STORAGE: &str = "10Gi";
