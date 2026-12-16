@@ -125,6 +125,11 @@ pub const LOGS_LABEL: &str = "cogneva.io/logs";
 pub const EVOLUTION_CLAIM: &str = "cogneva-evolution-pvc";
 pub const EVOLUTION_SOURCE_CLAIM: &str = "cogneva-evolution-source-pvc";
 pub const EVOLUTION_DATA_CLAIM: &str = "cogneva-evolution-data-pvc";
+/// The multi-site evolution claims after the node1 rebuild: smaller claims,
+/// no separate source volume, and a git-remote claim of their own.
+pub const EVOLUTION_V2_SANDBOX_CLAIM: &str = "cogneva-evolution-v2-sandbox";
+pub const EVOLUTION_V2_DATA_CLAIM: &str = "cogneva-evolution-v2-data";
+pub const GIT_REMOTE_V2_CLAIM: &str = "cogneva-git-remote-v2";
 /// The sandbox executor's headless per-replica Service and its egress policy.
 pub const SANDBOX_PODS_SERVICE: &str = "cogneva-sandbox-executor-pods";
 pub const SANDBOX_EGRESS_POLICY: &str = "cogneva-sandbox-executor-egress";

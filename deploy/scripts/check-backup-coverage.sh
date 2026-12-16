@@ -171,8 +171,10 @@ def renderer_verdicts(profile=None):
     if profile == "k3s-multi":
         hm = re.search(r"fn\s+coverage_hash.*?if\s+profile\s*==\s*Profile::Multi\s*\{(.*?)\}", text, re.S)
         if hm:
-            for name, kind in re.findall(r'entries\.push\(\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*\)\)', hm.group(1)):
-                out[name] = kind
+            for lit, ident, kind in re.findall(r'entries\.push\(\(\s*(?:"([^"]+)"|([A-Z0-9_]+))\s*,\s*"([^"]+)"\s*\)\)', hm.group(1)):
+                name = lit or consts.get(ident, "")
+                if name:
+                    out[name] = kind
     return out
 
 

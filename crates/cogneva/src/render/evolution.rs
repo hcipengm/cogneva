@@ -26,6 +26,85 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_multi_profile_mounts_the_rebuilt_v2_claims_and_drops_the_source_volume() {
+        let mut inputs = Inputs {
+            namespace: "cogneva".into(),
+            profile: Profile::Multi,
+            ready_servers: 3,
+            image: "registry.example.invalid/cogneva:main-abc123".into(),
+            secrets_create: false,
+            gateway_max_replicas: 2,
+            security_gateway_max_replicas: 2,
+            limit_range: fixture_limit_range(),
+            workload_resources: fixture_workload_resources(),
+            topology: Default::default(),
+            config: crate::render::fixture_config(),
+            raw: false,
+        };
+        for profile in [Profile::Single, Profile::Standard] {
+            inputs.profile = profile;
+            let doc = render(&inputs).unwrap();
+            let pod = &doc["spec"]["template"]["spec"];
+            assert!(
+                pod["volumes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v["name"] == "source"),
+                "{profile:?} keeps the source volume"
+            );
+        }
+        inputs.profile = Profile::Multi;
+        let doc = render(&inputs).unwrap();
+        let pod = &doc["spec"]["template"]["spec"];
+        let mut claims: Vec<(String, String)> = pod["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| {
+                Some((
+                    v["name"].as_str()?.to_string(),
+                    v["persistentVolumeClaim"]["claimName"]
+                        .as_str()?
+                        .to_string(),
+                ))
+            })
+            .collect();
+        claims.sort();
+        assert_eq!(
+            claims,
+            vec![
+                (
+                    "app-data".to_string(),
+                    "cogneva-evolution-v2-data".to_string()
+                ),
+                (
+                    "git-remote".to_string(),
+                    "cogneva-git-remote-v2".to_string()
+                ),
+                (
+                    "sandbox-data".to_string(),
+                    "cogneva-evolution-v2-sandbox".to_string()
+                ),
+            ]
+        );
+        assert!(!pod["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["name"] == "source"));
+        let env = pod["containers"][0]["env"].as_array().unwrap();
+        let mounts = env
+            .iter()
+            .find(|e| e["name"] == "COGNEVA_DATA_VOLUME_MOUNTS")
+            .unwrap()["value"]
+            .as_str()
+            .unwrap();
+        assert!(mounts.contains("cogneva-evolution-v2-data=/var/lib/cogneva-data"));
+        assert!(mounts.contains("cogneva-evolution-v2-sandbox=/opt/cogneva/sandbox"));
+    }
+
+    #[test]
     fn init_and_main_containers_both_take_the_single_image_input() {
         let inputs = Inputs {
             namespace: "other-ns".into(),

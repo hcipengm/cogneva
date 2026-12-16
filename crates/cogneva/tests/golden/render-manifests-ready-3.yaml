@@ -3449,12 +3449,11 @@ spec:
         - name: COGNEVA_DECOMPOSITION_ORPHAN_WATCH_ENABLED
           value: 'false'
         - name: COGNEVA_DATA_VOLUME_CLAIM
-          value: cogneva-evolution-data-pvc
+          value: cogneva-evolution-v2-data
         - name: COGNEVA_DATA_VOLUME_MOUNTS
           value: |
-            cogneva-evolution-data-pvc=/var/lib/cogneva-data
-            cogneva-evolution-pvc=/opt/cogneva/sandbox
-            cogneva-evolution-source-pvc=/opt/cogneva/sandbox/src
+            cogneva-evolution-v2-data=/var/lib/cogneva-data
+            cogneva-evolution-v2-sandbox=/opt/cogneva/sandbox
         - name: COGNEVA_CLAIM_STORE_METRICS_URL
           value: http://cogneva-claim-store.cogneva.svc:9100/metrics
         - name: COGNEVA_REGISTRY_CLAIM
@@ -3589,8 +3588,6 @@ spec:
         volumeMounts:
         - mountPath: /opt/cogneva/sandbox
           name: sandbox-data
-        - mountPath: /opt/cogneva/sandbox/src
-          name: source
         - mountPath: /var/lib/cogneva-data
           name: app-data
         - mountPath: /host-git
@@ -3667,8 +3664,6 @@ spec:
         imagePullPolicy: Always
         name: seed-source
         volumeMounts:
-        - mountPath: /opt/cogneva/sandbox/src
-          name: source
         - mountPath: /opt/cogneva/sandbox
           name: sandbox-data
         - mountPath: /host-git
@@ -3682,20 +3677,17 @@ spec:
       volumes:
       - name: sandbox-data
         persistentVolumeClaim:
-          claimName: cogneva-evolution-pvc
-      - name: source
-        persistentVolumeClaim:
-          claimName: cogneva-evolution-source-pvc
+          claimName: cogneva-evolution-v2-sandbox
       - name: app-data
         persistentVolumeClaim:
-          claimName: cogneva-evolution-data-pvc
+          claimName: cogneva-evolution-v2-data
       - hostPath:
           path: /var/lib/cogneva-build-gate
           type: DirectoryOrCreate
         name: build-gate
       - name: git-remote
         persistentVolumeClaim:
-          claimName: cogneva-git-remote-pvc
+          claimName: cogneva-git-remote-v2
       - configMap:
           name: cogneva-json
         name: cogneva-json
@@ -3711,7 +3703,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   annotations:
-    cogneva.io/backup-coverage: 236cee92743dc4b3a7c388be786c57598d2098dffcffff3709502549a2118ba2
+    cogneva.io/backup-coverage: b80a0715c0091d5b9dc84ece971bba14d410b20bd934bc7a313b44df24afb903
     cogneva.io/backup-offsite-restore-from-restic: null
   labels:
     app.kubernetes.io/component: backup
@@ -3842,10 +3834,10 @@ spec:
               claimName: app-data-new
           - name: evolution-data
             persistentVolumeClaim:
-              claimName: cogneva-evolution-data-pvc
+              claimName: cogneva-evolution-v2-data
           - name: git-remote
             persistentVolumeClaim:
-              claimName: cogneva-git-remote-pvc
+              claimName: cogneva-git-remote-v2
           - name: backup
             persistentVolumeClaim:
               claimName: cogneva-backup-pvc
@@ -4555,29 +4547,14 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
     app.kubernetes.io/version: 0.5.10
-  name: cogneva-evolution-pvc
+  name: cogneva-evolution-v2-sandbox
   namespace: cogneva
 spec:
   accessModes:
   - ReadWriteOnce
-  storageClassName: local-path
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  annotations:
-    helm.sh/resource-policy: keep
-  labels:
-    app.kubernetes.io/component: evolution-source
-    app.kubernetes.io/instance: cogneva
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/name: cogneva
-    app.kubernetes.io/version: 0.5.10
-  name: cogneva-evolution-source-pvc
-  namespace: cogneva
-spec:
-  accessModes:
-  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 30Gi
   storageClassName: local-path
 ---
 apiVersion: v1
@@ -4591,11 +4568,15 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/name: cogneva
     app.kubernetes.io/version: 0.5.10
-  name: cogneva-evolution-data-pvc
+  name: cogneva-evolution-v2-data
   namespace: cogneva
 spec:
   accessModes:
   - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+  storageClassName: local-path
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -4643,7 +4624,7 @@ metadata:
   labels:
     app.kubernetes.io/component: evolution
     app.kubernetes.io/name: cogneva
-  name: cogneva-git-remote-pvc
+  name: cogneva-git-remote-v2
   namespace: cogneva
 spec:
   accessModes:

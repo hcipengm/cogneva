@@ -9,7 +9,8 @@
 use super::{Inputs, Profile};
 use cog_core::topology::{
     COMPONENT_SECURITY_GATEWAY, EVOLUTION_CLAIM, EVOLUTION_DATA_CLAIM, EVOLUTION_SOURCE_CLAIM,
-    K8S_INSTANCE_LABEL, K8S_VERSION_LABEL, LABEL_COMPONENT, LABEL_NAME, MANAGED_BY_LABEL,
+    EVOLUTION_V2_DATA_CLAIM, EVOLUTION_V2_SANDBOX_CLAIM, GIT_REMOTE_V2_CLAIM, K8S_INSTANCE_LABEL,
+    K8S_VERSION_LABEL, LABEL_COMPONENT, LABEL_NAME, MANAGED_BY_LABEL,
 };
 use serde_json::{json, Map, Value};
 
@@ -26,6 +27,11 @@ const APP_DATA_STORAGE: &str = "24Gi";
 // cap: fixed — the live bare-repo / git-mirror claim's declared starting size;
 // see APP_DATA_STORAGE for why it is a starting declaration, not a dial.
 const GIT_STORAGE: &str = "5Gi";
+// cap: fixed — the multi-site evolution claims' declared starting sizes; the
+// claims were rebuilt on node1 from measured usage, and a bound local-path
+// claim cannot shrink, so these stay their starting declaration.
+const EVOLUTION_SANDBOX_STORAGE: &str = "30Gi";
+const EVOLUTION_DATA_STORAGE: &str = "10Gi";
 
 const LOCAL_PATH_CLASS: &str = "local-path";
 const MANAGED_BY: &str = "Helm";
@@ -106,30 +112,49 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
     ));
 
     let evolution_class = (inputs.profile != Profile::Standard).then_some(LOCAL_PATH_CLASS);
-    out.push(claim(
-        ns,
-        EVOLUTION_CLAIM,
-        helm_labels("evolution"),
-        true,
-        evolution_class,
-        None,
-    ));
-    out.push(claim(
-        ns,
-        EVOLUTION_SOURCE_CLAIM,
-        helm_labels("evolution-source"),
-        true,
-        evolution_class,
-        None,
-    ));
-    out.push(claim(
-        ns,
-        EVOLUTION_DATA_CLAIM,
-        helm_labels("evolution-data"),
-        true,
-        None,
-        None,
-    ));
+    if inputs.profile == Profile::Multi {
+        out.push(claim(
+            ns,
+            EVOLUTION_V2_SANDBOX_CLAIM,
+            helm_labels("evolution"),
+            true,
+            Some(LOCAL_PATH_CLASS),
+            Some(EVOLUTION_SANDBOX_STORAGE),
+        ));
+        out.push(claim(
+            ns,
+            EVOLUTION_V2_DATA_CLAIM,
+            helm_labels("evolution-data"),
+            true,
+            Some(LOCAL_PATH_CLASS),
+            Some(EVOLUTION_DATA_STORAGE),
+        ));
+    } else {
+        out.push(claim(
+            ns,
+            EVOLUTION_CLAIM,
+            helm_labels("evolution"),
+            true,
+            evolution_class,
+            None,
+        ));
+        out.push(claim(
+            ns,
+            EVOLUTION_SOURCE_CLAIM,
+            helm_labels("evolution-source"),
+            true,
+            evolution_class,
+            None,
+        ));
+        out.push(claim(
+            ns,
+            EVOLUTION_DATA_CLAIM,
+            helm_labels("evolution-data"),
+            true,
+            None,
+            None,
+        ));
+    }
 
     let app_data = match inputs.profile {
         Profile::Multi => APP_DATA_CLAIM_MULTI,
@@ -161,9 +186,14 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             Profile::Standard => None,
             Profile::Single => unreachable!(),
         };
+        let remote_claim = if inputs.profile == Profile::Multi {
+            GIT_REMOTE_V2_CLAIM
+        } else {
+            GIT_REMOTE_CLAIM
+        };
         out.push(claim(
             ns,
-            GIT_REMOTE_CLAIM,
+            remote_claim,
             name_component("evolution"),
             true,
             remote_class,
@@ -227,9 +257,15 @@ mod tests {
             .collect();
         assert!(names.contains(&"app-data-new"));
         assert!(names.contains(&"app-git-remote-new"));
-        assert!(names.contains(&"cogneva-git-remote-pvc"));
+        assert!(names.contains(&"cogneva-evolution-v2-sandbox"));
+        assert!(names.contains(&"cogneva-evolution-v2-data"));
+        assert!(names.contains(&"cogneva-git-remote-v2"));
+        assert!(!names.contains(&"cogneva-evolution-pvc"));
+        assert!(!names.contains(&"cogneva-evolution-source-pvc"));
+        assert!(!names.contains(&"cogneva-evolution-data-pvc"));
+        assert!(!names.contains(&"cogneva-git-remote-pvc"));
         assert!(!names.contains(&"cogneva-data-pvc"));
-        assert_eq!(names.len(), 8);
+        assert_eq!(names.len(), 7);
 
         let standard = pvcs(Profile::Standard);
         let names: Vec<_> = standard
@@ -259,8 +295,29 @@ mod tests {
 
         let multi = pvcs(Profile::Multi);
         assert_eq!(
-            named(&multi, "cogneva-git-remote-pvc")["spec"]["storageClassName"],
+            named(&multi, "cogneva-git-remote-v2")["spec"]["storageClassName"],
             "cogneva-local-retain"
+        );
+        assert_eq!(
+            named(&multi, "cogneva-evolution-v2-sandbox")["spec"]["storageClassName"],
+            "local-path"
+        );
+        assert_eq!(
+            named(&multi, "cogneva-evolution-v2-sandbox")["spec"]["resources"]["requests"]
+                ["storage"],
+            "30Gi"
+        );
+        assert_eq!(
+            named(&multi, "cogneva-evolution-v2-data")["spec"]["storageClassName"],
+            "local-path"
+        );
+        assert_eq!(
+            named(&multi, "cogneva-evolution-v2-data")["spec"]["resources"]["requests"]["storage"],
+            "10Gi"
+        );
+        assert_eq!(
+            named(&multi, "cogneva-git-remote-v2")["spec"]["resources"]["requests"]["storage"],
+            "5Gi"
         );
         assert_eq!(
             named(&multi, "app-git-remote-new")["spec"]["storageClassName"],
@@ -281,9 +338,10 @@ mod tests {
         let docs = pvcs(Profile::Multi);
         for name in [
             "cogneva-backup-pvc",
-            "cogneva-evolution-pvc",
+            "cogneva-evolution-v2-sandbox",
+            "cogneva-evolution-v2-data",
             "app-data-new",
-            "cogneva-git-remote-pvc",
+            "cogneva-git-remote-v2",
             "app-git-remote-new",
         ] {
             assert_eq!(

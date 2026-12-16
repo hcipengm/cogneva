@@ -21,7 +21,8 @@ use cog_core::paths::{DATA_DIR, PROGRESS_DIR, PROGRESS_FILE};
 use cog_core::progress::PROGRESS_FILE_ENV;
 use cog_core::topology::{
     CLUSTER_DOMAIN, DB_ROLE_BOOTSTRAP_CONFIGMAP, EVOLUTION, EVOLUTION_CLAIM, EVOLUTION_DATA_CLAIM,
-    EVOLUTION_SOURCE_CLAIM, K8S_INSTANCE_LABEL, K8S_VERSION_LABEL, LABEL_COMPONENT, LABEL_NAME,
+    EVOLUTION_SOURCE_CLAIM, EVOLUTION_V2_DATA_CLAIM, EVOLUTION_V2_SANDBOX_CLAIM,
+    GIT_REMOTE_V2_CLAIM, K8S_INSTANCE_LABEL, K8S_VERSION_LABEL, LABEL_COMPONENT, LABEL_NAME,
     LOGS_LABEL, MANAGED_BY_LABEL, REGISTRY_CLAIM,
 };
 use serde_json::{json, Map, Value};
@@ -260,6 +261,7 @@ const COVERAGE_COMMON: &[(&str, &str)] = &[
 fn coverage_hash(profile: Profile) -> String {
     let mut entries: Vec<(&str, &str)> = COVERAGE_COMMON.to_vec();
     if profile == Profile::Multi {
+        entries.push((EVOLUTION_V2_SANDBOX_CLAIM, "discardable"));
         entries.push(("app-git-remote-new", "discardable"));
     }
     entries.sort_by_key(|(name, _)| *name);
@@ -278,8 +280,15 @@ fn backup_job(inputs: &Inputs) -> Value {
     } else {
         APP_DATA_CLAIM_SINGLE
     };
+    let evolution_data_claim = if inputs.profile == Profile::Multi {
+        EVOLUTION_V2_DATA_CLAIM
+    } else {
+        EVOLUTION_DATA_CLAIM
+    };
     let git_remote_volume = if inputs.profile == Profile::Single {
         json!({"name": "git-remote", "hostPath": {"path": format!("{}/git-remote", DATA_DIR), "type": "Directory"}})
+    } else if inputs.profile == Profile::Multi {
+        json!({"name": "git-remote", "persistentVolumeClaim": {"claimName": GIT_REMOTE_V2_CLAIM}})
     } else {
         json!({"name": "git-remote", "persistentVolumeClaim": {"claimName": GIT_REMOTE_CLAIM}})
     };
@@ -358,7 +367,7 @@ fn backup_job(inputs: &Inputs) -> Value {
                             "volumes": [
                                 {"name": "progress", "emptyDir": {}},
                                 {"name": "data", "persistentVolumeClaim": {"claimName": data_claim}},
-                                {"name": "evolution-data", "persistentVolumeClaim": {"claimName": EVOLUTION_DATA_CLAIM}},
+                                {"name": "evolution-data", "persistentVolumeClaim": {"claimName": evolution_data_claim}},
                                 git_remote_volume,
                                 {"name": "backup", "persistentVolumeClaim": {"claimName": BACKUP_CLAIM}},
                                 {"name": "offsite", "hostPath": {"path": OFFSITE_DIR, "type": "DirectoryOrCreate"}},
@@ -568,7 +577,7 @@ mod tests {
         );
         assert_eq!(
             coverage_hash(Profile::Multi),
-            "236cee92743dc4b3a7c388be786c57598d2098dffcffff3709502549a2118ba2"
+            "b80a0715c0091d5b9dc84ece971bba14d410b20bd934bc7a313b44df24afb903"
         );
     }
 
@@ -591,7 +600,10 @@ mod tests {
             .filter_map(|v| v["persistentVolumeClaim"]["claimName"].as_str())
             .collect();
         assert!(claims.contains(&"app-data-new"));
-        assert!(claims.contains(&"cogneva-git-remote-pvc"));
+        assert!(claims.contains(&"cogneva-evolution-v2-data"));
+        assert!(claims.contains(&"cogneva-git-remote-v2"));
+        assert!(!claims.contains(&"cogneva-evolution-data-pvc"));
+        assert!(!claims.contains(&"cogneva-git-remote-pvc"));
     }
 
     #[test]
