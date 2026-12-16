@@ -91,7 +91,10 @@ ck_has "4. 说清是同一份配置" "指纹不一致" "$out"
 #    searxng），所以删一条跌不破——删两条。这一格判的是「下界这个声明还在被
 #    核对」，不是「恰好删掉哪一条」。
 mirror
-rm -f "${work}/root/${evolution_single}" "${work}/root/${sandbox_single}"
+# 真树现在有很多读配置的工作负载（备份/演练/副本等），只删两条跌不破下界；
+# 把 k3s-single 形态里除一份 config 和一份消费者外的清单删掉，留下一条消费者。
+find "${work}/root/deploy/rendered/k3s-single" -maxdepth 1 -name '*.yaml' \
+    ! -name '10-configmap-*.yaml' ! -name '41-deployment-cogneva.yaml' -delete
 out="$(run)"
 ck "5. 消费者只剩一条：红" 1 "$out" "$(rc)"
 ck_has "5. 报出下界" "下界是 4" "$out"

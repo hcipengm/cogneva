@@ -194,6 +194,7 @@ impl<'a> DocSyncEngine<'a> {
     }
 
     /// Build a `writeback_proposed` fact from a wiki edit carrying its baseline.
+    #[allow(clippy::too_many_arguments)]
     pub fn propose_writeback(
         &self,
         doc_path: &str,

@@ -299,6 +299,7 @@ impl cog_core::SystemPlugin for StoragePlugin {
                     })
             }
 
+            #[allow(clippy::too_many_arguments)]
             async fn connect_pool(
                 u: String,
                 strict_persistence: bool,

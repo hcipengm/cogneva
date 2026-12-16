@@ -182,14 +182,12 @@ pub fn validate_doc_sync_fact(fact: &DocSyncFact) -> SFResult<()> {
         ("proposed_sha256", fact.proposed_sha256.as_deref()),
         ("commit", fact.commit.as_deref()),
     ] {
-        if let Some(value) = value {
-            if field == "sha256" || field == "base_sha256" || field == "proposed_sha256" {
-                if !is_sha256(value) {
-                    return Err(SFError::Validation(format!(
-                        "doc_sync.{field} must be 64 lowercase hex characters"
-                    )));
-                }
-            }
+        let invalid_digest = matches!(field, "sha256" | "base_sha256" | "proposed_sha256")
+            && value.is_some_and(|v| !is_sha256(v));
+        if invalid_digest {
+            return Err(SFError::Validation(format!(
+                "doc_sync.{field} must be 64 lowercase hex characters"
+            )));
         }
     }
     match fact.action.as_str() {
@@ -776,8 +774,8 @@ mod tests {
         assert!(design_docs_allow_completion(
             &task,
             &state,
-            &[reference.clone()],
-            &[reference.clone()]
+            std::slice::from_ref(&reference),
+            std::slice::from_ref(&reference)
         )
         .is_err());
         let mut projected = state.clone();
@@ -793,15 +791,19 @@ mod tests {
             },
         );
         // Verified projection but missing verifier evidence is refused.
-        assert!(
-            design_docs_allow_completion(&task, &projected, &[reference.clone()], &[]).is_err()
-        );
+        assert!(design_docs_allow_completion(
+            &task,
+            &projected,
+            std::slice::from_ref(&reference),
+            &[]
+        )
+        .is_err());
         // Same rev and sha in both verdict and verifier evidence passes.
         assert!(design_docs_allow_completion(
             &task,
             &projected,
-            &[reference.clone()],
-            &[reference.clone()]
+            std::slice::from_ref(&reference),
+            std::slice::from_ref(&reference)
         )
         .is_ok());
         // Document advances: the old reference is stale and cannot complete.
@@ -820,8 +822,8 @@ mod tests {
         assert!(design_docs_allow_completion(
             &task,
             &moved,
-            &[reference.clone()],
-            &[reference.clone()]
+            std::slice::from_ref(&reference),
+            std::slice::from_ref(&reference)
         )
         .is_err());
     }
