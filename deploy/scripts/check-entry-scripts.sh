@@ -124,6 +124,7 @@ if [ "${#tests_unavailable[@]}" -gt 0 ]; then
 elif command -v bash >/dev/null 2>&1; then
     printf '\n== script tests（本执行器判 lane ∈ {%s}）\n' "${entry_lanes}"
     for t in deploy/scripts/tests/*.test.sh .github/scripts/tests/*.test.sh scripts/eval/*.test.sh; do
+        [ -f "${t}" ] || continue
         lane="$(lane_of "${t}")"
         if [ -n "${lane}" ]; then
             case ",${entry_lanes}," in

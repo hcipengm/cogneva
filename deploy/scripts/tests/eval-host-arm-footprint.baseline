@@ -4,10 +4,3 @@ deploy/k3s/cogneva-json-configmap.yaml
 deploy/k3s/network-policy.yaml
 deploy/runtime-pods.yaml
 deploy/scripts/tests/control-plane-reachability.test.sh
-scripts/eval/eval-ceiling-reading.sh
-scripts/eval/eval-host-arm.sh
-scripts/eval/eval-host-arm.test.sh
-scripts/eval/eval-registered-rerun.sh
-scripts/eval/eval-skipped-leg-reading.sh
-scripts/eval/eval-switch.sh
-scripts/eval/eval-switch.test.sh
