@@ -15,7 +15,7 @@ use super::agents::{BUILDAH_ROOT, PODMAN_ROOT};
 use super::defaults::CLUSTER_TIMEZONE;
 use super::network_policies::{LOKI_PUSH_PORT, POSTGRES_PORT, QDRANT_PORT};
 use super::pvcs::{APP_DATA_CLAIM_MULTI, APP_DATA_CLAIM_SINGLE};
-use super::{Inputs, Profile};
+use super::{Inputs, Profile, PLACEMENT_LABEL, SITE_SERVER};
 use cog_core::env::{DATABASE_URL, IMAGE_REF, INSTANCE_FINGERPRINT};
 use cog_core::paths::{DATA_DIR, PROGRESS_DIR, PROGRESS_FILE};
 use cog_core::progress::PROGRESS_FILE_ENV;
@@ -128,6 +128,82 @@ fn secret_env(name: &str, key: &str, optional: bool) -> Value {
 
 fn value_env(name: &str, value: &str) -> Value {
     json!({"name": name, "value": value})
+}
+
+fn secret_env_from(secret: &str, name: &str, key: &str) -> Value {
+    json!({"name": name, "valueFrom": {"secretKeyRef": {"name": secret, "key": key}}})
+}
+
+/// CronJob that takes the daily physical PostgreSQL base backup and streams it
+/// to the shared object prefix alongside the WAL archive.
+fn pg_basebackup_job(inputs: &Inputs, config_checksum: &str) -> Value {
+    let ns = inputs.namespace.as_str();
+    let host = |service: &str| format!("{service}.{ns}.{CLUSTER_DOMAIN}");
+    let env = json!([
+        value_env("TZ", CLUSTER_TIMEZONE),
+        value_env("COGNEVA_CONFIG_PATH", "/etc/cogneva/cogneva.json"),
+        value_env(
+            crate::pg_wal_archive::PG_BASEBACKUP_PREFIX_ENV,
+            crate::pg_wal_archive::PG_BASEBACKUP_PREFIX,
+        ),
+        value_env("COGNEVA_PG_BASEBACKUP_HOST", &host("postgres")),
+        value_env("COGNEVA_PG_BASEBACKUP_PORT", &POSTGRES_PORT.to_string()),
+        value_env("COGNEVA_PG_BASEBACKUP_USER", "replicator"),
+        secret_env_from("patroni-credentials", "PGPASSWORD", "replication-password"),
+        secret_env("S3_ACCESS_KEY", "s3-access-key", false),
+        secret_env("S3_SECRET_KEY", "s3-secret-key", false),
+    ]);
+    let doc = json!({
+        "apiVersion": "batch/v1",
+        "kind": "CronJob",
+        "metadata": {
+            "name": "cogneva-pg-basebackup",
+            "namespace": ns,
+            "labels": labels("pg-basebackup", false),
+        },
+        "spec": {
+            "schedule": "47 2 * * *",
+            "timeZone": CRON_TIMEZONE,
+            "concurrencyPolicy": "Forbid",
+            "startingDeadlineSeconds": BACKUP_STARTING_DEADLINE_SECONDS,
+            "successfulJobsHistoryLimit": HISTORY_KEEP_DONE,
+            "failedJobsHistoryLimit": HISTORY_KEEP_FAILED,
+            "jobTemplate": {
+                "spec": {
+                    "backoffLimit": BACKUP_BACKOFF_COUNT,
+                    "template": {
+                        "metadata": {
+                            "labels": pod_labels("pg-basebackup"),
+                            "annotations": {"checksum/config": config_checksum},
+                        },
+                        "spec": {
+                            "restartPolicy": "Never",
+                            "securityContext": security_context(),
+                            "nodeSelector": {PLACEMENT_LABEL: SITE_SERVER},
+                            "containers": [{
+                                "name": "pg-basebackup",
+                                "image": "",
+                                "imagePullPolicy": "IfNotPresent",
+                                "args": ["pg-basebackup-ship"],
+                                "env": env,
+                                "resources": {
+                                    "requests": {"cpu": "100m", "memory": "128Mi"},
+                                    "limits": {"cpu": "1", "memory": "1Gi"},
+                                },
+                                "volumeMounts": [
+                                    {"name": "cogneva-config", "mountPath": "/etc/cogneva", "readOnly": true},
+                                ],
+                            }],
+                            "volumes": [
+                                {"name": "cogneva-config", "configMap": {"name": "cogneva-json"}},
+                            ],
+                        },
+                    },
+                },
+            },
+        },
+    });
+    with_images(doc, &inputs.image)
 }
 
 fn progress_probe() -> Value {
@@ -276,7 +352,7 @@ fn coverage_hash(profile: Profile) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))
 }
 
-fn backup_job(inputs: &Inputs) -> Value {
+fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
     let ns = inputs.namespace.as_str();
     let data_claim = if inputs.profile == Profile::Multi {
         APP_DATA_CLAIM_MULTI
@@ -313,6 +389,17 @@ fn backup_job(inputs: &Inputs) -> Value {
         value_env(cog_core::env::BACKUP_OFFSITE_DIR, "/offsite"),
         value_env(cog_core::env::BACKUP_ETCD_SNAPSHOT_DIR, "/etcd-snapshots"),
         value_env(cog_core::env::BACKUP_SEAWEEDFS_DIR, "/seaweedfs"),
+        value_env("COGNEVA_CONFIG_PATH", "/etc/cogneva/cogneva.json"),
+        value_env(
+            crate::pg_wal_archive::WAL_ARCHIVE_PREFIX_ENV,
+            crate::pg_wal_archive::WAL_ARCHIVE_PREFIX,
+        ),
+        value_env(
+            crate::pg_wal_archive::PG_BASEBACKUP_PREFIX_ENV,
+            crate::pg_wal_archive::PG_BASEBACKUP_PREFIX,
+        ),
+        secret_env("S3_ACCESS_KEY", "s3-access-key", false),
+        secret_env("S3_SECRET_KEY", "s3-secret-key", false),
     ]);
     let backup_mounts = json!([
         {"name": "data", "mountPath": DATA_DIR, "readOnly": true},
@@ -322,6 +409,7 @@ fn backup_job(inputs: &Inputs) -> Value {
         {"name": "offsite", "mountPath": "/offsite"},
         {"name": "etcd-snapshots", "mountPath": "/etcd-snapshots", "readOnly": true},
         {"name": "seaweedfs", "mountPath": "/seaweedfs", "readOnly": true},
+        {"name": "cogneva-config", "mountPath": "/etc/cogneva", "readOnly": true},
         {"name": "progress", "mountPath": PROGRESS_DIR},
     ]);
     let backup_volumes = json!([
@@ -333,6 +421,7 @@ fn backup_job(inputs: &Inputs) -> Value {
         {"name": "offsite", "hostPath": {"path": OFFSITE_DIR, "type": "DirectoryOrCreate"}},
         {"name": "etcd-snapshots", "hostPath": {"path": K3S_SNAPSHOT_DIR, "type": "DirectoryOrCreate"}},
         {"name": "seaweedfs", "persistentVolumeClaim": {"claimName": "seaweedfs-pvc"}},
+        {"name": "cogneva-config", "configMap": {"name": "cogneva-json"}},
     ]);
     let doc = json!({
         "apiVersion": "batch/v1",
@@ -358,7 +447,8 @@ fn backup_job(inputs: &Inputs) -> Value {
                     "backoffLimit": BACKUP_BACKOFF_COUNT,
                     "template": {
                         "metadata": {
-                            "labels": pod_labels("backup")
+                            "labels": pod_labels("backup"),
+                            "annotations": {"checksum/config": config_checksum},
                         },
                         "spec": {
                             "restartPolicy": "Never",
@@ -512,15 +602,19 @@ pub fn buildah_daemonset(inputs: &Inputs) -> Value {
 /// The batch objects of the delivery, in chart order: the bootstrap Job (where
 /// the plain postgres backends are delivered), the backup and drill CronJobs,
 /// and the buildah DaemonSet.
-pub fn render(inputs: &Inputs) -> Vec<Value> {
+pub fn render(inputs: &Inputs) -> Result<Vec<Value>, super::RenderError> {
     let mut out = Vec::new();
+    let config_checksum = super::configmaps::config_checksum(inputs)?;
     if inputs.profile != Profile::Multi {
         out.push(db_role_bootstrap_job(inputs));
     }
-    out.push(backup_job(inputs));
+    out.push(backup_job(inputs, &config_checksum));
+    if inputs.profile == Profile::Multi {
+        out.push(pg_basebackup_job(inputs, &config_checksum));
+    }
     out.push(backup_drill_job(inputs));
     out.push(buildah_daemonset(inputs));
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -537,9 +631,9 @@ mod tests {
 
     #[test]
     fn the_bootstrap_job_exists_exactly_where_the_plain_postgres_backend_is() {
-        let single = render(&inputs(Profile::Single));
-        let standard = render(&inputs(Profile::Standard));
-        let multi = render(&inputs(Profile::Multi));
+        let single = render(&inputs(Profile::Single)).unwrap();
+        let standard = render(&inputs(Profile::Standard)).unwrap();
+        let multi = render(&inputs(Profile::Multi)).unwrap();
         assert!(single
             .iter()
             .any(|d| d["kind"] == "Job" && d["metadata"]["name"] == "cogneva-db-role-bootstrap"));
@@ -552,7 +646,7 @@ mod tests {
     #[test]
     fn the_background_containers_take_the_single_image_input() {
         for profile in [Profile::Single, Profile::Multi, Profile::Standard] {
-            let docs = render(&inputs(profile));
+            let docs = render(&inputs(profile)).unwrap();
             for doc in &docs {
                 let spec = doc["spec"]
                     .get("jobTemplate")
@@ -592,8 +686,8 @@ mod tests {
 
     #[test]
     fn the_multi_profile_keeps_its_own_claims_and_the_drill_is_profile_free() {
-        let single = render(&inputs(Profile::Single));
-        let multi = render(&inputs(Profile::Multi));
+        let single = render(&inputs(Profile::Single)).unwrap();
+        let multi = render(&inputs(Profile::Multi)).unwrap();
         let drill_single = by_kind(&single, "CronJob", "cogneva-backup-drill");
         let drill_multi = by_kind(&multi, "CronJob", "cogneva-backup-drill");
         assert_eq!(
@@ -613,6 +707,69 @@ mod tests {
         assert!(claims.contains(&"cogneva-git-remote-v2"));
         assert!(!claims.contains(&"cogneva-evolution-data-pvc"));
         assert!(!claims.contains(&"cogneva-git-remote-pvc"));
+    }
+
+    #[test]
+    fn the_backup_job_carries_the_wal_archive_prefix_and_the_object_store_config() {
+        let docs = render(&inputs(Profile::Multi)).unwrap();
+        let backup = by_kind(&docs, "CronJob", "cogneva-backup");
+        let pod = &backup["spec"]["jobTemplate"]["spec"]["template"]["spec"];
+        let env = pod["containers"][0]["env"].as_array().unwrap();
+        let named: std::collections::HashMap<&str, &Value> = env
+            .iter()
+            .filter_map(|e| e["name"].as_str().map(|n| (n, e)))
+            .collect();
+        assert_eq!(
+            named
+                .get(crate::pg_wal_archive::WAL_ARCHIVE_PREFIX_ENV)
+                .and_then(|e| e["value"].as_str()),
+            Some(crate::pg_wal_archive::WAL_ARCHIVE_PREFIX)
+        );
+        assert_eq!(
+            named["S3_ACCESS_KEY"]["valueFrom"]["secretKeyRef"]["key"],
+            "s3-access-key"
+        );
+        assert_eq!(
+            named["COGNEVA_CONFIG_PATH"]["value"],
+            "/etc/cogneva/cogneva.json"
+        );
+        assert!(pod["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["configMap"]["name"] == "cogneva-json"));
+    }
+
+    #[test]
+    fn the_multi_profile_schedules_a_physical_pg_basebackup_before_the_package() {
+        let multi = render(&inputs(Profile::Multi)).unwrap();
+        let base = by_kind(&multi, "CronJob", "cogneva-pg-basebackup");
+        assert_eq!(base["spec"]["schedule"], "47 2 * * *");
+        assert_eq!(base["spec"]["concurrencyPolicy"], "Forbid");
+        let pod = &base["spec"]["jobTemplate"]["spec"]["template"]["spec"];
+        assert_eq!(pod["nodeSelector"][PLACEMENT_LABEL], SITE_SERVER);
+        let env = pod["containers"][0]["env"].as_array().unwrap();
+        let named: std::collections::HashMap<&str, &Value> = env
+            .iter()
+            .filter_map(|e| e["name"].as_str().map(|n| (n, e)))
+            .collect();
+        assert_eq!(
+            named["PGPASSWORD"]["valueFrom"]["secretKeyRef"]["name"],
+            "patroni-credentials"
+        );
+        assert_eq!(
+            named["PGPASSWORD"]["valueFrom"]["secretKeyRef"]["key"],
+            "replication-password"
+        );
+        assert_eq!(named["COGNEVA_PG_BASEBACKUP_USER"]["value"], "replicator");
+        assert_eq!(
+            named[crate::pg_wal_archive::PG_BASEBACKUP_PREFIX_ENV]["value"],
+            crate::pg_wal_archive::PG_BASEBACKUP_PREFIX
+        );
+        let single = render(&inputs(Profile::Single)).unwrap();
+        assert!(!single
+            .iter()
+            .any(|d| d["metadata"]["name"] == "cogneva-pg-basebackup"));
     }
 
     #[test]

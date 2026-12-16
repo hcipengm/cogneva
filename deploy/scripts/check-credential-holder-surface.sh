@@ -284,6 +284,26 @@ PROFILE_ONLY = {
         {"k3s-single", "k8s-standard"},
         "role bootstrap runs only where the chart's postgres backend renders",
     ),
+    # The multi-site database is the Patroni pair (with its WAL-archive
+    # sidecar); its credentials live only in that profile.
+    "StatefulSet/patroni": (
+        {"k3s-multi"},
+        "the Patroni pair and its WAL-archive sidecar render only in the multi-site profile",
+    ),
+    # The worker-site evolution standby and its lease reconciler exist only
+    # where the profile declares a worker site.
+    "Deployment/evolution-standby": (
+        {"k3s-multi"},
+        "the evolution standby waits on a worker site, which only the multi-site profile declares",
+    ),
+    "CronJob/evolution-standby-reconcile": (
+        {"k3s-multi"},
+        "the standby reconciler exists only with the multi-site standby",
+    ),
+    "CronJob/cogneva-pg-basebackup": (
+        {"k3s-multi"},
+        "the physical PG base backup CronJob exists only beside the multi-site Patroni pair",
+    ),
 }
 
 def profile_only_ok(token):

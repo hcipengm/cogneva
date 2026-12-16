@@ -282,6 +282,17 @@ pub struct BackupManifest {
     /// 站点级故障的第一步，所以「包里有没有它」要能从清单读出来。
     #[serde(default)]
     pub etcd_snapshot: Option<EtcdSnapshotReport>,
+    /// Archived PostgreSQL WAL files copied into the package. `None` means
+    /// the run was not configured to collect WAL, the archive was empty, or
+    /// the object store was unreadable; the package then carries only the
+    /// logical export and the `postgres_wal` lossy surface names it.
+    #[serde(default)]
+    pub postgres_wal: Option<WalArchiveReport>,
+    /// Physical PostgreSQL base backup carried by this package. `None` when no
+    /// basebackup has been shipped to the object store yet; the package then
+    /// carries only logical export + WAL segments and names that loss.
+    #[serde(default)]
+    pub postgres_basebackup: Option<PgBasebackupReport>,
 }
 
 /// 包内 etcd 快照的读数：名字、字节数与摘要，恢复端据此核包内实测。
@@ -290,6 +301,32 @@ pub struct EtcdSnapshotReport {
     pub name: String,
     pub bytes: u64,
     pub digest: String,
+}
+
+/// The archived WAL tree carried by this package plus the primary's archiver
+/// readings at backup time.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WalArchiveReport {
+    pub files: u64,
+    pub bytes: u64,
+    pub newest_segment: String,
+    #[serde(default)]
+    pub current_wal_file: Option<String>,
+    #[serde(default)]
+    pub last_archived_wal: Option<String>,
+    #[serde(default)]
+    pub last_archived_time: Option<String>,
+    #[serde(default)]
+    pub failed_count: Option<i64>,
+}
+
+/// The physical base backup carried by this package: size, digest and the time
+/// the uploader wrote it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PgBasebackupReport {
+    pub bytes: u64,
+    pub sha256: String,
+    pub generated_at: String,
 }
 
 /// 一段数据被取走的时刻。名字用段的身份（`postgres`／`qdrant`／`objects`／
@@ -418,6 +455,11 @@ pub struct BackupConfig {
     /// output. Copies here are never pruned by the run -- the caller that asked
     /// for this package decides when it is done with it.
     pub publish_dir: Option<PathBuf>,
+    /// Object-store prefix whose WAL archive objects are copied into the
+    /// package. `None` means this deployment did not configure WAL collection.
+    pub wal_archive_prefix: Option<String>,
+    /// Object-store prefix of the physical PG basebackup to pull into the package.
+    pub pg_basebackup_prefix: Option<String>,
     pub namespace: String,
 }
 
@@ -472,6 +514,14 @@ impl BackupConfig {
                 .ok()
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
+            wal_archive_prefix: std::env::var(crate::pg_wal_archive::WAL_ARCHIVE_PREFIX_ENV)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .map(|v| v.trim().to_string()),
+            pg_basebackup_prefix: std::env::var(crate::pg_wal_archive::PG_BASEBACKUP_PREFIX_ENV)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .map(|v| v.trim().to_string()),
             namespace: cog_core::topology::namespace(),
         })
     }
@@ -2541,6 +2591,44 @@ async fn finish_backup(
     }
 }
 
+#[derive(Debug, Default)]
+struct WalArchiverStats {
+    current_wal_file: Option<String>,
+    last_archived_wal: Option<String>,
+    last_archived_time: Option<String>,
+    failed_count: Option<i64>,
+}
+
+/// Read the primary's view of WAL archiving without failing the backup when the
+/// role cannot see the statistics view: the package still carries whatever WAL
+/// files the object store listed.
+async fn wal_archiver_stats(pool: &PgPool) -> WalArchiverStats {
+    let row = sqlx::query(
+        "SELECT pg_walfile_name(pg_current_wal_lsn())::text AS current_wal_file, \
+                (SELECT last_archived_wal FROM pg_stat_archiver) AS last_archived_wal, \
+                (SELECT last_archived_time::text FROM pg_stat_archiver) AS last_archived_time, \
+                (SELECT failed_count FROM pg_stat_archiver) AS failed_count",
+    )
+    .fetch_optional(pool)
+    .await;
+    match row {
+        Ok(Some(row)) => {
+            use sqlx::Row;
+            WalArchiverStats {
+                current_wal_file: row.try_get("current_wal_file").ok().flatten(),
+                last_archived_wal: row.try_get("last_archived_wal").ok().flatten(),
+                last_archived_time: row.try_get("last_archived_time").ok().flatten(),
+                failed_count: row.try_get("failed_count").ok().flatten(),
+            }
+        }
+        Ok(None) => WalArchiverStats::default(),
+        Err(e) => {
+            tracing::warn!(error = %e, "备份：pg_stat_archiver 读数读不出来，清单只留 WAL 文件计数");
+            WalArchiverStats::default()
+        }
+    }
+}
+
 async fn run_backup_into(
     cfg: &BackupConfig,
     staging: &Path,
@@ -2561,6 +2649,95 @@ async fn run_backup_into(
     cog_core::progress::beat(BACKUP_PROGRESS_TASK);
     let postgres = backup_postgres(&pool, &staging.join(PACKAGE_PG_DIR)).await?;
     segments.push(segment_stamp("postgres"));
+
+    // WAL 归档：Patroni 主的 archive_command 经旁边车道上到对象存储，这里按同一个
+    // 前缀取回进包。没配前缀、归档为空或对象存储不可读时清单不带这一段，由
+    // `lossy_surfaces` 点名，不让「没归档」安静地读成「不需要」。
+    // Both PG object-store legs (WAL segments and the physical base) need the
+    // same backend; build it once and let a construction failure turn both
+    // into named lossy surfaces instead of failing the whole backup.
+    let object_backend: Option<std::sync::Arc<dyn cog_core::ObjectBackend>> = if cfg
+        .wal_archive_prefix
+        .is_some()
+        || cfg.pg_basebackup_prefix.is_some()
+    {
+        let config = crate::config_loader::load();
+        match crate::object_store::backend(&config) {
+            Ok(backend) => Some(backend),
+            Err(e) => {
+                tracing::warn!(error = %e, "备份：对象存储后端建不出来，WAL 与物理基线都按有损面点名");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let postgres_wal = match (cfg.wal_archive_prefix.as_deref(), object_backend.as_ref()) {
+        (Some(prefix), Some(backend)) => {
+            let collected: Result<Option<WalArchiveReport>, Box<dyn std::error::Error>> = async {
+                let tree = crate::pg_wal_archive::copy_archived_wal(
+                    backend,
+                    prefix,
+                    &staging.join(PG_WAL_DIR),
+                )
+                .await?;
+                if tree.files == 0 {
+                    return Ok(None);
+                }
+                let newest_segment = tree.newest_segment.ok_or(
+                    "WAL archive lists files but no 24-hex WAL segment: the package cannot pick a latest segment",
+                )?;
+                let stats = wal_archiver_stats(&pool).await;
+                Ok(Some(WalArchiveReport {
+                    files: tree.files,
+                    bytes: tree.bytes,
+                    newest_segment,
+                    current_wal_file: stats.current_wal_file,
+                    last_archived_wal: stats.last_archived_wal,
+                    last_archived_time: stats.last_archived_time,
+                    failed_count: stats.failed_count,
+                }))
+            }
+            .await;
+            match collected {
+                Ok(found) => found,
+                Err(e) => {
+                    tracing::warn!(error = %e, "备份：WAL 归档取不进包，这一格按有损面点名");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    if postgres_wal.is_some() {
+        segments.push(segment_stamp("postgres-wal"));
+    }
+    let postgres_basebackup = match (cfg.pg_basebackup_prefix.as_deref(), object_backend.as_ref()) {
+        (Some(prefix), Some(backend)) => {
+            match crate::pg_wal_archive::fetch_basebackup(
+                backend,
+                prefix,
+                &staging.join(PG_BASEBACKUP_DIR),
+            )
+            .await
+            {
+                Ok(Some(index)) => Some(PgBasebackupReport {
+                    bytes: index.bytes,
+                    sha256: index.sha256,
+                    generated_at: index.generated_at,
+                }),
+                Ok(None) => None,
+                Err(e) => {
+                    tracing::warn!(error = %e, "备份：物理基线取不进包，这一格按有损面点名");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    if postgres_basebackup.is_some() {
+        segments.push(segment_stamp("postgres-basebackup"));
+    }
 
     cog_core::progress::beat(BACKUP_PROGRESS_TASK);
     let qdrant = QdrantHttp::new(&cfg.qdrant_http_url)?;
@@ -2660,6 +2837,31 @@ async fn run_backup_into(
     let credentials_present = !keys.is_empty();
 
     let seaweedfs_absent = seaweedfs.is_none();
+    let mut surfaces = lossy_surfaces(
+        evolution_bundle.is_some(),
+        credentials_present,
+        objects_dir.is_none(),
+        etcd_snapshot.is_some(),
+        seaweedfs_absent,
+    );
+    if postgres_wal.is_none() {
+        surfaces.push(LossySurface {
+            name: "postgres_wal".to_string(),
+            lost: "PostgreSQL 连续 WAL 归档（这个包没有带 WAL 段）".to_string(),
+            acceptable_because: "备份 Pod 没有配置 WAL 归档前缀，或对象存储里没有可读的 WAL 段；这时 PG 恢复点只剩包里的逻辑导出，RPO 退化为一个备份周期。点名它是为了不把「没有连续 WAL」读成「本来就无须 WAL」"
+                .to_string(),
+            recovery: SurfaceRecovery::NeedsFollowUp,
+        });
+    }
+    if postgres_basebackup.is_none() {
+        surfaces.push(LossySurface {
+            name: "postgres_basebackup".to_string(),
+            lost: "PostgreSQL 物理基线备份（这个包没有带 base.tar.gz）".to_string(),
+            acceptable_because: "备份 Pod 没有配置物理基线前缀，或对象存储里还没有上传过的基线与索引；此时 WAL 段没有可重放的物理起点，点名它是为了不把「没有物理基线」读成「不需要它」"
+                .to_string(),
+            recovery: SurfaceRecovery::NeedsFollowUp,
+        });
+    }
     Ok(BackupManifest {
         version: env!("CARGO_PKG_VERSION").to_string(),
         revision: crate::build_info::GIT_REVISION.to_string(),
@@ -2674,17 +2876,13 @@ async fn run_backup_into(
         artifacts,
         image: std::env::var(IMAGE_REF_ENV).unwrap_or_default(),
         schema_version: current_schema_version(),
-        lossy_surfaces: lossy_surfaces(
-            evolution_bundle.is_some(),
-            credentials_present,
-            objects_dir.is_none(),
-            etcd_snapshot.is_some(),
-            seaweedfs_absent,
-        ),
+        lossy_surfaces: surfaces,
         segments,
         max_segment_skew_seconds: bound,
         evolution_bundle,
         etcd_snapshot,
+        postgres_wal,
+        postgres_basebackup,
     })
 }
 
@@ -2700,6 +2898,10 @@ const EVOLUTION_BUNDLE_FILE: &str = "evolution.bundle";
 /// 包里的 PG 段：一份 `pg_dump` 与全部序列的 `setval` 语句。
 const PACKAGE_PG_DIR: &str = "pg";
 const ETCD_DIR: &str = "etcd";
+/// Package directory carrying the archived PostgreSQL WAL files.
+const PG_WAL_DIR: &str = "postgres-wal";
+/// Package directory carrying the physical PG basebackup tar.
+const PG_BASEBACKUP_DIR: &str = "postgres-basebackup";
 
 /// PG 段里那串序列语句的文件名。写包的一侧拼它，核包与恢复的一侧再拼一遍。
 const SEQUENCES_FILE: &str = "sequences.sql";
@@ -3768,6 +3970,51 @@ fn verify_package_against_manifest(
                 "seaweedfs: manifest declares {} file(s)/{} byte(s), package holds {files}/{bytes}",
                 report.files, report.bytes
             ));
+        }
+    }
+
+    if let Some(report) = &manifest.postgres_wal {
+        let (files, bytes) = measure_tree(&pkg_dir.join(PG_WAL_DIR))?;
+        if files != report.files || bytes != report.bytes {
+            problems.push(format!(
+                "postgres_wal: manifest declares {} file(s)/{} byte(s), package holds {files}/{bytes}",
+                report.files, report.bytes
+            ));
+        }
+        if !report.newest_segment.is_empty()
+            && !pkg_dir
+                .join(PG_WAL_DIR)
+                .join(&report.newest_segment)
+                .is_file()
+        {
+            problems.push(format!(
+                "postgres_wal: newest segment {:?} is not in the package",
+                report.newest_segment
+            ));
+        }
+    }
+
+    if let Some(report) = &manifest.postgres_basebackup {
+        let path = pkg_dir.join(PG_BASEBACKUP_DIR).join("base.tar.gz");
+        match std::fs::metadata(&path) {
+            Err(_) => problems.push(
+                "postgres_basebackup: manifest declares a base backup but the package does not hold base.tar.gz"
+                    .to_string(),
+            ),
+            Ok(meta) if meta.len() != report.bytes => problems.push(format!(
+                "postgres_basebackup: declared {} byte(s), package holds {}",
+                report.bytes,
+                meta.len()
+            )),
+            Ok(_) => {
+                let digest = package_digest(&path)?;
+                if digest != format!("sha256:{}", report.sha256) {
+                    problems.push(format!(
+                        "postgres_basebackup: digest {digest} does not match the declared {}",
+                        report.sha256
+                    ));
+                }
+            }
         }
     }
 
@@ -5152,6 +5399,15 @@ fn package_coverage(manifest: &BackupManifest) -> String {
             .map(|c| serde_json::json!([c.name, c.points]))
             .collect::<Vec<_>>(),
         "objects": {"files": manifest.objects.files, "bytes": manifest.objects.bytes},
+        "postgres_wal": manifest.postgres_wal.as_ref().map(|w| serde_json::json!({
+            "files": w.files,
+            "bytes": w.bytes,
+            "newest_segment": w.newest_segment,
+        })),
+        "postgres_basebackup": manifest.postgres_basebackup.as_ref().map(|b| serde_json::json!({
+            "bytes": b.bytes,
+            "sha256": b.sha256,
+        })),
         "artifacts": manifest
             .artifacts
             .iter()
@@ -5479,6 +5735,10 @@ struct OffsiteObservation {
     newest_snapshot_at: Option<DateTime<Utc>>,
     #[serde(default)]
     key_created_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    restore_size_bytes: Option<u64>,
+    #[serde(default)]
+    dedup_size_bytes: Option<u64>,
 }
 
 /// 读观察文件。不在就是没有观察过，不是错误；读不懂要留一条日志，因为那说明
@@ -5934,6 +6194,11 @@ pub async fn run_drill(cfg: &DrillConfig, live: &PgPool) -> BackupDrillRecord {
             drill.offsite_observed_at = observed.observed_at;
             drill.offsite_remote_newest_at = observed.newest_snapshot_at;
             drill.offsite_key_created_at = observed.key_created_at;
+            tracing::info!(
+                restore_size_bytes = observed.restore_size_bytes,
+                dedup_size_bytes = observed.dedup_size_bytes,
+                "offsite repository size readings (dedup vs full restore size)"
+            );
         }
     }
 
@@ -6788,6 +7053,18 @@ pub async fn run_drill_from_env() -> Result<(), Box<dyn std::error::Error>> {
         };
         let drill = run_drill(&run_cfg, &live).await;
         store.record_drill(&drill).await?;
+        let rto_seconds = (drill.finished_at - drill.started_at).num_seconds();
+        let rpo_seconds = drill
+            .package_written_at
+            .map(|written| (drill.finished_at - written).num_seconds());
+        tracing::info!(
+            drill_id = %drill.drill_id,
+            outcome = if drill.ok() { "ok" } else { "failed" },
+            rto_seconds,
+            rpo_seconds,
+            package = drill.package.as_deref().unwrap_or("-"),
+            "backup drill RTO/RPO readings"
+        );
         println!(
             "{} {} {}",
             drill.drill_id,
@@ -6805,6 +7082,137 @@ pub async fn run_drill_from_env() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// `cogneva restore <pkg>`：换机/重装的一次性恢复 Job 入口。
+/// Prepare a physical PostgreSQL restore from the package's base backup plus
+/// archived WAL: extract `base.tar.gz` into the target data directory, copy the
+/// archived segments into `pg_wal/`, and write `recovery.signal` with optional
+/// recovery target settings. PostgreSQL replays the WAL and promotes on start.
+pub async fn run_restore_pg_physical(
+    pkg: &Path,
+    target: &Path,
+    target_time: Option<&str>,
+    overwrite: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(time) = target_time {
+        if time.is_empty() || time.contains('\'') || time.contains('\n') || time.contains('\r') {
+            return Err("target-time must be a single value without quotes or newlines".into());
+        }
+    }
+    let mut guard: Option<TempTree> = None;
+    let pkg_dir = if pkg.is_dir() {
+        pkg.to_path_buf()
+    } else {
+        let root =
+            std::env::temp_dir().join(format!("cogneva-pg-physical-{}", uuid::Uuid::new_v4()));
+        guard = Some(TempTree(root.clone()));
+        untar_package(pkg, &root)?
+    };
+    let _keep_guard = &guard;
+    let manifest_path = pkg_dir.join(MANIFEST_FILE);
+    let manifest: BackupManifest = serde_json::from_str(&std::fs::read_to_string(&manifest_path)?)?;
+    verify_package_against_manifest(&pkg_dir, &manifest)?;
+    let base = manifest
+        .postgres_basebackup
+        .as_ref()
+        .ok_or("package carries no physical postgres_basebackup section")?;
+    let wal = manifest
+        .postgres_wal
+        .as_ref()
+        .filter(|w| w.files > 0)
+        .ok_or("package carries no postgres_wal segments for physical recovery")?;
+    if target.exists() && target.read_dir()?.next().is_some() && !overwrite {
+        return Err(format!(
+            "physical restore target {} is not empty; pass --overwrite to replace it",
+            target.display()
+        )
+        .into());
+    }
+    std::fs::create_dir_all(target)?;
+    let tar_path = pkg_dir.join(PG_BASEBACKUP_DIR).join("base.tar.gz");
+    let status = std::process::Command::new("tar")
+        .arg("-xzf")
+        .arg(&tar_path)
+        .arg("-C")
+        .arg(target)
+        .status()?;
+    if !status.success() {
+        return Err(format!("tar failed extracting {}: {}", tar_path.display(), status).into());
+    }
+    let wal_dir = pkg_dir.join(PG_WAL_DIR);
+    let target_wal = target.join("pg_wal");
+    std::fs::create_dir_all(&target_wal)?;
+    let mut copied = 0u64;
+    for entry in std::fs::read_dir(&wal_dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !crate::pg_wal_archive::valid_wal_file_name(&name) || !entry.file_type()?.is_file() {
+            continue;
+        }
+        std::fs::copy(entry.path(), target_wal.join(&name))?;
+        copied += 1;
+    }
+    if copied != wal.files {
+        return Err(format!(
+            "copied {copied} WAL file(s) into {}, manifest declared {}",
+            target_wal.display(),
+            wal.files
+        )
+        .into());
+    }
+    std::fs::write(target.join("recovery.signal"), b"")?;
+    let mut auto_conf = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(target.join("postgresql.auto.conf"))?;
+    use std::io::Write;
+    writeln!(auto_conf, "recovery_target_action = 'promote'")?;
+    if let Some(time) = target_time {
+        writeln!(auto_conf, "recovery_target_time = '{time}'")?;
+    }
+    tracing::info!(
+        target = %target.display(),
+        base_bytes = base.bytes,
+        wal_files = copied,
+        target_time = target_time.unwrap_or("end-of-wal"),
+        "physical PostgreSQL restore prepared; start PostgreSQL to replay WAL"
+    );
+    Ok(())
+}
+
+pub async fn run_restore_pg_physical_from_env() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let overwrite = args.iter().any(|a| a == "--overwrite");
+    let mut positional = Vec::new();
+    let mut target_time: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--overwrite" {
+            i += 1;
+        } else if args[i] == "--target-time" {
+            target_time = args.get(i + 1).cloned();
+            if target_time.is_none() {
+                return Err("--target-time needs a value".into());
+            }
+            i += 2;
+        } else {
+            positional.push(args[i].clone());
+            i += 1;
+        }
+    }
+    if positional.len() != 2 {
+        return Err(
+            "usage: cogneva restore-pg-physical <package.tar.zst|dir> <target-pgdata> [--target-time <rfc3339>] [--overwrite]"
+                .into(),
+        );
+    }
+    run_restore_pg_physical(
+        Path::new(&positional[0]),
+        Path::new(&positional[1]),
+        target_time.as_deref(),
+        overwrite,
+    )
+    .await
+}
+
 pub async fn run_restore_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let overwrite = std::env::args().any(|arg| arg == "--overwrite");
     let pkg = std::env::args()
@@ -8526,6 +8934,8 @@ mod tests {
             max_segment_skew_seconds: 300,
             evolution_bundle: None,
             etcd_snapshot: None,
+            postgres_wal: None,
+            postgres_basebackup: None,
         }
     }
 
@@ -8563,6 +8973,55 @@ mod tests {
         manifest.seaweedfs = Some(ObjectsReport { files: 1, bytes: 6 });
         let err = verify_package_against_manifest(dir.path(), &manifest).unwrap_err();
         assert!(err.to_string().contains("seaweedfs:"), "{err}");
+    }
+
+    #[test]
+    fn a_package_that_declares_postgres_wal_must_carry_those_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manifest = sample_manifest();
+        manifest.postgres_wal = Some(WalArchiveReport {
+            files: 1,
+            bytes: 4,
+            newest_segment: "000000010000000000000001".into(),
+            ..Default::default()
+        });
+        write_package_like(&manifest, dir.path());
+        std::fs::create_dir_all(dir.path().join("postgres-wal")).unwrap();
+        std::fs::write(
+            dir.path().join("postgres-wal/000000010000000000000001"),
+            b"wal!",
+        )
+        .unwrap();
+        verify_package_against_manifest(dir.path(), &manifest).unwrap();
+
+        manifest.postgres_wal = Some(WalArchiveReport {
+            files: 1,
+            bytes: 5,
+            newest_segment: "000000010000000000000001".into(),
+            ..Default::default()
+        });
+        let err = verify_package_against_manifest(dir.path(), &manifest).unwrap_err();
+        assert!(err.to_string().contains("postgres_wal:"), "{err}");
+    }
+
+    #[test]
+    fn a_package_that_declares_a_basebackup_must_carry_that_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manifest = sample_manifest();
+        let bytes = b"base-tar-bytes";
+        manifest.postgres_basebackup = Some(PgBasebackupReport {
+            bytes: bytes.len() as u64,
+            sha256: crate::put_object::sha256_hex(bytes),
+            generated_at: "2026-12-16T00:00:00Z".into(),
+        });
+        write_package_like(&manifest, dir.path());
+        std::fs::create_dir_all(dir.path().join("postgres-basebackup")).unwrap();
+        std::fs::write(dir.path().join("postgres-basebackup/base.tar.gz"), bytes).unwrap();
+        verify_package_against_manifest(dir.path(), &manifest).unwrap();
+
+        manifest.postgres_basebackup.as_mut().unwrap().sha256 = "0".repeat(64);
+        let err = verify_package_against_manifest(dir.path(), &manifest).unwrap_err();
+        assert!(err.to_string().contains("postgres_basebackup:"), "{err}");
     }
 
     #[test]
@@ -8695,6 +9154,8 @@ mod tests {
             etcd_snapshot_dir: None,
             git_remote_dir: None,
             publish_dir: None,
+            wal_archive_prefix: None,
+            pg_basebackup_prefix: None,
             keep_count: 7,
             run_deadline_seconds: DEFAULT_RUN_DEADLINE_SECONDS,
             offsite_dir: None,
@@ -8923,6 +9384,8 @@ mod tests {
             max_segment_skew_seconds: 0,
             evolution_bundle: None,
             etcd_snapshot: None,
+            postgres_wal: None,
+            postgres_basebackup: None,
         }
     }
 

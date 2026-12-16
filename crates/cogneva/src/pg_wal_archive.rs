@@ -1,0 +1,706 @@
+//! PostgreSQL WAL archiving gateway.
+//!
+//! Patroni runs inside the same pod as this tiny HTTP listener. The primary's
+//! `archive_command` posts each completed WAL segment (or timeline history /
+//! backup-history file) to loopback; this process writes the object to the
+//! configured object store, reads it back byte-for-byte, and only then answers
+//! 200. PostgreSQL treats a non-zero exit from `archive_command` as a failed
+//! archive attempt and retries the same file, so an upload that is accepted
+//! here is exactly one the backup job can later list and pack.
+//!
+//! The object key prefix is shared with the backup reader. Keeping both sides
+//! on one constant is what makes "the archiver wrote it" and "the backup found
+//! it" name the same objects.
+
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use cog_core::ObjectBackend;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+/// Loopback port Patroni's `archive_command` dials inside the pod.
+// cap: fixed — loopback protocol port shared by the archiver and its sidecar; a
+// rename is a two-sided change in the same renderer, not a capacity.
+pub const WAL_ARCHIVE_PORT: u16 = 8099;
+
+/// The object-store prefix the sidecar writes and the backup job reads.
+// cap: fixed — object key namespace, shared by writer and reader in this crate.
+pub const WAL_ARCHIVE_PREFIX: &str = "pg-wal/cogneva-pg2";
+
+/// Environment variable that overrides the prefix (tests and non-default
+/// clusters use it; the deployment omits it and takes the constant above).
+pub const WAL_ARCHIVE_PREFIX_ENV: &str = "COGNEVA_WAL_ARCHIVE_PREFIX";
+
+/// Shared object prefix holding the latest physical PostgreSQL base backup.
+///
+/// The basebackup CronJob overwrites `base.tar.gz` and `latest.json` under this
+/// prefix; the nightly backup job pulls both into the package so a restore can
+/// start from a physical base and replay the archived WAL on top. One constant
+/// keeps writer and reader on the same key namespace.
+// cap: fixed — object key namespace, shared by writer and reader in this crate.
+pub const PG_BASEBACKUP_PREFIX: &str = "pg-basebackup/cogneva-pg2";
+/// Environment variable that overrides the basebackup prefix.
+pub const PG_BASEBACKUP_PREFIX_ENV: &str = "COGNEVA_PG_BASEBACKUP_PREFIX";
+/// Name of the compressed basebackup tar in the object store and package.
+pub const PG_BASEBACKUP_TAR: &str = "base.tar.gz";
+/// Name of the small index that names the uploaded basebackup's digest.
+pub const PG_BASEBACKUP_INDEX: &str = "latest.json";
+
+/// The metadata a basebackup uploader writes after the archive is sealed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PgBasebackupIndex {
+    pub generated_at: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+/// Largest upload accepted from PostgreSQL.
+// cap: fixed — one segment plus headroom; PostgreSQL fixes WAL segment size
+// at server compile time and history/backup-history files are smaller, while
+// the HTTP layer needs a ceiling so a runaway body cannot buffer without bound.
+const MAX_WAL_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
+
+/// Result the sidecar prints back for one accepted object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchivedWal {
+    pub key: String,
+    pub sha256: String,
+    pub bytes: usize,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum WalArchiveError {
+    #[error("invalid WAL file name: {0}")]
+    InvalidName(String),
+    #[error("object store rejected {key}: {reason}")]
+    Store { key: String, reason: String },
+}
+
+/// Accept exactly the names PostgreSQL can hand to `archive_command`:
+/// a 24-char uppercase-hex segment, optionally followed by `.history` for a
+/// timeline history file or `.<8 hex>.backup` for a backup history file.
+/// Anything else (slashes, dot segments, lowercase fragments) is refused
+/// before it can become an object key or a package path.
+pub fn valid_wal_file_name(name: &str) -> bool {
+    fn hex(chars: &str, upper: bool) -> bool {
+        !chars.is_empty()
+            && chars.chars().all(|c| {
+                if upper {
+                    c.is_ascii_digit() || ('A'..='F').contains(&c)
+                } else {
+                    c.is_ascii_hexdigit()
+                }
+            })
+    }
+    if name.contains('/') || name.contains('\\') || name.contains("..") {
+        return false;
+    }
+    if let Some(timeline) = name.strip_suffix(".history") {
+        return timeline.len() == 8 && hex(timeline, true);
+    }
+    if let Some(rest) = name.strip_suffix(".backup") {
+        return match rest.rsplit_once('.') {
+            Some((segment, tag)) => {
+                segment.len() == 24 && hex(segment, true) && tag.len() == 8 && hex(tag, false)
+            }
+            None => false,
+        };
+    }
+    name.len() == 24 && hex(name, true)
+}
+
+pub struct WalArchive {
+    backend: Arc<dyn ObjectBackend>,
+    prefix: String,
+}
+
+impl WalArchive {
+    pub fn new(backend: Arc<dyn ObjectBackend>, prefix: impl Into<String>) -> Self {
+        Self {
+            backend,
+            prefix: prefix.into().trim_matches('/').to_string(),
+        }
+    }
+
+    pub fn key_for(&self, name: &str) -> String {
+        format!("{}/{}", self.prefix, name)
+    }
+
+    /// Store one archived file and verify the bytes that come back.
+    pub async fn store(&self, name: &str, body: &[u8]) -> Result<ArchivedWal, WalArchiveError> {
+        if !valid_wal_file_name(name) {
+            return Err(WalArchiveError::InvalidName(name.to_string()));
+        }
+        let key = self.key_for(name);
+        let (_, sha256) = crate::put_object::put_and_read_back(&self.backend, &key, body)
+            .await
+            .map_err(|e| WalArchiveError::Store {
+                key: key.clone(),
+                reason: e.to_string(),
+            })?;
+        Ok(ArchivedWal {
+            key,
+            sha256,
+            bytes: body.len(),
+        })
+    }
+}
+
+pub fn router(state: Arc<WalArchive>) -> Router {
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/wal/{name}", post(archive_handler))
+        .layer(DefaultBodyLimit::max(MAX_WAL_UPLOAD_BYTES))
+        .with_state(state)
+}
+
+async fn archive_handler(
+    State(state): State<Arc<WalArchive>>,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    match state.store(&name, &body).await {
+        Ok(stored) => {
+            tracing::info!(
+                key = %stored.key,
+                bytes = stored.bytes,
+                sha256 = %stored.sha256,
+                "archived WAL file"
+            );
+            Ok(Json(json!({
+                "key": stored.key,
+                "sha256": stored.sha256,
+                "bytes": stored.bytes,
+            })))
+        }
+        Err(WalArchiveError::InvalidName(name)) => Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": format!("invalid WAL file name: {name}")})),
+        )),
+        Err(WalArchiveError::Store { key, reason }) => {
+            tracing::warn!(%key, %reason, "WAL archive upload failed");
+            Err((
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error": reason, "key": key})),
+            ))
+        }
+    }
+}
+
+/// What copying the archived WAL tree into a backup staging directory found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ArchivedWalTree {
+    pub files: u64,
+    pub bytes: u64,
+    pub newest_segment: Option<String>,
+}
+
+/// Pull every archived WAL object under `prefix` into `dest`.
+///
+/// The backup job and the unit tests share this function: listing the same
+/// prefix the sidecar writes is what makes the package contain the WAL files
+/// the archive actually holds. Unknown object names are skipped rather than
+/// turned into paths; a missing body for a listed key is an error because a
+/// key that lists but reads back empty is not a file the package can carry.
+pub async fn copy_archived_wal(
+    backend: &Arc<dyn ObjectBackend>,
+    prefix: &str,
+    dest: &std::path::Path,
+) -> Result<ArchivedWalTree, Box<dyn std::error::Error>> {
+    backend.ensure_ready().await?;
+    let prefix = format!("{}/", prefix.trim_matches('/'));
+    let mut keys = backend.list(Some(&prefix)).await?;
+    keys.sort();
+    std::fs::create_dir_all(dest)?;
+    let mut tree = ArchivedWalTree::default();
+    for key in keys {
+        let Some(name) = key.strip_prefix(&prefix) else {
+            continue;
+        };
+        if name.contains('/') || !valid_wal_file_name(name) {
+            tracing::warn!(key = %key, "skipping an archive object whose name is not a WAL file");
+            continue;
+        }
+        let Some(data) = backend.get(&key).await? else {
+            return Err(format!("{key} listed in the WAL archive but read back empty").into());
+        };
+        std::fs::write(dest.join(name), &data)?;
+        tree.files += 1;
+        tree.bytes += data.len() as u64;
+        if name.len() == 24 {
+            tree.newest_segment = Some(name.to_string());
+        }
+    }
+    Ok(tree)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Stream one file into the object store under `key`, returning its size and
+/// sha256 digest. The file never sits whole in memory.
+pub async fn upload_file_to_object(
+    backend: &Arc<dyn ObjectBackend>,
+    key: &str,
+    path: &std::path::Path,
+) -> Result<(u64, String), Box<dyn std::error::Error>> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    backend.ensure_ready().await?;
+    let mut file = std::fs::File::open(path)?;
+    let mut writer = backend.open_write(key).await?;
+    let mut hasher = Sha256::new();
+    let mut bytes = 0u64;
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        writer.write(&buf[..n]).await?;
+        bytes += n as u64;
+    }
+    writer.finish().await?;
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok((bytes, digest))
+}
+
+/// Download one object to `dest`, streaming when the backend can presign an
+/// HTTP URL and falling back to the whole-object read otherwise.
+async fn download_object_to_file(
+    backend: &Arc<dyn ObjectBackend>,
+    key: &str,
+    dest: &std::path::Path,
+) -> Result<(u64, String), Box<dyn std::error::Error>> {
+    use futures::StreamExt;
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    backend.ensure_ready().await?;
+    let url = backend.presign_url(key, 300).await?;
+    if url.starts_with("http://") || url.starts_with("https://") {
+        let response = reqwest::get(&url).await?;
+        if !response.status().is_success() {
+            return Err(format!("GET {key} failed: {}", response.status()).into());
+        }
+        let mut file = std::fs::File::create(dest)?;
+        let mut stream = response.bytes_stream();
+        let mut hasher = Sha256::new();
+        let mut bytes = 0u64;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            file.write_all(&chunk)?;
+            hasher.update(&chunk);
+            bytes += chunk.len() as u64;
+        }
+        file.flush()?;
+        let digest: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        return Ok((bytes, digest));
+    }
+    let data = backend
+        .get(key)
+        .await?
+        .ok_or_else(|| format!("{key} listed in the object store but read back empty"))?;
+    std::fs::write(dest, &data)?;
+    Ok((data.len() as u64, sha256_hex(&data)))
+}
+
+/// Pull the latest physical basebackup named by `latest.json` into `dest_dir`,
+/// checking the archive's size and digest against the index. Returns `None`
+/// when no basebackup has been uploaded yet.
+pub async fn fetch_basebackup(
+    backend: &Arc<dyn ObjectBackend>,
+    prefix: &str,
+    dest_dir: &std::path::Path,
+) -> Result<Option<PgBasebackupIndex>, Box<dyn std::error::Error>> {
+    let prefix = prefix.trim_matches('/');
+    let index_key = format!("{prefix}/{PG_BASEBACKUP_INDEX}");
+    let Some(index_bytes) = backend.get(&index_key).await? else {
+        return Ok(None);
+    };
+    let index: PgBasebackupIndex = serde_json::from_slice(&index_bytes)?;
+    let tar_key = format!("{prefix}/{PG_BASEBACKUP_TAR}");
+    std::fs::create_dir_all(dest_dir)?;
+    let dest = dest_dir.join(PG_BASEBACKUP_TAR);
+    let (bytes, digest) = download_object_to_file(backend, &tar_key, &dest).await?;
+    if bytes != index.bytes || digest != index.sha256 {
+        return Err(format!(
+            "basebackup {tar_key} is {bytes} byte(s) sha256 {digest}, index declared {} byte(s) sha256 {}",
+            index.bytes, index.sha256
+        )
+        .into());
+    }
+    Ok(Some(index))
+}
+
+/// Run the basebackup uploader: take one physical base backup with
+/// `pg_basebackup` against the primary Service and stream the compressed tar
+/// into the shared object prefix, then publish the index that names its digest.
+pub async fn ship_basebackup_from_env() -> Result<(), Box<dyn std::error::Error>> {
+    let host = std::env::var("COGNEVA_PG_BASEBACKUP_HOST")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "postgres".to_string());
+    let port = std::env::var("COGNEVA_PG_BASEBACKUP_PORT")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "5432".to_string());
+    let user = std::env::var("COGNEVA_PG_BASEBACKUP_USER")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "replicator".to_string());
+    let password = std::env::var("PGPASSWORD")
+        .map_err(|_| "PGPASSWORD is required for pg_basebackup".to_string())?;
+    let prefix = std::env::var(PG_BASEBACKUP_PREFIX_ENV)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| PG_BASEBACKUP_PREFIX.to_string());
+    let tmp = tempfile::tempdir()?;
+    let output = std::process::Command::new("pg_basebackup")
+        .arg("-h")
+        .arg(&host)
+        .arg("-p")
+        .arg(&port)
+        .arg("-U")
+        .arg(&user)
+        .arg("-D")
+        .arg(tmp.path())
+        .args(["-F", "t", "-z", "-X", "none", "--checkpoint=fast"])
+        .env("PGPASSWORD", &password)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "pg_basebackup against {host}:{port} failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    let tar_path = std::fs::read_dir(tmp.path())?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("base.tar"))
+        })
+        .ok_or("pg_basebackup finished but wrote no base.tar archive")?;
+    let config = crate::config_loader::load();
+    let backend = crate::object_store::backend(&config)?;
+    let prefix = prefix.trim_matches('/');
+    let tar_key = format!("{prefix}/{PG_BASEBACKUP_TAR}");
+    let (bytes, sha256) = upload_file_to_object(&backend, &tar_key, &tar_path).await?;
+    let index = PgBasebackupIndex {
+        generated_at: chrono::Utc::now().to_rfc3339(),
+        bytes,
+        sha256,
+    };
+    let index_key = format!("{prefix}/{PG_BASEBACKUP_INDEX}");
+    let index_body = serde_json::to_vec(&index)?;
+    crate::put_object::put_and_read_back(&backend, &index_key, &index_body).await?;
+    println!(
+        "basebackup key={tar_key} bytes={} sha256={}",
+        index.bytes, index.sha256
+    );
+    Ok(())
+}
+
+/// Run the sidecar from the deployment environment: config from
+/// `COGNEVA_CONFIG_PATH` (or the default config path), object store from the
+/// same storage provider the application uses.
+pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
+    let config = crate::config_loader::load();
+    let backend = crate::object_store::backend(&config)?;
+    let prefix = std::env::var(WAL_ARCHIVE_PREFIX_ENV)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| WAL_ARCHIVE_PREFIX.to_string());
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", WAL_ARCHIVE_PORT)).await?;
+    tracing::info!(port = WAL_ARCHIVE_PORT, prefix = %prefix, "WAL archive sidecar listening");
+    axum::serve(listener, router(Arc::new(WalArchive::new(backend, prefix)))).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cog_core::SFResult;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct FakeObjects {
+        objects: Mutex<HashMap<String, Vec<u8>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ObjectBackend for FakeObjects {
+        async fn put(&self, key: &str, data: &[u8]) -> SFResult<String> {
+            self.objects
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), data.to_vec());
+            Ok(format!("fake://{key}"))
+        }
+        async fn get(&self, key: &str) -> SFResult<Option<Vec<u8>>> {
+            Ok(self.objects.lock().unwrap().get(key).cloned())
+        }
+        async fn delete(&self, key: &str) -> SFResult<()> {
+            self.objects.lock().unwrap().remove(key);
+            Ok(())
+        }
+        async fn presign_url(&self, key: &str, _e: u64) -> SFResult<String> {
+            Ok(format!("fake://{key}"))
+        }
+        async fn exists(&self, key: &str) -> SFResult<bool> {
+            Ok(self.objects.lock().unwrap().contains_key(key))
+        }
+        async fn list(&self, prefix: Option<&str>) -> SFResult<Vec<String>> {
+            let prefix = prefix.unwrap_or("");
+            Ok(self
+                .objects
+                .lock()
+                .unwrap()
+                .keys()
+                .filter(|k| k.starts_with(prefix))
+                .cloned()
+                .collect())
+        }
+    }
+
+    #[test]
+    fn wal_names_follow_the_postgres_shapes() {
+        assert!(valid_wal_file_name("000000010000000000000001"));
+        assert!(valid_wal_file_name("00000002.history"));
+        assert!(valid_wal_file_name(
+            "000000010000000000000001.00000028.backup"
+        ));
+        for bad in [
+            "",
+            "../000000010000000000000001",
+            "000000010000000000000001/evil",
+            "00000001000000000000000g",
+            "0000000100000000000001",
+            "000000010000000000000001.partial",
+            "00000002.history.tmp",
+            "000000010000000000000001.zzzzzzzz.backup",
+            "000000010000000000000001.1234.backup",
+        ] {
+            assert!(!valid_wal_file_name(bad), "should reject {bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stored_wal_file_is_readable_under_the_shared_prefix() {
+        let fake = Arc::new(FakeObjects::default());
+        let archive = WalArchive::new(fake.clone(), "pg-wal/test-cluster");
+        let stored = archive
+            .store("000000010000000000000001", b"wal-bytes")
+            .await
+            .unwrap();
+        assert_eq!(stored.key, "pg-wal/test-cluster/000000010000000000000001");
+        assert_eq!(stored.bytes, 9);
+        assert_eq!(
+            fake.get(&stored.key).await.unwrap().unwrap(),
+            b"wal-bytes".to_vec()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_invalid_name_is_refused_before_it_can_become_a_key() {
+        let fake = Arc::new(FakeObjects::default());
+        let archive = WalArchive::new(fake.clone(), "pg-wal/test-cluster");
+        let err = archive.store("../escape", b"x").await.unwrap_err();
+        assert!(matches!(err, WalArchiveError::InvalidName(_)));
+        assert!(fake.list(None).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_http_route_accepts_a_segment_and_healthz_answers() {
+        let fake = Arc::new(FakeObjects::default());
+        let archive = Arc::new(WalArchive::new(fake.clone(), "pg-wal/test-cluster"));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router(archive)).await.unwrap();
+        });
+        let client = reqwest::Client::new();
+        assert_eq!(
+            client
+                .get(format!("http://{addr}/healthz"))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap(),
+            "ok"
+        );
+        let response = client
+            .post(format!("http://{addr}/wal/000000010000000000000002"))
+            .body(b"segment-two".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["bytes"], 11);
+        assert!(fake
+            .get("pg-wal/test-cluster/000000010000000000000002")
+            .await
+            .unwrap()
+            .is_some());
+        let bad = client
+            .post(format!("http://{addr}/wal/not-a-wal"))
+            .body(b"x".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), reqwest::StatusCode::BAD_REQUEST);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn copying_the_archive_prefix_packs_only_valid_wal_names_in_order() {
+        let fake = Arc::new(FakeObjects::default());
+        fake.put("pg-wal/c/000000010000000000000002", b"two")
+            .await
+            .unwrap();
+        fake.put("pg-wal/c/000000010000000000000001", b"one")
+            .await
+            .unwrap();
+        fake.put("pg-wal/c/00000002.history", b"hist")
+            .await
+            .unwrap();
+        fake.put("pg-wal/c/not-a-wal", b"skip").await.unwrap();
+        fake.put("pg-wal/other/000000010000000000000003", b"other")
+            .await
+            .unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let tree = copy_archived_wal(
+            &(fake.clone() as Arc<dyn ObjectBackend>),
+            "pg-wal/c",
+            dest.path(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(tree.files, 3);
+        assert_eq!(tree.bytes, 10);
+        assert_eq!(
+            tree.newest_segment.as_deref(),
+            Some("000000010000000000000002")
+        );
+        assert_eq!(
+            std::fs::read(dest.path().join("000000010000000000000001")).unwrap(),
+            b"one"
+        );
+        assert!(dest.path().join("00000002.history").is_file());
+        assert!(!dest.path().join("not-a-wal").exists());
+    }
+
+    #[tokio::test]
+    async fn fetching_the_latest_basebackup_checks_the_declared_digest() {
+        let fake = Arc::new(FakeObjects::default());
+        let backend: Arc<dyn ObjectBackend> = fake.clone();
+        fake.put("pg-basebackup/c/base.tar.gz", b"base-backup-bytes")
+            .await
+            .unwrap();
+        let index = PgBasebackupIndex {
+            generated_at: "2026-12-16T00:00:00Z".into(),
+            bytes: 17,
+            sha256: sha256_hex(b"base-backup-bytes"),
+        };
+        fake.put(
+            "pg-basebackup/c/latest.json",
+            serde_json::to_string(&index).unwrap().as_bytes(),
+        )
+        .await
+        .unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let got = fetch_basebackup(&backend, "pg-basebackup/c", dest.path())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(got, index);
+        assert_eq!(
+            std::fs::read(dest.path().join("base.tar.gz")).unwrap(),
+            b"base-backup-bytes"
+        );
+
+        let bad = PgBasebackupIndex {
+            sha256: "0".repeat(64),
+            ..index
+        };
+        fake.put(
+            "pg-basebackup/c/latest.json",
+            serde_json::to_string(&bad).unwrap().as_bytes(),
+        )
+        .await
+        .unwrap();
+        let err = fetch_basebackup(&backend, "pg-basebackup/c", dest.path())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("index declared"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn an_absent_basebackup_index_reads_as_none_not_an_error() {
+        let fake = Arc::new(FakeObjects::default());
+        let backend: Arc<dyn ObjectBackend> = fake;
+        let dest = tempfile::tempdir().unwrap();
+        assert!(fetch_basebackup(&backend, "pg-basebackup/c", dest.path())
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn a_listed_wal_key_that_reads_back_empty_is_an_error() {
+        struct LyingObjects;
+        #[async_trait::async_trait]
+        impl ObjectBackend for LyingObjects {
+            async fn put(&self, key: &str, _data: &[u8]) -> SFResult<String> {
+                Ok(format!("fake://{key}"))
+            }
+            async fn get(&self, _key: &str) -> SFResult<Option<Vec<u8>>> {
+                Ok(None)
+            }
+            async fn delete(&self, _key: &str) -> SFResult<()> {
+                Ok(())
+            }
+            async fn presign_url(&self, key: &str, _e: u64) -> SFResult<String> {
+                Ok(format!("fake://{key}"))
+            }
+            async fn exists(&self, _key: &str) -> SFResult<bool> {
+                Ok(true)
+            }
+            async fn list(&self, _prefix: Option<&str>) -> SFResult<Vec<String>> {
+                Ok(vec!["pg-wal/c/000000010000000000000001".to_string()])
+            }
+        }
+        let dest = tempfile::tempdir().unwrap();
+        let backend: Arc<dyn ObjectBackend> = Arc::new(LyingObjects);
+        let err = copy_archived_wal(&backend, "pg-wal/c", dest.path())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("read back empty"), "{err}");
+    }
+}

@@ -91,6 +91,9 @@ pub enum Command {
     EvalTable,
     EvalCaseSubset,
     EvolutionStandbyReconcile,
+    WalArchiveServer,
+    PgBasebackupShip,
+    RestorePgPhysical,
     McpServe,
     WriteRole,
     Governance,
@@ -102,7 +105,7 @@ pub enum Command {
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 54] = [
+const SUBCOMMANDS: [(&str, Command); 57] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -132,6 +135,9 @@ const SUBCOMMANDS: [(&str, Command); 54] = [
         "evolution-standby-reconcile",
         Command::EvolutionStandbyReconcile,
     ),
+    ("wal-archive-server", Command::WalArchiveServer),
+    ("pg-basebackup-ship", Command::PgBasebackupShip),
+    ("restore-pg-physical", Command::RestorePgPhysical),
     ("mcp-serve", Command::McpServe),
     ("write-role", Command::WriteRole),
     ("governance", Command::Governance),
@@ -259,6 +265,13 @@ COMMANDS:
     evolution-standby-reconcile
                            Scale the evolution standby Deployment against the Postgres
                            active-role advisory lock (in-cluster CronJob)
+    wal-archive-server     Receive PostgreSQL WAL archive files from Patroni on loopback
+                           and store them under the shared WAL object prefix
+    pg-basebackup-ship     Take one physical PostgreSQL base backup and stream it to the
+                           shared basebackup object prefix with a digest index
+    restore-pg-physical <package> <target-pgdata> [--target-time <rfc3339>] [--overwrite]
+                           Extract the physical base backup and archived WAL into a target
+                           data directory and prepare recovery.signal for PostgreSQL replay
     mcp-serve              Serve this machine's tool set to an MCP client on stdin/stdout
     write-role [OPTIONS]   Ask the shared write-role lease from outside the process that
                            usually holds it; --holder names this writer, --role picks the
