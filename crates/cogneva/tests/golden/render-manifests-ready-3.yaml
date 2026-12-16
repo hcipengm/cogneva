@@ -5504,6 +5504,12 @@ spec:
     - port: 8081
       protocol: TCP
     to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+  - ports:
+    - port: 8081
+      protocol: TCP
+    to:
     - podSelector:
         matchLabels:
           app.kubernetes.io/component: security-gateway
