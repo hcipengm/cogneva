@@ -38,7 +38,7 @@ required = ("timeoutSeconds", "failureThreshold")
 def containers(doc):
     spec = doc.get("spec", {})
     pod = spec.get("template", {}).get("spec", spec)
-    return pod.get("containers", []) + pod.get("initContainers", [])
+    return (pod.get("containers") or []) + (pod.get("initContainers") or [])
 
 
 def check_docs(docs, origin):
