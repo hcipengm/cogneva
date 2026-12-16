@@ -183,7 +183,7 @@ fn pg_basebackup_job(inputs: &Inputs, config_checksum: &str) -> Value {
                             "containers": [{
                                 "name": "pg-basebackup",
                                 "image": "",
-                                "imagePullPolicy": "IfNotPresent",
+                                "imagePullPolicy": "Always",
                                 "args": ["pg-basebackup-ship"],
                                 "env": env,
                                 "resources": {
@@ -676,7 +676,7 @@ fn backup_worker_copy_job(inputs: &Inputs, config_checksum: &str) -> Value {
                             "containers": [{
                                 "name": "backup-worker-copy",
                                 "image": "",
-                                "imagePullPolicy": "IfNotPresent",
+                                "imagePullPolicy": "Always",
                                 "args": ["backup-worker-copy"],
                                 "env": env,
                                 "resources": {
@@ -754,7 +754,7 @@ fn object_replicator_job(inputs: &Inputs, config_checksum: &str) -> Value {
                             "containers": [{
                                 "name": "object-replicator",
                                 "image": "",
-                                "imagePullPolicy": "IfNotPresent",
+                                "imagePullPolicy": "Always",
                                 "args": ["object-replicator"],
                                 "env": env,
                                 "resources": {
