@@ -1691,6 +1691,15 @@ impl cog_core::SystemPlugin for StoragePlugin {
         // answer to one question.
         let lease_broker = self.lease_broker.clone();
 
+        // Evolution replicas may run as hold/wait under a Postgres advisory
+        // lock; other processes leave the environment unset and are unchanged.
+        if let Some(pool) = self.pg_pool.clone() {
+            let shutdown = ctx
+                .consume::<cog_core::ShutdownSignal>()
+                .map(|s| (*s).clone());
+            crate::postgres::evolution_lease::hold_if_configured(&pool, shutdown).await?;
+        }
+
         // ── Attempt journal: every attempt's conversation, in order ──
         // 内核写它（每次模型说话之前、每次工具返回之后），续跑读它。装成进程
         // 级单例而不是一路传进去：内核不认识数据库，而这条依赖不该为了一个

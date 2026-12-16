@@ -22,6 +22,7 @@ pub mod dialogue;
 pub mod doc_sync_store;
 pub mod employee_events;
 pub mod event_log;
+pub mod evolution_lease;
 pub mod governance_store;
 pub mod hook_archive;
 pub mod intent_events;

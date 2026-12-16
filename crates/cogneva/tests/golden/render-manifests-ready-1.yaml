@@ -3694,6 +3694,8 @@ spec:
           value: '30000'
         - name: COGNEVA_CONFIG_PATH
           value: /etc/cogneva/cogneva.json
+        - name: COGNEVA_EVOLUTION_LEASE_MODE
+          value: hold
         - name: COGNEVA_POD_NAME
           valueFrom:
             fieldRef:
