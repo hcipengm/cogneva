@@ -258,7 +258,7 @@ mod tests {
     /// The channel behind a store built from a URL. Read here rather than
     /// exposed: how many times the store has tried to reach redis is a fact this
     /// crate's tests need and no production reader asks for.
-    fn channel_of(store: &RedisKeyValueStore) -> &Arc<crate::redis::Reconnecting> {
+    fn channel_of(store: &RedisKeyValueStore) -> &Arc<crate::redis::RedisConnection> {
         match &store.connection {
             Connection::OnDemand(channel) => channel,
             Connection::Held(_) => {

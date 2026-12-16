@@ -284,6 +284,14 @@ impl RedisConnection {
             channel.invalidate();
         }
     }
+
+    /// Failed connection attempts since this endpoint channel was created.
+    pub fn failed_attempts(&self) -> u64 {
+        match &self.source {
+            ConnectionSource::Endpoint(channel) => channel.failed_attempts(),
+            ConnectionSource::Fixed(_) => 0,
+        }
+    }
 }
 
 impl From<ConnectionManager> for RedisConnection {
