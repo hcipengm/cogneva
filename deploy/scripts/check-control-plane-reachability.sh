@@ -461,8 +461,14 @@ for pname, sources in trees:
         wname = doc["metadata"]["name"]
         kind = doc.get("kind")
         r = replicas(doc)
-        if r == 0:
+        annotations = (doc.get("metadata") or {}).get("annotations") or {}
+        scaled_by = annotations.get("cogneva.io/scaled-by")
+        if r == 0 and not scaled_by:
             fail("%s：%s %s 的 replicas 是 0（这条工作负载没有副本）" % (pname, kind, wname))
+        if r == 0 and scaled_by and not any(
+            d.get("metadata", {}).get("name") == scaled_by for d in docs
+        ):
+            fail("%s：%s %s 由 %s 扩缩，但清单里没有这个控制器" % (pname, kind, wname, scaled_by))
         for name in probe_port_problems(wname, tmpl):
             fail("%s：%s" % (pname, name))
         pod_vols = tmpl["spec"].get("volumes") or []

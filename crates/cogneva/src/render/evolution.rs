@@ -40,6 +40,9 @@ pub fn standby_objects(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     }
     let mut doc = render(inputs)?;
     doc["metadata"]["name"] = json!(STANDBY_NAME);
+    doc["metadata"]["annotations"] = json!({
+        "cogneva.io/scaled-by": "evolution-standby-reconcile",
+    });
     doc["metadata"]["labels"]["app.kubernetes.io/name"] = json!(STANDBY_NAME);
     doc["spec"]["replicas"] = json!(0);
     doc["spec"]["selector"]["matchLabels"]["app.kubernetes.io/name"] = json!(STANDBY_NAME);

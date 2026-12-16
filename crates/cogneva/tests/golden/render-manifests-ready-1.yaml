@@ -4035,6 +4035,8 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  annotations:
+    cogneva.io/scaled-by: evolution-standby-reconcile
   labels:
     app.kubernetes.io/component: evolution
     app.kubernetes.io/instance: cogneva
