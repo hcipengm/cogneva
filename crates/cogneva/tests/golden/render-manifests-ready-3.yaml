@@ -3314,7 +3314,7 @@ spec:
         - configMapRef:
             name: cogneva-config
         image: registry.example.invalid/cogneva:render-golden
-        imagePullPolicy: IfNotPresent
+        imagePullPolicy: Always
         livenessProbe:
           failureThreshold: 6
           httpGet:
