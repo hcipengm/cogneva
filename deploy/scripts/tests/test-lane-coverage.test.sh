@@ -21,6 +21,7 @@ executor() {
 }
 printf '%-55s %-12s %-24s %s\n' "test" "lane" "deps" "executor"
 while IFS= read -r t; do
+    [ -f "$t" ] || continue
     count=$((count + 1))
     lanes=$(grep -c '^# lane: ' "$t" || true)
     if [ "$lanes" -ne 1 ]; then
