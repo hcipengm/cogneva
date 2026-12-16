@@ -161,6 +161,7 @@ pub trait DocSyncService: Send + Sync {
         task_id: Option<&str>,
     ) -> crate::SFResult<Vec<DocSyncFact>>;
 
+    #[allow(clippy::too_many_arguments)]
     async fn submit_design_writeback(
         &self,
         doc_path: &str,
@@ -172,6 +173,7 @@ pub trait DocSyncService: Send + Sync {
         task_id: Option<&str>,
     ) -> crate::SFResult<Vec<DocSyncFact>>;
 
+    #[allow(clippy::too_many_arguments)]
     async fn submit_principle_writeback(
         &self,
         doc_path: &str,
