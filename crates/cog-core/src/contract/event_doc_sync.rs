@@ -133,6 +133,13 @@ pub trait DesignDocStatusReader: Send + Sync {
         reference: &crate::DesignDocRef,
     ) -> crate::SFResult<DesignDocStatusView>;
 
+    /// Batch read face used by task lists and gates: one fold per request
+    /// instead of one full stream scan per document reference.
+    async fn design_doc_statuses(
+        &self,
+        references: &[crate::DesignDocRef],
+    ) -> crate::SFResult<Vec<DesignDocStatusView>>;
+
     /// Every projected revision in event order, for audit reads of old revs.
     async fn design_doc_revisions(&self) -> crate::SFResult<Vec<DocRevisionView>>;
 
