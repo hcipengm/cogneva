@@ -166,6 +166,25 @@ fi
 grep -q 'not in the node list' "${tmp}/out5" || fail "the missing local node was not named"
 echo "OK: an unreadable local node fails closed"
 
+# The physical site label (cogneva.io/site) is what separates LAN peers from
+# tunnel peers. The role label (cogneva.site) can put workers in different
+# physical sites on the same role; routing must follow the physical site.
+cat > "${tmp}/nodes" <<'OUT'
+site-a|home|worker|192.0.2.10|10.42.1.0/24
+site-b|home|worker|192.0.2.20|10.42.2.0/24
+site-c|cloud|worker|198.51.100.3|10.42.3.0/24
+OUT
+: > "${tmp}/routes"
+: > "${tmp}/calls"
+rm -f "${tmp}/state-phys"
+env PATH="${bin}:${PATH}" STATE_FILE="${tmp}/state-phys" \
+    bash "${script}" > "${tmp}/out-phys"
+grep -q '^10\.42\.2\.0/24 via 192\.0\.2\.20 dev eth0$' "${tmp}/routes" \
+    || fail "a same-physical-site peer with the same role was not routed over the LAN"
+grep -q '^10\.42\.3\.0/24 via 198\.51\.100\.3 dev tun0 onlink$' "${tmp}/routes" \
+    || fail "a different-physical-site peer sharing the role was routed as a LAN peer"
+echo "OK: the physical site label decides near vs far peers"
+
 # The installer must refuse a host still on VXLAN: flannel already owns that
 # table, and a second writer would be a silent conflict.
 printf 'flannel-backend: vxlan\n' > "${tmp}/k3s.yaml"

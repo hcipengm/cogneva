@@ -3,7 +3,9 @@
 #
 # With `flannel-backend=none` nothing writes the route that carries a pod
 # packet to another node. This rule is that writer: it reads every node's
-# `cogneva.site`, InternalIP and pod CIDR, and for each peer writes one route.
+# physical site (`cogneva.io/site`, falling back to the role label
+# `cogneva.site` on single-site clusters), InternalIP and pod CIDR, and for
+# each peer writes one route.
 #
 #   same site : <podCIDR> via <peer InternalIP> dev <the LAN device carrying it>
 #   far site  : <podCIDR> via <peer InternalIP> dev <tunnel> onlink
@@ -40,11 +42,11 @@ die() { printf 'pod-routes: %s\n' "$*" >&2; exit 3; }
 local_ips="$("${IP[@]}" -o -4 addr show 2>/dev/null | "${AWK[@]}" '{ split($4, a, "/"); print a[1] }')" \
     || die "cannot read this host's addresses"
 
-nodes="$("${KUBECTL[@]}" get nodes -o go-template='{{range .items}}{{.metadata.name}}{{"|"}}{{with index .metadata.labels "cogneva.site"}}{{.}}{{end}}{{"|"}}{{with index .metadata.labels "cogneva.io/site"}}{{.}}{{end}}{{"|"}}{{range .status.addresses}}{{if eq .type "InternalIP"}}{{.address}}{{end}}{{end}}{{"|"}}{{.spec.podCIDR}}{{"\n"}}{{end}}' 2>/dev/null)" \
+nodes="$("${KUBECTL[@]}" get nodes -o go-template='{{range .items}}{{.metadata.name}}{{"|"}}{{with index .metadata.labels "cogneva.io/site"}}{{.}}{{end}}{{"|"}}{{with index .metadata.labels "cogneva.site"}}{{.}}{{end}}{{"|"}}{{range .status.addresses}}{{if eq .type "InternalIP"}}{{.address}}{{end}}{{end}}{{"|"}}{{.spec.podCIDR}}{{"\n"}}{{end}}' 2>/dev/null)" \
     || die "cannot read nodes; leaving the route table as it is"
 [ -n "$nodes" ] || die "the node list is empty; leaving the route table as it is"
 
-site_of() { # <primary label> <fallback label>
+site_of() { # <physical site label> <role label fallback>
     if [ -n "${1:-}" ]; then printf '%s' "$1"; else printf '%s' "${2:-}"; fi
 }
 
@@ -71,7 +73,7 @@ while IFS='|' read -r name site_primary site_fallback ip pod_cidr; do
 done <<< "$nodes"
 
 [ -n "$local_name" ] || die "this host is not in the node list (looked for ${node_name} or one of its addresses)"
-[ -n "$local_site" ] || die "node ${local_name} has no cogneva.site (or cogneva.io/site) label; cannot tell near peers from far peers"
+[ -n "$local_site" ] || die "node ${local_name} has no cogneva.io/site (or cogneva.site) label; cannot tell near peers from far peers"
 
 lan_dev_for() { # <peer InternalIP> -> device, empty when the route is unreadable
     "${IP[@]}" route get "$1" 2>/dev/null \
