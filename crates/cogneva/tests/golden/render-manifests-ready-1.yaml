@@ -3344,6 +3344,7 @@ spec:
         - mountPath: /var/lib/cogneva-build-gate
           name: build-gate
           readOnly: true
+      initContainers: null
       nodeSelector:
         cogneva.site: server
       securityContext:
@@ -3624,6 +3625,7 @@ spec:
         - mountPath: /host-git
           name: git-remote
           readOnly: true
+      initContainers: null
       securityContext:
         fsGroup: 1001
         runAsNonRoot: true
@@ -3972,7 +3974,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   annotations:
-    cogneva.io/backup-coverage: b80a0715c0091d5b9dc84ece971bba14d410b20bd934bc7a313b44df24afb903
+    cogneva.io/backup-coverage: f8264ed8336ff860586cec535d45fef2c8b63cdb4f3b59eeb2a78c8a4301a1f6
     cogneva.io/backup-offsite-restore-from-restic: null
   labels:
     app.kubernetes.io/component: backup
@@ -4291,6 +4293,99 @@ spec:
         name: containerd-socket
       - emptyDir: {}
         name: build-workspace
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  labels:
+    app.kubernetes.io/component: registry-backup
+    app.kubernetes.io/name: cogneva-registry-backup
+  name: cogneva-registry-backup
+  namespace: cogneva
+spec:
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/component: registry-backup
+            app.kubernetes.io/name: cogneva-registry-backup
+        spec:
+          affinity:
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/component: cluster-registry
+                    app.kubernetes.io/name: cogneva
+                topologyKey: kubernetes.io/hostname
+          containers:
+          - args:
+            - registry-backup
+            env:
+            - name: COGNEVA_REGISTRY_BACKUP_ROOT
+              value: /registry-data
+            - name: COGNEVA_REGISTRY_BACKUP_CLAIM
+              value: cogneva-registry-pvc
+            - name: COGNEVA_REGISTRY_BACKUP_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['job-name']
+            - name: COGNEVA_REGISTRY_BACKUP_PREFIX
+              value: registry-backups
+            - name: COGNEVA_CONFIG_PATH
+              value: /etc/cogneva/cogneva.json
+            - name: COGNEVA_IMAGE_REF
+              value: registry.example.invalid/cogneva:render-golden
+            - name: S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: s3-access-key
+                  name: cogneva-secrets
+            - name: S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: s3-secret-key
+                  name: cogneva-secrets
+            image: registry.example.invalid/cogneva:render-golden
+            imagePullPolicy: IfNotPresent
+            name: registry-backup
+            resources:
+              limits:
+                cpu: 500m
+                memory: 512Mi
+              requests:
+                cpu: 50m
+                memory: 64Mi
+            volumeMounts:
+            - mountPath: /registry-data
+              name: registry-data
+              readOnly: true
+            - mountPath: /etc/cogneva
+              name: config
+              readOnly: true
+          nodeSelector:
+            cogneva.site: server
+          restartPolicy: Never
+          securityContext:
+            runAsGroup: 1001
+            runAsNonRoot: true
+            runAsUser: 1001
+          volumes:
+          - name: registry-data
+            persistentVolumeClaim:
+              claimName: cogneva-registry-pvc
+              readOnly: true
+          - configMap:
+              name: cogneva-json
+            name: config
+  schedule: 47 3 * * *
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 2
+  timeZone: Etc/UTC
 ---
 apiVersion: v1
 kind: Service
@@ -5339,7 +5434,7 @@ spec:
   hard:
     limits.cpu: '79'
     limits.memory: 153Gi
-    pods: '52'
+    pods: '53'
     requests.cpu: '25'
     requests.memory: 44Gi
     requests.storage: 2308Gi
