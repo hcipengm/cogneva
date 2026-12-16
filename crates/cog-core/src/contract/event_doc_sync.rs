@@ -101,6 +101,17 @@ pub struct DocRevisionView {
     pub first_event_id: String,
 }
 
+/// Result of rebuilding the materialized doc_sync projection tables.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocSyncRebuildReport {
+    pub projections: usize,
+    pub revisions: usize,
+    pub writebacks: usize,
+    pub conflicts: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_event_id: Option<String>,
+}
+
 /// Read face for design-document reference status, published by the storage
 /// layer so task doors and task cards do not each rebuild the fold.
 #[async_trait::async_trait]
@@ -112,6 +123,9 @@ pub trait DesignDocStatusReader: Send + Sync {
 
     /// Every projected revision in event order, for audit reads of old revs.
     async fn design_doc_revisions(&self) -> crate::SFResult<Vec<DocRevisionView>>;
+
+    /// Rebuild the derived projection tables from the doc_sync event stream.
+    async fn rebuild_projections(&self) -> crate::SFResult<DocSyncRebuildReport>;
 }
 
 /// Production entry for the bidirectional synchronization protocol. The

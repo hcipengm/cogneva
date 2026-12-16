@@ -514,6 +514,41 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
+        table: "doc_projection",
+        class: CensusClass::Projection {
+            rebuild: "rebuild_doc_sync_projections",
+            rebuilt_from: "doc_sync 事件流里的 projected 事实（每个 doc_path 取最后一条）",
+        },
+    },
+    CensusRow {
+        table: "doc_revision",
+        class: CensusClass::Projection {
+            rebuild: "rebuild_doc_sync_projections",
+            rebuilt_from: "doc_sync 事件流里的 projected 事实（保留全部历史 rev）",
+        },
+    },
+    CensusRow {
+        table: "doc_writeback",
+        class: CensusClass::Projection {
+            rebuild: "rebuild_doc_sync_projections",
+            rebuilt_from: "doc_sync 事件流里的 writeback_proposed/writeback_committed/conflict 事实",
+        },
+    },
+    CensusRow {
+        table: "doc_conflict",
+        class: CensusClass::Projection {
+            rebuild: "rebuild_doc_sync_projections",
+            rebuilt_from: "doc_sync 事件流里的 conflict 事实及后续 committed 解析",
+        },
+    },
+    CensusRow {
+        table: "doc_sync_watermark",
+        class: CensusClass::Projection {
+            rebuild: "rebuild_doc_sync_projections",
+            rebuilt_from: "doc_sync 事件流最后一条事件的 event_id 与重建时刻",
+        },
+    },
+    CensusRow {
         table: "chat_turn_watermarks",
         class: CensusClass::Legacy {
             successor: None,
