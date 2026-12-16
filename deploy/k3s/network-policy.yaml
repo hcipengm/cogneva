@@ -182,6 +182,14 @@ spec:
     # 安全网关（8081）：滚动进程在**第一处写动作之前**复问一次上游 CI。没有这一条，
     # 那次读取会被策略静默丢弃（连接超时 ⇒ 读不到 ⇒ 按放行处理），门看起来装好了却
     # 一次都没生效——「读不到」与「没有红」在这条通道上同形。
+    # 安全网关在本部署里是 hostNetwork Pod，Service DNAT 后目的地址是节点 LAN IP
+    # 而非 Pod CIDR，podSelector 匹配不上会被策略在首问前拒绝。
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 8081
     - to:
         - podSelector:
             matchLabels:

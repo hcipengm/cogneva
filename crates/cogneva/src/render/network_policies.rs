@@ -269,6 +269,14 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             None,
             Some(vec![
                 apiserver_rule(),
+                // The security gateway is a hostNetwork pod in this deployment,
+                // so its Service DNAT target is a node address rather than a pod
+                // CIDR address; the podSelector-only rule below was refused by
+                // the policy before the first CI question reached the gateway.
+                json!({
+                    "to": [{"ipBlock": {"cidr": "0.0.0.0/0"}}],
+                    "ports": [tcp(SECURITY_LLM_PROXY_PORT)],
+                }),
                 json!({
                     "to": [pod_selector(component(COMPONENT_SECURITY_GATEWAY))],
                     "ports": [tcp(SECURITY_LLM_PROXY_PORT)],
