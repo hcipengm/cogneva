@@ -88,7 +88,25 @@ esac
 # self-hosted lane：带内落地跑在现网集群里，自己就是这条 lane 的执行器——直接跑那两格，
 # 不等宿主 timer 的第二份读数。0=绿；1=红；其它（2/4）记未判——缺席不是绿。
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-sh_cells="${COGNEVA_SELFHOSTED_CELLS:-${root}/deploy/scripts/tests/no-measured-environment-identities.test.sh ${root}/deploy/scripts/tests/quota_holds_the_adaptive_steady_state.test.sh}"
+# The cells inspect the tree they run in (tracked identity strings and the
+# quota the rendered manifests need). The deployer workspace can be ahead of or
+# behind the revision being judged, so run the default cells from a detached
+# worktree of that exact revision; an explicit cell override still runs as-is.
+cell_root="${root}"
+rev_tree=""
+if [ -z "${COGNEVA_SELFHOSTED_CELLS:-}" ] \
+    && git -C "${root}" rev-parse --verify --quiet "${rev}^{commit}" >/dev/null 2>&1 \
+    && [ "$(git -C "${root}" rev-parse HEAD 2>/dev/null || true)" != "${rev}" ]; then
+    rev_tree="$(mktemp -d)"
+    if git -C "${root}" worktree add --detach --quiet "${rev_tree}" "${rev}" >/dev/null 2>&1; then
+        cell_root="${rev_tree}"
+        trap 'git -C "'"${root}"'" worktree remove --force "'"${rev_tree}"'" >/dev/null 2>&1 || rm -rf "'"${rev_tree}"'"' EXIT
+    else
+        rm -rf "${rev_tree}"
+        rev_tree=""
+    fi
+fi
+sh_cells="${COGNEVA_SELFHOSTED_CELLS:-${cell_root}/deploy/scripts/tests/no-measured-environment-identities.test.sh ${cell_root}/deploy/scripts/tests/quota_holds_the_adaptive_steady_state.test.sh}"
 sh_red=""
 sh_unjudged=""
 for cell in ${sh_cells}; do

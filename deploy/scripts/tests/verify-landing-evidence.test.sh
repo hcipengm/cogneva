@@ -88,4 +88,34 @@ out="$(cd "${tmp}/repo" && env -u COGNEVA_CI_REPO \
     bash "${script}" "${rev}" 2>&1)" || fail "Gitee remote 解析失败：${out}"
 printf '%s' "${out}" | grep -q "CI=success self-hosted=ok" || fail "Gitee remote 没有判绿：${out}"
 
+# 9. self-hosted 默认格在目标 rev 的树里跑：工作树 HEAD 是另一版时仍按 rev 判。
+repo9="${tmp}/revrepo"
+mkdir -p "${repo9}/scripts/hooks" "${repo9}/deploy/scripts/tests"
+cp "${script}" "${repo9}/scripts/hooks/verify-landing-evidence.sh"
+git init -q "${repo9}"
+git -C "${repo9}" config user.email test@example.invalid
+git -C "${repo9}" config user.name test
+mk_good_cells() {
+    printf '#!/usr/bin/env bash\nexit 0\n' >"${repo9}/deploy/scripts/tests/no-measured-environment-identities.test.sh"
+    printf '#!/usr/bin/env bash\nexit 0\n' >"${repo9}/deploy/scripts/tests/quota_holds_the_adaptive_steady_state.test.sh"
+}
+mk_bad_cells() {
+    printf '#!/usr/bin/env bash\nexit 1\n' >"${repo9}/deploy/scripts/tests/no-measured-environment-identities.test.sh"
+    printf '#!/usr/bin/env bash\nexit 1\n' >"${repo9}/deploy/scripts/tests/quota_holds_the_adaptive_steady_state.test.sh"
+}
+mk_good_cells
+git -C "${repo9}" add .
+git -C "${repo9}" commit -qm "rev with green cells"
+rev_good="$(git -C "${repo9}" rev-parse HEAD)"
+mk_bad_cells
+git -C "${repo9}" commit -qam "rev with red cells"
+printf '{"workflow_runs":[{"name":"CI","head_sha":"%s","status":"completed","conclusion":"success"}]}\n' \
+    "${rev_good}" >"${tmp}/runs9.json"
+out="$(cd "${repo9}" && env -u COGNEVA_SELFHOSTED_CELLS \
+    COGNEVA_CI_REPO=acme/repo \
+    COGNEVA_CI_JSON_FILE="${tmp}/runs9.json" \
+    bash "${repo9}/scripts/hooks/verify-landing-evidence.sh" "${rev_good}" 2>&1)" \
+    || fail "目标 rev 的工作树判据失败：${out}"
+printf '%s' "${out}" | grep -q "CI=success self-hosted=ok" || fail "目标 rev 没有判绿：${out}"
+
 echo "verify-landing-evidence: ok"
