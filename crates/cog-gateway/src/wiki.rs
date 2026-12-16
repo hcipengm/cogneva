@@ -381,6 +381,22 @@ pub async fn doc_sync_project_handler(
     }
 }
 
+/// `POST /api/v1/wiki/doc-sync/rebuild` — rebuild the materialized doc_sync
+/// projection tables from the append-only event stream.
+pub async fn doc_sync_rebuild_handler(State(state): State<Arc<GatewayState>>) -> Response {
+    let Some(reader) = state.design_doc_status.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "design-document status reader is not configured"})),
+        )
+            .into_response();
+    };
+    match reader.rebuild_projections().await {
+        Ok(report) => (StatusCode::OK, Json(json!({"rebuild": report}))).into_response(),
+        Err(error) => sync_error_response(error),
+    }
+}
+
 /// `GET /api/v1/wiki/doc-sync/revisions` — projected revision history of all
 /// design documents (old revs stay queryable for audit).
 pub async fn doc_sync_revisions_handler(State(state): State<Arc<GatewayState>>) -> Response {

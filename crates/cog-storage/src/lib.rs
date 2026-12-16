@@ -82,8 +82,9 @@ pub use mem::{
 pub use postgres::body_store::PostgresBodyStore;
 pub use postgres::doc_sync_store::{
     design_doc_status_view, design_docs_allow_completion, design_docs_allow_completion_with_result,
-    doc_ref_state, doc_sync_state, record_doc_sync, validate_doc_sync_fact, DocConflict,
-    DocProjection, DocRefState, DocSyncState, DocWriteback, PgDesignDocStatusReader,
+    doc_ref_state, doc_sync_state, rebuild_doc_sync_projections, record_doc_sync,
+    validate_doc_sync_fact, DocConflict, DocProjection, DocRefState, DocSyncState, DocWriteback,
+    PgDesignDocStatusReader,
 };
 pub use postgres::llm_call_events::LlmCallEventStore;
 pub use postgres::relay_outbox;

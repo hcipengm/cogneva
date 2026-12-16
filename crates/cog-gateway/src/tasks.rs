@@ -345,6 +345,7 @@ async fn ready_ids(
 /// a store error into it makes a gateway that cannot read the graph report
 /// "nothing waiting" to the tab and the count above it. Absence of the answer
 /// is a 503, the same way every other unreadable read on this surface answers.
+#[cfg(test)]
 fn ready_ids_from(reading: cog_core::SFResult<Vec<Task>>) -> Result<HashSet<String>, ApiError> {
     Ok(task_rows_from_reading(reading, "ready queue")?
         .into_iter()

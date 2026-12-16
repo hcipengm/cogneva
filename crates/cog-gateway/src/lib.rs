@@ -1509,6 +1509,10 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             get(wiki::doc_sync_revisions_handler),
         )
         .route(
+            "/api/v1/wiki/doc-sync/rebuild",
+            post(wiki::doc_sync_rebuild_handler),
+        )
+        .route(
             "/api/v1/wiki/doc-sync/project",
             post(wiki::doc_sync_project_handler),
         )
