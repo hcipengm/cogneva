@@ -22,6 +22,8 @@ enum Where {
     Transition(&'static str),
     /// 由别的列现算，不另存；理由写在这里。
     Derived(&'static str),
+    /// 定义行携带的一对多/多值内容，落在同一次写定义行时重写的侧表。
+    SideTable(&'static str),
 }
 
 use Where::*;
@@ -35,6 +37,7 @@ const PLACES: &[(&str, Where)] = &[
     ("terminal", Definition("terminal")),
     ("now", Definition("now")),
     ("gap", Definition("gap")),
+    ("design_docs", SideTable("task_design_docs")),
     ("result", Transition("task_transition")),
     ("error", Current("error_text")),
     ("error_cause", Current("error_code")),
@@ -151,7 +154,7 @@ fn every_task_field_has_a_storage_place_and_every_place_exists() {
     let fields = task_fields();
     assert_eq!(
         fields.len(),
-        35,
+        36,
         "Task 的字段数变了：加一格就要在 PLACES 里登记它落在哪里"
     );
     let registered: BTreeSet<String> = PLACES.iter().map(|(name, _)| name.to_string()).collect();
@@ -202,6 +205,20 @@ fn every_task_field_has_a_storage_place_and_every_place_exists() {
                 assert!(
                     !why.trim().is_empty(),
                     "Task.{field} 由别的列现算，要写清是哪一列、怎么算"
+                );
+            }
+            SideTable(table) => {
+                assert!(
+                    storage.contains(&format!("CREATE TABLE IF NOT EXISTS {table} (")),
+                    "Task.{field} 落在侧表 {table}，但启动 schema 里没有这张表"
+                );
+                assert!(
+                    ledger.contains(&format!("INSERT INTO {table}")),
+                    "Task.{field} 落在侧表 {table}，但写定义行时没有重写它"
+                );
+                assert!(
+                    ledger.contains(&format!("FROM {table}")),
+                    "Task.{field} 落在侧表 {table}，但 ledger_sql 没有把它读回来"
                 );
             }
         }

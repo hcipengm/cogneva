@@ -32,6 +32,15 @@ fn is_distilled_page(path: &str) -> bool {
     path.split('/').any(|segment| segment == "pages")
 }
 
+/// Paths owned by the document-sync projection: edits must travel through the
+/// writeback proposal chain instead of overwriting the projection directly.
+fn is_document_projection_path(path: &str) -> bool {
+    path.starts_with("design-docs/")
+        || path.starts_with("principles/")
+        || path.contains("/design-docs/")
+        || path.contains("/principles/")
+}
+
 /// 同时在读的来源上限：这里界的是活着的轮询，不是接到的请求。
 static DISTILL_SLOTS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
     std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(8)));
@@ -164,6 +173,15 @@ pub async fn create_handler(
     }
 
     let full_path = prefixed_path(&prefix, &req.path);
+    if is_document_projection_path(&full_path) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "design-document and principle projections are read-only; submit a writeback proposal carrying base_rev and base_sha256 so the private repository stays the source of truth"
+            })),
+        )
+            .into_response();
+    }
     match adapter.ingest_document(&full_path, &req.content).await {
         Ok(()) => {
             // 存下来的只是字节：这页讲什么、该叫什么、留哪几条，是判断，交给名册

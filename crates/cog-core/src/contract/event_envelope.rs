@@ -78,7 +78,7 @@ impl Default for EnvelopeFields {
 /// 名单按写入方分：轮次（`round_*`）、变更候选四个阶段
 /// （`change_*`）、两类调用事实（`llm_call`／`tool_call`）、意图的到达与接手
 /// （`intent_*`）。
-pub const KINDS: [&str; 25] = [
+pub const KINDS: [&str; 26] = [
     "round_opened",
     "round_closed",
     "change_candidate",
@@ -138,6 +138,9 @@ pub const KINDS: [&str; 25] = [
     // 一次存储压力的提出：四条触发条件里哪几条为真、哪几条量不到，以及这一刻的读数。
     // 判词只在有人问它时才存在；这一条把「该换存储」的那一次提出留在流上。
     STORAGE_PRESSURE_KIND,
+    // 文档同步发生过的一件事：投影、回写提案、回写提交或基线冲突。事件只留路径、
+    // rev、哈希与对象引用，文档正文留在私有仓与对象存储，不进流。
+    "doc_sync",
 ];
 
 /// 合并后只读、不再可写的旧词：历史行还在，读侧经族表一起读回来。

@@ -23,6 +23,7 @@ fn make_test_task(id: &str) -> Task {
         terminal: "the task reaches a terminal state the consumer loop records".into(),
         now: String::new(),
         gap: String::new(),
+        design_docs: Vec::new(),
         result: None,
         error: None,
         error_cause: None,

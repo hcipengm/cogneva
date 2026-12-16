@@ -897,6 +897,7 @@ fn governance_task(
         terminal: String::new(),
         now: String::new(),
         gap: String::new(),
+        design_docs: Vec::new(),
         result: None,
         error: None,
         error_cause: None,
