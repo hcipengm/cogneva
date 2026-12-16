@@ -159,9 +159,9 @@ impl DesignDocRef {
         }
         if path
             .split('/')
-            .any(|segment| segment == ".." || segment.is_empty())
+            .any(|segment| segment == "." || segment == ".." || segment.is_empty())
         {
-            return Some("design_docs.doc_path has an empty or parent segment");
+            return Some("design_docs.doc_path has an empty, current or parent segment");
         }
         if self.source_rev.trim().is_empty() {
             return Some("design_docs.source_rev is empty");
