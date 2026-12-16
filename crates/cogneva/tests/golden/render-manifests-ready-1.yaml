@@ -3974,7 +3974,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   annotations:
-    cogneva.io/backup-coverage: f8264ed8336ff860586cec535d45fef2c8b63cdb4f3b59eeb2a78c8a4301a1f6
+    cogneva.io/backup-coverage: 84767701fce33769488ef3aeb23f62cf2fade7a4ef0632698fba34d7cc1c970f
     cogneva.io/backup-offsite-restore-from-restic: null
   labels:
     app.kubernetes.io/component: backup
@@ -4043,6 +4043,8 @@ spec:
               value: /offsite
             - name: COGNEVA_BACKUP_ETCD_SNAPSHOT_DIR
               value: /etcd-snapshots
+            - name: COGNEVA_BACKUP_SEAWEEDFS_DIR
+              value: /seaweedfs
             image: registry.example.invalid/cogneva:render-golden
             imagePullPolicy: Always
             livenessProbe:
@@ -4073,6 +4075,9 @@ spec:
               name: offsite
             - mountPath: /etcd-snapshots
               name: etcd-snapshots
+              readOnly: true
+            - mountPath: /seaweedfs
+              name: seaweedfs
               readOnly: true
             - mountPath: /var/run/cogneva-progress
               name: progress
@@ -4120,6 +4125,9 @@ spec:
               path: /var/lib/rancher/k3s/server/db/snapshots
               type: DirectoryOrCreate
             name: etcd-snapshots
+          - name: seaweedfs
+            persistentVolumeClaim:
+              claimName: seaweedfs-pvc
   schedule: 17 3 * * *
   startingDeadlineSeconds: 1800
   successfulJobsHistoryLimit: 2

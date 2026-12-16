@@ -1,0 +1,100 @@
+# Static k3s baseline mirror of the renderer; parity gate holds it equal to k3s-single.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/component: message-queue
+    app.kubernetes.io/name: redis-sentinel
+  name: redis-sentinel
+  namespace: cogneva
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: message-queue
+      app.kubernetes.io/name: redis-sentinel
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: message-queue
+        app.kubernetes.io/name: redis-sentinel
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  app: redis-sentinel
+              topologyKey: kubernetes.io/hostname
+            weight: 100
+      containers:
+      - args:
+        - |
+          cat > /data/sentinel.conf <<CONF
+          port 26379
+          sentinel resolve-hostnames yes
+          sentinel announce-hostnames yes
+          sentinel monitor cogneva-master redis-0.redis.cogneva.svc.cluster.local 6379 2
+          sentinel auth-pass cogneva-master $REDIS_PASSWORD
+          sentinel down-after-milliseconds cogneva-master 5000
+          sentinel failover-timeout cogneva-master 60000
+          sentinel parallel-syncs cogneva-master 1
+          CONF
+          (
+            while true; do
+              sleep 5
+              ip=$(nslookup redis-0.redis.cogneva.svc.cluster.local 2>/dev/null | awk '/^Address: / && $2 !~ /:/ {print $2}' | tail -n1)
+              [ -n "$ip" ] || continue
+              prev=$(cat /data/redis-0.last-ip 2>/dev/null || true)
+              if [ -z "$prev" ]; then
+                echo "$ip" > /data/redis-0.last-ip
+                continue
+              fi
+              cur=$(redis-cli -p 26379 sentinel get-master-addr-by-name cogneva-master 2>/dev/null | sed -n 1p)
+              primary_identity=0
+              case "$cur" in
+                "$prev"|redis-0.redis.cogneva.svc.cluster.local) primary_identity=1 ;;
+              esac
+              if [ "$ip" != "$prev" ] && [ "$primary_identity" = 1 ]; then
+                redis-cli -p 26379 sentinel remove cogneva-master >/dev/null 2>&1 || true
+                redis-cli -p 26379 sentinel monitor cogneva-master "$ip" 6379 2 >/dev/null 2>&1 || true
+                redis-cli -p 26379 sentinel set cogneva-master auth-pass "$REDIS_PASSWORD" >/dev/null 2>&1 || true
+                redis-cli -p 26379 sentinel set cogneva-master down-after-milliseconds 5000 >/dev/null 2>&1 || true
+                redis-cli -p 26379 sentinel set cogneva-master failover-timeout 60000 >/dev/null 2>&1 || true
+                redis-cli -p 26379 sentinel set cogneva-master parallel-syncs 1 >/dev/null 2>&1 || true
+              fi
+              if [ "$ip" != "$prev" ]; then
+                echo "$ip" > /data/redis-0.last-ip
+              fi
+            done
+          ) &
+          exec redis-server /data/sentinel.conf --sentinel
+        command:
+        - sh
+        - -c
+        env:
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: redis-password
+              name: cogneva-secrets
+        image: redis:7-alpine
+        imagePullPolicy: IfNotPresent
+        name: sentinel
+        ports:
+        - containerPort: 26379
+          name: sentinel
+        resources:
+          limits:
+            cpu: 200m
+            memory: 128Mi
+          requests:
+            cpu: 20m
+            memory: 32Mi
+        volumeMounts:
+        - mountPath: /data
+          name: data
+      volumes:
+      - emptyDir: {}
+        name: data

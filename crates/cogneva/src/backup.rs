@@ -242,6 +242,10 @@ pub struct BackupManifest {
     pub qdrant: Vec<CollectionReport>,
     #[serde(default)]
     pub objects: ObjectsReport,
+    /// SeaweedFS 卷上的对象元数据与旧对象。`None` = 这个包没带（旧包，或备份
+    /// Pod 没挂到独立海洋卷），出包时会在 `lossy_surfaces` 点名。
+    #[serde(default)]
+    pub seaweedfs: Option<ObjectsReport>,
     /// 每个数据根的产物层。旧包没有这一段，读出来是空表——「当年没声明」不是
     /// 「声明为零」，演练按「没有可读的产物段」跳过，不判失败。
     #[serde(default)]
@@ -356,10 +360,13 @@ pub struct BackupConfig {
     /// cogneva-data-pvc 挂载根；对象子树按约定取其下 `storage/`。
     ///
     /// 「按约定」是因为这一侧只拿得到数据根：`providers.storage.options.base_path`
-    /// 在应用进程的配置里，备份进程读不到。部署把对象放到别处时（chart 默认的
-    /// seaweedfs 有自己那块卷），`storage/` 不存在，包里就不带对象——这件事由
-    /// 清单里那张 `objects` 有损面点名，见 [`local_objects_dir`]。
+    /// 在应用进程的配置里，备份进程读不到。部署把对象放在独立的 SeaweedFS 卷时，
+    /// 那一份由 [`Self::seaweedfs_dir`] 单独进包；两处都读不到时，由清单里的
+    /// `objects` / `seaweedfs` 有损面分别点名。
     pub data_dir: PathBuf,
+    /// 独立的 SeaweedFS 数据卷挂载点；对象与元数据不在 `data_dir/storage` 时
+    /// 由这一份整树进包。
+    pub seaweedfs_dir: Option<PathBuf>,
     /// 主数据根之外、也要取产物层的数据根，形如 `evolution=/var/lib/...`。
     ///
     /// 备份 Pod 把进化卷**只读**挂进来，并靠同节点亲和避开 RWO 跨节点 attach
@@ -433,6 +440,10 @@ impl BackupConfig {
                 std::env::var("COGNEVA_OOB_SECRETS_DIR").unwrap_or_else(|_| "/secrets-oob".into()),
             ),
             data_dir: PathBuf::from(cog_core::paths::data_dir()),
+            seaweedfs_dir: std::env::var(cog_core::env::BACKUP_SEAWEEDFS_DIR)
+                .ok()
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
             extra_data_roots: parse_extra_data_roots(
                 BACKUP_EXTRA_DATA_ROOTS_ENV,
                 std::env::var(BACKUP_EXTRA_DATA_ROOTS_ENV).ok(),
@@ -481,6 +492,7 @@ const BACKUP_EXTRA_DATA_ROOTS_ENV: &str = cog_core::env::BACKUP_EXTRA_DATA_ROOTS
 const BACKUP_ETCD_SNAPSHOT_DIR_ENV: &str = cog_core::env::BACKUP_ETCD_SNAPSHOT_DIR;
 /// 恢复端把包内快照写回的目录；不设就只告警（控制面快照由宿主自己恢复）。
 const RESTORE_ETCD_SNAPSHOT_DIR_ENV: &str = "COGNEVA_RESTORE_ETCD_SNAPSHOT_DIR";
+const RESTORE_SEAWEEDFS_DIR_ENV: &str = "COGNEVA_RESTORE_SEAWEEDFS_DIR";
 const RESTORE_EXTRA_DATA_ROOTS_ENV: &str = "COGNEVA_RESTORE_EXTRA_DATA_ROOTS";
 
 /// 备份与恢复各读一个 env（[`BACKUP_EXTRA_DATA_ROOTS_ENV`] /
@@ -2573,6 +2585,17 @@ async fn run_backup_into(
     };
     segments.push(segment_stamp("objects"));
     cog_core::progress::beat(BACKUP_PROGRESS_TASK);
+    // 独立 SeaweedFS 卷：对象元数据与旧对象不在 data_dir/storage 时，整树进包。
+    // 目录声明了却读不到是损失，由 lossy_surfaces 点名，不静默记成 0。
+    let seaweedfs = match cfg.seaweedfs_dir.as_deref() {
+        Some(src) if src.is_dir() => {
+            let (files, bytes) = copy_tree(src, &staging.join(SEAWEEDFS_DIR))?;
+            segments.push(segment_stamp("seaweedfs"));
+            Some(ObjectsReport { files, bytes })
+        }
+        _ => None,
+    };
+    cog_core::progress::beat(BACKUP_PROGRESS_TASK);
     let artifacts = collect_artifacts(cfg, staging, Some(&pool)).await?;
     segments.push(segment_stamp("artifacts"));
     cog_core::progress::beat(BACKUP_PROGRESS_TASK);
@@ -2636,6 +2659,7 @@ async fn run_backup_into(
     // 建过，那一趟虽然带着钥匙，包里也确实没有它的键。
     let credentials_present = !keys.is_empty();
 
+    let seaweedfs_absent = seaweedfs.is_none();
     Ok(BackupManifest {
         version: env!("CARGO_PKG_VERSION").to_string(),
         revision: crate::build_info::GIT_REVISION.to_string(),
@@ -2646,6 +2670,7 @@ async fn run_backup_into(
         postgres,
         qdrant: collections,
         objects: ObjectsReport { files, bytes },
+        seaweedfs,
         artifacts,
         image: std::env::var(IMAGE_REF_ENV).unwrap_or_default(),
         schema_version: current_schema_version(),
@@ -2654,6 +2679,7 @@ async fn run_backup_into(
             credentials_present,
             objects_dir.is_none(),
             etcd_snapshot.is_some(),
+            seaweedfs_absent,
         ),
         segments,
         max_segment_skew_seconds: bound,
@@ -2699,6 +2725,8 @@ pub const OBJECTS_SUBDIR: &str = "storage";
 /// 把整棵抄回去，两边各写一份字面量只会在改名之后让恢复把对象放到别处——那边
 /// 没有读者会报错，只是从此读不到对象。
 const PACKAGE_OBJECTS_DIR: &str = "objects";
+/// 包里的独立 SeaweedFS 卷段（与数据根的 `objects` 段分开，恢复落点不同）。
+const SEAWEEDFS_DIR: &str = "seaweedfs";
 
 /// 对象层的本地子树，**只有它真在盘上**才算这个包该带走的东西。
 ///
@@ -2952,6 +2980,7 @@ fn lossy_surfaces(
     credentials_present: bool,
     objects_absent: bool,
     etcd_snapshot_present: bool,
+    seaweedfs_absent: bool,
 ) -> Vec<LossySurface> {
     let mut surfaces: Vec<LossySurface> = [
         (
@@ -3018,11 +3047,21 @@ fn lossy_surfaces(
             lost: "对象层的全部对象（数据根下没有 `storage/` 这一棵子树）".to_string(),
             acceptable_because:
                 "备份进程只拿到数据根，读不到 `providers.storage.options.base_path`，所以它按\
-                 约定找 `<data_dir>/storage`。部署把对象放在别处时（chart 默认的 seaweedfs 把\
-                 它们放在自己那块卷上），这份包从来不带对象——换机后要由那项服务自己的备份\
-                 恢复，或按 `change_ledger` 与工件重新生成。点名它是为了不让「一份都没带」\
-                 读成「本来就一个对象都没有」"
+                 约定找 `<data_dir>/storage`。部署把对象放在别处时（例如独立 SeaweedFS\
+                 卷），这一份 data 根下就没有 `storage/`；那份卷另由 `seaweedfs` 段带走。\
+                 两处都读不到时，这里点名是为了不让「一份都没带」读成「本来就一个对象都没有」"
                     .to_string(),
+            recovery: SurfaceRecovery::NeedsFollowUp,
+        });
+    }
+    if seaweedfs_absent {
+        surfaces.push(LossySurface {
+            name: "seaweedfs".to_string(),
+            lost: "SeaweedFS 卷上的对象元数据与旧对象（这个包没有带独立海洋卷）".to_string(),
+            acceptable_because: "备份 Pod 没挂到独立的 seaweedfs 数据卷时无法带走这份卷；挂到后按 \
+                 seaweedfs 段整树进包并由恢复端核对文件数与字节数。点名它是为了不把\
+                 「一份都没带」读成「本来就没有对象」"
+                .to_string(),
             recovery: SurfaceRecovery::NeedsFollowUp,
         });
     }
@@ -3722,6 +3761,16 @@ fn verify_package_against_manifest(
         }
     }
 
+    if let Some(report) = &manifest.seaweedfs {
+        let (files, bytes) = measure_tree(&pkg_dir.join(SEAWEEDFS_DIR))?;
+        if files != report.files || bytes != report.bytes {
+            problems.push(format!(
+                "seaweedfs: manifest declares {} file(s)/{} byte(s), package holds {files}/{bytes}",
+                report.files, report.bytes
+            ));
+        }
+    }
+
     // etcd：声明的快照必须在包里，字节数与摘要都要对得上——一份被截断的快照
     // 在文件系统上「在」，在恢复那一刻却不是一个能读的恢复点。
     if let Some(report) = &manifest.etcd_snapshot {
@@ -3973,6 +4022,7 @@ pub async fn run_restore(pkg: &Path, overwrite: bool) -> Result<(), Box<dyn std:
         let (files, bytes) = copy_tree(&objects_src, &data_dir.join(OBJECTS_SUBDIR))?;
         tracing::info!(files, bytes, "objects restored");
     }
+    restore_seaweedfs(&pkg_dir, &manifest)?;
 
     // 产物层最后恢复，恢复不了就让整次恢复失败：包里的策略库与决策统计是
     // 进化状态的权威面，缺了它们「恢复成功」只是一句结论。
@@ -4041,6 +4091,43 @@ fn restore_etcd_snapshot(
         .into());
     }
     tracing::info!(snapshot = %target.display(), bytes = report.bytes, "etcd snapshot restored");
+    Ok(())
+}
+
+/// Restore the independent SeaweedFS volume tree to the directory the operator
+/// named. A package carrying this segment without a target is not silently
+/// ignored; apply the same rule as etcd (warn with the operator action).
+fn restore_seaweedfs(
+    pkg_dir: &Path,
+    manifest: &BackupManifest,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(report) = &manifest.seaweedfs else {
+        return Ok(());
+    };
+    let source = pkg_dir.join(SEAWEEDFS_DIR);
+    let target = std::env::var(RESTORE_SEAWEEDFS_DIR_ENV)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let Some(target) = target else {
+        tracing::warn!(
+            files = report.files,
+            bytes = report.bytes,
+            "package carries SeaweedFS data but no restore directory was named; mount the \
+             seaweedfs volume and set COGNEVA_RESTORE_SEAWEEDFS_DIR"
+        );
+        return Ok(());
+    };
+    std::fs::create_dir_all(&target)?;
+    let (files, bytes) = copy_tree(&source, &target)?;
+    if files != report.files || bytes != report.bytes {
+        return Err(format!(
+            "seaweedfs: restored {files} file(s)/{bytes} byte(s), manifest declares {}/{}",
+            report.files, report.bytes
+        )
+        .into());
+    }
+    tracing::info!(files, bytes, "seaweedfs restored");
     Ok(())
 }
 
@@ -8059,7 +8146,7 @@ mod tests {
             !out.exists(),
             "连那两行都不该落：一个空的 secrets/ 目录会读成「这一趟确实导过，只是没键」"
         );
-        let surfaces = lossy_surfaces(true, false, true, false);
+        let surfaces = lossy_surfaces(true, false, true, false, true);
         assert!(
             surfaces.iter().any(|s| s.name == "credentials"),
             "不导凭证必须被点名成有损面"
@@ -8427,10 +8514,11 @@ mod tests {
                 points: Some(7),
             }],
             objects: ObjectsReport { files: 1, bytes: 5 },
+            seaweedfs: None,
             artifacts: Vec::new(),
             image: "registry.example/cogneva:test".into(),
             schema_version: 1,
-            lossy_surfaces: lossy_surfaces(false, true, true, false),
+            lossy_surfaces: lossy_surfaces(false, true, true, false, true),
             segments: stamps(&[
                 ("postgres", "2026-10-19T00:00:00Z"),
                 ("artifacts", "2026-10-19T00:00:10Z"),
@@ -8460,6 +8548,21 @@ mod tests {
             b"apiVersion: v1\n",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_package_that_declares_seaweedfs_must_carry_the_same_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manifest = sample_manifest();
+        manifest.seaweedfs = Some(ObjectsReport { files: 1, bytes: 5 });
+        write_package_like(&manifest, dir.path());
+        std::fs::create_dir_all(dir.path().join("seaweedfs")).unwrap();
+        std::fs::write(dir.path().join("seaweedfs/x.bin"), b"12345").unwrap();
+        verify_package_against_manifest(dir.path(), &manifest).unwrap();
+
+        manifest.seaweedfs = Some(ObjectsReport { files: 1, bytes: 6 });
+        let err = verify_package_against_manifest(dir.path(), &manifest).unwrap_err();
+        assert!(err.to_string().contains("seaweedfs:"), "{err}");
     }
 
     #[test]
@@ -8587,6 +8690,7 @@ mod tests {
             secrets_dir: dir.path().to_path_buf(),
             oob_secrets_dir: dir.path().to_path_buf(),
             data_dir: dir.path().to_path_buf(),
+            seaweedfs_dir: None,
             extra_data_roots: Vec::new(),
             etcd_snapshot_dir: None,
             git_remote_dir: None,
@@ -8810,6 +8914,7 @@ mod tests {
             postgres: PostgresReport::default(),
             qdrant: Vec::new(),
             objects: ObjectsReport::default(),
+            seaweedfs: None,
             artifacts,
             image: String::new(),
             schema_version: 0,
@@ -8958,6 +9063,7 @@ mod tests {
                             credentials_present,
                             objects_absent,
                             etcd_present,
+                            true,
                         );
                         assert!(!surfaces.is_empty());
                         for s in &surfaces {
@@ -8980,12 +9086,15 @@ mod tests {
                         assert_eq!(named, objects_absent, "objects_absent={objects_absent}");
                         let named = surfaces.iter().any(|s| s.name == "etcd-snapshot");
                         assert_eq!(named, !etcd_present, "etcd_present={etcd_present}");
+                        let named = surfaces.iter().any(|s| s.name == "seaweedfs");
+                        assert!(named, "the absent SeaweedFS segment must be named");
                         // 只有「换机后得有人去做」的两面是这样；其余都是平台自己长回来，
                         // 收尾那句话只点这一份名单。
                         let mut expected: Vec<&str> = Vec::new();
                         if objects_absent {
                             expected.push("objects");
                         }
+                        expected.push("seaweedfs");
                         if !etcd_present {
                             expected.push("etcd-snapshot");
                         }
@@ -9031,12 +9140,12 @@ mod tests {
 
         // 基础那几项（含数据根下不带走的子目录）都自己长回来，外加包带了对象与凭证：
         // 收尾不该点名任何东西。
-        manifest.lossy_surfaces = lossy_surfaces(true, true, false, true);
+        manifest.lossy_surfaces = lossy_surfaces(true, true, false, true, false);
         assert!(!manifest.lossy_surfaces.is_empty());
         assert_eq!(restore_summary(&manifest), "restore complete");
 
         // 没带对象层、没带控制面快照、也没带凭证：三样都必须被点名，顺序照清单。
-        manifest.lossy_surfaces = lossy_surfaces(true, false, true, false);
+        manifest.lossy_surfaces = lossy_surfaces(true, false, true, false, true);
         let summary = restore_summary(&manifest);
         let objects = summary
             .find("objects")
