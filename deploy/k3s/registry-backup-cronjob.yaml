@@ -58,7 +58,7 @@ spec:
                   key: s3-secret-key
                   name: cogneva-secrets
             image: localhost:30500/cogneva:local
-            imagePullPolicy: IfNotPresent
+            imagePullPolicy: Always
             name: registry-backup
             resources:
               limits:

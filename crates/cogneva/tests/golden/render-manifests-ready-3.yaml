@@ -1649,7 +1649,7 @@ spec:
               key: s3-secret-key
               name: cogneva-secrets
         image: registry.example.invalid/cogneva:render-golden
-        imagePullPolicy: IfNotPresent
+        imagePullPolicy: Always
         livenessProbe:
           failureThreshold: 3
           httpGet:
@@ -4433,7 +4433,7 @@ spec:
             - name: COGNEVA_DATABASE_URL
               value: postgres://cog_app:$(APP_PASSWORD)@postgres.cogneva.svc.cluster.local:5432/cogneva
             image: registry.example.invalid/cogneva:render-golden
-            imagePullPolicy: IfNotPresent
+            imagePullPolicy: Always
             name: reconcile
           restartPolicy: Never
           securityContext:
@@ -4729,7 +4729,7 @@ spec:
                   key: s3-secret-key
                   name: cogneva-secrets
             image: registry.example.invalid/cogneva:render-golden
-            imagePullPolicy: IfNotPresent
+            imagePullPolicy: Always
             name: pg-basebackup
             resources:
               limits:
@@ -4804,7 +4804,7 @@ spec:
                   key: s3-secret-key
                   name: cogneva-secrets
             image: registry.example.invalid/cogneva:render-golden
-            imagePullPolicy: IfNotPresent
+            imagePullPolicy: Always
             name: backup-worker-copy
             resources:
               limits:
@@ -4897,7 +4897,7 @@ spec:
                   key: s3-secret-key
                   name: cogneva-secrets
             image: registry.example.invalid/cogneva:render-golden
-            imagePullPolicy: IfNotPresent
+            imagePullPolicy: Always
             name: object-replicator
             resources:
               limits:
@@ -5179,7 +5179,7 @@ spec:
                   key: s3-secret-key
                   name: cogneva-secrets
             image: registry.example.invalid/cogneva:render-golden
-            imagePullPolicy: IfNotPresent
+            imagePullPolicy: Always
             name: registry-backup
             resources:
               limits:

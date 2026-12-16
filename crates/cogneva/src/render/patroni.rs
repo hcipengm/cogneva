@@ -397,7 +397,7 @@ fn stateful_set(inputs: &Inputs) -> Result<Value, super::RenderError> {
                     }, {
                         "name": "wal-archive",
                         "image": inputs.image,
-                        "imagePullPolicy": "IfNotPresent",
+                        "imagePullPolicy": "Always",
                         "args": ["wal-archive-server"],
                         "securityContext": {
                             "runAsNonRoot": true,

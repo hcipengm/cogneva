@@ -165,7 +165,7 @@ pub fn standby_objects(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
                             "containers": [{
                                 "name": "reconcile",
                                 "image": inputs.image,
-                                "imagePullPolicy": "IfNotPresent",
+                                "imagePullPolicy": "Always",
                                 "args": ["evolution-standby-reconcile"],
                                 "env": [
                                     {

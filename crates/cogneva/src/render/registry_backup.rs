@@ -93,7 +93,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, super::RenderError> {
                             "containers": [{
                                 "name": "registry-backup",
                                 "image": inputs.image,
-                                "imagePullPolicy": "IfNotPresent",
+                                "imagePullPolicy": "Always",
                                 "args": ["registry-backup"],
                                 "env": [
                                     {"name": "COGNEVA_REGISTRY_BACKUP_ROOT", "value": REGISTRY_ROOT_MOUNT},
