@@ -1,0 +1,235 @@
+//! Incremental worker-site replica of the append-only object store.
+//!
+//! The SeaweedFS object store is single-copy on the server site. Instead of a
+//! second cross-site SeaweedFS cluster, this worker-site replicator walks the
+//! object keys in sorted order, keeps a persisted cursor at the last copied
+//! key, and downloads only keys that sort after it onto the worker's local
+//! disk. Old objects stay on the worker; no full baseline is re-fetched on
+//! every pass.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use cog_core::ObjectBackend;
+use serde::{Deserialize, Serialize};
+
+/// Where the worker-site replicator writes objects and its cursor.
+pub const OBJECT_REPLICATOR_DIR_ENV: &str = "COGNEVA_OBJECT_REPLICATOR_DIR";
+/// Default destination when the environment does not override it.
+pub const OBJECT_REPLICATOR_DEFAULT_DIR: &str = "/worker-objects";
+const CURSOR_FILE: &str = "cursor.json";
+const STATUS_FILE: &str = "status.json";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct ObjectCursor {
+    last_key: Option<String>,
+    copied_objects: u64,
+    copied_bytes: u64,
+    updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ReplicateReport {
+    pub scanned_keys: u64,
+    pub copied_objects: u64,
+    pub copied_bytes: u64,
+    pub cursor: Option<String>,
+}
+
+fn load_cursor(dir: &Path) -> Result<ObjectCursor, Box<dyn std::error::Error>> {
+    let path = dir.join(CURSOR_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Ok(serde_json::from_str(&text)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ObjectCursor::default()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn save_cursor(dir: &Path, cursor: &ObjectCursor) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = dir.join(format!(".{CURSOR_FILE}.tmp"));
+    std::fs::write(&tmp, serde_json::to_vec_pretty(cursor)?)?;
+    std::fs::rename(&tmp, dir.join(CURSOR_FILE))?;
+    Ok(())
+}
+
+fn safe_object_path(dir: &Path, key: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    if key.is_empty() || key.starts_with('/') {
+        return Err(format!("object key is not a relative path: {key:?}").into());
+    }
+    let mut path = dir.join("objects");
+    for part in key.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return Err(format!("object key has an unsafe path segment: {key:?}").into());
+        }
+        path.push(part);
+    }
+    Ok(path)
+}
+
+/// Copy objects whose key sorts after the persisted cursor into `dir/objects`.
+/// Returns the counts for the pass and updates `cursor.json` after each object
+/// so a killed pass resumes at the next uncopied key.
+pub async fn replicate_objects(
+    backend: &Arc<dyn ObjectBackend>,
+    dir: &Path,
+) -> Result<ReplicateReport, Box<dyn std::error::Error>> {
+    backend.ensure_ready().await?;
+    std::fs::create_dir_all(dir)?;
+    let mut cursor = load_cursor(dir)?;
+    let mut keys = backend.list(None).await?;
+    keys.sort();
+    let scanned_keys = keys.len() as u64;
+    let mut copied_objects = 0u64;
+    let mut copied_bytes = 0u64;
+    for key in keys {
+        if key.ends_with('/') {
+            continue;
+        }
+        if cursor
+            .last_key
+            .as_deref()
+            .is_some_and(|last| key.as_str() <= last)
+        {
+            continue;
+        }
+        let dest = safe_object_path(dir, &key)?;
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let partial = std::path::PathBuf::from(format!("{}.partial", dest.display()));
+        let (bytes, _digest) =
+            crate::pg_wal_archive::download_object_to_file(backend, &key, &partial).await?;
+        std::fs::rename(&partial, &dest)?;
+        cursor.last_key = Some(key.clone());
+        cursor.copied_objects = cursor.copied_objects.saturating_add(1);
+        cursor.copied_bytes = cursor.copied_bytes.saturating_add(bytes);
+        cursor.updated_at = chrono::Utc::now().to_rfc3339();
+        save_cursor(dir, &cursor)?;
+        copied_objects += 1;
+        copied_bytes += bytes;
+    }
+    let report = ReplicateReport {
+        scanned_keys,
+        copied_objects,
+        copied_bytes,
+        cursor: cursor.last_key.clone(),
+    };
+    let status = serde_json::json!({
+        "observed_at": chrono::Utc::now().to_rfc3339(),
+        "scanned_keys": report.scanned_keys,
+        "copied_objects": report.copied_objects,
+        "copied_bytes": report.copied_bytes,
+        "cursor": report.cursor,
+        "total_copied_objects": cursor.copied_objects,
+        "total_copied_bytes": cursor.copied_bytes,
+    });
+    let tmp = dir.join(format!(".{STATUS_FILE}.tmp"));
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&status)?)?;
+    std::fs::rename(&tmp, dir.join(STATUS_FILE))?;
+    Ok(report)
+}
+
+pub async fn replicate_objects_from_env() -> Result<(), Box<dyn std::error::Error>> {
+    let config = crate::config_loader::load();
+    let backend = crate::object_store::backend(&config)?;
+    let dir = PathBuf::from(
+        std::env::var(OBJECT_REPLICATOR_DIR_ENV)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| OBJECT_REPLICATOR_DEFAULT_DIR.to_string()),
+    );
+    let report = replicate_objects(&backend, &dir).await?;
+    println!(
+        "object-replicator: scanned={} copied={} bytes={} cursor={}",
+        report.scanned_keys,
+        report.copied_objects,
+        report.copied_bytes,
+        report.cursor.as_deref().unwrap_or("-")
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cog_core::SFResult;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct FakeObjects {
+        objects: Mutex<HashMap<String, Vec<u8>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ObjectBackend for FakeObjects {
+        async fn put(&self, key: &str, data: &[u8]) -> SFResult<String> {
+            self.objects
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), data.to_vec());
+            Ok(format!("fake://{key}"))
+        }
+        async fn get(&self, key: &str) -> SFResult<Option<Vec<u8>>> {
+            Ok(self.objects.lock().unwrap().get(key).cloned())
+        }
+        async fn delete(&self, key: &str) -> SFResult<()> {
+            self.objects.lock().unwrap().remove(key);
+            Ok(())
+        }
+        async fn presign_url(&self, key: &str, _e: u64) -> SFResult<String> {
+            Ok(format!("fake://{key}"))
+        }
+        async fn exists(&self, key: &str) -> SFResult<bool> {
+            Ok(self.objects.lock().unwrap().contains_key(key))
+        }
+        async fn list(&self, prefix: Option<&str>) -> SFResult<Vec<String>> {
+            let prefix = prefix.unwrap_or("");
+            Ok(self
+                .objects
+                .lock()
+                .unwrap()
+                .keys()
+                .filter(|k| k.starts_with(prefix))
+                .cloned()
+                .collect())
+        }
+    }
+
+    #[tokio::test]
+    async fn only_keys_after_the_cursor_are_copied_and_old_objects_stay() {
+        let fake = Arc::new(FakeObjects::default());
+        fake.put("raw/a", b"one").await.unwrap();
+        fake.put("raw/b", b"two").await.unwrap();
+        let backend: Arc<dyn ObjectBackend> = fake.clone();
+        let dir = tempfile::tempdir().unwrap();
+        let first = replicate_objects(&backend, dir.path()).await.unwrap();
+        assert_eq!(first.copied_objects, 2);
+        assert_eq!(first.copied_bytes, 6);
+        assert_eq!(first.cursor.as_deref(), Some("raw/b"));
+
+        fake.put("raw/c", b"three").await.unwrap();
+        let second = replicate_objects(&backend, dir.path()).await.unwrap();
+        assert_eq!(second.copied_objects, 1);
+        assert_eq!(second.copied_bytes, 5);
+        assert_eq!(second.cursor.as_deref(), Some("raw/c"));
+        assert_eq!(
+            std::fs::read(dir.path().join("objects/raw/a")).unwrap(),
+            b"one"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("objects/raw/c")).unwrap(),
+            b"three"
+        );
+        let cursor = load_cursor(dir.path()).unwrap();
+        assert_eq!(cursor.copied_objects, 3);
+        assert_eq!(cursor.copied_bytes, 11);
+    }
+
+    #[test]
+    fn an_object_key_with_dot_segments_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(safe_object_path(dir.path(), "../escape").is_err());
+        assert!(safe_object_path(dir.path(), "a//b").is_err());
+    }
+}

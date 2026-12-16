@@ -398,6 +398,10 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
             crate::pg_wal_archive::PG_BASEBACKUP_PREFIX_ENV,
             crate::pg_wal_archive::PG_BASEBACKUP_PREFIX,
         ),
+        value_env(
+            crate::pg_wal_archive::BACKUP_OBJECT_PREFIX_ENV,
+            crate::pg_wal_archive::BACKUP_OBJECT_PREFIX,
+        ),
         secret_env("S3_ACCESS_KEY", "s3-access-key", false),
         secret_env("S3_SECRET_KEY", "s3-secret-key", false),
     ]);
@@ -599,6 +603,163 @@ pub fn buildah_daemonset(inputs: &Inputs) -> Value {
     })
 }
 
+/// CronJob on the worker site that copies the latest uploaded backup package
+/// onto the worker's local disk, after the nightly backup has run.
+fn backup_worker_copy_job(inputs: &Inputs, config_checksum: &str) -> Value {
+    let env = json!([
+        value_env("TZ", CLUSTER_TIMEZONE),
+        value_env("COGNEVA_CONFIG_PATH", "/etc/cogneva/cogneva.json"),
+        value_env(
+            crate::pg_wal_archive::BACKUP_OBJECT_PREFIX_ENV,
+            crate::pg_wal_archive::BACKUP_OBJECT_PREFIX,
+        ),
+        value_env(
+            crate::pg_wal_archive::WORKER_OFFSITE_DIR_ENV,
+            crate::pg_wal_archive::WORKER_OFFSITE_DIR,
+        ),
+        secret_env("S3_ACCESS_KEY", "s3-access-key", false),
+        secret_env("S3_SECRET_KEY", "s3-secret-key", false),
+    ]);
+    let doc = json!({
+        "apiVersion": "batch/v1",
+        "kind": "CronJob",
+        "metadata": {
+            "name": "cogneva-backup-worker-copy",
+            "namespace": inputs.namespace,
+            "labels": labels("backup-worker-copy", false),
+        },
+        "spec": {
+            "schedule": "47 4 * * *",
+            "timeZone": CRON_TIMEZONE,
+            "concurrencyPolicy": "Forbid",
+            "startingDeadlineSeconds": BACKUP_STARTING_DEADLINE_SECONDS,
+            "successfulJobsHistoryLimit": HISTORY_KEEP_DONE,
+            "failedJobsHistoryLimit": HISTORY_KEEP_FAILED,
+            "jobTemplate": {
+                "spec": {
+                    "backoffLimit": BACKUP_BACKOFF_COUNT,
+                    "template": {
+                        "metadata": {
+                            "labels": pod_labels("backup-worker-copy"),
+                            "annotations": {"checksum/config": config_checksum},
+                        },
+                        "spec": {
+                            "restartPolicy": "Never",
+                            "securityContext": security_context(),
+                            "nodeSelector": {PLACEMENT_LABEL: "worker"},
+                            "initContainers": [tighten_init(
+                                "chown -R 1001:1001 /worker-offsite",
+                                &[("worker-offsite", "/worker-offsite")],
+                            )],
+                            "containers": [{
+                                "name": "backup-worker-copy",
+                                "image": "",
+                                "imagePullPolicy": "IfNotPresent",
+                                "args": ["backup-worker-copy"],
+                                "env": env,
+                                "resources": {
+                                    "requests": {"cpu": "50m", "memory": "64Mi"},
+                                    "limits": {"cpu": "500m", "memory": "512Mi"},
+                                },
+                                "volumeMounts": [
+                                    {"name": "worker-offsite", "mountPath": "/worker-offsite"},
+                                    {"name": "cogneva-config", "mountPath": "/etc/cogneva", "readOnly": true},
+                                ],
+                            }],
+                            "volumes": [
+                                {"name": "worker-offsite", "hostPath": {
+                                    "path": "/var/lib/cogneva-worker-offsite",
+                                    "type": "DirectoryOrCreate",
+                                }},
+                                {"name": "cogneva-config", "configMap": {"name": "cogneva-json"}},
+                            ],
+                        },
+                    },
+                },
+            },
+        },
+    });
+    with_images(doc, &inputs.image)
+}
+
+/// CronJob on the worker site that incrementally copies append-only object-store
+/// keys after its persisted cursor onto the worker's local disk.
+fn object_replicator_job(inputs: &Inputs, config_checksum: &str) -> Value {
+    let env = json!([
+        value_env("TZ", CLUSTER_TIMEZONE),
+        value_env("COGNEVA_CONFIG_PATH", "/etc/cogneva/cogneva.json"),
+        value_env(
+            crate::object_replicator::OBJECT_REPLICATOR_DIR_ENV,
+            crate::object_replicator::OBJECT_REPLICATOR_DEFAULT_DIR,
+        ),
+        secret_env("S3_ACCESS_KEY", "s3-access-key", false),
+        secret_env("S3_SECRET_KEY", "s3-secret-key", false),
+    ]);
+    // cap: fixed — the CronJob schedule every fifteen minutes; the pass is
+    // idempotent and cursor-driven, so a missed slot is caught up next tick.
+    let schedule = "*/15 * * * *";
+    let doc = json!({
+        "apiVersion": "batch/v1",
+        "kind": "CronJob",
+        "metadata": {
+            "name": "cogneva-object-replicator",
+            "namespace": inputs.namespace,
+            "labels": labels("object-replicator", false),
+        },
+        "spec": {
+            "schedule": schedule,
+            "timeZone": CRON_TIMEZONE,
+            "concurrencyPolicy": "Forbid",
+            "startingDeadlineSeconds": BACKUP_STARTING_DEADLINE_SECONDS,
+            "successfulJobsHistoryLimit": HISTORY_KEEP_DONE,
+            "failedJobsHistoryLimit": HISTORY_KEEP_FAILED,
+            "jobTemplate": {
+                "spec": {
+                    "backoffLimit": BACKUP_BACKOFF_COUNT,
+                    "template": {
+                        "metadata": {
+                            "labels": pod_labels("object-replicator"),
+                            "annotations": {"checksum/config": config_checksum},
+                        },
+                        "spec": {
+                            "restartPolicy": "Never",
+                            "securityContext": security_context(),
+                            "nodeSelector": {PLACEMENT_LABEL: "worker"},
+                            "initContainers": [tighten_init(
+                                "chown -R 1001:1001 /worker-objects",
+                                &[("worker-objects", "/worker-objects")],
+                            )],
+                            "containers": [{
+                                "name": "object-replicator",
+                                "image": "",
+                                "imagePullPolicy": "IfNotPresent",
+                                "args": ["object-replicator"],
+                                "env": env,
+                                "resources": {
+                                    "requests": {"cpu": "50m", "memory": "128Mi"},
+                                    "limits": {"cpu": "500m", "memory": "512Mi"},
+                                },
+                                "volumeMounts": [
+                                    {"name": "worker-objects", "mountPath": "/worker-objects"},
+                                    {"name": "cogneva-config", "mountPath": "/etc/cogneva", "readOnly": true},
+                                ],
+                            }],
+                            "volumes": [
+                                {"name": "worker-objects", "hostPath": {
+                                    "path": "/var/lib/cogneva-worker-objects",
+                                    "type": "DirectoryOrCreate",
+                                }},
+                                {"name": "cogneva-config", "configMap": {"name": "cogneva-json"}},
+                            ],
+                        },
+                    },
+                },
+            },
+        },
+    });
+    with_images(doc, &inputs.image)
+}
+
 /// The batch objects of the delivery, in chart order: the bootstrap Job (where
 /// the plain postgres backends are delivered), the backup and drill CronJobs,
 /// and the buildah DaemonSet.
@@ -611,6 +772,8 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, super::RenderError> {
     out.push(backup_job(inputs, &config_checksum));
     if inputs.profile == Profile::Multi {
         out.push(pg_basebackup_job(inputs, &config_checksum));
+        out.push(backup_worker_copy_job(inputs, &config_checksum));
+        out.push(object_replicator_job(inputs, &config_checksum));
     }
     out.push(backup_drill_job(inputs));
     out.push(buildah_daemonset(inputs));
@@ -770,6 +933,44 @@ mod tests {
         assert!(!single
             .iter()
             .any(|d| d["metadata"]["name"] == "cogneva-pg-basebackup"));
+    }
+
+    #[test]
+    fn the_multi_profile_schedules_the_worker_site_backup_copy() {
+        let multi = render(&inputs(Profile::Multi)).unwrap();
+        let copy = by_kind(&multi, "CronJob", "cogneva-backup-worker-copy");
+        let pod = &copy["spec"]["jobTemplate"]["spec"]["template"]["spec"];
+        assert_eq!(pod["nodeSelector"][PLACEMENT_LABEL], "worker");
+        let volumes = pod["volumes"].as_array().unwrap();
+        assert!(volumes
+            .iter()
+            .any(|v| v["hostPath"]["path"] == "/var/lib/cogneva-worker-offsite"));
+        let env = pod["containers"][0]["env"].as_array().unwrap();
+        assert!(env
+            .iter()
+            .any(|e| e["name"] == crate::pg_wal_archive::BACKUP_OBJECT_PREFIX_ENV));
+        let single = render(&inputs(Profile::Single)).unwrap();
+        assert!(!single
+            .iter()
+            .any(|d| d["metadata"]["name"] == "cogneva-backup-worker-copy"));
+    }
+
+    #[test]
+    fn the_multi_profile_schedules_the_incremental_object_replicator_on_workers() {
+        let multi = render(&inputs(Profile::Multi)).unwrap();
+        let job = by_kind(&multi, "CronJob", "cogneva-object-replicator");
+        let pod = &job["spec"]["jobTemplate"]["spec"]["template"]["spec"];
+        assert_eq!(pod["nodeSelector"][PLACEMENT_LABEL], "worker");
+        assert_eq!(pod["containers"][0]["args"][0], "object-replicator");
+        assert!(pod["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["hostPath"]["path"] == "/var/lib/cogneva-worker-objects"));
+        let single = render(&inputs(Profile::Single)).unwrap();
+        assert!(!single
+            .iter()
+            .any(|d| d["metadata"]["name"] == "cogneva-object-replicator"));
     }
 
     #[test]
