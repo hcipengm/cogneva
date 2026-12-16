@@ -230,8 +230,8 @@ grep -q "Job/cogneva-db-role-bootstrap" <<<"${out}" \
 # 4) 声明里多了一个树上不存在的读者
 mirror
 edit "${work}/root/deploy/assets/secret-keys-internal.yaml" \
-  "# readers: Deployment/cogneva, Deployment/cogneva-edge — 主应用与边缘副本共用一个会话签名域，令牌在两侧互认" \
-  "# readers: Deployment/cogneva, Deployment/cogneva-edge, Deployment/ghost — 主应用与边缘副本共用一个会话签名域，令牌在两侧互认"
+  "# readers: Deployment/cogneva, Deployment/cogneva-edge, CronJob/cogneva-backup — 主应用与边缘副本共用一个会话签名域，令牌在两侧互认" \
+  "# readers: Deployment/cogneva, Deployment/cogneva-edge, CronJob/cogneva-backup, Deployment/ghost — 主应用与边缘副本共用一个会话签名域，令牌在两侧互认"
 out="$(run_gate)" && fail "声明一个不存在的读者时应当红，实际绿：${out}"
 grep -q "声明 Deployment/ghost 读 cogneva-secrets/jwt-secret" <<<"${out}" \
   || fail "没点名那个漂移的读者：${out}"
