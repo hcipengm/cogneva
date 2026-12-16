@@ -1432,6 +1432,10 @@ data:
           parameters:
             max_connections: 200
             unix_socket_directories: /tmp
+            archive_mode: on
+            archive_timeout: 60
+            archive_command: 'wget -q -O /dev/null --post-file=%p http://127.0.0.1:8099/wal/%f'
+
       initdb:
         - encoding: UTF8
         - data-checksums
@@ -1547,7 +1551,8 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 6af41ba05bf3856c8c34aefe520b79dd5f840d2a171d56ffc5ec05ac0c3d915b
+        checksum/config: 5c57b726727b77975428083ead57f295f4d8ec940bc7ce42e43a120eff13209c
+        checksum/patroni-config: 42e0911222486d51aa5f28e98951e15e0311b6afb797e10bd6d28975a93ede46
       labels:
         application: patroni
         cluster-name: cogneva-pg2
@@ -1626,6 +1631,58 @@ spec:
           name: data
         - mountPath: /etc/patroni
           name: config
+      - args:
+        - wal-archive-server
+        env:
+        - name: COGNEVA_CONFIG_PATH
+          value: /etc/cogneva/cogneva.json
+        - name: COGNEVA_WAL_ARCHIVE_PREFIX
+          value: pg-wal/cogneva-pg2
+        - name: S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-access-key
+              name: cogneva-secrets
+        - name: S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-secret-key
+              name: cogneva-secrets
+        image: registry.example.invalid/cogneva:render-golden
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /healthz
+            port: wal-archive
+          periodSeconds: 10
+          timeoutSeconds: 1
+        name: wal-archive
+        ports:
+        - containerPort: 8099
+          name: wal-archive
+        readinessProbe:
+          failureThreshold: 3
+          httpGet:
+            path: /healthz
+            port: wal-archive
+          periodSeconds: 10
+          timeoutSeconds: 1
+        resources:
+          limits:
+            cpu: 200m
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        securityContext:
+          runAsGroup: 1001
+          runAsNonRoot: true
+          runAsUser: 1001
+        volumeMounts:
+        - mountPath: /etc/cogneva
+          name: cogneva-config
+          readOnly: true
       initContainers:
       - command:
         - sh
@@ -1649,6 +1706,9 @@ spec:
       - configMap:
           name: patroni-config
         name: config
+      - configMap:
+          name: cogneva-json
+        name: cogneva-config
   volumeClaimTemplates:
   - metadata:
       labels:
@@ -4402,6 +4462,8 @@ spec:
       backoffLimit: 1
       template:
         metadata:
+          annotations:
+            checksum/config: 5c57b726727b77975428083ead57f295f4d8ec940bc7ce42e43a120eff13209c
           labels:
             app.kubernetes.io/component: backup
             app.kubernetes.io/name: cogneva
@@ -4458,6 +4520,22 @@ spec:
               value: /etcd-snapshots
             - name: COGNEVA_BACKUP_SEAWEEDFS_DIR
               value: /seaweedfs
+            - name: COGNEVA_CONFIG_PATH
+              value: /etc/cogneva/cogneva.json
+            - name: COGNEVA_WAL_ARCHIVE_PREFIX
+              value: pg-wal/cogneva-pg2
+            - name: COGNEVA_PG_BASEBACKUP_PREFIX
+              value: pg-basebackup/cogneva-pg2
+            - name: S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: s3-access-key
+                  name: cogneva-secrets
+            - name: S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: s3-secret-key
+                  name: cogneva-secrets
             image: registry.example.invalid/cogneva:render-golden
             imagePullPolicy: Always
             livenessProbe:
@@ -4491,6 +4569,9 @@ spec:
               readOnly: true
             - mountPath: /seaweedfs
               name: seaweedfs
+              readOnly: true
+            - mountPath: /etc/cogneva
+              name: cogneva-config
               readOnly: true
             - mountPath: /var/run/cogneva-progress
               name: progress
@@ -4541,7 +4622,94 @@ spec:
           - name: seaweedfs
             persistentVolumeClaim:
               claimName: seaweedfs-pvc
+          - configMap:
+              name: cogneva-json
+            name: cogneva-config
   schedule: 17 3 * * *
+  startingDeadlineSeconds: 1800
+  successfulJobsHistoryLimit: 2
+  timeZone: Etc/UTC
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  labels:
+    app.kubernetes.io/component: pg-basebackup
+    app.kubernetes.io/name: cogneva
+  name: cogneva-pg-basebackup
+  namespace: cogneva
+spec:
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          annotations:
+            checksum/config: 5c57b726727b77975428083ead57f295f4d8ec940bc7ce42e43a120eff13209c
+          labels:
+            app.kubernetes.io/component: pg-basebackup
+            app.kubernetes.io/name: cogneva
+            cogneva.io/logs: self
+        spec:
+          containers:
+          - args:
+            - pg-basebackup-ship
+            env:
+            - name: TZ
+              value: Asia/Shanghai
+            - name: COGNEVA_CONFIG_PATH
+              value: /etc/cogneva/cogneva.json
+            - name: COGNEVA_PG_BASEBACKUP_PREFIX
+              value: pg-basebackup/cogneva-pg2
+            - name: COGNEVA_PG_BASEBACKUP_HOST
+              value: postgres.cogneva.svc.cluster.local
+            - name: COGNEVA_PG_BASEBACKUP_PORT
+              value: '5432'
+            - name: COGNEVA_PG_BASEBACKUP_USER
+              value: replicator
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  key: replication-password
+                  name: patroni-credentials
+            - name: S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: s3-access-key
+                  name: cogneva-secrets
+            - name: S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: s3-secret-key
+                  name: cogneva-secrets
+            image: registry.example.invalid/cogneva:render-golden
+            imagePullPolicy: IfNotPresent
+            name: pg-basebackup
+            resources:
+              limits:
+                cpu: '1'
+                memory: 1Gi
+              requests:
+                cpu: 100m
+                memory: 128Mi
+            volumeMounts:
+            - mountPath: /etc/cogneva
+              name: cogneva-config
+              readOnly: true
+          nodeSelector:
+            cogneva.site: server
+          restartPolicy: Never
+          securityContext:
+            runAsGroup: 1001
+            runAsNonRoot: true
+            runAsUser: 1001
+          volumes:
+          - configMap:
+              name: cogneva-json
+            name: cogneva-config
+  schedule: 47 2 * * *
   startingDeadlineSeconds: 1800
   successfulJobsHistoryLimit: 2
   timeZone: Etc/UTC
@@ -5855,9 +6023,9 @@ metadata:
   namespace: cogneva
 spec:
   hard:
-    limits.cpu: '86'
-    limits.memory: 166Gi
-    pods: '58'
+    limits.cpu: '87'
+    limits.memory: 167Gi
+    pods: '59'
     requests.cpu: '26'
     requests.memory: 47Gi
     requests.storage: 2308Gi

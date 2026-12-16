@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::{Inputs, Profile};
+use crate::pg_wal_archive::{WAL_ARCHIVE_PORT, WAL_ARCHIVE_PREFIX};
 use cog_core::topology::LABEL_DATABASE_VOLUME;
 
 /// The DCS scope and the cluster label every object of the pair agrees on.
@@ -58,6 +59,15 @@ const PATRONI_PORT: u16 = 8008;
 // cap: fixed — the NodePort outside clients already dial; changing it moves
 // every external client at once.
 const POSTGRES_NODE_PORT: u16 = 30432;
+// cap: fixed — when a write-idle primary switches to a fresh WAL segment so
+// the archive tail is not an open segment of unbounded age; the WAL protocol's
+// own idle handoff, not a capacity.
+const WAL_ARCHIVE_TIMEOUT_SECONDS: u64 = 60;
+// cap: fixed — the sidecar's probe cadence on loopback (the same kubelet
+// contract as the Patroni pair's readiness probe).
+const WAL_SIDECAR_PROBE_PERIOD_SECONDS: u64 = 10;
+const WAL_SIDECAR_PROBE_TIMEOUT_SECONDS: u64 = 1;
+const WAL_SIDECAR_PROBE_FAILURE_THRESHOLD: u64 = 3;
 
 // cap: fixed — the readiness probe contract (the live object's pair); the
 // kubelet defaults are idle-node numbers.
@@ -76,11 +86,11 @@ const READINESS_TIMEOUT_SECONDS: u64 = 1;
 const READINESS_FAILURE_THRESHOLD: u64 = 3;
 
 /// Render the Patroni pair for the multi-site profile; nothing elsewhere.
-pub fn render(inputs: &Inputs) -> Vec<Value> {
+pub fn render(inputs: &Inputs) -> Result<Vec<Value>, super::RenderError> {
     if inputs.profile != Profile::Multi {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    vec![
+    Ok(vec![
         service_account(inputs),
         role(inputs),
         role_binding(inputs),
@@ -89,8 +99,8 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
         dcs_service(inputs),
         primary_service(inputs),
         primary_node_port_service(inputs),
-        stateful_set(inputs),
-    ]
+        stateful_set(inputs)?,
+    ])
 }
 
 fn labels() -> Value {
@@ -165,6 +175,10 @@ bootstrap:
       parameters:
         max_connections: 200
         unix_socket_directories: /tmp
+        archive_mode: on
+        archive_timeout: {WAL_ARCHIVE_TIMEOUT_SECONDS}
+        archive_command: 'wget -q -O /dev/null --post-file=%p http://127.0.0.1:{WAL_ARCHIVE_PORT}/wal/%f'
+
   initdb:
     - encoding: UTF8
     - data-checksums
@@ -285,15 +299,20 @@ fn primary_node_port_service(inputs: &Inputs) -> Value {
     })
 }
 
-fn config_checksum(inputs: &Inputs) -> String {
+fn config_checksum(inputs: &Inputs) -> Result<String, super::RenderError> {
+    super::configmaps::config_checksum(inputs)
+}
+
+fn patroni_config_checksum(inputs: &Inputs) -> String {
     let doc = config(inputs);
     let text = doc["data"]["patroni.yml"].as_str().unwrap_or_default();
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
-fn stateful_set(inputs: &Inputs) -> Value {
-    let checksum = config_checksum(inputs);
-    json!({
+fn stateful_set(inputs: &Inputs) -> Result<Value, super::RenderError> {
+    let checksum = config_checksum(inputs)?;
+    let patroni_checksum = patroni_config_checksum(inputs);
+    Ok(json!({
         "apiVersion": "apps/v1",
         "kind": "StatefulSet",
         "metadata": {"name": "patroni", "namespace": inputs.namespace},
@@ -306,7 +325,10 @@ fn stateful_set(inputs: &Inputs) -> Value {
             "template": {
                 "metadata": {
                     "labels": labels(),
-                    "annotations": {"checksum/config": checksum},
+                    "annotations": {
+                        "checksum/config": checksum,
+                        "checksum/patroni-config": patroni_checksum,
+                    },
                 },
                 "spec": {
                     "serviceAccountName": "patroni",
@@ -372,8 +394,47 @@ fn stateful_set(inputs: &Inputs) -> Value {
                             {"name": "data", "mountPath": "/home/postgres"},
                             {"name": "config", "mountPath": "/etc/patroni"},
                         ],
+                    }, {
+                        "name": "wal-archive",
+                        "image": inputs.image,
+                        "imagePullPolicy": "IfNotPresent",
+                        "args": ["wal-archive-server"],
+                        "securityContext": {
+                            "runAsNonRoot": true,
+                            "runAsUser": 1001,
+                            "runAsGroup": 1001,
+                        },
+                        "env": [
+                            {"name": "COGNEVA_CONFIG_PATH", "value": "/etc/cogneva/cogneva.json"},
+                            {"name": "COGNEVA_WAL_ARCHIVE_PREFIX", "value": WAL_ARCHIVE_PREFIX},
+                            {"name": "S3_ACCESS_KEY", "valueFrom": {"secretKeyRef": {"name": "cogneva-secrets", "key": "s3-access-key"}}},
+                            {"name": "S3_SECRET_KEY", "valueFrom": {"secretKeyRef": {"name": "cogneva-secrets", "key": "s3-secret-key"}}},
+                        ],
+                        "ports": [{"name": "wal-archive", "containerPort": WAL_ARCHIVE_PORT}],
+                        "readinessProbe": {
+                            "httpGet": {"path": "/healthz", "port": "wal-archive"},
+                            "periodSeconds": WAL_SIDECAR_PROBE_PERIOD_SECONDS,
+                            "timeoutSeconds": WAL_SIDECAR_PROBE_TIMEOUT_SECONDS,
+                            "failureThreshold": WAL_SIDECAR_PROBE_FAILURE_THRESHOLD,
+                        },
+                        "livenessProbe": {
+                            "httpGet": {"path": "/healthz", "port": "wal-archive"},
+                            "periodSeconds": WAL_SIDECAR_PROBE_PERIOD_SECONDS,
+                            "timeoutSeconds": WAL_SIDECAR_PROBE_TIMEOUT_SECONDS,
+                            "failureThreshold": WAL_SIDECAR_PROBE_FAILURE_THRESHOLD,
+                        },
+                        "resources": {
+                            "requests": {"cpu": "10m", "memory": "32Mi"},
+                            "limits": {"cpu": "200m", "memory": "128Mi"},
+                        },
+                        "volumeMounts": [
+                            {"name": "cogneva-config", "mountPath": "/etc/cogneva", "readOnly": true},
+                        ],
                     }],
-                    "volumes": [{"name": "config", "configMap": {"name": "patroni-config"}}],
+                    "volumes": [
+                        {"name": "config", "configMap": {"name": "patroni-config"}},
+                        {"name": "cogneva-config", "configMap": {"name": "cogneva-json"}},
+                    ],
                 },
             },
             "volumeClaimTemplates": [{
@@ -391,7 +452,7 @@ fn stateful_set(inputs: &Inputs) -> Value {
                 },
             }],
         },
-    })
+    }))
 }
 
 /// The start script: the pod renders the Patroni document from the ConfigMap's
@@ -435,15 +496,15 @@ mod tests {
 
     #[test]
     fn the_multi_profile_renders_the_pair_and_nothing_else_does() {
-        let multi = render(&inputs(Profile::Multi));
+        let multi = render(&inputs(Profile::Multi)).unwrap();
         assert!(find(&multi, "StatefulSet", "patroni").is_some());
-        assert!(render(&inputs(Profile::Single)).is_empty());
-        assert!(render(&inputs(Profile::Standard)).is_empty());
+        assert!(render(&inputs(Profile::Single)).unwrap().is_empty());
+        assert!(render(&inputs(Profile::Standard)).unwrap().is_empty());
     }
 
     #[test]
     fn the_data_volume_keeps_its_private_permissions_across_pod_restarts() {
-        let docs = render(&inputs(Profile::Multi));
+        let docs = render(&inputs(Profile::Multi)).unwrap();
         let sts = find(&docs, "StatefulSet", "patroni").expect("patroni StatefulSet");
         let security = &sts["spec"]["template"]["spec"]["securityContext"];
         assert_eq!(security["runAsUser"], 70);
@@ -462,7 +523,7 @@ mod tests {
 
     #[test]
     fn the_pair_is_synchronous_and_its_volume_is_identified_by_label() {
-        let docs = render(&inputs(Profile::Multi));
+        let docs = render(&inputs(Profile::Multi)).unwrap();
         let sts = find(&docs, "StatefulSet", "patroni").expect("patroni StatefulSet");
         assert_eq!(sts["spec"]["replicas"], REPLICAS);
         assert_eq!(sts["spec"]["podManagementPolicy"], "Parallel");
@@ -477,13 +538,17 @@ mod tests {
         let config = find(&docs, "ConfigMap", "patroni-config").expect("patroni config");
         let document = config["data"]["patroni.yml"].as_str().unwrap();
         assert!(document.contains("synchronous_mode: true"));
+        assert!(document.contains("archive_mode: on"));
+        assert!(document.contains(&format!(
+            "--post-file=%p http://127.0.0.1:{WAL_ARCHIVE_PORT}/wal/%f"
+        )));
         assert!(document.contains("namespace: delivery-ns"));
         assert!(document.contains(&format!("scope: {CLUSTER}")));
     }
 
     #[test]
     fn the_leader_services_follow_the_primary_label_and_the_dcs_service_has_no_selector() {
-        let docs = render(&inputs(Profile::Multi));
+        let docs = render(&inputs(Profile::Multi)).unwrap();
         for name in ["postgres", "postgres-nodeport"] {
             let service = find(&docs, "Service", name).expect(name);
             assert_eq!(service["spec"]["selector"]["role"], "primary", "{name}");
@@ -509,7 +574,7 @@ mod tests {
 
     #[test]
     fn the_credentials_are_referenced_never_carried() {
-        let docs = render(&inputs(Profile::Multi));
+        let docs = render(&inputs(Profile::Multi)).unwrap();
         let text = serde_json::to_string(&docs).unwrap();
         assert!(!text.contains("\"kind\":\"Secret\""), "no Secret object");
         for key in [
@@ -523,5 +588,35 @@ mod tests {
             );
         }
         assert!(!text.contains("REPLACE_SUPERUSER"));
+    }
+
+    #[test]
+    fn every_instance_carries_the_wal_archive_sidecar_on_loopback() {
+        let docs = render(&inputs(Profile::Multi)).unwrap();
+        let sts = find(&docs, "StatefulSet", "patroni").expect("patroni StatefulSet");
+        let containers = sts["spec"]["template"]["spec"]["containers"]
+            .as_array()
+            .unwrap();
+        let sidecar = containers
+            .iter()
+            .find(|c| c["name"] == "wal-archive")
+            .expect("wal-archive sidecar");
+        assert_eq!(sidecar["args"][0], "wal-archive-server");
+        assert_eq!(sidecar["ports"][0]["containerPort"], WAL_ARCHIVE_PORT);
+        assert_eq!(sidecar["volumeMounts"][0]["mountPath"], "/etc/cogneva");
+        let keys: Vec<&str> = sidecar["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["name"].as_str())
+            .collect();
+        assert!(keys.contains(&"COGNEVA_WAL_ARCHIVE_PREFIX"));
+        assert!(keys.contains(&"S3_ACCESS_KEY"));
+        let volumes = sts["spec"]["template"]["spec"]["volumes"]
+            .as_array()
+            .unwrap();
+        assert!(volumes
+            .iter()
+            .any(|v| v["configMap"]["name"] == "cogneva-json"));
     }
 }

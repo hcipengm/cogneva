@@ -47,6 +47,7 @@ rendered_digest() {
                 find deploy/assets -type f -print0
                 [ -d crates/cogneva/src/render ] && find crates/cogneva/src/render -type f -print0
                 [ -f crates/cogneva/src/render_manifests.rs ] && printf '%s\0' crates/cogneva/src/render_manifests.rs
+                [ -f crates/cogneva/src/pg_wal_archive.rs ] && printf '%s\0' crates/cogneva/src/pg_wal_archive.rs
                 true
             } | LC_ALL=C sort -z | xargs -0 sha256sum
             sha256sum "${inputs[@]}"

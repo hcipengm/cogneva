@@ -276,6 +276,8 @@ RUN if [ -n "$APT_MIRROR_HOST" ]; then \
 # 就是全树 *.sh 的 shellcheck，而门禁判的是「跑不了」还是「跑了且红」——没有它，
 # 这一格在沙箱里恒为 exit 2，一段脚本都没扫过。CI 那侧由 ubuntu-latest 的 apt
 # 装同一个版本（24.04 上是 0.9.0），两边手上有的是同一把尺子。
+# postgresql-client：备份 CronJob 的 pg-basebackup-ship 用它跑 pg_basebackup，
+# 拿每日物理基线；与 Patroni 镜像里的同一份客户端工具对齐主版本。
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     libssl3 \
@@ -292,6 +294,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-yaml \
     buildah \
     shellcheck \
+    postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
 # helm 在独立的构建阶段装好（版本读自引导器源码，只依赖那一个文件），这里只把

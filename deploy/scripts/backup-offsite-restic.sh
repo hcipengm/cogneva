@@ -79,7 +79,14 @@ restic forget --tag cogneva-backup \
 
 # 只核元数据（不读全部数据块）：每晚读一遍全量数据要按小时算，而「桶里少了一个块」
 # 这条故障在这一步之前不会有人发现——核到能核的那一半，比不核多一层。
-restic check
+# 每月 1 号读一遍全部数据块：元数据都在而块坏了，只有真读才能发现，这也把
+# 「仓库能恢复」从推断变成每月一次的实测。按 UTC 日判定，和推的时区口径一致。
+if [ "$(date -u +%d)" = "01" ]; then
+    say "每月首日：restic check --read-data（读全部数据块）"
+    restic check --read-data
+else
+    restic check
+fi
 
 # 仓库侧的观察：最新快照的时刻、最新一把钥匙的创建时刻。这两个数是「另有一份在
 # 别处」与「钥匙多久没换」唯一不靠自报的来源——上传成功不等于仓库里有快照，安装
@@ -106,14 +113,28 @@ keys_json="$(restic key list --json)" || {
 newest_snapshot="$(newest_field "$snapshots_json" time)"
 newest_key="$(newest_field "$keys_json" created)"
 
+# 去重读数：restore-size 是把最新快照完整还原要写的字节，raw-data 是仓库里
+# 实际为该快照保留的去重后字节。前者远大于后者才说明「增量/去重而非每次全量」；
+# 取不到就写 null，不拿 0 冒充「量到了 0」。
+json_total_size() {
+    printf '%s' "$1" | grep -oE '"total_size":[0-9]+' | head -1 | cut -d: -f2
+}
+stats_restore_json="$(restic stats --mode restore-size --json latest 2>/dev/null || true)"
+stats_raw_json="$(restic stats --mode raw-data --json latest 2>/dev/null || true)"
+restore_size="$(json_total_size "$stats_restore_json")"
+dedup_size="$(json_total_size "$stats_raw_json")"
+
 json_or_null() { if [ -n "$1" ]; then printf '"%s"' "$1"; else printf 'null'; fi; }
+json_num_or_null() { if [ -n "$1" ]; then printf '%s' "$1"; else printf 'null'; fi; }
 mkdir -p "$STATE_DIR"
 tmp="$STATE_DIR/.observation.json.tmp"
 cat > "$tmp" <<EOF
 {
   "observed_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
   "newest_snapshot_at": $(json_or_null "$newest_snapshot"),
-  "key_created_at": $(json_or_null "$newest_key")
+  "key_created_at": $(json_or_null "$newest_key"),
+  "restore_size_bytes": $(json_num_or_null "$restore_size"),
+  "dedup_size_bytes": $(json_num_or_null "$dedup_size")
 }
 EOF
 mv "$tmp" "$STATE_DIR/observation.json"

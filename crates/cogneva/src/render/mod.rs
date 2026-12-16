@@ -704,7 +704,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     }
     out.extend(web_search::render(inputs));
     out.extend(meilisearch::render(inputs));
-    out.extend(patroni::render(inputs));
+    out.extend(patroni::render(inputs)?);
     out.extend(ingress::render(inputs));
     out.extend(agents::render(inputs));
     out.extend(agents::services(inputs));
@@ -717,7 +717,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(app::render(inputs)?);
     out.push(evolution::render(inputs)?);
     out.extend(evolution::standby_objects(inputs)?);
-    out.extend(batch::render(inputs));
+    out.extend(batch::render(inputs)?);
     out.extend(registry_backup::render(inputs)?);
     out.extend(services::render(inputs));
     out.extend(network_policies::render(inputs));

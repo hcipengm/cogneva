@@ -59,6 +59,7 @@ pub mod object_store;
 pub mod outbox;
 pub mod owner_memory;
 pub mod permission_rules;
+pub mod pg_wal_archive;
 pub mod pidfile;
 pub mod pin_census;
 pub mod platform;
