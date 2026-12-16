@@ -86,6 +86,9 @@ for needle in (
     "sentinel announce-hostnames yes",
     "sentinel monitor cogneva-master redis-0.redis.cogneva.svc.cluster.local 6379 2",
     "sentinel auth-pass cogneva-master $REDIS_PASSWORD",
+    "redis-0.last-ip",
+    "primary_identity=0",
+    'redis-0.redis.cogneva.svc.cluster.local) primary_identity=1',
 ):
     if needle not in sentinel_command:
         sys.exit(f"sentinel config is missing {needle!r}")

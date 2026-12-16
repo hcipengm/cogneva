@@ -93,10 +93,12 @@ spec:
           command: ["sh","-c"]
           args:
             - |
-              # 监视稳定名字，并在解析地址变化时把 sentinel 的 master 指到新地址：
-              # Redis Pod 重建会换 IP，而 sentinel 会把自己的配置文件覆盖成当时解析到的 IP；
-              # 单靠 reset 会继续读回旧 IP。这里在地址不一致时 remove + monitor 新 IP，
-              # 并重新设回鉴权与超时参数，保证后续 Pod 重建也能跟上。
+              # Track the primary Pod IP only while `redis-0` is still the
+              # active master. A Sentinel failover promotes another stable
+              # member (`redis-replica-0`); dragging the master back to
+              # redis-0 after failover would point clients at a read-only
+              # replica. Remember the last redis-0 IP in /data/redis-0.last-ip
+              # so an IP change of the primary itself is still followed.
               cat > /data/sentinel.conf <<CONF
               port 26379
               sentinel resolve-hostnames yes
@@ -111,14 +113,27 @@ spec:
                 while true; do
                   sleep 5
                   ip=$(nslookup redis-0.redis.cogneva.svc.cluster.local 10.43.0.10 2>/dev/null | awk '/^Address: / && $2 !~ /:/ {print $2}' | tail -n1)
+                  [ -n "$ip" ] || continue
+                  prev=$(cat /data/redis-0.last-ip 2>/dev/null || true)
+                  if [ -z "$prev" ]; then
+                    echo "$ip" > /data/redis-0.last-ip
+                    continue
+                  fi
                   cur=$(redis-cli -p 26379 sentinel get-master-addr-by-name cogneva-master 2>/dev/null | sed -n 1p)
-                  if [ -n "$ip" ] && [ -n "$cur" ] && [ "$ip" != "$cur" ]; then
+                  primary_identity=0
+                  case "$cur" in
+                    "$prev"|redis-0.redis.cogneva.svc.cluster.local) primary_identity=1 ;;
+                  esac
+                  if [ "$ip" != "$prev" ] && [ "$primary_identity" = 1 ]; then
                     redis-cli -p 26379 sentinel remove cogneva-master >/dev/null 2>&1 || true
                     redis-cli -p 26379 sentinel monitor cogneva-master "$ip" 6379 2 >/dev/null 2>&1 || true
                     redis-cli -p 26379 sentinel set cogneva-master auth-pass "$REDIS_PASSWORD" >/dev/null 2>&1 || true
                     redis-cli -p 26379 sentinel set cogneva-master down-after-milliseconds 5000 >/dev/null 2>&1 || true
                     redis-cli -p 26379 sentinel set cogneva-master failover-timeout 60000 >/dev/null 2>&1 || true
                     redis-cli -p 26379 sentinel set cogneva-master parallel-syncs 1 >/dev/null 2>&1 || true
+                  fi
+                  if [ "$ip" != "$prev" ]; then
+                    echo "$ip" > /data/redis-0.last-ip
                   fi
                 done
               ) &
