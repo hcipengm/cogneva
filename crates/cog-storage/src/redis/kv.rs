@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use redis::aio::ConnectionManager;
 use redis::AsyncCommands;
 
 use cog_core::contract::kv::KeyValueStore;
@@ -40,10 +39,10 @@ return count
 #[derive(Clone)]
 enum Connection {
     /// Opened before this store existed.
-    Held(ConnectionManager),
+    Held(crate::redis::RedisConnection),
     /// Opened at the first call that needs one, and re-attempted by the next
     /// call after a failure.
-    OnDemand(Arc<crate::redis::Reconnecting>),
+    OnDemand(Arc<crate::redis::RedisConnection>),
 }
 
 /// Redis implementation of [`KeyValueStore`].
@@ -66,9 +65,9 @@ pub struct RedisKeyValueStore {
 
 impl RedisKeyValueStore {
     /// Wrap a connection the caller already holds.
-    pub fn new(connection: ConnectionManager) -> Self {
+    pub fn new(connection: impl Into<crate::redis::RedisConnection>) -> Self {
         Self {
-            connection: Connection::Held(connection),
+            connection: Connection::Held(connection.into()),
         }
     }
 
@@ -96,7 +95,7 @@ impl RedisKeyValueStore {
         crate::redis::endpoint::Endpoint::validate(redis_url).map_err(err)?;
         Ok(Self {
             connection: Connection::OnDemand(Arc::new(
-                crate::redis::Reconnecting::from_url_with_budget(redis_url, budget),
+                crate::redis::RedisConnection::from_url_with_budget(redis_url, budget),
             )),
         })
     }
@@ -105,12 +104,10 @@ impl RedisKeyValueStore {
     ///
     /// `Err` means this attempt did not reach the store -- not a verdict about
     /// what is stored, because nothing was read.
-    async fn connection(&self) -> SFResult<ConnectionManager> {
+    async fn connection(&self) -> SFResult<crate::redis::RedisConnection> {
         match &self.connection {
             Connection::Held(connection) => Ok(connection.clone()),
-            Connection::OnDemand(channel) => channel.get().await.ok_or_else(|| {
-                SFError::Redis("the shared key-value store could not be reached".into())
-            }),
+            Connection::OnDemand(channel) => Ok((**channel).clone()),
         }
     }
 }

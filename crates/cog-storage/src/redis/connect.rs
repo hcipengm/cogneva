@@ -47,10 +47,12 @@
 //! Scope: this module owns *how a connection is built*. What is stored on redis —
 //! state, streams, registries, audit — belongs to `cog-storage` and `cog-stream`.
 
+use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
-use redis::aio::ConnectionManager;
 use redis::aio::ConnectionManagerConfig;
+use redis::aio::{ConnectionLike, ConnectionManager};
 
 pub use cog_core::config::RedisConnectBudget;
 
@@ -207,6 +209,128 @@ impl Reconnecting {
 
     fn held(&self) -> Option<ConnectionManager> {
         self.conn.lock().unwrap().clone()
+    }
+
+    /// Forget the held socket so the next `get` resolves the endpoint again.
+    /// Called when the server answers READONLY: the command proved this socket
+    /// belongs to a demoted replica even though the TCP connection is alive.
+    pub fn invalidate(&self) {
+        *self.conn.lock().unwrap() = None;
+    }
+}
+
+/// A clonable Redis connection that follows a Sentinel failover.
+///
+/// A plain `ConnectionManager` keeps reconnecting to the host it was built
+/// with; after Sentinel promotes another member that host is a read-only
+/// replica, so every write fails READONLY forever. This wrapper resolves the
+/// endpoint again when a command returns a failover-shaped error (READONLY or a
+/// dropped socket), drops the stale manager and retries once on the fresh one.
+#[derive(Clone)]
+pub struct RedisConnection {
+    source: ConnectionSource,
+    db: i64,
+}
+
+#[derive(Clone)]
+enum ConnectionSource {
+    Fixed(ConnectionManager),
+    Endpoint(Arc<Reconnecting>),
+}
+
+fn is_reconnectable_error(error: &redis::RedisError) -> bool {
+    error.is_io_error()
+        || error.is_connection_dropped()
+        || error.code() == Some("READONLY")
+        || error.to_string().contains("READONLY")
+}
+
+impl RedisConnection {
+    /// Wrap a connection the caller already holds (fixed peer).
+    pub fn from_manager(manager: ConnectionManager) -> Self {
+        Self {
+            source: ConnectionSource::Fixed(manager),
+            db: 0,
+        }
+    }
+
+    /// Follow the deployment endpoint (URL or sentinels), resolving on reconnect.
+    pub fn from_url_with_budget(url: &str, budget: RedisConnectBudget) -> Self {
+        let db = redis::ConnectionInfo::from_str(url)
+            .map(|info| info.redis.db)
+            .unwrap_or(0);
+        Self {
+            source: ConnectionSource::Endpoint(Arc::new(Reconnecting::from_url_with_budget(
+                url, budget,
+            ))),
+            db,
+        }
+    }
+
+    async fn current(&self) -> redis::RedisResult<ConnectionManager> {
+        match &self.source {
+            ConnectionSource::Fixed(manager) => Ok(manager.clone()),
+            ConnectionSource::Endpoint(channel) => channel.get().await.ok_or_else(|| {
+                redis::RedisError::from((
+                    redis::ErrorKind::IoError,
+                    "redis endpoint did not yield a connection",
+                ))
+            }),
+        }
+    }
+
+    fn invalidate(&self) {
+        if let ConnectionSource::Endpoint(channel) = &self.source {
+            channel.invalidate();
+        }
+    }
+}
+
+impl From<ConnectionManager> for RedisConnection {
+    fn from(manager: ConnectionManager) -> Self {
+        Self::from_manager(manager)
+    }
+}
+
+impl ConnectionLike for RedisConnection {
+    fn req_packed_command<'a>(
+        &'a mut self,
+        command: &'a redis::Cmd,
+    ) -> redis::RedisFuture<'a, redis::Value> {
+        Box::pin(async move {
+            let mut connection = self.current().await?;
+            match connection.req_packed_command(command).await {
+                Err(error) if is_reconnectable_error(&error) => {
+                    self.invalidate();
+                    let mut fresh = self.current().await?;
+                    fresh.req_packed_command(command).await
+                }
+                result => result,
+            }
+        })
+    }
+
+    fn req_packed_commands<'a>(
+        &'a mut self,
+        command: &'a redis::Pipeline,
+        offset: usize,
+        count: usize,
+    ) -> redis::RedisFuture<'a, Vec<redis::Value>> {
+        Box::pin(async move {
+            let mut connection = self.current().await?;
+            match connection.req_packed_commands(command, offset, count).await {
+                Err(error) if is_reconnectable_error(&error) => {
+                    self.invalidate();
+                    let mut fresh = self.current().await?;
+                    fresh.req_packed_commands(command, offset, count).await
+                }
+                result => result,
+            }
+        })
+    }
+
+    fn get_db(&self) -> i64 {
+        self.db
     }
 }
 

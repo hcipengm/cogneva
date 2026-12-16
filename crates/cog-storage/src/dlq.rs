@@ -16,21 +16,19 @@ use redis::AsyncCommands;
 /// Redis-backed dead-letter queue (uses a Redis list).
 #[cfg(feature = "redis")]
 pub struct RedisDeadLetterQueue {
-    connection: redis::aio::ConnectionManager,
+    connection: crate::redis::RedisConnection,
     queue_key: String,
 }
 
 #[cfg(feature = "redis")]
 impl RedisDeadLetterQueue {
     pub async fn new(redis_url: &str, queue_key: impl Into<String>) -> SFResult<Self> {
-        let endpoint = crate::redis::endpoint::Endpoint::from_env(redis_url);
-        let client = endpoint
-            .client()
-            .await
+        crate::redis::endpoint::Endpoint::validate(redis_url)
             .map_err(|e| SFError::Redis(e.to_string()))?;
-        let connection = crate::redis::connect(&client)
-            .await
-            .map_err(|e| SFError::Redis(e.to_string()))?;
+        let connection = crate::redis::RedisConnection::from_url_with_budget(
+            redis_url,
+            crate::redis::RedisConnectBudget::from_env(),
+        );
         Ok(Self::from_connection(connection, queue_key))
     }
 
@@ -39,11 +37,11 @@ impl RedisDeadLetterQueue {
     /// needs one, so a component that is wired from that shared channel takes
     /// this rather than dialling a second one of its own.
     pub fn from_connection(
-        connection: redis::aio::ConnectionManager,
+        connection: impl Into<crate::redis::RedisConnection>,
         queue_key: impl Into<String>,
     ) -> Self {
         Self {
-            connection,
+            connection: connection.into(),
             queue_key: queue_key.into(),
         }
     }

@@ -247,13 +247,14 @@ mod tests {
 
         for (name, source) in &sources[1..] {
             assert!(
-                source.contains("Endpoint::from_env"),
-                "{name} does not name Endpoint::from_env"
+                source.contains("Endpoint::from_env")
+                    || source.contains("RedisConnection::from_url_with_budget"),
+                "{name} does not name the sentinel-aware endpoint"
             );
         }
         assert!(
             sources[0].1.contains("Endpoint::validate")
-                && sources[0].1.contains("Reconnecting::from_url_with_budget"),
+                && sources[0].1.contains("RedisConnection::from_url_with_budget"),
             "redis/kv.rs no longer validates the URL and hands the endpoint to the reconnecting channel"
         );
     }

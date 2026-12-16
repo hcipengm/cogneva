@@ -4,7 +4,6 @@
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use redis::aio::ConnectionManager;
 use redis::{AsyncCommands, RedisError};
 use std::collections::HashMap;
 use std::sync::RwLock;
@@ -71,16 +70,16 @@ pub const EMPLOYEE_SEQ_KEY: &str = "cogneva:employees:seq";
 
 /// Redis-backed [`AgentRegistry`].
 pub struct RedisAgentRegistry {
-    connection: ConnectionManager,
+    connection: crate::redis::RedisConnection,
     ttl_seconds: u64,
     /// 发号与离场的事实写者。缺席时只写名册（投影仍可读，但没有重建源）。
     events: Option<std::sync::Arc<dyn cog_core::EventStore>>,
 }
 
 impl RedisAgentRegistry {
-    pub fn new(connection: ConnectionManager) -> Self {
+    pub fn new(connection: impl Into<crate::redis::RedisConnection>) -> Self {
         Self {
-            connection,
+            connection: connection.into(),
             // not-a-bound: 租约 TTL：到期按「心跳停了」判持有者已死，不是按钟杀活
             ttl_seconds: 30,
             events: None,
@@ -99,14 +98,12 @@ impl RedisAgentRegistry {
     }
 
     pub async fn from_url(url: &str) -> SFResult<Self> {
-        let endpoint = crate::redis::endpoint::Endpoint::from_env(url);
-        let client = endpoint
-            .client()
-            .await
+        crate::redis::endpoint::Endpoint::validate(url)
             .map_err(|e| SFError::Redis(e.to_string()))?;
-        let connection = crate::redis::connect(&client)
-            .await
-            .map_err(|e| SFError::Redis(e.to_string()))?;
+        let connection = crate::redis::RedisConnection::from_url_with_budget(
+            url,
+            crate::redis::RedisConnectBudget::from_env(),
+        );
         Ok(Self::new(connection))
     }
 

@@ -840,9 +840,10 @@ impl cog_core::SystemPlugin for StoragePlugin {
             .client()
             .await
             .map_err(|e| cog_core::SFError::Config(format!("Redis client open failed: {}", e)))?;
-        let redis_conn = crate::redis::connect(&redis_client)
-            .await
-            .map_err(|e| cog_core::SFError::Config(format!("Redis connection failed: {}", e)))?;
+        let redis_conn = crate::redis::RedisConnection::from_url_with_budget(
+            &redis_url,
+            crate::redis::RedisConnectBudget::from_env(),
+        );
         info!("Redis connection established");
         ctx.publish(Arc::new(RedisClient(redis_client)));
 
