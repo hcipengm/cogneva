@@ -125,7 +125,7 @@ pub const LOGS_LABEL: &str = "cogneva.io/logs";
 pub const EVOLUTION_CLAIM: &str = "cogneva-evolution-pvc";
 pub const EVOLUTION_SOURCE_CLAIM: &str = "cogneva-evolution-source-pvc";
 pub const EVOLUTION_DATA_CLAIM: &str = "cogneva-evolution-data-pvc";
-/// The multi-site evolution claims after the node1 rebuild: smaller claims,
+/// The multi-site evolution claims after the rebuild: smaller claims,
 /// no separate source volume, and a git-remote claim of their own.
 pub const EVOLUTION_V2_SANDBOX_CLAIM: &str = "cogneva-evolution-v2-sandbox";
 pub const EVOLUTION_V2_DATA_CLAIM: &str = "cogneva-evolution-v2-data";
