@@ -14,10 +14,11 @@
 # 可重入：每一步做完往回执目录写一条记录，重跑从下一段继续。回执里的包哈希与
 # 这次给的包不同就停——「这份回执属于另一个包」不是可以接着跑的状态。
 #
-# 今天包里是明文 tar.zst。加密副本（restic）那条腿落地后，解包口令在这里
-# 交互输入、只留在进程环境里，不进回执、不落盘。
+# 包可以由属主直接给文件，也可以从外部 restic 仓库按最新 cogneva-backup 快照取回
+# （--from-restic）；口令当场交互输入、只留在进程环境里，不进回执、不落盘。
 #
 # 用法：deploy/scripts/restore-blank-machine.sh <cogneva-backup-*.tar.zst> [命名空间]
+#       deploy/scripts/restore-blank-machine.sh --from-restic [命名空间]
 # 回执目录：$COGNEVA_RESTORE_RECEIPT（默认 ./restore-receipt）
 set -euo pipefail
 
@@ -28,8 +29,15 @@ set -euo pipefail
 RESTORE_NEEDS_OWNER_INPUT=1
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-PKG="${1:-}"
-NS="${2:-cogneva}"
+RESTIC_SOURCE="${COGNEVA_RESTORE_FROM_RESTIC:-0}"
+if [ "${1:-}" = "--from-restic" ]; then
+    RESTIC_SOURCE=1
+    PKG=""
+    NS="${2:-cogneva}"
+else
+    PKG="${1:-}"
+    NS="${2:-cogneva}"
+fi
 RECEIPT="${COGNEVA_RESTORE_RECEIPT:-$PWD/restore-receipt}"
 # 恢复那一段的执行者。默认是同一棵树里的恢复脚本；换一份实现（例如这张空白机
 # 取自另一份检出的镜像）时可以指过去，回执里记的 Job 名仍然由这里给。
@@ -41,8 +49,15 @@ RESTORE_CMD="${COGNEVA_RESTORE_PACKAGE_CMD:-$ROOT/deploy/scripts/restore-from-pa
 WAIT_BOOTSTRAP_SECS="${COGNEVA_RESTORE_WAIT_BOOTSTRAP_SECS:-600}"
 WAIT_DEPLOY_SECS="${COGNEVA_RESTORE_WAIT_DEPLOY_SECS:-300}"
 
-if [ -z "$PKG" ] || [ ! -f "$PKG" ]; then
+if [ "$RESTIC_SOURCE" = "1" ]; then
+    command -v restic >/dev/null || { echo "缺少 restic，无法从对象仓库取包" >&2; exit 2; }
+    [ -n "${RESTIC_REPOSITORY:-}" ] || {
+        echo "从 restic 恢复需要 RESTIC_REPOSITORY（外部对象仓库地址）" >&2
+        exit 2
+    }
+elif [ -z "$PKG" ] || [ ! -f "$PKG" ]; then
     echo "用法: $0 <cogneva-backup-*.tar.zst> [命名空间，默认 cogneva]" >&2
+    echo "      或: $0 --from-restic [命名空间，默认 cogneva]（需 RESTIC_REPOSITORY）" >&2
     exit 2
 fi
 command -v kubectl >/dev/null || { echo "缺少 kubectl" >&2; exit 2; }
@@ -56,7 +71,10 @@ if [ -n "${RESTIC_PASSWORD:-}" ]; then
 fi
 mkdir -p "$RECEIPT"
 
-PKG_SHA="$(sha256sum "$PKG" | awk '{print $1}')"
+PKG_SHA=""
+if [ "$RESTIC_SOURCE" != "1" ]; then
+    PKG_SHA="$(sha256sum "$PKG" | awk '{print $1}')"
+fi
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
@@ -90,6 +108,31 @@ step_done() { [ "$(read_field "$RECEIPT/$1.txt" status)" = "done" ]; }
 
 step_package() {
     local recorded
+    if [ "$RESTIC_SOURCE" = "1" ]; then
+        # 空白机不预置长期只读凭证：口令当场输入，只留在本进程环境里。
+        if [ -z "${RESTIC_PASSWORD:-}" ]; then
+            if [ ! -r /dev/tty ]; then
+                echo "从 restic 恢复需要交互输入 RESTIC_PASSWORD，但当前没有终端" >&2
+                exit 2
+            fi
+            read -r -s -p "RESTIC_PASSWORD: " RESTIC_PASSWORD </dev/tty
+            echo >&2
+            export RESTIC_PASSWORD
+        fi
+        local dir="${COGNEVA_RESTORE_RESTIC_DIR:-$RECEIPT/restic-package}"
+        rm -rf "$dir"
+        mkdir -p "$dir"
+        if ! restic restore latest --tag cogneva-backup --target "$dir" >/dev/null; then
+            echo "restic 拉取最新备份快照失败" >&2
+            exit 1
+        fi
+        PKG="$(find "$dir" -type f -name 'cogneva-backup-*.tar.zst' | LC_ALL=C sort | tail -1)"
+        if [ -z "$PKG" ]; then
+            echo "restic 快照里没有 cogneva-backup-*.tar.zst 包" >&2
+            exit 1
+        fi
+        PKG_SHA="$(sha256sum "$PKG" | awk '{print $1}')"
+    fi
     recorded="$(read_field "$RECEIPT/package.txt" package_sha256)"
     if [ -n "$recorded" ] && [ "$recorded" != "$PKG_SHA" ]; then
         echo "回执属于另一个包（记录 $recorded，这次 $PKG_SHA）；换一个回执目录再跑" >&2
@@ -100,11 +143,12 @@ step_package() {
         return 0
     fi
     # 旧格式的包没有 artifacts 段，那是「当年没声明」，不是错；这里只读、不判。
-    local expected bundle
+    local expected bundle source_word
     expected="$(pkg_artifacts_expected)"
     bundle="$(pkg_bundle_bytes)"
-    record package "$PKG sha256=$PKG_SHA artifacts_expected=$expected bundle_bytes=$bundle" package_bytes
-    echo "    包 $PKG sha256=$PKG_SHA 产物层声明 $expected 项，进化 git bundle ${bundle} 字节"
+    if [ "$RESTIC_SOURCE" = "1" ]; then source_word="restic"; else source_word="file"; fi
+    record package "source=$source_word $PKG sha256=$PKG_SHA artifacts_expected=$expected bundle_bytes=$bundle" package_bytes
+    echo "    包 $PKG sha256=$PKG_SHA 来源 $source_word 产物层声明 $expected 项，进化 git bundle ${bundle} 字节"
 }
 
 pkg_artifacts_expected() {
@@ -221,7 +265,7 @@ run_step() {
     "step_$id"
 }
 
-# step: requires=host_shell produces=package_bytes needs_gateway=0 — 属主带来的加密包落在宿主上并核过 sha256；后面每一段读的都是这一份字节
+# step: requires=host_shell produces=package_bytes needs_gateway=0 — 属主带来的包或从 restic 拉回的最新快照落在宿主上并核过 sha256；后面每一段读的都是这一份字节
 run_step package
 # step: requires=host_shell produces=engine,cluster_api,managed_pvcs needs_gateway=0 — 公开仓库元启动：装镜像、建集群与 PVC、跑迁移；不需要任何包内数据
 run_step engine
