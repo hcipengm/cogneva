@@ -1069,11 +1069,14 @@ impl CollaborationExecutor {
         // generated change never reached a sink is otherwise indistinguishable
         // from one that had nothing to submit — the key is simply absent — and
         // that omission is where a produced diff goes missing without a reading.
-        let output = serde_json::json!({
+        let mut output = serde_json::json!({
             "execution_result": execution_output,
             "squad_result": &result,
             "change_ids": change_ids,
         });
+        if let Some(evidence) = Self::design_doc_evidence(task, &execution_output) {
+            output["design_doc_evidence"] = evidence;
+        }
 
         let mut metadata = TaskResultMetadata::new("collaboration_atomic");
         if let Some(s) = score {
@@ -1558,6 +1561,56 @@ impl CollaborationExecutor {
             }
         }
         None
+    }
+
+    /// Map the two completion passes' design-document citations into the
+    /// top-level evidence shape the storage completion gate expects. Missing
+    /// or mismatched citations leave the field absent so completion is refused.
+    fn design_doc_evidence(
+        task: &Task,
+        execution_output: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        if task.design_docs.is_empty() {
+            return None;
+        }
+        let details = &execution_output["evaluation"]["details"];
+        let read_refs = |key: &str| -> Vec<cog_core::DesignDocRef> {
+            let mut refs = Vec::new();
+            if let Some(items) = details[key].as_array() {
+                for item in items {
+                    if let Some(arr) = item["design_docs_read"].as_array() {
+                        for value in arr {
+                            if let Ok(r) =
+                                serde_json::from_value::<cog_core::DesignDocRef>(value.clone())
+                            {
+                                if !refs.contains(&r) {
+                                    refs.push(r);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            refs
+        };
+        let verdict = read_refs("verdicts");
+        let verifier = read_refs("verifier_verdicts");
+        let covers = |cited: &[cog_core::DesignDocRef]| {
+            task.design_docs.iter().all(|wanted| {
+                cited.iter().any(|c| {
+                    c.doc_path == wanted.doc_path
+                        && c.source_rev == wanted.source_rev
+                        && c.sha256 == wanted.sha256
+                })
+            })
+        };
+        if !covers(&verdict) || !covers(&verifier) {
+            return None;
+        }
+        Some(serde_json::json!({
+            "verdict": verdict,
+            "verifier": verifier,
+        }))
     }
 
     fn extract_execution_result(squad_result: &crate::squad::SquadResult) -> serde_json::Value {
