@@ -33,9 +33,13 @@ case "\$*" in
   "-o link show")
     echo "2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel state UP mode DEFAULT group default qlen 1000"
     echo "3: tun0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1272 qdisc fq_codel state UNKNOWN mode DEFAULT group default qlen 1000"
+    echo "4: tun9: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1272 qdisc fq_codel state UNKNOWN mode DEFAULT group default qlen 1000"
     ;;
   "route get 192.0.2.20")
     echo "192.0.2.20 dev eth0 src 192.0.2.10 uid 0"
+    ;;
+  "route get 198.51.100.44")
+    echo "198.51.100.44 dev tun9 src 10.0.0.1 uid 0"
     ;;
   "route get "*)
     echo "RTNETLINK answers: Network is unreachable" >&2
@@ -184,6 +188,22 @@ grep -q '^10\.42\.2\.0/24 via 192\.0\.2\.20 dev eth0$' "${tmp}/routes" \
 grep -q '^10\.42\.3\.0/24 via 198\.51\.100\.3 dev tun0 onlink$' "${tmp}/routes" \
     || fail "a different-physical-site peer sharing the role was routed as a LAN peer"
 echo "OK: the physical site label decides near vs far peers"
+
+# A host can carry more than one point-to-point device. The tunnel for a far
+# peer is the device the kernel reaches that peer's InternalIP through, not
+# whichever point-to-point device happens to come first.
+cat > "${tmp}/nodes" <<'OUT'
+site-a|home|worker|192.0.2.10|10.42.1.0/24
+site-c|cloud|worker|198.51.100.44|10.42.3.0/24
+OUT
+: > "${tmp}/routes"
+: > "${tmp}/calls"
+rm -f "${tmp}/state-tun"
+env PATH="${bin}:${PATH}" STATE_FILE="${tmp}/state-tun" \
+    bash "${script}" > "${tmp}/out-tun"
+grep -q '^10\.42\.3\.0/24 via 198\.51\.100\.44 dev tun9 onlink$' "${tmp}/routes" \
+    || fail "a far peer was not routed through the device carrying its InternalIP"
+echo "OK: a far peer uses the device carrying its InternalIP"
 
 # The installer must refuse a host still on VXLAN: flannel already owns that
 # table, and a second writer would be a silent conflict.

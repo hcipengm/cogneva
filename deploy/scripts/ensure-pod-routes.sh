@@ -77,27 +77,35 @@ done <<< "$nodes"
 
 lan_dev_for() { # <peer InternalIP> -> device, empty when the route is unreadable
     "${IP[@]}" route get "$1" 2>/dev/null \
-        | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1
+        | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1 || true
 }
 
 tunnel_dev="$forced_tunnel"
-if [ -z "$tunnel_dev" ]; then
-    while read -r line; do
-        name="${line#*: }"
-        name="${name%%:*}"
-        name="${name%%@*}"
-        flags="$(printf '%s\n' "$line" | sed -n 's/.*<\([^>]*\)>.*/\1/p')"
-        case "$flags" in
-            *POINTOPOINT*) ;;
-            *) continue ;;
-        esac
-        case "$name" in
-            lo|flannel.*) continue ;;
-        esac
+p2p_devs=""
+while read -r line; do
+    name="${line#*: }"
+    name="${name%%:*}"
+    name="${name%%@*}"
+    flags="$(printf '%s\n' "$line" | sed -n 's/.*<\([^>]*\)>.*/\1/p')"
+    case "$flags" in
+        *POINTOPOINT*) ;;
+        *) continue ;;
+    esac
+    case "$name" in
+        lo|flannel.*) continue ;;
+    esac
+    p2p_devs="${p2p_devs:+$p2p_devs }$name"
+    if [ -z "$tunnel_dev" ]; then
         tunnel_dev="$name"
-        break
-    done < <("${IP[@]}" -o link show 2>/dev/null || true)
-fi
+    fi
+done < <("${IP[@]}" -o link show 2>/dev/null || true)
+
+is_p2p_dev() { # <dev>
+    case " ${p2p_devs} " in
+        *" $1 "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
 
 declare -A desired=()
 order=()
@@ -125,15 +133,23 @@ while IFS='|' read -r name site_primary site_fallback ip pod_cidr; do
         fi
         desired["$pod_cidr"]="via|$ip|$dev"
     else
-        if [ -z "$tunnel_dev" ]; then
-            die "no point-to-point tunnel device; cannot route $pod_cidr to $name"
-        fi
         if [ -z "${ip:-}" ]; then
             echo "pod-routes: $name has no InternalIP; skipped (far site needs a next hop)"
             skipped=$((skipped + 1))
             continue
         fi
-        desired["$pod_cidr"]="via-onlink|$ip|$tunnel_dev"
+        # The tunnel carrying this peer is the point-to-point device the
+        # kernel routes its InternalIP through; a host may have other
+        # point-to-point devices (e.g. tailscale0), so do not pick the first
+        # one in link order, and do not mistake a LAN route for a tunnel.
+        dev="$(lan_dev_for "$ip")"
+        if [ -z "$dev" ] || ! is_p2p_dev "$dev"; then
+            dev="$tunnel_dev"
+        fi
+        if [ -z "$dev" ]; then
+            die "no point-to-point tunnel device; cannot route $pod_cidr to $name"
+        fi
+        desired["$pod_cidr"]="via-onlink|$ip|$dev"
     fi
     order+=("$pod_cidr")
 done <<< "$nodes"
