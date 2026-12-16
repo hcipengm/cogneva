@@ -46,6 +46,13 @@ pub(crate) const STORAGE_CLASS: &str = "local-path-hot";
 // (the quota's requests.storage), not a format.
 const STORAGE: &str = "10Gi";
 // cap: fixed — the database's protocol port (PostgreSQL).
+// PostgreSQL refuses a data directory that is group-writable; kubelet's
+// fsGroup pass resets an existing volume root to 2770 on every pod start, so
+// the replica would come back without a running database. Restore the mode
+// owned by postgres before patroni starts it.
+const DATA_DIR_PERMISSIONS_SCRIPT: &str =
+    "if [ -d /home/postgres/pgdata ]; then chmod 0700 /home/postgres/pgdata; fi";
+
 const POSTGRES_PORT: u16 = 5432;
 // cap: fixed — Patroni's REST API port (the DCS health face the probes read).
 const PATRONI_PORT: u16 = 8008;
@@ -322,6 +329,15 @@ fn stateful_set(inputs: &Inputs) -> Value {
                         "fsGroup": 70,
                         "fsGroupChangePolicy": "OnRootMismatch",
                     },
+                    "initContainers": [{
+                        "name": "fix-data-permissions",
+                        "image": image(),
+                        "imagePullPolicy": "IfNotPresent",
+                        "command": ["sh", "-c", DATA_DIR_PERMISSIONS_SCRIPT],
+                        "volumeMounts": [
+                            {"name": "data", "mountPath": "/home/postgres"},
+                        ],
+                    }],
                     "containers": [{
                         "name": "patroni",
                         "image": image(),
@@ -439,6 +455,10 @@ mod tests {
             "the default recursive fsGroup pass would rewrite an existing pgdata to 2770 on \
              restart, which PostgreSQL rejects as an insecure data directory"
         );
+        let init = &sts["spec"]["template"]["spec"]["initContainers"][0];
+        assert_eq!(init["name"], "fix-data-permissions");
+        assert_eq!(init["command"][2], DATA_DIR_PERMISSIONS_SCRIPT);
+        assert_eq!(init["volumeMounts"][0]["mountPath"], "/home/postgres");
     }
 
     #[test]
