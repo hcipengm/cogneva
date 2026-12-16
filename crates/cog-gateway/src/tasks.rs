@@ -1057,32 +1057,44 @@ async fn design_doc_problems(state: &GatewayState, task: &Task) -> Vec<String> {
             task.id
         ));
     }
-    for reference in &task.design_docs {
-        let Some(reader) = state.design_doc_status.as_ref() else {
+    if task.design_docs.is_empty() {
+        return problems;
+    }
+    let Some(reader) = state.design_doc_status.as_ref() else {
+        for reference in &task.design_docs {
             problems.push(format!(
                 "task {}: design_docs.unjudged: {}@{} has no status reader wired",
                 task.id, reference.doc_path, reference.source_rev
             ));
-            continue;
-        };
-        match reader.design_doc_status(reference).await {
-            Ok(view) if view.is_verified() => {
-                if let Some(problem) =
-                    wiki_reference_problem(state, reference, view.wiki_path.as_deref()).await
-                {
-                    problems.push(format!("task {}: {problem}", task.id));
+        }
+        return problems;
+    };
+    match reader.design_doc_statuses(&task.design_docs).await {
+        Ok(views) => {
+            for (reference, view) in task.design_docs.iter().zip(views) {
+                if view.is_verified() {
+                    if let Some(problem) =
+                        wiki_reference_problem(state, reference, view.wiki_path.as_deref()).await
+                    {
+                        problems.push(format!("task {}: {problem}", task.id));
+                    }
+                } else {
+                    problems.push(format!(
+                        "task {}: {}",
+                        task.id,
+                        view.problem
+                            .unwrap_or_else(|| format!("design_docs.{}", view.state))
+                    ));
                 }
             }
-            Ok(view) => problems.push(format!(
-                "task {}: {}",
-                task.id,
-                view.problem
-                    .unwrap_or_else(|| format!("design_docs.{}", view.state))
-            )),
-            Err(error) => problems.push(format!(
-                "task {}: design_docs.unjudged: {}@{} could not be verified: {error}",
-                task.id, reference.doc_path, reference.source_rev
-            )),
+        }
+        Err(error) => {
+            for reference in &task.design_docs {
+                problems.push(format!(
+                    "task {}: design_docs.unjudged: {}@{} could not be verified: {error}",
+                    task.id, reference.doc_path, reference.source_rev
+                ));
+            }
         }
     }
     problems
@@ -1162,11 +1174,12 @@ fn ensure_design_docs_evidence(
 /// on read and never written back as a second copy of the reference.
 async fn design_doc_statuses(state: &GatewayState, task: &Task) -> Vec<serde_json::Value> {
     let mut rows = Vec::with_capacity(task.design_docs.len());
-    for reference in &task.design_docs {
-        let view = match state.design_doc_status.as_ref() {
-            Some(reader) => reader.design_doc_status(reference).await.ok(),
-            None => None,
-        };
+    let views: Option<Vec<_>> = match state.design_doc_status.as_ref() {
+        Some(reader) => reader.design_doc_statuses(&task.design_docs).await.ok(),
+        None => None,
+    };
+    for (index, reference) in task.design_docs.iter().enumerate() {
+        let view = views.as_ref().and_then(|all| all.get(index).cloned());
         rows.push(match view {
             Some(view) => {
                 let mut state_word = view.state.clone();

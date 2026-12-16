@@ -640,6 +640,17 @@ impl DesignDocStatusReader for PgDesignDocStatusReader {
         Ok(design_doc_status_view(&state, reference))
     }
 
+    async fn design_doc_statuses(
+        &self,
+        references: &[DesignDocRef],
+    ) -> SFResult<Vec<DesignDocStatusView>> {
+        let state = doc_sync_state(&self.pool).await?;
+        Ok(references
+            .iter()
+            .map(|reference| design_doc_status_view(&state, reference))
+            .collect())
+    }
+
     async fn design_doc_revisions(&self) -> SFResult<Vec<DocRevisionView>> {
         let state = doc_sync_state(&self.pool).await?;
         Ok(state
