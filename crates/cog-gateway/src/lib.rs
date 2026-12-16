@@ -939,6 +939,7 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
             "/api/v1/eval/cases/execute",
             post(eval_case_execute_handler),
         )
+        .route("/api/v1/eval/cases/job", post(eval_case_job_handler))
         .route("/api/v1/eval/run", post(eval_run_handler))
         .route("/api/v1/eval/compare", post(eval_compare_handler))
         .route("/api/v1/eval/datasets", get(eval_list_datasets_handler))
@@ -4444,6 +4445,10 @@ async fn eval_case_execute_handler(
     Json(req): Json<eval_case_exec::EvalCaseExecuteRequest>,
 ) -> Response {
     eval_case_exec::execute_case(state.sandbox_backend.as_ref(), req).await
+}
+
+async fn eval_case_job_handler(Json(req): Json<eval_case_exec::EvalCaseJobRequest>) -> Response {
+    eval_case_exec::submit_case_job(req).await
 }
 
 async fn eval_run_handler(
