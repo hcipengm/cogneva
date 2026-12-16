@@ -5,6 +5,9 @@
 # 夹具替掉联网与真实集群：CI 是一份 runs JSON，self-hosted 是几个只回退出码的脚本。
 # 判的是「缺席不是绿」与「绿/红/未判分开」这两件事。
 set -uo pipefail
+# 夹具会建临时仓。外层带 GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE 拉起时，git 会把
+# 这些临时命令写进调用方那棵树；清掉环境，只让夹具写自己的临时仓。
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR COGNEVA_COMMIT_INDEX
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="${here}/../../..//scripts/hooks/verify-landing-evidence.sh"
