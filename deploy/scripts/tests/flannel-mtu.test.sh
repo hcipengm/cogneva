@@ -25,6 +25,13 @@ mtu_of() { awk -v n="$1" '$1 == n { print $3 }' "$links"; }
 flags_of() { awk -v n="$1" '$1 == n { print $2 }' "$links"; }
 set_of() { awk -v n="$1" -v m="$2" -v f="$3" 'BEGIN{print n, f, m}' ; }
 case "$1" in
+    route)
+        if [ "${2:-}" = "get" ] && [ -n "${3:-}" ]; then
+            echo "$3 dev easytier0 src 10.0.0.10 uid 0"
+            exit 0
+        fi
+        exit 1
+        ;;
     -o)
         shift
         [ "$1" = link ] && shift
@@ -178,6 +185,7 @@ chmod +x "${bin}/nsenter"
 cat > "${tmp}/links" <<'OUT'
 lo LOOPBACK,UP 65536
 eno1np2 BROADCAST,MULTICAST,UP 1500
+tailscale0 POINTOPOINT,UP 1280
 easytier0 POINTOPOINT,UP 1272
 flannel.1 BROADCAST,MULTICAST,UP 1302
 OUT
@@ -195,10 +203,12 @@ export FAKE_CLUSTER_READING="${tmp}/cluster-reading"
 : > "${FAKE_CLUSTER_READING}"
 export FLANNEL_MTU_CEILING_FILE="${tmp}/ceiling"
 export FLANNEL_SUBNET_ENV="${tmp}/subnet.env"
+export POD_CNI_CONFLIST="${tmp}/no-bridge.conflist"
 printf 'FLANNEL_NETWORK=10.42.0.0/16\nFLANNEL_SUBNET=10.42.3.1/24\nFLANNEL_MTU=1302\nFLANNEL_IPMASQ=true\n' > "${FLANNEL_SUBNET_ENV}"
 
 flannel_mtu() { awk '$1 == "flannel.1" { print $3 }' "${FAKE_LINKS}"; }
 tunnel_mtu() { awk '$1 == "easytier0" { print $3 }' "${FAKE_LINKS}"; }
+other_tunnel_mtu() { awk '$1 == "tailscale0" { print $3 }' "${FAKE_LINKS}"; }
 issues() { grep -c "^link set dev $1" "${FAKE_LOG}" 2>/dev/null || true; }
 
 # The path carries 1240-byte IP packets. The rule must find that, not a number
@@ -210,6 +220,7 @@ printf '1302\n' > "${FAKE_POD_DIR}/pod-4001"
 printf '1302\n' > "${FAKE_POD_DIR}/pod-4002"
 bash "${script}" > "${tmp}/out1.txt"
 [ "$(tunnel_mtu)" = "1240" ] || fail "tunnel not set from the measured path: $(cat "${tmp}/out1.txt")"
+[ "$(other_tunnel_mtu)" = "1280" ] || fail "a different point-to-point device was resized instead of the overlay tunnel: $(cat "${tmp}/out1.txt")"
 [ "$(flannel_mtu)" = "1190" ] || fail "flannel not 50 under the measured path: $(cat "${tmp}/out1.txt")"
 grep -q '^FLANNEL_MTU=1190$' "${FLANNEL_SUBNET_ENV}" || fail "the CNI subnet file kept the old bound"
 [ "$(cat "${FAKE_POD_DIR}/pod-4001")" = "1190" ] || fail "a running pod's interface kept the old bound"
@@ -275,6 +286,17 @@ if grep -q 'flannel.9' "${FAKE_LOG}"; then
     fail "a host without flannel still had a flannel command issued"
 fi
 echo "OK: without flannel the pod MTU is the tunnel MTU"
+
+# The bridge CNI config is the copy new pods read; in the one-overlay shape it
+# must follow the measured bound too, or a new pod starts at the old size.
+echo 1240 > "${FAKE_PATH}"
+printf '{\n  "name": "cbr0",\n  "mtu": 1302\n}\n' > "${tmp}/cni.conflist"
+: > "${FAKE_LOG}"
+FLANNEL_DEV=flannel.9 POD_CNI_CONFLIST="${tmp}/cni.conflist" \
+    bash "${script}" > "${tmp}/cni.txt"
+grep -q '"mtu": 1240' "${tmp}/cni.conflist" \
+    || fail "the bridge CNI config did not follow the measured bound: $(cat "${tmp}/cni.txt")"
+echo "OK: the bridge CNI config follows the measured bound"
 
 # Dry run decides the same thing and touches nothing.
 echo 1240 > "${FAKE_PATH}"

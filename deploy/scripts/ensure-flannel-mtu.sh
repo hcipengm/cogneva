@@ -107,31 +107,6 @@ if "${IP[@]}" link show "$flannel_dev" >/dev/null 2>&1; then
     flannel_present=1
 fi
 
-# The tunnel is the point-to-point device that carries the overlay. A host
-# without one (a single-site cluster that never joined) has no cross-site path
-# to protect and is left alone.
-tunnel=""
-while read -r line; do
-    name="${line#*: }"
-    name="${name%%:*}"
-    name="${name%%@*}"
-    flags="$(printf '%s\n' "$line" | sed -n 's/.*<\([^>]*\)>.*/\1/p')"
-    case "$flags" in
-        *POINTOPOINT*) ;;
-        *) continue ;;
-    esac
-    case "$name" in
-        lo|flannel.*) continue ;;
-    esac
-    tunnel="$name"
-    break
-done < <("${IP[@]}" -o link show)
-
-if [ -z "$tunnel" ]; then
-    echo "flannel-mtu: no point-to-point tunnel on this host; the LAN size stands"
-    exit 0
-fi
-
 # Every overlay peer is a path a frame may have to cross; the bound is the
 # smallest one that answers. The peer table is the tunnel's own view, so a peer
 # that is down is simply absent rather than probed and misread.
@@ -152,6 +127,46 @@ done < <("${EASYTIER_CLI[@]}" peer 2>/dev/null | awk -F'|' '
 if [ "${#peers[@]}" -eq 0 ]; then
     echo "flannel-mtu: no overlay peer answers the peer table; leaving the bound as it is"
     exit 0
+fi
+
+# The tunnel is the point-to-point device that carries the overlay. A host
+# can carry other point-to-point devices (e.g. tailscale0); the overlay's
+# tunnel is the one the kernel routes a peer's overlay IP through, not merely
+# the first point-to-point device in link order.
+p2p_devs=""
+while read -r line; do
+    name="${line#*: }"
+    name="${name%%:*}"
+    name="${name%%@*}"
+    flags="$(printf '%s\n' "$line" | sed -n 's/.*<\([^>]*\)>.*/\1/p')"
+    case "$flags" in
+        *POINTOPOINT*) ;;
+        *) continue ;;
+    esac
+    case "$name" in
+        lo|flannel.*) continue ;;
+    esac
+    case " $p2p_devs " in
+        *" $name "*) ;;
+        *) p2p_devs="${p2p_devs:+$p2p_devs }$name" ;;
+    esac
+done < <("${IP[@]}" -o link show)
+if [ -z "$p2p_devs" ]; then
+    echo "flannel-mtu: no point-to-point tunnel on this host; the LAN size stands"
+    exit 0
+fi
+tunnel="${TUNNEL_DEV:-}"
+if [ -z "$tunnel" ]; then
+    for peer in "${peers[@]}"; do
+        dev="$("${IP[@]}" route get "$peer" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1 || true)"
+        [ -n "$dev" ] || continue
+        case " $p2p_devs " in
+            *" $dev "*) tunnel="$dev"; break ;;
+        esac
+    done
+fi
+if [ -z "$tunnel" ]; then
+    tunnel="${p2p_devs%% *}"
 fi
 
 # The upper end of the search is what the tunnel device carried before this rule
@@ -285,6 +300,17 @@ if [ "$flannel_present" = 1 ] && [ -f "$subnet_env" ]; then
         sed -i "/^FLANNEL_MTU=/d" "$subnet_env"
         printf 'FLANNEL_MTU=%s\n' "$target_pod" >> "$subnet_env"
         echo "flannel-mtu: $subnet_env FLANNEL_MTU -> $target_pod"
+    fi
+fi
+
+# In the one-overlay shape new pods take their interface MTU from the bridge
+# CNI config instead of a flannel subnet file. Keep that copy equal to the
+# measured tunnel bound so a new pod does not start at the old size.
+cni_conf="${POD_CNI_CONFLIST:-/etc/cni/net.d/10-cogneva-bridge.conflist}"
+if [ "$flannel_present" = 0 ] && [ -f "$cni_conf" ]; then
+    if ! grep -q "\"mtu\"[[:space:]]*:[[:space:]]*${target_pod}\([^0-9]\|$\)" "$cni_conf"; then
+        sed -i -E "s/(\"mtu\"[[:space:]]*:[[:space:]]*)[0-9]+/\1${target_pod}/" "$cni_conf"
+        echo "flannel-mtu: $cni_conf mtu -> $target_pod"
     fi
 fi
 
