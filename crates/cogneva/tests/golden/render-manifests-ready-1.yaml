@@ -552,6 +552,244 @@ spec:
     app.kubernetes.io/name: redis
   type: ClusterIP
 ---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app.kubernetes.io/component: message-queue
+    app.kubernetes.io/name: redis-replica
+  name: redis-replica
+  namespace: cogneva
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: message-queue
+      app.kubernetes.io/name: redis-replica
+  serviceName: redis-replica
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: message-queue
+        app.kubernetes.io/name: redis-replica
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                app.kubernetes.io/name: redis
+            topologyKey: kubernetes.io/hostname
+      containers:
+      - command:
+        - sh
+        - -c
+        - exec redis-server --appendonly yes --dir /data --requirepass "$REDIS_PASSWORD" --masterauth "$REDIS_PASSWORD" --replicaof redis.cogneva.svc.cluster.local 6379 --replica-announce-ip "$POD_NAME.redis-replica.cogneva.svc.cluster.local" --replica-announce-port 6379
+        env:
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: redis-password
+              name: cogneva-secrets
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        image: redis:7-alpine
+        imagePullPolicy: IfNotPresent
+        livenessProbe:
+          failureThreshold: 6
+          initialDelaySeconds: 0
+          periodSeconds: 20
+          tcpSocket:
+            port: redis
+          timeoutSeconds: 10
+        name: redis-replica
+        ports:
+        - containerPort: 6379
+          name: redis
+          protocol: TCP
+        readinessProbe:
+          exec:
+            command:
+            - sh
+            - -c
+            - redis-cli -a "$REDIS_PASSWORD" --no-auth-warning ping
+          failureThreshold: 6
+          initialDelaySeconds: 0
+          periodSeconds: 10
+          timeoutSeconds: 10
+        resources:
+          limits:
+            cpu: 500m
+            memory: 2Gi
+          requests:
+            cpu: 100m
+            memory: 128Mi
+        startupProbe:
+          failureThreshold: 60
+          initialDelaySeconds: 0
+          periodSeconds: 5
+          tcpSocket:
+            port: redis
+          timeoutSeconds: 5
+        volumeMounts:
+        - mountPath: /data
+          name: data
+      nodeSelector:
+        cogneva.site: server
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes:
+      - ReadWriteOnce
+      resources:
+        requests:
+          storage: 5Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: message-queue
+    app.kubernetes.io/name: redis-replica
+  name: redis-replica
+  namespace: cogneva
+spec:
+  clusterIP: None
+  ports:
+  - name: redis
+    port: 6379
+    protocol: TCP
+    targetPort: redis
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/component: message-queue
+    app.kubernetes.io/name: redis-replica
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: message-queue
+    app.kubernetes.io/name: redis-sentinel
+  name: redis-sentinel
+  namespace: cogneva
+spec:
+  clusterIP: None
+  ports:
+  - name: sentinel
+    port: 26379
+    targetPort: sentinel
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/component: message-queue
+    app.kubernetes.io/name: redis-sentinel
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/component: message-queue
+    app.kubernetes.io/name: redis-sentinel
+  name: redis-sentinel
+  namespace: cogneva
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: message-queue
+      app.kubernetes.io/name: redis-sentinel
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: message-queue
+        app.kubernetes.io/name: redis-sentinel
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchLabels:
+                  app: redis-sentinel
+              topologyKey: kubernetes.io/hostname
+            weight: 100
+      containers:
+      - args:
+        - |
+          cat > /data/sentinel.conf <<CONF
+          port 26379
+          sentinel resolve-hostnames yes
+          sentinel announce-hostnames yes
+          sentinel monitor cogneva-master redis-0.redis.cogneva.svc.cluster.local 6379 2
+          sentinel auth-pass cogneva-master $REDIS_PASSWORD
+          sentinel down-after-milliseconds cogneva-master 5000
+          sentinel failover-timeout cogneva-master 60000
+          sentinel parallel-syncs cogneva-master 1
+          CONF
+          (
+            while true; do
+              sleep 5
+              ip=$(nslookup redis-0.redis.cogneva.svc.cluster.local 2>/dev/null | awk '/^Address: / && $2 !~ /:/ {print $2}' | tail -n1)
+              [ -n "$ip" ] || continue
+              prev=$(cat /data/redis-0.last-ip 2>/dev/null || true)
+              if [ -z "$prev" ]; then
+                echo "$ip" > /data/redis-0.last-ip
+                continue
+              fi
+              cur=$(redis-cli -p 26379 sentinel get-master-addr-by-name cogneva-master 2>/dev/null | sed -n 1p)
+              primary_identity=0
+              case "$cur" in
+                "$prev"|redis-0.redis.cogneva.svc.cluster.local) primary_identity=1 ;;
+              esac
+              if [ "$ip" != "$prev" ] && [ "$primary_identity" = 1 ]; then
+                redis-cli -p 26379 sentinel remove cogneva-master >/dev/null 2>&1 || true
+                redis-cli -p 26379 sentinel monitor cogneva-master "$ip" 6379 2 >/dev/null 2>&1 || true
+                redis-cli -p 26379 sentinel set cogneva-master auth-pass "$REDIS_PASSWORD" >/dev/null 2>&1 || true
+                redis-cli -p 26379 sentinel set cogneva-master down-after-milliseconds 5000 >/dev/null 2>&1 || true
+                redis-cli -p 26379 sentinel set cogneva-master failover-timeout 60000 >/dev/null 2>&1 || true
+                redis-cli -p 26379 sentinel set cogneva-master parallel-syncs 1 >/dev/null 2>&1 || true
+              fi
+              if [ "$ip" != "$prev" ]; then
+                echo "$ip" > /data/redis-0.last-ip
+              fi
+            done
+          ) &
+          exec redis-server /data/sentinel.conf --sentinel
+        command:
+        - sh
+        - -c
+        env:
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: redis-password
+              name: cogneva-secrets
+        image: redis:7-alpine
+        imagePullPolicy: IfNotPresent
+        name: sentinel
+        ports:
+        - containerPort: 26379
+          name: sentinel
+        resources:
+          limits:
+            cpu: 200m
+            memory: 128Mi
+          requests:
+            cpu: 20m
+            memory: 32Mi
+        volumeMounts:
+        - mountPath: /data
+          name: data
+      nodeSelector:
+        cogneva.site: server
+      volumes:
+      - emptyDir: {}
+        name: data
+---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -5099,9 +5337,9 @@ metadata:
   namespace: cogneva
 spec:
   hard:
-    limits.cpu: '77'
-    limits.memory: 150Gi
-    pods: '47'
+    limits.cpu: '79'
+    limits.memory: 153Gi
+    pods: '52'
     requests.cpu: '25'
-    requests.memory: 43Gi
+    requests.memory: 44Gi
     requests.storage: 2308Gi
