@@ -196,6 +196,12 @@ resume_writers() {
 }
 # quiesce: end
 
+# 独立 SeaweedFS 卷也归停写者：恢复会写回它，不能让它和恢复 Job 同时碰同一块 RWO 卷。
+if kubectl -n "$NS" get pvc seaweedfs-pvc >/dev/null 2>&1 \
+    && kubectl -n "$NS" get deploy seaweedfs >/dev/null 2>&1; then
+    APP_DEPLOYMENTS+=("seaweedfs")
+fi
+
 echo "==> 3/4 停写者、上传包到备份卷并跑恢复 Job（镜像 $IMAGE）"
 quiesce_writers
 
@@ -326,6 +332,29 @@ ancestry_proof_env() { # 读 PKG_REV / IMAGE_REV / ROOT：能证明包含关系�
 # ancestry: end
 ANCESTRY_ENV="$(ancestry_proof_env)" || true
 
+# 独立 SeaweedFS 卷：有这块 PVC 就挂进恢复 Job，由恢复端按清单 seaweeds 段
+# 核对文件数与字节数写回；同时把 seaweedfs 部署一并停住再放行，避免它和恢复
+# 进程同时写/读同一块 RWO 卷。
+SEAWEEDFS_ENV=""
+SEAWEEDFS_MOUNTS=""
+SEAWEEDFS_INIT_MOUNTS=""
+SEAWEEDFS_VOLUMES=""
+SEAWEEDFS_CHOWN=""
+if kubectl -n "$NS" get pvc seaweedfs-pvc >/dev/null 2>&1; then
+    SEL_CLAIM_JSON="$(kubectl -n "$NS" get deploy seaweedfs         -o jsonpath='{.spec.template.spec.volumes[?(@.name=="data")].persistentVolumeClaim.claimName}' 2>/dev/null || true)"
+    [ -n "$SEL_CLAIM_JSON" ] || SEL_CLAIM_JSON=seaweedfs-pvc
+    SEAWEEDFS_ENV='            - name: COGNEVA_RESTORE_SEAWEEDFS_DIR
+              value: "/seaweedfs"'
+    SEAWEEDFS_MOUNTS='            - name: seaweedfs
+              mountPath: /seaweedfs'
+    SEAWEEDFS_INIT_MOUNTS='            - name: seaweedfs
+              mountPath: /seaweedfs'
+    SEAWEEDFS_VOLUMES="        - name: seaweedfs
+          persistentVolumeClaim:
+            claimName: $SEL_CLAIM_JSON"
+    SEAWEEDFS_CHOWN=" /seaweedfs"
+fi
+
 kubectl -n "$NS" apply -f - <<EOF
 apiVersion: batch/v1
 kind: Job
@@ -352,13 +381,14 @@ spec:
       initContainers:
         - name: own-backups
           image: $IMAGE
-          command: ["/bin/sh", "-c", "chown -R 1001:1001 /backups"]
+          command: ["/bin/sh", "-c", "chown -R 1001:1001 /backups$SEAWEEDFS_CHOWN"]
           securityContext:
             runAsNonRoot: false
             runAsUser: 0
           volumeMounts:
             - name: backup
               mountPath: /backups
+$SEAWEEDFS_INIT_MOUNTS
 $EVOLUTION_AFFINITY
       containers:
         - name: restore
@@ -389,11 +419,13 @@ $EVOLUTION_AFFINITY
 $ANCESTRY_ENV
 $GIT_ENV
 $EVOLUTION_ENV
+$SEAWEEDFS_ENV
           volumeMounts:
             - name: data
               mountPath: /var/lib/cogneva-data
 $EVOLUTION_MOUNTS
 $GIT_MOUNTS
+$SEAWEEDFS_MOUNTS
             - name: backup
               mountPath: /backups
               readOnly: true
@@ -403,6 +435,7 @@ $GIT_MOUNTS
             claimName: cogneva-data-pvc
 $EVOLUTION_VOLUMES
 $GIT_VOLUMES
+$SEAWEEDFS_VOLUMES
         - name: backup
           persistentVolumeClaim:
             claimName: cogneva-backup-pvc

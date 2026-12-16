@@ -281,7 +281,7 @@ def workload(doc):
            'templateAnnotations': template_annotations_sig(pm.get('annotations')),
            'volumes': sorted(vol_sig(v) for v in ps.get('volumes', []))}
     conts = {}
-    for c in ps.get('containers', []) + ps.get('initContainers', []):
+    for c in (ps.get('containers') or []) + (ps.get('initContainers') or []):
         conts[c['name']] = {
             'image': c.get('image', ''),
             'args': ' '.join(c.get('args', [])),

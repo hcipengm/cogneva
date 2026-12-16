@@ -223,7 +223,7 @@ if lr_container:
     checked = 0
     for doc in workloads:
         pod = doc.get('spec', {}).get('template', {}).get('spec', {})
-        for c in pod.get('containers', []) + pod.get('initContainers', []):
+        for c in (pod.get('containers') or []) + (pod.get('initContainers') or []):
             res = c.get('resources') or {}
             where = f"{doc['kind']}/{doc['metadata']['name']} [{c.get('name')}]"
             for face in ('requests', 'limits'):
@@ -326,7 +326,7 @@ for face, quota_key, unit in (('requests', 'requests.cpu', 'cpu'),
             replicas = 1
         pod = spec.get('template', {}).get('spec', {})
         per_pod = 0.0
-        for c in pod.get('containers', []) + pod.get('initContainers', []):
+        for c in (pod.get('containers') or []) + (pod.get('initContainers') or []):
             declared = ((c.get('resources') or {}).get(face) or {}).get(unit)
             if declared is not None:
                 per_pod += qty(declared)
@@ -448,7 +448,7 @@ for face, quota_key, unit in (('requests', 'requests.cpu', 'cpu'),
                 return 0.0, ''
             pod = spec.get('template', {}).get('spec', {})
             per = 0.0
-            for c in pod.get('containers', []) + pod.get('initContainers', []):
+            for c in (pod.get('containers') or []) + (pod.get('initContainers') or []):
                 declared = ((c.get('resources') or {}).get('limits') or {}).get(unit)
                 if declared is not None:
                     per += qty(declared)

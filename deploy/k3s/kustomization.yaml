@@ -42,6 +42,10 @@ resources:
   - db-role-bootstrap.yaml
   - redis-deployment.yaml
   - redis-service.yaml
+  - redis-replica-statefulset.yaml
+  - redis-replica-service.yaml
+  - redis-sentinel-deployment.yaml
+  - redis-sentinel-service.yaml
   - qdrant-cluster-statefulset.yaml
   - qdrant-headless.yaml
   - qdrant-service.yaml
@@ -56,6 +60,7 @@ resources:
   - backup-pvc.yaml
   - backup-cronjob.yaml
   - backup-drill-cronjob.yaml
+  - registry-backup-cronjob.yaml
   - network-policy.yaml
   - ingress.yaml
   - middleware-websocket-headers.yaml

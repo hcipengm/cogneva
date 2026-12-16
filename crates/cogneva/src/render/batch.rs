@@ -251,11 +251,11 @@ const COVERAGE_COMMON: &[(&str, &str)] = &[
     ("data-postgres", "serviceExport"),
     ("data-patroni", "serviceExport"),
     ("data-redis", "discardable"),
+    ("data-redis-replica", "discardable"),
     (
         concat!("sandbox-data-", "cogneva", "-sandbox-executor"),
         "discardable",
     ),
-    ("seaweedfs-pvc", "declaredLossy"),
 ];
 
 /// The not-carried table the coverage annotation hashes. The multi-site profile
@@ -297,6 +297,43 @@ fn backup_job(inputs: &Inputs) -> Value {
     };
     let host = |service: &str| format!("{service}.{ns}.{CLUSTER_DOMAIN}");
     let evolution_data_dir = format!("/var/lib/{EVOLUTION}-data");
+    let backup_env = json!([
+        value_env("TZ", CLUSTER_TIMEZONE),
+        value_env(cog_core::env::LOKI_ENABLED_ENV, "true"),
+        value_env(cog_core::env::LOKI_ENDPOINT_ENV, &format!("http://loki.monitoring.{CLUSTER_DOMAIN}:{LOKI_PUSH_PORT}")),
+        value_env(PROGRESS_FILE_ENV, PROGRESS_FILE),
+        secret_env("APP_PASSWORD", "app-password", false),
+        value_env(DATABASE_URL, &format!("postgres://cog_app:$(APP_PASSWORD)@{}:{}/cogneva", host("postgres"), POSTGRES_PORT)),
+        value_env(cog_core::env::QDRANT_HTTP_URL, &format!("http://{}:{}", host("qdrant"), QDRANT_PORT)),
+        secret_env(INSTANCE_FINGERPRINT, "instance-fingerprint", true),
+        {"name": cog_core::env::NAMESPACE, "valueFrom": {"fieldRef": {"fieldPath": "metadata.namespace"}}},
+        value_env(IMAGE_REF, &inputs.image),
+        value_env(cog_core::env::BACKUP_EXTRA_DATA_ROOTS, &format!("evolution={evolution_data_dir}")),
+        value_env(cog_core::env::BACKUP_GIT_REMOTE_DIR, "/git-remote"),
+        value_env(cog_core::env::BACKUP_OFFSITE_DIR, "/offsite"),
+        value_env(cog_core::env::BACKUP_ETCD_SNAPSHOT_DIR, "/etcd-snapshots"),
+        value_env(cog_core::env::BACKUP_SEAWEEDFS_DIR, "/seaweedfs"),
+    ]);
+    let backup_mounts = json!([
+        {"name": "data", "mountPath": DATA_DIR, "readOnly": true},
+        {"name": "evolution-data", "mountPath": evolution_data_dir, "readOnly": true},
+        {"name": "git-remote", "mountPath": "/git-remote", "readOnly": true},
+        {"name": "backup", "mountPath": "/backups"},
+        {"name": "offsite", "mountPath": "/offsite"},
+        {"name": "etcd-snapshots", "mountPath": "/etcd-snapshots", "readOnly": true},
+        {"name": "seaweedfs", "mountPath": "/seaweedfs", "readOnly": true},
+        {"name": "progress", "mountPath": PROGRESS_DIR},
+    ]);
+    let backup_volumes = json!([
+        {"name": "progress", "emptyDir": {}},
+        {"name": "data", "persistentVolumeClaim": {"claimName": data_claim}},
+        {"name": "evolution-data", "persistentVolumeClaim": {"claimName": evolution_data_claim}},
+        git_remote_volume,
+        {"name": "backup", "persistentVolumeClaim": {"claimName": BACKUP_CLAIM}},
+        {"name": "offsite", "hostPath": {"path": OFFSITE_DIR, "type": "DirectoryOrCreate"}},
+        {"name": "etcd-snapshots", "hostPath": {"path": K3S_SNAPSHOT_DIR, "type": "DirectoryOrCreate"}},
+        {"name": "seaweedfs", "persistentVolumeClaim": {"claimName": "seaweedfs-pvc"}},
+    ]);
     let doc = json!({
         "apiVersion": "batch/v1",
         "kind": "CronJob",
@@ -340,42 +377,11 @@ fn backup_job(inputs: &Inputs) -> Value {
                                 "imagePullPolicy": "Always",
                                 "args": ["backup"],
                                 "livenessProbe": progress_probe(),
-                                "env": [
-                                    value_env("TZ", CLUSTER_TIMEZONE),
-                                    value_env(cog_core::env::LOKI_ENABLED_ENV, "true"),
-                                    value_env(cog_core::env::LOKI_ENDPOINT_ENV, &format!("http://loki.monitoring.{CLUSTER_DOMAIN}:{LOKI_PUSH_PORT}")),
-                                    value_env(PROGRESS_FILE_ENV, PROGRESS_FILE),
-                                    secret_env("APP_PASSWORD", "app-password", false),
-                                    value_env(DATABASE_URL, &format!("postgres://cog_app:$(APP_PASSWORD)@{}:{}/cogneva", host("postgres"), POSTGRES_PORT)),
-                                    value_env(cog_core::env::QDRANT_HTTP_URL, &format!("http://{}:{}", host("qdrant"), QDRANT_PORT)),
-                                    secret_env(INSTANCE_FINGERPRINT, "instance-fingerprint", true),
-                                    {"name": cog_core::env::NAMESPACE, "valueFrom": {"fieldRef": {"fieldPath": "metadata.namespace"}}},
-                                    value_env(IMAGE_REF, &inputs.image),
-                                    value_env(cog_core::env::BACKUP_EXTRA_DATA_ROOTS, &format!("evolution={evolution_data_dir}")),
-                                    value_env(cog_core::env::BACKUP_GIT_REMOTE_DIR, "/git-remote"),
-                                    value_env(cog_core::env::BACKUP_OFFSITE_DIR, "/offsite"),
-                                    value_env(cog_core::env::BACKUP_ETCD_SNAPSHOT_DIR, "/etcd-snapshots"),
-                                ],
+                                "env": backup_env,
                                 "resources": null,
-                                "volumeMounts": [
-                                    {"name": "data", "mountPath": DATA_DIR, "readOnly": true},
-                                    {"name": "evolution-data", "mountPath": evolution_data_dir, "readOnly": true},
-                                    {"name": "git-remote", "mountPath": "/git-remote", "readOnly": true},
-                                    {"name": "backup", "mountPath": "/backups"},
-                                    {"name": "offsite", "mountPath": "/offsite"},
-                                    {"name": "etcd-snapshots", "mountPath": "/etcd-snapshots", "readOnly": true},
-                                    {"name": "progress", "mountPath": PROGRESS_DIR},
-                                ],
+                                "volumeMounts": backup_mounts,
                             }],
-                            "volumes": [
-                                {"name": "progress", "emptyDir": {}},
-                                {"name": "data", "persistentVolumeClaim": {"claimName": data_claim}},
-                                {"name": "evolution-data", "persistentVolumeClaim": {"claimName": evolution_data_claim}},
-                                git_remote_volume,
-                                {"name": "backup", "persistentVolumeClaim": {"claimName": BACKUP_CLAIM}},
-                                {"name": "offsite", "hostPath": {"path": OFFSITE_DIR, "type": "DirectoryOrCreate"}},
-                                {"name": "etcd-snapshots", "hostPath": {"path": K3S_SNAPSHOT_DIR, "type": "DirectoryOrCreate"}},
-                            ],
+                            "volumes": backup_volumes,
                         }
                     }
                 }
@@ -572,15 +578,15 @@ mod tests {
     fn the_coverage_hash_is_the_same_bytes_the_chart_hashed() {
         assert_eq!(
             coverage_hash(Profile::Single),
-            "ce58a13b93d6229f65aff3c09e0f7156ae9424c934dd4b8103484989ab2d6a2b"
+            "83e4ab3dd9900544e8636e4b78a776a337ef510013b6d107acceb5c5b9163dde"
         );
         assert_eq!(
             coverage_hash(Profile::Standard),
-            "ce58a13b93d6229f65aff3c09e0f7156ae9424c934dd4b8103484989ab2d6a2b"
+            "83e4ab3dd9900544e8636e4b78a776a337ef510013b6d107acceb5c5b9163dde"
         );
         assert_eq!(
             coverage_hash(Profile::Multi),
-            "f8264ed8336ff860586cec535d45fef2c8b63cdb4f3b59eeb2a78c8a4301a1f6"
+            "84767701fce33769488ef3aeb23f62cf2fade7a4ef0632698fba34d7cc1c970f"
         );
     }
 
