@@ -344,6 +344,170 @@ pub async fn get_document_handler(
     }
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn sync_error_response(error: cog_core::SFError) -> Response {
+    let status = match error {
+        cog_core::SFError::Validation(_) => StatusCode::BAD_REQUEST,
+        cog_core::SFError::Config(_) => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (status, Json(json!({"error": error.to_string()}))).into_response()
+}
+
+/// `POST /api/v1/wiki/doc-sync/project` — project the private repository
+/// snapshot into the cluster wiki and record the resulting facts.
+pub async fn doc_sync_project_handler(
+    State(state): State<Arc<GatewayState>>,
+    claims: Option<axum::Extension<cog_core::Claims>>,
+) -> Response {
+    let Some(service) = state.doc_sync_service.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "design-document sync service is not configured"})),
+        )
+            .into_response();
+    };
+    let agent = claims_ref(&claims).map(|c| c.sub.as_str());
+    match service.project_snapshot(agent, None).await {
+        Ok(facts) => (StatusCode::OK, Json(json!({"facts": facts}))).into_response(),
+        Err(error) => sync_error_response(error),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DocWritebackRequest {
+    pub doc_path: String,
+    pub content: String,
+    pub base_rev: String,
+    pub base_sha256: String,
+    #[serde(default)]
+    pub task_id: Option<String>,
+}
+
+/// `POST /api/v1/wiki/doc-sync/writeback` — accept a wiki edit only through
+/// the writeback proposal chain; the private repository stays the source of
+/// truth and a stale baseline becomes a conflict fact.
+pub async fn doc_sync_writeback_handler(
+    State(state): State<Arc<GatewayState>>,
+    claims: Option<axum::Extension<cog_core::Claims>>,
+    Json(req): Json<DocWritebackRequest>,
+) -> Response {
+    let Some(service) = state.doc_sync_service.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "design-document sync service is not configured"})),
+        )
+            .into_response();
+    };
+    let Some(objects) = state.object_backend.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "object storage is not configured for writeback proposals"})),
+        )
+            .into_response();
+    };
+    let digest = sha256_hex(req.content.as_bytes());
+    let object_ref = match objects
+        .put(&format!("doc-sync/{digest}"), req.content.as_bytes())
+        .await
+    {
+        Ok(uri) => uri,
+        Err(error) => return sync_error_response(error),
+    };
+    let agent = claims_ref(&claims).map(|c| c.sub.as_str());
+    match service
+        .submit_design_writeback(
+            &req.doc_path,
+            &req.content,
+            &req.base_rev,
+            &req.base_sha256,
+            &object_ref,
+            agent,
+            req.task_id.as_deref(),
+        )
+        .await
+    {
+        Ok(facts) => (StatusCode::OK, Json(json!({"facts": facts}))).into_response(),
+        Err(error) => sync_error_response(error),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PrincipleWritebackRequest {
+    pub doc_path: String,
+    pub sealed_envelope_b64: String,
+    pub base_rev: String,
+    pub base_sha256: String,
+    #[serde(default)]
+    pub task_id: Option<String>,
+}
+
+/// `POST /api/v1/wiki/doc-sync/principle-writeback` — principle edits are
+/// accepted only as sealed bundles; an invalid signature leaves a proposal
+/// and conflict fact and never overwrites the private repository.
+pub async fn doc_sync_principle_writeback_handler(
+    State(state): State<Arc<GatewayState>>,
+    claims: Option<axum::Extension<cog_core::Claims>>,
+    Json(req): Json<PrincipleWritebackRequest>,
+) -> Response {
+    let Some(service) = state.doc_sync_service.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "design-document sync service is not configured"})),
+        )
+            .into_response();
+    };
+    let Some(objects) = state.object_backend.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "object storage is not configured for writeback proposals"})),
+        )
+            .into_response();
+    };
+    use base64::Engine as _;
+    let sealed = match base64::engine::general_purpose::STANDARD.decode(&req.sealed_envelope_b64) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": format!("sealed_envelope_b64 is not base64: {error}")})),
+            )
+                .into_response();
+        }
+    };
+    let digest = sha256_hex(&sealed);
+    let object_ref = match objects
+        .put(&format!("doc-sync/sealed/{digest}"), &sealed)
+        .await
+    {
+        Ok(uri) => uri,
+        Err(error) => return sync_error_response(error),
+    };
+    let agent = claims_ref(&claims).map(|c| c.sub.as_str());
+    match service
+        .submit_principle_writeback(
+            &req.doc_path,
+            &sealed,
+            &req.base_rev,
+            &req.base_sha256,
+            &object_ref,
+            agent,
+            req.task_id.as_deref(),
+        )
+        .await
+    {
+        Ok(facts) => (StatusCode::OK, Json(json!({"facts": facts}))).into_response(),
+        Err(error) => sync_error_response(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

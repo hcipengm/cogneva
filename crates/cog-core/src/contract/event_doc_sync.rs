@@ -68,3 +68,68 @@ impl DocSyncFact {
         DOC_SYNC_ACTIONS.contains(&self.action.as_str())
     }
 }
+
+/// Derived state of one task's design-document reference against the
+/// document-sync projection. It is computed when read and never persisted as a
+/// mutable copy beside the reference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesignDocStatusView {
+    /// Closed set: `verified`, `stale`, `unprojected`, `conflict`.
+    pub state: String,
+    /// Wiki path of the current projection, when one exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wiki_path: Option<String>,
+    /// Why the reference cannot satisfy the precondition; absent when verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+impl DesignDocStatusView {
+    pub fn is_verified(&self) -> bool {
+        self.state == "verified"
+    }
+}
+
+/// Read face for design-document reference status, published by the storage
+/// layer so task doors and task cards do not each rebuild the fold.
+#[async_trait::async_trait]
+pub trait DesignDocStatusReader: Send + Sync {
+    async fn design_doc_status(
+        &self,
+        reference: &crate::DesignDocRef,
+    ) -> crate::SFResult<DesignDocStatusView>;
+}
+
+/// Production entry for the bidirectional synchronization protocol. The
+/// private repository transport stays behind the implementation; callers pass
+/// only stable paths, revisions, hashes, and the proposed bytes.
+#[async_trait::async_trait]
+pub trait DocSyncService: Send + Sync {
+    async fn project_snapshot(
+        &self,
+        agent_id: Option<&str>,
+        task_id: Option<&str>,
+    ) -> crate::SFResult<Vec<DocSyncFact>>;
+
+    async fn submit_design_writeback(
+        &self,
+        doc_path: &str,
+        content: &str,
+        base_rev: &str,
+        base_sha256: &str,
+        object_ref: &str,
+        agent_id: Option<&str>,
+        task_id: Option<&str>,
+    ) -> crate::SFResult<Vec<DocSyncFact>>;
+
+    async fn submit_principle_writeback(
+        &self,
+        doc_path: &str,
+        sealed_envelope: &[u8],
+        base_rev: &str,
+        base_sha256: &str,
+        object_ref: &str,
+        agent_id: Option<&str>,
+        task_id: Option<&str>,
+    ) -> crate::SFResult<Vec<DocSyncFact>>;
+}

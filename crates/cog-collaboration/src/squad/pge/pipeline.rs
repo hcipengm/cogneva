@@ -489,7 +489,12 @@ impl PgePipeline {
         generation: &GeneratorOutput,
     ) -> EvaluationResult {
         let mut evaluation = evaluator
-            .completion_evaluation(goal, &plan.items, plan.definition.as_deref())
+            .completion_evaluation_with_design_docs(
+                goal,
+                &plan.items,
+                plan.definition.as_deref(),
+                &task.design_docs,
+            )
             .await;
         evaluation.enforce_change_artifact_integrity(generation.change_artifact_defect(task));
         evaluation

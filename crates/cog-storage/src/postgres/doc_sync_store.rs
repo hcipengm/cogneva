@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool};
 
 use cog_core::contract::event_doc_sync::{
-    DocSyncFact, DOC_SYNC_ACTIONS, DOC_SYNC_CONFLICT_REASONS,
+    DesignDocStatusReader, DesignDocStatusView, DocSyncFact, DOC_SYNC_ACTIONS,
+    DOC_SYNC_CONFLICT_REASONS,
 };
 use cog_core::{DesignDocRef, EventLog, EventPayload, EventStore, FactEvent, SFError, SFResult};
 
@@ -416,12 +417,87 @@ pub fn design_docs_allow_completion(
     Ok(())
 }
 
+/// Parse the completion evidence attached to a task result. The evidence is
+/// carried on the result, not in a separate mutable table, so every completion
+/// path (HTTP and internal executor) is judged against the same facts.
+fn completion_evidence_from_result(
+    result: Option<&serde_json::Value>,
+) -> SFResult<(Vec<DesignDocRef>, Vec<DesignDocRef>)> {
+    let Some(evidence) = result
+        .and_then(|r| r.get("design_doc_evidence"))
+        .filter(|v| v.is_object())
+    else {
+        return Err(SFError::Validation(
+            "task cites design documents and needs verdict and verifier design-document evidence"
+                .into(),
+        ));
+    };
+    let parse_list = |key: &str| -> SFResult<Vec<DesignDocRef>> {
+        let value = evidence
+            .get(key)
+            .ok_or_else(|| SFError::Validation(format!("design_doc_evidence.{key} is required")))?;
+        serde_json::from_value(value.clone()).map_err(|e| {
+            SFError::Validation(format!("design_doc_evidence.{key} is malformed: {e}"))
+        })
+    };
+    Ok((parse_list("verdict")?, parse_list("verifier")?))
+}
+
+/// Completion gate combining the live projection state with the verdict and
+/// verifier evidence carried on the task result.
+pub fn design_docs_allow_completion_with_result(
+    task: &cog_core::Task,
+    state: &DocSyncState,
+    result: Option<&serde_json::Value>,
+) -> SFResult<()> {
+    if task.design_docs.is_empty() {
+        return Ok(());
+    }
+    let (verdict, verifier) = completion_evidence_from_result(result)?;
+    design_docs_allow_completion(task, state, &verdict, &verifier)
+}
+
 /// State of one reference against the current stream.
 pub async fn doc_ref_state(pool: &PgPool, reference: &DesignDocRef) -> SFResult<DocRefState> {
     if reference.malformed_reason().is_some() {
         return Ok(DocRefState::Unprojected);
     }
     Ok(doc_sync_state(pool).await?.ref_state(reference))
+}
+
+/// Derive one reference's read-face status from the stream fold.
+pub fn design_doc_status_view(
+    state: &DocSyncState,
+    reference: &DesignDocRef,
+) -> DesignDocStatusView {
+    let state_word = state.ref_state(reference).as_str().to_string();
+    let wiki_path = state
+        .projection(&reference.doc_path)
+        .map(|p| p.wiki_path.clone());
+    DesignDocStatusView {
+        state: state_word,
+        wiki_path,
+        problem: state.ref_problem(reference),
+    }
+}
+
+/// PostgreSQL-backed [`DesignDocStatusReader`] used by task doors and cards.
+pub struct PgDesignDocStatusReader {
+    pool: PgPool,
+}
+
+impl PgDesignDocStatusReader {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait::async_trait]
+impl DesignDocStatusReader for PgDesignDocStatusReader {
+    async fn design_doc_status(&self, reference: &DesignDocRef) -> SFResult<DesignDocStatusView> {
+        let state = doc_sync_state(&self.pool).await?;
+        Ok(design_doc_status_view(&state, reference))
+    }
 }
 
 #[cfg(test)]
@@ -558,6 +634,98 @@ mod tests {
             &[reference.clone()]
         )
         .is_err());
+    }
+
+    #[test]
+    fn completion_evidence_on_the_result_must_match_the_task_reference() {
+        let reference = DesignDocRef {
+            doc_path: "internal-docs/design.md".into(),
+            source_rev: "abc123".into(),
+            sha256: sha('a'),
+        };
+        let mut task = cog_core::Task::new(
+            "t-evidence",
+            cog_core::TaskType::Custom("ledger_item".into()),
+            serde_json::json!({}),
+        );
+        task.design_docs = vec![reference.clone()];
+        let mut state = DocSyncState::default();
+        state.projections.insert(
+            reference.doc_path.clone(),
+            DocProjection {
+                doc_path: reference.doc_path.clone(),
+                source_rev: reference.source_rev.clone(),
+                sha256: reference.sha256.clone(),
+                wiki_path: "design-docs/internal-docs/design.md".into(),
+                projected_at: Utc::now(),
+                first_event_id: "E1".into(),
+            },
+        );
+        // No evidence on the result is refused even when the projection is verified.
+        assert!(design_docs_allow_completion_with_result(&task, &state, None).is_err());
+        let without_verifier = serde_json::json!({
+            "design_doc_evidence": {"verdict": [reference], "verifier": []}
+        });
+        assert!(
+            design_docs_allow_completion_with_result(&task, &state, Some(&without_verifier))
+                .is_err()
+        );
+        let matching = serde_json::json!({
+            "design_doc_evidence": {
+                "verdict": [reference],
+                "verifier": [reference]
+            }
+        });
+        assert!(design_docs_allow_completion_with_result(&task, &state, Some(&matching)).is_ok());
+        let legacy =
+            cog_core::Task::new("legacy", cog_core::TaskType::DagNode, serde_json::json!({}));
+        assert!(design_docs_allow_completion_with_result(&legacy, &state, None).is_ok());
+    }
+
+    #[test]
+    fn the_read_face_reports_the_projection_path_and_why_a_reference_is_not_verified() {
+        let reference = DesignDocRef {
+            doc_path: "internal-docs/design.md".into(),
+            source_rev: "abc123".into(),
+            sha256: sha('a'),
+        };
+        let mut state = DocSyncState::default();
+        let unprojected = design_doc_status_view(&state, &reference);
+        assert_eq!(unprojected.state, "unprojected");
+        assert!(unprojected
+            .problem
+            .as_deref()
+            .unwrap()
+            .contains("unprojected"));
+        assert!(unprojected.wiki_path.is_none());
+
+        state.projections.insert(
+            reference.doc_path.clone(),
+            DocProjection {
+                doc_path: reference.doc_path.clone(),
+                source_rev: reference.source_rev.clone(),
+                sha256: reference.sha256.clone(),
+                wiki_path: "design-docs/internal-docs/design.md".into(),
+                projected_at: Utc::now(),
+                first_event_id: "E1".into(),
+            },
+        );
+        let verified = design_doc_status_view(&state, &reference);
+        assert_eq!(verified.state, "verified");
+        assert_eq!(
+            verified.wiki_path.as_deref(),
+            Some("design-docs/internal-docs/design.md")
+        );
+        assert!(verified.problem.is_none());
+
+        state
+            .projections
+            .get_mut(&reference.doc_path)
+            .unwrap()
+            .source_rev = "newer".into();
+        let stale = design_doc_status_view(&state, &reference);
+        assert_eq!(stale.state, "stale");
+        assert!(stale.problem.unwrap().contains("stale"));
     }
 
     #[test]

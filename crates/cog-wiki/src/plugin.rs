@@ -6,12 +6,16 @@ use tracing::{info, warn};
 /// Wiki plugin that self-assembles and publishes the wiki backend.
 pub struct WikiPlugin {
     initialized: bool,
+    doc_sync_service: Option<Arc<dyn cog_core::contract::event_doc_sync::DocSyncService>>,
 }
 
 impl WikiPlugin {
     /// Create a plugin that will build the wiki backend during `init`.
     pub fn new() -> Self {
-        Self { initialized: false }
+        Self {
+            initialized: false,
+            doc_sync_service: None,
+        }
     }
 }
 
@@ -48,6 +52,34 @@ impl cog_core::SystemPlugin for WikiPlugin {
             );
             ctx.publish_service::<dyn cog_core::WikiDistiller>(std::sync::Arc::new(distiller));
             info!("WikiPlugin wiki distiller published");
+
+            // The private repository is mounted/checked out by operations; its
+            // path is deployment input, never embedded in the public tree.
+            if let Ok(repo_dir) = std::env::var("COGNEVA_DOC_REPO_DIR") {
+                if !repo_dir.trim().is_empty() {
+                    if let Some(events) = ctx.consume_service::<dyn cog_core::EventStore>() {
+                        let repo =
+                            std::sync::Arc::new(crate::LocalGitDocumentRepository::new(repo_dir));
+                        let mut service =
+                            crate::WikiDocSyncService::new(repo, backend.clone(), events);
+                        if let Ok(key) = std::env::var("COGNEVA_PRINCIPLE_VERIFY_KEY_B64") {
+                            if !key.trim().is_empty() {
+                                service = service.with_principle_key(key);
+                            }
+                        }
+                        let service: Arc<dyn cog_core::contract::event_doc_sync::DocSyncService> =
+                            Arc::new(service);
+                        ctx.publish_service(service.clone());
+                        self.doc_sync_service = Some(service);
+                        info!("WikiPlugin design-document sync service published");
+                    } else {
+                        warn!(
+                            "COGNEVA_DOC_REPO_DIR is set but no EventStore is published; \
+                             design-document sync is not wired"
+                        );
+                    }
+                }
+            }
         } else {
             info!("WikiPlugin no wiki backend configured");
         }
@@ -95,6 +127,21 @@ impl cog_core::SystemPlugin for WikiPlugin {
     }
 
     async fn start(&self, _ctx: &cog_core::PluginContext) -> cog_core::SFResult<()> {
+        // Project the configured private repository once the process is up.
+        // Later changes are projected by the writeback chain or an explicit
+        // `/api/v1/wiki/doc-sync/project` call; no unmeasured timer is invented.
+        if let Some(service) = self.doc_sync_service.as_ref() {
+            match service
+                .project_snapshot(Some("doc-sync-worker"), None)
+                .await
+            {
+                Ok(facts) => info!(count = facts.len(), "design documents projected into wiki"),
+                Err(error) => warn!(
+                    error = %error,
+                    "design-document startup projection failed; the previous projection stays readable"
+                ),
+            }
+        }
         Ok(())
     }
 

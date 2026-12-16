@@ -180,9 +180,24 @@ pub struct CreateTaskResponse {
     pub goal_id: Option<String>,
 }
 
+#[derive(Debug, Deserialize, Default)]
+pub struct CompletionEvidence {
+    /// Document references the semantic completion review says it read.
+    #[serde(default)]
+    pub verdict: Vec<cog_core::DesignDocRef>,
+    /// Document references the independent verifier says it read and re-ran.
+    #[serde(default)]
+    pub verifier: Vec<cog_core::DesignDocRef>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CompleteTaskRequest {
     pub result: serde_json::Value,
+    /// Required when the task cites design documents: both the verdict and the
+    /// independent verifier must name the exact `doc_path`, `source_rev`, and
+    /// `sha256` of every task reference.
+    #[serde(default)]
+    pub evidence: Option<CompletionEvidence>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -828,6 +843,17 @@ pub async fn create_task_handler(
     // 没有令牌的提交（平台自己的零凭证面）不编一个名字。
     let submitted_by = claims.as_ref().map(|axum::Extension(c)| c.sub.clone());
     let tasks = submitted_tasks(&req, &goal_id, submitted_by.as_deref())?;
+    let mut doc_problems = Vec::new();
+    for task in &tasks {
+        doc_problems.extend(design_doc_problems(&state, task).await);
+    }
+    if !doc_problems.is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "design-document references are not verified: {}",
+            doc_problems.join("; ")
+        ))
+        .with_code("design_doc_unverified"));
+    }
 
     // 异步受理：goal 分解需要多轮 LLM 调用（实测 50-90s），远超网关超时层。
     // 同步等待会在超时后丢弃 future，分解结果永远注入不了 DAG（2026-08-06
@@ -967,6 +993,125 @@ fn task_reply(task: Task) -> serde_json::Value {
     reply
 }
 
+/// Why one task's design-document references do not satisfy the precondition.
+async fn design_doc_problems(state: &GatewayState, task: &Task) -> Vec<String> {
+    let mut problems = Vec::new();
+    for reference in &task.design_docs {
+        let Some(reader) = state.design_doc_status.as_ref() else {
+            problems.push(format!(
+                "task {}: design_docs.unjudged: {}@{} has no status reader wired",
+                task.id, reference.doc_path, reference.source_rev
+            ));
+            continue;
+        };
+        match reader.design_doc_status(reference).await {
+            Ok(view) if view.is_verified() => {}
+            Ok(view) => problems.push(format!(
+                "task {}: {}",
+                task.id,
+                view.problem
+                    .unwrap_or_else(|| format!("design_docs.{}", view.state))
+            )),
+            Err(error) => problems.push(format!(
+                "task {}: design_docs.unjudged: {}@{} could not be verified: {error}",
+                task.id, reference.doc_path, reference.source_rev
+            )),
+        }
+    }
+    problems
+}
+
+async fn ensure_design_docs_verified(state: &GatewayState, task: &Task) -> Result<(), ApiError> {
+    let problems = design_doc_problems(state, task).await;
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(ApiError::bad_request(format!(
+        "task {} cannot be completed while design-document references are not verified: {}",
+        task.id,
+        problems.join("; ")
+    ))
+    .with_code("design_doc_unverified"))
+}
+
+/// The completion gate: every task reference must still be verified and both
+/// the semantic verdict and the independent verifier must cite the exact same
+/// `(doc_path, source_rev, sha256)`. An old verdict or verifier run cannot make
+/// a stale reference green.
+fn ensure_design_docs_evidence(
+    task: &Task,
+    evidence: Option<&CompletionEvidence>,
+) -> Result<(), ApiError> {
+    if task.design_docs.is_empty() {
+        return Ok(());
+    }
+    let Some(evidence) = evidence else {
+        return Err(ApiError::bad_request(format!(
+            "task {} cites design documents and needs verdict and verifier design-document evidence",
+            task.id
+        ))
+        .with_code("design_doc_evidence_missing"));
+    };
+    for reference in &task.design_docs {
+        for (label, cited) in [
+            ("semantic verdict", &evidence.verdict),
+            ("independent verifier", &evidence.verifier),
+        ] {
+            if !cited.iter().any(|doc| {
+                doc.doc_path == reference.doc_path
+                    && doc.source_rev == reference.source_rev
+                    && doc.sha256 == reference.sha256
+            }) {
+                return Err(ApiError::bad_request(format!(
+                    "task {} cannot be completed: the {label} did not cite {}@{} {}",
+                    task.id, reference.doc_path, reference.source_rev, reference.sha256
+                ))
+                .with_code("design_doc_evidence_missing"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The per-reference derived status attached to a task card. It is computed
+/// on read and never written back as a second copy of the reference.
+async fn design_doc_statuses(state: &GatewayState, task: &Task) -> Vec<serde_json::Value> {
+    let mut rows = Vec::with_capacity(task.design_docs.len());
+    for reference in &task.design_docs {
+        let view = match state.design_doc_status.as_ref() {
+            Some(reader) => reader.design_doc_status(reference).await.ok(),
+            None => None,
+        };
+        rows.push(match view {
+            Some(view) => serde_json::json!({
+                "doc_path": reference.doc_path,
+                "source_rev": reference.source_rev,
+                "sha256": reference.sha256,
+                "state": view.state,
+                "wiki_path": view.wiki_path,
+                "problem": view.problem,
+            }),
+            None => serde_json::json!({
+                "doc_path": reference.doc_path,
+                "source_rev": reference.source_rev,
+                "sha256": reference.sha256,
+                "state": "unjudged",
+                "problem": "design_docs.unjudged: document status could not be read",
+            }),
+        });
+    }
+    rows
+}
+
+async fn task_reply_with_docs(state: &GatewayState, task: Task) -> serde_json::Value {
+    let statuses = design_doc_statuses(state, &task).await;
+    let mut reply = task_reply(task);
+    if !statuses.is_empty() {
+        reply["design_docs_status"] = serde_json::Value::Array(statuses);
+    }
+    reply
+}
+
 pub async fn get_task_handler(
     State(state): State<Arc<GatewayState>>,
     claims: Option<axum::Extension<cog_core::Claims>>,
@@ -984,7 +1129,7 @@ pub async fn get_task_handler(
         Some(task) if !visible_to_claims(claims, &task) => {
             Err(ApiError::not_found(format!("task '{id}' not found")))
         }
-        Some(task) => Ok(Json(task_reply(task))),
+        Some(task) => Ok(Json(task_reply_with_docs(&state, task).await)),
         None => Err(ApiError::not_found(format!("task '{}' not found", id))),
     }
 }
@@ -1013,7 +1158,11 @@ pub async fn list_tasks_handler(
     if let Some(limit) = page {
         rows = newest_page(rows, limit);
     }
-    Ok(Json(rows.into_iter().map(task_reply).collect()))
+    let mut replies = Vec::with_capacity(rows.len());
+    for task in rows {
+        replies.push(task_reply_with_docs(&state, task).await);
+    }
+    Ok(Json(replies))
 }
 
 /// 一页最多几行。
@@ -1070,7 +1219,11 @@ pub async fn get_ready_tasks_handler(
         .into_iter()
         .filter(|t| visible_to_claims(claims, t))
         .collect();
-    Ok(Json(rows.into_iter().map(task_reply).collect()))
+    let mut replies = Vec::with_capacity(rows.len());
+    for task in rows {
+        replies.push(task_reply_with_docs(&state, task).await);
+    }
+    Ok(Json(replies))
 }
 
 pub async fn schedule_task_handler(
@@ -1104,9 +1257,32 @@ pub async fn complete_task_handler(
     Path(id): Path<String>,
     Json(req): Json<CompleteTaskRequest>,
 ) -> Result<Json<Vec<String>>, ApiError> {
+    let task = task_from_reading(state.orchestrator.get_task_checked(&id).await)?;
+    if let Some(task) = task.as_ref() {
+        ensure_design_docs_verified(&state, task).await?;
+        ensure_design_docs_evidence(task, req.evidence.as_ref())?;
+    }
+    let mut result = req.result;
+    if let Some(evidence) = req.evidence {
+        let evidence_json = serde_json::json!({
+            "verdict": evidence.verdict,
+            "verifier": evidence.verifier,
+        });
+        match result.as_object_mut() {
+            Some(map) => {
+                map.insert("design_doc_evidence".into(), evidence_json);
+            }
+            None => {
+                result = serde_json::json!({
+                    "result": result,
+                    "design_doc_evidence": evidence_json,
+                });
+            }
+        }
+    }
     let scheduled = state
         .orchestrator
-        .complete_task(&id, req.result)
+        .complete_task(&id, result)
         .await
         .map_err(|e| ApiError::internal(format!("complete failed: {}", e)))?;
     broadcast_task_status(&state, &id, cog_core::TaskStatus::Completed, None);
@@ -1378,7 +1554,11 @@ pub async fn get_task_dependents_handler(
         .into_iter()
         .filter(|t| visible_to_claims(claims, t))
         .collect();
-    Ok(Json(rows.into_iter().map(task_reply).collect()))
+    let mut replies = Vec::with_capacity(rows.len());
+    for task in rows {
+        replies.push(task_reply_with_docs(&state, task).await);
+    }
+    Ok(Json(replies))
 }
 
 pub async fn get_task_dependencies_handler(
@@ -1395,7 +1575,11 @@ pub async fn get_task_dependencies_handler(
         .into_iter()
         .filter(|t| visible_to_claims(claims, t))
         .collect();
-    Ok(Json(rows.into_iter().map(task_reply).collect()))
+    let mut replies = Vec::with_capacity(rows.len());
+    for task in rows {
+        replies.push(task_reply_with_docs(&state, task).await);
+    }
+    Ok(Json(replies))
 }
 
 pub async fn get_task_graph_handler(
@@ -1425,7 +1609,10 @@ pub async fn get_task_graph_handler(
             .filter(|(from, to)| ids.contains(from.as_str()) && ids.contains(to.as_str()))
             .collect()
     };
-    let nodes: Vec<serde_json::Value> = kept.into_iter().map(task_reply).collect();
+    let mut nodes: Vec<serde_json::Value> = Vec::with_capacity(kept.len());
+    for task in kept {
+        nodes.push(task_reply_with_docs(&state, task).await);
+    }
     Ok(Json(serde_json::json!({
         "nodes": nodes,
         "edges": edges,
@@ -1934,6 +2121,10 @@ pub async fn move_task_handler(
     }
 
     let actor = claims.map(|c| c.sub.as_str()).unwrap_or("system");
+    if matches!(step, MoveStep::Complete) {
+        ensure_design_docs_verified(&state, task).await?;
+        ensure_design_docs_evidence(task, None)?;
+    }
     match step {
         MoveStep::Schedule => state.orchestrator.schedule_task(&id).await?,
         MoveStep::Start => state.orchestrator.start_task(&id).await?,
@@ -2027,6 +2218,25 @@ pub async fn batch_complete_handler(
 ) -> Result<Json<Vec<String>>, ApiError> {
     let mut scheduled = Vec::new();
     for item in req.completions {
+        // 完成门与单条端点同一条判据：引用 stale/未投影/有冲突的任务不能借批量口绕过。
+        if let Ok(Some(task)) = state.orchestrator.get_task_checked(&item.task_id).await {
+            if let Err(refusal) = ensure_design_docs_verified(&state, &task).await {
+                tracing::warn!(
+                    "batch complete refused for {}: {}",
+                    item.task_id,
+                    refusal.message
+                );
+                continue;
+            }
+            if let Err(refusal) = ensure_design_docs_evidence(&task, None) {
+                tracing::warn!(
+                    "batch complete refused for {}: {}",
+                    item.task_id,
+                    refusal.message
+                );
+                continue;
+            }
+        }
         match state
             .orchestrator
             .complete_task(&item.task_id, item.result)
@@ -2054,6 +2264,80 @@ mod tests {
         t.status = status;
         t.updated_at = chrono::Utc::now() - chrono::Duration::seconds(age_secs);
         t
+    }
+
+    #[test]
+    fn completing_a_task_with_design_docs_needs_matching_verdict_and_verifier_evidence() {
+        let reference = cog_core::DesignDocRef {
+            doc_path: "internal-docs/design.md".into(),
+            source_rev: "abc123".into(),
+            sha256: "a".repeat(64),
+        };
+        let mut task = Task::new(
+            "t-docs".to_string(),
+            TaskType::Custom("ledger_item".into()),
+            serde_json::json!({}),
+        );
+        task.design_docs = vec![reference.clone()];
+        let refusal = ensure_design_docs_evidence(&task, None).expect_err("no evidence");
+        assert_eq!(refusal.code, "design_doc_evidence_missing");
+        let missing_verifier = CompletionEvidence {
+            verdict: vec![reference.clone()],
+            verifier: Vec::new(),
+        };
+        let refusal = ensure_design_docs_evidence(&task, Some(&missing_verifier))
+            .expect_err("verifier evidence is missing");
+        assert_eq!(refusal.code, "design_doc_evidence_missing");
+        let other_rev = cog_core::DesignDocRef {
+            source_rev: "def456".into(),
+            ..reference.clone()
+        };
+        let stale_evidence = CompletionEvidence {
+            verdict: vec![other_rev.clone()],
+            verifier: vec![other_rev],
+        };
+        let refusal = ensure_design_docs_evidence(&task, Some(&stale_evidence))
+            .expect_err("evidence for another revision is not evidence for this task");
+        assert_eq!(refusal.code, "design_doc_evidence_missing");
+        let matching = CompletionEvidence {
+            verdict: vec![reference.clone()],
+            verifier: vec![reference],
+        };
+        assert!(ensure_design_docs_evidence(&task, Some(&matching)).is_ok());
+        let legacy = Task::new(
+            "legacy".to_string(),
+            TaskType::DagNode,
+            serde_json::json!({}),
+        );
+        assert!(ensure_design_docs_evidence(&legacy, None).is_ok());
+    }
+
+    #[test]
+    fn a_system_changing_task_must_cite_design_docs_at_submission() {
+        let mut task = Task::new(
+            "t-change".to_string(),
+            TaskType::Custom(cog_core::contract::ledger_item::LEDGER_ITEM_KIND.into()),
+            serde_json::json!({}),
+        );
+        task.is_executable = true;
+        let mut req = CreateTaskRequest {
+            tasks: Some(vec![task.clone()]),
+            workspace_id: "default".into(),
+            intent_kind: IntentKind::Task,
+        };
+        let refusal = submitted_tasks(&req, "goal-1", Some("u1"))
+            .expect_err("missing design_docs must be refused");
+        assert_eq!(refusal.code, "design_doc_missing");
+        task.design_docs = vec![cog_core::DesignDocRef {
+            doc_path: "internal-docs/design.md".into(),
+            source_rev: "abc123".into(),
+            sha256: "a".repeat(64),
+        }];
+        req.tasks = Some(vec![task]);
+        let accepted = submitted_tasks(&req, "goal-1", Some("u1"))
+            .expect("a cited design document passes the submission door");
+        assert_eq!(accepted.len(), 2);
+        assert_eq!(accepted[0].design_docs.len(), 1);
     }
 
     /// 读面印的状态词就是行里携带的那一个。印 `Debug` 的拼法时，客户端按

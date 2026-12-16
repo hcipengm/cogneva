@@ -263,6 +263,14 @@ pub struct GatewayState {
     pub hook_engine: Option<Arc<dyn cog_core::HookEngine>>,
     pub connection_manager: Option<Arc<websocket_protocol::ConnectionManager>>,
     pub wiki_adapter: Option<Arc<dyn cog_core::WikiBackend>>,
+    /// Read face for design-document reference status (verified/stale/unprojected/
+    /// conflict), published by the storage plugin. Task doors and task cards use
+    /// it instead of treating a non-empty reference list as verified.
+    pub design_doc_status:
+        Option<Arc<dyn cog_core::contract::event_doc_sync::DesignDocStatusReader>>,
+    /// Production document-sync coordinator: projects the private repository
+    /// into the wiki and accepts controlled wiki writebacks.
+    pub doc_sync_service: Option<Arc<dyn cog_core::contract::event_doc_sync::DocSyncService>>,
     /// Turns a source posted into the wiki into a page an employee wrote.
     /// `None` when no distiller was published; a document posted then is still
     /// stored, it just does not get a page that says what it is about.
@@ -1496,6 +1504,18 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         .route("/api/v1/wiki/info", get(wiki::info_handler))
         .route("/api/v1/wiki/document", get(wiki::get_document_handler))
         .route("/api/v1/wiki/search", post(wiki::search_handler))
+        .route(
+            "/api/v1/wiki/doc-sync/project",
+            post(wiki::doc_sync_project_handler),
+        )
+        .route(
+            "/api/v1/wiki/doc-sync/writeback",
+            post(wiki::doc_sync_writeback_handler),
+        )
+        .route(
+            "/api/v1/wiki/doc-sync/principle-writeback",
+            post(wiki::doc_sync_principle_writeback_handler),
+        )
         .route("/api/v1/knowledge/search", post(knowledge::search_handler))
         .route("/api/v1/sessions", get(sessions::list_sessions_handler))
         .route("/api/v1/sessions", post(sessions::create_session_handler))

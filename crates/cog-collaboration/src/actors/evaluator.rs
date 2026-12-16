@@ -157,6 +157,7 @@ impl EvaluatorActor {
                         id: i.id.clone(),
                         ok: false,
                         reason: format!("the criterion review did not reach a model: {e}"),
+                        design_docs_read: Vec::new(),
                     })
                     .collect();
             }
@@ -178,9 +179,39 @@ impl EvaluatorActor {
                     id: i.id.clone(),
                     ok: false,
                     reason: "the review answered nothing for this item".into(),
+                    design_docs_read: Vec::new(),
                 },
             })
             .collect()
+    }
+
+    /// 判词里的设计文档证据必须与任务引用逐条一致；不一致或漏读一律按未通过读。
+    fn enforce_design_docs_evidence(
+        mut verdict: crate::squad::pge::types::CriterionVerdict,
+        design_docs: &[cog_core::DesignDocRef],
+    ) -> crate::squad::pge::types::CriterionVerdict {
+        if design_docs.is_empty() {
+            return verdict;
+        }
+        let missing: Vec<String> = design_docs
+            .iter()
+            .filter(|wanted| {
+                !verdict.design_docs_read.iter().any(|cited| {
+                    cited.doc_path == wanted.doc_path
+                        && cited.source_rev == wanted.source_rev
+                        && cited.sha256 == wanted.sha256
+                })
+            })
+            .map(|wanted| format!("{}@{}", wanted.doc_path, wanted.source_rev))
+            .collect();
+        if !missing.is_empty() {
+            verdict.ok = false;
+            verdict.reason = format!(
+                "FAIL(doc_ref_unverified): the completion review did not cite {}",
+                missing.join(", ")
+            );
+        }
+        verdict
     }
 
     /// 编辑完成没有：对着每条的**终态那段话**再读一次这一轮的树。
@@ -202,6 +233,19 @@ impl EvaluatorActor {
         items: &[cog_core::contract::ledger_item::LedgerItem],
         definition: Option<&str>,
     ) -> Option<CompletionAnswer> {
+        self.completion_review_with_design_docs(goal, items, definition, &[])
+            .await
+    }
+
+    /// 完成判的完整输入：终态/现在/差距原文加任务引用的设计文档 rev+sha。
+    /// 判词逐条记下读到的文档引用；缺一条或引用不一致视为未判过那份设计。
+    pub async fn completion_review_with_design_docs(
+        &self,
+        goal: &str,
+        items: &[cog_core::contract::ledger_item::LedgerItem],
+        definition: Option<&str>,
+        design_docs: &[cog_core::DesignDocRef],
+    ) -> Option<CompletionAnswer> {
         use crate::squad::pge::types::CriterionVerdict;
         if items.is_empty() {
             return None;
@@ -210,6 +254,7 @@ impl EvaluatorActor {
             "goal": goal,
             // 这一类是什么、怎样算做完：判据审按定义判断，而不是照步骤填。
             "definition": definition,
+            "design_docs": design_docs,
             "items": items
                 .iter()
                 .map(|i| {
@@ -229,7 +274,7 @@ impl EvaluatorActor {
                 example passed. Answer ok=true only when the code you read implements the \
                 terminal. A terminal you could not locate or understand is not ok. Answer one JSON \
                 object: {\"verdicts\": [{\"id\": \"...\", \"ok\": true|false, \"reason\": \"...\"}]}. \
-                The reason names what you read and what it showed, or that you could not find it.",
+                When design_docs is non-empty, read the design documents the task cites and record every reference you actually read as {\"doc_path\", \"source_rev\", \"sha256\"} in each verdict's design_docs_read. The reason names what you read and what it showed, or that you could not find it.",
         });
         let task = Task::new(
             "completion-review",
@@ -266,11 +311,12 @@ impl EvaluatorActor {
             items
                 .iter()
                 .map(|i| match given.iter().find(|v| v.id == i.id) {
-                    Some(v) => v.clone(),
+                    Some(v) => Self::enforce_design_docs_evidence(v.clone(), design_docs),
                     None => CriterionVerdict {
                         id: i.id.clone(),
                         ok: false,
                         reason: "the completion review answered nothing for this item".into(),
+                        design_docs_read: Vec::new(),
                     },
                 })
                 .collect(),
@@ -303,6 +349,19 @@ impl EvaluatorActor {
         items: &[cog_core::contract::ledger_item::LedgerItem],
         definition: Option<&str>,
     ) -> crate::squad::pge::types::EvaluationResult {
+        self.completion_evaluation_with_design_docs(goal, items, definition, &[])
+            .await
+    }
+
+    /// 完成判的 [`EvaluationResult`] 形态，带上任务引用的设计文档；判词
+    /// 的 `design_docs_read` 随 `details` 返回，证据自身可见。
+    pub async fn completion_evaluation_with_design_docs(
+        &self,
+        goal: &str,
+        items: &[cog_core::contract::ledger_item::LedgerItem],
+        definition: Option<&str>,
+        design_docs: &[cog_core::DesignDocRef],
+    ) -> crate::squad::pge::types::EvaluationResult {
         use crate::squad::pge::types::{EvaluationResult, Verdict};
         if items.is_empty() {
             return EvaluationResult {
@@ -316,7 +375,10 @@ impl EvaluatorActor {
         }
         // 定义随请求交给判者：planner 交出来的是「这一类怎么算做完」，判的人按它判，
         // 不是照一串步骤填。没有定义时判者只对着每条的三格判。
-        let verdicts = match self.completion_review(goal, items, definition).await {
+        let verdicts = match self
+            .completion_review_with_design_docs(goal, items, definition, design_docs)
+            .await
+        {
             Some(CompletionAnswer::Judged(verdicts)) => verdicts,
             Some(CompletionAnswer::Unanswered(cause)) => {
                 // 判者没答出来：这一跑以它自己的终止性原因收口，不折成对作品的
@@ -842,13 +904,16 @@ mod tests {
                 &self,
                 input: serde_json::Value,
             ) -> cog_core::SFResult<serde_json::Value> {
-                self.0.lock().unwrap().push(
-                    input
-                        .get("instructions")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                );
+                let mut recorded = input
+                    .get("instructions")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if let Some(docs) = input.get("design_docs") {
+                    recorded.push_str("\nDESIGN_DOCS=");
+                    recorded.push_str(&docs.to_string());
+                }
+                self.0.lock().unwrap().push(recorded);
                 Ok(serde_json::json!({"verdicts": []}))
             }
             async fn start(&self) {}
@@ -984,6 +1049,54 @@ mod tests {
             instructions.contains("gap is exactly what the terminal still lacks"),
             "请求里没让判者判「差距是不是只差那一件」：{instructions}"
         );
+        // 任务引用的设计文档 rev+sha 随完成判请求进入判者；判词要求逐条记下读过的引用。
+        let reference = cog_core::DesignDocRef {
+            doc_path: "internal-docs/design.md".into(),
+            source_rev: "abc123".into(),
+            sha256: "a".repeat(64),
+        };
+        let _ = evaluator
+            .completion_evaluation_with_design_docs(
+                "把上下文做对",
+                &items,
+                Some(definition),
+                std::slice::from_ref(&reference),
+            )
+            .await;
+        let with_docs = seen.lock().unwrap().join("\n");
+        assert!(with_docs.contains("internal-docs/design.md"));
+        assert!(with_docs.contains("abc123"));
+        assert!(with_docs.contains(&reference.sha256));
+        assert!(with_docs.contains("design_docs_read"));
+    }
+
+    #[test]
+    fn a_verdict_without_the_tasks_design_doc_evidence_cannot_pass() {
+        let reference = cog_core::DesignDocRef {
+            doc_path: "internal-docs/design.md".into(),
+            source_rev: "abc123".into(),
+            sha256: "b".repeat(64),
+        };
+        let verdict = crate::squad::pge::types::CriterionVerdict {
+            id: "N1".into(),
+            ok: true,
+            reason: "looks done".into(),
+            design_docs_read: Vec::new(),
+        };
+        let refused = EvaluatorActor::enforce_design_docs_evidence(
+            verdict.clone(),
+            std::slice::from_ref(&reference),
+        );
+        assert!(!refused.ok);
+        assert!(refused.reason.contains("FAIL(doc_ref_unverified)"));
+
+        let cited = crate::squad::pge::types::CriterionVerdict {
+            design_docs_read: vec![reference.clone()],
+            ..verdict
+        };
+        let passed =
+            EvaluatorActor::enforce_design_docs_evidence(cited, std::slice::from_ref(&reference));
+        assert!(passed.ok);
     }
 
     fn generation_with_diff(diff: &str) -> serde_json::Value {
