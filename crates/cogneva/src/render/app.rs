@@ -85,4 +85,44 @@ mod tests {
             "10Gi"
         );
     }
+
+    #[test]
+    fn the_edge_mounts_the_worker_git_mirror_and_keeps_no_persistent_claim() {
+        let multi = render(&inputs(Profile::Multi)).unwrap();
+        let edge = multi
+            .iter()
+            .find(|d| d["metadata"]["name"] == "cogneva-edge")
+            .unwrap();
+        let pod = &edge["spec"]["template"]["spec"];
+        let volumes = pod["volumes"].as_array().unwrap();
+        assert!(
+            volumes
+                .iter()
+                .all(|v| v.get("persistentVolumeClaim").is_none()),
+            "the edge holds no state and must not claim a persistent volume"
+        );
+        let git = volumes
+            .iter()
+            .find(|v| v["name"] == "git-remote")
+            .expect("the edge mounts the worker git mirror");
+        assert_eq!(
+            git["hostPath"]["path"], "/var/lib/cogneva-data/git-remote",
+            "the seed path named by COGNEVA_GITOPS_REPO_URL must be mounted"
+        );
+        assert_eq!(git["hostPath"]["type"], "DirectoryOrCreate");
+        let c = &pod["containers"][0];
+        let mount = c["volumeMounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["mountPath"] == "/host-git")
+            .expect("the local seed route reads /host-git");
+        assert_eq!(mount["name"], "git-remote");
+        assert_eq!(mount["readOnly"], true);
+        let env = c["env"].as_array().unwrap();
+        assert!(env
+            .iter()
+            .any(|e| e["name"] == "COGNEVA_GITOPS_REPO_URL" && e["value"] == "/host-git"));
+        assert_eq!(c["imagePullPolicy"], "IfNotPresent");
+    }
 }
