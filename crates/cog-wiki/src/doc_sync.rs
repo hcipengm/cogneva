@@ -114,6 +114,18 @@ impl<'a> DocSyncEngine<'a> {
         safe_doc_path(&doc.doc_path)?;
         let expected = doc.sha256();
         let wiki_path = wiki_path_for(&doc.doc_path);
+        // Preserve the previously projected revision before replacing the
+        // current page: an advanced document must not silently erase the bytes
+        // old task verdicts and audits were judged against.
+        if let Ok(existing) = self.wiki.read_document(&wiki_path).await {
+            if existing.content != doc.content {
+                let old_sha = sha256_hex(existing.content.as_bytes());
+                let history_path = format!("design-docs/.history/{}.{}.md", doc.doc_path, old_sha);
+                self.wiki
+                    .ingest_document(&history_path, existing.content.as_str())
+                    .await?;
+            }
+        }
         self.wiki
             .ingest_document(&wiki_path, doc.content.as_str())
             .await?;
@@ -622,6 +634,28 @@ mod tests {
                 .map(String::as_str),
             Some("# Design\nbody\n")
         );
+    }
+
+    #[tokio::test]
+    async fn advancing_a_document_preserves_the_prior_wiki_revision() {
+        let repo = FakeRepo::default();
+        repo.seed("internal-docs/design.md", "old body");
+        let wiki = FakeWiki::default();
+        let engine = DocSyncEngine::new(&repo, &wiki);
+        engine.project_snapshot(Some("worker"), None).await.unwrap();
+        repo.seed("internal-docs/design.md", "new body");
+        engine.project_snapshot(Some("worker"), None).await.unwrap();
+        let docs = wiki.docs.lock().unwrap();
+        assert_eq!(
+            docs.get("design-docs/internal-docs/design.md")
+                .map(String::as_str),
+            Some("new body")
+        );
+        let old_path = format!(
+            "design-docs/.history/internal-docs/design.md.{}.md",
+            sha256_hex(b"old body")
+        );
+        assert_eq!(docs.get(&old_path).map(String::as_str), Some("old body"));
     }
 
     #[tokio::test]

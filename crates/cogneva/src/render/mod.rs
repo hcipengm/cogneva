@@ -717,7 +717,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(app::render(inputs)?);
     out.push(evolution::render(inputs)?);
     out.extend(batch::render(inputs));
-    out.extend(registry_backup::render(inputs));
+    out.extend(registry_backup::render(inputs)?);
     out.extend(services::render(inputs));
     out.extend(network_policies::render(inputs));
     out.extend(pvcs::render(inputs));

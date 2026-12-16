@@ -47,7 +47,8 @@ const BACKUP_MEMORY_REQUEST: &str = "64Mi";
 const BACKUP_CPU_LIMIT: &str = "500m";
 const BACKUP_MEMORY_LIMIT: &str = "512Mi";
 
-pub fn render(inputs: &Inputs) -> Vec<Value> {
+pub fn render(inputs: &Inputs) -> Result<Vec<Value>, super::RenderError> {
+    let checksum = super::configmaps::config_checksum(inputs)?;
     let labels = object_labels(REGISTRY_BACKUP, "registry-backup");
     let writer_labels = object_labels(WORKLOAD_NAME, COMPONENT_REGISTRY);
     let cronjob = json!({
@@ -69,7 +70,10 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
                 "spec": {
                     "backoffLimit": BACKOFF_LIMIT,
                     "template": {
-                        "metadata": {"labels": labels},
+                        "metadata": {
+                            "labels": labels,
+                            "annotations": {"checksum/config": checksum},
+                        },
                         "spec": {
                             "restartPolicy": "Never",
                             "nodeSelector": {PLACEMENT_LABEL: SITE_SERVER},
@@ -134,7 +138,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             },
         },
     });
-    vec![cronjob]
+    Ok(vec![cronjob])
 }
 
 #[cfg(test)]
@@ -161,12 +165,17 @@ mod tests {
 
     #[test]
     fn it_renders_one_cronjob_that_mounts_the_writer_claim_read_only() {
-        let docs = render(&inputs());
+        let docs = render(&inputs()).unwrap();
         assert_eq!(docs.len(), 1);
         let doc = &docs[0];
         assert_eq!(doc["kind"], "CronJob");
         assert_eq!(doc["metadata"]["name"], "cogneva-registry-backup");
-        let pod = &doc["spec"]["jobTemplate"]["spec"]["template"]["spec"];
+        let template = &doc["spec"]["jobTemplate"]["spec"]["template"];
+        assert_eq!(
+            template["metadata"]["annotations"]["checksum/config"],
+            super::super::configmaps::config_checksum(&inputs()).unwrap()
+        );
+        let pod = &template["spec"];
         assert_eq!(pod["containers"][0]["args"][0], "registry-backup");
         let volumes = pod["volumes"].as_array().unwrap();
         let claim = volumes
@@ -183,7 +192,7 @@ mod tests {
 
     #[test]
     fn the_object_key_comes_from_the_job_name_not_a_hand_written_value() {
-        let docs = render(&inputs());
+        let docs = render(&inputs()).unwrap();
         let env = docs[0]["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
             ["env"]
             .as_array()
@@ -205,7 +214,7 @@ mod tests {
 
     #[test]
     fn placement_follows_the_writer_pod_and_never_a_node_name() {
-        let docs = render(&inputs());
+        let docs = render(&inputs()).unwrap();
         let pod = &docs[0]["spec"]["jobTemplate"]["spec"]["template"]["spec"];
         assert_eq!(pod["nodeSelector"][PLACEMENT_LABEL], SITE_SERVER);
         let affinity =
@@ -222,7 +231,7 @@ mod tests {
 
     #[test]
     fn the_object_store_credentials_are_references_not_literals() {
-        let docs = render(&inputs());
+        let docs = render(&inputs()).unwrap();
         let env = docs[0]["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]
             ["env"]
             .as_array()
