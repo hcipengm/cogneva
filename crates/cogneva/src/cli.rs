@@ -90,6 +90,7 @@ pub enum Command {
     RepairAof,
     EvalTable,
     EvalCaseSubset,
+    EvolutionStandbyReconcile,
     McpServe,
     WriteRole,
     Governance,
@@ -101,7 +102,7 @@ pub enum Command {
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 53] = [
+const SUBCOMMANDS: [(&str, Command); 54] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -127,6 +128,10 @@ const SUBCOMMANDS: [(&str, Command); 53] = [
     ("repair-aof", Command::RepairAof),
     ("eval-table", Command::EvalTable),
     ("eval-case-subset", Command::EvalCaseSubset),
+    (
+        "evolution-standby-reconcile",
+        Command::EvolutionStandbyReconcile,
+    ),
     ("mcp-serve", Command::McpServe),
     ("write-role", Command::WriteRole),
     ("governance", Command::Governance),
@@ -251,6 +256,9 @@ COMMANDS:
                            against a pinned data root, then exit; --pins names the pins file
     eval-case-subset       Draw a fixed-seed subset of cases and archive it; runs read that
                            archive through `eval-table --subset` instead of redrawing
+    evolution-standby-reconcile
+                           Scale the evolution standby Deployment against the Postgres
+                           active-role advisory lock (in-cluster CronJob)
     mcp-serve              Serve this machine's tool set to an MCP client on stdin/stdout
     write-role [OPTIONS]   Ask the shared write-role lease from outside the process that
                            usually holds it; --holder names this writer, --role picks the

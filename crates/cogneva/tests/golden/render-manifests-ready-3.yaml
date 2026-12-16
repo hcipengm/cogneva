@@ -3972,6 +3972,417 @@ spec:
           type: File
         name: kubectl-bin
 ---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/component: evolution
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: evolution-standby
+    app.kubernetes.io/version: 0.5.10
+  name: evolution-standby
+  namespace: cogneva
+spec:
+  replicas: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: evolution
+      app.kubernetes.io/name: evolution-standby
+  strategy:
+    type: Recreate
+  template:
+    metadata:
+      annotations:
+        checksum/config: 5c57b726727b77975428083ead57f295f4d8ec940bc7ce42e43a120eff13209c
+      labels:
+        app.kubernetes.io/component: evolution
+        app.kubernetes.io/name: evolution-standby
+        app.kubernetes.io/version: 0.5.10
+        cogneva.io/logs: self
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: cogneva.site
+                operator: In
+                values:
+                - worker
+      containers:
+      - env:
+        - name: TZ
+          value: Asia/Shanghai
+        - name: COGNEVA_SHUTDOWN_TIMEOUT_MS
+          value: '30000'
+        - name: COGNEVA_CONFIG_PATH
+          value: /etc/cogneva/cogneva.json
+        - name: COGNEVA_EVOLUTION_LEASE_MODE
+          value: wait
+        - name: COGNEVA_POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: COGNEVA_DEPLOYMENT_NAME
+          value: evolution-standby
+        - name: COGNEVA_NATS_STREAM_REPLICAS
+          value: '3'
+        - name: COGNEVA_NPM_REGISTRY
+          value: https://mirrors.cloud.tencent.com/npm/
+        - name: COGNEVA_LLM_ORIGIN
+          value: gateway_pool
+        - name: COGNEVA_ALERTMANAGER_EMAIL_SMTP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: smtp-password
+              name: cogneva-secrets
+              optional: true
+        - name: COGNEVA_REQUIRE_TOOL_IDENTITY
+          value: 'true'
+        - name: COGNEVA_DECOMPOSITION_ORPHAN_WATCH_ENABLED
+          value: 'false'
+        - name: COGNEVA_DATA_VOLUME_CLAIM
+          value: cogneva-evolution-v2-data
+        - name: COGNEVA_DATA_VOLUME_MOUNTS
+          value: |
+            cogneva-evolution-v2-data=/var/lib/cogneva-data
+            cogneva-evolution-v2-sandbox=/opt/cogneva/sandbox
+        - name: COGNEVA_CLAIM_STORE_METRICS_URL
+          value: http://cogneva-claim-store.cogneva.svc:9100/metrics
+        - name: COGNEVA_REGISTRY_CLAIM
+          value: cogneva-registry-pvc
+        - name: COGNEVA_REGISTRY_SITE_CONTROLLER
+          value: 'true'
+        - name: COGNEVA_REGISTRY_SITE_LABEL
+          value: cogneva.io/site
+        - name: COGNEVA_REGISTRY_SITE_WRITER
+          value: server
+        - name: COGNEVA_REGISTRY_SITE_NODEPORT_RANGE
+          value: 30510-30599
+        - name: COGNEVA_REGISTRY_SITE_CACHE_IMAGE
+          value: registry:2
+        - name: COGNEVA_REGISTRY_SITE_WALKER_IMAGE
+          value: 127.0.0.1:30500/cogneva:local
+        - name: COGNEVA_REGISTRY_SITE_STORAGE_CLASS
+          value: ''
+        - name: COGNEVA_REGISTRY_SITE_STORAGE
+          value: 12Gi
+        - name: COGNEVA_REGISTRY_SITE_ROOT_DIR
+          value: /var/lib/registry
+        - name: COGNEVA_REGISTRY_SITE_PORT
+          value: '5000'
+        - name: COGNEVA_REGISTRY_SITE_WALKER_PORT
+          value: '9100'
+        - name: COGNEVA_REGISTRY_SITE_RESOURCES_JSON
+          value: '{"limits":{"cpu":"200m","memory":"256Mi"},"requests":{"cpu":"20m","memory":"32Mi"}}'
+        - name: COGNEVA_REGISTRY_SITE_GC_RESOURCES_JSON
+          value: '{"limits":{"cpu":"100m","memory":"256Mi"},"requests":{"cpu":"10m","memory":"32Mi"}}'
+        - name: COGNEVA_REGISTRY_SITE_WALKER_RESOURCES_JSON
+          value: 'null'
+        - name: COGNEVA_JWT_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: evolution-jwt-secret
+              name: cogneva-secrets
+              optional: true
+        - name: APP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: app-password
+              name: cogneva-secrets
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: redis-password
+              name: cogneva-secrets
+        - name: COGNEVA_DATABASE_URL
+          value: postgres://cog_app:$(APP_PASSWORD)@postgres.cogneva.svc.cluster.local:5432/cogneva
+        - name: TEST_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: test-password
+              name: cogneva-secrets
+        - name: COGNEVA_TEST_DATABASE_URL
+          value: postgres://cog_test:$(TEST_PASSWORD)@postgres.cogneva.svc.cluster.local:5432/cogneva_test
+        - name: COGNEVA_TEST_REDIS_URL
+          value: redis://:$(REDIS_PASSWORD)@redis-0.redis.cogneva.svc.cluster.local:6379/15
+        - name: COGNEVA_GITHUB_API_BASE
+          value: http://cogneva-security-gateway:8081/github
+        - name: COGNEVA_GITEE_API_BASE
+          value: http://cogneva-security-gateway:8081/gitee
+        - name: COGNEVA_NOTIFICATION_SIGN_BASE
+          value: http://cogneva-security-gateway:8081
+        - name: COGNEVA_GIT_PROXY_BASE
+          value: http://cogneva-security-gateway:8081/git
+        - name: COGNEVA_MEMORY_API_BASE
+          value: http://cogneva:8085
+        - name: COGNEVA_WEB_SEARCH_BASE
+          value: http://searxng:8080
+        - name: COGNEVA_WEB_SEARCH_FALLBACK_BASE
+          value: http://cogneva-security-gateway:8081/search-fallback
+        - name: COGNEVA_WEB_FETCH_BASE
+          value: http://crawl4ai:11235
+        - name: COGNEVA_INSTANCE_FINGERPRINT
+          valueFrom:
+            secretKeyRef:
+              key: instance-fingerprint
+              name: cogneva-secrets
+              optional: true
+        - name: COGNEVA_AGENT_GROUP
+          value: evolution
+        - name: MEILI_MASTER_KEY
+          valueFrom:
+            secretKeyRef:
+              key: meili-master-key
+              name: cogneva-secrets
+        - name: S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-access-key
+              name: cogneva-secrets
+        - name: S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-secret-key
+              name: cogneva-secrets
+        envFrom:
+        - configMapRef:
+            name: cogneva-config
+        - configMapRef:
+            name: cogneva-evolution-config
+        image: registry.example.invalid/cogneva:render-golden
+        imagePullPolicy: Always
+        lifecycle:
+          postStart:
+            exec:
+              command:
+              - sh
+              - -c
+              - |
+                git config --global --add safe.directory /host-git
+                git config --global --add safe.directory /opt/cogneva/sandbox/workspaces
+        name: cogneva
+        ports:
+        - containerPort: 8080
+          name: http
+          protocol: TCP
+        resources:
+          limits:
+            cpu: '8'
+            memory: 16Gi
+          requests:
+            cpu: 2050m
+            memory: 3408Mi
+        securityContext:
+          allowPrivilegeEscalation: true
+          privileged: true
+          readOnlyRootFilesystem: false
+          runAsUser: 0
+        volumeMounts:
+        - mountPath: /opt/cogneva/sandbox
+          name: sandbox-data
+        - mountPath: /var/lib/cogneva-data
+          name: app-data
+        - mountPath: /host-git
+          name: git-remote
+          readOnly: false
+        - mountPath: /var/lib/cogneva-build-gate
+          name: build-gate
+        - mountPath: /etc/cogneva
+          name: cogneva-json
+          readOnly: true
+        - mountPath: /etc/cogneva/prompts
+          name: prompts
+          readOnly: true
+        - mountPath: /usr/local/bin/kubectl
+          name: kubectl-bin
+          readOnly: true
+        workingDir: /opt/cogneva/sandbox/workspaces
+      hostNetwork: true
+      initContainers:
+      - command:
+        - sh
+        - -c
+        - |
+          set -e
+          git config --global --add safe.directory /host-git
+          git config --global --add safe.directory /opt/cogneva/sandbox/workspaces
+          # 镜像按序尝试，第一个可达的胜出：可达性按主机不对称（实测本集群
+          # github 间歇黑洞、gitee 秒级应答），只配一个地址时该主机不可达期间
+          # 既 seed 不出空卷、也刷不到新 release tag。
+          # 这里的界全是「网络还在不在动」：`http.connectTimeout` 管镜像根本
+          # 不答，`http.lowSpeedLimit/lowSpeedTime` 管传输速率掉到
+          # `workspaceFetch.lowSpeedLimitBytesPerSec` 以下、并一直持续到
+          # `workspaceFetch.lowSpeedSecs`。没有一道按「跑了多久」收尾的钟——实测
+          # 一次 fetch 在很慢但仍在推进的链路上一度跑到十四分钟，按挂钟砍掉它只是
+          # 把已经传过的字节作废、下一轮从零再来。真死的传输由 git 自己那两条界判。
+          mirrors="https://github.com/hcipengm/cogneva.git,https://gitee.com/hcipengm/cogneva.git"
+          # gitRemote.mode=pvc 时首挂是空卷，从公开仓库 seed；
+          # hostPath 模式宿主已预 seed，本步自动跳过。
+          # 全部镜像失败不阻塞启动：离线集群用本地已有状态，下次重启 init 再试。
+          if [ ! -f /host-git/HEAD ]; then
+            for m in $(echo "$mirrors" | tr ',' ' '); do
+              echo "git-remote is empty; seeding bare repo from $m ..."
+              rc=0
+              git -c http.connectTimeout=15 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 clone --bare "$m" /tmp/seed.git || rc=$?
+              if [ "$rc" = 0 ]; then
+                cp -a /tmp/seed.git/. /host-git/
+                rm -rf /tmp/seed.git
+                break
+              fi
+              echo "WARN: git-remote seed from $m failed (rc=$rc)"
+              rm -rf /tmp/seed.git
+            done
+            [ -f /host-git/HEAD ] || echo "WARN: git-remote seed failed on every mirror (no mirror answered); starting without a seeded baseline"
+          fi
+          if [ -f /host-git/HEAD ]; then
+            # bare 保持一个指向上游的 upstream remote，启动时拉最新 main 与
+            # release tag；首选不可达就换下一个，全部失败只告警——离线时用
+            # seed 已带的 tag（当前部署版本的 tag 在 seed 时就存在）。
+            for m in $(echo "$mirrors" | tr ',' ' '); do
+              git --git-dir=/host-git remote remove upstream 2>/dev/null || true
+              git --git-dir=/host-git remote add upstream "$m"
+              rc=0
+              git --git-dir=/host-git -c http.connectTimeout=15 -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 fetch upstream --tags --force || rc=$?
+              if [ "$rc" = 0 ]; then
+                break
+              fi
+              echo "WARN: fetch upstream tags from $m failed (rc=$rc); trying the next mirror"
+            done
+          fi
+          # 工作树由分配器按需从裸仓库切出（零克隆、共享对象库），这里只清掉
+          # 崩溃留下的孤儿登记，并备好工作树根目录（app 容器的 workingDir）。
+          git --git-dir=/host-git worktree prune
+          mkdir -p /opt/cogneva/sandbox/workspaces
+        image: registry.example.invalid/cogneva:render-golden
+        imagePullPolicy: Always
+        name: seed-source
+        volumeMounts:
+        - mountPath: /opt/cogneva/sandbox
+          name: sandbox-data
+        - mountPath: /host-git
+          name: git-remote
+      securityContext:
+        fsGroup: 0
+        runAsGroup: 0
+        runAsUser: 0
+      serviceAccountName: cogneva-evolution
+      terminationGracePeriodSeconds: 45
+      volumes:
+      - emptyDir: {}
+        name: sandbox-data
+      - emptyDir: {}
+        name: app-data
+      - hostPath:
+          path: /var/lib/cogneva-build-gate
+          type: DirectoryOrCreate
+        name: build-gate
+      - hostPath:
+          path: /var/lib/cogneva-data/git-remote
+          type: DirectoryOrCreate
+        name: git-remote
+      - configMap:
+          name: cogneva-json
+        name: cogneva-json
+      - configMap:
+          name: cogneva-prompts
+        name: prompts
+      - hostPath:
+          path: /usr/local/bin/k3s
+          type: File
+        name: kubectl-bin
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/component: reconcile
+    app.kubernetes.io/name: evolution-standby
+  name: evolution-standby-reconcile
+  namespace: cogneva
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/component: reconcile
+    app.kubernetes.io/name: evolution-standby
+  name: evolution-standby-reconcile
+  namespace: cogneva
+rules:
+- apiGroups:
+  - apps
+  resourceNames:
+  - evolution-standby
+  resources:
+  - deployments/scale
+  verbs:
+  - get
+  - patch
+  - update
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: reconcile
+    app.kubernetes.io/name: evolution-standby
+  name: evolution-standby-reconcile
+  namespace: cogneva
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: evolution-standby-reconcile
+subjects:
+- kind: ServiceAccount
+  name: evolution-standby-reconcile
+  namespace: cogneva
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  labels:
+    app.kubernetes.io/component: reconcile
+    app.kubernetes.io/name: evolution-standby
+  name: evolution-standby-reconcile
+  namespace: cogneva
+spec:
+  concurrencyPolicy: Forbid
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/component: reconcile
+            app.kubernetes.io/name: evolution-standby
+        spec:
+          containers:
+          - args:
+            - evolution-standby-reconcile
+            env:
+            - name: APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  key: app-password
+                  name: cogneva-secrets
+            - name: COGNEVA_DATABASE_URL
+              value: postgres://cog_app:$(APP_PASSWORD)@postgres.cogneva.svc.cluster.local:5432/cogneva
+            image: registry.example.invalid/cogneva:render-golden
+            imagePullPolicy: IfNotPresent
+            name: reconcile
+          restartPolicy: Never
+          securityContext:
+            runAsGroup: 1001
+            runAsNonRoot: true
+            runAsUser: 1001
+          serviceAccountName: evolution-standby-reconcile
+  schedule: '* * * * *'
+  successfulJobsHistoryLimit: 1
+  timeZone: Asia/Shanghai
+---
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -5444,9 +5855,9 @@ metadata:
   namespace: cogneva
 spec:
   hard:
-    limits.cpu: '84'
-    limits.memory: 163Gi
-    pods: '57'
-    requests.cpu: '25'
-    requests.memory: 44Gi
+    limits.cpu: '86'
+    limits.memory: 166Gi
+    pods: '58'
+    requests.cpu: '26'
+    requests.memory: 47Gi
     requests.storage: 2308Gi

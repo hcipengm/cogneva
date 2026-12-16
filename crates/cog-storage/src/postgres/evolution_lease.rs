@@ -12,6 +12,7 @@ use cog_core::SFResult;
 
 /// Fixed advisory-lock key name for the evolution leader role.
 const EVOLUTION_LOCK_KEY: &str = "cogneva-evolution";
+const STANDBY_ACTIVE_LOCK_KEY: &str = "cogneva-evolution-standby";
 
 /// Acquire the configured lease and hold it until shutdown. Absent/empty
 /// environment keeps the historical single-process behavior unchanged.
@@ -46,6 +47,13 @@ pub async fn hold_if_configured(
         "wait" => {
             sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, 0))")
                 .bind(EVOLUTION_LOCK_KEY)
+                .execute(&mut *conn)
+                .await
+                .map_err(|e| cog_core::SFError::Database(e.to_string()))?;
+            // The standby-active marker lets the external observer distinguish
+            // "main holds the role" from "the standby already took over".
+            sqlx::query("SELECT pg_advisory_lock(hashtextextended($1, 0))")
+                .bind(STANDBY_ACTIVE_LOCK_KEY)
                 .execute(&mut *conn)
                 .await
                 .map_err(|e| cog_core::SFError::Database(e.to_string()))?;
