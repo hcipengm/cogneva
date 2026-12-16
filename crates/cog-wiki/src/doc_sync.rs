@@ -88,7 +88,7 @@ pub fn wiki_path_for(doc_path: &str) -> String {
     format!("design-docs/{doc_path}")
 }
 
-fn safe_doc_path(doc_path: &str) -> SFResult<()> {
+pub(crate) fn safe_doc_path(doc_path: &str) -> SFResult<()> {
     let reference = DesignDocRef {
         doc_path: doc_path.to_string(),
         source_rev: "x".into(),
