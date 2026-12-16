@@ -46,14 +46,13 @@ pub(crate) const STORAGE_CLASS: &str = "local-path-hot";
 // (the quota's requests.storage), not a format.
 const STORAGE: &str = "10Gi";
 // cap: fixed — the database's protocol port (PostgreSQL).
+const POSTGRES_PORT: u16 = 5432;
 // PostgreSQL refuses a data directory that is group-writable; kubelet's
 // fsGroup pass resets an existing volume root to 2770 on every pod start, so
 // the replica would come back without a running database. Restore the mode
 // owned by postgres before patroni starts it.
 const DATA_DIR_PERMISSIONS_SCRIPT: &str =
     "if [ -d /home/postgres/pgdata ]; then chmod 0700 /home/postgres/pgdata; fi";
-
-const POSTGRES_PORT: u16 = 5432;
 // cap: fixed — Patroni's REST API port (the DCS health face the probes read).
 const PATRONI_PORT: u16 = 8008;
 // cap: fixed — the NodePort outside clients already dial; changing it moves
