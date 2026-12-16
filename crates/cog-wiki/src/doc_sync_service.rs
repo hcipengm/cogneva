@@ -47,6 +47,7 @@ impl WikiDocSyncService {
                 fact.action
             )));
         }
+        crate::doc_sync::safe_doc_path(&fact.doc_path)?;
         for (field, value) in [
             ("sha256", fact.sha256.as_deref()),
             ("base_sha256", fact.base_sha256.as_deref()),
@@ -59,6 +60,48 @@ impl WikiDocSyncService {
                     )));
                 }
             }
+        }
+        let require = |value: &Option<String>, name: &str| -> SFResult<()> {
+            value
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|_| ())
+                .ok_or_else(|| SFError::Validation(format!("doc_sync.{name} is required")))
+        };
+        match fact.action.as_str() {
+            "projected" => {
+                require(&fact.source_rev, "source_rev")?;
+                require(&fact.sha256, "sha256")?;
+                require(&fact.wiki_path, "wiki_path")?;
+            }
+            "writeback_proposed" => {
+                require(&fact.base_rev, "base_rev")?;
+                require(&fact.base_sha256, "base_sha256")?;
+                require(&fact.proposed_sha256, "proposed_sha256")?;
+                require(&fact.object_ref, "object_ref")?;
+            }
+            "writeback_committed" => {
+                require(&fact.source_rev, "source_rev")?;
+                require(&fact.sha256, "sha256")?;
+                require(&fact.base_rev, "base_rev")?;
+                require(&fact.base_sha256, "base_sha256")?;
+                require(&fact.commit, "commit")?;
+            }
+            "conflict" => {
+                require(&fact.base_rev, "base_rev")?;
+                require(&fact.base_sha256, "base_sha256")?;
+                require(&fact.source_rev, "source_rev")?;
+                require(&fact.sha256, "sha256")?;
+                require(&fact.reason, "reason")?;
+                let reason = fact.reason.as_deref().unwrap_or_default();
+                if !cog_core::contract::event_doc_sync::DOC_SYNC_CONFLICT_REASONS.contains(&reason)
+                {
+                    return Err(SFError::Validation(format!(
+                        "doc_sync.reason {reason:?} is outside the closed set"
+                    )));
+                }
+            }
+            _ => unreachable!("action membership was checked above"),
         }
         Ok(())
     }

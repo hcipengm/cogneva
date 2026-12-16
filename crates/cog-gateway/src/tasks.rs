@@ -320,7 +320,16 @@ async fn ready_ids(
 ) -> Result<Option<HashSet<String>>, ApiError> {
     match filter {
         Some(TaskFilter::Ready) => {
-            let ids = ready_ids_from(state.orchestrator.get_ready_tasks_checked().await)?;
+            let tasks = task_rows_from_reading(
+                state.orchestrator.get_ready_tasks_checked().await,
+                "ready queue",
+            )?;
+            let mut ids = HashSet::new();
+            for task in tasks {
+                if design_doc_problems(state, &task).await.is_empty() {
+                    ids.insert(task.id);
+                }
+            }
             Ok(Some(ids))
         }
         _ => Ok(None),
