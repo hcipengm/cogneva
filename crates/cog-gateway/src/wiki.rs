@@ -381,6 +381,22 @@ pub async fn doc_sync_project_handler(
     }
 }
 
+/// `GET /api/v1/wiki/doc-sync/revisions` — projected revision history of all
+/// design documents (old revs stay queryable for audit).
+pub async fn doc_sync_revisions_handler(State(state): State<Arc<GatewayState>>) -> Response {
+    let Some(reader) = state.design_doc_status.as_ref() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "design-document status reader is not configured"})),
+        )
+            .into_response();
+    };
+    match reader.design_doc_revisions().await {
+        Ok(revisions) => (StatusCode::OK, Json(json!({"revisions": revisions}))).into_response(),
+        Err(error) => sync_error_response(error),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct DocWritebackRequest {
     pub doc_path: String,
@@ -399,6 +415,15 @@ pub async fn doc_sync_writeback_handler(
     claims: Option<axum::Extension<cog_core::Claims>>,
     Json(req): Json<DocWritebackRequest>,
 ) -> Response {
+    if req.doc_path.starts_with("principles/") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "principle documents only accept sealed-bundle proposals through /api/v1/wiki/doc-sync/principle-writeback"
+            })),
+        )
+            .into_response();
+    }
     let Some(service) = state.doc_sync_service.as_ref() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool};
 
 use cog_core::contract::event_doc_sync::{
-    DesignDocStatusReader, DesignDocStatusView, DocSyncFact, DOC_SYNC_ACTIONS,
+    DesignDocStatusReader, DesignDocStatusView, DocRevisionView, DocSyncFact, DOC_SYNC_ACTIONS,
     DOC_SYNC_CONFLICT_REASONS,
 };
 use cog_core::{DesignDocRef, EventLog, EventPayload, EventStore, FactEvent, SFError, SFResult};
@@ -324,7 +324,7 @@ pub async fn doc_sync_state_on(conn: &mut PgConnection) -> SFResult<DocSyncState
                 if !matched {
                     state.writebacks.push(DocWriteback {
                         doc_path: fact.doc_path.clone(),
-                        base_rev,
+                        base_rev: base_rev.clone(),
                         base_sha256: base_sha,
                         proposed_sha256: new_sha,
                         object_ref: String::new(),
@@ -332,6 +332,16 @@ pub async fn doc_sync_state_on(conn: &mut PgConnection) -> SFResult<DocSyncState
                         state: "committed".into(),
                         at: row.at,
                     });
+                }
+                // A writeback based on the new repository revision resolves the
+                // old conflict raised when that revision moved ahead.
+                for conflict in state.conflicts.iter_mut() {
+                    if conflict.doc_path == fact.doc_path
+                        && conflict.resolved_by.is_none()
+                        && conflict.repo_rev == base_rev
+                    {
+                        conflict.resolved_by = Some(row.event_id.clone());
+                    }
                 }
             }
             "conflict" => {
@@ -353,7 +363,9 @@ pub async fn doc_sync_state_on(conn: &mut PgConnection) -> SFResult<DocSyncState
                     base_sha256: base_sha.clone(),
                     repo_rev: fact.source_rev.clone().unwrap_or_default(),
                     repo_sha256: fact.sha256.clone(),
-                    wiki_sha256: Some(base_sha),
+                    // The event does not carry the wiki bytes hash; do not
+                    // fabricate it from the stale baseline.
+                    wiki_sha256: None,
                     reason: fact.reason.clone().unwrap_or_default(),
                     at: row.at,
                     resolved_by: None,
@@ -391,6 +403,18 @@ pub fn design_docs_allow_completion(
     verdict_evidence: &[DesignDocRef],
     verifier_evidence: &[DesignDocRef],
 ) -> SFResult<()> {
+    for cited in verdict_evidence.iter().chain(verifier_evidence.iter()) {
+        if !task.design_docs.iter().any(|reference| {
+            cited.doc_path == reference.doc_path
+                && cited.source_rev == reference.source_rev
+                && cited.sha256 == reference.sha256
+        }) {
+            return Err(SFError::Validation(format!(
+                "task {} cannot be completed: evidence cites unverified reference {}@{}",
+                task.id, cited.doc_path, cited.source_rev
+            )));
+        }
+    }
     for reference in &task.design_docs {
         if let Some(problem) = state.ref_problem(reference) {
             return Err(SFError::Validation(format!(
@@ -497,6 +521,22 @@ impl DesignDocStatusReader for PgDesignDocStatusReader {
     async fn design_doc_status(&self, reference: &DesignDocRef) -> SFResult<DesignDocStatusView> {
         let state = doc_sync_state(&self.pool).await?;
         Ok(design_doc_status_view(&state, reference))
+    }
+
+    async fn design_doc_revisions(&self) -> SFResult<Vec<DocRevisionView>> {
+        let state = doc_sync_state(&self.pool).await?;
+        Ok(state
+            .revisions
+            .into_iter()
+            .map(|p| DocRevisionView {
+                doc_path: p.doc_path,
+                source_rev: p.source_rev,
+                sha256: p.sha256,
+                wiki_path: p.wiki_path,
+                projected_at: p.projected_at.to_rfc3339(),
+                first_event_id: p.first_event_id,
+            })
+            .collect())
     }
 }
 

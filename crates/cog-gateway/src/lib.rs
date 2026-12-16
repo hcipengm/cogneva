@@ -1505,6 +1505,10 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
         .route("/api/v1/wiki/document", get(wiki::get_document_handler))
         .route("/api/v1/wiki/search", post(wiki::search_handler))
         .route(
+            "/api/v1/wiki/doc-sync/revisions",
+            get(wiki::doc_sync_revisions_handler),
+        )
+        .route(
             "/api/v1/wiki/doc-sync/project",
             post(wiki::doc_sync_project_handler),
         )
