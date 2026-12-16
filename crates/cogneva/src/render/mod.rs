@@ -1142,7 +1142,9 @@ mod tests {
 
     fn stream_replicas_of(docs: &[Value], workload: &str) -> Option<usize> {
         docs.iter()
-            .find(|d| d["metadata"]["name"] == workload)
+            .find(|d| {
+                d["metadata"]["name"] == workload && d["spec"]["template"]["spec"].is_object()
+            })
             .and_then(|d| d["spec"]["template"]["spec"]["containers"].as_array())
             .and_then(|containers| {
                 containers
