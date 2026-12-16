@@ -96,6 +96,7 @@ pub enum Command {
     RestorePgPhysical,
     BackupWorkerCopy,
     ObjectReplicator,
+    ObjectReplicatorRestore,
     McpServe,
     WriteRole,
     Governance,
@@ -107,7 +108,7 @@ pub enum Command {
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 59] = [
+const SUBCOMMANDS: [(&str, Command); 60] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -142,6 +143,10 @@ const SUBCOMMANDS: [(&str, Command); 59] = [
     ("restore-pg-physical", Command::RestorePgPhysical),
     ("backup-worker-copy", Command::BackupWorkerCopy),
     ("object-replicator", Command::ObjectReplicator),
+    (
+        "object-replicator-restore",
+        Command::ObjectReplicatorRestore,
+    ),
     ("mcp-serve", Command::McpServe),
     ("write-role", Command::WriteRole),
     ("governance", Command::Governance),
@@ -280,6 +285,9 @@ COMMANDS:
                            local disk, verifying its digest
     object-replicator      Copy object-store keys after the persisted cursor onto the
                            worker site's local disk without re-fetching old objects
+    object-replicator-restore
+                           Upload objects from the worker-site local replica back into
+                           the object store, skipping keys that already exist
     mcp-serve              Serve this machine's tool set to an MCP client on stdin/stdout
     write-role [OPTIONS]   Ask the shared write-role lease from outside the process that
                            usually holds it; --holder names this writer, --role picks the

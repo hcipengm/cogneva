@@ -410,6 +410,11 @@ $EVOLUTION_AFFINITY
               value: "http://qdrant.$NS.svc.cluster.local:$QDRANT_PORT"
             # 出包那一代的镜像引用，只作对照：同一个 rev 可以有多个构建产物，
             # 拿它当身份会拦住合法恢复。
+            - name: COGNEVA_BACKUP_PACKAGE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: cogneva-secrets
+                  key: backup-package-key
             - name: COGNEVA_IMAGE_REF
               value: "$IMAGE"
             # 跨代恢复要显式接受。默认 0：包与二进制不是一个 rev 就停，让属主

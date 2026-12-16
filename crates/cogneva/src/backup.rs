@@ -293,6 +293,10 @@ pub struct BackupManifest {
     /// carries only logical export + WAL segments and names that loss.
     #[serde(default)]
     pub postgres_basebackup: Option<PgBasebackupReport>,
+    /// Rebuild inputs for the control plane: the repository revision and image
+    /// the delivery was rendered from, rather than an etcd copy in the package.
+    #[serde(default)]
+    pub control_plane: Option<ControlPlaneReport>,
 }
 
 /// 包内 etcd 快照的读数：名字、字节数与摘要，恢复端据此核包内实测。
@@ -327,6 +331,16 @@ pub struct PgBasebackupReport {
     pub bytes: u64,
     pub sha256: String,
     pub generated_at: String,
+}
+
+/// Control-plane rebuild record: revision + rendered input basis. Restore
+/// checks the package revision against the image revision by ancestry, so the
+/// control plane is rebuilt from the same source tree rather than a stale copy.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ControlPlaneReport {
+    pub rebuild_rev: String,
+    pub image_ref: String,
+    pub basis: String,
 }
 
 /// 一段数据被取走的时刻。名字用段的身份（`postgres`／`qdrant`／`objects`／
@@ -2876,6 +2890,14 @@ async fn run_backup_into(
             recovery: SurfaceRecovery::NeedsFollowUp,
         });
     }
+    if !keys.is_empty() && !cfg.oob_secrets_dir.is_dir() {
+        surfaces.push(LossySurface {
+            name: "credentials-oob".to_string(),
+            lost: "带外凭证对象（cogneva-secrets-oob）的清单".to_string(),
+            acceptable_because: "备份 Pod 只挂内部凭据卷，带外凭据按零带外凭证约束不进备份 Pod；换机后带外 token/上游密钥由向导重新签发".to_string(),
+            recovery: SurfaceRecovery::NeedsFollowUp,
+        });
+    }
     if postgres_basebackup.is_none() {
         surfaces.push(LossySurface {
             name: "postgres_basebackup".to_string(),
@@ -2906,6 +2928,11 @@ async fn run_backup_into(
         etcd_snapshot,
         postgres_wal,
         postgres_basebackup,
+        control_plane: Some(ControlPlaneReport {
+            rebuild_rev: crate::build_info::GIT_REVISION.to_string(),
+            image_ref: std::env::var(IMAGE_REF_ENV).unwrap_or_default(),
+            basis: "repository revision + deployment render inputs".to_string(),
+        }),
     })
 }
 
@@ -8959,6 +8986,7 @@ mod tests {
             etcd_snapshot: None,
             postgres_wal: None,
             postgres_basebackup: None,
+            control_plane: None,
         }
     }
 
@@ -9410,6 +9438,7 @@ mod tests {
             etcd_snapshot: None,
             postgres_wal: None,
             postgres_basebackup: None,
+            control_plane: None,
         }
     }
 

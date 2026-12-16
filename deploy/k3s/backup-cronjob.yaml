@@ -163,6 +163,11 @@ spec:
                   value: "pg-basebackup/cogneva-pg2"
                 - name: COGNEVA_BACKUP_OBJECT_PREFIX
                   value: "backup-packages"
+                - name: COGNEVA_BACKUP_PACKAGE_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: cogneva-secrets
+                      key: backup-package-key
                 - name: S3_ACCESS_KEY
                   valueFrom:
                     secretKeyRef:
@@ -208,6 +213,9 @@ spec:
                 - name: cogneva-config
                   mountPath: /etc/cogneva
                   readOnly: true
+                - name: secrets
+                  mountPath: /secrets
+                  readOnly: true
                 - name: progress
                   mountPath: /var/run/cogneva-progress
           volumes:
@@ -245,3 +253,35 @@ spec:
             - name: cogneva-config
               configMap:
                 name: cogneva-json
+            - name: secrets
+              secret:
+                secretName: cogneva-secrets
+                items:
+                - key: pg-password
+                  path: pg-password
+                - key: app-password
+                  path: app-password
+                - key: backup-password
+                  path: backup-password
+                - key: test-password
+                  path: test-password
+                - key: redis-password
+                  path: redis-password
+                - key: webhook-internal
+                  path: webhook-internal
+                - key: jwt-secret
+                  path: jwt-secret
+                - key: evolution-jwt-secret
+                  path: evolution-jwt-secret
+                - key: instance-fingerprint
+                  path: instance-fingerprint
+                - key: admin-password
+                  path: admin-password
+                - key: meili-master-key
+                  path: meili-master-key
+                - key: s3-access-key
+                  path: s3-access-key
+                - key: s3-secret-key
+                  path: s3-secret-key
+                - key: seaweedfs-s3.json
+                  path: seaweedfs-s3.json

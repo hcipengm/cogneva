@@ -402,6 +402,7 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
             crate::pg_wal_archive::BACKUP_OBJECT_PREFIX_ENV,
             crate::pg_wal_archive::BACKUP_OBJECT_PREFIX,
         ),
+        secret_env(crate::backup_crypto::KEY_ENV, "backup-package-key", false),
         secret_env("S3_ACCESS_KEY", "s3-access-key", false),
         secret_env("S3_SECRET_KEY", "s3-secret-key", false),
     ]);
@@ -414,6 +415,7 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         {"name": "etcd-snapshots", "mountPath": "/etcd-snapshots", "readOnly": true},
         {"name": "seaweedfs", "mountPath": "/seaweedfs", "readOnly": true},
         {"name": "cogneva-config", "mountPath": "/etc/cogneva", "readOnly": true},
+        {"name": "secrets", "mountPath": "/secrets", "readOnly": true},
         {"name": "progress", "mountPath": PROGRESS_DIR},
     ]);
     let backup_volumes = json!([
@@ -426,6 +428,25 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         {"name": "etcd-snapshots", "hostPath": {"path": K3S_SNAPSHOT_DIR, "type": "DirectoryOrCreate"}},
         {"name": "seaweedfs", "persistentVolumeClaim": {"claimName": "seaweedfs-pvc"}},
         {"name": "cogneva-config", "configMap": {"name": "cogneva-json"}},
+        {"name": "secrets", "secret": {
+            "secretName": SECRET_NAME,
+            "items": [
+                {"key": "pg-password", "path": "pg-password"},
+                {"key": "app-password", "path": "app-password"},
+                {"key": "backup-password", "path": "backup-password"},
+                {"key": "test-password", "path": "test-password"},
+                {"key": "redis-password", "path": "redis-password"},
+                {"key": "webhook-internal", "path": "webhook-internal"},
+                {"key": "jwt-secret", "path": "jwt-secret"},
+                {"key": "evolution-jwt-secret", "path": "evolution-jwt-secret"},
+                {"key": "instance-fingerprint", "path": "instance-fingerprint"},
+                {"key": "admin-password", "path": "admin-password"},
+                {"key": "meili-master-key", "path": "meili-master-key"},
+                {"key": "s3-access-key", "path": "s3-access-key"},
+                {"key": "s3-secret-key", "path": "s3-secret-key"},
+                {"key": "seaweedfs-s3.json", "path": "seaweedfs-s3.json"}
+            ],
+        }},
     ]);
     let doc = json!({
         "apiVersion": "batch/v1",
@@ -529,6 +550,7 @@ fn backup_drill_job(inputs: &Inputs) -> Value {
                                     value_env(cog_core::env::LOKI_ENDPOINT_ENV, &format!("http://loki.monitoring.{CLUSTER_DOMAIN}:{LOKI_PUSH_PORT}")),
                                     value_env(PROGRESS_FILE_ENV, PROGRESS_FILE),
                                     secret_env("BACKUP_PASSWORD", "backup-password", false),
+                                    secret_env(crate::backup_crypto::KEY_ENV, "backup-package-key", false),
                                     value_env(DATABASE_URL, &format!("postgres://cog_backup:$(BACKUP_PASSWORD)@{}:{}/cogneva", host("postgres"), POSTGRES_PORT)),
                                     value_env(cog_core::env::BACKUP_OFFSITE_DIR, "/offsite"),
                                     value_env(cog_core::env::BACKUP_OFFSITE_STATE_DIR, "/offsite-state"),

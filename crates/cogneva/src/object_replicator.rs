@@ -129,6 +129,70 @@ pub async fn replicate_objects(
     Ok(report)
 }
 
+pub async fn restore_objects_from_env() -> Result<(), Box<dyn std::error::Error>> {
+    let config = crate::config_loader::load();
+    let backend = crate::object_store::backend(&config)?;
+    let dir = PathBuf::from(
+        std::env::var(OBJECT_REPLICATOR_DIR_ENV)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| OBJECT_REPLICATOR_DEFAULT_DIR.to_string()),
+    );
+    let objects = dir.join("objects");
+    if !objects.is_dir() {
+        return Err(format!(
+            "worker object replica directory missing: {}",
+            objects.display()
+        )
+        .into());
+    }
+    backend.ensure_ready().await?;
+    let mut files = Vec::new();
+    collect_files(&objects, &objects, &mut files)?;
+    files.sort();
+    let mut uploaded = 0u64;
+    let mut skipped = 0u64;
+    let mut bytes = 0u64;
+    for (key, path) in files {
+        if backend.exists(&key).await? {
+            skipped += 1;
+            continue;
+        }
+        let (size, _digest) =
+            crate::pg_wal_archive::upload_file_to_object(&backend, &key, &path).await?;
+        uploaded += 1;
+        bytes += size;
+    }
+    println!(
+        "object-replicator-restore: uploaded={} skipped={} bytes={}",
+        uploaded, skipped, bytes
+    );
+    Ok(())
+}
+
+fn collect_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<(String, PathBuf)>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            collect_files(root, &path, out)?;
+        } else if entry.file_type()?.is_file() {
+            let rel = path.strip_prefix(root)?;
+            let key = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            out.push((key, path));
+        }
+    }
+    Ok(())
+}
+
 pub async fn replicate_objects_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let config = crate::config_loader::load();
     let backend = crate::object_store::backend(&config)?;
