@@ -37,6 +37,10 @@
    "spec": {
     "serviceAccountName": "cogneva-evolution",
     "terminationGracePeriodSeconds": "__N:termination_grace_45__",
+    "hostNetwork": true,
+    "nodeSelector": {
+     "cogneva.site": "server"
+    },
     "securityContext": {
      "runAsUser": "__N:security_runAsUser_0__",
      "runAsGroup": "__N:security_runAsGroup_0__",
@@ -112,6 +116,10 @@
        {
         "name": "COGNEVA_DEPLOYMENT_NAME",
         "value": "cogneva-evolution"
+       },
+       {
+        "name": "COGNEVA_NATS_STREAM_REPLICAS",
+        "value": "3"
        },
        {
         "name": "COGNEVA_NPM_REGISTRY",

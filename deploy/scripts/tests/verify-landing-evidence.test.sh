@@ -74,4 +74,15 @@ out="$(run success 0 "${rev:0:9}" 2>&1)"; rc=$?
 [ "${rc}" -eq 2 ] || fail "短 SHA 的退出码是 ${rc}，不是 2"
 printf '%s' "${out}" | grep -q "不是完整 SHA" || fail "短 SHA 没有被点名：${out}"
 
+# 8. COGNEVA_CI_REPO 缺席时从本地 remote 解析 owner/name（Gitee 镜像同样可用）。
+git init -q "${tmp}/repo"
+git -C "${tmp}/repo" remote add origin https://gitee.com/acme/repo.git
+runs_json success >"${tmp}/runs.json"
+mk_cell cell.test.sh 0
+out="$(cd "${tmp}/repo" && env -u COGNEVA_CI_REPO \
+    COGNEVA_CI_JSON_FILE="${tmp}/runs.json" \
+    COGNEVA_SELFHOSTED_CELLS="${tmp}/cell.test.sh" \
+    bash "${script}" "${rev}" 2>&1)" || fail "Gitee remote 解析失败：${out}"
+printf '%s' "${out}" | grep -q "CI=success self-hosted=ok" || fail "Gitee remote 没有判绿：${out}"
+
 echo "verify-landing-evidence: ok"

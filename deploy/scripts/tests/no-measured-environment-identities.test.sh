@@ -26,7 +26,16 @@ fi
 hostnames="$tmp/host.txt"
 { hostname -f 2>/dev/null; hostname -s 2>/dev/null; } | sed '/^$/d' | sort -u >"$hostnames" || true
 ips="$tmp/ips.txt"
-ip -o -4 addr show scope global 2>/dev/null | awk '$2 !~ /^(cni|flannel|veth|docker|kube-ipvs|lo)/ {print $4}' | cut -d/ -f1 | grep -vE '^(127\.|169\.254\.)' | sort -u >"$ips" || true
+if command -v ip >/dev/null 2>&1; then
+    ip -o -4 addr show scope global 2>/dev/null | awk '$2 !~ /^(cni|flannel|veth|docker|kube-ipvs|lo)/ {print $4}' | cut -d/ -f1 | grep -vE '^(127\.|169\.254\.)' | sort -u >"$ips" || true
+elif command -v kubectl >/dev/null 2>&1; then
+    # In a host-network Pod the container image has no iproute2; the node's
+    # InternalIP is the same host identity the ip filter above would keep.
+    kubectl get node "$(hostname -s)" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null \
+        | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | grep -vE '^(127\.|169\.254\.)' | sort -u >"$ips" || true
+else
+    hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | grep -vE '^(127\.|169\.254\.)' | sort -u >"$ips" || true
+fi
 hosts="$tmp/hosts.txt"
 awk '$1 !~ /^#/ {for (i=2;i<=NF;i++){if (\$i ~ /^#/) break; print \$i}}' /etc/hosts 2>/dev/null | grep -vE '^$|^localhost' | sort -u >"$hosts" || true
 for f in "$hostnames" "$ips"; do
