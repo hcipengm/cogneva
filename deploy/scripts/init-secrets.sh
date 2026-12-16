@@ -430,6 +430,8 @@ ensure_random admin-password
 # 就等于鉴权域每轮换签。
 ensure_random evolution-jwt-secret
 ensure_random meili-master-key
+# 包级加密口令：备份包落盘/出站前先加密，恢复与演练用同一把。
+ensure_random backup-package-key
 
 echo "==> Patroni 数据面凭证（缺失才创建）"
 # 两实例同步复制多站点的数据库 Pod 读这三把；交付面只声明对象与类型，
