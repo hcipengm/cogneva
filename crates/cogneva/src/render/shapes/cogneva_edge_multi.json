@@ -89,7 +89,7 @@
      {
       "name": "cogneva",
       "image": "localhost:30500/cogneva:local",
-      "imagePullPolicy": "Always",
+      "imagePullPolicy": "IfNotPresent",
       "ports": [
        {
         "name": "http",
@@ -333,6 +333,18 @@
        {
         "name": "COGNEVA_SELF_EVOLUTION_EXECUTOR_ENABLED",
         "value": "false"
+       },
+       {
+        "name": "GIT_CONFIG_COUNT",
+        "value": "1"
+       },
+       {
+        "name": "GIT_CONFIG_KEY_0",
+        "value": "safe.directory"
+       },
+       {
+        "name": "GIT_CONFIG_VALUE_0",
+        "value": "*"
        }
       ],
       "startupProbe": {
@@ -390,6 +402,11 @@
         "name": "build-gate",
         "mountPath": "/var/lib/cogneva-build-gate",
         "readOnly": true
+       },
+       {
+        "name": "git-remote",
+        "mountPath": "/host-git",
+        "readOnly": true
        }
       ]
      }
@@ -428,6 +445,13 @@
       "name": "build-gate",
       "hostPath": {
        "path": "/var/lib/cogneva-build-gate",
+       "type": "DirectoryOrCreate"
+      }
+     },
+     {
+      "name": "git-remote",
+      "hostPath": {
+       "path": "/var/lib/cogneva-data/git-remote",
        "type": "DirectoryOrCreate"
       }
      }
