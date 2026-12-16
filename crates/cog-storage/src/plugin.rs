@@ -14,6 +14,48 @@ use crate::pools::{ConfigPool, ExplainPool, MessagesPool, RedisClient, UsersPool
 // wall: 等=单连接池里那条连接 / 等不到=这次探活读作「读不到」，不跟着一起排队——池满本身就是读数 / 续跑=能，下一拍再探
 const CONNECTION_ACQUIRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Keep trying the startup database operation until it succeeds or shutdown is
+/// requested.
+///
+/// PostgreSQL is a separate Pod and may still be starting, or a worker-site
+/// process's first acquire across the tunnel may exceed the request acquire
+/// budget. A single failed startup attempt used to exit the process; the
+/// startup probe budget is the measured outer bound that stops a pod whose
+/// database never answers, so this loop adds no second, picked attempt count.
+async fn retry_startup_connect<T, F, Fut>(
+    retry_delay: std::time::Duration,
+    shutdown: Option<&cog_core::ShutdownSignal>,
+    mut attempt: F,
+    mut on_error: impl FnMut(u64, &str),
+) -> Result<T, String>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let mut attempts = 0u64;
+    loop {
+        attempts += 1;
+        match attempt().await {
+            Ok(value) => return Ok(value),
+            Err(detail) => {
+                on_error(attempts, &detail);
+                if let Some(signal) = shutdown {
+                    tokio::select! {
+                        _ = tokio::time::sleep(retry_delay) => {}
+                        _ = signal.wait() => {
+                            return Err(format!(
+                                "shutdown requested after {attempts} startup attempts: {detail}"
+                            ));
+                        }
+                    }
+                } else if !retry_delay.is_zero() {
+                    tokio::time::sleep(retry_delay).await;
+                }
+            }
+        }
+    }
+}
+
 /// Storage plugin that creates and publishes PostgreSQL pools and Redis client.
 pub struct StoragePlugin {
     initialized: bool,
@@ -123,21 +165,48 @@ impl cog_core::SystemPlugin for StoragePlugin {
         // the metrics backend can publish them once it exists. The value is
         // what the next reader needs: obeying the budget and not saying which
         // ceiling was in force leaves the fix's effect unreadable.
+        let startup_shutdown = ctx
+            .consume::<cog_core::ShutdownSignal>()
+            .map(|s| (*s).clone());
+        let startup_retry_delay = std::time::Duration::from_secs(pg_acquire_timeout_secs);
         let mut pg_pool_ceiling: Option<(u32, &'static str)> = None;
         let database_url_for_publishing = db_url.clone();
         let (users_pool, messages_pool, config_pool, explain_pool) = if let Some(url) = db_url {
-            let migrator = crate::migrate::Migrator::new(crate::migrate::migrations_dir(&app_dir));
-            match migrator.run(&url).await {
-                Ok(()) => info!("Database migrations applied successfully"),
-                Err(e) => {
-                    let detail = redact_error_text(&e.to_string(), &url);
-                    if strict_persistence {
-                        return Err(cog_core::SFError::Config(format!(
-                            "Database migration failed (strict_persistence=true): {}",
-                            detail
-                        )));
+            let migrations_dir = crate::migrate::migrations_dir(&app_dir);
+            if strict_persistence {
+                retry_startup_connect(
+                    startup_retry_delay,
+                    startup_shutdown.as_ref(),
+                    || {
+                        let url = url.clone();
+                        let dir = migrations_dir.clone();
+                        async move {
+                            crate::migrate::Migrator::new(dir)
+                                .run(&url)
+                                .await
+                                .map_err(|e| redact_error_text(&e.to_string(), &url))
+                        }
+                    },
+                    |attempt, detail| {
+                        warn!(
+                            attempt,
+                            "Database migration failed at startup (strict_persistence=true); retrying while the startup probe budget allows: {detail}"
+                        );
+                    },
+                )
+                .await
+                .map_err(cog_core::SFError::Config)?;
+                info!("Database migrations applied successfully");
+            } else {
+                match crate::migrate::Migrator::new(migrations_dir)
+                    .run(&url)
+                    .await
+                {
+                    Ok(()) => info!("Database migrations applied successfully"),
+                    Err(e) => {
+                        let detail = redact_error_text(&e.to_string(), &url);
+                        warn!("Database migration failed: {}", detail);
                     }
-                    warn!("Database migration failed: {}", detail);
                 }
             }
 
@@ -198,15 +267,14 @@ impl cog_core::SystemPlugin for StoragePlugin {
             };
             let pg_min_connections = pg_min_connections.min(pg_max_connections);
 
-            async fn connect_pool(
+            async fn open_pool(
                 u: String,
-                strict_persistence: bool,
                 pg_max_connections: u32,
                 pg_min_connections: u32,
                 pg_acquire_timeout_secs: u64,
                 pg_idle_timeout_secs: u64,
-            ) -> Result<Option<sqlx::PgPool>, String> {
-                match sqlx::postgres::PgPoolOptions::new()
+            ) -> Result<sqlx::PgPool, String> {
+                sqlx::postgres::PgPoolOptions::new()
                     .max_connections(pg_max_connections)
                     .min_connections(pg_min_connections)
                     .acquire_timeout(std::time::Duration::from_secs(pg_acquire_timeout_secs))
@@ -224,25 +292,64 @@ impl cog_core::SystemPlugin for StoragePlugin {
                     })
                     .connect(&u)
                     .await
-                {
-                    Ok(pool) => {
-                        info!("PostgreSQL pool created: {}", redact_database_url(&u));
-                        Ok(Some(pool))
-                    }
-                    Err(e) => {
+                    .map_err(|e| {
                         let redacted_url = redact_database_url(&u);
                         let detail = redact_error_text(&e.to_string(), &u);
-                        if strict_persistence {
-                            return Err(format!(
-                                "Failed to create PostgreSQL pool for {} (strict_persistence=true): {}",
-                                redacted_url, detail
-                            ));
+                        format!("Failed to create PostgreSQL pool for {redacted_url}: {detail}")
+                    })
+            }
+
+            async fn connect_pool(
+                u: String,
+                strict_persistence: bool,
+                pg_max_connections: u32,
+                pg_min_connections: u32,
+                pg_acquire_timeout_secs: u64,
+                pg_idle_timeout_secs: u64,
+                retry_delay: std::time::Duration,
+                shutdown: Option<&cog_core::ShutdownSignal>,
+            ) -> Result<Option<sqlx::PgPool>, String> {
+                if strict_persistence {
+                    let pool = retry_startup_connect(
+                        retry_delay,
+                        shutdown,
+                        || {
+                            open_pool(
+                                u.clone(),
+                                pg_max_connections,
+                                pg_min_connections,
+                                pg_acquire_timeout_secs,
+                                pg_idle_timeout_secs,
+                            )
+                        },
+                        |attempt, detail| {
+                            warn!(
+                                attempt,
+                                "PostgreSQL pool connect failed at startup (strict_persistence=true); retrying while the startup probe budget allows: {detail}"
+                            );
+                        },
+                    )
+                    .await?;
+                    info!("PostgreSQL pool created: {}", redact_database_url(&u));
+                    Ok(Some(pool))
+                } else {
+                    match open_pool(
+                        u.clone(),
+                        pg_max_connections,
+                        pg_min_connections,
+                        pg_acquire_timeout_secs,
+                        pg_idle_timeout_secs,
+                    )
+                    .await
+                    {
+                        Ok(pool) => {
+                            info!("PostgreSQL pool created: {}", redact_database_url(&u));
+                            Ok(Some(pool))
                         }
-                        warn!(
-                            "Failed to create PostgreSQL pool for {}: {}. Falling back to memory.",
-                            redacted_url, detail
-                        );
-                        Ok(None)
+                        Err(detail) => {
+                            warn!("{detail}. Falling back to memory.");
+                            Ok(None)
+                        }
                     }
                 }
             }
@@ -254,6 +361,8 @@ impl cog_core::SystemPlugin for StoragePlugin {
                 pg_min_connections,
                 pg_acquire_timeout_secs,
                 pg_idle_timeout_secs,
+                startup_retry_delay,
+                startup_shutdown.as_ref(),
             )
             .await
             .map_err(cog_core::SFError::Config)?;
@@ -264,6 +373,8 @@ impl cog_core::SystemPlugin for StoragePlugin {
                 pg_min_connections,
                 pg_acquire_timeout_secs,
                 pg_idle_timeout_secs,
+                startup_retry_delay,
+                startup_shutdown.as_ref(),
             )
             .await
             .map_err(cog_core::SFError::Config)?;
@@ -274,6 +385,8 @@ impl cog_core::SystemPlugin for StoragePlugin {
                 pg_min_connections,
                 pg_acquire_timeout_secs,
                 pg_idle_timeout_secs,
+                startup_retry_delay,
+                startup_shutdown.as_ref(),
             )
             .await
             .map_err(cog_core::SFError::Config)?;
@@ -284,6 +397,8 @@ impl cog_core::SystemPlugin for StoragePlugin {
                 pg_min_connections,
                 pg_acquire_timeout_secs,
                 pg_idle_timeout_secs,
+                startup_retry_delay,
+                startup_shutdown.as_ref(),
             )
             .await
             .map_err(cog_core::SFError::Config)?;
@@ -2316,5 +2431,52 @@ mod budget_tests {
         // Both produce the same value; neither bound decided it, so naming
         // the server would misreport the provenance.
         assert_eq!(bound_and_source(12, 12), (12, "tied"));
+    }
+
+    #[tokio::test]
+    async fn a_transient_startup_failure_is_retried_until_the_database_answers() {
+        let mut attempts = 0u64;
+        let mut observed = Vec::new();
+        let value = retry_startup_connect(
+            std::time::Duration::ZERO,
+            None,
+            || {
+                attempts += 1;
+                let n = attempts;
+                async move {
+                    if n < 3 {
+                        Err(format!("not ready {n}"))
+                    } else {
+                        Ok("pool")
+                    }
+                }
+            },
+            |attempt, detail| observed.push((attempt, detail.to_string())),
+        )
+        .await
+        .expect("the retry must return once the attempt succeeds");
+        assert_eq!(value, "pool");
+        assert_eq!(attempts, 3);
+        assert_eq!(observed.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_request_stops_the_startup_retry() {
+        let shutdown = cog_core::ShutdownSignal::new();
+        shutdown.trigger();
+        let mut attempts = 0u64;
+        let error = retry_startup_connect(
+            std::time::Duration::from_secs(1),
+            Some(&shutdown),
+            || {
+                attempts += 1;
+                async { Err::<(), String>("down".to_string()) }
+            },
+            |_, _| {},
+        )
+        .await
+        .expect_err("shutdown must stop retrying a database that never answers");
+        assert!(error.contains("shutdown requested"), "{error}");
+        assert_eq!(attempts, 1);
     }
 }
