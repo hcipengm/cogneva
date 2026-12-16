@@ -392,6 +392,16 @@ where
     refusal
 }
 
+/// A server error that means this socket points at a demoted replica after a
+/// Sentinel failover; the command must be retried on a freshly resolved master.
+fn is_failover_error(error: &RedisError) -> bool {
+    error.code() == Some("READONLY") || error.to_string().contains("READONLY")
+}
+
+fn is_reconnectable(error: &RedisError) -> bool {
+    error.is_io_error() || error.is_connection_dropped() || is_failover_error(error)
+}
+
 #[async_trait]
 impl MessageBackend for RedisMessageBackend {
     async fn payload_limit(&self, _subject: &str) -> SFResult<Option<usize>> {
@@ -404,7 +414,7 @@ impl MessageBackend for RedisMessageBackend {
         let mut conn = self.connection.read().await.clone();
         match conn.xadd(subject, "*", &[("payload", payload)]).await {
             Ok::<String, RedisError>(_) => Ok(()),
-            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
+            Err(e) if is_reconnectable(&e) => {
                 let mut fresh = self.replace_connection().await?;
                 let _: String = fresh
                     .xadd(subject, "*", &[("payload", payload)])
@@ -423,7 +433,7 @@ impl MessageBackend for RedisMessageBackend {
         let mut conn = self.connection.read().await.clone();
         match run_batch(&mut conn, subject, payloads).await {
             Ok(()) => Ok(()),
-            Err(e) if e.is_io_error() || e.is_connection_dropped() => {
+            Err(e) if is_reconnectable(&e) => {
                 let mut fresh = self.replace_connection().await?;
                 run_batch(&mut fresh, subject, payloads)
                     .await
@@ -726,10 +736,18 @@ impl MessageBackend for RedisMessageBackend {
             return Ok(());
         }
         let mut conn = self.connection.read().await.clone();
-        let _: i64 = conn
-            .xack(stream, group, ids)
-            .await
-            .map_err(|e: RedisError| SFError::Redis(e.to_string()))?;
+        let ack: redis::RedisResult<i64> = conn.xack(stream, group, ids).await;
+        let _: i64 = match ack {
+            Ok(value) => value,
+            Err(e) if is_reconnectable(&e) => {
+                let mut fresh = self.replace_connection().await?;
+                fresh
+                    .xack(stream, group, ids)
+                    .await
+                    .map_err(|e: RedisError| SFError::Redis(e.to_string()))?
+            }
+            Err(e) => return Err(SFError::Redis(e.to_string())),
+        };
         // An ack is the moment an entry stops being anybody's work, so it is
         // also the moment the stream may stop paying for it. Letting the entry
         // stay makes the stream's length a lifetime traffic counter instead of

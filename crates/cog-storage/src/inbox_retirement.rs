@@ -34,8 +34,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use redis::aio::ConnectionManager;
-
 use crate::wal::RetireOutcome;
 
 /// The loop's name in the process's loop readings.
@@ -109,7 +107,7 @@ type WalkReply = (Vec<String>, Vec<String>, Vec<i64>, Vec<String>, Vec<i64>);
 
 /// Redis connection used by the pass.
 pub struct InboxRetirement {
-    connection: ConnectionManager,
+    connection: crate::redis::RedisConnection,
     readings: Arc<crate::inbox_orphan_readings::InboxOrphanReadings>,
 }
 
@@ -119,9 +117,9 @@ impl InboxRetirement {
     /// Takes a connection rather than a URL: the process keeps one shared Redis
     /// manager, and a second one would be a second pool of sockets for the same
     /// server.
-    pub fn new(connection: ConnectionManager) -> Self {
+    pub fn new(connection: impl Into<crate::redis::RedisConnection>) -> Self {
         Self {
-            connection,
+            connection: connection.into(),
             readings: Arc::new(crate::inbox_orphan_readings::InboxOrphanReadings::new()),
         }
     }

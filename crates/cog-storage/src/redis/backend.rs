@@ -1,29 +1,27 @@
 //! Redis connection pool and runtime backend for Type 1 Memory (session, cache, online status).
 
-use redis::{aio::ConnectionManager, AsyncCommands, RedisError};
+use redis::{AsyncCommands, RedisError};
 
 use cog_core::{SFError, SFResult};
 
-/// Redis backend wrapping a [`ConnectionManager`] (auto-reconnecting multiplexed connection).
+/// Redis backend wrapping a failover-following connection.
 #[derive(Clone)]
 pub struct RedisBackend {
-    conn: ConnectionManager,
+    conn: crate::redis::RedisConnection,
 }
 
 impl RedisBackend {
     /// Create a new backend from a Redis URL (e.g. `redis://127.0.0.1:6379`).
     pub async fn new(redis_url: &str) -> SFResult<Self> {
-        let endpoint = crate::redis::endpoint::Endpoint::from_env(redis_url);
-        let client = endpoint.client().await.map_err(|e| SFError::Adapter {
+        let _endpoint = crate::redis::endpoint::Endpoint::from_env(redis_url);
+        crate::redis::endpoint::Endpoint::validate(redis_url).map_err(|e| SFError::Adapter {
             provider: "redis".into(),
             message: format!("open client failed: {}", e),
         })?;
-        let conn = crate::redis::connect(&client)
-            .await
-            .map_err(|e| SFError::Adapter {
-                provider: "redis".into(),
-                message: format!("connect failed: {}", e),
-            })?;
+        let conn = crate::redis::RedisConnection::from_url_with_budget(
+            redis_url,
+            crate::redis::RedisConnectBudget::from_env(),
+        );
         Ok(Self { conn })
     }
 

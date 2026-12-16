@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use redis::aio::ConnectionManager;
 use redis::{AsyncCommands, RedisError};
 use std::collections::HashMap;
 
@@ -12,47 +11,18 @@ use crate::postgres::state_reads::agent_state_from_json;
 
 /// Redis-backed state backend.
 pub struct RedisStateBackend {
-    connection: ConnectionManager,
+    connection: crate::redis::RedisConnection,
 }
 
 impl RedisStateBackend {
     pub async fn new(redis_url: &str) -> SFResult<Self> {
-        let endpoint = crate::redis::endpoint::Endpoint::from_env(redis_url);
-        let mut last_err = None;
-        for attempt in 0..3 {
-            let client = match endpoint.client().await {
-                Ok(client) => client,
-                Err(e) => {
-                    last_err = Some(e);
-                    if attempt < 2 {
-                        tokio::time::sleep(std::time::Duration::from_millis(
-                            200 * (attempt + 1) as u64,
-                        ))
-                        .await;
-                    }
-                    continue;
-                }
-            };
-            match crate::redis::connect(&client).await {
-                Ok(connection) => return Ok(Self { connection }),
-                Err(e) => {
-                    last_err = Some(e);
-                    if attempt < 2 {
-                        tokio::time::sleep(std::time::Duration::from_millis(
-                            200 * (attempt + 1) as u64,
-                        ))
-                        .await;
-                    }
-                }
-            }
-        }
-        Err(SFError::Redis(
-            last_err
-                .unwrap_or_else(|| {
-                    redis::RedisError::from((redis::ErrorKind::IoError, "unknown connection error"))
-                })
-                .to_string(),
-        ))
+        crate::redis::endpoint::Endpoint::validate(redis_url)
+            .map_err(|e| SFError::Redis(e.to_string()))?;
+        let connection = crate::redis::RedisConnection::from_url_with_budget(
+            redis_url,
+            crate::redis::RedisConnectBudget::from_env(),
+        );
+        Ok(Self { connection })
     }
 
     fn agent_key(agent_id: &str) -> String {

@@ -435,7 +435,7 @@ pub const WAL_KEY_PREFIX: &str = "wal:";
 /// than the list.
 #[derive(Clone)]
 pub struct RedisWalBackend {
-    client: redis::aio::ConnectionManager,
+    client: crate::redis::RedisConnection,
     /// Maximum number of entries per session list.
     /// When exceeded, older entries are trimmed via LTRIM.
     /// `None` disables auto-trim (default).
@@ -460,24 +460,22 @@ impl RedisWalBackend {
     /// opened one hands it here rather than opening a second. Same shape as the
     /// dead-letter queue and the agent registry, which share the connection the
     /// plugin opened once.
-    pub fn from_connection(client: redis::aio::ConnectionManager) -> Self {
+    pub fn from_connection(client: impl Into<crate::redis::RedisConnection>) -> Self {
         Self {
-            client,
+            client: client.into(),
             max_entries: None,
         }
     }
 
     pub async fn new(redis_url: &str) -> Result<Self, WalError> {
-        let endpoint = crate::redis::endpoint::Endpoint::from_env(redis_url);
-        let client = endpoint
-            .client()
-            .await
+        crate::redis::endpoint::Endpoint::validate(redis_url)
             .map_err(|e| WalError::Backend(e.to_string()))?;
-        let conn = crate::redis::connect(&client)
-            .await
-            .map_err(|e| WalError::Backend(e.to_string()))?;
+        let client = crate::redis::RedisConnection::from_url_with_budget(
+            redis_url,
+            crate::redis::RedisConnectBudget::from_env(),
+        );
         Ok(Self {
-            client: conn,
+            client,
             max_entries: None,
         })
     }
