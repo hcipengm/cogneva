@@ -242,7 +242,7 @@ fi
 # differently when it is lossy. The bound a frame must obey is the cluster's
 # narrowest reading, so each host publishes what it measured and everyone takes
 # the smallest. A cluster that cannot be read leaves the local reading standing.
-node_name="$(hostname)"
+node_name="${COGNEVA_NODE_NAME:-$(hostname)}"
 now="$(date +%s)"
 [ "${DRY_RUN:-0}" = "1" ] || \
     "${KUBECTL[@]}" annotate node "$node_name" "cogneva.io/tunnel-mtu=$inner" "cogneva.io/tunnel-mtu-at=$now" --overwrite >/dev/null 2>&1 || true
