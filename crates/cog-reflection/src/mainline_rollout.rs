@@ -4124,7 +4124,7 @@ impl RolloutExecutor {
                         "get",
                         kind,
                         "-o",
-                        "jsonpath={range .items[*]}{.metadata.name} {.metadata.generation}{\"\\n\"}{end}",
+                        "jsonpath={range .items[*]}{.metadata.name} {.metadata.generation} {.metadata.annotations.cogneva\\.io/rollout-settle}{\"\\n\"}{end}",
                     ],
                     self.rollout_timeout_secs,
                 )
@@ -4137,6 +4137,15 @@ impl RolloutExecutor {
                 let Ok(generation) = generation.parse::<i64>() else {
                     continue;
                 };
+                // A workload whose startup is measured in minutes cannot be
+                // allowed to hold the rollout's support settle gate: a worker
+                // edge replica's image update converges on its own Deployment
+                // while the server-site workloads roll. The annotation is
+                // explicit so a long start is a declared property, not a name
+                // this function knows.
+                if parts.next() == Some("non-blocking") {
+                    continue;
+                }
                 out.push(SupportWorkload {
                     kind,
                     name: name.to_string(),

@@ -124,5 +124,9 @@ mod tests {
             .iter()
             .any(|e| e["name"] == "COGNEVA_GITOPS_REPO_URL" && e["value"] == "/host-git"));
         assert_eq!(c["imagePullPolicy"], "IfNotPresent");
+        assert_eq!(
+            edge["metadata"]["annotations"]["cogneva.io/rollout-settle"], "non-blocking",
+            "the exposed worker edge's measured startup must not hold the server rollout"
+        );
     }
 }

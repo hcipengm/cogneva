@@ -3132,6 +3132,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   annotations:
+    cogneva.io/rollout-settle: non-blocking
     cogneva.io/startup-policy: measured
   labels:
     app.kubernetes.io/component: edge
