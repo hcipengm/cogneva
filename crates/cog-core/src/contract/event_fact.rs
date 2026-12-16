@@ -115,6 +115,8 @@ pub enum EventPayload {
     ChangeDelivered(crate::contract::event_change::ChangeDeliveredFact),
     /// 一段正文被擦除。
     Redacted(crate::contract::event_redaction::RedactedFact),
+    /// 文档同步发生过的一件事（投影 / 回写提案 / 回写提交 / 冲突）。
+    DocSync(crate::contract::event_doc_sync::DocSyncFact),
 }
 
 /// 一类事件回答的是哪一类问题。
@@ -161,7 +163,8 @@ impl EventPayload {
             | Self::BuildPlanned(..)
             | Self::StoragePressureRaised(..)
             | Self::StoragePressureDecided(..)
-            | Self::Redacted(..) => EventClass::Domain,
+            | Self::Redacted(..)
+            | Self::DocSync(..) => EventClass::Domain,
         }
     }
 }
@@ -228,6 +231,7 @@ impl EventPayload {
             EventPayload::StoragePressureRaised(..) | EventPayload::StoragePressureDecided(..) => {
                 STORAGE_PRESSURE_KIND
             }
+            EventPayload::DocSync(..) => "doc_sync",
         }
     }
 
@@ -264,6 +268,7 @@ impl EventPayload {
                 Some(call.unit_of_work.clone()).filter(|t| !t.trim().is_empty())
             }
             EventPayload::LlmSkip(fact) => fact.task_id.clone().filter(|t| !t.trim().is_empty()),
+            EventPayload::DocSync(fact) => fact.task_id.clone().filter(|t| !t.trim().is_empty()),
             _ => None,
         }
     }
@@ -690,6 +695,34 @@ impl EventPayload {
                     .expect("TerminalRevisedFact is serializable")
                     .to_string(),
             },
+            EventPayload::DocSync(fact) => {
+                let task_id = fact.task_id.clone().filter(|t| !t.trim().is_empty());
+                let agent_id = fact
+                    .agent_id
+                    .clone()
+                    .filter(|a| !a.trim().is_empty())
+                    .unwrap_or_else(|| "doc-sync".into());
+                let content_id = fact
+                    .source_rev
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .or(fact.proposed_sha256.as_deref())
+                    .unwrap_or("-");
+                let base_id = fact.base_rev.as_deref().unwrap_or("-");
+                Parts {
+                    step: fact.action.clone(),
+                    agent_id,
+                    task_id,
+                    idempotency_key: format!(
+                        "doc_sync:{}:{}:{}:{}",
+                        fact.doc_path, fact.action, content_id, base_id
+                    ),
+                    workspace: None,
+                    attributes: serde_json::to_value(fact)
+                        .expect("DocSyncFact is serializable")
+                        .to_string(),
+                }
+            }
             EventPayload::Redacted(fact) => Parts {
                 step: "redact".into(),
                 agent_id: fact.actor.clone(),
@@ -904,6 +937,26 @@ mod tests {
             "change_measured",
             "verified",
             "8ae880b176b2b99653735cedb73304ebbdd41d798882d2e1d3013d8d577a1050",
+        ),
+        (
+            "doc_sync",
+            "conflict",
+            "6d8ef86982c8aaf4554216a504668956dc2474a7d493c3596e163a41ee6a22ee",
+        ),
+        (
+            "doc_sync",
+            "projected",
+            "0806dfc82b0519b3d64838dd9f1000a90be095f752d46dfa7da2dd6d72043a9a",
+        ),
+        (
+            "doc_sync",
+            "writeback_committed",
+            "b7f8569ac51c76cf5d671e53b0ac95ff3def97d0b07afd3251e469971f6ab52d",
+        ),
+        (
+            "doc_sync",
+            "writeback_proposed",
+            "b6f80c82e45abebdba060d2ce2da787ae69429068dc3e4005b8b395ae28c0961",
         ),
         (
             "employee",
@@ -1285,6 +1338,66 @@ mod tests {
                 bytes: 10,
                 reason: "owner asked".into(),
                 actor: "owner".into(),
+            }),
+            EventPayload::DocSync(crate::contract::event_doc_sync::DocSyncFact {
+                action: "projected".into(),
+                doc_path: "internal-docs/design.md".into(),
+                source_rev: Some("abc123".into()),
+                sha256: Some("0123456789abcdef".into()),
+                base_rev: None,
+                base_sha256: None,
+                proposed_sha256: None,
+                object_ref: None,
+                commit: None,
+                wiki_path: Some("design-docs/internal-docs/design.md".into()),
+                reason: None,
+                task_id: None,
+                agent_id: Some("doc-sync".into()),
+            }),
+            EventPayload::DocSync(crate::contract::event_doc_sync::DocSyncFact {
+                action: "writeback_proposed".into(),
+                doc_path: "internal-docs/design.md".into(),
+                source_rev: None,
+                sha256: None,
+                base_rev: Some("abc123".into()),
+                base_sha256: Some("0123456789abcdef".into()),
+                proposed_sha256: Some("fedcba9876543210".into()),
+                object_ref: Some("wiki://design-docs/internal-docs/design.md@proposal".into()),
+                commit: None,
+                wiki_path: None,
+                reason: None,
+                task_id: Some("t-1".into()),
+                agent_id: Some("employee:7".into()),
+            }),
+            EventPayload::DocSync(crate::contract::event_doc_sync::DocSyncFact {
+                action: "writeback_committed".into(),
+                doc_path: "internal-docs/design.md".into(),
+                source_rev: Some("def456".into()),
+                sha256: Some("fedcba9876543210".into()),
+                base_rev: Some("abc123".into()),
+                base_sha256: Some("0123456789abcdef".into()),
+                proposed_sha256: None,
+                object_ref: None,
+                commit: Some("commit123".into()),
+                wiki_path: None,
+                reason: None,
+                task_id: None,
+                agent_id: Some("doc-sync".into()),
+            }),
+            EventPayload::DocSync(crate::contract::event_doc_sync::DocSyncFact {
+                action: "conflict".into(),
+                doc_path: "internal-docs/design.md".into(),
+                source_rev: Some("def456".into()),
+                sha256: Some("fedcba9876543210".into()),
+                base_rev: Some("abc123".into()),
+                base_sha256: Some("0123456789abcdef".into()),
+                proposed_sha256: None,
+                object_ref: None,
+                commit: None,
+                wiki_path: None,
+                reason: Some("base_moved".into()),
+                task_id: None,
+                agent_id: Some("doc-sync".into()),
             }),
         ]
     }

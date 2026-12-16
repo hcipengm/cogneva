@@ -131,6 +131,7 @@ pub(crate) struct LedgerRow {
     pub terminal: String,
     pub now: String,
     pub gap: String,
+    pub design_docs: String,
     pub created_at: DateTime<Utc>,
     pub priority: i32,
     pub max_retries: i32,
@@ -180,6 +181,7 @@ impl LedgerRow {
             ))
         })?;
         let input: serde_json::Value = serde_json::from_str(&self.input)?;
+        let design_docs: Vec<cog_core::DesignDocRef> = serde_json::from_str(&self.design_docs)?;
         let result = match self.attempt_result.as_deref() {
             Some(text) => Some(serde_json::from_str(text)?),
             None => None,
@@ -206,6 +208,7 @@ impl LedgerRow {
             terminal: self.terminal,
             now: self.now,
             gap: self.gap,
+            design_docs,
             result,
             error: self.error_text,
             // The cause is read from its code, never guessed from the text:
@@ -288,6 +291,14 @@ SELECT d.workspace_id       AS workspace_id,
        d.terminal           AS terminal,
        d.now                AS now,
        d.gap                AS gap,
+       COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                       'doc_path', dd.doc_path,
+                       'source_rev', dd.source_rev,
+                       'sha256', dd.sha256)
+                   ORDER BY dd.ordinal)
+                   FROM task_design_docs dd
+                  WHERE dd.task_id = d.task_id AND dd.rev = d.rev),
+                '[]'::jsonb)::text AS design_docs,
        d.created_at         AS created_at,
        d.priority           AS priority,
        d.max_retries        AS max_retries,
@@ -516,6 +527,15 @@ pub(crate) async fn save_definition(
                    AND planner_verified IS NOT DISTINCT FROM $20
                    AND planner_source IS NOT DISTINCT FROM $21
                    AND terminal = $22 AND now = $23 AND gap = $24
+                   AND COALESCE((SELECT jsonb_agg(jsonb_build_object(
+                           'doc_path', dd.doc_path,
+                           'source_rev', dd.source_rev,
+                           'sha256', dd.sha256)
+                       ORDER BY dd.ordinal)
+                       FROM task_design_docs dd
+                      WHERE dd.task_id = task_defined.task_id
+                        AND dd.rev = task_defined.rev),
+                       '[]'::jsonb) = $25::jsonb
                ), FALSE)
           FROM task_defined
          WHERE task_id = $1 AND rev = (SELECT MAX(rev) FROM task_defined WHERE task_id = $1)
@@ -550,6 +570,7 @@ pub(crate) async fn save_definition(
     .bind(&task.terminal)
     .bind(&task.now)
     .bind(&task.gap)
+    .bind(serde_json::to_string(&task.design_docs)?)
     .fetch_one(&mut *conn)
     .await
     .map_err(|e| SFError::Database(e.to_string()))?;
@@ -749,6 +770,30 @@ pub(crate) async fn insert_definition_row(
         .bind(kind)
         .bind(scope)
         .bind(literal)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| SFError::Database(e.to_string()))?;
+    }
+    // Design-document references of this revision: a projection of
+    // `Task.design_docs`, rewritten with the definition row. The full list
+    // lives in the `task_defined` event; these rows are for lookup by document
+    // and revision.
+    sqlx::query("DELETE FROM task_design_docs WHERE task_id = $1 AND rev = $2")
+        .bind(&task.id)
+        .bind(rev)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| SFError::Database(e.to_string()))?;
+    for (ordinal, doc) in task.design_docs.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO task_design_docs              (task_id, rev, ordinal, doc_path, source_rev, sha256)              VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(&task.id)
+        .bind(rev)
+        .bind(ordinal as i32)
+        .bind(&doc.doc_path)
+        .bind(&doc.source_rev)
+        .bind(&doc.sha256)
         .execute(&mut *conn)
         .await
         .map_err(|e| SFError::Database(e.to_string()))?;

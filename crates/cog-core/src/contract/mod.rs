@@ -25,6 +25,7 @@ pub mod event_kinds;
 pub use event_kinds::STORAGE_PRESSURE_KIND;
 pub mod event_build;
 pub mod event_change;
+pub mod event_doc_sync;
 pub mod event_employee;
 pub mod event_key;
 pub mod event_log;

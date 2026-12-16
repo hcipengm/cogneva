@@ -19,6 +19,7 @@ pub mod database_health;
 pub mod dataset_catalog;
 pub mod decision_stats_store;
 pub mod dialogue;
+pub mod doc_sync_store;
 pub mod employee_events;
 pub mod event_log;
 pub mod governance_store;

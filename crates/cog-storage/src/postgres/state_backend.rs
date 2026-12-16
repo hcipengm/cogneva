@@ -236,6 +236,23 @@ CREATE TABLE IF NOT EXISTS task_change_identity (
                 PRIMARY KEY (task_id, rev, ordinal)
             )
 ;
+-- Design-document references carried by a definition revision (migration 158).
+-- One task cites several documents, so they are rows; readers ask which tasks
+-- cite a document/revision by name. `insert_definition_row` rewrites each
+-- revision's rows from the `task_defined` event payload.
+CREATE TABLE IF NOT EXISTS task_design_docs (
+                task_id TEXT NOT NULL,
+                rev BIGINT NOT NULL,
+                ordinal INTEGER NOT NULL,
+                doc_path TEXT NOT NULL,
+                source_rev TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                PRIMARY KEY (task_id, rev, ordinal)
+            )
+;
+CREATE INDEX IF NOT EXISTS idx_task_design_docs_ref
+            ON task_design_docs (doc_path, source_rev, sha256)
+;
 CREATE TABLE IF NOT EXISTS task_transition (
                 task_id TEXT NOT NULL,
                 seq BIGINT NOT NULL,
@@ -683,6 +700,16 @@ impl PostgresStateBackend {
             });
         }
 
+        if updated.status == cog_core::TaskStatus::Completed && !updated.design_docs.is_empty() {
+            let sync_state = super::doc_sync_store::doc_sync_state_on(&mut tx).await?;
+            for doc in &updated.design_docs {
+                if let Some(problem) = sync_state.ref_problem(doc) {
+                    return Err(SFError::Validation(format!(
+                        "task {task_id} cannot enter completed: {problem}"
+                    )));
+                }
+            }
+        }
         task_ledger::save_definition(&mut tx, workspace_id, updated).await?;
         if updated.status != current {
             match updated.status {

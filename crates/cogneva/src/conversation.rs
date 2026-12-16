@@ -4507,6 +4507,7 @@ mod tests {
                 terminal: item.terminal.clone(),
                 now: item.now.clone(),
                 gap: item.gap.clone(),
+                design_docs: Vec::new(),
                 result: None,
                 error: None,
                 error_cause: None,

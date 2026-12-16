@@ -39,6 +39,7 @@ fn make_task(id: &str, task_type: TaskType, blocked_by: Vec<String>, workspace: 
         terminal: "the task reaches a terminal state the shared queue records".into(),
         now: String::new(),
         gap: String::new(),
+        design_docs: Vec::new(),
         result: None,
         error: None,
         error_cause: None,

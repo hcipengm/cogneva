@@ -9,6 +9,7 @@
 //! document is still on disk.
 
 pub mod distiller;
+pub mod doc_sync;
 pub mod indexer;
 pub mod manager;
 pub mod meilisearch;

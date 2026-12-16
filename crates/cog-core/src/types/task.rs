@@ -126,6 +126,58 @@ pub struct ActionPlannerMeta {
     pub timestamp: Option<DateTime<Utc>>,
 }
 
+/// A design document this task is to be implemented against.
+///
+/// The reference is a pointer into the private document repository: a stable
+/// repository-relative path, the commit revision the task was written against,
+/// and the sha256 of that revision's bytes. The task fact stream stores the
+/// reference, never the document body; whether the reference is still current
+/// is derived from the document projection, not copied into the task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesignDocRef {
+    /// Stable repository-relative path (forward slashes, no leading `./`).
+    pub doc_path: String,
+    /// Immutable commit revision in the private document repository.
+    pub source_rev: String,
+    /// Lowercase hex sha256 of the document bytes at `source_rev`.
+    pub sha256: String,
+}
+
+impl DesignDocRef {
+    /// Why this reference is malformed, or `None` when it has a safe path, a
+    /// non-empty revision, and a lowercase hex sha256.
+    pub fn malformed_reason(&self) -> Option<&'static str> {
+        let path = self.doc_path.as_str();
+        if path.trim().is_empty() {
+            return Some("design_docs.doc_path is empty");
+        }
+        if path != path.trim() {
+            return Some("design_docs.doc_path has surrounding whitespace");
+        }
+        if path.starts_with('/') || path.starts_with("./") || path.contains('\\') {
+            return Some("design_docs.doc_path must be repository-relative with forward slashes");
+        }
+        if path
+            .split('/')
+            .any(|segment| segment == ".." || segment.is_empty())
+        {
+            return Some("design_docs.doc_path has an empty or parent segment");
+        }
+        if self.source_rev.trim().is_empty() {
+            return Some("design_docs.source_rev is empty");
+        }
+        if self.sha256.len() != 64
+            || !self
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Some("design_docs.sha256 must be 64 lowercase hex characters");
+        }
+        None
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Task {
     pub id: String,
@@ -149,6 +201,14 @@ pub struct Task {
     /// 终态减现在，用话写明缺什么；空 = 到终态。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub gap: String,
+    /// Design documents this task is to be implemented against.
+    ///
+    /// First-class rather than a key inside `input`: task gates, completion
+    /// review and verifiers read it by name. Old `task_defined` events decode
+    /// to an empty list and an empty list is omitted from serialization, so
+    /// existing payload bytes do not change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub design_docs: Vec<DesignDocRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1399,6 +1459,21 @@ impl Task {
             .collect()
     }
 
+    /// Whether this task changes the checkout or system and therefore must cite
+    /// design documents: a ledger item, or a task whose deliverable is a change
+    /// or a work product.
+    pub fn requires_design_docs(&self) -> bool {
+        let ledger_item = matches!(
+            &self.task_type,
+            TaskType::Custom(kind) if kind == crate::contract::ledger_item::LEDGER_ITEM_KIND
+        );
+        ledger_item
+            || matches!(
+                self.deliverable(),
+                Deliverable::Change | Deliverable::WorkProduct
+            )
+    }
+
     /// 这条任务带的三格；三格都空即不是待办，答 `None`。
     pub fn cells(&self) -> Option<(&str, &str, &str)> {
         if self.terminal.is_empty() && self.now.is_empty() && self.gap.is_empty() {
@@ -1418,6 +1493,7 @@ impl Task {
             terminal: String::new(),
             now: String::new(),
             gap: String::new(),
+            design_docs: Vec::new(),
             result: None,
             error: None,
             error_cause: None,
@@ -1472,6 +1548,14 @@ impl Task {
         self.lease_expires_at = None;
         self.created_at = now;
         self.updated_at = now;
+        for doc in &self.design_docs {
+            if let Some(reason) = doc.malformed_reason() {
+                return Err(format!(
+                    "task {} has a malformed design reference: {reason}",
+                    self.id
+                ));
+            }
+        }
         Ok(self)
     }
 

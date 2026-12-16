@@ -80,6 +80,10 @@ pub use mem::{
 
 #[cfg(feature = "postgres")]
 pub use postgres::body_store::PostgresBodyStore;
+pub use postgres::doc_sync_store::{
+    design_docs_allow_completion, doc_ref_state, doc_sync_state, record_doc_sync,
+    validate_doc_sync_fact, DocConflict, DocProjection, DocRefState, DocSyncState, DocWriteback,
+};
 pub use postgres::llm_call_events::LlmCallEventStore;
 pub use postgres::relay_outbox;
 pub use postgres::round_events::RoundEventStore;

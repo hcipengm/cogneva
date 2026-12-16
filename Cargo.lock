@@ -1485,13 +1485,16 @@ name = "cog-wiki"
 version = "0.5.10"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "cog-core",
+ "ed25519-dalek",
  "meilisearch-sdk",
  "regex",
  "schemars",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.18",
  "tokio",
  "tracing",

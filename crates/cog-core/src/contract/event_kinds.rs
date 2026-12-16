@@ -99,6 +99,10 @@ pub const KIND_FAMILIES: &[KindFamily] = &[
         aggregate: STORAGE_PRESSURE_KIND,
         kinds: &[STORAGE_PRESSURE_KIND],
     },
+    KindFamily {
+        aggregate: "doc_sync",
+        kinds: &["doc_sync"],
+    },
 ];
 
 /// 这一条属于哪一族。认不出的词原样返回：读侧拿它去查，查不到就是查不到，
@@ -279,6 +283,12 @@ pub const EVENT_CLASS_CENSUS: &[EventClassRow] = &[
         kind: "build_planned",
         writer: Some("crates/cogneva/src/cell_plan.rs"),
         reader: Some("crates/cogneva/src/build_plan_readings.rs"),
+        why: "",
+    },
+    EventClassRow {
+        kind: "doc_sync",
+        writer: Some("crates/cog-storage/src/postgres/doc_sync_store.rs"),
+        reader: Some("crates/cog-storage/src/postgres/doc_sync_store.rs"),
         why: "",
     },
     EventClassRow {

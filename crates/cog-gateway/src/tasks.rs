@@ -676,6 +676,17 @@ fn submitted_tasks(
                 meta.timestamp = Some(chrono::Utc::now());
             }
         }
+        if req.intent_kind == IntentKind::Task
+            && task.is_executable
+            && task.requires_design_docs()
+            && task.design_docs.is_empty()
+        {
+            return Err(ApiError::bad_request(format!(
+                "task {} changes code or a system and must cite at least one verified design document in design_docs",
+                task.id
+            ))
+            .with_code("design_doc_missing"));
+        }
         // 请求体里自带的交付记录先丢掉：那一格是服务端写的，里面有「谁说的」。
         if let Some(fields) = task.input.as_object_mut() {
             fields.remove(cog_core::types::task::INPUT_DELIVERABLE_RECORD);

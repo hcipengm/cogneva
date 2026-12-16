@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use cog_core::{StateBackend as _, Task, TaskStatus, TaskType};
+use cog_core::{DesignDocRef, StateBackend as _, Task, TaskStatus, TaskType};
 
 /// 状态词是否属于“还要做”的一类。`已落` 是历史，`已豁免` 是决定不做；
 /// `--open-only` 只搬这两类以外的行。
@@ -36,6 +36,24 @@ pub struct LedgerRow {
     pub now: String,
     pub gap: String,
     pub status: String,
+    /// Optional sixth cell: `doc_path@source_rev#sha256` entries separated by `;`.
+    pub design_docs: Vec<DesignDocRef>,
+}
+
+fn parse_design_doc_cell(cell: &str) -> Vec<DesignDocRef> {
+    cell.split([';', '；'])
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(|entry| {
+            let (rest, sha256) = entry.rsplit_once('#').unwrap_or((entry, ""));
+            let (doc_path, source_rev) = rest.rsplit_once('@').unwrap_or((rest, ""));
+            DesignDocRef {
+                doc_path: doc_path.trim().to_string(),
+                source_rev: source_rev.trim().to_string(),
+                sha256: sha256.trim().to_string(),
+            }
+        })
+        .collect()
 }
 
 /// 新任务进 ready 前的终态合同：终态格必须写清判据、存量入口、touches、verifier。
@@ -86,7 +104,7 @@ pub fn parse_rows(markdown: &str) -> Vec<LedgerRow> {
             .split('|')
             .map(str::trim)
             .collect();
-        if cells.len() != 5 {
+        if cells.len() != 5 && cells.len() != 6 {
             continue;
         }
         out.push(LedgerRow {
@@ -95,6 +113,10 @@ pub fn parse_rows(markdown: &str) -> Vec<LedgerRow> {
             now: cells[2].to_string(),
             gap: cells[3].to_string(),
             status: cells[4].to_string(),
+            design_docs: cells
+                .get(5)
+                .map(|cell| parse_design_doc_cell(cell))
+                .unwrap_or_default(),
         });
     }
     out
@@ -109,6 +131,7 @@ pub fn task_of(row: &LedgerRow, source: &str, task_id: &str) -> Task {
         serde_json::json!({ "imported_from": source, "source_row": row.id }),
     );
     task = task.with_cells(row.terminal.clone(), row.now.clone(), row.gap.clone());
+    task.design_docs = row.design_docs.clone();
     task.status = match row.status.as_str() {
         "已落" => TaskStatus::Completed,
         "已豁免" => TaskStatus::Cancelled,
@@ -194,6 +217,28 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let database = std::env::var(cog_core::env::DATABASE_URL)
         .map_err(|_| "set COGNEVA_DATABASE_URL to the task graph's database")?;
     let pool = sqlx::PgPool::connect(&database).await?;
+    let sync_state = cog_storage::doc_sync_state(&pool).await?;
+    let mut design_problems = Vec::new();
+    for row in &rows {
+        let task_id = task_id_for(&file, &row.id);
+        let task = task_of(row, &file, &task_id);
+        if task.requires_design_docs() && task.design_docs.is_empty() {
+            design_problems.push(format!("{}: design_doc_missing", row.id));
+            continue;
+        }
+        for doc in &task.design_docs {
+            if let Some(problem) = sync_state.ref_problem(doc) {
+                design_problems.push(format!("{}: {problem}", row.id));
+            }
+        }
+    }
+    if !design_problems.is_empty() {
+        return Err(format!(
+            "design-document references are not verified; nothing was written: {}",
+            design_problems.join("; ")
+        )
+        .into());
+    }
     let backend = cog_storage::PostgresStateBackend::new(pool);
     let mut written = 0usize;
     let mut mismatched = 0usize;
@@ -207,7 +252,8 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
                 if read.terminal == task.terminal
                     && read.now == task.now
                     && read.gap == task.gap
-                    && read.status == task.status => {}
+                    && read.status == task.status
+                    && read.design_docs == task.design_docs => {}
             Some(read) => {
                 mismatched += 1;
                 eprintln!(
@@ -283,6 +329,22 @@ mod tests {
             task_of(&rows[2], "specs/work-ledger-next.md", "N3").status,
             TaskStatus::Cancelled
         );
+    }
+
+    #[test]
+    fn a_sixth_cell_carries_structured_design_document_references() {
+        let sha = "a".repeat(64);
+        let table = format!(
+            "| N4 | 终态 | 现在 | 差距 | 未落 | internal-docs/design.md@abc123#{sha}; internal-docs/spec.md@def456#{sha} |\n"
+        );
+        let rows = parse_rows(&table);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].design_docs.len(), 2);
+        assert_eq!(rows[0].design_docs[0].doc_path, "internal-docs/design.md");
+        assert_eq!(rows[0].design_docs[0].source_rev, "abc123");
+        assert_eq!(rows[0].design_docs[0].sha256, sha);
+        let task = task_of(&rows[0], "specs/work-ledger.x.md", "work-ledger.x-N4");
+        assert_eq!(task.design_docs, rows[0].design_docs);
     }
 
     #[test]
@@ -370,6 +432,7 @@ mod tests {
             now: "没有".into(),
             gap: "缺脚本".into(),
             status: "未落".into(),
+            design_docs: Vec::new(),
         };
         assert_eq!(
             contract_gaps(&row),
