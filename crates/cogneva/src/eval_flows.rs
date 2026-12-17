@@ -119,6 +119,13 @@ fn foreign_limits() -> Result<ExecLimits, String> {
     };
     let cpus = number(ENV_FOREIGN_CPUS)?;
     let memory_mb = number(ENV_FOREIGN_MEMORY_MB)?;
+    limits_from_numbers(cpus, memory_mb)
+}
+
+fn limits_from_numbers(cpus: f64, memory_mb: f64) -> Result<ExecLimits, String> {
+    if !cpus.is_finite() || !memory_mb.is_finite() || cpus <= 0.0 || memory_mb <= 0.0 {
+        return Err("foreign flow limits must be positive finite numbers".into());
+    }
     if cpus > f32::MAX as f64 {
         return Err(format!(
             "`{ENV_FOREIGN_CPUS}`={cpus} cannot be represented as an f32 CPU budget"
@@ -157,5 +164,11 @@ mod tests {
         assert!(parse_flows("# only a comment\n", limits)
             .unwrap()
             .is_empty());
+        let parsed = limits_from_numbers(2.0, 1024.0).unwrap();
+        assert_eq!(parsed.cpus, 2.0);
+        assert_eq!(parsed.memory_bytes, 1024 * 1024 * 1024);
+        assert!(limits_from_numbers(f64::INFINITY, 1024.0).is_err());
+        assert!(limits_from_numbers(2.0, 1e30).is_err());
+        assert!(limits_from_numbers(0.0, 1024.0).is_err());
     }
 }
