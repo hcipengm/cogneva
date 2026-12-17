@@ -4165,10 +4165,16 @@ fn verify_package_against_manifest(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut problems: Vec<String> = Vec::new();
 
+    let mut seen_artifact_roots = std::collections::BTreeSet::new();
     for root in &manifest.artifacts {
         if !is_plain_file_name(&root.root) {
             problems.push(format!(
                 "artifacts: root name {:?} is not a plain path segment",
+                root.root
+            ));
+        } else if !seen_artifact_roots.insert(root.root.as_str()) {
+            problems.push(format!(
+                "artifacts: root {:?} is declared more than once",
                 root.root
             ));
         }
@@ -5358,6 +5364,23 @@ async fn restore_artifacts_into(
     manifest: &BackupManifest,
     targets: &[(String, PathBuf)],
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let mut seen_roots = std::collections::BTreeSet::new();
+    for root in &manifest.artifacts {
+        if !is_plain_file_name(&root.root) {
+            return Err(format!(
+                "manifest artifact root {:?} is not a plain path segment",
+                root.root
+            )
+            .into());
+        }
+        if !seen_roots.insert(root.root.as_str()) {
+            return Err(format!(
+                "manifest declares artifact root {:?} more than once",
+                root.root
+            )
+            .into());
+        }
+    }
     let mut readings = Vec::new();
     for root in &manifest.artifacts {
         let target = targets
@@ -10285,6 +10308,31 @@ mod tests {
         assert!(!is_plain_file_name(".."));
         assert!(!is_plain_file_name("../escape.db"));
         assert!(!is_plain_file_name("sub/snapshot.db"));
+    }
+
+    #[tokio::test]
+    async fn restore_refuses_duplicate_artifact_roots_before_writing() {
+        let manifest: BackupManifest = serde_json::from_value(serde_json::json!({
+            "version": "test",
+            "revision": "abc",
+            "instance_fingerprint": "fp",
+            "namespace": "cogneva",
+            "created_at": "2026-01-01T00:00:00Z",
+            "artifacts": [
+                {"root": "app", "data_dir": "/data/app", "policies_present": false},
+                {"root": "app", "data_dir": "/data/app", "policies_present": false}
+            ]
+        }))
+        .unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let error = restore_artifacts_into(
+            Path::new("/tmp/package"),
+            &manifest,
+            &[("app".to_string(), target.path().to_path_buf())],
+        )
+        .await
+        .expect_err("a duplicated root must be rejected before any restore write");
+        assert!(error.to_string().contains("more than once"), "{error}");
     }
 
     #[tokio::test]
