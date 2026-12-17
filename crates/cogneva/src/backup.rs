@@ -5803,8 +5803,13 @@ async fn least_recently_proven(
 /// 演练只用它回答「卷外那是不是卷上最新那份」。名字相同而大小不同是复制写到一半，
 /// 名字不同是它停在了更早的那一晚——两种都读作「不是同一份」，原因留给读的人。
 fn same_file(a: &Path, b: &Path) -> bool {
+    let (Ok(a_meta), Ok(b_meta)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
     a.file_name() == b.file_name()
-        && std::fs::metadata(a).ok().map(|m| m.len()) == std::fs::metadata(b).ok().map(|m| m.len())
+        && a_meta.is_file()
+        && b_meta.is_file()
+        && a_meta.len() == b_meta.len()
 }
 
 /// 一份包的摘要，算法名跟着值一起存。
@@ -8510,6 +8515,12 @@ mod tests {
         std::fs::write(vol.join(older), vec![0u8; 10]).unwrap();
         std::fs::write(off.join(older), vec![0u8; 10]).unwrap();
         assert!(!same_file(&vol.join(older), &off.join(name)));
+
+        // 两份都读不到时不能因为「都没量到」就判成同一份。
+        assert!(!same_file(
+            &vol.join("cogneva-backup-missing.tar.zst"),
+            &off.join("cogneva-backup-missing.tar.zst")
+        ));
 
         cog_core::ignore_lost!(std::fs::remove_dir_all(&root));
     }
