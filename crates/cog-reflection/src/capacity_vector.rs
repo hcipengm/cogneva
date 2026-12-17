@@ -1918,6 +1918,17 @@ impl CapacityVectorReadings {
     pub fn record_at(&self, vectors: Vec<CapacityVector>, now: u64) {
         let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
         let oldest = now.saturating_sub(DEMAND_WINDOW_SECS);
+        let current_sites: BTreeSet<&str> =
+            vectors.iter().map(|vector| vector.site.as_str()).collect();
+        windows.retain(|site, bucket| {
+            if !current_sites.contains(site.as_str()) {
+                return false;
+            }
+            while bucket.front().is_some_and(|sample| sample.at < oldest) {
+                bucket.pop_front();
+            }
+            true
+        });
         for vector in &vectors {
             if vector.compute.used_cpu_millicores.is_none()
                 && vector.compute.used_memory_bytes.is_none()
@@ -1930,9 +1941,6 @@ impl CapacityVectorReadings {
                 cpu_millicores: vector.compute.used_cpu_millicores,
                 memory_bytes: vector.compute.used_memory_bytes,
             });
-            while bucket.front().is_some_and(|sample| sample.at < oldest) {
-                bucket.pop_front();
-            }
         }
         self.record(vectors);
     }
@@ -2696,6 +2704,42 @@ mod tests {
         assert_eq!(readings.window_for("unknown").cpu_peak_millicores, None);
         assert_eq!(readings.window_for("unknown").memory_peak_bytes, None);
         assert_eq!(readings.window_for("unknown").cpu_p95_millicores, None);
+    }
+
+    #[test]
+    fn demand_windows_expire_and_drop_sites_that_are_no_longer_present() {
+        let readings = CapacityVectorReadings::new();
+        let measured = |site: &str| CapacityVector {
+            site: site.into(),
+            compute: ComputeCapacity {
+                used_cpu_millicores: Some(10),
+                used_memory_bytes: Some(20),
+                ..ComputeCapacity::default()
+            },
+            ..CapacityVector::default()
+        };
+        readings.record_at(vec![measured("server")], 100);
+        assert_eq!(readings.window_for("server").samples, 1);
+        let later = 100 + DEMAND_WINDOW_SECS + 1;
+        readings.record_at(
+            vec![CapacityVector {
+                site: "server".into(),
+                ..CapacityVector::default()
+            }],
+            later,
+        );
+        assert_eq!(
+            readings.window_for("server").samples,
+            0,
+            "samples older than the window expire even without a replacement sample"
+        );
+        readings.record_at(vec![measured("worker")], later + 1);
+        assert_eq!(
+            readings.window_for("server").samples,
+            0,
+            "a site absent from the latest vector set loses its stale window"
+        );
+        assert_eq!(readings.window_for("worker").samples, 1);
     }
 
     #[tokio::test]
