@@ -19,17 +19,25 @@ use cog_eval::{
 
 use crate::eval_toolathlon::{PodRuntime, RunOutcome};
 
+// cap: fixed — filenames declared by the SWE-bench Pro harness contract
 const RUN_SCRIPT: &str = "run_script.sh";
+// cap: fixed — filenames declared by the SWE-bench Pro harness contract
 const PARSER_SCRIPT: &str = "parser.py";
 pub const SWE_PRO_RUN_SCRIPTS_DIR: &str = "swe-bench-pro-os/run_scripts";
+// cap: fixed — the SWE-bench Pro case image's working directory contract
 const WORK_DIR: &str = "/app";
 const WORKSPACE_DIR: &str = cog_core::contract::eval_case_job::WORKSPACE_MOUNT_PATH;
 const INPUT_DIR: &str = cog_core::contract::eval_case_job::INPUT_DIR_PATH;
 const OUTPUT_DIR: &str = cog_core::contract::eval_case_job::OUTPUT_DIR_PATH;
 // cap: fixed — one evaluation case's Job wall; a stuck case must not pin a pod forever
 const JOB_ACTIVE_DEADLINE_SECS: u64 = 3600;
-const JOB_READY_DEADLINE: Duration = Duration::from_secs(120);
+// The readiness wait uses the same wall the Job itself declares, so the client
+// never waits past the Kubernetes activeDeadlineSeconds that ends the Job.
+const JOB_READY_DEADLINE: Duration = Duration::from_secs(JOB_ACTIVE_DEADLINE_SECS);
+// cap: fixed — same 2s pod-ready polling cadence as the other eval wait loops;
+// only decides how often the deadline is checked, not the deadline itself.
 const JOB_READY_POLL: Duration = Duration::from_secs(2);
+// cap: fixed — container name used by the Job template and kubectl exec path
 const CONTAINER_NAME: &str = "app";
 
 fn pod_name(case_id: &str) -> String {
