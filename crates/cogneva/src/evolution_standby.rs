@@ -29,20 +29,30 @@ async fn unlock(conn: &mut sqlx::PgConnection, key: &str) -> Result<(), String> 
     Ok(())
 }
 
+/// Replica count implied by the two observed lease facts.
+///
+/// An active standby stays at one. With no active standby, a free primary
+/// role means the main pod is gone and the standby must start; a held primary
+/// role keeps the standby at zero.
+fn standby_replicas(standby_active: bool, primary_active: bool) -> i32 {
+    if standby_active || !primary_active {
+        1
+    } else {
+        0
+    }
+}
+
 /// Decide the standby replica count from the two advisory-lock probes.
 pub async fn desired_replicas(conn: &mut sqlx::PgConnection) -> Result<i32, String> {
     if !try_lock(conn, STANDBY_KEY).await? {
-        // A standby already holds the active marker; do not fight it.
-        return Ok(1);
+        return Ok(standby_replicas(true, false));
     }
     unlock(conn, STANDBY_KEY).await?;
     if try_lock(conn, LOCK_KEY).await? {
         unlock(conn, LOCK_KEY).await?;
-        // Nobody holds the primary role: the main pod is gone.
-        Ok(1)
+        Ok(standby_replicas(false, false))
     } else {
-        // Primary is alive; the standby stays at zero.
-        Ok(0)
+        Ok(standby_replicas(false, true))
     }
 }
 
@@ -104,4 +114,17 @@ pub async fn reconcile_from_env() -> Result<(), String> {
     let replicas = desired_replicas(&mut conn).await?;
     drop(conn);
     patch_standby_replicas(replicas).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standby_replicas_follows_the_observed_lease_holders() {
+        assert_eq!(standby_replicas(true, true), 1);
+        assert_eq!(standby_replicas(true, false), 1);
+        assert_eq!(standby_replicas(false, false), 1);
+        assert_eq!(standby_replicas(false, true), 0);
+    }
 }
