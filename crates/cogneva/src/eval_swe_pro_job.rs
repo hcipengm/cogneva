@@ -289,6 +289,8 @@ struct JobPod {
     runtime: Arc<PodRuntime>,
     job: String,
     pod: String,
+    /// The case's base commit; new snapshot indexes start from this tree, not
+    /// from whatever HEAD the instance image happens to carry.
     base_commit: String,
     identity: String,
 }
