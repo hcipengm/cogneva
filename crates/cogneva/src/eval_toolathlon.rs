@@ -663,23 +663,34 @@ fn mem_text(bytes: u64) -> String {
 ///
 /// 只算 limits：这只配额按 limits 记账。数量从**这台 Pod 自己的清单**里读，所以
 /// 它跟着清单走——调用方把 `--pack-cpu` 调大，这里跟着变大，不需要谁再改一个数。
-fn pod_demand(doc: &serde_json::Value) -> Quota {
-    fn tally(items: Option<&Vec<serde_json::Value>>) -> Quota {
+fn pod_demand(doc: &serde_json::Value) -> anyhow::Result<Quota> {
+    fn tally(items: Option<&Vec<serde_json::Value>>) -> anyhow::Result<Quota> {
         let mut total = Quota::default();
         for item in items.into_iter().flatten() {
             let limits = &item["resources"]["limits"];
-            total.cpu += limits["cpu"].as_str().and_then(cpu_millis).unwrap_or(0);
-            total.memory += limits["memory"].as_str().and_then(mem_bytes).unwrap_or(0);
+            let quantity = |field: &str, parse: fn(&str) -> Option<u64>| -> anyhow::Result<u64> {
+                match limits.get(field) {
+                    None | Some(serde_json::Value::Null) => Ok(0),
+                    Some(serde_json::Value::String(text)) => parse(text).ok_or_else(|| {
+                        anyhow::anyhow!("pod limit {field}={text:?} is not a valid quantity")
+                    }),
+                    Some(other) => Err(anyhow::anyhow!(
+                        "pod limit {field} is not a quantity string: {other}"
+                    )),
+                }
+            };
+            total.cpu += quantity("cpu", cpu_millis)?;
+            total.memory += quantity("memory", mem_bytes)?;
         }
-        total
+        Ok(total)
     }
 
-    let containers = tally(doc["spec"]["containers"].as_array());
-    let init = tally(doc["spec"]["initContainers"].as_array());
-    Quota {
+    let containers = tally(doc["spec"]["containers"].as_array())?;
+    let init = tally(doc["spec"]["initContainers"].as_array())?;
+    Ok(Quota {
         cpu: containers.cpu.max(init.cpu),
         memory: containers.memory.max(init.memory),
-    }
+    })
 }
 
 /// 要让这台 Pod 进得去，`hard` 至少要抬到多少；现在的额度已经装得下就返回
@@ -802,7 +813,7 @@ impl PodToolathlonBackend {
         // 下，跑完由 `remove()` 放回去。抬不动就当作这一格失败——让 apply 去撞
         // 准入也能撞出同样的结局，但那时候报的是配额里一个数量，读不出是这一步。
         if let Some((used, hard)) = self.runtime.quota().await? {
-            if let Some(target) = widen_needed(used, hard, pod_demand(&doc)) {
+            if let Some(target) = widen_needed(used, hard, pod_demand(&doc)?) {
                 self.runtime.raise_quota(target).await.map_err(|e| {
                     anyhow::anyhow!(
                         "{} does not fit the namespace ceiling and it cannot be widened \
@@ -1507,7 +1518,8 @@ mod tests {
     /// 「容得下旧的那台、容不下新的那台」。这里钉的是：数与清单同源。
     #[test]
     fn the_demand_is_read_from_the_manifest_this_module_writes() {
-        let defaults = pod_demand(&manifest("ta-x-0", "pack", "pg", &PodLimits::default()));
+        let defaults =
+            pod_demand(&manifest("ta-x-0", "pack", "pg", &PodLimits::default())).unwrap();
         // app 与 postgres 两台的 limits 相加；init 那台比这和小，取大者仍是它。
         assert_eq!(
             defaults,
@@ -1528,7 +1540,8 @@ mod tests {
                 pg_cpu: "3".into(),
                 pg_memory: "2Gi".into(),
             },
-        ));
+        ))
+        .unwrap();
         assert_eq!(
             bigger,
             Quota {
@@ -1540,7 +1553,12 @@ mod tests {
         // init 那台比业务容器大时按 init 算：两者从不并存，取大者才是 kubelet 的记账。
         let mut doc = manifest("ta-x-0", "pack", "pg", &PodLimits::default());
         doc["spec"]["initContainers"][0]["resources"]["limits"]["cpu"] = serde_json::json!("5");
-        assert_eq!(pod_demand(&doc).cpu, 5000);
+        assert_eq!(pod_demand(&doc).unwrap().cpu, 5000);
+        doc["spec"]["containers"][0]["resources"]["limits"]["cpu"] = serde_json::json!("not-a-cpu");
+        assert!(
+            pod_demand(&doc).is_err(),
+            "a malformed pod limit cannot silently become zero demand"
+        );
     }
 
     /// 抬多少：`used + 这台 Pod` 与 `hard` 比，只抬不降。
