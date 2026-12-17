@@ -143,6 +143,13 @@ impl ToolExecutor for CageToolExecutor {
                     })
                     .await?;
                 // 一次替换恰为一处：执行器的回答里带着它替了几处，零处是「没改」，不是成功。
+                if out.exit_code != 0 {
+                    return Err(SFError::Agent(format!(
+                        "file_edit failed in the cage (exit {}): {}",
+                        out.exit_code,
+                        out.stderr.trim()
+                    )));
+                }
                 Ok(serde_json::json!({ "ok": true, "path": path, "exit_code": out.exit_code }))
             }
             other => Err(SFError::Validation(format!(
@@ -161,6 +168,7 @@ mod tests {
     #[derive(Default)]
     struct Scripted {
         seen: Mutex<Vec<SandboxPayload>>,
+        exit_code: i32,
     }
 
     #[async_trait]
@@ -169,6 +177,7 @@ mod tests {
             self.seen.lock().expect("seen").push(req.payload.clone());
             Ok(SandboxResult {
                 stdout: "ok".into(),
+                exit_code: self.exit_code,
                 ..SandboxResult::default()
             })
         }
@@ -236,6 +245,24 @@ mod tests {
     }
 
     /// 工具面之外的名字是错误，不是空结果。
+    #[tokio::test]
+    async fn a_failed_cage_edit_is_an_error_not_an_ok_reply() {
+        let backend = Arc::new(Scripted {
+            exit_code: 1,
+            ..Scripted::default()
+        });
+        let env = CageCaseEnv::new(backend, "case-10");
+        let tools = env.executor().expect("tools");
+        let err = tools
+            .execute(
+                "file_edit",
+                serde_json::json!({ "path": "a.txt", "old_string": "x", "new_string": "y" }),
+            )
+            .await
+            .expect_err("a non-zero edit exit must not report ok");
+        assert!(err.to_string().contains("file_edit failed"), "{err}");
+    }
+
     #[tokio::test]
     async fn a_tool_outside_the_face_is_refused() {
         let env = CageCaseEnv::new(Arc::new(Scripted::default()), "case-9");
