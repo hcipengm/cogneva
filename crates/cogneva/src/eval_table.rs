@@ -895,7 +895,12 @@ fn parse_pool_metrics(body: &str, base: &str, probed_at_unix: u64) -> Option<Poo
     let num = |name: &str| -> Option<u64> {
         match metric_value(body, name) {
             None => Some(0),
-            Some(value) if value.is_finite() && value >= 0.0 && value < u64::MAX as f64 => {
+            Some(value)
+                if value.is_finite()
+                    && value >= 0.0
+                    && value < u64::MAX as f64
+                    && value.fract() == 0.0 =>
+            {
                 Some(value as u64)
             }
             Some(_) => None,
@@ -4185,6 +4190,15 @@ llm_pool_evidenced_recovery_unix 1792366931
             )
             .is_none(),
             "an overflowing recovery timestamp is malformed, not saturated"
+        );
+        assert!(
+            parse_pool_metrics(
+                "llm_pool_available 2\nllm_pool_next_attempt_unix 12.5\n",
+                "http://gw",
+                42
+            )
+            .is_none(),
+            "a fractional recovery timestamp is malformed, not truncated"
         );
     }
 
