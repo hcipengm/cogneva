@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# lane: static
+# A36/A44: the worker-site release mirror is an asynchronous copy of the
+# declared upstream. Refreshing it publishes the mirror lag (RPO); deleting the
+# local mirror and rebuilding it from the declared source gives the same rev
+# and tree digest (the discardable-class rebuild proof).
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo="$(cd "${here}/../../.." && pwd)"
+script="${repo}/deploy/scripts/mirror-git-remote.sh"
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+src="${work}/source"
+git init -q -b main "${src}"
+git -C "${src}" -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m one
+
+mirror="${work}/mirror"
+git init -q --bare "${mirror}"
+COGNEVA_GIT_MIRROR_DIR="${mirror}" COGNEVA_GIT_MIRROR_REMOTES="${src}" \
+    COGNEVA_GIT_MIRROR_BRANCH=main bash "${script}" >/dev/null
+want_rev="$(git -C "${src}" rev-parse main)"
+want_tree="$(git -C "${src}" rev-parse 'main^{tree}')"
+[ "$(git --git-dir="${mirror}" rev-parse main)" = "${want_rev}" ] || fail "first mirror rev differs"
+grep -qx "rev=${want_rev}" "${mirror}/last-fetch" || fail "last-fetch does not name the mirrored rev"
+
+COGNEVA_GIT_MIRROR_DIR="${mirror}" COGNEVA_GIT_MIRROR_REMOTES="${src}" \
+    COGNEVA_GIT_MIRROR_BRANCH=main bash "${script}" >/dev/null
+grep -Eq '^mirror_lag_seconds=[0-9]+$' "${mirror}/last-fetch" \
+    || fail "second refresh does not publish mirror_lag_seconds"
+
+# Delete the mirror and rebuild it from the declared source.
+rm -rf "${mirror}"
+git init -q --bare "${mirror}"
+COGNEVA_GIT_MIRROR_DIR="${mirror}" COGNEVA_GIT_MIRROR_REMOTES="${src}" \
+    COGNEVA_GIT_MIRROR_BRANCH=main bash "${script}" >/dev/null
+[ "$(git --git-dir="${mirror}" rev-parse main)" = "${want_rev}" ] || fail "rebuilt mirror rev differs"
+[ "$(git --git-dir="${mirror}" rev-parse 'main^{tree}')" = "${want_tree}" ] || fail "rebuilt mirror tree differs"
+echo "git mirror rebuild and lag proof OK"

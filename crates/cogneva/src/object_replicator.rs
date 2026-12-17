@@ -147,15 +147,12 @@ pub async fn replicate_objects(
     Ok(report)
 }
 
-pub async fn restore_objects_from_env() -> Result<(), Box<dyn std::error::Error>> {
-    let config = crate::config_loader::load();
-    let backend = crate::object_store::backend(&config)?;
-    let dir = PathBuf::from(
-        std::env::var(OBJECT_REPLICATOR_DIR_ENV)
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| OBJECT_REPLICATOR_DEFAULT_DIR.to_string()),
-    );
+/// Re-upload the worker-side object replica tree into the object store,
+/// skipping keys the store already holds. Returns `(uploaded, skipped, bytes)`.
+pub async fn restore_objects_to_backend(
+    backend: &Arc<dyn ObjectBackend>,
+    dir: &Path,
+) -> Result<(u64, u64, u64), Box<dyn std::error::Error>> {
     let objects = dir.join(crate::backup::PACKAGE_OBJECTS_DIR);
     if !objects.is_dir() {
         return Err(format!(
@@ -177,10 +174,23 @@ pub async fn restore_objects_from_env() -> Result<(), Box<dyn std::error::Error>
             continue;
         }
         let (size, _digest) =
-            crate::pg_wal_archive::upload_file_to_object(&backend, &key, &path).await?;
+            crate::pg_wal_archive::upload_file_to_object(backend, &key, &path).await?;
         uploaded += 1;
         bytes += size;
     }
+    Ok((uploaded, skipped, bytes))
+}
+
+pub async fn restore_objects_from_env() -> Result<(), Box<dyn std::error::Error>> {
+    let config = crate::config_loader::load();
+    let backend = crate::object_store::backend(&config)?;
+    let dir = PathBuf::from(
+        std::env::var(OBJECT_REPLICATOR_DIR_ENV)
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| OBJECT_REPLICATOR_DEFAULT_DIR.to_string()),
+    );
+    let (uploaded, skipped, bytes) = restore_objects_to_backend(&backend, &dir).await?;
     println!(
         "object-replicator-restore: uploaded={} skipped={} bytes={}",
         uploaded, skipped, bytes
@@ -247,7 +257,7 @@ mod tests {
 
     #[derive(Default)]
     struct FakeObjects {
-        objects: Mutex<HashMap<String, Vec<u8>>>,
+        objects: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     }
 
     #[async_trait::async_trait]
@@ -282,6 +292,37 @@ mod tests {
                 .filter(|k| k.starts_with(prefix))
                 .cloned()
                 .collect())
+        }
+        async fn open_write(&self, key: &str) -> SFResult<Box<dyn cog_core::ObjectWrite>> {
+            Ok(Box::new(FakeWriter {
+                key: key.to_string(),
+                bytes: Vec::new(),
+                objects: self.objects.clone(),
+            }))
+        }
+    }
+
+    struct FakeWriter {
+        key: String,
+        bytes: Vec<u8>,
+        objects: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::ObjectWrite for FakeWriter {
+        async fn write(&mut self, chunk: &[u8]) -> SFResult<()> {
+            self.bytes.extend_from_slice(chunk);
+            Ok(())
+        }
+        async fn finish(self: Box<Self>) -> SFResult<String> {
+            self.objects
+                .lock()
+                .unwrap()
+                .insert(self.key.clone(), self.bytes);
+            Ok(format!("fake://{}", self.key))
+        }
+        async fn abort(self: Box<Self>) -> SFResult<()> {
+            Ok(())
         }
     }
 
@@ -330,6 +371,31 @@ mod tests {
         let cursor = load_cursor(dir.path()).unwrap();
         assert_eq!(cursor.copied_objects, 3);
         assert_eq!(cursor.copied_bytes, 11);
+    }
+
+    #[tokio::test]
+    async fn the_worker_object_replica_can_be_restored_back_to_the_object_store() {
+        let fake = Arc::new(FakeObjects::default());
+        let backend: Arc<dyn ObjectBackend> = fake.clone();
+        backend.put("raw/existing", b"keep").await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("objects/raw")).unwrap();
+        std::fs::write(dir.path().join("objects/raw/new"), b"restored").unwrap();
+        std::fs::write(dir.path().join("objects/raw/existing"), b"old").unwrap();
+        let (uploaded, skipped, bytes) = restore_objects_to_backend(&backend, dir.path())
+            .await
+            .unwrap();
+        assert_eq!(uploaded, 1);
+        assert_eq!(skipped, 1);
+        assert_eq!(bytes, 8);
+        assert_eq!(
+            fake.get("raw/new").await.unwrap(),
+            Some(b"restored".to_vec())
+        );
+        assert_eq!(
+            fake.get("raw/existing").await.unwrap(),
+            Some(b"keep".to_vec())
+        );
     }
 
     #[test]
