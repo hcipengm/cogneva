@@ -475,6 +475,7 @@ fn parse_test_report(
         .get("tests")
         .and_then(serde_json::Value::as_array)
         .ok_or_else(|| anyhow::anyhow!("parser output has no tests array"))?;
+    let mut seen = BTreeSet::new();
     let mut passed = BTreeSet::new();
     let mut failed = Vec::new();
     let mut other = Vec::new();
@@ -484,6 +485,9 @@ fn parse_test_report(
             .and_then(serde_json::Value::as_str)
             .filter(|name| !name.trim().is_empty())
             .ok_or_else(|| anyhow::anyhow!("parser output has a test entry without a name"))?;
+        if !seen.insert(name.to_string()) {
+            anyhow::bail!("parser output reports test {name:?} more than once");
+        }
         let status = test
             .get("status")
             .and_then(serde_json::Value::as_str)
@@ -1101,6 +1105,11 @@ mod tests {
         assert!(parse_test_report(&serde_json::json!({})).is_err());
         assert!(parse_test_report(&serde_json::json!({"tests": [{"status": "PASSED"}]})).is_err());
         assert!(parse_test_report(&serde_json::json!({"tests": [{"name": "t1"}]})).is_err());
+        assert!(parse_test_report(&serde_json::json!({"tests": [
+            {"name": "t1", "status": "PASSED"},
+            {"name": "t1", "status": "FAILED"}
+        ]}))
+        .is_err());
     }
 
     #[test]
