@@ -28,6 +28,28 @@ pub struct WorkspaceRef {
     pub paths: Vec<String>,
 }
 
+impl WorkspaceRef {
+    pub fn validate(&self) -> Result<(), CaseError> {
+        if self.rev.trim().is_empty() {
+            return Err(CaseError::EmptyWorkspaceRev);
+        }
+        if self.paths.is_empty() || self.paths.iter().all(|path| path.trim().is_empty()) {
+            return Err(CaseError::EmptyWorkspacePaths);
+        }
+        let safe_path = |path: &str| {
+            !path.is_empty()
+                && path.trim() == path
+                && !path.starts_with('/')
+                && !path.split('/').any(|segment| segment == "..")
+                && !path.contains('\0')
+        };
+        if !self.paths.iter().all(|path| safe_path(path)) {
+            return Err(CaseError::UnsafeWorkspacePath);
+        }
+        Ok(())
+    }
+}
+
 /// 这道题允许多少程度的不可信。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,24 +127,7 @@ impl QueuedCase {
         if self.entrypoint.trim().is_empty() {
             return Err(CaseError::EmptyEntrypoint);
         }
-        if self.workspace.rev.trim().is_empty() {
-            return Err(CaseError::EmptyWorkspaceRev);
-        }
-        if self.workspace.paths.is_empty()
-            || self.workspace.paths.iter().all(|p| p.trim().is_empty())
-        {
-            return Err(CaseError::EmptyWorkspacePaths);
-        }
-        let safe_path = |p: &str| {
-            !p.is_empty()
-                && p.trim() == p
-                && !p.starts_with('/')
-                && !p.split('/').any(|segment| segment == "..")
-                && !p.contains('\0')
-        };
-        if !self.workspace.paths.iter().all(|p| safe_path(p)) {
-            return Err(CaseError::UnsafeWorkspacePath);
-        }
+        self.workspace.validate()?;
         if self.timeout_secs == 0 {
             return Err(CaseError::NoTimeout);
         }
