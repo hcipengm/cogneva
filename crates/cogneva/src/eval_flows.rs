@@ -85,6 +85,16 @@ fn parse_flows(raw: &str, limits: ExecLimits) -> Result<Vec<ForeignFlowSpec>, St
                  told apart in the table"
             ));
         }
+        let mut unique_columns = std::collections::BTreeSet::new();
+        if let Some(duplicate) = columns
+            .iter()
+            .find(|column| !unique_columns.insert(column.as_str()))
+        {
+            return Err(format!(
+                "`{ENV_FOREIGN_FLOWS}` declares `{name}` on `{duplicate}` twice: one row cannot \
+                 occupy the same column twice"
+            ));
+        }
         flows.push(ForeignFlowSpec {
             name: name.to_string(),
             columns,
@@ -178,6 +188,7 @@ mod tests {
         assert!(parse_flows("x\tcol\ta\textra", limits).is_err());
         assert!(parse_flows("x\t,\tcmd", limits).is_err());
         assert!(parse_flows("x\tcol\tcmd\nx\tcol\tcmd", limits).is_err());
+        assert!(parse_flows("x\tcol,col\tcmd", limits).is_err());
         assert!(parse_flows("# only a comment\n", limits)
             .unwrap()
             .is_empty());
