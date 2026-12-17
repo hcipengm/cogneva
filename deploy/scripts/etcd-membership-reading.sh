@@ -22,24 +22,35 @@ ca="${COGNEVA_ETCD_CA:-/var/lib/rancher/k3s/server/tls/etcd/server-ca.crt}"
 cert="${COGNEVA_ETCD_CERT:-/var/lib/rancher/k3s/server/tls/etcd/server-client.crt}"
 key="${COGNEVA_ETCD_KEY:-/var/lib/rancher/k3s/server/tls/etcd/server-client.key}"
 endpoints="${COGNEVA_ETCD_ENDPOINTS:-https://127.0.0.1:2379}"
-members="$(kubectl -n "$ns" exec "$pod" -- etcdctl --cacert "$ca" --cert "$cert" --key "$key" --endpoints "$endpoints" member list -w json 2>/dev/null || true)"
-health="$(kubectl -n "$ns" exec "$pod" -- etcdctl --cacert "$ca" --cert "$cert" --key "$key" --endpoints "$endpoints" endpoint health --cluster -w json 2>/dev/null || true)"
-control_planes="$(kubectl get nodes -l node-role.kubernetes.io/control-plane -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)"
-NOW="$NOW" MEMBERS="$members" HEALTH="$health" CP="$control_planes" python3 -I -c '
+members_rc=0
+members="$(kubectl -n "$ns" exec "$pod" -- etcdctl --cacert "$ca" --cert "$cert" --key "$key" --endpoints "$endpoints" member list -w json 2>/dev/null)" || members_rc=$?
+health_rc=0
+health="$(kubectl -n "$ns" exec "$pod" -- etcdctl --cacert "$ca" --cert "$cert" --key "$key" --endpoints "$endpoints" endpoint health --cluster -w json 2>/dev/null)" || health_rc=$?
+cp_rc=0
+control_planes="$(kubectl get nodes -l node-role.kubernetes.io/control-plane -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null)" || cp_rc=$?
+NOW="$NOW" MEMBERS="$members" HEALTH="$health" CP="$control_planes" \
+    MEMBERS_RC="$members_rc" HEALTH_RC="$health_rc" CP_RC="$cp_rc" python3 -I -c '
 import json, os, sys
-members_raw = os.environ.get("MEMBERS", "")
-health_raw = os.environ.get("HEALTH", "")
-cp = sorted(x for x in os.environ.get("CP", "").splitlines() if x.strip())
-try:
-    members = json.loads(members_raw).get("members", [])
-except Exception:
-    print(json.dumps({"observed_at": os.environ.get("NOW"), "status": "unmeasured", "reason": "member list unread"}))
+now = os.environ.get("NOW")
+def unmeasured(reason):
+    print(json.dumps({"observed_at": now, "status": "unmeasured", "reason": reason}, sort_keys=True))
     raise SystemExit(0)
-names = sorted(str(m.get("name", "")) for m in members)
+if os.environ.get("MEMBERS_RC", "0") != "0":
+    unmeasured("member list command failed")
 try:
-    health = json.loads(health_raw)
+    members = json.loads(os.environ.get("MEMBERS", "")).get("members", [])
 except Exception:
-    health = []
+    unmeasured("member list unread")
+if os.environ.get("CP_RC", "0") != "0":
+    unmeasured("control-plane node list command failed")
+cp = sorted(x for x in os.environ.get("CP", "").splitlines() if x.strip())
+if os.environ.get("HEALTH_RC", "0") != "0":
+    unmeasured("endpoint health command failed")
+try:
+    health = json.loads(os.environ.get("HEALTH", ""))
+except Exception:
+    unmeasured("endpoint health unreadable")
+names = sorted(str(m.get("name", "")) for m in members)
 healthy = all(bool(h.get("health")) for h in health) and bool(health)
 print(json.dumps({
     "observed_at": os.environ.get("NOW"),
