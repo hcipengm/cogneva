@@ -36,7 +36,7 @@ spec:
             app.kubernetes.io/component: backup
             cogneva.io/logs: self
           annotations:
-            checksum/config: 7e44b340999fa85c0483f30681f91af22d39a38bf1d5fcee9ab4786ada47d1ba
+            checksum/config: 317280723f8b1ac24165bfcf08607fbfc2cc69bb5377600a14c9a6ef44f7fbe1
         spec:
           restartPolicy: Never
           # 备份以专用非 root uid 运行；与 chart 逐字段对齐（parity 门）。
