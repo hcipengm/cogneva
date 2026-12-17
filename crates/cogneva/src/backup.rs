@@ -4201,6 +4201,15 @@ fn verify_package_against_manifest(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut problems: Vec<String> = Vec::new();
 
+    let mut seen_tables = std::collections::BTreeSet::new();
+    for table in &manifest.postgres.tables {
+        if !seen_tables.insert(table.name.as_str()) {
+            problems.push(format!(
+                "pg: table {:?} is declared more than once in the manifest",
+                table.name
+            ));
+        }
+    }
     let mut seen_artifact_roots = std::collections::BTreeSet::new();
     for root in &manifest.artifacts {
         if !is_plain_file_name(&root.root) {
@@ -10369,6 +10378,26 @@ mod tests {
         assert!(!is_plain_file_name(".."));
         assert!(!is_plain_file_name("../escape.db"));
         assert!(!is_plain_file_name("sub/snapshot.db"));
+    }
+
+    #[test]
+    fn verify_refuses_duplicate_declared_table_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest: BackupManifest = serde_json::from_value(serde_json::json!({
+            "version": "test",
+            "revision": "abc",
+            "instance_fingerprint": "fp",
+            "namespace": "cogneva",
+            "created_at": "2026-01-01T00:00:00Z",
+            "postgres": {
+                "tables": [{"name": "t", "rows": 0}, {"name": "t", "rows": 0}],
+                "sequences": 0,
+                "large_objects": []
+            }
+        }))
+        .unwrap();
+        let error = verify_package_against_manifest(dir.path(), &manifest).unwrap_err();
+        assert!(error.to_string().contains("more than once"), "{error}");
     }
 
     #[tokio::test]
