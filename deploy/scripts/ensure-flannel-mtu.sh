@@ -1,20 +1,13 @@
 #!/usr/bin/env bash
 # Keep every pod packet inside what the cross-site path actually carries.
 #
-# The terminal one-overlay shape (`flannel-backend=none`, pod-network-one-overlay)
-# has no flannel.1 and no VXLAN header: the pod interface MTU is the tunnel
-# device's measured MTU directly. The rule binary-searches the largest ICMP
-# payload that comes back from each overlay peer, takes the smallest of those
-# (the worst path any frame may have to cross), and derives every layer from it.
-# A path that shrinks shrinks the bound on the next run; one that grows raises it
-# again, so no size is written down anywhere.
-#
-# The legacy VXLAN branch (`flannel.1` present) is kept only for hosts that have
-# not made the D1 one-overlay switch yet and for the documented rollback window;
-# there a pod packet crosses through flannel.1 with the 50-byte VXLAN header and
-# the same measured path bound minus that header. Legacy rows also maintain the
-# CNI subnet file new pods read. The no-flannel branch shapes the bridge CNI
-# config, running pod interfaces and the tunnel device as one source.
+# The one-overlay shape has no flannel.1 and no VXLAN header: the pod interface
+# MTU is the tunnel device's measured MTU directly. The rule binary-searches the
+# largest ICMP payload that comes back from each overlay peer, takes the
+# smallest of those (the worst path any frame may have to cross), and derives
+# the tunnel, the bridge CNI config and running pod interfaces from that one
+# source. A path that shrinks shrinks the bound on the next run; one that grows
+# raises it again, so no size is written down anywhere.
 #
 # Readings it prints name their source, so a path that is merely lossy and one
 # that cannot carry the frame are told apart: a size "passes" only when an echo
@@ -22,7 +15,7 @@
 # mistaken for a small bound.
 #
 # Only live interfaces are touched: `ip link set mtu` on a live device is
-# atomic, and taking flannel.1 down would flush the node routes flannel kept.
+# atomic.
 set -euo pipefail
 
 read -r -a IP <<< "${IP:-ip}"
@@ -31,10 +24,6 @@ read -r -a EASYTIER_CLI <<< "${EASYTIER_CLI:-easytier-cli}"
 read -r -a CRICTL <<< "${CRICTL:-crictl}"
 read -r -a NSENTER <<< "${NSENTER:-nsenter}"
 read -r -a KUBECTL <<< "${KUBECTL:-kubectl}"
-
-# VXLAN's own header: 8 bytes of VXLAN + 14 Ethernet + 20 IPv4 + 8 UDP.
-# cap: fixed — VXLAN 封装头的字节数，协议规定，不是本部署选的余量。
-VXLAN_OVERHEAD="${VXLAN_OVERHEAD:-50}"
 
 # The IP packet size a `ping -s N` produces: 20-byte IPv4 + 8-byte ICMP.
 # cap: fixed — RFC 791 / RFC 792 的头部长度。
@@ -80,9 +69,6 @@ if ! command -v "${EASYTIER_CLI[0]}" >/dev/null 2>&1; then
     done
 fi
 
-flannel_dev="${FLANNEL_DEV:-flannel.1}"
-subnet_env="${FLANNEL_SUBNET_ENV:-/run/flannel/subnet.env}"
-
 link_mtu() { # <dev>
     "${IP[@]}" -o link show "$1" 2>/dev/null | sed -n 's/.* mtu \([0-9][0-9]*\).*/\1/p'
 }
@@ -92,15 +78,6 @@ set_mtu() { # <dev> <mtu> <what>
     "${IP[@]}" link set dev "$dev" mtu "$mtu"
     echo "flannel-mtu: $what $dev -> $mtu"
 }
-
-# With the one-overlay shape there is no flannel.1: the pod interface is sized
-# directly from the tunnel, with no VXLAN header to subtract. Keep the same
-# measured bound in both shapes, so the switch does not leave pods at the old
-# size.
-flannel_present=0
-if "${IP[@]}" link show "$flannel_dev" >/dev/null 2>&1; then
-    flannel_present=1
-fi
 
 # Every overlay peer is a path a frame may have to cross; the bound is the
 # smallest one that answers. The peer table is the tunnel's own view, so a peer
@@ -139,7 +116,7 @@ while read -r line; do
         *) continue ;;
     esac
     case "$name" in
-        lo|flannel.*) continue ;;
+        lo) continue ;;
     esac
     case " $p2p_devs " in
         *" $name "*) ;;
@@ -178,9 +155,13 @@ fi
 if [ "$device_mtu" -gt "$ceiling" ]; then
     ceiling="$device_mtu"
 fi
+current_tunnel_mtu="$device_mtu"
 if [ "${DRY_RUN:-0}" != "1" ]; then
     printf '%s\n' "$ceiling" > "$ceiling_file" 2>/dev/null || true
-    [ "$device_mtu" -lt "$ceiling" ] && "${IP[@]}" link set dev "$tunnel" mtu "$ceiling"
+    if [ "$device_mtu" -lt "$ceiling" ]; then
+        "${IP[@]}" link set dev "$tunnel" mtu "$ceiling"
+        current_tunnel_mtu="$ceiling"
+    fi
 fi
 
 passes() { # <peer> <payload>
@@ -259,11 +240,7 @@ case "${cluster_inner:-}" in
        fi ;;
 esac
 
-if [ "$flannel_present" = 1 ]; then
-    target_pod=$((inner - VXLAN_OVERHEAD))
-else
-    target_pod="$inner"
-fi
+target_pod="$inner"
 [ "$target_pod" -ge "$PROBE_FLOOR" ] || {
     if [ "${DRY_RUN:-0}" != "1" ] && [ "$device_mtu" -lt "$ceiling" ]; then
         "${IP[@]}" link set dev "$tunnel" mtu "$device_mtu"
@@ -273,42 +250,17 @@ fi
 }
 
 if [ "${DRY_RUN:-0}" = "1" ]; then
-    if [ "$flannel_present" = 1 ]; then
-        echo "flannel-mtu: would set $tunnel $device_mtu -> $inner, $flannel_dev -> $target_pod (narrowest path $narrowest carries $inner, minus VXLAN $VXLAN_OVERHEAD)"
-    else
-        echo "flannel-mtu: would set $tunnel $device_mtu -> $inner and pod eth0 -> $target_pod (narrowest path $narrowest carries $inner; no VXLAN)"
-    fi
+    echo "flannel-mtu: would set $tunnel $device_mtu -> $inner and pod eth0 -> $target_pod (narrowest path $narrowest carries $inner; no VXLAN)"
     exit 0
 fi
 
-[ "$device_mtu" -eq "$inner" ] || set_mtu "$tunnel" "$inner" "tunnel"
+[ "$current_tunnel_mtu" -eq "$inner" ] || set_mtu "$tunnel" "$inner" "tunnel"
 
-if [ "$flannel_present" = 1 ]; then
-    current_flannel="$(link_mtu "$flannel_dev")"
-    if [ -z "$current_flannel" ]; then
-        echo "flannel-mtu: cannot read $flannel_dev MTU; leaving its MTU unchanged" >&2
-    elif [ "$current_flannel" != "$target_pod" ]; then
-        set_mtu "$flannel_dev" "$target_pod" "vxlan"
-    fi
-fi
-
-# New pods take their interface size from the CNI subnet file, which k3s wrote
-# at startup from the old bound; pods already running keep the size they were
-# created with. Both are brought to the same measured bound so a frame crosses
-# either way.
-if [ "$flannel_present" = 1 ] && [ -f "$subnet_env" ]; then
-    if ! grep -q "^FLANNEL_MTU=${target_pod}$" "$subnet_env"; then
-        sed -i "/^FLANNEL_MTU=/d" "$subnet_env"
-        printf 'FLANNEL_MTU=%s\n' "$target_pod" >> "$subnet_env"
-        echo "flannel-mtu: $subnet_env FLANNEL_MTU -> $target_pod"
-    fi
-fi
-
-# In the one-overlay shape new pods take their interface MTU from the bridge
-# CNI config instead of a flannel subnet file. Keep that copy equal to the
-# measured tunnel bound so a new pod does not start at the old size.
+# New pods take their interface MTU from the bridge CNI config; pods already
+# running keep the size they were created with. Both are brought to the same
+# measured tunnel bound so a frame crosses either way.
 cni_conf="${POD_CNI_CONFLIST:-/etc/cni/net.d/10-cogneva-bridge.conflist}"
-if [ "$flannel_present" = 0 ] && [ -f "$cni_conf" ]; then
+if [ -f "$cni_conf" ]; then
     if ! grep -q "\"mtu\"[[:space:]]*:[[:space:]]*${target_pod}\([^0-9]\|$\)" "$cni_conf"; then
         sed -i -E "s/(\"mtu\"[[:space:]]*:[[:space:]]*)[0-9]+/\1${target_pod}/" "$cni_conf"
         echo "flannel-mtu: $cni_conf mtu -> $target_pod"
@@ -332,8 +284,4 @@ while read -r id; do
         && echo "flannel-mtu: pod $id eth0 $current_pod -> $target_pod"
 done <<< "$containers"
 
-if [ "$flannel_present" = 1 ]; then
-    echo "flannel-mtu: bound $target_pod (narrowest path $narrowest carries $inner, minus VXLAN $VXLAN_OVERHEAD)"
-else
-    echo "flannel-mtu: bound $target_pod (narrowest path $narrowest carries $inner; no VXLAN, pod MTU = tunnel MTU)"
-fi
+echo "flannel-mtu: bound $target_pod (narrowest path $narrowest carries $inner; no VXLAN, pod MTU = tunnel MTU)"

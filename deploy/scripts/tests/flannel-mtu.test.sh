@@ -188,7 +188,6 @@ lo LOOPBACK,UP 65536
 eno1np2 BROADCAST,MULTICAST,UP 1500
 tailscale0 POINTOPOINT,UP 1280
 easytier0 POINTOPOINT,UP 1272
-flannel.1 BROADCAST,MULTICAST,UP 1302
 OUT
 
 export PATH="${bin}:${PATH}"
@@ -203,18 +202,15 @@ export FAKE_CLUSTER_READING="${tmp}/cluster-reading"
 : > "${FAKE_KUBECTL_LOG}"
 : > "${FAKE_CLUSTER_READING}"
 export FLANNEL_MTU_CEILING_FILE="${tmp}/ceiling"
-export FLANNEL_SUBNET_ENV="${tmp}/subnet.env"
 export POD_CNI_CONFLIST="${tmp}/no-bridge.conflist"
-printf 'FLANNEL_NETWORK=10.42.0.0/16\nFLANNEL_SUBNET=10.42.3.1/24\nFLANNEL_MTU=1302\nFLANNEL_IPMASQ=true\n' > "${FLANNEL_SUBNET_ENV}"
 
-flannel_mtu() { awk '$1 == "flannel.1" { print $3 }' "${FAKE_LINKS}"; }
 tunnel_mtu() { awk '$1 == "easytier0" { print $3 }' "${FAKE_LINKS}"; }
 other_tunnel_mtu() { awk '$1 == "tailscale0" { print $3 }' "${FAKE_LINKS}"; }
 issues() { grep -c "^link set dev $1" "${FAKE_LOG}" 2>/dev/null || true; }
 
 # The path carries 1240-byte IP packets. The rule must find that, not a number
-# of its own: tunnel to 1240, flannel 50 under it, CNI file and running pods
-# the same as flannel.
+# of its own: tunnel and running pod MTUs become 1240 directly (one overlay,
+# no VXLAN subtraction).
 echo 1240 > "${FAKE_PATH}"
 : > "${FAKE_LOG}"
 printf '1302\n' > "${FAKE_POD_DIR}/pod-4001"
@@ -222,10 +218,8 @@ printf '1302\n' > "${FAKE_POD_DIR}/pod-4002"
 bash "${script}" > "${tmp}/out1.txt"
 [ "$(tunnel_mtu)" = "1240" ] || fail "tunnel not set from the measured path: $(cat "${tmp}/out1.txt")"
 [ "$(other_tunnel_mtu)" = "1280" ] || fail "a different point-to-point device was resized instead of the overlay tunnel: $(cat "${tmp}/out1.txt")"
-[ "$(flannel_mtu)" = "1190" ] || fail "flannel not 50 under the measured path: $(cat "${tmp}/out1.txt")"
-grep -q '^FLANNEL_MTU=1190$' "${FLANNEL_SUBNET_ENV}" || fail "the CNI subnet file kept the old bound"
-[ "$(cat "${FAKE_POD_DIR}/pod-4001")" = "1190" ] || fail "a running pod's interface kept the old bound"
-[ "$(cat "${FAKE_POD_DIR}/pod-4002")" = "1190" ] || fail "a running pod's interface kept the old bound"
+[ "$(cat "${FAKE_POD_DIR}/pod-4001")" = "1240" ] || fail "a running pod's interface kept the old bound: $(cat "${tmp}/out1.txt")"
+[ "$(cat "${FAKE_POD_DIR}/pod-4002")" = "1240" ] || fail "a running pod's interface kept the old bound: $(cat "${tmp}/out1.txt")"
 grep -q "annotate node .*cogneva.io/tunnel-mtu=1240" "${FAKE_KUBECTL_LOG}" || fail "the measured value was not published for the other hosts"
 echo "OK: the bound is measured from the narrowest path"
 
@@ -235,9 +229,7 @@ echo 1200 > "${FAKE_PATH}"
 : > "${FAKE_LOG}"
 bash "${script}" > "${tmp}/out2.txt"
 [ "$(tunnel_mtu)" = "1200" ] || fail "tunnel did not follow the narrower path: $(cat "${tmp}/out2.txt")"
-[ "$(flannel_mtu)" = "1150" ] || fail "flannel did not follow the narrower path: $(cat "${tmp}/out2.txt")"
-grep -q '^FLANNEL_MTU=1150$' "${FLANNEL_SUBNET_ENV}" || fail "the CNI file did not follow the narrower path"
-[ "$(cat "${FAKE_POD_DIR}/pod-4001")" = "1150" ] || fail "a pod did not follow the narrower path"
+[ "$(cat "${FAKE_POD_DIR}/pod-4001")" = "1200" ] || fail "a pod did not follow the narrower path"
 echo "OK: a narrower path moves every layer that has to agree with it"
 
 # A wider path again: the remembered ceiling lets the bound grow back, but
@@ -246,22 +238,22 @@ echo 1450 > "${FAKE_PATH}"
 : > "${FAKE_LOG}"
 bash "${script}" > "${tmp}/out3.txt"
 [ "$(tunnel_mtu)" = "1272" ] || fail "the bound grew past the tunnel's own size: $(cat "${tmp}/out3.txt")"
-[ "$(flannel_mtu)" = "1222" ] || fail "flannel is not 50 under the tunnel ceiling: $(cat "${tmp}/out3.txt")"
+[ "$(cat "${FAKE_POD_DIR}/pod-4001")" = "1272" ] || fail "a pod did not follow the tunnel ceiling: $(cat "${tmp}/out3.txt")"
 echo "OK: a recovered path raises the bound only up to the tunnel's own size"
 
 # Nothing changed is nothing rewritten at the layers below the tunnel device;
 # the device itself is re-probed by raising and re-applying, which is bounded.
 : > "${FAKE_LOG}"
 bash "${script}" > /dev/null
-[ "$(issues flannel.1)" = "0" ] || fail "flannel was rewritten though the bound did not move"
-echo "OK: a converged host is a no-op below the tunnel device"
+[ ! -s "${FAKE_LOG}" ] || fail "a converged host still issued commands: $(cat "${FAKE_LOG}")"
+echo "OK: a converged host is a no-op"
 
 # No peer in the peer table: the rule cannot read a path and says so.
 echo 1240 > "${FAKE_PATH}"
 : > "${FAKE_LOG}"
 FAKE_NO_PEERS=1 bash "${script}" > "${tmp}/nopeers.txt"
 grep -q 'no overlay peer' "${tmp}/nopeers.txt" || fail "an unreadable peer table was not named"
-[ "$(issues flannel.1)" = "0" ] || fail "an unreadable peer table still rewrote the bound"
+[ ! -s "${FAKE_LOG}" ] || fail "an unreadable peer table still rewrote the bound"
 echo "OK: no peers means no measurement and no change"
 
 # A path that cannot carry even the IPv4 minimum: leave the bound alone, and
@@ -270,30 +262,15 @@ echo 400 > "${FAKE_PATH}"
 : > "${FAKE_LOG}"
 bash "${script}" > "${tmp}/narrow.txt"
 grep -q 'did not answer at the smallest probed size\|no peer carried a frame' "${tmp}/narrow.txt" || fail "an unusable path was not named"
-[ "$(issues flannel.1)" = "0" ] || fail "an unusable path still rewrote the bound"
+[ ! -s "${FAKE_LOG}" ] || fail "an unusable path still rewrote the bound"
 echo "OK: an unusable path changes nothing"
 
-# No flannel device (the one-overlay shape): the tunnel MTU is the pod MTU,
-# with no VXLAN subtraction, and no flannel device is invented.
-echo 1240 > "${FAKE_PATH}"
-printf '1302\n' > "${FAKE_POD_DIR}/pod-4001"
-printf '1302\n' > "${FAKE_POD_DIR}/pod-4002"
-: > "${FAKE_LOG}"
-FLANNEL_DEV=flannel.9 bash "${script}" > "${tmp}/none.txt"
-grep -q 'no VXLAN' "${tmp}/none.txt" || fail "the one-overlay branch was not named"
-[ "$(tunnel_mtu)" = "1240" ] || fail "the one-overlay tunnel did not take the measured path"
-[ "$(cat "${FAKE_POD_DIR}/pod-4001")" = "1240" ] || fail "a pod did not take the tunnel MTU directly"
-if grep -q 'flannel.9' "${FAKE_LOG}"; then
-    fail "a host without flannel still had a flannel command issued"
-fi
-echo "OK: without flannel the pod MTU is the tunnel MTU"
-
-# The bridge CNI config is the copy new pods read; in the one-overlay shape it
-# must follow the measured bound too, or a new pod starts at the old size.
+# The bridge CNI config is the copy new pods read; it must follow the measured
+# bound or a new pod starts at the old size.
 echo 1240 > "${FAKE_PATH}"
 printf '{\n  "name": "cbr0",\n  "mtu": 1302\n}\n' > "${tmp}/cni.conflist"
 : > "${FAKE_LOG}"
-FLANNEL_DEV=flannel.9 POD_CNI_CONFLIST="${tmp}/cni.conflist" \
+POD_CNI_CONFLIST="${tmp}/cni.conflist" \
     bash "${script}" > "${tmp}/cni.txt"
 grep -q '"mtu": 1240' "${tmp}/cni.conflist" \
     || fail "the bridge CNI config did not follow the measured bound: $(cat "${tmp}/cni.txt")"
@@ -313,7 +290,7 @@ echo 1240 > "${FAKE_PATH}"
 printf '1150|%s\n1240|%s\n' "$(date +%s)" "$(date +%s)" > "${FAKE_CLUSTER_READING}"
 : > "${FAKE_LOG}"
 bash "${script}" > "${tmp}/cluster.txt"
-[ "$(flannel_mtu)" = "1100" ] || fail "a narrower reading elsewhere did not bound this host: $(cat "${tmp}/cluster.txt")"
+[ "$(tunnel_mtu)" = "1150" ] || fail "a narrower reading elsewhere did not bound this host: $(cat "${tmp}/cluster.txt")"
 echo "OK: the cluster's narrowest reading bounds every host"
 
 # A stale reading from a host that stopped running the rule must not pin the
@@ -323,7 +300,7 @@ old="$(( $(date +%s) - 7200 ))"
 printf '900|%s\n' "$old" > "${FAKE_CLUSTER_READING}"
 : > "${FAKE_LOG}"
 bash "${script}" > "${tmp}/stale.txt"
-[ "$(flannel_mtu)" = "1190" ] || fail "a stale cluster reading still bounded this host: $(cat "${tmp}/stale.txt")"
+[ "$(tunnel_mtu)" = "1240" ] || fail "a stale cluster reading still bounded this host: $(cat "${tmp}/stale.txt")"
 echo "OK: a stale cluster reading is ignored"
 
 # An unreadable cluster annotation set leaves the local bound standing and says
@@ -334,7 +311,7 @@ echo 1240 > "${FAKE_PATH}"
 FAKE_KUBECTL_GET_FAIL=1 bash "${script}" > "${tmp}/cluster-fail.txt" 2> "${tmp}/cluster-fail.err"
 grep -q 'cluster narrowest reading unreadable' "${tmp}/cluster-fail.err" \
     || fail "an unreadable cluster reading left no trace"
-[ "$(flannel_mtu)" = "1190" ] \
+[ "$(tunnel_mtu)" = "1240" ] \
     || fail "the local bound did not stand when the cluster reading failed: $(cat "${tmp}/cluster-fail.txt")"
 echo "OK: an unreadable cluster reading is named and the local bound stands"
 
@@ -347,7 +324,7 @@ echo 900 > "${FAKE_PATH}"
 : > "${FAKE_LOG}"
 FAKE_FLAKY=1 bash "${script}" > "${tmp}/flaky.txt"
 [ "$(tunnel_mtu)" = "900" ] || fail "a lossy path was misread as a smaller MTU: $(cat "${tmp}/flaky.txt")"
-[ "$(flannel_mtu)" = "850" ] || fail "flannel did not follow the lossy path's true size: $(cat "${tmp}/flaky.txt")"
+[ "$(cat "${FAKE_POD_DIR}/pod-4001")" = "900" ] || fail "a pod did not follow the lossy path's true size: $(cat "${tmp}/flaky.txt")"
 echo "OK: packet loss alone does not shrink the bound"
 
 # The installed timer must be able to publish and read the cluster-wide
