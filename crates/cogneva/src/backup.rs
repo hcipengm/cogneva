@@ -5396,6 +5396,13 @@ async fn restore_artifact_root(
     target: &Path,
     readings: &mut Vec<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if !is_plain_file_name(&root.root) {
+        return Err(format!(
+            "manifest artifact root {:?} is not a plain path segment",
+            root.root
+        )
+        .into());
+    }
     let base = pkg_dir.join(ARTIFACTS_DIR).join(&root.root);
     std::fs::create_dir_all(target)?;
     let scratch = target.join(format!(".restore-{}", uuid::Uuid::new_v4()));
@@ -10233,6 +10240,24 @@ mod tests {
         assert!(!is_plain_file_name(".."));
         assert!(!is_plain_file_name("../escape.db"));
         assert!(!is_plain_file_name("sub/snapshot.db"));
+    }
+
+    #[tokio::test]
+    async fn restore_refuses_an_artifact_root_that_escapes_the_package() {
+        let target = tempfile::tempdir().unwrap();
+        let mut readings = Vec::new();
+        let error = restore_artifact_root(
+            Path::new("/tmp/package"),
+            &ArtifactRootReport {
+                root: "../escape".into(),
+                ..ArtifactRootReport::default()
+            },
+            target.path(),
+            &mut readings,
+        )
+        .await
+        .expect_err("a manifest root with path segments must be refused");
+        assert!(error.to_string().contains("plain path segment"), "{error}");
     }
 
     #[test]
