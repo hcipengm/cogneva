@@ -601,6 +601,17 @@ struct Quota {
     memory: u64,
 }
 
+fn scaled_quantity(value: f64, factor: f64) -> Option<u64> {
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    let scaled = (value * factor).round();
+    if !scaled.is_finite() || scaled >= u64::MAX as f64 {
+        return None;
+    }
+    Some(scaled as u64)
+}
+
 fn cpu_millis(text: &str) -> Option<u64> {
     let text = text.trim();
     if let Some(milli) = text.strip_suffix('m') {
@@ -608,7 +619,7 @@ fn cpu_millis(text: &str) -> Option<u64> {
     }
     // 不带后缀就是整数核。带小数（`0.5`）也收：kubectl 打印的 used 两种都有。
     let cores: f64 = text.parse().ok()?;
-    Some((cores * 1000.0).round() as u64)
+    scaled_quantity(cores, 1000.0)
 }
 
 fn cpu_text(millis: u64) -> String {
@@ -637,7 +648,7 @@ fn mem_bytes(text: &str) -> Option<u64> {
     ] {
         if let Some(number) = text.strip_suffix(suffix) {
             let value: f64 = number.parse().ok()?;
-            return Some((value * factor as f64).round() as u64);
+            return scaled_quantity(value, factor as f64);
         }
     }
     text.parse().ok()
@@ -1594,9 +1605,15 @@ mod tests {
         assert_eq!(cpu_millis("3"), Some(3000));
         assert_eq!(cpu_millis("250m"), Some(250));
         assert_eq!(cpu_millis("0.5"), Some(500));
+        assert_eq!(cpu_millis("NaN"), None);
+        assert_eq!(cpu_millis("-1"), None);
+        assert_eq!(cpu_millis("1e30"), None);
         assert_eq!(cpu_text(23_000), "23000m");
         assert_eq!(mem_bytes("4Gi"), Some(4 << 30));
         assert_eq!(mem_bytes("512Mi"), Some(512 << 20));
+        assert_eq!(mem_bytes("NaNGi"), None);
+        assert_eq!(mem_bytes("-1Gi"), None);
+        assert_eq!(mem_bytes("1e30Gi"), None);
         assert_eq!(mem_bytes("1024"), Some(1024));
         assert_eq!(mem_text(4 << 30), "4294967296");
     }
