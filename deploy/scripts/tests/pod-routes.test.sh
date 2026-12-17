@@ -159,6 +159,35 @@ grep -q 'route del 10.42.3.0/24' "${tmp}/calls" \
 grep -q '^10\.42\.3\.0/24' "${tmp}/routes" && fail "the removed peer's route is still there"
 echo "OK: a removed peer's route is deleted"
 
+# A peer whose reading is temporarily missing must not be treated as gone:
+# its route and state entry stay until a later readable node set decides.
+cat > "${tmp}/nodes" <<'OUT'
+site-a|worker|worker|192.0.2.10|10.42.1.0/24
+site-b|worker|worker|192.0.2.20|10.42.2.0/24
+site-c||server|198.51.100.3|10.42.3.0/24
+OUT
+: > "${tmp}/routes"
+: > "${tmp}/calls"
+rm -f "${tmp}/state-skip"
+env PATH="${bin}:${PATH}" STATE_FILE="${tmp}/state-skip" \
+    bash "${script}" > "${tmp}/out-skip1"
+cat > "${tmp}/nodes" <<'OUT'
+site-a|worker|worker|192.0.2.10|10.42.1.0/24
+site-c|||198.51.100.3|10.42.3.0/24
+OUT
+: > "${tmp}/calls"
+env PATH="${bin}:${PATH}" STATE_FILE="${tmp}/state-skip" \
+    bash "${script}" > "${tmp}/out-skip2"
+grep -q '^10\.42\.3\.0/24 via 198\.51\.100\.3 dev tun0 onlink$' "${tmp}/routes" \
+    || fail "a skipped unmeasured peer's route was removed"
+grep -q 'route del 10.42.3.0/24' "${tmp}/calls" \
+    && fail "a skipped unmeasured peer was deleted like a removed node"
+grep -q 'route del 10.42.2.0/24' "${tmp}/calls" \
+    || fail "a genuinely removed peer was not deleted"
+grep -q '^10\.42\.3\.0/24' "${tmp}/state-skip" \
+    || fail "the skipped peer's state entry was dropped"
+echo "OK: an unmeasured peer is preserved, not deleted like a removed node"
+
 # A host that cannot find itself in the node list must not guess a site.
 cat > "${tmp}/nodes" <<'OUT'
 site-b|worker|worker|192.0.2.20|10.42.2.0/24
