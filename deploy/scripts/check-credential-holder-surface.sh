@@ -284,6 +284,10 @@ PROFILE_ONLY = {
         {"k3s-single", "k8s-standard"},
         "role bootstrap runs only where the chart's postgres backend renders",
     ),
+    "Job/cogneva-patroni-role-bootstrap": (
+        {"k3s-multi"},
+        "the Patroni pair creates the application database and restricted roles with its own superuser secret",
+    ),
     # The multi-site database is the Patroni pair (with its WAL-archive
     # sidecar); its credentials live only in that profile.
     "StatefulSet/patroni": (

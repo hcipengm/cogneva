@@ -22,11 +22,8 @@ QDRANT_PORT="${COGNEVA_QDRANT_PORT:-6333}"
 # 的包越大，等的只有恢复 Job；节点慢，等的只有工作负载。抬一个不该拖长其余三个。
 # 单位都是秒。
 WAIT_WORKLOAD_SECS="${COGNEVA_RESTORE_WAIT_WORKLOAD_SECS:-300}"   # 工作负载就绪/旧 Pod 退场
-WAIT_STAGE_POD_SECS="${COGNEVA_RESTORE_WAIT_STAGE_POD_SECS:-180}"  # 暂存 Pod 变成 Ready
+WAIT_STAGE_POD_SECS="${COGNEVA_RESTORE_WAIT_STAGE_POD_SECS:-180}"  # 版本探针/恢复 Pod 变成 Ready
 WAIT_JOB_SECS="${COGNEVA_RESTORE_WAIT_JOB_SECS:-1800}"             # 恢复 Job 跑完
-# 暂存 Pod 的保活时长：它的存在只为接住 kubectl cp，之后立刻被删；这个数只是
-# 「别在 cp 还没完时就自己退出」的上限，不是它要活多久。
-STAGE_POD_KEEPALIVE_SECS="${COGNEVA_RESTORE_STAGE_POD_KEEPALIVE_SECS:-3600}"
 
 if [ -z "$PKG" ] || [ ! -f "$PKG" ]; then
     echo "用法: $0 <cogneva-backup-*.tar.zst> [命名空间，默认 cogneva]" >&2
@@ -115,11 +112,50 @@ if ! kubectl -n "$NS" get deployment cogneva >/dev/null 2>&1; then
     echo "命名空间 $NS 内没有 cogneva 部署——先跑 bootstrap/helm 完成正常安装，再执行本脚本" >&2
     exit 1
 fi
-kubectl -n "$NS" rollout status deployment/postgres --timeout="${WAIT_WORKLOAD_SECS}s"
-kubectl -n "$NS" rollout status deployment/qdrant --timeout="${WAIT_WORKLOAD_SECS}s"
+# The data backends have different workload kinds per profile: a single
+# Deployment in the small profiles, a StatefulSet on the multi-site profile
+# (Patroni pair and Qdrant cluster). Wait for whichever this install declared
+# instead of assuming one spelling.
+wait_ready_workload() {
+    local target kind name
+    for target in "$@"; do
+        kind="${target%%/*}"
+        name="${target#*/}"
+        if kubectl -n "$NS" get "$kind" "$name" >/dev/null 2>&1; then
+            kubectl -n "$NS" rollout status "$target" --timeout="${WAIT_WORKLOAD_SECS}s"
+            return 0
+        fi
+    done
+    echo "找不到就绪目标：$*（先完成正常安装，再执行本脚本）" >&2
+    return 1
+}
+wait_ready_workload deployment/postgres statefulset/patroni
+wait_ready_workload deployment/qdrant statefulset/qdrant-cluster
+
+# Which database identity does this install have? The plain Postgres image
+# seeds a cog_user superuser from pg-password; the Patroni pair bootstraps a
+# `postgres` superuser carrying the password in patroni-credentials. Using the
+# wrong pair fails at authentication before the restore Job can write a row.
+PG_USER="cog_user"
+PG_PASSWORD_SECRET="cogneva-secrets"
+PG_PASSWORD_KEY="pg-password"
+MULTI=0
+if kubectl -n "$NS" get statefulset patroni >/dev/null 2>&1; then
+    MULTI=1
+    PG_USER="${COGNEVA_RESTORE_PG_USER:-postgres}"
+    PG_PASSWORD_SECRET="${COGNEVA_RESTORE_PG_PASSWORD_SECRET:-patroni-credentials}"
+    PG_PASSWORD_KEY="${COGNEVA_RESTORE_PG_PASSWORD_KEY:-superuser-password}"
+fi
 
 # 用运行中的业务镜像做恢复载体：集群内必然拉得到，版本与部署面一致。
 IMAGE="$(kubectl -n "$NS" get deployment cogneva -o jsonpath='{.spec.template.spec.containers[0].image}')"
+# The application data claim follows the live deployment: single uses
+# cogneva-data-pvc, multi-site renamed it to app-data-new during the volume
+# migration. A transcribed name restores the objects into a claim no workload
+# mounts.
+DATA_CLAIM="$(kubectl -n "$NS" get deployment cogneva \
+    -o jsonpath='{.spec.template.spec.volumes[?(@.name=="app-data")].persistentVolumeClaim.claimName}' 2>/dev/null || true)"
+[ -n "$DATA_CLAIM" ] || DATA_CLAIM=cogneva-data-pvc
 
 # The set is read from the cluster rather than transcribed: what the restore gives
 # back is the persistent layer, and the deployments that have to replay in-memory
@@ -197,7 +233,7 @@ resume_writers() {
 # quiesce: end
 
 # 独立 SeaweedFS 卷也归停写者：恢复会写回它，不能让它和恢复 Job 同时碰同一块 RWO 卷。
-if kubectl -n "$NS" get pvc seaweedfs-pvc >/dev/null 2>&1 \
+if [ "$MULTI" = 0 ] && kubectl -n "$NS" get pvc seaweedfs-pvc >/dev/null 2>&1 \
     && kubectl -n "$NS" get deploy seaweedfs >/dev/null 2>&1; then
     APP_DEPLOYMENTS+=("seaweedfs")
 fi
@@ -205,39 +241,22 @@ fi
 echo "==> 3/4 停写者、上传包到备份卷并跑恢复 Job（镜像 $IMAGE）"
 quiesce_writers
 
-# 先起一个只挂备份卷的暂存 Pod 把包 kubectl cp 进去；恢复 Job 再从卷上读。
-kubectl -n "$NS" delete pod "$STAGE_POD" --ignore-not-found --wait=true
-# 暂存 Pod 以备份/演练同一个专用 uid 写包：kubectl cp 用容器里的 tar 解包，
-# 解出来的文件属主就是容器 uid。以 root 跑的话包会以 root 0600 落盘，下一场
-# 演练（非 root）既读不到它，又会把「属主不是自己」判红——恢复路径自己制造
-# 一次误报。init 先把目录交给这个 uid，否则 0700 的目录连写都不允许。
-kubectl -n "$NS" run "$STAGE_POD" --restart=Never --image="$IMAGE" \
-    --overrides='{
-      "spec": {
-        "securityContext": {"runAsNonRoot": true, "runAsUser": 1001, "runAsGroup": 1001},
-        "initContainers": [{
-          "name": "own-backups",
-          "image": "'"$IMAGE"'",
-          "command": ["/bin/sh", "-c", "chown -R 1001:1001 /backups"],
-          "securityContext": {"runAsNonRoot": false, "runAsUser": 0},
-          "volumeMounts": [{"name": "backup", "mountPath": "/backups"}]
-        }],
-        "containers": [{
-          "name": "'"$STAGE_POD"'",
-          "image": "'"$IMAGE"'",
-          "command": ["/bin/sh", "-c", "sleep '"$STAGE_POD_KEEPALIVE_SECS"'"],
-          "volumeMounts": [{"name": "backup", "mountPath": "/backups"}]
-        }],
-        "volumes": [{"name": "backup", "persistentVolumeClaim": {"claimName": "cogneva-backup-pvc"}}]
-      }
-    }'
-kubectl -n "$NS" wait --for=condition=Ready "pod/$STAGE_POD" --timeout="${WAIT_STAGE_POD_SECS}s"
 # 恢复 Job 跑的就是这份镜像，所以代次比对要问它自己，而不是问 tag：tag 是派生
 # 的，可以改；二进制里 baked 的那个 rev 才是代码状态。问不到就跳过，退回显式接受。
-IMAGE_REV="$(kubectl -n "$NS" exec "$STAGE_POD" -- /opt/cogneva/cogneva --version 2>/dev/null \
+# 一个短命 probe Pod 只跑 --version，不挂任何数据卷，所以不会被卷的节点亲和卡住。
+kubectl -n "$NS" delete pod "$STAGE_POD" --ignore-not-found --wait=true >/dev/null 2>&1 || true
+kubectl -n "$NS" run "$STAGE_POD" --restart=Never --image="$IMAGE" \
+    --command -- /opt/cogneva/cogneva --version >/dev/null 2>&1 || true
+probe_attempt=0
+while [ "$(kubectl -n "$NS" get pod "$STAGE_POD" -o jsonpath='{.status.phase}' 2>/dev/null || true)" != "Succeeded" ]; do
+    probe_attempt=$((probe_attempt + 1))
+    [ "$probe_attempt" -lt "${WAIT_STAGE_POD_SECS}" ] || break
+    # not-a-bound: 等一次性版本探针 Pod 收敛的轮询节拍，只决定多久看一次；180 次到点即放弃
+    sleep 1
+done
+IMAGE_REV="$(kubectl -n "$NS" logs "$STAGE_POD" 2>/dev/null \
     | sed -n 's/.*(rev \(.*\))$/\1/p' | tr -d '[:space:]' || true)"
-kubectl -n "$NS" cp "$PKG" "$STAGE_POD:/backups/$BASE"
-kubectl -n "$NS" delete pod "$STAGE_POD" --wait=true
+kubectl -n "$NS" delete pod "$STAGE_POD" --ignore-not-found --wait=true >/dev/null 2>&1 || true
 
 # 产物层写回：包里按数据根带了策略库与决策统计，恢复 Job 就必须每个根都挂得到。
 # 少挂一个根，恢复端会因为「包里有这个根、给不出目标路径」直接失败——这是有意
@@ -332,15 +351,36 @@ ancestry_proof_env() { # 读 PKG_REV / IMAGE_REV / ROOT：能证明包含关系�
 # ancestry: end
 ANCESTRY_ENV="$(ancestry_proof_env)" || true
 
-# 独立 SeaweedFS 卷：有这块 PVC 就挂进恢复 Job，由恢复端按清单 seaweeds 段
-# 核对文件数与字节数写回；同时把 seaweedfs 部署一并停住再放行，避免它和恢复
-# 进程同时写/读同一块 RWO 卷。
+# 独立 SeaweedFS：单机 profile 的恢复 Job 把卷挂进来并写回；多站 profile 的
+# SeaweedFS 卷在另一台节点上，恢复 Job 改走同一个 S3 接口把对象写回运行中的
+# SeaweedFS，因此不能把 seaweedfs 部署停掉。两条路都按清单的字节数与文件数对账。
 SEAWEEDFS_ENV=""
 SEAWEEDFS_MOUNTS=""
 SEAWEEDFS_INIT_MOUNTS=""
 SEAWEEDFS_VOLUMES=""
 SEAWEEDFS_CHOWN=""
-if kubectl -n "$NS" get pvc seaweedfs-pvc >/dev/null 2>&1; then
+if [ "$MULTI" = 1 ]; then
+    SEAWEEDFS_ENV='            - name: COGNEVA_RESTORE_SEAWEEDFS_OBJECT_STORE
+              value: "1"
+            - name: COGNEVA_CONFIG_PATH
+              value: /etc/cogneva/cogneva.json
+            - name: S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: cogneva-secrets
+                  key: s3-access-key
+            - name: S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: cogneva-secrets
+                  key: s3-secret-key'
+    SEAWEEDFS_MOUNTS='            - name: cogneva-json
+              mountPath: /etc/cogneva
+              readOnly: true'
+    SEAWEEDFS_VOLUMES='        - name: cogneva-json
+          configMap:
+            name: cogneva-json'
+elif kubectl -n "$NS" get pvc seaweedfs-pvc >/dev/null 2>&1; then
     SEL_CLAIM_JSON="$(kubectl -n "$NS" get deploy seaweedfs         -o jsonpath='{.spec.template.spec.volumes[?(@.name=="data")].persistentVolumeClaim.claimName}' 2>/dev/null || true)"
     [ -n "$SEL_CLAIM_JSON" ] || SEL_CLAIM_JSON=seaweedfs-pvc
     SEAWEEDFS_ENV='            - name: COGNEVA_RESTORE_SEAWEEDFS_DIR
@@ -393,19 +433,21 @@ $EVOLUTION_AFFINITY
       containers:
         - name: restore
           image: $IMAGE
-          args: ["restore", "/backups/$BASE"]
+          command: ["/bin/sh", "-c"]
+          args:
+            - "while [ ! -f /backups/.restore-ready ]; do sleep 1; done; exec /opt/cogneva/cogneva restore /backups/$BASE"
           env:
             - name: PG_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: cogneva-secrets
-                  key: pg-password
+                  name: $PG_PASSWORD_SECRET
+                  key: $PG_PASSWORD_KEY
             # 恢复跑在实例的属主角色上，**故意**不是业务那个受限角色：目标实例
             # 此刻可能还没有角色引导 Job 建出来的那个角色，恢复先于它跑是正常顺序。
             # 超级用户位不是必需的：有它时恢复关掉外键检查一次装完，没有它时按
             # 依赖顺序装、外键照样在检查。
             - name: COGNEVA_DATABASE_URL
-              value: "postgres://cog_user:\$(PG_PASSWORD)@postgres.$NS.svc.cluster.local:$PG_PORT/cogneva"
+              value: "postgres://$PG_USER:\$(PG_PASSWORD)@postgres.$NS.svc.cluster.local:$PG_PORT/cogneva"
             - name: COGNEVA_QDRANT_HTTP_URL
               value: "http://qdrant.$NS.svc.cluster.local:$QDRANT_PORT"
             # 出包那一代的镜像引用，只作对照：同一个 rev 可以有多个构建产物，
@@ -433,18 +475,36 @@ $GIT_MOUNTS
 $SEAWEEDFS_MOUNTS
             - name: backup
               mountPath: /backups
-              readOnly: true
       volumes:
         - name: data
           persistentVolumeClaim:
-            claimName: cogneva-data-pvc
+            claimName: $DATA_CLAIM
 $EVOLUTION_VOLUMES
 $GIT_VOLUMES
 $SEAWEEDFS_VOLUMES
         - name: backup
-          persistentVolumeClaim:
-            claimName: cogneva-backup-pvc
+          emptyDir: {}
 EOF
+# The package is copied directly into the running restore pod: a persistent
+# backup claim can be bound to a different local-path node than the data
+# volumes, which would make the restore pod unschedulable.
+RESTORE_POD=""
+pod_attempt=0
+while [ -z "$RESTORE_POD" ]; do
+    RESTORE_POD="$(kubectl -n "$NS" get pods -l "job-name=$JOB_NAME" \
+        -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+    [ -n "$RESTORE_POD" ] && break
+    pod_attempt=$((pod_attempt + 1))
+    [ "$pod_attempt" -lt "${WAIT_STAGE_POD_SECS}" ] || {
+        echo "恢复 Job 的 Pod 没起来（等了 ${WAIT_STAGE_POD_SECS}s）" >&2
+        exit 1
+    }
+    # not-a-bound: 等恢复 Job 的 Pod 被调度起来的轮询节拍，只决定多久看一次；180 次到点即报错
+    sleep 1
+done
+kubectl -n "$NS" wait --for=condition=Ready "pod/$RESTORE_POD" --timeout="${WAIT_STAGE_POD_SECS}s"
+kubectl -n "$NS" cp "$PKG" "$RESTORE_POD:/backups/$BASE"
+kubectl -n "$NS" exec "$RESTORE_POD" -- touch /backups/.restore-ready
 kubectl -n "$NS" wait --for=condition=Complete "job/$JOB_NAME" --timeout="${WAIT_JOB_SECS}s" || {
     echo "==> 恢复 Job 失败，日志：" >&2
     kubectl -n "$NS" logs "job/$JOB_NAME" >&2

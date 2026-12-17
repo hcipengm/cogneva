@@ -58,8 +58,12 @@ data:
     : "${TEST_PASSWORD:?test-password must be injected}"
     : "${PGHOST:?}"
 
+    # Wait against the always-present maintenance database: on a fresh Patroni pair
+    # the application database (PGDATABASE) does not exist yet, and pg_isready on it
+    # would keep failing until this very Job creates it.
+    maint_db="${PGMAINTENANCE_DATABASE:-postgres}"
     attempt=0
-    until pg_isready -q -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$PGDATABASE"; do
+    until pg_isready -q -h "$PGHOST" -p "$PGPORT" -U "$PGUSER" -d "$maint_db"; do
       attempt=$((attempt + 1))
       if [ "$attempt" -ge 120 ]; then
         echo "postgres never became ready; the role cannot be bootstrapped" >&2
@@ -68,6 +72,16 @@ data:
       # not-a-bound: 等待外部状态收敛/轮询的让路节拍——它决定多久看一次，不结束任何活
       sleep 2
     done
+
+    # The plain postgres image creates PGDATABASE from POSTGRES_DB; a Patroni
+    # initdb cluster only has `postgres`. Create the application database here so a
+    # fresh multi-site restore and a fresh install both converge before migrations.
+    if [ "$PGDATABASE" != "$maint_db" ]; then
+      if ! psql -d "$maint_db" -tAc "SELECT 1 FROM pg_database WHERE datname = '$PGDATABASE'" | grep -qx 1; then
+        db_ident="$(printf '%s' "$PGDATABASE" | sed 's/"/""/g')"
+        psql -v ON_ERROR_STOP=1 -d "$maint_db" -c "CREATE DATABASE \"$db_ident\""
+      fi
+    fi
 
     # 先把角色做实，再去等迁移建出来的表。顺序不能反：迁移是**业务角色**在启动时跑的，
     # 而业务角色就是这一节建出来的 cog_app——它不存在，业务 Pod 连不上库，也就没有任何

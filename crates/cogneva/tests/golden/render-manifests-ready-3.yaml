@@ -4335,7 +4335,7 @@ spec:
           type: DirectoryOrCreate
         name: build-gate
       - hostPath:
-          path: /var/lib/cogneva-data/git-remote
+          path: /var/lib/cogneva-data/git-mirror
           type: DirectoryOrCreate
         name: git-remote
       - configMap:
@@ -4442,10 +4442,84 @@ spec:
   timeZone: Asia/Shanghai
 ---
 apiVersion: batch/v1
+kind: Job
+metadata:
+  annotations:
+    helm.sh/hook: post-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation
+    helm.sh/hook-weight: '-5'
+  labels:
+    app.kubernetes.io/component: database-bootstrap-patroni
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-patroni-role-bootstrap
+  namespace: cogneva
+spec:
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: database-bootstrap-patroni
+        app.kubernetes.io/name: cogneva-patroni-role-bootstrap
+    spec:
+      containers:
+      - command:
+        - sh
+        - /bootstrap/db-role-bootstrap.sh
+        env:
+        - name: TZ
+          value: Asia/Shanghai
+        - name: PGHOST
+          value: postgres.cogneva.svc.cluster.local
+        - name: PGPORT
+          value: '5432'
+        - name: PGDATABASE
+          value: cogneva
+        - name: PGUSER
+          value: postgres
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: superuser-password
+              name: patroni-credentials
+        - name: APP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: app-password
+              name: cogneva-secrets
+        - name: BACKUP_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: backup-password
+              name: cogneva-secrets
+        - name: TEST_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: test-password
+              name: cogneva-secrets
+        image: postgres:16-alpine
+        imagePullPolicy: IfNotPresent
+        name: bootstrap
+        volumeMounts:
+        - mountPath: /bootstrap
+          name: bootstrap-script
+          readOnly: true
+      restartPolicy: OnFailure
+      securityContext:
+        runAsGroup: 1001
+        runAsNonRoot: true
+        runAsUser: 1001
+      volumes:
+      - configMap:
+          name: cogneva-db-role-bootstrap
+        name: bootstrap-script
+---
+apiVersion: batch/v1
 kind: CronJob
 metadata:
   annotations:
-    cogneva.io/backup-coverage: 84767701fce33769488ef3aeb23f62cf2fade7a4ef0632698fba34d7cc1c970f
+    cogneva.io/backup-coverage: 1aa9e7c93314281bebbd635e21ff1323184b8c110e1eb3f576cc985b12ce63f8
     cogneva.io/backup-offsite-restore-from-restic: null
   labels:
     app.kubernetes.io/component: backup
@@ -4516,8 +4590,6 @@ spec:
               value: /offsite
             - name: COGNEVA_BACKUP_ETCD_SNAPSHOT_DIR
               value: /etcd-snapshots
-            - name: COGNEVA_BACKUP_SEAWEEDFS_DIR
-              value: /seaweedfs
             - name: COGNEVA_CONFIG_PATH
               value: /etc/cogneva/cogneva.json
             - name: COGNEVA_WAL_ARCHIVE_PREFIX
@@ -4541,6 +4613,8 @@ spec:
                 secretKeyRef:
                   key: s3-secret-key
                   name: cogneva-secrets
+            - name: COGNEVA_BACKUP_SEAWEEDFS_OBJECT_STORE
+              value: '1'
             image: registry.example.invalid/cogneva:render-golden
             imagePullPolicy: Always
             livenessProbe:
@@ -4571,9 +4645,6 @@ spec:
               name: offsite
             - mountPath: /etcd-snapshots
               name: etcd-snapshots
-              readOnly: true
-            - mountPath: /seaweedfs
-              name: seaweedfs
               readOnly: true
             - mountPath: /etc/cogneva
               name: cogneva-config
@@ -4616,9 +4687,8 @@ spec:
           - name: git-remote
             persistentVolumeClaim:
               claimName: cogneva-git-remote-v2
-          - name: backup
-            persistentVolumeClaim:
-              claimName: cogneva-backup-pvc
+          - emptyDir: {}
+            name: backup
           - hostPath:
               path: /var/lib/cogneva-offsite
               type: DirectoryOrCreate
@@ -4627,9 +4697,6 @@ spec:
               path: /var/lib/rancher/k3s/server/db/snapshots
               type: DirectoryOrCreate
             name: etcd-snapshots
-          - name: seaweedfs
-            persistentVolumeClaim:
-              claimName: seaweedfs-pvc
           - configMap:
               name: cogneva-json
             name: cogneva-config
@@ -4833,10 +4900,9 @@ spec:
             runAsNonRoot: true
             runAsUser: 1001
           volumes:
-          - hostPath:
-              path: /var/lib/cogneva-worker-offsite
-              type: DirectoryOrCreate
-            name: worker-offsite
+          - name: worker-offsite
+            persistentVolumeClaim:
+              claimName: cogneva-backup-pvc
           - configMap:
               name: cogneva-json
             name: cogneva-config
@@ -4953,11 +5019,21 @@ spec:
       backoffLimit: 0
       template:
         metadata:
+          annotations:
+            checksum/config: 5c57b726727b77975428083ead57f295f4d8ec940bc7ce42e43a120eff13209c
           labels:
             app.kubernetes.io/component: backup-drill
             app.kubernetes.io/name: cogneva
             cogneva.io/logs: self
         spec:
+          affinity:
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+              - labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/component: evolution
+                    app.kubernetes.io/name: cogneva-evolution
+                topologyKey: kubernetes.io/hostname
           containers:
           - args:
             - backup-drill
@@ -4987,6 +5063,22 @@ spec:
               value: /offsite
             - name: COGNEVA_BACKUP_OFFSITE_STATE_DIR
               value: /offsite-state
+            - name: S3_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: s3-access-key
+                  name: cogneva-secrets
+            - name: S3_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: s3-secret-key
+                  name: cogneva-secrets
+            - name: COGNEVA_CONFIG_PATH
+              value: /etc/cogneva/cogneva.json
+            - name: COGNEVA_BACKUP_OBJECT_PREFIX
+              value: backup-packages
+            - name: COGNEVA_BACKUP_DRILL_FETCH_OBJECT
+              value: '1'
             image: registry.example.invalid/cogneva:render-golden
             imagePullPolicy: Always
             livenessProbe:
@@ -5003,7 +5095,7 @@ spec:
             volumeMounts:
             - mountPath: /backups
               name: backup
-              readOnly: true
+              readOnly: false
             - mountPath: /offsite
               name: offsite
               readOnly: true
@@ -5012,6 +5104,9 @@ spec:
               readOnly: true
             - mountPath: /var/run/cogneva-progress
               name: progress
+            - mountPath: /etc/cogneva
+              name: cogneva-config
+              readOnly: true
           initContainers:
           - command:
             - sh
@@ -5038,9 +5133,8 @@ spec:
           volumes:
           - emptyDir: {}
             name: progress
-          - name: backup
-            persistentVolumeClaim:
-              claimName: cogneva-backup-pvc
+          - emptyDir: {}
+            name: backup
           - hostPath:
               path: /var/lib/cogneva-offsite
               type: DirectoryOrCreate
@@ -5049,6 +5143,9 @@ spec:
               path: /var/lib/cogneva-backup-offsite
               type: DirectoryOrCreate
             name: offsite-state
+          - configMap:
+              name: cogneva-json
+            name: cogneva-config
   schedule: 47 3 * * *
   startingDeadlineSeconds: 1800
   successfulJobsHistoryLimit: 2
@@ -5707,7 +5804,8 @@ spec:
           app.kubernetes.io/component: evolution
     - podSelector:
         matchLabels:
-          app: eval-table
+          app.kubernetes.io/component: eval-case
+          app.kubernetes.io/name: cogneva-eval-case
     ports:
     - port: 11235
       protocol: TCP
@@ -5981,6 +6079,20 @@ metadata:
     app.kubernetes.io/name: cogneva
     app.kubernetes.io/version: 0.5.10
   name: cogneva-evolution-config
+  namespace: cogneva
+---
+apiVersion: v1
+data:
+  db-role-bootstrap.sh: '#!/bin/sh'
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/component: database-bootstrap
+    app.kubernetes.io/instance: cogneva
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
+  name: cogneva-db-role-bootstrap
   namespace: cogneva
 ---
 apiVersion: v1
@@ -6264,9 +6376,9 @@ metadata:
   namespace: cogneva
 spec:
   hard:
-    limits.cpu: '90'
-    limits.memory: 172Gi
-    pods: '61'
-    requests.cpu: '29'
-    requests.memory: 52Gi
+    limits.cpu: '91'
+    limits.memory: 175Gi
+    pods: '62'
+    requests.cpu: '31'
+    requests.memory: 54Gi
     requests.storage: 2308Gi

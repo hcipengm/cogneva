@@ -325,7 +325,7 @@ edit("runtime-pods.yaml", mutate)
 
 # 26. 登记了却读不懂（缺 labels）同样是判不了，不是全过：那时每一族都在拿一个空壳比对。
 broken="$(case_tree runtime-pods-broken)"
-printf 'pods:\n  - name: eval-table\n    namespace: cogneva\n' \
+printf 'pods:\n  - name: eval-case\n    namespace: cogneva\n' \
   > "${broken}/deploy/runtime-pods.yaml"
 set +e
 out="$(bash "${gate}" "${broken}" 2>&1)"

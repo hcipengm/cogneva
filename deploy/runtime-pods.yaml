@@ -8,9 +8,10 @@
 #
 # 只登记标签：端口、卷、探针由创建者决定，本仓没有可比对象，门也不拿这份声明去判它们。
 pods:
-  # 评测台的 Pod，由宿主上的评测臂拉起（`cogneva eval-table`），不在 chart 里。
-  # HLE 那一列的工具面含 `web_fetch`，它要够到渲染后端，`crawl4ai-ingress` 按这个标签放行。
-  - name: eval-table
+  # 平台不可信评测题的 Job Pod，由网关在运行时创建，不在任何静态清单里。
+  # HLE 那一列的工具面含 `web_fetch`，它要够到渲染后端，`crawl4ai-ingress` 按这组标签放行。
+  - name: eval-case
     namespace: cogneva
     labels:
-      app: eval-table
+      app.kubernetes.io/name: cogneva-eval-case
+      app.kubernetes.io/component: eval-case

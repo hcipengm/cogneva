@@ -121,6 +121,16 @@ spec:
                 # 创建时刻。文件不在 = 这一面没量过，账本留空列。
                 - name: COGNEVA_BACKUP_OFFSITE_STATE_DIR
                   value: "/offsite-state"
+                - name: S3_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: cogneva-secrets
+                      key: s3-access-key
+                - name: S3_SECRET_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: cogneva-secrets
+                      key: s3-secret-key
               volumeMounts:
                 # 只读：演练打开包，绝不写卷。保留的一份都不动。
                 - name: backup

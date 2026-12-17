@@ -375,7 +375,10 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
                 "from": [
                     pod_selector(name_component(WORKLOAD_NAME, COMPONENT_GATEWAY)),
                     pod_selector(component("evolution")),
-                    pod_selector(json!({"app": "eval-table"})),
+                    pod_selector(name_component(
+                        cog_core::contract::eval_case_job::EVAL_CASE_WORKLOAD_NAME,
+                        cog_core::contract::eval_case_job::EVAL_CASE_COMPONENT,
+                    )),
                 ],
                 "ports": [tcp(WEB_FETCH_PORT)],
             })]),

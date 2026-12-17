@@ -102,9 +102,12 @@ pub(crate) fn config_file_path() -> String {
 }
 
 /// Path of the evolution bare repo hostPath under the declared data root.
-pub(crate) fn git_remote_host_path() -> String {
+/// The worker site's refreshed bare mirror of the release repository. The
+/// evolution standby rebuilds its workspace from this mirror instead of
+/// depending on the failed server node's git-remote volume.
+pub(crate) fn git_mirror_host_path() -> String {
     std::path::Path::new(cog_core::paths::DATA_DIR)
-        .join("git-remote")
+        .join("git-mirror")
         .to_string_lossy()
         .into_owned()
 }

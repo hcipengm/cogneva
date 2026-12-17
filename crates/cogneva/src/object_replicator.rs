@@ -77,6 +77,7 @@ pub async fn replicate_objects(
 ) -> Result<ReplicateReport, Box<dyn std::error::Error>> {
     backend.ensure_ready().await?;
     std::fs::create_dir_all(dir)?;
+    let started = std::time::Instant::now();
     let mut cursor = load_cursor(dir)?;
     let mut keys = backend.list(None).await?;
     keys.sort();
@@ -116,8 +117,17 @@ pub async fn replicate_objects(
         copied_bytes,
         cursor: cursor.last_key.clone(),
     };
+    let elapsed = started.elapsed().as_secs_f64();
+    let bytes_per_second = if elapsed > 0.0 {
+        (report.copied_bytes as f64 / elapsed).round() as u64
+    } else {
+        0
+    };
     let status = serde_json::json!({
         "observed_at": chrono::Utc::now().to_rfc3339(),
+        "observed_at_unix": chrono::Utc::now().timestamp(),
+        "duration_ms": started.elapsed().as_millis() as u64,
+        "copied_bytes_per_second": bytes_per_second,
         "scanned_keys": report.scanned_keys,
         "copied_objects": report.copied_objects,
         "copied_bytes": report.copied_bytes,
@@ -208,11 +218,17 @@ pub async fn replicate_objects_from_env() -> Result<(), Box<dyn std::error::Erro
             .unwrap_or_else(|| OBJECT_REPLICATOR_DEFAULT_DIR.to_string()),
     );
     let report = replicate_objects(&backend, &dir).await?;
+    let status_path = dir.join(STATUS_FILE);
+    let status: serde_json::Value = std::fs::read(&status_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
     println!(
-        "object-replicator: scanned={} copied={} bytes={} cursor={}",
+        "object-replicator: scanned={} copied={} bytes={} bytes_per_second={} cursor={}",
         report.scanned_keys,
         report.copied_objects,
         report.copied_bytes,
+        status["copied_bytes_per_second"].as_u64().unwrap_or(0),
         report.cursor.as_deref().unwrap_or("-")
     );
     Ok(())
@@ -276,6 +292,14 @@ mod tests {
         assert_eq!(first.copied_objects, 2);
         assert_eq!(first.copied_bytes, 6);
         assert_eq!(first.cursor.as_deref(), Some("raw/b"));
+        let status: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("status.json")).unwrap())
+                .unwrap();
+        assert_eq!(status["cursor"], "raw/b");
+        assert_eq!(status["total_copied_objects"], 2);
+        assert_eq!(status["total_copied_bytes"], 6);
+        assert!(status["copied_bytes_per_second"].is_u64());
+        assert!(status["observed_at_unix"].is_i64());
 
         fake.put("raw/c", b"three").await.unwrap();
         let second = replicate_objects(&backend, dir.path()).await.unwrap();

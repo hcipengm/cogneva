@@ -477,6 +477,8 @@ pub struct BackupConfig {
     /// Object-store prefix where the finished package is uploaded for the
     /// worker-site local disk copy.
     pub object_prefix: Option<String>,
+    /// Read the SeaweedFS object store through S3 instead of a mounted volume.
+    pub seaweedfs_object_store: bool,
     pub namespace: String,
 }
 
@@ -543,6 +545,10 @@ impl BackupConfig {
                 .ok()
                 .filter(|v| !v.trim().is_empty())
                 .map(|v| v.trim().to_string()),
+            seaweedfs_object_store: std::env::var(BACKUP_SEAWEEDFS_OBJECT_STORE_ENV)
+                .ok()
+                .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+                .unwrap_or(false),
             namespace: cog_core::topology::namespace(),
         })
     }
@@ -564,6 +570,20 @@ const BACKUP_ETCD_SNAPSHOT_DIR_ENV: &str = cog_core::env::BACKUP_ETCD_SNAPSHOT_D
 /// 恢复端把包内快照写回的目录；不设就只告警（控制面快照由宿主自己恢复）。
 const RESTORE_ETCD_SNAPSHOT_DIR_ENV: &str = "COGNEVA_RESTORE_ETCD_SNAPSHOT_DIR";
 const RESTORE_SEAWEEDFS_DIR_ENV: &str = "COGNEVA_RESTORE_SEAWEEDFS_DIR";
+/// When set, the backup reads the SeaweedFS object store through the S3 API
+/// instead of mounting the volume; restore writes the package tree back the
+/// same way. This keeps a backup pod on a node that holds the application
+/// volumes and delegates object transport to the shared object store.
+pub const BACKUP_SEAWEEDFS_OBJECT_STORE_ENV: &str = "COGNEVA_BACKUP_SEAWEEDFS_OBJECT_STORE";
+/// Restore-side counterpart: recreate SeaweedFS objects through S3 instead of
+/// writing into a mounted volume.
+pub const RESTORE_SEAWEEDFS_OBJECT_STORE_ENV: &str = "COGNEVA_RESTORE_SEAWEEDFS_OBJECT_STORE";
+/// Ask a drill to pull the latest package from the shared object store before
+/// verifying it; used where the drill has no persistent local package volume.
+pub const BACKUP_DRILL_FETCH_OBJECT_ENV: &str = "COGNEVA_BACKUP_DRILL_FETCH_OBJECT";
+/// Object-store namespaces owned by backup machinery itself; the application
+/// object backup must not recurse into them.
+const OBJECT_STORE_INTERNAL_PREFIXES: &[&str] = &["pg-wal/", "pg-basebackup/", "backup-packages/"];
 const RESTORE_EXTRA_DATA_ROOTS_ENV: &str = "COGNEVA_RESTORE_EXTRA_DATA_ROOTS";
 
 /// 备份与恢复各读一个 env（[`BACKUP_EXTRA_DATA_ROOTS_ENV`] /
@@ -2697,6 +2717,7 @@ async fn run_backup_into(
         .wal_archive_prefix
         .is_some()
         || cfg.pg_basebackup_prefix.is_some()
+        || cfg.seaweedfs_object_store
     {
         let config = crate::config_loader::load();
         match crate::object_store::backend(&config) {
@@ -2801,13 +2822,31 @@ async fn run_backup_into(
     cog_core::progress::beat(BACKUP_PROGRESS_TASK);
     // 独立 SeaweedFS 卷：对象元数据与旧对象不在 data_dir/storage 时，整树进包。
     // 目录声明了却读不到是损失，由 lossy_surfaces 点名，不静默记成 0。
-    let seaweedfs = match cfg.seaweedfs_dir.as_deref() {
-        Some(src) if src.is_dir() => {
-            let (files, bytes) = copy_tree(src, &staging.join(SEAWEEDFS_DIR))?;
-            segments.push(segment_stamp("seaweedfs"));
-            Some(ObjectsReport { files, bytes })
+    let seaweedfs = if cfg.seaweedfs_object_store {
+        match object_backend.as_ref() {
+            Some(backend) => {
+                match copy_object_store_objects(backend, &staging.join(SEAWEEDFS_DIR)).await {
+                    Ok(report) => {
+                        segments.push(segment_stamp("seaweedfs"));
+                        Some(report)
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "备份：SeaweedFS 对象走 S3 取不进包，这一格按有损面点名");
+                        None
+                    }
+                }
+            }
+            None => None,
         }
-        _ => None,
+    } else {
+        match cfg.seaweedfs_dir.as_deref() {
+            Some(src) if src.is_dir() => {
+                let (files, bytes) = copy_tree(src, &staging.join(SEAWEEDFS_DIR))?;
+                segments.push(segment_stamp("seaweedfs"));
+                Some(ObjectsReport { files, bytes })
+            }
+            _ => None,
+        }
     };
     cog_core::progress::beat(BACKUP_PROGRESS_TASK);
     let artifacts = collect_artifacts(cfg, staging, Some(&pool)).await?;
@@ -3060,6 +3099,13 @@ pub const DATA_ROOT_SUBDIRS: &[DataRootSubdir] = &[
         what: "进化的 bare 仓库",
         why: "整仓打成 git bundle 进包（`git/evolution.bundle`，恢复时种回）；\
               出包时打不成才退回 lossy_surfaces 点名",
+    },
+    DataRootSubdir {
+        name: "git-mirror",
+        roots: &["main"],
+        class: SubdirClass::Discardable,
+        what: "worker 站宿主上的 release 仓库 bare 镜像",
+        why: "mirror-git-remote 定时从公开远端重取；evolution standby 和工作区重建从它\n              取得源码，镜像丢失后重跑一次 timer 即重建",
     },
     DataRootSubdir {
         name: "workspace",
@@ -4321,7 +4367,7 @@ pub async fn run_restore(pkg: &Path, overwrite: bool) -> Result<(), Box<dyn std:
         let (files, bytes) = copy_tree(&objects_src, &data_dir.join(OBJECTS_SUBDIR))?;
         tracing::info!(files, bytes, "objects restored");
     }
-    restore_seaweedfs(&pkg_dir, &manifest)?;
+    restore_seaweedfs(&pkg_dir, &manifest).await?;
 
     // 产物层最后恢复，恢复不了就让整次恢复失败：包里的策略库与决策统计是
     // 进化状态的权威面，缺了它们「恢复成功」只是一句结论。
@@ -4393,10 +4439,49 @@ fn restore_etcd_snapshot(
     Ok(())
 }
 
+/// Copy the application object namespace from the shared object store into
+/// the staging directory. Reserved backup namespaces are skipped so a backup
+/// never captures earlier backup packages or WAL/basebackup objects.
+async fn copy_object_store_objects(
+    backend: &std::sync::Arc<dyn cog_core::ObjectBackend>,
+    dest: &Path,
+) -> Result<ObjectsReport, Box<dyn std::error::Error>> {
+    backend.ensure_ready().await?;
+    let mut keys = backend.list(None).await?;
+    keys.sort();
+    let mut files = 0u64;
+    let mut bytes = 0u64;
+    for key in keys {
+        if key.is_empty()
+            || key.ends_with('/')
+            || OBJECT_STORE_INTERNAL_PREFIXES
+                .iter()
+                .any(|prefix| key.starts_with(prefix))
+        {
+            continue;
+        }
+        let mut rel = PathBuf::new();
+        for part in key.split('/') {
+            if part.is_empty() || part == "." || part == ".." {
+                return Err(format!("object store key has an unsafe path segment: {key:?}").into());
+            }
+            rel.push(part);
+        }
+        let path = dest.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let (n, _) = crate::pg_wal_archive::download_object_to_file(backend, &key, &path).await?;
+        files += 1;
+        bytes += n;
+    }
+    Ok(ObjectsReport { files, bytes })
+}
+
 /// Restore the independent SeaweedFS volume tree to the directory the operator
 /// named. A package carrying this segment without a target is not silently
 /// ignored; apply the same rule as etcd (warn with the operator action).
-fn restore_seaweedfs(
+async fn restore_seaweedfs(
     pkg_dir: &Path,
     manifest: &BackupManifest,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -4404,6 +4489,58 @@ fn restore_seaweedfs(
         return Ok(());
     };
     let source = pkg_dir.join(SEAWEEDFS_DIR);
+    if std::env::var(RESTORE_SEAWEEDFS_OBJECT_STORE_ENV)
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+    {
+        let config = crate::config_loader::load();
+        let backend = crate::object_store::backend(&config)?;
+        backend.ensure_ready().await?;
+        let mut files = 0u64;
+        let mut bytes = 0u64;
+        fn walk(
+            root: &Path,
+            dir: &Path,
+            out: &mut Vec<(String, PathBuf)>,
+        ) -> Result<(), Box<dyn std::error::Error>> {
+            for entry in std::fs::read_dir(dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                if entry.file_type()?.is_dir() {
+                    walk(root, &path, out)?;
+                } else if entry.file_type()?.is_file() {
+                    let rel = path.strip_prefix(root)?;
+                    let key = rel
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join(std::path::MAIN_SEPARATOR_STR);
+                    out.push((key, path));
+                }
+            }
+            Ok(())
+        }
+        let mut objects = Vec::new();
+        if source.is_dir() {
+            walk(&source, &source, &mut objects)?;
+        }
+        objects.sort_by(|a, b| a.0.cmp(&b.0));
+        for (key, path) in objects {
+            let (n, _) =
+                crate::pg_wal_archive::upload_file_to_object(&backend, &key, &path).await?;
+            files += 1;
+            bytes += n;
+        }
+        if files != report.files || bytes != report.bytes {
+            return Err(format!(
+                "seaweedfs: restored {files} object(s)/{bytes} byte(s), manifest declares {}/{}",
+                report.files, report.bytes
+            )
+            .into());
+        }
+        tracing::info!(files, bytes, "seaweedfs objects restored through S3");
+        return Ok(());
+    }
     let target = std::env::var(RESTORE_SEAWEEDFS_DIR_ENV)
         .ok()
         .filter(|v| !v.is_empty())
@@ -5083,6 +5220,9 @@ pub struct DrillConfig {
     /// 只开最新那份证明不了保留窗口的其余成员：旧包与读端不同步的问题只在它们
     /// 身上出现，而它们要到真正需要恢复的那天才第一次被打开。
     pub also_unproven: bool,
+    /// Pull the latest uploaded package from the object store into
+    /// `backup_dir` before choosing drill targets.
+    pub fetch_object: bool,
 }
 
 impl DrillConfig {
@@ -5107,6 +5247,9 @@ impl DrillConfig {
             migrations_dir: cog_storage::migrate::migrations_dir(&app_dir),
             package,
             also_unproven,
+            fetch_object: std::env::var(BACKUP_DRILL_FETCH_OBJECT_ENV)
+                .ok()
+                .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes")),
         })
     }
 }
@@ -7048,6 +7191,23 @@ pub async fn run_drill_from_env() -> Result<(), Box<dyn std::error::Error>> {
     // 开始」，而它没有别的办法把「还没开始」与「一直没开始」分开。
     cog_core::progress::start_progress_file();
     let cfg = DrillConfig::from_env()?;
+    if cfg.fetch_object {
+        let config = crate::config_loader::load();
+        let backend = crate::object_store::backend(&config)?;
+        let prefix = std::env::var(crate::pg_wal_archive::BACKUP_OBJECT_PREFIX_ENV)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| crate::pg_wal_archive::BACKUP_OBJECT_PREFIX.to_string());
+        backend.ensure_ready().await?;
+        match crate::pg_wal_archive::fetch_latest_backup_package(&backend, &prefix, &cfg.backup_dir)
+            .await?
+        {
+            Some(path) => {
+                tracing::info!(package = %path.display(), "演练：已从对象存储拉取最新备份包")
+            }
+            None => tracing::warn!("演练：对象存储里还没有上传过的备份包索引"),
+        }
+    }
     let live = PgPool::connect(&cfg.database_url).await?;
     let store = PostgresBackupRunStore::new(live.clone());
 
@@ -7171,12 +7331,24 @@ pub async fn run_restore_pg_physical(
         .as_ref()
         .filter(|w| w.files > 0)
         .ok_or("package carries no postgres_wal segments for physical recovery")?;
-    if target.exists() && target.read_dir()?.next().is_some() && !overwrite {
-        return Err(format!(
-            "physical restore target {} is not empty; pass --overwrite to replace it",
-            target.display()
-        )
-        .into());
+    if target.exists() && target.read_dir()?.next().is_some() {
+        if !overwrite {
+            return Err(format!(
+                "physical restore target {} is not empty; pass --overwrite to replace it",
+                target.display()
+            )
+            .into());
+        }
+        // Clearing the old data directory before extraction avoids leaving
+        // stale relations or WAL files from the previous cluster behind.
+        for entry in std::fs::read_dir(target)? {
+            let path = entry?.path();
+            if path.is_dir() && !path.is_symlink() {
+                std::fs::remove_dir_all(&path)?;
+            } else {
+                std::fs::remove_file(&path)?;
+            }
+        }
     }
     std::fs::create_dir_all(target)?;
     let tar_path = pkg_dir
@@ -9079,6 +9251,81 @@ mod tests {
         assert!(err.to_string().contains("postgres_basebackup:"), "{err}");
     }
 
+    #[tokio::test]
+    async fn physical_restore_extracts_base_wal_and_clears_the_old_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let base_src = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(base_src.path().join("base/1")).unwrap();
+        std::fs::write(base_src.path().join("PG_VERSION"), b"16\n").unwrap();
+        std::fs::write(base_src.path().join("base/1/1"), b"file").unwrap();
+        std::fs::create_dir_all(dir.path().join("postgres-basebackup")).unwrap();
+        let tar_path = dir.path().join("postgres-basebackup/base.tar.gz");
+        let status = std::process::Command::new("tar")
+            .arg("-czf")
+            .arg(&tar_path)
+            .arg("-C")
+            .arg(base_src.path())
+            .arg(".")
+            .status()
+            .unwrap();
+        assert!(status.success(), "tar fixture creation failed");
+        let tar_bytes = std::fs::read(&tar_path).unwrap();
+        std::fs::create_dir_all(dir.path().join("postgres-wal")).unwrap();
+        let segment = "000000010000000000000001";
+        std::fs::write(dir.path().join("postgres-wal").join(segment), b"wal!").unwrap();
+        let mut manifest = sample_manifest();
+        manifest.postgres_wal = Some(WalArchiveReport {
+            files: 1,
+            bytes: 4,
+            newest_segment: segment.into(),
+            ..Default::default()
+        });
+        manifest.postgres_basebackup = Some(PgBasebackupReport {
+            bytes: tar_bytes.len() as u64,
+            sha256: crate::put_object::sha256_hex(&tar_bytes),
+            generated_at: "2026-12-16T00:00:00Z".into(),
+        });
+        write_package_like(&manifest, dir.path());
+
+        let target = tempfile::tempdir().unwrap();
+        std::fs::write(target.path().join("stale-file"), b"old").unwrap();
+        run_restore_pg_physical(
+            dir.path(),
+            target.path(),
+            Some("2026-12-16T00:00:00Z"),
+            false,
+        )
+        .await
+        .unwrap_err();
+        run_restore_pg_physical(
+            dir.path(),
+            target.path(),
+            Some("2026-12-16T00:00:00Z"),
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(!target.path().join("stale-file").exists());
+        assert_eq!(
+            std::fs::read_to_string(target.path().join("PG_VERSION")).unwrap(),
+            "16\n"
+        );
+        assert_eq!(
+            std::fs::read(target.path().join("pg_wal").join(segment)).unwrap(),
+            b"wal!"
+        );
+        assert!(target.path().join("recovery.signal").exists());
+        let auto = std::fs::read_to_string(target.path().join("postgresql.auto.conf")).unwrap();
+        assert!(
+            auto.contains("recovery_target_action = 'promote'"),
+            "{auto}"
+        );
+        assert!(
+            auto.contains("recovery_target_time = '2026-12-16T00:00:00Z'"),
+            "{auto}"
+        );
+    }
+
     #[test]
     fn a_package_that_matches_its_manifest_is_accepted() {
         let dir = tempfile::tempdir().unwrap();
@@ -9212,6 +9459,7 @@ mod tests {
             wal_archive_prefix: None,
             pg_basebackup_prefix: None,
             object_prefix: None,
+            seaweedfs_object_store: false,
             keep_count: 7,
             run_deadline_seconds: DEFAULT_RUN_DEADLINE_SECONDS,
             offsite_dir: None,
@@ -10853,5 +11101,76 @@ mod tests {
         assert!(!refusal.contains("nothing"), "空表不该被点名：{refusal}");
         assert!(overwrite_refusal(&counts, true).is_none());
         assert!(overwrite_refusal(&[("nothing".to_string(), 0)], false).is_none());
+    }
+
+    #[derive(Default)]
+    struct FakeObjects {
+        objects: std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::ObjectBackend for FakeObjects {
+        async fn put(&self, key: &str, data: &[u8]) -> cog_core::SFResult<String> {
+            self.objects
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), data.to_vec());
+            Ok(format!("fake://{key}"))
+        }
+        async fn get(&self, key: &str) -> cog_core::SFResult<Option<Vec<u8>>> {
+            Ok(self.objects.lock().unwrap().get(key).cloned())
+        }
+        async fn delete(&self, key: &str) -> cog_core::SFResult<()> {
+            self.objects.lock().unwrap().remove(key);
+            Ok(())
+        }
+        async fn presign_url(&self, key: &str, _e: u64) -> cog_core::SFResult<String> {
+            Ok(format!("fake://{key}"))
+        }
+        async fn exists(&self, key: &str) -> cog_core::SFResult<bool> {
+            Ok(self.objects.lock().unwrap().contains_key(key))
+        }
+        async fn list(&self, prefix: Option<&str>) -> cog_core::SFResult<Vec<String>> {
+            let prefix = prefix.unwrap_or("");
+            Ok(self
+                .objects
+                .lock()
+                .unwrap()
+                .keys()
+                .filter(|k| k.starts_with(prefix))
+                .cloned()
+                .collect())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_s3_backup_copies_application_objects_without_the_backup_namespaces() {
+        let fake = std::sync::Arc::new(FakeObjects::default());
+        let backend: std::sync::Arc<dyn cog_core::ObjectBackend> = fake.clone();
+        backend.put("raw/a", b"one").await.unwrap();
+        backend.put("raw/b", b"two").await.unwrap();
+        backend
+            .put("pg-wal/cogneva-pg2/segment", b"wal")
+            .await
+            .unwrap();
+        backend
+            .put("pg-basebackup/cogneva-pg2/base.tar.gz", b"base")
+            .await
+            .unwrap();
+        backend
+            .put("backup-packages/latest.json", b"index")
+            .await
+            .unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let report = copy_object_store_objects(&backend, dest.path())
+            .await
+            .unwrap();
+        assert_eq!(report.files, 2);
+        assert_eq!(report.bytes, 6);
+        assert_eq!(std::fs::read(dest.path().join("raw/a")).unwrap(), b"one");
+        assert_eq!(std::fs::read(dest.path().join("raw/b")).unwrap(), b"two");
+        assert!(!dest.path().join("pg-wal").exists());
+        assert!(!dest.path().join("pg-basebackup").exists());
+        assert!(!dest.path().join("backup-packages").exists());
     }
 }
