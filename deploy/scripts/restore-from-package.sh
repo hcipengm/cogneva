@@ -84,8 +84,17 @@ kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
 secret_manifest_files() { compgen -G "$1/secrets/*.yaml" || true; }
 manifest_names_credentials_loss() {
     # lossy_surfaces 是数组；按 name 定位那一条，不读整段 JSON 文本（lost 的措辞会变）。
-    sed -n '/"lossy_surfaces"/,/^[[:space:]]*]/p' "$1" \
-        | grep -q '"name"[[:space:]]*:[[:space:]]*"credentials"'
+    # JSON 解析失败时不猜：明确按「manifest 读不出来」报，调用方会拒绝继续恢复。
+    python3 -I -c '
+import json, sys
+try:
+    manifest = json.load(open(sys.argv[1]))
+except Exception as exc:
+    print(f"manifest.json 读不出来：{exc}", file=sys.stderr)
+    raise SystemExit(2)
+surfaces = manifest.get("lossy_surfaces") or []
+raise SystemExit(0 if any(isinstance(s, dict) and s.get("name") == "credentials" for s in surfaces) else 1)
+' "$1"
 }
 restore_secret_manifests() {
     local pkg_dir="$1" files f

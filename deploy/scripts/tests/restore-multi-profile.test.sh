@@ -46,7 +46,7 @@ grep -Fq 'kubectl apply --server-side --force-conflicts -f "$PKG_DIR/render/mani
     || fail "restore does not apply rendered manifests with the side-effect-free server-side path"
 grep -Fq 'sha256sum "$PKG_DIR/render/manifests.yaml"' "${script}" \
     || fail "restore does not verify the rendered manifest digest before applying it"
-grep -Fq 'manifest.json 读不出来' "${script}" \
+grep -Fq 'raise SystemExit(2)' "${script}" \
     || fail "restore does not surface an unreadable manifest when checking credentials loss"
 grep -Fq '拒绝未校验 apply' "${script}" \
     || fail "restore must refuse a rendered manifest that carries no declared digest"
