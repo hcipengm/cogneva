@@ -26,7 +26,9 @@ const PARSER_SCRIPT: &str = "parser.py";
 pub const SWE_PRO_RUN_SCRIPTS_DIR: &str = "swe-bench-pro-os/run_scripts";
 // cap: fixed — the SWE-bench Pro case image's working directory contract
 const WORK_DIR: &str = "/app";
+// cap: fixed — upstream SWE-bench Pro image repository contract.
 const IMAGE_REPO: &str = "scaleapi/swe-bench_pro-v2";
+// cap: fixed — upstream registry host used when no mirror override is configured.
 const IMAGE_HOST: &str = "ghcr.io";
 const ENV_IMAGE_MIRROR: &str = "COGNEVA_EVAL_IMAGE_MIRROR";
 
