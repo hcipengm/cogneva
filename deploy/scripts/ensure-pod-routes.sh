@@ -108,6 +108,7 @@ is_p2p_dev() { # <dev>
 }
 
 declare -A desired=()
+declare -A skipped_cidrs=()
 order=()
 skipped=0
 while IFS='|' read -r name site_primary site_fallback ip pod_cidr; do
@@ -117,6 +118,7 @@ while IFS='|' read -r name site_primary site_fallback ip pod_cidr; do
     if [ -z "$site" ]; then
         echo "pod-routes: $name has no site label; skipped"
         skipped=$((skipped + 1))
+        [ -n "${pod_cidr:-}" ] && skipped_cidrs["$pod_cidr"]=1
         continue
     fi
     if [ -z "${pod_cidr:-}" ]; then
@@ -129,6 +131,7 @@ while IFS='|' read -r name site_primary site_fallback ip pod_cidr; do
         if [ -z "$dev" ]; then
             echo "pod-routes: $name ($ip) has no readable LAN route; skipped"
             skipped=$((skipped + 1))
+            skipped_cidrs["$pod_cidr"]=1
             continue
         fi
         desired["$pod_cidr"]="via|$ip|$dev"
@@ -136,6 +139,7 @@ while IFS='|' read -r name site_primary site_fallback ip pod_cidr; do
         if [ -z "${ip:-}" ]; then
             echo "pod-routes: $name has no InternalIP; skipped (far site needs a next hop)"
             skipped=$((skipped + 1))
+            skipped_cidrs["$pod_cidr"]=1
             continue
         fi
         # The tunnel carrying this peer is the point-to-point device the
@@ -205,10 +209,16 @@ done
 
 # Drop routes this rule wrote for peers that are gone or now live elsewhere.
 removed=0
+preserved_state=()
 if [ -f "$state_file" ]; then
     while IFS='|' read -r cidr kind via dev; do
         [ -n "${cidr:-}" ] || continue
         [ -n "${desired[$cidr]+x}" ] && continue
+        if [ -n "${skipped_cidrs[$cidr]+x}" ]; then
+            echo "pod-routes: $cidr kept (peer unmeasured; not treated as gone)"
+            preserved_state+=("$cidr|$kind|$via|$dev")
+            continue
+        fi
         if route_matches "$cidr" "$kind" "$via" "$dev"; then
             if [ "$dry_run" = "1" ]; then
                 echo "pod-routes: would delete $cidr (peer gone)"
@@ -231,6 +241,9 @@ if [ "$dry_run" != "1" ]; then
             [ -n "${written[$cidr]+x}" ] && continue
             written["$cidr"]=1
             printf '%s|%s\n' "$cidr" "${desired[$cidr]}"
+        done
+        for line in "${preserved_state[@]}"; do
+            printf '%s\n' "$line"
         done
     } > "$tmp"
     mv "$tmp" "$state_file"
