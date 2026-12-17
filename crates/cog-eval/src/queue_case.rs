@@ -109,6 +109,10 @@ mod tests {
             "eval-workspace-1"
         );
         assert_eq!(container["resources"]["limits"]["cpu"], "2000m");
+        assert_eq!(
+            container["resources"]["limits"]["ephemeral-storage"],
+            format!("{}Mi", default_limits().max_disk_mb)
+        );
         // 同一道题重跑两次是两个 Job：名字里带任务那一段。
         let again = untrusted_job(&case, &spec, "task-78").expect("second run builds its own Job");
         assert_ne!(job["metadata"]["name"], again["metadata"]["name"]);

@@ -233,6 +233,7 @@ pub fn untrusted_job(
                 "limits": {
                     "cpu": format!("{}m", limits.max_cpu_millicores),
                     "memory": format!("{}Mi", limits.max_memory_mb),
+                    "ephemeral-storage": format!("{}Mi", limits.max_disk_mb),
                 },
             },
             "volumeMounts": [{
