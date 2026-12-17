@@ -2088,6 +2088,18 @@ fn platform_from_settings(
     (PlatformApiRunner::new(http, settings), base)
 }
 
+fn sandbox_backend_from_url(
+    url: Option<&str>,
+) -> std::result::Result<Arc<dyn cog_core::SandboxBackend>, String> {
+    let Some(url) = url.map(str::trim).filter(|url| !url.is_empty()) else {
+        return Err(
+            "no sandbox executor URL is configured; the evaluation table will not fall back to a host executor"
+                .to_string(),
+        );
+    };
+    cog_extension::executor_backend(Some(url.to_string())).map_err(|error| error.to_string())
+}
+
 /// 组装这一次跑的依赖：骨干与裁判来自 `llm_routing`，缺了就缺席，不猜。
 ///
 /// pin 里写的模型名如果没有任何已启用的上游在供，不算「有了这个依赖」——那只是一张贴纸。
@@ -2162,17 +2174,8 @@ async fn wiring_from_config(args: &EvalTableArgs) -> Wiring {
         });
         match http.as_ref() {
             Some(http) => {
-                let sandbox_url = system
-                    .sandbox_executor_url
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|url| !url.is_empty());
-                let sandbox_backend = match sandbox_url {
-                    Some(url) => cog_extension::executor_backend(Some(url.to_string())),
-                    None => Err(cog_core::SFError::Agent(
-                        "no sandbox executor URL is configured; the evaluation table will not fall back to a host executor".into(),
-                    )),
-                };
+                let sandbox_backend =
+                    sandbox_backend_from_url(system.sandbox_executor_url.as_deref());
                 match sandbox_backend {
                     Ok(sandbox) => {
                         // A39：`platform-shell` 每一题的环境就是平台执行器的笼——同一份执行器
@@ -3463,6 +3466,23 @@ mod tests {
     ///
     /// 「不给就不接」是这里的重点——驱动那边留着会报错的 `NoPlatform`，NQL 那一行走的是
     /// 「跑不起来」而不是一个低分，靠的正是这里交回 `None`。
+    #[test]
+    #[test]
+    fn a_missing_sandbox_url_never_falls_back_to_a_host_executor() {
+        let err = sandbox_backend_from_url(None)
+            .err()
+            .expect("no URL must fail");
+        assert!(
+            err.contains("will not fall back to a host executor"),
+            "{err}"
+        );
+        let err = sandbox_backend_from_url(Some("   "))
+            .err()
+            .expect("blank URL must fail");
+        assert!(err.contains("no sandbox executor URL"), "{err}");
+        assert!(sandbox_backend_from_url(Some("http://executor:9090")).is_ok());
+    }
+
     #[test]
     fn a_configured_endpoint_is_wired_and_a_missing_one_is_not() {
         let settings = BridgeSettings::from_parts(Some("http://platform.test/"), None, None)
