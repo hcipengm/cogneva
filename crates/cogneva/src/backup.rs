@@ -4666,7 +4666,10 @@ fn restore_rendered_manifests(
     std::fs::create_dir_all(&dir)?;
     let target = dir.join(RENDER_MANIFESTS_FILE);
     let partial = dir.join(format!("{RENDER_MANIFESTS_FILE}.partial"));
-    std::fs::copy(&src, &partial)?;
+    if let Err(error) = std::fs::copy(&src, &partial) {
+        cog_core::ignore_lost!(std::fs::remove_file(&partial));
+        return Err(error.into());
+    }
     if let Err(error) = restrict_to_owner(&partial, SECRET_FILE_MODE) {
         cog_core::ignore_lost!(std::fs::remove_file(&partial));
         return Err(error.into());
@@ -4733,7 +4736,10 @@ fn restore_etcd_snapshot(
     std::fs::create_dir_all(&target_dir)?;
     let target = target_dir.join(&report.name);
     let partial = target_dir.join(format!("{}.partial", report.name));
-    std::fs::copy(&source, &partial)?;
+    if let Err(error) = std::fs::copy(&source, &partial) {
+        cog_core::ignore_lost!(std::fs::remove_file(&partial));
+        return Err(error.into());
+    }
     if let Err(error) = restrict_to_owner(&partial, SECRET_FILE_MODE) {
         cog_core::ignore_lost!(std::fs::remove_file(&partial));
         return Err(error.into());
