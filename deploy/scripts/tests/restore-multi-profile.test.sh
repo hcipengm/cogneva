@@ -50,6 +50,8 @@ grep -Fq 'sha256sum "$PKG_DIR/render/manifests.yaml"' "${script}" \
     || fail "restore does not verify the rendered manifest digest before applying it"
 grep -Fq 'raise SystemExit(2)' "${script}" \
     || fail "restore does not surface an unreadable manifest when checking credentials loss"
+grep -Fq 'm.get("revision") or ""' "${script}" \
+    || fail "restore parses the package revision with sed instead of JSON"
 grep -Fq 'manifest.json 不是合法 JSON' "${script}" \
     || fail "restore does not reject a malformed manifest before applying secrets"
 grep -Fq '拒绝未校验 apply' "${script}" \

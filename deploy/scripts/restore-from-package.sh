@@ -70,7 +70,7 @@ fi
 echo "==> 包清单："
 cat "$PKG_DIR/manifest.json"
 # 出包那一版的源码 rev。代次判据用它，不用镜像 tag —— tag 是派生的，可以改。
-PKG_REV="$(sed -n 's/^[[:space:]]*"revision":[[:space:]]*"\([^"]*\)".*/\1/p' "$PKG_DIR/manifest.json" | head -1)"
+PKG_REV="$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m.get("revision") or "")' "$PKG_DIR/manifest.json")"
 
 echo "==> 1/4 创建命名空间并恢复实例身份（Secret 先行，init-secrets.sh 幂等跳过）"
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
