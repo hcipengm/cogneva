@@ -176,6 +176,7 @@ fn job_manifest(case: &EvalCase, name: &str, image: &str) -> serde_json::Value {
             "resources": {"limits": {
                 "cpu": format!("{}m", limits.max_cpu_millicores),
                 "memory": format!("{}Mi", limits.max_memory_mb),
+                "ephemeral-storage": format!("{}Mi", limits.max_disk_mb),
             }},
             "volumeMounts": [{"name": "workspace", "mountPath": WORKSPACE_DIR}],
         }],
@@ -816,6 +817,13 @@ mod tests {
         assert_eq!(
             container["volumeMounts"][0]["mountPath"],
             cog_core::contract::eval_case_job::WORKSPACE_MOUNT_PATH
+        );
+        assert_eq!(
+            container["resources"]["limits"]["ephemeral-storage"],
+            format!(
+                "{}Mi",
+                cog_core::contract::eval_case_job::default_limits().max_disk_mb
+            )
         );
         assert!(container["resources"]["limits"]["cpu"].is_string());
         assert_eq!(pod["volumes"][0]["emptyDir"], serde_json::json!({}));
