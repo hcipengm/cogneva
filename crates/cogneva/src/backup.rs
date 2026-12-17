@@ -1511,7 +1511,11 @@ fn copy_etcd_snapshot(
                 continue;
             }
         };
-        if newest.as_ref().map(|(m, _)| modified > *m).unwrap_or(true) {
+        let better = match &newest {
+            None => true,
+            Some((m, previous)) => modified > *m || (modified == *m && path < *previous),
+        };
+        if better {
             newest = Some((modified, path));
         }
     }
@@ -10262,6 +10266,24 @@ mod tests {
             ancestry_source: Some("def".into()),
         };
         assert!(check_provenance_against(&manifest, "def", 42, &wrong_package).is_err());
+    }
+
+    #[test]
+    fn equal_mtime_etcd_snapshots_have_a_deterministic_winner() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshots = dir.path().join("snapshots");
+        std::fs::create_dir_all(&snapshots).unwrap();
+        let same = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        for name in ["a-snapshot", "b-snapshot"] {
+            let path = snapshots.join(name);
+            std::fs::write(&path, name).unwrap();
+            filetime_set(&path, same);
+        }
+        let into = dir.path().join("pkg-etcd");
+        let report = copy_etcd_snapshot(Some(&snapshots), &into)
+            .unwrap()
+            .expect("one snapshot wins deterministically");
+        assert_eq!(report.name, "a-snapshot");
     }
 
     /// The newest snapshot is the recovery point; an absent or empty directory is
