@@ -2946,66 +2946,75 @@ mod tests {
 
     #[test]
     fn site_cage_capacity_moves_with_measured_memory_and_disk() {
+        let gib = 1024u64.pow(3);
+        let limits = cog_core::contract::eval_case_job::default_limits();
+        let per_cage_memory = limits.max_memory_mb as u64 * 1024 * 1024;
+        let per_cage_disk = limits.max_disk_mb as u64 * 1024 * 1024;
+        let alloc_memory = 16 * gib;
+        let ephemeral = 100 * gib;
+        let expected_memory_cages = alloc_memory / per_cage_memory;
+        let expected_space_cages = ephemeral / per_cage_disk;
+        let expected_cages = expected_memory_cages.min(expected_space_cages);
         let mut vector = CapacityVector {
             site: "server".into(),
             compute: ComputeCapacity {
                 allocatable_cpu_millicores: Some(8000),
-                allocatable_memory_bytes: Some(16 * 1024u64.pow(3)),
+                allocatable_memory_bytes: Some(alloc_memory),
                 requested_cpu_millicores: Some(0),
                 requested_memory_bytes: Some(0),
                 used_cpu_millicores: Some(0),
                 used_memory_bytes: Some(0),
             },
             storage: StorageCapacity {
-                ephemeral_capacity_bytes: Some(100 * 1024u64.pow(3)),
+                ephemeral_capacity_bytes: Some(ephemeral),
                 ephemeral_used_bytes: Some(0),
                 ..StorageCapacity::default()
             },
             ..CapacityVector::default()
         };
         let first = site_cage_capacity(&vector);
-        assert_eq!(first.memory, Some(4));
+        assert_eq!(first.memory, Some(expected_memory_cages));
         assert_eq!(first.cpu, None);
-        assert_eq!(first.space, Some(10));
-        assert_eq!(first.cages, 4);
+        assert_eq!(first.space, Some(expected_space_cages));
+        assert_eq!(first.cages, expected_cages);
         assert_eq!(first.bound, "memory");
         let half_memory = CapacityVector {
             compute: ComputeCapacity {
-                allocatable_memory_bytes: Some(8 * 1024u64.pow(3)),
+                allocatable_memory_bytes: Some(alloc_memory / 2),
                 ..vector.compute.clone()
             },
             ..vector.clone()
         };
         let smaller = site_cage_capacity(&half_memory);
-        assert_eq!(smaller.memory, Some(2));
+        assert_eq!(smaller.memory, Some(alloc_memory / 2 / per_cage_memory));
         assert!(smaller.cages < first.cages);
         let mut claim_limited = vector.clone();
         claim_limited.storage.claims.insert(
             "data".into(),
             VolumeReading {
-                capacity_bytes: Some(30 * 1024u64.pow(3)),
-                used_bytes: Some(29 * 1024u64.pow(3)),
+                capacity_bytes: Some(30 * gib),
+                used_bytes: Some(29 * gib),
             },
         );
         let tight_disk = site_cage_capacity(&claim_limited);
-        assert_eq!(tight_disk.cages, 1);
-        assert_eq!(tight_disk.memory, Some(4));
+        assert_eq!(tight_disk.cages, (gib / per_cage_disk).max(1));
+        assert_eq!(tight_disk.memory, Some(expected_memory_cages));
         assert_eq!(tight_disk.bound, "space");
         let mut incomplete_claim = claim_limited;
         incomplete_claim.storage.claims.insert(
             "unmeasured".into(),
             VolumeReading {
-                capacity_bytes: Some(10 * 1024u64.pow(3)),
+                capacity_bytes: Some(10 * gib),
                 used_bytes: None,
             },
         );
         let unmeasured_claim = site_cage_capacity(&incomplete_claim);
         assert_eq!(
-            unmeasured_claim.cages, 4,
+            unmeasured_claim.cages, expected_cages,
             "an incomplete claim reading does not become zero free space"
         );
         assert_eq!(unmeasured_claim.bound, "memory");
-        assert_eq!(unmeasured_claim.space, Some(10));
+        assert_eq!(unmeasured_claim.space, Some(expected_space_cages));
         let empty = site_cage_capacity(&CapacityVector::default());
         assert_eq!(empty.bound, "unmeasured");
         assert_eq!(empty.cages, 1);
@@ -3143,9 +3152,14 @@ mod tests {
             site: "server".into(),
             ..CapacityVector::default()
         }]);
+        let baseline_bytes = 1_000u64;
+        let later_bytes = 4_000u64;
+        let baseline_at = 10u64;
+        let later_at = 70u64;
+        let expected_rate = (later_bytes - baseline_bytes) as f64 / (later_at - baseline_at) as f64;
         let mut first = BTreeMap::new();
-        first.insert("server".to_string(), 1_000);
-        readings.record_network_counters(10, first);
+        first.insert("server".to_string(), baseline_bytes);
+        readings.record_network_counters(baseline_at, first);
         let metrics = readings.collect_metrics("").await.unwrap();
         assert!(
             !metrics
@@ -3161,12 +3175,12 @@ mod tests {
             "a baseline observation records no link entry"
         );
         let mut second = BTreeMap::new();
-        second.insert("server".to_string(), 4_000);
-        readings.record_network_counters(70, second);
+        second.insert("server".to_string(), later_bytes);
+        readings.record_network_counters(later_at, second);
         let metrics = readings.collect_metrics("").await.unwrap();
         assert!(metrics.iter().any(|m| {
             m.name == DEMAND_NETWORK_BYTES_PER_SECOND
-                && m.value == 50.0
+                && m.value == expected_rate
                 && m.labels.get("site").map(String::as_str) == Some("server")
                 && m.labels.get("peer").map(String::as_str) == Some("total")
                 && m.labels.get("source").map(String::as_str) == Some("node-exporter")
@@ -3188,7 +3202,7 @@ mod tests {
                 .network
                 .get(NETWORK_DEMAND_TOTAL_PEER)
                 .and_then(|link| link.demand_bytes_per_second),
-            Some(50.0)
+            Some(expected_rate)
         );
         let mut reset = BTreeMap::new();
         reset.insert("server".to_string(), 3_000);
@@ -3196,7 +3210,7 @@ mod tests {
         let metrics = readings.collect_metrics("").await.unwrap();
         assert!(metrics.iter().any(|m| {
             m.name == DEMAND_NETWORK_BYTES_PER_SECOND
-                && m.value == 50.0
+                && m.value == expected_rate
                 && m.labels.get("peer").map(String::as_str) == Some("total")
         }));
         let mut absent = BTreeMap::new();
@@ -3231,12 +3245,12 @@ mod tests {
             "an absent site must not have kept a counter baseline"
         );
         let mut same_instant = BTreeMap::new();
-        same_instant.insert("server".to_string(), 4_500);
+        same_instant.insert("server".to_string(), later_bytes + 500);
         readings.record_network_counters(130, same_instant);
         let metrics = readings.collect_metrics("").await.unwrap();
         assert!(metrics
             .iter()
-            .any(|m| { m.name == DEMAND_NETWORK_BYTES_PER_SECOND && m.value == 50.0 }));
+            .any(|m| { m.name == DEMAND_NETWORK_BYTES_PER_SECOND && m.value == expected_rate }));
     }
 
     #[tokio::test]
