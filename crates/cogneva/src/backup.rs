@@ -8919,6 +8919,20 @@ mod tests {
         assert!(build_secret_manifest(dir.path(), "cogneva", SECRET_NAME_INTERNAL).is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn copy_tree_skips_symlinks() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        std::fs::write(src.path().join("real.txt"), b"hello").unwrap();
+        std::os::unix::fs::symlink("real.txt", src.path().join("link.txt")).unwrap();
+        let (files, bytes) = copy_tree(src.path(), dst.path()).unwrap();
+        assert_eq!(files, 1);
+        assert_eq!(bytes, 5);
+        assert!(dst.path().join("real.txt").is_file());
+        assert!(!dst.path().join("link.txt").exists());
+    }
+
     #[test]
     fn copy_tree_counts_files_and_bytes() {
         let src = tempfile::tempdir().unwrap();
