@@ -5412,9 +5412,13 @@ async fn restore_artifacts_into(
         resolved.push((root, target));
     }
     let mut readings = Vec::new();
-    for (root, target) in resolved {
-        restore_artifact_root(pkg_dir, root, &target, &mut readings).await?;
-        write_restore_expectation(manifest, root, &target)?;
+    for (root, target) in &resolved {
+        restore_artifact_root(pkg_dir, root, target, &mut readings).await?;
+    }
+    // Only publish the boot-time hand-over after every root landed: a failure
+    // in a later root must not leave an expectation for an incomplete restore.
+    for (root, target) in &resolved {
+        write_restore_expectation(manifest, root, target)?;
     }
     Ok(readings)
 }
