@@ -382,20 +382,31 @@ mod tests {
     #[tokio::test]
     async fn only_keys_after_the_cursor_are_copied_and_old_objects_stay() {
         let fake = Arc::new(FakeObjects::default());
-        fake.put("raw/a", b"one").await.unwrap();
-        fake.put("raw/b", b"two").await.unwrap();
-        fake.put("backup-packages/latest.json", b"index")
-            .await
-            .unwrap();
-        fake.put("pg-wal/cogneva-pg2/segment", b"wal")
-            .await
-            .unwrap();
+        let fixture = [
+            ("raw/a", &b"one"[..]),
+            ("raw/b", &b"two"[..]),
+            ("backup-packages/latest.json", &b"index"[..]),
+            ("pg-wal/cogneva-pg2/segment", &b"wal"[..]),
+        ];
+        for (key, data) in fixture {
+            fake.put(key, data).await.unwrap();
+        }
+        let expected_scanned = fixture.len() as u64;
+        let expected_copied = fixture
+            .iter()
+            .filter(|(key, _)| key.starts_with("raw/"))
+            .count() as u64;
+        let expected_copied_bytes: u64 = fixture
+            .iter()
+            .filter(|(key, _)| key.starts_with("raw/"))
+            .map(|(_, data)| data.len() as u64)
+            .sum();
         let backend: Arc<dyn ObjectBackend> = fake.clone();
         let dir = tempfile::tempdir().unwrap();
         let first = replicate_objects(&backend, dir.path()).await.unwrap();
-        assert_eq!(first.scanned_keys, 4);
-        assert_eq!(first.copied_objects, 2);
-        assert_eq!(first.copied_bytes, 6);
+        assert_eq!(first.scanned_keys, expected_scanned);
+        assert_eq!(first.copied_objects, expected_copied);
+        assert_eq!(first.copied_bytes, expected_copied_bytes);
         assert_eq!(first.cursor.as_deref(), Some("raw/b"));
         let status: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(dir.path().join("status.json")).unwrap())
@@ -408,11 +419,12 @@ mod tests {
         assert!(REPLICATION_DECISION.contains("SeaweedFS"));
         assert!(REPLICATION_DECISION.contains("worker"));
         assert!(status["scanned_keys"].is_u64());
-        assert_eq!(status["scanned_keys"], 4);
+        assert_eq!(status["scanned_keys"], first.scanned_keys);
         assert!(status["copied_objects"].is_u64());
-        assert_eq!(status["copied_bytes"], 6);
-        assert_eq!(status["total_copied_objects"], 2);
-        assert_eq!(status["total_copied_bytes"], 6);
+        assert_eq!(status["copied_objects"], first.copied_objects);
+        assert_eq!(status["copied_bytes"], first.copied_bytes);
+        assert_eq!(status["total_copied_objects"], first.copied_objects);
+        assert_eq!(status["total_copied_bytes"], first.copied_bytes);
         assert!(status["total_copied_objects"].is_u64());
         assert!(status["total_copied_bytes"].is_u64());
         assert!(status["copied_bytes_per_second"].is_u64());
@@ -426,10 +438,11 @@ mod tests {
         assert!(!dir.path().join("objects/backup-packages").exists());
         assert!(!dir.path().join("objects/pg-wal").exists());
 
-        fake.put("raw/c", b"three").await.unwrap();
+        let appended = b"three";
+        fake.put("raw/c", appended).await.unwrap();
         let second = replicate_objects(&backend, dir.path()).await.unwrap();
         assert_eq!(second.copied_objects, 1);
-        assert_eq!(second.copied_bytes, 5);
+        assert_eq!(second.copied_bytes, appended.len() as u64);
         assert_eq!(second.cursor.as_deref(), Some("raw/c"));
         assert_eq!(
             std::fs::read(dir.path().join("objects/raw/a")).unwrap(),
@@ -448,12 +461,18 @@ mod tests {
                 .is_some_and(|seconds| seconds >= 0),
             "a later pass publishes the non-negative lag since the previous successful pass"
         );
-        assert_eq!(status["copied_objects"], 1);
-        assert_eq!(status["copied_bytes"], 5);
-        assert_eq!(status["cursor"], "raw/c");
+        assert_eq!(status["copied_objects"], second.copied_objects);
+        assert_eq!(status["copied_bytes"], second.copied_bytes);
+        assert_eq!(status["cursor"], second.cursor.as_deref().unwrap_or(""));
         let cursor = load_cursor(dir.path()).unwrap();
-        assert_eq!(cursor.copied_objects, 3);
-        assert_eq!(cursor.copied_bytes, 11);
+        assert_eq!(
+            cursor.copied_objects,
+            first.copied_objects + second.copied_objects
+        );
+        assert_eq!(
+            cursor.copied_bytes,
+            first.copied_bytes + second.copied_bytes
+        );
     }
 
     #[test]
