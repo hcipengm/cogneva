@@ -15,7 +15,7 @@ case "$*" in
   *"get pods"*) if [ -z "${FAKE_NO_POD:-}" ]; then printf 'etcd-0'; fi ;;
   *"member list"*) cat "$FAKE_MEMBERS" ;;
   *"endpoint health"*) cat "$FAKE_HEALTH" ;;
-  *"get nodes"*) printf 'node1\nnode2\nnode3\n' ;;
+  *"get nodes"*) if [ -n "${FAKE_CP_FAIL:-}" ]; then exit 1; fi; printf 'node1\nnode2\nnode3\n' ;;
   *) exit 0 ;;
 esac
 FAKE
@@ -54,6 +54,25 @@ d = json.loads(sys.argv[1])
 assert d["status"] == "drift", d
 PY
 
+printf 'not-json' >"${work}/health.json"
+out="$(FAKE_MEMBERS="${work}/members.json" FAKE_HEALTH="${work}/health.json" bash "$script")"
+python3 -I - "$out" <<'CHECK'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["status"] == "unmeasured", d
+assert d["reason"] == "endpoint health unreadable", d
+CHECK
+
+printf '[{"health":true},{"health":true},{"health":true}]' >"${work}/health.json"
+out="$(FAKE_CP_FAIL=1 FAKE_MEMBERS="${work}/members.json" FAKE_HEALTH="${work}/health.json" bash "$script")"
+python3 -I - "$out" <<'CHECK'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["status"] == "unmeasured", d
+assert d["reason"] == "control-plane node list command failed", d
+CHECK
+
+printf '{"members":[{"name":"node1"},{"name":"node2"},{"name":"node3"}]}' >"${work}/members.json"
 printf 'not-json' >"${work}/members.json"
 out="$(FAKE_MEMBERS="${work}/members.json" FAKE_HEALTH="${work}/health.json" bash "$script")"
 python3 -I - "$out" <<'PY'
