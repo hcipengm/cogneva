@@ -821,38 +821,46 @@ impl PodToolathlonBackend {
         pod.remove().await;
 
         let path = manifest_path(&name);
-        let doc = manifest(&name, &self.pack_image, &self.pg_image, &self.limits);
-        std::fs::write(&path, doc.to_string())
-            .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", path.display()))?;
-        // 这台 Pod 不在渲染集里，额度没替它留位置：按它自己的清单把额度抬到装得
-        // 下，跑完由 `remove()` 放回去。抬不动就当作这一格失败——让 apply 去撞
-        // 准入也能撞出同样的结局，但那时候报的是配额里一个数量，读不出是这一步。
-        if let Some((used, hard)) = self.runtime.quota().await? {
-            if let Some(target) = widen_needed(used, hard, pod_demand(&doc)?) {
-                self.runtime.raise_quota(target).await.map_err(|e| {
-                    anyhow::anyhow!(
-                        "{} does not fit the namespace ceiling and it cannot be widened \
-                         for this pod: {e}",
-                        name
-                    )
-                })?;
-                *pod.raised.lock().expect("quota guard") = Some(hard);
+        let result: anyhow::Result<Arc<ToolathlonPod>> = async {
+            let doc = manifest(&name, &self.pack_image, &self.pg_image, &self.limits);
+            std::fs::write(&path, doc.to_string())
+                .map_err(|e| anyhow::anyhow!("cannot write {}: {e}", path.display()))?;
+            // 这台 Pod 不在渲染集里，额度没替它留位置：按它自己的清单把额度抬到装得
+            // 下，跑完由 `remove()` 放回去。抬不动就当作这一格失败——让 apply 去撞
+            // 准入也能撞出同样的结局，但那时候报的是配额里一个数量，读不出是这一步。
+            if let Some((used, hard)) = self.runtime.quota().await? {
+                if let Some(target) = widen_needed(used, hard, pod_demand(&doc)?) {
+                    self.runtime.raise_quota(target).await.map_err(|e| {
+                        anyhow::anyhow!(
+                            "{} does not fit the namespace ceiling and it cannot be widened \
+                             for this pod: {e}",
+                            name
+                        )
+                    })?;
+                    *pod.raised.lock().expect("quota guard") = Some(hard);
+                }
             }
-        }
-        let out = self
-            .runtime
-            .exec(&["apply".into(), "-f".into(), path.display().to_string()])
-            .await?;
-        if out.code != Some(0) {
-            anyhow::bail!(
-                "cannot create the pod for {}: {}",
-                case.id,
-                tail(&out.stderr, 800)
-            );
-        }
+            let out = self
+                .runtime
+                .exec(&["apply".into(), "-f".into(), path.display().to_string()])
+                .await?;
+            if out.code != Some(0) {
+                anyhow::bail!(
+                    "cannot create the pod for {}: {}",
+                    case.id,
+                    tail(&out.stderr, 800)
+                );
+            }
 
-        self.wait_ready(&name).await?;
-        Ok(pod)
+            self.wait_ready(&name).await?;
+            Ok(pod.clone())
+        }
+        .await;
+        cog_core::ignore_lost!(std::fs::remove_file(&path));
+        if result.is_err() {
+            pod.remove().await;
+        }
+        result
     }
 
     /// 等到两个容器都 ready。**不等到就往下走**的后果是前处理连不上库，而报出来的错
