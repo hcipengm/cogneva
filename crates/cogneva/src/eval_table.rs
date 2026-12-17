@@ -2088,6 +2088,9 @@ fn platform_from_settings(
     (PlatformApiRunner::new(http, settings), base)
 }
 
+/// Resolve the platform sandbox executor from an explicit URL. A missing,
+/// blank, or comma-only URL is an error; this table must never fall back to a
+/// host-local executor for evaluation.
 fn sandbox_backend_from_url(
     url: Option<&str>,
 ) -> std::result::Result<Arc<dyn cog_core::SandboxBackend>, String> {
