@@ -1121,7 +1121,7 @@ impl ToolathlonPod {
     async fn remove(&self) {
         // `--wait=false` 之后就返回：这台机器同宿主上还跑着集群，等它真消失没有额外价值，
         // 留着被删的 Pod 反而会让下一次同名 apply 立刻成功（名字已经释放）。
-        let _ = self
+        match self
             .runtime
             .exec(&[
                 "delete".into(),
@@ -1130,7 +1130,19 @@ impl ToolathlonPod {
                 "--wait=false".into(),
                 "--ignore-not-found".into(),
             ])
-            .await;
+            .await
+        {
+            Ok(out) if out.code == Some(0) => {}
+            Ok(out) => tracing::warn!(
+                pod = %self.name,
+                code = ?out.code,
+                stderr = %out.stderr.trim(),
+                "cannot delete eval pod"
+            ),
+            Err(error) => {
+                tracing::warn!(pod = %self.name, error = %error, "cannot delete eval pod")
+            }
+        }
         // 额度放回这台 Pod 来之前那一组。它只是为了这一台 Pod 才抬上去的：不
         // 放回去，一次评测就把命名空间的额度永久放宽，而声明（渲染集投影出来的
         // 那一份）与集群实际执行的差额会一直留着——那正是治理漂移读数要抓的
