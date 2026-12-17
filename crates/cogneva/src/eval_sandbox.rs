@@ -62,6 +62,12 @@ impl SandboxBackend for GatewaySandboxBackend {
                 "the eval endpoint base URL is empty".into(),
             ));
         }
+        if req.task_id.trim().is_empty() {
+            return Err(SFError::Validation(
+                "SandboxRequest task_id must not be empty; the eval endpoint records it as the case id"
+                    .into(),
+            ));
+        }
         let SandboxPayload::Command { command } = &req.payload else {
             return Err(SFError::Validation(format!(
                 "this endpoint runs one case command per call; got {:?}",
@@ -311,6 +317,20 @@ mod tests {
             .await
             .expect_err("empty base must not build a relative URL");
         assert!(err.to_string().contains("base URL"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_request_without_a_case_id_is_refused() {
+        let backend = GatewaySandboxBackend::new(Arc::new(Scripted::default()), "http://gw", None);
+        let mut req = request(SandboxPayload::Command {
+            command: "./run.sh".into(),
+        });
+        req.task_id = "  ".into();
+        let err = backend
+            .execute(&req)
+            .await
+            .expect_err("an empty task id must be refused before posting");
+        assert!(err.to_string().contains("task_id"), "{err}");
     }
 
     #[tokio::test]
