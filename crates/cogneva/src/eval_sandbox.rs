@@ -100,11 +100,30 @@ impl SandboxBackend for GatewaySandboxBackend {
         let reply: serde_json::Value = serde_json::from_slice(&response.body).map_err(|e| {
             SFError::Internal(format!("the eval endpoint's answer is not JSON: {e}"))
         })?;
+        let required = |field: &str| {
+            reply.get(field).ok_or_else(|| {
+                SFError::Internal(format!(
+                    "the eval endpoint answer is missing `{field}`; refusing to invent a run result"
+                ))
+            })
+        };
+        let stdout = required("stdout")?.as_str().ok_or_else(|| {
+            SFError::Internal("the eval endpoint `stdout` is not a string".into())
+        })?;
+        let stderr = required("stderr")?.as_str().ok_or_else(|| {
+            SFError::Internal("the eval endpoint `stderr` is not a string".into())
+        })?;
+        let exit_code = required("exit_code")?.as_i64().ok_or_else(|| {
+            SFError::Internal("the eval endpoint `exit_code` is not an integer".into())
+        })?;
+        let duration_ms = required("duration_ms")?.as_u64().ok_or_else(|| {
+            SFError::Internal("the eval endpoint `duration_ms` is not an integer".into())
+        })?;
         Ok(SandboxResult {
-            stdout: reply["stdout"].as_str().unwrap_or_default().to_string(),
-            stderr: reply["stderr"].as_str().unwrap_or_default().to_string(),
-            exit_code: reply["exit_code"].as_i64().unwrap_or(-1) as i32,
-            duration_ms: reply["duration_ms"].as_u64().unwrap_or(0),
+            stdout: stdout.to_string(),
+            stderr: stderr.to_string(),
+            exit_code: exit_code as i32,
+            duration_ms,
             // 这一面只回答「这条命令跑出了什么」：其余字段保持缺省，不编。
             ..SandboxResult::default()
         })
@@ -277,6 +296,26 @@ mod tests {
             .await
             .expect_err("the endpoint runs commands only");
         assert!(err.to_string().contains("one case command"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_200_without_the_contract_fields_is_refused() {
+        let http = Arc::new(Scripted {
+            status: 200,
+            body: serde_json::json!({
+                "stdout": "ok", "stderr": "", "duration_ms": 1
+            })
+            .to_string(),
+            ..Scripted::default()
+        });
+        let backend = GatewaySandboxBackend::new(http, "http://gw", None);
+        let err = backend
+            .execute(&request(SandboxPayload::Command {
+                command: "./run.sh".into(),
+            }))
+            .await
+            .expect_err("a 200 without exit_code must not invent -1");
+        assert!(err.to_string().contains("exit_code"), "{err}");
     }
 
     /// 非 2xx 带原样正文回来：判读的人要知道端点说了什么，不是一个「失败」。
