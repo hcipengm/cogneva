@@ -1,12 +1,9 @@
 //! toolathlon 的执行面：**一道题一个 Pod**。
 //!
-//! 为什么不和 swe-bench-pro 一样用本机那台 buildah：这一列要的不是「跑一条命令」，是
-//! **一台活着的环境**——postgres 常驻、MCP server 常驻、外壳一步一步反复进入同一台家伙。
-//! buildah 能表达的只有「在一台新容器里跑一条命令、跑完就结束」：一次 `run` 里起的后台进程
-//! 随这次 `run` 一起没（实测 `(sleep 300 &)` 之后下一次 `run` 里 `pgrep -c sleep` 是 0），没有
-//! `--detach` 这一类开关，`--network` 也只收 `private`/`none`/`ns:path`/`host` 四种、没有具名
-//! 网络。**这是寿命对不上，不是缺一台机器**——换到集群原语，同样的三件事逐条反过来
-//! （`kubectl exec` 之间状态与后台进程都活着、退出码读得回来）。
+//! 这一列需要的不只是「跑一条命令」，而是**一台活着的环境**——postgres 常驻、MCP server
+//! 常驻、外壳一步一步反复进入同一台环境。单次命令执行面里起的后台进程会随那次执行结束而
+//! 消失；换成集群 Pod 原语后，同样的三件事逐条成立（`kubectl exec` 之间状态与后台进程都
+//! 活着、退出码读得回来），宿主不再保留任何容器执行臂。
 //!
 //! 所以这一层做的是**接线**：把一道题写成一份 Pod 清单、按官方那两件脚本的顺序驱动它、
 //! 把退出码与逐条检查读回来。判分规则在 `cog-eval` 那一侧（`ToolathlonJudge::grade`），
@@ -21,7 +18,7 @@
 //! - 一个 pack 容器，脚本跑在它里面。它与 postgres **共享 Pod 的网络命名空间**，所以
 //!   `127.0.0.1:5432` 就是那台库——不要 Service、不要 DNS、不要给命名空间开洞。
 //! - 三步都由 `kubectl exec` 驱动：等库就绪 → `preprocess/main.py` → `evaluation/main.py`。
-//!   这正是 buildah 做不到的那三件事的形状。
+//!   这正是常驻 Pod 环境相对于单次命令执行面的形状。
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -105,8 +102,7 @@ const REGISTRY_SERVICE: &str = cog_core::topology::REGISTRY;
 const DEFAULT_PG_IMAGE: &str = "docker.io/library/postgres:15";
 
 /// 起一台 Pod、驱动它、回收它。整条命令从这一个旋钮读，所以指到另一台机器、换一个二进制
-/// 都不用改代码。默认先试 `sudo -n kubectl`：这台宿主上普通用户读不到 kubeconfig
-/// （与 `BuildahRuntime` 先试 `sudo -n buildah` 同一个理由）。
+/// 都不用改代码。默认先试 `sudo -n kubectl`：这台宿主上普通用户读不到 kubeconfig。
 const ENV_KUBECTL: &str = "COGNEVA_EVAL_KUBECTL";
 const ENV_NAMESPACE: &str = "COGNEVA_EVAL_TOOLATHLON_NAMESPACE";
 const ENV_PACK_IMAGE: &str = "COGNEVA_EVAL_TOOLATHLON_IMAGE";
