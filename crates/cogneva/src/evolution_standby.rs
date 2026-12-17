@@ -65,8 +65,6 @@ async fn patch_standby_replicas(replicas: i32) -> Result<(), String> {
         .map_err(|e| format!("cannot read service account token: {e}"))?;
     let ca = std::fs::read(format!("{SERVICE_ACCOUNT_DIR}/ca.crt"))
         .map_err(|e| format!("cannot read service account CA: {e}"))?;
-    let cert =
-        reqwest::Certificate::from_pem(&ca).map_err(|e| format!("cannot parse cluster CA: {e}"))?;
     let deployment = env::var("COGNEVA_EVOLUTION_STANDBY_DEPLOYMENT")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -75,9 +73,8 @@ async fn patch_standby_replicas(replicas: i32) -> Result<(), String> {
         "{}/apis/apps/v1/namespaces/{namespace}/deployments/{deployment}/scale",
         api_base()
     );
-    let client = reqwest::Client::builder()
-        .add_root_certificate(cert)
-        .build()
+    let http_config = cog_net::HttpClientConfig::load().map_err(|e| e.to_string())?;
+    let client = cog_net::build_client_with_root_certificate(&http_config, &ca)
         .map_err(|e| e.to_string())?;
     let response = client
         .patch(url)

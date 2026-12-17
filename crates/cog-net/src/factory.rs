@@ -23,6 +23,25 @@ pub fn build_client(config: &HttpClientConfig) -> SFResult<Client> {
         .map_err(|e| SFError::Config(format!("http client could not be built from config: {e}")))
 }
 
+/// Build a [`reqwest::Client`] that trusts one extra PEM root certificate.
+///
+/// Used for in-cluster Kubernetes API clients: they authenticate with the
+/// ServiceAccount token and must trust the cluster CA, which is not part of
+/// the system trust store. The timeouts, pool, proxy and user-agent still come
+/// from the same `http_client` config; only the root certificate is added.
+pub fn build_client_with_root_certificate(
+    config: &HttpClientConfig,
+    pem: &[u8],
+) -> SFResult<Client> {
+    let certificate = reqwest::Certificate::from_pem(pem)
+        .map_err(|e| SFError::Config(format!("invalid root certificate PEM: {e}")))?;
+    builder(config)?
+        .add_root_certificate(certificate)
+        .timeout(Duration::from_secs(config.timeout_secs))
+        .build()
+        .map_err(|e| SFError::Config(format!("http client could not be built from config: {e}")))
+}
+
 /// Build a [`reqwest::Client`] for a request that is expected to stay open —
 /// a server-sent-events stream, a long poll — and return it.
 ///
