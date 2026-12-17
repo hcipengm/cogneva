@@ -23,6 +23,8 @@ lib_dir=/usr/local/lib/cogneva
 lib_path="${lib_dir}/ensure-pod-routes.sh"
 k3s_config="${COGNEVA_K3S_CONFIG:-/etc/rancher/k3s/config.yaml}"
 kubeconfig="${COGNEVA_KUBECONFIG:-${k3s_config%/*}/k3s.yaml}"
+k3s_config="$(printf '%s' "$k3s_config" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+kubeconfig="$(printf '%s' "$kubeconfig" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
 
 die() { printf 'install-pod-routes: %s\n' "$*" >&2; exit 2; }
 
