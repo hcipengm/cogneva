@@ -194,7 +194,11 @@ fn job_manifest(case: &EvalCase, name: &str, image: &str) -> serde_json::Value {
         "kind": "Job",
         "metadata": {"name": name, "labels": labels.clone()},
         "spec": {
-            "backoffLimit": case.metadata.get("retries").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0),
+            "backoffLimit": case
+                .metadata
+                .get("retries")
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .unwrap_or(0),
             "activeDeadlineSeconds": JOB_ACTIVE_DEADLINE_SECS,
             "ttlSecondsAfterFinished": cog_core::contract::eval_case_job::JOB_TTL_SECONDS,
             "template": {
@@ -782,7 +786,7 @@ mod tests {
     #[test]
     fn the_job_template_carries_workspace_io_limits_wall_and_retries() {
         let mut sample_case = case();
-        sample_case.metadata.insert("retries".into(), "2".into());
+        sample_case.metadata.insert("retries".into(), " 2 ".into());
         let job = job_manifest(&sample_case, "swe-pro-repo-1", "example/image:1");
         assert_eq!(job["kind"], "Job");
         assert_eq!(job["metadata"]["labels"]["app"], "eval-table");
