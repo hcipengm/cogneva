@@ -50,5 +50,13 @@ while IFS= read -r path; do
     fi
 done <"${listed}"
 
+if [ -e "${repo}/crates/cogneva/src/eval_container.rs" ]; then
+    echo "FAIL: 宿主 buildah 评测臂文件 crates/cogneva/src/eval_container.rs 回流" >&2
+    fail=1
+fi
+if grep -R -l -E 'SweProContainerBackend|BuildahRuntime|swe_pro_container_backend' "${repo}/crates/cogneva/src" >/dev/null 2>&1; then
+    echo "FAIL: 宿主 buildah 评测臂代码回流" >&2
+    fail=1
+fi
 [ "${fail}" -eq 0 ] || exit 1
 printf 'ok: 宿主评测臂的落点仍是基线里那 %d 处（A39：只许缩小）\n' "$(wc -l <"${listed}")"
