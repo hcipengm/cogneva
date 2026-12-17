@@ -241,7 +241,13 @@ fn job_manifest(case: &EvalCase, name: &str, image: &str) -> serde_json::Value {
         "kind": "Job",
         "metadata": {"name": name, "labels": labels.clone()},
         "spec": {
-            "backoffLimit": job_retries(case).unwrap_or(0),
+            "backoffLimit": match job_retries(case) {
+                Ok(retries) => retries,
+                Err(error) => {
+                    tracing::warn!("{error}");
+                    0
+                }
+            },
             "activeDeadlineSeconds": JOB_ACTIVE_DEADLINE_SECS,
             "ttlSecondsAfterFinished": cog_core::contract::eval_case_job::JOB_TTL_SECONDS,
             "template": {
