@@ -918,9 +918,9 @@ pub fn placement_sites(
         match (
             vector.compute.allocatable_cpu_millicores,
             vector.compute.requested_cpu_millicores,
+            vector.compute.used_cpu_millicores,
         ) {
-            (Some(capacity), Some(requested)) => {
-                let used = vector.compute.used_cpu_millicores.unwrap_or(0);
+            (Some(capacity), Some(requested), Some(used)) => {
                 let room = capacity.saturating_sub(requested).saturating_sub(used);
                 insufficient |= room < demand.cpu_millicores;
             }
@@ -932,9 +932,9 @@ pub fn placement_sites(
         match (
             vector.compute.allocatable_memory_bytes,
             vector.compute.requested_memory_bytes,
+            vector.compute.used_memory_bytes,
         ) {
-            (Some(capacity), Some(requested)) => {
-                let used = vector.compute.used_memory_bytes.unwrap_or(0);
+            (Some(capacity), Some(requested), Some(used)) => {
                 let room = capacity.saturating_sub(requested).saturating_sub(used);
                 insufficient |= room < demand.memory_bytes;
             }
@@ -1047,22 +1047,22 @@ pub fn dispatch_sites(decision: &PlacementDecision, data_site: Option<&str>) -> 
 /// measured sites when there is no data-location constraint.
 fn placement_room_score(vector: &CapacityVector) -> Option<f64> {
     let mut scores: Vec<f64> = Vec::new();
-    if let (Some(capacity), Some(requested)) = (
+    if let (Some(capacity), Some(requested), Some(used)) = (
         vector.compute.allocatable_cpu_millicores,
         vector.compute.requested_cpu_millicores,
+        vector.compute.used_cpu_millicores,
     ) {
         if capacity > 0 {
-            let used = vector.compute.used_cpu_millicores.unwrap_or(0);
             let room = capacity.saturating_sub(requested).saturating_sub(used);
             scores.push(room as f64 / capacity as f64);
         }
     }
-    if let (Some(capacity), Some(requested)) = (
+    if let (Some(capacity), Some(requested), Some(used)) = (
         vector.compute.allocatable_memory_bytes,
         vector.compute.requested_memory_bytes,
+        vector.compute.used_memory_bytes,
     ) {
         if capacity > 0 {
-            let used = vector.compute.used_memory_bytes.unwrap_or(0);
             let room = capacity.saturating_sub(requested).saturating_sub(used);
             scores.push(room as f64 / capacity as f64);
         }
@@ -2299,12 +2299,13 @@ mod tests {
                 "resources": {"requests": {"cpu": "1", "memory": "1Gi"}}
             }]}, "status": {"phase": "Running"}}
         ]});
-        let full = capacity_vectors(&nodes, &pods, None);
+        let usage = json!({"items": []});
+        let full = capacity_vectors(&nodes, &pods, Some(&usage));
         assert_eq!(
             drain_label_updates(&nodes, &full),
             vec![("server-a".to_string(), "true")]
         );
-        let roomy = capacity_vectors(&nodes, &json!({"items": []}), None);
+        let roomy = capacity_vectors(&nodes, &json!({"items": []}), Some(&usage));
         assert_eq!(
             drain_label_updates(&nodes, &roomy),
             vec![("server-a".to_string(), "false")]
@@ -2335,7 +2336,8 @@ mod tests {
                 "resources": {"requests": {"cpu": "1", "memory": "1Gi"}}
             }]}, "status": {"phase": "Running"}}
         ]});
-        let full = capacity_vectors(&nodes, &pods, None);
+        let usage = json!({"items": []});
+        let full = capacity_vectors(&nodes, &pods, Some(&usage));
         assert!(drain_label_updates(&nodes, &full).is_empty());
     }
 
@@ -2743,6 +2745,32 @@ mod tests {
             .unmeasured_dimensions
             .get("worker")
             .is_some_and(|d| d.contains("compute")));
+        let usage_unread = CapacityVector {
+            site: "usage-unread".into(),
+            compute: ComputeCapacity {
+                allocatable_cpu_millicores: Some(1000),
+                allocatable_memory_bytes: Some(1000),
+                requested_cpu_millicores: Some(995),
+                requested_memory_bytes: Some(995),
+                used_cpu_millicores: None,
+                used_memory_bytes: None,
+            },
+            storage: StorageCapacity {
+                ephemeral_capacity_bytes: Some(1000),
+                ephemeral_used_bytes: Some(0),
+                ..StorageCapacity::default()
+            },
+            ..CapacityVector::default()
+        };
+        let usage_unread_decision = placement_sites(&[usage_unread], demand, None);
+        assert!(
+            usage_unread_decision.eligible.contains("usage-unread"),
+            "unread usage must not be treated as zero and drain the site"
+        );
+        assert!(usage_unread_decision
+            .unmeasured_dimensions
+            .get("usage-unread")
+            .is_some_and(|d| d.contains("compute") && d.contains("memory")));
         let floor = placement_sites(&[measured], demand, Some("server"));
         assert!(
             floor.eligible.contains("server"),
