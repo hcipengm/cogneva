@@ -148,9 +148,13 @@ fn metadata<'a>(case: &'a EvalCase, key: &str) -> anyhow::Result<&'a str> {
 fn instance_id(case: &EvalCase) -> anyhow::Result<&str> {
     let id = metadata(case, "instance_id")?;
     let components: Vec<_> = std::path::Path::new(id).components().collect();
-    if !matches!(components.as_slice(), [std::path::Component::Normal(_)]) {
+    let plain_segment = matches!(components.as_slice(), [std::path::Component::Normal(_)]);
+    let image_tag_safe = id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+    if !plain_segment || !image_tag_safe {
         anyhow::bail!(
-            "case {} instance_id {:?} is not a plain path segment",
+            "case {} instance_id {:?} is not a plain image-tag-safe path segment",
             case.id,
             id
         );
@@ -539,6 +543,13 @@ impl SweProBackend for JobSweProBackend {
         job_retries(case)?;
         let instance = instance_id(case)?;
         let base = metadata(case, "base_commit")?;
+        if base.starts_with('-') {
+            anyhow::bail!(
+                "case {} base_commit {:?} looks like a git option, not a commit",
+                case.id,
+                base
+            );
+        }
         let test_patch = case
             .metadata
             .get("test_patch")
@@ -1024,6 +1035,12 @@ mod tests {
         assert!(instance_id(&case).is_err());
         case.metadata
             .insert("instance_id".into(), "repo/sub".into());
+        assert!(instance_id(&case).is_err());
+        case.metadata
+            .insert("instance_id".into(), "repo:tag".into());
+        assert!(instance_id(&case).is_err());
+        case.metadata
+            .insert("instance_id".into(), "repo@sha".into());
         assert!(instance_id(&case).is_err());
     }
 
