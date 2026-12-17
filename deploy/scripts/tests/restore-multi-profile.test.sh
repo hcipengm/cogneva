@@ -62,7 +62,11 @@ grep -Fq '拒绝在控制面清单情况不明时继续恢复' "${script}" \
     || fail "restore proceeds when manifest.json cannot be parsed"
 grep -Fq '拒绝静默跳过控制面' "${script}" \
     || fail "restore must refuse a package that declares rendered manifests but omits them"
+manifest_check_at="$(grep -n 'manifest.json 不是合法 JSON' "${script}" | head -1 | cut -d: -f1)"
 secrets_at="$(grep -n 'restore_secret_manifests "$PKG_DIR"' "${script}" | head -1 | cut -d: -f1)"
+[ -n "${manifest_check_at}" ] && [ -n "${secrets_at}" ] && [ "${manifest_check_at}" -lt "${secrets_at}" ] \
+    || fail "manifest validation must happen before secrets are applied"
+
 control_at="$(grep -n '恢复控制面渲染清单' "${script}" | head -1 | cut -d: -f1)"
 data_at="$(grep -n 'wait_ready_workload deployment/postgres' "${script}" | head -1 | cut -d: -f1)"
 [ -n "${secrets_at}" ] && [ -n "${control_at}" ] && [ -n "${data_at}" ] \
