@@ -31,8 +31,16 @@ mirror_dir=""
 remotes=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --dir) mirror_dir="${2:-}"; shift 2 ;;
-        --remotes) remotes="${2:-}"; shift 2 ;;
+        --dir)
+            [ "$#" -ge 2 ] || die "--dir needs a directory argument"
+            mirror_dir="$2"
+            shift 2
+            ;;
+        --remotes)
+            [ "$#" -ge 2 ] || die "--remotes needs at least one URL"
+            remotes="$2"
+            shift 2
+            ;;
         -h|--help)
             printf 'usage: %s --dir <bare repo> --remotes <url1,url2>\n' "$0"
             exit 0
