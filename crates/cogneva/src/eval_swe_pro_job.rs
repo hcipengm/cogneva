@@ -34,6 +34,7 @@ const ENV_IMAGE_MIRROR: &str = "COGNEVA_EVAL_IMAGE_MIRROR";
 
 /// Image reference for one SWE-bench Pro instance, honoring the configured
 /// registry mirror.
+/// Compose one SWE-bench Pro image reference from a host and instance id.
 fn swe_pro_image_ref(host: &str, instance_id: &str) -> String {
     let host = host.trim().trim_end_matches('/');
     let host = if host.is_empty() { IMAGE_HOST } else { host };
