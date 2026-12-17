@@ -39,6 +39,18 @@ const JOB_READY_DEADLINE: Duration = Duration::from_secs(JOB_ACTIVE_DEADLINE_SEC
 const JOB_READY_POLL: Duration = Duration::from_secs(2);
 // cap: fixed — container name used by the Job template and kubectl exec path
 const CONTAINER_NAME: &str = "app";
+// cap: fixed — Kubernetes DNS label limit (63) minus the `-xxxxx` suffix the
+// Job controller appends to a pod name (5 random chars plus hyphen).
+const POD_NAME_MAX_LEN: usize = 63 - 6;
+const POD_NAME_PREFIX: &str = "swe-pro-";
+const POD_NAME_HASH_LEN: usize = 8;
+
+fn short_case_hash(seed: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(seed.as_bytes());
+    hex::encode(&hasher.finalize()[..4])
+}
 
 fn remove_temp_manifest(path: &Path) {
     match std::fs::remove_file(path) {
@@ -77,13 +89,11 @@ fn pod_name(case_id: &str) -> String {
         })
         .collect();
     let trimmed = clean.trim_matches('-');
-    let clipped: String = trimmed.chars().take(40).collect();
+    let budget = POD_NAME_MAX_LEN - POD_NAME_PREFIX.len() - 1 - POD_NAME_HASH_LEN;
+    let clipped: String = trimmed.chars().take(budget).collect();
     let suffix = clipped.trim_end_matches('-');
-    if suffix.is_empty() {
-        "swe-pro-case".to_string()
-    } else {
-        format!("swe-pro-{suffix}")
-    }
+    let base = if suffix.is_empty() { "case" } else { suffix };
+    format!("{POD_NAME_PREFIX}{base}-{}", short_case_hash(case_id))
 }
 
 fn metadata<'a>(case: &'a EvalCase, key: &str) -> anyhow::Result<&'a str> {
@@ -843,13 +853,20 @@ mod tests {
 
     #[test]
     fn pod_names_are_dns_safe_and_bounded() {
-        let name = pod_name("swe-pro-Some_Repo/very_long_case_identifier_0123456789");
-        assert!(name.starts_with("swe-pro-"));
-        assert!(name.len() <= 48);
-        assert!(name
+        let long_name = pod_name("swe-pro-Some_Repo/very_long_case_identifier_0123456789");
+        assert!(long_name.starts_with("swe-pro-"));
+        assert!(long_name.len() <= POD_NAME_MAX_LEN);
+        assert!(long_name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
-        assert_eq!(pod_name("///"), "swe-pro-case");
+        assert!(pod_name("///").starts_with("swe-pro-case-"));
+        assert_eq!(pod_name("Case_ID"), pod_name("Case_ID"));
+        assert_ne!(pod_name("Case_ID"), pod_name("case_id"));
+        assert_ne!(
+            pod_name("swe-pro-Some_Repo/very_long_case_identifier_0123456789"),
+            pod_name("swe-pro-Some_Repo/very_long_case_identifier_012345678x"),
+            "distinct cases with the same prefix must not share a Job name"
+        );
     }
 
     #[tokio::test]
