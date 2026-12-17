@@ -1990,6 +1990,11 @@ impl CapacityVectorReadings {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        let current_sites: BTreeSet<&str> =
+            last.iter().map(|vector| vector.site.as_str()).collect();
+        previous.retain(|site, _| {
+            current_sites.contains(site.as_str()) && site_totals.contains_key(site)
+        });
         for (site, current) in site_totals {
             let Some(vector) = last.iter_mut().find(|vector| vector.site == site) else {
                 continue;
