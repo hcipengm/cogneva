@@ -1698,6 +1698,12 @@ impl QdrantHttp {
         collection: &str,
         out_dir: &Path,
     ) -> Result<CollectionReport, Box<dyn std::error::Error>> {
+        if !valid_qdrant_collection_name(collection) {
+            return Err(format!(
+                "qdrant collection name {collection:?} is not a safe path segment"
+            )
+            .into());
+        }
         let resp = self
             .client
             .post(format!(
@@ -3218,6 +3224,15 @@ async fn run_backup_into(
 const MANIFEST_FILE: &str = "manifest.json";
 const SECRETS_DIR: &str = "secrets";
 const QDRANT_DIR: &str = "qdrant";
+
+fn valid_qdrant_collection_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
 const ARTIFACTS_DIR: &str = "artifacts";
 const GIT_DIR: &str = "git";
 const EVOLUTION_BUNDLE_FILE: &str = "evolution.bundle";
@@ -4338,6 +4353,13 @@ fn verify_package_against_manifest(
             }
         }
         for report in &manifest.qdrant {
+            if !valid_qdrant_collection_name(&report.name) {
+                problems.push(format!(
+                    "qdrant: collection name {:?} is not a safe path segment",
+                    report.name
+                ));
+                continue;
+            }
             if !found.contains_key(&report.name) {
                 problems.push(format!(
                     "qdrant: declared collection {:?} has no {}.snapshot in the package",
@@ -4706,6 +4728,12 @@ pub async fn run_restore(pkg: &Path, overwrite: bool) -> Result<(), Box<dyn std:
                 .and_then(|n| n.to_str())
                 .and_then(|n| n.strip_suffix(".snapshot"))
             {
+                if !valid_qdrant_collection_name(name) {
+                    return Err(format!(
+                        "qdrant snapshot file name {name:?} is not a safe collection name"
+                    )
+                    .into());
+                }
                 qdrant.upload_snapshot(name, &path).await?;
                 tracing::info!(collection = name, "qdrant collection restored");
             }
@@ -10378,6 +10406,14 @@ mod tests {
         assert!(!is_plain_file_name(".."));
         assert!(!is_plain_file_name("../escape.db"));
         assert!(!is_plain_file_name("sub/snapshot.db"));
+    }
+
+    #[test]
+    fn qdrant_collection_names_must_be_safe_path_segments() {
+        assert!(valid_qdrant_collection_name("notes_v2"));
+        assert!(!valid_qdrant_collection_name("../escape"));
+        assert!(!valid_qdrant_collection_name("name?query"));
+        assert!(!valid_qdrant_collection_name("name with space"));
     }
 
     #[test]
