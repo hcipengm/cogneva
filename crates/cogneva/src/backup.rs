@@ -1425,7 +1425,7 @@ fn export_secret_manifests(
         std::fs::write(&secret_file, yaml)?;
         // 打包沿用的是这个文件的权限，所以这里定成 0600：解包出来的那份清单
         // 也就不会对别人可读，而不是只靠外面那层目录挡着。
-        restrict_to_owner(&secret_file, 0o600)?;
+        restrict_to_owner(&secret_file, SECRET_FILE_MODE)?;
         keys.extend(
             object_keys
                 .into_iter()
@@ -1792,7 +1792,7 @@ fn credential_violations_in(dir: &Path) -> Option<i32> {
         return None;
     }
 
-    let base = i32::from(meta.permissions().mode() & 0o777 != 0o700);
+    let base = i32::from(meta.permissions().mode() & 0o777 != SECRET_DIR_MODE);
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) => {
@@ -1825,7 +1825,9 @@ fn package_violation(entry: std::io::Result<std::fs::DirEntry>) -> std::io::Resu
     if !file_meta.is_file() {
         return Ok(None);
     }
-    Ok(Some(file_meta.permissions().mode() & 0o777 != 0o600))
+    Ok(Some(
+        file_meta.permissions().mode() & 0o777 != SECRET_FILE_MODE,
+    ))
 }
 
 /// 计数本身：`None` 是「这一格没量全」。
@@ -2049,7 +2051,7 @@ fn tar_package_with_key(
         // 才分得开。
         let file = BeatsOnIo::new(std::fs::File::create(&tmp)?);
         // 临时名也可能从上一趟没清掉的残留来，所以不放宽成「只在新建时设」。
-        restrict_to_owner(&tmp, 0o600)?;
+        restrict_to_owner(&tmp, SECRET_FILE_MODE)?;
         match key {
             Some(key) => {
                 // 链条：tar → zstd → 加密帧 → 文件。加密放在压缩之后，压缩率不受影响；
@@ -2115,7 +2117,7 @@ fn untar_package_with_key(
     std::fs::create_dir_all(dest)?;
     // 解出来的树里有 Secret 清单，包内的条目权限沿用了打包时的 0644；
     // 把根目录收成 0700，让别人连往下走的路径都没有。
-    restrict_to_owner(dest, 0o700)?;
+    restrict_to_owner(dest, SECRET_DIR_MODE)?;
     archive.unpack(dest)?;
     let name = pkg
         .file_name()
@@ -2305,7 +2307,7 @@ fn tighten_one_surface(dir: &Path) -> std::io::Result<()> {
     if !dir.is_dir() {
         return Ok(());
     }
-    restrict_to_owner(dir, 0o700)?;
+    restrict_to_owner(dir, SECRET_DIR_MODE)?;
     tighten_entries(std::fs::read_dir(dir)?)
 }
 
@@ -2327,7 +2329,7 @@ fn tighten_entries(
         }
         let path = entry.path();
         if path.is_file() {
-            restrict_to_owner(&path, 0o600)?;
+            restrict_to_owner(&path, SECRET_FILE_MODE)?;
         }
     }
     Ok(())
@@ -2411,7 +2413,7 @@ pub async fn run_backup(cfg: &BackupConfig) -> Result<PathBuf, Box<dyn std::erro
     std::fs::create_dir_all(&staging)?;
     // staging 是**打包之前**的明文树，里面有 Secret 清单；一趟跑被中途杀掉时
     // 它不会被清理，会一直躺在卷上。收成 0700 让外人连目录都进不去。
-    restrict_to_owner(&staging, 0o700)?;
+    restrict_to_owner(&staging, SECRET_DIR_MODE)?;
 
     let run_store = open_run_store(cfg).await;
     if let Some(store) = &run_store {
@@ -2552,7 +2554,7 @@ fn copy_offsite(dir: &Path, package: &Path, keep: usize) {
     let copied = std::fs::copy(package, &partial).and_then(|bytes| {
         // 卷外这一份离开 PVC 之后照样装着 Secret 清单：复制件也必须只对属主可见，
         // 不能指望源文件的权限被原样带过来。
-        restrict_to_owner(&partial, 0o600)?;
+        restrict_to_owner(&partial, SECRET_FILE_MODE)?;
         let want = std::fs::metadata(package)?.len();
         if bytes != want {
             return Err(std::io::Error::other(format!(
@@ -2666,7 +2668,7 @@ fn publish_package(dir: &Path, package: &Path) -> Result<PathBuf, Box<dyn std::e
     let partial = dir.join(format!(".{}.partial", name.to_string_lossy()));
     cog_core::ignore_lost!(std::fs::remove_file(&partial));
     std::fs::copy(package, &partial)?;
-    restrict_to_owner(&partial, 0o600)?;
+    restrict_to_owner(&partial, SECRET_FILE_MODE)?;
     std::fs::rename(&partial, &target)?;
     tracing::info!(
         package = %target.display(),
@@ -3179,6 +3181,11 @@ pub const OBJECTS_SUBDIR: &str = "storage";
 /// 把整棵抄回去，两边各写一份字面量只会在改名之后让恢复把对象放到别处——那边
 /// 没有读者会报错，只是从此读不到对象。
 pub(crate) const PACKAGE_OBJECTS_DIR: &str = "objects";
+
+// cap: fixed — POSIX owner-only permission for files carrying secret material.
+const SECRET_FILE_MODE: u32 = 0o600;
+// cap: fixed — POSIX owner-only permission for credential directories.
+const SECRET_DIR_MODE: u32 = 0o700;
 /// 包里的独立 SeaweedFS 卷段（与数据根的 `objects` 段分开，恢复落点不同）。
 const SEAWEEDFS_DIR: &str = "seaweedfs";
 
@@ -4617,7 +4624,7 @@ fn restore_rendered_manifests(
     let target = dir.join(RENDER_MANIFESTS_FILE);
     let partial = dir.join(format!("{RENDER_MANIFESTS_FILE}.partial"));
     std::fs::copy(&src, &partial)?;
-    restrict_to_owner(&partial, 0o600)?;
+    restrict_to_owner(&partial, SECRET_FILE_MODE)?;
     let copied = match package_digest(&partial) {
         Ok(digest) => digest,
         Err(error) => {
@@ -4673,7 +4680,7 @@ fn restore_etcd_snapshot(
     let target = target_dir.join(&report.name);
     let partial = target_dir.join(format!("{}.partial", report.name));
     std::fs::copy(&source, &partial)?;
-    restrict_to_owner(&partial, 0o600)?;
+    restrict_to_owner(&partial, SECRET_FILE_MODE)?;
     let digest = match package_digest(&partial) {
         Ok(digest) => digest,
         Err(error) => {
@@ -8960,10 +8967,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("backups");
         std::fs::create_dir(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(SECRET_DIR_MODE)).unwrap();
         let pkg = dir.join("cogneva-backup-20261018T031700Z.tar.zst");
         std::fs::write(&pkg, b"x").unwrap();
-        std::fs::set_permissions(&pkg, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&pkg, std::fs::Permissions::from_mode(SECRET_FILE_MODE)).unwrap();
         assert_eq!(credential_violations_in(&dir), Some(0), "0700/0600 是干净");
 
         // 各多一位组权限：目录一条、包文件一条。
@@ -9154,7 +9161,7 @@ mod tests {
         std::fs::create_dir_all(&secrets).unwrap();
         let yaml = secrets.join("cogneva-secrets-oob.yaml");
         std::fs::write(&yaml, b"apiVersion: v1\n").unwrap();
-        restrict_to_owner(&yaml, 0o600).unwrap();
+        restrict_to_owner(&yaml, SECRET_FILE_MODE).unwrap();
 
         let out_dir = tempfile::tempdir().unwrap();
         let pkg = out_dir
@@ -9169,7 +9176,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             mode_of(&pkg),
-            0o600,
+            SECRET_FILE_MODE,
             "包里有 Secret 清单，产物不能对属主以外可读"
         );
 
@@ -9178,10 +9185,10 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
         std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755)).unwrap();
         let root = untar_package(&pkg, &dest).unwrap();
-        assert_eq!(mode_of(&dest), 0o700);
+        assert_eq!(mode_of(&dest), SECRET_DIR_MODE);
         assert_eq!(
             mode_of(&root.join("secrets/cogneva-secrets-oob.yaml")),
-            0o600
+            SECRET_FILE_MODE
         );
     }
 
@@ -9200,7 +9207,10 @@ mod tests {
 
         let copy = off.join("cogneva-backup-20261019T031700Z.tar.zst");
         let mode = std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "卷外那份离开 PVC 之后同样装着 Secret 清单");
+        assert_eq!(
+            mode, SECRET_FILE_MODE,
+            "卷外那份离开 PVC 之后同样装着 Secret 清单"
+        );
         assert!(!off
             .join("cogneva-backup-20261019T031700Z.tar.zst.partial")
             .exists());
@@ -9222,7 +9232,7 @@ mod tests {
         assert_eq!(target.file_name().unwrap(), pkg.file_name().unwrap());
         assert_eq!(std::fs::read(&target).unwrap(), vec![9u8; 64]);
         let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "包离开备份卷之后仍然是整库内容");
+        assert_eq!(mode, SECRET_FILE_MODE, "包离开备份卷之后仍然是整库内容");
         // 下载端只看得到整份包：半个文件的临时名不能留在目录里。
         let leftovers: Vec<String> = std::fs::read_dir(&out)
             .unwrap()
@@ -9286,7 +9296,7 @@ mod tests {
             .permissions()
             .mode()
             & 0o777;
-        assert_eq!(mode, 0o600, "补出来的这一份同样背着 Secret 清单");
+        assert_eq!(mode, SECRET_FILE_MODE, "补出来的这一份同样背着 Secret 清单");
 
         // 第二晚没有缺口，不该再复制一遍。
         assert_eq!(backfill_offsite(&vol, &off, 7), 0);
@@ -9489,7 +9499,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(
                 std::fs::metadata(&restored).unwrap().permissions().mode() & 0o777,
-                0o600,
+                SECRET_FILE_MODE,
                 "restored control-plane manifests may carry secret material"
             );
         }
@@ -9526,7 +9536,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(
                 std::fs::metadata(&restored).unwrap().permissions().mode() & 0o777,
-                0o600,
+                SECRET_FILE_MODE,
                 "etcd snapshot contains cluster secrets"
             );
         }
