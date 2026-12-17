@@ -9573,6 +9573,12 @@ mod tests {
             sha256: "0".repeat(64),
         });
         assert!(restore_rendered_manifests(pkg.path(), &manifest).is_err());
+        assert!(
+            !out.path()
+                .join(format!("{RENDER_MANIFESTS_FILE}.partial"))
+                .exists(),
+            "a digest mismatch must not leave a partial manifest behind"
+        );
     }
 
     #[test]
