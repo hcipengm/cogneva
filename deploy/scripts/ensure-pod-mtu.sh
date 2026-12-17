@@ -157,7 +157,9 @@ if [ "$device_mtu" -gt "$ceiling" ]; then
 fi
 current_tunnel_mtu="$device_mtu"
 if [ "${DRY_RUN:-0}" != "1" ]; then
-    printf '%s\n' "$ceiling" > "$ceiling_file" 2>/dev/null || true
+    if ! printf '%s\n' "$ceiling" > "$ceiling_file" 2>/dev/null; then
+        echo "pod-mtu: cannot persist ceiling $ceiling to $ceiling_file; a later path recovery may stay capped" >&2
+    fi
     if [ "$device_mtu" -lt "$ceiling" ]; then
         "${IP[@]}" link set dev "$tunnel" mtu "$ceiling"
         current_tunnel_mtu="$ceiling"
