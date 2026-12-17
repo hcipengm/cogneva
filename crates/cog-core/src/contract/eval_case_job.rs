@@ -33,6 +33,14 @@ impl WorkspaceRef {
         if self.rev.trim().is_empty() {
             return Err(CaseError::EmptyWorkspaceRev);
         }
+        if self.rev.starts_with('-')
+            || self
+                .rev
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(CaseError::UnsafeWorkspaceRev);
+        }
         if self.paths.is_empty() || self.paths.iter().all(|path| path.trim().is_empty()) {
             return Err(CaseError::EmptyWorkspacePaths);
         }
@@ -93,6 +101,8 @@ pub enum CaseError {
     EmptyEntrypoint,
     /// 没说自己从哪个 rev 检出。
     EmptyWorkspaceRev,
+    /// rev 必须是一个普通 revision 字符串：不能像选项、不能带空白或控制字符。
+    UnsafeWorkspaceRev,
     /// 没说放哪些路径进去（空列表＝一张空树，那不是这道题）。
     EmptyWorkspacePaths,
     /// 工作树路径必须留在仓库相对范围内：不能绝对路径、不能含 `..` 段。
