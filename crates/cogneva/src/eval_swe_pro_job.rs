@@ -853,6 +853,8 @@ mod tests {
             "cogneva-eval-case"
         );
         assert_eq!(job["spec"]["backoffLimit"], 2);
+        let no_retries = job_manifest(&case(), "swe-pro-repo-1b", "example/image:1");
+        assert_eq!(no_retries["spec"]["backoffLimit"], 0);
         assert_eq!(
             job["spec"]["ttlSecondsAfterFinished"],
             cog_core::contract::eval_case_job::JOB_TTL_SECONDS,
