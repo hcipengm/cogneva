@@ -952,6 +952,10 @@ mod tests {
             swe_pro_image_ref("  ghcr.io  ", "repo__1"),
             format!("{IMAGE_HOST}/{IMAGE_REPO}:repo__1")
         );
+        assert_eq!(
+            swe_pro_image_ref("mirror.example///", "repo__1"),
+            "mirror.example/scaleapi/swe-bench_pro-v2:repo__1"
+        );
     }
 
     #[test]
