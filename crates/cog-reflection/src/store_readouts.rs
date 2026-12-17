@@ -126,6 +126,15 @@ impl RestoreExpectation {
                 return None;
             }
         };
+        if expectation.version != Self::VERSION {
+            tracing::warn!(
+                path = %path.display(),
+                version = expectation.version,
+                expected = Self::VERSION,
+                "restore expectation uses an unknown shape version; refusing to guess"
+            );
+            return None;
+        }
         Some(expectation)
     }
 
@@ -251,9 +260,6 @@ impl StoreReadouts {
     /// 都只在这一次启动发布，之后不再刷新——策略库随后会移动，刷新其中一侧就成了
     /// 拿两个时刻的数比大小。
     pub async fn check_restore(&self, expectation: &RestoreExpectation) {
-        if self.metrics.is_none() {
-            return;
-        }
         let data_dir = self.data_dir.display().to_string();
         let labels_for = |store: &str, readout: &str| {
             let mut labels = HashMap::new();
@@ -738,5 +744,61 @@ mod tests {
     async fn no_hand_over_is_an_ordinary_start() {
         let dir = tempfile::tempdir().unwrap();
         assert!(RestoreExpectation::take(dir.path()).is_none());
+    }
+
+    #[tokio::test]
+    async fn an_unknown_expectation_version_is_not_guessed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = RestoreExpectation::path_in(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&RestoreExpectation {
+                version: RestoreExpectation::VERSION + 1,
+                package_created_at: "2026-10-19T00:00:00Z".into(),
+                package_revision: "abc".into(),
+                policy_stores: Vec::new(),
+                decision_trials: None,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(RestoreExpectation::take(dir.path()).is_none());
+        assert!(
+            path.exists(),
+            "an unknown version is left untouched, not consumed"
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_check_still_discards_an_agreed_hand_over_without_metrics() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, engine, _metrics) = fixture(dir.path()).await;
+        let readouts = StoreReadouts::new(
+            dir.path(),
+            vec![(META_LEARNING_POLICY.to_string(), store)],
+            engine,
+            None,
+        );
+        let path = RestoreExpectation::path_in(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&RestoreExpectation {
+                version: RestoreExpectation::VERSION,
+                package_created_at: "2026-10-19T00:00:00Z".into(),
+                package_revision: "abc".into(),
+                policy_stores: Vec::new(),
+                decision_trials: None,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let expectation = RestoreExpectation::take(dir.path()).unwrap();
+        readouts.check_restore(&expectation).await;
+        assert!(
+            !path.exists(),
+            "the check must still run and consume an agreed hand-over without a metrics backend"
+        );
     }
 }
