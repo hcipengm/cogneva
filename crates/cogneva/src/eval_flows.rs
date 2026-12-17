@@ -119,9 +119,20 @@ fn foreign_limits() -> Result<ExecLimits, String> {
     };
     let cpus = number(ENV_FOREIGN_CPUS)?;
     let memory_mb = number(ENV_FOREIGN_MEMORY_MB)?;
+    if cpus > f32::MAX as f64 {
+        return Err(format!(
+            "`{ENV_FOREIGN_CPUS}`={cpus} cannot be represented as an f32 CPU budget"
+        ));
+    }
+    let memory_bytes = memory_mb * 1024.0 * 1024.0;
+    if !memory_bytes.is_finite() || memory_bytes > u64::MAX as f64 {
+        return Err(format!(
+            "`{ENV_FOREIGN_MEMORY_MB}`={memory_mb} overflows the byte budget"
+        ));
+    }
     Ok(ExecLimits {
         cpus: cpus as f32,
-        memory_bytes: (memory_mb * 1024.0 * 1024.0) as u64,
+        memory_bytes: memory_bytes as u64,
     })
 }
 
