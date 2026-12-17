@@ -57,6 +57,11 @@ impl GatewaySandboxBackend {
 #[async_trait]
 impl SandboxBackend for GatewaySandboxBackend {
     async fn execute(&self, req: &SandboxRequest) -> SFResult<SandboxResult> {
+        if self.base.is_empty() {
+            return Err(SFError::Validation(
+                "the eval endpoint base URL is empty".into(),
+            ));
+        }
         let SandboxPayload::Command { command } = &req.payload else {
             return Err(SFError::Validation(format!(
                 "this endpoint runs one case command per call; got {:?}",
@@ -294,6 +299,18 @@ mod tests {
             Some("Bearer explicit-token"),
             "an explicit token must win over the environment fallback"
         );
+    }
+
+    #[tokio::test]
+    async fn an_empty_endpoint_base_is_refused() {
+        let backend = GatewaySandboxBackend::new(Arc::new(Scripted::default()), "   ", None);
+        let err = backend
+            .execute(&request(SandboxPayload::Command {
+                command: "./run.sh".into(),
+            }))
+            .await
+            .expect_err("empty base must not build a relative URL");
+        assert!(err.to_string().contains("base URL"), "{err}");
     }
 
     #[tokio::test]
