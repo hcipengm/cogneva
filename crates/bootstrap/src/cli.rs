@@ -43,7 +43,7 @@ pub enum Command {
     /// needs no SSH path to it and the node needs no cluster credentials:
     /// the server is discovered through the fixed ladder and the token comes
     /// from a token file or the admittter endpoint behind that server.
-    /// `COGNEVA_NODE_IP` / `COGNEVA_FLANNEL_IFACE` still carry the network
+    /// `COGNEVA_NODE_IP` still carries the network
     /// this node was declared with.
     Join,
     /// Install or refresh the node-side unit that runs [`Command::Join`] when

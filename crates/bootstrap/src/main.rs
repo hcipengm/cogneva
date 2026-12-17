@@ -1228,16 +1228,13 @@ async fn join_cluster() -> Result<()> {
     );
 
     let mut node_ip = std::env::var("COGNEVA_NODE_IP").ok();
-    let mut iface = std::env::var("COGNEVA_FLANNEL_IFACE").ok();
-    // The overlay knows the address this machine joined with and the device
-    // that carries it. Registering the VM's first NIC instead puts the node --
-    // and its pod subnet -- on a network the cluster cannot reach, and asking
-    // the operator for two per-machine values is the parameter the
-    // zero-parameter join exists to remove.
-    if node_ip.is_none() || iface.is_none() {
-        if let Some((device, address)) = discovery::overlay_identity() {
+    // The overlay knows the address this machine joined with. Registering the
+    // VM's first NIC instead puts the node -- and its pod subnet -- on a network
+    // the cluster cannot reach; asking the operator for a per-machine value is
+    // the parameter the zero-parameter join exists to remove.
+    if node_ip.is_none() {
+        if let Some((_device, address)) = discovery::overlay_identity() {
             node_ip.get_or_insert(address);
-            iface.get_or_insert(device);
         }
     }
 
@@ -1279,16 +1276,9 @@ async fn join_cluster() -> Result<()> {
     }
     std::fs::write(
         &config_path,
-        cogneva_bootstrap::k3s_agent_config_yaml(
-            &server,
-            &token,
-            node_ip.as_deref(),
-            iface.as_deref(),
-        ),
+        cogneva_bootstrap::k3s_agent_config_yaml(&server, &token, node_ip.as_deref()),
     )?;
-    info!(
-        "已写 agent 配置（server={server}, node-ip={node_ip:?}, flannel-iface={iface:?}）→ {K3S_CONFIG_PATH}"
-    );
+    info!("已写 agent 配置（server={server}, node-ip={node_ip:?}）→ {K3S_CONFIG_PATH}");
 
     if cn_mirror() {
         let registries_path = k3s_registries_path();
