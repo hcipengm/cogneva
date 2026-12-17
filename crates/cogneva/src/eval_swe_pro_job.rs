@@ -40,6 +40,17 @@ const JOB_READY_POLL: Duration = Duration::from_secs(2);
 // cap: fixed — container name used by the Job template and kubectl exec path
 const CONTAINER_NAME: &str = "app";
 
+fn remove_temp_manifest(path: &Path) {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!(
+            "cannot remove temporary job manifest {}: {error}",
+            path.display()
+        ),
+    }
+}
+
 fn pod_name(case_id: &str) -> String {
     let clean: String = case_id
         .chars()
@@ -438,11 +449,20 @@ impl SweProBackend for JobSweProBackend {
             .await;
         let path = std::env::temp_dir().join(format!("cogneva-{job}.json"));
         std::fs::write(&path, job_manifest(case, &job, &image).to_string())?;
-        let applied = self
+        let applied = match self
             .runtime
             .exec(&["apply".into(), "-f".into(), path.display().to_string()])
-            .await?;
-        let _ = std::fs::remove_file(&path);
+            .await
+        {
+            Ok(out) => {
+                remove_temp_manifest(&path);
+                out
+            }
+            Err(error) => {
+                remove_temp_manifest(&path);
+                return Err(error);
+            }
+        };
         if applied.code != Some(0) {
             anyhow::bail!(
                 "cannot create Job for {}: {}",
@@ -451,50 +471,71 @@ impl SweProBackend for JobSweProBackend {
             );
         }
         // The Job's pod name is deterministic in the k3s default scheduler only after
-        // creation; ask the API for the label-selected pod.
-        let deadline = tokio::time::Instant::now() + JOB_READY_DEADLINE;
-        let pod = loop {
-            let out = self
-                .runtime
-                .exec(&[
-                    "get".into(),
-                    "pods".into(),
-                    "-l".into(),
-                    format!("job-name={job}"),
-                    "-o".into(),
-                    "jsonpath={.items[0].metadata.name}".into(),
-                ])
-                .await?;
-            let name = out.stdout.trim().to_string();
-            if !name.is_empty() {
-                let status = self
+        // creation; ask the API for the label-selected pod. Any failure after the Job
+        // exists funnels through one cleanup so a failed read cannot leak the Job.
+        let ready: anyhow::Result<String> = async {
+            let deadline = tokio::time::Instant::now() + JOB_READY_DEADLINE;
+            loop {
+                let out = self
                     .runtime
                     .exec(&[
                         "get".into(),
-                        "pod".into(),
-                        name.clone(),
+                        "pods".into(),
+                        "-l".into(),
+                        format!("job-name={job}"),
                         "-o".into(),
-                        "jsonpath={.status.phase}/{.status.containerStatuses[0].ready}".into(),
+                        "jsonpath={.items[0].metadata.name}".into(),
                     ])
                     .await?;
-                let state = status.stdout.trim();
-                if state == "Running/true" {
-                    break name;
+                if out.code != Some(0) {
+                    anyhow::bail!(
+                        "cannot read Job pod for {}: {}",
+                        case.id,
+                        tail(&out.stderr, 400)
+                    );
                 }
-                if state.starts_with("Failed/") {
-                    let _ = self
+                let name = out.stdout.trim().to_string();
+                if !name.is_empty() {
+                    let status = self
                         .runtime
                         .exec(&[
-                            "delete".into(),
-                            "job".into(),
-                            job.clone(),
-                            "--ignore-not-found".into(),
+                            "get".into(),
+                            "pod".into(),
+                            name.clone(),
+                            "-o".into(),
+                            "jsonpath={.status.phase}/{.status.containerStatuses[0].ready}".into(),
                         ])
-                        .await;
-                    anyhow::bail!("Job pod for {} failed before it became ready", case.id);
+                        .await?;
+                    if status.code != Some(0) {
+                        anyhow::bail!(
+                            "cannot read Job pod {} status for {}: {}",
+                            name,
+                            case.id,
+                            tail(&status.stderr, 400)
+                        );
+                    }
+                    let state = status.stdout.trim();
+                    if state == "Running/true" {
+                        break Ok(name);
+                    }
+                    if state.starts_with("Failed/") {
+                        anyhow::bail!("Job pod for {} failed before it became ready", case.id);
+                    }
                 }
+                if tokio::time::Instant::now() >= deadline {
+                    anyhow::bail!(
+                        "Job for {} did not become ready within {}s",
+                        case.id,
+                        JOB_READY_DEADLINE.as_secs()
+                    );
+                }
+                tokio::time::sleep(JOB_READY_POLL).await;
             }
-            if tokio::time::Instant::now() >= deadline {
+        }
+        .await;
+        let pod = match ready {
+            Ok(pod) => pod,
+            Err(error) => {
                 let _ = self
                     .runtime
                     .exec(&[
@@ -504,13 +545,8 @@ impl SweProBackend for JobSweProBackend {
                         "--ignore-not-found".into(),
                     ])
                     .await;
-                anyhow::bail!(
-                    "Job for {} did not become ready within {}s",
-                    case.id,
-                    JOB_READY_DEADLINE.as_secs()
-                );
+                return Err(error);
             }
-            tokio::time::sleep(JOB_READY_POLL).await;
         };
         let pod = Arc::new(JobPod {
             runtime: self.runtime.clone(),
@@ -824,5 +860,34 @@ mod tests {
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
         assert_eq!(pod_name("///"), "swe-pro-case");
+    }
+
+    #[tokio::test]
+    async fn a_failed_readiness_read_deletes_the_created_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("kubectl.log");
+        let script = format!(
+            "printf '%s\\n' \"$*\" >> '{}'; case \"$2\" in apply) exit 0;; get) echo 'connection refused' >&2; exit 1;; *) exit 0;; esac",
+            log.display()
+        );
+        let backend = JobSweProBackend {
+            runtime: Arc::new(PodRuntime::for_test(
+                vec!["/bin/sh".into(), "-c".into(), script],
+                "cogneva",
+            )),
+            scripts_root: dir.path().to_path_buf(),
+        };
+        let error = backend
+            .acquire(&case())
+            .await
+            .err()
+            .expect("an unreadable job pod must fail the acquire")
+            .to_string();
+        assert!(error.contains("cannot read Job pod"), "{error}");
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            calls.lines().any(|line| line.contains(" delete job ")),
+            "the created Job was not cleaned up: {calls}"
+        );
     }
 }
