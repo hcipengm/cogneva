@@ -9549,6 +9549,14 @@ mod tests {
         let reading = read_git_mirror_lag(Some(dir.path())).expect("reading");
         assert_eq!(reading.mirror_lag_seconds, 12);
         assert_eq!(reading.mirrored_at, Some(1_700_000_000));
+        std::fs::write(
+            dir.path().join("mirror-lag"),
+            "mirror_lag_seconds=12\nmirrored_at=bad\n",
+        )
+        .unwrap();
+        let malformed_time = read_git_mirror_lag(Some(dir.path())).expect("lag remains readable");
+        assert_eq!(malformed_time.mirror_lag_seconds, 12);
+        assert_eq!(malformed_time.mirrored_at, None);
         std::fs::write(dir.path().join("mirror-lag"), "mirror_lag_seconds=bad\n").unwrap();
         assert_eq!(read_git_mirror_lag(Some(dir.path())), None);
     }
