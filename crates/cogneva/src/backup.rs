@@ -1741,14 +1741,37 @@ impl QdrantHttp {
         // 看得见的就是「这一跑很久没动了」，而它其实一直在收字节。按块落盘、按块记拍，
         // 下载多久只要还在进数据，就不是停住。
         let path = out_dir.join(format!("{collection}.snapshot"));
-        let mut file = std::fs::File::create(&path)?;
+        let partial = out_dir.join(format!(".{collection}.snapshot.partial"));
+        let mut file = std::fs::File::create(&partial)?;
         {
             use std::io::Write;
-            while let Some(chunk) = resp.chunk().await? {
-                file.write_all(&chunk)?;
+            loop {
+                let chunk = match resp.chunk().await {
+                    Ok(Some(chunk)) => chunk,
+                    Ok(None) => break,
+                    Err(error) => {
+                        drop(file);
+                        cog_core::ignore_lost!(std::fs::remove_file(&partial));
+                        return Err(error.into());
+                    }
+                };
+                if let Err(error) = file.write_all(&chunk) {
+                    drop(file);
+                    cog_core::ignore_lost!(std::fs::remove_file(&partial));
+                    return Err(error.into());
+                }
                 cog_core::progress::beat(DATA_PROGRESS_TASK);
             }
-            file.flush()?;
+            if let Err(error) = file.flush() {
+                drop(file);
+                cog_core::ignore_lost!(std::fs::remove_file(&partial));
+                return Err(error.into());
+            }
+        }
+        drop(file);
+        if let Err(error) = std::fs::rename(&partial, &path) {
+            cog_core::ignore_lost!(std::fs::remove_file(&partial));
+            return Err(error.into());
         }
 
         let resp = self
