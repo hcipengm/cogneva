@@ -219,7 +219,17 @@ if hi is not None and block is not None:
 # ---- 2. 配置指纹：从渲染产物里按 kind + 名字搬到同名静态清单 ----
 # 指纹挂在 Pod 模板上，凡是有 Pod 模板的工作负载都会带：「换了配置就得换一版 Pod」
 # 与副本怎么编排无关，Deployment 与 StatefulSet 在这里没有区别。
-POD_TEMPLATE_KINDS = ("Deployment", "StatefulSet", "DaemonSet")
+POD_TEMPLATE_KINDS = ("Deployment", "StatefulSet", "DaemonSet", "CronJob")
+
+
+def pod_template(doc):
+    """The Pod template of a workload, including a CronJob's jobTemplate."""
+    spec = doc.get("spec") or {}
+    if doc.get("kind") == "CronJob":
+        return ((spec.get("jobTemplate") or {}).get("spec") or {}).get("template") or {}
+    return spec.get("template") or {}
+
+
 rendered_checksums = {}
 for yml in sorted(rendered_dir.glob("*.yaml")):
     try:
@@ -227,7 +237,7 @@ for yml in sorted(rendered_dir.glob("*.yaml")):
             if not isinstance(doc, dict) or doc.get("kind") not in POD_TEMPLATE_KINDS:
                 continue
             name = (doc.get("metadata") or {}).get("name")
-            annotations = ((doc.get("spec") or {}).get("template") or {}).get("metadata", {}).get("annotations") or {}
+            annotations = (pod_template(doc).get("metadata") or {}).get("annotations") or {}
             value = annotations.get("checksum/config")
             if not name or value is None:
                 continue
