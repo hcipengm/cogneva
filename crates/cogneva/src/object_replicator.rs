@@ -227,6 +227,15 @@ pub fn git_mirror_object_key(prefix: Option<&str>) -> String {
     format!("{prefix}/evolution.bundle")
 }
 
+fn object_key_is_safe(key: &str) -> bool {
+    !key.is_empty()
+        && !key.starts_with('/')
+        && !key.ends_with('/')
+        && key
+            .split('/')
+            .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
+}
+
 /// Upload the post-receive mirror bundle to the configured object store.
 pub async fn upload_git_mirror_bundle_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::env::var(GIT_MIRROR_BUNDLE_ENV)
@@ -239,6 +248,12 @@ pub async fn upload_git_mirror_bundle_from_env() -> Result<(), Box<dyn std::erro
     let backend = crate::object_store::backend(&config)?;
     backend.ensure_ready().await?;
     let key = git_mirror_object_key(prefix.as_deref());
+    if !object_key_is_safe(&key) {
+        return Err(format!(
+            "COGNEVA_GIT_MIRROR_OBJECT_PREFIX produces an unsafe object key: {key:?}"
+        )
+        .into());
+    }
     let (bytes, digest) =
         crate::pg_wal_archive::upload_file_to_object(&backend, &key, Path::new(&path)).await?;
     println!("git-mirror-upload: key={key} bytes={bytes} digest={digest}");
@@ -539,6 +554,9 @@ mod tests {
             git_mirror_object_key(Some("///")),
             "git-mirror/evolution.bundle"
         );
+        assert!(object_key_is_safe("ops/mirrors/evolution.bundle"));
+        assert!(!object_key_is_safe("../x/evolution.bundle"));
+        assert!(!object_key_is_safe("ops//mirrors/evolution.bundle"));
     }
 
     #[tokio::test]
