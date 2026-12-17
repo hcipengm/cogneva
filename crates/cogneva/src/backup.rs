@@ -10099,6 +10099,21 @@ mod tests {
     }
 
     #[test]
+    fn verify_package_refuses_a_path_bearing_etcd_snapshot_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manifest = sample_manifest();
+        manifest.etcd_snapshot = Some(EtcdSnapshotReport {
+            name: "../escape.db".into(),
+            bytes: 1,
+            digest: "sha256:0".into(),
+        });
+        write_package_like(&manifest, dir.path());
+        let err = verify_package_against_manifest(dir.path(), &manifest)
+            .expect_err("a path-bearing snapshot name must be rejected");
+        assert!(format!("{err}").contains("not a plain file name"), "{err}");
+    }
+
+    #[test]
     fn plain_file_names_stay_inside_their_parent() {
         assert!(is_plain_file_name("snapshot.db"));
         assert!(!is_plain_file_name(""));
