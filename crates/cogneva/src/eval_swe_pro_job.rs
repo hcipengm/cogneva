@@ -109,7 +109,7 @@ fn metadata<'a>(case: &'a EvalCase, key: &str) -> anyhow::Result<&'a str> {
     case.metadata
         .get(key)
         .map(String::as_str)
-        .filter(|v| !v.is_empty())
+        .filter(|v| !v.trim().is_empty())
         .ok_or_else(|| anyhow::anyhow!("case {} carries no `{key}`", case.id))
 }
 
