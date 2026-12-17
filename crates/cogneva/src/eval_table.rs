@@ -891,7 +891,9 @@ fn parse_pool_metrics(body: &str, base: &str, probed_at_unix: u64) -> Option<Poo
     let num = |name: &str| -> Option<u64> {
         match metric_value(body, name) {
             None => Some(0),
-            Some(value) if value.is_finite() && value >= 0.0 => Some(value as u64),
+            Some(value) if value.is_finite() && value >= 0.0 && value < u64::MAX as f64 => {
+                Some(value as u64)
+            }
             Some(_) => None,
         }
     };
@@ -4166,6 +4168,15 @@ llm_pool_evidenced_recovery_unix 1792366931
         assert!(
             parse_pool_metrics("llm_pool_available 1e30\n", "http://gw", 42).is_none(),
             "an overflowing pool count is an unread reading, not a saturated count"
+        );
+        assert!(
+            parse_pool_metrics(
+                "llm_pool_available 2\nllm_pool_next_attempt_unix 1e30\n",
+                "http://gw",
+                42
+            )
+            .is_none(),
+            "an overflowing recovery timestamp is malformed, not saturated"
         );
     }
 
