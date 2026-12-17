@@ -511,14 +511,17 @@ mirror_once() {
   ok=1
   mirrored=0
   if git --git-dir="$gitdir" bundle create "$obj/.evolution.bundle.$$" --all >/dev/null 2>&1; then
-    mv "$obj/.evolution.bundle.$$" "$obj/evolution.bundle" 2>/dev/null || true
-    uploader="${COGNEVA_GIT_MIRROR_UPLOADER:-/opt/cogneva/cogneva}"
-    if [ -x "$uploader" ] && [ -f "$obj/evolution.bundle" ]; then
-      if COGNEVA_GIT_MIRROR_BUNDLE="$obj/evolution.bundle" "$uploader" git-mirror-upload >/dev/null 2>&1; then
-        mirrored=1
-      else
-        ok=0
+    if mv "$obj/.evolution.bundle.$$" "$obj/evolution.bundle" 2>/dev/null; then
+      uploader="${COGNEVA_GIT_MIRROR_UPLOADER:-/opt/cogneva/cogneva}"
+      if [ -x "$uploader" ] && [ -f "$obj/evolution.bundle" ]; then
+        if COGNEVA_GIT_MIRROR_BUNDLE="$obj/evolution.bundle" "$uploader" git-mirror-upload >/dev/null 2>&1; then
+          mirrored=1
+        else
+          ok=0
+        fi
       fi
+    else
+      ok=0
     fi
   else
     ok=0
@@ -2739,5 +2742,73 @@ mod tests {
         }
         mgr.ensure_post_receive_mirror_hook().unwrap();
         assert_eq!(std::fs::read(&hook).unwrap(), first);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_bundle_rename_never_uploads_the_stale_bundle() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (bare, _, _) = seed_bare(tmp.path());
+        let mgr = manager(tmp.path(), &bare);
+        mgr.ensure_post_receive_mirror_hook().unwrap();
+
+        let obj = tmp.path().join("obj");
+        std::fs::create_dir_all(&obj).unwrap();
+        std::fs::write(obj.join("evolution.bundle"), b"stale").unwrap();
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let marker = tmp.path().join("uploader.called");
+        let write_exec = |name: &str, body: String| {
+            let path = bin.join(name);
+            std::fs::write(&path, body).unwrap();
+            let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&path, permissions).unwrap();
+            path
+        };
+        write_exec(
+            "git",
+            "#!/bin/sh\nif [ \"$2\" = bundle ] && [ \"$3\" = create ]; then : > \"$4\"; fi\nexit 0\n"
+                .to_string(),
+        );
+        write_exec(
+            "mv",
+            "#!/bin/sh\ncase \" $* \" in *\".evolution.bundle.\"*) exit 1;; esac\nexec /bin/mv \"$@\"\n"
+                .to_string(),
+        );
+        let uploader = write_exec(
+            "uploader",
+            format!("#!/bin/sh\n: > '{}'\n", marker.display()),
+        );
+
+        let output = Command::new("/bin/sh")
+            .arg(bare.join("hooks/post-receive"))
+            .env("GIT_DIR", &bare)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    bin.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            )
+            .env("COGNEVA_GIT_MIRROR_SYNC", "1")
+            .env("COGNEVA_GIT_MIRROR_OBJECT_DIR", &obj)
+            .env("COGNEVA_GIT_MIRROR_UPLOADER", &uploader)
+            .env("COGNEVA_GIT_MIRROR_DESTINATIONS", "")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(
+            !marker.exists(),
+            "a failed bundle rename must not upload the stale bundle"
+        );
+        assert!(
+            !bare.join("mirror-lag").exists(),
+            "a failed bundle rename must not publish a fresh mirror lag"
+        );
     }
 }
