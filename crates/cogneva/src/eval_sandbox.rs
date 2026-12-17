@@ -349,6 +349,26 @@ mod tests {
         assert!(err.to_string().contains("exit_code"), "{err}");
     }
 
+    #[tokio::test]
+    async fn an_out_of_range_exit_code_is_refused() {
+        let http = Arc::new(Scripted {
+            status: 200,
+            body: serde_json::json!({
+                "stdout": "ok", "stderr": "", "exit_code": 9_000_000_000i64, "duration_ms": 1
+            })
+            .to_string(),
+            ..Scripted::default()
+        });
+        let backend = GatewaySandboxBackend::new(http, "http://gw", None);
+        let err = backend
+            .execute(&request(SandboxPayload::Command {
+                command: "./run.sh".into(),
+            }))
+            .await
+            .expect_err("an exit code outside i32 must be refused");
+        assert!(err.to_string().contains("exit_code"), "{err}");
+    }
+
     /// 非 2xx 带原样正文回来：判读的人要知道端点说了什么，不是一个「失败」。
     #[tokio::test]
     async fn a_refusal_carries_the_endpoints_own_words() {
