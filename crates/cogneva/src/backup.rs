@@ -525,6 +525,25 @@ fn env_path_or(key: &str, default: &str) -> PathBuf {
     env_path(key).unwrap_or_else(|| PathBuf::from(default))
 }
 
+fn parse_env_bool(
+    key: &str,
+    raw: Option<&str>,
+    default: bool,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(default);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" => Ok(true),
+        "0" | "false" | "no" => Ok(false),
+        _ => Err(format!("{key}={raw:?} is not a boolean (use 1/true/yes or 0/false/no)").into()),
+    }
+}
+
+fn env_bool(key: &str, default: bool) -> Result<bool, Box<dyn std::error::Error>> {
+    parse_env_bool(key, std::env::var(key).ok().as_deref(), default)
+}
+
 fn parsed_env_or<T>(
     key: &str,
     raw: Option<&str>,
@@ -592,10 +611,7 @@ impl BackupConfig {
                 .ok()
                 .filter(|v| !v.trim().is_empty())
                 .map(|v| v.trim().to_string()),
-            seaweedfs_object_store: std::env::var(BACKUP_SEAWEEDFS_OBJECT_STORE_ENV)
-                .ok()
-                .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
-                .unwrap_or(false),
+            seaweedfs_object_store: env_bool(BACKUP_SEAWEEDFS_OBJECT_STORE_ENV, false)?,
             namespace: cog_core::topology::namespace(),
         })
     }
@@ -4849,10 +4865,7 @@ async fn restore_seaweedfs(
         return Ok(());
     };
     let source = pkg_dir.join(SEAWEEDFS_DIR);
-    if std::env::var(RESTORE_SEAWEEDFS_OBJECT_STORE_ENV)
-        .ok()
-        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
-    {
+    if env_bool(RESTORE_SEAWEEDFS_OBJECT_STORE_ENV, false)? {
         let config = crate::config_loader::load();
         let backend = crate::object_store::backend(&config)?;
         backend.ensure_ready().await?;
@@ -5632,9 +5645,7 @@ impl DrillConfig {
             migrations_dir: cog_storage::migrate::migrations_dir(&app_dir),
             package,
             also_unproven,
-            fetch_object: std::env::var(BACKUP_DRILL_FETCH_OBJECT_ENV)
-                .ok()
-                .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes")),
+            fetch_object: env_bool(BACKUP_DRILL_FETCH_OBJECT_ENV, false)?,
         })
     }
 }
@@ -7854,6 +7865,14 @@ pub async fn run_restore_from_env() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_boolean_environment_overrides_are_errors_not_false() {
+        assert_eq!(parse_env_bool("K", None, false).unwrap(), false);
+        assert_eq!(parse_env_bool("K", Some(" TRUE "), false).unwrap(), true);
+        assert_eq!(parse_env_bool("K", Some("0"), false).unwrap(), false);
+        assert!(parse_env_bool("K", Some("tru"), false).is_err());
+    }
 
     #[test]
     fn invalid_numeric_environment_overrides_are_errors_not_silent_defaults() {
