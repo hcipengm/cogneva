@@ -4663,6 +4663,14 @@ fn restore_etcd_snapshot(
     let Some(report) = &manifest.etcd_snapshot else {
         return Ok(());
     };
+    let components: Vec<_> = std::path::Path::new(&report.name).components().collect();
+    if !matches!(components.as_slice(), [std::path::Component::Normal(_)]) {
+        return Err(format!(
+            "etcd snapshot name {:?} is not a plain file name",
+            report.name
+        )
+        .into());
+    }
     let source = pkg_dir.join(ETCD_DIR).join(&report.name);
     let Some(target_dir) = std::env::var(RESTORE_ETCD_SNAPSHOT_DIR_ENV)
         .ok()
@@ -9566,6 +9574,16 @@ mod tests {
                 "etcd snapshot contains cluster secrets"
             );
         }
+        manifest.etcd_snapshot = Some(EtcdSnapshotReport {
+            name: "../escape.db".into(),
+            bytes: body.len() as u64,
+            digest,
+        });
+        let out = tempfile::tempdir().unwrap();
+        std::env::set_var(RESTORE_ETCD_SNAPSHOT_DIR_ENV, out.path());
+        assert!(restore_etcd_snapshot(pkg.path(), &manifest).is_err());
+        std::env::remove_var(RESTORE_ETCD_SNAPSHOT_DIR_ENV);
+        assert!(!out.path().parent().unwrap().join("escape.db").exists());
     }
 
     fn write_package_like(manifest: &BackupManifest, dir: &Path) {
