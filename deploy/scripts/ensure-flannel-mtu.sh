@@ -290,7 +290,9 @@ fi
 
 if [ "$flannel_present" = 1 ]; then
     current_flannel="$(link_mtu "$flannel_dev")"
-    if [ -n "$current_flannel" ] && [ "$current_flannel" != "$target_pod" ]; then
+    if [ -z "$current_flannel" ]; then
+        echo "flannel-mtu: cannot read $flannel_dev MTU; leaving its MTU unchanged" >&2
+    elif [ "$current_flannel" != "$target_pod" ]; then
         set_mtu "$flannel_dev" "$target_pod" "vxlan"
     fi
 fi
