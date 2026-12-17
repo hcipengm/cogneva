@@ -427,21 +427,3 @@ spec:
         #   hostPath:
         #     path: /var/run/docker.sock
         #     type: Socket
-# __GIT_REMOTE_PVC_BEGIN__
-# ---
-## git-remote 集群卷（多节点变体；单节点 hostPath 变体渲染时本块被剔除）
-# apiVersion: v1
-# kind: PersistentVolumeClaim
-# metadata:
-#   name: cogneva-git-remote-pvc
-#   namespace: cogneva
-#   labels:
-#     app.kubernetes.io/name: cogneva
-#     app.kubernetes.io/component: evolution
-# spec:
-#   accessModes: ["ReadWriteOnce"]
-#   storageClassName: cogneva-local-retain
-#   resources:
-#     requests:
-#       storage: 5Gi
-# __GIT_REMOTE_PVC_END__
