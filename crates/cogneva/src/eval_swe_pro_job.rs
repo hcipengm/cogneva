@@ -35,10 +35,9 @@ const ENV_IMAGE_MIRROR: &str = "COGNEVA_EVAL_IMAGE_MIRROR";
 /// Image reference for one SWE-bench Pro instance, honoring the configured
 /// registry mirror.
 fn swe_pro_image_ref(host: &str, instance_id: &str) -> String {
-    format!(
-        "{}/{IMAGE_REPO}:{instance_id}",
-        host.trim().trim_end_matches('/')
-    )
+    let host = host.trim().trim_end_matches('/');
+    let host = if host.is_empty() { IMAGE_HOST } else { host };
+    format!("{host}/{IMAGE_REPO}:{instance_id}")
 }
 
 pub(crate) fn swe_pro_image_for(instance_id: &str) -> String {
@@ -927,6 +926,10 @@ mod tests {
         assert_eq!(
             swe_pro_image_ref("mirror.example/", "repo__1"),
             "mirror.example/scaleapi/swe-bench_pro-v2:repo__1"
+        );
+        assert_eq!(
+            swe_pro_image_ref(" /// ", "repo__1"),
+            format!("{IMAGE_HOST}/{IMAGE_REPO}:repo__1")
         );
     }
 
