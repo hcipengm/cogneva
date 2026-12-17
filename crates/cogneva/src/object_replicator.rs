@@ -478,6 +478,21 @@ mod tests {
     }
 
     #[test]
+    fn replicator_dir_env_is_trimmed_and_blank_falls_back() {
+        std::env::set_var(OBJECT_REPLICATOR_DIR_ENV, "  /tmp/replica  ");
+        assert_eq!(
+            object_replicator_dir_from_env(),
+            PathBuf::from("/tmp/replica")
+        );
+        std::env::set_var(OBJECT_REPLICATOR_DIR_ENV, "   ");
+        assert_eq!(
+            object_replicator_dir_from_env(),
+            PathBuf::from(OBJECT_REPLICATOR_DEFAULT_DIR)
+        );
+        std::env::remove_var(OBJECT_REPLICATOR_DIR_ENV);
+    }
+
+    #[test]
     fn git_mirror_object_keys_normalize_the_prefix() {
         assert_eq!(git_mirror_object_key(None), "git-mirror/evolution.bundle");
         assert_eq!(
