@@ -327,9 +327,9 @@ EVOLUTION_ENV=""
 EVOLUTION_MOUNTS=""
 EVOLUTION_VOLUMES=""
 EVOLUTION_AFFINITY=""
-# The evolution data claim is read off the live deployment's app-data volume,
-# falling back to the pre-migration name; the multi-site claim was rebuilt as
-# cogneva-evolution-v2-data and a hardcoded old name restores no data root.
+# The evolution data claim is read off the live deployment's app-data volume.
+# If the deployment exists but that claim cannot be read, refuse to guess a
+# stale/promoted name; only an absent deployment keeps the pre-migration name.
 EVOLUTION_DATA_CLAIM="$(kubectl -n "$NS" get deployment cogneva-evolution \
     -o jsonpath='{.spec.template.spec.volumes[?(@.name=="app-data")].persistentVolumeClaim.claimName}' 2>/dev/null || true)"
 if [ -z "$EVOLUTION_DATA_CLAIM" ]; then
