@@ -1506,13 +1506,21 @@ fn claim_used_bytes_from_exposition(text: &str) -> BTreeMap<String, u64> {
     let metric = cog_core::claim_footprint::USED_METRIC;
     let mut out = BTreeMap::new();
     for line in text.lines() {
-        let Some((head, value)) = line.rsplit_once(' ') else {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some(split) = line.find(|c: char| c.is_ascii_whitespace()) else {
             continue;
         };
-        let Some(rest) = head.strip_prefix(metric) else {
+        let (head, values) = line.split_at(split);
+        let Some(metric_head) = head.strip_prefix(metric) else {
             continue;
         };
-        let Some(labels) = rest.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+        let Some(labels) = metric_head
+            .strip_prefix('{')
+            .and_then(|s| s.strip_suffix('}'))
+        else {
             continue;
         };
         let Some(claim) = labels.split(',').find_map(|pair| {
@@ -1522,7 +1530,11 @@ fn claim_used_bytes_from_exposition(text: &str) -> BTreeMap<String, u64> {
         }) else {
             continue;
         };
-        let Some(bytes) = value.trim().parse::<u64>().ok() else {
+        let Some(bytes) = values
+            .split_whitespace()
+            .next()
+            .and_then(|value| value.parse::<u64>().ok())
+        else {
             continue;
         };
         out.insert(claim, bytes);
@@ -3182,6 +3194,11 @@ mod tests {
         let usage = claim_used_bytes_from_exposition(text);
         assert_eq!(usage.get("app-data"), Some(&4096));
         assert_eq!(usage.get("git-mirror"), Some(&1024));
+        let tabbed = "cogneva_data_volume_used_bytes{namespace=\"cogneva\",persistentvolumeclaim=\"app-data\"}\t4096\n";
+        assert_eq!(
+            claim_used_bytes_from_exposition(tabbed).get("app-data"),
+            Some(&4096)
+        );
         assert_eq!(usage.len(), 2);
         assert!(!usage.contains_key("backup"), "NaN is not a measured usage");
         assert!(!usage.contains_key("ignored"));
