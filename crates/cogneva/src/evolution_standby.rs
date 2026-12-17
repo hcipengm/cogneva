@@ -57,8 +57,14 @@ pub async fn desired_replicas(conn: &mut sqlx::PgConnection) -> Result<i32, Stri
 }
 
 fn api_base() -> String {
-    let host = env::var(SERVICE_HOST_ENV).unwrap_or_else(|_| "kubernetes.default.svc".into());
-    let port = env::var(SERVICE_PORT_ENV).unwrap_or_else(|_| "443".into());
+    let host = env::var(SERVICE_HOST_ENV)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "kubernetes.default.svc".into());
+    let port = env::var(SERVICE_PORT_ENV)
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "443".into());
     let host = if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]")
     } else {
@@ -69,8 +75,10 @@ fn api_base() -> String {
 
 async fn patch_standby_replicas(replicas: i32) -> Result<(), String> {
     let namespace = std::fs::read_to_string(cog_core::topology::SERVICE_ACCOUNT_NAMESPACE_FILE)
+        .ok()
         .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| cog_core::topology::namespace());
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(cog_core::topology::namespace);
     let token = std::fs::read_to_string(cog_core::topology::SERVICE_ACCOUNT_TOKEN_FILE)
         .map_err(|e| format!("cannot read service account token: {e}"))?;
     let ca = std::fs::read(format!("{SERVICE_ACCOUNT_DIR}/ca.crt"))
