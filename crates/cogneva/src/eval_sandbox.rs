@@ -119,13 +119,18 @@ impl SandboxBackend for GatewaySandboxBackend {
         let exit_code = required("exit_code")?.as_i64().ok_or_else(|| {
             SFError::Internal("the eval endpoint `exit_code` is not an integer".into())
         })?;
+        let exit_code = i32::try_from(exit_code).map_err(|_| {
+            SFError::Internal(format!(
+                "the eval endpoint `exit_code` {exit_code} is outside the i32 exit-code range"
+            ))
+        })?;
         let duration_ms = required("duration_ms")?.as_u64().ok_or_else(|| {
             SFError::Internal("the eval endpoint `duration_ms` is not an integer".into())
         })?;
         Ok(SandboxResult {
             stdout: stdout.to_string(),
             stderr: stderr.to_string(),
-            exit_code: exit_code as i32,
+            exit_code,
             duration_ms,
             // 这一面只回答「这条命令跑出了什么」：其余字段保持缺省，不编。
             ..SandboxResult::default()
