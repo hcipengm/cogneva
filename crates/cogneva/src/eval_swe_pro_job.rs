@@ -288,6 +288,7 @@ struct JobPod {
     runtime: Arc<PodRuntime>,
     job: String,
     pod: String,
+    base_commit: String,
     identity: String,
 }
 
@@ -345,12 +346,13 @@ impl JobPod {
 
     async fn snapshot_tree(&self) -> anyhow::Result<String> {
         let out = self
-            .shell(
+            .shell(&format!(
                 "export GIT_INDEX_FILE=/tmp/foreign.index\n\
-                 [ -f /tmp/foreign.index ] || git read-tree HEAD\n\
+                 [ -f /tmp/foreign.index ] || git read-tree {}\n\
                  git add -A -- .\n\
                  git write-tree",
-            )
+                shq(&self.base_commit)
+            ))
             .await?;
         if out.code != Some(0) {
             anyhow::bail!(
@@ -625,6 +627,7 @@ impl SweProBackend for JobSweProBackend {
             runtime: self.runtime.clone(),
             job: job.clone(),
             pod,
+            base_commit: base.to_string(),
             identity: format!("image\t{image}\nbase-commit\t{base}\njob\t{job}"),
         });
         let reset = match pod
