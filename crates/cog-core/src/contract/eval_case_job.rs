@@ -121,6 +121,8 @@ pub enum CaseError {
     NoWorkspaceClaim,
     /// Job 没有服务账号：默认账号不是最小权限。
     NoServiceAccount,
+    /// 平台任务的 task id 不能为空：环境变量与 Job 名都要指明它。
+    EmptyTaskId,
 }
 
 impl QueuedCase {
@@ -215,6 +217,9 @@ pub fn untrusted_job(
     }
     if spec.service_account.trim().is_empty() {
         return Err(CaseError::NoServiceAccount);
+    }
+    if task_id.trim().is_empty() {
+        return Err(CaseError::EmptyTaskId);
     }
     let limits = default_limits();
     let container_limits = serde_json::json!({
@@ -454,6 +459,10 @@ mod tests {
             service_account: "cogneva-eval".into(),
             placement_site: None,
         };
+        assert!(matches!(
+            untrusted_job(&case, &spec, "   "),
+            Err(CaseError::EmptyTaskId)
+        ));
         let job = untrusted_job(&case, &spec, "task-1").unwrap();
         let spec = &job["spec"]["template"]["spec"];
         let app_limits = &spec["containers"][0]["resources"]["limits"];
