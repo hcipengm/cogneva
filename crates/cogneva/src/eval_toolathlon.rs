@@ -485,6 +485,21 @@ fn container_task_dir(case: &EvalCase) -> String {
     format!("{CONTAINER_TASKS_DIR}/{}", case.name)
 }
 
+fn validate_case_name(case: &EvalCase) -> anyhow::Result<()> {
+    let name = case.name.as_str();
+    let components: Vec<_> = std::path::Path::new(name).components().collect();
+    if name.trim() != name
+        || name.is_empty()
+        || !matches!(components.as_slice(), [std::path::Component::Normal(_)])
+    {
+        anyhow::bail!(
+            "toolathlon case name {:?} must be one plain path segment",
+            case.name
+        );
+    }
+    Ok(())
+}
+
 /// 判分脚本要读的 groundtruth 目录。它在题目录里，跟着镜像走。
 fn container_groundtruth_dir(case: &EvalCase) -> String {
     format!("{}/groundtruth_workspace", container_task_dir(case))
@@ -898,6 +913,7 @@ fn manifest_path(pod: &str) -> PathBuf {
 #[async_trait]
 impl ToolathlonBackend for PodToolathlonBackend {
     async fn acquire(&self, case: &EvalCase) -> anyhow::Result<Arc<dyn CaseEnv>> {
+        validate_case_name(case)?;
         let pod = self.start(case).await?;
         let task_dir = container_task_dir(case);
 
@@ -922,7 +938,8 @@ impl ToolathlonBackend for PodToolathlonBackend {
 
         let pre = pod
             .exec(&format!(
-                "cd {task_dir} && {CONTAINER_PYTHON} preprocess/main.py --agent_workspace {CONTAINER_AGENT_WORKSPACE}"
+                "cd {} && {CONTAINER_PYTHON} preprocess/main.py --agent_workspace {CONTAINER_AGENT_WORKSPACE}",
+                shq(&task_dir)
             ))
             .await?;
         if pre.code != Some(0) {
@@ -951,6 +968,7 @@ impl ToolathlonBackend for PodToolathlonBackend {
         env: &Arc<dyn CaseEnv>,
         case: &EvalCase,
     ) -> anyhow::Result<ToolathlonReport> {
+        validate_case_name(case)?;
         let pod = env
             .as_any()
             .downcast_ref::<ToolathlonPodEnv>()
@@ -967,8 +985,8 @@ impl ToolathlonBackend for PodToolathlonBackend {
                 "cd {} && {CONTAINER_PYTHON} evaluation/main.py \
                  --agent_workspace {CONTAINER_AGENT_WORKSPACE} \
                  --groundtruth_workspace {}",
-                container_task_dir(case),
-                container_groundtruth_dir(case)
+                shq(&container_task_dir(case)),
+                shq(&container_groundtruth_dir(case))
             ))
             .await?;
         Ok(report_from(&out))
@@ -1616,6 +1634,25 @@ mod tests {
             memory: 80 << 30,
         };
         assert_eq!(widen_needed(used, hard, want), None);
+    }
+
+    #[test]
+    fn case_names_must_be_plain_path_segments() {
+        let mut case = EvalCase {
+            id: "case-1".into(),
+            name: "task-1".into(),
+            input: serde_json::json!({}),
+            expected_output: None,
+            expected_tools: None,
+            tags: Vec::new(),
+            metrics: Vec::new(),
+            metadata: std::collections::HashMap::new(),
+        };
+        assert!(validate_case_name(&case).is_ok());
+        case.name = "../escape".into();
+        assert!(validate_case_name(&case).is_err());
+        case.name = "task with leading space ".into();
+        assert!(validate_case_name(&case).is_err());
     }
 
     #[test]
