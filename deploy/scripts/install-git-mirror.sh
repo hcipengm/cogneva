@@ -117,13 +117,13 @@ if [ "${COGNEVA_INSTALL_RENDER_ONLY:-0}" = "1" ]; then
 fi
 
 systemctl daemon-reload
-systemctl enable "${unit_name}.timer" >/dev/null
 
 enabled_remotes="$(sed -n 's/^COGNEVA_GIT_MIRROR_REMOTES=//p' "${env_file}" | head -1)"
 if [ -z "${enabled_remotes}" ]; then
-    printf 'install-git-mirror: units installed, timer NOT started: %s has no remotes yet.\n' "${env_file}"
-    printf '  name them, then: systemctl start %s.timer\n' "${unit_name}"
+    printf 'install-git-mirror: units installed, timer NOT enabled: %s has no remotes yet.\n' "${env_file}"
+    printf '  name them, then: systemctl enable --now %s.timer\n' "${unit_name}"
     exit 0
 fi
+systemctl enable "${unit_name}.timer" >/dev/null
 systemctl restart "${unit_name}.timer"
 printf 'install-git-mirror: timer enabled (remotes %s, %s)\n' "${enabled_remotes}" "${on_calendar}"
