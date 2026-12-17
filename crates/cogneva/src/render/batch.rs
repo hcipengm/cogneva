@@ -39,6 +39,29 @@ const OFFSITE_STATE_DIR: &str = "/var/lib/cogneva-backup-offsite";
 const GIT_REMOTE_CLAIM: &str = "cogneva-git-remote-pvc";
 const BACKUP_CLAIM: &str = "cogneva-backup-pvc";
 const BACKUP_SCHEDULE: &str = "17 3 * * *";
+
+/// Derive the backup CronJob cadence from the measured RPO reading. A zero
+/// reading keeps the declared daily fallback; a measured RPO is rounded down to
+/// the largest cron cadence no slower than the reading, so the schedule never
+/// promises a recovery point worse than the measured objective.
+pub fn backup_schedule(topology: &super::TopologyReadings) -> String {
+    let rpo = topology.backup_rpo_seconds;
+    if rpo == 0 {
+        return BACKUP_SCHEDULE.to_string();
+    }
+    if rpo < 60 {
+        return "* * * * *".to_string();
+    }
+    if rpo < 3600 {
+        let minutes = (rpo / 60).clamp(1, 59);
+        return format!("*/{minutes} * * * *");
+    }
+    let hours = (rpo / 3600).min(23).max(1);
+    if rpo >= 86_400 {
+        return BACKUP_SCHEDULE.to_string();
+    }
+    format!("17 */{hours} * * *")
+}
 const DRILL_SCHEDULE: &str = "47 3 * * *";
 const CRON_TIMEZONE: &str = "Etc/UTC";
 const BUILD_WORKSPACE: &str = cog_core::contract::eval_case_job::WORKSPACE_MOUNT_PATH;
@@ -364,6 +387,24 @@ const COVERAGE_COMMON: &[(&str, &str)] = &[
     ),
 ];
 
+/// Claims whose verdict is discardable: their data has a declaration source
+/// that can rebuild them, so a proof can delete the rendered object and ask
+/// the same renderer to build it again.
+#[cfg(test)]
+pub(crate) fn discardable_claims(profile: Profile) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = COVERAGE_COMMON
+        .iter()
+        .filter(|(_, verdict)| *verdict == "discardable")
+        .map(|(name, _)| *name)
+        .collect();
+    if profile == Profile::Multi {
+        out.push(EVOLUTION_V2_SANDBOX_CLAIM);
+        out.push("app-git-remote-new");
+    }
+    out.sort_unstable();
+    out
+}
+
 /// The not-carried table the coverage annotation hashes. The multi-site profile
 /// adds its own cache claim; the hash is over sorted keys, two-space indent,
 /// no trailing newline — the bytes the chart's `toYaml | sha256sum` hashes.
@@ -407,6 +448,11 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
     };
     let host = |service: &str| format!("{service}.{ns}.{CLUSTER_DOMAIN}");
     let evolution_data_dir = format!("/var/lib/{EVOLUTION}-data");
+    let render_inputs_b64 = {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD
+            .encode(serde_json::to_vec(inputs).unwrap_or_default())
+    };
     let backup_env = json!([
         value_env("TZ", CLUSTER_TIMEZONE),
         value_env(cog_core::env::LOKI_ENABLED_ENV, "true"),
@@ -418,6 +464,7 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         secret_env(INSTANCE_FINGERPRINT, "instance-fingerprint", true),
         {"name": cog_core::env::NAMESPACE, "valueFrom": {"fieldRef": {"fieldPath": "metadata.namespace"}}},
         value_env(IMAGE_REF, &inputs.image),
+        value_env("COGNEVA_RENDER_INPUTS_JSON", &render_inputs_b64),
         value_env(cog_core::env::BACKUP_EXTRA_DATA_ROOTS, &format!("evolution={evolution_data_dir}")),
         value_env(cog_core::env::BACKUP_GIT_REMOTE_DIR, "/git-remote"),
         value_env(cog_core::env::BACKUP_OFFSITE_DIR, "/offsite"),
@@ -441,6 +488,12 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         secret_env("S3_SECRET_KEY", "s3-secret-key", false),
     ]);
     let mut backup_env = backup_env;
+    if inputs.topology.backup_rpo_seconds > 0 {
+        backup_env.as_array_mut().unwrap().push(value_env(
+            "COGNEVA_BACKUP_RPO_SECONDS",
+            &inputs.topology.backup_rpo_seconds.to_string(),
+        ));
+    }
     if inputs.profile == Profile::Multi {
         let env = backup_env.as_array_mut().unwrap();
         env.retain(|e| e["name"] != cog_core::env::BACKUP_SEAWEEDFS_DIR);
@@ -518,7 +571,7 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
             },
         },
         "spec": {
-            "schedule": BACKUP_SCHEDULE,
+            "schedule": backup_schedule(&inputs.topology),
             "timeZone": CRON_TIMEZONE,
             "concurrencyPolicy": "Forbid",
             "startingDeadlineSeconds": BACKUP_STARTING_DEADLINE_SECONDS,
@@ -821,7 +874,10 @@ fn backup_worker_copy_job(inputs: &Inputs, config_checksum: &str) -> Value {
 }
 
 /// CronJob on the worker site that incrementally copies append-only object-store
-/// keys after its persisted cursor onto the worker's local disk.
+/// keys after its persisted cursor onto the worker's local disk. This is the
+/// autonomous replication decision (`worker-incremental`): no second SeaweedFS
+/// volume cluster, old objects stay on the worker, and the cursor/byte-rate
+/// status is the replication readout.
 fn object_replicator_job(inputs: &Inputs, config_checksum: &str) -> Value {
     let env = json!([
         value_env("TZ", CLUSTER_TIMEZONE),
@@ -864,8 +920,8 @@ fn object_replicator_job(inputs: &Inputs, config_checksum: &str) -> Value {
                             "securityContext": security_context(),
                             "nodeSelector": {PLACEMENT_LABEL: "worker"},
                             "initContainers": [tighten_init(
-                                "chown -R 1001:1001 /worker-objects",
-                                &[("worker-objects", "/worker-objects")],
+                                &format!("chown -R 1001:1001 {}", crate::object_replicator::OBJECT_REPLICATOR_DEFAULT_DIR),
+                                &[("worker-objects", crate::object_replicator::OBJECT_REPLICATOR_DEFAULT_DIR)],
                             )],
                             "containers": [{
                                 "name": "object-replicator",
@@ -878,7 +934,7 @@ fn object_replicator_job(inputs: &Inputs, config_checksum: &str) -> Value {
                                     "limits": {"cpu": "500m", "memory": "512Mi"},
                                 },
                                 "volumeMounts": [
-                                    {"name": "worker-objects", "mountPath": "/worker-objects"},
+                                    {"name": "worker-objects", "mountPath": crate::object_replicator::OBJECT_REPLICATOR_DEFAULT_DIR},
                                     {"name": cog_core::topology::ENV_CONFIGMAP, "mountPath": cog_core::paths::CONFIG_DIR, "readOnly": true},
                                 ],
                             }],
@@ -1151,18 +1207,117 @@ mod tests {
     fn the_multi_profile_schedules_the_incremental_object_replicator_on_workers() {
         let multi = render(&inputs(Profile::Multi)).unwrap();
         let job = by_kind(&multi, "CronJob", "cogneva-object-replicator");
+        assert_eq!(
+            job["metadata"]["namespace"],
+            inputs(Profile::Multi).namespace
+        );
+        assert_eq!(
+            job["metadata"]["labels"]["app.kubernetes.io/component"],
+            "object-replicator"
+        );
+        assert_eq!(job["spec"]["schedule"], "*/15 * * * *");
+        assert_eq!(job["spec"]["concurrencyPolicy"], "Forbid");
         let pod = &job["spec"]["jobTemplate"]["spec"]["template"]["spec"];
         assert_eq!(pod["nodeSelector"][PLACEMENT_LABEL], "worker");
+        assert_eq!(pod["restartPolicy"], "Never");
         assert_eq!(pod["containers"][0]["args"][0], "object-replicator");
+        assert_eq!(pod["containers"][0]["name"], "object-replicator");
+        assert_eq!(pod["containers"][0]["image"], inputs(Profile::Multi).image);
+        assert!(pod["containers"][0]["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == "S3_ACCESS_KEY"
+                && e["valueFrom"]["secretKeyRef"]["key"] == "s3-access-key"));
+        assert!(pod["containers"][0]["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == "S3_SECRET_KEY"
+                && e["valueFrom"]["secretKeyRef"]["key"] == "s3-secret-key"));
+        assert_eq!(
+            pod["containers"][0]["env"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["name"] == crate::object_replicator::OBJECT_REPLICATOR_DIR_ENV)
+                .and_then(|e| e["value"].as_str()),
+            Some(crate::object_replicator::OBJECT_REPLICATOR_DEFAULT_DIR)
+        );
         assert!(pod["volumes"]
             .as_array()
             .unwrap()
             .iter()
             .any(|v| v["hostPath"]["path"] == "/var/lib/cogneva-worker-objects"));
+        assert!(pod["containers"][0]["volumeMounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["mountPath"] == crate::object_replicator::OBJECT_REPLICATOR_DEFAULT_DIR));
         let single = render(&inputs(Profile::Single)).unwrap();
         assert!(!single
             .iter()
             .any(|d| d["metadata"]["name"] == "cogneva-object-replicator"));
+        let standard = render(&inputs(Profile::Standard)).unwrap();
+        assert!(!standard
+            .iter()
+            .any(|d| d["metadata"]["name"] == "cogneva-object-replicator"));
+    }
+
+    #[test]
+    fn the_backup_job_carries_the_rpo_reading_and_derived_schedule() {
+        let mut i = inputs(Profile::Single);
+        i.topology.backup_rpo_seconds = 900;
+        let job = backup_job(&i, "checksum");
+        assert_eq!(job["spec"]["schedule"], "*/15 * * * *");
+        let env = job["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["env"]
+            .as_array()
+            .unwrap();
+        assert!(env
+            .iter()
+            .any(|e| { e["name"] == "COGNEVA_BACKUP_RPO_SECONDS" && e["value"] == "900" }));
+        let rendered_env = env
+            .iter()
+            .find(|e| e["name"] == "COGNEVA_RENDER_INPUTS_JSON")
+            .and_then(|e| e["value"].as_str())
+            .expect("the backup Job carries the render inputs");
+        let decoded = {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD
+                .decode(rendered_env)
+                .expect("render inputs are base64")
+        };
+        let carried: super::Inputs =
+            serde_json::from_slice(&decoded).expect("render inputs decode to Inputs");
+        assert_eq!(carried.profile, Profile::Single);
+        assert_eq!(carried.ready_servers, i.ready_servers);
+        assert_eq!(carried.image, i.image);
+        assert_eq!(carried.namespace, i.namespace);
+        assert_eq!(carried.secrets_create, i.secrets_create);
+        assert_eq!(carried.raw, i.raw);
+        assert_eq!(
+            carried.limit_range.default_memory,
+            i.limit_range.default_memory
+        );
+        assert_eq!(
+            carried.limit_range.largest_source,
+            i.limit_range.largest_source
+        );
+        assert_eq!(carried.topology.backup_rpo_seconds, 900);
+    }
+
+    #[test]
+    fn backup_schedule_follows_the_measured_rpo_reading() {
+        let mut topology = super::super::TopologyReadings::default();
+        assert_eq!(super::backup_schedule(&topology), "17 3 * * *");
+        topology.backup_rpo_seconds = 900;
+        assert_eq!(super::backup_schedule(&topology), "*/15 * * * *");
+        topology.backup_rpo_seconds = 30;
+        assert_eq!(super::backup_schedule(&topology), "* * * * *");
+        topology.backup_rpo_seconds = 7200;
+        assert_eq!(super::backup_schedule(&topology), "17 */2 * * *");
+        topology.backup_rpo_seconds = 86_400;
+        assert_eq!(super::backup_schedule(&topology), "17 3 * * *");
     }
 
     #[test]

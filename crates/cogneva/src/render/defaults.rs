@@ -146,6 +146,8 @@ pub struct DeliveryReadings {
     pub cluster_allocatable_cpu_milli: u64,
     /// Sum of Ready nodes' allocatable memory (bytes), 0 when unmeasured.
     pub cluster_allocatable_memory_bytes: u64,
+    /// Measured backup RPO in seconds; 0 keeps the declared fallback schedule.
+    pub backup_rpo_seconds: u64,
     pub config: ConfigInputs,
     /// Live workload-resource reading when one exists; absent uses the
     /// canonical declarations.
@@ -188,6 +190,7 @@ impl DeliveryReadings {
             topology: TopologyReadings {
                 total_nodes: self.total_nodes,
                 cluster_disk_capacity_bytes: self.cluster_disk_capacity_bytes,
+                backup_rpo_seconds: self.backup_rpo_seconds,
             },
             config: self.config.clone(),
             raw,
@@ -429,6 +432,7 @@ mod tests {
             cluster_disk_max_bytes: 100 * GIB,
             cluster_allocatable_cpu_milli: 4000,
             cluster_allocatable_memory_bytes: 8 * GIB,
+            backup_rpo_seconds: 0,
             config: super::super::fixture_config(),
             workload_resources: None,
             largest_limit: None,
@@ -545,6 +549,7 @@ mod tests {
                 cluster_disk_max_bytes: 100 * GIB,
                 cluster_allocatable_cpu_milli: 24_000,
                 cluster_allocatable_memory_bytes: 48 * GIB,
+                backup_rpo_seconds: 0,
                 config: ConfigInputs {
                     cogneva_json: cogneva_json.clone(),
                     prompts: prompts.clone(),

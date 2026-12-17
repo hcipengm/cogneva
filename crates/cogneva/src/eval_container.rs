@@ -56,6 +56,18 @@ const PARSER_SCRIPT: &str = "parser.py";
 const IMAGE_REPO: &str = "scaleapi/swe-bench_pro-v2";
 const IMAGE_HOST: &str = "ghcr.io";
 
+/// Image reference for one SWE-bench Pro instance, honoring the configured
+/// registry mirror. Shared by the buildah and platform Job backends so both
+/// run the same image for the same case.
+pub(crate) fn swe_pro_image_for(instance_id: &str) -> String {
+    let mirror = std::env::var(ENV_IMAGE_MIRROR)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let host = mirror.as_deref().unwrap_or(IMAGE_HOST);
+    format!("{host}/{IMAGE_REPO}:{instance_id}")
+}
+
 /// 跑**别人的程序**那一跑显式要的隔离档。
 ///
 /// 要出来，不继承：`--isolation` 与 `--network` 的默认值来自宿主（`BUILDAH_ISOLATION`

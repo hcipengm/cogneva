@@ -32,6 +32,7 @@ pub mod eval_mcp_in_pod;
 pub mod eval_platform;
 pub mod eval_sandbox;
 pub mod eval_subset;
+pub mod eval_swe_pro_job;
 pub mod eval_table;
 pub mod eval_toolathlon;
 pub mod eval_toolathlon_local;

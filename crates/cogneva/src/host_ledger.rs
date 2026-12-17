@@ -34,6 +34,15 @@ use cog_observability::host_ledger::{self, HostLedgerObservable};
 /// Port this mode serves on.
 pub const PORT_ENV: &str = "COGNEVA_HOST_LEDGER_PORT";
 
+/// Bounded transfer endpoint the capacity vector's network probe reads.
+pub const BANDWIDTH_PROBE_PATH: &str = "/capacity/bandwidth";
+
+// cap: fixed — the probe payload is a protocol-sized transfer, not a capacity
+// dial: it is large enough that the measured window is dominated by link
+// transfer rather than connection setup, and small enough to be a bounded
+// per-round probe on every ordered site pair.
+const BANDWIDTH_PROBE_BYTES: usize = 1 << 20;
+
 pub use crate::scraper_endpoint::DEFAULT_PORT;
 
 /// Port this mode should listen on, from the environment.
@@ -105,12 +114,22 @@ async fn metrics(State(state): State<LedgerState>) -> Response {
         .expect("static response")
 }
 
+async fn bandwidth_probe() -> Response {
+    let body = vec![b'x'; BANDWIDTH_PROBE_BYTES];
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .body(Body::from(body))
+        .expect("static response")
+}
+
 /// Router over an already-built observable.
 pub fn router(observable: Arc<HostLedgerObservable>) -> Router {
     Router::new()
         .route("/health/live", get(health))
         .route("/health/ready", get(health))
         .route(METRICS_PATH, get(metrics))
+        .route(BANDWIDTH_PROBE_PATH, get(bandwidth_probe))
         .with_state(LedgerState { observable })
 }
 
@@ -249,6 +268,20 @@ mod tests {
             body.contains("cogneva_host_ledger_slices_readable{node=\"node-a\"} 0"),
             "a node that read nothing did not say so:\n{body}"
         );
+    }
+
+    /// The bounded transfer endpoint is what the capacity vector's bandwidth
+    /// probe measures. It must answer on the same per-node process as the
+    /// metrics endpoint instead of a separate Pod controller.
+    #[tokio::test]
+    async fn the_bandwidth_probe_serves_a_bounded_transfer_on_every_node() {
+        assert_eq!(BANDWIDTH_PROBE_PATH, "/capacity/bandwidth");
+        assert!(BANDWIDTH_PROBE_BYTES > 0);
+        let root = scratch("bandwidth");
+        let app = router(Arc::new(HostLedgerObservable::new(root.path(), "node-a")));
+        let (status, body) = scrape(app, BANDWIDTH_PROBE_PATH).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body.len(), BANDWIDTH_PROBE_BYTES);
     }
 
     /// The node name is what the deployment provides; nothing else in the

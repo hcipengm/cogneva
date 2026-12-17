@@ -112,6 +112,29 @@ restore_secret_manifests() {
 # secret-restore: end
 restore_secret_manifests "$PKG_DIR" || exit 1
 
+echo "==> 1b/4 恢复控制面渲染清单"
+if [ -f "$PKG_DIR/render/manifests.yaml" ]; then
+    expected="$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print((m.get("rendered_manifests") or {}).get("sha256", ""))' "$PKG_DIR/manifest.json" 2>/dev/null || true)"
+    if [ -z "$expected" ]; then
+        echo "包内有 render/manifests.yaml 但 manifest 没有 rendered_manifests.sha256，拒绝未校验 apply" >&2
+        exit 1
+    fi
+    actual="$(sha256sum "$PKG_DIR/render/manifests.yaml" | awk '{print $1}')"
+    [ "$actual" = "$expected" ] || {
+        echo "render/manifests.yaml sha256 与 manifest 不符：$actual != $expected" >&2
+        exit 1
+    }
+    kubectl apply --server-side --force-conflicts -f "$PKG_DIR/render/manifests.yaml"
+    echo "    render/manifests.yaml 已应用"
+else
+    declared="$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(1 if m.get("rendered_manifests") else 0)' "$PKG_DIR/manifest.json" 2>/dev/null || true)"
+    if [ "$declared" = 1 ]; then
+        echo "manifest 声明了 rendered_manifests 但包内没有 render/manifests.yaml，拒绝静默跳过控制面" >&2
+        exit 1
+    fi
+    echo "    包内没有 render/manifests.yaml：控制面清单未恢复（manifest 的 rendered-manifests 有损面会点名）"
+fi
+
 echo "==> 2/4 等待正常安装就绪（postgres / qdrant）"
 if ! kubectl -n "$NS" get deployment cogneva >/dev/null 2>&1; then
     echo "命名空间 $NS 内没有 cogneva 部署——先跑 bootstrap/helm 完成正常安装，再执行本脚本" >&2

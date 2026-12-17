@@ -269,6 +269,15 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
             "workspace allocator configured"
         );
         self.workspaces = Some(workspaces);
+        if let Some(ws) = self.workspaces.as_ref() {
+            if let Err(e) = ws.ensure_post_receive_mirror_hook() {
+                warn!(
+                    bare = %ws.bare_repo().display(),
+                    error = %e,
+                    "post-receive mirror hook could not be installed; pushes remain synchronous"
+                );
+            }
+        }
 
         // The governance drift handle is published **here** and not where the
         // deployer that records into it is built (`start()`): the metrics

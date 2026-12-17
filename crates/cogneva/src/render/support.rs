@@ -103,6 +103,10 @@ fn topology_reader(inputs: &Inputs) -> Vec<Value> {
             },
             "rules": [
                 {"apiGroups": [""], "resources": ["nodes"], "verbs": ["get", "list"]},
+                // The capacity vector marks a measured-full site's nodes with
+                // `cogneva.io/capacity-drained`; this is the only write it
+                // needs, granted on nodes alone and never on node specs.
+                {"apiGroups": [""], "resources": ["nodes"], "verbs": ["patch"]},
                 {"apiGroups": [""], "resources": ["pods"], "verbs": ["get", "list"]},
                 {"apiGroups": ["metrics.k8s.io"], "resources": ["pods"], "verbs": ["get", "list"]},
                 {"apiGroups": [""], "resources": ["resourcequotas", "limitranges"], "verbs": ["get", "list"]},
@@ -209,12 +213,30 @@ mod tests {
         for resource in ["nodes", "pods", "metrics.k8s.io", "resourcequotas"] {
             assert!(text.contains(resource), "topology reader misses {resource}");
         }
+        assert!(
+            rules.iter().any(|rule| {
+                rule["resources"] == serde_json::json!(["nodes"])
+                    && rule["verbs"]
+                        .as_array()
+                        .is_some_and(|verbs| verbs.iter().any(|v| v == "patch"))
+            }),
+            "capacity vector cannot write the capacity-drained node label without nodes patch"
+        );
         let binding = docs
             .iter()
             .find(|doc| doc["kind"] == "ClusterRoleBinding")
             .expect("cluster role binding");
+        let mut bound_accounts = std::collections::BTreeSet::new();
         for subject in binding["subjects"].as_array().expect("subjects") {
             assert_eq!(subject["namespace"], "delivery-ns");
+            if let Some(name) = subject["name"].as_str() {
+                bound_accounts.insert(name.to_string());
+            }
         }
+        assert!(
+            bound_accounts.contains("cogneva")
+                && bound_accounts.contains("cogneva-evolution"),
+            "both processes that run the capacity vector need the node-label grant: {bound_accounts:?}"
+        );
     }
 }

@@ -38,4 +38,21 @@ if grep -Fq 'claimName: cogneva-backup-pvc' "${script}"; then
 fi
 grep -Fq 'cronjob evolution-standby-reconcile' "${script}" \
     || fail "restore does not suspend the standby reconciler while the primary is down"
+grep -Fq 'render/manifests.yaml' "${script}" \
+    || fail "restore does not apply the packaged rendered control-plane manifests"
+grep -Fq 'kubectl apply --server-side --force-conflicts -f "$PKG_DIR/render/manifests.yaml"' "${script}" \
+    || fail "restore does not apply rendered manifests with the side-effect-free server-side path"
+grep -Fq 'sha256sum "$PKG_DIR/render/manifests.yaml"' "${script}" \
+    || fail "restore does not verify the rendered manifest digest before applying it"
+grep -Fq '拒绝未校验 apply' "${script}" \
+    || fail "restore must refuse a rendered manifest that carries no declared digest"
+grep -Fq '拒绝静默跳过控制面' "${script}" \
+    || fail "restore must refuse a package that declares rendered manifests but omits them"
+secrets_at="$(grep -n 'restore_secret_manifests "$PKG_DIR"' "${script}" | head -1 | cut -d: -f1)"
+control_at="$(grep -n '恢复控制面渲染清单' "${script}" | head -1 | cut -d: -f1)"
+data_at="$(grep -n 'wait_ready_workload deployment/postgres' "${script}" | head -1 | cut -d: -f1)"
+[ -n "${secrets_at}" ] && [ -n "${control_at}" ] && [ -n "${data_at}" ] \
+    || fail "restore stages missing: secrets=${secrets_at:-?} control=${control_at:-?} data=${data_at:-?}"
+[ "${secrets_at}" -lt "${control_at}" ] && [ "${control_at}" -lt "${data_at}" ] \
+    || fail "restore order must be secrets -> control plane manifests -> data plane"
 echo "restore multi-profile OK"

@@ -446,6 +446,7 @@ pub struct CommandMetrics {
     lane_holding: IntGaugeVec,
     lane_position: HistogramVec,
     lane_capacity: IntGaugeVec,
+    cages_per_replica: IntGaugeVec,
     build_wall: HistogramVec,
 }
 
@@ -595,6 +596,18 @@ impl CommandMetrics {
             &["source", "reading"],
         )
         .expect("static metric name and labels");
+        // The same measured capacity under the platform-wide cages-per-replica
+        // name: the executor is the place that reads the container limit, the
+        // measured per-build cost and the free target volume, so the placement
+        // readout must come from here rather than be recomputed elsewhere.
+        let cages_per_replica = IntGaugeVec::new(
+            Opts::new(
+                "cogneva_cages_per_replica",
+                "How many cages one sandbox replica carries for a task class, and the bound that decided it",
+            ),
+            &["task_class", "bound", "source"],
+        )
+        .expect("static metric name and labels");
         // 一条编译从占到放开了多久，按当时几条位子并行分组。它是「多一条位子
         // 值不值」的证据：两条并行时每条比独占时慢多少，只有这个读数说得出。
         let build_wall = HistogramVec::new(
@@ -613,6 +626,9 @@ impl CommandMetrics {
             .register(Box::new(lane_capacity.clone()))
             .expect("metric registered once");
         registry
+            .register(Box::new(cages_per_replica.clone()))
+            .expect("metric registered once");
+        registry
             .register(Box::new(build_wall.clone()))
             .expect("metric registered once");
         Self {
@@ -624,6 +640,7 @@ impl CommandMetrics {
             lane_holding,
             lane_position,
             lane_capacity,
+            cages_per_replica,
             build_wall,
         }
     }
@@ -680,6 +697,10 @@ impl CommandMetrics {
         self.lane_capacity.reset();
         self.lane_capacity
             .with_label_values(&[source, reading])
+            .set(plan.lanes as i64);
+        self.cages_per_replica.reset();
+        self.cages_per_replica
+            .with_label_values(&["build", reading, source])
             .set(plan.lanes as i64);
     }
 
@@ -2471,6 +2492,12 @@ mod tests {
                 r#"sandbox_build_lane_capacity{reading="memory limit",source="unmeasured"} 1"#
             ),
             "{rendered}"
+        );
+        assert!(
+            rendered.contains(
+                r#"cogneva_cages_per_replica{bound="memory limit",source="unmeasured",task_class="build"} 1"#
+            ),
+            "the executor's cage readout must carry the same measured bound: {rendered}"
         );
 
         {

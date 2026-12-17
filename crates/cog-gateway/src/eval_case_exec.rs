@@ -186,6 +186,10 @@ pub struct EvalCaseJobRequest {
     pub workspace_claim: Option<String>,
     #[serde(default)]
     pub service_account: Option<String>,
+    /// Site where the case input lives / has capacity; the Job pod is placed
+    /// there by nodeSelector instead of drifting across sites.
+    #[serde(default)]
+    pub placement_site: Option<String>,
 }
 
 fn env_nonempty(name: &str) -> Option<String> {
@@ -220,6 +224,10 @@ pub fn untrusted_job_manifest(
         image,
         workspace_claim,
         service_account,
+        placement_site: req
+            .placement_site
+            .clone()
+            .or_else(|| env_nonempty("COGNEVA_EVAL_JOB_SITE")),
     };
     cog_core::contract::eval_case_job::untrusted_job(&req.case, &spec, &req.task_id)
         .map_err(|e| format!("invalid eval Job request: {e:?}"))
@@ -467,6 +475,7 @@ mod tests {
             image: Some("registry.example/cogneva:eval".into()),
             workspace_claim: Some("eval-workspace-claim".into()),
             service_account: Some("cogneva-eval".into()),
+            placement_site: None,
         };
         let job = untrusted_job_manifest(&req, "cogneva").expect("manifest");
         assert_eq!(job["metadata"]["labels"]["app"], "eval-table");

@@ -73,7 +73,14 @@ pub(crate) fn parse_nodes_capacity(text: &str) -> Result<NodeCapacity> {
         if !ready {
             continue;
         }
-        let server_site = node["metadata"]["labels"]["cogneva.site"] == "server";
+        let site = node["metadata"]["labels"]["cogneva.site"]
+            .as_str()
+            .map(str::trim)
+            .unwrap_or("");
+        if site.is_empty() {
+            continue;
+        }
+        let server_site = site == "server";
         if server_site {
             cap.ready_servers += 1;
         }
@@ -102,6 +109,37 @@ pub(crate) async fn probe_nodes_capacity() -> Result<NodeCapacity> {
         );
     }
     parse_nodes_capacity(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// One host storage directory's free-space water level. Missing directories
+/// and unreadable statvfs stay out of the list instead of reporting zero.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StorageWatermark {
+    pub path: String,
+    pub free_bytes: u64,
+}
+
+pub(crate) fn read_storage_watermarks(paths: &[PathBuf]) -> Vec<StorageWatermark> {
+    paths
+        .iter()
+        .filter_map(|path| {
+            cog_core::build_cache_readings::volume_free_bytes(path).map(|free_bytes| {
+                StorageWatermark {
+                    path: path.display().to_string(),
+                    free_bytes,
+                }
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn probe_storage_watermarks() -> Vec<StorageWatermark> {
+    let paths = vec![
+        PathBuf::from(cog_core::paths::data_dir()),
+        PathBuf::from(cog_core::paths::GIT_MIRROR_ROOT),
+        PathBuf::from(cog_core::paths::REGISTRY_ROOT),
+    ];
+    read_storage_watermarks(&paths)
 }
 
 fn render_profile(profile: crate::Profile) -> RenderProfile {
@@ -175,6 +213,8 @@ pub(crate) async fn prepare_profile_dir(
     image: &str,
 ) -> Result<PathBuf> {
     let cap = probe_nodes_capacity().await?;
+    let watermarks = probe_storage_watermarks();
+    tracing::info!(?watermarks, "host storage water levels read for delivery");
     let ready_servers = crate::probe_ready_servers().await;
     let readings = DeliveryReadings {
         namespace: namespace.to_string(),
@@ -186,6 +226,10 @@ pub(crate) async fn prepare_profile_dir(
         cluster_disk_max_bytes: cap.disk_max_bytes,
         cluster_allocatable_cpu_milli: cap.allocatable_cpu_milli,
         cluster_allocatable_memory_bytes: cap.allocatable_memory_bytes,
+        backup_rpo_seconds: std::env::var("COGNEVA_BACKUP_RPO_SECONDS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(0),
         config: config_inputs(profile)?,
         workload_resources: None,
         largest_limit: None,
@@ -228,14 +272,26 @@ mod tests {
         let text = r#"{"items":[
           {"metadata":{"name":"server-a","labels":{"cogneva.site":"server"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4","memory":"16Gi","ephemeral-storage":"100Gi"}}},
           {"metadata":{"name":"server-b","labels":{"cogneva.site":"server"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"8000m","memory":"32Gi","ephemeral-storage":"200Gi"}}},
-          {"metadata":{"name":"w1","labels":{"cogneva.site":"worker"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"2","memory":"8Gi","ephemeral-storage":"50Gi"}}}
+          {"metadata":{"name":"w1","labels":{"cogneva.site":"worker"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"2","memory":"8Gi","ephemeral-storage":"50Gi"}}},
+          {"metadata":{"name":"server-down","labels":{"cogneva.site":"server"}},"status":{"conditions":[{"type":"Ready","status":"False"}],"allocatable":{"cpu":"64","memory":"512Gi","ephemeral-storage":"999Gi"}}},
+          {"metadata":{"name":"unlabelled","labels":{}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"32","memory":"256Gi","ephemeral-storage":"888Gi"}}}
         ]}"#;
         let c = parse_nodes_capacity(text).unwrap();
-        assert_eq!(c.total_nodes, 3);
+        assert_eq!(c.total_nodes, 5);
         assert_eq!(c.ready_servers, 2);
         assert_eq!(c.allocatable_cpu_milli, 4_000 + 8_000 + 2_000);
         assert_eq!(c.allocatable_memory_bytes, (16 + 32 + 8) * (1 << 30));
         assert_eq!(c.disk_sum_bytes, (100 + 200 + 50) * (1 << 30));
         assert_eq!(c.disk_max_bytes, 200 * (1 << 30));
+    }
+
+    #[test]
+    fn storage_watermarks_skip_unmeasured_directories() {
+        let dir = cog_test_support::ScratchDir::new("storage-watermarks");
+        let missing = dir.path().join("does-not-exist");
+        let levels = read_storage_watermarks(&[dir.path().to_path_buf(), missing]);
+        assert_eq!(levels.len(), 1);
+        assert_eq!(levels[0].path, dir.path().display().to_string());
+        assert!(levels[0].free_bytes > 0);
     }
 }

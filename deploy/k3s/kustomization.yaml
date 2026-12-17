@@ -64,3 +64,4 @@ resources:
   - network-policy.yaml
   - ingress.yaml
   - middleware-websocket-headers.yaml
+  - pvcs-generated.yaml

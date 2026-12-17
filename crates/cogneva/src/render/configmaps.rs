@@ -78,7 +78,7 @@ pub(crate) fn redis_sentinel_env(namespace: &str) -> Vec<(&'static str, String)>
 /// The large bodies (the application config JSON, prompt files, bootstrap
 /// script) are data owned by their own gates, not knobs; the struct is the
 /// closed seam through which they enter the renderer.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ConfigInputs {
     /// `cogneva.json` text (the application's own config file).
     pub cogneva_json: String,

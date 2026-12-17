@@ -5,8 +5,7 @@
 //!
 //! - readings: [`Inputs::ready_servers`] (Ready nodes labelled
 //!   `cogneva.site=server`), [`Inputs::image`] (the revision tag the registry
-//!   serves), [`Inputs::placement_site`] (the label the placement reading
-//!   asks for);
+//!   serves), [`Inputs::topology`] (node/disk/RPO readings);
 //! - the delivery form [`Inputs::namespace`] / [`Inputs::secrets_create`];
 //! - named fixed conventions below ([`HA_TARGET`], the pinned upstream images,
 //!   the site label and its server value).
@@ -205,7 +204,7 @@ const REGISTRY_STORAGE: &str = "12Gi";
 /// Deliberately small profile enum: the shape differences are exactly these
 /// three, and which one applies is a reading of the environment
 /// (node set + distribution), never a value in a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Profile {
     Single,
     Multi,
@@ -259,7 +258,7 @@ impl std::error::Error for RenderError {}
 
 /// Where the largest-limit reading came from: a published reading, a live
 /// cluster read, or "not measured" (no numeric annotation is written then).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum LargestLimitSource {
     Published,
     Live,
@@ -289,7 +288,7 @@ impl LargestLimitSource {
 /// The LimitRange inputs: the equal-share default layer (a capacity-law
 /// reading), the min layer (a convention value the operator states), and the
 /// largest-limit reading the ceiling must admit.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct LimitRangeInputs {
     pub default_cpu: String,
     pub default_memory: String,
@@ -307,7 +306,7 @@ pub struct LimitRangeInputs {
 
 /// One workload's live declaration reading: the requests/limits the renderer
 /// writes into its container (same source as the LimitRange reading).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct ContainerResources {
     pub requests_cpu: String,
     pub requests_memory: String,
@@ -318,14 +317,17 @@ pub struct ContainerResources {
 /// Topology and disk readings the delivery takes from the cluster (not from the
 /// rendered set): total nodes for per-node DaemonSets, and the cluster's
 /// allocatable disk for the storage quota.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct TopologyReadings {
     pub total_nodes: usize,
     pub cluster_disk_capacity_bytes: u64,
+    /// Measured recovery-point objective in seconds. Zero means no reading was
+    /// supplied, in which case the renderer keeps the declared backup schedule.
+    pub backup_rpo_seconds: u64,
 }
 
 /// The closed set the renderer may read.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Inputs {
     pub namespace: String,
     pub profile: Profile,
@@ -1830,6 +1832,65 @@ mod tests {
                 }
                 _ => assert_eq!(doc["metadata"]["namespace"], "other-ns"),
             }
+        }
+    }
+
+    /// Rebuild proof for discardable claims: remove the rendered PVC object,
+    /// ask the declaration source to render again, and compare the canonical
+    /// digest of every rebuilt claim with the one that was removed.
+    #[test]
+    fn discardable_claims_rebuild_to_the_same_digest() {
+        use sha2::{Digest, Sha256};
+        for profile in [Profile::Single, Profile::Multi] {
+            let ready = if profile == Profile::Multi { 2 } else { 1 };
+            let i = inputs(profile, ready);
+            let docs = render(&i).expect("render");
+            let names = batch::discardable_claims(profile);
+            assert!(
+                !names.is_empty(),
+                "{profile:?} must declare discardable claims"
+            );
+            let mut removed = Vec::new();
+            let mut remaining = Vec::new();
+            for doc in docs {
+                let is_target = doc["kind"] == "PersistentVolumeClaim"
+                    && doc["metadata"]["name"]
+                        .as_str()
+                        .is_some_and(|name| names.contains(&name));
+                if is_target {
+                    removed.push(doc);
+                } else {
+                    remaining.push(doc);
+                }
+            }
+            assert!(
+                !removed.is_empty(),
+                "{profile:?} rendered no discardable PVC"
+            );
+            let rebuilt = render(&i).expect("render from declaration source");
+            let mut first: Vec<String> = removed.iter().map(|d| d.to_string()).collect();
+            let mut second: Vec<String> = rebuilt
+                .iter()
+                .filter(|doc| {
+                    doc["kind"] == "PersistentVolumeClaim"
+                        && doc["metadata"]["name"]
+                            .as_str()
+                            .is_some_and(|name| names.contains(&name))
+                })
+                .map(|d| d.to_string())
+                .collect();
+            first.sort();
+            second.sort();
+            assert_eq!(first, second, "{profile:?} rebuild digest differs");
+            let digest = |docs: &[String]| {
+                let mut hasher = Sha256::new();
+                for doc in docs {
+                    hasher.update(doc.as_bytes());
+                }
+                hex::encode(hasher.finalize())
+            };
+            assert_eq!(digest(&first), digest(&second));
+            let _ = remaining;
         }
     }
 

@@ -33,6 +33,12 @@ pub struct GatewaySandboxBackend {
 
 impl GatewaySandboxBackend {
     pub fn new(http: Arc<dyn HttpClient>, base: impl Into<String>, token: Option<String>) -> Self {
+        let token = token.or_else(|| {
+            std::env::var(crate::eval_platform::PLATFORM_TOKEN_ENV)
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        });
         Self {
             http,
             base: base.into().trim_end_matches('/').to_string(),
@@ -183,6 +189,60 @@ mod tests {
         assert_eq!(sent["case_id"], "case-7");
         assert_eq!(sent["entrypoint"], "./run.sh");
         assert_eq!(sent["timeout_secs"], 900);
+    }
+
+    #[tokio::test]
+    async fn missing_explicit_token_falls_back_to_the_platform_token_env() {
+        std::env::set_var(crate::eval_platform::PLATFORM_TOKEN_ENV, "platform-secret");
+        let http = Arc::new(Scripted {
+            status: 200,
+            body: serde_json::json!({
+                "stdout": "ok", "stderr": "", "exit_code": 0, "duration_ms": 1
+            })
+            .to_string(),
+            ..Scripted::default()
+        });
+        let backend = GatewaySandboxBackend::new(http.clone(), "http://gw", None);
+        let out = backend
+            .execute(&request(SandboxPayload::Command {
+                command: "./run.sh".into(),
+            }))
+            .await;
+        let explicit_http = Arc::new(Scripted {
+            status: 200,
+            body: serde_json::json!({
+                "stdout": "ok", "stderr": "", "exit_code": 0, "duration_ms": 1
+            })
+            .to_string(),
+            ..Scripted::default()
+        });
+        let explicit = GatewaySandboxBackend::new(
+            explicit_http.clone(),
+            "http://gw",
+            Some("explicit-token".into()),
+        );
+        let explicit_out = explicit
+            .execute(&request(SandboxPayload::Command {
+                command: "./run.sh".into(),
+            }))
+            .await;
+        std::env::remove_var(crate::eval_platform::PLATFORM_TOKEN_ENV);
+        out.expect("a 200 answers with the run");
+        explicit_out.expect("explicit token also answers");
+        let seen = http.seen.lock().expect("seen").clone();
+        assert_eq!(
+            seen[0].headers.get("authorization").map(String::as_str),
+            Some("Bearer platform-secret")
+        );
+        let explicit_seen = explicit_http.seen.lock().expect("seen").clone();
+        assert_eq!(
+            explicit_seen[0]
+                .headers
+                .get("authorization")
+                .map(String::as_str),
+            Some("Bearer explicit-token"),
+            "an explicit token must win over the environment fallback"
+        );
     }
 
     /// 不是一条命令的载荷在这里是「这个端点不收」，而不是变成一个空结果。

@@ -304,6 +304,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::ObjectReplicatorRestore => {
             cogneva::object_replicator::restore_objects_from_env().await
         }
+        Command::GitMirrorUpload => {
+            cogneva::object_replicator::upload_git_mirror_bundle_from_env().await
+        }
         // 指标三张累加表的重建：它们是投影，真源是 Prometheus。样本日志不是来源——
         // 保留窗口会把旧样本清掉，实测 500 条累加里 469 条已经对不上日志。
         Command::RebuildMetricProjections => {

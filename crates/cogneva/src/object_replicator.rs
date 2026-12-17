@@ -1,11 +1,14 @@
 //! Incremental worker-site replica of the append-only object store.
 //!
-//! The SeaweedFS object store is single-copy on the server site. Instead of a
-//! second cross-site SeaweedFS cluster, this worker-site replicator walks the
+//! Decision: the autonomous system chooses this worker-side incremental
+//! replicator instead of a second cross-site SeaweedFS volume cluster. SeaweedFS
+//! stays the primary object store on the server site; this replicator walks the
 //! object keys in sorted order, keeps a persisted cursor at the last copied
 //! key, and downloads only keys that sort after it onto the worker's local
 //! disk. Old objects stay on the worker; no full baseline is re-fetched on
-//! every pass.
+//! every pass. The status file publishes the cursor, copied bytes, byte rate
+//! and replication lag for the A11/A33 readout, along with
+//! [`REPLICATION_MODE`] and [`REPLICATION_DECISION`].
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,6 +20,11 @@ use serde::{Deserialize, Serialize};
 pub const OBJECT_REPLICATOR_DIR_ENV: &str = "COGNEVA_OBJECT_REPLICATOR_DIR";
 /// Default destination when the environment does not override it.
 pub const OBJECT_REPLICATOR_DEFAULT_DIR: &str = "/worker-objects";
+/// The autonomous replication decision published in status and logs.
+pub const REPLICATION_MODE: &str = "worker-incremental";
+/// Short human-readable statement of the decision, kept beside the mode token.
+pub const REPLICATION_DECISION: &str =
+    "SeaweedFS stays the server-site primary object store; worker keeps an incremental local replica after the persisted object cursor (no second cross-site SeaweedFS cluster; old objects stay on the worker)";
 const CURSOR_FILE: &str = "cursor.json";
 const STATUS_FILE: &str = "status.json";
 
@@ -79,6 +87,9 @@ pub async fn replicate_objects(
     std::fs::create_dir_all(dir)?;
     let started = std::time::Instant::now();
     let mut cursor = load_cursor(dir)?;
+    let previous_updated_at = chrono::DateTime::parse_from_rfc3339(&cursor.updated_at)
+        .ok()
+        .map(|stamp| stamp.with_timezone(&chrono::Utc));
     let mut keys = backend.list(None).await?;
     keys.sort();
     let scanned_keys = keys.len() as u64;
@@ -121,6 +132,9 @@ pub async fn replicate_objects(
         copied_bytes,
         cursor: cursor.last_key.clone(),
     };
+    let now = chrono::Utc::now();
+    let replication_lag_seconds =
+        previous_updated_at.map(|previous| (now - previous).num_seconds().max(0));
     let elapsed = started.elapsed().as_secs_f64();
     let bytes_per_second = if elapsed > 0.0 {
         (report.copied_bytes as f64 / elapsed).round() as u64
@@ -128,8 +142,11 @@ pub async fn replicate_objects(
         0
     };
     let status = serde_json::json!({
-        "observed_at": chrono::Utc::now().to_rfc3339(),
-        "observed_at_unix": chrono::Utc::now().timestamp(),
+        "observed_at": now.to_rfc3339(),
+        "observed_at_unix": now.timestamp(),
+        "replication_mode": REPLICATION_MODE,
+        "replication_decision": REPLICATION_DECISION,
+        "replication_lag_seconds": replication_lag_seconds,
         "duration_ms": started.elapsed().as_millis() as u64,
         "copied_bytes_per_second": bytes_per_second,
         "scanned_keys": report.scanned_keys,
@@ -179,6 +196,41 @@ pub async fn restore_objects_to_backend(
         bytes += size;
     }
     Ok((uploaded, skipped, bytes))
+}
+
+/// Whether a mirror bundle is present on disk; an absent bundle is a skipped
+/// upload, not an error that breaks a git push.
+pub const GIT_MIRROR_BUNDLE_ENV: &str = "COGNEVA_GIT_MIRROR_BUNDLE";
+pub const GIT_MIRROR_OBJECT_PREFIX_ENV: &str = "COGNEVA_GIT_MIRROR_OBJECT_PREFIX";
+pub const GIT_MIRROR_OBJECT_PREFIX: &str = "git-mirror";
+
+/// Object-store key for the latest mirror bundle; an empty or slashed prefix
+/// normalizes to the declared `git-mirror` namespace.
+pub fn git_mirror_object_key(prefix: Option<&str>) -> String {
+    let prefix = prefix
+        .map(str::trim)
+        .map(|value| value.trim_matches('/'))
+        .filter(|value| !value.is_empty())
+        .unwrap_or(GIT_MIRROR_OBJECT_PREFIX);
+    format!("{prefix}/evolution.bundle")
+}
+
+/// Upload the post-receive mirror bundle to the configured object store.
+pub async fn upload_git_mirror_bundle_from_env() -> Result<(), Box<dyn std::error::Error>> {
+    let path = std::env::var(GIT_MIRROR_BUNDLE_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .ok_or("COGNEVA_GIT_MIRROR_BUNDLE is not set")?;
+    let prefix = std::env::var(GIT_MIRROR_OBJECT_PREFIX_ENV).ok();
+    let config = crate::config_loader::load();
+    let backend = crate::object_store::backend(&config)?;
+    backend.ensure_ready().await?;
+    let key = git_mirror_object_key(prefix.as_deref());
+    let (bytes, digest) =
+        crate::pg_wal_archive::upload_file_to_object(&backend, &key, Path::new(&path)).await?;
+    println!("git-mirror-upload: key={key} bytes={bytes} digest={digest}");
+    Ok(())
 }
 
 pub async fn restore_objects_from_env() -> Result<(), Box<dyn std::error::Error>> {
@@ -238,7 +290,8 @@ pub async fn replicate_objects_from_env() -> Result<(), Box<dyn std::error::Erro
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_else(|| serde_json::json!({}));
     println!(
-        "object-replicator: scanned={} copied={} bytes={} bytes_per_second={} cursor={}",
+        "object-replicator: mode={} scanned={} copied={} bytes={} bytes_per_second={} cursor={}",
+        REPLICATION_MODE,
         report.scanned_keys,
         report.copied_objects,
         report.copied_bytes,
@@ -348,10 +401,28 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(dir.path().join("status.json")).unwrap())
                 .unwrap();
         assert_eq!(status["cursor"], "raw/b");
+        assert_eq!(REPLICATION_MODE, "worker-incremental");
+        assert!(!REPLICATION_DECISION.is_empty());
+        assert_eq!(status["replication_mode"], REPLICATION_MODE);
+        assert_eq!(status["replication_decision"], REPLICATION_DECISION);
+        assert!(REPLICATION_DECISION.contains("SeaweedFS"));
+        assert!(REPLICATION_DECISION.contains("worker"));
+        assert!(status["scanned_keys"].is_u64());
+        assert_eq!(status["scanned_keys"], 4);
+        assert!(status["copied_objects"].is_u64());
+        assert_eq!(status["copied_bytes"], 6);
         assert_eq!(status["total_copied_objects"], 2);
         assert_eq!(status["total_copied_bytes"], 6);
+        assert!(status["total_copied_objects"].is_u64());
+        assert!(status["total_copied_bytes"].is_u64());
         assert!(status["copied_bytes_per_second"].is_u64());
+        assert!(status["duration_ms"].is_u64());
+        assert!(status["observed_at"].is_string());
         assert!(status["observed_at_unix"].is_i64());
+        assert!(
+            status["replication_lag_seconds"].is_null(),
+            "first pass has no previous success to measure lag from"
+        );
         assert!(!dir.path().join("objects/backup-packages").exists());
         assert!(!dir.path().join("objects/pg-wal").exists());
 
@@ -368,9 +439,34 @@ mod tests {
             std::fs::read(dir.path().join("objects/raw/c")).unwrap(),
             b"three"
         );
+        let status: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("status.json")).unwrap())
+                .unwrap();
+        assert!(
+            status["replication_lag_seconds"]
+                .as_i64()
+                .is_some_and(|seconds| seconds >= 0),
+            "a later pass publishes the non-negative lag since the previous successful pass"
+        );
+        assert_eq!(status["copied_objects"], 1);
+        assert_eq!(status["copied_bytes"], 5);
+        assert_eq!(status["cursor"], "raw/c");
         let cursor = load_cursor(dir.path()).unwrap();
         assert_eq!(cursor.copied_objects, 3);
         assert_eq!(cursor.copied_bytes, 11);
+    }
+
+    #[test]
+    fn git_mirror_object_keys_normalize_the_prefix() {
+        assert_eq!(git_mirror_object_key(None), "git-mirror/evolution.bundle");
+        assert_eq!(
+            git_mirror_object_key(Some(" /ops/mirrors/ ")),
+            "ops/mirrors/evolution.bundle"
+        );
+        assert_eq!(
+            git_mirror_object_key(Some("///")),
+            "git-mirror/evolution.bundle"
+        );
     }
 
     #[tokio::test]

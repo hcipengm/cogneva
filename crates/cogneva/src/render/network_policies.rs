@@ -62,6 +62,10 @@ pub(crate) const WEB_FETCH_PORT: u16 = 11235;
 // cap: fixed — Prometheus HTTP port in the monitoring namespace.
 // keep: 删掉后 infra_watch 的 PromQL 查询超时；由「Prometheus HTTP 端口」兜住
 const PROMETHEUS_PORT: u16 = 9090;
+// cap: fixed — node-exporter hostNetwork metrics port read by the capacity loop
+// for ephemeral-storage and network-counter readings.
+// keep: 删掉后容量向量的节点文件系统与网络计数在进化进程里量不到；由「node-exporter 端口」兜住
+const NODE_EXPORTER_PORT: u16 = 9100;
 // cap: fixed — Loki push port the in-process log shipper delivers to.
 // keep: 删掉后日志推送被静默丢弃；由「Loki push 端口」兜住
 pub(crate) const LOKI_PUSH_PORT: u16 = 3100;
@@ -222,7 +226,7 @@ fn evolution_deny_egress(namespace: &str, profile: Profile) -> Value {
     }));
     egress.push(json!({
         "to": [namespace_selector(MONITORING)],
-        "ports": [tcp(PROMETHEUS_PORT), tcp(LOKI_PUSH_PORT)],
+        "ports": [tcp(PROMETHEUS_PORT), tcp(LOKI_PUSH_PORT), tcp(NODE_EXPORTER_PORT)],
     }));
     egress.push(apiserver_rule());
     egress.push(dns_rule());
@@ -416,6 +420,34 @@ mod tests {
                 let p = find(&docs, name);
                 assert_eq!(p["metadata"]["namespace"], "delivery-ns");
             }
+        }
+    }
+
+    #[test]
+    fn the_evolution_egress_reaches_node_exporter_metrics() {
+        assert_eq!(NODE_EXPORTER_PORT, 9100);
+        for profile in [Profile::Single, Profile::Multi, Profile::Standard] {
+            let docs = render(&inputs(profile));
+            assert_eq!(docs.len(), 7);
+            let egress = find(&docs, "cogneva-evolution-deny-egress")["spec"]["egress"]
+                .as_array()
+                .unwrap();
+            let reaches_exporter = egress.iter().any(|rule| {
+                let to_monitoring = rule["to"].as_array().is_some_and(|to| {
+                    to.iter().any(|t| {
+                        t["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"]
+                            == "monitoring"
+                    })
+                });
+                let has_port = rule["ports"]
+                    .as_array()
+                    .is_some_and(|ports| ports.iter().any(|port| port["port"] == 9100));
+                to_monitoring && has_port
+            });
+            assert!(
+                reaches_exporter,
+                "{profile:?}: capacity vector in evolution needs node-exporter :9100 for storage and network readings"
+            );
         }
     }
 
