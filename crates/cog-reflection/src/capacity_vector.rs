@@ -1859,7 +1859,13 @@ pub fn pending_reasons(pods: &Value) -> BTreeMap<String, u64> {
                     .iter()
                     .find(|c| c.get("type").and_then(Value::as_str) == Some("PodScheduled"))
             })
-            .and_then(|condition| condition.get("reason").and_then(Value::as_str))
+            .and_then(|condition| {
+                condition
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|reason| !reason.is_empty())
+            })
             .unwrap_or("Unknown");
         *out.entry(reason.to_string()).or_insert(0) += 1;
     }
@@ -2412,14 +2418,18 @@ mod tests {
             }},
             {"metadata": {"name": "c"}, "spec": {"nodeName": "node-a"}, "status": {"phase": "Pending"}},
             {"metadata": {"name": "d"}, "spec": {"nodeName": "node-a"}, "status": {"phase": "Running"}},
-            {"metadata": {"name": "e"}, "spec": {}, "status": {"phase": "Pending"}}
+            {"metadata": {"name": "e"}, "spec": {}, "status": {"phase": "Pending"}},
+            {"metadata": {"name": "f"}, "spec": {}, "status": {
+                "phase": "Pending",
+                "conditions": [{"type": "PodScheduled", "status": "False", "reason": "  "}]
+            }}
         ]});
         let pending = pending_reasons(&pods);
         assert_eq!(pending.get("Unschedulable"), Some(&2));
         assert_eq!(
             pending.get("Unknown"),
-            Some(&1),
-            "没有 PodScheduled 条件的未调度 Pod 记 Unknown，不并进别的原因"
+            Some(&2),
+            "没有 PodScheduled 条件或理由为空白的未调度 Pod 记 Unknown，不并进别的原因"
         );
         assert_eq!(pending.len(), 2, "已调度或已运行的 Pod 不进这一读");
     }
