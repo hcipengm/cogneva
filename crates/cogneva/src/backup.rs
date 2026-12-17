@@ -2788,18 +2788,25 @@ fn publish_package(dir: &Path, package: &Path) -> Result<PathBuf, Box<dyn std::e
         .ok_or("发布：包没有文件名，不知道该复制成什么")?;
     let target = dir.join(name);
     let size = package.metadata()?.len();
-    // 同一份包被要了两次是同一份文件，不是两份。
+    // 同一份包被要了两次是同一份文件，不是两份；长度相同还不够，内容也要是同一份。
     if target.exists() {
-        if target.metadata()?.len() == size {
+        if target.metadata()?.len() == size && package_digest(&target)? == package_digest(package)?
+        {
             return Ok(target);
         }
         std::fs::remove_file(&target)?;
     }
     let partial = dir.join(format!(".{}.partial", name.to_string_lossy()));
     cog_core::ignore_lost!(std::fs::remove_file(&partial));
-    std::fs::copy(package, &partial)?;
-    restrict_to_owner(&partial, SECRET_FILE_MODE)?;
-    std::fs::rename(&partial, &target)?;
+    let copied = (|| -> std::io::Result<()> {
+        std::fs::copy(package, &partial)?;
+        restrict_to_owner(&partial, SECRET_FILE_MODE)?;
+        std::fs::rename(&partial, &target)
+    })();
+    if let Err(error) = copied {
+        cog_core::ignore_lost!(std::fs::remove_file(&partial));
+        return Err(error.into());
+    }
     tracing::info!(
         package = %target.display(),
         bytes = size,
