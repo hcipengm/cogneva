@@ -32,13 +32,20 @@ const ENV_IMAGE_MIRROR: &str = "COGNEVA_EVAL_IMAGE_MIRROR";
 
 /// Image reference for one SWE-bench Pro instance, honoring the configured
 /// registry mirror.
+fn swe_pro_image_ref(host: &str, instance_id: &str) -> String {
+    format!(
+        "{}/{IMAGE_REPO}:{instance_id}",
+        host.trim().trim_end_matches('/')
+    )
+}
+
 pub(crate) fn swe_pro_image_for(instance_id: &str) -> String {
     let mirror = std::env::var(ENV_IMAGE_MIRROR)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
     let host = mirror.as_deref().unwrap_or(IMAGE_HOST);
-    format!("{host}/{IMAGE_REPO}:{instance_id}")
+    swe_pro_image_ref(host, instance_id)
 }
 
 /// SWE-bench Pro tools bound to whichever platform CaseEnv (Job pod or cage)
@@ -897,6 +904,14 @@ mod tests {
                 .get("nodeSelector")
                 .is_none(),
             "a blank site is not a placement constraint"
+        );
+    }
+
+    #[test]
+    fn image_reference_strips_mirror_trailing_slash() {
+        assert_eq!(
+            swe_pro_image_ref("mirror.example/", "repo__1"),
+            "mirror.example/scaleapi/swe-bench_pro-v2:repo__1"
         );
     }
 
