@@ -119,6 +119,12 @@ impl PolicyStore {
                 }
             })
             .collect();
+        let safe = match safe.as_str() {
+            "" => "_empty_".to_string(),
+            "." => "_dot_".to_string(),
+            ".." => "_dotdot_".to_string(),
+            _ => safe,
+        };
         self.dir.join(safe)
     }
 
@@ -706,6 +712,9 @@ mod tests {
             store.policy_dir("../../etc/passwd"),
             Path::new("/tmp/x/.._.._etc_passwd")
         );
+        assert_eq!(store.policy_dir("."), Path::new("/tmp/x/_dot_"));
+        assert_eq!(store.policy_dir(".."), Path::new("/tmp/x/_dotdot_"));
+        assert_eq!(store.policy_dir(""), Path::new("/tmp/x/_empty_"));
     }
 
     #[tokio::test]
