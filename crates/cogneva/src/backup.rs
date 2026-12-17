@@ -5211,11 +5211,12 @@ fn merge_bundle_ref(
 /// - **镜像引用不同只记不拦**：同一个 rev 可以有多个构建产物，把它当身份会拦住
 ///   合法恢复。它是排障时的对照，不是判据。
 fn check_provenance(manifest: &BackupManifest) -> Result<(), Box<dyn std::error::Error>> {
+    let acceptance = RevAcceptance::from_env()?;
     check_provenance_against(
         manifest,
         crate::build_info::GIT_REVISION,
         current_schema_version(),
-        &RevAcceptance::from_env(),
+        &acceptance,
     )
 }
 
@@ -5234,9 +5235,9 @@ struct RevAcceptance {
 }
 
 impl RevAcceptance {
-    fn from_env() -> Self {
-        Self {
-            explicit: std::env::var("COGNEVA_RESTORE_ACCEPT_REV_MISMATCH").as_deref() == Ok("1"),
+    fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
+        Ok(Self {
+            explicit: env_bool("COGNEVA_RESTORE_ACCEPT_REV_MISMATCH", false)?,
             ancestry_package: std::env::var("COGNEVA_RESTORE_ANCESTRY_PACKAGE_REV")
                 .ok()
                 .map(|value| value.trim().to_string())
@@ -5245,7 +5246,7 @@ impl RevAcceptance {
                 .ok()
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
-        }
+        })
     }
 
     /// 证明只对「它当时量的那两个 rev」有效：包 rev 必须正是 manifest 里那个，
