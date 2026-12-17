@@ -100,6 +100,16 @@ env PATH="${bin}:${PATH}" STATE_FILE="${tmp}/state" \
 grep -q 'unchanged' "${tmp}/out2" || fail "a second run did not report the routes as unchanged"
 echo "OK: a second run is a no-op"
 
+# Device and next-hop tokens must match as whole fields: eth0.10 is not eth0,
+# and 192.0.2.200 is not 192.0.2.20.
+printf '10.42.2.0/24 via 192.0.2.200 dev eth0.10\n10.42.3.0/24 via 198.51.100.3 dev tun0 onlink\n' > "${tmp}/routes"
+: > "${tmp}/calls"
+env PATH="${bin}:${PATH}" STATE_FILE="${tmp}/state" \
+    bash "${script}" > "${tmp}/out2b"
+grep -q 'route replace 10.42.2.0/24 via 192.0.2.20 dev eth0' "${tmp}/calls" \
+    || fail "a prefix-matching route was treated as the wanted route"
+echo "OK: route matching compares whole tokens"
+
 # A far peer's next hop is its InternalIP, not the tunnel device. Changing that
 # address must replace the route, because the recursive next hop moved.
 cat > "${tmp}/nodes" <<'OUT'

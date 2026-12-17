@@ -162,17 +162,18 @@ route_matches() { # <cidr> <kind> <via> <dev>
     local cidr="$1" kind="$2" via="$3" dev="$4" current
     current="$("${IP[@]}" route show "$cidr" 2>/dev/null || true)"
     [ -n "$current" ] || return 1
-    grep -Fq "dev $dev" <<< "$current" || return 1
+    current=" $current "
+    grep -Fq " dev $dev " <<< "$current" || return 1
     case "$kind" in
         via|via-onlink)
-            grep -Fq "via $via" <<< "$current" || return 1
+            grep -Fq " via $via " <<< "$current" || return 1
             ;;
         *)
             grep -Fq " via " <<< "$current" && return 1
             ;;
     esac
     if [ "$kind" = "via-onlink" ]; then
-        grep -Fq " onlink" <<< "$current" || return 1
+        grep -Fq " onlink " <<< "$current" || return 1
     fi
     return 0
 }
