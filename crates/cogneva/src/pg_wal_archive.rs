@@ -308,9 +308,7 @@ pub async fn upload_file_to_object(
     Ok((bytes, digest))
 }
 
-/// Download one object to `dest`, streaming when the backend can presign an
-/// HTTP URL and falling back to the whole-object read otherwise.
-pub(crate) async fn download_object_to_file(
+async fn download_object_to_file_inner(
     backend: &Arc<dyn ObjectBackend>,
     key: &str,
     dest: &std::path::Path,
@@ -349,6 +347,41 @@ pub(crate) async fn download_object_to_file(
         .ok_or_else(|| format!("{key} listed in the object store but read back empty"))?;
     std::fs::write(dest, &data)?;
     Ok((data.len() as u64, sha256_hex(&data)))
+}
+
+/// Download one object to `dest`, streaming when the backend can presign an
+/// HTTP URL and falling back to the whole-object read otherwise.
+///
+/// The bytes are written to a sibling temporary file and renamed into place
+/// only after the whole transfer succeeds, so a failed transfer never leaves
+/// a truncated object at `dest`.
+pub(crate) async fn download_object_to_file(
+    backend: &Arc<dyn ObjectBackend>,
+    key: &str,
+    dest: &std::path::Path,
+) -> Result<(u64, String), Box<dyn std::error::Error>> {
+    let temp_name = format!(
+        ".{}.{}.download",
+        dest.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("object"),
+        uuid::Uuid::new_v4()
+    );
+    let temp = dest.with_file_name(temp_name);
+    let result = download_object_to_file_inner(backend, key, &temp).await;
+    match result {
+        Ok(value) => match std::fs::rename(&temp, dest) {
+            Ok(()) => Ok(value),
+            Err(error) => {
+                cog_core::ignore_lost!(std::fs::remove_file(&temp));
+                Err(error.into())
+            }
+        },
+        Err(error) => {
+            cog_core::ignore_lost!(std::fs::remove_file(&temp));
+            Err(error)
+        }
+    }
 }
 
 /// Pull the latest physical basebackup named by `latest.json` into `dest_dir`,
