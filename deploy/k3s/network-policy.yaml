@@ -484,11 +484,12 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/component: evolution
-        # 评测台的 Pod 由宿主上的评测臂拉起（`cogneva eval-table`），不归 chart 管，
-        # 所以按它自己声明的标签选：那个标签是它与评测臂之间的约定，两处同名。
+        # 平台 eval Job 的 Pod 由网关在运行时创建，不在本清单里；按它 Pod 模板
+        # 稳定带的 name/component 标签选，与宿主旧评测臂的标签解耦。
         - podSelector:
             matchLabels:
-              app: eval-table
+              app.kubernetes.io/name: cogneva-eval-case
+              app.kubernetes.io/component: eval-case
       ports:
         - protocol: TCP
           port: 11235

@@ -200,7 +200,7 @@ pub fn untrusted_job(
             "ttlSecondsAfterFinished": JOB_TTL_SECONDS,
             "template": {
                 "metadata": {
-                    "labels": eval_case_labels(),
+                    "labels": eval_case_pod_labels(),
                 },
                 "spec": {
                     "serviceAccountName": spec.service_account,
@@ -241,18 +241,30 @@ pub fn untrusted_job(
 }
 
 /// Label key used by the platform Job selector for eval cases.
-/// Label key used by the platform Job selector for eval cases.
 pub const APP_LABEL: &str = "app";
-fn eval_case_labels() -> serde_json::Value {
+/// Pod identity of a platform eval Job. Kept apart from the Job-level
+/// `app=eval-table` selector so NetworkPolicy peers select the workload by its
+/// stable name/component labels rather than the retired host arm's label.
+pub const EVAL_CASE_WORKLOAD_NAME: &str = "cogneva-eval-case";
+/// Component label value for a platform eval Job pod.
+pub const EVAL_CASE_COMPONENT: &str = "eval-case";
+fn eval_case_pod_labels() -> serde_json::Value {
     let mut labels = serde_json::Map::new();
     labels.insert(
         crate::topology::LABEL_NAME.to_string(),
-        "cogneva-eval-case".into(),
+        EVAL_CASE_WORKLOAD_NAME.into(),
     );
     labels.insert(
         crate::topology::LABEL_COMPONENT.to_string(),
-        "eval-case".into(),
+        EVAL_CASE_COMPONENT.into(),
     );
+    serde_json::Value::Object(labels)
+}
+fn eval_case_labels() -> serde_json::Value {
+    let mut labels = match eval_case_pod_labels() {
+        serde_json::Value::Object(map) => map,
+        _ => unreachable!(),
+    };
     // The platform Job selector used by the cluster NetworkPolicy and the
     // A27 acceptance reading; it is not the host eval arm's label owner.
     labels.insert(APP_LABEL.to_string(), "eval-table".into());

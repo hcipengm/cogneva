@@ -268,13 +268,37 @@ fn with_images(mut doc: Value, image: &str) -> Value {
 /// this module owns the hook Job that runs it.
 pub fn db_role_bootstrap_job(inputs: &Inputs) -> Value {
     let ns = inputs.namespace.as_str();
+    // The plain single-profile Postgres bootstraps a superuser named after the
+    // image's POSTGRES_USER (cog_user, password pg-password). The Patroni pair
+    // never creates that role: its bootstrap identity is the `postgres`
+    // superuser with the password from patroni-credentials. A fresh multi-site
+    // restore has neither the cogneva database nor the restricted roles until
+    // this Job runs, so it carries its own name and credential reference.
+    let (job_name, component, pg_user, pg_password) = if inputs.profile == Profile::Multi {
+        (
+            "cogneva-patroni-role-bootstrap",
+            "database-bootstrap-patroni",
+            "postgres",
+            json!({"name": "PGPASSWORD", "valueFrom": {"secretKeyRef": {
+                "name": "patroni-credentials",
+                "key": "superuser-password",
+            }}}),
+        )
+    } else {
+        (
+            DB_ROLE_BOOTSTRAP_CONFIGMAP,
+            "database-bootstrap",
+            "cog_user",
+            secret_env("PGPASSWORD", "pg-password", false),
+        )
+    };
     json!({
         "apiVersion": "batch/v1",
         "kind": "Job",
         "metadata": {
-            "name": DB_ROLE_BOOTSTRAP_CONFIGMAP,
+            "name": job_name,
             "namespace": ns,
-            "labels": labels("database-bootstrap", true),
+            "labels": labels(component, true),
             "annotations": {
                 "helm.sh/hook": "post-install,pre-upgrade",
                 "helm.sh/hook-weight": BOOTSTRAP_HOOK_WEIGHT,
@@ -284,7 +308,7 @@ pub fn db_role_bootstrap_job(inputs: &Inputs) -> Value {
         "spec": {
             "template": {
                 "metadata": {
-                    "labels": labels_named(DB_ROLE_BOOTSTRAP_CONFIGMAP, "database-bootstrap")
+                    "labels": labels_named(job_name, component)
                 },
                 "spec": {
                     "restartPolicy": "OnFailure",
@@ -299,8 +323,8 @@ pub fn db_role_bootstrap_job(inputs: &Inputs) -> Value {
                             value_env("PGHOST", &format!("postgres.{ns}.{CLUSTER_DOMAIN}")),
                             value_env("PGPORT", &POSTGRES_PORT.to_string()),
                             value_env("PGDATABASE", "cogneva"),
-                            value_env("PGUSER", "cog_user"),
-                            secret_env("PGPASSWORD", "pg-password", false),
+                            value_env("PGUSER", pg_user),
+                            pg_password,
                             secret_env("APP_PASSWORD", "app-password", false),
                             secret_env("BACKUP_PASSWORD", "backup-password", false),
                             secret_env("TEST_PASSWORD", "test-password", false),
@@ -348,6 +372,10 @@ fn coverage_hash(profile: Profile) -> String {
     if profile == Profile::Multi {
         entries.push((EVOLUTION_V2_SANDBOX_CLAIM, "discardable"));
         entries.push(("app-git-remote-new", "discardable"));
+        // Multi-site reads SeaweedFS through its S3 service instead of mounting
+        // the node-local claim in the backup pod; the service-level export is
+        // the carried form, so name that verdict rather than a mount.
+        entries.push(("seaweedfs-pvc", "serviceExport"));
     }
     entries.sort_by_key(|(name, _)| *name);
     let text = entries
@@ -412,7 +440,16 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         secret_env("S3_ACCESS_KEY", "s3-access-key", false),
         secret_env("S3_SECRET_KEY", "s3-secret-key", false),
     ]);
-    let backup_mounts = json!([
+    let mut backup_env = backup_env;
+    if inputs.profile == Profile::Multi {
+        let env = backup_env.as_array_mut().unwrap();
+        env.retain(|e| e["name"] != cog_core::env::BACKUP_SEAWEEDFS_DIR);
+        env.push(value_env(
+            crate::backup::BACKUP_SEAWEEDFS_OBJECT_STORE_ENV,
+            "1",
+        ));
+    }
+    let mut backup_mounts = json!([
         {"name": "data", "mountPath": DATA_DIR, "readOnly": true},
         {"name": "evolution-data", "mountPath": evolution_data_dir, "readOnly": true},
         {"name": "git-remote", "mountPath": "/git-remote", "readOnly": true},
@@ -424,7 +461,13 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         {"name": "secrets", "mountPath": "/secrets", "readOnly": true},
         {"name": "progress", "mountPath": PROGRESS_DIR},
     ]);
-    let backup_volumes = json!([
+    if inputs.profile == Profile::Multi {
+        backup_mounts
+            .as_array_mut()
+            .unwrap()
+            .retain(|m| m["name"] != "seaweedfs");
+    }
+    let mut backup_volumes = json!([
         {"name": "progress", "emptyDir": {}},
         {"name": "data", "persistentVolumeClaim": {"claimName": data_claim}},
         {"name": "evolution-data", "persistentVolumeClaim": {"claimName": evolution_data_claim}},
@@ -453,6 +496,15 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
             ],
         }},
     ]);
+    if inputs.profile == Profile::Multi {
+        let volumes = backup_volumes.as_array_mut().unwrap();
+        for volume in volumes.iter_mut() {
+            if volume["name"] == "backup" {
+                *volume = json!({"name": "backup", "emptyDir": {}});
+            }
+        }
+        volumes.retain(|v| v["name"] != "seaweedfs");
+    }
     let doc = json!({
         "apiVersion": "batch/v1",
         "kind": "CronJob",
@@ -511,9 +563,78 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
     with_images(doc, &inputs.image)
 }
 
-fn backup_drill_job(inputs: &Inputs) -> Value {
+fn backup_drill_job(inputs: &Inputs, config_checksum: &str) -> Value {
     let ns = inputs.namespace.as_str();
     let host = |service: &str| format!("{service}.{ns}.{CLUSTER_DOMAIN}");
+    let multi = inputs.profile == Profile::Multi;
+    let mut env = json!([
+        value_env("TZ", CLUSTER_TIMEZONE),
+        value_env(cog_core::env::LOKI_ENABLED_ENV, "true"),
+        value_env(
+            cog_core::env::LOKI_ENDPOINT_ENV,
+            &format!("http://loki.monitoring.{CLUSTER_DOMAIN}:{LOKI_PUSH_PORT}")
+        ),
+        value_env(PROGRESS_FILE_ENV, PROGRESS_FILE),
+        secret_env("BACKUP_PASSWORD", "backup-password", false),
+        secret_env(crate::backup_crypto::KEY_ENV, "backup-package-key", false),
+        value_env(
+            DATABASE_URL,
+            &format!(
+                "postgres://cog_backup:$(BACKUP_PASSWORD)@{}:{}/cogneva",
+                host("postgres"),
+                POSTGRES_PORT
+            )
+        ),
+        value_env(cog_core::env::BACKUP_OFFSITE_DIR, "/offsite"),
+        value_env(cog_core::env::BACKUP_OFFSITE_STATE_DIR, "/offsite-state"),
+        secret_env("S3_ACCESS_KEY", "s3-access-key", false),
+        secret_env("S3_SECRET_KEY", "s3-secret-key", false),
+    ]);
+    if multi {
+        env.as_array_mut().unwrap().extend([
+            value_env(cog_core::paths::CONFIG_PATH_ENV, &super::config_file_path()),
+            value_env(
+                crate::pg_wal_archive::BACKUP_OBJECT_PREFIX_ENV,
+                crate::pg_wal_archive::BACKUP_OBJECT_PREFIX,
+            ),
+            value_env(crate::backup::BACKUP_DRILL_FETCH_OBJECT_ENV, "1"),
+        ]);
+    }
+    let mut volumes = json!([
+        {"name": "progress", "emptyDir": {}},
+        {"name": "backup", "persistentVolumeClaim": {"claimName": BACKUP_CLAIM}},
+        {"name": "offsite", "hostPath": {"path": OFFSITE_DIR, "type": "DirectoryOrCreate"}},
+        {"name": "offsite-state", "hostPath": {"path": OFFSITE_STATE_DIR, "type": "DirectoryOrCreate"}},
+    ]);
+    let mut mounts = json!([
+        {"name": "backup", "mountPath": "/backups", "readOnly": true},
+        {"name": "offsite", "mountPath": "/offsite", "readOnly": true},
+        {"name": "offsite-state", "mountPath": "/offsite-state", "readOnly": true},
+        {"name": "progress", "mountPath": PROGRESS_DIR},
+    ]);
+    if multi {
+        let volume_list = volumes.as_array_mut().unwrap();
+        for volume in volume_list.iter_mut() {
+            if volume["name"] == "backup" {
+                *volume = json!({"name": "backup", "emptyDir": {}});
+            }
+        }
+        volume_list.push(json!({
+            "name": cog_core::topology::ENV_CONFIGMAP,
+            "configMap": {"name": cog_core::topology::CONFIG_CONFIGMAP},
+        }));
+        let mount_list = mounts.as_array_mut().unwrap();
+        for mount in mount_list.iter_mut() {
+            if mount["name"] == "backup" {
+                mount["readOnly"] = json!(false);
+            }
+        }
+        mount_list.push(json!({
+            "name": cog_core::topology::ENV_CONFIGMAP,
+            "mountPath": cog_core::paths::CONFIG_DIR,
+            "readOnly": true,
+        }));
+    }
     let doc = json!({
         "apiVersion": "batch/v1",
         "kind": "CronJob",
@@ -549,36 +670,27 @@ fn backup_drill_job(inputs: &Inputs) -> Value {
                                 "imagePullPolicy": "Always",
                                 "args": ["backup-drill", "--also-unproven"],
                                 "livenessProbe": progress_probe(),
-                                "env": [
-                                    value_env("TZ", CLUSTER_TIMEZONE),
-                                    value_env(cog_core::env::LOKI_ENABLED_ENV, "true"),
-                                    value_env(cog_core::env::LOKI_ENDPOINT_ENV, &format!("http://loki.monitoring.{CLUSTER_DOMAIN}:{LOKI_PUSH_PORT}")),
-                                    value_env(PROGRESS_FILE_ENV, PROGRESS_FILE),
-                                    secret_env("BACKUP_PASSWORD", "backup-password", false),
-                                    secret_env(crate::backup_crypto::KEY_ENV, "backup-package-key", false),
-                                    value_env(DATABASE_URL, &format!("postgres://cog_backup:$(BACKUP_PASSWORD)@{}:{}/cogneva", host("postgres"), POSTGRES_PORT)),
-                                    value_env(cog_core::env::BACKUP_OFFSITE_DIR, "/offsite"),
-                                    value_env(cog_core::env::BACKUP_OFFSITE_STATE_DIR, "/offsite-state"),
-                                ],
-                                "volumeMounts": [
-                                    {"name": "backup", "mountPath": "/backups", "readOnly": true},
-                                    {"name": "offsite", "mountPath": "/offsite", "readOnly": true},
-                                    {"name": "offsite-state", "mountPath": "/offsite-state", "readOnly": true},
-                                    {"name": "progress", "mountPath": PROGRESS_DIR},
-                                ],
+                                "env": env,
+                                "volumeMounts": mounts,
                             }],
-                            "volumes": [
-                                {"name": "progress", "emptyDir": {}},
-                                {"name": "backup", "persistentVolumeClaim": {"claimName": BACKUP_CLAIM}},
-                                {"name": "offsite", "hostPath": {"path": OFFSITE_DIR, "type": "DirectoryOrCreate"}},
-                                {"name": "offsite-state", "hostPath": {"path": OFFSITE_STATE_DIR, "type": "DirectoryOrCreate"}},
-                            ],
+                            "volumes": volumes,
                         }
                     }
                 }
             }
         }
     });
+    let mut doc = doc;
+    if multi {
+        doc["spec"]["jobTemplate"]["spec"]["template"]["spec"]["affinity"] = json!({
+            "podAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [{
+                "labelSelector": {"matchLabels": labels_named(EVOLUTION, "evolution")},
+                "topologyKey": "kubernetes.io/hostname",
+            }]},
+        });
+        doc["spec"]["jobTemplate"]["spec"]["template"]["metadata"]["annotations"] =
+            json!({"checksum/config": config_checksum});
+    }
     with_images(doc, &inputs.image)
 }
 
@@ -694,9 +806,8 @@ fn backup_worker_copy_job(inputs: &Inputs, config_checksum: &str) -> Value {
                                 ],
                             }],
                             "volumes": [
-                                {"name": "worker-offsite", "hostPath": {
-                                    "path": "/var/lib/cogneva-worker-offsite",
-                                    "type": "DirectoryOrCreate",
+                                {"name": "worker-offsite", "persistentVolumeClaim": {
+                                    "claimName": BACKUP_CLAIM,
                                 }},
                                 {"name": cog_core::topology::ENV_CONFIGMAP, "configMap": {"name": cog_core::topology::CONFIG_CONFIGMAP}},
                             ],
@@ -793,16 +904,14 @@ fn object_replicator_job(inputs: &Inputs, config_checksum: &str) -> Value {
 pub fn render(inputs: &Inputs) -> Result<Vec<Value>, super::RenderError> {
     let mut out = Vec::new();
     let config_checksum = super::configmaps::config_checksum(inputs)?;
-    if inputs.profile != Profile::Multi {
-        out.push(db_role_bootstrap_job(inputs));
-    }
+    out.push(db_role_bootstrap_job(inputs));
     out.push(backup_job(inputs, &config_checksum));
     if inputs.profile == Profile::Multi {
         out.push(pg_basebackup_job(inputs, &config_checksum));
         out.push(backup_worker_copy_job(inputs, &config_checksum));
         out.push(object_replicator_job(inputs, &config_checksum));
     }
-    out.push(backup_drill_job(inputs));
+    out.push(backup_drill_job(inputs, &config_checksum));
     out.push(buildah_daemonset(inputs));
     Ok(out)
 }
@@ -820,17 +929,30 @@ mod tests {
     }
 
     #[test]
-    fn the_bootstrap_job_exists_exactly_where_the_plain_postgres_backend_is() {
+    fn the_bootstrap_job_exists_in_every_profile_with_that_profiles_superuser() {
         let single = render(&inputs(Profile::Single)).unwrap();
         let standard = render(&inputs(Profile::Standard)).unwrap();
         let multi = render(&inputs(Profile::Multi)).unwrap();
-        assert!(single
+        for docs in [&single, &standard] {
+            let job = by_kind(docs, "Job", "cogneva-db-role-bootstrap");
+            assert!(job["spec"]["template"]["spec"]["containers"][0]["env"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["name"] == "PGUSER" && e["value"] == "cog_user"));
+        }
+        let job = by_kind(&multi, "Job", "cogneva-patroni-role-bootstrap");
+        let env = job["spec"]["template"]["spec"]["containers"][0]["env"]
+            .as_array()
+            .unwrap();
+        assert!(env
             .iter()
-            .any(|d| d["kind"] == "Job" && d["metadata"]["name"] == "cogneva-db-role-bootstrap"));
-        assert!(standard
-            .iter()
-            .any(|d| d["kind"] == "Job" && d["metadata"]["name"] == "cogneva-db-role-bootstrap"));
-        assert!(!multi.iter().any(|d| d["kind"] == "Job"));
+            .any(|e| e["name"] == "PGUSER" && e["value"] == "postgres"));
+        assert!(env.iter().any(|e| {
+            e["name"] == "PGPASSWORD"
+                && e["valueFrom"]["secretKeyRef"]["name"] == "patroni-credentials"
+                && e["valueFrom"]["secretKeyRef"]["key"] == "superuser-password"
+        }));
     }
 
     #[test]
@@ -870,23 +992,42 @@ mod tests {
         );
         assert_eq!(
             coverage_hash(Profile::Multi),
-            "84767701fce33769488ef3aeb23f62cf2fade7a4ef0632698fba34d7cc1c970f"
+            "1aa9e7c93314281bebbd635e21ff1323184b8c110e1eb3f576cc985b12ce63f8"
         );
     }
 
     #[test]
-    fn the_multi_profile_keeps_its_own_claims_and_the_drill_is_profile_free() {
+    fn the_multi_profile_keeps_its_own_claims_and_moves_offsite_work_to_workers() {
         let single = render(&inputs(Profile::Single)).unwrap();
         let multi = render(&inputs(Profile::Multi)).unwrap();
         let drill_single = by_kind(&single, "CronJob", "cogneva-backup-drill");
         let drill_multi = by_kind(&multi, "CronJob", "cogneva-backup-drill");
-        assert_eq!(
-            drill_single["spec"], drill_multi["spec"],
-            "the drill CronJob has no profile-dependent fields"
+        assert!(
+            drill_single["spec"]["jobTemplate"]["spec"]["template"]["spec"]["volumes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["persistentVolumeClaim"]["claimName"] == "cogneva-backup-pvc")
         );
+        let drill_pod = &drill_multi["spec"]["jobTemplate"]["spec"]["template"]["spec"];
+        let drill_volumes = drill_pod["volumes"].as_array().unwrap();
+        assert!(drill_volumes
+            .iter()
+            .any(|v| v["name"] == "backup" && v["emptyDir"].is_object()));
+        assert!(!drill_volumes
+            .iter()
+            .any(|v| v["persistentVolumeClaim"]["claimName"].is_string()));
+        assert!(drill_pod["containers"][0]["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(
+                |e| e["name"] == crate::backup::BACKUP_DRILL_FETCH_OBJECT_ENV && e["value"] == "1"
+            ));
+
         let backup_multi = by_kind(&multi, "CronJob", "cogneva-backup");
-        let claims: Vec<&str> = backup_multi["spec"]["jobTemplate"]["spec"]["template"]["spec"]
-            ["volumes"]
+        let backup_pod = &backup_multi["spec"]["jobTemplate"]["spec"]["template"]["spec"];
+        let claims: Vec<&str> = backup_pod["volumes"]
             .as_array()
             .unwrap()
             .iter()
@@ -897,6 +1038,26 @@ mod tests {
         assert!(claims.contains(&"cogneva-git-remote-v2"));
         assert!(!claims.contains(&"cogneva-evolution-data-pvc"));
         assert!(!claims.contains(&"cogneva-git-remote-pvc"));
+        assert!(
+            !claims.contains(&"cogneva-backup-pvc"),
+            "the backup pod cannot mount a worker-bound local-path claim"
+        );
+        assert!(
+            !claims.contains(&"seaweedfs-pvc"),
+            "the backup pod reads SeaweedFS through S3, not a node-local mount"
+        );
+        assert!(backup_pod["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["name"] == "backup" && v["emptyDir"].is_object()));
+        let env = backup_pod["containers"][0]["env"].as_array().unwrap();
+        assert!(env.iter().any(
+            |e| e["name"] == crate::backup::BACKUP_SEAWEEDFS_OBJECT_STORE_ENV && e["value"] == "1"
+        ));
+        assert!(!env
+            .iter()
+            .any(|e| e["name"] == cog_core::env::BACKUP_SEAWEEDFS_DIR));
     }
 
     #[test]
@@ -972,9 +1133,10 @@ mod tests {
         let pod = &copy["spec"]["jobTemplate"]["spec"]["template"]["spec"];
         assert_eq!(pod["nodeSelector"][PLACEMENT_LABEL], "worker");
         let volumes = pod["volumes"].as_array().unwrap();
-        assert!(volumes
-            .iter()
-            .any(|v| v["hostPath"]["path"] == "/var/lib/cogneva-worker-offsite"));
+        assert!(volumes.iter().any(|v| {
+            v["name"] == "worker-offsite"
+                && v["persistentVolumeClaim"]["claimName"] == "cogneva-backup-pvc"
+        }));
         let env = pod["containers"][0]["env"].as_array().unwrap();
         assert!(env
             .iter()

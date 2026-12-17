@@ -64,7 +64,13 @@ except ImportError:
 # 备份 / 演练 CronJob 自己的名字：它们的卷声明是「谁被备份」与「这一跑的落点」
 # 两张面里的后者，不能把被备份方算进任一边——拿被备份方当自己的判据是自己跟
 # 自己比，恒绿。
-BACKUP_JOB_NAMES = {"cogneva-backup", "cogneva-backup-drill"}
+BACKUP_JOB_NAMES = {
+    "cogneva-backup",
+    "cogneva-backup-drill",
+    "cogneva-backup-worker-copy",
+    "cogneva-pg-basebackup",
+    "cogneva-object-replicator",
+}
 
 # 判词的三种合法出处。取值写错（拼歪的 carriedBy）是登记表自身的坏行，红——
 # 它读起来像一种没定义过的出处，而门只认这三种。

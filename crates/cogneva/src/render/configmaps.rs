@@ -370,15 +370,13 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
         evolution,
     ));
 
-    if inputs.profile != Profile::Multi {
-        let bootstrap = parse_kv("config.db_role_bootstrap", &config.db_role_bootstrap)?;
-        out.push(config_map(
-            DB_ROLE_BOOTSTRAP_CONFIGMAP,
-            ns,
-            "database-bootstrap",
-            bootstrap,
-        ));
-    }
+    let bootstrap = parse_kv("config.db_role_bootstrap", &config.db_role_bootstrap)?;
+    out.push(config_map(
+        DB_ROLE_BOOTSTRAP_CONFIGMAP,
+        ns,
+        "database-bootstrap",
+        bootstrap,
+    ));
 
     if inputs.profile == Profile::Multi {
         let sites = parse_kv("config.registry_sites", &config.registry_sites)?;
@@ -440,7 +438,7 @@ mod tests {
         assert!(names.contains(&"cogneva-prompts"));
         assert!(names.contains(&"cogneva-evolution-config"));
         assert!(names.contains(&"cogneva-registry-sites"));
-        assert!(!names.contains(&"cogneva-db-role-bootstrap"));
+        assert!(names.contains(&"cogneva-db-role-bootstrap"));
         assert_eq!(
             multi
                 .iter()

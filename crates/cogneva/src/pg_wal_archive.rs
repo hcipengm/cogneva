@@ -483,6 +483,68 @@ pub async fn upload_backup_package(
     Ok(index)
 }
 
+/// Download the newest uploaded backup package named by the object-store index
+/// into `dest_dir`, verifying its size and sha256 before returning its path.
+/// Returns `None` when no package has been uploaded yet.
+pub async fn fetch_latest_backup_package(
+    backend: &Arc<dyn ObjectBackend>,
+    prefix: &str,
+    dest_dir: &std::path::Path,
+) -> Result<Option<std::path::PathBuf>, Box<dyn std::error::Error>> {
+    let prefix = prefix.trim_matches('/');
+    let index_key = format!("{prefix}/{BACKUP_OBJECT_INDEX}");
+    let Some(index_bytes) = backend.get(&index_key).await? else {
+        return Ok(None);
+    };
+    let index: BackupObjectIndex = serde_json::from_slice(&index_bytes)?;
+    if !index.package.starts_with(crate::backup::PACKAGE_PREFIX)
+        || !index.package.ends_with(crate::backup::PACKAGE_SUFFIX)
+        || index.package.contains('/')
+        || index.package.contains(std::path::MAIN_SEPARATOR)
+    {
+        return Err(format!("invalid package name in index: {}", index.package).into());
+    }
+    std::fs::create_dir_all(dest_dir)?;
+    let final_path = dest_dir.join(&index.package);
+    if final_path.is_file() && final_path.metadata()?.len() == index.bytes {
+        let digest = {
+            use sha2::{Digest, Sha256};
+            use std::io::Read;
+            let mut file = std::fs::File::open(&final_path)?;
+            let mut hasher = Sha256::new();
+            let mut buf = vec![0u8; 1 << 20];
+            loop {
+                let n = file.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
+            hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        if digest == index.sha256 {
+            return Ok(Some(final_path));
+        }
+    }
+    let partial = dest_dir.join(format!(".{}.partial", index.package));
+    let key = format!("{prefix}/{}", index.package);
+    let (bytes, digest) = download_object_to_file(backend, &key, &partial).await?;
+    if bytes != index.bytes || digest != index.sha256 {
+        let _ = std::fs::remove_file(&partial);
+        return Err(format!(
+            "{key} is {bytes} byte(s) sha256 {digest}, index declared {} byte(s) sha256 {}",
+            index.bytes, index.sha256
+        )
+        .into());
+    }
+    std::fs::rename(&partial, &final_path)?;
+    Ok(Some(final_path))
+}
+
 /// Worker-site copy: download the newest uploaded package into the worker's
 /// local disk directory, verify its digest, rename atomically, and prune older
 /// local packages beyond the fixed keep count.
@@ -843,6 +905,52 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn fetching_the_latest_package_from_the_object_store_verifies_its_digest() {
+        let fake = Arc::new(FakeObjects::default());
+        let backend: Arc<dyn ObjectBackend> = fake.clone();
+        let package = "cogneva-backup-20261217T031700Z.tar.zst";
+        fake.put(&format!("backup-packages/{package}"), b"package-bytes")
+            .await
+            .unwrap();
+        let index = BackupObjectIndex {
+            package: package.into(),
+            bytes: 13,
+            sha256: sha256_hex(b"package-bytes"),
+            uploaded_at: "2026-12-17T03:30:00Z".into(),
+        };
+        fake.put(
+            "backup-packages/latest.json",
+            serde_json::to_string(&index).unwrap().as_bytes(),
+        )
+        .await
+        .unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let got = fetch_latest_backup_package(&backend, "backup-packages", dest.path())
+            .await
+            .unwrap()
+            .expect("latest package");
+        assert_eq!(got.file_name().unwrap().to_str().unwrap(), package);
+        assert_eq!(std::fs::read(&got).unwrap(), b"package-bytes");
+
+        fake.put(
+            "backup-packages/latest.json",
+            serde_json::to_string(&BackupObjectIndex {
+                sha256: "0".repeat(64),
+                ..index
+            })
+            .unwrap()
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        let fresh = tempfile::tempdir().unwrap();
+        let err = fetch_latest_backup_package(&backend, "backup-packages", fresh.path())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("index declared"), "{err}");
     }
 
     #[tokio::test]

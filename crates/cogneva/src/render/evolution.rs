@@ -103,7 +103,7 @@ pub fn standby_objects(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
                     *volume = json!({
                         "name": "git-remote",
                         "hostPath": {
-                            "path": crate::render::git_remote_host_path(),
+                            "path": crate::render::git_mirror_host_path(),
                             "type": "DirectoryOrCreate",
                         },
                     });
@@ -344,6 +344,17 @@ mod tests {
         assert!(env
             .iter()
             .any(|e| e["name"] == "COGNEVA_EVOLUTION_LEASE_MODE" && e["value"] == "wait"));
+        let git = pod["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == "git-remote")
+            .expect("standby git-remote volume");
+        let mirror_path = git["hostPath"]["path"].as_str().unwrap();
+        assert!(
+            mirror_path.ends_with("/git-mirror"),
+            "standby rebuilds from the worker mirror, not {mirror_path}"
+        );
         let cron = &objects[4];
         assert_eq!(cron["kind"], "CronJob");
         assert_eq!(

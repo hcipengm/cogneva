@@ -153,9 +153,7 @@ renderer_render() {
     registry_sites="$(cat "$ASSETS_DIR/registry-sites.json")"
   fi
   local db_bootstrap=""
-  if [ "$renderer_profile" != multi ]; then
-    db_bootstrap="$(cat "$AUX_DIR/db-role-bootstrap.json")"
-  fi
+  db_bootstrap="$(cat "$AUX_DIR/db-role-bootstrap.json")"
   ensure_workload_resources_json "$profile"
   local workload_json
   workload_json="$(cat "$(workload_resources_file "$profile")")"
