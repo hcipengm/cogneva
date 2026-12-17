@@ -143,7 +143,8 @@ if [ -z "$tunnel" ]; then
     done
 fi
 if [ -z "$tunnel" ]; then
-    tunnel="${p2p_devs%% *}"
+    echo "pod-mtu: no peer route selects an overlay tunnel; leaving MTU unchanged" >&2
+    exit 0
 fi
 
 # The upper end of the search is what the tunnel device carried before this rule
