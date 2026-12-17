@@ -85,7 +85,11 @@ pub async fn replicate_objects(
     let mut copied_objects = 0u64;
     let mut copied_bytes = 0u64;
     for key in keys {
-        if key.ends_with('/') {
+        if key.ends_with('/')
+            || crate::backup::OBJECT_STORE_INTERNAL_PREFIXES
+                .iter()
+                .any(|prefix| key.starts_with(prefix))
+        {
             continue;
         }
         if cursor
@@ -286,9 +290,16 @@ mod tests {
         let fake = Arc::new(FakeObjects::default());
         fake.put("raw/a", b"one").await.unwrap();
         fake.put("raw/b", b"two").await.unwrap();
+        fake.put("backup-packages/latest.json", b"index")
+            .await
+            .unwrap();
+        fake.put("pg-wal/cogneva-pg2/segment", b"wal")
+            .await
+            .unwrap();
         let backend: Arc<dyn ObjectBackend> = fake.clone();
         let dir = tempfile::tempdir().unwrap();
         let first = replicate_objects(&backend, dir.path()).await.unwrap();
+        assert_eq!(first.scanned_keys, 4);
         assert_eq!(first.copied_objects, 2);
         assert_eq!(first.copied_bytes, 6);
         assert_eq!(first.cursor.as_deref(), Some("raw/b"));
@@ -300,6 +311,8 @@ mod tests {
         assert_eq!(status["total_copied_bytes"], 6);
         assert!(status["copied_bytes_per_second"].is_u64());
         assert!(status["observed_at_unix"].is_i64());
+        assert!(!dir.path().join("objects/backup-packages").exists());
+        assert!(!dir.path().join("objects/pg-wal").exists());
 
         fake.put("raw/c", b"three").await.unwrap();
         let second = replicate_objects(&backend, dir.path()).await.unwrap();

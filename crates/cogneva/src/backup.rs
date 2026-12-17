@@ -583,7 +583,8 @@ pub const RESTORE_SEAWEEDFS_OBJECT_STORE_ENV: &str = "COGNEVA_RESTORE_SEAWEEDFS_
 pub const BACKUP_DRILL_FETCH_OBJECT_ENV: &str = "COGNEVA_BACKUP_DRILL_FETCH_OBJECT";
 /// Object-store namespaces owned by backup machinery itself; the application
 /// object backup must not recurse into them.
-const OBJECT_STORE_INTERNAL_PREFIXES: &[&str] = &["pg-wal/", "pg-basebackup/", "backup-packages/"];
+pub(crate) const OBJECT_STORE_INTERNAL_PREFIXES: &[&str] =
+    &["pg-wal/", "pg-basebackup/", "backup-packages/"];
 const RESTORE_EXTRA_DATA_ROOTS_ENV: &str = "COGNEVA_RESTORE_EXTRA_DATA_ROOTS";
 
 /// 备份与恢复各读一个 env（[`BACKUP_EXTRA_DATA_ROOTS_ENV`] /
