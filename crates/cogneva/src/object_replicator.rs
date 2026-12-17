@@ -109,8 +109,17 @@ pub async fn replicate_objects(
         }
         let partial = std::path::PathBuf::from(format!("{}.partial", dest.display()));
         let (bytes, _digest) =
-            crate::pg_wal_archive::download_object_to_file(backend, &key, &partial).await?;
-        std::fs::rename(&partial, &dest)?;
+            match crate::pg_wal_archive::download_object_to_file(backend, &key, &partial).await {
+                Ok(downloaded) => downloaded,
+                Err(error) => {
+                    let _ = std::fs::remove_file(&partial);
+                    return Err(error);
+                }
+            };
+        if let Err(error) = std::fs::rename(&partial, &dest) {
+            let _ = std::fs::remove_file(&partial);
+            return Err(error.into());
+        }
         cursor.last_key = Some(key.clone());
         cursor.copied_objects = cursor.copied_objects.saturating_add(1);
         cursor.copied_bytes = cursor.copied_bytes.saturating_add(bytes);
@@ -378,6 +387,23 @@ mod tests {
         async fn abort(self: Box<Self>) -> SFResult<()> {
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_rename_leaves_no_partial_file_in_the_replica() {
+        let fake = Arc::new(FakeObjects::default());
+        fake.put("raw/x", b"data").await.unwrap();
+        let backend: Arc<dyn ObjectBackend> = fake.clone();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("objects/raw/x");
+        std::fs::create_dir_all(&dest).unwrap();
+        let error = replicate_objects(&backend, dir.path()).await.unwrap_err();
+        assert!(!error.to_string().is_empty());
+        let partial = dir.path().join("objects/raw/x.partial");
+        assert!(
+            !partial.exists(),
+            "a failed replication pass must not leave a partial object behind"
+        );
     }
 
     #[tokio::test]
