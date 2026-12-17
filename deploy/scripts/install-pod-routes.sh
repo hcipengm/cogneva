@@ -48,7 +48,7 @@ on_calendar="$(calendar_of "${phase_minute}")"
 
 backend="${COGNEVA_POD_ROUTE_BACKEND:-}"
 if [ -z "$backend" ] && [ -f "$k3s_config" ]; then
-    backend="$(sed -n 's/^flannel-backend:[[:space:]]*//p' "$k3s_config" | head -1)"
+    backend="$(sed -n 's/^flannel-backend:[[:space:]]*//p' "$k3s_config" | head -1 | sed 's/[[:space:]]*$//')"
 fi
 backend="${backend%\"}"
 backend="${backend#\"}"
