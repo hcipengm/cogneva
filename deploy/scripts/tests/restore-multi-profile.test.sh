@@ -48,6 +48,8 @@ grep -Fq 'sha256sum "$PKG_DIR/render/manifests.yaml"' "${script}" \
     || fail "restore does not verify the rendered manifest digest before applying it"
 grep -Fq '拒绝未校验 apply' "${script}" \
     || fail "restore must refuse a rendered manifest that carries no declared digest"
+grep -Fq '拒绝在控制面清单情况不明时继续恢复' "${script}" \
+    || fail "restore proceeds when manifest.json cannot be parsed"
 grep -Fq '拒绝静默跳过控制面' "${script}" \
     || fail "restore must refuse a package that declares rendered manifests but omits them"
 secrets_at="$(grep -n 'restore_secret_manifests "$PKG_DIR"' "${script}" | head -1 | cut -d: -f1)"

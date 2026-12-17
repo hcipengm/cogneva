@@ -129,7 +129,10 @@ if [ -f "$PKG_DIR/render/manifests.yaml" ]; then
     kubectl apply --server-side --force-conflicts -f "$PKG_DIR/render/manifests.yaml"
     echo "    render/manifests.yaml 已应用"
 else
-    declared="$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(1 if m.get("rendered_manifests") else 0)' "$PKG_DIR/manifest.json" 2>/dev/null || true)"
+    if ! declared="$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(1 if m.get("rendered_manifests") else 0)' "$PKG_DIR/manifest.json")"; then
+        echo "manifest.json 读不出来，拒绝在控制面清单情况不明时继续恢复" >&2
+        exit 1
+    fi
     if [ "$declared" = 1 ]; then
         echo "manifest 声明了 rendered_manifests 但包内没有 render/manifests.yaml，拒绝静默跳过控制面" >&2
         exit 1
