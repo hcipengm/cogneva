@@ -168,6 +168,7 @@ impl LocalTools {
         let timeout = arguments
             .get("timeout")
             .and_then(|v| v.as_u64())
+            .filter(|value| *value > 0)
             .unwrap_or(30)
             .min(PYTHON_TIMEOUT_CEILING);
 
@@ -262,10 +263,9 @@ impl LocalTools {
             .max(0) as usize;
         // 上游拿 `id` 直接拼路径；这里只认它自己发的那种形状。不认的一律按「没有这件」
         // 答复——与上游对不存在 id 的答复同一句，且不给路径穿越留口子。
-        let looks_like_id = id.len() == 8 && id.chars().all(|c| c.is_ascii_hexdigit());
-        if !looks_like_id {
+        let Some(id) = normalize_overlong_id(id) else {
             return Ok(format!("No saved output with id '{id}'."));
-        }
+        };
         // state-file: artifact — 容器工作区里一次评测的产物，按运行命名，不是某条事实的第二份正本
         let path = format!("{CONTAINER_AGENT_WORKSPACE}/.overlong_tool_outputs/{id}.json");
         let Some(raw) = self.pod.read_text(&path).await? else {
@@ -295,6 +295,11 @@ fn overlong_page(content: &str, page: usize) -> (usize, String, usize, usize) {
     let start = page.saturating_mul(PAGE_SIZE);
     let chunk: String = chars.iter().skip(start).take(PAGE_SIZE).collect();
     (start, chunk, total, total_pages)
+}
+
+fn normalize_overlong_id(id: &str) -> Option<String> {
+    let id = id.to_ascii_lowercase();
+    (id.len() == 8 && id.chars().all(|c| c.is_ascii_hexdigit())).then_some(id)
 }
 
 fn def(name: &str, description: &str, parameters: serde_json::Value) -> ToolDefinition {
@@ -350,6 +355,16 @@ mod tests {
         );
         assert!(none.definitions().is_empty());
         assert!(!none.handles("claim_done"));
+    }
+
+    #[test]
+    fn overlong_ids_are_normalized_and_validated() {
+        assert_eq!(
+            normalize_overlong_id("ABCDEF12").as_deref(),
+            Some("abcdef12")
+        );
+        assert_eq!(normalize_overlong_id("../escape"), None);
+        assert_eq!(normalize_overlong_id("short"), None);
     }
 
     #[test]
