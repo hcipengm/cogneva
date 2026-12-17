@@ -222,8 +222,11 @@ fi
 # the smallest. A cluster that cannot be read leaves the local reading standing.
 node_name="${COGNEVA_NODE_NAME:-$(hostname)}"
 now="$(date +%s)"
-[ "${DRY_RUN:-0}" = "1" ] || \
-    "${KUBECTL[@]}" annotate node "$node_name" "cogneva.io/tunnel-mtu=$inner" "cogneva.io/tunnel-mtu-at=$now" --overwrite >/dev/null 2>&1 || true
+if [ "${DRY_RUN:-0}" != "1" ]; then
+    if ! "${KUBECTL[@]}" annotate node "$node_name" "cogneva.io/tunnel-mtu=$inner" "cogneva.io/tunnel-mtu-at=$now" --overwrite >/dev/null 2>&1; then
+        echo "pod-mtu: cannot publish this node's tunnel MTU annotation; other hosts will not see it" >&2
+    fi
+fi
 cluster_raw=""
 if ! cluster_raw="$("${KUBECTL[@]}" get nodes -o jsonpath='{range .items[*]}{.metadata.annotations.cogneva\.io/tunnel-mtu}{"|"}{.metadata.annotations.cogneva\.io/tunnel-mtu-at}{"\n"}{end}' 2>/dev/null)"; then
     echo "pod-mtu: cluster narrowest reading unreadable; the local reading stands" >&2
