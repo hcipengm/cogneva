@@ -163,6 +163,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(multi[0].columns, vec!["swe-bench-pro", "platform-shell"]);
+        let padded = parse_flows(
+            "  swe-agent \t swe-bench-pro , platform-shell \t sweagent solve  \n",
+            limits,
+        )
+        .unwrap();
+        assert_eq!(padded[0].name, "swe-agent");
+        assert_eq!(padded[0].columns, vec!["swe-bench-pro", "platform-shell"]);
+        assert_eq!(padded[0].entrypoint, "sweagent solve");
         assert!(parse_flows("bad\tline", limits).is_err());
         assert!(parse_flows("x\tcol\ta\textra", limits).is_err());
         assert!(parse_flows("x\t,\tcmd", limits).is_err());
