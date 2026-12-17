@@ -7,8 +7,7 @@
 //! key, and downloads only keys that sort after it onto the worker's local
 //! disk. Old objects stay on the worker; no full baseline is re-fetched on
 //! every pass. The status file publishes the cursor, copied bytes, byte rate
-//! and replication lag for the A11/A33 readout, along with
-//! [`REPLICATION_MODE`] and [`REPLICATION_DECISION`].
+//! and replication lag for the A11/A33 readout.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,11 +19,6 @@ use serde::{Deserialize, Serialize};
 pub const OBJECT_REPLICATOR_DIR_ENV: &str = "COGNEVA_OBJECT_REPLICATOR_DIR";
 /// Default destination when the environment does not override it.
 pub const OBJECT_REPLICATOR_DEFAULT_DIR: &str = "/worker-objects";
-/// The autonomous replication decision published in status and logs.
-pub const REPLICATION_MODE: &str = "worker-incremental";
-/// Short human-readable statement of the decision, kept beside the mode token.
-pub const REPLICATION_DECISION: &str =
-    "SeaweedFS stays the server-site primary object store; worker keeps an incremental local replica after the persisted object cursor (no second cross-site SeaweedFS cluster; old objects stay on the worker)";
 const CURSOR_FILE: &str = "cursor.json";
 const STATUS_FILE: &str = "status.json";
 
@@ -144,8 +138,6 @@ pub async fn replicate_objects(
     let status = serde_json::json!({
         "observed_at": now.to_rfc3339(),
         "observed_at_unix": now.timestamp(),
-        "replication_mode": REPLICATION_MODE,
-        "replication_decision": REPLICATION_DECISION,
         "replication_lag_seconds": replication_lag_seconds,
         "duration_ms": started.elapsed().as_millis() as u64,
         "copied_bytes_per_second": bytes_per_second,
@@ -290,8 +282,7 @@ pub async fn replicate_objects_from_env() -> Result<(), Box<dyn std::error::Erro
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_else(|| serde_json::json!({}));
     println!(
-        "object-replicator: mode={} scanned={} copied={} bytes={} bytes_per_second={} cursor={}",
-        REPLICATION_MODE,
+        "object-replicator: scanned={} copied={} bytes={} bytes_per_second={} cursor={}",
         report.scanned_keys,
         report.copied_objects,
         report.copied_bytes,
@@ -412,12 +403,6 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(dir.path().join("status.json")).unwrap())
                 .unwrap();
         assert_eq!(status["cursor"], "raw/b");
-        assert_eq!(REPLICATION_MODE, "worker-incremental");
-        assert!(!REPLICATION_DECISION.is_empty());
-        assert_eq!(status["replication_mode"], REPLICATION_MODE);
-        assert_eq!(status["replication_decision"], REPLICATION_DECISION);
-        assert!(REPLICATION_DECISION.contains("SeaweedFS"));
-        assert!(REPLICATION_DECISION.contains("worker"));
         assert!(status["scanned_keys"].is_u64());
         assert_eq!(status["scanned_keys"], first.scanned_keys);
         assert!(status["copied_objects"].is_u64());
