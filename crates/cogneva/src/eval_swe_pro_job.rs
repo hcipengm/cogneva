@@ -547,6 +547,12 @@ impl ToolExecutor for JobPodExecutor {
                         "file_edit wants a non-empty `old_string`".into(),
                     ));
                 }
+                if old == new {
+                    return Err(SFError::Validation(
+                        "file_edit old_string and new_string are identical; the file would not change"
+                            .into(),
+                    ));
+                }
                 let before = env
                     .read_text(&path)
                     .await
