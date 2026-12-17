@@ -49,6 +49,16 @@ fn number_from_env(name: &str, default: usize) -> Result<usize, String> {
     }
 }
 
+fn u64_from_env(name: &str, default: u64) -> Result<u64, String> {
+    match std::env::var(name) {
+        Ok(raw) => raw
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| format!("{name}={raw} 不是非负整数")),
+        Err(_) => Ok(default),
+    }
+}
+
 fn text_required(name: &str) -> Result<String, String> {
     match std::env::var(name) {
         Ok(raw) if !raw.trim().is_empty() => Ok(raw.trim().to_string()),
@@ -209,14 +219,8 @@ fn inputs_from_env() -> Result<Inputs, String> {
         workload_resources: workload_resources_from_env()?,
         topology: TopologyReadings {
             total_nodes: number_from_env("COGNEVA_TOTAL_NODES", 0)?,
-            cluster_disk_capacity_bytes: std::env::var("COGNEVA_CLUSTER_DISK_CAPACITY_BYTES")
-                .ok()
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .unwrap_or(0),
-            backup_rpo_seconds: std::env::var("COGNEVA_BACKUP_RPO_SECONDS")
-                .ok()
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .unwrap_or(0),
+            cluster_disk_capacity_bytes: u64_from_env("COGNEVA_CLUSTER_DISK_CAPACITY_BYTES", 0)?,
+            backup_rpo_seconds: u64_from_env("COGNEVA_BACKUP_RPO_SECONDS", 0)?,
         },
         config: config_from_env()?,
         raw,
