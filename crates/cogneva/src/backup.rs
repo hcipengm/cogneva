@@ -4956,10 +4956,10 @@ fn seed_evolution_bundle(
         return Ok(());
     };
     let bundle = pkg_dir.join(GIT_DIR).join(EVOLUTION_BUNDLE_FILE);
-    let target = match std::env::var("COGNEVA_RESTORE_GIT_REMOTE_DIR") {
-        Ok(value) if !value.trim().is_empty() => PathBuf::from(value.trim()),
-        _ => {
-            if std::env::var("COGNEVA_RESTORE_SKIP_GIT_BUNDLE").as_deref() == Ok("1") {
+    let target = match env_path("COGNEVA_RESTORE_GIT_REMOTE_DIR") {
+        Some(path) => path,
+        None => {
+            if env_bool("COGNEVA_RESTORE_SKIP_GIT_BUNDLE", false)? {
                 let tree = cog_core::paths::TREE_REPO;
                 tracing::warn!(
                     bundle_bytes = report.bytes,
@@ -5631,17 +5631,9 @@ impl DrillConfig {
         let (package, also_unproven) = requested_package(std::env::args().skip(1))?;
         Ok(Self {
             database_url,
-            backup_dir: PathBuf::from(
-                std::env::var(BACKUP_DIR_ENV).unwrap_or_else(|_| "/backups".into()),
-            ),
-            offsite_dir: std::env::var(BACKUP_OFFSITE_DIR_ENV)
-                .ok()
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from),
-            offsite_state_dir: std::env::var(cog_core::env::BACKUP_OFFSITE_STATE_DIR)
-                .ok()
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from),
+            backup_dir: env_path_or(BACKUP_DIR_ENV, "/backups"),
+            offsite_dir: env_path(BACKUP_OFFSITE_DIR_ENV),
+            offsite_state_dir: env_path(cog_core::env::BACKUP_OFFSITE_STATE_DIR),
             migrations_dir: cog_storage::migrate::migrations_dir(&app_dir),
             package,
             also_unproven,
