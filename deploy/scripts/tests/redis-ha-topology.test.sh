@@ -40,7 +40,7 @@ for needle in (
     "redis::replica_backend(inputs)",
     "redis::sentinel(inputs)",
     "redis-replica",
-    "app.kubernetes.io/name\": \"redis\"",
+    "LABEL_NAME): \"redis\"",
 ):
     if needle not in wiring:
         sys.exit(f"renderer mod.rs is missing {needle!r}")
