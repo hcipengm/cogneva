@@ -41,7 +41,14 @@ case "$decision" in
         exit 0
         ;;
 esac
-current="$(kubectl -n "$ns" get statefulset "$sts" -o jsonpath='{.spec.replicas}' 2>/dev/null || true)"
+current="$(kubectl -n "$ns" get statefulset "$sts" -o jsonpath='{.spec.replicas}' 2>/dev/null)" || {
+    echo "patroni-failover-window: statefulset replicas unreadable; leaving replicas unchanged" >&2
+    exit 0
+}
+if [ -z "$current" ]; then
+    echo "patroni-failover-window: statefulset replicas empty; leaving replicas unchanged" >&2
+    exit 0
+fi
 if [ "$current" = "$want" ]; then
     echo "patroni-failover-window: replicas=${want} (${decision})"
     exit 0

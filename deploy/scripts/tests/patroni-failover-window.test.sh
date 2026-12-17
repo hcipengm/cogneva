@@ -14,7 +14,7 @@ cat >"${work}/kubectl" <<'FAKE'
 #!/usr/bin/env bash
 case "$*" in
   *"patronictl list"*) cat "$FAKE_READING" ;;
-  *"get statefulset"*) printf '%s' "${FAKE_CURRENT:-2}" ;;
+  *"get statefulset"*) if [ -n "${FAKE_GET_FAIL:-}" ]; then exit 1; fi; printf '%s' "${FAKE_CURRENT:-2}" ;;
   *"scale statefulset"*) printf '%s\n' "$*" >>"$FAKE_LOG" ;;
   *) exit 0 ;;
 esac
@@ -49,6 +49,13 @@ printf 'not-json' >"$FAKE_READING"
 bash "$script" >/dev/null
 ! grep -q "scale statefulset" "$FAKE_LOG" || { echo "FAIL: unreadable reading changed replicas" >&2; exit 1; }
 echo "ok: unreadable reading leaves replicas unchanged"
+
+FAKE_READING="${work}/pair.json"
+export FAKE_GET_FAIL=1
+: >"$FAKE_LOG"
+bash "$script" >/dev/null 2>&1
+! grep -q "scale statefulset" "$FAKE_LOG" || { echo "FAIL: unreadable replicas changed statefulset" >&2; exit 1; }
+echo "ok: unreadable statefulset replicas leave replicas unchanged"
 
 FAKE_READING="${work}/no-sync.json"
 printf '[{"Member":"patroni-0","Role":"Replica"}]' >"$FAKE_READING"
