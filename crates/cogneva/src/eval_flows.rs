@@ -28,7 +28,13 @@ pub struct ForeignFlowSpec {
 /// 读不出来就是 `Err(为什么)`，**不是**一个空列表：一块写坏的声明与「这次没有外部流派」
 /// 读起来一样，而处置相反——前者要去改声明，后者什么都不用做。
 pub fn foreign_flows() -> Result<Vec<ForeignFlowSpec>, String> {
-    let raw = std::env::var(ENV_FOREIGN_FLOWS).unwrap_or_default();
+    let raw = match std::env::var(ENV_FOREIGN_FLOWS) {
+        Ok(raw) => raw,
+        Err(std::env::VarError::NotPresent) => String::new(),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(format!("`{ENV_FOREIGN_FLOWS}` is not valid UTF-8"));
+        }
+    };
     let lines: Vec<&str> = raw
         .lines()
         .map(str::trim)
