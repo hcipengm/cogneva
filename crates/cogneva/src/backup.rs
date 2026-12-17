@@ -4666,7 +4666,8 @@ fn restore_etcd_snapshot(
     let source = pkg_dir.join(ETCD_DIR).join(&report.name);
     let Some(target_dir) = std::env::var(RESTORE_ETCD_SNAPSHOT_DIR_ENV)
         .ok()
-        .filter(|v| !v.is_empty())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
         .map(PathBuf::from)
     else {
         tracing::warn!(
@@ -4805,7 +4806,8 @@ async fn restore_seaweedfs(
     }
     let target = std::env::var(RESTORE_SEAWEEDFS_DIR_ENV)
         .ok()
-        .filter(|v| !v.is_empty())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
         .map(PathBuf::from);
     let Some(target) = target else {
         tracing::warn!(
@@ -4845,7 +4847,7 @@ fn seed_evolution_bundle(
     };
     let bundle = pkg_dir.join(GIT_DIR).join(EVOLUTION_BUNDLE_FILE);
     let target = match std::env::var("COGNEVA_RESTORE_GIT_REMOTE_DIR") {
-        Ok(value) if !value.trim().is_empty() => PathBuf::from(value),
+        Ok(value) if !value.trim().is_empty() => PathBuf::from(value.trim()),
         _ => {
             if std::env::var("COGNEVA_RESTORE_SKIP_GIT_BUNDLE").as_deref() == Ok("1") {
                 let tree = cog_core::paths::TREE_REPO;
@@ -5110,10 +5112,12 @@ impl RevAcceptance {
             explicit: std::env::var("COGNEVA_RESTORE_ACCEPT_REV_MISMATCH").as_deref() == Ok("1"),
             ancestry_package: std::env::var("COGNEVA_RESTORE_ANCESTRY_PACKAGE_REV")
                 .ok()
-                .filter(|v| !v.is_empty()),
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
             ancestry_source: std::env::var("COGNEVA_RESTORE_ANCESTRY_SOURCE_REV")
                 .ok()
-                .filter(|v| !v.is_empty()),
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
         }
     }
 
@@ -9536,7 +9540,10 @@ mod tests {
             digest: digest.clone(),
         });
         let out = tempfile::tempdir().unwrap();
-        std::env::set_var(RESTORE_ETCD_SNAPSHOT_DIR_ENV, out.path());
+        std::env::set_var(
+            RESTORE_ETCD_SNAPSHOT_DIR_ENV,
+            format!("  {}  ", out.path().display()),
+        );
         restore_etcd_snapshot(pkg.path(), &manifest).unwrap();
         std::env::remove_var(RESTORE_ETCD_SNAPSHOT_DIR_ENV);
         let restored = out.path().join("snapshot.db");
