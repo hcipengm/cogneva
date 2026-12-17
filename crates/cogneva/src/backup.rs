@@ -9646,6 +9646,17 @@ mod tests {
         assert!(restore_etcd_snapshot(pkg.path(), &manifest).is_err());
         std::env::remove_var(RESTORE_ETCD_SNAPSHOT_DIR_ENV);
         assert!(!out.path().parent().unwrap().join("escape.db").exists());
+        manifest.etcd_snapshot = Some(EtcdSnapshotReport {
+            name: "snapshot.db".into(),
+            bytes: body.len() as u64,
+            digest: "sha256:wrong".into(),
+        });
+        let out = tempfile::tempdir().unwrap();
+        std::env::set_var(RESTORE_ETCD_SNAPSHOT_DIR_ENV, out.path());
+        assert!(restore_etcd_snapshot(pkg.path(), &manifest).is_err());
+        std::env::remove_var(RESTORE_ETCD_SNAPSHOT_DIR_ENV);
+        assert!(!out.path().join("snapshot.db").exists());
+        assert!(!out.path().join("snapshot.db.partial").exists());
     }
 
     fn write_package_like(manifest: &BackupManifest, dir: &Path) {
