@@ -136,6 +136,24 @@ fn resolve_placement_site(metadata_site: Option<&str>, env_site: Option<&str>) -
     clean(metadata_site).or_else(|| clean(env_site))
 }
 
+fn job_retries(case: &EvalCase) -> anyhow::Result<u32> {
+    let Some(raw) = case
+        .metadata
+        .get("retries")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(0);
+    };
+    raw.parse::<u32>().map_err(|_| {
+        anyhow::anyhow!(
+            "case {} retries {raw:?} is not a non-negative integer",
+            case.id
+        )
+    })
+}
+
 fn job_placement_site(case: &EvalCase) -> Option<String> {
     let metadata_site = ["placement_site", "data_site"].iter().find_map(|key| {
         case.metadata
@@ -194,11 +212,7 @@ fn job_manifest(case: &EvalCase, name: &str, image: &str) -> serde_json::Value {
         "kind": "Job",
         "metadata": {"name": name, "labels": labels.clone()},
         "spec": {
-            "backoffLimit": case
-                .metadata
-                .get("retries")
-                .and_then(|v| v.trim().parse::<u32>().ok())
-                .unwrap_or(0),
+            "backoffLimit": job_retries(case).unwrap_or(0),
             "activeDeadlineSeconds": JOB_ACTIVE_DEADLINE_SECS,
             "ttlSecondsAfterFinished": cog_core::contract::eval_case_job::JOB_TTL_SECONDS,
             "template": {
@@ -465,6 +479,7 @@ impl ToolExecutor for JobPodExecutor {
 #[async_trait]
 impl SweProBackend for JobSweProBackend {
     async fn acquire(&self, case: &EvalCase) -> anyhow::Result<Arc<dyn CaseEnv>> {
+        job_retries(case)?;
         let instance = metadata(case, "instance_id")?;
         let base = metadata(case, "base_commit")?;
         let test_patch = case
@@ -863,6 +878,16 @@ mod tests {
                 .is_none(),
             "a blank site is not a placement constraint"
         );
+    }
+
+    #[test]
+    fn a_non_numeric_retries_metadata_is_refused() {
+        let mut sample = case();
+        sample.metadata.insert("retries".into(), "two".into());
+        let error = job_retries(&sample).expect_err("invalid retries must not become zero");
+        assert!(error.to_string().contains("retries"), "{error}");
+        sample.metadata.insert("retries".into(), "  ".into());
+        assert_eq!(job_retries(&sample).unwrap(), 0);
     }
 
     #[test]
