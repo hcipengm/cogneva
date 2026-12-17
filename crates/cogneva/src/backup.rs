@@ -1493,7 +1493,17 @@ fn copy_etcd_snapshot(
         if !meta.is_file() {
             continue;
         }
-        let modified = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        let modified = match meta.modified() {
+            Ok(modified) => modified,
+            Err(e) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %e,
+                    "etcd 快照修改时间读不出来，跳过这一份"
+                );
+                continue;
+            }
+        };
         if newest.as_ref().map(|(m, _)| modified > *m).unwrap_or(true) {
             newest = Some((modified, path));
         }
