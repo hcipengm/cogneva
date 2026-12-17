@@ -1435,12 +1435,19 @@ fn export_secret_manifests(
     Ok(keys)
 }
 
-/// 递归复制目录树，返回（文件数， 总字节）。源不存在时记 0——新装实例
-/// 可能还没有任何 raw 对象，这不是错误。
 /// Read the bare repository's published mirror lag reading. A missing or
-/// malformed file is "not measured", never zero.
+/// malformed file is "not measured", never zero; an unreadable or malformed
+/// existing file leaves a warning so it is not mistaken for never measured.
 fn read_git_mirror_lag(git_remote_dir: Option<&Path>) -> Option<GitMirrorLagReport> {
-    let text = std::fs::read_to_string(git_remote_dir?.join("mirror-lag")).ok()?;
+    let path = git_remote_dir?.join("mirror-lag");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::warn!(path = %path.display(), %error, "git mirror lag file is unreadable");
+            return None;
+        }
+    };
     let field = |name: &str| {
         text.lines().find_map(|line| {
             let (key, value) = line.split_once('=')?;
@@ -1449,7 +1456,10 @@ fn read_git_mirror_lag(git_remote_dir: Option<&Path>) -> Option<GitMirrorLagRepo
                 .flatten()
         })
     };
-    let lag = field("mirror_lag_seconds")?;
+    let Some(lag) = field("mirror_lag_seconds") else {
+        tracing::warn!(path = %path.display(), "git mirror lag file has no readable mirror_lag_seconds");
+        return None;
+    };
     Some(GitMirrorLagReport {
         mirror_lag_seconds: lag,
         mirrored_at: field("mirrored_at"),
@@ -1508,6 +1518,8 @@ fn copy_etcd_snapshot(
     }))
 }
 
+/// 递归复制目录树，返回（文件数， 总字节）。源不存在时记 0——新装实例
+/// 可能还没有任何 raw 对象，这不是错误。
 pub fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<(u64, u64)> {
     if !src.exists() {
         return Ok((0, 0));
