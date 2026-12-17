@@ -141,6 +141,7 @@ cat > "${bin}/kubectl" <<'SH'
 #!/usr/bin/env bash
 case "$1" in
     annotate)
+        if [ -n "${FAKE_ANNOTATE_FAIL:-}" ]; then exit 1; fi
         printf '%s\n' "$*" >> "${FAKE_KUBECTL_LOG:?}"
         ;;
     get)
@@ -314,6 +315,16 @@ grep -q 'cluster narrowest reading unreadable' "${tmp}/cluster-fail.err" \
 [ "$(tunnel_mtu)" = "1240" ] \
     || fail "the local bound did not stand when the cluster reading failed: $(cat "${tmp}/cluster-fail.txt")"
 echo "OK: an unreadable cluster reading is named and the local bound stands"
+
+# A failed annotation publish must be named, while the local MTU still follows
+# the measured path.
+echo 1240 > "${FAKE_PATH}"
+: > "${FAKE_CLUSTER_READING}"
+: > "${FAKE_LOG}"
+FAKE_ANNOTATE_FAIL=1 bash "${script}" > "${tmp}/annotate-fail.txt" 2> "${tmp}/annotate-fail.err"
+grep -q 'cannot publish this node' "${tmp}/annotate-fail.err" \
+    || fail "a failed tunnel MTU annotation publish was silent"
+[ "$(tunnel_mtu)" = "1240" ] || fail "a failed annotation stopped the local MTU update"
 
 # A lossy path that still carries the frame must not be read as a small MTU.
 # The fake path loses 15 of every 16 probes regardless of size; a size that
