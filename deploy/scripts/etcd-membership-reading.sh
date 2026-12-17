@@ -38,7 +38,10 @@ def unmeasured(reason):
 if os.environ.get("MEMBERS_RC", "0") != "0":
     unmeasured("member list command failed")
 try:
-    members = json.loads(os.environ.get("MEMBERS", "")).get("members", [])
+    payload = json.loads(os.environ.get("MEMBERS", ""))
+    members = payload.get("members") if isinstance(payload, dict) else None
+    if not isinstance(members, list) or not all(isinstance(m, dict) for m in members):
+        raise ValueError("member answer has no member list")
 except Exception:
     unmeasured("member list unread")
 if os.environ.get("CP_RC", "0") != "0":

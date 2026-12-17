@@ -82,6 +82,15 @@ assert d["reason"] == "control-plane node list command failed", d
 CHECK
 
 printf '{"members":[{"name":"node1"},{"name":"node2"},{"name":"node3"}]}' >"${work}/members.json"
+printf '{"members":{"bad":true}}' >"${work}/members.json"
+out="$(FAKE_MEMBERS="${work}/members.json" FAKE_HEALTH="${work}/health.json" bash "$script")"
+python3 -I - "$out" <<'CHECK'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["status"] == "unmeasured", d
+assert d["reason"] == "member list unread", d
+CHECK
+
 printf 'not-json' >"${work}/members.json"
 out="$(FAKE_MEMBERS="${work}/members.json" FAKE_HEALTH="${work}/health.json" bash "$script")"
 python3 -I - "$out" <<'PY'
