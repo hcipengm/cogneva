@@ -81,6 +81,8 @@ pub async fn replicate_objects(
 ) -> Result<ReplicateReport, Box<dyn std::error::Error>> {
     backend.ensure_ready().await?;
     std::fs::create_dir_all(dir)?;
+    let partial_dir = dir.join(".partials");
+    std::fs::create_dir_all(&partial_dir)?;
     let started = std::time::Instant::now();
     let mut cursor = load_cursor(dir)?;
     let mut keys = backend.list(None).await?;
@@ -107,7 +109,7 @@ pub async fn replicate_objects(
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let partial = std::path::PathBuf::from(format!("{}.partial", dest.display()));
+        let partial = partial_dir.join(uuid::Uuid::new_v4().to_string());
         let (bytes, _digest) =
             match crate::pg_wal_archive::download_object_to_file(backend, &key, &partial).await {
                 Ok(downloaded) => downloaded,
@@ -399,9 +401,12 @@ mod tests {
         std::fs::create_dir_all(&dest).unwrap();
         let error = replicate_objects(&backend, dir.path()).await.unwrap_err();
         assert!(!error.to_string().is_empty());
-        let partial = dir.path().join("objects/raw/x.partial");
-        assert!(
-            !partial.exists(),
+        let partials = dir.path().join(".partials");
+        let leftovers = std::fs::read_dir(&partials)
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        assert_eq!(
+            leftovers, 0,
             "a failed replication pass must not leave a partial object behind"
         );
     }
