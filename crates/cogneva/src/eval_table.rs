@@ -1226,17 +1226,16 @@ fn missing_dependencies(
         ));
     }
     // 这一条是 `NotWired` 了：树里有实现（平台 Job 后端），缺的只可能
-    // 是「这次没把它接进来」——宿主上没有容器机器、数据根里没有官方脚本、或者被开关关掉了。
+    // 是「这次没把它接进来」——平台没有可用的 kubectl 运行时、数据根里没有官方脚本、或者被开关关掉了。
     // 原因由接线那一步写下来，照着念；没有再写上「没接上」这个不含指引的兜底。
     if benchmarks.contains(&"swe-bench-pro") && wiring.swe_pro.is_none() {
         missing.push(Missing::new(
             "swe-bench-pro",
             MissingScope::Column("swe-bench-pro".to_string()),
             Absence::NotWired,
-            wiring
-                .swe_pro_reason
-                .clone()
-                .unwrap_or_else(|| "the container backend is not wired into this run".to_string()),
+            wiring.swe_pro_reason.clone().unwrap_or_else(|| {
+                "the platform Job backend is not wired into this run".to_string()
+            }),
         ));
     }
     // HLE 这一列与上面两条同形：三件工具在树里都有实现，缺的只可能是这一跑没把它接进来
@@ -4008,8 +4007,8 @@ mod tests {
     /// 这次被开关关了），下一步分别是装机器、取脚本、改开关。原因没传下来时印的那句兜底必须
     /// 仍然说得出「是接线这一步的事」——写成「树里没有实现」，读的人会去做一件已经做完的事。
     #[test]
-    fn an_unwired_container_backend_reports_why_it_was_not_wired() {
-        let why = "no container machine is usable on this host: …";
+    fn an_unwired_swe_pro_job_backend_reports_why_it_was_not_wired() {
+        let why = "no usable kubectl runtime is available for the platform Job backend: …";
         let with_reason = Wiring {
             swe_pro_reason: Some(why.into()),
             ..Default::default()
@@ -4027,7 +4026,7 @@ mod tests {
         );
         let fallback = line(&Wiring::default());
         assert!(
-            fallback.ends_with("not-wired\tthe container backend is not wired into this run"),
+            fallback.ends_with("not-wired\tthe platform Job backend is not wired into this run"),
             "{fallback}"
         );
         assert!(
