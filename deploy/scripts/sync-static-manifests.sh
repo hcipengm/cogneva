@@ -322,60 +322,23 @@ for yml in sorted(static_dir.glob("*.yaml")):
     if want_text != text:
         write(yml, want_text)
 
-# ---- 3b. 纯 PVC 静态文件：整份由渲染器输出拼回 ----
-# 这些文件曾经是手写的声明；渲染器已接管同一批 claim，保留第二份手写 spec 会让
-# 一处改动只在静态基线上生效、渲染器却仍输出旧形状。只处理整份文件都是 PVC 的
-# 清单：混合文件里的 PVC 仍按 spec 由 parity 比对，避免重写工作负载正文。
+# ---- 3b. A44：静态 PVC 基线已退场，不再生成/保留 PVCS 清单 ----
 for yml in sorted(static_dir.glob("*.yaml")):
-    text = yml.read_text()
-    try:
-        docs = [d for d in yaml.safe_load_all(text) if isinstance(d, dict) and d.get("kind")]
-    except Exception:  # noqa: BLE001
-        continue
-    if not docs or any(doc.get("kind") != "PersistentVolumeClaim" for doc in docs):
-        continue
-    parts = []
-    for doc in docs:
-        key = (doc["kind"], (doc.get("metadata") or {}).get("name"))
-        src = rendered_docs.get(key)
-        if src is None:
-            problems.append(
-                f"{yml.relative_to(root)} 的 {key[0]}/{key[1]} 在 k3s-single 渲染产物里没有出处"
-            )
-            break
-        parts.append(src.read_text())
-    else:
-        want = "---\n".join(parts)
-        if want != text:
-            write(yml, want)
-
-# ---- 3c. 混合文件里的 PVC：拆到渲染器自己生成的清单 ----
-# 工作负载正文仍留在原文件，但 PVC spec 不再手写：它由渲染器同一份输出生成，
-# 命名表从渲染结果减去纯 PVC 文件里已覆盖的对象得到，不另写一份名单。
-pure_names = set()
-for yml in sorted(static_dir.glob("*.yaml")):
-    if yml.name == "pvcs-generated.yaml":
-        continue
     try:
         docs = [d for d in yaml.safe_load_all(yml.read_text()) if isinstance(d, dict) and d.get("kind")]
     except Exception:  # noqa: BLE001
         continue
-    if docs and all(d.get("kind") == "PersistentVolumeClaim" for d in docs):
-        pure_names.update((d.get("metadata") or {}).get("name") for d in docs)
-
-mixed_parts = []
-for (kind, name), src in sorted(rendered_docs.items(), key=lambda item: item[0][1]):
-    if kind == "PersistentVolumeClaim" and name not in pure_names:
-        mixed_parts.append(src.read_text())
-if mixed_parts:
-    generated = static_dir / "pvcs-generated.yaml"
-    want = "---\n".join(mixed_parts)
-    if not generated.exists() or generated.read_text() != want:
-        write(generated, want)
-else:
-    generated = static_dir / "pvcs-generated.yaml"
-    if generated.exists():
+    if docs and all(doc.get("kind") == "PersistentVolumeClaim" for doc in docs):
+        if mode == "write":
+            yml.unlink()
+        else:
+            problems.append(f"{yml.relative_to(root)} 是静态 PVC 基线；A44 终态不含静态 PVC")
+generated = static_dir / "pvcs-generated.yaml"
+if generated.exists():
+    if mode == "write":
         generated.unlink()
+    else:
+        problems.append("deploy/k3s/pvcs-generated.yaml 是静态 PVC 生成物；A44 终态不含它")
     kustom = static_dir / "kustomization.yaml"
     if kustom.exists():
         kustom_text = kustom.read_text()
@@ -384,7 +347,10 @@ else:
             if "pvcs-generated.yaml" not in line
         )
         if kept != kustom_text:
-            write(kustom, kept)
+            if mode == "write":
+                write(kustom, kept)
+            else:
+                problems.append("kustomization 仍引用已退场的 pvcs-generated.yaml")
 
 # ---- 4. 版本标签：静态清单里本平台工作负载的版本，跟着渲染产物走 ----
 # 发布版本的**声明**只有一处（Cargo.toml），chart values 是它的第二份写法，静态清单是

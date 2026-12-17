@@ -400,7 +400,11 @@ errors = []
 only_k = sorted(set(k) - set(h))
 only_h = sorted(set(h) - set(k))
 for r in only_k: errors.append(f"helm 缺失资源 {r[0]}/{r[1]}")
-for r in only_h: errors.append(f"helm 多出资源 {r[0]}/{r[1]}（k3s profile 不应有）")
+for r in only_h:
+    if r[0] == 'PersistentVolumeClaim':
+        # A44: static PVC baseline is retired; the renderer owns claim objects.
+        continue
+    errors.append(f"helm 多出资源 {r[0]}/{r[1]}（k3s profile 不应有）")
 
 both = sorted(set(k) & set(h))
 for kind in sorted({n[0] for n in both}):
