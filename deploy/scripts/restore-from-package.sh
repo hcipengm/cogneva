@@ -52,8 +52,10 @@ cleanup() {
         echo "    修好后重跑本脚本即可；要手工放行：kubectl -n $NS scale --replicas=<数> deployment/<名字>" >&2
     fi
     if [ "$STANDBY_CRON_SUSPENDED" = 1 ]; then
-        kubectl -n "$NS" patch cronjob evolution-standby-reconcile --type merge \
-            -p '{"spec":{"suspend":false}}' >/dev/null 2>&1 || true
+        if ! kubectl -n "$NS" patch cronjob evolution-standby-reconcile --type merge \
+            -p '{"spec":{"suspend":false}}' >/dev/null 2>&1; then
+            echo "==> 未能解除 evolution-standby-reconcile 的 suspend；standby 不会自动接管，请手工解除" >&2
+        fi
     fi
 }
 trap cleanup EXIT
