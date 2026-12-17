@@ -165,6 +165,8 @@ fn resolve_placement_site(metadata_site: Option<&str>, env_site: Option<&str>) -
     clean(metadata_site).or_else(|| clean(env_site))
 }
 
+/// Parse the case's retry metadata. Blank means zero retries; non-numeric or
+/// negative values are errors, so invalid input cannot silently become a zero.
 fn job_retries(case: &EvalCase) -> anyhow::Result<u32> {
     let Some(raw) = case
         .metadata
