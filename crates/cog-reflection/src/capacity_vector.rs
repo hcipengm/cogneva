@@ -1291,8 +1291,16 @@ fn site_probe_addresses(nodes: &Value) -> BTreeMap<String, String> {
     out
 }
 
+fn host_port(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 async fn tcp_round_trip_milliseconds(address: &str, port: u16, samples: usize) -> Option<f64> {
-    let target = format!("{address}:{port}");
+    let target = host_port(address, port);
     let mut values = Vec::new();
     for _ in 0..samples.max(1) {
         let started = Instant::now();
@@ -1354,7 +1362,7 @@ fn bandwidth_probe_targets(nodes: &Value, endpoints: Option<&Value>) -> BTreeMap
                     .or_else(|| ports.first())
                     .and_then(|p| p.get("port").and_then(Value::as_u64))
             });
-        let Some(port) = port else {
+        let Some(port) = port.and_then(|value| u16::try_from(value).ok()) else {
             continue;
         };
         for address in subset
@@ -1373,7 +1381,7 @@ fn bandwidth_probe_targets(nodes: &Value, endpoints: Option<&Value>) -> BTreeMap
                 continue;
             };
             out.entry(site.to_string())
-                .or_insert_with(|| format!("{ip}:{port}"));
+                .or_insert_with(|| host_port(ip, port));
         }
     }
     out
@@ -1640,7 +1648,7 @@ fn node_exporter_targets(nodes: &Value) -> Vec<(String, String)> {
                 })
             });
         if let Some(ip) = ip {
-            out.push((name.to_string(), format!("{ip}:{NODE_EXPORTER_PORT}")));
+            out.push((name.to_string(), host_port(ip, NODE_EXPORTER_PORT)));
         }
     }
     out
@@ -3070,6 +3078,13 @@ mod tests {
         assert_eq!(root_filesystem_used_bytes(empty_fs), Some(0));
         let only_size = "node_filesystem_size_bytes{fstype=\"ext4\",mountpoint=\"/\"} 1000\n";
         assert_eq!(root_filesystem_used_bytes(only_size), None);
+    }
+
+    #[test]
+    fn host_port_brackets_ipv6_addresses() {
+        assert_eq!(host_port("10.0.0.1", 9100), "10.0.0.1:9100");
+        assert_eq!(host_port("fd00::1", 10250), "[fd00::1]:10250");
+        assert_eq!(host_port("[fd00::1]", 10250), "[fd00::1]:10250");
     }
 
     #[test]
