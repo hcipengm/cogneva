@@ -1946,16 +1946,34 @@ fn effective_keep_count(dir: &Path, seed: usize, rpo_seconds: u64) -> usize {
             return seed;
         }
     };
-    let sizes: Vec<u64> = packages
-        .iter()
-        .filter_map(|path| std::fs::metadata(path).ok())
-        .map(|metadata| metadata.len())
-        .collect();
-    let mtimes: Vec<std::time::SystemTime> = packages
-        .iter()
-        .filter_map(|path| std::fs::metadata(path).ok())
-        .filter_map(|metadata| metadata.modified().ok())
-        .collect();
+    let mut sizes = Vec::with_capacity(packages.len());
+    let mut mtimes = Vec::with_capacity(packages.len());
+    for path in &packages {
+        let metadata = match std::fs::metadata(path) {
+            Ok(metadata) => metadata,
+            Err(e) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %e,
+                    "备份包元数据读不出来，这一趟的保留数用声明值"
+                );
+                return seed;
+            }
+        };
+        let modified = match metadata.modified() {
+            Ok(modified) => modified,
+            Err(e) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %e,
+                    "备份包修改时间读不出来，这一趟的保留数用声明值"
+                );
+                return seed;
+            }
+        };
+        sizes.push(metadata.len());
+        mtimes.push(modified);
+    }
     let volume_keep = keep_count_for_volume(volume_capacity_bytes(dir), &sizes, seed);
     match keep_count_for_rpo(&mtimes, rpo_seconds) {
         Some(rpo_keep) => volume_keep.min(rpo_keep),
@@ -9838,6 +9856,26 @@ mod tests {
         assert!(not_a_dir.exists(), "看不见卷时什么都不该被删掉");
         // 保留数退回声明值，而不是「0 份能装下」算出的 1。
         assert_eq!(effective_keep_count(&not_a_dir, 7, 0), 7);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_package_metadata_keeps_the_declared_retention() {
+        let dir = tempfile::tempdir().unwrap();
+        for suffix in ["01", "02"] {
+            let name = format!("cogneva-backup-2026-10-18_{suffix}.tar.zst");
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        std::os::unix::fs::symlink(
+            dir.path().join("missing-target"),
+            dir.path().join("cogneva-backup-2026-10-18_03.tar.zst"),
+        )
+        .unwrap();
+        assert_eq!(
+            effective_keep_count(dir.path(), 7, 86_400),
+            7,
+            "partial metadata must not shrink the derived keep count"
+        );
     }
 
     #[test]
