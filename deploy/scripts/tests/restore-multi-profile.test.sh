@@ -27,6 +27,8 @@ grep -Fq 'volumes[?(@.name=="app-data")].persistentVolumeClaim.claimName' "${scr
     || fail "restore does not follow the live cogneva app-data claim"
 grep -Fq '拒绝猜测恢复目标卷' "${script}" \
     || fail "restore guesses a data claim when the live deployment does not name one"
+grep -Fq 'cogneva-evolution' "${script}" \
+    || fail "restore does not follow the live evolution app-data claim"
 grep -Fq 'claimName: $DATA_CLAIM' "${script}" \
     || fail "restore Job still mounts a transcribed data claim"
 grep -Fq 'emptyDir: {}' "${script}" \

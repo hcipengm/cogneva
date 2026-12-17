@@ -332,7 +332,13 @@ EVOLUTION_AFFINITY=""
 # cogneva-evolution-v2-data and a hardcoded old name restores no data root.
 EVOLUTION_DATA_CLAIM="$(kubectl -n "$NS" get deployment cogneva-evolution \
     -o jsonpath='{.spec.template.spec.volumes[?(@.name=="app-data")].persistentVolumeClaim.claimName}' 2>/dev/null || true)"
-[ -n "$EVOLUTION_DATA_CLAIM" ] || EVOLUTION_DATA_CLAIM=cogneva-evolution-data-pvc
+if [ -z "$EVOLUTION_DATA_CLAIM" ]; then
+    if kubectl -n "$NS" get deployment cogneva-evolution >/dev/null 2>&1; then
+        echo "无法从 deployment/cogneva-evolution 读出 app-data 卷的 claimName；拒绝猜测恢复目标卷" >&2
+        exit 1
+    fi
+    EVOLUTION_DATA_CLAIM=cogneva-evolution-data-pvc
+fi
 if kubectl -n "$NS" get pvc "$EVOLUTION_DATA_CLAIM" >/dev/null 2>&1; then
     EVOLUTION_ENV='            - name: COGNEVA_RESTORE_EXTRA_DATA_ROOTS
               value: "evolution=/var/lib/cogneva-evolution-data"'
