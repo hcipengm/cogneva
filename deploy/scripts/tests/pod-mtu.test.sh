@@ -27,7 +27,11 @@ flags_of() { awk -v n="$1" '$1 == n { print $2 }' "$links"; }
 case "$1" in
     route)
         if [ "${2:-}" = "get" ] && [ -n "${3:-}" ]; then
-            echo "$3 dev easytier0 src 10.0.0.10 uid 0"
+            if [ "${FAKE_NO_TUNNEL_ROUTE:-0}" = "1" ]; then
+                echo "$3 dev eth0 src 10.0.0.10 uid 0"
+            else
+                echo "$3 dev easytier0 src 10.0.0.10 uid 0"
+            fi
             exit 0
         fi
         exit 1
@@ -341,6 +345,12 @@ FAKE_LINK_FAIL=1 bash "${script}" > "${tmp}/link-fail.txt" 2> "${tmp}/link-fail.
 grep -q 'cannot read the link table' "${tmp}/link-fail.err" \
     || fail "an unreadable link table was not named"
 [ "$(tunnel_mtu)" = "1240" ] || fail "an unreadable link table still changed the tunnel"
+echo 1200 > "${FAKE_PATH}"
+: > "${FAKE_CLUSTER_READING}"
+FAKE_NO_TUNNEL_ROUTE=1 bash "${script}" > "${tmp}/no-tunnel.txt" 2> "${tmp}/no-tunnel.err"
+grep -q 'no peer route selects an overlay tunnel' "${tmp}/no-tunnel.err" \
+    || fail "missing tunnel route was not named"
+[ "$(tunnel_mtu)" = "1240" ] || fail "a missing tunnel route still changed the MTU"
 echo 1240 > "${FAKE_PATH}"
 
 # A lossy path that still carries the frame must not be read as a small MTU.
