@@ -19,6 +19,7 @@ mkdir -p "${bin}" "${tmp}/pods"
 
 cat > "${bin}/ip" <<'SH'
 #!/usr/bin/env bash
+if [ "${FAKE_LINK_FAIL:-0}" = "1" ] && [ "${1:-}" = "-o" ]; then exit 1; fi
 links="${FAKE_LINKS:?}"
 log="${FAKE_LOG:?}"
 mtu_of() { awk -v n="$1" '$1 == n { print $3 }' "$links"; }
@@ -335,6 +336,12 @@ FAKE_ANNOTATE_FAIL=1 bash "${script}" > "${tmp}/annotate-fail.txt" 2> "${tmp}/an
 grep -q 'cannot publish this node' "${tmp}/annotate-fail.err" \
     || fail "a failed tunnel MTU annotation publish was silent"
 [ "$(tunnel_mtu)" = "1240" ] || fail "a failed annotation stopped the local MTU update"
+echo 1200 > "${FAKE_PATH}"
+FAKE_LINK_FAIL=1 bash "${script}" > "${tmp}/link-fail.txt" 2> "${tmp}/link-fail.err"
+grep -q 'cannot read the link table' "${tmp}/link-fail.err" \
+    || fail "an unreadable link table was not named"
+[ "$(tunnel_mtu)" = "1240" ] || fail "an unreadable link table still changed the tunnel"
+echo 1240 > "${FAKE_PATH}"
 
 # A lossy path that still carries the frame must not be read as a small MTU.
 # The fake path loses 15 of every 16 probes regardless of size; a size that
