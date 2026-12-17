@@ -4254,16 +4254,22 @@ fn verify_package_against_manifest(
                 report.files, report.bytes
             ));
         }
-        if !report.newest_segment.is_empty()
-            && !pkg_dir
+        if !report.newest_segment.is_empty() {
+            if !is_plain_file_name(&report.newest_segment) {
+                problems.push(format!(
+                    "postgres_wal: newest segment {:?} is not a plain file name",
+                    report.newest_segment
+                ));
+            } else if !pkg_dir
                 .join(PG_WAL_DIR)
                 .join(&report.newest_segment)
                 .is_file()
-        {
-            problems.push(format!(
-                "postgres_wal: newest segment {:?} is not in the package",
-                report.newest_segment
-            ));
+            {
+                problems.push(format!(
+                    "postgres_wal: newest segment {:?} is not in the package",
+                    report.newest_segment
+                ));
+            }
         }
     }
 
@@ -4301,26 +4307,27 @@ fn verify_package_against_manifest(
                 "etcd: snapshot name {:?} is not a plain file name",
                 report.name
             ));
-        }
-        let path = pkg_dir.join(ETCD_DIR).join(&report.name);
-        match std::fs::metadata(&path) {
-            Err(_) => problems.push(format!(
-                "etcd: manifest declares snapshot {:?} but the package does not hold it",
-                report.name
-            )),
-            Ok(meta) if meta.len() != report.bytes => problems.push(format!(
-                "etcd: snapshot {:?} declared {} byte(s), package holds {}",
-                report.name,
-                report.bytes,
-                meta.len()
-            )),
-            Ok(_) => {
-                let digest = package_digest(&path)?;
-                if digest != report.digest {
-                    problems.push(format!(
-                        "etcd: snapshot {:?} digest {} does not match the declared {}",
-                        report.name, digest, report.digest
-                    ));
+        } else {
+            let path = pkg_dir.join(ETCD_DIR).join(&report.name);
+            match std::fs::metadata(&path) {
+                Err(_) => problems.push(format!(
+                    "etcd: manifest declares snapshot {:?} but the package does not hold it",
+                    report.name
+                )),
+                Ok(meta) if meta.len() != report.bytes => problems.push(format!(
+                    "etcd: snapshot {:?} declared {} byte(s), package holds {}",
+                    report.name,
+                    report.bytes,
+                    meta.len()
+                )),
+                Ok(_) => {
+                    let digest = package_digest(&path)?;
+                    if digest != report.digest {
+                        problems.push(format!(
+                            "etcd: snapshot {:?} digest {} does not match the declared {}",
+                            report.name, digest, report.digest
+                        ));
+                    }
                 }
             }
         }
