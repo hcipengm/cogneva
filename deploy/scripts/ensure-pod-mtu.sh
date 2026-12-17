@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Keep every pod packet inside what the cross-site path actually carries.
 #
-# The one-overlay shape has no flannel.1 and no VXLAN header: the pod interface
+# The one-overlay shape has no VXLAN header: the pod interface
 # MTU is the tunnel device's measured MTU directly. The rule binary-searches the
 # largest ICMP payload that comes back from each overlay peer, takes the
 # smallest of those (the worst path any frame may have to cross), and derives
@@ -35,7 +35,7 @@ IPV4_ICMP_HEADER="${IPV4_ICMP_HEADER:-28}"
 # bound again without the daemon being restarted.
 # cap: fixed — RFC 791 最小重组缓冲 576 字节。
 PROBE_FLOOR="${PROBE_FLOOR:-576}"
-ceiling_file="${FLANNEL_MTU_CEILING_FILE:-/run/cogneva-flannel-mtu.ceiling}"
+ceiling_file="${POD_MTU_CEILING_FILE:-/run/cogneva-pod-mtu.ceiling}"
 
 # A size passes when *one* echo out of a single burst of this many returns. A
 # frame over the path's MTU is dropped whole, so one reply proves the size got
@@ -76,7 +76,7 @@ link_mtu() { # <dev>
 set_mtu() { # <dev> <mtu> <what>
     local dev="$1" mtu="$2" what="$3"
     "${IP[@]}" link set dev "$dev" mtu "$mtu"
-    echo "flannel-mtu: $what $dev -> $mtu"
+    echo "pod-mtu: $what $dev -> $mtu"
 }
 
 # Every overlay peer is a path a frame may have to cross; the bound is the
@@ -97,7 +97,7 @@ done < <("${EASYTIER_CLI[@]}" peer 2>/dev/null | awk -F'|' '
     }')
 
 if [ "${#peers[@]}" -eq 0 ]; then
-    echo "flannel-mtu: no overlay peer answers the peer table; leaving the bound as it is"
+    echo "pod-mtu: no overlay peer answers the peer table; leaving the bound as it is"
     exit 0
 fi
 
@@ -124,7 +124,7 @@ while read -r line; do
     esac
 done < <("${IP[@]}" -o link show)
 if [ -z "$p2p_devs" ]; then
-    echo "flannel-mtu: no point-to-point tunnel on this host; the LAN size stands"
+    echo "pod-mtu: no point-to-point tunnel on this host; the LAN size stands"
     exit 0
 fi
 tunnel="${TUNNEL_DEV:-}"
@@ -146,7 +146,7 @@ fi
 # run on a host records whatever EasyTier created, so raising the bound again
 # after the path recovers never exceeds what the daemon was started to carry.
 device_mtu="$(link_mtu "$tunnel")"
-[ -n "$device_mtu" ] || { echo "flannel-mtu: cannot read $tunnel's MTU; left alone"; exit 0; }
+[ -n "$device_mtu" ] || { echo "pod-mtu: cannot read $tunnel's MTU; left alone"; exit 0; }
 ceiling="$device_mtu"
 if [ -r "$ceiling_file" ]; then
     read -r saved < "$ceiling_file" || saved=""
@@ -196,7 +196,7 @@ inner=""
 for peer in "${peers[@]}"; do
     payload="$(largest_passing "$peer" $((ceiling - IPV4_ICMP_HEADER)))"
     if [ -z "$payload" ]; then
-        echo "flannel-mtu: $peer did not answer at the smallest probed size; skipping it"
+        echo "pod-mtu: $peer did not answer at the smallest probed size; skipping it"
         continue
     fi
     size=$((payload + IPV4_ICMP_HEADER))
@@ -210,7 +210,7 @@ if [ -z "$inner" ]; then
     if [ "${DRY_RUN:-0}" != "1" ] && [ "$device_mtu" -lt "$ceiling" ]; then
         "${IP[@]}" link set dev "$tunnel" mtu "$device_mtu"
     fi
-    echo "flannel-mtu: no peer carried a frame at any probed size; the path is unreadable, leaving the bound as it is"
+    echo "pod-mtu: no peer carried a frame at any probed size; the path is unreadable, leaving the bound as it is"
     exit 0
 fi
 
@@ -224,7 +224,7 @@ now="$(date +%s)"
     "${KUBECTL[@]}" annotate node "$node_name" "cogneva.io/tunnel-mtu=$inner" "cogneva.io/tunnel-mtu-at=$now" --overwrite >/dev/null 2>&1 || true
 cluster_raw=""
 if ! cluster_raw="$("${KUBECTL[@]}" get nodes -o jsonpath='{range .items[*]}{.metadata.annotations.cogneva\.io/tunnel-mtu}{"|"}{.metadata.annotations.cogneva\.io/tunnel-mtu-at}{"\n"}{end}' 2>/dev/null)"; then
-    echo "flannel-mtu: cluster narrowest reading unreadable; the local reading stands" >&2
+    echo "pod-mtu: cluster narrowest reading unreadable; the local reading stands" >&2
     cluster_raw=""
 fi
 cluster_inner="$(printf '%s\n' "$cluster_raw" | awk -F'|' -v now="$now" -v max_age="$CLUSTER_READING_MAX_AGE" '
@@ -245,12 +245,12 @@ target_pod="$inner"
     if [ "${DRY_RUN:-0}" != "1" ] && [ "$device_mtu" -lt "$ceiling" ]; then
         "${IP[@]}" link set dev "$tunnel" mtu "$device_mtu"
     fi
-    echo "flannel-mtu: narrowest path ($narrowest) carries only $inner bytes; under the IPv4 minimum, leaving the bound as it is"
+    echo "pod-mtu: narrowest path ($narrowest) carries only $inner bytes; under the IPv4 minimum, leaving the bound as it is"
     exit 0
 }
 
 if [ "${DRY_RUN:-0}" = "1" ]; then
-    echo "flannel-mtu: would set $tunnel $device_mtu -> $inner and pod eth0 -> $target_pod (narrowest path $narrowest carries $inner; no VXLAN)"
+    echo "pod-mtu: would set $tunnel $device_mtu -> $inner and pod eth0 -> $target_pod (narrowest path $narrowest carries $inner; no VXLAN)"
     exit 0
 fi
 
@@ -263,7 +263,7 @@ cni_conf="${POD_CNI_CONFLIST:-/etc/cni/net.d/10-cogneva-bridge.conflist}"
 if [ -f "$cni_conf" ]; then
     if ! grep -q "\"mtu\"[[:space:]]*:[[:space:]]*${target_pod}\([^0-9]\|$\)" "$cni_conf"; then
         sed -i -E "s/(\"mtu\"[[:space:]]*:[[:space:]]*)[0-9]+/\1${target_pod}/" "$cni_conf"
-        echo "flannel-mtu: $cni_conf mtu -> $target_pod"
+        echo "pod-mtu: $cni_conf mtu -> $target_pod"
     fi
 fi
 
@@ -281,7 +281,7 @@ while read -r id; do
     [ -n "$current_pod" ] || continue
     [ "$current_pod" = "$target_pod" ] && continue
     "${NSENTER[@]}" -t "$pid" -n "${IP[@]}" link set dev eth0 mtu "$target_pod" 2>/dev/null \
-        && echo "flannel-mtu: pod $id eth0 $current_pod -> $target_pod"
+        && echo "pod-mtu: pod $id eth0 $current_pod -> $target_pod"
 done <<< "$containers"
 
-echo "flannel-mtu: bound $target_pod (narrowest path $narrowest carries $inner; no VXLAN, pod MTU = tunnel MTU)"
+echo "pod-mtu: bound $target_pod (narrowest path $narrowest carries $inner; no VXLAN, pod MTU = tunnel MTU)"
