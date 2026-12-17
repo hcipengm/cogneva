@@ -336,10 +336,16 @@ pub const WORKSPACE_MOUNT_PATH: &str = "/workspace";
 pub const INPUT_DIR_PATH: &str = "/workspace/input";
 pub const OUTPUT_DIR_PATH: &str = "/workspace/output";
 
-/// Job 名的形状：`eval-<dataset>-<case>-<task 的一段>`，只留 DNS 标签允许的字符。
+/// 任务号不是只取前缀：前缀相同的两次重跑（例如长 id 只差尾部）不能撞成同一个
+/// Job 名，否则第二次会被认成「已经跑过」。
+// cap: fixed — 48-bit hash suffix keeps the Job name unique within the 63-char DNS label limit
+const JOB_NAME_HASH_BYTES: usize = 6;
+
+/// Job 名的形状：`eval-<dataset>-<case>-<task 的一段>-<task id hash>`，只留 DNS 标签
+/// 允许的字符，长度不超过 63。
 ///
-/// 带任务那一段是故意的：同一道题重跑两次是两个 Job，名字撞了会让第二次被认成
-/// 「已经跑过」。
+/// 带任务片段与任务号哈希是故意的：同一道题重跑两次是两个 Job，名字撞了会让第二次
+/// 被认成「已经跑过」。
 fn job_name(case: &QueuedCase, task_id: &str) -> String {
     let clip = |s: &str, n: usize| -> String {
         s.chars()
@@ -358,10 +364,56 @@ fn job_name(case: &QueuedCase, task_id: &str) -> String {
             .trim_end_matches('-')
             .to_string()
     };
+    let digest: String = blake3::hash(task_id.as_bytes()).as_bytes()[..JOB_NAME_HASH_BYTES]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     format!(
-        "eval-{}-{}-{}",
-        clip(&case.dataset, 20),
-        clip(&case.case_id, 24),
-        clip(task_id, 10)
+        "eval-{}-{}-{}-{}",
+        clip(&case.dataset, 14),
+        clip(&case.case_id, 18),
+        clip(task_id, 8),
+        digest
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queued_case(dataset: &str, case_id: &str) -> QueuedCase {
+        QueuedCase {
+            dataset: dataset.into(),
+            case_id: case_id.into(),
+            entrypoint: "./run.sh".into(),
+            workspace: WorkspaceRef {
+                rev: "abc123".into(),
+                paths: vec!["src/".into()],
+            },
+            isolation: Isolation::Untrusted,
+            timeout_secs: 600,
+            retries: 0,
+        }
+    }
+
+    #[test]
+    fn job_names_are_dns_safe_bounded_and_distinct_for_reruns() {
+        let case = queued_case("SWE/Pro", "Case With Spaces");
+        let first = job_name(&case, "task-00000001");
+        let second = job_name(&case, "task-00000002");
+        assert_ne!(
+            first, second,
+            "two reruns whose task ids share a prefix must not collide"
+        );
+        for name in [&first, &second] {
+            assert!(name.len() <= 63, "{name}");
+            assert!(name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+            assert!(!name.starts_with('-') && !name.ends_with('-'), "{name}");
+        }
+        let punctuation = job_name(&queued_case("!!!", "???"), "---");
+        assert!(punctuation.len() <= 63);
+        assert!(!punctuation.ends_with('-'), "{punctuation}");
+    }
 }
