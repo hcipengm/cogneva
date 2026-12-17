@@ -54,6 +54,22 @@ done
 
 rev="$(git --git-dir="${dir}" rev-parse "${branch}")"
 now="$(date +%s)"
-printf 'mirrored_at=%s\nrev=%s\nsource=%s\n' "${now}" "${rev}" "${url}" > "${stamp}.partial"
+lag=""
+if [ -f "${stamp}" ]; then
+    prev="$(sed -n 's/^mirrored_at=//p' "${stamp}" | head -1)"
+    case "${prev}" in
+    ''|*[!0-9]*) ;;
+    *)
+        lag=$((now - prev))
+        [ "${lag}" -ge 0 ] || lag=0
+        ;;
+    esac
+fi
+{
+    printf 'mirrored_at=%s\nrev=%s\nsource=%s\n' "${now}" "${rev}" "${url}"
+    # Between two successful refreshes the mirror lags the upstream by the
+    # interval since the previous stamp; this is the published RPO reading.
+    [ -z "${lag}" ] || printf 'mirror_lag_seconds=%s\n' "${lag}"
+} > "${stamp}.partial"
 mv "${stamp}.partial" "${stamp}"
 say "mirror holds ${rev} (${stamp})"

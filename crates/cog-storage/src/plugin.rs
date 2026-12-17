@@ -49,8 +49,12 @@ where
                             ));
                         }
                     }
-                } else if !retry_delay.is_zero() {
-                    tokio::time::sleep(retry_delay).await;
+                } else {
+                    // Without a process lifecycle signal there is no outer
+                    // startup budget to stop retrying; fail instead of looping
+                    // forever (unit tests and library callers have no
+                    // ShutdownSignal published).
+                    return Err(detail);
                 }
             }
         }
@@ -196,7 +200,11 @@ impl cog_core::SystemPlugin for StoragePlugin {
                     },
                 )
                 .await
-                .map_err(cog_core::SFError::Config)?;
+                .map_err(|e| {
+                    cog_core::SFError::Config(format!(
+                        "Database migration failed (strict_persistence=true): {e}"
+                    ))
+                })?;
                 info!("Database migrations applied successfully");
             } else {
                 match crate::migrate::Migrator::new(migrations_dir)
@@ -2451,11 +2459,12 @@ mod budget_tests {
 
     #[tokio::test]
     async fn a_transient_startup_failure_is_retried_until_the_database_answers() {
+        let shutdown = cog_core::ShutdownSignal::new();
         let mut attempts = 0u64;
         let mut observed = Vec::new();
         let value = retry_startup_connect(
             std::time::Duration::ZERO,
-            None,
+            Some(&shutdown),
             || {
                 attempts += 1;
                 let n = attempts;
