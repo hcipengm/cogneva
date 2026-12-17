@@ -70,6 +70,7 @@ const CONTAINER_NAME: &str = "app";
 // cap: fixed — Kubernetes DNS label limit (63) minus the `-xxxxx` suffix the
 // Job controller appends to a pod name (5 random chars plus hyphen).
 const POD_NAME_MAX_LEN: usize = 63 - 6;
+// cap: fixed — deterministic Job name prefix for SWE-bench Pro eval Jobs.
 const POD_NAME_PREFIX: &str = "swe-pro-";
 // cap: fixed — 4-byte (32-bit) SHA-256 prefix makes deterministic Job names
 // collision-resistant across distinct case ids without approaching the DNS limit.
