@@ -33,12 +33,12 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --dir)
             [ "$#" -ge 2 ] || die "--dir needs a directory argument"
-            mirror_dir="$2"
+            mirror_dir="$(printf '%s' "$2" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
             shift 2
             ;;
         --remotes)
             [ "$#" -ge 2 ] || die "--remotes needs at least one URL"
-            remotes="$2"
+            remotes="$(printf '%s' "$2" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
             shift 2
             ;;
         -h|--help)
