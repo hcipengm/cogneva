@@ -234,16 +234,20 @@ pub async fn upload_git_mirror_bundle_from_env() -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
-pub async fn restore_objects_from_env() -> Result<(), Box<dyn std::error::Error>> {
-    let config = crate::config_loader::load();
-    let backend = crate::object_store::backend(&config)?;
-    let dir = PathBuf::from(
+fn object_replicator_dir_from_env() -> PathBuf {
+    PathBuf::from(
         std::env::var(OBJECT_REPLICATOR_DIR_ENV)
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| OBJECT_REPLICATOR_DEFAULT_DIR.to_string()),
-    );
+    )
+}
+
+pub async fn restore_objects_from_env() -> Result<(), Box<dyn std::error::Error>> {
+    let config = crate::config_loader::load();
+    let backend = crate::object_store::backend(&config)?;
+    let dir = object_replicator_dir_from_env();
     let (uploaded, skipped, bytes) = restore_objects_to_backend(&backend, &dir).await?;
     println!(
         "object-replicator-restore: uploaded={} skipped={} bytes={}",
@@ -279,13 +283,7 @@ fn collect_files(
 pub async fn replicate_objects_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let config = crate::config_loader::load();
     let backend = crate::object_store::backend(&config)?;
-    let dir = PathBuf::from(
-        std::env::var(OBJECT_REPLICATOR_DIR_ENV)
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| OBJECT_REPLICATOR_DEFAULT_DIR.to_string()),
-    );
+    let dir = object_replicator_dir_from_env();
     let report = replicate_objects(&backend, &dir).await?;
     println!(
         "object-replicator: scanned={} copied={} bytes={} bytes_per_second={} lag_seconds={} cursor={}",
