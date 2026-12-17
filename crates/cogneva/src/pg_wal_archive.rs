@@ -291,12 +291,21 @@ pub async fn upload_file_to_object(
     let mut bytes = 0u64;
     let mut buf = vec![0u8; 1024 * 1024];
     loop {
-        let n = file.read(&mut buf)?;
+        let n = match file.read(&mut buf) {
+            Ok(n) => n,
+            Err(error) => {
+                cog_core::ignore_lost!(writer.abort().await);
+                return Err(error.into());
+            }
+        };
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
-        writer.write(&buf[..n]).await?;
+        if let Err(error) = writer.write(&buf[..n]).await {
+            cog_core::ignore_lost!(writer.abort().await);
+            return Err(error.into());
+        }
         bytes += n as u64;
     }
     writer.finish().await?;
