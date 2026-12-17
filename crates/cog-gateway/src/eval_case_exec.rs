@@ -104,6 +104,13 @@ pub async fn execute_case(
         )
             .into_response();
     };
+    if req.case_id.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "empty_case_id"})),
+        )
+            .into_response();
+    }
     if req.entrypoint.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
@@ -241,6 +248,13 @@ pub async fn submit_case_job(req: EvalCaseJobRequest) -> Response {
         }
     };
     let namespace = client.namespace().to_string();
+    if req.task_id.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "empty_task_id"})),
+        )
+            .into_response();
+    }
     let job = match untrusted_job_manifest(&req, &namespace) {
         Ok(job) => job,
         Err(error) => {
@@ -384,6 +398,12 @@ mod tests {
         let (status, body) = read_body(execute_case(Some(&backend), request("  ")).await).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"], "empty_entrypoint");
+
+        let mut no_case = request("./run.sh");
+        no_case.case_id = "   ".into();
+        let (status, body) = read_body(execute_case(Some(&backend), no_case).await).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "empty_case_id");
 
         let mut rel = request("./run.sh");
         rel.workspace = Some("relative/dir".into());
