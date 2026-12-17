@@ -73,6 +73,8 @@ pub enum CaseError {
     EmptyWorkspaceRev,
     /// 没说放哪些路径进去（空列表＝一张空树，那不是这道题）。
     EmptyWorkspacePaths,
+    /// 工作树路径必须留在仓库相对范围内：不能绝对路径、不能含 `..` 段。
+    UnsafeWorkspacePath,
     /// 没有时限：这道题永远不会结束，也永远不会被判为停住。
     NoTimeout,
     /// 不可信的题不能进笼：隔离等级是它的身份，不是提示。
@@ -110,6 +112,16 @@ impl QueuedCase {
             || self.workspace.paths.iter().all(|p| p.trim().is_empty())
         {
             return Err(CaseError::EmptyWorkspacePaths);
+        }
+        let safe_path = |p: &str| {
+            !p.is_empty()
+                && p.trim() == p
+                && !p.starts_with('/')
+                && !p.split('/').any(|segment| segment == "..")
+                && !p.contains('\0')
+        };
+        if !self.workspace.paths.iter().all(|p| safe_path(p)) {
+            return Err(CaseError::UnsafeWorkspacePath);
         }
         if self.timeout_secs == 0 {
             return Err(CaseError::NoTimeout);

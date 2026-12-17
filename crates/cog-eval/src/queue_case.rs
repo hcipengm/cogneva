@@ -209,6 +209,10 @@ mod tests {
         assert_eq!(case.validate(), Err(CaseError::EmptyWorkspacePaths));
         case.workspace.paths = vec!["  ".into()];
         assert_eq!(case.validate(), Err(CaseError::EmptyWorkspacePaths));
+        case.workspace.paths = vec!["../etc".into()];
+        assert_eq!(case.validate(), Err(CaseError::UnsafeWorkspacePath));
+        case.workspace.paths = vec!["/abs".into()];
+        assert_eq!(case.validate(), Err(CaseError::UnsafeWorkspacePath));
         case.workspace.paths = vec!["src/".into()];
 
         case.timeout_secs = 0;
