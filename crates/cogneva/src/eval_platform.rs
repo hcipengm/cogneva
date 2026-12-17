@@ -471,6 +471,9 @@ impl PlatformApiRunner {
         // 两者在载荷上必须是两种形状。
         input["isolation"] = serde_json::json!(request.isolation);
         if let Some(workspace) = &request.workspace {
+            workspace
+                .validate()
+                .map_err(|error| anyhow::anyhow!("eval workspace is invalid: {error:?}"))?;
             input["workspace"] = serde_json::to_value(workspace)?;
         }
         input[cog_core::contract::prompt::PROMPT_CONTRACT_KEY] =
