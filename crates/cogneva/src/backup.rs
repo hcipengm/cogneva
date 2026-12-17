@@ -5464,12 +5464,14 @@ fn write_restore_expectation(
     if expectation.policy_stores.is_empty() && expectation.decision_trials.is_none() {
         return Ok(());
     }
-    // 目录由交接单自己的位置决定：它落在哪一层，那一层就是要建的。
+    // 目录由交接单自己的位置决定：它落在哪一层，那一层就是要建的。写得原子：
+    // 崩在半路留下半截 JSON 会让下一次启动把它读成「没有交接单」。
     let path = cog_reflection::RestoreExpectation::path_in(target);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(&path, serde_json::to_vec_pretty(&expectation)?)?;
+    cog_core::atomic_write::write_bytes(
+        &path,
+        &serde_json::to_vec_pretty(&expectation)?,
+        cog_core::atomic_write::Durability::SameKernel,
+    )?;
     Ok(())
 }
 
