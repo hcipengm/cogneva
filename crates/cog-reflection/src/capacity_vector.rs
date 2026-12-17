@@ -806,10 +806,11 @@ pub fn capacity_vectors_with_inputs(
 
 /// Bounded-probe throughput: bytes carried over a positive measured window.
 pub fn network_bandwidth_bytes_per_second(bytes: u64, elapsed_seconds: f64) -> Option<f64> {
-    if elapsed_seconds <= 0.0 {
+    if !elapsed_seconds.is_finite() || elapsed_seconds <= 0.0 {
         return None;
     }
-    Some(bytes as f64 / elapsed_seconds)
+    let rate = bytes as f64 / elapsed_seconds;
+    rate.is_finite().then_some(rate)
 }
 
 /// Turn two node network-counter readings into a bytes-per-second rate. A
@@ -820,10 +821,11 @@ pub fn network_demand_rate(
     current_bytes: u64,
     elapsed_seconds: f64,
 ) -> Option<f64> {
-    if elapsed_seconds <= 0.0 || current_bytes < previous_bytes {
+    if !elapsed_seconds.is_finite() || elapsed_seconds <= 0.0 || current_bytes < previous_bytes {
         return None;
     }
-    Some((current_bytes - previous_bytes) as f64 / elapsed_seconds)
+    let rate = (current_bytes - previous_bytes) as f64 / elapsed_seconds;
+    rate.is_finite().then_some(rate)
 }
 
 /// Node label updates for one capacity vector round: sites with no measured
@@ -3480,10 +3482,17 @@ mod tests {
     fn network_demand_rates_are_measured_or_absent() {
         assert_eq!(network_bandwidth_bytes_per_second(1_000, 0.5), Some(2000.0));
         assert_eq!(network_bandwidth_bytes_per_second(1_000, 0.0), None);
+        assert_eq!(network_bandwidth_bytes_per_second(1_000, f64::NAN), None);
+        assert_eq!(
+            network_bandwidth_bytes_per_second(1_000, f64::INFINITY),
+            None
+        );
         assert_eq!(network_demand_rate(100, 200, 2.0), Some(50.0));
         assert_eq!(network_demand_rate(100, 100, 2.0), Some(0.0));
         assert_eq!(network_demand_rate(200, 100, 2.0), None);
         assert_eq!(network_demand_rate(100, 200, 0.0), None);
+        assert_eq!(network_demand_rate(100, 200, f64::NAN), None);
+        assert_eq!(network_demand_rate(100, 200, 1e-320), None);
         let readings = CapacityVectorReadings::new();
         readings.record(vec![CapacityVector {
             site: "server".into(),
