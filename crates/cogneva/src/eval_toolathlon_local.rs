@@ -278,18 +278,23 @@ impl LocalTools {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow::anyhow!("the saved output {id} carries no `content`"))?;
         let label = data.get("label").and_then(|v| v.as_str()).unwrap_or("");
-        let chars: Vec<char> = content.chars().collect();
-        let total = chars.len();
-        let total_pages = total.div_ceil(PAGE_SIZE).max(1);
-        let start = page * PAGE_SIZE;
-        let chunk: String = chars.iter().skip(start).take(PAGE_SIZE).collect();
+        let (start, chunk, total, total_pages) = overlong_page(content, page);
         Ok(format!(
             "[{id}] label='{label}' | page {}/{} | chars {start}–{} of {total}\n\n{chunk}",
-            page + 1,
+            page.saturating_add(1),
             total_pages,
-            start + chunk.chars().count()
+            start.saturating_add(chunk.chars().count())
         ))
     }
+}
+
+fn overlong_page(content: &str, page: usize) -> (usize, String, usize, usize) {
+    let chars: Vec<char> = content.chars().collect();
+    let total = chars.len();
+    let total_pages = total.div_ceil(PAGE_SIZE).max(1);
+    let start = page.saturating_mul(PAGE_SIZE);
+    let chunk: String = chars.iter().skip(start).take(PAGE_SIZE).collect();
+    (start, chunk, total, total_pages)
 }
 
 fn def(name: &str, description: &str, parameters: serde_json::Value) -> ToolDefinition {
@@ -345,6 +350,15 @@ mod tests {
         );
         assert!(none.definitions().is_empty());
         assert!(!none.handles("claim_done"));
+    }
+
+    #[test]
+    fn an_extreme_page_number_saturates_instead_of_overflowing() {
+        let (start, chunk, total, pages) = overlong_page("abcdef", usize::MAX);
+        assert_eq!(total, 6);
+        assert_eq!(pages, 1);
+        assert!(start >= total);
+        assert!(chunk.is_empty());
     }
 
     /// 送进 Pod 的那段脚本要能存活任意字节：载荷只在 base64 里出现。
