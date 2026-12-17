@@ -1645,7 +1645,7 @@ impl QdrantHttp {
         });
         Ok(Self {
             client: cog_net::build_streaming_client(&config)?,
-            base: base.trim_end_matches('/').to_string(),
+            base: base.trim().trim_end_matches('/').to_string(),
         })
     }
 
@@ -5011,6 +5011,11 @@ async fn restore_seaweedfs(
                         .collect::<Vec<_>>()
                         .join(std::path::MAIN_SEPARATOR_STR);
                     out.push((key, path));
+                } else if entry.file_type()?.is_symlink() {
+                    tracing::warn!(
+                        path = %path.display(),
+                        "seaweedfs restore: symlink skipped; only regular files are uploaded"
+                    );
                 }
             }
             Ok(())
