@@ -1336,7 +1336,8 @@ pub fn parse_cpu_millicores(text: &str) -> Option<u64> {
     if !value.is_finite() || value < 0.0 {
         return None;
     }
-    Some((value * factor).round() as u64)
+    let scaled = (value * factor).round();
+    (scaled.is_finite() && scaled < u64::MAX as f64).then_some(scaled as u64)
 }
 
 /// 解析一个数量字符串成字节。
@@ -1367,7 +1368,8 @@ pub fn parse_memory_bytes(text: &str) -> Option<u64> {
     if !value.is_finite() || value < 0.0 {
         return None;
     }
-    Some((value * suffix_factor as f64).round() as u64)
+    let scaled = (value * suffix_factor as f64).round();
+    (scaled.is_finite() && scaled < u64::MAX as f64).then_some(scaled as u64)
 }
 
 /// 一个声明的 `resources` 块。
@@ -4495,6 +4497,8 @@ mod tests {
         assert_eq!(parse_cpu_millicores("2"), Some(2000));
         assert_eq!(parse_cpu_millicores("0.5"), Some(500));
         assert_eq!(parse_cpu_millicores("1000000n"), Some(1));
+        assert_eq!(parse_cpu_millicores("1e30"), None);
+        assert_eq!(parse_memory_bytes("1e30Gi"), None);
         assert_eq!(parse_memory_bytes("512Mi"), Some(512 * 1024 * 1024));
         assert_eq!(parse_memory_bytes("1Gi"), Some(1024 * 1024 * 1024));
         assert_eq!(parse_memory_bytes("64Mi"), Some(64 * 1024 * 1024));
