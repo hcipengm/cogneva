@@ -109,13 +109,6 @@ fn foreign_limits() -> Result<ExecLimits, String> {
             .trim()
             .parse::<f64>()
             .map_err(|e| format!("`{key}` is not a number ({e})"))
-            .and_then(|value| {
-                if value.is_finite() && value > 0.0 {
-                    Ok(value)
-                } else {
-                    Err(format!("`{key}` must be a positive number, got {value}"))
-                }
-            })
     };
     let cpus = number(ENV_FOREIGN_CPUS)?;
     let memory_mb = number(ENV_FOREIGN_MEMORY_MB)?;
