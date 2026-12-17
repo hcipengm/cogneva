@@ -272,21 +272,25 @@ if [ -f "$cni_conf" ]; then
     fi
 fi
 
-containers="$("${CRICTL[@]}" ps -q 2>/dev/null || true)"
-host_net="$(readlink /proc/1/ns/net 2>/dev/null || true)"
-while read -r id; do
-    [ -n "${id:-}" ] || continue
-    pid="$("${CRICTL[@]}" inspect --output go-template --template '{{.info.pid}}' "$id" 2>/dev/null || true)"
-    case "${pid:-0}" in ''|0|*[!0-9]*) continue ;; esac
-    # A host-network container shares the node's own namespace: its "eth0" is
-    # the physical NIC, and setting it here would shrink the LAN itself.
-    pod_net="$(readlink "/proc/$pid/ns/net" 2>/dev/null || true)"
-    [ -n "$host_net" ] && [ "$host_net" = "$pod_net" ] && continue
-    current_pod="$("${NSENTER[@]}" -t "$pid" -n "${IP[@]}" -o link show eth0 2>/dev/null | sed -n 's/.* mtu \([0-9][0-9]*\).*/\1/p' || true)"
-    [ -n "$current_pod" ] || continue
-    [ "$current_pod" = "$target_pod" ] && continue
-    "${NSENTER[@]}" -t "$pid" -n "${IP[@]}" link set dev eth0 mtu "$target_pod" 2>/dev/null \
-        && echo "pod-mtu: pod $id eth0 $current_pod -> $target_pod"
-done <<< "$containers"
+host_net="${POD_MTU_HOST_NETNS:-$(readlink /proc/1/ns/net 2>/dev/null || true)}"
+if [ -z "$host_net" ]; then
+    echo "pod-mtu: cannot read the host network namespace; skipping running pod MTU updates" >&2
+else
+    containers="$("${CRICTL[@]}" ps -q 2>/dev/null || true)"
+    while read -r id; do
+        [ -n "${id:-}" ] || continue
+        pid="$("${CRICTL[@]}" inspect --output go-template --template '{{.info.pid}}' "$id" 2>/dev/null || true)"
+        case "${pid:-0}" in ''|0|*[!0-9]*) continue ;; esac
+        # A host-network container shares the node's own namespace: its "eth0" is
+        # the physical NIC, and setting it here would shrink the LAN itself.
+        pod_net="$(readlink "/proc/$pid/ns/net" 2>/dev/null || true)"
+        [ "$host_net" = "$pod_net" ] && continue
+        current_pod="$("${NSENTER[@]}" -t "$pid" -n "${IP[@]}" -o link show eth0 2>/dev/null | sed -n 's/.* mtu \([0-9][0-9]*\).*/\1/p' || true)"
+        [ -n "$current_pod" ] || continue
+        [ "$current_pod" = "$target_pod" ] && continue
+        "${NSENTER[@]}" -t "$pid" -n "${IP[@]}" link set dev eth0 mtu "$target_pod" 2>/dev/null \
+            && echo "pod-mtu: pod $id eth0 $current_pod -> $target_pod"
+    done <<< "$containers"
+fi
 
 echo "pod-mtu: bound $target_pod (narrowest path $narrowest carries $inner; no VXLAN, pod MTU = tunnel MTU)"

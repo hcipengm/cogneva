@@ -204,6 +204,7 @@ export FAKE_CLUSTER_READING="${tmp}/cluster-reading"
 : > "${FAKE_CLUSTER_READING}"
 export POD_MTU_CEILING_FILE="${tmp}/ceiling"
 export POD_CNI_CONFLIST="${tmp}/no-bridge.conflist"
+export POD_MTU_HOST_NETNS="${tmp}/host-netns"
 
 tunnel_mtu() { awk '$1 == "easytier0" { print $3 }' "${FAKE_LINKS}"; }
 other_tunnel_mtu() { awk '$1 == "tailscale0" { print $3 }' "${FAKE_LINKS}"; }
