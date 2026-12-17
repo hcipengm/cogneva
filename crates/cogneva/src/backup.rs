@@ -5157,7 +5157,15 @@ fn check_provenance_against(
         tracing::info!("包或二进制没有声明 schema 版本（旧格式），不判代次");
     }
 
-    if !manifest.revision.is_empty() && manifest.revision != current_rev {
+    if manifest.revision.is_empty() {
+        if !acceptance.explicit {
+            return Err(
+                "包 manifest 没有源码 revision，无法核对代次；确认要继续请设 COGNEVA_RESTORE_ACCEPT_REV_MISMATCH=1 后重跑"
+                    .into(),
+            );
+        }
+        tracing::warn!("包 manifest 没有源码 revision；跨代恢复已被显式接受");
+    } else if manifest.revision != current_rev {
         // 前进方向的恢复是常态：空白机装的是公开仓库当前这一版，而包可能来自
         // 几天前。判据不是「rev 相等」，而是「包那一版被本源包含」——这个事实
         // 只有仓库能回答，所以由恢复脚本在宿主上算好，二进制核对它点名的对象。
@@ -10153,6 +10161,25 @@ mod tests {
                 .contains("COGNEVA_RESTORE_ACCEPT_REV_MISMATCH"),
             "错误里要点名那个开关：{err}"
         );
+    }
+
+    #[test]
+    fn a_package_without_a_revision_needs_an_explicit_accept() {
+        let mut manifest = manifest_with(Vec::new());
+        manifest.revision = String::new();
+        manifest.schema_version = 42;
+        let err = check_provenance_against(&manifest, "abc", 42, &RevAcceptance::default())
+            .expect_err("缺少 rev 不能绕过代次核对");
+        assert!(
+            err.to_string()
+                .contains("COGNEVA_RESTORE_ACCEPT_REV_MISMATCH"),
+            "错误里要点名那个开关：{err}"
+        );
+        let accepted = RevAcceptance {
+            explicit: true,
+            ..RevAcceptance::default()
+        };
+        check_provenance_against(&manifest, "abc", 42, &accepted).unwrap();
     }
 
     /// 包比源码旧是正常的升级路径：脚本在宿主上证明了「包 rev 是本源的祖先」，
