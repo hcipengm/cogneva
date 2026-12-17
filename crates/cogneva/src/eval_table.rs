@@ -2162,7 +2162,18 @@ async fn wiring_from_config(args: &EvalTableArgs) -> Wiring {
         });
         match http.as_ref() {
             Some(http) => {
-                match cog_extension::executor_backend(system.sandbox_executor_url.clone()) {
+                let sandbox_url = system
+                    .sandbox_executor_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty());
+                let sandbox_backend = match sandbox_url {
+                    Some(url) => cog_extension::executor_backend(Some(url.to_string())),
+                    None => Err(cog_core::SFError::Agent(
+                        "no sandbox executor URL is configured; the evaluation table will not fall back to a host executor".into(),
+                    )),
+                };
+                match sandbox_backend {
                     Ok(sandbox) => {
                         // A39：`platform-shell` 每一题的环境就是平台执行器的笼——同一份执行器
                         // 后端按题造一个 `CageCaseEnv`，工具与判分都落在那只笼里。
