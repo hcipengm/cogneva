@@ -157,6 +157,12 @@ mod tests {
         assert_eq!(flows.len(), 1);
         assert_eq!(flows[0].name, "swe-agent");
         assert_eq!(flows[0].columns, vec!["swe-bench-pro"]);
+        let multi = parse_flows(
+            "swe-agent\tswe-bench-pro,platform-shell\tsweagent solve\n",
+            limits,
+        )
+        .unwrap();
+        assert_eq!(multi[0].columns, vec!["swe-bench-pro", "platform-shell"]);
         assert!(parse_flows("bad\tline", limits).is_err());
         assert!(parse_flows("x\tcol\ta\textra", limits).is_err());
         assert!(parse_flows("x\t,\tcmd", limits).is_err());
