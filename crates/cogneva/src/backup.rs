@@ -661,6 +661,12 @@ fn parse_extra_data_roots(
         if name == "app" {
             return Err(format!("{var}: `app` 是主数据根的名字，不能重复").into());
         }
+        if !is_plain_file_name(name) {
+            return Err(format!(
+                "{var}: root name {name:?} must be one plain path segment (it becomes a directory in the package)"
+            )
+            .into());
+        }
         if roots.iter().any(|(n, _)| n == name) {
             return Err(format!("{var}: 根名 {name:?} 重复").into());
         }
@@ -10251,6 +10257,9 @@ mod tests {
         assert!(parse_extra_data_roots(var, Some("=/var/lib/x".into())).is_err());
         assert!(parse_extra_data_roots(var, Some("app=/var/lib/x".into())).is_err());
         assert!(parse_extra_data_roots(var, Some("a=/x,a=/y".into())).is_err());
+        assert!(parse_extra_data_roots(var, Some("../escape=/x".into())).is_err());
+        assert!(parse_extra_data_roots(var, Some("a/b=/x".into())).is_err());
+        assert!(parse_extra_data_roots(var, Some("./a=/x".into())).is_err());
     }
 
     /// 只填本节用得到的段：其余段空着，恢复产物层不看它们。
