@@ -222,6 +222,7 @@ bash "${script}" > "${tmp}/out1.txt"
 [ "$(other_tunnel_mtu)" = "1280" ] || fail "a different point-to-point device was resized instead of the overlay tunnel: $(cat "${tmp}/out1.txt")"
 [ "$(cat "${FAKE_POD_DIR}/pod-4001")" = "1240" ] || fail "a running pod's interface kept the old bound: $(cat "${tmp}/out1.txt")"
 [ "$(cat "${FAKE_POD_DIR}/pod-4002")" = "1240" ] || fail "a running pod's interface kept the old bound: $(cat "${tmp}/out1.txt")"
+! grep -qi flannel "${tmp}/out1.txt" || fail "terminal pod MTU output still mentions flannel"
 grep -q "annotate node .*cogneva.io/tunnel-mtu=1240" "${FAKE_KUBECTL_LOG}" || fail "the measured value was not published for the other hosts"
 echo "OK: the bound is measured from the narrowest path"
 
