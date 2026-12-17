@@ -525,6 +525,22 @@ fn env_path_or(key: &str, default: &str) -> PathBuf {
     env_path(key).unwrap_or_else(|| PathBuf::from(default))
 }
 
+fn parsed_env_or<T>(
+    key: &str,
+    raw: Option<&str>,
+    default: T,
+) -> Result<T, Box<dyn std::error::Error>>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(default);
+    };
+    raw.parse::<T>()
+        .map_err(|error| format!("{key}={raw:?} is invalid: {error}").into())
+}
+
 impl BackupConfig {
     pub fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
         let database_url = std::env::var(cog_core::env::DATABASE_URL)
@@ -544,18 +560,23 @@ impl BackupConfig {
                 std::env::var(BACKUP_EXTRA_DATA_ROOTS_ENV).ok(),
             )?,
             etcd_snapshot_dir: env_path(BACKUP_ETCD_SNAPSHOT_DIR_ENV),
-            keep_count: std::env::var("COGNEVA_BACKUP_KEEP")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(7),
-            rpo_seconds: std::env::var("COGNEVA_BACKUP_RPO_SECONDS")
-                .ok()
-                .and_then(|v| v.trim().parse().ok())
-                .unwrap_or(0),
-            run_deadline_seconds: std::env::var("COGNEVA_BACKUP_RUN_DEADLINE_SECONDS")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(DEFAULT_RUN_DEADLINE_SECONDS),
+            keep_count: parsed_env_or(
+                "COGNEVA_BACKUP_KEEP",
+                std::env::var("COGNEVA_BACKUP_KEEP").ok().as_deref(),
+                7,
+            )?,
+            rpo_seconds: parsed_env_or(
+                "COGNEVA_BACKUP_RPO_SECONDS",
+                std::env::var("COGNEVA_BACKUP_RPO_SECONDS").ok().as_deref(),
+                0,
+            )?,
+            run_deadline_seconds: parsed_env_or(
+                "COGNEVA_BACKUP_RUN_DEADLINE_SECONDS",
+                std::env::var("COGNEVA_BACKUP_RUN_DEADLINE_SECONDS")
+                    .ok()
+                    .as_deref(),
+                DEFAULT_RUN_DEADLINE_SECONDS,
+            )?,
             offsite_dir: env_path(BACKUP_OFFSITE_DIR_ENV),
             git_remote_dir: env_path(cog_core::env::BACKUP_GIT_REMOTE_DIR),
             publish_dir: env_path(cog_core::env::BACKUP_PUBLISH_DIR),
@@ -7797,6 +7818,15 @@ pub async fn run_restore_from_env() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_numeric_environment_overrides_are_errors_not_silent_defaults() {
+        assert_eq!(parsed_env_or("K", None, 7u64).unwrap(), 7);
+        assert_eq!(parsed_env_or("K", Some("   "), 7u64).unwrap(), 7);
+        assert_eq!(parsed_env_or("K", Some(" 12 "), 7u64).unwrap(), 12);
+        assert!(parsed_env_or("K", Some("not-a-number"), 7u64).is_err());
+        assert!(parsed_env_or("K", Some("-1"), 7u64).is_err());
+    }
 
     #[test]
     fn optional_environment_paths_are_trimmed_and_blank_counts_as_absent() {
