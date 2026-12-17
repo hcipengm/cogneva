@@ -240,7 +240,8 @@ pub async fn restore_objects_from_env() -> Result<(), Box<dyn std::error::Error>
     let dir = PathBuf::from(
         std::env::var(OBJECT_REPLICATOR_DIR_ENV)
             .ok()
-            .filter(|s| !s.trim().is_empty())
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
             .unwrap_or_else(|| OBJECT_REPLICATOR_DEFAULT_DIR.to_string()),
     );
     let (uploaded, skipped, bytes) = restore_objects_to_backend(&backend, &dir).await?;
@@ -281,7 +282,8 @@ pub async fn replicate_objects_from_env() -> Result<(), Box<dyn std::error::Erro
     let dir = PathBuf::from(
         std::env::var(OBJECT_REPLICATOR_DIR_ENV)
             .ok()
-            .filter(|s| !s.trim().is_empty())
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
             .unwrap_or_else(|| OBJECT_REPLICATOR_DEFAULT_DIR.to_string()),
     );
     let report = replicate_objects(&backend, &dir).await?;
