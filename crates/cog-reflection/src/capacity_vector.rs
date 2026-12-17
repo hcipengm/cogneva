@@ -431,22 +431,39 @@ fn add(slot: &mut Option<u64>, value: Option<u64>) {
 }
 
 /// Requests for one pod, summed over its containers that declare them.
-fn pod_requests(pod: &Value) -> (Option<u64>, Option<u64>) {
+fn pod_requests(pod: &Value) -> (Option<u64>, Option<u64>, bool) {
     let mut cpu = None;
     let mut memory = None;
-    if let Some(containers) = pod.pointer("/spec/containers").and_then(Value::as_array) {
-        for container in containers {
-            if let Some(requests) = container.pointer("/resources/requests") {
-                if let Some(raw) = requests.get("cpu").and_then(Value::as_str) {
-                    add(&mut cpu, parse_cpu_millicores(raw));
-                }
-                if let Some(raw) = requests.get("memory").and_then(Value::as_str) {
-                    add(&mut memory, parse_bytes(raw));
+    let mut unreadable = false;
+    match pod.pointer("/spec/containers") {
+        Some(Value::Array(containers)) => {
+            for container in containers {
+                if let Some(requests) = container.pointer("/resources/requests") {
+                    if !requests.is_object() {
+                        unreadable = true;
+                        continue;
+                    }
+                    if let Some(value) = requests.get("cpu") {
+                        let parsed = value.as_str().and_then(parse_cpu_millicores);
+                        if parsed.is_none() {
+                            unreadable = true;
+                        }
+                        add(&mut cpu, parsed);
+                    }
+                    if let Some(value) = requests.get("memory") {
+                        let parsed = value.as_str().and_then(parse_bytes);
+                        if parsed.is_none() {
+                            unreadable = true;
+                        }
+                        add(&mut memory, parsed);
+                    }
                 }
             }
         }
+        Some(_) => unreadable = true,
+        None => {}
     }
-    (cpu, memory)
+    (cpu, memory, unreadable)
 }
 
 /// One pod's observed usage from the metrics-server list.
@@ -567,6 +584,7 @@ pub fn capacity_vectors_with_inputs(
     // says which node (and therefore which site) the name belongs to.
     let mut usage_by_pod: HashMap<String, (Option<u64>, Option<u64>)> = HashMap::new();
     let mut sites_with_unread_usage: BTreeSet<String> = BTreeSet::new();
+    let mut sites_with_unread_allocation: BTreeSet<String> = BTreeSet::new();
     if let Some(usage) = usage {
         for item in usage
             .get("items")
@@ -605,9 +623,12 @@ pub fn capacity_vectors_with_inputs(
         let Some(vector) = by_site.get_mut(site) else {
             continue;
         };
-        let (cpu, memory) = pod_requests(&pod);
+        let (cpu, memory, requests_unreadable) = pod_requests(&pod);
         add(&mut vector.compute.requested_cpu_millicores, cpu);
         add(&mut vector.compute.requested_memory_bytes, memory);
+        if requests_unreadable {
+            sites_with_unread_allocation.insert(site.clone());
+        }
         if !cpu.is_none() || !memory.is_none() {
             vector
                 .sources
@@ -738,13 +759,20 @@ pub fn capacity_vectors_with_inputs(
     let pods_read = pods.get("items").and_then(Value::as_array).is_some();
     let usage_read = usage.is_some();
     for vector in by_site.values_mut() {
-        if pods_read {
+        if pods_read && !sites_with_unread_allocation.contains(&vector.site) {
             vector.compute.requested_cpu_millicores.get_or_insert(0);
             vector.compute.requested_memory_bytes.get_or_insert(0);
             vector
                 .sources
                 .entry("allocation".into())
                 .or_insert(Source::NodeStatus);
+        }
+        if sites_with_unread_allocation.contains(&vector.site) {
+            vector.compute.requested_cpu_millicores = None;
+            vector.compute.requested_memory_bytes = None;
+            vector
+                .sources
+                .insert("allocation".into(), Source::Unmeasured);
         }
         if usage_read && !sites_with_unread_usage.contains(&vector.site) {
             vector.compute.used_cpu_millicores.get_or_insert(0);
@@ -2446,6 +2474,23 @@ mod tests {
             Some(150 * 1024u64.pow(3))
         );
         assert_eq!(server.sources.get("compute"), Some(&Source::NodeStatus));
+    }
+
+    #[test]
+    fn a_malformed_request_keeps_the_site_allocation_unmeasured() {
+        let pods = json!({"items": [
+            {"metadata": {"name": "good"}, "spec": {"nodeName": "host-a",
+             "containers": [{"resources": {"requests": {"cpu": "1", "memory": "2Gi"}}}]},
+             "status": {"phase": "Running"}},
+            {"metadata": {"name": "bad"}, "spec": {"nodeName": "host-b",
+             "containers": [{"resources": {"requests": {"cpu": "not-a-quantity", "memory": "1Gi"}}}]},
+             "status": {"phase": "Running"}}
+        ]});
+        let vectors = capacity_vectors(&nodes(), &pods, None);
+        let server = &vectors[0];
+        assert_eq!(server.compute.requested_cpu_millicores, None);
+        assert_eq!(server.compute.requested_memory_bytes, None);
+        assert_eq!(server.sources.get("allocation"), Some(&Source::Unmeasured));
     }
 
     #[test]
