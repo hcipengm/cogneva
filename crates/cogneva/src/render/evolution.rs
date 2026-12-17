@@ -13,6 +13,9 @@ const RECONCILE_NAME: &str = "evolution-standby-reconcile";
 // cap: fixed — Kubernetes CronJob cadence for watching the advisory-lock lease;
 // the observer is a short read+scale and the lease itself releases on TCP close.
 const RECONCILE_SCHEDULE: &str = "* * * * *";
+// cap: fixed — retain one completed and one failed reconcile Job so the last
+// attempt's logs remain inspectable; completed reconcile Jobs are not state.
+const RECONCILE_HISTORY_LIMIT: i64 = 1;
 
 pub fn render(inputs: &Inputs) -> Result<Value, RenderError> {
     let text = super::profile_shapes::shape(EVOLUTION, inputs.profile)
@@ -158,8 +161,8 @@ pub fn standby_objects(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
             "schedule": RECONCILE_SCHEDULE,
             "timeZone": super::defaults::CLUSTER_TIMEZONE,
             "concurrencyPolicy": "Forbid",
-            "successfulJobsHistoryLimit": 1,
-            "failedJobsHistoryLimit": 1,
+            "successfulJobsHistoryLimit": RECONCILE_HISTORY_LIMIT,
+            "failedJobsHistoryLimit": RECONCILE_HISTORY_LIMIT,
             "jobTemplate": {
                 "spec": {
                     "backoffLimit": 1,
