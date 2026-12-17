@@ -9607,6 +9607,11 @@ mod tests {
             sha256: "0".repeat(64),
         });
         assert!(restore_rendered_manifests(pkg.path(), &manifest).is_err());
+        assert_eq!(
+            std::fs::read_to_string(out.path().join(RENDER_MANIFESTS_FILE)).unwrap(),
+            body,
+            "a failed restore must leave the previously restored manifests intact"
+        );
         assert!(
             !out.path()
                 .join(format!("{RENDER_MANIFESTS_FILE}.partial"))
