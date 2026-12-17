@@ -664,6 +664,13 @@ pub fn package_name(at: chrono::DateTime<Utc>) -> String {
 
 /// 表名只许小写字母/数字/下划线——标识符要拼进 COPY/TRUNCATE 语句，
 /// 白名单校验挡住畸形包里的注入面。
+/// One path segment that stays inside its parent directory. Manifest-supplied
+/// names (etcd snapshot, etc.) are checked before any join or restore write.
+fn is_plain_file_name(name: &str) -> bool {
+    let components: Vec<_> = std::path::Path::new(name).components().collect();
+    matches!(components.as_slice(), [std::path::Component::Normal(_)])
+}
+
 fn validate_table_name(name: &str) -> Result<(), Box<dyn std::error::Error>> {
     if name.is_empty()
         || !name
@@ -4289,6 +4296,12 @@ fn verify_package_against_manifest(
     // etcd：声明的快照必须在包里，字节数与摘要都要对得上——一份被截断的快照
     // 在文件系统上「在」，在恢复那一刻却不是一个能读的恢复点。
     if let Some(report) = &manifest.etcd_snapshot {
+        if !is_plain_file_name(&report.name) {
+            problems.push(format!(
+                "etcd: snapshot name {:?} is not a plain file name",
+                report.name
+            ));
+        }
         let path = pkg_dir.join(ETCD_DIR).join(&report.name);
         match std::fs::metadata(&path) {
             Err(_) => problems.push(format!(
@@ -4663,8 +4676,7 @@ fn restore_etcd_snapshot(
     let Some(report) = &manifest.etcd_snapshot else {
         return Ok(());
     };
-    let components: Vec<_> = std::path::Path::new(&report.name).components().collect();
-    if !matches!(components.as_slice(), [std::path::Component::Normal(_)]) {
+    if !is_plain_file_name(&report.name) {
         return Err(format!(
             "etcd snapshot name {:?} is not a plain file name",
             report.name
@@ -10051,6 +10063,16 @@ mod tests {
         assert!(validate_table_name("evil\"; DROP TABLE x; --").is_err());
         assert!(validate_table_name("Upper").is_err());
         assert!(validate_table_name("").is_err());
+    }
+
+    #[test]
+    fn plain_file_names_stay_inside_their_parent() {
+        assert!(is_plain_file_name("snapshot.db"));
+        assert!(!is_plain_file_name(""));
+        assert!(!is_plain_file_name("."));
+        assert!(!is_plain_file_name(".."));
+        assert!(!is_plain_file_name("../escape.db"));
+        assert!(!is_plain_file_name("sub/snapshot.db"));
     }
 
     #[test]
