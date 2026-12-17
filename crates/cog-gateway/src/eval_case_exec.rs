@@ -89,12 +89,7 @@ pub fn cage_command(workspace: &str, entrypoint: &str, timeout_secs: u64) -> Str
 /// 与 `cog_core::contract::eval_case_job::default_limits()` 同一组数；平台 Job 清单直接复用
 /// `cog_core::contract::eval_case_job::untrusted_job`，两条路共享同一份资源界定义。
 pub fn eval_case_limits() -> ResourceLimits {
-    ResourceLimits {
-        max_cpu_millicores: 2000,
-        max_memory_mb: 4096,
-        max_disk_mb: 10240,
-        allow_network: false,
-    }
+    cog_core::contract::eval_case_job::default_limits()
 }
 
 /// 跑一道题。`backend` 为 `None` 时 503——「这个部署没接执行器」不是一道题的失败。
@@ -440,20 +435,15 @@ mod tests {
         );
     }
 
-    /// 两个 crate 的默认上限是同一组数：这里改了而 cog-eval 没改，A39 的两条路会给同一道题
-    /// 两种机器。这一条在两边各钉一次（另一边是 `cog_core::contract::eval_case_job::default_limits` 的测试）。
+    /// 两条执行路共享同一份契约上限：网关不另存一组数，改了契约两边一起变。
     #[test]
-    fn the_server_limits_are_the_documented_eval_limits() {
+    fn the_server_limits_are_the_contract_eval_limits() {
         let l = eval_case_limits();
-        assert_eq!(
-            (
-                l.max_cpu_millicores,
-                l.max_memory_mb,
-                l.max_disk_mb,
-                l.allow_network
-            ),
-            (2000, 4096, 10240, false)
-        );
+        let expected = cog_core::contract::eval_case_job::default_limits();
+        assert_eq!(l.max_cpu_millicores, expected.max_cpu_millicores);
+        assert_eq!(l.max_memory_mb, expected.max_memory_mb);
+        assert_eq!(l.max_disk_mb, expected.max_disk_mb);
+        assert_eq!(l.allow_network, expected.allow_network);
     }
     #[test]
     fn an_untrusted_eval_job_manifest_carries_platform_labels_limits_and_wall() {

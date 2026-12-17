@@ -114,12 +114,7 @@ impl SandboxBackend for GatewaySandboxBackend {
 /// 端点与客户端对这道题的资源上限的**唯一**一份：两边各写一组数，会让「这一格拿到多少
 /// 机器」有两个答案。网关侧是 `cog_gateway::eval_case_exec::eval_case_limits`。
 pub fn eval_case_limits() -> ResourceLimits {
-    ResourceLimits {
-        max_cpu_millicores: 2000,
-        max_memory_mb: 4096,
-        max_disk_mb: 10240,
-        allow_network: false,
-    }
+    cog_core::contract::eval_case_job::default_limits()
 }
 
 #[cfg(test)]
