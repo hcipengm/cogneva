@@ -1814,9 +1814,23 @@ impl QdrantHttp {
         collection: &str,
         file: &Path,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let bytes = std::fs::read(file)?;
-        let part =
-            reqwest::multipart::Part::bytes(bytes).file_name(format!("{collection}.snapshot"));
+        let length = std::fs::metadata(file)?.len();
+        let initial = tokio::fs::File::open(file).await?;
+        let stream = futures::stream::try_unfold(initial, |mut file| async move {
+            let mut chunk = vec![0u8; SNAPSHOT_UPLOAD_CHUNK_BYTES];
+            let read = tokio::io::AsyncReadExt::read(&mut file, &mut chunk).await?;
+            if read == 0 {
+                Ok::<Option<(Vec<u8>, tokio::fs::File)>, std::io::Error>(None)
+            } else {
+                chunk.truncate(read);
+                Ok(Some((chunk, file)))
+            }
+        });
+        let part = reqwest::multipart::Part::stream_with_length(
+            reqwest::Body::wrap_stream(stream),
+            length,
+        )
+        .file_name(format!("{collection}.snapshot"));
         let form = reqwest::multipart::Form::new().part("snapshot", part);
         let resp = self
             .client
@@ -3252,6 +3266,8 @@ async fn run_backup_into(
 const MANIFEST_FILE: &str = "manifest.json";
 const SECRETS_DIR: &str = "secrets";
 const QDRANT_DIR: &str = "qdrant";
+// cap: fixed — streaming multipart upload chunk size; bounds memory while the bytes sent stay identical
+const SNAPSHOT_UPLOAD_CHUNK_BYTES: usize = 64 * 1024;
 
 fn valid_qdrant_collection_name(name: &str) -> bool {
     valid_qdrant_segment(name)
