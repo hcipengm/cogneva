@@ -3490,6 +3490,7 @@ mod tests {
             .expect("blank URL must fail");
         assert!(err.contains("no sandbox executor URL"), "{err}");
         assert!(sandbox_backend_from_url(Some("http://executor:9090")).is_ok());
+        assert!(sandbox_backend_from_url(Some(" , http://executor:9090 , ")).is_ok());
     }
 
     #[test]
