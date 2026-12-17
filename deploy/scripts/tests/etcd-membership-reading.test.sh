@@ -63,6 +63,15 @@ assert d["status"] == "unmeasured", d
 assert d["reason"] == "endpoint health unreadable", d
 CHECK
 
+printf '{"health":true}' >"${work}/health.json"
+out="$(FAKE_MEMBERS="${work}/members.json" FAKE_HEALTH="${work}/health.json" bash "$script")"
+python3 -I - "$out" <<'CHECK'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["status"] == "unmeasured", d
+assert d["reason"] == "endpoint health unreadable", d
+CHECK
+
 printf '[{"health":true},{"health":true},{"health":true}]' >"${work}/health.json"
 out="$(FAKE_CP_FAIL=1 FAKE_MEMBERS="${work}/members.json" FAKE_HEALTH="${work}/health.json" bash "$script")"
 python3 -I - "$out" <<'CHECK'

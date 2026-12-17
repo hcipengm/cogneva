@@ -48,6 +48,8 @@ if os.environ.get("HEALTH_RC", "0") != "0":
     unmeasured("endpoint health command failed")
 try:
     health = json.loads(os.environ.get("HEALTH", ""))
+    if not isinstance(health, list) or not all(isinstance(h, dict) for h in health):
+        raise ValueError("health answer is not a list of objects")
 except Exception:
     unmeasured("endpoint health unreadable")
 names = sorted(str(m.get("name", "")) for m in members)
