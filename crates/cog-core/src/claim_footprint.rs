@@ -167,7 +167,8 @@ pub fn quantity_bytes(text: &str) -> Option<f64> {
         "Ei" => 1024f64.powi(6),
         _ => return None,
     };
-    Some(value * factor)
+    let bytes = value * factor;
+    bytes.is_finite().then_some(bytes)
 }
 
 /// The footprint of one claim, read back out of a `/metrics` page.
@@ -182,7 +183,12 @@ pub fn claim_metric_from_exposition(text: &str, metric: &str, claim: &str) -> Op
     text.lines()
         .filter(|l| !l.starts_with('#'))
         .find_map(|line| {
-            let (head, value) = line.rsplit_once(' ')?;
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let split = line.find(|c: char| c.is_ascii_whitespace())?;
+            let (head, values) = line.split_at(split);
             let rest = head.strip_prefix(metric)?;
             let labels = rest.strip_prefix('{')?.strip_suffix('}')?;
             let matched = labels.split(',').any(|pair| {
@@ -194,7 +200,10 @@ pub fn claim_metric_from_exposition(text: &str, metric: &str, claim: &str) -> Op
             if !matched {
                 return None;
             }
-            value.trim().parse::<u64>().ok()
+            values
+                .split_whitespace()
+                .next()
+                .and_then(|value| value.parse::<u64>().ok())
         })
 }
 
@@ -497,6 +506,7 @@ mod tests {
         assert_eq!(quantity_bytes("abc"), None);
         assert_eq!(quantity_bytes(""), None);
         assert_eq!(quantity_bytes("5Zi"), None);
+        assert_eq!(quantity_bytes("9".repeat(400).as_str()), None);
     }
 
     #[test]
@@ -512,6 +522,8 @@ mod tests {
         // A page whose value cannot be read is not a small volume.
         let bad = "cogneva_data_volume_used_bytes{persistentvolumeclaim=\"p\"} NaN\n";
         assert_eq!(used_bytes_from_exposition(bad, "p"), None);
+        let tabbed = "cogneva_data_volume_used_bytes{persistentvolumeclaim=\"p\"}\t4096\n";
+        assert_eq!(used_bytes_from_exposition(tabbed, "p"), Some(4096));
     }
 
     /// The GC family is three separate readings on the same claim. The deployer
