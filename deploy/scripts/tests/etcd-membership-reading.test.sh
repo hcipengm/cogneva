@@ -12,7 +12,7 @@ trap 'rm -rf "$work"' EXIT
 cat >"${work}/kubectl" <<'FAKE'
 #!/usr/bin/env bash
 case "$*" in
-  *"get pods"*) printf 'etcd-0' ;;
+  *"get pods"*) if [ -z "${FAKE_NO_POD:-}" ]; then printf 'etcd-0'; fi ;;
   *"member list"*) cat "$FAKE_MEMBERS" ;;
   *"endpoint health"*) cat "$FAKE_HEALTH" ;;
   *"get nodes"*) printf 'node1\nnode2\nnode3\n' ;;
@@ -33,6 +33,18 @@ d = json.loads(sys.argv[1])
 assert d["status"] == "ok", d
 assert d["members"] == ["node1", "node2", "node3"], d
 PY
+
+out="$(FAKE_NO_POD=1 FAKE_MEMBERS="${work}/members.json" FAKE_HEALTH="${work}/health.json" COGNEVA_ETCD_MIGRATION_LOG="${log}" bash "$script")"
+python3 -I - "$out" "${log}" <<'CHECK'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["status"] == "unmeasured", d
+assert d["reason"] == "no etcd pod found", d
+assert d["observed_at"], d
+with open(sys.argv[2]) as fh:
+    logged = [json.loads(line) for line in fh if line.strip()]
+assert logged[-1]["status"] == "unmeasured", logged
+CHECK
 
 printf '{"members":[{"name":"node1"},{"name":"node2"}]}' >"${work}/members.json"
 out="$(FAKE_MEMBERS="${work}/members.json" FAKE_HEALTH="${work}/health.json" bash "$script")"
