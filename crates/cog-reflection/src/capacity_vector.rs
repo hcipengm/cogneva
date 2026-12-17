@@ -782,6 +782,11 @@ pub fn capacity_vectors_with_inputs(
                 .entry("demand".into())
                 .or_insert(Source::MetricsServer);
         }
+        if sites_with_unread_usage.contains(&vector.site) {
+            vector.compute.used_cpu_millicores = None;
+            vector.compute.used_memory_bytes = None;
+            vector.sources.insert("demand".into(), Source::Unmeasured);
+        }
         vector
             .sources
             .entry("compute".into())
@@ -2533,6 +2538,18 @@ mod tests {
         assert_eq!(
             server.compute.used_cpu_millicores, None,
             "a pod with no metrics-server series is unmeasured, not zero usage"
+        );
+        assert_eq!(server.compute.used_memory_bytes, None);
+        assert_eq!(server.sources.get("demand"), Some(&Source::Unmeasured));
+
+        let partial_usage = json!({"items": [
+            {"metadata": {"name": "a"}, "containers": [{"usage": {"cpu": "100m", "memory": "1Gi"}}]}
+        ]});
+        let partial = capacity_vectors(&nodes(), &pods(), Some(&partial_usage));
+        let server = &partial[0];
+        assert_eq!(
+            server.compute.used_cpu_millicores, None,
+            "one pod missing a series must not publish an understated site total"
         );
         assert_eq!(server.compute.used_memory_bytes, None);
         assert_eq!(server.sources.get("demand"), Some(&Source::Unmeasured));
