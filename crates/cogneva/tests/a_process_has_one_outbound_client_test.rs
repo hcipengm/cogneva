@@ -54,12 +54,7 @@ const CONSTRUCTION_CALLS: [(&str, usize); 4] = [
 /// 读法：多一处，说明同一进程里又有了第二份超时／连接池／代理；少一处，说明这里的
 /// 理由已经不成立——要么那个客户端被删了却没删这一行，要么它改走了工厂。两种都要
 /// 重新决定，改哪一边都行，就是不许留着一条替不存在的构造说话。
-const DECLARED: [(&str, &str); 13] = [
-    (
-        "crates/cogneva/src/evolution_standby.rs",
-        "集群内 Kubernetes API 的 Deployment scale 补丁只走 ServiceAccount CA 与 token，\
-         不走业务 http_client 配置；这条调用没有业务出口的超时/代理对象可共用",
-    ),
+const DECLARED: [(&str, &str); 12] = [
     (
         "crates/bootstrap/src/discovery.rs",
         "发现与入群跑在全新节点上，那时 `http_client` 段还不存在（也正是这一步去取的值）：\
