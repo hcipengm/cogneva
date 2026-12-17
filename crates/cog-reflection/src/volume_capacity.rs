@@ -768,6 +768,9 @@ pub fn limit_range_max_storage(json: &str) -> Result<Option<u64>, String> {
             let Some(bytes) = quantity_bytes(text) else {
                 return Err(format!("max.storage = {text} is not a quantity"));
             };
+            if bytes < 0.0 || bytes >= u64::MAX as f64 {
+                return Err(format!("max.storage = {text} is outside the byte range"));
+            }
             let bytes = bytes as u64;
             best = Some(best.map_or(bytes, |b| b.min(bytes)));
         }
@@ -805,7 +808,12 @@ pub fn quota_free_storage(json: &str, own_request: u64) -> Result<Option<u64>, S
         let Some(used) = quantity_bytes(used) else {
             return Err("quota used requests.storage is not a quantity".into());
         };
-        let room = (hard - used).max(0.0) as u64 + own_request;
+        if hard < 0.0 || hard >= u64::MAX as f64 || used < 0.0 || used >= u64::MAX as f64 {
+            return Err("quota storage quantity is outside the byte range".into());
+        }
+        let room = (hard as u64)
+            .saturating_sub(used as u64)
+            .saturating_add(own_request);
         free = Some(free.map_or(room, |f: u64| f.min(room)));
     }
     Ok(free)
