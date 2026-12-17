@@ -4648,7 +4648,10 @@ fn restore_rendered_manifests(
     let target = dir.join(RENDER_MANIFESTS_FILE);
     let partial = dir.join(format!("{RENDER_MANIFESTS_FILE}.partial"));
     std::fs::copy(&src, &partial)?;
-    restrict_to_owner(&partial, SECRET_FILE_MODE)?;
+    if let Err(error) = restrict_to_owner(&partial, SECRET_FILE_MODE) {
+        cog_core::ignore_lost!(std::fs::remove_file(&partial));
+        return Err(error.into());
+    }
     let copied = match package_digest(&partial) {
         Ok(digest) => digest,
         Err(error) => {
@@ -4712,7 +4715,10 @@ fn restore_etcd_snapshot(
     let target = target_dir.join(&report.name);
     let partial = target_dir.join(format!("{}.partial", report.name));
     std::fs::copy(&source, &partial)?;
-    restrict_to_owner(&partial, SECRET_FILE_MODE)?;
+    if let Err(error) = restrict_to_owner(&partial, SECRET_FILE_MODE) {
+        cog_core::ignore_lost!(std::fs::remove_file(&partial));
+        return Err(error.into());
+    }
     let digest = match package_digest(&partial) {
         Ok(digest) => digest,
         Err(error) => {
