@@ -119,10 +119,16 @@ newest_key="$(newest_field "$keys_json" created)"
 json_total_size() {
     printf '%s' "$1" | grep -oE '"total_size":[0-9]+' | head -1 | cut -d: -f2
 }
-stats_restore_json="$(restic stats --mode restore-size --json latest 2>/dev/null || true)"
-stats_raw_json="$(restic stats --mode raw-data --json latest 2>/dev/null || true)"
-restore_size="$(json_total_size "$stats_restore_json")"
-dedup_size="$(json_total_size "$stats_raw_json")"
+stats_field() { # <mode>
+    local mode="$1" out
+    if ! out="$(restic stats --mode "$mode" --json latest 2>/dev/null)"; then
+        echo "WARN: restic stats --mode ${mode} 失败，${mode} 体积读数写 null" >&2
+        return 0
+    fi
+    json_total_size "$out"
+}
+restore_size="$(stats_field restore-size)"
+dedup_size="$(stats_field raw-data)"
 
 json_or_null() { if [ -n "$1" ]; then printf '"%s"' "$1"; else printf 'null'; fi; }
 json_num_or_null() { if [ -n "$1" ]; then printf '%s' "$1"; else printf 'null'; fi; }
