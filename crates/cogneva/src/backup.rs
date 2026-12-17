@@ -4581,13 +4581,6 @@ pub async fn run_restore(pkg: &Path, overwrite: bool) -> Result<(), Box<dyn std:
     Ok(())
 }
 
-/// 把包里的进化 bare 仓 bundle 种回目标卷。
-///
-/// 目标可能是空卷（空白机刚 bootstrap，进化 init 还没跑），也可能是已经由公开
-/// 远端 seed 过的仓。后者不能直接 `fetch --force`：公开 main 可能比出包那一刻
-/// 更新，把 ref 拨回去会让部署器看到一次倒退。所以逐个 ref 合：目标没有的建出来，
-/// 能快进的快进，已经分叉的原样不动并点名——包里的那份仍在包内，不会因为这一步
-/// 被抹掉。
 /// Restore the rendered delivery manifests before the data plane. The control
 /// plane is rebuilt from the package's etcd snapshot and these manifests, so
 /// they belong to the same early recovery stage as secrets and etcd rather than
@@ -4829,6 +4822,13 @@ async fn restore_seaweedfs(
     Ok(())
 }
 
+/// 把包里的进化 bare 仓 bundle 种回目标卷。
+///
+/// 目标可能是空卷（空白机刚 bootstrap，进化 init 还没跑），也可能是已经由公开
+/// 远端 seed 过的仓。后者不能直接 `fetch --force`：公开 main 可能比出包那一刻
+/// 更新，把 ref 拨回去会让部署器看到一次倒退。所以逐个 ref 合：目标没有的建出来，
+/// 能快进的快进，已经分叉的原样不动并点名——包里的那份仍在包内，不会因为这一步
+/// 被抹掉。
 fn seed_evolution_bundle(
     pkg_dir: &Path,
     manifest: &BackupManifest,
