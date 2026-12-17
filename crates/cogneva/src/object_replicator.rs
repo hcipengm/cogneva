@@ -81,9 +81,6 @@ pub async fn replicate_objects(
     std::fs::create_dir_all(dir)?;
     let started = std::time::Instant::now();
     let mut cursor = load_cursor(dir)?;
-    let previous_updated_at = chrono::DateTime::parse_from_rfc3339(&cursor.updated_at)
-        .ok()
-        .map(|stamp| stamp.with_timezone(&chrono::Utc));
     let mut keys = backend.list(None).await?;
     keys.sort();
     let scanned_keys = keys.len() as u64;
@@ -127,11 +124,19 @@ pub async fn replicate_objects(
         cursor: cursor.last_key.clone(),
     };
     let now = chrono::Utc::now();
-    let replication_lag_seconds =
-        previous_updated_at.map(|previous| (now - previous).num_seconds().max(0));
-    let elapsed = started.elapsed().as_secs_f64();
+    let elapsed_duration = started.elapsed();
+    let elapsed = elapsed_duration.as_secs_f64();
     let bytes_per_second = if elapsed > 0.0 {
         (report.copied_bytes as f64 / elapsed).round() as u64
+    } else {
+        0
+    };
+    // Measured catch-up lag for this pass: when objects observed in the scan
+    // had to be copied, their durable local copy landed at most this many
+    // seconds after the scan began. With nothing to copy the replica is caught
+    // up, so the lag is zero rather than the wall-clock age of the last copy.
+    let replication_lag_seconds = if report.copied_objects > 0 {
+        elapsed_duration.as_secs()
     } else {
         0
     };
@@ -417,8 +422,8 @@ mod tests {
         assert!(status["observed_at"].is_string());
         assert!(status["observed_at_unix"].is_i64());
         assert!(
-            status["replication_lag_seconds"].is_null(),
-            "first pass has no previous success to measure lag from"
+            status["replication_lag_seconds"].is_u64(),
+            "a pass that copied objects publishes its measured catch-up lag"
         );
         assert!(!dir.path().join("objects/backup-packages").exists());
         assert!(!dir.path().join("objects/pg-wal").exists());
@@ -441,14 +446,21 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(dir.path().join("status.json")).unwrap())
                 .unwrap();
         assert!(
-            status["replication_lag_seconds"]
-                .as_i64()
-                .is_some_and(|seconds| seconds >= 0),
-            "a later pass publishes the non-negative lag since the previous successful pass"
+            status["replication_lag_seconds"].is_u64(),
+            "a later pass publishes its non-negative catch-up lag"
         );
         assert_eq!(status["copied_objects"], second.copied_objects);
         assert_eq!(status["copied_bytes"], second.copied_bytes);
         assert_eq!(status["cursor"], second.cursor.as_deref().unwrap_or(""));
+        let third = replicate_objects(&backend, dir.path()).await.unwrap();
+        assert_eq!(third.copied_objects, 0);
+        let status: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("status.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            status["replication_lag_seconds"], 0,
+            "a pass with nothing to copy is caught up and must not age the lag"
+        );
         let cursor = load_cursor(dir.path()).unwrap();
         assert_eq!(
             cursor.copied_objects,
