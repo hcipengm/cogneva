@@ -174,6 +174,7 @@ mod tests {
         assert_eq!(parsed.cpus, 2.0);
         assert_eq!(parsed.memory_bytes, 1024 * 1024 * 1024);
         assert!(limits_from_numbers(f64::INFINITY, 1024.0).is_err());
+        assert!(limits_from_numbers(f64::NAN, 1024.0).is_err());
         assert!(limits_from_numbers(2.0, 1e30).is_err());
         assert!(limits_from_numbers(1e40, 1024.0).is_err());
         assert!(limits_from_numbers(0.0, 1024.0).is_err());
