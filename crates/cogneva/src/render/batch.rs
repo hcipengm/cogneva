@@ -41,7 +41,7 @@ const BACKUP_CLAIM: &str = "cogneva-backup-pvc";
 const BACKUP_SCHEDULE: &str = "17 3 * * *";
 const DRILL_SCHEDULE: &str = "47 3 * * *";
 const CRON_TIMEZONE: &str = "Etc/UTC";
-const BUILD_WORKSPACE: &str = "/workspace";
+const BUILD_WORKSPACE: &str = cog_core::contract::eval_case_job::WORKSPACE_MOUNT_PATH;
 const BUILD_MEMORY_REQUEST: &str = "16Mi";
 
 // cap: fixed — the CronJob schedule deadline: a missed slot starts within half an hour of it.
@@ -141,14 +141,20 @@ fn pg_basebackup_job(inputs: &Inputs, config_checksum: &str) -> Value {
     let host = |service: &str| format!("{service}.{ns}.{CLUSTER_DOMAIN}");
     let env = json!([
         value_env("TZ", CLUSTER_TIMEZONE),
-        value_env("COGNEVA_CONFIG_PATH", "/etc/cogneva/cogneva.json"),
+        value_env(cog_core::paths::CONFIG_PATH_ENV, &super::config_file_path()),
         value_env(
             crate::pg_wal_archive::PG_BASEBACKUP_PREFIX_ENV,
             crate::pg_wal_archive::PG_BASEBACKUP_PREFIX,
         ),
-        value_env("COGNEVA_PG_BASEBACKUP_HOST", &host("postgres")),
-        value_env("COGNEVA_PG_BASEBACKUP_PORT", &POSTGRES_PORT.to_string()),
-        value_env("COGNEVA_PG_BASEBACKUP_USER", "replicator"),
+        value_env(
+            crate::pg_wal_archive::PG_BASEBACKUP_HOST_ENV,
+            &host("postgres")
+        ),
+        value_env(
+            crate::pg_wal_archive::PG_BASEBACKUP_PORT_ENV,
+            &POSTGRES_PORT.to_string()
+        ),
+        value_env(crate::pg_wal_archive::PG_BASEBACKUP_USER_ENV, "replicator"),
         secret_env_from("patroni-credentials", "PGPASSWORD", "replication-password"),
         secret_env("S3_ACCESS_KEY", "s3-access-key", false),
         secret_env("S3_SECRET_KEY", "s3-secret-key", false),
@@ -173,7 +179,7 @@ fn pg_basebackup_job(inputs: &Inputs, config_checksum: &str) -> Value {
                     "backoffLimit": BACKUP_BACKOFF_COUNT,
                     "template": {
                         "metadata": {
-                            "labels": pod_labels("pg-basebackup"),
+                            "labels": labels("pg-basebackup", false),
                             "annotations": {"checksum/config": config_checksum},
                         },
                         "spec": {
@@ -191,11 +197,11 @@ fn pg_basebackup_job(inputs: &Inputs, config_checksum: &str) -> Value {
                                     "limits": {"cpu": "1", "memory": "1Gi"},
                                 },
                                 "volumeMounts": [
-                                    {"name": "cogneva-config", "mountPath": "/etc/cogneva", "readOnly": true},
+                                    {"name": cog_core::topology::ENV_CONFIGMAP, "mountPath": cog_core::paths::CONFIG_DIR, "readOnly": true},
                                 ],
                             }],
                             "volumes": [
-                                {"name": "cogneva-config", "configMap": {"name": "cogneva-json"}},
+                                {"name": cog_core::topology::ENV_CONFIGMAP, "configMap": {"name": cog_core::topology::CONFIG_CONFIGMAP}},
                             ],
                         },
                     },
@@ -389,7 +395,7 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         value_env(cog_core::env::BACKUP_OFFSITE_DIR, "/offsite"),
         value_env(cog_core::env::BACKUP_ETCD_SNAPSHOT_DIR, "/etcd-snapshots"),
         value_env(cog_core::env::BACKUP_SEAWEEDFS_DIR, "/seaweedfs"),
-        value_env("COGNEVA_CONFIG_PATH", "/etc/cogneva/cogneva.json"),
+        value_env(cog_core::paths::CONFIG_PATH_ENV, &super::config_file_path()),
         value_env(
             crate::pg_wal_archive::WAL_ARCHIVE_PREFIX_ENV,
             crate::pg_wal_archive::WAL_ARCHIVE_PREFIX,
@@ -414,7 +420,7 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         {"name": "offsite", "mountPath": "/offsite"},
         {"name": "etcd-snapshots", "mountPath": "/etcd-snapshots", "readOnly": true},
         {"name": "seaweedfs", "mountPath": "/seaweedfs", "readOnly": true},
-        {"name": "cogneva-config", "mountPath": "/etc/cogneva", "readOnly": true},
+        {"name": cog_core::topology::ENV_CONFIGMAP, "mountPath": cog_core::paths::CONFIG_DIR, "readOnly": true},
         {"name": "secrets", "mountPath": "/secrets", "readOnly": true},
         {"name": "progress", "mountPath": PROGRESS_DIR},
     ]);
@@ -427,11 +433,10 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         {"name": "offsite", "hostPath": {"path": OFFSITE_DIR, "type": "DirectoryOrCreate"}},
         {"name": "etcd-snapshots", "hostPath": {"path": K3S_SNAPSHOT_DIR, "type": "DirectoryOrCreate"}},
         {"name": "seaweedfs", "persistentVolumeClaim": {"claimName": "seaweedfs-pvc"}},
-        {"name": "cogneva-config", "configMap": {"name": "cogneva-json"}},
+        {"name": cog_core::topology::ENV_CONFIGMAP, "configMap": {"name": cog_core::topology::CONFIG_CONFIGMAP}},
         {"name": "secrets", "secret": {
             "secretName": SECRET_NAME,
             "items": [
-                {"key": "pg-password", "path": "pg-password"},
                 {"key": "app-password", "path": "app-password"},
                 {"key": "backup-password", "path": "backup-password"},
                 {"key": "test-password", "path": "test-password"},
@@ -630,7 +635,7 @@ pub fn buildah_daemonset(inputs: &Inputs) -> Value {
 fn backup_worker_copy_job(inputs: &Inputs, config_checksum: &str) -> Value {
     let env = json!([
         value_env("TZ", CLUSTER_TIMEZONE),
-        value_env("COGNEVA_CONFIG_PATH", "/etc/cogneva/cogneva.json"),
+        value_env(cog_core::paths::CONFIG_PATH_ENV, &super::config_file_path()),
         value_env(
             crate::pg_wal_archive::BACKUP_OBJECT_PREFIX_ENV,
             crate::pg_wal_archive::BACKUP_OBJECT_PREFIX,
@@ -662,7 +667,7 @@ fn backup_worker_copy_job(inputs: &Inputs, config_checksum: &str) -> Value {
                     "backoffLimit": BACKUP_BACKOFF_COUNT,
                     "template": {
                         "metadata": {
-                            "labels": pod_labels("backup-worker-copy"),
+                            "labels": labels("backup-worker-copy", false),
                             "annotations": {"checksum/config": config_checksum},
                         },
                         "spec": {
@@ -685,7 +690,7 @@ fn backup_worker_copy_job(inputs: &Inputs, config_checksum: &str) -> Value {
                                 },
                                 "volumeMounts": [
                                     {"name": "worker-offsite", "mountPath": "/worker-offsite"},
-                                    {"name": "cogneva-config", "mountPath": "/etc/cogneva", "readOnly": true},
+                                    {"name": cog_core::topology::ENV_CONFIGMAP, "mountPath": cog_core::paths::CONFIG_DIR, "readOnly": true},
                                 ],
                             }],
                             "volumes": [
@@ -693,7 +698,7 @@ fn backup_worker_copy_job(inputs: &Inputs, config_checksum: &str) -> Value {
                                     "path": "/var/lib/cogneva-worker-offsite",
                                     "type": "DirectoryOrCreate",
                                 }},
-                                {"name": "cogneva-config", "configMap": {"name": "cogneva-json"}},
+                                {"name": cog_core::topology::ENV_CONFIGMAP, "configMap": {"name": cog_core::topology::CONFIG_CONFIGMAP}},
                             ],
                         },
                     },
@@ -709,7 +714,7 @@ fn backup_worker_copy_job(inputs: &Inputs, config_checksum: &str) -> Value {
 fn object_replicator_job(inputs: &Inputs, config_checksum: &str) -> Value {
     let env = json!([
         value_env("TZ", CLUSTER_TIMEZONE),
-        value_env("COGNEVA_CONFIG_PATH", "/etc/cogneva/cogneva.json"),
+        value_env(cog_core::paths::CONFIG_PATH_ENV, &super::config_file_path()),
         value_env(
             crate::object_replicator::OBJECT_REPLICATOR_DIR_ENV,
             crate::object_replicator::OBJECT_REPLICATOR_DEFAULT_DIR,
@@ -740,7 +745,7 @@ fn object_replicator_job(inputs: &Inputs, config_checksum: &str) -> Value {
                     "backoffLimit": BACKUP_BACKOFF_COUNT,
                     "template": {
                         "metadata": {
-                            "labels": pod_labels("object-replicator"),
+                            "labels": labels("object-replicator", false),
                             "annotations": {"checksum/config": config_checksum},
                         },
                         "spec": {
@@ -763,7 +768,7 @@ fn object_replicator_job(inputs: &Inputs, config_checksum: &str) -> Value {
                                 },
                                 "volumeMounts": [
                                     {"name": "worker-objects", "mountPath": "/worker-objects"},
-                                    {"name": "cogneva-config", "mountPath": "/etc/cogneva", "readOnly": true},
+                                    {"name": cog_core::topology::ENV_CONFIGMAP, "mountPath": cog_core::paths::CONFIG_DIR, "readOnly": true},
                                 ],
                             }],
                             "volumes": [
@@ -771,7 +776,7 @@ fn object_replicator_job(inputs: &Inputs, config_checksum: &str) -> Value {
                                     "path": "/var/lib/cogneva-worker-objects",
                                     "type": "DirectoryOrCreate",
                                 }},
-                                {"name": "cogneva-config", "configMap": {"name": "cogneva-json"}},
+                                {"name": cog_core::topology::ENV_CONFIGMAP, "configMap": {"name": cog_core::topology::CONFIG_CONFIGMAP}},
                             ],
                         },
                     },
@@ -946,7 +951,10 @@ mod tests {
             named["PGPASSWORD"]["valueFrom"]["secretKeyRef"]["key"],
             "replication-password"
         );
-        assert_eq!(named["COGNEVA_PG_BASEBACKUP_USER"]["value"], "replicator");
+        assert_eq!(
+            named[crate::pg_wal_archive::PG_BASEBACKUP_USER_ENV]["value"],
+            "replicator"
+        );
         assert_eq!(
             named[crate::pg_wal_archive::PG_BASEBACKUP_PREFIX_ENV]["value"],
             crate::pg_wal_archive::PG_BASEBACKUP_PREFIX

@@ -483,12 +483,12 @@ mod tests {
         );
     }
 
-    fn sealed_envelope(key: &ed25519_dalek::SigningKey, payload: &[u8]) -> Vec<u8> {
+    fn sealed_envelope(key: &ed25519_dalek::SigningKey, payload: &[u8], key_id: &str) -> Vec<u8> {
         use base64::Engine as _;
         use ed25519_dalek::Signer;
         let sealed = cog_core::SealedBundle {
             alg: "ed25519".into(),
-            key_id: "principle-key".into(),
+            key_id: key_id.into(),
             payload: base64::engine::general_purpose::STANDARD.encode(payload),
             signature: base64::engine::general_purpose::STANDARD
                 .encode(key.sign(payload).to_bytes()),
@@ -515,7 +515,7 @@ mod tests {
         let chain = service
             .submit_principle_writeback(
                 "principles/no-hardcoding.md",
-                &sealed_envelope(&key, b"new principle"),
+                &sealed_envelope(&key, b"new principle", "principle-key"),
                 &base.source_rev,
                 &sha256_hex(base.content.as_bytes()),
                 "doc-sync/sealed",
@@ -553,7 +553,7 @@ mod tests {
         let chain = service
             .submit_principle_writeback(
                 "principles/no-hardcoding.md",
-                &sealed_envelope(&key, b"new principle"),
+                &sealed_envelope(&key, b"new principle", "principle-key"),
                 &base.source_rev,
                 &sha256_hex(base.content.as_bytes()),
                 "doc-sync/sealed",

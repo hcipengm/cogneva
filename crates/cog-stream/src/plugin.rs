@@ -25,7 +25,7 @@ impl Default for StreamPlugin {
 /// Absent or unparsable falls back to 1, which is what a single-server bus
 /// can carry; the 3-node server-site cluster sets 3.
 fn stream_replicas_from_env() -> usize {
-    std::env::var("COGNEVA_NATS_STREAM_REPLICAS")
+    std::env::var(cog_core::env::NATS_STREAM_REPLICAS)
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
         .filter(|count| *count >= 1)

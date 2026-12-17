@@ -5,10 +5,10 @@ use super::{
     security_gateway::{set_config_checksum, set_images, set_resources},
     Inputs, RenderError, PLACEMENT_LABEL,
 };
-use cog_core::topology::{EVOLUTION, SECRET_INTERNAL};
+use cog_core::topology::{EVOLUTION, LABEL_NAME, SECRET_INTERNAL};
 use serde_json::{json, Value};
 
-const STANDBY_NAME: &str = "evolution-standby";
+pub(crate) const STANDBY_NAME: &str = "evolution-standby";
 const RECONCILE_NAME: &str = "evolution-standby-reconcile";
 // cap: fixed — Kubernetes CronJob cadence for watching the advisory-lock lease;
 // the observer is a short read+scale and the lease itself releases on TCP close.
@@ -43,10 +43,10 @@ pub fn standby_objects(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     doc["metadata"]["annotations"] = json!({
         "cogneva.io/scaled-by": "evolution-standby-reconcile",
     });
-    doc["metadata"]["labels"]["app.kubernetes.io/name"] = json!(STANDBY_NAME);
+    doc["metadata"]["labels"][LABEL_NAME] = json!(STANDBY_NAME);
     doc["spec"]["replicas"] = json!(0);
-    doc["spec"]["selector"]["matchLabels"]["app.kubernetes.io/name"] = json!(STANDBY_NAME);
-    doc["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/name"] = json!(STANDBY_NAME);
+    doc["spec"]["selector"]["matchLabels"][LABEL_NAME] = json!(STANDBY_NAME);
+    doc["spec"]["template"]["metadata"]["labels"][LABEL_NAME] = json!(STANDBY_NAME);
     let pod = doc["spec"]["template"]["spec"]
         .as_object_mut()
         .ok_or_else(|| RenderError::Stateful("evolution standby pod missing".into()))?;
@@ -70,10 +70,20 @@ pub fn standby_objects(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     if let Some(containers) = pod.get_mut("containers").and_then(Value::as_array_mut) {
         for container in containers {
             if let Some(env) = container.get_mut("env").and_then(Value::as_array_mut) {
+                env.retain(|entry| {
+                    !matches!(
+                        entry.get("name").and_then(Value::as_str),
+                        Some(cog_core::claim_footprint::CLAIM_ENV)
+                            | Some(cog_core::claim_footprint::MOUNTS_ENV)
+                            | Some(cog_reflection::registry_footprint::CLAIM_ENV)
+                    )
+                });
                 for entry in env {
                     match entry.get("name").and_then(Value::as_str) {
-                        Some("COGNEVA_EVOLUTION_LEASE_MODE") => entry["value"] = json!("wait"),
-                        Some("COGNEVA_DEPLOYMENT_NAME") => entry["value"] = json!(STANDBY_NAME),
+                        Some(cog_core::env::EVOLUTION_LEASE_MODE) => entry["value"] = json!("wait"),
+                        Some(cog_core::env::DEPLOYMENT_NAME_ENV) => {
+                            entry["value"] = json!(STANDBY_NAME)
+                        }
                         _ => {}
                     }
                 }
@@ -93,7 +103,7 @@ pub fn standby_objects(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
                     *volume = json!({
                         "name": "git-remote",
                         "hostPath": {
-                            "path": "/var/lib/cogneva-data/git-remote",
+                            "path": crate::render::git_remote_host_path(),
                             "type": "DirectoryOrCreate",
                         },
                     });
@@ -106,7 +116,8 @@ pub fn standby_objects(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     let labels = super::labels(STANDBY_NAME, "reconcile");
     let namespace = inputs.namespace.as_str();
     let database_url = format!(
-        "postgres://cog_app:$(APP_PASSWORD)@postgres.{namespace}.svc.cluster.local:5432/cogneva"
+        "postgres://cog_app:$(APP_PASSWORD)@postgres.{namespace}.{}:5432/cogneva",
+        cog_core::topology::CLUSTER_DOMAIN
     );
     let sa = json!({
         "apiVersion": "v1",
@@ -168,6 +179,7 @@ pub fn standby_objects(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
                                 "imagePullPolicy": "Always",
                                 "args": ["evolution-standby-reconcile"],
                                 "env": [
+                                    {"name": "TZ", "value": super::defaults::CLUSTER_TIMEZONE},
                                     {
                                         "name": "APP_PASSWORD",
                                         "valueFrom": {"secretKeyRef": {

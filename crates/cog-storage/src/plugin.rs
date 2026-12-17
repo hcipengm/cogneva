@@ -41,6 +41,7 @@ where
                 on_error(attempts, &detail);
                 if let Some(signal) = shutdown {
                     tokio::select! {
+                        // select-sleep: pace — 取消的是等待本身，一拍做的是重试前的退避；shutdown 分支接管退出
                         _ = tokio::time::sleep(retry_delay) => {}
                         _ = signal.wait() => {
                             return Err(format!(

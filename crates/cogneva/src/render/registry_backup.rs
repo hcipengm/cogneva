@@ -11,10 +11,19 @@
 //! carry the digest and the object key; retention stays the registry GC's job,
 //! distinct from backup retention.
 
+use super::network_policies::LOKI_PUSH_PORT;
+use cog_core::topology::CLUSTER_DOMAIN;
 use serde_json::{json, Value};
 
 use super::{labels as object_labels, Inputs, PLACEMENT_LABEL, SITE_SERVER, WORKLOAD_NAME};
-use cog_core::topology::{COMPONENT_REGISTRY, REGISTRY_BACKUP, REGISTRY_CLAIM};
+use cog_core::env::{
+    IMAGE_REF, REGISTRY_BACKUP_CLAIM, REGISTRY_BACKUP_ID, REGISTRY_BACKUP_PREFIX,
+    REGISTRY_BACKUP_ROOT,
+};
+use cog_core::paths::CONFIG_DIR;
+use cog_core::topology::{
+    COMPONENT_REGISTRY, CONFIG_CONFIGMAP, REGISTRY_BACKUP, REGISTRY_CLAIM, SECRET_INTERNAL,
+};
 
 pub(crate) const WRITER_CLAIM: &str = REGISTRY_CLAIM;
 const REGISTRY_ROOT_MOUNT: &str = "/registry-data";
@@ -28,6 +37,7 @@ const BACKUP_TIME_ZONE: &str = "Etc/UTC";
 // cap: fixed — the same missed-schedule window as the package backup: a late
 // run is still the same nightly archive, and the controller records a miss
 // after this.
+// wall: waits for the CronJob controller to start a missed scheduled run / a miss past this deadline is recorded as a missed schedule and not started / resumes at the next nightly schedule.
 const STARTING_DEADLINE_SECONDS: u32 = 1800;
 // cap: fixed — two successful runs are enough to compare last night with the
 // night before; failures keep three so a repeat cause remains visible.
@@ -50,7 +60,31 @@ const BACKUP_MEMORY_LIMIT: &str = "512Mi";
 pub fn render(inputs: &Inputs) -> Result<Vec<Value>, super::RenderError> {
     let checksum = super::configmaps::config_checksum(inputs)?;
     let labels = object_labels(REGISTRY_BACKUP, "registry-backup");
+    let mut pod_labels = labels.clone();
+    if let Some(map) = pod_labels.as_object_mut() {
+        map.insert(cog_core::topology::LOGS_LABEL.into(), json!("self"));
+    }
     let writer_labels = object_labels(WORKLOAD_NAME, COMPONENT_REGISTRY);
+    let env = json!([
+
+        {"name": "TZ", "value": super::defaults::CLUSTER_TIMEZONE},
+        {"name": cog_core::env::LOKI_ENABLED_ENV, "value": "true"},
+        {"name": cog_core::env::LOKI_ENDPOINT_ENV, "value": format!("http://loki.monitoring.{CLUSTER_DOMAIN}:{LOKI_PUSH_PORT}")},
+        {"name": REGISTRY_BACKUP_ROOT, "value": REGISTRY_ROOT_MOUNT},
+        {"name": REGISTRY_BACKUP_CLAIM, "value": WRITER_CLAIM},
+        {"name": REGISTRY_BACKUP_ID, "valueFrom": {"fieldRef": {
+            "fieldPath": "metadata.labels['job-name']",
+        }}},
+        {"name": REGISTRY_BACKUP_PREFIX, "value": "registry-backups"},
+        {"name": cog_core::paths::CONFIG_PATH_ENV, "value": super::config_file_path()},
+        {"name": IMAGE_REF, "value": inputs.image},
+        {"name": "S3_ACCESS_KEY", "valueFrom": {"secretKeyRef": {
+            "name": SECRET_INTERNAL, "key": "s3-access-key",
+        }}},
+        {"name": "S3_SECRET_KEY", "valueFrom": {"secretKeyRef": {
+            "name": SECRET_INTERNAL, "key": "s3-secret-key",
+        }}},
+    ]);
     let cronjob = json!({
         "apiVersion": "batch/v1",
         "kind": "CronJob",
@@ -71,7 +105,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, super::RenderError> {
                     "backoffLimit": BACKOFF_LIMIT,
                     "template": {
                         "metadata": {
-                            "labels": labels,
+                            "labels": pod_labels,
                             "annotations": {"checksum/config": checksum},
                         },
                         "spec": {
@@ -95,22 +129,8 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, super::RenderError> {
                                 "image": inputs.image,
                                 "imagePullPolicy": "Always",
                                 "args": ["registry-backup"],
-                                "env": [
-                                    {"name": "COGNEVA_REGISTRY_BACKUP_ROOT", "value": REGISTRY_ROOT_MOUNT},
-                                    {"name": "COGNEVA_REGISTRY_BACKUP_CLAIM", "value": WRITER_CLAIM},
-                                    {"name": "COGNEVA_REGISTRY_BACKUP_ID", "valueFrom": {"fieldRef": {
-                                        "fieldPath": "metadata.labels['job-name']",
-                                    }}},
-                                    {"name": "COGNEVA_REGISTRY_BACKUP_PREFIX", "value": "registry-backups"},
-                                    {"name": "COGNEVA_CONFIG_PATH", "value": "/etc/cogneva/cogneva.json"},
-                                    {"name": "COGNEVA_IMAGE_REF", "value": inputs.image},
-                                    {"name": "S3_ACCESS_KEY", "valueFrom": {"secretKeyRef": {
-                                        "name": "cogneva-secrets", "key": "s3-access-key",
-                                    }}},
-                                    {"name": "S3_SECRET_KEY", "valueFrom": {"secretKeyRef": {
-                                        "name": "cogneva-secrets", "key": "s3-secret-key",
-                                    }}},
-                                ],
+                                "env": env,
+
                                 "resources": {
                                     "requests": {
                                         "cpu": BACKUP_CPU_REQUEST,
@@ -123,14 +143,14 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, super::RenderError> {
                                 },
                                 "volumeMounts": [
                                     {"name": "registry-data", "mountPath": REGISTRY_ROOT_MOUNT, "readOnly": true},
-                                    {"name": "config", "mountPath": "/etc/cogneva", "readOnly": true},
+                                    {"name": "config", "mountPath": CONFIG_DIR, "readOnly": true},
                                 ],
                             }],
                             "volumes": [
                                 {"name": "registry-data", "persistentVolumeClaim": {
                                     "claimName": WRITER_CLAIM, "readOnly": true,
                                 }},
-                                {"name": "config", "configMap": {"name": "cogneva-json"}},
+                                {"name": "config", "configMap": {"name": CONFIG_CONFIGMAP}},
                             ],
                         },
                     },

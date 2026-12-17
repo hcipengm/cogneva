@@ -251,12 +251,6 @@ const SAME_VALUE_DIFFERENT_THING: &[(&str, &str, &str)] = &[
     ),
     (
         "cogneva",
-        "/workspace",
-        "两个镜像各自的容器布局：官方判分脚本落点的那个 `/workspace` 与 pack\
-         镜像的工作根同形，但改一个镜像的布局不该牵动另一个",
-    ),
-    (
-        "cogneva",
         "cogneva",
         "命令行默认命名空间与 Helm 发布里的服务名是两个东西：改服务名不该\
          牵动命名空间",

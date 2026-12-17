@@ -55,7 +55,7 @@ use crate::eval_mcp_in_pod::{
 use crate::eval_toolathlon_local::LocalTools;
 
 /// pack 镜像里的工作根。官方 compose 里 agent 容器就是 `working_dir: /workspace`。
-const CONTAINER_WORK_DIR: &str = "/workspace";
+const CONTAINER_WORK_DIR: &str = cog_core::contract::eval_case_job::WORKSPACE_MOUNT_PATH;
 /// 题树在**容器里**的根。镜像把整棵 gym 复制进 `/workspace`（`COPY . .`），所以它的
 /// `tasks/finalpool/` 就是这里——与外壳读 case 时用的宿主路径 `TOOLATHLON_TASKS_DIR` 是
 /// **同一棵树的两处名字**，所以两处都由常量给，不各写一遍字面量。

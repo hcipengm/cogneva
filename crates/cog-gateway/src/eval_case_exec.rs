@@ -23,9 +23,9 @@ use serde_json::json;
 
 use cog_core::contract::sandbox::{ResourceLimits, SandboxPayload, SandboxRequest};
 
-/// 题面入口默认落在哪。与 `cog_eval::queue_case::WORKSPACE_MOUNT_PATH` 同一个目录：
+/// 题面入口默认落在哪。与 `cog_core::contract::eval_case_job::WORKSPACE_MOUNT_PATH` 同一个目录：
 /// 笼路与 Job 路对同一道题说的是同一棵树。
-pub const DEFAULT_WORKSPACE: &str = "/workspace";
+pub const DEFAULT_WORKSPACE: &str = cog_core::contract::eval_case_job::WORKSPACE_MOUNT_PATH;
 
 /// 时限的上界：一小时。更长的题该拆，而不是让一条许可被一道题按住。
 // cap: fixed — 一道题一小时是这一面的界；更长的题要拆，不是把一条许可按更久
@@ -86,8 +86,8 @@ pub fn cage_command(workspace: &str, entrypoint: &str, timeout_secs: u64) -> Str
 
 /// 服务端给这道题的资源上限。
 ///
-/// 与 `cog_eval::queue_case::default_limits()` 同一组数；平台 Job 清单直接复用
-/// `cog_eval::queue_case::untrusted_job`，两条路共享同一份资源界定义。
+/// 与 `cog_core::contract::eval_case_job::default_limits()` 同一组数；平台 Job 清单直接复用
+/// `cog_core::contract::eval_case_job::untrusted_job`，两条路共享同一份资源界定义。
 pub fn eval_case_limits() -> ResourceLimits {
     ResourceLimits {
         max_cpu_millicores: 2000,
@@ -179,7 +179,7 @@ pub async fn execute_case(
 #[derive(Debug, Clone, Deserialize)]
 pub struct EvalCaseJobRequest {
     pub task_id: String,
-    pub case: cog_eval::queue_case::QueuedCase,
+    pub case: cog_core::contract::eval_case_job::QueuedCase,
     #[serde(default)]
     pub image: Option<String>,
     #[serde(default)]
@@ -215,13 +215,13 @@ pub fn untrusted_job_manifest(
         .clone()
         .or_else(|| env_nonempty("COGNEVA_EVAL_SERVICE_ACCOUNT"))
         .unwrap_or_else(|| "cogneva-eval".to_string());
-    let spec = cog_eval::queue_case::JobSpec {
+    let spec = cog_core::contract::eval_case_job::JobSpec {
         namespace: namespace.to_string(),
         image,
         workspace_claim,
         service_account,
     };
-    cog_eval::queue_case::untrusted_job(&req.case, &spec, &req.task_id)
+    cog_core::contract::eval_case_job::untrusted_job(&req.case, &spec, &req.task_id)
         .map_err(|e| format!("invalid eval Job request: {e:?}"))
 }
 
@@ -433,7 +433,7 @@ mod tests {
     }
 
     /// 两个 crate 的默认上限是同一组数：这里改了而 cog-eval 没改，A39 的两条路会给同一道题
-    /// 两种机器。这一条在两边各钉一次（另一边是 `cog_eval::queue_case::default_limits` 的测试）。
+    /// 两种机器。这一条在两边各钉一次（另一边是 `cog_core::contract::eval_case_job::default_limits` 的测试）。
     #[test]
     fn the_server_limits_are_the_documented_eval_limits() {
         let l = eval_case_limits();
@@ -449,15 +449,15 @@ mod tests {
     }
     #[test]
     fn an_untrusted_eval_job_manifest_carries_platform_labels_limits_and_wall() {
-        let case = cog_eval::queue_case::QueuedCase {
+        let case = cog_core::contract::eval_case_job::QueuedCase {
             dataset: "swe".into(),
             case_id: "case-9".into(),
             entrypoint: "./run.sh".into(),
-            workspace: cog_eval::queue_case::WorkspaceRef {
+            workspace: cog_core::contract::eval_case_job::WorkspaceRef {
                 rev: "abc123".into(),
                 paths: vec!["src/".into()],
             },
-            isolation: cog_eval::queue_case::Isolation::Untrusted,
+            isolation: cog_core::contract::eval_case_job::Isolation::Untrusted,
             timeout_secs: 900,
             retries: 2,
         };

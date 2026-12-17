@@ -1077,7 +1077,6 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "cog-core",
- "cog-eval",
  "cog-test-support",
  "ed25519-dalek",
  "futures",

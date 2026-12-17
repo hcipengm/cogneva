@@ -46,9 +46,11 @@ fn load_cursor(dir: &Path) -> Result<ObjectCursor, Box<dyn std::error::Error>> {
 }
 
 fn save_cursor(dir: &Path, cursor: &ObjectCursor) -> Result<(), Box<dyn std::error::Error>> {
-    let tmp = dir.join(format!(".{CURSOR_FILE}.tmp"));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(cursor)?)?;
-    std::fs::rename(&tmp, dir.join(CURSOR_FILE))?;
+    cog_core::atomic_write::write_bytes(
+        &dir.join(CURSOR_FILE),
+        &serde_json::to_vec_pretty(cursor)?,
+        cog_core::atomic_write::Durability::SameKernel,
+    )?;
     Ok(())
 }
 
@@ -56,8 +58,8 @@ fn safe_object_path(dir: &Path, key: &str) -> Result<PathBuf, Box<dyn std::error
     if key.is_empty() || key.starts_with('/') {
         return Err(format!("object key is not a relative path: {key:?}").into());
     }
-    let mut path = dir.join("objects");
-    for part in key.split('/') {
+    let mut path = dir.join(crate::backup::PACKAGE_OBJECTS_DIR);
+    for part in key.split(std::path::MAIN_SEPARATOR) {
         if part.is_empty() || part == "." || part == ".." {
             return Err(format!("object key has an unsafe path segment: {key:?}").into());
         }
@@ -123,9 +125,11 @@ pub async fn replicate_objects(
         "total_copied_objects": cursor.copied_objects,
         "total_copied_bytes": cursor.copied_bytes,
     });
-    let tmp = dir.join(format!(".{STATUS_FILE}.tmp"));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&status)?)?;
-    std::fs::rename(&tmp, dir.join(STATUS_FILE))?;
+    cog_core::atomic_write::write_bytes(
+        &dir.join(STATUS_FILE),
+        &serde_json::to_vec_pretty(&status)?,
+        cog_core::atomic_write::Durability::SameKernel,
+    )?;
     Ok(report)
 }
 
@@ -138,7 +142,7 @@ pub async fn restore_objects_from_env() -> Result<(), Box<dyn std::error::Error>
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| OBJECT_REPLICATOR_DEFAULT_DIR.to_string()),
     );
-    let objects = dir.join("objects");
+    let objects = dir.join(crate::backup::PACKAGE_OBJECTS_DIR);
     if !objects.is_dir() {
         return Err(format!(
             "worker object replica directory missing: {}",
@@ -182,11 +186,12 @@ fn collect_files(
             collect_files(root, &path, out)?;
         } else if entry.file_type()?.is_file() {
             let rel = path.strip_prefix(root)?;
+            let sep = std::path::MAIN_SEPARATOR.to_string();
             let key = rel
                 .components()
                 .map(|c| c.as_os_str().to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
-                .join("/");
+                .join(&sep);
             out.push((key, path));
         }
     }

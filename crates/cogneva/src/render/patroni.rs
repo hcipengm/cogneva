@@ -62,12 +62,16 @@ const POSTGRES_NODE_PORT: u16 = 30432;
 // cap: fixed — when a write-idle primary switches to a fresh WAL segment so
 // the archive tail is not an open segment of unbounded age; the WAL protocol's
 // own idle handoff, not a capacity.
+// wall: waits for the idle primary's archive handoff interval / a missed handoff leaves the open segment unarchived until the next write or timeout / resumes on the next timeout tick.
 const WAL_ARCHIVE_TIMEOUT_SECONDS: u64 = 60;
 // cap: fixed — the sidecar's probe cadence on loopback (the same kubelet
 // contract as the Patroni pair's readiness probe).
 const WAL_SIDECAR_PROBE_PERIOD_SECONDS: u64 = 10;
-const WAL_SIDECAR_PROBE_TIMEOUT_SECONDS: u64 = 1;
-const WAL_SIDECAR_PROBE_FAILURE_THRESHOLD: u64 = 3;
+// cap: fixed — the sidecar probe's own response window on loopback, matching the kubelet's Patroni probe.
+// wall: waits for one loopback /healthz answer inside the timeout / a miss leaves one probe failure and restarts after the failure budget / resumes with the next probe.
+const WAL_SIDECAR_PROBE_RESPONSE_SECONDS: u64 = 1;
+// cap: fixed — the sidecar probe's failure budget, same kubelet contract as Patroni readiness.
+const WAL_SIDECAR_PROBE_FAILURES: u64 = 3;
 
 // cap: fixed — the readiness probe contract (the live object's pair); the
 // kubelet defaults are idle-node numbers.
@@ -405,35 +409,36 @@ fn stateful_set(inputs: &Inputs) -> Result<Value, super::RenderError> {
                             "runAsGroup": 1001,
                         },
                         "env": [
-                            {"name": "COGNEVA_CONFIG_PATH", "value": "/etc/cogneva/cogneva.json"},
-                            {"name": "COGNEVA_WAL_ARCHIVE_PREFIX", "value": WAL_ARCHIVE_PREFIX},
-                            {"name": "S3_ACCESS_KEY", "valueFrom": {"secretKeyRef": {"name": "cogneva-secrets", "key": "s3-access-key"}}},
-                            {"name": "S3_SECRET_KEY", "valueFrom": {"secretKeyRef": {"name": "cogneva-secrets", "key": "s3-secret-key"}}},
+                            {"name": "TZ", "value": super::defaults::CLUSTER_TIMEZONE},
+                            {"name": cog_core::paths::CONFIG_PATH_ENV, "value": super::config_file_path()},
+                            {"name": crate::pg_wal_archive::WAL_ARCHIVE_PREFIX_ENV, "value": WAL_ARCHIVE_PREFIX},
+                            {"name": "S3_ACCESS_KEY", "valueFrom": {"secretKeyRef": {"name": cog_core::topology::SECRET_INTERNAL, "key": "s3-access-key"}}},
+                            {"name": "S3_SECRET_KEY", "valueFrom": {"secretKeyRef": {"name": cog_core::topology::SECRET_INTERNAL, "key": "s3-secret-key"}}},
                         ],
                         "ports": [{"name": "wal-archive", "containerPort": WAL_ARCHIVE_PORT}],
                         "readinessProbe": {
                             "httpGet": {"path": "/healthz", "port": "wal-archive"},
                             "periodSeconds": WAL_SIDECAR_PROBE_PERIOD_SECONDS,
-                            "timeoutSeconds": WAL_SIDECAR_PROBE_TIMEOUT_SECONDS,
-                            "failureThreshold": WAL_SIDECAR_PROBE_FAILURE_THRESHOLD,
+                            "timeoutSeconds": WAL_SIDECAR_PROBE_RESPONSE_SECONDS,
+                            "failureThreshold": WAL_SIDECAR_PROBE_FAILURES,
                         },
                         "livenessProbe": {
                             "httpGet": {"path": "/healthz", "port": "wal-archive"},
                             "periodSeconds": WAL_SIDECAR_PROBE_PERIOD_SECONDS,
-                            "timeoutSeconds": WAL_SIDECAR_PROBE_TIMEOUT_SECONDS,
-                            "failureThreshold": WAL_SIDECAR_PROBE_FAILURE_THRESHOLD,
+                            "timeoutSeconds": WAL_SIDECAR_PROBE_RESPONSE_SECONDS,
+                            "failureThreshold": WAL_SIDECAR_PROBE_FAILURES,
                         },
                         "resources": {
                             "requests": {"cpu": "10m", "memory": "32Mi"},
                             "limits": {"cpu": "200m", "memory": "128Mi"},
                         },
                         "volumeMounts": [
-                            {"name": "cogneva-config", "mountPath": "/etc/cogneva", "readOnly": true},
+                            {"name": cog_core::topology::ENV_CONFIGMAP, "mountPath": cog_core::paths::CONFIG_DIR, "readOnly": true},
                         ],
                     }],
                     "volumes": [
                         {"name": "config", "configMap": {"name": "patroni-config"}},
-                        {"name": "cogneva-config", "configMap": {"name": "cogneva-json"}},
+                        {"name": cog_core::topology::ENV_CONFIGMAP, "configMap": {"name": cog_core::topology::CONFIG_CONFIGMAP}},
                     ],
                 },
             },

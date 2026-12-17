@@ -17,6 +17,7 @@ pub mod embedding;
 pub mod employee_events;
 pub mod env_supersede;
 pub mod eval;
+pub mod eval_case_job;
 pub mod event;
 pub mod event_envelope;
 pub mod event_fact;
