@@ -203,6 +203,8 @@ mod tests {
 
         case.workspace.rev = "".into();
         assert_eq!(case.validate(), Err(CaseError::EmptyWorkspaceRev));
+        case.workspace.rev = "--upload-pack=evil".into();
+        assert_eq!(case.validate(), Err(CaseError::UnsafeWorkspaceRev));
         case.workspace.rev = "abc123".into();
 
         case.workspace.paths = vec![];
