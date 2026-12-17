@@ -908,6 +908,19 @@ mod tests {
     }
 
     #[test]
+    fn case_metadata_is_trimmed_before_building_a_job() {
+        let mut sample = case();
+        sample
+            .metadata
+            .insert("instance_id".into(), "  repo__1  ".into());
+        sample
+            .metadata
+            .insert("base_commit".into(), "  abc123  ".into());
+        assert_eq!(metadata(&sample, "instance_id").unwrap(), "repo__1");
+        assert_eq!(metadata(&sample, "base_commit").unwrap(), "abc123");
+    }
+
+    #[test]
     fn image_reference_strips_mirror_trailing_slash() {
         assert_eq!(
             swe_pro_image_ref("mirror.example/", "repo__1"),
