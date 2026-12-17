@@ -15,10 +15,8 @@ done
 if grep -R -n '^kind: PersistentVolumeClaim$' "${k3s}"/*.yaml >/dev/null 2>&1; then
     fail "deploy/k3s still carries a static PersistentVolumeClaim document"
 fi
-for f in "${k3s}"/kustomization.yaml; do
-    ! grep -q -E 'app-data-pvc.yaml|backup-pvc.yaml|evolution-pvc.yaml|git-mirror-pvc.yaml|pvcs-generated.yaml' "$f" \
-        || fail "kustomization still references a static PVC baseline"
-done
+! grep -q -E 'app-data-pvc.yaml|backup-pvc.yaml|evolution-pvc.yaml|git-mirror-pvc.yaml|pvcs-generated.yaml' "${k3s}/kustomization.yaml" \
+    || fail "kustomization still references a static PVC baseline"
 grep -Fq "A44: static PVC baseline is retired" "${repo}/deploy/scripts/check-deploy-parity.sh" \
     || fail "parity does not record renderer-owned PVC exception"
 echo "static PVC retirement OK"
