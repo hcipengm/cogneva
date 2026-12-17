@@ -4144,12 +4144,14 @@ fn count_csv_rows(path: &Path) -> std::io::Result<i64> {
     // 下一个字节，跨缓冲区也不能丢，所以它是持久的。
     let mut saw_quote = false;
     let mut newlines: i64 = 0;
+    let mut last_byte = None;
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
         for &b in &buf[..n] {
+            last_byte = Some(b);
             if in_quotes {
                 if saw_quote {
                     saw_quote = false;
@@ -4170,6 +4172,18 @@ fn count_csv_rows(path: &Path) -> std::io::Result<i64> {
                 newlines += 1;
             }
         }
+    }
+    if in_quotes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "CSV ends inside a quoted field",
+        ));
+    }
+    if last_byte.is_some() && last_byte != Some(b'\n') {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "CSV does not end with a newline",
+        ));
     }
     // 表头也占一行；COPY TO STDOUT 每行都以换行收尾，故数据行 = 换行数 - 1。
     Ok((newlines - 1).max(0))
@@ -9666,6 +9680,14 @@ mod tests {
             let path = dir.path().join(name);
             std::fs::write(&path, body).unwrap();
             assert_eq!(count_csv_rows(&path).unwrap(), want, "{name}");
+        }
+        for (name, body) in [
+            ("unterminated.csv", &b"a,b\n\"x\n"[..]),
+            ("no-newline.csv", &b"a,b\n1,2"[..]),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, body).unwrap();
+            assert!(count_csv_rows(&path).is_err(), "{name}");
         }
     }
 
