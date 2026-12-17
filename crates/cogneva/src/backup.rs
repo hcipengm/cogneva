@@ -511,6 +511,20 @@ pub struct BackupConfig {
     pub namespace: String,
 }
 
+fn trimmed_env_path(raw: Option<&str>) -> Option<PathBuf> {
+    raw.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn env_path(key: &str) -> Option<PathBuf> {
+    trimmed_env_path(std::env::var(key).ok().as_deref())
+}
+
+fn env_path_or(key: &str, default: &str) -> PathBuf {
+    env_path(key).unwrap_or_else(|| PathBuf::from(default))
+}
+
 impl BackupConfig {
     pub fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
         let database_url = std::env::var(cog_core::env::DATABASE_URL)
@@ -520,28 +534,16 @@ impl BackupConfig {
         Ok(Self {
             database_url,
             qdrant_http_url,
-            backup_dir: PathBuf::from(
-                std::env::var(BACKUP_DIR_ENV).unwrap_or_else(|_| "/backups".into()),
-            ),
-            secrets_dir: PathBuf::from(
-                std::env::var("COGNEVA_SECRETS_DIR").unwrap_or_else(|_| "/secrets".into()),
-            ),
-            oob_secrets_dir: PathBuf::from(
-                std::env::var("COGNEVA_OOB_SECRETS_DIR").unwrap_or_else(|_| "/secrets-oob".into()),
-            ),
+            backup_dir: env_path_or(BACKUP_DIR_ENV, "/backups"),
+            secrets_dir: env_path_or("COGNEVA_SECRETS_DIR", "/secrets"),
+            oob_secrets_dir: env_path_or("COGNEVA_OOB_SECRETS_DIR", "/secrets-oob"),
             data_dir: PathBuf::from(cog_core::paths::data_dir()),
-            seaweedfs_dir: std::env::var(cog_core::env::BACKUP_SEAWEEDFS_DIR)
-                .ok()
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from),
+            seaweedfs_dir: env_path(cog_core::env::BACKUP_SEAWEEDFS_DIR),
             extra_data_roots: parse_extra_data_roots(
                 BACKUP_EXTRA_DATA_ROOTS_ENV,
                 std::env::var(BACKUP_EXTRA_DATA_ROOTS_ENV).ok(),
             )?,
-            etcd_snapshot_dir: std::env::var(BACKUP_ETCD_SNAPSHOT_DIR_ENV)
-                .ok()
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from),
+            etcd_snapshot_dir: env_path(BACKUP_ETCD_SNAPSHOT_DIR_ENV),
             keep_count: std::env::var("COGNEVA_BACKUP_KEEP")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -554,18 +556,9 @@ impl BackupConfig {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(DEFAULT_RUN_DEADLINE_SECONDS),
-            offsite_dir: std::env::var(BACKUP_OFFSITE_DIR_ENV)
-                .ok()
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from),
-            git_remote_dir: std::env::var(cog_core::env::BACKUP_GIT_REMOTE_DIR)
-                .ok()
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from),
-            publish_dir: std::env::var(cog_core::env::BACKUP_PUBLISH_DIR)
-                .ok()
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from),
+            offsite_dir: env_path(BACKUP_OFFSITE_DIR_ENV),
+            git_remote_dir: env_path(cog_core::env::BACKUP_GIT_REMOTE_DIR),
+            publish_dir: env_path(cog_core::env::BACKUP_PUBLISH_DIR),
             wal_archive_prefix: std::env::var(crate::pg_wal_archive::WAL_ARCHIVE_PREFIX_ENV)
                 .ok()
                 .filter(|v| !v.trim().is_empty())
@@ -7804,6 +7797,16 @@ pub async fn run_restore_from_env() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_environment_paths_are_trimmed_and_blank_counts_as_absent() {
+        assert_eq!(trimmed_env_path(None), None);
+        assert_eq!(trimmed_env_path(Some("   ")), None);
+        assert_eq!(
+            trimmed_env_path(Some("  /var/backups/offsite  ")),
+            Some(PathBuf::from("/var/backups/offsite"))
+        );
+    }
     use chrono::TimeZone;
 
     /// 账本里那一格只留地址，不留身份：口令写成 `@` 也不会漏出来，查询串不进格。
