@@ -4039,6 +4039,11 @@ fn measure_tree(dir: &Path) -> std::io::Result<(u64, u64)> {
             } else if ty.is_file() {
                 bytes += entry.metadata()?.len();
                 files += 1;
+            } else if ty.is_symlink() {
+                tracing::warn!(
+                    path = %entry.path().display(),
+                    "measure_tree: symlink skipped; only regular files are counted"
+                );
             }
         }
     }
