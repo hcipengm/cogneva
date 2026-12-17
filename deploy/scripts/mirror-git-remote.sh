@@ -55,8 +55,17 @@ done
 rev="$(git --git-dir="${dir}" rev-parse "${branch}")"
 now="$(date +%s)"
 lag=""
+prev=""
+prev_rev=""
 if [ -f "${stamp}" ]; then
     prev="$(sed -n 's/^mirrored_at=//p' "${stamp}" | head -1)"
+    prev_rev="$(sed -n 's/^rev=//p' "${stamp}" | head -1)"
+fi
+if [ -n "${prev_rev}" ] && [ "${rev}" = "${prev_rev}" ]; then
+    # The last refresh already held the upstream rev; the mirror is current
+    # now regardless of how long ago that refresh happened.
+    lag=0
+elif [ -n "${prev_rev}" ]; then
     case "${prev}" in
     ''|*[!0-9]*) ;;
     *)

@@ -28,8 +28,17 @@ grep -qx "rev=${want_rev}" "${mirror}/last-fetch" || fail "last-fetch does not n
 
 COGNEVA_GIT_MIRROR_DIR="${mirror}" COGNEVA_GIT_MIRROR_REMOTES="${src}" \
     COGNEVA_GIT_MIRROR_BRANCH=main bash "${script}" >/dev/null
+grep -qx 'mirror_lag_seconds=0' "${mirror}/last-fetch" \
+    || fail "an unchanged mirror must publish zero lag, not the refresh interval"
+
+git -C "${src}" -c user.name=test -c user.email=test@example.invalid commit -q --allow-empty -m two
+COGNEVA_GIT_MIRROR_DIR="${mirror}" COGNEVA_GIT_MIRROR_REMOTES="${src}" \
+    COGNEVA_GIT_MIRROR_BRANCH=main bash "${script}" >/dev/null
 grep -Eq '^mirror_lag_seconds=[0-9]+$' "${mirror}/last-fetch" \
-    || fail "second refresh does not publish mirror_lag_seconds"
+    || fail "a changed mirror does not publish its refresh-interval lag"
+
+want_rev="$(git -C "${src}" rev-parse main)"
+want_tree="$(git -C "${src}" rev-parse 'main^{tree}')"
 
 # Delete the mirror and rebuild it from the declared source.
 rm -rf "${mirror}"
