@@ -1615,9 +1615,10 @@ fn root_filesystem_used_bytes(text: &str) -> Option<u64> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let Some((head, rest)) = line.split_once(' ') else {
+        let Some(split) = line.find(|c: char| c.is_ascii_whitespace()) else {
             continue;
         };
+        let (head, rest) = line.split_at(split);
         let (name, labels) = match head.split_once('{') {
             Some((name, labels)) => (name, labels.strip_suffix('}').unwrap_or(labels)),
             None => (head, ""),
@@ -1710,9 +1711,10 @@ fn node_network_bytes_total(text: &str) -> Option<u64> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let Some((head, rest)) = line.split_once(' ') else {
+        let Some(split) = line.find(|c: char| c.is_ascii_whitespace()) else {
             continue;
         };
+        let (head, rest) = line.split_at(split);
         let (name, labels) = match head.split_once('{') {
             Some((name, labels)) => (name, labels.strip_suffix('}').unwrap_or(labels)),
             None => (head, ""),
@@ -3293,6 +3295,11 @@ mod tests {
             node_network_bytes_total("node_network_receive_bytes_total{device=\"eth0\"} -5\n"),
             None,
             "a negative counter is malformed, not a measured total"
+        );
+        assert_eq!(
+            node_network_bytes_total("node_network_receive_bytes_total{device=\"eth0\"}\t10\n"),
+            Some(10),
+            "tabs or repeated spaces separate a Prometheus sample"
         );
     }
 
