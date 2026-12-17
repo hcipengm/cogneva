@@ -275,6 +275,11 @@ fn collect_files(
                 .collect::<Vec<_>>()
                 .join(&sep);
             out.push((key, path));
+        } else if entry.file_type()?.is_symlink() {
+            tracing::warn!(
+                path = %path.display(),
+                "object replica restore: symlink skipped; only regular files are uploaded"
+            );
         }
     }
     Ok(())
