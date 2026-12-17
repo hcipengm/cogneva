@@ -4622,14 +4622,24 @@ fn restore_rendered_manifests(
     let dir = PathBuf::from(dir);
     std::fs::create_dir_all(&dir)?;
     let target = dir.join(RENDER_MANIFESTS_FILE);
-    std::fs::copy(&src, &target)?;
-    let copied = package_digest(&target)?;
+    let partial = dir.join(format!("{RENDER_MANIFESTS_FILE}.partial"));
+    std::fs::copy(&src, &partial)?;
+    restrict_to_owner(&partial, 0o600)?;
+    let copied = match package_digest(&partial) {
+        Ok(digest) => digest,
+        Err(error) => {
+            cog_core::ignore_lost!(std::fs::remove_file(&partial));
+            return Err(error);
+        }
+    };
     if copied != digest {
+        cog_core::ignore_lost!(std::fs::remove_file(&partial));
         return Err(format!(
             "rendered_manifests: restored digest {copied} does not match the package digest {digest}"
         )
         .into());
     }
+    std::fs::rename(&partial, &target)?;
     tracing::info!(
         path = %target.display(),
         bytes = report.bytes,
@@ -9462,10 +9472,17 @@ mod tests {
         std::env::set_var(RESTORE_RENDER_DIR_ENV, out.path());
         restore_rendered_manifests(pkg.path(), &manifest).unwrap();
         std::env::remove_var(RESTORE_RENDER_DIR_ENV);
-        assert_eq!(
-            std::fs::read_to_string(out.path().join(RENDER_MANIFESTS_FILE)).unwrap(),
-            body
-        );
+        let restored = out.path().join(RENDER_MANIFESTS_FILE);
+        assert_eq!(std::fs::read_to_string(&restored).unwrap(), body);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&restored).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "restored control-plane manifests may carry secret material"
+            );
+        }
         manifest.rendered_manifests = Some(RenderedManifestReport {
             bytes: body.len() as u64,
             sha256: "0".repeat(64),
