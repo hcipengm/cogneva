@@ -1563,6 +1563,11 @@ pub fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<(u64, u64)> {
                 // 一个文件是一段工作量。对象层与工作区可以有很多小文件，也可以有
                 // 几个很大的：两种都按「搬过一个」记拍，静默才只表示没人搬。
                 cog_core::progress::beat(DATA_PROGRESS_TASK);
+            } else if ty.is_symlink() {
+                tracing::warn!(
+                    path = %entry.path().display(),
+                    "copy_tree: symlink skipped; only regular files are copied"
+                );
             }
         }
     }
