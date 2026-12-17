@@ -816,7 +816,7 @@ pub struct Wiring {
     /// `platform_shell` 为 `None` 时的那句原因。
     pub platform_shell_reason: Option<String>,
     /// 这次声明进来的外部流派（按声明顺序）。空 ＝ 这次跑只有仓里那四行。
-    pub foreign_flows: Vec<crate::eval_container::ForeignFlowSpec>,
+    pub foreign_flows: Vec<crate::eval_flows::ForeignFlowSpec>,
     /// 声明读不出来时的那句原因。它是**整块**不成立的原因：一块声明里有一行写坏，
     /// 剩下的也不接——半块声明读起来像一次完整的实验，而它少了几行。
     pub foreign_reason: Option<String>,
@@ -1225,7 +1225,7 @@ fn missing_dependencies(
             "no generative judge upstream is configured",
         ));
     }
-    // 这一条是 `NotWired` 了：树里有实现（`eval_container` 里那个 buildah 后端），缺的只可能
+    // 这一条是 `NotWired` 了：树里有实现（平台 Job 后端），缺的只可能
     // 是「这次没把它接进来」——宿主上没有容器机器、数据根里没有官方脚本、或者被开关关掉了。
     // 原因由接线那一步写下来，照着念；没有再写上「没接上」这个不含指引的兜底。
     if benchmarks.contains(&"swe-bench-pro") && wiring.swe_pro.is_none() {
@@ -1581,7 +1581,7 @@ pub(crate) fn build_benchmark(
         "swe-bench-pro" => swe_pro_benchmark(
             wiring.swe_pro.clone(),
             if with_tools {
-                SweProToolkit::with_factory(crate::eval_container::swe_pro_container_tools())
+                SweProToolkit::with_factory(crate::eval_swe_pro_job::swe_pro_tools())
             } else {
                 SweProToolkit::without_tools()
             },
@@ -2097,7 +2097,7 @@ async fn wiring_from_config(args: &EvalTableArgs) -> Wiring {
     let mut wiring = Wiring::default();
     // 外部流派的声明与下面的骨干、容器后端都无关，所以先读它：一块写坏的声明读不出来时
     // 也要留下那句原因，而不是被后面某一条早退盖掉。
-    match crate::eval_container::foreign_flows() {
+    match crate::eval_flows::foreign_flows() {
         Ok(flows) => wiring.foreign_flows = flows,
         Err(why) => wiring.foreign_reason = Some(why),
     }
@@ -2398,7 +2398,7 @@ pub async fn run_from_args() -> Result<(), Box<dyn std::error::Error>> {
     // 声明里的名字要先读出来：`--scaffolds` 的合法取值是「这次实验的行集」，而外部流派是
     // 环境声明进来的。读不出来时这里是空的——那时命令行上点它们会报「不认识的 scaffold」，
     // 而报表里另有一行说着声明为什么读不出来。
-    let declared: Vec<String> = crate::eval_container::foreign_flows()
+    let declared: Vec<String> = crate::eval_flows::foreign_flows()
         .map(|flows| flows.into_iter().map(|flow| flow.name).collect())
         .unwrap_or_default();
     let args = match EvalTableArgs::parse_with(&operands(&argv), &declared) {
@@ -2542,8 +2542,8 @@ mod tests {
     }
 
     /// 外部流派那几行的夹具：一支落在 swe-bench-pro 上的外部流派。
-    fn one_flow(name: &str) -> crate::eval_container::ForeignFlowSpec {
-        crate::eval_container::ForeignFlowSpec {
+    fn one_flow(name: &str) -> crate::eval_flows::ForeignFlowSpec {
+        crate::eval_flows::ForeignFlowSpec {
             name: name.to_string(),
             columns: vec!["swe-bench-pro".to_string()],
             entrypoint: "sweagent solve".to_string(),
