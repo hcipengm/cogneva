@@ -526,14 +526,17 @@ impl Default for PodLimits {
 }
 
 fn validate_pod_limits(limits: &PodLimits) -> anyhow::Result<()> {
-    let cpu_ok = cpu_millis(&limits.pack_cpu).is_some_and(|millis| millis > 0);
-    let memory_ok = mem_bytes(&limits.pack_memory).is_some_and(|bytes| bytes > 0);
-    if !cpu_ok || !memory_ok {
-        anyhow::bail!(
-            "toolathlon pod limits must be positive quantities: cpu={:?} memory={:?}",
-            limits.pack_cpu,
-            limits.pack_memory
-        );
+    for (what, cpu, memory) in [
+        ("pack", &limits.pack_cpu, &limits.pack_memory),
+        ("postgres", &limits.pg_cpu, &limits.pg_memory),
+    ] {
+        let cpu_ok = cpu_millis(cpu).is_some_and(|millis| millis > 0);
+        let memory_ok = mem_bytes(memory).is_some_and(|bytes| bytes > 0);
+        if !cpu_ok || !memory_ok {
+            anyhow::bail!(
+                "toolathlon {what} pod limits must be positive quantities: cpu={cpu:?} memory={memory:?}"
+            );
+        }
     }
     Ok(())
 }
