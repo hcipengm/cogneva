@@ -43,12 +43,17 @@ TMP="$(mktemp -d)"
 # 的数据不该被拿去服务），但必须把「现在是停着的、怎么放」喊出来。
 APP_REPLICAS=()
 RESUMED=0
+STANDBY_CRON_SUSPENDED=0
 cleanup() {
     local rc=$?
     rm -rf "$TMP"
     if [ "$rc" -ne 0 ] && [ "${#APP_REPLICAS[@]}" -gt 0 ] && [ "$RESUMED" -ne 1 ]; then
         echo "==> 业务部署仍是 0 副本（恢复没走完，故意不放行）。原副本数：${APP_REPLICAS[*]}" >&2
         echo "    修好后重跑本脚本即可；要手工放行：kubectl -n $NS scale --replicas=<数> deployment/<名字>" >&2
+    fi
+    if [ "$STANDBY_CRON_SUSPENDED" = 1 ]; then
+        kubectl -n "$NS" patch cronjob evolution-standby-reconcile --type merge \
+            -p '{"spec":{"suspend":false}}' >/dev/null 2>&1 || true
     fi
 }
 trap cleanup EXIT
@@ -240,6 +245,19 @@ fi
 
 echo "==> 3/4 停写者、上传包到备份卷并跑恢复 Job（镜像 $IMAGE）"
 quiesce_writers
+
+# The evolution standby reconciler watches the advisory lease; with the primary
+# quiesced the lease frees and the reconciler would scale a second evolution
+# process up in the middle of the restore. Suspend it while writers are down.
+if kubectl -n "$NS" get cronjob evolution-standby-reconcile >/dev/null 2>&1; then
+    suspend="$(kubectl -n "$NS" get cronjob evolution-standby-reconcile \
+        -o jsonpath='{.spec.suspend}' 2>/dev/null || true)"
+    if [ "$suspend" != "true" ]; then
+        kubectl -n "$NS" patch cronjob evolution-standby-reconcile --type merge \
+            -p '{"spec":{"suspend":true}}' >/dev/null
+        STANDBY_CRON_SUSPENDED=1
+    fi
+fi
 
 # 恢复 Job 跑的就是这份镜像，所以代次比对要问它自己，而不是问 tag：tag 是派生
 # 的，可以改；二进制里 baked 的那个 rev 才是代码状态。问不到就跳过，退回显式接受。
@@ -514,4 +532,9 @@ kubectl -n "$NS" logs "job/$JOB_NAME" | tail -20
 
 echo "==> 4/4 放行业务部署，让它们从持久层重放内存态"
 resume_writers
+if [ "$STANDBY_CRON_SUSPENDED" = 1 ]; then
+    kubectl -n "$NS" patch cronjob evolution-standby-reconcile --type merge \
+        -p '{"spec":{"suspend":false}}' >/dev/null
+    STANDBY_CRON_SUSPENDED=0
+fi
 echo "==> 恢复完成"

@@ -36,4 +36,6 @@ grep -Fq 'COGNEVA_RESTORE_SEAWEEDFS_OBJECT_STORE' "${script}" \
 if grep -Fq 'claimName: cogneva-backup-pvc' "${script}"; then
     fail "restore Job still hardcodes the backup claim"
 fi
+grep -Fq 'cronjob evolution-standby-reconcile' "${script}" \
+    || fail "restore does not suspend the standby reconciler while the primary is down"
 echo "restore multi-profile OK"
