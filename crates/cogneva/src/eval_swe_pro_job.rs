@@ -550,11 +550,6 @@ impl SweProBackend for JobSweProBackend {
                 base
             );
         }
-        let test_patch = case
-            .metadata
-            .get("test_patch")
-            .map(String::as_str)
-            .unwrap_or("");
         let image = swe_pro_image_for(instance);
         let job = pod_name(&case.id);
         // Remove a stale Job of the same name before creating this attempt's Job.
@@ -677,27 +672,6 @@ impl SweProBackend for JobSweProBackend {
                 tail(&reset.stderr, ERROR_TAIL_BYTES)
             );
         }
-        if !test_patch.trim().is_empty() {
-            if let Err(error) = pod.write_text("/tmp/test_patch.diff", test_patch).await {
-                pod.remove().await;
-                return Err(error);
-            }
-            let applied = match pod.shell("git apply -v /tmp/test_patch.diff").await {
-                Ok(out) => out,
-                Err(error) => {
-                    pod.remove().await;
-                    return Err(error);
-                }
-            };
-            if applied.code != Some(0) {
-                pod.remove().await;
-                anyhow::bail!(
-                    "test_patch does not apply to {}: {}",
-                    case.id,
-                    tail(&applied.stderr, ERROR_TAIL_BYTES)
-                );
-            }
-        }
         Ok(Arc::new(JobCaseEnv { pod }))
     }
 
@@ -729,6 +703,35 @@ impl SweProBackend for JobSweProBackend {
         if let Err(error) = env.shell(&format!("mkdir -p {WORKSPACE_DIR}")).await {
             env.remove().await;
             return Err(error);
+        }
+        // The test patch is judge-side input: apply it only here, immediately
+        // before the official test script runs, so the solving agent never sees
+        // the hidden tests in its workspace.
+        let test_patch = case
+            .metadata
+            .get("test_patch")
+            .map(String::as_str)
+            .unwrap_or("");
+        if !test_patch.trim().is_empty() {
+            if let Err(error) = env.write_text("/tmp/test_patch.diff", test_patch).await {
+                env.remove().await;
+                return Err(error);
+            }
+            let applied = match env.shell("git apply -v /tmp/test_patch.diff").await {
+                Ok(out) => out,
+                Err(error) => {
+                    env.remove().await;
+                    return Err(error);
+                }
+            };
+            if applied.code != Some(0) {
+                env.remove().await;
+                anyhow::bail!(
+                    "test_patch does not apply to {}: {}",
+                    case.id,
+                    tail(&applied.stderr, ERROR_TAIL_BYTES)
+                );
+            }
         }
         for (name, source) in [(RUN_SCRIPT, &run_script), (PARSER_SCRIPT, &parser_script)] {
             let content = match std::fs::read_to_string(source) {
@@ -1059,6 +1062,43 @@ mod tests {
             pod_name("swe-pro-Some_Repo/very_long_case_identifier_0123456789"),
             pod_name("swe-pro-Some_Repo/very_long_case_identifier_012345678x"),
             "distinct cases with the same prefix must not share a Job name"
+        );
+    }
+
+    #[tokio::test]
+    async fn acquire_does_not_expose_the_hidden_test_patch_to_the_solver() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("kubectl.log");
+        let script = dir.path().join("kubectl.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncase \"$*\" in\n\
+                 *'get pods'*) echo 'pod-1'; exit 0;;\n\
+                 *'get pod pod-1'*) echo 'Running/true'; exit 0;;\n\
+                 *) exit 0;;\nesac\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        let mut c = case();
+        c.metadata.insert(
+            "test_patch".into(),
+            "diff --git a/tests/x.py b/tests/x.py\n+hidden test\n".into(),
+        );
+        let backend = JobSweProBackend {
+            runtime: Arc::new(PodRuntime::for_test(
+                vec!["/bin/sh".into(), script.display().to_string()],
+                "cogneva",
+            )),
+            scripts_root: dir.path().to_path_buf(),
+        };
+        let env = backend.acquire(&c).await.expect("acquire succeeds");
+        env.teardown().await;
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            !calls.contains("test_patch.diff") && !calls.contains("git apply"),
+            "acquire must leave hidden tests out of the solving environment: {calls}"
         );
     }
 
