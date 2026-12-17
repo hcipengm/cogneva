@@ -47,4 +47,9 @@ COGNEVA_GIT_MIRROR_DIR="${mirror}" COGNEVA_GIT_MIRROR_REMOTES="${src}" \
     COGNEVA_GIT_MIRROR_BRANCH=main bash "${script}" >/dev/null
 [ "$(git --git-dir="${mirror}" rev-parse main)" = "${want_rev}" ] || fail "rebuilt mirror rev differs"
 [ "$(git --git-dir="${mirror}" rev-parse 'main^{tree}')" = "${want_tree}" ] || fail "rebuilt mirror tree differs"
+if bash "${repo}/deploy/scripts/install-git-mirror.sh" --dir 2>"${work}/missing.err"; then
+    echo "FAIL: installer accepted a missing --dir value" >&2; exit 1
+fi
+grep -q -- '--dir needs a directory argument' "${work}/missing.err" \
+    || { echo "FAIL: installer did not name the missing --dir value" >&2; exit 1; }
 echo "git mirror rebuild and lag proof OK"
