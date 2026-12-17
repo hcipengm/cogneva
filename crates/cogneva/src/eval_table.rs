@@ -3491,6 +3491,10 @@ mod tests {
         assert!(err.contains("no sandbox executor URL"), "{err}");
         assert!(sandbox_backend_from_url(Some("http://executor:9090")).is_ok());
         assert!(sandbox_backend_from_url(Some(" , http://executor:9090 , ")).is_ok());
+        assert!(
+            sandbox_backend_from_url(Some("http://a:9090,dns://b:9090")).is_err(),
+            "a mixed plain/dns endpoint list must be refused"
+        );
     }
 
     #[test]
