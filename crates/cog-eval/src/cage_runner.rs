@@ -39,10 +39,15 @@ pub const CAGE_WORKSPACE_PATH: &str = crate::queue_case::WORKSPACE_MOUNT_PATH;
 ///   diff 驱动）、`--no-textconv`，以及仓库的 `core.hooksPath`/`core.fsmonitor`；
 /// - `core.quotepath=false` 是给非 ASCII 路径的：默认转义会把路径变成一串 `\346\226\207`，
 ///   判分器按路径对不上，而它看起来像「这道题没改那个文件」。
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
 pub fn workspace_diff_command(workspace: &str) -> String {
     let git = "/usr/bin/git";
     let env = "env -i PATH=/usr/bin:/bin HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null";
     let cfg = "-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.attributesFile=/dev/null -c core.quotepath=false";
+    let workspace = shell_quote(workspace);
     format!(
         "{env} {git} -C {workspace} {cfg} add -A && \
          {env} {git} -C {workspace} {cfg} diff --cached --binary --no-ext-diff --no-textconv"
@@ -267,7 +272,7 @@ mod tests {
         assert_eq!(seen.len(), 3, "{seen:?}");
         assert!(seen[0].starts_with("write "), "{seen:?}");
         assert_eq!(seen[1], "./run.sh");
-        assert!(seen[2].contains("git -C /workspace"), "{seen:?}");
+        assert!(seen[2].contains("git -C '/workspace'"), "{seen:?}");
         assert!(seen[2].contains("add -A"), "{seen:?}");
     }
 
@@ -326,6 +331,8 @@ mod tests {
     /// 不吃 .gitattributes 的外部 diff 与 textconv。
     #[test]
     fn the_diff_command_pins_the_git_it_runs_and_closes_its_extensions() {
+        assert!(workspace_diff_command("/tmp/a b").contains("-C '/tmp/a b'"));
+        assert!(workspace_diff_command("/tmp/it's").contains("-C '/tmp/it'\\''s'"));
         let cmd = workspace_diff_command("/workspace");
         for needle in [
             "env -i",
