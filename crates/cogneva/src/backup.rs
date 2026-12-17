@@ -751,6 +751,9 @@ fn csv_columns(header: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> 
                 format!("column {index} of the package header is not a plain identifier").into(),
             );
         }
+        if columns[..index].contains(column) {
+            return Err(format!("column {index} of the package header is duplicated").into());
+        }
     }
     Ok(columns)
 }
@@ -8976,6 +8979,7 @@ mod tests {
             "",
             "0id",
             "Id",
+            "id,id",
         ] {
             assert!(
                 csv_columns(header).is_err(),
