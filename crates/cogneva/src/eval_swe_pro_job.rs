@@ -672,6 +672,29 @@ impl SweProBackend for JobSweProBackend {
                 tail(&reset.stderr, ERROR_TAIL_BYTES)
             );
         }
+        if let Some(setup) = case
+            .metadata
+            .get("before_repo_set_cmd")
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|command| !command.is_empty())
+        {
+            let setup_run = match pod.shell(setup).await {
+                Ok(out) => out,
+                Err(error) => {
+                    pod.remove().await;
+                    return Err(error);
+                }
+            };
+            if setup_run.code != Some(0) {
+                pod.remove().await;
+                anyhow::bail!(
+                    "before_repo_set_cmd failed for {}: {}",
+                    case.id,
+                    tail(&setup_run.stderr, ERROR_TAIL_BYTES)
+                );
+            }
+        }
         Ok(Arc::new(JobCaseEnv { pod }))
     }
 
@@ -1086,6 +1109,10 @@ mod tests {
             "test_patch".into(),
             "diff --git a/tests/x.py b/tests/x.py\n+hidden test\n".into(),
         );
+        c.metadata.insert(
+            "before_repo_set_cmd".into(),
+            "echo before_repo_set_marker".into(),
+        );
         let backend = JobSweProBackend {
             runtime: Arc::new(PodRuntime::for_test(
                 vec!["/bin/sh".into(), script.display().to_string()],
@@ -1099,6 +1126,10 @@ mod tests {
         assert!(
             !calls.contains("test_patch.diff") && !calls.contains("git apply"),
             "acquire must leave hidden tests out of the solving environment: {calls}"
+        );
+        assert!(
+            calls.contains("before_repo_set_marker"),
+            "acquire must run the row's before_repo_set_cmd before handing over the tree: {calls}"
         );
     }
 
