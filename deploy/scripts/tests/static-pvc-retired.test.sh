@@ -12,8 +12,8 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 for f in app-data-pvc.yaml backup-pvc.yaml evolution-pvc.yaml git-mirror-pvc.yaml pvcs-generated.yaml; do
     [ ! -e "${k3s}/${f}" ] || fail "static PVC baseline still present: ${f}"
 done
-if grep -R -n '^kind: PersistentVolumeClaim$' "${k3s}"/*.yaml >/dev/null 2>&1; then
-    fail "deploy/k3s still carries a static PersistentVolumeClaim document"
+if grep -R -n 'kind: PersistentVolumeClaim' "${k3s}"/*.yaml >/dev/null 2>&1; then
+    fail "deploy/k3s still carries a static or commented PersistentVolumeClaim document"
 fi
 ! grep -q -E 'app-data-pvc.yaml|backup-pvc.yaml|evolution-pvc.yaml|git-mirror-pvc.yaml|pvcs-generated.yaml' "${k3s}/kustomization.yaml" \
     || fail "kustomization still references a static PVC baseline"
