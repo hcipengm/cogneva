@@ -44,7 +44,7 @@ impl GatewaySandboxBackend {
             });
         Self {
             http,
-            base: base.into().trim_end_matches('/').to_string(),
+            base: base.into().trim().trim_end_matches('/').to_string(),
             token,
         }
     }
@@ -192,7 +192,7 @@ mod tests {
             .to_string(),
             ..Scripted::default()
         });
-        let backend = GatewaySandboxBackend::new(http.clone(), "http://gw:8080/", None);
+        let backend = GatewaySandboxBackend::new(http.clone(), "  http://gw:8080/  ", None);
         let out = backend
             .execute(&request(SandboxPayload::Command {
                 command: "./run.sh".into(),
