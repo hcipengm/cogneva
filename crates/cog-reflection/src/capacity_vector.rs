@@ -1157,12 +1157,9 @@ pub fn cages_per_replica(inputs: &CageInputs) -> CageCapacity {
         inputs.util_knee_percent,
         inputs.cpu_per_cage_millicores,
     ) {
-        (Some(capacity), Some(knee), Some(per)) if per > 0 => Some(
-            capacity
-                .saturating_mul(knee)
-                .checked_div(100 * per)
-                .unwrap_or(0),
-        ),
+        (Some(capacity), Some(knee), Some(per)) if per > 0 => 100u64
+            .checked_mul(per)
+            .and_then(|denom| capacity.saturating_mul(knee).checked_div(denom)),
         _ => None,
     };
     let memory = match (
@@ -1176,7 +1173,11 @@ pub fn cages_per_replica(inputs: &CageInputs) -> CageCapacity {
         _ => None,
     };
     let io = match (inputs.io_knee, inputs.io_per_cage) {
-        (Some(knee), Some(per)) if per > 0.0 => Some((knee / per).floor() as u64),
+        (Some(knee), Some(per))
+            if knee.is_finite() && knee >= 0.0 && per.is_finite() && per > 0.0 =>
+        {
+            Some((knee / per).floor() as u64)
+        }
         _ => None,
     };
     let space = match (inputs.free_space_bytes, inputs.per_cage_size_bytes) {
@@ -2983,6 +2984,23 @@ mod tests {
             ..inputs
         };
         let second = cages_per_replica(&doubled);
+
+        let overflowing = cages_per_replica(&CageInputs {
+            cpu_per_cage_millicores: Some(u64::MAX),
+            ..inputs
+        });
+        assert_eq!(
+            overflowing.cpu, None,
+            "overflowing per-cage cost stays unmeasured"
+        );
+        let non_finite = cages_per_replica(&CageInputs {
+            io_knee: Some(f64::NAN),
+            ..inputs
+        });
+        assert_eq!(
+            non_finite.io, None,
+            "non-finite IO reading stays unmeasured"
+        );
         assert_eq!(second.memory, first.memory.map(|v| v / 2));
         assert_eq!(second.io, first.io.map(|v| v / 2));
         assert!(second.cages <= first.cages);
