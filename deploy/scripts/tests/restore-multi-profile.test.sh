@@ -38,6 +38,8 @@ if grep -Fq 'claimName: cogneva-backup-pvc' "${script}"; then
 fi
 grep -Fq 'cronjob evolution-standby-reconcile' "${script}" \
     || fail "restore does not suspend the standby reconciler while the primary is down"
+grep -Fq '未能解除 evolution-standby-reconcile 的 suspend' "${script}" \
+    || fail "restore silently ignores a failed standby-reconciler unsuspend"
 grep -Fq 'render/manifests.yaml' "${script}" \
     || fail "restore does not apply the packaged rendered control-plane manifests"
 grep -Fq 'kubectl apply --server-side --force-conflicts -f "$PKG_DIR/render/manifests.yaml"' "${script}" \
