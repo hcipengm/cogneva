@@ -4629,7 +4629,7 @@ fn restore_rendered_manifests(
         Ok(digest) => digest,
         Err(error) => {
             cog_core::ignore_lost!(std::fs::remove_file(&partial));
-            return Err(error);
+            return Err(error.into());
         }
     };
     if copied != digest {
