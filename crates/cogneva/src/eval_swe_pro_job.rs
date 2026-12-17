@@ -145,6 +145,19 @@ fn metadata<'a>(case: &'a EvalCase, key: &str) -> anyhow::Result<&'a str> {
         .ok_or_else(|| anyhow::anyhow!("case {} carries no `{key}`", case.id))
 }
 
+fn instance_id(case: &EvalCase) -> anyhow::Result<&str> {
+    let id = metadata(case, "instance_id")?;
+    let components: Vec<_> = std::path::Path::new(id).components().collect();
+    if !matches!(components.as_slice(), [std::path::Component::Normal(_)]) {
+        anyhow::bail!(
+            "case {} instance_id {:?} is not a plain path segment",
+            case.id,
+            id
+        );
+    }
+    Ok(id)
+}
+
 fn shq(raw: &str) -> String {
     format!("'{}'", raw.replace('\'', r"'\''"))
 }
@@ -524,7 +537,7 @@ impl ToolExecutor for JobPodExecutor {
 impl SweProBackend for JobSweProBackend {
     async fn acquire(&self, case: &EvalCase) -> anyhow::Result<Arc<dyn CaseEnv>> {
         job_retries(case)?;
-        let instance = metadata(case, "instance_id")?;
+        let instance = instance_id(case)?;
         let base = metadata(case, "base_commit")?;
         let test_patch = case
             .metadata
@@ -692,7 +705,7 @@ impl SweProBackend for JobSweProBackend {
                     case.id
                 )
             })?;
-        let instance = metadata(case, "instance_id")?;
+        let instance = instance_id(case)?;
         let dir = self.scripts_root.join(instance);
         let run_script = dir.join(RUN_SCRIPT);
         let parser_script = dir.join(PARSER_SCRIPT);
@@ -1000,6 +1013,18 @@ mod tests {
         );
         assert_eq!(resolve_placement_site(None, Some("  ")), None);
         assert_eq!(resolve_placement_site(None, None), None);
+    }
+
+    #[test]
+    fn instance_ids_must_be_plain_path_segments() {
+        let mut case = case();
+        assert_eq!(instance_id(&case).unwrap(), "repo__1");
+        case.metadata
+            .insert("instance_id".into(), "../escape".into());
+        assert!(instance_id(&case).is_err());
+        case.metadata
+            .insert("instance_id".into(), "repo/sub".into());
+        assert!(instance_id(&case).is_err());
     }
 
     #[test]
