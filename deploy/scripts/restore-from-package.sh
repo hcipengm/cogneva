@@ -197,7 +197,10 @@ IMAGE="$(kubectl -n "$NS" get deployment cogneva -o jsonpath='{.spec.template.sp
 # mounts.
 DATA_CLAIM="$(kubectl -n "$NS" get deployment cogneva \
     -o jsonpath='{.spec.template.spec.volumes[?(@.name=="app-data")].persistentVolumeClaim.claimName}' 2>/dev/null || true)"
-[ -n "$DATA_CLAIM" ] || DATA_CLAIM=cogneva-data-pvc
+[ -n "$DATA_CLAIM" ] || {
+    echo "无法从 deployment/cogneva 读出 app-data 卷的 claimName；拒绝猜测恢复目标卷" >&2
+    exit 1
+}
 
 # The set is read from the cluster rather than transcribed: what the restore gives
 # back is the persistent layer, and the deployments that have to replay in-memory
