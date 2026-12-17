@@ -402,14 +402,6 @@ spec:
             path: /var/lib/cogneva-data/git-remote
             type: Directory
         # __GIT_REMOTE_HOSTPATH_END__
-        # __GIT_REMOTE_PVC_BEGIN__
-        ## 多节点变体（bootstrap 渲染时取消注释本块并剔除上面的 hostPath 块）：
-        ## hostPath 只存在于 bootstrap 所在节点，evolution 调度到其他节点即
-        ## FailedMount/空仓库，必须改集群卷；空卷由 initContainer 从公开仓库 seed
-        # - name: git-remote
-        #   persistentVolumeClaim:
-        #     claimName: cogneva-git-remote-pvc
-        # __GIT_REMOTE_PVC_END__
         - name: cogneva-json
           # 与主部署一致走 ConfigMap；hostPath 指开发机路径在空白机上必挂失败
           configMap:
