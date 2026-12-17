@@ -4400,7 +4400,15 @@ fn verify_package_against_manifest(
                 }
             }
         }
+        let mut seen_qdrant = std::collections::BTreeSet::new();
         for report in &manifest.qdrant {
+            if !seen_qdrant.insert(report.name.as_str()) {
+                problems.push(format!(
+                    "qdrant: collection {:?} is declared more than once",
+                    report.name
+                ));
+                continue;
+            }
             if !valid_qdrant_collection_name(&report.name) {
                 problems.push(format!(
                     "qdrant: collection name {:?} is not a safe path segment",
@@ -10459,6 +10467,25 @@ mod tests {
         assert!(!is_plain_file_name(".."));
         assert!(!is_plain_file_name("../escape.db"));
         assert!(!is_plain_file_name("sub/snapshot.db"));
+    }
+
+    #[test]
+    fn verify_refuses_duplicate_declared_qdrant_collections() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest: BackupManifest = serde_json::from_value(serde_json::json!({
+            "version": "test",
+            "revision": "abc",
+            "instance_fingerprint": "fp",
+            "namespace": "cogneva",
+            "created_at": "2026-01-01T00:00:00Z",
+            "qdrant": [
+                {"name": "notes", "snapshot": "a.snapshot", "points": 1},
+                {"name": "notes", "snapshot": "b.snapshot", "points": 2}
+            ]
+        }))
+        .unwrap();
+        let error = verify_package_against_manifest(dir.path(), &manifest).unwrap_err();
+        assert!(error.to_string().contains("more than once"), "{error}");
     }
 
     #[test]
