@@ -412,6 +412,7 @@ pub async fn fetch_basebackup(
     let dest = dest_dir.join(PG_BASEBACKUP_TAR);
     let (bytes, digest) = download_object_to_file(backend, &tar_key, &dest).await?;
     if bytes != index.bytes || digest != index.sha256 {
+        cog_core::ignore_lost!(std::fs::remove_file(&dest));
         return Err(format!(
             "basebackup {tar_key} is {bytes} byte(s) sha256 {digest}, index declared {} byte(s) sha256 {}",
             index.bytes, index.sha256
@@ -936,6 +937,10 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("index declared"), "{err}");
+        assert!(
+            !dest.path().join("base.tar.gz").exists(),
+            "a downloaded basebackup that fails the index digest must not be left in place"
+        );
     }
 
     #[tokio::test]
