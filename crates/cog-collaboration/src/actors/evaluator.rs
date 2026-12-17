@@ -258,6 +258,8 @@ impl EvaluatorActor {
 
     /// 完成判的完整输入：终态/现在/差距原文加任务引用的设计文档 rev+sha。
     /// 判词逐条记下读到的文档引用；缺一条或引用不一致视为未判过那份设计。
+    // prompt: fixed — 同 completion_review 的 JSON 形状，外加每条 verdict 的 design_docs_read。
+    // prompt: contract — 判词必须引用任务所读的文档 rev+sha，实现见本函数。
     pub async fn completion_review_with_design_docs(
         &self,
         goal: &str,
@@ -375,6 +377,8 @@ impl EvaluatorActor {
     /// Independent second pass over the same terminal/now/gap and design-doc
     /// references. The completion gate accepts the task only when both passes
     /// cite the exact task references.
+    // prompt: fixed — verifier JSON shape with verdicts and design_docs_read.
+    // prompt: contract — independently re-reads the cited design docs; enforced at the completion gate.
     async fn completion_verifier_with_design_docs(
         &self,
         goal: &str,

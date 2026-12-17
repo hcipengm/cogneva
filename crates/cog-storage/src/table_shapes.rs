@@ -1143,6 +1143,11 @@ pub const STREAM_READERS: &[StreamReader] = &[
         reads: "intent_received、message_sent、tool_call",
     },
     StreamReader {
+        function: "rebuild_doc_sync_projections",
+        path: "crates/cog-storage/src/postgres/doc_sync_store.rs",
+        reads: "doc_sync",
+    },
+    StreamReader {
         function: "rebuild_task_projection",
         path: "crates/cog-storage/src/postgres/state_backend.rs",
         reads: "task_defined、task_transition",

@@ -257,8 +257,6 @@ spec:
               secret:
                 secretName: cogneva-secrets
                 items:
-                - key: pg-password
-                  path: pg-password
                 - key: app-password
                   path: app-password
                 - key: backup-password

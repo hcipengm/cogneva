@@ -1634,6 +1634,8 @@ spec:
       - args:
         - wal-archive-server
         env:
+        - name: TZ
+          value: Asia/Shanghai
         - name: COGNEVA_CONFIG_PATH
           value: /etc/cogneva/cogneva.json
         - name: COGNEVA_WAL_ARCHIVE_PREFIX
@@ -4104,16 +4106,8 @@ spec:
           value: 'true'
         - name: COGNEVA_DECOMPOSITION_ORPHAN_WATCH_ENABLED
           value: 'false'
-        - name: COGNEVA_DATA_VOLUME_CLAIM
-          value: cogneva-evolution-v2-data
-        - name: COGNEVA_DATA_VOLUME_MOUNTS
-          value: |
-            cogneva-evolution-v2-data=/var/lib/cogneva-data
-            cogneva-evolution-v2-sandbox=/opt/cogneva/sandbox
         - name: COGNEVA_CLAIM_STORE_METRICS_URL
           value: http://cogneva-claim-store.cogneva.svc:9100/metrics
-        - name: COGNEVA_REGISTRY_CLAIM
-          value: cogneva-registry-pvc
         - name: COGNEVA_REGISTRY_SITE_CONTROLLER
           value: 'true'
         - name: COGNEVA_REGISTRY_SITE_LABEL
@@ -4425,6 +4419,8 @@ spec:
           - args:
             - evolution-standby-reconcile
             env:
+            - name: TZ
+              value: Asia/Shanghai
             - name: APP_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -4640,8 +4636,6 @@ spec:
           - name: secrets
             secret:
               items:
-              - key: pg-password
-                path: pg-password
               - key: app-password
                 path: app-password
               - key: backup-password
@@ -4695,7 +4689,6 @@ spec:
           labels:
             app.kubernetes.io/component: pg-basebackup
             app.kubernetes.io/name: cogneva
-            cogneva.io/logs: self
         spec:
           containers:
           - args:
@@ -4779,7 +4772,6 @@ spec:
           labels:
             app.kubernetes.io/component: backup-worker-copy
             app.kubernetes.io/name: cogneva
-            cogneva.io/logs: self
         spec:
           containers:
           - args:
@@ -4874,7 +4866,6 @@ spec:
           labels:
             app.kubernetes.io/component: object-replicator
             app.kubernetes.io/name: cogneva
-            cogneva.io/logs: self
         spec:
           containers:
           - args:
@@ -5141,6 +5132,7 @@ spec:
           labels:
             app.kubernetes.io/component: registry-backup
             app.kubernetes.io/name: cogneva-registry-backup
+            cogneva.io/logs: self
         spec:
           affinity:
             podAffinity:
@@ -5154,6 +5146,12 @@ spec:
           - args:
             - registry-backup
             env:
+            - name: TZ
+              value: Asia/Shanghai
+            - name: COGNEVA_LOKI_ENABLED
+              value: 'true'
+            - name: COGNEVA_LOKI_ENDPOINT
+              value: http://loki.monitoring.svc.cluster.local:3100
             - name: COGNEVA_REGISTRY_BACKUP_ROOT
               value: /registry-data
             - name: COGNEVA_REGISTRY_BACKUP_CLAIM

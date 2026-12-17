@@ -13,8 +13,8 @@
 //! 包布局：
 //! ```text
 //! <pkg>/manifest.json                 版本/rev/实例指纹/时间/各段内容清单
-//! <pkg>/secrets/cogneva-secrets.yaml      apply-able Secret（data 为 base64；仅密文包）
-//! <pkg>/secrets/cogneva-secrets-oob.yaml  同上，带外凭证那一份（只被网关读；仅密文包）
+//! <pkg>/secrets/ 下两份 apply-able Secret 清单（data 为 base64；仅密文包）：
+//! 内部那份与带外凭证那份（后者只被网关读）
 //! <pkg>/pg/public.<table>.csv         COPY ... TO STDOUT CSV（分区父表含全分区）
 //! <pkg>/pg/sequences.sql              全部序列的 setval 语句
 //! <pkg>/qdrant/<collection>.snapshot  服务端一致性快照
@@ -2893,7 +2893,7 @@ async fn run_backup_into(
     if !keys.is_empty() && !cfg.oob_secrets_dir.is_dir() {
         surfaces.push(LossySurface {
             name: "credentials-oob".to_string(),
-            lost: "带外凭证对象（cogneva-secrets-oob）的清单".to_string(),
+            lost: format!("带外凭证对象（{}）的清单", SECRET_NAME_OOB),
             acceptable_because: "备份 Pod 只挂内部凭据卷，带外凭据按零带外凭证约束不进备份 Pod；换机后带外 token/上游密钥由向导重新签发".to_string(),
             recovery: SurfaceRecovery::NeedsFollowUp,
         });
@@ -2976,7 +2976,7 @@ pub const OBJECTS_SUBDIR: &str = "storage";
 /// 包里对象层的那一层。与 [`OBJECTS_SUBDIR`] 同名同构：恢复端按同一个相对布局
 /// 把整棵抄回去，两边各写一份字面量只会在改名之后让恢复把对象放到别处——那边
 /// 没有读者会报错，只是从此读不到对象。
-const PACKAGE_OBJECTS_DIR: &str = "objects";
+pub(crate) const PACKAGE_OBJECTS_DIR: &str = "objects";
 /// 包里的独立 SeaweedFS 卷段（与数据根的 `objects` 段分开，恢复落点不同）。
 const SEAWEEDFS_DIR: &str = "seaweedfs";
 
@@ -4045,7 +4045,9 @@ fn verify_package_against_manifest(
     }
 
     if let Some(report) = &manifest.postgres_basebackup {
-        let path = pkg_dir.join(PG_BASEBACKUP_DIR).join("base.tar.gz");
+        let path = pkg_dir
+            .join(PG_BASEBACKUP_DIR)
+            .join(crate::pg_wal_archive::PG_BASEBACKUP_TAR);
         match std::fs::metadata(&path) {
             Err(_) => problems.push(
                 "postgres_basebackup: manifest declares a base backup but the package does not hold base.tar.gz"
@@ -7177,7 +7179,9 @@ pub async fn run_restore_pg_physical(
         .into());
     }
     std::fs::create_dir_all(target)?;
-    let tar_path = pkg_dir.join(PG_BASEBACKUP_DIR).join("base.tar.gz");
+    let tar_path = pkg_dir
+        .join(PG_BASEBACKUP_DIR)
+        .join(crate::pg_wal_archive::PG_BASEBACKUP_TAR);
     let status = std::process::Command::new("tar")
         .arg("-xzf")
         .arg(&tar_path)

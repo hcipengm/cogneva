@@ -92,6 +92,22 @@ pub const HA_TARGET: usize = 3;
 /// `server` value.
 pub const PLACEMENT_LABEL: &str = "cogneva.site";
 pub const SITE_SERVER: &str = "server";
+/// Path of the base configuration file inside the container, built from the
+/// declarations in `cog_core::paths` instead of retyping the directory.
+pub(crate) fn config_file_path() -> String {
+    std::path::Path::new(cog_core::paths::CONFIG_DIR)
+        .join(cog_core::paths::CONFIG_FILE_NAME)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Path of the evolution bare repo hostPath under the declared data root.
+pub(crate) fn git_remote_host_path() -> String {
+    std::path::Path::new(cog_core::paths::DATA_DIR)
+        .join("git-remote")
+        .to_string_lossy()
+        .into_owned()
+}
 
 /// Pinned upstream images. Named fixed conventions: the platform chooses the
 /// image, the cluster never does; a version bump is a code change with a test.
@@ -691,7 +707,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
         replica["spec"]["template"]["spec"]["affinity"] = json!({
             "podAntiAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [{
                 "topologyKey": "kubernetes.io/hostname",
-                "labelSelector": {"matchLabels": {"app.kubernetes.io/name": "redis"}},
+                "labelSelector": {"matchLabels": {(cog_core::topology::LABEL_NAME): "redis"}},
             }]}
         });
     }

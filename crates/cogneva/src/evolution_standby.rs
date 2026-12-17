@@ -7,10 +7,10 @@
 
 use std::env;
 
-pub const STANDBY_DEFAULT_DEPLOYMENT: &str = "evolution-standby";
-const SERVICE_ACCOUNT_DIR: &str = "/var/run/secrets/kubernetes.io/serviceaccount";
-const LOCK_KEY: &str = "cogneva-evolution";
-const STANDBY_KEY: &str = "cogneva-evolution-standby";
+pub const STANDBY_DEFAULT_DEPLOYMENT: &str = crate::render::evolution::STANDBY_NAME;
+use cog_core::topology::{SERVICE_ACCOUNT_DIR, SERVICE_HOST_ENV, SERVICE_PORT_ENV};
+const LOCK_KEY: &str = cog_core::topology::EVOLUTION;
+const STANDBY_KEY: &str = cog_core::topology::EVOLUTION_STANDBY;
 
 async fn try_lock(conn: &mut sqlx::PgConnection, key: &str) -> Result<bool, String> {
     sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 0))")
@@ -47,9 +47,8 @@ pub async fn desired_replicas(conn: &mut sqlx::PgConnection) -> Result<i32, Stri
 }
 
 fn api_base() -> String {
-    let host =
-        env::var("KUBERNETES_SERVICE_HOST").unwrap_or_else(|_| "kubernetes.default.svc".into());
-    let port = env::var("KUBERNETES_SERVICE_PORT").unwrap_or_else(|_| "443".into());
+    let host = env::var(SERVICE_HOST_ENV).unwrap_or_else(|_| "kubernetes.default.svc".into());
+    let port = env::var(SERVICE_PORT_ENV).unwrap_or_else(|_| "443".into());
     let host = if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]")
     } else {
@@ -59,10 +58,10 @@ fn api_base() -> String {
 }
 
 async fn patch_standby_replicas(replicas: i32) -> Result<(), String> {
-    let namespace = std::fs::read_to_string(format!("{SERVICE_ACCOUNT_DIR}/namespace"))
+    let namespace = std::fs::read_to_string(cog_core::topology::SERVICE_ACCOUNT_NAMESPACE_FILE)
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| cog_core::topology::namespace());
-    let token = std::fs::read_to_string(format!("{SERVICE_ACCOUNT_DIR}/token"))
+    let token = std::fs::read_to_string(cog_core::topology::SERVICE_ACCOUNT_TOKEN_FILE)
         .map_err(|e| format!("cannot read service account token: {e}"))?;
     let ca = std::fs::read(format!("{SERVICE_ACCOUNT_DIR}/ca.crt"))
         .map_err(|e| format!("cannot read service account CA: {e}"))?;

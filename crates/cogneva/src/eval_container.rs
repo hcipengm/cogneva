@@ -42,7 +42,7 @@ use cog_eval::{
 /// 容器里工作树的根。镜像是「起了就挂着等 exec」的服务形状，代码在 `/app`。
 const WORK_DIR: &str = "/app";
 /// 官方判分脚本在容器里的落点。官方流程也放这里，取回现场时对得上。
-const WORKSPACE_DIR: &str = "/workspace";
+const WORKSPACE_DIR: &str = cog_core::contract::eval_case_job::WORKSPACE_MOUNT_PATH;
 /// 官方判分脚本在数据根里的位置：上游那个仓库的整棵树，脚本在它的 `run_scripts/` 下，
 /// 一题一个子目录，目录名就是 `instance_id`。
 ///

@@ -46,6 +46,10 @@ pub const WAL_ARCHIVE_PREFIX_ENV: &str = "COGNEVA_WAL_ARCHIVE_PREFIX";
 pub const PG_BASEBACKUP_PREFIX: &str = "pg-basebackup/cogneva-pg2";
 /// Environment variable that overrides the basebackup prefix.
 pub const PG_BASEBACKUP_PREFIX_ENV: &str = "COGNEVA_PG_BASEBACKUP_PREFIX";
+/// Environment variables naming the primary Service and replication user for the uploader.
+pub const PG_BASEBACKUP_HOST_ENV: &str = "COGNEVA_PG_BASEBACKUP_HOST";
+pub const PG_BASEBACKUP_PORT_ENV: &str = "COGNEVA_PG_BASEBACKUP_PORT";
+pub const PG_BASEBACKUP_USER_ENV: &str = "COGNEVA_PG_BASEBACKUP_USER";
 
 /// Shared object prefix for the full backup package uploaded for worker-site copies.
 // cap: fixed — object key namespace, shared by writer and reader in this crate.
@@ -75,7 +79,7 @@ pub struct BackupObjectIndex {
 /// Name of the compressed basebackup tar in the object store and package.
 pub const PG_BASEBACKUP_TAR: &str = "base.tar.gz";
 /// Name of the small index that names the uploaded basebackup's digest.
-pub const PG_BASEBACKUP_INDEX: &str = "latest.json";
+pub const PG_BASEBACKUP_INDEX: &str = BACKUP_OBJECT_INDEX;
 
 /// The metadata a basebackup uploader writes after the archive is sealed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,15 +383,15 @@ pub async fn fetch_basebackup(
 /// `pg_basebackup` against the primary Service and stream the compressed tar
 /// into the shared object prefix, then publish the index that names its digest.
 pub async fn ship_basebackup_from_env() -> Result<(), Box<dyn std::error::Error>> {
-    let host = std::env::var("COGNEVA_PG_BASEBACKUP_HOST")
+    let host = std::env::var(PG_BASEBACKUP_HOST_ENV)
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "postgres".to_string());
-    let port = std::env::var("COGNEVA_PG_BASEBACKUP_PORT")
+    let port = std::env::var(PG_BASEBACKUP_PORT_ENV)
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "5432".to_string());
-    let user = std::env::var("COGNEVA_PG_BASEBACKUP_USER")
+    let user = std::env::var(PG_BASEBACKUP_USER_ENV)
         .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "replicator".to_string());
@@ -460,7 +464,9 @@ pub async fn upload_backup_package(
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("backup package has no file name")?;
-    if !name.starts_with("cogneva-backup-") || !name.ends_with(".tar.zst") {
+    if !name.starts_with(crate::backup::PACKAGE_PREFIX)
+        || !name.ends_with(crate::backup::PACKAGE_SUFFIX)
+    {
         return Err(format!("refusing to upload an unexpected package name: {name}").into());
     }
     let key = format!("{prefix}/{name}");
@@ -501,9 +507,9 @@ pub async fn copy_backup_to_worker_from_env() -> Result<(), Box<dyn std::error::
         return Ok(());
     };
     let index: BackupObjectIndex = serde_json::from_slice(&index_bytes)?;
-    if !index.package.starts_with("cogneva-backup-")
-        || !index.package.ends_with(".tar.zst")
-        || index.package.contains('/')
+    if !index.package.starts_with(crate::backup::PACKAGE_PREFIX)
+        || !index.package.ends_with(crate::backup::PACKAGE_SUFFIX)
+        || index.package.contains(std::path::MAIN_SEPARATOR)
     {
         return Err(format!(
             "worker copy: invalid package name in index: {}",
@@ -572,7 +578,10 @@ fn prune_worker_offsite(
     let mut names: Vec<String> = std::fs::read_dir(dir)?
         .filter_map(Result::ok)
         .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| name.starts_with("cogneva-backup-") && name.ends_with(".tar.zst"))
+        .filter(|name| {
+            name.starts_with(crate::backup::PACKAGE_PREFIX)
+                && name.ends_with(crate::backup::PACKAGE_SUFFIX)
+        })
         .collect();
     names.sort();
     names.reverse();
