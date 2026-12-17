@@ -2,12 +2,7 @@
 # Put the flannel MTU rule on this node: one script under /usr/local/lib and a
 # timer that re-asks it.
 #
-# The rule measures the largest frame each overlay peer actually returns, takes
-# the narrowest path, and keeps the tunnel device, flannel, the CNI subnet file
-# and running pod interfaces at that bound. It runs on the node because that is
-# where the interfaces are; k3s recreates flannel.1 on every start from the
-# interface it was told to use, so a node that reboots comes back at the LAN
-# size unless something puts the bound back.
+#!/usr/bin/env bash
 #
 # COGNEVA_INSTALL_RENDER_ONLY=1 renders the units into a temporary XDG directory
 # instead, which is how the timer-collision gate reads this installer's phase.
@@ -80,7 +75,7 @@ EOF
 
 cat >"${unit_dir}/${unit_name}.timer" <<EOF
 [Unit]
-Description=Ask whether flannel.1 still fits through the tunnel
+Description=Ask whether the pod MTU still equals the measured tunnel MTU
 
 [Timer]
 OnCalendar=${on_calendar}
