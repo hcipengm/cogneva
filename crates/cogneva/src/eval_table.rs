@@ -3485,10 +3485,12 @@ mod tests {
             err.contains("will not fall back to a host executor"),
             "{err}"
         );
-        let err = sandbox_backend_from_url(Some("   "))
-            .err()
-            .expect("blank URL must fail");
-        assert!(err.contains("no sandbox executor URL"), "{err}");
+        for blank in ["", "   "] {
+            let err = sandbox_backend_from_url(Some(blank))
+                .err()
+                .expect("blank URL must fail");
+            assert!(err.contains("no sandbox executor URL"), "{err}");
+        }
         assert!(sandbox_backend_from_url(Some("http://executor:9090")).is_ok());
         assert!(sandbox_backend_from_url(Some(" , http://executor:9090 , ")).is_ok());
         assert!(
