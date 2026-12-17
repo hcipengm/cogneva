@@ -231,8 +231,9 @@ fn inputs_from_env() -> Result<Inputs, String> {
 /// path.
 fn inputs_from_serialized(raw: &str) -> Result<Inputs, String> {
     use base64::Engine;
+    let compact: String = raw.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     let bytes = base64::engine::general_purpose::STANDARD
-        .decode(raw.trim())
+        .decode(compact.as_bytes())
         .map_err(|e| format!("COGNEVA_RENDER_INPUTS_JSON 不是 base64：{e}"))?;
     serde_json::from_slice::<Inputs>(&bytes)
         .map_err(|e| format!("COGNEVA_RENDER_INPUTS_JSON 读不懂：{e}"))
@@ -380,6 +381,17 @@ mod tests {
         let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
         let wrapped = format!("  {encoded}\n");
         let decoded = inputs_from_serialized(&wrapped).expect("decode render inputs");
+        let folded: String = encoded
+            .as_bytes()
+            .chunks(76)
+            .map(|chunk| format!("{}\n", String::from_utf8_lossy(chunk)))
+            .collect();
+        assert_eq!(
+            inputs_from_serialized(&folded)
+                .expect("decode wrapped base64")
+                .profile,
+            inputs.profile
+        );
         assert_eq!(decoded.profile, inputs.profile);
         assert_eq!(decoded.ready_servers, inputs.ready_servers);
         assert_eq!(decoded.namespace, inputs.namespace);
