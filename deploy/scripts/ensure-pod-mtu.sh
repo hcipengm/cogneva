@@ -35,6 +35,7 @@ IPV4_ICMP_HEADER="${IPV4_ICMP_HEADER:-28}"
 # bound again without the daemon being restarted.
 # cap: fixed — RFC 791 最小重组缓冲 576 字节。
 PROBE_FLOOR="${PROBE_FLOOR:-576}"
+# cap: fixed — runtime state file path remembered across timer runs; not a dial.
 ceiling_file="${POD_MTU_CEILING_FILE:-/run/cogneva-pod-mtu.ceiling}"
 
 # A size passes when *one* echo out of a single burst of this many returns. A
@@ -272,6 +273,7 @@ if [ -f "$cni_conf" ]; then
     fi
 fi
 
+# cap: fixed — host network namespace identity source; test override only.
 host_net="${POD_MTU_HOST_NETNS-$(readlink /proc/1/ns/net 2>/dev/null || true)}"
 if [ -z "$host_net" ]; then
     echo "pod-mtu: cannot read the host network namespace; skipping running pod MTU updates" >&2
