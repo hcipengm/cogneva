@@ -277,6 +277,16 @@ POD_CNI_CONFLIST="${tmp}/cni.conflist" \
 grep -q '"mtu": 1240' "${tmp}/cni.conflist" \
     || fail "the bridge CNI config did not follow the measured bound: $(cat "${tmp}/cni.txt")"
 echo "OK: the bridge CNI config follows the measured bound"
+# Unreadable host netns must skip running pod updates rather than treat them all
+# as pod-network containers.
+echo 1240 > "${FAKE_PATH}"
+printf '1302\n' > "${FAKE_POD_DIR}/pod-4001"
+: > "${FAKE_LOG}"
+POD_MTU_HOST_NETNS='' bash "${script}" > "${tmp}/netns.txt" 2> "${tmp}/netns.err"
+grep -q 'cannot read the host network namespace' "${tmp}/netns.err" \
+    || fail "unreadable host netns was not named"
+[ "$(cat "${FAKE_POD_DIR}/pod-4001")" = "1302" ] \
+    || fail "a pod interface was changed without a readable host netns"
 
 # Dry run decides the same thing and touches nothing.
 echo 1240 > "${FAKE_PATH}"

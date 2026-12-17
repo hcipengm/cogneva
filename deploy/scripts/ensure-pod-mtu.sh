@@ -272,7 +272,7 @@ if [ -f "$cni_conf" ]; then
     fi
 fi
 
-host_net="${POD_MTU_HOST_NETNS:-$(readlink /proc/1/ns/net 2>/dev/null || true)}"
+host_net="${POD_MTU_HOST_NETNS-$(readlink /proc/1/ns/net 2>/dev/null || true)}"
 if [ -z "$host_net" ]; then
     echo "pod-mtu: cannot read the host network namespace; skipping running pod MTU updates" >&2
 else
