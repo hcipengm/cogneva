@@ -468,6 +468,37 @@ impl CaseEnv for JobCaseEnv {
     }
 }
 
+fn parse_test_report(
+    report: &serde_json::Value,
+) -> anyhow::Result<(BTreeSet<String>, Vec<String>, Vec<String>)> {
+    let tests = report
+        .get("tests")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| anyhow::anyhow!("parser output has no tests array"))?;
+    let mut passed = BTreeSet::new();
+    let mut failed = Vec::new();
+    let mut other = Vec::new();
+    for test in tests {
+        let name = test
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| anyhow::anyhow!("parser output has a test entry without a name"))?;
+        let status = test
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| anyhow::anyhow!("parser output test {name:?} has no status"))?;
+        match status {
+            "PASSED" => {
+                passed.insert(name.to_string());
+            }
+            "FAILED" => failed.push(name.to_string()),
+            _ => other.push(name.to_string()),
+        }
+    }
+    Ok((passed, failed, other))
+}
+
 struct JobPodExecutor {
     pod: Arc<JobPod>,
 }
@@ -836,27 +867,13 @@ impl SweProBackend for JobSweProBackend {
                 return Err(error.into());
             }
         };
-        let mut passed = BTreeSet::new();
-        let mut failed = Vec::new();
-        let mut other = Vec::new();
-        for test in report
-            .get("tests")
-            .and_then(serde_json::Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-        {
-            let Some(name) = test.get("name").and_then(serde_json::Value::as_str) else {
-                continue;
-            };
-            match test.get("status").and_then(serde_json::Value::as_str) {
-                Some("PASSED") => {
-                    passed.insert(name.to_string());
-                }
-                Some("FAILED") => failed.push(name.to_string()),
-                Some(_) => other.push(name.to_string()),
-                None => {}
+        let (passed, failed, other) = match parse_test_report(&report) {
+            Ok(parts) => parts,
+            Err(error) => {
+                env.remove().await;
+                return Err(error);
             }
-        }
+        };
         let raw = format!(
             "{}\nrun-script-exit\t{:?}\npassed\t{}\nfailed\t{}\nother\t{}\n",
             env.identity,
@@ -1068,6 +1085,22 @@ mod tests {
         case.metadata
             .insert("instance_id".into(), "repo@sha".into());
         assert!(instance_id(&case).is_err());
+    }
+
+    #[test]
+    fn parser_output_requires_named_tests_and_statuses() {
+        let report = serde_json::json!({"tests": [
+            {"name": "t1", "status": "PASSED"},
+            {"name": "t2", "status": "FAILED"},
+            {"name": "t3", "status": "SKIPPED"}
+        ]});
+        let (passed, failed, other) = parse_test_report(&report).unwrap();
+        assert!(passed.contains("t1"));
+        assert_eq!(failed, vec!["t2".to_string()]);
+        assert_eq!(other, vec!["t3".to_string()]);
+        assert!(parse_test_report(&serde_json::json!({})).is_err());
+        assert!(parse_test_report(&serde_json::json!({"tests": [{"status": "PASSED"}]})).is_err());
+        assert!(parse_test_report(&serde_json::json!({"tests": [{"name": "t1"}]})).is_err());
     }
 
     #[test]
