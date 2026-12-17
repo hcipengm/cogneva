@@ -870,8 +870,14 @@ fn metrics_url(base_url: &str) -> String {
 fn metric_value(body: &str, name: &str) -> Option<f64> {
     body.lines().find_map(|line| {
         let rest = line.strip_prefix(name)?;
-        let rest = rest.strip_prefix(' ')?;
-        rest.trim().parse::<f64>().ok()
+        if !rest.starts_with(|c: char| c.is_ascii_whitespace()) {
+            return None;
+        }
+        rest.trim_start()
+            .split_ascii_whitespace()
+            .next()?
+            .parse::<f64>()
+            .ok()
     })
 }
 
@@ -4133,6 +4139,11 @@ llm_pool_evidenced_recovery_unix 1792366931
         assert_eq!(
             metric_value("llm_pool_availableX 3\n", "llm_pool_available"),
             None
+        );
+        assert_eq!(
+            metric_value("llm_pool_available\t4\n", "llm_pool_available"),
+            Some(4.0),
+            "Prometheus expositions may separate the sample with tabs or repeated spaces"
         );
         let valid = parse_pool_metrics("llm_pool_available 2\n", "http://gw:8081/v1/", 42)
             .expect("a valid pool body parses");
