@@ -115,6 +115,10 @@ fn foreign_limits() -> Result<ExecLimits, String> {
     limits_from_numbers(cpus, memory_mb)
 }
 
+// cap: fixed — binary unit conversion from the MiB unit named in
+// `COGNEVA_EVAL_FOREIGN_MEMORY_MB` to bytes.
+const BYTES_PER_MEBIBYTE: f64 = 1024.0 * 1024.0;
+
 fn limits_from_numbers(cpus: f64, memory_mb: f64) -> Result<ExecLimits, String> {
     if !cpus.is_finite() || !memory_mb.is_finite() || cpus <= 0.0 || memory_mb <= 0.0 {
         return Err("foreign flow limits must be positive finite numbers".into());
@@ -124,14 +128,20 @@ fn limits_from_numbers(cpus: f64, memory_mb: f64) -> Result<ExecLimits, String> 
             "`{ENV_FOREIGN_CPUS}`={cpus} cannot be represented as an f32 CPU budget"
         ));
     }
-    let memory_bytes = memory_mb * 1024.0 * 1024.0;
-    if !memory_bytes.is_finite() || memory_bytes > u64::MAX as f64 {
+    let cpus_f32 = cpus as f32;
+    if !cpus_f32.is_finite() || cpus_f32 <= 0.0 {
         return Err(format!(
-            "`{ENV_FOREIGN_MEMORY_MB}`={memory_mb} overflows the byte budget"
+            "`{ENV_FOREIGN_CPUS}`={cpus} rounds to no usable f32 CPU budget"
+        ));
+    }
+    let memory_bytes = memory_mb * BYTES_PER_MEBIBYTE;
+    if !memory_bytes.is_finite() || memory_bytes < 1.0 || memory_bytes > u64::MAX as f64 {
+        return Err(format!(
+            "`{ENV_FOREIGN_MEMORY_MB}`={memory_mb} is outside the representable byte budget"
         ));
     }
     Ok(ExecLimits {
-        cpus: cpus as f32,
+        cpus: cpus_f32,
         memory_bytes: memory_bytes as u64,
     })
 }
@@ -179,5 +189,7 @@ mod tests {
         assert!(limits_from_numbers(2.0, 1e30).is_err());
         assert!(limits_from_numbers(1e40, 1024.0).is_err());
         assert!(limits_from_numbers(0.0, 1024.0).is_err());
+        assert!(limits_from_numbers(1e-50, 1024.0).is_err());
+        assert!(limits_from_numbers(2.0, 1e-10).is_err());
     }
 }
