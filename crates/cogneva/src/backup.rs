@@ -4138,6 +4138,15 @@ fn verify_package_against_manifest(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut problems: Vec<String> = Vec::new();
 
+    for root in &manifest.artifacts {
+        if !is_plain_file_name(&root.root) {
+            problems.push(format!(
+                "artifacts: root name {:?} is not a plain path segment",
+                root.root
+            ));
+        }
+    }
+
     // postgres：声明的表集与包内 `pg/public.<表>.csv` 集相等，且每张表的行数与
     // 声明一致；`sequences.sql` 的语句数等于声明的序列数。
     if !manifest.postgres.tables.is_empty() {
@@ -7124,6 +7133,13 @@ async fn verify_artifact_stores(
     drill: &mut BackupDrillRecord,
 ) {
     for root in &manifest.artifacts {
+        if !is_plain_file_name(&root.root) {
+            drill.artifact_errors.push(format!(
+                "artifacts: root name {:?} is not a plain path segment",
+                root.root
+            ));
+            continue;
+        }
         // 每一个产物根都是一个工作单元：逐个核对可以跑很久，但每过一个根就说明这一跑
         // 还在往前走，不该被读成停住。
         cog_core::progress::beat(DATA_PROGRESS_TASK);
@@ -7221,6 +7237,13 @@ async fn decision_roundtrip(
     let _tree = TempTree(scratch_root.clone());
     let mut targets = Vec::new();
     for root in &manifest.artifacts {
+        if !is_plain_file_name(&root.root) {
+            return Err(format!(
+                "manifest artifact root {:?} is not a plain path segment",
+                root.root
+            )
+            .into());
+        }
         let dir = scratch_root.join(&root.root);
         std::fs::create_dir_all(&dir)?;
         targets.push((root.root.clone(), dir));
