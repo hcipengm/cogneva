@@ -381,4 +381,13 @@ grep -q "no readable kubeconfig" \
     || fail "an unreadable kubeconfig was not named in the service unit"
 echo "OK: the installed timer receives the readable kubeconfig"
 
+# A ceiling file that cannot be persisted must be reported, not silently
+# degrade path-recovery tracking.
+mkdir -p "${tmp}/ceiling-dir"
+echo 1240 > "${FAKE_PATH}"
+: > "${FAKE_CLUSTER_READING}"
+POD_MTU_CEILING_FILE="${tmp}/ceiling-dir" bash "${script}" > "${tmp}/ceiling.txt" 2> "${tmp}/ceiling.err"
+grep -q 'cannot persist ceiling' "${tmp}/ceiling.err" \
+    || fail "a ceiling persistence failure was silent"
+
 echo "pod-mtu: ok"
