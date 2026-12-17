@@ -879,7 +879,7 @@ fn metric_value(body: &str, name: &str) -> Option<f64> {
 /// 但报出来却非有限或负数的值不是「没报」，整条读数按缺读数处理，不能伪装成 0。
 fn parse_pool_metrics(body: &str, base: &str, probed_at_unix: u64) -> Option<PoolReading> {
     let available = metric_value(body, "llm_pool_available")?;
-    if !available.is_finite() || available < 0.0 {
+    if !available.is_finite() || available < 0.0 || available >= u64::MAX as f64 {
         return None;
     }
     let num = |name: &str| -> Option<u64> {
@@ -4151,6 +4151,10 @@ llm_pool_evidenced_recovery_unix 1792366931
             )
             .is_none(),
             "a negative timestamp is malformed, not a reported value"
+        );
+        assert!(
+            parse_pool_metrics("llm_pool_available 1e30\n", "http://gw", 42).is_none(),
+            "an overflowing pool count is an unread reading, not a saturated count"
         );
     }
 
