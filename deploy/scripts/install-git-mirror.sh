@@ -53,7 +53,7 @@ done
 [ -x "${rule}" ] || die "${rule} is not executable"
 
 # Every ten minutes, minute 6: the fetch is incremental and the lag this bounds
-# is the same ten minutes. Phase 6 does not collide with the flannel MTU beat
+# is the same ten minutes. Phase 6 does not collide with the pod MTU beat
 # (minute 2 of the same ten) or the half-hour units.
 on_calendar='*-*-* *:06,16,26,36,46,56:00'
 

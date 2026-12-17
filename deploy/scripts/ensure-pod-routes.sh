@@ -92,7 +92,7 @@ while read -r line; do
         *) continue ;;
     esac
     case "$name" in
-        lo|flannel.*) continue ;;
+        lo) continue ;;
     esac
     p2p_devs="${p2p_devs:+$p2p_devs }$name"
     if [ -z "$tunnel_dev" ]; then
