@@ -875,11 +875,34 @@ fn metric_value(body: &str, name: &str) -> Option<f64> {
     })
 }
 
+/// 把一次 `/metrics` 响应的正文读成池读数。指标缺席是合法的「没报」（两个时刻写 0）；
+/// 但报出来却非有限或负数的值不是「没报」，整条读数按缺读数处理，不能伪装成 0。
+fn parse_pool_metrics(body: &str, base: &str, probed_at_unix: u64) -> Option<PoolReading> {
+    let available = metric_value(body, "llm_pool_available")?;
+    if !available.is_finite() || available < 0.0 {
+        return None;
+    }
+    let num = |name: &str| -> Option<u64> {
+        match metric_value(body, name) {
+            None => Some(0),
+            Some(value) if value.is_finite() && value >= 0.0 => Some(value as u64),
+            Some(_) => None,
+        }
+    };
+    Some(PoolReading {
+        available: available as u64,
+        evidenced_recovery_unix: num("llm_pool_evidenced_recovery_unix")?,
+        next_attempt_unix: num("llm_pool_next_attempt_unix")?,
+        base: base.trim_end_matches('/').to_string(),
+        probed_at_unix,
+    })
+}
+
 /// 读一次池子。读不到就是 `None`：这一条是**附加**读数，不是依赖，它失败不该让整轮不出表。
 async fn read_pool(http: &Arc<dyn HttpClient>, base_url: &str) -> Option<PoolReading> {
     let url = metrics_url(base_url);
     let mut req = cog_core::HttpRequest::get(url);
-    req.timeout_secs = Some(3);
+    req.timeout_secs = Some(METRICS_FETCH_TIMEOUT.as_secs());
     // roundtrip: 一次指标抓取
     let resp = tokio::time::timeout(METRICS_FETCH_TIMEOUT, http.execute(req))
         .await
@@ -889,22 +912,11 @@ async fn read_pool(http: &Arc<dyn HttpClient>, base_url: &str) -> Option<PoolRea
         return None;
     }
     let body = String::from_utf8_lossy(&resp.body);
-    let available = metric_value(&body, "llm_pool_available")?;
-    let num = |name: &str| {
-        metric_value(&body, name)
-            .map(|v| v.max(0.0) as u64)
-            .unwrap_or(0)
-    };
-    Some(PoolReading {
-        available: available.max(0.0) as u64,
-        evidenced_recovery_unix: num("llm_pool_evidenced_recovery_unix"),
-        next_attempt_unix: num("llm_pool_next_attempt_unix"),
-        base: base_url.trim_end_matches('/').to_string(),
-        probed_at_unix: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0),
-    })
+    let probed_at_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    parse_pool_metrics(&body, base_url, probed_at_unix)
 }
 
 /// 一次跑的结果：要写出去的那段文本，以及这次跑是不是一次完整的实验。
@@ -4121,6 +4133,24 @@ llm_pool_evidenced_recovery_unix 1792366931
         assert_eq!(
             metric_value("llm_pool_availableX 3\n", "llm_pool_available"),
             None
+        );
+        let valid = parse_pool_metrics("llm_pool_available 2\n", "http://gw:8081/v1/", 42)
+            .expect("a valid pool body parses");
+        assert_eq!(valid.available, 2);
+        assert_eq!(valid.evidenced_recovery_unix, 0);
+        assert_eq!(valid.base, "http://gw:8081/v1");
+        assert!(
+            parse_pool_metrics("llm_pool_available NaN\n", "http://gw", 42).is_none(),
+            "a non-finite pool metric is an unread reading, not zero"
+        );
+        assert!(
+            parse_pool_metrics(
+                "llm_pool_available 2\nllm_pool_next_attempt_unix -5\n",
+                "http://gw",
+                42
+            )
+            .is_none(),
+            "a negative timestamp is malformed, not a reported value"
         );
     }
 
