@@ -107,6 +107,10 @@ fi
 # tunnel is the one the kernel routes a peer's overlay IP through, not merely
 # the first point-to-point device in link order.
 p2p_devs=""
+if ! link_lines="$("${IP[@]}" -o link show 2>/dev/null)"; then
+    echo "pod-mtu: cannot read the link table; leaving the MTU as it is" >&2
+    exit 0
+fi
 while read -r line; do
     name="${line#*: }"
     name="${name%%:*}"
@@ -123,7 +127,7 @@ while read -r line; do
         *" $name "*) ;;
         *) p2p_devs="${p2p_devs:+$p2p_devs }$name" ;;
     esac
-done < <("${IP[@]}" -o link show)
+done <<< "$link_lines"
 if [ -z "$p2p_devs" ]; then
     echo "pod-mtu: no point-to-point tunnel on this host; the LAN size stands"
     exit 0
