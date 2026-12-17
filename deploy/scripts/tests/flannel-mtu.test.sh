@@ -337,4 +337,20 @@ FAKE_FLAKY=1 bash "${script}" > "${tmp}/flaky.txt"
 [ "$(flannel_mtu)" = "850" ] || fail "flannel did not follow the lossy path's true size: $(cat "${tmp}/flaky.txt")"
 echo "OK: packet loss alone does not shrink the bound"
 
+# The installed timer must be able to publish and read the cluster-wide
+# narrowest bound. The installer passes the kubeconfig when it is readable and
+# says so when it is not, instead of silently relying on a default path.
+: > "${tmp}/kube.yaml"
+XDG_CONFIG_HOME="${tmp}/xdg" HOME="${tmp}" COGNEVA_KUBECONFIG="${tmp}/kube.yaml" \
+    COGNEVA_INSTALL_RENDER_ONLY=1 bash "${here}/../install-flannel-mtu.sh" >/dev/null
+grep -q "Environment=KUBECONFIG=${tmp}/kube.yaml" \
+    "${tmp}/xdg/systemd/user/cogneva-flannel-mtu.service" \
+    || fail "the installed timer did not receive the readable kubeconfig"
+XDG_CONFIG_HOME="${tmp}/xdg2" HOME="${tmp}" COGNEVA_KUBECONFIG="${tmp}/missing-kube.yaml" \
+    COGNEVA_INSTALL_RENDER_ONLY=1 bash "${here}/../install-flannel-mtu.sh" >/dev/null
+grep -q "no readable kubeconfig" \
+    "${tmp}/xdg2/systemd/user/cogneva-flannel-mtu.service" \
+    || fail "an unreadable kubeconfig was not named in the service unit"
+echo "OK: the installed timer receives the readable kubeconfig"
+
 echo "flannel-mtu: ok"

@@ -23,6 +23,9 @@ unit_name="cogneva-flannel-mtu"
 lib_dir=/usr/local/lib/cogneva
 lib_path="${lib_dir}/ensure-flannel-mtu.sh"
 
+k3s_config="${COGNEVA_K3S_CONFIG:-/etc/rancher/k3s/config.yaml}"
+kubeconfig="${COGNEVA_KUBECONFIG:-${k3s_config%/*}/k3s.yaml}"
+
 die() { printf 'install-flannel-mtu: %s\n' "$*" >&2; exit 2; }
 
 # Ten minutes, phase 2: the path a relay hands out has no event to subscribe
@@ -55,6 +58,11 @@ else
     exec_path="${lib_path}"
 fi
 mkdir -p "${unit_dir}"
+if [ -r "$kubeconfig" ]; then
+    kubeconfig_env="Environment=KUBECONFIG=${kubeconfig}"
+else
+    kubeconfig_env="# no readable kubeconfig: local path probing still runs, cluster narrowest reading is skipped"
+fi
 
 cat >"${unit_dir}/${unit_name}.service" <<EOF
 [Unit]
@@ -67,6 +75,7 @@ Type=oneshot
 ExecStart=${exec_path}
 Nice=10
 TimeoutStartSec=300
+${kubeconfig_env}
 EOF
 
 cat >"${unit_dir}/${unit_name}.timer" <<EOF
