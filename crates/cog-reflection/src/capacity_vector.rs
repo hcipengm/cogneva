@@ -1323,7 +1323,13 @@ fn site_probe_addresses(nodes: &Value) -> BTreeMap<String, String> {
             .and_then(|addresses| {
                 addresses.iter().find_map(|entry| {
                     (entry.get("type").and_then(Value::as_str) == Some("InternalIP"))
-                        .then(|| entry.get("address").and_then(Value::as_str))
+                        .then(|| {
+                            entry
+                                .get("address")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|address| !address.is_empty())
+                        })
                         .flatten()
                 })
             });
@@ -1415,7 +1421,11 @@ fn bandwidth_probe_targets(nodes: &Value, endpoints: Option<&Value>) -> BTreeMap
             .flatten()
         {
             let (Some(ip), Some(node)) = (
-                address.get("ip").and_then(Value::as_str),
+                address
+                    .get("ip")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|ip| !ip.is_empty()),
                 address.get("nodeName").and_then(Value::as_str),
             ) else {
                 continue;
@@ -1704,7 +1714,13 @@ fn node_exporter_targets(nodes: &Value) -> Vec<(String, String)> {
             .and_then(|addresses| {
                 addresses.iter().find_map(|entry| {
                     (entry.get("type").and_then(Value::as_str) == Some("InternalIP"))
-                        .then(|| entry.get("address").and_then(Value::as_str))
+                        .then(|| {
+                            entry
+                                .get("address")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|address| !address.is_empty())
+                        })
                         .flatten()
                 })
             });
@@ -3263,7 +3279,10 @@ mod tests {
                         "addresses": [{"type": "InternalIP", "address": "10.0.0.9"}]}},
             {"metadata": {"name": "nosite", "labels": {}},
              "status": {"conditions": [{"type": "Ready", "status": "True"}],
-                        "addresses": [{"type": "InternalIP", "address": "10.0.0.2"}]}}
+                        "addresses": [{"type": "InternalIP", "address": "10.0.0.2"}]}},
+            {"metadata": {"name": "blank", "labels": {"cogneva.site": "server"}},
+             "status": {"conditions": [{"type": "Ready", "status": "True"}],
+                        "addresses": [{"type": "InternalIP", "address": "  "}]}}
         ]});
         let targets = node_exporter_targets(&nodes);
         assert_eq!(
