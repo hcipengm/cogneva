@@ -408,6 +408,8 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(dir.path().join("status.json")).unwrap())
                 .unwrap();
         assert_eq!(status["cursor"], "raw/b");
+        assert!(status.get("replication_mode").is_none());
+        assert!(status.get("replication_decision").is_none());
         assert!(status["scanned_keys"].is_u64());
         assert_eq!(status["scanned_keys"], first.scanned_keys);
         assert!(status["copied_objects"].is_u64());
