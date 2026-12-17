@@ -525,6 +525,19 @@ impl Default for PodLimits {
     }
 }
 
+fn validate_pod_limits(limits: &PodLimits) -> anyhow::Result<()> {
+    let cpu_ok = cpu_millis(&limits.pack_cpu).is_some_and(|millis| millis > 0);
+    let memory_ok = mem_bytes(&limits.pack_memory).is_some_and(|bytes| bytes > 0);
+    if !cpu_ok || !memory_ok {
+        anyhow::bail!(
+            "toolathlon pod limits must be positive quantities: cpu={:?} memory={:?}",
+            limits.pack_cpu,
+            limits.pack_memory
+        );
+    }
+    Ok(())
+}
+
 /// 一份 Pod 清单。纯函数、吃两个镜像名、一个 Pod 名和一组资源上限，所以它的形状能被单测直接钉住。
 ///
 /// 写 JSON 不写 YAML：`kubectl` 两条都收，而 JSON 是 serde_json 直接吐出来的，
@@ -796,16 +809,18 @@ impl PodToolathlonBackend {
             ),
         };
         let defaults = PodLimits::default();
+        let limits = PodLimits {
+            pack_cpu: image_or(ENV_PACK_CPU_LIMIT, &defaults.pack_cpu),
+            pack_memory: image_or(ENV_PACK_MEMORY_LIMIT, &defaults.pack_memory),
+            pg_cpu: defaults.pg_cpu,
+            pg_memory: defaults.pg_memory,
+        };
+        validate_pod_limits(&limits)?;
         Ok(Some(Self {
             runtime: Arc::new(runtime),
             pack_image,
             pg_image: image_or(ENV_PG_IMAGE, DEFAULT_PG_IMAGE),
-            limits: PodLimits {
-                pack_cpu: image_or(ENV_PACK_CPU_LIMIT, &defaults.pack_cpu),
-                pack_memory: image_or(ENV_PACK_MEMORY_LIMIT, &defaults.pack_memory),
-                pg_cpu: defaults.pg_cpu,
-                pg_memory: defaults.pg_memory,
-            },
+            limits,
         }))
     }
 
@@ -1642,6 +1657,21 @@ mod tests {
             memory: 80 << 30,
         };
         assert_eq!(widen_needed(used, hard, want), None);
+    }
+
+    #[test]
+    fn pod_limits_must_be_positive_quantities() {
+        assert!(validate_pod_limits(&PodLimits::default()).is_ok());
+        assert!(validate_pod_limits(&PodLimits {
+            pack_cpu: "0".into(),
+            ..PodLimits::default()
+        })
+        .is_err());
+        assert!(validate_pod_limits(&PodLimits {
+            pack_memory: "not-a-size".into(),
+            ..PodLimits::default()
+        })
+        .is_err());
     }
 
     #[test]
