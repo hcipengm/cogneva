@@ -2107,7 +2107,7 @@ fn tar_package_with_key(
     key: Option<&crate::backup_crypto::PackageKey>,
 ) -> std::io::Result<()> {
     let tmp = out.with_extension("tmp");
-    {
+    let write_result = (|| -> std::io::Result<()> {
         // 打包是一段读整棵 staging、写整份包的长活：每写出一块记一拍，卡住与「包很大」
         // 才分得开。
         let file = BeatsOnIo::new(std::fs::File::create(&tmp)?);
@@ -2139,8 +2139,17 @@ fn tar_package_with_key(
                 encoder.finish()?;
             }
         }
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        cog_core::ignore_lost!(std::fs::remove_file(&tmp));
+        return Err(error);
     }
-    std::fs::rename(&tmp, out)
+    if let Err(error) = std::fs::rename(&tmp, out) {
+        cog_core::ignore_lost!(std::fs::remove_file(&tmp));
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn untar_package(pkg: &Path, dest: &Path) -> std::io::Result<PathBuf> {
