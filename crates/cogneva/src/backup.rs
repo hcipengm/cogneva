@@ -5382,7 +5382,7 @@ async fn restore_artifacts_into(
             .into());
         }
     }
-    let mut readings = Vec::new();
+    let mut resolved = Vec::new();
     for root in &manifest.artifacts {
         let target = targets
             .iter()
@@ -5395,6 +5395,10 @@ async fn restore_artifacts_into(
                     root.root, root.data_dir
                 )
             })?;
+        resolved.push((root, target));
+    }
+    let mut readings = Vec::new();
+    for (root, target) in resolved {
         restore_artifact_root(pkg_dir, root, &target, &mut readings).await?;
         write_restore_expectation(manifest, root, &target)?;
     }
@@ -10334,6 +10338,36 @@ mod tests {
         .await
         .expect_err("a duplicated root must be rejected before any restore write");
         assert!(error.to_string().contains("more than once"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn restore_refuses_missing_targets_before_writing_any_root() {
+        let manifest: BackupManifest = serde_json::from_value(serde_json::json!({
+            "version": "test",
+            "revision": "abc",
+            "instance_fingerprint": "fp",
+            "namespace": "cogneva",
+            "created_at": "2026-01-01T00:00:00Z",
+            "artifacts": [
+                {"root": "app", "data_dir": "/data/app", "policies_present": false},
+                {"root": "evolution", "data_dir": "/data/evo", "policies_present": false}
+            ]
+        }))
+        .unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let error = restore_artifacts_into(
+            Path::new("/tmp/package"),
+            &manifest,
+            &[("app".to_string(), target.path().to_path_buf())],
+        )
+        .await
+        .expect_err("a missing target must be detected before restoring an earlier root");
+        assert!(error.to_string().contains("evolution"), "{error}");
+        assert_eq!(
+            std::fs::read_dir(target.path()).unwrap().count(),
+            0,
+            "no root may be written when another root lacks a target"
+        );
     }
 
     #[tokio::test]
