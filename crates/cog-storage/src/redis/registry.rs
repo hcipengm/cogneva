@@ -107,6 +107,18 @@ impl RedisAgentRegistry {
         Ok(Self::new(connection))
     }
 
+    /// Prove the configured endpoint is reachable now. A registry whose store
+    /// cannot be reached must be reported as unread rather than as an empty
+    /// roster of nobody on duty.
+    pub async fn ping(&self) -> SFResult<()> {
+        let mut conn = self.connection.clone();
+        redis::cmd("PING")
+            .query_async::<String>(&mut conn)
+            .await
+            .map_err(|e: RedisError| SFError::Redis(e.to_string()))?;
+        Ok(())
+    }
+
     /// Seconds left on one unit's presence key, with Redis' own codes: `-2`
     /// when the key does not exist, `-1` when it exists without an expiry.
     ///
