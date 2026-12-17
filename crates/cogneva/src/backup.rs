@@ -3662,36 +3662,47 @@ fn bundle_evolution(
         .to_str()
         .ok_or("bundle 路径不是 UTF-8，git 命令行给不出来")?;
 
-    git_ok(dir, &["bundle", "create", partial_s, "--all"])?;
-    // 自己先验一遍：一个恢复端打不开的 bundle 比没有更坏——manifest 会说自己带了。
-    git_ok(dir, &["bundle", "verify", partial_s])?;
-    std::fs::rename(&partial, &bundle)?;
+    let built = (|| -> Result<EvolutionBundleReport, Box<dyn std::error::Error>> {
+        git_ok(dir, &["bundle", "create", partial_s, "--all"])?;
+        // 自己先验一遍：一个恢复端打不开的 bundle 比没有更坏——manifest 会说自己带了。
+        git_ok(dir, &["bundle", "verify", partial_s])?;
+        std::fs::rename(&partial, &bundle)?;
 
-    let heads = git_ok(dir, &["bundle", "list-heads", bundle_s])?;
-    let refs = heads
-        .lines()
-        .filter_map(|line| line.split_whitespace().nth(1))
-        .filter(|refname| *refname != "HEAD")
-        .count() as u64;
-    let head = git_ok(dir, &["symbolic-ref", "-q", "HEAD"])
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-    let commit = git_ok(dir, &["rev-parse", "HEAD"])?.trim().to_string();
-    let bytes = std::fs::metadata(&bundle)?.len();
+        let heads = git_ok(dir, &["bundle", "list-heads", bundle_s])?;
+        let refs = heads
+            .lines()
+            .filter_map(|line| line.split_whitespace().nth(1))
+            .filter(|refname| *refname != "HEAD")
+            .count() as u64;
+        let head = git_ok(dir, &["symbolic-ref", "-q", "HEAD"])
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let commit = git_ok(dir, &["rev-parse", "HEAD"])?.trim().to_string();
+        let bytes = std::fs::metadata(&bundle)?.len();
+        Ok(EvolutionBundleReport {
+            bytes,
+            refs,
+            head,
+            commit,
+        })
+    })();
+    let report = match built {
+        Ok(report) => report,
+        Err(error) => {
+            cog_core::ignore_lost!(std::fs::remove_file(&partial));
+            cog_core::ignore_lost!(std::fs::remove_file(&bundle));
+            return Err(error);
+        }
+    };
     tracing::info!(
         dir = %dir.display(),
-        bytes,
-        refs,
-        head = %head,
-        commit = %commit,
+        bytes = report.bytes,
+        refs = report.refs,
+        head = %report.head,
+        commit = %report.commit,
         "进化 bare 仓已打成 git bundle"
     );
-    Ok(Some(EvolutionBundleReport {
-        bytes,
-        refs,
-        head,
-        commit,
-    }))
+    Ok(Some(report))
 }
 
 fn git_run(dir: &Path, args: &[&str]) -> Result<std::process::Output, Box<dyn std::error::Error>> {
