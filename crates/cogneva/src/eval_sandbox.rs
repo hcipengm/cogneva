@@ -364,6 +364,25 @@ mod tests {
             .await
             .expect_err("a 200 without exit_code must not invent -1");
         assert!(err.to_string().contains("exit_code"), "{err}");
+        for missing in ["stdout", "stderr", "duration_ms"] {
+            let mut body = serde_json::json!({
+                "stdout": "ok", "stderr": "", "exit_code": 0, "duration_ms": 1
+            });
+            body.as_object_mut().unwrap().remove(missing);
+            let http = Arc::new(Scripted {
+                status: 200,
+                body: body.to_string(),
+                ..Scripted::default()
+            });
+            let backend = GatewaySandboxBackend::new(http, "http://gw", None);
+            let err = backend
+                .execute(&request(SandboxPayload::Command {
+                    command: "./run.sh".into(),
+                }))
+                .await
+                .expect_err("a response missing a contract field must fail");
+            assert!(err.to_string().contains(missing), "{err}");
+        }
     }
 
     #[tokio::test]
