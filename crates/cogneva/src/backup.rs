@@ -1720,6 +1720,11 @@ impl QdrantHttp {
             .as_str()
             .ok_or("qdrant snapshot response missing result.name")?
             .to_string();
+        if !valid_qdrant_segment(&snap_name) {
+            return Err(
+                format!("qdrant snapshot name {snap_name:?} is not a safe path segment").into(),
+            );
+        }
 
         let mut resp = self
             .client
@@ -3226,6 +3231,10 @@ const SECRETS_DIR: &str = "secrets";
 const QDRANT_DIR: &str = "qdrant";
 
 fn valid_qdrant_collection_name(name: &str) -> bool {
+    valid_qdrant_segment(name)
+}
+
+fn valid_qdrant_segment(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
@@ -10414,6 +10423,8 @@ mod tests {
         assert!(!valid_qdrant_collection_name("../escape"));
         assert!(!valid_qdrant_collection_name("name?query"));
         assert!(!valid_qdrant_collection_name("name with space"));
+        assert!(valid_qdrant_segment("notes_v2-2026.snapshot"));
+        assert!(!valid_qdrant_segment("snap?x"));
     }
 
     #[test]
