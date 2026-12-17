@@ -614,18 +614,35 @@ fn claim_from_value(v: &serde_json::Value) -> Result<LiveClaim, String> {
             .ok_or_else(|| format!("claim {name} carries no {p}"))?;
         let bytes =
             quantity_bytes(text).ok_or_else(|| format!("{p} = {text} is not a quantity"))?;
+        if bytes < 0.0 || bytes >= u64::MAX as f64 {
+            return Err(format!(
+                "{p} = {text} is outside the representable byte range"
+            ));
+        }
         Ok(bytes as u64)
     };
     let declared = storage("/spec/resources/requests/storage")?;
     // A claim the scheduler has not bound has no status yet; it announces more
     // than it has been given, and this loop leaves an unbound claim to the
     // party that is about to bind it.
-    let capacity = match v
-        .pointer("/status/capacity/storage")
-        .and_then(|s| s.as_str())
-    {
-        Some(text) => quantity_bytes(text).unwrap_or(declared as f64) as u64,
-        None => declared,
+    let capacity = match v.pointer("/status/capacity/storage") {
+        None | Some(serde_json::Value::Null) => declared,
+        Some(serde_json::Value::String(text)) => {
+            let bytes = quantity_bytes(text).ok_or_else(|| {
+                format!("claim {name} status.capacity.storage = {text} is not a quantity")
+            })?;
+            if bytes < 0.0 || bytes >= u64::MAX as f64 {
+                return Err(format!(
+                    "claim {name} status.capacity.storage = {text} is outside the representable byte range"
+                ));
+            }
+            bytes as u64
+        }
+        Some(other) => {
+            return Err(format!(
+                "claim {name} status.capacity.storage is not a string: {other}"
+            ))
+        }
     };
     let resizing = v
         .pointer("/status/conditions")
@@ -2521,6 +2538,7 @@ mod tests {
     #[test]
     fn an_unparsable_request_is_an_error_rather_than_zero() {
         assert!(parse_claim(&claim_json("lots", "1Gi")).is_err());
+        assert!(parse_claim(&claim_json("1Gi", "lots")).is_err());
         assert!(parse_claim("not json").is_err());
     }
 
