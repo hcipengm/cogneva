@@ -51,6 +51,20 @@ fn remove_temp_manifest(path: &Path) {
     }
 }
 
+async fn delete_job(runtime: &PodRuntime, job: &str) {
+    let args = [
+        "delete".to_string(),
+        "job".to_string(),
+        job.to_string(),
+        "--ignore-not-found".to_string(),
+    ];
+    match runtime.exec(&args).await {
+        Ok(out) if out.code == Some(0) => {}
+        Ok(out) => tracing::warn!("cannot delete eval Job {job}: {}", tail(&out.stderr, 400)),
+        Err(error) => tracing::warn!("cannot delete eval Job {job}: {error}"),
+    }
+}
+
 fn pod_name(case_id: &str) -> String {
     let clean: String = case_id
         .chars()
@@ -247,15 +261,7 @@ impl JobPod {
     }
 
     async fn remove(&self) {
-        let _ = self
-            .runtime
-            .exec(&[
-                "delete".into(),
-                "job".into(),
-                self.job.clone(),
-                "--ignore-not-found".into(),
-            ])
-            .await;
+        delete_job(&self.runtime, &self.job).await;
     }
 
     async fn snapshot_tree(&self) -> anyhow::Result<String> {
@@ -438,15 +444,7 @@ impl SweProBackend for JobSweProBackend {
         let image = crate::eval_container::swe_pro_image_for(instance);
         let job = pod_name(&case.id);
         // Remove a stale Job of the same name before creating this attempt's Job.
-        let _ = self
-            .runtime
-            .exec(&[
-                "delete".into(),
-                "job".into(),
-                job.clone(),
-                "--ignore-not-found".into(),
-            ])
-            .await;
+        delete_job(&self.runtime, &job).await;
         let path = std::env::temp_dir().join(format!("cogneva-{job}.json"));
         std::fs::write(&path, job_manifest(case, &job, &image).to_string())?;
         let applied = match self
@@ -536,15 +534,7 @@ impl SweProBackend for JobSweProBackend {
         let pod = match ready {
             Ok(pod) => pod,
             Err(error) => {
-                let _ = self
-                    .runtime
-                    .exec(&[
-                        "delete".into(),
-                        "job".into(),
-                        job.clone(),
-                        "--ignore-not-found".into(),
-                    ])
-                    .await;
+                delete_job(&self.runtime, &job).await;
                 return Err(error);
             }
         };
