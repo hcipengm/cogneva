@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Put the flannel MTU rule on this node: one script under /usr/local/lib and a
+# Put the pod MTU rule on this node: one script under /usr/local/lib and a
 # timer that re-asks it.
 #
 #!/usr/bin/env bash
@@ -13,15 +13,15 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../.." && pwd)"
-rule="${repo}/deploy/scripts/ensure-flannel-mtu.sh"
-unit_name="cogneva-flannel-mtu"
+rule="${repo}/deploy/scripts/ensure-pod-mtu.sh"
+unit_name="cogneva-pod-mtu"
 lib_dir=/usr/local/lib/cogneva
-lib_path="${lib_dir}/ensure-flannel-mtu.sh"
+lib_path="${lib_dir}/ensure-pod-mtu.sh"
 
 k3s_config="${COGNEVA_K3S_CONFIG:-/etc/rancher/k3s/config.yaml}"
 kubeconfig="${COGNEVA_KUBECONFIG:-${k3s_config%/*}/k3s.yaml}"
 
-die() { printf 'install-flannel-mtu: %s\n' "$*" >&2; exit 2; }
+die() { printf 'install-pod-mtu: %s\n' "$*" >&2; exit 2; }
 
 # Ten minutes, phase 2: the path a relay hands out has no event to subscribe
 # to, so the timer is the sampling; ten minutes bounds how long a bound may

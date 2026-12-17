@@ -9,7 +9,7 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-script="${here}/../ensure-flannel-mtu.sh"
+script="${here}/../ensure-pod-mtu.sh"
 fail() { echo "FAIL: $*"; exit 1; }
 
 tmp="$(mktemp -d)"
@@ -201,7 +201,7 @@ export FAKE_KUBECTL_LOG="${tmp}/kubectl.log"
 export FAKE_CLUSTER_READING="${tmp}/cluster-reading"
 : > "${FAKE_KUBECTL_LOG}"
 : > "${FAKE_CLUSTER_READING}"
-export FLANNEL_MTU_CEILING_FILE="${tmp}/ceiling"
+export POD_MTU_CEILING_FILE="${tmp}/ceiling"
 export POD_CNI_CONFLIST="${tmp}/no-bridge.conflist"
 
 tunnel_mtu() { awk '$1 == "easytier0" { print $3 }' "${FAKE_LINKS}"; }
@@ -332,15 +332,15 @@ echo "OK: packet loss alone does not shrink the bound"
 # says so when it is not, instead of silently relying on a default path.
 : > "${tmp}/kube.yaml"
 XDG_CONFIG_HOME="${tmp}/xdg" HOME="${tmp}" COGNEVA_KUBECONFIG="${tmp}/kube.yaml" \
-    COGNEVA_INSTALL_RENDER_ONLY=1 bash "${here}/../install-flannel-mtu.sh" >/dev/null
+    COGNEVA_INSTALL_RENDER_ONLY=1 bash "${here}/../install-pod-mtu.sh" >/dev/null
 grep -q "Environment=KUBECONFIG=${tmp}/kube.yaml" \
-    "${tmp}/xdg/systemd/user/cogneva-flannel-mtu.service" \
+    "${tmp}/xdg/systemd/user/cogneva-pod-mtu.service" \
     || fail "the installed timer did not receive the readable kubeconfig"
 XDG_CONFIG_HOME="${tmp}/xdg2" HOME="${tmp}" COGNEVA_KUBECONFIG="${tmp}/missing-kube.yaml" \
-    COGNEVA_INSTALL_RENDER_ONLY=1 bash "${here}/../install-flannel-mtu.sh" >/dev/null
+    COGNEVA_INSTALL_RENDER_ONLY=1 bash "${here}/../install-pod-mtu.sh" >/dev/null
 grep -q "no readable kubeconfig" \
-    "${tmp}/xdg2/systemd/user/cogneva-flannel-mtu.service" \
+    "${tmp}/xdg2/systemd/user/cogneva-pod-mtu.service" \
     || fail "an unreadable kubeconfig was not named in the service unit"
 echo "OK: the installed timer receives the readable kubeconfig"
 
-echo "flannel-mtu: ok"
+echo "pod-mtu: ok"
