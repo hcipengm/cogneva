@@ -425,25 +425,21 @@ pub async fn fetch_basebackup(
 /// Run the basebackup uploader: take one physical base backup with
 /// `pg_basebackup` against the primary Service and stream the compressed tar
 /// into the shared object prefix, then publish the index that names its digest.
+fn env_trimmed(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
 pub async fn ship_basebackup_from_env() -> Result<(), Box<dyn std::error::Error>> {
-    let host = std::env::var(PG_BASEBACKUP_HOST_ENV)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "postgres".to_string());
-    let port = std::env::var(PG_BASEBACKUP_PORT_ENV)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "5432".to_string());
-    let user = std::env::var(PG_BASEBACKUP_USER_ENV)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "replicator".to_string());
+    let host = env_trimmed(PG_BASEBACKUP_HOST_ENV).unwrap_or_else(|| "postgres".to_string());
+    let port = env_trimmed(PG_BASEBACKUP_PORT_ENV).unwrap_or_else(|| "5432".to_string());
+    let user = env_trimmed(PG_BASEBACKUP_USER_ENV).unwrap_or_else(|| "replicator".to_string());
     let password = std::env::var("PGPASSWORD")
         .map_err(|_| "PGPASSWORD is required for pg_basebackup".to_string())?;
-    let prefix = std::env::var(PG_BASEBACKUP_PREFIX_ENV)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| PG_BASEBACKUP_PREFIX.to_string());
+    let prefix =
+        env_trimmed(PG_BASEBACKUP_PREFIX_ENV).unwrap_or_else(|| PG_BASEBACKUP_PREFIX.to_string());
     let tmp = tempfile::tempdir()?;
     let output = std::process::Command::new("pg_basebackup")
         .arg("-h")
@@ -594,16 +590,11 @@ pub async fn fetch_latest_backup_package(
 pub async fn copy_backup_to_worker_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let config = crate::config_loader::load();
     let backend = crate::object_store::backend(&config)?;
-    let prefix = std::env::var(BACKUP_OBJECT_PREFIX_ENV)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| BACKUP_OBJECT_PREFIX.to_string());
+    let prefix =
+        env_trimmed(BACKUP_OBJECT_PREFIX_ENV).unwrap_or_else(|| BACKUP_OBJECT_PREFIX.to_string());
     let prefix = prefix.trim_matches('/');
     let dest_dir = std::path::PathBuf::from(
-        std::env::var(WORKER_OFFSITE_DIR_ENV)
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| WORKER_OFFSITE_DIR.to_string()),
+        env_trimmed(WORKER_OFFSITE_DIR_ENV).unwrap_or_else(|| WORKER_OFFSITE_DIR.to_string()),
     );
     backend.ensure_ready().await?;
     let index_key = format!("{prefix}/{BACKUP_OBJECT_INDEX}");
@@ -705,10 +696,8 @@ fn prune_worker_offsite(
 pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let config = crate::config_loader::load();
     let backend = crate::object_store::backend(&config)?;
-    let prefix = std::env::var(WAL_ARCHIVE_PREFIX_ENV)
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| WAL_ARCHIVE_PREFIX.to_string());
+    let prefix =
+        env_trimmed(WAL_ARCHIVE_PREFIX_ENV).unwrap_or_else(|| WAL_ARCHIVE_PREFIX.to_string());
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", WAL_ARCHIVE_PORT)).await?;
     tracing::info!(port = WAL_ARCHIVE_PORT, prefix = %prefix, "WAL archive sidecar listening");
     axum::serve(listener, router(Arc::new(WalArchive::new(backend, prefix)))).await?;
