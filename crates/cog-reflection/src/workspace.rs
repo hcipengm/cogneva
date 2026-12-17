@@ -491,6 +491,83 @@ impl WorkspaceManager {
     pub fn bare_repo(&self) -> &Path {
         &self.bare_repo
     }
+    /// Install the post-receive hook that enqueues the async mirror without
+    /// blocking the push. The hook writes its update record into a queue on the
+    /// bare repository's volume and starts a background mirror job for the
+    /// configured destinations and object-staging directory; failure never
+    /// changes the push exit status.
+    pub fn ensure_post_receive_mirror_hook(&self) -> std::io::Result<()> {
+        const HOOK: &str = r#"#!/bin/sh
+gitdir="${GIT_DIR:-.}"
+queue="$gitdir/mirror-queue"
+mkdir -p "$queue" 2>/dev/null || exit 0
+started="$(date +%s)"
+stamp="${started}-$$"
+cat > "$queue/.pending-$stamp" 2>/dev/null || exit 0
+mv "$queue/.pending-$stamp" "$queue/$stamp" 2>/dev/null || true
+mirror_once() {
+  obj="${COGNEVA_GIT_MIRROR_OBJECT_DIR:-$gitdir/mirror-object}"
+  mkdir -p "$obj" 2>/dev/null || true
+  ok=1
+  mirrored=0
+  if git --git-dir="$gitdir" bundle create "$obj/.evolution.bundle.$$" --all >/dev/null 2>&1; then
+    mv "$obj/.evolution.bundle.$$" "$obj/evolution.bundle" 2>/dev/null || true
+    uploader="${COGNEVA_GIT_MIRROR_UPLOADER:-/opt/cogneva/cogneva}"
+    if [ -x "$uploader" ] && [ -f "$obj/evolution.bundle" ]; then
+      if COGNEVA_GIT_MIRROR_BUNDLE="$obj/evolution.bundle" "$uploader" git-mirror-upload >/dev/null 2>&1; then
+        mirrored=1
+      else
+        ok=0
+      fi
+    fi
+  else
+    ok=0
+  fi
+  for dest in $(printf '%s' "${COGNEVA_GIT_MIRROR_DESTINATIONS:-}" | tr ',' ' '); do
+    [ -n "$dest" ] || continue
+    if git --git-dir="$gitdir" push --mirror "$dest" >/dev/null 2>&1; then
+      mirrored=1
+    else
+      ok=0
+    fi
+  done
+  finished="$(date +%s)"
+  lag=$((finished - started))
+  [ "$lag" -ge 0 ] || lag=0
+  if [ "$ok" = 1 ] && [ "$mirrored" = 1 ]; then
+    printf 'mirror_lag_seconds=%s\nmirrored_at=%s\n' "$lag" "$finished" > "$queue/$stamp.done" 2>/dev/null || true
+    mv "$queue/$stamp.done" "$gitdir/mirror-lag" 2>/dev/null || true
+  else
+    # A failed mirror must not publish a success timestamp or a zero lag: absence
+    # is the unmeasured signal, not a fake fresh checkpoint.
+    rm -f "$gitdir/mirror-lag" 2>/dev/null || true
+  fi
+}
+# Async is the default: the push returns before the mirror runs. Synchronous
+# mirroring is an explicit deployment choice for an RPO~=0 SLO that also
+# accepts pushes waiting on DR reachability.
+if [ "${COGNEVA_GIT_MIRROR_SYNC:-0}" = "1" ]; then
+  mirror_once
+else
+  ( mirror_once ) </dev/null >/dev/null 2>&1 &
+fi
+exit 0
+"#;
+        let hooks = self.bare_repo.join("hooks");
+        std::fs::create_dir_all(&hooks)?;
+        let path = hooks.join("post-receive");
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(HOOK) {
+            std::fs::write(&path, HOOK)?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&path)?.permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&path, perms)?;
+        }
+        Ok(())
+    }
 
     pub fn root(&self) -> &Path {
         &self.root
@@ -2629,5 +2706,38 @@ mod tests {
         let again = mgr.ensure_persistent(spec).await.unwrap();
         assert_eq!(again.path, ws.path);
         assert!(!mgr.list().await.unwrap()[0].locked);
+    }
+
+    /// The post-receive hook is installed once and is idempotent; it enqueues
+    /// and backgrounds the mirror instead of blocking the git push.
+    #[test]
+    fn the_post_receive_mirror_hook_is_installed_idempotently() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (bare, _, _) = seed_bare(tmp.path());
+        let mgr = manager(tmp.path(), &bare);
+        mgr.ensure_post_receive_mirror_hook().unwrap();
+        let hook = bare.join("hooks/post-receive");
+        let first = std::fs::read(&hook).unwrap();
+        let text = String::from_utf8(first.clone()).unwrap();
+        assert!(text.contains("mirror-queue"));
+        assert!(text.contains("push --mirror"));
+        assert!(text.contains("evolution.bundle"));
+        assert!(text.contains("mirror_lag_seconds"));
+        assert!(text.contains("COGNEVA_GIT_MIRROR_SYNC"));
+        assert!(text.contains("COGNEVA_GIT_MIRROR_UPLOADER"));
+        assert!(text.contains("git-mirror-upload"));
+        assert!(text.contains("ok=1"));
+        assert!(text.contains("mirrored=1"));
+        assert!(text.contains("rm -f \"$gitdir/mirror-lag\""));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_ne!(
+                std::fs::metadata(&hook).unwrap().permissions().mode() & 0o111,
+                0
+            );
+        }
+        mgr.ensure_post_receive_mirror_hook().unwrap();
+        assert_eq!(std::fs::read(&hook).unwrap(), first);
     }
 }

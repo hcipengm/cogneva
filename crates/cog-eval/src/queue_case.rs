@@ -71,6 +71,7 @@ mod tests {
             image: "registry/cogneva:eval".into(),
             workspace_claim: "eval-workspace-1".into(),
             service_account: "cogneva-eval".into(),
+            placement_site: None,
         };
         let job = untrusted_job(&case, &spec, "task-77").expect("an untrusted case builds a Job");
         assert_eq!(job["apiVersion"], "batch/v1");
@@ -81,6 +82,11 @@ mod tests {
         let pod = &job["spec"]["template"]["spec"];
         assert_eq!(pod["restartPolicy"], "Never");
         assert_eq!(pod["serviceAccountName"], "cogneva-eval");
+        assert_eq!(pod["initContainers"][0]["name"], "prepare-workspace");
+        assert_eq!(
+            pod["initContainers"][0]["command"][2],
+            format!("mkdir -p {INPUT_DIR_PATH} {OUTPUT_DIR_PATH}")
+        );
         // 最小权限的第一层：这道题不拿任何集群凭证。
         assert_eq!(pod["automountServiceAccountToken"], false);
         let container = &pod["containers"][0];
@@ -90,6 +96,14 @@ mod tests {
         );
         assert_eq!(container["workingDir"], WORKSPACE_MOUNT_PATH);
         assert_eq!(container["volumeMounts"][0]["name"], "workspace");
+        let env = container["env"].as_array().expect("env list");
+        let env_value = |name: &str| {
+            env.iter()
+                .find(|entry| entry["name"] == name)
+                .and_then(|entry| entry["value"].as_str())
+        };
+        assert_eq!(env_value("COGNEVA_EVAL_INPUT_DIR"), Some(INPUT_DIR_PATH));
+        assert_eq!(env_value("COGNEVA_EVAL_OUTPUT_DIR"), Some(OUTPUT_DIR_PATH));
         assert_eq!(
             pod["volumes"][0]["persistentVolumeClaim"]["claimName"],
             "eval-workspace-1"
@@ -98,6 +112,31 @@ mod tests {
         // 同一道题重跑两次是两个 Job：名字里带任务那一段。
         let again = untrusted_job(&case, &spec, "task-78").expect("second run builds its own Job");
         assert_ne!(job["metadata"]["name"], again["metadata"]["name"]);
+    }
+
+    #[test]
+    fn a_job_request_with_a_data_site_constrains_the_scheduler_to_that_site() {
+        let case = case(Isolation::Untrusted);
+        let spec = JobSpec {
+            namespace: "cogneva".into(),
+            image: "img".into(),
+            workspace_claim: "claim".into(),
+            service_account: "sa".into(),
+            placement_site: Some("server".into()),
+        };
+        let job = untrusted_job(&case, &spec, "task-site").expect("job");
+        assert_eq!(
+            job["spec"]["template"]["spec"]["nodeSelector"]["cogneva.site"],
+            "server"
+        );
+        let blank = JobSpec {
+            placement_site: Some("   ".into()),
+            ..spec
+        };
+        let job = untrusted_job(&case, &blank, "task-no-site").expect("job");
+        assert!(job["spec"]["template"]["spec"]
+            .get("nodeSelector")
+            .is_none());
     }
 
     /// 部署面的四个缺失各有一格；可信题也不该被塞进 Job。
@@ -109,6 +148,7 @@ mod tests {
             image: "img".into(),
             workspace_claim: "claim".into(),
             service_account: "sa".into(),
+            placement_site: None,
         };
         let blank = |f: fn(&mut JobSpec)| {
             let mut s = good.clone();

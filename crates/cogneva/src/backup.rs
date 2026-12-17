@@ -297,6 +297,22 @@ pub struct BackupManifest {
     /// the delivery was rendered from, rather than an etcd copy in the package.
     #[serde(default)]
     pub control_plane: Option<ControlPlaneReport>,
+    /// Rendered delivery manifests carried for control-plane recovery.
+    #[serde(default)]
+    pub rendered_manifests: Option<RenderedManifestReport>,
+    /// The git mirror's published RPO reading when the bare repository wrote
+    /// one for the push that this backup saw.
+    #[serde(default)]
+    pub git_mirror_lag: Option<GitMirrorLagReport>,
+}
+
+/// Mirror freshness reading written beside the bare repository: how long the
+/// last mirrored push took and when it finished.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitMirrorLagReport {
+    pub mirror_lag_seconds: u64,
+    #[serde(default)]
+    pub mirrored_at: Option<u64>,
 }
 
 /// 包内 etcd 快照的读数：名字、字节数与摘要，恢复端据此核包内实测。
@@ -341,6 +357,15 @@ pub struct ControlPlaneReport {
     pub rebuild_rev: String,
     pub image_ref: String,
     pub basis: String,
+}
+
+/// The rendered delivery manifest carried by this package. Restoring the
+/// control plane needs the exact object set the backup was taken against, not
+/// only the revision string that produced it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RenderedManifestReport {
+    pub bytes: u64,
+    pub sha256: String,
 }
 
 /// 一段数据被取走的时刻。名字用段的身份（`postgres`／`qdrant`／`objects`／
@@ -436,6 +461,10 @@ pub struct BackupConfig {
     /// 而卷声明的默认是 10 GiB。声明本身不再是窗口的长度——窗口是卷装得下的包数，卷由
     /// 容量回路按实测占用抬高。
     pub keep_count: usize,
+    /// Measured RPO in seconds (`COGNEVA_BACKUP_RPO_SECONDS`, 0 = unmeasured).
+    /// When present retention keeps at least the packages covering this window
+    /// plus one older drill point, bounded by what the volume can hold.
+    pub rpo_seconds: u64,
     // db-column: backup_runs.run_deadline_seconds — not-a-bound — 运行开出时记下的期限（判「开着却没人收尾」用）
     /// 这一次运行开出来时的期限，随这一行落进账本的 `run_deadline_seconds`。
     ///
@@ -517,6 +546,10 @@ impl BackupConfig {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(7),
+            rpo_seconds: std::env::var("COGNEVA_BACKUP_RPO_SECONDS")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(0),
             run_deadline_seconds: std::env::var("COGNEVA_BACKUP_RUN_DEADLINE_SECONDS")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -1404,6 +1437,25 @@ fn export_secret_manifests(
 
 /// 递归复制目录树，返回（文件数， 总字节）。源不存在时记 0——新装实例
 /// 可能还没有任何 raw 对象，这不是错误。
+/// Read the bare repository's published mirror lag reading. A missing or
+/// malformed file is "not measured", never zero.
+fn read_git_mirror_lag(git_remote_dir: Option<&Path>) -> Option<GitMirrorLagReport> {
+    let text = std::fs::read_to_string(git_remote_dir?.join("mirror-lag")).ok()?;
+    let field = |name: &str| {
+        text.lines().find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim() == name)
+                .then(|| value.trim().parse::<u64>().ok())
+                .flatten()
+        })
+    };
+    let lag = field("mirror_lag_seconds")?;
+    Some(GitMirrorLagReport {
+        mirror_lag_seconds: lag,
+        mirrored_at: field("mirrored_at"),
+    })
+}
+
 /// Copy the newest etcd snapshot into the package.
 ///
 /// k3s writes snapshots under the server's data directory on its own schedule;
@@ -1847,8 +1899,28 @@ pub fn keep_count_for_volume(capacity: Option<u64>, sizes: &[u64], seed: usize) 
     }
 }
 
-/// 本趟生效的保留数：从备份卷的容量和卷上现存包的大小现算。
-fn effective_keep_count(dir: &Path, seed: usize) -> usize {
+/// How many packages cover the RPO window plus one older point for a restore
+/// drill. `mtimes` are sorted here; an empty or one-package set has no interval
+/// to measure and returns `None`.
+pub fn keep_count_for_rpo(mtimes: &[std::time::SystemTime], rpo_seconds: u64) -> Option<usize> {
+    if rpo_seconds == 0 || mtimes.len() < 2 {
+        return None;
+    }
+    let mut times = mtimes.to_vec();
+    times.sort();
+    let newest = *times.last()?;
+    let window = std::time::Duration::from_secs(rpo_seconds);
+    let within = times
+        .iter()
+        .filter(|time| newest.duration_since(**time).unwrap_or_default() <= window)
+        .count();
+    let extra_older = usize::from(within < times.len());
+    Some((within + extra_older).max(1))
+}
+
+/// 本趟生效的保留数：从备份卷的容量和卷上现存包的大小现算；有 RPO 读数时
+/// 取 RPO 窗口（含一个更老的演练点）与卷容量的较小者。
+fn effective_keep_count(dir: &Path, seed: usize, rpo_seconds: u64) -> usize {
     let packages = match packages_in(dir) {
         Ok(packages) => packages,
         Err(e) => {
@@ -1867,7 +1939,16 @@ fn effective_keep_count(dir: &Path, seed: usize) -> usize {
         .filter_map(|path| std::fs::metadata(path).ok())
         .map(|metadata| metadata.len())
         .collect();
-    keep_count_for_volume(volume_capacity_bytes(dir), &sizes, seed)
+    let mtimes: Vec<std::time::SystemTime> = packages
+        .iter()
+        .filter_map(|path| std::fs::metadata(path).ok())
+        .filter_map(|metadata| metadata.modified().ok())
+        .collect();
+    let volume_keep = keep_count_for_volume(volume_capacity_bytes(dir), &sizes, seed);
+    match keep_count_for_rpo(&mtimes, rpo_seconds) {
+        Some(rpo_keep) => volume_keep.min(rpo_keep),
+        None => volume_keep,
+    }
 }
 
 /// 保留策略：包名时间戳字典序即新旧序，留最新 N 份。删除旧包失败只告警——
@@ -2281,7 +2362,7 @@ pub async fn run_backup(cfg: &BackupConfig) -> Result<PathBuf, Box<dyn std::erro
     // 保留数是一趟一算，不是一个部署一写：卷上现存的包和卷容量都是这一趟看得到
     // 的现场。开工时算出的数同时写进账本那一行，于是「这一趟按几个包裁」在账上
     // 和盘上是同一句话。
-    let keep_count = effective_keep_count(&cfg.backup_dir, cfg.keep_count);
+    let keep_count = effective_keep_count(&cfg.backup_dir, cfg.keep_count, cfg.rpo_seconds);
     let now = Utc::now();
     let staging_name = package_name(now)
         .trim_end_matches(PACKAGE_SUFFIX)
@@ -2885,6 +2966,31 @@ async fn run_backup_into(
     if etcd_snapshot.is_some() {
         segments.push(segment_stamp("etcd"));
     }
+    // 渲染清单是控制面恢复所需的声明物：同一套渲染器在同一次备份里产出，
+    // 失败时由有损面点名，而不是把一份旧清单冒充恢复输入。
+    let rendered_manifests = match crate::render_manifests::render_yaml_for_backup() {
+        Ok(yaml) => {
+            let dir = staging.join(RENDER_DIR);
+            std::fs::create_dir_all(&dir)?;
+            let path = dir.join(RENDER_MANIFESTS_FILE);
+            std::fs::write(&path, yaml.as_bytes())?;
+            let digest = package_digest(&path)?;
+            let sha256 = digest
+                .strip_prefix("sha256:")
+                .unwrap_or(&digest)
+                .to_string();
+            segments.push(segment_stamp("rendered-manifests"));
+            Some(RenderedManifestReport {
+                bytes: yaml.len() as u64,
+                sha256,
+            })
+        }
+        Err(error) => {
+            tracing::warn!(%error, "备份：渲染清单不能在备份进程内生成，这一格按有损面点名");
+            None
+        }
+    };
+    let git_mirror_lag = read_git_mirror_lag(cfg.git_remote_dir.as_deref());
     let bound = segment_skew_bound(cfg.run_deadline_seconds);
     if let Ok((first, last, skew)) = segment_span(&segments) {
         if skew > bound as i64 {
@@ -2947,6 +3053,15 @@ async fn run_backup_into(
             recovery: SurfaceRecovery::NeedsFollowUp,
         });
     }
+    if rendered_manifests.is_none() {
+        surfaces.push(LossySurface {
+            name: "rendered-manifests".to_string(),
+            lost: "渲染后的交付清单（这个包没有带 render/manifests.yaml）".to_string(),
+            acceptable_because: "备份 Pod 没有拿到渲染输入，或渲染器拒绝生成；控制面仍可按 revision 重新渲染，但这张包本身不能证明恢复时的对象集与原包一致"
+                .to_string(),
+            recovery: SurfaceRecovery::NeedsFollowUp,
+        });
+    }
     Ok(BackupManifest {
         version: env!("CARGO_PKG_VERSION").to_string(),
         revision: crate::build_info::GIT_REVISION.to_string(),
@@ -2973,6 +3088,8 @@ async fn run_backup_into(
             image_ref: std::env::var(IMAGE_REF_ENV).unwrap_or_default(),
             basis: "repository revision + deployment render inputs".to_string(),
         }),
+        rendered_manifests,
+        git_mirror_lag,
     })
 }
 
@@ -2988,6 +3105,11 @@ const EVOLUTION_BUNDLE_FILE: &str = "evolution.bundle";
 /// 包里的 PG 段：一份 `pg_dump` 与全部序列的 `setval` 语句。
 const PACKAGE_PG_DIR: &str = "pg";
 const ETCD_DIR: &str = "etcd";
+const RENDER_DIR: &str = "render";
+const RENDER_MANIFESTS_FILE: &str = "manifests.yaml";
+/// Optional directory where restore places the package's rendered delivery
+/// manifests for the control-plane leg; absent means leave them in the package.
+const RESTORE_RENDER_DIR_ENV: &str = "COGNEVA_RESTORE_RENDER_DIR";
 /// Package directory carrying the archived PostgreSQL WAL files.
 const PG_WAL_DIR: &str = "postgres-wal";
 /// Package directory carrying the physical PG basebackup tar.
@@ -4144,6 +4266,30 @@ fn verify_package_against_manifest(
         }
     }
 
+    if let Some(report) = &manifest.rendered_manifests {
+        let path = pkg_dir.join(RENDER_DIR).join(RENDER_MANIFESTS_FILE);
+        match std::fs::metadata(&path) {
+            Err(_) => problems.push(
+                "rendered_manifests: manifest declares rendered manifests but the package does not hold render/manifests.yaml"
+                    .to_string(),
+            ),
+            Ok(meta) if meta.len() != report.bytes => problems.push(format!(
+                "rendered_manifests: declared {} byte(s), package holds {}",
+                report.bytes,
+                meta.len()
+            )),
+            Ok(_) => {
+                let digest = package_digest(&path)?;
+                if digest != format!("sha256:{}", report.sha256) {
+                    problems.push(format!(
+                        "rendered_manifests: digest {digest} does not match the declared {}",
+                        report.sha256
+                    ));
+                }
+            }
+        }
+    }
+
     // secrets：声明里每个键都属于某个对象，包内该对象的 `<对象名>.yaml` 必须在。
     // 只核对象粒度——键的内容是 base64，写进 manifest 的只有键名清单。
     if !manifest.secrets_keys.is_empty() {
@@ -4320,6 +4466,12 @@ pub async fn run_restore(pkg: &Path, overwrite: bool) -> Result<(), Box<dyn std:
         );
     }
 
+    // Control plane first: rendered manifests and the etcd snapshot are laid
+    // down before the data plane so a failure later cannot leave app state
+    // restored onto a control plane that was never put back.
+    restore_rendered_manifests(&pkg_dir, &manifest)?;
+    restore_etcd_snapshot(&pkg_dir, &manifest)?;
+
     let pg_dir = pkg_dir.join(PACKAGE_PG_DIR);
     if pg_dir.exists() {
         let pool = PgPool::connect(&database_url).await?;
@@ -4381,7 +4533,6 @@ pub async fn run_restore(pkg: &Path, overwrite: bool) -> Result<(), Box<dyn std:
     // （恢复脚本此刻正把写者停在 0 副本上），否则它先从一个只有公开 rev 的基线
     // 起步，而那之后没有任何读数会说少过东西。
     seed_evolution_bundle(&pkg_dir, &manifest)?;
-    restore_etcd_snapshot(&pkg_dir, &manifest)?;
 
     if let Some((root, _)) = &extract_root {
         cog_core::ignore_lost!(std::fs::remove_dir_all(root));
@@ -4397,6 +4548,56 @@ pub async fn run_restore(pkg: &Path, overwrite: bool) -> Result<(), Box<dyn std:
 /// 更新，把 ref 拨回去会让部署器看到一次倒退。所以逐个 ref 合：目标没有的建出来，
 /// 能快进的快进，已经分叉的原样不动并点名——包里的那份仍在包内，不会因为这一步
 /// 被抹掉。
+/// Restore the rendered delivery manifests before the data plane. The control
+/// plane is rebuilt from the package's etcd snapshot and these manifests, so
+/// they belong to the same early recovery stage as secrets and etcd rather than
+/// after PG/Qdrant.
+fn restore_rendered_manifests(
+    pkg_dir: &Path,
+    manifest: &BackupManifest,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(report) = &manifest.rendered_manifests else {
+        return Ok(());
+    };
+    let src = pkg_dir.join(RENDER_DIR).join(RENDER_MANIFESTS_FILE);
+    let digest = package_digest(&src)?;
+    if digest != format!("sha256:{}", report.sha256) {
+        return Err(format!(
+            "rendered_manifests: digest {digest} does not match the manifest's {}",
+            report.sha256
+        )
+        .into());
+    }
+    let dir = std::env::var(RESTORE_RENDER_DIR_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let Some(dir) = dir else {
+        tracing::info!(
+            path = %src.display(),
+            "rendered manifests stay in the package; name COGNEVA_RESTORE_RENDER_DIR to place them"
+        );
+        return Ok(());
+    };
+    let dir = PathBuf::from(dir);
+    std::fs::create_dir_all(&dir)?;
+    let target = dir.join(RENDER_MANIFESTS_FILE);
+    std::fs::copy(&src, &target)?;
+    let copied = package_digest(&target)?;
+    if copied != digest {
+        return Err(format!(
+            "rendered_manifests: restored digest {copied} does not match the package digest {digest}"
+        )
+        .into());
+    }
+    tracing::info!(
+        path = %target.display(),
+        bytes = report.bytes,
+        "rendered manifests restored"
+    );
+    Ok(())
+}
+
 /// Put the package's etcd snapshot back where a server can pick it up.
 ///
 /// The control plane is rebuilt from the snapshot by the host, not by this
@@ -8433,6 +8634,23 @@ mod tests {
     /// 保留数是卷容量与实测包大小的函数：卷更大或包更小就多留几个；量不到卷
     /// 或一个包都还没有时，部署声明顶着。
     #[test]
+    fn the_keep_count_covers_the_rpo_window_plus_one_drill_point() {
+        use std::time::{Duration, SystemTime, UNIX_EPOCH};
+        let base = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let times: Vec<SystemTime> = [0u64, 10, 20, 30, 40]
+            .iter()
+            .map(|hours| base + Duration::from_secs(hours * 3600))
+            .collect();
+        assert_eq!(keep_count_for_rpo(&times, 0), None);
+        assert_eq!(keep_count_for_rpo(&[], 25 * 3600), None);
+        assert_eq!(keep_count_for_rpo(&times[..1], 25 * 3600), None);
+        assert_eq!(keep_count_for_rpo(&times, 25 * 3600), Some(4));
+        assert_eq!(keep_count_for_rpo(&times, 24 * 3600), Some(4));
+        assert_eq!(keep_count_for_rpo(&times, 5 * 3600), Some(2));
+        assert_eq!(keep_count_for_rpo(&times, 100 * 3600), Some(5));
+    }
+
+    #[test]
     fn the_keep_count_follows_the_volume_and_the_measured_package_size() {
         let gib = 1024u64 * 1024 * 1024;
         let sizes = [200 * 1024u64 * 1024, 100 * 1024 * 1024];
@@ -9164,7 +9382,55 @@ mod tests {
             postgres_wal: None,
             postgres_basebackup: None,
             control_plane: None,
+            rendered_manifests: None,
+            git_mirror_lag: None,
         }
+    }
+
+    #[test]
+    fn git_mirror_lag_is_read_from_the_bare_repository_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_git_mirror_lag(None), None);
+        assert_eq!(read_git_mirror_lag(Some(dir.path())), None);
+        std::fs::write(
+            dir.path().join("mirror-lag"),
+            "mirror_lag_seconds=12\nmirrored_at=1700000000\n",
+        )
+        .unwrap();
+        let reading = read_git_mirror_lag(Some(dir.path())).expect("reading");
+        assert_eq!(reading.mirror_lag_seconds, 12);
+        assert_eq!(reading.mirrored_at, Some(1_700_000_000));
+        std::fs::write(dir.path().join("mirror-lag"), "mirror_lag_seconds=bad\n").unwrap();
+        assert_eq!(read_git_mirror_lag(Some(dir.path())), None);
+    }
+
+    #[test]
+    fn rendered_manifests_restore_with_matching_digest() {
+        let pkg = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(pkg.path().join(RENDER_DIR)).unwrap();
+        let body = "apiVersion: v1\nkind: List\n";
+        let src = pkg.path().join(RENDER_DIR).join(RENDER_MANIFESTS_FILE);
+        std::fs::write(&src, body).unwrap();
+        let digest = package_digest(&src).unwrap();
+        let sha256 = digest.strip_prefix("sha256:").unwrap().to_string();
+        let mut manifest = sample_manifest();
+        manifest.rendered_manifests = Some(RenderedManifestReport {
+            bytes: body.len() as u64,
+            sha256: sha256.clone(),
+        });
+        let out = tempfile::tempdir().unwrap();
+        std::env::set_var(RESTORE_RENDER_DIR_ENV, out.path());
+        restore_rendered_manifests(pkg.path(), &manifest).unwrap();
+        std::env::remove_var(RESTORE_RENDER_DIR_ENV);
+        assert_eq!(
+            std::fs::read_to_string(out.path().join(RENDER_MANIFESTS_FILE)).unwrap(),
+            body
+        );
+        manifest.rendered_manifests = Some(RenderedManifestReport {
+            bytes: body.len() as u64,
+            sha256: "0".repeat(64),
+        });
+        assert!(restore_rendered_manifests(pkg.path(), &manifest).is_err());
     }
 
     fn write_package_like(manifest: &BackupManifest, dir: &Path) {
@@ -9462,6 +9728,7 @@ mod tests {
             object_prefix: None,
             seaweedfs_object_store: false,
             keep_count: 7,
+            rpo_seconds: 0,
             run_deadline_seconds: DEFAULT_RUN_DEADLINE_SECONDS,
             offsite_dir: None,
             namespace: "cogneva".into(),
@@ -9558,7 +9825,7 @@ mod tests {
         assert!(enforce_retention(&not_a_dir, 0).is_empty());
         assert!(not_a_dir.exists(), "看不见卷时什么都不该被删掉");
         // 保留数退回声明值，而不是「0 份能装下」算出的 1。
-        assert_eq!(effective_keep_count(&not_a_dir, 7), 7);
+        assert_eq!(effective_keep_count(&not_a_dir, 7, 0), 7);
     }
 
     #[test]
@@ -9692,6 +9959,8 @@ mod tests {
             postgres_wal: None,
             postgres_basebackup: None,
             control_plane: None,
+            rendered_manifests: None,
+            git_mirror_lag: None,
         }
     }
 

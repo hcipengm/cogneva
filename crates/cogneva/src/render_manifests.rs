@@ -213,10 +213,37 @@ fn inputs_from_env() -> Result<Inputs, String> {
                 .ok()
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .unwrap_or(0),
+            backup_rpo_seconds: std::env::var("COGNEVA_BACKUP_RPO_SECONDS")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(0),
         },
         config: config_from_env()?,
         raw,
     })
+}
+
+/// Render the delivery stream from the same render inputs the delivery path
+/// used, for callers that ship the rendered manifests as a recoverable object
+/// (the backup package). The backup Job carries the serialized [`Inputs`] in
+/// `COGNEVA_RENDER_INPUTS_JSON` (base64 JSON); older callers fall back to the
+/// environment. It stays the single renderer rather than a second template
+/// path.
+fn inputs_from_serialized(raw: &str) -> Result<Inputs, String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(raw.trim())
+        .map_err(|e| format!("COGNEVA_RENDER_INPUTS_JSON 不是 base64：{e}"))?;
+    serde_json::from_slice::<Inputs>(&bytes)
+        .map_err(|e| format!("COGNEVA_RENDER_INPUTS_JSON 读不懂：{e}"))
+}
+
+pub(crate) fn render_yaml_for_backup() -> Result<String, String> {
+    let inputs = match std::env::var("COGNEVA_RENDER_INPUTS_JSON") {
+        Ok(raw) if !raw.trim().is_empty() => inputs_from_serialized(&raw)?,
+        _ => inputs_from_env()?,
+    };
+    crate::render::render_yaml(&inputs).map_err(|e| e.to_string())
 }
 
 /// `--name=value` 或 `--name value`，只看子命令之后的参数。
@@ -345,6 +372,116 @@ pub(crate) async fn run_with_args<W: Write>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_backup_inputs_round_trip_through_the_carried_encoding() {
+        use base64::Engine;
+        let inputs = crate::render::fixture_inputs_delivery(Profile::Multi);
+        let bytes = serde_json::to_vec(&inputs).expect("serialize render inputs");
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let wrapped = format!("  {encoded}\n");
+        let decoded = inputs_from_serialized(&wrapped).expect("decode render inputs");
+        assert_eq!(decoded.profile, inputs.profile);
+        assert_eq!(decoded.ready_servers, inputs.ready_servers);
+        assert_eq!(decoded.namespace, inputs.namespace);
+        assert_eq!(decoded.gateway_max_replicas, inputs.gateway_max_replicas);
+        assert_eq!(decoded.secrets_create, inputs.secrets_create);
+        assert_eq!(decoded.raw, inputs.raw);
+        assert_eq!(decoded.image, inputs.image);
+        assert_eq!(decoded.config.cogneva_json, inputs.config.cogneva_json);
+        assert_eq!(
+            decoded.config.db_role_bootstrap,
+            inputs.config.db_role_bootstrap
+        );
+        assert_eq!(
+            decoded.config.evolution_config,
+            inputs.config.evolution_config
+        );
+        assert_eq!(decoded.config.registry_sites, inputs.config.registry_sites);
+        assert_eq!(
+            decoded.config.prompts.get("default.yaml"),
+            inputs.config.prompts.get("default.yaml")
+        );
+        assert_eq!(decoded.config.prompts.len(), inputs.config.prompts.len());
+        assert_eq!(
+            decoded.topology.backup_rpo_seconds,
+            inputs.topology.backup_rpo_seconds
+        );
+        assert_eq!(decoded.topology.total_nodes, inputs.topology.total_nodes);
+        assert_eq!(
+            decoded.topology.cluster_disk_capacity_bytes,
+            inputs.topology.cluster_disk_capacity_bytes
+        );
+        assert_eq!(
+            decoded.limit_range.default_cpu,
+            inputs.limit_range.default_cpu
+        );
+        assert_eq!(
+            decoded.limit_range.default_memory,
+            inputs.limit_range.default_memory
+        );
+        assert_eq!(
+            decoded.limit_range.largest_source,
+            inputs.limit_range.largest_source
+        );
+        assert_eq!(
+            decoded.limit_range.largest_cpu_milli,
+            inputs.limit_range.largest_cpu_milli
+        );
+        assert_eq!(
+            decoded.limit_range.largest_memory_bytes,
+            inputs.limit_range.largest_memory_bytes
+        );
+        assert_eq!(decoded.limit_range.min_cpu, inputs.limit_range.min_cpu);
+        assert_eq!(
+            decoded.limit_range.min_memory,
+            inputs.limit_range.min_memory
+        );
+        assert_eq!(
+            decoded.limit_range.request_cpu,
+            inputs.limit_range.request_cpu
+        );
+        assert_eq!(
+            decoded.limit_range.request_memory,
+            inputs.limit_range.request_memory
+        );
+        assert_eq!(
+            decoded.limit_range.pvc_default_storage,
+            inputs.limit_range.pvc_default_storage
+        );
+        assert_eq!(
+            decoded.limit_range.pvc_min_storage,
+            inputs.limit_range.pvc_min_storage
+        );
+        assert_eq!(
+            decoded.limit_range.pvc_max_storage,
+            inputs.limit_range.pvc_max_storage
+        );
+        assert_eq!(
+            decoded.workload_resources.len(),
+            inputs.workload_resources.len()
+        );
+        assert_eq!(
+            decoded.workload_resources["cogneva"].limits_memory,
+            inputs.workload_resources["cogneva"].limits_memory
+        );
+        assert_eq!(
+            decoded.workload_resources["cogneva"].requests_cpu,
+            inputs.workload_resources["cogneva"].requests_cpu
+        );
+        assert_eq!(
+            decoded.workload_resources["cogneva"].limits_cpu,
+            inputs.workload_resources["cogneva"].limits_cpu
+        );
+        assert_eq!(
+            decoded.workload_resources["cogneva-sandbox-executor"].limits_cpu,
+            inputs.workload_resources["cogneva-sandbox-executor"].limits_cpu
+        );
+        assert!(inputs_from_serialized("not base64!!").is_err());
+        assert!(inputs_from_serialized("   ").is_err());
+        let garbage = base64::engine::general_purpose::STANDARD.encode(b"not json");
+        assert!(inputs_from_serialized(&garbage).is_err());
+    }
+
     /// The delivery stream is the **only** thing on stdout. A consumer pipes it
     /// into `kubectl apply -f -`; one log line among the documents makes the
     /// whole apply fail to parse, so this is a contract, not cosmetics.
@@ -380,6 +517,10 @@ mod tests {
             "COGNEVA_REGISTRY_SITES_JSON",
             r#"{"writerSite":"server","siteLabel":"cogneva.io/site","mirrorHost":"localhost:30500","server":"http://127.0.0.1:30500"}"#,
         );
+        std::env::set_var(
+            "COGNEVA_DB_ROLE_BOOTSTRAP_JSON",
+            r##"{"db-role-bootstrap.sh":"#!/bin/sh"}"##,
+        );
         let mut out = Vec::new();
         let result = run_with(&mut out).await;
         std::env::remove_var("COGNEVA_PROFILE");
@@ -401,6 +542,7 @@ mod tests {
             "COGNEVA_PROMPTS_JSON",
             "COGNEVA_EVOLUTION_CONFIG_JSON",
             "COGNEVA_REGISTRY_SITES_JSON",
+            "COGNEVA_DB_ROLE_BOOTSTRAP_JSON",
         ] {
             std::env::remove_var(name);
         }

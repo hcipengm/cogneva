@@ -157,6 +157,10 @@ pub struct JobSpec {
     pub workspace_claim: String,
     /// Job 用哪个服务账号：最小权限的那个，不是默认账号。
     pub service_account: String,
+    /// Optional placement site for the Job pod. When present the standard
+    /// scheduler is constrained by `cogneva.site=<site>`; the queue caller
+    /// derives it from site capacity and where the input lives.
+    pub placement_site: Option<String>,
 }
 
 /// 不可信题的 Job 清单（`batch/v1`）。
@@ -186,6 +190,64 @@ pub fn untrusted_job(
         return Err(CaseError::NoServiceAccount);
     }
     let limits = default_limits();
+    let node_selector = spec
+        .placement_site
+        .as_deref()
+        .map(str::trim)
+        .filter(|site| !site.is_empty())
+        .map(|site| serde_json::json!({ "cogneva.site": site }));
+    let mut pod_spec = serde_json::json!({
+        "serviceAccountName": spec.service_account,
+        // 这道题不需要调用 API：不挂 token，最小权限从"不给凭证"开始。
+        // 它要的文件在 workspace 卷上，要的网络由执行环境给。
+        "automountServiceAccountToken": false,
+        "restartPolicy": "Never",
+        "initContainers": [{
+            "name": "prepare-workspace",
+            "image": spec.image,
+            "imagePullPolicy": "IfNotPresent",
+            "command": [
+                "sh",
+                "-c",
+                format!("mkdir -p {} {}", INPUT_DIR_PATH, OUTPUT_DIR_PATH),
+            ],
+            "volumeMounts": [{
+                "name": "workspace",
+                "mountPath": WORKSPACE_MOUNT_PATH,
+            }],
+        }],
+        "containers": [{
+            "name": "eval-case",
+            "image": spec.image,
+            "imagePullPolicy": "IfNotPresent",
+            "workingDir": WORKSPACE_MOUNT_PATH,
+            "command": ["sh", "-c", case.entrypoint.clone()],
+            "env": [
+                { "name": "COGNEVA_EVAL_DATASET", "value": case.dataset },
+                { "name": "COGNEVA_EVAL_CASE", "value": case.case_id },
+                { "name": "COGNEVA_EVAL_TASK", "value": task_id },
+                { "name": "COGNEVA_EVAL_INPUT_DIR", "value": INPUT_DIR_PATH },
+                { "name": "COGNEVA_EVAL_OUTPUT_DIR", "value": OUTPUT_DIR_PATH },
+            ],
+            "resources": {
+                "limits": {
+                    "cpu": format!("{}m", limits.max_cpu_millicores),
+                    "memory": format!("{}Mi", limits.max_memory_mb),
+                },
+            },
+            "volumeMounts": [{
+                "name": "workspace",
+                "mountPath": WORKSPACE_MOUNT_PATH,
+            }],
+        }],
+        "volumes": [{
+            "name": "workspace",
+            "persistentVolumeClaim": { "claimName": spec.workspace_claim },
+        }],
+    });
+    if let Some(selector) = node_selector {
+        pod_spec["nodeSelector"] = selector;
+    }
     Ok(serde_json::json!({
         "apiVersion": "batch/v1",
         "kind": "Job",
@@ -202,39 +264,7 @@ pub fn untrusted_job(
                 "metadata": {
                     "labels": eval_case_pod_labels(),
                 },
-                "spec": {
-                    "serviceAccountName": spec.service_account,
-                    // 这道题不需要调用 API：不挂 token，最小权限从"不给凭证"开始。
-                    // 它要的文件在 workspace 卷上，要的网络由执行环境给。
-                    "automountServiceAccountToken": false,
-                    "restartPolicy": "Never",
-                    "containers": [{
-                        "name": "eval-case",
-                        "image": spec.image,
-                        "imagePullPolicy": "IfNotPresent",
-                        "workingDir": WORKSPACE_MOUNT_PATH,
-                        "command": ["sh", "-c", case.entrypoint.clone()],
-                        "env": [
-                            { "name": "COGNEVA_EVAL_DATASET", "value": case.dataset },
-                            { "name": "COGNEVA_EVAL_CASE", "value": case.case_id },
-                            { "name": "COGNEVA_EVAL_TASK", "value": task_id },
-                        ],
-                        "resources": {
-                            "limits": {
-                                "cpu": format!("{}m", limits.max_cpu_millicores),
-                                "memory": format!("{}Mi", limits.max_memory_mb),
-                            },
-                        },
-                        "volumeMounts": [{
-                            "name": "workspace",
-                            "mountPath": WORKSPACE_MOUNT_PATH,
-                        }],
-                    }],
-                    "volumes": [{
-                        "name": "workspace",
-                        "persistentVolumeClaim": { "claimName": spec.workspace_claim },
-                    }],
-                },
+                "spec": pod_spec,
             },
         },
     }))
@@ -294,10 +324,16 @@ pub fn default_limits() -> ResourceLimits {
 
 /// Job 跑完留多久再回收。一天够一次表被读一遍，也不再无限占着已完成的对象。
 // cap: fixed — 完成对象保留一天；一次评测表从跑完到被人读，最快也要几十分钟
-const JOB_TTL_SECONDS: u64 = 86400;
+pub const JOB_TTL_SECONDS: u64 = 86400;
 
 /// 工作树挂进来的那个目录：命令的工作目录与卷的挂载点是同一个常量。
 pub const WORKSPACE_MOUNT_PATH: &str = "/workspace";
+/// The workspace subdirectories the platform materializes input into and reads
+/// the case output from. Both live on the workspace claim, so the Job template
+/// names the contract explicitly instead of leaving input/output conventions
+/// implicit in the command string.
+pub const INPUT_DIR_PATH: &str = "/workspace/input";
+pub const OUTPUT_DIR_PATH: &str = "/workspace/output";
 
 /// Job 名的形状：`eval-<dataset>-<case>-<task 的一段>`，只留 DNS 标签允许的字符。
 ///

@@ -793,14 +793,10 @@ pub struct Wiring {
     pub no_transport: Option<String>,
     /// `swe_pro` 为 `None` 时的那句原因。
     ///
-    /// 这一列缺的不是代码了。工单8的实测把可能的缺口分成三样，每一样的去处不同，不能压成
-    /// 一句「没接上」把读的人送去翻配置——下面三处里有两处压根没有可翻的配置项：
-    /// 1. 机器：执行机只有本机 buildah，集群 sandbox-executor Pod 的载荷是闭集枚举，没有
-    ///    「选镜像」这一项；rollout 机制只做 build → push → `kubectl set image`，要镜像是在
-    ///    本机构建推送，不是去配置里选。2. 数据与镜像：数据是 v1（731 行、带 dockerhub_tag），
-    ///    镜像走 v2 路径且已覆盖全部 731 题，对不上时要查的是 v1/v2 路径，不是缺镜像。
-    /// 3. 脚本或开关：官方判分口径只有 run_script.sh ＋ parser.py 两件，数据根缺的就是这两件
-    ///    （下一步取回脚本），或者这次被显式关了（下一步改开关）。
+    /// 这一列缺的不是代码了。当前实现走平台 K8s Job 后端，所以缺席原因集中在三处：
+    /// 宿主上没有可用的 kubectl runtime、数据根缺少该 instance 的官方 run_script.sh /
+    /// parser.py、或者请求的站点/资源参数不成立；这些都会在 reason 里点名，不压成一句
+    /// 「没接上」。
     pub swe_pro_reason: Option<String>,
     /// `toolathlon` 为 `None` 时的那句原因，与上面那条同一个理由：这一列今天缺的不再是
     /// 「树里没有实现」，而是**这台宿主上没有能起 Pod 的机器**、或者被开关关掉了。
@@ -2131,12 +2127,19 @@ async fn wiring_from_config(args: &EvalTableArgs) -> Wiring {
         wiring.platform = Some(Arc::new(runner));
         wiring.platform_base = Some(base);
     }
-    // 容器后端与上游是**两条互不相干**的依赖：诊断臂（关掉工具的那一次跑）一样要起容器、
-    // 一样要跑判分，所以这一段必须排在下面任何一条骨干的早退**之前**——排到后面去，一次没有
-    // 上游的跑就会连「这一列的容器接没接上」都读不出来。
+    // 平台 Job 后端与上游是**两条互不相干**的依赖：诊断臂（关掉工具的那一次跑）一样要起
+    // Job、一样要跑判分，所以这一段必须排在下面任何一条骨干的早退**之前**——排到后面去，
+    // 一次没有上游的跑就会连「这一列的 Job 接没接上」都读不出来。
     match resolve_data_root(args) {
-        Ok(root) => match crate::eval_container::swe_pro_container_backend(&root).await {
-            Ok(backend) => wiring.swe_pro = Some(backend),
+        Ok(root) => match crate::eval_swe_pro_job::swe_pro_job_backend(&root).await {
+            Ok(Some(backend)) => wiring.swe_pro = Some(backend),
+            Ok(None) => {
+                wiring.swe_pro_reason = Some(
+                    "SWE-bench Pro requires a platform Job backend; no usable kubectl runtime \
+                     was detected on this host"
+                        .to_string(),
+                )
+            }
             Err(why) => wiring.swe_pro_reason = Some(why),
         },
         Err(e) => {

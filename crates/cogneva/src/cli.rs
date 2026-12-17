@@ -97,6 +97,7 @@ pub enum Command {
     BackupWorkerCopy,
     ObjectReplicator,
     ObjectReplicatorRestore,
+    GitMirrorUpload,
     McpServe,
     WriteRole,
     Governance,
@@ -108,7 +109,7 @@ pub enum Command {
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 60] = [
+const SUBCOMMANDS: [(&str, Command); 61] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -147,6 +148,7 @@ const SUBCOMMANDS: [(&str, Command); 60] = [
         "object-replicator-restore",
         Command::ObjectReplicatorRestore,
     ),
+    ("git-mirror-upload", Command::GitMirrorUpload),
     ("mcp-serve", Command::McpServe),
     ("write-role", Command::WriteRole),
     ("governance", Command::Governance),
@@ -288,6 +290,7 @@ COMMANDS:
     object-replicator-restore
                            Upload objects from the worker-site local replica back into
                            the object store, skipping keys that already exist
+    git-mirror-upload      Upload the post-receive git mirror bundle to the object store
     mcp-serve              Serve this machine's tool set to an MCP client on stdin/stdout
     write-role [OPTIONS]   Ask the shared write-role lease from outside the process that
                            usually holds it; --holder names this writer, --role picks the
@@ -396,6 +399,11 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Command, String> {
         Command::parse(args.iter().copied())
+    }
+
+    #[test]
+    fn git_mirror_upload_is_a_known_subcommand() {
+        assert_eq!(parse(&["git-mirror-upload"]), Ok(Command::GitMirrorUpload));
     }
 
     #[test]

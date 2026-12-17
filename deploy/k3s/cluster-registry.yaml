@@ -6,24 +6,6 @@
 # 单/多节点通吃，无需节点 registry 信任配置。四部署清单 pin 本仓库的
 # localhost:30500/cogneva:local 浮动签，bootstrap 首次播种、swap-image 换版与
 # mainline 收敛后负责前移；金丝雀/mainline overlay 的 FROM 也取这里的镜像。
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: cogneva-registry-pvc
-  namespace: cogneva
-  labels:
-    app.kubernetes.io/name: cogneva
-    app.kubernetes.io/component: cluster-registry
-  # 卷与密钥一样带卸载保护：重装要接着用同一份状态（已分发的镜像层）。
-  annotations:
-    helm.sh/resource-policy: keep
-spec:
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: 12Gi
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:

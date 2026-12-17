@@ -117,6 +117,9 @@ spec:
           port: 9090
         - protocol: TCP
           port: 3100
+        # node-exporter：容量向量每轮读节点根文件系统与网络计数器。
+        - protocol: TCP
+          port: 9100
     # kube-apiserver：主线部署器构建侧在 Pod 内调 kubectl（查四部署镜像、
     # apply 滚动 Job）。in-cluster 经 kubernetes Service ClusterIP:443
     # （K3s Service CIDR 10.43.0.0/16；标准 kubeadm 多为 10.96.0.0/12）。

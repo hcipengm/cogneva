@@ -44,9 +44,9 @@ generated_values() { echo "$GOVERNANCE_DIR/values.resource-governance.$1.yaml"; 
 # deploy/k3s 的配额清单是 parity 基线兼 GitOps 消费物，与 k3s-single 的投影同源。
 QUOTA_BASELINE="$REPO_ROOT/deploy/k3s/resource-quota.yaml"
 
-# 入参集合不在这里拼：`render-chart.sh` 是它唯一的构造点，宿主机上量「交付时会是
-# 哪一份清单」的那几格读数也走同一个脚本。本脚本只是把它的输出落到文件里。
-# `raw` 是"先渲染一遍好让投影有输入"的那一遍，见 render-chart.sh 里那个开关。
+# 入参集合在这里构造，宿主机上量「交付时会是哪一份清单」的那几格读数也走同一份
+# 渲染入口。本脚本把渲染器的输出落到文件里；raw 是先渲染一遍好让额度投影有输入
+# 的那一遍（COGNEVA_RENDER_RAW=1）。
 # 有状态副本数的实测输入：**就绪的** server 站节点数。唯一实现在
 # `ready-servers.sh`（引导器的 helm 投递读同一个脚本）；这里的生产路径只读集群，
 # `COGNEVA_RENDER_OFFLINE=1` 才转成读夹具 `COGNEVA_READY_SERVERS`，那是没有集群的

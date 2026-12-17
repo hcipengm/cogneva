@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# lane: static
+# The membership reading compares etcd members with the control-plane node
+# set and publishes ok/drift/unmeasured instead of guessing.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo="$(cd "${here}/../../.." && pwd)"
+script="${repo}/deploy/scripts/etcd-membership-reading.sh"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+cat >"${work}/kubectl" <<'FAKE'
+#!/usr/bin/env bash
+case "$*" in
+  *"get pods"*) printf 'etcd-0' ;;
+  *"member list"*) cat "$FAKE_MEMBERS" ;;
+  *"endpoint health"*) cat "$FAKE_HEALTH" ;;
+  *"get nodes"*) printf 'node1\nnode2\nnode3\n' ;;
+  *) exit 0 ;;
+esac
+FAKE
+chmod +x "${work}/kubectl"
+export PATH="${work}:$PATH"
+
+printf '{"members":[{"name":"node1"},{"name":"node2"},{"name":"node3"}]}' >"${work}/members.json"
+printf '[{"health":true},{"health":true},{"health":true}]' >"${work}/health.json"
+log="${work}/migration.jsonl"
+out="$(FAKE_MEMBERS="${work}/members.json" FAKE_HEALTH="${work}/health.json" COGNEVA_ETCD_MIGRATION_LOG="${log}" bash "$script")"
+grep -q '"status": "ok"' "${log}" || { echo "FAIL: migration log missing reading" >&2; exit 1; }
+python3 -I - "$out" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["status"] == "ok", d
+assert d["members"] == ["node1", "node2", "node3"], d
+PY
+
+printf '{"members":[{"name":"node1"},{"name":"node2"}]}' >"${work}/members.json"
+out="$(FAKE_MEMBERS="${work}/members.json" FAKE_HEALTH="${work}/health.json" bash "$script")"
+python3 -I - "$out" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["status"] == "drift", d
+PY
+
+printf 'not-json' >"${work}/members.json"
+out="$(FAKE_MEMBERS="${work}/members.json" FAKE_HEALTH="${work}/health.json" bash "$script")"
+python3 -I - "$out" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert d["status"] == "unmeasured", d
+PY
+echo "ok: etcd membership reading"
