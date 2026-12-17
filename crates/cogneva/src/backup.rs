@@ -4071,12 +4071,17 @@ fn decision_stats_counts(text: &str) -> Result<(u64, u64), Box<dyn std::error::E
         .ok_or("decision_stats.json 没有 groups 数组")?;
     let mut trials = 0u64;
     for group in groups {
-        if let Some(counts) = group.get("counts").and_then(|c| c.as_object()) {
-            for pair in counts.values() {
-                if let Some(first) = pair.as_array().and_then(|p| p.first()) {
-                    trials += first.as_u64().unwrap_or(0);
-                }
-            }
+        let counts = group
+            .get("counts")
+            .and_then(|c| c.as_object())
+            .ok_or("decision_stats.json 的 group 缺 counts 对象")?;
+        for pair in counts.values() {
+            let first = pair
+                .as_array()
+                .and_then(|p| p.first())
+                .and_then(serde_json::Value::as_u64)
+                .ok_or("decision_stats.json 的 counts 必须是 [attempts, successes] 整数对")?;
+            trials = trials.saturating_add(first);
         }
     }
     Ok((groups.len() as u64, trials))
@@ -11713,6 +11718,12 @@ mod tests {
         let doc = exported(&first);
         assert_eq!(doc["groups"].as_array().unwrap().len(), 2);
         assert_eq!(decision_stats_counts(&first).unwrap(), (2, 8));
+    }
+
+    #[test]
+    fn malformed_decision_stats_counts_are_an_error_not_zero() {
+        let body = r#"{"version":1,"groups":[{"category":"pge_mode","key":"bugfix","counts":{"pipeline":"bad"}}]}"#;
+        assert!(decision_stats_counts(body).is_err());
     }
 
     /// Nothing on either side is not an empty export: the package leaves the
