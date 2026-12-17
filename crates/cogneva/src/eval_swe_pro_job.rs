@@ -962,6 +962,8 @@ mod tests {
         }
         sample.metadata.insert("retries".into(), "  ".into());
         assert_eq!(job_retries(&sample).unwrap(), 0);
+        sample.metadata.insert("retries".into(), "0".into());
+        assert_eq!(job_retries(&sample).unwrap(), 0);
     }
 
     #[test]
