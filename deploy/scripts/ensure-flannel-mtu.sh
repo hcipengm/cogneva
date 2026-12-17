@@ -1,33 +1,28 @@
 #!/usr/bin/env bash
-# Keep every VXLAN payload inside what the cross-site path actually carries.
+# Keep every pod packet inside what the cross-site path actually carries.
 #
-# A pod packet that crosses sites leaves through flannel.1, is wrapped in a
-# VXLAN header (50 bytes), and then has to fit through the EasyTier tunnel.
-# K3s derives flannel's MTU from the interface it was told to use, so the three
-# LAN servers -- whose flannel interface rides the physical LAN -- come up at
-# the LAN's size, far above what the tunnel can carry. The frame is dropped at
-# the tunnel and the symptom is a connection that never answers, not a size
-# error anybody sees.
+# The terminal one-overlay shape (`flannel-backend=none`, pod-network-one-overlay)
+# has no flannel.1 and no VXLAN header: the pod interface MTU is the tunnel
+# device's measured MTU directly. The rule binary-searches the largest ICMP
+# payload that comes back from each overlay peer, takes the smallest of those
+# (the worst path any frame may have to cross), and derives every layer from it.
+# A path that shrinks shrinks the bound on the next run; one that grows raises it
+# again, so no size is written down anywhere.
 #
-# The bound is *measured, not configured*: the rule binary-searches the largest
-# ICMP payload that comes back from each overlay peer, takes the smallest of
-# those (the worst path any frame may have to cross), and derives every layer
-# from it -- the tunnel device, flannel.1, the CNI subnet file new pods read,
-# and the interfaces of pods already running. A path that shrinks shrinks the
-# bound on the next run; one that grows raises it again, so no size is written
-# down anywhere.
+# The legacy VXLAN branch (`flannel.1` present) is kept only for hosts that have
+# not made the D1 one-overlay switch yet and for the documented rollback window;
+# there a pod packet crosses through flannel.1 with the 50-byte VXLAN header and
+# the same measured path bound minus that header. Legacy rows also maintain the
+# CNI subnet file new pods read. The no-flannel branch shapes the bridge CNI
+# config, running pod interfaces and the tunnel device as one source.
 #
 # Readings it prints name their source, so a path that is merely lossy and one
 # that cannot carry the frame are told apart: a size "passes" only when an echo
 # comes back, and silence at every size is reported as such instead of being
 # mistaken for a small bound.
 #
-# Only live interfaces are touched: taking flannel.1 down flushes the node
-# routes flannel installed, and `ip link set mtu` on a live device is atomic.
-#
-# The one-overlay shape (`flannel-backend=none`, the pod-network-one-overlay
-# spec) has no flannel.1. There the pod MTU is the tunnel MTU itself, with no
-# VXLAN header; this rule keeps that single source in place.
+# Only live interfaces are touched: `ip link set mtu` on a live device is
+# atomic, and taking flannel.1 down would flush the node routes flannel kept.
 set -euo pipefail
 
 read -r -a IP <<< "${IP:-ip}"
