@@ -933,9 +933,11 @@ mod tests {
     #[test]
     fn a_non_numeric_retries_metadata_is_refused() {
         let mut sample = case();
-        sample.metadata.insert("retries".into(), "two".into());
-        let error = job_retries(&sample).expect_err("invalid retries must not become zero");
-        assert!(error.to_string().contains("retries"), "{error}");
+        for invalid in ["two", "-1"] {
+            sample.metadata.insert("retries".into(), invalid.into());
+            let error = job_retries(&sample).expect_err("invalid retries must not become zero");
+            assert!(error.to_string().contains("retries"), "{error}");
+        }
         sample.metadata.insert("retries".into(), "  ".into());
         assert_eq!(job_retries(&sample).unwrap(), 0);
     }
