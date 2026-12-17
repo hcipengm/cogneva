@@ -406,12 +406,13 @@ fn foreign_finish(code: Option<i32>) -> FinishReason {
 impl ExecRunner for JobForeignRunner {
     async fn run(&self, req: ExecRequest<'_>) -> anyhow::Result<ExecOutcome> {
         self.pod
-            .write_text("/tmp/foreign_problem.txt", req.problem)
+            .write_text(cog_eval::cage_runner::CAGE_PROBLEM_PATH, req.problem)
             .await?;
         let before = self.pod.snapshot_tree().await?;
         let out = self.pod.shell(req.entrypoint).await?;
         let after = self.pod.snapshot_tree().await?;
         let patch = self.pod.tree_patch(&before, &after).await?;
+        cog_eval::cage_runner::validate_patch(&patch).map_err(|e| anyhow::anyhow!(e))?;
         Ok(ExecOutcome {
             patch,
             finish: foreign_finish(out.code),
