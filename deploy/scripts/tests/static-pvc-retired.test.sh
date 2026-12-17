@@ -19,4 +19,6 @@ fi
     || fail "kustomization still references a static PVC baseline"
 grep -Fq "A44: static PVC baseline is retired" "${repo}/deploy/scripts/check-deploy-parity.sh" \
     || fail "parity does not record renderer-owned PVC exception"
+grep -Fq 'yml.unlink()' "${repo}/deploy/scripts/sync-static-manifests.sh" \
+    || fail "sync does not remove static PVC baseline files"
 echo "static PVC retirement OK"
