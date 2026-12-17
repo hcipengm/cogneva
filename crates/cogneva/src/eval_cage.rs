@@ -13,9 +13,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
-use cog_core::contract::sandbox::{
-    ResourceLimits, SandboxBackend, SandboxPayload, SandboxRequest, SandboxResult,
-};
+use cog_core::contract::sandbox::{SandboxBackend, SandboxPayload, SandboxRequest, SandboxResult};
 use cog_core::{SFError, SFResult, ToolExecutor};
 use cog_eval::scaffold::CaseEnv;
 use cog_eval::{CageForeignRunner, ExecSeam};
@@ -87,12 +85,7 @@ impl CageToolExecutor {
                 agent_id: "eval".to_string(),
                 payload,
                 input: serde_json::json!({}),
-                limits: ResourceLimits {
-                    max_cpu_millicores: 2000,
-                    max_memory_mb: 4096,
-                    max_disk_mb: 10240,
-                    allow_network: false,
-                },
+                limits: cog_core::contract::eval_case_job::default_limits(),
             })
             .await
     }

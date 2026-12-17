@@ -66,7 +66,13 @@ impl SandboxBackend for GatewaySandboxBackend {
             .input
             .get("timeout_secs")
             .and_then(|v| v.as_u64())
-            .unwrap_or(1);
+            .filter(|value| *value > 0)
+            .ok_or_else(|| {
+                SFError::Validation(
+                    "SandboxRequest input.timeout_secs must be a positive wall; the eval endpoint refuses a case with no wall"
+                        .into(),
+                )
+            })?;
         let body = serde_json::json!({
             "case_id": req.task_id,
             "entrypoint": command,
@@ -238,6 +244,25 @@ mod tests {
             Some("Bearer explicit-token"),
             "an explicit token must win over the environment fallback"
         );
+    }
+
+    #[tokio::test]
+    async fn a_request_without_a_positive_wall_is_refused() {
+        let backend = GatewaySandboxBackend::new(Arc::new(Scripted::default()), "http://gw", None);
+        for input in [
+            serde_json::json!({}),
+            serde_json::json!({ "timeout_secs": 0 }),
+        ] {
+            let mut req = request(SandboxPayload::Command {
+                command: "./run.sh".into(),
+            });
+            req.input = input;
+            let err = backend
+                .execute(&req)
+                .await
+                .expect_err("a case without a wall must be refused");
+            assert!(err.to_string().contains("timeout_secs"), "{err}");
+        }
     }
 
     /// 不是一条命令的载荷在这里是「这个端点不收」，而不是变成一个空结果。
