@@ -246,12 +246,16 @@ node_name="${COGNEVA_NODE_NAME:-$(hostname)}"
 now="$(date +%s)"
 [ "${DRY_RUN:-0}" = "1" ] || \
     "${KUBECTL[@]}" annotate node "$node_name" "cogneva.io/tunnel-mtu=$inner" "cogneva.io/tunnel-mtu-at=$now" --overwrite >/dev/null 2>&1 || true
-cluster_inner="$("${KUBECTL[@]}" get nodes -o jsonpath='{range .items[*]}{.metadata.annotations.cogneva\.io/tunnel-mtu}{"|"}{.metadata.annotations.cogneva\.io/tunnel-mtu-at}{"\n"}{end}' 2>/dev/null \
-    | awk -F'|' -v now="$now" -v max_age="$CLUSTER_READING_MAX_AGE" '
-        $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && now - $2 <= max_age {
-            if (min == "" || $1 < min) min = $1
-        }
-        END { print min }' || true)"
+cluster_raw=""
+if ! cluster_raw="$("${KUBECTL[@]}" get nodes -o jsonpath='{range .items[*]}{.metadata.annotations.cogneva\.io/tunnel-mtu}{"|"}{.metadata.annotations.cogneva\.io/tunnel-mtu-at}{"\n"}{end}' 2>/dev/null)"; then
+    echo "flannel-mtu: cluster narrowest reading unreadable; the local reading stands" >&2
+    cluster_raw=""
+fi
+cluster_inner="$(printf '%s\n' "$cluster_raw" | awk -F'|' -v now="$now" -v max_age="$CLUSTER_READING_MAX_AGE" '
+    $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && now - $2 <= max_age {
+        if (min == "" || $1 < min) min = $1
+    }
+    END { print min }')"
 case "${cluster_inner:-}" in
     ''|*[!0-9]*) ;;
     *) if [ "$cluster_inner" -lt "$inner" ]; then
