@@ -2113,6 +2113,7 @@ fn effective_keep_count(dir: &Path, seed: usize, rpo_seconds: u64) -> usize {
 /// 保留策略：包名时间戳字典序即新旧序，留最新 N 份。删除旧包失败只告警——
 /// 保留失败绝不能反过来弄丢新包。
 pub fn enforce_retention(dir: &Path, keep: usize) -> Vec<PathBuf> {
+    let keep = keep.max(1);
     let mut packages = match packages_in(dir) {
         Ok(packages) => packages,
         Err(e) => {
@@ -8036,6 +8037,24 @@ pub async fn run_restore_from_env() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retention_keeps_at_least_the_newest_package_even_when_called_with_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        for stamp in ["2026-10-18_01", "2026-10-18_02"] {
+            std::fs::write(
+                dir.path().join(format!("cogneva-backup-{stamp}.tar.zst")),
+                b"x",
+            )
+            .unwrap();
+        }
+        let deleted = enforce_retention(dir.path(), 0);
+        assert_eq!(deleted.len(), 1);
+        assert!(dir
+            .path()
+            .join("cogneva-backup-2026-10-18_02.tar.zst")
+            .is_file());
+    }
 
     #[test]
     fn retention_never_keeps_zero_packages_even_with_a_zero_seed() {
