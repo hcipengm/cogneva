@@ -24,7 +24,7 @@
 //!   working set for the same pods. Publishing one number for both would hide
 //!   the difference between a site that is full and a site that is busy.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -566,6 +566,7 @@ pub fn capacity_vectors_with_inputs(
     // Usage is keyed by pod name in the metrics list; the pod list is what
     // says which node (and therefore which site) the name belongs to.
     let mut usage_by_pod: HashMap<String, (Option<u64>, Option<u64>)> = HashMap::new();
+    let mut sites_with_unread_usage: BTreeSet<String> = BTreeSet::new();
     if let Some(usage) = usage {
         for item in usage
             .get("items")
@@ -613,15 +614,17 @@ pub fn capacity_vectors_with_inputs(
                 .entry("allocation".into())
                 .or_insert(Source::NodeStatus);
         }
-        if let Some(name) = pod.pointer("/metadata/name").and_then(Value::as_str) {
-            if let Some((used_cpu, used_memory)) = usage_by_pod.get(name) {
-                add(&mut vector.compute.used_cpu_millicores, *used_cpu);
-                add(&mut vector.compute.used_memory_bytes, *used_memory);
-                vector
-                    .sources
-                    .entry("demand".into())
-                    .or_insert(Source::MetricsServer);
-            }
+        let pod_name = pod.pointer("/metadata/name").and_then(Value::as_str);
+        let usage_reading = pod_name.and_then(|name| usage_by_pod.get(name));
+        if let Some((Some(used_cpu), Some(used_memory))) = usage_reading {
+            add(&mut vector.compute.used_cpu_millicores, Some(*used_cpu));
+            add(&mut vector.compute.used_memory_bytes, Some(*used_memory));
+            vector
+                .sources
+                .entry("demand".into())
+                .or_insert(Source::MetricsServer);
+        } else if usage.is_some() {
+            sites_with_unread_usage.insert(site.clone());
         }
     }
 
@@ -743,7 +746,7 @@ pub fn capacity_vectors_with_inputs(
                 .entry("allocation".into())
                 .or_insert(Source::NodeStatus);
         }
-        if usage_read {
+        if usage_read && !sites_with_unread_usage.contains(&vector.site) {
             vector.compute.used_cpu_millicores.get_or_insert(0);
             vector.compute.used_memory_bytes.get_or_insert(0);
             vector
@@ -2299,7 +2302,9 @@ mod tests {
                 "resources": {"requests": {"cpu": "1", "memory": "1Gi"}}
             }]}, "status": {"phase": "Running"}}
         ]});
-        let usage = json!({"items": []});
+        let usage = json!({"items": [
+            {"metadata": {"name": "full"}, "containers": [{"usage": {"cpu": "0", "memory": "0"}}]}
+        ]});
         let full = capacity_vectors(&nodes, &pods, Some(&usage));
         assert_eq!(
             drain_label_updates(&nodes, &full),
@@ -2336,7 +2341,9 @@ mod tests {
                 "resources": {"requests": {"cpu": "1", "memory": "1Gi"}}
             }]}, "status": {"phase": "Running"}}
         ]});
-        let usage = json!({"items": []});
+        let usage = json!({"items": [
+            {"metadata": {"name": "full"}, "containers": [{"usage": {"cpu": "0", "memory": "0"}}]}
+        ]});
         let full = capacity_vectors(&nodes, &pods, Some(&usage));
         assert!(drain_label_updates(&nodes, &full).is_empty());
     }
@@ -2471,6 +2478,16 @@ mod tests {
         let vectors = capacity_vectors(&nodes(), &pods(), None);
         let server = &vectors[0];
         assert_eq!(server.compute.used_cpu_millicores, None);
+        assert_eq!(server.compute.used_memory_bytes, None);
+        assert_eq!(server.sources.get("demand"), Some(&Source::Unmeasured));
+
+        let empty_usage = json!({"items": []});
+        let lagging = capacity_vectors(&nodes(), &pods(), Some(&empty_usage));
+        let server = &lagging[0];
+        assert_eq!(
+            server.compute.used_cpu_millicores, None,
+            "a pod with no metrics-server series is unmeasured, not zero usage"
+        );
         assert_eq!(server.compute.used_memory_bytes, None);
         assert_eq!(server.sources.get("demand"), Some(&Source::Unmeasured));
 
