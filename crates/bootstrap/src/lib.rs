@@ -373,24 +373,17 @@ pub fn k3s_qos_config_yaml(qos: &NodeQos) -> String {
 
 /// Render the K3s config file for a node that joins an existing server.
 ///
-/// `node-ip` and `flannel-iface` are written only when the caller knows them.
-/// A node with more than one interface (a VPN plus the physical LAN) otherwise
-/// joins with whichever address the installer picks; every later change of that
-/// address drags the node's registration and its pod subnet with it. The join
-/// path takes both from the declaration so the node lands on the network it was
-/// added for.
-pub fn k3s_agent_config_yaml(
-    server: &str,
-    token: &str,
-    node_ip: Option<&str>,
-    flannel_iface: Option<&str>,
-) -> String {
+/// `node-ip` is written only when the caller knows it. A node with more than
+/// one interface (a VPN plus the physical LAN) otherwise joins with whichever
+/// address the installer picks; every later change of that address drags the
+/// node's registration and its pod subnet with it. The join path takes the
+/// address from the declaration so the node lands on the network it was added
+/// for. The one-overlay shape has no flannel device, so no flannel-iface option
+/// is emitted.
+pub fn k3s_agent_config_yaml(server: &str, token: &str, node_ip: Option<&str>) -> String {
     let mut out = format!("server: \"{server}\"\ntoken: \"{token}\"\n");
     if let Some(ip) = node_ip {
         out.push_str(&format!("node-ip: \"{ip}\"\n"));
-    }
-    if let Some(iface) = flannel_iface {
-        out.push_str(&format!("flannel-iface: \"{iface}\"\n"));
     }
     // An agent is a worker-site node, and K3s applies `node-label` when it
     // registers. Writing the site here makes the node visible to site
@@ -1378,15 +1371,14 @@ mod tests {
             "https://198.51.100.1:6443",
             "K10abc::server:def",
             Some("192.0.2.34"),
-            Some("eno1np2"),
         );
         assert!(yaml.contains("server: \"https://198.51.100.1:6443\""));
         assert!(yaml.contains("token: \"K10abc::server:def\""));
         assert!(yaml.contains("node-ip: \"192.0.2.34\""));
-        assert!(yaml.contains("flannel-iface: \"eno1np2\""));
-        // Undeclared network: neither key is written, so the installer keeps
+        assert!(!yaml.contains("flannel-iface"));
+        // Undeclared network: no address key is written, so the installer keeps
         // deciding the address instead of being handed an empty one.
-        let bare = k3s_agent_config_yaml("https://198.51.100.1:6443", "t", None, None);
+        let bare = k3s_agent_config_yaml("https://198.51.100.1:6443", "t", None);
         assert!(!bare.contains("node-ip"));
         assert!(!bare.contains("flannel-iface"));
         assert!(
