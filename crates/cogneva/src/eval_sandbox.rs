@@ -405,6 +405,29 @@ mod tests {
         assert!(err.to_string().contains("exit_code"), "{err}");
     }
 
+    #[tokio::test]
+    async fn non_string_eval_output_fields_are_refused() {
+        for field in ["stdout", "stderr"] {
+            let mut body = serde_json::json!({
+                "stdout": "ok", "stderr": "", "exit_code": 0, "duration_ms": 1
+            });
+            body[field] = serde_json::json!(42);
+            let http = Arc::new(Scripted {
+                status: 200,
+                body: body.to_string(),
+                ..Scripted::default()
+            });
+            let backend = GatewaySandboxBackend::new(http, "http://gw", None);
+            let err = backend
+                .execute(&request(SandboxPayload::Command {
+                    command: "./run.sh".into(),
+                }))
+                .await
+                .expect_err("non-string output must be refused");
+            assert!(err.to_string().contains(field), "{err}");
+        }
+    }
+
     /// 非 2xx 带原样正文回来：判读的人要知道端点说了什么，不是一个「失败」。
     #[tokio::test]
     async fn a_refusal_carries_the_endpoints_own_words() {
