@@ -144,6 +144,7 @@ case "$1" in
         printf '%s\n' "$*" >> "${FAKE_KUBECTL_LOG:?}"
         ;;
     get)
+        if [ -n "${FAKE_KUBECTL_GET_FAIL:-}" ]; then exit 1; fi
         cat "${FAKE_CLUSTER_READING:?}" 2>/dev/null || true
         ;;
     *) exit 1 ;;
@@ -324,6 +325,18 @@ printf '900|%s\n' "$old" > "${FAKE_CLUSTER_READING}"
 bash "${script}" > "${tmp}/stale.txt"
 [ "$(flannel_mtu)" = "1190" ] || fail "a stale cluster reading still bounded this host: $(cat "${tmp}/stale.txt")"
 echo "OK: a stale cluster reading is ignored"
+
+# An unreadable cluster annotation set leaves the local bound standing and says
+# so, rather than silently looking like a cluster with no fresh readings.
+echo 1240 > "${FAKE_PATH}"
+: > "${FAKE_CLUSTER_READING}"
+: > "${FAKE_LOG}"
+FAKE_KUBECTL_GET_FAIL=1 bash "${script}" > "${tmp}/cluster-fail.txt" 2> "${tmp}/cluster-fail.err"
+grep -q 'cluster narrowest reading unreadable' "${tmp}/cluster-fail.err" \
+    || fail "an unreadable cluster reading left no trace"
+[ "$(flannel_mtu)" = "1190" ] \
+    || fail "the local bound did not stand when the cluster reading failed: $(cat "${tmp}/cluster-fail.txt")"
+echo "OK: an unreadable cluster reading is named and the local bound stands"
 
 # A lossy path that still carries the frame must not be read as a small MTU.
 # The fake path loses 15 of every 16 probes regardless of size; a size that
