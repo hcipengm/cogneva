@@ -781,7 +781,7 @@ pub fn quota_free_storage(json: &str, own_request: u64) -> Result<Option<u64>, S
         let used = item
             .pointer("/status/used/requests.storage")
             .and_then(|s| s.as_str())
-            .unwrap_or("0");
+            .ok_or("quota used requests.storage is missing")?;
         let Some(hard) = hard.as_str().and_then(quantity_bytes) else {
             return Err("quota hard requests.storage is not a quantity".into());
         };
@@ -2593,6 +2593,14 @@ mod tests {
             .block_on(readings.collect_metrics(""))
             .unwrap();
         assert!(metrics.iter().all(|m| m.name != CEILING_METRIC));
+    }
+
+    #[test]
+    fn a_quota_without_used_storage_is_unreadable_not_completely_free() {
+        let json = r#"{"items":[{"status":{"hard":{"requests.storage":"480Gi"}}}]}"#;
+        let error =
+            quota_free_storage(json, 72 * GIB).expect_err("missing used must not read as zero");
+        assert!(error.contains("used requests.storage"), "{error}");
     }
 
     #[test]
