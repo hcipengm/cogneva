@@ -117,7 +117,8 @@ newest_key="$(newest_field "$keys_json" created)"
 # 实际为该快照保留的去重后字节。前者远大于后者才说明「增量/去重而非每次全量」；
 # 取不到就写 null，不拿 0 冒充「量到了 0」。
 json_total_size() {
-    printf '%s' "$1" | grep -oE '"total_size":[0-9]+' | head -1 | cut -d: -f2
+    printf '%s' "$1" | grep -oE '"total_size"[[:space:]]*:[[:space:]]*[0-9]+' \
+        | head -1 | grep -oE '[0-9]+$'
 }
 stats_field() { # <mode>
     local mode="$1" out
