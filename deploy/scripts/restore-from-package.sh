@@ -63,6 +63,10 @@ tar --zstd -xf "$PKG" -C "$TMP"
 # 包内顶层目录名 = 包名去掉 .tar.zst 后缀。
 PKG_DIR="$TMP/${BASE%.tar.zst}"
 [ -f "$PKG_DIR/manifest.json" ] || { echo "包内缺少 manifest.json，不是有效备份包" >&2; exit 1; }
+if ! python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))' "$PKG_DIR/manifest.json"; then
+    echo "manifest.json 不是合法 JSON，拒绝在清单损坏时恢复" >&2
+    exit 1
+fi
 echo "==> 包清单："
 cat "$PKG_DIR/manifest.json"
 # 出包那一版的源码 rev。代次判据用它，不用镜像 tag —— tag 是派生的，可以改。
