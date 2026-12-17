@@ -4688,7 +4688,10 @@ fn restore_rendered_manifests(
         )
         .into());
     }
-    std::fs::rename(&partial, &target)?;
+    if let Err(error) = std::fs::rename(&partial, &target) {
+        cog_core::ignore_lost!(std::fs::remove_file(&partial));
+        return Err(error.into());
+    }
     tracing::info!(
         path = %target.display(),
         bytes = report.bytes,
@@ -4759,7 +4762,10 @@ fn restore_etcd_snapshot(
         )
         .into());
     }
-    std::fs::rename(&partial, &target)?;
+    if let Err(error) = std::fs::rename(&partial, &target) {
+        cog_core::ignore_lost!(std::fs::remove_file(&partial));
+        return Err(error.into());
+    }
     tracing::info!(snapshot = %target.display(), bytes = report.bytes, "etcd snapshot restored");
     Ok(())
 }
