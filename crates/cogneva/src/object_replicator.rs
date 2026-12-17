@@ -35,6 +35,8 @@ pub struct ReplicateReport {
     pub scanned_keys: u64,
     pub copied_objects: u64,
     pub copied_bytes: u64,
+    pub copied_bytes_per_second: u64,
+    pub replication_lag_seconds: u64,
     pub cursor: Option<String>,
 }
 
@@ -117,17 +119,11 @@ pub async fn replicate_objects(
         copied_objects += 1;
         copied_bytes += bytes;
     }
-    let report = ReplicateReport {
-        scanned_keys,
-        copied_objects,
-        copied_bytes,
-        cursor: cursor.last_key.clone(),
-    };
     let now = chrono::Utc::now();
     let elapsed_duration = started.elapsed();
     let elapsed = elapsed_duration.as_secs_f64();
-    let bytes_per_second = if elapsed > 0.0 {
-        (report.copied_bytes as f64 / elapsed).round() as u64
+    let copied_bytes_per_second = if elapsed > 0.0 {
+        (copied_bytes as f64 / elapsed).round() as u64
     } else {
         0
     };
@@ -135,17 +131,25 @@ pub async fn replicate_objects(
     // had to be copied, their durable local copy landed at most this many
     // seconds after the scan began. With nothing to copy the replica is caught
     // up, so the lag is zero rather than the wall-clock age of the last copy.
-    let replication_lag_seconds = if report.copied_objects > 0 {
+    let replication_lag_seconds = if copied_objects > 0 {
         elapsed_duration.as_secs()
     } else {
         0
     };
+    let report = ReplicateReport {
+        scanned_keys,
+        copied_objects,
+        copied_bytes,
+        copied_bytes_per_second,
+        replication_lag_seconds,
+        cursor: cursor.last_key.clone(),
+    };
     let status = serde_json::json!({
         "observed_at": now.to_rfc3339(),
         "observed_at_unix": now.timestamp(),
-        "replication_lag_seconds": replication_lag_seconds,
-        "duration_ms": started.elapsed().as_millis() as u64,
-        "copied_bytes_per_second": bytes_per_second,
+        "replication_lag_seconds": report.replication_lag_seconds,
+        "duration_ms": elapsed_duration.as_millis() as u64,
+        "copied_bytes_per_second": report.copied_bytes_per_second,
         "scanned_keys": report.scanned_keys,
         "copied_objects": report.copied_objects,
         "copied_bytes": report.copied_bytes,
@@ -281,17 +285,13 @@ pub async fn replicate_objects_from_env() -> Result<(), Box<dyn std::error::Erro
             .unwrap_or_else(|| OBJECT_REPLICATOR_DEFAULT_DIR.to_string()),
     );
     let report = replicate_objects(&backend, &dir).await?;
-    let status_path = dir.join(STATUS_FILE);
-    let status: serde_json::Value = std::fs::read(&status_path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
     println!(
-        "object-replicator: scanned={} copied={} bytes={} bytes_per_second={} cursor={}",
+        "object-replicator: scanned={} copied={} bytes={} bytes_per_second={} lag_seconds={} cursor={}",
         report.scanned_keys,
         report.copied_objects,
         report.copied_bytes,
-        status["copied_bytes_per_second"].as_u64().unwrap_or(0),
+        report.copied_bytes_per_second,
+        report.replication_lag_seconds,
         report.cursor.as_deref().unwrap_or("-")
     );
     Ok(())
@@ -417,12 +417,15 @@ mod tests {
         assert_eq!(status["total_copied_bytes"], first.copied_bytes);
         assert!(status["total_copied_objects"].is_u64());
         assert!(status["total_copied_bytes"].is_u64());
-        assert!(status["copied_bytes_per_second"].is_u64());
+        assert_eq!(
+            status["copied_bytes_per_second"],
+            first.copied_bytes_per_second
+        );
         assert!(status["duration_ms"].is_u64());
         assert!(status["observed_at"].is_string());
         assert!(status["observed_at_unix"].is_i64());
-        assert!(
-            status["replication_lag_seconds"].is_u64(),
+        assert_eq!(
+            status["replication_lag_seconds"], first.replication_lag_seconds,
             "a pass that copied objects publishes its measured catch-up lag"
         );
         assert!(!dir.path().join("objects/backup-packages").exists());
@@ -445,8 +448,8 @@ mod tests {
         let status: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(dir.path().join("status.json")).unwrap())
                 .unwrap();
-        assert!(
-            status["replication_lag_seconds"].is_u64(),
+        assert_eq!(
+            status["replication_lag_seconds"], second.replication_lag_seconds,
             "a later pass publishes its non-negative catch-up lag"
         );
         assert_eq!(status["copied_objects"], second.copied_objects);
