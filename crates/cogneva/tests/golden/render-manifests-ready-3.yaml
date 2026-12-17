@@ -5522,6 +5522,12 @@ spec:
         matchLabels:
           kubernetes.io/metadata.name: monitoring
   - ports:
+    - port: 10250
+      protocol: TCP
+    to:
+    - ipBlock:
+        cidr: 0.0.0.0/0
+  - ports:
     - port: 443
       protocol: TCP
     - port: 6443

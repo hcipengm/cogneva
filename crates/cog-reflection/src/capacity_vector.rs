@@ -55,7 +55,7 @@ const LABEL_PEER: &str = "peer";
 /// measured without adding a new DaemonSet or port.
 const NETWORK_PROBE_PORT_ENV: &str = "COGNEVA_CAPACITY_VECTOR_PROBE_PORT";
 // cap: fixed — kubelet's default secure port is a Kubernetes address convention, not a tunable
-const DEFAULT_NETWORK_PROBE_PORT: u16 = 10250;
+pub const DEFAULT_NETWORK_PROBE_PORT: u16 = 10250;
 // cap: fixed — repeated probes collapse to one median-ish reading; a single handshake is noise
 const NETWORK_PROBE_SAMPLES: usize = 3;
 // cap: fixed — one probe waits at most one link-round-trip budget; a stalled peer must not block the vector round

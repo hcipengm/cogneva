@@ -66,6 +66,10 @@ const PROMETHEUS_PORT: u16 = 9090;
 // for ephemeral-storage and network-counter readings.
 // keep: 删掉后容量向量的节点文件系统与网络计数在进化进程里量不到；由「node-exporter 端口」兜住
 const NODE_EXPORTER_PORT: u16 = 9100;
+// cap: fixed — kubelet's secure port used by the capacity vector's cross-site
+// TCP RTT probe; taken from the probe's own protocol convention so the policy
+// and the probe cannot drift apart.
+const NETWORK_PROBE_PORT: u16 = cog_reflection::capacity_vector::DEFAULT_NETWORK_PROBE_PORT;
 // cap: fixed — Loki push port the in-process log shipper delivers to.
 // keep: 删掉后日志推送被静默丢弃；由「Loki push 端口」兜住
 pub(crate) const LOKI_PUSH_PORT: u16 = 3100;
@@ -227,6 +231,10 @@ fn evolution_deny_egress(namespace: &str, profile: Profile) -> Value {
     egress.push(json!({
         "to": [namespace_selector(MONITORING)],
         "ports": [tcp(PROMETHEUS_PORT), tcp(LOKI_PUSH_PORT), tcp(NODE_EXPORTER_PORT)],
+    }));
+    egress.push(json!({
+        "to": [{"ipBlock": {"cidr": ANY_IPV4}}],
+        "ports": [tcp(NETWORK_PROBE_PORT)],
     }));
     egress.push(apiserver_rule());
     egress.push(dns_rule());
@@ -420,6 +428,33 @@ mod tests {
                 let p = find(&docs, name);
                 assert_eq!(p["metadata"]["namespace"], "delivery-ns");
             }
+        }
+    }
+
+    #[test]
+    fn the_evolution_egress_reaches_the_capacity_rtt_probe_port() {
+        for profile in [Profile::Single, Profile::Multi, Profile::Standard] {
+            let inputs = super::super::fixture_inputs_delivery(profile);
+            let policies = render(&inputs);
+            let evolution = policies
+                .iter()
+                .find(|doc| doc["metadata"]["name"] == EVOLUTION_DENY_EGRESS_POLICY)
+                .expect("evolution egress policy");
+            let allowed = evolution["spec"]["egress"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|rule| {
+                    rule["ports"].as_array().is_some_and(|ports| {
+                        ports.iter().any(|port| port["port"] == NETWORK_PROBE_PORT)
+                    }) && rule["to"]
+                        .as_array()
+                        .is_some_and(|to| to.iter().any(|peer| peer["ipBlock"]["cidr"] == ANY_IPV4))
+                });
+            assert!(
+                allowed,
+                "{profile:?}: evolution egress cannot reach the cross-site RTT probe port {NETWORK_PROBE_PORT}"
+            );
         }
     }
 
