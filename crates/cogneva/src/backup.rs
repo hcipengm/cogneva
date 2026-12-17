@@ -4678,15 +4678,25 @@ fn restore_etcd_snapshot(
     };
     std::fs::create_dir_all(&target_dir)?;
     let target = target_dir.join(&report.name);
-    std::fs::copy(&source, &target)?;
-    let digest = package_digest(&target)?;
+    let partial = target_dir.join(format!("{}.partial", report.name));
+    std::fs::copy(&source, &partial)?;
+    restrict_to_owner(&partial, 0o600)?;
+    let digest = match package_digest(&partial) {
+        Ok(digest) => digest,
+        Err(error) => {
+            cog_core::ignore_lost!(std::fs::remove_file(&partial));
+            return Err(error.into());
+        }
+    };
     if digest != report.digest {
+        cog_core::ignore_lost!(std::fs::remove_file(&partial));
         return Err(format!(
             "etcd: restored snapshot digest {digest} does not match the manifest's {}",
             report.digest
         )
         .into());
     }
+    std::fs::rename(&partial, &target)?;
     tracing::info!(snapshot = %target.display(), bytes = report.bytes, "etcd snapshot restored");
     Ok(())
 }
@@ -9488,6 +9498,38 @@ mod tests {
             sha256: "0".repeat(64),
         });
         assert!(restore_rendered_manifests(pkg.path(), &manifest).is_err());
+    }
+
+    #[test]
+    fn etcd_snapshot_restores_atomically_with_owner_only_permissions() {
+        let pkg = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(pkg.path().join(ETCD_DIR)).unwrap();
+        let body = b"etcd-snapshot-bytes";
+        let source = pkg.path().join(ETCD_DIR).join("snapshot.db");
+        std::fs::write(&source, body).unwrap();
+        let digest = package_digest(&source).unwrap();
+        let mut manifest = sample_manifest();
+        manifest.etcd_snapshot = Some(EtcdSnapshotReport {
+            name: "snapshot.db".into(),
+            bytes: body.len() as u64,
+            digest: digest.clone(),
+        });
+        let out = tempfile::tempdir().unwrap();
+        std::env::set_var(RESTORE_ETCD_SNAPSHOT_DIR_ENV, out.path());
+        restore_etcd_snapshot(pkg.path(), &manifest).unwrap();
+        std::env::remove_var(RESTORE_ETCD_SNAPSHOT_DIR_ENV);
+        let restored = out.path().join("snapshot.db");
+        assert_eq!(std::fs::read(&restored).unwrap(), body);
+        assert!(!out.path().join("snapshot.db.partial").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&restored).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "etcd snapshot contains cluster secrets"
+            );
+        }
     }
 
     fn write_package_like(manifest: &BackupManifest, dir: &Path) {
