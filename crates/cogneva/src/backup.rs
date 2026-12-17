@@ -2739,30 +2739,25 @@ fn backfill_offsite(volume: &Path, dir: &Path, keep: usize) -> usize {
             return 0;
         }
     };
-    let present: std::collections::HashSet<std::ffi::OsString> = match packages_in(dir) {
-        Ok(packages) => packages
-            .into_iter()
-            .filter_map(|p| p.file_name().map(|n| n.to_os_string()))
-            .collect(),
-        Err(e) => {
-            tracing::warn!(
-                dir = %dir.display(),
-                error = %e,
-                "卷外目录列不出来，这一趟不补卷外副本"
-            );
-            return 0;
-        }
-    };
+    if let Err(e) = packages_in(dir) {
+        tracing::warn!(
+            dir = %dir.display(),
+            error = %e,
+            "卷外目录列不出来，这一趟不补卷外副本"
+        );
+        return 0;
+    }
     let mut copied = 0;
     for package in volume_packages.into_iter().rev() {
         let Some(name) = package.file_name().map(|n| n.to_os_string()) else {
             continue;
         };
-        if present.contains(&name) {
+        let dest = dir.join(&name);
+        if same_file(&package, &dest) {
             continue;
         }
         copy_offsite(dir, &package, keep);
-        if dir.join(&name).exists() {
+        if dest.exists() {
             copied += 1;
         }
     }
