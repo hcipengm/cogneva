@@ -566,6 +566,17 @@ impl BackupConfig {
             .map_err(|_| "COGNEVA_DATABASE_URL is required for backup")?;
         let qdrant_http_url = std::env::var(QDRANT_HTTP_URL_ENV)
             .map_err(|_| "COGNEVA_QDRANT_HTTP_URL is required for backup")?;
+        let keep_count = parsed_env_or(
+            "COGNEVA_BACKUP_KEEP",
+            std::env::var("COGNEVA_BACKUP_KEEP").ok().as_deref(),
+            7,
+        )?;
+        if keep_count == 0 {
+            return Err(
+                "COGNEVA_BACKUP_KEEP must be at least 1; zero would delete the new package too"
+                    .into(),
+            );
+        }
         Ok(Self {
             database_url,
             qdrant_http_url,
@@ -579,11 +590,7 @@ impl BackupConfig {
                 std::env::var(BACKUP_EXTRA_DATA_ROOTS_ENV).ok(),
             )?,
             etcd_snapshot_dir: env_path(BACKUP_ETCD_SNAPSHOT_DIR_ENV),
-            keep_count: parsed_env_or(
-                "COGNEVA_BACKUP_KEEP",
-                std::env::var("COGNEVA_BACKUP_KEEP").ok().as_deref(),
-                7,
-            )?,
+            keep_count,
             rpo_seconds: parsed_env_or(
                 "COGNEVA_BACKUP_RPO_SECONDS",
                 std::env::var("COGNEVA_BACKUP_RPO_SECONDS").ok().as_deref(),
@@ -2047,6 +2054,7 @@ fn effective_keep_count(dir: &Path, seed: usize, rpo_seconds: u64) -> usize {
         sizes.push(metadata.len());
         mtimes.push(modified);
     }
+    let seed = seed.max(1);
     let volume_keep = keep_count_for_volume(volume_capacity_bytes(dir), &sizes, seed);
     match keep_count_for_rpo(&mtimes, rpo_seconds) {
         Some(rpo_keep) => volume_keep.min(rpo_keep),
@@ -7914,6 +7922,12 @@ pub async fn run_restore_from_env() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retention_never_keeps_zero_packages_even_with_a_zero_seed() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(effective_keep_count(dir.path(), 0, 0), 1);
+    }
 
     #[test]
     fn invalid_boolean_environment_overrides_are_errors_not_false() {
