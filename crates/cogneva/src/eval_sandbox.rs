@@ -33,12 +33,15 @@ pub struct GatewaySandboxBackend {
 
 impl GatewaySandboxBackend {
     pub fn new(http: Arc<dyn HttpClient>, base: impl Into<String>, token: Option<String>) -> Self {
-        let token = token.or_else(|| {
-            std::env::var(crate::eval_platform::PLATFORM_TOKEN_ENV)
-                .ok()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-        });
+        let token = token
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                std::env::var(crate::eval_platform::PLATFORM_TOKEN_ENV)
+                    .ok()
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty())
+            });
         Self {
             http,
             base: base.into().trim_end_matches('/').to_string(),
@@ -246,9 +249,32 @@ mod tests {
                 command: "./run.sh".into(),
             }))
             .await;
+        let blank_http = Arc::new(Scripted {
+            status: 200,
+            body: serde_json::json!({
+                "stdout": "ok", "stderr": "", "exit_code": 0, "duration_ms": 1
+            })
+            .to_string(),
+            ..Scripted::default()
+        });
+        let blank = GatewaySandboxBackend::new(blank_http.clone(), "http://gw", Some("   ".into()));
+        let blank_out = blank
+            .execute(&request(SandboxPayload::Command {
+                command: "./run.sh".into(),
+            }))
+            .await;
         std::env::remove_var(crate::eval_platform::PLATFORM_TOKEN_ENV);
         out.expect("a 200 answers with the run");
         explicit_out.expect("explicit token also answers");
+        blank_out.expect("a blank explicit token falls back to env");
+        let blank_seen = blank_http.seen.lock().expect("seen").clone();
+        assert_eq!(
+            blank_seen[0]
+                .headers
+                .get("authorization")
+                .map(String::as_str),
+            Some("Bearer platform-secret")
+        );
         let seen = http.seen.lock().expect("seen").clone();
         assert_eq!(
             seen[0].headers.get("authorization").map(String::as_str),
