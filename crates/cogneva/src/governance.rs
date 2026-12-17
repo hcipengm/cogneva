@@ -642,7 +642,15 @@ async fn agent_registry(url: Option<&str>) -> (Option<Arc<RedisAgentRegistry>>, 
         );
     };
     match RedisAgentRegistry::from_url(url).await {
-        Ok(registry) => (Some(Arc::new(registry)), None),
+        Ok(registry) => match registry.ping().await {
+            Ok(()) => (Some(Arc::new(registry)), None),
+            Err(e) => (
+                None,
+                Some(format!(
+                    "the heartbeat store could not be opened; owners read unread: {e}"
+                )),
+            ),
+        },
         Err(e) => (
             None,
             Some(format!(
