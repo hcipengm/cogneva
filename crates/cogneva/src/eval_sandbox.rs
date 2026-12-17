@@ -407,11 +407,15 @@ mod tests {
 
     #[tokio::test]
     async fn non_string_eval_output_fields_are_refused() {
-        for field in ["stdout", "stderr"] {
+        for field in ["stdout", "stderr", "duration_ms"] {
             let mut body = serde_json::json!({
                 "stdout": "ok", "stderr": "", "exit_code": 0, "duration_ms": 1
             });
-            body[field] = serde_json::json!(42);
+            body[field] = if field == "duration_ms" {
+                serde_json::json!("fast")
+            } else {
+                serde_json::json!(42)
+            };
             let http = Arc::new(Scripted {
                 status: 200,
                 body: body.to_string(),
