@@ -1163,9 +1163,10 @@ pub fn published_occupancy(
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let Some((head, value)) = line.rsplit_once(' ') else {
+        let Some(split) = line.find(|c: char| c.is_ascii_whitespace()) else {
             continue;
         };
+        let (head, values) = line.split_at(split);
         let Some(labels) = head
             .strip_prefix(claim_footprint::USED_METRIC)
             .and_then(|rest| rest.strip_prefix('{'))
@@ -1189,7 +1190,14 @@ pub fn published_occupancy(
         if owner != Some(namespace) {
             continue;
         }
-        let (Some(claim), Ok(bytes)) = (claim, value.trim().parse::<u64>()) else {
+        let Some(bytes) = values
+            .split_whitespace()
+            .next()
+            .and_then(|value| value.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        let Some(claim) = claim else {
             continue;
         };
         if claim.is_empty() {
@@ -2171,6 +2179,11 @@ mod tests {
         assert_eq!(figures.get("cogneva-data-pvc"), Some(&2_180_756_889));
         assert!(!figures.contains_key("elsewhere"));
         assert!(!figures.contains_key("other-metric"));
+        let tabbed = "cogneva_data_volume_used_bytes{namespace=\"cogneva\",persistentvolumeclaim=\"cogneva-data-pvc\"}\t1234\n";
+        assert_eq!(
+            published_occupancy(tabbed, "cogneva").get("cogneva-data-pvc"),
+            Some(&1234)
+        );
     }
 
     /// What one round decides on: the claims this process walks, and the claims
