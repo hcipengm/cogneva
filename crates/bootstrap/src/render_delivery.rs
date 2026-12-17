@@ -22,17 +22,25 @@ pub(crate) struct NodeCapacity {
     pub disk_max_bytes: u64,
 }
 
-fn parse_cpu_milli(raw: &str) -> u64 {
-    let t = raw.trim();
-    if let Some(m) = t.strip_suffix('m') {
-        return m.trim().parse::<u64>().unwrap_or(0);
+fn scaled_nonnegative(value: f64, factor: f64) -> Option<u64> {
+    if !value.is_finite() || value < 0.0 {
+        return None;
     }
-    t.parse::<f64>()
-        .map(|v| (v * 1000.0).round() as u64)
-        .unwrap_or(0)
+    let scaled = (value * factor).round();
+    (scaled.is_finite() && scaled < u64::MAX as f64).then_some(scaled as u64)
 }
 
-fn parse_quantity_bytes(raw: &str) -> u64 {
+fn parse_cpu_milli(raw: &str) -> Option<u64> {
+    let t = raw.trim();
+    if let Some(m) = t.strip_suffix('m') {
+        return m.trim().parse::<u64>().ok();
+    }
+    t.parse::<f64>()
+        .ok()
+        .and_then(|v| scaled_nonnegative(v, 1000.0))
+}
+
+fn parse_quantity_bytes(raw: &str) -> Option<u64> {
     let t = raw.trim();
     const UNITS: &[(&str, u128)] = &[
         ("Ti", 1 << 40),
@@ -46,13 +54,11 @@ fn parse_quantity_bytes(raw: &str) -> u64 {
     ];
     for (suffix, scale) in UNITS {
         if let Some(num) = t.strip_suffix(suffix) {
-            if let Ok(v) = num.trim().parse::<f64>() {
-                return (v * *scale as f64).round() as u64;
-            }
-            return 0;
+            let value = num.trim().parse::<f64>().ok()?;
+            return scaled_nonnegative(value, *scale as f64);
         }
     }
-    t.parse::<u64>().unwrap_or(0)
+    t.parse::<u64>().ok()
 }
 
 /// Pure parser for `kubectl get nodes -o json` (unit-testable).
@@ -85,10 +91,19 @@ pub(crate) fn parse_nodes_capacity(text: &str) -> Result<NodeCapacity> {
             cap.ready_servers += 1;
         }
         let alloc = &node["status"]["allocatable"];
-        cap.allocatable_cpu_milli += parse_cpu_milli(alloc["cpu"].as_str().unwrap_or("0"));
-        cap.allocatable_memory_bytes +=
-            parse_quantity_bytes(alloc["memory"].as_str().unwrap_or("0"));
-        let disk = parse_quantity_bytes(alloc["ephemeral-storage"].as_str().unwrap_or("0"));
+        let cpu_raw = alloc["cpu"].as_str().unwrap_or("0");
+        let memory_raw = alloc["memory"].as_str().unwrap_or("0");
+        let disk_raw = alloc["ephemeral-storage"].as_str().unwrap_or("0");
+        let cpu = parse_cpu_milli(cpu_raw)
+            .ok_or_else(|| anyhow::anyhow!("node allocatable.cpu {cpu_raw:?} is not a quantity"))?;
+        let memory = parse_quantity_bytes(memory_raw).ok_or_else(|| {
+            anyhow::anyhow!("node allocatable.memory {memory_raw:?} is not a quantity")
+        })?;
+        let disk = parse_quantity_bytes(disk_raw).ok_or_else(|| {
+            anyhow::anyhow!("node allocatable.ephemeral-storage {disk_raw:?} is not a quantity")
+        })?;
+        cap.allocatable_cpu_milli += cpu;
+        cap.allocatable_memory_bytes += memory;
         cap.disk_sum_bytes += disk;
         cap.disk_max_bytes = cap.disk_max_bytes.max(disk);
     }
@@ -206,6 +221,16 @@ pub(crate) fn config_inputs(profile: crate::Profile) -> Result<ConfigInputs> {
     })
 }
 
+fn env_u64(name: &str, default: u64) -> Result<u64> {
+    match std::env::var(name) {
+        Ok(raw) => raw
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| anyhow::anyhow!("{name}={raw} 不是非负整数")),
+        Err(_) => Ok(default),
+    }
+}
+
 /// Render one profile into `deploy/rendered/<dir_name>/` using live node readings.
 pub(crate) async fn prepare_profile_dir(
     profile: crate::Profile,
@@ -226,10 +251,7 @@ pub(crate) async fn prepare_profile_dir(
         cluster_disk_max_bytes: cap.disk_max_bytes,
         cluster_allocatable_cpu_milli: cap.allocatable_cpu_milli,
         cluster_allocatable_memory_bytes: cap.allocatable_memory_bytes,
-        backup_rpo_seconds: std::env::var("COGNEVA_BACKUP_RPO_SECONDS")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .unwrap_or(0),
+        backup_rpo_seconds: env_u64("COGNEVA_BACKUP_RPO_SECONDS", 0)?,
         config: config_inputs(profile)?,
         workload_resources: None,
         largest_limit: None,
@@ -283,6 +305,10 @@ mod tests {
         assert_eq!(c.allocatable_memory_bytes, (16 + 32 + 8) * (1 << 30));
         assert_eq!(c.disk_sum_bytes, (100 + 200 + 50) * (1 << 30));
         assert_eq!(c.disk_max_bytes, 200 * (1 << 30));
+        let malformed = r#"{"items":[
+          {"metadata":{"name":"bad","labels":{"cogneva.site":"server"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"NaN","memory":"16Gi","ephemeral-storage":"1Gi"}}}
+        ]}"#;
+        assert!(parse_nodes_capacity(malformed).is_err());
     }
 
     #[test]
