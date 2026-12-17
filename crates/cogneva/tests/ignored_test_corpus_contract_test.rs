@@ -125,30 +125,6 @@ const UNNAMED: &[(&str, &str)] = &[
          directory the live deployment loads, and treats a 0-test run as red.",
     ),
     (
-        "crates/cogneva/tests/swe_pro_container.rs",
-        "These two ask whether the container backend can actually be run, and \
-         each needs three things a CI runner does not have: a host with a \
-         container engine on it, the ~1 GB per-instance image pulled from the \
-         registry, and an `npm install` inside that container -- about three \
-         minutes of run per case once the image is local. What they pin is a \
-         measurement of one instance rather than a regression guard, so they \
-         are a manual reading taken where a container machine exists: `cargo \
-         test -p cogneva --test swe_pro_container -- --ignored --nocapture \
-         --test-threads=1`.",
-    ),
-    (
-        "crates/cogneva/src/eval_container.rs",
-        "The one test here asks whether the run it starts really gets its own \
-         namespaces and cannot see the host process's environment, and it needs \
-         the same three things the container harness above needs: a host with a \
-         container engine on it, a store with the instance image already pulled, \
-         and a live run to read the namespace off. It pins a measurement of one \
-         run rather than a regression guard, so it is a manual reading taken \
-         where a container machine exists: `cargo test -p cogneva --lib \
-         eval_container::tests::the_foreign_run_gets_its_own_namespaces -- \
-         --ignored --nocapture`.",
-    ),
-    (
         "crates/cogneva/src/eval_toolathlon_local.rs",
         "The one test here runs a local tool inside a real toolathlon pack pod \
          -- the code has to reach the container, run in the task's workspace, \

@@ -13,8 +13,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use cog_core::{SFError, SFResult, ToolExecutor};
 use cog_eval::{
-    parse_test_list, CaseEnv, EvalCase, ExecOutcome, ExecRequest, ExecRunner, ExecSeam,
-    FinishReason, SweProBackend, SweProTestReport,
+    parse_test_list, swe_pro_tool_definitions, tools_bound_to, CaseEnv, EvalCase, ExecOutcome,
+    ExecRequest, ExecRunner, ExecSeam, FinishReason, SweProBackend, SweProTestReport, ToolFactory,
 };
 
 use crate::eval_toolathlon::{PodRuntime, RunOutcome};
@@ -26,6 +26,26 @@ const PARSER_SCRIPT: &str = "parser.py";
 pub const SWE_PRO_RUN_SCRIPTS_DIR: &str = "swe-bench-pro-os/run_scripts";
 // cap: fixed — the SWE-bench Pro case image's working directory contract
 const WORK_DIR: &str = "/app";
+const IMAGE_REPO: &str = "scaleapi/swe-bench_pro-v2";
+const IMAGE_HOST: &str = "ghcr.io";
+const ENV_IMAGE_MIRROR: &str = "COGNEVA_EVAL_IMAGE_MIRROR";
+
+/// Image reference for one SWE-bench Pro instance, honoring the configured
+/// registry mirror.
+pub(crate) fn swe_pro_image_for(instance_id: &str) -> String {
+    let mirror = std::env::var(ENV_IMAGE_MIRROR)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    let host = mirror.as_deref().unwrap_or(IMAGE_HOST);
+    format!("{host}/{IMAGE_REPO}:{instance_id}")
+}
+
+/// SWE-bench Pro tools bound to whichever platform CaseEnv (Job pod or cage)
+/// actually runs the case; no host container runtime is involved.
+pub fn swe_pro_tools() -> Arc<ToolFactory> {
+    Arc::new(|_case, env| tools_bound_to(env, &swe_pro_tool_definitions()))
+}
 const WORKSPACE_DIR: &str = cog_core::contract::eval_case_job::WORKSPACE_MOUNT_PATH;
 const INPUT_DIR: &str = cog_core::contract::eval_case_job::INPUT_DIR_PATH;
 const OUTPUT_DIR: &str = cog_core::contract::eval_case_job::OUTPUT_DIR_PATH;
@@ -487,7 +507,7 @@ impl SweProBackend for JobSweProBackend {
             .get("test_patch")
             .map(String::as_str)
             .unwrap_or("");
-        let image = crate::eval_container::swe_pro_image_for(instance);
+        let image = swe_pro_image_for(instance);
         let job = pod_name(&case.id);
         // Remove a stale Job of the same name before creating this attempt's Job.
         delete_job(&self.runtime, &job).await;

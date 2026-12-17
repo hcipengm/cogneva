@@ -70,10 +70,6 @@ name = "the_usage_readers_agree_row_by_row"
 path = "tests/the_usage_readers_agree_row_by_row.rs"
 
 [[test]]
-name = "swe_pro_container"
-path = "tests/swe_pro_container.rs"
-
-[[test]]
 name = "scale_capacity_reading"
 path = "tests/scale_capacity_reading.rs"
 
