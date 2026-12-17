@@ -190,6 +190,11 @@ pub fn untrusted_job(
         return Err(CaseError::NoServiceAccount);
     }
     let limits = default_limits();
+    let container_limits = serde_json::json!({
+        "cpu": format!("{}m", limits.max_cpu_millicores),
+        "memory": format!("{}Mi", limits.max_memory_mb),
+        "ephemeral-storage": format!("{}Mi", limits.max_disk_mb),
+    });
     let node_selector = spec
         .placement_site
         .as_deref()
@@ -211,6 +216,7 @@ pub fn untrusted_job(
                 "-c",
                 format!("mkdir -p {} {}", INPUT_DIR_PATH, OUTPUT_DIR_PATH),
             ],
+            "resources": { "limits": container_limits.clone() },
             "volumeMounts": [{
                 "name": "workspace",
                 "mountPath": WORKSPACE_MOUNT_PATH,
@@ -229,13 +235,7 @@ pub fn untrusted_job(
                 { "name": "COGNEVA_EVAL_INPUT_DIR", "value": INPUT_DIR_PATH },
                 { "name": "COGNEVA_EVAL_OUTPUT_DIR", "value": OUTPUT_DIR_PATH },
             ],
-            "resources": {
-                "limits": {
-                    "cpu": format!("{}m", limits.max_cpu_millicores),
-                    "memory": format!("{}Mi", limits.max_memory_mb),
-                    "ephemeral-storage": format!("{}Mi", limits.max_disk_mb),
-                },
-            },
+            "resources": { "limits": container_limits },
             "volumeMounts": [{
                 "name": "workspace",
                 "mountPath": WORKSPACE_MOUNT_PATH,
@@ -415,5 +415,25 @@ mod tests {
         let punctuation = job_name(&queued_case("!!!", "???"), "---");
         assert!(punctuation.len() <= 63);
         assert!(!punctuation.ends_with('-'), "{punctuation}");
+    }
+
+    #[test]
+    fn every_job_container_carries_the_contract_resource_limits() {
+        let case = queued_case("swe-pro", "case-1");
+        let spec = JobSpec {
+            namespace: "cogneva".into(),
+            image: "registry.example.invalid/eval:latest".into(),
+            workspace_claim: "eval-workspace".into(),
+            service_account: "cogneva-eval".into(),
+            placement_site: None,
+        };
+        let job = untrusted_job(&case, &spec, "task-1").unwrap();
+        let spec = &job["spec"]["template"]["spec"];
+        let app_limits = &spec["containers"][0]["resources"]["limits"];
+        assert!(!app_limits.as_object().expect("limits").is_empty());
+        assert_eq!(
+            &spec["initContainers"][0]["resources"]["limits"], app_limits,
+            "every container in a quota-limited namespace must declare limits"
+        );
     }
 }
