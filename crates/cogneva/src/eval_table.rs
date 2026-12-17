@@ -2091,7 +2091,13 @@ fn platform_from_settings(
 fn sandbox_backend_from_url(
     url: Option<&str>,
 ) -> std::result::Result<Arc<dyn cog_core::SandboxBackend>, String> {
-    let Some(url) = url.map(str::trim).filter(|url| !url.is_empty()) else {
+    let Some(url) = url.map(str::trim).filter(|url| {
+        !url.is_empty()
+            && url
+                .split(',')
+                .map(str::trim)
+                .any(|endpoint| !endpoint.is_empty())
+    }) else {
         return Err(
             "no sandbox executor URL is configured; the evaluation table will not fall back to a host executor"
                 .to_string(),
