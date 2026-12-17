@@ -1208,10 +1208,14 @@ pub fn cages_per_replica(inputs: &CageInputs) -> CageCapacity {
 /// How many eval cages a site replica can carry from its measured compute and
 /// storage readings, using the platform eval-case resource limits as the
 /// per-cage cost. Missing readings stay unmeasured rather than becoming zero.
+// cap: fixed — binary unit conversion: the eval-case Job contract declares its
+// per-cage memory and disk limits in MiB, and capacity is read in bytes.
+const BYTES_PER_MEBIBYTE: u64 = 1024 * 1024;
+
 pub fn site_cage_capacity(vector: &CapacityVector) -> CageCapacity {
     let limits = cog_core::contract::eval_case_job::default_limits();
-    let per_cage_memory = limits.max_memory_mb as u64 * 1024 * 1024;
-    let per_cage_disk = limits.max_disk_mb as u64 * 1024 * 1024;
+    let per_cage_memory = (limits.max_memory_mb as u64).saturating_mul(BYTES_PER_MEBIBYTE);
+    let per_cage_disk = (limits.max_disk_mb as u64).saturating_mul(BYTES_PER_MEBIBYTE);
     let ephemeral_free = vector
         .storage
         .ephemeral_capacity_bytes
@@ -1391,6 +1395,10 @@ fn header_boundary(bytes: &[u8]) -> Option<usize> {
     bytes.windows(4).position(|window| window == b"\r\n\r\n")
 }
 
+// cap: fixed — one read chunk and the header ceiling for the bounded loopback
+// probe transfer; a larger header is refused as malformed rather than buffered.
+const PROBE_HTTP_BUFFER_BYTES: usize = 64 * 1024;
+
 /// Measure one bounded HTTP transfer from `target`. The clock starts at the
 /// first body byte so handshake/RTT does not masquerade as throughput, and any
 /// timeout or malformed answer is an unmeasured link rather than a zero.
@@ -1407,7 +1415,7 @@ async fn transfer_bandwidth_bytes_per_second(target: &str, path: &str) -> Option
         let _ = stream.set_nodelay(true);
         let request = format!("GET {path} HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n");
         stream.write_all(request.as_bytes()).await.ok()?;
-        let mut buffer = vec![0u8; 64 * 1024];
+        let mut buffer = vec![0u8; PROBE_HTTP_BUFFER_BYTES];
         let mut headers = Vec::new();
         let mut header_end: Option<usize> = None;
         let mut total = 0usize;
@@ -1419,7 +1427,7 @@ async fn transfer_bandwidth_bytes_per_second(target: &str, path: &str) -> Option
             }
             if header_end.is_none() {
                 headers.extend_from_slice(&buffer[..read]);
-                if headers.len() > 64 * 1024 {
+                if headers.len() > PROBE_HTTP_BUFFER_BYTES {
                     return None;
                 }
                 if let Some(pos) = header_boundary(&headers) {
@@ -1532,6 +1540,7 @@ async fn read_claim_usage(endpoints: Option<&Value>) -> BTreeMap<String, u64> {
                     .find(|p| p.get("name").and_then(Value::as_str) == Some("http"))
                     .or_else(|| ports.first())
                     .and_then(|p| p.get("port").and_then(Value::as_u64))
+                    .and_then(|value| u16::try_from(value).ok())
             });
         let Some(port) = port else {
             continue;
@@ -1545,7 +1554,7 @@ async fn read_claim_usage(endpoints: Option<&Value>) -> BTreeMap<String, u64> {
             let Some(ip) = address.get("ip").and_then(Value::as_str) else {
                 continue;
             };
-            let target = format!("{ip}:{port}");
+            let target = host_port(ip, port);
             if let Some(text) = fetch_http_text(&target, "/metrics").await {
                 for (claim, bytes) in claim_used_bytes_from_exposition(&text) {
                     out.entry(claim).or_insert(bytes);

@@ -76,6 +76,7 @@ const POD_NAME_PREFIX: &str = "swe-pro-";
 // cap: fixed — 4-byte (32-bit) SHA-256 prefix makes deterministic Job names
 // collision-resistant across distinct case ids without approaching the DNS limit.
 const POD_NAME_HASH_BYTES: usize = 4;
+// cap: fixed — hex encoding yields two digits per hashed byte; derived from the hash width.
 const POD_NAME_HASH_LEN: usize = POD_NAME_HASH_BYTES * 2;
 // cap: fixed — diagnostic excerpt length for command stderr/stdout in error
 // messages; only bounds the log line and never changes a verdict.

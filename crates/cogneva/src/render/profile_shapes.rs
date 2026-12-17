@@ -88,7 +88,7 @@ const SHAPE_SECURITY_RUNASUSER_0: i64 = 0;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: security_runAsUser_1001
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
 const SHAPE_SECURITY_RUNASUSER_1001: i64 = 1001;
-// cap: fixed — Kubernetes deployment shape convention, not a capacity dial: startupProbe_failureThreshold_1022
+// cap: fixed — materialized shape placeholder, not a dial here; source: deploy/helm/cogneva/values.yaml healthProbes.appStartup (measured 4257 s start -> ceil(4257*1.2/5) = 1022): startupProbe_failureThreshold_1022
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
 const SHAPE_STARTUPPROBE_FAILURETHRESHOLD_1022: i64 = 1022;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: startupProbe_failureThreshold_60
