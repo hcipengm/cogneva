@@ -10123,6 +10123,20 @@ mod tests {
     }
 
     #[test]
+    fn verify_package_refuses_path_bearing_wal_segment_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manifest = sample_manifest();
+        manifest.postgres_wal = Some(WalArchiveReport {
+            newest_segment: "../escape".into(),
+            ..Default::default()
+        });
+        write_package_like(&manifest, dir.path());
+        let err = verify_package_against_manifest(dir.path(), &manifest)
+            .expect_err("a path-bearing WAL segment name must be rejected");
+        assert!(format!("{err}").contains("not a plain file name"), "{err}");
+    }
+
+    #[test]
     fn plain_file_names_stay_inside_their_parent() {
         assert!(is_plain_file_name("snapshot.db"));
         assert!(!is_plain_file_name(""));
