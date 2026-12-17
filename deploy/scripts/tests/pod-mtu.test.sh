@@ -23,7 +23,6 @@ links="${FAKE_LINKS:?}"
 log="${FAKE_LOG:?}"
 mtu_of() { awk -v n="$1" '$1 == n { print $3 }' "$links"; }
 flags_of() { awk -v n="$1" '$1 == n { print $2 }' "$links"; }
-set_of() { awk -v n="$1" -v m="$2" -v f="$3" 'BEGIN{print n, f, m}' ; }
 case "$1" in
     route)
         if [ "${2:-}" = "get" ] && [ -n "${3:-}" ]; then
@@ -208,7 +207,6 @@ export POD_MTU_HOST_NETNS="${tmp}/host-netns"
 
 tunnel_mtu() { awk '$1 == "easytier0" { print $3 }' "${FAKE_LINKS}"; }
 other_tunnel_mtu() { awk '$1 == "tailscale0" { print $3 }' "${FAKE_LINKS}"; }
-issues() { grep -c "^link set dev $1" "${FAKE_LOG}" 2>/dev/null || true; }
 
 # The path carries 1240-byte IP packets. The rule must find that, not a number
 # of its own: tunnel and running pod MTUs become 1240 directly (one overlay,
