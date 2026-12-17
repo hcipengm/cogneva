@@ -1467,9 +1467,18 @@ fn read_git_mirror_lag(git_remote_dir: Option<&Path>) -> Option<GitMirrorLagRepo
         tracing::warn!(path = %path.display(), "git mirror lag file has no readable mirror_lag_seconds");
         return None;
     };
+    let mirrored_at = field("mirrored_at");
+    if mirrored_at.is_none()
+        && text.lines().any(|line| {
+            line.split_once('=')
+                .is_some_and(|(key, _)| key.trim() == "mirrored_at")
+        })
+    {
+        tracing::warn!(path = %path.display(), "git mirror lag file has an unreadable mirrored_at");
+    }
     Some(GitMirrorLagReport {
         mirror_lag_seconds: lag,
-        mirrored_at: field("mirrored_at"),
+        mirrored_at,
     })
 }
 
