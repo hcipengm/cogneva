@@ -43,13 +43,19 @@ const CONTAINER_NAME: &str = "app";
 // Job controller appends to a pod name (5 random chars plus hyphen).
 const POD_NAME_MAX_LEN: usize = 63 - 6;
 const POD_NAME_PREFIX: &str = "swe-pro-";
-const POD_NAME_HASH_LEN: usize = 8;
+// cap: fixed — 4-byte (32-bit) SHA-256 prefix makes deterministic Job names
+// collision-resistant across distinct case ids without approaching the DNS limit.
+const POD_NAME_HASH_BYTES: usize = 4;
+const POD_NAME_HASH_LEN: usize = POD_NAME_HASH_BYTES * 2;
+// cap: fixed — diagnostic excerpt length for command stderr/stdout in error
+// messages; only bounds the log line and never changes a verdict.
+const ERROR_TAIL_BYTES: usize = 400;
 
 fn short_case_hash(seed: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(seed.as_bytes());
-    hex::encode(&hasher.finalize()[..4])
+    hex::encode(&hasher.finalize()[..POD_NAME_HASH_BYTES])
 }
 
 fn remove_temp_manifest(path: &Path) {
@@ -72,7 +78,10 @@ async fn delete_job(runtime: &PodRuntime, job: &str) {
     ];
     match runtime.exec(&args).await {
         Ok(out) if out.code == Some(0) => {}
-        Ok(out) => tracing::warn!("cannot delete eval Job {job}: {}", tail(&out.stderr, 400)),
+        Ok(out) => tracing::warn!(
+            "cannot delete eval Job {job}: {}",
+            tail(&out.stderr, ERROR_TAIL_BYTES)
+        ),
         Err(error) => tracing::warn!("cannot delete eval Job {job}: {error}"),
     }
 }
@@ -252,7 +261,7 @@ impl JobPod {
             anyhow::bail!(
                 "cannot write {path} in pod {}: {}",
                 self.pod,
-                tail(&out.stderr, 400)
+                tail(&out.stderr, ERROR_TAIL_BYTES)
             );
         }
         Ok(())
@@ -264,7 +273,7 @@ impl JobPod {
             anyhow::bail!(
                 "cannot read {path} in pod {}: {}",
                 self.pod,
-                tail(&out.stderr, 400)
+                tail(&out.stderr, ERROR_TAIL_BYTES)
             );
         }
         Ok(out.stdout)
@@ -286,7 +295,7 @@ impl JobPod {
         if out.code != Some(0) {
             anyhow::bail!(
                 "cannot snapshot the instance tree: {}",
-                tail(&out.stderr, 400)
+                tail(&out.stderr, ERROR_TAIL_BYTES)
             );
         }
         let tree = out.stdout.lines().last().unwrap_or("").trim().to_string();
@@ -295,7 +304,7 @@ impl JobPod {
         if !valid {
             anyhow::bail!(
                 "git write-tree did not return a tree id: {}",
-                tail(&out.stdout, 200)
+                tail(&out.stdout, ERROR_TAIL_BYTES)
             );
         }
         Ok(tree)
@@ -306,7 +315,10 @@ impl JobPod {
             .shell(&format!("git diff --binary --no-color {before} {after}"))
             .await?;
         if out.code != Some(0) {
-            anyhow::bail!("cannot read tree patch: {}", tail(&out.stderr, 400));
+            anyhow::bail!(
+                "cannot read tree patch: {}",
+                tail(&out.stderr, ERROR_TAIL_BYTES)
+            );
         }
         Ok(out.stdout)
     }
@@ -475,7 +487,7 @@ impl SweProBackend for JobSweProBackend {
             anyhow::bail!(
                 "cannot create Job for {}: {}",
                 case.id,
-                tail(&applied.stderr, 600)
+                tail(&applied.stderr, ERROR_TAIL_BYTES)
             );
         }
         // The Job's pod name is deterministic in the k3s default scheduler only after
@@ -499,7 +511,7 @@ impl SweProBackend for JobSweProBackend {
                     anyhow::bail!(
                         "cannot read Job pod for {}: {}",
                         case.id,
-                        tail(&out.stderr, 400)
+                        tail(&out.stderr, ERROR_TAIL_BYTES)
                     );
                 }
                 let name = out.stdout.trim().to_string();
@@ -519,7 +531,7 @@ impl SweProBackend for JobSweProBackend {
                             "cannot read Job pod {} status for {}: {}",
                             name,
                             case.id,
-                            tail(&status.stderr, 400)
+                            tail(&status.stderr, ERROR_TAIL_BYTES)
                         );
                     }
                     let state = status.stdout.trim();
@@ -569,7 +581,7 @@ impl SweProBackend for JobSweProBackend {
             anyhow::bail!(
                 "cannot reset {} to {base}: {}",
                 case.id,
-                tail(&reset.stderr, 400)
+                tail(&reset.stderr, ERROR_TAIL_BYTES)
             );
         }
         if !test_patch.trim().is_empty() {
@@ -589,7 +601,7 @@ impl SweProBackend for JobSweProBackend {
                 anyhow::bail!(
                     "test_patch does not apply to {}: {}",
                     case.id,
-                    tail(&applied.stderr, 400)
+                    tail(&applied.stderr, ERROR_TAIL_BYTES)
                 );
             }
         }
@@ -688,7 +700,7 @@ impl SweProBackend for JobSweProBackend {
             anyhow::bail!(
                 "parser did not complete (run_script exit {:?}): {}",
                 ran.code,
-                tail(&parsed.stderr, 600)
+                tail(&parsed.stderr, ERROR_TAIL_BYTES)
             );
         }
         let raw_json = match env.read_text(&format!("{WORKSPACE_DIR}/output.json")).await {
