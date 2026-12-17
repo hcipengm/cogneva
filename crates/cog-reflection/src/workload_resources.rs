@@ -824,27 +824,27 @@ pub fn parse_limit_range(json: &Value) -> Option<DefaultsReading> {
     let container = limits
         .iter()
         .find(|item| item.get("type").and_then(Value::as_str) == Some("Container"))?;
-    let quantity = |block: &str, field: &str, parse: fn(&str) -> Option<u64>| {
-        container
-            .get(block)
-            .and_then(|block| block.get(field))
-            .and_then(Value::as_str)
-            .and_then(parse)
+    let quantity = |block: &str, field: &str, parse: fn(&str) -> Option<u64>| match container
+        .get(block)
+        .and_then(|block| block.get(field))
+    {
+        None => Some(None),
+        Some(value) => value.as_str().and_then(parse).map(Some),
     };
     Some(DefaultsReading {
         current: Targets {
-            cpu_request_millicores: quantity("defaultRequest", "cpu", parse_cpu_millicores)
+            cpu_request_millicores: quantity("defaultRequest", "cpu", parse_cpu_millicores)?
                 .unwrap_or(0),
-            memory_request_bytes: quantity("defaultRequest", "memory", parse_memory_bytes)
+            memory_request_bytes: quantity("defaultRequest", "memory", parse_memory_bytes)?
                 .unwrap_or(0),
-            cpu_limit_millicores: quantity("default", "cpu", parse_cpu_millicores).unwrap_or(0),
-            memory_limit_bytes: quantity("default", "memory", parse_memory_bytes).unwrap_or(0),
+            cpu_limit_millicores: quantity("default", "cpu", parse_cpu_millicores)?.unwrap_or(0),
+            memory_limit_bytes: quantity("default", "memory", parse_memory_bytes)?.unwrap_or(0),
         },
         range: DefaultRange {
-            min_cpu_millicores: quantity("min", "cpu", parse_cpu_millicores).unwrap_or(0),
-            min_memory_bytes: quantity("min", "memory", parse_memory_bytes).unwrap_or(0),
-            max_cpu_millicores: quantity("max", "cpu", parse_cpu_millicores),
-            max_memory_bytes: quantity("max", "memory", parse_memory_bytes),
+            min_cpu_millicores: quantity("min", "cpu", parse_cpu_millicores)?.unwrap_or(0),
+            min_memory_bytes: quantity("min", "memory", parse_memory_bytes)?.unwrap_or(0),
+            max_cpu_millicores: quantity("max", "cpu", parse_cpu_millicores)?,
+            max_memory_bytes: quantity("max", "memory", parse_memory_bytes)?,
         },
     })
 }
@@ -5082,6 +5082,13 @@ mod tests {
         let pvc_only = json!({"spec": {"limits": [{"type": "PersistentVolumeClaim"}]}});
         assert!(parse_limit_range(&pvc_only).is_none());
         assert!(limit_range_patch_body(&pvc_only, &shape).is_none());
+
+        let mut malformed = limit_range_object();
+        malformed["spec"]["limits"][0]["default"]["cpu"] = json!("not-a-quantity");
+        assert!(
+            parse_limit_range(&malformed).is_none(),
+            "a malformed LimitRange quantity must not read as zero"
+        );
     }
 
     // proves: resourceGovernance.limitRange.defaultCpu
