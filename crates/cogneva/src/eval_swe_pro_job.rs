@@ -136,9 +136,12 @@ fn resolve_placement_site(metadata_site: Option<&str>, env_site: Option<&str>) -
 }
 
 fn job_placement_site(case: &EvalCase) -> Option<String> {
-    let metadata_site = ["placement_site", "data_site"]
-        .iter()
-        .find_map(|key| case.metadata.get(*key).map(String::as_str));
+    let metadata_site = ["placement_site", "data_site"].iter().find_map(|key| {
+        case.metadata
+            .get(*key)
+            .map(String::as_str)
+            .filter(|value| !value.trim().is_empty())
+    });
     let env_site = std::env::var("COGNEVA_EVAL_JOB_SITE").ok();
     resolve_placement_site(metadata_site, env_site.as_deref())
 }
@@ -854,6 +857,20 @@ mod tests {
                 .get("nodeSelector")
                 .is_none(),
             "a blank site is not a placement constraint"
+        );
+    }
+
+    #[test]
+    fn blank_placement_site_falls_back_to_data_site_before_env() {
+        let mut sample = case();
+        sample
+            .metadata
+            .insert("placement_site".into(), "   ".into());
+        sample.metadata.insert("data_site".into(), "server".into());
+        let job = job_manifest(&sample, "swe-pro-repo-4", "example/image:1");
+        assert_eq!(
+            job["spec"]["template"]["spec"]["nodeSelector"]["cogneva.site"],
+            "server"
         );
     }
 
