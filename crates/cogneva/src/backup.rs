@@ -4300,7 +4300,10 @@ fn verify_package_against_manifest(
 
     // postgres：声明的表集与包内 `pg/public.<表>.csv` 集相等，且每张表的行数与
     // 声明一致；`sequences.sql` 的语句数等于声明的序列数。
-    if !manifest.postgres.tables.is_empty() {
+    if !manifest.postgres.tables.is_empty()
+        || manifest.postgres.sequences > 0
+        || !manifest.postgres.large_objects.is_empty()
+    {
         let pg_dir = pkg_dir.join(PACKAGE_PG_DIR);
         let declared: BTreeMap<&str, i64> = manifest
             .postgres
@@ -4371,7 +4374,15 @@ fn verify_package_against_manifest(
                     }
                 }
             }
+            let mut seen_oids = std::collections::BTreeSet::new();
             for declared in &manifest.postgres.large_objects {
+                if !seen_oids.insert(declared.oid) {
+                    problems.push(format!(
+                        "pg: large object {} is declared more than once",
+                        declared.oid
+                    ));
+                    continue;
+                }
                 match found.get(&declared.oid) {
                     None => problems.push(format!(
                         "pg: declared body {} is not in the package",
@@ -10525,6 +10536,34 @@ mod tests {
         assert!(!valid_qdrant_collection_name("name with space"));
         assert!(valid_qdrant_segment("notes_v2-2026.snapshot"));
         assert!(!valid_qdrant_segment("snap?x"));
+    }
+
+    #[test]
+    fn verify_refuses_duplicate_declared_large_objects() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("pg/large_objects")).unwrap();
+        std::fs::write(dir.path().join("pg/large_objects/7.bin"), b"abc").unwrap();
+        let manifest: BackupManifest = serde_json::from_value(serde_json::json!({
+            "version": "test",
+            "revision": "abc",
+            "instance_fingerprint": "fp",
+            "namespace": "cogneva",
+            "created_at": "2026-01-01T00:00:00Z",
+            "postgres": {
+                "tables": [],
+                "sequences": 0,
+                "large_objects": [
+                    {"oid": 7, "bytes": 3},
+                    {"oid": 7, "bytes": 3}
+                ]
+            }
+        }))
+        .unwrap();
+        let error = verify_package_against_manifest(dir.path(), &manifest).unwrap_err();
+        assert!(
+            error.to_string().contains("declared more than once"),
+            "{error}"
+        );
     }
 
     #[test]
