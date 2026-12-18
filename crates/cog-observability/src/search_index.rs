@@ -14,7 +14,8 @@ use cog_core::{HttpClient, HttpRequest};
 /// A searchable document.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SearchDocument {
-    pub doc_id: String,
+    /// Index-local key, derived by the writer from the document's path.
+    pub key: String,
     pub index: String,
     pub title: Option<String>,
     pub content: String,
@@ -25,12 +26,12 @@ pub struct SearchDocument {
 
 impl SearchDocument {
     pub fn new(
-        doc_id: impl Into<String>,
+        key: impl Into<String>,
         index: impl Into<String>,
         content: impl Into<String>,
     ) -> Self {
         Self {
-            doc_id: doc_id.into(),
+            key: key.into(),
             index: index.into(),
             title: None,
             content: content.into(),
@@ -59,7 +60,7 @@ impl SearchDocument {
 /// Search result with relevance score.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SearchResult {
-    pub doc_id: String,
+    pub key: String,
     pub index: String,
     pub score: f64,
     pub highlights: Vec<String>,
@@ -83,8 +84,8 @@ pub trait SearchBackend: Send + Sync {
         limit: usize,
     ) -> anyhow::Result<Vec<SearchResult>>;
 
-    /// Delete a document by ID.
-    async fn delete_document(&self, index: &str, doc_id: &str) -> anyhow::Result<()>;
+    /// Delete a document by its index-local key.
+    async fn delete_document(&self, index: &str, key: &str) -> anyhow::Result<()>;
 
     /// Check if an index exists.
     async fn index_exists(&self, index: &str) -> anyhow::Result<bool>;
@@ -210,7 +211,7 @@ impl SearchBackend for ElasticsearchBackend {
             let action = serde_json::json!({
                 "index": {
                     "_index": doc.index,
-                    "_id": doc.doc_id,
+                    "_id": doc.key,
                 }
             });
             body.push_str(&serde_json::to_string(&action)?);
@@ -335,7 +336,7 @@ impl SearchBackend for ElasticsearchBackend {
                 .unwrap_or_default();
 
             results.push(SearchResult {
-                doc_id: hit["_id"].as_str().unwrap_or("").to_string(),
+                key: hit["_id"].as_str().unwrap_or("").to_string(),
                 index: hit["_index"].as_str().unwrap_or("").to_string(),
                 score: hit["_score"].as_f64().unwrap_or(0.0),
                 highlights,
@@ -346,8 +347,8 @@ impl SearchBackend for ElasticsearchBackend {
         Ok(results)
     }
 
-    async fn delete_document(&self, index: &str, doc_id: &str) -> anyhow::Result<()> {
-        let req = self.build_request("DELETE", &format!("/{}/_doc/{}", index, doc_id));
+    async fn delete_document(&self, index: &str, key: &str) -> anyhow::Result<()> {
+        let req = self.build_request("DELETE", &format!("/{}/_doc/{}", index, key));
         let resp = self.client()?.execute(req).await?;
 
         if resp.is_success() || resp.status == 404 {
@@ -466,7 +467,7 @@ impl cog_core::SearchBackend for ElasticsearchBackend {
         Ok(results
             .into_iter()
             .map(|r| cog_core::SearchResult {
-                doc_id: r.doc_id,
+                key: r.key,
                 index: r.index,
                 score: r.score,
                 highlights: r.highlights,
@@ -600,7 +601,7 @@ mod tests {
         .await
         .expect("一条命中是一份读到的答案");
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].doc_id, "d1");
+        assert_eq!(hits[0].key, "d1");
         assert_eq!(hits[0].score, 1.5);
     }
 

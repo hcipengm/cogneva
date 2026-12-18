@@ -4703,9 +4703,9 @@ export interface KnowledgeSearchResponse {
   count: number;
 }
 
-/** 平台检索的一条命中：doc_id / index / score / highlights / source。 */
+/** 平台检索的一条命中：索引内派生的 key / index / score / highlights / source。 */
 export interface PlatformSearchHit {
-  doc_id: string;
+  key: string;
   index: string;
   score: number;
   highlights: string[];

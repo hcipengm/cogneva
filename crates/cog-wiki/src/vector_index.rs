@@ -31,11 +31,11 @@ pub const DEFAULT_WIKI_COLLECTION: &str = "wiki";
 
 /// Metadata keys a document is indexed under.
 ///
-/// The backend derives its point id from [`META_ID`] when that key is present,
-/// which is what makes re-ingesting a page replace its vector instead of
-/// adding a second one, and what lets a delete name the point to drop without
-/// a lookup table that a restart would empty.
-const META_ID: &str = "id";
+/// The page's path is the key the vector store derives its point id from
+/// (a store that requires a fixed key shape derives it locally), which is what
+/// makes re-ingesting a page replace its vector instead of adding a second
+/// one, and what lets a delete name the point to drop without a lookup table
+/// that a restart would empty.
 const META_PATH: &str = "path";
 const META_TITLE: &str = "title";
 const META_CONTENT: &str = "content";
@@ -124,7 +124,6 @@ impl WikiVectorIndex {
         self.ensure_collection(vector.len()).await?;
 
         let metadata = serde_json::json!({
-            META_ID: doc.id,
             META_PATH: doc.path,
             META_TITLE: doc.title,
             META_CONTENT: doc.content,
@@ -140,12 +139,12 @@ impl WikiVectorIndex {
     /// Best-effort by design: the caller's document is already gone from the
     /// authoritative store, and a failure here leaves a point that no longer
     /// matches anything — a stale hit at worst, never a missing one.
-    pub async fn remove_document(&self, doc_id: &str) -> SFResult<()> {
+    pub async fn remove_document(&self, relative_path: &str) -> SFResult<()> {
         if !self.vector.collection_exists(&self.collection).await? {
             return Ok(());
         }
         self.vector
-            .delete(&self.collection, &[doc_id.to_string()])
+            .delete(&self.collection, &[relative_path.to_string()])
             .await
     }
 
@@ -187,15 +186,8 @@ impl WikiVectorIndex {
                     .and_then(|v| v.as_str())
                     .unwrap_or_default()
                     .to_string();
-                let id = hit
-                    .metadata
-                    .get(META_ID)
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| hit.id.clone());
                 Some(WikiSearchResult {
                     document: WikiDocument {
-                        id,
                         path,
                         title,
                         content,

@@ -370,7 +370,6 @@ mod tests {
                 .cloned()
                 .ok_or_else(|| SFError::Validation(format!("missing {path}")))?;
             Ok(cog_core::WikiDocument {
-                id: path.into(),
                 path: path.into(),
                 title: "doc".into(),
                 content,

@@ -18,7 +18,7 @@ import { Note } from '@/ui/Note';
  * - 知识库的每一条带 `source`，说明这一条由哪一层答的（memory:summary /
  *   memory:schema / wiki）。这一列不能省：空结果和「某一层从没开口」在列表里
  *   长得一样，而它们要去看的地方不同。
- * - 平台检索走搜索后端的索引，只答 doc_id / score / highlights，正文不在响应里；
+ * - 平台检索走搜索后端的索引，只答本地派生的 key / score / highlights，正文不在响应里；
  *   把高亮当正文读会让读者以为这里能读全文。
  *
  * 画面：结果是检索命中，一次查询一份；画成图会掩盖召回本身的样子（顺序、相关度、
@@ -181,7 +181,7 @@ function PlatformResults({ page }: { page: PlatformSearchResponse }) {
             key: 'doc',
             title: '文档',
             width: '280px',
-            render: (r) => <span className="mono truncate text-[11px]">{r.doc_id}</span>,
+            render: (r) => <span className="mono truncate text-[11px]">{r.key}</span>,
           },
           { key: 'index', title: '索引', width: '140px', render: (r) => <span className="mono text-[11px]">{r.index}</span> },
           {
@@ -208,7 +208,7 @@ function PlatformResults({ page }: { page: PlatformSearchResponse }) {
           },
         ]}
         rows={page.results}
-        rowKey={(r) => `${r.index}/${r.doc_id}`}
+        rowKey={(r) => `${r.index}/${r.key}`}
       />
     </section>
   );

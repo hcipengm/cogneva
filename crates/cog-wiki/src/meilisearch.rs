@@ -11,7 +11,9 @@ use crate::vector_index::{IndexOutcome, WikiVectorIndex};
 /// A document stored in the Meilisearch wiki index.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WikiSearchDoc {
-    pub id: String,
+    /// Index-local key derived from the path (Meilisearch id charset allows
+    /// neither slash nor dot); never a document identity.
+    pub key: String,
     pub path: String,
     pub title: String,
     pub content: String,
@@ -52,17 +54,16 @@ impl MeilisearchWikiBackend {
         self.client.index(&self.index_name)
     }
 
-    fn doc_id(path: &str) -> String {
+    fn search_key(path: &str) -> String {
         path.replace(['/', '\\', '.', '#', ':'], "-")
     }
 
     /// Describe one page the way both faces need it described.
     ///
-    /// One builder for the two writes: the keyword store's id and the vector
-    /// store's metadata have to name the same page, and two builders would be
-    /// two places for the naming rule to drift apart.
+    /// One builder for the two writes: the keyword store and the vector store
+    /// have to describe the same page, and two builders would be two places
+    /// for the page's fields to drift apart.
     fn describe(relative_path: &str, content: &str) -> cog_core::WikiDocument {
-        let id = Self::doc_id(relative_path);
         let title = content
             .lines()
             .find(|l| l.trim().starts_with("# "))
@@ -71,10 +72,9 @@ impl MeilisearchWikiBackend {
                 std::path::Path::new(relative_path)
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| id.clone())
+                    .unwrap_or_else(|| Self::search_key(relative_path))
             });
         cog_core::WikiDocument {
-            id,
             path: relative_path.into(),
             title,
             content: content.into(),
@@ -116,7 +116,7 @@ impl MeilisearchWikiBackend {
             }
             let before = all.len();
             for doc in page.results {
-                if seen.insert(doc.id.clone()) {
+                if seen.insert(doc.key.clone()) {
                     all.push(doc);
                 }
             }
@@ -178,7 +178,7 @@ impl WikiBackend for MeilisearchWikiBackend {
         let doc = Self::describe(relative_path, content);
 
         let stored = WikiSearchDoc {
-            id: doc.id.clone(),
+            key: Self::search_key(relative_path),
             path: doc.path.clone(),
             title: doc.title.clone(),
             content: doc.content.clone(),
@@ -186,7 +186,7 @@ impl WikiBackend for MeilisearchWikiBackend {
         };
 
         self.index()
-            .add_or_replace(&[stored], Some("id"))
+            .add_or_replace(&[stored], Some("key"))
             .await
             .map_err(|e| cog_core::SFError::IO(format!("meilisearch ingest failed: {e}")))?;
 
@@ -194,7 +194,7 @@ impl WikiBackend for MeilisearchWikiBackend {
         Ok(())
     }
 
-    /// Updating is storing again under the same id.
+    /// Updating is storing again under the same derived key.
     ///
     /// The trait declares it and any writer that rewrites a page goes through
     /// it; left to the default it returned `NotImplemented`, so a wiki served by
@@ -204,9 +204,9 @@ impl WikiBackend for MeilisearchWikiBackend {
     }
 
     async fn delete_document(&self, relative_path: &str) -> SFResult<()> {
-        let id = Self::doc_id(relative_path);
+        let key = Self::search_key(relative_path);
         self.index()
-            .delete_document(&id)
+            .delete_document(&key)
             .await
             .map_err(|e| cog_core::SFError::IO(format!("meilisearch delete failed: {e}")))?;
 
@@ -214,7 +214,7 @@ impl WikiBackend for MeilisearchWikiBackend {
         // it: a point left behind is a page the wiki no longer holds that a
         // query can still be handed.
         if let Some(index) = self.vector_index.as_ref() {
-            if let Err(e) = index.remove_document(&id).await {
+            if let Err(e) = index.remove_document(relative_path).await {
                 tracing::warn!(
                     "wiki document {} was removed but its vector was not: {}",
                     relative_path,
@@ -256,7 +256,6 @@ impl WikiBackend for MeilisearchWikiBackend {
             .into_iter()
             .map(|h| cog_core::WikiSearchResult {
                 document: cog_core::WikiDocument {
-                    id: h.result.id,
                     path: h.result.path,
                     title: h.result.title,
                     content: h.result.content,
@@ -279,7 +278,6 @@ impl WikiBackend for MeilisearchWikiBackend {
         let typed: Vec<cog_core::WikiDocument> = docs
             .into_iter()
             .map(|d| cog_core::WikiDocument {
-                id: d.id,
                 path: d.path,
                 title: d.title,
                 content: d.content,
@@ -384,7 +382,7 @@ mod tests {
                 let results: Vec<serde_json::Value> = (offset..end)
                     .map(|i| {
                         serde_json::json!({
-                            "id": format!("pages-p{i}md"),
+                            "key": format!("pages-p{i}md"),
                             "path": format!("pages/p{i}.md"),
                             "title": format!("p{i}"),
                             "content": "c",

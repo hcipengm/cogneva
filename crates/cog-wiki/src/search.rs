@@ -10,7 +10,6 @@ use crate::vector_index::WikiVectorIndex;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WikiSearchResult {
     pub source: cog_core::SearchTier,
-    pub doc_id: String,
     pub title: String,
     pub path: String,
     pub score: f32,
@@ -26,7 +25,7 @@ pub struct WikiSearchResult {
 /// 3. **Skill tier** (optional) queries the `SkillRegistry` for structured
 ///    skill matches that map to wiki domains.
 ///
-/// Results from all tiers are merged and deduplicated by `doc_id`, keeping
+/// Results from all tiers are merged and deduplicated by `path`, keeping
 /// the highest score.
 ///
 /// The vector tier takes an index rather than a bare `VectorBackend` because a
@@ -64,7 +63,7 @@ impl<'a> ThreeTierSearch<'a> {
         // Tier 1: Index + BM25
         let index_results = self.search_index_tier(query, top_k).await?;
         for r in index_results {
-            merged.insert(r.doc_id.clone(), r);
+            merged.insert(r.path.clone(), r);
         }
 
         // Tier 2: Vector (optional)
@@ -72,7 +71,7 @@ impl<'a> ThreeTierSearch<'a> {
             let vector_results = self.search_vector_tier(query, top_k).await?;
             for r in vector_results {
                 merged
-                    .entry(r.doc_id.clone())
+                    .entry(r.path.clone())
                     .and_modify(|existing| {
                         if r.score > existing.score {
                             *existing = r.clone();
@@ -87,7 +86,7 @@ impl<'a> ThreeTierSearch<'a> {
             let skill_results = self.search_skill_tier(query, top_k).await?;
             for r in skill_results {
                 merged
-                    .entry(r.doc_id.clone())
+                    .entry(r.path.clone())
                     .and_modify(|existing| {
                         if r.score > existing.score {
                             *existing = r.clone();
@@ -130,25 +129,22 @@ impl<'a> ThreeTierSearch<'a> {
         let bm25_results = self.indexer.search_bm25(query, top_k * 2);
         let mut results = Vec::with_capacity(bm25_results.len());
 
-        for (doc_id, score) in bm25_results {
-            if let Some(path) = self.indexer.doc_path(&doc_id) {
-                // Not an excerpt, and deliberately not an empty string: a BM25
-                // hit carries the terms it matched and the page they were in,
-                // and this tier's index holds no text to draw one from. An
-                // empty excerpt would read as a page with no words in it, so
-                // the placeholder stays visible until the tier can be handed
-                // the page it is describing. A reader that needs the words
-                // reads the page from the backend by `path`.
-                let excerpt = "...".to_string();
-                results.push(WikiSearchResult {
-                    source: cog_core::SearchTier::Index,
-                    doc_id,
-                    title: path.split('/').next_back().unwrap_or(path).to_string(),
-                    path: path.to_string(),
-                    score,
-                    excerpt,
-                });
-            }
+        for (path, score) in bm25_results {
+            // Not an excerpt, and deliberately not an empty string: a BM25
+            // hit carries the terms it matched and the page they were in,
+            // and this tier's index holds no text to draw one from. An
+            // empty excerpt would read as a page with no words in it, so
+            // the placeholder stays visible until the tier can be handed
+            // the page it is describing. A reader that needs the words
+            // reads the page from the backend by `path`.
+            let excerpt = "...".to_string();
+            results.push(WikiSearchResult {
+                source: cog_core::SearchTier::Index,
+                title: path.split('/').next_back().unwrap_or(&path).to_string(),
+                path,
+                score,
+                excerpt,
+            });
         }
 
         results.sort_by(|a, b| {
@@ -180,7 +176,6 @@ impl<'a> ThreeTierSearch<'a> {
             .into_iter()
             .map(|hit| WikiSearchResult {
                 source: cog_core::SearchTier::Vector,
-                doc_id: hit.document.id,
                 title: hit.document.title,
                 path: hit.document.path,
                 score: hit.score,
@@ -207,11 +202,9 @@ impl<'a> ThreeTierSearch<'a> {
 
         for (i, skill) in skills.iter().take(top_k).enumerate() {
             // Map skill id to a wiki document path: e.g. "db-migration" -> "skills/db-migration.md"
-            let doc_id = format!("skill-{}", skill.id);
             let path = format!("skills/{}.md", skill.id);
             results.push(WikiSearchResult {
                 source: cog_core::SearchTier::Skill,
-                doc_id,
                 title: skill.name.clone(),
                 path,
                 score: 1.0 - (i as f32 * 0.1), // Decaying score by rank

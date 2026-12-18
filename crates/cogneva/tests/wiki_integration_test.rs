@@ -197,7 +197,7 @@ async fn test_three_tier_search_no_backend_returns_index_results() {
 }
 
 #[tokio::test]
-async fn test_three_tier_search_dedup_by_doc_id() {
+async fn test_three_tier_search_dedup_by_path() {
     let (_temp, mut mgr, _backend) = create_test_wiki().await;
     mgr.build_index().await.unwrap();
 

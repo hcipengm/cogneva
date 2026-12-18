@@ -6,13 +6,13 @@ use std::sync::Arc;
 #[test]
 fn test_bm25_basic() {
     let mut idx = cog_wiki::indexer::Bm25Index::new();
-    idx.add_document("doc1", "api/auth.md", "Authentication API using JWT tokens");
-    idx.add_document("doc2", "api/users.md", "User management API endpoints");
-    idx.add_document("doc3", "guides/setup.md", "Setup guide for beginners");
+    idx.add_document("api/auth.md", "Authentication API using JWT tokens");
+    idx.add_document("api/users.md", "User management API endpoints");
+    idx.add_document("guides/setup.md", "Setup guide for beginners");
 
     let results = idx.search("api authentication", 2);
     assert!(!results.is_empty());
-    assert_eq!(results[0].0, "doc1");
+    assert_eq!(results[0].0, "api/auth.md");
 }
 
 #[tokio::test]

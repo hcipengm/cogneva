@@ -193,6 +193,7 @@ impl VectorBackend for QdrantVectorBackend {
         for (vec, meta) in vectors.into_iter().zip(metadata) {
             let id = meta
                 .get("id")
+                .or_else(|| meta.get("path"))
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -321,6 +322,7 @@ impl VectorBackend for QdrantVectorBackend {
         for (s, meta) in sparse.into_iter().zip(metadata) {
             let id = meta
                 .get("id")
+                .or_else(|| meta.get("path"))
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());

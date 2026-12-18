@@ -1168,7 +1168,11 @@ impl VectorBackend for MemoryVectorBackend {
             // Minting a local id here instead gave one entry two points, so a dense
             // search returned it twice and deleting the entry left its sparse half
             // behind — a shape no deployment could have.
-            let id = match meta.get("id").and_then(|v| v.as_str()) {
+            let id = match meta
+                .get("id")
+                .or_else(|| meta.get("path"))
+                .and_then(|v| v.as_str())
+            {
                 Some(caller_id) => caller_id.to_string(),
                 None => {
                     let mut n = store.len();
@@ -1243,6 +1247,7 @@ impl VectorBackend for MemoryVectorBackend {
         for (s, meta) in sparse.into_iter().zip(metadata) {
             let id = meta
                 .get("id")
+                .or_else(|| meta.get("path"))
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| format!("vec-{}", store.len()));
