@@ -218,6 +218,13 @@ done
 # --- 2d) the pool's declared floor is wired the same way -------------------
 min_healthy_env="$(sed -n 's/.*const LLM_POOL_MIN_HEALTHY_ENV: &str = "\([^"]*\)".*/\1/p' \
   "${repo}/crates/cog-gateway/src/security_gateway.rs")"
+if [ -z "${min_healthy_env}" ]; then
+  env_const="$(sed -n 's/.*const LLM_POOL_MIN_HEALTHY_ENV: &str = cog_core::env::\([A-Z0-9_]*\);.*/\1/p' \
+    "${repo}/crates/cog-gateway/src/security_gateway.rs")"
+  [ -n "${env_const}" ] || fail "没能从 security_gateway.rs 提取出冗余下限的 env 名，这一节会变成空转"
+  min_healthy_env="$(sed -n "s/.*pub const ${env_const}: &str = \"\([^\"]*\)\".*/\1/p" \
+    "${repo}/crates/cog-core/src/env.rs")"
+fi
 [ -n "${min_healthy_env}" ] || fail "没能从 security_gateway.rs 提取出冗余下限的 env 名，这一节会变成空转"
 llm_admin="${repo}/crates/cog-gateway/src/llm_admin.rs"
 [ -f "${llm_admin}" ] || fail "找不到 ${llm_admin}"
