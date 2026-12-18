@@ -291,14 +291,7 @@ SELECT d.workspace_id       AS workspace_id,
        d.terminal           AS terminal,
        d.now                AS now,
        d.gap                AS gap,
-       COALESCE((SELECT jsonb_agg(jsonb_build_object(
-                       'doc_path', dd.doc_path,
-                       'source_rev', dd.source_rev,
-                       'sha256', dd.sha256)
-                   ORDER BY dd.ordinal)
-                   FROM task_design_docs dd
-                  WHERE dd.task_id = d.task_id AND dd.rev = d.rev),
-                '[]'::jsonb)::text AS design_docs,
+       d.design_docs        AS design_docs,
        d.created_at         AS created_at,
        d.priority           AS priority,
        d.max_retries        AS max_retries,
@@ -527,15 +520,7 @@ pub(crate) async fn save_definition(
                    AND planner_verified IS NOT DISTINCT FROM $20
                    AND planner_source IS NOT DISTINCT FROM $21
                    AND terminal = $22 AND now = $23 AND gap = $24
-                   AND COALESCE((SELECT jsonb_agg(jsonb_build_object(
-                           'doc_path', dd.doc_path,
-                           'source_rev', dd.source_rev,
-                           'sha256', dd.sha256)
-                       ORDER BY dd.ordinal)
-                       FROM task_design_docs dd
-                      WHERE dd.task_id = task_defined.task_id
-                        AND dd.rev = task_defined.rev),
-                       '[]'::jsonb) = $25::jsonb
+                   AND design_docs = $25::text
                ), FALSE)
           FROM task_defined
          WHERE task_id = $1 AND rev = (SELECT MAX(rev) FROM task_defined WHERE task_id = $1)
@@ -709,10 +694,10 @@ pub(crate) async fn insert_definition_row(
             agent_id, goal_id, parent_task_id, sink_task_id, face_id, venue,
             owner_unit, bound_by_handover_id, submitted_by, planner_verified,
             planner_version, planner_note, planner_source, planner_confidence,
-            planner_at, terminal, now, gap)
+            planner_at, terminal, now, gap, design_docs)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
                 $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
-                $24, $25, $26, $27, $28, $29, $30)
+                $24, $25, $26, $27, $28, $29, $30, $31)
         "#,
     )
     .bind(&task.id)
@@ -745,6 +730,7 @@ pub(crate) async fn insert_definition_row(
     .bind(&task.terminal)
     .bind(&task.now)
     .bind(&task.gap)
+    .bind(serde_json::to_string(&task.design_docs)?)
     .execute(&mut *conn)
     .await
     .map_err(|e| SFError::Database(e.to_string()))?;
@@ -770,30 +756,6 @@ pub(crate) async fn insert_definition_row(
         .bind(kind)
         .bind(scope)
         .bind(literal)
-        .execute(&mut *conn)
-        .await
-        .map_err(|e| SFError::Database(e.to_string()))?;
-    }
-    // Design-document references of this revision: a projection of
-    // `Task.design_docs`, rewritten with the definition row. The full list
-    // lives in the `task_defined` event; these rows are for lookup by document
-    // and revision.
-    sqlx::query("DELETE FROM task_design_docs WHERE task_id = $1 AND rev = $2")
-        .bind(&task.id)
-        .bind(rev)
-        .execute(&mut *conn)
-        .await
-        .map_err(|e| SFError::Database(e.to_string()))?;
-    for (ordinal, doc) in task.design_docs.iter().enumerate() {
-        sqlx::query(
-            "INSERT INTO task_design_docs              (task_id, rev, ordinal, doc_path, source_rev, sha256)              VALUES ($1, $2, $3, $4, $5, $6)",
-        )
-        .bind(&task.id)
-        .bind(rev)
-        .bind(ordinal as i32)
-        .bind(&doc.doc_path)
-        .bind(&doc.source_rev)
-        .bind(&doc.sha256)
         .execute(&mut *conn)
         .await
         .map_err(|e| SFError::Database(e.to_string()))?;

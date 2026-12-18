@@ -448,8 +448,8 @@ pub async fn doc_sync_retry_writebacks_handler(State(state): State<Arc<GatewaySt
         .into_response()
 }
 
-/// `POST /api/v1/wiki/doc-sync/rebuild` — rebuild the materialized doc_sync
-/// projection tables from the append-only event stream.
+/// `POST /api/v1/wiki/doc-sync/rebuild` — re-read the doc-sync state from the
+/// append-only event stream and report its shape.
 pub async fn doc_sync_rebuild_handler(State(state): State<Arc<GatewayState>>) -> Response {
     let Some(reader) = state.design_doc_status.as_ref() else {
         return (
@@ -623,7 +623,6 @@ mod tests {
 
     fn doc(path: &str) -> cog_core::WikiDocument {
         cog_core::WikiDocument {
-            id: path.into(),
             path: path.into(),
             title: "t".into(),
             content: "c".into(),

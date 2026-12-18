@@ -37,7 +37,7 @@ const PLACES: &[(&str, Where)] = &[
     ("terminal", Definition("terminal")),
     ("now", Definition("now")),
     ("gap", Definition("gap")),
-    ("design_docs", SideTable("task_design_docs")),
+    ("design_docs", Definition("design_docs")),
     ("result", Transition("task_transition")),
     ("error", Current("error_text")),
     ("error_cause", Current("error_code")),
