@@ -2901,6 +2901,9 @@ async fn web_builder_present(target: &str) -> bool {
     let url = format!("http://{target}/v2/{WEB_BUILDER_REPOSITORY}/manifests/{WEB_BUILDER_TAG}");
     let Ok(client) = reqwest::Client::builder()
         .timeout(crate::download::PROBE)
+        // 本机 registry 检查不走环境里的 HTTP(S)_PROXY：有些节点会配代理出网，
+        // 代理会把 localhost 也带走，把一个已在 registry 的镜像误判成缺失。
+        .no_proxy()
         .build()
     else {
         return false;
