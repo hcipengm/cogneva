@@ -598,7 +598,17 @@ pub fn parse_claims(json: &str) -> Result<Vec<LiveClaim>, String> {
         .pointer("/items")
         .and_then(|i| i.as_array())
         .ok_or("claim list carries no items")?;
-    items.iter().map(claim_from_value).collect()
+    let claims: Vec<LiveClaim> = items
+        .iter()
+        .map(claim_from_value)
+        .collect::<Result<_, _>>()?;
+    let mut seen = std::collections::BTreeSet::new();
+    for claim in &claims {
+        if !seen.insert(claim.name.as_str()) {
+            return Err(format!("claim list repeats claim {:?}", claim.name));
+        }
+    }
+    Ok(claims)
 }
 
 fn claim_from_value(v: &serde_json::Value) -> Result<LiveClaim, String> {
@@ -2736,10 +2746,13 @@ mod tests {
     /// the order a round walks its targets in.
     #[test]
     fn a_namespace_list_reads_back_every_claim_it_holds() {
+        let mut second: serde_json::Value =
+            serde_json::from_str(&claim_json("21Gi", "20Gi")).unwrap();
+        second["metadata"]["name"] = serde_json::json!("other-pvc");
         let list = serde_json::json!({
             "items": [
                 serde_json::from_str::<serde_json::Value>(&claim_json("192Gi", "192Gi")).unwrap(),
-                serde_json::from_str::<serde_json::Value>(&claim_json("21Gi", "20Gi")).unwrap(),
+                second,
             ]
         })
         .to_string();
@@ -2748,6 +2761,11 @@ mod tests {
         assert_eq!(claims[0].declared, 192 * GIB);
         assert_eq!(claims[1].capacity, 20 * GIB);
         assert!(parse_claims(r#"{"kind":"List"}"#).is_err());
+        let duplicate = r#"{"items":[
+            {"metadata":{"name":"x"},"spec":{"resources":{"requests":{"storage":"1Gi"}}}},
+            {"metadata":{"name":"x"},"spec":{"resources":{"requests":{"storage":"2Gi"}}}}
+        ]}"#;
+        assert!(parse_claims(duplicate).is_err());
     }
 
     #[test]
