@@ -1178,8 +1178,8 @@ async fn refresh_registry_mirror(server: &str, wait: Duration) {
 /// other peers when that server does not host it. The node registers under the
 /// same name the overlay knows (`K3S_NODE_NAME`), and the agent version is read
 /// from the server's `/version`. `COGNEVA_NODE_IP` /
-/// `COGNEVA_FLANNEL_IFACE` still carry the network this node was declared with;
-/// without them a node with several interfaces joins with whichever address the
+/// `COGNEVA_NODE_IP` still carries the network this node was declared with;
+/// without it a node with several interfaces joins with whichever address the
 /// installer picks, and every later change of that address drags the node's
 /// registration and pod subnet with it.
 ///
