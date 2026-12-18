@@ -5,60 +5,105 @@
 //! 形状，而两份都绿。判据在
 //! `crates/cogneva/tests/the_fixture_reading_steps_are_written_once_test.rs`。
 
+use sqlx::PgConnection;
+
 /// 建出事件流：`117` 建表、`119` 把载荷变成 JSON、`124` 建出读者按名取的生成列。
 /// 迁移文件相对本 crate 的落点：一份路径只写一次，抄第二遍时改第一遍不会让第二遍红。
 const MIGRATIONS: &str = "../cog-storage/migrations/postgres";
 
+/// The session advisory lock serialising migration replay in one database.
+///
+/// Tests in one binary run in parallel and each calls this helper before it
+/// writes a fact. Replaying `168` installs a trigger on `cogneva_event`; doing
+/// that while a sibling test is inserting an event (whose trigger writes the
+/// cache) deadlocks. The lock lets one caller migrate while the others wait,
+/// and the readiness check below makes the waiters skip the trigger DDL.
+const MIGRATION_LOCK: i64 = 97_168_001;
+
+async fn ledger_cache_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT to_regclass('task_ledger_cache') IS NOT NULL AND EXISTS (
+             SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+              WHERE t.tgname = 'cogneva_event_task_ledger_cache_sync'
+                AND NOT t.tgisinternal
+                AND c.relnamespace = current_schema()::regnamespace
+         )",
+    )
+    .fetch_one(conn)
+    .await
+}
+
+async fn has_column(conn: &mut PgConnection, name: &str) -> bool {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
+           WHERE table_schema = current_schema() \
+             AND table_name = 'cogneva_event' AND column_name = $1)",
+    )
+    .bind(name)
+    .fetch_one(conn)
+    .await
+    .unwrap_or(false)
+}
+
 pub async fn event_stream(pool: &sqlx::PgPool) {
+    let mut conn = pool
+        .acquire()
+        .await
+        .expect("acquire a connection for the event-stream migrations");
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(MIGRATION_LOCK)
+        .execute(&mut *conn)
+        .await
+        .expect("take the event-stream migration lock");
+    let outcome = apply(&mut *conn).await;
+    let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
+        .bind(MIGRATION_LOCK)
+        .execute(&mut *conn)
+        .await;
+    if let Err(err) = outcome {
+        panic!("{err}");
+    }
+}
+
+async fn apply(mut conn: &mut PgConnection) -> Result<(), String> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(MIGRATIONS);
     // 这一套可以跟在**已经跑完整条链**的库后面调用（例如读者先 `init_schema` 建好
     // 用量表，再来要事件流）。重放 117 会在 150 已经删掉的列上建索引，所以终态就
     // 什么都不做；尾部的 153／154 仍要补，因为它们可能不在那一条链里。
     let terminal: bool =
         sqlx::query_scalar("SELECT to_regclass('cogneva_event_identity') IS NOT NULL")
-            .fetch_one(pool)
+            .fetch_one(&mut *conn)
             .await
-            .unwrap_or(false);
+            .map_err(|e| format!("ask for the event-stream shape: {e}"))?;
     if terminal {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(MIGRATIONS);
-        let has = |name: &str| {
-            let pool = pool.clone();
-            let name = name.to_string();
-            async move {
-                sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
-                       WHERE table_schema = current_schema() \
-                         AND table_name = 'cogneva_event' AND column_name = $1)",
-                )
-                .bind(name)
-                .fetch_one(&pool)
-                .await
-                .unwrap_or(false)
-            }
-        };
         let mut files: Vec<&str> = Vec::new();
-        if !has("batch_id_text").await {
+        if !has_column(conn, "batch_id_text").await {
             files.push("153_event_batch_id_column.up.sql");
         }
         // 154 会 drop/re-add task_rev 与 change_scope_text；读视图与索引依赖
         // task_rev，重放一次会在依赖上失败。两列都在就是终态。
-        if !(has("change_scope_text").await && has("task_rev").await) {
+        if !(has_column(conn, "change_scope_text").await && has_column(conn, "task_rev").await) {
             files.push("154_change_scope_reads_its_old_spelling.up.sql");
         }
         files.push("164_task_read_indexes.up.sql");
         files.push("165_task_read_views.up.sql");
-        files.push("168_task_ledger_cache.up.sql");
+        if !ledger_cache_ready(&mut conn)
+            .await
+            .map_err(|e| format!("check task_ledger_cache: {e}"))?
+        {
+            files.push("168_task_ledger_cache.up.sql");
+        }
         for file in files {
             let sql =
                 std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
             sqlx::raw_sql(&sql)
-                .execute(pool)
+                .execute(&mut *conn)
                 .await
-                .unwrap_or_else(|e| panic!("apply {file}: {e}"));
+                .map_err(|e| format!("apply {file}: {e}"))?;
         }
-        return;
+        return Ok(());
     }
 
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(MIGRATIONS);
     for file in [
         "117_event_stream.up.sql",
         "119_event_payload_is_json.up.sql",
@@ -85,12 +130,23 @@ pub async fn event_stream(pool: &sqlx::PgPool) {
         // state backend 写完事件后直接从这些视图读回。
         "164_task_read_indexes.up.sql",
         "165_task_read_views.up.sql",
-        "168_task_ledger_cache.up.sql",
     ] {
         let sql = std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         sqlx::raw_sql(&sql)
-            .execute(pool)
+            .execute(&mut *conn)
             .await
-            .unwrap_or_else(|e| panic!("apply {file}: {e}"));
+            .map_err(|e| format!("apply {file}: {e}"))?;
     }
+    if !ledger_cache_ready(&mut conn)
+        .await
+        .map_err(|e| format!("check task_ledger_cache: {e}"))?
+    {
+        let sql = std::fs::read_to_string(dir.join("168_task_ledger_cache.up.sql"))
+            .unwrap_or_else(|e| panic!("168_task_ledger_cache.up.sql: {e}"));
+        sqlx::raw_sql(&sql)
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| format!("apply 168_task_ledger_cache.up.sql: {e}"))?;
+    }
+    Ok(())
 }

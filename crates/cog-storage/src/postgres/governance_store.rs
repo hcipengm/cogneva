@@ -230,7 +230,7 @@ impl PostgresGovernanceStore {
     ) -> SFResult<Vec<String>> {
         Self::rewrite_owner(
             conn,
-            "d.face_id = $2 AND d.owner_unit = $3 AND t.to_state IN ('{pending}', '{scheduled}')",
+            "t.face_id = $2 AND t.owner_unit = $3 AND t.to_state IN ('{pending}', '{scheduled}')",
             &[GOVERNANCE_WORKSPACE, face_id, from_unit],
             Some(to_unit),
             Some(handover_id),
@@ -245,7 +245,7 @@ impl PostgresGovernanceStore {
     ) -> SFResult<Vec<String>> {
         Self::rewrite_owner(
             conn,
-            "d.face_id = $2 AND d.owner_unit IS DISTINCT FROM $3 AND t.to_state IN ('{pending}', '{scheduled}')",
+            "t.face_id = $2 AND t.owner_unit IS DISTINCT FROM $3 AND t.to_state IN ('{pending}', '{scheduled}')",
             &[GOVERNANCE_WORKSPACE, face_id, to_unit],
             Some(to_unit),
             None,
@@ -259,7 +259,7 @@ impl PostgresGovernanceStore {
     ) -> SFResult<Vec<String>> {
         Self::rewrite_owner(
             conn,
-            "d.face_id = $2 AND d.owner_unit IS NOT NULL AND t.to_state IN ('{pending}', '{scheduled}')",
+            "t.face_id = $2 AND t.owner_unit IS NOT NULL AND t.to_state IN ('{pending}', '{scheduled}')",
             &[GOVERNANCE_WORKSPACE, face_id],
             None,
             None,
