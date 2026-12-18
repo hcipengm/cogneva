@@ -117,7 +117,17 @@ BEGIN
     EXECUTE $delta$
     WITH candidates AS (
         SELECT a.*,
-               UPPER(SUBSTR(MD5('legacy-attempt|' || a.task_id || '|' || a.attempt_no), 1, 26)) AS slot,
+               UPPER(SUBSTR(MD5('legacy-attempt|' || a.task_id || '|' || a.attempt_no
+                   || '|' || COALESCE(a.started_at::text, '')
+                   || '|' || COALESCE(a.ended_at::text, '')
+                   || '|' || COALESCE(a.owner, '')
+                   || '|' || COALESCE(a.agent_id, '')
+                   || '|' || COALESCE(a.outcome, '')
+                   || '|' || COALESCE(a.error_code, '')
+                   || '|' || COALESCE(a.error_text, '')
+                   || '|' || COALESCE(a.result, '')
+                   || '|' || COALESCE(a.role, '')
+                   || '|' || COALESCE(a.person, '')), 1, 26)) AS slot,
                COALESCE((
                    SELECT d.workspace_id FROM task_defined d
                     WHERE d.task_id = a.task_id ORDER BY d.rev DESC LIMIT 1
@@ -128,6 +138,16 @@ BEGIN
                 WHERE e.kind = 'task.attempted'
                   AND e.task_id = a.task_id
                   AND NULLIF(e.attributes::jsonb ->> 'attempt_no', '')::integer = a.attempt_no
+                  AND NULLIF(e.attributes::jsonb ->> 'started_at', '')::timestamptz IS NOT DISTINCT FROM a.started_at
+                  AND NULLIF(e.attributes::jsonb ->> 'ended_at', '')::timestamptz IS NOT DISTINCT FROM a.ended_at
+                  AND NULLIF(e.attributes::jsonb ->> 'owner', '') IS NOT DISTINCT FROM NULLIF(a.owner, '')
+                  AND NULLIF(e.attributes::jsonb ->> 'agent_id', '') IS NOT DISTINCT FROM NULLIF(a.agent_id, '')
+                  AND NULLIF(e.attributes::jsonb ->> 'outcome', '') IS NOT DISTINCT FROM NULLIF(a.outcome, '')
+                  AND NULLIF(e.attributes::jsonb ->> 'error_code', '') IS NOT DISTINCT FROM NULLIF(a.error_code, '')
+                  AND NULLIF(e.attributes::jsonb ->> 'error_text', '') IS NOT DISTINCT FROM NULLIF(a.error_text, '')
+                  AND NULLIF(e.attributes::jsonb ->> 'result', '') IS NOT DISTINCT FROM NULLIF(a.result, '')
+                  AND NULLIF(e.attributes::jsonb ->> 'role', '') IS NOT DISTINCT FROM NULLIF(a.role, '')
+                  AND NULLIF(e.attributes::jsonb ->> 'person', '') IS NOT DISTINCT FROM NULLIF(a.person, '')
          )
     ),
     payload AS (
@@ -151,7 +171,7 @@ BEGIN
     slots AS (
         INSERT INTO cogneva_event_identity (event_id, writer, idempotency_key, at)
         SELECT p.slot, 'legacy-task-table-backfill',
-               'legacy-attempt:' || p.task_id || ':' || p.attempt_no,
+               'legacy-attempt:' || p.task_id || ':' || p.attempt_no || ':' || p.slot,
                COALESCE(p.started_at, p.ended_at, NOW())
           FROM payload p
         ON CONFLICT DO NOTHING
@@ -168,7 +188,7 @@ BEGIN
            COALESCE(NULLIF(p.agent_id, ''), NULLIF(p.owner, ''), 'storage'),
            p.task_id,
            NULL,
-           'legacy-attempt:' || p.task_id || ':' || p.attempt_no,
+           'legacy-attempt:' || p.task_id || ':' || p.attempt_no || ':' || p.slot,
            NULLIF(p.workspace_id, ''),
            'legacy-task-table-backfill',
            p.attrs::text
@@ -199,10 +219,10 @@ BEGIN
         IF missing_rows > 0 THEN
             RAISE EXCEPTION 'N127 full-field audit: % old task_attempt rows are absent from the read views', missing_rows;
         END IF;
-    EXECUTE 'DROP TABLE public.task_attempt';
     END IF;
 END
 $table_migration$;
+DROP TABLE IF EXISTS task_attempt;
 COMMIT;
 
 BEGIN;
@@ -308,10 +328,10 @@ BEGIN
         IF missing_rows > 0 THEN
             RAISE EXCEPTION 'N127 full-field audit: % old task_transition rows are absent from the read views', missing_rows;
         END IF;
-    EXECUTE 'DROP TABLE public.task_transition';
     END IF;
 END
 $table_migration$;
+DROP TABLE IF EXISTS task_transition;
 COMMIT;
 
 BEGIN;
@@ -323,10 +343,10 @@ DECLARE
 BEGIN
     IF to_regclass('public.task_design_docs') IS NOT NULL THEN
         EXECUTE 'LOCK TABLE public.task_design_docs IN ACCESS EXCLUSIVE MODE';
-    EXECUTE 'DROP TABLE public.task_design_docs';
     END IF;
 END
 $table_migration$;
+DROP TABLE IF EXISTS task_design_docs;
 COMMIT;
 
 BEGIN;
@@ -459,10 +479,10 @@ BEGIN
         IF missing_rows > 0 THEN
             RAISE EXCEPTION 'N127 full-field audit: % old task_defined rows are absent from the read views', missing_rows;
         END IF;
-    EXECUTE 'DROP TABLE public.task_defined';
     END IF;
 END
 $table_migration$;
+DROP TABLE IF EXISTS task_defined;
 COMMIT;
 
 BEGIN;
@@ -498,10 +518,10 @@ BEGIN
         IF missing_rows > 0 THEN
             RAISE EXCEPTION 'N127 full-field audit: % old task_change_identity rows are absent from the read views', missing_rows;
         END IF;
-    EXECUTE 'DROP TABLE public.task_change_identity';
     END IF;
 END
 $table_migration$;
+DROP TABLE IF EXISTS task_change_identity;
 COMMIT;
 
 BEGIN;
@@ -589,10 +609,10 @@ BEGIN
         IF missing_rows > 0 THEN
             RAISE EXCEPTION 'N127 full-field audit: % old task_current rows are absent from the read views', missing_rows;
         END IF;
-    EXECUTE 'DROP TABLE public.task_current';
     END IF;
 END
 $table_migration$;
+DROP TABLE IF EXISTS task_current;
 COMMIT;
 
 BEGIN;
