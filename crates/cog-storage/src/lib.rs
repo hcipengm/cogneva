@@ -205,10 +205,10 @@ pub const LABEL_VERSION: &str = "version";
 /// 见 [`LABEL_KIND`]：这一格回答的是领域事实还是遥测。
 pub const LABEL_CLASS: &str = "class";
 
-/// 从流重建任务定义账：只读 `task_defined` 事件，重放每一版。
+/// 从事件流读取任务定义账的行数。
 ///
-/// 不给 `task_id` 就是整本。`task_defined` 表是投影——删掉它，这一条能把行拼回来；
-/// 反过来拼不回来，这正是「流是正本」的意思。
+/// 定义没有物理投影表可重建；`task_definition_read` 就是直接从
+/// `cogneva_event` 折出来的只读模型。不给 `task_id` 就是整本。
 pub async fn rebuild_task_definitions(
     pool: &sqlx::PgPool,
     task_id: Option<&str>,

@@ -1,31 +1,19 @@
 //! 按 `task_id` 的单点查找要有一条真能用的索引。
 //!
-//! 额度判定在 LLM 代理路径上每发任务调用都要问一次「这件活是谁交的、跑在哪个
-//! 租户」。定义账本的键是 `(task_id, rev)`，只问 `task_id` 的查询取的是最新那一版；
-//! 没有一条以 `task_id` 打头的索引可用，这次读就是**每发请求**扫一遍整张定义表，
-//! 而这张表只会随任务数与改版次数增长。
-//!
-//! 判据不是「索引名在不在」——名字对了、列不对的索引一样服务不了这条读，而按
-//! 名字判的用例在把列改成 `workspace_id` 之后照样绿。这里判两件事：
-//!
-//! - 那条索引的第一列是 `task_id`；
-//! - 把顺序扫描关掉之后，同一条读的计划里没有 `Seq Scan`。
-//!
-//! 需要活库，默认忽略：
-//!
-//! ```text
-//! COGNEVA_TEST_DATABASE_URL=postgres://user:pw@127.0.0.1:5432/probe \
-//!   cargo test -p cog-storage --test task_attribution_index -- --ignored
-//! ```
+//! 任务定义现在折在 `cogneva_event` 上；额度判定每发一次任务调用都要问「这件活
+//! 是谁交的、跑在哪个租户」。没有一条以任务 id 表达式打头的部分索引，这次读就是
+//! 每发请求扫一遍整个定义事件段。判据不是索引名，而是索引的第一键表达式与关闭
+//! 顺序扫描后的计划。
 
 use sqlx::{PgPool, Row};
 
+use cog_core::{StateBackend, Task, TaskType};
+use cog_storage::PostgresStateBackend;
 use cog_test_support::{database_url, drop_schema, own_schema, schema_pool_with};
 
-/// 与额度判定读的是同一条查询：最近更新的那一行给出的提交人与工作区。
 const ATTRIBUTION_LOOKUP: &str = "SELECT NULLIF(submitted_by, '') AS person,
                                          NULLIF(workspace_id, '')   AS workspace_id
-                                    FROM task_defined
+                                    FROM task_definition_read
                                    WHERE task_id = $1
                                    ORDER BY rev DESC
                                    LIMIT 1";
@@ -41,36 +29,35 @@ async fn a_lookup_by_task_id_can_use_an_index_instead_of_scanning_the_graph() {
         .execute(&pool)
         .await
         .expect("apply the startup schema");
-    sqlx::query(
-        "INSERT INTO task_defined (workspace_id, task_id, rev, kind, input, created_at, submitted_by)
-         VALUES ('ws-1', 't-1', 1, 'dag_node', '{}', NOW(), 'u-1')",
-    )
-    .execute(&pool)
-    .await
-    .expect("write a task");
+    cog_test_support::event_stream(&pool).await;
+    let backend = PostgresStateBackend::new(pool.clone());
+    let mut task = Task::new("t-1", TaskType::DagNode, serde_json::json!({}));
+    task.submitted_by = Some("u-1".into());
+    backend
+        .dag_set_task("ws-1", "t-1", &task)
+        .await
+        .expect("write a task");
 
-    // 一条连接上把「关掉顺序扫描」与 EXPLAIN 放在一起：`SET` 只作用于本会话，
-    // 从池里另取一条连接会让这条读回到默认设置下，计划就说明不了任何事。
     let mut conn = pool.acquire().await.expect("take the pool's connection");
 
-    let leading: Option<String> = sqlx::query(
-        "SELECT a.attname
+    let first_key: Option<String> = sqlx::query(
+        "SELECT pg_get_indexdef(i.indexrelid, 1, TRUE) AS key
            FROM pg_index i
            JOIN pg_class c ON c.oid = i.indexrelid
            JOIN pg_namespace n ON n.oid = c.relnamespace
-           JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = 1
-          WHERE n.nspname = $1 AND c.relname = 'idx_task_defined_latest'",
+          WHERE n.nspname = $1
+            AND c.relname = 'idx_cogneva_event_task_definition_read_latest'",
     )
     .bind(&schema)
     .fetch_optional(&mut *conn)
     .await
     .expect("read the index definition")
-    .map(|row| row.get::<String, _>("attname"));
-    assert_eq!(
-        leading.as_deref(),
-        Some("task_id"),
-        "按任务 id 取最新一版定义，索引的第一列必须是 task_id；以 workspace_id 打头的\
-         索引对这条读一点用都没有，而「有个索引叫这个名字」判不出这一点"
+    .map(|row| row.get::<String, _>("key"));
+    assert!(
+        first_key
+            .as_deref()
+            .is_some_and(|key| key.contains("task_id")),
+        "按任务 id 取最新一版定义，索引的第一键必须落在 task_id 上；拿到的是 {first_key:?}"
     );
 
     sqlx::query("SET enable_seqscan = off")
@@ -89,7 +76,7 @@ async fn a_lookup_by_task_id_can_use_an_index_instead_of_scanning_the_graph() {
     assert!(
         !plan.to_lowercase().contains("seq scan"),
         "额度判定每发任务调用都走这条读；计划里出现顺序扫描，就是每发请求都在扫\
-         整张任务图\n{plan}"
+         整个事件流\n{plan}"
     );
 
     drop(conn);

@@ -37,7 +37,7 @@ fn task(id: &str, input: serde_json::Value) -> Task {
 
 async fn rows(pool: &PgPool, id: &str) -> Vec<(i32, String, String, String)> {
     sqlx::query_as(
-        "SELECT ordinal, kind, scope, literal FROM task_change_identity \
+        "SELECT ordinal, kind, scope, literal FROM task_change_identity_read \
           WHERE task_id = $1 ORDER BY ordinal",
     )
     .bind(id)

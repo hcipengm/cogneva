@@ -91,7 +91,7 @@ async fn main() -> anyhow::Result<()> {
         let live = backend
             .rebuild_task_projection(args.task_id.as_deref())
             .await?;
-        println!("task_current rows after rebuild: {live}");
+        println!("task_current_read rows after rebuild: {live}");
         return Ok(());
     }
 

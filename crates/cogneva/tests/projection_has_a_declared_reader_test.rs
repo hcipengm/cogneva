@@ -217,12 +217,35 @@ fn projection_tables(root: &Path) -> BTreeSet<String> {
             tables.entry(table).or_default().extend(columns);
         }
     }
-    for path in common::migrations::up_migrations(root) {
+    let mut migrations = common::migrations::up_migrations(root);
+    migrations.sort();
+    for path in migrations {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
         for (table, columns) in common::migrations::tables_in(&text) {
             tables.entry(table).or_default().extend(columns);
+        }
+        // 退役表的列仍留在早先的建表迁移里；按迁移顺序做减法，
+        // 否则已 drop 的 task_current 会被当成仍带水位的投影。
+        for line in text.lines() {
+            let line = line.trim();
+            let Some(rest) = line.strip_prefix("DROP") else {
+                continue;
+            };
+            let Some(rest) = rest.trim_start().strip_prefix("TABLE") else {
+                continue;
+            };
+            let rest = rest
+                .trim_start()
+                .strip_prefix("IF EXISTS")
+                .unwrap_or(rest)
+                .trim_start();
+            if let Some(name) = rest.split(|c: char| c.is_whitespace() || c == ';').next() {
+                if !name.is_empty() {
+                    tables.remove(name.trim_matches('"'));
+                }
+            }
         }
     }
     tables

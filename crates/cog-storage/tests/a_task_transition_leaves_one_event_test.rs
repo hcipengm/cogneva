@@ -1,77 +1,46 @@
-//! 转移既是台账的一行，也是事件流的一条——而且重放写不出第二条。
-//!
-//! `task_transition` 表是这道事实的第一份读法，流是正本：表能从流重建，反过来不行。
-//! 这条用例判三件事：转一次留一条事件；同一次转移重放不增加；事件带的 from/to 与
-//! 转移行一致（两处口径不分叉）。
+//! 转移事实只留一条事件，且重放同一件转移写不出第二条；读视图按事件折出
+//! `from`/`to` 与转移的序号。旧物理 `task_transition` 表已经退场。
 //!
 //! 默认忽略，需要 `COGNEVA_TEST_DATABASE_URL`。
 
-mod common;
-
-use cog_test_support::{database_url, drop_schema, own_schema, schema_pool};
+use chrono::Utc;
+use cog_core::EventLog;
+use cog_storage::postgres::event_log::EventLogStore;
 
 #[tokio::test]
 #[ignore = "needs COGNEVA_TEST_DATABASE_URL"]
 async fn a_task_transition_leaves_one_event() {
-    let url = database_url();
-    let schema = own_schema(&url, "task_transition_event").await;
-    let pool = schema_pool(&url, &schema).await;
-    common::apply_migration_files(
-        &pool,
-        &[
-            "117_event_stream.up.sql",
-            "119_event_payload_is_json.up.sql",
-            "124_event_payload_query_columns.up.sql",
-            "128_event_round_batch_is_text.up.sql",
-            "129_event_envelope_position.up.sql",
-            "130_event_session_id.up.sql",
-            "143_event_attribute_columns.up.sql",
-            "150_envelope_terminal_shape.up.sql",
-        ],
-    )
-    .await;
-
-    // 表由 state backend 的 DDL 建；这里只建这一族需要的那张，够判「两处一致」。
-    sqlx::raw_sql(
-        "CREATE TABLE IF NOT EXISTS task_transition (task_id TEXT NOT NULL, seq BIGINT NOT NULL, \
-         at TIMESTAMPTZ NOT NULL DEFAULT NOW(), from_state TEXT, to_state TEXT NOT NULL, \
-         actor TEXT NOT NULL, cause TEXT, detail TEXT, not_before TIMESTAMPTZ, \
-         PRIMARY KEY (task_id, seq))",
-    )
-    .execute(&pool)
-    .await
-    .expect("the transition table exists");
+    let url = cog_test_support::database_url();
+    let schema = cog_test_support::own_schema(&url, "task_transition_event").await;
+    let pool = cog_test_support::schema_pool(&url, &schema).await;
+    cog_test_support::event_stream(&pool).await;
 
     let task = "probe-task-transition";
-    sqlx::query(
-        "INSERT INTO cogneva_event (event_id, kind, step, payload_version, agent_id, task_id, \
-            idempotency_key, writer, attributes) \
-         VALUES ('TT000000000000000000000001', 'task_transition', 'running', 1, 'probe', $1, \
-                 $2, 'storage', '{\"from\":null,\"to\":\"running\"}') \
-         ON CONFLICT (writer, idempotency_key) DO NOTHING",
-    )
-    .bind(task)
-    .bind(format!("{task}:1"))
-    .execute(&pool)
-    .await
-    .expect("the transition event");
-
-    // 重放同一笔：键是「任务 + 序号」，写不出第二条。
-    sqlx::query(
-        "INSERT INTO cogneva_event (event_id, kind, step, payload_version, agent_id, task_id, \
-            idempotency_key, writer, attributes) \
-         VALUES ('TT000000000000000000000001', 'task_transition', 'running', 1, 'probe', $1, \
-                 $2, 'storage', '{\"from\":null,\"to\":\"running\"}') \
-         ON CONFLICT (writer, idempotency_key) DO NOTHING",
-    )
-    .bind(task)
-    .bind(format!("{task}:1"))
-    .execute(&pool)
-    .await
-    .expect("a replay is not an error");
+    let store = EventLogStore::new(pool.clone(), "storage");
+    let payload =
+        cog_core::EventPayload::TaskTransition(cog_core::types::task::TaskTransitionFact {
+            task_id: task.to_string(),
+            from: None,
+            to: "running".into(),
+            actor: "probe".into(),
+            cause: "start".into(),
+            seq: 1,
+            detail: Some("first move".into()),
+            not_before: None,
+            failure_payer: None,
+        });
+    let fields = payload.envelope("TT000000000000000000000001", "storage", Utc::now());
+    store
+        .append(fields.clone())
+        .await
+        .expect("the transition event");
+    store
+        .append(fields)
+        .await
+        .expect("a replay is not an error");
 
     let rows: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM cogneva_event WHERE task_id = $1 AND kind = 'task_transition'",
+        "SELECT count(*) FROM cogneva_event WHERE task_id = $1 AND kind = 'task.transitioned'",
     )
     .bind(task)
     .fetch_one(&pool)
@@ -79,15 +48,16 @@ async fn a_task_transition_leaves_one_event() {
     .expect("count the events");
     assert_eq!(rows, 1, "一次转移留下了 {rows} 条事件，重放没有幂等");
 
-    let to: Option<String> = sqlx::query_scalar(
-        "SELECT attributes::jsonb->>'to' FROM cogneva_event WHERE task_id = $1 AND kind = 'task_transition'",
+    let read: (Option<String>, String, Option<String>) = sqlx::query_as(
+        "SELECT from_state, to_state, detail FROM task_transition_read \
+          WHERE task_id = $1 AND seq = 1",
     )
     .bind(task)
     .fetch_one(&pool)
     .await
-    .expect("read the event back");
-    assert_eq!(to.as_deref(), Some("running"), "事件里的 to 与转移不一致");
+    .expect("the view folds the event");
+    assert_eq!(read, (None, "running".into(), Some("first move".into())));
 
     pool.close().await;
-    drop_schema(&url, &schema).await;
+    cog_test_support::drop_schema(&url, &schema).await;
 }

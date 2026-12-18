@@ -248,7 +248,7 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let pool = sqlx::PgPool::connect(&database).await?;
     let existing_claims: Vec<(String, String)> = sqlx::query_as(
         "SELECT DISTINCT input::jsonb->>'source_row', input::jsonb->>'imported_from' \
-           FROM task_defined \
+           FROM task_definition_read \
           WHERE input LIKE '%\"source_row\"%' \
             AND input::jsonb->>'source_row' IS NOT NULL \
             AND input::jsonb->>'imported_from' IS NOT NULL",

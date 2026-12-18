@@ -57,38 +57,87 @@ async fn finished(
 ) {
     let now = Utc::now();
     let created = now - Duration::days(queued_days);
+    let def_attrs = serde_json::json!({
+        "rev": 1,
+        "task": {
+            "id": id,
+            "task_type": kind,
+            "input": {},
+            "created_at": created,
+        }
+    })
+    .to_string();
     sqlx::query(
-        "INSERT INTO task_defined (task_id, rev, workspace_id, kind, input, created_at)
-         VALUES ($1, 1, $2, $3, '{}', $4)
-         ON CONFLICT (task_id, rev) DO UPDATE SET workspace_id = EXCLUDED.workspace_id",
+        "INSERT INTO cogneva_event \
+            (event_id, at, kind, step, payload_version, agent_id, task_id, \
+             idempotency_key, workspace, writer, attributes) \
+         VALUES ($1, $2, 'task.defined', 'defined', 1, 'probe', $3, $4, $5, 'probe', $6) \
+",
     )
-    .bind(id)
-    .bind(workspace)
-    .bind(kind)
+    .bind(format!("{id}-defined"))
     .bind(created)
+    .bind(id)
+    .bind(format!("{id}:defined:1"))
+    .bind(workspace)
+    .bind(def_attrs)
     .execute(pool)
     .await
     .expect("write a definition");
+
+    let transition_attrs = serde_json::json!({
+        "from": "running",
+        "to": "completed",
+        "actor": "probe",
+        "cause": "done",
+        "seq": 1,
+    })
+    .to_string();
     sqlx::query(
-        "INSERT INTO task_transition (task_id, seq, at, to_state)
-         VALUES ($1, 1, $2, 'completed')
-         ON CONFLICT (task_id, seq) DO UPDATE SET at = EXCLUDED.at",
+        "INSERT INTO cogneva_event \
+            (event_id, at, kind, step, payload_version, agent_id, task_id, \
+             idempotency_key, workspace, writer, attributes) \
+         VALUES ($1, $2, 'task.transitioned', 'completed', 1, 'probe', $3, $4, $5, 'probe', $6) \
+",
     )
-    .bind(id)
+    .bind(format!("{id}-transition"))
     .bind(now)
+    .bind(id)
+    .bind(format!("{id}:transition:1"))
+    .bind(workspace)
+    .bind(transition_attrs)
     .execute(pool)
     .await
     .expect("write the completion");
+
     let start = started.then(|| now - Duration::seconds(worked_secs));
+    let attempt_attrs = serde_json::json!({
+        "phase": "ended",
+        "attempt_no": 1,
+        "started_at": start,
+        "ended_at": now,
+        "owner": null,
+        "agent_id": null,
+        "outcome": "completed",
+        "error_code": null,
+        "error_text": null,
+        "result": null,
+        "role": null,
+        "person": null,
+    })
+    .to_string();
     sqlx::query(
-        "INSERT INTO task_attempt (task_id, attempt_no, started_at, ended_at, outcome)
-         VALUES ($1, 1, $2, $3, 'completed')
-         ON CONFLICT (task_id, attempt_no) DO UPDATE
-            SET started_at = EXCLUDED.started_at, ended_at = EXCLUDED.ended_at",
+        "INSERT INTO cogneva_event \
+            (event_id, at, kind, step, payload_version, agent_id, task_id, \
+             idempotency_key, workspace, writer, attributes) \
+         VALUES ($1, $2, 'task.attempted', 'ended', 1, 'probe', $3, $4, $5, 'probe', $6) \
+",
     )
+    .bind(format!("{id}-attempt"))
+    .bind(start.unwrap_or(now))
     .bind(id)
-    .bind(start)
-    .bind(now)
+    .bind(format!("{id}:attempt:1:ended"))
+    .bind(workspace)
+    .bind(attempt_attrs)
     .execute(pool)
     .await
     .expect("write the attempt");
@@ -102,6 +151,7 @@ async fn the_duration_a_baseline_inherits_is_the_time_the_task_worked() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("create the task schema");
+    cog_test_support::event_stream(&pool).await;
     // The token axis joins the metrics table, so it has to exist even when this
     // test inserts no metrics row: a missing relation fails the whole query, and
     // the sample read would read as "this backend has no samples" instead.
@@ -180,7 +230,7 @@ async fn the_duration_a_baseline_inherits_is_the_time_the_task_worked() {
 async fn clear_census_for(pool: &PgPool, workspace: &str) {
     sqlx::query(
         "DELETE FROM cog_observability_metrics WHERE task_id IN \
-         (SELECT task_id FROM task_defined WHERE workspace_id = $1)",
+         (SELECT task_id FROM task_definition_read WHERE workspace_id = $1)",
     )
     .bind(workspace)
     .execute(pool)
@@ -221,6 +271,7 @@ async fn a_budget_needs_its_own_samples_not_the_ones_that_finished() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("create the task schema");
+    cog_test_support::event_stream(&pool).await;
     PostgresObservabilityGateway::new(pool.clone())
         .init_schema()
         .await

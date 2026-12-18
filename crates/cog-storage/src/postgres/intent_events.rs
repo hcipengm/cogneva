@@ -27,12 +27,12 @@ const TRIAGED: &str = "intent_triaged";
 /// 接手（`intent_triaged`）与派活（`task_defined`）都把 `causation_id` 指回它；
 /// 一句话没有独立身份，它的键就是这条到达事件。
 const UNDISPATCHED: &str = "\
-SELECT i.event_id, i.attributes, i.at, i.session \
+SELECT i.event_id, i.attributes, i.at, i.session AS session \
   FROM cogneva_event i \
  WHERE i.kind = 'intent_received' \
    AND NOT EXISTS (SELECT 1 FROM cogneva_event t \
                     WHERE t.causation_id = i.event_id \
-                      AND t.kind IN ('intent_triaged', 'task_defined')) \
+                      AND t.kind IN ('intent_triaged', 'task_defined', 'task.defined')) \
  ORDER BY i.at ASC, i.event_id ASC \
  LIMIT $1";
 
@@ -90,7 +90,7 @@ impl IntentReader for IntentEventStore {
                 .map_err(|e| SFError::Database(format!("intent row: {e}")))?;
             // 一行读不成意图（没有原文）时跳过并点名，而不是把它读成一条空话：
             // 空话会被派成一条谁也说不清要做什么的待办。
-            let envelope_session: Option<String> = match row.try_get("session_id") {
+            let envelope_session: Option<String> = match row.try_get("session") {
                 Ok(session) => session,
                 Err(error) => {
                     tracing::warn!(

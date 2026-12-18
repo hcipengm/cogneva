@@ -1,34 +1,31 @@
-//! `Task` 的每一格都在存储里有落点，而且三处列清单与 `Task` 对得上。
+//! `Task` 的每一格都在事件流读模型里有落点。
 //!
-//! 这道门防的是一种不会自己红的漂移：`Task` 加一个字段，存储布局、定义行的
-//! `INSERT`、读用的 `ledger_sql` 任一处没跟上——写进去的行少一格，读回来时那一格
-//! 变成默认值，两侧都不报错。这里的判据只有一条：`Task` 的结构体字段集合与下面
-//! 这张**登记表**逐项相等；登记为列的那一格必须真的出现在对应的 DDL 与列清单里。
+//! 存储终态里任务不再有物理投影表：定义、状态、尝试、设计文档分别从
+//! `cogneva_event` 上的 `*_read` 视图折出来。这道门防的是 `Task` 加一格、
+//! 读视图或 `ledger_sql` 没跟上：写进事件载荷的那一格读回来变成默认值，两侧都不报错。
 //!
-//! 加字段时要动的地方因此只有一处：这里加一行，说明它落在定义、当前态、转移里，
-//! 还是由别的列推出来（推出要写理由）。忘了加，这条测试当场红。
+//! 判据读迁移里的两个视图定义与 `task_ledger.rs` 的读 SQL，不读已经不存在的表 DDL。
 
 use std::collections::BTreeSet;
 
 use cog_core::types::task::Task;
 
-/// 一格落在哪里。
 enum Where {
-    /// 定义行（`task_defined`）的一列。
+    /// 定义视图 `task_definition_read` 的一列。
     Definition(&'static str),
-    /// 当前态（`task_current`）的一列。
+    /// 当前态视图 `task_current_read` 的一列。
     Current(&'static str),
-    /// 一条转移事实（`task_transition`）携带、由读面折回来。
+    /// 一条转移事实（`task.transitioned`）携带、由读面折回来。
     Transition(&'static str),
+    /// 尝试视图 `task_attempt_read` 的一列。
+    Attempt(&'static str),
     /// 由别的列现算，不另存；理由写在这里。
     Derived(&'static str),
-    /// 定义行携带的一对多/多值内容，落在同一次写定义行时重写的侧表。
-    SideTable(&'static str),
 }
 
 use Where::*;
 
-/// `Task` 的 36 格与它们的落点。键是 `Task` 的字段名。
+/// `Task` 的 36 格与它们在事件流读模型里的落点。键是 `Task` 的字段名。
 const PLACES: &[(&str, Where)] = &[
     ("id", Definition("task_id")),
     ("task_type", Definition("kind")),
@@ -38,10 +35,10 @@ const PLACES: &[(&str, Where)] = &[
     ("now", Definition("now")),
     ("gap", Definition("gap")),
     ("design_docs", Definition("design_docs")),
-    ("result", Transition("task_transition")),
+    ("result", Attempt("result")),
     ("error", Current("error_text")),
     ("error_cause", Current("error_code")),
-    ("failure_payer", Transition("task_transition")),
+    ("failure_payer", Transition("task.transitioned")),
     ("blocked_by", Definition("blocked_by")),
     (
         "blocks",
@@ -49,7 +46,7 @@ const PLACES: &[(&str, Where)] = &[
     ),
     ("priority", Definition("priority")),
     ("created_at", Definition("created_at")),
-    ("updated_at", Transition("task_transition")),
+    ("updated_at", Transition("task.transitioned")),
     ("agent_id", Definition("agent_id")),
     ("workspace_id", Definition("workspace_id")),
     ("retry_count", Current("retry_count")),
@@ -82,7 +79,6 @@ fn repo_file(path: &str) -> String {
     std::fs::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
-/// `pub struct Task { … }` 里的字段名。
 fn task_fields() -> BTreeSet<String> {
     let source = repo_file("crates/cog-core/src/types/task.rs");
     let start = source
@@ -110,45 +106,6 @@ fn task_fields() -> BTreeSet<String> {
     out
 }
 
-/// 一张 `CREATE TABLE` 的列名。
-fn ddl_columns(source: &str, table: &str) -> BTreeSet<String> {
-    let marker = format!("CREATE TABLE IF NOT EXISTS {table} (");
-    let start = source
-        .find(&marker)
-        .unwrap_or_else(|| panic!("state_backend.rs 里有 {table} 的 DDL"));
-    let body = &source[start + marker.len()..];
-    let end = body.find("\n            )").expect("DDL 有结尾");
-    let mut out = BTreeSet::new();
-    for line in body[..end].lines() {
-        let line = line.trim();
-        if line.starts_with("--") || line.is_empty() {
-            continue;
-        }
-        let Some(first) = line.split_whitespace().next() else {
-            continue;
-        };
-        if first
-            .chars()
-            .all(|c| c == '_' || c.is_ascii_lowercase() || c.is_ascii_digit())
-        {
-            out.insert(first.to_string());
-        }
-    }
-    out
-}
-
-fn insert_columns(source: &str) -> BTreeSet<String> {
-    let marker = "INSERT INTO task_defined (";
-    let start = source.find(marker).expect("insert_definition_row 的列清单");
-    let body = &source[start + marker.len()..];
-    let end = body.find(')').expect("列清单有结尾");
-    body[..end]
-        .split(|c: char| c == ',' || c.is_whitespace())
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
 #[test]
 fn every_task_field_has_a_storage_place_and_every_place_exists() {
     let fields = task_fields();
@@ -163,36 +120,50 @@ fn every_task_field_has_a_storage_place_and_every_place_exists() {
         "Task 的字段与登记表不等：新增的字段没登记，或登记了一个已经不存在的字段"
     );
 
-    let storage = repo_file("crates/cog-storage/src/postgres/state_backend.rs");
-    let definition = ddl_columns(&storage, "task_defined");
-    let current = ddl_columns(&storage, "task_current");
-    let inserted = insert_columns(&repo_file("crates/cog-storage/src/postgres/task_ledger.rs"));
+    let views = repo_file("crates/cog-storage/migrations/postgres/165_task_read_views.up.sql");
     let ledger = repo_file("crates/cog-storage/src/postgres/task_ledger.rs");
+    let definition_view = views
+        .split("CREATE OR REPLACE VIEW task_current_read")
+        .next()
+        .expect("定义视图段");
+    let current_view = views
+        .split("CREATE OR REPLACE VIEW task_current_read")
+        .nth(1)
+        .and_then(|rest| {
+            rest.split("CREATE OR REPLACE VIEW task_change_identity_read")
+                .next()
+        })
+        .expect("当前态视图段");
+    let attempt_view = views
+        .split("CREATE OR REPLACE VIEW task_attempt_read")
+        .nth(1)
+        .and_then(|rest| {
+            rest.split("CREATE OR REPLACE VIEW task_current_read")
+                .next()
+        })
+        .expect("尝试视图段");
 
     for (field, place) in PLACES {
         match place {
             Definition(column) => {
                 assert!(
-                    definition.contains(*column),
-                    "Task.{field} 登记在 task_defined.{column}，但 DDL 里没有这一列"
-                );
-                assert!(
-                    inserted.contains(*column),
-                    "Task.{field} 登记在 task_defined.{column}，但 insert_definition_row 没有写这一列"
+                    definition_view.contains(&format!("AS {column}"))
+                        || definition_view.contains(&format!("AS\n    {column}")),
+                    "Task.{field} 登记在 task_definition_read.{column}，但视图里没有这一列"
                 );
                 assert!(
                     ledger.contains(&format!("d.{column}")),
-                    "Task.{field} 登记在 task_defined.{column}，但 ledger_sql 没有把它读出来"
+                    "Task.{field} 登记在 task_definition_read.{column}，但 ledger_sql 没有把它读出来"
                 );
             }
             Current(column) => {
                 assert!(
-                    current.contains(*column),
-                    "Task.{field} 登记在 task_current.{column}，但 DDL 里没有这一列"
+                    current_view.contains(&format!("AS {column}")),
+                    "Task.{field} 登记在 task_current_read.{column}，但视图里没有这一列"
                 );
                 assert!(
                     ledger.contains(&format!("c.{column}")) || ledger.contains(column),
-                    "Task.{field} 登记在 task_current.{column}，但 ledger_sql 没有读它"
+                    "Task.{field} 登记在 task_current_read.{column}，但 ledger_sql 没有读它"
                 );
             }
             Transition(kind) => {
@@ -201,31 +172,23 @@ fn every_task_field_has_a_storage_place_and_every_place_exists() {
                     "Task.{field} 登记在转移事实 {kind} 里，但 KINDS 里没有这个词"
                 );
             }
+            Attempt(column) => {
+                assert!(
+                    attempt_view.contains(&format!("AS {column}")) || attempt_view.contains(column),
+                    "Task.{field} 登记在 task_attempt_read.{column}，但视图里没有这一列"
+                );
+                assert!(ledger.contains("FROM task_attempt_read"));
+            }
             Derived(why) => {
                 assert!(
                     !why.trim().is_empty(),
                     "Task.{field} 由别的列现算，要写清是哪一列、怎么算"
                 );
             }
-            SideTable(table) => {
-                assert!(
-                    storage.contains(&format!("CREATE TABLE IF NOT EXISTS {table} (")),
-                    "Task.{field} 落在侧表 {table}，但启动 schema 里没有这张表"
-                );
-                assert!(
-                    ledger.contains(&format!("INSERT INTO {table}")),
-                    "Task.{field} 落在侧表 {table}，但写定义行时没有重写它"
-                );
-                assert!(
-                    ledger.contains(&format!("FROM {table}")),
-                    "Task.{field} 落在侧表 {table}，但 ledger_sql 没有把它读回来"
-                );
-            }
         }
     }
 }
 
-/// 登记表自己的键不许重复：同一格登记两次时，两处会各自漂。
 #[test]
 fn no_field_is_registered_twice() {
     let mut seen = BTreeSet::new();

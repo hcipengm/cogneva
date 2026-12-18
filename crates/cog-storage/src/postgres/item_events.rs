@@ -1,10 +1,10 @@
-//! 待办的五格住在任务定义里：`task_defined` 的载荷带整条 `Task`，三格是它的
+//! 待办的五格住在任务定义里：`task.defined` 的载荷带整条 `Task`，三格是它的
 //! 一等字段（`terminal`／`now`／`gap`）；旧行回退到 `input.ledger_item`。
 //!
 //! 这里没有第二条 `item_defined`：带内只有任务这一族正本，同一件事记两处，
 //! 两处一漂开读的人就分不清哪一份是正本。定义写下一版，五格同时有了落点；
 //! 判完/读树的人更新它时写下一版定义（rev+1），最后一条折出现在与差距。
-//! 状态不看定义那一刻的快照：取最后一条 `task_transition` 的 `to` 与差距现算。
+//! 状态不看定义那一刻的快照：取最后一条 `task.transitioned` 的 `to` 与差距现算。
 
 use sqlx::PgPool;
 
@@ -231,7 +231,11 @@ mod tests {
     /// 闭集里的词还在，读法与写者不靠旧 kind 存在。
     #[test]
     fn the_task_definition_is_a_known_kind() {
-        assert!(cog_core::is_known_kind("task_defined"));
+        assert!(cog_core::is_known_kind("task.defined"));
         assert!(!cog_core::is_known_kind("item_defined"));
+        assert!(
+            cog_core::LEGACY_KINDS.contains(&"task_defined"),
+            "旧事件词保留在旧词名单里，只读不写"
+        );
     }
 }

@@ -92,16 +92,6 @@ pub struct DeclaredTable {
 /// （`#[cfg(test)]` 之后的部分不算：那里的 `UPDATE` 是夹具）。
 pub const MUTABLE_TABLES: &[DeclaredTable] = &[
     DeclaredTable {
-        table: "task_current",
-        shape: TableShape::Projection {
-            reader: "crates/cog-storage/src/postgres/task_ledger.rs",
-            watermark: Some("as_of_seq"),
-            rebuild: "crates/cog-storage/src/postgres/task_ledger.rs",
-            rebuilt_from: "task 台账里只追加的转移行（每一条任务的完整历史）",
-            rebuild_test: "crates/cog-storage/tests/task_projection_rebuilds_from_the_ledger.rs",
-        },
-    },
-    DeclaredTable {
         table: "cog_metric_counter_totals",
         shape: TableShape::Projection {
             reader: "crates/cog-storage/src/postgres/metrics_backend.rs",
@@ -353,12 +343,6 @@ pub const MUTABLE_TABLES: &[DeclaredTable] = &[
         },
     },
     DeclaredTable {
-        table: "task_attempt",
-        shape: TableShape::Document {
-            why: "一次尝试有开始有结束：`ended_at` / `outcome` 由结束那一刻写入。",
-        },
-    },
-    DeclaredTable {
         table: "usage_backfill_progress",
         shape: TableShape::Document {
             why: "回填进度的当前值：这一行就是「跑到哪了」（页游标 `(last_ts, last_id)`），\
@@ -497,13 +481,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         class: CensusClass::Projection {
             rebuild: "crates/cog-observability/src/metric_projection.rs",
             rebuilt_from: "指标累加行里的标签（重建三张累加表时同事务重写这一张）",
-        },
-    },
-    CensusRow {
-        table: "task_change_identity",
-        class: CensusClass::Projection {
-            rebuild: "crates/cog-storage/src/postgres/task_ledger.rs",
-            rebuilt_from: "task_defined 事件载荷里的 change identities（写定义行的同一处重写）",
         },
     },
     CensusRow {
@@ -934,38 +911,10 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "task_attempt",
-        class: CensusClass::Legacy {
-            successor: None,
-            why: "一次尝试的开始与结束由执行路径当场写入；行是那次尝试的当前记录。",
-        },
-    },
-    CensusRow {
-        table: "task_current",
-        class: CensusClass::Projection {
-            rebuild: "fn project",
-            rebuilt_from: "由任务的全部转移事件折叠",
-        },
-    },
-    CensusRow {
-        table: "task_defined",
-        class: CensusClass::Projection {
-            rebuild: "rebuild_task_definitions",
-            rebuilt_from: "由 `task_defined` 事件重建",
-        },
-    },
-    CensusRow {
         table: "task_plan",
         class: CensusClass::Legacy {
             successor: None,
             why: "计划正文的落点（planner 的产物）：流上的任务事实只记定义与转移，计划正文不在这里",
-        },
-    },
-    CensusRow {
-        table: "task_transition",
-        class: CensusClass::Projection {
-            rebuild: "fn project",
-            rebuilt_from: "由 `task_transition` 事件重建（project 按任务重放）",
         },
     },
     CensusRow {
@@ -1108,17 +1057,17 @@ pub const STREAM_READERS: &[StreamReader] = &[
     StreamReader {
         function: "rebuild_task_projection",
         path: "crates/cog-storage/src/postgres/state_backend.rs",
-        reads: "task_defined、task_transition",
+        reads: "task.defined、task.transitioned",
     },
     StreamReader {
         function: "item_definition",
         path: "crates/cog-storage/src/postgres/item_events.rs",
-        reads: "task_defined、task_transition、task（terminal_revised）",
+        reads: "task.defined、task.transitioned、task.terminal_revised",
     },
     StreamReader {
         function: "lease_from_stream",
         path: "crates/cog-storage/src/postgres/task_ledger.rs",
-        reads: "task",
+        reads: "task.leased",
     },
     StreamReader {
         function: "keys",
@@ -1143,7 +1092,7 @@ pub const STREAM_READERS: &[StreamReader] = &[
     StreamReader {
         function: "terminal_revisions_for",
         path: "crates/cog-storage/src/postgres/terminal_revisions.rs",
-        reads: "task（terminal_revised 那一步）",
+        reads: "task.terminal_revised",
     },
     StreamReader {
         function: "landing_states",

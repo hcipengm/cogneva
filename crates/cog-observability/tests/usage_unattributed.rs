@@ -66,25 +66,31 @@ async fn a_row_naming_a_run_is_no_more_traceable_than_a_row_naming_nothing() {
         .expect("create the ledger schema");
     // 读数面在事件流上：这一格自己的 schema 里也要有那张表。
     cog_test_support::event_stream(&pool).await;
-    // 这个方法问的正是「账上这个 id 是不是一件活」，所以任务账本必须在。建表
-    // 用 095 迁移自己那份 DDL：手抄一份列名，抄错了这里照样绿。
-    pool.execute(include_str!(
-        "../../cog-storage/migrations/postgres/095_task_ledger.up.sql"
-    ))
-    .await
-    .expect("create the task ledger");
     // 历史行：摘掉约束才写得进去（见上面那段注释）。
     pool.execute(
         "ALTER TABLE gateway_llm_usage DROP CONSTRAINT IF EXISTS usage_that_spent_names_its_task",
     )
     .await
     .expect("write the era before the invariant");
+    let task_attributes = serde_json::json!({
+        "rev": 1,
+        "workspace_id": "ws-gap",
+        "task": {
+            "id": "traced-task",
+            "task_type": "dag_node",
+            "input": null,
+            "created_at": Utc::now(),
+        }
+    })
+    .to_string();
     sqlx::query(
-        "INSERT INTO task_defined
-             (task_id, rev, workspace_id, kind, input, created_at)
-         VALUES ('traced-task', 1, 'ws-gap', 'dag_node', 'null', NOW())
-         ON CONFLICT DO NOTHING",
+        "INSERT INTO cogneva_event \
+            (event_id, at, kind, step, payload_version, agent_id, task_id, \
+             idempotency_key, workspace, writer, attributes) \
+         VALUES ('traced-task-defined', NOW(), 'task.defined', 'defined', 1, 'probe', \
+                 'traced-task', 'traced-task:defined:1', 'ws-gap', 'probe', $1)",
     )
+    .bind(task_attributes)
     .execute(&pool)
     .await
     .expect("write a task");
@@ -129,8 +135,7 @@ async fn a_row_naming_a_run_is_no_more_traceable_than_a_row_naming_nothing() {
         .execute(&pool)
         .await
         .expect("leave the ledger as it was found");
-    sqlx::query("DELETE FROM task_defined WHERE task_id = 'traced-task'")
-        .execute(&pool)
+    cog_test_support::purge_task(&pool, "traced-task")
         .await
         .expect("leave the graph as it was found");
     drop_schema(&url, &schema).await;

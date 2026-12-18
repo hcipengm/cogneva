@@ -250,18 +250,18 @@ sql() {
 # 一行里取齐「种进去过没有」「后来去哪了」：`jsonb_exists` 而不是 `?` 运算符——`?` 在
 # 一些驱动里是占位符，同一个字符在两层的含义不同。`jsonb_typeof` 先挡非对象（历史行里
 # `input` 可能是字符串），否则一条形状不对的老行会让整条查询报错、被读成「读不到」。
-# 定义在 `task_defined`（一处一版，取每件活最新一版），状态在 `task_transition`
-# 的最后一条——`task_current` 只留活着的三态，完成与失败的活不在里面。
+# 定义在 `task_definition_read`（一处一版，取每件活最新一版），状态在
+# `task_transition_read` 的最后一条。
 rows=$(sql "
 WITH planted AS (
   SELECT DISTINCT ON (task_id) task_id, input
-    FROM task_defined
+    FROM task_definition_read
    WHERE jsonb_typeof(input::jsonb) = 'object'
      AND jsonb_exists(input::jsonb,'guardrail_refusal')
    ORDER BY task_id, rev DESC
 ), latest_state AS (
   SELECT DISTINCT ON (task_id) task_id, to_state AS status, at AS updated_at
-    FROM task_transition ORDER BY task_id, seq DESC
+    FROM task_transition_read ORDER BY task_id, seq DESC
 )
 SELECT
   count(*),
@@ -271,11 +271,11 @@ SELECT
   count(*) FILTER (WHERE updated_at >= '${since_sql}'),
   count(*) FILTER (WHERE updated_at >= '${since_sql}' AND status = 'completed')
 FROM planted LEFT JOIN latest_state USING (task_id)
-") || die_unreadable "task_defined/task_transition 查询失败"
+") || die_unreadable "task_definition_read/task_transition_read 查询失败"
 
 IFS='|' read -r planted_all planted_done planted_failed planted_pending \
                   planted_window planted_window_done <<<"$rows"
-[ -n "${planted_all:-}" ] || die_unreadable "task_defined 返回空"
+[ -n "${planted_all:-}" ] || die_unreadable "task_definition_read 返回空"
 
 # 判词用窗口内的数：这条路的判据是「最近的交回有没有让工作重新走起来」，全历史的完成率
 # 会被一次好的旧样本长期撑住。两项都印出来，读的人能自己看出窗口占全历史多少。

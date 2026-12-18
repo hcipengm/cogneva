@@ -145,6 +145,9 @@ async fn a_definition_and_a_lease_read_back_from_the_stream() {
                 actor: "worker".into(),
                 cause: "done".into(),
                 seq: 1,
+                detail: None,
+                not_before: None,
+                failure_payer: None,
             }),
         ))
         .await

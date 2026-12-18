@@ -64,7 +64,7 @@ pub const ROLLUP_TABLE: &str = "cog_llm_usage_rollup";
 /// 任务变成账本之后，「这件任务是谁提交的」在定义的最新一版上，所以这里的
 /// 关联从「取一行」变成「取最新一版」：同一个 id 会有很多版修订，挑错了版本
 /// 会读到上一次的提交人。
-const TASK_GRAPH_TABLE: &str = "task_defined";
+const TASK_GRAPH_TABLE: &str = "task_definition_read";
 
 /// The last measured quota window per upstream.
 ///
@@ -1323,8 +1323,8 @@ impl LlmUsageStore {
                    FROM cogneva_event e
                    LEFT JOIN LATERAL (
                         SELECT NULLIF(x.person, '') AS person
-                          FROM task_attempt x
-                         WHERE x.task_id = COALESCE(e.task_id, e.payload_task_id)
+                          FROM task_attempt_read x
+                         WHERE x.task_id = e.task_id
                            AND x.started_at IS NOT NULL
                            AND e.at >= x.started_at
                            AND (x.ended_at IS NULL OR e.at <= x.ended_at)
@@ -1334,7 +1334,7 @@ impl LlmUsageStore {
                    LEFT JOIN LATERAL (
                         SELECT NULLIF(d.submitted_by, '') AS person
                           FROM {TASK_GRAPH_TABLE} d
-                         WHERE d.task_id = COALESCE(e.task_id, e.payload_task_id)
+                         WHERE d.task_id = e.task_id
                          ORDER BY d.rev DESC
                          LIMIT 1
                    ) t ON TRUE
@@ -1384,8 +1384,8 @@ impl LlmUsageStore {
                    FROM cogneva_event e
                    LEFT JOIN LATERAL (
                         SELECT NULLIF(x.person, '') AS person, x.role AS role
-                          FROM task_attempt x
-                         WHERE x.task_id = COALESCE(e.task_id, e.payload_task_id)
+                          FROM task_attempt_read x
+                         WHERE x.task_id = e.task_id
                            AND x.started_at IS NOT NULL
                            AND e.at >= x.started_at
                            AND (x.ended_at IS NULL OR e.at <= x.ended_at)
@@ -1444,14 +1444,14 @@ impl LlmUsageStore {
             return Ok(Vec::new());
         }
         let rows = sqlx::query(
-            "SELECT COALESCE(task_id, payload_task_id) AS task_id,
+            "SELECT task_id AS task_id,
                     COALESCE(SUM(
                         COALESCE((input_tokens)::BIGINT, 0)
                       + COALESCE((output_tokens)::BIGINT, 0)
                     ), 0)::BIGINT AS tokens
                FROM cogneva_event
               WHERE kind = 'llm_call'
-                AND COALESCE(task_id, payload_task_id) = ANY($1)
+                AND task_id = ANY($1)
                 AND at >= to_timestamp($2::DOUBLE PRECISION)
               GROUP BY 1
               ORDER BY 1",
@@ -1548,7 +1548,7 @@ impl LlmUsageStore {
                    JOIN LATERAL (
                         SELECT d.workspace_id
                           FROM {TASK_GRAPH_TABLE} d
-                         WHERE d.task_id = COALESCE(e.task_id, e.payload_task_id)
+                         WHERE d.task_id = e.task_id
                          ORDER BY d.rev DESC
                          LIMIT 1
                    ) t ON TRUE
@@ -1930,8 +1930,8 @@ impl LlmUsageStore {
                FROM cogneva_event e \
               WHERE e.kind = 'llm_call' AND e.at >= $1 AND e.at < $2 \
                 AND (e.task_id IS NULL \
-                     OR NOT EXISTS (SELECT 1 FROM task_defined d \
-                                     WHERE d.task_id = COALESCE(e.task_id, e.payload_task_id)))",
+                     OR NOT EXISTS (SELECT 1 FROM task_definition_read d \
+                                     WHERE d.task_id = e.task_id))",
         )
         .bind(since)
         .bind(until)
@@ -1947,7 +1947,7 @@ impl LlmUsageStore {
     ) -> anyhow::Result<Option<cog_core::TaskAttribution>> {
         let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
             "SELECT NULLIF(submitted_by, '') AS submitter, NULLIF(workspace_id, '') AS workspace_id \
-               FROM task_defined WHERE task_id = $1 ORDER BY rev DESC LIMIT 1",
+               FROM task_definition_read WHERE task_id = $1 ORDER BY rev DESC LIMIT 1",
         )
         .bind(task_id)
         .fetch_optional(&self.pool)
@@ -1967,8 +1967,8 @@ impl LlmUsageStore {
     ) -> anyhow::Result<Vec<(String, u64)>> {
         let rows: Vec<(String, i64)> = sqlx::query_as(
             "SELECT workspace, COUNT(*)::BIGINT AS refusals FROM ( \
-                 SELECT (SELECT d.workspace_id FROM task_defined d \
-                          WHERE d.task_id = COALESCE(e.task_id, e.payload_task_id) \
+                 SELECT (SELECT d.workspace_id FROM task_definition_read d \
+                          WHERE d.task_id = e.task_id \
                           ORDER BY d.rev DESC LIMIT 1) AS workspace \
                    FROM cogneva_event e \
                   WHERE e.kind = 'llm_call' \
@@ -1992,7 +1992,7 @@ impl LlmUsageStore {
         let row: (bool,) = sqlx::query_as(
             "SELECT EXISTS( \
                  SELECT 1 FROM cogneva_event \
-                  WHERE kind = 'llm_call' AND COALESCE(task_id, payload_task_id) = $1 \
+                  WHERE kind = 'llm_call' AND task_id = $1 \
                     AND call_result IN ('ok', 'error')) AS started",
         )
         .bind(task)
@@ -2011,14 +2011,14 @@ impl LlmUsageStore {
             "SELECT PERCENTILE_CONT($2) WITHIN GROUP (ORDER BY total) AS cost, \
                     COUNT(*)::BIGINT AS jobs, \
                     COALESCE(EXTRACT(EPOCH FROM MIN(oldest))::BIGINT, 0) AS oldest_unix \
-               FROM (SELECT COALESCE(task_id, payload_task_id), \
+               FROM (SELECT task_id, \
                             SUM(COALESCE(input_tokens,0) + COALESCE(output_tokens,0))::BIGINT AS total, \
                             MIN(at) AS oldest \
                        FROM cogneva_event \
                       WHERE kind = 'llm_call' AND call_result = 'ok' \
-                        AND COALESCE(task_id, payload_task_id) IS NOT NULL \
+                        AND task_id IS NOT NULL \
                         AND at > NOW() - make_interval(days => $1) \
-                      GROUP BY COALESCE(task_id, payload_task_id)) jobs",
+                      GROUP BY task_id) jobs",
         )
         .bind(days as i32)
         .bind(quantile)
@@ -2045,8 +2045,8 @@ impl LlmUsageStore {
         let rows: Vec<(String, i64)> = sqlx::query_as(
             "SELECT person, COUNT(*)::BIGINT AS refusals FROM ( \
                  SELECT COALESCE(NULLIF(e.owner_name, ''), \
-                                 (SELECT NULLIF(d.submitted_by, '') FROM task_defined d \
-                                   WHERE d.task_id = COALESCE(e.task_id, e.payload_task_id) \
+                                 (SELECT NULLIF(d.submitted_by, '') FROM task_definition_read d \
+                                   WHERE d.task_id = e.task_id \
                                    ORDER BY d.rev DESC LIMIT 1)) AS person \
                    FROM cogneva_event e \
                   WHERE e.kind = 'llm_call' \
@@ -2152,10 +2152,10 @@ impl LlmUsageStore {
             return Ok(Vec::new());
         }
         let rows: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT COALESCE(task_id, payload_task_id) AS task_id, \
+            "SELECT task_id AS task_id, \
                     COALESCE(SUM(COALESCE(input_tokens,0) + COALESCE(output_tokens,0)), 0)::BIGINT \
                FROM cogneva_event \
-              WHERE kind = 'llm_call' AND COALESCE(task_id, payload_task_id) = ANY($1) \
+              WHERE kind = 'llm_call' AND task_id = ANY($1) \
               GROUP BY 1 ORDER BY 1",
         )
         .bind(task_ids)

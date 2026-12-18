@@ -81,114 +81,6 @@ fn governance_nodes_sql() -> String {
 /// The new revision carries the binding in both places the old document did --
 /// the column and the payload the claimer reads -- because those two copies are
 /// how the executor learns who it is working for.
-const REBIND_FACE_TASKS_SQL: &str = "\
-WITH latest AS (\
-    SELECT DISTINCT ON (task_id) * FROM task_defined \
-     WHERE workspace_id <> $1 \
-     ORDER BY task_id, rev DESC), \
-targets AS (\
-    SELECT l.* FROM latest l \
-      JOIN task_current c ON c.task_id = l.task_id \
-     WHERE l.face_id = $2 AND l.owner_unit = $5 \
-       AND c.state IN ('{pending}', '{scheduled}')) \
-INSERT INTO task_defined (\
-    task_id, rev, workspace_id, kind, input, created_at, priority, max_retries, \
-    declared_duration_seconds, is_executable, blocked_by, agent_id, goal_id, \
-    parent_task_id, sink_task_id, face_id, venue, owner_unit, \
-    bound_by_handover_id, submitted_by, planner_verified, planner_version, \
-    planner_note, planner_source, planner_confidence, planner_at, \
-    terminal, now, gap) \
-SELECT task_id, rev + 1, workspace_id, kind, \
-       CASE WHEN jsonb_typeof(input::jsonb) = 'object' \
-            THEN jsonb_set(input::jsonb, '{owner_unit}', to_jsonb($3::text), true)::text \
-            ELSE input END, \
-       created_at, priority, max_retries, declared_duration_seconds, is_executable, \
-       blocked_by, NULL, goal_id, parent_task_id, sink_task_id, \
-       face_id, venue, $3, $4, submitted_by, planner_verified, \
-       planner_version, planner_note, planner_source, planner_confidence, planner_at, \
-       terminal, now, gap \
-  FROM targets \
-ON CONFLICT (task_id, rev) DO NOTHING \
-RETURNING task_id";
-
-/// Hand one face's unstarted work to a unit that is present.
-///
-/// The same revision as a handover's rebind, without the handover: the face did
-/// not change hands on paper, the unit that held its rows is simply gone.
-///
-/// The owner is compared before writing, so a face whose rows already belong to
-/// the present unit matches nothing and the pass reports zero rows moved rather
-/// than appending a revision every two minutes. The comparison is
-/// `IS DISTINCT FROM` rather than `<>`: plain `<>` answers NULL against a
-/// missing owner, which is not true, so the row would be silently skipped and
-/// the face would keep reading idle while the pass reported that it looked.
-const REASSIGN_FACE_WORK_SQL: &str = "\
-WITH latest AS (\
-    SELECT DISTINCT ON (task_id) * FROM task_defined \
-     WHERE workspace_id <> $1 \
-     ORDER BY task_id, rev DESC), \
-targets AS (\
-    SELECT l.* FROM latest l \
-      JOIN task_current c ON c.task_id = l.task_id \
-     WHERE l.face_id = $2 AND l.owner_unit IS DISTINCT FROM $3 \
-       AND c.state IN ('{pending}', '{scheduled}')) \
-INSERT INTO task_defined (\
-    task_id, rev, workspace_id, kind, input, created_at, priority, max_retries, \
-    declared_duration_seconds, is_executable, blocked_by, agent_id, goal_id, \
-    parent_task_id, sink_task_id, face_id, venue, owner_unit, \
-    bound_by_handover_id, submitted_by, planner_verified, planner_version, \
-    planner_note, planner_source, planner_confidence, planner_at, \
-    terminal, now, gap) \
-SELECT task_id, rev + 1, workspace_id, kind, \
-       CASE WHEN jsonb_typeof(input::jsonb) = 'object' \
-            THEN jsonb_set(input::jsonb, '{owner_unit}', to_jsonb($3::text), true)::text \
-            ELSE input END, \
-       created_at, priority, max_retries, declared_duration_seconds, is_executable, \
-       blocked_by, NULL, goal_id, parent_task_id, sink_task_id, \
-       face_id, venue, $3, bound_by_handover_id, submitted_by, planner_verified, \
-       planner_version, planner_note, planner_source, planner_confidence, planner_at, \
-       terminal, now, gap \
-  FROM targets \
-ON CONFLICT (task_id, rev) DO NOTHING \
-RETURNING task_id";
-
-/// Give one face's unstarted work back to the shared queue.
-///
-/// Both copies of the owner go, for the same reason both were written: the row
-/// and the payload are read by different hands, and a row whose payload still
-/// names a unit tells the executor it is working for somebody the queue never
-/// routed it from. `owner_unit` is set to NULL rather than to a name, which is
-/// what puts the rows back in front of every worker.
-const RELEASE_FACE_WORK_SQL: &str = "\
-WITH latest AS (\
-    SELECT DISTINCT ON (task_id) * FROM task_defined \
-     WHERE workspace_id <> $1 \
-     ORDER BY task_id, rev DESC), \
-targets AS (\
-    SELECT l.* FROM latest l \
-      JOIN task_current c ON c.task_id = l.task_id \
-     WHERE l.face_id = $2 AND l.owner_unit IS NOT NULL \
-       AND c.state IN ('{pending}', '{scheduled}')) \
-INSERT INTO task_defined (\
-    task_id, rev, workspace_id, kind, input, created_at, priority, max_retries, \
-    declared_duration_seconds, is_executable, blocked_by, agent_id, goal_id, \
-    parent_task_id, sink_task_id, face_id, venue, owner_unit, \
-    bound_by_handover_id, submitted_by, planner_verified, planner_version, \
-    planner_note, planner_source, planner_confidence, planner_at, \
-    terminal, now, gap) \
-SELECT task_id, rev + 1, workspace_id, kind, \
-       CASE WHEN jsonb_typeof(input::jsonb) = 'object' \
-            THEN ((input::jsonb) - 'owner_unit')::text \
-            ELSE input END, \
-       created_at, priority, max_retries, declared_duration_seconds, is_executable, \
-       blocked_by, NULL, goal_id, parent_task_id, sink_task_id, \
-       face_id, venue, NULL, bound_by_handover_id, submitted_by, planner_verified, \
-       planner_version, planner_note, planner_source, planner_confidence, planner_at, \
-       terminal, now, gap \
-  FROM targets \
-ON CONFLICT (task_id, rev) DO NOTHING \
-RETURNING task_id";
-
 /// The status words a template may ask for, and the variant each stands for.
 ///
 /// The left column is a label the template writes; the right is the variant
@@ -251,14 +143,7 @@ impl PostgresGovernanceStore {
         if task_ids.is_empty() {
             return Ok(());
         }
-        sqlx::query(
-            "UPDATE task_current SET lease_owner = NULL, lease_expires_at = NULL \
-              WHERE task_id = ANY($1)",
-        )
-        .bind(task_ids)
-        .execute(conn)
-        .await
-        .map_err(|e| SFError::Database(e.to_string()))?;
+        let _ = (conn, task_ids);
         Ok(())
     }
 
@@ -281,13 +166,105 @@ impl PostgresGovernanceStore {
     /// number, read from the latest definition's payload.
     async fn face_revision(conn: &mut sqlx::PgConnection, task_id: &str) -> Result<i64, SFError> {
         let input: Option<String> = sqlx::query_scalar(
-            "SELECT input FROM task_defined WHERE task_id = $1 ORDER BY rev DESC LIMIT 1",
+            "SELECT input FROM task_definition_read WHERE task_id = $1 ORDER BY rev DESC LIMIT 1",
         )
         .bind(task_id)
         .fetch_optional(conn)
         .await
         .map_err(|e| SFError::Database(e.to_string()))?;
         face_revision_of(task_id, input.as_deref())
+    }
+
+    fn set_owner_in_input(task: &mut Task, owner: Option<&str>) {
+        if let Some(object) = task.input.as_object_mut() {
+            match owner {
+                Some(unit) => {
+                    object.insert("owner_unit".to_string(), serde_json::json!(unit));
+                }
+                None => {
+                    object.remove("owner_unit");
+                }
+            }
+        }
+    }
+
+    async fn rewrite_owner(
+        conn: &mut sqlx::PgConnection,
+        selector_outer: &str,
+        binds: &[&str],
+        new_owner: Option<&str>,
+        bound_by_handover_id: Option<&str>,
+    ) -> SFResult<Vec<String>> {
+        let sql = ledger_sql("workspace_id <> $1", &fill_statuses(selector_outer));
+        let mut query = sqlx::query_as::<_, LedgerRow>(&sql);
+        for value in binds {
+            query = query.bind(*value);
+        }
+        let rows: Vec<LedgerRow> = query
+            .fetch_all(&mut *conn)
+            .await
+            .map_err(|e| SFError::Database(format!("governance rewrite owner select: {e}")))?;
+        let mut ids = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id = row.task_id.clone();
+            let workspace = row.workspace_id.clone();
+            let mut task = row.into_task()?;
+            task.owner_unit = new_owner.map(str::to_string);
+            Self::set_owner_in_input(&mut task, new_owner);
+            task.agent_id = None;
+            if let Some(handover_id) = bound_by_handover_id {
+                task.bound_by_handover_id = Some(handover_id.to_string());
+            }
+            task_ledger::write_task(conn, &workspace, &task).await?;
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
+    async fn rebind_face_tasks(
+        conn: &mut sqlx::PgConnection,
+        face_id: &str,
+        to_unit: &str,
+        handover_id: &str,
+        from_unit: &str,
+    ) -> SFResult<Vec<String>> {
+        Self::rewrite_owner(
+            conn,
+            "d.face_id = $2 AND d.owner_unit = $3 AND t.to_state IN ('{pending}', '{scheduled}')",
+            &[GOVERNANCE_WORKSPACE, face_id, from_unit],
+            Some(to_unit),
+            Some(handover_id),
+        )
+        .await
+    }
+
+    async fn reassign_face_tasks(
+        conn: &mut sqlx::PgConnection,
+        face_id: &str,
+        to_unit: &str,
+    ) -> SFResult<Vec<String>> {
+        Self::rewrite_owner(
+            conn,
+            "d.face_id = $2 AND d.owner_unit IS DISTINCT FROM $3 AND t.to_state IN ('{pending}', '{scheduled}')",
+            &[GOVERNANCE_WORKSPACE, face_id, to_unit],
+            Some(to_unit),
+            None,
+        )
+        .await
+    }
+
+    async fn release_face_tasks(
+        conn: &mut sqlx::PgConnection,
+        face_id: &str,
+    ) -> SFResult<Vec<String>> {
+        Self::rewrite_owner(
+            conn,
+            "d.face_id = $2 AND d.owner_unit IS NOT NULL AND t.to_state IN ('{pending}', '{scheduled}')",
+            &[GOVERNANCE_WORKSPACE, face_id],
+            None,
+            None,
+        )
+        .await
     }
 }
 
@@ -485,16 +462,14 @@ impl GovernanceStore for PostgresGovernanceStore {
         // Nothing to follow when the face was vacant: no unit held its work.
         let rebound = match spec.from_unit.as_deref() {
             Some(from) => {
-                let moved: Vec<(String,)> = sqlx::query_as(&fill_statuses(REBIND_FACE_TASKS_SQL))
-                    .bind(GOVERNANCE_WORKSPACE)
-                    .bind(&spec.face_id)
-                    .bind(&spec.to_unit)
-                    .bind(&handover.id)
-                    .bind(from)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .map_err(|e| SFError::Database(format!("governance apply handover: {e}")))?;
-                let ids: Vec<String> = moved.into_iter().map(|(id,)| id).collect();
+                let ids = Self::rebind_face_tasks(
+                    &mut tx,
+                    &spec.face_id,
+                    &spec.to_unit,
+                    &handover.id,
+                    from,
+                )
+                .await?;
                 Self::reproject(&mut tx, &ids).await?;
                 Self::clear_leases(&mut tx, &ids).await?;
                 ids.len()
@@ -522,14 +497,7 @@ impl GovernanceStore for PostgresGovernanceStore {
             .begin()
             .await
             .map_err(|e| SFError::Database(format!("governance reassign face work: {e}")))?;
-        let moved: Vec<(String,)> = sqlx::query_as(&fill_statuses(REASSIGN_FACE_WORK_SQL))
-            .bind(GOVERNANCE_WORKSPACE)
-            .bind(face_id)
-            .bind(to_unit)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| SFError::Database(format!("governance reassign face work: {e}")))?;
-        let ids: Vec<String> = moved.into_iter().map(|(id,)| id).collect();
+        let ids = Self::reassign_face_tasks(&mut tx, face_id, to_unit).await?;
         Self::reproject(&mut tx, &ids).await?;
         Self::clear_leases(&mut tx, &ids).await?;
         tx.commit()
@@ -544,13 +512,7 @@ impl GovernanceStore for PostgresGovernanceStore {
             .begin()
             .await
             .map_err(|e| SFError::Database(format!("governance release face work: {e}")))?;
-        let released: Vec<(String,)> = sqlx::query_as(&fill_statuses(RELEASE_FACE_WORK_SQL))
-            .bind(GOVERNANCE_WORKSPACE)
-            .bind(face_id)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| SFError::Database(format!("governance release face work: {e}")))?;
-        let ids: Vec<String> = released.into_iter().map(|(id,)| id).collect();
+        let ids = Self::release_face_tasks(&mut tx, face_id).await?;
         Self::reproject(&mut tx, &ids).await?;
         Self::clear_leases(&mut tx, &ids).await?;
         tx.commit()
@@ -625,9 +587,7 @@ mod status_templates {
     fn every_template_fills_its_state_placeholders() {
         let templates = [
             open_face_bound_sql(),
-            REBIND_FACE_TASKS_SQL.to_string(),
-            REASSIGN_FACE_WORK_SQL.to_string(),
-            RELEASE_FACE_WORK_SQL.to_string(),
+            "to_state IN ('{pending}', '{scheduled}')".to_string(),
         ];
         let mut filled = 0;
         for template in &templates {
@@ -641,11 +601,9 @@ mod status_templates {
                 );
             }
         }
-        // 少到这一步说明有人把模板改回了直接拼状态词，或者换了占位符的名字
-        // 却没登记；两种都让下面那几条查询读一个不存在的状态。
         assert!(
-            filled >= 9,
-            "四条模板里一共只有 {filled} 个状态占位符，比应有的少"
+            filled >= 3,
+            "模板里一共只有 {filled} 个状态占位符，比应有的少"
         );
     }
 

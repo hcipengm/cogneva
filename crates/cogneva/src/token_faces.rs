@@ -88,7 +88,7 @@ pub fn render(totals: &BTreeMap<String, FaceTokens>) -> String {
 }
 
 const TASK_DEFINITIONS_QUERY: &str =
-    "SELECT task_id, face_id, rev FROM task_defined ORDER BY task_id, rev ASC";
+    "SELECT task_id, face_id, rev FROM task_definition_read ORDER BY task_id, rev ASC";
 const USAGE_ROWS_QUERY: &str =
     "SELECT task_id, tokens_input, tokens_output, tokens_cached FROM gateway_llm_usage";
 

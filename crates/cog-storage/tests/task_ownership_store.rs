@@ -41,6 +41,7 @@ async fn only_the_owner_named_by_the_row_can_move_it() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("init the schema");
+    cog_test_support::event_stream(&pool).await;
 
     let marker = format!(
         "ownership-test:{}:{}",
@@ -101,6 +102,7 @@ async fn a_transition_cannot_hand_the_task_to_another_owner() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("init the schema");
+    cog_test_support::event_stream(&pool).await;
 
     let marker = format!(
         "ownership-test:{}:{}",
@@ -144,6 +146,7 @@ async fn a_stale_read_is_a_conflict_and_an_unowned_row_is_not_claimable() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("init the schema");
+    cog_test_support::event_stream(&pool).await;
 
     let marker = format!(
         "ownership-test:{}:{}",

@@ -2005,13 +2005,37 @@ pub struct TaskLeasedFact {
     pub actor: String,
 }
 
-/// 一版任务定义（`task_defined` 的载荷）：整条 `Task` 与它的版本。
+/// 一版任务定义（`task.defined` 的载荷）：整条 `Task` 与它的版本。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskDefinedFact {
     pub rev: i64,
     #[serde(skip)]
     pub workspace_id: String,
     pub task: Box<Task>,
+}
+
+/// 一次任务尝试事实（`task.attempted` 的载荷）。
+///
+/// 尝试有开始和结束两个时点：`phase` 取 `started` / `ended`，两个事实按
+/// `attempt_no` 折成 `task_attempt_read` 的一行。结束事实带上结局与错误，
+/// 不把开始那一行原地改写——事件只追加。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskAttemptedFact {
+    pub phase: String,
+    pub attempt_no: i32,
+    pub started_at: Option<DateTime<Utc>>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub owner: Option<String>,
+    pub agent_id: Option<String>,
+    pub outcome: Option<String>,
+    pub error_code: Option<String>,
+    pub error_text: Option<String>,
+    pub result: Option<String>,
+    pub role: Option<String>,
+    pub person: Option<String>,
+    /// 信封的 subject：不进载荷。
+    #[serde(skip)]
+    pub task_id: String,
 }
 
 /// 一条待办的判据被换过，带着理由（`task` 的 `terminal_revised` 载荷）。
@@ -2025,10 +2049,11 @@ pub struct TerminalRevisedFact {
     pub actor: String,
 }
 
-/// 一次任务状态转移（`task_transition` 的载荷）。
+/// 一次任务状态转移（`task.transitioned` 的载荷）。
 ///
-/// 载荷里只有这一步本身：从哪来、到哪去、谁做的、为什么。`task_id` 是信封的
-/// subject，`seq` 进幂等键，两者都不进 `attributes`——旧行里也没有它们。
+/// 载荷里是这一步本身：从哪来、到哪去、谁做的、为什么、任务的第几次转移以及
+/// 退避时刻。`task_id` 是信封的 subject，不进载荷；`seq` 同时进幂等键与载荷，
+/// 因为读视图要按任务的序号折叠，而旧事件没有把序号写进载荷时只能从幂等键取。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskTransitionFact {
     /// 从哪个状态来；第一次转移没有「来处」。
@@ -2037,12 +2062,18 @@ pub struct TaskTransitionFact {
     pub to: String,
     pub actor: String,
     pub cause: String,
+    #[serde(default)]
+    pub seq: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_before: Option<DateTime<Utc>>,
+    /// 这笔失败账记在工作上还是环境上；没有失败时为 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_payer: Option<FailureCause>,
     /// 信封的 subject：不进载荷。
     #[serde(skip)]
     pub task_id: String,
-    /// 这条转移在任务自己的序列里排第几：进幂等键，不进载荷。
-    #[serde(skip)]
-    pub seq: i64,
 }
 
 #[cfg(test)]

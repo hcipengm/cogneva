@@ -115,7 +115,7 @@ pub async fn commits_on_this_database(pool: &PgPool) -> i64 {
 /// the ledger would report the projection healthy while it was empty.
 pub async fn task_projection_ids(pool: &PgPool, workspace: &str) -> Vec<String> {
     let mut ids: Vec<String> =
-        sqlx::query_scalar("SELECT task_id FROM task_current WHERE workspace_id = $1")
+        sqlx::query_scalar("SELECT task_id FROM task_current_read WHERE workspace_id = $1")
             .bind(workspace)
             .fetch_all(pool)
             .await

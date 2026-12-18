@@ -93,14 +93,14 @@ ck_rc "未知参数 ⇒ 2" "$?" 2
 #
 # 这一格不是形式主义：上面 1–7 全部走注入，替掉了「从哪儿读」，于是它们**看不见
 # 查询本身写错了**。2026-10-27 的现场是 `cog_dag_tasks`：`parent_task_id`、
-# `acceptance`、`goal_id` 都在 `task` 这个 JSONB 里。095 那次迁移把那张表换成了
-# `task_defined`：三个字段成了列，面名留在 `input` 这个 JSON 里；旧表已被删。
+# 定义在事件流读视图 `task_definition_read` 上：终态、父指针与目标都是列，
+# 面名留在 `input` 这个 JSON 里。
 #
 # 所以这一格直接判语句的形状：三个字段真的在列上、面名经 `input->>` 取、旧名不再
 # 出现。判据是文本级的，粗，但它红的时候正对应「有人照着想象的表结构重写了查询」。
 prod="$(cat "$PRODUCER")"
 ck_has "父节点是列" "$prod" "parent_task_id"
-ck_has "验收标准是列" "$prod" "cardinality(acceptance)"
+ck_has "验收标准是列" "$prod" "nullif(terminal,'') is not null"
 ck_has "goal_id 是列" "$prod" "nullif(goal_id"
 ck_has "面名优先读自己的列" "$prod" "coalesce(nullif(face_id"
 ck_not "不再查已退役的 cog_dag_tasks" "$prod" "from cog_dag_tasks"
