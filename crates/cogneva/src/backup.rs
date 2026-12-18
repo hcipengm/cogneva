@@ -5697,6 +5697,9 @@ async fn stage_artifact_root(
         let src = base
             .join(cog_reflection::DATA_SUBDIR)
             .join(cog_reflection::DECISION_STATS_FILE);
+        if !std::fs::symlink_metadata(&src)?.file_type().is_file() {
+            return Err(format!("{}: decision_stats.json is not a regular file", root.root).into());
+        }
         let staged = scratch.join(cog_reflection::DECISION_STATS_FILE);
         std::fs::copy(&src, &staged)?;
         std::fs::File::open(&staged)?.sync_all()?;
@@ -7599,9 +7602,11 @@ fn verify_one_stats(
     root: &str,
     reported: &DecisionStatsReport,
 ) -> Result<String, String> {
-    let bytes = std::fs::metadata(path)
-        .map_err(|e| format!("读不到：{e}"))?
-        .len();
+    let metadata = std::fs::symlink_metadata(path).map_err(|e| format!("读不到：{e}"))?;
+    if !metadata.file_type().is_file() {
+        return Err("不是普通文件".into());
+    }
+    let bytes = metadata.len();
     if bytes != reported.bytes {
         return Err(format!("{} 字节，清单声明 {}", bytes, reported.bytes));
     }
