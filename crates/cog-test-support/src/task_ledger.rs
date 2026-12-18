@@ -29,9 +29,30 @@ async fn delete_events(
 const TASK_KINDS_SQL: &str = "'task_defined','task_transition','task',\
     'task.defined','task.transitioned','task.attempted','task.leased','task.terminal_revised'";
 
+async fn clear_cache(
+    pool: &PgPool,
+    where_sql: &str,
+    bind: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let exists: bool = sqlx::query_scalar("SELECT to_regclass('task_ledger_cache') IS NOT NULL")
+        .fetch_one(pool)
+        .await?;
+    if !exists {
+        return Ok(());
+    }
+    let sql = format!("DELETE FROM task_ledger_cache WHERE {where_sql}");
+    let mut query = sqlx::query(&sql);
+    if let Some(value) = bind {
+        query = query.bind(value);
+    }
+    query.execute(pool).await?;
+    Ok(())
+}
+
 /// 清掉整个任务账本（所有任务事件）。
 pub async fn clear_task_ledger(pool: &PgPool) -> Result<(), sqlx::Error> {
-    delete_events(pool, &format!("kind IN ({TASK_KINDS_SQL})"), None).await
+    delete_events(pool, &format!("kind IN ({TASK_KINDS_SQL})"), None).await?;
+    clear_cache(pool, "TRUE", None).await
 }
 
 /// 清掉一件任务在事件流上的全部任务事实。
@@ -41,7 +62,8 @@ pub async fn purge_task(pool: &PgPool, task_id: &str) -> Result<(), sqlx::Error>
         &format!("task_id = $1 AND kind IN ({TASK_KINDS_SQL})"),
         Some(task_id),
     )
-    .await
+    .await?;
+    clear_cache(pool, "task_id = $1", Some(task_id)).await
 }
 
 /// 清掉一个工作区的任务事实。
@@ -54,5 +76,6 @@ pub async fn clear_task_ledger_for(pool: &PgPool, workspace: &str) -> Result<(),
         ),
         Some(workspace),
     )
-    .await
+    .await?;
+    clear_cache(pool, "workspace_id = $1", Some(workspace)).await
 }
