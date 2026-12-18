@@ -11,26 +11,24 @@
 pub mod distiller;
 pub mod doc_bundle;
 pub mod doc_sync;
-pub mod doc_sync_git;
 pub mod doc_sync_service;
 pub mod indexer;
 pub mod manager;
 pub mod meilisearch;
-pub mod object_wiki;
 pub mod page;
 pub mod search;
+pub mod text_index;
 pub mod unified_knowledge_backend;
 pub mod vector_index;
 
 pub use distiller::{OrchestratorHandoff, WorkItemDistiller, WorkItemHandoff};
 pub use doc_bundle::{BundleDocument, DesignDocBundle, BUNDLE_VERSION};
-pub use doc_sync_git::LocalGitDocumentRepository;
-pub use doc_sync_service::{PendingDocSyncService, WikiDocSyncService};
+pub use doc_sync_service::PendingDocSyncService;
 pub use indexer::{WikiIndexEntry, WikiIndexer};
 pub use manager::WikiManager;
-pub use object_wiki::{ObjectStoredWikiBackend, WIKI_OBJECT_PREFIX};
 pub use page::{WikiPage, WikiPageType};
 pub use search::{ThreeTierSearch, WikiSearchResult};
+pub use text_index::WikiTextIndex;
 pub use unified_knowledge_backend::UnifiedKnowledgeBackend;
 pub use vector_index::{IndexOutcome, WikiVectorIndex, DEFAULT_WIKI_COLLECTION};
 

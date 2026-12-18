@@ -265,11 +265,6 @@ const SAME_VALUE_DIFFERENT_THING: &[(&str, &str, &str)] = &[
         "unknown",
         "计划读数里「说不清」与修复读数里「说不清」是两族各自的空格",
     ),
-    (
-        "cog-wiki",
-        "wiki",
-        "`WIKI_OBJECT_PREFIX` 是对象存储里的 key 前缀，`DEFAULT_WIKI_COLLECTION` 是向量库集合名：一个是对象存储目录段，一个是 Qdrant 集合名，改一个不该跟着改另一个",
-    ),
 ];
 
 /// 普查下限。低于这里，本门自己红：读不到与没有是同一个读数。

@@ -1,14 +1,12 @@
-//! Meilisearch-backed wiki backend.
+//! Meilisearch text index over canonical wiki pages.
 
-use std::sync::Arc;
-
-use cog_core::{SFResult, WikiBackend};
+use cog_core::{SFError, SFResult, WikiDocument, WikiSearchResult};
 use meilisearch_sdk::documents::DocumentsQuery;
 use meilisearch_sdk::task_info::TaskInfo;
 use meilisearch_sdk::tasks::Task;
 use serde::{Deserialize, Serialize};
 
-use crate::vector_index::{IndexOutcome, WikiVectorIndex};
+use crate::text_index::WikiTextIndex;
 
 /// A document stored in the Meilisearch wiki index.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,34 +20,19 @@ pub struct WikiSearchDoc {
     pub tags: Vec<String>,
 }
 
-/// Wiki adapter backed by Meilisearch.
-pub struct MeilisearchWikiBackend {
+/// Meilisearch as a derived full-text index (never canonical document storage).
+pub struct MeilisearchTextIndex {
     client: meilisearch_sdk::client::Client,
     index_name: String,
-    /// The semantic face, when this process holds one.
-    ///
-    /// The keyword store and the vector store hold the same pages and answer
-    /// different questions, so a page enters and leaves both through the one
-    /// call that changes it. A backend that wrote only to Meilisearch would
-    /// leave the wiki's `semantic_search` reaching a store nobody had filled.
-    vector_index: Option<Arc<WikiVectorIndex>>,
 }
 
-impl MeilisearchWikiBackend {
-    /// Create a new Meilisearch wiki adapter.
+impl MeilisearchTextIndex {
     pub fn new(host: &str, api_key: Option<&str>, index_name: impl Into<String>) -> Self {
         let client = meilisearch_sdk::client::Client::new(host, api_key);
         Self {
             client,
             index_name: index_name.into(),
-            vector_index: None,
         }
-    }
-
-    /// Attach the semantic face.
-    pub fn with_vector_index(mut self, index: Arc<WikiVectorIndex>) -> Self {
-        self.vector_index = Some(index);
-        self
     }
 
     fn index(&self) -> meilisearch_sdk::indexes::Index {
@@ -216,32 +199,6 @@ impl MeilisearchWikiBackend {
         }
     }
 
-    /// Describe one page the way both faces need it described.
-    ///
-    /// One builder for the two writes: the keyword store and the vector store
-    /// have to describe the same page, and two builders would be two places
-    /// for the page's fields to drift apart.
-    fn describe(relative_path: &str, content: &str) -> cog_core::WikiDocument {
-        let title = content
-            .lines()
-            .find(|l| l.trim().starts_with("# "))
-            .map(|l| l.trim()[2..].trim().to_string())
-            .unwrap_or_else(|| {
-                std::path::Path::new(relative_path)
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| Self::search_key(relative_path))
-            });
-        cog_core::WikiDocument {
-            path: relative_path.into(),
-            title,
-            content: content.into(),
-            tags: Some(extract_tags(content)),
-            created_at: None,
-            updated_at: None,
-        }
-    }
-
     /// 取全索引里的每一篇。
     ///
     /// `GET /indexes/{uid}/documents` 一次只回一页，而**不点名一页多大时它只回
@@ -293,37 +250,10 @@ impl MeilisearchWikiBackend {
         }
         Ok(all)
     }
-
-    /// Put one document into the semantic face, reporting what happened.
-    ///
-    /// Never fails the write. The page is already in the keyword store by the
-    /// time this runs, and turning a missing embedder into a write error would
-    /// take the whole wiki down over a face that is meant to widen it.
-    async fn index_for_semantic_search(&self, doc: &cog_core::WikiDocument) {
-        let Some(index) = self.vector_index.as_ref() else {
-            return;
-        };
-        match index.index_document(doc).await {
-            Ok(IndexOutcome::Indexed) => {}
-            Ok(IndexOutcome::NoEmbedder) => tracing::warn!(
-                "wiki document {} is stored but not searchable by meaning: no embedding provider is published",
-                doc.path
-            ),
-            Ok(IndexOutcome::EmptyEmbedding) => tracing::warn!(
-                "wiki document {} is stored but not searchable by meaning: the embedding provider returned no vector",
-                doc.path
-            ),
-            Err(e) => tracing::warn!(
-                "wiki document {} is stored but its vector was refused: {}",
-                doc.path,
-                e
-            ),
-        }
-    }
 }
 
 #[async_trait::async_trait]
-impl WikiBackend for MeilisearchWikiBackend {
+impl WikiTextIndex for MeilisearchTextIndex {
     async fn health_check(&self) -> bool {
         self.client.is_healthy().await
     }
@@ -332,94 +262,33 @@ impl WikiBackend for MeilisearchWikiBackend {
         "meilisearch"
     }
 
-    async fn ingest_document(&self, relative_path: &str, content: &str) -> SFResult<()> {
-        let doc = Self::describe(relative_path, content);
-
+    async fn index_page(&self, doc: &WikiDocument) -> SFResult<()> {
         let stored = WikiSearchDoc {
-            key: Self::search_key(relative_path),
+            key: Self::search_key(&doc.path),
             path: doc.path.clone(),
             title: doc.title.clone(),
             content: doc.content.clone(),
             tags: doc.tags.clone().unwrap_or_default(),
         };
-
         let task = self
             .index()
             .add_or_replace(&[stored], Some("key"))
             .await
-            .map_err(|e| cog_core::SFError::IO(format!("meilisearch ingest failed: {e}")))?;
-        self.wait_task(task, "ingest").await?;
-
-        self.index_for_semantic_search(&doc).await;
-        Ok(())
+            .map_err(|e| SFError::IO(format!("meilisearch ingest failed: {e}")))?;
+        self.wait_task(task, "ingest").await
     }
 
-    /// Updating is storing again under the same derived key.
-    ///
-    /// The trait declares it and any writer that rewrites a page goes through
-    /// it; left to the default it returned `NotImplemented`, so a wiki served by
-    /// this backend could not have a page changed at all.
-    async fn update_document(&self, relative_path: &str, content: &str) -> SFResult<()> {
-        self.ingest_document(relative_path, content).await
-    }
-
-    async fn read_document(&self, relative_path: &str) -> SFResult<cog_core::WikiDocument> {
-        let key = Self::search_key(relative_path);
-        let stored = self
-            .index()
-            .get_document::<WikiSearchDoc>(&key)
-            .await
-            .map_err(|e| cog_core::SFError::IO(format!("meilisearch read failed: {e}")))?;
-        Ok(cog_core::WikiDocument {
-            path: stored.path,
-            title: stored.title,
-            content: stored.content,
-            tags: Some(stored.tags),
-            created_at: None,
-            updated_at: None,
-        })
-    }
-
-    async fn delete_document(&self, relative_path: &str) -> SFResult<()> {
+    async fn delete_page(&self, relative_path: &str) -> SFResult<()> {
         let key = Self::search_key(relative_path);
         let task = self
             .index()
             .delete_document(&key)
             .await
-            .map_err(|e| cog_core::SFError::IO(format!("meilisearch delete failed: {e}")))?;
-        self.wait_task(task, "delete").await?;
-
-        // The vector goes with the page, for the same reason it is written with
-        // it: a point left behind is a page the wiki no longer holds that a
-        // query can still be handed.
-        if let Some(index) = self.vector_index.as_ref() {
-            if let Err(e) = index.remove_document(relative_path).await {
-                tracing::warn!(
-                    "wiki document {} was removed but its vector was not: {}",
-                    relative_path,
-                    e
-                );
-            }
-        }
-        Ok(())
+            .map_err(|e| SFError::IO(format!("meilisearch delete failed: {e}")))?;
+        self.wait_task(task, "delete").await
     }
 
-    async fn semantic_search(
-        &self,
-        query_embedding: &[f32],
-        top_k: usize,
-    ) -> SFResult<Vec<cog_core::WikiSearchResult>> {
-        let Some(index) = self.vector_index.as_ref() else {
-            return Err(cog_core::SFError::Config(
-                "this wiki has no semantic face: no vector index is attached, so a query \
-                 embedding cannot be answered here"
-                    .into(),
-            ));
-        };
-        index.semantic_search(query_embedding, top_k).await
-    }
-
-    async fn search(&self, query: &str, top_k: usize) -> SFResult<Vec<cog_core::WikiSearchResult>> {
+    async fn search(&self, query: &str, top_k: usize) -> SFResult<Vec<WikiSearchResult>> {
         let index = self.index();
         let mut sq = index.search();
         sq.with_query(query);
@@ -428,13 +297,13 @@ impl WikiBackend for MeilisearchWikiBackend {
         let results = sq
             .execute::<WikiSearchDoc>()
             .await
-            .map_err(|e| cog_core::SFError::IO(format!("meilisearch search failed: {e}")))?;
+            .map_err(|e| SFError::IO(format!("meilisearch search failed: {e}")))?;
 
-        let typed: Vec<cog_core::WikiSearchResult> = results
+        Ok(results
             .hits
             .into_iter()
-            .map(|h| cog_core::WikiSearchResult {
-                document: cog_core::WikiDocument {
+            .map(|h| WikiSearchResult {
+                document: WikiDocument {
                     path: h.result.path,
                     title: h.result.title,
                     content: h.result.content,
@@ -446,17 +315,15 @@ impl WikiBackend for MeilisearchWikiBackend {
                 match_type: Some("meilisearch".into()),
                 highlights: vec![],
             })
-            .collect();
-
-        Ok(typed)
+            .collect())
     }
 
-    async fn list_documents(&self) -> SFResult<Vec<cog_core::WikiDocument>> {
-        let docs = self.list_all_pages().await?;
-
-        let typed: Vec<cog_core::WikiDocument> = docs
+    async fn list_pages(&self) -> SFResult<Vec<WikiDocument>> {
+        Ok(self
+            .list_all_pages()
+            .await?
             .into_iter()
-            .map(|d| cog_core::WikiDocument {
+            .map(|d| WikiDocument {
                 path: d.path,
                 title: d.title,
                 content: d.content,
@@ -464,41 +331,19 @@ impl WikiBackend for MeilisearchWikiBackend {
                 created_at: None,
                 updated_at: None,
             })
-            .collect();
-
-        Ok(typed)
+            .collect())
     }
-}
 
-fn extract_tags(content: &str) -> Vec<String> {
-    let mut tags = Vec::new();
-    if let Some(stripped) = content.strip_prefix("---") {
-        if let Some(end) = stripped.find("---") {
-            let fm = &stripped[..end];
-            for line in fm.lines() {
-                let trimmed = line.trim();
-                if let Some(rest) = trimmed.strip_prefix("tags:") {
-                    let rest = rest.trim();
-                    if rest.starts_with('[') && rest.ends_with(']') {
-                        let inner = &rest[1..rest.len() - 1];
-                        for t in inner.split(',') {
-                            let tag = t.trim().trim_matches('"').trim_matches('\'');
-                            if !tag.is_empty() {
-                                tags.push(tag.to_string());
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    async fn reconcile_schema(&self) -> SFResult<()> {
+        MeilisearchTextIndex::reconcile_schema(self).await
     }
-    tags
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     fn asked_target(head: &[u8]) -> String {
         String::from_utf8_lossy(head)
@@ -592,8 +437,8 @@ mod tests {
     #[tokio::test]
     async fn a_listing_does_not_stop_at_the_servers_default_page_of_twenty() {
         let (url, _) = serve_index(45, true).await;
-        let backend = MeilisearchWikiBackend::new(&url, None, "wiki");
-        let docs = backend.list_documents().await.expect("45 篇都答得出来");
+        let backend = MeilisearchTextIndex::new(&url, None, "wiki");
+        let docs = backend.list_pages().await.expect("45 篇都答得出来");
         let paths: Vec<&str> = docs.iter().map(|d| d.path.as_str()).collect();
         assert_eq!(paths.len(), 45, "第 21 篇起也必须在名单里");
         assert_eq!(paths.first().copied(), Some("pages/p0.md"));
@@ -605,8 +450,8 @@ mod tests {
     #[tokio::test]
     async fn a_listing_larger_than_a_page_asks_again_until_the_total_is_read() {
         let (url, asked) = serve_index(2_500, true).await;
-        let backend = MeilisearchWikiBackend::new(&url, None, "wiki");
-        let docs = backend.list_documents().await.expect("2500 篇都答得出来");
+        let backend = MeilisearchTextIndex::new(&url, None, "wiki");
+        let docs = backend.list_pages().await.expect("2500 篇都答得出来");
         assert_eq!(docs.len(), 2_500, "越过一页的部分也得读全");
         assert_eq!(docs.last().map(|d| d.path.as_str()), Some("pages/p2499.md"));
         assert!(
@@ -620,7 +465,7 @@ mod tests {
     /// 交出去：两个数一起报出来，读面才知道自己少读了什么。
     #[test]
     fn legacy_documents_are_rekeyed_from_their_path() {
-        let migrated = MeilisearchWikiBackend::migrate_legacy_documents(vec![serde_json::json!({
+        let migrated = MeilisearchTextIndex::migrate_legacy_documents(vec![serde_json::json!({
             "id": "reflections-LRN-1-md",
             "path": "reflections/LRN-1.md",
             "title": "t",
@@ -631,7 +476,7 @@ mod tests {
         assert_eq!(migrated.len(), 1);
         assert_eq!(
             migrated[0].key,
-            MeilisearchWikiBackend::search_key("reflections/LRN-1.md")
+            MeilisearchTextIndex::search_key("reflections/LRN-1.md")
         );
         assert_eq!(migrated[0].path, "reflections/LRN-1.md");
         assert_eq!(migrated[0].content, "body");
@@ -640,9 +485,9 @@ mod tests {
     #[tokio::test]
     async fn a_total_never_handed_out_is_not_a_complete_listing() {
         let (url, _) = serve_index(45, false).await;
-        let backend = MeilisearchWikiBackend::new(&url, None, "wiki");
+        let backend = MeilisearchTextIndex::new(&url, None, "wiki");
         let error = backend
-            .list_documents()
+            .list_pages()
             .await
             .expect_err("报了 45 篇却只给 20 篇，这不是一份完整的名单");
         let said = error.to_string();
