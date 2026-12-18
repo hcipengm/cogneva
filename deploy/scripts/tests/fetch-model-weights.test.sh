@@ -54,9 +54,9 @@ bogus_file="${work}/bogus"
 : >"${log}"
 
 cat >"${work}/serve.py" <<'PY'
-import hashlib, http.server, os, sys, urllib.parse
+import hashlib, http.server, os, sys, time, urllib.parse
 
-root, port_file, log, bogus_file = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+root, port_file, log, bogus_file, slow_file = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 
 def git_blob_sha1(data):
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
@@ -81,6 +81,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             fh.write(parsed.path + "?" + parsed.query + "\n")
 
         path = parsed.path
+        # The auto-probe test slows one source's listing/body so the probe has a
+        # measurable difference to choose between.
+        if os.path.isfile(slow_file):
+            slow = open(slow_file).read().strip()
+            if (slow == "hf" and "/resolve/" in path) or (
+                slow == "modelscope" and path.startswith("/api/v1/models/")
+            ):
+                time.sleep(0.3)
         etag = None
 
         # ModelScope raw bytes: /api/v1/models/<repo>/repo?Revision=<rev>&FilePath=<path>
@@ -124,7 +132,7 @@ with open(port_file, "w") as fh:
 server.serve_forever()
 PY
 
-python3 "${work}/serve.py" "${hub}" "${port_file}" "${log}" "${bogus_file}" &
+python3 "${work}/serve.py" "${hub}" "${port_file}" "${log}" "${bogus_file}" "${work}/slow" &
 server_pid=$!
 for _ in $(seq 1 50); do [ -s "${port_file}" ] && break; sleep 0.1; done
 [ -s "${port_file}" ] || fail "fixture hub 没起来"
@@ -224,7 +232,7 @@ battery() {
   local count_pattern downloads_before downloads_after
   if [ "${source}" = "hf" ]; then count_pattern='/resolve/'; else count_pattern='/repo?'; fi
 
-  run_fetch() { "${fetcher}" --model "${model}" --endpoint "${endpoint}" --repo "${model_repo}" --dest "${1}"; }
+  run_fetch() { "${fetcher}" --model "${model}" --source "${source}" --endpoint "${endpoint}" --repo "${model_repo}" --dest "${1}"; }
 
   # --- 1) one real run against the fixture hub ------------------------------
   local cache="${work}/cache-${model}"
@@ -343,6 +351,33 @@ battery() {
 
 battery reranker hf "rozgo/bge-reranker-v2-m3" "fbd57b17b4db111a9d16813bb08b4c804fac18e9"
 battery bge-m3 modelscope "BAAI/bge-m3" "e44369c5623cc146f016da906583db4ee0e3488d"
+
+# --- auto source selection: the faster reachable source wins ----------------
+auto_commit="e44369c5623cc146f016da906583db4ee0e3488d"
+auto_bodies="${hub}/BAAI/bge-m3/resolve/${auto_commit}"
+mapfile -t auto_files < <("${fetcher}" --model bge-m3 --print-files)
+for f in "${auto_files[@]}"; do
+  mkdir -p "$(dirname "${auto_bodies}/${f}")"
+  case "${f}" in
+    *.data) head -c 4096 /dev/zero | tr '\0' 'x' >"${auto_bodies}/${f}" ;;
+    *) printf 'auto fixture %s\n' "${f}" >"${auto_bodies}/${f}" ;;
+  esac
+done
+write_listing "${hub}" hf "BAAI/bge-m3" "${auto_commit}" "${auto_bodies}" "${auto_files[@]}" -- normal
+write_listing "${hub}" modelscope "BAAI/bge-m3" "${auto_commit}" "${auto_bodies}" "${auto_files[@]}" -- normal
+
+printf 'hf' >"${work}/slow"
+"${fetcher}" --model bge-m3 --source auto --endpoint "${endpoint}" --repo BAAI/bge-m3 --dest "${work}/auto-ms" \
+  >"${work}/auto-ms.log" 2>&1 || { cat "${work}/auto-ms.log" >&2; fail "auto 探测在 HuggingFace 较慢时应从 ModelScope 下成功"; }
+grep -q "模型 bge-m3（modelscope" "${work}/auto-ms.log" \
+  || fail "HuggingFace 更慢却没有选择 ModelScope：$(head -3 "${work}/auto-ms.log")"
+
+printf 'modelscope' >"${work}/slow"
+"${fetcher}" --model bge-m3 --source auto --endpoint "${endpoint}" --repo BAAI/bge-m3 --dest "${work}/auto-hf" \
+  >"${work}/auto-hf.log" 2>&1 || { cat "${work}/auto-hf.log" >&2; fail "auto 探测在 ModelScope 较慢时应从 HuggingFace 下成功"; }
+grep -q "模型 bge-m3（hf" "${work}/auto-hf.log" \
+  || fail "ModelScope 更慢却没有选择 HuggingFace：$(head -3 "${work}/auto-hf.log")"
+rm -f "${work}/slow"
 
 "${fetcher}" --help >/dev/null || fail "--help 退出码不是 0"
 
