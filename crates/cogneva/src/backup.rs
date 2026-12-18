@@ -4272,6 +4272,10 @@ fn verify_package_against_manifest(
 
     let mut seen_tables = std::collections::BTreeSet::new();
     for table in &manifest.postgres.tables {
+        if let Err(error) = validate_table_name(&table.name) {
+            problems.push(format!("pg: {error}"));
+            continue;
+        }
         if !seen_tables.insert(table.name.as_str()) {
             problems.push(format!(
                 "pg: table {:?} is declared more than once in the manifest",
@@ -10521,6 +10525,28 @@ mod tests {
         assert!(!valid_qdrant_collection_name("name with space"));
         assert!(valid_qdrant_segment("notes_v2-2026.snapshot"));
         assert!(!valid_qdrant_segment("snap?x"));
+    }
+
+    #[test]
+    fn verify_refuses_unsafe_declared_table_names() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("pg")).unwrap();
+        std::fs::write(dir.path().join("pg/public.Up.csv"), b"a\n1\n").unwrap();
+        let manifest: BackupManifest = serde_json::from_value(serde_json::json!({
+            "version": "test",
+            "revision": "abc",
+            "instance_fingerprint": "fp",
+            "namespace": "cogneva",
+            "created_at": "2026-01-01T00:00:00Z",
+            "postgres": {
+                "tables": [{"name": "Up", "rows": 1}],
+                "sequences": 0,
+                "large_objects": []
+            }
+        }))
+        .unwrap();
+        let error = verify_package_against_manifest(dir.path(), &manifest).unwrap_err();
+        assert!(error.to_string().contains("unsafe table name"), "{error}");
     }
 
     #[test]
