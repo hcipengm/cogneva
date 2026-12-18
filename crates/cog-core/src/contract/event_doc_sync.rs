@@ -113,7 +113,7 @@ pub struct DocWritebackView {
     pub at: String,
 }
 
-/// Result of rebuilding the materialized doc_sync projection tables.
+/// Result of re-folding the doc-sync state from the event stream.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocSyncRebuildReport {
     pub projections: usize,
@@ -143,7 +143,7 @@ pub trait DesignDocStatusReader: Send + Sync {
     /// Every projected revision in event order, for audit reads of old revs.
     async fn design_doc_revisions(&self) -> crate::SFResult<Vec<DocRevisionView>>;
 
-    /// Rebuild the derived projection tables from the doc_sync event stream.
+    /// Re-fold the derived doc-sync state from the event stream and report its counts.
     async fn rebuild_projections(&self) -> crate::SFResult<DocSyncRebuildReport>;
 
     /// Pending writeback proposals that have not reached committed or conflict.

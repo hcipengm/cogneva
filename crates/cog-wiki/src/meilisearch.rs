@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use cog_core::{SFResult, WikiBackend};
 use meilisearch_sdk::documents::DocumentsQuery;
+use meilisearch_sdk::task_info::TaskInfo;
+use meilisearch_sdk::tasks::Task;
 use serde::{Deserialize, Serialize};
 
 use crate::vector_index::{IndexOutcome, WikiVectorIndex};
@@ -56,6 +58,162 @@ impl MeilisearchWikiBackend {
 
     fn search_key(path: &str) -> String {
         path.replace(['/', '\\', '.', '#', ':'], "-")
+    }
+
+    /// Wait for a Meilisearch write task instead of returning on the 202 ack:
+    /// a projection that reads back immediately after an acknowledged write
+    /// would otherwise race the indexer and read stale bytes or a 404.
+    async fn wait_task(&self, task: TaskInfo, action: &str) -> SFResult<()> {
+        let done = task
+            .wait_for_completion(&self.client, None, None)
+            .await
+            .map_err(|e| cog_core::SFError::IO(format!("meilisearch {action} failed: {e}")))?;
+        match done {
+            Task::Succeeded { .. } => Ok(()),
+            other => Err(cog_core::SFError::IO(format!(
+                "meilisearch {action} did not succeed: {other:?}"
+            ))),
+        }
+    }
+
+    /// Convert legacy documents (keyed by the old derived `id`) to the
+    /// path-derived `key` schema. Tiered conversion keeps the migration pure
+    /// and testable without a live Meilisearch.
+    fn migrate_legacy_documents(raw: Vec<serde_json::Value>) -> SFResult<Vec<WikiSearchDoc>> {
+        let mut out = Vec::with_capacity(raw.len());
+        for value in raw {
+            let path = value
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| {
+                    cog_core::SFError::Validation(
+                        "legacy Meilisearch wiki document has no path".into(),
+                    )
+                })?
+                .to_string();
+            let tags = value
+                .get("tags")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|t| t.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.push(WikiSearchDoc {
+                key: Self::search_key(&path),
+                title: value
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                content: value
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                path,
+                tags,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Read every document as raw JSON (used only while migrating an index
+    /// whose primary key is not yet `key`).
+    async fn list_all_raw_documents(&self) -> SFResult<Vec<serde_json::Value>> {
+        let index = self.index();
+        let mut all: Vec<serde_json::Value> = Vec::new();
+        let mut total: usize;
+        loop {
+            let mut query = DocumentsQuery::new(&index);
+            query.with_offset(all.len());
+            let page = index
+                .get_documents_with::<serde_json::Value>(&query)
+                .await
+                .map_err(|e| cog_core::SFError::IO(format!("meilisearch list failed: {e}")))?;
+            total = page.total as usize;
+            if page.results.is_empty() {
+                break;
+            }
+            let before = all.len();
+            all.extend(page.results);
+            if all.len() == before || all.len() >= total {
+                break;
+            }
+        }
+        if all.len() < total {
+            return Err(cog_core::SFError::IO(format!(
+                "meilisearch index holds {total} documents but this listing read {} of them",
+                all.len()
+            )));
+        }
+        Ok(all)
+    }
+
+    /// Ensure the index exists with `key` as its primary key. An older index
+    /// still keyed by the derived `id` field is rewritten in place: every
+    /// document is re-keyed from its path, then the index is recreated with
+    /// the new primary key and the documents are restored.
+    pub async fn reconcile_schema(&self) -> SFResult<()> {
+        let indexes =
+            self.client.get_indexes().await.map_err(|e| {
+                cog_core::SFError::IO(format!("meilisearch list indexes failed: {e}"))
+            })?;
+        let existing = indexes
+            .results
+            .iter()
+            .find(|idx| idx.uid == self.index_name)
+            .cloned();
+        match existing {
+            None => {
+                let task = self
+                    .client
+                    .create_index(&self.index_name, Some("key"))
+                    .await
+                    .map_err(|e| {
+                        cog_core::SFError::IO(format!("meilisearch create index failed: {e}"))
+                    })?;
+                self.wait_task(task, "create index").await
+            }
+            Some(index) if index.primary_key.as_deref() == Some("key") => Ok(()),
+            Some(_) => {
+                let raw = self.list_all_raw_documents().await?;
+                let migrated = Self::migrate_legacy_documents(raw)?;
+                let task = self
+                    .client
+                    .delete_index(&self.index_name)
+                    .await
+                    .map_err(|e| {
+                        cog_core::SFError::IO(format!("meilisearch delete index failed: {e}"))
+                    })?;
+                self.wait_task(task, "delete index").await?;
+                let task = self
+                    .client
+                    .create_index(&self.index_name, Some("key"))
+                    .await
+                    .map_err(|e| {
+                        cog_core::SFError::IO(format!("meilisearch create index failed: {e}"))
+                    })?;
+                self.wait_task(task, "create index").await?;
+                if !migrated.is_empty() {
+                    let task = self
+                        .index()
+                        .add_or_replace(&migrated, None)
+                        .await
+                        .map_err(|e| {
+                            cog_core::SFError::IO(format!("meilisearch reindex failed: {e}"))
+                        })?;
+                    self.wait_task(task, "migrate documents").await?;
+                }
+                tracing::info!(
+                    index = %self.index_name,
+                    documents = migrated.len(),
+                    "migrated Meilisearch wiki index to the path-derived key primary key"
+                );
+                Ok(())
+            }
+        }
     }
 
     /// Describe one page the way both faces need it described.
@@ -185,10 +343,12 @@ impl WikiBackend for MeilisearchWikiBackend {
             tags: doc.tags.clone().unwrap_or_default(),
         };
 
-        self.index()
+        let task = self
+            .index()
             .add_or_replace(&[stored], Some("key"))
             .await
             .map_err(|e| cog_core::SFError::IO(format!("meilisearch ingest failed: {e}")))?;
+        self.wait_task(task, "ingest").await?;
 
         self.index_for_semantic_search(&doc).await;
         Ok(())
@@ -203,12 +363,31 @@ impl WikiBackend for MeilisearchWikiBackend {
         self.ingest_document(relative_path, content).await
     }
 
+    async fn read_document(&self, relative_path: &str) -> SFResult<cog_core::WikiDocument> {
+        let key = Self::search_key(relative_path);
+        let stored = self
+            .index()
+            .get_document::<WikiSearchDoc>(&key)
+            .await
+            .map_err(|e| cog_core::SFError::IO(format!("meilisearch read failed: {e}")))?;
+        Ok(cog_core::WikiDocument {
+            path: stored.path,
+            title: stored.title,
+            content: stored.content,
+            tags: Some(stored.tags),
+            created_at: None,
+            updated_at: None,
+        })
+    }
+
     async fn delete_document(&self, relative_path: &str) -> SFResult<()> {
         let key = Self::search_key(relative_path);
-        self.index()
+        let task = self
+            .index()
             .delete_document(&key)
             .await
             .map_err(|e| cog_core::SFError::IO(format!("meilisearch delete failed: {e}")))?;
+        self.wait_task(task, "delete").await?;
 
         // The vector goes with the page, for the same reason it is written with
         // it: a point left behind is a page the wiki no longer holds that a
@@ -439,6 +618,25 @@ mod tests {
 
     /// 服务端报的 `total` 与它交出来的篇数对不上时，这里不许把那半份名单当全份
     /// 交出去：两个数一起报出来，读面才知道自己少读了什么。
+    #[test]
+    fn legacy_documents_are_rekeyed_from_their_path() {
+        let migrated = MeilisearchWikiBackend::migrate_legacy_documents(vec![serde_json::json!({
+            "id": "reflections-LRN-1-md",
+            "path": "reflections/LRN-1.md",
+            "title": "t",
+            "content": "body",
+            "tags": ["a"]
+        })])
+        .unwrap();
+        assert_eq!(migrated.len(), 1);
+        assert_eq!(
+            migrated[0].key,
+            MeilisearchWikiBackend::search_key("reflections/LRN-1.md")
+        );
+        assert_eq!(migrated[0].path, "reflections/LRN-1.md");
+        assert_eq!(migrated[0].content, "body");
+    }
+
     #[tokio::test]
     async fn a_total_never_handed_out_is_not_a_complete_listing() {
         let (url, _) = serve_index(45, false).await;

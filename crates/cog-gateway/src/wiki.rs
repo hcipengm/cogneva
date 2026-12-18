@@ -381,6 +381,73 @@ pub async fn doc_sync_project_handler(
     }
 }
 
+/// Read a pending proposal's bytes from the object key carried in
+/// `object_ref`, with a fallback for older records that stored the legacy
+/// content-addressed key (or a URI containing the key).
+async fn read_proposal_object(
+    objects: &dyn cog_core::ObjectBackend,
+    wb: &cog_core::contract::event_doc_sync::DocWritebackView,
+) -> cog_core::SFResult<Option<Vec<u8>>> {
+    if let Some(bytes) = objects.get(&wb.object_ref).await? {
+        return Ok(Some(bytes));
+    }
+    let legacy = if wb.doc_path.starts_with("principles/") {
+        wb.object_ref
+            .find("doc-sync/sealed/")
+            .map(|at| wb.object_ref[at..].to_string())
+    } else {
+        Some(format!("doc-sync/{}", wb.proposed_sha256))
+    };
+    match legacy {
+        Some(key) if key != wb.object_ref => objects.get(&key).await,
+        _ => Ok(None),
+    }
+}
+
+/// Retry one pending proposal through the path its document root requires:
+/// principles must pass sealed-bundle verification, design documents take the
+/// plain writeback path.
+async fn retry_pending_writeback(
+    service: &dyn cog_core::contract::event_doc_sync::DocSyncService,
+    objects: &dyn cog_core::ObjectBackend,
+    wb: &cog_core::contract::event_doc_sync::DocWritebackView,
+) -> cog_core::SFResult<Vec<cog_core::contract::event_doc_sync::DocSyncFact>> {
+    let Some(bytes) = read_proposal_object(objects, wb).await? else {
+        return Err(cog_core::SFError::Validation(format!(
+            "pending writeback object is missing: {}",
+            wb.object_ref
+        )));
+    };
+    if wb.doc_path.starts_with("principles/") {
+        service
+            .submit_principle_writeback(
+                &wb.doc_path,
+                &bytes,
+                &wb.base_rev,
+                &wb.base_sha256,
+                &wb.object_ref,
+                Some(wb.author.as_str()),
+                None,
+            )
+            .await
+    } else {
+        let content = String::from_utf8(bytes).map_err(|e| {
+            cog_core::SFError::Validation(format!("pending writeback bytes are not UTF-8: {e}"))
+        })?;
+        service
+            .submit_design_writeback(
+                &wb.doc_path,
+                &content,
+                &wb.base_rev,
+                &wb.base_sha256,
+                &wb.object_ref,
+                Some(wb.author.as_str()),
+                None,
+            )
+            .await
+    }
+}
+
 /// `POST /api/v1/wiki/doc-sync/retry-writebacks` — retry pending proposals
 /// whose bytes are already in the content-addressed object store.
 pub async fn doc_sync_retry_writebacks_handler(State(state): State<Arc<GatewayState>>) -> Response {
@@ -412,32 +479,8 @@ pub async fn doc_sync_retry_writebacks_handler(State(state): State<Arc<GatewaySt
     let mut retried = Vec::new();
     let mut errors = Vec::new();
     for wb in pending {
-        let key = format!("doc-sync/{}", wb.proposed_sha256);
-        match objects.get(&key).await {
-            Ok(Some(bytes)) => match String::from_utf8(bytes) {
-                Ok(content) => match service
-                    .submit_design_writeback(
-                        &wb.doc_path,
-                        &content,
-                        &wb.base_rev,
-                        &wb.base_sha256,
-                        &wb.object_ref,
-                        Some(wb.author.as_str()),
-                        None,
-                    )
-                    .await
-                {
-                    Ok(facts) => retried.push(json!({"doc_path": wb.doc_path, "facts": facts})),
-                    Err(error) => {
-                        errors.push(json!({"doc_path": wb.doc_path, "error": error.to_string()}))
-                    }
-                },
-                Err(error) => {
-                    errors.push(json!({"doc_path": wb.doc_path, "error": error.to_string()}))
-                }
-            },
-            Ok(None) => errors
-                .push(json!({"doc_path": wb.doc_path, "error": format!("missing object {key}")})),
+        match retry_pending_writeback(service.as_ref(), objects.as_ref(), &wb).await {
+            Ok(facts) => retried.push(json!({"doc_path": wb.doc_path, "facts": facts})),
             Err(error) => errors.push(json!({"doc_path": wb.doc_path, "error": error.to_string()})),
         }
     }
@@ -522,13 +565,10 @@ pub async fn doc_sync_writeback_handler(
             .into_response();
     };
     let digest = sha256_hex(req.content.as_bytes());
-    let object_ref = match objects
-        .put(&format!("doc-sync/{digest}"), req.content.as_bytes())
-        .await
-    {
-        Ok(uri) => uri,
-        Err(error) => return sync_error_response(error),
-    };
+    let object_ref = format!("doc-sync/{digest}");
+    if let Err(error) = objects.put(&object_ref, req.content.as_bytes()).await {
+        return sync_error_response(error);
+    }
     let agent = claims_ref(&claims).map(|c| c.sub.as_str());
     match service
         .submit_design_writeback(
@@ -591,13 +631,10 @@ pub async fn doc_sync_principle_writeback_handler(
         }
     };
     let digest = sha256_hex(&sealed);
-    let object_ref = match objects
-        .put(&format!("doc-sync/sealed/{digest}"), &sealed)
-        .await
-    {
-        Ok(uri) => uri,
-        Err(error) => return sync_error_response(error),
-    };
+    let object_ref = format!("doc-sync/sealed/{digest}");
+    if let Err(error) = objects.put(&object_ref, &sealed).await {
+        return sync_error_response(error);
+    }
     let agent = claims_ref(&claims).map(|c| c.sub.as_str());
     match service
         .submit_principle_writeback(
@@ -620,6 +657,7 @@ pub async fn doc_sync_principle_writeback_handler(
 mod tests {
     use super::*;
     use crate::test_support::claims;
+    use cog_core::ObjectBackend;
 
     fn doc(path: &str) -> cog_core::WikiDocument {
         cog_core::WikiDocument {
@@ -653,6 +691,115 @@ mod tests {
     fn authenticated_gets_workspace_prefix() {
         let c = claims(&["ws-alpha"]);
         assert_eq!(ns_prefix(Some(&c)), Some("ws-alpha/".to_string()));
+    }
+
+    struct RecordingSync {
+        calls: std::sync::Mutex<Vec<(String, Vec<u8>, String)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::contract::event_doc_sync::DocSyncService for RecordingSync {
+        async fn project_snapshot(
+            &self,
+            _agent_id: Option<&str>,
+            _task_id: Option<&str>,
+        ) -> cog_core::SFResult<Vec<cog_core::contract::event_doc_sync::DocSyncFact>> {
+            Ok(Vec::new())
+        }
+
+        async fn submit_design_writeback(
+            &self,
+            doc_path: &str,
+            content: &str,
+            _base_rev: &str,
+            _base_sha256: &str,
+            object_ref: &str,
+            _agent_id: Option<&str>,
+            _task_id: Option<&str>,
+        ) -> cog_core::SFResult<Vec<cog_core::contract::event_doc_sync::DocSyncFact>> {
+            self.calls.lock().unwrap().push((
+                format!("design:{doc_path}"),
+                content.as_bytes().to_vec(),
+                object_ref.to_string(),
+            ));
+            Ok(Vec::new())
+        }
+
+        async fn submit_principle_writeback(
+            &self,
+            doc_path: &str,
+            sealed_envelope: &[u8],
+            _base_rev: &str,
+            _base_sha256: &str,
+            object_ref: &str,
+            _agent_id: Option<&str>,
+            _task_id: Option<&str>,
+        ) -> cog_core::SFResult<Vec<cog_core::contract::event_doc_sync::DocSyncFact>> {
+            self.calls.lock().unwrap().push((
+                format!("principle:{doc_path}"),
+                sealed_envelope.to_vec(),
+                object_ref.to_string(),
+            ));
+            Ok(Vec::new())
+        }
+    }
+
+    fn pending(
+        doc_path: &str,
+        proposed_sha256: &str,
+        object_ref: &str,
+    ) -> cog_core::contract::event_doc_sync::DocWritebackView {
+        cog_core::contract::event_doc_sync::DocWritebackView {
+            doc_path: doc_path.into(),
+            base_rev: "rev1".into(),
+            base_sha256: "a".repeat(64),
+            proposed_sha256: proposed_sha256.into(),
+            object_ref: object_ref.into(),
+            author: "editor".into(),
+            at: "2026-12-18T00:00:00Z".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn retry_sends_principles_through_the_sealed_path() {
+        let objects = cog_test_support::MemoryObjectBackend::new();
+        let sealed_key = "doc-sync/sealed/sealedhash";
+        objects.put(sealed_key, b"sealed-bytes").await.unwrap();
+        let service = RecordingSync {
+            calls: std::sync::Mutex::new(Vec::new()),
+        };
+        retry_pending_writeback(
+            &service,
+            &objects,
+            &pending("principles/no-hardcoding.md", "contenthash", sealed_key),
+        )
+        .await
+        .unwrap();
+        let calls = service.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "principle:principles/no-hardcoding.md");
+        assert_eq!(calls[0].1, b"sealed-bytes");
+    }
+
+    #[tokio::test]
+    async fn retry_sends_design_documents_through_the_plain_path() {
+        let objects = cog_test_support::MemoryObjectBackend::new();
+        let key = "doc-sync/contenthash";
+        objects.put(key, b"design body").await.unwrap();
+        let service = RecordingSync {
+            calls: std::sync::Mutex::new(Vec::new()),
+        };
+        retry_pending_writeback(
+            &service,
+            &objects,
+            &pending("specs/design.md", "contenthash", key),
+        )
+        .await
+        .unwrap();
+        let calls = service.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "design:specs/design.md");
+        assert_eq!(calls[0].1, b"design body");
     }
 
     #[test]
