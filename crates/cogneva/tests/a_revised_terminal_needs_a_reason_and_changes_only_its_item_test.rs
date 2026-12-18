@@ -71,13 +71,16 @@ fn a_revision_changes_only_the_item_it_names() {
     assert_eq!(others[0].terminal, "someone else's goal");
 }
 
-/// 事实的形状与清单项：修订是 `task` 这一族里 `terminal_revised` 那一步，载荷的
+/// 事实的形状与清单项：修订是 `task.terminal_revised` 这一条事实，载荷的
 /// 每一格都在清单里点了名——少一格，读的人就不知道那一条里有什么。
 #[test]
 fn the_fact_and_its_payload_are_catalogued() {
-    let fields =
-        cog_core::contract::event_payload::payload_fields_for("task", "terminal_revised", 1)
-            .expect("terminal_revised 没有登记在载荷清单里");
+    let fields = cog_core::contract::event_payload::payload_fields_for(
+        "task.terminal_revised",
+        "terminal_revised",
+        1,
+    )
+    .expect("terminal_revised 没有登记在载荷清单里");
     let names: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
     for needed in ["item_id", "previous", "terminal", "reason"] {
         assert!(

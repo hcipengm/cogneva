@@ -45,7 +45,7 @@ SELECT event_id, task_id, task_kind, at FROM (
          COALESCE(e.attributes::jsonb #>> '{task,input,task_kind}', '') AS task_kind,
          e.at
     FROM cogneva_event e
-   WHERE e.kind = 'task_defined'
+   WHERE e.kind IN ('task_defined', 'task.defined')
      AND e.attributes::jsonb #>> '{task,input,evolution_mode}' = 'generate_change'
    ORDER BY e.task_id, e.at ASC, e.event_id ASC
 ) first_def
@@ -79,7 +79,7 @@ HAVING NOT bool_or(le.kind = 'intent_received')
 CONTRACT_START = """
 SELECT to_char(min(e.at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
   FROM cogneva_event e
- WHERE e.kind = 'task_defined'
+ WHERE e.kind IN ('task_defined', 'task.defined')
    AND NULLIF(e.attributes::jsonb #>> '{task,input,intent_id}', '') IS NOT NULL
 """
 

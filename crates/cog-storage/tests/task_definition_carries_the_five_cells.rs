@@ -59,7 +59,7 @@ async fn a_definition_writes_its_cells_as_columns_and_the_reader_folds_the_last_
         .expect("write the first definition");
 
     let columns: (String, String, String) = sqlx::query_as(
-        "SELECT terminal, now, gap FROM task_defined \
+        "SELECT terminal, now, gap FROM task_definition_read \
           WHERE task_id = 'cell-task' ORDER BY rev DESC LIMIT 1",
     )
     .fetch_one(&pool)
@@ -71,7 +71,7 @@ async fn a_definition_writes_its_cells_as_columns_and_the_reader_folds_the_last_
     );
     // 字段是正本：写下去的这一份不再留输入里的副本。
     let input: String = sqlx::query_scalar(
-        "SELECT input FROM task_defined WHERE task_id = 'cell-task' ORDER BY rev DESC LIMIT 1",
+        "SELECT input FROM task_definition_read WHERE task_id = 'cell-task' ORDER BY rev DESC LIMIT 1",
     )
     .fetch_one(&pool)
     .await
@@ -125,7 +125,7 @@ async fn a_definition_writes_its_cells_as_columns_and_the_reader_folds_the_last_
         .await
         .expect("write the legacy definition");
     let lifted: (String, String, String) = sqlx::query_as(
-        "SELECT terminal, now, gap FROM task_defined \
+        "SELECT terminal, now, gap FROM task_definition_read \
           WHERE task_id = 'legacy-task' ORDER BY rev DESC LIMIT 1",
     )
     .fetch_one(&pool)

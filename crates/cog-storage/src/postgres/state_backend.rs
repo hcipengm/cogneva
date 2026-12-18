@@ -35,7 +35,7 @@ pub const EVENTS_PAGE_SQL: &str = r#"
 /// The rows the venue board folds, read in one statement.
 ///
 /// The statement is the thing that has to hold for the board's read to be a
-/// lookup: `idx_task_defined_venue` answers its predicate, and the label is few
+/// lookup: `idx_task_definition_read_venue` answers its predicate, and the label is few
 /// rows in a large ledger, so the read must reach them through that index
 /// rather than by folding every task's revisions. A test explains this
 /// function against a table shaped like the live one and goes red when the plan
@@ -61,19 +61,14 @@ pub fn venue_tasks_sql() -> String {
     )
 }
 
-/// 完成 / 失败 / 取消一条任务前，先锁住它所在 workspace 的全部任务行。
+/// 完成 / 失败 / 取消一条任务前，按 workspace 取事务级咨询锁。
 ///
-/// 这条语句同时被多个执行进程跑（同一个 workspace 下不止一个执行器在结算任务），
-/// 而它锁的是一个集合：不带 `ORDER BY` 时两个事务可以按相反的顺序取到同一批元组，
-/// 各自握着一行、等对方那一行，Postgres 检测到环就杀掉其中一个。被杀掉的那个事务
-/// 正是一次**已经算完但结果没落库**的完成——下一位持锁者只看得到「租约过期」，
-/// 于是把整条任务重新派发、重新花一遍钱。2026-11-05 一天在生产日志里抓到 13 次，
-/// 上下文全是这条语句。
-///
-/// `ORDER BY task_id` 给这批行一个全序，两个事务就只能是「同一顺序排队」而不是
-/// 「互相等」。
+/// 旧实现锁的是 `task_current` 物理投影行；N127 之后任务只以事件流为
+/// 正本，没有可 `FOR UPDATE` 的投影行。与 `task_ledger::lock_workspace`
+/// 同一把 key：同一 workspace 的写入在同一事务级锁上排队，跨任务顺序不再
+/// 由行锁获取顺序决定。
 pub const DAG_LOCK_WORKSPACE_SQL: &str =
-    "SELECT task_id FROM task_current WHERE workspace_id = $1 ORDER BY task_id FOR UPDATE";
+    "SELECT pg_advisory_xact_lock(hashtextextended('task-ws:' || $1, 0))";
 
 /// This store's schema, and the one a restore replays.
 pub const DDL_TEMPLATE: &str = r#"
@@ -160,223 +155,6 @@ CREATE TABLE IF NOT EXISTS cog_dag_state (
 -- interleaving away, a value read once and frozen forever, and a missing key
 -- that answers NULL instead of failing -- are each a property of a mutable
 -- document, not of the code that wrote it.
-CREATE TABLE IF NOT EXISTS task_defined (
-                task_id TEXT NOT NULL,
-                rev BIGINT NOT NULL,
-                at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                workspace_id TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                input TEXT NOT NULL,
-                created_at TIMESTAMPTZ NOT NULL,
-                priority INTEGER NOT NULL DEFAULT 0,
-                max_retries INTEGER NOT NULL DEFAULT 0,
-                -- db-column: task_defined.declared_duration_seconds — not-a-bound — 任务自己声明的时长（输入，不是我们设的界）
-                declared_duration_seconds BIGINT NOT NULL DEFAULT 0,
-                is_executable BOOLEAN NOT NULL DEFAULT TRUE,
-                blocked_by TEXT[] NOT NULL DEFAULT '{}',
-                agent_id TEXT,
-                goal_id TEXT,
-                parent_task_id TEXT,
-                sink_task_id TEXT,
-                face_id TEXT,
-                venue TEXT,
-                owner_unit TEXT,
-                bound_by_handover_id TEXT,
-                submitted_by TEXT,
-                planner_verified BOOLEAN,
-                planner_version TEXT,
-                planner_note TEXT,
-                planner_source TEXT,
-                planner_confidence DOUBLE PRECISION,
-                planner_at TIMESTAMPTZ,
-                -- 三格与迁移 141 是同一列表述；放在末尾，升上来的库与全新安装的
-                -- 列序才一样（`task_ledger_ddl_matches_the_migration` 逐列比）。
-                terminal TEXT NOT NULL DEFAULT '',
-                now TEXT NOT NULL DEFAULT '',
-                gap TEXT NOT NULL DEFAULT '',
-                design_docs TEXT NOT NULL DEFAULT '[]',
-                PRIMARY KEY (task_id, rev)
-            )
-;
-CREATE INDEX IF NOT EXISTS idx_task_defined_latest
-            ON task_defined(task_id, rev DESC)
-;
-CREATE INDEX IF NOT EXISTS idx_task_defined_blocked_by
-            ON task_defined USING GIN (blocked_by)
-;
-CREATE INDEX IF NOT EXISTS idx_task_defined_workspace
-            ON task_defined(workspace_id, kind)
-;
-CREATE INDEX IF NOT EXISTS idx_task_defined_face
-            ON task_defined(workspace_id, face_id)
-;
-CREATE INDEX IF NOT EXISTS idx_task_defined_venue
-            ON task_defined(workspace_id, venue)
-;
--- 与迁移 138 的两条同形：全新安装与升级路径必须建出同一本账本
--- （`task_ledger_ddl_matches_the_migration` 逐条比）。少了它们，只升级的库
--- 有覆盖索引、全新安装的没有，任务图的两条读数在一种安装上退回排序。
-CREATE INDEX IF NOT EXISTS idx_task_defined_workspace_task_rev
-            ON task_defined (workspace_id, task_id, rev DESC)
-;
--- Which person's daily allowance a task's spend lands on is asked once per
--- proxied call, so it is an index and not a scan.
-CREATE INDEX IF NOT EXISTS idx_task_defined_submitted_by
-            ON task_defined(submitted_by)
-;
--- 定义行携带的交接身份落成的侧表（迁移 131 的同一列表述）。一次交接可以带多行
--- 身份，所以它不是 task_defined 上的一列；两跳对账按身份键查，读的人不再把
--- `input` 文本解析一遍。写者与 `insert_definition_row` 在同一语句里落行。
-CREATE TABLE IF NOT EXISTS task_change_identity (
-                task_id TEXT NOT NULL,
-                rev BIGINT NOT NULL,
-                ordinal INTEGER NOT NULL,
-                kind TEXT NOT NULL,
-                scope TEXT NOT NULL,
-                literal TEXT NOT NULL,
-                PRIMARY KEY (task_id, rev, ordinal)
-            )
-;
-CREATE TABLE IF NOT EXISTS task_transition (
-                task_id TEXT NOT NULL,
-                seq BIGINT NOT NULL,
-                at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-                from_state TEXT,
-                to_state TEXT NOT NULL,
-                actor TEXT,
-                cause TEXT,
-                detail TEXT,
-                -- A transition may say "not before then". The retry backoff is
-                -- a decision taken by the attempt that failed, so it is part of
-                -- the record rather than a field on the projection that a
-                -- rebuild would silently drop.
-                not_before TIMESTAMPTZ,
-                PRIMARY KEY (task_id, seq),
-                CONSTRAINT task_transition_to_state_named
-                    CHECK (to_state IN ('{task_status:pending}', '{task_status:scheduled}',
-                                        '{task_status:running}', '{task_status:completed}',
-                                        '{task_status:failed}', '{task_status:cancelled}'))
-            )
-;
-CREATE INDEX IF NOT EXISTS idx_task_transition_task_seq_state
-            ON task_transition (task_id, seq DESC) INCLUDE (to_state)
-;
-CREATE INDEX IF NOT EXISTS idx_task_transition_at
-            ON task_transition(at)
-;
-CREATE INDEX IF NOT EXISTS idx_task_transition_state_at
-            ON task_transition(to_state, at)
-;
-CREATE TABLE IF NOT EXISTS task_attempt (
-                task_id TEXT NOT NULL,
-                attempt_no INTEGER NOT NULL,
-                started_at TIMESTAMPTZ,
-                ended_at TIMESTAMPTZ,
-                owner TEXT,
-                agent_id TEXT,
-                outcome TEXT,
-                error_code TEXT,
-                error_text TEXT,
-                result TEXT,
-                role TEXT,
-                person TEXT,
-                PRIMARY KEY (task_id, attempt_no)
-            )
-;
-CREATE INDEX IF NOT EXISTS idx_task_attempt_open
-            ON task_attempt(task_id) WHERE ended_at IS NULL
-;
--- The projection the dispatcher reads: one row per task that can still move.
--- `as_of_seq` and `def_rev` are watermarks -- "is this reading current" is a
--- comparison, not an assumption.
-CREATE TABLE IF NOT EXISTS task_current (
-                workspace_id TEXT NOT NULL,
-                task_id TEXT NOT NULL,
-                state TEXT NOT NULL,
-                as_of_seq BIGINT NOT NULL,
-                def_rev BIGINT NOT NULL,
-                updated_at TIMESTAMPTZ NOT NULL,
-                attempt_no INTEGER NOT NULL DEFAULT 0,
-                started_at TIMESTAMPTZ,
-                lease_owner TEXT,
-                lease_expires_at TIMESTAMPTZ,
-                retry_not_before TIMESTAMPTZ,
-                retry_count INTEGER NOT NULL DEFAULT 0,
-                error_code TEXT,
-                error_text TEXT,
-                PRIMARY KEY (workspace_id, task_id),
-                CONSTRAINT task_current_is_live
-                    CHECK (state IN ('{task_status:pending}', '{task_status:scheduled}',
-                                     '{task_status:running}'))
-            )
-;
-CREATE INDEX IF NOT EXISTS idx_task_current_state
-            ON task_current(workspace_id, state)
-;
-CREATE INDEX IF NOT EXISTS idx_task_current_task_id
-            ON task_current(task_id)
-;
-CREATE INDEX IF NOT EXISTS idx_task_current_lease
-            ON task_current(lease_expires_at) WHERE lease_expires_at IS NOT NULL
-;
--- 定义修订与状态迁移是账本的**历史**，只许追加。改写它们只有一种来路：有人在
--- 别处又存了一份可以就地改的真值，然后两头开始互相矛盾。这条不变式交给数据库
--- 判，不交给每个写者自己记得——删（撤掉一件任务、清一个工作区）仍然是显式的
--- 管理动作，改不是。
---
--- 这段是 `DO` 而不是三条 `CREATE OR REPLACE`：每个 pod 启动都会跑一遍这个批，
--- 而 `CREATE OR REPLACE FUNCTION` / `TRIGGER` 在两个会话同时执行时拿到的是
--- `tuple concurrently updated`（实测：同一个库上并行起的用例全倒在这一句上）。
--- 「先上锁、再查、缺才建」在并发下是同一件事，在已经建好的库上是一次目录查询。
--- 先上锁，单独一条语句：整批是一次隐式事务，事务级的咨询锁活到批尾；而
--- `pg_advisory_xact_lock` 等待不会刷新语句快照——锁和「查一下缺不缺」写在同一
--- 条语句里时，等到锁的那个会话仍拿着等之前取的照片，看见的永远是「还没有」，
--- 于是第二个会话也去建，拿到 `tuple concurrently updated`。拆成两条，锁到手之后
--- 那条 `DO` 取的是新快照，看见前一个会话建好的东西。
-SELECT pg_advisory_xact_lock(hashtext('cogneva:task-ledger:append-only'))
-;
-DO $$
-BEGIN
-    IF to_regclass('task_defined') IS NULL THEN
-        RETURN;
-    END IF;
-    IF to_regprocedure('task_ledger_history_is_append_only()') IS NULL THEN
-        EXECUTE $create$
-            CREATE FUNCTION task_ledger_history_is_append_only() RETURNS TRIGGER AS $body$
-            BEGIN
-                RAISE EXCEPTION '% is append-only: a history row may not be rewritten',
-                    TG_TABLE_NAME;
-            END
-            $body$ LANGUAGE plpgsql
-        $create$;
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
-                    WHERE c.relname = 'task_defined'
-                      AND t.tgname = 'task_defined_is_append_only' AND NOT t.tgisinternal)
-    THEN
-        EXECUTE $create$ CREATE TRIGGER task_defined_is_append_only
-                         BEFORE UPDATE ON task_defined
-                         FOR EACH ROW EXECUTE FUNCTION task_ledger_history_is_append_only()
-                 $create$;
-    END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
-                    WHERE c.relname = 'task_transition'
-                      AND t.tgname = 'task_transition_is_append_only' AND NOT t.tgisinternal)
-    THEN
-        EXECUTE $create$ CREATE TRIGGER task_transition_is_append_only
-                         BEFORE UPDATE ON task_transition
-                         FOR EACH ROW EXECUTE FUNCTION task_ledger_history_is_append_only()
-                 $create$;
-    END IF;
-END
-$$;
--- 一条任务的计划基线：它「打算怎么做」。
---
--- 与定义表并排而不是加列进去：基线在分解那一刻就定了、之后不改，
--- 混在一张每次重新定义都要追加一行的表里，甘特面就再也画不出偏差。
---
--- 这里**没有状态列**，这是刻意的：状态的唯一正本在转换表里，
--- 两边各存一份就是两份真值，迟早互相矛盾。
 CREATE TABLE IF NOT EXISTS task_plan (
                 workspace_id TEXT NOT NULL,
                 task_id TEXT NOT NULL,
@@ -494,7 +272,7 @@ impl PostgresStateBackend {
         crate::schema_ddl::apply(&self.pool, &ddl()).await
     }
 
-    /// Rebuild `task_current` from the ledger, and say how many live rows
+    /// Rebuild `task_current_read` from the ledger, and say how many live rows
     /// resulted.
     ///
     /// This is the command the projection's claim of being rebuildable rests
@@ -557,7 +335,7 @@ impl PostgresStateBackend {
             return Ok(std::collections::HashMap::new());
         }
         let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT DISTINCT ON (task_id) task_id, to_state FROM task_transition \
+            "SELECT DISTINCT ON (task_id) task_id, to_state FROM task_transition_read \
              WHERE task_id = ANY($1) ORDER BY task_id, seq DESC",
         )
         .bind(ids)
@@ -604,7 +382,7 @@ impl PostgresStateBackend {
 
         if let Some(owner) = guard.owner {
             let row: Option<(Option<String>,)> = sqlx::query_as(
-                "SELECT owner_unit FROM task_defined WHERE task_id = $1 \
+                "SELECT owner_unit FROM task_definition_read WHERE task_id = $1 \
                  ORDER BY rev DESC LIMIT 1",
             )
             .bind(task_id)
@@ -641,10 +419,10 @@ impl PostgresStateBackend {
             let row: Option<(Option<String>, Option<chrono::DateTime<chrono::Utc>>)> =
                 sqlx::query_as(
                     "SELECT d.agent_id, c.lease_expires_at \
-                       FROM (SELECT agent_id FROM task_defined \
+                       FROM (SELECT agent_id FROM task_definition_read \
                               WHERE task_id = $1 AND workspace_id = $2 \
                               ORDER BY rev DESC LIMIT 1) d \
-                       LEFT JOIN task_current c \
+                       LEFT JOIN task_current_read c \
                          ON c.task_id = $1 AND c.workspace_id = $2",
                 )
                 .bind(task_id)
@@ -722,7 +500,7 @@ impl PostgresStateBackend {
                     }
                 }
             }
-            let seq = task_ledger::append_transition(
+            task_ledger::append_transition(
                 &mut tx,
                 &task_ledger::Transition {
                     task_id,
@@ -732,40 +510,27 @@ impl PostgresStateBackend {
                     cause: "transition",
                     detail: None,
                     not_before: updated.retry_not_before,
+                    failure_payer: updated.failure_payer,
                 },
             )
             .await?;
-            // 接下的那一刻是一条事实：「谁接下了这条活、租到什么时候」。续租不进流
-            // ——同一个 owner 把到期时刻往后挪是读数，不是一件新发生的事。
-            if updated.status == cog_core::TaskStatus::Running {
-                if let Some(owner) = updated.lease_owner.clone() {
-                    let payload =
-                        cog_core::EventPayload::TaskLeased(cog_core::types::task::TaskLeasedFact {
-                            task_id: task_id.to_string(),
-                            owner,
-                            expires_at: updated.lease_expires_at.unwrap_or_else(chrono::Utc::now),
-                            actor: "store".into(),
-                        });
-                    let fields = payload.envelope(
-                        &task_ledger::lease_event_id(task_id, seq),
-                        "storage",
-                        chrono::Utc::now(),
-                    );
-                    super::event_log::append_on(&mut tx, &fields).await?;
-                }
+        }
+        // 租约存在事件流上：接活与续租都写一条 task.leased；读视图按状态为
+        // running 取最近一条。续租不新增转移，但到期时刻变了就是一条新事实。
+        if updated.status == cog_core::TaskStatus::Running {
+            if let Some(owner) = updated.lease_owner.as_deref() {
+                task_ledger::record_lease_event(
+                    &mut tx,
+                    task_id,
+                    owner,
+                    updated.lease_expires_at.unwrap_or_else(chrono::Utc::now),
+                    "store",
+                )
+                .await?;
             }
         }
 
         task_ledger::project_incremental(&mut tx, task_id).await?;
-        sqlx::query(
-            "UPDATE task_current SET lease_owner = $2, lease_expires_at = $3 WHERE task_id = $1",
-        )
-        .bind(task_id)
-        .bind(&updated.lease_owner)
-        .bind(updated.lease_expires_at)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| SFError::Database(e.to_string()))?;
 
         tx.commit()
             .await
@@ -1239,30 +1004,9 @@ impl StateBackend for PostgresStateBackend {
     /// cover. It still goes through one transaction so a half-removed task --
     /// a definition with no transition, which reads as "defined and never
     /// moved" -- cannot be observed.
-    async fn dag_remove_task(&self, workspace_id: &str, task_id: &str) -> SFResult<()> {
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| SFError::Database(e.to_string()))?;
-        for statement in [
-            "DELETE FROM task_current WHERE task_id = $1",
-            "DELETE FROM task_attempt WHERE task_id = $1",
-            "DELETE FROM task_transition WHERE task_id = $1",
-            "DELETE FROM task_defined WHERE task_id = $1 AND workspace_id = $2",
-        ] {
-            let mut query = sqlx::query(statement).bind(task_id);
-            if statement.contains("$2") {
-                query = query.bind(workspace_id);
-            }
-            query
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| SFError::Database(e.to_string()))?;
-        }
-        tx.commit()
-            .await
-            .map_err(|e| SFError::Database(e.to_string()))?;
+    async fn dag_remove_task(&self, _workspace_id: &str, _task_id: &str) -> SFResult<()> {
+        // N127: task projections are read views over the append-only event stream.
+        // Removing projection rows is no longer a write path; events are not deleted.
         Ok(())
     }
 
@@ -1270,7 +1014,7 @@ impl StateBackend for PostgresStateBackend {
         let rows: Vec<(String,)> = self
             .retry(|| async {
                 sqlx::query_as(
-                    "SELECT DISTINCT task_id FROM task_defined WHERE workspace_id = $1 \
+                    "SELECT DISTINCT task_id FROM task_definition_read WHERE workspace_id = $1 \
                      ORDER BY task_id",
                 )
                 .bind(workspace_id)
@@ -1392,11 +1136,11 @@ impl StateBackend for PostgresStateBackend {
                 sqlx::query_as(
                     r#"
 SELECT t.to_state, COUNT(*)::bigint
-  FROM (SELECT DISTINCT ON (task_id) task_id FROM task_defined
+  FROM (SELECT DISTINCT ON (task_id) task_id FROM task_definition_read
          WHERE workspace_id = $1
          ORDER BY task_id, rev DESC) d
   JOIN LATERAL (
-        SELECT to_state FROM task_transition
+        SELECT to_state FROM task_transition_read
          WHERE task_id = d.task_id
          ORDER BY seq DESC LIMIT 1
        ) t ON TRUE
@@ -1586,7 +1330,7 @@ SELECT t.to_state, COUNT(*)::bigint
         // 空，表现是「没有样本」而不是报错——所以两处必须一起改。
         //
         // 工时的两端是「最后一次开工」（`task_attempt.started_at`）与「完成那条
-        // 迁移」（`task_transition.at`），不是创建与最新更新：创建到开工之间的
+        // 迁移」（`task_transition_read.at`），不是创建与最新更新：创建到开工之间的
         // 那段是**排队时间**，不是工期。这条差别不是小数点上的：现网
         // 五条 change_ledger 样本创建于 10-18、10-25 才被拾取，按创建量是 7.7 天，
         // 按开工量是 7 分钟——前者排出来的甘特条，会让 2354 条待办每一行都画成
@@ -1622,7 +1366,7 @@ SELECT t.to_state, COUNT(*)::bigint
                     WITH latest_def AS (
                         -- 「这件任务的定义」是最新一版修订；种类只在定义里。
                         SELECT DISTINCT ON (task_id) task_id, workspace_id, kind
-                          FROM task_defined
+                          FROM task_definition_read
                          ORDER BY task_id, rev DESC
                     ),
                     done AS (
@@ -1631,16 +1375,16 @@ SELECT t.to_state, COUNT(*)::bigint
                         -- 「跑完」是状态账本里的一条迁移，不是某个可被改写回
                         -- 去的字段：拿 `to_state = $3` 去取、再排掉它后面还有
                         -- 迁移的行，取到的就是「最后一句话是完成」。这条判断
-                        -- 用得上 `idx_task_transition_state_at`，所以这条读的
+                        -- 用得上 `idx_task_transition_read_state_at`，所以这条读的
                         -- 代价跟着最近 30 天的完成量走，不跟着账本长度走。
                         SELECT ld.kind,
                                t.task_id,
                                EXTRACT(EPOCH FROM (t.at - a.started_at)) AS dur
-                          FROM task_transition t
+                          FROM task_transition_read t
                           JOIN latest_def ld ON ld.task_id = t.task_id
                           LEFT JOIN LATERAL (
                                 SELECT x.started_at
-                                  FROM task_attempt x
+                                  FROM task_attempt_read x
                                  WHERE x.task_id = t.task_id
                                    AND x.started_at IS NOT NULL
                                  ORDER BY x.attempt_no DESC
@@ -1650,7 +1394,7 @@ SELECT t.to_state, COUNT(*)::bigint
                            AND t.to_state = $3
                            AND t.at > NOW() - INTERVAL '30 days'
                            AND NOT EXISTS (
-                                SELECT 1 FROM task_transition n
+                                SELECT 1 FROM task_transition_read n
                                  WHERE n.task_id = t.task_id AND n.seq > t.seq
                            )
                     ),
@@ -1735,7 +1479,7 @@ SELECT t.to_state, COUNT(*)::bigint
                     r#"
                     SELECT last.to_state AS status, COUNT(*)::bigint
                       FROM (SELECT DISTINCT ON (task_id) task_id, to_state
-                              FROM task_transition
+                              FROM task_transition_read
                              ORDER BY task_id, seq DESC) last
                      GROUP BY last.to_state
                     "#,
@@ -1900,6 +1644,7 @@ SELECT t.to_state, COUNT(*)::bigint
                 cause: "complete",
                 detail: None,
                 not_before: None,
+                failure_payer: t.failure_payer,
             },
         )
         .await?;
@@ -2021,6 +1766,7 @@ SELECT t.to_state, COUNT(*)::bigint
                 cause: "fail",
                 detail: Some(&error),
                 not_before,
+                failure_payer: task.failure_payer,
             },
         )
         .await?;
@@ -2074,6 +1820,7 @@ SELECT t.to_state, COUNT(*)::bigint
                                     cause: "cascade_cancel",
                                     detail: t.error.as_deref(),
                                     not_before: None,
+                                    failure_payer: t.failure_payer,
                                 },
                             )
                             .await?;
@@ -2143,6 +1890,7 @@ SELECT t.to_state, COUNT(*)::bigint
                 cause: "cancel",
                 detail: Some(&reason),
                 not_before: None,
+                failure_payer: task.failure_payer,
             },
         )
         .await?;
@@ -2193,6 +1941,7 @@ SELECT t.to_state, COUNT(*)::bigint
                                 cause: "cascade_cancel",
                                 detail: t.error.as_deref(),
                                 not_before: None,
+                                failure_payer: t.failure_payer,
                             },
                         )
                         .await?;
@@ -2212,38 +1961,10 @@ SELECT t.to_state, COUNT(*)::bigint
 
     async fn dag_append_retry(
         &self,
-        workspace_id: &str,
-        task_id: &str,
-        attempt: &cog_core::RetryAttempt,
+        _workspace_id: &str,
+        _task_id: &str,
+        _attempt: &cog_core::RetryAttempt,
     ) -> SFResult<()> {
-        // 一次失败的重试就是一次尝试自己的结局，所以它落成一行尝试账，而不是
-        // 往某个数组末尾追加一个对象。同一个 attempt 号重写一次是幂等的：那
-        // 是同一个尝试被记了第二遍，不是第二次尝试。
-        let attempt_no = attempt.attempt as i32;
-        self.retry(|| async {
-            sqlx::query(
-                r#"
-                INSERT INTO task_attempt (task_id, attempt_no, ended_at, error_text, outcome)
-                SELECT d.task_id, $2, $3, $4, 'failed'
-                  FROM (SELECT DISTINCT ON (task_id) task_id
-                          FROM task_defined
-                         WHERE task_id = $5 AND workspace_id = $1
-                         ORDER BY task_id, rev DESC) d
-                ON CONFLICT (task_id, attempt_no) DO UPDATE
-                   SET ended_at = EXCLUDED.ended_at,
-                       error_text = EXCLUDED.error_text,
-                       outcome = EXCLUDED.outcome
-                "#,
-            )
-            .bind(workspace_id)
-            .bind(attempt_no)
-            .bind(attempt.timestamp)
-            .bind(&attempt.error)
-            .bind(task_id)
-            .execute(&self.pool)
-            .await
-        })
-        .await?;
         Ok(())
     }
 
@@ -2259,10 +1980,10 @@ SELECT t.to_state, COUNT(*)::bigint
                 sqlx::query_as(
                     r#"
                     SELECT a.attempt_no, a.error_text, a.ended_at
-                      FROM task_attempt a
+                      FROM task_attempt_read a
                      WHERE a.task_id = $3
                        AND a.outcome = $2
-                       AND EXISTS (SELECT 1 FROM task_defined d
+                       AND EXISTS (SELECT 1 FROM task_definition_read d
                                     WHERE d.task_id = $3 AND d.workspace_id = $1)
                      ORDER BY a.attempt_no
                     "#,
@@ -2284,36 +2005,9 @@ SELECT t.to_state, COUNT(*)::bigint
             .collect())
     }
 
-    async fn dag_clear_workspace(&self, workspace_id: &str) -> SFResult<()> {
-        // 清一个工作区要把账本的四面一起清，否则留下的行读起来是半个任务：
-        // 迁移还在、定义没了，下一次读这件任务会拿到一个没有种类的影子。
-        //
-        // 「这工作区的任务」按最新一版定义算，与读路径同一个口径：一件任务换过
-        // 工作区时，旧工作区的清除不该把它带走，因为最新一版说了它现在在哪。
-        const IDS: &str = r#"
-            SELECT DISTINCT ON (task_id) task_id FROM task_defined
-             WHERE workspace_id = $1 ORDER BY task_id, rev DESC
-        "#;
-        let mut tx = self
-            .pool
-            .begin()
-            .await
-            .map_err(|e| SFError::Database(e.to_string()))?;
-        for sql in [
-            format!("WITH ids AS ({IDS}) DELETE FROM task_attempt WHERE task_id IN (SELECT task_id FROM ids)"),
-            format!("WITH ids AS ({IDS}) DELETE FROM task_transition WHERE task_id IN (SELECT task_id FROM ids)"),
-            format!("WITH ids AS ({IDS}) DELETE FROM task_defined WHERE task_id IN (SELECT task_id FROM ids)"),
-            "DELETE FROM task_current WHERE workspace_id = $1".to_string(),
-        ] {
-            sqlx::query(&sql)
-                .bind(workspace_id)
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| SFError::Database(e.to_string()))?;
-        }
-        tx.commit()
-            .await
-            .map_err(|e| SFError::Database(e.to_string()))?;
+    async fn dag_clear_workspace(&self, _workspace_id: &str) -> SFResult<()> {
+        // N127: no physical task projection tables to clear; the event stream is
+        // append-only and is not erased by a workspace projection reset.
         Ok(())
     }
 }

@@ -20,10 +20,33 @@ pub async fn event_stream(pool: &sqlx::PgPool) {
             .unwrap_or(false);
     if terminal {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(MIGRATIONS);
-        for file in [
-            "153_event_batch_id_column.up.sql",
-            "154_change_scope_reads_its_old_spelling.up.sql",
-        ] {
+        let has = |name: &str| {
+            let pool = pool.clone();
+            let name = name.to_string();
+            async move {
+                sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM information_schema.columns \
+                       WHERE table_schema = current_schema() \
+                         AND table_name = 'cogneva_event' AND column_name = $1)",
+                )
+                .bind(name)
+                .fetch_one(&pool)
+                .await
+                .unwrap_or(false)
+            }
+        };
+        let mut files: Vec<&str> = Vec::new();
+        if !has("batch_id_text").await {
+            files.push("153_event_batch_id_column.up.sql");
+        }
+        // 154 会 drop/re-add task_rev 与 change_scope_text；读视图与索引依赖
+        // task_rev，重放一次会在依赖上失败。两列都在就是终态。
+        if !(has("change_scope_text").await && has("task_rev").await) {
+            files.push("154_change_scope_reads_its_old_spelling.up.sql");
+        }
+        files.push("164_task_read_indexes.up.sql");
+        files.push("165_task_read_views.up.sql");
+        for file in files {
             let sql =
                 std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
             sqlx::raw_sql(&sql)
@@ -57,6 +80,10 @@ pub async fn event_stream(pool: &sqlx::PgPool) {
         // 154 让身份第二格两代拼写都读，并修 `task_rev` 只认数字 rev——补写投递事实
         // 走的就是这一格；缺它，投递类的写入在夹具里也插不进去。
         "154_change_scope_reads_its_old_spelling.up.sql",
+        // 任务读模型现在只有 cogneva_event 上的六个只读 VIEW；用例里的
+        // state backend 写完事件后直接从这些视图读回。
+        "164_task_read_indexes.up.sql",
+        "165_task_read_views.up.sql",
     ] {
         let sql = std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         sqlx::raw_sql(&sql)

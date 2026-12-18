@@ -2329,35 +2329,9 @@ impl DagExecutor {
     async fn archive_terminated_tasks_store(&self) {
         // 存储权威模式下终态任务本身就是持久记录，不做"内存→细粒度存储"
         // 的搬迁（那是内存模式的归档语义）。保留行即保留审计轨迹。
-        let be = self.fg().expect("store mode");
-        let threshold =
-            chrono::Utc::now() - chrono::Duration::seconds(self.archive_after_secs as i64);
-        let all = be
-            .dag_get_all_tasks(&self.workspace_id)
-            .await
-            .unwrap_or_default();
-        let to_archive: Vec<String> = all
-            .iter()
-            .filter(|t| {
-                matches!(
-                    t.status,
-                    TaskStatus::Completed | TaskStatus::Failed | TaskStatus::Cancelled
-                ) && t.updated_at < threshold
-            })
-            .map(|t| t.id.clone())
-            .collect();
-        for task_id in &to_archive {
-            if let Err(e) = be.dag_remove_task(&self.workspace_id, task_id).await {
-                tracing::warn!("archive: dag_remove_task failed for {}: {}", task_id, e);
-            }
-        }
-        if !to_archive.is_empty() {
-            tracing::info!(
-                "Archived {} terminated task(s) from store (workspace {})",
-                to_archive.len(),
-                self.workspace_id
-            );
-        }
+        // Task 投影正改为事件流上的只读视图；这里不能删除终态任务的定义、
+        // 转移或当前行，否则投影会与事件流不一致（见 N127 终态设计）。
+        let _ = self.fg().expect("store mode");
     }
 
     pub async fn find_ready_tasks(&self) -> Vec<Task> {

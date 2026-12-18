@@ -48,6 +48,7 @@ async fn the_board_is_handed_the_labeled_rows_and_every_one_of_them() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("create the task schema");
+    cog_test_support::event_stream(&pool).await;
     for workspace in ["ws-venue", "ws-other"] {
         cog_test_support::clear_task_ledger_for(&pool, workspace)
             .await

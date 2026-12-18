@@ -41,7 +41,16 @@ pub const KIND_FAMILIES: &[KindFamily] = &[
     },
     KindFamily {
         aggregate: "task",
-        kinds: &["task_defined", "task_transition", "task"],
+        kinds: &[
+            "task_defined",
+            "task_transition",
+            "task",
+            "task.defined",
+            "task.transitioned",
+            "task.attempted",
+            "task.leased",
+            "task.terminal_revised",
+        ],
     },
     KindFamily {
         aggregate: "round",
@@ -132,7 +141,7 @@ pub fn kinds_of(aggregate: &str) -> Option<&'static [&'static str]> {
 /// 只认第 1 版：加一版时这里加一行，读侧才敢按新形状解码。读不懂的版本由读侧标
 /// `undecodable`，原文留在库里——不猜、不丢。
 pub fn payload_version_is_readable(kind: &str, version: i32) -> bool {
-    version == 1 && crate::is_known_kind(kind)
+    version == 1 && (crate::is_known_kind(kind) || crate::LEGACY_KINDS.contains(&kind))
 }
 
 /// 每一类事件的写者与读者。判据在
@@ -172,21 +181,33 @@ pub const EVENT_CLASS_CENSUS: &[EventClassRow] = &[
         why: "",
     },
     EventClassRow {
-        kind: "task_defined",
+        kind: "task.defined",
         writer: Some("crates/cog-storage/src/postgres/task_ledger.rs"),
         reader: Some("crates/cog-storage/src/postgres/task_ledger.rs"),
         why: "",
     },
     EventClassRow {
-        kind: "task_transition",
+        kind: "task.transitioned",
         writer: Some("crates/cog-storage/src/postgres/task_ledger.rs"),
         reader: Some("crates/cog-storage/src/postgres/task_ledger.rs"),
         why: "",
     },
     EventClassRow {
-        kind: "task",
+        kind: "task.attempted",
+        writer: Some("crates/cog-storage/src/postgres/task_ledger.rs"),
+        reader: Some("crates/cog-storage/src/postgres/task_ledger.rs"),
+        why: "",
+    },
+    EventClassRow {
+        kind: "task.leased",
         writer: Some("crates/cog-storage/src/postgres/state_backend.rs"),
         reader: Some("crates/cog-storage/src/postgres/task_ledger.rs"),
+        why: "",
+    },
+    EventClassRow {
+        kind: "task.terminal_revised",
+        writer: Some("crates/cog-storage/src/postgres/terminal_revisions.rs"),
+        reader: Some("crates/cog-storage/src/postgres/terminal_revisions.rs"),
         why: "",
     },
     EventClassRow {
@@ -352,7 +373,19 @@ mod tests {
     fn both_spellings_are_read_as_one_family() {
         assert_eq!(
             kinds_of("task"),
-            Some(["task_defined", "task_transition", "task"].as_slice())
+            Some(
+                [
+                    "task_defined",
+                    "task_transition",
+                    "task",
+                    "task.defined",
+                    "task.transitioned",
+                    "task.attempted",
+                    "task.leased",
+                    "task.terminal_revised",
+                ]
+                .as_slice()
+            )
         );
         assert_eq!(aggregate_of("task_transition"), "task");
         assert_eq!(aggregate_of("task"), "task");
@@ -365,9 +398,9 @@ mod tests {
     /// 版本函数：这一版只认第 1 版，且只对闭集里的词作数。
     #[test]
     fn the_readable_versions_are_named() {
-        assert!(payload_version_is_readable("task", 1));
+        assert!(payload_version_is_readable("task.defined", 1));
         assert!(payload_version_is_readable("task_defined", 1));
-        assert!(!payload_version_is_readable("task", 2));
+        assert!(!payload_version_is_readable("task.defined", 2));
         assert!(!payload_version_is_readable("no_such_kind", 1));
     }
 }

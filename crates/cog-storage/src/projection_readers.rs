@@ -82,11 +82,4 @@ pub const PROJECTION_READERS: &[ProjectionReader] = &[
         rebuild: "crates/cog-storage/src/lib.rs",
         rebuild_test: "crates/cog-storage/tests/a_principle_verdict_rebuilds_from_the_stream.rs",
     },
-    ProjectionReader {
-        table: "task_current",
-    reader: "crates/cog-storage/src/postgres/task_ledger.rs",
-    why_not_the_source: "台账是一串永不改写的转移行，「现在哪些任务还能动」要读每条任务的全部历史再折一次，而派发每一轮都问这一个问题；投影把那次折叠放在写时做掉，读时是一行一次索引。",
-    rebuilt_from: "task 台账里只追加的转移行（每一条任务的完整历史）",
-    rebuild: "crates/cog-storage/src/postgres/task_ledger.rs",
-    rebuild_test: "crates/cog-storage/tests/task_projection_rebuilds_from_the_ledger.rs",
-}];
+];

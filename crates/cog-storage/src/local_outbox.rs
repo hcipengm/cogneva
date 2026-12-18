@@ -242,7 +242,7 @@ mod tests {
         EnvelopeFields {
             event_id: id.into(),
             at: Utc.with_ymd_and_hms(2026, 12, 12, 12, 0, 0).unwrap(),
-            kind: "task_defined".into(),
+            kind: "task.defined".into(),
             step: "defined".into(),
             payload_version: 1,
             agent_id: "agent-a".into(),

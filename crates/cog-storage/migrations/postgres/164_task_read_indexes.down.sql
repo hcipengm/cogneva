@@ -1,0 +1,9 @@
+DROP INDEX IF EXISTS idx_cogneva_event_task_lease_latest;
+DROP INDEX IF EXISTS idx_cogneva_event_task_attempt_latest;
+DROP INDEX IF EXISTS idx_cogneva_event_task_transition_latest;
+DROP INDEX IF EXISTS idx_cogneva_event_task_defined_workspace;
+DROP INDEX IF EXISTS idx_cogneva_event_task_defined_latest;
+DROP INDEX IF EXISTS idx_cogneva_event_task_transition_read_latest;
+DROP INDEX IF EXISTS idx_cogneva_event_task_definition_read_workspace;
+DROP INDEX IF EXISTS idx_cogneva_event_task_definition_read_latest;
+DROP INDEX IF EXISTS idx_cogneva_event_task_definition_read_venue;

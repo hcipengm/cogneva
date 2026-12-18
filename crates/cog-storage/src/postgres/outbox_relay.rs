@@ -3,7 +3,7 @@
 //! The relay is the only process in this path that holds the database
 //! credential. It takes a session advisory lock per station, then applies each
 //! envelope through the same transaction functions the online writers use:
-//! `task_defined` goes through the ledger projection and `append_on`; every
+//! `task.defined` goes through the ledger definition writer and `append_on`; every
 //! other kind goes through `append_on` alone. The cursor is written only after
 //! the transaction commits, and a crash between those steps is repaired by the
 //! existing `(writer, idempotency_key)` identity on the next pass.
@@ -95,7 +95,7 @@ async fn replay_locked(
             .begin()
             .await
             .map_err(|e| SFError::Database(e.to_string()))?;
-        if record.envelope.kind == "task_defined" {
+        if record.envelope.kind == "task.defined" || record.envelope.kind == "task_defined" {
             task_ledger::apply_definition_envelope(&mut tx, &record.envelope).await?;
         } else {
             event_log::append_on(&mut tx, &record.envelope).await?;

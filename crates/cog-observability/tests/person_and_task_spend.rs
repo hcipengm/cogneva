@@ -24,7 +24,7 @@
 
 use chrono::{TimeZone, Utc};
 use cog_observability::usage_store::LlmUsageStore;
-use sqlx::{Executor, PgPool};
+use sqlx::PgPool;
 
 use cog_test_support::database_url;
 
@@ -57,13 +57,14 @@ async fn call_event(
     .to_string();
     sqlx::query(
         "INSERT INTO cogneva_event
-             (event_id, at, kind, step, payload_version, agent_id, idempotency_key, writer,
-              attributes)
-         VALUES ($1, $2, 'llm_call', 'call', 1, 'test', $1, 'test-writer', $3)",
+             (event_id, at, kind, step, payload_version, agent_id, task_id, idempotency_key,
+              writer, attributes)
+         VALUES ($1, $2, 'llm_call', 'call', 1, 'test', $4, $1, 'test-writer', $3)",
     )
     .bind(&id)
     .bind(at)
     .bind(&attributes)
+    .bind(task)
     .execute(pool)
     .await
     .expect("write a call event");
@@ -95,18 +96,37 @@ async fn attempt_row(
     person: Option<&str>,
     role: Option<&str>,
 ) {
+    let attrs = serde_json::json!({
+        "phase": if ended_at.is_some() { "ended" } else { "started" },
+        "attempt_no": attempt_no,
+        "started_at": started_at,
+        "ended_at": ended_at,
+        "owner": seat,
+        "agent_id": null,
+        "outcome": null,
+        "error_code": null,
+        "error_text": null,
+        "result": null,
+        "role": role,
+        "person": person,
+    })
+    .to_string();
     sqlx::query(
-        "INSERT INTO task_attempt
-             (task_id, attempt_no, started_at, ended_at, owner, role, person)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        "INSERT INTO cogneva_event \
+            (event_id, at, kind, step, payload_version, agent_id, task_id, \
+             idempotency_key, writer, attributes) \
+         VALUES ($1, $2, 'task.attempted', $3, 1, 'probe', $4, $5, 'probe', $6)",
     )
-    .bind(task_id)
-    .bind(attempt_no)
+    .bind(format!("{task_id}:attempt:{attempt_no}"))
     .bind(started_at)
-    .bind(ended_at)
-    .bind(seat)
-    .bind(role)
-    .bind(person)
+    .bind(if ended_at.is_some() {
+        "ended"
+    } else {
+        "started"
+    })
+    .bind(task_id)
+    .bind(format!("{task_id}:attempt:{attempt_no}"))
+    .bind(attrs)
     .execute(pool)
     .await
     .expect("write an attempt");
@@ -188,27 +208,6 @@ async fn prepare(url: &str) -> (PgPool, LlmUsageStore) {
         .expect("create the ledger schema");
     // 调用事实写在事件流上（读侧已经从行切过来）。
     cog_test_support::event_stream(&pool).await;
-    // 这几份读连的是任务账本。建表用 095 迁移自己那份 DDL，不在这里手抄一遍列：
-    // 手抄的建表与被测的查询各写一份，抄错一处这里照样绿，而线上那条会红。
-    let ledger_ddl = include_str!("../../cog-storage/migrations/postgres/095_task_ledger.up.sql");
-    pool.execute(ledger_ddl)
-        .await
-        .expect("create the task ledger");
-    // 095 之后加在账本上的列跟着迁移走：谁做的（126 的 `person`）与这一段的
-    // 分工（125 的 `role`）。同一理由——夹具不手抄列。
-    // 095 之后长在账本上的列跟着迁移走。清单停在哪里，后面用状态机 DDL 建表的
-    // 用例就在哪里撞「column … does not exist」：`CREATE TABLE IF NOT EXISTS` 不
-    // 补列，先建表的那条决定了库里那张表长什么样。
-    for migration in [
-        include_str!("../../cog-storage/migrations/postgres/099_tasks_declared_duration.up.sql"),
-        include_str!("../../cog-storage/migrations/postgres/125_task_attempt_role.up.sql"),
-        include_str!("../../cog-storage/migrations/postgres/126_task_attempt_person.up.sql"),
-        include_str!("../../cog-storage/migrations/postgres/141_task_cells.up.sql"),
-    ] {
-        pool.execute(migration)
-            .await
-            .expect("apply a ledger migration the reads depend on");
-    }
     (pool, store)
 }
 
@@ -223,18 +222,30 @@ async fn task_rev(
     rev: i64,
     submitted_by: Option<&str>,
 ) {
+    let attrs = serde_json::json!({
+        "rev": rev,
+        "workspace_id": workspace,
+        "task": {
+            "id": task_id,
+            "task_type": "dag_node",
+            "input": {},
+            "created_at": Utc::now(),
+            "submitted_by": submitted_by,
+            "workspace_id": workspace,
+        }
+    })
+    .to_string();
     sqlx::query(
-        "INSERT INTO task_defined
-             (task_id, rev, workspace_id, kind, input, created_at, submitted_by)
-         VALUES ($1, $2, $3, 'dag_node', 'null', NOW(), $4)
-         ON CONFLICT (task_id, rev) DO UPDATE
-            SET workspace_id = EXCLUDED.workspace_id,
-                submitted_by = EXCLUDED.submitted_by",
+        "INSERT INTO cogneva_event \
+            (event_id, at, kind, step, payload_version, agent_id, task_id, \
+             idempotency_key, workspace, writer, attributes) \
+         VALUES ($1, NOW(), 'task.defined', 'defined', 1, 'probe', $2, $3, $4, 'probe', $5)",
     )
+    .bind(format!("{task_id}:def:{rev}"))
     .bind(task_id)
-    .bind(rev)
+    .bind(format!("{task_id}:defined:{rev}"))
     .bind(workspace)
-    .bind(submitted_by)
+    .bind(attrs)
     .execute(pool)
     .await
     .expect("write a task definition");
@@ -243,11 +254,19 @@ async fn task_rev(
 /// 删掉这一次运行写下的每一版定义。按 run id 收，不按工作区收：别的用例可能正
 /// 读着它自己的工作区。
 async fn clear_tasks(pool: &PgPool, run: &str) {
-    sqlx::query("DELETE FROM task_defined WHERE task_id LIKE '%' || $1 || '%'")
-        .bind(run)
-        .execute(pool)
-        .await
-        .expect("leave the graph as it was found");
+    let pattern = format!("%{run}%");
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT task_id FROM task_definition_read WHERE task_id LIKE $1",
+    )
+    .bind(&pattern)
+    .fetch_all(pool)
+    .await
+    .expect("find fixture tasks");
+    for task_id in ids {
+        cog_test_support::purge_task(pool, &task_id)
+            .await
+            .expect("clean fixture task facts");
+    }
 }
 
 /// 按人的那份把三层证据都算进来：声明属主 → 这一发落在哪次尝试里的工号 → 任务
@@ -382,11 +401,6 @@ async fn a_persons_day_is_what_the_ledger_charges_them_by_either_evidence() {
         .execute(&pool)
         .await
         .expect("leave the event stream as it was found");
-    sqlx::query("DELETE FROM task_attempt WHERE task_id LIKE '%' || $1 || '%'")
-        .bind(run.to_string())
-        .execute(&pool)
-        .await
-        .expect("leave the attempts as they were found");
     clear_tasks(&pool, &run.to_string()).await;
 }
 
@@ -842,11 +856,6 @@ async fn one_person_day_splits_by_role_and_adds_back_up_to_the_person() {
         .execute(&pool)
         .await
         .expect("leave the event stream as it was found");
-    sqlx::query("DELETE FROM task_attempt WHERE task_id LIKE '%' || $1 || '%'")
-        .bind(run.to_string())
-        .execute(&pool)
-        .await
-        .expect("leave the attempts as they were found");
     clear_tasks(&pool, &run.to_string()).await;
 }
 

@@ -129,7 +129,7 @@ else
             case when a.acknowledged_at is null then 'f' else 't' end,
             case when a.notified_at is null then 'f' else 't' end,
             case when exists (
-                   select 1 from task_defined t
+                   select 1 from task_definition_read t
                     where t.goal_id = 'signal:persisted_alert/' || a.rule
                  ) then 't' else 'f' end
        from alerts a

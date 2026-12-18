@@ -43,6 +43,8 @@ pub enum EventPayload {
     TaskDefined(crate::types::task::TaskDefinedFact),
     /// 一次任务状态转移。
     TaskTransition(crate::types::task::TaskTransitionFact),
+    /// 一次任务尝试的开始或结束。
+    TaskAttempted(crate::types::task::TaskAttemptedFact),
     /// 一条任务的租约发出去／换到另一个员工手上。
     ///
     /// 续租（同一个 owner、只是到期时刻往后挪）不写这一条：租约的到期时刻是读数，
@@ -143,6 +145,7 @@ impl EventPayload {
             | Self::IntentTriaged(..)
             | Self::TaskDefined(..)
             | Self::TaskTransition(..)
+            | Self::TaskAttempted(..)
             | Self::TaskLeased(..)
             | Self::EmployeeRegistered(..)
             | Self::RoundOpened { .. }
@@ -204,10 +207,11 @@ impl EventPayload {
             EventPayload::BuildPlanned(..) => "build_planned",
             EventPayload::IntentRecorded(_) => "intent_received",
             EventPayload::IntentTriaged(..) => "intent_triaged",
-            EventPayload::TaskDefined(..) => "task_defined",
-            EventPayload::TaskTransition(..) => "task_transition",
+            EventPayload::TaskDefined(..) => "task.defined",
+            EventPayload::TaskTransition(..) => "task.transitioned",
+            EventPayload::TaskAttempted(..) => "task.attempted",
             // 聚合词：`step` 说这一步是什么。
-            EventPayload::TaskLeased(..) => "task",
+            EventPayload::TaskLeased(..) => "task.leased",
             EventPayload::EmployeeRegistered(..) => "employee",
             EventPayload::RoundOpened(_) => "round_opened",
             EventPayload::RoundClosed(..) => "round_closed",
@@ -226,7 +230,7 @@ impl EventPayload {
             EventPayload::SpendVerdict(..) => "spend_verdict",
             EventPayload::ChangeJudged(..) => "change_judged",
             EventPayload::ChangeDelivered(..) => "change_delivered",
-            EventPayload::TerminalRevised(..) => "task",
+            EventPayload::TerminalRevised(..) => "task.terminal_revised",
             EventPayload::ChangeLanded(..) => "change_landed",
             EventPayload::StoragePressureRaised(..) | EventPayload::StoragePressureDecided(..) => {
                 STORAGE_PRESSURE_KIND
@@ -415,6 +419,24 @@ impl EventPayload {
                 workspace: None,
                 attributes: serde_json::to_value(fact)
                     .expect("TaskTransitionFact is serializable")
+                    .to_string(),
+            },
+            EventPayload::TaskAttempted(fact) => Parts {
+                step: fact.phase.clone(),
+                agent_id: fact
+                    .agent_id
+                    .clone()
+                    .or_else(|| fact.owner.clone())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "storage".into()),
+                task_id: Some(fact.task_id.clone()),
+                idempotency_key: format!(
+                    "{}:attempt:{}:{}",
+                    fact.task_id, fact.attempt_no, fact.phase
+                ),
+                workspace: None,
+                attributes: serde_json::to_value(fact)
+                    .expect("TaskAttemptedFact is serializable")
                     .to_string(),
             },
             EventPayload::TaskLeased(fact) => Parts {
@@ -831,8 +853,9 @@ mod tests {
             "writer",
             "attributes",
         ];
-        const SAME_WORD_DIFFERENT_THING: [(&str, &str); 5] = [
-            ("task_defined", "agent_id"),
+        const SAME_WORD_DIFFERENT_THING: [(&str, &str); 6] = [
+            ("task.defined", "agent_id"),
+            ("task.attempted", "agent_id"),
             ("message_sent", "kind"),
             ("change_candidate", "kind"),
             ("change_judged", "kind"),
@@ -1044,24 +1067,29 @@ mod tests {
             "fbaef03a6e48bf000af977bcabdef4a4517b5573c2528c61fbfd81f48cb5e4ca",
         ),
         (
-            "task",
-            "leased",
-            "5582d430803a2aa7610c89826cda4ab4dfc512adbc06af4d4f71964326454cf4",
+            "task.attempted",
+            "started",
+            "f27d83385a9ce6c28073be370fc2aee136a2082a1a2dd9b224b4bb7633142514",
         ),
         (
-            "task",
-            "terminal_revised",
-            "2c5b13edccc7a230740c6c4fa55afadac89d43d8bae69dc81715a139551bbf8c",
-        ),
-        (
-            "task_defined",
+            "task.defined",
             "defined",
             "70d8794529f961a26e8a3daf66c8de24c7b56e8f890cb20fbb37589171c46371",
         ),
         (
-            "task_transition",
+            "task.leased",
+            "leased",
+            "5582d430803a2aa7610c89826cda4ab4dfc512adbc06af4d4f71964326454cf4",
+        ),
+        (
+            "task.terminal_revised",
+            "terminal_revised",
+            "2c5b13edccc7a230740c6c4fa55afadac89d43d8bae69dc81715a139551bbf8c",
+        ),
+        (
+            "task.transitioned",
             "running",
-            "9961f2d1fadea3a8a276691ab833bee28b651abfbc311115aac29397e68aff81",
+            "b7f156cd8bc840570be6c5a743d3cb4f4e4cf357ed1bd909146577552bc92428",
         ),
         (
             "tool_call",
@@ -1119,6 +1147,24 @@ mod tests {
                 actor: "worker".into(),
                 cause: "leased".into(),
                 seq: 1,
+                detail: None,
+                not_before: None,
+                failure_payer: None,
+            }),
+            EventPayload::TaskAttempted(crate::types::task::TaskAttemptedFact {
+                phase: "started".into(),
+                attempt_no: 1,
+                started_at: Some(at),
+                ended_at: None,
+                owner: Some("employee:7".into()),
+                agent_id: None,
+                outcome: None,
+                error_code: None,
+                error_text: None,
+                result: None,
+                role: Some("generator".into()),
+                person: Some("employee:7".into()),
+                task_id: "t-1".into(),
             }),
             EventPayload::TaskLeased(crate::types::task::TaskLeasedFact {
                 task_id: "t-1".into(),
@@ -1434,7 +1480,7 @@ mod tests {
             .any(|payload| payload.session().as_deref() == Some("s-1")));
         assert!(samples()
             .iter()
-            .filter(|payload| payload.kind() == "task_defined")
+            .filter(|payload| payload.kind() == "task.defined")
             .all(|payload| payload.session().is_none()));
     }
 
@@ -1471,7 +1517,7 @@ mod tests {
     #[test]
     fn every_kind_is_either_catalogued_or_exempt_with_a_reason() {
         const EXEMPT: &[(&str, &str)] = &[(
-            "task_transition",
+            "task.transitioned",
             "step 是目标状态（running/completed/…），不是固定的一步，目录按动态 step 列不出来",
         )];
         let catalogued: std::collections::BTreeSet<&str> = crate::PAYLOAD_CATALOG

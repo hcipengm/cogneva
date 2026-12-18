@@ -78,7 +78,7 @@ impl Default for EnvelopeFields {
 /// 名单按写入方分：轮次（`round_*`）、变更候选四个阶段
 /// （`change_*`）、两类调用事实（`llm_call`／`tool_call`）、意图的到达与接手
 /// （`intent_*`）。
-pub const KINDS: [&str; 26] = [
+pub const KINDS: [&str; 28] = [
     "round_opened",
     "round_closed",
     "change_candidate",
@@ -90,12 +90,13 @@ pub const KINDS: [&str; 26] = [
     "change_landed",
     "llm_call",
     "tool_call",
-    // 任务的每一次状态转移也是事实：它今天只在 `task_transition` 表里有一份，
-    // 于是「任务停在哪一步、从哪接着跑」要读那张表——而流才是正本。
-    "task_transition",
-    // 一条任务被定义（或改了一版）：任务行是这一族事实的投影。转移说的是它怎么动，
-    // 定义说的是它是什么——两样都在流上，删掉 `task_defined` 表能从流里重建。
-    "task_defined",
+    // 任务事实按 aggregate.fact 写成 task.*：定义、转移、尝试、租约、判据修订。
+    // 旧词（task_defined / task_transition / task）只做读兼容，不再写入。
+    "task.defined",
+    "task.transitioned",
+    "task.attempted",
+    "task.leased",
+    "task.terminal_revised",
     // 一条原则被判成什么（enforced / unenforced / 只有人能判）。原则账是这条事实
     // 的投影：删掉 `principle_ledger` 表，从流里读得出每条原则最后一次被判成什么。
     "principle_judged",
@@ -113,11 +114,9 @@ pub const KINDS: [&str; 26] = [
     // 一条消息被发出：谁发的、发给谁、正文、渠道。会话是它的投影；队列与走线不是
     // 事实——投递失败、重投、没人读，都是读面的事，不改写这一条。
     "message_sent",
-    // 两个**聚合词**：此后新写的任务事实与员工事实用它们，`step` 说这一步是什么
-    // （`leased`／`reclaimed`、`registered`……）。旧词（`task_defined`、
-    // `task_transition`、`employee_number_allocated`……）不改写历史，读侧经
-    // [`crate::contract::event_kinds`] 的族表一起读回来。
-    "task",
+    // 员工聚合词：此后新写的员工事实用它，`step` 说这一步是什么
+    // （`registered`／`retired`……）。旧词（`employee_number_allocated`……）
+    // 不改写历史，读侧经族表一起读回来。
     "employee",
     // 密钥生命周期的三个动作：签发、轮换、吊销。聚合词 `key`，`step` 说是哪一个；
     // 公钥与指纹进载荷，私钥永远不进事件。
@@ -147,11 +146,14 @@ pub const KINDS: [&str; 26] = [
 ///
 /// 写入口只认 [`KINDS`]；旧词写不进来。这几位是「旧词 → 新词」映射的读侧名单，
 /// 数量只随合并增长，不随新功能增长。
-pub const LEGACY_KINDS: [&str; 4] = [
+pub const LEGACY_KINDS: [&str; 7] = [
     "change_accepted",
     "change_rejected",
     "change_declared",
     "employee_number_allocated",
+    "task_defined",
+    "task_transition",
+    "task",
 ];
 
 /// 这个 kind 在闭集里吗。
@@ -337,7 +339,7 @@ mod kind_closure_tests {
         );
     }
 
-    /// 每种 kind 只出现一次，且都是写下划线小写：两个拼写就是两族事件。
+    /// 每种 kind 只出现一次，且都是写下划线/点小写：两个拼写就是两族事件。
     #[test]
     fn every_kind_is_spelt_once() {
         let mut seen = KINDS.to_vec();
@@ -346,7 +348,8 @@ mod kind_closure_tests {
         assert_eq!(seen.len(), KINDS.len(), "闭集里有拼写重复的 kind");
         for kind in KINDS {
             assert!(
-                kind.chars().all(|c| c.is_ascii_lowercase() || c == '_'),
+                kind.chars()
+                    .all(|c| c.is_ascii_lowercase() || c == '_' || c == '.'),
                 "{kind} 的拼写与其余几族不一致"
             );
         }

@@ -212,10 +212,58 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         ],
     },
     PayloadField {
+        kind: "task.defined",
+        step: "defined",
+        version: 1,
+        fields: &[("rev", "第几版"), ("task", "整条定义")],
+    },
+    // 旧 kind 的载荷形状：历史行不改写，读侧仍能按同一份字段目录解码。
+    PayloadField {
         kind: "task_defined",
         step: "defined",
         version: 1,
         fields: &[("rev", "第几版"), ("task", "整条定义")],
+    },
+    PayloadField {
+        kind: "task.attempted",
+        step: "started",
+        version: 1,
+        fields: &[
+            ("phase", "started / ended"),
+            ("attempt_no", "第几次尝试"),
+            (
+                "started_at",
+                "开始时刻（RFC 3339）；没有再结束事实时为 null",
+            ),
+            ("ended_at", "结束时刻；还在跑时为 null"),
+            ("owner", "座位持有者；null 表示没记"),
+            ("agent_id", "交结果的人；与信封 writer 不同"),
+            ("outcome", "结局状态词；还没结束时为 null"),
+            ("error_code", "失败原因词；没有为 null"),
+            ("error_text", "失败说明；没有为 null"),
+            ("result", "结果正文的 JSON 文本；没有为 null"),
+            ("role", "座位职务；带外员工为 null"),
+            ("person", "工号；没记时为 null"),
+        ],
+    },
+    PayloadField {
+        kind: "task.attempted",
+        step: "ended",
+        version: 1,
+        fields: &[
+            ("phase", "started / ended"),
+            ("attempt_no", "第几次尝试"),
+            ("started_at", "开始时刻（RFC 3339）；没有再关一条开启事实"),
+            ("ended_at", "结束时刻；还没结束时为 null"),
+            ("owner", "座位持有者；null 表示没记"),
+            ("agent_id", "交结果的人；与信封 writer 不同"),
+            ("outcome", "结局状态词；还没结束时为 null"),
+            ("error_code", "失败原因词；没有为 null"),
+            ("error_text", "失败说明；没有为 null"),
+            ("result", "结果正文的 JSON 文本；没有为 null"),
+            ("role", "座位职务；带外员工为 null"),
+            ("person", "工号；没记时为 null"),
+        ],
     },
     PayloadField {
         kind: "change_landed",
@@ -256,12 +304,32 @@ pub const PAYLOAD_CATALOG: &[PayloadField] = &[
         ],
     },
     PayloadField {
+        kind: "task.leased",
+        step: "leased",
+        version: 1,
+        fields: &[
+            ("owner", "接下这条活的人"),
+            ("expires_at", "租到什么时候（RFC 3339）"),
+        ],
+    },
+    PayloadField {
         kind: "task",
         step: "leased",
         version: 1,
         fields: &[
             ("owner", "接下这条活的人"),
             ("expires_at", "租到什么时候（RFC 3339）"),
+        ],
+    },
+    PayloadField {
+        kind: "task.terminal_revised",
+        step: "terminal_revised",
+        version: 1,
+        fields: &[
+            ("item_id", "待办的标记"),
+            ("previous", "换之前那段终态"),
+            ("terminal", "换之后的终态：完整描述做完之后世界是什么样"),
+            ("reason", "为什么换；空理由不是一次修订"),
         ],
     },
     PayloadField {

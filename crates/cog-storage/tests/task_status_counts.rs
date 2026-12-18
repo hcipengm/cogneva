@@ -52,6 +52,7 @@ async fn the_census_counts_every_workspace_and_leaves_unknown_statuses_in_the_to
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("create the task schema");
+    cog_test_support::event_stream(&pool).await;
     cog_test_support::clear_task_ledger(&pool)
         .await
         .expect("clear the task ledger");
@@ -92,8 +93,11 @@ async fn the_census_counts_every_workspace_and_leaves_unknown_statuses_in_the_to
     // parked in an undispatchable state is one nothing will ever move, and the
     // only trustworthy count of it is the one that cannot happen.
     let refused = sqlx::query(
-        "INSERT INTO task_transition (task_id, seq, to_state) \
-         VALUES ('t-6', 2, 'suspended')",
+        "INSERT INTO cogneva_event \
+            (event_id, at, kind, step, payload_version, agent_id, task_id, \
+             idempotency_key, writer, attributes) \
+         VALUES ('SUSPENDED000000000000000001', NOW(), 'task.transitioned', 'suspended', 1, \
+                 'probe', 't-6', 'suspended-1', 'probe', '{\"to\":\"suspended\"}')",
     )
     .execute(&pool)
     .await;
@@ -120,6 +124,7 @@ async fn a_workspace_census_counts_by_state_and_returns_only_the_states_asked_fo
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("create the task schema");
+    cog_test_support::event_stream(&pool).await;
     for workspace in NARROW_WORKSPACES {
         cog_test_support::clear_task_ledger_for(&pool, workspace)
             .await

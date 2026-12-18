@@ -41,6 +41,7 @@ async fn two_attempts_by_two_seats_of_one_person_keep_the_number_and_name_the_ro
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("init the schema");
+    cog_test_support::event_stream(&pool).await;
 
     let marker = format!(
         "attempt-seat-test:{}:{}",
@@ -103,7 +104,7 @@ async fn two_attempts_by_two_seats_of_one_person_keep_the_number_and_name_the_ro
         .expect("the second attempt opens");
 
     let attempts: Vec<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT owner, role, person FROM task_attempt WHERE task_id = $1 ORDER BY attempt_no",
+        "SELECT owner, role, person FROM task_attempt_read WHERE task_id = $1 ORDER BY attempt_no",
     )
     .bind(&id)
     .fetch_all(&pool)
@@ -128,7 +129,7 @@ async fn two_attempts_by_two_seats_of_one_person_keep_the_number_and_name_the_ro
     );
 
     let numbers: Vec<String> = sqlx::query_as::<_, (String,)>(
-        "SELECT DISTINCT owner_unit FROM task_defined WHERE task_id = $1",
+        "SELECT DISTINCT owner_unit FROM task_definition_read WHERE task_id = $1",
     )
     .bind(&id)
     .fetch_all(&pool)

@@ -2,8 +2,7 @@
 //!
 //! The offline half is a real local JSONL append (no database connection is
 //! opened until the relay starts). The recovery half runs the relay twice:
-//! the first pass writes the task projection and the `task_defined` event in
-//! one transaction, the second pass advances nothing because the cursor already
+//! the first pass writes one `task.defined` event, the second pass advances nothing because the cursor already
 //! points at the record.
 //!
 //! Ignored by default; needs a throwaway database:
@@ -68,20 +67,23 @@ async fn a_relayed_definition_lands_once_and_the_cursor_tracks_it() {
     assert_eq!(first.lag, 0);
 
     let events: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM cogneva_event WHERE kind = 'task_defined' AND task_id = $1",
+        "SELECT COUNT(*) FROM cogneva_event WHERE kind = 'task.defined' AND task_id = $1",
     )
     .bind(task_id)
     .fetch_one(&pool)
     .await
     .expect("count events");
     let definitions: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM task_defined WHERE task_id = $1")
+        sqlx::query_scalar("SELECT COUNT(*) FROM task_definition_read WHERE task_id = $1")
             .bind(task_id)
             .fetch_one(&pool)
             .await
             .expect("count definitions");
     assert_eq!(events, 1, "the relay wrote one event");
-    assert_eq!(definitions, 1, "the relay wrote one projection row");
+    assert_eq!(
+        definitions, 1,
+        "the relay wrote one definition fact readable from the view"
+    );
 
     let second = cog_storage::relay_outbox(&pool, &outbox, "site-a")
         .await
@@ -103,7 +105,7 @@ async fn a_relayed_definition_lands_once_and_the_cursor_tracks_it() {
     assert_eq!(after_crash.lag, 0);
 
     let events_after: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM cogneva_event WHERE kind = 'task_defined' AND task_id = $1",
+        "SELECT COUNT(*) FROM cogneva_event WHERE kind = 'task.defined' AND task_id = $1",
     )
     .bind(task_id)
     .fetch_one(&pool)

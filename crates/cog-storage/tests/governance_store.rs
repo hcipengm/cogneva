@@ -68,7 +68,7 @@ async fn sweep_abandoned(pool: &PgPool) {
     let rows: Vec<(String, Option<String>)> = sqlx::query_as(
         "SELECT task_id, workspace_id FROM (\
              SELECT DISTINCT ON (task_id) task_id, workspace_id \
-               FROM task_defined \
+               FROM task_definition_read \
               WHERE workspace_id LIKE 'governance-store-test%' \
                  OR task_id LIKE 'governance-store-test%' \
               ORDER BY task_id, rev DESC) latest \
@@ -159,37 +159,20 @@ fn work(id: &str, owner: Option<&str>, face_id: Option<&str>, status: TaskStatus
 }
 
 async fn clean(pool: &PgPool, prefix: &str) {
-    // The marker is in the task id, not in the workspace. Fixtures live in
-    // throwaway product workspaces (`test-ws-a`) whose names know nothing
-    // about the round, and an event id carries its marker in the middle
-    // (`decision-event:<id>:<seq>`). Deleting by workspace alone leaves the
-    // product-workspace fixtures behind, and every leftover row is a face the
-    // resident drift pass keeps rewriting.
-    //
-    // The ledger is four tables and the definition is the one that names the
-    // workspace; the other three are reached through its ids.
     let pattern = format!("%{prefix}%");
-    for table in ["task_attempt", "task_transition"] {
-        sqlx::query(&format!(
-            "DELETE FROM {table} WHERE task_id IN \
-             (SELECT task_id FROM task_defined \
-               WHERE workspace_id LIKE $1 OR task_id LIKE $1)"
-        ))
-        .bind(&pattern)
-        .execute(pool)
-        .await
-        .expect("clean up");
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT task_id FROM task_definition_read \
+          WHERE workspace_id LIKE $1 OR task_id LIKE $1",
+    )
+    .bind(&pattern)
+    .fetch_all(pool)
+    .await
+    .expect("find fixture tasks to clean");
+    for task_id in ids {
+        cog_test_support::purge_task(pool, &task_id)
+            .await
+            .expect("clean up fixture events");
     }
-    sqlx::query("DELETE FROM task_current WHERE workspace_id LIKE $1 OR task_id LIKE $1")
-        .bind(&pattern)
-        .execute(pool)
-        .await
-        .expect("clean up");
-    sqlx::query("DELETE FROM task_defined WHERE workspace_id LIKE $1 OR task_id LIKE $1")
-        .bind(&pattern)
-        .execute(pool)
-        .await
-        .expect("clean up");
 }
 
 /// A face is a row in the reserved workspace typed as a face. A row carrying
@@ -261,7 +244,7 @@ async fn only_the_reserved_workspace_rows_typed_as_faces_are_faces() {
     // The look-alike was seeded into a workspace whose name has nothing to do
     // with the round, so this is the row a workspace-only cleanup misses.
     let left: Vec<(String,)> =
-        sqlx::query_as("SELECT task_id FROM task_defined WHERE task_id LIKE $1")
+        sqlx::query_as("SELECT task_id FROM task_definition_read WHERE task_id LIKE $1")
             .bind(format!("%{prefix}%"))
             .fetch_all(&pool)
             .await
@@ -413,6 +396,7 @@ async fn a_face_write_needs_the_revision_the_caller_actually_read() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("init the schema");
+    cog_test_support::event_stream(&pool).await;
     let store = PostgresGovernanceStore::new(pool.clone());
 
     let prefix = begin(&pool).await;
@@ -467,6 +451,7 @@ async fn applying_a_handover_moves_the_face_and_the_unstarted_work_only() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("init the schema");
+    cog_test_support::event_stream(&pool).await;
     let store = PostgresGovernanceStore::new(pool.clone());
 
     let prefix = begin(&pool).await;
@@ -599,6 +584,7 @@ async fn unstarted_face_work_follows_a_unit_that_is_present() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("init the schema");
+    cog_test_support::event_stream(&pool).await;
     let store = PostgresGovernanceStore::new(pool.clone());
 
     let prefix = begin(&pool).await;
@@ -708,6 +694,7 @@ async fn released_face_work_is_offered_to_every_worker() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("init the schema");
+    cog_test_support::event_stream(&pool).await;
     let store = PostgresGovernanceStore::new(pool.clone());
 
     let prefix = begin(&pool).await;
@@ -788,6 +775,7 @@ async fn a_handover_whose_face_moved_under_it_writes_nothing() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("init the schema");
+    cog_test_support::event_stream(&pool).await;
     let store = PostgresGovernanceStore::new(pool.clone());
 
     let prefix = begin(&pool).await;
@@ -853,6 +841,7 @@ async fn a_status_move_and_its_event_are_written_together_or_not_at_all() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("init the schema");
+    cog_test_support::event_stream(&pool).await;
     let store = PostgresGovernanceStore::new(pool.clone());
 
     let prefix = begin(&pool).await;
@@ -952,6 +941,7 @@ async fn a_round_that_died_before_its_cleanup_is_reclaimed_by_the_next_one() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("init the schema");
+    cog_test_support::event_stream(&pool).await;
 
     let long_ago = (Utc::now() - chrono::Duration::hours(1))
         .timestamp_nanos_opt()
@@ -972,7 +962,7 @@ async fn a_round_that_died_before_its_cleanup_is_reclaimed_by_the_next_one() {
     sweep_abandoned(&pool).await;
 
     let left: Vec<(String,)> =
-        sqlx::query_as("SELECT task_id FROM task_defined WHERE task_id = ANY($1)")
+        sqlx::query_as("SELECT task_id FROM task_definition_read WHERE task_id = ANY($1)")
             .bind(vec![abandoned.clone(), current.clone()])
             .fetch_all(&pool)
             .await
@@ -1011,6 +1001,7 @@ async fn a_duty_row_is_written_back_only_when_the_stored_one_cannot_serve() {
         .expect("connect to the test database");
     let backend = PostgresStateBackend::new(pool.clone());
     backend.init_schema().await.expect("init the schema");
+    cog_test_support::event_stream(&pool).await;
     let store = PostgresGovernanceStore::new(pool.clone());
 
     let prefix = begin(&pool).await;

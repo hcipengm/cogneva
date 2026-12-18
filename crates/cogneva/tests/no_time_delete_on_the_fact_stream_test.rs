@@ -36,6 +36,11 @@ fn the_fact_stream_is_never_deleted_by_time() {
 
     let mut offenders = Vec::new();
     for file in &files {
+        // cog-test-support 只编进测试二进制，不是随产品发布的写者：它清掉用例
+        // 自己种下的任务事实与身份槽，生产面的 DELETE 禁令不把夹具当违法者。
+        if file.to_string_lossy().contains("cog-test-support") {
+            continue;
+        }
         let Ok(text) = std::fs::read_to_string(file) else {
             continue;
         };

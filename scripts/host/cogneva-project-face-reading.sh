@@ -90,38 +90,33 @@ unreadable() {
 # 一条语句取七个数：同一次快照，七个数才互相对得上。分几条查会让「有父节点的行」
 # 与「总行数」落在两个瞬间，比例就不再是这一拍的。
 #
-# `acceptance` 存的是 JSON 数组：只有真的是数组且非空才算「有验收标准」。存成别的
-# 形状（null、字符串、空数组）都不算——那是「这一列没写」，不是「写了但为空」。
+# `terminal` 是任务定义里的终态判据：非空才算「有验收标准」。
 read_rows() {
   if [ -n "${COGNEVA_PROJECT_FACE_ROWS+x}" ]; then
     printf '%s\n' "$COGNEVA_PROJECT_FACE_ROWS"
     return 0
   fi
-  # 三个字段都在 `task` 这个 JSONB 里，不在列上：`cog_dag_tasks` 的列只有
-  # workspace_id / task_id / status / face_id / owner_unit 这几样。号错位（把 JSON
-  # 路径当成列名）时 psql 报错、这格退 3——不会印出一片 0 冒充「树是平的」。
-  # 正本换了地方：定义在 `task_defined`（一处一版，取每件活最新一版），父指针、
-  # 验收与目标是列；面名与其余入参在 `input` 这个 JSON 里。`cog_dag_tasks` 已经在
-  # 迁移里改名，旧名在现网不存在——查它会整格退 3（2026-11-27 现场实测）。
+  # 定义折在事件流读视图 `task_definition_read` 上（一处一版，取每件活最新一版），
+  # 父指针、终态与目标是列；面名与其余入参在 `input` 这个 JSON 里。
   local sql
   sql="
     -- 每件活取最新一版：走 (task_id, rev DESC) 那个索引做 842 次点查，而不是把
     -- 三万八千行整表排序一遍——后者在拍里并发读的时候会撞上 30 秒的拍长（2026-11-27
     -- 现场：project_face 被读成 capped）。
-    with ids as (select distinct task_id from task_defined),
+    with ids as (select distinct task_id from task_definition_read),
     tasks as (
       select i.task_id, d.workspace_id, d.input::jsonb as input,
-             d.goal_id, d.parent_task_id, d.acceptance
+             d.goal_id, d.parent_task_id, d.terminal
         from ids i
         join lateral (
-          select * from task_defined d
+          select * from task_definition_read d
            where d.task_id = i.task_id
            order by d.rev desc limit 1
         ) d on true
     )
     select count(*),
            count(*) filter (where nullif(parent_task_id,'') is not null),
-           count(*) filter (where cardinality(acceptance) > 0),
+           count(*) filter (where nullif(terminal,'') is not null),
            (select count(*) from task_plan),
            count(distinct nullif(goal_id,''))
              + case when count(*) filter (where nullif(goal_id,'') is null) > 0
