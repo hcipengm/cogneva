@@ -347,6 +347,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // 运行时原则账的一次性读写面：与 governance 同样直接开共享库，因为调用方
         // 可能是没有平台令牌的宿主进程，而账只有一本。
         Command::Principles => cogneva::principles_cli::run_from_args().await,
+        Command::Wiki => cogneva::wiki_project::run_from_args().await,
         Command::WindowsService => {
             #[cfg(windows)]
             {

@@ -104,12 +104,14 @@ pub enum Command {
     Work,
     Outbox,
     Principles,
+    /// Host-driven design-document projector: build/project a document bundle.
+    Wiki,
     WindowsService,
 }
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 61] = [
+const SUBCOMMANDS: [(&str, Command); 62] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -155,6 +157,7 @@ const SUBCOMMANDS: [(&str, Command); 61] = [
     ("work", Command::Work),
     ("outbox", Command::Outbox),
     ("principles", Command::Principles),
+    ("wiki", Command::Wiki),
     // `batch-edit` 与 `batch-plan` 一直不在表里：枚举里有、分发里有，而 `parse` 查的是
     // 这张表——于是「这条命令不存在」，而代码看起来写完了（2026-11-23 实测：`BatchEdit`
     // 的 match 臂从加进来那天起没有一条命令能走到）。
@@ -309,6 +312,8 @@ COMMANDS:
                            status prints state/depth/cursor/lag
     principles <SUB>       Read the rules the platform's employees work by, and decide
                            them; <SUB> is one of list, propose, approve, reject, retire
+    wiki <SUB>             Project design documents from a host-built bundle into the
+                           runtime wiki: <SUB> is project-bundle (reads JSON on stdin)
     batch-edit             Turn the current edit verdict into one generation request
     batch-plan             Write the plan for a batch of ledger rows read from stdin
     ledger <SUB>           Read the five-cell ledger, say what the next step is, or

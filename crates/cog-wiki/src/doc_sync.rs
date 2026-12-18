@@ -108,6 +108,109 @@ pub(crate) fn safe_doc_path(doc_path: &str) -> SFResult<()> {
     Ok(())
 }
 
+/// Project one document into the wiki and return the verified `projected`
+/// fact. Shared by the resident service and the host-driven bundle projector.
+pub async fn project_document(
+    wiki: &dyn WikiBackend,
+    doc: &RepoDocument,
+    agent_id: Option<&str>,
+    task_id: Option<&str>,
+) -> SFResult<DocSyncFact> {
+    safe_doc_path(&doc.doc_path)?;
+    let expected = doc.sha256();
+    let wiki_path = wiki_path_for(&doc.doc_path);
+    // Preserve the previously projected revision before replacing the current
+    // page: an advanced document must not silently erase the bytes old task
+    // verdicts and audits were judged against. A replay of the same bytes
+    // does not rewrite the page.
+    let existing = match wiki.read_document(&wiki_path).await {
+        Ok(page) => Some(page),
+        Err(error) => {
+            tracing::debug!(
+                doc_path = %doc.doc_path,
+                error = %error,
+                "wiki page was not readable before projection"
+            );
+            None
+        }
+    };
+    let already_current = existing
+        .as_ref()
+        .is_some_and(|page| page.content == doc.content);
+    if !already_current {
+        if let Some(existing) = existing.as_ref() {
+            let old_sha = sha256_hex(existing.content.as_bytes());
+            let history_path = format!("design-docs/.history/{}.{}.md", doc.doc_path, old_sha);
+            wiki.ingest_document(&history_path, existing.content.as_str())
+                .await?;
+        }
+        wiki.ingest_document(&wiki_path, doc.content.as_str())
+            .await?;
+    }
+    let read_back = wiki.read_document(&wiki_path).await?;
+    let written = sha256_hex(read_back.content.as_bytes());
+    if written != expected {
+        return Err(SFError::Validation(format!(
+            "wiki projection of {} has sha256 {written}, expected {expected}",
+            doc.doc_path
+        )));
+    }
+    Ok(DocSyncFact {
+        action: "projected".into(),
+        doc_path: doc.doc_path.clone(),
+        source_rev: Some(doc.source_rev.clone()),
+        sha256: Some(expected),
+        base_rev: None,
+        base_sha256: None,
+        proposed_sha256: None,
+        object_ref: None,
+        commit: None,
+        wiki_path: Some(wiki_path),
+        reason: None,
+        task_id: task_id.map(str::to_string),
+        agent_id: agent_id.map(str::to_string),
+    })
+}
+
+/// Build a `writeback_proposed` fact from a wiki edit carrying its baseline.
+#[allow(clippy::too_many_arguments)]
+pub fn propose_writeback(
+    doc_path: &str,
+    content: &str,
+    base_rev: &str,
+    base_sha256: &str,
+    object_ref: &str,
+    agent_id: Option<&str>,
+    task_id: Option<&str>,
+) -> SFResult<DocSyncFact> {
+    safe_doc_path(doc_path)?;
+    if base_rev.trim().is_empty() || !is_sha256_hex(base_sha256) {
+        return Err(SFError::Validation(
+            "a writeback proposal needs its base revision and base sha256".into(),
+        ));
+    }
+    if object_ref.trim().is_empty() {
+        return Err(SFError::Validation(
+            "a writeback proposal needs an object reference for its bytes".into(),
+        ));
+    }
+    Ok(DocSyncFact {
+        action: "writeback_proposed".into(),
+        doc_path: doc_path.to_string(),
+        source_rev: None,
+        sha256: None,
+        base_rev: Some(base_rev.to_string()),
+        base_sha256: Some(base_sha256.to_string()),
+        proposed_sha256: Some(sha256_hex(content.as_bytes())),
+        object_ref: Some(object_ref.to_string()),
+        commit: None,
+        wiki_path: Some(wiki_path_for(doc_path)),
+        reason: None,
+        task_id: task_id.map(str::to_string),
+        agent_id: agent_id.map(str::to_string),
+    })
+}
+
 /// The synchronization engine operating on one repository and one wiki.
 pub struct DocSyncEngine<'a> {
     pub repository: &'a dyn DocumentRepository,
@@ -127,62 +230,7 @@ impl<'a> DocSyncEngine<'a> {
         agent_id: Option<&str>,
         task_id: Option<&str>,
     ) -> SFResult<DocSyncFact> {
-        safe_doc_path(&doc.doc_path)?;
-        let expected = doc.sha256();
-        let wiki_path = wiki_path_for(&doc.doc_path);
-        // Preserve the previously projected revision before replacing the
-        // current page: an advanced document must not silently erase the bytes
-        // old task verdicts and audits were judged against. A replay of the
-        // same bytes does not rewrite the page.
-        let existing = match self.wiki.read_document(&wiki_path).await {
-            Ok(page) => Some(page),
-            Err(error) => {
-                tracing::debug!(
-                    doc_path = %doc.doc_path,
-                    error = %error,
-                    "wiki page was not readable before projection"
-                );
-                None
-            }
-        };
-        let already_current = existing
-            .as_ref()
-            .is_some_and(|page| page.content == doc.content);
-        if !already_current {
-            if let Some(existing) = existing.as_ref() {
-                let old_sha = sha256_hex(existing.content.as_bytes());
-                let history_path = format!("design-docs/.history/{}.{}.md", doc.doc_path, old_sha);
-                self.wiki
-                    .ingest_document(&history_path, existing.content.as_str())
-                    .await?;
-            }
-            self.wiki
-                .ingest_document(&wiki_path, doc.content.as_str())
-                .await?;
-        }
-        let read_back = self.wiki.read_document(&wiki_path).await?;
-        let written = sha256_hex(read_back.content.as_bytes());
-        if written != expected {
-            return Err(SFError::Validation(format!(
-                "wiki projection of {} has sha256 {written}, expected {expected}",
-                doc.doc_path
-            )));
-        }
-        Ok(DocSyncFact {
-            action: "projected".into(),
-            doc_path: doc.doc_path.clone(),
-            source_rev: Some(doc.source_rev.clone()),
-            sha256: Some(expected),
-            base_rev: None,
-            base_sha256: None,
-            proposed_sha256: None,
-            object_ref: None,
-            commit: None,
-            wiki_path: Some(wiki_path),
-            reason: None,
-            task_id: task_id.map(str::to_string),
-            agent_id: agent_id.map(str::to_string),
-        })
+        project_document(self.wiki, doc, agent_id, task_id).await
     }
 
     /// Project the current repository snapshot into the cluster wiki.
@@ -220,32 +268,15 @@ impl<'a> DocSyncEngine<'a> {
         agent_id: Option<&str>,
         task_id: Option<&str>,
     ) -> SFResult<DocSyncFact> {
-        safe_doc_path(doc_path)?;
-        if base_rev.trim().is_empty() || !is_sha256_hex(base_sha256) {
-            return Err(SFError::Validation(
-                "a writeback proposal needs its base revision and base sha256".into(),
-            ));
-        }
-        if object_ref.trim().is_empty() {
-            return Err(SFError::Validation(
-                "a writeback proposal needs an object reference for its bytes".into(),
-            ));
-        }
-        Ok(DocSyncFact {
-            action: "writeback_proposed".into(),
-            doc_path: doc_path.to_string(),
-            source_rev: None,
-            sha256: None,
-            base_rev: Some(base_rev.to_string()),
-            base_sha256: Some(base_sha256.to_string()),
-            proposed_sha256: Some(sha256_hex(content.as_bytes())),
-            object_ref: Some(object_ref.to_string()),
-            commit: None,
-            wiki_path: Some(wiki_path_for(doc_path)),
-            reason: None,
-            task_id: task_id.map(str::to_string),
-            agent_id: agent_id.map(str::to_string),
-        })
+        propose_writeback(
+            doc_path,
+            content,
+            base_rev,
+            base_sha256,
+            object_ref,
+            agent_id,
+            task_id,
+        )
     }
 
     fn conflict_fact(
