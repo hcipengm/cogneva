@@ -44,6 +44,12 @@ pub fn repo_root() -> PathBuf {
 /// 出来：观测栈清单/values/夹具同样不落仓，读者在读取那一刻现场渲染。进程内只做
 /// 一次；渲染链不在的夹具/裁剪树原样放过。
 fn ensure_generated_observability(root: &Path) {
+    // Build scripts (the cross-platform bootstrap check) compile the installer
+    // without building the renderer binary; they do not read the observability
+    // tree, so generating it there would fail on hosts where only check runs.
+    if std::env::var_os("OUT_DIR").is_some() {
+        return;
+    }
     static DONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     DONE.get_or_init(|| {
         let script = root.join("deploy/scripts/lib/rendered-cache.sh");

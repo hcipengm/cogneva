@@ -448,7 +448,7 @@ jobs:
       # flannel、CNI 子网文件与运行中 Pod 的网卡是否都跟着变。把某个数写死的实现在第二
       # 段就红；只改一层的实现在第一段就红。
       - name: Check the flannel MTU bound follows the measured path
-        run: bash deploy/scripts/tests/flannel-mtu.test.sh
+        run: bash deploy/scripts/tests/pod-mtu.test.sh
       # 同一份清单里一个键出现两次，apply 会以 `duplicate entries` 拒收整份，整轮滚动
       # 失败并把所有工作负载回滚到旧镜像——两笔改动各自都对，合起来才知道。2026-11-18
       # 现场：网关 env 里的 `COGNEVA_MEMORY_API_BASE`。parity 比的是「有没有这个字段」，

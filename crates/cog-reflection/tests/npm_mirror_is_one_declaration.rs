@@ -86,8 +86,13 @@ fn one_production_file_declares_the_npm_registry_knob() {
     );
     let only = files.into_iter().next().expect("刚刚数过是一份");
     assert!(
-        only.ends_with("mainline_deployer.rs"),
-        "认得 {KNOB} 的不再是部署器（{only}）——先确认旋钮搬去了哪儿，再搬这条门"
+        only.ends_with("cog-core/src/env.rs"),
+        "认得 {KNOB} 的不再是共享 env 常量（{only}）——先确认旋钮搬去了哪儿，再搬这条门"
+    );
+    let deployer = text_of(&root, "crates/cog-reflection/src/mainline_deployer.rs");
+    assert!(
+        deployer.contains("cog_core::env::ENV_NPM_REGISTRY"),
+        "部署器不再读共享的 ENV_NPM_REGISTRY 常量——旋钮被绕开了"
     );
 }
 
