@@ -2015,6 +2015,7 @@ pub fn package_instant(name: &str) -> Option<chrono::DateTime<Utc>> {
 /// 容量而不是剩余：包是按定义要占满这块卷的东西，剩余空间里已经算进了「要删的
 /// 那些包」，拿它当预算会让保留数取决于上一次删到哪一步。
 #[cfg(unix)]
+#[allow(clippy::useless_conversion)]
 fn volume_capacity_bytes(dir: &Path) -> Option<u64> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
@@ -2030,7 +2031,7 @@ fn volume_capacity_bytes(dir: &Path) -> Option<u64> {
     } else {
         stats.f_bsize
     };
-    volume_capacity_from_blocks(stats.f_blocks, unit)
+    volume_capacity_from_blocks(u64::from(stats.f_blocks), u64::from(unit))
 }
 
 fn volume_capacity_from_blocks(blocks: u64, unit: u64) -> Option<u64> {

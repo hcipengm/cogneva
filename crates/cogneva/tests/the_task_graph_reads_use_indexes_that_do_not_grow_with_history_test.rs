@@ -33,7 +33,7 @@ fn the_indexes_match_the_events_and_views_the_readings_ask_for() {
     assert!(up.contains("kind IN ('task_defined', 'task.defined')"));
     assert!(up.contains("kind IN ('task_transition', 'task.transitioned')"));
     assert!(views.contains("CREATE OR REPLACE VIEW task_definition_read"));
-    assert!(views.contains("ORDER BY task_id, rev DESC"));
+    assert!(views.contains("ORDER BY task_id, COALESCE(task_rev, 1) DESC"));
     assert!(views.contains("ORDER BY task_id, seq DESC"));
 }
 

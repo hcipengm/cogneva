@@ -76,6 +76,17 @@ BEGIN
     END IF;
 END $$;
 
+-- Legacy definition events carried no workspace cell at all while the old
+-- projection table knew it. Repair the envelope column only; payload bytes stay
+-- untouched, and the read view can take the envelope workspace directly.
+UPDATE cogneva_event e
+   SET workspace = d.workspace_id
+  FROM task_defined d
+ WHERE e.kind IN ('task_defined', 'task.defined')
+   AND e.task_id = d.task_id
+   AND COALESCE(e.task_rev, 1) = d.rev
+   AND NULLIF(e.workspace, '') IS NULL;
+
 -- Definitions missing from the stream. The full Task JSON is reconstructed
 -- from the old row; the event stream remains the only place a definition
 -- revision is stored after this migration.
@@ -92,8 +103,7 @@ missing AS (
            SELECT 1 FROM cogneva_event e
             WHERE e.kind IN ('task_defined', 'task.defined')
               AND e.task_id = s.task_id
-              AND COALESCE(NULLIF(e.attributes::jsonb ->> 'rev', '')::bigint,
-                           e.task_rev, 1) = s.rev
+              AND COALESCE(e.task_rev, 1) = s.rev
      )
 ),
 payload AS (
@@ -358,20 +368,29 @@ BEGIN
     SELECT count(*) INTO missing_def
       FROM task_defined d
      WHERE NOT EXISTS (
-           SELECT 1 FROM task_definition_read v
-            WHERE v.task_id = d.task_id AND v.rev = d.rev
+           SELECT 1 FROM cogneva_event e
+            WHERE e.kind IN ('task_defined', 'task.defined')
+              AND e.task_id = d.task_id
+              AND COALESCE(e.task_rev, 1) = d.rev
      );
     SELECT count(*) INTO missing_tr
       FROM task_transition t
      WHERE NOT EXISTS (
-           SELECT 1 FROM task_transition_read v
-            WHERE v.task_id = t.task_id AND v.seq = t.seq
+           SELECT 1 FROM cogneva_event e
+            WHERE e.kind IN ('task_transition', 'task.transitioned')
+              AND e.task_id = t.task_id
+              AND COALESCE(
+                    NULLIF(e.attributes::jsonb ->> 'seq', '')::bigint,
+                    NULLIF(substring(e.idempotency_key from '([0-9]+)$'), '')::bigint
+                  ) = t.seq
      );
     SELECT count(*) INTO missing_attempt
       FROM task_attempt a
      WHERE NOT EXISTS (
-           SELECT 1 FROM task_attempt_read v
-            WHERE v.task_id = a.task_id AND v.attempt_no = a.attempt_no
+           SELECT 1 FROM cogneva_event e
+            WHERE e.kind = 'task.attempted'
+              AND e.task_id = a.task_id
+              AND NULLIF(e.attributes::jsonb ->> 'attempt_no', '')::integer = a.attempt_no
      );
     IF missing_def > 0 OR missing_tr > 0 OR missing_attempt > 0 THEN
         RAISE EXCEPTION
