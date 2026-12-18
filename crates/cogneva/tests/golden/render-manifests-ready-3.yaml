@@ -3352,6 +3352,10 @@ spec:
           value: app-data-new
         - name: COGNEVA_SELF_EVOLUTION_EXECUTOR_ENABLED
           value: 'false'
+        - name: FASTEMBED_CACHE_DIR
+          value: /srv/cogneva/models/fastembed
+        - name: COGNEVA_MEMORY_LOAD_EMBEDDING_MODEL
+          value: 'true'
         envFrom:
         - configMapRef:
             name: cogneva-config
@@ -3413,6 +3417,9 @@ spec:
         - mountPath: /usr/local/bin/kubectl
           name: kubectl-bin
           readOnly: true
+        - mountPath: /srv/cogneva/models/fastembed
+          name: model-weights
+          readOnly: true
         - mountPath: /var/lib/cogneva-build-gate
           name: build-gate
           readOnly: true
@@ -3442,6 +3449,10 @@ spec:
       - name: git-remote
         persistentVolumeClaim:
           claimName: app-git-remote-new
+      - hostPath:
+          path: /srv/cogneva/models/fastembed
+          type: DirectoryOrCreate
+        name: model-weights
       - hostPath:
           path: /usr/local/bin/k3s
           type: File
