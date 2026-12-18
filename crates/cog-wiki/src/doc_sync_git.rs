@@ -83,6 +83,27 @@ impl LocalGitDocumentRepository {
         Ok(rev)
     }
 
+    /// The commit that last changed `doc_path` at `rev`.
+    ///
+    /// A document's revision is per-document: an unrelated commit elsewhere in
+    /// the repository must not move every document's `source_rev` and make
+    /// every task reference stale.
+    fn doc_rev(&self, rev: &str, doc_path: &str) -> SFResult<String> {
+        let mut cmd = self.git();
+        cmd.args(["rev-list", "-n", "1", rev, "--", doc_path]);
+        let out = Self::run(cmd, None)?;
+        let doc_rev = String::from_utf8(out)
+            .map_err(|e| SFError::Validation(format!("git rev-list is not UTF-8: {e}")))?
+            .trim()
+            .to_string();
+        if doc_rev.is_empty() {
+            return Err(SFError::Validation(format!(
+                "document {doc_path} has no commit at {rev}"
+            )));
+        }
+        Ok(doc_rev)
+    }
+
     fn read_at(&self, rev: &str, doc_path: &str) -> SFResult<String> {
         validate_doc_path(doc_path)?;
         let mut cmd = self.git();
@@ -149,7 +170,7 @@ impl DocumentRepository for LocalGitDocumentRepository {
             let content = self.read_at(&rev, path)?;
             documents.push(RepoDocument {
                 doc_path: path.to_string(),
-                source_rev: rev.clone(),
+                source_rev: self.doc_rev(&rev, path)?,
                 content,
             });
         }
@@ -166,7 +187,7 @@ impl DocumentRepository for LocalGitDocumentRepository {
         let content = self.read_at(&rev, doc_path)?;
         Ok(RepoDocument {
             doc_path: doc_path.to_string(),
-            source_rev: rev,
+            source_rev: self.doc_rev(&rev, doc_path)?,
             content,
         })
     }
@@ -179,6 +200,7 @@ impl DocumentRepository for LocalGitDocumentRepository {
         content: &str,
     ) -> SFResult<RepoCommitOutcome> {
         validate_doc_path(doc_path)?;
+        let head = self.head_rev()?;
         let current = self.read(doc_path).await?;
         let current_sha = sha256_hex(current.content.as_bytes());
         if current.source_rev != expected_base_rev || current_sha != expected_base_sha256 {
@@ -199,7 +221,7 @@ impl DocumentRepository for LocalGitDocumentRepository {
         let mut read_tree = self.git();
         read_tree
             .env("GIT_INDEX_FILE", &index_path)
-            .args(["read-tree", expected_base_rev]);
+            .args(["read-tree", &head]);
         Self::run(read_tree, None)?;
 
         let mut update_index = self.git();
@@ -231,7 +253,7 @@ impl DocumentRepository for LocalGitDocumentRepository {
                 "commit-tree",
                 &tree,
                 "-p",
-                expected_base_rev,
+                &head,
                 "-m",
                 &format!("doc-sync: update {doc_path}"),
             ]);
@@ -241,7 +263,7 @@ impl DocumentRepository for LocalGitDocumentRepository {
             .to_string();
 
         let mut update_ref = self.git();
-        update_ref.args(["update-ref", "HEAD", &new_commit, expected_base_rev]);
+        update_ref.args(["update-ref", "HEAD", &new_commit, &head]);
         if let Err(error) = Self::run(update_ref, None) {
             // Another writer moved HEAD between our read and update: report the
             // current document as a conflict instead of overwriting it.
@@ -331,6 +353,47 @@ mod tests {
         assert_eq!(
             repo.read("internal-docs/design.md").await.unwrap().content,
             "new body"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn unrelated_commits_do_not_stale_an_unchanged_document() {
+        let dir = temp_repo();
+        std::fs::write(dir.join("internal-docs/other.md"), "other body").unwrap();
+        git(&dir, &["add", "internal-docs/other.md"]);
+        git(&dir, &["commit", "-q", "-m", "second doc"]);
+        let repo = LocalGitDocumentRepository::new(&dir);
+        let before = repo.read("internal-docs/design.md").await.unwrap();
+        assert_eq!(
+            repo.read("internal-docs/other.md")
+                .await
+                .unwrap()
+                .source_rev,
+            repo.head_rev().unwrap()
+        );
+
+        std::fs::write(dir.join("internal-docs/other.md"), "other changed").unwrap();
+        git(&dir, &["add", "internal-docs/other.md"]);
+        git(&dir, &["commit", "-q", "-m", "unrelated change"]);
+
+        let after = repo.read("internal-docs/design.md").await.unwrap();
+        assert_eq!(
+            after.source_rev, before.source_rev,
+            "an unrelated commit must not advance the document's revision"
+        );
+        let outcome = repo
+            .commit(
+                "internal-docs/design.md",
+                &before.source_rev,
+                &sha256_hex(before.content.as_bytes()),
+                "new design body",
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(outcome, RepoCommitOutcome::Committed { .. }),
+            "a writeback against an unchanged document succeeds after unrelated commits"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

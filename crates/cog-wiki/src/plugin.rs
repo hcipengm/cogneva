@@ -55,19 +55,19 @@ impl cog_core::SystemPlugin for WikiPlugin {
 
             // The private repository is mounted/checked out by operations; its
             // path is deployment input, never embedded in the public tree.
-            if let Ok(repo_dir) = std::env::var("COGNEVA_DOC_REPO_DIR") {
+            if let Ok(repo_dir) = std::env::var(cog_core::env::DOC_REPO_DIR) {
                 if !repo_dir.trim().is_empty() {
                     if let Some(events) = ctx.consume_service::<dyn cog_core::EventStore>() {
                         let repo =
                             std::sync::Arc::new(crate::LocalGitDocumentRepository::new(repo_dir));
                         let mut service =
                             crate::WikiDocSyncService::new(repo, backend.clone(), events);
-                        if let Ok(key) = std::env::var("COGNEVA_PRINCIPLE_VERIFY_KEY_B64") {
+                        if let Ok(key) = std::env::var(cog_core::env::PRINCIPLE_VERIFY_KEY_B64) {
                             if !key.trim().is_empty() {
                                 service = service.with_principle_key(key);
                             }
                         }
-                        if let Ok(key_id) = std::env::var("COGNEVA_PRINCIPLE_KEY_ID") {
+                        if let Ok(key_id) = std::env::var(cog_core::env::PRINCIPLE_KEY_ID) {
                             if !key_id.trim().is_empty() {
                                 service = service.with_principle_key_id(key_id);
                             }
@@ -153,45 +153,15 @@ impl cog_core::SystemPlugin for WikiPlugin {
                 match reader.pending_writebacks().await {
                     Ok(pending) => {
                         for wb in pending {
-                            let key = format!("doc-sync/{}", wb.proposed_sha256);
-                            match objects.get(&key).await {
-                                Ok(Some(bytes)) => match String::from_utf8(bytes) {
-                                    Ok(content) => {
-                                        if let Err(error) = service
-                                            .submit_design_writeback(
-                                                &wb.doc_path,
-                                                &content,
-                                                &wb.base_rev,
-                                                &wb.base_sha256,
-                                                &wb.object_ref,
-                                                Some(wb.author.as_str()),
-                                                None,
-                                            )
-                                            .await
-                                        {
-                                            warn!(
-                                                doc_path = %wb.doc_path,
-                                                error = %error,
-                                                "pending writeback retry failed"
-                                            );
-                                        }
-                                    }
-                                    Err(error) => warn!(
-                                        doc_path = %wb.doc_path,
-                                        error = %error,
-                                        "pending writeback bytes are not UTF-8"
-                                    ),
-                                },
-                                Ok(None) => warn!(
-                                    doc_path = %wb.doc_path,
-                                    key = %key,
-                                    "pending writeback object is missing"
-                                ),
-                                Err(error) => warn!(
+                            if let Err(error) =
+                                retry_pending_writeback(service.as_ref(), objects.as_ref(), &wb)
+                                    .await
+                            {
+                                warn!(
                                     doc_path = %wb.doc_path,
                                     error = %error,
-                                    "pending writeback object read failed"
-                                ),
+                                    "pending writeback retry failed"
+                                );
                             }
                         }
                     }
@@ -206,6 +176,74 @@ impl cog_core::SystemPlugin for WikiPlugin {
         info!("WikiPlugin shutdown");
         Ok(())
     }
+}
+
+/// Read a pending proposal's bytes from the object key carried in
+/// `object_ref`, with a fallback for older records that stored the legacy
+/// content-addressed key (or a URI containing the key).
+async fn read_proposal_object(
+    objects: &dyn cog_core::ObjectBackend,
+    wb: &cog_core::contract::event_doc_sync::DocWritebackView,
+) -> cog_core::SFResult<Option<Vec<u8>>> {
+    if let Some(bytes) = objects.get(&wb.object_ref).await? {
+        return Ok(Some(bytes));
+    }
+    let legacy = if wb.doc_path.starts_with("principles/") {
+        wb.object_ref
+            .find("doc-sync/sealed/")
+            .map(|at| wb.object_ref[at..].to_string())
+    } else {
+        Some(format!("doc-sync/{}", wb.proposed_sha256))
+    };
+    match legacy {
+        Some(key) if key != wb.object_ref => objects.get(&key).await,
+        _ => Ok(None),
+    }
+}
+
+/// Retry one pending proposal through the path its document root requires:
+/// principles must pass sealed-bundle verification, design documents take the
+/// plain writeback path.
+async fn retry_pending_writeback(
+    service: &dyn cog_core::contract::event_doc_sync::DocSyncService,
+    objects: &dyn cog_core::ObjectBackend,
+    wb: &cog_core::contract::event_doc_sync::DocWritebackView,
+) -> cog_core::SFResult<()> {
+    let Some(bytes) = read_proposal_object(objects, wb).await? else {
+        return Err(cog_core::SFError::Validation(format!(
+            "pending writeback object is missing: {}",
+            wb.object_ref
+        )));
+    };
+    if wb.doc_path.starts_with("principles/") {
+        service
+            .submit_principle_writeback(
+                &wb.doc_path,
+                &bytes,
+                &wb.base_rev,
+                &wb.base_sha256,
+                &wb.object_ref,
+                Some(wb.author.as_str()),
+                None,
+            )
+            .await?;
+    } else {
+        let content = String::from_utf8(bytes).map_err(|e| {
+            cog_core::SFError::Validation(format!("pending writeback bytes are not UTF-8: {e}"))
+        })?;
+        service
+            .submit_design_writeback(
+                &wb.doc_path,
+                &content,
+                &wb.base_rev,
+                &wb.base_sha256,
+                &wb.object_ref,
+                Some(wb.author.as_str()),
+                None,
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 /// Build the wiki's semantic face over whatever this process holds.
@@ -259,6 +297,11 @@ async fn build_wiki_adapter(
                 adapter = adapter.with_vector_index(index);
             }
             if cog_core::WikiBackend::health_check(&adapter).await {
+                adapter.reconcile_schema().await.map_err(|e| {
+                    cog_core::SFError::Config(format!(
+                        "Meilisearch wiki schema reconciliation failed: {e}"
+                    ))
+                })?;
                 tracing::info!(
                     "WikiBackend initialized: provider=meilisearch host={} index={} semantic={}",
                     host,
