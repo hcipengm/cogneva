@@ -1128,7 +1128,11 @@ pub async fn restore_postgres(
     // 留下「行指着一段不存在的正文」的半成品。
     let large_objects = restore_large_objects(pool, &pkg_pg_dir.join(LARGE_OBJECTS_DIR)).await?;
     for entry in std::fs::read_dir(pkg_pg_dir)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
         if let Some(rest) = name.strip_prefix("public.") {
             if let Some(table) = rest.strip_suffix(".csv") {
                 validate_table_name(table)?;
@@ -1341,7 +1345,11 @@ pub async fn restore_large_objects(
     }
     let mut oids: Vec<u32> = Vec::new();
     for entry in std::fs::read_dir(dir)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
         if let Some(oid) = name
             .strip_suffix(".bin")
             .and_then(|s| s.parse::<u32>().ok())
@@ -4314,7 +4322,11 @@ fn verify_package_against_manifest(
         let mut found: BTreeMap<String, i64> = BTreeMap::new();
         if pg_dir.is_dir() {
             for entry in std::fs::read_dir(&pg_dir)? {
-                let name = entry?.file_name().to_string_lossy().into_owned();
+                let entry = entry?;
+                if !entry.file_type()?.is_file() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
                 if let Some(table) = name
                     .strip_prefix("public.")
                     .and_then(|rest| rest.strip_suffix(".csv"))
@@ -4685,7 +4697,11 @@ async fn existing_rows_for_package(
 ) -> Result<Vec<(String, i64)>, Box<dyn std::error::Error>> {
     let mut tables = Vec::new();
     for entry in std::fs::read_dir(pkg_pg_dir)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
         if let Some(rest) = name.strip_prefix("public.") {
             if let Some(table) = rest.strip_suffix(".csv") {
                 validate_table_name(table)?;
