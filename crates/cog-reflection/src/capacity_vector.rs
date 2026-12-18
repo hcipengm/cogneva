@@ -1682,8 +1682,15 @@ fn root_filesystem_used_bytes(text: &str) -> Option<u64> {
     }
     rows.values()
         .filter_map(|(priority, size, avail)| match (size, avail) {
-            (Some(size), Some(avail)) if size >= avail => {
-                Some((*priority, *size as u64, (*size - *avail).round() as u64))
+            (Some(size), Some(avail))
+                if size >= avail && *size < u64::MAX as f64 && *avail < u64::MAX as f64 =>
+            {
+                let used = (*size - *avail).round();
+                (used.is_finite() && used < u64::MAX as f64).then_some((
+                    *priority,
+                    *size as u64,
+                    used as u64,
+                ))
             }
             _ => None,
         })
@@ -3313,6 +3320,9 @@ mod tests {
         assert_eq!(root_filesystem_used_bytes(empty_fs), Some(0));
         let only_size = "node_filesystem_size_bytes{fstype=\"ext4\",mountpoint=\"/\"} 1000\n";
         assert_eq!(root_filesystem_used_bytes(only_size), None);
+        let huge = "node_filesystem_size_bytes{fstype=\"ext4\",mountpoint=\"/\"} 1e30\n\
+            node_filesystem_avail_bytes{fstype=\"ext4\",mountpoint=\"/\"} 0\n";
+        assert_eq!(root_filesystem_used_bytes(huge), None);
     }
 
     #[test]
