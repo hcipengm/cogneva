@@ -414,6 +414,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install protoc
+        run: |
+          command -v protoc >/dev/null 2>&1 || {
+            sudo apt-get install -y protobuf-compiler \
+              || { sudo apt-get update -qq || true; sudo apt-get install -y protobuf-compiler; }
+          }
+          protoc --version
+      # 有些门禁的基线住在读时生成的 deploy/observability 树里；那一格没有先
+      # 编译渲染器的步骤，容量数字门就只能拿一棵空基线去比，整族存量都会判成新债。
+      - name: Build the renderer binary
+        run: cargo build --bin cogneva
       # 注释不得引用文档：文档在仓库之外，读代码的人跟不过去；修法是把 why 就地
       # 写清，不是把引用换个说法。
       - name: Check comments cite no document
