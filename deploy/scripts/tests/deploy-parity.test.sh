@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # lane: static
+# red-case: 静态派生清单回潮、渲染对象重名、渲染树夹带 Secret、或渲染树为空 → check-deploy-parity 非零并点名
 # check-deploy-parity.sh 的定向测试：静态树退场后，交付门判的是
 #   (1) 静态树干净；(2) 每个 profile 现场渲染得出来且非空；(3) 渲染树自洽（无重名、无 Secret）。
 set -euo pipefail
