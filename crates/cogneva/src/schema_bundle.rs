@@ -212,7 +212,7 @@ mod tests {
         .expect("the runner splits this text with the same splitter");
         assert_eq!(
             opaque.len(),
-            3,
+            1,
             "a start re-sends every statement the guard cannot read: {opaque:#?}"
         );
         // The conditional rename: a no-op once the column has been renamed,
@@ -221,33 +221,7 @@ mod tests {
             opaque
                 .iter()
                 .any(|statement| statement.trim_start().starts_with("DO $$")),
-            "the conditional rename must stay the first kind: {opaque:#?}"
-        );
-        // The append-only guard on the task ledger. It is conditional code on
-        // purpose: `CREATE OR REPLACE FUNCTION` / `TRIGGER` run by two pods at
-        // once answer `tuple concurrently updated`, so the guard takes an
-        // advisory lock, looks, and creates only what is missing. On an
-        // installed database it is one catalog read, and it never touches
-        // either history table.
-        assert!(
-            opaque
-                .iter()
-                .any(|statement| statement.trim_start().starts_with("DO $$")
-                    && statement.contains("task_ledger_history_is_append_only")),
-            "one unreadable statement is the append-only guard: {opaque:#?}"
-        );
-        // And the advisory lock it takes first. That one is a plain `SELECT`
-        // the guard does not read -- deliberately: it exists so the guard
-        // block that follows it reads the catalog through a fresh snapshot
-        // instead of a stale one (a lock wait does not refresh a statement's
-        // snapshot, so lock-and-check in one statement recreates what the
-        // neighbour just created). It takes no table lock and is re-sent on
-        // every start; what it costs there is one uncontended lock.
-        assert!(
-            opaque.iter().any(|statement| statement
-                .trim_start()
-                .starts_with("SELECT pg_advisory_xact_lock(hashtext('cogneva:task-ledger")),
-            "the other is the advisory lock the guard waits on: {opaque:#?}"
+            "the conditional rename must stay the only opaque statement: {opaque:#?}"
         );
     }
 

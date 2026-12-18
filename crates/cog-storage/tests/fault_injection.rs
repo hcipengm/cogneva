@@ -8,6 +8,7 @@ use cog_core::{PluginContext, SystemPlugin};
 
 fn config(pg_url: &str, redis_url: &str, strict: bool) -> cog_core::Config {
     let mut c = cog_core::Config::default();
+    c.providers.storage.provider = "local-fs".into();
     c.providers
         .pg
         .options

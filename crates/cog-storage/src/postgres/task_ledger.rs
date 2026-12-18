@@ -422,6 +422,18 @@ pub(crate) async fn save_definition(
     // 字段是正本：写下去的这一份不再留输入里的副本。旧事件里的副本不动，
     // 读视图仍有回退（写什么就落什么）。
     lifted.retire_item_cells_copy();
+    // Postgres timestamptz 只有微秒精度：事件里的时间戳由 JSON 文本转回去时会
+    // 四舍五入到微秒，而 Rust 绑定会把纳秒截掉。先把定义里的时间戳对齐到微秒，
+    // 同一份任务重写时才不会被判成不同的一版。
+    fn micros(t: chrono::DateTime<Utc>) -> chrono::DateTime<Utc> {
+        chrono::DateTime::from_timestamp_micros(t.timestamp_micros()).unwrap_or(t)
+    }
+    lifted.created_at = micros(lifted.created_at);
+    if let Some(meta) = lifted.action_planner_meta.as_mut() {
+        if let Some(ts) = meta.timestamp {
+            meta.timestamp = Some(micros(ts));
+        }
+    }
     let task = &lifted;
     let kind = kind_of(&task.task_type);
     let input = serde_json::to_string(&task.input)?;
@@ -449,8 +461,12 @@ pub(crate) async fn save_definition(
                    AND submitted_by IS NOT DISTINCT FROM $19
                    AND planner_verified IS NOT DISTINCT FROM $20
                    AND planner_source IS NOT DISTINCT FROM $21
-                   AND terminal = $22 AND now = $23 AND gap = $24
-                   AND design_docs::jsonb = $25::jsonb
+                   AND planner_version IS NOT DISTINCT FROM $22
+                   AND planner_note IS NOT DISTINCT FROM $23
+                   AND planner_confidence IS NOT DISTINCT FROM $24
+                   AND planner_at IS NOT DISTINCT FROM $25
+                   AND terminal = $26 AND now = $27 AND gap = $28
+                   AND design_docs::jsonb = $29::jsonb
                ), FALSE)
           FROM task_definition_read
          WHERE task_id = $1 AND rev = (SELECT MAX(rev) FROM task_definition_read WHERE task_id = $1)
@@ -476,13 +492,25 @@ pub(crate) async fn save_definition(
     .bind(&task.bound_by_handover_id)
     .bind(&task.submitted_by)
     .bind(task.action_planner_meta.as_ref().map(|m| m.verified))
+    .bind(task.action_planner_meta.as_ref().and_then(|m| {
+        m.source.as_ref().map(|s| match s {
+            cog_core::ActionPlannerSource::UserProvided => "user_provided",
+            cog_core::ActionPlannerSource::Optimized => "optimized",
+            cog_core::ActionPlannerSource::Decomposed => "decomposed",
+        })
+    }))
     .bind(
         task.action_planner_meta
             .as_ref()
-            .and_then(|m| m.source.as_ref())
-            .and_then(|s| serde_json::to_value(s).ok())
-            .and_then(|v| v.as_str().map(str::to_string)),
+            .and_then(|m| m.version.as_deref()),
     )
+    .bind(
+        task.action_planner_meta
+            .as_ref()
+            .and_then(|m| m.note.as_deref()),
+    )
+    .bind(task.action_planner_meta.as_ref().and_then(|m| m.confidence))
+    .bind(task.action_planner_meta.as_ref().and_then(|m| m.timestamp))
     .bind(&task.terminal)
     .bind(&task.now)
     .bind(&task.gap)

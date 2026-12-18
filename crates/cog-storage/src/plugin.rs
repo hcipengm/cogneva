@@ -974,6 +974,13 @@ impl cog_core::SystemPlugin for StoragePlugin {
             &redis_url,
             crate::redis::RedisConnectBudget::from_env(),
         );
+        // Prove the endpoint is reachable at startup; later calls keep using
+        // the reconnectable connection so a sentinel failover can redirect them.
+        let mut redis_probe = redis_conn.clone();
+        redis::cmd("PING")
+            .query_async::<String>(&mut redis_probe)
+            .await
+            .map_err(|e| cog_core::SFError::Config(format!("Redis connection failed: {}", e)))?;
         info!("Redis connection established");
         ctx.publish(Arc::new(RedisClient(redis_client)));
 
