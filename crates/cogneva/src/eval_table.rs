@@ -2123,19 +2123,21 @@ fn platform_from_settings(
 fn sandbox_backend_from_url(
     url: Option<&str>,
 ) -> std::result::Result<Arc<dyn cog_core::SandboxBackend>, String> {
-    let Some(url) = url.map(str::trim).filter(|url| {
-        !url.is_empty()
-            && url
-                .split(',')
+    let endpoints: Vec<&str> = url
+        .map(|url| {
+            url.split(',')
                 .map(str::trim)
-                .any(|endpoint| !endpoint.is_empty())
-    }) else {
+                .filter(|endpoint| !endpoint.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if endpoints.is_empty() {
         return Err(
             "no sandbox executor URL is configured; the evaluation table will not fall back to a host executor"
                 .to_string(),
         );
-    };
-    cog_extension::executor_backend(Some(url.to_string())).map_err(|error| error.to_string())
+    }
+    cog_extension::executor_backend(Some(endpoints.join(","))).map_err(|error| error.to_string())
 }
 
 /// 组装这一次跑的依赖：骨干与裁判来自 `llm_routing`，缺了就缺席，不猜。
@@ -3504,7 +3506,6 @@ mod tests {
     ///
     /// 「不给就不接」是这里的重点——驱动那边留着会报错的 `NoPlatform`，NQL 那一行走的是
     /// 「跑不起来」而不是一个低分，靠的正是这里交回 `None`。
-    #[test]
     #[test]
     fn a_missing_sandbox_url_never_falls_back_to_a_host_executor() {
         let err = sandbox_backend_from_url(None)

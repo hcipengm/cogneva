@@ -30,7 +30,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 # 一棵夹具树：两个调用方都从自己所在的树去找这份判定，所以两者都要在。
 fixture_tree() {
-    mkdir -p "$1/deploy/k3s" "$1/deploy/scripts"
+    mkdir -p "$1/deploy/k3s" "$1/deploy/scripts" "$1/deploy/rendered/k3s-single"
     cp "$helper" "$1/deploy/scripts/platform-image-workloads.sh"
     cp "$distribute" "$1/deploy/scripts/distribute-image.sh"
     cp "$swap" "$1/deploy/k3s/swap-image.sh"
@@ -74,7 +74,7 @@ fi
 # 3. 夹具树：清单里新加一个 DaemonSet，它必须自己出现在集合里。
 FIX="$WORK/fixture"
 fixture_tree "$FIX"
-cat > "$FIX/deploy/k3s/10-extra.yaml" <<'EOF'
+cat > "$FIX/deploy/rendered/k3s-single/10-extra.yaml" <<'EOF'
 kind: DaemonSet
 metadata:
   name: cogneva-branch-watcher
@@ -87,7 +87,7 @@ spec:
 EOF
 # 同一个文件里放三种不该进来的：第三方镜像、CronJob（每次起 Pod 自己拉新签）、
 # 只出现在 initContainers 里的容器。
-cat > "$FIX/deploy/k3s/20-not-rolled.yaml" <<'EOF'
+cat > "$FIX/deploy/rendered/k3s-single/20-not-rolled.yaml" <<'EOF'
 kind: Deployment
 metadata:
   name: postgres
@@ -144,7 +144,7 @@ fi
 EMPTY="$WORK/empty"
 fixture_tree "$EMPTY"
 printf 'kind: ConfigMap\nmetadata:\n  name: nothing\n' \
-    > "$EMPTY/deploy/k3s/10-configmap.yaml"
+    > "$EMPTY/deploy/rendered/k3s-single/10-configmap.yaml"
 for caller in "$EMPTY/deploy/k3s/swap-image.sh" "$EMPTY/deploy/scripts/distribute-image.sh"; do
     out="$(bash "$caller" --list-workloads 2>&1)"
     rc=$?

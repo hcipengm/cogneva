@@ -13,9 +13,9 @@
 //!
 //! * 每个跑本项目镜像的容器，它的 `httpGet` 探针路径必须是**这个容器起的那份代码**
 //!   注册过的路由；
-//! * 读的清单是**会被投递出去的每一棵树**：`deploy/k3s`（元启动 apply 的字节）与
-//!   `deploy/rendered` 下的每个 profile（`helm install` 的字节）。profile 目录由
-//!   目录枚举出来而不是在这里点名，新加一个 profile 不需要改这道门；
+//! * 读的清单是**会被投递出去的每一棵树**：`deploy/rendered` 下的每个 profile
+//!   （渲染器现场生成的唯一字节面；静态清单副本已退场）。profile 目录由目录枚举
+//!   出来而不是在这里点名，新加一个 profile 不需要改这道门；
 //! * 「这个容器起的是哪份代码」由 [`common::service_topology`] 读一次（子命令词表
 //!   来自 `cli.rs`、变体 → 模块来自 `main.rs`），本文件不另写一份；抓取目标那道门
 //!   读的是同一份。
@@ -79,9 +79,8 @@ fn complaints(root: &Path, files: &[PathBuf]) -> Vec<String> {
         .collect();
     if judged.is_empty() {
         out.push(format!(
-            "  `{}` 与 `{}` 下每个 profile 里，一个跑本项目镜像（`{image}`）且带 \
+            "  `{}` 下每个 profile 里，一个跑本项目镜像（`{image}`）且带 \
              `httpGet` 探针的容器都没读到：要么清单搬了家，要么探针换了形状，两种都按红处理",
-            common::service_topology::APPLY_TREE,
             common::service_topology::RENDERED
         ));
         return out;
@@ -191,7 +190,7 @@ fn the_fixture_is_green_when_the_probe_asks_for_a_route_the_component_registers(
             ("crates/cogneva/src/cli.rs", CLI_TABLE),
             ("crates/cogneva/src/main.rs", MAIN_ARMS),
             ("crates/cogneva/src/claim_store.rs", CLAIM_STORE),
-            ("deploy/k3s/claim-store.yaml", &manifest),
+            ("deploy/rendered/k3s-single/claim-store.yaml", &manifest),
         ]),
         Vec::<String>::new()
     );
@@ -214,7 +213,7 @@ fn a_probe_asking_for_another_components_route_is_reported() {
         ("crates/cogneva/src/main.rs", MAIN_ARMS),
         ("crates/cogneva/src/claim_store.rs", CLAIM_STORE),
         ("crates/cogneva/src/other.rs", elsewhere),
-        ("deploy/k3s/claim-store.yaml", &manifest),
+        ("deploy/rendered/k3s-single/claim-store.yaml", &manifest),
     ]);
     assert!(
         found
@@ -243,7 +242,10 @@ fn a_rendered_profile_with_a_stale_probe_path_is_reported() {
         ("crates/cogneva/src/cli.rs", CLI_TABLE),
         ("crates/cogneva/src/main.rs", MAIN_ARMS),
         ("crates/cogneva/src/claim_store.rs", CLAIM_STORE),
-        ("deploy/k3s/claim-store-daemonset.yaml", &applied),
+        (
+            "deploy/rendered/k3s-single/claim-store-applied.yaml",
+            &applied,
+        ),
         ("deploy/rendered/k3s-single/claim-store.yaml", &rendered),
     ]);
     assert!(
@@ -253,7 +255,7 @@ fn a_rendered_profile_with_a_stale_probe_path_is_reported() {
         "{found:?}"
     );
     assert!(
-        !found.iter().any(|c| c.contains("claim-store-daemonset")),
+        !found.iter().any(|c| c.contains("claim-store-applied")),
         "apply 路径那一份是对的，不该被牵连：{found:?}"
     );
 }
@@ -275,7 +277,7 @@ fn a_route_registered_only_in_a_test_block_is_not_served() {
         ("crates/cogneva/src/cli.rs", CLI_TABLE),
         ("crates/cogneva/src/main.rs", MAIN_ARMS),
         ("crates/cogneva/src/claim_store.rs", with_tests),
-        ("deploy/k3s/claim-store.yaml", &manifest),
+        ("deploy/rendered/k3s-single/claim-store.yaml", &manifest),
     ]);
     assert!(
         found
@@ -303,8 +305,8 @@ fn a_container_running_another_image_is_not_judged() {
         ("crates/cogneva/src/cli.rs", CLI_TABLE),
         ("crates/cogneva/src/main.rs", MAIN_ARMS),
         ("crates/cogneva/src/claim_store.rs", CLAIM_STORE),
-        ("deploy/k3s/nginx.yaml", &manifest),
-        ("deploy/k3s/claim-store.yaml", &ours),
+        ("deploy/rendered/k3s-single/nginx.yaml", &manifest),
+        ("deploy/rendered/k3s-single/claim-store.yaml", &ours),
     ]);
     assert!(found.is_empty(), "{found:?}");
 }
@@ -323,7 +325,7 @@ fn a_tree_with_no_container_running_the_project_image_is_not_green() {
         ("crates/cogneva/src/cli.rs", CLI_TABLE),
         ("crates/cogneva/src/main.rs", MAIN_ARMS),
         ("crates/cogneva/src/claim_store.rs", CLAIM_STORE),
-        ("deploy/k3s/nginx.yaml", &manifest),
+        ("deploy/rendered/k3s-single/nginx.yaml", &manifest),
     ]);
     assert!(found.iter().any(|c| c.contains("都没读到")), "{found:?}");
 }
@@ -341,7 +343,7 @@ fn a_subcommand_the_cli_does_not_declare_is_reported() {
         ("crates/cogneva/src/cli.rs", CLI_TABLE),
         ("crates/cogneva/src/main.rs", MAIN_ARMS),
         ("crates/cogneva/src/claim_store.rs", CLAIM_STORE),
-        ("deploy/k3s/claim-store.yaml", &manifest),
+        ("deploy/rendered/k3s-single/claim-store.yaml", &manifest),
     ]);
     assert!(found.iter().any(|c| c.contains("SUBCOMMANDS")), "{found:?}");
 }
@@ -358,7 +360,13 @@ fn a_chart_that_names_no_image_is_not_green() {
         ("crates/cogneva/src/cli.rs", CLI_TABLE),
         ("crates/cogneva/src/main.rs", MAIN_ARMS),
         ("crates/cogneva/src/claim_store.rs", CLAIM_STORE),
-        ("deploy/k3s/claim-store.yaml", &manifest),
+        (
+            "deploy/rendered/k3s-single/nginx.yaml",
+            &manifest.replace(
+                "registry.example/cogneva:local",
+                "docker.io/library/nginx:1.27",
+            ),
+        ),
     ]);
     assert!(
         found.iter().any(|c| c.contains("image.repository")),
@@ -379,7 +387,7 @@ fn the_main_application_is_judged_against_every_route_in_the_tree() {
         ("crates/cogneva/src/cli.rs", CLI_TABLE),
         ("crates/cogneva/src/main.rs", MAIN_ARMS),
         ("crates/cogneva/src/claim_store.rs", CLAIM_STORE),
-        ("deploy/k3s/deployment.yaml", &manifest),
+        ("deploy/rendered/k3s-single/deployment.yaml", &manifest),
     ]);
     assert!(found.is_empty(), "{found:?}");
 }

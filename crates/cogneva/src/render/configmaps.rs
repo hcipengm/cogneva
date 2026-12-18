@@ -151,12 +151,27 @@ fn parse_kv(field: &str, raw: &str) -> Result<BTreeMap<String, String>, RenderEr
     }
     let mut out = BTreeMap::new();
     for (key, value) in object {
+        validate_config_key(field, key)?;
         let text = value
             .as_str()
             .ok_or_else(|| RenderError::Config(format!("{field}.{key} 不是字符串")))?;
         out.insert(key.clone(), text.to_string());
     }
     Ok(out)
+}
+
+fn validate_config_key(field: &str, key: &str) -> Result<(), RenderError> {
+    let valid = !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if valid {
+        Ok(())
+    } else {
+        Err(RenderError::Config(format!(
+            "{field} 的键 {key:?} 不是 ConfigMap 允许的键名（只允许字母数字、-、_、.）"
+        )))
+    }
 }
 
 fn cogneva_json_field<'a>(
@@ -355,6 +370,9 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
             "config.prompts 缺席：{PROMPTS_CONFIGMAP} 的内容必须由调用方喂入"
         )));
     }
+    for key in config.prompts.keys() {
+        validate_config_key("config.prompts", key)?;
+    }
     let prompts: BTreeMap<String, String> = config
         .prompts
         .iter()
@@ -461,6 +479,15 @@ mod tests {
         let standard = render(&inputs(Profile::Standard)).unwrap();
         assert!(named(&standard, "cogneva-db-role-bootstrap").is_some());
         assert!(named(&standard, "cogneva-registry-sites").is_none());
+    }
+
+    #[test]
+    fn config_keys_must_follow_the_configmap_key_contract() {
+        assert!(validate_config_key("x", "config.json").is_ok());
+        assert!(validate_config_key("x", "a-b_c").is_ok());
+        assert!(validate_config_key("x", "").is_err());
+        assert!(validate_config_key("x", "bad/key").is_err());
+        assert!(validate_config_key("x", "bad key").is_err());
     }
 
     #[test]

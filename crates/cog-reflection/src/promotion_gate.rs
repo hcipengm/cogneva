@@ -720,9 +720,9 @@ mod tests {
     }
 
     #[test]
-    fn configmap_yaml_is_auto_config() {
+    fn shipped_prompts_assets_are_auto_config() {
         let v = classify(
-            &files(&["deploy/k3s/cogneva-json-configmap.yaml"]),
+            &files(&["deploy/assets/files/prompts-system.yaml"]),
             20,
             &policy(),
         );
@@ -734,12 +734,29 @@ mod tests {
         let v = classify(
             &files(&[
                 "prompts/default.yaml",
-                "deploy/k3s/cogneva-json-configmap.yaml",
+                "deploy/assets/files/prompts-system.yaml",
             ]),
             20,
             &policy(),
         );
         assert_eq!(v, GateVerdict::AutoConfig);
+    }
+
+    /// 统一配置源仍受受保护文件名地板约束：静态 configmap 退场后 L0 热更新
+    /// 通道只覆盖 prompt 配置，不能再借路径前缀绕开 `cogneva.json` 的保护。
+    #[test]
+    fn shipped_config_json_stays_protected() {
+        let v = classify(&files(&["deploy/assets/files/cogneva.json"]), 20, &policy());
+        assert!(
+            matches!(
+                v,
+                GateVerdict::Reject {
+                    kind: PromotionGateKind::RejectProtected,
+                    ..
+                }
+            ),
+            "{v:?}"
+        );
     }
 
     #[test]
@@ -919,7 +936,7 @@ mod tests {
     #[test]
     fn deploy_change_rolls_on_its_own_admission_conditions() {
         let v = classify(
-            &files(&["deploy/k3s/evolution-deployment.yaml"]),
+            &files(&["deploy/rendered/k3s-single/41-deployment-cogneva-evolution.yaml"]),
             10,
             &policy(),
         );

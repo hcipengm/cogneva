@@ -32,7 +32,7 @@ trap 'rm -rf "${work}"' EXIT
 # （一个 Deployment、一个 DaemonSet），一个第三方的 StatefulSet。
 fixture() {
     rm -rf "${work}/Cargo.toml" "${work}/deploy"
-    mkdir -p "${work}/deploy/k3s" "${work}/deploy/scripts"
+    mkdir -p "${work}/deploy/rendered/k3s-single" "${work}/deploy/scripts"
     cp "${repo}/deploy/scripts/declared-version.sh" "${work}/deploy/scripts/"
     cat >"${work}/Cargo.toml" <<'EOF'
 [workspace]
@@ -41,7 +41,7 @@ members = []
 [workspace.package]
 version = "9.9.9"
 EOF
-    cat >"${work}/deploy/k3s/configmap.yaml" <<'EOF'
+    cat >"${work}/deploy/rendered/k3s-single/10-configmap-cogneva-config.yaml" <<'EOF'
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -49,7 +49,7 @@ metadata:
 data:
   COGNEVA_APP_VERSION: "9.9.9"
 EOF
-    cat >"${work}/deploy/k3s/deployment.yaml" <<'EOF'
+    cat >"${work}/deploy/rendered/k3s-single/41-deployment-cogneva.yaml" <<'EOF'
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -72,7 +72,7 @@ spec:
         - name: cogneva
           image: localhost:30500/cogneva:local
 EOF
-    cat >"${work}/deploy/k3s/host-ledger-daemonset.yaml" <<'EOF'
+    cat >"${work}/deploy/rendered/k3s-single/40-daemonset-cogneva-host-ledger.yaml" <<'EOF'
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -94,7 +94,7 @@ spec:
         - name: host-ledger
           image: localhost:30500/cogneva:local
 EOF
-    cat >"${work}/deploy/k3s/postgres-deployment.yaml" <<'EOF'
+    cat >"${work}/deploy/rendered/k3s-single/42-statefulset-postgres.yaml" <<'EOF'
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -125,7 +125,7 @@ pass=$((pass + 1))
 
 # 2. 树里第五个工作负载没有版本标签。名单时代它不在名单上，门是绿的。
 fixture
-cat >"${work}/deploy/k3s/claim-store-daemonset.yaml" <<'EOF'
+cat >"${work}/deploy/rendered/k3s-single/40-daemonset-cogneva-claim-store.yaml" <<'EOF'
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -153,14 +153,14 @@ pass=$((pass + 1))
 # 3. 某个工作负载的 Pod 模板写着上一版。
 fixture
 sed -i 's/        app.kubernetes.io\/version: "9.9.9"/        app.kubernetes.io\/version: "9.9.8"/' \
-    "${work}/deploy/k3s/host-ledger-daemonset.yaml"
+    "${work}/deploy/rendered/k3s-single/40-daemonset-cogneva-host-ledger.yaml"
 if out="$(run)"; then fail "Pod 模板停在上一版应当红却绿了：${out}"; fi
 grep -q "9.9.8" <<<"${out}" || fail "报错没有点出那个旧版本：${out}"
 pass=$((pass + 1))
 
 # 4. 新增的工作负载（从来没在任何名单里）带着上一版的标签。
 fixture
-cat >"${work}/deploy/k3s/cluster-registry.yaml" <<'EOF'
+cat >"${work}/deploy/rendered/k3s-single/41-deployment-cogneva-registry.yaml" <<'EOF'
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -191,7 +191,7 @@ pass=$((pass + 1))
 
 # 7. 树上一个本平台工作负载都没有：判不了，退出码 2，不是全过。
 fixture
-rm -f "${work}/deploy/k3s/deployment.yaml" "${work}/deploy/k3s/host-ledger-daemonset.yaml"
+rm -f "${work}/deploy/rendered/k3s-single/41-deployment-cogneva.yaml" "${work}/deploy/rendered/k3s-single/40-daemonset-cogneva-host-ledger.yaml"
 set +e
 out="$(run)"
 status=$?

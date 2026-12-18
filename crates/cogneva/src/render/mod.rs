@@ -89,6 +89,8 @@ pub const HA_TARGET: usize = 3;
 
 /// Node label written when a node joins; the placement reading asks for its
 /// `server` value.
+/// Environment key carrying base64 render inputs into backup Jobs.
+pub(crate) const RENDER_INPUTS_JSON_ENV: &str = "COGNEVA_RENDER_INPUTS_JSON";
 pub const PLACEMENT_LABEL: &str = "cogneva.site";
 pub const SITE_SERVER: &str = "server";
 /// Path of the base configuration file inside the container, built from the
@@ -846,6 +848,12 @@ fn registry_writer(inputs: &Inputs) -> Vec<Value> {
     let object_labels = registry_labels(inputs);
     let selector_labels = labels(WORKLOAD_NAME, COMPONENT_REGISTRY);
     let mut pod_labels = selector_labels.clone();
+    if let Value::Object(ref mut o) = pod_labels {
+        o.insert(
+            cog_core::topology::K8S_VERSION_LABEL.into(),
+            json!(env!("CARGO_PKG_VERSION")),
+        );
+    }
     if inputs.profile == Profile::Multi {
         if let Value::Object(ref mut o) = pod_labels {
             o.insert("cogneva.io/registry-site".into(), json!(SITE_SERVER));

@@ -4,7 +4,7 @@
 # set is reported as a disagreement rather than silently summarized.
 set -euo pipefail
 
-ns="${COGNEVA_ETCD_NAMESPACE:-kube-system}"
+ns="${COGNEVA_ETCD_NAMESPACE:-${COGNEVA_NS:-cogneva}}"
 if [ -n "${COGNEVA_ETCD_MIGRATION_LOG:-}" ]; then
     mkdir -p "$(dirname "$COGNEVA_ETCD_MIGRATION_LOG")"
 fi

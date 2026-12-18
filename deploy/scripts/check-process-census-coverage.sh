@@ -15,10 +15,9 @@
 #      ——没有它 `/proc` 里只有本容器自己，第三方容器一个都读不到；
 #   3. 它把宿主 cgroup 根**只读**挂进来——容器实例的边界只能从那里数出来；
 #   4. 它不给自己发 SA token（它不跟 apiserver 说话）；
-#   5. **每个** profile 的渲染产物里都有这份 DaemonSet，静态清单 `deploy/k3s/` 也有
-#      ——profile 集合从 `deploy/rendered/` 的目录读，不在本脚本里抄一份名单：抄一份就
-#      会在新增 profile 时只漏那一个，而「漏掉的那一个」与「本来就没有这个 profile」
-#      从判词上看不出区别；
+#   5. **每个** profile 的渲染产物里都有这份 DaemonSet——profile 集合从
+#      `deploy/rendered/` 的目录读，不在本脚本里抄一份名单：抄一份就会在新增 profile
+#      时只漏那一个，而「漏掉的那一个」与「本来就没有这个 profile」从判词上看不出区别；
 #   6. 上报的落点仍是那条零凭证的内部面（网关的 `/api/v1/cluster/process-report`）。
 #
 # 用法：bash deploy/scripts/check-process-census-coverage.sh [仓库根目录]
@@ -127,15 +126,6 @@ for profile in PROFILES:
         continue
     check_daemonset(rel, daemonset_docs(path))
 
-static = os.path.join(ROOT, "deploy/k3s/process-census-daemonset.yaml")
-if not os.path.isfile(static):
-    problems.append(
-        "deploy/k3s/process-census-daemonset.yaml: 静态清单里没有——"
-        "集群内 GitOps 拉取端 apply 的那份没有它，集群里就一直不会出现采集器"
-    )
-else:
-    check_daemonset("deploy/k3s/process-census-daemonset.yaml", daemonset_docs(static))
-
 if problems:
     sys.exit(
         "进程读数没有覆盖到所有容器：\n  "
@@ -144,6 +134,6 @@ if problems:
         "而空格读作「里面没有进程」。"
     )
 
-print("ok：process-census 子命令、%d 个 profile 的渲染产物与静态清单都在，hostPID 与只读 cgroup 挂载齐"
+print("ok：process-census 子命令、%d 个 profile 的渲染产物都在，hostPID 与只读 cgroup 挂载齐"
       % len(PROFILES))
 PYEOF

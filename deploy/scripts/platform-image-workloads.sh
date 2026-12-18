@@ -9,7 +9,8 @@
 #
 # 用法：
 #   deploy/scripts/platform-image-workloads.sh [清单目录]
-#   缺省目录是 deploy/k3s（apply 路径的交付树）。
+#   缺省目录是 deploy/rendered/k3s-single（渲染器现场生成的交付树）；目录不在时
+#   先经 deploy/scripts/lib/rendered-cache.sh --ensure 现场生成。
 #   环境变量 IMAGE_REPO 覆盖认定的镜像仓库名（缺省 localhost:30500/cogneva）。
 #
 # 输出：每行 `<kind>\t<名字>\t<容器>`。
@@ -20,7 +21,16 @@ set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "${here}/../.." && pwd)"
-root="${1:-${repo_root}/deploy/k3s}"
+if [ "${1:-}" = "" ]; then
+    if [ -f "${repo_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+        # shellcheck source=lib/rendered-cache.sh
+        source "${repo_root}/deploy/scripts/lib/rendered-cache.sh"
+        ensure_rendered "${repo_root}" >&2 || exit 2
+    fi
+    root="${repo_root}/deploy/rendered/k3s-single"
+else
+    root="$1"
+fi
 image_repo="${IMAGE_REPO:-localhost:30500/cogneva}"
 
 if [ ! -d "$root" ]; then

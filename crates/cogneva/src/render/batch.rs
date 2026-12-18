@@ -464,7 +464,7 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         secret_env(INSTANCE_FINGERPRINT, "instance-fingerprint", true),
         {"name": cog_core::env::NAMESPACE, "valueFrom": {"fieldRef": {"fieldPath": "metadata.namespace"}}},
         value_env(IMAGE_REF, &inputs.image),
-        value_env("COGNEVA_RENDER_INPUTS_JSON", &render_inputs_b64),
+        value_env(crate::render::RENDER_INPUTS_JSON_ENV, &render_inputs_b64),
         value_env(cog_core::env::BACKUP_EXTRA_DATA_ROOTS, &format!("evolution={evolution_data_dir}")),
         value_env(cog_core::env::BACKUP_GIT_REMOTE_DIR, "/git-remote"),
         value_env(cog_core::env::BACKUP_OFFSITE_DIR, "/offsite"),
@@ -490,7 +490,7 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
     let mut backup_env = backup_env;
     if inputs.topology.backup_rpo_seconds > 0 {
         backup_env.as_array_mut().unwrap().push(value_env(
-            "COGNEVA_BACKUP_RPO_SECONDS",
+            cog_core::env::BACKUP_RPO_SECONDS,
             &inputs.topology.backup_rpo_seconds.to_string(),
         ));
     }
@@ -767,7 +767,7 @@ pub fn buildah_daemonset(inputs: &Inputs) -> Value {
         "spec": {
             "selector": {"matchLabels": labels_named("cogneva", "image-builder")},
             "template": {
-                "metadata": {"labels": labels_named("cogneva", "image-builder")},
+                "metadata": {"labels": labels("image-builder", true)},
                 "spec": {
                     "hostPID": true,
                     "containers": [{
@@ -1275,10 +1275,10 @@ mod tests {
             .unwrap();
         assert!(env
             .iter()
-            .any(|e| { e["name"] == "COGNEVA_BACKUP_RPO_SECONDS" && e["value"] == "900" }));
+            .any(|e| { e["name"] == cog_core::env::BACKUP_RPO_SECONDS && e["value"] == "900" }));
         let rendered_env = env
             .iter()
-            .find(|e| e["name"] == "COGNEVA_RENDER_INPUTS_JSON")
+            .find(|e| e["name"] == crate::render::RENDER_INPUTS_JSON_ENV)
             .and_then(|e| e["value"].as_str())
             .expect("the backup Job carries the render inputs");
         let decoded = {

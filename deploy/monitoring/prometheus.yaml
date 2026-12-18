@@ -512,15 +512,6 @@ data:
 
 ---
 apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: prometheus-data
-  namespace: monitoring
-spec:
-  accessModes: ["ReadWriteOnce"]
-  resources: {requests: {storage: 30Gi}}
----
-apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: prometheus
@@ -592,7 +583,7 @@ spec:
         - name: config
           configMap: {name: prometheus-config}
         - name: data
-          persistentVolumeClaim: {claimName: prometheus-data}
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

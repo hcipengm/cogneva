@@ -63,7 +63,8 @@ pub const EXPORT_LABEL_VALUE: &str = "manual";
 
 /// 这一面要的那份权限清单。它不是随手写的路径：建 Job 被拒时给出的修法就是
 /// `kubectl apply` 这一份，所以必须与树里的文件名是同一个字符串（有测试按它去读文件）。
-pub const EXPORT_RBAC_MANIFEST: &str = "deploy/k3s/backup-export-rbac.yaml";
+pub const EXPORT_RBAC_MANIFEST: &str =
+    "deploy/rendered/k3s-single/16-role-cogneva-backup-export.yaml";
 
 /// 出包那一侧读的口令变量的名字。声明在 cog-core，写端读的是同一份：两处各写
 /// 一遍时改一处不会报错，写端会去找一个再没人设置的名字，而「没给口令」正是它
@@ -298,7 +299,7 @@ pub async fn export_handler(Json(request): Json<ExportRequest>) -> Response {
 /// 发起者已经持有其中全部权限，部署器不该持有发布集里管理类 Role 的权限，所以一份
 /// 新增的权限清单在有人重跑安装面之前**到不了集群**，而应用侧一切正常。
 ///
-/// 2026-10-27 实测：`deploy/k3s/backup-export-rbac.yaml` 在 kustomization 里、
+/// 2026-10-27 实测：备份导出 RBAC 曾作为静态清单提交，现已由渲染器现场产出；
 /// 三份渲染产物也都有它，但集群里没有这个 Role——那份清单是之后才加的，安装面没有
 /// 再跑过。原文的 403 读起来像程序 bug，实际是集群少了一份权限；把这句话说出来，
 /// 下一个人不必再沿 "jobs.batch is forbidden" 往回追一遍。
@@ -576,7 +577,7 @@ pub async fn delete_handler(Path(name): Path<String>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checkout::repo_root;
+    use crate::checkout::{rendered_root, repo_root};
 
     fn cronjob() -> Value {
         json!({
@@ -819,11 +820,20 @@ mod tests {
     /// 上面那条消息就变成一句谎话——而它正好是在人最没空核对的时候被读到。
     #[test]
     fn the_manifest_the_message_names_still_grants_this_workload_the_right() {
-        let root = repo_root();
-        let manifest = std::fs::read_to_string(root.join(EXPORT_RBAC_MANIFEST))
-            .unwrap_or_else(|e| panic!("判词点名的清单读不到（{EXPORT_RBAC_MANIFEST}）：{e}"));
-        let deployment = std::fs::read_to_string(root.join("deploy/k3s/deployment.yaml"))
-            .expect("应用 Deployment 应当可读");
+        let root = rendered_root();
+        let _ = repo_root();
+        let manifest = format!(
+            "{}\n---\n{}",
+            std::fs::read_to_string(root.join("k3s-single/16-role-cogneva-backup-export.yaml"))
+                .unwrap_or_else(|e| panic!("判词点名的清单读不到（{EXPORT_RBAC_MANIFEST}）：{e}")),
+            std::fs::read_to_string(
+                root.join("k3s-single/17-rolebinding-cogneva-backup-export.yaml")
+            )
+            .expect("RoleBinding 应当可读")
+        );
+        let deployment =
+            std::fs::read_to_string(root.join("k3s-single/41-deployment-cogneva.yaml"))
+                .expect("应用 Deployment 应当可读");
         // 跑这段代码的是哪一份 SA，从清单里读，不在这里写死：改 SA 名的那天，
         // 判词指的绑定会落空，而这段代码自己不会有任何感觉。
         let service_account = deployment

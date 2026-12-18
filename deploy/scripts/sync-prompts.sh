@@ -1,19 +1,13 @@
 #!/usr/bin/env bash
 # Propagate `prompts/*.yaml` into every carrier that ships them.
 #
-# The same prompt text lives in four places once it is deployed: the repo-level
-# source (`prompts/`), the Helm chart's `files/` copies, the k3s ConfigMap that
-# embeds them, and the rendered manifests generated from those. Only the first is
-# authored; the other three are copies, and a copy that stops being one is how
-# the live instruction and the declaration drift apart — the k3s copy is what a
-# running process reads, the Helm copy is what a chart install reads, and nothing
-# in either file says which of the two is current.
+# The prompt text is authored once under `prompts/`; the renderer's fixed
+# content assets under `deploy/assets/files/` are the only delivery copies.
+# Rendered manifests (ConfigMaps included, byte-identical prompt bodies) are
+# generated on demand from those assets and never committed.
 #
-# So this script owns the copies: `--check` fails when any carrier is not
-# byte-identical to its source, and the gate runs it in that mode. The edit goes
-# into `prompts/`, then `sync-prompts.sh` writes the carriers; readers
-# regenerate `deploy/rendered/` on demand (those are build products of the
-# k3s/Helm manifests, not of this script, and they are not committed).
+# So this script owns the asset copies: `--check` fails when an asset is not
+# byte-identical to its source, and the gate runs it in that mode.
 #
 #   sync-prompts.sh            write the carriers from the sources
 #   sync-prompts.sh --check    report drift, exit 1, write nothing
@@ -42,7 +36,6 @@ check_only = sys.argv[2] == "check"
 
 src_dir = repo / "prompts"
 asset_dir = repo / "deploy/assets/files"
-k3s_path = repo / "deploy/k3s/prompts-configmap.yaml"
 
 sources = sorted(p for p in src_dir.glob("*.yaml") if p.is_file())
 if not sources:
@@ -64,39 +57,6 @@ if missing:
 drift = []
 
 
-def blocked(text: str, key: str):
-    """Return (start, end) line indices of the `key: |` block scalar's body."""
-    lines = text.split("\n")
-    head = re.compile(r"^  " + re.escape(key) + r": \|\s*$")
-    for i, line in enumerate(lines):
-        if not head.match(line):
-            continue
-        j = i + 1
-        while j < len(lines) and (lines[j].startswith("    ") or lines[j].strip() == ""):
-            # A blank line ends the block only if the next non-blank line is not
-            # part of it; YAML block scalars keep blank lines, so look ahead.
-            if lines[j].strip() == "":
-                k = j
-                while k < len(lines) and lines[k].strip() == "":
-                    k += 1
-                if k >= len(lines) or not lines[k].startswith("    "):
-                    break
-            j += 1
-        # Trim trailing blank lines that belong to the file's layout, not the body.
-        end = j
-        while end > i + 1 and lines[end - 1].strip() == "":
-            end -= 1
-        return i, end
-    return None
-
-
-def indent(content: str, pad: str = "    ") -> str:
-    body = content.split("\n")
-    if body and body[-1] == "":
-        body.pop()  # a `|` block scalar carries exactly one trailing newline
-    return "\n".join((pad + line) if line else "" for line in body)
-
-
 def apply(path: pathlib.Path, wanted: str) -> None:
     if path.read_text() == wanted:
         return
@@ -106,28 +66,9 @@ def apply(path: pathlib.Path, wanted: str) -> None:
     path.write_text(wanted)
 
 
-# 1. The renderer reads its fixed prompt assets straight off disk.
+# The renderer reads its fixed prompt assets straight off disk.
 for src in sources:
     apply(helm_copy[src.name], src.read_text())
-
-# 2. The k3s ConfigMap embeds each file as a block scalar under `data:`.
-k3s = k3s_path.read_text()
-original = k3s
-for src in sources:
-    span = blocked(k3s, src.name)
-    if span is None:
-        sys.exit(f"sync-prompts: {k3s_path} has no `  {src.name}: |` block")
-    start, end = span
-    lines = k3s.split("\n")
-    rest = lines[end:]
-    while rest and rest[0].strip() == "":
-        rest.pop(0)
-    # One blank line between the block and whatever follows, always: the file is
-    # rewritten from its own text, so any looseness here accumulates a blank line
-    # per run instead of converging.
-    body = indent(src.read_text()).split("\n")
-    k3s = "\n".join(lines[: start + 1] + body + [""] + rest)
-apply(k3s_path, k3s)
 
 if drift:
     print("sync-prompts: carriers are not byte-identical to their sources:", file=sys.stderr)

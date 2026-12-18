@@ -31,15 +31,6 @@ data:
     limits_config:
       allow_structured_metadata: true
 ---
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: loki-data
-  namespace: monitoring
-spec:
-  accessModes: ["ReadWriteOnce"]
-  resources: {requests: {storage: 20Gi}}
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -80,7 +71,7 @@ spec:
         - name: config
           configMap: {name: loki-config}
         - name: data
-          persistentVolumeClaim: {claimName: loki-data}
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

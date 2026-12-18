@@ -18,10 +18,13 @@ const JSON: &str = "deploy/assets/files/cogneva.json";
 const BUDGET_ENV: &str = "COGNEVA_SHUTDOWN_TIMEOUT_MS";
 /// 进程读预算的配置路径。
 const BUDGET_PATH: &str = "system.shutdown_timeout_ms";
-/// 元启动静态清单里两个会执行模型回合的工作负载。
-const STATIC_DEPLOYMENTS: &[(&str, &str)] = &[
-    ("cogneva", "deploy/k3s/deployment.yaml"),
-    ("cogneva-evolution", "deploy/k3s/evolution-deployment.yaml"),
+/// 渲染交付树里两个会执行模型回合的工作负载（k3s-single 现场渲染）。
+const RENDERED_DEPLOYMENTS: &[(&str, &str)] = &[
+    ("cogneva", "k3s-single/41-deployment-cogneva.yaml"),
+    (
+        "cogneva-evolution",
+        "k3s-single/41-deployment-cogneva-evolution.yaml",
+    ),
 ];
 
 fn json_document() -> serde_json::Value {
@@ -146,21 +149,22 @@ fn every_rendered_profile_carries_the_derived_budget() {
     assert!(checked >= 6, "only checked {checked} workload manifests");
 }
 
-/// 静态清单带着同一个宽限与预算。
+/// 渲染产物带着同一个宽限与预算。
 #[test]
-fn the_static_manifests_carry_the_derived_budget() {
+fn the_rendered_manifests_carry_the_derived_budget() {
     use cogneva::render::defaults::{SHUTDOWN_BUDGET_MS, SHUTDOWN_GRACE_SECONDS};
-    for (name, relative) in STATIC_DEPLOYMENTS {
-        let text = read(&repo_root().join(relative));
+    let rendered = rendered_root();
+    for (name, relative) in RENDERED_DEPLOYMENTS {
+        let text = read(&rendered.join(relative));
         assert_eq!(
             rendered_field(&text, "terminationGracePeriodSeconds"),
             Some(SHUTDOWN_GRACE_SECONDS),
-            "{relative} ({name}) carries a grace period other than {SHUTDOWN_GRACE_SECONDS}"
+            "{relative} ({name}) renders a grace period other than {SHUTDOWN_GRACE_SECONDS}"
         );
         assert_eq!(
             rendered_env(&text, BUDGET_ENV),
             Some(SHUTDOWN_BUDGET_MS.to_string()),
-            "{relative} ({name}) does not carry {BUDGET_ENV} = {SHUTDOWN_BUDGET_MS}"
+            "{relative} ({name}) does not render {BUDGET_ENV} = {SHUTDOWN_BUDGET_MS}"
         );
     }
 }

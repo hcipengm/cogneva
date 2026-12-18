@@ -329,9 +329,11 @@ pub fn hpa_max_replicas(
     if cpu_request_millicores == 0 || target_cpu_utilization_percent == 0 {
         return None;
     }
-    let numerator = peak_cpu_millicores.saturating_mul(HEADROOM_PERCENT);
-    let denominator = cpu_request_millicores.saturating_mul(target_cpu_utilization_percent);
-    Some(numerator.div_ceil(denominator).max(min_replicas))
+    let numerator = (peak_cpu_millicores as u128) * (HEADROOM_PERCENT as u128);
+    let denominator = (cpu_request_millicores as u128) * (target_cpu_utilization_percent as u128);
+    let replicas = numerator.div_ceil(denominator);
+    let replicas = u64::try_from(replicas).ok()?;
+    Some(replicas.max(min_replicas))
 }
 
 /// 从一个（CPU 利用率百分比，p95 延迟）曲线里找延迟拐点，返回拐点前最后一个
@@ -350,7 +352,7 @@ pub fn hpa_target_from_latency_curve(curve: &[(u64, u64)]) -> Option<u64> {
     let baseline = sorted[0].1;
     let mut stable = sorted[0].0;
     for &(utilization, latency) in sorted.iter().skip(1) {
-        if latency.saturating_mul(100) > baseline.saturating_mul(HEADROOM_PERCENT) {
+        if (latency as u128) * 100 > (baseline as u128) * (HEADROOM_PERCENT as u128) {
             return Some(stable.max(1));
         }
         stable = utilization;
@@ -434,16 +436,21 @@ pub fn replicas_for_the_queue_with_floor(
         .iter()
         .filter(|reading| reading.lanes.is_some_and(|lanes| lanes > 0))
         .count();
-    let holding: usize = readings.iter().map(|reading| reading.holding).sum();
-    let waiting: usize = readings.iter().map(|reading| reading.waiting).sum();
-    let slots: usize = readings
+    let holding = readings
+        .iter()
+        .fold(0usize, |sum, reading| sum.saturating_add(reading.holding));
+    let waiting = readings
+        .iter()
+        .fold(0usize, |sum, reading| sum.saturating_add(reading.waiting));
+    let slots = readings
         .iter()
         .filter_map(|reading| reading.lanes)
         .filter(|lanes| *lanes > 0)
-        .sum();
+        .fold(0usize, |sum, lanes| sum.saturating_add(lanes));
     let replicas = lanes_per_replica.map(|lanes| {
-        let wanted = ((holding + waiting) as u64)
-            .div_ceil(lanes as u64)
+        let total = (holding as u128) + (waiting as u128);
+        let wanted = u64::try_from(total.div_ceil(lanes as u128))
+            .unwrap_or(u64::MAX)
             .max(floor);
         if wanted >= declared {
             wanted
@@ -471,9 +478,10 @@ pub fn startup_failure_threshold(longest_start_secs: u64, period_secs: u64, seed
     if period_secs == 0 {
         return seed;
     }
-    let with_headroom = longest_start_secs.saturating_mul(HEADROOM_PERCENT);
-    let attempts = with_headroom.div_ceil(period_secs.saturating_mul(100));
-    attempts.max(seed)
+    let with_headroom = (longest_start_secs as u128) * (HEADROOM_PERCENT as u128);
+    let denominator = (period_secs as u128) * 100;
+    let attempts = with_headroom.div_ceil(denominator);
+    u64::try_from(attempts).unwrap_or(u64::MAX).max(seed)
 }
 
 /// 一个容器在一拍里的用量。
@@ -650,11 +658,12 @@ fn quantize_up(value: u64, quantum: u64) -> u64 {
 ///
 /// 它只抬，不压：没人被杀过时这个函数不被调用，也从不给出比被杀上限更小的
 /// 值——`HEADROOM_PERCENT` 是 120，乘它只会让输入变大。
+fn scale_by_headroom(value: u64) -> u64 {
+    u64::try_from((value as u128) * (HEADROOM_PERCENT as u128) / 100).unwrap_or(u64::MAX)
+}
+
 pub fn limit_after_oom(killed_at_limit: u64) -> u64 {
-    quantize_up(
-        killed_at_limit.saturating_mul(HEADROOM_PERCENT) / 100,
-        MEMORY_QUANTUM_BYTES,
-    )
+    quantize_up(scale_by_headroom(killed_at_limit), MEMORY_QUANTUM_BYTES)
 }
 
 /// 百分位。`percent` 取 0–100；空切片没有答案。
@@ -662,7 +671,12 @@ pub fn percentile(sorted: &[u64], percent: u64) -> Option<u64> {
     if sorted.is_empty() {
         return None;
     }
-    let rank = (sorted.len() as u64 * percent).div_ceil(100).max(1) as usize;
+    let rank = ((sorted.len() as u128) * (percent as u128))
+        .div_ceil(100)
+        .max(1);
+    // 上面已把 rank 夹到 `sorted.len() as u128` 以内，乘除后的值不可能超过 usize；
+    // 这里直接收窄而不是给一个失败时的默认值——那个默认值会把算法错误藏起来。
+    let rank = rank.min(sorted.len() as u128) as usize;
     sorted.get(rank - 1).copied()
 }
 
@@ -683,16 +697,10 @@ pub fn size_targets(cpu_samples: &[u64], memory_samples: &[u64]) -> Option<Targe
     let memory_peak = *memory.last()?;
     let cpu_request = quantize_up(cpu_p95, CPU_QUANTUM_MILLICORES);
     let memory_request = quantize_up(memory_p95, MEMORY_QUANTUM_BYTES);
-    let cpu_limit = quantize_up(
-        cpu_p95.saturating_mul(HEADROOM_PERCENT) / 100,
-        CPU_QUANTUM_MILLICORES,
-    )
-    .max(cpu_request);
-    let memory_limit = quantize_up(
-        memory_peak.saturating_mul(HEADROOM_PERCENT) / 100,
-        MEMORY_QUANTUM_BYTES,
-    )
-    .max(memory_request);
+    let cpu_limit =
+        quantize_up(scale_by_headroom(cpu_p95), CPU_QUANTUM_MILLICORES).max(cpu_request);
+    let memory_limit =
+        quantize_up(scale_by_headroom(memory_peak), MEMORY_QUANTUM_BYTES).max(memory_request);
     Some(Targets {
         cpu_request_millicores: cpu_request,
         memory_request_bytes: memory_request,
@@ -719,12 +727,12 @@ pub fn default_shape(cpu_requests: &[u64], memory_requests: &[u64]) -> Option<Ta
     let cpu_request = quantize_up(percentile(&cpu, 50)?, CPU_QUANTUM_MILLICORES);
     let memory_request = quantize_up(percentile(&memory, 50)?, MEMORY_QUANTUM_BYTES);
     let cpu_limit = quantize_up(
-        percentile(&cpu, 95)?.saturating_mul(HEADROOM_PERCENT) / 100,
+        scale_by_headroom(percentile(&cpu, 95)?),
         CPU_QUANTUM_MILLICORES,
     )
     .max(cpu_request);
     let memory_limit = quantize_up(
-        percentile(&memory, 95)?.saturating_mul(HEADROOM_PERCENT) / 100,
+        scale_by_headroom(percentile(&memory, 95)?),
         MEMORY_QUANTUM_BYTES,
     )
     .max(memory_request);
@@ -4591,6 +4599,16 @@ mod tests {
         assert_eq!(hpa_max_replicas(10, 1000, 70, 3), Some(3));
         assert_eq!(hpa_max_replicas(1400, 0, 70, 1), None);
         assert_eq!(hpa_max_replicas(1400, 1000, 0, 1), None);
+        assert_eq!(
+            hpa_max_replicas(10_000_000_000_000_000_000, 1, 100, 1),
+            Some(12_000_000_000_000_000_000),
+            "a large peak must divide in exact arithmetic instead of saturating first"
+        );
+        assert_eq!(
+            hpa_max_replicas(16_000_000_000_000_000_000, 1, 100, 1),
+            None,
+            "an unrepresentable replica ceiling is unmeasured, not saturated"
+        );
     }
 
     /// HPA patch 只写 HPA 的 spec；Deployment 的 `spec/replicas` 不出现在
@@ -5145,6 +5163,16 @@ mod tests {
     /// queue is empty; demand above that floor still wins. This is the
     /// sandbox executor's structural share on the worker site.
     #[test]
+    fn headroom_scaling_and_percentile_stay_exact_on_large_values() {
+        let huge = 8_000_000_000_000_000_000u64;
+        assert_eq!(scale_by_headroom(huge), 9_600_000_000_000_000_000);
+        assert_eq!(scale_by_headroom(u64::MAX), u64::MAX);
+        assert_eq!(percentile(&[1, 2, 3], 100), Some(3));
+        assert_eq!(percentile(&[1, 2, 3], u64::MAX), Some(3));
+        assert!(limit_after_oom(huge) >= huge);
+    }
+
+    #[test]
     fn the_site_floor_keeps_one_replica_per_ready_site() {
         let idle = [queue(Some(4), 0, 0)];
         assert_eq!(
@@ -5162,6 +5190,21 @@ mod tests {
             replicas_for_the_queue_with_floor(&busy, 1, 2).replicas,
             Some(5)
         );
+        let huge = [
+            LaneQueue {
+                lanes: Some(1),
+                holding: usize::MAX,
+                waiting: usize::MAX,
+            },
+            LaneQueue {
+                lanes: Some(1),
+                holding: usize::MAX,
+                waiting: usize::MAX,
+            },
+        ];
+        let reading = replicas_for_the_queue_with_floor(&huge, 1, 1);
+        assert_eq!(reading.replicas, Some(u64::MAX));
+        assert_eq!(reading.slots, 2);
     }
 
     /// Sites are counted by label and only on Ready nodes: two nodes in one

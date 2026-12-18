@@ -24,7 +24,7 @@
 
 use crate::common;
 
-use common::routes::{read_repo, repo_root};
+use common::routes::read_repo;
 use common::yaml::docs;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -165,16 +165,13 @@ fn a_document_that_does_not_parse_is_a_failure_not_a_skip() {
 fn every_secret_an_apply_path_workload_reads_is_created_by_the_install_face() {
     let created = created_secret_names(&read_repo("deploy/scripts/init-secrets.sh"));
 
-    let dir = repo_root().join("deploy/k3s");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "yaml"))
-        .collect();
+    let root = crate::common::routes::rendered_root();
+    let mut files: Vec<PathBuf> = Vec::new();
+    crate::common::routes::walk(&root, &["yaml", "yml"], &mut files);
     files.sort();
     assert!(
         !files.is_empty(),
-        "deploy/k3s 里一个清单都没有：路径变了，这是判据起不来的错，不是它通过了"
+        "deploy/rendered 里一个清单都没有：渲染链跑不起来，判据没读到东西"
     );
 
     let mut referenced: BTreeSet<String> = BTreeSet::new();
@@ -187,13 +184,13 @@ fn every_secret_an_apply_path_workload_reads_is_created_by_the_install_face() {
     }
     assert!(
         !referenced.is_empty(),
-        "deploy/k3s 里没有一个工作负载按名读 Secret：判据没读到东西，不是它通过了"
+        "渲染交付树里没有一个工作负载按名读 Secret：判据没读到东西，不是它通过了"
     );
 
     let orphans: Vec<&String> = referenced.difference(&created).collect();
     assert!(
         orphans.is_empty(),
-        "这些 Secret 被 deploy/k3s 的工作负载引用，但 init-secrets.sh 不建它们：{orphans:?}；\
+        "这些 Secret 被渲染交付树的工作负载引用，但 init-secrets.sh 不建它们：{orphans:?}；\
          引出它们的那次改动里，建它的一方必须同步跟上"
     );
 }

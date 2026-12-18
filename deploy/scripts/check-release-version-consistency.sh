@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# reads: deploy/k3s/*.yaml subject
+# reads: deploy/rendered/*/*.yaml subject
 # 发布版本一致性门禁：交付物里写着版本号的每一处，都要等于 Cargo.toml 声明的那一个。
+# 渲染产物由 rendered-cache.sh 在现场生成，不再读任何已提交的静态清单副本。
 #
 # 这条判据原先住在 build-release-image.sh 里，判的是一份写死的四文件名单
 # （deployment / gateway-deployment / sandbox-executor-deployment / evolution-deployment）。
@@ -10,13 +11,13 @@
 # 不是同一个，而门读作绿。名单与树是同一个事实的两份写法，中间没有东西比较。
 #
 # 判据（集合全部从树里读出来，本脚本不写第二份）：
-#   1. 静态清单：deploy/k3s/*.yaml 里**本平台自己的**工作负载——kind 是
+#   1. 渲染产物：deploy/rendered/*/*.yaml 里**本平台自己的**工作负载——kind 是
 #      Deployment / DaemonSet / StatefulSet，且 Pod 模板的 app.kubernetes.io/name 以
 #      `cogneva` 开头。第三方工作负载不归这条判：它们的版本标签写的是它们自己的版本
 #      （postgres 16、qdrant 1.13、redis 7-alpine），拿发布版本去比是错的；
 #   2. 这些工作负载的 Pod 模板上必须有 app.kubernetes.io/version，值等于声明的版本；
 #      对象级也写了的话同样要比，但不强求写；
-#   3. deploy/k3s/configmap.yaml 的 COGNEVA_APP_VERSION。
+#   3. 每个 profile 渲染出的 ConfigMap/cogneva-config 的 COGNEVA_APP_VERSION。
 #
 # 为什么要求「必须有」而不只是「写了就得对」：这个标签是
 # `kubectl get pods -L app.kubernetes.io/version` 那一列的唯一来源，缺了就是空格。
@@ -38,6 +39,11 @@ fi
 cd "$ROOT"
 
 command -v python3 >/dev/null || { echo "缺少依赖：python3" >&2; exit 2; }
+if [ -f "${ROOT}/deploy/scripts/lib/rendered-cache.sh" ]; then
+    # shellcheck source=lib/rendered-cache.sh
+    source "${ROOT}/deploy/scripts/lib/rendered-cache.sh"
+    ensure_rendered "$ROOT" || exit 2
+fi
 python3 - "$ROOT" "$VERSION" <<'PYEOF'
 import glob, os, re, sys
 
@@ -61,7 +67,11 @@ def read(rel):
 # ── 静态清单里本平台自己的工作负载 ──
 OUR_KINDS = ("Deployment", "DaemonSet", "StatefulSet")
 judged = []
-for path in sorted(glob.glob(os.path.join(ROOT, "deploy/k3s/*.yaml"))):
+render_files = sorted(glob.glob(os.path.join(ROOT, "deploy/rendered/*/*.yaml")))
+if not render_files:
+    sys.stderr.write("deploy/rendered/ 下一个 profile 清单都没有——判不了，这不等于全过。\n")
+    sys.exit(2)
+for path in render_files:
     rel = os.path.relpath(path, ROOT)
     try:
         with open(path, encoding="utf-8") as fh:
@@ -99,15 +109,29 @@ for path in sorted(glob.glob(os.path.join(ROOT, "deploy/k3s/*.yaml"))):
                 f"{ident}: 对象上的版本标签是 {object_version}，声明版本是 {WANT}"
             )
 
-# ── 4. 主应用读的那一份版本号 ──
-cfg = read("deploy/k3s/configmap.yaml")
-m = re.search(r'COGNEVA_APP_VERSION:\s*"?([^"\n]+?)"?\s*$', cfg, re.M)
-if not m:
-    problems.append("deploy/k3s/configmap.yaml: 没有 COGNEVA_APP_VERSION")
-elif m.group(1) != WANT:
-    problems.append(
-        f"deploy/k3s/configmap.yaml: COGNEVA_APP_VERSION 是 {m.group(1)}，声明版本是 {WANT}"
-    )
+# ── 4. 每个 profile 主应用读的那一份版本号 ──
+config_docs = []
+for path in render_files:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            docs = list(yaml.safe_load_all(fh))
+    except yaml.YAMLError:
+        continue
+    for doc in docs:
+        if not isinstance(doc, dict) or doc.get("kind") != "ConfigMap":
+            continue
+        if (doc.get("metadata") or {}).get("name") != "cogneva-config":
+            continue
+        data = doc.get("data") or {}
+        config_docs.append((path, data.get("COGNEVA_APP_VERSION")))
+if not config_docs:
+    problems.append("deploy/rendered/*/: 没有渲染出 ConfigMap/cogneva-config 的 COGNEVA_APP_VERSION")
+for path, version in config_docs:
+    rel = os.path.relpath(path, ROOT)
+    if version is None:
+        problems.append(f"{rel}: 没有 COGNEVA_APP_VERSION")
+    elif str(version) != WANT:
+        problems.append(f"{rel}: COGNEVA_APP_VERSION 是 {version}，声明版本是 {WANT}")
 
 if problems:
     sys.exit(
@@ -116,12 +140,12 @@ if problems:
 
 if not judged:
     sys.stderr.write(
-        "deploy/k3s/ 下读不到任何一个本平台工作负载——判不了，这不等于全过。\n"
+        "deploy/rendered/ 下读不到任何一个本平台工作负载——判不了，这不等于全过。\n"
     )
     sys.exit(2)
 
 print(
-    f"ok：configmap 的 COGNEVA_APP_VERSION，以及 deploy/k3s 里 {len(judged)} 个本平台"
+    f"ok：渲染 configmap 的 COGNEVA_APP_VERSION，以及 deploy/rendered 里 {len(judged)} 个本平台"
     f"工作负载的 Pod 模板版本标签，都是 {WANT}"
 )
 PYEOF

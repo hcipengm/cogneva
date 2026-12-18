@@ -173,9 +173,21 @@ fn resources(inputs: &Inputs) -> Result<Value, RenderError> {
                 "workload resources reading missing for {SANDBOX_EXECUTOR}: the renderer writes the live declaration, not a constant"
             ))
         })?;
+    for (field, value) in [
+        ("requests_cpu", &res.requests_cpu),
+        ("requests_memory", &res.requests_memory),
+        ("limits_cpu", &res.limits_cpu),
+        ("limits_memory", &res.limits_memory),
+    ] {
+        if value.trim().is_empty() {
+            return Err(RenderError::Config(format!(
+                "workload resources reading for {SANDBOX_EXECUTOR} has an empty {field}"
+            )));
+        }
+    }
     Ok(json!({
-        "requests": {"cpu": res.requests_cpu, "memory": res.requests_memory},
-        "limits": {"cpu": res.limits_cpu, "memory": res.limits_memory},
+        "requests": {"cpu": res.requests_cpu.trim(), "memory": res.requests_memory.trim()},
+        "limits": {"cpu": res.limits_cpu.trim(), "memory": res.limits_memory.trim()},
     }))
 }
 

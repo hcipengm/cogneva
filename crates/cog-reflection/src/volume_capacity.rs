@@ -295,9 +295,10 @@ pub fn growth_target(peak_bytes: u64, declared_bytes: u64) -> Option<u64> {
     if peak_bytes == 0 {
         return None;
     }
-    let wanted = peak_bytes.saturating_mul(HEADROOM_PERCENT) / 100;
-    let gib = 1024u64 * 1024 * 1024;
-    let rounded = wanted.div_ceil(gib).saturating_mul(gib);
+    let gib = 1024u128 * 1024 * 1024;
+    let wanted = (peak_bytes as u128) * (HEADROOM_PERCENT as u128) / 100;
+    let rounded = wanted.div_ceil(gib) * gib;
+    let rounded = u64::try_from(rounded).ok()?;
     if rounded > declared_bytes {
         Some(rounded)
     } else {
@@ -479,7 +480,8 @@ fn unix_now() -> u64 {
 /// spend: the claim has to hold the rest of the pod whether or not the cache
 /// wants the room.
 pub fn cache_share_of(declared_bytes: u64, co_tenant_bytes: u64) -> u64 {
-    declared_bytes.saturating_sub(co_tenant_bytes) * 100 / HEADROOM_PERCENT
+    let remaining = declared_bytes.saturating_sub(co_tenant_bytes) as u128;
+    u64::try_from(remaining * 100 / (HEADROOM_PERCENT as u128)).unwrap_or(u64::MAX)
 }
 
 /// The claim the build cache sits on: the innermost mounted claim whose path
@@ -824,7 +826,8 @@ pub fn quota_free_storage(json: &str, own_request: u64) -> Result<Option<u64>, S
         }
         let room = (hard as u64)
             .saturating_sub(used as u64)
-            .saturating_add(own_request);
+            .checked_add(own_request)
+            .ok_or("quota room exceeds the representable byte range")?;
         free = Some(free.map_or(room, |f: u64| f.min(room)));
     }
     Ok(free)
@@ -2194,6 +2197,23 @@ mod tests {
         // Once raised, the new declaration is the baseline: the same reading
         // does not ask again, so the loop converges instead of re-patching.
         assert_eq!(growth_target(30 * GIB, 36 * GIB), None);
+        let huge_peak = 8_000_000_000_000_000_000u64;
+        let huge = growth_target(huge_peak, 0).expect("representable growth target");
+        assert!(
+            huge >= huge_peak,
+            "headroom target must not drop below the peak"
+        );
+        assert_eq!(
+            growth_target(u64::MAX, 0),
+            None,
+            "an unrepresentable growth target is not reported as a smaller size"
+        );
+        let large_declared = u64::MAX;
+        let share = cache_share_of(large_declared, 0);
+        assert_eq!(
+            share,
+            (large_declared as u128 * 100 / HEADROOM_PERCENT as u128) as u64
+        );
     }
 
     /// One scrape names every claim on the node. This deployment may only
@@ -2648,6 +2668,15 @@ mod tests {
         assert_eq!(limit_range_max_storage(json).unwrap(), Some(200 * GIB));
         let none = r#"{"items":[{"spec":{"limits":[{"type":"Container","max":{"cpu":"2"}}]}}]}"#;
         assert_eq!(limit_range_max_storage(none).unwrap(), None);
+    }
+
+    #[test]
+    fn quota_room_rejects_an_unrepresentable_sum() {
+        let json = r#"{"items":[{"status":{
+            "hard":{"requests.storage":"480Gi"},
+            "used":{"requests.storage":"0"}}}]}"#;
+        let error = quota_free_storage(json, u64::MAX).expect_err("overflow must be unreadable");
+        assert!(error.contains("representable"));
     }
 
     #[test]

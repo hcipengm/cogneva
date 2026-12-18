@@ -112,7 +112,7 @@ fi
 
 # 被检对象：部署面里所有可能被 apply 的清单。
 mapfile -t targets < <(
-  find "${repo_root}/deploy/rendered" "${repo_root}/deploy/k3s" -name '*.yaml' -type f | sort
+  find "${repo_root}/deploy/rendered" -name '*.yaml' -type f | sort
 )
 if [ "${#targets[@]}" -eq 0 ]; then
   echo "没有找到任何部署清单，判据面是空的"

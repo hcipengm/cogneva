@@ -147,6 +147,18 @@ pub fn render_export_with_data(
             if !data.is_empty() {
                 let mut carrier = String::new();
                 for item in data {
+                    if item.name.is_empty()
+                        || item.name == "."
+                        || item.name == ".."
+                        || item.name.contains('/')
+                        || item.name.contains('\\')
+                        || item.name.contains('\0')
+                    {
+                        return Err(RenderError::Export(format!(
+                            "data manifest name is not a safe file stem: {:?}",
+                            item.name
+                        )));
+                    }
                     files.push(ChartFile {
                         path: format!("files/{}.yaml", item.name),
                         contents: item.contents.clone(),
@@ -244,6 +256,17 @@ mod tests {
         let exported = yaml_docs(&template.contents);
         let rendered = render(&inputs).expect("render");
         assert_eq!(exported, rendered, "the chart must carry the same objects");
+    }
+
+    #[test]
+    fn a_data_manifest_with_a_path_is_refused() {
+        let bad = DataManifest {
+            name: "../escape".into(),
+            contents: "x".into(),
+        };
+        let error = render_export_with_data(&inputs(), ExportFormat::HelmChart, &[bad])
+            .expect_err("path traversal must be refused");
+        assert!(format!("{error}").contains("safe file stem"));
     }
 
     #[test]

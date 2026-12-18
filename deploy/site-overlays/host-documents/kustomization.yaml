@@ -1,5 +1,5 @@
-# 静态清单路径上「宿主文档整理」的载体：一个指向 deploy/k3s 基座的 kustomize
-# overlay，只把这一项能力长出来。
+# 宿主文档整理 overlay：指向现场渲染的 deploy/rendered/k3s-single 基座（先跑
+# deploy/scripts/lib/rendered-cache.sh --ensure），只把这一项能力长出来。
 #
 # 为什么需要它：chart 侧的 scopes 由 values 提供，而 deploy/k3s/ 是手写基座、
 # 拉不到 chart values，于是这条路径上 HOST_DOCS_SCOPES **没有生产方**——受审
@@ -34,6 +34,6 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: cogneva
 resources:
-  - ../../k3s
+  - ../../rendered/k3s-single
 patches:
   - path: patch-sandbox-executor.yaml

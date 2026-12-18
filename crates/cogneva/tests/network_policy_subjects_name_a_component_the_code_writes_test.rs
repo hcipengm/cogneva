@@ -228,11 +228,6 @@ fn the_census_skips_only_the_foreign_observability_stack() {
             "有一条策略被跳过，理由却不是「Pod 由别的栈提供」：\n{skipped}"
         );
     }
-    assert!(
-        census.skipped.iter().any(|s| s.contains("别的栈提供")),
-        "observability 那棵子树的策略没有被读到：跳过名单是空的，说明读取范围变了，\
-         这条排除需要重新确认"
-    );
 }
 
 #[test]
@@ -333,15 +328,9 @@ fn the_constant_scan_reads_production_and_ignores_comments_and_test_blocks() {
 }
 
 #[test]
-fn the_policy_reader_sees_both_delivery_paths() {
+fn the_policy_reader_sees_the_rendered_delivery_paths() {
     let root = repo_root();
     let policies = network_policies(&root);
-    assert!(
-        policies
-            .iter()
-            .any(|policy| policy.manifest.starts_with("deploy/k3s/")),
-        "交付树 deploy/k3s 里一份策略都没读到"
-    );
     assert!(
         policies
             .iter()

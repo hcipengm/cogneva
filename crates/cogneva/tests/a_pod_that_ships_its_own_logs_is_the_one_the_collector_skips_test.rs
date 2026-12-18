@@ -416,7 +416,6 @@ fn a_pod_that_ships_its_own_logs_is_the_one_the_collector_skips() {
     // 走树收的是文件——渲染面的每一份都被当成目录去读，读不到就悄悄退出，于是
     // 这条判据一直只扫到 `deploy/k3s`：少读一块与那一块都合规在判词上同形。
     let mut files = Vec::new();
-    walk(&root.join("deploy/k3s"), &["yaml"], &mut files);
     // 预渲染目录不提交：读之前现场生成（`rendered_root`），路径与身份不变。
     walk(&rendered_root(), &["yaml"], &mut files);
     let mut pods = Vec::new();

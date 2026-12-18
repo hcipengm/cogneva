@@ -31,11 +31,11 @@ ck_has() { if printf '%s\n' "$3" | grep -qF -- "$2"; then ok "$1"; else
 
 # 门按仓根找自己，所以夹具必须放在一棵形如 <root>/deploy/scripts 的树里。
 tree="$tmp/tree"
-mkdir -p "$tree/deploy/scripts" "$tree/deploy/k3s"
+mkdir -p "$tree/deploy/scripts" "$tree/deploy/rendered/k3s-single"
 cp "$gate" "$tree/deploy/scripts/check-manifest-duplicate-keys.py"
 run() { COGNEVA_ROOT="$tree" python3 "$tree/deploy/scripts/check-manifest-duplicate-keys.py" 2>&1; }
 
-clean="$tree/deploy/k3s/clean.yaml"
+clean="$tree/deploy/rendered/k3s-single/clean.yaml"
 cat > "$clean" <<'YAML'
 spec:
   template:
@@ -57,7 +57,7 @@ out=$(run); rc=$?
 ck_rc "干净清单：绿" 0 "$rc"
 ck_has "干净清单：报的是零重复" "没有重复键" "$out"
 
-dupe="$tree/deploy/k3s/dupe.yaml"
+dupe="$tree/deploy/rendered/k3s-single/dupe.yaml"
 cat > "$dupe" <<'YAML'
 spec:
   template:
@@ -80,7 +80,7 @@ ck_rc "同一个 env 列表里两次同名：红" 1 "$rc"
 ck_has "点名重复的键" "COGNEVA_MEMORY_API_BASE" "$out"
 ck_has "说的是 apply 会拒收" "duplicate entries" "$out"
 
-mounts="$tree/deploy/k3s/mounts.yaml"
+mounts="$tree/deploy/rendered/k3s-single/mounts.yaml"
 cat > "$mounts" <<'YAML'
 spec:
   template:

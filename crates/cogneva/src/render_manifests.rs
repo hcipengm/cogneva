@@ -49,6 +49,19 @@ fn number_from_env(name: &str, default: usize) -> Result<usize, String> {
     }
 }
 
+fn parse_u32_value(name: &str, raw: &str) -> Result<u32, String> {
+    raw.trim()
+        .parse::<u32>()
+        .map_err(|_| format!("{name}={raw} 不是 32 位非负整数"))
+}
+
+fn u32_from_env(name: &str, default: u32) -> Result<u32, String> {
+    match std::env::var(name) {
+        Ok(raw) => parse_u32_value(name, &raw),
+        Err(_) => Ok(default),
+    }
+}
+
 fn u64_from_env(name: &str, default: u64) -> Result<u64, String> {
     match std::env::var(name) {
         Ok(raw) => raw
@@ -136,20 +149,34 @@ fn workload_resources_from_env(
     }
     let map: std::collections::BTreeMap<String, Rec> = serde_json::from_str(&raw)
         .map_err(|e| format!("COGNEVA_WORKLOAD_RESOURCES_JSON 读不懂：{e}"))?;
-    Ok(map
-        .into_iter()
-        .map(|(k, r)| {
-            (
-                k,
-                ContainerResources {
-                    requests_cpu: r.requests_cpu,
-                    requests_memory: r.requests_memory,
-                    limits_cpu: r.limits_cpu,
-                    limits_memory: r.limits_memory,
-                },
-            )
-        })
-        .collect())
+    let mut out = std::collections::BTreeMap::new();
+    for (k, r) in map {
+        let resources = ContainerResources {
+            requests_cpu: r.requests_cpu.trim().to_string(),
+            requests_memory: r.requests_memory.trim().to_string(),
+            limits_cpu: r.limits_cpu.trim().to_string(),
+            limits_memory: r.limits_memory.trim().to_string(),
+        };
+        validate_container_resources(&k, &resources)?;
+        out.insert(k, resources);
+    }
+    Ok(out)
+}
+
+fn validate_container_resources(workload: &str, res: &ContainerResources) -> Result<(), String> {
+    for (field, value) in [
+        ("requests_cpu", &res.requests_cpu),
+        ("requests_memory", &res.requests_memory),
+        ("limits_cpu", &res.limits_cpu),
+        ("limits_memory", &res.limits_memory),
+    ] {
+        if value.trim().is_empty() {
+            return Err(format!(
+                "COGNEVA_WORKLOAD_RESOURCES_JSON 的 {workload}.{field} 为空：资源声明是读数，不能写成空串"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn load_text_env(inline: &str, file: &str) -> Result<String, String> {
@@ -208,9 +235,8 @@ fn inputs_from_env() -> Result<Inputs, String> {
         ready_servers: number_from_env("COGNEVA_READY_SERVERS", 0)?,
         image,
         secrets_create: false,
-        gateway_max_replicas: number_from_env("COGNEVA_GATEWAY_MAX_REPLICAS", 1)? as u32,
-        security_gateway_max_replicas: number_from_env("COGNEVA_SECURITY_GATEWAY_MAX_REPLICAS", 1)?
-            as u32,
+        gateway_max_replicas: u32_from_env("COGNEVA_GATEWAY_MAX_REPLICAS", 1)?,
+        security_gateway_max_replicas: u32_from_env("COGNEVA_SECURITY_GATEWAY_MAX_REPLICAS", 1)?,
         limit_range: if raw {
             LimitRangeInputs::default()
         } else {
@@ -220,7 +246,7 @@ fn inputs_from_env() -> Result<Inputs, String> {
         topology: TopologyReadings {
             total_nodes: number_from_env("COGNEVA_TOTAL_NODES", 0)?,
             cluster_disk_capacity_bytes: u64_from_env("COGNEVA_CLUSTER_DISK_CAPACITY_BYTES", 0)?,
-            backup_rpo_seconds: u64_from_env("COGNEVA_BACKUP_RPO_SECONDS", 0)?,
+            backup_rpo_seconds: u64_from_env(cog_core::env::BACKUP_RPO_SECONDS, 0)?,
         },
         config: config_from_env()?,
         raw,
@@ -244,7 +270,7 @@ fn inputs_from_serialized(raw: &str) -> Result<Inputs, String> {
 }
 
 pub(crate) fn render_yaml_for_backup() -> Result<String, String> {
-    let inputs = match std::env::var("COGNEVA_RENDER_INPUTS_JSON") {
+    let inputs = match std::env::var(crate::render::RENDER_INPUTS_JSON_ENV) {
         Ok(raw) if !raw.trim().is_empty() => inputs_from_serialized(&raw)?,
         _ => inputs_from_env()?,
     };
@@ -376,6 +402,30 @@ pub(crate) async fn run_with_args<W: Write>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workload_resources_refuse_empty_quantities() {
+        let ok = ContainerResources {
+            requests_cpu: "100m".into(),
+            requests_memory: "64Mi".into(),
+            limits_cpu: "1".into(),
+            limits_memory: "1Gi".into(),
+        };
+        assert!(validate_container_resources("w", &ok).is_ok());
+        let empty = ContainerResources {
+            limits_memory: "  ".into(),
+            ..ok
+        };
+        assert!(validate_container_resources("w", &empty).is_err());
+    }
+
+    #[test]
+    fn replica_ceiling_readings_never_truncate_on_parse() {
+        assert_eq!(parse_u32_value("X", " 7 ").unwrap(), 7);
+        assert!(parse_u32_value("X", "4294967296").is_err());
+        assert!(parse_u32_value("X", "1.5").is_err());
+        assert!(parse_u32_value("X", "-1").is_err());
+    }
 
     #[test]
     fn the_backup_inputs_round_trip_through_the_carried_encoding() {

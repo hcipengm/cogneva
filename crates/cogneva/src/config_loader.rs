@@ -1641,7 +1641,8 @@ mod tests {
             .unwrap_or_else(|e| panic!("{} is not valid JSON: {e}", chart_path.display()));
         assert_document_carries_a_config(&chart, &chart_path.display().to_string());
 
-        let baseline_path = deploy_file("k3s/cogneva-json-configmap.yaml");
+        let baseline_path =
+            crate::checkout::rendered_root().join("k3s-single/10-configmap-cogneva-json.yaml");
         let baseline_raw = std::fs::read_to_string(&baseline_path)
             .unwrap_or_else(|e| panic!("read {}: {e}", baseline_path.display()));
         let embedded = configmap_block_scalar(&baseline_raw, "cogneva.json").unwrap_or_else(|| {
@@ -1689,7 +1690,7 @@ mod tests {
     /// The two carriers have to be one document, and nothing compared them.
     ///
     /// `deploy/assets/files/cogneva.json` travels through Helm; the blob
-    /// inside `deploy/k3s/cogneva-json-configmap.yaml` travels through the static
+    /// inside the rendered `cogneva-json` ConfigMap travels through the rendered
     /// tree the in-cluster deployer applies. Every gate that reads both checks
     /// what each document says about *itself* — this section has a disposition,
     /// this mapping is honored, that key parses — so a section edited in one and
@@ -1815,7 +1816,8 @@ mod tests {
         let chart: serde_json::Value = serde_json::from_str(&chart_raw)
             .unwrap_or_else(|e| panic!("{} is not valid JSON: {e}", chart_path.display()));
 
-        let baseline_path = deploy_file("k3s/cogneva-json-configmap.yaml");
+        let baseline_path =
+            crate::checkout::rendered_root().join("k3s-single/10-configmap-cogneva-json.yaml");
         let baseline_raw = std::fs::read_to_string(&baseline_path)
             .unwrap_or_else(|e| panic!("read {}: {e}", baseline_path.display()));
         let embedded = configmap_block_scalar(&baseline_raw, "cogneva.json").unwrap_or_else(|| {

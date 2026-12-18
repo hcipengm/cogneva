@@ -423,8 +423,14 @@ fn base(monitor: &(&'static str, String)) -> Vec<(&'static str, String)> {
         ("crates/cogneva/src/cli.rs", CLI_TABLE.to_string()),
         ("crates/cogneva/src/main.rs", MAIN_ARMS.to_string()),
         ("crates/cogneva/src/claim_store.rs", CLAIM_STORE.to_string()),
-        ("deploy/k3s/claim-store.yaml", WORKLOAD.to_string()),
-        ("deploy/k3s/claim-store-service.yaml", SERVICE.to_string()),
+        (
+            "deploy/rendered/k3s-single/claim-store.yaml",
+            WORKLOAD.to_string(),
+        ),
+        (
+            "deploy/rendered/k3s-single/claim-store-service.yaml",
+            SERVICE.to_string(),
+        ),
         (monitor.0, monitor.1.clone()),
     ]
 }
@@ -528,9 +534,12 @@ port: http\n      path: /metrics\n    - port: stats\n      path: /nginx-stats\n"
         "      targetPort: http\n    - name: stats\n      port: 9113\n      targetPort: stats\n",
     );
     let mut files = base(&(MONITOR_FILE, two_endpoints.to_string()));
-    files.retain(|(path, _)| *path != "deploy/k3s/claim-store-service.yaml");
-    files.push(("deploy/k3s/claim-store-service.yaml", two_ports));
-    files.push(("deploy/k3s/nginx.yaml", third_party));
+    files.retain(|(path, _)| *path != "deploy/rendered/k3s-single/claim-store-service.yaml");
+    files.push((
+        "deploy/rendered/k3s-single/claim-store-service.yaml",
+        two_ports,
+    ));
+    files.push(("deploy/rendered/k3s-single/nginx.yaml", third_party));
     let found = run(&files);
     assert_eq!(found, Vec::<String>::new());
 }
@@ -583,7 +592,10 @@ fn a_monitor_pointing_at_a_foreign_namespace_is_out_of_scope() {
 #[test]
 fn a_chart_that_names_no_image_is_not_green() {
     let mut files = base(&(MONITOR_FILE, service_monitor("http", "/metrics")));
-    files.retain(|(path, _)| *path != "deploy/assets/fixture-values.yaml");
+    files.retain(|(path, _)| {
+        *path != "deploy/assets/fixture-values.yaml"
+            && *path != "deploy/rendered/k3s-single/claim-store.yaml"
+    });
     let found = run(&files);
     assert!(
         found.iter().any(|c| c.contains("image.repository")),

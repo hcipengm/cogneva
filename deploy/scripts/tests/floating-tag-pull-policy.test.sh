@@ -144,7 +144,6 @@ PYEOF
   echo "${out}"
 }
 
-check "static deploy/k3s" 1 "${repo}"/deploy/k3s/*.yaml
 for profile_dir in "${repo}"/deploy/rendered/*/; do
   [ -d "${profile_dir}" ] || continue
   check "rendered $(basename "${profile_dir}")" 1 "${profile_dir}"*.yaml
@@ -154,7 +153,7 @@ done
 # has to pass, with IfNotPresent has to fail, and with a version-shaped tag has to
 # pass -- otherwise "OK" only means "the file parsed", and an exemption that is
 # dead text would swallow a real reference exactly like the bug above.
-python3 - "${repo}/deploy/k3s/cluster-registry.yaml" "${work}" <<'PYEOF'
+python3 - "${repo}/deploy/rendered/k3s-single/41-deployment-cogneva-registry.yaml" "${work}" <<'PYEOF'
 import copy, sys, yaml
 
 src, out_dir = sys.argv[1], sys.argv[2]

@@ -55,6 +55,8 @@ const TIMESTAMP_FORMAT: &str = "%Y%m%dT%H%M%SZ";
 /// 打包与还原两侧都读的同几个环境变量。名字在这里写一次：写两遍的时候，改
 /// 一处不会报错，另一处会读到一个再没人设置的名字，而「读不到」在调用点上
 /// 与「没配」同形。
+const BACKUP_KEEP_ENV: &str = "COGNEVA_BACKUP_KEEP";
+const BACKUP_RUN_DEADLINE_ENV: &str = "COGNEVA_BACKUP_RUN_DEADLINE_SECONDS";
 const BACKUP_DIR_ENV: &str = "COGNEVA_BACKUP_DIR";
 const BACKUP_OFFSITE_DIR_ENV: &str = cog_core::env::BACKUP_OFFSITE_DIR;
 /// 演练静默多久算停：**这一步之内也没有一处推进**，不是这一步走了多久，也不是部署里
@@ -567,8 +569,8 @@ impl BackupConfig {
         let qdrant_http_url = std::env::var(QDRANT_HTTP_URL_ENV)
             .map_err(|_| "COGNEVA_QDRANT_HTTP_URL is required for backup")?;
         let keep_count = parsed_env_or(
-            "COGNEVA_BACKUP_KEEP",
-            std::env::var("COGNEVA_BACKUP_KEEP").ok().as_deref(),
+            BACKUP_KEEP_ENV,
+            std::env::var(BACKUP_KEEP_ENV).ok().as_deref(),
             7,
         )?;
         if keep_count == 0 {
@@ -592,15 +594,15 @@ impl BackupConfig {
             etcd_snapshot_dir: env_path(BACKUP_ETCD_SNAPSHOT_DIR_ENV),
             keep_count,
             rpo_seconds: parsed_env_or(
-                "COGNEVA_BACKUP_RPO_SECONDS",
-                std::env::var("COGNEVA_BACKUP_RPO_SECONDS").ok().as_deref(),
+                cog_core::env::BACKUP_RPO_SECONDS,
+                std::env::var(cog_core::env::BACKUP_RPO_SECONDS)
+                    .ok()
+                    .as_deref(),
                 0,
             )?,
             run_deadline_seconds: parsed_env_or(
-                "COGNEVA_BACKUP_RUN_DEADLINE_SECONDS",
-                std::env::var("COGNEVA_BACKUP_RUN_DEADLINE_SECONDS")
-                    .ok()
-                    .as_deref(),
+                BACKUP_RUN_DEADLINE_ENV,
+                std::env::var(BACKUP_RUN_DEADLINE_ENV).ok().as_deref(),
                 DEFAULT_RUN_DEADLINE_SECONDS,
             )?,
             offsite_dir: env_path(BACKUP_OFFSITE_DIR_ENV),
@@ -2027,8 +2029,14 @@ fn volume_capacity_bytes(dir: &Path) -> Option<u64> {
         stats.f_frsize
     } else {
         stats.f_bsize
-    } as u64;
-    Some((stats.f_blocks as u64).saturating_mul(unit))
+    };
+    let blocks = u64::try_from(stats.f_blocks).ok()?;
+    let unit = u64::try_from(unit).ok()?;
+    volume_capacity_from_blocks(blocks, unit)
+}
+
+fn volume_capacity_from_blocks(blocks: u64, unit: u64) -> Option<u64> {
+    blocks.checked_mul(unit)
 }
 
 #[cfg(not(unix))]
@@ -8099,6 +8107,12 @@ pub async fn run_restore_from_env() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_capacity_rejects_an_overflowing_block_count() {
+        assert_eq!(volume_capacity_from_blocks(4, 1024), Some(4096));
+        assert_eq!(volume_capacity_from_blocks(u64::MAX, 2), None);
+    }
 
     #[test]
     fn retention_keeps_at_least_the_newest_package_even_when_called_with_zero() {

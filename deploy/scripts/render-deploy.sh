@@ -6,7 +6,6 @@
 # writes: deploy/assets/values.resource-governance.*.yaml generated
 # 固定输入：deploy/assets/files/、deploy/assets/evolution-config-*.json、
 # deploy/assets/registry-sites.json；写回 deploy/assets/values.resource-governance.*.yaml 与 deploy/rendered/。
-# writes: deploy/k3s/resource-quota.yaml generated
 # 预渲染部署 profile：渲染器（`cogneva render-manifests`）是唯一渲染实现，本脚本
 # 把它的输出落成 standalone YAML（deploy/rendered/<profile>/），供元启动
 # "读目录 -> kubectl apply" 消费。两遍渲染：raw 一遍（治理层关闭）喂给治理投影，
@@ -41,8 +40,6 @@ RENDERED_DIR="$REPO_ROOT/deploy/rendered"
 # 额度是投影出来的产物，按 profile 各一份：同一份清单在不同拓扑下声明的卷与副本
 # 并不相同，投影也就不是同一个数。
 generated_values() { echo "$GOVERNANCE_DIR/values.resource-governance.$1.yaml"; }
-# deploy/k3s 的配额清单是 parity 基线兼 GitOps 消费物，与 k3s-single 的投影同源。
-QUOTA_BASELINE="$REPO_ROOT/deploy/k3s/resource-quota.yaml"
 
 # 入参集合在这里构造，宿主机上量「交付时会是哪一份清单」的那几格读数也走同一份
 # 渲染入口。本脚本把渲染器的输出落到文件里；raw 是先渲染一遍好让额度投影有输入
@@ -415,17 +412,10 @@ prepare_aux_assets
 # 或空，而额度不影响任何工作负载的声明），算出这一版，再渲染正式产物。
 for p in "${PROFILES[@]}"; do
   renderer_render "$p" "$tmp/raw-$p.yaml" raw
-  if [ "$p" = k3s-single ]; then
-    project_governance "$p" "$tmp/raw-$p.yaml" "$(generated_values "$p")" "$QUOTA_BASELINE"
-  else
-    project_governance "$p" "$tmp/raw-$p.yaml" "$(generated_values "$p")" ""
-  fi
+  project_governance "$p" "$tmp/raw-$p.yaml" "$(generated_values "$p")" ""
 done
 for p in "${PROFILES[@]}"; do
   render_profile "$p" "$RENDERED_DIR/$p"
 done
 echo "渲染完成：$RENDERED_DIR"
-# 静态清单里有两块是渲染出来的（配置正文、Pod 模板的配置指纹），渲染完就写回去：
-# 这两块此前要人记得重抄一遍，而三道门只发现漂移、不消除漂移。同一个命令做完。
-echo
-bash "$SCRIPT_DIR/sync-static-manifests.sh"
+# 静态清单副本不再是交付面：唯一交付物是渲染产物本身（deploy/rendered 或 --out）。

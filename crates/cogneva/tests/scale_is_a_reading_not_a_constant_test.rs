@@ -99,16 +99,6 @@ fn a_replica_that_cannot_say_its_slots_leaves_no_target() {
 /// 或者消失，都是容量重新变成一个写死的数。
 #[test]
 fn the_sandbox_workload_is_one_the_queue_is_allowed_to_resize() {
-    let static_manifest = repo_root().join("deploy/k3s/sandbox-executor-statefulset.yaml");
-    let document: serde_yaml::Value =
-        serde_yaml::from_str(&std::fs::read_to_string(&static_manifest).unwrap())
-            .expect("the executor's static manifest parses");
-    assert_eq!(
-        document["metadata"]["annotations"]["cogneva.io/replica-policy"],
-        serde_yaml::Value::String("queue".into()),
-        "{} 上的副本策略不是 queue，回路就不会按队改它的副本数",
-        static_manifest.display()
-    );
     let mut rendered_sandbox = Vec::new();
     let mut pending = vec![rendered_root()];
     while let Some(dir) = pending.pop() {
@@ -184,7 +174,7 @@ fn the_seed_count_is_declared_as_following_a_reading() {
 fn queue_workloads_have_no_hpa_and_gateway_hpas_name_their_owner() {
     let mut offenders = Vec::new();
     let mut gateway_hpas = Vec::new();
-    for root in [rendered_root(), repo_root().join("deploy/k3s")] {
+    for root in [rendered_root()] {
         for file in files_under(&root) {
             let text = std::fs::read_to_string(&file).unwrap_or_default();
             let lowered = text.to_ascii_lowercase();

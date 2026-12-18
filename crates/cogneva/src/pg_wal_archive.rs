@@ -490,6 +490,14 @@ pub async fn ship_basebackup_from_env() -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
+fn valid_package_name(name: &str) -> bool {
+    name.starts_with(crate::backup::PACKAGE_PREFIX)
+        && name.ends_with(crate::backup::PACKAGE_SUFFIX)
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains('\0')
+}
+
 /// Upload the finished package to the shared object prefix and publish the
 /// index that the worker-site copy reads. Failure is logged by the caller and
 /// never turns an already written package into a failed backup.
@@ -503,9 +511,7 @@ pub async fn upload_backup_package(
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("backup package has no file name")?;
-    if !name.starts_with(crate::backup::PACKAGE_PREFIX)
-        || !name.ends_with(crate::backup::PACKAGE_SUFFIX)
-    {
+    if !valid_package_name(name) {
         return Err(format!("refusing to upload an unexpected package name: {name}").into());
     }
     let key = format!("{prefix}/{name}");
@@ -536,11 +542,7 @@ pub async fn fetch_latest_backup_package(
         return Ok(None);
     };
     let index: BackupObjectIndex = serde_json::from_slice(&index_bytes)?;
-    if !index.package.starts_with(crate::backup::PACKAGE_PREFIX)
-        || !index.package.ends_with(crate::backup::PACKAGE_SUFFIX)
-        || index.package.contains('/')
-        || index.package.contains(std::path::MAIN_SEPARATOR)
-    {
+    if !valid_package_name(&index.package) {
         return Err(format!("invalid package name in index: {}", index.package).into());
     }
     std::fs::create_dir_all(dest_dir)?;
@@ -603,10 +605,7 @@ pub async fn copy_backup_to_worker_from_env() -> Result<(), Box<dyn std::error::
         return Ok(());
     };
     let index: BackupObjectIndex = serde_json::from_slice(&index_bytes)?;
-    if !index.package.starts_with(crate::backup::PACKAGE_PREFIX)
-        || !index.package.ends_with(crate::backup::PACKAGE_SUFFIX)
-        || index.package.contains(std::path::MAIN_SEPARATOR)
-    {
+    if !valid_package_name(&index.package) {
         return Err(format!(
             "worker copy: invalid package name in index: {}",
             index.package
@@ -749,6 +748,23 @@ mod tests {
                 .cloned()
                 .collect())
         }
+    }
+
+    #[test]
+    fn backup_package_names_reject_cross_platform_separators() {
+        let ok = format!(
+            "{}x{}",
+            crate::backup::PACKAGE_PREFIX,
+            crate::backup::PACKAGE_SUFFIX
+        );
+        assert!(valid_package_name(&ok));
+        assert!(!valid_package_name(&format!("{}\\x", ok)));
+        assert!(!valid_package_name(&format!(
+            "{}\\x{}",
+            crate::backup::PACKAGE_PREFIX,
+            crate::backup::PACKAGE_SUFFIX
+        )));
+        assert!(!valid_package_name("other"));
     }
 
     #[test]

@@ -59,9 +59,11 @@ const WORKSPACE_DIR: &str = cog_core::contract::eval_case_job::WORKSPACE_MOUNT_P
 const INPUT_DIR: &str = cog_core::contract::eval_case_job::INPUT_DIR_PATH;
 const OUTPUT_DIR: &str = cog_core::contract::eval_case_job::OUTPUT_DIR_PATH;
 // cap: fixed — one evaluation case's Job wall; a stuck case must not pin a pod forever
+// wall: 等=一次评测题 Job 跑完或 Pod 就绪 / 等不到=Job 按 activeDeadlineSeconds 被杀并由调用方清理 / 续跑=重新提交该题
 const JOB_ACTIVE_DEADLINE_SECS: u64 = 3600;
 // The readiness wait uses the same wall the Job itself declares, so the client
 // never waits past the Kubernetes activeDeadlineSeconds that ends the Job.
+// wall: 等=评测 Pod 进入 Ready / 等不到=删除 Job 并返回等待超时错误 / 续跑=下一次 acquire 重新创建 Job
 const JOB_READY_DEADLINE: Duration = Duration::from_secs(JOB_ACTIVE_DEADLINE_SECS);
 // cap: fixed — same 2s pod-ready polling cadence as the other eval wait loops;
 // only decides how often the deadline is checked, not the deadline itself.
@@ -73,6 +75,8 @@ const CONTAINER_NAME: &str = "app";
 const POD_NAME_MAX_LEN: usize = 63 - 6;
 // cap: fixed — deterministic Job name prefix for SWE-bench Pro eval Jobs.
 const POD_NAME_PREFIX: &str = "swe-pro-";
+// Label key naming the eval-case holder for platform Job selectors.
+const EVAL_CASE_LABEL: &str = "cogneva.io/eval-case";
 // cap: fixed — 4-byte (32-bit) SHA-256 prefix makes deterministic Job names
 // collision-resistant across distinct case ids without approaching the DNS limit.
 const POD_NAME_HASH_BYTES: usize = 4;
@@ -215,7 +219,7 @@ fn job_placement_site(case: &EvalCase) -> Option<String> {
             .map(String::as_str)
             .filter(|value| !value.trim().is_empty())
     });
-    let env_site = std::env::var("COGNEVA_EVAL_JOB_SITE").ok();
+    let env_site = std::env::var(cog_core::contract::eval_case_job::EVAL_JOB_SITE_ENV).ok();
     resolve_placement_site(metadata_site, env_site.as_deref())
 }
 
@@ -234,7 +238,7 @@ fn job_manifest(case: &EvalCase, name: &str, image: &str) -> serde_json::Value {
         cog_core::topology::LABEL_COMPONENT.to_string(),
         cog_core::contract::eval_case_job::EVAL_CASE_COMPONENT.into(),
     );
-    labels.insert("cogneva.io/eval-case".into(), "swe-pro".into());
+    labels.insert(EVAL_CASE_LABEL.into(), "swe-pro".into());
     let labels = serde_json::Value::Object(labels);
     let mut pod_spec = serde_json::json!({
         "restartPolicy": "Never",
@@ -246,8 +250,8 @@ fn job_manifest(case: &EvalCase, name: &str, image: &str) -> serde_json::Value {
             "workingDir": WORK_DIR,
             "command": ["sh", "-c", format!("mkdir -p {INPUT_DIR} {OUTPUT_DIR} && exec sleep infinity")],
             "env": [
-                {"name": "COGNEVA_EVAL_INPUT_DIR", "value": INPUT_DIR},
-                {"name": "COGNEVA_EVAL_OUTPUT_DIR", "value": OUTPUT_DIR},
+                {"name": cog_core::contract::eval_case_job::EVAL_INPUT_DIR_ENV, "value": INPUT_DIR},
+                {"name": cog_core::contract::eval_case_job::EVAL_OUTPUT_DIR_ENV, "value": OUTPUT_DIR},
             ],
             "resources": {"limits": {
                 "cpu": format!("{}m", limits.max_cpu_millicores),

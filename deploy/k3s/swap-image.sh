@@ -377,14 +377,30 @@ if [ "$DO_DEPLOY" = 1 ]; then
   buildah push --tls-verify=false "${IMAGE}:local" "localhost:30500/cogneva:local"
   echo "    registry 已更新（localhost:30500）"
 
-  # 结构性变更随版本滚动（幂等 apply）：GitOps 拉取端 RBAC、进化配置、
-  # 主部署（GitOps env/git-remote 挂载/prompts 挂载等）。apply 用的是
-  # 仓库 yaml 的 registry :local pin，该浮动签已在上方前移到新版本，
-  # 不会打回旧版。
-  echo "==> 应用 GitOps RBAC / 进化 configmap / 主部署结构"
-  kubectl apply -f deploy/k3s/gitops-puller-rbac.yaml
-  kubectl apply -f deploy/k3s/evolution-configmap.yaml
-  kubectl apply -f deploy/k3s/deployment.yaml
+  # 结构性变更随版本滚动（幂等 apply）。清单由当前树现场渲染到临时目录——
+  # 渲染器是唯一正本，仓里不再保留静态清单副本。目标 rev 的清单 pin 集群内
+  # registry 的浮动签 :local，该浮动签已在上方前移到新版本，不会打回旧版。
+  echo "==> 现场渲染本次交付清单"
+  rendered_out="$(mktemp -d)"
+  trap 'rm -rf "$rendered_out"' EXIT
+  ready_servers="$(bash "$REPO_ROOT/deploy/scripts/ready-servers.sh" || echo 0)"
+  target_profile="k3s-single"
+  if [ "$(kubectl get nodes --no-headers 2>/dev/null | wc -l | tr -d ' ')" -gt 1 ]; then
+    target_profile="k3s-multi"
+  fi
+  [ -n "$ready_servers" ] && [ "$ready_servers" != 0 ] || ready_servers=3
+  COGNEVA_BIN="$REPO_ROOT/target/release/cogneva" \
+  COGNEVA_IMAGE="localhost:30500/cogneva:local" \
+  COGNEVA_READY_SERVERS="$ready_servers" \
+    bash "$REPO_ROOT/deploy/scripts/render-deploy.sh" --out "$rendered_out" >/dev/null
+  manifest_dir="$rendered_out/$target_profile"
+  [ -d "$manifest_dir" ] || { echo "现场渲染没有产出 $target_profile" >&2; exit 1; }
+
+  echo "==> 应用 GitOps RBAC / 进化 configmap / 主部署结构（$target_profile 现场渲染）"
+  kubectl apply -f "$manifest_dir/16-role-cogneva-gitops-puller.yaml"
+  kubectl apply -f "$manifest_dir/17-rolebinding-cogneva-gitops-puller.yaml"
+  kubectl apply -f "$manifest_dir/10-configmap-cogneva-evolution-config.yaml"
+  kubectl apply -f "$manifest_dir/41-deployment-cogneva.yaml"
   # 主配置（sandbox_executor_url 等 system 段）随版本幂等 apply；
   # 下方 set image 触发的滚动会让新 Pod 启动时读到新值。
   #
@@ -394,7 +410,7 @@ if [ "$DO_DEPLOY" = 1 ]; then
   # 实测 2026-11-24：这份 ConfigMap 已长到 767KB，apply 在「应用主部署结构」这一步
   # 被拒（`metadata.annotations: Too long: may not be more than 262144 bytes`），
   # 换版停在那儿。server-side 不写这条注解，对象本身仍受 etcd 默认的 1.5MiB 上限约束。
-  kubectl apply --server-side -f deploy/k3s/cogneva-json-configmap.yaml
+  kubectl apply --server-side -f "$manifest_dir/10-configmap-cogneva-json.yaml"
   # 沙箱执行器（第 5 Pod）：主应用经 system.sandbox_executor_url 路由
   # run_command/read_file/write_file 到此。
   #
@@ -407,17 +423,19 @@ if [ "$DO_DEPLOY" = 1 ]; then
   # ⇒ 照常 apply，对象由静态清单建出来。
   if kubectl -n "$NS" get statefulset cogneva-sandbox-executor >/dev/null 2>&1; then
     exec_patch="$(kubectl create --dry-run=client -o json \
-      -f deploy/k3s/sandbox-executor-statefulset.yaml \
+      -f "$manifest_dir/42-statefulset-cogneva-sandbox-executor.yaml" \
       | python3 -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({"spec": {"template": d["spec"]["template"]}}))')"
     kubectl -n "$NS" patch statefulset cogneva-sandbox-executor \
       --type=strategic -p "$exec_patch" >/dev/null
     echo "    执行器 StatefulSet 已存在：patch Pod 模板（卷模板不可变，整份 apply 会被拒）"
   else
-    kubectl apply -f deploy/k3s/sandbox-executor-statefulset.yaml
+    kubectl apply -f "$manifest_dir/42-statefulset-cogneva-sandbox-executor.yaml"
   fi
-  kubectl apply -f deploy/k3s/sandbox-executor-service.yaml
+  kubectl apply -f "$manifest_dir/30-service-cogneva-sandbox-executor-pods.yaml"
   # 集群内镜像仓库（金丝雀 overlay 秒级分发通道），随换版幂等落地存量集群
-  kubectl apply -f deploy/k3s/cluster-registry.yaml
+  kubectl apply -f "$manifest_dir/20-persistentvolumeclaim-cogneva-registry-pvc.yaml"
+  kubectl apply -f "$manifest_dir/30-service-cogneva-registry.yaml"
+  kubectl apply -f "$manifest_dir/41-deployment-cogneva-registry.yaml"
 
   # prompts configmap 随换版重建：挂载的旧 prompts 会遮蔽新镜像的更新，
   # 每次换版从仓库 prompts/ 全量刷新（与 GitOps 拉取端 L0/L1 重建同源）

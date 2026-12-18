@@ -16,7 +16,7 @@
 # red-case: 有一行 apply cogneva-json-configmap.yaml 没带 --server-side → 红
 set -uo pipefail
 root=$(git rev-parse --show-toplevel)
-target="deploy/k3s/cogneva-json-configmap.yaml"
+target="10-configmap-cogneva-json.yaml"
 
 # 判一份脚本：打印违规行；退出码 0 = 绿。
 judge() {
@@ -56,7 +56,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 # 2. 反面夹具：同一句缺 --server-side ⇒ 必须红
 cat > "$tmp/client-side.sh" <<'SH'
-kubectl apply -f deploy/k3s/cogneva-json-configmap.yaml
+kubectl apply -f "$manifest_dir/10-configmap-cogneva-json.yaml"
 SH
 if judge "$tmp/client-side.sh" >/dev/null 2>&1; then
   bad "夹具：不带 --server-side 的 apply 被判成绿"
@@ -66,7 +66,7 @@ fi
 
 # 3. 夹具里整步消失 ⇒ 必须红，不能读成「没有违规」
 cat > "$tmp/no-apply.sh" <<'SH'
-kubectl apply -f deploy/k3s/deployment.yaml
+kubectl apply -f "$manifest_dir/41-deployment-cogneva.yaml"
 SH
 if judge "$tmp/no-apply.sh" >/dev/null 2>&1; then
   bad "夹具：整步不见了仍被判成绿"

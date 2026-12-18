@@ -164,7 +164,7 @@ fn every_key_a_shipped_document_writes_is_read_by_something() {
             check_section(&graph, &file, &reader, section, &mut readings);
         }
     }
-    assert!(docs >= 5, "only {docs} shipped configs were found");
+    assert!(docs >= 4, "only {docs} shipped configs were found");
     // A nested key declared as read by pointer has to be written by something,
     // or the declaration names a reader for a knob no document carries.
     for reader in readers() {

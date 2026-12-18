@@ -229,7 +229,7 @@ pub fn untrusted_job_manifest(
         placement_site: req
             .placement_site
             .clone()
-            .or_else(|| env_nonempty("COGNEVA_EVAL_JOB_SITE")),
+            .or_else(|| env_nonempty(cog_core::contract::eval_case_job::EVAL_JOB_SITE_ENV)),
     };
     cog_core::contract::eval_case_job::untrusted_job(&req.case, &spec, &req.task_id)
         .map_err(|e| format!("invalid eval Job request: {e:?}"))

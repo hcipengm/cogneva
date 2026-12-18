@@ -195,7 +195,8 @@ impl BridgeSettings {
                 .filter(|t| !t.is_empty())
                 .map(str::to_string),
             deadline_secs: deadline
-                .and_then(|d| d.trim().parse().ok())
+                .and_then(|d| d.trim().parse::<u64>().ok())
+                .filter(|secs| *secs > 0)
                 .unwrap_or(DEFAULT_DEADLINE_SECS),
         })
     }
@@ -1051,6 +1052,19 @@ mod tests {
             BridgeSettings::from_parts(Some("http://p"), Some(" t "), Some("30")).unwrap();
         assert_eq!(settings.token.as_deref(), Some("t"));
         assert_eq!(settings.deadline_secs, 30);
+        assert_eq!(
+            BridgeSettings::from_parts(Some("http://p"), None, Some("0"))
+                .unwrap()
+                .deadline_secs,
+            DEFAULT_DEADLINE_SECS,
+            "a zero or malformed deadline is unmeasured, not an immediate timeout"
+        );
+        assert_eq!(
+            BridgeSettings::from_parts(Some("http://p"), None, Some("bogus"))
+                .unwrap()
+                .deadline_secs,
+            DEFAULT_DEADLINE_SECS
+        );
     }
 
     #[tokio::test]

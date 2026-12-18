@@ -146,18 +146,19 @@ if [ "$has_rendered" -eq 1 ]; then
     fi
     manifest_dir="$work/$rendered_rel"
 else
-    image="$(git -C "$repo" show "$full_rev:deploy/k3s/deployment.yaml" 2>/dev/null \
-        | awk '/^[[:space:]]*image: .*cogneva/{print $2; exit}')"
+    image="${COGNEVA_IMAGE:-}"
     if [ -z "$image" ]; then
-        printf 'rollback: %s 的静态清单里读不到本平台镜像引用——渲染器不替它猜一个\n' \
+        printf 'rollback: %s 没有提交的渲染产物，现场渲染需要 COGNEVA_IMAGE 指定本平台镜像引用（不再读静态清单猜）\n' \
             "${full_rev:0:12}" >&2
         exit 2
     fi
-    if ! git -C "$repo" archive "$full_rev" deploy/assets deploy/scripts deploy/k3s | tar -x -C "$work"; then
+    if ! git -C "$repo" archive "$full_rev" deploy/assets deploy/scripts | tar -x -C "$work"; then
         printf 'rollback: 取不出 %s 的渲染输入（git archive 失败）\n' "${full_rev:0:12}" >&2
         exit 2
     fi
-    if ! COGNEVA_IMAGE="$image" bash "$work/deploy/scripts/render-deploy.sh" --out "$work/rendered" >&2; then
+    if ! COGNEVA_RENDER_OFFLINE=1 COGNEVA_KUBECTL=false \
+        COGNEVA_READY_SERVERS="${COGNEVA_READY_SERVERS:-3}" COGNEVA_IMAGE="$image" \
+        bash "$work/deploy/scripts/render-deploy.sh" --out "$work/rendered" >&2; then
         printf 'rollback: %s 的清单渲染失败——不把「渲不出来」当「没有清单」\n' \
             "${full_rev:0:12}" >&2
         exit 2

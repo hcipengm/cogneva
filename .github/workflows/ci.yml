@@ -640,7 +640,7 @@ jobs:
       # 进程表那一格曾经只填得上一部分容器：容器自报要求「镜像里愿意配合」，第三方
       # 镜像（postgres、nats、registry、评测环境）一个都不报，而屏上写「这个容器不报」
       # ——读起来像「里面没有进程」。全覆盖靠的是每节点一个 hostPID 采集器按宿主
-      # cgroup 树读，这一关判它还在：子命令、三个 profile 的渲染产物与静态清单都在，
+      # cgroup 树读，这一关判它还在：子命令与三个 profile 的渲染产物都在，
       # hostPID 与只读 cgroup 挂载齐。
       - name: Check every container has someone who can report its processes
         run: bash deploy/scripts/check-process-census-coverage.sh
@@ -1086,9 +1086,9 @@ jobs:
           files: ./cobertura.xml
           fail_ci_if_error: false
 
-  # 部署拓扑 parity：渲染器输出是唯一权威源，其 k3s-single 渲染结果必须与
-  # deploy/k3s/ 静态清单（bootstrap 消费）资源集合与工作负载字段全对齐，
-  # 防止渲染器与静态清单静默分叉（deploy/scripts/check-deploy-parity.sh）。
+  # 部署拓扑 parity：typed renderer 是唯一权威源；静态清单树已退场，
+  # 这条 job 判静态树里没有派生产物、每个 profile 可从渲染器现场生成且自洽
+  # （deploy/scripts/check-deploy-parity.sh）。
   deploy-parity:
     name: Deploy Manifest Parity
     runs-on: ubuntu-latest
@@ -1121,7 +1121,7 @@ jobs:
           tool="$(bash deploy/scripts/promtool-fetch.sh)"
           sudo install -m 0755 "$tool" /usr/local/bin/promtool
           promtool --version
-      - name: Check static/renderer parity
+      - name: Check deploy parity and renderer self-consistency
         run: bash deploy/scripts/check-deploy-parity.sh
       # 渲染产物不进仓：这条门判两件事——仓里没有它们，而每个 profile 此刻都
       # 从渲染器渲染得出来。没有「已提交的产物」可以比，所以没有新鲜度这一说。
@@ -1130,17 +1130,16 @@ jobs:
       # 示例配置不再提交：它就是交付清单的投影，读它的人够得着源。
       # 需要一份独立文件的人在消费点跑 `deploy/scripts/gen-example-config.py`，
       # 生成到 stdout，结果不进树。没有副本，就没有「副本是否等于源」的新鲜度门。
-      # 静态清单里有两块是渲染出来的（配置正文、Pod 模板的配置指纹）。渲染产物本身
-      # 不进仓（上一条门判它不在），parity 只管字段级对齐，两者都不问「抄过来的那两份
-      # 还等于源吗」——于是改一次配置、忘了同步，静态清单会一直落后而三道门全绿。
-      - name: Check static manifests carry the rendered config and fingerprints
+      # 静态清单树退场门禁：deploy/k3s、deploy/k8s、deploy/monitoring 下不能有
+      # 渲染器派生的静态副本，也不能有静态 PersistentVolume/PersistentVolumeClaim。
+      - name: Check static manifest trees are retired
         run: bash deploy/scripts/sync-static-manifests.sh --check
       - name: Check the Postgres connection share covers every pooled process
         run: bash deploy/scripts/check-pg-sharing-processes.sh
       # 配置内容与 Pod 身份的接线：读 Cogneva 配置的工作负载必须带它的 sha256 指纹，
       # 否则只改配置的那次升级不会滚动——配置换了、Pod 还是旧的，而渲染成功、
       # parity 对齐、Pod 全 Running 三面都绿。这条注解此前没有任何门禁看着，
-      # 从渲染产物与静态清单里一起删掉，上面两道都不会红。
+      # 从渲染器里删掉，上面两道都不会红。
       - name: Check config checksum wiring
         run: bash deploy/scripts/check-config-checksum-wiring.sh
       # 门禁的载体：deploy/scripts 下的每个 check-* 都要有东西真的跑它（CI 作业、

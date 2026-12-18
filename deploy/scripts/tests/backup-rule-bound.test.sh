@@ -42,7 +42,8 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 gate="${repo}/deploy/scripts/check-backup-rule-bound.sh"
 config="${repo}/deploy/assets/files/cogneva.json"
-manifest="${repo}/deploy/k3s/backup-cronjob.yaml"
+bash "${here}/../lib/rendered-cache.sh" --ensure "${repo}" >/dev/null 2>&1 || true
+manifest="${repo}/deploy/rendered/k3s-single/90-cronjob-cogneva-backup.yaml"
 
 command -v python3 >/dev/null || { echo "缺少依赖：python3" >&2; exit 2; }
 

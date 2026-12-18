@@ -22,6 +22,9 @@
 /// governance commands.
 pub const DATABASE_URL: &str = "COGNEVA_DATABASE_URL";
 
+/// Measured recovery-point objective for backup jobs; shared by the renderer and backup runner.
+pub const BACKUP_RPO_SECONDS: &str = "COGNEVA_BACKUP_RPO_SECONDS";
+
 /// 读数面与投影重建读的那个 Prometheus 地址。
 pub const PROMETHEUS_URL: &str = "COGNEVA_PROMETHEUS_URL";
 

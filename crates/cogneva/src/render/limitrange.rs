@@ -12,6 +12,14 @@
 use super::{LargestLimitSource, RenderError};
 use serde_json::{json, Map, Value};
 
+fn scaled_u64(value: f64, scale: f64) -> Option<u64> {
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    let scaled = (value * scale).round();
+    (scaled.is_finite() && scaled < u64::MAX as f64).then_some(scaled as u64)
+}
+
 fn parse_cpu_milli(text: &str) -> Option<u64> {
     let t = text.trim();
     if t.is_empty() {
@@ -22,7 +30,7 @@ fn parse_cpu_milli(text: &str) -> Option<u64> {
     }
     t.parse::<f64>()
         .ok()
-        .map(|cores| (cores * 1000.0).round() as u64)
+        .and_then(|cores| scaled_u64(cores, 1000.0))
 }
 
 fn parse_memory_bytes(text: &str) -> Option<u64> {
@@ -31,6 +39,8 @@ fn parse_memory_bytes(text: &str) -> Option<u64> {
         return None;
     }
     const SUFFIX: &[(&str, u64)] = &[
+        ("Pi", 1 << 50),
+        ("Ei", 1 << 60),
         ("Ti", 1 << 40),
         ("Gi", 1 << 30),
         ("Mi", 1 << 20),
@@ -46,7 +56,7 @@ fn parse_memory_bytes(text: &str) -> Option<u64> {
                 .trim()
                 .parse::<f64>()
                 .ok()
-                .map(|v| (v * *scale as f64).round() as u64);
+                .and_then(|v| scaled_u64(v, *scale as f64));
         }
     }
     t.parse::<u64>().ok()
@@ -67,52 +77,78 @@ fn format_memory(bytes: u64) -> String {
     // cap: fixed — binary unit definition (MiB prefix), not a dial.
     // keep: 删掉后 Mi 的换算没有单一来源；由「Gi/Mi 是二进制单位定义」兜住
     const MI: u64 = 1 << 20;
+    // cap: fixed — binary unit definition (KiB prefix), not a dial.
+    // keep: 删掉后 Ki 的换算没有单一来源；由「Gi/Mi/Ki 是二进制单位定义」兜住
+    const KI: u64 = 1 << 10;
     if bytes >= GI && bytes % GI == 0 {
         format!("{}Gi", bytes / GI)
-    } else {
+    } else if bytes >= MI && bytes % MI == 0 {
         format!("{}Mi", bytes / MI)
+    } else if bytes >= KI && bytes % KI == 0 {
+        format!("{}Ki", bytes / KI)
+    } else {
+        format!("{bytes}")
     }
 }
 
 /// Largest declared limit across every container the renderer emits, including
-/// init containers and CronJob/Job pod templates.
-fn declared_max(docs: &[Value]) -> (u64, u64) {
+/// init containers and CronJob/Job pod templates. A declared limit this parser
+/// cannot read is refused: skipping it would let the ceiling fall below a
+/// container the delivery actually emits.
+fn declared_max(docs: &[Value]) -> Result<(u64, u64), RenderError> {
     let mut cpu = 0u64;
     let mut mem = 0u64;
-    fn walk(doc: &Value, cpu: &mut u64, mem: &mut u64) {
-        let Some(spec) = doc.get("spec") else { return };
+    fn walk(doc: &Value, cpu: &mut u64, mem: &mut u64) -> Result<(), RenderError> {
+        let Some(spec) = doc.get("spec") else {
+            return Ok(());
+        };
         let mut pod = spec.get("template").and_then(|t| t.get("spec"));
         if let Some(job) = spec.get("jobTemplate").and_then(|j| j.get("spec")) {
             pod = job.get("template").and_then(|t| t.get("spec"));
         }
-        let Some(pod) = pod else { return };
+        let Some(pod) = pod else {
+            return Ok(());
+        };
         for key in ["containers", "initContainers"] {
             if let Some(list) = pod.get(key).and_then(Value::as_array) {
                 for c in list {
                     if let Some(lim) = c.get("resources").and_then(|r| r.get("limits")) {
-                        if let Some(v) = lim
-                            .get("cpu")
-                            .and_then(Value::as_str)
-                            .and_then(parse_cpu_milli)
-                        {
-                            *cpu = (*cpu).max(v);
+                        if let Some(raw) = lim.get("cpu") {
+                            let text = raw.as_str().ok_or_else(|| {
+                                RenderError::Stateful(format!(
+                                    "limit range: declared cpu limit is not a quantity: {raw}"
+                                ))
+                            })?;
+                            let value = parse_cpu_milli(text).ok_or_else(|| {
+                                RenderError::Stateful(format!(
+                                    "limit range: unreadable declared cpu limit {text:?}"
+                                ))
+                            })?;
+                            *cpu = (*cpu).max(value);
                         }
-                        if let Some(v) = lim
-                            .get("memory")
-                            .and_then(Value::as_str)
-                            .and_then(parse_memory_bytes)
-                        {
-                            *mem = (*mem).max(v);
+                        if let Some(raw) = lim.get("memory") {
+                            let text = raw.as_str().ok_or_else(|| {
+                                RenderError::Stateful(format!(
+                                    "limit range: declared memory limit is not a quantity: {raw}"
+                                ))
+                            })?;
+                            let value = parse_memory_bytes(text).ok_or_else(|| {
+                                RenderError::Stateful(format!(
+                                    "limit range: unreadable declared memory limit {text:?}"
+                                ))
+                            })?;
+                            *mem = (*mem).max(value);
                         }
                     }
                 }
             }
         }
+        Ok(())
     }
     for doc in docs {
-        walk(doc, &mut cpu, &mut mem);
+        walk(doc, &mut cpu, &mut mem)?;
     }
-    (cpu, mem)
+    Ok((cpu, mem))
 }
 
 pub fn render(inputs: &super::Inputs, docs: &[Value]) -> Result<Value, RenderError> {
@@ -134,7 +170,7 @@ pub fn render(inputs: &super::Inputs, docs: &[Value]) -> Result<Value, RenderErr
             lr.default_memory
         ))
     })?;
-    let (declared_cpu, declared_mem) = declared_max(docs);
+    let (declared_cpu, declared_mem) = declared_max(docs)?;
 
     let mut annotations = Map::new();
     annotations.insert(
@@ -175,12 +211,12 @@ pub fn render(inputs: &super::Inputs, docs: &[Value]) -> Result<Value, RenderErr
     let request_cpu = if lr.request_cpu.trim().is_empty() {
         lr.default_cpu.trim().to_string()
     } else {
-        lr.request_cpu.clone()
+        lr.request_cpu.trim().to_string()
     };
     let request_mem = if lr.request_memory.trim().is_empty() {
         lr.default_memory.trim().to_string()
     } else {
-        lr.request_memory.clone()
+        lr.request_memory.trim().to_string()
     };
     if lr.min_cpu.trim().is_empty() || lr.min_memory.trim().is_empty() {
         return Err(RenderError::Stateful(
@@ -190,6 +226,42 @@ pub fn render(inputs: &super::Inputs, docs: &[Value]) -> Result<Value, RenderErr
     }
     let min_cpu = lr.min_cpu.trim().to_string();
     let min_mem = lr.min_memory.trim().to_string();
+    let min_cpu_milli = parse_cpu_milli(&min_cpu).ok_or_else(|| {
+        RenderError::Stateful(format!("limit range: unreadable min cpu {min_cpu:?}"))
+    })?;
+    let min_mem_bytes = parse_memory_bytes(&min_mem).ok_or_else(|| {
+        RenderError::Stateful(format!("limit range: unreadable min memory {min_mem:?}"))
+    })?;
+    let request_cpu_milli = parse_cpu_milli(&request_cpu).ok_or_else(|| {
+        RenderError::Stateful(format!(
+            "limit range: unreadable default request cpu {request_cpu:?}"
+        ))
+    })?;
+    let request_mem_bytes = parse_memory_bytes(&request_mem).ok_or_else(|| {
+        RenderError::Stateful(format!(
+            "limit range: unreadable default request memory {request_mem:?}"
+        ))
+    })?;
+    if min_cpu_milli > default_cpu || default_cpu > max_cpu {
+        return Err(RenderError::Stateful(format!(
+            "limit range: container cpu bounds are not ordered (min {min_cpu_milli}m, default {default_cpu}m, max {max_cpu}m)"
+        )));
+    }
+    if min_mem_bytes > default_mem || default_mem > max_mem {
+        return Err(RenderError::Stateful(format!(
+            "limit range: container memory bounds are not ordered (min {min_mem_bytes}, default {default_mem}, max {max_mem})"
+        )));
+    }
+    if request_cpu_milli > max_cpu || min_cpu_milli > request_cpu_milli {
+        return Err(RenderError::Stateful(format!(
+            "limit range: default request cpu {request_cpu_milli}m is outside [{min_cpu_milli}m, {max_cpu}m]"
+        )));
+    }
+    if request_mem_bytes > max_mem || min_mem_bytes > request_mem_bytes {
+        return Err(RenderError::Stateful(format!(
+            "limit range: default request memory {request_mem_bytes} is outside [{min_mem_bytes}, {max_mem}]"
+        )));
+    }
     if lr.pvc_default_storage.trim().is_empty()
         || lr.pvc_max_storage.trim().is_empty()
         || lr.pvc_min_storage.trim().is_empty()
@@ -198,6 +270,25 @@ pub fn render(inputs: &super::Inputs, docs: &[Value]) -> Result<Value, RenderErr
             "limit range: PVC admission layer missing (default/max/min storage are readings)"
                 .into(),
         ));
+    }
+    let mut pvc = [0u64; 3];
+    for (index, (field, value)) in [
+        ("pvc default storage", lr.pvc_default_storage.trim()),
+        ("pvc max storage", lr.pvc_max_storage.trim()),
+        ("pvc min storage", lr.pvc_min_storage.trim()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        pvc[index] = parse_memory_bytes(value).ok_or_else(|| {
+            RenderError::Stateful(format!("limit range: unreadable {field} {value:?}"))
+        })?;
+    }
+    let (pvc_default, pvc_max, pvc_min) = (pvc[0], pvc[1], pvc[2]);
+    if pvc_min > pvc_default || pvc_default > pvc_max {
+        return Err(RenderError::Stateful(format!(
+            "limit range: PVC storage bounds are not ordered (min {pvc_min}, default {pvc_default}, max {pvc_max})"
+        )));
     }
     Ok(json!({
         "apiVersion": "v1",
@@ -230,6 +321,21 @@ mod tests {
         LimitRangeInputs, Profile,
     };
     use super::*;
+
+    #[test]
+    fn limit_range_quantities_reject_malformed_values_and_keep_small_units() {
+        assert_eq!(parse_cpu_milli("0.5"), Some(500));
+        assert_eq!(parse_cpu_milli("NaN"), None);
+        assert_eq!(parse_cpu_milli("-1"), None);
+        assert_eq!(parse_cpu_milli("1e300"), None);
+        assert_eq!(parse_memory_bytes("1T"), Some(1_000_000_000_000));
+        assert_eq!(parse_memory_bytes("-1Gi"), None);
+        assert_eq!(parse_memory_bytes("1e300Gi"), None);
+        assert_eq!(format_memory(1 << 30), "1Gi");
+        assert_eq!(format_memory(1 << 20), "1Mi");
+        assert_eq!(format_memory(1 << 10), "1Ki");
+        assert_eq!(format_memory(1000), "1000");
+    }
 
     fn inputs(reading: Option<(u64, u64)>, source: LargestLimitSource) -> Inputs {
         let mut lr = fixture_limit_range();
@@ -345,6 +451,33 @@ mod tests {
 
     /// Source says measured but numbers are missing, or the default/min layer
     /// is missing: refuse, never fall back to a number.
+    #[test]
+    fn unordered_limit_range_bounds_are_refused() {
+        let mut inp = inputs(None, LargestLimitSource::Unmeasured);
+        inp.limit_range.min_memory = "32Gi".into();
+        let docs = vec![workload("w", "100m", "1Gi")];
+        let error = render(&inp, &docs).expect_err("min above default must refuse");
+        assert!(format!("{error}").contains("not ordered"));
+        let mut pvc = inputs(None, LargestLimitSource::Unmeasured);
+        pvc.limit_range.pvc_min_storage = "2Gi".into();
+        pvc.limit_range.pvc_default_storage = "1Gi".into();
+        pvc.limit_range.pvc_max_storage = "10Gi".into();
+        let error = render(&pvc, &[workload("w", "100m", "1Gi")])
+            .expect_err("pvc min above default must refuse");
+        assert!(format!("{error}").contains("not ordered"));
+    }
+
+    #[test]
+    fn a_malformed_declared_limit_refuses_the_ceiling() {
+        let mut inp = inputs(None, LargestLimitSource::Unmeasured);
+        inp.limit_range.pvc_default_storage = "1Gi".into();
+        inp.limit_range.pvc_min_storage = "1Gi".into();
+        inp.limit_range.pvc_max_storage = "10Gi".into();
+        let docs = vec![workload("w", "100m", "NaN")];
+        let error = render(&inp, &docs).expect_err("malformed declared limit must refuse");
+        assert!(format!("{error}").contains("unreadable declared memory limit"));
+    }
+
     #[test]
     fn a_missing_input_is_refused_not_filled_in() {
         let docs = vec![workload("cogneva", "2", "4Gi")];

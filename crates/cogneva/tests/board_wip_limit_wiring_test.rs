@@ -7,14 +7,12 @@
 //! （`wip_limit: null`）。
 //!
 //! 名字从代码里的常量取，不在这里另抄一份；判据读每个 profile 现场渲染出来的
-//! `cogneva-config` ConfigMap，并与静态清单那条路径对齐。
+//! `cogneva-config` ConfigMap。
 
 use crate::common;
 
-use common::routes::{read, read_repo, rendered_root, walk};
+use common::routes::{read, rendered_root, walk};
 use common::yaml::docs;
-
-const K3S_CONFIGMAP: &str = "deploy/k3s/configmap.yaml";
 
 fn rendered_wip_values() -> Vec<(String, String)> {
     let root = rendered_root();
@@ -67,17 +65,4 @@ fn every_rendered_profile_delivers_the_env_name_with_a_usable_spec() {
             "{profile} 配了 scheduled 的列上限：压下去的是派发而不是 token，长任务会把后面的短任务一起堵死"
         );
     }
-}
-
-/// 静态清单那条路径也要有这个名字：同一个交付经静态清单投递时这个开关不能缺席。
-#[test]
-fn the_k3s_static_configmap_carries_the_same_name() {
-    let name = cog_core::config::BOARD_WIP_LIMITS_ENV;
-    let static_manifest = read_repo(K3S_CONFIGMAP);
-    assert!(
-        static_manifest
-            .lines()
-            .any(|line| line.trim_start().starts_with(&format!("{name}:"))),
-        "deploy/k3s/configmap.yaml 里没有 {name}：同一个部署经静态清单投递时这个开关不存在"
-    );
 }

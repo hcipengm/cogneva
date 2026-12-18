@@ -52,7 +52,6 @@ mirror() {
   rm -rf "${work}/root"
   mkdir -p "${work}/root/deploy"
   cp -r "${repo}/deploy/rendered" "${work}/root/deploy/rendered"
-  cp -r "${repo}/deploy/k3s" "${work}/root/deploy/k3s"
 }
 run() { ROOT="${work}/root" bash "${gate}" "${work}/root" 2>&1 || true; }
 rc() { ROOT="${work}/root" bash "${gate}" "${work}/root" >/dev/null 2>&1; echo $?; }
@@ -102,7 +101,7 @@ ck_has "5. 报出下界" "下界是 4" "$out"
 # 6. 所有产物共用一个写死的指纹 → 红
 mirror
 frozen="$(printf 'f%.0s' $(seq 1 64))"
-find "${work}/root/deploy/rendered" "${work}/root/deploy/k3s" -name '*.yaml' -print0 |
+find "${work}/root/deploy/rendered" -name '*.yaml' -print0 |
   while IFS= read -r -d '' f; do
     sed -i "s|^\( *\)checksum/config: .*|\1checksum/config: ${frozen}|" "$f"
   done

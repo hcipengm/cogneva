@@ -12,10 +12,8 @@
 # 判据只读会被 apply 的那份字节，不读 values、不读 chart 模板：在这里再猜一次
 # 「它应该长什么样」等于写第二份定义。会被 apply 的字节有两条投递路径，各自读一次：
 #
-#   - `deploy/rendered/<profile>/`：`helm install` 之后 apply 的预渲染产物；
-#   - `deploy/k3s`：元启动自建集群时 `kubectl apply -k` 的对象集，**按
-#     `kustomization.yaml` 的 `resources` 列读**，不按目录里有什么猜（目录里另有
-#     values 文件与 examples，它们不是对象）。集群内收敛循环投递的也是这一份。
+#   - `deploy/rendered/<profile>/`：渲染器现场生成的交付树（元启动、Helm 导出与
+#     集群内收敛循环都按这一份 apply；仓里不再提交第二份静态清单）。
 #
 # 判的九族，每一族都是「对象之间必须互相对得上」的关系，不是内容偏好：
 #
@@ -82,7 +80,7 @@ if [ -f "${ROOT}/deploy/scripts/lib/rendered-cache.sh" ]; then
 fi
 
 command -v python3 >/dev/null || { echo "缺少依赖：python3，无法判断控制面可达性" >&2; exit 2; }
-python3 - deploy/rendered deploy/k3s <<'PYEOF'
+python3 - deploy/rendered <<'PYEOF'
 import glob
 import json
 import os
@@ -92,7 +90,6 @@ import sys
 import yaml
 
 RENDERED = sys.argv[1]
-APPLY = sys.argv[2]
 NAMESPACE_NAME_LABEL = "kubernetes.io/metadata.name"
 # 集群自带、任何清单之前就存在的 namespace：DNS 住在这里，每一条 Pod 都需要它。
 CLUSTER_NAMESPACES = {"kube-system"}
@@ -366,13 +363,12 @@ for profile in profiles:
         print("判不了：%s 下没有清单" % profile, file=sys.stderr)
         sys.exit(2)
     trees.append(("deploy/rendered/" + os.path.basename(profile), sources))
-trees.append((APPLY, apply_tree_sources(APPLY)))
 
 judged = 0
 namespaces = declared_namespaces()
 # 只有标签：`local` 里给它们一个空的容器表，端口那两族对它们没有可比对象。
 runtime = [(d, {"metadata": d["metadata"], "spec": {"containers": []}})
-           for d in runtime_pods(APPLY)]
+           for d in runtime_pods(RENDERED)]
 for pname, sources in trees:
     docs = []
     for path in sources:
@@ -752,12 +748,12 @@ if judged == 0:
 if problems:
     for p in problems:
         print(p, file=sys.stderr)
-    print("控制面可达性：%d 处不可达形状（读了 %d 个 profile 与交付树 %s）"
-          % (len(problems), len(profiles), APPLY), file=sys.stderr)
+    print("控制面可达性：%d 处不可达形状（读了 %d 个渲染 profile）"
+          % (len(problems), len(profiles)), file=sys.stderr)
     sys.exit(1)
 
-print("控制面可达性：%d 个 profile 与交付树 %s 全过（Service 选择与端口、副本数、探针端口、"
+print("控制面可达性：%d 个渲染 profile 全过（Service 选择与端口、副本数、探针端口、"
       "卷引用、Ingress 后端与中间件引用、NetworkPolicy 选择与端口、ServiceAccount 与 RBAC 引用，"
       "共判 %d 个对象）"
-      % (len(profiles), APPLY, judged))
+      % (len(profiles), judged))
 PYEOF

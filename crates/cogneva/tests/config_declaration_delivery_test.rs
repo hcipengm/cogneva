@@ -13,7 +13,7 @@
 
 use crate::common;
 
-use common::routes::{read_repo, repo_root};
+use common::routes::{read_repo, rendered_root, repo_root};
 
 /// The reference side is the document the deployment delivers.
 ///
@@ -44,27 +44,18 @@ fn the_reference_document_is_the_one_the_deployment_delivers() {
 /// document rather than only on fixtures.
 #[test]
 fn the_k3s_carrier_is_the_declared_document() {
-    let carrier = read_repo("deploy/k3s/cogneva-json-configmap.yaml");
-    let (_, body) = carrier
-        .split_once("cogneva.json: |")
-        .expect("k3s 清单里没有 cogneva.json 块标量");
-    let indented: Vec<&str> = body.lines().skip(1).collect();
-    let indent = indented
-        .iter()
-        .find(|line| !line.trim().is_empty())
-        .map(|line| line.len() - line.trim_start().len())
-        .expect("块标量为空");
-    let document: String = indented
-        .iter()
-        .map(|line| line.get(indent..).unwrap_or(""))
-        .collect::<Vec<_>>()
-        .join("\n");
-
+    let carrier =
+        std::fs::read_to_string(rendered_root().join("k3s-single/10-configmap-cogneva-json.yaml"))
+            .expect("渲染交付树缺少 ConfigMap/cogneva-json");
+    let doc: serde_yaml::Value = serde_yaml::from_str(&carrier).expect("渲染 ConfigMap 不是 YAML");
+    let document = doc["data"]["cogneva.json"]
+        .as_str()
+        .expect("渲染 ConfigMap 没有 cogneva.json");
     let declared = read_repo("deploy/assets/files/cogneva.json");
     assert_eq!(
-        cog_core::config_sections::judge_delivery(Some(&document), &declared),
+        cog_core::config_sections::judge_delivery(Some(document), &declared),
         cog_core::config_sections::DocumentDelivery::Matches,
-        "k3s 载体与 chart 声明的文档不是同一份"
+        "渲染载体与声明的文档不是同一份"
     );
 }
 

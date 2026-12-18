@@ -14,7 +14,7 @@
 # 这条门量四件事，缺一条就是旧的形状会重新长回来：
 #
 #   1. 渲染器交付的渲染产物里两个 CronJob 的容器都带存活探针与 COGNEVA_PROGRESS_FILE；
-#   2. 静态清单 deploy/k3s/backup-cronjob.yaml 与 backup-drill-cronjob.yaml 同样有；
+#   2. 静态清单副本已退场（只判渲染产物）；
 #   3. 两个 Job 上都没有 activeDeadlineSeconds（它杀的是时长，不是停滞）；
 #   4. 进度文件落在挂进来的那一卷上（不落在容器的可写层：根文件系统只读时写不进去，
 #      而探针会读到「没有文件」并一路判死）。
@@ -97,8 +97,6 @@ check() {
 
 check "渲染产物/备份" "${repo}/deploy/rendered/k3s-single/90-cronjob-cogneva-backup.yaml" "cogneva-backup"
 check "渲染产物/演练" "${repo}/deploy/rendered/k3s-single/90-cronjob-cogneva-backup-drill.yaml" "cogneva-backup-drill"
-check "deploy/k3s 静态清单/备份" "${repo}/deploy/k3s/backup-cronjob.yaml" "cogneva-backup"
-check "deploy/k3s 静态清单/演练" "${repo}/deploy/k3s/backup-drill-cronjob.yaml" "cogneva-backup-drill"
 
 # 静默界不在部署里：它是一行实测（`progress_bounds`），不是一个部署可调的数。
 #
@@ -106,8 +104,7 @@ check "deploy/k3s 静态清单/演练" "${repo}/deploy/k3s/backup-drill-cronjob.
 # 调它，等于让人用一个事先定的值决定一件可能还在干的活的死活。现在没有这一格可调——
 # 作业类自己量出来的极值在库里，量不到就不判停。所以这条门改成量**它没有回来**：
 # 渲染产物与静态清单里都不许再出现那个 env。
-for manifest in "${repo}"/deploy/rendered/*/90-cronjob-cogneva-backup-drill.yaml \
-                "${repo}/deploy/k3s/backup-drill-cronjob.yaml"; do
+for manifest in "${repo}"/deploy/rendered/*/90-cronjob-cogneva-backup-drill.yaml; do
   if grep -q 'COGNEVA_BACKUP_DRILL_STEP_SILENCE_SECS' "${manifest}"; then
     fail "${manifest}：单步静默界又长回清单里了。界是 progress_bounds 里的实测值，不是部署可调的数"
   fi

@@ -77,6 +77,11 @@ pub(crate) const REGISTRY_COOLDOWN_PACING: &str =
 
 const CARGO_RELEASE_SUBDIR: &str = "release";
 
+/// Relative script path inside a checked-out revision used for on-demand rendering.
+pub(crate) const RENDER_DEPLOY_SCRIPT_REL: &str = "deploy/scripts/render-deploy.sh";
+/// Scratch directory name render-deploy writes each profile under with --out.
+pub(crate) const RENDERED_OUT_SUBDIR: &str = "rendered";
+
 /// 前端产物的入口文档。缓存里「已经编好」与挂载目录里「已经拷好」判的是同一个
 /// 文件。
 const WEB_INDEX_FILE: &str = "index.html";
@@ -11226,17 +11231,16 @@ impl MainlineDeployer {
                 rev,
                 "deploy/assets",
                 "deploy/scripts",
-                "deploy/k3s",
             ],
             None,
         )
         .await?;
         self.run_cmd("tar", &["-xf", &tar_s, "-C", &work_s], None)
             .await?;
-        let rendered = work.path().join("rendered");
+        let rendered = work.path().join(RENDERED_OUT_SUBDIR);
         let script_s = work
             .path()
-            .join("deploy/scripts/render-deploy.sh")
+            .join(RENDER_DEPLOY_SCRIPT_REL)
             .to_string_lossy()
             .into_owned();
         let rendered_s = rendered.to_string_lossy().into_owned();
@@ -11294,7 +11298,7 @@ impl MainlineDeployer {
     /// 走**服务端** apply。客户端 apply 会把整个对象序列化一遍塞进
     /// `kubectl.kubernetes.io/last-applied-configuration` 注解，而注解有 262144 字节
     /// （256 KiB）硬上限；这个包把 `support.yaml` 与各 deployment 清单装在同一个
-    /// 对象里，体积随 `deploy/k3s/cogneva-json-configmap.yaml`（告警规则 + 仪表盘）
+    /// 对象里，体积随渲染产出的 `cogneva-json` ConfigMap（告警规则 + 仪表盘）
     /// 一起长，早就压着那条线跑——越过之后每一轮 poll 都在建 ConfigMap 这一步失败，
     /// 整条滚动链路停摆，而失败只是一条 WARN。服务端 apply 不写那条注解，体积只受
     /// etcd 请求上限约束。
@@ -12682,10 +12686,9 @@ fn rendered_profile_of(dir: &str) -> Option<&str> {
     Some(profile)
 }
 
-/// The manifest trees a deployment can be pointed at: the static release set the
-/// in-cluster deployer reads out of the repository, and one rendered directory
+/// The manifest trees a deployment can be pointed at: one rendered directory
 /// per profile (generated from that revision's chart at read time -- the bytes
-/// are not committed).
+/// are not committed; the old committed static tree is retired).
 ///
 /// Written once because three places ask the same question -- the walk that
 /// judges the shipped manifests, the gate that judges the authorization face,
@@ -12693,8 +12696,7 @@ fn rendered_profile_of(dir: &str) -> Option<&str> {
 /// than it meant to when a tree is missing from its own copy. Which profile
 /// points at which tree is a separate reading, judged against the chart's
 /// profile files.
-pub const DELIVERABLE_MANIFEST_TREES: [&str; 4] = [
-    "deploy/k3s",
+pub const DELIVERABLE_MANIFEST_TREES: [&str; 3] = [
     "deploy/rendered/k3s-single",
     "deploy/rendered/k3s-multi",
     "deploy/rendered/k8s-standard",

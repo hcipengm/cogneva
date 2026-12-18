@@ -49,6 +49,11 @@ const IMPLEMENTATION: &str = "cog-core/src/atomic_write.rs";
 const REGISTERED: &[(&str, &str, &str)] = &[
     (
         "cogneva/src/backup.rs",
+        "partial",
+        "恢复包和 etcd 快照在 rename 前要先设 0600 权限并核对摘要，通用写函数在这两步之后才 rename；这里保留手写 partial 并在校验通过后换名。",
+    ),
+    (
+        "cogneva/src/backup.rs",
         "tmp",
         "包的字节由 tar→zstd→加密三层流式写出，为了 rename 而把整份读回内存会把\
          一个多 GiB 的包变成内存峰值；这里唯一要满足的原子性就是最后那一步 rename。",

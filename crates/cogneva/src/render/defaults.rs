@@ -257,6 +257,8 @@ fn parse_memory_bytes(text: &str) -> Option<u64> {
         return None;
     }
     const SUFFIX: &[(&str, u64)] = &[
+        ("Pi", 1 << 50),
+        ("Ei", 1 << 60),
         ("Ti", 1 << 40),
         ("Gi", 1 << 30),
         ("Mi", 1 << 20),
@@ -281,12 +283,27 @@ fn parse_memory_bytes(text: &str) -> Option<u64> {
 
 fn parse_percent_or_int(raw: &Value, replicas: usize) -> usize {
     match raw {
-        Value::Number(n) => n.as_u64().unwrap_or(0) as usize,
+        Value::Number(n) => n
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(0),
         Value::String(s) => {
             let t = s.trim();
             if let Some(p) = t.strip_suffix('%') {
-                let pct = p.trim().parse::<f64>().unwrap_or(0.0);
-                ((pct * replicas as f64) / 100.0).ceil().max(0.0) as usize
+                let Some(pct) = p
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+                else {
+                    return 0;
+                };
+                let scaled = (pct * replicas as f64 / 100.0).ceil();
+                if !scaled.is_finite() || scaled >= usize::MAX as f64 {
+                    usize::MAX
+                } else {
+                    scaled as usize
+                }
             } else {
                 t.parse::<usize>().unwrap_or(0)
             }
@@ -371,7 +388,11 @@ fn pod_slots(docs: &[Value], nodes: usize) -> usize {
             .map(|v| v.len())
             .unwrap_or(0);
         let per_pod = containers.max(inits).max(1);
-        slots += (replicas + surge_extra(doc, replicas)) * per_pod;
+        slots = slots.saturating_add(
+            replicas
+                .saturating_add(surge_extra(doc, replicas))
+                .saturating_mul(per_pod),
+        );
     }
     slots
 }
@@ -421,6 +442,33 @@ pub fn delivery_inputs(readings: &DeliveryReadings) -> Result<Inputs, RenderErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surge_parsing_rejects_non_finite_and_saturates_huge_percentages() {
+        assert_eq!(parse_percent_or_int(&Value::String("25%".into()), 4), 1);
+        assert_eq!(parse_percent_or_int(&Value::String("NaN%".into()), 4), 0);
+        assert_eq!(parse_percent_or_int(&Value::String("-5%".into()), 4), 0);
+        assert_eq!(
+            parse_percent_or_int(&Value::String("1e300%".into()), 4),
+            usize::MAX
+        );
+        assert_eq!(
+            parse_percent_or_int(&Value::from(u64::MAX), 4),
+            usize::try_from(u64::MAX).unwrap_or(0)
+        );
+        let slots = pod_slots(
+            &[serde_json::json!({
+                "kind": "Deployment",
+                "spec": {
+                    "replicas": 2,
+                    "strategy": {"type": "RollingUpdate", "rollingUpdate": {"maxSurge": "1e300%"}},
+                    "template": {"spec": {"containers": [{}]}}
+                }
+            })],
+            1,
+        );
+        assert_eq!(slots, usize::MAX);
+    }
 
     fn readings() -> DeliveryReadings {
         DeliveryReadings {

@@ -6,8 +6,8 @@
 //! poll 中央仓库 → 发现新 HEAD
 //!   → 找 HEAD 上的 promote/* tag，读 tag message（level / change_id）
 //!   → 台账幂等：本集群已处理过该 change 则跳过
-//!   → L0（l0_config）：提取变化的配置文件
-//!       deploy/k3s/cogneva-json-configmap.yaml → kubectl apply；若变化的段里有
+//!   → L0（l0_config）：提取变化的配置输入，按目标 rev 现场渲染交付清单
+//!       deploy/assets/** → 渲染出的 ConfigMap → kubectl apply；若变化的段里有
 //!       「进程启动时读一次」的段（见 cog_core::config_sections），再滚动挂载该
 //!       configmap 的工作负载——热更新只覆盖一部分段，剩下的段只有重启才生效
 //!       prompts/** → 重建 prompts configmap → kubectl apply（hot_reload 热更新）
@@ -909,7 +909,110 @@ impl GitOpsPuller {
         Ok(true)
     }
 
-    /// L0：提取 commit 中变化的配置文件并热应用。
+    /// 目标 rev 的交付清单现场渲染。返回渲染出的 profile 目录里每份 YAML 的正文。
+    ///
+    /// 渲染输入来自该 rev 的 `deploy/assets` 与 `deploy/scripts`，渲染器是平台
+    /// 代码（默认当前进程的 `render-manifests`，可用 `renderer_bin` 指定）。仓库
+    /// 里不再有可读的静态清单副本，所以任何 L0 配置应用都必须现场渲染。
+    async fn render_release_at(&self, rev: &str) -> SFResult<Vec<String>> {
+        let dir = self.work_dir();
+        let profile = self
+            .config
+            .manifest_dir
+            .trim_end_matches('/')
+            .strip_prefix("deploy/rendered/")
+            .filter(|name| !name.is_empty() && !name.contains('/'))
+            .ok_or_else(|| {
+                SFError::Config(format!(
+                    "gitops manifest_dir {:?} is not deploy/rendered/<profile>",
+                    self.config.manifest_dir
+                ))
+            })?
+            .to_string();
+        let work = tempfile::tempdir()
+            .map_err(|e| SFError::IO(format!("create render scratch dir: {e}")))?;
+        let work_s = work.path().to_string_lossy().into_owned();
+        let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+        let extract = format!(
+            "git archive --format=tar {} deploy/assets deploy/scripts | tar -x -C {}",
+            quote(rev),
+            quote(&work_s)
+        );
+        self.run("bash", &["-c", &extract], Some(&dir)).await?;
+        let script = work
+            .path()
+            .join(crate::mainline_deployer::RENDER_DEPLOY_SCRIPT_REL);
+        if !script.is_file() {
+            return Err(SFError::Config(format!(
+                "{rev} has no render-deploy script to render the delivery tree"
+            )));
+        }
+        let renderer = if self.config.renderer_bin.trim().is_empty() {
+            std::env::current_exe()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| "cogneva".to_string())
+        } else {
+            self.config.renderer_bin.trim().to_string()
+        };
+        let image = if self.config.manifest_image.trim().is_empty() {
+            self.current_deployment_image().await?
+        } else {
+            self.config.manifest_image.trim().to_string()
+        };
+        if image.trim().is_empty() {
+            return Err(SFError::Config(
+                "no manifest image reading for target-rev render".into(),
+            ));
+        }
+        let rendered = work
+            .path()
+            .join(crate::mainline_deployer::RENDERED_OUT_SUBDIR);
+        let image_env = format!("COGNEVA_IMAGE={image}");
+        let bin_env = format!("COGNEVA_BIN={renderer}");
+        let rendered_s = rendered.to_string_lossy().into_owned();
+        let script_s = script.to_string_lossy().into_owned();
+        self.run(
+            "env",
+            &[
+                &image_env,
+                &bin_env,
+                "COGNEVA_RENDER_OFFLINE=1",
+                "COGNEVA_KUBECTL=false",
+                "COGNEVA_READY_SERVERS=3",
+                "bash",
+                &script_s,
+                "--out",
+                &rendered_s,
+            ],
+            Some(&work.path().join("deploy")),
+        )
+        .await?;
+        let out = rendered.join(&profile);
+        let entries = std::fs::read_dir(&out)
+            .map_err(|e| SFError::Config(format!("render produced no {profile}: {e}")))?;
+        let mut docs = Vec::new();
+        for entry in entries {
+            let path = entry
+                .map_err(|e| SFError::IO(format!("read {}: {e}", out.display())))?
+                .path();
+            if path.extension().and_then(|e| e.to_str()) != Some("yaml") || !path.is_file() {
+                continue;
+            }
+            docs.push(
+                std::fs::read_to_string(&path)
+                    .map_err(|e| SFError::IO(format!("read {}: {e}", path.display())))?,
+            );
+        }
+        if docs.is_empty() {
+            return Err(SFError::Config(format!(
+                "target-rev render at {rev} produced no YAML in {profile}"
+            )));
+        }
+        docs.sort();
+        Ok(docs)
+    }
+
+    /// L0：提取 commit 中变化的配置文件并热应用；配置来自目标 rev 现场渲染。
     async fn apply_config(&self, candidate: &PromotionCandidate) -> SFResult<String> {
         let dir = self.work_dir();
         let changed = self
@@ -923,33 +1026,57 @@ impl GitOpsPuller {
         let mut applied = Vec::new();
         let mut prompts_touched = false;
         let mut restart_sections: Vec<String> = Vec::new();
-        let config_manifest = format!(
-            "deploy/k3s/{}-configmap.yaml",
-            cog_core::topology::CONFIG_CONFIGMAP
-        );
+        let config_changed = changed
+            .lines()
+            .any(|file| file.starts_with("deploy/assets/"));
         for file in changed.lines() {
-            if file == config_manifest {
-                let content = self
-                    .run("git", &["show", &format!("HEAD:{file}")], Some(&dir))
-                    .await?;
-                // The document on the left of the comparison is only there to say
-                // which sections moved. A file that the parent commit does not
-                // carry reads as an empty document, which makes every section look
-                // changed: the direction is a rollout too many, never a change
-                // that stays inert.
-                let previous = self
-                    .run("git", &["show", &format!("HEAD~1:{file}")], Some(&dir))
-                    .await
-                    .unwrap_or_default();
-                restart_sections = cog_core::config_sections::sections_needing_restart_on_change(
-                    &config_document(&previous),
-                    &config_document(&content),
-                );
-                self.kubectl_apply_stdin(&content).await?;
-                applied.push(file.to_string());
-            } else if file.starts_with("prompts/") {
+            if file.starts_with("prompts/") {
                 prompts_touched = true;
             }
+        }
+        if config_changed {
+            let rendered = self.render_release_at("HEAD").await?;
+            let mut new_config = serde_json::Value::Null;
+            for content in &rendered {
+                let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(content) else {
+                    continue;
+                };
+                if doc.get("kind").and_then(|v| v.as_str()) != Some("ConfigMap") {
+                    continue;
+                }
+                let name = doc
+                    .get("metadata")
+                    .and_then(|m| m.get("name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                if name == cog_core::topology::CONFIG_CONFIGMAP {
+                    new_config = config_document(content);
+                }
+                let text = serde_yaml::to_string(&doc)
+                    .map_err(|e| SFError::Config(format!("render ConfigMap serialize: {e}")))?;
+                self.kubectl_apply_stdin(&text).await?;
+                applied.push(format!("rendered ConfigMap/{name}"));
+            }
+            if applied.is_empty() {
+                return Err(SFError::Validation(format!(
+                    "L0 commit {} changed deploy/assets but the target-rev render carried no ConfigMap",
+                    candidate.commit
+                )));
+            }
+            let previous = self
+                .run(
+                    "git",
+                    &["show", "HEAD~1:deploy/assets/files/cogneva.json"],
+                    Some(&dir),
+                )
+                .await
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .unwrap_or(serde_json::Value::Null);
+            restart_sections = cog_core::config_sections::sections_needing_restart_on_change(
+                &previous,
+                &new_config,
+            );
         }
 
         if prompts_touched {
@@ -992,30 +1119,10 @@ impl GitOpsPuller {
     /// The resource word is part of that reading: the manifest says which kind
     /// this object is, and the patch addresses that kind.
     async fn roll_config_consumers(&self) -> SFResult<Vec<String>> {
-        let dir = self.work_dir();
-        let listed = self
-            .run(
-                "git",
-                &["ls-tree", "-r", "--name-only", "HEAD", "deploy/k3s"],
-                Some(&dir),
-            )
-            .await?;
-
+        let rendered = self.render_release_at("HEAD").await?;
         let mut rolled = Vec::new();
-        for path in listed.lines() {
-            if !path.ends_with(".yaml") {
-                continue;
-            }
-            let Ok(text) = self
-                .run("git", &["show", &format!("HEAD:{path}")], Some(&dir))
-                .await
-            else {
-                // One unreadable manifest must not stop the roll: the workload it
-                // holds would stay on the previous configuration.
-                warn!(manifest = %path, "config consumers: manifest unreadable, skipping");
-                continue;
-            };
-            for (resource, name) in mounters_of_config(&text)? {
+        for text in &rendered {
+            for (resource, name) in mounters_of_config(text)? {
                 if rolled.contains(&name) {
                     continue;
                 }
@@ -1112,7 +1219,7 @@ impl GitOpsPuller {
     }
 
     /// 走**服务端** apply。这里落的两个对象都是 ConfigMap，其中
-    /// `deploy/k3s/cogneva-json-configmap.yaml` 装的是整套告警规则与仪表盘，体积
+    /// 渲染产出的 `cogneva-json` ConfigMap 装的是整套告警规则与仪表盘，体积
     /// 随规则增长；客户端 apply 会把整个对象再写进 `kubectl.kubernetes.io/last-applied-configuration`
     /// 注解，而注解有 262144 字节（256 KiB）硬上限——越过之后这个 ConfigMap 变动的
     /// 每一次交付都会失败，规则更新静默停在旧版。服务端 apply 不写那条注解。
@@ -4424,7 +4531,6 @@ http_request_duration_ms_bucket{endpoint=\"/a\",le=\"+Inf\"} 100
 #[cfg(test)]
 mod config_consumer_tests {
     use super::*;
-    use crate::checkout::repo_root;
 
     fn blob(json: &str) -> String {
         format!(
@@ -4713,10 +4819,12 @@ spec:
     /// indistinguishable from one that was not needed.
     #[test]
     fn the_shipped_manifests_name_their_config_consumers() {
-        let root = repo_root();
+        let root = crate::checkout::rendered_root();
         let mut found = Vec::new();
         let mut files = 0;
-        for entry in std::fs::read_dir(root.join("deploy/k3s")).expect("deploy/k3s readable") {
+        for entry in
+            std::fs::read_dir(root.join("k3s-single")).expect("rendered k3s-single readable")
+        {
             let path = entry.expect("dir entry").path();
             if path.extension().and_then(|e| e.to_str()) != Some("yaml") {
                 continue;
@@ -4802,7 +4910,7 @@ spec:
 
     /// 大 ConfigMap 的交付不能走客户端 apply。
     ///
-    /// `deploy/k3s/cogneva-json-configmap.yaml` 装着整套告警规则与仪表盘，体积随规则
+    /// 渲染产出的 `cogneva-json` ConfigMap 装着整套告警规则与仪表盘，体积随规则
     /// 增长；客户端 apply 会把整个对象再写一遍进
     /// `kubectl.kubernetes.io/last-applied-configuration` 注解，而注解总量有 262144
     /// 字节（256 KiB）硬上限。越过之后这个文件变动的每一次交付都在建 ConfigMap 这一步
@@ -4851,11 +4959,12 @@ spec:
     async fn the_config_roll_patches_the_kind_the_commit_declares() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
-        std::fs::create_dir_all(repo.join("deploy/k3s")).unwrap();
+        std::fs::create_dir_all(repo.join("deploy/assets/files")).unwrap();
+        std::fs::create_dir_all(repo.join("deploy/scripts")).unwrap();
+        std::fs::write(repo.join("deploy/assets/files/placeholder"), "").unwrap();
         std::fs::write(
-            repo.join("deploy/k3s/reader.yaml"),
-            "---\nkind: StatefulSet\nmetadata:\n  name: reader\nspec:\n  template:\n    spec:\n      \
-             volumes:\n        - name: cfg\n          configMap:\n            name: cogneva-json\n",
+            repo.join("deploy/scripts/render-deploy.sh"),
+            "#!/usr/bin/env bash\nset -euo pipefail\nout=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --out) out=\"$2\"; shift 2 ;;\n    *) shift ;;\n  esac\ndone\nmkdir -p \"$out/k3s-single\"\ncat > \"$out/k3s-single/42-statefulset-reader.yaml\" <<'YAML'\nkind: StatefulSet\nmetadata:\n  name: reader\nspec:\n  template:\n    spec:\n      volumes:\n        - name: cfg\n          configMap:\n            name: cogneva-json\nYAML\n",
         )
         .unwrap();
         super::tests::git(&repo, &["init"]).await;
@@ -4878,6 +4987,7 @@ spec:
                 kubectl_bin: kubectl.to_string_lossy().into_owned(),
                 namespace: "cogneva".into(),
                 work_dir: repo.to_string_lossy().into_owned(),
+                manifest_image: "localhost:30500/cogneva:test".into(),
                 ..Default::default()
             },
             Arc::new(cog_test_support::MemoryStateBackend::new()),

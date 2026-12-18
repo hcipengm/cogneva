@@ -20,7 +20,6 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
-static_policy="${repo}/deploy/k3s/network-policy.yaml"
 fail() { echo "FAIL: $*"; exit 1; }
 
 command -v python3 >/dev/null || { echo "missing dependency: python3" >&2; exit 2; }
@@ -92,11 +91,4 @@ PYEOF
 
 echo "-- rendered delivery"
 check_file "${repo}/deploy/rendered/k3s-single/50-networkpolicy-cogneva-sandbox-executor-egress.yaml"
-echo "-- static bootstrap baseline"
-check_file "${static_policy}"
-
-# On this point the static baseline and the rendered delivery have to yield the same port
-# set, otherwise a bootstrap-installed cluster and the render describe different bounds.
-grep -q "port: ${audited_port}" "${static_policy}" \
-  || fail "the static baseline carries no audited channel port ${audited_port}"
 echo "OK: sandbox executor egress gate"

@@ -19,7 +19,7 @@
 # red-case: 换版脚本整份 apply 那个 StatefulSet 而不是先问再 patch → 红
 set -uo pipefail
 root=$(git rev-parse --show-toplevel)
-target="deploy/k3s/sandbox-executor-statefulset.yaml"
+target="42-statefulset-cogneva-sandbox-executor.yaml"
 
 # 判一份脚本：打印违规行；退出码 0 = 绿。
 judge() {
@@ -99,7 +99,7 @@ fi
 
 # 4. 夹具：整步消失 ⇒ 必须红
 cat > "$tmp/no-step.sh" <<'SH'
-kubectl apply -f deploy/k3s/sandbox-executor-service.yaml
+kubectl apply -f "$manifest_dir/30-service-cogneva-sandbox-executor-pods.yaml"
 SH
 if judge "$tmp/no-step.sh" >/dev/null 2>&1; then
   bad "夹具：整步不见了仍被判成绿"

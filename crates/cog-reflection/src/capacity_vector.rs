@@ -50,6 +50,7 @@ pub const NODE_SITE_LABEL: &str = crate::workload_resources::NODE_SITE_KEY;
 pub const DRAINED_NODE_LABEL: &str = "cogneva.io/capacity-drained";
 const LABEL_STORAGE: &str = "storage";
 const LABEL_PEER: &str = "peer";
+const LABEL_TASK_CLASS: &str = "task_class";
 /// Port used by the cross-site TCP round-trip probe. Kubelet's secure port is
 /// present on every node that has joined the cluster, so a peer link can be
 /// measured without adding a new DaemonSet or port.
@@ -59,6 +60,7 @@ pub const DEFAULT_NETWORK_PROBE_PORT: u16 = 10250;
 // cap: fixed — repeated probes collapse to one median-ish reading; a single handshake is noise
 const NETWORK_PROBE_SAMPLES: usize = 3;
 // cap: fixed — one probe waits at most one link-round-trip budget; a stalled peer must not block the vector round
+// wall: 等=一次跨站 TCP 探测或本机抓取的 HTTP 往返 / 等不到=该链接本轮未测量（不伪造 0）/ 续跑=下一轮重新探测
 const NETWORK_PROBE_TIMEOUT: Duration = Duration::from_millis(800);
 // cap: fixed — bounded transfer endpoint served by the per-node host-ledger
 // process; the path is that process's HTTP contract, not a tunable.
@@ -334,18 +336,12 @@ pub fn parse_cpu_millicores(raw: &str) -> Option<u64> {
         let nanos = cores.parse::<u64>().ok()?;
         return Some(nanos / 1_000_000);
     }
-    if raw.contains('e') || raw.contains('E') {
-        let value = raw.parse::<f64>().ok()?;
-        if !value.is_finite() || value < 0.0 {
-            return None;
-        }
-        return Some((value * 1000.0).round() as u64);
-    }
     let cores = raw.parse::<f64>().ok()?;
     if !cores.is_finite() || cores < 0.0 {
         return None;
     }
-    Some((cores * 1000.0).round() as u64)
+    let millicores = (cores * 1000.0).round();
+    (millicores.is_finite() && millicores < u64::MAX as f64).then_some(millicores as u64)
 }
 
 /// Parse a Kubernetes memory/storage quantity into bytes.
@@ -392,15 +388,13 @@ pub fn parse_bytes(raw: &str) -> Option<u64> {
     if !value.is_finite() || value < 0.0 {
         return None;
     }
-    let scaled = value * multiplier as f64;
-    if scaled < 0.0 || scaled > u64::MAX as f64 {
-        return None;
-    }
-    if raw.ends_with('m') {
-        Some((scaled / 1000.0).round() as u64)
+    let effective = if raw.ends_with('m') {
+        value / 1000.0
     } else {
-        Some(scaled.round() as u64)
-    }
+        value
+    };
+    let scaled = (effective * multiplier as f64).round();
+    (scaled.is_finite() && scaled < u64::MAX as f64).then_some(scaled as u64)
 }
 
 fn site_of(node: &Value) -> Option<String> {
@@ -1192,9 +1186,14 @@ pub fn cages_per_replica(inputs: &CageInputs) -> CageCapacity {
         inputs.util_knee_percent,
         inputs.cpu_per_cage_millicores,
     ) {
-        (Some(capacity), Some(knee), Some(per)) if per > 0 => 100u64
-            .checked_mul(per)
-            .and_then(|denom| capacity.saturating_mul(knee).checked_div(denom)),
+        (Some(capacity), Some(knee), Some(per)) if per > 0 => {
+            let numerator = (capacity as u128).checked_mul(knee as u128);
+            let denominator = 100u64.checked_mul(per);
+            numerator
+                .zip(denominator)
+                .and_then(|(top, bottom)| top.checked_div(bottom as u128))
+                .and_then(|value| u64::try_from(value).ok())
+        }
         _ => None,
     };
     let memory = match (
@@ -1211,7 +1210,8 @@ pub fn cages_per_replica(inputs: &CageInputs) -> CageCapacity {
         (Some(knee), Some(per))
             if knee.is_finite() && knee >= 0.0 && per.is_finite() && per > 0.0 =>
         {
-            Some((knee / per).floor() as u64)
+            let quotient = (knee / per).floor();
+            (quotient.is_finite() && quotient <= u64::MAX as f64).then_some(quotient as u64)
         }
         _ => None,
     };
@@ -1353,6 +1353,7 @@ async fn tcp_round_trip_milliseconds(address: &str, port: u16, samples: usize) -
     let mut values = Vec::new();
     for _ in 0..samples.max(1) {
         let started = Instant::now();
+        // roundtrip: 一次跨站 TCP 建连探测
         match tokio::time::timeout(
             NETWORK_PROBE_TIMEOUT,
             tokio::net::TcpStream::connect(&target),
@@ -1454,6 +1455,7 @@ const PROBE_HTTP_BUFFER_BYTES: usize = 64 * 1024;
 async fn transfer_bandwidth_bytes_per_second(target: &str, path: &str) -> Option<f64> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let exchange = async {
+        // roundtrip: 一次带宽探针的 TCP 建连
         let mut stream = tokio::time::timeout(
             NETWORK_PROBE_TIMEOUT,
             tokio::net::TcpStream::connect(target),
@@ -1506,6 +1508,7 @@ async fn transfer_bandwidth_bytes_per_second(target: &str, path: &str) -> Option
         }
         network_bandwidth_bytes_per_second(total as u64, started.elapsed().as_secs_f64())
     };
+    // roundtrip: 一次有界带宽探测 HTTP 往返
     tokio::time::timeout(NETWORK_PROBE_TIMEOUT, exchange)
         .await
         .ok()
@@ -1557,6 +1560,7 @@ fn claim_used_bytes_from_exposition(text: &str) -> BTreeMap<String, u64> {
 async fn fetch_http_text(target: &str, path: &str) -> Option<String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let exchange = async {
+        // roundtrip: 一次节点抓取端点的 TCP 建连
         let mut stream = tokio::time::timeout(
             NETWORK_PROBE_TIMEOUT,
             tokio::net::TcpStream::connect(target),
@@ -1575,6 +1579,7 @@ async fn fetch_http_text(target: &str, path: &str) -> Option<String> {
         }
         String::from_utf8(response.get(boundary + 4..)?.to_vec()).ok()
     };
+    // roundtrip: 一次节点抓取端点的 HTTP 往返
     tokio::time::timeout(NETWORK_PROBE_TIMEOUT, exchange)
         .await
         .ok()
@@ -1616,7 +1621,9 @@ async fn read_claim_usage(endpoints: Option<&Value>) -> BTreeMap<String, u64> {
                 continue;
             };
             let target = host_port(ip, port);
-            if let Some(text) = fetch_http_text(&target, "/metrics").await {
+            if let Some(text) =
+                fetch_http_text(&target, cog_core::contract::observability::METRICS_PATH).await
+            {
                 for (claim, bytes) in claim_used_bytes_from_exposition(&text) {
                     out.entry(claim).or_insert(bytes);
                 }
@@ -1789,7 +1796,9 @@ struct NodeExporterUsage {
 async fn read_node_exporter_usage(nodes: &Value) -> NodeExporterUsage {
     let mut out = NodeExporterUsage::default();
     for (node, target) in node_exporter_targets(nodes) {
-        if let Some(text) = fetch_http_text(&target, "/metrics").await {
+        if let Some(text) =
+            fetch_http_text(&target, cog_core::contract::observability::METRICS_PATH).await
+        {
             if let Some(used) = root_filesystem_used_bytes(&text) {
                 out.ephemeral_used.insert(node.clone(), used);
             }
@@ -2013,10 +2022,19 @@ impl CapacityVectorReadings {
             };
             let prior = previous.insert(site.clone(), (current, observed_at));
             let Some((before, before_at)) = prior else {
+                if let Some(link) = vector.network.get_mut(NETWORK_DEMAND_TOTAL_PEER) {
+                    link.demand_bytes_per_second = None;
+                }
                 continue;
             };
             let elapsed = observed_at.saturating_sub(before_at) as f64;
             let Some(rate) = network_demand_rate(before, current, elapsed) else {
+                // A reset or zero-length interval is an unmeasured rate, not
+                // the previous rate still being true now: clear the stale
+                // demand instead of publishing it as current.
+                if let Some(link) = vector.network.get_mut(NETWORK_DEMAND_TOTAL_PEER) {
+                    link.demand_bytes_per_second = None;
+                }
                 continue;
             };
             let link = vector
@@ -2119,8 +2137,11 @@ impl Observable for CapacityVectorReadings {
             out.push(
                 RawMetric::new(CAGES_PER_REPLICA_METRIC, capacity.cages as f64)
                     .with_label(crate::LABEL_SITE, site.clone())
-                    .with_label("task_class", task_class.clone())
-                    .with_label("bound", capacity.bound.to_string()),
+                    .with_label(LABEL_TASK_CLASS, task_class.clone())
+                    .with_label(
+                        crate::volume_capacity::BOUND_LABEL,
+                        capacity.bound.to_string(),
+                    ),
             );
         }
         for vector in &vectors {
@@ -2128,7 +2149,7 @@ impl Observable for CapacityVectorReadings {
                 out.push(
                     RawMetric::new(EVALUATIONS_METRIC, 1.0)
                         .with_label(crate::LABEL_SITE, vector.site.clone())
-                        .with_label("dimension", dimension.clone())
+                        .with_label(crate::LABEL_DIMENSION, dimension.clone())
                         .with_label(crate::LABEL_SOURCE, source.as_str().to_string()),
                 );
             }
@@ -2285,7 +2306,10 @@ async fn round(readings: &CapacityVectorReadings) -> Result<usize, String> {
     let mut cages = BTreeMap::new();
     for vector in &vectors {
         cages.insert(
-            (vector.site.clone(), "eval-case".to_string()),
+            (
+                vector.site.clone(),
+                cog_core::contract::eval_case_job::EVAL_CASE_COMPONENT.to_string(),
+            ),
             site_cage_capacity(vector),
         );
     }
@@ -2482,6 +2506,8 @@ mod tests {
         assert_eq!(parse_cpu_millicores("1e3"), Some(1_000_000));
         assert_eq!(parse_cpu_millicores("1n"), Some(0));
         assert_eq!(parse_cpu_millicores("bogus"), None);
+        assert_eq!(parse_cpu_millicores("1e300"), None);
+        assert_eq!(parse_cpu_millicores("999999999999999999999"), None);
     }
 
     #[test]
@@ -2492,6 +2518,8 @@ mod tests {
         assert_eq!(parse_bytes("1e9"), Some(1_000_000_000));
         assert_eq!(parse_bytes("100m"), Some(0));
         assert_eq!(parse_bytes("nonsense"), None);
+        assert_eq!(parse_bytes("1e300"), None);
+        assert_eq!(parse_bytes("18446744073709551616"), None);
     }
 
     fn nodes() -> Value {
@@ -3158,6 +3186,17 @@ mod tests {
             overflowing.cpu, None,
             "overflowing per-cage cost stays unmeasured"
         );
+        let large_capacity = cages_per_replica(&CageInputs {
+            cpu_allocatable_millicores: Some(10_000_000_000_000_000_000),
+            util_knee_percent: Some(70),
+            cpu_per_cage_millicores: Some(1),
+            ..inputs
+        });
+        assert_eq!(
+            large_capacity.cpu,
+            Some(7_000_000_000_000_000_000),
+            "a large numerator must use exact arithmetic rather than saturating before the division"
+        );
         let non_finite = cages_per_replica(&CageInputs {
             io_knee: Some(f64::NAN),
             ..inputs
@@ -3165,6 +3204,15 @@ mod tests {
         assert_eq!(
             non_finite.io, None,
             "non-finite IO reading stays unmeasured"
+        );
+        let unrepresentable_io = cages_per_replica(&CageInputs {
+            io_knee: Some(f64::MAX),
+            io_per_cage: Some(0.5),
+            ..inputs
+        });
+        assert_eq!(
+            unrepresentable_io.io, None,
+            "an IO cage count beyond u64 stays unmeasured instead of saturating"
         );
         assert_eq!(second.memory, first.memory.map(|v| v / 2));
         assert_eq!(second.io, first.io.map(|v| v / 2));
@@ -3481,11 +3529,19 @@ mod tests {
         reset.insert("server".to_string(), 3_000);
         readings.record_network_counters(130, reset);
         let metrics = readings.collect_metrics("").await.unwrap();
-        assert!(metrics.iter().any(|m| {
-            m.name == DEMAND_NETWORK_BYTES_PER_SECOND
-                && m.value == expected_rate
-                && m.labels.get("peer").map(String::as_str) == Some("total")
-        }));
+        assert!(
+            !metrics
+                .iter()
+                .any(|m| m.name == DEMAND_NETWORK_BYTES_PER_SECOND),
+            "a counter reset makes demand unmeasured instead of keeping the old rate"
+        );
+        assert_eq!(
+            readings.last()[0]
+                .network
+                .get(NETWORK_DEMAND_TOTAL_PEER)
+                .and_then(|link| link.demand_bytes_per_second),
+            None
+        );
         let mut absent = BTreeMap::new();
         absent.insert("ghost".to_string(), 500);
         readings.record_network_counters(10, absent.clone());
@@ -3521,9 +3577,19 @@ mod tests {
         same_instant.insert("server".to_string(), later_bytes + 500);
         readings.record_network_counters(130, same_instant);
         let metrics = readings.collect_metrics("").await.unwrap();
+        assert!(
+            !metrics
+                .iter()
+                .any(|m| m.name == DEMAND_NETWORK_BYTES_PER_SECOND),
+            "a zero-length interval publishes no demand rate"
+        );
+        let mut after_instant = BTreeMap::new();
+        after_instant.insert("server".to_string(), later_bytes + 600);
+        readings.record_network_counters(140, after_instant);
+        let metrics = readings.collect_metrics("").await.unwrap();
         assert!(metrics
             .iter()
-            .any(|m| { m.name == DEMAND_NETWORK_BYTES_PER_SECOND && m.value == expected_rate }));
+            .any(|m| { m.name == DEMAND_NETWORK_BYTES_PER_SECOND && m.value == 10.0 }));
     }
 
     #[tokio::test]
@@ -3544,10 +3610,15 @@ mod tests {
         });
         let target = addr.to_string();
         assert_eq!(
-            fetch_http_text(&target, "/metrics").await.as_deref(),
+            fetch_http_text(&target, cog_core::contract::observability::METRICS_PATH)
+                .await
+                .as_deref(),
             Some("metrics")
         );
-        assert_eq!(fetch_http_text(&target, "/metrics").await, None);
+        assert_eq!(
+            fetch_http_text(&target, cog_core::contract::observability::METRICS_PATH).await,
+            None
+        );
         server.await.unwrap();
     }
 

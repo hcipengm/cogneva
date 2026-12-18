@@ -16,7 +16,7 @@ YAML 解析——chart 的模板里有 Go 模板语法，解析器进不去，�
 写得清清楚楚：块的第一条列表项的缩进就是这一层的缩进，只有同缩进的条目属于同一层
 （更深的是它们的子列表，例如 containers 里的 env）。
 
-读的文件：`deploy/k3s/` 下的静态清单（渲染产物由渲染器写出时的 StrictLoader 判重键）。
+读的文件：现场生成的 `deploy/rendered/*/` 与手写的 `deploy/k3s/observability/manifests/`。
 """
 
 from __future__ import annotations
@@ -40,12 +40,20 @@ LIST_KEYS = (
 )
 
 SOURCES = (
-    "deploy/k3s/*.yaml",
+    "deploy/rendered/*/*.yaml",
     "deploy/k3s/observability/manifests/*.yaml",
 )
 
 
+def ensure_rendered() -> None:
+    cache = ROOT / "deploy/scripts/lib/rendered-cache.sh"
+    if cache.is_file() and not list(ROOT.glob("deploy/rendered/*/*.yaml")):
+        import subprocess
+        subprocess.run(["bash", str(cache), "--ensure", str(ROOT)], check=False)
+
+
 def files() -> list[Path]:
+    ensure_rendered()
     found: list[Path] = []
     for pattern in SOURCES:
         found.extend(sorted(ROOT.glob(pattern)))

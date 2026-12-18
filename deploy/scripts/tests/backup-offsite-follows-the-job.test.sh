@@ -18,11 +18,12 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 installer="${repo}/deploy/scripts/install-backup-offsite.sh"
-values="${repo}/deploy/k3s/backup-cronjob.yaml"
+values="${repo}/deploy/rendered/k3s-single/90-cronjob-cogneva-backup.yaml"
 fail() { echo "FAIL: $*"; exit 1; }
 
+bash "${here}/../lib/rendered-cache.sh" --ensure "${repo}" >/dev/null 2>&1 || true
 [ -f "${installer}" ] || fail "安装脚本不存在：${installer}"
-[ -f "${values}" ] || fail "读不到 ${values}"
+[ -f "${values}" ] || fail "读不到 ${values}（渲染交付树未生成？）"
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
