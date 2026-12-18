@@ -45,22 +45,18 @@ impl FastEmbedRerankerProvider {
     /// another, which shows up as a model that downloads in a test and hangs in a
     /// deployment.
     pub fn try_new_with_cache_dir(cache_dir: Option<std::path::PathBuf>) -> Result<Self, String> {
-        if let Some(dir) = cache_dir.as_deref() {
-            if !crate::embedding_provider::cache_dir_has_weights(dir) {
-                return Err(format!(
-                    "no ONNX weights under the mounted cache directory {}: refusing to fetch \
-                     them from the model hub (that request has no timeout, so an unreachable \
-                     hub hangs this process instead of reporting a missing weight)",
-                    dir.display()
-                ));
-            }
+        let cache_dir = crate::embedding_provider::resolve_cache_dir(cache_dir);
+        if !crate::embedding_provider::cache_dir_has_weights(&cache_dir) {
+            return Err(format!(
+                "no ONNX weights under the cache directory {}: refusing to fetch them from \
+                 the model hub (that request has no timeout, so an unreachable hub hangs this \
+                 process instead of reporting a missing weight)",
+                cache_dir.display()
+            ));
         }
-        let mut options =
-            fastembed::RerankInitOptions::new(fastembed::RerankerModel::BGERerankerV2M3)
-                .with_show_download_progress(true);
-        if let Some(dir) = cache_dir {
-            options = options.with_cache_dir(dir);
-        }
+        let options = fastembed::RerankInitOptions::new(fastembed::RerankerModel::BGERerankerV2M3)
+            .with_show_download_progress(true)
+            .with_cache_dir(cache_dir);
         let model = fastembed::TextRerank::try_new(options)
             .map_err(|e| format!("failed to load BGE-Reranker-V2-M3: {e}"))?;
         crate::boot_mark::mark("reranker");
