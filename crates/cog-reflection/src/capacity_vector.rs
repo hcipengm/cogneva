@@ -1951,16 +1951,17 @@ impl CapacityVectorReadings {
 
     /// Publish a measured capacity bandwidth for one peer link on `site`.
     pub fn record_network_bandwidth(&self, site: &str, peer: &str, bytes_per_second: f64) {
-        if !bytes_per_second.is_finite() || bytes_per_second <= 0.0 {
-            return;
-        }
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(vector) = last.iter_mut().find(|v| v.site == site) {
-            let link = vector.network.entry(peer.to_string()).or_default();
-            link.bandwidth_bytes_per_second = Some(bytes_per_second);
-            vector
-                .sources
-                .insert("network".into(), Source::NetworkProbe);
+            if bytes_per_second.is_finite() && bytes_per_second > 0.0 {
+                let link = vector.network.entry(peer.to_string()).or_default();
+                link.bandwidth_bytes_per_second = Some(bytes_per_second);
+                vector
+                    .sources
+                    .insert("network".into(), Source::NetworkProbe);
+            } else if let Some(link) = vector.network.get_mut(peer) {
+                link.bandwidth_bytes_per_second = None;
+            }
         }
     }
 
@@ -1968,11 +1969,14 @@ impl CapacityVectorReadings {
     /// Updates only a site already present in the latest vector set; an unknown
     /// site has no capacity vector to attach demand to.
     pub fn record_network_demand(&self, site: &str, peer: &str, bytes_per_second: f64) {
-        if !bytes_per_second.is_finite() || bytes_per_second < 0.0 {
-            return;
-        }
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(vector) = last.iter_mut().find(|v| v.site == site) {
+            if !bytes_per_second.is_finite() || bytes_per_second < 0.0 {
+                if let Some(link) = vector.network.get_mut(peer) {
+                    link.demand_bytes_per_second = None;
+                }
+                return;
+            }
             let link = vector.network.entry(peer.to_string()).or_default();
             link.demand_bytes_per_second = Some(bytes_per_second);
             vector
@@ -3604,6 +3608,17 @@ mod tests {
         readings.record_network_bandwidth("server", "worker", -1.0);
         readings.record_network_bandwidth("server", "worker", 0.0);
         assert!(readings.last()[0].network.is_empty());
+        readings.record(vec![CapacityVector {
+            site: "server".into(),
+            ..CapacityVector::default()
+        }]);
+        readings.record_network_bandwidth("server", "worker", 100.0);
+        readings.record_network_demand("server", "worker", 10.0);
+        readings.record_network_bandwidth("server", "worker", f64::NAN);
+        readings.record_network_demand("server", "worker", -1.0);
+        let link = &readings.last()[0].network["worker"];
+        assert_eq!(link.bandwidth_bytes_per_second, None);
+        assert_eq!(link.demand_bytes_per_second, None);
     }
 
     #[test]
