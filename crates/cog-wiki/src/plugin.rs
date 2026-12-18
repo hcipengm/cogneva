@@ -174,12 +174,9 @@ async fn build_wiki_adapter(
                 .get("index")
                 .and_then(|v| v.as_str())
                 .unwrap_or("wiki");
-            let mut adapter = crate::meilisearch::MeilisearchWikiBackend::new(host, api_key, index);
-            if let Some(index) = vector_index.clone() {
-                adapter = adapter.with_vector_index(index);
-            }
-            if cog_core::WikiBackend::health_check(&adapter).await {
-                adapter.reconcile_schema().await.map_err(|e| {
+            let text_index = crate::meilisearch::MeilisearchTextIndex::new(host, api_key, index);
+            if crate::text_index::WikiTextIndex::health_check(&text_index).await {
+                text_index.reconcile_schema().await.map_err(|e| {
                     cog_core::SFError::Config(format!(
                         "Meilisearch wiki schema reconciliation failed: {e}"
                     ))
@@ -191,20 +188,26 @@ async fn build_wiki_adapter(
                             .into(),
                     ));
                 };
-                let index_backend: Arc<dyn cog_core::WikiBackend> = Arc::new(adapter);
-                let stored = crate::ObjectStoredWikiBackend::new(object_backend, index_backend);
-                stored.adopt_legacy_index_documents().await.map_err(|e| {
-                    cog_core::SFError::Config(format!(
-                        "adopting legacy index-only wiki documents into canonical storage failed: {e}"
-                    ))
-                })?;
+                let mut manager = crate::WikiManager::new(object_backend);
+                if let Some(vector) = vector_index.clone() {
+                    manager = manager.with_vector_index(vector);
+                }
+                manager = manager.with_text_index(Arc::new(text_index));
+                manager
+                    .adopt_legacy_index_documents()
+                    .await
+                    .map_err(|e| {
+                        cog_core::SFError::Config(format!(
+                            "adopting legacy index-only wiki documents into canonical storage failed: {e}"
+                        ))
+                    })?;
                 tracing::info!(
                     "WikiBackend initialized: provider=object-store+meilisearch host={} index={} semantic={}",
                     host,
                     index,
                     has_semantic_face
                 );
-                return Ok(Some(Arc::new(stored)));
+                return Ok(Some(Arc::new(manager)));
             }
             if strict {
                 return Err(cog_core::SFError::Config(format!(

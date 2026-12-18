@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use cog_core::{SFError, SFResult, SkillRegistry};
 
 use crate::indexer::WikiIndexer;
+use crate::text_index::WikiTextIndex;
 use crate::vector_index::WikiVectorIndex;
 
 /// A single search result from any tier.
@@ -35,6 +36,7 @@ pub struct WikiSearchResult {
 /// nothing while the backend field made it look wired.
 pub struct ThreeTierSearch<'a> {
     indexer: &'a WikiIndexer,
+    text_index: Option<&'a dyn WikiTextIndex>,
     vector_index: Option<&'a WikiVectorIndex>,
     skill_registry: Option<&'a SkillRegistry>,
 }
@@ -43,9 +45,14 @@ impl<'a> ThreeTierSearch<'a> {
     pub fn new(indexer: &'a WikiIndexer) -> Self {
         Self {
             indexer,
+            text_index: None,
             vector_index: None,
             skill_registry: None,
         }
+    }
+
+    pub fn set_text_index(&mut self, index: Option<&'a dyn WikiTextIndex>) {
+        self.text_index = index;
     }
 
     pub fn set_vector_index(&mut self, index: Option<&'a WikiVectorIndex>) {
@@ -126,25 +133,36 @@ impl<'a> ThreeTierSearch<'a> {
         query: &str,
         top_k: usize,
     ) -> SFResult<Vec<WikiSearchResult>> {
-        let bm25_results = self.indexer.search_bm25(query, top_k * 2);
-        let mut results = Vec::with_capacity(bm25_results.len());
-
-        for (path, score) in bm25_results {
-            // Not an excerpt, and deliberately not an empty string: a BM25
-            // hit carries the terms it matched and the page they were in,
-            // and this tier's index holds no text to draw one from. An
-            // empty excerpt would read as a page with no words in it, so
-            // the placeholder stays visible until the tier can be handed
-            // the page it is describing. A reader that needs the words
-            // reads the page from the backend by `path`.
-            let excerpt = "...".to_string();
-            results.push(WikiSearchResult {
-                source: cog_core::SearchTier::Index,
-                title: path.split('/').next_back().unwrap_or(&path).to_string(),
-                path,
-                score,
-                excerpt,
-            });
+        let mut results = Vec::new();
+        if let Some(text_index) = self.text_index {
+            for hit in text_index.search(query, top_k * 2).await? {
+                results.push(WikiSearchResult {
+                    source: cog_core::SearchTier::Index,
+                    title: hit.document.title,
+                    path: hit.document.path,
+                    score: hit.score,
+                    excerpt: hit.document.content,
+                });
+            }
+        } else {
+            let bm25_results = self.indexer.search_bm25(query, top_k * 2);
+            for (path, score) in bm25_results {
+                // Not an excerpt, and deliberately not an empty string: a BM25
+                // hit carries the terms it matched and the page they were in,
+                // and this tier's index holds no text to draw one from. An
+                // empty excerpt would read as a page with no words in it, so
+                // the placeholder stays visible until the tier can be handed
+                // the page it is describing. A reader that needs the words
+                // reads the page from the backend by `path`.
+                let excerpt = "...".to_string();
+                results.push(WikiSearchResult {
+                    source: cog_core::SearchTier::Index,
+                    title: path.split('/').next_back().unwrap_or(&path).to_string(),
+                    path,
+                    score,
+                    excerpt,
+                });
+            }
         }
 
         results.sort_by(|a, b| {

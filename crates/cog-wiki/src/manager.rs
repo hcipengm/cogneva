@@ -4,6 +4,7 @@ use cog_core::{ObjectBackend, SFError, SFResult, SkillRegistry};
 
 use crate::indexer::WikiIndexer;
 use crate::search::{ThreeTierSearch, WikiSearchResult};
+use crate::text_index::WikiTextIndex;
 use crate::vector_index::{IndexOutcome, WikiVectorIndex};
 
 /// Build a [`cog_core::WikiDocument`] from a key and content.
@@ -78,6 +79,8 @@ pub struct WikiManager {
     /// came to answer every query with the keyword face alone while the type
     /// said it could search by meaning.
     vector_index: Option<Arc<WikiVectorIndex>>,
+    /// Derived full-text index (Meilisearch in production, BM25 in local mode).
+    text_index: Option<Arc<dyn WikiTextIndex>>,
 }
 
 impl WikiManager {
@@ -92,6 +95,7 @@ impl WikiManager {
             key_prefix: prefix.clone(),
             indexer: WikiIndexer::with_prefix(object_backend, prefix),
             vector_index: None,
+            text_index: None,
         }
     }
 
@@ -102,6 +106,13 @@ impl WikiManager {
     /// a state it reports rather than hides.
     pub fn with_vector_index(mut self, index: Arc<WikiVectorIndex>) -> Self {
         self.vector_index = Some(index);
+        self
+    }
+
+    /// Attach the derived full-text index. Canonical bytes still live in the
+    /// object store; this index only ranks paths for queries.
+    pub fn with_text_index(mut self, index: Arc<dyn WikiTextIndex>) -> Self {
+        self.text_index = Some(index);
         self
     }
 
@@ -138,8 +149,66 @@ impl WikiManager {
         let content = content.into();
         let key = self.make_key(&rel);
         self.object_backend.put(&key, content.as_bytes()).await?;
+        self.index_for_text_search(&rel, &content).await;
         self.index_for_semantic_search(&rel, &content).await;
         Ok(())
+    }
+
+    /// Refresh the derived text index after the canonical page is stored.
+    /// Index failures never fail the ingest: the bytes are already canonical.
+    async fn index_for_text_search(&self, rel: &str, content: &str) {
+        let Some(index) = self.text_index.as_ref() else {
+            return;
+        };
+        match wiki_doc_from_key(rel, content) {
+            Ok(doc) => {
+                if let Err(e) = index.index_page(&doc).await {
+                    tracing::warn!(
+                        path = %rel,
+                        error = %e,
+                        "canonical wiki page stored; derived text index update failed"
+                    );
+                }
+            }
+            Err(e) => tracing::warn!(
+                path = %rel,
+                error = %e,
+                "wiki document could not be described for the derived text index"
+            ),
+        }
+    }
+
+    /// Adopt pages that existed only in the derived index before the object
+    /// store became canonical. Runs once, guarded by an object-store marker;
+    /// canonical pages are never overwritten.
+    pub async fn adopt_legacy_index_documents(&self) -> SFResult<usize> {
+        let Some(index) = self.text_index.as_ref() else {
+            return Ok(0);
+        };
+        let marker = self.make_key(".legacy-index-adopted");
+        if self.object_backend.exists(&marker).await? {
+            return Ok(0);
+        }
+        let docs = index.list_pages().await?;
+        let mut copied = 0usize;
+        for doc in docs {
+            let key = self.make_key(&doc.path);
+            if self.object_backend.exists(&key).await? {
+                continue;
+            }
+            self.object_backend
+                .put(&key, doc.content.as_bytes())
+                .await?;
+            copied += 1;
+        }
+        self.object_backend.put(&marker, b"1").await?;
+        if copied > 0 {
+            tracing::info!(
+                copied,
+                "adopted legacy index-only wiki documents into canonical object storage"
+            );
+        }
+        Ok(copied)
     }
 
     /// Put one document into the semantic face, reporting what happened.
@@ -246,6 +315,7 @@ impl WikiManager {
         skill_registry: Option<&SkillRegistry>,
     ) -> SFResult<Vec<WikiSearchResult>> {
         let mut search = ThreeTierSearch::new(&self.indexer);
+        search.set_text_index(self.text_index.as_deref());
         search.set_vector_index(self.vector_index.as_deref());
         search.set_skill_registry(skill_registry);
         search.execute(query, top_k).await
@@ -259,8 +329,78 @@ impl WikiManager {
         top_k: usize,
     ) -> SFResult<Vec<WikiSearchResult>> {
         let mut search = ThreeTierSearch::new(&self.indexer);
+        search.set_text_index(self.text_index.as_deref());
         search.set_vector_index(self.vector_index.as_deref());
         search.execute_single_tier(query, tier, top_k).await
+    }
+
+    /// Resolve internal search hits to canonical object-store bytes; an index
+    /// or BM25 hit whose page is not in canonical storage is dropped (skill
+    /// hits are synthetic and carry no stored object).
+    async fn typed_results(
+        &self,
+        results: Vec<WikiSearchResult>,
+    ) -> SFResult<Vec<cog_core::WikiSearchResult>> {
+        let mut typed = Vec::with_capacity(results.len());
+        for r in results {
+            let source = r.source;
+            let score = r.score;
+            let path = r.path.clone();
+            match WikiManager::read_document(self, &path).await {
+                Ok(document) => typed.push(cog_core::WikiSearchResult {
+                    document,
+                    score,
+                    match_type: Some(format!("{source:?}")),
+                    highlights: vec![],
+                }),
+                Err(_error) if source == cog_core::SearchTier::Skill => {
+                    typed.push(cog_core::WikiSearchResult {
+                        document: cog_core::WikiDocument {
+                            path,
+                            title: r.title,
+                            content: r.excerpt,
+                            tags: None,
+                            created_at: None,
+                            updated_at: None,
+                        },
+                        score,
+                        match_type: Some(format!("{source:?}")),
+                        highlights: vec![],
+                    });
+                }
+                Err(error) => tracing::warn!(
+                    path = %path,
+                    error = %error,
+                    "wiki search hit is absent from canonical storage; dropped"
+                ),
+            }
+        }
+        Ok(typed)
+    }
+
+    /// Resolve vector/semantic hits to canonical bytes; missing objects drop.
+    async fn canonicalize_core_results(
+        &self,
+        results: Vec<cog_core::WikiSearchResult>,
+    ) -> SFResult<Vec<cog_core::WikiSearchResult>> {
+        let mut out = Vec::with_capacity(results.len());
+        for result in results {
+            let path = result.document.path.clone();
+            match WikiManager::read_document(self, &path).await {
+                Ok(document) => out.push(cog_core::WikiSearchResult {
+                    document,
+                    score: result.score,
+                    match_type: result.match_type,
+                    highlights: result.highlights,
+                }),
+                Err(error) => tracing::warn!(
+                    path = %path,
+                    error = %error,
+                    "wiki semantic hit is absent from canonical storage; dropped"
+                ),
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -271,7 +411,11 @@ impl cog_core::WikiBackend for WikiManager {
     }
 
     fn provider_name(&self) -> &str {
-        "local-wiki"
+        if self.text_index.is_some() {
+            "object-store+meilisearch"
+        } else {
+            "local-wiki"
+        }
     }
 
     async fn ingest_document(&self, relative_path: &str, content: &str) -> SFResult<()> {
@@ -293,8 +437,17 @@ impl cog_core::WikiBackend for WikiManager {
         // wiki no longer holds that a query can still be handed, and the
         // keyword face cannot undo that: its own copy is gone, so the vector
         // face would be the only place still claiming the page exists.
+        let rel = relative_path.replace('\\', "/");
+        if let Some(index) = self.text_index.as_ref() {
+            if let Err(e) = index.delete_page(&rel).await {
+                tracing::warn!(
+                    "wiki document {} was removed but its text index entry was not: {}",
+                    rel,
+                    e
+                );
+            }
+        }
         if let Some(index) = self.vector_index.as_ref() {
-            let rel = relative_path.replace('\\', "/");
             if let Err(e) = index.remove_document(&rel).await {
                 tracing::warn!(
                     "wiki document {} was removed but its vector was not: {}",
@@ -318,28 +471,13 @@ impl cog_core::WikiBackend for WikiManager {
                     .into(),
             ));
         };
-        index.semantic_search(query_embedding, top_k).await
+        let results = index.semantic_search(query_embedding, top_k).await?;
+        self.canonicalize_core_results(results).await
     }
 
     async fn search(&self, query: &str, top_k: usize) -> SFResult<Vec<cog_core::WikiSearchResult>> {
         let results = WikiManager::search(self, query, top_k, None).await?;
-        let mut typed = Vec::with_capacity(results.len());
-        for r in results {
-            typed.push(cog_core::WikiSearchResult {
-                document: cog_core::WikiDocument {
-                    path: r.path,
-                    title: r.title,
-                    content: r.excerpt,
-                    tags: None,
-                    created_at: None,
-                    updated_at: None,
-                },
-                score: r.score,
-                match_type: Some(format!("{:?}", r.source)),
-                highlights: vec![],
-            });
-        }
-        Ok(typed)
+        self.typed_results(results).await
     }
 
     async fn search_with_tier(
@@ -349,23 +487,7 @@ impl cog_core::WikiBackend for WikiManager {
         tier: cog_core::SearchTier,
     ) -> SFResult<Vec<cog_core::WikiSearchResult>> {
         let results = WikiManager::search_tier(self, query, tier, top_k).await?;
-        let mut typed = Vec::with_capacity(results.len());
-        for r in results {
-            typed.push(cog_core::WikiSearchResult {
-                document: cog_core::WikiDocument {
-                    path: r.path,
-                    title: r.title,
-                    content: r.excerpt,
-                    tags: None,
-                    created_at: None,
-                    updated_at: None,
-                },
-                score: r.score,
-                match_type: Some(format!("{:?}", r.source)),
-                highlights: vec![],
-            });
-        }
-        Ok(typed)
+        self.typed_results(results).await
     }
 
     async fn search_by_tags(
@@ -403,5 +525,237 @@ impl cog_core::WikiBackend for WikiManager {
 
     async fn list_documents(&self) -> SFResult<Vec<cog_core::WikiDocument>> {
         WikiManager::list_documents(self).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text_index::WikiTextIndex;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct MemoryObjects {
+        data: Mutex<HashMap<String, Vec<u8>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ObjectBackend for MemoryObjects {
+        async fn put(&self, key: &str, data: &[u8]) -> SFResult<String> {
+            self.data
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), data.to_vec());
+            Ok(format!("memory://{key}"))
+        }
+        async fn get(&self, key: &str) -> SFResult<Option<Vec<u8>>> {
+            Ok(self.data.lock().unwrap().get(key).cloned())
+        }
+        async fn delete(&self, key: &str) -> SFResult<()> {
+            self.data.lock().unwrap().remove(key);
+            Ok(())
+        }
+        async fn presign_url(&self, key: &str, _expiry: u64) -> SFResult<String> {
+            Ok(format!("memory://{key}"))
+        }
+        async fn exists(&self, key: &str) -> SFResult<bool> {
+            Ok(self.data.lock().unwrap().contains_key(key))
+        }
+        async fn list(&self, prefix: Option<&str>) -> SFResult<Vec<String>> {
+            let prefix = prefix.unwrap_or("");
+            Ok(self
+                .data
+                .lock()
+                .unwrap()
+                .keys()
+                .filter(|k| k.starts_with(prefix))
+                .cloned()
+                .collect())
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeTextIndex {
+        docs: Mutex<HashMap<String, String>>,
+        fail_writes: Mutex<bool>,
+    }
+
+    #[async_trait::async_trait]
+    impl WikiTextIndex for FakeTextIndex {
+        async fn health_check(&self) -> bool {
+            true
+        }
+        fn provider_name(&self) -> &str {
+            "fake-index"
+        }
+        async fn index_page(&self, doc: &cog_core::WikiDocument) -> SFResult<()> {
+            if *self.fail_writes.lock().unwrap() {
+                return Err(SFError::IO("index down".into()));
+            }
+            self.docs
+                .lock()
+                .unwrap()
+                .insert(doc.path.clone(), doc.content.clone());
+            Ok(())
+        }
+        async fn delete_page(&self, relative_path: &str) -> SFResult<()> {
+            self.docs.lock().unwrap().remove(relative_path);
+            Ok(())
+        }
+        async fn search(
+            &self,
+            query: &str,
+            top_k: usize,
+        ) -> SFResult<Vec<cog_core::WikiSearchResult>> {
+            Ok(self
+                .docs
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, content)| content.contains(query))
+                .take(top_k)
+                .map(|(path, content)| cog_core::WikiSearchResult {
+                    document: cog_core::WikiDocument {
+                        path: path.clone(),
+                        title: String::new(),
+                        content: content.clone(),
+                        tags: None,
+                        created_at: None,
+                        updated_at: None,
+                    },
+                    score: 1.0,
+                    match_type: None,
+                    highlights: Vec::new(),
+                })
+                .collect())
+        }
+        async fn list_pages(&self) -> SFResult<Vec<cog_core::WikiDocument>> {
+            Ok(self
+                .docs
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(path, content)| cog_core::WikiDocument {
+                    path: path.clone(),
+                    title: String::new(),
+                    content: content.clone(),
+                    tags: None,
+                    created_at: None,
+                    updated_at: None,
+                })
+                .collect())
+        }
+        async fn reconcile_schema(&self) -> SFResult<()> {
+            Ok(())
+        }
+    }
+
+    fn manager_with(objects: Arc<MemoryObjects>, index: Arc<FakeTextIndex>) -> WikiManager {
+        WikiManager::new(objects).with_text_index(index)
+    }
+
+    #[tokio::test]
+    async fn the_object_store_holds_the_canonical_bytes_and_search_reads_them_back() {
+        let objects = Arc::new(MemoryObjects::default());
+        let index = Arc::new(FakeTextIndex::default());
+        let wiki = manager_with(objects.clone(), index.clone());
+        wiki.ingest_document("specs/one.md", "# One\n\ncanonical body")
+            .await
+            .unwrap();
+        assert!(objects.get("wiki/specs/one.md").await.unwrap().is_some());
+
+        // Corrupt the derived index's copy; a search hit still returns the
+        // canonical object bytes, not the index's stale copy.
+        index
+            .docs
+            .lock()
+            .unwrap()
+            .insert("specs/one.md".into(), "stale index copy".into());
+        let hits = cog_core::WikiBackend::search(&wiki, "stale", 5)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].document.content, "# One\n\ncanonical body");
+    }
+
+    #[tokio::test]
+    async fn an_index_failure_does_not_lose_the_canonical_document() {
+        let objects = Arc::new(MemoryObjects::default());
+        let index = Arc::new(FakeTextIndex::default());
+        *index.fail_writes.lock().unwrap() = true;
+        let wiki = manager_with(objects.clone(), index);
+        cog_core::WikiBackend::ingest_document(&wiki, "specs/one.md", "body")
+            .await
+            .unwrap();
+        assert_eq!(
+            cog_core::WikiBackend::read_document(&wiki, "specs/one.md")
+                .await
+                .unwrap()
+                .content,
+            "body"
+        );
+        assert!(objects.get("wiki/specs/one.md").await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn deleting_the_canonical_page_removes_its_search_hits() {
+        let objects = Arc::new(MemoryObjects::default());
+        let index = Arc::new(FakeTextIndex::default());
+        let wiki = manager_with(objects, index);
+        cog_core::WikiBackend::ingest_document(&wiki, "specs/one.md", "body")
+            .await
+            .unwrap();
+        cog_core::WikiBackend::delete_document(&wiki, "specs/one.md")
+            .await
+            .unwrap();
+        assert!(cog_core::WikiBackend::read_document(&wiki, "specs/one.md")
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn legacy_index_only_documents_are_adopted_once() {
+        let objects = Arc::new(MemoryObjects::default());
+        let index = Arc::new(FakeTextIndex::default());
+        index
+            .docs
+            .lock()
+            .unwrap()
+            .insert("legacy/old.md".into(), "old body".into());
+        let wiki = manager_with(objects.clone(), index);
+        assert_eq!(wiki.adopt_legacy_index_documents().await.unwrap(), 1);
+        assert_eq!(
+            cog_core::WikiBackend::read_document(&wiki, "legacy/old.md")
+                .await
+                .unwrap()
+                .content,
+            "old body"
+        );
+        assert_eq!(wiki.adopt_legacy_index_documents().await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn doc_projection_verifies_against_the_canonical_object() {
+        let objects = Arc::new(MemoryObjects::default());
+        let index = Arc::new(FakeTextIndex::default());
+        let wiki = manager_with(objects.clone(), index);
+        let doc = crate::doc_sync::RepoDocument {
+            doc_path: "specs/one.md".into(),
+            source_rev: "rev1".into(),
+            content: "# One".into(),
+        };
+        let fact = crate::doc_sync::project_document(&wiki, &doc, None, None)
+            .await
+            .unwrap();
+        assert_eq!(fact.action, "projected");
+        assert_eq!(
+            objects
+                .get("wiki/design-docs/specs/one.md")
+                .await
+                .unwrap()
+                .unwrap(),
+            b"# One"
+        );
     }
 }
