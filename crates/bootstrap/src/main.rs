@@ -8,10 +8,10 @@
 //!    既有集群（K3s 或标准 K8s）只复用、不重建；
 //! 3. 生成 intent_config.yaml；
 //! 4. 安装容器运行时 / buildah，并按供给装 K3s 或跑 kubespray（或复用现有集群）；
-//! 5. 供给运行时镜像：优先下载预构建 release 包（sha256 校验后导入集群），
-//!    不可用时回退从源码构建（K3s 单节点本地导入，K3s 多节点与标准 K8s 经
-//!    DaemonSet 逐节点分发），再把节点本地 localhost/cogneva:local 播种进集群
-//!    内 registry——清单统一 pin localhost:30500/cogneva:local；
+//! 5. 供给运行时镜像：优先下载预构建 release 包（sha256 校验后导入本机
+//!    containerd），不可用时回退从源码构建，再把本机 localhost/cogneva:local
+//!    播种进集群内 registry——清单统一 pin localhost:30500/cogneva:local，其余
+//!    节点按站从 registry（同站 LAN 优先）拉取，不跨节点搬镜像 tar；
 //! 6. kubectl apply 部署清单并等待关键 Pod Ready；
 //! 7. 打印 WebUI 地址并自动打开浏览器，退出（自毁）。
 //!
@@ -2630,43 +2630,65 @@ async fn ensure_buildah_mirror() -> Result<()> {
     Ok(())
 }
 
-/// 运行时镜像供给：镜像先进入节点 containerd（localhost/cogneva:local），随后由
+/// 运行时镜像供给：镜像先进入**本机** containerd（localhost/cogneva:local），随后由
 /// seed_cluster_registry 播种进集群内 registry——工作负载清单统一 pin
-/// localhost:30500/cogneva:local，不直接引用节点本地镜像名。
+/// localhost:30500/cogneva:local。其余节点在调度到工作负载时按站从 registry 拉取
+/// （同站节点走 LAN，跨站走本站 pull-through 缓存），不把镜像 tar 逐节点分发。
 /// 优先从 GitHub/Gitee release 下载预构建镜像（sha256 校验），失败回退源码构建
 /// （空白机全量 Rust release 构建需 1-3 小时，预构建下载仅需数分钟）。
-/// 仅 K3s 单节点走本机 `k3s ctr import` 快路径；K3s 多节点与 kubespray 标准
-/// K8s（单/多节点）都没有"本机即唯一节点"的前提，统一经镜像分发器 DaemonSet
-/// 逐节点导入宿主 containerd（分发器自动探测 ctr 二进制与 containerd socket）。
-async fn ensure_runtime_image(distro: Distro, multi: bool, namespace: &str) -> Result<()> {
+/// K3s 用 `k3s ctr`，标准 K8s 用 `ctr`，两者都只操作本机 containerd。
+async fn ensure_runtime_image(multi: bool) -> Result<()> {
     const IMAGE: &str = "localhost/cogneva:local";
-    let local_fast_path = matches!(distro, Distro::K3s) && !multi;
-    if !local_fast_path {
-        return distribute_image_to_nodes(IMAGE, namespace).await;
+    if multi && std::env::var("COGNEVA_IMAGE_REGISTRY").is_ok() {
+        info!("COGNEVA_IMAGE_REGISTRY 已配置，假定生产仓库供给，跳过本机镜像导入");
+        return Ok(());
     }
-    let present = Command::new("k3s")
-        .args(["ctr", "-n", "k8s.io", "images", "ls", "-q"])
+    if local_image_present(IMAGE).await {
+        info!("运行时镜像已存在于本机 containerd: {IMAGE}");
+        return Ok(());
+    }
+    match try_import_prebuilt(IMAGE).await {
+        Ok(()) => {
+            info!("预构建镜像已导入本机 containerd: {IMAGE}");
+            return Ok(());
+        }
+        Err(e) => warn!("预构建镜像不可用（{e:#}），回退源码构建"),
+    }
+    build_runtime_image_from_source(IMAGE).await
+}
+
+/// 本机 containerd 的 ctr 调用方式：K3s 把 ctr 作为多调用二进制挂在 `k3s ctr`，
+/// 标准 K8s 直接是 `ctr`。两处调用（导入/查标签/打版本 tag）读同一条探测。
+async fn local_ctr() -> (&'static str, &'static [&'static str]) {
+    if command_exists("k3s").await {
+        ("k3s", &["ctr"][..])
+    } else {
+        ("ctr", &[][..])
+    }
+}
+
+async fn run_local_ctr(args: &[&str]) -> Result<()> {
+    let (program, prefix) = local_ctr().await;
+    let mut full: Vec<&str> = prefix.to_vec();
+    full.extend_from_slice(args);
+    run(program, &full).await
+}
+
+async fn local_image_present(image: &str) -> bool {
+    let (program, prefix) = local_ctr().await;
+    let mut args: Vec<&str> = prefix.to_vec();
+    args.extend(["-n", "k8s.io", "images", "ls", "-q"]);
+    Command::new(program)
+        .args(&args)
         .stdin(Stdio::null())
         .output()
         .await
         .map(|o| {
             String::from_utf8_lossy(&o.stdout)
                 .lines()
-                .any(|l| l == IMAGE)
+                .any(|l| l == image)
         })
-        .unwrap_or(false);
-    if present {
-        info!("运行时镜像已存在于集群: {IMAGE}");
-        return Ok(());
-    }
-    match try_import_prebuilt(IMAGE).await {
-        Ok(()) => {
-            info!("预构建镜像已导入集群: {IMAGE}");
-            return Ok(());
-        }
-        Err(e) => warn!("预构建镜像不可用（{e:#}），回退源码构建"),
-    }
-    build_runtime_image_from_source(IMAGE).await
+        .unwrap_or(false)
 }
 
 /// 逐卷下载 {url}.part-aa/.part-ab... 并拼接为 tar。首卷不存在说明该
@@ -2755,37 +2777,21 @@ async fn fetch_prebuilt_tar() -> Result<(PathBuf, String)> {
     }
 }
 
-/// K3s 路径：下载预构建镜像并导入本机 containerd。
+/// 下载预构建镜像并导入本机 containerd。
 async fn try_import_prebuilt(image: &str) -> Result<()> {
     let (workdir, tar) = fetch_prebuilt_tar().await?;
     let result = async {
-        info!("导入 K3s containerd...");
+        info!("导入本机 containerd...");
         // containerd import 原生识别 gzip 压缩 tar
-        run("k3s", &["ctr", "-n", "k8s.io", "images", "import", &tar]).await?;
+        run_local_ctr(&["-n", "k8s.io", "images", "import", &tar]).await?;
         // 确认导入后清单引用的标签存在
-        let present = Command::new("k3s")
-            .args(["ctr", "-n", "k8s.io", "images", "ls", "-q"])
-            .stdin(Stdio::null())
-            .output()
-            .await
-            .map(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .any(|l| l == image)
-            })
-            .unwrap_or(false);
-        if !present {
-            bail!("导入后集群中不存在标签 {image}（release 包内标签不符）");
+        if !local_image_present(image).await {
+            bail!("导入后本机 containerd 中不存在标签 {image}（release 包内标签不符）");
         }
         // 补不可变版本 tag：归档内只有浮动签 :local，版本 tag 供追溯与
         // 按版本引用（ManagementPlan 同步等路径）。失败不致命，:local 已就绪。
         let versioned = format!("localhost/cogneva:{}", env!("CARGO_PKG_VERSION"));
-        if let Err(e) = run(
-            "k3s",
-            &["ctr", "-n", "k8s.io", "images", "tag", image, &versioned],
-        )
-        .await
-        {
+        if let Err(e) = run_local_ctr(&["-n", "k8s.io", "images", "tag", image, &versioned]).await {
             warn!("版本标签 {versioned} 打标失败（不影响 :local 部署）: {e:#}");
         }
         Ok(())
@@ -2793,126 +2799,6 @@ async fn try_import_prebuilt(image: &str) -> Result<()> {
     .await;
     cog_core::ignore_lost!(std::fs::remove_dir_all(&workdir));
     result
-}
-
-/// K3s 多节点镜像供给：本机导入只覆盖单节点，多节点必须让每个节点的
-/// containerd 都拥有镜像。分发器模式：集群内起临时 HTTP 服务承载 tar.gz，
-/// DaemonSet 在每节点用宿主 ctr 二进制导入宿主 containerd，全部就绪后清理。
-/// COGNEVA_IMAGE_REGISTRY 已配置 = 生产仓库供给，直接跳过（清单镜像引用
-/// 由运维自行对齐，见 deploy/k8s/README.md）。
-async fn distribute_image_to_nodes(image: &str, namespace: &str) -> Result<()> {
-    if std::env::var("COGNEVA_IMAGE_REGISTRY").is_ok() {
-        info!("COGNEVA_IMAGE_REGISTRY 已配置，假定生产仓库供给，跳过逐节点分发");
-        return Ok(());
-    }
-    let (workdir, tar) = match fetch_prebuilt_tar().await {
-        Ok(v) => v,
-        Err(e) => {
-            warn!("预构建镜像不可用（{e:#}），回退本机源码构建后分发");
-            build_image_locally(image).await?;
-            export_image_tar(image).await?
-        }
-    };
-    let result = distribute_via_daemonset(&tar, namespace).await;
-    cog_core::ignore_lost!(std::fs::remove_dir_all(&workdir));
-    result?;
-    info!("镜像已分发到全部节点: {image}");
-    Ok(())
-}
-
-/// 起镜像服务 Deployment → kubectl cp 注入 tar → DaemonSet 逐节点导入 → 清理。
-async fn distribute_via_daemonset(tar: &str, namespace: &str) -> Result<()> {
-    let manifest = render_distributor_manifest(namespace).await?;
-    let mdir = make_workdir("distributor")?;
-    let mpath = mdir.join("image-distributor.yaml");
-    std::fs::write(&mpath, &manifest)?;
-    let mstr = mpath.to_string_lossy().into_owned();
-
-    let run_result = async {
-        // 命名空间可能尚不存在（K3s 多节点分支在 deploy_manifests 之前执行）
-        run(
-            "sh",
-            &[
-                "-c",
-                &format!(
-                    "kubectl create namespace {namespace} --dry-run=client -o yaml | kubectl apply -f -"
-                ),
-            ],
-        )
-        .await?;
-        run("kubectl", &["apply", "-f", &mstr]).await?;
-        info!("注入镜像包到分发服务 Pod...");
-        // 镜像服务是 Deployment（裸 Pod 被驱逐后无控制器重建，2026-09-14 实证
-        // 导致分发器永久 CrashLoop）；等它自己说齐了再按 label 解析当前 Pod 名
-        // 再 cp。空白机首拉 busybox 镜像（经镜像站）可能远超十分钟，所以这里没有
-        // 钟：过了申报点只说一句，收尾只认对象自己说齐、或平台自己判它停。
-        wait_workload_ready(
-            namespace,
-            "deployment",
-            cog_core::topology::IMAGE_SERVER,
-            IMAGE_SERVER_DECLARED,
-            "image server",
-        )
-        .await?;
-        let cp_cmd = format!(
-            "POD=$(kubectl -n {namespace} get pod -l app={server} \
-             -o jsonpath='{{.items[0].metadata.name}}') && \
-             kubectl -n {namespace} cp '{tar}' \"$POD\":/share/image.tar.gz",
-            server = cog_core::topology::IMAGE_SERVER
-        );
-        run("sh", &["-c", &cp_cmd]).await?;
-        info!("触发/重发分发（rollout restart 保证重跑时重新导入）...");
-        run(
-            "kubectl",
-            &[
-                "-n",
-                namespace,
-                "rollout",
-                "restart",
-                &format!("daemonset/{}", cog_core::topology::IMAGE_DISTRIBUTOR),
-            ],
-        )
-        .await?;
-        info!("等待全部分发节点完成导入（DaemonSet rollout）...");
-        wait_workload_ready(
-            namespace,
-            "daemonset",
-            cog_core::topology::IMAGE_DISTRIBUTOR,
-            IMAGE_DISTRIBUTOR_DECLARED,
-            "image distributor",
-        )
-        .await
-        .context(
-            "镜像分发未完成：请检查节点 containerd socket 路径与 ctr 二进制（详见 deploy/k8s/README.md）",
-        )?;
-        Ok(())
-    }
-    .await;
-
-    // 分发器常设保留（增量升级复用：注入新 tar + rollout restart 即可，
-    // 见 deploy/scripts/distribute-image.sh）；失败时也保留现场便于排查
-    cog_core::ignore_lost!(std::fs::remove_dir_all(&mdir));
-    run_result
-}
-
-/// 渲染镜像分发器清单（busybox 镜像名按网络模式替换后写出）。
-#[cfg(not(windows))]
-async fn render_distributor_manifest(namespace: &str) -> Result<String> {
-    let busybox = if cn_mirror() {
-        format!("{}/library/busybox:latest", docker_mirror_host().await)
-    } else {
-        "docker.io/library/busybox:latest".to_string()
-    };
-    Ok(cogneva::render::distributor::render(
-        namespace,
-        &busybox,
-        env!("CARGO_PKG_VERSION"),
-    ))
-}
-
-#[cfg(windows)]
-async fn render_distributor_manifest(_namespace: &str) -> Result<String> {
-    anyhow::bail!("bootstrap delivery renders in-process on Unix hosts")
 }
 
 /// 这套部署声明的命名空间。
@@ -3456,7 +3342,7 @@ async fn build_image_locally(image: &str) -> Result<()> {
     Ok(())
 }
 
-/// 从本机 buildah 存储导出镜像为 tar.gz（供多节点分发）。返回（工作目录，tar 路径）。
+/// 从本机 buildah 存储导出镜像为 tar.gz（供导入本机 containerd）。返回（工作目录，tar 路径）。
 async fn export_image_tar(image: &str) -> Result<(PathBuf, String)> {
     let workdir = make_workdir("image-export")?;
     let tar = workdir.join("image.tar.gz").to_string_lossy().into_owned();
@@ -3478,14 +3364,14 @@ async fn export_image_tar(image: &str) -> Result<(PathBuf, String)> {
     Ok((workdir, tar))
 }
 
-/// K3s 兜底路径：源码构建 + 导出 + 导入本机 containerd。
+/// 兜底路径：源码构建 + 导出 + 导入本机 containerd。
 async fn build_runtime_image_from_source(image: &str) -> Result<()> {
     build_image_locally(image).await?;
     let (workdir, tar) = export_image_tar(image).await?;
-    let result = run("k3s", &["ctr", "-n", "k8s.io", "images", "import", &tar]).await;
+    let result = run_local_ctr(&["-n", "k8s.io", "images", "import", &tar]).await;
     cog_core::ignore_lost!(std::fs::remove_dir_all(&workdir));
     result?;
-    info!("运行时镜像已导入集群: {image}");
+    info!("运行时镜像已导入本机 containerd: {image}");
     Ok(())
 }
 
@@ -3571,7 +3457,7 @@ async fn deploy_via_apply(profile: Profile, namespace: &str) -> Result<()> {
     );
     // kubectl apply -f <dir> 按文件名字典序逐个处理，namespace.yaml 排在
     // configmap/deployment 等之后，空白集群首轮会整批 namespace not found；
-    // 先幂等建命名空间再整目录 apply（K3s 多节点分支的镜像分发器也做过，幂等无害）
+    // 先幂等建命名空间再整目录 apply
     run(
         "sh",
         &[
@@ -3978,17 +3864,6 @@ const WORKLOAD_POLL_SECS: u64 = 5;
 /// 对象不在集群里时，判词里的那一句。按它把「该组件没部署」与「还没就绪」分开：
 /// 两者在前台是同一条退出路径，处置完全不同（一个跳过、一个报失败）。
 const WORKLOAD_NOT_FOUND_MARKER: &str = "does not exist in this cluster";
-
-/// 镜像服务：申报的期望工期。空白机首拉 busybox（经镜像站）可能远超两分钟，而
-/// 过了点只是说一句、继续等，所以它是申报而不是预算。
-// cap: fixed — 申报的期望工期（过了点只说话）；空白机首拉镜像的时长由机器与镜像站决定
-// keep: 删掉后镜像服务那一段的「比预期慢」没有读数，慢与坏分不开；由申报工期这条约定兜住
-const IMAGE_SERVER_DECLARED: Duration = Duration::from_secs(600);
-
-/// 镜像分发 DaemonSet：逐节点导入整包镜像，时长随节点数与盘速变。
-// cap: fixed — 申报的期望工期（过了点只说话）；逐节点导入的时长由节点数与盘速决定
-// keep: 删掉后逐节点导入那一段的「比预期慢」没有读数，慢与坏分不开；由申报工期这条约定兜住
-const IMAGE_DISTRIBUTOR_DECLARED: Duration = Duration::from_secs(900);
 
 /// 集群内 registry：播种基镜像前它自己要先起来，而它自己也可能在拉镜像。
 // cap: fixed — 申报的期望工期（过了点只说话）；registry 自己的启动时长由镜像与盘速决定
@@ -4624,7 +4499,7 @@ async fn main() -> Result<()> {
         // 不存在时网关 Pod 会 FailedMount。目录在、权重不在是另一回事，见函数注释。
         ensure_model_weights_dir()?;
     }
-    ensure_runtime_image(decision.distro, decision.multi, &namespace).await?;
+    ensure_runtime_image(decision.multi).await?;
     deploy_manifests(cluster_existed, &namespace).await?;
     deploy_monitoring().await?;
     // 清单 apply 后 registry 才存在；四部署 pin registry :local，播种是硬依赖。
@@ -4750,24 +4625,6 @@ mod namespace_tests {
         assert_eq!(
             namespace_declared_in("apiVersion: v1\nkind: Service\nmetadata:\n  name: s\n").unwrap(),
             None
-        );
-    }
-
-    /// 分发器清单是引导器唯一一份运行时替换的 YAML 模板。它的命名空间也必须是
-    /// 占位符：模板里留着字面量时，`-n <declared>` 的那些命令与 `kubectl apply`
-    /// 建出来的对象会分处两个命名空间，而分发器照样启动、只是永远等不到那个 Pod。
-    #[test]
-    fn the_distributor_template_leaves_the_namespace_to_the_installer() {
-        let template = cogneva::render::distributor::TEMPLATE;
-        let declared = declared_namespace_in(&tree()).unwrap();
-        let literal = format!("namespace: {declared}");
-        assert!(
-            !template.lines().any(|l| l.trim().starts_with(&literal)),
-            "分发器模板里写着 `{literal}`：这份模板由引导器渲染，命名空间要留占位符"
-        );
-        assert!(
-            template.contains("namespace: __NAMESPACE__"),
-            "分发器模板没有 `__NAMESPACE__` 占位符"
         );
     }
 }
@@ -5139,6 +4996,52 @@ mod node_qos_wiring_tests {
         assert!(
             branch_at < unpack_at,
             "node-io 的分派必须排在解包资产之前（否则它会留下一个工作目录）"
+        );
+    }
+
+    /// 运行时镜像只导入**本机** containerd，再由集群内 registry 供给其余节点：
+    /// 多节点不再经镜像服务/分发 DaemonSet 逐节点搬 tar——那条路会把镜像包带上
+    /// 跨站隧道，且节点本来就从本站 registry 拉镜像。这条判据钉住两半：供给函数
+    /// 走本机导入，main 的顺序是先供镜像、再 apply 清单、最后播种 registry。
+    #[test]
+    fn the_runtime_image_is_imported_locally_and_served_by_the_registry() {
+        let src = include_str!("main.rs");
+        let supply = src
+            .split("async fn ensure_runtime_image(")
+            .nth(1)
+            .expect("ensure_runtime_image 不在 main.rs 里")
+            .split("/// 本机 containerd 的 ctr 调用方式")
+            .next()
+            .expect("ensure_runtime_image 之后没有下一段");
+        for call in [
+            "local_image_present(",
+            "try_import_prebuilt(",
+            "build_runtime_image_from_source(",
+        ] {
+            assert!(supply.contains(call), "本机镜像供给没有走 {call}");
+        }
+        for gone in ["distribute_image_to_nodes", "DaemonSet", "kubectl"] {
+            assert!(
+                !supply.contains(gone),
+                "运行时镜像供给又出现跨节点分发路径（{gone}）：其余节点应从本站 registry 拉取"
+            );
+        }
+        let main = src
+            .split("async fn main()")
+            .nth(1)
+            .expect("main 不在 main.rs 里");
+        let supply_at = main
+            .find("ensure_runtime_image(")
+            .expect("main 没有供给运行时镜像");
+        let deploy_at = main
+            .find("deploy_manifests(")
+            .expect("main 没有 apply 清单");
+        let seed_at = main
+            .find("seed_cluster_registry(")
+            .expect("main 没有播种集群 registry");
+        assert!(
+            supply_at < deploy_at && deploy_at < seed_at,
+            "顺序必须是：本机导入镜像 → apply 清单 → 播种 registry"
         );
     }
 

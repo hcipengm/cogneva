@@ -56,7 +56,7 @@ def rust_files(root: Path):
         # 观测栈渲染器的内嵌资产是 YAML/夹具语料数据，不是可执行代码里的界。
         if "/render/observability/assets_" in text or any(
             text.endswith("/render/" + n)
-            for n in ("asset_defaults.rs", "db_role_bootstrap.rs", "distributor.rs")
+            for n in ("asset_defaults.rs", "db_role_bootstrap.rs")
         ):
             continue
         yield path
@@ -372,7 +372,6 @@ SKIP_PARTS = (
     "/render/observability/assets_",
     "/render/asset_defaults.rs",
     "/render/db_role_bootstrap.rs",
-    "/render/distributor.rs",
 )
 
 CLOCK_RE = re.compile(

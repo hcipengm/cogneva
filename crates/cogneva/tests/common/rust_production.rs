@@ -53,12 +53,9 @@ fn is_generated_observability_assets(path: &Path) -> bool {
     if name.starts_with("assets_") && name.ends_with(".rs") {
         return in_observability;
     }
-    // 渲染器自带的默认载荷模块：演化配置 / 治理 values / 分发器与 DB 引导脚本等
+    // 渲染器自带的默认载荷模块：演化配置 / 治理 values / DB 引导脚本等
     // 都由 renderer 作为数据字节编制并输出，同样不参与文本扫描器的代码字面量普查。
-    matches!(
-        name,
-        "asset_defaults.rs" | "db_role_bootstrap.rs" | "distributor.rs"
-    )
+    matches!(name, "asset_defaults.rs" | "db_role_bootstrap.rs")
 }
 
 /// 一次普查至少该读到多少个生产源文件。

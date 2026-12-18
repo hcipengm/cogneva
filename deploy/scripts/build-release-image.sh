@@ -96,7 +96,7 @@ echo "==> 导出镜像（docker-archive）"
 # 归档内只带 localhost/cogneva:local 单标签（buildah docker-archive 不支持一次
 # 写多个引用）：导入节点后由 bootstrap 播种进集群内 registry 成为
 # localhost:30500/cogneva:local（预渲染清单与 profile values 的实际 pin）；
-# bootstrap/分发器另 retag 不可变版本 tag localhost/cogneva:$VERSION 仅供追溯。
+# bootstrap 另 retag 不可变版本 tag localhost/cogneva:$VERSION 仅供追溯。
 # 版本溯源同时有镜像内 OCI LABEL（version/revision）与二进制 --version 兜底。
 buildah push "$IMAGE" "docker-archive:$WORKDIR/image.tar:$IMAGE"
 

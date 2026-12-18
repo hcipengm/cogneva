@@ -13,7 +13,7 @@ Cross-platform deployment instructions for Linux (systemd), macOS (launchd), and
 | **`rendered/<profile>/`** | 渲染器现场生成的应用交付树；不进仓。读者用 `deploy/scripts/lib/rendered-cache.sh --ensure` 或 `render-deploy.sh --out` 生成 |
 | **`observability/`** | 渲染器现场生成的观测栈清单/values/夹具/宿主单元/运维脚本/基线；不进仓 |
 | **`k3s/`** | 已清空为说明（宿主脚本/单元移入渲染器生成的 `deploy/observability/ops/`；无 YAML） |
-| **`k8s/`** | 已清空为说明：手写周边/监控清单全部清退；镜像分发器由 `crates/cogneva/src/render/distributor.rs` 构造 |
+| **`k8s/`** | 已清空为说明：手写周边/监控清单全部清退；运行时镜像由 bootstrap 导入本机并由集群内 registry 供给，不再逐节点分发镜像包 |
 | **`monitoring/`** | 已清空为说明：外部监控栈清单由渲染器现场生成到 `deploy/observability/monitoring/`（不落仓）；无静态 PVC |
 | **`site-overlays/`** | 已清空：宿主文档挂载能力由渲染器/输入推导，不再保留手写 kustomize overlay |
 | **`runtime-pods.yaml`** | 已迁入渲染器：生成到 `deploy/observability/runtime-pods.yaml` 供网络策略/可达性门禁读取 |
