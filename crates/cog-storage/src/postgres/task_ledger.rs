@@ -136,6 +136,7 @@ pub(crate) struct LedgerRow {
     pub created_at: DateTime<Utc>,
     pub priority: i32,
     pub max_retries: i32,
+    // db-column: task_definition_read.declared_duration_seconds — not-a-bound — 任务自己声明的时长（输入，不是我们设的界）
     pub declared_duration_seconds: i64,
     pub is_executable: bool,
     pub blocked_by: Vec<String>,
@@ -274,9 +275,37 @@ pub(crate) fn ledger_sql(inner: &str, outer: &str) -> String {
     };
     format!(
         r#"
-WITH latest_def AS (
-    SELECT DISTINCT ON (task_id) * FROM task_definition_read WHERE {inner}
-     ORDER BY task_id, rev DESC
+WITH latest_keys AS (
+    SELECT DISTINCT ON (task_id) task_id, rev
+    FROM (
+        SELECT e.task_id AS task_id,
+               COALESCE(e.task_rev, 1) AS rev,
+               e.at AS at,
+               NULLIF(e.workspace, '') AS workspace_id,
+               CASE
+                   WHEN jsonb_typeof(e.attributes::jsonb->'task'->'task_type') = 'object'
+                   THEN NULLIF(e.attributes::jsonb->'task'->'task_type'->>'custom', '')
+                   ELSE e.attributes::jsonb->'task'->>'task_type'
+               END AS kind,
+               NULLIF(e.attributes::jsonb->'task'->>'venue', '') AS venue,
+               COALESCE((e.attributes::jsonb->'task'->>'is_executable')::boolean, TRUE)
+                   AS is_executable,
+               NULLIF(e.attributes::jsonb->'task'->>'face_id', '') AS face_id
+        FROM cogneva_event e
+        WHERE e.kind IN ('task_defined', 'task.defined')
+          AND e.task_id IS NOT NULL
+    ) s
+    WHERE {inner}
+    ORDER BY task_id, rev DESC, at DESC
+), latest_def AS (
+    SELECT d.*
+      FROM latest_keys k
+      JOIN LATERAL (
+            SELECT * FROM task_definition_read d
+             WHERE d.task_id = k.task_id AND d.rev = k.rev
+             ORDER BY d.at DESC
+             LIMIT 1
+           ) d ON TRUE
 ), blocking AS (
     -- 「谁被谁挡」对整批算一次。从前它是逐行一个 LATERAL 子查询，每一行都去扫
     -- 一遍全部定义（`blocked_by @> ARRAY[这一行]`），是任务数的平方：现网一千多个
@@ -284,13 +313,8 @@ WITH latest_def AS (
     -- 干活。一次 unnest + 分组是同一句话，代价是线性的。
     SELECT unnest(x.blocked_by) AS blocked_task,
            array_agg(x.task_id ORDER BY x.task_id) AS blocks
-      FROM (SELECT DISTINCT ON (d.task_id) d.task_id, d.blocked_by
-              FROM task_definition_read d
-             WHERE EXISTS (
-                   SELECT 1 FROM latest_def l
-                    WHERE l.workspace_id IS NOT DISTINCT FROM d.workspace_id
-             )
-             ORDER BY d.task_id, d.rev DESC) x
+      FROM latest_def x
+     WHERE cardinality(x.blocked_by) > 0
      GROUP BY 1
 )
 SELECT d.workspace_id       AS workspace_id,
@@ -325,12 +349,12 @@ SELECT d.workspace_id       AS workspace_id,
        t.to_state           AS to_state,
        t.at                 AS state_at,
        t.not_before         AS not_before,
-       COALESCE(c.started_at, a.started_at)   AS started_at,
-       c.lease_owner                          AS lease_owner,
-       c.lease_expires_at                     AS lease_expires_at,
-       COALESCE(c.retry_count, GREATEST(a.attempt_no - 1, 0)) AS retry_count,
-       COALESCE(c.error_code, a.error_code)   AS error_code,
-       COALESCE(c.error_text, a.error_text)   AS error_text,
+       a.started_at                           AS started_at,
+       l.lease_owner                          AS lease_owner,
+       l.lease_expires_at                     AS lease_expires_at,
+       GREATEST(COALESCE(a.attempt_no, 0) - 1, 0) AS retry_count,
+       a.error_code                           AS error_code,
+       a.error_text                           AS error_text,
        a.agent_id                             AS attempt_agent,
        a.result                               AS attempt_result,
        t.failure_payer                        AS failure_payer,
@@ -340,14 +364,24 @@ SELECT d.workspace_id       AS workspace_id,
         SELECT to_state, at, seq, not_before, failure_payer FROM task_transition_read
          WHERE task_id = d.task_id ORDER BY seq DESC LIMIT 1
        ) t ON TRUE
-  LEFT JOIN task_current_read c
-         ON c.task_id = d.task_id AND c.workspace_id = d.workspace_id
   LEFT JOIN LATERAL (
         SELECT attempt_no, started_at, owner, agent_id, outcome, error_code,
                error_text, result
           FROM task_attempt_read WHERE task_id = d.task_id
          ORDER BY attempt_no DESC LIMIT 1
        ) a ON TRUE
+  LEFT JOIN LATERAL (
+        SELECT NULLIF(e.attributes::jsonb->>'owner', '') AS lease_owner,
+               NULLIF(e.attributes::jsonb->>'expires_at', '')::timestamptz
+                   AS lease_expires_at
+          FROM cogneva_event e
+         WHERE e.kind IN ('task', 'task.leased')
+           AND e.step = 'leased'
+           AND e.task_id = d.task_id
+           AND t.to_state = 'running'
+         ORDER BY e.seq DESC, e.at DESC, e.event_id DESC
+         LIMIT 1
+       ) l ON TRUE
   LEFT JOIN blocking b ON b.blocked_task = d.task_id{outer}
 "#
     )

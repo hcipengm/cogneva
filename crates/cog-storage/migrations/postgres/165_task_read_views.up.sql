@@ -5,96 +5,93 @@
 
 CREATE OR REPLACE VIEW task_definition_read AS
 SELECT
-    COALESCE(NULLIF(e.task_id, ''), NULLIF(e.attributes::jsonb->'task'->>'id', '')) AS task_id,
-    COALESCE(NULLIF(e.attributes::jsonb->>'rev', '')::bigint, e.task_rev, 1) AS rev,
+    e.task_id AS task_id,
+    COALESCE(e.task_rev, 1) AS rev,
     e.at,
-    COALESCE(
-        NULLIF(e.workspace, ''),
-        NULLIF(e.attributes::jsonb->>'workspace_id', '')
-    ) AS workspace_id,
+    NULLIF(e.workspace, '') AS workspace_id,
     CASE
-        WHEN jsonb_typeof(e.attributes::jsonb->'task'->'task_type') = 'object'
-        THEN NULLIF(e.attributes::jsonb->'task'->'task_type'->>'custom', '')
-        ELSE e.attributes::jsonb->'task'->>'task_type'
+        WHEN jsonb_typeof(a.body->'task'->'task_type') = 'object'
+        THEN NULLIF(a.body->'task'->'task_type'->>'custom', '')
+        ELSE a.body->'task'->>'task_type'
     END AS kind,
-    (e.attributes::jsonb->'task'->'input')::text AS input,
-    COALESCE(e.attributes::jsonb->'task'->'design_docs', '[]'::jsonb)::text AS design_docs,
+    (a.body->'task'->'input')::text AS input,
+    COALESCE(a.body->'task'->'design_docs', '[]'::jsonb)::text AS design_docs,
     COALESCE(
-        NULLIF(e.attributes::jsonb->'task'->>'created_at', '')::timestamptz,
+        NULLIF(a.body->'task'->>'created_at', '')::timestamptz,
         e.at
     ) AS created_at,
-    COALESCE((e.attributes::jsonb->'task'->>'priority')::integer, 0) AS priority,
-    COALESCE((e.attributes::jsonb->'task'->>'max_retries')::integer, 0) AS max_retries,
+    COALESCE((a.body->'task'->>'priority')::integer, 0) AS priority,
+    COALESCE((a.body->'task'->>'max_retries')::integer, 0) AS max_retries,
     COALESCE(
-        (e.attributes::jsonb->'task'->>'declared_duration_seconds')::bigint,
+        (a.body->'task'->>'declared_duration_seconds')::bigint,
         0
     ) AS declared_duration_seconds,
     COALESCE(
-        (e.attributes::jsonb->'task'->>'is_executable')::boolean,
+        (a.body->'task'->>'is_executable')::boolean,
         TRUE
     ) AS is_executable,
     CASE
-        WHEN jsonb_typeof(e.attributes::jsonb->'task'->'blocked_by') = 'array'
+        WHEN jsonb_typeof(a.body->'task'->'blocked_by') = 'array'
         THEN ARRAY(
-            SELECT jsonb_array_elements_text(e.attributes::jsonb->'task'->'blocked_by')
+            SELECT jsonb_array_elements_text(a.body->'task'->'blocked_by')
         )
         ELSE '{}'::text[]
     END AS blocked_by,
-    NULLIF(e.attributes::jsonb->'task'->>'agent_id', '') AS agent_id,
-    NULLIF(e.attributes::jsonb->'task'->>'goal_id', '') AS goal_id,
-    NULLIF(e.attributes::jsonb->'task'->>'parent_task_id', '') AS parent_task_id,
-    NULLIF(e.attributes::jsonb->'task'->>'sink_task_id', '') AS sink_task_id,
-    NULLIF(e.attributes::jsonb->'task'->>'face_id', '') AS face_id,
-    NULLIF(e.attributes::jsonb->'task'->>'venue', '') AS venue,
-    NULLIF(e.attributes::jsonb->'task'->>'owner_unit', '') AS owner_unit,
-    NULLIF(e.attributes::jsonb->'task'->>'bound_by_handover_id', '') AS bound_by_handover_id,
-    NULLIF(e.attributes::jsonb->'task'->>'submitted_by', '') AS submitted_by,
+    NULLIF(a.body->'task'->>'agent_id', '') AS agent_id,
+    NULLIF(a.body->'task'->>'goal_id', '') AS goal_id,
+    NULLIF(a.body->'task'->>'parent_task_id', '') AS parent_task_id,
+    NULLIF(a.body->'task'->>'sink_task_id', '') AS sink_task_id,
+    NULLIF(a.body->'task'->>'face_id', '') AS face_id,
+    NULLIF(a.body->'task'->>'venue', '') AS venue,
+    NULLIF(a.body->'task'->>'owner_unit', '') AS owner_unit,
+    NULLIF(a.body->'task'->>'bound_by_handover_id', '') AS bound_by_handover_id,
+    NULLIF(a.body->'task'->>'submitted_by', '') AS submitted_by,
     COALESCE(
-        NULLIF(e.attributes::jsonb->'task'->'action_planner_meta'->>'verified', '')::boolean,
-        NULLIF(e.attributes::jsonb->'task'->>'planner_verified', '')::boolean
+        NULLIF(a.body->'task'->'action_planner_meta'->>'verified', '')::boolean,
+        NULLIF(a.body->'task'->>'planner_verified', '')::boolean
     ) AS planner_verified,
     COALESCE(
-        NULLIF(e.attributes::jsonb->'task'->'action_planner_meta'->>'version', ''),
-        NULLIF(e.attributes::jsonb->'task'->>'planner_version', '')
+        NULLIF(a.body->'task'->'action_planner_meta'->>'version', ''),
+        NULLIF(a.body->'task'->>'planner_version', '')
     ) AS planner_version,
     COALESCE(
-        NULLIF(e.attributes::jsonb->'task'->'action_planner_meta'->>'note', ''),
-        NULLIF(e.attributes::jsonb->'task'->>'planner_note', '')
+        NULLIF(a.body->'task'->'action_planner_meta'->>'note', ''),
+        NULLIF(a.body->'task'->>'planner_note', '')
     ) AS planner_note,
     CASE
         WHEN COALESCE(
-                 NULLIF(e.attributes::jsonb->'task'->'action_planner_meta'->>'source', ''),
-                 NULLIF(e.attributes::jsonb->'task'->>'planner_source', '')
+                 NULLIF(a.body->'task'->'action_planner_meta'->>'source', ''),
+                 NULLIF(a.body->'task'->>'planner_source', '')
              ) IN ('UserProvided', 'user_provided') THEN 'user_provided'
         WHEN COALESCE(
-                 NULLIF(e.attributes::jsonb->'task'->'action_planner_meta'->>'source', ''),
-                 NULLIF(e.attributes::jsonb->'task'->>'planner_source', '')
+                 NULLIF(a.body->'task'->'action_planner_meta'->>'source', ''),
+                 NULLIF(a.body->'task'->>'planner_source', '')
              ) IN ('Optimized', 'optimized') THEN 'optimized'
         WHEN COALESCE(
-                 NULLIF(e.attributes::jsonb->'task'->'action_planner_meta'->>'source', ''),
-                 NULLIF(e.attributes::jsonb->'task'->>'planner_source', '')
+                 NULLIF(a.body->'task'->'action_planner_meta'->>'source', ''),
+                 NULLIF(a.body->'task'->>'planner_source', '')
              ) IN ('Decomposed', 'decomposed') THEN 'decomposed'
         ELSE COALESCE(
-                 NULLIF(e.attributes::jsonb->'task'->'action_planner_meta'->>'source', ''),
-                 NULLIF(e.attributes::jsonb->'task'->>'planner_source', '')
+                 NULLIF(a.body->'task'->'action_planner_meta'->>'source', ''),
+                 NULLIF(a.body->'task'->>'planner_source', '')
              )
     END AS planner_source,
     COALESCE(
-        NULLIF(e.attributes::jsonb->'task'->'action_planner_meta'->>'confidence', '')::double precision,
-        NULLIF(e.attributes::jsonb->'task'->>'planner_confidence', '')::double precision
+        NULLIF(a.body->'task'->'action_planner_meta'->>'confidence', '')::double precision,
+        NULLIF(a.body->'task'->>'planner_confidence', '')::double precision
     ) AS planner_confidence,
     COALESCE(
-        NULLIF(e.attributes::jsonb->'task'->'action_planner_meta'->>'timestamp', '')::timestamptz,
-        NULLIF(e.attributes::jsonb->'task'->>'planner_at', '')::timestamptz
+        NULLIF(a.body->'task'->'action_planner_meta'->>'timestamp', '')::timestamptz,
+        NULLIF(a.body->'task'->>'planner_at', '')::timestamptz
     ) AS planner_at,
     COALESCE(
-        NULLIF(e.attributes::jsonb->'task'->>'terminal', ''),
+        NULLIF(a.body->'task'->>'terminal', ''),
         CASE
-            WHEN jsonb_typeof(e.attributes::jsonb->'task'->'acceptance') = 'array'
+            WHEN jsonb_typeof(a.body->'task'->'acceptance') = 'array'
             THEN array_to_string(
                 ARRAY(
                     SELECT jsonb_array_elements_text(
-                        e.attributes::jsonb->'task'->'acceptance'
+                        a.body->'task'->'acceptance'
                     )
                 ),
                 E'\n'
@@ -102,35 +99,35 @@ SELECT
             ELSE ''
         END
     ) AS terminal,
-    COALESCE(e.attributes::jsonb->'task'->>'now', '') AS now,
-    COALESCE(e.attributes::jsonb->'task'->>'gap', '') AS gap
+    COALESCE(a.body->'task'->>'now', '') AS now,
+    COALESCE(a.body->'task'->>'gap', '') AS gap
 FROM cogneva_event e
+CROSS JOIN LATERAL (SELECT e.attributes::jsonb AS body OFFSET 0) a
 WHERE e.kind IN ('task_defined', 'task.defined')
-  AND COALESCE(NULLIF(e.task_id, ''), NULLIF(e.attributes::jsonb->'task'->>'id', '')) IS NOT NULL;
+  AND e.task_id IS NOT NULL;
 
 CREATE OR REPLACE VIEW task_design_docs_read AS
 SELECT
-    COALESCE(NULLIF(e.task_id, ''), NULLIF(e.attributes::jsonb->'task'->>'id', '')) AS task_id,
-    COALESCE(NULLIF(e.attributes::jsonb->>'rev', '')::bigint, e.task_rev, 1) AS rev,
-    (d.ordinality - 1)::integer AS ordinal,
-    d.value->>'doc_path' AS doc_path,
-    d.value->>'source_rev' AS source_rev,
-    d.value->>'sha256' AS sha256
-FROM cogneva_event e
+    d.task_id,
+    d.rev,
+    (x.ordinality - 1)::integer AS ordinal,
+    x.value->>'doc_path' AS doc_path,
+    x.value->>'source_rev' AS source_rev,
+    x.value->>'sha256' AS sha256
+FROM task_definition_read d
 CROSS JOIN LATERAL jsonb_array_elements(
     CASE
-        WHEN jsonb_typeof(e.attributes::jsonb->'task'->'design_docs') = 'array'
-        THEN e.attributes::jsonb->'task'->'design_docs'
+        WHEN jsonb_typeof(NULLIF(d.design_docs, '')::jsonb) = 'array'
+        THEN NULLIF(d.design_docs, '')::jsonb
         ELSE '[]'::jsonb
     END
-) WITH ORDINALITY AS d(value, ordinality)
-WHERE e.kind IN ('task_defined', 'task.defined')
-  AND COALESCE(NULLIF(e.task_id, ''), NULLIF(e.attributes::jsonb->'task'->>'id', '')) IS NOT NULL;
+) WITH ORDINALITY AS x(value, ordinality)
+WHERE x.value IS NOT NULL;
 
 CREATE OR REPLACE VIEW task_transition_read AS
 WITH raw AS (
     SELECT
-        COALESCE(NULLIF(e.task_id, ''), NULLIF(e.attributes::jsonb->>'task_id', '')) AS task_id,
+        e.task_id AS task_id,
         e.at,
         e.seq AS event_seq,
         e.event_id,
@@ -175,7 +172,7 @@ FROM dedup;
 CREATE OR REPLACE VIEW task_attempt_read AS
 WITH facts AS (
     SELECT
-        COALESCE(NULLIF(e.task_id, ''), NULLIF(e.attributes::jsonb->>'task_id', '')) AS task_id,
+        e.task_id AS task_id,
         (e.attributes::jsonb->>'attempt_no')::integer AS attempt_no,
         e.at,
         e.seq AS event_seq,
@@ -243,7 +240,9 @@ derived AS (
     FROM task_transition_read t
     WHERE t.to_state = 'running'
       AND NOT EXISTS (
-          SELECT 1 FROM facts f WHERE f.task_id = t.task_id
+          SELECT 1 FROM cogneva_event f
+           WHERE f.kind = 'task.attempted'
+             AND f.task_id = t.task_id
       )
 )
 SELECT
@@ -280,11 +279,13 @@ CREATE OR REPLACE VIEW task_current_read AS
 WITH latest_def AS (
     SELECT DISTINCT ON (task_id)
            task_id,
-           workspace_id,
-           rev AS def_rev,
+           NULLIF(workspace, '') AS workspace_id,
+           COALESCE(task_rev, 1) AS def_rev,
            at AS def_at
-    FROM task_definition_read
-    ORDER BY task_id, rev DESC, at DESC
+    FROM cogneva_event
+    WHERE kind IN ('task_defined', 'task.defined')
+      AND task_id IS NOT NULL
+    ORDER BY task_id, COALESCE(task_rev, 1) DESC, at DESC
 ),
 latest_tr AS (
     SELECT DISTINCT ON (task_id)
@@ -308,7 +309,7 @@ latest_attempt AS (
 ),
 lease_raw AS (
     SELECT
-        COALESCE(NULLIF(task_id, ''), NULLIF(attributes::jsonb->>'task_id', '')) AS task_id,
+        task_id AS task_id,
         NULLIF(attributes::jsonb->>'owner', '') AS lease_owner,
         NULLIF(attributes::jsonb->>'expires_at', '')::timestamptz AS lease_expires_at,
         seq,
