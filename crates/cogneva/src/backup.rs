@@ -2030,9 +2030,7 @@ fn volume_capacity_bytes(dir: &Path) -> Option<u64> {
     } else {
         stats.f_bsize
     };
-    let blocks = u64::try_from(stats.f_blocks).ok()?;
-    let unit = u64::try_from(unit).ok()?;
-    volume_capacity_from_blocks(blocks, unit)
+    volume_capacity_from_blocks(stats.f_blocks, unit)
 }
 
 fn volume_capacity_from_blocks(blocks: u64, unit: u64) -> Option<u64> {
@@ -8140,9 +8138,9 @@ mod tests {
 
     #[test]
     fn invalid_boolean_environment_overrides_are_errors_not_false() {
-        assert_eq!(parse_env_bool("K", None, false).unwrap(), false);
-        assert_eq!(parse_env_bool("K", Some(" TRUE "), false).unwrap(), true);
-        assert_eq!(parse_env_bool("K", Some("0"), false).unwrap(), false);
+        assert!(!parse_env_bool("K", None, false).unwrap());
+        assert!(parse_env_bool("K", Some(" TRUE "), false).unwrap());
+        assert!(!parse_env_bool("K", Some("0"), false).unwrap());
         assert!(parse_env_bool("K", Some("tru"), false).is_err());
     }
 

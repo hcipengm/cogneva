@@ -276,7 +276,7 @@ mod tests {
     #[tokio::test]
     async fn the_bandwidth_probe_serves_a_bounded_transfer_on_every_node() {
         assert_eq!(BANDWIDTH_PROBE_PATH, "/capacity/bandwidth");
-        assert!(BANDWIDTH_PROBE_BYTES > 0);
+        const { assert!(BANDWIDTH_PROBE_BYTES > 0) };
         let root = scratch("bandwidth");
         let app = router(Arc::new(HostLedgerObservable::new(root.path(), "node-a")));
         let (status, body) = scrape(app, BANDWIDTH_PROBE_PATH).await;

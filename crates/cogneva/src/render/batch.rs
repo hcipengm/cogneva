@@ -56,7 +56,7 @@ pub fn backup_schedule(topology: &super::TopologyReadings) -> String {
         let minutes = (rpo / 60).clamp(1, 59);
         return format!("*/{minutes} * * * *");
     }
-    let hours = (rpo / 3600).min(23).max(1);
+    let hours = (rpo / 3600).clamp(1, 23);
     if rpo >= 86_400 {
         return BACKUP_SCHEDULE.to_string();
     }

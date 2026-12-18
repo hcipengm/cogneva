@@ -24,6 +24,8 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
+bash "${here}/../lib/rendered-cache.sh" --ensure "${repo}" \
+  || { echo "rendered tree generation failed" >&2; exit 2; }
 
 python3 - "${repo}" <<'PY'
 import pathlib, posixpath, re, sys
@@ -35,8 +37,8 @@ except ImportError:
     sys.exit(2)
 
 repo = pathlib.Path(sys.argv[1])
-static_path = repo / "deploy" / "k3s" / "redis-deployment.yaml"
-monitor_path = repo / "deploy" / "k3s" / "observability" / "manifests" / "11-podmonitor-redis.yaml"
+static_path = repo / "deploy" / "rendered" / "k3s-single" / "42-statefulset-redis.yaml"
+monitor_path = repo / "deploy" / "observability" / "manifests" / "11-podmonitor-redis.yaml"
 
 INIT_NAME = "aof-repair"
 REDIS_CONTAINER = "redis"

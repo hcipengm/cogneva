@@ -218,10 +218,9 @@ fn roles_in(relative: &str) -> RoleFile {
     if let Some((prefix, rest)) = relative.rsplit_once("/16-") {
         let sibling = if let Some(name) = rest.strip_prefix("role-") {
             Some(format!("{prefix}/17-rolebinding-{name}"))
-        } else if let Some(name) = rest.strip_prefix("clusterrole-") {
-            Some(format!("{prefix}/17-clusterrolebinding-{name}"))
         } else {
-            None
+            rest.strip_prefix("clusterrole-")
+                .map(|name| format!("{prefix}/17-clusterrolebinding-{name}"))
         };
         if let Some(sibling) = sibling {
             if Path::new(&repo_root().join(&sibling)).is_file() {

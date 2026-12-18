@@ -1065,11 +1065,11 @@ pub fn placement_sites(
 /// to another measured site when the local one is drained.
 pub fn dispatch_sites(decision: &PlacementDecision, data_site: Option<&str>) -> Vec<String> {
     if let Some(site) = data_site {
-        return decision
-            .eligible
-            .contains(site)
-            .then(|| vec![site.to_string()])
-            .unwrap_or_default();
+        return if decision.eligible.contains(site) {
+            vec![site.to_string()]
+        } else {
+            Vec::new()
+        };
     }
     decision.eligible.iter().cloned().collect()
 }
@@ -1664,7 +1664,7 @@ fn root_filesystem_used_bytes(text: &str) -> Option<u64> {
             continue;
         };
         let pairs: Vec<&str> = labels.split(',').map(str::trim).collect();
-        let root = pairs.iter().any(|pair| *pair == "mountpoint=\"/\"");
+        let root = pairs.contains(&"mountpoint=\"/\"");
         if !root {
             continue;
         }
@@ -1673,7 +1673,7 @@ fn root_filesystem_used_bytes(text: &str) -> Option<u64> {
             .any(|pair| matches!(*pair, "fstype=\"ext4\"" | "fstype=\"xfs\""))
         {
             2
-        } else if pairs.iter().any(|pair| *pair == "fstype=\"overlay\"") {
+        } else if pairs.contains(&"fstype=\"overlay\"") {
             1
         } else {
             continue;
@@ -2300,7 +2300,6 @@ async fn round(readings: &CapacityVectorReadings) -> Result<usize, String> {
         ephemeral_used_bytes: (!exporter.ephemeral_used.is_empty())
             .then_some(&exporter.ephemeral_used),
         network: (!network.is_empty()).then_some(&network),
-        ..VectorInputs::default()
     };
     let vectors = capacity_vectors_with_inputs(&nodes, &pods, usage.as_ref(), inputs);
     let mut cages = BTreeMap::new();
@@ -2802,10 +2801,11 @@ mod tests {
         ]});
         let mut used = BTreeMap::new();
         used.insert("data-a".to_string(), 4 * 1024u64.pow(3));
-        let mut link = NetworkCapacity::default();
-        link.rtt_milliseconds = Some(17.5);
-        link.bandwidth_bytes_per_second = Some(125_000_000.0);
-        link.demand_bytes_per_second = Some(2_000_000.0);
+        let link = NetworkCapacity {
+            rtt_milliseconds: Some(17.5),
+            bandwidth_bytes_per_second: Some(125_000_000.0),
+            demand_bytes_per_second: Some(2_000_000.0),
+        };
         let mut peers = BTreeMap::new();
         peers.insert("worker".to_string(), link);
         let mut network = BTreeMap::new();
@@ -3489,10 +3489,9 @@ mod tests {
             "one counter sample is a baseline, not a rate"
         );
         assert!(
-            readings.last()[0]
+            !readings.last()[0]
                 .network
-                .get(NETWORK_DEMAND_TOTAL_PEER)
-                .is_none(),
+                .contains_key(NETWORK_DEMAND_TOTAL_PEER),
             "a baseline observation records no link entry"
         );
         let mut second = BTreeMap::new();
@@ -3848,7 +3847,7 @@ mod tests {
             Some("10.0.0.1")
         );
         assert!(
-            addresses.get("worker").is_none(),
+            !addresses.contains_key("worker"),
             "not-ready worker is not a probe endpoint"
         );
         assert!(
