@@ -4415,7 +4415,11 @@ fn verify_package_against_manifest(
         let mut found: BTreeMap<String, ()> = BTreeMap::new();
         if qdrant_dir.is_dir() {
             for entry in std::fs::read_dir(&qdrant_dir)? {
-                let name = entry?.file_name().to_string_lossy().into_owned();
+                let entry = entry?;
+                if !entry.file_type()?.is_file() {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().into_owned();
                 if let Some(collection) = name.strip_suffix(".snapshot") {
                     found.insert(collection.to_string(), ());
                 }
@@ -4799,7 +4803,11 @@ pub async fn run_restore(pkg: &Path, overwrite: bool) -> Result<(), Box<dyn std:
             .map_err(|_| "package has qdrant snapshots but COGNEVA_QDRANT_HTTP_URL is unset")?;
         let qdrant = QdrantHttp::new(&qdrant_http_url)?;
         for entry in std::fs::read_dir(&qdrant_dir)? {
-            let path = entry?.path();
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let path = entry.path();
             if let Some(name) = path
                 .file_name()
                 .and_then(|n| n.to_str())
