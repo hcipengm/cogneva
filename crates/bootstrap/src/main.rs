@@ -2896,6 +2896,7 @@ async fn distribute_via_daemonset(tar: &str, namespace: &str) -> Result<()> {
 }
 
 /// 渲染镜像分发器清单（busybox 镜像名按网络模式替换后写出）。
+#[cfg(not(windows))]
 async fn render_distributor_manifest(namespace: &str) -> Result<String> {
     let busybox = if cn_mirror() {
         format!("{}/library/busybox:latest", docker_mirror_host().await)
@@ -2907,6 +2908,11 @@ async fn render_distributor_manifest(namespace: &str) -> Result<String> {
         &busybox,
         env!("CARGO_PKG_VERSION"),
     ))
+}
+
+#[cfg(windows)]
+async fn render_distributor_manifest(_namespace: &str) -> Result<String> {
+    anyhow::bail!("bootstrap delivery renders in-process on Unix hosts")
 }
 
 /// 这套部署声明的命名空间。
@@ -3510,6 +3516,7 @@ const HELM_VERSION: &str = "v4.2.4";
 /// are consumed through `cogneva-json`, and the chart documents them as an
 /// operator-provided service. The manifests live in the repository so the same
 /// install applies them, and re-applying is idempotent.
+#[cfg(not(windows))]
 async fn deploy_monitoring() -> Result<()> {
     let dir = make_workdir("monitoring")?;
     cogneva::render::observability::write_group(&dir, "monitoring/")?;
@@ -3517,6 +3524,11 @@ async fn deploy_monitoring() -> Result<()> {
     let outcome = run("kubectl", &["apply", "-f", &dir.to_string_lossy()]).await;
     cog_core::ignore_lost!(std::fs::remove_dir_all(&dir));
     outcome
+}
+
+#[cfg(windows)]
+async fn deploy_monitoring() -> Result<()> {
+    anyhow::bail!("bootstrap delivery renders in-process on Unix hosts")
 }
 
 async fn deploy_manifests(_cluster_existed: bool, namespace: &str) -> Result<()> {
