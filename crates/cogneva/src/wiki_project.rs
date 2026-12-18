@@ -78,7 +78,11 @@ async fn build_wiki_backend() -> SFResult<Arc<dyn WikiBackend>> {
             let adapter = cog_wiki::meilisearch::MeilisearchWikiBackend::new(host, api_key, index);
             if WikiBackend::health_check(&adapter).await {
                 adapter.reconcile_schema().await?;
-                return Ok(Arc::new(adapter));
+                let objects = crate::object_store::backend(&config)?;
+                let index_backend: Arc<dyn WikiBackend> = Arc::new(adapter);
+                let stored = cog_wiki::ObjectStoredWikiBackend::new(objects, index_backend);
+                stored.adopt_legacy_index_documents().await?;
+                return Ok(Arc::new(stored));
             }
             return Err(SFError::Config(format!(
                 "Meilisearch wiki backend unreachable at {host}"

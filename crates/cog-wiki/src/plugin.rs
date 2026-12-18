@@ -184,13 +184,27 @@ async fn build_wiki_adapter(
                         "Meilisearch wiki schema reconciliation failed: {e}"
                     ))
                 })?;
+                let Some(object_backend) = ctx.consume_service::<dyn cog_core::ObjectBackend>()
+                else {
+                    return Err(cog_core::SFError::Config(
+                        "Meilisearch wiki needs an ObjectBackend for canonical document storage"
+                            .into(),
+                    ));
+                };
+                let index_backend: Arc<dyn cog_core::WikiBackend> = Arc::new(adapter);
+                let stored = crate::ObjectStoredWikiBackend::new(object_backend, index_backend);
+                stored.adopt_legacy_index_documents().await.map_err(|e| {
+                    cog_core::SFError::Config(format!(
+                        "adopting legacy index-only wiki documents into canonical storage failed: {e}"
+                    ))
+                })?;
                 tracing::info!(
-                    "WikiBackend initialized: provider=meilisearch host={} index={} semantic={}",
+                    "WikiBackend initialized: provider=object-store+meilisearch host={} index={} semantic={}",
                     host,
                     index,
                     has_semantic_face
                 );
-                return Ok(Some(Arc::new(adapter)));
+                return Ok(Some(Arc::new(stored)));
             }
             if strict {
                 return Err(cog_core::SFError::Config(format!(

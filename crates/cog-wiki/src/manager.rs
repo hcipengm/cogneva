@@ -7,7 +7,7 @@ use crate::search::{ThreeTierSearch, WikiSearchResult};
 use crate::vector_index::{IndexOutcome, WikiVectorIndex};
 
 /// Build a [`cog_core::WikiDocument`] from a key and content.
-fn wiki_doc_from_key(key: &str, content: &str) -> SFResult<cog_core::WikiDocument> {
+pub(crate) fn wiki_doc_from_key(key: &str, content: &str) -> SFResult<cog_core::WikiDocument> {
     let rel = key.to_string();
 
     let title = content
