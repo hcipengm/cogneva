@@ -32,20 +32,16 @@ use serde_yaml::Value;
 
 use crate::common;
 
-use common::routes::{read_repo, repo_root};
+use common::routes::{read_repo, rendered_root, repo_root};
 
 use common::rust_production::{production_sources, production_text};
 
-/// All documents in the static manifests of the k3s profile.
-///
-/// `deploy/k3s/` is the parity baseline the chart render is compared against, so
-/// asking it rather than the templates means the answer is the shape that is
-/// actually applied.
+/// All documents in the rendered k3s-single delivery tree (the shape applied).
 fn manifests() -> Vec<(String, Value)> {
-    let dir = repo_root().join("deploy/k3s");
+    let dir = rendered_root().join("k3s-single");
     let mut out = Vec::new();
     let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .expect("deploy/k3s")
+        .expect("deploy/rendered/k3s-single")
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|ext| ext == "yaml"))
@@ -108,7 +104,7 @@ fn the_reporter_posts_to_the_service_the_manifests_publish() {
             doc.get("kind").and_then(Value::as_str) == Some("Service")
                 && dig(doc, &["metadata", "name"]).and_then(Value::as_str) == Some(service.as_str())
         })
-        .unwrap_or_else(|| panic!("deploy/k3s 里没有名为 {service} 的 Service"));
+        .unwrap_or_else(|| panic!("渲染交付树里没有名为 {service} 的 Service"));
 
     let ports = service_doc
         .1

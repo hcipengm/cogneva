@@ -673,16 +673,24 @@ fn mem_bytes(text: &str) -> Option<u64> {
         ("Mi", 1u64 << 20),
         ("Gi", 1u64 << 30),
         ("Ti", 1u64 << 40),
+        ("Pi", 1u64 << 50),
+        ("Ei", 1u64 << 60),
         ("k", 1_000),
         ("M", 1_000_000),
         ("G", 1_000_000_000),
+        ("T", 1_000_000_000_000),
+        ("P", 1_000_000_000_000_000),
+        ("E", 1_000_000_000_000_000_000),
     ] {
         if let Some(number) = text.strip_suffix(suffix) {
             let value: f64 = number.parse().ok()?;
             return scaled_quantity(value, factor as f64);
         }
     }
-    text.parse().ok()
+    text.parse::<u64>().ok().or_else(|| {
+        let value = text.parse::<f64>().ok()?;
+        scaled_quantity(value, 1.0)
+    })
 }
 
 fn mem_text(bytes: u64) -> String {
@@ -710,8 +718,8 @@ fn pod_demand(doc: &serde_json::Value) -> anyhow::Result<Quota> {
                     )),
                 }
             };
-            total.cpu += quantity("cpu", cpu_millis)?;
-            total.memory += quantity("memory", mem_bytes)?;
+            total.cpu = total.cpu.saturating_add(quantity("cpu", cpu_millis)?);
+            total.memory = total.memory.saturating_add(quantity("memory", mem_bytes)?);
         }
         Ok(total)
     }
@@ -1723,6 +1731,10 @@ mod tests {
         assert_eq!(mem_bytes("-1Gi"), None);
         assert_eq!(mem_bytes("1e30Gi"), None);
         assert_eq!(mem_bytes("1024"), Some(1024));
+        assert_eq!(mem_bytes("1T"), Some(1_000_000_000_000));
+        assert_eq!(mem_bytes("1Pi"), Some(1 << 50));
+        assert_eq!(mem_bytes("1e9"), Some(1_000_000_000));
+        assert_eq!(mem_bytes("1.5"), Some(2));
         assert_eq!(mem_text(4 << 30), "4294967296");
     }
 

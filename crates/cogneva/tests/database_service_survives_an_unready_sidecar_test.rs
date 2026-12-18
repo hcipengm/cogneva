@@ -39,7 +39,6 @@ use common::routes::{read_repo, rendered_root};
 /// the in-cluster puller applies and the two rendered profiles that still
 /// carry that shape.
 const FILE_CARRIERS: &[&str] = &[
-    "deploy/k3s/postgres-service.yaml",
     "deploy/rendered/k3s-single/30-service-postgres.yaml",
     "deploy/rendered/k8s-standard/30-service-postgres.yaml",
 ];

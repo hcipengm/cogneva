@@ -32,7 +32,7 @@
 #      **这一套才是现网最响的那一半**——2026-10-23 实测正 firing 的十一行里八行出自它，
 #      而当时这一格还不存在，于是它们全是无主的，门却绿着。
 #
-# 只读 chart 那一份就够：`deploy/k3s/cogneva-json-configmap.yaml` 与 `deploy/rendered/`
+# 只读渲染产物里那一份就够：`deploy/rendered/`
 # 是它的载物，由 check-deploy-parity.sh 逐字段比对，在这里再抄一遍判据只会多一份会各自漂的
 # 口径。
 #

@@ -164,9 +164,7 @@ fn deployed_dsn_roles(root: &Path) -> Vec<(String, usize, Option<String>, String
     let mut found = Vec::new();
 
     let mut sources: Vec<PathBuf> = yaml_files(&crate::common::routes::rendered_root());
-    sources.extend(yaml_files(&root.join("deploy/k3s")));
     sources.push(root.join("deploy/assets/files/cogneva.json"));
-    sources.push(root.join("deploy/k3s/cogneva-json-configmap.yaml"));
 
     for path in sources {
         let label = path
@@ -334,17 +332,6 @@ fn the_restricted_role_is_created_before_anything_uses_it() {
         "{} missing ConfigMap",
         rendered_cm.display()
     );
-    let static_text = read(&root.join("deploy/k3s/db-role-bootstrap.yaml"));
-    assert!(
-        static_text.contains("kind: Job") && static_text.contains("kind: ConfigMap"),
-        "deploy/k3s/db-role-bootstrap.yaml 里 Job 与它挂的脚本 ConfigMap 要一起出现"
-    );
-
-    let kustomization = read(&root.join("deploy/k3s/kustomization.yaml"));
-    assert!(
-        kustomization.contains("- db-role-bootstrap.yaml"),
-        "静态清单里没有把引导 Job 挂进 kustomization：apply 那一侧永远不会建出这个角色"
-    );
 
     // 口令键：chart 侧生成、init-secrets 侧生成，业务 Pod 只读它。演练那个角色
     // 用自己的一份，所以它也要在两条生成路径上都有——只在一个上，装出来就是
@@ -429,8 +416,7 @@ fn the_drill_role_carries_only_what_the_drill_needs() {
 #[test]
 fn a_workload_that_connects_as_the_restricted_role_does_not_hold_the_superuser_password() {
     let root = repo_root();
-    let mut sources: Vec<PathBuf> = yaml_files(&crate::common::routes::rendered_root());
-    sources.extend(yaml_files(&root.join("deploy/k3s")));
+    let sources: Vec<PathBuf> = yaml_files(&crate::common::routes::rendered_root());
 
     let mut offenders = Vec::new();
     let mut checked = 0;
@@ -465,14 +451,9 @@ fn the_scan_covers_every_workload_that_takes_a_database_url() {
 
     let files: Vec<&str> = seen.iter().map(|(f, _, _, _)| f.as_str()).collect();
     let rendered = files.iter().filter(|f| f.starts_with("rendered/")).count();
-    let static_ = files.iter().filter(|f| f.starts_with("k3s/")).count();
     assert!(
         rendered >= 5,
         "渲染产物里只有 {rendered} 份文档带着连接串，少一份就是漏扫"
-    );
-    assert!(
-        static_ >= 5,
-        "静态清单里只有 {static_} 份文档带着连接串，少一份就是漏扫"
     );
 
     for expected in [
@@ -482,12 +463,6 @@ fn the_scan_covers_every_workload_that_takes_a_database_url() {
         "rendered/k3s-single/90-cronjob-cogneva-backup.yaml",
         "rendered/k3s-single/90-cronjob-cogneva-backup-drill.yaml",
         "assets/files/cogneva.json",
-        "k3s/deployment.yaml",
-        "k3s/gateway-deployment.yaml",
-        "k3s/evolution-deployment.yaml",
-        "k3s/backup-cronjob.yaml",
-        "k3s/backup-drill-cronjob.yaml",
-        "k3s/cogneva-json-configmap.yaml",
     ] {
         assert!(
             files.contains(&expected),

@@ -307,6 +307,7 @@ fn pod_labels(component: &str) -> Value {
     let mut m = labels("cogneva", component);
     if let Value::Object(ref mut o) = m {
         o.insert(LOGS_LABEL.into(), json!("self"));
+        o.insert(K8S_VERSION_LABEL.into(), json!(env!("CARGO_PKG_VERSION")));
     }
     m
 }

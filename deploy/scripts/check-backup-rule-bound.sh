@@ -2,8 +2,8 @@
 # 备份族的「一天」只有一个数，且那个数必须高过从 chart 自己推出来的最坏健康年龄。
 #
 # 为什么需要这条门禁：三份规则摘要都写着「93600 不是新数……三条不会在『一天』上漂开」，
-# 而 `93600` 只活在配置载体里——`grep -rn 93600` 除 `deploy/rendered/` 外只命中
-# `deploy/assets/files/cogneva.json` 与 `deploy/k3s/cogneva-json-configmap.yaml`，
+# 而 `93600` 只活在配置载体里——`grep -rn 93600` 命中
+# `deploy/assets/files/cogneva.json` 与现场渲染出的 ConfigMap，
 # **没有任何测试或脚本读过它**。于是那句承诺靠人记得。它推自的两个操作数都在别处，
 # 而且两个都改得动：
 #   - 排班周期：`values.yaml` 的 `backup.schedule`（cron 串，`17 3 * * *`）；
@@ -46,8 +46,13 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CONFIG="${1:-${ROOT}/deploy/assets/files/cogneva.json}"
-MANIFEST="${2:-${ROOT}/deploy/k3s/backup-cronjob.yaml}"
+MANIFEST="${2:-${ROOT}/deploy/rendered/k3s-single/90-cronjob-cogneva-backup.yaml}"
 
+if [ ! -f "${MANIFEST}" ] && [ -f "${ROOT}/deploy/scripts/lib/rendered-cache.sh" ]; then
+    # shellcheck source=lib/rendered-cache.sh
+    source "${ROOT}/deploy/scripts/lib/rendered-cache.sh"
+    ensure_rendered "${ROOT}" >/dev/null 2>&1 || exit 2
+fi
 for f in "${CONFIG}" "${MANIFEST}"; do
     [ -f "${f}" ] || { echo "找不到文件：${f}" >&2; exit 2; }
 done

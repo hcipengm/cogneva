@@ -151,7 +151,7 @@ fn limits_from_numbers(cpus: f64, memory_mb: f64) -> Result<ExecLimits, String> 
         ));
     }
     let memory_bytes = memory_mb * BYTES_PER_MEBIBYTE;
-    if !memory_bytes.is_finite() || memory_bytes < 1.0 || memory_bytes > u64::MAX as f64 {
+    if !memory_bytes.is_finite() || memory_bytes < 1.0 || memory_bytes >= u64::MAX as f64 {
         return Err(format!(
             "`{ENV_FOREIGN_MEMORY_MB}`={memory_mb} is outside the representable byte budget"
         ));
@@ -204,6 +204,10 @@ mod tests {
         assert!(limits_from_numbers(f64::INFINITY, 1024.0).is_err());
         assert!(limits_from_numbers(f64::NAN, 1024.0).is_err());
         assert!(limits_from_numbers(2.0, 1e30).is_err());
+        assert!(
+            limits_from_numbers(2.0, (u64::MAX as f64) / BYTES_PER_MEBIBYTE).is_err(),
+            "exactly 2^64 bytes is not a representable u64 budget"
+        );
         assert!(limits_from_numbers(1e40, 1024.0).is_err());
         assert!(limits_from_numbers(0.0, 1024.0).is_err());
         assert!(limits_from_numbers(1e-50, 1024.0).is_err());

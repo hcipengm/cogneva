@@ -25,7 +25,7 @@ use crate::common;
 
 use common::routes::read;
 
-use common::routes::repo_root;
+use common::routes::{rendered_root, repo_root};
 
 use std::path::PathBuf;
 
@@ -33,7 +33,6 @@ use serde::Deserialize;
 
 const PROJECTOR: &str = "deploy/scripts/project-resource-governance.py";
 const GOVERNANCE: &str = "deploy/assets";
-const STATIC_QUOTA: &str = "deploy/k3s/resource-quota.yaml";
 const PROFILES: [&str; 3] = ["k3s-single", "k3s-multi", "k8s-standard"];
 
 /// The keys the projection writes into a per-profile file. The ceiling is only
@@ -136,18 +135,16 @@ fn every_profile_carries_a_generated_ceiling() {
     }
 }
 
-/// The static manifest is the copy the in-cluster GitOps loop applies and the
-/// parity baseline the chart is held to. It has to be the same derivation as the
-/// single-node render, not a parallel one that agrees the day it was typed.
+/// The rendered single-node ResourceQuota/LimitRange are the projection's
+/// output, not a hand-written parallel derivation.
 #[test]
-fn the_static_quota_is_the_single_node_projection() {
-    let static_text = read(&repo_root().join(STATIC_QUOTA));
-    let first = static_text.lines().next().unwrap_or_default();
-    assert!(
-        first.contains("GENERATED") && first.contains(PROJECTOR),
-        "{STATIC_QUOTA}: first line does not name the projector, so the applied copy \
-         cannot be told from a hand-written one: {first}"
-    );
+fn the_rendered_quota_is_the_single_node_projection() {
+    let rendered_path = rendered_root().join("k3s-single/01-resourcequota-cogneva-quota.yaml");
+    let rendered_text = read(&rendered_path);
+    let rendered_limits_path = rendered_root().join("k3s-single/02-limitrange-cogneva-limits.yaml");
+    let rendered_limits_text = read(&rendered_limits_path);
+    let static_text = format!("{rendered_text}\n---\n{rendered_limits_text}");
+    let static_label = rendered_path.display().to_string();
 
     let projected_text = read(&generated_path("k3s-single"));
     let projected = parse_documents(&projected_text, "k3s-single projection")
@@ -158,14 +155,14 @@ fn the_static_quota_is_the_single_node_projection() {
     let projected_quota = get(projected, "quota").expect("projected quota");
     let projected_limits = get(projected, "limitRange").expect("projected limitRange");
 
-    let docs = parse_documents(&static_text, STATIC_QUOTA);
+    let docs = parse_documents(&static_text, &static_label);
     let quota = docs
         .iter()
         .find(|d| get(d, "kind").map(scalar).as_deref() == Some("ResourceQuota"))
-        .unwrap_or_else(|| panic!("{STATIC_QUOTA}: no ResourceQuota"));
+        .unwrap_or_else(|| panic!("{static_label}: no ResourceQuota"));
     let hard = get(quota, "spec")
         .and_then(|spec| get(spec, "hard"))
-        .unwrap_or_else(|| panic!("{STATIC_QUOTA}: quota has no spec.hard"));
+        .unwrap_or_else(|| panic!("{static_label}: quota has no spec.hard"));
 
     // k8s spells the same quantities differently in the two files (the
     // projection carries chart-value names, the manifest carries the API's).
@@ -181,11 +178,11 @@ fn the_static_quota_is_the_single_node_projection() {
         let want = scalar(get(projected_quota, projected_key).expect(projected_key));
         let got = scalar(
             get(hard, api_key)
-                .unwrap_or_else(|| panic!("{STATIC_QUOTA}: hard.{api_key} is missing")),
+                .unwrap_or_else(|| panic!("{static_label}: hard.{api_key} is missing")),
         );
         assert_eq!(
             got, want,
-            "{STATIC_QUOTA}: hard.{api_key} is {got}, the k3s-single projection derives \
+            "{static_label}: hard.{api_key} is {got}, the k3s-single projection derives \
              {want}; the applied copy has to come from the same derivation"
         );
     }
@@ -193,7 +190,7 @@ fn the_static_quota_is_the_single_node_projection() {
     let limits = docs
         .iter()
         .find(|d| get(d, "kind").map(scalar).as_deref() == Some("LimitRange"))
-        .unwrap_or_else(|| panic!("{STATIC_QUOTA}: no LimitRange"));
+        .unwrap_or_else(|| panic!("{static_label}: no LimitRange"));
     let container = get(limits, "spec")
         .and_then(|spec| get(spec, "limits"))
         .and_then(|limits| limits.as_sequence())
@@ -207,13 +204,13 @@ fn the_static_quota_is_the_single_node_projection() {
     assert_eq!(
         scalar(get(max, "cpu").expect("max.cpu")),
         scalar(get(projected_limits, "maxCpu").expect("maxCpu")),
-        "{STATIC_QUOTA}: the container ceiling has to be the projection's, or a \
+        "{static_label}: the container ceiling has to be the projection's, or a \
          declaration that fits the chart is refused by the applied manifest"
     );
     assert_eq!(
         scalar(get(max, "memory").expect("max.memory")),
         scalar(get(projected_limits, "maxMemory").expect("maxMemory")),
-        "{STATIC_QUOTA}: the container ceiling has to be the projection's"
+        "{static_label}: the container ceiling has to be the projection's"
     );
 }
 

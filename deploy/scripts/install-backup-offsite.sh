@@ -24,12 +24,18 @@ UNIT_DST=/etc/systemd/system
 CRED_DST=/etc/cogneva/credentials
 ENV_FILE=/etc/cogneva/backup-offsite.env
 LIB_DST=/usr/local/lib/cogneva/backup-offsite-restic.sh
-CRONJOB="$REPO_ROOT/deploy/k3s/backup-cronjob.yaml"
+CRONJOB="$REPO_ROOT/deploy/rendered/k3s-single/90-cronjob-cogneva-backup.yaml"
+
+if [ ! -f "$CRONJOB" ] && [ -f "$REPO_ROOT/deploy/scripts/lib/rendered-cache.sh" ]; then
+    # shellcheck source=lib/rendered-cache.sh
+    source "$REPO_ROOT/deploy/scripts/lib/rendered-cache.sh"
+    ensure_rendered "$REPO_ROOT" >/dev/null 2>&1 || exit 2
+fi
 
 die() { printf 'install-backup-offsite: %s\n' "$*" >&2; exit 1; }
 
-# 推的时点不写死。备份作业的排期、它的时区、以及它的边界都在交付清单的
-# backup-cronjob.yaml 里，这里读出来算：备份**最晚可能跑完**的时刻 = 排期 +
+# 推的时点不写死。备份作业的排期、它的时区、以及它的边界都在现场渲染的
+# 备份 CronJob 清单里，这里读出来算：备份**最晚可能跑完**的时刻 = 排期 +
 # startingDeadlineSeconds（控制器允许迟到起跑的上限）+ runDeadlineSeconds（Job 到点
 # 被杀）。早于这一刻推，推到的还是上一份包，而推成功是绿的——2026-10-19 写下的
 # 02:17 就是这样：它照着 03:17 排的，可那个 03:17 属于 Etc/UTC（= 本地 11:17），
@@ -45,7 +51,7 @@ value_of() { # <backup-cronjob.yaml 里的叶子名> -> 去引号、去行尾注
         }' "$CRONJOB"
 }
 
-[ -f "$CRONJOB" ] || die "读不到 ${CRONJOB}：推的时点是从它算的，缺了就不猜"
+[ -f "$CRONJOB" ] || die "读不到 ${CRONJOB}：推的时点是从渲染产物算的，缺了就不猜"
 schedule="$(value_of schedule)"
 tz="$(value_of timeZone)"
 run_deadline="$(sed -n 's/^const DEFAULT_RUN_DEADLINE_SECONDS: i32 = \([0-9]*\);$/\1/p' "${REPO_ROOT}/crates/cogneva/src/backup.rs")"

@@ -17,15 +17,13 @@
 #   bash deploy/scripts/lib/rendered-cache.sh --ensure [<树根>]
 
 # 摘要覆盖「决定产物字节」的每一份输入：chart 整棵树（含已提交的治理投影，
-# 它们是渲染入参）、deploy/assets 的固定数据资产、渲染链的脚本、以及 k3s-single
-# 的额度基线。
+# 它们是渲染入参）、deploy/assets 的固定数据资产与渲染链的脚本。
 rendered_digest() {
     local root="$1"
     local inputs=(
         deploy/scripts/render-deploy.sh
         deploy/scripts/project-resource-governance.py
         deploy/scripts/check-governance-consistency.sh
-        deploy/k3s/resource-quota.yaml
     )
     local f
     for f in "${inputs[@]}"; do

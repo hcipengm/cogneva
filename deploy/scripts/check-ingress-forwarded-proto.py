@@ -19,7 +19,7 @@ Exit codes: 0 every rewrite matches its route; 1 at least one does not (each
 named with both schemes); 3 no route could be read -- which is not 0, because
 "nothing violated" and "nothing was judged" must not look the same.
 
-Usage: check-ingress-forwarded-proto.py [deploy/k3s] [deploy/rendered/*]
+Usage: check-ingress-forwarded-proto.py [deploy/rendered/*]
 """
 
 from __future__ import annotations
@@ -169,7 +169,7 @@ def main(argv):
                 file=sys.stderr,
             )
             return 2
-    directories = args or ["deploy/k3s"] + sorted(glob.glob("deploy/rendered/*"))
+    directories = args or sorted(glob.glob("deploy/rendered/*"))
     directories = [d for d in directories if os.path.isdir(d)]
 
     routes = 0

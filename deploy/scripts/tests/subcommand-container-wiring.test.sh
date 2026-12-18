@@ -90,10 +90,6 @@ print(f"OK: {path.split('/')[-1]} ({seen} subcommand container(s))")
 PYEOF
 }
 
-check_file "${repo}/deploy/k3s/cluster-registry.yaml"
-check_file "${repo}/deploy/k3s/gateway-deployment.yaml"
-check_file "${repo}/deploy/k3s/sandbox-executor-statefulset.yaml"
-check_file "${repo}/deploy/k3s/host-ledger-daemonset.yaml"
 # 形态的集合从树里读：新增的 profile 不在名单里就没有任何一个容器被这一趟看过，
 # 而「没看过」与「看过了且合规」在这里同形。
 for profile_dir in "${repo}"/deploy/rendered/*/; do
@@ -107,7 +103,7 @@ done
 
 # Reverse control: the same reading has to fail on a manifest where the argv was
 # taken away, otherwise "OK" only means "the file parsed".
-python3 - "${repo}/deploy/k3s/cluster-registry.yaml" "${work}/broken.yaml" <<'PYEOF'
+python3 - "${repo}/deploy/rendered/k3s-single/41-deployment-cogneva-registry.yaml" "${work}/broken.yaml" <<'PYEOF'
 import sys, yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d.get("kind")]
 for d in docs:

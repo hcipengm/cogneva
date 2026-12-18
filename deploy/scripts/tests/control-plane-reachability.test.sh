@@ -117,12 +117,10 @@ PY
 # 1. 真树副本不改。
 clean_tree="$(case_tree clean)"
 out="$(bash "${gate}" "${clean_tree}" 2>&1)" || fail "clean: 干净副本不应为红；输出：${out}"
-printf '%s' "${out}" | grep -Eq '控制面可达性：[0-9]+ 个 profile 与交付树 .* 全过' \
-  || fail "clean: 没有报出读过的 profile 数与交付树；输出：${out}"
-printf '%s' "${out}" | grep -Fq '3 个 profile' \
+printf '%s' "${out}" | grep -Eq '控制面可达性：[0-9]+ 个渲染 profile 全过' \
+  || fail "clean: 没有报出读过的 profile 数；输出：${out}"
+printf '%s' "${out}" | grep -Fq '3 个渲染 profile' \
   || fail "clean: 期望读到 3 个 profile；输出：${out}"
-printf '%s' "${out}" | grep -Fq '交付树 deploy/k3s' \
-  || fail "clean: 没有报出交付树；输出：${out}"
 echo "ok   clean：干净副本全过并报出 profile 数与交付树"
 
 # 2. Service selector 选不中任何工作负载。
@@ -172,21 +170,6 @@ set -e
 printf '%s' "${out}" | grep -Fq "判不了" || fail "empty: 输出里没有「判不了」；输出：${out}"
 echo "ok   empty：没有产物时退出码 2（不是 0）"
 
-# 9. 交付树自己的形状也要判：另一条投递路径绿，不掩盖这一条红。
-expect_red "apply-tree-selector-miss" "deploy/k3s：Service cogneva 的 selector" '
-edit("service.yaml", lambda d: d["spec"]["selector"].__setitem__("app.kubernetes.io/component", "gateway-typo"))
-' "deploy/k3s"
-
-# 10. 读不出交付对象集必须不是 0。
-ghost="$(case_tree kustomization-ghost)"
-printf 'resources:\n  - no-such-file.yaml\n' > "${ghost}/deploy/k3s/kustomization.yaml"
-set +e
-out="$(bash "${gate}" "${ghost}" 2>&1)"
-rc=$?
-set -e
-[ "${rc}" -eq 2 ] || fail "kustomization-ghost: 期望退出码 2，实得 ${rc}；输出：${out}"
-printf '%s' "${out}" | grep -Fq "判不了" || fail "kustomization-ghost: 输出里没有「判不了」；输出：${out}"
-echo "ok   kustomization-ghost：交付对象集读不出来时退出码 2（不是 0）"
 
 # 11. NetworkPolicy 的同命名空间对端选不中任何 Pod。
 expect_red "peer-selector-miss" "egress 目的对端 podSelector" '

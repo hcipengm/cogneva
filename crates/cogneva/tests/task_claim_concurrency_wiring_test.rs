@@ -13,24 +13,11 @@
 //! use). Absence is the normal shape, and the reading keeps `source` so a pinned
 //! number and a derived one never look the same on the page.
 //!
-//! The static `deploy/k3s/` manifest is the parity baseline and the GitOps pull
-//! target; it goes through no helm. It must agree with the chart about the
-//! absence, or the same deployment behaves differently depending on how it was
-//! delivered.
 
 use crate::common;
 
-use common::routes::{read, read_repo, rendered_root, walk};
+use common::routes::{read, rendered_root, walk};
 use common::yaml::docs;
-
-const K3S_CONFIGMAP: &str = "deploy/k3s/configmap.yaml";
-
-fn written(template: &str, name: &str) -> Option<String> {
-    template
-        .lines()
-        .find(|line| line.trim_start().starts_with(&format!("{name}:")))
-        .map(|line| line.to_string())
-}
 
 /// The rendered ConfigMaps must not write the name: absence is what asks for the derived bound.
 #[test]
@@ -89,29 +76,4 @@ fn the_rendered_config_leaves_the_claim_bound_to_its_reading() {
         checked_profiles >= 3,
         "只检查了 {checked_profiles} 个渲染 profile"
     );
-}
-
-/// The static path must agree with the chart — same absence, same behaviour.
-#[test]
-fn the_k3s_static_configmap_agrees_about_the_absence() {
-    let template = read_repo(K3S_CONFIGMAP);
-    for name in [
-        cog_orchestrator::task_executor_router::CLAIM_CONCURRENCY_ENV,
-        cog_orchestrator::task_executor_router::LOCAL_CLAIM_CONCURRENCY_ENV,
-    ] {
-        if let Some(line) = written(&template, name) {
-            let pinned = cog_orchestrator::task_executor_router::claim_concurrency_override(
-                line.rsplit(':')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .trim_matches('"'),
-            );
-            assert!(
-                matches!(pinned, Ok(Some(n)) if n > 0),
-                "deploy/k3s/configmap.yaml 里的 {name} 不是正数覆盖位：{line:?}——\
-                 静态清单与 chart 在这里必须同形"
-            );
-        }
-    }
 }

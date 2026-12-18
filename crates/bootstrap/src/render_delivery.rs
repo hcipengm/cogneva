@@ -91,9 +91,14 @@ pub(crate) fn parse_nodes_capacity(text: &str) -> Result<NodeCapacity> {
             cap.ready_servers += 1;
         }
         let alloc = &node["status"]["allocatable"];
-        let cpu_raw = alloc["cpu"].as_str().unwrap_or("0");
-        let memory_raw = alloc["memory"].as_str().unwrap_or("0");
-        let disk_raw = alloc["ephemeral-storage"].as_str().unwrap_or("0");
+        let quantity = |field: &str| -> Result<&str> {
+            alloc[field].as_str().ok_or_else(|| {
+                anyhow::anyhow!("node allocatable.{field} is missing: capacity is unmeasured")
+            })
+        };
+        let cpu_raw = quantity("cpu")?;
+        let memory_raw = quantity("memory")?;
+        let disk_raw = quantity("ephemeral-storage")?;
         let cpu = parse_cpu_milli(cpu_raw)
             .ok_or_else(|| anyhow::anyhow!("node allocatable.cpu {cpu_raw:?} is not a quantity"))?;
         let memory = parse_quantity_bytes(memory_raw).ok_or_else(|| {
@@ -102,9 +107,9 @@ pub(crate) fn parse_nodes_capacity(text: &str) -> Result<NodeCapacity> {
         let disk = parse_quantity_bytes(disk_raw).ok_or_else(|| {
             anyhow::anyhow!("node allocatable.ephemeral-storage {disk_raw:?} is not a quantity")
         })?;
-        cap.allocatable_cpu_milli += cpu;
-        cap.allocatable_memory_bytes += memory;
-        cap.disk_sum_bytes += disk;
+        cap.allocatable_cpu_milli = cap.allocatable_cpu_milli.saturating_add(cpu);
+        cap.allocatable_memory_bytes = cap.allocatable_memory_bytes.saturating_add(memory);
+        cap.disk_sum_bytes = cap.disk_sum_bytes.saturating_add(disk);
         cap.disk_max_bytes = cap.disk_max_bytes.max(disk);
     }
     Ok(cap)
@@ -251,7 +256,7 @@ pub(crate) async fn prepare_profile_dir(
         cluster_disk_max_bytes: cap.disk_max_bytes,
         cluster_allocatable_cpu_milli: cap.allocatable_cpu_milli,
         cluster_allocatable_memory_bytes: cap.allocatable_memory_bytes,
-        backup_rpo_seconds: env_u64("COGNEVA_BACKUP_RPO_SECONDS", 0)?,
+        backup_rpo_seconds: env_u64(cog_core::env::BACKUP_RPO_SECONDS, 0)?,
         config: config_inputs(profile)?,
         workload_resources: None,
         largest_limit: None,
@@ -309,6 +314,13 @@ mod tests {
           {"metadata":{"name":"bad","labels":{"cogneva.site":"server"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"NaN","memory":"16Gi","ephemeral-storage":"1Gi"}}}
         ]}"#;
         assert!(parse_nodes_capacity(malformed).is_err());
+        let missing = r#"{"items":[
+          {"metadata":{"name":"bad","labels":{"cogneva.site":"server"}},"status":{"conditions":[{"type":"Ready","status":"True"}],"allocatable":{"cpu":"4","memory":"16Gi"}}}
+        ]}"#;
+        assert!(
+            parse_nodes_capacity(missing).is_err(),
+            "a missing allocatable reading is unmeasured, not zero"
+        );
     }
 
     #[test]

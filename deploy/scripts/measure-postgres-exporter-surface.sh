@@ -32,9 +32,16 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
-# 两张名单的落点与那份钉住镜像的交付清单。都从脚本位置算出来，不写死绝对路径。
+# 两张名单的落点与那份钉住镜像的渲染交付清单。都从脚本位置算出来，不写死绝对路径。
+# 清单不存在时先经 rendered-cache 现场渲染（不再读静态副本）。
 INVENTORY="$REPO_ROOT/deploy/images/postgres-exporter.series.yaml"
-MANIFEST="$REPO_ROOT/deploy/k3s/postgres-deployment.yaml"
+MANIFEST="$REPO_ROOT/deploy/rendered/k3s-single/42-statefulset-postgres.yaml"
+
+if [ ! -f "$MANIFEST" ] && [ -f "$REPO_ROOT/deploy/scripts/lib/rendered-cache.sh" ]; then
+    # shellcheck source=lib/rendered-cache.sh
+    source "$REPO_ROOT/deploy/scripts/lib/rendered-cache.sh"
+    ensure_rendered "$REPO_ROOT" >/dev/null 2>&1 || exit 2
+fi
 
 # 探针用的本地端口。可覆盖：同一台机器上两条测量并排跑时，第二个得换一个。
 PROBE_PORT="${COGNEVA_EXPORTER_PROBE_PORT:-19190}"

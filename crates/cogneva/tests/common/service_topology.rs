@@ -24,8 +24,6 @@ pub const CHART_VALUES: &str = "deploy/assets/fixture-values.yaml";
 pub const CLI: &str = "crates/cogneva/src/cli.rs";
 /// 枚举变体 → 模块（子命令实际起的那份代码）。
 pub const MAIN: &str = "crates/cogneva/src/main.rs";
-/// 静态清单：apply 路径上真正被投递的那份字节。
-pub const APPLY_TREE: &str = "deploy/k3s";
 /// 预渲染产物：`helm install` 投递的那份字节。每个 profile 一个目录。
 pub const RENDERED: &str = "deploy/rendered";
 /// 观测面直接 apply 的那批清单：`PrometheusRule`、`ServiceMonitor`、Grafana 面板。
@@ -214,15 +212,9 @@ fn labels_at(value: &serde_yaml::Value, path: &[&str]) -> BTreeMap<String, Strin
         .collect()
 }
 
-/// 会被投递出去的几棵树：静态清单加每个预渲染 profile。
-///
-/// 三条投递路径各有自己的字节（元启动 apply `deploy/k3s`，`helm install` 用
-/// `deploy/rendered/<profile>`），而 chart 模板改完要重新渲染才会出现在后者里。
-/// 只读其中一棵，另一条路径上的同一个拼写就没人比。profile 由目录枚举，新加一个
-/// profile 不需要改任何判据。
+/// 会被投递出去的几棵树：每个预渲染 profile（现场渲染，唯一投递字节面）。
 pub fn manifest_trees(root: &Path) -> Vec<PathBuf> {
-    let mut trees = vec![root.join(APPLY_TREE)];
-    // 预渲染目录不提交：读之前让 chart 现场生成（见 [`super::root::rendered_at`]）。
+    // 预渲染目录不提交：读之前让渲染器现场生成（见 [`super::root::rendered_at`]）。
     // 生成作用在**被判的那棵树**上：夹具树的 `deploy/rendered` 是它自己摆的题目。
     let mut profiles: Vec<PathBuf> = std::fs::read_dir(super::root::rendered_at(root))
         .map(|entries| {
@@ -234,8 +226,7 @@ pub fn manifest_trees(root: &Path) -> Vec<PathBuf> {
         })
         .unwrap_or_default();
     profiles.sort();
-    trees.extend(profiles);
-    trees
+    profiles
 }
 
 /// 这些树里的每一份 YAML 文档，连同它所在的相对路径。
@@ -384,7 +375,23 @@ fn value_as_u64_text(value: &serde_yaml::Value) -> Option<String> {
 /// 这些树里的每个抓取目标（ServiceMonitor / PodMonitor）。
 pub fn monitors(root: &Path) -> Vec<Monitor> {
     let mut out = Vec::new();
-    for (manifest, value) in documents(root) {
+    // 观测面清单是手写输入、由观测安装脚本直接 apply，不经 renderer：它们
+    // 不在 `deploy/rendered` 里，但监视器同样要对着渲染出来的工作负载判。
+    let mut docs = documents(root);
+    let mut files = Vec::new();
+    walk(
+        &root.join(OBSERVABILITY_MANIFESTS),
+        &["yaml", "yml"],
+        &mut files,
+    );
+    files.sort();
+    for path in files {
+        let manifest = relative_name(root, &path);
+        for value in super::yaml::docs(&read(&path), &manifest) {
+            docs.push((manifest.clone(), value));
+        }
+    }
+    for (manifest, value) in docs {
         let kind = text_at(&value, "kind").unwrap_or_default();
         if !matches!(kind, "ServiceMonitor" | "PodMonitor") {
             continue;
@@ -578,9 +585,8 @@ pub fn our_image(root: &Path) -> Option<String> {
     if let Some(found) = chart_values_image(root) {
         return Some(found);
     }
-    // The chart is retired; the canonical image input is rendered into the
-    // rendered trees. Derive the repository from the delivered manifests: the
-    // first container image whose final path segment is the project image.
+    // 渲染器把 `COGNEVA_IMAGE` 写进交付清单；它是项目镜像仓库的另一个声明面，
+    // 当 fixture 的 values 不在时从渲染树的镜像引用推出仓库名。
     for tree in [RENDERED] {
         let base = root.join(tree);
         if !base.exists() {
@@ -604,27 +610,6 @@ pub fn our_image(root: &Path) -> Option<String> {
                         }
                     }
                 }
-            }
-        }
-    }
-    None
-}
-
-fn chart_values_image(root: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(root.join(CHART_VALUES)).ok()?;
-    let mut in_image = false;
-    for line in text.lines() {
-        if !line.starts_with(' ') && !line.trim().is_empty() {
-            in_image = line.trim_end() == "image:";
-            continue;
-        }
-        if !in_image {
-            continue;
-        }
-        if let Some(rest) = line.trim_start().strip_prefix("repository:") {
-            let value = rest.trim().trim_matches('"').trim_matches('\'');
-            if !value.is_empty() {
-                return Some(value.to_string());
             }
         }
     }
@@ -659,6 +644,27 @@ fn collect_images(value: &serde_yaml::Value, out: &mut Vec<String>) {
         }
         _ => {}
     }
+}
+
+fn chart_values_image(root: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(root.join(CHART_VALUES)).ok()?;
+    let mut in_image = false;
+    for line in text.lines() {
+        if !line.starts_with(' ') && !line.trim().is_empty() {
+            in_image = line.trim_end() == "image:";
+            continue;
+        }
+        if !in_image {
+            continue;
+        }
+        if let Some(rest) = line.trim_start().strip_prefix("repository:") {
+            let value = rest.trim().trim_matches('"').trim_matches('\'');
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// `cli.rs` 里 `SUBCOMMANDS` 声明的 argv 词 → 枚举变体。

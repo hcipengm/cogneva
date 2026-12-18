@@ -22,9 +22,21 @@ pub(crate) fn set_resources(
             "workload resources reading missing for {workload}: the renderer writes the live declaration, not a constant"
         ))
     })?;
+    for (field, value) in [
+        ("requests_cpu", &res.requests_cpu),
+        ("requests_memory", &res.requests_memory),
+        ("limits_cpu", &res.limits_cpu),
+        ("limits_memory", &res.limits_memory),
+    ] {
+        if value.trim().is_empty() {
+            return Err(RenderError::Stateful(format!(
+                "workload resources reading for {workload} has an empty {field}: a declaration must be a quantity"
+            )));
+        }
+    }
     doc["spec"]["template"]["spec"]["containers"][0]["resources"] = json!({
-        "requests": {"cpu": res.requests_cpu, "memory": res.requests_memory},
-        "limits": {"cpu": res.limits_cpu, "memory": res.limits_memory}
+        "requests": {"cpu": res.requests_cpu.trim(), "memory": res.requests_memory.trim()},
+        "limits": {"cpu": res.limits_cpu.trim(), "memory": res.limits_memory.trim()}
     });
     Ok(())
 }

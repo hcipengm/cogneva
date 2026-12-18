@@ -59,11 +59,11 @@ fn save_cursor(dir: &Path, cursor: &ObjectCursor) -> Result<(), Box<dyn std::err
 }
 
 fn safe_object_path(dir: &Path, key: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
-    if key.is_empty() || key.starts_with('/') {
-        return Err(format!("object key is not a relative path: {key:?}").into());
+    if key.is_empty() || key.starts_with('/') || key.contains('\\') || key.contains('\0') {
+        return Err(format!("object key is not a safe relative path: {key:?}").into());
     }
     let mut path = dir.join(crate::backup::PACKAGE_OBJECTS_DIR);
-    for part in key.split(std::path::MAIN_SEPARATOR) {
+    for part in key.split('/') {
         if part.is_empty() || part == "." || part == ".." {
             return Err(format!("object key has an unsafe path segment: {key:?}").into());
         }
@@ -143,7 +143,10 @@ pub async fn replicate_objects(
     // seconds after the scan began. With nothing to copy the replica is caught
     // up, so the lag is zero rather than the wall-clock age of the last copy.
     let replication_lag_seconds = if copied_objects > 0 {
-        elapsed_duration.as_secs()
+        // A pass that copied objects always took a positive interval; round up
+        // so a sub-second catch-up is published as one second rather than
+        // reading as the same zero used for a pass with nothing to copy.
+        elapsed_duration.as_secs_f64().ceil().max(1.0) as u64
     } else {
         0
     };
@@ -231,6 +234,8 @@ fn object_key_is_safe(key: &str) -> bool {
     !key.is_empty()
         && !key.starts_with('/')
         && !key.ends_with('/')
+        && !key.contains('\\')
+        && !key.contains('\0')
         && key
             .split('/')
             .all(|segment| !segment.is_empty() && segment != "." && segment != "..")
@@ -455,6 +460,10 @@ mod tests {
         assert_eq!(first.copied_objects, expected_copied);
         assert_eq!(first.copied_bytes, expected_copied_bytes);
         assert_eq!(first.cursor.as_deref(), Some("raw/b"));
+        assert!(
+            first.replication_lag_seconds >= 1,
+            "a pass that copied objects must not report zero lag"
+        );
         let status: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(dir.path().join("status.json")).unwrap())
                 .unwrap();
@@ -589,5 +598,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(safe_object_path(dir.path(), "../escape").is_err());
         assert!(safe_object_path(dir.path(), "a//b").is_err());
+        assert!(safe_object_path(dir.path(), "a\\..\\escape").is_err());
+        assert!(safe_object_path(dir.path(), "a\0b").is_err());
+        assert!(!object_key_is_safe("a\\b"));
+        assert!(safe_object_path(dir.path(), "raw/a").is_ok());
     }
 }

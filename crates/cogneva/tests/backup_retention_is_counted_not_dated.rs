@@ -83,13 +83,13 @@ fn files_that_are_not_packages_neither_count_nor_get_deleted() {
 }
 
 #[test]
-fn keep_zero_deletes_every_package_and_nothing_else() {
+fn keep_zero_keeps_the_newest_package_and_nothing_else() {
     let dir = tempfile::tempdir().unwrap();
     write_package(
         dir.path(),
         Utc.with_ymd_and_hms(2026, 3, 1, 3, 17, 0).unwrap(),
     );
-    write_package(
+    let newest = write_package(
         dir.path(),
         Utc.with_ymd_and_hms(2026, 3, 2, 3, 17, 0).unwrap(),
     );
@@ -97,6 +97,10 @@ fn keep_zero_deletes_every_package_and_nothing_else() {
 
     let deleted = enforce_retention(dir.path(), 0);
 
-    assert_eq!(deleted.len(), 2, "留 0 份就要删光");
+    assert_eq!(deleted.len(), 1, "0 被夹到 1 份：最新包不能连自己一起删");
     assert!(dir.path().join("notes.txt").exists(), "非包文件不许动");
+    assert!(
+        dir.path().join(&newest).exists(),
+        "{newest} 是最新一份，必须保留"
+    );
 }

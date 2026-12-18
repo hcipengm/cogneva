@@ -145,13 +145,31 @@ pub fn parse_claim_paths(raw: &str) -> Result<Vec<ClaimMount>, String> {
 /// unreadable declaration is not a declaration of nothing.
 pub fn quantity_bytes(text: &str) -> Option<f64> {
     let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
     let digits_end = text
         .find(|c: char| !c.is_ascii_digit() && c != '.')
         .unwrap_or(text.len());
-    let (num, suffix) = text.split_at(digits_end);
+    let mut number_end = digits_end;
+    if let Some(after) = text[digits_end..]
+        .strip_prefix('e')
+        .or_else(|| text[digits_end..].strip_prefix('E'))
+    {
+        let digits = match after.as_bytes().first() {
+            Some(b'+') | Some(b'-') => &after[1..],
+            _ => after,
+        };
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            number_end = text.len();
+        }
+    }
+    let (num, suffix) = text.split_at(number_end);
     let value: f64 = num.parse().ok()?;
     let factor = match suffix {
         "" => 1.0,
+        "n" => 1e-9,
+        "u" => 1e-6,
         "m" => 1e-3,
         "k" => 1e3,
         "M" => 1e6,
@@ -168,7 +186,7 @@ pub fn quantity_bytes(text: &str) -> Option<f64> {
         _ => return None,
     };
     let bytes = value * factor;
-    bytes.is_finite().then_some(bytes)
+    (bytes.is_finite() && bytes >= 0.0).then_some(bytes)
 }
 
 /// The footprint of one claim, read back out of a `/metrics` page.
@@ -501,6 +519,11 @@ mod tests {
         assert_eq!(quantity_bytes("300G"), Some(300e9));
         assert_eq!(quantity_bytes("500m"), Some(0.5));
         assert_eq!(quantity_bytes("1Ti"), Some(1024f64.powi(4)));
+        assert_eq!(quantity_bytes("1e9"), Some(1e9));
+        assert_eq!(quantity_bytes("1.5e2"), Some(150.0));
+        assert_eq!(quantity_bytes("1E"), Some(1e18));
+        assert_eq!(quantity_bytes("1e9Gi"), None);
+        assert_eq!(quantity_bytes("-1Gi"), None);
         // An unreadable declaration is not a declaration of zero: the caller has
         // to see "no number" rather than compare everything against 0.
         assert_eq!(quantity_bytes("abc"), None);

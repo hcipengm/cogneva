@@ -33,7 +33,7 @@ trap 'rm -rf "${work}"' EXIT
 fixture() {
   rm -rf "${work}/crates" "${work}/deploy"
   mkdir -p "${work}/crates/cog-gateway/src" \
-    "${work}/deploy/rendered/k3s-single" "${work}/deploy/k3s"
+    "${work}/deploy/rendered/k3s-single"
   cat >"${work}/crates/cog-gateway/src/cluster.rs" <<'EOF'
 impl WorkloadKind {
     fn list_path(self, namespace: &str) -> String {
@@ -47,9 +47,7 @@ impl WorkloadKind {
     }
 }
 EOF
-  for path in "${work}/deploy/rendered/k3s-single/16-clusterrole-cogneva-topology-reader.yaml" \
-    "${work}/deploy/k3s/gitops-puller-rbac.yaml"; do
-    cat >"${path}" <<'EOF'
+  cat >"${work}/deploy/rendered/k3s-single/16-clusterrole-cogneva-topology-reader.yaml" <<'EOF'
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -65,14 +63,12 @@ rules:
     resources: ["jobs", "cronjobs"]
     verbs: ["get", "list"]
 EOF
-  done
   # 「谁端着这一面」那一半要读 Deployment 与绑定，夹具里也必须有这两个形状。
   # 网关与进化：同一个镜像、都不覆盖 command，只是服务账号不同。
-  for dir in "${work}/deploy/rendered/k3s-single" "${work}/deploy/k3s"; do
-    for pair in "cogneva:cogneva" "cogneva-evolution:cogneva-evolution"; do
-      workload="${pair%%:*}"
-      account="${pair##*:}"
-      cat >"${dir}/41-deployment-${workload}.yaml" <<EOF
+  for pair in "cogneva:cogneva" "cogneva-evolution:cogneva-evolution"; do
+    workload="${pair%%:*}"
+    account="${pair##*:}"
+    cat >"${work}/deploy/rendered/k3s-single/41-deployment-${workload}.yaml" <<EOF
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -85,8 +81,8 @@ spec:
         - name: cogneva
           image: localhost:30500/cogneva:local
 EOF
-    done
-    cat >"${dir}/17-clusterrolebinding-cogneva-topology-reader.yaml" <<'EOF'
+  done
+  cat >"${work}/deploy/rendered/k3s-single/17-clusterrolebinding-cogneva-topology-reader.yaml" <<'EOF'
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -101,7 +97,6 @@ roleRef:
   name: cogneva-topology-reader
   apiGroup: rbac.authorization.k8s.io
 EOF
-  done
 }
 
 confirm() {
@@ -138,13 +133,6 @@ PATCH
 confirm "${work}/crates/cog-gateway/src/cluster.rs" 'concat!("/apis/batch/v1"'
 expect_red "路径拆成前缀再拼" "不认识的路径形状"
 
-# 1. 静态清单少授 StatefulSet。
-fixture
-sed -i 's/"deployments", "statefulsets", "daemonsets"/"deployments", "daemonsets"/' \
-  "${work}/deploy/k3s/gitops-puller-rbac.yaml"
-confirm "${work}/deploy/k3s/gitops-puller-rbac.yaml" '"deployments", "daemonsets"'
-expect_red "静态清单少授 StatefulSet" "statefulsets"
-
 # 2. 渲染产物少授 Job。
 fixture
 sed -i 's/\["jobs", "cronjobs"\]/["cronjobs"]/' \
@@ -154,7 +142,7 @@ expect_red "渲染产物少授 Job" "jobs"
 
 # 3. 动词从 list 退到 get：集合级读取被拒。
 fixture
-python3 - "${work}/deploy/k3s/17-clusterrolebinding-cogneva-topology-reader.yaml" <<'PATCH'
+python3 - "${work}/deploy/rendered/k3s-single/17-clusterrolebinding-cogneva-topology-reader.yaml" <<'PATCH'
 import sys
 path = sys.argv[1]
 src = open(path, encoding="utf-8").read()
@@ -164,7 +152,7 @@ src = src.replace("""  - kind: ServiceAccount
 open(path, "w", encoding="utf-8").write(src)
 PATCH
 ! grep -q "name: cogneva-evolution" \
-  "${work}/deploy/k3s/17-clusterrolebinding-cogneva-topology-reader.yaml" \
+  "${work}/deploy/rendered/k3s-single/17-clusterrolebinding-cogneva-topology-reader.yaml" \
   || fail "夹具没改到：绑定里还留着 cogneva-evolution"
 expect_red "绑定漏了进化进程" "cogneva-evolution"
 

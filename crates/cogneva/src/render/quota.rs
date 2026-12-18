@@ -41,6 +41,14 @@ const JOB_MEMORY_LIMIT_KEY: &str = cog_core::env::ROLLOUT_JOB_MEMORY_LIMIT;
 const JOB_CPU_REQUEST_KEY: &str = cog_core::env::ROLLOUT_JOB_CPU_REQUEST;
 const JOB_MEMORY_REQUEST_KEY: &str = cog_core::env::ROLLOUT_JOB_MEMORY_REQUEST;
 
+fn scaled_u64(value: f64, scale: f64) -> Option<u64> {
+    if !value.is_finite() || value < 0.0 {
+        return None;
+    }
+    let scaled = (value * scale).round();
+    (scaled.is_finite() && scaled < u64::MAX as f64).then_some(scaled as u64)
+}
+
 fn parse_cpu_milli(text: &str) -> Option<u64> {
     let t = text.trim();
     if t.is_empty() {
@@ -49,7 +57,9 @@ fn parse_cpu_milli(text: &str) -> Option<u64> {
     if let Some(m) = t.strip_suffix('m') {
         return m.trim().parse::<u64>().ok();
     }
-    t.parse::<f64>().ok().map(|c| (c * 1000.0).round() as u64)
+    t.parse::<f64>()
+        .ok()
+        .and_then(|cores| scaled_u64(cores, 1000.0))
 }
 
 fn parse_memory_bytes(text: &str) -> Option<u64> {
@@ -58,10 +68,13 @@ fn parse_memory_bytes(text: &str) -> Option<u64> {
         return None;
     }
     const SUFFIX: &[(&str, u64)] = &[
+        ("Pi", 1 << 50),
+        ("Ei", 1 << 60),
         ("Ti", 1 << 40),
         ("Gi", 1 << 30),
         ("Mi", 1 << 20),
         ("Ki", 1 << 10),
+        ("T", 1_000_000_000_000),
         ("G", 1_000_000_000),
         ("M", 1_000_000),
         ("K", 1_000),
@@ -72,7 +85,7 @@ fn parse_memory_bytes(text: &str) -> Option<u64> {
                 .trim()
                 .parse::<f64>()
                 .ok()
-                .map(|v| (v * *scale as f64).round() as u64);
+                .and_then(|v| scaled_u64(v, *scale as f64));
         }
     }
     t.parse::<u64>().ok()
@@ -89,15 +102,27 @@ fn mem_str(bytes: u128) -> String {
 
 fn parse_percent_or_int(raw: &Value, replicas: usize) -> usize {
     match raw {
-        Value::Number(n) => n.as_u64().unwrap_or(0) as usize,
+        Value::Number(n) => n
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .unwrap_or(0),
         Value::String(s) => {
             let t = s.trim();
             if let Some(p) = t.strip_suffix('%') {
-                let pct = p.trim().parse::<f64>().unwrap_or(0.0);
-                let scaled = pct * replicas as f64;
-                // ceil(pct * replicas / 100)
-                let hundredths = (scaled / 100.0).ceil();
-                hundredths.max(0.0) as usize
+                let Some(pct) = p
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+                else {
+                    return 0;
+                };
+                let scaled = (pct * replicas as f64 / 100.0).ceil();
+                if !scaled.is_finite() || scaled >= usize::MAX as f64 {
+                    usize::MAX
+                } else {
+                    scaled as usize
+                }
             } else {
                 t.parse::<usize>().unwrap_or(0)
             }
@@ -200,10 +225,10 @@ fn tally(containers: Option<&Value>, d: Defaults) -> Footprint {
             .and_then(|r| r.get("memory"))
             .and_then(Value::as_str)
             .and_then(parse_memory_bytes);
-        f.req_cpu += cpu_req.unwrap_or(d.req_cpu_milli);
-        f.req_mem += mem_req.unwrap_or(d.req_mem_bytes);
-        f.lim_cpu += cpu_lim.unwrap_or(d.lim_cpu_milli);
-        f.lim_mem += mem_lim.unwrap_or(d.lim_mem_bytes);
+        f.req_cpu = f.req_cpu.saturating_add(cpu_req.unwrap_or(d.req_cpu_milli));
+        f.req_mem = f.req_mem.saturating_add(mem_req.unwrap_or(d.req_mem_bytes));
+        f.lim_cpu = f.lim_cpu.saturating_add(cpu_lim.unwrap_or(d.lim_cpu_milli));
+        f.lim_mem = f.lim_mem.saturating_add(mem_lim.unwrap_or(d.lim_mem_bytes));
     }
     f
 }
@@ -351,17 +376,21 @@ pub fn render(inputs: &Inputs, docs: &[Value]) -> Option<Value> {
     let mut surge_total: usize = 0;
     for r in &rows {
         let reps = r.replicas as u64;
-        lim_cpu += reps * r.footprint.lim_cpu;
-        lim_mem += reps as u128 * r.footprint.lim_mem as u128;
-        req_cpu += reps * r.footprint.req_cpu;
-        req_mem += reps as u128 * r.footprint.req_mem as u128;
+        lim_cpu = lim_cpu.saturating_add(reps.saturating_mul(r.footprint.lim_cpu));
+        lim_mem =
+            lim_mem.saturating_add((reps as u128).saturating_mul(r.footprint.lim_mem as u128));
+        req_cpu = req_cpu.saturating_add(reps.saturating_mul(r.footprint.req_cpu));
+        req_mem =
+            req_mem.saturating_add((reps as u128).saturating_mul(r.footprint.req_mem as u128));
         let s = r.surge as u64;
-        overlap_lim_cpu += s * r.footprint.lim_cpu;
-        overlap_lim_mem += s as u128 * r.footprint.lim_mem as u128;
-        overlap_req_cpu += s * r.footprint.req_cpu;
-        overlap_req_mem += s as u128 * r.footprint.req_mem as u128;
-        pods_at_rest += r.replicas;
-        surge_total += r.surge;
+        overlap_lim_cpu = overlap_lim_cpu.saturating_add(s.saturating_mul(r.footprint.lim_cpu));
+        overlap_lim_mem =
+            overlap_lim_mem.saturating_add((s as u128).saturating_mul(r.footprint.lim_mem as u128));
+        overlap_req_cpu = overlap_req_cpu.saturating_add(s.saturating_mul(r.footprint.req_cpu));
+        overlap_req_mem =
+            overlap_req_mem.saturating_add((s as u128).saturating_mul(r.footprint.req_mem as u128));
+        pods_at_rest = pods_at_rest.saturating_add(r.replicas);
+        surge_total = surge_total.saturating_add(r.surge);
     }
     let job = deployer_job_size(docs, defaults);
     let requests_storage = if inputs.topology.cluster_disk_capacity_bytes > 0 {
@@ -378,9 +407,9 @@ pub fn render(inputs: &Inputs, docs: &[Value]) -> Option<Value> {
                         .pointer("/spec/resources/requests/storage")
                         .and_then(Value::as_str)
                         .and_then(parse_memory_bytes);
-                    storage += raw.unwrap_or(0) as u128;
+                    storage = storage.saturating_add(raw.unwrap_or(0) as u128);
                     if raw.is_none() {
-                        storage += default_storage;
+                        storage = storage.saturating_add(default_storage);
                     }
                 }
                 Some("StatefulSet") => {
@@ -394,17 +423,17 @@ pub fn render(inputs: &Inputs, docs: &[Value]) -> Option<Value> {
                             .pointer("/spec/resources/requests/storage")
                             .and_then(Value::as_str)
                             .and_then(parse_memory_bytes);
-                        storage += raw.unwrap_or(0) as u128;
+                        storage = storage.saturating_add(raw.unwrap_or(0) as u128);
                         if raw.is_none() {
-                            storage += default_storage;
+                            storage = storage.saturating_add(default_storage);
                         }
                     }
                 }
                 _ => {}
             }
         }
-        let with_headroom =
-            storage * STORAGE_HEADROOM_NUMERATOR as u128 / STORAGE_HEADROOM_DENOMINATOR as u128;
+        let with_headroom = storage.saturating_mul(STORAGE_HEADROOM_NUMERATOR as u128)
+            / STORAGE_HEADROOM_DENOMINATOR as u128;
         mem_str(with_headroom)
     };
     Some(json!({
@@ -420,11 +449,23 @@ pub fn render(inputs: &Inputs, docs: &[Value]) -> Option<Value> {
             "labels": super::configmaps::helm_labels("resource-governance"),
         },
         "spec": {"hard": {
-            "requests.cpu": cpu_str(req_cpu + job.req_cpu + overlap_req_cpu),
-            "requests.memory": mem_str(req_mem + job.req_mem as u128 + overlap_req_mem),
-            "limits.cpu": cpu_str(lim_cpu + job.lim_cpu + overlap_lim_cpu),
-            "limits.memory": mem_str(lim_mem + job.lim_mem as u128 + overlap_lim_mem),
-            "pods": (pods_at_rest + surge_total).to_string(),
+            "requests.cpu": cpu_str(
+                req_cpu.saturating_add(job.req_cpu).saturating_add(overlap_req_cpu),
+            ),
+            "requests.memory": mem_str(
+                req_mem
+                    .saturating_add(job.req_mem as u128)
+                    .saturating_add(overlap_req_mem),
+            ),
+            "limits.cpu": cpu_str(
+                lim_cpu.saturating_add(job.lim_cpu).saturating_add(overlap_lim_cpu),
+            ),
+            "limits.memory": mem_str(
+                lim_mem
+                    .saturating_add(job.lim_mem as u128)
+                    .saturating_add(overlap_lim_mem),
+            ),
+            "pods": pods_at_rest.saturating_add(surge_total).to_string(),
             "requests.storage": requests_storage,
         }},
     }))
@@ -435,6 +476,19 @@ mod tests {
     use super::super::test_fixtures;
     use super::*;
     use crate::render::render;
+
+    #[test]
+    fn quota_quantity_parsers_reject_malformed_and_keep_exact_units() {
+        assert_eq!(parse_cpu_milli("0.5"), Some(500));
+        assert_eq!(parse_cpu_milli("NaN"), None);
+        assert_eq!(parse_cpu_milli("-1"), None);
+        assert_eq!(parse_cpu_milli("1e300"), None);
+        assert_eq!(parse_memory_bytes("1T"), Some(1_000_000_000_000));
+        assert_eq!(parse_memory_bytes("-1Gi"), None);
+        assert_eq!(parse_memory_bytes("1e300Gi"), None);
+        assert_eq!(parse_percent_or_int(&json!("NaN%"), 4), 0);
+        assert_eq!(parse_percent_or_int(&json!("1e300%"), 4), usize::MAX);
+    }
 
     fn quota_for(profile: Profile, nodes: usize, disk: u64) -> Value {
         let mut inp = test_fixtures::a();

@@ -54,7 +54,7 @@ const PRODUCED_FLOOR: usize = 300;
 
 /// At least this many documents must be shipped: the chart's file, the static
 /// manifest and the rendered profiles.
-const DOCUMENT_FLOOR: usize = 5;
+const DOCUMENT_FLOOR: usize = 4;
 
 /// A knob no delivered document names, and why the code has to supply it.
 struct CodeOnly {

@@ -24,20 +24,6 @@ parameters:
   fsType: ext4
   dataLocality: best-effort
 ---
-# Example PersistentVolumeClaim using Longhorn
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: postgres-longhorn-pvc
-  namespace: default
-spec:
-  accessModes:
-    - ReadWriteOnce
-  storageClassName: longhorn
-  resources:
-    requests:
-      storage: 50Gi
----
 # Backup target (optional — configure S3/MinIO endpoint in Longhorn UI or settings)
 # apiVersion: longhorn.io/v1beta2
 # kind: BackupTarget

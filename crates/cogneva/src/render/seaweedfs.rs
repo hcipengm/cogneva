@@ -1,7 +1,7 @@
 //! The object store: one `weed server` process with master, volume, filer and
 //! S3 gateway, backed by a kept claim.
 //!
-//! The chart's `seaweedfs.yaml` and the static `deploy/k3s/seaweedfs.yaml` are
+//! The chart's `seaweedfs.yaml` and the rendered `seaweedfs` manifests are
 //! the shape: a Recreate Deployment, a kept RWO claim, and a ClusterIP Service
 //! on the S3 port. The claim carries no `resources` request on purpose — the
 //! admission/volume loop owns claim sizes, and a literal here would be a second

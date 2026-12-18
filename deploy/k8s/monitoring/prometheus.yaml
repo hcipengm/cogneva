@@ -40,18 +40,6 @@ data:
           - action: labelmap
             regex: __meta_kubernetes_node_label_(.+)
 ---
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: prometheus-pvc
-spec:
-  accessModes:
-    - ReadWriteOnce
-  resources:
-    requests:
-      storage: 20Gi
-  storageClassName: longhorn
----
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -88,8 +76,7 @@ spec:
           configMap:
             name: prometheus-config
         - name: data
-          persistentVolumeClaim:
-            claimName: prometheus-pvc
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

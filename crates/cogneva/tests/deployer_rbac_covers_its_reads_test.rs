@@ -58,7 +58,7 @@ use cog_reflection::{workload_kind_of_resource, WORKLOAD_KINDS};
 /// this ServiceAccount, and the parity gate holds this file, the chart template
 /// and the three rendered profiles equal, so reading one carrier is reading all
 /// of them.
-const RBAC: &str = "deploy/k3s/evolution-rbac.yaml";
+const RBAC: &str = "deploy/rendered/k3s-single/16-role-cogneva-evolution.yaml";
 
 /// The manifest that carries the same identity's **cluster-scoped** rights.
 ///
@@ -68,7 +68,7 @@ const RBAC: &str = "deploy/k3s/evolution-rbac.yaml";
 /// half from the one manifest that writes it makes the judgement equal to the
 /// union the API server applies, instead of reporting a working read as
 /// missing a grant.
-const CLUSTER_RBAC: &str = "deploy/k3s/gitops-puller-rbac.yaml";
+const CLUSTER_RBAC: &str = "deploy/rendered/k3s-single/16-clusterrole-cogneva-topology-reader.yaml";
 
 const CRATE_SRC: &str = "crates/cog-reflection/src";
 
@@ -212,7 +212,24 @@ impl RoleFile {
 }
 
 fn roles_in(relative: &str) -> RoleFile {
-    let text = read_repo(relative);
+    let mut text = read_repo(relative);
+    // Rendered delivery splits a role and its binding into separate files; read
+    // the companion binding so the same judgement sees the whole grant.
+    if let Some((prefix, rest)) = relative.rsplit_once("/16-") {
+        let sibling = if let Some(name) = rest.strip_prefix("role-") {
+            Some(format!("{prefix}/17-rolebinding-{name}"))
+        } else if let Some(name) = rest.strip_prefix("clusterrole-") {
+            Some(format!("{prefix}/17-clusterrolebinding-{name}"))
+        } else {
+            None
+        };
+        if let Some(sibling) = sibling {
+            if Path::new(&repo_root().join(&sibling)).is_file() {
+                text.push_str("\n---\n");
+                text.push_str(&read_repo(&sibling));
+            }
+        }
+    }
     let mut roles: Vec<Role> = Vec::new();
     let mut bindings: Vec<Binding> = Vec::new();
 
@@ -644,6 +661,7 @@ const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("hpa", "autoscaling", "horizontalpodautoscalers"),
     ("networkpolicy", "networking.k8s.io", "networkpolicies"),
     ("ingress", "networking.k8s.io", "ingresses"),
+    ("endpoint", "", "endpoints"),
 ];
 
 fn resolve_word(word: &str) -> Result<(&'static str, &'static str), String> {
@@ -1330,10 +1348,10 @@ fn the_job_specs_and_the_role_name_the_same_principal() {
 /// Keeps the walk honest about what it read, not about where files happen to be.
 #[test]
 fn the_role_file_is_the_one_the_parity_gate_holds() {
-    let guards = read_repo("deploy/scripts/check-deploy-parity.sh");
+    let gates = read_repo("deploy/scripts/check-deploy-parity.sh");
     assert!(
-        guards.contains("RoleBinding") && guards.contains("role_rules"),
-        "跨载体 parity 不再比权限面：这条判据读的是 deploy/k3s 这一个载体"
+        gates.contains("sync-static-manifests.sh"),
+        "交付门禁不再判静态树退场与渲染树自洽"
     );
     assert!(
         Path::new(&repo_root().join(RBAC)).is_file(),
@@ -1384,13 +1402,32 @@ fn env_value(src: &str, key: &str) -> Option<String> {
 
 /// ConfigMap `data:` 里的一行 `KEY: "…"`。
 fn configmap_value(src: &str, key: &str) -> Option<String> {
-    quoted(src, &format!("  {key}: \""))
+    if let Some(value) = quoted(src, &format!("  {key}: \"")) {
+        return Some(value);
+    }
+    let line = src
+        .lines()
+        .find(|line| line.starts_with(&format!("  {key}: ")))?;
+    Some(
+        line.trim_start_matches(&format!("  {key}: "))
+            .trim()
+            .trim_matches('\'')
+            .to_string(),
+    )
 }
 
 fn quoted(src: &str, needle: &str) -> Option<String> {
-    let start = src.find(needle)? + needle.len();
+    if let Some(start) = src.find(needle) {
+        let tail = &src[start + needle.len()..];
+        let close = tail.find('"')?;
+        return Some(tail[..close].to_string());
+    }
+    // Rendered manifests spell string values with single quotes.
+    let alt = needle.trim_end_matches('"');
+    let alt = format!("{alt}'");
+    let start = src.find(&alt)? + alt.len();
     let tail = &src[start..];
-    let close = tail.find('"')?;
+    let close = tail.find('\'')?;
     Some(tail[..close].to_string())
 }
 
@@ -1429,7 +1466,7 @@ fn every_identity_that_can_publish_can_read_the_canary_base_names() {
     );
 
     let app = env_value(
-        &read_repo("deploy/k3s/deployment.yaml"),
+        &read_repo("deploy/rendered/k3s-single/41-deployment-cogneva.yaml"),
         "COGNEVA_GITOPS_ENABLED",
     );
     assert_eq!(
@@ -1439,7 +1476,7 @@ fn every_identity_that_can_publish_can_read_the_canary_base_names() {
          若它是有意关掉的，把这个身份从这里去掉，别让它继续假装被覆盖"
     );
     let evolution = configmap_value(
-        &read_repo("deploy/k3s/evolution-configmap.yaml"),
+        &read_repo("deploy/rendered/k3s-single/10-configmap-cogneva-evolution-config.yaml"),
         "COGNEVA_GITOPS_ENABLED",
     );
     assert_eq!(
@@ -1452,13 +1489,13 @@ fn every_identity_that_can_publish_can_read_the_canary_base_names() {
         (
             "app Pod（SA cogneva）",
             &[
-                "deploy/k3s/gitops-puller-rbac.yaml",
-                "deploy/k3s/llm-admin-rbac.yaml",
+                "deploy/rendered/k3s-single/16-role-cogneva-gitops-puller.yaml",
+                "deploy/rendered/k3s-single/16-role-cogneva-llm-admin.yaml",
             ][..],
         ),
         (
             "进化 Pod（SA cogneva-evolution）",
-            &["deploy/k3s/evolution-rbac.yaml"][..],
+            &["deploy/rendered/k3s-single/16-role-cogneva-evolution.yaml"][..],
         ),
     ] {
         // 一个 SA 上可以挂多条角色，API server 按并集判权。并集里同时有

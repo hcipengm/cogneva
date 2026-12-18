@@ -112,18 +112,6 @@ fn the_report_target_follows_the_rendered_delivery_instead_of_its_own_constant()
         "the compiled fallback says `{default}` while the rendered delivery uses port {port}: \
          with the variable unset the reporter would post to a port the Service does not publish"
     );
-
-    let static_manifest = read_repo("deploy/k3s/deployment.yaml");
-    let body = env_entry(
-        &static_manifest,
-        "deploy/k3s/deployment.yaml",
-        "COGNEVA_PROCESS_REPORT_URL",
-    );
-    assert!(
-        body.contains(&format!(":{port}/")),
-        "deploy/k3s/deployment.yaml carries a different port than the rendered delivery ({port}); \
-         the GitOps pull path would hand the process another address. Entry was:\n{body}"
-    );
 }
 
 #[test]
@@ -136,17 +124,5 @@ fn the_webhook_forward_base_follows_the_rendered_delivery_instead_of_its_own_con
         "the compiled fallback in crates/cog-gateway/src/security_gateway.rs is not `{default}` \
          while the rendered delivery uses port {port}: with the variable unset the gateway would \
          forward verified webhooks to a closed port"
-    );
-
-    let static_manifest = read_repo("deploy/k3s/gateway-deployment.yaml");
-    let body = env_entry(
-        &static_manifest,
-        "deploy/k3s/gateway-deployment.yaml",
-        "COGNEVA_WEBHOOK_FORWARD_URL",
-    );
-    assert!(
-        body.contains(&format!(":{port}")),
-        "deploy/k3s/gateway-deployment.yaml carries a different port than the rendered delivery ({port}). \
-         Entry was:\n{body}"
     );
 }

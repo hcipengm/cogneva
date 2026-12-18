@@ -24,10 +24,9 @@
 #
 # 判据：`crates/cog-gateway/src/cluster.rs` 里每一条 apiserver 路径的 (作用域, group,
 # resource, 动词)，在**每一条**投递路径的读权限里都满足：
-#   1. `deploy/rendered/<profile>/`（chart 渲染产物，helm 安装的那套集群读它）——profile
-#      的集合从目录读，不在这里写名单：写死一份名单，新增的那一个 profile 的 RBAC 就
-#      安静地不判，而「它缺权限」与「它本来就不在这条判据里」在判词上一样；
-#   2. `deploy/k3s/`（静态清单，集群内 GitOps 拉取端 apply 它）。
+#   1. 每个 `deploy/rendered/<profile>/`（渲染器现场生成的交付树；profile 的集合
+#      从目录读，不在这里写名单：写死一份名单，新增的那一个 profile 的 RBAC 就安静地
+#      不判）。
 #
 # 作用域决定谁能满足它：
 #   - 命名空间里的集合读（`…/namespaces/{ns}/<resource>`）：ClusterRole 与命名空间
@@ -72,7 +71,7 @@ RENDERED = os.path.join(ROOT, "deploy/rendered")
 RENDERED_TREES = sorted(
     name for name in os.listdir(RENDERED) if os.path.isdir(os.path.join(RENDERED, name))
 ) if os.path.isdir(RENDERED) else []
-CARRIERS = [f"deploy/rendered/{name}" for name in RENDERED_TREES] + ["deploy/k3s"]
+CARRIERS = [f"deploy/rendered/{name}" for name in RENDERED_TREES]
 if not RENDERED_TREES:
     sys.exit(
         "读不到 deploy/rendered/ 下任何一个 profile 目录——判不了每条投递路径的读权限，"

@@ -264,8 +264,8 @@ pub fn untrusted_job(
                 { "name": "COGNEVA_EVAL_DATASET", "value": case.dataset },
                 { "name": "COGNEVA_EVAL_CASE", "value": case.case_id },
                 { "name": "COGNEVA_EVAL_TASK", "value": task_id },
-                { "name": "COGNEVA_EVAL_INPUT_DIR", "value": INPUT_DIR_PATH },
-                { "name": "COGNEVA_EVAL_OUTPUT_DIR", "value": OUTPUT_DIR_PATH },
+                { "name": EVAL_INPUT_DIR_ENV, "value": INPUT_DIR_PATH },
+                { "name": EVAL_OUTPUT_DIR_ENV, "value": OUTPUT_DIR_PATH },
             ],
             "resources": { "limits": container_limits },
             "volumeMounts": [{
@@ -311,6 +311,11 @@ pub const APP_LABEL: &str = "app";
 pub const EVAL_CASE_WORKLOAD_NAME: &str = "cogneva-eval-case";
 /// Component label value for a platform eval Job pod.
 pub const EVAL_CASE_COMPONENT: &str = "eval-case";
+/// Environment variables handed to the eval capacity Job entrypoint.
+pub const EVAL_INPUT_DIR_ENV: &str = "COGNEVA_EVAL_INPUT_DIR";
+pub const EVAL_OUTPUT_DIR_ENV: &str = "COGNEVA_EVAL_OUTPUT_DIR";
+/// Optional site label for placing an eval Job.
+pub const EVAL_JOB_SITE_ENV: &str = "COGNEVA_EVAL_JOB_SITE";
 fn eval_case_pod_labels() -> serde_json::Value {
     let mut labels = serde_json::Map::new();
     labels.insert(

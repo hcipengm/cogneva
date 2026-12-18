@@ -36,7 +36,8 @@ use cog_reflection::{classify_doc, DocFate};
 const MANIFEST_DIR: &str = "deploy/k3s/observability/manifests";
 const INSTALL_SH: &str = "deploy/k3s/observability/scripts/install.sh";
 const RBAC_FILE: &str = "12-stack-convergence-rbac.yaml";
-const K3S_CONFIGMAP: &str = "deploy/k3s/evolution-configmap.yaml";
+const RENDERED_EVOLUTION_CONFIGMAP: &str =
+    "deploy/rendered/k3s-single/10-configmap-cogneva-evolution-config.yaml";
 const PLUGIN_RS: &str = "crates/cog-reflection/src/plugin.rs";
 
 fn manifest_dir() -> PathBuf {
@@ -423,19 +424,20 @@ fn the_deploy_surfaces_and_the_code_default_agree_on_where_the_stack_lives() {
         "代码默认的命名空间与清单声明的不一致"
     );
 
-    // k3s profile 的部署清单：路径与命名空间都得与代码默认同源。
-    let cm = read_repo(K3S_CONFIGMAP);
+    // k3s profile 的渲染交付清单：路径与命名空间都得与代码默认同源。
+    let _ = rendered_root();
+    let cm = read_repo(RENDERED_EVOLUTION_CONFIGMAP);
     assert!(
         cm.contains(&format!(
-            "COGNEVA_MAINLINE_DEPLOYER_STACK_MANIFEST_DIR: \"{MANIFEST_DIR}\""
+            "COGNEVA_MAINLINE_DEPLOYER_STACK_MANIFEST_DIR: {MANIFEST_DIR}"
         )),
-        "{K3S_CONFIGMAP} 里的清单目录与代码默认不一致"
+        "{RENDERED_EVOLUTION_CONFIGMAP} 里的清单目录与代码默认不一致"
     );
     assert!(
         cm.contains(&format!(
-            "COGNEVA_MAINLINE_DEPLOYER_STACK_NAMESPACE: \"{declared}\""
+            "COGNEVA_MAINLINE_DEPLOYER_STACK_NAMESPACE: {declared}"
         )),
-        "{K3S_CONFIGMAP} 里的命名空间与清单声明的不一致"
+        "{RENDERED_EVOLUTION_CONFIGMAP} 里的命名空间与清单声明的不一致"
     );
 
     // 渲染产物里的 evolution-config 必须携带同样两项，且每个 profile 都一致。

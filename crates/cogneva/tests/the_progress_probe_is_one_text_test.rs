@@ -41,8 +41,6 @@ fn every_progress_probe_is_the_canonical_text() {
         expected.push((dir.join("90-cronjob-cogneva-backup.yaml"), 1));
         expected.push((dir.join("90-cronjob-cogneva-backup-drill.yaml"), 1));
     }
-    expected.push((root.join("deploy/k3s/backup-cronjob.yaml"), 1));
-    expected.push((root.join("deploy/k3s/backup-drill-cronjob.yaml"), 1));
     for (path, want) in expected {
         let shown = path
             .strip_prefix(&root)

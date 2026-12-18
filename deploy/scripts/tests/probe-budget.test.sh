@@ -2,7 +2,7 @@
 # lane: static
 # principle: feedback_a_startup_budget_is_sized_by_the_first_walk_not_by_process_start
 # 探针失败预算的确定性判据：每个探针都必须显式给出 timeoutSeconds 与
-# failureThreshold；渲染器与静态清单都要写全，不能依赖 kubelet 默认值。
+# failureThreshold；渲染器与保留的手写基础设施参考都要写全，不能依赖 kubelet 默认值。
 #
 # 为什么需要它：Kubernetes 对 timeoutSeconds 默认 1 秒、failureThreshold 默认
 # 3 次，**省略就等于按空闲节点取值**。共址构建把节点 load 拉到 20+、可用内存
@@ -99,7 +99,6 @@ for path in sorted((repo / "deploy").rglob("*.yaml")):
 # 覆盖面 census：带探针的目录集合必须与声明一致。两个方向都会失败——新目录出现
 # （有人加了一份带探针的清单而没进判据）或目录消失（有人搬了树而声明没跟上）。
 declared_trees = {
-    "k3s",
     "k3s/observability/manifests",
     "k8s",
     "monitoring",
@@ -146,5 +145,5 @@ if problems:
     for p in problems:
         print("  - " + p)
     sys.exit(1)
-print("PASS: 每个探针的预算都显式给出（渲染器与静态清单各自写全）")
+print("PASS: 每个探针的预算都显式给出（渲染器产物与手写参考各自写全）")
 PY

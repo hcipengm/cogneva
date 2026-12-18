@@ -49,11 +49,10 @@ fn the_delivered_set_is_the_set_the_renderer_emitted() {
         "deploy/rendered 下没有任何渲染目录：它由 chart 现场生成，先修好渲染链"
     );
 
-    let mut on_disk: BTreeSet<String> = rendered
+    let on_disk: BTreeSet<String> = rendered
         .iter()
         .map(|name| format!("deploy/rendered/{name}"))
         .collect();
-    on_disk.insert("deploy/k3s".to_string());
 
     let declared: BTreeSet<String> = cog_reflection::DELIVERABLE_MANIFEST_TREES
         .iter()

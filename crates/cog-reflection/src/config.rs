@@ -156,13 +156,7 @@ impl Default for PromotionGateConfig {
                 "crates/cog-gateway/src/security_gateway.rs".into(),
                 "deploy/".into(),
             ],
-            config_prefixes: vec![
-                "prompts/".into(),
-                format!(
-                    "deploy/k3s/{}-configmap.yaml",
-                    cog_core::topology::CONFIG_CONFIGMAP
-                ),
-            ],
+            config_prefixes: vec!["prompts/".into(), "deploy/assets/files/prompts-".into()],
             // Derived, not transcribed: this default used to name four of the
             // contract's nine, so the promotion gate alone would have let a
             // change through that every other reader on the pipeline refuses.
@@ -281,6 +275,15 @@ impl PromotionGateConfig {
         }
         if let Some(v) = get("COGNEVA_GITOPS_CONTAINER") {
             g.container = v;
+        }
+        if let Some(v) = get("COGNEVA_GITOPS_MANIFEST_DIR") {
+            g.manifest_dir = v;
+        }
+        if let Some(v) = get("COGNEVA_GITOPS_RENDERER_BIN") {
+            g.renderer_bin = v;
+        }
+        if let Some(v) = get("COGNEVA_GITOPS_MANIFEST_IMAGE") {
+            g.manifest_image = v;
         }
         if let Some(v) = knob("COGNEVA_GITOPS_CANARY_WATCH_SECS", &get)? {
             g.canary_watch_secs = v;
@@ -694,6 +697,12 @@ pub struct GitOpsConfig {
     /// 拉取端 git 身份。
     pub git_user_name: String,
     pub git_user_email: String,
+    /// 现场渲染交付清单的 profile 目录名（deploy/rendered/<name>）。
+    pub manifest_dir: String,
+    /// 现场渲染器可执行文件；空时使用当前进程（cogneva 二进制自带 render-manifests）。
+    pub renderer_bin: String,
+    /// 现场渲染时写入镜像引用的读数；空时读当前部署在跑的镜像。
+    pub manifest_image: String,
 }
 
 /// 金丝雀看护的判定倍数：错误率超过基线的这么多倍算回归。
@@ -736,6 +745,9 @@ impl Default for GitOpsConfig {
             puller_enabled: true,
             git_user_name: "Cogneva Self-Evolution".into(),
             git_user_email: "self-evolution@cogneva.ai".into(),
+            manifest_dir: "deploy/rendered/k3s-single".into(),
+            renderer_bin: String::new(),
+            manifest_image: String::new(),
         }
     }
 }
@@ -992,7 +1004,7 @@ impl Default for MainlineDeployerConfig {
             job_cpu_limit: "2".into(),
             job_memory_limit: "512Mi".into(),
             heartbeat_log_secs: cog_core::day::SECONDS_PER_HOUR as u64,
-            manifest_dir: "deploy/k3s".into(),
+            manifest_dir: "deploy/rendered/k3s-single".into(),
             deliver_manifests: true,
             observability_stack: ObservabilityStackConfig::default(),
             registry_walker_port: REGISTRY_WALKER_PORT,

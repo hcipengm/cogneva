@@ -12,8 +12,7 @@
 #
 #   1. 渲染出来的主应用容器带着这两个 env。不带时进程拿代码默认值，部署清单声明的数与
 #      进程实际执行的那个数成了两个数，账上读到的判词与清单对不上。
-#   2. `deploy/k3s/deployment.yaml` 同值。它是 parity 基线兼集群内 GitOps 拉取端的消费物，
-#      用 helm 装与用 apply 装的清理必须同一条界。
+#   2. 渲染投递只有一条路径：渲染清单与代码常量必须同一条界。
 #   3. 代码默认值与清单同值，且都是正整数；容量 0 是「本部署不清理」的合法表达，但
 #      读窗口 0 不是——窗口是给读者的承诺，任何配置都不许把它拿掉。
 #   4. 历史事件查询用的是同一个常量。两个拼写就是两句话：窗口承诺最近一天、而清理按
@@ -22,7 +21,6 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
-static="${repo}/deploy/k3s/deployment.yaml"
 gateway_code="${repo}/crates/cog-storage/src/postgres/observability_gateway.rs"
 cap_code="${repo}/crates/cog-storage/src/observability_event_cap.rs"
 
@@ -89,16 +87,11 @@ check_pair() {
 }
 
 read -r chart_rows chart_window <<<"$(check_pair "渲染产物" "${rendered}")"
-read -r static_rows static_window <<<"$(check_pair "deploy/k3s 静态清单" "${static}")"
+[[ -n "${chart_window}" ]] || fail "渲染产物没有给出读窗口读数（${chart_rows}）"
 
-if [[ "${chart_rows}" == "absent" && "${static_rows}" == "absent" ]]; then
-  # 两条投递路径都不写：同一个代码常量执行，天然同一条界。
+if [[ "${chart_rows}" == "absent" ]]; then
+  # 渲染清单不写：进程用代码常量执行，天然同一条界。
   :
-else
-  [[ "${chart_rows}" == "${static_rows}" ]] \
-    || fail "两份清单的容量不同（rendered=${chart_rows} static=${static_rows}）：渲染投递与 apply 装的清理不是同一条界"
-  [[ "${chart_window}" == "${static_window}" ]] \
-    || fail "两份清单的读窗口不同（rendered=${chart_window} static=${static_window}）"
 fi
 
 # 代码默认值必须与清单同值：容器没拿到 env 时（老清单、手工 create job）进程拿默认值跑，

@@ -104,8 +104,10 @@ const IGNORED_DIRS: &[&str] = &["target", ".git", "node_modules", ".venv"];
 /// Topology: the deployment's own shape, judged by the parity gate rather than
 /// by compilation or by the evaluation run.
 pub const TOPOLOGY_PREFIXES: &[&str] = &[
+    "crates/cogneva/src/render/",
     "deploy/helm/",
     "deploy/k3s/",
+    "deploy/k8s/",
     "deploy/rendered/",
     "deploy/scripts/render-deploy.sh",
 ];
@@ -524,7 +526,9 @@ mod tests {
             ),
             Tier::Structural => tier(
                 &empty,
-                &[target("deploy/k3s/cogneva-json-configmap.yaml")],
+                &[target(
+                    "deploy/rendered/k3s-single/10-configmap-cogneva-json.yaml",
+                )],
                 &DiffShape::default(),
             ),
             Tier::RealGate => tier(
@@ -746,7 +750,9 @@ mod tests {
     fn topology_is_structural() {
         let t = tier(
             &face(&[], &[]),
-            &[target("deploy/k3s/cogneva-json-configmap.yaml")],
+            &[target(
+                "deploy/rendered/k3s-single/10-configmap-cogneva-json.yaml",
+            )],
             &DiffShape::default(),
         );
         assert_eq!(t.tier, Tier::Structural);

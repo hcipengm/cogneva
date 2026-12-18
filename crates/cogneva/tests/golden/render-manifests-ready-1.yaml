@@ -837,6 +837,7 @@ spec:
       labels:
         app.kubernetes.io/component: cluster-registry
         app.kubernetes.io/name: cogneva
+        app.kubernetes.io/version: 0.5.10
         cogneva.io/registry-role: writer
         cogneva.io/registry-site: server
     spec:
@@ -990,6 +991,7 @@ spec:
   selector:
     app.kubernetes.io/component: cluster-registry
     app.kubernetes.io/name: cogneva
+    app.kubernetes.io/version: 0.5.10
     cogneva.io/registry-role: writer
     cogneva.io/registry-site: server
   type: NodePort
@@ -1781,6 +1783,7 @@ spec:
       labels:
         app.kubernetes.io/component: claim-store
         app.kubernetes.io/name: cogneva
+        app.kubernetes.io/version: 0.5.10
         cogneva.io/logs: self
     spec:
       automountServiceAccountToken: false
@@ -1906,6 +1909,7 @@ spec:
       labels:
         app.kubernetes.io/component: host-ledger
         app.kubernetes.io/name: cogneva
+        app.kubernetes.io/version: 0.5.10
         cogneva.io/logs: self
     spec:
       containers:
@@ -5179,7 +5183,10 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/component: image-builder
+        app.kubernetes.io/instance: cogneva
+        app.kubernetes.io/managed-by: Helm
         app.kubernetes.io/name: cogneva
+        app.kubernetes.io/version: 0.5.10
     spec:
       containers:
       - command:

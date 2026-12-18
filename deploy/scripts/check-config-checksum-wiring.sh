@@ -10,18 +10,18 @@
 # 唯一的办法是把这个 Pod 模板绑到配置内容上：Pod 模板多一条
 # `checksum/config: <配置的 sha256>`，配置一变注解就变，模板哈希随之变，滚动才发生。
 #
-# 这条注解**此前没有任何门禁看着**：chart 里删掉它，渲染照常成功；deploy/k3s/
-# 静态清单同步删掉，parity 也照常绿（parity 比的是两侧是否一致，不是该不该有）。
+# 这条注解**此前没有任何门禁看着**：渲染器里删掉它，渲染照常成功；
+# parity 也照常绿（parity 比的是结构自洽，不是该不该有）。
 # 于是它能被无声删掉，直到下一次只改配置的升级不出 Pod 才被发现。
 #
-# 判据（渲染产物 + 静态清单）：读同一份配置的工作负载，必须带着这份配置的指纹。
+# 判据（渲染产物）：读同一份配置的工作负载，必须带着这份配置的指纹。
 #     1. 凡 Pod 模板引用了 chart 渲染的任一 ConfigMap（envFrom 或卷）的工作负载，
 #        必须带 `checksum/config`，值是 64 位小写十六进制的 sha256。
 #     2. 同一份产物里，读配置的几条工作负载指纹必须相同——它们哈希的是同一组
 #        配置文档；不等说明有人把某一条钉成了别的值（或改成了写死的字面量）。
 #     3. 每种形态至少四条消费者（主应用、evolution、安全网关、沙箱执行器）。这是
 #        **声明**不是推导：谁读这份配置是代码里的事，清单里读不出来。
-#     4. 三种形态与静态清单之间，指纹不能全等：三份 values 渲染出的 config 不同，
+#     4. 三种形态之间，指纹不能全等：三份 profile 渲染出的 config 不同，
 #        全等意味着有人把 `sha256sum` 表达式换成了写死的字面量——那样配置变了注解
 #        也不变，这道门禁本身就成了摆设。
 #
@@ -152,15 +152,14 @@ def scan(label, pattern):
     return consumers, problems
 
 
-# ---- 第一段：已提交产物 ----
+# ---- 现场渲染产物（唯一交付字节面） ----
 roots = []
 for profile_name in sorted(os.listdir(f"{DEPLOY}/rendered")):
     if os.path.isdir(f"{DEPLOY}/rendered/{profile_name}"):
         roots.append((f"rendered/{profile_name}", f"{DEPLOY}/rendered/{profile_name}/*.yaml"))
-roots.append(("k3s", f"{DEPLOY}/k3s/*.yaml"))
 
 if not roots:
-    sys.exit(f"没有可校验的产物：{DEPLOY}/rendered 与 {DEPLOY}/k3s")
+    sys.exit(f"没有可校验的产物：{DEPLOY}/rendered")
 
 problems = []
 distinct = set()

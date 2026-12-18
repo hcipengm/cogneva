@@ -122,12 +122,26 @@ def markers() -> dict[str, dict]:
 
 
 def declared_in_tree() -> dict[str, str]:
-    """deploy/ 里写下的 `<name>=<value>`：键 name，值 value。rendered 是生成物，不算声明。"""
+    """deploy/ 里写下的 `<name>=<value>`：键 name，值 value。
+
+    应用拓扑的静态清单已退场，唯一交付字节面是渲染器现场生成的
+    `deploy/rendered/<profile>/`；读之前照常先让渲染链把它生成出来（不提交）。
+    保留的手写输入与基础设施参考仍在 `deploy/` 下照扫。
+    """
+    cache = ROOT / "deploy/scripts/lib/rendered-cache.sh"
+    if cache.is_file():
+        proc = subprocess.run(
+            ["bash", str(cache), "--ensure", str(ROOT)],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            raise SystemExit(
+                "db-bounds-census: 渲染产物生成失败：%s" % (proc.stderr.strip() or proc.returncode)
+            )
     out: dict[str, str] = {}
     for path in sorted((ROOT / "deploy").rglob("*")):
         if not path.is_file() or path.suffix not in (".yaml", ".yml", ".toml", ".conf", ".sh"):
-            continue
-        if "/rendered/" in str(path):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         for match in re.finditer(r"\b([a-z_]+)=([0-9]+)\b", text):

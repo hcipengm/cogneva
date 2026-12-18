@@ -94,9 +94,7 @@ mapfile -t oauth_keys < <(
   || fail "没能从 ${admin} 提取出 OAuth 密钥键名，断言会变成空转"
 
 for key in "${oauth_keys[@]}"; do
-  for manifest in \
-    "${repo}/deploy/k3s/gateway-deployment.yaml" \
-    "${rendered_gateways[@]}"
+  for manifest in "${rendered_gateways[@]}"
   do
     [ -f "${manifest}" ] || fail "找不到 ${manifest}"
     wired_keys "${manifest}" "${OBJ_OOB}" | grep -qx "${key}" \
@@ -188,9 +186,7 @@ mapfile -t sign_envs < <(
   || fail "没能从 ${platform_sign} 提取出签名密钥的投递键名，断言会变成空转"
 
 for env in "${sign_envs[@]}"; do
-  for manifest in \
-    "${repo}/deploy/k3s/gateway-deployment.yaml" \
-    "${rendered_gateways[@]}"
+  for manifest in "${rendered_gateways[@]}"
   do
     key="$(key_for_env "${manifest}" "${env}")"
     [ -n "${key}" ] \
@@ -211,8 +207,6 @@ done
 sign_base="$(sed -n 's/.*const SIGN_BASE_ENV: &str = "\([^"]*\)".*/\1/p' "${platform_sign}")"
 [ -n "${sign_base}" ] || fail "没能从 ${platform_sign} 提取出签名借用面的 env 名"
 app_workloads=(
-  "${repo}/deploy/k3s/deployment.yaml"
-  "${repo}/deploy/k3s/evolution-deployment.yaml"
   "${rendered_apps[@]}"
   "${rendered_evolution[@]}"
 )
@@ -230,9 +224,7 @@ llm_admin="${repo}/crates/cog-gateway/src/llm_admin.rs"
 min_healthy_key="$(sed -n 's/.*const SECRET_MIN_HEALTHY_KEY: &str = "\([^"]*\)".*/\1/p' "${llm_admin}")"
 [ -n "${min_healthy_key}" ] || fail "没能从 ${llm_admin} 提取出冗余下限的 Secret 键名，这一节会变成空转"
 
-for manifest in \
-  "${repo}/deploy/k3s/gateway-deployment.yaml" \
-  "${rendered_gateways[@]}"
+for manifest in "${rendered_gateways[@]}"
 do
   [ -f "${manifest}" ] || fail "找不到 ${manifest}"
   got_key="$(key_for_env "${manifest}" "${min_healthy_env}")"
@@ -263,9 +255,7 @@ for k in "${out_of_band[@]}"; do
     fail "init-secrets.sh 仍在为 ${k} 写内部份占位，应改为 ensure_blank_oob"
   fi
 done
-for manifest in \
-  "${repo}/deploy/k3s/gateway-deployment.yaml" \
-  "${rendered_gateways[@]}"
+for manifest in "${rendered_gateways[@]}"
 do
   for k in "${out_of_band[@]}"; do
     if wired_keys "${manifest}" "${OBJ_INTERNAL}" | grep -qx "${k}"; then

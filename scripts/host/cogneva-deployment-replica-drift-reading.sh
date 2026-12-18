@@ -17,7 +17,7 @@
 # 默认值）；清单目录读不到同样退 3。
 #
 # 注入（只为夹具替换“从哪儿读”，不替判据）：
-#   COGNEVA_DEPLOY_MANIFESTS   清单目录（默认本仓 `deploy/k3s`）
+#   COGNEVA_DEPLOY_MANIFESTS   清单目录（默认本仓 `deploy/rendered/k3s-single`）
 #   COGNEVA_DEPLOY_REPLICAS    live 读数，每行「<部署名> <副本数>」，代替 kubectl
 #   COGNEVA_KUBECTL / COGNEVA_NS
 # 用法：cogneva-deployment-replica-drift-reading.sh [--prometheus]
@@ -32,7 +32,7 @@ esac
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
-MANIFESTS="${COGNEVA_DEPLOY_MANIFESTS:-$ROOT/deploy/k3s}"
+MANIFESTS="${COGNEVA_DEPLOY_MANIFESTS:-$ROOT/deploy/rendered/k3s-single}"
 NS="${COGNEVA_NS:-cogneva}"
 KUBECTL="${COGNEVA_KUBECTL:-sudo -n kubectl}"
 
@@ -41,6 +41,11 @@ unreadable() {
     exit 3
 }
 
+if [ ! -d "$MANIFESTS" ] && [ -f "$ROOT/deploy/scripts/lib/rendered-cache.sh" ]; then
+    # shellcheck source=../../deploy/scripts/lib/rendered-cache.sh
+    source "$ROOT/deploy/scripts/lib/rendered-cache.sh"
+    ensure_rendered "$ROOT" >/dev/null 2>&1 || unreadable "渲染产物生成失败"
+fi
 [ -d "$MANIFESTS" ] || unreadable "清单目录不在：$MANIFESTS"
 
 # 清单：每个 Deployment 的 name、replicas（缺省 1）与 namespace（缺省用读数的 NS）。

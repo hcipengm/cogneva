@@ -76,6 +76,11 @@ use common::rust_production::{
 /// 要么合并，要么在这里说明理由。
 const SAME_VALUE_DIFFERENT_THING: &[(&str, &str, &str)] = &[
     (
+        "cog-reflection",
+        "storage",
+        "`LABEL_STORAGE` 是卷指标上的 label 键，`BUILDAH_STORAGE_SUBDIR` 是沙盒/PVC 目录下的子目录名：一个是读数标签，一个是路径段，改一个不该跟着改另一个",
+    ),
+    (
         "cogneva",
         "cogneva",
         "`CHART_NAME` 是导出 chart 的名字，`POSTGRES_DB` 是数据库名：同一个词，\

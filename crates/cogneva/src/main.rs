@@ -133,7 +133,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         // 镜像 HEALTHCHECK 调用的探针：只探本进程的 HTTP 端口，不启动应用。
         Command::HealthCheck => cogneva::health_check::run(),
-        // 独立安全网关模式（deploy/k3s/gateway-deployment.yaml 的启动命令）。
+        // 独立安全网关模式（渲染器产出的 gateway Deployment 启动命令）。
         // 上游池在 GatewayConfig::from_env 内解析：无厂商兼容画像的上游
         // （detect_compat 查无此 host）启动即警告，兜底画像放行 newest-OpenAI
         // 字段会让不认这些字段的端点首字节前 400（ark.cn-beijing.volces.com
@@ -193,10 +193,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .await
         }
-        // 独立沙箱执行器模式（deploy/k3s/sandbox-executor-statefulset.yaml 的启动命令）。
+        // 独立沙箱执行器模式（渲染器产出的 sandbox-executor StatefulSet 启动命令）。
         Command::SandboxExecutor => cog_extension::command_server::run_from_env().await,
         // 卷占用走查：挂在只由第三方进程写入的卷上的边车，把该卷的盘上字节发布成
-        // 卷族序列（deploy/k3s/cluster-registry.yaml 的 volume-walker 容器）。
+        // 卷族序列（渲染器产出的 cluster-registry volume-walker 容器）。
         // 生成侧在装配层：agent、工具、模型入口都由这里与主应用同一套构造函数造出来，
         // 产品自己那条路（`cog_orchestrator::batch_edit`）只留判词、组请求与循环。
         Command::BatchEdit => cogneva::batch_edit_agent::run_from_env().await,
@@ -255,7 +255,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::VolumeWalker => cogneva::volume_walker::run_from_env().await,
         // 宿主账本的拆解面：每节点一个只读进程，把宿主 cgroup v2 的三个 slice 各按
-        // anon / file 拆开（deploy/k3s/host-ledger-daemonset.yaml 的启动命令）。
+        // anon / file 拆开（渲染器产出的 host-ledger DaemonSet 启动命令）。
         Command::HostLedger => cogneva::host_ledger::run_from_env().await,
         // 进程采集器：每节点一个，带 hostPID 读宿主 cgroup 树，把**每个**容器实例
         // 里跑着什么报给网关（deploy 里那条 process-census DaemonSet 的启动命令）。
@@ -263,7 +263,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::ProcessCensus => cogneva::process_census::run_from_env().await,
         // 卷账的全集面：每节点一个进程，走查宿主存储根下的每个 claim 目录，把谁也
         // 没挂上的卷（数据库/缓存/队列/对象存储/监控自身的盘）也纳入账
-        // （deploy/k3s/claim-store-daemonset.yaml 的启动命令）。
+        // （渲染器产出的 claim-store DaemonSet 启动命令）。
         Command::ClaimStore => cogneva::claim_store::run_from_env().await,
         // 启动前配置与依赖校验（审计 Phase 2 任务 2.5）。
         Command::ValidateConfig => cogneva::validate_config::run().await,
