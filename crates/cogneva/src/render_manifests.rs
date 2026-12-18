@@ -328,6 +328,19 @@ pub(crate) async fn run_with_args<W: Write>(
         }
         return Ok(());
     }
+    if has_flag(args, "--observability") {
+        let dir = arg_value(args, "--out").ok_or_else(|| -> Box<dyn std::error::Error> {
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "--observability 需要 --out <目录>",
+            ))
+        })?;
+        let root = std::path::Path::new(&dir);
+        crate::render::observability::write_all(root)?;
+        writeln!(out, "{dir}")?;
+        out.flush()?;
+        return Ok(());
+    }
     let inputs = inputs_from_env().map_err(|message| -> Box<dyn std::error::Error> {
         Box::new(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,

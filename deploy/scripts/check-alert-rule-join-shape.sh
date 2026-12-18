@@ -41,10 +41,19 @@
 # 判词：rc=0 每一个判得动的比较都声明了多的一侧；rc=1 有点不出来的（逐条点名规则与
 #       运算符）；rc=3 规则读不了（看不了一眼不等于一致）。
 set -euo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CONFIG="${1:-${ROOT}/deploy/assets/files/cogneva.json}"
-MANIFESTS="${2:-${ROOT}/deploy/k3s/observability/manifests}"
+MANIFESTS="${2:-${ROOT}/deploy/observability/manifests}"
 
 command -v python3 >/dev/null || { echo "缺少依赖：python3" >&2; exit 3; }
 [ -f "${CONFIG}" ] || { echo "找不到规则文件：${CONFIG}（判词记 3：看不了，不是一致）" >&2; exit 3; }

@@ -24,6 +24,7 @@ cp -a "${repo}/deploy/monitoring" "$base/deploy/monitoring"
 cp -a "${repo}/deploy/assets" "$base/deploy/assets"
 cp -a "${repo}/deploy/scripts" "$base/deploy/scripts"
 cp -a "${repo}/deploy/rendered" "$base/deploy/rendered"
+[ ! -d "${repo}/deploy/observability" ] || cp -a "${repo}/deploy/observability" "$base/deploy/observability"
 
 case_dir() { local d="${work}/$1"; cp -a "$base" "$d"; printf '%s' "$d"; }
 run() { bash "$gate" "$1" 2>&1; }

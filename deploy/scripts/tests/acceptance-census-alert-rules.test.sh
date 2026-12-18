@@ -19,11 +19,20 @@
 # 跑法：bash deploy/scripts/tests/acceptance-census-alert-rules.test.sh
 # red-case: 把验收普查的规则改坏（>= 0 / for: 15y / 删掉 absent / unless 改 and）→ 对应那一格必须红
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 runner="${repo}/deploy/scripts/test-acceptance-census-alert-rules.sh"
-manifest="${repo}/deploy/k3s/observability/manifests/17-prometheusrule-acceptance-census.yaml"
+manifest="${repo}/deploy/observability/manifests/17-prometheusrule-acceptance-census.yaml"
 
 pass=0; fail=0
 ok()  { pass=$((pass + 1)); printf 'ok    - %s\n' "$1"; }

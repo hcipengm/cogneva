@@ -23,12 +23,21 @@
 #
 # 跑法：bash deploy/scripts/tests/alert-rule-fixtures-run.test.sh
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 runner="${repo}/deploy/scripts/test-acceptance-census-alert-rules.sh"
-tests="${repo}/deploy/k3s/observability/tests"
-manifests="${repo}/deploy/k3s/observability/manifests"
+tests="${repo}/deploy/observability/tests"
+manifests="${repo}/deploy/observability/manifests"
 
 pass=0; fail=0; skip=0
 ok()   { pass=$((pass + 1)); printf 'ok    - %s\n' "$1"; }

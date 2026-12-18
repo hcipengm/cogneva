@@ -11174,6 +11174,76 @@ impl MainlineDeployer {
         Ok(set)
     }
 
+    /// 现场渲染 `rev` 这一版的观测栈清单（观测栈也归 typed renderer 所有，
+    /// 仓库里不再存手写清单）：调用该 rev 自己的渲染器二进制，输出到临时树，
+    /// 返回 `manifests/` 下的文件名 → 内容（含处置表）。
+    pub(crate) async fn render_observability_manifests_at(
+        &self,
+        rev: &str,
+    ) -> SFResult<std::collections::BTreeMap<String, String>> {
+        let work = tempfile::tempdir()
+            .map_err(|e| SFError::IO(format!("create an observability scratch dir: {e}")))?;
+        let renderer = self
+            .target_dir()
+            .join(CARGO_RELEASE_SUBDIR)
+            .join(cog_core::paths::APP_BINARY_NAME);
+        let renderer_s = renderer.to_string_lossy().into_owned();
+        let version = self
+            .run_cmd(&renderer_s, &["--version"], None)
+            .await
+            .map_err(|e| {
+                SFError::Config(format!(
+                    "the renderer binary at {renderer_s} could not report its revision while \
+                     rendering observability manifests for {}: {e}",
+                    rev12(rev)
+                ))
+            })?;
+        if !version.contains(rev12(rev)) {
+            return Err(SFError::Config(format!(
+                "the renderer binary at {renderer_s} reports {version:?}, which is not revision \
+                 {}; refusing to render that revision's observability manifests",
+                rev12(rev)
+            )));
+        }
+        let out_dir = work.path().join("observability");
+        let out_s = out_dir.to_string_lossy().into_owned();
+        self.run_cmd(
+            &renderer_s,
+            &["render-manifests", "--observability", "--out", &out_s],
+            None,
+        )
+        .await?;
+        let manifests = out_dir.join("manifests");
+        let mut files = std::collections::BTreeMap::new();
+        let entries = std::fs::read_dir(&manifests).map_err(|e| {
+            SFError::Config(format!(
+                "observability render at {} produced no manifests dir: {e}",
+                rev12(rev)
+            ))
+        })?;
+        for entry in entries {
+            let path = entry
+                .map_err(|e| SFError::IO(format!("read observability entry: {e}")))?
+                .path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| SFError::IO(format!("read {}: {e}", path.display())))?;
+            files.insert(name.to_string(), text);
+        }
+        if files.is_empty() {
+            return Err(SFError::Config(format!(
+                "observability render at {} produced no manifest files",
+                rev12(rev)
+            )));
+        }
+        Ok(files)
+    }
+
     /// 在 `rev` 的 chart 上现场渲染出它的发布集。
     ///
     /// 树里没有 `deploy/rendered/<profile>` 的字节（它不是源，见

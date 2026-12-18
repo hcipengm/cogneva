@@ -20,6 +20,15 @@
 # 另有一格确认两套库**都**在判：只读进程内规则、漏掉清单，等于一半的门。
 # red-case: runway 家族跟非零常数比 / 读不到规则库或零条规则 → 红（或 3），判词点名规则与序列
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
@@ -38,7 +47,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 seed() { # $1=用例目录：两套库都在
-  mkdir -p "$1/deploy/k3s/observability/manifests" "$1/deploy/assets/files"
+  mkdir -p "$1/deploy/observability/manifests" "$1/deploy/assets/files"
 }
 # 进程内规则：stdin 每行 name|promql|condkey|num
 json_rules() { # $1=树，stdin 每行一条。生成器单独落盘：`python3 - <<PY` 会吃掉调用方的管道
@@ -57,7 +66,7 @@ PY
   python3 "$work/.json-maker.py" "$1/deploy/assets/files/cogneva.json"
 }
 yaml_rule() { # $1=树 $2=告警名 $3=表达式（原样写进 expr:）
-  cat >"$1/deploy/k3s/observability/manifests/10-$2.yaml" <<YAML
+  cat >"$1/deploy/observability/manifests/10-$2.yaml" <<YAML
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -76,7 +85,7 @@ YAML
 run() { # $1=树 [args...]
   local tree="$1"; shift
   python3 "$gate" "$tree/deploy/assets/files/cogneva.json" \
-                  "$tree/deploy/k3s/observability/manifests" "$@" 2>&1
+                  "$tree/deploy/observability/manifests" "$@" 2>&1
 }
 
 # 1. 没有 runway 规则：绿，且汇总行说得出「判了 0 条 runway」
@@ -157,7 +166,7 @@ ck_has "11. 说清是哪一边读不到" "$out" "manifest directory is not there
 
 # 12. 清单解析不了 ⇒ 3，并点名那份文件
 t="$work/bad-yaml"; seed "$t"
-printf 'kind: PrometheusRule\nspec: [unclosed\n' >"$t/deploy/k3s/observability/manifests/10-bad.yaml"
+printf 'kind: PrometheusRule\nspec: [unclosed\n' >"$t/deploy/observability/manifests/10-bad.yaml"
 printf 'disk_high|node_disk_usage_pct|greater_than|85\n' | json_rules "$t"
 out="$(run "$t")"; ck_rc "12. 解析不了 ⇒ 3" 3 "$?"
 ck_has "12. 点名是哪份文件" "$out" "cannot parse 10-bad.yaml"

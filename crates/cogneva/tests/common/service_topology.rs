@@ -27,7 +27,7 @@ pub const MAIN: &str = "crates/cogneva/src/main.rs";
 /// 预渲染产物：`helm install` 投递的那份字节。每个 profile 一个目录。
 pub const RENDERED: &str = "deploy/rendered";
 /// 观测面直接 apply 的那批清单：`PrometheusRule`、`ServiceMonitor`、Grafana 面板。
-pub const OBSERVABILITY_MANIFESTS: &str = "deploy/k3s/observability/manifests";
+pub const OBSERVABILITY_MANIFESTS: &str = "deploy/observability/manifests";
 
 /// 观测清单目录下的每一篇文档，带它所在文件的名字，按文件名与文件内顺序。
 ///

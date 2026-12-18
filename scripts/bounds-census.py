@@ -53,6 +53,9 @@ def rust_files(root: Path):
         text = str(path)
         if "/tests/" in text or path.name.endswith("_test.rs"):
             continue
+        # 观测栈渲染器的内嵌资产是 YAML/夹具语料数据，不是可执行代码里的界。
+        if "/render/observability/assets_" in text:
+            continue
         yield path
 
 
@@ -362,6 +365,8 @@ SKIP_PARTS = (
     # 迁移是历史：一条已经跑过的 `LIMIT`／`INTERVAL` 不是今天的旋钮，改不了也不该改。
     # 它进清单只会把「存量」读大，读的人还得逐条确认它不可动。
     "/migrations/",
+    # 观测栈渲染器的内嵌资产是语料数据（清单/规则/夹具字节），不是代码里的界。
+    "/render/observability/assets_",
 )
 
 CLOCK_RE = re.compile(

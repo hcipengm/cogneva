@@ -16,7 +16,7 @@ YAML 解析——chart 的模板里有 Go 模板语法，解析器进不去，�
 写得清清楚楚：块的第一条列表项的缩进就是这一层的缩进，只有同缩进的条目属于同一层
 （更深的是它们的子列表，例如 containers 里的 env）。
 
-读的文件：现场生成的 `deploy/rendered/*/` 与手写的 `deploy/k3s/observability/manifests/`。
+读的文件：现场生成的 `deploy/rendered/*/` 与手写的 `deploy/observability/manifests/`。
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ LIST_KEYS = (
 
 SOURCES = (
     "deploy/rendered/*/*.yaml",
-    "deploy/k3s/observability/manifests/*.yaml",
+    "deploy/observability/manifests/*.yaml",
 )
 
 

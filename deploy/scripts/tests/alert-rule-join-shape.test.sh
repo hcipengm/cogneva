@@ -22,6 +22,15 @@
 #   6. 文件不存在 / JSON 读不了 -> rc=3，且判词说「看不了，不是一致」。
 # red-case: 摘掉 build_gate_slot_held_too_long 的 group_left () / 改坏 on() 的键集 → 门必须红并点名
 set -euo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
@@ -140,7 +149,7 @@ ok "读到零条规则 -> rc=3"
 #    放一份进去 -> 红并点名文件与行号。那是 subject 门的前身走过的弯路：规则改落在
 #    manifest 里，chart 那份 JSON 一条不少，门却再也没看过新规则。
 set +e
-out="$(bash "${gate}" "${config}" "${repo}/deploy/k3s/observability/manifests")"; rc=$?
+out="$(bash "${gate}" "${config}" "${repo}/deploy/observability/manifests")"; rc=$?
 set -e
 [ "${rc}" -eq 0 ] || fail "真清单不该让这条门红，实际 rc=${rc}：${out}"
 grep -q '射程守卫' <<<"${out}" || fail "汇总里没有射程守卫那一行：${out}"

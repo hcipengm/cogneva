@@ -21,6 +21,8 @@
 //! readers. The remaining workloads move here workload by workload; the chart
 //! files are read-only until their port lands and are deleted as it completes.
 
+pub mod observability;
+
 use serde_json::{json, Value};
 
 use cog_core::contract::observability::METRICS_PATH;

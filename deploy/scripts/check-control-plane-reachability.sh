@@ -57,7 +57,7 @@
 # name / namespace / labels 三项，门把它与清单建出来的 Pod 一视同仁地拿去匹配对端
 # （端口、卷、探针不登记——那些由创建者决定，本仓没有可比对象）。
 #
-# `deploy/k3s/observability/` 整棵不在本门内：那 21 份清单由安装脚本与收敛循环交付，
+# `deploy/observability/` 整棵不在本门内：那 21 份清单由安装脚本与收敛循环交付，
 # 它们指向的 Service（grafana / prometheus）由 kube-prometheus-stack 提供、Secret 由
 # 安装期随机生成，第 5、6 族在那棵子树里**没有可比对象**；要判只能按对象写豁免表，
 # 而豁免表正是「判据看起来覆盖了、实际靠名单」的那种形状。代价写在明处：那棵子树

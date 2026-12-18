@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# reads: deploy/k3s/observability/manifests/*.yaml subject
+# reads: deploy/observability/manifests/*.yaml subject
 # reads: deploy/assets/files/cogneva.json subject
 # principle: feedback_the_missing_hop_of_ownership_belongs_on_the_rule_not_in_a_join_table
 # 告警的「归谁」那一跳：一条会被投递出去（带 `cogneva_io_managed`）的规则，必须同时申报
@@ -23,7 +23,7 @@
 #
 # 射程两套，因为告警有两个写者，两边都会往同一张 `alerts` 表里写行：
 #
-#   1. `deploy/k3s/observability/manifests/` 里的 PrometheusRule 清单（Prometheus 求值、
+#   1. `deploy/observability/manifests/` 里的 PrometheusRule 清单（Prometheus 求值、
 #      镜像进表）。这里判两向：带 `cogneva_io_managed` 的缺面即红；面标签挂在不投递的
 #      规则上也红。
 #   2. chart 里那套由进程自己求值的规则（`deploy/assets/files/cogneva.json` 的
@@ -38,9 +38,18 @@
 #
 # 用法：bash deploy/scripts/check-alert-rule-faces.sh [manifest 目录] [chart 配置路径]
 set -euo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-MANIFESTS="${1:-${ROOT}/deploy/k3s/observability/manifests}"
+MANIFESTS="${1:-${ROOT}/deploy/observability/manifests}"
 CHART_CONFIG="${2:-${ROOT}/deploy/assets/files/cogneva.json}"
 [ -d "${MANIFESTS}" ] || { echo "找不到规则目录：${MANIFESTS}" >&2; exit 2; }
 [ -f "${CHART_CONFIG}" ] || { echo "找不到 chart 配置：${CHART_CONFIG}" >&2; exit 2; }

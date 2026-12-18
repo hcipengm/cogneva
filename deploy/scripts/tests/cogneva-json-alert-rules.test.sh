@@ -32,12 +32,21 @@
 #
 # 跑法：bash deploy/scripts/tests/cogneva-json-alert-rules.test.sh
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 runner="${repo}/deploy/scripts/test-acceptance-census-alert-rules.sh"
 config="${repo}/deploy/assets/files/cogneva.json"
-case_file="${repo}/deploy/k3s/observability/tests/cogneva-json-boot-phase-footprint.test.yaml"
+case_file="${repo}/deploy/observability/tests/cogneva-json-boot-phase-footprint.test.yaml"
 rule="boot_phase_footprint_grew"
 
 pass=0; fail=0
@@ -116,7 +125,7 @@ run "${work}/c4d.json"
 # （2026-11-02 在账本上量的：38.6% 对 6.2%，角色都一样）。只按 actor 折叠时，健康的那面
 # 把掉到地上的那面加成 0.38，规则在那一小时一声不响——而那一面此刻正为每个 token 付全价。
 # 这一格证明缓存命中率那份夹具真的在为「面要分开判」站岗。
-cache_case="${repo}/deploy/k3s/observability/tests/cogneva-json-llm-cache-hit.test.yaml"
+cache_case="${repo}/deploy/observability/tests/cogneva-json-llm-cache-hit.test.yaml"
 mutate "${work}/c4e.json" 'rule["promql"] = rule["promql"].replace("sum by (actor, api_style)", "sum by (actor)").replace("and on (actor, api_style)", "and on (actor)").replace("max by (actor, api_style)", "max by (actor)")' llm_cache_hit_share_collapsed
 run "${work}/c4e.json" "${cache_case}"
 [ "$rc" -eq 1 ] && ok "退回只按 actor 折叠缓存命中率：单测红（健康的面会盖住掉到地上的面）" \
@@ -151,7 +160,7 @@ run "$config" "${work}/missing.test.yaml"
 # 所以按批起后台任务：每份写自己的输出文件，跑完再按目录顺序回报——判词和顺序都与
 # 串行时一致，省下的只是等 promtool 的那段墙钟。并发数跟核数走、上限 8：CI 的 runner
 # 只有 4 核，再往上只是多抢内存，而 promtool 自己是单线程的。
-fixtures=("${repo}"/deploy/k3s/observability/tests/cogneva-json-*.test.yaml)
+fixtures=("${repo}"/deploy/observability/tests/cogneva-json-*.test.yaml)
 if [ ! -e "${fixtures[0]}" ]; then
     bad "夹具目录里一份 cogneva-json-*.test.yaml 都没有" "至少一份" "0"
 else
@@ -177,7 +186,7 @@ fi
 # 5c) 告警出口那条规则的 `unless` 腿是承重的：删掉它，「watcher 自己在跑」那格必须红。
 # 这一格证明上面那份新夹具不是橡皮图章——它真的会在规则被改坏时说话。
 mutate "${work}/c7.json" 'rule["promql"] = rule["promql"].split(" unless")[0]' "alert_batch_reached_no_outlet"
-run "${work}/c7.json" "${repo}/deploy/k3s/observability/tests/cogneva-json-alert-pipeline.test.yaml"
+run "${work}/c7.json" "${repo}/deploy/observability/tests/cogneva-json-alert-pipeline.test.yaml"
 [ "$rc" -eq 1 ] && ok "删掉 unless 腿：夹具红（watcher 在跑时不该报「没有出口」）" \
     || bad "删掉 unless 腿应红" "1" "$rc"
 
@@ -187,7 +196,7 @@ run "${work}/c7.json" "${repo}/deploy/k3s/observability/tests/cogneva-json-alert
 # 改回去时一声不响。判据是数——同一份序列（41、40、41）在包络读法下是 1，在旧读法下是
 # 71.75，而 `> 0` 的判词两种读法都亮，只有值断言分得开。
 mutate "${work}/c9.json" 'rule["promql"] = "max(increase(cogneva_change_tier_total[24h])) unless max(increase(cogneva_change_tier_total{tier=\"real_gate\"}[24h])) > 0"' "change_tier_routing_inert"
-run "${work}/c9.json" "${repo}/deploy/k3s/observability/tests/cogneva-json-store-counter-window.test.yaml"
+run "${work}/c9.json" "${repo}/deploy/observability/tests/cogneva-json-store-counter-window.test.yaml"
 [ "$rc" -eq 1 ] && ok "长窗口规则退回 increase：值夹具红" \
     || bad "退回 increase 应红" "1" "$rc"
 

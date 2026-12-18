@@ -11,7 +11,7 @@
 # 不问"值合不合理"——后者取决于负载事实，不是结构问题。
 #
 # 被查的文件由**内容**发现（`deploy/` 下谁写了探针就查谁），不列在名单里：名单
-# 必然会漏掉新长出来的目录——`k3s/observability/manifests/` 与 `k8s/` 就是这么
+# 必然会漏掉新长出来的目录——`observability/manifests/` 与 `k8s/` 就是这么
 # 漏掉的，两处正在犯这条判据要治的病（漏 timeoutSeconds）。为了让"漏掉"这件事
 # 在结构上不可能，判据同时核对**覆盖面 census**：今天带探针的目录集合等于一个
 # 显式声明的集合，多出一个目录即失败，逼下一次加树的人把它纳入判据。
@@ -99,7 +99,7 @@ for path in sorted((repo / "deploy").rglob("*.yaml")):
 # 覆盖面 census：带探针的目录集合必须与声明一致。两个方向都会失败——新目录出现
 # （有人加了一份带探针的清单而没进判据）或目录消失（有人搬了树而声明没跟上）。
 declared_trees = {
-    "k3s/observability/manifests",
+    "observability/manifests",
     "k8s",
     "monitoring",
     "patroni",

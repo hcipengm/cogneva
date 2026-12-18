@@ -26,6 +26,15 @@
 #      停用名单那一行本身就是判据的依据，沿革注释与夹具另有正当的裸出现）。
 # red-case: 普通规则丢掉聚合 / 豁免表点名不存在的规则 / 两参形态第二个实参是裸选择器 → 红并点名
 set -euo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
@@ -38,7 +47,7 @@ command -v python3 >/dev/null || { echo "缺少依赖：python3" >&2; exit 2; }
 work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 
-manifests="${repo}/deploy/k3s/observability/manifests"
+manifests="${repo}/deploy/observability/manifests"
 python3 - "${config}" "${work}" "${manifests}" <<'PYEOF'
 import json, sys
 src, out = sys.argv[1], sys.argv[2]
@@ -256,7 +265,7 @@ grep -q 'ALERT SUBJECT OK' <<<"${out}" || fail "绿的时候也要报判词：${
 
 # 1b. 真文件走默认参数时必须把 manifest 侧也读进来，并报出它读了多少条。
 #     这一条钉的是「manifest 里的规则也在射程内」：只读 chart 的那一版会把
-#     deploy/k3s/observability/manifests 里那 6 条告警全部静默放过。
+#     deploy/observability/manifests 里那 6 条告警全部静默放过。
 out="$(bash "${gate}" "${config}")" || fail "真规则文件（含 manifest）被判红：${out}"
 grep -q "manifest 规则 $(cat "${work}/manifest_rule_count") 条" <<<"${out}" \
   || fail "没有把 manifest 侧的条数报出来：${out}"

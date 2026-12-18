@@ -5,6 +5,15 @@
 # 「说过这个名字」当成「读它」。2026-10-28 手量时五种都真的发生过——登记表、注释、
 # 测试、产出者自己、以及「名字在两本登记表上都找不到」。每一格都钉一条。
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT="$(cd "$here/../.." && pwd)"
 READER="$REPO_ROOT/scripts/host/cogneva-readings-declared.sh"
@@ -26,7 +35,7 @@ tree="${work}/host-tree"
 repo="${work}/cogneva"
 mkdir -p "${tree}/scripts/data" "${tree}/scripts/host" "${tree}/scripts/gates" \
     "${repo}/crates/cog-core/src/contract" "${repo}/crates/cog-thing/src" \
-    "${repo}/deploy/k3s/observability/manifests"
+    "${repo}/deploy/observability/manifests"
 
 faces() { # <面名> <首读数> … → 名册夹具（第 10 列是首读数）
     : >"${tree}/scripts/data/faces.tsv"
@@ -69,7 +78,7 @@ cat >"${repo}/crates/cog-core/src/contract/metric_help.rs" <<'RS'
 RS
 
 # 读者：规则文件与源码各一处，都读 `series_read`。
-cat >"${repo}/deploy/k3s/observability/manifests/90-rule.yaml" <<'YAML'
+cat >"${repo}/deploy/observability/manifests/90-rule.yaml" <<'YAML'
 expr: max(series_read) > 0
 YAML
 cat >"${repo}/crates/cog-thing/src/lib.rs" <<'RS'
@@ -127,7 +136,7 @@ cat >"${repo}/scripts/eval/from-repo-reading.sh" <<'SH'
 # reading: series=series_from_repo
 echo "series_from_repo 1"
 SH
-cat >>"${repo}/deploy/k3s/observability/manifests/90-rule.yaml" <<'YAML'
+cat >>"${repo}/deploy/observability/manifests/90-rule.yaml" <<'YAML'
 expr: max(series_from_repo) > 0
 YAML
 
@@ -141,7 +150,7 @@ RS
 
 # 记录规则的登记面：`- record: <名字>` 把一条查询发布成这个序列名——面表那一列正是当
 # PromQL 发出去的，所以这是最直接的登记。它同时也是一个读者（规则里出现这个名字）。
-cat >"${repo}/deploy/k3s/observability/manifests/16-recordingrules.yaml" <<'YAML'
+cat >"${repo}/deploy/observability/manifests/16-recordingrules.yaml" <<'YAML'
 kind: PrometheusRule
 spec:
   groups:
@@ -169,7 +178,7 @@ case "$line" in
 *) bad "2 有读者的面应 reader=1：$line" ;;
 esac
 case "$line" in
-*"deploy/k3s/observability/manifests/90-rule.yaml"*) ok "3 读者面点到规则文件" ;;
+*"deploy/observability/manifests/90-rule.yaml"*) ok "3 读者面点到规则文件" ;;
 *) bad "3 没点到规则文件：$line" ;;
 esac
 

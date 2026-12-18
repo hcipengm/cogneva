@@ -335,7 +335,7 @@ impl Obstacle {
     pub fn advice(&self) -> &'static str {
         match self {
             Obstacle::NamespaceAbsent(_) => {
-                "这个栈还没装：安装路径是 deploy/k3s/observability/scripts/install.sh（要 helm 与网络，属安装期步骤）。它不在的期间，自发现规则没有可查的数据源"
+                "这个栈还没装：安装路径是 deploy/observability/scripts/install.sh（要 helm 与网络，属安装期步骤）。它不在的期间，自发现规则没有可查的数据源"
             }
             Obstacle::CrdAbsent(_) => {
                 "指标栈的 CRD 不存在：install.sh 里的 helm 那一步没走完（ServiceMonitor/PodMonitor 无处可落）"
@@ -609,32 +609,30 @@ impl StackConvergence {
             return ConvergenceVerdict::NoEvidence("读不到 bare 仓库的分支 rev".into());
         }
         let dir = self.cfg.manifest_dir.trim_end_matches('/').to_string();
-        let files = match self.deployer.git_ls_dir(rev, &dir).await {
+        // 观测栈清单由 typed renderer 在目标 rev 现场生成，不再从仓里手写目录
+        // 读；文件表与内容都来自同一份渲染输出，处置表也随它一起产出。
+        let rendered = match self.deployer.render_observability_manifests_at(rev).await {
             Ok(files) => files,
             Err(e) => {
                 self.note_failure(CheckFailure::ObservabilityDeclarationUnreadable);
-                return ConvergenceVerdict::NoEvidence(format!("{dir} 列不出文件: {e}"));
+                return ConvergenceVerdict::NoEvidence(format!("观测栈清单渲染不出来: {e}"));
             }
         };
-        let dispositions = match self
-            .deployer
-            .git_show(rev, &format!("{dir}/{DISPOSITIONS_FILE}"))
-            .await
-        {
-            Ok(text) => match parse_dispositions(&text) {
-                Ok(entries) => entries,
-                Err(e) => {
-                    self.note_failure(CheckFailure::ObservabilityDeclarationUnreadable);
-                    return ConvergenceVerdict::NoEvidence(format!(
-                        "{DISPOSITIONS_FILE} 读不了: {e}"
-                    ));
-                }
-            },
+        let dispositions_text = match rendered.get(DISPOSITIONS_FILE) {
+            Some(text) => text.clone(),
+            None => {
+                self.note_failure(CheckFailure::ObservabilityDeclarationUnreadable);
+                return ConvergenceVerdict::NoEvidence(format!("{DISPOSITIONS_FILE} 没有产出"));
+            }
+        };
+        let dispositions = match parse_dispositions(&dispositions_text) {
+            Ok(entries) => entries,
             Err(e) => {
                 self.note_failure(CheckFailure::ObservabilityDeclarationUnreadable);
-                return ConvergenceVerdict::NoEvidence(format!("{DISPOSITIONS_FILE} 读不到: {e}"));
+                return ConvergenceVerdict::NoEvidence(format!("{DISPOSITIONS_FILE} 读不了: {e}"));
             }
         };
+        let files: Vec<String> = rendered.keys().cloned().collect();
         // 漏登记的清单按交付处理，但要说出来：门禁拦得住提交，拦不住一个别人
         // 手工推到 bare 的 rev。
         let unregistered = unregistered_files(&files, &dispositions);
@@ -657,12 +655,14 @@ impl StackConvergence {
         let mut deliverable_docs = 0usize;
         let mut skipped_classes: Vec<String> = Vec::new();
         for file in &plan.deliver {
-            let path = format!("{dir}/{file}");
-            let text = match self.deployer.git_show(rev, &path).await {
-                Ok(text) => text,
-                Err(e) => {
+            let path = file.clone();
+            let text = match rendered.get(file) {
+                Some(text) => text.clone(),
+                None => {
                     self.note_failure(CheckFailure::ObservabilityDeclarationUnreadable);
-                    return ConvergenceVerdict::NoEvidence(format!("{path} 读不到: {e}"));
+                    return ConvergenceVerdict::NoEvidence(format!(
+                        "{path} 读不到: 渲染输出里没有"
+                    ));
                 }
             };
             let docs = match split_docs(&text, &path) {

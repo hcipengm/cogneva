@@ -50,6 +50,25 @@ DURATION = re.compile(r"^(-?)(\d+(?:\.\d+)?)([smhd])$")
 SAMPLE = re.compile(r"^(-?[_0-9.eE]+|NaN|stale)(?:([+-][0-9.]+))?(?:x(\d+))?$")
 
 
+
+
+def _ensure_generated_observability():
+    import pathlib
+    import subprocess
+
+    root = pathlib.Path(__file__).resolve().parents[2]
+    cache = root / "deploy" / "scripts" / "lib" / "rendered-cache.sh"
+    if cache.is_file():
+        subprocess.run(
+            ["bash", str(cache), "--ensure", str(root)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+
+
+_ensure_generated_observability()
+
 def minutes(text: str) -> float:
     """promtool durations: `30m`, `1h`, and a bare number is minutes."""
     m = DURATION.match(str(text).strip())
@@ -204,8 +223,8 @@ def main(argv):
         if a.startswith("-"):
             print(f"check-alert-rule-fixture-window-jump: unknown argument {a}", file=sys.stderr)
             return 2
-    tests_dir = args[0] if args else "deploy/k3s/observability/tests"
-    manifests_dir = args[1] if len(args) > 1 else "deploy/k3s/observability/manifests"
+    tests_dir = args[0] if args else "deploy/observability/tests"
+    manifests_dir = args[1] if len(args) > 1 else "deploy/observability/manifests"
 
     try:
         cases, violations = judge(tests_dir, manifests_dir)

@@ -38,6 +38,20 @@ use self::fsio::walk_files;
 
 pub use self::lex::BraceShape;
 
+/// 渲染器内嵌的观测栈资产模块：它们是把规则/清单/夹具字节作为 raw string 数据
+/// 编制进二进制的载体，不是会执行的逻辑；文本扫描判的是代码里写下的第二份事实，
+/// 不应把数据语料里的样例当成代码行为。
+fn is_generated_observability_assets(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if !name.starts_with("assets_") || !name.ends_with(".rs") {
+        return false;
+    }
+    path.components().any(|c| c.as_os_str() == "observability")
+        && path.components().any(|c| c.as_os_str() == "render")
+}
+
 /// 一次普查至少该读到多少个生产源文件。
 ///
 /// 测到的那一天 `crates/*/src` 加 `build.rs` 有 700 余个。
@@ -114,6 +128,7 @@ pub fn all_crate_files(root: &Path) -> Vec<PathBuf> {
 pub fn crate_files_of(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     walk_files(&root.join("crates"), &["rs"], &["target", ".git"], &mut out);
+    out.retain(|path| !is_generated_observability_assets(path));
     out.sort();
     out
 }
@@ -236,6 +251,7 @@ pub fn relative_name(root: &Path, path: &Path) -> String {
 fn sources_of_crate(crate_dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     walk_files(&crate_dir.join("src"), &["rs"], &[], &mut out);
+    out.retain(|path| !is_generated_observability_assets(path));
     let build_script = crate_dir.join("build.rs");
     if build_script.is_file() {
         out.push(build_script);

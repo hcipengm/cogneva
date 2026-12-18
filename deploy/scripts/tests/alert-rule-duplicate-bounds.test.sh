@@ -19,6 +19,15 @@
 # 另外三条读不到的路各自一格：目录不在、YAML 解析不了、规则表为空——它们必须退 3，
 # 因为「没读到」与「没有重复」在报告上长得一模一样，而后者是最坏的假答案。
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
@@ -39,11 +48,11 @@ trap 'rm -rf "$work"' EXIT
 
 # 一份最小树：manifest 目录 + 进程内规则文件，两边都换得动。
 seed() { # $1=用例目录
-  mkdir -p "$1/deploy/k3s/observability/manifests" "$1/deploy/assets/files"
+  mkdir -p "$1/deploy/observability/manifests" "$1/deploy/assets/files"
 }
 # 清单里的一条规则，表达式原样给。
 yaml_rule() { # $1=树 $2=告警名 $3=表达式
-  cat >"$1/deploy/k3s/observability/manifests/10-$2.yaml" <<YAML
+  cat >"$1/deploy/observability/manifests/10-$2.yaml" <<YAML
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -166,7 +175,7 @@ t="$work/windows"; seed "$t"
 yaml_rule "$t" EarlyWarn 'stale_state > 0'
 printf 'confirmed|min_over_time(stale_state[30m])|>|0\n' | json_rules "$t"
 # 给清单那条补上 for: 15m
-python3 - "$t/deploy/k3s/observability/manifests/10-EarlyWarn.yaml" <<'PY'
+python3 - "$t/deploy/observability/manifests/10-EarlyWarn.yaml" <<'PY'
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read().replace("          expr:", "          for: 15m\n          expr:")
@@ -189,7 +198,7 @@ ck_has "10. 说清是哪一边读不到" "$out" "manifest directory is not there
 
 # 11. YAML 解析不了 ⇒ 读不到（3）
 t="$work/bad-yaml"; seed "$t"
-printf 'kind: PrometheusRule\nspec: [unclosed\n' >"$t/deploy/k3s/observability/manifests/10-bad.yaml"
+printf 'kind: PrometheusRule\nspec: [unclosed\n' >"$t/deploy/observability/manifests/10-bad.yaml"
 printf 'x|y|>|0\n' | json_rules "$t"
 out="$(run "$t")"; ck_rc "11. YAML 解析不了 ⇒ 3" 3 "$?"
 ck_has "11. 点名是哪份文件" "$out" "cannot parse 10-bad.yaml"

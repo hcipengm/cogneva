@@ -26,13 +26,22 @@
 #
 # 退出码：0 绿 / 1 红 / 2 用法不对 / 3 读不到（配置或夹具不在——看不了不是一致）。
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/../.." && pwd)
 
 # 覆盖口只给夹具用：它把配置复制到临时文件里加一条规则，看这一笔会不会红。
 config="${COGNEVA_ALERT_CONFIG:-${root}/deploy/assets/files/cogneva.json}"
-fixtures_dir="${COGNEVA_ALERT_FIXTURES:-${root}/deploy/k3s/observability/tests}"
+fixtures_dir="${COGNEVA_ALERT_FIXTURES:-${root}/deploy/observability/tests}"
 baseline_file="${COGNEVA_ALERT_COVERAGE_BASELINE:-${here}/alert-rule-firing-coverage.baseline}"
 
 stock=0

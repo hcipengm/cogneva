@@ -23,7 +23,7 @@ KNOWN_EXT = {
     ".json", ".env", ".ini", ".properties", ".proto", ".xml", ".md", ".html", ".css",
 }
 CODE_DIRS = ("crates", "deploy", "scripts", ".github", "web")
-SKIP_PARTS = ("/tests/", "/rendered/", "/node_modules/", "/target/", "/__pycache__/", "/migrations/", "/dist/")
+SKIP_PARTS = ("/tests/", "/rendered/", "/node_modules/", "/target/", "/__pycache__/", "/migrations/", "/dist/", "/render/observability/assets_")
 
 
 def _brace_deltas(lines, suffix):

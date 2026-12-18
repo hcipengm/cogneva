@@ -33,8 +33,8 @@ use cog_reflection::observability_stack::{
 };
 use cog_reflection::{classify_doc, DocFate};
 
-const MANIFEST_DIR: &str = "deploy/k3s/observability/manifests";
-const INSTALL_SH: &str = "deploy/k3s/observability/scripts/install.sh";
+const MANIFEST_DIR: &str = "deploy/observability/manifests";
+const INSTALL_SH: &str = "deploy/observability/scripts/install.sh";
 const RBAC_FILE: &str = "12-stack-convergence-rbac.yaml";
 const RENDERED_EVOLUTION_CONFIGMAP: &str =
     "deploy/rendered/k3s-single/10-configmap-cogneva-evolution-config.yaml";
@@ -406,7 +406,7 @@ fn the_deploy_surfaces_and_the_code_default_agree_on_where_the_stack_lives() {
     // 安装脚本用 SCRIPT_DIR/../manifests 定位同一处：两个消费面读的必须是同一批
     // 文件，不能靠"我记得改了两边"。
     let install_dir =
-        std::fs::canonicalize(repo_root().join("deploy/k3s/observability/scripts/../manifests"))
+        std::fs::canonicalize(repo_root().join("deploy/observability/scripts/../manifests"))
             .expect("安装脚本的清单目录不存在");
     let code_dir = std::fs::canonicalize(manifest_dir()).expect("清单目录不存在");
     assert_eq!(install_dir, code_dir);
@@ -519,7 +519,7 @@ fn rendered_evolution_env(key: &str) -> Vec<(String, String)> {
 /// 抓取间隔或重标签链时会红；后者只在一整块被删掉时红。
 #[test]
 fn the_reachability_profiles_share_one_external_probe_block() {
-    const DIR: &str = "deploy/k3s/observability/helm";
+    const DIR: &str = "deploy/observability/helm";
     let read = |name: &str| -> String {
         let path = repo_root().join(DIR).join(name);
         std::fs::read_to_string(&path)

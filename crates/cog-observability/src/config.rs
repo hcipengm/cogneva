@@ -214,7 +214,7 @@ pub struct InfraWatchConfig {
     ///
     /// This table's primary writer is the loop below: it evaluates `rules`
     /// itself and books what it sees. Rules that live in a PrometheusRule
-    /// (`deploy/k3s/observability/manifests/*.yaml`) are evaluated by
+    /// (`deploy/observability/manifests/*.yaml`) are evaluated by
     /// Prometheus instead, and their firing exists only on its `ALERTS` face.
     /// With no Alertmanager in the cluster that is where the chain stops: the
     /// rule fires, no row appears, nothing is told to anyone, and the only way

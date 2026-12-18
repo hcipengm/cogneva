@@ -1,4 +1,4 @@
-// reads: deploy/k3s/observability/helm/*.yaml subject
+// reads: deploy/observability/helm/*.yaml subject
 //! principle: feedback_a_closed_state_set_must_route_an_unrecognized_verdict_to_a_non_pass_state
 //! principle: feedback_a_row_is_an_event_so_the_agreeing_state_needs_its_own_series
 //! principle: feedback_a_rule_and_the_name_it_reads_are_locked_by_two_censuses_that_guard_opposite_directions
@@ -1314,7 +1314,7 @@ const PRODUCED: &[(&str, &str)] = &[
     // shipped rule ever writes.
     (
         "cogneva_host_nvme_util_over_50_fraction_5m",
-        "deploy/k3s/observability/manifests/15-prometheusrule-host-readings.yaml",
+        "crates/cogneva/src/render/observability/assets_manifests.rs",
     ),
 ];
 
@@ -2074,7 +2074,7 @@ fn shipped_rules() -> Vec<(String, String)> {
 /// profile rather than profiles, so they carry no retention and are skipped by
 /// the same test that reads the key.
 fn shipped_prometheus_retentions() -> Vec<(String, u64)> {
-    let dir = repo_root().join("deploy/k3s/observability/helm");
+    let dir = repo_root().join("deploy/observability/helm");
     let entries = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("helm values directory unreadable at {}: {e}", dir.display()));
     let mut out = Vec::new();
@@ -2367,11 +2367,11 @@ fn the_pod_label_an_alert_rule_reads_through_is_allowlisted_in_every_profile() {
     for (profile, values) in [
         (
             "default",
-            read_repo("deploy/k3s/observability/helm/kube-prometheus-stack-values.yaml"),
+            read_repo("deploy/observability/helm/kube-prometheus-stack-values.yaml"),
         ),
         (
             "small",
-            read_repo("deploy/k3s/observability/helm/kube-prometheus-stack-values-small.yaml"),
+            read_repo("deploy/observability/helm/kube-prometheus-stack-values-small.yaml"),
         ),
     ] {
         let allowed = values

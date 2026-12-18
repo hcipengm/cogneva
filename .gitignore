@@ -32,6 +32,13 @@ cogneva.json
 # fully decide them, and every reader generates them at read time through
 # deploy/scripts/lib/rendered-cache.sh. Nothing to keep in sync with the chart.
 deploy/rendered/
+deploy/observability/helm/
+deploy/observability/manifests/
+deploy/observability/tests/
+deploy/observability/traefik-metrics-helmchartconfig.yaml
+deploy/observability/.stamp
+deploy/observability/.manifest
+deploy/.observability.tmp.*
 deploy/.rendered.lock
 deploy/.rendered.tmp.*
 deploy/.rendered.old.*

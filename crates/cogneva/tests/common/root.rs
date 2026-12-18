@@ -27,6 +27,7 @@ pub fn repo_root() -> PathBuf {
         let manifest = dir.join("Cargo.toml");
         if let Ok(text) = std::fs::read_to_string(&manifest) {
             if text.contains("[workspace]") {
+                ensure_generated_observability(&dir);
                 return dir;
             }
         }
@@ -37,6 +38,33 @@ pub fn repo_root() -> PathBuf {
             );
         }
     }
+}
+
+/// 读 `deploy/observability` 的判据在 `repo_root()` 第一次被调用时把渲染产物生成
+/// 出来：观测栈清单/values/夹具同样不落仓，读者在读取那一刻现场渲染。进程内只做
+/// 一次；渲染链不在的夹具/裁剪树原样放过。
+fn ensure_generated_observability(root: &Path) {
+    static DONE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    DONE.get_or_init(|| {
+        let script = root.join("deploy/scripts/lib/rendered-cache.sh");
+        if !script.is_file() {
+            return;
+        }
+        let status = std::process::Command::new("bash")
+            .arg(&script)
+            .arg("--ensure")
+            .arg(root)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        if let Ok(status) = status {
+            assert!(
+                status.success(),
+                "{} --ensure 失败：观测栈清单必须由渲染器现场生成，先修好渲染链",
+                script.display()
+            );
+        }
+    });
 }
 
 /// 渲染产物的根：`<仓根>/deploy/rendered`，返回之前先让 chart 现场把它生成出来。
