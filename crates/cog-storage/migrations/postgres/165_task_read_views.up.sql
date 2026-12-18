@@ -106,6 +106,41 @@ CROSS JOIN LATERAL (SELECT e.attributes::jsonb AS body OFFSET 0) a
 WHERE e.kind IN ('task_defined', 'task.defined')
   AND e.task_id IS NOT NULL;
 
+-- Index staging helpers for the ledger fold. They expose only the envelope
+-- keys and the few filter cells the ledger query needs before it fetches the
+-- winning definition rows from task_definition_read; keeping the payload casts
+-- here lets the Rust query join the partial indexes without casting text.
+CREATE OR REPLACE VIEW task_definition_keys AS
+SELECT
+    e.task_id AS task_id,
+    COALESCE(e.task_rev, 1) AS rev,
+    e.at AS at,
+    NULLIF(e.workspace, '') AS workspace_id,
+    CASE
+        WHEN jsonb_typeof(e.attributes::jsonb->'task'->'task_type') = 'object'
+        THEN NULLIF(e.attributes::jsonb->'task'->'task_type'->>'custom', '')
+        ELSE e.attributes::jsonb->'task'->>'task_type'
+    END AS kind,
+    NULLIF(e.attributes::jsonb->'task'->>'venue', '') AS venue,
+    COALESCE((e.attributes::jsonb->'task'->>'is_executable')::boolean, TRUE) AS is_executable,
+    NULLIF(e.attributes::jsonb->'task'->>'face_id', '') AS face_id
+FROM cogneva_event e
+WHERE e.kind IN ('task_defined', 'task.defined')
+  AND e.task_id IS NOT NULL;
+
+CREATE OR REPLACE VIEW task_leases AS
+SELECT
+    e.task_id AS task_id,
+    e.seq AS seq,
+    e.at AS at,
+    e.event_id AS event_id,
+    NULLIF(e.attributes::jsonb->>'owner', '') AS lease_owner,
+    NULLIF(e.attributes::jsonb->>'expires_at', '')::timestamptz AS lease_expires_at
+FROM cogneva_event e
+WHERE e.kind IN ('task', 'task.leased')
+  AND e.step = 'leased'
+  AND e.task_id IS NOT NULL;
+
 CREATE OR REPLACE VIEW task_design_docs_read AS
 SELECT
     d.task_id,

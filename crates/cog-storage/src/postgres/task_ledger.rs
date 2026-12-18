@@ -277,24 +277,7 @@ pub(crate) fn ledger_sql(inner: &str, outer: &str) -> String {
         r#"
 WITH latest_keys AS (
     SELECT DISTINCT ON (task_id) task_id, rev
-    FROM (
-        SELECT e.task_id AS task_id,
-               COALESCE(e.task_rev, 1) AS rev,
-               e.at AS at,
-               NULLIF(e.workspace, '') AS workspace_id,
-               CASE
-                   WHEN jsonb_typeof(e.attributes::jsonb->'task'->'task_type') = 'object'
-                   THEN NULLIF(e.attributes::jsonb->'task'->'task_type'->>'custom', '')
-                   ELSE e.attributes::jsonb->'task'->>'task_type'
-               END AS kind,
-               NULLIF(e.attributes::jsonb->'task'->>'venue', '') AS venue,
-               COALESCE((e.attributes::jsonb->'task'->>'is_executable')::boolean, TRUE)
-                   AS is_executable,
-               NULLIF(e.attributes::jsonb->'task'->>'face_id', '') AS face_id
-        FROM cogneva_event e
-        WHERE e.kind IN ('task_defined', 'task.defined')
-          AND e.task_id IS NOT NULL
-    ) s
+    FROM task_definition_keys s
     WHERE {inner}
     ORDER BY task_id, rev DESC, at DESC
 ), latest_def AS (
@@ -371,13 +354,9 @@ SELECT d.workspace_id       AS workspace_id,
          ORDER BY attempt_no DESC LIMIT 1
        ) a ON TRUE
   LEFT JOIN LATERAL (
-        SELECT NULLIF(e.attributes::jsonb->>'owner', '') AS lease_owner,
-               NULLIF(e.attributes::jsonb->>'expires_at', '')::timestamptz
-                   AS lease_expires_at
-          FROM cogneva_event e
-         WHERE e.kind IN ('task', 'task.leased')
-           AND e.step = 'leased'
-           AND e.task_id = d.task_id
+        SELECT e.lease_owner, e.lease_expires_at
+          FROM task_leases e
+         WHERE e.task_id = d.task_id
            AND t.to_state = 'running'
          ORDER BY e.seq DESC, e.at DESC, e.event_id DESC
          LIMIT 1
