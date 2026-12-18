@@ -4542,9 +4542,13 @@ fn verify_package_against_manifest(
             ));
         } else {
             let path = pkg_dir.join(ETCD_DIR).join(&report.name);
-            match std::fs::metadata(&path) {
+            match std::fs::symlink_metadata(&path) {
                 Err(_) => problems.push(format!(
                     "etcd: manifest declares snapshot {:?} but the package does not hold it",
+                    report.name
+                )),
+                Ok(meta) if !meta.file_type().is_file() => problems.push(format!(
+                    "etcd: snapshot {:?} is not a regular file",
                     report.name
                 )),
                 Ok(meta) if meta.len() != report.bytes => problems.push(format!(
@@ -4568,10 +4572,13 @@ fn verify_package_against_manifest(
 
     if let Some(report) = &manifest.rendered_manifests {
         let path = pkg_dir.join(RENDER_DIR).join(RENDER_MANIFESTS_FILE);
-        match std::fs::metadata(&path) {
+        match std::fs::symlink_metadata(&path) {
             Err(_) => problems.push(
                 "rendered_manifests: manifest declares rendered manifests but the package does not hold render/manifests.yaml"
                     .to_string(),
+            ),
+            Ok(meta) if !meta.file_type().is_file() => problems.push(
+                "rendered_manifests: render/manifests.yaml is not a regular file".to_string(),
             ),
             Ok(meta) if meta.len() != report.bytes => problems.push(format!(
                 "rendered_manifests: declared {} byte(s), package holds {}",
@@ -4863,6 +4870,9 @@ fn restore_rendered_manifests(
         return Ok(());
     };
     let src = pkg_dir.join(RENDER_DIR).join(RENDER_MANIFESTS_FILE);
+    if !std::fs::symlink_metadata(&src)?.file_type().is_file() {
+        return Err("rendered_manifests: render/manifests.yaml is not a regular file".into());
+    }
     let digest = package_digest(&src)?;
     if digest != format!("sha256:{}", report.sha256) {
         return Err(format!(
@@ -4943,6 +4953,9 @@ fn restore_etcd_snapshot(
         .into());
     }
     let source = pkg_dir.join(ETCD_DIR).join(&report.name);
+    if !std::fs::symlink_metadata(&source)?.file_type().is_file() {
+        return Err(format!("etcd: snapshot {:?} is not a regular file", report.name).into());
+    }
     let Some(target_dir) = std::env::var(RESTORE_ETCD_SNAPSHOT_DIR_ENV)
         .ok()
         .map(|value| value.trim().to_string())
