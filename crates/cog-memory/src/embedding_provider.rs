@@ -182,6 +182,18 @@ pub(crate) fn cache_dir_from_env() -> Option<std::path::PathBuf> {
     std::env::var_os(FASTEMBED_CACHE_DIR_ENV).map(std::path::PathBuf::from)
 }
 
+/// The directory fastembed would actually read weights from: `HF_HOME` wins
+/// (same precedence as hf-hub), then the explicit/mounted directory, then
+/// `FASTEMBED_CACHE_DIR`, then fastembed's own `.fastembed_cache` default.
+pub(crate) fn resolve_cache_dir(explicit: Option<std::path::PathBuf>) -> std::path::PathBuf {
+    if let Some(home) = std::env::var_os("HF_HOME") {
+        return std::path::PathBuf::from(home);
+    }
+    explicit
+        .or_else(cache_dir_from_env)
+        .unwrap_or_else(|| std::path::PathBuf::from(".fastembed_cache"))
+}
+
 impl FastEmbedProvider {
     /// Create a new provider using BGE-M3 for both dense and sparse embeddings,
     /// loading its weights from wherever fastembed's own cache setting points.
@@ -211,22 +223,19 @@ impl FastEmbedProvider {
     /// Both halves are set up from the same directory: the session and the sparse head
     /// read the same snapshot, down to the same weight files.
     pub fn try_new_with_cache_dir(cache_dir: Option<std::path::PathBuf>) -> Result<Self, String> {
-        if let Some(dir) = cache_dir.as_deref() {
-            if !cache_dir_has_weights(dir) {
-                return Err(format!(
-                    "no ONNX weights under the mounted cache directory {}: refusing to fetch \
-                     them from the model hub (that request has no timeout, so an unreachable \
-                     hub hangs this process instead of reporting a missing weight)",
-                    dir.display()
-                ));
-            }
+        let cache_dir = resolve_cache_dir(cache_dir);
+        if !cache_dir_has_weights(&cache_dir) {
+            return Err(format!(
+                "no ONNX weights under the cache directory {}: refusing to fetch them from \
+                 the model hub (that request has no timeout, so an unreachable hub hangs this \
+                 process instead of reporting a missing weight)",
+                cache_dir.display()
+            ));
         }
         let mut dense_options = fastembed::InitOptions::new(fastembed::EmbeddingModel::BGEM3)
-            .with_show_download_progress(true);
-        let head_dir = cache_dir.clone();
-        if let Some(dir) = cache_dir {
-            dense_options = dense_options.with_cache_dir(dir);
-        }
+            .with_show_download_progress(true)
+            .with_cache_dir(cache_dir.clone());
+        let head_dir = Some(cache_dir);
 
         // Dense first, and unconditionally required: it is the session every caller
         // needs, so a failure here is the provider failing, reported as such.
@@ -357,5 +366,27 @@ impl EmbeddingProvider for FastEmbedProvider {
 
     fn dimension(&self) -> usize {
         self.dim
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 默认开以后，没有权重目录的部署必须快速拒载，不能走到 fastembed 那条无超时
+    /// 的 HuggingFace 拉取上把插件 init 挂死。
+    #[test]
+    fn missing_weights_refuse_before_any_hub_fetch() {
+        if std::env::var_os("HF_HOME").is_some() {
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("cog-memory-no-weights-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let error = FastEmbedProvider::try_new_with_cache_dir(Some(dir.clone()))
+            .err()
+            .expect("an empty weight directory must be refused");
+        assert!(error.contains("refusing to fetch"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -37,7 +37,7 @@ pub const MEMORY_ENV: &[(&str, &str)] = &[
 ];
 
 /// Memory 子系统配置。
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MemoryConfig {
     pub enabled: bool,
@@ -50,25 +50,40 @@ pub struct MemoryConfig {
     pub embedding_dimension: usize,
     /// Auto-ingest AgentEnd events into memory.
     pub auto_ingest: bool,
-    /// 启动期是否加载 ONNX 向量模型（BGE-M3，dense + sparse）。
+    /// 启动期是否加载 ONNX 向量模型（BGE-M3，dense + sparse），默认开。
     ///
     /// 两个 session 读同一份权重文件（实测进程峰值 RSS：dense 与 sparse 两个
     /// session 一起 1.67GiB，单开 dense 不更小——两个 session 走的是同一批文件页，
-    /// 加第二个几乎不涨）。模型不在本地缓存时会先从 HuggingFace 拉取——离线集群
-    /// 里那次连接既不成功也不失败（客户端无超时），插件 init 会一直挂着，直到存活
-    /// 探针把 Pod 杀掉。因此只有权重已就位（由部署侧以只读卷或共享目录提供，
-    /// 权重本身不进镜像）且内存吃得下的部署才打开；其余保持关闭，向量能力缺席
-    /// 但启动不受影响。重排模型（reranker）另有开关。
+    /// 加第二个几乎不涨）。权重不进镜像，由部署侧以只读卷或共享目录提供；装载前
+    /// 先检查生效缓存目录（`HF_HOME` > 显式目录 > `FASTEMBED_CACHE_DIR` >
+    /// `.fastembed_cache`），没有权重就快速拒载并记 warn，绝不让 fastembed 发起
+    /// 无超时的 HuggingFace 拉取把插件 init 挂住。重排模型（reranker）另有开关。
     pub load_embedding_model: bool,
     /// 启动期是否加载 ONNX 重排模型（BGE-Reranker-V2-M3，实测进程峰值 RSS 1.67GiB）。
-    /// 关闭原因同 [`Self::load_embedding_model`]；其拉取路径写死
-    /// `https://huggingface.co`、不吃 `HF_ENDPOINT`，离线集群只能靠本地就位。
-    /// 与嵌入模型一样，插件装载时显式读取 `FASTEMBED_CACHE_DIR` 指名权重目录。
+    /// 默认关：它是另一个模型、独立一份 1.67GiB 常驻内存；其拉取路径写死
+    /// `https://huggingface.co`、不吃 `HF_ENDPOINT`，离线集群只能靠本地权重就位。
+    /// 与嵌入模型一样，装载前检查 `FASTEMBED_CACHE_DIR` / `HF_HOME` 等缓存目录，
+    /// 缺失时快速拒载。
     pub load_reranker_model: bool,
     /// 自动摄取（AgentEnd → 记忆三层）的运行参数。
     pub ingest: IngestConfig,
     /// 周期维护（低价值记忆自动衰减）的运行参数。
     pub maintenance: MaintenanceConfig,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            backend_type: String::new(),
+            embedding_dimension: 0,
+            auto_ingest: false,
+            load_embedding_model: true,
+            load_reranker_model: false,
+            ingest: IngestConfig::default(),
+            maintenance: MaintenanceConfig::default(),
+        }
+    }
 }
 
 /// 记忆维护管线的运行参数。代码侧 [`Default`] 只是兜底，集群上调参改
@@ -374,12 +389,13 @@ mod tests {
         cog_core::ignore_lost!(std::fs::remove_dir_all(&dir));
     }
 
-    /// 模型加载默认关：一个 2Gi 上限的 Pod 装不下 BGE-M3 的常驻权重，而本地无缓存
-    /// 时那次拉取在离线集群里不会返回，会挂着插件 init。缺省必须是"不加载"。
+    /// 嵌入模型默认开：语义召回是 summary 层的一等能力；权重不在本地时
+    /// `FastEmbedProvider` 在构造前就检查目录并快速拒载，不会去 HuggingFace
+    /// 拉取、也不会挂住插件 init。重排模型仍单独按需打开。
     #[test]
-    fn model_loads_default_off() {
+    fn embedding_model_loads_by_default() {
         let cfg = MemoryConfig::load_from(std::path::Path::new("/nonexistent/x.json")).unwrap();
-        assert!(!cfg.load_embedding_model);
+        assert!(cfg.load_embedding_model);
         assert!(!cfg.load_reranker_model);
     }
 
