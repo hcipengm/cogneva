@@ -55,7 +55,7 @@ pub async fn event_stream(pool: &sqlx::PgPool) {
         .execute(&mut *conn)
         .await
         .expect("take the event-stream migration lock");
-    let outcome = apply(&mut *conn).await;
+    let outcome = apply(&mut conn).await;
     let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(MIGRATION_LOCK)
         .execute(&mut *conn)
@@ -65,7 +65,7 @@ pub async fn event_stream(pool: &sqlx::PgPool) {
     }
 }
 
-async fn apply(mut conn: &mut PgConnection) -> Result<(), String> {
+async fn apply(conn: &mut PgConnection) -> Result<(), String> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(MIGRATIONS);
     // 这一套可以跟在**已经跑完整条链**的库后面调用（例如读者先 `init_schema` 建好
     // 用量表，再来要事件流）。重放 117 会在 150 已经删掉的列上建索引，所以终态就
@@ -87,7 +87,7 @@ async fn apply(mut conn: &mut PgConnection) -> Result<(), String> {
         }
         files.push("164_task_read_indexes.up.sql");
         files.push("165_task_read_views.up.sql");
-        if !ledger_cache_ready(&mut conn)
+        if !ledger_cache_ready(conn)
             .await
             .map_err(|e| format!("check task_ledger_cache: {e}"))?
         {
@@ -137,7 +137,7 @@ async fn apply(mut conn: &mut PgConnection) -> Result<(), String> {
             .await
             .map_err(|e| format!("apply {file}: {e}"))?;
     }
-    if !ledger_cache_ready(&mut conn)
+    if !ledger_cache_ready(conn)
         .await
         .map_err(|e| format!("check task_ledger_cache: {e}"))?
     {
