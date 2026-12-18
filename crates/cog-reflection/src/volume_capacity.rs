@@ -667,6 +667,7 @@ fn claim_from_value(v: &serde_json::Value) -> Result<LiveClaim, String> {
     let class = v
         .pointer("/spec/storageClassName")
         .and_then(|s| s.as_str())
+        .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
     // A stamp that does not parse is treated as no stamp rather than as an
