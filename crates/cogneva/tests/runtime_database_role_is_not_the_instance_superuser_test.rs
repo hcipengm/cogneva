@@ -255,7 +255,7 @@ fn every_business_workload_connects_as_the_restricted_role() {
     // 测试库那条连接也一样要钉住。它若从清单里消失，本门对 `cog_test` 的判断就变成
     // 一句没有题目的话——而它恰恰是唯一允许不是 `cog_app` 的那条业务之外的连接。
     assert!(
-        test_documents.len() >= 1,
+        !test_documents.is_empty(),
         "测试库连接串一份都没读到：变更验证那些实库用例靠它连测试库，它不在清单里时\
          那些用例要么连业务库、要么一条都不跑"
     );
@@ -417,7 +417,6 @@ fn the_drill_role_carries_only_what_the_drill_needs() {
 /// env 里，等于把那一刀又还回去一半——注入拿不到它，但任何一次代码执行都拿得到。
 #[test]
 fn a_workload_that_connects_as_the_restricted_role_does_not_hold_the_superuser_password() {
-    let root = repo_root();
     let sources: Vec<PathBuf> = yaml_files(&crate::common::routes::rendered_root());
 
     let mut offenders = Vec::new();

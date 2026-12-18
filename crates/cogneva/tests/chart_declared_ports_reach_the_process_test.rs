@@ -90,19 +90,6 @@ fn single_port(env: &str) -> u64 {
     first
 }
 
-fn env_entry<'a>(text: &'a str, file: &str, env: &str) -> &'a str {
-    let needle = format!("- name: {env}");
-    let start = text.find(&needle).unwrap_or_else(|| {
-        panic!(
-            "{file} never sets {env}: the code's fallback is then the only source, and it \
-             carries a port no render can move"
-        )
-    });
-    let rest = &text[start + needle.len()..];
-    let end = rest.find("- name: ").unwrap_or(rest.len());
-    &rest[..end]
-}
-
 #[test]
 fn the_report_target_follows_the_rendered_delivery_instead_of_its_own_constant() {
     let port = single_port("COGNEVA_PROCESS_REPORT_URL");
