@@ -241,28 +241,6 @@ fn the_scanner_recognises_the_shapes_and_only_those() {
     }
 }
 
-/// The one manifest bootstrap renders at run time must leave the name to the
-/// installer. A literal there would send the distributor into a namespace the
-/// `-n <declared>` calls around it never look at.
-#[test]
-fn the_manifest_bootstrap_renders_leaves_the_namespace_to_the_installer() {
-    let namespace = declared_namespace();
-    let text = cogneva::render::distributor::TEMPLATE.to_string();
-    let literal = format!("namespace: {namespace}");
-    let offenders: Vec<&str> = text
-        .lines()
-        .filter(|line| line.trim().starts_with(&literal))
-        .collect();
-    assert!(
-        offenders.is_empty(),
-        "distributor TEMPLATE 里写着 `{literal}`：这份模板由引导器渲染，命名空间要留占位符；实得 {offenders:?}"
-    );
-    assert!(
-        text.contains("namespace: __NAMESPACE__"),
-        "distributor TEMPLATE 没有 __NAMESPACE__ 占位符，引导器渲染时没有地方写它读到的名字"
-    );
-}
-
 /// In-pod code cannot read the chart, so it carries one compiled copy of the
 /// name. That is a second declaration of the same fact -- the chart's
 /// `global.namespace` and `cog_core::topology::DEFAULT_NAMESPACE` -- and

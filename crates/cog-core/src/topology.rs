@@ -38,10 +38,6 @@ pub const SANDBOX_EXECUTOR: &str = "cogneva-sandbox-executor";
 pub const EVOLUTION: &str = "cogneva-evolution";
 /// The zero-replica worker-site standby Deployment name.
 pub const EVOLUTION_STANDBY: &str = "cogneva-evolution-standby";
-/// The registry/images server the installer creates to seed offline nodes.
-pub const IMAGE_SERVER: &str = "cogneva-image-server";
-/// The DaemonSet that imports the image on every node.
-pub const IMAGE_DISTRIBUTOR: &str = "cogneva-image-distributor";
 /// The in-cluster container registry the base workloads pin their image to. Its
 /// Deployment and its Service carry the same name; the installer waits on the
 /// Deployment and reads the node port off the Service.

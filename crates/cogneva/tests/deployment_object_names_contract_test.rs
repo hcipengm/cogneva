@@ -2,8 +2,7 @@
 //! The objects have names the chart gives them (`deploy/helm/cogneva/templates/`)
 //! and names in-cluster code asks for: a deployer rolling `deployment/cogneva`,
 //! the gateway reading the security gateway's replicas, the evolution loop
-//! tagging all four base workloads, the installer waiting on its own image
-//! server and distributor, a pod mounting `cogneva-json`,
+//! tagging all four base workloads, a pod mounting `cogneva-json`,
 //! a deployer writing the prompts back into `cogneva-prompts`. Every one of
 //! those is one string written twice.
 //!
@@ -45,8 +44,6 @@ fn declared() -> Vec<(&'static str, &'static str)> {
         ("Deployment", cog_core::topology::SECURITY_GATEWAY),
         ("StatefulSet", cog_core::topology::SANDBOX_EXECUTOR),
         ("Deployment", cog_core::topology::EVOLUTION),
-        ("Deployment", cog_core::topology::IMAGE_SERVER),
-        ("DaemonSet", cog_core::topology::IMAGE_DISTRIBUTOR),
         ("Deployment", cog_core::topology::REGISTRY),
         ("ConfigMap", cog_core::topology::REGISTRY_SITES_CONFIGMAP),
         ("ConfigMap", cog_core::topology::CONFIG_CONFIGMAP),
@@ -134,9 +131,6 @@ fn every_declared_name_is_one_the_manifests_create() {
             created.push(pair);
         }
     }
-    // The installer applies the image-distributor DaemonSet straight from the
-    // renderer's embedded template rather than from a repo manifest.
-    created.extend(workloads_in(cogneva::render::distributor::TEMPLATE));
     // Secrets are created by the installer script, not rendered as objects.
     let init_secrets = std::fs::read_to_string(repo_root().join("deploy/scripts/init-secrets.sh"))
         .expect("deploy/scripts/init-secrets.sh unreadable");

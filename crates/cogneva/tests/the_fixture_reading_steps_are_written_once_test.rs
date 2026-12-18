@@ -669,7 +669,6 @@ fn all_files(root: &std::path::Path) -> Vec<PathBuf> {
         !text.contains("/render/observability/assets_")
             && !text.ends_with("/render/asset_defaults.rs")
             && !text.ends_with("/render/db_role_bootstrap.rs")
-            && !text.ends_with("/render/distributor.rs")
     });
     out.sort();
     out

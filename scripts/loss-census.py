@@ -28,7 +28,6 @@ SKIP_PARTS = (
     "/render/observability/assets_",
     "/render/asset_defaults.rs",
     "/render/db_role_bootstrap.rs",
-    "/render/distributor.rs",
 )
 
 

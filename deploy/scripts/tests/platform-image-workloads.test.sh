@@ -23,14 +23,13 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 helper="${repo}/deploy/scripts/platform-image-workloads.sh"
 swap="${repo}/deploy/observability/ops/swap-image.sh"
-distribute="${repo}/deploy/scripts/distribute-image.sh"
 
 pass=0
 fail=0
 ok()  { printf 'ok    %s\n' "$1"; pass=$((pass + 1)); }
 bad() { printf 'FAIL  %s\n' "$1" >&2; fail=$((fail + 1)); }
 
-for f in "$helper" "$swap" "$distribute"; do
+for f in "$helper" "$swap"; do
     [ -f "$f" ] || { bad "脚本不在树上：$f"; exit 1; }
 done
 
@@ -41,7 +40,6 @@ trap 'rm -rf "$WORK"' EXIT
 fixture_tree() {
     mkdir -p "$1/deploy/k3s" "$1/deploy/scripts" "$1/deploy/observability/ops" "$1/deploy/rendered/k3s-single"
     cp "$helper" "$1/deploy/scripts/platform-image-workloads.sh"
-    cp "$distribute" "$1/deploy/scripts/distribute-image.sh"
     cp "$swap" "$1/deploy/observability/ops/swap-image.sh"
 }
 
@@ -69,15 +67,14 @@ else
     ok "initContainer 不进常驻集合（redis 的 aof-repair 不在里面）"
 fi
 
-# 2. 两个调用方读到的必须是同一份集合。各抄一份名单时，它们从这里开始分叉：
-#    同一棵树、同一件事，两个脚本给出两个答案，谁都不知道哪个对。
-dist_out="$(bash "$distribute" --list-workloads 2>&1)"
-if [ "$dist_out" = "$(printf '%s\n' "$out")" ]; then
-    ok "分发脚本与换版脚本读到同一份集合（同一棵树只有一个答案）"
+# 2. 换版脚本直接调用的就是这份 helper：同一棵树、同一件事只有一个答案。
+helper_out="$(bash "$helper" 2>&1)"
+if [ "$helper_out" = "$(printf '%s\n' "$out")" ]; then
+    ok "换版脚本读到的集合与 helper 一致（同一棵树只有一个答案）"
 else
-    bad "两个调用方的集合不一致：
+    bad "换版脚本与 helper 的集合不一致：
     换版: $(printf '%s' "$out" | tr '\n' ' ')
-    分发: $(printf '%s' "$dist_out" | tr '\n' ' ')"
+    helper: $(printf '%s' "$helper_out" | tr '\n' ' ')"
 fi
 
 # 3. 夹具树：清单里新加一个 DaemonSet，它必须自己出现在集合里。
@@ -142,11 +139,11 @@ if [ "$rc" -eq 0 ] \
 else
     bad "夹具树那一趟不对（rc=$rc）：$(printf '%s' "$out" | tr '\n' ' ')"
 fi
-dist_out="$(bash "$FIX/deploy/scripts/distribute-image.sh" --list-workloads 2>&1)"
-if [ "$dist_out" = "$(printf '%s\n' "$out")" ]; then
-    ok "夹具树里两个调用方同样读到同一份集合"
+helper_out="$(bash "$FIX/deploy/scripts/platform-image-workloads.sh" 2>&1)"
+if [ "$helper_out" = "$(printf '%s\n' "$out")" ]; then
+    ok "夹具树里换版脚本与 helper 同样读到同一份集合"
 else
-    bad "夹具树上两个调用方分叉了：换版=[$(printf '%s' "$out" | tr '\n' ' ')] 分发=[$(printf '%s' "$dist_out" | tr '\n' ' ')]"
+    bad "夹具树上换版脚本与 helper 分叉了：换版=[$(printf '%s' "$out" | tr '\n' ' ')] helper=[$(printf '%s' "$helper_out" | tr '\n' ' ')]"
 fi
 
 # 4. 一棵读不出任何工作负载的树：必须是「判不了」而不是「没有要滚的」。
@@ -154,15 +151,20 @@ EMPTY="$WORK/empty"
 fixture_tree "$EMPTY"
 printf 'kind: ConfigMap\nmetadata:\n  name: nothing\n' \
     > "$EMPTY/deploy/rendered/k3s-single/10-configmap.yaml"
-for caller in "$EMPTY/deploy/observability/ops/swap-image.sh" "$EMPTY/deploy/scripts/distribute-image.sh"; do
-    out="$(bash "$caller" --list-workloads 2>&1)"
-    rc=$?
-    if [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q '判不了该滚谁'; then
-        ok "空树是「判不了该滚谁」，不是一次静默的空滚动（${caller##*/}）"
-    else
-        bad "空树没有判不了（rc=$rc，${caller##*/}）：$(printf '%s' "$out" | tr '\n' ' ')"
-    fi
-done
+out="$(bash "$EMPTY/deploy/observability/ops/swap-image.sh" --list-workloads 2>&1)"
+rc=$?
+if [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q '判不了该滚谁'; then
+    ok "空树是「判不了该滚谁」，不是一次静默的空滚动（swap-image.sh）"
+else
+    bad "空树没有判不了（rc=$rc，swap-image.sh）：$(printf '%s' "$out" | tr '\n' ' ')"
+fi
+out="$(bash "$EMPTY/deploy/scripts/platform-image-workloads.sh" 2>&1)"
+rc=$?
+if [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q '判不了该滚谁'; then
+    ok "空树是「判不了该滚谁」，不是一次静默的空滚动（platform-image-workloads.sh）"
+else
+    bad "空树没有判不了（rc=$rc，platform-image-workloads.sh）：$(printf '%s' "$out" | tr '\n' ' ')"
+fi
 
 # 5. 清单目录根本不在：同样是判不了，不是空集合。
 out="$(bash "$helper" "$WORK/no-such-dir" 2>&1)"

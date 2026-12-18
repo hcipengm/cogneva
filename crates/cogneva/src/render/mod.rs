@@ -23,7 +23,6 @@
 
 pub mod asset_defaults;
 pub mod db_role_bootstrap;
-pub mod distributor;
 pub mod observability;
 
 use serde_json::{json, Value};
