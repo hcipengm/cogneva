@@ -3430,7 +3430,9 @@ async fn deploy_manifests(_cluster_existed: bool, namespace: &str) -> Result<()>
 
 #[cfg(not(windows))]
 fn default_delivery_image() -> String {
-    cogneva::render::defaults::local_registry_image(env!("CARGO_PKG_VERSION"))
+    // 清单 pin 的与 seed_cluster_registry 播种的是同一个引用：本机导入的
+    // localhost/cogneva:local 进 registry 后就是 localhost:30500/cogneva:local。
+    cogneva::render::defaults::local_registry_image("local")
 }
 
 #[cfg(windows)]
@@ -5042,6 +5044,28 @@ mod node_qos_wiring_tests {
         assert!(
             supply_at < deploy_at && deploy_at < seed_at,
             "顺序必须是：本机导入镜像 → apply 清单 → 播种 registry"
+        );
+    }
+
+    /// 默认交付镜像必须就是播种进 registry 的那个 `:local` 引用：两边各拼一个 tag
+    /// 时，引导器推上去的是 `:local`，清单 pin 的却是另一个名字，新装集群的 Pod
+    /// 会一直 ImagePullBackOff。
+    #[cfg(not(windows))]
+    #[test]
+    fn the_default_delivery_image_is_the_tag_bootstrap_seeds() {
+        let image = super::default_delivery_image();
+        assert_eq!(image, "localhost:30500/cogneva:local");
+        let src = include_str!("main.rs");
+        let seed = src
+            .split("async fn seed_cluster_registry(")
+            .nth(1)
+            .expect("seed_cluster_registry 不在 main.rs 里")
+            .split("/// 播种探针")
+            .next()
+            .expect("seed_cluster_registry 之后没有下一段");
+        assert!(
+            seed.contains(r#"format!("localhost:{node_port}/cogneva:local")"#),
+            "seed_cluster_registry 没有向同一个引用播种"
         );
     }
 
