@@ -92,8 +92,8 @@ observability_tree_is_complete() {
 observability_tree_is_current() {
     local root="$1" digest="$2"
     local dir="$root/deploy/observability"
-    # 夹具树没有 deploy/observability 就不生成；真树带着 scripts 目录，必生成。
-    [ -d "$dir" ] || return 0
+    # 真树到这里必带 deploy/scripts（ensure_rendered 已判过渲染器存在）；
+    # 目录缺席就是还没生成，不能当成「已就位」。
     observability_tree_is_complete "$root" \
         && [ -f "$dir/.stamp" ] && [ "$(cat "$dir/.stamp")" = "$digest" ]
 }
