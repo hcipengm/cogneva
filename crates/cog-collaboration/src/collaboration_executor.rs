@@ -2037,7 +2037,7 @@ fn collect_strings(value: &serde_json::Value, out: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::{CollaborationExecutor, ProducerClass, PLATFORM_AGENT_TASK};
-    use crate::checkout::repo_root;
+    use crate::checkout::{rendered_root, repo_root};
     use async_trait::async_trait;
     use cog_core::{AtomicTask, Observable, SFResult, Task, TaskType};
     use std::sync::Arc;
@@ -2926,15 +2926,22 @@ mod tests {
     #[test]
     fn the_estimator_reaches_every_token_budget_the_shipped_configs_declare() {
         let root = repo_root();
-        let k3s_configmap = format!(
-            "deploy/k3s/{}-configmap.yaml",
-            cog_core::topology::CONFIG_CONFIGMAP
-        );
-        let carriers = ["config/cogneva.json", k3s_configmap.as_str()];
+        let rendered_configmap = rendered_root()
+            .join("k3s-single")
+            .join("10-configmap-cogneva-json.yaml");
+        let carriers = [
+            (
+                "config/cogneva.json".to_string(),
+                root.join("config/cogneva.json"),
+            ),
+            (
+                "deploy/rendered/k3s-single/10-configmap-cogneva-json.yaml".to_string(),
+                rendered_configmap,
+            ),
+        ];
         let mut declared = Vec::new();
-        for carrier in carriers {
-            let path = root.join(carrier);
-            let text = std::fs::read_to_string(&path)
+        for (carrier, path) in &carriers {
+            let text = std::fs::read_to_string(path)
                 .unwrap_or_else(|e| panic!("{} unreadable: {e}", path.display()));
             let document = if carrier.ends_with(".yaml") {
                 embedded_json(&text)
@@ -3036,6 +3043,9 @@ mod tests {
             .expect("the block scalar is empty");
         lines
             .iter()
+            .take_while(|line| {
+                line.trim().is_empty() || line.len() - line.trim_start().len() >= indent
+            })
             .map(|line| line.get(indent..).unwrap_or(""))
             .collect::<Vec<_>>()
             .join("\n")

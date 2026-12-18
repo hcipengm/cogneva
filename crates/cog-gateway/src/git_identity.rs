@@ -128,7 +128,7 @@ impl IdentityConfig {
     pub(crate) fn from_env() -> Self {
         let nonempty = |k: &str| std::env::var(k).ok().filter(|s| !s.is_empty());
         Self {
-            repo: nonempty("COGNEVA_GATEWAY_GIT_IDENTITY_REPO")
+            repo: nonempty(cog_core::env::ENV_GATEWAY_GIT_IDENTITY_REPO)
                 .unwrap_or_default()
                 .trim()
                 .to_string(),

@@ -1168,7 +1168,7 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
                 // 其他集群）。沙盒推送端置 puller_enabled=false 只推不拉。
                 if promotion.gitops.enabled && promotion.gitops.puller_enabled {
                     if let Some(ledger) = ctx.consume_service::<dyn cog_core::PromotionLedger>() {
-                        let cluster = std::env::var("COGNEVA_CLUSTER_NAME")
+                        let cluster = std::env::var(cog_core::env::ENV_CLUSTER_NAME)
                             .ok()
                             .filter(|s| !s.trim().is_empty())
                             .or_else(|| {
@@ -1177,7 +1177,7 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
                                     .filter(|s| !s.trim().is_empty())
                             })
                             .unwrap_or_else(|| "default".into());
-                        let metrics_url = std::env::var("COGNEVA_GITOPS_METRICS_URL")
+                        let metrics_url = std::env::var(cog_core::env::ENV_GITOPS_METRICS_URL)
                             .ok()
                             .filter(|s| !s.trim().is_empty());
                         // A gate that could not read all watch needs its verdict

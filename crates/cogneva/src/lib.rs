@@ -1,6 +1,7 @@
 //! Cogneva library — pure wiring and composition root.
 //! This crate is both a library (for integration tests) and a binary.
 //! All modules are declared here so tests can access them via `cogneva::`.
+#![recursion_limit = "512"]
 
 pub mod aof_repair;
 pub mod archive_events;

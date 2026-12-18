@@ -63,9 +63,9 @@ impl std::fmt::Debug for GitHubAppCreds {
 impl GitHubAppCreds {
     /// 从网关环境变量读取 App 凭证；三个变量任一缺失/非法返回 None。
     pub fn from_env() -> Option<Self> {
-        let app_id = std::env::var("COGNEVA_GITHUB_APP_ID").ok()?;
-        let installation_id = std::env::var("COGNEVA_GITHUB_APP_INSTALLATION_ID").ok()?;
-        let key_raw = std::env::var("COGNEVA_GITHUB_APP_KEY").ok()?;
+        let app_id = std::env::var(cog_core::env::ENV_GITHUB_APP_ID).ok()?;
+        let installation_id = std::env::var(cog_core::env::ENV_GITHUB_APP_INSTALLATION_ID).ok()?;
+        let key_raw = std::env::var(cog_core::env::ENV_GITHUB_APP_KEY).ok()?;
         Self::parse(&app_id, &installation_id, &key_raw)
     }
 

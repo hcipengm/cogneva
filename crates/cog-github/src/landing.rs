@@ -2643,6 +2643,12 @@ fn is_allowed_path(path: &str) -> bool {
         return has_plain_segments(rest);
     }
 
+    if p == "config/cogneva.json" {
+        // Root config is a deployment input now that the deploy copy retired;
+        // other config files stay outside the landing channel.
+        return true;
+    }
+
     if let Some(rest) = p.strip_prefix("deploy/") {
         // The deployment topology as a whole — chart, static manifests,
         // pre-rendered artifacts, scripts. The shape check here is only

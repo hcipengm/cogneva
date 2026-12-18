@@ -77,6 +77,7 @@ pub mod rbac;
 pub mod redis;
 pub mod registry_backup;
 pub mod sandbox;
+mod workload_shapes;
 pub use configmaps::ConfigInputs;
 pub mod seaweedfs;
 pub mod security_gateway;

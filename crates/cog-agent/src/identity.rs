@@ -30,7 +30,7 @@ pub const ENV_FINGERPRINT: &str = cog_core::env::INSTANCE_FINGERPRINT;
 /// 进程分组名。主应用与进化两个进程在同一台机器上各跑一个 worker 池，槽位号
 /// 相同；分组名进名字的哈希材料，两个池才不会同名。分组名是清单里的字面量，
 /// 所以它稳定。
-pub const ENV_GROUP: &str = "COGNEVA_AGENT_GROUP";
+pub const ENV_GROUP: &str = cog_core::env::ENV_AGENT_GROUP;
 
 /// 一个数字员工的名字。
 #[derive(Debug, Clone, PartialEq, Eq)]

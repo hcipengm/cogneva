@@ -17,7 +17,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 /// 自报端点。集群内那条零凭证的面（主应用 Service 的 8085 端口）。
-pub const REPORT_URL_ENV: &str = "COGNEVA_PROCESS_REPORT_URL";
+pub const REPORT_URL_ENV: &str = cog_core::env::ENV_PROCESS_REPORT_URL;
 pub const DEFAULT_REPORT_URL: &str = "http://cogneva:8085/api/v1/cluster/process-report";
 /// 自报间隔。这一格答「现在跑着什么」，不是一条时间序列；六十秒一拍足够让停掉的
 /// 进程在下一拍消失，又不会把总线塞满。

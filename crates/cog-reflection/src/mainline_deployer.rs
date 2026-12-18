@@ -195,7 +195,7 @@ const WEB_BUILDER_TAG: &str = "22-slim";
 /// npm registry 镜像的默认值，与 Dockerfile 全量构建用的那一条同源。
 const WEB_NPM_REGISTRY: &str = "https://registry.npmmirror.com";
 /// 覆盖上面那条默认值的环境变量。
-const WEB_NPM_REGISTRY_ENV: &str = "COGNEVA_NPM_REGISTRY";
+const WEB_NPM_REGISTRY_ENV: &str = cog_core::env::ENV_NPM_REGISTRY;
 /// 前端产物在运行镜像里的落点。
 const WEB_DIST_DEST: &str = cog_core::paths::APP_WEB_DIR;
 /// 构建容器里放源码的路径。

@@ -387,21 +387,15 @@ mod tests {
 
     /// The config a deployment ships, wherever it is embedded.
     ///
-    /// Three places embed it: the chart's file, the static manifest the cluster
-    /// pulls, and the rendered profiles. They have to agree, so the comparison
-    /// is over all of them rather than over the one that happens to be edited.
-    /// A sample copy at the repository root was a fourth entry here; it was a
-    /// projection of the chart's file, so agreement with it proved nothing
-    /// about what a deployment reads.
+    /// Two places embed it: the root config file and the rendered profiles.
+    /// They have to agree, so the comparison is over all of them rather than
+    /// over the one that happens to be edited.
     fn shipped_configs(root: &Path) -> Vec<(String, serde_json::Value)> {
         let mut out = Vec::new();
-        let k3s_configmap = format!(
-            "deploy/k3s/{}-configmap.yaml",
-            cog_core::topology::CONFIG_CONFIGMAP
-        );
-        for relative in ["config/cogneva.json", k3s_configmap.as_str()] {
-            out.push((relative.to_string(), read_config(&root.join(relative))));
-        }
+        out.push((
+            "config/cogneva.json".to_string(),
+            read_config(&root.join("config/cogneva.json")),
+        ));
         let rendered = rendered_root();
         let mut profiles: Vec<_> = std::fs::read_dir(&rendered)
             .unwrap_or_else(|e| panic!("read {}: {e}", rendered.display()))
@@ -532,7 +526,7 @@ mod tests {
             assert_sections_match(&file, &doc);
             seen += 1;
         }
-        assert!(seen >= 5, "only {seen} shipped configs were found");
+        assert!(seen >= 4, "only {seen} shipped configs were found");
     }
 
     /// The three embedders of the config ship one and the same document. The

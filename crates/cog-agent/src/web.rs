@@ -61,7 +61,7 @@ pub const WEB_SEARCH_BASE_ENV: &str = cog_core::WEB_SEARCH_BASE_ENV;
 /// One address for both actions on purpose: whether this deployment may reach
 /// outside its own tree is one decision, and splitting it into two settings
 /// makes it two, each of which can be answered differently by accident.
-pub const WEB_SEARCH_FALLBACK_BASE_ENV: &str = "COGNEVA_WEB_SEARCH_FALLBACK_BASE";
+pub const WEB_SEARCH_FALLBACK_BASE_ENV: &str = cog_core::env::ENV_WEB_SEARCH_FALLBACK_BASE;
 
 /// The environment variable that names the rendering backend for `web_fetch`.
 ///
@@ -72,7 +72,7 @@ pub const WEB_SEARCH_FALLBACK_BASE_ENV: &str = "COGNEVA_WEB_SEARCH_FALLBACK_BASE
 /// — the in-process path cannot run scripts — so a configured backend that does
 /// not answer is an error naming the backend, never a silent downgrade to the
 /// path that returns nothing for the pages the backend exists for.
-pub const WEB_FETCH_BASE_ENV: &str = "COGNEVA_WEB_FETCH_BASE";
+pub const WEB_FETCH_BASE_ENV: &str = cog_core::env::ENV_WEB_FETCH_BASE;
 
 /// How long one rendered fetch may take. A browser has to start, load, run the
 /// page's scripts and settle; the in-process deadline would cut that short.

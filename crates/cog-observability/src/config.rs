@@ -882,12 +882,24 @@ pub const OBS_ENV: &[(&str, &str)] = &[
     (LOKI_ENDPOINT_ENV, "loki.endpoint"),
     ("COGNEVA_JAEGER_ENABLED", "jaeger.enabled"),
     ("COGNEVA_JAEGER_ENDPOINT", "jaeger.endpoint"),
-    ("COGNEVA_CLICKHOUSE_ENABLED", "clickhouse.enabled"),
-    ("COGNEVA_CLICKHOUSE_BASE_URL", "clickhouse.base_url"),
-    ("COGNEVA_CLICKHOUSE_DATABASE", "clickhouse.database"),
-    ("COGNEVA_CLICKHOUSE_TABLE", "clickhouse.table"),
-    ("COGNEVA_CLICKHOUSE_USERNAME", "clickhouse.username"),
-    ("COGNEVA_CLICKHOUSE_PASSWORD", "clickhouse.password"),
+    (cog_core::env::ENV_CLICKHOUSE_ENABLED, "clickhouse.enabled"),
+    (
+        cog_core::env::ENV_CLICKHOUSE_BASE_URL,
+        "clickhouse.base_url",
+    ),
+    (
+        cog_core::env::ENV_CLICKHOUSE_DATABASE,
+        "clickhouse.database",
+    ),
+    (cog_core::env::ENV_CLICKHOUSE_TABLE, "clickhouse.table"),
+    (
+        cog_core::env::ENV_CLICKHOUSE_USERNAME,
+        "clickhouse.username",
+    ),
+    (
+        cog_core::env::ENV_CLICKHOUSE_PASSWORD,
+        "clickhouse.password",
+    ),
     (
         cog_core::env::ALERTMANAGER_WEBHOOK_URL,
         "alertmanager.webhook_url",
@@ -909,7 +921,7 @@ pub const OBS_ENV: &[(&str, &str)] = &[
         "alertmanager.email.smtp_username",
     ),
     (
-        "COGNEVA_ALERTMANAGER_EMAIL_SMTP_PASSWORD",
+        cog_core::env::ENV_ALERTMANAGER_EMAIL_SMTP_PASSWORD,
         "alertmanager.email.smtp_password",
     ),
     (

@@ -246,7 +246,7 @@ impl PromotionGateConfig {
             self.trend_report_interval_secs = v;
         }
         let g = &mut self.gitops;
-        if let Some(v) = knob("COGNEVA_GITOPS_ENABLED", &get)? {
+        if let Some(v) = knob(cog_core::env::ENV_GITOPS_ENABLED, &get)? {
             g.enabled = v;
         }
         if let Some(v) = get(cog_core::env::GITOPS_REPO_URL) {
@@ -1572,7 +1572,7 @@ mod tests {
     #[test]
     fn env_overrides_section() {
         let env: HashMap<&str, &str> = [
-            ("COGNEVA_GITOPS_ENABLED", "true"),
+            (cog_core::env::ENV_GITOPS_ENABLED, "true"),
             ("COGNEVA_GITOPS_REPO_URL", "/host-git"),
             ("COGNEVA_GITOPS_POLL_INTERVAL_SECS", "30"),
             ("COGNEVA_GITOPS_CANARY_WATCH_SECS", "60"),
@@ -1682,7 +1682,7 @@ mod tests {
 
     #[test]
     fn env_invalid_value_is_loud_error() {
-        let env: HashMap<&str, &str> = [("COGNEVA_GITOPS_ENABLED", "yes-please")]
+        let env: HashMap<&str, &str> = [(cog_core::env::ENV_GITOPS_ENABLED, "yes-please")]
             .into_iter()
             .collect();
         let mut cfg = PromotionGateConfig::default();

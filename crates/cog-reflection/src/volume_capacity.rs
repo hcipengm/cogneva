@@ -1162,7 +1162,7 @@ pub fn targets_from_env() -> Vec<ClaimTarget> {
 /// then unmeasured every round rather than decided on a figure nobody read —
 /// and `unmeasured` is counted, so a channel that was never wired up reads as a
 /// series that stays empty instead of a deployment that is fine.
-pub const OCCUPANCY_URL_ENV: &str = "COGNEVA_CLAIM_STORE_METRICS_URL";
+pub const OCCUPANCY_URL_ENV: &str = cog_core::env::ENV_CLAIM_STORE_METRICS_URL;
 
 /// How long the scrape may go without receiving a byte before it is judged stuck.
 ///

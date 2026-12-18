@@ -74,7 +74,7 @@ fn resolve_jwt_config(config: &cog_core::Config) -> cog_core::SFResult<crate::jw
         access_token_ttl_minutes: config.gateway.effective_access_token_ttl_minutes() as i64,
         ..crate::jwt::JwtConfig::default()
     };
-    match std::env::var("COGNEVA_JWT_SECRET") {
+    match std::env::var(cog_core::env::ENV_JWT_SECRET) {
         Ok(secret) if !secret.is_empty() => {
             if secret == KNOWN_WEAK_SECRET && !config.gateway.demo_login_enabled {
                 return Err(cog_core::SFError::Config(format!(

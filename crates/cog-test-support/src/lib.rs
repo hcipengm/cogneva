@@ -37,8 +37,8 @@ pub use task_ledger::{clear_task_ledger, clear_task_ledger_for, purge_task};
 ///
 /// 拼第二遍的地方不会因为拼错而红：`env::var` 读一个没人设置的名字，与「本来就没配」
 /// 在调用点上完全同形，旋钮静默失效。所以名字是常量，函数只读常量。
-const DATABASE_URL_ENV: &str = "COGNEVA_TEST_DATABASE_URL";
-const REDIS_URL_ENV: &str = "COGNEVA_TEST_REDIS_URL";
+const DATABASE_URL_ENV: &str = cog_core::env::ENV_TEST_DATABASE_URL;
+const REDIS_URL_ENV: &str = cog_core::env::ENV_TEST_REDIS_URL;
 
 /// 这些用例要用的那个 PostgreSQL：一次性的库，由 `COGNEVA_TEST_DATABASE_URL` 指定。
 ///

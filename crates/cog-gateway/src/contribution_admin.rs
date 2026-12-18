@@ -375,7 +375,7 @@ async fn oauth_gateway_call(
 /// Fixed callback override for the Gitee OAuth App. When unset the wizard
 /// passes its own origin so the redirect lands back on this gateway.
 pub(crate) fn gitee_oauth_redirect_override() -> Option<String> {
-    std::env::var("COGNEVA_GITEE_OAUTH_REDIRECT_URI")
+    std::env::var(cog_core::env::ENV_GITEE_OAUTH_REDIRECT_URI)
         .ok()
         .filter(|s| !s.trim().is_empty())
 }
@@ -2305,7 +2305,7 @@ pub(crate) async fn is_credential_loop_owner() -> bool {
 /// 这类写法反转成属主，而它读起来正好是"关掉"。
 fn declared_credential_loop_owner() -> bool {
     matches!(
-        std::env::var("COGNEVA_CREDENTIAL_LOOP_OWNER").as_deref(),
+        std::env::var(cog_core::env::ENV_CREDENTIAL_LOOP_OWNER).as_deref(),
         Ok("1") | Ok("true") | Ok("TRUE") | Ok("True")
     )
 }
