@@ -554,38 +554,39 @@ mod tests {
 
     #[test]
     fn all_profiles_render_end_to_end_from_the_repo_assets() {
-        let cogneva_json = include_str!("../../../../deploy/assets/files/cogneva.json").to_string();
+        let cogneva_json = include_str!("../../../../config/cogneva.json").to_string();
         let mut prompts = BTreeMap::new();
         prompts.insert(
             "default.yaml".into(),
-            include_str!("../../../../deploy/assets/files/prompts-default.yaml").to_string(),
+            include_str!("../../../../prompts/default.yaml").to_string(),
         );
         prompts.insert(
             "system_prompts.yaml".into(),
-            include_str!("../../../../deploy/assets/files/prompts-system.yaml").to_string(),
+            include_str!("../../../../prompts/system_prompts.yaml").to_string(),
         );
         let db_bootstrap = serde_json::json!({
-            "db-role-bootstrap.sh":
-                include_str!("../../../../deploy/assets/files/db-role-bootstrap.sh")
+            "db-role-bootstrap.sh": crate::render::db_role_bootstrap::SCRIPT
         })
         .to_string();
-        let registry_sites =
-            include_str!("../../../../deploy/assets/registry-sites.json").to_string();
+        let registry_sites = crate::render::asset_defaults::registry_sites_json().to_string();
         for (profile, name, evolution_config) in [
             (
                 Profile::Single,
                 "single",
-                include_str!("../../../../deploy/assets/evolution-config-single.json"),
+                crate::render::asset_defaults::evolution_config_json("single")
+                    .expect("single evolution config"),
             ),
             (
                 Profile::Multi,
                 "multi",
-                include_str!("../../../../deploy/assets/evolution-config-multi.json"),
+                crate::render::asset_defaults::evolution_config_json("multi")
+                    .expect("multi evolution config"),
             ),
             (
                 Profile::Standard,
                 "standard",
-                include_str!("../../../../deploy/assets/evolution-config-standard.json"),
+                crate::render::asset_defaults::evolution_config_json("standard")
+                    .expect("standard evolution config"),
             ),
         ] {
             let r = DeliveryReadings {

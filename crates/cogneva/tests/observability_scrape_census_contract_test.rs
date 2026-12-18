@@ -68,7 +68,7 @@
 
 use serde::Deserialize;
 
-// reads: deploy/monitoring/prometheus.yaml subject
+// reads: deploy/observability/monitoring/prometheus.yaml subject
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -85,7 +85,7 @@ use crate::unread;
 use promql::metric_names_in;
 use unread::{unresolved_readers, Unread};
 
-const CHART_CONFIG: &str = "deploy/assets/files/cogneva.json";
+const CHART_CONFIG: &str = "config/cogneva.json";
 
 /// 生产代码里至少该读到多少条被 `query_*` 点名的序列。
 ///
@@ -1345,7 +1345,7 @@ fn rule_expressions() -> Vec<String> {
 /// assertion below the caller keeps an empty face from reading as "nobody
 /// reads these".
 fn static_prometheus_rule_expressions() -> Vec<String> {
-    let text = read_repo("deploy/monitoring/prometheus.yaml");
+    let text = read_repo("deploy/observability/monitoring/prometheus.yaml");
     let mut out = Vec::new();
     for document in serde_yaml::Deserializer::from_str(&text) {
         let value = match serde_yaml::Value::deserialize(document) {
@@ -1391,10 +1391,10 @@ fn static_prometheus_rule_expressions() -> Vec<String> {
 /// defect whether the rule alerts on it or records it.
 fn manifest_rule_expressions() -> Vec<String> {
     let mut expressions = service_topology::prometheus_rule_expressions(&repo_root());
-    // `deploy/monitoring/` 也带着 `PrometheusRule`：EasyTier 密钥那几条规则就在那里，
+    // `deploy/observability/monitoring/` 也带着 `PrometheusRule`：EasyTier 密钥那几条规则就在那里，
     // 而它不在这条观测清单的目录里。只读一处时，那些被规则读着的序列会被本门报成
     // 「没有任何规则或面板读它」——「读了」被读成「没人读」，是本门唯一赔不起的方向。
-    let monitoring = repo_root().join("deploy/monitoring");
+    let monitoring = repo_root().join("deploy/observability/monitoring");
     let mut files = Vec::new();
     crate::common::fsio::walk(&monitoring, &["yaml", "yml"], &mut files);
     files.sort();

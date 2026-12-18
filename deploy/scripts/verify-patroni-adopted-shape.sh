@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# reads: deploy/patroni/patroni.yaml subject
+# reads: deploy/observability/patroni/patroni.yaml subject
 # lane: self-hosted
 # deps: cluster
 # Judge that the patroni objects a delivery source would emit equal the live
@@ -28,7 +28,7 @@
 #
 # Usage:
 #   deploy/scripts/verify-patroni-adopted-shape.sh
-#       compare against `deploy/patroni/patroni.yaml`
+#       compare against `deploy/observability/patroni/patroni.yaml`
 #   deploy/scripts/verify-patroni-adopted-shape.sh --rendered <file|dir>
 #       compare against the renderer's output (multi-document YAML)
 #
@@ -38,7 +38,12 @@ set -u
 cd "$(git rev-parse --show-toplevel)" || exit 4
 
 namespace="${COGNEVA_NAMESPACE:-cogneva}"
-source_path="deploy/patroni/patroni.yaml"
+source_path="deploy/observability/patroni/patroni.yaml"
+if [ ! -e "$source_path" ] && [ -f deploy/scripts/lib/rendered-cache.sh ]; then
+    # shellcheck source=lib/rendered-cache.sh
+    source deploy/scripts/lib/rendered-cache.sh
+    ensure_rendered "$(pwd)" >/dev/null 2>&1 || true
+fi
 mode=manifest
 while [ "$#" -gt 0 ]; do
     case "$1" in

@@ -140,7 +140,7 @@ const OVERLAY_BINARY_DEST: &str = cog_core::paths::APP_BINARY;
 /// 运行时资产表在检出的位置。真正的表是仓库里的这个文件，见
 /// [`MainlineDeployer::asset_list`]：部署器永远比它正在部署的 rev 旧一代，
 /// 表若编在它里面，就描述的是上一代的资产。
-const OVERLAY_ASSET_LIST_PATH: &str = "deploy/overlay-assets.json";
+const OVERLAY_ASSET_LIST_PATH: &str = "crates/cog-reflection/src/overlay_assets.json";
 
 /// 最终镜像烤了、但 overlay 明确不刷新的资产，形如（镜像内落点，为什么刷不了）。
 ///
@@ -11299,7 +11299,8 @@ impl MainlineDeployer {
                 "--format=tar",
                 &format!("--output={tar_s}"),
                 rev,
-                "deploy/assets",
+                "config",
+                "prompts",
                 "deploy/scripts",
             ],
             None,
@@ -14587,7 +14588,7 @@ exit 1
             unaccounted.is_empty(),
             "the image bakes runtime assets the overlay never refreshes, so the pod would \
              run the new binary beside a stale copy of them: {unaccounted:?}. Add each to \
-             deploy/overlay-assets.json, to OVERLAY_BUILT_ASSETS if the overlay builds it \
+             crates/cog-reflection/src/overlay_assets.json, to OVERLAY_BUILT_ASSETS if the overlay builds it \
              from the checkout, or to OVERLAY_UNREFRESHABLE with the reason it cannot be \
              refreshed."
         );
@@ -16981,8 +16982,9 @@ Pod|cogneva-sandbox-executor-abc-y|Unhealthy|executor probe failed
         std::fs::create_dir_all(work.join("prompts")).unwrap();
         std::fs::write(work.join("prompts/system.md"), "system\n").unwrap();
         std::fs::create_dir_all(work.join("deploy")).unwrap();
+        std::fs::create_dir_all(work.join("crates/cog-reflection/src")).unwrap();
         std::fs::write(
-            work.join("deploy/overlay-assets.json"),
+            work.join("crates/cog-reflection/src/overlay_assets.json"),
             r#"{"assets":[
   {"from": "crates/cog-storage/migrations", "to": "/opt/cogneva/crates/cog-storage/migrations"},
   {"from": "skills", "to": "/opt/cogneva/skills"},

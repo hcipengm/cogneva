@@ -20,7 +20,7 @@ fi
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
-installer="${repo}/deploy/observability/scripts/install.sh"
+installer="${repo}/deploy/observability/ops/observability-install.sh"
 
 [ -f "${installer}" ] || { echo "找不到安装脚本: ${installer}"; exit 1; }
 

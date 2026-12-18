@@ -1651,7 +1651,7 @@ fn rename_case(name: &str, rename_all: Option<&str>) -> String {
 /// reader who needs the shipped configuration reads the chart's file.
 pub fn shipped_configs(root: &Path) -> Vec<(String, Value)> {
     let mut out = Vec::new();
-    let chart = "deploy/assets/files/cogneva.json";
+    let chart = "config/cogneva.json";
     out.push((chart.to_string(), read_config(&root.join(chart))));
     let rendered = super::root::rendered_root();
     let mut profiles: Vec<_> = std::fs::read_dir(&rendered)

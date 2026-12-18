@@ -1689,7 +1689,7 @@ mod tests {
 
     /// The two carriers have to be one document, and nothing compared them.
     ///
-    /// `deploy/assets/files/cogneva.json` travels through Helm; the blob
+    /// `config/cogneva.json` travels through Helm; the blob
     /// inside the rendered `cogneva-json` ConfigMap travels through the rendered
     /// tree the in-cluster deployer applies. Every gate that reads both checks
     /// what each document says about *itself* — this section has a disposition,
@@ -1763,7 +1763,7 @@ mod tests {
              {} registration(s) chart no longer projects: {stale:#?}\n\
              这两个文件是同一份文档的两个载体：抄歪一节，apply 路径的集群就继续跑旧的\
              那一节，而「这一项配了」与「只在另一套拓扑上配了」在读数上分不开。\
-             登记表在 deploy/assets/projected-config-paths.txt，chart 在渲染时\
+             登记表在 cog_core::config_sections::PROJECTED_CONFIG_PATHS，渲染器在渲染时\
              真的改写了哪几片叶子，就只登记哪几片",
             unregistered.len(),
             stale.len()

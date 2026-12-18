@@ -58,10 +58,10 @@ YAML
 mirror() {
   rm -rf "${work}/root"
   mkdir -p "${work}/root/deploy/rendered/k3s-single" \
-           "${work}/root/deploy/assets/files" \
+           "${work}/root/config" \
            "${work}/root/deploy/scripts"
   cp "${repo}/deploy/scripts/check-backup-coverage.sh" "${work}/root/deploy/scripts/"
-  cp "${repo}/deploy/assets/files/cogneva.json" "${work}/root/deploy/assets/files/"
+  cp "${repo}/config/cogneva.json" "${work}/root/config/"
   cat > "${work}/root/deploy/rendered/k3s-single/app.yaml" <<'YAML'
 kind: Deployment
 metadata: {name: demo}

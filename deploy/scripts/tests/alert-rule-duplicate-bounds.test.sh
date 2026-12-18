@@ -48,7 +48,7 @@ trap 'rm -rf "$work"' EXIT
 
 # 一份最小树：manifest 目录 + 进程内规则文件，两边都换得动。
 seed() { # $1=用例目录
-  mkdir -p "$1/deploy/observability/manifests" "$1/deploy/assets/files"
+  mkdir -p "$1/deploy/observability/manifests" "$1/config"
 }
 # 清单里的一条规则，表达式原样给。
 yaml_rule() { # $1=树 $2=告警名 $3=表达式
@@ -83,7 +83,7 @@ for line in sys.stdin.read().splitlines():
 json.dump({"observability": {"infra_watch": {"rules": rules}}},
           open(sys.argv[1], "w", encoding="utf-8"))
 PY
-  python3 "$work/.json-maker.py" "$1/deploy/assets/files/cogneva.json"
+  python3 "$work/.json-maker.py" "$1/config/cogneva.json"
 }
 run() { # $1=树 [args...]
   local tree="$1"; shift
@@ -192,7 +192,7 @@ out="$(run "$t")"
 ck_hasnt "9c. 比较集不同的同一受试序列不报" "$out" "same_subject_same_threshold"
 
 # 10. 清单目录不在 ⇒ 读不到（3），不是「没有重复」
-t="$work/no-manifests"; mkdir -p "$t/deploy/assets/files"
+t="$work/no-manifests"; mkdir -p "$t/config"
 out="$(run "$t")"; ck_rc "10. 清单目录不在 ⇒ 3" 3 "$?"
 ck_has "10. 说清是哪一边读不到" "$out" "manifest directory is not there"
 
@@ -206,7 +206,7 @@ ck_has "11. 点名是哪份文件" "$out" "cannot parse 10-bad.yaml"
 # 12. 进程内规则表为空 ⇒ 读不到（3）：「一张空表」与「一张没读到的表」必须分开
 t="$work/empty-json"; seed "$t"
 yaml_rule "$t" AnyA 'any_state > 0'
-printf '{"observability": {"infra_watch": {"rules": []}}}' >"$t/deploy/assets/files/cogneva.json"
+printf '{"observability": {"infra_watch": {"rules": []}}}' >"$t/config/cogneva.json"
 out="$(run "$t")"; ck_rc "12. 规则表为空 ⇒ 3" 3 "$?"
 
 # 13. --json 给人之外的东西读：字段要能直接取

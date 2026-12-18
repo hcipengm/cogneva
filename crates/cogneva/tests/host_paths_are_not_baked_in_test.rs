@@ -54,8 +54,11 @@ const MIN_FILES: usize = 400;
 
 /// 必须从自身位置推出检出根的两条救援脚本，以及它们各自该有的那句推算。
 const RESCUE_SCRIPTS: &[(&str, &str)] = &[
-    ("deploy/k3s/pull-upstream-main.sh", "BASH_SOURCE"),
-    ("deploy/k3s/sync-git-remote.sh", "BASH_SOURCE"),
+    (
+        "deploy/observability/ops/pull-upstream-main.sh",
+        "BASH_SOURCE",
+    ),
+    ("deploy/observability/ops/sync-git-remote.sh", "BASH_SOURCE"),
 ];
 
 /// 人口里 `deploy/` 之外的那两份：元启动的两个入口。它们在目标主机上被跑起来，
@@ -224,7 +227,7 @@ fn the_predicate_reads_the_form_not_the_substring() {
     // 正例：三种真的写死了某台机器上的检出位置。
     for line in [
         r#"SRC_REPO="${1:-/root/omc_workspace/cogneva}""#,
-        "ExecStart=/root/omc_workspace/cogneva/deploy/k3s/pull-upstream-main.sh",
+        "ExecStart=/root/omc_workspace/cogneva/deploy/observability/ops/pull-upstream-main.sh",
         "cp x /home/alice/work/cogneva/README.md",
         "cp x /Users/alice/work/cogneva/README.md",
     ] {

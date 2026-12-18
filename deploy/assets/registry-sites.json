@@ -1,6 +1,0 @@
-{
-  "mirrorHost": "localhost:30500",
-  "server": "http://127.0.0.1:30500",
-  "siteLabel": "cogneva.io/site",
-  "writerSite": "server"
-}

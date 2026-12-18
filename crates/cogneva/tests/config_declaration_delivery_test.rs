@@ -23,12 +23,12 @@ use common::routes::{read_repo, rendered_root, repo_root};
 #[test]
 fn the_reference_document_is_the_one_the_deployment_delivers() {
     let source = read_repo("crates/cog-observability/src/config.rs");
-    let needle = r#"include_str!("../../../deploy/assets/files/cogneva.json")"#;
+    let needle = r#"include_str!("../../../config/cogneva.json")"#;
     assert!(
         source.contains(needle),
         "声明的配置文档不再从部署实际下发的那份嵌入（找不到 {needle}）"
     );
-    let delivered = repo_root().join("deploy/assets/files/cogneva.json");
+    let delivered = repo_root().join("config/cogneva.json");
     assert!(delivered.is_file(), "{} 不存在", delivered.display());
     let text = std::fs::read_to_string(&delivered).unwrap();
     let document: serde_json::Value = serde_json::from_str(&text).expect("部署下发的文档是 JSON");
@@ -51,7 +51,7 @@ fn the_k3s_carrier_is_the_declared_document() {
     let document = doc["data"]["cogneva.json"]
         .as_str()
         .expect("渲染 ConfigMap 没有 cogneva.json");
-    let declared = read_repo("deploy/assets/files/cogneva.json");
+    let declared = read_repo("config/cogneva.json");
     assert_eq!(
         cog_core::config_sections::judge_delivery(Some(document), &declared),
         cog_core::config_sections::DocumentDelivery::Matches,

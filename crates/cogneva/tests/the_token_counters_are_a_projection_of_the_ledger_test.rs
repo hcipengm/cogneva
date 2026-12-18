@@ -122,7 +122,7 @@ fn the_projection_is_written_often_enough_to_outlive_a_pod() {
 
 #[test]
 fn no_rule_adds_the_copies_of_the_token_counters() {
-    let graph = common::routes::read_repo("deploy/assets/files/cogneva.json");
+    let graph = common::routes::read_repo("config/cogneva.json");
     let document: serde_json::Value =
         serde_json::from_str(&graph).expect("the chart's rule document is valid JSON");
     let mut expressions = Vec::new();

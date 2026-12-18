@@ -34,7 +34,7 @@ use cog_reflection::observability_stack::{
 use cog_reflection::{classify_doc, DocFate};
 
 const MANIFEST_DIR: &str = "deploy/observability/manifests";
-const INSTALL_SH: &str = "deploy/observability/scripts/install.sh";
+const INSTALL_SH: &str = "deploy/observability/ops/observability-install.sh";
 const RBAC_FILE: &str = "12-stack-convergence-rbac.yaml";
 const RENDERED_EVOLUTION_CONFIGMAP: &str =
     "deploy/rendered/k3s-single/10-configmap-cogneva-evolution-config.yaml";
@@ -406,7 +406,7 @@ fn the_deploy_surfaces_and_the_code_default_agree_on_where_the_stack_lives() {
     // 安装脚本用 SCRIPT_DIR/../manifests 定位同一处：两个消费面读的必须是同一批
     // 文件，不能靠"我记得改了两边"。
     let install_dir =
-        std::fs::canonicalize(repo_root().join("deploy/observability/scripts/../manifests"))
+        std::fs::canonicalize(repo_root().join("deploy/observability/ops/../manifests"))
             .expect("安装脚本的清单目录不存在");
     let code_dir = std::fs::canonicalize(manifest_dir()).expect("清单目录不存在");
     assert_eq!(install_dir, code_dir);

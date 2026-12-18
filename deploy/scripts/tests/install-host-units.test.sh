@@ -12,6 +12,8 @@
 # 跑法：bash deploy/scripts/tests/install-host-units.test.sh
 # CI 的 deploy/scripts/tests/*.test.sh 通配会带上它；全程只渲染，不装任何东西。
 set -euo pipefail
+bash "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/deploy/scripts/lib/rendered-cache.sh" --ensure "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)" >/dev/null 2>&1 || true
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"

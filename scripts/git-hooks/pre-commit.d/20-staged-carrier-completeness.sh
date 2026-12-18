@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Refuse a commit whose staged deployment carrier is incomplete.
 #
-# Why at the commit: deploy/assets is the renderer input; a change there has an
-# answer in the rendered delivery tree.
+# Why at the commit: config/, prompts/ and the renderer sources are the delivery
+# inputs; a change there has an answer in the rendered delivery tree.
 # `git commit -- <paths>` carries only the paths it is given, and every gate that
 # checks the carrier reads the **working tree**: where the generated files were
 # just regenerated and therefore always agree. The commit is the thing CI reads,
@@ -51,7 +51,7 @@ repo="$(env -u GIT_DIR -u GIT_WORK_TREE git rev-parse --show-toplevel 2>/dev/nul
 [ -n "${repo:-}" ] || exit 0
 cd "$repo" || exit 0
 
-carrier_dirs="deploy/assets"
+carrier_dirs="config prompts crates/cogneva/src/render"
 
 staged="$(git diff --cached --name-only -- $carrier_dirs 2>/dev/null)" || exit 0
 [ -n "$staged" ] || exit 0
@@ -111,10 +111,9 @@ fi
 
 {
     printf 'pre-commit（生成物载体）: 这一笔提交里的载体与它自己的 chart 对不上。\n'
-    printf '  这些文件由渲染器从 deploy/assets 生成；本机的门读工作树，那里刚生成过所以一定\n'
-    printf '  对得上，而 commit 只带走点名的路径——CI 读的是提交，那一头会红。\n'
-    printf '  修法：渲染输入变了只能改渲染器 / deploy/assets；deploy/k3s 与 deploy/k8s\n'
-    printf '  不得放派生静态清单，现场渲染链自己会给出交付字节。\n'
+    printf '  这些文件由渲染器从 config/ prompts/ 与渲染器代码现场生成；本机的门读工作树，\n'
+    printf '  那里刚生成过所以一定对得上，而 commit 只带走点名的路径——CI 读的是提交，\n'
+    printf '  那一头会红。修法：改渲染器或其内嵌输入；deploy/ 下不再放派生静态清单。\n'
     if [ "$checksum_stale" -eq 1 ]; then
         printf '%s\n' "$checksum_out" | grep -E 'FAILED|^  - ' | head -8
     fi

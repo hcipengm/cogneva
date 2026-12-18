@@ -91,7 +91,7 @@ write_fixture() { # <路径> <规则名:kind>…：一份完整的夹具（只�
 
 # 0) 真树必须绿。
 run "${repo}/deploy/observability/manifests" "${repo}/deploy/observability/tests" \
-    "${repo}/deploy/scripts/alert-rule-proof.baseline"
+    "${repo}/deploy/observability/ops/baselines/alert-rule-proof.baseline"
 [ "$rc" -eq 0 ] && ok "真树：判绿" || bad "真树应为绿" "0" "$rc；$(head -2 "${work}/out" | tr '\n' ' ')"
 
 # 下面每一格都从一份「两规则、都有两格证明」的最小树出发。

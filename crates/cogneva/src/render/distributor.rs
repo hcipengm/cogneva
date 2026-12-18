@@ -1,4 +1,10 @@
-# census-keep: shapes=deploy-numbers — 部署清单里的数是部署自己的声明：它写在生效的那一处，改它只改这一次部署，不是代码里看不见的默认；由部署面本身兜住
+//! 多节点镜像分发器的 typed 构造：bootstrap 在节点导入镜像前借用这一份模板。
+//!
+//! 模板字节由渲染器代码持有，安装期按命名空间、busybox 镜像与镜像 tag 推导出
+//! 最终清单；仓库里不再保留手写 YAML 模板副本。
+
+/// 原始模板（未替换占位符），供证明与契约测试读取。
+pub const TEMPLATE: &str = r#"# census-keep: shapes=deploy-numbers — 部署清单里的数是部署自己的声明：它写在生效的那一处，改它只改这一次部署，不是代码里看不见的默认；由部署面本身兜住
 # Cogneva K8s 多节点镜像分发器（常设、可重入）。
 # 用途：多节点集群里 `ctr images import` 只覆盖单节点；DaemonSet 让每个节点的
 # containerd 都预导入 localhost/cogneva:local 作暖缓存（工作负载实际 pin
@@ -210,3 +216,12 @@ spec:
           hostPath:
             path: /bin
             type: Directory
+"#;
+
+/// 推导这个集群/镜像组合下的镜像分发器清单：只替换三处环境输入，不改变结构。
+pub fn render(namespace: &str, busybox_image: &str, image_tag: &str) -> String {
+    TEMPLATE
+        .replace("__BUSYBOX_IMAGE__", busybox_image)
+        .replace("__NAMESPACE__", namespace)
+        .replace("__IMAGE_TAG__", image_tag)
+}

@@ -32,9 +32,9 @@ fi
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 gate="${repo}/deploy/scripts/check-alert-rule-firing-coverage.sh"
-config="${repo}/deploy/assets/files/cogneva.json"
+config="${repo}/config/cogneva.json"
 fixtures="${repo}/deploy/observability/tests"
-baseline="${repo}/deploy/scripts/alert-rule-firing-coverage.baseline"
+baseline="${repo}/deploy/observability/ops/baselines/alert-rule-firing-coverage.baseline"
 proven="boot_phase_footprint_grew"
 
 pass=0; fail=0

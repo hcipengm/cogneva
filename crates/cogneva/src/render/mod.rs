@@ -21,6 +21,9 @@
 //! readers. The remaining workloads move here workload by workload; the chart
 //! files are read-only until their port lands and are deleted as it completes.
 
+pub mod asset_defaults;
+pub mod db_role_bootstrap;
+pub mod distributor;
 pub mod observability;
 
 use serde_json::{json, Value};

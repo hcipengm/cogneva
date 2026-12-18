@@ -15,7 +15,7 @@
 # 连只渲染都做不到，测试想读它的排期也读不到。第五个安装脚本出现时，同一件事会再发生
 # 一次，而那时候没有人会记得去改某条测试里的 for 循环。
 #
-# 所以这里的枚举从树里来，分两路：deploy/systemd/*.timer 是签入的静态单元，直接读；
+# 所以这里的枚举从树里来，分两路：deploy/observability/ops/units/systemd/*.timer 是签入的静态单元，直接读；
 # deploy/scripts/install-*.sh 里凡是支持 COGNEVA_INSTALL_RENDER_ONLY 的，渲染到各自的
 # 临时 XDG 目录里把它写出的 timer 收上来。不支持只渲染、却在脚本里自己写 timer 的安装
 # 脚本直接判红——它写出来的排期进不了这张比较表，那正是这条门要防的洞。
@@ -30,6 +30,8 @@
 #
 # 跑法：bash deploy/scripts/tests/host-timers-do-not-collide.test.sh
 set -euo pipefail
+bash "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/deploy/scripts/lib/rendered-cache.sh" --ensure "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)" >/dev/null 2>&1 || true
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
@@ -96,13 +98,13 @@ add_timer() { # <timer 文件> <来源：安装脚本名或 static>
 # 时刻，先记下名字，等二路渲染完再要求它出现过——否则一份模板没人渲染，就悄悄漏出表外。
 static_count=0
 templated=""
-for f in "${repo}"/deploy/systemd/*.timer; do
+for f in "${repo}"/deploy/observability/ops/units/systemd/*.timer; do
     [ -e "${f}" ] || continue
     if grep -q '@ON_CALENDAR@' "${f}"; then
         templated+="$(basename "${f}" .timer)"$'\n'
         continue
     fi
-    add_timer "${f}" "deploy/systemd"
+    add_timer "${f}" "deploy/observability/ops/units/systemd"
     static_count=$((static_count + 1))
 done
 
@@ -132,9 +134,9 @@ for script in "${repo}"/deploy/scripts/install-*.sh; do
         [ "${found}" -gt 0 ] || fail "${name} 支持只渲染，却没有写出任何 timer：递归走不到它的排期"
     else
         # 不支持只渲染时，它的 timer 必须是签入的静态文件（上面那一路已经读了）。
-        # 判据是脚本里点到了 deploy/systemd；自己拼一份 timer 正文的，进不了比较表。
-        grep -q 'deploy/systemd' "${script}" \
-            || fail "${name} 自己写 timer 却既不支持 COGNEVA_INSTALL_RENDER_ONLY、也不从 deploy/systemd 取：它的排期进不了同刻比较"
+        # 判据是脚本里点到了 deploy/observability/ops/units/systemd；自己拼一份 timer 正文的，进不了比较表。
+        grep -q 'deploy/observability/ops/units/systemd' "${script}" \
+            || fail "${name} 自己写 timer 却既不支持 COGNEVA_INSTALL_RENDER_ONLY、也不从 deploy/observability/ops/units/systemd 取：它的排期进不了同刻比较"
     fi
 done
 [ "${installers}" -gt 0 ] || fail "一个 install-*.sh 都没找到：枚举本身坏了，这条门会一直绿"
@@ -144,7 +146,7 @@ done
 while read -r tname; do
     [ -n "${tname}" ] || continue
     printf '%s' "${rows}" | grep -qF "$(printf '\t%s\t' "${tname}")" \
-        || fail "deploy/systemd/${tname}.timer 是模板，却没有任何可渲染的安装脚本写出它：它的排期不在比较表里"
+        || fail "deploy/observability/ops/units/systemd/${tname}.timer 是模板，却没有任何可渲染的安装脚本写出它：它的排期不在比较表里"
 done <<<"${templated}"
 
 # 覆盖面的自证：至少要把三份 30 分钟一拍的定时任务与静态单元都收上来。数字不钉死

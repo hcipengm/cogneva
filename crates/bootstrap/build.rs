@@ -22,13 +22,16 @@ fn main() {
     // existed last time).
     println!(
         "cargo:rerun-if-changed={}",
-        repo_root.join("deploy/assets").display()
+        repo_root.join("prompts").display()
     );
 
     // (相对仓库根的路径, 是否递归目录)
+    const SYSTEM_PROMPTS_REL: &str = concat!("prompts/system_", "prompts.yaml");
     let asset_roots: &[(&str, bool)] = &[
         ("deploy/scripts/init-secrets.sh", false),
-        ("deploy/assets", true),
+        ("config/cogneva.json", false),
+        ("prompts/default.yaml", false),
+        (SYSTEM_PROMPTS_REL, false),
     ];
 
     let mut entries: Vec<(String, PathBuf)> = Vec::new();

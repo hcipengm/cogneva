@@ -45,7 +45,7 @@ fi
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 runner="${repo}/deploy/scripts/test-acceptance-census-alert-rules.sh"
-config="${repo}/deploy/assets/files/cogneva.json"
+config="${repo}/config/cogneva.json"
 case_file="${repo}/deploy/observability/tests/cogneva-json-boot-phase-footprint.test.yaml"
 rule="boot_phase_footprint_grew"
 

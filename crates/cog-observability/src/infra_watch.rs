@@ -2741,7 +2741,7 @@ mod tests {
             "the scan missed labels it must see: {declared:?}"
         );
 
-        let path = root.join("deploy/assets/files/cogneva.json");
+        let path = root.join("config/cogneva.json");
         let text = std::fs::read_to_string(&path).expect("read the chart's cogneva.json");
         let parsed: serde_json::Value = serde_json::from_str(&text).expect("chart JSON parses");
         let rules = parsed["observability"]["infra_watch"]["rules"]
@@ -2803,7 +2803,7 @@ mod tests {
     #[test]
     fn no_shipped_rule_compares_a_labelled_side_with_an_unlabelled_one() {
         let root = repo_root();
-        let path = root.join("deploy/assets/files/cogneva.json");
+        let path = root.join("config/cogneva.json");
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         let parsed: serde_json::Value = serde_json::from_str(&text).expect("chart JSON parses");
@@ -2841,7 +2841,7 @@ mod tests {
     #[test]
     fn no_shipped_rule_writes_its_own_threshold_into_the_query() {
         let root = repo_root();
-        let path = root.join("deploy/assets/files/cogneva.json");
+        let path = root.join("config/cogneva.json");
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         let parsed: serde_json::Value = serde_json::from_str(&text).expect("chart JSON parses");

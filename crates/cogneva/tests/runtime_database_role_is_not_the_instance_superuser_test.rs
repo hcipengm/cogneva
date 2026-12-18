@@ -164,7 +164,7 @@ fn deployed_dsn_roles(root: &Path) -> Vec<(String, usize, Option<String>, String
     let mut found = Vec::new();
 
     let mut sources: Vec<PathBuf> = yaml_files(&crate::common::routes::rendered_root());
-    sources.push(root.join("deploy/assets/files/cogneva.json"));
+    sources.push(root.join("config/cogneva.json"));
 
     for path in sources {
         let label = path
@@ -248,25 +248,27 @@ fn every_business_workload_connects_as_the_restricted_role() {
     // 演练那一侧也要钉住：把它改回业务角色，它会在真出事的那天才红——那时没有
     // 第二个包可选。
     assert!(
-        drill_documents >= 2,
-        "演练文档只钉到 {drill_documents} 份（chart 与静态各一份）：例外没有落到纸上，\
-         下一次有人把它也改掉时这一条判不出来"
+        drill_documents >= 1,
+        "演练文档一份都没钉到：例外没有落到纸上，下一次有人把它也改掉时这一条判不出来"
     );
 
     // 测试库那条连接也一样要钉住。它若从清单里消失，本门对 `cog_test` 的判断就变成
     // 一句没有题目的话——而它恰恰是唯一允许不是 `cog_app` 的那条业务之外的连接。
     assert!(
-        test_documents.len() >= 2,
-        "测试库连接串只读到 {} 份（chart 与静态各一份）：变更验证那些实库用例靠它连\
-         测试库，它不在清单里时那些用例要么连业务库、要么一条都不跑",
-        test_documents.len()
+        test_documents.len() >= 1,
+        "测试库连接串一份都没读到：变更验证那些实库用例靠它连测试库，它不在清单里时\
+         那些用例要么连业务库、要么一条都不跑"
     );
 }
 
 /// 这份文档是不是演练那一份。判据取它自己的名字，不取文件名：chart 的
 /// `backup.yaml` 里导出与演练两件事住同一份文件。
 fn drill_document(root: &Path, file: &str, index: usize) -> bool {
-    let path = root.join("deploy").join(file);
+    let path = if file.starts_with("rendered/") {
+        root.join("deploy").join(file)
+    } else {
+        root.join(file)
+    };
     documents(&read(&path))
         .get(index)
         .map(|doc| doc.contains("kind: CronJob") && doc.contains("cogneva-backup-drill"))
@@ -277,7 +279,7 @@ fn drill_document(root: &Path, file: &str, index: usize) -> bool {
 fn the_restricted_role_is_created_before_anything_uses_it() {
     let root = repo_root();
 
-    let bootstrap = root.join("deploy/assets/files/db-role-bootstrap.sh");
+    let bootstrap = root.join("deploy/observability/ops/db-role-bootstrap.sh");
     let script = read(&bootstrap);
 
     // 角色本身：能登录、不是超级用户、不能建库也不能建角色。少写一条，
@@ -355,7 +357,7 @@ fn the_restricted_role_is_created_before_anything_uses_it() {
 #[test]
 fn the_drill_role_carries_only_what_the_drill_needs() {
     let root = repo_root();
-    let script = read(&root.join("deploy/assets/files/db-role-bootstrap.sh"));
+    let script = read(&root.join("deploy/observability/ops/db-role-bootstrap.sh"));
 
     for clause in [
         "CREATE ROLE cog_backup LOGIN NOSUPERUSER CREATEDB NOCREATEROLE NOREPLICATION",
@@ -462,7 +464,7 @@ fn the_scan_covers_every_workload_that_takes_a_database_url() {
         "rendered/k3s-single/41-deployment-cogneva-security-gateway.yaml",
         "rendered/k3s-single/90-cronjob-cogneva-backup.yaml",
         "rendered/k3s-single/90-cronjob-cogneva-backup-drill.yaml",
-        "assets/files/cogneva.json",
+        "config/cogneva.json",
     ] {
         assert!(
             files.contains(&expected),

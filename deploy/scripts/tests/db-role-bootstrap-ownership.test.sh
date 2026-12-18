@@ -27,10 +27,19 @@
 # 探针库只建在 localhost 上：这一步会建库、建角色、改属主，指到别处就是拿别人的
 # 生产库当夹具。库名固定带 cogneva_bootstrap_probe 前缀，误指也不会删掉同名生产库。
 set -euo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
-sql_file="${repo}/deploy/assets/files/db-role-bootstrap.sh"
+sql_file="${repo}/deploy/observability/ops/db-role-bootstrap.sh"
 fail() { echo "FAIL: $*"; exit 1; }
 
 [ -f "${sql_file}" ] || fail "引导脚本不在树里：${sql_file}"

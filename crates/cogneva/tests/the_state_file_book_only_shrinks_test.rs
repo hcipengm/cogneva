@@ -67,9 +67,9 @@ fn disposed_state_file(line: &str) -> bool {
 #[test]
 fn the_state_file_book_only_shrinks() {
     let root = repo_root();
-    let baseline_path = root.join("deploy/scripts/state-files.baseline");
+    let baseline_path = root.join("deploy/observability/ops/baselines/state-files.baseline");
     let baseline_text = std::fs::read_to_string(&baseline_path)
-        .expect("盘上记录的底账读不到（deploy/scripts/state-files.baseline）");
+        .expect("盘上记录的底账读不到（deploy/observability/ops/baselines/state-files.baseline）");
     let mut baseline: std::collections::BTreeMap<String, usize> = Default::default();
     for line in baseline_text.lines() {
         if line.trim().is_empty() || line.trim_start().starts_with('#') {

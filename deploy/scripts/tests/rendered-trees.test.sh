@@ -25,7 +25,7 @@ ok() { echo "ok   - $1"; }
 
 mk_tree() { # <dir> — 门、假渲染器、一个 profile、一个 git 树
     local dir="$1"
-    mkdir -p "${dir}/deploy/scripts/lib" "${dir}/deploy/assets/files"
+    mkdir -p "${dir}/deploy/scripts/lib" "${dir}/config"
     cp "${gate_src}" "${dir}/deploy/scripts/check-rendered-trees.sh"
     cat >"${dir}/deploy/scripts/lib/rendered-cache.sh" <<'SH'
 # 假渲染器：按 RENDER_MODE 决定是否产出清单。夹具只判门的两种结局，不判渲染本身。
@@ -40,7 +40,7 @@ ensure_rendered() {
         >"${root}/deploy/rendered/p1/cm.yaml"
 }
 SH
-    printf 'namespace: cogneva\n' >"${dir}/deploy/assets/files/cogneva.json"
+    printf 'namespace: cogneva\n' >"${dir}/config/cogneva.json"
     git -C "${dir}" init -q
     git -C "${dir}" config user.email t@t.invalid
     git -C "${dir}" config user.name t

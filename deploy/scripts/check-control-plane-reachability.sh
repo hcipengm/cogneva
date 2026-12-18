@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# reads: deploy/runtime-pods.yaml subject
+# reads: deploy/observability/runtime-pods.yaml subject
 # 自伤检测：这份渲染产物描述出来的控制面，还到得了吗。
 #
 # 渲染新鲜度与 parity 判的是「三份清单说的是不是同一件事」，判不了「这件事本身还能不能
@@ -28,7 +28,7 @@
 #   6. Ingress 的 backend 必须指向存在的 Service 与存在的 service port。
 #   7. NetworkPolicy 的选择器与端口落在树里真的存在的 Pod 与端口上：
 #      - 同命名空间的对端 podSelector 至少选中一条工作负载或一个登记的运行时 Pod
-#        （见 `deploy/runtime-pods.yaml`；选不中 ⇒ 这条放行通不到
+#        （见 `deploy/observability/runtime-pods.yaml`；选不中 ⇒ 这条放行通不到
 #        任何 Pod；反向也一样，一条规则被写窄成没人匹配时，被它挡住的那条通道**静默
 #        丢掉**，日志里只有连接超时，与「对端本来不响应」同形）；
 #      - 跨命名空间的对端按 `kubernetes.io/metadata.name` 指名时，那个名字得是 deploy/
@@ -53,7 +53,7 @@
 # 的漂移由 `crates/cogneva/tests/network_policy_subjects_name_a_component_the_code_writes_test.rs`
 # 判——它读得到代码里的组件常量，这里读不到。对端也有同样的一面：一条放行指向运行时
 # 创建的 Pod 时，这里读不到那个 Pod 的标签，于是红——那是在要求把那份标签变成可读的，
-# 不是判据错了。可读的那一处是 `deploy/runtime-pods.yaml`：运行时 Pod 在那里登记
+# 不是判据错了。可读的那一处是 `deploy/observability/runtime-pods.yaml`：运行时 Pod 在那里登记
 # name / namespace / labels 三项，门把它与清单建出来的 Pod 一视同仁地拿去匹配对端
 # （端口、卷、探针不登记——那些由创建者决定，本仓没有可比对象）。
 #
@@ -318,12 +318,12 @@ def apply_tree_sources(apply_dir):
 
 def runtime_pods(apply_dir):
     """运行时创建的 Pod：不由任何清单建出来，创建现场不在本仓，能读的就只剩「它带着
-    哪些标签」这一句——写在 `deploy/runtime-pods.yaml` 里。
+    哪些标签」这一句——写在 `deploy/observability/runtime-pods.yaml` 里。
 
     没有这份文件返回空表：一棵树里没有运行时 Pod 是常态，不因此判不了。写了却读不懂
     （缺 namespace、缺 labels）才是判不了——那时每一族都在拿一个空壳比对。
     """
-    path = os.path.join(os.path.dirname(apply_dir.rstrip("/")), "runtime-pods.yaml")
+    path = "deploy/observability/runtime-pods.yaml"
     if not os.path.isfile(path):
         return []
     with open(path, encoding="utf-8") as fh:

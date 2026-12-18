@@ -239,8 +239,8 @@ fi
 
 # ---- 动过部署拓扑的任何一面，就在离开本机之前判一次 parity --------------------
 #
-# 拓扑的权威源是 typed renderer（`crates/cogneva/src/render/`）与 chart 输入；
-# `deploy/rendered/` 是它的预渲染投影，`deploy/k3s/`、`deploy/k8s/` 只留手写输入/例子。
+# 拓扑的权威源是 typed renderer（`crates/cogneva/src/render/`）与输入（`config/`、`prompts/`）；
+# `deploy/rendered/` 是它的现场渲染投影，`deploy/` 不再保存静态清单。
 # 改一处拓扑的正常形状是改正本并重渲染，而 CI 的 deploy-parity 作业要等推送之后才判：
 # 渲染与静态树对不上会先把整轮滚动扣住——mainline_deployer 见到判词里有一个失败就不部署
 # ——再让人回头找差在哪。在这里判，差的那一份还没离开本机。
@@ -255,7 +255,7 @@ fi
 #
 # 删掉一份清单也在判据里：`--diff-filter` 不设，删除同样是拓扑的一次改动。
 staged_deploy="$(git diff --cached --name-only -- \
-  deploy/assets deploy/rendered deploy/k3s)" || staged_deploy=""
+  config prompts crates/cogneva/src/render deploy/scripts/render-deploy.sh deploy/rendered)" || staged_deploy=""
 if [ -n "$staged_deploy" ]; then
   parity="$top/deploy/scripts/check-deploy-parity.sh"
 
@@ -347,7 +347,7 @@ if [ -n "$staged_deploy" ]; then
     cat >&2 <<'EOF'
 
 拓扑的权威源是 typed renderer（`crates/cogneva/src/render/`）；`deploy/rendered/` 是现场渲染的
-投影，`deploy/k3s/` 与 `deploy/k8s/` 不再保留静态清单。改拓扑的顺序：改渲染器/手写输入 →
+投影，`deploy/` 不再保留静态清单。改拓扑的顺序：改渲染器/内嵌输入 →
 重渲染 `deploy/rendered/`。判据见 `deploy/scripts/check-deploy-parity.sh` 的头部说明。
 
 要照常提交（例如这条判据本身在修）：`git commit --no-verify`，并在信息里写清为什么。

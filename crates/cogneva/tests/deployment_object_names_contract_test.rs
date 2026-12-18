@@ -79,13 +79,6 @@ fn product_objects(created: &[(String, String)]) -> Vec<(String, String)> {
 fn workload_manifests() -> Vec<PathBuf> {
     let mut out = Vec::new();
     walk(&rendered_root(), &["yaml", "yml"], &mut out);
-    let k8s = repo_root().join("deploy/k8s");
-    for entry in std::fs::read_dir(&k8s).expect("deploy/k8s 不在仓库里") {
-        let path = entry.expect("读 deploy/k8s 失败").path();
-        if path.extension().and_then(|e| e.to_str()) == Some("yaml") {
-            out.push(path);
-        }
-    }
     out.sort();
     out
 }
@@ -141,6 +134,9 @@ fn every_declared_name_is_one_the_manifests_create() {
             created.push(pair);
         }
     }
+    // The installer applies the image-distributor DaemonSet straight from the
+    // renderer's embedded template rather than from a repo manifest.
+    created.extend(workloads_in(cogneva::render::distributor::TEMPLATE));
     // Secrets are created by the installer script, not rendered as objects.
     let init_secrets = std::fs::read_to_string(repo_root().join("deploy/scripts/init-secrets.sh"))
         .expect("deploy/scripts/init-secrets.sh unreadable");
@@ -211,7 +207,11 @@ const WORKLOAD_KINDS: [&str; 7] = [
 /// puts it -- `deployment/cogneva`, `"deployment", "cogneva"`,
 /// `deployment: "cogneva"`, `svc/cogneva`?
 fn is_workload_reference(flat: &str, at: usize) -> bool {
-    let back = &flat[at.saturating_sub(18)..at];
+    let mut start = at.saturating_sub(18);
+    while start > 0 && !flat.is_char_boundary(start) {
+        start -= 1;
+    }
+    let back = &flat[start..at];
     let stripped = back.trim_end_matches(['"', '[', '/', ',', ':', '=', '(']);
     WORKLOAD_KINDS.iter().any(|kind| stripped.ends_with(kind))
 }
@@ -275,8 +275,14 @@ fn only_the_declaration_names_an_object() {
         }
         for at in token_positions(&flat, main) {
             if is_workload_reference(&flat, at) {
-                let start = at.saturating_sub(50);
-                let end = (at + main.len() + 30).min(flat.len());
+                let mut start = at.saturating_sub(50);
+                while start > 0 && !flat.is_char_boundary(start) {
+                    start -= 1;
+                }
+                let mut end = (at + main.len() + 30).min(flat.len());
+                while end > start && !flat.is_char_boundary(end) {
+                    end -= 1;
+                }
                 offenders.push((rel.clone(), flat[start..end].to_string()));
             }
         }

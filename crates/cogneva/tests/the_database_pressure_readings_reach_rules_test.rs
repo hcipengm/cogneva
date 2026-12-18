@@ -13,7 +13,7 @@
 
 use crate::common::routes::repo_root;
 
-const CHART_CONFIG: &str = "deploy/assets/files/cogneva.json";
+const CHART_CONFIG: &str = "config/cogneva.json";
 
 fn published(name: &str) -> bool {
     cog_core::metric_names::ALL

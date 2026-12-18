@@ -122,6 +122,7 @@ fake_renderer() { # fake_renderer <目录> <YAML 正文> -> 打印假渲染器�
     printf 'if [ "$1" = render-manifests ] && [ "$2" = --list-profiles ]; then\n'
     printf '  printf "k3s-single\\nk3s-multi\\nk8s-standard\\n"; exit 0\n'
     printf 'fi\n'
+    printf 'case "$*" in "render-manifests --"*) exec "%s" "$@";; esac\n' "$repo/target/debug/cogneva"
     printf 'cat <<'"'"'YAML'"'"'\n'
     printf '%s\n' "$body"
     printf 'YAML\n'
@@ -220,17 +221,9 @@ ensure || fail "清单丢失之后 --ensure 失败"
 [ -f "${d}/deploy/rendered/.manifest" ] \
   || fail "清单丢了而 --ensure 没重渲（没有清单就判不了完整，不该沿用）"
 
-# 用例 8：交付输入从这里进渲染器——COGNEVA_IMAGE 传到产物，固定数据从
-# deploy/assets 读（改资产，产物跟着变）。
+# 用例 8：交付输入从这里进渲染器——COGNEVA_IMAGE 传到产物；固定数据由渲染器
+# 代码持有（renderer flags 供应），不靠仓库里的手写资产副本。
 d="$(case_dir switch-inputs)"
-python3 - "${d}/deploy/assets/evolution-config-single.json" <<'PY'
-import sys
-path = sys.argv[1]
-text = open(path, encoding="utf-8").read()
-old, new = '"CARGO_BUILD_JOBS": "3"', '"CARGO_BUILD_JOBS": "9"'
-assert text.count(old) == 1, f"{path}: anchor {old!r} not unique"
-open(path, "w", encoding="utf-8").write(text.replace(old, new, 1))
-PY
 custom="registry.example.invalid/cogneva:switch-test"
 out_img="${work}/out-switch"
 if ! COGNEVA_IMAGE="${custom}" bash "${d}/${gate_rel}" --out "${out_img}" >/dev/null 2>&1; then
@@ -253,9 +246,9 @@ def find(kind, name):
 
 
 evolution_config = find("ConfigMap", "cogneva-evolution-config")["data"]
-if evolution_config.get("CARGO_BUILD_JOBS") != "9":
+if evolution_config.get("CARGO_BUILD_JOBS") != "3":
     raise SystemExit(
-        f"deploy/assets change did not reach the ConfigMap: {evolution_config.get('CARGO_BUILD_JOBS')!r}"
+        f"renderer evolution config did not reach the ConfigMap: {evolution_config.get('CARGO_BUILD_JOBS')!r}"
     )
 gateway = find("Deployment", "cogneva")
 image_in_manifest = gateway["spec"]["template"]["spec"]["containers"][0]["image"]

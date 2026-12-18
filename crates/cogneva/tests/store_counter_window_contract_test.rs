@@ -58,7 +58,7 @@ use promql::windows_over;
 
 use std::collections::BTreeSet;
 
-const CHART_CONFIG: &str = "deploy/assets/files/cogneva.json";
+const CHART_CONFIG: &str = "config/cogneva.json";
 
 /// The longest window a store-rendered counter can be rated over and still be
 /// read correctly by `increase()`: about one pod's life, which is when the

@@ -7,6 +7,15 @@
 # 三者的修法不同，合成一句「缺红反例」就分不出该写夹具还是该删基线。
 # red-case: 有测试但没声明红反例 / 基线里的条目已过期 / ci.yml 读不到 → 普查器分别判红、红、3
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 census_src="${here}/../check-must-green-red-cases.py"
@@ -33,7 +42,8 @@ jobs:
 YML
     printf '#!/usr/bin/env bash\n# red-case: a value without a source\nbash deploy/scripts/check-foo.sh --broken\n' \
         >"${dir}/deploy/scripts/tests/foo.test.sh"
-    : >"${dir}/deploy/scripts/must-green-red-cases.baseline"
+    mkdir -p "${dir}/deploy/observability/ops/baselines"
+    : >"${dir}/deploy/observability/ops/baselines/must-green-red-cases.baseline"
 }
 
 run_census() { # <dir>
@@ -79,7 +89,7 @@ out="$(run_census "${tree}")" && rc=0 || rc=$?
 
 # 3) 同一条写进基线 ⇒ 允许（老账），但基线过期时会回去要求删掉。
 printf 'deploy/scripts/check-foo.sh\tno-red-case\n' \
-    >"${tree}/deploy/scripts/must-green-red-cases.baseline"
+    >"${tree}/deploy/observability/ops/baselines/must-green-red-cases.baseline"
 out="$(run_census "${tree}")" && rc=0 || rc=$?
 [ "${rc}" = 0 ] && ok "基线里的老账不拦" || fail "基线里的老账被拦了（rc=${rc}）：${out}"
 

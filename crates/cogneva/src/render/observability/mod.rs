@@ -7,9 +7,16 @@
 //!
 //! 生成入口：`cogneva render-manifests --observability --out <目录>`。
 
+mod assets_governance;
 mod assets_helm;
+mod assets_images;
 mod assets_manifests;
+mod assets_monitoring;
+mod assets_ops;
+mod assets_patroni;
 mod assets_root;
+mod assets_runtime_pods;
+mod assets_secrets;
 mod assets_tests;
 
 use std::io;
@@ -25,8 +32,15 @@ pub struct ObservabilityFile {
 fn all_files() -> impl Iterator<Item = &'static ObservabilityFile> {
     assets_root::FILES
         .iter()
+        .chain(assets_runtime_pods::FILES.iter())
+        .chain(assets_governance::FILES.iter())
         .chain(assets_helm::FILES.iter())
         .chain(assets_manifests::FILES.iter())
+        .chain(assets_monitoring::FILES.iter())
+        .chain(assets_ops::FILES.iter())
+        .chain(assets_patroni::FILES.iter())
+        .chain(assets_secrets::FILES.iter())
+        .chain(assets_images::FILES.iter())
         .chain(assets_tests::FILES.iter())
 }
 
@@ -50,6 +64,16 @@ pub fn write_file(root: &Path, file: &ObservabilityFile) -> io::Result<PathBuf> 
 pub fn write_all(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     for file in all_files() {
+        out.push(write_file(root, file)?);
+    }
+    Ok(out)
+}
+
+/// 只把 `path` 以 `prefix/` 开头的一组生成文件写到 `root`（供 bootstrap 等消费方
+/// 按组落临时目录：只需要监控栈时不用生成整棵观测树）。
+pub fn write_group(root: &Path, prefix: &str) -> io::Result<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for file in all_files().filter(|file| file.path.starts_with(prefix)) {
         out.push(write_file(root, file)?);
     }
     Ok(out)

@@ -35,7 +35,7 @@ fi
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 gate="${repo}/deploy/scripts/check-alert-rule-join-shape.sh"
-config="${repo}/deploy/assets/files/cogneva.json"
+config="${repo}/config/cogneva.json"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 ok() { printf 'ok    %s\n' "$*"; }
 

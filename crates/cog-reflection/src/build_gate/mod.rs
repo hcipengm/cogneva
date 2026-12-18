@@ -9114,7 +9114,7 @@ unevictable 28532736
     }
 
     fn chart_rules() -> Vec<(String, String)> {
-        let chart = repo_root().join("deploy/assets/files/cogneva.json");
+        let chart = repo_root().join("config/cogneva.json");
         let text = fs::read_to_string(&chart)
             .unwrap_or_else(|e| panic!("{} unreadable: {e}", chart.display()));
         let root: serde_json::Value = serde_json::from_str(&text).expect("chart config is JSON");

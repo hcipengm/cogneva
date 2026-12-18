@@ -149,20 +149,12 @@ RUN ok=0; for i in $(seq 1 10); do cargo fetch --locked && { ok=1; break; }; \
 # Copy actual source code
 COPY crates/ ./crates/
 
-# 编译期被 include_str! 嵌入的那一份 overlay 资产表。cog-reflection 用它作为
-# 「被部署 rev 的检出里读不到这张表」时的兜底（见 runtime_assets.rs 模块头），
-# 所以它必须在 cargo build 之前就位。不放进依赖预热层：那一层用的是占位
-# lib.rs，碰不到这条 include_str!，放进去只会白废一层缓存。
-COPY deploy/overlay-assets.json ./deploy/
-
-# 同一类：已发布配置文档的参照副本，被 cog-observability 的 include_str! 编进二进制。
-# 少了这一行，从构建上下文出发的编译在 cog-observability 直接失败——而开发树与
-# 本机发布用的是整棵树，看不见这条。哪些文件必须在这里，由
+# 编译期被 include_str! 嵌入的固定输入：配置正文、prompt 源、init-secrets 脚本。
+# 少了这些行，从构建上下文出发的编译会直接失败；哪些文件必须在这里，由
 # deploy/scripts/check-docker-context.sh 判。
-COPY deploy/assets ./deploy/assets
-
-# 同一类：渲染器改写配置叶子的登记表，被 cog-core 的 include_str! 编进二进制
-# （投递判据据此把投影叶子从两侧去掉再比）。它不在依赖预热层里，理由同上。
+COPY config ./config
+COPY prompts ./prompts
+COPY deploy/scripts/init-secrets.sh ./deploy/scripts/init-secrets.sh
 
 # Touch source files to invalidate cached object files only
 RUN touch crates/*/src/lib.rs crates/*/src/main.rs 2>/dev/null || true
