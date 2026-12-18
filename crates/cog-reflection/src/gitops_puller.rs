@@ -686,11 +686,18 @@ impl GitOpsPuller {
         if parts.len() < 5 {
             return Ok(Step::Moving(out.trim().to_string()));
         }
-        let gen: u64 = parts[0].parse().unwrap_or(0);
-        let obs: u64 = parts[1].parse().unwrap_or(0);
-        let spec: u32 = parts[2].parse().unwrap_or(0);
-        let updated: u32 = parts[3].parse().unwrap_or(0);
-        let ready: u32 = parts[4].parse().unwrap_or(0);
+        let parsed = (|| -> Option<(u64, u64, u32, u32, u32)> {
+            Some((
+                parts[0].parse().ok()?,
+                parts[1].parse().ok()?,
+                parts[2].parse().ok()?,
+                parts[3].parse().ok()?,
+                parts[4].parse().ok()?,
+            ))
+        })();
+        let Some((gen, obs, spec, updated, ready)) = parsed else {
+            return Ok(Step::Moving(out.trim().to_string()));
+        };
         if cog_core::declared_wall::generation_reaches(gen, obs) && updated == spec && ready == spec
         {
             return Ok(Step::Done(out.trim().to_string()));
