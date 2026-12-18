@@ -1769,7 +1769,8 @@ fn node_network_bytes_total(text: &str) -> Option<u64> {
         seen = true;
         total += value;
     }
-    seen.then(|| total.round() as u64)
+    let rounded = total.round();
+    (seen && rounded.is_finite() && rounded < u64::MAX as f64).then_some(rounded as u64)
 }
 
 #[derive(Default)]
@@ -3399,6 +3400,11 @@ mod tests {
             node_network_bytes_total("node_network_receive_bytes_total{device=\"eth0\"}\t10\n"),
             Some(10),
             "tabs or repeated spaces separate a Prometheus sample"
+        );
+        assert_eq!(
+            node_network_bytes_total("node_network_receive_bytes_total{device=\"eth0\"} 1e30\n"),
+            None,
+            "an unrepresentable counter total is unmeasured, not saturated"
         );
     }
 
