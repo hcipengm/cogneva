@@ -299,7 +299,7 @@ fn quoted(value: &str) -> Vec<String> {
 }
 
 fn collector_rule(root: &Path) -> CollectorRule {
-    let path = root.join("deploy/k3s/observability/manifests/27-log-collector.yaml");
+    let path = root.join("deploy/observability/manifests/27-log-collector.yaml");
     let text = read(&path);
     let mut config_text = None;
     for document in text.split("\n---") {

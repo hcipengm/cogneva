@@ -94,6 +94,15 @@
 #   COGNEVA_ALERT_MIRROR_REPO         规则库所在的公开仓（默认本仓隔壁的 cogneva）
 #   COGNEVA_ALERT_MIRROR_STALE_SECONDS  多久不算「还在被看见」，默认 600（进程每 60 秒一拍）
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 case "${1:-}" in
   ""|--key-value|--prometheus) ;;
@@ -146,7 +155,7 @@ unreadable() {
 #
 # 归属靠缩进：标记行必须比它那条 `- alert:` 更深，才算这条规则的标签。这样注释（行首
 # `#`）、组级标签、以及下一段说明都不会被算进上一条规则。
-manifests="$REPO/deploy/k3s/observability/manifests"
+manifests="$REPO/deploy/observability/manifests"
 [ -d "$manifests" ] || unreadable "the rule library is not at $manifests"
 python3 -I - "$manifests" >"$work/declared.txt" <<'PY' ||
 import os, re, sys

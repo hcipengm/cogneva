@@ -663,6 +663,12 @@ fn census(root: &std::path::Path, files_in: &[PathBuf]) -> Census {
 fn all_files(root: &std::path::Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     common::routes::walk(root.join("crates").as_path(), &["rs"], &mut out);
+    // Embedded observability assets are YAML/fixture corpora, not test fixture readers.
+    out.retain(|path| {
+        !path
+            .to_string_lossy()
+            .contains("/render/observability/assets_")
+    });
     out.sort();
     out
 }

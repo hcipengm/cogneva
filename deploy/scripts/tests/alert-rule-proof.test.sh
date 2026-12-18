@@ -21,6 +21,15 @@
 #
 # 跑法：bash deploy/scripts/tests/alert-rule-proof.test.sh
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
@@ -81,7 +90,7 @@ write_fixture() { # <路径> <规则名:kind>…：一份完整的夹具（只�
 }
 
 # 0) 真树必须绿。
-run "${repo}/deploy/k3s/observability/manifests" "${repo}/deploy/k3s/observability/tests" \
+run "${repo}/deploy/observability/manifests" "${repo}/deploy/observability/tests" \
     "${repo}/deploy/scripts/alert-rule-proof.baseline"
 [ "$rc" -eq 0 ] && ok "真树：判绿" || bad "真树应为绿" "0" "$rc；$(head -2 "${work}/out" | tr '\n' ' ')"
 

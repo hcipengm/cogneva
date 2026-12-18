@@ -1064,7 +1064,7 @@ impl Default for MainlineDeployerConfig {
 
 /// 可观测性栈清单的收敛配置。
 ///
-/// 这个栈的清单（`deploy/k3s/observability/manifests/**`）只有安装脚本一条交付
+/// 这个栈的清单（`deploy/observability/manifests/**`）只有安装脚本一条交付
 /// 路径，装完一次之后仓库与现场各走各的：改探针预算、改资源、改面板都只是改
 /// git，集群要等下一次有人想起来跑安装脚本。于是这里给它们一个周期收敛面——
 /// 按仓库当前 rev 的内容 apply，把现场修回声明态，并把修不回的部分报出去。
@@ -1103,7 +1103,7 @@ impl Default for ObservabilityStackConfig {
         Self {
             enabled: true,
             interval_secs: (5 * cog_core::day::SECONDS_PER_MINUTE) as u64,
-            manifest_dir: "deploy/k3s/observability/manifests".into(),
+            manifest_dir: "deploy/observability/manifests".into(),
             namespace: "monitoring".into(),
             backends: true,
         }

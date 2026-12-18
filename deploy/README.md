@@ -5,15 +5,16 @@ Cross-platform deployment instructions for Linux (systemd), macOS (launchd), and
 **正常使用只跑元启动**（仓库根 `bootstrap.sh` / Windows `bootstrap.ps1`）。K8s 应用拓扑的
 唯一正本是 `crates/cogneva/src/render/` 的 typed renderer；`deploy/rendered/<profile>/`
 是写入方在读取/目标 rev 时现场渲染出的交付树（不进仓）。`deploy/k3s/` 与 `deploy/k8s/`
-只保留手写输入、例子与集群周边设施参考，不再保存渲染器派生的静态清单或静态 PV/PVC。
+应用与观测栈清单的唯一正本都是 typed renderer；仓库不再保存任何手写 YAML 清单/values/夹具，也不保存渲染器派生的静态清单或静态 PV/PVC。
 
 | 目录 | 角色与消费方 |
 |---|---|
 | **`assets/`** | 渲染输入：固定配置文档、prompts、evolution 配置、registry-sites、资源治理投影等；手写/字生输入，不是拓扑副本 |
-| **`rendered/<profile>/`** | 渲染器现场生成的交付树；不进仓。读者用 `deploy/scripts/lib/rendered-cache.sh --ensure` 或 `render-deploy.sh --out` 生成 |
-| **`k3s/`** | 手写观测栈输入（`observability/` Helm values、CRD 清单、夹具、安装脚本）、`examples/`、可选 ingress-nginx values 与宿主换版/同步脚本；没有应用静态清单 |
+| **`rendered/<profile>/`** | 渲染器现场生成的应用交付树；不进仓。读者用 `deploy/scripts/lib/rendered-cache.sh --ensure` 或 `render-deploy.sh --out` 生成 |
+| **`observability/`** | 渲染器现场生成的观测栈清单/values/promtool 夹具；不进仓。安装/收敛/告警门禁都读这份生成树，`scripts/` 为观测栈安装脚本 |
+| **`k3s/`** | 只留宿主换版/同步脚本与 systemd 单元；没有应用或观测栈 YAML 清单 |
 | **`k8s/`** | 标准 K8s 集群周边基础设施的手写参考：`image-distributor.yaml`（bootstrap 内嵌模板）、longhorn/argocd/cert-manager/ingress-nginx/metallb/velero、旧监控参考、`cogneva.service`；没有应用拓扑、没有静态 PVC |
-| **`monitoring/`** | 安装期外部监控栈的手写参考（无静态 PVC）；长期观测栈输入在 `k3s/observability/` |
+| **`monitoring/`** | 安装期外部监控栈的手写参考（无静态 PVC）；观测栈清单/values/夹具由渲染器现场生成到 `deploy/observability/`（不落仓） |
 | **`site-overlays/`** | 安装期私有事实的 kustomize overlay（宿主文档挂载），基座指向现场生成的 `deploy/rendered/k3s-single/` |
 | **`runtime-pods.yaml`** | 运行时创建的 Pod 标签登记，供网络策略/可达性门禁读取 |
 | **`scripts/`** | 渲染、门禁、初始化与运维工具脚本 |

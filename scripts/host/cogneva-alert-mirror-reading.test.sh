@@ -13,6 +13,15 @@
 #
 # 夹具全部走注入：这份生产者只做「读四路、判一次、印序列」，判它不需要真集群。
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 # 外层会话可能导出着它自己的私有索引；夹具不建仓，但这条规矩同族一律照抄。
 unset GIT_INDEX_FILE COGNEVA_COMMIT_INDEX
 
@@ -40,8 +49,8 @@ trap 'rm -rf "$work"' EXIT
 # （「每条规则都带 `cogneva_io_managed: "true"`」），用来钉住「数名字而不是数带标记的行」：
 # 按行数的第一版把这条注释算成第三条规则，于是一条健康的树被读成「有一条没 apply」。
 repo="$work/repo"
-mkdir -p "$repo/deploy/k3s/observability/manifests"
-cat >"$repo/deploy/k3s/observability/manifests/15.yaml" <<'EOF'
+mkdir -p "$repo/deploy/observability/manifests"
+cat >"$repo/deploy/observability/manifests/15.yaml" <<'EOF'
 # 每条规则都带 `cogneva_io_managed: "true"`：这份文件里的告警归镜像管。
 groups:
   - name: g
@@ -245,8 +254,8 @@ ck_has "自己的规则：仍算在总的 firing 里" "$out" "prometheus_rules=3
 # 6. 树上没有标记：分母为 0 ⇒ 两格「落地」判词都不该亮（否则删掉标记这件事本身会把读数
 #    永远摁在红上，而那种红不是新闻）。
 repo_empty="$work/repo-empty"
-mkdir -p "$repo_empty/deploy/k3s/observability/manifests"
-printf 'groups: []\n' >"$repo_empty/deploy/k3s/observability/manifests/15.yaml"
+mkdir -p "$repo_empty/deploy/observability/manifests"
+printf 'groups: []\n' >"$repo_empty/deploy/observability/manifests/15.yaml"
 COGNEVA_ALERT_MIRROR_REPO="$repo_empty" COGNEVA_ALERT_MIRROR_CONFIG="$(cat "$config_off")" \
 COGNEVA_ALERT_MIRROR_ALERTS_JSON="$work/alerts-both.json" \
 COGNEVA_ALERT_MIRROR_ALL_ALERTS_JSON="$work/alerts-both.json" \

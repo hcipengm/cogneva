@@ -8,10 +8,19 @@
 # （凭证被按长度打码的盘点打进会话）。凭"以后注意"守不住，所以用探针值断言：
 # 密码在 argv 里出现即判失败。
 set -euo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
-installer="${repo}/deploy/k3s/observability/scripts/install.sh"
+installer="${repo}/deploy/observability/scripts/install.sh"
 
 [ -f "${installer}" ] || { echo "找不到安装脚本: ${installer}"; exit 1; }
 

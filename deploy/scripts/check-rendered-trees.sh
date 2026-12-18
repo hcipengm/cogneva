@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# reads: deploy/observability/traefik-metrics-helmchartconfig.yaml subject
 #
 # 渲染产物只有一种存在方式：读者在读的那一刻从 chart 生成它。
 #
@@ -26,9 +27,9 @@ git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1 || {
     exit 2
 }
 
-tracked="$(git -C "$ROOT" ls-files -- deploy/rendered)"
+tracked="$(git -C "$ROOT" ls-files -- deploy/rendered deploy/observability/helm deploy/observability/manifests deploy/observability/tests deploy/observability/traefik-metrics-helmchartconfig.yaml)"
 if [ -n "$tracked" ]; then
-    echo "FAIL: deploy/rendered/ 下有文件进了仓：它是 chart 的产物，不是源。" >&2
+    echo "FAIL: 渲染产物进了仓：它们是渲染器输出，不是源。" >&2
     echo "$tracked" | head -20 | sed 's/^/  /' >&2
     echo "      删掉它们（git rm），需要这份产物的读者用 deploy/scripts/lib/rendered-cache.sh 现场生成。" >&2
     exit 1
@@ -61,4 +62,8 @@ if [ "${#missing[@]}" -gt 0 ]; then
     exit 1
 fi
 
-echo "RENDERED-TREES OK: 仓里没有渲染产物，$profiles 个 profile 都由渲染器现场生成"
+if [ -d "$ROOT/deploy/observability" ] && [ ! -f "$ROOT/deploy/observability/.manifest" ]; then
+    echo "FAIL: deploy/observability 渲染树没有生成（渲染器 --observability 输出缺失）" >&2
+    exit 1
+fi
+echo "RENDERED-TREES OK: 仓里没有渲染产物，$profiles 个 profile 与观测栈树都由渲染器现场生成"

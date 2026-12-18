@@ -1,6 +1,6 @@
 //! principle: feedback_no_hardcoding_config_surface
 //! The chart points cogneva at the observability stack by address, and the stack
-//! opens those addresses in its own manifests under `deploy/k3s/observability/`.
+//! opens those addresses in its own manifests under `deploy/observability/`.
 //! Two files, one number each: nothing in either one can tell that the other
 //! moved.
 //!
@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 /// The stack's own manifests, where the ports are opened.
-const MANIFESTS: &str = "deploy/k3s/observability/manifests";
+const MANIFESTS: &str = "deploy/observability/manifests";
 
 /// The rendered env names whose URLs must agree with the stack manifests.
 const ENDPOINTS: &[&str] = &[

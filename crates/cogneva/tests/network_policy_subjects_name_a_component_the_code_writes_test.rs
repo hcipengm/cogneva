@@ -25,7 +25,7 @@
 //! declares but never stamps still reads clean. The census floors below are what
 //! keeps that from turning into a silent no-op.
 //!
-//! The subtree `deploy/k3s/observability/` is skipped, on the same grounds the
+//! The subtree `deploy/observability/` is skipped, on the same grounds the
 //! reachability script skips it: the Pods its selectors name (prometheus,
 //! grafana) come from kube-prometheus-stack and have no manifest here, so there
 //! is nothing in the tree to compare against. The skip is counted, not implied.
@@ -43,7 +43,7 @@ use common::service_topology::{
 };
 
 /// 子树：它的 Pod 由别的栈提供，树里没有可比的清单。
-const FOREIGN_STACK: &str = "deploy/k3s/observability/";
+const FOREIGN_STACK: &str = "deploy/observability/";
 
 /// The component values a crate declares as a string constant. The name has to say
 /// COMPONENT: the value of `const TIMEOUT_SECS` is not a component, and a scan that

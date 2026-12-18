@@ -15,12 +15,21 @@
 # 跑法：bash deploy/scripts/tests/boot-series-writer-pinned.test.sh
 # red-case: 规则退回 max by (phase) / 面板 target 按 phase 折叠 → 红；manifest 目录缺失退 3、规则文件缺失退 2
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 gate="${repo}/deploy/scripts/check-boot-series-writer-pinned.sh"
 config="${repo}/deploy/assets/files/cogneva.json"
-manifests="${repo}/deploy/k3s/observability/manifests"
+manifests="${repo}/deploy/observability/manifests"
 
 pass=0; fail=0
 ok()  { pass=$((pass + 1)); printf 'ok    - %s\n' "$1"; }

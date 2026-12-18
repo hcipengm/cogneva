@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# reads: deploy/k3s/observability/tests/*.yaml subject
-# 托管告警规则（`deploy/k3s/observability/manifests/*prometheusrule*.yaml`）里，每一条
+# reads: deploy/observability/tests/*.yaml subject
+# 托管告警规则（`deploy/observability/manifests/*prometheusrule*.yaml`）里，每一条
 # 都得有一份 promtool 证明：一格它**会响**，一格它**不响**。
 #
 # 为什么要有这一格：`test-acceptance-census-alert-rules.sh` 能跑任何一组规则，结构门
@@ -39,7 +39,7 @@
 # 这条门管不到、也判不出来：那一族另有一份独立写的夹具在值守那棵树里，它的门要求每条
 # 规则在那份夹具里也有两格，宽限 24 小时。本仓这两格是「表达式写得对」，那一头那两格
 # 是「换一个人写一遍也认得出会响」——两份标本都写出来之前，两条门各绿一次，而第三条红
-# 会落在 24 小时后别人身上。`deploy/k3s/observability/tests/15-prometheusrule-host-nvme
+# 会落在 24 小时后别人身上。`deploy/observability/tests/15-prometheusrule-host-nvme
 # .test.yaml` 就是搬进来的一份，可照它的形状写。
 #
 # 用法：check-alert-rule-proof.sh [--stock] [--update-baseline [--allow-grow]]
@@ -48,12 +48,21 @@
 # 退出码：0 绿 / 1 红 / 2 用法不对 / 3 读不到（清单目录或夹具目录不存在、一份清单都没有
 #         ——看不了不是一致，空目录上「全覆盖」是假的）
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/../.." && pwd)
 
-manifest_dir="${COGNEVA_ALERT_MANIFEST_DIR:-${root}/deploy/k3s/observability/manifests}"
-fixtures_dir="${COGNEVA_ALERT_FIXTURES:-${root}/deploy/k3s/observability/tests}"
+manifest_dir="${COGNEVA_ALERT_MANIFEST_DIR:-${root}/deploy/observability/manifests}"
+fixtures_dir="${COGNEVA_ALERT_FIXTURES:-${root}/deploy/observability/tests}"
 baseline_file="${COGNEVA_ALERT_PROOF_BASELINE:-${here}/alert-rule-proof.baseline}"
 
 stock=0
@@ -161,7 +170,7 @@ if update:
               file=sys.stderr)
         sys.exit(1)
     with open(baseline_path, "w", encoding="utf-8") as out:
-        out.write("# 托管告警规则（deploy/k3s/observability/manifests/*prometheusrule*.yaml）里\n")
+        out.write("# 托管告警规则（deploy/observability/manifests/*prometheusrule*.yaml）里\n")
         out.write("# 还没有**本仓**证明的规则名。一行一条。划掉一条 = 它在本仓有了一格会响、一格不响；\n")
         out.write("# 新债不许记进来（--update-baseline 会先拒绝）。旧的证明先在值守那棵树里，搬过来就划掉。\n")
         for name in sorted(unproven):
@@ -206,7 +215,7 @@ if new_debt:
         if name in no_quiet:
             blocks.append("没有一格断言它不响")
         print(f"       {name}（{','.join(population[name])}；{'，'.join(blocks)}）", file=sys.stderr)
-    print("      写哪一份：deploy/k3s/observability/tests/<清单号>-prometheusrule-<主题>.test.yaml，"
+    print("      写哪一份：deploy/observability/tests/<清单号>-prometheusrule-<主题>.test.yaml，"
           "并在 deploy/scripts/tests/ 里配一个把它改坏就必须红的跑者测试。", file=sys.stderr)
 if retired:
     ok = False

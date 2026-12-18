@@ -45,7 +45,7 @@
 //!
 //! 消融（真实树，两次）：
 //!
-//! * 把 `deploy/k3s/observability/manifests/18-servicemonitor-storage.yaml` 的
+//! * 把 `deploy/observability/manifests/18-servicemonitor-storage.yaml` 的
 //!   `endpoints[].port` 从 `http` 改成 `httpz`，本门红，点名该监视器、它选中的
 //!   qdrant Service 与那些 Service 实际声明的端口名；
 //! * 把 `08-servicemonitor-gateway.yaml` 的 `path` 从 `/metrics` 改成 `/metricz`，
@@ -71,7 +71,7 @@ use common::service_topology::{
 };
 use common::temp_tree;
 
-const MANIFESTS: &str = "deploy/k3s/observability/manifests";
+const MANIFESTS: &str = "deploy/observability/manifests";
 const DISPOSITIONS: &str = "delivery-dispositions.txt";
 
 /// 处置表里登记为永不交付的清单文件名。
@@ -415,7 +415,7 @@ path: {path}\n"
     )
 }
 
-const MONITOR_FILE: &str = "deploy/k3s/observability/manifests/04-servicemonitor-x.yaml";
+const MONITOR_FILE: &str = "deploy/observability/manifests/04-servicemonitor-x.yaml";
 
 fn base(monitor: &(&'static str, String)) -> Vec<(&'static str, String)> {
     vec![
@@ -476,7 +476,7 @@ fn a_port_name_no_selected_service_declares_is_reported() {
 #[test]
 fn a_pod_monitor_port_the_pod_does_not_declare_is_reported() {
     let found = run(&base(&(
-        "deploy/k3s/observability/manifests/11-podmonitor-x.yaml",
+        "deploy/observability/manifests/11-podmonitor-x.yaml",
         pod_monitor("aof-metrics", "/metrics"),
     )));
     assert!(
@@ -490,7 +490,7 @@ fn a_pod_monitor_port_the_pod_does_not_declare_is_reported() {
 #[test]
 fn a_pod_monitor_port_the_pod_declares_is_green() {
     let found = run(&base(&(
-        "deploy/k3s/observability/manifests/11-podmonitor-x.yaml",
+        "deploy/observability/manifests/11-podmonitor-x.yaml",
         pod_monitor("http", "/metrics"),
     )));
     assert_eq!(found, Vec::<String>::new());
@@ -549,7 +549,7 @@ port: http\n      path: /metrics\n    - port: stats\n      path: /nginx-stats\n"
 fn an_exempt_monitor_is_not_judged() {
     let mut files = base(&(MONITOR_FILE, service_monitor("httpz", "/metrics")));
     files.push((
-        "deploy/k3s/observability/manifests/delivery-dispositions.txt",
+        "deploy/observability/manifests/delivery-dispositions.txt",
         "04-servicemonitor-x.yaml exempt # 二选一的替代方案，两个都应用就是双份抓取\n\
          11-podmonitor-x.yaml deliver # 另一份抓取目标\n"
             .to_string(),

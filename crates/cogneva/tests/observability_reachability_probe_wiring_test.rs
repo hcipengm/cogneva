@@ -21,12 +21,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
-const HELM_DIR: &str = "deploy/k3s/observability/helm";
+const HELM_DIR: &str = "deploy/observability/helm";
 const BASE_VALUES: &str = "kube-prometheus-stack-values.yaml";
 const SMALL_VALUES: &str = "kube-prometheus-stack-values-small.yaml";
 const PROFILE_PREFIX: &str = "kube-prometheus-stack-values-reachability-";
-const MANIFEST_DIR: &str = "deploy/k3s/observability/manifests";
-const INSTALL_SH: &str = "deploy/k3s/observability/scripts/install.sh";
+const MANIFEST_DIR: &str = "deploy/observability/manifests";
+const INSTALL_SH: &str = "deploy/observability/scripts/install.sh";
 const CLUSTER_DOMAIN: &str = ".svc.cluster.local";
 const PROMETHEUS_PATH: [&str; 3] = ["prometheus", "prometheusSpec", "additionalScrapeConfigs"];
 

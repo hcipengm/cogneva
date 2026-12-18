@@ -17,11 +17,20 @@
 # 的红证。
 # red-case: 从真清单副本里摘掉一条托管规则的面标签 / 给一条不投递的规则挂上面标签 → 门必须红并点名那条规则
 set -euo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 gate="${repo}/deploy/scripts/check-alert-rule-faces.sh"
-manifests="${repo}/deploy/k3s/observability/manifests"
+manifests="${repo}/deploy/observability/manifests"
 chart_config="${repo}/deploy/assets/files/cogneva.json"
 fail() { echo "FAIL: $*"; exit 1; }
 

@@ -63,6 +63,7 @@ base="${work}/base"
 mkdir -p "${base}/deploy"
 cp -a "${repo}/deploy/rendered" "${base}/deploy/rendered"
 cp -a "${repo}/deploy/k3s" "${base}/deploy/k3s"
+cp -a "${repo}/deploy/observability" "${base}/deploy/observability"
 cp -a "${repo}/deploy/runtime-pods.yaml" "${base}/deploy/runtime-pods.yaml"
 
 case_tree() { # case_tree <名字> -> 打印一份可以随便改的树根

@@ -11,6 +11,15 @@
 # 豁免从图里读（`carrier` 那一型：面、理由、到期日）；夹具用 `COGNEVA_FACE_CARRIERS_FILE`
 # 注入一份同样的行。到期日当天仍在效，次日起不再豁免。
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 # 夹具自己建仓、自己 add：外壳若导出索引（提交门就是这么跑夹具的），这些写会落进
 # 别人正在提交的那一笔。文件作用域内摘掉，不是每条命令各加一次。
 unset GIT_INDEX_FILE COGNEVA_COMMIT_INDEX
@@ -55,7 +64,7 @@ run() {
 
 # 一个最小但真实的载体：YAML 规则里挂一个面，JSON 规则表里挂另一个面。
 base_carriers() {
-    add deploy/k3s/observability/manifests/15-rules.yaml '# 规则
+    add deploy/observability/manifests/15-rules.yaml '# 规则
       - alert: A
         expr: up
         labels:
@@ -77,7 +86,7 @@ fi
 # --- 2. 载体多出一个正本不认的名字 ⇒ 1，且点名 --------------------------------
 fresh_repo
 base_carriers
-add deploy/k3s/observability/manifests/16-more.yaml '        cogneva_io_face: 幽灵面'
+add deploy/observability/manifests/16-more.yaml '        cogneva_io_face: 幽灵面'
 table '# 两个面' '变更管理	face' '通信	face'
 run
 if [ "$rc" -eq 1 ] && has 'unknown=1' "$out" && has 'unknown_member face=幽灵面' "$out"; then
@@ -170,7 +179,7 @@ fi
 # --- 8. 测试夹具里的面名不算申报 --------------------------------------------
 fresh_repo
 base_carriers
-add deploy/k3s/observability/tests/15-rules.test.yaml '          cogneva_io_face: 幽灵面'
+add deploy/observability/tests/15-rules.test.yaml '          cogneva_io_face: 幽灵面'
 table '# 两个面' '变更管理	face' '通信	face'
 run
 if [ "$rc" -eq 0 ] && has 'unknown=0' "$out"; then
@@ -182,7 +191,7 @@ fi
 # --- 9. 整行注释里点到的面名不算申报 ----------------------------------------
 fresh_repo
 base_carriers
-add deploy/k3s/observability/manifests/17-comment.yaml '# cogneva_io_face: 幽灵面'
+add deploy/observability/manifests/17-comment.yaml '# cogneva_io_face: 幽灵面'
 table '# 两个面' '变更管理	face' '通信	face'
 run
 if [ "$rc" -eq 0 ] && has 'unknown=0' "$out"; then

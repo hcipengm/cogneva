@@ -87,13 +87,13 @@ fn declared_faces() -> BTreeSet<String> {
 
     let mut manifests = Vec::new();
     walk(
-        &repo_root().join("deploy/k3s/observability/manifests"),
+        &repo_root().join("deploy/observability/manifests"),
         &["yaml"],
         &mut manifests,
     );
     assert!(
         manifests.len() >= MIN_MANIFESTS,
-        "deploy/k3s/observability/manifests 下只读到 {} 份 .yaml（下限 {MIN_MANIFESTS}）：\
+        "deploy/observability/manifests 下只读到 {} 份 .yaml（下限 {MIN_MANIFESTS}）：\
          声明面的清单那一半没了，chart 里的 15 个面单独就能让下面的下限成立",
         manifests.len()
     );

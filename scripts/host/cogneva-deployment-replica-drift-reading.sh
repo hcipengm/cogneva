@@ -49,7 +49,7 @@ fi
 [ -d "$MANIFESTS" ] || unreadable "清单目录不在：$MANIFESTS"
 
 # 清单：每个 Deployment 的 name、replicas（缺省 1）与 namespace（缺省用读数的 NS）。
-# namespace 必须按清单自己的来：`deploy/k3s/observability/manifests/` 下的部署落在
+# namespace 必须按清单自己的来：`deploy/observability/manifests/` 下的部署落在
 # `monitoring`，拿应用命名空间去比会把它们读成「清单有、live 没有」的假漂移。
 manifest_rows() {
     python3 - "$MANIFESTS" "$NS" <<'PY'

@@ -32,12 +32,21 @@
 # 时，这里把它换成部署配置里那条规则的发货表达式（只对 `.json` 那一库成立）。有些缺陷
 # 只改读到的数、不改判词的方向，`> 0` 的形状照样亮照样灭，只有值断言看得见它。
 set -euo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # `RULES_MANIFEST` / `RULES_CASE` 只给夹具自己用：它把清单的副本改坏（界写成 `>= 0`、
 # `for: 15y`、删掉一条规则）来证明这份单测**会红**。生产路径永远是默认那两份文件。
-MANIFEST="${1:-${RULES_MANIFEST:-${ROOT}/deploy/k3s/observability/manifests/17-prometheusrule-acceptance-census.yaml}}"
-CASE="${2:-${RULES_CASE:-${ROOT}/deploy/k3s/observability/tests/17-prometheusrule-acceptance-census.test.yaml}}"
+MANIFEST="${1:-${RULES_MANIFEST:-${ROOT}/deploy/observability/manifests/17-prometheusrule-acceptance-census.yaml}}"
+CASE="${2:-${RULES_CASE:-${ROOT}/deploy/observability/tests/17-prometheusrule-acceptance-census.test.yaml}}"
 
 [ -f "${MANIFEST}" ] || { echo "找不到清单：${MANIFEST}" >&2; exit 3; }
 [ -f "${CASE}" ] || { echo "找不到夹具：${CASE}" >&2; exit 3; }

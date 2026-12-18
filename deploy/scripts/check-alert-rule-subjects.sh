@@ -26,7 +26,7 @@
 #
 # 射程是**这个仓发出去的每一条规则**，不是只有 chart 里那一份 JSON。判据同一套，因为
 # 身份随 Pod 走这件事与规则写在哪无关：2026-10-20 之前这份脚本只读 cogneva.json，而
-# deploy/k3s/observability/manifests/ 里两份 PrometheusRule 的规则一条都没被看过——
+# deploy/observability/manifests/ 里两份 PrometheusRule 的规则一条都没被看过——
 # 那里正是宿主读数通道的告警（生产者 down / 读不到输入 / 端点抓不到 / 凭证面）住的地方。
 # 只看 chart 会让「新规则落在 manifest 里」成为一条静默绕过这条门禁的路。
 #
@@ -36,6 +36,15 @@
 # 未检查」，那句话与「manifest 里每一条规则都合规」在输出上同形。只判 chart 那一份要显式
 # 说 --chart-only——那是选择，不是「恰好没读到」。
 set -euo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CONFIG="${1:-${ROOT}/deploy/assets/files/cogneva.json}"
@@ -46,7 +55,7 @@ if [ "${2:-}" = "--chart-only" ]; then
     CHART_ONLY=1
     MANIFESTS=""
 else
-    MANIFESTS="${2:-${ROOT}/deploy/k3s/observability/manifests}"
+    MANIFESTS="${2:-${ROOT}/deploy/observability/manifests}"
 fi
 [ -f "${CONFIG}" ] || { echo "找不到规则文件：${CONFIG}" >&2; exit 2; }
 

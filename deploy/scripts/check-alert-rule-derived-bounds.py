@@ -45,6 +45,25 @@ CMP_LITERAL = re.compile(r"(>=|<=|==|!=|>|<)\s*(-?\d+(?:\.\d+)?)(?![0-9.])")
 BOUND_KEYS = ("greater_than", "less_than", "greater_than_or_equal", "less_than_or_equal", "equal")
 
 
+
+
+def _ensure_generated_observability():
+    import pathlib
+    import subprocess
+
+    root = pathlib.Path(__file__).resolve().parents[2]
+    cache = root / "deploy" / "scripts" / "lib" / "rendered-cache.sh"
+    if cache.is_file():
+        subprocess.run(
+            ["bash", str(cache), "--ensure", str(root)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+
+
+_ensure_generated_observability()
+
 def config_rule_library(config_path: str):
     """Yield (where, name, expression, thresholds) for every rule in the in-process library."""
     with open(config_path, encoding="utf-8") as fh:
@@ -108,7 +127,7 @@ def main(argv):
             print(f"check-alert-rule-derived-bounds: unknown argument {a}", file=sys.stderr)
             return 2
     config = args[0] if args else "deploy/assets/files/cogneva.json"
-    manifests = args[1] if len(args) > 1 else "deploy/k3s/observability/manifests"
+    manifests = args[1] if len(args) > 1 else "deploy/observability/manifests"
 
     try:
         config_rules = list(config_rule_library(config))

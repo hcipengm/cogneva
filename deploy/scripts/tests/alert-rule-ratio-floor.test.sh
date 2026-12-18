@@ -23,6 +23,15 @@
 #     在汇总行上同形（`rules=0 ... violations=0`）。
 # red-case: 速率跟倍数比却没有绝对下限 → 红并点名规则
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
@@ -44,7 +53,7 @@ trap 'rm -rf "$work"' EXIT
 # 「全都合规」在汇总行上同形），所以只用清单的格子也要往进程内库放一条不判的占位规则，
 # 只用进程内库的格子也要往清单里放。占位规则是普通阈值，不进 ratio 家族。
 seed() {
-  mkdir -p "$1/deploy/k3s/observability/manifests" "$1/deploy/assets/files"
+  mkdir -p "$1/deploy/observability/manifests" "$1/deploy/assets/files"
   printf 'PlaceholderJSON|max(node_inodes_pct) > 85\n' | json_rules "$1"
   yaml_rule "$1" PlaceholderYAML 'max(node_inodes_pct) > 85'
 }
@@ -65,7 +74,7 @@ PY
 }
 
 yaml_rule() { # $1=树 $2=告警名 $3=表达式
-  cat >"$1/deploy/k3s/observability/manifests/10-$2.yaml" <<YAML
+  cat >"$1/deploy/observability/manifests/10-$2.yaml" <<YAML
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -85,10 +94,10 @@ YAML
 run() { # $1=树 [args...]
   local tree="$1"; shift
   python3 "$gate" "$tree/deploy/assets/files/cogneva.json" \
-                  "$tree/deploy/k3s/observability/manifests" "$@" 2>&1
+                  "$tree/deploy/observability/manifests" "$@" 2>&1
 }
 
-empty_tree() { seed "$1"; printf '' | json_rules "$1"; rm -f "$1"/deploy/k3s/observability/manifests/*.yaml; }
+empty_tree() { seed "$1"; printf '' | json_rules "$1"; rm -f "$1"/deploy/observability/manifests/*.yaml; }
 
 # 1. 有规则但没有一条是比值规则：绿，且汇总行说得出「一条比值规则都没判」
 t="$work/empty"; seed "$t"
@@ -151,7 +160,7 @@ ck_has "9b. 但违规照样印出来" "$out" "RateAccelNoFloor"
 
 # 10. 读不到规则库 ⇒ 3，不是 0
 t="$work/unreadable"; seed "$t"; printf '' | json_rules "$t"
-rm -rf "$t/deploy/k3s/observability/manifests"
+rm -rf "$t/deploy/observability/manifests"
 out="$(run "$t")"; ck_rc "10. 清单目录不在 ⇒ 3（不是 0）" 3 "$?"
 ck_has "10b. 说清「什么都没判」" "$out" "judged nothing"
 

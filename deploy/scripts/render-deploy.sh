@@ -78,6 +78,12 @@ resolve_renderer() {
 }
 
 RENDERER_BIN="$(resolve_renderer)" || exit 2
+# 观测栈交付树同样由渲染器现场生成；入口与 profile 渲染分开，调用方给 --out。
+if [ "${1:-}" = "--observability-out" ]; then
+  [ "$#" -ge 2 ] || { echo "usage: render-deploy.sh --observability-out DIR" >&2; exit 2; }
+  "$RENDERER_BIN" render-manifests --observability --out "$2" >/dev/null
+  exit 0
+fi
 # profile 的集合由渲染器给出：写死名单会让新增 profile 安静地不渲染。
 mapfile -t PROFILES < <("$RENDERER_BIN" render-manifests --list-profiles)
 if [ "${#PROFILES[@]}" -eq 0 ]; then

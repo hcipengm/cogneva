@@ -27,10 +27,19 @@
 #
 # 用法：bash deploy/scripts/check-boot-series-writer-pinned.sh [cogneva.json 路径] [manifest 目录]
 set -euo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CONFIG="${1:-${ROOT}/deploy/assets/files/cogneva.json}"
-MANIFESTS="${2:-${ROOT}/deploy/k3s/observability/manifests}"
+MANIFESTS="${2:-${ROOT}/deploy/observability/manifests}"
 
 [ -f "${CONFIG}" ] || { echo "找不到规则文件：${CONFIG}" >&2; exit 2; }
 [ -d "${MANIFESTS}" ] || {

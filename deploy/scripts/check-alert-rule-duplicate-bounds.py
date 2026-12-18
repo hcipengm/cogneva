@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Two rule libraries, one question: does the same bound have two messengers?
 
-`deploy/k3s/observability/manifests/*.yaml` (PrometheusRule) and
+`deploy/observability/manifests/*.yaml` (PrometheusRule) and
 `deploy/assets/files/cogneva.json` (`observability.infra_watch.rules`,
 evaluated inside the application process) are separate libraries maintained by
 different rounds. Nothing has ever compared them. A bound that lives in both is
@@ -50,7 +50,7 @@ REPO = Path(
     os.environ.get("COGNEVA_DUPLICATE_BOUNDS_REPO")
     or Path(__file__).resolve().parents[2]
 )
-MANIFEST_DIR = REPO / "deploy/k3s/observability/manifests"
+MANIFEST_DIR = REPO / "deploy/observability/manifests"
 CHART_RULES = REPO / "deploy/assets/files/cogneva.json"
 
 SEL = r"[a-zA-Z_:][a-zA-Z0-9_:]*(?:\{[^}]*\})?"
@@ -82,6 +82,25 @@ KEYWORDS = {
 # `by (...)` / `without (...)` hold label names, not series.
 MODIFIER = re.compile(r"\b(?:by|without|on|ignoring|group_left|group_right)\s*\([^()]*\)")
 
+
+
+
+def _ensure_generated_observability():
+    import pathlib
+    import subprocess
+
+    root = pathlib.Path(__file__).resolve().parents[2]
+    cache = root / "deploy" / "scripts" / "lib" / "rendered-cache.sh"
+    if cache.is_file():
+        subprocess.run(
+            ["bash", str(cache), "--ensure", str(root)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+
+
+_ensure_generated_observability()
 
 def die(why: str) -> None:
     print(f"duplicate bounds: {why}", file=sys.stderr)

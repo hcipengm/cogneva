@@ -107,6 +107,11 @@ fn shapes(namespace: &str) -> Vec<String> {
 /// holds that copy and `global.namespace` to the same value.
 const DECLARATION: &str = "crates/cog-core/src/topology.rs";
 
+/// The observability renderer's generated asset modules carry promtool fixtures and
+/// YAML corpus text as raw string literals; they are data, not code that builds a
+/// `kubectl`/`helm` invocation. The fixtures intentionally name namespaces.
+const EMBEDDED_OBSERVABILITY_ASSETS: &str = "crates/cogneva/src/render/observability/assets_";
+
 /// One hit: where, and the shape that matched. Read only through `Debug` when
 /// the assertion prints them, which is enough for a test-only type.
 #[derive(Debug)]
@@ -123,7 +128,7 @@ fn census() -> Vec<Hit> {
     let mut hits = Vec::new();
     for path in production_sources(&repo_root()) {
         let rel = relative_name(&repo_root(), &path);
-        if rel == DECLARATION {
+        if rel == DECLARATION || rel.starts_with(EMBEDDED_OBSERVABILITY_ASSETS) {
             continue;
         }
         let text =
@@ -305,7 +310,7 @@ fn the_scanner_sees_the_config_default_shape() {
 /// 往下走，装完报成功。
 ///
 /// 人口是三个目录下的一层 `.sh`（`deploy/scripts`、`deploy/k3s`、`.github/scripts`）。
-/// `deploy/k3s/observability/` 不在人口里：那套观测栈声明的是自己的命名空间
+/// `deploy/observability/` 不在人口里：那套观测栈声明的是自己的命名空间
 /// （chart values 里另有一行），拿平台的名字去判它，红的是它的正当声明。
 const SCRIPT_DIRS: &[&str] = &["deploy/scripts", "deploy/k3s", ".github/scripts"];
 

@@ -19,12 +19,21 @@
 # 跑法：bash deploy/scripts/tests/alert-rule-firing-coverage.test.sh
 # red-case: 库里多一条没人跑过的规则 / 基线里多一条已证明的规则 / 夹具点名一条不存在的规则 → 门必须红
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 gate="${repo}/deploy/scripts/check-alert-rule-firing-coverage.sh"
 config="${repo}/deploy/assets/files/cogneva.json"
-fixtures="${repo}/deploy/k3s/observability/tests"
+fixtures="${repo}/deploy/observability/tests"
 baseline="${repo}/deploy/scripts/alert-rule-firing-coverage.baseline"
 proven="boot_phase_footprint_grew"
 

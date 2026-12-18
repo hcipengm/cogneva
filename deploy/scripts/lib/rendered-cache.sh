@@ -79,6 +79,27 @@ rendered_tree_is_complete() {
     return 0
 }
 
+# 观测栈交付树与 profile 渲染树由同一份渲染器源码决定，同样现场生成、不落仓。
+observability_tree_is_complete() {
+    local root="$1"
+    local dir="$root/deploy/observability" line
+    [ -f "$dir/.manifest" ] || return 1
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        [ -f "$dir/$line" ] || return 1
+    done <"$dir/.manifest"
+    return 0
+}
+
+observability_tree_is_current() {
+    local root="$1" digest="$2"
+    local dir="$root/deploy/observability"
+    # 夹具树没有 deploy/observability 就不生成；真树带着 scripts 目录，必生成。
+    [ -d "$dir" ] || return 0
+    observability_tree_is_complete "$root" \
+        && [ -f "$dir/.stamp" ] && [ "$(cat "$dir/.stamp")" = "$digest" ]
+}
+
 # 让 `<树根>/deploy/rendered` 等于当前 chart/profile 的渲染结果。
 #
 # 夹具树（没有 chart 或渲染器）原样放过：它的 `deploy/rendered` 是它自己的题目，
@@ -95,7 +116,8 @@ ensure_rendered() {
     dir="$root/deploy/rendered"
     digest="$(rendered_digest "$root")" || return 1
     if rendered_tree_is_complete "$root" "$dir" \
-        && [ -f "$dir/.stamp" ] && [ "$(cat "$dir/.stamp")" = "$digest" ]; then
+        && [ -f "$dir/.stamp" ] && [ "$(cat "$dir/.stamp")" = "$digest" ] \
+        && observability_tree_is_current "$root" "$digest"; then
         return 0
     fi
     lock="$root/deploy/.rendered.lock"
@@ -107,30 +129,53 @@ ensure_rendered() {
         fi
         digest="$(rendered_digest "$root")" || exit 1
         if rendered_tree_is_complete "$root" "$dir" \
-            && [ -f "$dir/.stamp" ] && [ "$(cat "$dir/.stamp")" = "$digest" ]; then
+            && [ -f "$dir/.stamp" ] && [ "$(cat "$dir/.stamp")" = "$digest" ] \
+            && observability_tree_is_current "$root" "$digest"; then
             exit 0
         fi
-        tmp="$root/deploy/.rendered.tmp.$$"
-        old="$root/deploy/.rendered.old.$$"
-        rm -rf "$tmp" "$old"
-        if ! COGNEVA_RENDER_OFFLINE=1 COGNEVA_KUBECTL=false \
-            COGNEVA_READY_SERVERS="${COGNEVA_READY_SERVERS:-3}" \
-            COGNEVA_IMAGE="${COGNEVA_IMAGE:-localhost:30500/cogneva:local}" \
-            bash "$root/deploy/scripts/render-deploy.sh" --out "$tmp" >&2; then
-            rm -rf "$tmp"
-            exit 1
+        if ! rendered_tree_is_complete "$root" "$dir" \
+            || [ ! -f "$dir/.stamp" ] || [ "$(cat "$dir/.stamp")" != "$digest" ]; then
+            tmp="$root/deploy/.rendered.tmp.$$"
+            old="$root/deploy/.rendered.old.$$"
+            rm -rf "$tmp" "$old"
+            if ! COGNEVA_RENDER_OFFLINE=1 COGNEVA_KUBECTL=false \
+                COGNEVA_READY_SERVERS="${COGNEVA_READY_SERVERS:-3}" \
+                COGNEVA_IMAGE="${COGNEVA_IMAGE:-localhost:30500/cogneva:local}" \
+                bash "$root/deploy/scripts/render-deploy.sh" --out "$tmp" >&2; then
+                rm -rf "$tmp"
+                exit 1
+            fi
+            printf '%s\n' "$digest" >"$tmp/.stamp"
+            # 清单写在自己的 `.` 路径下、按相对路径记：换树时它跟着整棵一起换名。
+            ( cd "$tmp" && find . -type f -name '*.yaml' -printf '%P\n' | LC_ALL=C sort ) \
+                >"$tmp/.manifest"
+            # 换名而不是先删后拷：读的人要么看见旧的一整棵，要么看见新的一整棵。
+            if [ -d "$dir" ]; then
+                mv "$dir" "$old"
+            fi
+            mv "$tmp" "$dir"
+            rm -rf "$old"
+            echo "rendered-tree: 已从渲染器与 deploy/assets 现场生成 $dir（$digest）" >&2
         fi
-        printf '%s\n' "$digest" >"$tmp/.stamp"
-        # 清单写在自己的 `.` 路径下、按相对路径记：换树时它跟着整棵一起换名。
-        ( cd "$tmp" && find . -type f -name '*.yaml' -printf '%P\n' | LC_ALL=C sort ) \
-            >"$tmp/.manifest"
-        # 换名而不是先删后拷：读的人要么看见旧的一整棵，要么看见新的一整棵。
-        if [ -d "$dir" ]; then
-            mv "$dir" "$old"
+        if ! observability_tree_is_current "$root" "$digest"; then
+            obs_tmp="$root/deploy/.observability.tmp.$$"
+            rm -rf "$obs_tmp"
+            if ! COGNEVA_RENDER_OFFLINE=1 COGNEVA_KUBECTL=false \
+                bash "$root/deploy/scripts/render-deploy.sh" --observability-out "$obs_tmp" >&2; then
+                rm -rf "$obs_tmp"
+                exit 1
+            fi
+            mkdir -p "$root/deploy/observability"
+            rm -rf "$root/deploy/observability/helm" "$root/deploy/observability/manifests" \
+                "$root/deploy/observability/tests" \
+                "$root/deploy/observability/traefik-metrics-helmchartconfig.yaml"
+            cp -a "$obs_tmp"/. "$root/deploy/observability"/
+            rm -rf "$obs_tmp"
+            ( cd "$root/deploy/observability" && find helm manifests tests -type f -printf '%p\n' 2>/dev/null; printf '%s\n' traefik-metrics-helmchartconfig.yaml ) \
+                | LC_ALL=C sort >"$root/deploy/observability/.manifest"
+            printf '%s\n' "$digest" >"$root/deploy/observability/.stamp"
+            echo "observability-tree: 已从渲染器现场生成 $root/deploy/observability（$digest）" >&2
         fi
-        mv "$tmp" "$dir"
-        rm -rf "$old"
-        echo "rendered-tree: 已从渲染器与 deploy/assets 现场生成 $dir（$digest）" >&2
     ) 9>"$lock"; then
         return 0
     else
