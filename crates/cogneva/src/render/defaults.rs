@@ -268,11 +268,12 @@ fn parse_memory_bytes(text: &str) -> Option<u64> {
     ];
     for (suffix, scale) in SUFFIX {
         if let Some(n) = t.strip_suffix(suffix) {
-            return n
-                .trim()
-                .parse::<f64>()
-                .ok()
-                .map(|v| (v * *scale as f64).round() as u64);
+            let value = n.trim().parse::<f64>().ok()?;
+            if !value.is_finite() || value < 0.0 {
+                return None;
+            }
+            let bytes = (value * *scale as f64).round();
+            return (bytes.is_finite() && bytes < u64::MAX as f64).then_some(bytes as u64);
         }
     }
     t.parse::<u64>().ok()
