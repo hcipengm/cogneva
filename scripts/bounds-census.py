@@ -54,7 +54,10 @@ def rust_files(root: Path):
         if "/tests/" in text or path.name.endswith("_test.rs"):
             continue
         # 观测栈渲染器的内嵌资产是 YAML/夹具语料数据，不是可执行代码里的界。
-        if "/render/observability/assets_" in text:
+        if "/render/observability/assets_" in text or any(
+            text.endswith("/render/" + n)
+            for n in ("asset_defaults.rs", "db_role_bootstrap.rs", "distributor.rs")
+        ):
             continue
         yield path
 
@@ -180,7 +183,7 @@ def surface_config(root: Path):
                 "detail": f"{ty} = {body.strip()[:100]}",
             }
 
-    config = root / "deploy/assets/files/cogneva.json"
+    config = root / "config/cogneva.json"
     if not config.exists():
         return
     data = json.loads(config.read_text())
@@ -365,8 +368,11 @@ SKIP_PARTS = (
     # 迁移是历史：一条已经跑过的 `LIMIT`／`INTERVAL` 不是今天的旋钮，改不了也不该改。
     # 它进清单只会把「存量」读大，读的人还得逐条确认它不可动。
     "/migrations/",
-    # 观测栈渲染器的内嵌资产是语料数据（清单/规则/夹具字节），不是代码里的界。
+    # 观测栈渲染器的内嵌资产与默认载荷模块是语料数据（清单/规则/夹具/模板字节），不是代码里的界。
     "/render/observability/assets_",
+    "/render/asset_defaults.rs",
+    "/render/db_role_bootstrap.rs",
+    "/render/distributor.rs",
 )
 
 CLOCK_RE = re.compile(
@@ -1014,7 +1020,7 @@ def disposition_of(root: Path, row: dict, projections: set[str], cache: dict) ->
             return "by-constant"
     # 部署清单与部署配置文件里的数值是**部署自己的声明**：它写在生效的那一处，
     # 改它只改这一次部署，不是代码里看不见的默认。与代码里的界分开记。
-    if row["path"].startswith("deploy/") and row["surface"] in (
+    if row["path"].startswith(("deploy/", "config/")) and row["surface"] in (
         "deploy-numbers", "config", "json-numbers", "clocks", "spaces", "unknown"
     ):
         return "declaration"

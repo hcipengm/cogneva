@@ -7,6 +7,15 @@
 # constant on the next roll; an absent reading must be refused, not replaced by
 # a guessed default.
 set -euo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 export COGNEVA_BIN="${COGNEVA_BIN:-$repo/target/debug/cogneva}"
@@ -15,11 +24,8 @@ command -v python3 >/dev/null || { echo "缺少依赖：python3" >&2; exit 2; }
 
 work="$(mktemp -d)"; trap 'rm -rf "${work}"' EXIT
 printf '{"default.yaml":"prompts","system_prompts.yaml":"system"}' >"${work}/prompts.json"
-bootstrap_json="$(python3 - "${repo}/deploy/assets/files/db-role-bootstrap.sh" <<'PY'
-import json, sys
-print(json.dumps({"db-role-bootstrap.sh": open(sys.argv[1], encoding="utf-8").read()}, separators=(",", ":")))
-PY
-)"
+"${COGNEVA_BIN}" render-manifests --evolution-config-json single > "${work}/evolution.json"
+bootstrap_json="$("${COGNEVA_BIN}" render-manifests --db-role-bootstrap-sh | python3 -c 'import json,sys; print(json.dumps({"db-role-bootstrap.sh": sys.stdin.read()}, separators=(",", ":")))')"
 
 render() { # <workload-resources-json> <out> <err>
     env -u COGNEVA_MIN_CPU -u COGNEVA_DEFAULT_CPU -u COGNEVA_DEFAULT_MEMORY \
@@ -28,9 +34,9 @@ render() { # <workload-resources-json> <out> <err>
         COGNEVA_PROFILE=single COGNEVA_READY_SERVERS=3 \
         COGNEVA_IMAGE=registry.example.invalid/cogneva:test \
         COGNEVA_RENDER_RAW=1 \
-        COGNEVA_CONFIG_JSON_FILE="${repo}/deploy/assets/files/cogneva.json" \
+        COGNEVA_CONFIG_JSON_FILE="${repo}/config/cogneva.json" \
         COGNEVA_PROMPTS_JSON_FILE="${work}/prompts.json" \
-        COGNEVA_EVOLUTION_CONFIG_JSON_FILE="${repo}/deploy/assets/evolution-config-single.json" \
+        COGNEVA_EVOLUTION_CONFIG_JSON_FILE="${work}/evolution.json" \
         COGNEVA_DB_ROLE_BOOTSTRAP_JSON="${bootstrap_json}" \
         COGNEVA_WORKLOAD_RESOURCES_JSON="$1" \
         "${COGNEVA_BIN}" render-manifests >"$2" 2>"$3"

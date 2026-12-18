@@ -39,7 +39,7 @@ fi
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 gate="${repo}/deploy/scripts/check-alert-rule-subjects.sh"
-config="${repo}/deploy/assets/files/cogneva.json"
+config="${repo}/config/cogneva.json"
 fail() { echo "FAIL: $*"; exit 1; }
 
 command -v python3 >/dev/null || { echo "缺少依赖：python3" >&2; exit 2; }

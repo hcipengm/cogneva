@@ -68,11 +68,11 @@ out="$(scan "$T/switch.sh" | grep -vE '=[01]$' || true)"
 # `.github/scripts/` 与仓库根。判据只看一棵树时，同一类数在另一棵里写死不会红，而
 # 三棵树的运行者没有区别——都是在别人的机器上执行的运维动作。
 #
-# 排除 `deploy/assets/files/`：那些脚本在 Pod 里跑（由渲染器挂进容器），改一次等待
-# 的正当路径是交付资产与 Pod 的 env，不是编辑宿主机脚本；把它们收进来只会要求一堆
-# 没人能设的变量。
+# 在 Pod 里跑的 db-role-bootstrap 脚本已由渲染器以 raw const 编制
+# （`crates/cogneva/src/render/db_role_bootstrap.rs`），生成到观测树仅供交付查看；
+# 这里扫的是宿主上由人或 CI 执行的脚本。
 mapfile -t files < <(find "$REPO/deploy" -name '*.sh' -not -path '*/tests/*' \
-    -not -path "$REPO/deploy/assets/files/*" | sort)
+    -not -path "$REPO/deploy/observability/ops/db-role-bootstrap.sh" | sort)
 mapfile -t gh_scripts < <(find "$REPO/.github/scripts" -maxdepth 1 -name '*.sh' | sort)
 files+=("${gh_scripts[@]}")
 # 仓库根的那一个（元启动）。它是操作者跑得最多的脚本，也是最容易漏在扫描面外的一个：
@@ -89,10 +89,9 @@ files+=("${root_scripts[@]}")
 [ "${#gh_scripts[@]}" -gt 0 ] \
     && ok ".github/scripts 那棵树在扫描面里（${#gh_scripts[@]} 个）" \
     || bad ".github/scripts 那棵树没被扫到（glob 没展开）"
-in_pod="$(find "$REPO/deploy/assets/files" -name '*.sh' | wc -l)"
-[ "$in_pod" -gt 0 ] \
-    && ok "Pod 内脚本确实被排除在外（${in_pod} 个：它们是交付到 Pod 里的资产，不是宿主脚本）" \
-    || bad "一个 Pod 内脚本都没找到——排除的路径写错了，那个面向下会漏扫"
+[ -f "$REPO/crates/cogneva/src/render/db_role_bootstrap.rs" ] \
+    && ok "Pod 内脚本由渲染器代码持有（不在宿主 deploy/ 面内）" \
+    || bad "渲染器的 Pod 内脚本资产模块不见了"
 
 bad_lines="$(scan "${files[@]}" | grep -vE '=[01]$' || true)"
 if [ -z "$bad_lines" ]; then

@@ -5,11 +5,11 @@
 # check-control-plane-reachability.sh 的定向测试：门禁只读退出码，所以「它判得出来」
 # 这句话只能由反例证明——在一份真渲染产物的副本上只改一处，断言它红的正是那一处。
 #
-# 每个用例都从**真树**复制一份 deploy（`deploy/rendered` 与 `deploy/k3s` 两条投递
-# 路径都在，缺一条门禁会报「判不了」），改一处，跑门禁，然后断言：
+# 每个用例都从**真树**复制一份 deploy（`deploy/rendered` 与生成的 observability
+# 声明都在），改一处，跑门禁，然后断言：
 #   - 退出码是 1（不是 0：改了还绿就是没判；也不是 2：2 是「判不了」，会把缺陷读成缺依赖）；
 #   - 判词点名了被改的对象（不是只报一个总数）；
-#   - 真树自己跑是 0，并且报出了读过的 profile 数与交付树（空跑全绿是句空话）。
+#   - 真树自己跑是 0，并且报出了读过的 profile 数（空跑全绿是句空话）。
 #
 # 用例：
 #   1. 真树副本不改 -> 0，并印出 profile 数与交付树；
@@ -20,9 +20,6 @@
 #   6. 卷指向一个不存在的 PVC -> 红，点名 PVC；
 #   7. Ingress 后端指向不存在的 Service -> 红，点名 Ingress；
 #   8. rendered 目录为空 -> 2（判不了，不是 0）；
-#   9. **交付树**（`deploy/k3s`）里的 Service selector 改到没人带的标签 -> 红，判词
-#      点名的是交付树那条路径（两条路径各自被判，一条绿不掩盖另一条）；
-#   10. `kustomization.yaml` 列了一个不存在的文件 -> 2（读不出交付对象集，不是全过）；
 #   11. NetworkPolicy 的同命名空间对端选不中任何工作负载 -> 红，点名那条放行；
 #   12. 跨命名空间对端按名字指了一个 deploy/ 没声明过的 namespace -> 红，点名那个名字；
 #   13. 出站放行端口拼错（没有 Pod 声明、配置里也没拼过） -> 红，点名端口；
@@ -39,7 +36,7 @@
 #   23. 中间件注解少了 provider 后缀 -> 红（这条引用同样解析不到）；
 #   24. 中间件注解只写对象名、没带命名空间前缀 -> 红，判词给出 `<ns>-<name>@kubernetescrd`
 #       （traefik 按「命名空间-名字」登记中间件；2026-10-29 这条注解就是整站 404 的成因）；
-#   25. 运行时创建的 Pod 没在 `deploy/runtime-pods.yaml` 里登记 -> 红（那条放行读成
+#   25. 运行时创建的 Pod 没在 `deploy/observability/runtime-pods.yaml` 里登记 -> 红（那条放行读成
 #       选不中任何 Pod）；登记删掉这一改只动声明文件，证明放它过的是声明本身；
 #   26. 登记写了却缺 labels -> 2（判不了，不是全过）。
 set -euo pipefail
@@ -62,9 +59,7 @@ trap 'rm -rf "${work}"' EXIT
 base="${work}/base"
 mkdir -p "${base}/deploy"
 cp -a "${repo}/deploy/rendered" "${base}/deploy/rendered"
-cp -a "${repo}/deploy/k3s" "${base}/deploy/k3s"
 cp -a "${repo}/deploy/observability" "${base}/deploy/observability"
-cp -a "${repo}/deploy/runtime-pods.yaml" "${base}/deploy/runtime-pods.yaml"
 
 case_tree() { # case_tree <名字> -> 打印一份可以随便改的树根
   local d="${work}/$1"
@@ -305,12 +300,12 @@ expect_red "runtime-pod-undeclared" "NetworkPolicy crawl4ai-ingress 的 ingress 
 def mutate(d):
     d["pods"] = []
 edit("runtime-pods.yaml", mutate)
-' "deploy"
+' "deploy/observability"
 
 # 26. 登记了却读不懂（缺 labels）同样是判不了，不是全过：那时每一族都在拿一个空壳比对。
 broken="$(case_tree runtime-pods-broken)"
 printf 'pods:\n  - name: eval-case\n    namespace: cogneva\n' \
-  > "${broken}/deploy/runtime-pods.yaml"
+  > "${broken}/deploy/observability/runtime-pods.yaml"
 set +e
 out="$(bash "${gate}" "${broken}" 2>&1)"
 rc=$?

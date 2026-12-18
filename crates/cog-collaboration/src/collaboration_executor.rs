@@ -2930,7 +2930,7 @@ mod tests {
             "deploy/k3s/{}-configmap.yaml",
             cog_core::topology::CONFIG_CONFIGMAP
         );
-        let carriers = ["deploy/assets/files/cogneva.json", k3s_configmap.as_str()];
+        let carriers = ["config/cogneva.json", k3s_configmap.as_str()];
         let mut declared = Vec::new();
         for carrier in carriers {
             let path = root.join(carrier);

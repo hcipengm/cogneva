@@ -26,7 +26,7 @@ const BASE_VALUES: &str = "kube-prometheus-stack-values.yaml";
 const SMALL_VALUES: &str = "kube-prometheus-stack-values-small.yaml";
 const PROFILE_PREFIX: &str = "kube-prometheus-stack-values-reachability-";
 const MANIFEST_DIR: &str = "deploy/observability/manifests";
-const INSTALL_SH: &str = "deploy/observability/scripts/install.sh";
+const INSTALL_SH: &str = "deploy/observability/ops/observability-install.sh";
 const CLUSTER_DOMAIN: &str = ".svc.cluster.local";
 const PROMETHEUS_PATH: [&str; 3] = ["prometheus", "prometheusSpec", "additionalScrapeConfigs"];
 

@@ -1,4 +1,6 @@
-#!/bin/sh
+//! DB role bootstrap script embedded in the rendered ConfigMap.
+
+pub const SCRIPT: &str = r#"#!/bin/sh
 # 业务连库的角色不是实例的超级用户。
 #
 # 这一步把三个受限角色做实：
@@ -291,3 +293,4 @@ psql -v ON_ERROR_STOP=1 -c 'ALTER DATABASE cogneva_test OWNER TO cog_test'
 
 echo "db role bootstrap: cog_app is ready and owns the cogneva schema objects"
 echo "db role bootstrap: cog_backup can create the drill database, read every table, and record its verdict"
+"#;

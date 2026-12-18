@@ -45,11 +45,20 @@ fn is_generated_observability_assets(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    if !name.starts_with("assets_") || !name.ends_with(".rs") {
+    let in_render = path.components().any(|c| c.as_os_str() == "render");
+    if !in_render {
         return false;
     }
-    path.components().any(|c| c.as_os_str() == "observability")
-        && path.components().any(|c| c.as_os_str() == "render")
+    let in_observability = path.components().any(|c| c.as_os_str() == "observability");
+    if name.starts_with("assets_") && name.ends_with(".rs") {
+        return in_observability;
+    }
+    // 渲染器自带的默认载荷模块：演化配置 / 治理 values / 分发器与 DB 引导脚本等
+    // 都由 renderer 作为数据字节编制并输出，同样不参与文本扫描器的代码字面量普查。
+    matches!(
+        name,
+        "asset_defaults.rs" | "db_role_bootstrap.rs" | "distributor.rs"
+    )
 }
 
 /// 一次普查至少该读到多少个生产源文件。
@@ -206,6 +215,7 @@ pub fn production_texts(root: &Path) -> Vec<(PathBuf, String)> {
             }
             if path.extension().and_then(|e| e.to_str()) == Some("rs")
                 && path.components().any(|c| c.as_os_str() == "src")
+                && !is_generated_observability_assets(&path)
             {
                 let text = std::fs::read_to_string(&path)
                     .unwrap_or_else(|e| panic!("{}: {e}", path.display()));

@@ -39,7 +39,7 @@ echo "==> 注入新镜像包到分发服务 Pod"
 # 分发器永久 CrashLoop）；按 label 解析当前 Pod 名再 cp
 kubectl -n "$NS" get deployment cogneva-image-server >/dev/null 2>&1 || {
     echo "错误: 镜像服务 Deployment cogneva-image-server 不存在。"
-    echo "恢复: 重跑 bootstrap，或把 deploy/k8s/image-distributor.yaml 里的"
+    echo "恢复: 重跑 bootstrap，或把渲染器 distributor 模板里的"
     echo "      __BUSYBOX_IMAGE__ 替换为可用 busybox 镜像后 kubectl apply。"
     exit 1
 }

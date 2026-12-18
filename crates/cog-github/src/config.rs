@@ -910,7 +910,7 @@ mod tests {
         // The chart's file is the only shipped document. A sample copy at the
         // repository root used to be checked here too; it was generated from
         // this file, so it could not say anything this check does not.
-        assert_surface_matches(&root.join("deploy/assets/files/cogneva.json"));
+        assert_surface_matches(&root.join("config/cogneva.json"));
     }
 
     /// 部署族由准入条件判，不由路径判：默认策略与交付模板都不能再禁止
@@ -939,7 +939,7 @@ mod tests {
             );
         }
 
-        let template = "deploy/assets/files/cogneva.json";
+        let template = "config/cogneva.json";
         let raw = std::fs::read_to_string(repo_root().join(template))
             .unwrap_or_else(|e| panic!("读不到 {template}：{e}"));
         let doc: serde_json::Value =

@@ -6,7 +6,7 @@
 # 住在被排除目录里的文件在开发树里永远存在，本机发布（`build-release-image.sh`
 # 用整棵树）也永远编得过；只有从构建上下文里编才会失败——而那条路
 # （`release.yml` 的镜像 job）只在 tag 上跑。2026-10-19 实测：
-# `deploy/assets/files/cogneva.json` 自 2026-09-25 起被 cog-observability
+# `config/cogneva.json` 自 2026-09-25 起被 cog-observability
 # 用 `include_str!` 编进二进制，镜像路径因此红了一个多月，期间没有一次普通推送
 # 会碰到它——错的不是那一行 COPY，是「谁该在上下文里」这件事没有判据。
 #
@@ -43,11 +43,7 @@ repo = Path(sys.argv[1]).resolve()
 
 # 不随 `--bin cogneva` 编译的内嵌，逐条写理由。加一条等于声明「这个文件不需要
 # 进镜像上下文」——它不会被编译器在这个方向上验证，所以理由必须自己站得住。
-ALLOWED = {
-    # bootstrap 是**另一个二进制**（Dockerfile 只 `cargo build --bin cogneva`），
-    # 它内嵌的引导资产不随镜像编译。
-    "deploy/k8s/image-distributor.yaml": "bootstrap 二进制内嵌，镜像只构建 --bin cogneva",
-}
+ALLOWED = {}
 
 
 def read_dockerignore(path: Path) -> list[str]:

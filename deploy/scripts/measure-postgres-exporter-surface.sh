@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# writes: deploy/images/*.yaml generated
 # 量 postgres-exporter 的产出面：这个镜像实际发哪些 `pg_*` 序列、认哪些
 # `--[no-]collector.x` 旗标，然后把两张名单写回
-# `deploy/images/postgres-exporter.series.yaml`。
+# `deploy/observability/postgres-exporter.series.yaml`。
 #
 # 那份文件以前靠一段贴在它自己文件头里的配方手工跑：kubectl run 一个带
 # `DATA_SOURCE_PASS=<口令>` 的 Pod、port-forward、curl、再跑一次 `--help`，然后把输出
@@ -28,13 +27,22 @@
 # 读不了集群、找不到边车、盯着的镜像与实际在跑的不是同一个。3 与 1 必须分开：
 # 「量不到」写成「过期」，下一个人会去改一份其实没错的名单。
 set -uo pipefail
+# Generated observability tree: regenerate at read time.
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 # 两张名单的落点与那份钉住镜像的渲染交付清单。都从脚本位置算出来，不写死绝对路径。
 # 清单不存在时先经 rendered-cache 现场渲染（不再读静态副本）。
-INVENTORY="$REPO_ROOT/deploy/images/postgres-exporter.series.yaml"
+INVENTORY="$REPO_ROOT/deploy/observability/postgres-exporter.series.yaml"
 MANIFEST="$REPO_ROOT/deploy/rendered/k3s-single/42-statefulset-postgres.yaml"
 
 if [ ! -f "$MANIFEST" ] && [ -f "$REPO_ROOT/deploy/scripts/lib/rendered-cache.sh" ]; then

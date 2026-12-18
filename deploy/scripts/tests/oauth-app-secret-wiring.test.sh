@@ -24,8 +24,8 @@ admin="${repo}/crates/cog-gateway/src/contribution_admin.rs"
 
 OBJ_INTERNAL="cogneva-secrets"
 OBJ_OOB="cogneva-secrets-oob"
-ASSET_INTERNAL="${repo}/deploy/assets/secret-keys-internal.yaml"
-ASSET_OOB="${repo}/deploy/assets/secret-keys-oob.yaml"
+ASSET_INTERNAL="${repo}/deploy/observability/secret-keys-internal.yaml"
+ASSET_OOB="${repo}/deploy/observability/secret-keys-oob.yaml"
 for f in "${ASSET_INTERNAL}" "${ASSET_OOB}"; do
   [ -f "${f}" ] || fail "找不到 ${f}"
 done

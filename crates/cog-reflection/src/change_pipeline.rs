@@ -4591,7 +4591,7 @@ impl ChangePipeline {
         workdir: &Path,
         change_content: &str,
     ) -> Option<String> {
-        const DOCUMENTS: &[&str] = &["deploy/assets/files/cogneva.json"];
+        const DOCUMENTS: &[&str] = &["config/cogneva.json"];
         let mut documents = Vec::with_capacity(DOCUMENTS.len());
         for path in DOCUMENTS {
             let text = tokio::fs::read_to_string(workdir.join(path)).await.ok()?;
@@ -5371,7 +5371,7 @@ mod tests {
         let document = serde_json::json!({
             "metrics": { "sample_max_rows": 200000, "log_at_floor": false },
         });
-        let documents = [workdir.join("deploy/assets/files/cogneva.json")];
+        let documents = [workdir.join("config/cogneva.json")];
         for path in &documents {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, serde_json::to_string_pretty(&document).unwrap()).unwrap();
@@ -5424,7 +5424,7 @@ impl Default for MetricsConfig {
             "拒因要点名读不到的键：{reason}"
         );
         assert!(
-            reason.contains("deploy/assets/files/cogneva.json"),
+            reason.contains("config/cogneva.json"),
             "拒因要点名它据以判定的文档：{reason}"
         );
 

@@ -11,6 +11,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
+bash "${repo}/deploy/scripts/lib/rendered-cache.sh" --ensure "${repo}" >/dev/null 2>&1 || true
 gate="${here}/../project-resource-governance.py"
 fail() { echo "FAIL: $*"; exit 1; }
 
@@ -21,7 +22,7 @@ trap 'rm -rf "${work}"' EXIT
 
 rendered="${repo}/deploy/rendered/k3s-single"
 # CI 没有集群：`--check` 按产物首部记下的拓扑重算。这份文件就是那份产物。
-recorded="${repo}/deploy/assets/values.resource-governance.k3s-single.yaml"
+recorded="${repo}/deploy/observability/governance/values.resource-governance.k3s-single.yaml"
 # CI 没有集群：容量律的分子按夹具给（全集群 allocatable 之和），分母由渲染集现算。
 # 盘也一样：总量取 Ready 节点 ephemeral-storage 之和，单台最大值取最大的一台。
 capacity_args=(--capacity-cpu-milli 72000 --capacity-memory-bytes 399431958528 \

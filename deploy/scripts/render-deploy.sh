@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# reads: deploy/assets/evolution-config-*.json subject
-# reads: deploy/assets/registry-sites.json subject
-# reads: deploy/assets/files/* subject
+# reads: prompts/default.yaml subject
+# reads: prompts/system_prompts.yaml subject
+# reads: config/cogneva.json subject
 # writes: deploy/rendered/*/* generated
-# writes: deploy/assets/values.resource-governance.*.yaml generated
-# 固定输入：deploy/assets/files/、deploy/assets/evolution-config-*.json、
-# deploy/assets/registry-sites.json；写回 deploy/assets/values.resource-governance.*.yaml 与 deploy/rendered/。
+# writes: deploy/observability/* generated
+# writes: deploy/observability/governance/* generated
+# 固定输入由渲染器代码与根 prompts/default.yaml、prompts/system_prompts.yaml、config/cogneva.json 内嵌提供；
+# 渲染产物落 deploy/rendered/、deploy/observability/ 与治理投影 deploy/observability/governance/。
 # 预渲染部署 profile：渲染器（`cogneva render-manifests`）是唯一渲染实现，本脚本
 # 把它的输出落成 standalone YAML（deploy/rendered/<profile>/），供元启动
 # "读目录 -> kubectl apply" 消费。两遍渲染：raw 一遍（治理层关闭）喂给治理投影，
@@ -27,19 +28,26 @@
 # 渲染器二进制经 `COGNEVA_BIN` 指定；缺省按 target/{debug,release}/cogneva、
 # COGNEVA_APP_DIR/cogneva、PATH 顺序找。镜像引用 `COGNEVA_IMAGE` 是交付输入，必填。
 #
-# 渲染产物是构建产物，不要手改；改渲染输入请动渲染器或 deploy/assets，
+# 渲染产物是构建产物，不要手改；改渲染输入请动渲染器（内嵌数据或 config/prompts），
 # 让读它的人在读的那一刻重新生成。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-ASSETS_DIR="$REPO_ROOT/deploy/assets"
-GOVERNANCE_DIR="$ASSETS_DIR"
+# 渲染输入由渲染器自身内嵌；不再有 deploy/assets 目录。
 RENDERED_DIR="$REPO_ROOT/deploy/rendered"
 
 # 额度是投影出来的产物，按 profile 各一份：同一份清单在不同拓扑下声明的卷与副本
 # 并不相同，投影也就不是同一个数。
 generated_values() { echo "$GOVERNANCE_DIR/values.resource-governance.$1.yaml"; }
+seed_governance() {
+  local dir="$1" p
+  mkdir -p "$dir"
+  for p in "${PROFILES[@]}"; do
+    "$RENDERER_BIN" render-manifests --governance-values "$p" \
+      > "$dir/values.resource-governance.$p.yaml"
+  done
+}
 
 # 入参集合在这里构造，宿主机上量「交付时会是哪一份清单」的那几格读数也走同一份
 # 渲染入口。本脚本把渲染器的输出落到文件里；raw 是先渲染一遍好让额度投影有输入
@@ -93,24 +101,18 @@ fi
 
 # 对象，db-role-bootstrap 同样包成一个键的 JSON（渲染器只认内联 env）。
 prepare_aux_assets() {
-  python3 - "$ASSETS_DIR/files" "$AUX_DIR" <<'PY'
+  "$RENDERER_BIN" render-manifests --prompts-json > "$AUX_DIR/prompts.json"
+  "$RENDERER_BIN" render-manifests --declared-config-json > "$AUX_DIR/cogneva.json"
+  "$RENDERER_BIN" render-manifests --db-role-bootstrap-sh > "$AUX_DIR/db-role-bootstrap.raw"
+  python3 - "$AUX_DIR" <<'PY'
 import json, os, sys
 
-files_dir, out_dir = sys.argv[1], sys.argv[2]
-prompts = {
-    "default.yaml": open(os.path.join(files_dir, "prompts-default.yaml")).read(),
-    "system_prompts.yaml": open(os.path.join(files_dir, "prompts-system.yaml")).read(),
-}
-with open(os.path.join(out_dir, "prompts.json"), "w") as fh:
-    json.dump(prompts, fh)
-bootstrap = {
-    "db-role-bootstrap.sh": open(os.path.join(files_dir, "db-role-bootstrap.sh")).read()
-}
+out_dir = sys.argv[1]
+bootstrap = {"db-role-bootstrap.sh": open(os.path.join(out_dir, "db-role-bootstrap.raw")).read()}
 with open(os.path.join(out_dir, "db-role-bootstrap.json"), "w") as fh:
     json.dump(bootstrap, fh, separators=(",", ":"))
 PY
 }
-
 workload_resources_file() { echo "$AUX_DIR/workload-resources-$1.json"; }
 render_env_file() { echo "$AUX_DIR/render-env-$1.env"; }
 
@@ -142,18 +144,19 @@ renderer_render() {
     echo "render-deploy: COGNEVA_IMAGE 缺席：交付的镜像引用是读数，渲染器不替它猜一个" >&2
     return 2
   fi
-  local evolution_config="$ASSETS_DIR/evolution-config-$renderer_profile.json"
-  [ -f "$evolution_config" ] || {
-    echo "render-deploy: 缺少 evolution-config 资产：$evolution_config" >&2
+  local evolution_config
+  evolution_config="$(mktemp "${AUX_DIR}/evolution-$renderer_profile.XXXXXX.json")"
+  CLEANUP_DIRS+=("$evolution_config")
+  "$RENDERER_BIN" render-manifests --evolution-config-json "$renderer_profile" > "$evolution_config" || {
+    echo "render-deploy: 渲染器给不出 evolution-config（profile=$renderer_profile）" >&2
     return 2
   }
   local registry_sites=""
   if [ "$renderer_profile" = multi ]; then
-    [ -f "$ASSETS_DIR/registry-sites.json" ] || {
-      echo "render-deploy: 缺少 registry-sites 资产：$ASSETS_DIR/registry-sites.json" >&2
+    registry_sites="$("$RENDERER_BIN" render-manifests --registry-sites-json)" || {
+      echo "render-deploy: 渲染器给不出 registry-sites" >&2
       return 2
     }
-    registry_sites="$(cat "$ASSETS_DIR/registry-sites.json")"
   fi
   local db_bootstrap=""
   db_bootstrap="$(cat "$AUX_DIR/db-role-bootstrap.json")"
@@ -184,7 +187,7 @@ renderer_render() {
     export COGNEVA_IMAGE="$image"
     [ -z "$ready" ] || export COGNEVA_READY_SERVERS="$ready"
     export COGNEVA_WORKLOAD_RESOURCES_JSON="$workload_json"
-    export COGNEVA_CONFIG_JSON_FILE="$ASSETS_DIR/files/cogneva.json"
+    export COGNEVA_CONFIG_JSON_FILE="$AUX_DIR/cogneva.json"
     export COGNEVA_PROMPTS_JSON_FILE="$AUX_DIR/prompts.json"
     export COGNEVA_EVOLUTION_CONFIG_JSON_FILE="$evolution_config"
     [ -z "$db_bootstrap" ] || export COGNEVA_DB_ROLE_BOOTSTRAP_JSON="$db_bootstrap"
@@ -232,7 +235,7 @@ src, out_dir, profile = sys.argv[1], sys.argv[2], sys.argv[3]
 text = open(src).read()
 header = (
     "# GENERATED by deploy/scripts/render-deploy.sh — DO NOT EDIT.\n"
-    "# Source: cogneva render-manifests (inputs: deploy/assets + measured readings)\n"
+    "# Source: cogneva render-manifests (inputs: renderer embedded assets + measured readings)\n"
     "# Change the renderer inputs, then re-run render-deploy.sh.\n"
 )
 docs = re.split(r"(?m)^---\s*$", text)
@@ -363,7 +366,7 @@ if [ "$mode" = out ]; then
   stage="$(mktemp -d)"
   CLEANUP_DIRS+=("$stage")
   mkdir -p "$stage/governance"
-  cp -a "$GOVERNANCE_DIR"/values.resource-governance.*.yaml "$stage/governance/"
+  seed_governance "$stage/governance"
   GOVERNANCE_DIR="$stage/governance"
   prepare_aux_assets
   for p in "${PROFILES[@]}"; do
@@ -413,6 +416,10 @@ fi
 # 读者要的是渲染产物本身，那条入口是上面的 `--out`。
 tmp="$(mktemp -d)"
 CLEANUP_DIRS+=("$tmp")
+stage_governance="$tmp/governance"
+mkdir -p "$stage_governance"
+seed_governance "$stage_governance"
+GOVERNANCE_DIR="$stage_governance"
 prepare_aux_assets
 # 投影要一次渲染当输入，而渲染又要读投影产物。先渲染一遍（额度那时是上一版
 # 或空，而额度不影响任何工作负载的声明），算出这一版，再渲染正式产物。

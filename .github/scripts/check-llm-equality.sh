@@ -21,7 +21,7 @@
 #   3. 厂商域名：闭集（见下面的 VENDOR_DOMAINS）。
 #   4. 厂商身份词：闭集（见下面的 VENDOR_TOKENS），只收**不会与英文常用词撞**的那些。
 #
-# 扫的是**产物**：渲染产物 + deploy/assets 的固定资产 + GitOps 静态清单。不扫
+# 扫的是**产物**：现场渲染产物 + 根 config/prompts 内容资产。不扫
 # `crates/`——网关自己那侧合法地提到上游（协议探测、池条目 schema），那条线划在
 # 网关的进程边界上，不划在树的位置上。
 #
@@ -35,13 +35,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 #
 # 列出来的名单漏起来没有症状：新增一条投递路径（`deploy/airgap/`、某天多出来的一份
 # 离线包清单）不在名单里就永远不被扫，而「没扫到」与「扫过且干净」在读数上完全一样。
-# `deploy/rendered` 与 `deploy/assets` 同时在扫描面里也没有冗余的坏处：只扫产物会
-# 漏掉「资产里有厂商身份、还没进渲染」的那一拍，只扫资产会漏掉静态清单。
+# `deploy/rendered`、`deploy/observability` 与根 `config`、`prompts` 同时在扫描面里：
+# 只扫产物会漏掉「资产里有厂商身份、还没进渲染」的那一拍，只扫静态会漏掉渲染结果。
 #
 # 唯一排除的是 `deploy/scripts`，理由是结构性的而不是图省事：那一侧是**执行面**，
 # 它必须点名自己要禁的身份（提交署名门里就有 Claude/Anthropic 这两个词），正如网关
 # 侧合法地提到上游——这里划的线是「装配进集群的字节」，不是「树上的位置」。
-SCAN_PATHS=('deploy' ':(exclude)deploy/scripts')
+SCAN_PATHS=('deploy' 'config' 'prompts' ':(exclude)deploy/scripts')
 
 # 唯一允许被业务侧点名的 LLM 端点宿主。
 #

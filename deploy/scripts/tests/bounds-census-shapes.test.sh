@@ -16,7 +16,7 @@ census="$root/scripts/bounds-census.py"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 tree="$tmp/tree"
-mkdir -p "$tree/crates/a/src" "$tree/deploy/assets/files" "$tree/scripts"
+mkdir -p "$tree/crates/a/src" "$tree/config" "$tree/scripts"
 
 pass=0; fail=0
 ok()  { printf 'ok    - %s\n' "$1"; pass=$((pass + 1)); }
@@ -79,7 +79,7 @@ const NEIGHBOR_MAX_B: usize = 2;
 const NEIGHBOR_MAX_C: usize = 3;
 RS
 
-cat >"$tree/deploy/assets/files/cogneva.json" <<'JSON'
+cat >"$tree/config/cogneva.json" <<'JSON'
 {
   "app": {
     "limits": {

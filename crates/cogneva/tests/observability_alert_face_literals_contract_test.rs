@@ -70,7 +70,7 @@ const MIN_MANIFESTS: usize = 10;
 fn declared_faces() -> BTreeSet<String> {
     let mut faces = BTreeSet::new();
 
-    let chart = read_repo("deploy/assets/files/cogneva.json");
+    let chart = read_repo("config/cogneva.json");
     let cfg: serde_json::Value =
         serde_json::from_str(&chart).expect("chart config is not valid JSON");
     let rules = cfg["observability"]["infra_watch"]["rules"]

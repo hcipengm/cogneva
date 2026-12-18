@@ -9,26 +9,26 @@ Cross-platform deployment instructions for Linux (systemd), macOS (launchd), and
 
 | 目录 | 角色与消费方 |
 |---|---|
-| **`assets/`** | 渲染输入：固定配置文档、prompts、evolution 配置、registry-sites、资源治理投影等；手写/字生输入，不是拓扑副本 |
+| **`assets/`** | 已退场：配置/prompts 在根 `config/` 与 `prompts/`，evolution/registry/资源治理默认值由渲染器代码持有并现场生成 |
 | **`rendered/<profile>/`** | 渲染器现场生成的应用交付树；不进仓。读者用 `deploy/scripts/lib/rendered-cache.sh --ensure` 或 `render-deploy.sh --out` 生成 |
-| **`observability/`** | 渲染器现场生成的观测栈清单/values/promtool 夹具；不进仓。安装/收敛/告警门禁都读这份生成树，`scripts/` 为观测栈安装脚本 |
-| **`k3s/`** | 只留宿主换版/同步脚本与 systemd 单元；没有应用或观测栈 YAML 清单 |
-| **`k8s/`** | 标准 K8s 集群周边基础设施的手写参考：`image-distributor.yaml`（bootstrap 内嵌模板）、longhorn/argocd/cert-manager/ingress-nginx/metallb/velero、旧监控参考、`cogneva.service`；没有应用拓扑、没有静态 PVC |
-| **`monitoring/`** | 安装期外部监控栈的手写参考（无静态 PVC）；观测栈清单/values/夹具由渲染器现场生成到 `deploy/observability/`（不落仓） |
-| **`site-overlays/`** | 安装期私有事实的 kustomize overlay（宿主文档挂载），基座指向现场生成的 `deploy/rendered/k3s-single/` |
-| **`runtime-pods.yaml`** | 运行时创建的 Pod 标签登记，供网络策略/可达性门禁读取 |
+| **`observability/`** | 渲染器现场生成的观测栈清单/values/夹具/宿主单元/运维脚本/基线；不进仓 |
+| **`k3s/`** | 已清空为说明（宿主脚本/单元移入渲染器生成的 `deploy/observability/ops/`；无 YAML） |
+| **`k8s/`** | 已清空为说明：手写周边/监控清单全部清退；镜像分发器由 `crates/cogneva/src/render/distributor.rs` 构造 |
+| **`monitoring/`** | 已清空为说明：外部监控栈清单由渲染器现场生成到 `deploy/observability/monitoring/`（不落仓）；无静态 PVC |
+| **`site-overlays/`** | 已清空：宿主文档挂载能力由渲染器/输入推导，不再保留手写 kustomize overlay |
+| **`runtime-pods.yaml`** | 已迁入渲染器：生成到 `deploy/observability/runtime-pods.yaml` 供网络策略/可达性门禁读取 |
 | **`scripts/`** | 渲染、门禁、初始化与运维工具脚本 |
-| **`systemd/` / `launchd/`** | 非容器宿主机部署参考 |
+| **`systemd/` / `launchd/`** | 已迁入渲染器：生成到 `deploy/observability/ops/units/` |
 
 关键脚本：
 
 | 脚本 | 功能 |
 |---|---|
-| `render-deploy.sh` | 调用 typed renderer 现场渲染所有 profile 到 `rendered/<profile>/` 或 `--out DIR`；不读手写模板、不回写静态清单 |
+| `render-deploy.sh` | 调用 typed renderer 现场渲染 profile 与观测栈树；不读手写模板、不回写静态清单 |
 | `lib/rendered-cache.sh` | 读方现场生成/刷新 `deploy/rendered/`（摘要命中则复用） |
 | `check-rendered-trees.sh` | 判「仓里没有渲染产物，且每个 profile 都能现场渲染出来」 |
 | `check-deploy-parity.sh` | 判静态树无派生副本/无静态 PV、PVC，且现场渲染的每个 profile 非空、无重名、无 Secret |
-| `sync-static-manifests.sh` | 静态树退场门禁（`--check`）：禁止渲染派生清单、kustomization、静态 PV/PVC 回到 `deploy/k3s`、`deploy/k8s`、`deploy/monitoring` |
+| `sync-static-manifests.sh` | 静态树退场门禁（`--check`）：禁止渲染派生清单、kustomization、静态 PV/PVC 回到 `deploy/k3s`、`deploy/k8s`、`deploy/observability/monitoring` |
 | `rollback.sh` | 按目标 rev 现场渲染该 rev 的 `deploy/rendered/<profile>/`（旧 rev 有提交产物时读旧字节）并 apply |
 | `init-secrets.sh` | 安装时随机生成内部密钥（幂等不覆盖），Secret 不经清单 apply |
 
@@ -58,7 +58,7 @@ StorageClass，如 Longhorn）。渲染检查：`bash deploy/scripts/render-depl
 拓扑行为（后端是否随部署、进化 worker 与中央 bare 仓库供给方式、沙盒执行器与节点镜像
 构建 DaemonSet、各卷 StorageClass、GitOps 拉取端 Pod 内 kubectl、webhook 入口、
 Ingress 形态、沙盒出站隔离）由 `crates/cogneva/src/render/` 与 profile 输入决定，
-细节读渲染器与 `deploy/assets/`；内部密钥由 init-secrets.sh 在安装时随机生成。
+细节读渲染器与根 `config/`、`prompts/`；内部密钥由 init-secrets.sh 在安装时随机生成。
 
 > **维护者注意**：应用拓扑唯一权威源是 `crates/cogneva/src/render/` 的 typed renderer；`deploy/rendered/` 现场生成不进仓，`deploy/k3s/` 不再保留静态清单副本，交付门禁见 `deploy/scripts/check-deploy-parity.sh` 与 `sync-static-manifests.sh`。
 
@@ -97,7 +97,7 @@ sudo chmod +x /opt/cogneva/cogneva
 sudo mkdir -p /var/lib/cogneva-data /var/log/cogneva /run/cogneva /etc/cogneva
 
 # 3. Install service unit
-sudo cp deploy/systemd/cogneva.service /etc/systemd/system/
+sudo cp deploy/observability/ops/units/systemd/cogneva.service /etc/systemd/system/
 sudo systemctl daemon-reload
 
 # 4. Start & enable
@@ -164,7 +164,7 @@ mkdir -p ~/Library/Logs/cogneva
 mkdir -p ~/Library/Preferences/cogneva
 
 # 3. Edit plist (replace $USER with your username) and install
-sed "s/\$USER/$(whoami)/g" deploy/launchd/cogneva.plist > /tmp/cogneva.plist
+sed "s/\$USER/$(whoami)/g" deploy/observability/ops/units/launchd/cogneva.plist > /tmp/cogneva.plist
 cp /tmp/cogneva.plist ~/Library/LaunchAgents/com.cogneva.cogneva.plist
 
 # 4. Load

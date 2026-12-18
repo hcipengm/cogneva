@@ -69,7 +69,7 @@ base_carriers() {
         expr: up
         labels:
           cogneva_io_face: "变更管理"'
-    add deploy/assets/files/cogneva.json '{"observability":{"infra_watch":{"rules":[{"name":"B","face":"通信"}]}}}'
+    add config/cogneva.json '{"observability":{"infra_watch":{"rules":[{"name":"B","face":"通信"}]}}}'
 }
 
 # --- 1. 两侧对齐 ⇒ 0 ---------------------------------------------------------

@@ -17,7 +17,7 @@ use common::routes::{read, read_repo, rendered_root, walk};
 use common::yaml::docs;
 use std::collections::{BTreeMap, BTreeSet};
 
-const CHART_DOC: &str = "deploy/assets/files/cogneva.json";
+const CHART_DOC: &str = "config/cogneva.json";
 
 /// Resolve an env name in the application config document's `env` mapping.
 fn env_map() -> BTreeMap<String, String> {

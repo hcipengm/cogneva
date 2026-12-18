@@ -7,7 +7,7 @@
 //!   → 找 HEAD 上的 promote/* tag，读 tag message（level / change_id）
 //!   → 台账幂等：本集群已处理过该 change 则跳过
 //!   → L0（l0_config）：提取变化的配置输入，按目标 rev 现场渲染交付清单
-//!       deploy/assets/** → 渲染出的 ConfigMap → kubectl apply；若变化的段里有
+//!       config/** → 渲染出的 ConfigMap → kubectl apply；若变化的段里有
 //!       「进程启动时读一次」的段（见 cog_core::config_sections），再滚动挂载该
 //!       configmap 的工作负载——热更新只覆盖一部分段，剩下的段只有重启才生效
 //!       prompts/** → 重建 prompts configmap → kubectl apply（hot_reload 热更新）
@@ -911,7 +911,7 @@ impl GitOpsPuller {
 
     /// 目标 rev 的交付清单现场渲染。返回渲染出的 profile 目录里每份 YAML 的正文。
     ///
-    /// 渲染输入来自该 rev 的 `deploy/assets` 与 `deploy/scripts`，渲染器是平台
+    /// 渲染输入来自该 rev 的 `config/`、`prompts/` 与 `deploy/scripts`，渲染器是平台
     /// 代码（默认当前进程的 `render-manifests`，可用 `renderer_bin` 指定）。仓库
     /// 里不再有可读的静态清单副本，所以任何 L0 配置应用都必须现场渲染。
     async fn render_release_at(&self, rev: &str) -> SFResult<Vec<String>> {
@@ -934,7 +934,7 @@ impl GitOpsPuller {
         let work_s = work.path().to_string_lossy().into_owned();
         let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
         let extract = format!(
-            "git archive --format=tar {} deploy/assets deploy/scripts | tar -x -C {}",
+            "git archive --format=tar {} config prompts deploy/scripts | tar -x -C {}",
             quote(rev),
             quote(&work_s)
         );
@@ -1026,9 +1026,7 @@ impl GitOpsPuller {
         let mut applied = Vec::new();
         let mut prompts_touched = false;
         let mut restart_sections: Vec<String> = Vec::new();
-        let config_changed = changed
-            .lines()
-            .any(|file| file.starts_with("deploy/assets/"));
+        let config_changed = changed.lines().any(|file| file.starts_with("config/"));
         for file in changed.lines() {
             if file.starts_with("prompts/") {
                 prompts_touched = true;
@@ -1059,16 +1057,12 @@ impl GitOpsPuller {
             }
             if applied.is_empty() {
                 return Err(SFError::Validation(format!(
-                    "L0 commit {} changed deploy/assets but the target-rev render carried no ConfigMap",
+                    "L0 commit {} changed config/ but the target-rev render carried no ConfigMap",
                     candidate.commit
                 )));
             }
             let previous = self
-                .run(
-                    "git",
-                    &["show", "HEAD~1:deploy/assets/files/cogneva.json"],
-                    Some(&dir),
-                )
+                .run("git", &["show", "HEAD~1:config/cogneva.json"], Some(&dir))
                 .await
                 .ok()
                 .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
@@ -4959,9 +4953,11 @@ spec:
     async fn the_config_roll_patches_the_kind_the_commit_declares() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
-        std::fs::create_dir_all(repo.join("deploy/assets/files")).unwrap();
+        std::fs::create_dir_all(repo.join("config")).unwrap();
+        std::fs::create_dir_all(repo.join("prompts")).unwrap();
         std::fs::create_dir_all(repo.join("deploy/scripts")).unwrap();
-        std::fs::write(repo.join("deploy/assets/files/placeholder"), "").unwrap();
+        std::fs::write(repo.join("config/cogneva.json"), "{}").unwrap();
+        std::fs::write(repo.join("prompts/default.yaml"), "prompt: test\n").unwrap();
         std::fs::write(
             repo.join("deploy/scripts/render-deploy.sh"),
             "#!/usr/bin/env bash\nset -euo pipefail\nout=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in\n    --out) out=\"$2\"; shift 2 ;;\n    *) shift ;;\n  esac\ndone\nmkdir -p \"$out/k3s-single\"\ncat > \"$out/k3s-single/42-statefulset-reader.yaml\" <<'YAML'\nkind: StatefulSet\nmetadata:\n  name: reader\nspec:\n  template:\n    spec:\n      volumes:\n        - name: cfg\n          configMap:\n            name: cogneva-json\nYAML\n",

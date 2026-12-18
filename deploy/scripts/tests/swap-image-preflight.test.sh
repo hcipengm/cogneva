@@ -25,10 +25,19 @@
 # 与脚本的解析路径一致——判据依的是这里埋进去的 digest，读数里必须出现它们，
 # 否则"通过"可能只是没读到任何东西。
 set -euo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "${here}/../../.." && pwd)"
-script="${repo_root}/deploy/k3s/swap-image.sh"
+script="${repo_root}/deploy/observability/ops/swap-image.sh"
 [ -f "$script" ] || { echo "找不到换版脚本 ${script}"; exit 1; }
 
 work="$(mktemp -d)"

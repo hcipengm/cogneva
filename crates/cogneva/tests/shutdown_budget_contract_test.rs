@@ -13,7 +13,7 @@ use crate::common;
 use common::routes::{read, rendered_root, repo_root, walk};
 
 /// 进程读到的那份配置。
-const JSON: &str = "deploy/assets/files/cogneva.json";
+const JSON: &str = "config/cogneva.json";
 /// 把算出来的预算交给进程的那个环境变量。
 const BUDGET_ENV: &str = "COGNEVA_SHUTDOWN_TIMEOUT_MS";
 /// 进程读预算的配置路径。

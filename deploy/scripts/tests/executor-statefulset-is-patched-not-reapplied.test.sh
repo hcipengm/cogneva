@@ -18,6 +18,15 @@
 #   4. 夹具里整步消失 ⇒ 红（删掉这一步不能读成「判过了」）。
 # red-case: 换版脚本整份 apply 那个 StatefulSet 而不是先问再 patch → 红
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 root=$(git rev-parse --show-toplevel)
 target="42-statefulset-cogneva-sandbox-executor.yaml"
 
@@ -63,7 +72,7 @@ ok()  { printf 'ok    - %s\n' "$1"; pass=$((pass + 1)); }
 bad() { printf 'FAIL- %s\n' "$1" >&2; fail=$((fail + 1)); }
 
 # 1. 真树
-if out=$(judge "$root/deploy/k3s/swap-image.sh" 2>&1); then
+if out=$(judge "$root/deploy/observability/ops/swap-image.sh" 2>&1); then
   ok "真树：执行器 StatefulSet 先判存在性、存在时只 patch 模板"
 else
   bad "真树：换版脚本仍会整份 apply 这份 StatefulSet"

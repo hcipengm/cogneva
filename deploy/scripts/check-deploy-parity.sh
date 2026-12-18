@@ -2,10 +2,10 @@
 # 部署拓扑交付门禁（CC37 / A44 / A45）。
 #
 # 应用拓扑只有一份正本：`crates/cogneva/src/render/` 的 typed renderer。仓里不再
-# 保留 deploy/k3s、deploy/k8s 的渲染派生静态清单，所以旧的「chart 渲染 vs 静态
+# 保留任何静态清单，所以旧的「渲染器 vs 静态
 # 清单字段级 parity」比对面已经退场。现在这条门判的是交付链本身：
 #   1. 静态树干净：没有派生清单、没有静态 PV/PVC（由 sync-static-manifests.sh 判）；
-#   2. 现场渲染链跑得通：每个 profile 都能从当前渲染器与 deploy/assets 渲出一整棵；
+#   2. 现场渲染链跑得通：每个 profile 都能从当前渲染器与其内嵌输入渲出一整棵；
 #   3. 渲染结果自洽：每份 profile 非空、同一 kind/name 不重复、不携带 Secret 对象。
 #
 # 用法：bash deploy/scripts/check-deploy-parity.sh [仓库根目录]

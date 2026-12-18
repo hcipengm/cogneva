@@ -10,6 +10,15 @@
 # file shows that, so the gate reads every stamping producer, the one consumer
 # that computes the stamp, and the two implementations of the describe call.
 set -euo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 # A fixture repository is written through `git -C <dir>`, which changes the
 # starting worktree but not the repository: an absolute `GIT_DIR` /
 # `GIT_WORK_TREE` / `GIT_INDEX_FILE` handed down by the commit lander, a commit
@@ -113,7 +122,7 @@ check_pair() {
 }
 check_pair deploy/scripts/build-release-image.sh \
   'GIT_REVISION=${GIT_REVISION}' 'VERSION_ID=${VERSION_ID}'
-check_pair deploy/k3s/swap-image.sh \
+check_pair deploy/observability/ops/swap-image.sh \
   'COGNEVA_GIT_REVISION=' 'COGNEVA_VERSION_ID='
 check_pair crates/bootstrap/src/main.rs \
   'GIT_REVISION={revision}' 'VERSION_ID={version_id}'
@@ -231,7 +240,7 @@ esac
 # release tag all derive from it; every extra reading is another answer, and the
 # drift shows up in the artifacts as nothing but a string.
 for f in deploy/scripts/version-id.sh deploy/scripts/build-release-image.sh \
-         deploy/k3s/swap-image.sh .github/workflows/ci.yml; do
+         deploy/observability/ops/swap-image.sh .github/workflows/ci.yml; do
   grep -q -F 'declared-version.sh' "${f}" \
     || fail "${f} 没有走 declared-version.sh 取声明版本"
 done

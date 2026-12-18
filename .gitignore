@@ -26,18 +26,13 @@ cogneva.json
 # Exception: the platform config document the renderer ships
 !config/cogneva.json
 # Exception: the fixed delivery content assets ship this copy to the renderer.
-!deploy/assets/files/cogneva.json
+!config/cogneva.json
 
 # Rendered deploy trees are derived, not source: chart + profiles + the renderer
 # fully decide them, and every reader generates them at read time through
 # deploy/scripts/lib/rendered-cache.sh. Nothing to keep in sync with the chart.
 deploy/rendered/
-deploy/observability/helm/
-deploy/observability/manifests/
-deploy/observability/tests/
-deploy/observability/traefik-metrics-helmchartconfig.yaml
-deploy/observability/.stamp
-deploy/observability/.manifest
+deploy/observability/
 deploy/.observability.tmp.*
 deploy/.rendered.lock
 deploy/.rendered.tmp.*

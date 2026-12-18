@@ -1130,8 +1130,8 @@ jobs:
       # 示例配置不再提交：它就是交付清单的投影，读它的人够得着源。
       # 需要一份独立文件的人在消费点跑 `deploy/scripts/gen-example-config.py`，
       # 生成到 stdout，结果不进树。没有副本，就没有「副本是否等于源」的新鲜度门。
-      # 静态清单树退场门禁：deploy/k3s、deploy/k8s、deploy/monitoring 下不能有
-      # 渲染器派生的静态副本，也不能有静态 PersistentVolume/PersistentVolumeClaim。
+      # 静态清单树退场门禁：deploy/ 下（除现场生成的 rendered/ 与 observability/）
+      # 不能有渲染器派生的静态副本，也不能有静态 PersistentVolume/PersistentVolumeClaim。
       - name: Check static manifest trees are retired
         run: bash deploy/scripts/sync-static-manifests.sh --check
       - name: Check the Postgres connection share covers every pooled process

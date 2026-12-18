@@ -36,9 +36,11 @@ fn starts_a_generation_task(line: &str) -> bool {
 #[test]
 fn the_generation_trigger_book_only_shrinks() {
     let root = repo_root();
-    let baseline_path = root.join("deploy/scripts/generation-triggers.baseline");
-    let baseline_text = std::fs::read_to_string(&baseline_path)
-        .expect("生成触发点的底账读不到（deploy/scripts/generation-triggers.baseline）");
+    let baseline_path =
+        root.join("deploy/observability/ops/baselines/generation-triggers.baseline");
+    let baseline_text = std::fs::read_to_string(&baseline_path).expect(
+        "生成触发点的底账读不到（deploy/observability/ops/baselines/generation-triggers.baseline）",
+    );
     let mut baseline: std::collections::BTreeMap<String, usize> = Default::default();
     for line in baseline_text.lines() {
         if line.trim().is_empty() || line.trim_start().starts_with('#') {

@@ -1,4 +1,3 @@
-// reads: deploy/k8s/*.yaml subject
 //! principle: feedback_no_hardcoding_config_surface
 //! The namespace is the deployment's to declare: `deploy/helm/cogneva/values.yaml`
 //! carries `global.namespace`, the chart renders every object into it, and
@@ -248,8 +247,7 @@ fn the_scanner_recognises_the_shapes_and_only_those() {
 #[test]
 fn the_manifest_bootstrap_renders_leaves_the_namespace_to_the_installer() {
     let namespace = declared_namespace();
-    let path = repo_root().join("deploy/k8s/image-distributor.yaml");
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let text = cogneva::render::distributor::TEMPLATE.to_string();
     let literal = format!("namespace: {namespace}");
     let offenders: Vec<&str> = text
         .lines()
@@ -257,13 +255,11 @@ fn the_manifest_bootstrap_renders_leaves_the_namespace_to_the_installer() {
         .collect();
     assert!(
         offenders.is_empty(),
-        "{} 里写着 `{literal}`：这份模板由引导器渲染，命名空间要留占位符；实得 {offenders:?}",
-        path.display()
+        "distributor TEMPLATE 里写着 `{literal}`：这份模板由引导器渲染，命名空间要留占位符；实得 {offenders:?}"
     );
     assert!(
         text.contains("namespace: __NAMESPACE__"),
-        "{} 没有 __NAMESPACE__ 占位符，引导器渲染时没有地方写它读到的名字",
-        path.display()
+        "distributor TEMPLATE 没有 __NAMESPACE__ 占位符，引导器渲染时没有地方写它读到的名字"
     );
 }
 

@@ -105,9 +105,7 @@ const IGNORED_DIRS: &[&str] = &["target", ".git", "node_modules", ".venv"];
 /// by compilation or by the evaluation run.
 pub const TOPOLOGY_PREFIXES: &[&str] = &[
     "crates/cogneva/src/render/",
-    "deploy/helm/",
-    "deploy/k3s/",
-    "deploy/k8s/",
+    "deploy/observability/",
     "deploy/rendered/",
     "deploy/scripts/render-deploy.sh",
 ];

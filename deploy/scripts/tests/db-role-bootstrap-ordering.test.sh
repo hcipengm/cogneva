@@ -22,10 +22,19 @@
 #
 # 跑法：bash deploy/scripts/tests/db-role-bootstrap-ordering.test.sh
 set -euo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
-sql_file="${repo}/deploy/assets/files/db-role-bootstrap.sh"
+sql_file="${repo}/deploy/observability/ops/db-role-bootstrap.sh"
 fail() { echo "FAIL: $*"; exit 1; }
 
 [ -f "${sql_file}" ] || fail "引导脚本不在树里：${sql_file}"

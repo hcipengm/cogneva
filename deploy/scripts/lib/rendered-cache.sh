@@ -17,7 +17,7 @@
 #   bash deploy/scripts/lib/rendered-cache.sh --ensure [<树根>]
 
 # 摘要覆盖「决定产物字节」的每一份输入：chart 整棵树（含已提交的治理投影，
-# 它们是渲染入参）、deploy/assets 的固定数据资产与渲染链的脚本。
+# 它们是渲染入参）、渲染器源码与根 config/prompts、渲染链的脚本。
 rendered_digest() {
     local root="$1"
     local inputs=(
@@ -32,22 +32,20 @@ rendered_digest() {
             return 1
         }
     done
-    [ -d "$root/deploy/assets" ] || {
-        echo "rendered-tree: 缺少渲染输入目录：$root/deploy/assets" >&2
-        return 1
-    }
     # 摘要按**树内相对路径**算：同一棵树的两份副本（测试的复制、别处的检出）必须
     # 得到同一个摘要，否则每份副本都会重渲一次，而重渲会把测试摆出来的夹具覆盖掉。
     (
         cd "$root" || exit 1
         {
             {
-                find deploy/assets -type f -print0
                 [ -d crates/cogneva/src/render ] && find crates/cogneva/src/render -type f -print0
                 [ -f crates/cogneva/src/render_manifests.rs ] && printf '%s\0' crates/cogneva/src/render_manifests.rs
                 [ -f crates/cogneva/src/pg_wal_archive.rs ] && printf '%s\0' crates/cogneva/src/pg_wal_archive.rs
+                [ -f config/cogneva.json ] && printf '%s\0' config/cogneva.json
+                [ -f prompts/default.yaml ] && printf '%s\0' prompts/default.yaml
+                [ -f prompts/system_prompts.yaml ] && printf '%s\0' prompts/system_prompts.yaml
                 true
-            } | LC_ALL=C sort -z | xargs -0 sha256sum
+            } | LC_ALL=C sort -z | xargs -0 -r sha256sum
             sha256sum "${inputs[@]}"
         } | sha256sum | awk '{print $1}'
     )
@@ -56,7 +54,7 @@ rendered_digest() {
 # 这棵树是不是一份「渲染产物已经就位」的真树：有 chart、有渲染器。
 rendered_tree_is_renderable() {
     local root="$1"
-    [ -d "$root/deploy/assets" ] && [ -f "$root/deploy/scripts/render-deploy.sh" ]
+    [ -f "$root/deploy/scripts/render-deploy.sh" ]
 }
 
 # 产物树真的在，而且是**这一版渲染器写出的那一整棵**。
@@ -155,7 +153,7 @@ ensure_rendered() {
             fi
             mv "$tmp" "$dir"
             rm -rf "$old"
-            echo "rendered-tree: 已从渲染器与 deploy/assets 现场生成 $dir（$digest）" >&2
+            echo "rendered-tree: 已从渲染器与根输入现场生成 $dir（$digest）" >&2
         fi
         if ! observability_tree_is_current "$root" "$digest"; then
             obs_tmp="$root/deploy/.observability.tmp.$$"
@@ -167,11 +165,12 @@ ensure_rendered() {
             fi
             mkdir -p "$root/deploy/observability"
             rm -rf "$root/deploy/observability/helm" "$root/deploy/observability/manifests" \
+                "$root/deploy/observability/ops" "$root/deploy/observability/governance" \
                 "$root/deploy/observability/tests" \
                 "$root/deploy/observability/traefik-metrics-helmchartconfig.yaml"
             cp -a "$obs_tmp"/. "$root/deploy/observability"/
             rm -rf "$obs_tmp"
-            ( cd "$root/deploy/observability" && find helm manifests tests -type f -printf '%p\n' 2>/dev/null; printf '%s\n' traefik-metrics-helmchartconfig.yaml ) \
+            ( cd "$root/deploy/observability" && find helm manifests tests governance ops -type f -printf '%p\n' 2>/dev/null; printf '%s\n' traefik-metrics-helmchartconfig.yaml ) \
                 | LC_ALL=C sort >"$root/deploy/observability/.manifest"
             printf '%s\n' "$digest" >"$root/deploy/observability/.stamp"
             echo "observability-tree: 已从渲染器现场生成 $root/deploy/observability（$digest）" >&2

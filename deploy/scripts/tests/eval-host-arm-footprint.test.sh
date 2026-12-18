@@ -17,9 +17,10 @@ set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
-baseline="${here}/eval-host-arm-footprint.baseline"
+baseline="${repo}/deploy/observability/ops/baselines/eval-host-arm-footprint.baseline"
 
 cd "${repo}" || exit 2
+bash "${repo}/deploy/scripts/lib/rendered-cache.sh" --ensure "${repo}" >/dev/null 2>&1 || true
 [ -f "${baseline}" ] || { echo "缺少基线：${baseline}" >&2; exit 2; }
 
 current="$(mktemp)"; listed="$(mktemp)"

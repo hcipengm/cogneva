@@ -38,7 +38,7 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 gate="${repo}/deploy/scripts/check-host-credential-surface.sh"
-unit="deploy/systemd/cogneva-backup-offsite.service"
+unit="deploy/observability/ops/units/systemd/cogneva-backup-offsite.service"
 installer="deploy/scripts/install-backup-offsite.sh"
 fail() { echo "FAIL: $*"; exit 1; }
 
@@ -54,14 +54,15 @@ trap 'rm -rf "${work}"' EXIT
 mirror() {
   rm -rf "${work}/root"
   mkdir -p "${work}/root/deploy/scripts"
-  cp -r "${repo}/deploy/systemd" "${work}/root/deploy/systemd"
+  mkdir -p "${work}/root/deploy/observability/ops/units"
+  cp -r "${repo}/deploy/observability/ops/units/systemd" "${work}/root/deploy/observability/ops/units/systemd"
   cp "${repo}/${installer}" "${work}/root/${installer}"
   cp "${repo}/deploy/scripts/backup-offsite-restic.sh" "${work}/root/deploy/scripts/"
   # 门禁要扫渲染物/assets/k3s 里有没有 RESTIC_PASSWORD。副本里摆一棵小树就够——
   # 这些检查只关心"有没有出现"，不解析内容。
-  mkdir -p "${work}/root/deploy/rendered" "${work}/root/deploy/k3s"
+  mkdir -p "${work}/root/deploy/rendered" "${work}/root/deploy/observability"
   cp -r "${repo}/deploy/rendered/." "${work}/root/deploy/rendered/" 2>/dev/null || true
-  cp -r "${repo}/deploy/assets" "${work}/root/deploy/assets"
+  cp -r "${repo}/deploy/observability/." "${work}/root/deploy/observability/" 2>/dev/null || true
 }
 mirror
 
@@ -78,10 +79,10 @@ decls="$(grep -c '^# cred:' "${repo}/${unit}")"
 grep -qE "${decls} 条凭证指令" <<<"${out}" || fail "绿时没报出声明条数（单元里 ${decls} 行）：${out}"
 
 # 1b) 判词必须报出**扫描面**的分母
-#     绿的是「本仓 deploy/systemd 那几个文件」，不是整台宿主。不印分母，`OK` 会被读成
+#     绿的是「本仓 deploy/observability/ops/units/systemd 那几个文件」，不是整台宿主。不印分母，`OK` 会被读成
 #     「宿主上没有凭证面」——2026-10-20 实测本仓 2 个单元、宿主实装 59 个用户单元。
-scanned_files="$(ls "${work}"/root/deploy/systemd/*.service "${work}"/root/deploy/systemd/*.timer 2>/dev/null | wc -l)"
-grep -qE "扫面：deploy/systemd 下 ${scanned_files} 个单元文件" <<<"${out}" \
+scanned_files="$(ls "${work}"/root/deploy/observability/ops/units/systemd/*.service "${work}"/root/deploy/observability/ops/units/systemd/*.timer 2>/dev/null | wc -l)"
+grep -qE "扫面：deploy/observability/ops/units/systemd 下 ${scanned_files} 个单元文件" <<<"${out}" \
     || fail "绿时没报出扫描面分母（应报 ${scanned_files} 个单元文件）：${out}"
 
 # 2) 单元多一条凭证指令、头上没有 `# cred:`
@@ -175,7 +176,7 @@ cat > "${work}/bin-part/systemctl" <<SHIM
 #!/usr/bin/env bash
 case "\$1" in
   --version) echo "systemd 255" ;;
-  cat) cat "${work}/root/deploy/systemd/\$2" ;;
+  cat) cat "${work}/root/deploy/observability/ops/units/systemd/\$2" ;;
   list-unit-files) echo "cogneva-backup-offsite.timer enabled enabled" ;;
   *) exit 1 ;;
 esac
@@ -202,7 +203,7 @@ live_ok() { # 把源路径指到夹具目录、按声明摆好权限、装一个
 #!/usr/bin/env bash
 case "\$1" in
   --version) echo "systemd 255" ;;
-  cat) cat "${work}/root/deploy/systemd/\$2" ;;
+  cat) cat "${work}/root/deploy/observability/ops/units/systemd/\$2" ;;
   list-unit-files) echo "cogneva-backup-offsite.timer enabled enabled" ;;
   *) exit 1 ;;
 esac
@@ -253,17 +254,18 @@ rm -f "${work}/hostunits"/cogneva-other-tree.service "${work}/hostunits"/cogneva
 # 13) 本仓外一个带凭证指令的单元都没有时，读数要说「没有一个」，不是一个空差集
 #     这两种形状在输出上不能同形：空差集读起来像「这一格没跑」。
 out="$(PATH="${work}/bin-ok:${PATH}" run_gate_live)" || fail "空夹具应当绿：${out}"
-grep -q "除本仓 deploy/systemd 外没有一个带凭证指令" <<<"${out}" \
+grep -q "除本仓 deploy/observability/ops/units/systemd 外没有一个带凭证指令" <<<"${out}" \
     || fail "--live 在差集为空时没有明确报出「没有一个」：${out}"
 
 # 5b) 部署面读不到，与「部署面里零 RESTIC_PASSWORD」印的是同一句话
 mirror
-rm -rf "${work}/root/deploy/assets"
-out="$(run_gate)" && fail "assets 目录不在时应当红，实际绿：${out}"
+rm -rf "${work}/root/deploy/observability"
+out="$(run_gate)" && fail "observability 目录不在时应当红，实际绿：${out}"
 grep -q "不在树里" <<<"${out}" || fail "红时没有说清目录不在：${out}"
 
 mirror
 find "${work}/root/deploy/rendered" -type f -delete
+find "${work}/root/deploy/observability" -type f ! -path '*ops/units/systemd/*' -delete
 out="$(run_gate)" && fail "渲染产物被删空、部署面不足下限时应当红，实际绿：${out}"
 grep -q "只读到" <<<"${out}" || fail "红时没有说清读到多少文件：${out}"
 

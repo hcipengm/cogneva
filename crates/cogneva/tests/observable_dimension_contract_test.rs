@@ -41,7 +41,7 @@ use common::routes::{read_repo, repo_root};
 
 use std::collections::BTreeSet;
 
-const CHART_CONFIG: &str = "deploy/assets/files/cogneva.json";
+const CHART_CONFIG: &str = "config/cogneva.json";
 
 /// Observable sources, and each dimension that source declares with whether it
 /// declares the dimension's series bounded. The file is read and searched for

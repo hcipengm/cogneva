@@ -13,6 +13,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
+bash "${repo}/deploy/scripts/lib/rendered-cache.sh" --ensure "${repo}" >/dev/null 2>&1 || true
 render="${repo}/deploy/scripts/render-deploy.sh"
 fail() { echo "FAIL: $*"; exit 1; }
 
@@ -35,7 +36,7 @@ fake_kubectl() { # $1 dir, $2 body
 # four-node cluster) and a fake live cluster saying 4 are the same input, and
 # equality would then read as "the live count was ignored".
 header_nodes="$(awk '/^# topology-nodes:/{print $3; exit}' \
-  "$repo/deploy/assets/values.resource-governance.k3s-multi.yaml")"
+  "$repo/deploy/observability/governance/values.resource-governance.k3s-multi.yaml")"
 case "${header_nodes}" in
   ''|*[!0-9]*) fail "the committed governance header for k3s-multi has no node count" ;;
 esac

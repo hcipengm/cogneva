@@ -120,17 +120,21 @@ fi
 
 rendered_rel="deploy/rendered/$profile"
 assets_rel="deploy/assets"
-# 这个 profile 在那一版里存不存在有两个证据：产物曾经被提交过（老版本），或者
-# 那一版带着渲染输入 deploy/assets（新版本——产物由读者现场渲染）。两个都没有就是没有。
+config_rel="config"
+# 这个 profile 在那一版里存不存在有三个证据：产物曾经被提交过（老版本）、
+# 那一版带着根 config/prompts 渲染输入（现行），或者老式 deploy/assets。
 has_rendered=0
 has_assets=0
+has_config=0
 git -C "$repo" ls-tree -d --name-only "$full_rev" -- "$rendered_rel" 2>/dev/null \
     | grep -qx "$rendered_rel" && has_rendered=1 || true
 git -C "$repo" ls-tree -d --name-only "$full_rev" -- "$assets_rel" 2>/dev/null \
     | grep -qx "$assets_rel" && has_assets=1 || true
-if [ "$has_rendered" -eq 0 ] && [ "$has_assets" -eq 0 ]; then
-    printf 'rollback: %s 里没有 %s/（也没有 %s/）——那一版没有可回滚的清单\n' \
-        "${full_rev:0:12}" "$rendered_rel" "$assets_rel" >&2
+git -C "$repo" ls-tree -d --name-only "$full_rev" -- "$config_rel" 2>/dev/null \
+    | grep -qx "$config_rel" && has_config=1 || true
+if [ "$has_rendered" -eq 0 ] && [ "$has_assets" -eq 0 ] && [ "$has_config" -eq 0 ]; then
+    printf 'rollback: %s 里没有 %s/（也没有 config/ 或 deploy/assets/）——那一版没有可回滚的清单\n' \
+        "${full_rev:0:12}" "$rendered_rel" >&2
     exit 2
 fi
 
@@ -152,7 +156,12 @@ else
             "${full_rev:0:12}" >&2
         exit 2
     fi
-    if ! git -C "$repo" archive "$full_rev" deploy/assets deploy/scripts | tar -x -C "$work"; then
+    if [ "$has_assets" -eq 1 ]; then
+        archive_paths=(deploy/assets deploy/scripts)
+    else
+        archive_paths=(config prompts deploy/scripts)
+    fi
+    if ! git -C "$repo" archive "$full_rev" "${archive_paths[@]}" | tar -x -C "$work"; then
         printf 'rollback: 取不出 %s 的渲染输入（git archive 失败）\n' "${full_rev:0:12}" >&2
         exit 2
     fi

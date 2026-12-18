@@ -24,6 +24,7 @@ QDRANT_PORT="${COGNEVA_QDRANT_PORT:-6333}"
 WAIT_WORKLOAD_SECS="${COGNEVA_RESTORE_WAIT_WORKLOAD_SECS:-300}"   # 工作负载就绪/旧 Pod 退场
 WAIT_STAGE_POD_SECS="${COGNEVA_RESTORE_WAIT_STAGE_POD_SECS:-180}"  # 版本探针/恢复 Pod 变成 Ready
 WAIT_JOB_SECS="${COGNEVA_RESTORE_WAIT_JOB_SECS:-1800}"             # 恢复 Job 跑完
+POLL_INTERVAL_SECS="${COGNEVA_RESTORE_POLL_INTERVAL_SECS:-1}"      # 两轮查询之间歇多久
 
 if [ -z "$PKG" ] || [ ! -f "$PKG" ]; then
     echo "用法: $0 <cogneva-backup-*.tar.zst> [命名空间，默认 cogneva]" >&2
@@ -314,7 +315,7 @@ while [ "$(kubectl -n "$NS" get pod "$STAGE_POD" -o jsonpath='{.status.phase}' 2
     probe_attempt=$((probe_attempt + 1))
     [ "$probe_attempt" -lt "${WAIT_STAGE_POD_SECS}" ] || break
     # not-a-bound: 等一次性版本探针 Pod 收敛的轮询节拍，只决定多久看一次；180 次到点即放弃
-    sleep 1
+    sleep "${POLL_INTERVAL_SECS}"
 done
 IMAGE_REV="$(kubectl -n "$NS" logs "$STAGE_POD" 2>/dev/null \
     | sed -n 's/.*(rev \(.*\))$/\1/p' | tr -d '[:space:]' || true)"
@@ -503,8 +504,10 @@ $EVOLUTION_AFFINITY
           image: $IMAGE
           command: ["/bin/sh", "-c"]
           args:
-            - "while [ ! -f /backups/.restore-ready ]; do sleep 1; done; exec /opt/cogneva/cogneva restore /backups/$BASE"
+            - "while [ ! -f /backups/.restore-ready ]; do sleep \"$RESTORE_POLL_INTERVAL_SECS\"; done; exec /opt/cogneva/cogneva restore /backups/$BASE"
           env:
+            - name: RESTORE_POLL_INTERVAL_SECS
+              value: "$POLL_INTERVAL_SECS"
             - name: PG_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -568,7 +571,7 @@ while [ -z "$RESTORE_POD" ]; do
         exit 1
     }
     # not-a-bound: 等恢复 Job 的 Pod 被调度起来的轮询节拍，只决定多久看一次；180 次到点即报错
-    sleep 1
+    sleep "${POLL_INTERVAL_SECS}"
 done
 kubectl -n "$NS" wait --for=condition=Ready "pod/$RESTORE_POD" --timeout="${WAIT_STAGE_POD_SECS}s"
 kubectl -n "$NS" cp "$PKG" "$RESTORE_POD:/backups/$BASE"

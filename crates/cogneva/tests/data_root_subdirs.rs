@@ -24,7 +24,7 @@ use std::path::Path;
 
 /// 应用配置里的数据根。读不到才用默认值——普查面跟着配置走，不跟着脚本里的常量走。
 fn data_dir(root: &Path) -> String {
-    let path = root.join("deploy/assets/files/cogneva.json");
+    let path = root.join("config/cogneva.json");
     if let Ok(text) = std::fs::read_to_string(&path) {
         if let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text) {
             if let Some(value) = doc
@@ -325,7 +325,7 @@ fn paths_under(text: &str, mount: &str) -> Vec<String> {
 /// 会漏的分类对象。
 fn census(root: &Path, mount: &str) -> BTreeMap<String, String> {
     let mut out = rust_segments(root);
-    let config = root.join("deploy/assets/files/cogneva.json");
+    let config = root.join("config/cogneva.json");
     if let Ok(text) = std::fs::read_to_string(&config) {
         for name in paths_under(&text, mount) {
             out.entry(name)

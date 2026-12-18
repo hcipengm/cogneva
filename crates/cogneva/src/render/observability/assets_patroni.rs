@@ -1,4 +1,11 @@
-# Patroni + PostgreSQL on the Kubernetes API as DCS (no external etcd).
+//! Generated deployment asset group — owned by the typed renderer.
+#![allow(clippy::all)]
+
+use super::ObservabilityFile;
+
+pub(super) const FILES: &[ObservabilityFile] = &[ObservabilityFile {
+    path: r#"patroni/patroni.yaml"#,
+    contents: r#"# Patroni + PostgreSQL on the Kubernetes API as DCS (no external etcd).
 # The image is built from ./Dockerfile (postgres:16-alpine + patroni[kubernetes])
 # and pushed to the site registry as localhost:30500/patroni:16.
 # Credentials are placeholders on purpose: create the patroni-credentials
@@ -207,3 +214,5 @@ spec:
   selector: {application: patroni, cluster-name: cogneva-pg2, role: primary}
   ports:
     - {name: postgres, port: 5432, targetPort: 5432, nodePort: 30432}
+"#,
+}];

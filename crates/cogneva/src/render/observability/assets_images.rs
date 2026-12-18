@@ -1,4 +1,10 @@
-# 这个镜像实际会发出哪些序列、`--help` 公开列了哪些旗标——从镜像自己身上量的。
+//! Generated deployment asset group — owned by the typed renderer.
+
+use super::ObservabilityFile;
+
+pub(super) const FILES: &[ObservabilityFile] = &[ObservabilityFile {
+    path: r#"postgres-exporter.series.yaml"#,
+    contents: r#"# 这个镜像实际会发出哪些序列、`--help` 公开列了哪些旗标——从镜像自己身上量的。
 #
 # 一张读数表点名一个序列，部署清单点名一个旗标；这两件事之间如果没有别的
 # 东西连起来，清单就可能指向一个不存在的旗标（边车启动即 "unknown long flag"
@@ -128,3 +134,5 @@ series:
   - pg_up
   - pg_wal_segments
   - pg_wal_size_bytes
+"#,
+}];

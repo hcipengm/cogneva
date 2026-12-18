@@ -63,7 +63,7 @@ root=$(cd "$here/../.." && pwd)
 
 manifest_dir="${COGNEVA_ALERT_MANIFEST_DIR:-${root}/deploy/observability/manifests}"
 fixtures_dir="${COGNEVA_ALERT_FIXTURES:-${root}/deploy/observability/tests}"
-baseline_file="${COGNEVA_ALERT_PROOF_BASELINE:-${here}/alert-rule-proof.baseline}"
+baseline_file="${COGNEVA_ALERT_PROOF_BASELINE:-${root}/deploy/observability/ops/baselines/alert-rule-proof.baseline}"
 
 stock=0
 update=0

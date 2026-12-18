@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# reads: deploy/observability/traefik-metrics-helmchartconfig.yaml subject
 #
 # 渲染产物只有一种存在方式：读者在读的那一刻从 chart 生成它。
 #
@@ -27,7 +26,7 @@ git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1 || {
     exit 2
 }
 
-tracked="$(git -C "$ROOT" ls-files -- deploy/rendered deploy/observability/helm deploy/observability/manifests deploy/observability/tests deploy/observability/traefik-metrics-helmchartconfig.yaml)"
+tracked="$(git -C "$ROOT" ls-files -- deploy/rendered deploy/observability)"
 if [ -n "$tracked" ]; then
     echo "FAIL: 渲染产物进了仓：它们是渲染器输出，不是源。" >&2
     echo "$tracked" | head -20 | sed 's/^/  /' >&2
@@ -35,7 +34,7 @@ if [ -n "$tracked" ]; then
     exit 1
 fi
 
-# 现场生成一次：这就是每个读者的第一读。夹具树（没有 deploy/assets）由缓存脚本原样放过，
+# 现场生成一次：这就是每个读者的第一读。夹具树（没有 render-deploy.sh）由缓存脚本原样放过，
 # 但这条门跑在真树上，渲染不出 profile 时下面按「一个 profile 都没读到」判红。
 # shellcheck source=lib/rendered-cache.sh
 source "${here}/lib/rendered-cache.sh"

@@ -848,7 +848,7 @@ mod tests {
     /// and not here would be a rule the deployment does not have.
     fn shipped_rules() -> BTreeMap<String, String> {
         let root = repo_root();
-        let path = root.join("deploy/assets/files/cogneva.json");
+        let path = root.join("config/cogneva.json");
         let text = std::fs::read_to_string(&path).expect("read the chart's cogneva.json");
         let parsed: serde_json::Value = serde_json::from_str(&text).expect("chart JSON parses");
         let rules = parsed["observability"]["infra_watch"]["rules"]

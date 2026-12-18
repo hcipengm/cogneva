@@ -19,7 +19,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"
-UNIT_SRC="$REPO_ROOT/deploy/systemd"
+UNIT_SRC="$REPO_ROOT/deploy/observability/ops/units/systemd"
 UNIT_DST=/etc/systemd/system
 CRED_DST=/etc/cogneva/credentials
 ENV_FILE=/etc/cogneva/backup-offsite.env

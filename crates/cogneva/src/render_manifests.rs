@@ -328,6 +328,52 @@ pub(crate) async fn run_with_args<W: Write>(
         }
         return Ok(());
     }
+    if has_flag(args, "--registry-sites-json") {
+        out.write_all(crate::render::asset_defaults::registry_sites_json().as_bytes())?;
+        out.flush()?;
+        return Ok(());
+    }
+    if has_flag(args, "--declared-config-json") {
+        out.write_all(crate::render::asset_defaults::DECLARED_CONFIG_JSON.as_bytes())?;
+        out.flush()?;
+        return Ok(());
+    }
+    if has_flag(args, "--prompts-json") {
+        out.write_all(crate::render::asset_defaults::prompts_json().as_bytes())?;
+        out.flush()?;
+        return Ok(());
+    }
+    if has_flag(args, "--db-role-bootstrap-sh") {
+        out.write_all(crate::render::db_role_bootstrap::SCRIPT.as_bytes())?;
+        out.flush()?;
+        return Ok(());
+    }
+    if let Some(profile) = arg_value(args, "--governance-values") {
+        let text = crate::render::asset_defaults::governance_values(&profile).ok_or_else(
+            || -> Box<dyn std::error::Error> {
+                Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("未知 governance profile: {profile}"),
+                ))
+            },
+        )?;
+        out.write_all(text.as_bytes())?;
+        out.flush()?;
+        return Ok(());
+    }
+    if let Some(stem) = arg_value(args, "--evolution-config-json") {
+        let text = crate::render::asset_defaults::evolution_config_json(&stem).ok_or_else(
+            || -> Box<dyn std::error::Error> {
+                Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("未知 evolution profile: {stem}"),
+                ))
+            },
+        )?;
+        out.write_all(text.as_bytes())?;
+        out.flush()?;
+        return Ok(());
+    }
     if has_flag(args, "--observability") {
         let dir = arg_value(args, "--out").ok_or_else(|| -> Box<dyn std::error::Error> {
             Box::new(std::io::Error::new(

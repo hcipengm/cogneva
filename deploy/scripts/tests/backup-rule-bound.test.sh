@@ -41,7 +41,7 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 gate="${repo}/deploy/scripts/check-backup-rule-bound.sh"
-config="${repo}/deploy/assets/files/cogneva.json"
+config="${repo}/config/cogneva.json"
 bash "${here}/../lib/rendered-cache.sh" --ensure "${repo}" >/dev/null 2>&1 || true
 manifest="${repo}/deploy/rendered/k3s-single/90-cronjob-cogneva-backup.yaml"
 

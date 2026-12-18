@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# reads: deploy/assets/secret-keys-*.yaml subject
+# reads: deploy/observability/secret-keys-*.yaml subject
 # 凭证持有面门禁：谁碰得到 cogneva-secrets / cogneva-secrets-oob 里的哪个键，必须
 # 与每个键自己的读者声明逐条对齐。
 #
@@ -41,6 +41,15 @@
 #
 # 用法：bash deploy/scripts/check-credential-holder-surface.sh [仓库根目录]
 set -euo pipefail
+# Generated observability tree: regenerate at read time.
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 [ "${1:-}" = "" ] || ROOT="$1"
@@ -60,8 +69,8 @@ import glob, os, re, sys, yaml
 
 RENDERED = "deploy/rendered"
 TEMPLATES = {
-    "cogneva-secrets": "deploy/assets/secret-keys-internal.yaml",
-    "cogneva-secrets-oob": "deploy/assets/secret-keys-oob.yaml",
+    "cogneva-secrets": "deploy/observability/secret-keys-internal.yaml",
+    "cogneva-secrets-oob": "deploy/observability/secret-keys-oob.yaml",
 }
 OBJS = tuple(TEMPLATES)
 PATHS = ("env", "volume", "role", "api", "none")

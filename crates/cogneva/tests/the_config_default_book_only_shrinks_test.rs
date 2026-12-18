@@ -198,9 +198,10 @@ fn without_strings(text: &str) -> String {
 #[test]
 fn the_config_default_book_only_shrinks() {
     let root = repo_root();
-    let baseline_path = root.join("deploy/scripts/config-default-bounds.baseline");
+    let baseline_path =
+        root.join("deploy/observability/ops/baselines/config-default-bounds.baseline");
     let baseline_text = std::fs::read_to_string(&baseline_path)
-        .expect("配置默认值的底账读不到（deploy/scripts/config-default-bounds.baseline）");
+        .expect("配置默认值的底账读不到（deploy/observability/ops/baselines/config-default-bounds.baseline）");
     let mut baseline: std::collections::BTreeMap<String, usize> = Default::default();
     for line in baseline_text.lines() {
         if line.trim().is_empty() || line.trim_start().starts_with('#') {

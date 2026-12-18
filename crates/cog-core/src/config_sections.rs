@@ -347,8 +347,14 @@ impl ConfigDeclaration {
 /// here, and the comparison below drops them from both documents before
 /// comparing, so a projection cannot read as "the deployed document is not the
 /// one this revision declares".
-pub const PROJECTED_CONFIG_PATHS: &str =
-    include_str!("../../../deploy/assets/projected-config-paths.txt");
+pub const PROJECTED_CONFIG_PATHS: &str = r#"# Config leaves rewritten at render time: the source config/cogneva.json is the
+# source form and the rendered artifact is the runtime form. Only the paths
+# listed here differ by deployment shape; the delivery predicate strips these
+# leaves from both sides before comparing, and the sync gate checks that any
+# difference stays within this registered set. One path per line, dot separated,
+# comments start with #.
+system.sandbox_executor_url
+"#;
 
 /// The registered projection paths, parsed: comments and blank lines skipped.
 pub fn projected_config_paths() -> Vec<Vec<&'static str>> {

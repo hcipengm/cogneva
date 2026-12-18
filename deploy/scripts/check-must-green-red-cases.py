@@ -32,7 +32,7 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
-BASELINE = HERE / "must-green-red-cases.baseline"
+BASELINE = ROOT / "deploy/observability/ops/baselines/must-green-red-cases.baseline"
 
 GATE_RE = re.compile(
     r"(?:bash\s+|python3\s+-I\s+|python3\s+|python\s+)"
@@ -41,6 +41,17 @@ GATE_RE = re.compile(
 )
 RED_CASE_RE = re.compile(r"^#[ \t]*red-case:", re.MULTILINE)
 
+
+
+
+def _ensure_generated_observability():
+    import subprocess
+    cache = ROOT / "deploy/scripts/lib/rendered-cache.sh"
+    if cache.is_file():
+        subprocess.run(["bash", str(cache), "--ensure", str(ROOT)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+_ensure_generated_observability()
 
 def gates_from_workflow(text: str) -> list[str]:
     seen: dict[str, None] = {}

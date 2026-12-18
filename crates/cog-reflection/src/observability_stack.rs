@@ -335,7 +335,7 @@ impl Obstacle {
     pub fn advice(&self) -> &'static str {
         match self {
             Obstacle::NamespaceAbsent(_) => {
-                "这个栈还没装：安装路径是 deploy/observability/scripts/install.sh（要 helm 与网络，属安装期步骤）。它不在的期间，自发现规则没有可查的数据源"
+                "这个栈还没装：安装路径是 deploy/observability/ops/observability-install.sh（要 helm 与网络，属安装期步骤）。它不在的期间，自发现规则没有可查的数据源"
             }
             Obstacle::CrdAbsent(_) => {
                 "指标栈的 CRD 不存在：install.sh 里的 helm 那一步没走完（ServiceMonitor/PodMonitor 无处可落）"

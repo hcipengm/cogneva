@@ -9,11 +9,20 @@
 # 对不对」，是「名单还在不在」——任一调用方退回写死几个名字，它就与另一方的
 # 读数对不上，这一格先红。
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 helper="${repo}/deploy/scripts/platform-image-workloads.sh"
-swap="${repo}/deploy/k3s/swap-image.sh"
+swap="${repo}/deploy/observability/ops/swap-image.sh"
 distribute="${repo}/deploy/scripts/distribute-image.sh"
 
 pass=0
@@ -30,10 +39,10 @@ trap 'rm -rf "$WORK"' EXIT
 
 # 一棵夹具树：两个调用方都从自己所在的树去找这份判定，所以两者都要在。
 fixture_tree() {
-    mkdir -p "$1/deploy/k3s" "$1/deploy/scripts" "$1/deploy/rendered/k3s-single"
+    mkdir -p "$1/deploy/k3s" "$1/deploy/scripts" "$1/deploy/observability/ops" "$1/deploy/rendered/k3s-single"
     cp "$helper" "$1/deploy/scripts/platform-image-workloads.sh"
     cp "$distribute" "$1/deploy/scripts/distribute-image.sh"
-    cp "$swap" "$1/deploy/k3s/swap-image.sh"
+    cp "$swap" "$1/deploy/observability/ops/swap-image.sh"
 }
 
 # 1. 真树：DaemonSet 与边车都在集合里，不只是几个 Deployment。
@@ -124,7 +133,7 @@ spec:
           image: redis:7
 EOF
 
-out="$(bash "$FIX/deploy/k3s/swap-image.sh" --list-workloads 2>&1)"
+out="$(bash "$FIX/deploy/observability/ops/swap-image.sh" --list-workloads 2>&1)"
 rc=$?
 if [ "$rc" -eq 0 ] \
    && printf '%s\n' "$out" | grep -q '^DaemonSet	cogneva-branch-watcher	branch-watcher$' \
@@ -145,7 +154,7 @@ EMPTY="$WORK/empty"
 fixture_tree "$EMPTY"
 printf 'kind: ConfigMap\nmetadata:\n  name: nothing\n' \
     > "$EMPTY/deploy/rendered/k3s-single/10-configmap.yaml"
-for caller in "$EMPTY/deploy/k3s/swap-image.sh" "$EMPTY/deploy/scripts/distribute-image.sh"; do
+for caller in "$EMPTY/deploy/observability/ops/swap-image.sh" "$EMPTY/deploy/scripts/distribute-image.sh"; do
     out="$(bash "$caller" --list-workloads 2>&1)"
     rc=$?
     if [ "$rc" -eq 2 ] && printf '%s' "$out" | grep -q '判不了该滚谁'; then

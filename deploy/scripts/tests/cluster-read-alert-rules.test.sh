@@ -28,7 +28,7 @@ fi
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
 runner="${repo}/deploy/scripts/test-acceptance-census-alert-rules.sh"
-config="${repo}/deploy/assets/files/cogneva.json"
+config="${repo}/config/cogneva.json"
 fixture="${repo}/deploy/observability/tests/cogneva-json-cluster-read.test.yaml"
 
 pass=0

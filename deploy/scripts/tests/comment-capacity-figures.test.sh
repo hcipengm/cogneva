@@ -11,6 +11,15 @@
 #   6. 读不动的路径 ⇒ 红：读失败交回来零命中，与「这行干净」同形。
 # red-case: 注释里一个没有归属的容量数字 / 基线之外新增一条 → 红并点名那一行
 set -uo pipefail
+# Generated observability tree: regenerate at read time (never committed).
+_obs_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+while [ "${_obs_root}" != "/" ] && [ ! -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; do
+  _obs_root="$(dirname "${_obs_root}")"
+done
+if [ -f "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" ]; then
+  bash "${_obs_root}/deploy/scripts/lib/rendered-cache.sh" --ensure "${_obs_root}" >/dev/null 2>&1 || true
+fi
+
 # A fixture repository is written through `git -C <dir>` or a subshell `cd`,
 # and neither changes the repository: an absolute `GIT_DIR` / `GIT_WORK_TREE` /
 # `GIT_INDEX_FILE` handed down by the commit lander, a commit hook or a snapshot
@@ -40,7 +49,8 @@ ck_has() { if printf '%s\n' "$3" | grep -qF -- "$2"; then ok "$1"; else
 tree="$tmp/tree"
 mkdir -p "$tree/deploy/scripts" "$tree/deploy/k3s" "$tree/crates/cogneva/src"
 cp "$gate" "$tree/deploy/scripts/check-comment-capacity-figures.sh"
-: >"$tree/deploy/scripts/comment-capacity-figures.baseline"
+mkdir -p "$tree/deploy/observability/ops/baselines"
+: >"$tree/deploy/observability/ops/baselines/comment-capacity-figures.baseline"
 run() { bash "$tree/deploy/scripts/check-comment-capacity-figures.sh" "$@"; }
 
 yaml="$tree/deploy/k3s/x.yaml"
@@ -95,7 +105,7 @@ fi
 # 基线不许被悄悄放宽：第二条新账出现时，--update-baseline 必须拒绝，且基线保持原样。
 run --update-baseline "$yaml" >/dev/null 2>&1; rc=$?
 ck_rc "基线要变长 ⇒ --update-baseline 拒绝" 1 "$rc"
-ck_rc "拒绝之后基线没变" 1 "$(grep -c '' "$tree/deploy/scripts/comment-capacity-figures.baseline")"
+ck_rc "拒绝之后基线没变" 1 "$(grep -c '' "$tree/deploy/observability/ops/baselines/comment-capacity-figures.baseline")"
 
 # 4. 非注释的容量常量不读：那是配置，不是散文。
 cat >"$yaml" <<'YAML'
@@ -160,7 +170,8 @@ ck_has "说清是读不出来，不是没有容量数字" "读不出这些文件
 quiet="$tmp/quiet"
 mkdir -p "$quiet/deploy/scripts" "$quiet/deploy/k3s"
 cp "$gate" "$quiet/deploy/scripts/check-comment-capacity-figures.sh"
-: >"$quiet/deploy/scripts/comment-capacity-figures.baseline"
+mkdir -p "$quiet/deploy/observability/ops/baselines"
+: >"$quiet/deploy/observability/ops/baselines/comment-capacity-figures.baseline"
 printf 'spec:\n  # 这里没有任何容量数字\n' >"$quiet/deploy/k3s/x.yaml"
 ( cd "$quiet" && git init -q . && git add -A ) >/dev/null 2>&1
 out=$(cd "$quiet" && bash deploy/scripts/check-comment-capacity-figures.sh 2>&1); rc=$?

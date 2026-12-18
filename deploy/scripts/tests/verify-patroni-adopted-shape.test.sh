@@ -8,12 +8,13 @@
 # 不比」：夹具里因此有 clusterIP/resourceVersion 这类活的脏字段，用来证明它们
 # 不会把相等的对象判成漂移。
 #
-# 源用 `--rendered` 给：仓库里的 `deploy/patroni/patroni.yaml` 本身缺 live 那个
+# 源用 `--rendered` 给：仓库里的 `deploy/observability/patroni/patroni.yaml` 本身缺 live 那个
 # 孤儿 `Service/postgres`，直接拿它当源，判词必然是「不一致」；这里构造一份与
 # live 相等的源来判 0。
 set -u
 root=$(git rev-parse --show-toplevel)
 cd "$root" || exit 1
+bash "$root/deploy/scripts/lib/rendered-cache.sh" --ensure "$root" >/dev/null 2>&1 || true
 script="$root/deploy/scripts/verify-patroni-adopted-shape.sh"
 [ -f "$script" ] || { echo "FAIL: 脚本不在：$script" >&2; exit 1; }
 
@@ -50,7 +51,7 @@ chmod +x "${fx}/bin/kubectl"
 
 # 从仓库的 patroni 清单构造 live 与源：live 多一个孤儿 `Service/postgres`（它是
 # 现场手建的、仓库无清单的那个），源也带上它，于是这一对是“相等”的标本。
-python3 -I - "$root/deploy/patroni/patroni.yaml" "$fx" <<'PY'
+python3 -I - "$root/deploy/observability/patroni/patroni.yaml" "$fx" <<'PY'
 import os, sys, yaml
 src, out = sys.argv[1], sys.argv[2]
 docs = [d for d in yaml.safe_load_all(open(src, encoding='utf-8')) if d]

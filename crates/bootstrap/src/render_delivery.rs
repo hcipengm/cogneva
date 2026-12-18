@@ -176,46 +176,30 @@ fn read_asset(rel: &str) -> Result<String> {
 }
 
 pub(crate) fn config_inputs(profile: crate::Profile) -> Result<ConfigInputs> {
-    let cogneva_json = read_asset(&format!("{}/cogneva.json", crate::FIXED_CONTENT_ASSET_DIR))?;
+    let cogneva_json = read_asset("config/cogneva.json")?;
     let mut prompts = BTreeMap::new();
     prompts.insert(
         "default.yaml".to_string(),
-        read_asset(&format!(
-            "{}/prompts-default.yaml",
-            crate::FIXED_CONTENT_ASSET_DIR
-        ))?,
+        read_asset("prompts/default.yaml")?,
     );
     prompts.insert(
         concat!("system_", "prompts.yaml").to_string(),
-        read_asset(&format!(
-            "{}/prompts-system.yaml",
-            crate::FIXED_CONTENT_ASSET_DIR
-        ))?,
+        read_asset(concat!("prompts/system_", "prompts.yaml"))?,
     );
-    let script = read_asset(&format!(
-        "{}/db-role-bootstrap.sh",
-        crate::FIXED_CONTENT_ASSET_DIR
-    ))?;
+    let script = cogneva::render::db_role_bootstrap::SCRIPT;
     let db_role_bootstrap = serde_json::json!({ "db-role-bootstrap.sh": script }).to_string();
     let stem = match profile {
         crate::Profile::K3sSingle => "single",
         crate::Profile::K3sMulti => "multi",
         crate::Profile::K8sStandard => "standard",
     };
-    let evolution_config = read_asset(&format!(
-        "{}/evolution-config-{stem}.json",
-        crate::DELIVERY_ASSET_DIR
-    ))?;
-    let registry_sites = match read_asset(&format!(
-        "{}/registry-sites.json",
-        crate::DELIVERY_ASSET_DIR
-    )) {
-        Ok(v) => v,
-        Err(e) if profile != crate::Profile::K3sMulti => {
-            let _ = e;
-            String::new()
-        }
-        Err(e) => return Err(e),
+    let evolution_config = cogneva::render::asset_defaults::evolution_config_json(stem)
+        .ok_or_else(|| anyhow::anyhow!("未知 profile 的 evolution 配置: {stem}"))?
+        .to_string();
+    let registry_sites = if profile == crate::Profile::K3sMulti {
+        cogneva::render::asset_defaults::registry_sites_json().to_string()
+    } else {
+        String::new()
     };
     Ok(ConfigInputs {
         cogneva_json,

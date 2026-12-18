@@ -6,7 +6,7 @@
 //!
 //! 这条门补的就是反方向：cgroup 的限值文件（`memory.max`、`memory.high`、`cpu.max`、
 //! `pids.max`）在生产的 Rust 代码里出现一次，就必须在
-//! `deploy/assets/files/cogneva.json` 的 `bounds.kept` 里有一条点名这个文件的
+//! `config/cogneva.json` 的 `bounds.kept` 里有一条点名这个文件的
 //! 登记。登记不是形式：那里的 `why` 要说清它结束的东西为什么不是「正在产出的工作」。
 //!
 //! 今天一处也没有，这正是平台该有的样子：装不下就排队（队列与占槽是读数），不杀。

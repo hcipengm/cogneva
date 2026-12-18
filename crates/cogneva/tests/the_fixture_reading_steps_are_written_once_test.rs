@@ -665,9 +665,11 @@ fn all_files(root: &std::path::Path) -> Vec<PathBuf> {
     common::routes::walk(root.join("crates").as_path(), &["rs"], &mut out);
     // Embedded observability assets are YAML/fixture corpora, not test fixture readers.
     out.retain(|path| {
-        !path
-            .to_string_lossy()
-            .contains("/render/observability/assets_")
+        let text = path.to_string_lossy();
+        !text.contains("/render/observability/assets_")
+            && !text.ends_with("/render/asset_defaults.rs")
+            && !text.ends_with("/render/db_role_bootstrap.rs")
+            && !text.ends_with("/render/distributor.rs")
     });
     out.sort();
     out

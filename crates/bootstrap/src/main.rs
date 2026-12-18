@@ -2196,11 +2196,6 @@ fn ensure_model_weights_dir() -> Result<()> {
 /// chart 预渲染产物的目录：元启动按 profile 从这里读 standalone YAML。
 const RENDERED_DEPLOY_SUBDIR: &str = "deploy/rendered";
 
-/// Fixed delivery content assets embedded in the binary (interim path; moves to
-/// deploy/assets/files with the chart deletion). One const so the move is one line.
-const FIXED_CONTENT_ASSET_DIR: &str = "deploy/assets/files";
-const DELIVERY_ASSET_DIR: &str = "deploy/assets";
-
 /// KVM 设备节点。硬件探测报它、Firecracker 安装再判一次「能不能装」：两处各写
 /// 一遍时，改名只会让其中一处永远报「KVM 不可用」。
 const KVM_DEVICE: &str = "/dev/kvm";
@@ -2902,16 +2897,16 @@ async fn distribute_via_daemonset(tar: &str, namespace: &str) -> Result<()> {
 
 /// 渲染镜像分发器清单（busybox 镜像名按网络模式替换后写出）。
 async fn render_distributor_manifest(namespace: &str) -> Result<String> {
-    let template = include_str!("../../../deploy/k8s/image-distributor.yaml");
     let busybox = if cn_mirror() {
         format!("{}/library/busybox:latest", docker_mirror_host().await)
     } else {
         "docker.io/library/busybox:latest".to_string()
     };
-    Ok(template
-        .replace("__BUSYBOX_IMAGE__", &busybox)
-        .replace("__NAMESPACE__", namespace)
-        .replace("__IMAGE_TAG__", env!("CARGO_PKG_VERSION")))
+    Ok(cogneva::render::distributor::render(
+        namespace,
+        &busybox,
+        env!("CARGO_PKG_VERSION"),
+    ))
 }
 
 /// 这套部署声明的命名空间。
@@ -3516,18 +3511,12 @@ const HELM_VERSION: &str = "v4.2.4";
 /// operator-provided service. The manifests live in the repository so the same
 /// install applies them, and re-applying is idempotent.
 async fn deploy_monitoring() -> Result<()> {
-    for (label, relative) in [(
-        "观测栈（Loki / Prometheus，命名空间 monitoring）",
-        "deploy/monitoring",
-    )] {
-        let dir = repo_root().join(relative);
-        if !dir.is_dir() {
-            bail!("清单目录不存在: {}", dir.display());
-        }
-        info!("应用{label}");
-        run("kubectl", &["apply", "-f", &dir.to_string_lossy()]).await?;
-    }
-    Ok(())
+    let dir = make_workdir("monitoring")?;
+    cogneva::render::observability::write_group(&dir, "monitoring/")?;
+    info!("应用观测栈（Loki / Prometheus，命名空间 monitoring；渲染器现场生成）");
+    let outcome = run("kubectl", &["apply", "-f", &dir.to_string_lossy()]).await;
+    cog_core::ignore_lost!(std::fs::remove_dir_all(&dir));
+    outcome
 }
 
 async fn deploy_manifests(_cluster_existed: bool, namespace: &str) -> Result<()> {
@@ -4516,9 +4505,7 @@ async fn main() -> Result<()> {
     // 预编译路径：引导器自带全部部署资产，解包后把 repo_root 指向解包目录。
     // 两种情况保持磁盘源码树优先：bootstrap.sh 源码构建会显式 export
     // COGNEVA_REPO_ROOT；开发者在仓库根直接运行时 cwd 下就是 deploy/。
-    if std::env::var(REPO_ROOT_ENV).is_err()
-        && !Path::new("deploy/assets/files/cogneva.json").is_file()
-    {
+    if std::env::var(REPO_ROOT_ENV).is_err() && !Path::new("config/cogneva.json").is_file() {
         let assets = materialize_assets()?;
         std::env::set_var(REPO_ROOT_ENV, &assets);
         info!("部署资产已从二进制内嵌内容解包 → {}", assets.display());
@@ -4759,7 +4746,7 @@ mod namespace_tests {
     /// 建出来的对象会分处两个命名空间，而分发器照样启动、只是永远等不到那个 Pod。
     #[test]
     fn the_distributor_template_leaves_the_namespace_to_the_installer() {
-        let template = include_str!("../../../deploy/k8s/image-distributor.yaml");
+        let template = cogneva::render::distributor::TEMPLATE;
         let declared = declared_namespace_in(&tree()).unwrap();
         let literal = format!("namespace: {declared}");
         assert!(
@@ -4889,14 +4876,9 @@ mod profile_tests {
             .collect();
         for required in [
             "deploy/scripts/init-secrets.sh",
-            "deploy/assets/files/cogneva.json",
-            "deploy/assets/files/prompts-default.yaml",
-            "deploy/assets/files/prompts-system.yaml",
-            "deploy/assets/files/db-role-bootstrap.sh",
-            "deploy/assets/registry-sites.json",
-            "deploy/assets/evolution-config-single.json",
-            "deploy/assets/evolution-config-multi.json",
-            "deploy/assets/evolution-config-standard.json",
+            "config/cogneva.json",
+            "prompts/default.yaml",
+            "prompts/system_prompts.yaml",
         ] {
             assert!(assets.contains(&required), "内嵌资产缺失: {required}");
         }
@@ -4906,8 +4888,8 @@ mod profile_tests {
     fn materialized_assets_are_readable() {
         let dir = super::materialize_assets().expect("资产解包成功");
         assert!(dir.join("deploy/scripts/init-secrets.sh").is_file());
-        assert!(dir.join("deploy/assets/files/cogneva.json").is_file());
-        assert!(dir.join("deploy/assets/registry-sites.json").is_file());
+        assert!(dir.join("config/cogneva.json").is_file());
+        assert!(dir.join("prompts/default.yaml").is_file());
     }
 
     #[test]

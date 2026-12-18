@@ -10,6 +10,8 @@
 # 那一拍报的是「现网读不到 cogneva-secrets」，而集群好好的。这条读数差了半分钟就被
 # 当成集群故障看，靠的是回去翻 journal 才看见那三行 ignoring。
 set -euo pipefail
+bash "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/deploy/scripts/lib/rendered-cache.sh" --ensure "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)" >/dev/null 2>&1 || true
+
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../../.." && pwd)"
@@ -31,7 +33,7 @@ scan() { # <文件> -> 有问题的行打到 stdout
 }
 
 units=()
-for f in "${repo}"/deploy/systemd/*.service; do
+for f in "${repo}"/deploy/observability/ops/units/systemd/*.service; do
     [ -e "${f}" ] || continue
     units+=("${f}")
 done

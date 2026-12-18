@@ -156,7 +156,7 @@ impl Default for PromotionGateConfig {
                 "crates/cog-gateway/src/security_gateway.rs".into(),
                 "deploy/".into(),
             ],
-            config_prefixes: vec!["prompts/".into(), "deploy/assets/files/prompts-".into()],
+            config_prefixes: vec!["prompts/".into()],
             // Derived, not transcribed: this default used to name four of the
             // contract's nine, so the promotion gate alone would have let a
             // change through that every other reader on the pipeline refuses.

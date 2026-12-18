@@ -21,7 +21,7 @@ pub(crate) fn write(path: &Path, bytes: usize) {
 /// 的规则读到才会变成告警，两边任何一侧改名都让这条信号静默消失，而各自内部还是一致
 /// 的。所以规则从 chart 里取、名字从被测模块里取，两边在这条判据上对质。
 pub(crate) fn chart_rule(name: &str) -> serde_json::Value {
-    let chart = crate::checkout::repo_root().join("deploy/assets/files/cogneva.json");
+    let chart = crate::checkout::repo_root().join("config/cogneva.json");
     let text = std::fs::read_to_string(&chart)
         .unwrap_or_else(|e| panic!("{} unreadable: {e}", chart.display()));
     let root: serde_json::Value = serde_json::from_str(&text).expect("chart config is JSON");

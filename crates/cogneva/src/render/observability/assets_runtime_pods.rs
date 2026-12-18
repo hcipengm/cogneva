@@ -1,4 +1,11 @@
-# 平台在运行时建出来的 Pod：chart 与 deploy/ 下任何清单都不建它们，创建现场也不在本仓，
+//! Generated deployment asset group — owned by the typed renderer.
+#![allow(clippy::all)]
+
+use super::ObservabilityFile;
+
+pub(super) const FILES: &[ObservabilityFile] = &[ObservabilityFile {
+    path: r#"runtime-pods.yaml"#,
+    contents: r#"# 平台在运行时建出来的 Pod：chart 与 deploy/ 下任何清单都不建它们，创建现场也不在本仓，
 # 所以判控制面可达性的那道门读不到它们的实际形状。能读的只有「它带着哪些标签」这一句。
 #
 # 为什么非要写出来：NetworkPolicy 的对端选择器必须选中至少一个 Pod，选不中时策略照样
@@ -15,3 +22,5 @@ pods:
     labels:
       app.kubernetes.io/name: cogneva-eval-case
       app.kubernetes.io/component: eval-case
+"#,
+}];

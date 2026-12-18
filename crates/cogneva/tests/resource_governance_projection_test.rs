@@ -32,7 +32,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 const PROJECTOR: &str = "deploy/scripts/project-resource-governance.py";
-const GOVERNANCE: &str = "deploy/assets";
+const GOVERNANCE: &str = "deploy/observability/governance";
 const PROFILES: [&str; 3] = ["k3s-single", "k3s-multi", "k8s-standard"];
 
 /// The keys the projection writes into a per-profile file. The ceiling is only

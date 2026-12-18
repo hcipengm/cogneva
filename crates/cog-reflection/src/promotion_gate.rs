@@ -721,21 +721,14 @@ mod tests {
 
     #[test]
     fn shipped_prompts_assets_are_auto_config() {
-        let v = classify(
-            &files(&["deploy/assets/files/prompts-system.yaml"]),
-            20,
-            &policy(),
-        );
+        let v = classify(&files(&["prompts/system_prompts.yaml"]), 20, &policy());
         assert_eq!(v, GateVerdict::AutoConfig);
     }
 
     #[test]
     fn config_plus_prompts_is_auto_config() {
         let v = classify(
-            &files(&[
-                "prompts/default.yaml",
-                "deploy/assets/files/prompts-system.yaml",
-            ]),
+            &files(&["prompts/default.yaml", "prompts/system_prompts.yaml"]),
             20,
             &policy(),
         );
@@ -746,7 +739,7 @@ mod tests {
     /// 通道只覆盖 prompt 配置，不能再借路径前缀绕开 `cogneva.json` 的保护。
     #[test]
     fn shipped_config_json_stays_protected() {
-        let v = classify(&files(&["deploy/assets/files/cogneva.json"]), 20, &policy());
+        let v = classify(&files(&["config/cogneva.json"]), 20, &policy());
         assert!(
             matches!(
                 v,

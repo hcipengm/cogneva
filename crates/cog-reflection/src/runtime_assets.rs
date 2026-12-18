@@ -12,7 +12,7 @@
 //! Two things follow, and this module is both of them.
 //!
 //! The list itself is a file in the repository ([`OVERLAY_ASSETS_JSON`],
-//! `deploy/overlay-assets.json`), so the deployer reads the *target* rev's list
+//! `crates/cog-reflection/src/overlay_assets.json`), so the deployer reads the *target* rev's list
 //! out of the target rev's checkout, and only falls back to the copy embedded
 //! in itself when that checkout predates the file. A revision that adds an
 //! asset is then deployed with that asset, on the rollout that carries the
@@ -45,7 +45,7 @@ pub const RUNTIME_ASSET_MANIFEST_DEST: &str = cog_core::paths::APP_RUNTIME_ASSET
 /// carries no list. It is the same file the build reads, so there is no second
 /// copy to drift; the preference for the checkout is what makes the list
 /// version-appropriate.
-pub const OVERLAY_ASSETS_JSON: &str = include_str!("../../../deploy/overlay-assets.json");
+pub const OVERLAY_ASSETS_JSON: &str = include_str!("overlay_assets.json");
 
 /// One asset the overlay re-copies: `from` is a path in the rev's checkout,
 /// `to` the path inside the image.
@@ -763,7 +763,7 @@ mod tests {
     /// names a state nothing produces never fires, and never says so.
     #[test]
     fn the_rules_select_on_states_this_module_produces() {
-        let config = std::fs::read_to_string(repo_root().join("deploy/assets/files/cogneva.json"))
+        let config = std::fs::read_to_string(repo_root().join("config/cogneva.json"))
             .expect("read the chart's cogneva.json");
         let parsed: serde_json::Value = serde_json::from_str(&config).expect("chart JSON parses");
         let rules = parsed["observability"]["infra_watch"]["rules"]

@@ -16,7 +16,7 @@
 //! collector. It passed while the reading had no producer at all, because naming
 //! a collector is not the same fact as that collector emitting the series. So the
 //! mapping is not written here from memory: it is read from
-//! `deploy/images/postgres-exporter.series.yaml`, which is measured off the
+//! `deploy/observability/postgres-exporter.series.yaml`, which is measured off the
 //! pinned image by `deploy/scripts/measure-postgres-exporter-surface.sh` and
 //! carries the tag it was measured on.
 
@@ -44,7 +44,7 @@ fn read_file(path: &Path) -> String {
 /// The inventory is a flat file written for humans and read by this test: `key:`
 /// lines, then indented `- item` lists under `collector_flags:` / `series:`.
 fn inventory() -> Inventory {
-    let path = repo_root().join("deploy/images/postgres-exporter.series.yaml");
+    let path = repo_root().join("deploy/observability/postgres-exporter.series.yaml");
     let text = read_file(&path);
     let mut image = String::new();
     let mut collector_flags = Vec::new();
@@ -174,7 +174,7 @@ fn the_pinned_image_is_the_one_the_inventory_was_measured_on() {
     let pinned = pinned_exporter_image();
     assert_eq!(
         pinned, inventory.image,
-        "values.yaml pins {pinned} but deploy/images/postgres-exporter.series.yaml \
+        "values.yaml pins {pinned} but deploy/observability/postgres-exporter.series.yaml \
          was measured on {}; re-run the commands in that file's header against the \
          new image and record what it answers",
         inventory.image
@@ -229,7 +229,7 @@ fn every_pg_series_a_reading_names_is_one_the_pinned_image_emits() {
             covered,
             "reading {} names {}, which {} does not emit with the flags we pass; \
              either point the reading at a series the image publishes, or add the \
-             collector flag and re-measure deploy/images/postgres-exporter.series.yaml",
+             collector flag and re-measure deploy/observability/postgres-exporter.series.yaml",
             spec.id, spec.series, inventory.image
         );
     }
