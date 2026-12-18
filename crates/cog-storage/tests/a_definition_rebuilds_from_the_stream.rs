@@ -41,6 +41,7 @@ async fn a_task_definition_rebuilds_from_the_stream() {
             -- 141 把台账三格升成一等字段；重建按写入的列清单落这三格。
             terminal TEXT NOT NULL DEFAULT '', now TEXT NOT NULL DEFAULT '',
             gap TEXT NOT NULL DEFAULT '',
+            design_docs TEXT NOT NULL DEFAULT '[]',
             PRIMARY KEY (task_id, rev)
         )",
     )
@@ -56,9 +57,6 @@ async fn a_task_definition_rebuilds_from_the_stream() {
             // 重建把交接的变更身份写进侧表；缺这一条红在「relation
             // task_change_identity does not exist」。
             "131_task_change_identity.up.sql",
-            // 重建把设计文档引用写进侧表；缺这一条红在「relation
-            // task_design_docs does not exist」。
-            "158_task_design_docs.up.sql",
         ],
     )
     .await;
@@ -124,15 +122,21 @@ async fn a_task_definition_rebuilds_from_the_stream() {
     );
     assert_eq!(row.5, "那一处不再出现");
     assert_eq!(row.6.as_deref(), Some("goal-1"));
-    let docs: (String, String, String) = sqlx::query_as(
-        "SELECT doc_path, source_rev, sha256 FROM task_design_docs \
+    let docs_raw: String = sqlx::query_scalar(
+        "SELECT design_docs::text FROM task_defined \
           WHERE task_id = 'probe-def-1' AND rev = 1",
     )
     .fetch_one(&pool)
     .await
-    .expect("the design reference was rebuilt into its side table");
+    .expect("the design reference was rebuilt with the definition row");
+    let docs: Vec<cog_core::DesignDocRef> =
+        serde_json::from_str(&docs_raw).expect("design_docs is the reference list");
     assert_eq!(
         docs,
-        ("internal-docs/design.md".into(), "abc123".into(), sha)
+        vec![cog_core::DesignDocRef {
+            doc_path: "internal-docs/design.md".into(),
+            source_rev: "abc123".into(),
+            sha256: sha,
+        }]
     );
 }

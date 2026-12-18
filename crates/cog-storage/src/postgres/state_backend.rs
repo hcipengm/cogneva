@@ -194,6 +194,7 @@ CREATE TABLE IF NOT EXISTS task_defined (
                 terminal TEXT NOT NULL DEFAULT '',
                 now TEXT NOT NULL DEFAULT '',
                 gap TEXT NOT NULL DEFAULT '',
+                design_docs TEXT NOT NULL DEFAULT '[]',
                 PRIMARY KEY (task_id, rev)
             )
 ;
@@ -234,74 +235,6 @@ CREATE TABLE IF NOT EXISTS task_change_identity (
                 scope TEXT NOT NULL,
                 literal TEXT NOT NULL,
                 PRIMARY KEY (task_id, rev, ordinal)
-            )
-;
--- Design-document references carried by a definition revision (migration 158).
--- One task cites several documents, so they are rows; readers ask which tasks
--- cite a document/revision by name. `insert_definition_row` rewrites each
--- revision's rows from the `task_defined` event payload.
-CREATE TABLE IF NOT EXISTS task_design_docs (
-                task_id TEXT NOT NULL,
-                rev BIGINT NOT NULL,
-                ordinal INTEGER NOT NULL,
-                doc_path TEXT NOT NULL,
-                source_rev TEXT NOT NULL,
-                sha256 TEXT NOT NULL,
-                PRIMARY KEY (task_id, rev, ordinal)
-            )
-;
-CREATE INDEX IF NOT EXISTS idx_task_design_docs_ref
-            ON task_design_docs (doc_path, source_rev, sha256)
-;
-CREATE TABLE IF NOT EXISTS doc_projection (
-                doc_path TEXT PRIMARY KEY,
-                source_rev TEXT NOT NULL,
-                sha256 TEXT NOT NULL,
-                wiki_path TEXT NOT NULL,
-                projected_at TIMESTAMPTZ NOT NULL,
-                first_event_id TEXT NOT NULL,
-                watermark_event_id TEXT NOT NULL
-            )
-;
-CREATE TABLE IF NOT EXISTS doc_revision (
-                doc_path TEXT NOT NULL,
-                source_rev TEXT NOT NULL,
-                sha256 TEXT NOT NULL,
-                wiki_path TEXT NOT NULL,
-                projected_at TIMESTAMPTZ NOT NULL,
-                first_event_id TEXT NOT NULL,
-                PRIMARY KEY (doc_path, source_rev, sha256)
-            )
-;
-CREATE TABLE IF NOT EXISTS doc_writeback (
-                doc_path TEXT NOT NULL,
-                base_rev TEXT NOT NULL,
-                base_sha256 TEXT NOT NULL,
-                proposed_sha256 TEXT NOT NULL,
-                object_ref TEXT NOT NULL,
-                author TEXT NOT NULL,
-                state TEXT NOT NULL,
-                at TIMESTAMPTZ NOT NULL,
-                PRIMARY KEY (doc_path, base_rev, base_sha256, proposed_sha256)
-            )
-;
-CREATE TABLE IF NOT EXISTS doc_conflict (
-                doc_path TEXT NOT NULL,
-                base_rev TEXT NOT NULL,
-                base_sha256 TEXT NOT NULL,
-                repo_rev TEXT NOT NULL,
-                repo_sha256 TEXT,
-                wiki_sha256 TEXT,
-                reason TEXT NOT NULL,
-                at TIMESTAMPTZ NOT NULL,
-                resolved_by TEXT,
-                PRIMARY KEY (doc_path, base_rev, base_sha256, repo_rev, at)
-            )
-;
-CREATE TABLE IF NOT EXISTS doc_sync_watermark (
-                singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
-                last_event_id TEXT,
-                rebuilt_at TIMESTAMPTZ NOT NULL
             )
 ;
 CREATE TABLE IF NOT EXISTS task_transition (

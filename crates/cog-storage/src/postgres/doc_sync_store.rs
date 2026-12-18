@@ -1,9 +1,9 @@
 //! Document-sync facts and the state derived from them.
 //!
 //! `doc_sync` events are the append-only source of truth for synchronization
-//! between the private document repository and the cluster wiki. `doc_projection`,
-//! `doc_writeback` and `doc_conflict` are folds over those events; they are
-//! computed on read so deleting any cache table cannot change the answer.
+//! between the private document repository and the cluster wiki. The state
+//! (`projections`, `revisions`, `writebacks`, `conflicts`) is folded from those
+//! events on read; there are no materialized projection tables to drift.
 
 use std::collections::HashMap;
 
@@ -379,114 +379,24 @@ pub async fn doc_sync_state_on(conn: &mut PgConnection) -> SFResult<DocSyncState
     Ok(state)
 }
 
-/// Rebuild the materialized `doc_projection`, `doc_revision`, `doc_writeback`,
-/// `doc_conflict` and `doc_sync_watermark` tables from the append-only stream.
+/// Re-read the doc-sync state from the append-only stream and report its shape.
+///
+/// State is always folded from `cogneva_event` on read, so there is no
+/// materialized projection to rewrite; this returns the same report callers
+/// use to confirm the stream is readable and name its latest fact.
 pub async fn rebuild_doc_sync_projections(pool: &PgPool) -> SFResult<DocSyncRebuildReport> {
-    let mut tx = pool
-        .begin()
+    let mut conn = pool
+        .acquire()
         .await
         .map_err(|e| SFError::Database(e.to_string()))?;
-    let state = doc_sync_state_on(&mut tx).await?;
+    let state = doc_sync_state_on(&mut conn).await?;
     let last_event_id: Option<String> = sqlx::query_scalar(
         "SELECT event_id FROM cogneva_event WHERE kind = 'doc_sync' \
          ORDER BY at DESC, event_id DESC LIMIT 1",
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(|e| SFError::Database(e.to_string()))?;
-    for table in [
-        "doc_projection",
-        "doc_revision",
-        "doc_writeback",
-        "doc_conflict",
-        "doc_sync_watermark",
-    ] {
-        sqlx::query(&format!("DELETE FROM {table}"))
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| SFError::Database(e.to_string()))?;
-    }
-    for projection in state.projections.values() {
-        sqlx::query(
-            "INSERT INTO doc_projection \
-             (doc_path, source_rev, sha256, wiki_path, projected_at, first_event_id, watermark_event_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-        )
-        .bind(&projection.doc_path)
-        .bind(&projection.source_rev)
-        .bind(&projection.sha256)
-        .bind(&projection.wiki_path)
-        .bind(projection.projected_at)
-        .bind(&projection.first_event_id)
-        .bind(&projection.first_event_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| SFError::Database(e.to_string()))?;
-    }
-    for revision in &state.revisions {
-        sqlx::query(
-            "INSERT INTO doc_revision \
-             (doc_path, source_rev, sha256, wiki_path, projected_at, first_event_id) \
-             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
-        )
-        .bind(&revision.doc_path)
-        .bind(&revision.source_rev)
-        .bind(&revision.sha256)
-        .bind(&revision.wiki_path)
-        .bind(revision.projected_at)
-        .bind(&revision.first_event_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| SFError::Database(e.to_string()))?;
-    }
-    for writeback in &state.writebacks {
-        sqlx::query(
-            "INSERT INTO doc_writeback \
-             (doc_path, base_rev, base_sha256, proposed_sha256, object_ref, author, state, at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT DO NOTHING",
-        )
-        .bind(&writeback.doc_path)
-        .bind(&writeback.base_rev)
-        .bind(&writeback.base_sha256)
-        .bind(&writeback.proposed_sha256)
-        .bind(&writeback.object_ref)
-        .bind(&writeback.author)
-        .bind(&writeback.state)
-        .bind(writeback.at)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| SFError::Database(e.to_string()))?;
-    }
-    for conflict in &state.conflicts {
-        sqlx::query(
-            "INSERT INTO doc_conflict \
-             (doc_path, base_rev, base_sha256, repo_rev, repo_sha256, wiki_sha256, reason, at, resolved_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING",
-        )
-        .bind(&conflict.doc_path)
-        .bind(&conflict.base_rev)
-        .bind(&conflict.base_sha256)
-        .bind(&conflict.repo_rev)
-        .bind(&conflict.repo_sha256)
-        .bind(&conflict.wiki_sha256)
-        .bind(&conflict.reason)
-        .bind(conflict.at)
-        .bind(&conflict.resolved_by)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| SFError::Database(e.to_string()))?;
-    }
-    sqlx::query(
-        "INSERT INTO doc_sync_watermark (singleton, last_event_id, rebuilt_at) VALUES (TRUE, $1, $2)",
-    )
-    .bind(&last_event_id)
-    .bind(Utc::now())
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| SFError::Database(e.to_string()))?;
-    tx.commit()
-        .await
-        .map_err(|e| SFError::Database(e.to_string()))?;
     Ok(DocSyncRebuildReport {
         projections: state.projections.len(),
         revisions: state.revisions.len(),
