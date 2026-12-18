@@ -1779,16 +1779,20 @@ pub fn parse_metrics_pods(
             let Some(container_name) = container.get("name").and_then(Value::as_str) else {
                 continue;
             };
-            let cpu = container
+            let Some(cpu) = container
                 .pointer("/usage/cpu")
                 .and_then(Value::as_str)
                 .and_then(parse_cpu_millicores)
-                .unwrap_or(0);
-            let memory = container
+            else {
+                continue;
+            };
+            let Some(memory) = container
                 .pointer("/usage/memory")
                 .and_then(Value::as_str)
                 .and_then(parse_memory_bytes)
-                .unwrap_or(0);
+            else {
+                continue;
+            };
             if memory == 0 {
                 continue;
             }
