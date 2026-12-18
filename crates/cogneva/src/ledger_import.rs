@@ -69,6 +69,35 @@ pub fn contract_gaps(row: &LedgerRow) -> Vec<&'static str> {
         .collect()
 }
 
+/// 行号只许在一个来源文件里出现：台账的序号本是文件内编号，`task_id_for` 用文件名
+/// 加行号做了命名空间，但两个来源文件用同一个行号（例如都叫 `D1`）仍会让任务事实
+/// 上出现两个 `source_row=D1`，读的人无法从行号知道说的是哪一件活。新导入时查已有
+/// 任务的 `(source_row, imported_from)`，同一个来源重导允许，另一个来源占用则拒收。
+fn row_id_collisions(
+    rows: &[LedgerRow],
+    existing: &[(String, String)],
+    source: &str,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for row in rows {
+        let mut other_sources: Vec<&str> = existing
+            .iter()
+            .filter(|(row_id, imported_from)| row_id == &row.id && imported_from != source)
+            .map(|(_, imported_from)| imported_from.as_str())
+            .collect();
+        other_sources.sort_unstable();
+        other_sources.dedup();
+        if !other_sources.is_empty() {
+            out.push(format!(
+                "{} (already used by {})",
+                row.id,
+                other_sources.join(", ")
+            ));
+        }
+    }
+    out
+}
+
 /// 一行是不是五格表的数据行：以 `|` 包起来、第一格是「字母开头 + 至少一位数字」的编号。
 /// 五本会话台账用了 `L1`/`P2`/`R20`/`CC32`/`WE00` 等前缀，不能只认 `N`/`S`——那会把整本账
 /// 静默读成零行。
@@ -217,6 +246,24 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let database = std::env::var(cog_core::env::DATABASE_URL)
         .map_err(|_| "set COGNEVA_DATABASE_URL to the task graph's database")?;
     let pool = sqlx::PgPool::connect(&database).await?;
+    let existing_claims: Vec<(String, String)> = sqlx::query_as(
+        "SELECT DISTINCT input::jsonb->>'source_row', input::jsonb->>'imported_from' \
+           FROM task_defined \
+          WHERE input LIKE '%\"source_row\"%' \
+            AND input::jsonb->>'source_row' IS NOT NULL \
+            AND input::jsonb->>'imported_from' IS NOT NULL",
+    )
+    .fetch_all(&pool)
+    .await?;
+    let collisions = row_id_collisions(&rows, &existing_claims, &file);
+    if !collisions.is_empty() {
+        return Err(format!(
+            "ledger row ids are already used by another source; nothing was written: {}; \
+             choose a row id that is globally unique across source files",
+            collisions.join("; ")
+        )
+        .into());
+    }
     let sync_state = cog_storage::doc_sync_state(&pool).await?;
     let mut design_problems = Vec::new();
     for row in &rows {
@@ -421,6 +468,43 @@ mod tests {
         assert!(
             should_import("已落", false),
             "不带 --open-only 时历史行也搬"
+        );
+    }
+
+    #[test]
+    fn a_row_id_claimed_by_another_source_is_refused() {
+        let rows = parse_rows(TABLE);
+        let claims = vec![
+            ("D1".to_string(), "/tmp/design-doc-refs-wiki.md".to_string()),
+            (
+                "N1".to_string(),
+                "specs/deploy-autonomous-derivation.md".to_string(),
+            ),
+        ];
+        let collisions = row_id_collisions(&rows, &claims, "specs/deploy-autonomous-derivation.md");
+        let n1: Vec<&str> = rows
+            .iter()
+            .filter(|r| r.id == "N1")
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(n1, vec!["N1"]);
+        assert!(
+            collisions.is_empty(),
+            "same source keeps its rows; another source's D1 only blocks a D1 row: {collisions:?}"
+        );
+        let d1_rows = vec![LedgerRow {
+            id: "D1".into(),
+            terminal: "终态".into(),
+            now: "现在".into(),
+            gap: "差距".into(),
+            status: "未落".into(),
+            design_docs: Vec::new(),
+        }];
+        let collisions =
+            row_id_collisions(&d1_rows, &claims, "specs/deploy-autonomous-derivation.md");
+        assert_eq!(
+            collisions,
+            vec!["D1 (already used by /tmp/design-doc-refs-wiki.md)".to_string()]
         );
     }
 
