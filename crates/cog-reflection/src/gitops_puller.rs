@@ -49,7 +49,11 @@ use tracing::{debug, info, warn};
 /// 时候能钉住。
 fn canary_pod_verdict(line: &str, allow_pending: bool) -> Option<String> {
     let mut parts = line.split_whitespace();
-    let restarts: u32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let Some(restarts) = parts.next().and_then(|v| v.parse::<u32>().ok()) else {
+        return Some(format!(
+            "pod restart count unreadable during canary: {line}"
+        ));
+    };
     let ready = parts.next().unwrap_or("false");
     let waiting_reason = parts.next().unwrap_or("");
     if FATAL_WAITING_REASONS.contains(&waiting_reason) {
