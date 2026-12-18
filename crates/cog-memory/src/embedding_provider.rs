@@ -232,7 +232,7 @@ impl FastEmbedProvider {
                 cache_dir.display()
             ));
         }
-        let mut dense_options = fastembed::InitOptions::new(fastembed::EmbeddingModel::BGEM3)
+        let dense_options = fastembed::InitOptions::new(fastembed::EmbeddingModel::BGEM3)
             .with_show_download_progress(true)
             .with_cache_dir(cache_dir.clone());
         let head_dir = Some(cache_dir);

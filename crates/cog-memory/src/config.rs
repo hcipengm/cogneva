@@ -76,7 +76,7 @@ impl Default for MemoryConfig {
         Self {
             enabled: false,
             backend_type: String::new(),
-            embedding_dimension: 0,
+            embedding_dimension: usize::default(),
             auto_ingest: false,
             load_embedding_model: true,
             load_reranker_model: false,
