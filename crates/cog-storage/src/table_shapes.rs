@@ -1073,6 +1073,11 @@ pub const STREAM_READERS: &[StreamReader] = &[
         reads: "task.defined、task.transitioned",
     },
     StreamReader {
+        function: "rebuild_task_ledger_cache",
+        path: "crates/cog-storage/src/postgres/state_backend.rs",
+        reads: "task.defined、task.transitioned、task.attempted、task.leased",
+    },
+    StreamReader {
         function: "item_definition",
         path: "crates/cog-storage/src/postgres/item_events.rs",
         reads: "task.defined、task.transitioned、task.terminal_revised",
