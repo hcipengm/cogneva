@@ -266,8 +266,6 @@ pub const WS_PORT: &str = "COGNEVA_WS_PORT";
 // Platform environment names used by the workload shapes; declared once here.
 // Other crates read these constants rather than repeating the literal.
 pub const ENV_ADMIN_PASSWORD: &str = "COGNEVA_ADMIN_PASSWORD";
-/// Private design-document repository checkout used by the document-sync service.
-pub const DOC_REPO_DIR: &str = "COGNEVA_DOC_REPO_DIR";
 /// Base64 ed25519 verifying key for sealed principle writebacks.
 pub const PRINCIPLE_VERIFY_KEY_B64: &str = "COGNEVA_PRINCIPLE_VERIFY_KEY_B64";
 /// Expected key id for sealed principle writebacks.

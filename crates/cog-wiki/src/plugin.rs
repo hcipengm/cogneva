@@ -6,16 +6,12 @@ use tracing::{info, warn};
 /// Wiki plugin that self-assembles and publishes the wiki backend.
 pub struct WikiPlugin {
     initialized: bool,
-    doc_sync_service: Option<Arc<dyn cog_core::contract::event_doc_sync::DocSyncService>>,
 }
 
 impl WikiPlugin {
     /// Create a plugin that will build the wiki backend during `init`.
     pub fn new() -> Self {
-        Self {
-            initialized: false,
-            doc_sync_service: None,
-        }
+        Self { initialized: false }
     }
 }
 
@@ -53,37 +49,26 @@ impl cog_core::SystemPlugin for WikiPlugin {
             ctx.publish_service::<dyn cog_core::WikiDistiller>(std::sync::Arc::new(distiller));
             info!("WikiPlugin wiki distiller published");
 
-            // The private repository is mounted/checked out by operations; its
-            // path is deployment input, never embedded in the public tree.
-            if let Ok(repo_dir) = std::env::var(cog_core::env::DOC_REPO_DIR) {
-                if !repo_dir.trim().is_empty() {
-                    if let Some(events) = ctx.consume_service::<dyn cog_core::EventStore>() {
-                        let repo =
-                            std::sync::Arc::new(crate::LocalGitDocumentRepository::new(repo_dir));
-                        let mut service =
-                            crate::WikiDocSyncService::new(repo, backend.clone(), events);
-                        if let Ok(key) = std::env::var(cog_core::env::PRINCIPLE_VERIFY_KEY_B64) {
-                            if !key.trim().is_empty() {
-                                service = service.with_principle_key(key);
-                            }
-                        }
-                        if let Ok(key_id) = std::env::var(cog_core::env::PRINCIPLE_KEY_ID) {
-                            if !key_id.trim().is_empty() {
-                                service = service.with_principle_key_id(key_id);
-                            }
-                        }
-                        let service: Arc<dyn cog_core::contract::event_doc_sync::DocSyncService> =
-                            Arc::new(service);
-                        ctx.publish_service(service.clone());
-                        self.doc_sync_service = Some(service);
-                        info!("WikiPlugin design-document sync service published");
-                    } else {
-                        warn!(
-                            "COGNEVA_DOC_REPO_DIR is set but no EventStore is published; \
-                             design-document sync is not wired"
-                        );
+            // Projection is driven by the host-side bundle projector
+            // (`cogneva wiki project-bundle`), which reads the private document
+            // repository where it lives and feeds a self-verifying bundle to the
+            // runtime. The runtime only keeps the writeback proposal intake.
+            if let Some(events) = ctx.consume_service::<dyn cog_core::EventStore>() {
+                let mut service = crate::PendingDocSyncService::new(events);
+                if let Ok(key) = std::env::var(cog_core::env::PRINCIPLE_VERIFY_KEY_B64) {
+                    if !key.trim().is_empty() {
+                        service = service.with_principle_key(key);
                     }
                 }
+                if let Ok(key_id) = std::env::var(cog_core::env::PRINCIPLE_KEY_ID) {
+                    if !key_id.trim().is_empty() {
+                        service = service.with_principle_key_id(key_id);
+                    }
+                }
+                let service: Arc<dyn cog_core::contract::event_doc_sync::DocSyncService> =
+                    Arc::new(service);
+                ctx.publish_service(service);
+                info!("WikiPlugin design-document writeback intake published");
             }
         } else {
             info!("WikiPlugin no wiki backend configured");
@@ -132,43 +117,8 @@ impl cog_core::SystemPlugin for WikiPlugin {
     }
 
     async fn start(&self, _ctx: &cog_core::PluginContext) -> cog_core::SFResult<()> {
-        // Project the configured private repository once the process is up.
-        // Later changes are projected by the writeback chain or an explicit
-        // `/api/v1/wiki/doc-sync/project` call; no unmeasured timer is invented.
-        if let Some(service) = self.doc_sync_service.as_ref() {
-            match service
-                .project_snapshot(Some("doc-sync-worker"), None)
-                .await
-            {
-                Ok(facts) => info!(count = facts.len(), "design documents projected into wiki"),
-                Err(error) => warn!(
-                    error = %error,
-                    "design-document startup projection failed; the previous projection stays readable"
-                ),
-            }
-            let reader = _ctx
-                .consume_service::<dyn cog_core::contract::event_doc_sync::DesignDocStatusReader>();
-            let objects = _ctx.consume_service::<dyn cog_core::ObjectBackend>();
-            if let (Some(reader), Some(objects)) = (reader, objects) {
-                match reader.pending_writebacks().await {
-                    Ok(pending) => {
-                        for wb in pending {
-                            if let Err(error) =
-                                retry_pending_writeback(service.as_ref(), objects.as_ref(), &wb)
-                                    .await
-                            {
-                                warn!(
-                                    doc_path = %wb.doc_path,
-                                    error = %error,
-                                    "pending writeback retry failed"
-                                );
-                            }
-                        }
-                    }
-                    Err(error) => warn!(error = %error, "could not read pending writebacks"),
-                }
-            }
-        }
+        // Design-document projection is driven by the host-side bundle
+        // projector; there is no repository mount or timer in the runtime.
         Ok(())
     }
 
@@ -176,74 +126,6 @@ impl cog_core::SystemPlugin for WikiPlugin {
         info!("WikiPlugin shutdown");
         Ok(())
     }
-}
-
-/// Read a pending proposal's bytes from the object key carried in
-/// `object_ref`, with a fallback for older records that stored the legacy
-/// content-addressed key (or a URI containing the key).
-async fn read_proposal_object(
-    objects: &dyn cog_core::ObjectBackend,
-    wb: &cog_core::contract::event_doc_sync::DocWritebackView,
-) -> cog_core::SFResult<Option<Vec<u8>>> {
-    if let Some(bytes) = objects.get(&wb.object_ref).await? {
-        return Ok(Some(bytes));
-    }
-    let legacy = if wb.doc_path.starts_with("principles/") {
-        wb.object_ref
-            .find("doc-sync/sealed/")
-            .map(|at| wb.object_ref[at..].to_string())
-    } else {
-        Some(format!("doc-sync/{}", wb.proposed_sha256))
-    };
-    match legacy {
-        Some(key) if key != wb.object_ref => objects.get(&key).await,
-        _ => Ok(None),
-    }
-}
-
-/// Retry one pending proposal through the path its document root requires:
-/// principles must pass sealed-bundle verification, design documents take the
-/// plain writeback path.
-async fn retry_pending_writeback(
-    service: &dyn cog_core::contract::event_doc_sync::DocSyncService,
-    objects: &dyn cog_core::ObjectBackend,
-    wb: &cog_core::contract::event_doc_sync::DocWritebackView,
-) -> cog_core::SFResult<()> {
-    let Some(bytes) = read_proposal_object(objects, wb).await? else {
-        return Err(cog_core::SFError::Validation(format!(
-            "pending writeback object is missing: {}",
-            wb.object_ref
-        )));
-    };
-    if wb.doc_path.starts_with("principles/") {
-        service
-            .submit_principle_writeback(
-                &wb.doc_path,
-                &bytes,
-                &wb.base_rev,
-                &wb.base_sha256,
-                &wb.object_ref,
-                Some(wb.author.as_str()),
-                None,
-            )
-            .await?;
-    } else {
-        let content = String::from_utf8(bytes).map_err(|e| {
-            cog_core::SFError::Validation(format!("pending writeback bytes are not UTF-8: {e}"))
-        })?;
-        service
-            .submit_design_writeback(
-                &wb.doc_path,
-                &content,
-                &wb.base_rev,
-                &wb.base_sha256,
-                &wb.object_ref,
-                Some(wb.author.as_str()),
-                None,
-            )
-            .await?;
-    }
-    Ok(())
 }
 
 /// Build the wiki's semantic face over whatever this process holds.

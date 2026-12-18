@@ -262,6 +262,133 @@ impl DocSyncService for WikiDocSyncService {
     }
 }
 
+/// Runtime-side service for the host-driven projection model.
+///
+/// The private repository lives where the host projector can read it; the
+/// runtime holds no repository path or credentials. Writeback edits therefore
+/// enter the stream as pending `writeback_proposed` facts; the host projector
+/// commits them to the private repository and the next `wiki project-bundle`
+/// records `writeback_committed` when it projects the matching bytes.
+pub struct PendingDocSyncService {
+    events: Arc<dyn EventStore>,
+    principle_verify_key_b64: Option<String>,
+    principle_key_id: Option<String>,
+}
+
+impl PendingDocSyncService {
+    pub fn new(events: Arc<dyn EventStore>) -> Self {
+        Self {
+            events,
+            principle_verify_key_b64: None,
+            principle_key_id: None,
+        }
+    }
+
+    pub fn with_principle_key(mut self, key_b64: impl Into<String>) -> Self {
+        self.principle_verify_key_b64 = Some(key_b64.into());
+        self
+    }
+
+    pub fn with_principle_key_id(mut self, key_id: impl Into<String>) -> Self {
+        self.principle_key_id = Some(key_id.into());
+        self
+    }
+
+    async fn record(&self, facts: Vec<DocSyncFact>) -> SFResult<Vec<DocSyncFact>> {
+        for fact in &facts {
+            let event_id = self.events.next_event_id();
+            let mut event = FactEvent::new(EventPayload::DocSync(fact.clone()));
+            event.event_id = Some(event_id);
+            self.events.append(event).await?;
+        }
+        Ok(facts)
+    }
+}
+
+#[async_trait]
+impl DocSyncService for PendingDocSyncService {
+    async fn project_snapshot(
+        &self,
+        _agent_id: Option<&str>,
+        _task_id: Option<&str>,
+    ) -> SFResult<Vec<DocSyncFact>> {
+        Err(SFError::Config(
+            "design-document projection is driven by the host-side bundle projector \
+             (`cogneva wiki project-bundle`); no repository is mounted in the runtime"
+                .into(),
+        ))
+    }
+
+    async fn submit_design_writeback(
+        &self,
+        doc_path: &str,
+        content: &str,
+        base_rev: &str,
+        base_sha256: &str,
+        object_ref: &str,
+        agent_id: Option<&str>,
+        task_id: Option<&str>,
+    ) -> SFResult<Vec<DocSyncFact>> {
+        if doc_path.starts_with("principles/") {
+            return Err(SFError::Validation(format!(
+                "principle document {doc_path} must go through the sealed-bundle writeback path"
+            )));
+        }
+        let proposal = crate::doc_sync::propose_writeback(
+            doc_path,
+            content,
+            base_rev,
+            base_sha256,
+            object_ref,
+            agent_id,
+            task_id,
+        )?;
+        self.record(vec![proposal]).await
+    }
+
+    async fn submit_principle_writeback(
+        &self,
+        doc_path: &str,
+        sealed_envelope: &[u8],
+        base_rev: &str,
+        base_sha256: &str,
+        object_ref: &str,
+        agent_id: Option<&str>,
+        task_id: Option<&str>,
+    ) -> SFResult<Vec<DocSyncFact>> {
+        if !doc_path.starts_with("principles/") {
+            return Err(SFError::Validation(format!(
+                "sealed-bundle writeback only applies to principles/, got {doc_path}"
+            )));
+        }
+        let key = self.principle_verify_key_b64.as_deref().unwrap_or_default();
+        if let Some(expected) = self.principle_key_id.as_deref() {
+            let sealed: cog_core::SealedBundle = serde_json::from_slice(sealed_envelope)
+                .map_err(|e| SFError::Validation(format!("sealed bundle is not JSON: {e}")))?;
+            if sealed.key_id != expected {
+                return Err(SFError::Validation(format!(
+                    "sealed bundle key_id {:?} does not match expected {expected:?}",
+                    sealed.key_id
+                )));
+            }
+        }
+        let payload = cog_core::open_sealed(sealed_envelope, key)
+            .map_err(|e| SFError::Validation(format!("sealed principle writeback refused: {e}")))?;
+        let content = String::from_utf8(payload)
+            .map_err(|e| SFError::Validation(format!("sealed bundle payload is not UTF-8: {e}")))?;
+        let proposal = crate::doc_sync::propose_writeback(
+            doc_path,
+            &content,
+            base_rev,
+            base_sha256,
+            object_ref,
+            agent_id,
+            task_id,
+        )?;
+        self.record(vec![proposal]).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -579,6 +706,54 @@ mod tests {
                 .unwrap()
                 .content,
             "new principle"
+        );
+    }
+
+    #[tokio::test]
+    async fn pending_service_records_a_proposal_without_any_repository() {
+        let events = Arc::new(RecordingEvents {
+            events: Mutex::new(Vec::new()),
+        });
+        let service = PendingDocSyncService::new(events.clone());
+        let chain = service
+            .submit_design_writeback(
+                "internal-docs/design.md",
+                "new body",
+                "rev1",
+                &sha256_hex(b"old body"),
+                "doc-sync/proposal",
+                Some("editor"),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(chain.len(), 1);
+        assert_eq!(chain[0].action, "writeback_proposed");
+        assert_eq!(events.events.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn pending_service_refuses_an_unverified_principle_bundle() {
+        let events = Arc::new(RecordingEvents {
+            events: Mutex::new(Vec::new()),
+        });
+        let service = PendingDocSyncService::new(events);
+        let error = service
+            .submit_principle_writeback(
+                "principles/no-hardcoding.md",
+                b"not a sealed bundle",
+                "rev1",
+                &sha256_hex(b"old principle"),
+                "doc-sync/sealed",
+                Some("editor"),
+                None,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("sealed principle writeback refused"),
+            "{error}"
         );
     }
 
