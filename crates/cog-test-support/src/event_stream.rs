@@ -46,6 +46,7 @@ pub async fn event_stream(pool: &sqlx::PgPool) {
         }
         files.push("164_task_read_indexes.up.sql");
         files.push("165_task_read_views.up.sql");
+        files.push("168_task_ledger_cache.up.sql");
         for file in files {
             let sql =
                 std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
@@ -84,6 +85,7 @@ pub async fn event_stream(pool: &sqlx::PgPool) {
         // state backend 写完事件后直接从这些视图读回。
         "164_task_read_indexes.up.sql",
         "165_task_read_views.up.sql",
+        "168_task_ledger_cache.up.sql",
     ] {
         let sql = std::fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         sqlx::raw_sql(&sql)

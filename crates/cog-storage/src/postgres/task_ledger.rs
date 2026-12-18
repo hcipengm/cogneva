@@ -263,10 +263,11 @@ fn planner_source_from_str(text: &str) -> Option<cog_core::ActionPlannerSource> 
 /// Everything a read of the ledger selects, and the only place that knows the
 /// shape of the join.
 ///
-/// `filter` is interpolated into the definition subquery rather than applied
-/// outside it: the latest revision of a task is decided per task id, so a
-/// filter that ran after the `DISTINCT ON` would first fold every revision in
-/// the table and then throw almost all of them away.
+/// The rows come from `task_ledger_cache`, the rebuildable materialization of
+/// the event-stream read views (one row per task). `filter` narrows that set
+/// before the reverse `blocked_by` edges are aggregated, so a filtered read
+/// computes `blocks` over the same rows it returned; `outer` runs last like an
+/// ordinary WHERE.
 pub(crate) fn ledger_sql(inner: &str, outer: &str) -> String {
     let outer = if outer.trim().is_empty() {
         String::new()
@@ -275,20 +276,8 @@ pub(crate) fn ledger_sql(inner: &str, outer: &str) -> String {
     };
     format!(
         r#"
-WITH latest_keys AS (
-    SELECT DISTINCT ON (task_id) task_id, rev
-    FROM task_definition_keys s
-    WHERE {inner}
-    ORDER BY task_id, rev DESC, at DESC
-), latest_def AS (
-    SELECT d.*
-      FROM latest_keys k
-      JOIN LATERAL (
-            SELECT * FROM task_definition_read d
-             WHERE d.task_id = k.task_id AND d.rev = k.rev
-             ORDER BY d.at DESC
-             LIMIT 1
-           ) d ON TRUE
+WITH filtered AS (
+    SELECT * FROM task_ledger_cache WHERE {inner}
 ), blocking AS (
     -- 「谁被谁挡」对整批算一次。从前它是逐行一个 LATERAL 子查询，每一行都去扫
     -- 一遍全部定义（`blocked_by @> ARRAY[这一行]`），是任务数的平方：现网一千多个
@@ -296,72 +285,54 @@ WITH latest_keys AS (
     -- 干活。一次 unnest + 分组是同一句话，代价是线性的。
     SELECT unnest(x.blocked_by) AS blocked_task,
            array_agg(x.task_id ORDER BY x.task_id) AS blocks
-      FROM latest_def x
+      FROM filtered x
      WHERE cardinality(x.blocked_by) > 0
      GROUP BY 1
 )
-SELECT d.workspace_id       AS workspace_id,
-       d.task_id            AS task_id,
-       d.kind               AS kind,
-       d.input              AS input,
-       d.terminal           AS terminal,
-       d.now                AS now,
-       d.gap                AS gap,
-       d.design_docs        AS design_docs,
-       d.created_at         AS created_at,
-       d.priority           AS priority,
-       d.max_retries        AS max_retries,
-       d.declared_duration_seconds    AS declared_duration_seconds,
-       d.is_executable      AS is_executable,
-       d.blocked_by         AS blocked_by,
-       d.agent_id           AS agent_id,
-       d.goal_id            AS goal_id,
-       d.parent_task_id     AS parent_task_id,
-       d.sink_task_id       AS sink_task_id,
-       d.face_id            AS face_id,
-       d.venue              AS venue,
-       d.owner_unit         AS owner_unit,
-       d.bound_by_handover_id AS bound_by_handover_id,
-       d.submitted_by       AS submitted_by,
-       d.planner_verified   AS planner_verified,
-       d.planner_version    AS planner_version,
-       d.planner_note       AS planner_note,
-       d.planner_source     AS planner_source,
-       d.planner_confidence AS planner_confidence,
-       d.planner_at         AS planner_at,
+SELECT t.workspace_id       AS workspace_id,
+       t.task_id            AS task_id,
+       t.kind               AS kind,
+       t.input              AS input,
+       t.terminal           AS terminal,
+       t.now                AS now,
+       t.gap                AS gap,
+       t.design_docs        AS design_docs,
+       t.created_at         AS created_at,
+       t.priority           AS priority,
+       t.max_retries        AS max_retries,
+       t.declared_duration_seconds    AS declared_duration_seconds,
+       t.is_executable      AS is_executable,
+       t.blocked_by         AS blocked_by,
+       t.agent_id           AS agent_id,
+       t.goal_id            AS goal_id,
+       t.parent_task_id     AS parent_task_id,
+       t.sink_task_id       AS sink_task_id,
+       t.face_id            AS face_id,
+       t.venue              AS venue,
+       t.owner_unit         AS owner_unit,
+       t.bound_by_handover_id AS bound_by_handover_id,
+       t.submitted_by       AS submitted_by,
+       t.planner_verified   AS planner_verified,
+       t.planner_version    AS planner_version,
+       t.planner_note       AS planner_note,
+       t.planner_source     AS planner_source,
+       t.planner_confidence AS planner_confidence,
+       t.planner_at         AS planner_at,
        t.to_state           AS to_state,
-       t.at                 AS state_at,
+       t.state_at           AS state_at,
        t.not_before         AS not_before,
-       a.started_at                           AS started_at,
-       l.lease_owner                          AS lease_owner,
-       l.lease_expires_at                     AS lease_expires_at,
-       GREATEST(COALESCE(a.attempt_no, 0) - 1, 0) AS retry_count,
-       a.error_code                           AS error_code,
-       a.error_text                           AS error_text,
-       a.agent_id                             AS attempt_agent,
-       a.result                               AS attempt_result,
-       t.failure_payer                        AS failure_payer,
-       COALESCE(b.blocks, '{{}}'::text[])     AS blocks
-  FROM latest_def d
-  JOIN LATERAL (
-        SELECT to_state, at, seq, not_before, failure_payer FROM task_transition_read
-         WHERE task_id = d.task_id ORDER BY seq DESC LIMIT 1
-       ) t ON TRUE
-  LEFT JOIN LATERAL (
-        SELECT attempt_no, started_at, owner, agent_id, outcome, error_code,
-               error_text, result
-          FROM task_attempt_read WHERE task_id = d.task_id
-         ORDER BY attempt_no DESC LIMIT 1
-       ) a ON TRUE
-  LEFT JOIN LATERAL (
-        SELECT e.lease_owner, e.lease_expires_at
-          FROM task_leases e
-         WHERE e.task_id = d.task_id
-           AND t.to_state = 'running'
-         ORDER BY e.seq DESC, e.at DESC, e.event_id DESC
-         LIMIT 1
-       ) l ON TRUE
-  LEFT JOIN blocking b ON b.blocked_task = d.task_id{outer}
+       t.started_at         AS started_at,
+       t.lease_owner        AS lease_owner,
+       t.lease_expires_at   AS lease_expires_at,
+       t.retry_count        AS retry_count,
+       t.error_code         AS error_code,
+       t.error_text         AS error_text,
+       t.attempt_agent      AS attempt_agent,
+       t.attempt_result     AS attempt_result,
+       t.failure_payer      AS failure_payer,
+       COALESCE(b.blocks, '{{}}'::text[]) AS blocks
+  FROM filtered t
+  LEFT JOIN blocking b ON b.blocked_task = t.task_id{outer}
 "#
     )
 }
@@ -442,6 +413,10 @@ pub(crate) async fn save_definition(
         chrono::DateTime::from_timestamp_micros(t.timestamp_micros()).unwrap_or(t)
     }
     lifted.created_at = micros(lifted.created_at);
+    // failure_payer is a transition fact, never a definition cell. The Task
+    // snapshot in task.defined must not carry a second copy that could drift
+    // from the latest task.transitioned fact.
+    lifted.failure_payer = None;
     if let Some(meta) = lifted.action_planner_meta.as_mut() {
         if let Some(ts) = meta.timestamp {
             meta.timestamp = Some(micros(ts));

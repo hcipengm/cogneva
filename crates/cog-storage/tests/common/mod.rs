@@ -156,3 +156,10 @@ pub async fn apply_migration_files(pool: &PgPool, files: &[&str]) {
             .unwrap_or_else(|e| panic!("apply {file}: {e}"));
     }
 }
+
+/// A DAG task with one status, for ledger tests that need a fixture task.
+pub fn task_with_status(id: &str, status: cog_core::TaskStatus) -> cog_core::Task {
+    let mut task = cog_core::Task::new(id, cog_core::TaskType::DagNode, serde_json::json!({}));
+    task.status = status;
+    task
+}

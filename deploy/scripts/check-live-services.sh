@@ -449,6 +449,8 @@ live_check db 'Live-DB task ledger is append-only' cargo test -p cog-storage --t
 # restore is the lease, and "presence is not history" is only observable on a
 # server.
 live_check db 'Live-DB task projection rebuilds from the ledger' cargo test -p cog-storage --test task_projection_rebuilds_from_the_ledger -- --ignored
+live_check db 'Live-DB task ledger cache rebuilds from the stream' cargo test -p cog-storage --test task_ledger_cache_rebuilds_from_the_stream -- --ignored
+live_check db 'Live-DB failure_payer comes from the transition' cargo test -p cog-storage --test failure_payer_comes_from_the_transition -- --ignored
 # The command a person runs at three in the morning, end to end: the binary,
 # its flags, its connection string, and the row count it prints. A library-level
 # test would leave the wiring between those parts unread.

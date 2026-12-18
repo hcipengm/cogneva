@@ -288,6 +288,22 @@ impl PostgresStateBackend {
         task_ledger::rebuild(&self.pool, task_id).await
     }
 
+    /// Rebuild the wide-ledger materialized cache from the event-stream views.
+    ///
+    /// The cache is never the source of truth: it records `rebuilt_from` and a
+    /// per-task watermark, and this call rebuilds every row from
+    /// `task_ledger_cache_row`, so a stale or corrupted row is recoverable.
+    pub async fn rebuild_task_ledger_cache(&self) -> SFResult<u64> {
+        let count: i64 = self
+            .retry(|| async {
+                sqlx::query_scalar("SELECT rebuild_task_ledger_cache()")
+                    .fetch_one(&self.pool)
+                    .await
+            })
+            .await?;
+        Ok(count.max(0) as u64)
+    }
+
     /// The tasks of a workspace that can still move, read under the lock the
     /// caller already holds.
     ///

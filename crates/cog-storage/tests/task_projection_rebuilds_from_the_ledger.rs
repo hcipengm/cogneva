@@ -3,19 +3,16 @@
 //!
 //! 默认忽略，需要 `COGNEVA_TEST_DATABASE_URL` 指向一个可丢的库。
 
-use cog_core::{StateBackend, Task, TaskStatus, TaskType};
+use cog_core::{StateBackend, TaskStatus};
 use cog_storage::PostgresStateBackend;
 use sqlx::PgPool;
 
 use cog_test_support::database_url;
 
-const WORKSPACE: &str = "ws-projection";
+mod common;
+use common::task_with_status as task;
 
-fn task(id: &str, status: TaskStatus) -> Task {
-    let mut task = Task::new(id, TaskType::DagNode, serde_json::json!({}));
-    task.status = status;
-    task
-}
+const WORKSPACE: &str = "ws-projection";
 
 #[tokio::test]
 #[ignore = "needs a live PostgreSQL via COGNEVA_TEST_DATABASE_URL"]

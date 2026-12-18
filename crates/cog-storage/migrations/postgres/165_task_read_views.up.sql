@@ -212,10 +212,10 @@ WITH facts AS (
         e.at,
         e.seq AS event_seq,
         e.event_id,
-        e.attributes::jsonb AS p,
-        e.attributes::jsonb->>'phase' AS phase
+        e.attributes::jsonb AS p
     FROM cogneva_event e
     WHERE e.kind = 'task.attempted'
+      AND e.task_id IS NOT NULL
 ),
 folded AS (
     SELECT
@@ -264,21 +264,6 @@ folded AS (
     FROM facts
     WHERE task_id IS NOT NULL AND attempt_no IS NOT NULL
     GROUP BY task_id, attempt_no
-),
-derived AS (
-    SELECT
-        t.task_id,
-        ROW_NUMBER() OVER (PARTITION BY t.task_id ORDER BY t.seq)::integer AS attempt_no,
-        t.at AS started_at,
-        LEAD(t.at) OVER (PARTITION BY t.task_id ORDER BY t.seq) AS ended_at,
-        LEAD(t.to_state) OVER (PARTITION BY t.task_id ORDER BY t.seq) AS outcome
-    FROM task_transition_read t
-    WHERE t.to_state = 'running'
-      AND NOT EXISTS (
-          SELECT 1 FROM cogneva_event f
-           WHERE f.kind = 'task.attempted'
-             AND f.task_id = t.task_id
-      )
 )
 SELECT
     task_id,
@@ -293,22 +278,7 @@ SELECT
     result,
     role,
     person
-FROM folded
-UNION ALL
-SELECT
-    task_id,
-    attempt_no,
-    started_at,
-    ended_at,
-    NULL::text AS owner,
-    NULL::text AS agent_id,
-    outcome,
-    NULL::text AS error_code,
-    NULL::text AS error_text,
-    NULL::text AS result,
-    NULL::text AS role,
-    NULL::text AS person
-FROM derived;
+FROM folded;
 
 CREATE OR REPLACE VIEW task_current_read AS
 WITH latest_def AS (
