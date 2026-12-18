@@ -145,6 +145,10 @@ fn metadata<'a>(case: &'a EvalCase, key: &str) -> anyhow::Result<&'a str> {
         .ok_or_else(|| anyhow::anyhow!("case {} carries no `{key}`", case.id))
 }
 
+fn valid_base_commit(value: &str) -> bool {
+    !value.starts_with('-') && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 fn instance_id(case: &EvalCase) -> anyhow::Result<&str> {
     let id = metadata(case, "instance_id")?;
     let components: Vec<_> = std::path::Path::new(id).components().collect();
@@ -584,9 +588,9 @@ impl SweProBackend for JobSweProBackend {
         job_retries(case)?;
         let instance = instance_id(case)?;
         let base = metadata(case, "base_commit")?;
-        if base.starts_with('-') {
+        if !valid_base_commit(base) {
             anyhow::bail!(
-                "case {} base_commit {:?} looks like a git option, not a commit",
+                "case {} base_commit {:?} is not a safe git commit argument",
                 case.id,
                 base
             );
@@ -1116,6 +1120,14 @@ mod tests {
             {"name": "t1", "status": "FAILED"}
         ]}))
         .is_err());
+    }
+
+    #[test]
+    fn base_commit_arguments_must_not_look_like_options_or_whitespace() {
+        assert!(valid_base_commit("abc123"));
+        assert!(!valid_base_commit("--upload-pack=evil"));
+        assert!(!valid_base_commit("abc 123"));
+        assert!(!valid_base_commit("abc\n123"));
     }
 
     #[test]
