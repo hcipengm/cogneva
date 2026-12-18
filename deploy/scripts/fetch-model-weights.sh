@@ -64,15 +64,16 @@ usage() {
   --model      要抓哪个模型的权重，缺省 reranker；可用的见下面
   --dest       写出的缓存目录，缺省 /srv/cogneva/models/fastembed
   --endpoint   镜像地址，缺省取 $HF_ENDPOINT，没有则按来源取默认
-  --source     覆盖该模型缺省的 hub 形状（hf / modelscope）
-  --repo       覆盖该模型缺省的仓库
+  --source     指定 hub 形状（hf / modelscope / auto）；缺省 auto：同时探测
+               ModelScope 与 HuggingFace，哪个网络快且清单完整就从哪个下
+  --repo       覆盖该模型缺省的仓库（同时用于两个来源）
   --revision   清单查询用的 revision，覆盖缺省（hf 是 main，modelscope 是 master）
   --print-files 只打印该模型要抓的文件清单（一行一个），不联网、不写盘
   -h, --help   这段文字
 
-模型与它们缺省的来源：
-  reranker   rozgo/bge-reranker-v2-m3   hf         （~2.2 GiB）
-  bge-m3     BAAI/bge-m3                modelscope （~2.2 GiB，一份权重喂 dense 与 sparse 两个 session）
+模型与它们的仓库（缺省来源 auto = 探测后选择更快的可用来源）：
+  reranker   HuggingFace rozgo/bge-reranker-v2-m3 / ModelScope BAAI/bge-reranker-v2-m3（~2.2 GiB）
+  bge-m3     BAAI/bge-m3（两个来源同仓库；~2.2 GiB，一份权重喂 dense 与 sparse 两个 session）
 
 写出的是 hf-hub 自己的缓存布局（blobs/ + refs/main + snapshots/<commit>/），
 可重复执行：已就位的重算哈希不重下，下载中断的续传。
@@ -84,17 +85,19 @@ EOF
 catalog() {
   case "$1" in
     reranker)
-      source="hf"
-      repo="rozgo/bge-reranker-v2-m3"
-      revision="main"
+      repo_hf="rozgo/bge-reranker-v2-m3"
+      repo_modelscope="BAAI/bge-reranker-v2-m3"
+      revision_hf="main"
+      revision_modelscope="master"
       # 计算图与权重（RerankerModel::BGERerankerV2M3 的 model_file 与 additional_files），
       # 外加分词器与模型配置四条，缺一不可。
       files=(config.json model.onnx model.onnx.data special_tokens_map.json tokenizer.json tokenizer_config.json)
       ;;
     bge-m3)
-      source="modelscope"
-      repo="BAAI/bge-m3"
-      revision="master"
+      repo_hf="BAAI/bge-m3"
+      repo_modelscope="BAAI/bge-m3"
+      revision_hf="main"
+      revision_modelscope="master"
       # EmbeddingModel::BGEM3 的 model_file 是 onnx/model.onnx，additional_files 是
       # onnx/model.onnx_data 与 onnx/Constant_7_attr__value（计算图旁边的常量张量）；
       # 分词器那侧另外打开仓库根下的四条。加载器建 dense 与 sparse 两个 session，而
@@ -129,41 +132,49 @@ while [ $# -gt 0 ]; do
 done
 
 catalog "$model"
-[ -n "$source_override" ] && source="$source_override"
-[ -n "$repo_override" ] && repo="$repo_override"
-[ -n "$revision_override" ] && revision="$revision_override"
-[ "$source" = "hf" ] || [ "$source" = "modelscope" ] ||
-  die "不认识的 --source：$source（可用的：hf、modelscope）"
+if [ -n "$repo_override" ]; then
+  repo_hf="$repo_override"
+  repo_modelscope="$repo_override"
+fi
+if [ -n "$revision_override" ]; then
+  revision_hf="$revision_override"
+  revision_modelscope="$revision_override"
+fi
 
 if [ -n "$print_files" ]; then
   printf '%s\n' "${files[@]}"
   exit 0
 fi
 
-# 来源的缺省 endpoint：hf 那条本机实测连不上，缺省仍按惯例指向 hf-mirror（别的网络里它
-# 是通的），实际能不能到由调用者用 --endpoint 决定。
-if [ -z "$endpoint" ]; then
-  if [ "$source" = "hf" ]; then
-    endpoint="${HF_ENDPOINT:-https://hf-mirror.com}"
-  else
-    endpoint="${HF_ENDPOINT:-https://www.modelscope.cn}"
-  fi
-fi
-
 command -v curl >/dev/null || die "缺少依赖：curl"
-command -v python3 >/dev/null || die "缺少依赖：python3"
+command -v python3 >/dev/null || die "依赖检查失败：缺少 python3"
 command -v sha256sum >/dev/null || die "缺少依赖：sha256sum"
 command -v sha1sum >/dev/null || die "缺少依赖：sha1sum"
 
-endpoint="${endpoint%/}"
-repo_dir="models--${repo//\//--}"
-root="$dest/$repo_dir"
+source_endpoint_for() {
+  local src="$1"
+  if [ -n "$endpoint" ]; then
+    printf '%s' "$endpoint"
+  elif [ "$src" = "hf" ]; then
+    printf '%s' "${HF_ENDPOINT:-https://huggingface.co}"
+  else
+    printf '%s' "${MODELSCOPE_ENDPOINT:-https://www.modelscope.cn}"
+  fi
+}
+source_repo_for() {
+  if [ "$1" = "hf" ]; then printf '%s' "$repo_hf"; else printf '%s' "$repo_modelscope"; fi
+}
+source_revision_for() {
+  if [ "$1" = "hf" ]; then printf '%s' "$revision_hf"; else printf '%s' "$revision_modelscope"; fi
+}
 
 # 清单打成统一的形状：每行 `路径 \t 字节数 [\t 哈希 \t revision]`，另有一行 `commit \t <sha>`
 # 打头。两个来源在这里各解析各的，下面的逻辑只认这个形状。
-if [ "$source" = "hf" ]; then
-  listing="$(
-    curl -fsSL --retry 3 --retry-delay 2 "$endpoint/api/models/$repo?blobs=true" |
+fetch_listing() {
+  local src="$1" ep="$2" rp="$3" rv="$4"
+  if [ "$src" = "hf" ]; then
+    # roundtrip: 一次 hub 清单请求；到点只放弃这个来源，继续探测另一个来源，不挂住启动
+    curl -fsSL --connect-timeout 5 --max-time 20 --retry 2 --retry-delay 1 "$ep/api/models/$rp?blobs=true" |
       python3 -c '
 import json, sys
 d = json.load(sys.stdin)
@@ -172,11 +183,10 @@ for s in d["siblings"]:
     lfs = s.get("lfs") or {}
     print("{}\t{}".format(s["rfilename"], lfs.get("size", s.get("size", 0))))
 '
-  )" || die "取仓库清单失败：$endpoint/api/models/$repo"
-else
-  listing="$(
-    curl -fsSL --retry 3 --retry-delay 2 \
-      "$endpoint/api/v1/models/$repo/repo/files?Revision=$revision&Recursive=True" |
+  else
+    # roundtrip: 一次 hub 清单请求；到点只放弃这个来源，继续探测另一个来源，不挂住启动
+    curl -fsSL --connect-timeout 5 --max-time 20 --retry 2 --retry-delay 1 \
+      "$ep/api/v1/models/$rp/repo/files?Revision=$rv&Recursive=True" |
       python3 -c '
 import json, sys
 for f in (json.load(sys.stdin).get("Data") or {}).get("Files") or []:
@@ -184,8 +194,78 @@ for f in (json.load(sys.stdin).get("Data") or {}).get("Files") or []:
         print("{}\t{}\t{}\t{}".format(
             f.get("Path", ""), f.get("Size", 0), f.get("Sha256", ""), f.get("Revision", "")))
 '
-  )" || die "取仓库清单失败：$endpoint/api/v1/models/$repo"
-fi
+  fi
+}
+
+# Probe one source: listing must be complete (all required files present and
+# from one commit), then a small ranged download of config.json measures the
+# actual throughput. Echoes bytes/sec on success.
+probe_source() {
+  local src="$1" ep="$2" rp="$3" rv="$4" probe_listing commit="" speed url
+  probe_listing="$(fetch_listing "$src" "$ep" "$rp" "$rv" 2>/dev/null)" || return 1
+  if [ "$src" = "hf" ]; then
+    commit="$(printf '%s\n' "$probe_listing" | awk -F'\t' '$1 == "commit" { print $2; exit }')"
+    [ -n "$commit" ] || return 1
+    for file in "${files[@]}"; do
+      printf '%s\n' "$probe_listing" | awk -F'\t' -v f="$file" '$1 == f && $2 != 0 { found=1 } END { exit !found }' || return 1
+    done
+    url="$ep/$rp/resolve/$commit/config.json"
+  else
+    for file in "${files[@]}"; do
+      local rev
+      rev="$(printf '%s\n' "$probe_listing" | awk -F'\t' -v f="$file" '$1 == f && $2 != 0 { print $4; exit }')"
+      [ -n "$rev" ] || return 1
+      if [ -z "$commit" ]; then
+        commit="$rev"
+      elif [ "$commit" != "$rev" ]; then
+        return 1
+      fi
+    done
+    url="$ep/api/v1/models/$rp/repo?Revision=$commit&FilePath=config.json"
+  fi
+  speed="$(curl -fsSL -m 10 -r 0-65535 -o /dev/null -w '%{speed_download}' "$url" 2>/dev/null)" || return 1
+  awk -v s="$speed" 'BEGIN { exit !(s > 0) }' || return 1
+  printf '%s' "$speed"
+}
+
+source_override="${source_override:-auto}"
+case "$source_override" in
+  auto)
+    best_source=""
+    best_speed=""
+    # ModelScope is checked first; a tie keeps it (no implicit HuggingFace preference).
+    for candidate in modelscope hf; do
+      ep="$(source_endpoint_for "$candidate")"
+      ep="${ep%/}"
+      rp="$(source_repo_for "$candidate")"
+      rv="$(source_revision_for "$candidate")"
+      if speed="$(probe_source "$candidate" "$ep" "$rp" "$rv")"; then
+        if [ -z "$best_source" ] || awk -v a="$speed" -v b="$best_speed" 'BEGIN { exit !(a > b) }'; then
+          best_source="$candidate"
+          best_speed="$speed"
+        fi
+      fi
+    done
+    [ -n "$best_source" ] || die "ModelScope 与 HuggingFace 都不可用（清单不全或探测下载失败）；可用 --endpoint/--source 指定镜像"
+    source="$best_source"
+    endpoint="$(source_endpoint_for "$source")"
+    ;;
+  hf | modelscope)
+    source="$source_override"
+    endpoint="$(source_endpoint_for "$source")"
+    ;;
+  *)
+    die "不认识的 --source：$source_override（可用的：auto、hf、modelscope）"
+    ;;
+esac
+repo="$(source_repo_for "$source")"
+revision="$(source_revision_for "$source")"
+endpoint="${endpoint%/}"
+repo_dir="models--${repo//\//--}"
+root="$dest/$repo_dir"
+
+listing="$(fetch_listing "$source" "$endpoint" "$repo" "$revision")" ||
+  die "取仓库清单失败：$endpoint（来源 $source，仓库 $repo）"
 
 field_of() {
   printf '%s\n' "$listing" | awk -F'\t' -v f="$1" -v n="$2" '$1 == f { print $n; exit }'
@@ -308,7 +388,7 @@ curl_download() {
 
 mkdir -p "$root/blobs" "$root/refs"
 
-echo "模型 $model（$source）仓库 $repo @ $commit → $root"
+echo "模型 $model（$source @ $endpoint）仓库 $repo @ $commit → $root"
 for file in "${files[@]}"; do
   expected_size="$(field_of "$file" 2)"
   link="$root/snapshots/$commit/$file"

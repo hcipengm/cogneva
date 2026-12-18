@@ -832,6 +832,14 @@ pub fn shape(
                         "name": cog_core::env::ENV_SELF_EVOLUTION_EXECUTOR_ENABLED,
                         "value": "false",
                       },
+                      {
+                        "name": SHAPE_ENV_FASTEMBED_CACHE_DIR,
+                        "value": "/srv/cogneva/models/fastembed",
+                      },
+                      {
+                        "name": cog_core::env::ENV_MEMORY_LOAD_EMBEDDING_MODEL,
+                        "value": "true",
+                      },
                     ],
                     "startupProbe": {
                       "httpGet": {
@@ -885,6 +893,11 @@ pub fn shape(
                         "readOnly": true,
                       },
                       {
+                        "name": "model-weights",
+                        "mountPath": "/srv/cogneva/models/fastembed",
+                        "readOnly": true,
+                      },
+                      {
                         "name": "build-gate",
                         "mountPath": cog_core::paths::BUILD_GATE_LOCK_DIR,
                         "readOnly": true,
@@ -922,6 +935,13 @@ pub fn shape(
                     "name": "git-remote",
                     "persistentVolumeClaim": {
                       "claimName": "cogneva-git-remote-pvc",
+                    },
+                  },
+                  {
+                    "name": "model-weights",
+                    "hostPath": {
+                      "path": "/srv/cogneva/models/fastembed",
+                      "type": "DirectoryOrCreate",
                     },
                   },
                   {
@@ -1267,6 +1287,14 @@ pub fn shape(
                         "name": cog_core::env::ENV_SELF_EVOLUTION_EXECUTOR_ENABLED,
                         "value": "false",
                       },
+                      {
+                        "name": SHAPE_ENV_FASTEMBED_CACHE_DIR,
+                        "value": "/srv/cogneva/models/fastembed",
+                      },
+                      {
+                        "name": cog_core::env::ENV_MEMORY_LOAD_EMBEDDING_MODEL,
+                        "value": "true",
+                      },
                     ],
                     "startupProbe": {
                       "httpGet": {
@@ -1325,6 +1353,11 @@ pub fn shape(
                         "readOnly": true,
                       },
                       {
+                        "name": "model-weights",
+                        "mountPath": "/srv/cogneva/models/fastembed",
+                        "readOnly": true,
+                      },
+                      {
                         "name": "build-gate",
                         "mountPath": cog_core::paths::BUILD_GATE_LOCK_DIR,
                         "readOnly": true,
@@ -1362,6 +1395,13 @@ pub fn shape(
                     "name": "git-remote",
                     "persistentVolumeClaim": {
                       "claimName": "app-git-remote-new",
+                    },
+                  },
+                  {
+                    "name": "model-weights",
+                    "hostPath": {
+                      "path": "/srv/cogneva/models/fastembed",
+                      "type": "DirectoryOrCreate",
                     },
                   },
                   {
