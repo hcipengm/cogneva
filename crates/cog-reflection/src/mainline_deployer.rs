@@ -10408,11 +10408,10 @@ impl MainlineDeployer {
         umounted.map(|_| ())
     }
 
-    /// 构建器镜像不由这里拉也不由这里造：演化 Pod 在常见 CN 安装里到不了
-    /// docker.io，这面镜像是宿主上一次 `deploy/scripts/provision-web-builder-image.sh`
-    /// 推进 registry 的。所以在 buildah 之前先问一次 registry——缺了就当场带着
-    /// 缺的是哪面、该跑哪条脚本报错，而不是让 buildah 的拉取错误一轮一轮滚，
-    /// 既看不出这是安装前置条件，也盖住了真正的原因。
+    /// 构建器镜像由 bootstrap 在安装节点从公网镜像源拉取后推进本站 registry
+    /// （同站节点走 LAN）；部署器不自己从 docker.io 拉，也不经另一台宿主手工推。
+    /// 在 buildah 之前先问一次 registry——缺了就当场带着缺的是哪面报错，而不是让
+    /// buildah 的拉取错误一轮一轮滚，既看不出这是安装前置条件，也盖住了真正的原因。
     async fn ensure_web_builder_present(&self) -> SFResult<()> {
         let path = crate::registry_footprint::repo_path_of(
             WEB_BUILDER_REPOSITORY,
@@ -10421,8 +10420,8 @@ impl MainlineDeployer {
         match self.registry_get(&path, MANIFEST_ACCEPTS).await {
             Ok(_) => Ok(()),
             Err(e) => Err(SFError::IO(format!(
-                "web builder image {}:{} is not in the registry ({e}); provision it once on \
-                 the host with deploy/scripts/provision-web-builder-image.sh",
+                "web builder image {}:{} is not in the registry ({e}); run bootstrap on a \
+                 node to provision it from public mirrors into the cluster registry",
                 WEB_BUILDER_REPOSITORY, WEB_BUILDER_TAG
             ))),
         }
@@ -14618,22 +14617,24 @@ exit 1
         }
     }
 
-    /// 构建器镜像是安装前置条件，落点是宿主脚本；脚本与这里的常量各写一份
-    /// 仓库名和 tag，改一边就静默对不上——脚本会把镜像推进 A，部署器去 B 找，
-    /// 报的是"镜像不在 registry"，看起来像没推。
+    /// 构建器镜像是安装前置条件，由 bootstrap 供给；两边的仓库名和 tag 各写一份，
+    /// 改一边就静默对不上——bootstrap 把镜像推进 A，部署器去 B 找，报的是
+    /// "镜像不在 registry"，看起来像没推。
     #[test]
-    fn the_provisioning_script_pushes_the_image_the_deployer_asks_for() {
-        let script = std::fs::read_to_string(
-            repo_root().join("deploy/scripts/provision-web-builder-image.sh"),
-        )
-        .expect("read the web builder provisioning script");
+    fn bootstrap_provisions_the_web_builder_image_the_deployer_asks_for() {
+        let source = std::fs::read_to_string(repo_root().join("crates/bootstrap/src/main.rs"))
+            .expect("read bootstrap main.rs");
         assert!(
-            script.contains(&format!("repository=\"{WEB_BUILDER_REPOSITORY}\"")),
-            "the provisioning script does not push to {WEB_BUILDER_REPOSITORY}"
+            source.contains(&format!(
+                "const WEB_BUILDER_REPOSITORY: &str = \"{WEB_BUILDER_REPOSITORY}\";"
+            )),
+            "bootstrap does not provision {WEB_BUILDER_REPOSITORY}"
         );
         assert!(
-            script.contains(&format!("tag=\"{WEB_BUILDER_TAG}\"")),
-            "the provisioning script does not push {WEB_BUILDER_TAG}"
+            source.contains(&format!(
+                "const WEB_BUILDER_TAG: &str = \"{WEB_BUILDER_TAG}\";"
+            )),
+            "bootstrap does not provision {WEB_BUILDER_TAG}"
         );
     }
 

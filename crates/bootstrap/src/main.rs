@@ -2885,6 +2885,71 @@ fn parse_declared_port(reading: &str, what: &str) -> Result<u16> {
     Ok(port)
 }
 
+/// Web 构建器镜像：主线 overlay 每次从源码重编前端，需要一份带 node 的镜像。
+/// 它由安装节点从公网镜像源拉取后推进本站 registry（同站节点走 LAN），
+/// 不在另一台机器上安装再经隧道推送。
+const WEB_BUILDER_REPOSITORY: &str = "cogneva/node-builder";
+const WEB_BUILDER_TAG: &str = "22-slim";
+
+/// 清单 Accept 头：registry 只有在声明它接受 OCI/Docker 镜像清单时才返回标签。
+const MANIFEST_ACCEPTS: &str = "application/vnd.oci.image.index.v1+json, \
+application/vnd.docker.distribution.manifest.list.v2+json, \
+application/vnd.oci.image.manifest.v1+json, \
+application/vnd.docker.distribution.manifest.v2+json";
+
+async fn web_builder_present(target: &str) -> bool {
+    let url = format!("http://{target}/v2/{WEB_BUILDER_REPOSITORY}/manifests/{WEB_BUILDER_TAG}");
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(crate::download::PROBE)
+        .build()
+    else {
+        return false;
+    };
+    match client
+        .get(&url)
+        .header(reqwest::header::ACCEPT, MANIFEST_ACCEPTS)
+        .send()
+        .await
+    {
+        Ok(response) => response.status().is_success(),
+        Err(_) => false,
+    }
+}
+
+async fn ensure_web_builder_image(namespace: &str) -> Result<()> {
+    let node_port = declared_service_port(
+        namespace,
+        cog_core::topology::REGISTRY,
+        "registry",
+        "nodePort",
+    )
+    .await?;
+    let target = format!("localhost:{node_port}/{WEB_BUILDER_REPOSITORY}:{WEB_BUILDER_TAG}");
+    if web_builder_present(&target).await {
+        info!("Web 构建器镜像已在集群 registry: {target}");
+        return Ok(());
+    }
+    let source = format!("docker.io/library/node:{WEB_BUILDER_TAG}");
+    info!("Web 构建器镜像不在 registry，本机拉取 {source} 后推入 {target}");
+    run("buildah", &["pull", &source]).await?;
+    run("buildah", &["tag", &source, &target]).await?;
+    run(
+        "buildah",
+        &[
+            "push",
+            "--tls-verify=false",
+            &target,
+            &format!("docker://{target}"),
+        ],
+    )
+    .await?;
+    if !web_builder_present(&target).await {
+        bail!("已推送 {target} 但 registry 读不回该标签");
+    }
+    info!("Web 构建器镜像已就绪: {target}");
+    Ok(())
+}
+
 /// 把基镜像 localhost/cogneva:local 播种进集群内 registry：四部署清单统一
 /// pin localhost:30500/cogneva:local，自进化金丝雀/mainline overlay 也 FROM
 /// 该基镜像，缺失则工作负载只能 ImagePullBackOff。经宿主 containerd 客户端
@@ -4506,6 +4571,9 @@ async fn main() -> Result<()> {
     deploy_monitoring().await?;
     // 清单 apply 后 registry 才存在；四部署 pin registry :local，播种是硬依赖。
     seed_cluster_registry(&namespace).await?;
+    // 主线 overlay 的前端构建需要一个 node 工具链镜像；由安装节点从自己的公网
+    // 镜像源拉下来推进本站 registry，不让人工在另一台机器上推或经隧道传。
+    ensure_web_builder_image(&namespace).await?;
     kick_image_pull_pending(&namespace).await?;
     wait_ready(&namespace).await?;
     // After wait_ready: every node is registered and Running, so a node whose
@@ -5066,6 +5134,48 @@ mod node_qos_wiring_tests {
         assert!(
             seed.contains(r#"format!("localhost:{node_port}/cogneva:local")"#),
             "seed_cluster_registry 没有向同一个引用播种"
+        );
+    }
+
+    /// Web 构建器镜像必须由安装节点自己从公网镜像源拉到本站 registry：
+    /// 走宿主手工脚本或从别的站推过来都会把镜像包带上隧道。
+    #[test]
+    fn the_web_builder_image_is_provisioned_from_public_sources_on_the_install_node() {
+        let src = include_str!("main.rs");
+        let body = src
+            .split("async fn ensure_web_builder_image(")
+            .nth(1)
+            .expect("ensure_web_builder_image 不在 main.rs 里")
+            .split("/// 把基镜像 localhost/cogneva:local")
+            .next()
+            .expect("ensure_web_builder_image 之后没有下一段");
+        for call in [
+            "buildah",
+            "\"pull\"",
+            "\"tag\"",
+            "\"push\"",
+            "docker.io/library/node",
+        ] {
+            assert!(body.contains(call), "Web 构建器镜像供给没有走 {call}");
+        }
+        assert!(
+            body.contains("declared_service_port(") || body.contains("node_port"),
+            "Web 构建器镜像应推进集群 registry 的 NodePort，而不是写死地址"
+        );
+        let main = src
+            .split("async fn main()")
+            .nth(1)
+            .expect("main 不在 main.rs 里");
+        let seed_at = main
+            .find("seed_cluster_registry(")
+            .expect("main 没有播种集群 registry");
+        let builder_at = main
+            .find("ensure_web_builder_image(")
+            .expect("main 没有供给 Web 构建器镜像");
+        let ready_at = main.find("wait_ready(").expect("main 没有等待就绪");
+        assert!(
+            seed_at < builder_at && builder_at < ready_at,
+            "Web 构建器镜像必须在 registry 播种之后、等待就绪之前供给"
         );
     }
 
