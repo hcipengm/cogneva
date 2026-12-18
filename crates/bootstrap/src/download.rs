@@ -128,15 +128,46 @@ async fn run_curl(args: &[&str], url: &str) -> Result<()> {
     Ok(())
 }
 
+/// 引导器唯一的 `reqwest` 客户端构造点：超时与是否绕过环境代理在这里定，
+/// 探测和 registry 清单检查都从这里取，不在调用方各造一个。
+fn client(within: Duration, no_proxy: bool) -> Option<reqwest::Client> {
+    let mut builder = reqwest::Client::builder().timeout(within);
+    if no_proxy {
+        builder = builder.no_proxy();
+    }
+    builder.build().ok()
+}
+
 /// 可达性探测：拿到任何 HTTP 响应即算通（401/403 也说明路通到目标了），
 /// 只有连接失败/超时才算不通。判据用状态码而不是退出码，`-f` 会把 401 当成失败，
 /// 于是把网络正常的机器误判成受限。
 pub async fn probe(url: &str, within: Duration) -> bool {
-    let client = match reqwest::Client::builder().timeout(within).build() {
-        Ok(c) => c,
-        Err(_) => return false,
+    let Some(client) = client(within, false) else {
+        return false;
     };
     client.get(url).send().await.is_ok()
+}
+
+/// 带 Accept 头的存在性检查：只有 2xx 才算存在。`no_proxy` 用于本机 registry
+/// 检查——节点上的 HTTP(S)_PROXY 不该把 localhost 带走。
+pub async fn http_ok_with_accept(
+    url: &str,
+    accept: &str,
+    within: Duration,
+    no_proxy: bool,
+) -> bool {
+    let Some(client) = client(within, no_proxy) else {
+        return false;
+    };
+    match client
+        .get(url)
+        .header(reqwest::header::ACCEPT, accept)
+        .send()
+        .await
+    {
+        Ok(response) => response.status().is_success(),
+        Err(_) => false,
+    }
 }
 
 /// 探活候选表，返回第一个可达项的值；全不可达回退第一项并告警。
