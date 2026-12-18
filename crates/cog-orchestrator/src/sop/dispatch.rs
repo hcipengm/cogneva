@@ -31,7 +31,7 @@ pub const SOP_DISPATCH_LOOP: &str = "orchestrator_sop_dispatch";
 pub const SOP_DISPATCH_ROLE: &str = "orchestrator_sop_dispatch";
 
 /// The environment variable that names the faces to dispatch.
-const TASK_FACE_SOURCES_ENV: &str = "COGNEVA_TASK_FACE_SOURCES";
+const TASK_FACE_SOURCES_ENV: &str = cog_core::env::ENV_TASK_FACE_SOURCES;
 
 /// Where the face SOPs live and where to read them from.
 #[derive(Debug, Clone, PartialEq, Eq)]

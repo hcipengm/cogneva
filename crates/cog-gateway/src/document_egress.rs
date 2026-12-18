@@ -98,7 +98,7 @@ pub use cog_core::host_documents::BODY_EGRESS_ENV;
 
 /// Variable name of the auditable request-body bound
 /// (`COGNEVA_SG_AUDITED_MAX_BODY_BYTES`).
-pub const MAX_BODY_BYTES_ENV: &str = "COGNEVA_SG_AUDITED_MAX_BODY_BYTES";
+pub const MAX_BODY_BYTES_ENV: &str = cog_core::env::ENV_SG_AUDITED_MAX_BODY_BYTES;
 
 /// Default for the auditable request-body bound: 8 MiB.
 ///

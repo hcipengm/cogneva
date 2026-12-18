@@ -3,10 +3,9 @@
 //! the live declaration reading at render time (resources). The shapes keep only
 //! structure: names, env, mount paths, keys.
 
-use super::defaults::{SHUTDOWN_BUDGET_MS, SHUTDOWN_GRACE_SECONDS};
+use super::defaults::SHUTDOWN_GRACE_SECONDS;
 
 use super::Profile;
-use cog_core::topology::{EVOLUTION, SECURITY_GATEWAY};
 use serde_json::Value;
 // cap: fixed — Kubernetes deployment shape convention, not a capacity dial: affinity_weight_100
 // keep: 删掉则该字段从对象上消失，Pod 形状不完整；由 chart 形状一致性门兜住
@@ -142,92 +141,25 @@ pub fn number(key: &str) -> Option<i64> {
     }
 }
 
-/// Parse a shape and substitute the named numeric conventions.
-pub fn materialize(text: &str) -> Result<Value, String> {
-    let mut v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-    fill(&mut v);
-    fill_shutdown_budget(&mut v);
-    Ok(v)
-}
-
-/// Every workload shape carries the drain budget derived from the shutdown
-/// policy constants, never a literal frozen in the shape JSON.
-fn fill_shutdown_budget(v: &mut Value) {
-    const SHUTDOWN_TIMEOUT_ENV: &str = "COGNEVA_SHUTDOWN_TIMEOUT_MS";
-    match v {
-        Value::Array(a) => a.iter_mut().for_each(fill_shutdown_budget),
-        Value::Object(m) => {
-            if m.get("name").and_then(Value::as_str) == Some(SHUTDOWN_TIMEOUT_ENV) {
-                if let Some(value) = m.get_mut("value") {
-                    *value = Value::String(SHUTDOWN_BUDGET_MS.to_string());
-                }
-            }
-            m.values_mut().for_each(fill_shutdown_budget);
-        }
-        _ => {}
-    }
-}
-
-fn fill(v: &mut Value) {
-    match v {
-        Value::String(s) => {
-            if let Some(key) = s.strip_prefix("__N:").and_then(|r| r.strip_suffix("__")) {
-                if let Some(n) = number(key) {
-                    *v = Value::from(n);
-                }
-            }
-        }
-        Value::Array(a) => a.iter_mut().for_each(fill),
-        Value::Object(m) => m.values_mut().for_each(fill),
-        _ => {}
-    }
-}
-
-const COGNEVA_SINGLE: &str = include_str!("shapes/cogneva_single.json");
-
-const COGNEVA_STANDARD: &str = include_str!("shapes/cogneva_standard.json");
-
-const COGNEVA_MULTI: &str = include_str!("shapes/cogneva_multi.json");
-
-const COGNEVA_EDGE_MULTI: &str = include_str!("shapes/cogneva_edge_multi.json");
-
-const COGNEVA_EVOLUTION_SINGLE: &str = include_str!("shapes/cogneva_evolution_single.json");
-
-const COGNEVA_EVOLUTION_STANDARD: &str = include_str!("shapes/cogneva_evolution_standard.json");
-
-const COGNEVA_EVOLUTION_MULTI: &str = include_str!("shapes/cogneva_evolution_multi.json");
-
-const COGNEVA_SECURITY_GATEWAY_SINGLE: &str =
-    include_str!("shapes/cogneva_security_gateway_single.json");
-
-const COGNEVA_SECURITY_GATEWAY_STANDARD: &str =
-    include_str!("shapes/cogneva_security_gateway_standard.json");
-
-const COGNEVA_SECURITY_GATEWAY_MULTI: &str =
-    include_str!("shapes/cogneva_security_gateway_multi.json");
-
-pub fn shape(workload: &'static str, profile: Profile) -> Option<&'static str> {
-    match (workload, profile) {
-        ("cogneva", Profile::Single) => Some(COGNEVA_SINGLE),
-        ("cogneva", Profile::Standard) => Some(COGNEVA_STANDARD),
-        ("cogneva", Profile::Multi) => Some(COGNEVA_MULTI),
-        ("cogneva-edge", Profile::Multi) => Some(COGNEVA_EDGE_MULTI),
-        (EVOLUTION, Profile::Single) => Some(COGNEVA_EVOLUTION_SINGLE),
-        (EVOLUTION, Profile::Standard) => Some(COGNEVA_EVOLUTION_STANDARD),
-        (EVOLUTION, Profile::Multi) => Some(COGNEVA_EVOLUTION_MULTI),
-        (SECURITY_GATEWAY, Profile::Single) => Some(COGNEVA_SECURITY_GATEWAY_SINGLE),
-        (SECURITY_GATEWAY, Profile::Standard) => Some(COGNEVA_SECURITY_GATEWAY_STANDARD),
-        (SECURITY_GATEWAY, Profile::Multi) => Some(COGNEVA_SECURITY_GATEWAY_MULTI),
-        _ => None,
-    }
+/// Build the workload shape for a profile, with the caller's namespace.
+///
+/// Shapes are Rust object builders in [`super::workload_shapes`]; the numeric
+/// conventions stay in [`number`] and the image, checksum and resources come
+/// from the live inputs at the call site.
+pub fn shape(
+    workload: &'static str,
+    profile: Profile,
+    namespace: &str,
+    image: &str,
+) -> Option<Value> {
+    super::workload_shapes::shape(workload, profile, namespace, image)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn env_names(text: &str) -> Vec<String> {
-        let doc = materialize(text).expect("shape parses");
+    fn env_names(doc: &Value) -> Vec<String> {
         doc["spec"]["template"]["spec"]["containers"][0]
             .get("env")
             .and_then(Value::as_array)
@@ -241,52 +173,57 @@ mod tests {
 
     #[test]
     fn each_profile_gets_its_own_shape() {
-        let single = shape("cogneva", Profile::Single).expect("single");
-        let standard = shape("cogneva", Profile::Standard).expect("standard");
-        let multi = shape("cogneva", Profile::Multi).expect("multi");
-        assert!(env_names(single)
+        let single = shape("cogneva", Profile::Single, "cogneva", "image:test").expect("single");
+        let standard =
+            shape("cogneva", Profile::Standard, "cogneva", "image:test").expect("standard");
+        let multi = shape("cogneva", Profile::Multi, "cogneva", "image:test").expect("multi");
+        assert!(env_names(&single)
             .iter()
             .any(|n| n == "COGNEVA_OUTWARD_QUERIES"));
-        assert!(!env_names(standard)
+        assert!(!env_names(&standard)
             .iter()
             .any(|n| n == "COGNEVA_OUTWARD_QUERIES"));
         assert_ne!(single, multi);
-        assert!(shape("cogneva-edge", Profile::Multi).is_some());
-        assert!(shape("cogneva-edge", Profile::Single).is_none());
+        assert!(shape("cogneva-edge", Profile::Multi, "cogneva", "image:test").is_some());
+        assert!(shape("cogneva-edge", Profile::Single, "cogneva", "image:test").is_none());
+        assert_eq!(
+            shape("cogneva", Profile::Single, "other-ns", "image:test").unwrap()["metadata"]
+                ["namespace"],
+            "other-ns"
+        );
     }
 
-    /// The shapes carry no numeric literals any more: materializing gives the
-    /// numbers back from the named conventions, and every placeholder resolves.
+    /// The shapes carry no numeric literals: the named conventions produce the
+    /// numbers, and every placeholder resolves.
     #[test]
     fn the_shapes_hold_no_numbers_and_every_placeholder_resolves() {
-        for (name, _) in [
+        for (name, profile) in [
             ("cogneva", Profile::Single),
             ("cogneva", Profile::Multi),
             ("cogneva-evolution", Profile::Multi),
             ("cogneva-security-gateway", Profile::Multi),
         ] {
-            let text = shape(name, Profile::Multi)
-                .unwrap_or_else(|| shape(name, Profile::Single).unwrap());
-            assert!(
-                !text.contains("__UNRESOLVED__"),
-                "{name}: placeholder left after materialize"
+            let doc = shape(name, profile, "cogneva", "image:test").expect("shape exists");
+            fn has_placeholder(v: &Value) -> bool {
+                match v {
+                    Value::String(s) => s.starts_with("__N:"),
+                    Value::Array(a) => a.iter().any(has_placeholder),
+                    Value::Object(m) => m.values().any(has_placeholder),
+                    _ => false,
+                }
+            }
+            assert!(!has_placeholder(&doc), "{name}: placeholder left in shape");
+            assert_eq!(
+                doc["metadata"]["labels"]["app.kubernetes.io/version"],
+                env!("CARGO_PKG_VERSION")
             );
         }
-        let doc = materialize(shape("cogneva", Profile::Multi).unwrap()).unwrap();
-        fn has_placeholder(v: &Value) -> bool {
-            match v {
-                Value::String(s) => s.starts_with("__N:"),
-                Value::Array(a) => a.iter().any(has_placeholder),
-                Value::Object(m) => m.values().any(has_placeholder),
-                _ => false,
-            }
-        }
-        assert!(!has_placeholder(&doc), "a named convention did not resolve");
+        let doc = shape("cogneva", Profile::Multi, "cogneva", "image:test").unwrap();
         assert_eq!(
             doc["spec"]["template"]["spec"]["terminationGracePeriodSeconds"],
             45
         );
-        let edge = materialize(shape("cogneva-edge", Profile::Multi).unwrap()).unwrap();
+        let edge = shape("cogneva-edge", Profile::Multi, "cogneva", "image:test").unwrap();
         assert_eq!(edge["spec"]["replicas"], 1);
         assert!(doc["spec"]["template"]["spec"]["containers"][0]
             .get("resources")

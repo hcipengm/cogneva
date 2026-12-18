@@ -303,24 +303,24 @@ impl SecurityGatewayConfig {
         };
         let token = |key: &str| std::env::var(key).ok().filter(|s| !s.is_empty());
         let config = Self {
-            egress_port: env_u16("COGNEVA_SG_EGRESS_PORT", 8080),
-            llm_port: env_u16("COGNEVA_SG_LLM_PORT", 8081),
+            egress_port: env_u16(cog_core::env::ENV_SG_EGRESS_PORT, 8080),
+            llm_port: env_u16(cog_core::env::ENV_SG_LLM_PORT, 8081),
             domain_allowlist: list("COGNEVA_SG_DOMAIN_ALLOWLIST"),
             domain_denylist: list("COGNEVA_SG_DOMAIN_DENYLIST"),
             llm_upstreams: upstreams_from_env(),
             llm_pool_min_healthy: min_healthy_from_env(),
             llm_health_probe_secs: env_u64(LLM_HEALTH_PROBE_SECS_ENV, 300),
-            github_token: token("COGNEVA_GITHUB_TOKEN"),
-            gitee_token: token("COGNEVA_GITEE_TOKEN"),
+            github_token: token(cog_core::env::ENV_GITHUB_TOKEN),
+            gitee_token: token(cog_core::env::ENV_GITEE_TOKEN),
             search_fallback_upstreams: crate::search_fallback::upstreams_from_env(),
-            gitee_oauth_client_id: token("COGNEVA_GITEE_OAUTH_CLIENT_ID"),
-            gitee_oauth_client_secret: token("COGNEVA_GITEE_OAUTH_CLIENT_SECRET"),
+            gitee_oauth_client_id: token(cog_core::env::ENV_GITEE_OAUTH_CLIENT_ID),
+            gitee_oauth_client_secret: token(cog_core::env::ENV_GITEE_OAUTH_CLIENT_SECRET),
             github_oauth_client_id: token(GITHUB_OAUTH_CLIENT_ID_ENV),
             memory_api_base: token(cog_core::MEMORY_API_BASE_ENV),
-            github_oauth_client_secret: token("COGNEVA_GITHUB_OAUTH_CLIENT_SECRET"),
-            webhook_port: env_u16("COGNEVA_SG_WEBHOOK_PORT", 8082),
-            metrics_port: env_u16("COGNEVA_SG_METRICS_PORT", 9090),
-            audited_llm_port: env_u16("COGNEVA_SG_AUDITED_LLM_PORT", 8083),
+            github_oauth_client_secret: token(cog_core::env::ENV_GITHUB_OAUTH_CLIENT_SECRET),
+            webhook_port: env_u16(cog_core::env::ENV_SG_WEBHOOK_PORT, 8082),
+            metrics_port: env_u16(cog_core::env::ENV_SG_METRICS_PORT, 9090),
+            audited_llm_port: env_u16(cog_core::env::ENV_SG_AUDITED_LLM_PORT, 8083),
             host_docs_body_egress: crate::document_egress::switch_enabled(
                 std::env::var(crate::document_egress::BODY_EGRESS_ENV)
                     .ok()
@@ -331,12 +331,12 @@ impl SecurityGatewayConfig {
                 crate::document_egress::DEFAULT_MAX_AUDITED_BODY_BYTES,
             ),
             github_webhook_secret: token(cog_core::env::GITHUB_WEBHOOK_SECRET),
-            gitee_webhook_token: token("COGNEVA_GITEE_WEBHOOK_TOKEN"),
+            gitee_webhook_token: token(cog_core::env::ENV_GITEE_WEBHOOK_TOKEN),
             // 投递键由出口表生成：名字散在各处手写就多了一处会漂的地方。
             notification_dingtalk_secret: token(PlatformOutlet::DingTalk.secret_env()),
             notification_feishu_secret: token(PlatformOutlet::Feishu.secret_env()),
             webhook_internal_secret: token(cog_core::env::WEBHOOK_INTERNAL_SECRET),
-            webhook_forward_url: std::env::var("COGNEVA_WEBHOOK_FORWARD_URL")
+            webhook_forward_url: std::env::var(cog_core::env::ENV_WEBHOOK_FORWARD_URL)
                 .unwrap_or_else(|_| "http://cogneva:9091".into()),
             pool_check_secs: env_u64(cog_core::env::LLM_POOL_CHECK_SECS, 30),
             // 同一个 env 名，读它的进程从主应用换成了这里：清单里那一行没动，
@@ -405,8 +405,8 @@ fn upstreams_from_env() -> Vec<LlmUpstream> {
 /// GitHub OAuth 应用的两把钥匙：网关读一份进自己的配置，贡献管理面在显式参数
 /// 缺席时按同一个名字兜底。名字写两遍的后果是兜底永远落空——它读不到就当作没配，
 /// 而「没配」与「配在另一个拼法的名字下」在结果上同形。
-pub(crate) const GITHUB_OAUTH_CLIENT_ID_ENV: &str = "COGNEVA_GITHUB_OAUTH_CLIENT_ID";
-pub(crate) const LLM_POOL_MIN_HEALTHY_ENV: &str = "COGNEVA_LLM_POOL_MIN_HEALTHY";
+pub(crate) const GITHUB_OAUTH_CLIENT_ID_ENV: &str = cog_core::env::ENV_GITHUB_OAUTH_CLIENT_ID;
+pub(crate) const LLM_POOL_MIN_HEALTHY_ENV: &str = cog_core::env::ENV_LLM_POOL_MIN_HEALTHY;
 /// 上游健康探测间隔那一格的部署名。配置装配读它取值、`run` 读它做「0 秒按名字拒绝」，
 /// 测试也拿它断言错误文本点名了哪一格——三处各写一遍时，改名只改一处不会报错，
 /// 而拒绝那一步会指着一个再也没人设置的名字。

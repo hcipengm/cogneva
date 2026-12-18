@@ -60,7 +60,7 @@ pub(crate) fn default_ssh_key() -> std::path::PathBuf {
 /// `pull-upstream-main.sh` 里 `git@github.com:hcipengm/cogneva.git` 同款。
 pub(crate) const DEFAULT_SSH_BASE: &str = "git@github.com:";
 /// 网关用自己的那把 SSH 私钥与目标前缀：镜像端与身份端各读一次，名字只写在这里。
-pub(crate) const GIT_SSH_KEY_ENV: &str = "COGNEVA_GATEWAY_GIT_SSH_KEY";
+pub(crate) const GIT_SSH_KEY_ENV: &str = cog_core::env::ENV_GATEWAY_GIT_SSH_KEY;
 pub(crate) const GIT_SSH_BASE_ENV: &str = "COGNEVA_GATEWAY_GIT_SSH_BASE";
 /// 镜像保鲜期：最后一次成功 fetch 在这个秒数内，才允许把它当基线发出去。
 /// 取得短是因为它同时是"兜底期基线能有多旧"的上界。
@@ -149,10 +149,10 @@ impl GitMirrorConfig {
     }
 
     pub fn from_env() -> Self {
-        let root = env_nonempty("COGNEVA_GATEWAY_GIT_MIRROR_ROOT")
+        let root = env_nonempty(cog_core::env::ENV_GATEWAY_GIT_MIRROR_ROOT)
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(DEFAULT_MIRROR_ROOT));
-        let enabled = std::env::var("COGNEVA_GATEWAY_GIT_MIRROR_ENABLED")
+        let enabled = std::env::var(cog_core::env::ENV_GATEWAY_GIT_MIRROR_ENABLED)
             .map(|v| !matches!(v.trim(), "0" | "false" | "no"))
             .unwrap_or(true);
         let key = env_nonempty(GIT_SSH_KEY_ENV)

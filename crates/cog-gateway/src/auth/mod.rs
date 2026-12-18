@@ -720,7 +720,7 @@ async fn issue_bootstrap_admin(state: &GatewayState, username: &str) -> Response
 /// 这个部署有没有配引导管理员口令。装机时随机生成、只从 Secret 注入；
 /// 仓库与 values 里永远为空，所以「没配」是常态，「配了」才是有人开了这扇门。
 fn bootstrap_admin_password() -> Option<String> {
-    std::env::var("COGNEVA_ADMIN_PASSWORD")
+    std::env::var(cog_core::env::ENV_ADMIN_PASSWORD)
         .ok()
         .filter(|p| !p.is_empty())
 }

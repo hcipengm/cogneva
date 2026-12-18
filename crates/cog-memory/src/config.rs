@@ -15,10 +15,13 @@ pub const MEMORY_ENV: &[(&str, &str)] = &[
     ("COGNEVA_MEMORY_EMBEDDING_DIMENSION", "embedding_dimension"),
     ("COGNEVA_MEMORY_AUTO_INGEST", "auto_ingest"),
     (
-        "COGNEVA_MEMORY_LOAD_EMBEDDING_MODEL",
+        cog_core::env::ENV_MEMORY_LOAD_EMBEDDING_MODEL,
         "load_embedding_model",
     ),
-    ("COGNEVA_MEMORY_LOAD_RERANKER_MODEL", "load_reranker_model"),
+    (
+        cog_core::env::ENV_MEMORY_LOAD_RERANKER_MODEL,
+        "load_reranker_model",
+    ),
     (
         "COGNEVA_MEMORY_DECAY_INTERVAL_SECS",
         "maintenance.decay_interval_secs",

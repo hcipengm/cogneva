@@ -131,7 +131,7 @@ fn default_env_mappings() -> HashMap<String, String> {
         "dag_executor.decomposition_max_attempts".into(),
     );
     m.insert(
-        "COGNEVA_DECOMPOSITION_ORPHAN_WATCH_ENABLED".into(),
+        cog_core::env::ENV_DECOMPOSITION_ORPHAN_WATCH_ENABLED.into(),
         "dag_executor.decomposition_orphan_watch_enabled".into(),
     );
     m.insert(
@@ -247,7 +247,7 @@ fn default_env_mappings() -> HashMap<String, String> {
         "self_evolution.enabled".into(),
     );
     m.insert(
-        "COGNEVA_SELF_EVOLUTION_EXECUTOR_ENABLED".into(),
+        cog_core::env::ENV_SELF_EVOLUTION_EXECUTOR_ENABLED.into(),
         "self_evolution.executor_enabled".into(),
     );
     m.insert(
@@ -1353,14 +1353,15 @@ mod tests {
         .unwrap();
         let _sentinel = EnvGuard::set("COGNEVA_SENTINEL_ONLY_IN_FILE", "true");
         // A name the built-in table knows and this document's map does not.
-        let _builtin_only = EnvGuard::set("COGNEVA_SELF_EVOLUTION_EXECUTOR_ENABLED", "false");
+        let _builtin_only =
+            EnvGuard::set(cog_core::env::ENV_SELF_EVOLUTION_EXECUTOR_ENABLED, "false");
         let _config_path = EnvGuard::set("COGNEVA_CONFIG_PATH", &path.to_string_lossy());
         assert!(
             !default_env_mappings().contains_key("COGNEVA_SENTINEL_ONLY_IN_FILE"),
             "the sentinel must not be in the built-in table for this test to mean anything"
         );
         assert!(
-            default_env_mappings().contains_key("COGNEVA_SELF_EVOLUTION_EXECUTOR_ENABLED"),
+            default_env_mappings().contains_key(cog_core::env::ENV_SELF_EVOLUTION_EXECUTOR_ENABLED),
             "the built-in-only name must be in the built-in table for this test to mean anything"
         );
 
@@ -1634,7 +1635,7 @@ mod tests {
     /// the override table a deployment reads out of it.
     #[test]
     fn shipped_deploy_configs_parse_as_json() {
-        let chart_path = deploy_file("assets/files/cogneva.json");
+        let chart_path = repo_root().join("config/cogneva.json");
         let chart_raw = std::fs::read_to_string(&chart_path)
             .unwrap_or_else(|e| panic!("read {}: {e}", chart_path.display()));
         let chart: serde_json::Value = serde_json::from_str(&chart_raw)
@@ -1810,7 +1811,7 @@ mod tests {
     /// gate that must hold for what the cluster receives reads the blob rather
     /// than assuming the chart's copy is the same document.
     fn shipped_documents() -> Vec<(&'static str, serde_json::Value)> {
-        let chart_path = deploy_file("assets/files/cogneva.json");
+        let chart_path = repo_root().join("config/cogneva.json");
         let chart_raw = std::fs::read_to_string(&chart_path)
             .unwrap_or_else(|e| panic!("read {}: {e}", chart_path.display()));
         let chart: serde_json::Value = serde_json::from_str(&chart_raw)
@@ -2326,7 +2327,7 @@ mod tests {
     fn test_self_evolution_executor_enabled_env_override() {
         let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _g_enabled = EnvGuard::set("COGNEVA_SELF_EVOLUTION_ENABLED", "true");
-        let _g_exec = EnvGuard::set("COGNEVA_SELF_EVOLUTION_EXECUTOR_ENABLED", "false");
+        let _g_exec = EnvGuard::set(cog_core::env::ENV_SELF_EVOLUTION_EXECUTOR_ENABLED, "false");
         let config = from_env();
         assert!(
             config.self_evolution.enabled,
@@ -2351,7 +2352,7 @@ mod tests {
     #[test]
     fn test_a_name_only_the_builtin_table_knows_still_applies() {
         let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _g = EnvGuard::set("COGNEVA_SELF_EVOLUTION_EXECUTOR_ENABLED", "false");
+        let _g = EnvGuard::set(cog_core::env::ENV_SELF_EVOLUTION_EXECUTOR_ENABLED, "false");
         let mut config = AppConfig::default();
         config.core.env.clear();
         config
@@ -2371,7 +2372,7 @@ mod tests {
     #[test]
     fn test_self_evolution_executor_enabled_defaults_true() {
         let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _g = EnvGuard::remove("COGNEVA_SELF_EVOLUTION_EXECUTOR_ENABLED");
+        let _g = EnvGuard::remove(cog_core::env::ENV_SELF_EVOLUTION_EXECUTOR_ENABLED);
         let config = from_env();
         assert!(config.self_evolution.executor_enabled);
     }

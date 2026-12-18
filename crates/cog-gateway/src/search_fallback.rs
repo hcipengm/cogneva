@@ -37,7 +37,7 @@ use serde_json::Value;
 
 /// 池子所在的环境变量。它住的还是带外片——与代码平台的 token 同一个对象、
 /// 同一个理由：业务 Pod 零持有，能发出凭证的只有网关这一个进程。
-pub const SEARCH_FALLBACK_UPSTREAMS_ENV: &str = "COGNEVA_SG_SEARCH_FALLBACK_UPSTREAMS";
+pub const SEARCH_FALLBACK_UPSTREAMS_ENV: &str = cog_core::env::ENV_SG_SEARCH_FALLBACK_UPSTREAMS;
 
 /// 一家后备索引的**应答形状**。
 ///

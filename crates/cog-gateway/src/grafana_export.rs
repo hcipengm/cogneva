@@ -334,7 +334,9 @@ impl GrafanaEndpoint {
     pub fn from_env() -> Result<Self, String> {
         Self::from_parts(
             std::env::var(GRAFANA_URL_ENV).ok().as_deref(),
-            std::env::var("COGNEVA_GRAFANA_PASSWORD").ok().as_deref(),
+            std::env::var(cog_core::env::ENV_GRAFANA_PASSWORD)
+                .ok()
+                .as_deref(),
         )
     }
 
@@ -851,7 +853,7 @@ mod tests {
         );
         let no_password = GrafanaEndpoint::from_parts(Some("http://g"), None).unwrap_err();
         assert!(
-            no_password.contains("COGNEVA_GRAFANA_PASSWORD"),
+            no_password.contains(cog_core::env::ENV_GRAFANA_PASSWORD),
             "{no_password}"
         );
     }

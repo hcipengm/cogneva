@@ -3811,7 +3811,7 @@ spec:
         - name: COGNEVA_REGISTRY_SITE_CACHE_IMAGE
           value: registry:2
         - name: COGNEVA_REGISTRY_SITE_WALKER_IMAGE
-          value: 127.0.0.1:30500/cogneva:local
+          value: registry.example.invalid/cogneva:render-golden
         - name: COGNEVA_REGISTRY_SITE_STORAGE_CLASS
           value: ''
         - name: COGNEVA_REGISTRY_SITE_STORAGE
@@ -4129,7 +4129,7 @@ spec:
         - name: COGNEVA_REGISTRY_SITE_CACHE_IMAGE
           value: registry:2
         - name: COGNEVA_REGISTRY_SITE_WALKER_IMAGE
-          value: 127.0.0.1:30500/cogneva:local
+          value: registry.example.invalid/cogneva:render-golden
         - name: COGNEVA_REGISTRY_SITE_STORAGE_CLASS
           value: ''
         - name: COGNEVA_REGISTRY_SITE_STORAGE

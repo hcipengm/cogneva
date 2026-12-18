@@ -58,7 +58,7 @@ pub const OUTWARD_ROLE: &str = OUTWARD_LOOP;
 
 /// The environment variable that names what to look for outside. Published so
 /// the deployment's own wiring can be held to it rather than described.
-pub const QUERIES_ENV: &str = "COGNEVA_OUTWARD_QUERIES";
+pub const QUERIES_ENV: &str = cog_core::env::ENV_OUTWARD_QUERIES;
 /// The search backend. The deployment already points this at its own metasearch
 /// instance for the agent tools; the outward loop reads the same value rather
 /// than taking a second endpoint to keep in step. The name itself is declared

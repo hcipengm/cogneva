@@ -43,11 +43,11 @@ fn set_stream_replicas(doc: &mut Value, replicas: usize) -> Result<(), RenderErr
 }
 
 fn shape(workload: &'static str, inputs: &Inputs) -> Result<Value, RenderError> {
-    let text = super::profile_shapes::shape(workload, inputs.profile).ok_or_else(|| {
-        RenderError::Stateful(format!("{workload} shape missing for this profile"))
-    })?;
-    let mut doc: Value = super::profile_shapes::materialize(text)
-        .map_err(|e| RenderError::Stateful(format!("app workload shape: {e}")))?;
+    let mut doc =
+        super::profile_shapes::shape(workload, inputs.profile, &inputs.namespace, &inputs.image)
+            .ok_or_else(|| {
+                RenderError::Stateful(format!("{workload} shape missing for this profile"))
+            })?;
     doc["metadata"]["namespace"] = json!(inputs.namespace);
     set_images(&mut doc, &inputs.image);
     set_resources(&mut doc, workload, inputs)?;

@@ -18,10 +18,13 @@ const RECONCILE_SCHEDULE: &str = "* * * * *";
 const RECONCILE_HISTORY_LIMIT: i64 = 1;
 
 pub fn render(inputs: &Inputs) -> Result<Value, RenderError> {
-    let text = super::profile_shapes::shape(EVOLUTION, inputs.profile)
-        .ok_or_else(|| RenderError::Stateful("evolution shape missing for this profile".into()))?;
-    let mut doc: Value = super::profile_shapes::materialize(text)
-        .map_err(|e| RenderError::Stateful(format!("evolution shape: {e}")))?;
+    let mut doc = super::profile_shapes::shape(
+        EVOLUTION,
+        inputs.profile,
+        &inputs.namespace,
+        &inputs.image,
+    )
+    .ok_or_else(|| RenderError::Stateful("evolution shape missing for this profile".into()))?;
     doc["metadata"]["namespace"] = json!(inputs.namespace);
     set_images(&mut doc, &inputs.image);
     set_resources(&mut doc, EVOLUTION, inputs)?;
