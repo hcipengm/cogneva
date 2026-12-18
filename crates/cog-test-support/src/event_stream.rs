@@ -18,6 +18,7 @@ const MIGRATIONS: &str = "../cog-storage/migrations/postgres";
 /// that while a sibling test is inserting an event (whose trigger writes the
 /// cache) deadlocks. The lock lets one caller migrate while the others wait,
 /// and the readiness check below makes the waiters skip the trigger DDL.
+// cap: fixed — 测试夹具专用的会话咨询锁键，只用于在同一测试库里串行重放迁移；编号本身是约定，换它等于换一把锁
 const MIGRATION_LOCK: i64 = 97_168_001;
 
 async fn ledger_cache_ready(conn: &mut PgConnection) -> Result<bool, sqlx::Error> {
