@@ -269,11 +269,33 @@ fn inputs_from_serialized(raw: &str) -> Result<Inputs, String> {
         .map_err(|e| format!("COGNEVA_RENDER_INPUTS_JSON 读不懂：{e}"))
 }
 
+/// The backup CronJob carries [`Inputs`] in an env var but leaves the large
+/// `cogneva.json` document out of it: the pod mounts the `cogneva-json`
+/// ConfigMap at `CONFIG_DIR/cogneva.json`. Refill it from that file (the
+/// configured `CONFIG_PATH_ENV`, default `CONFIG_DIR/cogneva.json`) before
+/// rendering, or the backup's rendered manifests would carry an empty config.
+fn fill_carried_cogneva_json(inputs: &mut Inputs, path: &std::path::Path) -> Result<(), String> {
+    if !inputs.config.cogneva_json.trim().is_empty() {
+        return Ok(());
+    }
+    let body = std::fs::read_to_string(path)
+        .map_err(|e| format!("读取挂载的配置文档 {} 失败：{e}", path.display()))?;
+    if body.trim().is_empty() {
+        return Err(format!("挂载的配置文档 {} 是空文件", path.display()));
+    }
+    inputs.config.cogneva_json = body;
+    Ok(())
+}
+
 pub(crate) fn render_yaml_for_backup() -> Result<String, String> {
-    let inputs = match std::env::var(crate::render::RENDER_INPUTS_JSON_ENV) {
+    let mut inputs = match std::env::var(crate::render::RENDER_INPUTS_JSON_ENV) {
         Ok(raw) if !raw.trim().is_empty() => inputs_from_serialized(&raw)?,
         _ => inputs_from_env()?,
     };
+    fill_carried_cogneva_json(
+        &mut inputs,
+        std::path::Path::new(&cog_core::paths::config_file()),
+    )?;
     crate::render::render_yaml(&inputs).map_err(|e| e.to_string())
 }
 
@@ -605,6 +627,25 @@ mod tests {
         assert!(inputs_from_serialized("   ").is_err());
         let garbage = base64::engine::general_purpose::STANDARD.encode(b"not json");
         assert!(inputs_from_serialized(&garbage).is_err());
+    }
+
+    #[test]
+    fn backup_refills_cogneva_json_from_the_mounted_config_file() {
+        let mut inputs = crate::render::fixture_inputs_delivery(Profile::Multi);
+        let expected = inputs.config.cogneva_json.clone();
+        inputs.config.cogneva_json.clear();
+        let path =
+            std::env::temp_dir().join(format!("cogneva-backup-config-{}.json", std::process::id()));
+        std::fs::write(&path, &expected).unwrap();
+        fill_carried_cogneva_json(&mut inputs, &path).expect("refill from file");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(inputs.config.cogneva_json, expected);
+        // A carried value that is already present is not overwritten by the file.
+        let mut full = crate::render::fixture_inputs_delivery(Profile::Multi);
+        let before = full.config.cogneva_json.clone();
+        fill_carried_cogneva_json(&mut full, std::path::Path::new("/nonexistent"))
+            .expect("non-empty config needs no file");
+        assert_eq!(full.config.cogneva_json, before);
     }
 
     /// The delivery stream is the **only** thing on stdout. A consumer pipes it

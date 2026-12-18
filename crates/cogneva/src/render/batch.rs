@@ -450,8 +450,14 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
     let evolution_data_dir = format!("/var/lib/{EVOLUTION}-data");
     let render_inputs_b64 = {
         use base64::Engine;
+        // The pod mounts cogneva.json at CONFIG_DIR from the cogneva-json
+        // ConfigMap; carrying that large document in an env var duplicates it
+        // into every Pod spec and pushes the rendered CronJob past the API's
+        // annotation limit. Backup refills it from the mounted file.
+        let mut carried = inputs.clone();
+        carried.config.cogneva_json.clear();
         base64::engine::general_purpose::STANDARD
-            .encode(serde_json::to_vec(inputs).unwrap_or_default())
+            .encode(serde_json::to_vec(&carried).unwrap_or_default())
     };
     let backup_env = json!([
         value_env("TZ", CLUSTER_TIMEZONE),
@@ -1304,6 +1310,14 @@ mod tests {
             i.limit_range.largest_source
         );
         assert_eq!(carried.topology.backup_rpo_seconds, 900);
+        assert!(
+            carried.config.cogneva_json.is_empty(),
+            "the backup env must not carry cogneva.json; the pod reads the mounted ConfigMap file"
+        );
+        assert_eq!(
+            carried.config.prompts, i.config.prompts,
+            "prompts are small and still travel with the carried inputs"
+        );
     }
 
     #[test]
