@@ -10502,6 +10502,28 @@ impl MainlineDeployer {
         Ok(())
     }
 
+    /// 主线滚动 Job 的节点偏好：优先调度到 server 站（node1/2/3 同在物理 LAN，
+    /// Job 拉取的新镜像从同站 writer registry 走 LAN）。用 preferred 而不是
+    /// required：单节点/标准 K8s 或 server 站暂时排不下时仍能调度，不让滚动卡死。
+    const ROLLOUT_JOB_PREFERRED_SITE: &str = "server";
+
+    fn rollout_job_affinity() -> serde_json::Value {
+        serde_json::json!({
+            "nodeAffinity": {
+                "preferredDuringSchedulingIgnoredDuringExecution": [{
+                    "weight": 100,
+                    "preference": {
+                        "matchExpressions": [{
+                            "key": crate::workload_resources::NODE_SITE_KEY,
+                            "operator": "In",
+                            "values": [Self::ROLLOUT_JOB_PREFERRED_SITE],
+                        }]
+                    }
+                }]
+            }
+        })
+    }
+
     /// 派滚动 Job。同名 Job 已在跑时视为已派发（幂等）；同名 Job 已结束
     /// （成功后镜像被 apply 打回、或失败冷却后重试）必须先删除再 apply——
     /// `kubectl apply` 是 upsert，不会重新执行已完成的 Job。new_tag 必须
@@ -10677,6 +10699,7 @@ impl MainlineDeployer {
                     "spec": {
                         "serviceAccountName": EVOLUTION_SERVICE_ACCOUNT,
                         "restartPolicy": "Never",
+                        "affinity": Self::rollout_job_affinity(),
                         "containers": [{
                             "name": "mainline-rollout",
                             "image": new_tag,
@@ -14615,6 +14638,41 @@ exit 1
                  {baked:?}"
             );
         }
+    }
+
+    /// 滚动 Job 优先排在 server 站：它拉的新镜像从同站 writer registry 走 LAN，
+    /// 落到 worker 站就会把整枚镜像经隧道拉一遍；同时必须是 preferred，单节点或
+    /// 站内排不下时仍能调度，不能让滚动永久 Pending。
+    #[test]
+    fn the_rollout_job_prefers_the_server_site_without_hard_pinning() {
+        let affinity = MainlineDeployer::rollout_job_affinity();
+        let term = &affinity["nodeAffinity"]["preferredDuringSchedulingIgnoredDuringExecution"][0];
+        assert_eq!(
+            term["preference"]["matchExpressions"][0]["key"],
+            crate::workload_resources::NODE_SITE_KEY
+        );
+        assert_eq!(
+            term["preference"]["matchExpressions"][0]["values"][0],
+            "server"
+        );
+        assert!(
+            affinity["nodeAffinity"]
+                .get("requiredDuringSchedulingIgnoredDuringExecution")
+                .is_none(),
+            "滚动 Job 的站点偏好不能变成硬约束：标准 K8s 没有站点标签、server 站满时都还要能排"
+        );
+        let src = include_str!("mainline_deployer.rs");
+        let dispatch = src
+            .split("async fn dispatch_job(")
+            .nth(1)
+            .expect("dispatch_job 不在文件里")
+            .split("/// `kubectl apply -f -`")
+            .next()
+            .expect("dispatch_job 之后没有下一段");
+        assert!(
+            dispatch.contains("\"affinity\": Self::rollout_job_affinity()"),
+            "滚动 Job 清单没有带站点亲和"
+        );
     }
 
     /// 构建器镜像是安装前置条件，由 bootstrap 供给；两边的仓库名和 tag 各写一份，
