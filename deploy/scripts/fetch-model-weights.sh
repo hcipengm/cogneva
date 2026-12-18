@@ -52,6 +52,10 @@
 set -euo pipefail
 
 readonly DEST_DEFAULT="/srv/cogneva/models/fastembed"
+readonly HUB_CONNECT_TIMEOUT="${COGNEVA_MODEL_HUB_CONNECT_TIMEOUT:-5}"
+readonly HUB_MAX_TIME="${COGNEVA_MODEL_HUB_MAX_TIME:-20}"
+readonly HUB_RETRIES="${COGNEVA_MODEL_HUB_RETRIES:-2}"
+readonly HUB_RETRY_DELAY="${COGNEVA_MODEL_HUB_RETRY_DELAY:-1}"
 
 die() { echo "错误：$*" >&2; exit 1; }
 
@@ -174,7 +178,7 @@ fetch_listing() {
   local src="$1" ep="$2" rp="$3" rv="$4"
   if [ "$src" = "hf" ]; then
     # roundtrip: 一次 hub 清单请求；到点只放弃这个来源，继续探测另一个来源，不挂住启动
-    curl -fsSL --connect-timeout 5 --max-time 20 --retry 2 --retry-delay 1 "$ep/api/models/$rp?blobs=true" |
+    curl -fsSL --connect-timeout "$HUB_CONNECT_TIMEOUT" --max-time "$HUB_MAX_TIME" --retry "$HUB_RETRIES" --retry-delay "$HUB_RETRY_DELAY" "$ep/api/models/$rp?blobs=true" |
       python3 -c '
 import json, sys
 d = json.load(sys.stdin)
@@ -185,7 +189,7 @@ for s in d["siblings"]:
 '
   else
     # roundtrip: 一次 hub 清单请求；到点只放弃这个来源，继续探测另一个来源，不挂住启动
-    curl -fsSL --connect-timeout 5 --max-time 20 --retry 2 --retry-delay 1 \
+    curl -fsSL --connect-timeout "$HUB_CONNECT_TIMEOUT" --max-time "$HUB_MAX_TIME" --retry "$HUB_RETRIES" --retry-delay "$HUB_RETRY_DELAY" \
       "$ep/api/v1/models/$rp/repo/files?Revision=$rv&Recursive=True" |
       python3 -c '
 import json, sys
