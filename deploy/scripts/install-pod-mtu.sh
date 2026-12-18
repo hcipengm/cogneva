@@ -63,7 +63,7 @@ fi
 
 cat >"${unit_dir}/${unit_name}.service" <<EOF
 [Unit]
-Description=Keep pod MTU inside the cross-site tunnel (VXLAN or one overlay)
+Description=Keep pod MTU equal to the one-overlay cross-site tunnel
 After=network-online.target k3s.service
 Wants=network-online.target
 
