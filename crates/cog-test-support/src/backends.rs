@@ -86,7 +86,11 @@ impl VectorBackend for MemoryVectorBackend {
         let store = cols.entry(collection.to_string()).or_default();
         let mut ids = Vec::with_capacity(vectors.len());
         for (vector, metadata) in vectors.into_iter().zip(metadata) {
-            let id = match metadata.get("id").and_then(|v| v.as_str()) {
+            let id = match metadata
+                .get("id")
+                .or_else(|| metadata.get("path"))
+                .and_then(|v| v.as_str())
+            {
                 Some(id) => id.to_string(),
                 None => {
                     let mut n = store.len();

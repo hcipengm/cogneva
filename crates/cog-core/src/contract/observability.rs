@@ -384,7 +384,9 @@ pub trait MetricsExporter: Send + Sync {
 /// Single search result.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResult {
-    pub doc_id: String,
+    /// Index-local key derived by the search backend from the document path;
+    /// not a fact identity and not stored as one.
+    pub key: String,
     pub index: String,
     pub score: f64,
     pub highlights: Vec<String>,

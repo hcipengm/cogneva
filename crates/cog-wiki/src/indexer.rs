@@ -17,12 +17,10 @@ pub struct WikiIndexEntry {
 /// BM25 index for keyword-based document ranking.
 #[derive(Debug, Clone, Default)]
 pub struct Bm25Index {
-    /// term -> (doc_id, term_frequency)
+    /// term -> (document path, term_frequency)
     postings: HashMap<String, Vec<(String, f32)>>,
-    /// doc_id -> total_terms
+    /// document path -> total_terms
     doc_lengths: HashMap<String, usize>,
-    /// doc_id -> document path
-    doc_paths: HashMap<String, String>,
     avg_doc_length: f32,
     num_docs: usize,
 }
@@ -50,8 +48,8 @@ impl Bm25Index {
             .collect()
     }
 
-    /// Add a document to the BM25 index.
-    pub fn add_document(&mut self, doc_id: &str, path: &str, content: &str) {
+    /// Add a document to the BM25 index, keyed by its path.
+    pub fn add_document(&mut self, path: &str, content: &str) {
         let terms = Self::tokenize(content);
         let mut tf: HashMap<String, usize> = HashMap::new();
         for term in &terms {
@@ -62,15 +60,15 @@ impl Bm25Index {
             self.postings
                 .entry(term.clone())
                 .or_default()
-                .push((doc_id.into(), *count as f32));
+                .push((path.into(), *count as f32));
         }
 
-        self.doc_lengths.insert(doc_id.into(), terms.len());
-        self.doc_paths.insert(doc_id.into(), path.into());
-        self.num_docs += 1;
+        if self.doc_lengths.insert(path.into(), terms.len()).is_none() {
+            self.num_docs += 1;
+        }
 
         let total_len: usize = self.doc_lengths.values().sum();
-        self.avg_doc_length = total_len as f32 / self.num_docs as f32;
+        self.avg_doc_length = total_len as f32 / self.num_docs.max(1) as f32;
     }
 
     /// Search the BM25 index for the given query.
@@ -81,14 +79,14 @@ impl Bm25Index {
         for term in &query_terms {
             if let Some(postings) = self.postings.get(term) {
                 let idf = self.idf(term);
-                for (doc_id, tf) in postings {
-                    let doc_len = self.doc_lengths.get(doc_id).copied().unwrap_or(0) as f32;
+                for (path, tf) in postings {
+                    let doc_len = self.doc_lengths.get(path).copied().unwrap_or(0) as f32;
                     let tf_norm = tf * (Self::K1 + 1.0)
                         / (tf
                             + Self::K1
                                 * (1.0 - Self::B
                                     + Self::B * doc_len / self.avg_doc_length.max(1.0)));
-                    *scores.entry(doc_id.clone()).or_insert(0.0) += idf * tf_norm;
+                    *scores.entry(path.clone()).or_insert(0.0) += idf * tf_norm;
                 }
             }
         }
@@ -103,11 +101,6 @@ impl Bm25Index {
         let postings = self.postings.get(term).map(|v| v.len()).unwrap_or(0);
         let n = self.num_docs as f32;
         ((n - postings as f32 + 0.5) / (postings as f32 + 0.5) + 1.0).ln()
-    }
-
-    /// Get the file path for a document ID.
-    pub fn doc_path(&self, doc_id: &str) -> Option<&str> {
-        self.doc_paths.get(doc_id).map(|s| s.as_str())
     }
 }
 
@@ -336,8 +329,7 @@ impl WikiIndexer {
             if key.ends_with(".md") && !key.ends_with("index.md") {
                 if let Some(data) = self.object_backend.get(&key).await? {
                     let content = String::from_utf8_lossy(&data);
-                    let doc_id = key.replace('/', "-");
-                    self.bm25.add_document(&doc_id, &key, &content);
+                    self.bm25.add_document(&key, &content);
                 }
             }
         }
@@ -347,10 +339,5 @@ impl WikiIndexer {
     /// Search the BM25 index for documents matching the query.
     pub fn search_bm25(&self, query: &str, top_k: usize) -> Vec<(String, f32)> {
         self.bm25.search(query, top_k)
-    }
-
-    /// Get the relative path for a BM25 document ID.
-    pub fn doc_path(&self, doc_id: &str) -> Option<&str> {
-        self.bm25.doc_path(doc_id)
     }
 }

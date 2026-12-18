@@ -321,7 +321,6 @@ mod tests {
                 .unwrap()
                 .iter()
                 .map(|(path, content)| cog_core::WikiDocument {
-                    id: path.clone(),
                     path: path.clone(),
                     title: path.clone(),
                     content: content.clone(),

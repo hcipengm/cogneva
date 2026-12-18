@@ -494,7 +494,7 @@ pub(crate) fn clip(text: &str, max_chars: usize) -> String {
 /// reranker above would be handed the same page in two shapes.
 fn wiki_entry(r: cog_core::WikiSearchResult) -> KnowledgeEntry {
     KnowledgeEntry {
-        id: r.document.id.clone(),
+        id: r.document.path.clone(),
         source: "wiki".into(),
         title: r.document.title.clone(),
         // A page arrives whole and has no size bound of its own, unlike the
@@ -635,7 +635,7 @@ impl KnowledgeBackend for UnifiedKnowledgeBackend {
             match wiki.search(query, recall).await {
                 Ok(results) => {
                     for r in results {
-                        if seen.insert(r.document.id.clone()) {
+                        if seen.insert(r.document.path.clone()) {
                             entries.push(wiki_entry(r));
                             contributed += 1;
                         }
@@ -656,7 +656,7 @@ impl KnowledgeBackend for UnifiedKnowledgeBackend {
                 match wiki.semantic_search(vector, recall).await {
                     Ok(results) => {
                         for r in results {
-                            if seen.insert(r.document.id.clone()) {
+                            if seen.insert(r.document.path.clone()) {
                                 entries.push(wiki_entry(r));
                                 contributed += 1;
                             }
@@ -1227,7 +1227,6 @@ mod tests {
     fn mock_wiki_rows() -> Vec<WikiSearchResult> {
         let doc = |id: &str, title: &str, content: &str, score: f32| WikiSearchResult {
             document: WikiDocument {
-                id: id.into(),
                 path: format!("{id}.md"),
                 title: title.into(),
                 content: content.into(),
@@ -1344,11 +1343,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            plainly[0].id, "doc-high",
+            plainly[0].id, "doc-high.md",
             "without a reranker the store's scores decide"
         );
         assert!(
-            !plainly.iter().any(|e| e.id == "doc-mid"),
+            !plainly.iter().any(|e| e.id == "doc-mid.md"),
             "the width the store was asked for does not reach the third row"
         );
 
@@ -1359,7 +1358,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            reranked[0].id, "doc-mid",
+            reranked[0].id, "doc-mid.md",
             "the reranker's order is the retrieval's order, and it reached a row \
              the store's own width never returned"
         );
@@ -1411,7 +1410,6 @@ mod tests {
     fn two_faced_row(id: &str, score: f32) -> WikiSearchResult {
         WikiSearchResult {
             document: WikiDocument {
-                id: id.into(),
                 path: format!("{id}.md"),
                 title: id.into(),
                 content: format!("{id} content"),
@@ -1541,15 +1539,15 @@ mod tests {
         let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
 
         assert!(
-            ids.contains(&"keyword-page"),
+            ids.contains(&"keyword-page.md"),
             "the keyword face's page is missing: {ids:?}"
         );
         assert!(
-            ids.contains(&"semantic-page"),
+            ids.contains(&"semantic-page.md"),
             "a page only the semantic face finds is the reason that face exists: {ids:?}"
         );
         assert_eq!(
-            ids.iter().filter(|id| **id == "shared-page").count(),
+            ids.iter().filter(|id| **id == "shared-page.md").count(),
             1,
             "a page both faces found is one page: {ids:?}"
         );
@@ -1567,8 +1565,8 @@ mod tests {
         let entries = backend.retrieve_relevant(&task, "query", 2).await.unwrap();
 
         assert_eq!(entries.len(), 2, "top_k truncation should apply");
-        assert_eq!(entries[0].id, "doc-high", "highest score first");
-        assert_eq!(entries[1].id, "doc-mid");
+        assert_eq!(entries[0].id, "doc-high.md", "highest score first");
+        assert_eq!(entries[1].id, "doc-mid.md");
         assert!(entries.iter().all(|e| e.source == "wiki"));
     }
 
@@ -1592,7 +1590,6 @@ mod tests {
         async fn search(&self, _query: &str, _top_k: usize) -> SFResult<Vec<WikiSearchResult>> {
             let doc = |id: &str, content: String| WikiSearchResult {
                 document: WikiDocument {
-                    id: id.into(),
                     path: format!("{id}.md"),
                     title: id.into(),
                     content,
@@ -1627,14 +1624,14 @@ mod tests {
         );
 
         let entries = backend.retrieve_relevant(&task, "query", 5).await.unwrap();
-        let long = entries.iter().find(|e| e.id == "page-long").unwrap();
+        let long = entries.iter().find(|e| e.id == "page-long.md").unwrap();
         assert_eq!(
             long.content.chars().count(),
             6_000,
             "检索交给调用方的正文必须与库里那一页等长，不再截断"
         );
 
-        let short = entries.iter().find(|e| e.id == "page-short").unwrap();
+        let short = entries.iter().find(|e| e.id == "page-short.md").unwrap();
         assert_eq!(short.content, "y".repeat(10));
     }
 

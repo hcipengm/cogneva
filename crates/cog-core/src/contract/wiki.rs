@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 /// A typed representation of a wiki document returned by read/search operations.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WikiDocument {
-    pub id: String,
+    /// Repository-relative path: the document's identity in the wiki.
     pub path: String,
     pub title: String,
     pub content: String,

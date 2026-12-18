@@ -9,7 +9,6 @@ use crate::vector_index::{IndexOutcome, WikiVectorIndex};
 /// Build a [`cog_core::WikiDocument`] from a key and content.
 fn wiki_doc_from_key(key: &str, content: &str) -> SFResult<cog_core::WikiDocument> {
     let rel = key.to_string();
-    let id = rel.replace(['/', '\\'], "-");
 
     let title = content
         .lines()
@@ -19,13 +18,12 @@ fn wiki_doc_from_key(key: &str, content: &str) -> SFResult<cog_core::WikiDocumen
             std::path::Path::new(key)
                 .file_stem()
                 .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_else(|| id.clone())
+                .unwrap_or_else(|| rel.clone())
         });
 
     let tags = extract_tags(content);
 
     Ok(cog_core::WikiDocument {
-        id,
         path: rel,
         title,
         content: content.to_string(),
@@ -297,8 +295,7 @@ impl cog_core::WikiBackend for WikiManager {
         // face would be the only place still claiming the page exists.
         if let Some(index) = self.vector_index.as_ref() {
             let rel = relative_path.replace('\\', "/");
-            let id = rel.replace(['/', '\\'], "-");
-            if let Err(e) = index.remove_document(&id).await {
+            if let Err(e) = index.remove_document(&rel).await {
                 tracing::warn!(
                     "wiki document {} was removed but its vector was not: {}",
                     rel,
@@ -330,7 +327,6 @@ impl cog_core::WikiBackend for WikiManager {
         for r in results {
             typed.push(cog_core::WikiSearchResult {
                 document: cog_core::WikiDocument {
-                    id: r.doc_id,
                     path: r.path,
                     title: r.title,
                     content: r.excerpt,
@@ -357,7 +353,6 @@ impl cog_core::WikiBackend for WikiManager {
         for r in results {
             typed.push(cog_core::WikiSearchResult {
                 document: cog_core::WikiDocument {
-                    id: r.doc_id,
                     path: r.path,
                     title: r.title,
                     content: r.excerpt,

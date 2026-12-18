@@ -499,7 +499,6 @@ mod tests {
                 .get(relative_path)
                 .ok_or_else(|| SFError::Validation(format!("missing wiki doc {relative_path}")))?;
             Ok(WikiDocument {
-                id: relative_path.into(),
                 path: relative_path.into(),
                 title: String::new(),
                 content: content.clone(),
