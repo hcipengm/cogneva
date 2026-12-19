@@ -265,11 +265,55 @@ if curl -fsS -H "Accept: $manifest_accept" "$SITE_REGISTRY_URL/v2/cogneva/manife
 fi
 
 # 3. public source rebuild: local git mirror first, then the public remotes.
+# When the direct public registries are unreachable (the normal case on CN
+# networks), use reachable public mirrors for the base image and toolchain.
+mirror_args=""
+add_mirror_arg() { mirror_args="$mirror_args --build-arg $1=$2"; }
+configure_public_build_mirrors() {
+    if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null https://registry-1.docker.io/v2/ 2>/dev/null; then
+        return 0
+    fi
+    for mirror in docker.m.daocloud.io docker.1ms.run docker.1panel.live hub.rat.dev; do
+        if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null "https://$mirror/v2/" 2>/dev/null; then
+            mkdir -p /etc/containers/registries.conf.d
+            printf 'unqualified-search-registries = ["docker.io"]\n[[registry]]\nprefix = "docker.io"\nlocation = "docker.io"\n[[registry.mirror]]\nlocation = "%s"\n' "$mirror" > /etc/containers/registries.conf.d/000-cogneva-mirrors.conf
+            break
+        fi
+    done
+    arch="$(uname -m)"
+    if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null "https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup/dist/$arch-unknown-linux-gnu/rustup-init" 2>/dev/null; then
+        add_mirror_arg RUST_TOOLCHAIN stable
+        add_mirror_arg RUSTUP_DIST_SERVER https://mirrors.tuna.tsinghua.edu.cn/rustup
+        add_mirror_arg RUSTUP_UPDATE_ROOT https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup
+    elif curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null "https://mirrors.ustc.edu.cn/rust-static/rustup/dist/$arch-unknown-linux-gnu/rustup-init" 2>/dev/null; then
+        add_mirror_arg RUST_TOOLCHAIN stable
+        add_mirror_arg RUSTUP_DIST_SERVER https://mirrors.ustc.edu.cn/rust-static
+        add_mirror_arg RUSTUP_UPDATE_ROOT https://mirrors.ustc.edu.cn/rust-static/rustup
+    fi
+    if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null https://rsproxy.cn/index/config.json 2>/dev/null; then
+        add_mirror_arg CARGO_REGISTRY_SPARSE https://rsproxy.cn/index/
+    elif curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null https://mirrors.ustc.edu.cn/crates.io-index/config.json 2>/dev/null; then
+        add_mirror_arg CARGO_REGISTRY_SPARSE https://mirrors.ustc.edu.cn/crates.io-index/
+    fi
+    for host in mirrors.tuna.tsinghua.edu.cn mirrors.ustc.edu.cn mirrors.aliyun.com; do
+        if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null "https://$host/ubuntu/dists/noble/Release" 2>/dev/null; then
+            add_mirror_arg APT_MIRROR_HOST "$host"
+            break
+        fi
+    done
+    for url in https://registry.npmmirror.com https://mirrors.cloud.tencent.com/npm https://repo.huaweicloud.com/repository/npm; do
+        if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null "$url/react" 2>/dev/null; then
+            add_mirror_arg NPM_REGISTRY "$url"
+            break
+        fi
+    done
+}
+configure_public_build_mirrors
 for remote in $SOURCE_REMOTES; do
     rm -rf /work/worktree
     mkdir -p /work/worktree
     if (cd /work/worktree && git init -q && git remote add origin "$remote" && (git fetch -q origin "$REV" || git fetch -q origin main) && git checkout -q "$REV"); then
-        if (cd /work/worktree && buildah --root "$root" --runroot "$runroot" bud --isolation chroot --network host --tls-verify=false --build-arg "VERSION=$REV" --build-arg "GIT_REVISION=$REV" -t "$push_image" -f Dockerfile .); then
+        if (cd /work/worktree && buildah --root "$root" --runroot "$runroot" bud --isolation chroot --network host --tls-verify=false --build-arg "VERSION=$REV" --build-arg "GIT_REVISION=$REV" --build-arg "VERSION_ID=$REV" $mirror_args -t "$push_image" -f Dockerfile .); then
             built_rev="$(buildah --root "$root" --runroot "$runroot" inspect --type image --format '{{.Docker.Config.Labels "org.opencontainers.image.revision"}}' "$push_image" 2>/dev/null || true)"
             if [ "$built_rev" != "$REV" ]; then
                 echo "site-image-supply source build produced revision ${built_rev:-<empty>} instead of $REV" >&2
@@ -540,6 +584,8 @@ mod tests {
         assert!(local < lan && lan < source && source < tunnel);
         assert!(script.contains("containerd.sock"));
         assert!(script.contains("source=containerd"));
+        assert!(script.contains("configure_public_build_mirrors"));
+        assert!(script.contains("docker.m.daocloud.io"));
         for mount in ["/host-usr", "/host-run"] {
             let volumes = job
                 .pointer("/spec/template/spec/containers/0/volumeMounts")
