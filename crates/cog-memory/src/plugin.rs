@@ -63,6 +63,7 @@ impl cog_core::SystemPlugin for MemoryPlugin {
             load_embedding_model,
             load_reranker_model,
             benchmark_isolation,
+            pg_acquire_timeout_secs,
         ) = {
             let config = ctx.config();
             // memory 是 cog-memory 自有配置段，自读 cogneva.json。
@@ -78,6 +79,7 @@ impl cog_core::SystemPlugin for MemoryPlugin {
                     memory.ingest.benchmark_namespaces.clone(),
                     memory.ingest.benchmark_canary_markers.clone(),
                 ),
+                config.system.pg_acquire_timeout_secs,
             )
         };
 
@@ -105,26 +107,46 @@ impl cog_core::SystemPlugin for MemoryPlugin {
             ctx.consume_service::<dyn cog_core::SchemaRunner>(),
             db_url,
         ) {
-            (Some(runner), Some(url)) => match crate::pg_summary_pool::connect(
-                &url,
-                pool_ceiling.unwrap_or(crate::pg_summary_pool::SUMMARY_POOL_CONNECTIONS),
-            )
-            .await
-            {
-                Ok(pool) => (Some(pool), Some(runner)),
-                Err(e) => {
-                    if strict_persistence {
-                        return Err(cog_core::SFError::Config(format!(
-                            "summary layer pool failed (strict_persistence=true): {e}"
-                        )));
+            (Some(runner), Some(url)) => {
+                let ceiling =
+                    pool_ceiling.unwrap_or(crate::pg_summary_pool::SUMMARY_POOL_CONNECTIONS);
+                let pool_result = if strict_persistence {
+                    let shutdown = ctx.consume::<cog_core::ShutdownSignal>();
+                    crate::pg_summary_pool::connect_retrying(
+                        &url,
+                        ceiling,
+                        std::time::Duration::from_secs(pg_acquire_timeout_secs),
+                        shutdown.as_deref(),
+                        |attempt, error| {
+                            warn!(
+                                attempt,
+                                error = %error,
+                                "summary layer pool connect failed at startup (strict_persistence=true); retrying while the startup signal allows"
+                            );
+                        },
+                    )
+                    .await
+                } else {
+                    crate::pg_summary_pool::connect(&url, ceiling)
+                        .await
+                        .map_err(|e| e.to_string())
+                };
+                match pool_result {
+                    Ok(pool) => (Some(pool), Some(runner)),
+                    Err(e) => {
+                        if strict_persistence {
+                            return Err(cog_core::SFError::Config(format!(
+                                "summary layer pool failed (strict_persistence=true): {e}"
+                            )));
+                        }
+                        warn!(
+                            error = %e,
+                            "summary layer pool failed; the summary and schema layers stay in-process"
+                        );
+                        (None, None)
                     }
-                    warn!(
-                        error = %e,
-                        "summary layer pool failed; the summary and schema layers stay in-process"
-                    );
-                    (None, None)
                 }
-            },
+            }
             (None, Some(_)) => {
                 if strict_persistence {
                     return Err(cog_core::SFError::Config(
