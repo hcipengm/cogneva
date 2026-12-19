@@ -2339,6 +2339,12 @@ pub(crate) fn admission_shortfall(
 /// controller does, so an unstated `maxSurge` reads as a surge rather than as
 /// none.
 pub(crate) fn deployment_surges(live: &serde_json::Value) -> bool {
+    // Only Deployment replaces its pods beside the old ones. StatefulSet and
+    // DaemonSet rolling updates delete an old pod before recreating it, so
+    // they need no extra quota for a second pod.
+    if live.get("kind").and_then(|k| k.as_str()) != Some("Deployment") {
+        return false;
+    }
     let strategy = live.get("spec").and_then(|s| s.get("strategy"));
     let kind = strategy
         .and_then(|s| s.get("type"))
@@ -7322,5 +7328,19 @@ data:
         assert!(
             cog_core::contract::env_supersede::env_cleanup_plan(&still_declared, &live).is_none()
         );
+    }
+
+    #[test]
+    fn only_deployments_surge_a_replacement_pod() {
+        let deployment = serde_json::json!({
+            "kind": "Deployment",
+            "spec": {"replicas": 1, "strategy": {"type": "RollingUpdate"}},
+        });
+        let statefulset = serde_json::json!({
+            "kind": "StatefulSet",
+            "spec": {"replicas": 1, "updateStrategy": {"type": "RollingUpdate"}},
+        });
+        assert!(deployment_surges(&deployment));
+        assert!(!deployment_surges(&statefulset));
     }
 }
