@@ -416,14 +416,17 @@ fn stateful_set(inputs: &Inputs) -> Result<Value, super::RenderError> {
                             {"name": "S3_SECRET_KEY", "valueFrom": {"secretKeyRef": {"name": cog_core::topology::SECRET_INTERNAL, "key": "s3-secret-key"}}},
                         ],
                         "ports": [{"name": "wal-archive", "containerPort": WAL_ARCHIVE_PORT}],
+                        // The listener binds loopback so only Patroni in this pod can
+                        // post WAL; kubelet HTTP probes dial the pod IP, so the probe
+                        // runs inside the container and dials the same loopback.
                         "readinessProbe": {
-                            "httpGet": {"path": "/healthz", "port": "wal-archive"},
+                            "exec": {"command": ["curl", "-fsS", format!("http://127.0.0.1:{WAL_ARCHIVE_PORT}/healthz")]},
                             "periodSeconds": WAL_SIDECAR_PROBE_PERIOD_SECONDS,
                             "timeoutSeconds": WAL_SIDECAR_PROBE_RESPONSE_SECONDS,
                             "failureThreshold": WAL_SIDECAR_PROBE_FAILURES,
                         },
                         "livenessProbe": {
-                            "httpGet": {"path": "/healthz", "port": "wal-archive"},
+                            "exec": {"command": ["curl", "-fsS", format!("http://127.0.0.1:{WAL_ARCHIVE_PORT}/healthz")]},
                             "periodSeconds": WAL_SIDECAR_PROBE_PERIOD_SECONDS,
                             "timeoutSeconds": WAL_SIDECAR_PROBE_RESPONSE_SECONDS,
                             "failureThreshold": WAL_SIDECAR_PROBE_FAILURES,
@@ -608,6 +611,14 @@ mod tests {
             .expect("wal-archive sidecar");
         assert_eq!(sidecar["args"][0], "wal-archive-server");
         assert_eq!(sidecar["ports"][0]["containerPort"], WAL_ARCHIVE_PORT);
+        for probe in ["readinessProbe", "livenessProbe"] {
+            assert!(sidecar[probe].get("httpGet").is_none());
+            assert_eq!(sidecar[probe]["exec"]["command"][0], "curl");
+            assert_eq!(
+                sidecar[probe]["exec"]["command"][2],
+                format!("http://127.0.0.1:{WAL_ARCHIVE_PORT}/healthz")
+            );
+        }
         assert_eq!(sidecar["volumeMounts"][0]["mountPath"], "/etc/cogneva");
         let keys: Vec<&str> = sidecar["env"]
             .as_array()
