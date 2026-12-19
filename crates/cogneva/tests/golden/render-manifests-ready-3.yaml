@@ -3642,6 +3642,8 @@ spec:
           value: http://localhost:8080/metrics
         - name: COGNEVA_SELF_EVOLUTION_EXECUTOR_ENABLED
           value: 'false'
+        - name: COGNEVA_MEMORY_ENABLED
+          value: 'false'
         - name: GIT_CONFIG_COUNT
           value: '1'
         - name: GIT_CONFIG_KEY_0
