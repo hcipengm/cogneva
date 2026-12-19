@@ -10502,7 +10502,7 @@ impl MainlineDeployer {
         Ok(())
     }
 
-    /// 主线滚动 Job 的节点偏好：优先调度到 server 站（node1/2/3 同在物理 LAN，
+    /// 主线滚动 Job 的节点偏好：优先调度到 server 站（该站节点同在物理 LAN，
     /// Job 拉取的新镜像从同站 writer registry 走 LAN）。用 preferred 而不是
     /// required：单节点/标准 K8s 或 server 站暂时排不下时仍能调度，不让滚动卡死。
     const ROLLOUT_JOB_PREFERRED_SITE: &str = "server";
