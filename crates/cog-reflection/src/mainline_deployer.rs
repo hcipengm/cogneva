@@ -9757,10 +9757,27 @@ impl MainlineDeployer {
                         ])
                         .await
                         .unwrap_or_default();
-                    let path = crate::site_image_supply::path_from_termination_message(&message)
-                        .unwrap_or("unknown");
-                    if path == "tunnel" {
-                        warn!(site = %site, rev = %rev12(rev), job = %job, path, "site image supply: site image reached the registry through the last-resort tunnel");
+                    let Some(result) = crate::site_image_supply::parse_supply_result(&message)
+                    else {
+                        warn!(site = %site, rev = %rev12(rev), job = %job, "site image supply: job completed without path evidence; holding the rollout");
+                        return Ok(false);
+                    };
+                    if let Err(error) = crate::site_image_supply::verify_supply_result(&result) {
+                        warn!(site = %site, rev = %rev12(rev), job = %job, %error, "site image supply: job path violates the priority rule; holding the rollout");
+                        return Ok(false);
+                    }
+                    let path = result.path.label();
+                    if result.path == crate::site_image_supply::SupplyPath::CrossSiteTunnel {
+                        warn!(
+                            site = %site,
+                            rev = %rev12(rev),
+                            job = %job,
+                            path,
+                            local = result.observation.local_present,
+                            site_lan = result.observation.site_lan_present,
+                            public_source = result.observation.public_source_reachable,
+                            "site image supply: site image reached the registry through the last-resort tunnel; earlier paths were unavailable"
+                        );
                     } else {
                         info!(site = %site, rev = %rev12(rev), job = %job, path, "site image supply: site image job finished");
                     }

@@ -48,6 +48,17 @@ impl SupplyPath {
             Self::Hold => "hold",
         }
     }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label {
+            "local" => Some(Self::Local),
+            "site-lan" => Some(Self::SiteLan),
+            "source-build" => Some(Self::SourceBuild),
+            "tunnel" => Some(Self::CrossSiteTunnel),
+            "hold" => Some(Self::Hold),
+            _ => None,
+        }
+    }
 }
 
 /// What was observed for one `(site, image)` pair before choosing a path.
@@ -165,17 +176,54 @@ mkdir -p "$root" "$runroot"
 push_image="$SITE_REGISTRY_HOST/cogneva:$TAG"
 src_image="$WRITER_REGISTRY_HOST/cogneva:$TAG"
 
-record_path() {
-    printf 'site-image-supply path=%s %s\n' "$1" "${2:-}"
-    printf 'path=%s\n' "$1" >> /dev/termination-log 2>/dev/null || true
+record_result() {
+    path="$1"; local_flag="$2"; lan_flag="$3"; public_flag="$4"; tunnel_flag="$5"; detail="${6:-}"
+    printf 'site-image-supply path=%s local=%s site_lan=%s public_source=%s tunnel=%s %s\n' \
+        "$path" "$local_flag" "$lan_flag" "$public_flag" "$tunnel_flag" "$detail"
+    printf 'path=%s local=%s site_lan=%s public_source=%s tunnel=%s\n' \
+        "$path" "$local_flag" "$lan_flag" "$public_flag" "$tunnel_flag" >> /dev/termination-log 2>/dev/null || true
 }
 
-# 1. local: an image with this revision is already in this node's buildah store.
+# Host containerd/ctr view, so an image already present on this node counts as
+# the local path even if it was loaded by k3s rather than buildah.
+ctr_kind=""
+containerd_sock=""
+for sock in /host-run/k3s/containerd/containerd.sock /host-run/containerd/containerd.sock; do
+    if [ -S "$sock" ]; then
+        if [ -x /host-usr/local/bin/k3s ]; then
+            ctr_kind=k3s; containerd_sock="$sock"; break
+        elif [ -x /host-usr/bin/ctr ]; then
+            ctr_kind=ctr; containerd_sock="$sock"; break
+        elif [ -x /host-usr/bin/nerdctl ]; then
+            ctr_kind=nerdctl; containerd_sock="$sock"; break
+        fi
+    fi
+done
+
+ctr_run() {
+    case "$ctr_kind" in
+        k3s) /host-usr/local/bin/k3s ctr --address "$containerd_sock" -n k8s.io "$@" ;;
+        ctr) /host-usr/bin/ctr --address "$containerd_sock" -n k8s.io "$@" ;;
+        nerdctl) /host-usr/bin/nerdctl -a "$containerd_sock" -n k8s.io "$@" ;;
+        *) return 1 ;;
+    esac
+}
+
+# 1. local: an image with this revision is already on this node (containerd or
+# the shared buildah store). Push that local image to the site registry.
+if [ -n "$ctr_kind" ]; then
+    if ctr_run images ls -q 2>/dev/null | grep -Fxq "localhost:30500/cogneva:$TAG"; then
+        if ctr_run images push --plain-http "$push_image" "localhost:30500/cogneva:$TAG" >/dev/null 2>&1; then
+            record_result local 1 0 0 0 "source=containerd"
+            exit 0
+        fi
+    fi
+fi
 if buildah --root "$root" --runroot "$runroot" images --format '{{.Name}}:{{.Tag}}' 2>/dev/null | grep -Fxq "$push_image"; then
     rev="$(buildah --root "$root" --runroot "$runroot" inspect --type image --format '{{.Docker.Config.Labels "org.opencontainers.image.revision"}}' "$push_image" 2>/dev/null || true)"
     if [ "$rev" = "$REV" ]; then
         if buildah --root "$root" --runroot "$runroot" push --tls-verify=false "$push_image"; then
-            record_path local
+            record_result local 1 0 0 0 "source=buildah"
             exit 0
         fi
     fi
@@ -188,7 +236,7 @@ if curl -fsS -H "Accept: $manifest_accept" "$SITE_REGISTRY_URL/v2/cogneva/manife
     if [ -n "$cfg_digest" ] && curl -fsS "$SITE_REGISTRY_URL/v2/cogneva/blobs/$cfg_digest" -o /tmp/site-config.json 2>/dev/null; then
         served_rev="$(python3 -c 'import json; print(json.load(open("/tmp/site-config.json")).get("config",{}).get("Labels",{}).get("org.opencontainers.image.revision",""))' 2>/dev/null || true)"
         if [ "$served_rev" = "$REV" ]; then
-            record_path site-lan
+            record_result site-lan 0 1 0 0 "source=site-registry"
             exit 0
         fi
     fi
@@ -206,7 +254,7 @@ for remote in $SOURCE_REMOTES; do
                 continue
             fi
             if buildah --root "$root" --runroot "$runroot" push --tls-verify=false "$push_image"; then
-                record_path source-build "remote=$remote"
+                record_result source-build 0 0 1 0 "remote=$remote"
                 exit 0
             fi
         fi
@@ -218,12 +266,12 @@ if [ "${TUNNEL_FALLBACK:-0}" = "1" ]; then
     if buildah --root "$root" --runroot "$runroot" pull --tls-verify=false "$src_image" \
         && buildah --root "$root" --runroot "$runroot" tag "$src_image" "$push_image" \
         && buildah --root "$root" --runroot "$runroot" push --tls-verify=false "$push_image"; then
-        record_path tunnel
+        record_result tunnel 0 0 0 1 "source=writer-registry"
         exit 0
     fi
 fi
 
-record_path hold "all supply paths failed"
+record_result hold 0 0 0 0 "all supply paths failed"
 exit 1
 "#
     .to_string()
@@ -286,13 +334,17 @@ pub fn site_build_job(spec: &SiteBuildJobSpec<'_>, registry_port: u16) -> Value 
                         "volumeMounts": [
                             {"name": "buildah-store", "mountPath": "/var/lib/containers"},
                             {"name": "site-build-work", "mountPath": "/work"},
-                            {"name": "git-mirror", "mountPath": "/host-git-mirror", "readOnly": true}
+                            {"name": "git-mirror", "mountPath": "/host-git-mirror", "readOnly": true},
+                            {"name": "host-usr", "mountPath": "/host-usr", "readOnly": true},
+                            {"name": "host-run", "mountPath": "/host-run", "readOnly": false}
                         ]
                     }],
                     "volumes": [
                         {"name": "buildah-store", "hostPath": {"path": "/var/lib/cogneva-buildah", "type": "DirectoryOrCreate"}},
                         {"name": "site-build-work", "emptyDir": {}},
-                        {"name": "git-mirror", "hostPath": {"path": "/var/lib/cogneva-data/git-mirror", "type": "DirectoryOrCreate"}}
+                        {"name": "git-mirror", "hostPath": {"path": "/var/lib/cogneva-data/git-mirror", "type": "DirectoryOrCreate"}},
+                        {"name": "host-usr", "hostPath": {"path": "/usr", "type": "Directory"}},
+                        {"name": "host-run", "hostPath": {"path": "/run", "type": "Directory"}}
                     ]
                 }
             }
@@ -300,12 +352,87 @@ pub fn site_build_job(spec: &SiteBuildJobSpec<'_>, registry_port: u16) -> Value 
     })
 }
 
+/// What the site build Job observed and which path it actually took. The
+/// deployer parses this back and checks it against `select_path`; a Job that
+/// claims a later path while an earlier one was observed is rejected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SupplyResult {
+    pub path: SupplyPath,
+    pub observation: SiteImageObservation,
+}
+
+/// Parse the structured `path=... local=... site_lan=... public_source=...
+/// tunnel=...` line a build Job writes to stdout and its termination message.
+pub fn parse_supply_result(message: &str) -> Option<SupplyResult> {
+    for line in message.lines() {
+        let line = line.trim();
+        if !line.starts_with("path=") {
+            continue;
+        }
+        let mut path = None;
+        let mut local = None;
+        let mut lan = None;
+        let mut public = None;
+        let mut tunnel = None;
+        for token in line.split_whitespace() {
+            let Some((key, value)) = token.split_once('=') else {
+                continue;
+            };
+            match key {
+                "path" => path = SupplyPath::from_label(value),
+                "local" => local = parse_bool_flag(value),
+                "site_lan" => lan = parse_bool_flag(value),
+                "public_source" => public = parse_bool_flag(value),
+                "tunnel" => tunnel = parse_bool_flag(value),
+                _ => {}
+            }
+        }
+        return Some(SupplyResult {
+            path: path?,
+            observation: SiteImageObservation {
+                local_present: local?,
+                site_lan_present: lan?,
+                public_source_reachable: public?,
+                tunnel_available: tunnel?,
+            },
+        });
+    }
+    None
+}
+
+fn parse_bool_flag(value: &str) -> Option<bool> {
+    match value {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Check that a Job's claimed path is exactly what the shared priority rule
+/// says to pick for the observations the Job reported. `Hold` is never a
+/// successful supply result.
+pub fn verify_supply_result(result: &SupplyResult) -> Result<(), String> {
+    if result.path == SupplyPath::Hold {
+        return Err("site build job ended in hold".to_string());
+    }
+    let expected = select_path(result.observation);
+    if expected.path != result.path {
+        return Err(format!(
+            "site build job used path {} but the priority rule requires {} ({})",
+            result.path.label(),
+            expected.path.label(),
+            expected.reason
+        ));
+    }
+    Ok(())
+}
+
 /// Read the path a site build Job wrote to its termination message.
 pub fn path_from_termination_message(message: &str) -> Option<&str> {
     message.lines().find_map(|line| {
-        line.trim()
-            .strip_prefix("path=")
-            .map(str::trim)
+        let rest = line.trim().strip_prefix("path=")?;
+        rest.split_whitespace()
+            .next()
             .filter(|path| !path.is_empty())
     })
 }
@@ -370,15 +497,26 @@ mod tests {
             .pointer("/spec/template/spec/containers/0/command/2")
             .and_then(Value::as_str)
             .expect("the build script");
-        let local = script.find("record_path local").expect("local branch");
+        let local = script.find("record_result local").expect("local branch");
         let lan = script
-            .find("record_path site-lan")
+            .find("record_result site-lan")
             .expect("site-lan branch");
         let source = script
-            .find("record_path source-build")
+            .find("record_result source-build")
             .expect("source-build branch");
-        let tunnel = script.find("record_path tunnel").expect("tunnel branch");
+        let tunnel = script.find("record_result tunnel").expect("tunnel branch");
         assert!(local < lan && lan < source && source < tunnel);
+        assert!(script.contains("containerd.sock"));
+        assert!(script.contains("source=containerd"));
+        for mount in ["/host-usr", "/host-run"] {
+            let volumes = job
+                .pointer("/spec/template/spec/containers/0/volumeMounts")
+                .and_then(Value::as_array)
+                .expect("volumeMounts");
+            assert!(volumes
+                .iter()
+                .any(|m| m.get("mountPath") == Some(&json!(mount))));
+        }
         let env = job
             .pointer("/spec/template/spec/containers/0/env")
             .and_then(Value::as_array)
@@ -398,6 +536,32 @@ mod tests {
         let message = "site-image-supply path=source-build remote=https://gitee.com/hcipengm/cogneva.git\npath=source-build\n";
         assert_eq!(path_from_termination_message(message), Some("source-build"));
         assert_eq!(path_from_termination_message("no path here"), None);
+    }
+
+    #[test]
+    fn a_job_result_must_match_the_priority_rule_for_its_observations() {
+        let local = parse_supply_result(
+            "site-image-supply path=local local=1 site_lan=1 public_source=1 tunnel=1 source=containerd\npath=local local=1 site_lan=1 public_source=1 tunnel=1\n",
+        )
+        .expect("parsed local result");
+        assert_eq!(local.path, SupplyPath::Local);
+        verify_supply_result(&local).expect("local wins over every later path");
+
+        let valid_tunnel =
+            parse_supply_result("path=tunnel local=0 site_lan=0 public_source=0 tunnel=1\n")
+                .expect("parsed tunnel");
+        verify_supply_result(&valid_tunnel)
+            .expect("tunnel is allowed only when earlier paths are unavailable");
+
+        let invalid_tunnel =
+            parse_supply_result("path=tunnel local=1 site_lan=0 public_source=0 tunnel=1\n")
+                .expect("parsed invalid tunnel");
+        assert!(verify_supply_result(&invalid_tunnel).is_err());
+
+        let hold = parse_supply_result("path=hold local=0 site_lan=0 public_source=0 tunnel=0\n")
+            .expect("parsed hold");
+        assert!(verify_supply_result(&hold).is_err());
+        assert!(parse_supply_result("path=tunnel\n").is_none());
     }
 
     #[test]
