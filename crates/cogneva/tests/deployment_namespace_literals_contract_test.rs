@@ -283,10 +283,11 @@ fn the_scanner_sees_the_config_default_shape() {
 /// 命名空间之后，`kubectl -n <旧名字> get` 照样退 0 并读回空表，脚本接着按「什么都没有」
 /// 往下走，装完报成功。
 ///
-/// 人口是三个目录下的一层 `.sh`（`deploy/scripts`、`deploy/k3s`、`.github/scripts`）。
-/// `deploy/observability/` 不在人口里：那套观测栈声明的是自己的命名空间
-/// （chart values 里另有一行），拿平台的名字去判它，红的是它的正当声明。
-const SCRIPT_DIRS: &[&str] = &["deploy/scripts", "deploy/k3s", ".github/scripts"];
+/// 人口是两个目录下的一层 `.sh`（`deploy/scripts`、`.github/scripts`）。`deploy/k3s`
+/// 已随静态树退场，不再有脚本入口；`deploy/observability/` 不在人口里：那套观测栈
+/// 声明的是自己的命名空间（chart values 里另有一行），拿平台的名字去判它，红的是
+/// 它的正当声明。
+const SCRIPT_DIRS: &[&str] = &["deploy/scripts", ".github/scripts"];
 
 /// 人口下限。少到这个数以下说明扫描本身指错了地方——那与「全都一致」在输出上分不开。
 const SCRIPT_FLOOR: usize = 8;
