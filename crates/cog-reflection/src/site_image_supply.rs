@@ -217,9 +217,11 @@ ctr_run() {
 # 1. local: an image with this revision is already on this node (containerd or
 # the shared buildah store). Push that local image to the site registry.
 if [ -n "$ctr_kind" ]; then
-    ctr_ref="$local_registry/cogneva:$TAG"
-    if ctr_run images ls -q 2>/dev/null | grep -Fxq "$ctr_ref"; then
-        inspect="$(ctr_run images inspect "$ctr_ref" 2>/dev/null || true)"
+    local_alias="$(printf '%s' "$local_registry" | sed 's/^localhost:/127.0.0.1:/')"
+    for ref_host in "$local_registry" "$local_alias"; do
+        ctr_ref="$ref_host/cogneva:$TAG"
+        ctr_run images ls -q 2>/dev/null | grep -Fxq "$ctr_ref" || continue
+        inspect="$(ctr_run images inspect --content "$ctr_ref" 2>/dev/null || true)"
         ctr_rev="$(printf '%s' "$inspect" | python3 -c 'import sys,json
 try:
     d=json.load(sys.stdin)
@@ -239,7 +241,7 @@ if isinstance(d, dict):
             record_result local 1 0 0 0 "source=containerd"
             exit 0
         fi
-    fi
+    done
 fi
 if buildah --root "$root" --runroot "$runroot" images --format '{{.Name}}:{{.Tag}}' 2>/dev/null | grep -Fxq "$push_image"; then
     rev="$(buildah --root "$root" --runroot "$runroot" inspect --type image --format '{{.Docker.Config.Labels "org.opencontainers.image.revision"}}' "$push_image" 2>/dev/null || true)"
