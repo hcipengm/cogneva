@@ -14,7 +14,9 @@ use std::collections::BTreeSet;
 fn deploy_k3s_holds_no_handwritten_yaml_manifests() {
     let k3s = repo_root().join("deploy/k3s");
     let mut yaml_files = Vec::new();
-    common::routes::walk(&k3s, &["yaml", "yml"], &mut yaml_files);
+    if k3s.is_dir() {
+        common::routes::walk(&k3s, &["yaml", "yml"], &mut yaml_files);
+    }
     let names: BTreeSet<String> = yaml_files
         .iter()
         .map(|path| {

@@ -30,10 +30,10 @@ trap 'rm -rf "${work}"' EXIT
 
 case_dir() {
     local d="${work}/$1"
-    mkdir -p "$d/deploy"
-    cp -a "${repo}/deploy/k3s" "$d/deploy/k3s"
-    cp -a "${repo}/deploy/k8s" "$d/deploy/k8s"
-        printf '%s' "$d"
+    mkdir -p "$d/deploy/k3s" "$d/deploy/k8s"
+    [ ! -d "${repo}/deploy/k3s" ] || cp -a "${repo}/deploy/k3s/." "$d/deploy/k3s/"
+    [ ! -d "${repo}/deploy/k8s" ] || cp -a "${repo}/deploy/k8s/." "$d/deploy/k8s/"
+    printf '%s' "$d"
 }
 
 run() { bash "$gate" --check "$1" 2>&1; }

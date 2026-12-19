@@ -18,9 +18,9 @@ trap 'rm -rf "${work}"' EXIT
 bash "${here}/../lib/rendered-cache.sh" --ensure "${repo}" >/dev/null 2>&1 || true
 
 base="${work}/base"
-mkdir -p "$base/deploy"
-cp -a "${repo}/deploy/k3s" "$base/deploy/k3s"
-cp -a "${repo}/deploy/k8s" "$base/deploy/k8s"
+mkdir -p "$base/deploy/k3s" "$base/deploy/k8s"
+[ ! -d "${repo}/deploy/k3s" ] || cp -a "${repo}/deploy/k3s/." "$base/deploy/k3s/"
+[ ! -d "${repo}/deploy/k8s" ] || cp -a "${repo}/deploy/k8s/." "$base/deploy/k8s/"
 cp -a "${repo}/deploy/scripts" "$base/deploy/scripts"
 cp -a "${repo}/deploy/rendered" "$base/deploy/rendered"
 [ ! -d "${repo}/deploy/observability" ] || cp -a "${repo}/deploy/observability" "$base/deploy/observability"
