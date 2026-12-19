@@ -131,6 +131,35 @@ pub struct SiteBuildJobSpec<'a> {
     pub local_registry: &'a str,
 }
 
+/// Pick the Job's builder image from the tags the target site's own registry
+/// serves. New sites carry the bootstrap-seeded `:local`; old sites that never
+/// received it still have a mainline tag that already ran there, and any of
+/// those images carries buildah/git. The builder image only supplies the tools
+/// for the supply Job; the image being built is still the requested revision.
+pub fn builder_image_for_site(
+    tags: &[String],
+    preferred_main_tag: Option<&str>,
+    local_registry: &str,
+) -> String {
+    let registry = local_registry.trim_end_matches('/');
+    if let Some(tag) = preferred_main_tag.filter(|tag| tags.iter().any(|t| t == *tag)) {
+        return format!(
+            "{registry}/{}:{tag}",
+            crate::mainline_deployer::IMAGE_REPOSITORY
+        );
+    }
+    if tags.iter().any(|tag| tag == "local") {
+        return crate::mainline_deployer::local_image(registry);
+    }
+    if let Some(tag) = tags.iter().find(|tag| tag.starts_with("main-")) {
+        return format!(
+            "{registry}/{}:{tag}",
+            crate::mainline_deployer::IMAGE_REPOSITORY
+        );
+    }
+    crate::mainline_deployer::local_image(registry)
+}
+
 /// The immutable tag name for a revision, matching `mainline_deployer::main_tag`.
 pub fn image_tag(rev: &str) -> String {
     format!("main-{}", crate::mainline_deployer::rev12(rev))
@@ -156,7 +185,7 @@ pub fn job_name(site: &str, rev: &str) -> String {
     format!("{JOB_PREFIX}{site_part}-{short}")
 }
 
-fn site_registry_host(namespace: &str, site: &str, port: u16) -> String {
+pub fn site_registry_host(namespace: &str, site: &str, port: u16) -> String {
     format!(
         "{}.{}.{}:{}",
         cache_name(site),
@@ -642,6 +671,27 @@ mod tests {
             .expect("parsed hold");
         assert!(verify_supply_result(&hold).is_err());
         assert!(parse_supply_result("path=tunnel\n").is_none());
+    }
+
+    #[test]
+    fn the_builder_image_uses_the_site_registry_tag_that_exists() {
+        let tags = vec!["local".to_string(), "main-aaa".to_string()];
+        assert_eq!(
+            builder_image_for_site(&tags, Some("main-aaa"), "localhost:30500"),
+            "localhost:30500/cogneva:main-aaa"
+        );
+        assert_eq!(
+            builder_image_for_site(&["main-aaa".to_string()], None, "localhost:30500"),
+            "localhost:30500/cogneva:main-aaa"
+        );
+        assert_eq!(
+            builder_image_for_site(&["local".to_string()], Some("main-new"), "localhost:30500"),
+            "localhost:30500/cogneva:local"
+        );
+        assert_eq!(
+            builder_image_for_site(&[], None, "localhost:30500"),
+            "localhost:30500/cogneva:local"
+        );
     }
 
     #[test]

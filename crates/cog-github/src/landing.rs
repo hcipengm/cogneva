@@ -2880,7 +2880,16 @@ pub async fn ensure_workdir(
         let mut cloned = false;
         for candidate in &routes {
             let started = std::time::Instant::now();
-            let output = tokio::process::Command::new("git")
+            let mut clone = tokio::process::Command::new("git");
+            // A local seed repo is owned by the host (root), not by the
+            // container uid; Git's safe.directory is honored from the command
+            // line for clone (and its child upload-pack), so a read-only seed
+            // never falls through to the gateway route and hangs on an
+            // unreachable public host.
+            if std::path::Path::new(&candidate.url).is_absolute() {
+                clone.args(["-c", &format!("safe.directory={}", candidate.url)]);
+            }
+            let output = clone
                 .arg("clone")
                 .arg(&candidate.url)
                 .arg(&workdir)

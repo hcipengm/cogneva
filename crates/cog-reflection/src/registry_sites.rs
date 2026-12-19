@@ -23,10 +23,12 @@
 //! kubelet silently turn the last path into the first one.
 //!
 //! Ownership is deliberately narrow. Objects the controller creates carry
-//! `cogneva.io/registry-owner=site-controller`; objects with Helm ownership are
-//! never patched or deleted here. A site removed from the node labels loses only
-//! the controller's own objects, so a Helm-managed site cannot be collected by a
-//! label typo.
+//! `cogneva.io/registry-owner=site-controller`; a site removed from the node
+//! labels loses only the controller's own objects, so a Helm-managed site cannot
+//! be collected by a label typo. Existing Helm-owned caches are still brought
+//! onto the current contract by two narrow legacy patches: removing the retired
+//! writer proxy env and moving `volume-walker` onto the declared runtime image
+//! (same source revision as the rest of the release).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Stdio;
@@ -368,7 +370,9 @@ if wget -q -T 5 -O /tmp/writer-tags.json "$url" && grep -q '"tags"' /tmp/writer-
 else
   echo "writer tag list unavailable; keeping cached tags this start"
 fi
-exec registry garbage-collect -m /etc/docker/registry/config.yml
+if ! registry garbage-collect -m /etc/docker/registry/config.yml; then
+  echo "registry cache garbage-collect failed; starting the registry with the existing storage so reads continue" >&2
+fi
 "#,
         root = config.root_dir,
         url = url,
@@ -677,6 +681,31 @@ async fn apply(config: &CacheConfig, manifest: &Value) -> Result<(), String> {
 
 /// JSON patch removing the retired writer proxy env from a legacy cache
 /// container, or `None` when the cache no longer carries it.
+/// JSON patch moving an existing cache's `volume-walker` onto the declared
+/// runtime image, or `None` when it already runs it. Like the proxy removal
+/// this is a migration patch for legacy (including Helm-owned) caches, so the
+/// sidecar binary carries the same source revision as the release instead of
+/// an old image that would recreate retired tables or read stale schemas.
+fn walker_image_patch(deployment: &Value, desired: &str) -> Option<String> {
+    let containers = deployment
+        .pointer("/spec/template/spec/containers")
+        .and_then(Value::as_array)?;
+    for (ci, container) in containers.iter().enumerate() {
+        if container.get("name").and_then(Value::as_str) != Some("volume-walker") {
+            continue;
+        }
+        let image = container.get("image").and_then(Value::as_str).unwrap_or("");
+        if image != desired {
+            return Some(format!(
+                "[{{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/{ci}/image\",\"value\":\"{}\"}}]",
+                desired.replace('\\', "\\\\").replace('"', "\\\"")
+            ));
+        }
+        return None;
+    }
+    None
+}
+
 fn remove_writer_proxy_patch(deployment: &Value) -> Option<String> {
     let containers = deployment
         .pointer("/spec/template/spec/containers")
@@ -765,6 +794,20 @@ pub async fn round(config: &CacheConfig) -> Result<usize, String> {
                     errors.push(format!("remove writer proxy from {cache}: {error}"));
                 } else {
                     tracing::info!(site = %site, cache = %cache, "registry site: removed the writer pull-through proxy from a legacy cache");
+                }
+            }
+            if let Some(patch) = walker_image_patch(existing, &config.walker_image) {
+                if let Err(error) =
+                    kubectl(&["patch", "deployment", &cache, "--type=json", "-p", &patch]).await
+                {
+                    errors.push(format!("move volume-walker image on {cache}: {error}"));
+                } else {
+                    tracing::info!(
+                        site = %site,
+                        cache = %cache,
+                        image = %config.walker_image,
+                        "registry site: moved a legacy cache volume-walker onto the declared runtime image"
+                    );
                 }
             }
         }
@@ -1054,6 +1097,27 @@ mod tests {
         assert!(script.contains("/v2/cogneva/tags/list"));
         assert!(script.contains("no longer on the writer"));
         assert!(script.contains("garbage-collect -m"));
+        assert!(script.contains("garbage-collect failed; starting the registry"));
+    }
+
+    #[test]
+    fn a_legacy_cache_walker_is_moved_onto_the_declared_runtime_image() {
+        let legacy = json!({"spec": {"template": {"spec": {"containers": [
+            {"name": "registry", "image": "registry:2"},
+            {"name": "volume-walker", "image": "127.0.0.1:30500/cogneva:main-old"}
+        ]}}}});
+        assert_eq!(
+            walker_image_patch(&legacy, "localhost:30500/cogneva:main-new").as_deref(),
+            Some("[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/1/image\",\"value\":\"localhost:30500/cogneva:main-new\"}]")
+        );
+        let current = json!({"spec": {"template": {"spec": {"containers": [
+            {"name": "registry", "image": "registry:2"},
+            {"name": "volume-walker", "image": "localhost:30500/cogneva:main-new"}
+        ]}}}});
+        assert_eq!(
+            walker_image_patch(&current, "localhost:30500/cogneva:main-new"),
+            None
+        );
     }
 
     #[test]
