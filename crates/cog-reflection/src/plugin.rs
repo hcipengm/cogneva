@@ -203,6 +203,16 @@ impl Default for ReflectionPlugin {
     }
 }
 
+fn memory_disabled_value(value: &str) -> bool {
+    matches!(value.trim().to_ascii_lowercase().as_str(), "false" | "0")
+}
+
+fn memory_disabled_by_env() -> bool {
+    std::env::var(cog_core::env::ENV_MEMORY_ENABLED)
+        .ok()
+        .is_some_and(|value| memory_disabled_value(&value))
+}
+
 #[async_trait::async_trait]
 impl cog_core::SystemPlugin for ReflectionPlugin {
     fn name(&self) -> &'static str {
@@ -389,8 +399,11 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
 
         // A missing memory backend means learned state would be dropped on
         // restart, which is what strict_persistence forbids. A missing LLM
-        // only lowers reflection quality, so it is not gated.
-        if strict_persistence && memory_backend.is_none() {
+        // only lowers reflection quality, so it is not gated. When persistent
+        // memory is explicitly disabled for this role (the stateless worker
+        // edge), there is no persistent learning to drop and the in-memory
+        // engine is the intended mode.
+        if strict_persistence && memory_backend.is_none() && !memory_disabled_by_env() {
             return Err(cog_core::SFError::Config(
                 "ReflectionEngine has no MemoryBackend; in-memory mode would drop persistent learning (strict_persistence=true)".into(),
             ));
@@ -6503,6 +6516,22 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn memory_disabled_env_allows_strict_persistence_without_a_memory_backend() {
+        for value in ["false", "0", " FALSE ", "0 "] {
+            assert!(
+                memory_disabled_value(value),
+                "{value:?} should disable memory"
+            );
+        }
+        for value in ["true", "1", "yes", ""] {
+            assert!(
+                !memory_disabled_value(value),
+                "{value:?} should not disable memory"
+            );
         }
     }
 }

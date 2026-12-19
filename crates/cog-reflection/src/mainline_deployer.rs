@@ -9693,6 +9693,36 @@ impl MainlineDeployer {
         Ok(())
     }
 
+    /// Read the tags the target site's own registry currently serves. Empty on
+    /// any error; the builder-image chooser then falls back to the site-seeded
+    /// `:local` tag.
+    async fn site_registry_tags(&self, host: &str) -> Vec<String> {
+        let url = format!("http://{host}/v2/{IMAGE_REPOSITORY}/tags/list");
+        let output = tokio::process::Command::new("curl")
+            .args(["-fsS", "--max-time", "5", &url])
+            .output()
+            .await;
+        let Ok(output) = output else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        serde_json::from_slice::<serde_json::Value>(&output.stdout)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("tags")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|tags| {
+                        tags.iter()
+                            .filter_map(|tag| tag.as_str().map(str::to_string))
+                            .collect()
+                    })
+            })
+            .unwrap_or_default()
+    }
+
     /// Make sure every non-writer site has `rev` in its own local registry
     /// before a rollout patches workloads there. One Job per `(site, rev)` runs
     /// on a node of that site and follows the fixed path order: local containerd
@@ -9712,8 +9742,6 @@ impl MainlineDeployer {
         if sites.is_empty() {
             return Ok(true);
         }
-        let local_fallback = local_image(&self.pull_endpoint());
-        let builder_image = &local_fallback;
         let remotes = std::env::var("COGNEVA_SITE_SOURCE_REMOTES")
             .ok()
             .filter(|v| !v.trim().is_empty())
@@ -9737,6 +9765,12 @@ impl MainlineDeployer {
             reason = planned.reason,
             "site image supply: planned path for non-writer sites"
         );
+        let preferred_main_tag = self.deployed_images().await.ok().and_then(|images| {
+            images
+                .iter()
+                .find_map(|image| image.rsplit_once(':').map(|(_, tag)| tag.to_string()))
+                .filter(|tag| tag.starts_with("main-"))
+        });
         for site in sites {
             if site == settings.writer_site {
                 info!(site = %site, rev = %rev12(rev), "site image supply: writer site uses the local build");
@@ -9794,12 +9828,23 @@ impl MainlineDeployer {
                     return Ok(false);
                 }
                 JobStatus::NotFound => {
+                    let host = crate::site_image_supply::site_registry_host(
+                        &settings.namespace,
+                        &site,
+                        settings.port,
+                    );
+                    let tags = self.site_registry_tags(&host).await;
+                    let site_builder = crate::site_image_supply::builder_image_for_site(
+                        &tags,
+                        preferred_main_tag.as_deref(),
+                        &self.cfg.local_registry,
+                    );
                     let spec = crate::site_image_supply::SiteBuildJobSpec {
                         namespace: &settings.namespace,
                         site: &site,
                         site_label: &settings.site_label,
                         rev,
-                        builder_image,
+                        builder_image: &site_builder,
                         source_remotes: &remotes,
                         local_registry: &self.cfg.local_registry,
                     };
