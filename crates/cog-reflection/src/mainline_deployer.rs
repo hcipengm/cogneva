@@ -35271,7 +35271,7 @@ exit 0
     fn whether_a_deployment_surges_comes_from_its_own_strategy() {
         let doc = |strategy: &str| -> serde_json::Value {
             serde_json::from_str(&format!(
-                r#"{{"spec":{{"replicas":1,"strategy":{strategy}}}}}"#
+                r#"{{"kind":"Deployment","spec":{{"replicas":1,"strategy":{strategy}}}}}"#
             ))
             .unwrap()
         };
