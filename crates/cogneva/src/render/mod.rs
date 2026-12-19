@@ -1768,6 +1768,34 @@ mod tests {
                 );
             }
         }
+
+        // The redis member sets predate the standard labels: their immutable
+        // selectors still say `app: <name>`, so the pods must carry both that
+        // label and the standard ones the Services select.
+        for (kind, name, app) in [
+            ("StatefulSet", "redis-replica", "redis-replica"),
+            ("Deployment", "redis-sentinel", "redis-sentinel"),
+        ] {
+            let object = docs
+                .iter()
+                .find(|d| d["kind"] == kind && d["metadata"]["name"] == name)
+                .unwrap_or_else(|| panic!("missing {kind} {name}"));
+            assert_eq!(
+                object["spec"]["selector"]["matchLabels"],
+                json!({"app": app}),
+                "{name} immutable selector"
+            );
+            let labels = &object["spec"]["template"]["metadata"]["labels"];
+            assert_eq!(labels["app"], app, "{name} pod app label");
+            assert_eq!(
+                labels["app.kubernetes.io/name"], app,
+                "{name} pod standard name label"
+            );
+            assert_eq!(
+                labels["app.kubernetes.io/component"], "message-queue",
+                "{name} pod standard component label"
+            );
+        }
     }
 
     /// A44's storage shape: claims come from `volumeClaimTemplates` against the
