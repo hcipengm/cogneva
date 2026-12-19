@@ -52,7 +52,12 @@ scripts
 # while root config/cogneva.json and prompts/*.yaml are compile-time include_str!
 # inputs and remain in the context (Dockerfile copies them explicitly). Which files
 # the build actually reads is judged by deploy/scripts/check-docker-context.sh.
+# init-secrets.sh is read by bootstrap's build.rs and copied by Dockerfile, so each
+# parent layer must be re-included before the file itself can be re-included.
 deploy/*
+!deploy/scripts
+deploy/scripts/*
+!deploy/scripts/init-secrets.sh
 
 # Local data
 /var/lib/sf-data

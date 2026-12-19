@@ -81,6 +81,32 @@ out="$(run_gate "${tree}")" && rc=0 || rc=$?
     ok "树外内嵌 ⇒ 红并点名" ||
     fail "树外内嵌没有判红或没点名（rc=${rc}）：${out}"
 
+# 5) Dockerfile COPY 的单文件在上下文里但被 .dockerignore 排除 ⇒ 红
+#（该文件由 build.rs 生成进 OUT_DIR 再内嵌，不在 include_str! 的扫描面里）。
+tree="${work}/copied-file-ignored"
+mkdir -p "${tree}/crates/a/src" "${tree}/config" "${tree}/deploy/scripts"
+cat >"${tree}/Cargo.toml" <<'TOML'
+[workspace]
+members = ["crates/a"]
+TOML
+printf '[package]\nname = "a"\nversion = "0.0.0"\n' >"${tree}/crates/a/Cargo.toml"
+cat >"${tree}/crates/a/src/lib.rs" <<'RS'
+pub const CONFIG: &str = include_str!("../../../config/x.json");
+RS
+echo '{}' >"${tree}/config/x.json"
+printf '#!/bin/sh\nexit 0\n' >"${tree}/deploy/scripts/init-secrets.sh"
+printf 'deploy/*\n' >"${tree}/.dockerignore"
+cat >"${tree}/Dockerfile" <<'DOCKER'
+FROM rust:1 AS build
+COPY crates/a/Cargo.toml crates/a/Cargo.toml
+COPY config ./config
+COPY deploy/scripts/init-secrets.sh ./deploy/scripts/init-secrets.sh
+DOCKER
+out="$(run_gate "${tree}")" && rc=0 || rc=$?
+[ "${rc}" = 1 ] && grep -q 'deploy/scripts/init-secrets.sh 被 .dockerignore 排除' <<<"${out}" &&
+    ok "Dockerfile COPY 的单文件被 .dockerignore 排除 ⇒ 红并点名" ||
+    fail "COPY 的单文件被排除没有判红（rc=${rc}）：${out}"
+
 if [ "${failures}" -gt 0 ]; then
     printf '%d 条不满足\n' "${failures}" >&2
     exit 1
