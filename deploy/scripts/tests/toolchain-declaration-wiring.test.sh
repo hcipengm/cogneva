@@ -17,7 +17,7 @@
 # (deploy/scripts/declared-toolchain.sh, which reads the Dockerfile), the
 # consumers go through it, and the carriers that legitimately differ are
 # enumerated here rather than left to whoever opens the files next:
-#   - the two CN mirror overrides, which must be `stable` because TUNA does not
+#   - the CN mirror overrides, which must be `stable` because TUNA does not
 #     mirror version channels;
 #   - the runtime image's toolchain, which is a different toolchain on purpose:
 #     the self-evolution worker builds changes at runtime and tracks the
@@ -86,6 +86,8 @@ for consumer in deploy/scripts/build-release-image.sh crates/bootstrap/src/main.
   grep -q -F 'RUST_TOOLCHAIN=stable' "${consumer}" \
     || fail "${consumer} 不再走 CN 的 stable 覆盖；它现在是第几个答案要先说清楚"
 done
+grep -q -F 'add_mirror_arg RUST_TOOLCHAIN stable' crates/cog-reflection/src/site_image_supply.rs \
+  || fail "site_image_supply.rs 不再走 CN 的 stable 覆盖；它现在是第几个答案要先说清楚"
 grep -q -F -- '--default-toolchain stable' Dockerfile \
   || fail "运行期那把自进化工具链不再是 stable 通道了；它与钉住那把有意不同，变了要在这里说"
 while IFS= read -r f; do
@@ -93,7 +95,7 @@ while IFS= read -r f; do
     Dockerfile) continue ;;
     deploy/scripts/declared-toolchain.sh) continue ;;
     deploy/scripts/tests/toolchain-declaration-wiring.test.sh) continue ;;
-    deploy/scripts/build-release-image.sh|crates/bootstrap/src/main.rs) continue ;;
+    deploy/scripts/build-release-image.sh|crates/bootstrap/src/main.rs|crates/cog-reflection/src/site_image_supply.rs) continue ;;
   esac
   if grep -q -- 'RUST_TOOLCHAIN' "${f}" 2>/dev/null; then
     fail "${f} 也带上了 RUST_TOOLCHAIN；它是新出现的载体，得先在这个门禁里声明"
