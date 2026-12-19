@@ -9801,6 +9801,7 @@ impl MainlineDeployer {
                         rev,
                         builder_image,
                         source_remotes: &remotes,
+                        local_registry: &self.cfg.local_registry,
                     };
                     let manifest = crate::site_image_supply::site_build_job(&spec, settings.port);
                     std::fs::create_dir_all(&self.cfg.state_dir).map_err(|e| {

@@ -126,6 +126,9 @@ pub struct SiteBuildJobSpec<'a> {
     pub rev: &'a str,
     pub builder_image: &'a str,
     pub source_remotes: &'a str,
+    /// The declared node-local registry endpoint (`localhost:<NodePort>`), used
+    /// only to find an image already present in the node's containerd.
+    pub local_registry: &'a str,
 }
 
 /// The immutable tag name for a revision, matching `mainline_deployer::main_tag`.
@@ -155,9 +158,10 @@ pub fn job_name(site: &str, rev: &str) -> String {
 
 fn site_registry_host(namespace: &str, site: &str, port: u16) -> String {
     format!(
-        "{}.{}.svc.cluster.local:{}",
+        "{}.{}.{}:{}",
         cache_name(site),
         namespace,
+        cog_core::topology::CLUSTER_DOMAIN,
         port
     )
 }
@@ -173,6 +177,7 @@ export BUILDAH_ISOLATION=chroot
 root=/var/lib/containers/storage
 runroot=/var/lib/containers/runroot
 mkdir -p "$root" "$runroot"
+local_registry="${LOCAL_REGISTRY_HOST%/}"
 push_image="$SITE_REGISTRY_HOST/cogneva:$TAG"
 src_image="$WRITER_REGISTRY_HOST/cogneva:$TAG"
 
@@ -212,7 +217,7 @@ ctr_run() {
 # 1. local: an image with this revision is already on this node (containerd or
 # the shared buildah store). Push that local image to the site registry.
 if [ -n "$ctr_kind" ]; then
-    ctr_ref="localhost:30500/cogneva:$TAG"
+    ctr_ref="$local_registry/cogneva:$TAG"
     if ctr_run images ls -q 2>/dev/null | grep -Fxq "$ctr_ref"; then
         inspect="$(ctr_run images inspect "$ctr_ref" 2>/dev/null || true)"
         ctr_rev="$(printf '%s' "$inspect" | python3 -c 'import sys,json
@@ -302,9 +307,13 @@ pub fn site_build_job(spec: &SiteBuildJobSpec<'_>, registry_port: u16) -> Value 
     let tag = image_tag(spec.rev);
     let host = site_registry_host(spec.namespace, spec.site, registry_port);
     let writer = format!(
-        "cogneva-registry.{}.svc.cluster.local:{}",
-        spec.namespace, registry_port
+        "{}.{}.{}:{}",
+        cog_core::topology::REGISTRY,
+        spec.namespace,
+        cog_core::topology::CLUSTER_DOMAIN,
+        registry_port
     );
+    let git_mirror_host_path = format!("{}/git-mirror", cog_core::paths::DATA_DIR);
     let url = format!("http://{host}");
     let name = job_name(spec.site, spec.rev);
     let script = build_script();
@@ -342,6 +351,7 @@ pub fn site_build_job(spec: &SiteBuildJobSpec<'_>, registry_port: u16) -> Value 
                         "env": [
                             {"name": "REV", "value": spec.rev},
                             {"name": "TAG", "value": tag},
+                            {"name": "LOCAL_REGISTRY_HOST", "value": spec.local_registry.trim_end_matches('/')},
                             {"name": "SITE_REGISTRY_HOST", "value": host},
                             {"name": "SITE_REGISTRY_URL", "value": url},
                             {"name": "WRITER_REGISTRY_HOST", "value": writer},
@@ -359,7 +369,7 @@ pub fn site_build_job(spec: &SiteBuildJobSpec<'_>, registry_port: u16) -> Value 
                     "volumes": [
                         {"name": "buildah-store", "hostPath": {"path": "/var/lib/cogneva-buildah", "type": "DirectoryOrCreate"}},
                         {"name": "site-build-work", "emptyDir": {}},
-                        {"name": "git-mirror", "hostPath": {"path": "/var/lib/cogneva-data/git-mirror", "type": "DirectoryOrCreate"}},
+                        {"name": "git-mirror", "hostPath": {"path": git_mirror_host_path, "type": "DirectoryOrCreate"}},
                         {"name": "host-usr", "hostPath": {"path": "/usr", "type": "Directory"}},
                         {"name": "host-run", "hostPath": {"path": "/run", "type": "Directory"}}
                     ]
@@ -504,6 +514,7 @@ mod tests {
             rev: "0123456789abcdef",
             builder_image: "localhost:30500/cogneva:main-old",
             source_remotes: DEFAULT_SOURCE_REMOTES,
+            local_registry: "localhost:30500",
         };
         let job = site_build_job(&spec, 5000);
         assert_eq!(

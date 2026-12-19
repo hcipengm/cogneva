@@ -1221,35 +1221,33 @@ async fn node_is_in_cluster() -> bool {
 /// inside the site rather than into containerd.
 async fn prepare_site_runtime_image(server: &str) -> Result<()> {
     const IMAGE: &str = "localhost/cogneva:local";
+    let Some((role, _, _)) = discovery::local_placement() else {
+        warn!("算不出本机站点，跳过本站运行时镜像准备与 registry 播种");
+        return Ok(());
+    };
+    let Some(site) = physical_site_for_join(&role).await else {
+        warn!("读不到 EasyTier peer 名，跳过本站运行时镜像准备与 registry 播种");
+        return Ok(());
+    };
+    let port = match discovery::registry_endpoint(server, &site).await {
+        Some((_host, endpoint)) => endpoint
+            .trim()
+            .trim_end_matches('/')
+            .rsplit(':')
+            .next()
+            .filter(|value| value.chars().all(|ch| ch.is_ascii_digit()))
+            .map(str::to_string),
+        None => None,
+    };
+
     ensure_buildah().await?;
     ensure_buildah_mirror().await?;
     ensure_git().await?;
 
-    let placement = discovery::local_placement();
-    let mut physical: Option<String> = None;
-    let mut port: Option<String> = None;
-    if let Some((role, _, _)) = placement {
-        if let Some(found) = physical_site_for_join(&role).await {
-            physical = Some(found.clone());
-            if let Some((_host, endpoint)) = discovery::registry_endpoint(server, &found).await {
-                port = endpoint
-                    .trim()
-                    .trim_end_matches('/')
-                    .rsplit(':')
-                    .next()
-                    .filter(|value| value.chars().all(|ch| ch.is_ascii_digit()))
-                    .map(str::to_string);
-            }
-        }
-    }
-
     if !local_image_present(IMAGE).await {
         if let Some(site_port) = port.as_deref() {
             match import_runtime_image_from_site_lan(site_port, IMAGE).await {
-                Ok(true) => info!(
-                    site = physical.as_deref().unwrap_or("unknown"),
-                    "已从本站 registry 导入运行时镜像（site-lan）"
-                ),
+                Ok(true) => info!(site = %site, "已从本站 registry 导入运行时镜像（site-lan）"),
                 Ok(false) => {}
                 Err(e) => warn!("从本站 registry 导入运行时镜像失败（{e:#}），继续公网路径"),
             }
@@ -1257,10 +1255,6 @@ async fn prepare_site_runtime_image(server: &str) -> Result<()> {
     }
     ensure_runtime_image(false).await?;
 
-    let Some(site) = physical else {
-        warn!("算不出本机站点，跳过本站 registry 的运行时镜像播种");
-        return Ok(());
-    };
     let Some(site_port) = port else {
         warn!(site = %site, "本站 registry 端点尚未发布或形状不可解析，跳过运行时镜像播种；重跑 bootstrap 会补上");
         return Ok(());
