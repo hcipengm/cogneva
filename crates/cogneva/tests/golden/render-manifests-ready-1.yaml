@@ -1655,10 +1655,12 @@ spec:
         image: registry.example.invalid/cogneva:render-golden
         imagePullPolicy: Always
         livenessProbe:
+          exec:
+            command:
+            - curl
+            - -fsS
+            - http://127.0.0.1:8099/healthz
           failureThreshold: 3
-          httpGet:
-            path: /healthz
-            port: wal-archive
           periodSeconds: 10
           timeoutSeconds: 1
         name: wal-archive
@@ -1666,10 +1668,12 @@ spec:
         - containerPort: 8099
           name: wal-archive
         readinessProbe:
+          exec:
+            command:
+            - curl
+            - -fsS
+            - http://127.0.0.1:8099/healthz
           failureThreshold: 3
-          httpGet:
-            path: /healthz
-            port: wal-archive
           periodSeconds: 10
           timeoutSeconds: 1
         resources:
