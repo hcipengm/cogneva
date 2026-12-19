@@ -9695,8 +9695,8 @@ impl MainlineDeployer {
 
     /// Make sure every non-writer site has `rev` in its own local registry
     /// before a rollout patches workloads there. One Job per `(site, rev)` runs
-    /// on a node of that site and follows the fixed path order: local buildah
-    /// store -> site-local registry -> public source rebuild -> tunnel as the
+    /// on a node of that site and follows the fixed path order: local containerd
+    /// or buildah store -> site-local registry -> public source rebuild -> tunnel as the
     /// last resort. The method returns `true` when every site is ready and
     /// `false` when a site build is still in flight or just failed; in both
     /// later cases the caller holds the rollout instead of patching pods that

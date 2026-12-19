@@ -285,11 +285,15 @@ done
 
 # 4. cross-site tunnel: last resort only, after every earlier path failed.
 if [ "${TUNNEL_FALLBACK:-0}" = "1" ]; then
-    if buildah --root "$root" --runroot "$runroot" pull --tls-verify=false "$src_image" \
-        && buildah --root "$root" --runroot "$runroot" tag "$src_image" "$push_image" \
-        && buildah --root "$root" --runroot "$runroot" push --tls-verify=false "$push_image"; then
-        record_result tunnel 0 0 0 1 "source=writer-registry"
-        exit 0
+    if buildah --root "$root" --runroot "$runroot" pull --tls-verify=false "$src_image"; then
+        src_rev="$(buildah --root "$root" --runroot "$runroot" inspect --type image --format '{{.Docker.Config.Labels "org.opencontainers.image.revision"}}' "$src_image" 2>/dev/null || true)"
+        if [ "$src_rev" != "$REV" ]; then
+            echo "site-image-supply tunnel source has revision ${src_rev:-<empty>} instead of $REV" >&2
+        elif buildah --root "$root" --runroot "$runroot" tag "$src_image" "$push_image" \
+            && buildah --root "$root" --runroot "$runroot" push --tls-verify=false "$push_image"; then
+            record_result tunnel 0 0 0 1 "source=writer-registry"
+            exit 0
+        fi
     fi
 fi
 
