@@ -77,17 +77,15 @@ if literals="$(grep -rnE '^[[:space:]]+toolchain:[[:space:]]*"[0-9]' .github/wor
 fi
 
 # --- 3) every carrier outside the declaration is enumerated -------------------
-# Two CN overrides pass `stable`; the Dockerfile's second, runtime install is a
+# CN overrides pass `stable`; the Dockerfile's second, runtime install is a
 # different toolchain on purpose. Anything else naming the variable is an
 # undeclared carrier: it is a new answer to "which compiler", and the count of
 # answers is what this gate is for.
-for consumer in deploy/scripts/build-release-image.sh crates/bootstrap/src/main.rs; do
+for consumer in deploy/scripts/build-release-image.sh crates/bootstrap/src/main.rs crates/cog-reflection/src/site_image_supply.rs; do
   [ -f "${consumer}" ] || fail "找不到 ${consumer}"
   grep -q -F 'RUST_TOOLCHAIN=stable' "${consumer}" \
     || fail "${consumer} 不再走 CN 的 stable 覆盖；它现在是第几个答案要先说清楚"
 done
-grep -q -F 'add_mirror_arg RUST_TOOLCHAIN stable' crates/cog-reflection/src/site_image_supply.rs \
-  || fail "site_image_supply.rs 不再走 CN 的 stable 覆盖；它现在是第几个答案要先说清楚"
 grep -q -F -- '--default-toolchain stable' Dockerfile \
   || fail "运行期那把自进化工具链不再是 stable 通道了；它与钉住那把有意不同，变了要在这里说"
 while IFS= read -r f; do
@@ -126,5 +124,5 @@ writes="$(grep -c 'cogneva-builder-rustc' Dockerfile || true)"
 
 ci_sites="$(grep -c 'dtolnay/rust-toolchain@' .github/workflows/ci.yml || true)"
 echo "PASS: 工具链声明一份读法（Dockerfile→${reader}），release 工作流走它且不写死版本，" \
-     "载体清点为 declared=${declared} cn_overrides=stable×2 runtime=stable（自进化 worker 与部署器主线编译共用，有意不同于钉版）" \
+     "载体清点为 declared=${declared} cn_overrides=stable×3 runtime=stable（自进化 worker 与部署器主线编译共用，有意不同于钉版）" \
      "ci_sites=${ci_sites}（stable 通道）"
