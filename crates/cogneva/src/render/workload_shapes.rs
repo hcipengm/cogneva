@@ -14,6 +14,7 @@ const SHAPE_ENV_APP_PASSWORD: &str = "APP_PASSWORD";
 const SHAPE_ENV_COGNEVA_REQUIRE_TOOL_IDENTITY: &str = "COGNEVA_REQUIRE_TOOL_IDENTITY";
 const SHAPE_ENV_COGNEVA_SHUTDOWN_TIMEOUT_MS: &str = "COGNEVA_SHUTDOWN_TIMEOUT_MS";
 const SHAPE_ENV_FASTEMBED_CACHE_DIR: &str = "FASTEMBED_CACHE_DIR";
+const SHAPE_ENV_MEMORY_ENABLED: &str = "COGNEVA_MEMORY_ENABLED";
 const SHAPE_ENV_GIT_CONFIG_COUNT: &str = "GIT_CONFIG_COUNT";
 const SHAPE_ENV_GIT_CONFIG_KEY_0: &str = "GIT_CONFIG_KEY_0";
 const SHAPE_ENV_GIT_CONFIG_VALUE_0: &str = "GIT_CONFIG_VALUE_0";
@@ -1763,6 +1764,10 @@ pub fn shape(
                       },
                       {
                         "name": cog_core::env::ENV_SELF_EVOLUTION_EXECUTOR_ENABLED,
+                        "value": "false",
+                      },
+                      {
+                        "name": SHAPE_ENV_MEMORY_ENABLED,
                         "value": "false",
                       },
                       {

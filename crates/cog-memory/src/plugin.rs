@@ -83,6 +83,14 @@ impl cog_core::SystemPlugin for MemoryPlugin {
             )
         };
 
+        if !memory_enabled {
+            info!(
+                "Memory backend disabled; skipping persisted summary load, embedding and reranker initialization"
+            );
+            self.initialized = true;
+            return Ok(());
+        }
+
         // ── This crate's own tables in the platform database ──
         // The summary and schema layers keep their rows in PostgreSQL, and the
         // pool below is this crate's own. Taking the pool another crate
@@ -176,13 +184,6 @@ impl cog_core::SystemPlugin for MemoryPlugin {
 
         // ── Vector backend ──
         let vector_backend = ctx.consume_service::<dyn cog_core::VectorBackend>();
-
-        // ── Memory backend ──
-        if !memory_enabled {
-            info!("Memory backend disabled; skipping embedding/reranker initialization");
-            self.initialized = true;
-            return Ok(());
-        }
 
         let vector_backend: Arc<dyn cog_core::VectorBackend> = match vector_backend {
             Some(b) => b,
