@@ -212,8 +212,25 @@ ctr_run() {
 # 1. local: an image with this revision is already on this node (containerd or
 # the shared buildah store). Push that local image to the site registry.
 if [ -n "$ctr_kind" ]; then
-    if ctr_run images ls -q 2>/dev/null | grep -Fxq "localhost:30500/cogneva:$TAG"; then
-        if ctr_run images push --plain-http "$push_image" "localhost:30500/cogneva:$TAG" >/dev/null 2>&1; then
+    ctr_ref="localhost:30500/cogneva:$TAG"
+    if ctr_run images ls -q 2>/dev/null | grep -Fxq "$ctr_ref"; then
+        inspect="$(ctr_run images inspect "$ctr_ref" 2>/dev/null || true)"
+        ctr_rev="$(printf '%s' "$inspect" | python3 -c 'import sys,json
+try:
+    d=json.load(sys.stdin)
+except Exception:
+    raise SystemExit(0)
+if isinstance(d, dict):
+    s=d.get("ImageSpec") or {}
+    if not s and isinstance(d.get("images"), list) and d["images"]:
+        s=d["images"][0].get("ImageSpec") or {}
+    l=(s.get("config") or {}).get("Labels") or {}
+    print(l.get("org.opencontainers.image.revision", ""))
+' 2>/dev/null || true)"
+        if [ -z "$ctr_rev" ]; then
+            ctr_rev="$(printf '%s' "$inspect" | grep -o '"org.opencontainers.image.revision"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"org.opencontainers.image.revision"[[:space:]]*:[[:space:]]*"//; s/"$//' || true)"
+        fi
+        if [ "$ctr_rev" = "$REV" ] && ctr_run images push --plain-http "$push_image" "$ctr_ref" >/dev/null 2>&1; then
             record_result local 1 0 0 0 "source=containerd"
             exit 0
         fi
