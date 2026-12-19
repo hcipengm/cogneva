@@ -284,11 +284,11 @@ configure_public_build_mirrors() {
     done
     arch="$(uname -m)"
     if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null "https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup/dist/$arch-unknown-linux-gnu/rustup-init" 2>/dev/null; then
-        add_mirror_arg RUST_TOOLCHAIN stable
+        mirror_args="$mirror_args --build-arg RUST_TOOLCHAIN=stable"
         add_mirror_arg RUSTUP_DIST_SERVER https://mirrors.tuna.tsinghua.edu.cn/rustup
         add_mirror_arg RUSTUP_UPDATE_ROOT https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup
     elif curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null "https://mirrors.ustc.edu.cn/rust-static/rustup/dist/$arch-unknown-linux-gnu/rustup-init" 2>/dev/null; then
-        add_mirror_arg RUST_TOOLCHAIN stable
+        mirror_args="$mirror_args --build-arg RUST_TOOLCHAIN=stable"
         add_mirror_arg RUSTUP_DIST_SERVER https://mirrors.ustc.edu.cn/rust-static
         add_mirror_arg RUSTUP_UPDATE_ROOT https://mirrors.ustc.edu.cn/rust-static/rustup
     fi
