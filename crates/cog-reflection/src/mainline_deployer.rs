@@ -8686,6 +8686,17 @@ impl MainlineDeployer {
             reason = %pin.reason,
             "the deployments are off the withdrawal's landing revision; rolling them back"
         );
+        let builder_image = self
+            .deployed_images()
+            .await
+            .ok()
+            .and_then(|v| v.first().cloned());
+        if !self
+            .ensure_site_images(&pin.landed_rev, &tag, builder_image.as_deref())
+            .await?
+        {
+            return Ok(true);
+        }
         if !self.roll_out(state, &pin.landed_rev, &tag, true).await? {
             return Ok(true);
         }
@@ -8977,6 +8988,16 @@ impl MainlineDeployer {
                     // re-dispatching without asking buys a rollout Job for a
                     // revision the upstream has already left — while the next
                     // round starts on the new tip anyway.
+                    if !self
+                        .ensure_site_images(
+                            &inflight.rev,
+                            &target_tag,
+                            images.first().map(String::as_str),
+                        )
+                        .await?
+                    {
+                        return Ok(());
+                    }
                     self.roll_out(&mut state, &inflight.rev, &target_tag, false)
                         .await?;
                     return Ok(());
@@ -9432,6 +9453,12 @@ impl MainlineDeployer {
                 phase: Phase::Pushed,
             });
             self.save_state(&state)?;
+            if !self
+                .ensure_site_images(&bare, &pull_tag, images.first().map(String::as_str))
+                .await?
+            {
+                return Ok(());
+            }
             if !self.roll_out(&mut state, &bare, &pull_tag, false).await? {
                 return Ok(());
             }
@@ -9669,6 +9696,12 @@ impl MainlineDeployer {
 
         // 4. 派滚动 Job（explosion radius 外；新镜像 smoke test）。Job 启动后
         // 自己快照各部署当前镜像作为回滚目标，无需部署器推导 prev。
+        if !self
+            .ensure_site_images(&bare, &pull_tag, images.first().map(String::as_str))
+            .await?
+        {
+            return Ok(());
+        }
         if !self.roll_out(&mut state, &bare, &pull_tag, false).await? {
             return Ok(());
         }
@@ -9679,6 +9712,84 @@ impl MainlineDeployer {
         self.save_state(&state)?;
         info!(rev = %rev12(&bare), tag = %pull_tag, "mainline rollout job dispatched");
         Ok(())
+    }
+
+    /// Make sure every non-writer site has `rev` in its own local registry
+    /// before a rollout patches workloads there. One Job per `(site, rev)` runs
+    /// on a node of that site and follows the fixed path order: local buildah
+    /// store -> site-local registry -> public source rebuild -> tunnel as the
+    /// last resort. The method returns `true` when every site is ready and
+    /// `false` when a site build is still in flight or just failed; in both
+    /// later cases the caller holds the rollout instead of patching pods that
+    /// would otherwise pull the image through the writer's tunnel.
+    async fn ensure_site_images(
+        &self,
+        rev: &str,
+        pull_tag: &str,
+        builder_image: Option<&str>,
+    ) -> SFResult<bool> {
+        let Some(settings) = crate::registry_sites::site_supply_settings_from_env() else {
+            return Ok(true);
+        };
+        let nodes_text = self.kubectl(&["get", "nodes", "-o", "json"]).await?;
+        let nodes: serde_json::Value = serde_json::from_str(&nodes_text)
+            .map_err(|e| SFError::IO(format!("site image supply: node list is not JSON: {e}")))?;
+        let sites = crate::registry_sites::site_names(&nodes, &settings.site_label);
+        if sites.is_empty() {
+            return Ok(true);
+        }
+        let builder_image = builder_image.unwrap_or(pull_tag);
+        let remotes = std::env::var("COGNEVA_SITE_SOURCE_REMOTES")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| crate::site_image_supply::DEFAULT_SOURCE_REMOTES.to_string());
+        for site in sites {
+            if site == settings.writer_site {
+                info!(site = %site, rev = %rev12(rev), "site image supply: writer site uses the local build");
+                continue;
+            }
+            let job = crate::site_image_supply::job_name(&site, rev);
+            match self.job_status(&job).await? {
+                JobStatus::Complete => {
+                    info!(site = %site, rev = %rev12(rev), job = %job, "site image supply: site image job finished");
+                }
+                JobStatus::Running => {
+                    info!(site = %site, rev = %rev12(rev), job = %job, "site image supply: waiting for the site image job; holding the rollout");
+                    return Ok(false);
+                }
+                JobStatus::Failed => {
+                    warn!(site = %site, rev = %rev12(rev), job = %job, "site image supply: site image job failed; holding the rollout");
+                    let _ = self
+                        .kubectl(&["delete", "job", &job, "--ignore-not-found"])
+                        .await;
+                    return Ok(false);
+                }
+                JobStatus::NotFound => {
+                    let spec = crate::site_image_supply::SiteBuildJobSpec {
+                        namespace: &settings.namespace,
+                        site: &site,
+                        site_label: &settings.site_label,
+                        rev,
+                        builder_image,
+                        source_remotes: &remotes,
+                    };
+                    let manifest = crate::site_image_supply::site_build_job(&spec, settings.port);
+                    std::fs::create_dir_all(&self.cfg.state_dir).map_err(|e| {
+                        SFError::IO(format!("create state dir {}: {e}", self.cfg.state_dir))
+                    })?;
+                    let path = Path::new(&self.cfg.state_dir).join(format!("{job}.job.json"));
+                    let body = serde_json::to_string_pretty(&manifest)
+                        .map_err(|e| SFError::IO(format!("serialize site image job: {e}")))?;
+                    std::fs::write(&path, body)
+                        .map_err(|e| SFError::IO(format!("write {}: {e}", path.display())))?;
+                    let path_text = path.to_string_lossy().to_string();
+                    self.kubectl(&["apply", "-f", &path_text]).await?;
+                    info!(site = %site, rev = %rev12(rev), job = %job, "site image supply: dispatched site build job; holding the rollout until it finishes");
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// Roll `rev` out, unless the upstream has since reported a failing check
