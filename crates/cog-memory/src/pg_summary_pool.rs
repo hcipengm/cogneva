@@ -47,3 +47,70 @@ pub async fn connect(database_url: &str, ceiling: u32) -> Result<PgPool, sqlx::E
         .connect(database_url)
         .await
 }
+
+/// Open the summary pool at startup, retrying while the process is expected to
+/// keep starting. The storage plugin retries its own pools under
+/// `strict_persistence`; a single failed attempt here used to fail the whole
+/// process whenever the database was busy with another query.
+pub async fn connect_retrying<F>(
+    database_url: &str,
+    ceiling: u32,
+    retry_delay: Duration,
+    shutdown: Option<&cog_core::ShutdownSignal>,
+    mut on_failure: F,
+) -> Result<PgPool, String>
+where
+    F: FnMut(u64, &sqlx::Error),
+{
+    let mut attempts = 0u64;
+    loop {
+        attempts += 1;
+        match connect(database_url, ceiling).await {
+            Ok(pool) => return Ok(pool),
+            Err(error) => {
+                on_failure(attempts, &error);
+                match shutdown {
+                    Some(signal) => {
+                        tokio::select! {
+                            // select-sleep: pace — one retry backoff; shutdown interrupts the wait
+                            _ = tokio::time::sleep(retry_delay) => {}
+                            _ = signal.wait() => {
+                                return Err(format!(
+                                    "shutdown requested after {attempts} startup attempts: {error}"
+                                ));
+                            }
+                        }
+                    }
+                    None => return Err(error.to_string()),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_startup_connection_retries_until_shutdown_interrupts_it() {
+        let signal = cog_core::ShutdownSignal::new();
+        let trigger = signal.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            trigger.trigger();
+        });
+        let mut attempts = 0u64;
+        let error = connect_retrying(
+            "postgres://user:pass@127.0.0.1:1/none",
+            1,
+            Duration::from_secs(30),
+            Some(&signal),
+            |attempt, _| attempts = attempt,
+        )
+        .await
+        .expect_err("shutdown must stop the startup retry loop");
+        assert!(attempts >= 1);
+        assert!(error.contains("shutdown requested after"), "{error}");
+    }
+}
