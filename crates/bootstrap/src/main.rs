@@ -2,10 +2,10 @@
 //!
 //! 职责：
 //! 1. 静默探测 CPU/内存/架构/节点；
-//! 2. 按环境变量与规模选集群供给：默认装 K3s（单节点 / 多节点 server+agents）；
-//!    `COGNEVA_CLUSTER_DISTRO=kubespray` 且资源门禁通过时，用 kubespray 官方
-//!    镜像新建标准 Kubernetes（即 K8s），门禁不过则告警并自动回落 K3s。用户
-//!    既有集群（K3s 或标准 K8s）只复用、不重建；
+//! 2. 按环境探测与规模选集群供给：空白网络发现多节点且资源/SSH/依赖/镜像门禁
+//!    全部通过时，用 kubespray 官方镜像新建标准 Kubernetes（K8s）；其余情况
+//!    默认装 K3s（单节点 / 多节点 server+agents），门禁不过自动回落并记录原因。
+//!    `COGNEVA_CLUSTER_DISTRO` 仅作可选覆盖；已有集群（K3s 或标准 K8s）只复用、不重建；
 //! 3. 生成 intent_config.yaml；
 //! 4. 安装容器运行时 / buildah，并按供给装 K3s 或跑 kubespray（或复用现有集群）；
 //! 5. 供给运行时镜像：优先下载预构建 release 包（sha256 校验后导入本机
@@ -147,64 +147,166 @@ mod embedded_assets {
     include!(concat!(env!("OUT_DIR"), "/bootstrap_assets.rs"));
 }
 
-/// 集群供给决策：发行版 + 是否多节点 +（若有）从 kubespray 回落 K3s 的原因。
+/// 集群供给决策：发行版 + 是否多节点 + 工作节点 +（若有）回落 K3s 的原因。
 #[derive(Debug, Clone)]
 struct ProvisionDecision {
     distro: Distro,
     multi: bool,
+    workers: Vec<String>,
     fallback_reason: Option<String>,
 }
 
-/// 读取 `COGNEVA_CLUSTER_DISTRO=k3s|kubespray`（默认 k3s）。非法值告警回落 k3s。
-fn requested_distro() -> Distro {
+/// 可选显式覆盖 `COGNEVA_CLUSTER_DISTRO=k3s|kubespray`。未设置时由环境探测自动
+/// 决定：只有空白网络上发现多节点且能力门禁全部通过才用标准 K8s，否则 K3s。
+/// 非法值告警后按未设置（自动）处理。
+fn requested_distro() -> Option<Distro> {
     match std::env::var("COGNEVA_CLUSTER_DISTRO")
         .ok()
         .as_deref()
         .map(str::trim)
     {
-        Some("kubespray") => Distro::Kubespray,
-        Some("k3s") | None => Distro::K3s,
+        Some("kubespray") => Some(Distro::Kubespray),
+        Some("k3s") => Some(Distro::K3s),
+        None => None,
         Some(other) => {
-            warn!("未知 COGNEVA_CLUSTER_DISTRO={other}，按默认 k3s 处理");
-            Distro::K3s
+            warn!("未知 COGNEVA_CLUSTER_DISTRO={other}，按自动探测处理");
+            None
         }
     }
 }
 
-/// 决定集群供给：用户选 kubespray 时先过资源门禁（本机控制面内存 ≥2GB；多节点
-/// 要求工作节点 SSH 免密可达），不过则告警并**自动回落 K3s**，元启动不中断。
-/// K3s 路径维持现状（内存 <2GB 或单节点 → 单节点，否则多节点）。
-async fn decide_provision(hw: &Hardware) -> ProvisionDecision {
+/// Pure decision table for `decide_provision`, so the gate rules can be tested
+/// without probing the host or network. `preflight` is only consulted when the
+/// chosen path wants kubespray.
+fn choose_provision(
+    hw: &Hardware,
+    workers: &[String],
+    requested: Option<Distro>,
+    preflight: Result<(), String>,
+) -> ProvisionDecision {
     let k3s_multi = hw.mem_total_mb >= 2048 && hw.nodes > 1;
     let fallback = |reason: String| {
         warn!("{reason}：自动回落 K3s 供给");
         ProvisionDecision {
             distro: Distro::K3s,
             multi: k3s_multi,
+            workers: Vec::new(),
             fallback_reason: Some(reason),
         }
     };
-
-    match requested_distro() {
-        Distro::K3s => ProvisionDecision {
+    let wants_kubespray = match requested {
+        Some(Distro::K3s) => false,
+        Some(Distro::Kubespray) => true,
+        // Automatic selection only takes standard K8s on a blank network with
+        // discovered peers; a single node keeps K3s.
+        None => !workers.is_empty(),
+    };
+    if !wants_kubespray {
+        return ProvisionDecision {
             distro: Distro::K3s,
             multi: k3s_multi,
+            workers: Vec::new(),
             fallback_reason: None,
-        },
-        Distro::Kubespray => {
-            if hw.mem_total_mb < 2048 {
-                return fallback(format!(
-                    "kubespray 标准 K8s 控制面需要 ≥2GB 内存，当前 {}MB",
-                    hw.mem_total_mb
-                ));
-            }
-            info!("资源门禁通过：使用 kubespray 新建标准 Kubernetes");
-            ProvisionDecision {
-                distro: Distro::Kubespray,
-                multi: false,
-                fallback_reason: None,
-            }
+        };
+    }
+    if hw.mem_total_mb < 2048 {
+        return fallback(format!(
+            "kubespray 标准 K8s 控制面需要 ≥2GB 内存，当前 {}MB",
+            hw.mem_total_mb
+        ));
+    }
+    if let Err(reason) = preflight {
+        return fallback(format!("kubespray 能力门禁未通过：{reason}"));
+    }
+    info!(
+        workers = workers.len(),
+        "能力门禁通过：使用 kubespray 新建标准 Kubernetes"
+    );
+    ProvisionDecision {
+        distro: Distro::Kubespray,
+        multi: false,
+        workers: workers.to_vec(),
+        fallback_reason: None,
+    }
+}
+
+/// 决定集群供给。自动模式在空白网络上发现多节点后，只有本机内存与
+/// kubespray 能力预检（SSH/python3/podman/镜像可达）全部通过才选标准 K8s，
+/// 否则自动回落 K3s 并记录原因，元启动不中断。
+async fn decide_provision(hw: &Hardware, workers: &[String]) -> ProvisionDecision {
+    let requested = requested_distro();
+    let wants_kubespray = match requested {
+        Some(Distro::K3s) => false,
+        Some(Distro::Kubespray) => true,
+        None => !workers.is_empty(),
+    };
+    let preflight = if wants_kubespray && hw.mem_total_mb >= 2048 {
+        kubespray::preflight(workers)
+            .await
+            .map_err(|error| format!("{error:#}"))
+    } else {
+        Ok(())
+    };
+    choose_provision(hw, workers, requested, preflight)
+}
+
+#[cfg(test)]
+mod provision_decision_tests {
+    use super::*;
+
+    fn hw(nodes: usize, mem_mb: u64) -> Hardware {
+        Hardware {
+            cpu_cores: 4,
+            mem_total_mb: mem_mb,
+            arch: "x86_64".into(),
+            nodes,
+            kvm: false,
         }
+    }
+
+    #[test]
+    fn auto_multi_node_with_passing_preflight_selects_kubespray() {
+        let workers = vec!["root@198.51.100.6".to_string()];
+        let decision = choose_provision(&hw(2, 4096), &workers, None, Ok(()));
+        assert_eq!(decision.distro, Distro::Kubespray);
+        assert_eq!(decision.workers, workers);
+        assert!(decision.fallback_reason.is_none());
+    }
+
+    #[test]
+    fn auto_multi_node_preflight_failure_falls_back_to_k3s_multi() {
+        let workers = vec!["root@198.51.100.6".to_string()];
+        let decision = choose_provision(&hw(2, 4096), &workers, None, Err("SSH refused".into()));
+        assert_eq!(decision.distro, Distro::K3s);
+        assert!(decision.multi);
+        assert!(decision
+            .fallback_reason
+            .as_deref()
+            .unwrap()
+            .contains("SSH refused"));
+    }
+
+    #[test]
+    fn single_node_and_low_memory_never_auto_select_k8s() {
+        let single = choose_provision(&hw(1, 8192), &[], None, Ok(()));
+        assert_eq!(single.distro, Distro::K3s);
+        assert!(!single.multi);
+        let low = choose_provision(
+            &hw(2, 1024),
+            &["root@198.51.100.6".to_string()],
+            None,
+            Ok(()),
+        );
+        assert_eq!(low.distro, Distro::K3s);
+        assert!(low.fallback_reason.as_deref().unwrap().contains("2GB"));
+    }
+
+    #[test]
+    fn explicit_k3s_override_skips_kubespray() {
+        let workers = vec!["root@198.51.100.6".to_string()];
+        let decision = choose_provision(&hw(2, 8192), &workers, Some(Distro::K3s), Ok(()));
+        assert_eq!(decision.distro, Distro::K3s);
+        assert!(decision.multi);
     }
 }
 
@@ -321,6 +423,23 @@ fn host_mem_total_mb() -> u64 {
         .and_then(|s| cogneva_bootstrap::mem_total_kb(&s))
         .map(|kb| kb / 1024)
         .unwrap_or(0)
+}
+
+/// SSH targets to hand to kubespray for the discovered overlay peers. IPv4
+/// overlay addresses are preferred (they do not depend on magic DNS); IPv6
+/// peers fall back to their overlay hostname because `parse_node` separates
+/// port with the last colon.
+fn overlay_worker_targets(peers: &[discovery::OverlayPeer]) -> Vec<String> {
+    peers
+        .iter()
+        .map(|peer| {
+            if peer.address.parse::<std::net::Ipv4Addr>().is_ok() {
+                format!("root@{}", peer.address)
+            } else {
+                format!("root@{}", peer.host)
+            }
+        })
+        .collect()
 }
 
 async fn probe_hardware() -> Hardware {
@@ -710,7 +829,20 @@ async fn join_if_discovered() -> Result<bool> {
             join_cluster().await?;
             Ok(true)
         }
-        Err(e) => on_discovery_error(e, discovery::overlay_peer_present().await).await,
+        Err(e) => {
+            let peers = discovery::overlay_peers().await;
+            if !peers.is_empty() {
+                let workers = overlay_worker_targets(&peers);
+                if host_mem_total_mb() >= 2048 && kubespray::preflight(&workers).await.is_ok() {
+                    info!(
+                        workers = workers.len(),
+                        "发现空白网络多节点且 kubespray 能力门禁通过：由本机引导标准 K8s，不再按 K3s 候选等待"
+                    );
+                    return Ok(false);
+                }
+            }
+            on_discovery_error(e, discovery::overlay_peer_present().await).await
+        }
     }
 }
 
@@ -4569,12 +4701,30 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    let hw = probe_hardware().await;
+    let mut hw = probe_hardware().await;
+    // 投递方式探测需要知道集群是"本次安装"还是"复用既有"：安装前取样。
+    let cluster_existed = cluster_ready().await;
+    // On a blank network the cluster does not exist yet, so `probe_nodes` only
+    // sees this host; the overlay's peer table is the discoverable topology.
+    // Only blank hosts use it: an existing cluster's node list stays authoritative.
+    let discovered_workers: Vec<String> = if cluster_existed {
+        Vec::new()
+    } else {
+        let peers = discovery::overlay_peers().await;
+        if hw.nodes <= 1 && !peers.is_empty() {
+            hw.nodes = 1 + peers.len();
+        }
+        overlay_worker_targets(&peers)
+    };
     info!(
-        "硬件探测: {} 核 / {} MiB / {} / {} 节点",
-        hw.cpu_cores, hw.mem_total_mb, hw.arch, hw.nodes
+        "硬件探测: {} 核 / {} MiB / {} / {} 节点（发现工作节点 {} 个）",
+        hw.cpu_cores,
+        hw.mem_total_mb,
+        hw.arch,
+        hw.nodes,
+        discovered_workers.len()
     );
-    let decision = decide_provision(&hw).await;
+    let decision = decide_provision(&hw, &discovered_workers).await;
     info!(
         "供给决策: distro={:?} 多节点={} 回落={:?}",
         decision.distro, decision.multi, decision.fallback_reason
@@ -4614,8 +4764,6 @@ async fn main() -> Result<()> {
     std::fs::write(&plan_path, plan.to_yaml()?)?;
     info!("已生成 {plan_path}（backend 自动选择已内嵌）");
 
-    // 投递方式探测需要知道集群是"本次安装"还是"复用既有"：安装前取样。
-    let cluster_existed = cluster_ready().await;
     match decision.distro {
         // K3s：单节点本机装 server；多节点先起 server，其余节点自己加入。
         Distro::K3s if !decision.multi => {
@@ -4623,8 +4771,8 @@ async fn main() -> Result<()> {
             annotate_this_node().await;
         }
         Distro::K3s => ensure_multi_node_cluster(&hw).await?,
-        // kubespray：跑官方镜像新建标准 Kubernetes（本机为控制面）。
-        Distro::Kubespray => kubespray::run_kubespray(&[]).await?,
+        // kubespray：跑官方镜像新建标准 Kubernetes（本机为控制面，发现的节点作 worker）。
+        Distro::Kubespray => kubespray::run_kubespray(&decision.workers).await?,
     }
     if decision.distro == Distro::K3s {
         ensure_default_local_class_expands().await;

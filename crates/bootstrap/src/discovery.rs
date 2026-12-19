@@ -241,7 +241,14 @@ pub async fn lan_ask() -> Option<String> {
     }
 }
 
-/// Every peer hostname the local EasyTier CLI reports, in list order.
+/// One non-local, non-relay peer from this machine's overlay table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverlayPeer {
+    pub host: String,
+    pub address: String,
+}
+
+/// Parse the local EasyTier peer table into peer host + overlay address.
 ///
 /// The table's first two columns are the overlay address and the hostname:
 /// `| 198.51.100.4/24 | host-a | p2p | ...`. Public relays have no overlay
@@ -249,8 +256,8 @@ pub async fn lan_ask() -> Option<String> {
 /// join. The names are short (`host-a`, not `host-a.cogneva.internal`) on
 /// purpose: that is what the magic DNS search domain resolves and what the
 /// serving certificates carry as a SAN.
-fn easytier_peer_hosts(list_output: &str) -> Vec<String> {
-    let mut hosts: Vec<String> = Vec::new();
+fn easytier_peers(list_output: &str) -> Vec<OverlayPeer> {
+    let mut peers: Vec<OverlayPeer> = Vec::new();
     for line in list_output.lines() {
         let fields: Vec<&str> = line.split('|').map(str::trim).collect();
         if fields.len() < 4 {
@@ -264,25 +271,53 @@ fn easytier_peer_hosts(list_output: &str) -> Vec<String> {
         }
         // The overlay's own table decides the range; refusing anything outside
         // 10/8 made a 100.64/10 or an IPv6 overlay invisible to the ladder.
-        if address
+        let Some(ip) = address
             .split('/')
             .next()
             .unwrap_or("")
             .parse::<std::net::IpAddr>()
-            .is_err()
-        {
+            .ok()
+        else {
             continue;
-        }
+        };
         // The local row's cost column says "Local"; it is this machine, not a
-        // server to join.
+        // peer.
         if cost == "Local" {
             continue;
         }
-        if !hosts.iter().any(|known| known == host) {
-            hosts.push(host.to_string());
+        if !peers.iter().any(|known| known.host == host) {
+            peers.push(OverlayPeer {
+                host: host.to_string(),
+                address: ip.to_string(),
+            });
         }
     }
-    hosts
+    peers
+}
+
+/// Every peer hostname the local EasyTier CLI reports, in list order.
+fn easytier_peer_hosts(list_output: &str) -> Vec<String> {
+    easytier_peers(list_output)
+        .into_iter()
+        .map(|peer| peer.host)
+        .collect()
+}
+
+/// Ask the local overlay for every peer on the trusted network. Empty when the
+/// CLI is absent, unreadable, or the overlay has no peers. A blank first node
+/// on a fresh network sees its own row only, which is filtered out here.
+pub async fn overlay_peers() -> Vec<OverlayPeer> {
+    let out = tokio::process::Command::new("easytier-cli")
+        .args(["peer", "list"])
+        .output()
+        .await;
+    let Ok(out) = out else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    easytier_peers(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// Ask the local overlay for its peers. `None` when the CLI is absent or
@@ -1034,6 +1069,24 @@ mod tests {
     /// overlay is a peer like any other, a relay that somehow carries an
     /// address is still not a server to join, and a row without a usable
     /// address is not a host name either.
+    #[test]
+    fn overlay_peers_carry_the_address_used_for_worker_discovery() {
+        let table = "\
+| ipv4             | hostname | cost  | lat(ms) | loss |
+|------------------|----------|-------|---------|------|
+| 198.51.100.5/24  | worker-a | Local | -       | -    |
+| 198.51.100.6/24  | worker-b | p2p   | 8.0     | 0.0% |
+|                  | PublicServer_relay | p2p | 8.0 | 0.0% |
+";
+        assert_eq!(
+            easytier_peers(table),
+            vec![OverlayPeer {
+                host: "worker-b".to_string(),
+                address: "198.51.100.6".to_string()
+            }]
+        );
+    }
+
     #[test]
     fn the_peer_table_admits_every_overlay_range_and_nothing_else() {
         let table = "\
