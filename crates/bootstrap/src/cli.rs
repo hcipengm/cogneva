@@ -110,7 +110,7 @@ profile 没有可 apply 的对象，这时它以非零退出，而不是报一�
 
     COGNEVA_CN_MIRROR=1              强制国内镜像路径（0 强制海外），缺省自动探测
     COGNEVA_BOOTSTRAP_NONINTERACTIVE=1   全程不提问（无人值守）
-    COGNEVA_CLUSTER_DISTRO           集群供给方式：k3s（默认）| kubespray
+    COGNEVA_CLUSTER_DISTRO           集群供给方式覆盖：k3s|kubespray（缺省自动探测）
     COGNEVA_NODES                    节点清单（kubespray 通道）
     COGNEVA_IMAGE_REGISTRY           运行时镜像来源 registry 覆盖
     COGNEVA_REGISTRY_MIRROR_HOST     节点 registries.yaml 里要改写的镜像 host（如 localhost:30500）

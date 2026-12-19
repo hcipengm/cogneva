@@ -382,6 +382,61 @@ async fn ensure_localhost_ssh() -> Result<()> {
     Ok(())
 }
 
+async fn ssh_succeeds(target: &str, remote_cmd: &str) -> bool {
+    let args = ssh_args(target, remote_cmd);
+    Command::new("ssh")
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// Non-mutating capability gate for choosing standard K8s automatically.
+///
+/// Everything here reads what the blank network already offers: a local
+/// container runner and python3, SSH plus python3 on every discovered worker,
+/// and the kubespray image registry. It must not install packages or write
+/// SSH keys -- a failure here is the signal to fall back to K3s before any
+/// standard-K8s provisioning starts.
+pub(crate) async fn preflight(workers: &[String]) -> Result<()> {
+    if !command_exists("podman").await && !command_exists("docker").await {
+        bail!("本机没有 podman/docker，无法运行 kubespray 容器");
+    }
+    if !command_exists("python3").await {
+        bail!("本机缺少 python3");
+    }
+    for worker in workers {
+        if !ssh_succeeds(worker, "true").await {
+            bail!("工作节点 {worker} SSH 免密不可达");
+        }
+        if !ssh_succeeds(worker, "python3 --version >/dev/null 2>&1").await {
+            bail!("工作节点 {worker} 缺少 python3");
+        }
+        if !ssh_succeeds(
+            worker,
+            "test ! -d /var/lib/rancher/k3s && test ! -e /etc/kubernetes/kubelet.conf && test ! -e /etc/kubernetes/admin.conf && test ! -e /etc/kubernetes/static-pod-resources/kube-apiserver.yaml",
+        )
+        .await
+        {
+            bail!("工作节点 {worker} 已经运行 Kubernetes/K3s，不是空白供给目标");
+        }
+    }
+    let cn = cn_mirror();
+    let proxies = proxies_for(docker_mirror_host().await);
+    let image = kubespray_image(cn, &proxies).await;
+    let registry = image.split('/').next().unwrap_or("");
+    if registry.is_empty()
+        || !probe_alive(&format!("https://{registry}/v2/"), download::PROBE).await
+    {
+        bail!("kubespray 镜像仓库 {registry} 不可达（image={image}）");
+    }
+    Ok(())
+}
+
 /// 拉取 kubespray 镜像。
 async fn pull_image(runner: &str, image: &str) -> Result<()> {
     info!("拉取 kubespray 镜像: {image}");
