@@ -232,6 +232,12 @@ pub struct BackendSpec {
     pub app_name: String,
     pub service_name: String,
     pub component: String,
+    /// Some live StatefulSets were created with the pre-standardisation
+    /// `app: <name>` selector. `spec.selector` is immutable, so a renderer
+    /// that changes it in place can never be applied; when set, the selector
+    /// keeps that label and the pod template carries both sets so Services
+    /// selecting the standard labels still reach the pods.
+    pub legacy_app_selector: Option<String>,
     pub image: String,
     pub command: Vec<String>,
     pub args: Vec<String>,
@@ -372,6 +378,8 @@ fn stateful_set(
 ) -> Result<Value> {
     validate(backend)?;
     let labels = labels(backend);
+    let selector = selector_labels(backend);
+    let pod_labels = template_labels(backend);
     let mut pod_spec = Mapping::new();
     let mut containers = vec![container(backend)];
     containers.extend(backend.sidecars.iter().map(sidecar_container));
@@ -444,7 +452,7 @@ fn stateful_set(
     }
 
     let template = mapping(vec![
-        ("metadata", mapping(vec![("labels", labels.clone())])),
+        ("metadata", mapping(vec![("labels", pod_labels)])),
         ("spec", Value::Mapping(pod_spec)),
     ]);
     let volume_claim = volume_claim_template(
@@ -458,7 +466,7 @@ fn stateful_set(
     let mut spec = mapping_map(vec![
         ("serviceName", s(&backend.service_name)),
         ("replicas", Value::Number(replicas.into())),
-        ("selector", mapping(vec![("matchLabels", labels.clone())])),
+        ("selector", mapping(vec![("matchLabels", selector)])),
         ("template", template),
         ("volumeClaimTemplates", Value::Sequence(vec![volume_claim])),
     ]);
@@ -762,6 +770,30 @@ fn labels(backend: &BackendSpec) -> Value {
     ])
 }
 
+/// The selector that must match `spec.template.metadata.labels` and the live
+/// StatefulSet's immutable `spec.selector`.
+fn selector_labels(backend: &BackendSpec) -> Value {
+    match &backend.legacy_app_selector {
+        Some(app) => mapping(vec![("app", s(app))]),
+        None => labels(backend),
+    }
+}
+
+/// The pod template labels. A live StatefulSet with a legacy selector keeps
+/// its `app` label so the immutable selector stays satisfied, and also
+/// carries the standard labels so Services and policies selecting those find
+/// the same pods.
+fn template_labels(backend: &BackendSpec) -> Value {
+    let mut labels = match labels(backend) {
+        Value::Mapping(map) => map,
+        _ => unreachable!("labels() always builds a mapping"),
+    };
+    if let Some(app) = &backend.legacy_app_selector {
+        labels.insert(s("app"), s(app));
+    }
+    Value::Mapping(labels)
+}
+
 fn validate(backend: &BackendSpec) -> Result<()> {
     for (field, value) in [
         ("name", &backend.name),
@@ -840,6 +872,7 @@ mod tests {
             app_name: name.into(),
             service_name: format!("{name}-headless"),
             component: component.into(),
+            legacy_app_selector: None,
             image: format!("example/{name}:test"),
             command: Vec::new(),
             args: Vec::new(),
@@ -898,6 +931,42 @@ mod tests {
 
     fn json(doc: &Value) -> serde_json::Value {
         serde_json::to_value(doc).expect("yaml value is json-compatible")
+    }
+
+    #[test]
+    fn a_legacy_selector_stays_on_the_statefulset_while_pods_carry_both_labels() {
+        let mut legacy = input(1);
+        legacy.backends = vec![{
+            let mut backend = backend("redis-replica", "message-queue");
+            backend.legacy_app_selector = Some("redis-replica".into());
+            backend
+        }];
+        let docs = render_stateful_backends(&legacy).expect("render");
+        let sts = docs
+            .iter()
+            .find(|doc| doc.get("kind").and_then(Value::as_str) == Some("StatefulSet"))
+            .map(json)
+            .expect("statefulset");
+        assert_eq!(
+            sts["spec"]["selector"]["matchLabels"],
+            serde_json::json!({"app": "redis-replica"})
+        );
+        let labels = &sts["spec"]["template"]["metadata"]["labels"];
+        assert_eq!(labels["app"], "redis-replica");
+        assert_eq!(labels[cog_core::topology::LABEL_NAME], "redis-replica");
+        assert_eq!(labels[cog_core::topology::LABEL_COMPONENT], "message-queue");
+        let service = docs
+            .iter()
+            .find(|doc| doc.get("kind").and_then(Value::as_str) == Some("Service"))
+            .map(json)
+            .expect("service");
+        assert_eq!(
+            service["spec"]["selector"],
+            serde_json::json!({
+                cog_core::topology::LABEL_NAME: "redis-replica",
+                cog_core::topology::LABEL_COMPONENT: "message-queue",
+            })
+        );
     }
 
     /// N120：数据库那一块卷带标签，别的有状态卷不带——按标签选卷的写者因此选不到缓存。
