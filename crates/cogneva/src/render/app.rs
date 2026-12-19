@@ -165,5 +165,11 @@ mod tests {
             edge["metadata"]["annotations"]["cogneva.io/rollout-settle"], "non-blocking",
             "the exposed worker edge's measured startup must not hold the server rollout"
         );
+        assert!(
+            env.iter().any(|e| {
+                e["name"] == "COGNEVA_MEMORY_ENABLED" && e["value"] == "false"
+            }),
+            "the stateless worker edge must not load and rebuild the shared memory index over the tunnel"
+        );
     }
 }
