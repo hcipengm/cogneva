@@ -72,7 +72,7 @@ where
                 match shutdown {
                     Some(signal) => {
                         tokio::select! {
-                            // select-sleep: pace — one retry backoff; shutdown interrupts the wait
+                            // select-sleep: pace — 取消的是等待本身（重试前的退避），shutdown 分支接管退出
                             _ = tokio::time::sleep(retry_delay) => {}
                             _ = signal.wait() => {
                                 return Err(format!(
