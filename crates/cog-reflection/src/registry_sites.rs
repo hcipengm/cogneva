@@ -1,5 +1,5 @@
 // census-keep: shapes=file-destroys — 删掉的是 writer 已撤销的 cache tag 目录，完整 manifest 与 blob 仍在 writer 与 OCI digest 里，由 registry garbage-collect 和下一次按 digest 重新拉取兜住
-//! Turn a site label into a registry cache without editing Helm values.
+//! Turn a site label into a site-local registry without editing Helm values.
 //!
 //! The chart renders the writer plus every site it is told about. That is the
 //! right shape, but a new site's first node is not in values yet: the node only
@@ -15,6 +15,12 @@
 //! node bootstrap reads. The controller never writes a node's registries.yaml;
 //! that file belongs to the node-side bootstrap, which can refresh it after this
 //! endpoint appears.
+//!
+//! The site registry is a local registry, not a pull-through proxy for the
+//! writer. A new mainline revision reaches it through the mainline deployer's
+//! site image supply job, which tries local, site LAN, public source rebuild
+//! and only then the cross-site tunnel. Keeping the proxy here would let the
+//! kubelet silently turn the last path into the first one.
 //!
 //! Ownership is deliberately narrow. Objects the controller creates carry
 //! `cogneva.io/registry-owner=site-controller`; objects with Helm ownership are
@@ -102,6 +108,36 @@ impl NodePortRange {
     pub fn next_free(&self, used: &BTreeSet<u16>) -> Option<u16> {
         (self.start..=self.end).find(|port| !used.contains(port))
     }
+}
+
+/// The subset of the site-controller configuration the mainline deployer needs
+/// to supply images to non-writer sites before it patches a workload there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiteSupplySettings {
+    pub namespace: String,
+    pub site_label: String,
+    pub writer_site: String,
+    pub port: u16,
+}
+
+/// `None` means this profile is not a multi-site registry deployment; the
+/// deployer then keeps the local single-site image path unchanged.
+pub fn site_supply_settings_from_env() -> Option<SiteSupplySettings> {
+    let enabled = std::env::var(ENABLED_ENV)
+        .ok()
+        .map(|value| value.eq_ignore_ascii_case("true") || value == "1")
+        .unwrap_or(false);
+    if !enabled {
+        return None;
+    }
+    let writer_site = nonempty(std::env::var(WRITER_SITE_ENV).ok())?;
+    Some(SiteSupplySettings {
+        namespace: cog_core::topology::namespace(),
+        site_label: nonempty(std::env::var(SITE_LABEL_ENV).ok())
+            .unwrap_or_else(|| DEFAULT_SITE_LABEL.to_string()),
+        writer_site,
+        port: env_u16(PORT_ENV, DEFAULT_PORT),
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -359,7 +395,6 @@ fn deployment_manifest(config: &CacheConfig, site: &str, cache: &str) -> Value {
     let claim = claim_name(cache);
     let mut node_selector = Map::new();
     node_selector.insert(config.site_label.clone(), json!(site));
-    let writer = format!("http://{REGISTRY}.{}.svc:{}", config.namespace, config.port,);
     json!({
         "apiVersion": "apps/v1",
         "kind": "Deployment",
@@ -397,7 +432,6 @@ fn deployment_manifest(config: &CacheConfig, site: &str, cache: &str) -> Value {
                                 {"name": "REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY", "value": config.root_dir},
                                 {"name": "REGISTRY_STORAGE_DELETE_ENABLED", "value": "true"},
                                 {"name": "REGISTRY_HTTP_ADDR", "value": format!(":{}", config.port)},
-                                {"name": "REGISTRY_PROXY_REMOTEURL", "value": writer}
                             ],
                             "ports": [{"name": "registry", "containerPort": config.port, "protocol": "TCP"}],
                             "startupProbe": probe("/v2/", "registry", 60, 5, 5),
@@ -641,6 +675,25 @@ async fn apply(config: &CacheConfig, manifest: &Value) -> Result<(), String> {
         .map(|_| ())
 }
 
+/// JSON patch removing the retired writer proxy env from a legacy cache
+/// container, or `None` when the cache no longer carries it.
+fn remove_writer_proxy_patch(deployment: &Value) -> Option<String> {
+    let containers = deployment
+        .pointer("/spec/template/spec/containers")
+        .and_then(Value::as_array)?;
+    for (ci, container) in containers.iter().enumerate() {
+        let env = container.get("env").and_then(Value::as_array)?;
+        for (ei, entry) in env.iter().enumerate() {
+            if entry.get("name").and_then(Value::as_str) == Some("REGISTRY_PROXY_REMOTEURL") {
+                return Some(format!(
+                    "[{{\"op\":\"remove\",\"path\":\"/spec/template/spec/containers/{ci}/env/{ei}\"}}]"
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// One reconciliation round. Returns the number of site endpoints that exist.
 pub async fn round(config: &CacheConfig) -> Result<usize, String> {
     let nodes = get_json(&["get", "nodes", "-o", "json"])
@@ -703,6 +756,18 @@ pub async fn round(config: &CacheConfig) -> Result<usize, String> {
         let service = item_by_name(&services, &cache);
         let helm_owned = deployment.and_then(managed_by) == Some("Helm");
         let controller_owned = deployment.map(owned_by_controller).unwrap_or(false);
+
+        if let Some(existing) = deployment {
+            if let Some(patch) = remove_writer_proxy_patch(existing) {
+                if let Err(error) =
+                    kubectl(&["patch", "deployment", &cache, "--type=json", "-p", &patch]).await
+                {
+                    errors.push(format!("remove writer proxy from {cache}: {error}"));
+                } else {
+                    tracing::info!(site = %site, cache = %cache, "registry site: removed the writer pull-through proxy from a legacy cache");
+                }
+            }
+        }
 
         if deployment.is_some() && !helm_owned && !controller_owned {
             tracing::debug!(site = %site, cache = %cache, "registry site: foreign deployment; leaving it alone");
@@ -952,6 +1017,34 @@ mod tests {
         assert_eq!(
             service.pointer("/spec/selector/cogneva.io~1registry-site"),
             Some(&json!("site-b"))
+        );
+    }
+
+    #[test]
+    fn a_legacy_cache_still_carrying_the_writer_proxy_is_recognised() {
+        let legacy = json!({"spec": {"template": {"spec": {"containers": [
+            {"name": "registry", "env": [{"name": "REGISTRY_PROXY_REMOTEURL", "value": "http://cogneva-registry:5000"}]}
+        ]}}}});
+        let clean = deployment_manifest(&config(), "site-b", "cogneva-registry-site-b").clone();
+        assert_eq!(
+            remove_writer_proxy_patch(&legacy).as_deref(),
+            Some("[{\"op\":\"remove\",\"path\":\"/spec/template/spec/containers/0/env/0\"}]")
+        );
+        assert_eq!(remove_writer_proxy_patch(&clean), None);
+    }
+
+    #[test]
+    fn a_site_registry_is_local_and_does_not_proxy_the_writer_over_the_tunnel() {
+        let config = config();
+        let (_pvc, deployment, _service) = manifests(&config, "site-b", 30520);
+        let env = deployment
+            .pointer("/spec/template/spec/containers/0/env")
+            .and_then(Value::as_array)
+            .expect("registry env");
+        assert!(
+            !env.iter()
+                .any(|entry| entry.get("name") == Some(&json!("REGISTRY_PROXY_REMOTEURL"))),
+            "a site registry must not proxy mainline images from the writer: {env:?}"
         );
     }
 

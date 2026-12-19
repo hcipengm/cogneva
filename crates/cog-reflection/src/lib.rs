@@ -110,6 +110,7 @@ pub mod runtime_assets;
 pub mod sandbox;
 pub mod signal_readings;
 pub mod signal_watcher;
+pub mod site_image_supply;
 pub mod squad;
 pub mod store_readouts;
 pub mod types;
