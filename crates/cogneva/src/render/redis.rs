@@ -173,6 +173,7 @@ pub fn backend(inputs: &Inputs) -> stateful::BackendSpec {
         app_name: "redis".into(),
         service_name: "redis".into(),
         component: "message-queue".into(),
+        legacy_app_selector: None,
         image: REDIS_IMAGE.into(),
         command: vec![
             "sh".into(),
@@ -304,6 +305,7 @@ pub fn replica_backend(inputs: &Inputs) -> stateful::BackendSpec {
         app_name: "redis-replica".into(),
         service_name: "redis-replica".into(),
         component: "message-queue".into(),
+        legacy_app_selector: Some("redis-replica".into()),
         image: REDIS_IMAGE.into(),
         command: vec![
             "sh".into(),
@@ -352,6 +354,15 @@ pub fn replica_backend(inputs: &Inputs) -> stateful::BackendSpec {
 /// never drags an active promoted master back to the demoted redis-0.
 pub fn sentinel(inputs: &Inputs) -> Vec<Value> {
     let labels = json!(labels("redis-sentinel", "message-queue"));
+    // The live Deployment predates the standard labels and its selector is
+    // immutable. Keep `app: redis-sentinel` there and carry both selector
+    // labels on the pods so the Service selecting the standard labels finds
+    // them.
+    let selector = json!({"app": "redis-sentinel"});
+    let mut pod_labels = labels.clone();
+    if let Some(map) = pod_labels.as_object_mut() {
+        map.insert("app".to_string(), json!("redis-sentinel"));
+    }
     let ns = &inputs.namespace;
     let primary = format!("redis-0.redis.{ns}.{CLUSTER_DOMAIN}");
     let ns = ns.clone();
@@ -440,9 +451,9 @@ exec redis-server /data/sentinel.conf --sentinel
         "metadata": {"name": "redis-sentinel", "namespace": ns, "labels": labels},
         "spec": {
             "replicas": SENTINEL_REPLICAS,
-            "selector": {"matchLabels": labels},
+            "selector": {"matchLabels": selector},
             "template": {
-                "metadata": {"labels": labels},
+                "metadata": {"labels": pod_labels},
                 "spec": pod,
             },
         },
@@ -497,6 +508,7 @@ mod tests {
         assert_eq!(spec.name, "redis-replica");
         assert_eq!(spec.app_name, "redis-replica");
         assert_eq!(spec.service_name, "redis-replica");
+        assert_eq!(spec.legacy_app_selector.as_deref(), Some("redis-replica"));
         assert_eq!(spec.replicas, Some(1));
         let command = &spec.command[2];
         assert!(command.contains("--masterauth \"$REDIS_PASSWORD\""));
@@ -527,5 +539,23 @@ mod tests {
         assert!(script.contains("redis-0.last-ip"));
         assert!(script.contains("primary_identity=0"));
         assert!(docs[1]["spec"]["template"]["spec"]["nodeSelector"]["cogneva.site"] == "server");
+        assert_eq!(
+            docs[1]["spec"]["selector"]["matchLabels"],
+            json!({"app": "redis-sentinel"})
+        );
+        let pod_labels = &docs[1]["spec"]["template"]["metadata"]["labels"];
+        assert_eq!(pod_labels["app"], "redis-sentinel");
+        assert_eq!(pod_labels[cog_core::topology::LABEL_NAME], "redis-sentinel");
+        assert_eq!(
+            pod_labels[cog_core::topology::LABEL_COMPONENT],
+            "message-queue"
+        );
+        assert_eq!(
+            docs[0]["spec"]["selector"],
+            json!({
+                cog_core::topology::LABEL_NAME: "redis-sentinel",
+                cog_core::topology::LABEL_COMPONENT: "message-queue",
+            })
+        );
     }
 }

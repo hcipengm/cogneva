@@ -455,6 +455,7 @@ fn nats_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
         app_name: "nats".into(),
         service_name: service.into(),
         component: "event-bus".into(),
+        legacy_app_selector: None,
         image: NATS_IMAGE.into(),
         command: vec!["sh".into(), "-c".into(), command],
         args: Vec::new(),
@@ -525,6 +526,7 @@ fn qdrant_backend(inputs: &Inputs, replicas: usize) -> stateful::BackendSpec {
         app_name: "qdrant".into(),
         service_name: service.into(),
         component: "vector-db".into(),
+        legacy_app_selector: None,
         image: QDRANT_IMAGE.into(),
         command: vec!["sh".into(), "-c".into(), command],
         args: Vec::new(),
@@ -585,6 +587,7 @@ fn postgres_backend() -> stateful::BackendSpec {
         app_name: "postgres".into(),
         service_name: "postgres".into(),
         component: "database".into(),
+        legacy_app_selector: None,
         image: POSTGRES_IMAGE.into(),
         command: Vec::new(),
         args: vec![
