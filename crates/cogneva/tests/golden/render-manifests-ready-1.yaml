@@ -564,12 +564,12 @@ spec:
   replicas: 1
   selector:
     matchLabels:
-      app.kubernetes.io/component: message-queue
-      app.kubernetes.io/name: redis-replica
+      app: redis-replica
   serviceName: redis-replica
   template:
     metadata:
       labels:
+        app: redis-replica
         app.kubernetes.io/component: message-queue
         app.kubernetes.io/name: redis-replica
     spec:
@@ -700,11 +700,11 @@ spec:
   replicas: 3
   selector:
     matchLabels:
-      app.kubernetes.io/component: message-queue
-      app.kubernetes.io/name: redis-sentinel
+      app: redis-sentinel
   template:
     metadata:
       labels:
+        app: redis-sentinel
         app.kubernetes.io/component: message-queue
         app.kubernetes.io/name: redis-sentinel
     spec:
