@@ -1212,6 +1212,57 @@ async fn node_is_in_cluster() -> bool {
         .unwrap_or(false)
 }
 
+/// Prepare a freshly joined site node to build and serve images locally:
+/// install buildah/git, obtain the runtime image from the public/prebuilt or
+/// source path, then seed that image into this site's local registry. Pushing
+/// through the site-local NodePort does not cross the inter-site tunnel and
+/// gives the deployer a local builder image (`:local`) for its site build Job.
+async fn prepare_site_runtime_image(server: &str) -> Result<()> {
+    ensure_buildah().await?;
+    ensure_buildah_mirror().await?;
+    ensure_git().await?;
+    ensure_runtime_image(false).await?;
+    let Some((role, _, _)) = discovery::local_placement() else {
+        warn!("算不出本机站点，跳过本站 registry 的运行时镜像播种");
+        return Ok(());
+    };
+    let Some(physical) = physical_site_for_join(&role).await else {
+        warn!("读不到 EasyTier peer 名，跳过本站 registry 的运行时镜像播种");
+        return Ok(());
+    };
+    let Some((_host, endpoint)) = discovery::registry_endpoint(server, &physical).await else {
+        warn!("本站 registry 端点尚未发布，跳过运行时镜像播种；重跑 bootstrap 会补上");
+        return Ok(());
+    };
+    let Some(port) = endpoint
+        .trim()
+        .trim_end_matches('/')
+        .rsplit(':')
+        .next()
+        .filter(|value| value.chars().all(|ch| ch.is_ascii_digit()))
+    else {
+        warn!(%endpoint, "本站 registry 端点形状不可解析，跳过运行时镜像播种");
+        return Ok(());
+    };
+    let namespace = declared_namespace()?;
+    let (program, prefix) = local_ctr().await;
+    let remote = format!("127.0.0.1:{port}/cogneva:local");
+    wait_for_evidence(
+        "本站 registry 运行时镜像播种",
+        "bootstrap:site-registry-seed",
+        REGISTRY_SEED_RETRY_INTERVAL,
+        RegistrySeed {
+            namespace,
+            program: program.to_string(),
+            prefix: prefix.iter().map(|s| s.to_string()).collect(),
+            remote,
+        },
+    )
+    .await?;
+    info!(site = %physical, "本站 registry 已播种运行时镜像 :local");
+    Ok(())
+}
+
 async fn join_cluster() -> Result<()> {
     // A server must never add itself as an agent. The unit is only installed
     // on candidates, but a stale unit or an operator running `join` directly
@@ -1258,6 +1309,7 @@ async fn join_cluster() -> Result<()> {
         // cache，后来补建 cache 后再跑 join 就应该能补上 mirror，而不是因为
         // “已经入群”永远停在 writer 的 NodePort 上。
         refresh_registry_mirror(&server, Duration::ZERO).await;
+        prepare_site_runtime_image(&server).await?;
         return Ok(());
     }
     let config_path = k3s_config_path();
@@ -1376,6 +1428,7 @@ async fn join_cluster() -> Result<()> {
     // cache. Wait one controller interval so the first boot can point at it
     // instead of leaving the node on the writer's tunnel forever.
     refresh_registry_mirror(&server, REGISTRY_ENDPOINT_WAIT).await;
+    prepare_site_runtime_image(&server).await?;
     Ok(())
 }
 

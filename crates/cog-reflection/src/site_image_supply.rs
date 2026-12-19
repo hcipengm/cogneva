@@ -159,8 +159,9 @@ fn build_script() -> String {
     r#"set -eu
 export HOME=/root
 export BUILDAH_ISOLATION=chroot
-root=/var/lib/containers
-runroot=/var/lib/containers-run
+root=/var/lib/containers/storage
+runroot=/var/lib/containers/runroot
+mkdir -p "$root" "$runroot"
 push_image="$SITE_REGISTRY_HOST/cogneva:$TAG"
 src_image="$WRITER_REGISTRY_HOST/cogneva:$TAG"
 
@@ -199,6 +200,11 @@ for remote in $SOURCE_REMOTES; do
     mkdir -p /work/worktree
     if (cd /work/worktree && git init -q && git remote add origin "$remote" && (git fetch -q origin "$REV" || git fetch -q origin main) && git checkout -q "$REV"); then
         if (cd /work/worktree && buildah --root "$root" --runroot "$runroot" bud --isolation chroot --network host --tls-verify=false --build-arg "VERSION=$REV" --build-arg "GIT_REVISION=$REV" -t "$push_image" -f Dockerfile .); then
+            built_rev="$(buildah --root "$root" --runroot "$runroot" inspect --type image --format '{{.Docker.Config.Labels "org.opencontainers.image.revision"}}' "$push_image" 2>/dev/null || true)"
+            if [ "$built_rev" != "$REV" ]; then
+                echo "site-image-supply source build produced revision ${built_rev:-<empty>} instead of $REV" >&2
+                continue
+            fi
             if buildah --root "$root" --runroot "$runroot" push --tls-verify=false "$push_image"; then
                 record_path source-build "remote=$remote"
                 exit 0
@@ -294,6 +300,16 @@ pub fn site_build_job(spec: &SiteBuildJobSpec<'_>, registry_port: u16) -> Value 
     })
 }
 
+/// Read the path a site build Job wrote to its termination message.
+pub fn path_from_termination_message(message: &str) -> Option<&str> {
+    message.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("path=")
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,6 +391,13 @@ mod tests {
                     ))
         }));
         assert!(!script.contains("REGISTRY_PROXY_REMOTEURL"));
+    }
+
+    #[test]
+    fn the_job_path_is_readable_from_its_termination_message() {
+        let message = "site-image-supply path=source-build remote=https://gitee.com/hcipengm/cogneva.git\npath=source-build\n";
+        assert_eq!(path_from_termination_message(message), Some("source-build"));
+        assert_eq!(path_from_termination_message("no path here"), None);
     }
 
     #[test]
