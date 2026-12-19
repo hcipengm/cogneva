@@ -98,6 +98,29 @@ def copied_sources(dockerfile: Path) -> list[str]:
     return sources
 
 
+def copy_context_errors(repo: Path, patterns: list[str], dockerfile: Path) -> list[str]:
+    """Dockerfile 从构建上下文 COPY 的每条路径都必须真的存在且没被 .dockerignore
+    排除。只扫 include_str!/include_bytes! 会漏掉由 build.rs 写进 OUT_DIR 再
+    include_bytes! 的资产：init-secrets.sh 走的就是那条路，缺它时编译到 COPY 那层
+    才在构建日志里报一句 "no items matching glob"。"""
+    out: list[str] = []
+    seen: set[str] = set()
+    for source in copied_sources(dockerfile):
+        normalized = source.lstrip("./").rstrip("/")
+        if not normalized or any(ch in normalized for ch in "*?["):
+            continue
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        if not (repo / normalized).exists():
+            out.append(f"Dockerfile COPY 的上下文路径 {normalized} 在树里不存在")
+        elif not in_context(patterns, normalized):
+            out.append(
+                f"Dockerfile COPY 的上下文路径 {normalized} 被 .dockerignore 排除在构建上下文之外"
+            )
+    return out
+
+
 def covers(sources: list[str], path: str) -> bool:
     for source in sources:
         s = source.lstrip("./").rstrip("/")
@@ -164,6 +187,7 @@ def main() -> int:
     # 才第一次现形——那之前没有任何普通推送会走到这一步）；新加的成员漏进名单，
     # 依赖预热层解析工作区时就找不到它，同样在这一层失败。
     bad = crate_list_disagreements(repo)
+    bad.extend(copy_context_errors(repo, patterns, repo / "Dockerfile"))
     for rs, where, target in targets:
         crate = rs.relative_to(repo).parts[1]  # crates/<crate>/...
         if target.startswith(f"crates/{crate}/") or target in ALLOWED:
