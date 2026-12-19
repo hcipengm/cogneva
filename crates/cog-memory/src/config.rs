@@ -10,7 +10,7 @@ use cog_core::{SFError, SFResult};
 /// gate can tell "honored, but not by the core schema" from "honored by
 /// nobody".
 pub const MEMORY_ENV: &[(&str, &str)] = &[
-    ("COGNEVA_MEMORY_ENABLED", "enabled"),
+    (cog_core::env::ENV_MEMORY_ENABLED, "enabled"),
     ("COGNEVA_MEMORY_BACKEND_TYPE", "backend_type"),
     ("COGNEVA_MEMORY_EMBEDDING_DIMENSION", "embedding_dimension"),
     ("COGNEVA_MEMORY_AUTO_INGEST", "auto_ingest"),
