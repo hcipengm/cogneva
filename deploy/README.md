@@ -4,17 +4,15 @@ Cross-platform deployment instructions for Linux (systemd), macOS (launchd), and
 
 **正常使用只跑元启动**（仓库根 `bootstrap.sh` / Windows `bootstrap.ps1`）。K8s 应用拓扑的
 唯一正本是 `crates/cogneva/src/render/` 的 typed renderer；`deploy/rendered/<profile>/`
-是写入方在读取/目标 rev 时现场渲染出的交付树（不进仓）。`deploy/k3s/` 与 `deploy/k8s/`
-应用与观测栈清单的唯一正本都是 typed renderer；仓库不再保存任何手写 YAML 清单/values/夹具，也不保存渲染器派生的静态清单或静态 PV/PVC。
+是写入方在读取/目标 rev 时现场渲染出的交付树（不进仓）。应用与观测栈清单的唯一正本
+都是 typed renderer；仓库不再保存任何手写 YAML 清单/values/夹具，也不保存渲染器派生的
+静态清单或静态 PV/PVC，也不再保留退场占位目录。
 
 | 目录 | 角色与消费方 |
 |---|---|
 | **`assets/`** | 已退场：配置/prompts 在根 `config/` 与 `prompts/`，evolution/registry/资源治理默认值由渲染器代码持有并现场生成 |
 | **`rendered/<profile>/`** | 渲染器现场生成的应用交付树；不进仓。读者用 `deploy/scripts/lib/rendered-cache.sh --ensure` 或 `render-deploy.sh --out` 生成 |
 | **`observability/`** | 渲染器现场生成的观测栈清单/values/夹具/宿主单元/运维脚本/基线；不进仓 |
-| **`k3s/`** | 已清空为说明（宿主脚本/单元移入渲染器生成的 `deploy/observability/ops/`；无 YAML） |
-| **`k8s/`** | 已清空为说明：手写周边/监控清单全部清退；运行时镜像由 bootstrap 导入本机并由集群内 registry 供给，不再逐节点分发镜像包 |
-| **`monitoring/`** | 已清空为说明：外部监控栈清单由渲染器现场生成到 `deploy/observability/monitoring/`（不落仓）；无静态 PVC |
 | **`site-overlays/`** | 已清空：宿主文档挂载能力由渲染器/输入推导，不再保留手写 kustomize overlay |
 | **`runtime-pods.yaml`** | 已迁入渲染器：生成到 `deploy/observability/runtime-pods.yaml` 供网络策略/可达性门禁读取 |
 | **`scripts/`** | 渲染、门禁、初始化与运维工具脚本 |
@@ -60,7 +58,7 @@ StorageClass，如 Longhorn）。渲染检查：`bash deploy/scripts/render-depl
 Ingress 形态、沙盒出站隔离）由 `crates/cogneva/src/render/` 与 profile 输入决定，
 细节读渲染器与根 `config/`、`prompts/`；内部密钥由 init-secrets.sh 在安装时随机生成。
 
-> **维护者注意**：应用拓扑唯一权威源是 `crates/cogneva/src/render/` 的 typed renderer；`deploy/rendered/` 现场生成不进仓，`deploy/k3s/` 不再保留静态清单副本，交付门禁见 `deploy/scripts/check-deploy-parity.sh` 与 `sync-static-manifests.sh`。
+> **维护者注意**：应用拓扑唯一权威源是 `crates/cogneva/src/render/` 的 typed renderer；`deploy/rendered/` 现场生成不进仓，仓库不保留静态清单副本，交付门禁见 `deploy/scripts/check-deploy-parity.sh` 与 `sync-static-manifests.sh`。
 
 ### 升级与回滚
 
