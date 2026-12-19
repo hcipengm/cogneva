@@ -1213,40 +1213,61 @@ async fn node_is_in_cluster() -> bool {
 }
 
 /// Prepare a freshly joined site node to build and serve images locally:
-/// install buildah/git, obtain the runtime image from the public/prebuilt or
-/// source path, then seed that image into this site's local registry. Pushing
-/// through the site-local NodePort does not cross the inter-site tunnel and
-/// gives the deployer a local builder image (`:local`) for its site build Job.
+/// install buildah/git, obtain the runtime image by the fixed path priority
+/// (local containerd, same-site registry, public prebuilt/source rebuild), then
+/// make sure this site's local registry serves that runtime image. The
+/// same-site check goes through the site-local NodePort and never crosses the
+/// inter-site tunnel; it also heals old site nodes that pulled the image only
+/// inside the site rather than into containerd.
 async fn prepare_site_runtime_image(server: &str) -> Result<()> {
+    const IMAGE: &str = "localhost/cogneva:local";
     ensure_buildah().await?;
     ensure_buildah_mirror().await?;
     ensure_git().await?;
+
+    let placement = discovery::local_placement();
+    let mut physical: Option<String> = None;
+    let mut port: Option<String> = None;
+    if let Some((role, _, _)) = placement {
+        if let Some(found) = physical_site_for_join(&role).await {
+            physical = Some(found.clone());
+            if let Some((_host, endpoint)) = discovery::registry_endpoint(server, &found).await {
+                port = endpoint
+                    .trim()
+                    .trim_end_matches('/')
+                    .rsplit(':')
+                    .next()
+                    .filter(|value| value.chars().all(|ch| ch.is_ascii_digit()))
+                    .map(str::to_string);
+            }
+        }
+    }
+
+    if !local_image_present(IMAGE).await {
+        if let Some(site_port) = port.as_deref() {
+            match import_runtime_image_from_site_lan(site_port, IMAGE).await {
+                Ok(true) => info!(
+                    site = physical.as_deref().unwrap_or("unknown"),
+                    "已从本站 registry 导入运行时镜像（site-lan）"
+                ),
+                Ok(false) => {}
+                Err(e) => warn!("从本站 registry 导入运行时镜像失败（{e:#}），继续公网路径"),
+            }
+        }
+    }
     ensure_runtime_image(false).await?;
-    let Some((role, _, _)) = discovery::local_placement() else {
+
+    let Some(site) = physical else {
         warn!("算不出本机站点，跳过本站 registry 的运行时镜像播种");
         return Ok(());
     };
-    let Some(physical) = physical_site_for_join(&role).await else {
-        warn!("读不到 EasyTier peer 名，跳过本站 registry 的运行时镜像播种");
-        return Ok(());
-    };
-    let Some((_host, endpoint)) = discovery::registry_endpoint(server, &physical).await else {
-        warn!("本站 registry 端点尚未发布，跳过运行时镜像播种；重跑 bootstrap 会补上");
-        return Ok(());
-    };
-    let Some(port) = endpoint
-        .trim()
-        .trim_end_matches('/')
-        .rsplit(':')
-        .next()
-        .filter(|value| value.chars().all(|ch| ch.is_ascii_digit()))
-    else {
-        warn!(%endpoint, "本站 registry 端点形状不可解析，跳过运行时镜像播种");
+    let Some(site_port) = port else {
+        warn!(site = %site, "本站 registry 端点尚未发布或形状不可解析，跳过运行时镜像播种；重跑 bootstrap 会补上");
         return Ok(());
     };
     let namespace = declared_namespace()?;
     let (program, prefix) = local_ctr().await;
-    let remote = format!("127.0.0.1:{port}/cogneva:local");
+    let remote = format!("127.0.0.1:{site_port}/cogneva:local");
     wait_for_evidence(
         "本站 registry 运行时镜像播种",
         "bootstrap:site-registry-seed",
@@ -1259,8 +1280,28 @@ async fn prepare_site_runtime_image(server: &str) -> Result<()> {
         },
     )
     .await?;
-    info!(site = %physical, "本站 registry 已播种运行时镜像 :local");
+    info!(site = %site, "本站 registry 已播种运行时镜像 :local");
     Ok(())
+}
+
+/// Pull the already-seeded `:local` image from this site's own registry into
+/// the node's containerd. Returns Ok(false) when the site registry does not
+/// have it yet, so the caller falls through to the public path.
+async fn import_runtime_image_from_site_lan(port: &str, image: &str) -> Result<bool> {
+    let remote = format!("127.0.0.1:{port}/cogneva:local");
+    let (program, prefix) = local_ctr().await;
+    let mut args: Vec<&str> = prefix.to_vec();
+    args.extend(["-n", "k8s.io", "images", "pull", "--plain-http", &remote]);
+    let pull = Command::new(program)
+        .args(&args)
+        .stdin(Stdio::null())
+        .output()
+        .await?;
+    if !pull.status.success() {
+        return Ok(false);
+    }
+    run_local_ctr(&["-n", "k8s.io", "images", "tag", &remote, image]).await?;
+    Ok(local_image_present(image).await)
 }
 
 async fn join_cluster() -> Result<()> {
