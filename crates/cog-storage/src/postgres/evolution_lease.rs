@@ -122,6 +122,7 @@ async fn wait_or_shutdown(shutdown: &Option<cog_core::ShutdownSignal>, duration:
         Some(signal) => {
             tokio::select! {
                 _ = signal.wait() => true,
+                // select-sleep: pace — 一拍一次：那一支取消的是等待本身（tick 重来即可），不是一段做了一半的活；shutdown 分支接管退出
                 _ = tokio::time::sleep(duration) => false,
             }
         }
