@@ -73,6 +73,7 @@ pub mod atomic_write;
 pub mod attempt_journal;
 pub mod audit;
 pub mod bound;
+pub mod build_budget;
 pub mod build_cache;
 pub mod build_cache_readings;
 pub mod build_cache_reclaim;

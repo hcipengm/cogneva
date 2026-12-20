@@ -3535,13 +3535,6 @@ async fn sha256_file(path: &str) -> Result<String> {
         .context("sha256sum 输出为空")
 }
 
-/// 按物理内存给 cargo 并行度：≤6G 返回 Some(2)，更大内存返回 None（按核数自动）。
-fn cargo_jobs_for_memory() -> Option<usize> {
-    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let kb = cogneva_bootstrap::mem_total_kb(&meminfo)?;
-    (kb / 1024 / 1024 <= 6).then_some(2)
-}
-
 /// 镜像源码构建回退需要完整源码树（Dockerfile + 构建上下文）。预编译引导器
 /// 解包出的 repo_root 只有部署资产，按"本机进化 bare 仓库 → 上游克隆"顺序取
 /// 源码：单节点的 bare 仓库已从上游完整 clone（含全部历史），本地克隆秒级
@@ -3579,6 +3572,10 @@ async fn ensure_source_tree() -> Result<PathBuf> {
 }
 
 /// 从源码 buildah 构建镜像到本机存储（首次需 1-3 小时）。
+/// Build arg forwarded to the shared cargo-budget wrapper; kept once so the
+/// shell command and the argument list cannot drift.
+const CARGO_JOBS_BUILD_ARG: &str = "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS";
+
 async fn build_image_locally(image: &str) -> Result<()> {
     let root = ensure_source_tree().await?;
     info!("从源码构建运行时镜像 {image}（首次需较长时间）...");
@@ -3714,18 +3711,41 @@ async fn build_image_locally(image: &str) -> Result<()> {
             format!("NPM_REGISTRY={npm_registry}"),
         ]);
     }
-    // 低内存机器限制 cargo 并行度防 OOM（2-4G 空白机上 rustc 满核并行会爆内存）
-    if let Some(jobs) = cargo_jobs_for_memory() {
-        build_args.extend(["--build-arg".into(), format!("CARGO_BUILD_JOBS={jobs}")]);
-    }
+    // Cargo parallelism and peak calibration are owned by the shared
+    // cog-core wrapper; both bootstrap and the site build Job execute the same
+    // rendered algorithm. The wrapper exports CARGO_BUILD_JOBS, which the
+    // command below forwards into buildah's build args.
+    build_args.extend(["--build-arg".into(), CARGO_JOBS_BUILD_ARG.into()]);
     build_args.push(root.to_string_lossy().into_owned());
-    let status = Command::new("buildah")
-        .args(&build_args)
+    let build_command = {
+        let mut parts = vec!["buildah".to_string()];
+        for arg in &build_args {
+            if arg == CARGO_JOBS_BUILD_ARG {
+                parts.push(format!("\"{CARGO_JOBS_BUILD_ARG}\""));
+            } else {
+                parts.push(cog_core::build_budget::shell_quote(arg));
+            }
+        }
+        parts.join(" ")
+    };
+    let wrapper = cog_core::build_budget::render_run_wrapper(
+        cog_core::build_budget::HOST_STATE_DIR,
+        cog_core::build_budget::SamplingMode::ProcessTree,
+        &build_command,
+    );
+    let status = Command::new("sh")
+        .args(["-c", &wrapper])
         .stdin(Stdio::null())
         .status()
         .await
         .context("无法执行 buildah build")?;
     if !status.success() {
+        if status.code() == Some(cog_core::build_budget::UNFIT_EXIT_CODE as i32) {
+            bail!(
+                "本节点源码构建 unfit（单路实测超出预算或被 OOM/信号杀），跳过 source-build；\
+                 应改走 local / site-lan / prebuilt 可用路径"
+            );
+        }
         bail!("运行时镜像构建失败（buildah 退出码 {:?}）", status.code());
     }
     Ok(())
