@@ -13,10 +13,13 @@
 //! 生成要的改动也从**树**里读（`Agent` 读 checkout 的入口），不采信模型自己敲出来的
 //! 补丁文本——那份是「关于文件的散文」。
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use cog_core::RuntimeConfig;
-use cog_orchestrator::batch_edit::{run_loop, BatchGenerator};
+use cog_agent::ToolRegistry;
+use cog_collaboration::actors::EvaluatorActor;
+use cog_core::{RuntimeConfig, StateBackend as _};
+use cog_orchestrator::batch_edit::{compose, fingerprint, run_loop, BatchGenerator, BatchId};
 
 /// 这个入口以谁的名义跑：声明在环境里，不在代码里编一个不存在的员工。
 const AGENT_ID_ENV: &str = "COGNEVA_BATCH_EDITOR";
@@ -27,18 +30,138 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().any(|a| a == "--dry-run") {
         return cog_orchestrator::batch_edit::run_from_env().await;
     }
-    let agent = build_agent()?;
+    let agent_id = std::env::var(AGENT_ID_ENV).map_err(|_| {
+        format!("{AGENT_ID_ENV} 没有声明：这一次生成要以谁的名义跑、花销记在谁头上，得先说清楚")
+    })?;
+    let (llm, registry) = build_components()?;
+    let generator_agent = build_agent(
+        cog_core::roles::GENERATOR,
+        &agent_id,
+        llm.clone(),
+        registry.clone(),
+    );
+    let evaluator_agent = build_agent(cog_core::roles::EVALUATOR, &agent_id, llm, registry);
     let generator = match crate::principle_corpus::corpus() {
-        Some(corpus) => BatchGenerator::from_agent(agent).with_corpus(corpus),
-        None => BatchGenerator::from_agent(agent),
+        Some(corpus) => BatchGenerator::from_agent(generator_agent).with_corpus(corpus),
+        None => BatchGenerator::from_agent(generator_agent),
     };
-    let rounds = run_loop(&root, &generator).await?;
-    println!("batch-edit: 这一批改完了，{rounds} 轮生成");
+    let evaluator = EvaluatorActor::new(evaluator_agent);
+    let mut rounds = run_loop(&root, &generator).await?;
+    // Mechanical touch-point precheck is not the terminal judgement: the
+    // completion review is a separate semantic call reading the tree against
+    // each terminal/now/gap. When it names what is still missing, hand that
+    // back to the generator and loop until the review passes or stops moving.
+    let mut seen: HashSet<String> = HashSet::default();
+    loop {
+        let missing = completion_missing(&evaluator).await?;
+        if missing.is_empty() {
+            break;
+        }
+        if !seen.insert(fingerprint(&missing)) {
+            let ids: Vec<String> = missing.iter().map(|(id, _)| id.clone()).collect();
+            return Err(format!(
+                "batch-edit: 完成判的缺口清单又回到了见过的状态（{}）；再问一次只会是同一份输入",
+                ids.join("、")
+            )
+            .into());
+        }
+        let request = compose(&root, &missing);
+        let batch = BatchId::from_ids(missing.iter().map(|(id, _)| id.clone()));
+        generator.generate(&batch, &request).await?;
+        rounds += 1;
+        rounds += run_loop(&root, &generator).await?;
+    }
+    println!("batch-edit: 这一批到终态了，{rounds} 轮生成");
     Ok(())
 }
 
-/// 造出这一次生成用的员工：同一个执行器后端、同一批内建工具、同一个模型入口。
-fn build_agent() -> Result<Arc<dyn cog_core::Agent>, Box<dyn std::error::Error>> {
+/// 造出这一次生成/完成判用的员工：同一个执行器后端、同一批内建工具、同一个模型入口。
+fn build_agent(
+    role: &str,
+    agent_id: &str,
+    llm: Arc<dyn cog_core::LlmClient>,
+    registry: ToolRegistry,
+) -> Arc<dyn cog_core::Agent> {
+    Arc::new(
+        cog_agent::Agent::new(
+            RuntimeConfig {
+                agent_id: agent_id.to_string(),
+                role: role.to_string(),
+                ..Default::default()
+            },
+            llm,
+        )
+        .with_tools(registry),
+    )
+}
+
+/// 语义完成判：读任务事实里的终态/现在/差距与设计文档引用，判树是否已到终态。
+/// 返回仍不成立的条目与理由；判者自身没答出来是环境错误，不折成对作品的缺口。
+async fn completion_missing(
+    evaluator: &EvaluatorActor,
+) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
+    let url = std::env::var(cog_core::env::DATABASE_URL).map_err(|_| {
+        format!(
+            "{} 没有声明：完成判要读任务事实正本",
+            cog_core::env::DATABASE_URL
+        )
+    })?;
+    let pool = sqlx::PgPool::connect(&url).await?;
+    let backend = cog_storage::PostgresStateBackend::new(pool);
+    let view = cog_collaboration::actors::ledger::load_view(Some(&backend))
+        .await
+        .map_err(|e| format!("完成判读不到任务事实：{e}"))?;
+    let workspace = cog_collaboration::actors::ledger::declared_task_graph()
+        .unwrap_or_else(|| "default".to_string());
+    let tasks: HashMap<String, cog_core::Task> = backend
+        .dag_get_all_tasks(&workspace)
+        .await?
+        .into_iter()
+        .map(|task| (task.id.clone(), task))
+        .collect();
+    let mut missing = Vec::new();
+    for item in &view.items {
+        let task = tasks.get(&item.id);
+        let goal = task
+            .and_then(|task| {
+                task.input
+                    .get("goal")
+                    .and_then(|value| value.as_str())
+                    .or_else(|| task.input.get("task").and_then(|value| value.as_str()))
+            })
+            .unwrap_or_default();
+        let definition = task.and_then(|task| {
+            task.input
+                .get("definition")
+                .and_then(|value| value.as_str())
+        });
+        let design_docs = task.map(|task| task.design_docs.as_slice()).unwrap_or(&[]);
+        let result = evaluator
+            .completion_evaluation_with_design_docs(
+                goal,
+                std::slice::from_ref(item),
+                definition,
+                design_docs,
+            )
+            .await;
+        if let Some(cause) = result.terminal_env_failure_reason() {
+            return Err(format!("完成判没有答出来（{}）：{cause}", item.id).into());
+        }
+        if result.verdict != cog_collaboration::Verdict::Pass || result.score != Some(100) {
+            let reason = if result.feedback.trim().is_empty() {
+                "完成判没有通过".to_string()
+            } else {
+                result.feedback.clone()
+            };
+            missing.push((item.id.clone(), reason));
+        }
+    }
+    Ok(missing)
+}
+
+/// 造出模型入口与内建工具，供生成者与完成判者共用。
+fn build_components(
+) -> Result<(Arc<dyn cog_core::LlmClient>, ToolRegistry), Box<dyn std::error::Error>> {
     let config = crate::config_loader::load();
     let system = &config.system;
     let backend = cog_extension::executor_backend(system.sandbox_executor_url.clone())?;
@@ -109,19 +232,5 @@ fn build_agent() -> Result<Arc<dyn cog_core::Agent>, Box<dyn std::error::Error>>
     let llm: Arc<dyn cog_core::LlmClient> =
         Arc::new(cog_llm::observed::ObservedLlmClient::new(llm));
 
-    // 身份从环境读：没有声明就不编一个——编出来的名字会在账上、日志里一路留下痕迹，
-    // 而名册上没有这个人。
-    let agent_id = std::env::var(AGENT_ID_ENV).map_err(|_| {
-        format!("{AGENT_ID_ENV} 没有声明：这一次生成要以谁的名义跑、花销记在谁头上，得先说清楚")
-    })?;
-    let agent = cog_agent::Agent::new(
-        RuntimeConfig {
-            agent_id,
-            role: cog_core::roles::GENERATOR.into(),
-            ..Default::default()
-        },
-        llm,
-    )
-    .with_tools(registry);
-    Ok(Arc::new(agent))
+    Ok((llm, registry))
 }

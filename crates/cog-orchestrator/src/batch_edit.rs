@@ -82,7 +82,7 @@ fn parse_editing(
 }
 
 /// 组出这一轮的生成请求：整批一起进（2.1），工具结果与假理由一并带上（2.2–2.4 的输入）。
-fn compose(root: &std::path::Path, missing: &[(String, String)]) -> String {
+pub fn compose(root: &std::path::Path, missing: &[(String, String)]) -> String {
     let mut out = String::new();
     out.push_str("# 2.1–2.4 的输入\n\n");
     out.push_str("这一批里还没编辑完的条目，逐条给出它缺什么：\n\n");
@@ -344,7 +344,7 @@ pub fn no_progress(seen: &std::collections::HashSet<String>, current: &[(String,
 }
 
 /// 一轮假清单的身份：id ＋ 理由，排序后拼成一个串。
-fn fingerprint(missing: &[(String, String)]) -> String {
+pub fn fingerprint(missing: &[(String, String)]) -> String {
     let mut parts: Vec<String> = missing
         .iter()
         .map(|(id, why)| format!("{id}\u{0}{why}"))
