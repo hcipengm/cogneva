@@ -59,7 +59,35 @@ const READINESS_FAILURE_THRESHOLD: u64 = 6;
 const SEAWEEDFS_MEMORY_REQUEST: &str = "112Mi";
 const CLAIM: &str = "seaweedfs-pvc";
 const SECRET_NAME: &str = cog_core::topology::SECRET_INTERNAL;
-const S3_CONFIG_KEY: &str = "seaweedfs-s3.json";
+const S3_ACCESS_KEY_KEY: &str = "s3-access-key";
+const S3_SECRET_KEY_KEY: &str = "s3-secret-key";
+
+/// The gateway config is derived at container start from the two credential
+/// keys instead of being stored as a third rendered JSON blob. Keeping a
+/// separate `seaweedfs-s3.json` Secret key duplicated the same credentials and
+/// let the file drift from the keys every other workload signs with; deriving
+/// it here leaves `s3-access-key` / `s3-secret-key` as the single source.
+const S3_CONFIG_SCRIPT: &str = r##"set -eu
+umask 077
+escape() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+access="$(escape "${S3_ACCESS_KEY:-}")"
+secret="$(escape "${S3_SECRET_KEY:-}")"
+cat > /etc/seaweedfs/s3.json <<EOF
+{
+  "identities": [
+    {
+      "name": "cogneva",
+      "credentials": [
+        { "accessKey": "${access}", "secretKey": "${secret}" }
+      ],
+      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+    }
+  ]
+}
+EOF
+exec /entrypoint.sh "$@""##;
 
 /// Render the object store's claim, Deployment and Service.
 pub fn render(inputs: &Inputs) -> Vec<Value> {
@@ -86,7 +114,10 @@ fn deployment(inputs: &Inputs) -> Value {
             "name": "seaweedfs",
             "image": SEAWEEDFS_IMAGE,
             "imagePullPolicy": "IfNotPresent",
+            "command": ["/bin/sh", "-c"],
             "args": [
+                S3_CONFIG_SCRIPT,
+                "seaweedfs",
                 "server",
                 "-dir=/data",
                 format!("-master.port={MASTER_PORT}"),
@@ -96,6 +127,24 @@ fn deployment(inputs: &Inputs) -> Value {
                 "-s3",
                 format!("-s3.port={S3_PORT}"),
                 "-s3.config=/etc/seaweedfs/s3.json",
+            ],
+            "env": [
+                {
+                    "name": "S3_ACCESS_KEY",
+                    "valueFrom": {"secretKeyRef": {
+                        "name": SECRET_NAME,
+                        "key": S3_ACCESS_KEY_KEY,
+                        "optional": true,
+                    }},
+                },
+                {
+                    "name": "S3_SECRET_KEY",
+                    "valueFrom": {"secretKeyRef": {
+                        "name": SECRET_NAME,
+                        "key": S3_SECRET_KEY_KEY,
+                        "optional": true,
+                    }},
+                },
             ],
             "ports": [
                 {"name": "s3", "containerPort": S3_PORT, "protocol": "TCP"},
@@ -132,19 +181,12 @@ fn deployment(inputs: &Inputs) -> Value {
             },
             "volumeMounts": [
                 {"name": "data", "mountPath": "/data"},
-                {"name": "s3-config", "mountPath": "/etc/seaweedfs", "readOnly": true},
+                {"name": "s3-config", "mountPath": "/etc/seaweedfs"},
             ],
         }],
         "volumes": [
             {"name": "data", "persistentVolumeClaim": {"claimName": CLAIM}},
-            {
-                "name": "s3-config",
-                "secret": {
-                    "secretName": SECRET_NAME,
-                    "optional": true,
-                    "items": [{"key": S3_CONFIG_KEY, "path": "s3.json"}],
-                },
-            },
+            {"name": "s3-config", "emptyDir": {}},
         ],
     });
     if inputs.profile == Profile::Multi {
@@ -224,14 +266,36 @@ mod tests {
     }
 
     #[test]
-    fn the_s3_identity_is_a_reference_not_a_literal() {
+    fn the_s3_identity_is_derived_from_the_credential_keys_not_a_separate_file() {
         let docs = render(&test_fixtures::a());
-        let volume = &docs[1]["spec"]["template"]["spec"]["volumes"][1]["secret"];
-        assert_eq!(volume["secretName"], SECRET_NAME);
-        assert_eq!(volume["optional"], true);
-        assert_eq!(volume["items"][0]["key"], S3_CONFIG_KEY);
+        let pod = &docs[1]["spec"]["template"]["spec"];
+        let container = &pod["containers"][0];
+        let env = container["env"].as_array().unwrap();
+        for (name, key) in [
+            ("S3_ACCESS_KEY", S3_ACCESS_KEY_KEY),
+            ("S3_SECRET_KEY", S3_SECRET_KEY_KEY),
+        ] {
+            let entry = env
+                .iter()
+                .find(|entry| entry["name"] == name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            let reference = &entry["valueFrom"]["secretKeyRef"];
+            assert_eq!(reference["name"], SECRET_NAME);
+            assert_eq!(reference["key"], key);
+            assert_eq!(reference["optional"], true);
+        }
+        assert!(pod["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|volume| volume["secret"].is_null()));
+        assert_eq!(container["volumeMounts"][1]["readOnly"], Value::Null);
+        let script = container["args"][0].as_str().unwrap();
+        assert!(script.contains("/etc/seaweedfs/s3.json"));
+        assert!(script.contains("${S3_ACCESS_KEY"));
+        assert!(script.contains("${S3_SECRET_KEY"));
         let text = serde_json::to_string(&docs).unwrap();
-        for forbidden in ["accessKey", "secretKey", "hostPath", "/var/lib/"] {
+        for forbidden in ["seaweedfs-s3.json", "hostPath", "/var/lib/"] {
             assert!(!text.contains(forbidden), "found {forbidden}");
         }
     }

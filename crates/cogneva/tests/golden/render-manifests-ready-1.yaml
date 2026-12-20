@@ -2039,6 +2039,13 @@ spec:
         image: registry.example.invalid/cogneva:render-golden
         imagePullPolicy: Always
         name: process-census
+        resources:
+          limits:
+            cpu: 100m
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 16Mi
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -2236,6 +2243,29 @@ spec:
     spec:
       containers:
       - args:
+        - |-
+          set -eu
+          umask 077
+          escape() {
+            printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+          }
+          access="$(escape "${S3_ACCESS_KEY:-}")"
+          secret="$(escape "${S3_SECRET_KEY:-}")"
+          cat > /etc/seaweedfs/s3.json <<EOF
+          {
+            "identities": [
+              {
+                "name": "cogneva",
+                "credentials": [
+                  { "accessKey": "${access}", "secretKey": "${secret}" }
+                ],
+                "actions": ["Admin", "Read", "Write", "List", "Tagging"]
+              }
+            ]
+          }
+          EOF
+          exec /entrypoint.sh "$@"
+        - seaweedfs
         - server
         - -dir=/data
         - -master.port=9333
@@ -2245,6 +2275,22 @@ spec:
         - -s3
         - -s3.port=8333
         - -s3.config=/etc/seaweedfs/s3.json
+        command:
+        - /bin/sh
+        - -c
+        env:
+        - name: S3_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-access-key
+              name: cogneva-secrets
+              optional: true
+        - name: S3_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              key: s3-secret-key
+              name: cogneva-secrets
+              optional: true
         image: chrislusf/seaweedfs:3.71
         imagePullPolicy: IfNotPresent
         livenessProbe:
@@ -2290,20 +2336,14 @@ spec:
           name: data
         - mountPath: /etc/seaweedfs
           name: s3-config
-          readOnly: true
       nodeSelector:
         cogneva.site: server
       volumes:
       - name: data
         persistentVolumeClaim:
           claimName: seaweedfs-pvc
-      - name: s3-config
-        secret:
-          items:
-          - key: seaweedfs-s3.json
-            path: s3.json
-          optional: true
-          secretName: cogneva-secrets
+      - emptyDir: {}
+        name: s3-config
 ---
 apiVersion: v1
 kind: Service
@@ -3167,6 +3207,8 @@ spec:
         - mountPath: /etc/cogneva/git-ssh
           name: git-ssh-key
           readOnly: true
+      dnsPolicy: ClusterFirst
+      hostNetwork: false
       nodeSelector:
         cogneva.site: server
       securityContext:
@@ -4458,6 +4500,13 @@ spec:
             image: registry.example.invalid/cogneva:render-golden
             imagePullPolicy: Always
             name: reconcile
+            resources:
+              limits:
+                cpu: 100m
+                memory: 128Mi
+              requests:
+                cpu: 10m
+                memory: 16Mi
           restartPolicy: Never
           securityContext:
             runAsGroup: 1001
@@ -6385,9 +6434,9 @@ metadata:
   namespace: cogneva
 spec:
   hard:
-    limits.cpu: '86'
-    limits.memory: 165Gi
+    limits.cpu: '77'
+    limits.memory: 147Gi
     pods: '58'
-    requests.cpu: '31'
-    requests.memory: 54Gi
+    requests.cpu: '21'
+    requests.memory: 36Gi
     requests.storage: 2308Gi
