@@ -4006,6 +4006,7 @@ spec:
           name: kubectl-bin
           readOnly: true
         workingDir: /opt/cogneva/sandbox/workspaces
+      dnsPolicy: ClusterFirstWithHostNet
       hostNetwork: true
       initContainers:
       - command:
@@ -4324,6 +4325,7 @@ spec:
           name: kubectl-bin
           readOnly: true
         workingDir: /opt/cogneva/sandbox/workspaces
+      dnsPolicy: ClusterFirstWithHostNet
       hostNetwork: true
       initContainers:
       - command:
