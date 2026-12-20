@@ -1,16 +1,21 @@
 //! Reconcile the evolution standby Deployment against the Postgres advisory
 //! lock held by the active evolution process.
 //!
-//! Run as a short-lived CronJob. When the primary role is free, scale the
-//! standby to one; when the active standby marker is held, leave it alone;
-//! when the main process holds the role, keep the standby at zero.
+//! Run as a short-lived CronJob. When the primary role is held, keep the
+//! standby at zero; when the active standby marker is held, leave it at one;
+//! when the primary lock is gone, wait out the term the primary published
+//! before scaling the standby to one, so a scheduled pod replacement gets a
+//! grace window and does not race the standby for the lock.
 
 use std::env;
 
 pub const STANDBY_DEFAULT_DEPLOYMENT: &str = crate::render::evolution::STANDBY_NAME;
+use cog_core::owner_lease::TERM;
 use cog_core::topology::{SERVICE_ACCOUNT_DIR, SERVICE_HOST_ENV, SERVICE_PORT_ENV};
+use cog_storage::owner_lease::{read_role_term, seed_absent_role_term};
 const LOCK_KEY: &str = cog_core::topology::EVOLUTION;
 const STANDBY_KEY: &str = cog_core::topology::EVOLUTION_STANDBY;
+const GRACE_HOLDER: &str = "standby-reconcile";
 
 async fn try_lock(conn: &mut sqlx::PgConnection, key: &str) -> Result<bool, String> {
     sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended($1, 0))")
@@ -29,30 +34,45 @@ async fn unlock(conn: &mut sqlx::PgConnection, key: &str) -> Result<(), String> 
     Ok(())
 }
 
-/// Replica count implied by the two observed lease facts.
+/// Replica count implied by the observed lease facts.
 ///
-/// An active standby stays at one. With no active standby, a free primary
-/// role means the main pod is gone and the standby must start; a held primary
-/// role keeps the standby at zero.
-fn standby_replicas(standby_active: bool, primary_active: bool) -> i32 {
-    if standby_active || !primary_active {
+/// An active standby stays at one; a held primary keeps the standby at zero.
+/// With both session locks free, the published primary term keeps the standby
+/// at zero until it expires: that is the grace window for a primary pod that is
+/// being replaced, not failed.
+fn standby_replicas(standby_active: bool, primary_active: bool, primary_term_live: bool) -> i32 {
+    if standby_active || (!primary_active && !primary_term_live) {
         1
     } else {
         0
     }
 }
 
-/// Decide the standby replica count from the two advisory-lock probes.
+/// Decide the standby replica count from the advisory-lock probes and the
+/// primary's published term.
 pub async fn desired_replicas(conn: &mut sqlx::PgConnection) -> Result<i32, String> {
     if !try_lock(conn, STANDBY_KEY).await? {
-        return Ok(standby_replicas(true, false));
+        return Ok(standby_replicas(true, false, false));
     }
     unlock(conn, STANDBY_KEY).await?;
-    if try_lock(conn, LOCK_KEY).await? {
-        unlock(conn, LOCK_KEY).await?;
-        Ok(standby_replicas(false, false))
-    } else {
-        Ok(standby_replicas(false, true))
+    if !try_lock(conn, LOCK_KEY).await? {
+        return Ok(standby_replicas(false, true, false));
+    }
+    unlock(conn, LOCK_KEY).await?;
+    match read_role_term(conn, LOCK_KEY)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        Some(row) if row.seconds_left > 0 => Ok(standby_replicas(false, false, true)),
+        Some(_) => Ok(standby_replicas(false, false, false)),
+        None => {
+            // A primary that predates term publishing has no row yet; start
+            // the grace window on first observation instead of racing it.
+            seed_absent_role_term(conn, LOCK_KEY, GRACE_HOLDER, TERM)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(standby_replicas(false, false, true))
+        }
     }
 }
 
@@ -118,6 +138,9 @@ pub async fn reconcile_from_env() -> Result<(), String> {
     let pool = sqlx::PgPool::connect(&database)
         .await
         .map_err(|e| e.to_string())?;
+    cog_storage::schema_ddl::apply(&pool, cog_storage::owner_lease::DDL)
+        .await
+        .map_err(|e| e.to_string())?;
     let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
     let replicas = desired_replicas(&mut conn).await?;
     drop(conn);
@@ -130,9 +153,12 @@ mod tests {
 
     #[test]
     fn standby_replicas_follows_the_observed_lease_holders() {
-        assert_eq!(standby_replicas(true, true), 1);
-        assert_eq!(standby_replicas(true, false), 1);
-        assert_eq!(standby_replicas(false, false), 1);
-        assert_eq!(standby_replicas(false, true), 0);
+        assert_eq!(standby_replicas(true, true, true), 1);
+        assert_eq!(standby_replicas(true, false, true), 1);
+        assert_eq!(standby_replicas(true, false, false), 1);
+        assert_eq!(standby_replicas(false, false, false), 1);
+        assert_eq!(standby_replicas(false, false, true), 0);
+        assert_eq!(standby_replicas(false, true, false), 0);
+        assert_eq!(standby_replicas(false, true, true), 0);
     }
 }

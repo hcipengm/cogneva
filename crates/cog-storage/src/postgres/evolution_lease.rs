@@ -12,14 +12,26 @@
 //! before the external reconciler's next tick can mistake the holder for gone.
 //! If another process took the role while the session was down, this process
 //! stops serving instead of running without the lease.
+//!
+//! The advisory lock releases as soon as the session closes, which is too fast
+//! for the standby reconciler to tell a scheduled pod replacement from a lost
+//! node. While the lock is held the same task publishes a row term in
+//! `cogneva_owner_leases` and renews it on the shared lease cadence. The
+//! reconciler only scales the standby up once that term has expired, so a new
+//! primary can reclaim the lock and refresh the term before takeover. The row
+//! is not the exclusion mechanism — the advisory lock is — and a graceful
+//! shutdown deliberately leaves the term to expire as that grace window.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::PgConnection;
 use sqlx::{PgPool, Postgres};
 
+use cog_core::owner_lease::{ASK_PERIOD, TERM};
 use cog_core::SFResult;
+
+use crate::owner_lease::{lease_holder, publish_held_role_term};
 
 /// Fixed advisory-lock key name for the evolution leader role.
 const EVOLUTION_LOCK_KEY: &str = cog_core::topology::EVOLUTION;
@@ -117,6 +129,27 @@ async fn reacquire(
     Ok(Some(conn))
 }
 
+async fn refresh_term_if_due(
+    conn: &mut PgConnection,
+    holder: &str,
+    last_published: &mut Option<Instant>,
+) {
+    let due = match last_published {
+        None => true,
+        Some(at) => at.elapsed() >= ASK_PERIOD,
+    };
+    if !due {
+        return;
+    }
+    match publish_held_role_term(conn, EVOLUTION_LOCK_KEY, holder, TERM).await {
+        Ok(()) => *last_published = Some(Instant::now()),
+        Err(error) => tracing::warn!(
+            %error,
+            "could not publish the evolution lease term; the takeover observer keeps reading the previous term"
+        ),
+    }
+}
+
 async fn wait_or_shutdown(shutdown: &Option<cog_core::ShutdownSignal>, duration: Duration) -> bool {
     match shutdown {
         Some(signal) => {
@@ -144,8 +177,12 @@ pub async fn hold_if_configured(
         _ => return Ok(()),
     };
     let mode = LeaseMode::parse(&mode)?;
-    let initial = acquire_startup(pool, mode).await?;
+    crate::schema_ddl::apply(pool, crate::owner_lease::DDL).await?;
+    let mut initial = acquire_startup(pool, mode).await?;
     let trigger = shutdown.clone();
+    let holder = lease_holder();
+    let mut last_published = None;
+    refresh_term_if_due(&mut initial, &holder, &mut last_published).await;
     let pool = pool.clone();
     tokio::spawn(async move {
         let mut conn = initial;
@@ -155,6 +192,7 @@ pub async fn hold_if_configured(
                 return;
             }
             if sqlx::query("SELECT 1").execute(&mut *conn).await.is_ok() {
+                refresh_term_if_due(&mut conn, &holder, &mut last_published).await;
                 continue;
             }
             tracing::warn!(
@@ -176,6 +214,8 @@ pub async fn hold_if_configured(
                             "evolution lease reacquired after the database session was lost"
                         );
                         conn = new_conn;
+                        last_published = None;
+                        refresh_term_if_due(&mut conn, &holder, &mut last_published).await;
                         break;
                     }
                     Ok(None) => {
