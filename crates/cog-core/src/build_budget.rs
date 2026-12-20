@@ -13,13 +13,17 @@
 //! - site Job container path: `/var/lib/containers/cargo-budget`
 //!   (the Job mounts host `/var/lib/cogneva-buildah` at `/var/lib/containers`).
 //!
-//! Files (all plain decimal integers, written atomically by the wrapper):
+//! Files:
 //! - `per-job-bytes`: measured anonymous memory peak per Cargo job (bytes);
 //! - `attempt-jobs`: jobs used by an in-flight/last-killed build (left behind
 //!   only when the build was killed/OOM; consumed on the next start);
 //! - `jobs-cap`: learned upper bound after a killed attempt;
-//! - `unfit`: node-level marker: a single-job build was killed/OOM, so this
-//!   node must skip source-build and take an earlier/next supply path.
+//! - `unfit`: node-level marker written only when this run observed a cgroup
+//!   OOM kill at one job, recording the node boot id and memory budget that
+//!   produced that measurement. A marker whose boot id or budget no longer
+//!   matches the node is stale evidence and is discarded before the build;
+//!   a signal kill without an OOM counter change is not measured as OOM and
+//!   never marks the node unfit.
 //!
 //! Exit code 86 (`UNFIT_EXIT_CODE`) means the node is unfit for source-build;
 //! callers treat it as "this path is unavailable", not as an ordinary build
@@ -82,11 +86,7 @@ write_uint() {
     if printf '%s\n' "$2" > "$tmp" 2>/dev/null && mv "$tmp" "$1" 2>/dev/null; then :; else rm -f "$tmp" 2>/dev/null || true; fi
 }
 
-if [ -f "$unfit_file" ]; then
-    cat "$unfit_file" >&2 2>/dev/null || true
-    echo "cogneva-build-budget: node marked unfit for source build" >&2
-    exit "$unfit_code"
-fi
+boot_id="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
 
 # Locate this process's cgroup directory (v2 unified or v1 memory/cpu).
 cgroup_v2="$(awk -F: '$1=="0" && $2=="" {print $3}' /proc/self/cgroup 2>/dev/null | head -1)"
@@ -112,6 +112,41 @@ case "$avail_kb" in
     *) avail_bytes=$((avail_kb * 1024)); if [ -z "$mem_budget_bytes" ] || [ "$avail_bytes" -lt "$mem_budget_bytes" ]; then mem_budget_bytes="$avail_bytes"; fi ;;
 esac
 
+# An unfit marker is evidence from one measured OOM kill, not a permanent
+# label: it is current only on the same node boot and while the memory budget
+# is no larger than the budget that failed. A legacy or mismatched marker is
+# discarded so the next build measures this node again.
+if [ -f "$unfit_file" ]; then
+    u_evidence=""; u_boot=""; u_budget=""
+    while IFS='=' read -r u_key u_value; do
+        case "$u_key" in
+            evidence) u_evidence="$u_value" ;;
+            boot_id) u_boot="$u_value" ;;
+            mem_budget_bytes) u_budget="$u_value" ;;
+        esac
+    done < "$unfit_file"
+    unfit_current=0
+    if [ "$u_evidence" = "oom_kill" ] && [ -n "$u_boot" ] && [ "$u_boot" = "$boot_id" ]; then
+        case "$u_budget" in
+            ''|*[!0-9]*) ;;
+            *)
+                if [ "$u_budget" -gt 0 ]; then
+                    if [ -z "$mem_budget_bytes" ] || [ "$mem_budget_bytes" -le "$u_budget" ]; then
+                        unfit_current=1
+                    fi
+                fi
+                ;;
+        esac
+    fi
+    if [ "$unfit_current" = "1" ]; then
+        cat "$unfit_file" >&2 2>/dev/null || true
+        echo "cogneva-build-budget: node marked unfit for source build" >&2
+        exit "$unfit_code"
+    fi
+    echo "cogneva-build-budget: discarding unfit marker whose evidence no longer matches this node" >&2
+    rm -f "$unfit_file" 2>/dev/null || true
+fi
+
 # CPU width: nproc, narrowed by cgroup CPU quota (v2 cpu.max or v1 quota/period).
 cpu_jobs="$(nproc 2>/dev/null || echo 1)"
 case "$cpu_jobs" in ''|*[!0-9]*) cpu_jobs=1 ;; esac
@@ -136,8 +171,10 @@ fi
 per_job="$(read_uint "$per_job_file")"
 cap="$(read_uint "$cap_file")"
 
-# Consume a leftover attempt from a killed build: lower the cap; a single-job
-# kill marks the whole node unfit.
+# Consume a leftover attempt from a killed build: lower a learned cap above one
+# job. A leftover attempt=1 is not proof of OOM on this run (the previous
+# wrapper may have been terminated externally), so it never marks the node
+# unfit; only an OOM kill observed in this wrapper's own run does.
 if [ -r "$attempt_file" ]; then
     attempt="$(read_uint "$attempt_file")"
     rm -f "$attempt_file" 2>/dev/null || true
@@ -148,9 +185,7 @@ if [ -r "$attempt_file" ]; then
             write_uint "$cap_file" "$cap"
         fi
     elif [ "$attempt" -eq 1 ]; then
-        printf '%s\n' "single-job source build was killed or OOM-killed (attempt=1)" > "$unfit_file" 2>/dev/null || true
-        echo "cogneva-build-budget: single-job source build killed; marking node unfit" >&2
-        exit "$unfit_code"
+        echo "cogneva-build-budget: ignoring leftover attempt=1; no OOM was observed by this run" >&2
     fi
 fi
 
@@ -240,16 +275,30 @@ oom_after="$(cgroup_oom_kills 2>/dev/null || echo 0)"
 peak="$(read_uint "$peak_file")"
 rm -f "$peak_file" "$peak_tmp" 2>/dev/null || true
 
+oom_killed=0
+if [ "$oom_after" -gt "$oom_before" ] 2>/dev/null; then oom_killed=1; fi
 killed=0
-if [ "$oom_after" -gt "$oom_before" ] 2>/dev/null; then killed=1; fi
+if [ "$oom_killed" = "1" ]; then killed=1; fi
 if [ "$build_status" -gt 128 ]; then killed=1; fi
 if [ "$killed" = "1" ]; then
+    if [ "$oom_killed" != "1" ]; then
+        rm -f "$attempt_file" 2>/dev/null || true
+        echo "cogneva-build-budget: build terminated by signal $build_status without an OOM counter change; not marking node unfit" >&2
+        if [ "$build_status" -eq 0 ]; then exit 1; fi
+        exit "$build_status"
+    fi
     if [ "$cargo_jobs" -le 1 ]; then
-        printf '%s\n' "single-job source build killed/OOM (budget=${mem_budget_bytes:-unknown} peak=${peak})" > "$unfit_file" 2>/dev/null || true
-        echo "cogneva-build-budget: single-job build killed/OOM; marking node unfit" >&2
+        rm -f "$attempt_file" 2>/dev/null || true
+        {
+            printf '%s\n' "evidence=oom_kill"
+            printf 'boot_id=%s\n' "$boot_id"
+            printf 'mem_budget_bytes=%s\n' "${mem_budget_bytes:-0}"
+            printf 'peak=%s\n' "$peak"
+        } > "$unfit_file" 2>/dev/null || true
+        echo "cogneva-build-budget: single-job build OOM-killed; marking node unfit" >&2
         exit "$unfit_code"
     fi
-    echo "cogneva-build-budget: build killed/OOM at jobs=$cargo_jobs; next attempt lowers cap" >&2
+    echo "cogneva-build-budget: build OOM-killed at jobs=$cargo_jobs; next attempt lowers cap" >&2
     if [ "$build_status" -eq 0 ]; then exit 1; fi
     exit "$build_status"
 fi
@@ -392,9 +441,17 @@ mod tests {
         assert!(ran.success());
         assert!(!dir.join(UNFIT_FILE).exists());
         assert!(!dir.join(ATTEMPT_FILE).exists());
-        // A node-level unfit marker refuses before running the command.
+        // A current node-level unfit marker (observed OOM on this boot with at
+        // least this memory budget) refuses before running the command.
         let marker = dir.join("command-ran");
-        std::fs::write(dir.join(UNFIT_FILE), "single-job killed\n").unwrap();
+        let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let valid = format!(
+            "evidence=oom_kill\nboot_id={boot_id}\nmem_budget_bytes=999999999999999999\npeak=1\n"
+        );
+        std::fs::write(dir.join(UNFIT_FILE), &valid).unwrap();
         let refused = std::process::Command::new("sh")
             .args([
                 "-c",
@@ -408,6 +465,52 @@ mod tests {
             .unwrap();
         assert_eq!(refused.code(), Some(UNFIT_EXIT_CODE as i32));
         assert!(!marker.exists());
+        // A legacy marker without measured evidence is discarded instead of
+        // refusing: it may have been written from a stale attempt file.
+        std::fs::write(dir.join(UNFIT_FILE), "single-job killed\n").unwrap();
+        let legacy = std::process::Command::new("sh")
+            .args([
+                "-c",
+                &render_run_wrapper(
+                    &state,
+                    SamplingMode::ProcessTree,
+                    &format!("touch {}", marker.display()),
+                ),
+            ])
+            .status()
+            .unwrap();
+        assert!(legacy.success());
+        assert!(marker.exists());
+        assert!(!dir.join(UNFIT_FILE).exists());
+        // A leftover attempt=1 from an externally terminated run does not mark
+        // this node unfit and does not block the command.
+        let _ = std::fs::remove_file(&marker);
+        std::fs::write(dir.join(ATTEMPT_FILE), "1\n").unwrap();
+        let leftover = std::process::Command::new("sh")
+            .args([
+                "-c",
+                &render_run_wrapper(
+                    &state,
+                    SamplingMode::ProcessTree,
+                    &format!("touch {}", marker.display()),
+                ),
+            ])
+            .status()
+            .unwrap();
+        assert!(leftover.success());
+        assert!(marker.exists());
+        assert!(!dir.join(UNFIT_FILE).exists());
+        // A signal termination without an OOM counter change is not measured
+        // as OOM: it must not leave a node-unfit marker.
+        let signalled = std::process::Command::new("sh")
+            .args([
+                "-c",
+                &render_run_wrapper(&state, SamplingMode::ProcessTree, "kill -9 $$"),
+            ])
+            .status()
+            .unwrap();
+        assert!(!signalled.success());
+        assert!(!dir.join(UNFIT_FILE).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
