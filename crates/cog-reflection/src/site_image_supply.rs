@@ -206,14 +206,16 @@ export BUILDAH_ISOLATION=chroot
 root=/var/lib/containers/storage
 runroot=/var/lib/containers/runroot
 mkdir -p "$root" "$runroot" /work
-# Worker nodes whose buildah store already holds images cause buildah to
-# auto-select netavark, which the runtime image does not ship; the image only
-# carries the CNI plugins under /usr/lib/cni. Pin the CNI backend explicitly.
-printf '[network]\nnetwork_backend = "cni"\n' > /work/containers.conf
-export CONTAINERS_CONF=/work/containers.conf
-# 实测 2026-12-20：4 路并行 rustc 的 release 编译峰值约 3.4GiB，在集群默认容器
-# 内存上限 3328Mi 下被 cgroup OOM；单个 rustc 峰值约 1.36GiB。按实测 1536MiB/路
-# 从 cgroup memory.max 推导并行度，而不是 cargo 只按 CPU 定值，并受在线 CPU 上限约束。
+# 镜像只带 CNI 插件、不带 netavark；节点 buildah store 里已有镜像时 buildah 会自动
+# 选 netavark 并在 STEP 1 失败。探测到 CNI 插件目录时显式把 buildah 固定在 CNI
+# 后端；镜像以后换成自带 netavark 或其他布局时退回 buildah 自己的选择。
+if [ -d /usr/lib/cni ] || [ -d /usr/libexec/cni ] || [ -d /usr/local/libexec/cni ]; then
+    printf '[network]\nnetwork_backend = "cni"\n' > /work/containers.conf
+    export CONTAINERS_CONF=/work/containers.conf
+fi
+# 并行度由实测输入共同决定：build_gate 已发布的「单构建峰值 / 核需求」给出每路
+# 预算（部署配置里的实测校准值），再看本容器 cgroup 内存上限、宿主当前
+# MemAvailable 与 cgroup CPU 配额；任一输入变化，jobs 跟着变。没有预算时退到串行。
 cgroup_v2="$(awk -F: '$1=="0" && $2=="" {print $3}' /proc/self/cgroup 2>/dev/null | head -1)"
 cgroup_mem="$(awk -F: '$2=="memory" {print $3}' /proc/self/cgroup 2>/dev/null | head -1)"
 mem_limit=""
@@ -228,11 +230,31 @@ case "$mem_limit" in
     *) mem_mib=$((mem_limit / 1048576)) ;;
 esac
 [ "$mem_mib" -gt 0 ] 2>/dev/null || mem_mib=1024
-cargo_jobs=$((mem_mib / 1536))
-[ "$cargo_jobs" -lt 1 ] && cargo_jobs=1
-cpus="$(nproc 2>/dev/null || echo 1)"
-case "$cpus" in ''|*[!0-9]*) cpus=1 ;; esac
-[ "$cargo_jobs" -gt "$cpus" ] && cargo_jobs="$cpus"
+mem_avail="$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo 2>/dev/null || true)"
+case "$mem_avail" in ''|*[!0-9]*) mem_avail=0 ;; esac
+if [ "$mem_avail" -gt 0 ] && [ "$mem_avail" -lt "$mem_mib" ]; then
+    mem_mib="$mem_avail"
+fi
+cpu_jobs="$(nproc 2>/dev/null || echo 1)"
+case "$cpu_jobs" in ''|*[!0-9]*) cpu_jobs=1 ;; esac
+for cpu_file in "/sys/fs/cgroup${cgroup_v2}/cpu.max" /sys/fs/cgroup/cpu.max; do
+    if [ -r "$cpu_file" ]; then
+        set -- $(cat "$cpu_file" 2>/dev/null || true)
+        if [ "${1:-max}" != "max" ] && [ "${2:-0}" -gt 0 ] 2>/dev/null; then
+            cpu_jobs=$(( ($1 + $2 - 1) / $2 ))
+        fi
+        break
+    fi
+done
+peak_mib="${CARGO_BUILD_JOB_PEAK_MIB:-}"
+case "$peak_mib" in ''|*[!0-9]*) peak_mib=0 ;; esac
+if [ "$peak_mib" -gt 0 ]; then
+    cargo_jobs=$((mem_mib / peak_mib))
+    [ "$cargo_jobs" -lt 1 ] && cargo_jobs=1
+    [ "$cargo_jobs" -gt "$cpu_jobs" ] && cargo_jobs="$cpu_jobs"
+else
+    cargo_jobs=1
+fi
 local_registry="${LOCAL_REGISTRY_HOST%/}"
 push_image="$SITE_REGISTRY_HOST/cogneva:$TAG"
 src_image="$WRITER_REGISTRY_HOST/cogneva:$TAG"
@@ -275,18 +297,34 @@ ctr_run() {
 # 被误判成没有 revision。统一用 python 从 `buildah inspect` 的 JSON 里读标签。
 image_revision() {
     buildah --root "$root" --runroot "$runroot" inspect --type image "$1" 2>/dev/null | python3 -c 'import sys,json
+def labels_of(c):
+    if isinstance(c,str):
+        try:
+            c=json.loads(c)
+        except Exception:
+            return {}
+    if not isinstance(c,dict):
+        return {}
+    inner=c.get("config")
+    if isinstance(inner,dict) and isinstance(inner.get("Labels"),dict):
+        return inner["Labels"]
+    if isinstance(c.get("Labels"),dict):
+        return c["Labels"]
+    return {}
 try:
     d=json.load(sys.stdin)
 except Exception:
     raise SystemExit(0)
-c=d.get("Config")
-if isinstance(c,str):
-    try:
-        c=json.loads(c)
-    except Exception:
-        c={}
-labels=((c or {}).get("config") or {}).get("Labels") or {}
-print(labels.get("org.opencontainers.image.revision",""))
+cands=[d.get("Config")]
+for key in ("Docker","OCIv1"):
+    v=d.get(key)
+    if isinstance(v,dict):
+        cands.append(v.get("Config"))
+for c in cands:
+    labels=labels_of(c)
+    if labels:
+        print(labels.get("org.opencontainers.image.revision",""))
+        break
 ' 2>/dev/null || true
 }
 
@@ -482,6 +520,7 @@ pub fn site_build_job(spec: &SiteBuildJobSpec<'_>, registry_port: u16) -> Value 
                             {"name": "SITE_REGISTRY_URL", "value": url},
                             {"name": "WRITER_REGISTRY_HOST", "value": writer},
                             {"name": "SOURCE_REMOTES", "value": spec.source_remotes},
+                            {"name": "CARGO_BUILD_JOB_PEAK_MIB", "value": crate::build_gate::job_peak_mib().to_string()},
                             {"name": "TUNNEL_FALLBACK", "value": "1"}
                         ],
                         "volumeMounts": [
@@ -670,6 +709,8 @@ mod tests {
         assert!(script.contains("--build-arg \"CARGO_BUILD_JOBS=$cargo_jobs\""));
         assert!(script.contains("/proc/self/cgroup"));
         assert!(script.contains("/memory.max"));
+        assert!(script.contains("CARGO_BUILD_JOB_PEAK_MIB"));
+        assert!(!script.contains("/ 1536"));
         assert!(script.contains("docker.m.daocloud.io"));
         for mount in ["/host-usr", "/host-run"] {
             let volumes = job
@@ -684,6 +725,10 @@ mod tests {
             .pointer("/spec/template/spec/containers/0/env")
             .and_then(Value::as_array)
             .expect("env");
+        assert!(env.iter().any(|e| {
+            e.get("name") == Some(&json!("CARGO_BUILD_JOB_PEAK_MIB"))
+                && e.get("value") == Some(&json!(crate::build_gate::job_peak_mib().to_string()))
+        }));
         assert!(env.iter().any(|e| {
             e.get("name") == Some(&json!("SITE_REGISTRY_HOST"))
                 && e.get("value")
