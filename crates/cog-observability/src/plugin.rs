@@ -591,16 +591,6 @@ impl cog_core::SystemPlugin for ObservabilityPlugin {
         if let Err(e) = capabilities.declare(claim) {
             warn!(error = %e, "capability not declared; nothing will judge it");
         }
-        // The usage fold has the same two-failure shape and the same repair
-        // question: a loop that beats but cannot land a window leaves the fold
-        // answering last week's question, and only the watermark tells the two
-        // apart. Declared beside the loop that owns it.
-        let claim: Arc<dyn crate::capability::Capability> = Arc::new(
-            crate::llm_usage_rollup::UsageRollupFreshness::new(self.usage_store.clone()),
-        );
-        if let Err(e) = capabilities.declare(claim) {
-            warn!(error = %e, "capability not declared; nothing will judge it");
-        }
         let capabilities = Arc::new(capabilities);
         ctx.publish_observable(capabilities.clone());
         info!(declared = capabilities.len(), "capability ledger published");
@@ -672,20 +662,6 @@ impl cog_core::SystemPlugin for ObservabilityPlugin {
                     }
                 },
             ));
-        }
-
-        // ── LLM usage window rollup ──
-        // The fold runs here, in the main application, and not in the gateway:
-        // the gateway is the process that restarts on every rollout, and a
-        // reading whose producer dies on each rollout is the reading this loop
-        // exists to replace. No handle is held; shutdown closes it through the
-        // signal like the loop above.
-        if let Some(store) = self.usage_store.clone() {
-            let shutdown = ctx
-                .consume::<cog_core::ShutdownSignal>()
-                .map(|s| (*s).clone())
-                .unwrap_or_default();
-            drop(crate::llm_usage_rollup::spawn(store, shutdown));
         }
 
         // ── Prompt-and-response archive retention ──

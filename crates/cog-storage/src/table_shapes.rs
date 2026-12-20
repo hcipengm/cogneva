@@ -631,13 +631,6 @@ pub const TABLE_CENSUS: &[CensusRow] = &[
         },
     },
     CensusRow {
-        table: "cog_llm_usage_rollup",
-        class: CensusClass::Legacy {
-            successor: Some("llm_call"),
-            why: "小时折叠是 `llm_call` 事实的重算结果（用量行本身也是它的投影），重建时按同一批事实再算一遍",
-        },
-    },
-    CensusRow {
         table: "cog_metric_counter_totals",
         class: CensusClass::Projection {
             rebuild: "rebuild-metric-projections",

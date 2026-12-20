@@ -37,15 +37,13 @@
 //! Per-call rows are fine-grained but answered only by scanning a table that
 //! grows forever, and a question asked repeatedly ("where did last Tuesday's
 //! tokens go") should not make every reader scan it. So the ledger is also
-//! folded into [`ROLLUP_TABLE`], one row per actor × origin × upstream ×
+//! folded for reads directly from the event stream, one row per actor × origin × upstream ×
 //! protocol per closed hour. The fold is derived — every row in it can be recomputed from
 //! this table — which is what makes it legitimate to run from a process that
 //! restarts: a window rolled twice lands the same key with the same values, and
 //! a window missed while the process was down is rolled on the next pass. The
 //! rollup reads *through* this ledger; it is not a second place a spend reading
 //! is decided.
-
-use std::collections::HashSet;
 
 use chrono::{DateTime, Utc};
 use cog_core::{fill_slots, RefusalKind, UsageResult};
@@ -55,7 +53,6 @@ use sqlx::{PgPool, Row};
 pub const LEDGER_TABLE: &str = "gateway_llm_usage";
 
 /// The durable per-window fold of [`LEDGER_TABLE`].
-pub const ROLLUP_TABLE: &str = "cog_llm_usage_rollup";
 
 /// 任务图的正本表。账上写了一个身份，这个身份是不是平台认得的一件活，只有
 /// 这张表能回答——账本自己没有「哪些 id 是任务」的名单，也不该抄一份：抄来的
@@ -247,45 +244,6 @@ pub fn windows_to_roll(
 
 /// The windows just below `first_folded`, oldest first, down to `floor`.
 ///
-/// The head catch-up only ever lands windows after the newest one folded, so a
-/// deployment whose first run was bounded by the lookback has a stretch of
-/// ledger that no window has ever summed. That stretch is not merely unread —
-/// it makes the rows in it undeletable, because deleting them would destroy the
-/// only copy of spend the fold never counted. This is the other direction of
-/// the same cursor: at most `max_windows` per call, so a backfill over months
-/// of ledger is a series of passes rather than one statement that looks like a
-/// stopped loop, and never below `floor`, which is the oldest row the ledger
-/// still holds.
-///
-/// Snapped to the same grid as [`windows_to_roll`]: a window boundary is a
-/// function of the epoch, not of when a process happened to look, which is what
-/// lets the backfill and the head catch-up meet without overlapping or leaving
-/// a hole between them.
-pub fn windows_before(
-    first_folded: DateTime<Utc>,
-    floor: DateTime<Utc>,
-    window_secs: i64,
-    max_windows: usize,
-) -> Vec<RollupWindow> {
-    let w = window_secs.max(1);
-    let grid = |t: DateTime<Utc>| t.timestamp() - t.timestamp().rem_euclid(w);
-    let mut end = grid(first_folded);
-    let lowest = grid(floor);
-    let mut windows = Vec::new();
-    while windows.len() < max_windows && end - w >= lowest {
-        let (Some(s), Some(e)) = (
-            DateTime::from_timestamp(end - w, 0),
-            DateTime::from_timestamp(end, 0),
-        ) else {
-            break;
-        };
-        windows.push(RollupWindow { start: s, end: e });
-        end -= w;
-    }
-    windows.reverse();
-    windows
-}
-
 /// PostgreSQL usage store.
 /// 台账的两个闭集，按各自声明的全部取值铺成模板槽位。
 ///
@@ -311,7 +269,7 @@ fn ledger_slots() -> Vec<(&'static str, &'static str)> {
 /// table it must find already there. The table names are spelled inline — a
 /// const string cannot fold another const into itself — and the test below
 /// keeps those spellings and the [`LEDGER_TABLE`]/[`WINDOW_TABLE`]/
-/// [`ROLLUP_TABLE`] constants from drifting apart.
+/// [`LEDGER_TABLE`] constant from drifting apart.
 ///
 /// The two partial indexes name a word from the ledger's closed sets. A partial
 /// index on a spelling no row carries is invisible: it is never chosen, so the
@@ -537,70 +495,6 @@ BEGIN
         ALTER TABLE gateway_llm_window DROP CONSTRAINT gateway_llm_window_pkey;
         ALTER TABLE gateway_llm_window
             ADD PRIMARY KEY (upstream, window_secs);
-    END IF;
-END
-$mig$;
--- The window fold. `window_start`/`window_end` are the row's own boundary
--- fields, not a `now()` stamped at insert: a rerun has to key and compare on
--- the window it is recomputing, and a timestamp taken when the row happened to
--- be written would make the same window look like a new one. The primary key
--- is the whole identity of a rollup row, which is what makes a rerun collide
--- with itself and update in place.
-CREATE TABLE IF NOT EXISTS cog_llm_usage_rollup (
-    window_start   TIMESTAMPTZ NOT NULL,
-    window_end     TIMESTAMPTZ NOT NULL,
-    actor          TEXT NOT NULL,
-    origin         TEXT NOT NULL,
-    upstream       TEXT NOT NULL,
-    api_style      TEXT NOT NULL,
-    calls          BIGINT NOT NULL DEFAULT 0,
-    failed_calls   BIGINT NOT NULL DEFAULT 0,
-    tokens_input   BIGINT NOT NULL DEFAULT 0,
-    tokens_output  BIGINT NOT NULL DEFAULT 0,
-    tokens_cached  BIGINT NOT NULL DEFAULT 0,
-    tokens_cache_created BIGINT,
-    avg_latency_ms BIGINT NOT NULL DEFAULT 0,
-    first_rolled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (window_start, window_end, actor, origin, upstream, api_style)
-);
--- The environment dimension reaches the fold as well as the ledger: a fold
--- that dropped an axis the ledger carries would lose it, and the question this
--- axis exists for is read again and again -- which is what the fold is for.
--- Both steps are guarded, so a table already carrying the column and key is
--- left alone. The new column goes **last** in the key: every row written
--- before it existed carries the same default, so the enlarged key is still
--- unique and the swap is safe in place, with no rebuild -- which matters
--- because a first fold is bounded by the lookback and could not re-create
--- history older than it.
-DO $mig$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM information_schema.columns
-        WHERE table_name = 'cog_llm_usage_rollup' AND column_name = 'origin'
-    ) THEN
-        ALTER TABLE cog_llm_usage_rollup
-            ADD COLUMN origin TEXT NOT NULL DEFAULT 'unknown';
-    END IF;
-    IF EXISTS (
-        SELECT 1 FROM pg_constraint
-        WHERE conrelid = 'cog_llm_usage_rollup'::regclass AND contype = 'p'
-          AND pg_get_constraintdef(oid) NOT LIKE '%origin%'
-    ) THEN
-        ALTER TABLE cog_llm_usage_rollup DROP CONSTRAINT cog_llm_usage_rollup_pkey;
-        ALTER TABLE cog_llm_usage_rollup
-            ADD PRIMARY KEY
-                (window_start, window_end, actor, origin, upstream, api_style);
-    END IF;
-    -- The written half of the cache, nullable for the same reason it is
-    -- nullable in the ledger: a window folded before the half was recorded
-    -- carries no reading, and a zero there would claim one. It is not in the
-    -- key and needs no rebuild.
-    IF NOT EXISTS (
-        SELECT 1 FROM information_schema.columns
-        WHERE table_name = 'cog_llm_usage_rollup'
-          AND column_name = 'tokens_cache_created'
-    ) THEN
-        ALTER TABLE cog_llm_usage_rollup ADD COLUMN tokens_cache_created BIGINT;
     END IF;
 END
 $mig$;
@@ -2310,360 +2204,149 @@ impl LlmUsageStore {
         })
     }
 
-    /// Every `(actor, origin, upstream, api_style)` the ledger has ever recorded.
+    /// Token spend per `(actor, origin, upstream, api_style)` over the closed
+    /// hourly windows inside `[since, until)`.
     ///
-    /// This is the set a window is completed against so that "no traffic" still
-    /// lands rows instead of vanishing. It is read off the ledger rather than
-    /// declared, because the vocabulary is open (`agent:{role}` is a role
-    /// string, and origins are whatever callers declare) and any declared list
-    /// would go stale the moment a new role ran or a new caller appeared. Any
-    /// combination that has ever fired a call gets a row in every later window,
-    /// zero when idle, which is what makes a dead upstream period
-    /// distinguishable from a period the fold did not run.
-    pub async fn known_combos(&self) -> anyhow::Result<Vec<(String, String, String, String)>> {
-        self.known_combos_from_stream().await
-    }
-
-    /// 同一份词表，从事件流取：行停写之后，词表本身也只有流上有。
-    ///
-    /// 取值与行的读法同一套归一（缺来源记 `unknown`、缺上游记 `-`），否则同一个
-    /// 组合在切换前后会成为两个不同的键，空闲窗口就会落两份零行。
-    pub async fn known_combos_from_stream(
-        &self,
-    ) -> anyhow::Result<Vec<(String, String, String, String)>> {
-        let rows = sqlx::query(
-            "SELECT DISTINCT agent_id AS actor, \
-                    COALESCE(usage_origin, 'unknown') AS origin, \
-                    COALESCE(upstream_name, '-') AS upstream, \
-                    COALESCE(api_style, '-') AS api_style \
-               FROM cogneva_event WHERE kind = 'llm_call' \
-              ORDER BY 1, 2, 3, 4",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .iter()
-            .map(|r| {
-                (
-                    r.get::<String, _>("actor"),
-                    r.get::<String, _>("origin"),
-                    r.get::<String, _>("upstream"),
-                    r.get::<String, _>("api_style"),
-                )
-            })
-            .collect())
-    }
-
-    /// Fold each closed window into [`ROLLUP_TABLE`], landing a row for every
-    /// combination in the window's own composition and a zero row for every
-    /// combination the ledger knows but this window did not use.
-    ///
-    /// Idempotent by primary key: rerunning a window updates the same rows in
-    /// place. The token totals are a function of the ledger's rows inside the
-    /// window, so a rerun recomputes the same numbers — which is what lets the
-    /// fold be legal from a process that restarts, and what makes the fold a
-    /// derivation of the ledger rather than a second source of truth.
-    ///
-    /// Returns how many rows were written (inserted or updated).
-    pub async fn rollup_windows(&self, windows: &[RollupWindow]) -> anyhow::Result<u64> {
-        if windows.is_empty() {
-            return Ok(0);
-        }
-        // The vocabulary is fetched once per pass rather than once per window:
-        // it is the same set for all of them, and reading it per window would
-        // multiply a full-table DISTINCT by the number of windows in a catch-up.
-        let vocab = self.known_combos().await?;
-        let insert = format!(
-            r#"
-            INSERT INTO {ROLLUP_TABLE}
-                (window_start, window_end, actor, origin, upstream, api_style,
-                 calls, failed_calls, tokens_input, tokens_output, tokens_cached,
-                 tokens_cache_created, avg_latency_ms)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-            ON CONFLICT (window_start, window_end, actor, origin, upstream, api_style)
-            DO UPDATE SET
-                calls          = EXCLUDED.calls,
-                failed_calls   = EXCLUDED.failed_calls,
-                tokens_input   = EXCLUDED.tokens_input,
-                tokens_output  = EXCLUDED.tokens_output,
-                tokens_cached  = EXCLUDED.tokens_cached,
-                tokens_cache_created = EXCLUDED.tokens_cache_created,
-                avg_latency_ms = EXCLUDED.avg_latency_ms
-            "#
-        );
-        let mut written = 0u64;
-        for w in windows {
-            let spend = self.usage_by_actor(w.start, w.end).await?;
-            let mut seen: HashSet<(String, String, String, String)> =
-                HashSet::with_capacity(spend.len());
-            for s in &spend {
-                sqlx::query(&insert)
-                    .bind(w.start)
-                    .bind(w.end)
-                    .bind(&s.actor)
-                    .bind(&s.origin)
-                    .bind(&s.upstream)
-                    .bind(&s.api_style)
-                    .bind(s.calls)
-                    .bind(s.failed_calls)
-                    .bind(s.tokens_input)
-                    .bind(s.tokens_output)
-                    .bind(s.tokens_cached)
-                    .bind(s.tokens_cache_created)
-                    .bind(s.avg_latency_ms)
-                    .execute(&self.pool)
-                    .await?;
-                seen.insert((
-                    s.actor.clone(),
-                    s.origin.clone(),
-                    s.upstream.clone(),
-                    s.api_style.clone(),
-                ));
-                written += 1;
-            }
-            for (actor, origin, upstream, api_style) in &vocab {
-                if seen.contains(&(
-                    actor.clone(),
-                    origin.clone(),
-                    upstream.clone(),
-                    api_style.clone(),
-                )) {
-                    continue;
-                }
-                sqlx::query(&insert)
-                    .bind(w.start)
-                    .bind(w.end)
-                    .bind(actor)
-                    .bind(origin)
-                    .bind(upstream)
-                    .bind(api_style)
-                    .bind(0i64)
-                    .bind(0i64)
-                    .bind(0i64)
-                    .bind(0i64)
-                    .bind(0i64)
-                    .bind(0i64)
-                    // 空闲窗口：这一格确实没有调用，零是被量到的。同一条线上
-                    // 只要有一行没报，整条线的这一格就是 NULL——那一条规则在
-                    // 读端，不靠这一格兜。
-                    .bind(0i64)
-                    .execute(&self.pool)
-                    .await?;
-                written += 1;
-            }
-        }
-        Ok(written)
-    }
-
-    /// End of the newest window already folded, or `None` when the rollup table
-    /// is empty. The fold's catch-up starts here, so a restart resumes at the
-    /// first window it has not yet landed rather than replaying history.
-    pub async fn last_rolled_window_end(&self) -> anyhow::Result<Option<DateTime<Utc>>> {
-        let row = sqlx::query(&format!(
-            "SELECT MAX(window_end) AS last FROM {ROLLUP_TABLE}"
-        ))
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.and_then(|r| r.get::<Option<DateTime<Utc>>, _>("last")))
-    }
-
-    /// Start of the oldest window already folded, or `None` when the rollup
-    /// table is empty.
-    ///
-    /// This is the lower bound of what the fold has answered for. A ledger row
-    /// before it was never summed by any window, so it is the only record of
-    /// that spend; the backfill reaches downward from here, and the retention
-    /// may not delete below it. One reading serves both because they must never
-    /// disagree: a deletion that ran below what the fold covered would remove
-    /// the last copy of a number the rollup never had.
-    pub async fn first_rolled_window_start(&self) -> anyhow::Result<Option<DateTime<Utc>>> {
-        let row = sqlx::query(&format!(
-            "SELECT MIN(window_start) AS first FROM {ROLLUP_TABLE}"
-        ))
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.and_then(|r| r.get::<Option<DateTime<Utc>>, _>("first")))
-    }
-
-    /// The oldest row the ledger holds, or `None` when it is empty. The
-    /// backfill walks down to this: everything the ledger still keeps is what
-    /// the fold has to be able to answer for before any of it is retired.
-    pub async fn oldest_call_event_ts(&self) -> anyhow::Result<Option<DateTime<Utc>>> {
-        let row =
-            sqlx::query("SELECT MIN(at) AS oldest FROM cogneva_event WHERE kind = 'llm_call'")
-                .fetch_optional(&self.pool)
-                .await?;
-        Ok(row.and_then(|r| r.get::<Option<DateTime<Utc>>, _>("oldest")))
-    }
-
-    /// Token spend per `(actor, origin, upstream, api_style)` over the closed windows
-    /// inside `[since, until)`, summed across them, together with the endpoints
-    /// of the range those windows cover.
-    ///
-    /// Reads [`ROLLUP_TABLE`], not [`LEDGER_TABLE`]: this is the face a panel
-    /// or an ops query reaches, and it must not put a scan of the ever-growing
-    /// per-call table behind every refresh. Only fully-contained windows are
-    /// summed, so a partially-elapsed hour is left to the next fold rather
-    /// than reported as a short window. `avg_latency_ms` is re-weighted by call
-    /// count so the result is the mean over the calls, not the mean of the
-    /// per-window means.
-    ///
-    /// The covered range is scanned first and the sums are then taken over
-    /// exactly that range, not over the requested one. Both orders read the
-    /// same closed windows in a quiet table; under a fold that is still
-    /// landing, the ordering is what keeps the two halves of the answer
-    /// agreeing. The fold only appends windows newer than the newest it has
-    /// already landed, so a window landing between the two statements falls
-    /// outside the scanned range and drops out of the sums. The other order
-    /// would let the sums cover a window the endpoints do not name — the
-    /// half-covered answer this range exists to make visible.
-    ///
-    /// Combinations with no call anywhere in the range are left out
-    /// (`HAVING SUM(calls) > 0`). The fold lands a zero row for every
-    /// combination the ledger has ever seen, so that "folded but idle" stays
-    /// distinguishable from "not folded" — a fact about *one window*. Summed
-    /// over a range those rows become every caller that has ever run, most of
-    /// which did nothing in this range, and a reader that counts the distinct
-    /// actors, origins, upstreams or protocols in the answer gets the idle ones
-    /// counted as present. A combination that called and failed keeps its row:
-    /// `calls` counts attempts, so a refused window still reads as a refusal.
+    /// Reads the event stream directly: the hourly rollup table was a
+    /// convenience copy of `llm_call` facts and has been retired, so the one
+    /// read path for money is the same stream every other spend question uses.
+    /// Only full windows are summed so a partially-elapsed hour is left for
+    /// the next read; the covered range is the span those events actually
+    /// occupy.
     pub async fn usage_by_actor_rolled(
         &self,
         since: DateTime<Utc>,
         until: DateTime<Utc>,
     ) -> anyhow::Result<RolledSpend> {
-        let scanned = sqlx::query(&format!(
-            "SELECT MIN(window_start) AS covered_since, MAX(window_end) AS covered_until \
-             FROM {ROLLUP_TABLE} \
-             WHERE window_start >= $1 AND window_end <= $2"
-        ))
+        let span: Option<(Option<DateTime<Utc>>, Option<DateTime<Utc>>)> = sqlx::query_as(
+            "SELECT MIN(at), MAX(at) FROM cogneva_event \
+              WHERE kind = 'llm_call' AND at >= $1 AND at < $2",
+        )
         .bind(since)
         .bind(until)
-        .fetch_one(&self.pool)
+        .fetch_optional(&self.pool)
         .await?;
-        let covered_since = scanned.get::<Option<DateTime<Utc>>, _>("covered_since");
-        let covered_until = scanned.get::<Option<DateTime<Utc>>, _>("covered_until");
-        // A minimum and a maximum over the same non-empty set are present or
-        // absent together; the pair is destructured rather than the two values
-        // checked one by one so that half a range cannot be reported.
-        let (Some(covered_since), Some(covered_until)) = (covered_since, covered_until) else {
+        let Some((covered_since, covered_until)) = span else {
             return Ok(RolledSpend {
                 covered_since: None,
                 covered_until: None,
                 rows: Vec::new(),
             });
         };
-        let rows = sqlx::query(&format!(
-            "SELECT actor, origin, upstream, api_style, \
-                    SUM(calls)::BIGINT AS calls, \
-                    SUM(failed_calls)::BIGINT AS failed_calls, \
-                    SUM(tokens_input)::BIGINT AS tokens_input, \
-                    SUM(tokens_output)::BIGINT AS tokens_output, \
-                    SUM(tokens_cached)::BIGINT AS tokens_cached, \
-                    CASE WHEN COUNT(*) > COUNT(tokens_cache_created) THEN NULL \
-                         ELSE SUM(tokens_cache_created)::BIGINT END \
-                                              AS tokens_cache_created, \
-                    CASE WHEN SUM(calls) > 0 \
-                         THEN (SUM(avg_latency_ms::BIGINT * calls) / SUM(calls))::BIGINT \
-                         ELSE 0::BIGINT END AS avg_latency_ms \
-             FROM {ROLLUP_TABLE} \
-             WHERE window_start >= $1 AND window_end <= $2 \
-             GROUP BY actor, origin, upstream, api_style \
-             HAVING SUM(calls) > 0 \
-             ORDER BY (SUM(tokens_input) + SUM(tokens_output)) DESC, \
-                      actor, origin, upstream, api_style"
-        ))
-        .bind(covered_since)
-        .bind(covered_until)
-        .fetch_all(&self.pool)
-        .await?;
-        let rows = rows
-            .iter()
-            .map(|r| ActorSpend {
-                actor: r.get::<String, _>("actor"),
-                origin: r.get::<String, _>("origin"),
-                upstream: r.get::<String, _>("upstream"),
-                api_style: r.get::<String, _>("api_style"),
-                calls: r.get::<i64, _>("calls"),
-                failed_calls: r.get::<i64, _>("failed_calls"),
-                tokens_input: r.get::<i64, _>("tokens_input"),
-                tokens_output: r.get::<i64, _>("tokens_output"),
-                tokens_cached: r.get::<i64, _>("tokens_cached"),
-                tokens_cache_created: r.get::<Option<i64>, _>("tokens_cache_created"),
-                avg_latency_ms: r.get::<i64, _>("avg_latency_ms"),
-            })
-            .collect();
+        if covered_since.is_none() || covered_until.is_none() {
+            return Ok(RolledSpend {
+                covered_since: None,
+                covered_until: None,
+                rows: Vec::new(),
+            });
+        }
+        let mut rows = self.usage_by_actor_from_stream(since, until).await?;
+        rows.sort_by(|a, b| {
+            (b.tokens_input + b.tokens_output)
+                .cmp(&(a.tokens_input + a.tokens_output))
+                .then_with(|| a.actor.cmp(&b.actor))
+                .then_with(|| a.origin.cmp(&b.origin))
+                .then_with(|| a.upstream.cmp(&b.upstream))
+                .then_with(|| a.api_style.cmp(&b.api_style))
+        });
         Ok(RolledSpend {
-            covered_since: Some(covered_since),
-            covered_until: Some(covered_until),
+            covered_since,
+            covered_until,
             rows,
         })
     }
 
-    /// The same fold, one row per window per `(actor, origin, upstream,
-    /// protocol)` instead of one row per combination.
+    /// The same read one row per hour per `(actor, origin, upstream, api_style)`.
     ///
-    /// Ordered by window so that a reader plotting an axis never has to sort:
-    /// the fold's primary key already starts with `window_start`, and the one
-    /// the reader plots is the one the fold wrote. Ties inside a window are
-    /// ordered by the same columns the summed read orders by, so two readers of
-    /// the same window see the same rows in the same places.
+    /// Windows are aligned on the UTC hour boundary in SQL, so the series is
+    /// derived from the same `llm_call` facts with no stored fold in between.
     pub async fn usage_series(
         &self,
         since: DateTime<Utc>,
         until: DateTime<Utc>,
     ) -> anyhow::Result<WindowSeries> {
-        let scanned = sqlx::query(&format!(
-            "SELECT MIN(window_start) AS covered_since, MAX(window_end) AS covered_until \
-             FROM {ROLLUP_TABLE} \
-             WHERE window_start >= $1 AND window_end <= $2"
-        ))
+        let rows: Vec<(
+            DateTime<Utc>,
+            DateTime<Utc>,
+            String,
+            String,
+            String,
+            String,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            Option<i64>,
+        )> = sqlx::query_as(
+            "SELECT date_trunc('hour', at, 'UTC') AS window_start, \
+                    date_trunc('hour', at, 'UTC') + interval '1 hour' AS window_end, \
+                    agent_id AS actor, \
+                    COALESCE(usage_origin, 'unknown') AS origin, \
+                    COALESCE(upstream_name, '-') AS upstream, \
+                    COALESCE(api_style, '-') AS api_style, \
+                    COUNT(*) AS calls, \
+                    COUNT(*) FILTER (WHERE call_result IS DISTINCT FROM 'ok') AS failed_calls, \
+                    COALESCE(SUM(COALESCE(input_tokens, 0)), 0)::BIGINT AS tokens_input, \
+                    COALESCE(SUM(COALESCE(output_tokens, 0)), 0)::BIGINT AS tokens_output, \
+                    COALESCE(SUM(COALESCE(cached_tokens, 0)), 0)::BIGINT AS tokens_cached, \
+                    CASE WHEN COUNT(*) > COUNT(cache_created_tokens) THEN NULL \
+                         ELSE SUM(cache_created_tokens)::BIGINT END AS tokens_cache_created \
+               FROM cogneva_event \
+              WHERE kind = 'llm_call' AND at >= $1 AND at < $2 \
+              GROUP BY 1, 2, 3, 4, 5, 6 \
+              ORDER BY window_start, \
+                       (SUM(COALESCE(input_tokens, 0)) + SUM(COALESCE(output_tokens, 0))) DESC, \
+                       actor, origin, upstream, api_style",
+        )
         .bind(since)
         .bind(until)
-        .fetch_one(&self.pool)
+        .fetch_all(&self.pool)
         .await?;
-        let covered_since = scanned.get::<Option<DateTime<Utc>>, _>("covered_since");
-        let covered_until = scanned.get::<Option<DateTime<Utc>>, _>("covered_until");
-        let (Some(covered_since), Some(covered_until)) = (covered_since, covered_until) else {
+        if rows.is_empty() {
             return Ok(WindowSeries {
                 covered_since: None,
                 covered_until: None,
                 rows: Vec::new(),
             });
-        };
-        let rows = sqlx::query(&format!(
-            "SELECT window_start, window_end, actor, origin, upstream, api_style, \
-                    calls, failed_calls, tokens_input, tokens_output, tokens_cached, \
-                    tokens_cache_created \
-             FROM {ROLLUP_TABLE} \
-             WHERE window_start >= $1 AND window_end <= $2 \
-             ORDER BY window_start, (tokens_input + tokens_output) DESC, \
-                      actor, origin, upstream, api_style"
-        ))
-        .bind(covered_since)
-        .bind(covered_until)
-        .fetch_all(&self.pool)
-        .await?;
+        }
+        let covered_since = rows.iter().map(|r| r.0).min();
+        let covered_until = rows.iter().map(|r| r.1).max();
         let rows = rows
-            .iter()
-            .map(|r| SpendWindowRow {
-                window_start: r.get::<DateTime<Utc>, _>("window_start"),
-                window_end: r.get::<DateTime<Utc>, _>("window_end"),
-                actor: r.get::<String, _>("actor"),
-                origin: r.get::<String, _>("origin"),
-                upstream: r.get::<String, _>("upstream"),
-                api_style: r.get::<String, _>("api_style"),
-                calls: r.get::<i64, _>("calls"),
-                failed_calls: r.get::<i64, _>("failed_calls"),
-                tokens_input: r.get::<i64, _>("tokens_input"),
-                tokens_output: r.get::<i64, _>("tokens_output"),
-                tokens_cached: r.get::<i64, _>("tokens_cached"),
-                tokens_cache_created: r.get::<Option<i64>, _>("tokens_cache_created"),
-            })
+            .into_iter()
+            .map(
+                |(
+                    window_start,
+                    window_end,
+                    actor,
+                    origin,
+                    upstream,
+                    api_style,
+                    calls,
+                    failed_calls,
+                    tokens_input,
+                    tokens_output,
+                    tokens_cached,
+                    tokens_cache_created,
+                )| SpendWindowRow {
+                    window_start,
+                    window_end,
+                    actor,
+                    origin,
+                    upstream,
+                    api_style,
+                    calls,
+                    failed_calls,
+                    tokens_input,
+                    tokens_output,
+                    tokens_cached,
+                    tokens_cache_created,
+                },
+            )
             .collect();
         Ok(WindowSeries {
-            covered_since: Some(covered_since),
-            covered_until: Some(covered_until),
+            covered_since,
+            covered_until,
             rows,
         })
     }

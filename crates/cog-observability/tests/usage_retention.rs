@@ -81,22 +81,6 @@ impl Scratch {
         .expect("insert scratch ledger rows");
     }
 
-    /// A folded window starting `age` before now. One row is enough to say the
-    /// fold reached that hour: the sweep asks where the fold starts, not what
-    /// each window summed.
-    async fn folded_window(&self, pool: &PgPool, age: ChronoDuration) {
-        sqlx::query(
-            "INSERT INTO cog_llm_usage_rollup
-                 (window_start, window_end, actor, origin, upstream, api_style)
-             VALUES ($1, $2, 'probe', 'unknown', 'probe', 'openai')",
-        )
-        .bind(Utc::now() - age)
-        .bind(Utc::now() - age + ChronoDuration::hours(1))
-        .execute(pool)
-        .await
-        .expect("insert a scratch folded window");
-    }
-
     async fn rows(&self, pool: &PgPool) -> i64 {
         sqlx::query("SELECT count(*) AS n FROM gateway_llm_usage")
             .fetch_one(pool)
@@ -137,7 +121,6 @@ async fn a_row_past_the_window_is_measured_and_kept() {
     let (scratch, pool) = scratch("keeps").await;
     scratch.row(&pool, ChronoDuration::days(40)).await;
     scratch.row(&pool, ChronoDuration::days(1)).await;
-    scratch.folded_window(&pool, ChronoDuration::days(45)).await;
 
     let reading = scratch
         .sweep(&pool, KEEP)
@@ -157,46 +140,6 @@ async fn a_row_past_the_window_is_measured_and_kept() {
     );
     scratch.done().await;
 }
-#[tokio::test]
-#[ignore = "needs a live PostgreSQL via COGNEVA_TEST_DATABASE_URL"]
-async fn rows_below_the_folds_floor_are_reported_as_uncovered() {
-    let (scratch, pool) = scratch("uncovered").await;
-    scratch.row(&pool, ChronoDuration::days(40)).await;
-    scratch.row(&pool, ChronoDuration::days(2)).await;
-    // The fold only reaches back two days, so both rows sit below its floor.
-    scratch.folded_window(&pool, ChronoDuration::days(2)).await;
-
-    let reading = scratch
-        .sweep(&pool, KEEP)
-        .measure_once()
-        .await
-        .expect("measure");
-    assert_eq!(reading.uncovered, 2, "{reading:?}");
-    assert!(
-        reading.uncovered_oldest_age_secs >= 40 * 86_400 - 60,
-        "the uncovered pair has to carry the oldest one's age: {reading:?}"
-    );
-    assert_eq!(scratch.rows(&pool).await, 2);
-    scratch.done().await;
-}
-#[tokio::test]
-#[ignore = "needs a live PostgreSQL via COGNEVA_TEST_DATABASE_URL"]
-async fn with_no_fold_every_row_is_uncovered_and_none_is_removed() {
-    let (scratch, pool) = scratch("no_fold").await;
-    scratch.rows_many(&pool, 5, ChronoDuration::days(10)).await;
-
-    let reading = scratch
-        .sweep(&pool, KEEP)
-        .measure_once()
-        .await
-        .expect("measure");
-    assert_eq!(
-        reading.uncovered, 5,
-        "no folded window, so every row is: {reading:?}"
-    );
-    assert_eq!(scratch.rows(&pool).await, 5);
-    scratch.done().await;
-}
 /// The declared window is recomputed from the measured daily write, and the
 /// reading keeps saying which input decided it.
 #[tokio::test]
@@ -204,7 +147,6 @@ async fn with_no_fold_every_row_is_uncovered_and_none_is_removed() {
 async fn the_declared_window_follows_the_measured_write_volume() {
     let (scratch, pool) = scratch("volume").await;
     scratch.rows_many(&pool, 20, ChronoDuration::days(10)).await;
-    scratch.folded_window(&pool, ChronoDuration::days(10)).await;
 
     let sized = scratch
         .sweep(&pool, KEEP)

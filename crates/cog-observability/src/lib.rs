@@ -16,7 +16,6 @@ pub mod host_ledger;
 pub mod image_store;
 pub mod infra_watch;
 pub mod jaeger;
-pub mod llm_usage_rollup;
 pub mod logs;
 pub mod metric_projection;
 pub mod metrics;
