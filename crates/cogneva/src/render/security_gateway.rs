@@ -94,7 +94,7 @@ pub fn render(inputs: &Inputs) -> Result<Value, RenderError> {
     // shape stopped emitting it, which made every replica contend for the same
     // host ports and made a second HPA replica unschedulable.
     if let Some(pod) = doc
-        .pointer_mut("/spec/template/spec")
+        .pointer_mut(cog_core::contract::env_supersede::POD_TEMPLATE)
         .and_then(Value::as_object_mut)
     {
         pod.insert("hostNetwork".into(), json!(false));

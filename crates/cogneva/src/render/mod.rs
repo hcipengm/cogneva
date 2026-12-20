@@ -52,6 +52,13 @@ pub(crate) fn labels_with_managed_by(_name: &str, component: &str) -> Value {
 /// whose resources the admission default and the workload-resources loop own.
 // cap: fixed — the chart's declared seed request, not a tuned dial; the loop raises it from measurements.
 pub(crate) const AUX_CPU_REQUEST_SEED: &str = "10m";
+// cap: fixed — the matching CPU limit seed for the same tiny helper shape; declared so the
+// namespace LimitRange's dynamic default does not charge a multi-core limit per helper Pod.
+pub(crate) const AUX_CPU_LIMIT_SEED: &str = "100m";
+// cap: fixed — memory half of the same helper request seed.
+pub(crate) const AUX_MEMORY_REQUEST_SEED: &str = "16Mi";
+// cap: fixed — memory half of the same helper limit seed.
+pub(crate) const AUX_MEMORY_LIMIT_SEED: &str = "128Mi";
 
 use std::collections::BTreeMap;
 use std::fmt;
