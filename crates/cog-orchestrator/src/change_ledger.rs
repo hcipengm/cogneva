@@ -571,8 +571,8 @@ fn revision_prefix(rev: &str) -> &str {
 ///
 /// Pruned only once it outgrows the window, because rebuilding the window's set
 /// on every pass would cost more than the growth it prevents: the set gains at
-/// most [`DECLARATION_MAX_PER_PASS`] entries per pass and the window does not
-/// grow at all.
+/// most one entry per fresh commit in the window and the window does not grow
+/// beyond its own length.
 fn prune_announced(announced: &mut HashSet<String>, window: &[(String, i64)]) {
     if announced.len() <= window.len() {
         return;
@@ -637,47 +637,12 @@ fn product_commits(
     }
 }
 
-/// The literal a commit's line has to be at least, in bytes, before it can name
-/// the commit's change.
-///
-/// Shorter than this and the line is a shape the tree is full of (`return true;`),
-/// and every candidate costs a tree-wide read -- so the longest ones are tried
-/// first and only a bounded number of them, which picks the most specific line
-/// the commit wrote rather than the first one in diff order.
-// cap: bound — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
-// keep: 删掉这个界：a floor chosen to put the tree's stock lines (`return true;`, `let x = 1;`) below it, not
-// a measurement: below this the candidate is a shape many files share, and above it nothing is lost
-// because the longest lines are tried first.
-const DECLARATION_MIN_LINE_LENGTH: usize = 12;
-
-/// How many of the commit's lines are tried as an identity, longest first.
-// cap: bound — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
-// keep: 删掉这个界：every candidate costs a tree-wide read; twelve keeps one commit's declaration a fixed
-// cost rather than one that grows with the size of the diff, and the longest lines are the ones worth
-// spending those reads on.
-const DECLARATION_MAX_LINE_CANDIDATES: usize = 12;
-
-/// How many files may hold a literal before it stops identifying anything.
-///
-/// A name most of the tree spells identifies none of it: a row filed under it
-/// would read as settled for as long as any unrelated file still said it, and
-/// the account would call a deleted change landed.
-// cap: bound — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
-// keep: 删掉这个界：three is where a literal stops naming one place and starts naming a phrase the tree
-// repeats; the read it gates is a tree-wide search, so a larger number buys ambiguity, not evidence.
-const DECLARATION_MAX_MATCH_FILES: usize = 3;
-
-/// How many declarations one pass may queue.
-///
-/// Each one costs a diff read plus a tree-wide read per candidate, and a pass
-/// that spent an unbounded amount of that would hold the loop's beat for the
-/// sake of history. Commits that arrive while the loop is running are the ones
-/// this closes, and those are a handful; a backlog is caught up by running the
-/// same question over more of the window, not by making every pass expensive.
-// cap: bound — 与 CHANGE_LEDGER_PASS_INTERVAL 的维护节拍、属主租约同一条约定：一轮要装得下它
-// keep: 删掉这个界：what one beat can afford, not a measurement: each declaration is a diff read plus one
-// tree-wide read per candidate, and the queue drains over further passes rather than in one long one.
-const DECLARATION_MAX_PER_PASS: usize = 4;
+// A commit line identifies its change when the tree holds that literal in
+// exactly one file: a line many files share cannot name one place, and a line
+// still at its path names the commit that wrote it. No length floor, candidate
+// count or per-pass count decides membership -- candidates are tried longest
+// first, common lines fail the one-file check, and the fresh window is finite
+// and derives its span from the pass interval.
 
 /// The widths the intake columns hold. A row wider than its column is refused
 /// here rather than truncated by the writer: a shortened identity is a
@@ -751,7 +716,7 @@ fn definitions_in_diff(diff: &str) -> Vec<(String, String)> {
 fn written_lines_in_diff(diff: &str) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = diff_additions(diff)
         .into_iter()
-        .filter(|(_, line)| line.len() >= DECLARATION_MIN_LINE_LENGTH)
+        .filter(|(_, line)| !line.is_empty())
         .collect();
     found.sort_by(|a, b| {
         let comment = |literal: &str| {
@@ -894,7 +859,6 @@ async fn declaration_form(
     candidates.extend(
         written_lines_in_diff(&diff)
             .into_iter()
-            .take(DECLARATION_MAX_LINE_CANDIDATES)
             .filter(|(_, literal)| literal.len() <= DECLARATION_WIDTH_LITERAL),
     );
     for (scope, literal) in candidates {
@@ -902,7 +866,7 @@ async fn declaration_form(
             moved = true;
             continue;
         }
-        if tree.files_holding(at, &literal).await? <= DECLARATION_MAX_MATCH_FILES {
+        if tree.files_holding(at, &literal).await? == 1 {
             return Ok(Ok(DeclarationForm::Grep { scope, literal }));
         }
     }
@@ -943,11 +907,7 @@ async fn declare_unclaimed_commits(
 ) {
     let now = Utc::now().timestamp();
     let horizon = (CHANGE_LEDGER_PASS_INTERVAL.as_secs() * 2) as i64;
-    let mut handled = 0usize;
     for (rev, commit_at) in window {
-        if handled >= DECLARATION_MAX_PER_PASS {
-            break;
-        }
         if named.contains(rev) || announced.contains(rev) {
             continue;
         }
@@ -958,12 +918,10 @@ async fn declare_unclaimed_commits(
         let form = match declaration_form(tree, at, rev).await {
             Ok(Ok(form)) => {
                 announced.insert(rev.clone());
-                handled += 1;
                 form
             }
             Ok(Err(why)) => {
                 announced.insert(rev.clone());
-                handled += 1;
                 warn!(
                     rev = %rev,
                     age_seconds = age,
@@ -975,8 +933,8 @@ async fn declare_unclaimed_commits(
                 continue;
             }
             Err(why) => {
-                // Neither answered nor charged against the cap: a tree that
-                // could not be read this pass says nothing about the commit, and
+                // Neither answered nor marked announced: a tree that could not
+                // be read this pass says nothing about the commit, and
                 // the commit is fresh for only a couple of passes -- giving up
                 // on it here would leave the work unaccounted for the one reason
                 // that might not be true.
@@ -8406,6 +8364,81 @@ diff --git a/x.rs b/x.rs
             Err(ARTIFACT_MOVED_SINCE),
             "the file this commit wrote is no longer at the path it wrote it to, so the row it \
              would earn could never settle"
+        );
+    }
+
+    #[test]
+    fn the_diff_reader_drops_blank_added_lines() {
+        let diff = "\
+diff --git a/x.rs b/x.rs
+--- a/x.rs
++++ b/x.rs
+@@ -1,0 +1,2 @@
++
++pub fn keeper() {}
+";
+        let lines = written_lines_in_diff(diff);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|(_, line)| line.as_str())
+                .collect::<Vec<_>>(),
+            vec!["pub fn keeper() {}"],
+            "an empty added line cannot identify a change and must not become a candidate"
+        );
+    }
+
+    /// A line many files hold names no single place; a line only one file
+    /// holds still names its change without any length floor.
+    #[tokio::test]
+    async fn a_line_shared_by_another_file_does_not_name_the_change() {
+        let (dir, bare, work) = scratch_repo();
+        let work_path = std::path::Path::new(&work);
+        std::fs::create_dir_all(work_path.join("crates/thing")).expect("the fixture directory");
+        std::fs::write(
+            work_path.join("crates/thing/a.rs"),
+            "pub fn a() {\n    let shared_marker = 40;\n}\n",
+        )
+        .expect("the first fixture file");
+        std::fs::write(
+            work_path.join("crates/thing/b.rs"),
+            "pub fn b() {\n    let shared_marker = 41;\n}\n",
+        )
+        .expect("the second fixture file");
+        commit_all(&bare, &work, "two files share a line");
+
+        std::fs::write(
+            work_path.join("crates/thing/a.rs"),
+            "pub fn a() {\n    let shared_marker = 41;\n}\n",
+        )
+        .expect("rewrite a to the shared line");
+        let shared = commit_all(&bare, &work, "write a shared line");
+
+        let tree = CheckTree::new(dir.path().join("bare"), "main");
+        let at = tree.rev().await.expect("the fixture resolves");
+        assert_eq!(
+            declaration_form(&tree, &at, &shared).await.unwrap(),
+            Err(NO_JUDGEABLE_FORM),
+            "a literal that another file also holds cannot identify this change"
+        );
+
+        std::fs::write(
+            work_path.join("crates/thing/a.rs"),
+            "pub fn a() {\n    let x = 7;\n}\n",
+        )
+        .expect("rewrite a to a unique short line");
+        let unique = commit_all(&bare, &work, "write a unique short line");
+        let at = tree
+            .rev()
+            .await
+            .expect("the tree now holds the unique commit");
+        assert_eq!(
+            declaration_form(&tree, &at, &unique).await.unwrap(),
+            Ok(DeclarationForm::Grep {
+                scope: "crates/thing/a.rs".to_string(),
+                literal: "let x = 7;".to_string(),
+            }),
+            "a short literal only this file holds names the change without a length floor"
         );
     }
 

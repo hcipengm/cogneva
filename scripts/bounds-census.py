@@ -5,7 +5,8 @@
 「界」＝任何一个「到点或到量就改变行为」的数。它在树上藏在四个地方，只扫其中一个是
 不完备的（2026-11-19 实测：第一版只扫了常量，漏了 503 个配置数值与 805 个自报标记）：
 
-  面一 markers     `// cap: bound` / `// cap: fixed` —— 代码自己声明过的界；
+  面一 markers     `// cap: derived` / `// cap: fixed` —— 代码自己声明过的界；
+                   已退场的 `// cap: bound` 仍会被认出来，但一律按未处置拒绝；
                    以及 `// wall:` —— 一次等待结束时世界剩下什么（2026-11-20 加）
   面二 consts      形如界的 `const`（哪怕没标记：没标记本身就是缺陷）
   面三 config      部署配置里的数值叶子 + serde 默认函数
@@ -37,7 +38,7 @@ BOUNDISH = re.compile(
 CONST_RE = re.compile(
     r"^\s*(?:pub(?:\([a-z]+\))?\s+)?const\s+([A-Z0-9_]+)\s*:\s*([A-Za-z0-9_:<>]+)\s*=\s*(.+?);\s*$"
 )
-MARKER_RE = re.compile(r"//\s*cap:\s*(bound|fixed)\s*(?:—|-|:)?\s*(.*)$")
+MARKER_RE = re.compile(r"//\s*cap:\s*(bound|derived|fixed)\s*(?:—|-|:)?\s*(.*)$")
 # 第二种自报标记：一次等待回答的三问（在等什么 / 等不到留下什么事件 / 能不能续跑）。
 # 它与 `cap:` 是两个问题，一行对一行地待在同一个文档块里——只扫 `cap:` 的那一版把
 # 「这个数从哪儿来」当成全部，于是「等不到时世界剩下什么」这条读数根本没进普查。
@@ -910,7 +911,7 @@ NOT_A_BOUND_RE = re.compile(_MARK + r"not-a-bound[ \t]*[:：]", re.MULTILINE)
 # 「一次往返」例外：等待确实存在，但要写明是哪一次往返。与 `// wall:` 同族——
 # 它回答的不是「值从哪来」，而是「这一次等待为什么可以到点结束」。
 ROUNDTRIP_RE = re.compile(_MARK + r"roundtrip[ \t]*[:：][ \t]*(.+)$", re.MULTILINE)
-SOURCE_RE = re.compile(_MARK + r"cap[ \t]*:[ \t]*(?:derived|fixed|bound)", re.MULTILINE)
+SOURCE_RE = re.compile(_MARK + r"cap[ \t]*:[ \t]*(?:derived|fixed)", re.MULTILINE)
 
 
 def _own_annotation(lines: list[str], index: int) -> str:
@@ -989,6 +990,10 @@ def disposition_of(root: Path, row: dict, projections: set[str], cache: dict) ->
     # 只取这个数自己那段注释——按距离取窗口会让邻居的判词兜住这一条。
     context = _own_annotation(lines, index)
     text = lines[index] if 0 <= index < len(lines) else ""
+    # `bound` 是已退场的词：不再是一种来源，也不许被 keep、by-constant、wall
+    # 或 keep-class 兜成已处置——它必须在任何早返回之前被拒。
+    if re.search(r"//\s*cap:\s*bound\b", context):
+        return "undisposed"
     # 写明了是哪一次往返的等待是有账的：删掉（不设上限）会挂住那一次调用，
     # 而它自己没有任何归因面可说卡在哪——「一次往返」就是它全部的寿命上界。
     if ROUNDTRIP_RE.search(context):
