@@ -314,6 +314,13 @@ for c in cands:
 ' 2>/dev/null || true
 }
 
+# Reclaim buildah working containers and dangling layers left by earlier jobs
+# (evicted or killed jobs never reach their own cleanup). Named images stay in
+# place so the local-push branch and the layer cache keep working; without
+# this, a small site node crosses its eviction threshold after a few builds.
+buildah --root "$root" --runroot "$runroot" rm --all >/dev/null 2>&1 || true
+buildah --root "$root" --runroot "$runroot" rmi --prune >/dev/null 2>&1 || true
+
 # 1. local: an image with this revision is already on this node (containerd or
 # the shared buildah store). Push that local image to the site registry.
 if [ -n "$ctr_kind" ]; then
@@ -732,6 +739,8 @@ mod tests {
         assert!(!script.contains("Docker.Config.Labels \"org.opencontainers.image.revision\""));
         assert!(script.contains("CONTAINERS_CONF=/work/containers.conf"));
         assert!(script.contains("network_backend = \"cni\""));
+        assert!(script.contains("rm --all"));
+        assert!(script.contains("rmi --prune"));
         let expected_wrapper =
             cog_core::build_budget::shell_quote(&cog_core::build_budget::render_run_wrapper(
                 cog_core::build_budget::CONTAINER_STATE_DIR,
