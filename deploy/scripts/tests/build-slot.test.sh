@@ -72,6 +72,31 @@ lines="$(grep -c $'\tgate: 持有者记录$' "${gate_dir}/builds.served" 2>/dev/
 grep -Eq $'^[0-9]+\tgate: 持有者记录$' "${gate_dir}/builds.served" 2>/dev/null ||
     fail "被服务过的工作应当在 builds.served 里留一行时间：$(cat "${gate_dir}/builds.served" 2>&1)"
 
+# 2c. served 记录默认没有条数上限，只有显式声明 COGNEVA_BUILD_SERVED_LINES 才裁剪。
+served_gate="${work}/served-gate"
+served_cap_gate="${work}/served-cap-gate"
+mkdir -p "${served_gate}" "${served_cap_gate}"
+record_served_in() { # record_served_in <gate> <name> [items, cap env optional]
+    local gate="$1" name="$2"; shift 2
+    (
+        COGNEVA_BUILD_GATE_LOCK_DIR="${gate}"             COGNEVA_BUILD_SERVED_LINES="${COGNEVA_BUILD_SERVED_LINES:-}"             bash -c '. "$1"; shift; build_slot_record_served "$1"' _ "${lib}" "${name}"
+    )
+}
+for n in $(seq 1 100); do
+    printf '%s\t%s\n' "$n" "old-${n}" >>"${served_gate}/builds.served"
+done
+record_served_in "${served_gate}" "new-name"
+[ "$(wc -l <"${served_gate}/builds.served")" = "101" ] ||
+    fail "未设置 COGNEVA_BUILD_SERVED_LINES 时不裁剪，实际 $(wc -l <"${served_gate}/builds.served") 行"
+for n in 1 2 3 4 5; do
+    printf '%s\t%s\n' "$n" "old-${n}" >>"${served_cap_gate}/builds.served"
+done
+COGNEVA_BUILD_SERVED_LINES=3 record_served_in "${served_cap_gate}" "newest"
+[ "$(wc -l <"${served_cap_gate}/builds.served")" = "3" ] ||
+    fail "显式声明 COGNEVA_BUILD_SERVED_LINES=3 时应只留 3 行，实际 $(wc -l <"${served_cap_gate}/builds.served") 行"
+grep -q $'\tnewest$' "${served_cap_gate}/builds.served" ||
+    fail "显式裁剪时必须保留最新服务到的名字：$(cat "${served_cap_gate}/builds.served")"
+
 # 3. 被别人占着（bound=1）：等，而不是并排跑。判据是时间顺序，不是字数。
 printf '1\n' >"${gate_dir}/buildgate.bound"
 : >"${gate_dir}/slot-0.lock"
