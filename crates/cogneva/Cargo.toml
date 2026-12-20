@@ -85,6 +85,10 @@ path = "tests/no_time_delete_on_the_fact_stream_test.rs"
 name = "generation_batch_is_the_whole_set_test"
 path = "tests/generation_batch_is_the_whole_set_test.rs"
 
+[[test]]
+name = "evolution_standby_lease_test"
+path = "tests/evolution_standby_lease_test.rs"
+
 [dependencies]
 cog-core = { workspace = true }
 cog-llm = { workspace = true }

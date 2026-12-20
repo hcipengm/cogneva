@@ -613,6 +613,7 @@ live_check db 'Live-DB LLM usage retention' cargo test -p cog-observability --te
 # without a server; that guard cannot tell a statement that yields from one
 # that takes, so this is the half that holds.
 live_check db 'Live-DB owner-lease arbitration' cargo test -p cog-storage --test owner_lease -- --ignored
+live_check db 'Live-DB evolution standby lease handover' cargo test -p cogneva --test evolution_standby_lease_test -- --ignored
 # Which transitions the owner guard lets through is decided in the
 # statement that runs the write, and the answer is not visible from the
 # call sites: a check that reads status alone lets a unit move work it

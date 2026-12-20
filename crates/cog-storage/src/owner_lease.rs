@@ -31,7 +31,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 
 use cog_core::{OwnerLease, OwnerLeaseBroker, SFError, SFResult};
 
@@ -87,6 +87,89 @@ ON CONFLICT (role) DO UPDATE SET
 WHERE cogneva_owner_leases.holder = EXCLUDED.holder
    OR cogneva_owner_leases.expires_at <= now()
 RETURNING holder";
+
+/// The statement that publishes a term for a role whose exclusion was already
+/// decided by a live session lock.
+///
+/// Unlike [`TAKE_ROLE_SQL`] this overwrites a live term without arbitration:
+/// the caller holds the evolution advisory lock, which proves the previous
+/// holder's session is gone. The row is the term an outside observer waits out
+/// before taking over from a process that stopped renewing, so a planned
+/// restart gets a grace window instead of racing a new pod.
+const PUBLISH_HELD_TERM_SQL: &str = "\
+INSERT INTO cogneva_owner_leases (role, holder, acquired_at, expires_at)
+VALUES ($1, $2, now(), now() + ($3::bigint * interval '1 second'))
+ON CONFLICT (role) DO UPDATE SET
+    holder = EXCLUDED.holder,
+    acquired_at = CASE
+        WHEN cogneva_owner_leases.holder = EXCLUDED.holder
+        THEN cogneva_owner_leases.acquired_at
+        ELSE now()
+    END,
+    expires_at = EXCLUDED.expires_at";
+
+/// Seed a term only when the role has no row at all.
+///
+/// Used when an observer first sees a free role with no published term (for
+/// example while upgrading from a process that did not write terms): the first
+/// observation starts the grace window instead of handing over immediately.
+const SEED_ABSENT_TERM_SQL: &str = "\
+INSERT INTO cogneva_owner_leases (role, holder, acquired_at, expires_at)
+VALUES ($1, $2, now(), now() + ($3::bigint * interval '1 second'))
+ON CONFLICT (role) DO NOTHING";
+
+/// Publish a live term for a role already held under a stronger session lock.
+///
+/// Runs on the same connection that holds the session lock: if that session
+/// dies, this query fails with it instead of letting an old process overwrite
+/// a newer holder's term from a pooled connection.
+pub async fn publish_held_role_term(
+    conn: &mut PgConnection,
+    role: &str,
+    holder: &str,
+    ttl: Duration,
+) -> SFResult<()> {
+    let seconds = ttl.as_secs().max(1) as i64;
+    sqlx::query(PUBLISH_HELD_TERM_SQL)
+        .bind(role)
+        .bind(holder)
+        .bind(seconds)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| SFError::Database(format!("publish term on role {role}: {e}")))?;
+    Ok(())
+}
+
+/// Read a role's published term on an existing connection.
+pub async fn read_role_term(conn: &mut PgConnection, role: &str) -> SFResult<Option<LeaseRow>> {
+    let row = sqlx::query(&read_role_sql())
+        .bind(role)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| SFError::Database(format!("read {LEASE_TABLE}: {e}")))?;
+    Ok(row.map(|r| LeaseRow {
+        holder: r.get::<String, _>("holder"),
+        seconds_left: r.get::<i64, _>("seconds_left"),
+    }))
+}
+
+/// Start a grace term on a role that has never had a row on this connection.
+pub async fn seed_absent_role_term(
+    conn: &mut PgConnection,
+    role: &str,
+    holder: &str,
+    ttl: Duration,
+) -> SFResult<()> {
+    let seconds = ttl.as_secs().max(1) as i64;
+    sqlx::query(SEED_ABSENT_TERM_SQL)
+        .bind(role)
+        .bind(holder)
+        .bind(seconds)
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| SFError::Database(format!("seed term on role {role}: {e}")))?;
+    Ok(())
+}
 
 /// A role's lease, as one process's side of it.
 pub struct PgOwnerLease {
@@ -195,15 +278,12 @@ impl PgOwnerLeaseBroker {
     /// that subtracted a local one would report a different remaining term than
     /// the arbiter will act on.
     pub async fn read(&self, role: &str) -> SFResult<Option<LeaseRow>> {
-        let row = sqlx::query(&read_role_sql())
-            .bind(role)
-            .fetch_optional(&self.pool)
+        let mut conn = self
+            .pool
+            .acquire()
             .await
             .map_err(|e| SFError::Database(format!("read {LEASE_TABLE}: {e}")))?;
-        Ok(row.map(|r| LeaseRow {
-            holder: r.get::<String, _>("holder"),
-            seconds_left: r.get::<i64, _>("seconds_left"),
-        }))
+        read_role_term(&mut conn, role).await
     }
 
     /// The row as an operator would read it, for the log line that reports what

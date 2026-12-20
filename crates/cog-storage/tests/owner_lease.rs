@@ -30,6 +30,7 @@ use std::time::Duration;
 use sqlx::{PgPool, Row};
 
 use cog_core::OwnerLeaseBroker;
+use cog_storage::owner_lease::{publish_held_role_term, read_role_term, seed_absent_role_term};
 use cog_storage::{PgOwnerLeaseBroker, LEASE_TABLE};
 
 /// The prefix every role in this file carries, so a leftover row from an
@@ -334,6 +335,62 @@ async fn the_read_reports_the_term_and_keeps_a_spent_one_as_a_row() {
     // And the arbiter agrees with what the reader was told: the free role goes
     // to the next asker.
     assert!(outside.lease(&role, ttl).try_hold().await.unwrap());
+
+    clear_role(&pool, &role).await;
+}
+
+/// A term published on the lock-holding connection is visible to outside
+/// readers, overwrites a live holder's row, and an absent-term seed never
+/// clobbers an existing row.
+#[tokio::test]
+#[ignore = "needs COGNEVA_TEST_DATABASE_URL"]
+async fn a_held_term_publishes_on_its_connection_and_absent_seed_does_not_clobber() {
+    let role = format!("{PROBE}_held_term");
+    let pool = connect().await;
+    broker(&pool, "probe-term-broker").await;
+    clear_role(&pool, &role).await;
+
+    let mut conn = pool.acquire().await.unwrap();
+    seed_absent_role_term(&mut conn, &role, "probe-seed", Duration::from_secs(60))
+        .await
+        .unwrap();
+    let seeded = read_role_term(&mut conn, &role)
+        .await
+        .unwrap()
+        .expect("the seed writes a row");
+    assert_eq!(seeded.holder, "probe-seed");
+    assert!(
+        seeded.seconds_left > 0 && seeded.seconds_left <= 60,
+        "the seed carries a live term"
+    );
+
+    seed_absent_role_term(&mut conn, &role, "probe-other", Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(
+        written(&pool, &role).await.unwrap().holder,
+        "probe-seed",
+        "seeding an absent row must not overwrite a term already on it"
+    );
+
+    publish_held_role_term(
+        &mut conn,
+        &role,
+        "probe-lock-holder",
+        Duration::from_secs(120),
+    )
+    .await
+    .unwrap();
+    let published = read_role_term(&mut conn, &role)
+        .await
+        .unwrap()
+        .expect("the published term is readable");
+    assert_eq!(published.holder, "probe-lock-holder");
+    assert!(
+        published.seconds_left > 60 && published.seconds_left <= 120,
+        "publishing a held term overwrites a live term's holder and length, got {}",
+        published.seconds_left
+    );
 
     clear_role(&pool, &role).await;
 }
