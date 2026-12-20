@@ -320,7 +320,7 @@ async fn sh_on_capture(target: &str, remote_cmd: &str) -> Option<String> {
 
 /// Install one package using whichever package manager the target has.
 /// Dependencies are not preconditions: the provisioning path installs them.
-fn package_install_command(package: &str) -> String {
+pub(crate) fn package_install_command(package: &str) -> String {
     // 远端节点的 apt 源不归我们改（那是别人机器上的配置）。这里不用 `timeout`
     // 包住整条 apt：到点就杀会杀了正在落盘的 dpkg，留下一个坏掉的包数据库，而
     // 安装本身可能只差最后几个包。改用 apt 自己的连接级界——一次连接多久没有
@@ -412,36 +412,100 @@ pub(crate) fn hardware_meets_k8s_requirements(mem_total_mb: u64, cpu_cores: u32)
     mem_total_mb >= 2048 && cpu_cores >= 2
 }
 
+fn prep_url(target: &str, path: &str) -> String {
+    let spec = parse_node("target", target);
+    let host = if spec.host.contains(':') {
+        format!("[{}]", spec.host)
+    } else {
+        spec.host
+    };
+    format!("http://{host}:{}{path}", crate::prep::PREP_PORT)
+}
+
 /// Non-mutating hardware/access gate for choosing standard K8s automatically.
 ///
-/// Every discovered worker must be reachable over passwordless SSH, must not
-/// already be part of a K3s/K8s cluster, and must have enough measured hardware
-/// for a standard K8s node. Software dependencies (package manager, python3,
-/// sshd, containerd/nerdctl/podman, kubespray image) are installed or
-/// downloaded by provisioning after the decision -- their absence is never a
-/// reason to reject K8s.
+/// Each discovered candidate runs the worker prep service. This reads its
+/// measured hardware and blank flag over HTTP; no SSH service is required at
+/// decision time. SSH, python3, containerd/nerdctl/podman and the kubespray
+/// image are installed or downloaded by provisioning after the decision.
 pub(crate) async fn preflight(workers: &[String]) -> Result<()> {
+    let client = reqwest::Client::builder()
+        .timeout(cogneva_bootstrap::admitter::CONNECTION_TIMEOUT)
+        .build()
+        .context("build prep client")?;
     for worker in workers {
-        if !ssh_succeeds(worker, "true").await {
-            bail!("工作节点 {worker} SSH 免密不可达");
+        let url = prep_url(worker, "/prep/status");
+        let response = client
+            .get(&url)
+            .send()
+            .await
+            .with_context(|| format!("读取工作节点 {worker} prep 状态失败（{url}）"))?;
+        if !response.status().is_success() {
+            bail!("工作节点 {worker} prep 状态返回 {}", response.status());
         }
-        if !ssh_succeeds(
-            worker,
-            "test ! -d /var/lib/rancher/k3s && test ! -e /etc/kubernetes/kubelet.conf && test ! -e /etc/kubernetes/admin.conf && test ! -e /etc/kubernetes/static-pod-resources/kube-apiserver.yaml",
-        )
-        .await
-        {
+        let status: serde_json::Value = response
+            .json()
+            .await
+            .with_context(|| format!("解析工作节点 {worker} prep 状态失败"))?;
+        if status.get("blank").and_then(|v| v.as_bool()) != Some(true) {
             bail!("工作节点 {worker} 已经运行 Kubernetes/K3s，不是空白供给目标");
         }
-        let Some(readings) = read_node_readings(worker).await else {
-            bail!("工作节点 {worker} 读不到硬件资源读数");
-        };
-        if !hardware_meets_k8s_requirements(readings.mem_total_mb, readings.cpu_cores) {
-            bail!(
-                "工作节点 {worker} 硬件资源不满足标准 K8s 要求（{}MiB / {} 核）",
-                readings.mem_total_mb,
-                readings.cpu_cores
-            );
+        let mem = status
+            .get("mem_total_mb")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let cpu = status
+            .get("cpu_cores")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32;
+        if !hardware_meets_k8s_requirements(mem, cpu) {
+            bail!("工作节点 {worker} 硬件资源不满足标准 K8s 要求（{mem}MiB / {cpu} 核）");
+        }
+    }
+    Ok(())
+}
+
+/// Install SSH/python3 on each discovered worker through its prep service,
+/// authorize this control node's public key, and wait until passwordless SSH
+/// actually works. This runs only after the hardware gate chose standard K8s.
+pub(crate) async fn prepare_workers(workers: &[String]) -> Result<()> {
+    ensure_localhost_ssh().await?;
+    let pubkey = std::fs::read_to_string("/root/.ssh/id_rsa.pub")
+        .context("读取控制机 SSH 公钥 /root/.ssh/id_rsa.pub 失败")?;
+    let pubkey = pubkey.trim().to_string();
+    if pubkey.is_empty() {
+        bail!("控制机 SSH 公钥为空");
+    }
+    // Package installs may take as long as the package manager needs; no
+    // wall clock cuts them off.
+    let client = reqwest::Client::builder()
+        .build()
+        .context("build prep client")?;
+    for worker in workers {
+        let url = prep_url(worker, "/prep/prepare");
+        let response = client
+            .post(&url)
+            .json(&serde_json::json!({"ssh_public_key": pubkey}))
+            .send()
+            .await
+            .with_context(|| format!("调用工作节点 {worker} prep 失败（{url}）"))?;
+        if !response.status().is_success() {
+            let body = match response.text().await {
+                Ok(body) => body,
+                Err(error) => format!("<响应体读取失败: {error}>"),
+            };
+            bail!("工作节点 {worker} prep 失败：{body}");
+        }
+        let mut ready = false;
+        for _ in 0..30 {
+            if ssh_succeeds(worker, "true").await {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        if !ready {
+            bail!("工作节点 {worker} prep 后仍无法免密 SSH 登录");
         }
     }
     Ok(())
