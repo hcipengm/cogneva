@@ -17,8 +17,6 @@ const MEILISEARCH_IMAGE: &str = "getmeili/meilisearch:v1.10.3";
 // both derive the address from it.
 const MEILISEARCH_PORT: u16 = 7700;
 
-const MEILISEARCH_MEMORY_REQUEST: &str = "16Mi";
-
 /// Credentials are referenced, never carried.
 const SECRET_NAME: &str = cog_core::topology::SECRET_INTERNAL;
 const MEILISEARCH_MASTER_KEY: &str = "meili-master-key";
@@ -80,7 +78,7 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
                         "resources": {
                             "requests": {
                                 "cpu": super::AUX_CPU_REQUEST_SEED,
-                                "memory": MEILISEARCH_MEMORY_REQUEST,
+                                "memory": super::AUX_MEMORY_REQUEST_SEED,
                             },
                         },
                         "volumeMounts": [{"name": "data", "mountPath": "/meili_data"}],

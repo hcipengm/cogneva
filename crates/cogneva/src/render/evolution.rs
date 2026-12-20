@@ -17,12 +17,8 @@ const RECONCILE_SCHEDULE: &str = "* * * * *";
 // attempt's logs remain inspectable; completed reconcile Jobs are not state.
 const RECONCILE_HISTORY_LIMIT: i64 = 1;
 // cap: fixed — the reconcile tick runs one advisory-lock query and one scale
-// PATCH; the smallest reader envelope keeps every-minute CronJob pods from
-// inheriting the namespace's dynamic default CPU limit against the quota.
-const RECONCILE_REQUEST_CPU: &str = "10m";
-const RECONCILE_REQUEST_MEMORY: &str = "16Mi";
-const RECONCILE_LIMIT_CPU: &str = "100m";
-const RECONCILE_LIMIT_MEMORY: &str = "128Mi";
+// PATCH; it uses the shared helper seeds in render/mod.rs so every-minute
+// CronJob pods do not inherit the namespace's dynamic default CPU limit.
 
 pub fn render(inputs: &Inputs) -> Result<Value, RenderError> {
     let mut doc = super::profile_shapes::shape(
@@ -193,12 +189,12 @@ pub fn standby_objects(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
                                 "args": ["evolution-standby-reconcile"],
                                 "resources": {
                                     "requests": {
-                                        "cpu": RECONCILE_REQUEST_CPU,
-                                        "memory": RECONCILE_REQUEST_MEMORY,
+                                        "cpu": super::AUX_CPU_REQUEST_SEED,
+                                        "memory": super::AUX_MEMORY_REQUEST_SEED,
                                     },
                                     "limits": {
-                                        "cpu": RECONCILE_LIMIT_CPU,
-                                        "memory": RECONCILE_LIMIT_MEMORY,
+                                        "cpu": super::AUX_CPU_LIMIT_SEED,
+                                        "memory": super::AUX_MEMORY_LIMIT_SEED,
                                     },
                                 },
                                 "env": [
@@ -386,10 +382,13 @@ mod tests {
         );
         let resources =
             &cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["resources"];
-        assert_eq!(resources["limits"]["cpu"], RECONCILE_LIMIT_CPU);
-        assert_eq!(resources["limits"]["memory"], RECONCILE_LIMIT_MEMORY);
-        assert_eq!(resources["requests"]["cpu"], RECONCILE_REQUEST_CPU);
-        assert_eq!(resources["requests"]["memory"], RECONCILE_REQUEST_MEMORY);
+        assert_eq!(resources["limits"]["cpu"], super::AUX_CPU_LIMIT_SEED);
+        assert_eq!(resources["limits"]["memory"], super::AUX_MEMORY_LIMIT_SEED);
+        assert_eq!(resources["requests"]["cpu"], super::AUX_CPU_REQUEST_SEED);
+        assert_eq!(
+            resources["requests"]["memory"],
+            super::AUX_MEMORY_REQUEST_SEED
+        );
         let single = Inputs {
             profile: Profile::Single,
             ..inputs
