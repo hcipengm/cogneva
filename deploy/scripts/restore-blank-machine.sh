@@ -142,6 +142,7 @@ step_package() {
         echo "    已记录：$PKG ($PKG_SHA)"
         return 0
     fi
+    ensure_package_key
     # 旧格式的包没有 artifacts 段，那是「当年没声明」，不是错；这里只读、不判。
     local expected bundle source_word
     expected="$(pkg_artifacts_expected)"
@@ -151,14 +152,38 @@ step_package() {
     echo "    包 $PKG sha256=$PKG_SHA 来源 $source_word 产物层声明 $expected 项，进化 git bundle ${bundle} 字节"
 }
 
+package_is_encrypted() {
+    python3 -I -c 'import sys; raise SystemExit(0 if open(sys.argv[1], "rb").read(21) == b"COGNEVA-BACKUP-ENC-1\n" else 1)' "$1"
+}
+ensure_package_key() {
+    package_is_encrypted "$PKG" || return 0
+    if [ -z "${COGNEVA_BACKUP_PACKAGE_KEY:-}" ]; then
+        if [ -r /dev/tty ]; then
+            read -r -s -p "COGNEVA_BACKUP_PACKAGE_KEY: " COGNEVA_BACKUP_PACKAGE_KEY </dev/tty
+            echo >&2
+        else
+            echo "包是加密的，需要设置 COGNEVA_BACKUP_PACKAGE_KEY 或在终端交互输入" >&2
+            exit 2
+        fi
+    fi
+    [ -n "${COGNEVA_BACKUP_PACKAGE_KEY:-}" ] || { echo "包口令为空，无法解密" >&2; exit 2; }
+    export COGNEVA_BACKUP_PACKAGE_KEY
+}
+pkg_stream() {
+    if package_is_encrypted "$PKG"; then
+        python3 -I "$ROOT/deploy/scripts/lib/decrypt-backup-package.py" "$PKG"
+    else
+        cat "$PKG"
+    fi
+}
 pkg_artifacts_expected() {
     local entry
-    entry="$(tar --zstd -tf "$PKG" | grep -m1 '/manifest.json$' || true)"
+    entry="$(pkg_stream "$PKG" | tar --zstd -tf - | grep -m1 '/manifest.json$' || true)"
     if [ -z "$entry" ]; then
         echo 0
         return 0
     fi
-    tar --zstd -xOf "$PKG" "$entry" | python3 -c '
+    pkg_stream "$PKG" | tar --zstd -xOf - "$entry" | python3 -c '
 import json, sys
 doc = json.load(sys.stdin)
 n = 0
@@ -175,12 +200,12 @@ print(n)
 # 恢复那一段必须把非零的一份种回去，verify 按这个数对账。
 pkg_bundle_bytes() {
     local entry
-    entry="$(tar --zstd -tf "$PKG" | grep -m1 '/manifest.json$' || true)"
+    entry="$(pkg_stream "$PKG" | tar --zstd -tf - | grep -m1 '/manifest.json$' || true)"
     if [ -z "$entry" ]; then
         echo 0
         return 0
     fi
-    tar --zstd -xOf "$PKG" "$entry" | python3 -c '
+    pkg_stream "$PKG" | tar --zstd -xOf - "$entry" | python3 -c '
 import json, sys
 doc = json.load(sys.stdin)
 bundle = doc.get("evolution_bundle") or {}

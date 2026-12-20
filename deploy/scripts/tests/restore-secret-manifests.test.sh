@@ -1,18 +1,10 @@
 #!/usr/bin/env bash
 # lane: static
-# 恢复端怎么读「包里没有密钥清单」这件事。
+# 恢复端怎么恢复实例身份与处理包内凭证。
 #
-# 写端已经把两片 Secret 清单做成了条件面：只有包本身是密文时才导进包，明文包里
-# 没有它们，manifest 的 lossy_surfaces 记一条 name=credentials。恢复脚本早先的写法
-# 是「没有清单就 exit 1」——于是这个刻意做出来的形状在恢复端读起来是「坏包」，而
-# 换机恢复正是最不该含糊的时刻。
-#
-# 三种形状都必须有确定答案，判据只看包内文件与 manifest 自己那一笔，不看包名：
-#   有清单            → 逐个 apply，两片都要（带外那片漏 apply 集群照样起得来，
-#                       直到推代码或访问上游时才发现身份是空的）；
-#   没清单 + 认领了   → 不 apply，但要说清哪一半由安装器重生成、哪一半要重进向导；
-#   没清单 + 没认领   → 非零退出：清单缺席而账上没有这一笔，就是包不完整，
-#                       放它过去等于悄悄换掉实例身份还报成功。
+# 终态：凭证永不进包。恢复端只从 manifest 写回实例身份（64 位十六进制指纹），
+# 不 apply 包内任何 Secret 清单；旧包里残留的 secrets/*.yaml 只告警并忽略，
+# 其余凭证由安装路径重新生成、带外凭证由向导或外部密钥系统重新签发。
 #
 # 这一段从脚本里按标记抽出来跑，不复制一份：复制的那份会在脚本改了之后继续绿。
 set -euo pipefail
@@ -26,88 +18,99 @@ work="$(mktemp -d)"
 trap 'rm -rf "${work}"' EXIT
 mkdir -p "${work}/bin"
 
-# kubectl 只回答 apply：记下被 apply 的文件路径，别的调用一律报错而不是静默通过。
+# kubectl 只回答 secret 的读/写；apply 一律记下来（预期永不被调用）。
 cat >"${work}/bin/kubectl" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
-    "apply -f "*) echo "$3" >>"${APPLIED_LOG}" ;;
-    *) echo "stub kubectl: unexpected call: $*" >&2; exit 1 ;;
+    "-n cogneva get secret cogneva-secrets")
+        [ "${SECRET_EXISTS:-1}" = 1 ] && exit 0 || exit 1 ;;
+    "-n cogneva patch secret cogneva-secrets --type merge -p"*)
+        printf '%s\n' "$*" >>"${PATCHED_LOG}" ;;
+    "-n cogneva create secret generic cogneva-secrets"*)
+        printf '%s\n' "$*" >>"${CREATED_LOG}" ;;
+    "apply -f "*)
+        printf '%s\n' "$3" >>"${APPLIED_LOG}" ;;
+    *)
+        echo "stub kubectl: unexpected call: $*" >&2; exit 1 ;;
 esac
 STUB
 chmod +x "${work}/bin/kubectl"
 export PATH="${work}/bin:${PATH}"
 export APPLIED_LOG="${work}/applied.log"
+export PATCHED_LOG="${work}/patched.log"
+export CREATED_LOG="${work}/created.log"
 
 sed -n '/^# secret-restore: start$/,/^# secret-restore: end$/p' "${script}" >"${work}/block.sh"
 [ -s "${work}/block.sh" ] || fail "no secret-restore block found in ${script}"
 
-# 跑一次：把包目录摆好，source 抽取出来的那一段，返回脚本自己的退出码。
 run_block() {
     local dir="$1"
     : >"${APPLIED_LOG}"
+    : >"${PATCHED_LOG}"
+    : >"${CREATED_LOG}"
     (
         set -euo pipefail
+        NS=cogneva
         # shellcheck disable=SC1090
         source "${work}/block.sh"
-        restore_secret_manifests "${dir}" || exit 1
+        restore_instance_identity "${dir}" || exit 1
     )
 }
 
-manifest_with_loss() {
-    cat >"$1/manifest.json" <<'JSON'
+manifest() {  # manifest <dir> <fingerprint>
+    cat >"$1/manifest.json" <<JSON
 {
   "schema_version": 1,
-  "instance_fingerprint": "abc123",
+  "instance_fingerprint": "$2",
   "secrets_keys": [],
-  "lossy_surfaces": [
-    {
-      "name": "credentials",
-      "lost": "两片 Secret 对象清单",
-      "acceptable_because": "包不是密文时不把凭证抄进包"
-    }
-  ]
-}
-JSON
-}
-
-manifest_without_loss() {
-    cat >"$1/manifest.json" <<'JSON'
-{
-  "schema_version": 1,
-  "instance_fingerprint": "abc123",
-  "secrets_keys": ["pg-password"],
   "lossy_surfaces": []
 }
 JSON
 }
 
-# 1) 有清单：两片都 apply。少了 secrets-oob 这一片，换机后平台 token 与 git 私钥
-#    是空的，而恢复回执照样说成功。
-pkg="${work}/sealed"
+FP="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+# 1) 正常包：只按 manifest 写回实例身份，不 apply 任何东西。
+pkg="${work}/plain"
+mkdir -p "${pkg}"
+manifest "${pkg}" "${FP}"
+run_block "${pkg}" || fail "正常包没能恢复"
+[ -s "${APPLIED_LOG}" ] && fail "终态不该 apply 凭证：$(cat "${APPLIED_LOG}")"
+grep -Fq "\"instance-fingerprint\": \"${FP}\"" "${PATCHED_LOG}" \
+    || fail "实例身份没有写回：$(cat "${PATCHED_LOG}")"
+[ -s "${CREATED_LOG}" ] && fail "secret 已存在时不该 create：$(cat "${CREATED_LOG}")"
+
+# 2) 旧包残留 secrets/*.yaml：明确告警并忽略，仍然只写回身份、不 apply。
+pkg="${work}/legacy"
 mkdir -p "${pkg}/secrets"
-manifest_without_loss "${pkg}"
+manifest "${pkg}" "${FP}"
 : >"${pkg}/secrets/cogneva-secrets.yaml"
 : >"${pkg}/secrets/cogneva-secrets-oob.yaml"
-run_block "${pkg}" || fail "有清单的包没能恢复：$(cat "${APPLIED_LOG}")"
-applied="$(sort "${APPLIED_LOG}")"
-grep -q "cogneva-secrets.yaml$" <<<"${applied}" || fail "内部片没有被 apply：${applied}"
-grep -q "cogneva-secrets-oob.yaml$" <<<"${applied}" || fail "带外片没有被 apply：${applied}"
+out="$(run_block "${pkg}" 2>&1)" || fail "旧包按身份恢复被判成坏包：${out}"
+[ -s "${APPLIED_LOG}" ] && fail "旧包的 Secret 清单被 apply 了：$(cat "${APPLIED_LOG}")"
+grep -q "忽略" <<<"${out}" || fail "旧包里的 Secret 清单没有被告警忽略：${out}"
+grep -Fq "\"instance-fingerprint\": \"${FP}\"" "${PATCHED_LOG}" \
+    || fail "旧包没有写回实例身份：$(cat "${PATCHED_LOG}")"
 
-# 2) 没清单 + manifest 认领：不 apply、退出码 0，且说清哪一半要靠谁补回来。
-pkg="${work}/plaintext"
+# 3) secret 不存在时创建只含实例身份的 Secret（其余键由安装路径补齐）。
+pkg="${work}/fresh"
 mkdir -p "${pkg}"
-manifest_with_loss "${pkg}"
-out="$(run_block "${pkg}" 2>&1)" || fail "认领了凭证损失的包被判成坏包：${out}"
-[ -s "${APPLIED_LOG}" ] && fail "没有清单却调用了 apply：$(cat "${APPLIED_LOG}")"
-grep -q "向导" <<<"${out}" || fail "没有说清带外那片要重进向导：${out}"
+manifest "${pkg}" "${FP}"
+SECRET_EXISTS=0 run_block "${pkg}" || fail "目标 secret 不存在时没能创建"
+grep -Fq "instance-fingerprint=${FP}" "${CREATED_LOG}" \
+    || fail "创建 Secret 时没带上实例身份：$(cat "${CREATED_LOG}")"
+[ -s "${PATCHED_LOG}" ] && fail "secret 不存在时不该 patch：$(cat "${PATCHED_LOG}")"
 
-# 3) 没清单 + manifest 没认领：非零退出。这是包不完整，不是有损面。
-pkg="${work}/broken"
-mkdir -p "${pkg}"
-manifest_without_loss "${pkg}"
-if run_block "${pkg}" >/dev/null 2>&1; then
-    fail "清单缺席且 manifest 没认领，恢复端却放行了：这份包丢了实例身份也照样报成功"
-fi
-[ -s "${APPLIED_LOG}" ] && fail "坏包路径上调用了 apply：$(cat "${APPLIED_LOG}")"
+# 4) manifest 没有可用指纹：拒绝恢复，不写任何东西。
+for bad in "" "abc123" "unknown"; do
+    pkg="${work}/bad-${bad:-empty}"
+    mkdir -p "${pkg}"
+    manifest "${pkg}" "${bad}"
+    if run_block "${pkg}" >/dev/null 2>&1; then
+        fail "指纹 ${bad:-<empty>} 不可用却判成恢复成功"
+    fi
+    [ -s "${PATCHED_LOG}" ] && fail "坏指纹仍写了 Secret：$(cat "${PATCHED_LOG}")"
+    [ -s "${CREATED_LOG}" ] && fail "坏指纹仍创建了 Secret：$(cat "${CREATED_LOG}")"
+done
 
-echo "OK：有清单两片都 apply、认领的损失不 apply 但说清补法、没认领的缺席退出"
+echo "OK：实例身份按 manifest 写回；包内凭证忽略不 apply；坏指纹拒绝恢复"

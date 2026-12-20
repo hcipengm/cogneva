@@ -3,18 +3,15 @@
 //! `cogneva backup` / `cogneva restore`：把权威数据面打成可搬运备份包。
 //!
 //! 权威面 = 关系数据（逻辑导出）+ 向量索引（服务端一致性快照）+ 对象 raw 层
-//! （文件级复制）+ 实例身份（Secret 打成 apply-able manifest）。其余状态
-//! （NATS/Redis/Meilisearch/registry/进化克隆）全部可重建，不进包。
+//! （文件级复制）+ 非凭证的实例身份。其余状态（NATS/Redis/Meilisearch/registry/
+//! 进化克隆）全部可重建，不进包。
 //!
-//! 那两份 Secret 清单**只在包本身是密文时才在**：清单里的值只是 base64，放进明文包
-//! 就等于把凭证抄一份到备份卷与卷外副本上。没有包级口令时这一段缺席，manifest 的
-//! `lossy_surfaces` 点名它。
+//! 凭证材料**永远不进包**：内部密钥与带外凭证由各自的归属方在恢复时重新生成或
+//! 签发。包级口令只决定包是明文还是密文，不决定凭证进不进包。
 //!
 //! 包布局：
 //! ```text
 //! <pkg>/manifest.json                 版本/rev/实例指纹/时间/各段内容清单
-//! <pkg>/secrets/ 下两份 apply-able Secret 清单（data 为 base64；仅密文包）：
-//! 内部那份与带外凭证那份（后者只被网关读）
 //! <pkg>/pg/public.<table>.csv         COPY ... TO STDOUT CSV（分区父表含全分区）
 //! <pkg>/pg/sequences.sql              全部序列的 setval 语句
 //! <pkg>/qdrant/<collection>.snapshot  服务端一致性快照
@@ -34,7 +31,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use base64::Engine;
 use chrono::{DateTime, SecondsFormat, Utc};
 use cog_core::{
     BackupDrillRecord, BackupOutcome, BackupRunClosing, BackupRunOpening, BackupRunStore,
@@ -430,11 +426,6 @@ pub struct BackupConfig {
     /// Qdrant HTTP 端点（快照 API 只在 REST 6333 上，gRPC 端口不行）。
     pub qdrant_http_url: String,
     pub backup_dir: PathBuf,
-    pub secrets_dir: PathBuf,
-    /// 带外凭证那一份 Secret 的挂载点（只被安全网关读的键）。两片分开导出，
-    /// 恢复时按对象名逐个 apply——合并成一份会让恢复把一个对象写回成两个的
-    /// 内容，而权限面正是按对象划的。
-    pub oob_secrets_dir: PathBuf,
     /// cogneva-data-pvc 挂载根；对象子树按约定取其下 `storage/`。
     ///
     /// 「按约定」是因为这一侧只拿得到数据根：`providers.storage.options.base_path`
@@ -583,8 +574,6 @@ impl BackupConfig {
             database_url,
             qdrant_http_url,
             backup_dir: env_path_or(BACKUP_DIR_ENV, "/backups"),
-            secrets_dir: env_path_or("COGNEVA_SECRETS_DIR", "/secrets"),
-            oob_secrets_dir: env_path_or("COGNEVA_OOB_SECRETS_DIR", "/secrets-oob"),
             data_dir: PathBuf::from(cog_core::paths::data_dir()),
             seaweedfs_dir: env_path(cog_core::env::BACKUP_SEAWEEDFS_DIR),
             extra_data_roots: parse_extra_data_roots(
@@ -1397,107 +1386,6 @@ pub async fn restore_large_objects(
     Ok(out)
 }
 
-/// Secret 卷（只读挂载，key 一文件）打成 apply-able manifest。
-/// BTreeMap 让 key 序确定，包内容可 diff。
-///
-/// The object name is a parameter because the instance keeps two of them: the
-/// business-readable one and the out-of-band one only the gateway reads. A
-/// single manifest would have to invent a merge that the cluster does not have,
-/// and the restore side applies whole objects — so the packaging keeps the same
-/// two objects it read.
-pub fn build_secret_manifest(
-    secrets_dir: &Path,
-    namespace: &str,
-    object_name: &str,
-) -> Result<(String, Vec<String>), Box<dyn std::error::Error>> {
-    let mut data = BTreeMap::new();
-    for entry in std::fs::read_dir(secrets_dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        // K8s Secret 卷的每个 key 都是指向 ..data/<key> 的符号链接，is_file
-        // 跟随链接为真；要排除的是 ..data / ..2024_xxx 这类点开头的内部条目，
-        // 不是链接本身。
-        if !path.is_file() {
-            continue;
-        }
-        let key = entry.file_name().to_string_lossy().into_owned();
-        if key.starts_with('.') {
-            continue;
-        }
-        let value = std::fs::read(&path)?;
-        data.insert(key, base64::engine::general_purpose::STANDARD.encode(value));
-    }
-    if data.is_empty() {
-        return Err(format!("no secret keys found under {}", secrets_dir.display()).into());
-    }
-    let keys: Vec<String> = data.keys().cloned().collect();
-    let mut yaml = format!(
-        "apiVersion: v1\nkind: Secret\nmetadata:\n  name: {object_name}\n  \
-         namespace: {namespace}\ntype: Opaque\ndata:\n"
-    );
-    for (k, v) in &data {
-        yaml.push_str(&format!("  {k}: {v}\n"));
-    }
-    Ok((yaml, keys))
-}
-
-/// 把两片 Secret 卷导出成 apply-able 清单，返回进包键名的全表。
-///
-/// **只在包本身是密文时才导**。包里的 Secret 清单只是 base64，能读文件就等于持有
-/// 全部凭证：卷上一份、卷外副本一份、宿主状态目录一份，0600 挡住同机别的账号，挡不住
-/// 拿到盘的人，也挡不住把 PVC 快照拷走的人。没口令时把凭证写进明文包，等于把「凭证
-/// 只住在安全网关里」这句话当场作废——那两份清单躺的每一个位置都是新的凭证载体。
-///
-/// 不导的代价要写清楚，所以它不是静默跳过：manifest 的 `lossy_surfaces` 会点名这一格
-/// （换机后内部那片由安装脚本重新生成、带外那片由向导重新签发）。拦整趟备份换不到更好
-/// 的东西：没凭证的包仍然救得回全部业务状态。
-fn export_secret_manifests(
-    internal_dir: &Path,
-    oob_dir: &Path,
-    namespace: &str,
-    out_dir: &Path,
-    sealed: bool,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    if !sealed {
-        tracing::warn!(
-            env = crate::backup_crypto::KEY_ENV,
-            "没有配置包级加密口令：这一份包以明文落盘，两片 Secret 清单**不进包**"
-        );
-        return Ok(Vec::new());
-    }
-    std::fs::create_dir_all(out_dir)?;
-    // 两片各出一份 apply-able manifest。键名带上对象前缀：只列裸键名的话，
-    // 包清单读起来像"这些键都在一个对象里"，而恢复端是按对象 apply 的——
-    // 那句误读会在换机时才暴露。
-    let mut keys = Vec::new();
-    for (dir, object_name) in [
-        (internal_dir, SECRET_NAME_INTERNAL),
-        (oob_dir, SECRET_NAME_OOB),
-    ] {
-        let (yaml, object_keys) = match build_secret_manifest(dir, namespace, object_name) {
-            Ok(v) => v,
-            // 带外那份可能还没被创建过（全新安装、向导还没跑）：那不是备份失败，
-            // 包里少一份空对象而已。内部那份缺失是真问题（含实例指纹）。
-            Err(e) if object_name == SECRET_NAME_OOB => {
-                tracing::warn!(dir = %dir.display(), error = %e, "备份：带外凭证对象读不到，跳过该片");
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        let secret_file = out_dir.join(format!("{object_name}.yaml"));
-        std::fs::write(&secret_file, yaml)?;
-        // 打包沿用的是这个文件的权限，所以这里定成 0600：解包出来的那份清单
-        // 也就不会对别人可读，而不是只靠外面那层目录挡着。
-        restrict_to_owner(&secret_file, SECRET_FILE_MODE)?;
-        keys.extend(
-            object_keys
-                .into_iter()
-                .map(|k| format!("{object_name}/{k}")),
-        );
-    }
-    Ok(keys)
-}
-
 /// Read the bare repository's published mirror lag reading. A missing or
 /// malformed file is "not measured", never zero; an unreadable or malformed
 /// existing file leaves a warning so it is not mistaken for never measured.
@@ -2158,9 +2046,9 @@ pub fn enforce_retention(dir: &Path, keep: usize) -> Vec<PathBuf> {
     deleted
 }
 
-/// 包里带着 Secret 对象（恢复时要 apply 回去），而它们只是 base64，等于明文。
-/// 于是凡是装这些字节的路径，从落盘那一刻起就只对属主可见：默认 umask 给的是
-/// 0644，宿主机上任何用户都能把整份凭证读走，事后再补加密也补不回这一次泄漏。
+/// 备份包与暂存树装着整份权威数据面，从落盘那一刻起就只对属主可见：
+/// 默认 umask 给的是 0644，宿主机上任何用户都能把整份数据读走，事后再补加密
+/// 也补不回这一次泄漏；旧版曾把 Secret 清单打进包，载体身份更不能放宽。
 #[cfg(unix)]
 fn restrict_to_owner(path: &Path, mode: u32) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -2833,10 +2721,9 @@ async fn finish_backup(
     staging: &Path,
     staging_name: &str,
 ) -> Result<LeftBehind, Box<dyn std::error::Error>> {
-    // 口令读**一次**，这一趟的两个决定都由它回答：凭证进不进包、包是不是密文。
-    // 分两处各读一次环境变量，两次之间插进来的差异会让凭证躺进一个明文包。
+    // 口令只决定包是明文还是密文；凭证永远不进包，所以这里一次读取只回答一个问题。
     let key = crate::backup_crypto::PackageKey::from_env();
-    match run_backup_into(cfg, staging, key.is_some()).await {
+    match run_backup_into(cfg, staging).await {
         Ok(manifest) => {
             cog_core::progress::beat(BACKUP_PROGRESS_TASK);
             // 覆盖清单在打包之前算：它说的是「这个包**该有**什么」，而清单是包内
@@ -2960,16 +2847,7 @@ async fn wal_archiver_stats(pool: &PgPool) -> WalArchiverStats {
 async fn run_backup_into(
     cfg: &BackupConfig,
     staging: &Path,
-    sealed: bool,
 ) -> Result<BackupManifest, Box<dyn std::error::Error>> {
-    let keys = export_secret_manifests(
-        &cfg.secrets_dir,
-        &cfg.oob_secrets_dir,
-        &cfg.namespace,
-        &staging.join(SECRETS_DIR),
-        sealed,
-    )?;
-
     // 每一段取完就盖一个时刻。写在每段之后而不是统一在开头取：要量的是「这段
     // 数据是什么时候被取走的」，不是「这一跑什么时候开始」。
     let mut segments = Vec::new();
@@ -3195,23 +3073,16 @@ async fn run_backup_into(
         }
     }
 
-    // 实例指纹的规范来源是 Secret（装入期生成）；env 是同一值的注入副本，
-    // 两边都读不到时记 unknown，manifest 仍然落盘（备份本身不失败）。
-    let fingerprint = std::fs::read_to_string(cfg.secrets_dir.join("instance-fingerprint"))
+    // 实例身份不是凭证：从注入的身份环境变量取，不挂整片凭据卷。
+    let fingerprint = std::env::var(cog_core::env::INSTANCE_FINGERPRINT)
         .ok()
-        .or_else(|| std::env::var(cog_core::env::INSTANCE_FINGERPRINT).ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "unknown".into());
 
-    // 进包了没有，由导出的结果说，不由「有没有口令」再推一遍：带外那片可能还没
-    // 建过，那一趟虽然带着钥匙，包里也确实没有它的键。
-    let credentials_present = !keys.is_empty();
-
     let seaweedfs_absent = seaweedfs.is_none();
     let mut surfaces = lossy_surfaces(
         evolution_bundle.is_some(),
-        credentials_present,
         objects_dir.is_none(),
         etcd_snapshot.is_some(),
         seaweedfs_absent,
@@ -3222,14 +3093,6 @@ async fn run_backup_into(
             lost: "PostgreSQL 连续 WAL 归档（这个包没有带 WAL 段）".to_string(),
             acceptable_because: "备份 Pod 没有配置 WAL 归档前缀，或对象存储里没有可读的 WAL 段；这时 PG 恢复点只剩包里的逻辑导出，RPO 退化为一个备份周期。点名它是为了不把「没有连续 WAL」读成「本来就无须 WAL」"
                 .to_string(),
-            recovery: SurfaceRecovery::NeedsFollowUp,
-        });
-    }
-    if !keys.is_empty() && !cfg.oob_secrets_dir.is_dir() {
-        surfaces.push(LossySurface {
-            name: "credentials-oob".to_string(),
-            lost: format!("带外凭证对象（{}）的清单", SECRET_NAME_OOB),
-            acceptable_because: "备份 Pod 只挂内部凭据卷，带外凭据按零带外凭证约束不进备份 Pod；换机后带外 token/上游密钥由向导重新签发".to_string(),
             recovery: SurfaceRecovery::NeedsFollowUp,
         });
     }
@@ -3257,7 +3120,8 @@ async fn run_backup_into(
         instance_fingerprint: fingerprint,
         namespace: cfg.namespace.clone(),
         created_at: now_rfc3339(),
-        secrets_keys: keys,
+        // 凭证永不进包；保留字段只为读旧包时的形状兼容。
+        secrets_keys: Vec::new(),
         postgres,
         qdrant: collections,
         objects: ObjectsReport { files, bytes },
@@ -3602,12 +3466,10 @@ fn check_segment_skew(manifest: &BackupManifest) -> Result<(), String> {
 /// `bundle_present` 是包里到底有没有那份进化 bare 仓的 git bundle：带了就不该
 /// 再把它列成损失，没带才是。这一格由出包时实测决定，不由这张表自己声称。
 ///
-/// `credentials_present` 同理：没有包级口令时两片 Secret 清单根本不进包（凭证
-/// 不往明文里抄），那就必须有一行说清换机后少了什么、怎么补回来——否则恢复端
-/// 只会看到 `secrets_keys` 是空的，而那和「老包当年没声明」是两种事。
+/// 凭证不在闭集里：内部密钥与带外凭证由各自的归属方在恢复时重新生成或签发，
+/// 包内从不出现它们，所以这里没有 `credentials` 这一行。
 fn lossy_surfaces(
     bundle_present: bool,
-    credentials_present: bool,
     objects_absent: bool,
     etcd_snapshot_present: bool,
     seaweedfs_absent: bool,
@@ -3703,22 +3565,6 @@ fn lossy_surfaces(
                 "出包宿主上有一个只读挂载的 k3s 快照目录；目录没配、为空或挂载失败时包里\
                  就不带它。站点级故障从快照重建控制面，所以这一格缺席要在恢复之前点名；\
                  宿主的 DR timer 另存了一份时，快照仍然拿得到"
-                    .to_string(),
-            recovery: SurfaceRecovery::NeedsFollowUp,
-        });
-    }
-    if !credentials_present {
-        surfaces.push(LossySurface {
-            name: "credentials".to_string(),
-            lost: format!(
-                "两片 Secret 对象清单（`{}` / `{}`）",
-                cog_core::topology::SECRET_INTERNAL,
-                cog_core::topology::SECRET_OOB
-            ),
-            acceptable_because:
-                "包不是密文时不把凭证抄进包：一份能读文件就拿走全部 token 的明文包，本身就是\
-                 新的凭证载体。换机后内部那片由安装脚本重新生成，带外那片（平台 token、\
-                 LLM 上游钥匙、git 私钥）由向导重新写入网关"
                     .to_string(),
             recovery: SurfaceRecovery::NeedsFollowUp,
         });
@@ -7176,18 +7022,25 @@ fn newest_package_key_mismatch(newest: &Path, keyed: bool) -> std::io::Result<Op
         .map(|reason| format!("{reason}（最新一份：{}）", newest.display())))
 }
 
-/// 明文包里有没有那两份 Secret 清单。
-///
-/// 加密包不问：解开它就要口令，能解的人本来就拿得到全部内容。这个问题只在明文包上
-/// 有意义，而且它判的是**载体身份**——包里的清单只是 base64，等于把「凭证只住在安全
-/// 网关里」这句话按盘上现存的字节推翻。写端没口令就不再导那两片，这条挡的是更早的
-/// 代码写下的、还在保留窗口里的那几份。
-fn plaintext_package_carrying_credentials(pkg: &Path) -> std::io::Result<Option<String>> {
-    if crate::backup_crypto::package_is_encrypted(pkg)? {
-        return Ok(None);
-    }
+/// 包里有没有 Secret 清单。凭证永不进包，与包是否加密无关：明文包里是可读副本，
+/// 密文包里也只是把同样的凭证换了一层封装。写端现在从不导出这两片，这条挡的是旧
+/// 代码写下的、还在保留窗口里的包；拿得到口令时连密文包也一起看。
+fn package_carrying_credentials(
+    pkg: &Path,
+    key: Option<&crate::backup_crypto::PackageKey>,
+) -> std::io::Result<Option<String>> {
+    let encrypted = crate::backup_crypto::package_is_encrypted(pkg)?;
     let file = std::fs::File::open(pkg)?;
-    let decoder = zstd::Decoder::new(file)?;
+    let reader: Box<dyn std::io::Read> = if encrypted {
+        match key {
+            Some(key) => Box::new(key.open(file)?),
+            // 没有口令读不开密文包；口径不一致由 newest_package_key_mismatch 先报。
+            None => return Ok(None),
+        }
+    } else {
+        Box::new(file)
+    };
+    let decoder = zstd::Decoder::new(reader)?;
     let mut archive = tar::Archive::new(decoder);
     for entry in archive.entries()? {
         let entry = entry?;
@@ -7199,11 +7052,11 @@ fn plaintext_package_carrying_credentials(pkg: &Path) -> std::io::Result<Option<
             .extension()
             .is_some_and(|e| e == std::ffi::OsStr::new("yaml"));
         if in_secrets_dir && is_manifest {
+            let form = if encrypted { "密文" } else { "明文" };
             return Ok(Some(format!(
-                "卷上最新那份包是明文，里面带着 Secret 清单（{}）：能读这个文件的人就能拿走全部凭证。\
-                 写端现在没口令就不导这两片，盘上这一份是更早的代码写的——要么配 \
-                 COGNEVA_BACKUP_PACKAGE_KEY 让新包成为密文并清掉旧明文包，要么把这些凭证按已泄漏处理、\
-                 重新签发（最新一份：{}）",
+                "卷上最新那份包（{form}）里带着 Secret 清单（{}）：凭证不进备份包是终态规则，\
+                 不论包是否加密。写端现在不再导出，盘上这一份是旧代码写的——按已泄漏处理\
+                 （轮换相关凭证并清掉旧包），新包不再产生清单（最新一份：{}）",
                 path.display(),
                 pkg.display()
             )));
@@ -7225,7 +7078,8 @@ async fn drill_once(
     // 问的是卷上最新那份，不是这一趟打开的：轮换窗口里旧包本来就是明文，点名去开
     // 一份旧包不能替最新那份回答「写端到底用没用口令」。
     if let Some(newest) = packages.last() {
-        let keyed = crate::backup_crypto::PackageKey::from_env().is_some();
+        let key = crate::backup_crypto::PackageKey::from_env();
+        let keyed = key.is_some();
         if let Some(reason) = newest_package_key_mismatch(newest, keyed)? {
             return Err(reason.into());
         }
@@ -7236,10 +7090,8 @@ async fn drill_once(
         if let Some(reason) = package_owner_violation(newest) {
             return Err(reason.into());
         }
-        // 明文包里带着凭证清单 ＝ 卷上有一份能读文件就拿走全部 token 的副本。
-        // 写端已经不再这么写（没口令就不导那两片），这条判的是**盘上现存的**包：
-        // 改之前写出来的那几份还在窗口里，它们的载体身份不会因为写端改了而消失。
-        if let Some(reason) = plaintext_package_carrying_credentials(newest)? {
+        // 包里带着凭证清单＝包这个载体又成了凭证副本；不论明文还是密文都判红。
+        if let Some(reason) = package_carrying_credentials(newest, key.as_ref())? {
             return Err(reason.into());
         }
     }
@@ -9249,36 +9101,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn secret_manifest_is_applyable_sorted_and_base64() {
-        // 复刻 K8s Secret 卷的真实形态：每个 key 是指向 ..data/<key> 的符号
-        // 链接，另有 ..2024_01_01_00_00_00.000000000 时间戳目录。
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let data_dir = root.join("..2024_01_01_00_00_00.000000000");
-        std::fs::create_dir(&data_dir).unwrap();
-        std::fs::write(data_dir.join("pg-password"), b"s3cret\n").unwrap();
-        std::fs::write(data_dir.join("jwt-secret"), b"abc").unwrap();
-        std::os::unix::fs::symlink(&data_dir, root.join("..data")).unwrap();
-        std::os::unix::fs::symlink("..data/pg-password", root.join("pg-password")).unwrap();
-        std::os::unix::fs::symlink("..data/jwt-secret", root.join("jwt-secret")).unwrap();
-
-        let (yaml, keys) = build_secret_manifest(root, "cogneva", SECRET_NAME_INTERNAL).unwrap();
-
-        assert_eq!(keys, vec!["jwt-secret", "pg-password"], "key 必须排序");
-        assert!(yaml.starts_with("apiVersion: v1\nkind: Secret\n"));
-        assert!(yaml.contains("name: cogneva-secrets\n  namespace: cogneva\n"));
-        assert!(yaml.contains("  jwt-secret: YWJj\n"));
-        assert!(yaml.contains("  pg-password: czNjcmV0Cg==\n"));
-        assert!(!yaml.contains("..data"), "内部链接文件不许进 manifest");
-    }
-
-    #[test]
-    fn secret_manifest_fails_on_empty_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        assert!(build_secret_manifest(dir.path(), "cogneva", SECRET_NAME_INTERNAL).is_err());
-    }
-
     #[cfg(unix)]
     #[test]
     fn copy_tree_skips_symlinks() {
@@ -9507,51 +9329,29 @@ mod tests {
         assert!(root.join("manifest.json").exists());
     }
 
-    /// 凭证只住在安全网关里，这条是从「包这个载体」这一侧守的：包不是密文，两片
-    /// Secret 清单就根本不进包。
-    ///
-    /// 没有这条时发生的事不是「少导出一份」，而是**多出两处凭证载体**：卷上一份、
-    /// 卷外副本一份，两份都只是 base64，能读文件的人拿走全部 token。0600 与 0700
-    /// 挡同机别的账号，挡不住拿到盘的人和 PVC 快照。清单里必须有对应的有损面，
-    /// 否则恢复端只会看到 `secrets_keys` 空着，把它读成「老包当年没声明」。
+    /// 凭证不在包的闭集里：任何情况下都不该把凭证列成一种「有损面」。
     #[test]
-    fn credentials_stay_out_of_a_package_that_is_not_sealed() {
-        let internal = tempfile::tempdir().unwrap();
-        std::fs::write(internal.path().join("pg-password"), b"hunter2").unwrap();
-        std::fs::write(internal.path().join("jwt-secret"), b"jwt").unwrap();
-        let oob = tempfile::tempdir().unwrap();
-        std::fs::write(oob.path().join("github-token"), b"ghp_x").unwrap();
-
-        let plain = tempfile::tempdir().unwrap();
-        let out = plain.path().join("secrets");
-        let keys =
-            export_secret_manifests(internal.path(), oob.path(), "cogneva", &out, false).unwrap();
-        assert!(keys.is_empty(), "没加密就不该声明带了任何键：{keys:?}");
-        assert!(
-            !out.exists(),
-            "连那两行都不该落：一个空的 secrets/ 目录会读成「这一趟确实导过，只是没键」"
-        );
-        let surfaces = lossy_surfaces(true, false, true, false, true);
-        assert!(
-            surfaces.iter().any(|s| s.name == "credentials"),
-            "不导凭证必须被点名成有损面"
-        );
-
-        // 有口令时照常导出，两条路不能只有拦的那一半。
-        let sealed = tempfile::tempdir().unwrap();
-        let out = sealed.path().join("secrets");
-        let keys =
-            export_secret_manifests(internal.path(), oob.path(), "cogneva", &out, true).unwrap();
-        assert!(
-            keys.contains(&"cogneva-secrets/pg-password".to_string()),
-            "{keys:?}"
-        );
-        assert!(
-            keys.contains(&"cogneva-secrets-oob/github-token".to_string()),
-            "{keys:?}"
-        );
-        let yaml = std::fs::read_to_string(out.join("cogneva-secrets-oob.yaml")).unwrap();
-        assert!(yaml.contains("github-token: "), "{yaml}");
+    fn credentials_are_not_a_package_surface() {
+        for bundle_present in [false, true] {
+            for objects_absent in [false, true] {
+                for etcd_present in [false, true] {
+                    for seaweedfs_absent in [false, true] {
+                        let surfaces = lossy_surfaces(
+                            bundle_present,
+                            objects_absent,
+                            etcd_present,
+                            seaweedfs_absent,
+                        );
+                        assert!(
+                            !surfaces
+                                .iter()
+                                .any(|s| s.name == "credentials" || s.name == "credentials-oob"),
+                            "凭证不进包是设计不是损失：{surfaces:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// 明文包里带着凭证清单就是一份可读的凭证副本——判它的人得能从字节里看出来。
@@ -9580,12 +9380,12 @@ mod tests {
             None,
         )
         .unwrap();
-        let reason = plaintext_package_carrying_credentials(&plain)
+        let reason = package_carrying_credentials(&plain, None)
             .unwrap()
             .expect("明文包里有 Secret 清单，必须报出来");
         assert!(reason.contains("cogneva-secrets-oob.yaml"), "{reason}");
 
-        // 同一个 staging 打成密文包就不再是「可读的副本」：判据是包的形式，不是内容。
+        // 密文包同样不许带 Secret 清单：能解的人拿到的仍是全部凭证。
         let sealed = out.path().join("cogneva-backup-20261020T000000Z.tar.zst");
         let key = PackageKey::from_passphrase(b"a passphrase kept off this machine");
         tar_package_with_key(
@@ -9595,11 +9395,18 @@ mod tests {
             Some(&key),
         )
         .unwrap();
-        assert!(plaintext_package_carrying_credentials(&sealed)
+        let reason = package_carrying_credentials(&sealed, Some(&key))
             .unwrap()
-            .is_none());
+            .expect("密文包里带 Secret 清单也必须报出来");
+        assert!(reason.contains("cogneva-secrets-oob.yaml"), "{reason}");
+        assert!(
+            package_carrying_credentials(&sealed, None)
+                .unwrap()
+                .is_none(),
+            "没有口令时读不开密文包，交给口令一致性守卫先报"
+        );
 
-        // 明文的业务包（没有凭证可抄）不该被这条拦：判据是「带着凭证」，不是「明文」。
+        // 干净的业务包（没有凭证可抄）不该被拦。
         std::fs::remove_dir_all(staging.path().join("secrets")).unwrap();
         let clean = out.path().join("cogneva-backup-20261021T000000Z.tar.zst");
         tar_package_with_key(
@@ -9609,7 +9416,7 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(plaintext_package_carrying_credentials(&clean)
+        assert!(package_carrying_credentials(&clean, None)
             .unwrap()
             .is_none());
     }
@@ -9914,7 +9721,7 @@ mod tests {
             artifacts: Vec::new(),
             image: "registry.example/cogneva:test".into(),
             schema_version: 1,
-            lossy_surfaces: lossy_surfaces(false, true, true, false, true),
+            lossy_surfaces: lossy_surfaces(false, true, false, true),
             segments: stamps(&[
                 ("postgres", "2026-10-19T00:00:00Z"),
                 ("artifacts", "2026-10-19T00:00:10Z"),
@@ -10340,8 +10147,6 @@ mod tests {
             database_url: "postgres://cog_user:s3cret@postgres:5432/cogneva".into(),
             qdrant_http_url: "http://qdrant:6333".into(),
             backup_dir: dir.path().to_path_buf(),
-            secrets_dir: dir.path().to_path_buf(),
-            oob_secrets_dir: dir.path().to_path_buf(),
             data_dir: dir.path().to_path_buf(),
             seaweedfs_dir: None,
             extra_data_roots: Vec::new(),
@@ -10989,64 +10794,48 @@ mod tests {
     fn every_lossy_surface_says_what_is_lost_and_why_it_is_ok() {
         // 两种取值都要说得清：带了就不该再把那一格列成损失，没带才是。
         for bundle_present in [false, true] {
-            for credentials_present in [false, true] {
-                for objects_absent in [false, true] {
-                    for etcd_present in [false, true] {
-                        let surfaces = lossy_surfaces(
-                            bundle_present,
-                            credentials_present,
-                            objects_absent,
-                            etcd_present,
-                            true,
-                        );
-                        assert!(!surfaces.is_empty());
-                        for s in &surfaces {
-                            assert!(!s.name.is_empty());
-                            assert!(!s.lost.is_empty(), "{} 没写丢了什么", s.name);
-                            assert!(
-                                !s.acceptable_because.is_empty(),
-                                "{} 没写为什么可丢",
-                                s.name
-                            );
-                        }
-                        let named = surfaces.iter().any(|s| s.name == "evolution-bare-repo");
-                        assert_eq!(named, !bundle_present, "bundle_present={bundle_present}");
-                        let named = surfaces.iter().any(|s| s.name == "credentials");
-                        assert_eq!(
-                            named, !credentials_present,
-                            "credentials_present={credentials_present}"
-                        );
-                        let named = surfaces.iter().any(|s| s.name == "objects");
-                        assert_eq!(named, objects_absent, "objects_absent={objects_absent}");
-                        let named = surfaces.iter().any(|s| s.name == "etcd-snapshot");
-                        assert_eq!(named, !etcd_present, "etcd_present={etcd_present}");
-                        let named = surfaces.iter().any(|s| s.name == "seaweedfs");
-                        assert!(named, "the absent SeaweedFS segment must be named");
-                        // 只有「换机后得有人去做」的两面是这样；其余都是平台自己长回来，
-                        // 收尾那句话只点这一份名单。
-                        let mut expected: Vec<&str> = Vec::new();
-                        if objects_absent {
-                            expected.push("objects");
-                        }
-                        expected.push("seaweedfs");
-                        if !etcd_present {
-                            expected.push("etcd-snapshot");
-                        }
-                        if !credentials_present {
-                            expected.push("credentials");
-                        }
-                        let follow_up: Vec<&str> = surfaces
-                            .iter()
-                            .filter(|s| s.recovery == SurfaceRecovery::NeedsFollowUp)
-                            .map(|s| s.name.as_str())
-                            .collect();
-                        assert_eq!(
-                            follow_up, expected,
-                            "bundle_present={bundle_present} \
-                         credentials_present={credentials_present} objects_absent={objects_absent} \
-                         etcd_present={etcd_present}"
+            for objects_absent in [false, true] {
+                for etcd_present in [false, true] {
+                    let surfaces =
+                        lossy_surfaces(bundle_present, objects_absent, etcd_present, true);
+                    assert!(!surfaces.is_empty());
+                    for s in &surfaces {
+                        assert!(!s.name.is_empty());
+                        assert!(!s.lost.is_empty(), "{} 没写丢了什么", s.name);
+                        assert!(
+                            !s.acceptable_because.is_empty(),
+                            "{} 没写为什么可丢",
+                            s.name
                         );
                     }
+                    let named = surfaces.iter().any(|s| s.name == "evolution-bare-repo");
+                    assert_eq!(named, !bundle_present, "bundle_present={bundle_present}");
+                    let named = surfaces.iter().any(|s| s.name == "objects");
+                    assert_eq!(named, objects_absent, "objects_absent={objects_absent}");
+                    let named = surfaces.iter().any(|s| s.name == "etcd-snapshot");
+                    assert_eq!(named, !etcd_present, "etcd_present={etcd_present}");
+                    let named = surfaces.iter().any(|s| s.name == "seaweedfs");
+                    assert!(named, "the absent SeaweedFS segment must be named");
+                    // 只有「换机后得有人去做」的面是这样；其余都是平台自己长回来，
+                    // 收尾那句话只点这一份名单。
+                    let mut expected: Vec<&str> = Vec::new();
+                    if objects_absent {
+                        expected.push("objects");
+                    }
+                    expected.push("seaweedfs");
+                    if !etcd_present {
+                        expected.push("etcd-snapshot");
+                    }
+                    let follow_up: Vec<&str> = surfaces
+                        .iter()
+                        .filter(|s| s.recovery == SurfaceRecovery::NeedsFollowUp)
+                        .map(|s| s.name.as_str())
+                        .collect();
+                    assert_eq!(
+                        follow_up, expected,
+                        "bundle_present={bundle_present} objects_absent={objects_absent} \
+                         etcd_present={etcd_present}"
+                    );
                 }
             }
         }
@@ -11072,14 +10861,14 @@ mod tests {
         manifest.lossy_surfaces.clear();
         assert_eq!(restore_summary(&manifest), "restore complete");
 
-        // 基础那几项（含数据根下不带走的子目录）都自己长回来，外加包带了对象与凭证：
+        // 基础那几项（含数据根下不带走的子目录）都自己长回来，外加包带了对象与快照：
         // 收尾不该点名任何东西。
-        manifest.lossy_surfaces = lossy_surfaces(true, true, false, true, false);
+        manifest.lossy_surfaces = lossy_surfaces(true, false, true, false);
         assert!(!manifest.lossy_surfaces.is_empty());
         assert_eq!(restore_summary(&manifest), "restore complete");
 
-        // 没带对象层、没带控制面快照、也没带凭证：三样都必须被点名，顺序照清单。
-        manifest.lossy_surfaces = lossy_surfaces(true, false, true, false, true);
+        // 没带对象层、没带控制面快照：两样都必须被点名，顺序照清单。
+        manifest.lossy_surfaces = lossy_surfaces(true, true, false, true);
         let summary = restore_summary(&manifest);
         let objects = summary
             .find("objects")
@@ -11087,11 +10876,7 @@ mod tests {
         let etcd = summary
             .find("etcd-snapshot")
             .unwrap_or_else(|| panic!("{summary}"));
-        let credentials = summary
-            .find("credentials")
-            .unwrap_or_else(|| panic!("{summary}"));
         assert!(objects < etcd, "{summary}");
-        assert!(etcd < credentials, "{summary}");
         for rebuilt in ["nats", "redis", "meilisearch", "cluster-registry"] {
             assert!(
                 !summary.contains(rebuilt),
