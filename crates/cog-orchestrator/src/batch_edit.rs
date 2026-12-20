@@ -221,7 +221,7 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let (ok, missing) = edit_verdict(&root).map_err(|e| format!("2.5 判不了：{e}"))?;
     if missing.is_empty() {
         println!(
-            "batch-edit: 这一批 2.5 全真（{} 条），没有要生成的。",
+            "batch-edit: 机械预检 2.5 全真（{} 条）；语义完成判由真实运行的 batch-edit 执行。",
             ok.len()
         );
         return Ok(());
@@ -363,17 +363,14 @@ pub trait CompletionReview: Send + Sync {
 pub async fn run_loop(
     root: &std::path::Path,
     generator: &BatchGenerator,
-    completion: Option<&dyn CompletionReview>,
+    completion: &dyn CompletionReview,
 ) -> Result<usize, String> {
     let mut seen: std::collections::HashSet<String> = Default::default();
     let mut rounds = 0usize;
     loop {
         let (_, mechanical) = edit_verdict(root)?;
         let missing = if mechanical.is_empty() {
-            match completion {
-                Some(review) => review.missing().await?,
-                None => return Ok(rounds),
-            }
+            completion.missing().await?
         } else {
             mechanical
         };
