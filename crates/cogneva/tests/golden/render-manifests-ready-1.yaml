@@ -4632,6 +4632,7 @@ spec:
                 secretKeyRef:
                   key: backup-package-key
                   name: cogneva-secrets
+                  optional: true
             - name: S3_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
@@ -4677,9 +4678,6 @@ spec:
               readOnly: true
             - mountPath: /etc/cogneva
               name: cogneva-config
-              readOnly: true
-            - mountPath: /secrets
-              name: secrets
               readOnly: true
             - mountPath: /var/run/cogneva-progress
               name: progress
@@ -4729,36 +4727,6 @@ spec:
           - configMap:
               name: cogneva-json
             name: cogneva-config
-          - name: secrets
-            secret:
-              items:
-              - key: app-password
-                path: app-password
-              - key: backup-password
-                path: backup-password
-              - key: test-password
-                path: test-password
-              - key: redis-password
-                path: redis-password
-              - key: webhook-internal
-                path: webhook-internal
-              - key: jwt-secret
-                path: jwt-secret
-              - key: evolution-jwt-secret
-                path: evolution-jwt-secret
-              - key: instance-fingerprint
-                path: instance-fingerprint
-              - key: admin-password
-                path: admin-password
-              - key: meili-master-key
-                path: meili-master-key
-              - key: s3-access-key
-                path: s3-access-key
-              - key: s3-secret-key
-                path: s3-secret-key
-              - key: seaweedfs-s3.json
-                path: seaweedfs-s3.json
-              secretName: cogneva-secrets
   schedule: 17 3 * * *
   startingDeadlineSeconds: 1800
   successfulJobsHistoryLimit: 2
@@ -5086,6 +5054,7 @@ spec:
                 secretKeyRef:
                   key: backup-package-key
                   name: cogneva-secrets
+                  optional: true
             - name: COGNEVA_DATABASE_URL
               value: postgres://cog_backup:$(BACKUP_PASSWORD)@postgres.cogneva.svc.cluster.local:5432/cogneva
             - name: COGNEVA_BACKUP_OFFSITE_DIR

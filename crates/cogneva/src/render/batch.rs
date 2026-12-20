@@ -489,7 +489,8 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
             crate::pg_wal_archive::BACKUP_OBJECT_PREFIX_ENV,
             crate::pg_wal_archive::BACKUP_OBJECT_PREFIX,
         ),
-        secret_env(crate::backup_crypto::KEY_ENV, "backup-package-key", false),
+        // 包加密是可选的：没有这个键时包写明文，备份照样成立。
+        secret_env(crate::backup_crypto::KEY_ENV, "backup-package-key", true),
         secret_env("S3_ACCESS_KEY", "s3-access-key", false),
         secret_env("S3_SECRET_KEY", "s3-secret-key", false),
     ]);
@@ -517,7 +518,6 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         {"name": "etcd-snapshots", "mountPath": "/etcd-snapshots", "readOnly": true},
         {"name": "seaweedfs", "mountPath": "/seaweedfs", "readOnly": true},
         {"name": cog_core::topology::ENV_CONFIGMAP, "mountPath": cog_core::paths::CONFIG_DIR, "readOnly": true},
-        {"name": "secrets", "mountPath": "/secrets", "readOnly": true},
         {"name": "progress", "mountPath": PROGRESS_DIR},
     ]);
     if inputs.profile == Profile::Multi {
@@ -536,24 +536,6 @@ fn backup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         {"name": "etcd-snapshots", "hostPath": {"path": K3S_SNAPSHOT_DIR, "type": "DirectoryOrCreate"}},
         {"name": "seaweedfs", "persistentVolumeClaim": {"claimName": "seaweedfs-pvc"}},
         {"name": cog_core::topology::ENV_CONFIGMAP, "configMap": {"name": cog_core::topology::CONFIG_CONFIGMAP}},
-        {"name": "secrets", "secret": {
-            "secretName": SECRET_NAME,
-            "items": [
-                {"key": "app-password", "path": "app-password"},
-                {"key": "backup-password", "path": "backup-password"},
-                {"key": "test-password", "path": "test-password"},
-                {"key": "redis-password", "path": "redis-password"},
-                {"key": "webhook-internal", "path": "webhook-internal"},
-                {"key": "jwt-secret", "path": "jwt-secret"},
-                {"key": "evolution-jwt-secret", "path": "evolution-jwt-secret"},
-                {"key": "instance-fingerprint", "path": "instance-fingerprint"},
-                {"key": "admin-password", "path": "admin-password"},
-                {"key": "meili-master-key", "path": "meili-master-key"},
-                {"key": "s3-access-key", "path": "s3-access-key"},
-                {"key": "s3-secret-key", "path": "s3-secret-key"},
-                {"key": "seaweedfs-s3.json", "path": "seaweedfs-s3.json"}
-            ],
-        }},
     ]);
     if inputs.profile == Profile::Multi {
         let volumes = backup_volumes.as_array_mut().unwrap();
@@ -635,7 +617,8 @@ fn backup_drill_job(inputs: &Inputs, config_checksum: &str) -> Value {
         ),
         value_env(PROGRESS_FILE_ENV, PROGRESS_FILE),
         secret_env("BACKUP_PASSWORD", "backup-password", false),
-        secret_env(crate::backup_crypto::KEY_ENV, "backup-package-key", false),
+        // 与备份写端同一档：没有口令时演练按明文包验证，不把缺键判成故障。
+        secret_env(crate::backup_crypto::KEY_ENV, "backup-package-key", true),
         value_env(
             DATABASE_URL,
             &format!(
@@ -1120,6 +1103,39 @@ mod tests {
         assert!(!env
             .iter()
             .any(|e| e["name"] == cog_core::env::BACKUP_SEAWEEDFS_DIR));
+    }
+
+    #[test]
+    fn backup_and_drill_never_mount_a_credential_volume_and_the_package_key_is_optional() {
+        for profile in [Profile::Single, Profile::Standard, Profile::Multi] {
+            let docs = render(&inputs(profile)).unwrap();
+            for name in ["cogneva-backup", "cogneva-backup-drill"] {
+                let job = by_kind(&docs, "CronJob", name);
+                let pod = &job["spec"]["jobTemplate"]["spec"]["template"]["spec"];
+                let volumes = pod["volumes"].as_array().unwrap();
+                assert!(
+                    volumes.iter().all(|v| v["secret"].is_null()),
+                    "{name}/{profile:?} must not mount a Secret volume"
+                );
+                let mounts = pod["containers"][0]["volumeMounts"].as_array().unwrap();
+                assert!(
+                    mounts.iter().all(|m| !m["mountPath"]
+                        .as_str()
+                        .unwrap_or("")
+                        .starts_with("/secrets")),
+                    "{name}/{profile:?} must not mount a credential directory"
+                );
+                let env = pod["containers"][0]["env"].as_array().unwrap();
+                let key = env
+                    .iter()
+                    .find(|e| e["name"] == crate::backup_crypto::KEY_ENV)
+                    .unwrap_or_else(|| panic!("{name}/{profile:?} missing package key ref"));
+                assert_eq!(
+                    key["valueFrom"]["secretKeyRef"]["optional"], true,
+                    "{name}/{profile:?} must treat the package key as optional"
+                );
+            }
+        }
     }
 
     #[test]

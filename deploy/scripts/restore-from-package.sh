@@ -2,7 +2,7 @@
 # 换机/重装恢复：把 `cogneva backup` 产出的 tar.zst 包恢复到目标集群。
 #
 # 前置：本机 kubectl 已指向目标集群；包文件在本机。顺序是身份先行——
-# 先 apply 包内 Secret（init-secrets.sh 幂等跳过既有 key，实例指纹保持），
+# 从 manifest 恢复实例身份（其余凭证不进包，由归属方重新生成或签发），
 # 再要求集群已完成正常安装（bootstrap/helm，表结构由迁移建好），
 # 最后用一次性 Job 把数据灌回去并滚动重启业务部署。
 #
@@ -60,7 +60,43 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
-tar --zstd -xf "$PKG" -C "$TMP"
+package_is_encrypted() {
+    python3 -I -c 'import sys; raise SystemExit(0 if open(sys.argv[1], "rb").read(21) == b"COGNEVA-BACKUP-ENC-1\n" else 1)' "$1"
+}
+ensure_package_key() {
+    package_is_encrypted "$PKG" || return 0
+    if [ -z "${COGNEVA_BACKUP_PACKAGE_KEY:-}" ]; then
+        COGNEVA_BACKUP_PACKAGE_KEY="$(kubectl -n "$NS" get secret cogneva-secrets \
+            -o jsonpath='{.data.backup-package-key}' 2>/dev/null | base64 -d 2>/dev/null || true)"
+    fi
+    if [ -z "${COGNEVA_BACKUP_PACKAGE_KEY:-}" ]; then
+        echo "包是加密的，但 COGNEVA_BACKUP_PACKAGE_KEY 未设置且集群 Secret 里没有 backup-package-key" >&2
+        exit 1
+    fi
+    export COGNEVA_BACKUP_PACKAGE_KEY
+    # 空白机刚装的集群会生成一把新口令；恢复 Job 与后续演练都要用旧包的这一把，
+    # 所以把操作者给的/本机取到的口令写回集群 Secret（只写有包口令这一把）。
+    local current patch
+    current="$(kubectl -n "$NS" get secret cogneva-secrets \
+        -o jsonpath='{.data.backup-package-key}' 2>/dev/null | base64 -d 2>/dev/null || true)"
+    if [ "$current" != "$COGNEVA_BACKUP_PACKAGE_KEY" ]; then
+        patch="$(PACKAGE_KEY="$COGNEVA_BACKUP_PACKAGE_KEY" python3 -I -c \
+            'import json, os; print(json.dumps({"stringData": {"backup-package-key": os.environ["PACKAGE_KEY"]}}))')"
+        printf '%s' "$patch" \
+            | kubectl -n "$NS" patch secret cogneva-secrets --type merge --patch-file /dev/stdin >/dev/null
+        echo "    已把包口令写回集群 Secret（恢复 Job 与演练用这一把解密旧包）" >&2
+    fi
+}
+extract_package() {
+    if package_is_encrypted "$PKG"; then
+        python3 -I "$ROOT/deploy/scripts/lib/decrypt-backup-package.py" "$PKG" \
+            | tar --zstd -xf - -C "$TMP"
+    else
+        tar --zstd -xf "$PKG" -C "$TMP"
+    fi
+}
+ensure_package_key
+extract_package
 # 包内顶层目录名 = 包名去掉 .tar.zst 后缀。
 PKG_DIR="$TMP/${BASE%.tar.zst}"
 [ -f "$PKG_DIR/manifest.json" ] || { echo "包内缺少 manifest.json，不是有效备份包" >&2; exit 1; }
@@ -73,60 +109,43 @@ cat "$PKG_DIR/manifest.json"
 # 出包那一版的源码 rev。代次判据用它，不用镜像 tag —— tag 是派生的，可以改。
 PKG_REV="$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])); print(m.get("revision") or "")' "$PKG_DIR/manifest.json")"
 
-echo "==> 1/4 创建命名空间并恢复实例身份（Secret 先行，init-secrets.sh 幂等跳过）"
+echo "==> 1/4 创建命名空间并恢复实例身份"
 kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
 # secret-restore: start
-# 包里的密钥清单是**条件面**：写端只在「包本身是密文」时才把两片 Secret 导进包，
-# 明文包里没有它们，manifest 的 lossy_surfaces 会记一条 name=credentials。恢复端
-# 因此不能把「没有清单」一律读成坏包——那会把写端刻意不做的事读成损坏；反过来也
-# 不能悄悄跳过：跳过等于换了实例身份还照常报成功。
-#
-# 判据只看这两件事，不看包名也不看环境变量：
-#   包里有两片清单            → 逐个 apply；对象名不写死，带外那片也在包里。
-#   没清单 + manifest 认领了   → 不 apply，把这处损失念出来：内部那片由安装器重新
-#                                生成（实例指纹随之是新的一份），带外那片重进向导。
-#   没清单 + manifest 没认领   → 退出。清单缺席而账上没有这一笔，就是包不完整。
-secret_manifest_files() { compgen -G "$1/secrets/*.yaml" || true; }
-manifest_names_credentials_loss() {
-    # lossy_surfaces 是数组；按 name 定位那一条，不读整段 JSON 文本（lost 的措辞会变）。
-    # JSON 解析失败时不猜：明确按「manifest 读不出来」报，调用方会拒绝继续恢复。
+# 凭证永不进包：包内没有 Secret 清单是正常形状，不是有损面。实例身份从
+# manifest 的 instance_fingerprint 写回；旧包里残留的 secrets/*.yaml 只告警并忽略，
+# 其余内部密钥由安装路径重新生成，带外凭证由向导或外部密钥系统重新签发。
+instance_fingerprint_from_manifest() {
     python3 -I -c '
-import json, sys
+import json, re, sys
 try:
     manifest = json.load(open(sys.argv[1]))
 except Exception as exc:
     print(f"manifest.json 读不出来：{exc}", file=sys.stderr)
     raise SystemExit(2)
-surfaces = manifest.get("lossy_surfaces") or []
-raise SystemExit(0 if any(isinstance(s, dict) and s.get("name") == "credentials" for s in surfaces) else 1)
+fp = str(manifest.get("instance_fingerprint") or "").strip()
+if not re.fullmatch(r"[0-9a-fA-F]{64}", fp):
+    print(f"manifest 没有可用的 instance_fingerprint（读到 {fp!r}）：实例身份无法恢复", file=sys.stderr)
+    raise SystemExit(1)
+print(fp)
 ' "$1"
 }
-restore_secret_manifests() {
-    local pkg_dir="$1" files f
-    files="$(secret_manifest_files "$pkg_dir")"
-    if [ -n "$files" ]; then
-        # 不写死对象名：包里有几片就恢复几片。写死一份会让另一份（带外凭证：平台
-        # token、git 身份私钥）静默留在包里没被恢复，而集群看起来一切正常——直到
-        # 需要推送代码或访问上游时才发现身份是空的。
-        while IFS= read -r f; do
-            [ -n "$f" ] || continue
-            echo "    apply $(basename "$f")"
-            kubectl apply -f "$f"
-        done <<<"$files"
-        return 0
+restore_instance_identity() {
+    local pkg_dir="$1" fp patch
+    if [ -d "$pkg_dir/secrets" ] && compgen -G "$pkg_dir/secrets/*.yaml" >/dev/null; then
+        echo "    包内带有旧版 Secret 清单；按终态不再从备份包恢复凭证，这些清单将被忽略" >&2
     fi
-    if manifest_names_credentials_loss "$pkg_dir/manifest.json"; then
-        echo "    包内没有密钥清单，manifest 认领了这处损失（lossy_surfaces: credentials）：" >&2
-        echo "    内部那片（pg/redis/jwt/实例指纹）由安装器重新生成——实例指纹是新的；" >&2
-        echo "    带外那片（LLM 上游、平台 token、git 私钥）要重进向导写回网关。" >&2
-        return 0
+    fp="$(instance_fingerprint_from_manifest "$pkg_dir/manifest.json")" || return 1
+    if kubectl -n "$NS" get secret cogneva-secrets >/dev/null 2>&1; then
+        patch="$(python3 -I -c 'import json,sys; print(json.dumps({"stringData":{"instance-fingerprint":sys.argv[1]}}))' "$fp")"
+        kubectl -n "$NS" patch secret cogneva-secrets --type merge -p "$patch" >/dev/null
+    else
+        kubectl -n "$NS" create secret generic cogneva-secrets --from-literal=instance-fingerprint="$fp" >/dev/null
     fi
-    echo "包内没有密钥清单（$pkg_dir/secrets/*.yaml），manifest 也没有把这件事记成有损面：" \
-        "这不是一份完整的包，恢复它等于悄悄丢掉实例身份" >&2
-    return 1
+    echo "    实例身份已按 manifest 写回（instance-fingerprint）；其余凭证由归属方重新生成或签发"
 }
 # secret-restore: end
-restore_secret_manifests "$PKG_DIR" || exit 1
+restore_instance_identity "$PKG_DIR" || exit 1
 
 echo "==> 1b/4 恢复控制面渲染清单"
 if [ -f "$PKG_DIR/render/manifests.yaml" ]; then
@@ -528,6 +547,7 @@ $EVOLUTION_AFFINITY
                 secretKeyRef:
                   name: cogneva-secrets
                   key: backup-package-key
+                  optional: true
             - name: COGNEVA_IMAGE_REF
               value: "$IMAGE"
             # 跨代恢复要显式接受。默认 0：包与二进制不是一个 rev 就停，让属主
