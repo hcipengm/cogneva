@@ -354,6 +354,8 @@ mod tests {
         assert_eq!(standby["metadata"]["name"], "evolution-standby");
         assert_eq!(standby["spec"]["replicas"], 0);
         let pod = &standby["spec"]["template"]["spec"];
+        assert_eq!(pod["hostNetwork"], true);
+        assert_eq!(pod["dnsPolicy"], "ClusterFirstWithHostNet");
         assert_eq!(
             pod["affinity"]["nodeAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
                 ["nodeSelectorTerms"][0]["matchExpressions"][0]["values"][0],
@@ -382,12 +384,21 @@ mod tests {
         );
         let resources =
             &cron["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["resources"];
-        assert_eq!(resources["limits"]["cpu"], super::AUX_CPU_LIMIT_SEED);
-        assert_eq!(resources["limits"]["memory"], super::AUX_MEMORY_LIMIT_SEED);
-        assert_eq!(resources["requests"]["cpu"], super::AUX_CPU_REQUEST_SEED);
+        assert_eq!(
+            resources["limits"]["cpu"],
+            crate::render::AUX_CPU_LIMIT_SEED
+        );
+        assert_eq!(
+            resources["limits"]["memory"],
+            crate::render::AUX_MEMORY_LIMIT_SEED
+        );
+        assert_eq!(
+            resources["requests"]["cpu"],
+            crate::render::AUX_CPU_REQUEST_SEED
+        );
         assert_eq!(
             resources["requests"]["memory"],
-            super::AUX_MEMORY_REQUEST_SEED
+            crate::render::AUX_MEMORY_REQUEST_SEED
         );
         let single = Inputs {
             profile: Profile::Single,

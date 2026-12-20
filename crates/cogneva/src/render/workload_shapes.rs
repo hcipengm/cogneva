@@ -2724,6 +2724,7 @@ pub fn shape(
                 "serviceAccountName": cog_core::topology::EVOLUTION,
                 "terminationGracePeriodSeconds": number("termination_grace_45").expect("known shape number"),
                 "hostNetwork": true,
+                "dnsPolicy": "ClusterFirstWithHostNet",
                 "nodeSelector": {
                   "cogneva.site": "server",
                 },

@@ -466,12 +466,21 @@ mod tests {
             "push"
         );
         let resources = &pod["containers"][0]["resources"];
-        assert_eq!(resources["limits"]["cpu"], super::AUX_CPU_LIMIT_SEED);
-        assert_eq!(resources["limits"]["memory"], super::AUX_MEMORY_LIMIT_SEED);
-        assert_eq!(resources["requests"]["cpu"], super::AUX_CPU_REQUEST_SEED);
+        assert_eq!(
+            resources["limits"]["cpu"],
+            crate::render::AUX_CPU_LIMIT_SEED
+        );
+        assert_eq!(
+            resources["limits"]["memory"],
+            crate::render::AUX_MEMORY_LIMIT_SEED
+        );
+        assert_eq!(
+            resources["requests"]["cpu"],
+            crate::render::AUX_CPU_REQUEST_SEED
+        );
         assert_eq!(
             resources["requests"]["memory"],
-            super::AUX_MEMORY_REQUEST_SEED
+            crate::render::AUX_MEMORY_REQUEST_SEED
         );
     }
 
