@@ -299,7 +299,7 @@ impl SelfReviewLoop {
         // 上一轮打过分的正文拿了多少分，用来判断改写还值不值得再付一次。
         let mut previous_score: Option<f32> = None;
 
-        for iteration in 0..self.config.max_iterations {
+        loop {
             // Step 1: Observe
             let observation = SelfReviewLoop::observe(&current_output);
 
@@ -358,18 +358,6 @@ impl SelfReviewLoop {
                     }
                     previous_score = Some(score);
 
-                    // 最后一轮不再买改写。
-                    //
-                    // 改写是循环里的最后一个动作，之后没有 critique、没有
-                    // compare：改写出来的正文不会被任何人打分。按这一族的规矩
-                    // ——交出去的只能是打过分的正文——它也不会被交出去。买它
-                    // 就是把整篇正文重新生成一遍然后丢掉；生产上这一族没有一次
-                    // 达到阈值，所以每一轮评审都在最后一格上付这笔钱。
-                    if iteration == self.config.max_iterations - 1 {
-                        let (text, _, verdict) = best.expect("刚写进去过");
-                        return Ok((text, verdict));
-                    }
-
                     // Step 5: Revise
                     let previous = current_output.clone();
                     current_output = SelfReviewLoop::revise(
@@ -396,16 +384,6 @@ impl SelfReviewLoop {
                 }
             }
         }
-
-        // A loop that ran zero iterations judged nothing: `best` is empty, and
-        // there is no text that carries a score. The fallback that used to sit
-        // here returned the untouched output labelled `Pass` with a score of
-        // `1.0` -- a verdict and a number nobody produced, published as a
-        // review of text no reviewer ever read. A caller that configured zero
-        // iterations gets an error it can see, and keeps its own output.
-        Err(SFError::Config(
-            "self-review ran zero iterations (max_iterations is 0), so no text was judged".into(),
-        ))
     }
 
     /// Step 1: Observe — wrap the agent output.
@@ -1248,34 +1226,6 @@ mod tests {
         assert!(matches!(err, SFError::Validation(_)), "{err}");
     }
 
-    /// 一轮也没跑的循环没有判词可交。
-    ///
-    /// 旧实现在循环之外写死了一条 `Pass { score: 1.0 }` 的兜底：`max_iterations`
-    /// 配成 0 时它把没被任何人读过的正文标成「通过、满分」交出去。那不是默认
-    /// 值，是一条伪造的判定；配置错了就该在调用处看见。
-    #[tokio::test]
-    async fn a_loop_with_no_iterations_returns_no_verdict() {
-        let llm = RecordingLlm::new();
-        let config = SelfReviewConfig {
-            max_iterations: 0,
-            ..SelfReviewConfig::default()
-        };
-
-        let err = SelfReviewLoop::new(config)
-            .review("ORIGINAL-7f31", &llm)
-            .await
-            .expect_err("zero iterations cannot produce a verdict");
-
-        assert!(
-            matches!(err, SFError::Config(_)),
-            "a loop that never ran is a configuration error, not a pass: {err}"
-        );
-        assert!(
-            llm.prompts().is_empty(),
-            "and it must not spend a call to say so"
-        );
-    }
-
     /// 按顺序发分数、按顺序改写：每轮一次 critique、一次 compare、一次 revise。
     ///
     /// `compare` 的分从 `scores` 里按次序取；`critique` 的正文里那个分不被读。
@@ -1435,7 +1385,6 @@ mod tests {
 
     fn loop_with_two_rounds() -> SelfReviewLoop {
         SelfReviewLoop::new(SelfReviewConfig {
-            max_iterations: 2,
             quality_threshold: 0.8,
             ..Default::default()
         })
@@ -1443,7 +1392,6 @@ mod tests {
 
     fn loop_with_three_rounds() -> SelfReviewLoop {
         SelfReviewLoop::new(SelfReviewConfig {
-            max_iterations: 3,
             quality_threshold: 0.8,
             ..Default::default()
         })
@@ -1489,7 +1437,7 @@ mod tests {
     /// `REV-2`。
     #[tokio::test]
     async fn a_revision_that_scored_better_is_revised_again() {
-        let llm = ScoringLlm::new(&[0.6, 0.7, 0.78]);
+        let llm = ScoringLlm::new(&[0.6, 0.7, 0.85]);
 
         let (text, verdict) = loop_with_three_rounds()
             .review("ORIGINAL", &llm)
@@ -1499,13 +1447,13 @@ mod tests {
         assert_eq!(llm.revise_calls(), 2, "前两轮都在变好，那两轮都改写");
         assert_eq!(text, "REV-2", "交出去的是最后一版被审过的正文");
         match verdict {
-            SelfReviewResult::NeedRevision { score, .. } => {
+            SelfReviewResult::Pass { score, .. } => {
                 assert!(
-                    (score - 0.78).abs() < 1e-6,
+                    (score - 0.85).abs() < 1e-6,
                     "判词跟着那一节的分数走：{score}"
                 )
             }
-            other => panic!("这是一次没过的评审：{other:?}"),
+            other => panic!("这是一次通过的评审：{other:?}"),
         }
     }
 
@@ -1523,7 +1471,6 @@ mod tests {
                  {"requirement":"names a rollback","spec_quote":"t1 and t2 must be done","status":"unmet"}]}"#,
         );
         let judge_only = SelfReviewLoop::new(SelfReviewConfig {
-            max_iterations: 2,
             quality_threshold: 0.8,
             revise: false,
             spec: Some("t1 and t2 must be done".into()),
@@ -1598,7 +1545,6 @@ mod tests {
                  {"requirement":"names a second step","spec_quote":"t1 and t2 must be done","status":"met","evidence":"then t2: deploy"}]}"#,
         );
         let judge_only = SelfReviewLoop::new(SelfReviewConfig {
-            max_iterations: 2,
             quality_threshold: 0.8,
             revise: false,
             spec: Some("t1 and t2 must be done".into()),
@@ -2007,8 +1953,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_last_round_buys_no_revision_it_cannot_score() {
-        let llm = ScoringLlm::new(&[0.6, 0.7]);
+    async fn a_flat_score_ends_the_review_and_returns_the_best_judged_text() {
+        let llm = ScoringLlm::new(&[0.6, 0.7, 0.7]);
 
         let (text, verdict) = loop_with_two_rounds()
             .review("ORIGINAL", &llm)
@@ -2017,10 +1963,10 @@ mod tests {
 
         assert_eq!(
             llm.revise_calls(),
-            1,
-            "最后一轮的改写不会被评分，也不该被买"
+            2,
+            "分数停在 0.7 后不再买改写：再问一次只会拿到同一回答"
         );
-        assert_eq!(text, "REV-1", "交出去的是打过分的最后一版");
+        assert_eq!(text, "REV-1", "交出去的是打过分里最好的那一版");
         match verdict {
             SelfReviewResult::NeedRevision { score, .. } => {
                 assert!(

@@ -79,7 +79,6 @@ async fn a_review_on_behalf_of_a_task_carries_both_identities_on_every_call() {
     let llm = RecordingLlm { seen: seen.clone() };
 
     let review = SelfReviewLoop::new(SelfReviewConfig {
-        max_iterations: 1,
         quality_threshold: 0.5,
         revise: true,
         spec: Some("the plan names the file".into()),
@@ -113,7 +112,6 @@ async fn a_review_with_no_task_carries_no_task_header() {
     let llm = RecordingLlm { seen: seen.clone() };
 
     let review = SelfReviewLoop::new(SelfReviewConfig {
-        max_iterations: 1,
         quality_threshold: 0.5,
         revise: true,
         spec: Some("anything".into()),
@@ -150,7 +148,6 @@ async fn the_agent_entry_point_forwards_the_task_to_every_review_call() {
         Arc::new(RecordingLlm { seen: seen.clone() }),
     );
     let config = SelfReviewConfig {
-        max_iterations: 1,
         quality_threshold: 0.5,
         revise: true,
         spec: Some("the plan names the file".into()),
@@ -242,7 +239,6 @@ async fn an_agent_carries_the_direction_it_was_given_into_its_review() {
         Arc::new(TableRecordingLlm { seen: seen.clone() }),
     );
     let config = SelfReviewConfig {
-        max_iterations: 1,
         quality_threshold: 0.5,
         revise: false,
         spec: Some("name the file".into()),
@@ -272,7 +268,6 @@ async fn the_agent_entry_point_without_a_task_carries_no_task_header() {
         Arc::new(RecordingLlm { seen: seen.clone() }),
     );
     let config = SelfReviewConfig {
-        max_iterations: 1,
         quality_threshold: 0.5,
         revise: true,
         spec: Some("anything".into()),

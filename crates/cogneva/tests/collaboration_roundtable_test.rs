@@ -151,13 +151,11 @@ fn pass_evaluator() -> MockAgent {
 #[test]
 fn roundtable_config_with_skill_ids() {
     let config = PgeRoundtableConfig {
-        max_iterations: 3,
         consensus_threshold: 0.5,
         skill_ids: vec!["custom-planner".into(), "custom-generator".into()],
         ..Default::default()
     };
     assert_eq!(config.skill_ids.len(), 2);
-    assert_eq!(config.max_iterations, 3);
 }
 
 #[tokio::test]

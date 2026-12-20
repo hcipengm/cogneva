@@ -18,15 +18,8 @@ pub trait Debater: Send + Sync {
 /// Configuration for [`Roundtable`] execution.
 #[derive(Debug, Clone)]
 pub struct RoundtableConfig {
-    pub max_rounds: u32,
     pub consensus_threshold: f32,
 }
-
-// 三轮：第一轮各说各的，第二轮回应对方的论据，第三轮之后新的一轮已经不再改变
-// 谁被说服——再辩只是在同一组分歧上换措辞。
-// cap: fixed — 三轮：之后新的一轮不再改变谁被说服
-// keep: 删掉后辩论没有轮次界，之后的新一轮不再改变谁被说服却还在烧调用；由「之后新的一轮不再改变谁被说服」兜住
-const DEBATE_MAX_ROUNDS: u32 = 3;
 
 // 八成：多数即收口。五五开说明没有形成结论；要求全体一致则被一条少数意见钉死。
 // cap: fixed — 0.8：多数即收口；全体一致会被少数意见钉死
@@ -36,7 +29,6 @@ const DEBATE_CONSENSUS: f32 = 0.8;
 impl Default for RoundtableConfig {
     fn default() -> Self {
         Self {
-            max_rounds: DEBATE_MAX_ROUNDS,
             consensus_threshold: DEBATE_CONSENSUS,
         }
     }
@@ -63,8 +55,9 @@ impl Roundtable {
 
     pub async fn execute(&self, goal: &str) -> SFResult<String> {
         let mut rounds: Vec<DebateRound> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = Default::default();
 
-        for _ in 0..self.config.max_rounds {
+        loop {
             let mut round_arguments = Vec::new();
             for (idx, participant) in self.participants.iter().enumerate() {
                 let argument = participant.debate(goal, &rounds).await?;
@@ -85,14 +78,24 @@ impl Roundtable {
                 }
             }
 
+            // No consensus and the same arguments came back: another round
+            // would rephrase the same disagreement. That is the terminal
+            // no-progress exit, not a round budget.
+            let fingerprint: String = round_arguments
+                .iter()
+                .map(|r| format!("{}\u{0}{}", r.participant_id, r.argument))
+                .collect::<Vec<_>>()
+                .join("\u{1e}");
+            if !seen.insert(fingerprint) {
+                return Ok(rounds
+                    .last()
+                    .or_else(|| round_arguments.last())
+                    .map(|r| r.argument.clone())
+                    .unwrap_or_default());
+            }
+
             rounds.extend(round_arguments);
         }
-
-        // No consensus: return the last argument
-        Ok(rounds
-            .last()
-            .map(|r| r.argument.clone())
-            .unwrap_or_default())
     }
 }
 
@@ -121,12 +124,11 @@ fn simple_similarity(a: &str, b: &str) -> f32 {
 mod tests {
     use super::*;
 
-    /// 辩论轮次与共识线各只有一处声明：默认值读常量，源码面 `impl Default` 的
+    /// 共识线只有一处声明：默认值读常量，源码面 `impl Default` 的
     /// 字段里不再有数字（下一笔写回裸字面量就红）。
     #[test]
-    fn the_debate_default_reads_its_rounds_and_consensus_line() {
+    fn the_debate_default_reads_its_consensus_line() {
         let cfg = RoundtableConfig::default();
-        assert_eq!(cfg.max_rounds, DEBATE_MAX_ROUNDS);
         assert_eq!(cfg.consensus_threshold, DEBATE_CONSENSUS);
 
         let body = include_str!("roundtable.rs")
@@ -194,7 +196,6 @@ mod tests {
             }),
         ];
         let roundtable = Roundtable::new(participants).with_config(RoundtableConfig {
-            max_rounds: 2,
             consensus_threshold: 0.8,
         });
         let result = roundtable.execute("solve x").await.unwrap();

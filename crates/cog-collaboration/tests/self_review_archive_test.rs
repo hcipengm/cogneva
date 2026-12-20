@@ -352,7 +352,6 @@ fn test_task(goal: &str) -> Task {
 
 fn self_review_config() -> SelfReviewConfig {
     SelfReviewConfig {
-        max_iterations: 1,
         quality_threshold: 0.8,
         revise: true,
         spec: None,

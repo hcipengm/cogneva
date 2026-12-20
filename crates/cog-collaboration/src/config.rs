@@ -38,8 +38,6 @@ fn load_section_from<T: serde::de::DeserializeOwned + Default>(
 #[serde(default)]
 pub struct SelfReviewSettings {
     pub enabled: bool,
-    #[serde(skip_serializing_if = "is_the_default_self_review_iterations")]
-    pub max_iterations: u32,
     pub quality_threshold: f32,
     /// Whether a verdict below the threshold buys a rewrite of the output.
     /// `false` keeps the critique and the comparison and drops the rewrite:
@@ -58,7 +56,6 @@ impl Default for SelfReviewSettings {
         let core = cog_core::types::self_review::SelfReviewConfig::default();
         Self {
             enabled: false,
-            max_iterations: core.max_iterations,
             quality_threshold: core.quality_threshold,
             revise: true,
             spec: None,
@@ -82,7 +79,6 @@ impl SelfReviewSettings {
             return None;
         }
         Some(cog_core::SelfReviewConfig {
-            max_iterations: self.max_iterations,
             quality_threshold: self.quality_threshold,
             revise: self.revise,
             spec: self.spec.clone(),
@@ -227,10 +223,6 @@ fn is_the_default_local_repair_max(v: &u32) -> bool {
 
 fn is_the_default_ralph_window(v: &u32) -> bool {
     *v == RalphSettings::default().stagnation_window
-}
-
-fn is_the_default_self_review_iterations(v: &u32) -> bool {
-    *v == SelfReviewSettings::default().max_iterations
 }
 
 #[cfg(test)]
@@ -629,14 +621,13 @@ mod tests {
         let path = dir.join("cogneva.json");
         std::fs::write(
             &path,
-            r#"{"self_review": {"enabled": true, "max_iterations": 4},
+            r#"{"self_review": {"enabled": true},
                 "pge": {"schemas": {"planner": {"type": "object"}}},
                 "boundary": {"rules": [{"name": "r1", "rule_type": "soft", "description": "d"}]}}"#,
         )
         .unwrap();
         let sr = SelfReviewSettings::load_from(&path).unwrap();
         assert!(sr.enabled);
-        assert_eq!(sr.max_iterations, 4);
         assert!(sr.to_config().is_some());
         assert!(PgeSettings::load_from(&path)
             .unwrap()

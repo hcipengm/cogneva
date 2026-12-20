@@ -23,7 +23,6 @@ use tracing::info;
 pub const SEQUENTIAL_BRANCHES: u32 = 1;
 
 pub struct PgeRoundtableConfig {
-    pub max_iterations: u32,
     /// The score a `Pass` must reach for the debate to confirm, as a fraction
     /// of 100: two consecutive rounds passing with each score at or above it.
     /// Applied to the judgement's own score, so a `Pass` below the bar — and a
@@ -85,7 +84,6 @@ pub struct PgeRoundtableConfig {
 impl std::fmt::Debug for PgeRoundtableConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PgeRoundtableConfig")
-            .field("max_iterations", &self.max_iterations)
             .field("consensus_threshold", &self.consensus_threshold)
             .field("skill_ids", &self.skill_ids)
             .field("context_board", &self.context_board)
@@ -100,12 +98,6 @@ impl std::fmt::Debug for PgeRoundtableConfig {
     }
 }
 
-// 五轮：每一轮所有分支都出一份方案并互相打分，五轮之后新的一轮已经不再改变
-// 排序，再跑只是多花一轮的分支开销。
-// cap: fixed — 五轮：轮次再多不再改变排序，只是多花一轮的分支开销
-// keep: 删掉后轮次再多不改变排序，只多花一轮分支开销；由「五轮之外不再改变排序」兜住
-const ROUNDTABLE_MAX_ROUNDS: u32 = 5;
-
 // 八成以上分支同意才收口。阈值定在多数而非全体：五五开说明这一轮没有形成
 // 结论，而要求全体一致会让任何一条少数意见把桌子永远钉在原地。
 // cap: fixed — 0.8：多数即收口；五五开没结论，全体一致则被少数意见钉死
@@ -115,7 +107,6 @@ const ROUNDTABLE_CONSENSUS: f64 = 0.8;
 impl Default for PgeRoundtableConfig {
     fn default() -> Self {
         Self {
-            max_iterations: ROUNDTABLE_MAX_ROUNDS,
             consensus_threshold: ROUNDTABLE_CONSENSUS,
             skill_ids: Vec::new(),
             context_board: None,
@@ -245,7 +236,7 @@ impl PgeRoundtable {
         let mut board = self.init_board().await;
         let mut terminal_reason: Option<String> = None;
 
-        for iteration in 1..=self.config.max_iterations {
+        for iteration in 1.. {
             crate::observable::global_observable().record_round();
             // Refresh the in-memory board from the backing store so concurrent
             // writers (e.g. a separate Squad sharing the same board key) are
@@ -338,29 +329,6 @@ impl PgeRoundtable {
             // ——评委这一环空转，贡献不了任何进展证据。
             let signals = ProgressSignals::from_outcome(&outcome);
 
-            // Degenerate-loop guard: consecutive iterations the evaluator
-            // judged no better mean more rounds only rephrase the same failure.
-            // Mark the run and stop before spending more.
-            let judged_pass = matches!(outcome.judgement().map(|e| e.verdict), Some(Verdict::Pass));
-            if !judged_pass && matches!(stall.observe(signals), StallVerdict::Stalled) {
-                tracing::warn!(
-                    iteration,
-                    "degenerate debate loop detected; stopping roundtable early"
-                );
-                // 有判词就把它的原文带上：判据说的是"没进展"，而"哪一步
-                // 没进展"只有这一轮的判词说得清。
-                let detail = match outcome.judgement() {
-                    Some(evaluation) => format!("; stopped early: {}", evaluation.feedback),
-                    None => " and no round reached a judgement".to_string(),
-                };
-                terminal_reason = Some(degenerate_loop_feedback(format!(
-                    "{} consecutive iterations bought no progress \
-                     (evaluation score and criteria both flat); stopped early{detail}",
-                    self.config.stall_threshold
-                )));
-                break;
-            }
-
             // Consensus needs a judgement to be about: a round that reached none
             // carries none, and cannot carry the debate. The moderator below
             // still sees it — a generator that keeps answering with nothing is
@@ -392,6 +360,31 @@ impl PgeRoundtable {
                 break;
             }
             prev_confirmed = confirmed;
+
+            // Degenerate-loop guard: consecutive iterations the evaluator
+            // judged no better mean more rounds only rephrase the same
+            // failure. A pass that never clears the consensus floor is also
+            // no progress, so the stall detector observes every outcome; a
+            // reachable consensus above has already exited.
+            // Mark the run and stop before spending more.
+            if matches!(stall.observe(signals), StallVerdict::Stalled) {
+                tracing::warn!(
+                    iteration,
+                    "degenerate debate loop detected; stopping roundtable early"
+                );
+                // 有判词就把它的原文带上：判据说的是"没进展"，而"哪一步
+                // 没进展"只有这一轮的判词说得清。
+                let detail = match outcome.judgement() {
+                    Some(evaluation) => format!("; stopped early: {}", evaluation.feedback),
+                    None => " and no round reached a judgement".to_string(),
+                };
+                terminal_reason = Some(degenerate_loop_feedback(format!(
+                    "{} consecutive iterations bought no progress \
+                     (evaluation score and criteria both flat); stopped early{detail}",
+                    self.config.stall_threshold
+                )));
+                break;
+            }
 
             // --- Moderator intervention ---
             if let Some(ref moderator) = self.config.moderator {
@@ -1430,14 +1423,13 @@ mod tests {
     use super::*;
     use crate::squad::pge::test_support::as_completion_answer;
 
-    /// 轮次上限与共识线各只有一处声明：默认值读常量，常量上面写着它由什么钉住。
+    /// 共识线只有一处声明：默认值读常量，常量上面写着它由什么钉住。
     ///
     /// 两面一起钉：运行时默认值等于常量（改常量就改默认值），源码面
     /// `impl Default` 的字段里不再有数字（下一笔写回裸字面量就红）。
     #[test]
-    fn the_roundtable_default_reads_its_rounds_and_consensus_line() {
+    fn the_roundtable_default_reads_its_consensus_line() {
         let cfg = PgeRoundtableConfig::default();
-        assert_eq!(cfg.max_iterations, ROUNDTABLE_MAX_ROUNDS);
         assert_eq!(cfg.consensus_threshold, ROUNDTABLE_CONSENSUS);
 
         let source = include_str!("roundtable.rs");
@@ -1811,7 +1803,6 @@ mod tests {
             }))));
         let rt = PgeRoundtable::new(
             PgeRoundtableConfig {
-                max_iterations: 5,
                 consensus_threshold: 0.5,
                 stall_threshold: 0,
                 independent_review: false,
@@ -1878,7 +1869,6 @@ mod tests {
         )));
         let rt = PgeRoundtable::new(
             PgeRoundtableConfig {
-                max_iterations: 5,
                 consensus_threshold: 0.5,
                 stall_threshold: 0,
                 independent_review: false,
@@ -1957,10 +1947,16 @@ mod tests {
         })));
         let rt = PgeRoundtable::new(
             PgeRoundtableConfig {
-                max_iterations: 3,
                 consensus_threshold: 0.5,
                 stall_threshold: 0,
                 independent_review: false,
+                moderator: Some(ModeratorActor::new(std::sync::Arc::new(
+                    MockAgent::sequence(vec![
+                        serde_json::json!({"decision": "continue"}),
+                        serde_json::json!({"decision": "continue"}),
+                        serde_json::json!({"decision": "escalate"}),
+                    ]),
+                ))),
                 ..Default::default()
             },
             planner,
@@ -2113,7 +2109,6 @@ mod tests {
         })));
         let rt = PgeRoundtable::new(
             PgeRoundtableConfig {
-                max_iterations: 5,
                 consensus_threshold: 1.0,
                 // Flat judgements, so the second round stalls the debate and
                 // the evaluator is called exactly twice.
@@ -2334,7 +2329,6 @@ mod tests {
         })));
         let rt = PgeRoundtable::new(
             PgeRoundtableConfig {
-                max_iterations: 5,
                 consensus_threshold: 1.0,
                 stall_threshold: 0,
                 independent_review: true,
@@ -2400,9 +2394,8 @@ mod tests {
         ] {
             let rt = PgeRoundtable::new(
                 PgeRoundtableConfig {
-                    max_iterations: 2,
                     consensus_threshold: 1.0,
-                    stall_threshold: 0,
+                    stall_threshold: 2,
                     independent_review: false,
                     moderator: Some(ModeratorActor::new(std::sync::Arc::new(MockAgent::fixed(
                         reply.clone(),
@@ -2479,9 +2472,8 @@ mod tests {
         })));
         let rt = PgeRoundtable::new(
             PgeRoundtableConfig {
-                max_iterations: 3,
                 consensus_threshold: 0.5,
-                stall_threshold: 0,
+                stall_threshold: STALL_THRESHOLD,
                 independent_review: false,
                 context_board: Some(serde_json::json!({})),
                 ..Default::default()
@@ -2558,7 +2550,6 @@ mod tests {
         })));
         let rt = PgeRoundtable::new(
             PgeRoundtableConfig {
-                max_iterations: 3,
                 consensus_threshold: 0.5,
                 stall_threshold: 0,
                 independent_review: false,
