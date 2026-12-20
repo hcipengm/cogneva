@@ -241,7 +241,18 @@ fi
 site_budget_wrapper=__SITE_BUDGET_WRAPPER__
 build_unfit_code=__UNFIT_EXIT_CODE__
 local_registry="${LOCAL_REGISTRY_HOST%/}"
-push_image="$SITE_REGISTRY_HOST/cogneva:$TAG"
+# The k3s bundled ctr is a static Go binary and its own resolver failed on the
+# site-registry Service FQDN inside site jobs even while libc/curl resolved it;
+# resolve the host through the pod resolver once and push to that address.
+site_registry_port="${SITE_REGISTRY_HOST##*:}"
+site_registry_name="${SITE_REGISTRY_HOST%:*}"
+site_registry_ip="$(getent hosts "$site_registry_name" 2>/dev/null | awk '{print $1; exit}')"
+if [ -n "$site_registry_ip" ]; then
+    push_registry="$site_registry_ip:$site_registry_port"
+else
+    push_registry="$SITE_REGISTRY_HOST"
+fi
+push_image="$push_registry/cogneva:$TAG"
 src_image="$WRITER_REGISTRY_HOST/cogneva:$TAG"
 
 record_result() {
@@ -741,6 +752,7 @@ mod tests {
         assert!(script.contains("network_backend = \"cni\""));
         assert!(script.contains("rm --all"));
         assert!(script.contains("rmi --prune"));
+        assert!(script.contains("site_registry_ip=\"$(getent hosts"));
         let expected_wrapper =
             cog_core::build_budget::shell_quote(&cog_core::build_budget::render_run_wrapper(
                 cog_core::build_budget::CONTAINER_STATE_DIR,
