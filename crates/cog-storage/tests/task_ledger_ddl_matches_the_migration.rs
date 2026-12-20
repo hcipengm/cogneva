@@ -9,6 +9,8 @@ use cog_storage::postgres::state_backend::ddl;
 const VIEWS: &str = include_str!("../migrations/postgres/165_task_read_views.up.sql");
 const BACKFILL: &str = include_str!("../migrations/postgres/166_backfill_task_stream.up.sql");
 const DROP: &str = include_str!("../migrations/postgres/167_drop_task_projection_tables.up.sql");
+const CLEANUP: &str =
+    include_str!("../migrations/postgres/169_drop_legacy_task_projection_residue.up.sql");
 const PAYLOAD_TASK_ID: &str =
     include_str!("../migrations/postgres/163_drop_payload_task_id.up.sql");
 
@@ -53,6 +55,10 @@ fn the_migration_creates_six_read_views_and_drops_all_six_tables() {
         assert!(
             DROP.contains(&format!("DROP TABLE IF EXISTS {table};")),
             "退场迁移没有 drop {table}"
+        );
+        assert!(
+            CLEANUP.contains(&format!("DROP TABLE IF EXISTS {table};")),
+            "残留清理迁移没有 drop {table}"
         );
         assert!(
             !VIEWS.contains(&format!("CREATE OR REPLACE VIEW {table} AS")),
