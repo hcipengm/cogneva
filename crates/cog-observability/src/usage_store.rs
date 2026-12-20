@@ -2216,7 +2216,7 @@ impl LlmUsageStore {
         const HOUR: i64 = 3600;
         let since_ts = since.timestamp();
         let since_floor = since_ts - since_ts.rem_euclid(HOUR);
-        let first = if since_ts.rem_euclid(HOUR) == 0 {
+        let first = if since_ts.rem_euclid(HOUR) == 0 && since.timestamp_subsec_nanos() == 0 {
             since_floor
         } else {
             since_floor + HOUR

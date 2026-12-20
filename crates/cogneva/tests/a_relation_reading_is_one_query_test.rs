@@ -23,8 +23,8 @@
 //!
 //! 本门盯的是它们不再被抄回去：生产行里 `pg_total_relation_size(`、把表名插进
 //! `count(*)` 的那种语句（`FROM {…}`）、以及 `EXTRACT(EPOCH FROM (NOW() - …`，都只许
-//! 出现在声明处。登记在案的三处是「同形不同物」：默认分区的积压、折叠还没覆盖到的
-//! 那一段、以及账上（在效/过期）的年龄分布。
+//! 出现在声明处。登记在案的两处是「同形不同物」：默认分区的积压、以及账上（在效/过期）的
+//! 年龄分布。
 //!
 //! 判不了什么：
 //!
@@ -51,11 +51,6 @@ const REGISTERED_OTHER_QUESTIONS: &[(&str, &str)] = &[
         "crates/cog-storage/src/partition_maintainer.rs",
         "`FROM ONLY {default}` 数的是默认分区本身——不在任何月度区间里的那些行——\
          要的答案是「窗口是不是落后了」，不是这一族里的普通表有多少行",
-    ),
-    (
-        "crates/cog-observability/src/usage_retention.rs",
-        "`uncovered` 里那条带 `WHERE` 的子查询：数的是「折叠还没覆盖到」的那一段，\
-         要它的行数与最老一行，答的是「折叠落后多少」而不是「这张表还剩多少」",
     ),
     (
         "crates/cog-storage/src/postgres/change_ledger_store.rs",

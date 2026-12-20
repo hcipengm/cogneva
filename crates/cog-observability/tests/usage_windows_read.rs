@@ -27,7 +27,7 @@ async fn closed_hour_windows_are_read_from_llm_call_events() {
     let record = common::call_record(&upstream, &actor, "ok", None, Some("task-1"), 100);
     // One event in the preceding partial hour, two in closed windows, one in
     // the trailing partial hour.
-    for (index, offset) in [30i64, 90, 150, 200].into_iter().enumerate() {
+    for (index, offset) in [30i64, 90, 150, 195].into_iter().enumerate() {
         common::append_call(
             &pool,
             &record,
@@ -80,4 +80,19 @@ async fn closed_hour_windows_are_read_from_llm_call_events() {
         .await
         .expect("tiny read");
     assert!(tiny.covered_since.is_none() && tiny.covered_until.is_none());
+    let tiny_series = store
+        .usage_series(base + Duration::minutes(10), base + Duration::minutes(20))
+        .await
+        .expect("tiny series read");
+    assert!(tiny_series.covered_since.is_none() && tiny_series.covered_until.is_none());
+
+    // A sub-second start is not an hour boundary: no partial hour may slip in.
+    let subsecond = store
+        .usage_by_actor_rolled(
+            base,
+            base + Duration::hours(1) + Duration::milliseconds(500),
+        )
+        .await
+        .expect("subsecond read");
+    assert_eq!(subsecond.covered_until, Some(base + Duration::hours(1)));
 }
