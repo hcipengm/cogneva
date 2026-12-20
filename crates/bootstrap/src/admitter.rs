@@ -38,7 +38,7 @@ pub use crate::discovery::ADMISSION_PORT;
 /// 一次请求头的读取上限。接纳请求只有一行请求行，给到 KiB 级足够，
 /// 同时把「一直不发完头部」的连接挡在内存之外。
 // cap: fixed — HTTP 请求行的结构上限，不是可调容量
-const MAX_REQUEST_BYTES: usize = 8 * 1024;
+pub const MAX_REQUEST_BYTES: usize = 8 * 1024;
 
 /// 一个连接的读超时。
 // cap: fixed — 接纳请求是一问一答；超过这个窗口不再等，释放连接

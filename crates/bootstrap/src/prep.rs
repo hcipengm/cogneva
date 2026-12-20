@@ -24,14 +24,16 @@ use tokio::net::TcpListener;
 // cap: fixed — worker prep HTTP port is a protocol convention shared by candidate nodes and the control node
 pub const PREP_PORT: u16 = 47895;
 
-// cap: fixed — HTTP request header/body structure bound, not a tunable capacity
-const MAX_REQUEST_BYTES: usize = 16 * 1024;
 const REQUESTS: &[&str] = &["ssh-", "ecdsa-", "sk-ssh-", "sk-ecdsa-"];
+
+/// Shared Kubernetes marker paths (declared once; prep and kubespray both use).
+pub(crate) const KUBERNETES_ADMIN_CONF: &str = "/etc/kubernetes/admin.conf";
+pub(crate) const KUBERNETES_KUBELET_CONF: &str = "/etc/kubernetes/kubelet.conf";
 
 fn blank_machine() -> bool {
     !Path::new("/var/lib/rancher/k3s").exists()
-        && !Path::new("/etc/kubernetes/kubelet.conf").exists()
-        && !Path::new("/etc/kubernetes/admin.conf").exists()
+        && !Path::new(KUBERNETES_KUBELET_CONF).exists()
+        && !Path::new(KUBERNETES_ADMIN_CONF).exists()
         && !Path::new("/etc/kubernetes/static-pod-resources/kube-apiserver.yaml").exists()
 }
 
@@ -140,7 +142,8 @@ async fn handle(mut stream: tokio::net::TcpStream) -> Result<()> {
     let mut buf = vec![0u8; 4096];
     let mut total = Vec::new();
     let mut header_end = None;
-    while total.len() < MAX_REQUEST_BYTES {
+    while total.len() < cogneva_bootstrap::admitter::MAX_REQUEST_BYTES {
+        // roundtrip: 一次 prep HTTP 请求头读取
         let n = tokio::time::timeout(
             cogneva_bootstrap::admitter::CONNECTION_TIMEOUT,
             stream.read(&mut buf),
@@ -173,7 +176,7 @@ async fn handle(mut stream: tokio::net::TcpStream) -> Result<()> {
         .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
         .and_then(|(_, value)| value.trim().parse::<usize>().ok())
         .unwrap_or(0);
-    if content_length > MAX_REQUEST_BYTES {
+    if content_length > cogneva_bootstrap::admitter::MAX_REQUEST_BYTES {
         let _ = stream
             .write_all(response("413 Payload Too Large", "{\"error\":\"too large\"}").as_bytes())
             .await;
