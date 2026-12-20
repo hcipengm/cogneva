@@ -2204,43 +2204,58 @@ impl LlmUsageStore {
         })
     }
 
+    /// The closed hourly window range fully contained in `[since, until)`.
+    ///
+    /// Returns `(first_window_start, last_window_end)`: the first UTC hour
+    /// boundary at or after `since`, and the last full hour boundary at or
+    /// before `until`. `None` when no whole hour fits inside the range.
+    fn closed_hour_range(
+        since: DateTime<Utc>,
+        until: DateTime<Utc>,
+    ) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+        const HOUR: i64 = 3600;
+        let since_ts = since.timestamp();
+        let since_floor = since_ts - since_ts.rem_euclid(HOUR);
+        let first = if since_ts.rem_euclid(HOUR) == 0 {
+            since_floor
+        } else {
+            since_floor + HOUR
+        };
+        let until_ts = until.timestamp();
+        let last_end = until_ts - until_ts.rem_euclid(HOUR);
+        if first >= last_end {
+            return None;
+        }
+        Some((
+            DateTime::from_timestamp(first, 0)?,
+            DateTime::from_timestamp(last_end, 0)?,
+        ))
+    }
+
     /// Token spend per `(actor, origin, upstream, api_style)` over the closed
-    /// hourly windows inside `[since, until)`.
+    /// hourly windows inside `[since, until)`, summed across them.
     ///
     /// Reads the event stream directly: the hourly rollup table was a
     /// convenience copy of `llm_call` facts and has been retired, so the one
     /// read path for money is the same stream every other spend question uses.
-    /// Only full windows are summed so a partially-elapsed hour is left for
-    /// the next read; the covered range is the span those events actually
-    /// occupy.
+    /// Only fully-contained UTC-hour windows are summed, and the covered range
+    /// is reported in hour-boundary coordinates, so a partially-elapsed hour is
+    /// never included and an uncovered tail is distinguishable from an idle one.
     pub async fn usage_by_actor_rolled(
         &self,
         since: DateTime<Utc>,
         until: DateTime<Utc>,
     ) -> anyhow::Result<RolledSpend> {
-        let span: Option<(Option<DateTime<Utc>>, Option<DateTime<Utc>>)> = sqlx::query_as(
-            "SELECT MIN(at), MAX(at) FROM cogneva_event \
-              WHERE kind = 'llm_call' AND at >= $1 AND at < $2",
-        )
-        .bind(since)
-        .bind(until)
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some((covered_since, covered_until)) = span else {
+        let Some((first_start, last_end)) = Self::closed_hour_range(since, until) else {
             return Ok(RolledSpend {
                 covered_since: None,
                 covered_until: None,
                 rows: Vec::new(),
             });
         };
-        if covered_since.is_none() || covered_until.is_none() {
-            return Ok(RolledSpend {
-                covered_since: None,
-                covered_until: None,
-                rows: Vec::new(),
-            });
-        }
-        let mut rows = self.usage_by_actor_from_stream(since, until).await?;
+        let mut rows = self
+            .usage_by_actor_from_stream(first_start, last_end)
+            .await?;
         rows.sort_by(|a, b| {
             (b.tokens_input + b.tokens_output)
                 .cmp(&(a.tokens_input + a.tokens_output))
@@ -2250,21 +2265,31 @@ impl LlmUsageStore {
                 .then_with(|| a.api_style.cmp(&b.api_style))
         });
         Ok(RolledSpend {
-            covered_since,
-            covered_until,
+            covered_since: Some(first_start),
+            covered_until: Some(last_end),
             rows,
         })
     }
 
-    /// The same read one row per hour per `(actor, origin, upstream, api_style)`.
+    /// The same read one row per closed UTC hour per `(actor, origin,
+    /// upstream, api_style)`.
     ///
-    /// Windows are aligned on the UTC hour boundary in SQL, so the series is
-    /// derived from the same `llm_call` facts with no stored fold in between.
+    /// Like the summed read, only hour boundaries fully contained in
+    /// `[since, until)` are included; every known combination gets a zero row in
+    /// each window it did not use, preserving the distinction between an idle
+    /// window and a window the reader could not see.
     pub async fn usage_series(
         &self,
         since: DateTime<Utc>,
         until: DateTime<Utc>,
     ) -> anyhow::Result<WindowSeries> {
+        let Some((first_start, last_end)) = Self::closed_hour_range(since, until) else {
+            return Ok(WindowSeries {
+                covered_since: None,
+                covered_until: None,
+                rows: Vec::new(),
+            });
+        };
         let rows: Vec<(
             DateTime<Utc>,
             DateTime<Utc>,
@@ -2279,39 +2304,54 @@ impl LlmUsageStore {
             i64,
             Option<i64>,
         )> = sqlx::query_as(
-            "SELECT date_trunc('hour', at, 'UTC') AS window_start, \
-                    date_trunc('hour', at, 'UTC') + interval '1 hour' AS window_end, \
-                    agent_id AS actor, \
-                    COALESCE(usage_origin, 'unknown') AS origin, \
-                    COALESCE(upstream_name, '-') AS upstream, \
-                    COALESCE(api_style, '-') AS api_style, \
-                    COUNT(*) AS calls, \
-                    COUNT(*) FILTER (WHERE call_result IS DISTINCT FROM 'ok') AS failed_calls, \
-                    COALESCE(SUM(COALESCE(input_tokens, 0)), 0)::BIGINT AS tokens_input, \
-                    COALESCE(SUM(COALESCE(output_tokens, 0)), 0)::BIGINT AS tokens_output, \
-                    COALESCE(SUM(COALESCE(cached_tokens, 0)), 0)::BIGINT AS tokens_cached, \
-                    CASE WHEN COUNT(*) > COUNT(cache_created_tokens) THEN NULL \
-                         ELSE SUM(cache_created_tokens)::BIGINT END AS tokens_cache_created \
-               FROM cogneva_event \
-              WHERE kind = 'llm_call' AND at >= $1 AND at < $2 \
+            "WITH windows AS ( \
+                 SELECT gs AS window_start, gs + interval '1 hour' AS window_end \
+                   FROM generate_series($1::timestamptz, $2::timestamptz - interval '1 hour', \
+                                       interval '1 hour') gs \
+             ), vocab AS ( \
+                 SELECT DISTINCT agent_id::text AS actor, \
+                        COALESCE(usage_origin, 'unknown') AS origin, \
+                        COALESCE(upstream_name, '-') AS upstream, \
+                        COALESCE(api_style, '-') AS api_style \
+                   FROM cogneva_event \
+                  WHERE kind = 'llm_call' AND at < $2 \
+             ), events AS ( \
+                 SELECT date_trunc('hour', at, 'UTC') AS window_start, \
+                        agent_id::text AS actor, \
+                        COALESCE(usage_origin, 'unknown') AS origin, \
+                        COALESCE(upstream_name, '-') AS upstream, \
+                        COALESCE(api_style, '-') AS api_style, \
+                        call_result, input_tokens, output_tokens, cached_tokens, \
+                        cache_created_tokens \
+                   FROM cogneva_event \
+                  WHERE kind = 'llm_call' AND at >= $1 AND at < $2 \
+             ) \
+             SELECT w.window_start, w.window_end, v.actor, v.origin, v.upstream, v.api_style, \
+                    COUNT(e.window_start) AS calls, \
+                    COUNT(e.window_start) FILTER (WHERE e.call_result IS DISTINCT FROM 'ok') \
+                        AS failed_calls, \
+                    COALESCE(SUM(COALESCE(e.input_tokens, 0)), 0)::BIGINT AS tokens_input, \
+                    COALESCE(SUM(COALESCE(e.output_tokens, 0)), 0)::BIGINT AS tokens_output, \
+                    COALESCE(SUM(COALESCE(e.cached_tokens, 0)), 0)::BIGINT AS tokens_cached, \
+                    CASE WHEN COUNT(e.window_start) > COUNT(e.cache_created_tokens) THEN NULL \
+                         ELSE COALESCE(SUM(e.cache_created_tokens), 0)::BIGINT END \
+                        AS tokens_cache_created \
+               FROM windows w \
+               CROSS JOIN vocab v \
+               LEFT JOIN events e \
+                 ON e.window_start = w.window_start \
+                AND e.actor = v.actor AND e.origin = v.origin \
+                AND e.upstream = v.upstream AND e.api_style = v.api_style \
               GROUP BY 1, 2, 3, 4, 5, 6 \
               ORDER BY window_start, \
-                       (SUM(COALESCE(input_tokens, 0)) + SUM(COALESCE(output_tokens, 0))) DESC, \
+                       (COALESCE(SUM(COALESCE(e.input_tokens, 0)), 0) \
+                        + COALESCE(SUM(COALESCE(e.output_tokens, 0)), 0)) DESC, \
                        actor, origin, upstream, api_style",
         )
-        .bind(since)
-        .bind(until)
+        .bind(first_start)
+        .bind(last_end)
         .fetch_all(&self.pool)
         .await?;
-        if rows.is_empty() {
-            return Ok(WindowSeries {
-                covered_since: None,
-                covered_until: None,
-                rows: Vec::new(),
-            });
-        }
-        let covered_since = rows.iter().map(|r| r.0).min();
-        let covered_until = rows.iter().map(|r| r.1).max();
         let rows = rows
             .into_iter()
             .map(
@@ -2345,8 +2385,8 @@ impl LlmUsageStore {
             )
             .collect();
         Ok(WindowSeries {
-            covered_since,
-            covered_until,
+            covered_since: Some(first_start),
+            covered_until: Some(last_end),
             rows,
         })
     }

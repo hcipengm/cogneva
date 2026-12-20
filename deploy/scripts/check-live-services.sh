@@ -711,19 +711,12 @@ live_check db 'Live-DB LLM usage ledger' cargo test -p cog-observability --test 
 # `COALESCE` reports an unpriced range as free. Both read correctly on a
 # page and as a type. Only a server parses the statement.
 live_check db 'Live-DB LLM usage spend by price book' cargo test -p cog-observability --test usage_store_spend -- --ignored
-# The window fold's three claims are all decisions the server makes: that
-# a window's totals are the ledger's sum over it, that rerunning a window
-# lands the same rows with the same values (idempotence rests on the
-# primary key), and that a known combination the window did not use still
-# lands a zero row. A fold that rewrote a window's keys or dropped the
-# idle rows would leave every call site and every DB-free test unchanged.
-# The read's own claim is decided by the server too: the range reported
-# back has to be the range of windows that were summed, because the fold
-# lands closed hours and the trailing hour a caller asks for first is the
-# one window it cannot have reached. A read that answered with the window
-# it was asked for makes an unfolded hour and an idle one the same empty
-# list, and only a server can say which windows exist to be summed.
-live_check db 'Live-DB LLM usage window rollup' cargo test -p cog-observability --test usage_rollup -- --ignored
+# The window reads are statements the server has to parse: totals per closed
+# UTC hour over llm_call facts, the covered range reported in hour boundaries,
+# and a trailing partial hour excluded from both the summed and per-window
+# faces. The unknown-origin normalization and zero rows for idle combinations
+# also depend on the SQL, not on the projection above it.
+live_check db 'Live-DB LLM usage window reads' cargo test -p cog-observability --test usage_windows_read -- --ignored
 # The saved calls a call site decided not to make and the verdict a
 # window's silence gets are two claims about rows one writer leaves and
 # another reads: a skip is read back under the stage it named with the

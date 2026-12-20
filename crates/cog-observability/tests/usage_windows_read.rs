@@ -1,0 +1,83 @@
+//! Hourly usage reads from the event stream, against a live PostgreSQL.
+//!
+//! Ignored by default; needs a throwaway database via COGNEVA_TEST_DATABASE_URL.
+
+mod common;
+
+use chrono::{Duration, TimeZone, Utc};
+use cog_observability::usage_store::LlmUsageStore;
+use sqlx::PgPool;
+
+use cog_test_support::database_url;
+
+#[tokio::test]
+#[ignore = "needs a live PostgreSQL via COGNEVA_TEST_DATABASE_URL"]
+async fn closed_hour_windows_are_read_from_llm_call_events() {
+    let url = database_url();
+    let pool = PgPool::connect(&url).await.expect("connect");
+    let store = LlmUsageStore::connect(&url).await.expect("store");
+    let runner = cog_test_support::SchemaTextRunner::new(pool.clone());
+    store.init_schema(&runner).await.expect("schema");
+    cog_test_support::event_stream(&pool).await;
+
+    let tag = uuid::Uuid::new_v4();
+    let actor = format!("window-read:{tag}");
+    let upstream = format!("window-upstream:{tag}");
+    let base = Utc.with_ymd_and_hms(2026, 2, 3, 1, 0, 0).unwrap();
+    let record = common::call_record(&upstream, &actor, "ok", None, Some("task-1"), 100);
+    // One event in the preceding partial hour, two in closed windows, one in
+    // the trailing partial hour.
+    for (index, offset) in [30i64, 90, 150, 200].into_iter().enumerate() {
+        common::append_call(
+            &pool,
+            &record,
+            &format!("window-row-{tag}-{index}"),
+            base + Duration::minutes(offset),
+        )
+        .await;
+    }
+
+    let since = base + Duration::minutes(30);
+    let until = base + Duration::minutes(200);
+    let first_window = base + Duration::hours(1);
+    let last_end = base + Duration::hours(3);
+
+    let rolled = store
+        .usage_by_actor_rolled(since, until)
+        .await
+        .expect("rolled read");
+    assert_eq!(rolled.covered_since, Some(first_window));
+    assert_eq!(rolled.covered_until, Some(last_end));
+    let mine = rolled
+        .rows
+        .iter()
+        .find(|r| r.actor == actor && r.upstream == upstream)
+        .expect("the closed-window rows include this actor");
+    assert_eq!(mine.calls, 2, "only the two closed-window events count");
+    assert_eq!(mine.tokens_input, 200);
+
+    let series = store.usage_series(since, until).await.expect("series read");
+    assert_eq!(series.covered_since, Some(first_window));
+    assert_eq!(series.covered_until, Some(last_end));
+    assert!(series
+        .rows
+        .iter()
+        .all(|r| r.window_start >= first_window && r.window_end <= last_end));
+    let calls: i64 = series
+        .rows
+        .iter()
+        .filter(|r| r.actor == actor && r.upstream == upstream)
+        .map(|r| r.calls)
+        .sum();
+    assert_eq!(
+        calls, 2,
+        "the same closed windows are visible in the series"
+    );
+
+    // No whole hour fits in this range: the reads report no coverage.
+    let tiny = store
+        .usage_by_actor_rolled(base + Duration::minutes(10), base + Duration::minutes(20))
+        .await
+        .expect("tiny read");
+    assert!(tiny.covered_since.is_none() && tiny.covered_until.is_none());
+}
