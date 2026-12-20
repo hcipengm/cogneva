@@ -655,9 +655,9 @@ mod tests {
     #[test]
     fn stale_jobs_from_other_revisions_are_the_ones_to_remove() {
         let jobs = json!({"items": [
-            {"metadata": {"name": "cogneva-site-image-uata1-0123456789ab",
+            {"metadata": {"name": "cogneva-site-image-site-a-0123456789ab",
                           "labels": {"cogneva.io/site-image-supply": "true"}}},
-            {"metadata": {"name": "cogneva-site-image-uata2-111111111111",
+            {"metadata": {"name": "cogneva-site-image-site-b-111111111111",
                           "labels": {"cogneva.io/site-image-supply": "true"}}},
             {"metadata": {"name": "cogneva-mainline-0123456789ab",
                           "labels": {"cogneva.io/site-image-supply": "true"}}},
@@ -665,7 +665,7 @@ mod tests {
         ]});
         assert_eq!(
             stale_job_names(&jobs, "0123456789abcdef"),
-            vec!["cogneva-site-image-uata2-111111111111"]
+            vec!["cogneva-site-image-site-b-111111111111"]
         );
     }
 
