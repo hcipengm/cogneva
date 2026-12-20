@@ -504,6 +504,7 @@ pub(crate) async fn prepare_workers(workers: &[String]) -> Result<()> {
                 ready = true;
                 break;
             }
+            // wall: 等=worker prep 启动 sshd 后首次免密 SSH 应答 / 等不到=最多 30 拍后报错 / 续跑=调用方下一轮重新尝试
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         if !ready {
@@ -523,7 +524,7 @@ async fn pull_image(runner: &str, image: &str) -> Result<()> {
 /// 跑完 kubespray 后把 kubeconfig 接到 root 默认位置（标准 K8s 不写 K3s 的
 /// KUBECONFIG），保证后续 kubectl 可用。
 async fn wire_kubeconfig() -> Result<()> {
-    let admin = Path::new("/etc/kubernetes/admin.conf");
+    let admin = Path::new(crate::prep::KUBERNETES_ADMIN_CONF);
     if !admin.exists() {
         bail!("kubespray 跑完但 /etc/kubernetes/admin.conf 不存在");
     }

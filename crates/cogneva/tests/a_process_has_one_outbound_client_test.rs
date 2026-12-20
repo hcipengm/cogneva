@@ -54,7 +54,7 @@ const CONSTRUCTION_CALLS: [(&str, usize); 4] = [
 /// 读法：多一处，说明同一进程里又有了第二份超时／连接池／代理；少一处，说明这里的
 /// 理由已经不成立——要么那个客户端被删了却没删这一行，要么它改走了工厂。两种都要
 /// 重新决定，改哪一边都行，就是不许留着一条替不存在的构造说话。
-const DECLARED: [(&str, &str); 12] = [
+const DECLARED: [(&str, &str); 13] = [
     (
         "crates/bootstrap/src/discovery.rs",
         "发现与入群跑在全新节点上，那时 `http_client` 段还不存在（也正是这一步去取的值）：\
@@ -80,6 +80,11 @@ const DECLARED: [(&str, &str); 12] = [
         "crates/bootstrap/src/main.rs",
         "同一个独立二进制；`maybe_warn_outdated` 只提示不升级，用 `OUTDATED_PROBE_TIMEOUT`，失败\
          即静默返回，不阻塞装机命门链路",
+    ),
+    (
+        "crates/bootstrap/src/kubespray.rs",
+        "引导器独立二进制：prep status 读带短超时、prep prepare 等包管理器安装不设总截止期；\
+         两组时限对应两种用途，进程里也没有装配层或 http_client 段",
     ),
     (
         "crates/cog-extension/src/hostdocs_assist.rs",

@@ -66,6 +66,9 @@ const COUNTED: &[(&str, usize)] = &[
     ("crates/bootstrap/src/discovery.rs", 1),
     ("crates/bootstrap/src/download.rs", 1),
     ("crates/bootstrap/src/main.rs", 1),
+    // 引导器独立二进制：prep status 读用短超时，prep prepare 等包管理器安装完成不设总截止期；
+    // 两组时限服务两种用途，且进程里没有可读的 http_client 段。
+    ("crates/bootstrap/src/kubespray.rs", 2),
     ("crates/cog-extension/src/hostdocs_assist.rs", 1),
     ("crates/cog-extension/src/runtime/remote.rs", 1),
     ("crates/cog-gateway/src/git_identity.rs", 1),

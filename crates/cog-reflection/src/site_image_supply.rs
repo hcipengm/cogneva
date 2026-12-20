@@ -27,6 +27,9 @@ pub const JOB_PREFIX: &str = "cogneva-site-image-";
 pub const DEFAULT_SOURCE_REMOTES: &str =
     "file:///host-git-mirror\nhttps://gitee.com/hcipengm/cogneva.git\nhttps://github.com/hcipengm/cogneva.git";
 
+/// OCI label carrying the source revision on a built image.
+pub const OCI_REVISION_LABEL: &str = "org.opencontainers.image.revision";
+
 /// The path that supplies one image to one site. Their declaration order is the
 /// priority order; `Hold` means none of the four can be used right now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -375,7 +378,8 @@ for key in ("Docker","OCIv1"):
 for c in cands:
     labels=labels_of(c)
     if labels:
-        print(labels.get("org.opencontainers.image.revision",""))
+        label="__OCI_REVISION_LABEL__"
+        print(labels.get(label,""))
         break
 ' 2>/dev/null || true
 }
@@ -398,10 +402,10 @@ if isinstance(d, dict):
     if not s and isinstance(d.get("images"), list) and d["images"]:
         s=d["images"][0].get("ImageSpec") or {}
     l=(s.get("config") or {}).get("Labels") or {}
-    print(l.get("org.opencontainers.image.revision", ""))
+    print(l.get("__OCI_REVISION_LABEL__", ""))
 ' 2>/dev/null || true)"
         if [ -z "$ctr_rev" ]; then
-            ctr_rev="$(printf '%s' "$inspect" | grep -o '"org.opencontainers.image.revision"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"org.opencontainers.image.revision"[[:space:]]*:[[:space:]]*"//; s/"$//' || true)"
+            ctr_rev="$(printf '%s' "$inspect" | grep -o '"__OCI_REVISION_LABEL__"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"__OCI_REVISION_LABEL__"[[:space:]]*:[[:space:]]*"//; s/"$//' || true)"
         fi
         if [ "$ctr_rev" = "$REV" ] && ctr_run images push --plain-http "$push_image" "$ctr_ref" >/dev/null 2>&1; then
             record_result local 1 0 0 0 "source=containerd"
@@ -424,7 +428,7 @@ manifest_accept="application/vnd.oci.image.manifest.v1+json, application/vnd.oci
 if curl -fsS -H "Accept: $manifest_accept" "$SITE_REGISTRY_URL/v2/cogneva/manifests/$TAG" -o /tmp/site-manifest.json 2>/dev/null; then
     cfg_digest="$(python3 -c 'import json; print(json.load(open("/tmp/site-manifest.json"))["config"]["digest"])' 2>/dev/null || true)"
     if [ -n "$cfg_digest" ] && curl -fsS "$SITE_REGISTRY_URL/v2/cogneva/blobs/$cfg_digest" -o /tmp/site-config.json 2>/dev/null; then
-        served_rev="$(python3 -c 'import json; print(json.load(open("/tmp/site-config.json")).get("config",{}).get("Labels",{}).get("org.opencontainers.image.revision",""))' 2>/dev/null || true)"
+        served_rev="$(python3 -c 'import json; print(json.load(open("/tmp/site-config.json")).get("config",{}).get("Labels",{}).get("__OCI_REVISION_LABEL__",""))' 2>/dev/null || true)"
         if [ "$served_rev" = "$REV" ]; then
             record_result site-lan 0 1 0 0 "source=site-registry"
             exit 0
@@ -554,7 +558,7 @@ fi
 record_result hold 0 0 0 0 "all supply paths failed"
 exit 1
 "#
-    .to_string()
+    .replace("__OCI_REVISION_LABEL__", OCI_REVISION_LABEL)
 }
 
 /// Kubernetes Job that supplies `rev` into `site`'s local registry. It runs on a
