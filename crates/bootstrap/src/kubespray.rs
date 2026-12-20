@@ -231,6 +231,9 @@ pub(crate) async fn ensure_container_runner() -> Result<String> {
     if command_exists("docker").await {
         return Ok("docker".into());
     }
+    if command_exists("nerdctl").await {
+        return Ok("nerdctl".into());
+    }
     info!("安装 podman（用于运行 kubespray 容器）...");
     run("apt-get", &["update"]).await?;
     run("apt-get", &["install", "-y", "podman"]).await?;
@@ -329,8 +332,14 @@ async fn ensure_python(target: Option<&str>) -> Result<()> {
     // 这两个数都只判「这一条连接/这把锁停住了」，不判「整个安装跑了多久」。
     let apt = "apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
                -o Acquire::Retries=2 -o DPkg::Lock::Timeout=300";
-    let ensure =
-        format!("python3 --version >/dev/null 2>&1 || ({apt} update && {apt} install -y python3)");
+    let ensure = format!(
+        "python3 --version >/dev/null 2>&1 || \
+         if command -v apt-get >/dev/null 2>&1; then ({apt} update && {apt} install -y python3); \
+         elif command -v dnf >/dev/null 2>&1; then dnf install -y python3; \
+         elif command -v yum >/dev/null 2>&1; then yum install -y python3; \
+         elif command -v apk >/dev/null 2>&1; then apk add python3; \
+         else echo 'no python3 and no package manager' >&2; exit 1; fi"
+    );
     sh_on(target, &ensure).await
 }
 
@@ -403,18 +412,36 @@ async fn ssh_succeeds(target: &str, remote_cmd: &str) -> bool {
 /// SSH keys -- a failure here is the signal to fall back to K3s before any
 /// standard-K8s provisioning starts.
 pub(crate) async fn preflight(workers: &[String]) -> Result<()> {
-    if !command_exists("podman").await && !command_exists("docker").await {
-        bail!("本机没有 podman/docker，无法运行 kubespray 容器");
+    // Dependencies that are merely absent are not a reason to reject K8s: the
+    // provisioning step installs them. The gate only needs either a runner
+    // that can start the kubespray container or a package manager that can
+    // install one (podman), plus the same installability for python3/sshd.
+    // Existing containerd/nerdctl hosts qualify through nerdctl; a bare image
+    // with only apt/dnf/yum/apk qualifies through installing the runner.
+    let has_installer = command_exists("apt-get").await
+        || command_exists("dnf").await
+        || command_exists("yum").await
+        || command_exists("apk").await;
+    let has_runner = command_exists("podman").await
+        || command_exists("docker").await
+        || command_exists("nerdctl").await;
+    if !has_runner && !has_installer {
+        bail!("本机没有 podman/docker/nerdctl，也没有可安装它们的包管理器");
     }
-    if !command_exists("python3").await {
-        bail!("本机缺少 python3");
+    if !command_exists("python3").await && !has_installer {
+        bail!("本机缺少 python3，也没有可安装它的包管理器");
     }
     for worker in workers {
         if !ssh_succeeds(worker, "true").await {
             bail!("工作节点 {worker} SSH 免密不可达");
         }
-        if !ssh_succeeds(worker, "python3 --version >/dev/null 2>&1").await {
-            bail!("工作节点 {worker} 缺少 python3");
+        if !ssh_succeeds(
+            worker,
+            "python3 --version >/dev/null 2>&1 || command -v apt-get >/dev/null 2>&1 || command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1 || command -v apk >/dev/null 2>&1",
+        )
+        .await
+        {
+            bail!("工作节点 {worker} 既没有 python3 也没有可安装它的包管理器");
         }
         if !ssh_succeeds(
             worker,
