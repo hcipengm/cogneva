@@ -209,10 +209,10 @@ fn choose_provision(
     if workers.is_empty() {
         return fallback("空白多节点未发现可 SSH 的工作节点".to_string());
     }
-    if hw.mem_total_mb < 2048 {
+    if !kubespray::hardware_meets_k8s_requirements(hw.mem_total_mb, hw.cpu_cores as u32) {
         return fallback(format!(
-            "kubespray 标准 K8s 控制面需要 ≥2GB 内存，当前 {}MB",
-            hw.mem_total_mb
+            "kubespray 标准 K8s 需要至少 2GB 内存 / 2 核 CPU，当前 {}MB / {} 核",
+            hw.mem_total_mb, hw.cpu_cores
         ));
     }
     if let Err(reason) = preflight {
@@ -242,7 +242,7 @@ async fn decide_provision(
     let blank_multi_wants_k8s = !cluster_existed
         && (hw.nodes > 1 || !workers.is_empty())
         && !workers.is_empty()
-        && hw.mem_total_mb >= 2048;
+        && kubespray::hardware_meets_k8s_requirements(hw.mem_total_mb, hw.cpu_cores as u32);
     let preflight = if blank_multi_wants_k8s {
         kubespray::preflight(workers)
             .await
@@ -853,7 +853,13 @@ async fn join_if_discovered() -> Result<bool> {
             let peers = discovery::overlay_peers().await;
             if !peers.is_empty() {
                 let workers = overlay_worker_targets(&peers);
-                if host_mem_total_mb() >= 2048 && kubespray::preflight(&workers).await.is_ok() {
+                if kubespray::hardware_meets_k8s_requirements(
+                    host_mem_total_mb(),
+                    std::thread::available_parallelism()
+                        .map(|n| n.get() as u32)
+                        .unwrap_or(1),
+                ) && kubespray::preflight(&workers).await.is_ok()
+                {
                     info!(
                         workers = workers.len(),
                         "发现空白网络多节点且 kubespray 能力门禁通过：由本机引导标准 K8s，不再按 K3s 候选等待"
