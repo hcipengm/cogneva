@@ -41,6 +41,15 @@ const PODMAN_MOUNT: &str = "/host/podman";
 pub(crate) const BUILDAH_ROOT: &str = "/var/lib/cogneva-buildah";
 const BUILDAH_MOUNT: &str = "/host/buildah";
 
+// cap: fixed — the per-node reader resource envelope shared by host-ledger and
+// process-census: both are tiny steady-state daemons. Without an explicit
+// declaration the namespace LimitRange's dynamic default limit is injected,
+// charging a multi-core limit per node against the namespace quota.
+const READER_REQUEST_CPU: &str = "10m";
+const READER_REQUEST_MEMORY: &str = "16Mi";
+const READER_LIMIT_CPU: &str = "100m";
+const READER_LIMIT_MEMORY: &str = "128Mi";
+
 /// Render every per-node reader. They intentionally have no replica count:
 /// a DaemonSet's count is the set of schedulable nodes, which is a reading the
 /// scheduler takes, not a value a delivery chooses.
@@ -224,8 +233,8 @@ fn host_ledger_container(inputs: &Inputs) -> Value {
         "livenessProbe": http_probe_at("/health/live", 6, 20, 10),
         "readinessProbe": http_probe_at("/health/ready", 6, 10, 10),
         "resources": {
-            "requests": {"cpu": "10m", "memory": "16Mi"},
-            "limits": {"cpu": "100m", "memory": "128Mi"}
+            "requests": {"cpu": READER_REQUEST_CPU, "memory": READER_REQUEST_MEMORY},
+            "limits": {"cpu": READER_LIMIT_CPU, "memory": READER_LIMIT_MEMORY}
         },
         "securityContext": {
             "allowPrivilegeEscalation": false,
@@ -286,6 +295,10 @@ fn process_census_container(inputs: &Inputs) -> Value {
             env(crate::process_census::ROOT_ENV, PROCESS_CENSUS_MOUNT),
             field_env(NODE_NAME, "spec.nodeName")
         ],
+        "resources": {
+            "requests": {"cpu": READER_REQUEST_CPU, "memory": READER_REQUEST_MEMORY},
+            "limits": {"cpu": READER_LIMIT_CPU, "memory": READER_LIMIT_MEMORY}
+        },
         "securityContext": {
             "allowPrivilegeEscalation": false,
             "readOnlyRootFilesystem": true,
@@ -455,6 +468,11 @@ mod tests {
             census["spec"]["template"]["metadata"]["labels"]["cogneva.io/readings-delivery"],
             "push"
         );
+        let resources = &pod["containers"][0]["resources"];
+        assert_eq!(resources["limits"]["cpu"], READER_LIMIT_CPU);
+        assert_eq!(resources["limits"]["memory"], READER_LIMIT_MEMORY);
+        assert_eq!(resources["requests"]["cpu"], READER_REQUEST_CPU);
+        assert_eq!(resources["requests"]["memory"], READER_REQUEST_MEMORY);
     }
 
     #[test]

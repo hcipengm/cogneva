@@ -61,7 +61,6 @@ if [ "${1:-}" = "--list-keys" ]; then
     sed -n 's/^[[:space:]]*ensure_random_in "\$PATRONI_SECRET" \([A-Za-z0-9._-]*\).*/\1/p' "${BASH_SOURCE[0]}" | sort -u |
       while IFS= read -r k; do printf '%s\t%s\n' "${PATRONI_SECRET}" "$k"; done
     printf '%s\t%s\n' "${SECRET}" instance-fingerprint
-    printf '%s\t%s\n' "${SECRET}" seaweedfs-s3.json
     for k in "${OOB_KEYS[@]}"; do printf '%s\t%s\n' "${OOB_SECRET}" "$k"; done
   }
   exit 0
@@ -190,8 +189,8 @@ secret_b64() { secret_b64_of "$SECRET" "$1"; }
 oob_secret_b64() { secret_b64_of "$OOB_SECRET" "$1"; }
 
 # 对象里现有的键名，一行一个。用 go-template 而不是 jsonpath：键里有连字符和
-# 点（`seaweedfs-s3.json`），jsonpath 的 `.data.<key>` 在带点的键上会静默取空，
-# 而"取空"在这里的语义是"这个键不存在"——一次误读会让搬迁把一个真键留在原地。
+# 点，jsonpath 的 `.data.<key>` 在带点的键上会静默取空，而"取空"在这里的语义是
+# "这个键不存在"——一次误读会让搬迁把一个真键留在原地。
 secret_keys_of() {
   kubectl_read -n "$NS" get secret "$1" -o go-template='{{range $k,$v := .data}}{{$k}}{{"\n"}}{{end}}'
 }
@@ -347,47 +346,6 @@ ensure_fingerprint() {
   echo "        本机此前没有这个实例的保留副本：这是第一次安装，或宿主副本被清掉了。"
 }
 
-# Read one key's plaintext value (empty output when it is empty). An unreadable
-# Secret stops the script, in secret_b64.
-secret_value() {
-  local b64
-  b64="$(secret_b64 "$1")"
-  printf '%s' "$b64" | base64 -d 2>/dev/null || true
-}
-
-# SeaweedFS S3 网关的身份文件：同时携带 accessKey 与 secretKey，是唯一能被
-# 网关直接读入的形态。两个键先生成，再由它们拼出 JSON；JSON 已存在则保留，
-# 避免与已生效的凭证错位。
-ensure_s3_identity() {
-  local key=seaweedfs-s3.json cur access secret json b64
-  cur="$(secret_b64 "$key")"
-  if [ -n "$cur" ]; then
-    echo "  ${key}: 已存在，保留不动"
-    return
-  fi
-  ensure_random s3-access-key
-  ensure_random s3-secret-key
-  access="$(secret_value s3-access-key)"
-  secret="$(secret_value s3-secret-key)"
-  json="$(cat <<JSON
-{
-  "identities": [
-    {
-      "name": "cogneva",
-      "credentials": [
-        { "accessKey": "${access}", "secretKey": "${secret}" }
-      ],
-      "actions": ["Admin", "Read", "Write", "List", "Tagging"]
-    }
-  ]
-}
-JSON
-)"
-  b64="$(printf '%s' "$json" | base64 | tr -d '\n')"
-  patch_key "$SECRET" "$key" "$b64"
-  echo "  ${key}: 已生成（凭证取自 s3-access-key / s3-secret-key）"
-}
-
 # 带外凭证：仅确保键存在（空占位），真值由向导/网关写入，脚本不生成。
 # 占位写在对的那一片上：写进内部对象等于给业务 Pod 留一个没人读、却又被整对象
 # get 覆盖着的键，而真正读它的网关那边仍是缺键。
@@ -444,7 +402,10 @@ echo "==> 实例身份指纹（64 位十六进制，缺失才创建）"
 ensure_fingerprint
 
 echo "==> 对象存储 S3 凭证（缺失才创建）"
-ensure_s3_identity
+# 这两把键是对象存储签名的唯一凭证源；网关启动时从这里派生配置文件，不再
+# 另存一份手工 JSON。
+ensure_random s3-access-key
+ensure_random s3-secret-key
 
 echo "==> 带外凭证占位（留空，由 WebUI 向导或 kubectl edit secret ${OOB_SECRET} 写入）"
 ensure_blank_oob llm-upstreams

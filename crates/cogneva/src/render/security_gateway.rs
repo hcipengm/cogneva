@@ -89,6 +89,17 @@ pub fn render(inputs: &Inputs) -> Result<Value, RenderError> {
         RenderError::Stateful("security-gateway shape missing for this profile".into())
     })?;
     doc["metadata"]["namespace"] = json!(inputs.namespace);
+    // Explicitly pin the pod to the CNI network namespace. Older manifests set
+    // hostNetwork: true and client-side apply kept that field when the ported
+    // shape stopped emitting it, which made every replica contend for the same
+    // host ports and made a second HPA replica unschedulable.
+    if let Some(pod) = doc
+        .pointer_mut("/spec/template/spec")
+        .and_then(Value::as_object_mut)
+    {
+        pod.insert("hostNetwork".into(), json!(false));
+        pod.insert("dnsPolicy".into(), json!("ClusterFirst"));
+    }
     set_images(&mut doc, &inputs.image);
     set_resources(&mut doc, cog_core::topology::SECURITY_GATEWAY, inputs)?;
     set_config_checksum(&mut doc, inputs)?;
@@ -124,6 +135,18 @@ mod tests {
             topology: Default::default(),
             config: crate::render::fixture_config(),
             raw: false,
+        }
+    }
+
+    #[test]
+    fn the_pod_explicitly_clears_the_legacy_host_network_flag() {
+        for profile in [Profile::Single, Profile::Standard, Profile::Multi] {
+            let mut inputs = inputs();
+            inputs.profile = profile;
+            let doc = render(&inputs).unwrap();
+            let pod = &doc["spec"]["template"]["spec"];
+            assert_eq!(pod["hostNetwork"], false, "{profile:?}");
+            assert_eq!(pod["dnsPolicy"], "ClusterFirst", "{profile:?}");
         }
     }
 

@@ -188,6 +188,27 @@ pub fn job_name(site: &str, rev: &str) -> String {
     format!("{JOB_PREFIX}{site_part}-{short}")
 }
 
+/// Site-image Jobs for revisions other than `rev`. The deployer removes these
+/// before dispatching a new revision's supply: a superseded job left running
+/// builds two revisions at the same site concurrently, over the node's
+/// single-build budget.
+pub fn stale_job_names(jobs: &Value, rev: &str) -> Vec<String> {
+    let suffix = format!("-{}", crate::mainline_deployer::rev12(rev));
+    jobs.pointer("/items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|job| {
+            job.pointer("/metadata/labels/cogneva.io~1site-image-supply")
+                .and_then(Value::as_str)
+                == Some("true")
+        })
+        .filter_map(|job| job.pointer("/metadata/name").and_then(Value::as_str))
+        .filter(|name| name.starts_with(JOB_PREFIX) && !name.ends_with(&suffix))
+        .map(str::to_string)
+        .collect()
+}
+
 pub fn site_registry_host(namespace: &str, site: &str, port: u16) -> String {
     format!(
         "{}.{}.{}:{}",
@@ -629,6 +650,23 @@ mod tests {
             tunnel_available: tunnel,
         })
         .path
+    }
+
+    #[test]
+    fn stale_jobs_from_other_revisions_are_the_ones_to_remove() {
+        let jobs = json!({"items": [
+            {"metadata": {"name": "cogneva-site-image-uata1-0123456789ab",
+                          "labels": {"cogneva.io/site-image-supply": "true"}}},
+            {"metadata": {"name": "cogneva-site-image-uata2-111111111111",
+                          "labels": {"cogneva.io/site-image-supply": "true"}}},
+            {"metadata": {"name": "cogneva-mainline-0123456789ab",
+                          "labels": {"cogneva.io/site-image-supply": "true"}}},
+            {"metadata": {"name": "unrelated", "labels": {}}}
+        ]});
+        assert_eq!(
+            stale_job_names(&jobs, "0123456789abcdef"),
+            vec!["cogneva-site-image-uata2-111111111111"]
+        );
     }
 
     #[test]

@@ -9742,6 +9742,35 @@ impl MainlineDeployer {
         if sites.is_empty() {
             return Ok(true);
         }
+        let stale_text = self
+            .kubectl(&[
+                "get",
+                "jobs",
+                "-l",
+                "cogneva.io/site-image-supply=true",
+                "-o",
+                "json",
+            ])
+            .await
+            .unwrap_or_default();
+        if let Ok(stale_jobs) = serde_json::from_str::<serde_json::Value>(&stale_text) {
+            for stale in crate::site_image_supply::stale_job_names(&stale_jobs, rev) {
+                info!(
+                    job = %stale,
+                    rev = %rev12(rev),
+                    "site image supply: removing stale build job from a superseded revision"
+                );
+                let _ = self
+                    .kubectl(&[
+                        "delete",
+                        "job",
+                        &stale,
+                        "--ignore-not-found",
+                        "--wait=false",
+                    ])
+                    .await;
+            }
+        }
         let remotes = std::env::var("COGNEVA_SITE_SOURCE_REMOTES")
             .ok()
             .filter(|v| !v.trim().is_empty())

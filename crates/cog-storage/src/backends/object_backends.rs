@@ -339,7 +339,7 @@ impl S3ObjectBackend {
     pub async fn ensure_bucket(&self) -> SFResult<()> {
         let client = self.client()?;
         let empty_hash = Self::sha256_hex(b"");
-        let canonical_uri = format!("/{}", self.bucket);
+        let canonical_uri = self.bucket_canonical_uri();
         let ep = self.endpoint.trim_end_matches('/');
         let url = format!("{}/{}", ep, self.bucket);
 
@@ -394,6 +394,14 @@ impl S3ObjectBackend {
     fn object_url(&self, key: &str) -> String {
         let ep = self.endpoint.trim_end_matches('/');
         format!("{}/{}/{}", ep, self.bucket, key)
+    }
+
+    /// Canonical path of the bucket itself. The request URL carries this exact
+    /// path (no trailing slash), and SigV4 signs the path the server receives;
+    /// a signed `/bucket/` sent as `/bucket` produces a different canonical
+    /// request and the gateway answers 403 SignatureDoesNotMatch.
+    fn bucket_canonical_uri(&self) -> String {
+        format!("/{}", self.bucket)
     }
 
     /// Extract the host portion from the endpoint URL.
@@ -1012,7 +1020,7 @@ impl ObjectBackend for S3ObjectBackend {
     async fn list(&self, prefix: Option<&str>) -> SFResult<Vec<String>> {
         self.with_retry(|| async {
             let empty_hash = S3ObjectBackend::sha256_hex(b"");
-            let canonical_uri = format!("/{}/", self.bucket);
+            let canonical_uri = self.bucket_canonical_uri();
             let ep = self.endpoint.trim_end_matches('/');
 
             let mut all_keys = Vec::new();
@@ -1361,6 +1369,26 @@ mod tests {
             "second page must carry the encoded cursor, got: {}",
             seen[1]
         );
+    }
+
+    /// LIST signs the path it actually sends. The bucket path is `/bucket`
+    /// (the URL has no trailing slash); signing `/bucket/` made every
+    /// object-replicator LIST fail with SignatureDoesNotMatch.
+    #[tokio::test]
+    async fn list_signs_the_same_bucket_path_it_sends() {
+        let (backend, http) = backend(vec![page(&["only"], false, None)]);
+
+        backend.list(None).await.unwrap();
+
+        let seen = http.seen.lock().unwrap();
+        let path = seen[0]
+            .split('?')
+            .next()
+            .unwrap_or("")
+            .strip_prefix("http://seaweed-s3:8333")
+            .unwrap_or("");
+        assert_eq!(path, "/cogneva");
+        assert_eq!(path, backend.bucket_canonical_uri());
     }
 
     #[tokio::test]
