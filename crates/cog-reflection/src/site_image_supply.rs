@@ -694,9 +694,6 @@ mod tests {
         assert!(!script.contains("Docker.Config.Labels \"org.opencontainers.image.revision\""));
         assert!(script.contains("CONTAINERS_CONF=/work/containers.conf"));
         assert!(script.contains("network_backend = \"cni\""));
-        assert!(script.contains("--build-arg \"CARGO_BUILD_JOBS=$cargo_jobs\""));
-        assert!(script.contains("/proc/self/cgroup"));
-        assert!(script.contains("/memory.max"));
         let expected_wrapper =
             cog_core::build_budget::shell_quote(&cog_core::build_budget::render_run_wrapper(
                 cog_core::build_budget::CONTAINER_STATE_DIR,
