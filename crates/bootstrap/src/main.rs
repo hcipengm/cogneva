@@ -2904,7 +2904,9 @@ const K8S_IO_MIRROR_CANDIDATES: &[&str] =
     &["k8s-gcr.m.daocloud.io", "m.daocloud.io/registry.k8s.io"];
 
 /// quay.io 镜像站候选。prometheus-operator 等控制面镜像在这个 registry 上。
-const QUAY_IO_MIRROR_CANDIDATES: &[&str] = &["quay.m.daocloud.io", "quay.nju.edu.cn"];
+/// quay.m.daocloud.io 对匿名 tag 返回 401 后按 digest 拉 manifest 返回 403，
+/// containerd 不会继续回退；把公开返回 manifest 的 quay.nju.edu.cn 放第一位。
+const QUAY_IO_MIRROR_CANDIDATES: &[&str] = &["quay.nju.edu.cn", "quay.m.daocloud.io"];
 
 static DOCKER_MIRROR: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
 
@@ -5228,6 +5230,12 @@ mod profile_tests {
         }
         assert!(y.contains("k8s-gcr.m.daocloud.io"), "缺 k8s.io 镜像站: {y}");
         assert!(y.contains("quay.m.daocloud.io"), "缺 quay 镜像站: {y}");
+        let nju = y.find("quay.nju.edu.cn").expect("缺可用的 quay 镜像站");
+        let daocloud = y.find("quay.m.daocloud.io").expect("缺 quay 镜像站候选");
+        assert!(
+            nju < daocloud,
+            "containerd 不越过 403 回退，可用的 quay.nju.edu.cn 必须排在前面: {y}"
+        );
     }
 
     #[test]
