@@ -228,13 +228,10 @@ pub(crate) async fn ensure_container_runner() -> Result<String> {
     if command_exists("podman").await {
         return Ok("podman".into());
     }
-    if command_exists("docker").await {
-        return Ok("docker".into());
-    }
     if command_exists("nerdctl").await {
         return Ok("nerdctl".into());
     }
-    info!("安装 podman（用于运行 kubespray 容器）...");
+    info!("安装 podman（用于运行 kubespray 容器；目标节点运行时仍是 containerd，不选 docker）...");
     sh_on(None, &package_install_command("podman")).await?;
     Ok("podman".into())
 }
@@ -408,13 +405,21 @@ async fn ssh_succeeds(target: &str, remote_cmd: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Non-mutating access gate for choosing standard K8s automatically.
+/// Standard K8s node minimum as kubespray documents it (memory and CPU floors).
+/// Hardware cannot be installed, so this is a real decision input rather than
+/// a software-dependency precondition.
+pub(crate) fn hardware_meets_k8s_requirements(mem_total_mb: u64, cpu_cores: u32) -> bool {
+    mem_total_mb >= 2048 && cpu_cores >= 2
+}
+
+/// Non-mutating hardware/access gate for choosing standard K8s automatically.
 ///
-/// Only hard access facts belong here: every discovered worker must be
-/// reachable over passwordless SSH and must not already be part of a K3s/K8s
-/// cluster. Tool dependencies (podman/docker/nerdctl, python3, sshd, kubespray
-/// image) are installed or downloaded by the provisioning step after the
-/// decision -- an environment that merely lacks them is not rejected.
+/// Every discovered worker must be reachable over passwordless SSH, must not
+/// already be part of a K3s/K8s cluster, and must have enough measured hardware
+/// for a standard K8s node. Software dependencies (package manager, python3,
+/// sshd, containerd/nerdctl/podman, kubespray image) are installed or
+/// downloaded by provisioning after the decision -- their absence is never a
+/// reason to reject K8s.
 pub(crate) async fn preflight(workers: &[String]) -> Result<()> {
     for worker in workers {
         if !ssh_succeeds(worker, "true").await {
@@ -427,6 +432,16 @@ pub(crate) async fn preflight(workers: &[String]) -> Result<()> {
         .await
         {
             bail!("工作节点 {worker} 已经运行 Kubernetes/K3s，不是空白供给目标");
+        }
+        let Some(readings) = read_node_readings(worker).await else {
+            bail!("工作节点 {worker} 读不到硬件资源读数");
+        };
+        if !hardware_meets_k8s_requirements(readings.mem_total_mb, readings.cpu_cores) {
+            bail!(
+                "工作节点 {worker} 硬件资源不满足标准 K8s 要求（{}MiB / {} 核）",
+                readings.mem_total_mb,
+                readings.cpu_cores
+            );
         }
     }
     Ok(())
@@ -593,6 +608,14 @@ pub(crate) async fn run_kubespray(workers: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn k8s_node_requirement_is_two_cores_and_two_gib() {
+        assert!(hardware_meets_k8s_requirements(2048, 2));
+        assert!(!hardware_meets_k8s_requirements(2047, 2));
+        assert!(!hardware_meets_k8s_requirements(2048, 1));
+        assert!(hardware_meets_k8s_requirements(8192, 4));
+    }
 
     #[test]
     fn parse_node_variants() {
