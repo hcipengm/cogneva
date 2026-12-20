@@ -545,7 +545,7 @@ impl S3ObjectBackend {
 
         let canonical_query = params
             .iter()
-            .map(|(k, v)| format!("{}={}", k, percent_encode(v)))
+            .map(|(k, v)| format!("{}={}", k, query_encode(v)))
             .collect::<Vec<_>>()
             .join("&");
 
@@ -1154,6 +1154,23 @@ mod tests {
         assert_eq!(super::query_encode("a/b"), "a%2Fb");
         assert_eq!(super::query_encode("a+b=c"), "a%2Bb%3Dc");
         assert_eq!(super::query_encode("plain-_.~"), "plain-_.~");
+    }
+
+    #[tokio::test]
+    async fn presigned_url_encodes_slashes_in_the_credential_query() {
+        let backend = super::S3ObjectBackend::new(
+            "http://localhost:9000",
+            "us-east-1",
+            "cogneva",
+            "AKID",
+            "SECRET",
+        );
+        let url = backend.presign_url("memory/raw/x", 300).await.unwrap();
+        assert!(
+            url.contains("X-Amz-Credential=AKID%2F"),
+            "credential value must be query-encoded in the URL and canonical query: {url}"
+        );
+        assert!(!url.contains("X-Amz-Credential=AKID/"), "{url}");
     }
 
     use super::*;
