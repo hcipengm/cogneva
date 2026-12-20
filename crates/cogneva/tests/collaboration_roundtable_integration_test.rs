@@ -1,4 +1,4 @@
-use cog_collaboration::actors::{EvaluatorActor, GeneratorActor, PlannerActor};
+use cog_collaboration::actors::{EvaluatorActor, GeneratorActor, ModeratorActor, PlannerActor};
 use cog_collaboration::{PgeRoundtable, PgeRoundtableConfig, Verdict};
 use cog_core::Task;
 use std::sync::Arc;
@@ -212,7 +212,6 @@ fn make_roundtable(config: PgeRoundtableConfig) -> PgeRoundtable {
 #[tokio::test]
 async fn test_roundtable_debate_reaches_consensus() {
     let config = PgeRoundtableConfig {
-        max_iterations: 3,
         consensus_threshold: 0.5,
         ..Default::default()
     };
@@ -251,7 +250,6 @@ async fn test_roundtable_debate_reaches_consensus() {
 #[tokio::test]
 async fn test_roundtable_debate_with_low_threshold_passes() {
     let config = PgeRoundtableConfig {
-        max_iterations: 5,
         consensus_threshold: 0.1,
         ..Default::default()
     };
@@ -274,7 +272,6 @@ async fn test_roundtable_debate_with_low_threshold_passes() {
 #[tokio::test]
 async fn test_roundtable_history_recorded() {
     let config = PgeRoundtableConfig {
-        max_iterations: 2,
         consensus_threshold: 1.0,
         ..Default::default()
     };
@@ -299,7 +296,6 @@ async fn test_roundtable_history_recorded() {
 #[tokio::test]
 async fn test_roundtable_evaluator_criteria_present() {
     let config = PgeRoundtableConfig {
-        max_iterations: 1,
         consensus_threshold: 1.0,
         ..Default::default()
     };
@@ -322,7 +318,6 @@ async fn test_roundtable_evaluator_criteria_present() {
 #[tokio::test]
 async fn test_roundtable_context_board_populated() {
     let config = PgeRoundtableConfig {
-        max_iterations: 2,
         consensus_threshold: 1.0,
         context_board: Some(serde_json::json!({"topic": "testing"})),
         ..Default::default()
@@ -360,7 +355,6 @@ async fn test_roundtable_context_board_populated() {
 #[tokio::test]
 async fn test_roundtable_consensus_clears_the_floor_at_the_boundary() {
     let config = PgeRoundtableConfig {
-        max_iterations: 3,
         consensus_threshold: 0.8,
         ..Default::default()
     };
@@ -384,8 +378,10 @@ async fn test_roundtable_consensus_clears_the_floor_at_the_boundary() {
 #[tokio::test]
 async fn test_roundtable_consensus_is_denied_above_the_floor() {
     let config = PgeRoundtableConfig {
-        max_iterations: 3,
         consensus_threshold: 1.1,
+        moderator: Some(ModeratorActor::new(Arc::new(MockAgent {
+            response: serde_json::json!({"decision": "escalate"}),
+        }))),
         ..Default::default()
     };
     let roundtable = make_roundtable(config);
@@ -399,8 +395,8 @@ async fn test_roundtable_consensus_is_denied_above_the_floor() {
         "a pass at 100 cannot confirm a debate that asks for more than any pass"
     );
     assert_eq!(
-        result.iterations, 3,
-        "the debate runs out its own budget instead of confirming"
+        result.iterations, 1,
+        "the moderator closed the debate instead of letting an unreachable floor confirm it"
     );
     assert_eq!(
         result.final_outcome.judgement().map(|e| e.verdict),
@@ -412,7 +408,6 @@ async fn test_roundtable_consensus_is_denied_above_the_floor() {
 #[tokio::test]
 async fn test_roundtable_without_context_board_still_works() {
     let config = PgeRoundtableConfig {
-        max_iterations: 2,
         consensus_threshold: 1.0,
         ..Default::default()
     };

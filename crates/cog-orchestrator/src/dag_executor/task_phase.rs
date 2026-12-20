@@ -1,12 +1,10 @@
 /// DAG Task 执行阶段
-/// 将原本宽泛的 Agent 任务拆分为四个强制阶段，防止在单一阶段无限停留。
+/// 将原本宽泛的 Agent 任务拆分为四个强制阶段；离开由阶段产物判定，不设轮数预算。
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum TaskPhase {
     /// 只允许观察类动作（grep, read, check）
-    /// 默认最大迭代次数：2 次
     Diagnose,
     /// 只允许推理，不允许工具调用
-    /// 默认最大迭代次数：1 次
     Plan,
     /// 只允许修改类动作（edit, write）
     /// 必须基于 Plan 的输出，禁止临时改方案
@@ -20,8 +18,6 @@ pub enum TaskPhase {
 pub enum ExitCriteria {
     /// 找到明确结论（如"5 个文件缺少字段"）
     ConclusionFound,
-    /// 达到最大迭代次数，强制推进
-    MaxIterationsReached,
     /// 人类审批通过
     HumanApproved,
     /// 验证通过
@@ -33,7 +29,6 @@ pub enum ExitCriteria {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PhasedTask {
     pub phase: TaskPhase,
-    pub max_iterations: u8,
     pub current_iteration: u8,
     pub exit_criteria: Vec<ExitCriteria>,
     /// 阶段产物（如 Diagnose 的结论文本）
@@ -41,10 +36,9 @@ pub struct PhasedTask {
 }
 
 impl PhasedTask {
-    pub fn new(phase: TaskPhase, max_iterations: u8) -> Self {
+    pub fn new(phase: TaskPhase) -> Self {
         Self {
             phase,
-            max_iterations,
             current_iteration: 0,
             exit_criteria: Self::default_criteria(&phase),
             artifacts: Vec::new(),
@@ -53,12 +47,9 @@ impl PhasedTask {
 
     fn default_criteria(phase: &TaskPhase) -> Vec<ExitCriteria> {
         match phase {
-            TaskPhase::Diagnose => vec![
-                ExitCriteria::ConclusionFound,
-                ExitCriteria::MaxIterationsReached,
-            ],
-            TaskPhase::Plan => vec![ExitCriteria::MaxIterationsReached],
-            TaskPhase::Execute => vec![ExitCriteria::MaxIterationsReached],
+            TaskPhase::Diagnose => vec![ExitCriteria::ConclusionFound],
+            TaskPhase::Plan => Vec::new(),
+            TaskPhase::Execute => Vec::new(),
             TaskPhase::Verify => vec![ExitCriteria::VerificationPassed],
         }
     }
@@ -70,9 +61,6 @@ impl PhasedTask {
 
     /// 检查是否应退出当前阶段
     pub fn should_exit(&self) -> bool {
-        if self.current_iteration >= self.max_iterations {
-            return true;
-        }
         match self.phase {
             TaskPhase::Diagnose => self.artifacts.iter().any(|a| a.contains("CONCLUSION")),
             TaskPhase::Plan => !self.artifacts.is_empty(),

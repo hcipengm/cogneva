@@ -1401,7 +1401,7 @@ impl DagExecutor {
             }
             inner.phased_tasks.insert(
                 task_id.clone(),
-                PhasedTask::new(super::task_phase::TaskPhase::Diagnose, 2),
+                PhasedTask::new(super::task_phase::TaskPhase::Diagnose),
             );
             drop(inner);
             self.emit_event(cog_core::TaskEvent::TaskCreated {

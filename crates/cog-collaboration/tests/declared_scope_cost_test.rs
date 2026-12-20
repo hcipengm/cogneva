@@ -483,7 +483,6 @@ async fn run_declared_recording(
             seats: Arc::clone(&seats),
         }))
         .with_self_review(SelfReviewConfig {
-            max_iterations: 1,
             quality_threshold: 0.8,
             revise: true,
             spec: None,
