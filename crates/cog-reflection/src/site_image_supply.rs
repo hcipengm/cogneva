@@ -205,7 +205,34 @@ export HOME=/root
 export BUILDAH_ISOLATION=chroot
 root=/var/lib/containers/storage
 runroot=/var/lib/containers/runroot
-mkdir -p "$root" "$runroot"
+mkdir -p "$root" "$runroot" /work
+# Worker nodes whose buildah store already holds images cause buildah to
+# auto-select netavark, which the runtime image does not ship; the image only
+# carries the CNI plugins under /usr/lib/cni. Pin the CNI backend explicitly.
+printf '[network]\nnetwork_backend = "cni"\n' > /work/containers.conf
+export CONTAINERS_CONF=/work/containers.conf
+# 实测 2026-12-20：4 路并行 rustc 的 release 编译峰值约 3.4GiB，在集群默认容器
+# 内存上限 3328Mi 下被 cgroup OOM；单个 rustc 峰值约 1.36GiB。按实测 1536MiB/路
+# 从 cgroup memory.max 推导并行度，而不是 cargo 只按 CPU 定值，并受在线 CPU 上限约束。
+cgroup_v2="$(awk -F: '$1=="0" && $2=="" {print $3}' /proc/self/cgroup 2>/dev/null | head -1)"
+cgroup_mem="$(awk -F: '$2=="memory" {print $3}' /proc/self/cgroup 2>/dev/null | head -1)"
+mem_limit=""
+for limit_file in "/sys/fs/cgroup${cgroup_v2}/memory.max" /sys/fs/cgroup/memory.max "/sys/fs/cgroup/memory${cgroup_mem}/memory.limit_in_bytes" /sys/fs/cgroup/memory/memory.limit_in_bytes; do
+    if [ -r "$limit_file" ]; then
+        mem_limit="$(cat "$limit_file" 2>/dev/null || true)"
+        [ -n "$mem_limit" ] && break
+    fi
+done
+case "$mem_limit" in
+    ''|max|*[!0-9]*) mem_mib="$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 1024)" ;;
+    *) mem_mib=$((mem_limit / 1048576)) ;;
+esac
+[ "$mem_mib" -gt 0 ] 2>/dev/null || mem_mib=1024
+cargo_jobs=$((mem_mib / 1536))
+[ "$cargo_jobs" -lt 1 ] && cargo_jobs=1
+cpus="$(nproc 2>/dev/null || echo 1)"
+case "$cpus" in ''|*[!0-9]*) cpus=1 ;; esac
+[ "$cargo_jobs" -gt "$cpus" ] && cargo_jobs="$cpus"
 local_registry="${LOCAL_REGISTRY_HOST%/}"
 push_image="$SITE_REGISTRY_HOST/cogneva:$TAG"
 src_image="$WRITER_REGISTRY_HOST/cogneva:$TAG"
@@ -243,6 +270,26 @@ ctr_run() {
     esac
 }
 
+# buildah inspect 的完整 JSON 把镜像配置放在顶层 "Config"（一个 JSON 字符串），
+# 不在 "Docker" 下；用模板取 map 键在 buildah 1.33 上返回空串，会让刚建好的镜像
+# 被误判成没有 revision。统一用 python 从 `buildah inspect` 的 JSON 里读标签。
+image_revision() {
+    buildah --root "$root" --runroot "$runroot" inspect --type image "$1" 2>/dev/null | python3 -c 'import sys,json
+try:
+    d=json.load(sys.stdin)
+except Exception:
+    raise SystemExit(0)
+c=d.get("Config")
+if isinstance(c,str):
+    try:
+        c=json.loads(c)
+    except Exception:
+        c={}
+labels=((c or {}).get("config") or {}).get("Labels") or {}
+print(labels.get("org.opencontainers.image.revision",""))
+' 2>/dev/null || true
+}
+
 # 1. local: an image with this revision is already on this node (containerd or
 # the shared buildah store). Push that local image to the site registry.
 if [ -n "$ctr_kind" ]; then
@@ -273,7 +320,7 @@ if isinstance(d, dict):
     done
 fi
 if buildah --root "$root" --runroot "$runroot" images --format '{{.Name}}:{{.Tag}}' 2>/dev/null | grep -Fxq "$push_image"; then
-    rev="$(buildah --root "$root" --runroot "$runroot" inspect --type image --format '{{.Docker.Config.Labels "org.opencontainers.image.revision"}}' "$push_image" 2>/dev/null || true)"
+    rev="$(image_revision "$push_image")"
     if [ "$rev" = "$REV" ]; then
         if buildah --root "$root" --runroot "$runroot" push --tls-verify=false "$push_image"; then
             record_result local 1 0 0 0 "source=buildah"
@@ -344,8 +391,8 @@ for remote in $SOURCE_REMOTES; do
     rm -rf /work/worktree
     mkdir -p /work/worktree
     if (cd /work/worktree && git init -q && git remote add origin "$remote" && (git fetch -q origin "$REV" || git fetch -q origin main) && git checkout -q "$REV"); then
-        if (cd /work/worktree && buildah --root "$root" --runroot "$runroot" bud --isolation chroot --network host --tls-verify=false --build-arg "VERSION=$REV" --build-arg "GIT_REVISION=$REV" --build-arg "VERSION_ID=$REV" $mirror_args -t "$push_image" -f Dockerfile .); then
-            built_rev="$(buildah --root "$root" --runroot "$runroot" inspect --type image --format '{{.Docker.Config.Labels "org.opencontainers.image.revision"}}' "$push_image" 2>/dev/null || true)"
+        if (cd /work/worktree && buildah --root "$root" --runroot "$runroot" bud --isolation chroot --network host --tls-verify=false --build-arg "VERSION=$REV" --build-arg "GIT_REVISION=$REV" --build-arg "VERSION_ID=$REV" --build-arg "CARGO_BUILD_JOBS=$cargo_jobs" $mirror_args -t "$push_image" -f Dockerfile .); then
+            built_rev="$(image_revision "$push_image")"
             if [ "$built_rev" != "$REV" ]; then
                 echo "site-image-supply source build produced revision ${built_rev:-<empty>} instead of $REV" >&2
                 continue
@@ -361,7 +408,7 @@ done
 # 4. cross-site tunnel: last resort only, after every earlier path failed.
 if [ "${TUNNEL_FALLBACK:-0}" = "1" ]; then
     if buildah --root "$root" --runroot "$runroot" pull --tls-verify=false "$src_image"; then
-        src_rev="$(buildah --root "$root" --runroot "$runroot" inspect --type image --format '{{.Docker.Config.Labels "org.opencontainers.image.revision"}}' "$src_image" 2>/dev/null || true)"
+        src_rev="$(image_revision "$src_image")"
         if [ "$src_rev" != "$REV" ]; then
             echo "site-image-supply tunnel source has revision ${src_rev:-<empty>} instead of $REV" >&2
         elif buildah --root "$root" --runroot "$runroot" tag "$src_image" "$push_image" \
@@ -616,6 +663,13 @@ mod tests {
         assert!(script.contains("containerd.sock"));
         assert!(script.contains("source=containerd"));
         assert!(script.contains("configure_public_build_mirrors"));
+        assert!(script.contains("image_revision()"));
+        assert!(!script.contains("Docker.Config.Labels \"org.opencontainers.image.revision\""));
+        assert!(script.contains("CONTAINERS_CONF=/work/containers.conf"));
+        assert!(script.contains("network_backend = \"cni\""));
+        assert!(script.contains("--build-arg \"CARGO_BUILD_JOBS=$cargo_jobs\""));
+        assert!(script.contains("/proc/self/cgroup"));
+        assert!(script.contains("/memory.max"));
         assert!(script.contains("docker.m.daocloud.io"));
         for mount in ["/host-usr", "/host-run"] {
             let volumes = job

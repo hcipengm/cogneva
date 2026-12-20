@@ -17,7 +17,7 @@
 # 用法：verify-landing-evidence.sh <rev>
 # 环境缝（只给测试/网关用）：
 #   COGNEVA_CI_REPO          owner/name（默认从本地包的 GitHub/Gitee remote URL 解析）
-#   COGNEVA_CI_API_BASE      API 基址（默认 https://api.github.com）
+#   COGNEVA_CI_API_BASE      API 基址（默认复用已配置的 COGNEVA_GITHUB_API_BASE，否则 https://api.github.com）
 #   COGNEVA_CI_JSON_FILE     直接读一份 runs 列表 JSON（测试缝；不联网）
 #   COGNEVA_SELFHOSTED_CELLS  cluster 两格的路径（测试缝；默认 deploy/scripts/tests 下两格）
 set -uo pipefail
@@ -41,7 +41,12 @@ if [ -z "${repo}" ]; then
 fi
 [ -n "${repo}" ] || { echo "verify-landing-evidence: 解析不出 GitHub owner/name（设 COGNEVA_CI_REPO）" >&2; exit 2; }
 
-api_base="${COGNEVA_CI_API_BASE:-https://api.github.com}"
+# In-cluster callers reach GitHub through the security gateway (the base carries
+# its path prefix), which carries an authenticated token.  Prefer the explicit
+# CI base seam, then the gateway base, so a deployer poll does not spend the
+# shared unauthenticated 60/h quota and turn a green revision into Unjudged.
+api_base="${COGNEVA_CI_API_BASE:-${COGNEVA_GITHUB_API_BASE:-https://api.github.com}}"
+api_base="${api_base%/}"
 
 ci_json=""
 if [ -n "${COGNEVA_CI_JSON_FILE:-}" ]; then

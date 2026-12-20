@@ -118,4 +118,15 @@ out="$(cd "${repo9}" && env -u COGNEVA_SELFHOSTED_CELLS \
     || fail "目标 rev 的工作树判据失败：${out}"
 printf '%s' "${out}" | grep -q "CI=success self-hosted=ok" || fail "目标 rev 没有判绿：${out}"
 
+# 10. 未显式给 CI_API_BASE 时复用带认证的网关基址（COGNEVA_GITHUB_API_BASE），
+#     不再直连共享出口会被限流的 api.github.com。
+out="$(env -u COGNEVA_CI_API_BASE \
+    COGNEVA_GITHUB_API_BASE="http://127.0.0.1:9/github/" \
+    COGNEVA_CI_REPO=acme/repo \
+    COGNEVA_SELFHOSTED_CELLS="${tmp}/cell.test.sh" \
+    bash "${script}" "${rev}" 2>&1)"; rc=$?
+[ "${rc}" -eq 2 ] || fail "网关基址连不上时应为未判 2，实际 ${rc}：${out}"
+printf '%s' "${out}" | grep -q "CI 结论读不到（http://127.0.0.1:9/github/repos/acme/repo/actions/runs" \
+    || fail "没有把网关基址当作 CI API 基址：${out}"
+
 echo "verify-landing-evidence: ok"
