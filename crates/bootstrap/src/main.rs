@@ -124,6 +124,7 @@ use tracing::{info, warn};
 mod apt;
 mod download;
 mod kubespray;
+mod prep;
 mod privileges;
 #[cfg(not(windows))]
 mod render_delivery;
@@ -852,19 +853,48 @@ async fn join_if_discovered() -> Result<bool> {
         Err(e) => {
             let peers = discovery::overlay_peers().await;
             if !peers.is_empty() {
+                // Every candidate serves prep locally; the lowest overlay
+                // identity is the one allowed to greenfield, so simultaneous
+                // boots cannot form two control planes.
+                if let Err(error) = install_prep_unit().await {
+                    warn!("worker prep 服务未能装上（{error:#}）");
+                }
                 let workers = overlay_worker_targets(&peers);
-                if kubespray::hardware_meets_k8s_requirements(
+                let local_id = discovery::local_peer_id().unwrap_or_else(|| {
+                    std::fs::read_to_string("/proc/sys/kernel/hostname")
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string()
+                });
+                let leader = peers
+                    .iter()
+                    .map(|peer| peer.host.clone())
+                    .chain(std::iter::once(local_id.clone()))
+                    .filter(|name| !name.is_empty())
+                    .min()
+                    .unwrap_or_default();
+                let hardware_ok = kubespray::hardware_meets_k8s_requirements(
                     host_mem_total_mb(),
                     std::thread::available_parallelism()
                         .map(|n| n.get() as u32)
                         .unwrap_or(1),
-                ) && kubespray::preflight(&workers).await.is_ok()
-                {
-                    info!(
-                        workers = workers.len(),
-                        "发现空白网络多节点且 kubespray 能力门禁通过：由本机引导标准 K8s，不再按 K3s 候选等待"
-                    );
-                    return Ok(false);
+                );
+                if leader == local_id && hardware_ok {
+                    let mut attempts = 0;
+                    loop {
+                        if kubespray::preflight(&workers).await.is_ok() {
+                            info!(
+                                workers = workers.len(),
+                                "发现空白网络多节点且各节点硬件/prep 就绪：由本机引导标准 K8s"
+                            );
+                            return Ok(false);
+                        }
+                        attempts += 1;
+                        if attempts >= 20 {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
                 }
             }
             on_discovery_error(e, discovery::overlay_peer_present().await).await
@@ -880,6 +910,9 @@ async fn join_if_discovered() -> Result<bool> {
 async fn on_discovery_error(e: anyhow::Error, peers_present: bool) -> Result<bool> {
     if peers_present {
         info!("overlay 有 peer 但没有可达 server（{e}）：按候选节点重试 join，不新建控制面");
+        if let Err(error) = install_prep_unit().await {
+            warn!("worker prep 服务未能装上（{error:#}）；控制机可能无法免密 SSH 到本节点");
+        }
         install_join_agent_unit().await?;
         Ok(true)
     } else {
@@ -904,13 +937,18 @@ const ADMITTER_BIN_PATH: &str = "/usr/local/bin/cogneva-bootstrap";
 /// The unit body is kept as a pure function so its contract can be tested
 /// without writing to `/etc`. The service retries only failures: a successful
 /// join exits, and the next boot runs the same idempotent command again.
-fn join_agent_unit(cn_mirror: bool) -> String {
-    let environment = if cn_mirror {
+fn worker_unit_environment(cn_mirror: bool) -> String {
+    if cn_mirror {
         "Environment=\"COGNEVA_BOOTSTRAP_NONINTERACTIVE=1\"\n\
          Environment=\"COGNEVA_CN_MIRROR=1\"\n"
+            .to_string()
     } else {
-        "Environment=\"COGNEVA_BOOTSTRAP_NONINTERACTIVE=1\"\n"
-    };
+        "Environment=\"COGNEVA_BOOTSTRAP_NONINTERACTIVE=1\"\n".to_string()
+    }
+}
+
+fn join_agent_unit(cn_mirror: bool) -> String {
+    let environment = worker_unit_environment(cn_mirror);
     format!(
         "[Unit]\n\
          Description=Cogneva zero-touch join (this node runs its own agent join)\n\
@@ -986,6 +1024,58 @@ async fn install_join_agent_unit() -> Result<()> {
     info!(
         "节点侧自动入群单元已启用；join 失败会按 RestartSec 重试，成功后单元退出，重启再幂等检查"
     );
+    Ok(())
+}
+
+/// Worker-side prep service unit. It runs on every blank candidate so the
+/// control node can read hardware and authorize its SSH key without assuming
+/// SSH already exists.
+fn prep_unit_path() -> PathBuf {
+    std::env::var("COGNEVA_PREP_UNIT_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| join_agent_unit_path().with_file_name("cogneva-prep.service"))
+}
+
+fn prep_unit(cn_mirror: bool) -> String {
+    let environment = worker_unit_environment(cn_mirror);
+    format!(
+        "[Unit]\n\
+         Description=Cogneva blank-node preparation service (hardware + SSH bootstrap)\n\
+         After=network-online.target easytier.service\n\
+         Wants=network-online.target\n\
+         \n\
+         [Service]\n\
+         Type=simple\n\
+         {environment}\
+         ExecStart=/usr/local/bin/cogneva-bootstrap prep-serve\n\
+         Restart=always\n\
+         RestartSec=5\n\
+         \n\
+         [Install]\n\
+         WantedBy=multi-user.target\n"
+    )
+}
+
+async fn install_prep_unit() -> Result<()> {
+    let exe = std::env::current_exe().context("读不到引导器自身路径")?;
+    let bin = bootstrap_bin_path();
+    if exe.as_path() != bin.as_path() {
+        if let Some(parent) = bin.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(&exe, &bin)
+            .with_context(|| format!("复制引导器到 {} 失败", bin.display()))?;
+    }
+    let unit_path = prep_unit_path();
+    if let Some(parent) = unit_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&unit_path, prep_unit(cn_mirror()))
+        .with_context(|| format!("写 {} 失败", unit_path.display()))?;
+    run("systemctl", &["daemon-reload"]).await?;
+    run("systemctl", &["enable", "cogneva-prep.service"]).await?;
+    run("systemctl", &["restart", "cogneva-prep.service"]).await?;
+    info!("worker prep 服务已启用（硬件查询 + SSH 准备）");
     Ok(())
 }
 
@@ -4631,7 +4721,8 @@ async fn main() -> Result<()> {
         | cli::Command::Join
         | cli::Command::JoinAgentInstall
         | cli::Command::Admitter
-        | cli::Command::AdmitterInstall => {}
+        | cli::Command::AdmitterInstall
+        | cli::Command::PrepServe => {}
     }
 
     tracing_subscriber::fmt()
@@ -4650,6 +4741,12 @@ async fn main() -> Result<()> {
     // before anything that reads or provisions a cluster from this machine.
     if command == cli::Command::Join {
         return join_cluster().await;
+    }
+
+    // `prep-serve` is the worker side of blank multi-node provisioning: it
+    // answers hardware reads and installs/authorizes SSH before kubespray runs.
+    if command == cli::Command::PrepServe {
+        return prep::serve().await;
     }
 
     // `admitter` is the cluster side of the same handshake: it answers LAN
@@ -4810,8 +4907,11 @@ async fn main() -> Result<()> {
                 annotate_this_node().await;
             }
             Distro::K3s => ensure_multi_node_cluster(&hw).await?,
-            // kubespray：跑官方镜像新建标准 Kubernetes（本机为控制面，发现的节点作 worker）。
-            Distro::Kubespray => kubespray::run_kubespray(&decision.workers).await?,
+            // kubespray：先经 worker prep 装好 SSH/python3 并授权控制机公钥，再跑标准 K8s 供给。
+            Distro::Kubespray => {
+                kubespray::prepare_workers(&decision.workers).await?;
+                kubespray::run_kubespray(&decision.workers).await?;
+            }
         }
     }
     if decision.distro == Distro::K3s {

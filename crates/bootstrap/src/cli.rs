@@ -62,6 +62,8 @@ pub enum Command {
     /// the same write reachable on its own, so an existing cluster can converge
     /// the unit without re-running the whole bootstrap.
     AdmitterInstall,
+    /// Serve the worker preparation API on a blank candidate node.
+    PrepServe,
     /// Answer discovery broadcasts and hand join tokens to new peers.
     ///
     /// The cluster side of zero-touch onboarding: one process per site, run by
@@ -89,6 +91,7 @@ Cogneva 元启动引导器
     cogneva-bootstrap governance  把渲染产物里的 ResourceQuota/LimitRange apply 到集群
     cogneva-bootstrap join        以 agent 身份加入已有 K3s server（新节点自己执行）
     cogneva-bootstrap join-agent-install  安装/刷新节点侧自动入群单元（首启与重启都生效）
+    cogneva-bootstrap prep-serve  在空白候选节点上提供硬件查询与 SSH 准备接口
     cogneva-bootstrap admitter    回答发现广播、给新 peer 发加入凭证（集群侧常驻）
     cogneva-bootstrap admitter-install  只安装/刷新 admitter 的 systemd 单元，不装别的
 
@@ -160,6 +163,8 @@ impl Command {
             Some("join") => Err(args[1].clone()),
             Some("join-agent-install") if args.len() == 1 => Ok(Self::JoinAgentInstall),
             Some("join-agent-install") => Err(args[1].clone()),
+            Some("prep-serve") if args.len() == 1 => Ok(Self::PrepServe),
+            Some("prep-serve") => Err(args[1].clone()),
             Some("admitter") if args.len() == 1 => Ok(Self::Admitter),
             Some("admitter") => Err(args[1].clone()),
             Some("admitter-install") if args.len() == 1 => Ok(Self::AdmitterInstall),
@@ -209,6 +214,8 @@ mod tests {
             Ok(Command::JoinAgentInstall)
         );
         assert_eq!(parse(&["join-agent-install", "x"]), Err("x".into()));
+        assert_eq!(parse(&["prep-serve"]), Ok(Command::PrepServe));
+        assert_eq!(parse(&["prep-serve", "x"]), Err("x".into()));
         assert_eq!(parse(&["admitter"]), Ok(Command::Admitter));
         assert_eq!(parse(&["admitter", "x"]), Err("x".into()));
         assert_eq!(parse(&["admitter-install"]), Ok(Command::AdmitterInstall));
