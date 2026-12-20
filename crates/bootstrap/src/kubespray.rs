@@ -235,8 +235,7 @@ pub(crate) async fn ensure_container_runner() -> Result<String> {
         return Ok("nerdctl".into());
     }
     info!("安装 podman（用于运行 kubespray 容器）...");
-    run("apt-get", &["update"]).await?;
-    run("apt-get", &["install", "-y", "podman"]).await?;
+    sh_on(None, &package_install_command("podman")).await?;
     Ok("podman".into())
 }
 
@@ -322,9 +321,9 @@ async fn sh_on_capture(target: &str, remote_cmd: &str) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// 预检：python3（kubespray 目标节点依赖）+ 本机 SSH 自可达（all-in-one ansible
-/// 经 127.0.0.1 连本机）。target 为 None 表示本机。
-async fn ensure_python(target: Option<&str>) -> Result<()> {
+/// Install one package using whichever package manager the target has.
+/// Dependencies are not preconditions: the provisioning path installs them.
+fn package_install_command(package: &str) -> String {
     // 远端节点的 apt 源不归我们改（那是别人机器上的配置）。这里不用 `timeout`
     // 包住整条 apt：到点就杀会杀了正在落盘的 dpkg，留下一个坏掉的包数据库，而
     // 安装本身可能只差最后几个包。改用 apt 自己的连接级界——一次连接多久没有
@@ -332,13 +331,21 @@ async fn ensure_python(target: Option<&str>) -> Result<()> {
     // 这两个数都只判「这一条连接/这把锁停住了」，不判「整个安装跑了多久」。
     let apt = "apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
                -o Acquire::Retries=2 -o DPkg::Lock::Timeout=300";
+    format!(
+        "if command -v apt-get >/dev/null 2>&1; then ({apt} update && {apt} install -y {package}); \
+         elif command -v dnf >/dev/null 2>&1; then dnf install -y {package}; \
+         elif command -v yum >/dev/null 2>&1; then yum install -y {package}; \
+         elif command -v apk >/dev/null 2>&1; then apk add {package}; \
+         else echo 'no package manager to install {package}' >&2; exit 1; fi"
+    )
+}
+
+/// 预检：python3（kubespray 目标节点依赖）+ 本机 SSH 自可达（all-in-one ansible
+/// 经 127.0.0.1 连本机）。target 为 None 表示本机。
+async fn ensure_python(target: Option<&str>) -> Result<()> {
     let ensure = format!(
-        "python3 --version >/dev/null 2>&1 || \
-         if command -v apt-get >/dev/null 2>&1; then ({apt} update && {apt} install -y python3); \
-         elif command -v dnf >/dev/null 2>&1; then dnf install -y python3; \
-         elif command -v yum >/dev/null 2>&1; then yum install -y python3; \
-         elif command -v apk >/dev/null 2>&1; then apk add python3; \
-         else echo 'no python3 and no package manager' >&2; exit 1; fi"
+        "python3 --version >/dev/null 2>&1 || ({})",
+        package_install_command("python3")
     );
     sh_on(target, &ensure).await
 }
@@ -346,14 +353,11 @@ async fn ensure_python(target: Option<&str>) -> Result<()> {
 /// 保证 root 能以密钥免密 SSH 到本机 127.0.0.1（kubespray 容器经 host 网络连本机）。
 async fn ensure_localhost_ssh() -> Result<()> {
     // 确保 sshd 在跑。
-    sh_on(
-        None,
-        "command -v sshd >/dev/null 2>&1 || (apt-get -o Acquire::http::Timeout=30 \
-         -o Acquire::https::Timeout=30 -o Acquire::Retries=2 -o DPkg::Lock::Timeout=300 \
-         update && apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
-         -o Acquire::Retries=2 -o DPkg::Lock::Timeout=300 install -y openssh-server)",
-    )
-    .await?;
+    let sshd_install = format!(
+        "command -v sshd >/dev/null 2>&1 || ({})",
+        package_install_command("openssh-server")
+    );
+    sh_on(None, &sshd_install).await?;
     sh_on(
         None,
         "(systemctl start ssh 2>/dev/null || service ssh start 2>/dev/null || true)",
@@ -404,44 +408,17 @@ async fn ssh_succeeds(target: &str, remote_cmd: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Non-mutating capability gate for choosing standard K8s automatically.
+/// Non-mutating access gate for choosing standard K8s automatically.
 ///
-/// Everything here reads what the blank network already offers: a local
-/// container runner and python3, SSH plus python3 on every discovered worker,
-/// and the kubespray image registry. It must not install packages or write
-/// SSH keys -- a failure here is the signal to fall back to K3s before any
-/// standard-K8s provisioning starts.
+/// Only hard access facts belong here: every discovered worker must be
+/// reachable over passwordless SSH and must not already be part of a K3s/K8s
+/// cluster. Tool dependencies (podman/docker/nerdctl, python3, sshd, kubespray
+/// image) are installed or downloaded by the provisioning step after the
+/// decision -- an environment that merely lacks them is not rejected.
 pub(crate) async fn preflight(workers: &[String]) -> Result<()> {
-    // Dependencies that are merely absent are not a reason to reject K8s: the
-    // provisioning step installs them. The gate only needs either a runner
-    // that can start the kubespray container or a package manager that can
-    // install one (podman), plus the same installability for python3/sshd.
-    // Existing containerd/nerdctl hosts qualify through nerdctl; a bare image
-    // with only apt/dnf/yum/apk qualifies through installing the runner.
-    let has_installer = command_exists("apt-get").await
-        || command_exists("dnf").await
-        || command_exists("yum").await
-        || command_exists("apk").await;
-    let has_runner = command_exists("podman").await
-        || command_exists("docker").await
-        || command_exists("nerdctl").await;
-    if !has_runner && !has_installer {
-        bail!("本机没有 podman/docker/nerdctl，也没有可安装它们的包管理器");
-    }
-    if !command_exists("python3").await && !has_installer {
-        bail!("本机缺少 python3，也没有可安装它的包管理器");
-    }
     for worker in workers {
         if !ssh_succeeds(worker, "true").await {
             bail!("工作节点 {worker} SSH 免密不可达");
-        }
-        if !ssh_succeeds(
-            worker,
-            "python3 --version >/dev/null 2>&1 || command -v apt-get >/dev/null 2>&1 || command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1 || command -v apk >/dev/null 2>&1",
-        )
-        .await
-        {
-            bail!("工作节点 {worker} 既没有 python3 也没有可安装它的包管理器");
         }
         if !ssh_succeeds(
             worker,
@@ -451,15 +428,6 @@ pub(crate) async fn preflight(workers: &[String]) -> Result<()> {
         {
             bail!("工作节点 {worker} 已经运行 Kubernetes/K3s，不是空白供给目标");
         }
-    }
-    let cn = cn_mirror();
-    let proxies = proxies_for(docker_mirror_host().await);
-    let image = kubespray_image(cn, &proxies).await;
-    let registry = image.split('/').next().unwrap_or("");
-    if registry.is_empty()
-        || !probe_alive(&format!("https://{registry}/v2/"), download::PROBE).await
-    {
-        bail!("kubespray 镜像仓库 {registry} 不可达（image={image}）");
     }
     Ok(())
 }
