@@ -175,19 +175,25 @@ async fn completion_missing(
         .filter(|item| item.is_in_batch() && batch_ids.contains(&item.id))
         .cloned()
         .collect();
+    let selected_ids: std::collections::HashSet<&str> =
+        selected.iter().map(|item| item.id.as_str()).collect();
+    let unresolved: Vec<String> = batch_ids
+        .iter()
+        .filter(|id| {
+            !selected_ids.contains(id.as_str())
+                && !view.reached.contains(*id)
+                && !view.exempt.contains(*id)
+        })
+        .cloned()
+        .collect();
+    if !unresolved.is_empty() {
+        return Err(format!(
+            "轮书批次里的条目在台账里找不到（既不在批次也不在已达/豁免）：{}",
+            unresolved.join("、")
+        )
+        .into());
+    }
     if selected.is_empty() {
-        let unresolved: Vec<String> = batch_ids
-            .iter()
-            .filter(|id| !view.reached.contains(*id) && !view.exempt.contains(*id))
-            .cloned()
-            .collect();
-        if !unresolved.is_empty() {
-            return Err(format!(
-                "轮书批次里的条目在台账里一条都找不到：{}",
-                unresolved.join("、")
-            )
-            .into());
-        }
         return Ok(Vec::new());
     }
 
