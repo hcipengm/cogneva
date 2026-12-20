@@ -245,6 +245,23 @@ for key in "${OOB_KEYS[@]}"; do
     || echo "  ${key}: 内部对象副本删除失败（下次运行会再试）" >&2
 done
 
+# 退场键：旧版本把对象存储身份写成一份手工 JSON 文件，由容器启动时原样读取。
+# 现在身份由 s3-access-key / s3-secret-key 两个键在容器启动时派生，这份文件没有
+# 任何读者；旧安装里残留的那份凭据副本要在这里删掉，否则它就一直留在整对象可读
+# 的 Secret 里，像是仍有人在手工维护。只删这一份已知退场键，不按「不在表里的
+# 都删」推断——运维写进内部对象的键必须保留。
+RETIRED_KEYS=(
+  seaweedfs-s3.json
+)
+echo "==> 清理退场键（${SECRET}，幂等）"
+retired_keys="$(secret_keys_of "$SECRET")"
+for key in "${RETIRED_KEYS[@]}"; do
+  printf '%s\n' "${retired_keys}" | grep -qx -- "${key}" || continue
+  kubectl_write -n "$NS" patch secret "$SECRET" --type=json \
+    -p="[{\"op\":\"remove\",\"path\":\"/data/${key}\"}]" \
+    || echo "  ${key}: 退场键删除失败（下次运行会再试）" >&2
+done
+
 # 内部密钥：缺失（或为空）才生成随机值；非空则保留。
 ensure_random() {
   ensure_random_in "$SECRET" "$1"
