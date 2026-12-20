@@ -611,3 +611,4 @@ if [ "$STANDBY_CRON_SUSPENDED" = 1 ]; then
     STANDBY_CRON_SUSPENDED=0
 fi
 echo "==> 恢复完成"
+echo "==> 凭证未随包恢复：内部密钥由安装路径重新生成；带外凭证（LLM 上游、平台 token、git 私钥等）请经向导或外部密钥系统重新注入。"
