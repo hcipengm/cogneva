@@ -50,7 +50,7 @@ run_block() {
     : >"${CREATED_LOG}"
     (
         set -euo pipefail
-        NS=cogneva
+        export NS=cogneva
         # shellcheck disable=SC1090
         source "${work}/block.sh"
         restore_instance_identity "${dir}" || exit 1
