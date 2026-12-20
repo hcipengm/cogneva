@@ -613,38 +613,6 @@ pub fn cargo_jobs() -> Option<u64> {
     (width > 0).then_some(width)
 }
 
-/// Per-job memory budget for a site source-build, derived from the same
-/// calibrated build cost the gate uses: one full release build's peak RSS
-/// divided by the cores one build fans out over.  A site Job passes this to
-/// its shell so it can size cargo parallelism from its own cgroup limit and
-/// the node's current available memory instead of guessing a constant.
-fn job_peak_mib_for(peak_rss_mib: u64, demand_cores: f64) -> u64 {
-    if peak_rss_mib == 0 || !demand_cores.is_finite() || demand_cores <= 0.0 {
-        return 0;
-    }
-    ((peak_rss_mib as f64 / demand_cores).ceil() as u64).max(1)
-}
-
-pub(crate) fn job_peak_mib() -> u64 {
-    let value = global()
-        .map(|gate| {
-            let (tuning, _) = gate.tuning_in_force();
-            job_peak_mib_for(
-                (tuning.build_peak_rss_bytes >> 20) as u64,
-                tuning.build_demand_cores,
-            )
-        })
-        .unwrap_or(0);
-    if value > 0 {
-        return value;
-    }
-    let shipped = Tuning::shipped();
-    job_peak_mib_for(
-        (shipped.build_peak_rss_bytes >> 20) as u64,
-        shipped.build_demand_cores,
-    )
-}
-
 /// Records the peak resident memory of a build this process ran.
 ///
 /// A free function rather than a method reached through the deployer, because
@@ -5326,16 +5294,6 @@ mod tests {
             lock_dir: dir.to_string_lossy().into_owned(),
             ..BuildGateConfig::default()
         }))
-    }
-
-    #[test]
-    fn the_site_build_per_job_memory_budget_follows_the_calibrated_build_cost() {
-        let base = job_peak_mib_for(4481, 4.1);
-        assert_eq!(base, 1093);
-        assert!(job_peak_mib_for(8962, 4.1) > base);
-        assert!(job_peak_mib_for(4481, 8.2) < base);
-        assert_eq!(job_peak_mib_for(0, 4.1), 0);
-        assert_eq!(job_peak_mib_for(4481, 0.0), 0);
     }
 
     // proves: changeVerification.cargoBuildJobs

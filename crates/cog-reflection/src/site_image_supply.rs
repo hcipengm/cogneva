@@ -213,48 +213,100 @@ if [ -d /usr/lib/cni ] || [ -d /usr/libexec/cni ] || [ -d /usr/local/libexec/cni
     printf '[network]\nnetwork_backend = "cni"\n' > /work/containers.conf
     export CONTAINERS_CONF=/work/containers.conf
 fi
-# 并行度由实测输入共同决定：build_gate 已发布的「单构建峰值 / 核需求」给出每路
-# 预算（部署配置里的实测校准值），再看本容器 cgroup 内存上限、宿主当前
-# MemAvailable 与 cgroup CPU 配额；任一输入变化，jobs 跟着变。没有预算时退到串行。
+
 cgroup_v2="$(awk -F: '$1=="0" && $2=="" {print $3}' /proc/self/cgroup 2>/dev/null | head -1)"
 cgroup_mem="$(awk -F: '$2=="memory" {print $3}' /proc/self/cgroup 2>/dev/null | head -1)"
-mem_limit=""
-for limit_file in "/sys/fs/cgroup${cgroup_v2}/memory.max" /sys/fs/cgroup/memory.max "/sys/fs/cgroup/memory${cgroup_mem}/memory.limit_in_bytes" /sys/fs/cgroup/memory/memory.limit_in_bytes; do
-    if [ -r "$limit_file" ]; then
-        mem_limit="$(cat "$limit_file" 2>/dev/null || true)"
-        [ -n "$mem_limit" ] && break
-    fi
-done
-case "$mem_limit" in
-    ''|max|*[!0-9]*) mem_mib="$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 1024)" ;;
-    *) mem_mib=$((mem_limit / 1048576)) ;;
-esac
-[ "$mem_mib" -gt 0 ] 2>/dev/null || mem_mib=1024
-mem_avail="$(awk '/^MemAvailable:/{print int($2/1024)}' /proc/meminfo 2>/dev/null || true)"
-case "$mem_avail" in ''|*[!0-9]*) mem_avail=0 ;; esac
-if [ "$mem_avail" -gt 0 ] && [ "$mem_avail" -lt "$mem_mib" ]; then
-    mem_mib="$mem_avail"
+cgroup_cpu="$(awk -F: '$2=="cpu" {print $3}' /proc/self/cgroup 2>/dev/null | head -1)"
+cgroup_dir=""
+if [ -n "$cgroup_v2" ] && [ -d "/sys/fs/cgroup${cgroup_v2}" ]; then
+    cgroup_dir="/sys/fs/cgroup${cgroup_v2}"
+elif [ -n "$cgroup_mem" ] && [ -d "/sys/fs/cgroup/memory${cgroup_mem}" ]; then
+    cgroup_dir="/sys/fs/cgroup/memory${cgroup_mem}"
 fi
+
+# 构建可用内存与 CPU 宽度全部从当前环境读取：容器 cgroup 上限、宿主
+# MemAvailable（两者取较小）、cgroup CPU 配额/在线 CPU。
+mem_budget_bytes=""
+for limit_file in "${cgroup_dir:+$cgroup_dir/memory.max}" /sys/fs/cgroup/memory.max "${cgroup_dir:+$cgroup_dir/memory.limit_in_bytes}" /sys/fs/cgroup/memory/memory.limit_in_bytes; do
+    [ -n "$limit_file" ] && [ -r "$limit_file" ] || continue
+    v="$(cat "$limit_file" 2>/dev/null || true)"
+    case "$v" in
+        ''|max|*[!0-9]*) ;;
+        *) if [ "$v" -gt 0 ]; then mem_budget_bytes="$v"; break; fi ;;
+    esac
+done
+avail_kb="$(awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo 2>/dev/null || true)"
+case "$avail_kb" in
+    ''|*[!0-9]*) ;;
+    *) avail_bytes=$((avail_kb * 1024)); if [ -z "$mem_budget_bytes" ] || [ "$avail_bytes" -lt "$mem_budget_bytes" ]; then mem_budget_bytes="$avail_bytes"; fi ;;
+esac
 cpu_jobs="$(nproc 2>/dev/null || echo 1)"
 case "$cpu_jobs" in ''|*[!0-9]*) cpu_jobs=1 ;; esac
-for cpu_file in "/sys/fs/cgroup${cgroup_v2}/cpu.max" /sys/fs/cgroup/cpu.max; do
-    if [ -r "$cpu_file" ]; then
-        set -- $(cat "$cpu_file" 2>/dev/null || true)
-        if [ "${1:-max}" != "max" ] && [ "${2:-0}" -gt 0 ] 2>/dev/null; then
-            cpu_jobs=$(( ($1 + $2 - 1) / $2 ))
-        fi
-        break
+for cpu_file in "${cgroup_dir:+$cgroup_dir/cpu.max}" /sys/fs/cgroup/cpu.max; do
+    [ -n "$cpu_file" ] && [ -r "$cpu_file" ] || continue
+    set -- $(cat "$cpu_file" 2>/dev/null || true)
+    if [ "${1:-max}" != "max" ] && [ "${2:-0}" -gt 0 ] 2>/dev/null; then
+        cpu_jobs=$(( ($1 + $2 - 1) / $2 ))
     fi
+    break
 done
-peak_mib="${CARGO_BUILD_JOB_PEAK_MIB:-}"
-case "$peak_mib" in ''|*[!0-9]*) peak_mib=0 ;; esac
-if [ "$peak_mib" -gt 0 ]; then
-    cargo_jobs=$((mem_mib / peak_mib))
-    [ "$cargo_jobs" -lt 1 ] && cargo_jobs=1
-    [ "$cargo_jobs" -gt "$cpu_jobs" ] && cargo_jobs="$cpu_jobs"
-else
-    cargo_jobs=1
+if [ -n "$cgroup_cpu" ]; then
+    quota_f="/sys/fs/cgroup/cpu${cgroup_cpu}/cpu.cfs_quota_us"
+    period_f="/sys/fs/cgroup/cpu${cgroup_cpu}/cpu.cfs_period_us"
+    if [ -r "$quota_f" ] && [ -r "$period_f" ]; then
+        q="$(cat "$quota_f" 2>/dev/null || true)"; p="$(cat "$period_f" 2>/dev/null || true)"
+        case "$q$p" in ''|*[!0-9]*) ;; *) if [ "${q:-0}" -gt 0 ] && [ "${p:-0}" -gt 0 ]; then cpu_jobs=$(( (q + p - 1) / p )); fi ;; esac
+    fi
 fi
+
+# 每节点自适应：首次构建用 1 路并实测本容器 cgroup 的匿名内存峰值，之后用
+# 实测每路预算与当前内存/CPU 上限求并行度；若上一次尝试在构建中被杀，下一次
+# 上限压到那次路数减一。没有固定容量常量。
+state_dir=/var/lib/containers
+per_job_file="$state_dir/site-build-cargo-per-job-bytes"
+attempt_file="$state_dir/site-build-cargo-attempt-jobs"
+cap_file="$state_dir/site-build-cargo-jobs-cap"
+per_job=0
+if [ -r "$per_job_file" ]; then
+    v="$(cat "$per_job_file" 2>/dev/null || true)"
+    case "$v" in ''|*[!0-9]*) ;; *) per_job="$v" ;; esac
+fi
+cap=0
+if [ -r "$cap_file" ]; then
+    v="$(cat "$cap_file" 2>/dev/null || true)"
+    case "$v" in ''|*[!0-9]*) ;; *) cap="$v" ;; esac
+fi
+if [ -r "$attempt_file" ]; then
+    v="$(cat "$attempt_file" 2>/dev/null || true)"
+    rm -f "$attempt_file" 2>/dev/null || true
+    case "$v" in
+        ''|*[!0-9]*) ;;
+        *) if [ "$v" -gt 1 ]; then
+               new_cap=$((v - 1))
+               if [ "$cap" -le 0 ] || [ "$new_cap" -lt "$cap" ]; then
+                   cap="$new_cap"
+                   printf '%s\n' "$cap" > "$cap_file" 2>/dev/null || true
+               fi
+           fi ;;
+    esac
+fi
+cargo_jobs=1
+if [ "$per_job" -gt 0 ] && [ -n "$mem_budget_bytes" ]; then
+    cargo_jobs=$((mem_budget_bytes / per_job))
+fi
+[ "$cargo_jobs" -lt 1 ] && cargo_jobs=1
+[ "$cargo_jobs" -gt "$cpu_jobs" ] && cargo_jobs="$cpu_jobs"
+if [ "$cap" -gt 0 ] && [ "$cargo_jobs" -gt "$cap" ]; then cargo_jobs="$cap"; fi
+[ "$cargo_jobs" -lt 1 ] && cargo_jobs=1
+
+sample_cgroup_anon() {
+    [ -n "$cgroup_dir" ] && [ -r "$cgroup_dir/memory.stat" ] || { echo 0; return; }
+    awk '$1=="anon"{a=$2} $1=="total_rss"{t=$2} $1=="rss"{r=$2} END{print (a>0?a:(t>0?t:r))+0}' "$cgroup_dir/memory.stat" 2>/dev/null || echo 0
+}
+cgroup_oom_kills() {
+    [ -n "$cgroup_dir" ] && [ -r "$cgroup_dir/memory.events" ] || { echo 0; return; }
+    awk '$1=="oom_kill"{print $2; exit}' "$cgroup_dir/memory.events" 2>/dev/null || echo 0
+}
 local_registry="${LOCAL_REGISTRY_HOST%/}"
 push_image="$SITE_REGISTRY_HOST/cogneva:$TAG"
 src_image="$WRITER_REGISTRY_HOST/cogneva:$TAG"
@@ -429,7 +481,50 @@ for remote in $SOURCE_REMOTES; do
     rm -rf /work/worktree
     mkdir -p /work/worktree
     if (cd /work/worktree && git init -q && git remote add origin "$remote" && (git fetch -q origin "$REV" || git fetch -q origin main) && git checkout -q "$REV"); then
+        rm -f /tmp/cgroup-anon-peak /tmp/cgroup-anon-peak.tmp 2>/dev/null || true
+        printf '%s\n' "$cargo_jobs" > "$attempt_file" 2>/dev/null || true
+        (
+            max_anon=0
+            while :; do
+                v="$(sample_cgroup_anon)"
+                case "$v" in ''|*[!0-9]*) v=0 ;; esac
+                [ "$v" -gt "$max_anon" ] && max_anon="$v"
+                printf '%s\n' "$max_anon" > /tmp/cgroup-anon-peak.tmp 2>/dev/null && mv /tmp/cgroup-anon-peak.tmp /tmp/cgroup-anon-peak 2>/dev/null || true
+                sleep 0.2
+            done
+        ) &
+        sampler=$!
+        oom_before="$(cgroup_oom_kills)"
         if (cd /work/worktree && buildah --root "$root" --runroot "$runroot" bud --isolation chroot --network host --tls-verify=false --build-arg "VERSION=$REV" --build-arg "GIT_REVISION=$REV" --build-arg "VERSION_ID=$REV" --build-arg "CARGO_BUILD_JOBS=$cargo_jobs" $mirror_args -t "$push_image" -f Dockerfile .); then
+            build_ok=1
+        else
+            build_ok=0
+        fi
+        kill "$sampler" 2>/dev/null || true
+        wait "$sampler" 2>/dev/null || true
+        oom_after="$(cgroup_oom_kills)"
+        rm -f "$attempt_file" 2>/dev/null || true
+        if [ "$oom_after" -gt "$oom_before" ] 2>/dev/null; then
+            if [ "$cargo_jobs" -gt 1 ]; then
+                new_cap=$((cargo_jobs - 1))
+                if [ "$cap" -le 0 ] || [ "$new_cap" -lt "$cap" ]; then
+                    cap="$new_cap"
+                    printf '%s\n' "$cap" > "$cap_file" 2>/dev/null || true
+                fi
+            fi
+            echo "site-image-supply: cargo build hit cgroup OOM at jobs=$cargo_jobs; retrying lower next time" >&2
+            exit 1
+        fi
+        if [ "$build_ok" = 1 ]; then
+            peak="$(cat /tmp/cgroup-anon-peak 2>/dev/null || echo 0)"
+            case "$peak" in ''|*[!0-9]*) peak=0 ;; esac
+            if [ "$peak" -gt 0 ]; then
+                observed_per_job=$(( (peak + cargo_jobs - 1) / cargo_jobs ))
+                if [ "$observed_per_job" -gt "$per_job" ]; then
+                    per_job="$observed_per_job"
+                    printf '%s\n' "$per_job" > "$per_job_file" 2>/dev/null || true
+                fi
+            fi
             built_rev="$(image_revision "$push_image")"
             if [ "$built_rev" != "$REV" ]; then
                 echo "site-image-supply source build produced revision ${built_rev:-<empty>} instead of $REV" >&2
@@ -442,7 +537,6 @@ for remote in $SOURCE_REMOTES; do
         fi
     fi
 done
-
 # 4. cross-site tunnel: last resort only, after every earlier path failed.
 if [ "${TUNNEL_FALLBACK:-0}" = "1" ]; then
     if buildah --root "$root" --runroot "$runroot" pull --tls-verify=false "$src_image"; then
@@ -520,7 +614,6 @@ pub fn site_build_job(spec: &SiteBuildJobSpec<'_>, registry_port: u16) -> Value 
                             {"name": "SITE_REGISTRY_URL", "value": url},
                             {"name": "WRITER_REGISTRY_HOST", "value": writer},
                             {"name": "SOURCE_REMOTES", "value": spec.source_remotes},
-                            {"name": "CARGO_BUILD_JOB_PEAK_MIB", "value": crate::build_gate::job_peak_mib().to_string()},
                             {"name": "TUNNEL_FALLBACK", "value": "1"}
                         ],
                         "volumeMounts": [
@@ -709,8 +802,11 @@ mod tests {
         assert!(script.contains("--build-arg \"CARGO_BUILD_JOBS=$cargo_jobs\""));
         assert!(script.contains("/proc/self/cgroup"));
         assert!(script.contains("/memory.max"));
-        assert!(script.contains("CARGO_BUILD_JOB_PEAK_MIB"));
+        assert!(script.contains("site-build-cargo-per-job-bytes"));
+        assert!(script.contains("site-build-cargo-attempt-jobs"));
+        assert!(script.contains("sample_cgroup_anon"));
         assert!(!script.contains("/ 1536"));
+        assert!(!script.contains("CARGO_BUILD_JOB_PEAK_MIB"));
         assert!(script.contains("docker.m.daocloud.io"));
         for mount in ["/host-usr", "/host-run"] {
             let volumes = job
@@ -725,10 +821,6 @@ mod tests {
             .pointer("/spec/template/spec/containers/0/env")
             .and_then(Value::as_array)
             .expect("env");
-        assert!(env.iter().any(|e| {
-            e.get("name") == Some(&json!("CARGO_BUILD_JOB_PEAK_MIB"))
-                && e.get("value") == Some(&json!(crate::build_gate::job_peak_mib().to_string()))
-        }));
         assert!(env.iter().any(|e| {
             e.get("name") == Some(&json!("SITE_REGISTRY_HOST"))
                 && e.get("value")
