@@ -35,10 +35,6 @@ pub(crate) const MANIFEST_FORMAT: &str = "cogneva.registry.backup/v1";
 // cap: fixed — zstd's balanced level; the archive is for restore, not a tuned
 // compression-ratio knob. The bytes are on the writer's disk either way.
 const ZSTD_LEVEL: i32 = 3;
-// cap: bound — the object writer receives one chunk per call; the size is the
-// caller's staging bound, not a cap on the archive, and one chunk is the most
-// this process holds beyond the streaming encoder's own window.
-const UPLOAD_CHUNK_BYTES: usize = 1_048_576;
 // cap: fixed — the archive is a shell of the registry's own store; the mode is
 // the registry's blob mode, not a permission policy this deployment tunes.
 const ARCHIVE_FILE_MODE: u32 = 0o644;
@@ -212,11 +208,13 @@ impl ChannelWriter {
 
 impl Write for ChannelWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        for chunk in buf.chunks(UPLOAD_CHUNK_BYTES) {
-            self.tx
-                .blocking_send(UploadMessage::Chunk(chunk.to_vec()))
-                .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "object upload stopped"))?;
-        }
+        // One send per write call: the compression encoder owns the slice
+        // length, so this helper adds no chunk-size bound of its own and only
+        // holds the bytes the encoder just produced until the upload task takes
+        // them.
+        self.tx
+            .blocking_send(UploadMessage::Chunk(buf.to_vec()))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "object upload stopped"))?;
         Ok(buf.len())
     }
 

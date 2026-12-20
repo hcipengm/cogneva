@@ -19,7 +19,7 @@ const DISCIPLINES: &[(&str, &str, &str)] = &[
     (
         "常量不许人拍",
         "crates/cogneva/tests/rust_capacity_constants_registry_test.rs",
-        "没有 `cap: bound`／`cap: fixed` 与理由的常量，以及 `derived` 却指不出读数的那一类",
+        "没有 `cap: fixed` 与理由的常量、仍写已退场 `bound` 的常量，以及 `derived` 却指不出读数的那一类",
     ),
     (
         "决定不许交给人",

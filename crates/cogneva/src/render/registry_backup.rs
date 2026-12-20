@@ -49,9 +49,10 @@ const FAILED_JOBS_HISTORY: u32 = 3;
 // would only hit the same failed upload.
 const BACKOFF_LIMIT: u32 = 1;
 
-// cap: bound — the archive is streaming; the request floor only has to schedule
-// the pod. The limit leaves room for zstd and tar while the object store
-// keeps the archive, not this process.
+// cap: fixed — the cluster LimitRange seed convention for one container:
+// by default request 50m/64Mi and limit 500m/512Mi are the declared resources of a unit;
+// the backup job declares the same seed shape and streams the archive while
+// the object store keeps the bytes.
 const BACKUP_CPU_REQUEST: &str = "50m";
 const BACKUP_MEMORY_REQUEST: &str = "64Mi";
 const BACKUP_CPU_LIMIT: &str = "500m";

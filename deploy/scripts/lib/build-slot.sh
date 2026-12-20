@@ -35,7 +35,7 @@
 #   COGNEVA_BUILD_SLOT_POLL_SECS       how often to look again while waiting.
 #   COGNEVA_BUILD_RESERVE_FRESH_SECS   how long another work's claim on the next
 #                                      build counts as still being asked for.
-#   COGNEVA_BUILD_SERVED_LINES         how many works the served record keeps.
+#   COGNEVA_BUILD_SERVED_LINES         optional cap on how many works the served record keeps.
 #   COGNEVA_BUILD_SLOT_REPORT          a file to append `<waited>\t<held>\t<name>`
 #                                      to after each run; unset prints the line only.
 
@@ -44,8 +44,7 @@ build_slot_own_lock="${COGNEVA_BUILD_LOCK_FILE:-${HOME}/.local/state/cogneva/bui
 build_slot_wait="${COGNEVA_BUILD_SLOT_WAIT_SECS:-7200}"
 build_slot_poll="${COGNEVA_BUILD_SLOT_POLL_SECS:-5}"
 build_slot_reserve_fresh="${COGNEVA_BUILD_RESERVE_FRESH_SECS:-900}"
-# cap: bound — 与门里 SERVED_RECORD_CAP 同值的界，远高于实际不同名字数
-build_slot_served_lines="${COGNEVA_BUILD_SERVED_LINES:-64}"
+build_slot_served_lines="${COGNEVA_BUILD_SERVED_LINES:-}"
 
 # A non-numeric or empty value falls back to the default rather than reaching an
 # arithmetic expansion, where it would turn a knob into a crash.
@@ -68,7 +67,7 @@ build_slot_num() { # build_slot_num <value> <default>
 build_slot_wait="$(build_slot_num "${build_slot_wait}" 7200)"
 build_slot_poll="$(build_slot_num "${build_slot_poll}" 5)"
 build_slot_reserve_fresh="$(build_slot_num "${build_slot_reserve_fresh}" 900)"
-build_slot_served_lines="$(build_slot_num "${build_slot_served_lines}" 64)"
+build_slot_served_lines="$(build_slot_num "${build_slot_served_lines}" "")"
 
 build_slot_warn() { printf 'build slot: %s\n' "$*" >&2; }
 
@@ -193,8 +192,9 @@ build_slot_record_served() { # build_slot_record_served <name>
     [ -d "${build_slot_gate_dir}" ] && [ -w "${build_slot_gate_dir}" ] || return 0
     now=$(date +%s)
     tmp="${file}.$$"
-    # One line per name and the newest `${build_slot_served_lines}` works: a
-    # work that serves again is not served twice, it is served later. Two
+    # One line per name; when COGNEVA_BUILD_SERVED_LINES is set the newest that
+    # many works are kept. A work that serves again is not served twice, it is
+    # served later. Two
     # writers at once -- this client and the gate process -- lose each other's
     # line rather than interleave halves, and a lost line costs the waiting
     # work one more stand-down, never a turn taken from it.
@@ -203,7 +203,9 @@ build_slot_record_served() { # build_slot_record_served <name>
             awk -F'\t' -v me="$1" \
                 'NF == 2 && $1 ~ /^[0-9]+$/ && $2 != "" && $2 != me' "${file}"
         printf '%s\t%s\n' "${now}" "$1"
-    } | sort -t $'\t' -k1,1n | tail -n "${build_slot_served_lines}" >"${tmp}" 2>/dev/null &&
+    } | sort -t $'\t' -k1,1n \
+      | { if [ -n "${build_slot_served_lines}" ]; then tail -n "${build_slot_served_lines}"; else cat; fi; } \
+      >"${tmp}" 2>/dev/null &&
         mv -f -- "${tmp}" "${file}" 2>/dev/null || rm -f -- "${tmp}" 2>/dev/null
     return 0
 }

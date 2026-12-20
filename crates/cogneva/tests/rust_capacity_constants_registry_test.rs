@@ -7,10 +7,10 @@
 //! one leaf, one judgement, `derived` or `fixed`. A chart leaf is
 //! read at run time, so `derived` is something a leaf can be -- a measurement
 //! moves it. A `const` cannot: its value is fixed when the crate is compiled and
-//! no later reading moves it. The words a constant can carry are therefore
-//! `bound` (pinned against the world; the reason says what pins it, and a loop
-//! that could have moved it but does not is the debt stated there) and `fixed`
-//! (not a dial; the reason names the agreement it comes from). `derived` is
+//! no later reading moves it. The word a constant can carry is therefore
+//! `fixed` (not a dial; the reason names the agreement it comes from); the old
+//! `bound` word is no longer part of the vocabulary and is refused like any
+//! other unknown word. `derived` is
 //! refused on a constant on purpose: a constant that claims to follow a reading
 //! is exactly the shape that let a hand-measured figure outlive its measurement
 //! and start reading as a fact about the deployment. When a reading really does
@@ -20,13 +20,13 @@
 //! Rust had nothing, so a number describing the machine could be typed into a
 //! `const` and nothing anywhere asked where it came from.
 //!
-//! The answer lives on the constant, as a `// cap: bound` or `// cap: fixed`
-//! line in the comment block right above it: one word for which kind of answer
-//! this is, and a reason after a dash. The reason goes on that same line rather
-//! than in the prose above, because a block can describe a number without ever
-//! saying why it is the number it is -- `/// Default capacity for the stream.`
-//! is prose, and it answers nothing -- so a rule that accepts prose accepts a
-//! description in place of a decision.
+//! The answer lives on the constant, as a `// cap: fixed` line in the comment
+//! block right above it: the word names the agreement the number comes from,
+//! and the reason after a dash names which agreement. The reason goes on that
+//! same line rather than in the prose above, because a block can describe a
+//! number without ever saying why it is the number it is -- `/// Default
+//! capacity for the stream.` is prose, and it answers nothing -- so a rule that
+//! accepts prose accepts a description in place of a decision.
 //!
 //! It used to live in a table beside the code with a row per constant,
 //! and that table was the same number restated twice: its `value` column was
@@ -102,16 +102,13 @@ const CAP_MARKER: &str = "// cap:";
 
 /// 常量能给的答案。
 ///
-/// 词表不是一份名单（旧写法是 `["bound", "fixed"]`），而是一组变体：每个答案都在
-/// 判词里有一个消费者——`Bound` 进那条只减不增的基线，`Fixed` 进界形那一问，
-/// `Derived` 在 [`refuses`] 里被拒。[`refuses`] 对 `parse` 的结果穷举匹配，所以
-/// **加一个变体在那里编译不过**，必须当场决定它是被接受还是被拒；它要真的出现在
-/// 判词里，还得在 `parse` 里给一个词、在另外两问里各想一遍。数组写法没有这个性质：
-/// 往数组里加一个词，既不用谁处理它，也不会有人注意到判词根本没读过它。
+/// 词表不是一份名单（旧写法是 `["bound", "fixed"]`），而是一组变体：`Fixed`
+/// 是常量唯一能站的答案，`Derived` 在 [`refuses`] 里被拒（常量在编译时定死，
+/// 跟随不了读数）；`bound` 已不在词表里，写了就是「没听说过的词」。[`refuses`]
+/// 对 `parse` 的结果穷举匹配，所以**加一个变体在那里编译不过**，必须当场决定它是
+/// 被接受还是被拒。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Answer {
-    /// 被某个事实钉住；理由说明是什么钉的。
-    Bound,
     /// 不是旋钮，是一项约定；理由点名是哪一条。
     Fixed,
     /// 图那一侧的词，一个常量给不出：它的值在编译时就定死了。
@@ -123,7 +120,6 @@ impl Answer {
     /// 消费者；解析不出这个词的标记仍按「没听说过的词」报，不是按任何一个答案报。
     fn parse(word: &str) -> Option<Answer> {
         match word {
-            "bound" => Some(Answer::Bound),
             "fixed" => Some(Answer::Fixed),
             "derived" => Some(Answer::Derived),
             _ => None,
@@ -138,7 +134,7 @@ struct Row {
     file: String,
     name: String,
     value: String,
-    /// `bound` or `fixed`; empty when the constant carries no marker.
+    /// `fixed` (or a legacy/unknown word); empty when the constant carries no marker.
     source: String,
     /// The reason after the dash. Empty means the marker is a label and nothing
     /// else, which is the thing this test exists to refuse.
@@ -561,7 +557,7 @@ fn refuses(rows: &[Row]) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>)
                 moves.push(format!("{}:{} = {}", row.file, row.name, row.value));
                 continue;
             }
-            Some(Answer::Bound) | Some(Answer::Fixed) => {}
+            Some(Answer::Fixed) => {}
             None => {
                 unknown.push(format!(
                     "{}:{} says `cap: {}`",
@@ -580,7 +576,7 @@ fn refuses(rows: &[Row]) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>)
     (unmarked, unknown, moves, unreasoned)
 }
 
-/// A `// cap: bound` says which kind of answer the number is; the reason after
+/// A `// cap: fixed` says which kind of answer the number is; the reason after
 /// the dash says what the answer rests on. Only the second is checkable, and a
 /// block of prose above is not a substitute for it: `/// Default capacity for
 /// the stream.` describes the number and answers nothing, so a rule that takes
@@ -602,26 +598,26 @@ fn every_capacity_number_in_rust_says_where_it_comes_from() {
     assert!(
         unmarked.is_empty(),
         "these written numbers say nothing about where they come from. Put a line in \
-         the block above each one -- `// cap: bound` when the value is pinned, \
-         `// cap: fixed` when it is not a dial -- and the reason it rests on after a \
-         dash. The reason goes on that same line, not in the prose above: a block can \
-         describe a number without saying why it is that one:\n{}",
+         the block above each one -- `// cap: fixed` when it is not a dial -- and the \
+         reason it rests on after a dash. The reason goes on that same line, not in \
+         the prose above: a block can describe a number without saying why it is that \
+         one:\n{}",
         unmarked.join("\n")
     );
     assert!(
         unknown.is_empty(),
-        "these say something the vocabulary does not accept; a constant answers either \
-         `bound` (say what pins it) or `fixed` (name the agreement it comes from):\n{}",
+        "these say something the vocabulary does not accept; a constant answers `fixed` \
+         (name the agreement it comes from), while `bound` is no longer a word at all:\n{}",
         unknown.join("\n")
     );
     assert!(
         moves.is_empty(),
         "these claim to follow a reading, and a constant cannot: its value is fixed \
          when the crate is compiled, so no measurement moves it and a test that \
-         changes its input can only change it through a rebuild. Label the pinned \
-         value `bound` (say what pins it) or the agreement `fixed` (name it). A \
-         value a reading really moves gets its derivation -- and its evidence -- on \
-         the value that moves, not on a const that restates the number:\n{}",
+         changes its input can only change it through a rebuild. Name the agreement \
+         in a `fixed` line, or move the value to a reading-driven binding. A value a \
+         reading really moves gets its derivation -- and its evidence -- on the \
+         value that moves, not on a const that restates the number:\n{}",
         moves.join("\n")
     );
     assert!(
@@ -662,154 +658,23 @@ fn base_rows(root: &Path, current: &[Row]) -> Vec<Row> {
     rows
 }
 
-/// 每个文件答 `bound` 的条数。
-fn bound_counts(rows: &[Row]) -> BTreeMap<String, u64> {
-    let mut by_file: BTreeMap<String, u64> = BTreeMap::new();
-    for row in rows {
-        if Answer::parse(&row.source) == Some(Answer::Bound) {
-            *by_file.entry(row.file.clone()).or_default() += 1;
-        }
-    }
-    by_file
-}
-
-/// Compare the tree against the baseline: files over their count, and files below
-/// what the baseline holds.
+/// `bound` 不再是常量的答案：写了它按词表外的词拒收，不再留一条只减不增的欠账。
 ///
-/// Separate from the test so the refusal can be pinned on a handful of files: a
-/// rule that only reads the real tree cannot show that it would catch one file
-/// growing while another shrinks by the same amount, which is exactly the shape
-/// a total would call green.
-fn judge_bound_census(
-    by_file: &BTreeMap<String, u64>,
-    baseline: &BTreeMap<String, u64>,
-) -> (Vec<String>, Vec<String>) {
-    let over: Vec<String> = by_file
-        .iter()
-        .filter_map(|(file, count)| {
-            let allowed = baseline.get(file).copied().unwrap_or(0);
-            (*count > allowed).then(|| format!("{file}: {count} > {allowed}"))
-        })
-        .collect();
-    let stale: Vec<String> = baseline
-        .iter()
-        .filter_map(|(file, allowed)| {
-            let now = by_file.get(file).copied().unwrap_or(0);
-            (now < *allowed).then(|| format!("{file}: {now} < {allowed}"))
-        })
-        .collect();
-    (over, stale)
-}
-
+/// 原来这里有一条 `bound` 的基线棘轮（按文件计、跟基分支走）。词表删掉 `bound`
+/// 之后，欠账变成当场红，基线不再存在——债还完了，棘轮跟着退场。
 #[test]
-fn the_uncheckable_bound_answer_only_comes_down() {
-    let root = repo_root();
-    let scanned = scan(&root, &production_sources(&root));
-    let by_file = bound_counts(&scanned);
-    let baseline = bound_counts(&base_rows(&root, &scanned));
-
-    let (over, stale) = judge_bound_census(&by_file, &baseline);
-
-    assert!(
-        over.is_empty(),
-        "these files carry more `bound` constants than the base branch does. `bound` is \
-         the one answer nothing checks, so the debt only comes down: name the agreement \
-         in a `fixed` line, or compute the value at run time from the setting or the \
-         reading it follows:\n{}",
-        over.join("\n")
+fn a_bound_word_is_outside_the_vocabulary() {
+    let rows = production_rows(
+        "// cap: bound — 钉住\nconst OLD_DEBT: u64 = 1;\n",
+        "probe.rs",
     );
-    if !stale.is_empty() {
-        eprintln!(
-            "STALE: these files carry fewer `bound` constants than the base branch; that \
-             is a repaid debt, not a refusal:\n{}",
-            stale.join("\n")
-        );
-    }
-}
-
-/// A file that grows while another shrinks is red, even when the two cancel out.
-///
-/// This is the shape a total would read as green, and the reason the counts are
-/// per file. The shrinking file is also the half that must not red: a repaid
-/// debt prints STALE -- a baseline is a reading, not a quota.
-#[test]
-fn the_bound_ratchet_counts_per_file_not_in_total() {
-    let by_file = BTreeMap::from([
-        ("crates/a/src/one.rs".to_string(), 1),
-        ("crates/b/src/two.rs".to_string(), 1),
-    ]);
-    let baseline = BTreeMap::from([
-        ("crates/a/src/one.rs".to_string(), 2),
-        ("crates/b/src/two.rs".to_string(), 0),
-    ]);
-    let (over, stale) = judge_bound_census(&by_file, &baseline);
+    let (_, unknown, moves, unreasoned) = refuses(&rows);
     assert_eq!(
-        over,
-        vec!["crates/b/src/two.rs: 1 > 0".to_string()],
-        "the growth in two.rs must be red on its own file even though one.rs shrank by one"
+        unknown,
+        vec!["probe.rs:OLD_DEBT says `cap: bound`".to_string()],
+        "`bound` must be refused as an unknown word, not accepted as a kind"
     );
-    assert_eq!(
-        stale,
-        vec!["crates/a/src/one.rs: 1 < 2".to_string()],
-        "a repaid debt is a stale row to lower, not a refusal"
-    );
-}
-
-/// 基线跟着基分支走，不是跟着这棵树走。
-///
-/// 用一棵自己的仓钉住这件事：`refs/remotes/origin/main` 指向旧提交，工作分支再往前
-/// 走一笔，[`base_text`] 读到的仍是基分支上那一份；把基分支挪到新提交，同一个问题
-/// 就换一个答案。这是这条判据的「换输入 ⇒ 值跟着变」——一张写在本文件里的表两个
-/// 方向都做不到：它既不会因为基分支前进而变，也不会因为这一笔多写一条而变。
-#[test]
-fn the_baseline_follows_the_base_branch_not_the_tree() {
-    let root = std::env::temp_dir().join(format!("cog-base-tree-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("crates/probe/src")).unwrap();
-    let rel = "crates/probe/src/probe.rs";
-    let write = |body: &str| std::fs::write(root.join(rel), body).unwrap();
-    let git = |args: &[&str]| -> String {
-        let out = std::process::Command::new("git")
-            .current_dir(&root)
-            .args(args)
-            .output()
-            .unwrap_or_else(|e| panic!("git {args:?}: {e}"));
-        assert!(
-            out.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    };
-    let bounds_in = |rev: &str| -> u64 {
-        let text = base_text(&root, rev, rel).expect("the file is on the base branch");
-        *bound_counts(&production_rows(&text, rel))
-            .get(rel)
-            .unwrap_or(&0)
-    };
-
-    git(&["init", "-q", "-b", "main"]);
-    git(&["config", "user.email", "gate@example.invalid"]);
-    git(&["config", "user.name", "gate"]);
-    write("// cap: bound — 一条\nconst ONE: u64 = 1;\n");
-    git(&["add", "-A"]);
-    git(&["commit", "-q", "-m", "one bound"]);
-    let first = git(&["rev-parse", "HEAD"]);
-    git(&["update-ref", "refs/remotes/origin/main", &first]);
-
-    // 工作分支往前走一笔：多一条 `bound`。基线不动。
-    write(
-        "// cap: bound — 一条\nconst ONE: u64 = 1;\n\n// cap: bound — 又一条\nconst TWO: u64 = 2;\n",
-    );
-    git(&["commit", "-q", "-am", "two bounds"]);
-    assert_eq!(base_rev(&root), first, "基分支还停在旧提交上");
-    assert_eq!(bounds_in(&base_rev(&root)), 1, "基线读的是基分支那一份");
-
-    // 基分支前进之后，同一个问题的答案跟着变。
-    let head = git(&["rev-parse", "HEAD"]);
-    git(&["update-ref", "refs/remotes/origin/main", &head]);
-    assert_eq!(bounds_in(&base_rev(&root)), 2, "基分支挪了，基线跟着挪");
-    std::fs::remove_dir_all(&root).ok();
+    assert!(moves.is_empty() && unreasoned.is_empty());
 }
 
 /// The refusal this census exists for, pinned on a tree written for the purpose.
@@ -820,9 +685,9 @@ fn the_baseline_follows_the_base_branch_not_the_tree() {
 /// with a prose block above it and no reason on its own line is a label, and the
 /// block saying something `about` the number does not make it an answer. The
 /// row claiming `derived` is refused for a different reason -- a constant cannot
-/// follow a reading -- and the row carrying a real reason is the one the rule
-/// must not touch, so a version that simply refused every marker cannot pass
-/// either.
+/// follow a reading -- the old `bound` word is outside the vocabulary, and the
+/// row carrying a real reason is the one the rule must not touch, so a version
+/// that simply refused every marker cannot pass either.
 #[test]
 fn a_marker_is_a_label_until_it_carries_its_reason() {
     let root = std::env::temp_dir().join(format!("cog-cap-marker-{}", std::process::id()));
@@ -832,10 +697,10 @@ fn a_marker_is_a_label_until_it_carries_its_reason() {
         src.join("numbers.rs"),
         r##"
 /// Default capacity for the stream.
-// cap: bound
+// cap: fixed
 pub const PROSE_ONLY: usize = 256;
 
-// cap: bound
+// cap: fixed
 pub const A_LABEL: usize = 8;
 
 // cap: fixed — 一小时：值得归因的构建跑几十分钟，更短会把一次构建显示成一串小的
@@ -847,6 +712,9 @@ pub const UNMARKED: usize = 4;
 // cap: 凭空捏的
 pub const INVENTED: usize = 2;
 
+// cap: bound — 钉住
+pub const BOUND_WORD: usize = 32;
+
 // cap: derived — 跟着读数走
 // keep: 删掉这个界：跟着读数走
 pub const FOLLOWS_A_READING: usize = 16;
@@ -856,8 +724,8 @@ pub const FOLLOWS_A_READING: usize = 16;
     let rows = scan(&root, &sources_of_tree(&root));
     assert_eq!(
         rows.len(),
-        6,
-        "the fixture declares six numbers and the scan read {} of them: the walk is \
+        7,
+        "the fixture declares seven numbers and the scan read {} of them: the walk is \
          broken, not the fixture",
         rows.len()
     );
@@ -869,8 +737,11 @@ pub const FOLLOWS_A_READING: usize = 16;
     );
     assert_eq!(
         unknown,
-        vec!["crates/probe/src/numbers.rs:INVENTED says `cap: 凭空捏的`".to_string()],
-        "a word outside the vocabulary went unreported"
+        vec![
+            "crates/probe/src/numbers.rs:BOUND_WORD says `cap: bound`".to_string(),
+            "crates/probe/src/numbers.rs:INVENTED says `cap: 凭空捏的`".to_string(),
+        ],
+        "a word outside the vocabulary, including the retired `bound`, went unreported"
     );
     assert_eq!(
         moves,
@@ -1841,15 +1712,15 @@ fn is_bound_shaped(name: &str) -> bool {
 
 /// 界形的常量不许标成 `fixed`。
 ///
-/// 常量的词表只有两个词：`bound`（被某个事实钉住，理由说明是什么钉的）与
-/// `fixed`（不是旋钮，是一项约定，比如协议端口）。而一个名字就是界形的常量
+/// 常量的词表只剩 `fixed`（不是旋钮，是一项约定，比如协议端口）；界形的常量
 /// ——`MAX_*`、`MIN_*`、`*_LIMIT`、`*_RETRY`、`*_TIMEOUT`、`*_CAP`——既不是协议常数，
-/// 也不是"量出来的"：它是一条把未发生的事拦在外面的规则。
+/// 也不是"量出来的"：它是一条把未发生的事拦在外面的规则，而 `bound` 这个栖身处
+/// 已经退场。
 ///
 /// 这种数的合法归宿与图里那张表一样：**被一条读数导出，或者不存在**。豁免的名额
 /// 不在这个文件里，而在基准分支上——基线是「这一笔之前就有哪些界形常量标着
-/// `fixed`」，由 [`base_rows`] 现量；新提出一条就是红，把旧的那条还清（改成
-/// `bound` 或删掉）它就自己从基线里消失，不需要谁来删一行。
+/// `fixed`」，由 [`base_rows`] 现量；新提出一条就是红，把旧的那条还清（删掉或移出
+/// 常量面）它就自己从基线里消失，不需要谁来删一行。
 #[test]
 fn a_bound_shaped_constant_is_never_fixed() {
     let root = repo_root();
@@ -1877,7 +1748,7 @@ fn a_bound_shaped_constant_is_never_fixed() {
     assert!(
         new.is_empty(),
         "这几条名字就是界形的常量却标着 `fixed`：\n{}\n\
-         界不是约定：它要么由一条读数导出（`bound` + 理由写明是什么钉的），\
+         界不是约定：它要么由一条读数导出（移到运行期绑定），\
          要么删掉，改用进度检测与事实反馈。",
         new.iter()
             .map(|line| format!("  {line}"))

@@ -1,6 +1,6 @@
 //! 配置里那些「没人说它凭什么取这个数」的默认值，只许减。
 //!
-//! 常量面上的 `// cap: bound` 已经有棘轮（`deploy/scripts/tests/bounds-census-shapes.test.sh` 与 `scripts/bounds-census.py`；更早的 `the_census_finds_no_undisposed_bound_or_loss_test.rs` 已退休），
+//! 常量面上的 `// cap: fixed` 已经由登记表与普查器守着（`deploy/scripts/tests/bounds-census-shapes.test.sh` 与 `scripts/bounds-census.py`；更早的 `the_census_finds_no_undisposed_bound_or_loss_test.rs` 已退休），
 //! 但同一个病在配置面上换了两个形状，两个都没有东西守着：
 //!
 //! - `fn default_xxx() -> T`：serde 的默认函数，值是函数体里那一行；
@@ -8,7 +8,7 @@
 //!
 //! 两者在运行期与「跟着读数走的默认值」同形——读数变了它不变时，纸上和代码里都看不出
 //! 差别，直到有人按旧数算错一次。判法沿用常量面：那一行（或紧挨着它的上一行）写了
-//! `// cap: bound` 或 `// cap: fixed`，就算**声明过来源**，不进这本账；没写的就记在
+//! `// cap: fixed` 或 `// cap: derived`，就算**声明过来源**，不进这本账；没写的就记在
 //! 账上，只许减。减的办法只有两条：改成由一条读数算出（并补一条换输入值就跟着变的
 //! 测试），或删掉这个默认让它由别的读数看见。
 //!
@@ -20,7 +20,7 @@
 use crate::common::routes::repo_root;
 use crate::common::rust_production::production_texts;
 
-/// 长在那一行上面的判词块：块里有一行 `// cap: bound|fixed` 就算声明过来源。
+/// 长在那一行上面的判词块：块里有一行 `// cap: fixed` 或 `// cap: derived` 就算声明过来源；`bound` 已退场。
 ///
 /// 看整段相邻注释、而不是只看上一行：房里的写法是 `cap:` 说来源、`keep:` 说删了会
 /// 坏成什么，`keep:` 常排在最后——只读上一行时，**写得最完整的那几条反而被判成
@@ -32,7 +32,7 @@ fn declared(lines: &[&str], index: usize) -> bool {
         i -= 1;
         let line = lines[i].trim_start();
         if line.starts_with("//") {
-            if line.contains("// cap: bound") || line.contains("// cap: fixed") {
+            if line.contains("// cap: fixed") || line.contains("// cap: derived") {
                 return true;
             }
             continue;
@@ -193,6 +193,16 @@ fn without_strings(text: &str) -> String {
         i += 1;
     }
     out
+}
+
+#[test]
+fn bound_no_longer_declares_a_config_default() {
+    let fixed = ["// cap: fixed — 约定", "fn default_x() -> u64 {"];
+    let derived = ["// cap: derived — 读数", "fn default_x() -> u64 {"];
+    let bound = ["// cap: bound — 已退场", "fn default_x() -> u64 {"];
+    assert!(declared(&fixed, 1), "cap: fixed 仍算声明过来源");
+    assert!(declared(&derived, 1), "cap: derived 仍算声明过来源");
+    assert!(!declared(&bound, 1), "cap: bound 已退场，不再算声明过来源");
 }
 
 #[test]

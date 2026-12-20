@@ -23,8 +23,20 @@ ok()  { printf 'ok    - %s\n' "$1"; pass=$((pass + 1)); }
 bad() { printf 'FAIL- %s\n' "$1" >&2; fail=$((fail + 1)); }
 
 cat >"$tree/crates/a/src/x.rs" <<'RS'
-// cap: bound — 一份标记面的标本：它自己说了这个界从哪来
+// cap: fixed — 一份标记面的标本：它自己说了这个界从哪来
 pub const BATCH_SIZE: usize = 16;
+
+// cap: bound — 已退场的词，仍要被认出来并按未处置拒绝
+pub const LEGACY_BOUND_LIMIT: usize = 8;
+
+// cap: fixed — 夹具：这条常量已被处置，名字会被 by-constant 认出来
+// keep: 删掉后这条夹具失去对照，由本测试兜住
+pub const ALREADY_DISPOSED_CAP: usize = 4;
+
+// cap: bound — 提到 ALREADY_DISPOSED_CAP，且带 keep 与 wall，仍必须被拒
+// keep: 删掉后这条绕过夹具消失，由 LEGACY_BOUND_BYPASS 的断言兜住
+// wall: 等一次回包；等不到记事件；可以续跑
+pub const LEGACY_BOUND_BYPASS: usize = 2;
 
 /// 一个 serde 默认值：它不是一个人拍的界，而是「没写时怎么办」的那条约定。
 fn default_timeout_secs() -> u64 {
@@ -215,6 +227,12 @@ PY
 [ "$(disposition NEIGHBOR_MAX_C)" = reason-incomplete ] \
     && ok "处置归属：自己没写第一问就是理由不全" \
     || bad "没有判词的常量被邻居兜住了（$(disposition NEIGHBOR_MAX_C)）"
+[ "$(disposition LEGACY_BOUND_LIMIT)" = undisposed ] \
+    && ok "词表：已退场的 bound 标记按未处置拒绝" \
+    || bad "bound 标记没有被拒绝（$(disposition LEGACY_BOUND_LIMIT)）"
+[ "$(disposition LEGACY_BOUND_BYPASS)" = undisposed ] \
+    && ok "词表：bound 不能被 keep/wall/by-constant 绕过" \
+    || bad "bound 被早返回兜成了已处置（$(disposition LEGACY_BOUND_BYPASS)）"
 
 # 面六 shell-clocks：宿主脚本里写死的时钟界。
 out=$(rows shell-clocks); rc=$?
