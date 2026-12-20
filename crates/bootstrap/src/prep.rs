@@ -89,8 +89,11 @@ async fn authorize_key(key: &str) -> Result<()> {
     crate::run("sh", &["-c", &script]).await?;
     let ssh_dir = Path::new("/root/.ssh");
     std::fs::create_dir_all(ssh_dir)?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(ssh_dir, std::fs::Permissions::from_mode(0o700))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(ssh_dir, std::fs::Permissions::from_mode(0o700))?;
+    }
     let auth = ssh_dir.join("authorized_keys");
     let existing = match std::fs::read_to_string(&auth) {
         Ok(text) => text,
@@ -106,7 +109,11 @@ async fn authorize_key(key: &str) -> Result<()> {
         updated.push('\n');
         std::fs::write(&auth, updated)?;
     }
-    std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o600))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o600))?;
+    }
     Ok(())
 }
 
