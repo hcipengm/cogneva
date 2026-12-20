@@ -13,13 +13,12 @@
 //! 生成要的改动也从**树**里读（`Agent` 读 checkout 的入口），不采信模型自己敲出来的
 //! 补丁文本——那份是「关于文件的散文」。
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use cog_agent::ToolRegistry;
 use cog_collaboration::actors::EvaluatorActor;
-use cog_core::{RuntimeConfig, StateBackend as _};
-use cog_orchestrator::batch_edit::{compose, fingerprint, run_loop, BatchGenerator, BatchId};
+use cog_core::RuntimeConfig;
+use cog_orchestrator::batch_edit::{run_loop, BatchGenerator, CompletionReview};
 
 /// 这个入口以谁的名义跑：声明在环境里，不在代码里编一个不存在的员工。
 const AGENT_ID_ENV: &str = "COGNEVA_BATCH_EDITOR";
@@ -45,34 +44,25 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
         Some(corpus) => BatchGenerator::from_agent(generator_agent).with_corpus(corpus),
         None => BatchGenerator::from_agent(generator_agent),
     };
-    let evaluator = EvaluatorActor::new(evaluator_agent);
-    let mut rounds = run_loop(&root, &generator).await?;
-    // Mechanical touch-point precheck is not the terminal judgement: the
-    // completion review is a separate semantic call reading the tree against
-    // each terminal/now/gap. When it names what is still missing, hand that
-    // back to the generator and loop until the review passes or stops moving.
-    let mut seen: HashSet<String> = HashSet::default();
-    loop {
-        let missing = completion_missing(&evaluator).await?;
-        if missing.is_empty() {
-            break;
-        }
-        if !seen.insert(fingerprint(&missing)) {
-            let ids: Vec<String> = missing.iter().map(|(id, _)| id.clone()).collect();
-            return Err(format!(
-                "batch-edit: 完成判的缺口清单又回到了见过的状态（{}）；再问一次只会是同一份输入",
-                ids.join("、")
-            )
-            .into());
-        }
-        let request = compose(&root, &missing);
-        let batch = BatchId::from_ids(missing.iter().map(|(id, _)| id.clone()));
-        generator.generate(&batch, &request).await?;
-        rounds += 1;
-        rounds += run_loop(&root, &generator).await?;
-    }
+    let gate = CompletionGate {
+        evaluator: EvaluatorActor::new(evaluator_agent),
+    };
+    let rounds = run_loop(&root, &generator, Some(&gate)).await?;
     println!("batch-edit: 这一批到终态了，{rounds} 轮生成");
     Ok(())
+}
+
+struct CompletionGate {
+    evaluator: EvaluatorActor,
+}
+
+#[async_trait::async_trait]
+impl CompletionReview for CompletionGate {
+    async fn missing(&self) -> Result<Vec<(String, String)>, String> {
+        completion_missing(&self.evaluator)
+            .await
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// 造出这一次生成/完成判用的员工：同一个执行器后端、同一批内建工具、同一个模型入口。
@@ -100,65 +90,161 @@ fn build_agent(
 async fn completion_missing(
     evaluator: &EvaluatorActor,
 ) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
-    let url = std::env::var(cog_core::env::DATABASE_URL).map_err(|_| {
-        format!(
-            "{} 没有声明：完成判要读任务事实正本",
-            cog_core::env::DATABASE_URL
-        )
-    })?;
-    let pool = sqlx::PgPool::connect(&url).await?;
-    let backend = cog_storage::PostgresStateBackend::new(pool);
-    let view = cog_collaboration::actors::ledger::load_view(Some(&backend))
+    use cog_collaboration::actors::ledger;
+
+    let backend: Option<Arc<dyn cog_core::StateBackend>> =
+        match std::env::var(cog_core::env::DATABASE_URL) {
+            Ok(url) => {
+                let pool = sqlx::PgPool::connect(&url).await?;
+                Some(Arc::new(cog_storage::PostgresStateBackend::new(pool)))
+            }
+            Err(_) => None,
+        };
+    let view = ledger::load_view(backend.as_deref())
         .await
         .map_err(|e| format!("完成判读不到任务事实：{e}"))?;
-    let workspace = cog_collaboration::actors::ledger::declared_task_graph()
-        .unwrap_or_else(|| "default".to_string());
-    let tasks: HashMap<String, cog_core::Task> = backend
-        .dag_get_all_tasks(&workspace)
-        .await?
-        .into_iter()
-        .map(|task| (task.id.clone(), task))
+    let batch_ids = view
+        .round_repo
+        .as_deref()
+        .and_then(ledger::active_round_batch)
+        .ok_or_else(|| "完成判读不到开着的一轮或它的批次".to_string())?;
+    let selected: Vec<cog_core::contract::ledger_item::LedgerItem> = view
+        .items
+        .iter()
+        .filter(|item| item.is_in_batch() && batch_ids.contains(&item.id))
+        .cloned()
         .collect();
-    let mut missing = Vec::new();
-    for item in &view.items {
-        let task = tasks.get(&item.id);
-        let goal = task
-            .and_then(|task| {
-                task.input
-                    .get("goal")
-                    .and_then(|value| value.as_str())
-                    .or_else(|| task.input.get("task").and_then(|value| value.as_str()))
-            })
-            .unwrap_or_default();
-        let definition = task.and_then(|task| {
-            task.input
+    if selected.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let task_graph_mode = view.origin.starts_with("任务图 ");
+    let mut groups: std::collections::BTreeMap<
+        String,
+        (
+            String,
+            Option<String>,
+            Vec<cog_core::DesignDocRef>,
+            Vec<cog_core::contract::ledger_item::LedgerItem>,
+        ),
+    > = std::collections::BTreeMap::new();
+    for item in selected {
+        let mut goal = String::new();
+        let mut definition: Option<String> = None;
+        let mut design_docs = Vec::new();
+        if task_graph_mode {
+            let backend = backend
+                .as_deref()
+                .ok_or_else(|| "任务图台账需要数据库连接，完成判读不到设计文档".to_string())?;
+            let workspace = ledger::declared_task_graph()
+                .ok_or_else(|| "任务图台账没有声明工作区".to_string())?;
+            let task = backend
+                .dag_get_task(&workspace, &item.id)
+                .await
+                .map_err(|e| format!("完成判读不到任务 {}：{e}", item.id))?
+                .ok_or_else(|| {
+                    format!("完成判在任务图工作区 {workspace} 里找不到任务 {}", item.id)
+                })?;
+            goal = task
+                .input
+                .get("goal")
+                .and_then(|value| value.as_str())
+                .or_else(|| task.input.get("task").and_then(|value| value.as_str()))
+                .unwrap_or_default()
+                .to_string();
+            if goal.is_empty() {
+                goal = task.terminal.clone();
+            }
+            definition = task
+                .input
                 .get("definition")
                 .and_then(|value| value.as_str())
-        });
-        let design_docs = task.map(|task| task.design_docs.as_slice()).unwrap_or(&[]);
+                .map(str::to_string);
+            design_docs = task.design_docs.clone();
+        }
+        let key = format!(
+            "{goal}\u{0}{}\u{0}{}",
+            definition.as_deref().unwrap_or_default(),
+            serde_json::to_string(&design_docs)?
+        );
+        let entry = groups
+            .entry(key)
+            .or_insert_with(|| (goal, definition, design_docs, Vec::new()));
+        entry.3.push(item);
+    }
+
+    let mut missing = Vec::new();
+    for (goal, definition, design_docs, items) in groups.into_values() {
         let result = evaluator
             .completion_evaluation_with_design_docs(
-                goal,
-                std::slice::from_ref(item),
-                definition,
-                design_docs,
+                &goal,
+                &items,
+                definition.as_deref(),
+                &design_docs,
             )
             .await;
         if let Some(cause) = result.terminal_env_failure_reason() {
-            return Err(format!("完成判没有答出来（{}）：{cause}", item.id).into());
+            return Err(format!("完成判没有答出来：{cause}").into());
+        }
+        if !design_docs.is_empty() {
+            let verifier_answered = result
+                .details
+                .as_ref()
+                .and_then(|details| details.get("verifier_verdicts"))
+                .and_then(|value| value.as_array())
+                .is_some_and(|verdicts| !verdicts.is_empty());
+            if !verifier_answered {
+                return Err("独立 verifier 没有答出来：不把它折成作品缺口".into());
+            }
         }
         if result.verdict != cog_collaboration::Verdict::Pass || result.score != Some(100) {
-            let reason = if result.feedback.trim().is_empty() {
-                "完成判没有通过".to_string()
-            } else {
-                result.feedback.clone()
-            };
-            missing.push((item.id.clone(), reason));
+            let main_verdicts = result
+                .details
+                .as_ref()
+                .and_then(|details| details.get("verdicts").or(Some(details)))
+                .and_then(|value| value.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let verifier_verdicts = result
+                .details
+                .as_ref()
+                .and_then(|details| details.get("verifier_verdicts"))
+                .and_then(|value| value.as_array())
+                .cloned()
+                .unwrap_or_default();
+            for item in items {
+                let reason_for = |verdicts: &[serde_json::Value]| -> Option<String> {
+                    verdicts.iter().find_map(|verdict| {
+                        if verdict.get("id").and_then(|id| id.as_str()) == Some(item.id.as_str())
+                            && verdict.get("ok").and_then(|ok| ok.as_bool()) == Some(false)
+                        {
+                            verdict
+                                .get("reason")
+                                .and_then(|reason| reason.as_str())
+                                .map(str::to_string)
+                        } else {
+                            None
+                        }
+                    })
+                };
+                let mut reasons = Vec::new();
+                if let Some(reason) = reason_for(&main_verdicts) {
+                    reasons.push(reason);
+                }
+                if let Some(reason) = reason_for(&verifier_verdicts) {
+                    reasons.push(format!("verifier: {reason}"));
+                }
+                if reasons.is_empty() && result.feedback.trim().is_empty() {
+                    reasons.push("完成判没有通过".to_string());
+                } else if reasons.is_empty() {
+                    reasons.push(result.feedback.clone());
+                }
+                missing.push((item.id, reasons.join("; ")));
+            }
         }
     }
     Ok(missing)
 }
-
 /// 造出模型入口与内建工具，供生成者与完成判者共用。
 fn build_components(
 ) -> Result<(Arc<dyn cog_core::LlmClient>, ToolRegistry), Box<dyn std::error::Error>> {

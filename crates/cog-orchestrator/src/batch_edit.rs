@@ -353,11 +353,30 @@ pub fn fingerprint(missing: &[(String, String)]) -> String {
     parts.join("\u{1e}")
 }
 
-pub async fn run_loop(root: &std::path::Path, generator: &BatchGenerator) -> Result<usize, String> {
+/// Semantic completion judgement for the batch: returns the entries that are
+/// still not at their terminal state, with the reason the judge gave.
+#[async_trait::async_trait]
+pub trait CompletionReview: Send + Sync {
+    async fn missing(&self) -> Result<Vec<(String, String)>, String>;
+}
+
+pub async fn run_loop(
+    root: &std::path::Path,
+    generator: &BatchGenerator,
+    completion: Option<&dyn CompletionReview>,
+) -> Result<usize, String> {
     let mut seen: std::collections::HashSet<String> = Default::default();
     let mut rounds = 0usize;
     loop {
-        let (_, missing) = edit_verdict(root)?;
+        let (_, mechanical) = edit_verdict(root)?;
+        let missing = if mechanical.is_empty() {
+            match completion {
+                Some(review) => review.missing().await?,
+                None => return Ok(rounds),
+            }
+        } else {
+            mechanical
+        };
         if missing.is_empty() {
             return Ok(rounds);
         }
