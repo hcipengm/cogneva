@@ -28,6 +28,19 @@ use sqlx::PgPool;
 
 use cog_test_support::database_url;
 
+/// Schema DDL (`CREATE OR REPLACE VIEW`) takes AccessExclusive on the read
+/// views; a concurrent test reading those views can deadlock with it. The
+/// per-test DDL guard only orders the DDL, so the whole DB suite runs one test
+/// at a time.
+static TEST_SERIAL: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+
+async fn serial_guard() -> tokio::sync::MutexGuard<'static, ()> {
+    TEST_SERIAL
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await
+}
+
 /// 一条调用事实：谁、哪件活、怎么结束的、多少 token、什么时候。
 ///
 /// 花销与拒绝的几份读都从事件流算，不读 `gateway_llm_usage`：夹具写哪张表，就决定
@@ -275,6 +288,7 @@ async fn clear_tasks(pool: &PgPool, run: &str) {
 #[ignore = "needs a live PostgreSQL via COGNEVA_TEST_DATABASE_URL"]
 async fn a_persons_day_is_what_the_ledger_charges_them_by_either_evidence() {
     let url = database_url();
+    let _serial = serial_guard().await;
     let (pool, store) = prepare(&url).await;
 
     let run = uuid::Uuid::new_v4();
@@ -414,6 +428,7 @@ async fn a_persons_day_is_what_the_ledger_charges_them_by_either_evidence() {
 #[ignore = "needs a live PostgreSQL via COGNEVA_TEST_DATABASE_URL"]
 async fn a_workspaces_day_is_the_calls_made_for_the_tasks_it_runs() {
     let url = database_url();
+    let _serial = serial_guard().await;
     let (pool, store) = prepare(&url).await;
 
     let run = uuid::Uuid::new_v4();
@@ -509,6 +524,7 @@ async fn a_workspaces_day_is_the_calls_made_for_the_tasks_it_runs() {
 #[ignore = "needs a live PostgreSQL via COGNEVA_TEST_DATABASE_URL"]
 async fn a_refusal_is_counted_against_the_subject_the_ceiling_that_refused_belongs_to() {
     let url = database_url();
+    let _serial = serial_guard().await;
     let (pool, store) = prepare(&url).await;
 
     let run = uuid::Uuid::new_v4();
@@ -666,6 +682,7 @@ async fn a_refusal_is_counted_against_the_subject_the_ceiling_that_refused_belon
 #[ignore = "needs a live PostgreSQL via COGNEVA_TEST_DATABASE_URL"]
 async fn a_tasks_cell_is_todays_spend_not_the_jobs_lifetime_total() {
     let url = database_url();
+    let _serial = serial_guard().await;
     let (pool, store) = prepare(&url).await;
 
     let run = uuid::Uuid::new_v4();
@@ -719,6 +736,7 @@ async fn a_tasks_cell_is_todays_spend_not_the_jobs_lifetime_total() {
 #[ignore = "needs a live PostgreSQL via COGNEVA_TEST_DATABASE_URL"]
 async fn one_person_day_splits_by_role_and_adds_back_up_to_the_person() {
     let url = database_url();
+    let _serial = serial_guard().await;
     let (pool, store) = prepare(&url).await;
 
     let run = uuid::Uuid::new_v4();
@@ -864,6 +882,7 @@ async fn one_person_day_splits_by_role_and_adds_back_up_to_the_person() {
 #[ignore = "needs a live PostgreSQL via COGNEVA_TEST_DATABASE_URL"]
 async fn the_attribution_a_task_names_is_what_the_ledger_charges_and_the_gateway_refuses_by() {
     let url = database_url();
+    let _serial = serial_guard().await;
     let (pool, store) = prepare(&url).await;
 
     let run = uuid::Uuid::new_v4();
