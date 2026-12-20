@@ -47,7 +47,7 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
     let gate = CompletionGate {
         evaluator: EvaluatorActor::new(evaluator_agent),
     };
-    let rounds = run_loop(&root, &generator, Some(&gate)).await?;
+    let rounds = run_loop(&root, &generator, &gate).await?;
     println!("batch-edit: 这一批到终态了，{rounds} 轮生成");
     Ok(())
 }
@@ -87,6 +87,64 @@ fn build_agent(
 
 /// 语义完成判：读任务事实里的终态/现在/差距与设计文档引用，判树是否已到终态。
 /// 返回仍不成立的条目与理由；判者自身没答出来是环境错误，不折成对作品的缺口。
+fn gap_reasons(
+    result: &cog_collaboration::EvaluationResult,
+    items: &[cog_core::contract::ledger_item::LedgerItem],
+) -> Vec<(String, String)> {
+    let main_verdicts = result
+        .details
+        .as_ref()
+        .and_then(|details| details.get("verdicts").or(Some(details)))
+        .and_then(|value| value.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let verifier_verdicts = result
+        .details
+        .as_ref()
+        .and_then(|details| details.get("verifier_verdicts"))
+        .and_then(|value| value.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut gaps = Vec::new();
+    for item in items {
+        let reason_for = |verdicts: &[serde_json::Value]| -> Option<String> {
+            verdicts.iter().find_map(|verdict| {
+                if verdict.get("id").and_then(|id| id.as_str()) == Some(item.id.as_str())
+                    && verdict.get("ok").and_then(|ok| ok.as_bool()) == Some(false)
+                {
+                    verdict
+                        .get("reason")
+                        .and_then(|reason| reason.as_str())
+                        .map(str::to_string)
+                } else {
+                    None
+                }
+            })
+        };
+        let mut reasons = Vec::new();
+        if let Some(reason) = reason_for(&main_verdicts) {
+            reasons.push(reason);
+        }
+        if let Some(reason) = reason_for(&verifier_verdicts) {
+            reasons.push(format!("verifier: {reason}"));
+        }
+        if reasons.is_empty() {
+            if main_verdicts.is_empty() && verifier_verdicts.is_empty() {
+                let fallback = if result.feedback.trim().is_empty() {
+                    "完成判没有通过".to_string()
+                } else {
+                    result.feedback.clone()
+                };
+                reasons.push(fallback);
+            } else {
+                continue;
+            }
+        }
+        gaps.push((item.id.clone(), reasons.join("; ")));
+    }
+    gaps
+}
+
 async fn completion_missing(
     evaluator: &EvaluatorActor,
 ) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
@@ -94,10 +152,13 @@ async fn completion_missing(
 
     let backend: Option<Arc<dyn cog_core::StateBackend>> =
         match std::env::var(cog_core::env::DATABASE_URL) {
-            Ok(url) => {
-                let pool = sqlx::PgPool::connect(&url).await?;
-                Some(Arc::new(cog_storage::PostgresStateBackend::new(pool)))
-            }
+            Ok(url) => match sqlx::PgPool::connect(&url).await {
+                Ok(pool) => Some(Arc::new(cog_storage::PostgresStateBackend::new(pool))),
+                Err(error) => {
+                    tracing::warn!(%error, "完成判连不上任务图数据库；按文件台账模式继续");
+                    None
+                }
+            },
             Err(_) => None,
         };
     let view = ledger::load_view(backend.as_deref())
@@ -115,6 +176,18 @@ async fn completion_missing(
         .cloned()
         .collect();
     if selected.is_empty() {
+        let unresolved: Vec<String> = batch_ids
+            .iter()
+            .filter(|id| !view.reached.contains(*id) && !view.exempt.contains(*id))
+            .cloned()
+            .collect();
+        if !unresolved.is_empty() {
+            return Err(format!(
+                "轮书批次里的条目在台账里一条都找不到：{}",
+                unresolved.join("、")
+            )
+            .into());
+        }
         return Ok(Vec::new());
     }
 
@@ -198,49 +271,7 @@ async fn completion_missing(
             }
         }
         if result.verdict != cog_collaboration::Verdict::Pass || result.score != Some(100) {
-            let main_verdicts = result
-                .details
-                .as_ref()
-                .and_then(|details| details.get("verdicts").or(Some(details)))
-                .and_then(|value| value.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let verifier_verdicts = result
-                .details
-                .as_ref()
-                .and_then(|details| details.get("verifier_verdicts"))
-                .and_then(|value| value.as_array())
-                .cloned()
-                .unwrap_or_default();
-            for item in items {
-                let reason_for = |verdicts: &[serde_json::Value]| -> Option<String> {
-                    verdicts.iter().find_map(|verdict| {
-                        if verdict.get("id").and_then(|id| id.as_str()) == Some(item.id.as_str())
-                            && verdict.get("ok").and_then(|ok| ok.as_bool()) == Some(false)
-                        {
-                            verdict
-                                .get("reason")
-                                .and_then(|reason| reason.as_str())
-                                .map(str::to_string)
-                        } else {
-                            None
-                        }
-                    })
-                };
-                let mut reasons = Vec::new();
-                if let Some(reason) = reason_for(&main_verdicts) {
-                    reasons.push(reason);
-                }
-                if let Some(reason) = reason_for(&verifier_verdicts) {
-                    reasons.push(format!("verifier: {reason}"));
-                }
-                if reasons.is_empty() && result.feedback.trim().is_empty() {
-                    reasons.push("完成判没有通过".to_string());
-                } else if reasons.is_empty() {
-                    reasons.push(result.feedback.clone());
-                }
-                missing.push((item.id, reasons.join("; ")));
-            }
+            missing.extend(gap_reasons(&result, &items));
         }
     }
     Ok(missing)
@@ -319,4 +350,58 @@ fn build_components(
         Arc::new(cog_llm::observed::ObservedLlmClient::new(llm));
 
     Ok((llm, registry))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cog_collaboration::EvaluationResult;
+    use cog_collaboration::Verdict;
+
+    fn item(id: &str) -> cog_core::contract::ledger_item::LedgerItem {
+        cog_core::contract::ledger_item::LedgerItem {
+            id: id.to_string(),
+            terminal: "终态".into(),
+            now: "现在".into(),
+            gap: "差距".into(),
+            state: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_group_failure_returns_only_the_items_whose_verdict_failed() {
+        let result = EvaluationResult {
+            verdict: Verdict::Fail,
+            feedback: "B: still missing".into(),
+            score: Some(50),
+            criteria: Vec::new(),
+            details: Some(serde_json::json!({
+                "verdicts": [
+                    {"id": "A", "ok": true, "reason": "done"},
+                    {"id": "B", "ok": false, "reason": "still missing"}
+                ]
+            })),
+        };
+        let gaps = gap_reasons(&result, &[item("A"), item("B")]);
+        assert_eq!(gaps, vec![("B".to_string(), "still missing".to_string())]);
+    }
+
+    #[test]
+    fn a_verifier_failure_is_appended_to_its_item_reason() {
+        let result = EvaluationResult {
+            verdict: Verdict::Fail,
+            feedback: String::new(),
+            score: Some(100),
+            criteria: Vec::new(),
+            details: Some(serde_json::json!({
+                "verdicts": [{"id": "A", "ok": true, "reason": "main ok"}],
+                "verifier_verdicts": [{"id": "A", "ok": false, "reason": "doc mismatch"}]
+            })),
+        };
+        let gaps = gap_reasons(&result, &[item("A")]);
+        assert_eq!(
+            gaps,
+            vec![("A".to_string(), "verifier: doc mismatch".to_string())]
+        );
+    }
 }
