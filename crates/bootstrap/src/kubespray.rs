@@ -225,11 +225,13 @@ pub(crate) async fn kubespray_image(cn: bool, proxies: &ImageRepoProxies) -> Str
 /// 确保本机有能"运行容器"的运行时（buildah 只能 build 不能 run）。
 /// 返回命令名（podman 或 docker）。
 pub(crate) async fn ensure_container_runner() -> Result<String> {
-    if command_exists("podman").await {
-        return Ok("podman".into());
-    }
+    // Prefer the containerd-native runner when present; podman is the
+    // installed fallback. Docker is deliberately not selected.
     if command_exists("nerdctl").await {
         return Ok("nerdctl".into());
+    }
+    if command_exists("podman").await {
+        return Ok("podman".into());
     }
     info!("安装 podman（用于运行 kubespray 容器；目标节点运行时仍是 containerd，不选 docker）...");
     sh_on(None, &package_install_command("podman")).await?;

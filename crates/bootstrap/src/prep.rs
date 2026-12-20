@@ -77,6 +77,7 @@ fn validate_public_key(raw: &str) -> Result<String> {
 }
 
 async fn authorize_key(key: &str) -> Result<()> {
+    crate::apt::ensure_cn_apt_mirror(crate::cn_mirror()).await?;
     let sshd = "command -v sshd >/dev/null 2>&1 || (";
     let install_sshd = crate::kubespray::package_install_command("openssh-server");
     let install_python = crate::kubespray::package_install_command("python3");
