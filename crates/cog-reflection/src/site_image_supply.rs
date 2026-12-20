@@ -217,99 +217,8 @@ if [ -d /usr/lib/cni ] || [ -d /usr/libexec/cni ] || [ -d /usr/local/libexec/cni
     export CONTAINERS_CONF=/work/containers.conf
 fi
 
-cgroup_v2="$(awk -F: '$1=="0" && $2=="" {print $3}' /proc/self/cgroup 2>/dev/null | head -1)"
-cgroup_mem="$(awk -F: '$2=="memory" {print $3}' /proc/self/cgroup 2>/dev/null | head -1)"
-cgroup_cpu="$(awk -F: '$2=="cpu" {print $3}' /proc/self/cgroup 2>/dev/null | head -1)"
-cgroup_dir=""
-if [ -n "$cgroup_v2" ] && [ -d "/sys/fs/cgroup${cgroup_v2}" ]; then
-    cgroup_dir="/sys/fs/cgroup${cgroup_v2}"
-elif [ -n "$cgroup_mem" ] && [ -d "/sys/fs/cgroup/memory${cgroup_mem}" ]; then
-    cgroup_dir="/sys/fs/cgroup/memory${cgroup_mem}"
-fi
-
-# 构建可用内存与 CPU 宽度全部从当前环境读取：容器 cgroup 上限、宿主
-# MemAvailable（两者取较小）、cgroup CPU 配额/在线 CPU。
-mem_budget_bytes=""
-for limit_file in "${cgroup_dir:+$cgroup_dir/memory.max}" /sys/fs/cgroup/memory.max "${cgroup_dir:+$cgroup_dir/memory.limit_in_bytes}" /sys/fs/cgroup/memory/memory.limit_in_bytes; do
-    [ -n "$limit_file" ] && [ -r "$limit_file" ] || continue
-    v="$(cat "$limit_file" 2>/dev/null || true)"
-    case "$v" in
-        ''|max|*[!0-9]*) ;;
-        *) if [ "$v" -gt 0 ]; then mem_budget_bytes="$v"; break; fi ;;
-    esac
-done
-avail_kb="$(awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo 2>/dev/null || true)"
-case "$avail_kb" in
-    ''|*[!0-9]*) ;;
-    *) avail_bytes=$((avail_kb * 1024)); if [ -z "$mem_budget_bytes" ] || [ "$avail_bytes" -lt "$mem_budget_bytes" ]; then mem_budget_bytes="$avail_bytes"; fi ;;
-esac
-cpu_jobs="$(nproc 2>/dev/null || echo 1)"
-case "$cpu_jobs" in ''|*[!0-9]*) cpu_jobs=1 ;; esac
-for cpu_file in "${cgroup_dir:+$cgroup_dir/cpu.max}" /sys/fs/cgroup/cpu.max; do
-    [ -n "$cpu_file" ] && [ -r "$cpu_file" ] || continue
-    set -- $(cat "$cpu_file" 2>/dev/null || true)
-    if [ "${1:-max}" != "max" ] && [ "${2:-0}" -gt 0 ] 2>/dev/null; then
-        cpu_jobs=$(( ($1 + $2 - 1) / $2 ))
-    fi
-    break
-done
-if [ -n "$cgroup_cpu" ]; then
-    quota_f="/sys/fs/cgroup/cpu${cgroup_cpu}/cpu.cfs_quota_us"
-    period_f="/sys/fs/cgroup/cpu${cgroup_cpu}/cpu.cfs_period_us"
-    if [ -r "$quota_f" ] && [ -r "$period_f" ]; then
-        q="$(cat "$quota_f" 2>/dev/null || true)"; p="$(cat "$period_f" 2>/dev/null || true)"
-        case "$q$p" in ''|*[!0-9]*) ;; *) if [ "${q:-0}" -gt 0 ] && [ "${p:-0}" -gt 0 ]; then cpu_jobs=$(( (q + p - 1) / p )); fi ;; esac
-    fi
-fi
-
-# 每节点自适应：首次构建用 1 路并实测本容器 cgroup 的匿名内存峰值，之后用
-# 实测每路预算与当前内存/CPU 上限求并行度；若上一次尝试在构建中被杀，下一次
-# 上限压到那次路数减一。没有固定容量常量。
-state_dir=/var/lib/containers
-per_job_file="$state_dir/site-build-cargo-per-job-bytes"
-attempt_file="$state_dir/site-build-cargo-attempt-jobs"
-cap_file="$state_dir/site-build-cargo-jobs-cap"
-per_job=0
-if [ -r "$per_job_file" ]; then
-    v="$(cat "$per_job_file" 2>/dev/null || true)"
-    case "$v" in ''|*[!0-9]*) ;; *) per_job="$v" ;; esac
-fi
-cap=0
-if [ -r "$cap_file" ]; then
-    v="$(cat "$cap_file" 2>/dev/null || true)"
-    case "$v" in ''|*[!0-9]*) ;; *) cap="$v" ;; esac
-fi
-if [ -r "$attempt_file" ]; then
-    v="$(cat "$attempt_file" 2>/dev/null || true)"
-    rm -f "$attempt_file" 2>/dev/null || true
-    case "$v" in
-        ''|*[!0-9]*) ;;
-        *) if [ "$v" -gt 1 ]; then
-               new_cap=$((v - 1))
-               if [ "$cap" -le 0 ] || [ "$new_cap" -lt "$cap" ]; then
-                   cap="$new_cap"
-                   printf '%s\n' "$cap" > "$cap_file" 2>/dev/null || true
-               fi
-           fi ;;
-    esac
-fi
-cargo_jobs=1
-if [ "$per_job" -gt 0 ] && [ -n "$mem_budget_bytes" ]; then
-    cargo_jobs=$((mem_budget_bytes / per_job))
-fi
-[ "$cargo_jobs" -lt 1 ] && cargo_jobs=1
-[ "$cargo_jobs" -gt "$cpu_jobs" ] && cargo_jobs="$cpu_jobs"
-if [ "$cap" -gt 0 ] && [ "$cargo_jobs" -gt "$cap" ]; then cargo_jobs="$cap"; fi
-[ "$cargo_jobs" -lt 1 ] && cargo_jobs=1
-
-sample_cgroup_anon() {
-    [ -n "$cgroup_dir" ] && [ -r "$cgroup_dir/memory.stat" ] || { echo 0; return; }
-    awk '$1=="anon"{a=$2} $1=="total_rss"{t=$2} $1=="rss"{r=$2} END{print (a>0?a:(t>0?t:r))+0}' "$cgroup_dir/memory.stat" 2>/dev/null || echo 0
-}
-cgroup_oom_kills() {
-    [ -n "$cgroup_dir" ] && [ -r "$cgroup_dir/memory.events" ] || { echo 0; return; }
-    awk '$1=="oom_kill"{print $2; exit}' "$cgroup_dir/memory.events" 2>/dev/null || echo 0
-}
+site_budget_wrapper=__SITE_BUDGET_WRAPPER__
+build_unfit_code=__UNFIT_EXIT_CODE__
 local_registry="${LOCAL_REGISTRY_HOST%/}"
 push_image="$SITE_REGISTRY_HOST/cogneva:$TAG"
 src_image="$WRITER_REGISTRY_HOST/cogneva:$TAG"
@@ -481,54 +390,21 @@ configure_public_build_mirrors() {
     done
 }
 configure_public_build_mirrors
+export SITE_BUILD_ROOT="$root" SITE_BUILD_RUNROOT="$runroot" SITE_BUILD_PUSH_IMAGE="$push_image" SITE_BUILD_REV="$REV" SITE_BUILD_MIRROR_ARGS="$mirror_args"
+cat > /work/site-build-cmd.sh <<'CMD'
+#!/bin/sh
+set -eu
+# shellcheck disable=SC2086
+exec buildah --root "$SITE_BUILD_ROOT" --runroot "$SITE_BUILD_RUNROOT" bud --isolation chroot --network host --tls-verify=false --build-arg "VERSION=$SITE_BUILD_REV" --build-arg "GIT_REVISION=$SITE_BUILD_REV" --build-arg "VERSION_ID=$SITE_BUILD_REV" --build-arg "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS" $SITE_BUILD_MIRROR_ARGS -t "$SITE_BUILD_PUSH_IMAGE" -f Dockerfile .
+CMD
+chmod +x /work/site-build-cmd.sh
 for remote in $SOURCE_REMOTES; do
     rm -rf /work/worktree
     mkdir -p /work/worktree
     if (cd /work/worktree && git init -q && git remote add origin "$remote" && (git fetch -q origin "$REV" || git fetch -q origin main) && git checkout -q "$REV"); then
-        rm -f /tmp/cgroup-anon-peak /tmp/cgroup-anon-peak.tmp 2>/dev/null || true
-        printf '%s\n' "$cargo_jobs" > "$attempt_file" 2>/dev/null || true
-        (
-            max_anon=0
-            while :; do
-                v="$(sample_cgroup_anon)"
-                case "$v" in ''|*[!0-9]*) v=0 ;; esac
-                [ "$v" -gt "$max_anon" ] && max_anon="$v"
-                printf '%s\n' "$max_anon" > /tmp/cgroup-anon-peak.tmp 2>/dev/null && mv /tmp/cgroup-anon-peak.tmp /tmp/cgroup-anon-peak 2>/dev/null || true
-                sleep 0.2
-            done
-        ) &
-        sampler=$!
-        oom_before="$(cgroup_oom_kills)"
-        if (cd /work/worktree && buildah --root "$root" --runroot "$runroot" bud --isolation chroot --network host --tls-verify=false --build-arg "VERSION=$REV" --build-arg "GIT_REVISION=$REV" --build-arg "VERSION_ID=$REV" --build-arg "CARGO_BUILD_JOBS=$cargo_jobs" $mirror_args -t "$push_image" -f Dockerfile .); then
-            build_ok=1
-        else
-            build_ok=0
-        fi
-        kill "$sampler" 2>/dev/null || true
-        wait "$sampler" 2>/dev/null || true
-        oom_after="$(cgroup_oom_kills)"
-        rm -f "$attempt_file" 2>/dev/null || true
-        if [ "$oom_after" -gt "$oom_before" ] 2>/dev/null; then
-            if [ "$cargo_jobs" -gt 1 ]; then
-                new_cap=$((cargo_jobs - 1))
-                if [ "$cap" -le 0 ] || [ "$new_cap" -lt "$cap" ]; then
-                    cap="$new_cap"
-                    printf '%s\n' "$cap" > "$cap_file" 2>/dev/null || true
-                fi
-            fi
-            echo "site-image-supply: cargo build hit cgroup OOM at jobs=$cargo_jobs; retrying lower next time" >&2
-            exit 1
-        fi
-        if [ "$build_ok" = 1 ]; then
-            peak="$(cat /tmp/cgroup-anon-peak 2>/dev/null || echo 0)"
-            case "$peak" in ''|*[!0-9]*) peak=0 ;; esac
-            if [ "$peak" -gt 0 ]; then
-                observed_per_job=$(( (peak + cargo_jobs - 1) / cargo_jobs ))
-                if [ "$observed_per_job" -gt "$per_job" ]; then
-                    per_job="$observed_per_job"
-                    printf '%s\n' "$per_job" > "$per_job_file" 2>/dev/null || true
-                fi
-            fi
+        wrapper_status=0
+        (cd /work/worktree && sh -c "$site_budget_wrapper") || wrapper_status=$?
+        if [ "$wrapper_status" -eq 0 ]; then
             built_rev="$(image_revision "$push_image")"
             if [ "$built_rev" != "$REV" ]; then
                 echo "site-image-supply source build produced revision ${built_rev:-<empty>} instead of $REV" >&2
@@ -538,6 +414,9 @@ for remote in $SOURCE_REMOTES; do
                 record_result source-build 0 0 1 0 "remote=$remote"
                 exit 0
             fi
+        elif [ "$wrapper_status" -eq "$build_unfit_code" ] || [ "$wrapper_status" -gt 128 ]; then
+            echo "site-image-supply: source build unavailable (status=$wrapper_status) on remote=$remote" >&2
+            break
         fi
     fi
 done
@@ -559,6 +438,18 @@ record_result hold 0 0 0 0 "all supply paths failed"
 exit 1
 "#
     .replace("__OCI_REVISION_LABEL__", OCI_REVISION_LABEL)
+    .replace(
+        "__SITE_BUDGET_WRAPPER__",
+        &cog_core::build_budget::shell_quote(&cog_core::build_budget::render_run_wrapper(
+            cog_core::build_budget::CONTAINER_STATE_DIR,
+            cog_core::build_budget::SamplingMode::Cgroup,
+            "sh /work/site-build-cmd.sh",
+        )),
+    )
+    .replace(
+        "__UNFIT_EXIT_CODE__",
+        &cog_core::build_budget::UNFIT_EXIT_CODE.to_string(),
+    )
 }
 
 /// Kubernetes Job that supplies `rev` into `site`'s local registry. It runs on a
@@ -806,11 +697,21 @@ mod tests {
         assert!(script.contains("--build-arg \"CARGO_BUILD_JOBS=$cargo_jobs\""));
         assert!(script.contains("/proc/self/cgroup"));
         assert!(script.contains("/memory.max"));
-        assert!(script.contains("site-build-cargo-per-job-bytes"));
-        assert!(script.contains("site-build-cargo-attempt-jobs"));
-        assert!(script.contains("sample_cgroup_anon"));
+        let expected_wrapper =
+            cog_core::build_budget::shell_quote(&cog_core::build_budget::render_run_wrapper(
+                cog_core::build_budget::CONTAINER_STATE_DIR,
+                cog_core::build_budget::SamplingMode::Cgroup,
+                "sh /work/site-build-cmd.sh",
+            ));
+        assert!(script.contains("site_budget_wrapper="));
+        assert!(script.contains(&expected_wrapper));
+        assert!(script.contains("CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"));
+        assert!(script.contains(&format!(
+            "build_unfit_code={}",
+            cog_core::build_budget::UNFIT_EXIT_CODE
+        )));
+        assert!(!script.contains("site-build-cargo-per-job-bytes"));
         assert!(!script.contains("/ 1536"));
-        assert!(!script.contains("CARGO_BUILD_JOB_PEAK_MIB"));
         assert!(script.contains("docker.m.daocloud.io"));
         for mount in ["/host-usr", "/host-run"] {
             let volumes = job
