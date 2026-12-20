@@ -1096,6 +1096,30 @@ pub async fn editing(backend: Option<&dyn cog_core::StateBackend>) -> i32 {
     }
 }
 
+/// The batch pinned by the open round (`refs/cogneva/round`), when present.
+pub fn active_round_batch(repo: &str) -> Option<std::collections::HashSet<String>> {
+    let (sha, ok) = git(repo, &["rev-parse", "--verify", "--quiet", ROUND_REF]);
+    if !ok || sha.is_empty() {
+        return None;
+    }
+    let (body, ok) = git(repo, &["cat-file", "-p", &sha]);
+    if !ok {
+        return None;
+    }
+    let payload: serde_json::Value = serde_json::from_str(&body).ok()?;
+    let ids: std::collections::HashSet<String> = payload
+        .get("batch")
+        .and_then(|value| value.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|value| value.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    (!ids.is_empty()).then_some(ids)
+}
+
 async fn editing_verdict(backend: Option<&dyn cog_core::StateBackend>) -> GateOutcome {
     let view = match load_view(backend).await {
         Ok(view) => view,
@@ -1129,9 +1153,20 @@ async fn editing_verdict(backend: Option<&dyn cog_core::StateBackend>) -> GateOu
             .collect(),
         _ => return GateOutcome::Unreadable(format!("工作树的改动读不到（对比 {code_rev}）")),
     };
+    let batch_ids: std::collections::HashSet<String> = payload
+        .get("batch")
+        .and_then(|value| value.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|value| value.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
     let pairs: Vec<(String, Vec<String>)> = view
         .items
         .iter()
+        .filter(|i| i.is_in_batch() && (batch_ids.is_empty() || batch_ids.contains(&i.id)))
         .map(|i| {
             (
                 i.id.clone(),
