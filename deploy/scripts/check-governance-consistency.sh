@@ -95,6 +95,15 @@ workloads = [d for k in ('Deployment', 'StatefulSet', 'DaemonSet', 'CronJob', 'J
              for d in by_kind.get(k, [])]
 
 
+def workload_pod(doc):
+    """The Pod template of any workload kind, including CronJob's jobTemplate."""
+    spec = doc.get('spec') or {}
+    if doc.get('kind') == 'CronJob':
+        return ((((spec.get('jobTemplate') or {}).get('spec') or {}).get('template') or {})
+                .get('spec') or {})
+    return ((spec.get('template') or {}).get('spec') or {})
+
+
 if not quotas and not limits:
     # 「profile 关掉了治理」（k8s-standard 默认 enabled=false）与「这一份渲染什么都没
     # 产出」在产物上是同一种形状：没有这两类对象。区别在于后者连工作负载都没有。
@@ -222,7 +231,7 @@ if lr_container:
 
     checked = 0
     for doc in workloads:
-        pod = doc.get('spec', {}).get('template', {}).get('spec', {})
+        pod = workload_pod(doc)
         for c in (pod.get('containers') or []) + (pod.get('initContainers') or []):
             res = c.get('resources') or {}
             where = f"{doc['kind']}/{doc['metadata']['name']} [{c.get('name')}]"
@@ -319,21 +328,39 @@ for face, quota_key, unit in (('requests', 'requests.cpu', 'cpu'),
     default_face = 'defaultRequest' if face == 'requests' else 'default'
     totals = 0.0
     for doc in workloads:
-        spec = doc.get('spec', {})
-        if doc['kind'] in ('Deployment', 'StatefulSet', 'CronJob'):
-            replicas = spec.get('replicas', 1) or 1
+        spec = doc.get('spec') or {}
+        if doc['kind'] in ('Deployment', 'StatefulSet'):
+            # Keep an explicit scale-to-zero (evolution-standby) at zero; the
+            # previous coercion turned it into one running replica.
+            replicas = spec.get('replicas', 1)
+            if replicas is None:
+                replicas = 0
+        elif doc['kind'] == 'CronJob':
+            replicas = ((spec.get('jobTemplate') or {}).get('spec') or {}).get('parallelism') or 1
+        elif doc['kind'] == 'Job':
+            replicas = spec.get('parallelism') or 1
         else:
             replicas = 1
-        pod = spec.get('template', {}).get('spec', {})
-        per_pod = 0.0
-        for c in (pod.get('containers') or []) + (pod.get('initContainers') or []):
-            declared = ((c.get('resources') or {}).get(face) or {}).get(unit)
-            if declared is not None:
-                per_pod += qty(declared)
-            else:
-                fallback = (lr_container.get(default_face) or {}).get(unit)
-                if fallback is not None:
-                    per_pod += qty(fallback)
+        pod = workload_pod(doc)
+
+        def side(containers):
+            total = 0.0
+            for c in containers or []:
+                declared = ((c.get('resources') or {}).get(face) or {}).get(unit)
+                if declared is not None:
+                    total += qty(declared)
+                else:
+                    fallback = (lr_container.get(default_face) or {}).get(unit)
+                    if fallback is not None:
+                        total += qty(fallback)
+            return total
+
+        # Kubelet books a Pod as max(sum of containers, sum of initContainers),
+        # the same law the quota renderer and the projection use. Summing both
+        # lists overcounted every workload that declares an init container and
+        # stopped matching the quota once small workloads declared their own
+        # requests instead of inheriting the LimitRange default.
+        per_pod = max(side(pod.get('containers')), side(pod.get('initContainers')))
         totals += replicas * per_pod
     ceiling = qty(hard[quota_key])
     headroom = ceiling - totals
@@ -372,8 +399,8 @@ for face, quota_key, unit in (('requests', 'requests.cpu', 'cpu'),
             notes.append(
                 f"  └ 上面那条下限没算部署器运行期自己创建的判据 Job（{where}）："
                 f"把它一起算进来 {shown(totals + extra)} vs 配额 {hard[quota_key]}，"
-                f"头寸 {shown(together)}。本脚本按每 Pod 容器与 init 之和计，而额度"
-                f"记账取两者较大者，所以这里的数只会偏大不会偏小")
+                f"头寸 {shown(together)}。每 Pod 按 max(容器和, init 和) 计，"
+                f"与 kubelet 和额度投影的口径一致")
 
     # 再一截：运行时按需建的 Pod。这一截不在任何声明里，只能读注解；它的
     # 存在已经把准入提前顶穿过一次，所以它进判词而不是只进说明。
