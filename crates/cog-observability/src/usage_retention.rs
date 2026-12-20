@@ -30,7 +30,7 @@ use cog_core::retention::{
 };
 use cog_core::{MetricsBackend, SFError, SFResult, ShutdownSignal};
 
-use crate::usage_store::{LEDGER_TABLE, ROLLUP_TABLE};
+use crate::usage_store::LEDGER_TABLE;
 
 /// The loop, as the liveness readings name it.
 pub const LOOP: &str = "observability_llm_usage_retention";
@@ -218,11 +218,12 @@ impl UsageRetention {
             .ok()
             .map(|bytes| bytes.max(0) as u64);
         let (keep, keep_derived) = self.keep_for(oldest_before, bytes);
-        let floor = self.fold_floor().await?;
 
         let held = self.row_count().await?;
         let oldest_age_secs = self.oldest_age_secs().await?;
-        let (uncovered, uncovered_oldest_age_secs) = self.uncovered(floor).await?;
+        // There is no fold left to protect: reads answer directly from the
+        // event stream, so every retained row is directly usable.
+        let (uncovered, uncovered_oldest_age_secs) = (0i64, 0i64);
         Ok(RetentionOutcome {
             held,
             oldest_age_secs,
@@ -274,18 +275,6 @@ impl UsageRetention {
         })
     }
 
-    /// The oldest window the fold holds, or `None` when it holds nothing: with
-    /// no floor, every row is uncovered and none may be retired.
-    async fn fold_floor(&self) -> SFResult<Option<chrono::DateTime<chrono::Utc>>> {
-        sqlx::query(&format!(
-            "SELECT MIN(window_start) AS floor FROM {ROLLUP_TABLE}"
-        ))
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|e| SFError::Database(e.to_string()))
-        .map(|row| row.get::<Option<chrono::DateTime<chrono::Utc>>, _>("floor"))
-    }
-
     /// Rows in the ledger, through the same statement the capacity sweeps use:
     /// this count and theirs are read side by side on one panel, so the two
     /// must be the same measurement rather than two that happen to agree today.
@@ -307,31 +296,6 @@ impl UsageRetention {
             .await
             .map_err(|e| SFError::Database(e.to_string()))
             .map(|row| row.get::<Option<i64>, _>("age").unwrap_or(0))
-    }
-
-    /// Rows below the fold's floor, and the age of the oldest of them.
-    ///
-    /// These are the rows the sweep may not touch however far past the
-    /// retention they are, and the pair is what the rule reads: a count alone
-    /// cannot tell "the fold is two hours behind and catching up" from "the
-    /// retention has been defeated for a month".
-    async fn uncovered(
-        &self,
-        floor: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> SFResult<(i64, i64)> {
-        let row = sqlx::query(&format!(
-            "SELECT count(*) AS n,
-                    EXTRACT(EPOCH FROM (NOW() - MIN(ts)))::bigint AS age
-               FROM {LEDGER_TABLE} WHERE $1::timestamptz IS NULL OR ts < $1"
-        ))
-        .bind(floor)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|e| SFError::Database(e.to_string()))?;
-        Ok((
-            row.get::<i64, _>("n"),
-            row.get::<Option<i64>, _>("age").unwrap_or(0),
-        ))
     }
 
     /// Publish what the ledger holds, how far back it reaches, the retention
