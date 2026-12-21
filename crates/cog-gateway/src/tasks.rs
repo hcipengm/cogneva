@@ -715,6 +715,40 @@ fn submitted_tasks(
     Ok(rows)
 }
 
+/// Record a task-door submission on the intent stream: arrival first, then
+/// the deterministic triage decision (`task`) whose causation points back to
+/// the arrival. Absent sink -> `record` counts it as unwired and returns None;
+/// the submission still proceeds.
+async fn record_task_door_arrival(
+    events: Option<&Arc<dyn cog_core::EventStore>>,
+    text: &str,
+    said_by: &str,
+    root_task_id: &str,
+) -> Option<String> {
+    let events = events?;
+    let row = cog_core::IntentRow::new("task-door", said_by, "", text, None);
+    let arrival = crate::intent::record(Some(events), row, None).await?;
+    let actor = if said_by.trim().is_empty() {
+        "task-door"
+    } else {
+        said_by
+    };
+    for event in cog_core::intent_triaged_events(
+        std::slice::from_ref(&arrival),
+        "task",
+        "explicit task-door submission",
+        root_task_id,
+        actor,
+        chrono::Utc::now(),
+    ) {
+        if let Err(error) = events.append(event).await {
+            tracing::warn!(error = %error, "task-door triage fact did not land");
+            break;
+        }
+    }
+    Some(arrival)
+}
+
 pub async fn create_task_handler(
     State(state): State<Arc<GatewayState>>,
     claims: Option<axum::Extension<cog_core::Claims>>,
@@ -838,7 +872,28 @@ pub async fn create_task_handler(
     // 一处记在账上，两处要是各读各的，会出现「按 A 判了权限、记到 B 头上」。
     // 没有令牌的提交（平台自己的零凭证面）不编一个名字。
     let submitted_by = claims.as_ref().map(|axum::Extension(c)| c.sub.clone());
-    let tasks = submitted_tasks(&req, &goal_id, submitted_by.as_deref())?;
+    let mut tasks = submitted_tasks(&req, &goal_id, submitted_by.as_deref())?;
+    // Every task-door submission is an arrival first: record the raw goal
+    // text as `intent_received`, let the deterministic triage classify it as a
+    // task, and carry the arrival id on the submitted rows as their cause.
+    let door_text = tasks
+        .first()
+        .map(|task| task.terminal.clone())
+        .filter(|text| !text.trim().is_empty());
+    if let Some(text) = door_text {
+        if let Some(arrival) = record_task_door_arrival(
+            state.intent_events.as_ref(),
+            &text,
+            submitted_by.as_deref().unwrap_or(""),
+            &goal_id,
+        )
+        .await
+        {
+            for task in &mut tasks {
+                task.input["intent_id"] = serde_json::json!(arrival);
+            }
+        }
+    }
 
     // 异步受理：goal 分解需要多轮 LLM 调用（实测 50-90s），远超网关超时层。
     // 同步等待会在超时后丢弃 future，分解结果永远注入不了 DAG（2026-08-06
@@ -2340,6 +2395,46 @@ mod tests {
             serde_json::json!({}),
         );
         assert!(ensure_design_docs_evidence(&legacy, None).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_task_door_submission_records_arrival_then_task_triage() {
+        struct Rec(std::sync::Mutex<Vec<cog_core::FactEvent>>);
+        #[async_trait::async_trait]
+        impl cog_core::EventStore for Rec {
+            fn writer(&self) -> &str {
+                "test"
+            }
+            fn next_event_id(&self) -> String {
+                format!("01DOOR{:020}", self.0.lock().unwrap().len())
+            }
+            async fn append(&self, event: cog_core::FactEvent) -> cog_core::SFResult<()> {
+                self.0.lock().unwrap().push(event);
+                Ok(())
+            }
+        }
+        let rec = Arc::new(Rec(std::sync::Mutex::new(Vec::new())));
+        let sink: Arc<dyn cog_core::EventStore> = rec.clone();
+        let arrival = record_task_door_arrival(Some(&sink), "改好这件事", "u1", "goal-1")
+            .await
+            .expect("arrival recorded");
+        let rows = rec.0.lock().unwrap();
+        assert_eq!(rows.len(), 2);
+        match &rows[0].payload {
+            cog_core::EventPayload::IntentRecorded(row) => {
+                assert_eq!(row.source, "task-door");
+                assert_eq!(row.text, "改好这件事");
+            }
+            other => panic!("{}", other.kind()),
+        }
+        match &rows[1].payload {
+            cog_core::EventPayload::IntentTriaged(fact) => {
+                assert_eq!(fact.decision, "task");
+                assert_eq!(fact.task_id, "goal-1");
+                assert_eq!(fact.causation.as_deref(), Some(arrival.as_str()));
+            }
+            other => panic!("{}", other.kind()),
+        }
     }
 
     #[test]
