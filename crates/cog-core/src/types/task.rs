@@ -1361,6 +1361,13 @@ impl Task {
         self
     }
 
+    /// 这条任务自动声明的可观察面；没有声明时是空列表。
+    pub fn observable_surfaces(
+        &self,
+    ) -> Vec<crate::contract::observable_surface::ObservableSurface> {
+        crate::contract::observable_surface::surfaces_from_input(&self.input)
+    }
+
     /// 「说清怎样算做完」了没有：终态就是那一句，空读作「没说过」。
     pub fn states_how_it_ends(&self) -> bool {
         !self.terminal.trim().is_empty()
@@ -2167,6 +2174,28 @@ mod tests {
             Some("g"),
             "原有字段不该丢"
         );
+    }
+
+    #[test]
+    fn a_task_reads_its_observable_surfaces_from_input() {
+        let task = Task::new(
+            "t-surf",
+            TaskType::DagNode,
+            serde_json::json!({
+                crate::contract::observable_surface::OBSERVABLE_SURFACES_KEY: [{
+                    "id": "t-surf",
+                    "kind": "code_tree",
+                    "selector": "crates/x/src/lib.rs",
+                    "adapter": "git_diff",
+                    "read_params": {},
+                    "canonicalization": "paths+lines",
+                    "expected_literal": "fn ok"
+                }]
+            }),
+        );
+        let surfaces = task.observable_surfaces();
+        assert_eq!(surfaces.len(), 1);
+        assert_eq!(surfaces[0].kind, "code_tree");
     }
 
     #[test]
