@@ -71,7 +71,7 @@ fn readings_missing(items: &[cog_core::contract::ledger_item::LedgerItem]) -> bo
 }
 
 fn built_in_plan_contract() -> serde_json::Value {
-    serde_json::json!({
+    let mut contract = serde_json::json!({
         "definitions": cell_definitions(),
         "summary": "string: one-sentence summary of the plan",
         "plan": {"approach": "string: one paragraph of prose — how this will be done, in the words of this piece of work; do not list steps"},
@@ -80,15 +80,7 @@ fn built_in_plan_contract() -> serde_json::Value {
             "name": "string: short task name",
             "task_type": "string: the id of the executor this sub-task should be handed to, from task.input.executors, or a generic executor type if none of them fits",
             "input": {
-                "query": "string: everything the executor needs to accomplish this task",
-                "observable_surfaces": [{
-                    "kind": "string: surface kind such as code_tree, object, database, media, device or response",
-                    "selector": "string: address or selector of the surface",
-                    "adapter": "string: observation adapter; use git_diff for code_tree, other kinds need a registered adapter",
-                    "read_params": "object: parameters the adapter needs",
-                    "canonicalization": "string: normalization applied before fingerprinting",
-                    "expected_literal": "the measurable literal this surface must show"
-                }]
+                "query": "string: everything the executor needs to accomplish this task"
             },
             "blocked_by": ["string: ids of tasks that must finish first, empty if none"],
             "acceptance": ["string: this sub-task's own criteria, each checkable true/false"],
@@ -102,7 +94,17 @@ fn built_in_plan_contract() -> serde_json::Value {
             "gap": "string: terminal minus now, written as exactly what is missing; empty only when terminal already holds"
         }],
         "acceptance_criteria": ["string: one verifiable criterion per entry; each must be checkable as true/false against the final output"]
-    })
+    });
+    contract["sub_tasks"][0]["input"]
+        [cog_core::contract::observable_surface::OBSERVABLE_SURFACES_KEY] = serde_json::json!([{
+        "kind": "string: surface kind such as code_tree, object, database, media, device or response",
+        "selector": "string: address or selector of the surface",
+        "adapter": "string: name of the observation adapter that reads this surface",
+        "read_params": "object: parameters the adapter needs",
+        "canonicalization": "string: normalization applied before fingerprinting",
+        "expected_literal": "the measurable literal this surface must show"
+    }]);
+    contract
 }
 
 /// 把读数补全的答案按 id 合回待办：不改终态、不增删条目，空的答案格保持原值。
