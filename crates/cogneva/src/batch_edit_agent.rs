@@ -250,7 +250,7 @@ async fn completion_missing(
         match sqlx::PgPool::connect(&url).await {
             Ok(pool) => {
                 let writer =
-                    std::env::var("COGNEVA_WRITER").unwrap_or_else(|_| "worker".to_string());
+                    std::env::var(cog_core::env::WRITER).unwrap_or_else(|_| "worker".to_string());
                 round_events = Some(Arc::new(cog_storage::RoundEventStore::new(
                     pool.clone(),
                     writer,
