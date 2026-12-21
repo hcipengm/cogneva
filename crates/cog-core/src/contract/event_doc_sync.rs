@@ -111,6 +111,8 @@ pub struct DocWritebackView {
     pub object_ref: String,
     pub author: String,
     pub at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
 }
 
 /// Result of re-folding the doc-sync state from the event stream.

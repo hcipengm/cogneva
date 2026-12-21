@@ -757,6 +757,7 @@ mod tests {
             object_ref: object_ref.into(),
             author: "editor".into(),
             at: "2026-12-18T00:00:00Z".into(),
+            task_id: None,
         }
     }
 

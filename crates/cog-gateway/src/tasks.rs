@@ -1141,9 +1141,25 @@ async fn design_doc_statuses(state: &GatewayState, task: &Task) -> Vec<serde_jso
 
 async fn task_reply_with_docs(state: &GatewayState, task: Task) -> serde_json::Value {
     let statuses = design_doc_statuses(state, &task).await;
+    let task_id = task.id.clone();
     let mut reply = task_reply(task);
     if !statuses.is_empty() {
         reply["design_docs_status"] = serde_json::Value::Array(statuses);
+    }
+    if let Some(reader) = state.design_doc_status.as_ref() {
+        if let Ok(pending) = reader.pending_writebacks().await {
+            if let Some(wb) = pending
+                .iter()
+                .find(|wb| wb.task_id.as_deref() == Some(task_id.as_str()))
+            {
+                reply["wait_reason"] = serde_json::json!("awaiting_design_doc_projection");
+                reply["wait_proposal"] = serde_json::json!({
+                    "doc_path": wb.doc_path,
+                    "proposed_sha256": wb.proposed_sha256,
+                    "at": wb.at,
+                });
+            }
+        }
     }
     reply
 }
