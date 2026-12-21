@@ -1148,10 +1148,7 @@ async fn task_reply_with_docs(state: &GatewayState, task: Task) -> serde_json::V
     }
     if let Some(reader) = state.design_doc_status.as_ref() {
         if let Ok(pending) = reader.pending_writebacks().await {
-            if let Some(wb) = pending
-                .iter()
-                .find(|wb| wb.task_id.as_deref() == Some(task_id.as_str()))
-            {
+            if let Some(wb) = wait_proposal_for_task(&pending, &task_id) {
                 reply["wait_reason"] = serde_json::json!("awaiting_design_doc_projection");
                 reply["wait_proposal"] = serde_json::json!({
                     "doc_path": wb.doc_path,
@@ -1162,6 +1159,15 @@ async fn task_reply_with_docs(state: &GatewayState, task: Task) -> serde_json::V
         }
     }
     reply
+}
+
+fn wait_proposal_for_task<'a>(
+    pending: &'a [cog_core::contract::event_doc_sync::DocWritebackView],
+    task_id: &str,
+) -> Option<&'a cog_core::contract::event_doc_sync::DocWritebackView> {
+    pending
+        .iter()
+        .find(|wb| wb.task_id.as_deref() == Some(task_id))
 }
 
 pub async fn get_task_handler(
@@ -2373,6 +2379,26 @@ mod tests {
             .expect("a cited design document still passes the submission door");
         assert_eq!(accepted.len(), 2);
         assert_eq!(accepted[0].design_docs.len(), 1);
+    }
+
+    #[test]
+    fn a_task_with_a_pending_writeback_reads_as_awaiting_projection() {
+        let view = cog_core::contract::event_doc_sync::DocWritebackView {
+            doc_path: "internal-docs/x.md".into(),
+            base_rev: "r1".into(),
+            base_sha256: "a".repeat(64),
+            proposed_sha256: "b".repeat(64),
+            object_ref: "doc-sync/x".into(),
+            author: "editor".into(),
+            at: "2026-12-21T00:00:00Z".into(),
+            task_id: Some("task-1".into()),
+        };
+        let pending = vec![view.clone()];
+        assert_eq!(
+            wait_proposal_for_task(&pending, "task-1").map(|w| w.doc_path.as_str()),
+            Some("internal-docs/x.md")
+        );
+        assert!(wait_proposal_for_task(&pending, "task-2").is_none());
     }
 
     /// 设计文档引用只是证据，不是完成硬门：完成路径不再按引用缺失/过期拒绝。
