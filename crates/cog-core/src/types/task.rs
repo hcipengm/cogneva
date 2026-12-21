@@ -2108,10 +2108,6 @@ mod tests {
         assert!(task.ledger_item().is_none());
     }
 
-    /// 写事实时旧入口留在输入里的副本退休：字段留下，输入里不再有第二个落点。
-    #[test]
-    /// 旧入口把三格塞在 `input` 里：写事实前 lift 一次，字段成为正本。
-    #[test]
     /// 「谁提的」读同一个键；缺失与空串都读作没有身份。
     #[test]
     fn who_filed_it_is_read_from_one_key() {
