@@ -78,7 +78,7 @@ pub fn resolve_ledger_path(
 
 /// 五格住在任务图的哪个工作区：环境变量优先，其次本机声明的 `task-graph:` 那一行。
 ///
-/// 声明仍然带着台账地址，因为轮书（`refs/cogneva/round`）住在它所在的那个仓里：
+/// 声明仍然带着台账地址，因为文件台账还在旧的外部入口里：
 /// 文件退役之后，那一版坐标还在原处，推前门读的还是同一本书。
 pub const TASK_GRAPH_ENV: &str = "COGNEVA_TODO_TASK_GRAPH";
 
@@ -140,7 +140,7 @@ pub struct LedgerView {
     pub exempt: HashSet<String>,
     /// 每条的触点（差距格尾部的 `｜ touches: …`）。
     pub touches: HashMap<String, Vec<String>>,
-    /// 轮书所在的那个仓（台账地址所在仓）。
+    /// 台账地址所在的仓（旧文件读面携带；事件流是轮次正本）。
     pub round_repo: Option<String>,
 }
 
@@ -1044,10 +1044,8 @@ fn judge_compile_discipline(
     0
 }
 
-/// 台账所在的那个 git 仓（台账不在 git 里：`None`）。
-/// 轮书上记着的代码 rev（没有开着一轮或读不到：`None`）。
-/// 当前开着的一轮，事件流优先；没有事件流时才读旧的 git 记录（带外文件台账的
-/// 兼容读面）。读不到与「没有开着的一轮」分开：前者是 `Err`，不能折成 `None`。
+/// 当前开着的一轮：只从事件流读。读不到与「没有开着的一轮」分开——前者是
+/// `Err`，不能折成 `None`。
 async fn current_round_payload(
     events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
     _view: &LedgerView,
@@ -1155,7 +1153,7 @@ fn round_batch_in_payload(
     (!ids.is_empty()).then_some(ids)
 }
 
-/// The batch pinned by the open round (`refs/cogneva/round`), when present.
+/// 编辑门：这一遍编辑，这一批条目点名的触点都动到了没有。
 async fn editing_verdict(
     events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
     backend: Option<&dyn cog_core::StateBackend>,
@@ -1186,7 +1184,7 @@ async fn editing_verdict(
         _ => return GateOutcome::Unreadable(format!("工作树的改动读不到（对比 {code_rev}）")),
     };
     let Some(batch_ids) = round_batch_in_payload(&payload) else {
-        return GateOutcome::Unreadable("轮书里没有批次".into());
+        return GateOutcome::Unreadable("这一轮没有批次".into());
     };
     let pairs: Vec<(String, Vec<String>)> = view
         .items
