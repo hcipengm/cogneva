@@ -43,19 +43,21 @@ pub trait WorkItemHandoff: Send + Sync {
 /// 那时这一条路报错，而不是静默写出一份没有读过的页面。
 pub struct OrchestratorHandoff {
     orchestrator: cog_core::LateService<dyn cog_core::OrchestratorControl>,
+    events: cog_core::LateService<dyn cog_core::EventStore>,
 }
 
 impl OrchestratorHandoff {
     pub fn new(ctx: cog_core::PluginContext) -> Self {
         Self {
-            orchestrator: cog_core::LateService::new(ctx),
+            orchestrator: cog_core::LateService::new(ctx.clone()),
+            events: cog_core::LateService::new(ctx),
         }
     }
 }
 
 #[async_trait]
 impl WorkItemHandoff for OrchestratorHandoff {
-    async fn answer(&self, task: Task) -> SFResult<serde_json::Value> {
+    async fn answer(&self, mut task: Task) -> SFResult<serde_json::Value> {
         let Some(orchestrator) = self.orchestrator.get() else {
             return Err(SFError::Agent(
                 "wiki distillation has no task graph in this process, so no employee could take \
@@ -68,7 +70,41 @@ impl WorkItemHandoff for OrchestratorHandoff {
             .unwrap_or("(unnamed source)")
             .to_string();
         let goal = format!("Read the wiki source {source} and write one page from it");
-        cog_core::contract::work_item::run_work_item(orchestrator.as_ref(), &goal, task, None).await
+        let task_id = task.id.clone();
+        let mut arrival: Option<String> = None;
+        if let Some(events) = self.events.get() {
+            let event_id = events.next_event_id();
+            let row = cog_core::IntentRow::new("wiki-distill", "wiki-distill", "", &goal, None);
+            if events
+                .append(cog_core::intent_received_event(&row, &event_id))
+                .await
+                .is_ok()
+            {
+                task.input["intent_id"] = serde_json::json!(event_id);
+                arrival = Some(event_id);
+            }
+        }
+        let outcome =
+            cog_core::contract::work_item::run_work_item(orchestrator.as_ref(), &goal, task, None)
+                .await;
+        if outcome.is_ok() {
+            if let (Some(events), Some(arrival)) = (self.events.get(), arrival.as_deref()) {
+                for event in cog_core::intent_triaged_events(
+                    std::slice::from_ref(&arrival.to_string()),
+                    "task",
+                    "wiki distillation work item submitted as a task",
+                    &task_id,
+                    "wiki-distill",
+                    chrono::Utc::now(),
+                ) {
+                    if let Err(e) = events.append(event).await {
+                        tracing::warn!(task_id = %task_id, error = %e, "wiki distill triage fact did not land");
+                        break;
+                    }
+                }
+            }
+        }
+        outcome
     }
 }
 
