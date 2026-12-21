@@ -388,7 +388,8 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
             let mut evolution =
                 crate::EvolutionEngine::new(skill_registry.clone(), Some(prompt_manager.clone()))
                     .with_change_dir(change_dir.clone())
-                    .with_work_graph(work_graph.clone());
+                    .with_work_graph(work_graph.clone())
+                    .with_events(cog_core::LateService::new(ctx.clone()));
             if let Some(ref root) = engine_root {
                 evolution = evolution.with_project_root(root.clone());
             }
