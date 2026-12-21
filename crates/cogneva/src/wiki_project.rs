@@ -236,7 +236,6 @@ async fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let Some(sub) = args.first().map(String::as_str) else {
         return Err(format!("wiki needs a subcommand\n\n{USAGE}").into());
     };
-    let sub = sub;
     if matches!(
         sub,
         "project-bundle" | "pending-writebacks" | "record-writeback-conflict"
