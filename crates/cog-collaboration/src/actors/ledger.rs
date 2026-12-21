@@ -335,7 +335,7 @@ pub async fn run(
         Some("gate") => gate(events.as_ref(), backend).await,
         Some("editing") => editing(events.as_ref(), backend).await,
         Some("stop-gate") => stop_gate(events.as_ref(), backend).await,
-        Some("compiled") => compiled(),
+        Some("compiled") => compiled(events.as_ref()).await,
         Some("edit") => edit(backend).await,
         Some(other) => {
             eprintln!("ledger: 不认识的动作 `{other}`（今天有 `status`、`next`、`open [--batch S19,S20]`、`close`、`gate`、`editing`、`stop-gate`、`compiled` 与 `edit <ID> [--status <未落|已落|已豁免>] [--gap <差距>] [--now <现在>]`）");
@@ -881,7 +881,7 @@ pub enum GateOutcome {
 /// （属主 2026-11-21：红了改到绿，跑几次就记几次）。
 ///
 /// 返回码：0 过、1 拒、3 没判（账本读不到、基线读不出、没有改动——「量不到」不是零次）。
-pub fn compiled() -> i32 {
+pub async fn compiled(events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>) -> i32 {
     let mut root = std::env::current_dir()
         .map(|d| d.display().to_string())
         .unwrap_or_default();
@@ -909,7 +909,18 @@ pub fn compiled() -> i32 {
             _ => i += 1,
         }
     }
-    judge_compile_discipline(&root, &base, &ledger)
+    let pinned = match events {
+        Some(events) => match events.current().await {
+            Ok(Some(round)) => (!round.code_rev.trim().is_empty()).then_some(round.code_rev),
+            Ok(None) => None,
+            Err(e) => {
+                eprintln!("ledger: 事件流读不到：{e}");
+                return 3;
+            }
+        },
+        None => ledger_repo().and_then(|repo| round_code_rev(&repo)),
+    };
+    judge_compile_discipline(&root, &base, &ledger, pinned.as_deref())
 }
 
 /// 垫片记下的那些编译时刻（只这一棵树、只编译类的子命令）。
@@ -962,7 +973,12 @@ fn is_compile_argv(argv: &str) -> bool {
     }
 }
 
-fn judge_compile_discipline(root: &str, base: &str, ledger: &std::path::Path) -> i32 {
+fn judge_compile_discipline(
+    root: &str,
+    base: &str,
+    ledger: &std::path::Path,
+    pinned: Option<&str>,
+) -> i32 {
     let Some(times) = compile_times(ledger, root) else {
         println!("compile-discipline: 这台机器没有编译账本（未装垫片），这一推没判。");
         return 3;
@@ -972,11 +988,9 @@ fn judge_compile_discipline(root: &str, base: &str, ledger: &std::path::Path) ->
         return 0;
     }
     // 基准：这一轮开工时的代码 rev（与另外两道门同一个数），没有就用 `--base`。
-    // 轮书住在**台账仓**里，不在代码仓：这一问要问的那本书由台账路径决定。
-    // 在代码仓里找那个 ref 的版本会永远读不到，于是退回 `--base` 量整段历史——
-    // 读数照印，口径却是错的（2026-11-24 实测：这门在推前门上按 origin/main 判）。
-    let pinned = ledger_repo().and_then(|repo| round_code_rev(&repo));
-    let baseline = pinned.clone().unwrap_or_else(|| base.to_string());
+    let baseline = pinned
+        .map(str::to_string)
+        .unwrap_or_else(|| base.to_string());
     let (diff, ok) = git(root, &["diff", "--name-only", &baseline]);
     if !ok {
         eprintln!("compile-discipline: git diff {baseline} 读不出来 —— 这一推没判。");
