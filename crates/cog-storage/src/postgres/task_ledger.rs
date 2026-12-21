@@ -400,13 +400,7 @@ pub(crate) async fn save_definition(
     workspace_id: &str,
     task: &Task,
 ) -> Result<i64, SFError> {
-    // 过渡期：还有入口把三格塞在 `input[ITEM_INPUT_KEY]` 里。写事实之前提一次，
-    // 流上那条定义就带着三格；字段已经是正本，输入里的副本由下一段退休。
     let mut lifted = task.clone();
-    lifted.lift_item_cells();
-    // 字段是正本：写下去的这一份不再留输入里的副本。旧事件里的副本不动，
-    // 读视图仍有回退（写什么就落什么）。
-    lifted.retire_item_cells_copy();
     // Postgres timestamptz 只有微秒精度：事件里的时间戳由 JSON 文本转回去时会
     // 四舍五入到微秒，而 Rust 绑定会把纳秒截掉。先把定义里的时间戳对齐到微秒，
     // 同一份任务重写时才不会被判成不同的一版。

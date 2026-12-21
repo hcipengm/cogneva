@@ -106,10 +106,10 @@ async fn a_definition_writes_its_cells_as_columns_and_the_reader_folds_the_last_
         "任务还没完成，差距还在：未落"
     );
 
-    // 旧入口只把三格放在输入里：落列之前会被提到字段上，按列仍读得到。
+    // 输入副本不再是三格来源：只在 input.ledger_item 里写三格的任务落成全空。
     let mut legacy = cells("旧的到终态", "旧入口", "缺的是：没提格");
     legacy.id = "legacy-task".into();
-    let mut old = Task::new(
+    let old = Task::new(
         "legacy-task",
         TaskType::DagNode,
         serde_json::json!({
@@ -117,26 +117,20 @@ async fn a_definition_writes_its_cells_as_columns_and_the_reader_folds_the_last_
                 .expect("the cells serialize"),
         }),
     );
-    old.terminal = String::new();
-    old.now = String::new();
-    old.gap = String::new();
     backend
         .dag_set_task(WORKSPACE, "legacy-task", &old)
         .await
-        .expect("write the legacy definition");
+        .expect("write the input-only task");
     let lifted: (String, String, String) = sqlx::query_as(
         "SELECT terminal, now, gap FROM task_definition_read \
           WHERE task_id = 'legacy-task' ORDER BY rev DESC LIMIT 1",
     )
     .fetch_one(&pool)
     .await
-    .expect("the legacy cells are lifted before they land");
+    .expect("the task definition reads");
     assert_eq!(
         lifted,
-        (
-            "旧的到终态".into(),
-            "旧入口".into(),
-            "缺的是：没提格".into()
-        )
+        (String::new(), String::new(), String::new()),
+        "input copies no longer feed the task cells"
     );
 }

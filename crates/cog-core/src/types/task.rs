@@ -1348,34 +1348,10 @@ impl Task {
     ///
     /// 入口不止一处，今天还有几条路把三格塞在输入里；写任务事实之前在这里提一次，
     /// 保证流上那条定义带着三格。字段已经有值时不动——字段是正本，输入是旧写法。
-    pub fn lift_item_cells(&mut self) {
-        if !self.terminal.is_empty() || !self.now.is_empty() || !self.gap.is_empty() {
-            return;
-        }
-        let Some(raw) = self
-            .input
-            .get(crate::contract::ledger_item::ITEM_INPUT_KEY)
-            .cloned()
-        else {
-            return;
-        };
-        if let Ok(item) = serde_json::from_value::<crate::contract::ledger_item::LedgerItem>(raw) {
-            self.terminal = item.terminal;
-            self.now = item.now;
-            self.gap = item.gap;
-        }
-    }
-
     /// 写事实时把输入里的三格副本退休：字段是正本，同一件事不再留第二份。
     ///
     /// 只影响要写下去的那一份（`save_definition` 在克隆上调它）；入口仍在输入里
     /// 交三格是**传输形状**，不是事实的第二份。旧事件里的副本不动，读法仍有回退。
-    pub fn retire_item_cells_copy(&mut self) {
-        if let Some(obj) = self.input.as_object_mut() {
-            obj.remove(crate::contract::ledger_item::ITEM_INPUT_KEY);
-        }
-    }
-
     /// 把一条待办的三格挂到任务行上（一等字段）。
     ///
     /// 意图的入口不止一处——对话、GitHub 发现、A2A、信号、变更再修——它们都要把
@@ -2134,55 +2110,8 @@ mod tests {
 
     /// 写事实时旧入口留在输入里的副本退休：字段留下，输入里不再有第二个落点。
     #[test]
-    fn retiring_the_copy_removes_the_input_key_and_keeps_the_fields() {
-        use crate::contract::ledger_item::{LedgerItem, ITEM_INPUT_KEY};
-        let item = LedgerItem {
-            id: "L1".into(),
-            terminal: "到终态".into(),
-            now: "此刻".into(),
-            gap: "缺的是：接线".into(),
-            state: Default::default(),
-        };
-        let mut task = Task::new(
-            "L1",
-            TaskType::DagNode,
-            serde_json::json!({ ITEM_INPUT_KEY: serde_json::to_value(&item).unwrap() }),
-        );
-        task.terminal = item.terminal.clone();
-        task.now = item.now.clone();
-        task.gap = item.gap.clone();
-        assert!(task.input.get(ITEM_INPUT_KEY).is_some());
-        task.retire_item_cells_copy();
-        assert!(
-            task.input.get(ITEM_INPUT_KEY).is_none(),
-            "写下去的那一份不再带副本"
-        );
-        assert_eq!(task.terminal, "到终态");
-        assert_eq!(task.gap, "缺的是：接线");
-    }
-
     /// 旧入口把三格塞在 `input` 里：写事实前 lift 一次，字段成为正本。
     #[test]
-    fn lifting_moves_the_input_copy_onto_the_fields() {
-        use crate::contract::ledger_item::{LedgerItem, ITEM_INPUT_KEY};
-        let item = LedgerItem {
-            id: "L1".into(),
-            terminal: "到终态".into(),
-            now: "此刻".into(),
-            gap: "缺的是：接线".into(),
-            state: Default::default(),
-        };
-        let mut task = Task::new(
-            "L1",
-            TaskType::DagNode,
-            serde_json::json!({ ITEM_INPUT_KEY: serde_json::to_value(&item).unwrap() }),
-        );
-        task.lift_item_cells();
-        assert_eq!(task.terminal, "到终态");
-        assert_eq!(task.now, "此刻");
-        assert_eq!(task.gap, "缺的是：接线");
-    }
-
     /// 「谁提的」读同一个键；缺失与空串都读作没有身份。
     #[test]
     fn who_filed_it_is_read_from_one_key() {
