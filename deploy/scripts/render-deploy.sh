@@ -207,11 +207,17 @@ renderer_render() {
 project_governance() {
   local profile="$1" raw="$2" values_out="$3" quota_out="$4"
   shift 4
-  local quota_args=()
+  local quota_args=() admission_args=()
   [ -n "$quota_out" ] && quota_args=(--write-quota "$quota_out")
+  # raw 渲染把治理层关掉了，输入里没有 LimitRange；由投影把这次渲染将要
+  # 发出的准入默认（容量律导出的四格）补给未声明维度的容器。
+  if [ "$("$RENDERER_BIN" render-manifests --governance-enabled "$profile")" = 1 ]; then
+    admission_args=(--admission-defaults)
+  fi
   python3 "$SCRIPT_DIR/project-resource-governance.py" \
     --rendered "$raw" \
     --write-values "$values_out" \
+    ${admission_args[@]+"${admission_args[@]}"} \
     ${quota_args[@]+"${quota_args[@]}"} \
     "$@"
   # 渲染器读的准入层输入（默认值/上下限/最大活声明/拓扑）从同一次投影读出，
@@ -219,6 +225,7 @@ project_governance() {
   python3 "$SCRIPT_DIR/project-resource-governance.py" \
     --rendered "$raw" \
     --write-values "$values_out" \
+    ${admission_args[@]+"${admission_args[@]}"} \
     "$@" \
     --render-env > "$(render_env_file "$profile")"
 }
