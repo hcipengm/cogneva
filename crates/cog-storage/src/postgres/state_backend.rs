@@ -956,6 +956,7 @@ impl StateBackend for PostgresStateBackend {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn record_edit_completion(
         &self,
         workspace_id: &str,
