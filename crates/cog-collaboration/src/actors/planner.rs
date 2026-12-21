@@ -53,8 +53,26 @@ fn principles_block(input: &serde_json::Value) -> Option<serde_json::Value> {
     }))
 }
 
+fn cell_definitions() -> serde_json::Value {
+    serde_json::json!({
+        "world": "代码树、库数据、运行时产物。",
+        "now": "一段自然语言，完整、准确、无歧义地描述此刻世界是什么样。",
+        "terminal": "一段自然语言，完整、准确、无歧义地描述做完之后世界是什么样。",
+        "gap": "差距 = 终态 − 现在。"
+    })
+}
+
+/// planner 的请求里是否还有条目缺「现在」或「差距」。三格已在同一次回答里
+/// 写齐时不再另调一次补读——那是同一份输入的第二次调用，只多花一次钱。
+fn readings_missing(items: &[cog_core::contract::ledger_item::LedgerItem]) -> bool {
+    items
+        .iter()
+        .any(|item| item.now.trim().is_empty() || item.gap.trim().is_empty())
+}
+
 fn built_in_plan_contract() -> serde_json::Value {
     serde_json::json!({
+        "definitions": cell_definitions(),
         "summary": "string: one-sentence summary of the plan",
         "plan": {"approach": "string: one paragraph of prose — how this will be done, in the words of this piece of work; do not list steps"},
         "sub_tasks": [{  // 可选：只有这件活必须拆给执行者时才写；这不是步骤表
@@ -257,11 +275,13 @@ impl PlannerActor {
                 false,
             )
             .await;
-        // 分解之后补一次读数：另一次经同一个 Agent（池、预算、事件写者都由它带）
-        // 的调用，按终态去树里读「现在」与「差距」。它与上一步用同一个任务 id，
-        // 所以调用、工具调用与花费在账上归到同一件活；读不到时报一声并把原样交回去，
-        // 「没量到」不等于「差距为空」。
-        self.fill_readings(task, &mut output).await;
+        // 三格已在同一次回答里写齐时不再另调一次补读。只有缺「现在」或
+        // 「差距」时才经同一个 Agent（池、预算、事件写者都由它带）补一次读数，
+        // 按终态去树里读；读不到时报一声并把原样交回去，「没量到」不等于
+        // 「差距为空」。
+        if readings_missing(&output.items) {
+            self.fill_readings(task, &mut output).await;
+        }
         output
     }
 
@@ -540,6 +560,10 @@ impl PlannerActor {
             }
         }
 
+        // 四个定义是 planner 的输入合同，所有形状（内置、自进化、算子 schema）
+        // 都逐字带着同一段话：缺了它「现在」与「差距」各人各写一版。
+        contract["definitions"] = cell_definitions();
+
         if let Some(block) = principles_block(&task.input) {
             contract["principles"] = block;
         }
@@ -632,6 +656,19 @@ mod tests {
     #[test]
     fn the_plan_contract_asks_each_item_for_its_three_cells() {
         let contract = built_in_plan_contract();
+        assert_eq!(
+            contract["definitions"]["world"],
+            "代码树、库数据、运行时产物。"
+        );
+        assert_eq!(
+            contract["definitions"]["now"],
+            "一段自然语言，完整、准确、无歧义地描述此刻世界是什么样。"
+        );
+        assert_eq!(
+            contract["definitions"]["terminal"],
+            "一段自然语言，完整、准确、无歧义地描述做完之后世界是什么样。"
+        );
+        assert_eq!(contract["definitions"]["gap"], "差距 = 终态 − 现在。");
         let item = &contract["items"][0];
         for key in ["id", "terminal", "now", "gap"] {
             assert!(
@@ -742,6 +779,22 @@ mod tests {
             ),
         }
     }
+    /// 三格齐时补读不该再发生；缺任一格才补。
+    #[test]
+    fn a_full_three_cell_answer_skips_the_extra_reading_call() {
+        use cog_core::contract::ledger_item::{LedgerItem, LedgerState};
+        let item = |now: &str, gap: &str| LedgerItem {
+            id: "A".into(),
+            terminal: "终态".into(),
+            now: now.into(),
+            gap: gap.into(),
+            state: LedgerState::Open,
+        };
+        assert!(!readings_missing(&[item("树上的现在", "缺 X")]));
+        assert!(readings_missing(&[item("", "缺 X")]));
+        assert!(readings_missing(&[item("树上的现在", "")]));
+    }
+
     /// 读数补全按 id 合并：不改终态、不增删条目，空的答案格保持原值。
     ///
     /// 没有这次改动这条会红：合并不存在，第二次调用也就没法把答案落回待办。
