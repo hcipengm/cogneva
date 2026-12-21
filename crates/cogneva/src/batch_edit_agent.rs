@@ -267,6 +267,7 @@ async fn completion_missing(
         .map_err(|e| format!("完成判读不到任务事实：{e}"))?;
     // 轮次的正本是事件流：开着的那一轮带着批次和开轮时的 code_rev。没有事件流
     // 连接时才退回旧的 git 记录读面。
+    let mut active_round_id: Option<String> = None;
     let (batch_ids, round_base_rev): (std::collections::HashSet<String>, Option<String>) =
         if let Some(events) = round_events.as_ref() {
             match events
@@ -274,10 +275,13 @@ async fn completion_missing(
                 .await
                 .map_err(|e| format!("完成判读不到事件流里的轮次：{e}"))?
             {
-                Some(round) => (
-                    round.batch.into_iter().collect(),
-                    (!round.code_rev.is_empty()).then_some(round.code_rev),
-                ),
+                Some(round) => {
+                    active_round_id = Some(round.round.clone());
+                    (
+                        round.batch.into_iter().collect(),
+                        (!round.code_rev.is_empty()).then_some(round.code_rev),
+                    )
+                }
                 None => return Err("完成判读不到开着的一轮或它的批次".into()),
             }
         } else {
@@ -491,6 +495,14 @@ async fn completion_missing(
                     )
                     .await
                     .map_err(|e| format!("编辑改完验证结论写不进任务 {id}：{e}"))?;
+            }
+        }
+    }
+    if missing.is_empty() {
+        if let (Some(events), Some(round_id)) = (round_events.as_ref(), active_round_id.as_deref())
+        {
+            if let Err(e) = events.close(round_id, "batch-edit").await {
+                tracing::warn!(%e, round = %round_id, "轮次完成但没写进事件流");
             }
         }
     }
