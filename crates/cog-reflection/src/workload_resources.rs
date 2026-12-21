@@ -675,13 +675,14 @@ pub fn wants_write(current: Option<u64>, target: u64, quantum: u64) -> bool {
     }
 }
 
-/// 请求维度的写回判据：上调看 `target`，下调还要看窗口的尾部。
+/// 请求维度的写回判据：上下调都要越过各自的实测余量。
 ///
 /// 目标本身是窗口的 p95 再量化。p95 落在量化边界附近时，新来的一个样本就能
 /// 把目标从 180 m 翻到 190 m；只看「差一个 quantum」就写，等于把一次采样的
 /// 抖动写成一次声明变更，而每次变更都会滚一次工作负载（实测每 ~10 分钟一次，
-/// 其中一次把 PG 主切了）。所以**下调**多问一句：新目标还盖不盖得住窗口的
-/// p99。盖不住就不下调——用一条尾巴的读数换一条稳定的声明，两边都是实测，
+/// 其中一次把 PG 主切了）。所以**上调**要求目标超过声明值的同一份余量
+/// （[`HEADROOM_PERCENT`]：需求真长了 20% 才值得滚一次），**下调**还要多问
+/// 一句：新目标还盖不盖得住窗口的 p99。盖不住就不下调——两边都是实测，
 /// 没有手挑的数。
 ///
 /// `tail` 是同一窗口同一维度的 p99；样本不足时 `None`，此时不下调。
@@ -693,7 +694,9 @@ pub fn wants_write_request(
 ) -> bool {
     match current {
         None => true,
-        Some(current) if target >= current => target - current >= quantum,
+        Some(current) if target >= current => {
+            target - current >= quantum && target >= scale_by_headroom(current)
+        }
         Some(current) => current - target >= quantum && tail.is_some_and(|tail| tail <= target),
     }
 }
@@ -4102,8 +4105,10 @@ mod tests {
         assert!(!wants_write_request(Some(190), 180, 10, None));
         // 尾部降下来了：这个下调是量出来的，写。
         assert!(wants_write_request(Some(190), 100, 10, Some(95)));
-        // 上调不受尾部约束。
-        assert!(wants_write_request(Some(180), 190, 10, Some(375)));
+        // 上调也要越过余量：一个 quantum 的抬升还在采样抖动带里，不滚；
+        // 需求真涨到声明的 120% 才写，且不受尾部约束。
+        assert!(!wants_write_request(Some(180), 190, 10, Some(375)));
+        assert!(wants_write_request(Some(180), 220, 10, Some(375)));
         // 差额不到一个 quantum 照旧不写。
         assert!(!wants_write_request(Some(190), 185, 10, Some(100)));
     }
