@@ -65,7 +65,12 @@ async fn a_verified_edit_completion_writes_definition_verdict_and_transition_tog
     assert_eq!(read.status, TaskStatus::Completed);
     assert_eq!(read.now, "到终态");
     assert!(read.gap.is_empty());
-    assert_eq!(read.result, Some(verdict));
+    assert_eq!(
+        read.result
+            .as_ref()
+            .and_then(|result| result.get("completion_review")),
+        Some(&verdict)
+    );
 
     let (kind, step, attributes): (String, String, String) = sqlx::query_as(
         "SELECT kind, step, attributes FROM cogneva_event \

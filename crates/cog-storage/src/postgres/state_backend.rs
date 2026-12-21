@@ -990,7 +990,18 @@ impl StateBackend for PostgresStateBackend {
             .into_task()?;
         task.now = now.to_string();
         task.gap = if ok { String::new() } else { gap.to_string() };
-        task.result = Some(verdict.clone());
+        // 验证结论随结果事实留痕，但不覆盖交付物本身。
+        task.result = Some(match task.result.take() {
+            Some(serde_json::Value::Object(mut map)) => {
+                map.insert("completion_review".into(), verdict.clone());
+                serde_json::Value::Object(map)
+            }
+            Some(existing) => serde_json::json!({
+                "result": existing,
+                "completion_review": verdict,
+            }),
+            None => serde_json::json!({ "completion_review": verdict }),
+        });
         task.updated_at = Utc::now();
         if ok {
             task.status = cog_core::TaskStatus::Completed;
