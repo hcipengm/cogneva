@@ -25,6 +25,7 @@
 //! full reporting period, which is the unit the account is already projected and
 //! reported in.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -280,6 +281,7 @@ pub async fn dispatch_face_lifecycle(
     census: Option<&[BlockCensus]>,
     alerts: Option<&Nomination>,
     now: DateTime<Utc>,
+    events: Option<&Arc<dyn cog_core::EventStore>>,
 ) {
     // The retirement question is the account's alone: a face stops being worth
     // its line when nothing in the account moves, and the alert surface has no
@@ -298,6 +300,7 @@ pub async fn dispatch_face_lifecycle(
             id.clone(),
             &propose_goal_text(nomination),
             "unclaimed work",
+            events,
         )
         .await;
     }
@@ -308,6 +311,7 @@ pub async fn dispatch_face_lifecycle(
             id.clone(),
             &retire_goal_text(retirement),
             retirement.face.as_str(),
+            events,
         )
         .await;
     }
@@ -318,16 +322,63 @@ pub async fn dispatch_face_lifecycle(
     );
 }
 
-async fn submit(orchestrator: &dyn OrchestratorControl, id: String, text: &str, what: &str) {
-    match orchestrator
-        .submit_goal_auto(text, vec![lifecycle_row(id.clone(), text)])
-        .await
-    {
+async fn record_lifecycle_triage(
+    events: Option<&Arc<dyn cog_core::EventStore>>,
+    arrival: Option<&str>,
+    task_id: &str,
+) {
+    let (Some(events), Some(arrival)) = (events, arrival) else {
+        return;
+    };
+    for event in cog_core::intent_triaged_events(
+        std::slice::from_ref(&arrival.to_string()),
+        "task",
+        "face lifecycle question handed to the action planner",
+        task_id,
+        "face-lifecycle",
+        chrono::Utc::now(),
+    ) {
+        if let Err(e) = events.append(event).await {
+            warn!(task_id, error = %e, "face lifecycle triage fact did not land");
+            break;
+        }
+    }
+}
+
+async fn submit(
+    orchestrator: &dyn OrchestratorControl,
+    id: String,
+    text: &str,
+    what: &str,
+    events: Option<&Arc<dyn cog_core::EventStore>>,
+) {
+    let mut row = lifecycle_row(id.clone(), text);
+    let mut arrival: Option<String> = None;
+    if let Some(events) = events {
+        let event_id = events.next_event_id();
+        let intent = cog_core::IntentRow::new("face-lifecycle", "face-lifecycle", "", text, None);
+        if events
+            .append(cog_core::intent_received_event(&intent, &event_id))
+            .await
+            .is_ok()
+        {
+            row.input["intent_id"] = serde_json::json!(event_id);
+            arrival = Some(event_id);
+        }
+    }
+    match orchestrator.submit_goal_auto(text, vec![row]).await {
         Ok(added) if added.is_empty() => {
+            record_lifecycle_triage(events, arrival.as_deref(), &id).await;
             info!(goal_id = %id, what, "face lifecycle: today's question is already queued")
         }
         Ok(added) => {
-            info!(goal_id = %id, what, tasks = added.len(), "face lifecycle: handed to the action planner")
+            record_lifecycle_triage(events, arrival.as_deref(), &id).await;
+            info!(
+                goal_id = %id,
+                what,
+                tasks = added.len(),
+                "face lifecycle: handed to the action planner"
+            )
         }
         Err(e) => warn!(
             goal_id = %id,

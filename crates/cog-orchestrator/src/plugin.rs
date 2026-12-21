@@ -1006,6 +1006,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                     // nobody was handed, and the same comparison that nominates
                     // a face for unowned rows nominates one for these.
                     ctx.consume_service::<dyn cog_core::ActiveAlertSource>(),
+                    ctx.consume_service::<dyn cog_core::EventStore>(),
                     // 三格快照的写端：接上之后变更账读面能回答「哪一行填了哪几格」。
                     ctx.consume::<tokio::sync::RwLock<Option<cog_core::ChangeCellsSnapshot>>>(),
                 );

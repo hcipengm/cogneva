@@ -1107,6 +1107,7 @@ pub fn spawn_change_ledger_loop(
     // none to read, and a loop that refused to keep the account over that would
     // trade a missing intake for a missing ledger.
     alert_source: Option<Arc<dyn cog_core::ActiveAlertSource>>,
+    events: Option<Arc<dyn cog_core::EventStore>>,
     // 三格快照的那一格：这一趟读得到现网 revision，而那条读数只有这里有。接上之后
     // 变更账读面就有一份「哪一行填了哪几格」的最新读数；不接就是 `None`，读面印
     // 「量不到」，而不是一份全空的快照。
@@ -1162,6 +1163,7 @@ pub fn spawn_change_ledger_loop(
             let principles = principles.clone();
             let live_revision = live_revision.clone();
             let alert_source = alert_source.clone();
+            let events = events.clone();
             let cells = cells.clone();
             async move {
                 // The role is renewed on the lease contract's own cadence rather
@@ -1447,6 +1449,7 @@ pub fn spawn_change_ledger_loop(
                             unsettled.len(),
                             commits_read,
                             firing.as_deref(),
+                            events.as_ref(),
                         )
                         .await;
                     }
@@ -4261,6 +4264,7 @@ async fn publish_account_readings(
     commits: Option<CommitWindow>,
     // The firing alerts this pass could read, or `None` when nobody could look.
     alerts: Option<&[cog_core::PersistedAlert]>,
+    events: Option<&Arc<dyn cog_core::EventStore>>,
 ) {
     let census = match store.census().await {
         Ok(counts) => Some(counts),
@@ -4385,6 +4389,7 @@ async fn publish_account_readings(
             blocks.as_deref(),
             alert_pile.as_ref(),
             Utc::now(),
+            events,
         )
         .await;
     }
