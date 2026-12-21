@@ -918,7 +918,7 @@ pub async fn compiled(events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>
                 return 3;
             }
         },
-        None => ledger_repo().and_then(|repo| round_code_rev(&repo)),
+        None => None,
     };
     judge_compile_discipline(&root, &base, &ledger, pinned.as_deref())
 }
@@ -1045,69 +1045,28 @@ fn judge_compile_discipline(
 }
 
 /// 台账所在的那个 git 仓（台账不在 git 里：`None`）。
-fn ledger_repo() -> Option<String> {
-    let path = ledger_path().ok()?;
-    let dir = path.parent()?.display().to_string();
-    let (repo, ok) = git(&dir, &["rev-parse", "--show-toplevel"]);
-    (ok && !repo.is_empty()).then_some(repo)
-}
-
 /// 轮书上记着的代码 rev（没有开着一轮或读不到：`None`）。
-pub fn active_round_code_rev(repo: &str) -> Option<String> {
-    round_code_rev(repo)
-}
-
-fn round_code_rev(repo: &str) -> Option<String> {
-    let (sha, ok) = git(repo, &["rev-parse", "--verify", "--quiet", ROUND_REF]);
-    if !ok || sha.is_empty() {
-        return None;
-    }
-    let (body, ok) = git(repo, &["cat-file", "-p", &sha]);
-    if !ok {
-        return None;
-    }
-    serde_json::from_str::<serde_json::Value>(&body)
-        .ok()?
-        .get("code_rev")?
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
 /// 当前开着的一轮，事件流优先；没有事件流时才读旧的 git 记录（带外文件台账的
 /// 兼容读面）。读不到与「没有开着的一轮」分开：前者是 `Err`，不能折成 `None`。
 async fn current_round_payload(
     events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
-    view: &LedgerView,
+    _view: &LedgerView,
 ) -> Result<Option<serde_json::Value>, String> {
-    if let Some(events) = events {
-        return match events.current().await {
-            Ok(Some(round)) => Ok(Some(serde_json::json!({
-                "round": round.round,
-                "ledger_rev": round.ledger_rev,
-                "code_rev": round.code_rev,
-                "batch": round.batch,
-                "actor": round.actor,
-                "opened_at": round.at.to_rfc3339(),
-            }))),
-            Ok(None) => Ok(None),
-            Err(e) => Err(format!("事件流读不到：{e}")),
-        };
-    }
-    let Some(repo) = view.round_repo.as_deref() else {
-        return Ok(None);
+    let Some(events) = events else {
+        return Err("这一轮只写在事件流上：没有事件流连接".into());
     };
-    let (sha, ok) = git(repo, &["rev-parse", "--verify", "--quiet", ROUND_REF]);
-    if !ok || sha.is_empty() {
-        return Ok(None);
+    match events.current().await {
+        Ok(Some(round)) => Ok(Some(serde_json::json!({
+            "round": round.round,
+            "ledger_rev": round.ledger_rev,
+            "code_rev": round.code_rev,
+            "batch": round.batch,
+            "actor": round.actor,
+            "opened_at": round.at.to_rfc3339(),
+        }))),
+        Ok(None) => Ok(None),
+        Err(e) => Err(format!("事件流读不到：{e}")),
     }
-    let (body, ok) = git(repo, &["cat-file", "-p", &sha]);
-    if !ok {
-        return Err(format!("{ROUND_REF} 的载荷读不出来"));
-    }
-    serde_json::from_str(&body)
-        .map(Some)
-        .map_err(|e| format!("{ROUND_REF} 的载荷读不出来：{e}"))
 }
 
 /// `cogneva ledger stop-gate`：收工钩子要的那一问——**现在能不能停**。
@@ -1197,19 +1156,6 @@ fn round_batch_in_payload(
 }
 
 /// The batch pinned by the open round (`refs/cogneva/round`), when present.
-pub fn active_round_batch(repo: &str) -> Option<std::collections::HashSet<String>> {
-    let (sha, ok) = git(repo, &["rev-parse", "--verify", "--quiet", ROUND_REF]);
-    if !ok || sha.is_empty() {
-        return None;
-    }
-    let (body, ok) = git(repo, &["cat-file", "-p", &sha]);
-    if !ok {
-        return None;
-    }
-    let payload: serde_json::Value = serde_json::from_str(&body).ok()?;
-    round_batch_in_payload(&payload)
-}
-
 async fn editing_verdict(
     events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
     backend: Option<&dyn cog_core::StateBackend>,
@@ -1743,36 +1689,6 @@ mod tests {
         assert_eq!(line.split('\t').nth(2), Some("1"));
         assert_eq!(line.split('\t').nth(3), Some("N02"));
     }
-
-    /// 书的载荷带着这一批、这一批每条的缺口、两个坐标与第一次开工的基准。
-    #[test]
-    fn the_round_payload_carries_the_batch_and_every_gap() {
-        let batch = vec!["N01".to_string(), "N02".to_string()];
-        let mut gaps = serde_json::Map::new();
-        gaps.insert(
-            "N01".into(),
-            serde_json::Value::String("缺的是：接线".into()),
-        );
-        gaps.insert("N02".into(), serde_json::Value::String("—".into()));
-        let payload = round_payload(
-            &batch,
-            &gaps,
-            "abcdef123456",
-            "fedcba654321",
-            "111111111111",
-        );
-        assert_eq!(payload["batch"].as_array().map(|a| a.len()), Some(2));
-        assert_eq!(payload["gaps"]["N01"], "缺的是：接线");
-        assert_eq!(payload["ledger_rev"], "abcdef123456");
-        assert_eq!(
-            payload["first_rev"], "111111111111",
-            "重钉不该清零「自开工以来」的基准"
-        );
-        assert!(payload["opened_at"]
-            .as_str()
-            .is_some_and(|s| s.contains('T')));
-    }
-
     fn ids(words: &[&str]) -> Vec<String> {
         words.iter().map(|s| s.to_string()).collect()
     }
@@ -1811,35 +1727,6 @@ mod tests {
         assert!(resolve_ledger_path(None, None, Some(&declared)).is_err());
         assert!(resolve_ledger_path(None, None, None).is_err());
     }
-
-    /// 重钉：批次按新台账重算，而「自开工以来」的两个坐标留在第一次开工那一刻。
-    /// 拿真仓问，因为这条判据读的是 ref 上那一份载荷。
-    #[test]
-    fn re_pinning_recomputes_the_batch_but_not_the_range() {
-        let dir = std::env::temp_dir().join(format!("ledger-repin-{}", std::process::id()));
-        cog_core::ignore_lost!(std::fs::remove_dir_all(&dir));
-        std::fs::create_dir_all(&dir).unwrap();
-        let d = dir.display().to_string();
-        git(&d, &["init", "-q"]);
-        git(&d, &["config", "user.email", "t@t"]);
-        git(&d, &["config", "user.name", "t"]);
-        std::fs::write(dir.join("ledger.md"), "| N01 | t | n | g | 未落 |\n").unwrap();
-        git(&d, &["add", "-A"]);
-        git(&d, &["commit", "-qm", "base"]);
-
-        let gaps = serde_json::Map::new();
-        let first = record_git_book(&d, &ids(&["N01"]), &gaps, "rev-A", "code-A").unwrap();
-        assert_eq!(first["code_rev"], "code-A");
-        assert_eq!(first["first_rev"], "rev-A");
-
-        let again = record_git_book(&d, &ids(&["N01", "N02"]), &gaps, "rev-B", "code-B").unwrap();
-        assert_eq!(again["code_rev"], "code-A", "重钉把「自开工以来」清零了");
-        assert_eq!(again["first_rev"], "rev-A");
-        assert_eq!(again["ledger_rev"], "rev-B", "批次没有按新台账重算");
-        assert_eq!(again["batch"].as_array().map(|a| a.len()), Some(2));
-        cog_core::ignore_lost!(std::fs::remove_dir_all(&dir));
-    }
-
     /// 事件流那本书：批次原样带着，`ledger_rev` 是空串（这本台账没有版本坐标）。
     #[test]
     fn the_event_book_carries_the_batch_and_no_version() {
@@ -2488,14 +2375,9 @@ pub async fn next(backend: Option<&dyn cog_core::StateBackend>) -> i32 {
     0
 }
 
-/// 书：这一轮钉在哪一版台账上。载荷是 JSON，住在台账那个仓的 `refs/cogneva/round`。
-pub const ROUND_REF: &str = "refs/cogneva/round";
-
-/// 带内的开轮：进化循环与人对平台做的事走同一段代码、同一本书。
+/// 带内的开轮：进化循环与人对平台做的事走同一段代码、同一本事件流。
 ///
 /// 与 `cogneva ledger open` 的差别只有一处：它不打印、不读命令行，把成败交回调用方。
-/// 循环在开跑之前调它，于是「先开一条轮」不再是带外那一步——带内没有短路可走。
-/// 台账不在 git 仓里时它明确报错（那一轮钉不到任何一版上），由调用方决定是停还是留日志。
 pub async fn pin_round(
     events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
     backend: Option<&dyn cog_core::StateBackend>,
@@ -2511,38 +2393,25 @@ pub async fn pin_round_selected(
     backend: Option<&dyn cog_core::StateBackend>,
 ) -> Result<Vec<String>, String> {
     let view = load_view(backend).await?;
-    let (batch, gaps) = batch_and_gaps(&view.items, asked)?;
+    let (batch, _gaps) = batch_and_gaps(&view.items, asked)?;
     if batch.is_empty() {
         return Ok(batch);
     }
-    if let Some(events) = events {
-        let (code_rev, _) = git(
-            &std::env::current_dir()
-                .map(|d| d.display().to_string())
-                .unwrap_or_default(),
-            &["rev-parse", "HEAD"],
-        );
-        let round = event_round(&batch, &code_rev);
-        return match events.open(&round).await {
-            Ok(()) => Ok(batch),
-            Err(e) => Err(format!("这一轮没写进事件流：{e}")),
-        };
-    }
-    let Some(repo) = view.round_repo else {
-        return Err("台账地址不在一个 git 仓里：这一轮钉不到任何一版上".to_string());
+    let Some(events) = events else {
+        return Err("这一轮只写在事件流上：没有事件流连接".into());
     };
-    let (ledger_rev, ok) = git(&repo, &["rev-parse", "HEAD"]);
-    if !ok {
-        return Err(format!("台账仓读不到 HEAD（{repo}）"));
-    }
     let (code_rev, _) = git(
         &std::env::current_dir()
             .map(|d| d.display().to_string())
             .unwrap_or_default(),
         &["rev-parse", "HEAD"],
     );
-    record_git_book(&repo, &batch, &gaps, &ledger_rev, &code_rev)?;
-    Ok(batch)
+    let round = event_round(&batch, &code_rev);
+    events
+        .open(&round)
+        .await
+        .map(|()| batch)
+        .map_err(|e| format!("这一轮没写进事件流：{e}"))
 }
 
 /// 台账条目 →（这一轮的批，每条的差距）。批是**全部未完成**那些，与 CLI 同一段判读。
@@ -2596,10 +2465,6 @@ pub async fn open(
             return 2;
         }
     };
-    let repo = view.round_repo.clone().unwrap_or_default();
-    let ok = !repo.is_empty();
-    // 显式批次：`--batch S19,S20`。默认仍是「全部未完成」；点错一个标记就开不出轮，
-    // 不静默丢掉它——那一轮会带着一个缺条目的批走完全部验证。
     let asked = match asked_batch() {
         Ok(asked) => asked,
         Err(e) => {
@@ -2620,70 +2485,31 @@ pub async fn open(
         return 0;
     }
     let batch: Vec<String> = selected.iter().map(|i| i.id.clone()).collect();
-    let gaps: serde_json::Map<String, serde_json::Value> = selected
-        .iter()
-        .map(|i| (i.id.clone(), serde_json::Value::String(i.gap.clone())))
-        .collect();
-    // 事件流是轮次的正本：只要它有，这一轮就写在这里，不再写 git 旧记录。
-    if events.is_some() || !ok || repo.is_empty() {
-        let Some(events) = events else {
-            eprintln!(
-                "ledger: 台账地址不在一个 git 仓里，也没有事件流那本书：这一轮钉不到任何一版上"
-            );
-            return 2;
-        };
-        let (code_rev, _) = git(
-            &std::env::current_dir()
-                .map(|d| d.display().to_string())
-                .unwrap_or_default(),
-            &["rev-parse", "HEAD"],
-        );
-        let round = event_round(&batch, &code_rev);
-        return match events.open(&round).await {
-            Ok(()) => {
-                println!(
-                    "ledger: 轮开在事件流上（{}），这一批 {} 条",
-                    round.round,
-                    batch.len()
-                );
-                0
-            }
-            Err(e) => {
-                eprintln!("ledger: 这一轮没写进事件流：{e}");
-                2
-            }
-        };
-    }
-    let (ledger_rev, ok) = git(&repo, &["rev-parse", "HEAD"]);
-    if !ok {
-        eprintln!("ledger: 台账仓读不到 HEAD（{repo}）");
+    let Some(events) = events else {
+        eprintln!("ledger: 这一轮只写在事件流上：没有事件流连接");
         return 2;
-    }
+    };
     let (code_rev, _) = git(
         &std::env::current_dir()
             .map(|d| d.display().to_string())
             .unwrap_or_default(),
         &["rev-parse", "HEAD"],
     );
-    let payload = match record_git_book(&repo, &batch, &gaps, &ledger_rev, &code_rev) {
-        Ok(payload) => payload,
-        Err(e) => {
-            eprintln!("ledger: {e}");
-            return 2;
+    let round = event_round(&batch, &code_rev);
+    match events.open(&round).await {
+        Ok(()) => {
+            println!(
+                "ledger: 轮开在事件流上（{}），这一批 {} 条",
+                round.round,
+                batch.len()
+            );
+            0
         }
-    };
-    println!(
-        "ledger: 轮开在 {}@{}，这一批 {} 条",
-        ROUND_REF,
-        payload["ledger_rev"]
-            .as_str()
-            .unwrap_or("")
-            .chars()
-            .take(12)
-            .collect::<String>(),
-        payload["batch"].as_array().map(|a| a.len()).unwrap_or(0)
-    );
-    0
+        Err(e) => {
+            eprintln!("ledger: 这一轮没写进事件流：{e}");
+            2
+        }
+    }
 }
 
 /// 把这一轮的书写进 git 那本，返回写进去的载荷。
@@ -2692,26 +2518,6 @@ pub async fn open(
 /// 「自开工以来改了什么」的基准必须留在第一次开工那一刻。2026-11-21 实测：只护住
 /// `first_rev` 而让 `code_rev` 跟着重钉走，结果 33 条里只有 1 条读作「动过」——
 /// 重钉一次，做过的活全部变回没做。
-fn record_git_book(
-    repo: &str,
-    batch: &[String],
-    gaps: &serde_json::Map<String, serde_json::Value>,
-    ledger_rev: &str,
-    fresh_code_rev: &str,
-) -> Result<serde_json::Value, String> {
-    let code_rev =
-        existing_payload_field(repo, "code_rev").unwrap_or_else(|| fresh_code_rev.to_string());
-    let first_rev =
-        existing_payload_field(repo, "first_rev").unwrap_or_else(|| ledger_rev.to_string());
-    let payload = round_payload(batch, gaps, ledger_rev, &code_rev, &first_rev);
-    let sha = write_book(repo, &payload.to_string()).map_err(|e| format!("{e}（{repo}）"))?;
-    let (_, ok) = git(repo, &["update-ref", "--create-reflog", ROUND_REF, &sha]);
-    if !ok {
-        return Err(format!("{ROUND_REF} 没写成"));
-    }
-    Ok(payload)
-}
-
 /// 事件流那本书上的一轮：批次、代码坐标、发起方。`ledger_rev` 是空串——平台自己的
 /// 变更账在库里，没有版本坐标；空串说的是这件事，不是「没有台账」。
 fn event_round(batch: &[String], code_rev: &str) -> cog_core::RoundOpened {
@@ -2730,53 +2536,12 @@ fn event_round(batch: &[String], code_rev: &str) -> cog_core::RoundOpened {
 
 /// 书的载荷。拆出来是因为它是这一轮「是什么」的全部可判内容：批、每条的缺口、两个
 /// 坐标与第一次开工的基准。写进去的是什么，读的人就该读到什么。
-fn round_payload(
-    batch: &[String],
-    gaps: &serde_json::Map<String, serde_json::Value>,
-    ledger_rev: &str,
-    code_rev: &str,
-    first_rev: &str,
-) -> serde_json::Value {
-    serde_json::json!({
-        "event_id": format!("round-{}", ledger_rev.chars().take(12).collect::<String>()),
-        "ledger_rev": ledger_rev,
-        "code_rev": code_rev,
-        "batch": batch,
-        "gaps": gaps,
-        "first_rev": first_rev,
-        "opened_at": chrono::Utc::now().to_rfc3339(),
-    })
-}
-
 /// 书里已经记着的那一格（没有书、读不到、或那一格是空的：`None`）。
-fn existing_payload_field(repo: &str, key: &str) -> Option<String> {
-    let (sha, ok) = git(repo, &["rev-parse", "--verify", "--quiet", ROUND_REF]);
-    if !ok || sha.is_empty() {
-        return None;
-    }
-    let (body, ok) = git(repo, &["cat-file", "-p", &sha]);
-    if !ok {
-        return None;
-    }
-    let value = serde_json::from_str::<serde_json::Value>(&body).ok()?;
-    value
-        .get(key)?
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-}
-
-/// `cogneva ledger close`：把这一轮合上，并把「这一批真有这么大」记成一行读数。
-///
-/// 关轮不改批：书里写着开门那一刻的清单，这里只加一个 `closed_at`。读数文件记的是
-/// **书里那一批**的大小——它是 `Split: 4`（一次读不完）的界，按关轮那一刻现算的批
-/// （已全部到终态，故为空）记，那条读数就永远是 0。
+/// `cogneva ledger close`：把这一轮合上，并记下「这一批真有这么大」的读数。
 pub async fn close(
     events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
     backend: Option<&dyn cog_core::StateBackend>,
 ) -> i32 {
-    // 轮书在哪由台账地址决定；五格读不到不该挡住「把这一轮合上」——下面读不到时
-    // 照关，只把那条读数留空（与文件读不到时同一条路）。
     let view = match load_view(backend).await {
         Ok(view) => Some(view),
         Err(error) => {
@@ -2784,111 +2549,43 @@ pub async fn close(
             None
         }
     };
-    let repo = view
-        .as_ref()
-        .and_then(|view| view.round_repo.clone())
-        .unwrap_or_default();
-    // 有事件流时它永远是正本：关轮就是把当前开着的那一轮记成 closed。
-    if events.is_some() || repo.is_empty() {
-        let Some(events) = events else {
-            eprintln!("ledger: 台账地址不在一个 git 仓里，也没有事件流那本书");
-            return 2;
-        };
-        let current = match events.current().await {
-            Ok(Some(round)) => round,
-            Ok(None) => {
-                eprintln!("ledger: 没有开着的一轮");
-                return 1;
-            }
-            Err(e) => {
-                eprintln!("ledger: 事件流读不到：{e}");
-                return 2;
-            }
-        };
-        let actor = actor();
-        return match events.close(&current.round, &actor).await {
-            Ok(()) => {
-                println!(
-                    "ledger: 这一轮关了（事件流，{}，{} 条）",
-                    current.round,
-                    current.batch.len()
-                );
-                0
-            }
-            Err(e) => {
-                eprintln!("ledger: 这一轮没关成：{e}");
-                2
-            }
-        };
-    }
-    let (sha, ok) = git(&repo, &["rev-parse", "--verify", "--quiet", ROUND_REF]);
-    if !ok || sha.is_empty() {
-        eprintln!("ledger: 没有开着的一轮");
-        return 1;
-    }
-    let (body, ok) = git(&repo, &["cat-file", "-p", &sha]);
-    let mut payload: serde_json::Value = match ok.then(|| serde_json::from_str(&body)).transpose() {
-        Ok(Some(v)) => v,
-        _ => {
-            eprintln!("ledger: {ROUND_REF} 的载荷读不出来");
-            return 2;
-        }
+    let Some(events) = events else {
+        eprintln!("ledger: 这一轮只写在事件流上：没有事件流连接");
+        return 2;
     };
-    if payload.get("closed_at").and_then(|v| v.as_str()).is_some() {
-        eprintln!("ledger: 这一轮已经关了");
-        return 1;
-    }
-    let now = chrono::Utc::now().to_rfc3339();
-    if let Some(obj) = payload.as_object_mut() {
-        obj.insert("closed_at".into(), serde_json::Value::String(now.clone()));
-    }
-    let new_sha = match write_book(&repo, &payload.to_string()) {
-        Ok(s) => s,
+    let current = match events.current().await {
+        Ok(Some(round)) => round,
+        Ok(None) => {
+            eprintln!("ledger: 没有开着的一轮");
+            return 1;
+        }
         Err(e) => {
-            eprintln!("ledger: {e}");
+            eprintln!("ledger: 事件流读不到：{e}");
             return 2;
         }
     };
-    if !git(
-        &repo,
-        &["update-ref", "--create-reflog", ROUND_REF, &new_sha],
-    )
-    .1
-    {
-        eprintln!("ledger: {ROUND_REF} 没写成");
+    let actor = actor();
+    if let Err(e) = events.close(&current.round, &actor).await {
+        eprintln!("ledger: 这一轮没关成：{e}");
         return 2;
     }
-    let batch: Vec<String> = payload
-        .get("batch")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    let first_rev = payload
-        .get("first_rev")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    // 读数记的是「这个宿主收过多少条一批」：只数这一批里**真的到了终态**的那几条。
-    // 书里钉的是开门那一刻的批，没做完的那几条留到后面的轮，不算这一轮读到过。
-    // 2026-11-24 实测：钉 81 条、到位 21 条的轮若照钉的量记 81，下一次 `Split: 4`
-    // 的界就被抬到 81——此后没有一轮满足得了它，这条界等于作废。
+    let now = chrono::Utc::now().to_rfc3339();
     let reached: std::collections::HashSet<String> = match &view {
         Some(view) => view.reached.clone(),
         None => {
             eprintln!(
                 "ledger: 五格读不到——这一轮关了，但那条界没有新增样本（量不到，不当成 0，也不当成 {}）",
-                batch.len()
+                current.batch.len()
             );
-            println!("ledger: 这一轮关了，本批 {} 条（读数没写）", batch.len());
+            println!(
+                "ledger: 这一轮关了，本批 {} 条（读数没写）",
+                current.batch.len()
+            );
             return 0;
         }
     };
-    let done = reached_of(&batch, &reached);
-    let line = closed_round_line(&now, &first_rev, &done);
+    let done = reached_of(&current.batch, &reached);
+    let line = closed_round_line(&now, &current.ledger_rev, &done);
     let ledger_path_file = std::path::PathBuf::from(
         std::env::var(CLOSED_ROUNDS_ENV)
             .unwrap_or_else(|_| format!("{}/.local/state/cogneva/rounds-closed.tsv", home())),
@@ -2911,8 +2608,9 @@ pub async fn close(
         ),
     }
     println!(
-        "ledger: 这一轮关了，本批 {} 条，到了 {} 条",
-        batch.len(),
+        "ledger: 这一轮关了（事件流，{}），本批 {} 条，到了 {} 条",
+        current.round,
+        current.batch.len(),
         done.len()
     );
     0
@@ -2935,28 +2633,4 @@ fn closed_round_line(now: &str, first_rev: &str, batch: &[String]) -> String {
         batch.len(),
         batch.join(",")
     )
-}
-
-/// 把一份载荷写成 blob 并返回它的 sha。
-fn write_book(repo: &str, body: &str) -> Result<String, String> {
-    use std::io::Write;
-    let mut child = std::process::Command::new("git")
-        .args(["-C", repo, "hash-object", "-w", "--stdin"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("书写不进去：{e}"))?;
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(body.as_bytes())
-        .map_err(|e| format!("书写不进去：{e}"))?;
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("书写不进去：{e}"))?;
-    if !out.status.success() {
-        return Err("书写不进去".to_string());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }

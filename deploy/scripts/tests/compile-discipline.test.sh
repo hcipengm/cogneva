@@ -85,32 +85,17 @@ out=$(run); rc=$?
 { [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "3 次编译"; } \
   && ok "再跑一次：仍然绿，次数跟着涨" || bad "第三次编译被拒（rc=$rc）：$out"
 
-# 5. 开着一轮时用**这一轮的 code_rev**，不用 `origin/main`：三道门量同一件事。
-#    读数里要说得出来用的是哪个基准——两个人拿两个基准问同一批，量出来就是两个数。
-round_rev="$(git -C "$tree" rev-parse main)"
-# 轮书：git ref 上的一版载荷。`code_rev` 就是这一轮开工时的代码 rev——
-# 与另外两道门量的是同一个数。
-set_round() { # $1 = code_rev
-  blob=$(printf '{"code_rev":"%s"}' "$1" | git -C "$tree" hash-object -w --stdin)
-  git -C "$tree" update-ref refs/cogneva/round "$blob"
-}
-# 轮书住在台账所在的那个仓：把台账指到夹具树里，那一版 ref 才是这一门该读的。
-printf '| S1 | 终态 | 现在 | — | 未落 |\n' >"$tree/ledger.md"
-git -C "$tree" add ledger.md >/dev/null; git -C "$tree" commit -qm "a ledger"
-export COGNEVA_TODO_LEDGER="$tree/ledger.md"
-set_round "$round_rev"
+# 5. 旧 git 轮书不再作为基准：写一个指向不存在 rev 的 refs/cogneva/round，
+#    没有事件流时这一门仍按 --base 判，不读旧 ref。
+old_ref="0000000000000000000000000000000000000000"
+blob=$(printf '{"code_rev":"%s"}' "$old_ref" | git -C "$tree" hash-object -w --stdin)
+git -C "$tree" update-ref refs/cogneva/round "$blob"
 touch -d "2000-01-01T00:00:10Z" "$tree/crates/demo/src/lib.rs"
 record "2030-01-01T00:07:00Z" "check"
 out="$(COGNEVA_BIN="$bin" COGNEVA_COMPILE_LEDGER="$ledger" "$bin" ledger compiled --root "$tree" --base main --ledger "$ledger" 2>&1)"; rc=$?
-{ printf '%s' "$out" | grep -q "这一轮的 code_rev"; } \
-  && ok "开着一轮：基准是这一轮的 code_rev，而且说出来了" \
-  || bad "没按这一轮的 code_rev 判（rc=$rc）：$out"
-# 5b. 基线的 rev 在树里不存在：报「没判」（退 3），不能读成「没有改动」。
-set_round "000000000000"
-out="$(COGNEVA_BIN="$bin" "$bin" ledger compiled --root "$tree" --base main --ledger "$ledger" 2>&1)"; rc=$?
-{ [ "$rc" -eq 3 ] && printf '%s' "$out" | grep -q "没判"; } \
-  && ok "基线读不出来：退 3（没判），不读成「没有改动」" \
-  || bad "基线读不出来时的行为不对（rc=$rc）：$out"
+{ [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "按基线" && ! printf '%s' "$out" | grep -q "这一轮的 code_rev"; } \
+  && ok "旧 git 轮书被忽略：仍按 --base 判" \
+  || bad "旧 git 轮书仍被读成基准（rc=$rc）：$out"
 git -C "$tree" update-ref -d refs/cogneva/round
 
 printf '\ncompile-discipline.test.sh: %d passed, %d failed\n' "$pass" "$fail"
