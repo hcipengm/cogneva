@@ -41,7 +41,7 @@ impl PendingDocSyncService {
 
     /// 回写提案必须带已认证的非空 `agent_id`：无身份/空白的提案不落盘，
     /// 否则后续授权与计数都无从谈起。
-    fn require_agent_id<'a>(agent_id: Option<&'a str>) -> SFResult<&'a str> {
+    fn require_agent_id(agent_id: Option<&str>) -> SFResult<&str> {
         agent_id
             .map(str::trim)
             .filter(|id| !id.is_empty())
