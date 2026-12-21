@@ -33,18 +33,18 @@ pass=0; fail=0
 ok()  { printf 'ok    - %s\n' "$1"; pass=$((pass + 1)); }
 bad() { printf 'FAIL- %s\n' "$1" >&2; fail=$((fail + 1)); }
 
-# 工作树里也要有 HEAD：`open` 记的是代码树的 rev。
+# 没有事件流连接时 open 拒绝：轮次只写在事件流上，不再写 git 旧记录。
 out="$(cd "$tree" && COGNEVA_TODO_LEDGER="$ledger" "$bin" ledger open 2>&1)"; rc=$?
-{ [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "这一批 2 条" && ! printf '%s' "$out" | grep -q "计划成立"; } \
-  && ok "open 只选合格条目并直接写轮次，不再调批计划器" \
-  || bad "open 没有直接钉住这一批（rc=$rc）：$out"
+{ [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q "事件流" && ! printf '%s' "$out" | grep -q "计划成立"; } \
+  && ok "open 在无事件流时拒绝，不写 git 旧轮书" \
+  || bad "open 在没有事件流时的行为不对（rc=$rc）：$out"
 
-# 书里钉的就是那两条未落。
-body=$(git -C "$tree" cat-file -p refs/cogneva/round 2>/dev/null)
-{ printf '%s' "$body" | grep -q '"N01"' && printf '%s' "$body" | grep -q '"N02"' \
-  && ! printf '%s' "$body" | grep -q '"N03"'; } \
-  && ok "钉住的批次就是未落的那两条" \
-  || bad "钉住的批次不对：$body"
+# 旧 git 轮书没有写出来。
+if git -C "$tree" rev-parse --verify --quiet refs/cogneva/round >/dev/null; then
+  bad "open 仍写了 refs/cogneva/round"
+else
+  ok "refs/cogneva/round 不再被写"
+fi
 
 # 空台账：说得出来「没有未完成的待办」，仍然不编一份空计划。
 : >"$ledger"
