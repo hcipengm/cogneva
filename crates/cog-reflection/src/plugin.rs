@@ -1540,6 +1540,7 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
                 crate::promotion_eval::DEFAULT_EVAL_TIMEOUT_SECS,
                 crate::promotion_eval::DEFAULT_EVAL_POLL_INTERVAL_SECS,
                 eval_metrics,
+                ctx.consume_service::<dyn cog_core::EventStore>(),
             ));
             // 这道门交上去、而等它的那次等待已经不在了的 A/B 行：这道门是那个 id
             // 前缀唯一的写者，认得出它们、也只有它收得回来——把它们留在图上，就是
