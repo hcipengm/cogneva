@@ -66,7 +66,6 @@ pub enum Command {
     UsageParity,
     /// 按平台面汇总 LLM token（input/output/cached），无归属行落 unknown。
     TokenFaces,
-    BatchPlan,
     /// 五格台账的读法与批次规则：`cogneva ledger status`。
     Ledger,
     VolumeWalker,
@@ -111,7 +110,7 @@ pub enum Command {
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 62] = [
+const SUBCOMMANDS: [(&str, Command); 61] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -158,11 +157,10 @@ const SUBCOMMANDS: [(&str, Command); 62] = [
     ("outbox", Command::Outbox),
     ("principles", Command::Principles),
     ("wiki", Command::Wiki),
-    // `batch-edit` 与 `batch-plan` 一直不在表里：枚举里有、分发里有，而 `parse` 查的是
+    // `batch-edit` 一直不在表里：枚举里有、分发里有，而 `parse` 查的是
     // 这张表——于是「这条命令不存在」，而代码看起来写完了（2026-11-23 实测：`BatchEdit`
     // 的 match 臂从加进来那天起没有一条命令能走到）。
     ("batch-edit", Command::BatchEdit),
-    ("batch-plan", Command::BatchPlan),
     ("chat-rebuild", Command::ChatRebuild),
     ("roster-rebuild", Command::RosterRebuild),
     ("ledger-import", Command::LedgerImport),
@@ -217,7 +215,6 @@ const READ_ONLY_SUBCOMMANDS: &[Command] = &[
     Command::HostLedger,
     Command::ClaimStore,
     Command::BatchEdit,
-    Command::BatchPlan,
     Command::Ledger,
     Command::VolumeWalker,
     Command::McpServe,
@@ -315,7 +312,6 @@ COMMANDS:
     wiki <SUB>             Project design documents from a host-built bundle into the
                            runtime wiki: <SUB> is project-bundle (reads JSON on stdin)
     batch-edit             Turn the current edit verdict into one generation request
-    batch-plan             Write the plan for a batch of ledger rows read from stdin
     ledger <SUB>           Read the five-cell ledger, say what the next step is, or
                            open a round on it; <SUB> is one of status, next, open
 
