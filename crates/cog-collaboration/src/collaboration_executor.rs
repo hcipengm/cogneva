@@ -1328,10 +1328,13 @@ impl CollaborationExecutor {
         if paths.is_empty() {
             return None;
         }
-        // 多问一条：恰好问到上限与「账里还多着」是两种情形，只问上限就分不开。
-        // 分不开的后果不是少几条，是读的人以为这就是全部——一个被丢掉的第 13 条
-        // 与账里根本没有更多条，在上下文里长得一模一样。
-        match ledger.gating_paths(&paths, PRINCIPLES_PER_TASK + 1).await {
+        // No fixed per-task cap: the ledger returns every principle whose gate
+        // names one of these paths, ordered by hit count then slug (stable
+        // prefix).  A cap was a chosen number, not a measured capacity; when
+        // the set is too large for the window the batch must be split, never
+        // silently truncated.
+        let unbounded = i64::MAX as usize;
+        match ledger.gating_paths(&paths, unbounded).await {
             Ok(rows) if rows.is_empty() => {
                 // 有路径、账也读到了、一条都没匹配上：这是一次真实的「这些文件
                 // 上没有记录门」，不是读不到。留痕，免得与「没接上账」混为一谈。
@@ -1343,17 +1346,12 @@ impl CollaborationExecutor {
                 None
             }
             Ok(rows) => {
-                let (rows, more) = carried(rows, PRINCIPLES_PER_TASK);
-                if more {
-                    tracing::warn!(
-                        task_id = %task.id,
-                        carried = PRINCIPLES_PER_TASK,
-                        paths = ?paths,
-                        "the account records a gate on more principles than this round carries; \
-                         the ones naming the most of these paths are the ones kept, and this \
-                         round should probably be split"
-                    );
-                }
+                tracing::info!(
+                    task_id = %task.id,
+                    principles = rows.len(),
+                    paths = ?paths,
+                    "matched every principle whose gate names these paths; no truncation cap"
+                );
                 match serde_json::to_value(&rows) {
                     Ok(value) => Some(value),
                     Err(e) => {
@@ -1915,31 +1913,6 @@ impl CollaborationExecutor {
         };
         base + size_factor + type_factor
     }
-}
-
-/// 一次递给生成端的原则条数上限。
-///
-/// 这是一道**选的界**，不是量出来的容量：这张表记的是哪几条门站在这次要动的
-/// 文件上，正常的改动只落在几个文件里，真实匹配数通常是个位数。界在这里是因为
-/// 一次任务点名几百个路径时（整仓改名的活会这样）匹配可以是几百条，而几百条
-/// 原则正文会把提示词里真正的任务挤到读不到的地方。撞上界说明这次要动的东西
-/// 太大，该先拆，不该靠多塞原则解决。
-// cap: fixed — 选出来的一道界，不是量出来的容量
-// keep: 删掉后一次任务可以带任意多条原则，前缀跟着原则账的长度走；由「选出来的一道界」兜住
-// not-a-bound: 单位换算（定义性常量：改它只改单位，不改任何阈值行为）
-const PRINCIPLES_PER_TASK: usize = 12;
-
-/// 这一轮真正递出去的那几条，以及账里是不是还多着。
-///
-/// 两件事分开返回，是因为它们读起来是两件事：`kept` 是这一轮看到的东西，
-/// `more` 是「边界之外还有」这句话本身。只返回 `kept` 的话，把全部原则都和盘
-/// 托出与只递了前几条，在下游的上下文里一模一样。
-fn carried<T>(mut rows: Vec<T>, cap: usize) -> (Vec<T>, bool) {
-    if rows.len() <= cap {
-        return (rows, false);
-    }
-    rows.truncate(cap);
-    (rows, true)
 }
 
 /// 任务点名的那些路径，从哪里点就从哪里读。
@@ -3311,37 +3284,6 @@ mod named_paths_tests {
             ]
         );
         assert_eq!(a, b, "两次问出的顺序不一样，缓存前缀每一轮都会被丢掉");
-    }
-}
-
-#[cfg(test)]
-mod carried_tests {
-    use super::carried;
-
-    /// 没撞上界时一条不少，也不说「还多着」。
-    #[test]
-    fn everything_is_carried_when_it_fits() {
-        let (kept, more) = carried(vec![1, 2, 3], 12);
-        assert_eq!(kept, vec![1, 2, 3]);
-        assert!(!more, "账里只有三条，却说了「还多着」");
-    }
-
-    /// 撞上界时递出去的正好是上限条，且「还多着」这句话必须出现：一条被丢掉的
-    /// 原则与账里根本没有更多条，在生成端读到的上下文里长得一模一样，静默截断
-    /// 就是让生成端以为自己看到了全部。
-    #[test]
-    fn a_bound_is_carried_and_said() {
-        let (kept, more) = carried((0..13).collect(), 12);
-        assert_eq!(kept.len(), 12);
-        assert!(more, "还有一条没递出去，却什么都没说");
-    }
-
-    /// 恰好等于上限不是「还多着」。
-    #[test]
-    fn exactly_the_bound_is_not_more() {
-        let (kept, more) = carried((0..12).collect(), 12);
-        assert_eq!(kept.len(), 12);
-        assert!(!more, "恰好装下，却报成了截断");
     }
 }
 
