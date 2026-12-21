@@ -2391,7 +2391,7 @@ mod tests {
     /// 「没有差距」与「不是一条待办」在读面上是两件事。
     #[test]
     fn the_task_view_reads_the_ledger_state_from_the_rows_own_outcome() {
-        use cog_core::contract::ledger_item::{LedgerItem, LedgerState, ITEM_INPUT_KEY};
+        use cog_core::contract::ledger_item::{LedgerItem, LedgerState};
         let item = LedgerItem {
             id: "a".into(),
             terminal: "树上是这个样子".into(),
@@ -2405,10 +2405,11 @@ mod tests {
             (cog_core::TaskStatus::Cancelled, "未落"),
             (cog_core::TaskStatus::Running, "未落"),
         ] {
-            let mut t = task("a", status, "t", 0);
-            t.input = serde_json::json!({
-                ITEM_INPUT_KEY: serde_json::to_value(&item).expect("待办该序列化得出来"),
-            });
+            let t = task("a", status, "t", 0).with_cells(
+                item.terminal.clone(),
+                item.now.clone(),
+                item.gap.clone(),
+            );
             let got = t.ledger_item().expect("带三格的行该读得出待办");
             assert_eq!(
                 got.state.as_str(),
@@ -2426,10 +2427,11 @@ mod tests {
         // 一次运行报告成功抹掉的。
         let mut reached = item.clone();
         reached.gap = String::new();
-        let mut done = task("c", cog_core::TaskStatus::Completed, "t", 0);
-        done.input = serde_json::json!({
-            ITEM_INPUT_KEY: serde_json::to_value(&reached).expect("待办该序列化得出来"),
-        });
+        let done = task("c", cog_core::TaskStatus::Completed, "t", 0).with_cells(
+            reached.terminal.clone(),
+            reached.now.clone(),
+            reached.gap.clone(),
+        );
         assert_eq!(
             done.ledger_item()
                 .expect("带三格的行该读得出待办")
