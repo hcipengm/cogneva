@@ -81,7 +81,7 @@ async fn a_verified_edit_completion_writes_definition_verdict_and_transition_tog
     .await
     .expect("the completion transition event exists");
     assert_eq!(kind, "task.transitioned");
-    assert_eq!(step, "transitioned");
+    assert_eq!(step, "completed");
     assert!(
         attributes.contains("\"cause\":\"edit_completion\""),
         "{attributes}"
