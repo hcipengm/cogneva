@@ -248,6 +248,8 @@ pub(crate) struct PromotionEval {
     poll_interval_secs: u64,
     /// 结局读数的产出面。
     metrics: Option<Arc<dyn cog_core::MetricsBackend>>,
+    /// 到达与接手事实的写口；没有时照常提交。
+    events: Option<Arc<dyn cog_core::EventStore>>,
 }
 
 /// 晋升侧 A/B 门的求值面。
@@ -352,12 +354,33 @@ impl PromotionEval {
         timeout_secs: u64,
         poll_interval_secs: u64,
         metrics: Option<Arc<dyn cog_core::MetricsBackend>>,
+        events: Option<Arc<dyn cog_core::EventStore>>,
     ) -> Self {
         Self {
             orchestrator,
             timeout_secs,
             poll_interval_secs,
             metrics,
+            events,
+        }
+    }
+
+    async fn record_triage(&self, arrival: Option<&str>, task_id: &str) {
+        let (Some(events), Some(arrival)) = (self.events.as_ref(), arrival) else {
+            return;
+        };
+        for event in cog_core::intent_triaged_events(
+            std::slice::from_ref(&arrival.to_string()),
+            "task",
+            "promotion eval A/B submitted as a task",
+            task_id,
+            "promotion-eval",
+            chrono::Utc::now(),
+        ) {
+            if let Err(e) = events.append(event).await {
+                warn!(task_id, error = %e, "promotion eval triage fact did not land");
+                break;
+            }
         }
     }
 
@@ -398,15 +421,27 @@ impl PromotionEval {
         task.action_planner_meta = Some(verified_meta(
             "Promotion eval A/B; route to the sandbox evolution agent",
         ));
+        let task_id = task.id.clone();
+        let mut arrival: Option<String> = None;
+        if let Some(events) = self.events.as_ref() {
+            let event_id = events.next_event_id();
+            let row = cog_core::IntentRow::new("promotion-eval", "promotion-eval", "", &goal, None);
+            if events
+                .append(cog_core::intent_received_event(&row, &event_id))
+                .await
+                .is_ok()
+            {
+                task.input["intent_id"] = serde_json::json!(event_id);
+                arrival = Some(event_id);
+            }
+        }
 
-        let completed = match submit_and_wait(
-            &self.orchestrator,
-            self.poll_interval_secs,
-            task,
-            goal,
-        )
-        .await
-        {
+        let submitted =
+            submit_and_wait(&self.orchestrator, self.poll_interval_secs, task, goal).await;
+        if let Ok(_) = &submitted {
+            self.record_triage(arrival.as_deref(), &task_id).await;
+        }
+        let completed = match submitted {
             Ok(Ok(t)) => t,
             Ok(Err(reason)) => {
                 debug!(change_id = %change_id, reason = %reason, "promotion eval task did not complete");
@@ -938,7 +973,7 @@ mod tests {
         }
 
         let orch: Arc<dyn OrchestratorControl> = graph.clone();
-        let eval = PromotionEval::new(orch, DEFAULT_EVAL_TIMEOUT_SECS, 1, None);
+        let eval = PromotionEval::new(orch, DEFAULT_EVAL_TIMEOUT_SECS, 1, None, None);
         let withdrawn = eval.withdraw_abandoned().await.unwrap();
 
         assert_eq!(withdrawn, 1, "收走的条数不对");
@@ -958,7 +993,7 @@ mod tests {
         *graph.unreadable.lock().unwrap() = true;
 
         let orch: Arc<dyn OrchestratorControl> = graph.clone();
-        let eval = PromotionEval::new(orch, DEFAULT_EVAL_TIMEOUT_SECS, 1, None);
+        let eval = PromotionEval::new(orch, DEFAULT_EVAL_TIMEOUT_SECS, 1, None, None);
         let outcome = eval.withdraw_abandoned().await;
 
         assert!(outcome.is_err(), "读不到图被答成了「这一趟收走 0 条」");
