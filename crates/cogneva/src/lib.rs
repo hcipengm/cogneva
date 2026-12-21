@@ -9,7 +9,6 @@ pub mod archive_facts;
 pub mod assembly;
 pub mod backup;
 pub mod backup_crypto;
-pub mod batch_edit_agent;
 pub mod bootstrap;
 pub mod build_info;
 pub mod build_plan_readings;
