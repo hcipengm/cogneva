@@ -6677,6 +6677,7 @@ impl MainlineDeployer {
              且新版 main 提交在上游 CI 的同一组检查上全绿、它取代了被判红的 {}——部署器放开滚动即算关闭。",
             rev12(rev)
         ));
+        let mut arrival: Option<String> = None;
         if let Some(events) = self.events.as_ref() {
             let event_id = events.next_event_id();
             let row =
@@ -6687,10 +6688,26 @@ impl MainlineDeployer {
                 .is_ok()
             {
                 task.input["intent_id"] = serde_json::json!(event_id);
+                arrival = Some(event_id);
             }
         }
         match orchestrator.submit_goal_auto(goal, vec![task]).await {
             Ok(added) => {
+                if let (Some(events), Some(arrival)) = (self.events.as_ref(), arrival.as_ref()) {
+                    for event in cog_core::intent_triaged_events(
+                        std::slice::from_ref(arrival),
+                        "task",
+                        "mainline CI hold filed as a task",
+                        &id,
+                        "mainline-deployer",
+                        chrono::Utc::now(),
+                    ) {
+                        if let Err(e) = events.append(event).await {
+                            warn!(task_id = %id, error = %e, "mainline deployer triage fact did not land");
+                            break;
+                        }
+                    }
+                }
                 info!(
                     rev = %rev12(rev),
                     task_id = %id,

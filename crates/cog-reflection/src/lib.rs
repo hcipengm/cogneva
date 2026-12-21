@@ -1025,6 +1025,7 @@ impl ReflectionEngine {
         );
         // 回流也是一条到达：被拒的变更要重新实现，这件事本身先落成事实，
         // 任务定义才能沿因果追回它（见 scripts/db-generation-lineage-census.py）。
+        let mut arrival: Option<String> = None;
         if let Some(events) = self.events.get() {
             let event_id = events.next_event_id();
             let row = cog_core::IntentRow::new("reflection", "reflection", "", &goal, None);
@@ -1034,12 +1035,29 @@ impl ReflectionEngine {
                 .is_ok()
             {
                 task.input["intent_id"] = serde_json::json!(event_id);
+                arrival = Some(event_id);
             }
         }
         match orchestrator.submit_goal_auto(&goal, vec![task]).await {
-            Ok(_) => self
-                .rework
-                .record(crate::change_rework::ChangeReworkOutcome::Submitted),
+            Ok(_) => {
+                if let (Some(events), Some(arrival)) = (self.events.get(), arrival.as_ref()) {
+                    for event in cog_core::intent_triaged_events(
+                        std::slice::from_ref(arrival),
+                        "task",
+                        "refused change handed back as rework task",
+                        &task_id,
+                        "reflection",
+                        chrono::Utc::now(),
+                    ) {
+                        if let Err(e) = events.append(event).await {
+                            tracing::warn!(task_id = %task_id, error = %e, "rework triage fact did not land");
+                            break;
+                        }
+                    }
+                }
+                self.rework
+                    .record(crate::change_rework::ChangeReworkOutcome::Submitted)
+            }
             Err(e) => {
                 self.rework
                     .record(crate::change_rework::ChangeReworkOutcome::SubmitFailed);

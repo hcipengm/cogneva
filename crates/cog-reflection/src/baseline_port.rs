@@ -1066,9 +1066,12 @@ impl BaselinePorter {
             "Baseline port resolve; route to the sandbox evolution agent",
         ));
 
-        self.stamp_arrival(&mut task, &goal).await;
+        let arrival = self.stamp_arrival(&mut task, &goal).await;
         match self.submit_and_wait(orch, task, goal).await? {
-            Ok(_) => Ok(Ok(())),
+            Ok(_) => {
+                self.record_triage(arrival.as_deref(), &task_id).await;
+                Ok(Ok(()))
+            }
             Err(reason) => Ok(Err(format!("resolve task {task_id} {reason}"))),
         }
     }
@@ -1101,10 +1104,8 @@ impl BaselinePorter {
     /// 先落到达事实，再把它的 id 钉进任务输入。`task_defined` 的因果由存储从
     /// 这一格取（见 `scripts/db-generation-lineage-census.py`）；没有事件写口时
     /// 什么都不写，那一行会在普查里被点名。
-    async fn stamp_arrival(&self, task: &mut Task, goal: &str) {
-        let Some(events) = self.events.as_ref() else {
-            return;
-        };
+    async fn stamp_arrival(&self, task: &mut Task, goal: &str) -> Option<String> {
+        let events = self.events.as_ref()?;
         let event_id = events.next_event_id();
         let row = cog_core::IntentRow::new("baseline-port", "baseline-port", "", goal, None);
         if events
@@ -1113,6 +1114,27 @@ impl BaselinePorter {
             .is_ok()
         {
             task.input["intent_id"] = serde_json::json!(event_id);
+            return Some(event_id);
+        }
+        None
+    }
+
+    async fn record_triage(&self, arrival: Option<&str>, task_id: &str) {
+        let (Some(events), Some(arrival)) = (self.events.as_ref(), arrival) else {
+            return;
+        };
+        for event in cog_core::intent_triaged_events(
+            std::slice::from_ref(&arrival.to_string()),
+            "task",
+            "baseline port task submitted",
+            task_id,
+            "baseline-port",
+            chrono::Utc::now(),
+        ) {
+            if let Err(e) = events.append(event).await {
+                warn!(task_id, error = %e, "baseline port triage fact did not land");
+                break;
+            }
         }
     }
 
@@ -1121,17 +1143,21 @@ impl BaselinePorter {
     async fn submit_rework(&self, change: &PromotedChange, new_tag: &str, reason: &str) {
         let intent = self.change_intent(change).await;
         let (goal, mut task) = port_rework_task(&change.change_id, new_tag, &intent, reason);
-        self.stamp_arrival(&mut task, &goal).await;
+        let task_id = task.id.clone();
+        let arrival = self.stamp_arrival(&mut task, &goal).await;
 
         let Some(orch) = self.llm_orchestrator() else {
             self.fs_rework_dump(change, new_tag, reason, &goal).await;
             return;
         };
         match orch.submit_goal_auto(&goal, vec![task]).await {
-            Ok(_) => info!(
-                change_id = %change.change_id,
-                "reflowed failed port as rework task to main evolution loop"
-            ),
+            Ok(_) => {
+                self.record_triage(arrival.as_deref(), &task_id).await;
+                info!(
+                    change_id = %change.change_id,
+                    "reflowed failed port as rework task to main evolution loop"
+                )
+            }
             Err(e) => {
                 warn!(change_id = %change.change_id, error = %e, "rework task submit failed; dumping to file");
                 self.fs_rework_dump(change, new_tag, reason, &goal).await;
