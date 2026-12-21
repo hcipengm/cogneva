@@ -648,8 +648,14 @@ impl BaselinePorter {
         task.action_planner_meta = Some(Self::verified_meta(
             "Baseline port semantic absorption check; read-only judgment",
         ));
+        let submit_id = task.id.clone();
+        let arrival = self.stamp_arrival(&mut task, &goal).await;
 
-        match self.submit_and_wait(orch, task, goal).await {
+        let submitted = self.submit_and_wait(orch, task, goal).await;
+        if submitted.is_ok() {
+            self.record_triage(arrival.as_deref(), &submit_id).await;
+        }
+        match submitted {
             Ok(Ok(completed)) => {
                 let absorbed = completed
                     .result
@@ -1305,8 +1311,10 @@ impl BaselinePorter {
         task.action_planner_meta = Some(Self::verified_meta(
             "Baseline port eval A/B; route to the sandbox evolution agent",
         ));
-
-        let completed = match self.submit_and_wait(orch, task, goal).await? {
+        let arrival = self.stamp_arrival(&mut task, &goal).await;
+        let submitted = self.submit_and_wait(orch, task, goal).await?;
+        self.record_triage(arrival.as_deref(), &task_id).await;
+        let completed = match submitted {
             Ok(t) => t,
             Err(reason) => {
                 self.report_eval_gate_outcome(EvalGateOutcome::Unavailable)
