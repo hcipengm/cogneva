@@ -41,6 +41,9 @@ pub struct DocWriteback {
     pub author: String,
     pub state: String,
     pub at: DateTime<Utc>,
+    /// 这个提案绑定的任务；等待投影的读数按它归属到任务上。
+    #[serde(default)]
+    pub task_id: Option<String>,
 }
 
 /// An unresolved writeback conflict; both sides' revisions and hashes are kept.
@@ -301,6 +304,7 @@ pub async fn doc_sync_state_on(conn: &mut PgConnection) -> SFResult<DocSyncState
                     author: row.agent_id.clone(),
                     state: "pending".into(),
                     at: row.at,
+                    task_id: fact.task_id.clone(),
                 });
             }
             "writeback_committed" => {
@@ -329,6 +333,7 @@ pub async fn doc_sync_state_on(conn: &mut PgConnection) -> SFResult<DocSyncState
                         author: row.agent_id.clone(),
                         state: "committed".into(),
                         at: row.at,
+                        task_id: fact.task_id.clone(),
                     });
                 }
                 // A writeback based on the new repository revision resolves the
@@ -514,6 +519,7 @@ impl DesignDocStatusReader for PgDesignDocStatusReader {
                 object_ref: w.object_ref,
                 author: w.author,
                 at: w.at.to_rfc3339(),
+                task_id: w.task_id,
             })
             .collect())
     }
