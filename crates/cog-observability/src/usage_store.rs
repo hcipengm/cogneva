@@ -2229,6 +2229,7 @@ impl LlmUsageStore {
         since: DateTime<Utc>,
         until: DateTime<Utc>,
     ) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
+        // cap: fixed — seconds in a UTC hour, the closed-window boundary convention
         const HOUR: i64 = 3600;
         let since_ts = since.timestamp();
         let since_floor = since_ts - since_ts.rem_euclid(HOUR);
