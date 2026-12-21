@@ -265,36 +265,27 @@ async fn completion_missing(
     let view = ledger::load_view(backend.as_deref())
         .await
         .map_err(|e| format!("完成判读不到任务事实：{e}"))?;
-    // 轮次的正本是事件流：开着的那一轮带着批次和开轮时的 code_rev。没有事件流
-    // 连接时才退回旧的 git 记录读面。
-    let mut active_round_id: Option<String> = None;
-    let (batch_ids, round_base_rev): (std::collections::HashSet<String>, Option<String>) =
-        if let Some(events) = round_events.as_ref() {
-            match events
-                .current()
-                .await
-                .map_err(|e| format!("完成判读不到事件流里的轮次：{e}"))?
-            {
-                Some(round) => {
-                    active_round_id = Some(round.round.clone());
-                    (
-                        round.batch.into_iter().collect(),
-                        (!round.code_rev.is_empty()).then_some(round.code_rev),
-                    )
-                }
-                None => return Err("完成判读不到开着的一轮或它的批次".into()),
-            }
-        } else {
-            (
-                view.round_repo
-                    .as_deref()
-                    .and_then(ledger::active_round_batch)
-                    .ok_or_else(|| "完成判读不到开着的一轮或它的批次".to_string())?,
-                view.round_repo
-                    .as_deref()
-                    .and_then(ledger::active_round_code_rev),
-            )
-        };
+    // 轮次的正本是事件流：开着的那一轮带着批次和开轮时的 code_rev。
+    let (active_round_id, batch_ids, round_base_rev): (
+        Option<String>,
+        std::collections::HashSet<String>,
+        Option<String>,
+    ) = if let Some(events) = round_events.as_ref() {
+        match events
+            .current()
+            .await
+            .map_err(|e| format!("完成判读不到事件流里的轮次：{e}"))?
+        {
+            Some(round) => (
+                Some(round.round.clone()),
+                round.batch.into_iter().collect(),
+                (!round.code_rev.is_empty()).then_some(round.code_rev),
+            ),
+            None => return Err("完成判读不到开着的一轮或它的批次".into()),
+        }
+    } else {
+        return Err("完成判读不到事件流里的轮次：没有事件流连接".into());
+    };
     let selected: Vec<cog_core::contract::ledger_item::LedgerItem> = view
         .items
         .iter()
