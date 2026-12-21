@@ -2483,21 +2483,36 @@ pub const ROUND_REF: &str = "refs/cogneva/round";
 /// 循环在开跑之前调它，于是「先开一条轮」不再是带外那一步——带内没有短路可走。
 /// 台账不在 git 仓里时它明确报错（那一轮钉不到任何一版上），由调用方决定是停还是留日志。
 pub async fn pin_round(
+    events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
     backend: Option<&dyn cog_core::StateBackend>,
 ) -> Result<Vec<String>, String> {
-    pin_round_selected(None, backend).await
+    pin_round_selected(None, events, backend).await
 }
 
 /// 同 [`pin_round`]，但这一批可以由定批的那一侧**显式点名**：默认仍是台账上全部
 /// 未完成的，点名只筛不改顺序；点了一个台账上没有的标记是错误，不是更小的批。
 pub async fn pin_round_selected(
     asked: Option<&[String]>,
+    events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
     backend: Option<&dyn cog_core::StateBackend>,
 ) -> Result<Vec<String>, String> {
     let view = load_view(backend).await?;
     let (batch, gaps) = batch_and_gaps(&view.items, asked)?;
     if batch.is_empty() {
         return Ok(batch);
+    }
+    if let Some(events) = events {
+        let (code_rev, _) = git(
+            &std::env::current_dir()
+                .map(|d| d.display().to_string())
+                .unwrap_or_default(),
+            &["rev-parse", "HEAD"],
+        );
+        let round = event_round(&batch, &code_rev);
+        return match events.open(&round).await {
+            Ok(()) => Ok(batch),
+            Err(e) => Err(format!("这一轮没写进事件流：{e}")),
+        };
     }
     let Some(repo) = view.round_repo else {
         return Err("台账地址不在一个 git 仓里：这一轮钉不到任何一版上".to_string());

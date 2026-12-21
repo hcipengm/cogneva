@@ -79,6 +79,7 @@ pub struct CollaborationExecutor {
     pause_gate: Option<Arc<dyn cog_core::SchedulerGate>>,
     /// 判据的修订读面；没有它时计划定下之后判据不再变。
     terminal_revisions: Option<Arc<dyn cog_core::contract::terminal_revision::TerminalRevisions>>,
+    round_events: Option<Arc<dyn cog_core::RoundEvents>>,
     /// 原则账；生成端事前要看的那几条原则从这里按路径取。没有它时生成端
     /// 仍旧照跑——只是这一次没有任何一条项目原则被递进来，与「这个仓库没有
     /// 原则管着这些文件」不是一回事，所以缺它要留一条具名日志。
@@ -196,6 +197,7 @@ impl CollaborationExecutor {
             stage_store: None,
             pause_gate: None,
             terminal_revisions: None,
+            round_events: None,
             principle_ledger: None,
             roster: None,
             live_takes: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -338,6 +340,11 @@ impl CollaborationExecutor {
         revisions: Arc<dyn cog_core::contract::terminal_revision::TerminalRevisions>,
     ) -> Self {
         self.terminal_revisions = Some(revisions);
+        self
+    }
+
+    pub fn with_round_events(mut self, events: Arc<dyn cog_core::RoundEvents>) -> Self {
+        self.round_events = Some(events);
         self
     }
 
@@ -714,6 +721,9 @@ impl CollaborationExecutor {
         if let Some(ref revisions) = self.terminal_revisions {
             squad_executor = squad_executor.with_terminal_revisions(revisions.clone());
         }
+        if let Some(ref events) = self.round_events {
+            squad_executor = squad_executor.with_round_events(events.clone());
+        }
         // 这一段座位是谁的：行上写了工号就是那个人。座位建出来之后写进名册行，
         // 判「认领与交活的是不是行上那位」时才有一处问得出来。
 
@@ -919,6 +929,9 @@ impl CollaborationExecutor {
         }
         if let Some(ref revisions) = self.terminal_revisions {
             squad_executor = squad_executor.with_terminal_revisions(revisions.clone());
+        }
+        if let Some(ref events) = self.round_events {
+            squad_executor = squad_executor.with_round_events(events.clone());
         }
         // 同分解路径：行上写的工号是这一段座位的主人。
 
