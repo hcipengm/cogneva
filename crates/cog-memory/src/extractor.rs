@@ -415,6 +415,7 @@ pub struct OrchestratorWorkItems {
     /// `memory_operation_latency_ms{operation}`，只是标签取 `extract`。批大小与
     /// 并发要由它的 p95 导出，所以它必须真的被写下来。
     metrics: Option<Arc<dyn cog_core::MetricsBackend>>,
+    events: Option<Arc<dyn cog_core::EventStore>>,
 }
 
 impl OrchestratorWorkItems {
@@ -422,11 +423,17 @@ impl OrchestratorWorkItems {
         Self {
             orchestrator,
             metrics: None,
+            events: None,
         }
     }
 
     pub fn with_metrics(mut self, metrics: Arc<dyn cog_core::MetricsBackend>) -> Self {
         self.metrics = Some(metrics);
+        self
+    }
+
+    pub fn with_events(mut self, events: Arc<dyn cog_core::EventStore>) -> Self {
+        self.events = Some(events);
         self
     }
 }
@@ -481,8 +488,22 @@ impl std::fmt::Debug for OrchestratorWorkItems {
 
 #[async_trait]
 impl WorkItemRunner for OrchestratorWorkItems {
-    async fn answer(&self, task: Task) -> SFResult<serde_json::Value> {
+    async fn answer(&self, mut task: Task) -> SFResult<serde_json::Value> {
         let goal = format!("Judge what is worth remembering in {}", task.id);
+        let task_id = task.id.clone();
+        let mut arrival: Option<String> = None;
+        if let Some(events) = self.events.as_ref() {
+            let event_id = events.next_event_id();
+            let row = cog_core::IntentRow::new("memory-extract", "memory-extract", "", &goal, None);
+            if events
+                .append(cog_core::intent_received_event(&row, &event_id))
+                .await
+                .is_ok()
+            {
+                task.input["intent_id"] = serde_json::json!(event_id);
+                arrival = Some(event_id);
+            }
+        }
         let started = std::time::Instant::now();
         let outcome = cog_core::contract::work_item::run_work_item(
             self.orchestrator.as_ref(),
@@ -491,6 +512,23 @@ impl WorkItemRunner for OrchestratorWorkItems {
             None,
         )
         .await;
+        if outcome.is_ok() {
+            if let (Some(events), Some(arrival)) = (self.events.as_ref(), arrival.as_deref()) {
+                for event in cog_core::intent_triaged_events(
+                    std::slice::from_ref(&arrival.to_string()),
+                    "task",
+                    "memory extraction work item submitted as a task",
+                    &task_id,
+                    "memory-extract",
+                    chrono::Utc::now(),
+                ) {
+                    if let Err(e) = events.append(event).await {
+                        tracing::warn!(task_id = %task_id, error = %e, "memory extract triage fact did not land");
+                        break;
+                    }
+                }
+            }
+        }
         self.record_latency(started, outcome.is_err()).await;
         outcome
     }
@@ -507,13 +545,15 @@ impl WorkItemRunner for OrchestratorWorkItems {
 pub struct LateOrchestratorWorkItems {
     orchestrator: cog_core::LateService<dyn cog_core::OrchestratorControl>,
     metrics: cog_core::LateService<dyn cog_core::MetricsBackend>,
+    events: cog_core::LateService<dyn cog_core::EventStore>,
 }
 
 impl LateOrchestratorWorkItems {
     pub fn new(ctx: cog_core::PluginContext) -> Self {
         Self {
             orchestrator: cog_core::LateService::new(ctx.clone()),
-            metrics: cog_core::LateService::new(ctx),
+            metrics: cog_core::LateService::new(ctx.clone()),
+            events: cog_core::LateService::new(ctx),
         }
     }
 }
@@ -536,9 +576,14 @@ impl WorkItemRunner for LateOrchestratorWorkItems {
             )
         })?;
         let metrics = self.metrics.get();
-        let runner = match metrics {
-            Some(metrics) => OrchestratorWorkItems::new(orchestrator).with_metrics(metrics),
-            None => OrchestratorWorkItems::new(orchestrator),
+        let events = self.events.get();
+        let runner = match (metrics, events) {
+            (Some(metrics), Some(events)) => OrchestratorWorkItems::new(orchestrator)
+                .with_metrics(metrics)
+                .with_events(events),
+            (Some(metrics), None) => OrchestratorWorkItems::new(orchestrator).with_metrics(metrics),
+            (None, Some(events)) => OrchestratorWorkItems::new(orchestrator).with_events(events),
+            (None, None) => OrchestratorWorkItems::new(orchestrator),
         };
         runner.answer(task).await
     }
