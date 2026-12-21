@@ -345,10 +345,16 @@ async fn completion_missing(
     }
 
     let task_graph_mode = view.origin.starts_with("任务图 ");
-    let selected_cells: Vec<(String, String)> = selected
+    let selected_cells: Vec<(String, String, String)> = selected
         .iter()
-        .map(|item| (item.id.clone(), item.terminal.clone()))
+        .map(|item| (item.id.clone(), item.terminal.clone(), item.now.clone()))
         .collect();
+    let current_change_fingerprint = round_base_rev.as_deref().and_then(|base| {
+        let tree = std::env::current_dir().ok()?;
+        working_tree_change_fingerprint(base, &tree)
+    });
+    let mut missing: Vec<(String, String)> = Vec::new();
+    let mut evaluated_ids: std::collections::HashSet<String> = Default::default();
     type CompletionGroup = (
         String,
         Option<String>,
@@ -390,6 +396,32 @@ async fn completion_missing(
                 .and_then(|value| value.as_str())
                 .map(str::to_string);
             design_docs = task.design_docs.clone();
+            // 验证结论绑 (task_id, 终态哈希, 变更内容指纹)：同一变更（rebase 后
+            // 新增/删除行不变）直接复用结论，不重新调用 evaluator。
+            if let Some(verdict) = task
+                .result
+                .as_ref()
+                .and_then(|result| result.get("completion_review"))
+            {
+                let terminal_hash = sha256_hex(item.terminal.as_bytes());
+                let same_terminal = verdict.get("terminal_sha256").and_then(|v| v.as_str())
+                    == Some(terminal_hash.as_str());
+                let same_change = current_change_fingerprint.is_some()
+                    && verdict.get("change_fingerprint").and_then(|v| v.as_str())
+                        == current_change_fingerprint.as_deref();
+                if same_terminal && same_change {
+                    let ok = verdict.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let reason = verdict
+                        .get("reason")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("completion review failed")
+                        .to_string();
+                    if !ok {
+                        missing.push((item.id.clone(), reason));
+                    }
+                    continue;
+                }
+            }
         }
         let key = format!(
             "{goal}\u{0}{}\u{0}{}",
@@ -402,8 +434,10 @@ async fn completion_missing(
         entry.3.push(item);
     }
 
-    let mut missing = Vec::new();
     for (goal, definition, design_docs, items) in groups.into_values() {
+        for item in &items {
+            evaluated_ids.insert(item.id.clone());
+        }
         let result = evaluator
             .completion_evaluation_with_design_docs(
                 &goal,
@@ -419,32 +453,49 @@ async fn completion_missing(
             missing.extend(gap_reasons(&result, &items));
         }
     }
-    if missing.is_empty() && task_graph_mode {
+    if task_graph_mode {
         if let (Some(backend), Some(workspace)) =
             (backend.as_deref(), ledger::declared_task_graph())
         {
-            // 编辑改完验证通过：收口只由这一处写者落任务事实（now=已验证成立的终态、
-            // gap 清空、completed 与验证结论同一笔事务），evaluator 自己不改任务。
-            for (id, terminal) in &selected_cells {
-                let change_fingerprint = round_base_rev.as_deref().and_then(|base| {
-                    let tree = std::env::current_dir().ok()?;
-                    working_tree_change_fingerprint(base, &tree)
-                });
+            // 编辑改完验证的收口只由这一处写者落任务事实；结论对照本轮已评估的
+            // 条目写，缓存复用或未参与本组的条目不再重写。
+            for (id, terminal, old_now) in &selected_cells {
+                if !evaluated_ids.contains(id) {
+                    continue;
+                }
+                let failure = if missing.is_empty() {
+                    None
+                } else {
+                    missing
+                        .iter()
+                        .find(|(missing_id, _)| missing_id == id)
+                        .map(|(_, reason)| reason.clone())
+                };
+                let (ok, now, gap, reason) = match failure {
+                    Some(reason) => (false, old_now.as_str(), reason.clone(), reason),
+                    None if missing.is_empty() => (
+                        true,
+                        terminal.as_str(),
+                        String::new(),
+                        "terminal holds after edit".to_string(),
+                    ),
+                    None => continue,
+                };
                 let verdict = serde_json::json!({
                     "kind": "completion_review",
-                    "ok": true,
-                    "reason": "terminal holds after edit",
+                    "ok": ok,
+                    "reason": reason,
                     "terminal": terminal,
                     "terminal_sha256": sha256_hex(terminal.as_bytes()),
-                    "change_fingerprint": change_fingerprint,
+                    "change_fingerprint": current_change_fingerprint,
                 });
                 backend
                     .record_edit_completion(
                         &workspace,
                         id,
-                        terminal,
-                        "",
-                        true,
+                        now,
+                        &gap,
+                        ok,
                         &verdict,
                         cog_core::roles::EVALUATOR,
                     )
