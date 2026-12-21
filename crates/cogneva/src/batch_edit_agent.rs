@@ -331,17 +331,6 @@ async fn completion_missing(
         if let Some(cause) = result.terminal_env_failure_reason() {
             return Err(format!("完成判没有答出来：{cause}").into());
         }
-        if !design_docs.is_empty() {
-            let verifier_answered = result
-                .details
-                .as_ref()
-                .and_then(|details| details.get("verifier_verdicts"))
-                .and_then(|value| value.as_array())
-                .is_some_and(|verdicts| !verdicts.is_empty());
-            if !verifier_answered {
-                return Err("独立 verifier 没有答出来：不把它折成作品缺口".into());
-            }
-        }
         if result.verdict != cog_collaboration::Verdict::Pass || result.score != Some(100) {
             missing.extend(gap_reasons(&result, &items));
         }

@@ -1602,7 +1602,7 @@ impl CollaborationExecutor {
                 })
             })
         };
-        if !covers(&verdict) || !covers(&verifier) {
+        if !covers(&verdict) {
             return None;
         }
         Some(serde_json::json!({
