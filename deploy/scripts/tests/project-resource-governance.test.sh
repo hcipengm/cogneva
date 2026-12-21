@@ -531,6 +531,7 @@ d = json.loads(sys.argv[1])
 c = d.get("cogneva")
 assert c == {"requests_cpu": "111m", "requests_memory": "222Mi",
              "limits_cpu": "9", "limits_memory": "9Gi"}, c
+assert d.get("cogneva/cogneva") == c, d
 PY
 
 recorded_out="$(COGNEVA_KUBECTL=false python3 "${gate}" \

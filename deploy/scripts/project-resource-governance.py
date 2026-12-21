@@ -982,19 +982,43 @@ def live_workload_limits(namespace):
         containers = (pod.get("containers") or []) + (pod.get("initContainers") or [])
         if not name or not containers:
             continue
-        c = containers[0]
-        res = c.get("resources") or {}
-        req = res.get("requests") or {}
-        lim = res.get("limits") or {}
-        if not lim:
+        def shape_of(c):
+            res = c.get("resources") or {}
+            req = res.get("requests") or {}
+            lim = res.get("limits") or {}
+            if not lim:
+                return None
+            return {
+                "requests": {
+                    "cpu": str(req.get("cpu", lim.get("cpu", ""))).strip(),
+                    "memory": str(req.get("memory", lim.get("memory", ""))).strip(),
+                },
+                "limits": {
+                    "cpu": str(lim.get("cpu", "")).strip(),
+                    "memory": str(lim.get("memory", "")).strip(),
+                },
+            }
+        first = shape_of(containers[0])
+        if not first:
             continue
-        workloads[name] = {
-            "requests": {
-                "cpu": str(req.get("cpu", lim.get("cpu", ""))).strip(),
-                "memory": str(req.get("memory", lim.get("memory", ""))).strip(),
-            },
-            "limits": {"cpu": str(lim.get("cpu", "")).strip(), "memory": str(lim.get("memory", "")).strip()},
-        }
+        workloads[name] = first
+        # 每个容器的活声明（含 sidecar / init 容器）以 `workload/container` 记下；
+        # 渲染器用它覆盖所有工作负载的模板，避免每次交付把回路写回的值改回种子。
+        for c in containers:
+            container_name = str(c.get("name") or "").strip()
+            if not container_name:
+                continue
+            shape = shape_of(c)
+            if not shape:
+                continue
+            fields = (
+                shape["requests"]["cpu"],
+                shape["requests"]["memory"],
+                shape["limits"]["cpu"],
+                shape["limits"]["memory"],
+            )
+            if all(fields):
+                workloads[f"{name}/{container_name}"] = shape
     if measured == 0:
         # 空列表、全无 limits、命名空间写错在 API 上都长这样。0 是一个「量到」的数，
         # 而这里什么都没量到——返回 None 让调用方走「读不到」的回落与说明。
