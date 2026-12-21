@@ -162,13 +162,8 @@ fn secret_env_from(secret: &str, name: &str, key: &str) -> Value {
 fn pg_basebackup_job(inputs: &Inputs, config_checksum: &str) -> Value {
     let ns = inputs.namespace.as_str();
     let host = |service: &str| format!("{service}.{ns}.{CLUSTER_DOMAIN}");
-    let env = json!([
-        value_env("TZ", CLUSTER_TIMEZONE),
-        value_env(cog_core::paths::CONFIG_PATH_ENV, &super::config_file_path()),
-        value_env(
-            crate::pg_wal_archive::PG_BASEBACKUP_PREFIX_ENV,
-            crate::pg_wal_archive::PG_BASEBACKUP_PREFIX,
-        ),
+    let shared_dir = crate::pg_wal_archive::PG_BASEBACKUP_SHARED_DIR;
+    let pg_env = json!([
         value_env(
             crate::pg_wal_archive::PG_BASEBACKUP_HOST_ENV,
             &host("postgres")
@@ -179,9 +174,26 @@ fn pg_basebackup_job(inputs: &Inputs, config_checksum: &str) -> Value {
         ),
         value_env(crate::pg_wal_archive::PG_BASEBACKUP_USER_ENV, "replicator"),
         secret_env_from("patroni-credentials", "PGPASSWORD", "replication-password"),
-        secret_env("S3_ACCESS_KEY", "s3-access-key", false),
-        secret_env("S3_SECRET_KEY", "s3-secret-key", false),
     ]);
+    let resources = json!({
+        "requests": {"cpu": "100m", "memory": "128Mi"},
+        "limits": {"cpu": "1", "memory": "1Gi"},
+    });
+    let mut env = vec![
+        value_env("TZ", CLUSTER_TIMEZONE),
+        value_env(cog_core::paths::CONFIG_PATH_ENV, &super::config_file_path()),
+        value_env(
+            crate::pg_wal_archive::PG_BASEBACKUP_PREFIX_ENV,
+            crate::pg_wal_archive::PG_BASEBACKUP_PREFIX,
+        ),
+        value_env(crate::pg_wal_archive::PG_BASEBACKUP_DIR_ENV, shared_dir),
+    ];
+    env.extend(pg_env.as_array().cloned().unwrap_or_default());
+    env.push(secret_env("S3_ACCESS_KEY", "s3-access-key", false));
+    env.push(secret_env("S3_SECRET_KEY", "s3-secret-key", false));
+    let capture = format!(
+        "mkdir -p {shared_dir} && exec pg_basebackup -h \"$COGNEVA_PG_BASEBACKUP_HOST\" -p \"$COGNEVA_PG_BASEBACKUP_PORT\" -U \"$COGNEVA_PG_BASEBACKUP_USER\" -D {shared_dir} -F t -z -X none --checkpoint=fast"
+    );
     let doc = json!({
         "apiVersion": "batch/v1",
         "kind": "CronJob",
@@ -209,22 +221,32 @@ fn pg_basebackup_job(inputs: &Inputs, config_checksum: &str) -> Value {
                             "restartPolicy": "Never",
                             "securityContext": security_context(),
                             "nodeSelector": {PLACEMENT_LABEL: SITE_SERVER},
+                            "initContainers": [{
+                                "name": "pg-basebackup-capture",
+                                "image": super::patroni::image(),
+                                "imagePullPolicy": "IfNotPresent",
+                                "command": ["sh", "-c", capture],
+                                "env": pg_env,
+                                "resources": resources,
+                                "volumeMounts": [
+                                    {"name": "pg-basebackup", "mountPath": shared_dir},
+                                ],
+                            }],
                             "containers": [{
                                 "name": "pg-basebackup",
                                 "image": "",
                                 "imagePullPolicy": "Always",
                                 "args": ["pg-basebackup-ship"],
                                 "env": env,
-                                "resources": {
-                                    "requests": {"cpu": "100m", "memory": "128Mi"},
-                                    "limits": {"cpu": "1", "memory": "1Gi"},
-                                },
+                                "resources": resources,
                                 "volumeMounts": [
                                     {"name": cog_core::topology::ENV_CONFIGMAP, "mountPath": cog_core::paths::CONFIG_DIR, "readOnly": true},
+                                    {"name": "pg-basebackup", "mountPath": shared_dir, "readOnly": true},
                                 ],
                             }],
                             "volumes": [
                                 {"name": cog_core::topology::ENV_CONFIGMAP, "configMap": {"name": cog_core::topology::CONFIG_CONFIGMAP}},
+                                {"name": "pg-basebackup", "emptyDir": {}},
                             ],
                         },
                     },
@@ -1198,6 +1220,33 @@ mod tests {
             named[crate::pg_wal_archive::PG_BASEBACKUP_PREFIX_ENV]["value"],
             crate::pg_wal_archive::PG_BASEBACKUP_PREFIX
         );
+        assert_eq!(
+            named[crate::pg_wal_archive::PG_BASEBACKUP_DIR_ENV]["value"],
+            crate::pg_wal_archive::PG_BASEBACKUP_SHARED_DIR
+        );
+        let init = &pod["initContainers"][0];
+        assert_eq!(init["name"], "pg-basebackup-capture");
+        assert_eq!(
+            init["image"],
+            crate::render::patroni::image(),
+            "capture runs in the image that actually ships pg_basebackup"
+        );
+        assert_eq!(
+            init["volumeMounts"][0]["mountPath"],
+            crate::pg_wal_archive::PG_BASEBACKUP_SHARED_DIR
+        );
+        assert!(
+            init["env"].as_array().unwrap().iter().any(|e| {
+                e["name"] == "PGPASSWORD"
+                    && e["valueFrom"]["secretKeyRef"]["name"] == "patroni-credentials"
+            }),
+            "capture must authenticate with the same replication credential"
+        );
+        assert!(pod["volumes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["name"] == "pg-basebackup" && v.get("emptyDir").is_some()));
         let single = render(&inputs(Profile::Single)).unwrap();
         assert!(!single
             .iter()

@@ -50,6 +50,11 @@ pub const PG_BASEBACKUP_PREFIX_ENV: &str = "COGNEVA_PG_BASEBACKUP_PREFIX";
 pub const PG_BASEBACKUP_HOST_ENV: &str = "COGNEVA_PG_BASEBACKUP_HOST";
 pub const PG_BASEBACKUP_PORT_ENV: &str = "COGNEVA_PG_BASEBACKUP_PORT";
 pub const PG_BASEBACKUP_USER_ENV: &str = "COGNEVA_PG_BASEBACKUP_USER";
+/// Directory where the job's capture init container leaves `base.tar.gz`.
+pub const PG_BASEBACKUP_DIR_ENV: &str = "COGNEVA_PG_BASEBACKUP_DIR";
+/// Shared volume path between the capture init container and the uploader.
+// cap: fixed — pod-internal volume mount path shared by two containers of the same job, not a host path or capacity.
+pub const PG_BASEBACKUP_SHARED_DIR: &str = "/pg-basebackup";
 
 /// Shared object prefix for the full backup package uploaded for worker-site copies.
 // cap: fixed — object key namespace, shared by writer and reader in this crate.
@@ -325,10 +330,24 @@ async fn download_object_to_file_inner(
     use futures::StreamExt;
     use sha2::{Digest, Sha256};
     use std::io::Write;
-    backend.ensure_ready().await?;
     let url = backend.presign_url(key, 300).await?;
     if url.starts_with("http://") || url.starts_with("https://") {
-        let response = reqwest::get(&url).await?;
+        let client = reqwest::Client::builder()
+            .connect_timeout(cog_storage::backends::object_backends::BACKEND_CALL_TIMEOUT)
+            .build()?;
+        // wall: 等=预签名 GET 的响应头 / 等不到=本次下载失败，临时文件由调用方清理、上层按对象重试 / 续跑=能，下一次重试从对象开头重新下载
+        let response = match tokio::time::timeout(
+            cog_storage::backends::object_backends::BACKEND_CALL_TIMEOUT,
+            client.get(&url).send(),
+        )
+        .await
+        {
+            Ok(Ok(response)) => response,
+            Ok(Err(error)) => return Err(error.into()),
+            Err(_) => {
+                return Err(format!("GET {key}: timed out waiting for response headers").into())
+            }
+        };
         if !response.status().is_success() {
             return Err(format!("GET {key} failed: {}", response.status()).into());
         }
@@ -336,7 +355,18 @@ async fn download_object_to_file_inner(
         let mut stream = response.bytes_stream();
         let mut hasher = Sha256::new();
         let mut bytes = 0u64;
-        while let Some(chunk) = stream.next().await {
+        loop {
+            // wall: 等=预签名 GET 的下一个响应块 / 等不到=本次下载失败，临时文件由调用方清理、上层按对象重试 / 续跑=能，下一次重试从对象开头重新下载
+            let next = match tokio::time::timeout(
+                cog_storage::backends::object_backends::BACKEND_CALL_TIMEOUT,
+                stream.next(),
+            )
+            .await
+            {
+                Ok(next) => next,
+                Err(_) => return Err(format!("GET {key}: timed out waiting for the body").into()),
+            };
+            let Some(chunk) = next else { break };
             let chunk = chunk?;
             file.write_all(&chunk)?;
             hasher.update(&chunk);
@@ -363,7 +393,10 @@ async fn download_object_to_file_inner(
 ///
 /// The bytes are written to a sibling temporary file and renamed into place
 /// only after the whole transfer succeeds, so a failed transfer never leaves
-/// a truncated object at `dest`.
+/// a truncated object at `dest`. A transient connection or read failure is
+/// retried for this object with the same bounded policy as the object
+/// backend; the caller keeps its all-or-error semantics once those attempts
+/// are spent.
 pub(crate) async fn download_object_to_file(
     backend: &Arc<dyn ObjectBackend>,
     key: &str,
@@ -377,7 +410,11 @@ pub(crate) async fn download_object_to_file(
         uuid::Uuid::new_v4()
     );
     let temp = dest.with_file_name(temp_name);
-    let result = download_object_to_file_inner(backend, key, &temp).await;
+    backend.ensure_ready().await?;
+    let result = cog_storage::backends::object_backends::retry_backend_call(|| {
+        download_object_to_file_inner(backend, key, &temp)
+    })
+    .await;
     match result {
         Ok(value) => match std::fs::rename(&temp, dest) {
             Ok(()) => Ok(value),
@@ -436,40 +473,38 @@ pub async fn ship_basebackup_from_env() -> Result<(), Box<dyn std::error::Error>
     let host = env_trimmed(PG_BASEBACKUP_HOST_ENV).unwrap_or_else(|| "postgres".to_string());
     let port = env_trimmed(PG_BASEBACKUP_PORT_ENV).unwrap_or_else(|| "5432".to_string());
     let user = env_trimmed(PG_BASEBACKUP_USER_ENV).unwrap_or_else(|| "replicator".to_string());
-    let password = std::env::var("PGPASSWORD")
-        .map_err(|_| "PGPASSWORD is required for pg_basebackup".to_string())?;
     let prefix =
         env_trimmed(PG_BASEBACKUP_PREFIX_ENV).unwrap_or_else(|| PG_BASEBACKUP_PREFIX.to_string());
+    let prepared = env_trimmed(PG_BASEBACKUP_DIR_ENV);
     let tmp = tempfile::tempdir()?;
-    let output = std::process::Command::new("pg_basebackup")
-        .arg("-h")
-        .arg(&host)
-        .arg("-p")
-        .arg(&port)
-        .arg("-U")
-        .arg(&user)
-        .arg("-D")
-        .arg(tmp.path())
-        .args(["-F", "t", "-z", "-X", "none", "--checkpoint=fast"])
-        .env("PGPASSWORD", &password)
-        .output()?;
-    if !output.status.success() {
-        return Err(format!(
-            "pg_basebackup against {host}:{port} failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        )
-        .into());
-    }
-    let tar_path = std::fs::read_dir(tmp.path())?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .find(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("base.tar"))
-        })
-        .ok_or("pg_basebackup finished but wrote no base.tar archive")?;
+    let source_dir = if let Some(dir) = prepared {
+        std::path::PathBuf::from(dir)
+    } else {
+        let password = std::env::var("PGPASSWORD")
+            .map_err(|_| "PGPASSWORD is required for pg_basebackup".to_string())?;
+        let output = std::process::Command::new("pg_basebackup")
+            .arg("-h")
+            .arg(&host)
+            .arg("-p")
+            .arg(&port)
+            .arg("-U")
+            .arg(&user)
+            .arg("-D")
+            .arg(tmp.path())
+            .args(["-F", "t", "-z", "-X", "none", "--checkpoint=fast"])
+            .env("PGPASSWORD", &password)
+            .output()?;
+        if !output.status.success() {
+            return Err(format!(
+                "pg_basebackup against {host}:{port} failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
+        tmp.path().to_path_buf()
+    };
+    let tar_path = find_basebackup_tar(&source_dir)?;
     let config = crate::config_loader::load();
     let backend = crate::object_store::backend(&config)?;
     let prefix = prefix.trim_matches('/');
@@ -488,6 +523,32 @@ pub async fn ship_basebackup_from_env() -> Result<(), Box<dyn std::error::Error>
         index.bytes, index.sha256
     );
     Ok(())
+}
+
+/// Find the compressed base archive in either the local capture temp dir or
+/// the shared volume prepared by the capture init container.
+fn find_basebackup_tar(
+    dir: &std::path::Path,
+) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    let direct = dir.join(PG_BASEBACKUP_TAR);
+    if direct.is_file() {
+        return Ok(direct);
+    }
+    std::fs::read_dir(dir)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("base.tar"))
+        })
+        .ok_or_else(|| {
+            format!(
+                "pg_basebackup finished but wrote no base.tar archive under {}",
+                dir.display()
+            )
+            .into()
+        })
 }
 
 fn valid_package_name(name: &str) -> bool {
@@ -713,6 +774,7 @@ mod tests {
     #[derive(Default)]
     struct FakeObjects {
         objects: Mutex<HashMap<String, Vec<u8>>>,
+        presigned_url: Option<String>,
     }
 
     #[async_trait::async_trait]
@@ -732,7 +794,10 @@ mod tests {
             Ok(())
         }
         async fn presign_url(&self, key: &str, _e: u64) -> SFResult<String> {
-            Ok(format!("fake://{key}"))
+            Ok(self
+                .presigned_url
+                .clone()
+                .unwrap_or_else(|| format!("fake://{key}")))
         }
         async fn exists(&self, key: &str) -> SFResult<bool> {
             Ok(self.objects.lock().unwrap().contains_key(key))
@@ -1021,6 +1086,63 @@ mod tests {
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
         assert_eq!(left.len(), WORKER_OFFSITE_KEEP);
+    }
+
+    #[tokio::test]
+    async fn a_presigned_download_retries_a_transient_failure() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for attempt in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                if attempt == 0 {
+                    sock.write_all(
+                        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                } else {
+                    let body = b"retried-object-bytes";
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    sock.write_all(head.as_bytes()).await.unwrap();
+                    sock.write_all(body).await.unwrap();
+                }
+            }
+        });
+        let fake = Arc::new(FakeObjects {
+            presigned_url: Some(format!("http://{addr}/obj")),
+            ..Default::default()
+        });
+        let backend: Arc<dyn ObjectBackend> = fake;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("object");
+        let (bytes, _digest) = download_object_to_file(&backend, "raw/x", &dest)
+            .await
+            .expect("a transient 503 must be retried before failing the object");
+        assert_eq!(bytes, b"retried-object-bytes".len() as u64);
+        assert_eq!(
+            std::fs::read(&dest).unwrap(),
+            b"retried-object-bytes".to_vec()
+        );
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn the_prepared_basebackup_directory_finds_its_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(PG_BASEBACKUP_TAR), b"tar").unwrap();
+        assert_eq!(
+            find_basebackup_tar(dir.path()).unwrap(),
+            dir.path().join(PG_BASEBACKUP_TAR)
+        );
     }
 
     #[tokio::test]

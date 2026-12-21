@@ -13,7 +13,35 @@ use std::sync::Arc;
 // cap: fixed — 这些是单对象读写的远端延迟；30s 之后重试还有意义，再等只是把调用方一起挂住
 // keep: 删掉后一个不响应的远端把调用方一起挂住，重试也没发生；由「30s 之后重试还有意义」兜住
 // wall: 等=对象存储对一次单对象读写的答复 / 等不到=这次读写按失败收尾，重试还有意义；再等只是把调用方一起挂住 / 续跑=能，重试是一次新的请求
-const BACKEND_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+pub const BACKEND_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// 对一次对象后端调用做有限重试：沿用对象后端的同一条重试律（同一轮调用里
+/// 三次尝试，间隔按尝试次数线性让出），失败三次之后仍按最后一次错误交回。
+///
+/// 单对象调用（元数据、一段上传、一次下载）的瞬时失败不应该让整轮任务
+/// 失败；调用方保留自己失败后的语义。
+pub async fn retry_backend_call<T, E, F, Fut>(mut op: F) -> Result<T, E>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, E>>,
+{
+    let mut last_err = None;
+    for attempt in 0..3 {
+        match op().await {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                last_err = Some(error);
+                if attempt < 2 {
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        200 * (attempt + 1) as u64,
+                    ))
+                    .await;
+                }
+            }
+        }
+    }
+    Err(last_err.expect("the retry loop runs at least once"))
+}
 
 /// File-based object backend for local development and single-node deployment.
 #[derive(Debug, Clone)]
@@ -343,44 +371,47 @@ impl S3ObjectBackend {
         let ep = self.endpoint.trim_end_matches('/');
         let url = format!("{}/{}", ep, self.bucket);
 
-        // 一次往返：桶在不在（HEAD 桶本身，不列内容）。
-        let mut req = HttpRequest::head(&url);
-        for (k, v) in self.sign_request("HEAD", &canonical_uri, "", &empty_hash, &[]) {
-            req = req.header(k, v);
-        }
-        let resp = self.with_timeout(client.execute(req)).await?;
-        match resp.status {
-            200..=299 => return Ok(()),
-            404 => {}
-            status => {
-                let body = resp
-                    .text()
-                    .unwrap_or_else(|_| "<unable to read body>".to_string());
-                return Err(SFError::Adapter {
-                    provider: "s3".to_string(),
-                    message: format!("bucket {}: HEAD answered {status} - {body}", self.bucket),
-                });
+        self.with_retry(|| async {
+            // 一次往返：桶在不在（HEAD 桶本身，不列内容）。
+            let mut req = HttpRequest::head(&url);
+            for (k, v) in self.sign_request("HEAD", &canonical_uri, "", &empty_hash, &[]) {
+                req = req.header(k, v);
             }
-        }
+            let resp = self.with_timeout(client.execute(req)).await?;
+            match resp.status {
+                200..=299 => return Ok(()),
+                404 => {}
+                status => {
+                    let body = resp
+                        .text()
+                        .unwrap_or_else(|_| "<unable to read body>".to_string());
+                    return Err(SFError::Adapter {
+                        provider: "s3".to_string(),
+                        message: format!("bucket {}: HEAD answered {status} - {body}", self.bucket),
+                    });
+                }
+            }
 
-        // 一次往返：建桶（幂等；已存在时服务端答 200/409，都算它在）。
-        let mut req = HttpRequest::put(&url);
-        for (k, v) in self.sign_request("PUT", &canonical_uri, "", &empty_hash, &[]) {
-            req = req.header(k, v);
-        }
-        let resp = self.with_timeout(client.execute(req)).await?;
-        match resp.status {
-            200..=299 | 409 => Ok(()),
-            status => {
-                let body = resp
-                    .text()
-                    .unwrap_or_else(|_| "<unable to read body>".to_string());
-                Err(SFError::Adapter {
-                    provider: "s3".to_string(),
-                    message: format!("bucket {}: PUT answered {status} - {body}", self.bucket),
-                })
+            // 一次往返：建桶（幂等；已存在时服务端答 200/409，都算它在）。
+            let mut req = HttpRequest::put(&url);
+            for (k, v) in self.sign_request("PUT", &canonical_uri, "", &empty_hash, &[]) {
+                req = req.header(k, v);
             }
-        }
+            let resp = self.with_timeout(client.execute(req)).await?;
+            match resp.status {
+                200..=299 | 409 => Ok(()),
+                status => {
+                    let body = resp
+                        .text()
+                        .unwrap_or_else(|_| "<unable to read body>".to_string());
+                    Err(SFError::Adapter {
+                        provider: "s3".to_string(),
+                        message: format!("bucket {}: PUT answered {status} - {body}", self.bucket),
+                    })
+                }
+            }
+        })
+        .await
     }
 
     fn client(&self) -> SFResult<&Arc<dyn cog_core::HttpClient>> {
@@ -583,28 +614,13 @@ impl S3ObjectBackend {
         }
     }
 
-    /// Retry an S3 operation with exponential backoff (3 attempts).
-    async fn with_retry<T, F, Fut>(&self, mut op: F) -> SFResult<T>
+    /// Retry an S3 operation with linear backoff (bounded attempts).
+    async fn with_retry<T, F, Fut>(&self, op: F) -> SFResult<T>
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = SFResult<T>>,
     {
-        let mut last_err = None;
-        for attempt in 0..3 {
-            match op().await {
-                Ok(v) => return Ok(v),
-                Err(e) => {
-                    last_err = Some(e);
-                    if attempt < 2 {
-                        tokio::time::sleep(std::time::Duration::from_millis(
-                            200 * (attempt + 1) as u64,
-                        ))
-                        .await;
-                    }
-                }
-            }
-        }
-        Err(last_err.unwrap())
+        retry_backend_call(op).await
     }
 }
 
@@ -739,38 +755,49 @@ impl S3Write {
         }
         let part_number = self.etags.len() + 1;
         let data = std::mem::take(&mut self.buffer);
-        let hash = S3ObjectBackend::sha256_hex(&data);
-        let canonical = self.backend.canonical_uri(&self.key);
-        let query = format!(
-            "partNumber={part_number}&uploadId={}",
-            query_encode(&self.upload_id)
-        );
-        let extra = vec![
-            ("content-length".to_string(), data.len().to_string()),
-            ("x-amz-content-sha256".to_string(), hash.clone()),
-        ];
-        let signed = self
-            .backend
-            .sign_request("PUT", &canonical, &query, &hash, &extra);
-        let url = format!("{}?{}", self.backend.object_url(&self.key), query);
-        let mut req = HttpRequest::new("PUT", &url).body(data);
-        for (k, v) in signed {
-            req = req.header(k, v);
-        }
-        let resp = self.backend.client()?.execute(req).await?;
-        if !resp.is_success() {
-            // The gateway's XML body names the reason (SignatureDoesNotMatch
-            // carries the canonical request it computed); without it a 403 is
-            // indistinguishable from a permission problem.
-            let body = resp.text().unwrap_or_default();
-            return Err(SFError::Adapter {
-                provider: "s3".to_string(),
-                message: format!(
-                    "PUT part {part_number} of {} failed: {} {}",
-                    self.key, resp.status, body
-                ),
-            });
-        }
+        let backend = self.backend.clone();
+        let key = self.key.clone();
+        let upload_id = self.upload_id.clone();
+        let resp = retry_backend_call(|| {
+            let backend = backend.clone();
+            let key = key.clone();
+            let upload_id = upload_id.clone();
+            let data = data.clone();
+            async move {
+                let hash = S3ObjectBackend::sha256_hex(&data);
+                let canonical = backend.canonical_uri(&key);
+                let query = format!(
+                    "partNumber={part_number}&uploadId={}",
+                    query_encode(&upload_id)
+                );
+                let extra = vec![
+                    ("content-length".to_string(), data.len().to_string()),
+                    ("x-amz-content-sha256".to_string(), hash.clone()),
+                ];
+                let signed = backend.sign_request("PUT", &canonical, &query, &hash, &extra);
+                let url = format!("{}?{}", backend.object_url(&key), query);
+                let mut req = HttpRequest::new("PUT", &url).body(data);
+                for (k, v) in signed {
+                    req = req.header(k, v);
+                }
+                let resp = backend.with_timeout(backend.client()?.execute(req)).await?;
+                if !resp.is_success() {
+                    // The gateway's XML body names the reason (SignatureDoesNotMatch
+                    // carries the canonical request it computed); without it a 403 is
+                    // indistinguishable from a permission problem.
+                    let body = resp.text().unwrap_or_default();
+                    return Err(SFError::Adapter {
+                        provider: "s3".to_string(),
+                        message: format!(
+                            "PUT part {part_number} of {key} failed: {} {}",
+                            resp.status, body
+                        ),
+                    });
+                }
+                Ok(resp)
+            }
+        })
+        .await?;
         let etag = resp
             .headers
             .iter()
@@ -804,29 +831,58 @@ impl cog_core::ObjectWrite for S3Write {
         }
         xml.push_str("</CompleteMultipartUpload>");
         let body = xml.into_bytes();
-        let hash = S3ObjectBackend::sha256_hex(&body);
-        let canonical = self.backend.canonical_uri(&self.key);
-        let query = format!("uploadId={}", query_encode(&self.upload_id));
-        let extra = vec![
-            ("content-length".to_string(), body.len().to_string()),
-            ("x-amz-content-sha256".to_string(), hash.clone()),
-        ];
-        let signed = self
-            .backend
-            .sign_request("POST", &canonical, &query, &hash, &extra);
-        let url = format!("{}?{}", self.backend.object_url(&self.key), query);
-        let mut req = HttpRequest::new("POST", &url).body(body);
-        for (k, v) in signed {
-            req = req.header(k, v);
+        let backend = self.backend.clone();
+        let key = self.key.clone();
+        let upload_id = self.upload_id.clone();
+        let completion = retry_backend_call(|| {
+            let backend = backend.clone();
+            let key = key.clone();
+            let upload_id = upload_id.clone();
+            let body = body.clone();
+            async move {
+                let hash = S3ObjectBackend::sha256_hex(&body);
+                let canonical = backend.canonical_uri(&key);
+                let query = format!("uploadId={}", query_encode(&upload_id));
+                let extra = vec![
+                    ("content-length".to_string(), body.len().to_string()),
+                    ("x-amz-content-sha256".to_string(), hash.clone()),
+                ];
+                let signed = backend.sign_request("POST", &canonical, &query, &hash, &extra);
+                let url = format!("{}?{}", backend.object_url(&key), query);
+                let mut req = HttpRequest::new("POST", &url).body(body);
+                for (k, v) in signed {
+                    req = req.header(k, v);
+                }
+                let resp = backend.with_timeout(backend.client()?.execute(req)).await?;
+                if !resp.is_success() {
+                    return Err(SFError::Adapter {
+                        provider: "s3".to_string(),
+                        message: format!("complete {key} failed: {}", resp.status),
+                    });
+                }
+                Ok(())
+            }
+        })
+        .await;
+        if let Err(error) = completion {
+            // A complete that reached storage but whose answer was lost leaves
+            // no upload to retry; the object itself is the evidence that the
+            // upload succeeded. A failed existence check is reported together
+            // with the completion error instead of reading as "absent".
+            match backend.exists(&key).await {
+                Ok(true) => return Ok(format!("s3://{}/{}", backend.bucket, key)),
+                Ok(false) => return Err(error),
+                Err(check_error) => {
+                    return Err(SFError::Adapter {
+                        provider: "s3".to_string(),
+                        message: format!(
+                            "complete {key} failed: {error}; reading the object back failed: {check_error}"
+                        ),
+                    });
+                }
+            }
         }
-        let resp = self.backend.client()?.execute(req).await?;
-        if !resp.is_success() {
-            return Err(SFError::Adapter {
-                provider: "s3".to_string(),
-                message: format!("complete {} failed: {}", self.key, resp.status),
-            });
-        }
-        Ok(format!("s3://{}/{}", self.backend.bucket, self.key))
+        Ok(format!("s3://{}/{}", backend.bucket, key))
     }
 
     async fn abort(self: Box<Self>) -> SFResult<()> {
@@ -843,7 +899,11 @@ impl cog_core::ObjectWrite for S3Write {
         for (k, v) in signed {
             req = req.header(k, v);
         }
-        cog_core::ignore_lost!(self.backend.client()?.execute(req).await);
+        let outcome = self
+            .backend
+            .with_timeout(self.backend.client()?.execute(req))
+            .await;
+        cog_core::ignore_lost!(outcome);
         Ok(())
     }
 }
@@ -859,29 +919,34 @@ impl ObjectBackend for S3ObjectBackend {
         let canonical = self.canonical_uri(key);
         let query = "uploads=".to_string();
         let empty = Self::sha256_hex(&[]);
-        let signed = self.sign_request("POST", &canonical, &query, &empty, &[]);
         let url = format!("{}?uploads", self.object_url(key));
-        let mut req = HttpRequest::new("POST", &url);
-        for (k, v) in signed {
-            req = req.header(k, v);
-        }
-        let resp = self.client()?.execute(req).await?;
-        if !resp.is_success() {
-            return Err(SFError::Adapter {
-                provider: "s3".to_string(),
-                message: format!("initiate multipart for {key} failed: {}", resp.status),
-            });
-        }
-        let body = resp.text().unwrap_or_default();
-        let upload_id = body
-            .split("<UploadId>")
-            .nth(1)
-            .and_then(|rest| rest.split("</UploadId>").next())
-            .map(str::to_string)
-            .ok_or_else(|| SFError::Adapter {
-                provider: "s3".to_string(),
-                message: format!("initiate multipart for {key} returned no UploadId: {body}"),
-            })?;
+        let upload_id = self
+            .with_retry(|| async {
+                let signed = self.sign_request("POST", &canonical, &query, &empty, &[]);
+                let mut req = HttpRequest::new("POST", &url);
+                for (k, v) in signed {
+                    req = req.header(k, v);
+                }
+                let resp = self.with_timeout(self.client()?.execute(req)).await?;
+                if !resp.is_success() {
+                    return Err(SFError::Adapter {
+                        provider: "s3".to_string(),
+                        message: format!("initiate multipart for {key} failed: {}", resp.status),
+                    });
+                }
+                let body = resp.text().unwrap_or_default();
+                body.split("<UploadId>")
+                    .nth(1)
+                    .and_then(|rest| rest.split("</UploadId>").next())
+                    .map(str::to_string)
+                    .ok_or_else(|| SFError::Adapter {
+                        provider: "s3".to_string(),
+                        message: format!(
+                            "initiate multipart for {key} returned no UploadId: {body}"
+                        ),
+                    })
+            })
+            .await?;
         Ok(Box::new(S3Write {
             backend: self.clone(),
             key: key.to_string(),
@@ -1310,6 +1375,41 @@ mod tests {
         assert!(message.contains("403"), "{message}");
     }
 
+    /// 桶检查遇一次瞬时传输错误：重试后仍要判成就绪，而不是让整轮失败。
+    #[tokio::test]
+    async fn ensure_bucket_retries_a_transient_transport_error() {
+        #[derive(Debug, Default)]
+        struct FlakyBucketHttp {
+            attempts: Mutex<usize>,
+        }
+        #[async_trait::async_trait]
+        impl cog_core::HttpClient for FlakyBucketHttp {
+            async fn execute(
+                &self,
+                _req: cog_core::HttpRequest,
+            ) -> SFResult<cog_core::HttpResponse> {
+                let mut attempts = self.attempts.lock().unwrap();
+                *attempts += 1;
+                if *attempts == 1 {
+                    return Err(SFError::Agent("transient dns failure".into()));
+                }
+                Ok(cog_core::HttpResponse {
+                    status: 200,
+                    headers: Default::default(),
+                    body: Vec::new(),
+                })
+            }
+        }
+        let http = Arc::new(FlakyBucketHttp::default());
+        let backend = S3ObjectBackend::new("http://s3.example", "us-east-1", "cogneva", "ak", "sk")
+            .with_client(http.clone());
+        backend
+            .ensure_bucket()
+            .await
+            .expect("one transient transport failure must not fail the bucket check");
+        assert_eq!(*http.attempts.lock().unwrap(), 2);
+    }
+
     /// Serves a scripted sequence of ListObjectsV2 pages and records the URL of
     /// every request so a test can assert the continuation cursor was forwarded.
     #[derive(Debug)]
@@ -1476,12 +1576,31 @@ mod tests {
         parts: Mutex<Vec<(String, Vec<u8>)>>,
         completed: Mutex<Option<String>>,
         aborted: Mutex<bool>,
+        fail_once: Mutex<Vec<String>>,
     }
 
     #[async_trait::async_trait]
     impl cog_core::HttpClient for MultipartHttp {
         async fn execute(&self, req: cog_core::HttpRequest) -> SFResult<cog_core::HttpResponse> {
             let method = req.method.to_uppercase();
+            let kind = if method == "PUT" {
+                "PUT"
+            } else if method == "POST" && req.url.contains("uploads") {
+                "initiate"
+            } else if method == "POST" && req.url.contains("uploadId") {
+                "complete"
+            } else {
+                "other"
+            };
+            {
+                let mut fail_once = self.fail_once.lock().unwrap();
+                if let Some(position) = fail_once.iter().position(|k| k == kind) {
+                    fail_once.remove(position);
+                    return Err(SFError::Agent(format!(
+                        "transient transport failure during {kind}"
+                    )));
+                }
+            }
             if method == "POST" && req.url.contains("uploads") {
                 return Ok(cog_core::HttpResponse {
                     status: 200,
@@ -1557,6 +1676,24 @@ mod tests {
             .clone()
             .expect("没有发 complete");
         assert!(xml.contains("CompleteMultipartUpload"), "{xml}");
+    }
+
+    /// 分块上传的 initiate / 每段 PUT 遇一次瞬时传输错误：重试同一段，不丢数据。
+    #[tokio::test]
+    async fn a_multipart_upload_recovers_from_a_transient_transport_error() {
+        let http = Arc::new(MultipartHttp {
+            fail_once: Mutex::new(vec!["initiate".into(), "PUT".into()]),
+            ..Default::default()
+        });
+        let backend = S3ObjectBackend::new("http://s3:9000", "us-east-1", "b", "ak", "sk")
+            .with_client(http.clone());
+        let mut writer = backend.open_write("retry.bin").await.expect("initiate");
+        writer.write(b"retried payload").await.expect("write");
+        writer.finish().await.expect("complete");
+        let parts = http.parts.lock().unwrap().clone();
+        let joined: Vec<u8> = parts.iter().flat_map(|(_, body)| body.clone()).collect();
+        assert_eq!(joined, b"retried payload");
+        assert!(http.completed.lock().unwrap().is_some());
     }
 
     /// 放弃的那一段要发 DELETE：不发的话 S3 上留着一个永远不被清理的上传。
