@@ -475,23 +475,18 @@ async fn completion_missing(
                 if !evaluated_ids.contains(id) {
                     continue;
                 }
-                let failure = if missing.is_empty() {
-                    None
-                } else {
-                    missing
-                        .iter()
-                        .find(|(missing_id, _)| missing_id == id)
-                        .map(|(_, reason)| reason.clone())
-                };
+                let failure = missing
+                    .iter()
+                    .find(|(missing_id, _)| missing_id == id)
+                    .map(|(_, reason)| reason.clone());
                 let (ok, now, gap, reason) = match failure {
                     Some(reason) => (false, old_now.as_str(), reason.clone(), reason),
-                    None if missing.is_empty() => (
+                    None => (
                         true,
                         terminal.as_str(),
                         String::new(),
                         "terminal holds after edit".to_string(),
                     ),
-                    None => continue,
                 };
                 let verdict = serde_json::json!({
                     "kind": "completion_review",
