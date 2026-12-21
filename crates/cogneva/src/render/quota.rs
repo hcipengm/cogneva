@@ -12,7 +12,9 @@
 //! Storage is the cluster's measured disk capacity when given, and the declared
 //! claims times the headroom factor when the reading is absent.
 
-use super::{Inputs, Profile};
+use super::Inputs;
+#[cfg(test)]
+use super::Profile;
 use serde_json::{json, Value};
 
 const QUOTA_NAME: &str = cog_core::topology::QUOTA;
@@ -355,7 +357,7 @@ fn deployer_job_size(docs: &[Value], d: Defaults) -> JobSize {
 /// governance off (the standard profile carries neither the LimitRange nor the
 /// quota).
 pub fn render(inputs: &Inputs, docs: &[Value]) -> Option<Value> {
-    if inputs.profile == Profile::Standard {
+    if !inputs.profile.resources_governed() {
         return None;
     }
     let nodes = inputs.topology.total_nodes;
