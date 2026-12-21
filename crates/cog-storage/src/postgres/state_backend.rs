@@ -70,6 +70,18 @@ pub fn venue_tasks_sql() -> String {
 pub const DAG_LOCK_WORKSPACE_SQL: &str =
     "SELECT pg_advisory_xact_lock(hashtextextended('task-ws:' || $1, 0))";
 
+/// 编辑改完验证的收口判据：`ok=true` 当且仅当差距为空（终态=现在）。
+pub(crate) fn check_edit_completion_gap(ok: bool, gap: &str) -> Result<(), String> {
+    let empty = cog_core::contract::ledger_item::EMPTY_GAP.contains(&gap.trim());
+    if ok && !empty {
+        return Err(format!("completion passed with a non-empty gap: {gap:?}"));
+    }
+    if !ok && empty {
+        return Err("completion failed without saying what is missing".to_string());
+    }
+    Ok(())
+}
+
 /// This store's schema, and the one a restore replays.
 pub const DDL_TEMPLATE: &str = r#"
 CREATE TABLE IF NOT EXISTS cog_agent_states (
@@ -949,6 +961,51 @@ impl StateBackend for PostgresStateBackend {
             .await
             .map_err(|e| SFError::Database(e.to_string()))?;
         task_ledger::write_task(&mut tx, workspace_id, task).await?;
+        tx.commit()
+            .await
+            .map_err(|e| SFError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn record_edit_completion(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+        now: &str,
+        gap: &str,
+        ok: bool,
+        verdict: &serde_json::Value,
+        actor: &str,
+    ) -> SFResult<()> {
+        check_edit_completion_gap(ok, gap)
+            .map_err(|reason| SFError::Validation(format!("completion of {task_id}: {reason}")))?;
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| SFError::Database(e.to_string()))?;
+        task_ledger::lock_workspace(&mut tx, workspace_id).await?;
+        let sql = ledger_sql("workspace_id = $1 AND task_id = $2", "");
+        let row: Option<LedgerRow> = sqlx::query_as(&sql)
+            .bind(workspace_id)
+            .bind(task_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| SFError::Database(e.to_string()))?;
+        let mut task = row
+            .ok_or_else(|| SFError::TaskFailed {
+                task_id: task_id.into(),
+                reason: "Task not found".into(),
+            })?
+            .into_task()?;
+        task.now = now.to_string();
+        task.gap = if ok { String::new() } else { gap.to_string() };
+        task.result = Some(verdict.clone());
+        task.updated_at = Utc::now();
+        if ok {
+            task.status = cog_core::TaskStatus::Completed;
+        }
+        task_ledger::write_task_as(&mut tx, workspace_id, &task, actor, "edit_completion").await?;
         tx.commit()
             .await
             .map_err(|e| SFError::Database(e.to_string()))?;
@@ -2220,6 +2277,22 @@ impl cog_core::PromotionLedger for PostgresStateBackend {
         .map_err(|e| SFError::Database(e.to_string()))?;
 
         Ok(rows.into_iter().map(promotion_record).collect())
+    }
+}
+
+#[cfg(test)]
+mod edit_completion_tests {
+    use super::check_edit_completion_gap;
+
+    /// ok 与 gap 空必须同真同假：通过却留着差距、失败却不说缺什么，都不收。
+    #[test]
+    fn ok_and_empty_gap_agree() {
+        assert!(check_edit_completion_gap(true, "").is_ok());
+        assert!(check_edit_completion_gap(true, "—").is_ok());
+        assert!(check_edit_completion_gap(false, "缺的是 X").is_ok());
+        assert!(check_edit_completion_gap(true, "还差一点").is_err());
+        assert!(check_edit_completion_gap(false, "").is_err());
+        assert!(check_edit_completion_gap(false, "—").is_err());
     }
 }
 

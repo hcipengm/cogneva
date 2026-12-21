@@ -261,6 +261,10 @@ async fn completion_missing(
     }
 
     let task_graph_mode = view.origin.starts_with("任务图 ");
+    let selected_cells: Vec<(String, String)> = selected
+        .iter()
+        .map(|item| (item.id.clone(), item.terminal.clone()))
+        .collect();
     type CompletionGroup = (
         String,
         Option<String>,
@@ -340,6 +344,34 @@ async fn completion_missing(
         }
         if result.verdict != cog_collaboration::Verdict::Pass || result.score != Some(100) {
             missing.extend(gap_reasons(&result, &items));
+        }
+    }
+    if missing.is_empty() && task_graph_mode {
+        if let (Some(backend), Some(workspace)) =
+            (backend.as_deref(), ledger::declared_task_graph())
+        {
+            // 编辑改完验证通过：收口只由这一处写者落任务事实（now=已验证成立的终态、
+            // gap 清空、completed 与验证结论同一笔事务），evaluator 自己不改任务。
+            for (id, terminal) in &selected_cells {
+                let verdict = serde_json::json!({
+                    "kind": "completion_review",
+                    "ok": true,
+                    "reason": "terminal holds after edit",
+                    "terminal": terminal,
+                });
+                backend
+                    .record_edit_completion(
+                        &workspace,
+                        id,
+                        terminal,
+                        "",
+                        true,
+                        &verdict,
+                        cog_core::roles::EVALUATOR,
+                    )
+                    .await
+                    .map_err(|e| format!("编辑改完验证结论写不进任务 {id}：{e}"))?;
+            }
         }
     }
     Ok(missing)
