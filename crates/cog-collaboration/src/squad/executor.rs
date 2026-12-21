@@ -168,6 +168,8 @@ pub struct SquadExecutor {
     /// 判据的修订读面。None = 计划定下之后判据不再变，与从前一样。
     pub(crate) terminal_revisions:
         Option<Arc<dyn cog_core::contract::terminal_revision::TerminalRevisions>>,
+    /// 轮次事实的写口（事件流）。
+    pub(crate) round_events: Option<Arc<dyn cog_core::RoundEvents>>,
 }
 
 /// Optional service dependencies shared by squad execution stages.
@@ -195,6 +197,8 @@ pub(crate) struct SquadDeps {
     /// 判据的修订读面，原样交给每一条 Ralph 循环。
     pub terminal_revisions:
         Option<Arc<dyn cog_core::contract::terminal_revision::TerminalRevisions>>,
+    /// 轮次事实的写口（事件流）。
+    pub round_events: Option<Arc<dyn cog_core::RoundEvents>>,
 }
 
 /// 给流水线挂上阶段产物的记录位置。
@@ -336,6 +340,11 @@ impl SquadExecutor {
         self
     }
 
+    pub fn with_round_events(mut self, events: Arc<dyn cog_core::RoundEvents>) -> Self {
+        self.round_events = Some(events);
+        self
+    }
+
     /// 直接执行一个 Squad，返回执行结果。
     pub async fn execute_squad(&self, task_id: String, config: SquadConfig) -> SquadResult {
         let squad_id = cog_core::squad_id_for(&task_id);
@@ -396,6 +405,7 @@ impl SquadExecutor {
             stage_store: self.stage_store.clone(),
             pause_gate: self.pause_gate.clone(),
             terminal_revisions: self.terminal_revisions.clone(),
+            round_events: self.round_events.clone(),
         };
         let result = Self::run_squad_with_retries(squad, deps).await;
         let squad_latency_ms = squad_start.elapsed().as_millis() as u64;
@@ -978,6 +988,9 @@ impl SquadExecutor {
         }
         if let Some(ref revisions) = deps.terminal_revisions {
             ralph = ralph.with_terminal_revisions(revisions.clone());
+        }
+        if let Some(ref events) = deps.round_events {
+            ralph = ralph.with_round_events(events.clone());
         }
 
         // 若 Squad 已携带快照，先从后端恢复

@@ -290,6 +290,8 @@ pub struct RalphLoop {
     /// 说；要换那一段话，只能发一条带理由的修订。没有读面的进程与从前一样：
     /// 计划定下之后它的判据不会变。
     terminal_revisions: Option<Arc<dyn cog_core::contract::terminal_revision::TerminalRevisions>>,
+    /// 轮次事实的写口（事件流）；没有时退回旧的 git 轮书读面。
+    round_events: Option<Arc<dyn cog_core::RoundEvents>>,
 }
 
 impl Default for RalphLoop {
@@ -306,6 +308,7 @@ impl Default for RalphLoop {
             run_nonce: uuid::Uuid::new_v4().simple().to_string()[..8].to_string(),
             pause_gate: None,
             terminal_revisions: None,
+            round_events: None,
         }
     }
 }
@@ -344,6 +347,11 @@ impl RalphLoop {
         revisions: Arc<dyn cog_core::contract::terminal_revision::TerminalRevisions>,
     ) -> Self {
         self.terminal_revisions = Some(revisions);
+        self
+    }
+
+    pub fn with_round_events(mut self, events: Arc<dyn cog_core::RoundEvents>) -> Self {
+        self.round_events = Some(events);
         self
     }
 
@@ -1101,6 +1109,7 @@ impl RalphLoop {
         });
         match crate::actors::ledger::pin_round_selected(
             planned_batch.as_deref(),
+            self.round_events.as_ref(),
             self.state_backend.as_deref(),
         )
         .await
@@ -1116,7 +1125,12 @@ impl RalphLoop {
                     error = %e,
                     "计划里的批钉不进书里；这一轮按台账上全部未完成来钉"
                 );
-                match crate::actors::ledger::pin_round(self.state_backend.as_deref()).await {
+                match crate::actors::ledger::pin_round(
+                    self.round_events.as_ref(),
+                    self.state_backend.as_deref(),
+                )
+                .await
+                {
                     Ok(batch) => {
                         tracing::info!(rows = batch.len(), "这一轮开在台账那本书上（全量）")
                     }
