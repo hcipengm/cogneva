@@ -110,6 +110,7 @@ pub struct EvolutionEngine {
     /// 缺席是合法状态（这个进程没有任务图），那时三处判断各自报错，而不是
     /// 在这里叫一次没人记账的模型。
     work_graph: Option<Arc<dyn cog_core::contract::work_item::WorkItemGraph>>,
+    events: Option<cog_core::LateService<dyn cog_core::EventStore>>,
     skill_registry: Arc<RwLock<SkillRegistry>>,
     change_dir: std::path::PathBuf,
     prompt_manager: Option<Arc<dyn cog_core::PromptProvider>>,
@@ -189,6 +190,7 @@ impl EvolutionEngine {
     ) -> Self {
         Self {
             work_graph: None,
+            events: None,
             skill_registry,
             change_dir: std::path::PathBuf::from("evolution-changes"),
             prompt_manager,
@@ -216,6 +218,11 @@ impl EvolutionEngine {
         graph: cog_core::LateService<dyn cog_core::OrchestratorControl>,
     ) -> Self {
         self.work_graph = Some(Arc::new(LateWorkGraph(graph)));
+        self
+    }
+
+    pub fn with_events(mut self, events: cog_core::LateService<dyn cog_core::EventStore>) -> Self {
+        self.events = Some(events);
         self
     }
 
@@ -265,15 +272,51 @@ impl EvolutionEngine {
         task.declared_duration_seconds = timeout_secs;
         task.venue = Some("evolution".into());
         task.add_how_it_ends(acceptance);
-        let answer = cog_core::contract::work_item::run_work_item(
+        let goal = format!("Evolution judgment: {item_id}");
+        let task_id = task.id.clone();
+        let mut arrival: Option<String> = None;
+        if let Some(events) = self.events.as_ref().and_then(|events| events.get()) {
+            let event_id = events.next_event_id();
+            let row = cog_core::IntentRow::new("evolution", "evolution", "", &goal, None);
+            if events
+                .append(cog_core::intent_received_event(&row, &event_id))
+                .await
+                .is_ok()
+            {
+                task.input["intent_id"] = serde_json::json!(event_id);
+                arrival = Some(event_id);
+            }
+        }
+        let outcome = cog_core::contract::work_item::run_work_item(
             graph.as_ref(),
-            &format!("Evolution judgment: {item_id}"),
+            &goal,
             task,
             Some(std::time::Duration::from_secs(
                 timeout_secs.saturating_sub(10).max(1),
             )),
         )
-        .await?;
+        .await;
+        if outcome.is_ok() {
+            if let (Some(events), Some(arrival)) = (
+                self.events.as_ref().and_then(|events| events.get()),
+                arrival.as_deref(),
+            ) {
+                for event in cog_core::intent_triaged_events(
+                    std::slice::from_ref(&arrival.to_string()),
+                    "task",
+                    "evolution judgment submitted as a task",
+                    &task_id,
+                    "evolution",
+                    Utc::now(),
+                ) {
+                    if let Err(e) = events.append(event).await {
+                        tracing::warn!(task_id = %task_id, error = %e, "evolution triage fact did not land");
+                        break;
+                    }
+                }
+            }
+        }
+        let answer = outcome?;
         Ok(cog_core::contract::work_item::answer_text(&answer))
     }
 
