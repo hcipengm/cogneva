@@ -1201,8 +1201,7 @@ async fn editing_verdict(
         .collect();
     match judge_editing(&pairs, &touched) {
         Ok(()) => {
-            // 逐条印「可以 id」：调用方（`cogneva batch-edit`）要知道这一批是哪几条，
-            // 一个总数说不出「谁」。
+            // 逐条印「可以 id」：调用方要知道这一批是哪几条，一个总数说不出「谁」。
             for (id, _) in &pairs {
                 println!("可以 {id}");
             }

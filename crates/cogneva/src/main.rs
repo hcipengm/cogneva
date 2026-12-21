@@ -50,7 +50,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         command,
         Command::Run
             | Command::SecurityGateway
-            | Command::BatchEdit
             | Command::VolumeWalker
             | Command::HostLedger
             | Command::ClaimStore
@@ -198,8 +197,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // 卷占用走查：挂在只由第三方进程写入的卷上的边车，把该卷的盘上字节发布成
         // 卷族序列（渲染器产出的 cluster-registry volume-walker 容器）。
         // 生成侧在装配层：agent、工具、模型入口都由这里与主应用同一套构造函数造出来，
-        // 产品自己那条路（`cog_orchestrator::batch_edit`）只留判词、组请求与循环。
-        Command::BatchEdit => cogneva::batch_edit_agent::run_from_env().await,
         Command::ChatRebuild => cogneva::chat_rebuild::run_from_env().await,
         Command::RosterRebuild => cogneva::roster_rebuild::run_from_env().await,
         Command::LedgerImport => cogneva::ledger_import::run_from_env().await,
