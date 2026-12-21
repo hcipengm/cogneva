@@ -453,6 +453,42 @@ assert written["requests_cpu"] == 0.2 and written["limits_mem"] == 512 * 1024 **
 PY
 echo "ok   the deployer job's undeclared dimensions come from the admission defaults"
 
+# --- raw 渲染输入（治理层关闭，没有 LimitRange）：未声明维度的容器要按本轮
+# 容量律导出的准入默认值计。按 0 计的那一版与最终渲染的 ResourceQuota 差出
+# 整条默认层：渲染产物写 56 核，投影却写 41 核，两个数谁都不是真值。
+cat > "${work}/undeclared.yaml" <<'YAML'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: undeclared
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  template:
+    spec:
+      containers:
+        - name: c
+          image: x
+YAML
+admission_args=(--rendered "${work}/undeclared.yaml" --nodes 1 \
+    --default-cpu 1 --default-memory 1Gi \
+    --default-request-cpu 100m --default-request-memory 256Mi \
+    --largest-limit-cpu-milli 1000 --largest-limit-memory-bytes 1073741824)
+python3 "${gate}" "${admission_args[@]}" \
+    --write-values "${work}/undeclared-off.yaml" --quiet
+python3 "${gate}" "${admission_args[@]}" --admission-defaults \
+    --write-values "${work}/undeclared-on.yaml" --quiet
+grep -q 'limitsCpu: "0"' "${work}/undeclared-off.yaml" \
+    || fail "没有 LimitRange 且未声明 --admission-defaults 时，未声明容器应按 0 计"
+grep -q 'limitsCpu: "2"' "${work}/undeclared-on.yaml" \
+    || fail "raw 输入的未声明容器没有按容量律导出的准入默认值计（应为容器的 1 核 + 判据 Job 的 1 核）：$(grep limitsCpu "${work}/undeclared-on.yaml")"
+grep -q 'requestsCpu: "1"' "${work}/undeclared-on.yaml" \
+    || fail "raw 输入的 requests 未声明维度没有按默认请求值计：$(grep requestsCpu "${work}/undeclared-on.yaml")"
+grep -q 'limitsMemory: 2Gi' "${work}/undeclared-on.yaml" \
+    || fail "raw 输入的 limits.memory 未声明维度没有按默认值计：$(grep limitsMemory "${work}/undeclared-on.yaml")"
+echo "ok   raw render input charges the capacity-law admission defaults to undeclared containers"
+
 # --- 存储律：声明缺席按准入的 PVC 默认值计；额度与单卷上限按节点的盘算 ---
 python3 - "$gate" <<'PY'
 import importlib.util, sys

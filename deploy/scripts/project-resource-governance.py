@@ -489,8 +489,11 @@ def project(
     storage_capacity=None,
     largest_limit_cpu_milli=0,
     largest_limit_memory_bytes=0,
+    admission=None,
 ):
-    rows = declared_workloads(docs, nodes, admission_defaults(docs))
+    if admission is None:
+        admission = admission_defaults(docs)
+    rows = declared_workloads(docs, nodes, admission)
     if not rows:
         raise SystemExit("渲染集里没有工作负载，投影没有输入")
 
@@ -510,7 +513,7 @@ def project(
     overlap_req_cpu = sum(r["surge"] * r["requests_cpu"] for r in rows)
     overlap_req_mem = sum(r["surge"] * r["requests_mem"] for r in rows)
 
-    job = deployer_job_size(docs, admission_defaults(docs))
+    job = deployer_job_size(docs, admission)
     pods_at_rest = sum(r["replicas"] for r in rows)
     storage, largest_pvc = pvc_bytes(docs, mem_bytes(pvc_min))
     max_container_cpu, max_container_mem = largest_container(docs)
@@ -1283,6 +1286,11 @@ def main():
         "--workload-resources-from",
         help="从这份生成文件首部的 `# 实测 workload-resources-json:` 读记录快照（离线复算用）",
     )
+    ap.add_argument(
+        "--admission-defaults",
+        action="store_true",
+        help="渲染输入是治理层关闭的 raw 一遍：未声明维度按本次容量律导出的准入默认值计，而不是按 0",
+    )
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
 
@@ -1367,6 +1375,18 @@ def main():
             for name, spec in largest_limit["workloads"].items()
             if name in declared_names
         }
+    if args.admission_defaults:
+        # raw 渲染跳过了治理层，文档里没有 LimitRange；最终渲染会发出的那条
+        # 准入默认正好是这一轮容量律导出的四格。按 0 计会把额度算成只装得下
+        # 已声明资源的 Pod，而未声明维度的 Pod 在准入时会被填上默认值。
+        admission = (
+            cpu_cores(args.default_request_cpu),
+            mem_bytes(args.default_request_memory),
+            cpu_cores(args.default_cpu),
+            mem_bytes(args.default_memory),
+        )
+    else:
+        admission = admission_defaults(docs)
     p = project(
         docs,
         nodes,
@@ -1376,6 +1396,7 @@ def main():
         storage_capacity=storage_capacity,
         largest_limit_cpu_milli=largest_limit["cpu_milli"] or 0,
         largest_limit_memory_bytes=largest_limit["memory_bytes"] or 0,
+        admission=admission,
     )
     p.update(
         {
