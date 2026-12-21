@@ -98,49 +98,32 @@ fn gap_reasons(
         .and_then(|value| value.as_array())
         .cloned()
         .unwrap_or_default();
-    let verifier_verdicts = result
-        .details
-        .as_ref()
-        .and_then(|details| details.get("verifier_verdicts"))
-        .and_then(|value| value.as_array())
-        .cloned()
-        .unwrap_or_default();
     let mut gaps = Vec::new();
     for item in items {
-        let reason_for = |verdicts: &[serde_json::Value]| -> Option<String> {
-            verdicts.iter().find_map(|verdict| {
-                if verdict.get("id").and_then(|id| id.as_str()) == Some(item.id.as_str())
-                    && verdict.get("ok").and_then(|ok| ok.as_bool()) == Some(false)
-                {
-                    verdict
-                        .get("reason")
-                        .and_then(|reason| reason.as_str())
-                        .map(str::to_string)
-                } else {
-                    None
-                }
-            })
-        };
-        let mut reasons = Vec::new();
-        if let Some(reason) = reason_for(&main_verdicts) {
-            reasons.push(reason);
-        }
-        if let Some(reason) = reason_for(&verifier_verdicts) {
-            reasons.push(format!("verifier: {reason}"));
-        }
-        if reasons.is_empty() {
-            if main_verdicts.is_empty() && verifier_verdicts.is_empty() {
-                let fallback = if result.feedback.trim().is_empty() {
+        let reason_for = main_verdicts.iter().find_map(|verdict| {
+            if verdict.get("id").and_then(|id| id.as_str()) == Some(item.id.as_str())
+                && verdict.get("ok").and_then(|ok| ok.as_bool()) == Some(false)
+            {
+                verdict
+                    .get("reason")
+                    .and_then(|reason| reason.as_str())
+                    .map(str::to_string)
+            } else {
+                None
+            }
+        });
+        let reason = match reason_for {
+            Some(reason) => reason,
+            None if main_verdicts.is_empty() => {
+                if result.feedback.trim().is_empty() {
                     "完成判没有通过".to_string()
                 } else {
                     result.feedback.clone()
-                };
-                reasons.push(fallback);
-            } else {
-                continue;
+                }
             }
-        }
-        gaps.push((item.id.clone(), reasons.join("; ")));
+            None => continue,
+        };
+        gaps.push((item.id.clone(), reason));
     }
     gaps
 }
@@ -657,24 +640,5 @@ mod tests {
         assert!(reusable_completion_verdict(Some(&result), terminal, Some("other")).is_none());
         assert!(reusable_completion_verdict(Some(&result), "别的终态", Some(fp)).is_none());
         assert!(reusable_completion_verdict(Some(&result), terminal, None).is_none());
-    }
-
-    #[test]
-    fn a_verifier_failure_is_appended_to_its_item_reason() {
-        let result = EvaluationResult {
-            verdict: Verdict::Fail,
-            feedback: String::new(),
-            score: Some(100),
-            criteria: Vec::new(),
-            details: Some(serde_json::json!({
-                "verdicts": [{"id": "A", "ok": true, "reason": "main ok"}],
-                "verifier_verdicts": [{"id": "A", "ok": false, "reason": "doc mismatch"}]
-            })),
-        };
-        let gaps = gap_reasons(&result, &[item("A")]);
-        assert_eq!(
-            gaps,
-            vec![("A".to_string(), "verifier: doc mismatch".to_string())]
-        );
     }
 }
