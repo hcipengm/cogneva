@@ -9288,6 +9288,15 @@ impl MainlineDeployer {
                  its window and no run is going to produce a verdict for them"
             );
         }
+        if !self.full_gate_accepts_rev(&target).await {
+            warn!(
+                rev = %rev12(&target),
+                "consumer_refuses_a_rev_without_a_pass_verdict; holding the rollout"
+            );
+            self.renew_advance_reservation(&mut state)?;
+            self.save_state(&state)?;
+            return Ok(());
+        }
         // 挑中的这一版验过没有——这一个布尔只用来判「扣住是被谁回答的」。
         // 从头上往回退到的那一版只有判绿才会被挑中（没判词的那一版记作兜底，而
         // 兜底取的是往回数到的第一个，也就是头本身），所以「目标不是头」本身就
@@ -9937,6 +9946,27 @@ impl MainlineDeployer {
     /// answer to that question. Asking it would also make the withdrawal
     /// silently unable to complete -- the rev is old, its verdict is whatever it
     /// was then, and nothing will ever re-ask it.
+    /// Whether the configured full-gate ledger accepts this revision. An
+    /// unset `COGNEVA_FULL_GATE_TSV` leaves the historical behavior untouched;
+    /// a configured but unreadable ledger fails closed.
+    async fn full_gate_accepts_rev(&self, rev: &str) -> bool {
+        let ledger = match crate::full_gate_verdict::ledger_from_env() {
+            Ok(Some(ledger)) => ledger,
+            Ok(None) => return true,
+            Err(error) => {
+                warn!(rev = %rev12(rev), %error, "full-gate ledger is unreadable; refusing the revision");
+                return false;
+            }
+        };
+        let baseline_ancestor = match ledger.recorded_since_rev.as_deref() {
+            Some(base) if !base.is_empty() && base != "-" => {
+                rev == base || self.is_ancestor(rev, base).await
+            }
+            _ => false,
+        };
+        ledger.accepts(rev, baseline_ancestor)
+    }
+
     async fn roll_out(
         &self,
         state: &mut MainlineState,
@@ -9944,6 +9974,13 @@ impl MainlineDeployer {
         pull_tag: &str,
         withdrawal: bool,
     ) -> SFResult<bool> {
+        if !withdrawal && !self.full_gate_accepts_rev(rev).await {
+            warn!(
+                rev = %rev12(rev),
+                "consumer_refuses_a_rev_without_a_pass_verdict; refusing rollout dispatch"
+            );
+            return Ok(false);
+        }
         let tip = match self.bare_main_rev().await {
             Ok(tip) => match self.refresh_upstream(&tip).await {
                 Some(advanced) => advanced,

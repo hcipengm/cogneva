@@ -78,6 +78,7 @@ pub mod evolution_queue_readings;
 pub mod fault_classifier;
 pub mod firecracker;
 pub mod flywheel;
+pub mod full_gate_verdict;
 pub mod gitops_publisher;
 pub mod gitops_puller;
 pub mod governance_drift;
