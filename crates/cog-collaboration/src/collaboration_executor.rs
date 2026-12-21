@@ -925,13 +925,13 @@ impl CollaborationExecutor {
         let mut context = Self::goal_context(task);
         if is_self_evolution {
             context = Self::build_self_evolution_context(context, &goal);
-            // 原则随上下文进流水线：那条链把它克隆成管线自己那个任务行的 input，
-            // 生成端的契约再从 input 里取出这一块摆到稳定半边。规划与评估拿到的是
-            // 同一份上下文，因此也会读到这几条——把它们只递给其中一个角色，就得
-            // 在这里另造一份上下文，而那一份下一秒就会与这一份漂开。
-            if let Some(principles) = self.principles_governing(task).await {
-                context[cog_core::INPUT_PRINCIPLES] = principles;
-            }
+        }
+        // 原则随上下文进流水线：同一次 plan/generate/verify 的 task 行都从这份
+        // 上下文克隆出 input。分诊+planner 与 generator 都要看到适用原则；终端
+        // 校验/改完验证不把原则当额外判据。没有命中时由 principles_governing
+        // 留日志，不编泛泛提醒。
+        if let Some(principles) = self.principles_governing(task).await {
+            context[cog_core::INPUT_PRINCIPLES] = principles;
         }
 
         let squad_start = std::time::Instant::now();
