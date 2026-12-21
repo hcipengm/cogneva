@@ -1566,6 +1566,34 @@ async fn record_arrival(
     }
 }
 
+/// 信号派出的活落地后，把到达→任务的接手事实写上。事件 id 由到达与任务
+/// 身份派生：同一句话重投到同一行只落一条。
+async fn record_signal_triage(
+    writer: Option<&Arc<dyn cog_core::EventStore>>,
+    arrival: Option<&str>,
+    task_id: &str,
+) {
+    let (Some(events), Some(arrival)) = (writer, arrival) else {
+        return;
+    };
+    for mut event in cog_core::intent_triaged_events(
+        std::slice::from_ref(&arrival.to_string()),
+        "task",
+        "signal watcher filed a task",
+        task_id,
+        "signal-watcher",
+        chrono::Utc::now(),
+    ) {
+        let digest = Sha256::digest(format!("intent_triaged:{arrival}:{task_id}").as_bytes());
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        event.event_id = Some(hex.chars().take(26).collect());
+        if let Err(e) = events.append(event).await {
+            warn!(task_id, error = %e, "signal triage fact did not land");
+            break;
+        }
+    }
+}
+
 /// 提交一条信号派出的活，并把「它因哪一条到达而来」钉进任务输入。
 ///
 /// `task_defined` 的因果由存储从 `input.intent_id` 取（见
@@ -1579,6 +1607,7 @@ async fn submit_intent(
     detail: serde_json::Value,
     may_redrive: bool,
     intent_id: Option<&str>,
+    writer: Option<&Arc<dyn cog_core::EventStore>>,
 ) -> IntentOutcome {
     // Submitting without this read is what the idempotence exists to prevent:
     // if the store still holds the row, the submission raises on the duplicate
@@ -1623,6 +1652,7 @@ async fn submit_intent(
             // it: see `signal_acceptance`. A leaf carrying none is work nobody
             // can close.
             let acceptance = signal_acceptance(&detail, project.as_deref());
+            let triage_task_id = task_id.clone();
             let mut task = Task::new(
                 task_id,
                 TaskType::Custom(task_kind.into()),
@@ -1656,8 +1686,14 @@ async fn submit_intent(
             }
             filing.push(task);
             match orch.submit_goal_auto(&goal, filing).await {
-                Ok(_) if resubmitting => IntentOutcome::Resubmitted,
-                Ok(_) => IntentOutcome::Registered,
+                Ok(_) if resubmitting => {
+                    record_signal_triage(writer, intent_id, &triage_task_id).await;
+                    IntentOutcome::Resubmitted
+                }
+                Ok(_) => {
+                    record_signal_triage(writer, intent_id, &triage_task_id).await;
+                    IntentOutcome::Registered
+                }
                 Err(e) => IntentOutcome::Failed(e.to_string()),
             }
         }
@@ -1887,6 +1923,7 @@ async fn tick(
             }),
             true,
             arrival.as_deref(),
+            intent_writer,
         )
         .await;
         report_outcome(&mut state, &key, outcome, now, readings);
@@ -1923,6 +1960,7 @@ async fn tick(
                 }),
                 true,
                 arrival.as_deref(),
+                intent_writer,
             )
             .await;
             report_outcome(&mut state, &key, outcome, now, readings);
@@ -1959,6 +1997,7 @@ async fn tick(
                 }),
                 true,
                 arrival.as_deref(),
+                intent_writer,
             )
             .await;
             // 节拍只在审计任务确实在手时才推进：提交没落地就撤销本轮，
@@ -2095,6 +2134,7 @@ async fn tick(
                             detail,
                             true,
                             arrival.as_deref(),
+                            intent_writer,
                         )
                         .await;
                         // Only a submission that reached the task layer gets a
@@ -2161,6 +2201,7 @@ async fn tick(
                         goal,
                         detail,
                         true,
+                        None,
                         None,
                     )
                     .await;
@@ -2301,6 +2342,7 @@ async fn take_alerts_in(
             detail,
             may_redrive,
             arrival.as_deref(),
+            intent_writer,
         )
         .await;
         // The report clock belongs to this function's state, so the account is
@@ -3346,6 +3388,7 @@ mod tests {
                 detail.clone(),
                 true,
                 None,
+                None,
             )
             .await;
             assert!(
@@ -3408,6 +3451,7 @@ mod tests {
             detail.clone(),
             true,
             None,
+            None,
         )
         .await;
         assert!(matches!(outcome, IntentOutcome::Registered), "{outcome:?}");
@@ -3450,6 +3494,7 @@ mod tests {
             "修掉 pool_down".to_string(),
             detail.clone(),
             true,
+            None,
             None,
         )
         .await;
@@ -3915,6 +3960,7 @@ mod tests {
             serde_json::json!({"kind": "queue_backlog"}),
             true,
             None,
+            None,
         )
         .await;
 
@@ -4023,6 +4069,7 @@ mod tests {
             "修掉 CognevaHostReadingProducerDown".to_string(),
             alert,
             true,
+            None,
             None,
         )
         .await;
