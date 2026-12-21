@@ -2334,7 +2334,7 @@ mod tests {
     fn a_system_changing_task_may_submit_without_design_docs() {
         let mut task = Task::new(
             "t-change".to_string(),
-            TaskType::Custom(cog_core::contract::ledger_item::LEDGER_ITEM_KIND.into()),
+            TaskType::DagNode,
             serde_json::json!({}),
         );
         task.is_executable = true;
