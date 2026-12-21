@@ -670,6 +670,7 @@ async fn hand_over(
     // 先落收件台：入口只有一种写法（来源、外部身份、原文、因果父行），下游不必
     // 知道它是从会话里说出来的还是检索找到的。落不进去不挡交接——交接是另一条
     // 路，丢的是「这条发现被看见过」的那一行，而它会在 census 之外只留一条 warn。
+    let mut arrival: Option<String> = None;
     if let Some(desk) = desk {
         let mut row = IntentRow::new(
             source.name.clone(),
@@ -685,23 +686,27 @@ async fn hand_over(
             task_id_for(&item.url)
         ));
         let event_id = desk.next_event_id();
-        if let Err(e) = desk
+        match desk
             .append(cog_core::intent_received_event(&row, &event_id))
             .await
         {
-            warn!(
+            Ok(()) => arrival = Some(event_id),
+            Err(e) => warn!(
                 source = %source.name,
                 url = %item.url,
                 error = %e,
                 "outward: an item could not be recorded on the intent desk"
-            );
+            ),
         }
     }
     let id = task_id_for(&item.url);
     // 读不到**不是**「没人拿着」：那一行可能还在图里。读失败这一拍不交，
     // 按 Failed 记下、等下一次唤醒——否则一次库抖动会交出第二份同一 id 的目标（CC23）。
     match orchestrator.get_task_checked(&id).await {
-        Ok(Some(_)) => return Handover::AlreadyHeld,
+        Ok(Some(_)) => {
+            record_outward_triage(desk, arrival.as_deref(), &id, &source.name).await;
+            return Handover::AlreadyHeld;
+        }
         Ok(None) => {}
         Err(e) => {
             warn!(
@@ -714,15 +719,22 @@ async fn hand_over(
         }
     }
     let goal = goal_for(source, item);
-    let row = handover_row(&id, &goal);
+    let mut row = handover_row(&id, &goal);
+    if let Some(arrival) = arrival.as_deref() {
+        row.input["intent_id"] = serde_json::json!(arrival);
+    }
     match orchestrator.submit_goal_auto(&goal, vec![row]).await {
         Ok(added) if added.is_empty() => {
             // The graph took nothing: another replica handed the same item over
             // between the read and the submission. The intent is in hand either
             // way, which is what the empty answer means.
+            record_outward_triage(desk, arrival.as_deref(), &id, &source.name).await;
             Handover::AlreadyHeld
         }
-        Ok(_) => Handover::Handed,
+        Ok(_) => {
+            record_outward_triage(desk, arrival.as_deref(), &id, &source.name).await;
+            Handover::Handed
+        }
         Err(e) => {
             warn!(
                 source = %source.name,
@@ -731,6 +743,35 @@ async fn hand_over(
                 "outward: an item could not be handed to the goal path"
             );
             Handover::Failed
+        }
+    }
+}
+
+async fn record_outward_triage(
+    desk: Option<&Arc<dyn cog_core::EventStore>>,
+    arrival: Option<&str>,
+    task_id: &str,
+    actor: &str,
+) {
+    let (Some(desk), Some(arrival)) = (desk, arrival) else {
+        return;
+    };
+    for event in cog_core::intent_triaged_events(
+        std::slice::from_ref(&arrival.to_string()),
+        "task",
+        "outward discovery handed over as a task",
+        task_id,
+        actor,
+        chrono::Utc::now(),
+    ) {
+        if let Err(e) = desk.append(event).await {
+            warn!(
+                task_id,
+                actor,
+                error = %e,
+                "outward: triage fact for the discovery did not land"
+            );
+            break;
         }
     }
 }
