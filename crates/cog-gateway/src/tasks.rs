@@ -876,10 +876,20 @@ pub async fn create_task_handler(
     // Every task-door submission is an arrival first: record the raw goal
     // text as `intent_received`, let the deterministic triage classify it as a
     // task, and carry the arrival id on the submitted rows as their cause.
-    let door_text = tasks
-        .first()
-        .map(|task| task.terminal.clone())
-        .filter(|text| !text.trim().is_empty());
+    let door_text = tasks.first().and_then(|task| {
+        let terminal = task.terminal.trim();
+        if !terminal.is_empty() {
+            return Some(terminal.to_string());
+        }
+        ["goal", "query", "task"].iter().find_map(|key| {
+            task.input
+                .get(*key)
+                .and_then(|value| value.as_str())
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+        })
+    });
     if let Some(text) = door_text {
         if let Some(arrival) = record_task_door_arrival(
             state.intent_events.as_ref(),
