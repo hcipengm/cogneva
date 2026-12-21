@@ -39,6 +39,19 @@ impl PendingDocSyncService {
         self
     }
 
+    /// 设计文档回写只允许私有文档仓的登记根：根外路径无权回写。
+    fn require_doc_root(doc_path: &str) -> SFResult<()> {
+        if doc_path.starts_with("internal-docs/")
+            || doc_path.starts_with("specs/")
+            || doc_path.starts_with("principles/")
+        {
+            return Ok(());
+        }
+        Err(SFError::Validation(format!(
+            "design writeback path {doc_path:?} is outside the registered document roots"
+        )))
+    }
+
     /// 回写提案必须带已认证的非空 `agent_id`：无身份/空白的提案不落盘，
     /// 否则后续授权与计数都无从谈起。
     fn require_agent_id(agent_id: Option<&str>) -> SFResult<&str> {
@@ -92,6 +105,7 @@ impl DocSyncService for PendingDocSyncService {
                 "principle document {doc_path} must go through the sealed-bundle writeback path"
             )));
         }
+        Self::require_doc_root(doc_path)?;
         let agent_id = Self::require_agent_id(agent_id)?;
         let proposal = crate::doc_sync::propose_writeback(
             doc_path,
@@ -120,6 +134,7 @@ impl DocSyncService for PendingDocSyncService {
                 "sealed-bundle writeback only applies to principles/, got {doc_path}"
             )));
         }
+        Self::require_doc_root(doc_path)?;
         let agent_id = Self::require_agent_id(agent_id)?;
         let key = self.principle_verify_key_b64.as_deref().unwrap_or_default();
         if let Some(expected) = self.principle_key_id.as_deref() {
@@ -184,6 +199,29 @@ mod tests {
                 .encode(key.sign(payload).to_bytes()),
         };
         serde_json::to_vec(&sealed).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_design_writeback_outside_registered_roots_is_refused() {
+        let events = Arc::new(RecordingEvents {
+            events: Mutex::new(Vec::new()),
+        });
+        let service = PendingDocSyncService::new(events.clone());
+        let error = service
+            .submit_design_writeback(
+                "src/main.rs",
+                "new body",
+                "rev1",
+                &sha256_hex(b"old body"),
+                "doc-sync/proposal",
+                Some("editor"),
+                None,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("registered document roots"), "{error}");
+        assert!(events.events.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
