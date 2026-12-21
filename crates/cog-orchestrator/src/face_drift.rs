@@ -532,6 +532,7 @@ async fn dispatch_red_faces(
 /// face nodes, and one without an orchestrator has nowhere to send a
 /// remediation. The reading is still served by the HTTP face wherever the store
 /// is published.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_face_drift_loop(
     store: Arc<dyn GovernanceStore>,
     agents: Option<Arc<dyn AgentRegistry>>,
