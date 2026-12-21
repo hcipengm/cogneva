@@ -232,6 +232,7 @@ live_check redis 'Live-Redis capped agent log' cargo test -p cog-storage --test 
 # 它读不出来，于是那两条等于没点名。
 live_check db 'Live-DB call events' cargo test -p cog-storage --test llm_call_events -- --ignored
 live_check db 'Live-DB transition events' cargo test -p cog-storage --test a_task_transition_leaves_one_event_test -- --ignored
+live_check db 'Live-DB edit completion transaction' cargo test -p cog-storage --test record_edit_completion_test -- --ignored
 live_check db 'Live-DB usage readers agree' cargo test -p cogneva --test the_usage_readers_agree_row_by_row -- --ignored
 # 下面两条普查读的是 public 上的表，而这一跑建出来的库是空的：前面那些用例各建
 # 各的 schema，没有一条把迁移落到 public 上。不先建表，普查只看见零列、判了个空集，

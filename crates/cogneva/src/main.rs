@@ -393,7 +393,7 @@ const STANDALONE_LOG_SERVICES: &[(Command, &str)] = &[
 /// 台账在 git 里时根本用不到它。
 async fn ledger_round_events() -> Option<std::sync::Arc<dyn cog_core::RoundEvents>> {
     let url = std::env::var(cog_core::env::DATABASE_URL).ok()?;
-    let writer = std::env::var("COGNEVA_WRITER").unwrap_or_else(|_| "worker".to_string());
+    let writer = std::env::var(cog_core::env::WRITER).unwrap_or_else(|_| "worker".to_string());
     match sqlx::PgPool::connect(&url).await {
         Ok(pool) => {
             let store: std::sync::Arc<dyn cog_core::RoundEvents> =

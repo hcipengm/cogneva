@@ -28,8 +28,8 @@ fn both_a2a_goal_rows_carry_who_asked() {
             window.lines().next().unwrap_or("")
         );
         assert!(
-            window.contains("record(state.intent_events.as_ref("),
-            "这一处 goal 行没有先落一条意图行（统一写入口 `intent::record`）：三种来源要进同一本账"
+            window.contains("record_a2a_arrival(state.as_ref("),
+            "这一处 goal 行没有先落一条意图行（`record_a2a_arrival` 经统一写入口 `intent::record`）：三种来源要进同一本账"
         );
     }
     assert_eq!(
@@ -40,5 +40,9 @@ fn both_a2a_goal_rows_carry_who_asked() {
         production.matches("Option<Extension<Claims>>").count(),
         4,
         "两个处理器与它们各自转交的那一层都要取认证主体（`Option<Extension<Claims>>`）"
+    );
+    assert!(
+        production.contains("crate::intent::record(state.intent_events.as_ref(), intent, None)"),
+        "record_a2a_arrival 必须经统一写入口 intent::record 落意图行"
     );
 }
