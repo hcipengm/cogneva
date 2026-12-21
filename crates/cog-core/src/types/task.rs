@@ -1459,21 +1459,6 @@ impl Task {
             .collect()
     }
 
-    /// Whether this task changes the checkout or system and therefore must cite
-    /// design documents: a ledger item, or a task whose deliverable is a change
-    /// or a work product.
-    pub fn requires_design_docs(&self) -> bool {
-        let ledger_item = matches!(
-            &self.task_type,
-            TaskType::Custom(kind) if kind == crate::contract::ledger_item::LEDGER_ITEM_KIND
-        );
-        ledger_item
-            || matches!(
-                self.deliverable(),
-                Deliverable::Change | Deliverable::WorkProduct
-            )
-    }
-
     /// 这条任务带的三格；三格都空即不是待办，答 `None`。
     pub fn cells(&self) -> Option<(&str, &str, &str)> {
         if self.terminal.is_empty() && self.now.is_empty() && self.gap.is_empty() {
