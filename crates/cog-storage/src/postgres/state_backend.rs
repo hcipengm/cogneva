@@ -70,6 +70,40 @@ pub fn venue_tasks_sql() -> String {
 pub const DAG_LOCK_WORKSPACE_SQL: &str =
     "SELECT pg_advisory_xact_lock(hashtextextended('task-ws:' || $1, 0))";
 
+/// 完成不等于交付：Change 需要非空变更指纹，WorkProduct 需要非空结果。
+pub(crate) fn check_completion_deliverable(
+    deliverable: cog_core::Deliverable,
+    result_before: Option<&serde_json::Value>,
+    verdict: &serde_json::Value,
+) -> Result<(), String> {
+    match deliverable {
+        cog_core::Deliverable::Change => {
+            let has = verdict
+                .get("change_fingerprint")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            if !has {
+                return Err("change completion needs a non-empty change fingerprint".into());
+            }
+        }
+        cog_core::Deliverable::WorkProduct => {
+            let has = match result_before {
+                None => false,
+                Some(serde_json::Value::Null) => false,
+                Some(serde_json::Value::Object(map)) => !map.is_empty(),
+                Some(serde_json::Value::String(s)) => !s.trim().is_empty(),
+                Some(serde_json::Value::Array(items)) => !items.is_empty(),
+                Some(_) => true,
+            };
+            if !has {
+                return Err("work product completion needs a non-empty result".into());
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// 编辑改完验证的收口判据：`ok=true` 当且仅当差距为空（终态=现在）。
 pub(crate) fn check_edit_completion_gap(ok: bool, gap: &str) -> Result<(), String> {
     let empty = cog_core::contract::ledger_item::EMPTY_GAP.contains(&gap.trim());
@@ -988,6 +1022,12 @@ impl StateBackend for PostgresStateBackend {
                 reason: "Task not found".into(),
             })?
             .into_task()?;
+        if ok {
+            check_completion_deliverable(task.deliverable(), task.result.as_ref(), verdict)
+                .map_err(|reason| {
+                    SFError::Validation(format!("completion of {task_id}: {reason}"))
+                })?;
+        }
         task.now = now.to_string();
         task.gap = if ok { String::new() } else { gap.to_string() };
         // 验证结论随结果事实留痕，但不覆盖交付物本身。
@@ -2283,7 +2323,8 @@ impl cog_core::PromotionLedger for PostgresStateBackend {
 
 #[cfg(test)]
 mod edit_completion_tests {
-    use super::check_edit_completion_gap;
+    use super::{check_completion_deliverable, check_edit_completion_gap};
+    use cog_core::Deliverable;
 
     /// ok 与 gap 空必须同真同假：通过却留着差距、失败却不说缺什么，都不收。
     #[test]
@@ -2294,6 +2335,24 @@ mod edit_completion_tests {
         assert!(check_edit_completion_gap(true, "还差一点").is_err());
         assert!(check_edit_completion_gap(false, "").is_err());
         assert!(check_edit_completion_gap(false, "—").is_err());
+    }
+
+    #[test]
+    fn completion_requires_a_deliverable_for_change_and_work_product() {
+        let verdict_with = serde_json::json!({"change_fingerprint": "abc", "ok": true});
+        let verdict_without = serde_json::json!({"ok": true});
+        assert!(check_completion_deliverable(Deliverable::Change, None, &verdict_with).is_ok());
+        assert!(check_completion_deliverable(Deliverable::Change, None, &verdict_without).is_err());
+        assert!(check_completion_deliverable(
+            Deliverable::WorkProduct,
+            Some(&serde_json::json!({"page": "x"})),
+            &verdict_without
+        )
+        .is_ok());
+        assert!(
+            check_completion_deliverable(Deliverable::WorkProduct, None, &verdict_without).is_err()
+        );
+        assert!(check_completion_deliverable(Deliverable::Answer, None, &verdict_without).is_ok());
     }
 }
 
