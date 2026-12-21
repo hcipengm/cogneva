@@ -900,6 +900,7 @@ pub trait StateBackend: Send + Sync {
     /// 编辑改完验证的唯一收口写者：一次事务里写新的任务事实（`now`/`gap`、
     /// 验证结论与通过时的 `completed`）。`ok=true` 要求 `gap` 为空；失败把
     /// `gap` 写成缺什么并留在未落。默认未实现，存储实现负责原子落盘。
+    #[allow(clippy::too_many_arguments)]
     async fn record_edit_completion(
         &self,
         workspace_id: &str,
