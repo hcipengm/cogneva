@@ -1950,6 +1950,7 @@ impl cog_core::SystemPlugin for ReflectionPlugin {
                     skill_registry.clone(),
                     orchestrator.clone(),
                     ctx.consume_service::<dyn cog_core::OwnerLeaseBroker>(),
+                    ctx.consume_service::<dyn cog_core::EventStore>(),
                     shutdown,
                     period,
                     self.pool_gate.clone(),
@@ -2793,6 +2794,7 @@ fn spawn_discovery_loop(
     skill_registry: Option<Arc<tokio::sync::RwLock<cog_core::SkillRegistry>>>,
     orchestrator: Option<Arc<dyn cog_core::OrchestratorControl>>,
     role_broker: Option<Arc<dyn cog_core::OwnerLeaseBroker>>,
+    events: Option<Arc<dyn cog_core::EventStore>>,
     shutdown: cog_core::ShutdownSignal,
     period: std::time::Duration,
     pool_gate: Arc<PoolGate>,
@@ -2852,6 +2854,7 @@ fn spawn_discovery_loop(
             let tool_registry = tool_registry.clone();
             let skill_registry = skill_registry.clone();
             let orchestrator = orchestrator.clone();
+            let events = events.clone();
             let discovery = discovery.clone();
             // 收结局那一拍要的是**引擎**而不是 `DiscoveryEngine`：判词怎么读只有一处
             // （`ReflectionEngine::evaluate_discovery_result`），这一侧不自己再读一遍
@@ -3023,24 +3026,74 @@ fn spawn_discovery_loop(
                             None => Vec::new(),
                         };
                         let round = run_discovery_round(
-                        &discovery,
-                        |goal, task| {
-                            let orchestrator = orchestrator.clone();
-                            async move { orchestrator.submit_goal_auto(&goal, vec![task]).await }
-                        },
-                        DiscoveryRoundInputs {
-                            tool_names: &tool_names,
-                            skill_ids: &skill_ids,
-                            max_tasks,
-                            // 结算之后册子上还剩多少条：这是「上一批消化了没有」的
-                            // 读数，取结算前的 `waiting_before` 会把刚收完的那一批
-                            // 又算一遍。
-                            waiting: pending.len(),
-                        },
-                        &beat,
-                        std::time::Instant::now() + discovery_round_wall(period),
-                    )
-                    .await;
+                            &discovery,
+                            |goal, mut task| {
+                                let orchestrator = orchestrator.clone();
+                                let events = events.clone();
+                                async move {
+                                    let task_id = task.id.clone();
+                                    let mut arrival: Option<String> = None;
+                                    if let Some(sink) = events.as_ref() {
+                                        let event_id = sink.next_event_id();
+                                        let row = cog_core::IntentRow::new(
+                                            "self-discovery",
+                                            "self-discovery",
+                                            "",
+                                            &goal,
+                                            None,
+                                        );
+                                        if sink
+                                            .append(cog_core::intent_received_event(
+                                                &row, &event_id,
+                                            ))
+                                            .await
+                                            .is_ok()
+                                        {
+                                            task.input["intent_id"] = serde_json::json!(event_id);
+                                            arrival = Some(event_id);
+                                        }
+                                    }
+                                    let result =
+                                        orchestrator.submit_goal_auto(&goal, vec![task]).await;
+                                    if result.is_ok() {
+                                        if let (Some(sink), Some(arrival)) =
+                                            (events.as_ref(), arrival.as_deref())
+                                        {
+                                            for event in cog_core::intent_triaged_events(
+                                                std::slice::from_ref(&arrival.to_string()),
+                                                "task",
+                                                "self-discovery probe submitted as a task",
+                                                &task_id,
+                                                "self-discovery",
+                                                chrono::Utc::now(),
+                                            ) {
+                                                if let Err(e) = sink.append(event).await {
+                                                    tracing::warn!(
+                                                        task_id = %task_id,
+                                                        error = %e,
+                                                        "self-discovery triage fact did not land"
+                                                    );
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    result
+                                }
+                            },
+                            DiscoveryRoundInputs {
+                                tool_names: &tool_names,
+                                skill_ids: &skill_ids,
+                                max_tasks,
+                                // 结算之后册子上还剩多少条：这是「上一批消化了没有」的
+                                // 读数，取结算前的 `waiting_before` 会把刚收完的那一批
+                                // 又算一遍。
+                                waiting: pending.len(),
+                            },
+                            &beat,
+                            std::time::Instant::now() + discovery_round_wall(period),
+                        )
+                        .await;
                         // 受理了就要欠着一条结局——**这一句是回程的入口**。少了它，
                         // `evaluate_discovery_result` 又一次没有调用者，而这条环会在每一拍
                         // 重新问同一个问题、没有任何一条证据留下来。
