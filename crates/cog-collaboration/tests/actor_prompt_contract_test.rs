@@ -359,9 +359,17 @@ async fn every_stable_half_carries_the_answer_shape_and_nothing_else() {
             .keys()
             .map(String::as_str)
             .collect();
+        let expected: std::collections::BTreeSet<&str> = if role == "planner" {
+            // planner 的四个 cell 定义是输入合同（world/now/terminal/gap 各是什么意思），
+            // 不是判断规则；其余角色没有这格词表。
+            ["definitions", "output_schema", "response_format"]
+                .into_iter()
+                .collect()
+        } else {
+            ["output_schema", "response_format"].into_iter().collect()
+        };
         assert_eq!(
-            keys,
-            ["output_schema", "response_format"].into_iter().collect(),
+            keys, expected,
             "{role}'s stable half carries more than the answer shape: {contract}"
         );
     }
