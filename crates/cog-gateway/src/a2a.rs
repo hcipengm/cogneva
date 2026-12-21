@@ -1178,21 +1178,32 @@ async fn message_stream_for(
             caller.as_ref().map(|Extension(claims)| claims),
             request.message_id.as_deref(),
         );
-        let intent = cog_core::IntentRow::new(
-            "a2a",
-            caller
-                .as_ref()
-                .map(|Extension(claims)| claims.sub.clone())
-                .unwrap_or_default(),
-            "",
-            &request.goal,
-            None,
-        );
-        let _ = crate::intent::record(state.intent_events.as_ref(), intent, None).await;
+        let caller_claims = caller.as_ref().map(|Extension(claims)| claims);
+        let arrival = record_a2a_arrival(state.as_ref(), &request.goal, caller_claims).await;
+        if let Some(id) = &arrival {
+            goal_row.input["intent_id"] = json!(id);
+        }
+        let triage_actor = caller_claims
+            .map(|claims| claims.sub.as_str())
+            .filter(|sub| !sub.is_empty())
+            .unwrap_or("a2a");
         // 提交在开流之前等它落地，理由与 `message/send` 是同一个：这一行要读不回来，
         // 流能给出的只有「这一行从没出现过」——而那与「提交被拒」是两件事，对端要等
         // 满一个截止时间才能听到前者。拒了就当场报一帧，理由照实说。
-        if let Err(reason) = accept_goal(&state.orchestrator, &request.goal, goal_row).await {
+        let accepted = match accept_goal(&state.orchestrator, &request.goal, goal_row).await {
+            Ok(row) => {
+                record_a2a_triage(
+                    state.intent_events.as_ref(),
+                    arrival.as_ref(),
+                    &row.id,
+                    triage_actor,
+                )
+                .await;
+                Ok(())
+            }
+            Err(reason) => Err(reason),
+        };
+        if let Err(reason) = accepted {
             // 同一个 `messageId` 的两份请求可以同时到：先到的插了行，后到的在批量
             // 注入里被跳过。库里有这一行就照样订阅，不把一次已受理读成拒收。
             // 读失败在这里按「没看到那一行」算：这一支本来要答的就是「没受理」，
@@ -1223,6 +1234,13 @@ async fn message_stream_for(
                             .into_response()
                     });
             }
+            record_a2a_triage(
+                state.intent_events.as_ref(),
+                arrival.as_ref(),
+                &goal_id,
+                triage_actor,
+            )
+            .await;
             tracing::info!(goal_id = %goal_id, "a2a message/stream lost the race to the same message and subscribes to the row it found");
         }
         tracing::info!(goal_id = %goal_id, "a2a message/stream goal accepted");
@@ -1455,6 +1473,43 @@ fn accepted(goal_id: &str, submitted: cog_core::SFResult<Vec<String>>) -> Result
 /// `Authorization`——两处各验一次，第二次的结果没人保证与第一次相同。
 /// `addressed_to` 今天在 A2A 请求里没有显式目标（名片就是平台），写空串并在
 /// 字段说明里讲清；不拿 `messageId` 冒充「说给谁」。
+/// A2A 到达后：先记意图到达，再在任务受理后记接手事实（到达→任务）。任务门的
+/// 同一条谱系：`task.defined` 读 `input.intent_id` 追到 `intent_received`，而
+/// `intent_triaged` 说明这条到达被判成了 task。
+async fn record_a2a_arrival(
+    state: &GatewayState,
+    text: &str,
+    caller: Option<&Claims>,
+) -> Option<String> {
+    let said_by = caller.map(|claims| claims.sub.clone()).unwrap_or_default();
+    let intent = cog_core::IntentRow::new("a2a", said_by, "", text, None);
+    crate::intent::record(state.intent_events.as_ref(), intent, None).await
+}
+
+async fn record_a2a_triage(
+    events: Option<&Arc<dyn cog_core::EventStore>>,
+    arrival: Option<&String>,
+    task_id: &str,
+    actor: &str,
+) {
+    let (Some(events), Some(arrival)) = (events, arrival) else {
+        return;
+    };
+    for event in cog_core::intent_triaged_events(
+        std::slice::from_ref(arrival),
+        "task",
+        "explicit a2a task submission",
+        task_id,
+        actor,
+        chrono::Utc::now(),
+    ) {
+        if let Err(error) = events.append(event).await {
+            tracing::warn!(error = %error, task_id, "a2a triage fact did not land");
+            break;
+        }
+    }
+}
+
 pub fn a2a_origin(caller: Option<&Claims>, message_id: Option<&str>) -> serde_json::Value {
     let (said_by, said_by_name) = match caller {
         Some(claims) => (claims.sub.clone(), Some(claims.preferred_username.clone())),
@@ -1531,21 +1586,28 @@ async fn rpc_message_send(
         caller.as_ref().map(|Extension(claims)| claims),
         request.message_id.as_deref(),
     );
-    let intent = cog_core::IntentRow::new(
-        "a2a",
-        caller
-            .as_ref()
-            .map(|Extension(claims)| claims.sub.clone())
-            .unwrap_or_default(),
-        "",
-        &request.goal,
-        None,
-    );
-    let _ = crate::intent::record(state.intent_events.as_ref(), intent, None).await;
+    let caller_claims = caller.as_ref().map(|Extension(claims)| claims);
+    let arrival = record_a2a_arrival(state.as_ref(), &request.goal, caller_claims).await;
+    if let Some(id) = &arrival {
+        goal_row.input["intent_id"] = json!(id);
+    }
+    let triage_actor = caller_claims
+        .map(|claims| claims.sub.as_str())
+        .filter(|sub| !sub.is_empty())
+        .unwrap_or("a2a");
     // 回执读的是库里的那一行，不是本地构造的这一份：受理之后状态可能已经被派工
     // 改过，对端要的是它现在是什么样。
     let row = match accept_goal(&orchestrator, &request.goal, goal_row).await {
-        Ok(row) => row,
+        Ok(row) => {
+            record_a2a_triage(
+                state.intent_events.as_ref(),
+                arrival.as_ref(),
+                &row.id,
+                triage_actor,
+            )
+            .await;
+            row
+        }
         // 同一个 `messageId` 的两份请求可以同时到：两份都没读到行，先到的那份
         // 把行插进去，后到的那份在批量注入里按 id 被跳过、回执里没有这个 id。
         // 这不等于「没受理」——库里有这一行就是受理了，回它。
