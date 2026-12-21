@@ -39,6 +39,19 @@ impl PendingDocSyncService {
         self
     }
 
+    /// 回写提案必须带已认证的非空 `agent_id`：无身份/空白的提案不落盘，
+    /// 否则后续授权与计数都无从谈起。
+    fn require_agent_id<'a>(agent_id: Option<&'a str>) -> SFResult<&'a str> {
+        agent_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| {
+                SFError::Validation(
+                    "a design writeback proposal needs an authenticated agent_id".into(),
+                )
+            })
+    }
+
     async fn record(&self, facts: Vec<DocSyncFact>) -> SFResult<Vec<DocSyncFact>> {
         for fact in &facts {
             let event_id = self.events.next_event_id();
@@ -79,13 +92,14 @@ impl DocSyncService for PendingDocSyncService {
                 "principle document {doc_path} must go through the sealed-bundle writeback path"
             )));
         }
+        let agent_id = Self::require_agent_id(agent_id)?;
         let proposal = crate::doc_sync::propose_writeback(
             doc_path,
             content,
             base_rev,
             base_sha256,
             object_ref,
-            agent_id,
+            Some(agent_id),
             task_id,
         )?;
         self.record(vec![proposal]).await
@@ -106,6 +120,7 @@ impl DocSyncService for PendingDocSyncService {
                 "sealed-bundle writeback only applies to principles/, got {doc_path}"
             )));
         }
+        let agent_id = Self::require_agent_id(agent_id)?;
         let key = self.principle_verify_key_b64.as_deref().unwrap_or_default();
         if let Some(expected) = self.principle_key_id.as_deref() {
             let sealed: cog_core::SealedBundle = serde_json::from_slice(sealed_envelope)
@@ -127,7 +142,7 @@ impl DocSyncService for PendingDocSyncService {
             base_rev,
             base_sha256,
             object_ref,
-            agent_id,
+            Some(agent_id),
             task_id,
         )?;
         self.record(vec![proposal]).await
@@ -192,6 +207,31 @@ mod tests {
         assert_eq!(chain.len(), 1);
         assert_eq!(chain[0].action, "writeback_proposed");
         assert_eq!(events.events.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_writeback_proposal_without_an_authenticated_agent_is_refused() {
+        let events = Arc::new(RecordingEvents {
+            events: Mutex::new(Vec::new()),
+        });
+        let service = PendingDocSyncService::new(events.clone());
+        for agent in [None, Some(""), Some("   ")] {
+            let error = service
+                .submit_design_writeback(
+                    "internal-docs/design.md",
+                    "new body",
+                    "rev1",
+                    &sha256_hex(b"old body"),
+                    "doc-sync/proposal",
+                    agent,
+                    None,
+                )
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("authenticated agent_id"), "{error}");
+        }
+        assert!(events.events.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
