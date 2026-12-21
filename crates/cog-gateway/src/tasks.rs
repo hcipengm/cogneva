@@ -1082,59 +1082,6 @@ async fn wiki_reference_problem(
 /// the semantic verdict and the independent verifier must cite the exact same
 /// `(doc_path, source_rev, sha256)`. An old verdict or verifier run cannot make
 /// a stale reference green.
-fn ensure_design_docs_evidence(
-    task: &Task,
-    evidence: Option<&CompletionEvidence>,
-) -> Result<(), ApiError> {
-    if task.design_docs.is_empty() {
-        return Ok(());
-    }
-    let Some(evidence) = evidence else {
-        return Err(ApiError::bad_request(format!(
-            "task {} cites design documents and needs verdict and verifier design-document evidence",
-            task.id
-        ))
-        .with_code("design_doc_evidence_missing"));
-    };
-    for (label, cited) in [
-        ("semantic verdict", &evidence.verdict),
-        ("independent verifier", &evidence.verifier),
-    ] {
-        for doc in cited {
-            if !task.design_docs.iter().any(|reference| {
-                doc.doc_path == reference.doc_path
-                    && doc.source_rev == reference.source_rev
-                    && doc.sha256 == reference.sha256
-            }) {
-                return Err(ApiError::bad_request(format!(
-                    "task {} cannot be completed: the {label} cited an unverified reference {}@{}",
-                    task.id, doc.doc_path, doc.source_rev
-                ))
-                .with_code("design_doc_evidence_missing"));
-            }
-        }
-    }
-    for reference in &task.design_docs {
-        for (label, cited) in [
-            ("semantic verdict", &evidence.verdict),
-            ("independent verifier", &evidence.verifier),
-        ] {
-            if !cited.iter().any(|doc| {
-                doc.doc_path == reference.doc_path
-                    && doc.source_rev == reference.source_rev
-                    && doc.sha256 == reference.sha256
-            }) {
-                return Err(ApiError::bad_request(format!(
-                    "task {} cannot be completed: the {label} did not cite {}@{} {}",
-                    task.id, reference.doc_path, reference.source_rev, reference.sha256
-                ))
-                .with_code("design_doc_evidence_missing"));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// The per-reference derived status attached to a task card. It is computed
 /// on read and never written back as a second copy of the reference.
 async fn design_doc_statuses(state: &GatewayState, task: &Task) -> Vec<serde_json::Value> {
@@ -1336,10 +1283,6 @@ pub async fn complete_task_handler(
     Path(id): Path<String>,
     Json(req): Json<CompleteTaskRequest>,
 ) -> Result<Json<Vec<String>>, ApiError> {
-    let task = task_from_reading(state.orchestrator.get_task_checked(&id).await)?;
-    if let Some(task) = task.as_ref() {
-        ensure_design_docs_evidence(task, req.evidence.as_ref())?;
-    }
     let mut result = req.result;
     if let Some(evidence) = req.evidence {
         let evidence_json = serde_json::json!({
@@ -2215,9 +2158,6 @@ pub async fn move_task_handler(
     }
 
     let actor = claims.map(|c| c.sub.as_str()).unwrap_or("system");
-    if matches!(step, MoveStep::Complete) {
-        ensure_design_docs_evidence(task, None)?;
-    }
     match step {
         MoveStep::Schedule => state.orchestrator.schedule_task(&id).await?,
         MoveStep::Start => state.orchestrator.start_task(&id).await?,
@@ -2311,17 +2251,6 @@ pub async fn batch_complete_handler(
 ) -> Result<Json<Vec<String>>, ApiError> {
     let mut scheduled = Vec::new();
     for item in req.completions {
-        // 完成门与单条端点同一条判据：引用 stale/未投影/有冲突的任务不能借批量口绕过。
-        if let Ok(Some(task)) = state.orchestrator.get_task_checked(&item.task_id).await {
-            if let Err(refusal) = ensure_design_docs_evidence(&task, None) {
-                tracing::warn!(
-                    "batch complete refused for {}: {}",
-                    item.task_id,
-                    refusal.message
-                );
-                continue;
-            }
-        }
         match state
             .orchestrator
             .complete_task(&item.task_id, item.result)
@@ -2349,52 +2278,6 @@ mod tests {
         t.status = status;
         t.updated_at = chrono::Utc::now() - chrono::Duration::seconds(age_secs);
         t
-    }
-
-    #[test]
-    fn completing_a_task_with_design_docs_needs_matching_verdict_and_verifier_evidence() {
-        let reference = cog_core::DesignDocRef {
-            doc_path: "internal-docs/design.md".into(),
-            source_rev: "abc123".into(),
-            sha256: "a".repeat(64),
-        };
-        let mut task = Task::new(
-            "t-docs".to_string(),
-            TaskType::Custom("ledger_item".into()),
-            serde_json::json!({}),
-        );
-        task.design_docs = vec![reference.clone()];
-        let refusal = ensure_design_docs_evidence(&task, None).expect_err("no evidence");
-        assert_eq!(refusal.code, "design_doc_evidence_missing");
-        let missing_verifier = CompletionEvidence {
-            verdict: vec![reference.clone()],
-            verifier: Vec::new(),
-        };
-        let refusal = ensure_design_docs_evidence(&task, Some(&missing_verifier))
-            .expect_err("verifier evidence is missing");
-        assert_eq!(refusal.code, "design_doc_evidence_missing");
-        let other_rev = cog_core::DesignDocRef {
-            source_rev: "def456".into(),
-            ..reference.clone()
-        };
-        let stale_evidence = CompletionEvidence {
-            verdict: vec![other_rev.clone()],
-            verifier: vec![other_rev],
-        };
-        let refusal = ensure_design_docs_evidence(&task, Some(&stale_evidence))
-            .expect_err("evidence for another revision is not evidence for this task");
-        assert_eq!(refusal.code, "design_doc_evidence_missing");
-        let matching = CompletionEvidence {
-            verdict: vec![reference.clone()],
-            verifier: vec![reference],
-        };
-        assert!(ensure_design_docs_evidence(&task, Some(&matching)).is_ok());
-        let legacy = Task::new(
-            "legacy".to_string(),
-            TaskType::DagNode,
-            serde_json::json!({}),
-        );
-        assert!(ensure_design_docs_evidence(&legacy, None).is_ok());
     }
 
     #[tokio::test]
@@ -2464,6 +2347,19 @@ mod tests {
             .expect("a cited design document still passes the submission door");
         assert_eq!(accepted.len(), 2);
         assert_eq!(accepted[0].design_docs.len(), 1);
+    }
+
+    /// 设计文档引用只是证据，不是完成硬门：完成路径不再按引用缺失/过期拒绝。
+    /// 没有这次删除时，这段源码里仍有 evidence_missing 的拒收分支，这条会红。
+    #[test]
+    fn completion_does_not_require_design_doc_evidence() {
+        let src = include_str!("tasks.rs");
+        let production = src
+            .split("\n#[cfg(test)]\nmod tests {")
+            .next()
+            .expect("production half before tests");
+        assert!(!production.contains("design_docs_evidence_missing"));
+        assert!(!production.contains("ensure_design_docs_evidence"));
     }
 
     /// 读面印的状态词就是行里携带的那一个。印 `Debug` 的拼法时，客户端按

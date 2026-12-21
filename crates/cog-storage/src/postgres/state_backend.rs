@@ -490,17 +490,6 @@ impl PostgresStateBackend {
             });
         }
 
-        if updated.status == cog_core::TaskStatus::Completed && !updated.design_docs.is_empty() {
-            let sync_state = super::doc_sync_store::doc_sync_state_on(&mut tx).await?;
-            super::doc_sync_store::design_docs_allow_completion_with_result(
-                updated,
-                &sync_state,
-                updated.result.as_ref(),
-            )
-            .map_err(|error| {
-                SFError::Validation(format!("task {task_id} cannot enter completed: {error}"))
-            })?;
-        }
         task_ledger::save_definition(&mut tx, workspace_id, updated).await?;
         if updated.status != current {
             match updated.status {
@@ -1686,17 +1675,6 @@ SELECT t.to_state, COUNT(*)::bigint
         }
 
         let t = tasks.remove(task_id).expect("just read");
-        if !t.design_docs.is_empty() {
-            let sync_state = super::doc_sync_store::doc_sync_state_on(&mut tx).await?;
-            super::doc_sync_store::design_docs_allow_completion_with_result(
-                &t,
-                &sync_state,
-                t.result.as_ref(),
-            )
-            .map_err(|error| {
-                SFError::Validation(format!("task {task_id} cannot enter completed: {error}"))
-            })?;
-        }
         task_ledger::close_attempt(
             &mut tx,
             task_id,
