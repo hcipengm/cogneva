@@ -332,9 +332,11 @@ async fn download_object_to_file_inner(
     use std::io::Write;
     let url = backend.presign_url(key, 300).await?;
     if url.starts_with("http://") || url.starts_with("https://") {
-        let client = reqwest::Client::builder()
-            .connect_timeout(cog_storage::backends::object_backends::BACKEND_CALL_TIMEOUT)
-            .build()?;
+        let config = cog_net::HttpClientConfig::load().unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "http_client config unreadable; predownload uses defaults");
+            cog_net::HttpClientConfig::default()
+        });
+        let client = cog_net::build_streaming_client(&config)?;
         // wall: 等=预签名 GET 的响应头 / 等不到=本次下载失败，临时文件由调用方清理、上层按对象重试 / 续跑=能，下一次重试从对象开头重新下载
         let response = match tokio::time::timeout(
             cog_storage::backends::object_backends::BACKEND_CALL_TIMEOUT,

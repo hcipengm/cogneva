@@ -4815,6 +4815,8 @@ spec:
               value: /etc/cogneva/cogneva.json
             - name: COGNEVA_PG_BASEBACKUP_PREFIX
               value: pg-basebackup/cogneva-pg2
+            - name: COGNEVA_PG_BASEBACKUP_DIR
+              value: /pg-basebackup
             - name: COGNEVA_PG_BASEBACKUP_HOST
               value: postgres.cogneva.svc.cluster.local
             - name: COGNEVA_PG_BASEBACKUP_PORT
@@ -4850,6 +4852,39 @@ spec:
             - mountPath: /etc/cogneva
               name: cogneva-config
               readOnly: true
+            - mountPath: /pg-basebackup
+              name: pg-basebackup
+              readOnly: true
+          initContainers:
+          - command:
+            - sh
+            - -c
+            - mkdir -p /pg-basebackup && exec pg_basebackup -h "$COGNEVA_PG_BASEBACKUP_HOST" -p "$COGNEVA_PG_BASEBACKUP_PORT" -U "$COGNEVA_PG_BASEBACKUP_USER" -D /pg-basebackup -F t -z -X none --checkpoint=fast
+            env:
+            - name: COGNEVA_PG_BASEBACKUP_HOST
+              value: postgres.cogneva.svc.cluster.local
+            - name: COGNEVA_PG_BASEBACKUP_PORT
+              value: '5432'
+            - name: COGNEVA_PG_BASEBACKUP_USER
+              value: replicator
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  key: replication-password
+                  name: patroni-credentials
+            image: localhost:30500/patroni:16
+            imagePullPolicy: IfNotPresent
+            name: pg-basebackup-capture
+            resources:
+              limits:
+                cpu: '1'
+                memory: 1Gi
+              requests:
+                cpu: 100m
+                memory: 128Mi
+            volumeMounts:
+            - mountPath: /pg-basebackup
+              name: pg-basebackup
           nodeSelector:
             cogneva.site: server
           restartPolicy: Never
@@ -4861,6 +4896,8 @@ spec:
           - configMap:
               name: cogneva-json
             name: cogneva-config
+          - emptyDir: {}
+            name: pg-basebackup
   schedule: 47 2 * * *
   startingDeadlineSeconds: 1800
   successfulJobsHistoryLimit: 2
