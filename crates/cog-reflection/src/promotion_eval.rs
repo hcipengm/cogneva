@@ -438,7 +438,7 @@ impl PromotionEval {
 
         let submitted =
             submit_and_wait(&self.orchestrator, self.poll_interval_secs, task, goal).await;
-        if let Ok(_) = &submitted {
+        if submitted.is_ok() {
             self.record_triage(arrival.as_deref(), &task_id).await;
         }
         let completed = match submitted {
