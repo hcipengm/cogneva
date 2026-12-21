@@ -198,15 +198,14 @@ async fn completion_missing(
     }
 
     let task_graph_mode = view.origin.starts_with("任务图 ");
-    let mut groups: std::collections::BTreeMap<
+    type CompletionGroup = (
         String,
-        (
-            String,
-            Option<String>,
-            Vec<cog_core::DesignDocRef>,
-            Vec<cog_core::contract::ledger_item::LedgerItem>,
-        ),
-    > = std::collections::BTreeMap::new();
+        Option<String>,
+        Vec<cog_core::DesignDocRef>,
+        Vec<cog_core::contract::ledger_item::LedgerItem>,
+    );
+    let mut groups: std::collections::BTreeMap<String, CompletionGroup> =
+        std::collections::BTreeMap::new();
     for item in selected {
         let mut goal = String::new();
         let mut definition: Option<String> = None;
