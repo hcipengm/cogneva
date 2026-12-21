@@ -1599,6 +1599,7 @@ async fn record_signal_triage(
 /// `task_defined` 的因果由存储从 `input.intent_id` 取（见
 /// `scripts/db-generation-lineage-census.py`）；`intent_id` 为 `None` 时不写，
 /// 不编造上游。
+#[allow(clippy::too_many_arguments)]
 async fn submit_intent(
     orch: &Arc<dyn OrchestratorControl>,
     task_id: String,
