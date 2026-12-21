@@ -230,6 +230,32 @@ fn working_tree_change_fingerprint(base: &str, tree: &std::path::Path) -> Option
     Some(normalized_change_fingerprint(&text))
 }
 
+/// Reuse a stored completion_review verdict only when it was made for this
+/// exact terminal text and this exact change content fingerprint.
+fn reusable_completion_verdict(
+    task_result: Option<&serde_json::Value>,
+    terminal: &str,
+    change_fingerprint: Option<&str>,
+) -> Option<(bool, String)> {
+    let verdict = task_result?.get("completion_review")?;
+    let terminal_hash = sha256_hex(terminal.as_bytes());
+    if verdict.get("terminal_sha256").and_then(|v| v.as_str()) != Some(terminal_hash.as_str()) {
+        return None;
+    }
+    if change_fingerprint.is_none()
+        || verdict.get("change_fingerprint").and_then(|v| v.as_str()) != change_fingerprint
+    {
+        return None;
+    }
+    let ok = verdict.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+    let reason = verdict
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("completion review failed")
+        .to_string();
+    Some((ok, reason))
+}
+
 async fn completion_missing(
     evaluator: &EvaluatorActor,
 ) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
@@ -398,29 +424,15 @@ async fn completion_missing(
             design_docs = task.design_docs.clone();
             // 验证结论绑 (task_id, 终态哈希, 变更内容指纹)：同一变更（rebase 后
             // 新增/删除行不变）直接复用结论，不重新调用 evaluator。
-            if let Some(verdict) = task
-                .result
-                .as_ref()
-                .and_then(|result| result.get("completion_review"))
-            {
-                let terminal_hash = sha256_hex(item.terminal.as_bytes());
-                let same_terminal = verdict.get("terminal_sha256").and_then(|v| v.as_str())
-                    == Some(terminal_hash.as_str());
-                let same_change = current_change_fingerprint.is_some()
-                    && verdict.get("change_fingerprint").and_then(|v| v.as_str())
-                        == current_change_fingerprint.as_deref();
-                if same_terminal && same_change {
-                    let ok = verdict.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                    let reason = verdict
-                        .get("reason")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("completion review failed")
-                        .to_string();
-                    if !ok {
-                        missing.push((item.id.clone(), reason));
-                    }
-                    continue;
+            if let Some((ok, reason)) = reusable_completion_verdict(
+                task.result.as_ref(),
+                &item.terminal,
+                current_change_fingerprint.as_deref(),
+            ) {
+                if !ok {
+                    missing.push((item.id.clone(), reason));
                 }
+                continue;
             }
         }
         let key = format!(
@@ -629,6 +641,27 @@ mod tests {
             normalized_change_fingerprint(old_base),
             normalized_change_fingerprint(&changed)
         );
+    }
+
+    #[test]
+    fn a_stored_verdict_is_reused_only_for_the_same_terminal_and_change() {
+        let terminal = "终态";
+        let fp = "abcd";
+        let result = serde_json::json!({
+            "completion_review": {
+                "ok": false,
+                "reason": "缺的是 X",
+                "terminal_sha256": sha256_hex(terminal.as_bytes()),
+                "change_fingerprint": fp,
+            }
+        });
+        assert_eq!(
+            reusable_completion_verdict(Some(&result), terminal, Some(fp)),
+            Some((false, "缺的是 X".to_string()))
+        );
+        assert!(reusable_completion_verdict(Some(&result), terminal, Some("other")).is_none());
+        assert!(reusable_completion_verdict(Some(&result), "别的终态", Some(fp)).is_none());
+        assert!(reusable_completion_verdict(Some(&result), terminal, None).is_none());
     }
 
     #[test]
