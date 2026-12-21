@@ -897,6 +897,23 @@ pub trait StateBackend: Send + Sync {
         Err(SFError::NotImplemented("dag_set_task".into()))
     }
 
+    /// 编辑改完验证的唯一收口写者：一次事务里写新的任务事实（`now`/`gap`、
+    /// 验证结论与通过时的 `completed`）。`ok=true` 要求 `gap` 为空；失败把
+    /// `gap` 写成缺什么并留在未落。默认未实现，存储实现负责原子落盘。
+    async fn record_edit_completion(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+        _now: &str,
+        _gap: &str,
+        _ok: bool,
+        _verdict: &serde_json::Value,
+        _actor: &str,
+    ) -> SFResult<()> {
+        let _ = (workspace_id, task_id);
+        Err(SFError::NotImplemented("record_edit_completion".into()))
+    }
+
     /// Single-task compare-and-swap on status: replace the stored task with
     /// `updated` only if its current status is in `expected`. Returns
     /// `TaskFailed` (with the current status in the message) without writing
