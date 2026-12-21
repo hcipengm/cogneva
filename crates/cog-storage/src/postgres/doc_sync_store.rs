@@ -581,8 +581,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
-    #[test]
     fn the_read_face_reports_the_projection_path_and_why_a_reference_is_not_verified() {
         let reference = DesignDocRef {
             doc_path: "internal-docs/design.md".into(),
