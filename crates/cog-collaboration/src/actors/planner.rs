@@ -26,6 +26,33 @@ fn append_instruction(contract: &mut serde_json::Value, note: &str) {
 ///
 /// 抽成函数而不是内联在 `json!` 里，是为了让这份契约本身有一条会红的测试：
 /// 内联时删掉 `items` 不会有任何东西响，模型照着旧形状答，三格就悄悄空着。
+/// Task-carried principles rendered for the planner contract; absent when the
+/// task carries none. Mirrors the generator's block so planner and generator
+/// read the same binding rules.
+fn principles_block(input: &serde_json::Value) -> Option<serde_json::Value> {
+    let rows: Vec<&serde_json::Value> = input
+        .get(cog_core::INPUT_PRINCIPLES)
+        .and_then(|value| value.as_array())
+        .map(|rows| {
+            rows.iter()
+                .filter(|row| {
+                    row.get("statement")
+                        .or_else(|| row.get("lead"))
+                        .and_then(|value| value.as_str())
+                        .is_some_and(|text| !text.trim().is_empty())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if rows.is_empty() {
+        return None;
+    }
+    Some(serde_json::json!({
+        "binding": "This project's own recorded principles, and they are binding for this work.",
+        "rows": rows,
+    }))
+}
+
 fn built_in_plan_contract() -> serde_json::Value {
     serde_json::json!({
         "summary": "string: one-sentence summary of the plan",
@@ -511,6 +538,10 @@ impl PlannerActor {
                 }
                 _ => {}
             }
+        }
+
+        if let Some(block) = principles_block(&task.input) {
+            contract["principles"] = block;
         }
 
         let input = crate::actors::actor_input(task, contract, ctx);
