@@ -1037,17 +1037,18 @@ pub(crate) async fn write_task(
     workspace_id: &str,
     task: &Task,
 ) -> Result<(), SFError> {
-    write_task_as(tx, workspace_id, task, "store", "set_task").await
+    write_task_as(tx, workspace_id, task, "store", "set_task", None).await
 }
 
-/// 同 [`write_task`]，但转移的 actor 与 cause 由调用方给出（例如编辑改完验证的
-/// 唯一收口写者）。定义修订、转移与尝试关闭仍在同一事务里。
+/// 同 [`write_task`]，但转移的 actor、cause 与 detail 由调用方给出（例如编辑改完
+/// 验证的唯一收口写者）。定义修订、转移与尝试关闭仍在同一事务里。
 pub(crate) async fn write_task_as(
     tx: &mut PgConnection,
     workspace_id: &str,
     task: &Task,
     actor: &str,
     cause: &str,
+    detail: Option<&str>,
 ) -> Result<(), SFError> {
     lock_workspace(tx, workspace_id).await?;
     save_definition(tx, workspace_id, task).await?;
@@ -1086,7 +1087,7 @@ pub(crate) async fn write_task_as(
                 to: task.status,
                 actor,
                 cause,
-                detail: None,
+                detail,
                 not_before: task.retry_not_before,
                 failure_payer: task.failure_payer,
             },

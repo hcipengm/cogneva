@@ -87,4 +87,8 @@ async fn a_verified_edit_completion_writes_definition_verdict_and_transition_tog
         "{attributes}"
     );
     assert!(attributes.contains("\"to\":\"completed\""), "{attributes}");
+    assert!(
+        attributes.contains("completion_review") || attributes.contains("terminal_sha256"),
+        "the transition detail carries the verdict evidence: {attributes}"
+    );
 }

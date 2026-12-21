@@ -1006,7 +1006,18 @@ impl StateBackend for PostgresStateBackend {
         if ok {
             task.status = cog_core::TaskStatus::Completed;
         }
-        task_ledger::write_task_as(&mut tx, workspace_id, &task, actor, "edit_completion").await?;
+        let detail = serde_json::to_string(verdict).map_err(|e| {
+            SFError::Validation(format!("completion verdict is not serializable: {e}"))
+        })?;
+        task_ledger::write_task_as(
+            &mut tx,
+            workspace_id,
+            &task,
+            actor,
+            "edit_completion",
+            Some(&detail),
+        )
+        .await?;
         tx.commit()
             .await
             .map_err(|e| SFError::Database(e.to_string()))?;
