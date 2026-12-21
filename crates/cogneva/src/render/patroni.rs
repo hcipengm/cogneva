@@ -34,7 +34,7 @@ const REPLICAS: u64 = 2;
 /// site registry; the version is the image's own tag. The registry's node port
 /// is the renderer's declaration, not a second literal.
 // cap: fixed — an image reference, not a capacity.
-fn image() -> String {
+pub(crate) fn image() -> String {
     format!("localhost:{}/patroni:16", super::WRITER_REGISTRY_NODE_PORT)
 }
 /// Where the credentials live. The Secret is created by the installer, never by
