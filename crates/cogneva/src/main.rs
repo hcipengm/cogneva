@@ -229,23 +229,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::UsageParity => cogneva::usage_parity::run_from_env().await,
         Command::TokenFaces => cogneva::token_faces::run_from_env().await,
-        Command::BatchPlan => cog_orchestrator::batch_plan::run_from_stdin().await,
         Command::Ledger => {
             // 五格住在任务图里时，这一侧要有库连接才读得到（文件退役之后，这是
             // 推前门与编辑门唯一的那本书）。连接不上不是 0 条：由调用它的动作说。
             let backend = ledger_state_backend().await;
-            // 开轮之前先让平台的批计划器判这一批（流程第 4 步）：定批是固定程序，
-            // 计划站不住就不该开出一条轮——一套验证付在这一批上，而这一批不成立。
-            if std::env::args().nth(2).as_deref() == Some("open") {
-                match ledger_batch_holds(backend.as_deref()).await {
-                    Ok(0) => println!("ledger: 台账里没有未完成的待办。"),
-                    Ok(n) => println!("ledger: 这一批的计划成立（{n} 条，两种验收形状）。"),
-                    Err(defect) => {
-                        eprintln!("ledger: 这一批不成立，开不出轮：{defect}");
-                        std::process::exit(1);
-                    }
-                }
-            }
             // 事件流那本书：台账不在 git 里时（平台自己的变更账）由这条流来钉。
             // 连接不上只是这本书不可用，git 那本书照常；「读不到」由调用它的那个动作说。
             let events = ledger_round_events().await;
@@ -432,29 +419,4 @@ async fn ledger_state_backend() -> Option<std::sync::Arc<dyn cog_core::StateBack
             None
         }
     }
-}
-
-/// 这一批交给 `LedgerBatchPlanner`，再按固定程序校一遍。返回的是计划站不住的那一句。
-async fn ledger_batch_holds(backend: Option<&dyn cog_core::StateBackend>) -> Result<usize, String> {
-    use cog_core::BatchPlanner;
-    let view = cog_collaboration::actors::ledger::load_view(backend).await?;
-    let batch: Vec<cog_core::BatchItem> = view
-        .items
-        .iter()
-        .map(|i| cog_core::BatchItem {
-            id: i.id.clone(),
-            title: i.terminal.clone(),
-            touches: view.touches.get(&i.id).cloned().unwrap_or_default(),
-            item: i.clone(),
-        })
-        .collect();
-    if batch.is_empty() {
-        return Ok(0);
-    }
-    let plan = cog_orchestrator::action_planner::LedgerBatchPlanner::new()
-        .plan_batch(&batch)
-        .await
-        .map_err(|e| e.to_string())?;
-    plan.validate().map_err(|defect| format!("{defect:?}"))?;
-    Ok(batch.len())
 }
