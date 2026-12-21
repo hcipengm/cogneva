@@ -525,10 +525,6 @@ pub struct LimitWindowFacts {
     /// 被用满时是**被截断的读数**（`capped`）：它证明需求 ≥ 上限，不证明需求
     /// 只有这么大。这是上限不够的直接证据。
     pub cpu_saturated: bool,
-    /// 命名空间准入默认层给每个容器导出的 CPU 上限（容量律的等分份额）。
-    /// 饱和时用它把被历史读数压坏的上限拉回一个由容量导出的起点；没有读数
-    /// 时只按同一余量抬一格，绝不当成 0。
-    pub cpu_default_limit_millicores: Option<u64>,
 }
 
 /// 上限的一步：抬按实测，降按同一扇窗的峰值，每拍至多一格，且不低于地板。
@@ -627,8 +623,10 @@ pub fn cap_limit_to_quota(
 /// （Job 那条路已有 `RunSample.throttled_ratio`，容器这条路没有）。
 ///
 /// 反过来，窗口里出现贴着声明上限的样本（`cpu_saturated`）说明当前上限正在
-/// 截断读数：把上限抬到 `max(需求读数×余量, 声明上限×余量, 默认层等分上限)`，
-/// 不允许它继续停在被压坏的小值上。内存侧仍用 OOMKilled 作为反例与地板。
+/// 截断读数：按同一条余量把上限抬一格（`scale_by_headroom`），不允许它继续停在
+/// 被压坏的小值上；一次只走一条余量，不直接跳到容量默认层——默认层是每容器
+/// 等分份额，跳到它会把小服务一次抬到数核，搅动配额与别的 Pod。内存侧仍用
+/// OOMKilled 作为反例与地板。
 pub fn limits_follow_the_window(
     targets: &mut Targets,
     declared: &Declared,
@@ -647,12 +645,10 @@ pub fn limits_follow_the_window(
         .max(cpu_floor);
     if facts.cpu_saturated {
         let floored = declared_cpu.max(cpu_floor);
-        cpu_limit = cpu_limit
-            .max(quantize_up(
-                scale_by_headroom(floored),
-                CPU_QUANTUM_MILLICORES,
-            ))
-            .max(facts.cpu_default_limit_millicores.unwrap_or(0));
+        cpu_limit = cpu_limit.max(quantize_up(
+            scale_by_headroom(floored),
+            CPU_QUANTUM_MILLICORES,
+        ));
     }
     targets.cpu_limit_millicores = cpu_limit;
 
@@ -2985,8 +2981,7 @@ pub async fn round(
     let workloads = parse_workloads(&workload_list);
     let known: std::collections::BTreeSet<String> =
         workloads.iter().map(|w| w.name.clone()).collect();
-    // 默认层提前读：容器目标那一圈要用它的默认 CPU 上限作为「观测到饱和后
-    // 的恢复起点」；末尾写回默认层时复用同一份对象，不读第二次。
+    // 默认层先读一次，末尾写回默认层时复用同一份对象，不读第二次。
     let limit_range_raw = kubectl(&[
         "get",
         "limitrange",
@@ -2997,13 +2992,6 @@ pub async fn round(
         "json",
     ])
     .await;
-    let cpu_default_limit_millicores = limit_range_raw
-        .as_ref()
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .and_then(|object| parse_limit_range(&object))
-        .map(|reading| reading.current.cpu_limit_millicores)
-        .filter(|limit| *limit > 0);
     // 配额余量是写回上限之前的准入约束：量不到时不编一个余量，也不拿 0
     // 当余量把上限压回去；读得到时，任何抬高都不得越过它能接纳的数。
     let quota_headroom = match kubectl(&["get", "resourcequota", "-o", "json"]).await {
@@ -3419,7 +3407,6 @@ pub async fn round(
                         quiet: oom.is_none(),
                         oom_floor_bytes: oom.map(|kill| limit_after_oom(kill.limit_bytes)),
                         cpu_saturated: window.cpu_saturated(&key, declared.cpu_limit_millicores),
-                        cpu_default_limit_millicores,
                     };
                     limits_follow_the_window(&mut targets, &declared, &limit_facts);
                     // 被杀过的上限不是「够不够」的估计，是一个反例：容器带着
@@ -3883,9 +3870,9 @@ mod tests {
         );
     }
 
-    /// 样本顶到声明上限＝读数被配额截断：现上限不够，抬回默认层导出的等分份额。
+    /// 样本顶到声明上限＝读数被配额截断：现上限不够，按同一余量抬一格（不是跳到默认层）。
     #[test]
-    fn a_saturated_cpu_limit_is_raised_from_the_derived_default() {
+    fn a_saturated_cpu_limit_rises_by_one_headroom_step() {
         let declared = Declared {
             cpu_limit_millicores: Some(20),
             ..Declared::default()
@@ -3898,13 +3885,12 @@ mod tests {
                 covered: true,
                 quiet: true,
                 cpu_saturated: true,
-                cpu_default_limit_millicores: Some(4020),
                 ..Default::default()
             },
         );
         assert_eq!(
-            targets.cpu_limit_millicores, 4020,
-            "饱和的 20m 上限说明读数被截断，不能继续停在 20m"
+            targets.cpu_limit_millicores, 30,
+            "饱和的 20m 上限按 120% 余量抬到 30m，不跳到默认层"
         );
     }
 
