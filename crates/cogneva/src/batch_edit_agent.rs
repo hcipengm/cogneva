@@ -145,6 +145,91 @@ fn gap_reasons(
     gaps
 }
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A change's content identity: paths plus added/removed lines, without the
+/// base revision, index lines, hunk headers or surrounding context. Rebase
+/// onto a new base therefore keeps the same fingerprint when the edit is the
+/// same edit.
+fn normalized_change_fingerprint(diff: &str) -> String {
+    let mut current = String::new();
+    let mut by_path: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git a/") {
+            if let Some((a, b)) = rest.split_once(" b/") {
+                current = if a == b { a.to_string() } else { b.to_string() };
+                by_path.entry(current.clone()).or_default();
+            }
+            continue;
+        }
+        if current.is_empty() {
+            continue;
+        }
+        if line.starts_with("+++ ") || line.starts_with("--- ") {
+            continue;
+        }
+        if line.starts_with('+') || line.starts_with('-') {
+            by_path
+                .entry(current.clone())
+                .or_default()
+                .push(line.to_string());
+        }
+    }
+    let mut canonical = String::new();
+    for (path, lines) in by_path {
+        canonical.push_str(&path);
+        canonical.push('\n');
+        for line in lines {
+            canonical.push_str(&line);
+            canonical.push('\n');
+        }
+    }
+    sha256_hex(canonical.as_bytes())
+}
+
+/// Fingerprint the working tree's change against `base`, including untracked
+/// files as whole additions. `None` when the git reads fail (measured absence,
+/// never treated as an empty change).
+fn working_tree_change_fingerprint(base: &str, tree: &std::path::Path) -> Option<String> {
+    let diff = std::process::Command::new("git")
+        .arg("-C")
+        .arg(tree)
+        .args(["diff", "--no-color", "--unified=0", base, "--"])
+        .output()
+        .ok()?;
+    if !diff.status.success() {
+        return None;
+    }
+    let mut text = String::from_utf8_lossy(&diff.stdout).to_string();
+    let untracked = std::process::Command::new("git")
+        .arg("-C")
+        .arg(tree)
+        .args(["ls-files", "--others", "--exclude-standard"])
+        .output()
+        .ok()?;
+    if !untracked.status.success() {
+        return None;
+    }
+    for path in String::from_utf8_lossy(&untracked.stdout).lines() {
+        let path = path.trim();
+        if path.is_empty() {
+            continue;
+        }
+        let bytes = std::fs::read(tree.join(path)).ok()?;
+        text.push_str(&format!("diff --git a/{path} b/{path}\n"));
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            text.push('+');
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    Some(normalized_change_fingerprint(&text))
+}
+
 async fn completion_missing(
     evaluator: &EvaluatorActor,
 ) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
@@ -228,12 +313,12 @@ async fn completion_missing(
     // 编辑改完验证的防空跑机械闸：从开轮时的 code_rev 到当前树必须存在
     // 真实代码改动（diff 或未跟踪新文件）。没有改动不调用 evaluator、不进入
     // 验证；直接把这些条目以 no_edit 缺口交回编辑循环。
-    if let Some(base) = round_base_rev {
+    if let Some(ref base) = round_base_rev {
         let tree = std::env::current_dir().map_err(|e| format!("读不到当前工作树：{e}"))?;
         let diff = std::process::Command::new("git")
             .arg("-C")
             .arg(&tree)
-            .args(["diff", "--name-only", &base])
+            .args(["diff", "--name-only", base.as_str()])
             .output();
         let untracked = std::process::Command::new("git")
             .arg("-C")
@@ -341,11 +426,17 @@ async fn completion_missing(
             // 编辑改完验证通过：收口只由这一处写者落任务事实（now=已验证成立的终态、
             // gap 清空、completed 与验证结论同一笔事务），evaluator 自己不改任务。
             for (id, terminal) in &selected_cells {
+                let change_fingerprint = round_base_rev.as_deref().and_then(|base| {
+                    let tree = std::env::current_dir().ok()?;
+                    working_tree_change_fingerprint(base, &tree)
+                });
                 let verdict = serde_json::json!({
                     "kind": "completion_review",
                     "ok": true,
                     "reason": "terminal holds after edit",
                     "terminal": terminal,
+                    "terminal_sha256": sha256_hex(terminal.as_bytes()),
+                    "change_fingerprint": change_fingerprint,
                 });
                 backend
                     .record_edit_completion(
@@ -472,6 +563,21 @@ mod tests {
         };
         let gaps = gap_reasons(&result, &[item("A"), item("B")]);
         assert_eq!(gaps, vec![("B".to_string(), "still missing".to_string())]);
+    }
+
+    #[test]
+    fn change_fingerprint_ignores_base_and_hunk_headers_but_not_edited_lines() {
+        let old_base = "diff --git a/src/x.rs b/src/x.rs\nindex 111..222\n--- a/src/x.rs\n+++ b/src/x.rs\n@@ -1,3 +1,3 @@\n context\n-old\n+new\n";
+        let new_base = "diff --git a/src/x.rs b/src/x.rs\nindex 333..444\n--- a/src/x.rs\n+++ b/src/x.rs\n@@ -40,3 +40,3 @@\n context\n-old\n+new\n";
+        assert_eq!(
+            normalized_change_fingerprint(old_base),
+            normalized_change_fingerprint(new_base)
+        );
+        let changed = old_base.replace("+new", "+different");
+        assert_ne!(
+            normalized_change_fingerprint(old_base),
+            normalized_change_fingerprint(&changed)
+        );
     }
 
     #[test]
