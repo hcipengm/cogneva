@@ -12,7 +12,7 @@ use std::io::Read;
 use std::sync::Arc;
 
 use cog_core::contract::event_doc_sync::DocSyncFact;
-use cog_core::{SFError, SFResult, WikiBackend};
+use cog_core::{SFError, SFResult, StateBackend, WikiBackend};
 use cog_wiki::doc_bundle::DesignDocBundle;
 use cog_wiki::doc_sync::{project_document, RepoDocument};
 
@@ -99,6 +99,48 @@ async fn build_wiki_backend() -> SFResult<Arc<dyn WikiBackend>> {
     Ok(Arc::new(cog_wiki::WikiManager::new(backend)))
 }
 
+async fn release_waiting_tasks(
+    pool: &sqlx::PgPool,
+    doc_path: &str,
+    source_rev: &str,
+    sha256: &str,
+) -> SFResult<()> {
+    let workspace = std::env::var(cog_core::env::WORKSPACE_ID)
+        .ok()
+        .map(|w| w.trim().to_string())
+        .filter(|w| !w.is_empty())
+        .unwrap_or_else(|| "default".to_string());
+    let backend = cog_storage::PostgresStateBackend::new(pool.clone());
+    let tasks = backend.dag_get_all_tasks(&workspace).await?;
+    for mut task in tasks {
+        let waiting = task.input.get("wait_reason").and_then(|v| v.as_str())
+            == Some("awaiting_design_doc_projection");
+        let matching_doc = task
+            .input
+            .get("wait_proposal")
+            .and_then(|p| p.get("doc_path"))
+            .and_then(|v| v.as_str())
+            == Some(doc_path);
+        if !(waiting && matching_doc) {
+            continue;
+        }
+        if let Some(obj) = task.input.as_object_mut() {
+            obj.remove("wait_reason");
+            obj.remove("wait_proposal");
+        }
+        let reference = cog_core::DesignDocRef {
+            doc_path: doc_path.to_string(),
+            source_rev: source_rev.to_string(),
+            sha256: sha256.to_string(),
+        };
+        if !task.design_docs.contains(&reference) {
+            task.design_docs.push(reference);
+        }
+        backend.dag_set_task(&workspace, &task.id, &task).await?;
+    }
+    Ok(())
+}
+
 async fn project_bundle(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text)?;
@@ -145,6 +187,14 @@ async fn project_bundle(database_url: &str) -> Result<(), Box<dyn std::error::Er
             cog_storage::record_doc_sync(&pool, &writer, committed).await?;
         }
         let event_id = cog_storage::record_doc_sync(&pool, &writer, fact).await?;
+        if let Err(error) =
+            release_waiting_tasks(&pool, &doc.doc_path, &doc.source_rev, &doc.sha256).await
+        {
+            eprintln!(
+                "wiki project-bundle: could not release waiting tasks for {}: {error}",
+                doc.doc_path
+            );
+        }
         println!(
             "projected\t{}\t{}\t{}\t{}",
             doc.doc_path, doc.source_rev, doc.sha256, event_id
