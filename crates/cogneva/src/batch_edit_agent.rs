@@ -150,25 +150,54 @@ async fn completion_missing(
 ) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
     use cog_collaboration::actors::ledger;
 
-    let backend: Option<Arc<dyn cog_core::StateBackend>> =
-        match std::env::var(cog_core::env::DATABASE_URL) {
-            Ok(url) => match sqlx::PgPool::connect(&url).await {
-                Ok(pool) => Some(Arc::new(cog_storage::PostgresStateBackend::new(pool))),
-                Err(error) => {
-                    tracing::warn!(%error, "完成判连不上任务图数据库；按文件台账模式继续");
-                    None
-                }
-            },
-            Err(_) => None,
-        };
+    let mut backend: Option<Arc<dyn cog_core::StateBackend>> = None;
+    let mut round_events: Option<Arc<dyn cog_core::RoundEvents>> = None;
+    match std::env::var(cog_core::env::DATABASE_URL) {
+        Ok(url) => match sqlx::PgPool::connect(&url).await {
+            Ok(pool) => {
+                let writer =
+                    std::env::var("COGNEVA_WRITER").unwrap_or_else(|_| "worker".to_string());
+                round_events = Some(Arc::new(cog_storage::RoundEventStore::new(
+                    pool.clone(),
+                    writer,
+                )));
+                backend = Some(Arc::new(cog_storage::PostgresStateBackend::new(pool)));
+            }
+            Err(error) => {
+                tracing::warn!(%error, "完成判连不上任务图数据库；按文件台账模式继续");
+            }
+        },
+        Err(_) => {}
+    }
     let view = ledger::load_view(backend.as_deref())
         .await
         .map_err(|e| format!("完成判读不到任务事实：{e}"))?;
-    let batch_ids = view
-        .round_repo
-        .as_deref()
-        .and_then(ledger::active_round_batch)
-        .ok_or_else(|| "完成判读不到开着的一轮或它的批次".to_string())?;
+    // 轮次的正本是事件流：开着的那一轮带着批次和开轮时的 code_rev。没有事件流
+    // 连接时才退回旧的 git 记录读面。
+    let (batch_ids, round_base_rev): (std::collections::HashSet<String>, Option<String>) =
+        if let Some(events) = round_events.as_ref() {
+            match events
+                .current()
+                .await
+                .map_err(|e| format!("完成判读不到事件流里的轮次：{e}"))?
+            {
+                Some(round) => (
+                    round.batch.into_iter().collect(),
+                    (!round.code_rev.is_empty()).then_some(round.code_rev),
+                ),
+                None => return Err("完成判读不到开着的一轮或它的批次".into()),
+            }
+        } else {
+            (
+                view.round_repo
+                    .as_deref()
+                    .and_then(ledger::active_round_batch)
+                    .ok_or_else(|| "完成判读不到开着的一轮或它的批次".to_string())?,
+                view.round_repo
+                    .as_deref()
+                    .and_then(ledger::active_round_code_rev),
+            )
+        };
     let selected: Vec<cog_core::contract::ledger_item::LedgerItem> = view
         .items
         .iter()
@@ -200,35 +229,33 @@ async fn completion_missing(
     // 编辑改完验证的防空跑机械闸：从开轮时的 code_rev 到当前树必须存在
     // 真实代码改动（diff 或未跟踪新文件）。没有改动不调用 evaluator、不进入
     // 验证；直接把这些条目以 no_edit 缺口交回编辑循环。
-    if let Some(repo) = view.round_repo.as_deref() {
-        if let Some(base) = ledger::active_round_code_rev(repo) {
-            let tree = std::env::current_dir().map_err(|e| format!("读不到当前工作树：{e}"))?;
-            let diff = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&tree)
-                .args(["diff", "--name-only", &base])
-                .output();
-            let untracked = std::process::Command::new("git")
-                .arg("-C")
-                .arg(&tree)
-                .args(["ls-files", "--others", "--exclude-standard"])
-                .output();
-            if let (Ok(diff), Ok(untracked)) = (diff, untracked) {
-                if diff.status.success()
-                    && untracked.status.success()
-                    && diff.stdout.iter().all(|b| b.is_ascii_whitespace())
-                    && untracked.stdout.iter().all(|b| b.is_ascii_whitespace())
-                {
-                    return Ok(selected
-                        .iter()
-                        .map(|item| {
-                            (
-                                item.id.clone(),
-                                "no_edit: 没有真实代码编辑改动；先编辑树，不调用完成判".to_string(),
-                            )
-                        })
-                        .collect());
-                }
+    if let Some(base) = round_base_rev {
+        let tree = std::env::current_dir().map_err(|e| format!("读不到当前工作树：{e}"))?;
+        let diff = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&tree)
+            .args(["diff", "--name-only", &base])
+            .output();
+        let untracked = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&tree)
+            .args(["ls-files", "--others", "--exclude-standard"])
+            .output();
+        if let (Ok(diff), Ok(untracked)) = (diff, untracked) {
+            if diff.status.success()
+                && untracked.status.success()
+                && diff.stdout.iter().all(|b| b.is_ascii_whitespace())
+                && untracked.stdout.iter().all(|b| b.is_ascii_whitespace())
+            {
+                return Ok(selected
+                    .iter()
+                    .map(|item| {
+                        (
+                            item.id.clone(),
+                            "no_edit: 没有真实代码编辑改动；先编辑树，不调用完成判".to_string(),
+                        )
+                    })
+                    .collect());
             }
         }
     }
