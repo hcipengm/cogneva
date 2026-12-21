@@ -472,6 +472,7 @@ spec:
           image: x
 YAML
 admission_args=(--rendered "${work}/undeclared.yaml" --nodes 1 \
+    --capacity-cpu-milli 1000 --capacity-memory-bytes 1073741824 \
     --default-cpu 1 --default-memory 1Gi \
     --default-request-cpu 100m --default-request-memory 256Mi \
     --largest-limit-cpu-milli 1000 --largest-limit-memory-bytes 1073741824)
