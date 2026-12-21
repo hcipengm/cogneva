@@ -4047,6 +4047,7 @@ fn measure_tree(dir: &Path) -> std::io::Result<(u64, u64)> {
             } else if ty.is_file() {
                 bytes += entry.metadata()?.len();
                 files += 1;
+                cog_core::progress::beat(DATA_PROGRESS_TASK);
             } else if ty.is_symlink() {
                 tracing::warn!(
                     path = %entry.path().display(),
@@ -4080,6 +4081,9 @@ fn count_csv_rows(path: &Path) -> std::io::Result<i64> {
         if n == 0 {
             break;
         }
+        // 数一张大表的行要整份读过去：每读一块记一拍，演练的存活探针才看得见
+        // 「还在数」，而不是把一条正常的逐表对数读成静默卡死。
+        cog_core::progress::beat(DATA_PROGRESS_TASK);
         for &b in &buf[..n] {
             last_byte = Some(b);
             if in_quotes {
@@ -5631,6 +5635,7 @@ fn sync_tree(dir: &Path) -> std::io::Result<()> {
             sync_tree(&entry.path())?;
         } else {
             std::fs::File::open(entry.path())?.sync_all()?;
+            cog_core::progress::beat(DATA_PROGRESS_TASK);
         }
     }
     std::fs::File::open(dir)?.sync_all()
@@ -7040,7 +7045,9 @@ fn package_carrying_credentials(
     } else {
         Box::new(file)
     };
-    let decoder = zstd::Decoder::new(reader)?;
+    // 扫整份包找 Secret 清单要把它解压读一遍；每读一块记一拍，否则探针会把
+    // 一次正常的整包检查读成静默卡死。
+    let decoder = zstd::Decoder::new(BeatsOnIo::new(reader))?;
     let mut archive = tar::Archive::new(decoder);
     for entry in archive.entries()? {
         let entry = entry?;
@@ -7599,6 +7606,8 @@ async fn restore_and_compare(
             continue;
         }
         validate_table_name(&table.name)?;
+        // 大表的 count(*) 不是瞬时的，逐表记一拍，免得对数这一步被读成停住。
+        cog_core::progress::beat(DATA_PROGRESS_TASK);
         let rows: i64 = sqlx::query_scalar(&cog_core::sql::relation_rows_sql(&table.name))
             .fetch_one(&mut *conn)
             .await?;
