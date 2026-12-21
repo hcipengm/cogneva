@@ -278,6 +278,13 @@ fn tighten_init(command: &str, mounts: &[(&str, &str)]) -> Value {
         "imagePullPolicy": "Always",
         "securityContext": {"runAsNonRoot": false, "runAsUser": 0},
         "command": ["sh", "-c", command],
+        // Without an explicit declaration the LimitRange default (an equal
+        // share of the whole cluster's CPU) becomes this tiny chmod's limit
+        // and ResourceQuota charges every CronJob pod that much.
+        "resources": {
+            "requests": {"cpu": super::AUX_CPU_REQUEST_SEED, "memory": super::AUX_MEMORY_REQUEST_SEED},
+            "limits": {"cpu": super::AUX_CPU_LIMIT_SEED, "memory": super::AUX_MEMORY_LIMIT_SEED},
+        },
         "volumeMounts": mounts.iter().map(|(n, p)| json!({"name": n, "mountPath": p})).collect::<Vec<_>>(),
     })
 }
@@ -1155,6 +1162,11 @@ mod tests {
                 assert_eq!(
                     key["valueFrom"]["secretKeyRef"]["optional"], true,
                     "{name}/{profile:?} must treat the package key as optional"
+                );
+                assert_eq!(
+                    pod["initContainers"][0]["resources"]["limits"]["cpu"],
+                    crate::render::AUX_CPU_LIMIT_SEED,
+                    "{name}/{profile:?} init container must not inherit the LimitRange default"
                 );
             }
         }
