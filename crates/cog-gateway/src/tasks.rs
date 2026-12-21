@@ -1139,24 +1139,41 @@ async fn design_doc_statuses(state: &GatewayState, task: &Task) -> Vec<serde_jso
     rows
 }
 
-async fn task_reply_with_docs(state: &GatewayState, task: Task) -> serde_json::Value {
+async fn task_reply_with_docs(state: &GatewayState, mut task: Task) -> serde_json::Value {
     let statuses = design_doc_statuses(state, &task).await;
     let task_id = task.id.clone();
+    let pending = match state.design_doc_status.as_ref() {
+        Some(reader) => reader.pending_writebacks().await.ok(),
+        None => None,
+    };
+    if let Some(pending) = pending.as_ref() {
+        if wait_proposal_for_task(pending, &task_id).is_none()
+            && task.input.get("wait_reason").and_then(|v| v.as_str())
+                == Some("awaiting_design_doc_projection")
+        {
+            if let Some(obj) = task.input.as_object_mut() {
+                obj.remove("wait_reason");
+                obj.remove("wait_proposal");
+            }
+            if let Err(e) = state.orchestrator.replace_task(task.clone()).await {
+                tracing::warn!(task_id, error = %e, "could not clear resolved design-doc wait");
+            }
+        }
+    }
     let mut reply = task_reply(task);
     if !statuses.is_empty() {
         reply["design_docs_status"] = serde_json::Value::Array(statuses);
     }
-    if let Some(reader) = state.design_doc_status.as_ref() {
-        if let Ok(pending) = reader.pending_writebacks().await {
-            if let Some(wb) = wait_proposal_for_task(&pending, &task_id) {
-                reply["wait_reason"] = serde_json::json!("awaiting_design_doc_projection");
-                reply["wait_proposal"] = serde_json::json!({
-                    "doc_path": wb.doc_path,
-                    "proposed_sha256": wb.proposed_sha256,
-                    "at": wb.at,
-                });
-            }
-        }
+    if let Some(wb) = pending
+        .as_ref()
+        .and_then(|pending| wait_proposal_for_task(pending, &task_id))
+    {
+        reply["wait_reason"] = serde_json::json!("awaiting_design_doc_projection");
+        reply["wait_proposal"] = serde_json::json!({
+            "doc_path": wb.doc_path,
+            "proposed_sha256": wb.proposed_sha256,
+            "at": wb.at,
+        });
     }
     reply
 }

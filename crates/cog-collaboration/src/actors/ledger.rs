@@ -192,6 +192,11 @@ impl LedgerView {
             round_repo,
         };
         for task in tasks {
+            if task.input.get("wait_reason").and_then(|v| v.as_str())
+                == Some("awaiting_design_doc_projection")
+            {
+                continue;
+            }
             let Some(mut item) = task.ledger_item() else {
                 continue;
             };
@@ -2131,6 +2136,15 @@ mod tests {
                 "缺的是：还写着差距 ｜ touches: crates/c.rs",
             ),
             make("N06", TaskStatus::Pending, "缺的是：没标触点"),
+            {
+                let mut waiting = make(
+                    "N07",
+                    TaskStatus::Pending,
+                    "缺的是：等文档投影 ｜ touches: crates/d.rs",
+                );
+                waiting.input["wait_reason"] = serde_json::json!("awaiting_design_doc_projection");
+                waiting
+            },
         ];
         let view = LedgerView::from_tasks("任务图 test".into(), &tasks, Some("/repo".into()));
         let ids: Vec<&str> = view.items.iter().map(|i| i.id.as_str()).collect();
@@ -2161,6 +2175,7 @@ mod tests {
         );
         assert!(!view.touches.contains_key("N04"), "unknown 不是一份触点");
         assert!(!ids.contains(&"N06"), "未标触点的条目不进批");
+        assert!(!ids.contains(&"N07"), "等待文档投影的条目不进批");
     }
 
     /// 库连上了而一条也没有 = 0 条（`Ok` 的空视图）；读不到是 `Err`。两者不混。

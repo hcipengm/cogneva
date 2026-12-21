@@ -361,6 +361,43 @@ fn sync_error_response(error: cog_core::SFError) -> Response {
     (status, Json(json!({"error": error.to_string()}))).into_response()
 }
 
+async fn mark_task_waiting(
+    state: &Arc<GatewayState>,
+    task_id: Option<&str>,
+    facts: &[cog_core::contract::event_doc_sync::DocSyncFact],
+) {
+    let (Some(task_id), Some(fact)) = (
+        task_id,
+        facts
+            .iter()
+            .find(|fact| fact.action == "writeback_proposed"),
+    ) else {
+        return;
+    };
+    let Ok(Some(mut task)) = state.orchestrator.get_task_checked(task_id).await else {
+        return;
+    };
+    if !task.input.is_object() {
+        task.input = serde_json::json!({});
+    }
+    if let Some(obj) = task.input.as_object_mut() {
+        obj.insert(
+            "wait_reason".into(),
+            serde_json::json!("awaiting_design_doc_projection"),
+        );
+        obj.insert(
+            "wait_proposal".into(),
+            serde_json::json!({
+                "doc_path": fact.doc_path,
+                "proposed_sha256": fact.proposed_sha256,
+            }),
+        );
+    }
+    if let Err(e) = state.orchestrator.replace_task(task).await {
+        tracing::warn!(task_id, error = %e, "could not mark task awaiting design-doc projection");
+    }
+}
+
 /// `POST /api/v1/wiki/doc-sync/project` — project the private repository
 /// snapshot into the cluster wiki and record the resulting facts.
 pub async fn doc_sync_project_handler(
@@ -582,7 +619,10 @@ pub async fn doc_sync_writeback_handler(
         )
         .await
     {
-        Ok(facts) => (StatusCode::OK, Json(json!({"facts": facts}))).into_response(),
+        Ok(facts) => {
+            mark_task_waiting(&state, req.task_id.as_deref(), &facts).await;
+            (StatusCode::OK, Json(json!({"facts": facts}))).into_response()
+        }
         Err(error) => sync_error_response(error),
     }
 }
@@ -648,7 +688,10 @@ pub async fn doc_sync_principle_writeback_handler(
         )
         .await
     {
-        Ok(facts) => (StatusCode::OK, Json(json!({"facts": facts}))).into_response(),
+        Ok(facts) => {
+            mark_task_waiting(&state, req.task_id.as_deref(), &facts).await;
+            (StatusCode::OK, Json(json!({"facts": facts}))).into_response()
+        }
         Err(error) => sync_error_response(error),
     }
 }
