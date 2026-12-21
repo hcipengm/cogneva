@@ -202,6 +202,26 @@ fn reusable_completion_verdict(
     Some((ok, reason))
 }
 
+/// 声明了当前没有适配器的可观察面时，这一条只能记 `unmeasured`，
+/// 不能退回代码 diff、也不能调用 evaluator 判通过。
+fn unmeasured_surface_reason(
+    surfaces: &[cog_core::contract::observable_surface::ObservableSurface],
+) -> Option<String> {
+    surfaces
+        .iter()
+        .find(|surface| {
+            let kind = surface.kind.trim();
+            let adapter = surface.adapter.trim();
+            kind != "code_tree" || adapter != "git_diff"
+        })
+        .map(|surface| {
+            format!(
+                "unmeasured: 可观察面 {} ({}) 没有可用观察适配器 {}",
+                surface.kind, surface.selector, surface.adapter
+            )
+        })
+}
+
 async fn completion_missing(
     evaluator: &EvaluatorActor,
 ) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
@@ -363,6 +383,10 @@ async fn completion_missing(
                 .and_then(|value| value.as_str())
                 .map(str::to_string);
             design_docs = task.design_docs.clone();
+            if let Some(reason) = unmeasured_surface_reason(&task.observable_surfaces()) {
+                missing.push((item.id.clone(), reason));
+                continue;
+            }
             // 验证结论绑 (task_id, 终态哈希, 变更内容指纹)：同一变更（rebase 后
             // 新增/删除行不变）直接复用结论，不重新调用 evaluator。
             if let Some((ok, reason)) = reusable_completion_verdict(
@@ -570,6 +594,30 @@ mod tests {
         };
         let gaps = gap_reasons(&result, &[item("A"), item("B")]);
         assert_eq!(gaps, vec![("B".to_string(), "still missing".to_string())]);
+    }
+
+    #[test]
+    fn a_declared_surface_without_an_adapter_is_unmeasured_not_passed() {
+        use cog_core::contract::observable_surface::ObservableSurface;
+        let code = ObservableSurface {
+            id: Some("A".into()),
+            kind: "code_tree".into(),
+            selector: "crates/x/src/lib.rs".into(),
+            adapter: "git_diff".into(),
+            read_params: serde_json::json!({}),
+            canonicalization: "paths+lines".into(),
+            expected_literal: None,
+        };
+        assert!(unmeasured_surface_reason(std::slice::from_ref(&code)).is_none());
+        let doc = ObservableSurface {
+            kind: "database".into(),
+            selector: "table users".into(),
+            adapter: "sql_query".into(),
+            ..code
+        };
+        let reason = unmeasured_surface_reason(std::slice::from_ref(&doc))
+            .expect("missing adapter must be unmeasured");
+        assert!(reason.starts_with("unmeasured:"), "{reason}");
     }
 
     #[test]
