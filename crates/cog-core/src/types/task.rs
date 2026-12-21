@@ -1324,30 +1324,19 @@ impl Task {
         )
     }
 
-    /// 这条待办此刻的五格。字段是正本；字段全空时退回 `input[ITEM_INPUT_KEY]`
-    /// （过渡期的旧入口/旧行）。状态按任务的当前状态与差距现算。
+    /// 这条待办此刻的五格。字段是唯一正本；三格全空即不是待办，答 `None`。
+    /// 状态按任务的当前状态与差距现算。
     pub fn ledger_item(&self) -> Option<crate::contract::ledger_item::LedgerItem> {
-        let mut item = if !self.terminal.is_empty() || !self.now.is_empty() || !self.gap.is_empty()
-        {
-            crate::contract::ledger_item::LedgerItem {
-                id: self.id.clone(),
-                terminal: self.terminal.clone(),
-                now: self.now.clone(),
-                gap: self.gap.clone(),
-                state: Default::default(),
-            }
-        } else {
-            let raw = self
-                .input
-                .get(crate::contract::ledger_item::ITEM_INPUT_KEY)?
-                .clone();
-            crate::logged_ok!(serde_json::from_value::<
-                crate::contract::ledger_item::LedgerItem,
-            >(raw))?
+        if self.terminal.is_empty() && self.now.is_empty() && self.gap.is_empty() {
+            return None;
+        }
+        let mut item = crate::contract::ledger_item::LedgerItem {
+            id: self.id.clone(),
+            terminal: self.terminal.clone(),
+            now: self.now.clone(),
+            gap: self.gap.clone(),
+            state: Default::default(),
         };
-        // 差距用**读出来的那一条**的（字段或输入里的旧副本），状态仍按任务行的结局算：
-        // 字段为空、三格只在输入里的旧行，用任务行自己的空差距判会把「完成却还差着」
-        // 读成终态。
         item.state = crate::contract::ledger_item::LedgerState::from_outcome(
             self.status == TaskStatus::Completed,
             &item.gap,
@@ -2122,6 +2111,25 @@ mod tests {
         task.gap = "撤回：依赖失败".into();
         task.status = TaskStatus::Cancelled;
         assert_eq!(task.ledger_state(), LedgerState::Open);
+    }
+
+    /// 任务字段是唯一读法：只在输入副本里写着三格的旧任务不再被读成待办。
+    #[test]
+    fn an_input_only_item_is_not_read_back_as_task_cells() {
+        use crate::contract::ledger_item::{LedgerItem, ITEM_INPUT_KEY};
+        let item = LedgerItem {
+            id: "L1".into(),
+            terminal: "到终态".into(),
+            now: "此刻".into(),
+            gap: "缺的是：接线".into(),
+            state: Default::default(),
+        };
+        let task = Task::new(
+            "L1",
+            TaskType::DagNode,
+            serde_json::json!({ ITEM_INPUT_KEY: serde_json::to_value(&item).unwrap() }),
+        );
+        assert!(task.ledger_item().is_none());
     }
 
     /// 写事实时旧入口留在输入里的副本退休：字段留下，输入里不再有第二个落点。
