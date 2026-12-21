@@ -4740,6 +4740,13 @@ spec:
             image: registry.example.invalid/cogneva:render-golden
             imagePullPolicy: Always
             name: tighten-credential-surface
+            resources:
+              limits:
+                cpu: 100m
+                memory: 128Mi
+              requests:
+                cpu: 10m
+                memory: 16Mi
             securityContext:
               runAsNonRoot: false
               runAsUser: 0
@@ -4971,6 +4978,13 @@ spec:
             image: registry.example.invalid/cogneva:render-golden
             imagePullPolicy: Always
             name: tighten-credential-surface
+            resources:
+              limits:
+                cpu: 100m
+                memory: 128Mi
+              requests:
+                cpu: 10m
+                memory: 16Mi
             securityContext:
               runAsNonRoot: false
               runAsUser: 0
@@ -5062,6 +5076,13 @@ spec:
             image: registry.example.invalid/cogneva:render-golden
             imagePullPolicy: Always
             name: tighten-credential-surface
+            resources:
+              limits:
+                cpu: 100m
+                memory: 128Mi
+              requests:
+                cpu: 10m
+                memory: 16Mi
             securityContext:
               runAsNonRoot: false
               runAsUser: 0
@@ -5201,6 +5222,13 @@ spec:
             image: registry.example.invalid/cogneva:render-golden
             imagePullPolicy: Always
             name: tighten-credential-surface
+            resources:
+              limits:
+                cpu: 100m
+                memory: 128Mi
+              requests:
+                cpu: 10m
+                memory: 16Mi
             securityContext:
               runAsNonRoot: false
               runAsUser: 0
@@ -6477,9 +6505,9 @@ metadata:
   namespace: cogneva
 spec:
   hard:
-    limits.cpu: '77'
-    limits.memory: 147Gi
+    limits.cpu: '75'
+    limits.memory: 143Gi
     pods: '58'
-    requests.cpu: '21'
-    requests.memory: 36Gi
+    requests.cpu: '18'
+    requests.memory: 31Gi
     requests.storage: 2308Gi
