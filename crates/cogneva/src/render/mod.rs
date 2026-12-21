@@ -724,8 +724,10 @@ fn preserve_live_container_resources(
     for doc in docs.iter_mut() {
         let kind = doc.get("kind").and_then(Value::as_str).unwrap_or_default();
         let pod_pointer = match kind {
-            "CronJob" => "/spec/jobTemplate/spec/template/spec",
-            "Deployment" | "StatefulSet" | "DaemonSet" => "/spec/template/spec",
+            "CronJob" => cog_core::contract::env_supersede::CRONJOB_POD_TEMPLATE,
+            "Deployment" | "StatefulSet" | "DaemonSet" => {
+                cog_core::contract::env_supersede::POD_TEMPLATE
+            }
             _ => continue,
         };
         let Some(workload) = doc
