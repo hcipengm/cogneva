@@ -4047,6 +4047,7 @@ fn measure_tree(dir: &Path) -> std::io::Result<(u64, u64)> {
             } else if ty.is_file() {
                 bytes += entry.metadata()?.len();
                 files += 1;
+                cog_core::progress::beat(DATA_PROGRESS_TASK);
             } else if ty.is_symlink() {
                 tracing::warn!(
                     path = %entry.path().display(),
@@ -4080,6 +4081,9 @@ fn count_csv_rows(path: &Path) -> std::io::Result<i64> {
         if n == 0 {
             break;
         }
+        // 数一张大表的行要整份读过去：每读一块记一拍，演练的存活探针才看得见
+        // 「还在数」，而不是把一条正常的逐表对数读成静默卡死。
+        cog_core::progress::beat(DATA_PROGRESS_TASK);
         for &b in &buf[..n] {
             last_byte = Some(b);
             if in_quotes {
