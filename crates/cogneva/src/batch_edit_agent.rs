@@ -152,8 +152,8 @@ async fn completion_missing(
 
     let mut backend: Option<Arc<dyn cog_core::StateBackend>> = None;
     let mut round_events: Option<Arc<dyn cog_core::RoundEvents>> = None;
-    match std::env::var(cog_core::env::DATABASE_URL) {
-        Ok(url) => match sqlx::PgPool::connect(&url).await {
+    if let Ok(url) = std::env::var(cog_core::env::DATABASE_URL) {
+        match sqlx::PgPool::connect(&url).await {
             Ok(pool) => {
                 let writer =
                     std::env::var("COGNEVA_WRITER").unwrap_or_else(|_| "worker".to_string());
@@ -166,8 +166,7 @@ async fn completion_missing(
             Err(error) => {
                 tracing::warn!(%error, "完成判连不上任务图数据库；按文件台账模式继续");
             }
-        },
-        Err(_) => {}
+        }
     }
     let view = ledger::load_view(backend.as_deref())
         .await
