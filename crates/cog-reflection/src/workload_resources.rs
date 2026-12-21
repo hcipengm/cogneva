@@ -516,11 +516,19 @@ pub struct Declared {
 pub struct LimitWindowFacts {
     /// 窗口覆盖满：桶里最老的样本比窗口起点还老（整整一个 `WINDOW_SECS`）。
     pub covered: bool,
-    /// 末尾静默：窗口内没有 OOMKilled（容器侧），且节流样本里没有超过目标的
-    /// 限流（Job 侧，阈值由 `THROTTLE_TARGET` 这唯一一处导出）。
+    /// 末尾静默：窗口内没有 OOMKilled（容器侧）。CPU 侧没有节流读数时不能
+    /// 把「安静」当作节流证据——见 [`limits_follow_the_window`]。
     pub quiet: bool,
     /// 窗口内某次 OOMKilled 给出的地板（`limit_after_oom`）。
     pub oom_floor_bytes: Option<u64>,
+    /// 窗口里至少有一个 CPU 样本贴到了已声明的上限。CPU 用量在 cgroup 配额
+    /// 被用满时是**被截断的读数**（`capped`）：它证明需求 ≥ 上限，不证明需求
+    /// 只有这么大。这是上限不够的直接证据。
+    pub cpu_saturated: bool,
+    /// 命名空间准入默认层给每个容器导出的 CPU 上限（容量律的等分份额）。
+    /// 饱和时用它把被历史读数压坏的上限拉回一个由容量导出的起点；没有读数
+    /// 时只按同一余量抬一格，绝不当成 0。
+    pub cpu_default_limit_millicores: Option<u64>,
 }
 
 /// 上限的一步：抬按实测，降按同一扇窗的峰值，每拍至多一格，且不低于地板。
@@ -531,13 +539,19 @@ pub fn limit_step(current: u64, desired: u64, floor: u64, quantum: u64) -> u64 {
     current.saturating_sub(quantum).max(desired).max(floor)
 }
 
-/// 上限的单一路：窗口覆盖满且末尾静默时才允许收缩；其余情形与旧行为一致。
+/// 上限的单一路：CPU 上限只抬不降；内存上限在窗口覆盖满且末尾静默时
+/// 允许每拍降一格。
 ///
-/// 历史：2026-11-24 的现网，seaweedfs 空闲读数把 CPU 上限从 1000m 压到 10m，
-/// 容器起不来、样本更小、上限更小——被自己的空闲读数关在门外。所以默认仍是
-/// **只抬不降**：峰值只能证明上限不够。只有在**整窗有证据（覆盖满）且没有
-/// 反例（窗口内无 OOMKilled、节流不超目标）**时，它才同时证明上限太高，此时
-/// 允许每拍降一格，且不低于请求与 OOM 反例给出的地板。
+/// 为什么 CPU 上限不降：容器样本来自 metrics-server，只有均值，没有节流读数。
+/// 当容器被 CPU 上限掐住时，它的用量读数停在限额上，看起来比实际需求小——
+/// 拿这样的读数去降上限等于把「量不到的需求」写成「量为零」。历史
+/// 2026-11-24 与 2026-12-21 两次实测都因此把 seaweedfs 的 CPU 上限压到 10m/20m，
+/// 容器起不来、S3 请求超时。要允许 CPU 上限收缩，必须先有节流读数作为反例
+/// （Job 那条路已有 `RunSample.throttled_ratio`，容器这条路没有）。
+///
+/// 反过来，窗口里出现贴着声明上限的样本（`cpu_saturated`）说明当前上限正在
+/// 截断读数：把上限抬到 `max(需求读数×余量, 声明上限×余量, 默认层等分上限)`，
+/// 不允许它继续停在被压坏的小值上。内存侧仍用 OOMKilled 作为反例与地板。
 pub fn limits_follow_the_window(
     targets: &mut Targets,
     declared: &Declared,
@@ -549,13 +563,23 @@ pub fn limits_follow_the_window(
         .max(facts.oom_floor_bytes.unwrap_or(0));
     let declared_cpu = declared.cpu_limit_millicores.unwrap_or(0);
     let declared_memory = declared.memory_limit_bytes.unwrap_or(0);
+
+    let mut cpu_limit = targets
+        .cpu_limit_millicores
+        .max(declared_cpu)
+        .max(cpu_floor);
+    if facts.cpu_saturated {
+        let floored = declared_cpu.max(cpu_floor);
+        cpu_limit = cpu_limit
+            .max(quantize_up(
+                scale_by_headroom(floored),
+                CPU_QUANTUM_MILLICORES,
+            ))
+            .max(facts.cpu_default_limit_millicores.unwrap_or(0));
+    }
+    targets.cpu_limit_millicores = cpu_limit;
+
     if facts.covered && facts.quiet {
-        targets.cpu_limit_millicores = limit_step(
-            declared_cpu.max(cpu_floor),
-            targets.cpu_limit_millicores,
-            cpu_floor,
-            CPU_QUANTUM_MILLICORES,
-        );
         targets.memory_limit_bytes = limit_step(
             declared_memory.max(memory_floor),
             targets.memory_limit_bytes,
@@ -563,10 +587,6 @@ pub fn limits_follow_the_window(
             MEMORY_QUANTUM_BYTES,
         );
     } else {
-        targets.cpu_limit_millicores = targets
-            .cpu_limit_millicores
-            .max(declared_cpu)
-            .max(cpu_floor);
         targets.memory_limit_bytes = targets
             .memory_limit_bytes
             .max(declared_memory)
@@ -1150,6 +1170,18 @@ impl Window {
                 .front()
                 .is_some_and(|sample| sample.at <= now.saturating_sub(WINDOW_SECS))
         })
+    }
+
+    /// 这一桶里是否有一个 CPU 用量样本贴到了声明上限。
+    ///
+    /// 样本在上限处被截断：它只证明需求至少到过这个数，不能用来证明上限太高。
+    pub fn cpu_saturated(&self, key: &str, declared_limit_millicores: Option<u64>) -> bool {
+        let Some(limit) = declared_limit_millicores.filter(|limit| *limit > 0) else {
+            return false;
+        };
+        self.entries
+            .get(key)
+            .is_some_and(|bucket| bucket.iter().any(|sample| sample.cpu_millicores >= limit))
     }
 
     /// 这一桶的目标；样本的跨度不到一个采样节拍时没有答案。
@@ -2876,6 +2908,25 @@ pub async fn round(
     let workloads = parse_workloads(&workload_list);
     let known: std::collections::BTreeSet<String> =
         workloads.iter().map(|w| w.name.clone()).collect();
+    // 默认层提前读：容器目标那一圈要用它的默认 CPU 上限作为「观测到饱和后
+    // 的恢复起点」；末尾写回默认层时复用同一份对象，不读第二次。
+    let limit_range_raw = kubectl(&[
+        "get",
+        "limitrange",
+        LIMIT_RANGE_NAME,
+        "-n",
+        ns,
+        "-o",
+        "json",
+    ])
+    .await;
+    let cpu_default_limit_millicores = limit_range_raw
+        .as_ref()
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|object| parse_limit_range(&object))
+        .map(|reading| reading.current.cpu_limit_millicores)
+        .filter(|limit| *limit > 0);
 
     // HPA 读取失败不截断资源回路：没有 HPA 读数时，带 `replica-policy: hpa`
     // 的工作负载保持现值并发布 seed，绝不会退回到直接写 Deployment 的旧路。
@@ -3265,6 +3316,8 @@ pub async fn round(
                         covered: window.covers_window(&key, now),
                         quiet: oom.is_none(),
                         oom_floor_bytes: oom.map(|kill| limit_after_oom(kill.limit_bytes)),
+                        cpu_saturated: window.cpu_saturated(&key, declared.cpu_limit_millicores),
+                        cpu_default_limit_millicores,
                     };
                     limits_follow_the_window(&mut targets, &declared, &limit_facts);
                     // 被杀过的上限不是「够不够」的估计，是一个反例：容器带着
@@ -3437,7 +3490,7 @@ pub async fn round(
     // 条律的第二个调用点——输入还是这一拍算出的容器请求，只是把「每个容器
     // 的目标」收成「这里典型的一个」。写回对象是必须的一步：准入读的是对象
     // 上的默认值，不是这条回路的读数面；不写回，量到的形状就只停在读数上。
-    match kubectl(&["get", "limitrange", LIMIT_RANGE_NAME, "-n", ns, "-o", "json"]).await {
+    match limit_range_raw {
         Ok(raw) => match serde_json::from_str::<Value>(&raw).ok() {
             Some(object) => match parse_limit_range(&object) {
                 Some(reading) => {
@@ -3677,9 +3730,9 @@ mod tests {
         );
     }
 
-    /// 整窗有证据且末尾静默：上限每拍降一格，且不低于 request。
+    /// 整窗有证据且末尾静默：内存上限每拍降一格；CPU 上限缺节流读数，不能降。
     #[test]
-    fn a_full_quiet_window_lowers_the_limit_one_step() {
+    fn a_full_quiet_window_lowers_only_the_memory_limit() {
         let declared = Declared {
             cpu_limit_millicores: Some(1000),
             memory_limit_bytes: Some(1024 * 1024 * 1024),
@@ -3692,19 +3745,60 @@ mod tests {
             &LimitWindowFacts {
                 covered: true,
                 quiet: true,
-                oom_floor_bytes: None,
+                ..Default::default()
             },
         );
         assert_eq!(
-            targets.cpu_limit_millicores,
-            1000 - CPU_QUANTUM_MILLICORES,
-            "一整窗都静且没有反例时，CPU 上限只降一格"
+            targets.cpu_limit_millicores, 1000,
+            "容器样本没有节流读数，CPU 上限只抬不降"
         );
         assert_eq!(
             targets.memory_limit_bytes,
             1024 * 1024 * 1024 - MEMORY_QUANTUM_BYTES,
-            "内存上限同样只降一格"
+            "内存上限有 OOM 反例与整窗覆盖，可以只降一格"
         );
+    }
+
+    /// 样本顶到声明上限＝读数被配额截断：现上限不够，抬回默认层导出的等分份额。
+    #[test]
+    fn a_saturated_cpu_limit_is_raised_from_the_derived_default() {
+        let declared = Declared {
+            cpu_limit_millicores: Some(20),
+            ..Declared::default()
+        };
+        let mut targets = size_targets(&[20; 12], &[100 * 1024 * 1024; 12]).unwrap();
+        limits_follow_the_window(
+            &mut targets,
+            &declared,
+            &LimitWindowFacts {
+                covered: true,
+                quiet: true,
+                cpu_saturated: true,
+                cpu_default_limit_millicores: Some(4020),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            targets.cpu_limit_millicores, 4020,
+            "饱和的 20m 上限说明读数被截断，不能继续停在 20m"
+        );
+    }
+
+    #[test]
+    fn a_window_sample_at_the_declared_cpu_limit_is_saturation() {
+        let mut window = Window::default();
+        window.push(
+            "Deployment/seaweedfs/seaweedfs",
+            Sample {
+                at: 10,
+                cpu_millicores: 20,
+                memory_bytes: 1,
+            },
+            10,
+        );
+        assert!(window.cpu_saturated("Deployment/seaweedfs/seaweedfs", Some(20)));
+        assert!(!window.cpu_saturated("Deployment/seaweedfs/seaweedfs", Some(100)));
+        assert!(!window.cpu_saturated("Deployment/seaweedfs/seaweedfs", None));
     }
 
     /// 窗口内有 OOMKilled：不降，哪怕峰值说它闲了一整窗。
@@ -3721,7 +3815,7 @@ mod tests {
             &LimitWindowFacts {
                 covered: true,
                 quiet: false,
-                oom_floor_bytes: None,
+                ..Default::default()
             },
         );
         assert_eq!(targets.memory_limit_bytes, 1024 * 1024 * 1024);
@@ -3741,7 +3835,7 @@ mod tests {
             &LimitWindowFacts {
                 covered: false,
                 quiet: true,
-                oom_floor_bytes: None,
+                ..Default::default()
             },
         );
         assert_eq!(targets.cpu_limit_millicores, 1000);
@@ -3763,12 +3857,13 @@ mod tests {
                 covered: true,
                 quiet: true,
                 oom_floor_bytes: Some(floor),
+                ..Default::default()
             },
         );
         assert_eq!(targets.memory_limit_bytes, floor);
     }
 
-    /// 换峰值输入 ⇒ 目标跟着变：高峰值抬过声明，低峰值降一格。
+    /// 换峰值输入 ⇒ 目标跟着变：高峰值抬过声明，低峰值的 CPU 上限不降。
     #[test]
     fn a_changed_peak_moves_the_limit() {
         let declared = Declared {
@@ -3778,16 +3873,15 @@ mod tests {
         let facts = LimitWindowFacts {
             covered: true,
             quiet: true,
-            oom_floor_bytes: None,
+            ..Default::default()
         };
         let mut low = size_targets(&[10; 12], &[20 * 1024 * 1024; 12]).unwrap();
         limits_follow_the_window(&mut low, &declared, &facts);
         let mut high = size_targets(&[2000; 12], &[20 * 1024 * 1024; 12]).unwrap();
         limits_follow_the_window(&mut high, &declared, &facts);
         assert_eq!(
-            low.cpu_limit_millicores,
-            1000 - CPU_QUANTUM_MILLICORES,
-            "低峰值的整窗只降一格"
+            low.cpu_limit_millicores, 1000,
+            "低峰值的整窗也不降 CPU 上限：没有节流读数证明余量"
         );
         assert!(
             high.cpu_limit_millicores > 1000,

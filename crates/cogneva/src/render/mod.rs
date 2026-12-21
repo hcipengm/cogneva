@@ -710,6 +710,71 @@ fn stateful_input(inputs: &Inputs, replicas: usize) -> stateful::StatefulRenderI
     }
 }
 
+/// 把活集群里每工作负载/容器的资源声明写回渲染产物。
+///
+/// 资源回路是这些声明在运行时的写者；渲染器如果继续写自己的静态种子，每次
+/// 交付 apply 都会把回路按实测抬高/收回的值改回种子，随后回路再改一次——
+/// 中间至少一次无谓的 Pod 滚动（StatefulSet 上就是数据库主从切换），而备份、
+/// 长任务会被这次滚动打断。只覆盖 `workload/container` 键：前端角色仍然由
+/// 各自的 set_resources 按 `workload` 键写入，键不存在时保留渲染器声明。
+fn preserve_live_container_resources(
+    docs: &mut [Value],
+    live: &std::collections::BTreeMap<String, ContainerResources>,
+) {
+    for doc in docs.iter_mut() {
+        let kind = doc.get("kind").and_then(Value::as_str).unwrap_or_default();
+        let pod_pointer = match kind {
+            "CronJob" => "/spec/jobTemplate/spec/template/spec",
+            "Deployment" | "StatefulSet" | "DaemonSet" => "/spec/template/spec",
+            _ => continue,
+        };
+        let Some(workload) = doc
+            .pointer("/metadata/name")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let Some(pod) = doc.pointer_mut(pod_pointer) else {
+            continue;
+        };
+        for field in ["containers", "initContainers"] {
+            let Some(containers) = pod.get_mut(field).and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for container in containers.iter_mut() {
+                let Some(container_name) = container.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some(res) = live.get(&format!("{workload}/{container_name}")) else {
+                    continue;
+                };
+                if [
+                    &res.requests_cpu,
+                    &res.requests_memory,
+                    &res.limits_cpu,
+                    &res.limits_memory,
+                ]
+                .iter()
+                .any(|value| value.trim().is_empty())
+                {
+                    continue;
+                }
+                container["resources"] = json!({
+                    "requests": {
+                        "cpu": res.requests_cpu.trim(),
+                        "memory": res.requests_memory.trim(),
+                    },
+                    "limits": {
+                        "cpu": res.limits_cpu.trim(),
+                        "memory": res.limits_memory.trim(),
+                    },
+                });
+            }
+        }
+    }
+}
+
 /// Render the ported objects for one delivery.
 pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     let replicas = stateful_replicas(inputs)?;
@@ -760,6 +825,7 @@ pub fn render(inputs: &Inputs) -> Result<Vec<Value>, RenderError> {
     out.extend(services::render(inputs));
     out.extend(network_policies::render(inputs));
     out.extend(pvcs::render(inputs));
+    preserve_live_container_resources(&mut out, &inputs.workload_resources);
     // The standard profile does not turn resourceGovernance on: no admission layer.
     if !inputs.raw && inputs.profile != Profile::Standard {
         out.push(limitrange::render(inputs, &out)?);
@@ -1161,6 +1227,52 @@ mod tests {
             config: crate::render::fixture_config(),
             raw: false,
         }
+    }
+
+    #[test]
+    fn live_container_declarations_survive_the_render_for_non_front_workloads() {
+        let mut inp = test_fixtures::a();
+        inp.workload_resources.insert(
+            "patroni/patroni".into(),
+            ContainerResources {
+                requests_cpu: "3900m".into(),
+                requests_memory: "1700Mi".into(),
+                limits_cpu: "4700m".into(),
+                limits_memory: "3600Mi".into(),
+            },
+        );
+        inp.workload_resources.insert(
+            "cogneva-backup/backup".into(),
+            ContainerResources {
+                requests_cpu: "160m".into(),
+                requests_memory: "220Mi".into(),
+                limits_cpu: "1".into(),
+                limits_memory: "2Gi".into(),
+            },
+        );
+        let docs = render(&inp).unwrap();
+        let patroni = docs
+            .iter()
+            .find(|d| d["kind"] == "StatefulSet" && d["metadata"]["name"] == "patroni")
+            .expect("patroni StatefulSet");
+        assert_eq!(
+            patroni["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["cpu"],
+            "4700m",
+            "renderer must keep the live declaration the adaptive loop wrote"
+        );
+        assert_eq!(
+            patroni["spec"]["template"]["spec"]["containers"][0]["resources"]["requests"]["memory"],
+            "1700Mi"
+        );
+        let backup = docs
+            .iter()
+            .find(|d| d["kind"] == "CronJob" && d["metadata"]["name"] == "cogneva-backup")
+            .expect("backup CronJob");
+        assert_eq!(
+            backup["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["resources"]
+                ["limits"]["memory"],
+            "2Gi"
+        );
     }
 
     #[test]
