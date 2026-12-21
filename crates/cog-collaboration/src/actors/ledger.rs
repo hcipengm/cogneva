@@ -279,10 +279,7 @@ pub async fn load_view(backend: Option<&dyn cog_core::StateBackend>) -> Result<L
         return Err(missing_backend_message(&workspace));
     };
     let tasks = backend
-        .dag_get_tasks_of_type(
-            &workspace,
-            cog_core::contract::ledger_item::LEDGER_ITEM_KIND,
-        )
+        .dag_get_all_tasks(&workspace)
         .await
         .map_err(|e| format!("任务图读不到（工作区 {workspace}）：{e}"))?;
     Ok(LedgerView::from_tasks(
@@ -2110,11 +2107,7 @@ mod tests {
     fn the_task_graph_is_the_same_five_cells_as_the_file() {
         use cog_core::{Task, TaskStatus, TaskType};
         let make = |id: &str, status: TaskStatus, gap: &str| {
-            let mut task = Task::new(
-                id,
-                TaskType::Custom("ledger_item".into()),
-                serde_json::json!({}),
-            );
+            let mut task = Task::new(id, TaskType::DagNode, serde_json::json!({}));
             task = task.with_cells("到终态", "现在", gap);
             task.status = status;
             task

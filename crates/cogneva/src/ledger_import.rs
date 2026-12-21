@@ -156,7 +156,7 @@ pub fn parse_rows(markdown: &str) -> Vec<LedgerRow> {
 pub fn task_of(row: &LedgerRow, source: &str, task_id: &str) -> Task {
     let mut task = Task::new(
         task_id,
-        TaskType::Custom(cog_core::contract::ledger_item::LEDGER_ITEM_KIND.into()),
+        TaskType::DagNode,
         serde_json::json!({ "imported_from": source, "source_row": row.id }),
     );
     task = task.with_cells(row.terminal.clone(), row.now.clone(), row.gap.clone());
