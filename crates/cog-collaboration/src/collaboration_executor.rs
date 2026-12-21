@@ -1339,6 +1339,10 @@ impl CollaborationExecutor {
         let ledger = self.principle_ledger.as_ref()?;
         let paths = named_paths(&task.input);
         if paths.is_empty() {
+            tracing::info!(
+                task_id = %task.id,
+                "no applicable principles: the task names no scope/theme paths"
+            );
             return None;
         }
         // No fixed per-task cap: the ledger returns every principle whose gate
