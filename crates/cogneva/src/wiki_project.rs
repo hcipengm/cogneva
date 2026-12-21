@@ -24,7 +24,13 @@ SUBCOMMANDS:
         Read a design-document bundle JSON on stdin, write each document into
         the runtime wiki, verify its sha256 by reading it back, and record the
         projected doc_sync facts. The bundle is refused as a whole when any
-        entry has a bad path, duplicate, or mismatched sha256.";
+        entry has a bad path, duplicate, or mismatched sha256.
+    pending-writebacks [--database-url <url>]
+        Print the pending writeback proposals as JSON with their proposed
+        document bytes decoded, so the host can commit them to the private
+        repository and re-project them automatically.
+    record-writeback-conflict [--database-url <url>]
+        Read one conflict JSON object on stdin and append its doc_sync fact.";
 
 fn resolve_database_url(flag: Option<&str>) -> SFResult<String> {
     if let Some(url) = flag.map(str::trim).filter(|s| !s.is_empty()) {
@@ -147,30 +153,116 @@ async fn project_bundle(database_url: &str) -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
+fn decode_pending_content(doc_path: &str, bytes: &[u8]) -> Result<String, String> {
+    if doc_path.starts_with("principles/") {
+        let sealed: cog_core::SealedBundle = serde_json::from_slice(bytes)
+            .map_err(|e| format!("{doc_path}: sealed principle writeback is not JSON: {e}"))?;
+        use base64::Engine as _;
+        let payload = base64::engine::general_purpose::STANDARD
+            .decode(&sealed.payload)
+            .map_err(|e| format!("{doc_path}: sealed payload is not base64: {e}"))?;
+        return String::from_utf8(payload)
+            .map_err(|e| format!("{doc_path}: sealed payload is not UTF-8: {e}"));
+    }
+    String::from_utf8(bytes.to_vec())
+        .map_err(|e| format!("{doc_path}: proposed design document is not UTF-8: {e}"))
+}
+
+async fn pending_writebacks(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let pool = sqlx::PgPool::connect(database_url).await?;
+    let state = cog_storage::doc_sync_state(&pool).await?;
+    let config = crate::config_loader::load();
+    let objects = crate::object_store::backend(&config)?;
+    let mut rows = Vec::new();
+    for wb in state.writebacks.iter().filter(|wb| wb.state == "pending") {
+        let bytes = objects.get(&wb.object_ref).await?.ok_or_else(|| {
+            format!(
+                "{}: pending writeback object {} is missing",
+                wb.doc_path, wb.object_ref
+            )
+        })?;
+        let content = decode_pending_content(&wb.doc_path, &bytes)?;
+        rows.push(serde_json::json!({
+            "doc_path": wb.doc_path,
+            "base_rev": wb.base_rev,
+            "base_sha256": wb.base_sha256,
+            "proposed_sha256": wb.proposed_sha256,
+            "object_ref": wb.object_ref,
+            "author": wb.author,
+            "content": content,
+        }));
+    }
+    println!("{}", serde_json::to_string(&rows)?);
+    Ok(())
+}
+
+async fn record_writeback_conflict(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text)?;
+    let req: serde_json::Value = serde_json::from_str(&text)?;
+    let field = |key: &str| -> Result<String, Box<dyn std::error::Error>> {
+        req.get(key)
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .ok_or_else(|| format!("conflict needs `{key}`").into())
+    };
+    let writer = std::env::var(cog_core::env::DEPLOYMENT_NAME_ENV)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "wiki-writeback".to_string());
+    let fact = DocSyncFact {
+        action: "conflict".into(),
+        doc_path: field("doc_path")?,
+        source_rev: Some(field("source_rev")?),
+        sha256: Some(field("sha256")?),
+        base_rev: Some(field("base_rev")?),
+        base_sha256: Some(field("base_sha256")?),
+        proposed_sha256: None,
+        object_ref: None,
+        commit: None,
+        wiki_path: None,
+        reason: Some(field("reason")?),
+        task_id: None,
+        agent_id: Some(field("actor").unwrap_or_else(|_| "wiki-writeback".to_string())),
+    };
+    let pool = sqlx::PgPool::connect(database_url).await?;
+    let event_id = cog_storage::record_doc_sync(&pool, &writer, fact).await?;
+    println!("{event_id}");
+    Ok(())
+}
+
 async fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let Some(sub) = args.first().map(String::as_str) else {
         return Err(format!("wiki needs a subcommand\n\n{USAGE}").into());
     };
-    match sub {
-        "project-bundle" => {
-            let mut database_url: Option<String> = None;
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--database-url" => {
-                        i += 1;
-                        let value = args.get(i).ok_or("--database-url needs a value")?.clone();
-                        database_url = Some(value);
-                    }
-                    other => return Err(format!("unknown option {other}\n\n{USAGE}").into()),
+    let sub = sub;
+    if matches!(
+        sub,
+        "project-bundle" | "pending-writebacks" | "record-writeback-conflict"
+    ) {
+        let mut database_url: Option<String> = None;
+        let mut i = 1;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--database-url" => {
+                    i += 1;
+                    let value = args.get(i).ok_or("--database-url needs a value")?.clone();
+                    database_url = Some(value);
                 }
-                i += 1;
+                other => return Err(format!("unknown option {other}\n\n{USAGE}").into()),
             }
-            let url = resolve_database_url(database_url.as_deref())?;
-            project_bundle(&url).await
+            i += 1;
         }
-        other => Err(format!("unknown wiki subcommand {other:?}\n\n{USAGE}").into()),
+        let url = resolve_database_url(database_url.as_deref())?;
+        return match sub {
+            "project-bundle" => project_bundle(&url).await,
+            "pending-writebacks" => pending_writebacks(&url).await,
+            "record-writeback-conflict" => record_writeback_conflict(&url).await,
+            _ => unreachable!(),
+        };
     }
+    Err(format!("unknown wiki subcommand {sub:?}\n\n{USAGE}").into())
 }
 
 pub async fn run_from_args() -> Result<(), Box<dyn std::error::Error>> {
@@ -179,4 +271,29 @@ pub async fn run_from_args() -> Result<(), Box<dyn std::error::Error>> {
         .skip(1)
         .collect();
     run(&args).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_pending_content;
+
+    #[test]
+    fn a_pending_design_document_is_utf8_and_a_sealed_principle_is_unwrapped() {
+        assert_eq!(
+            decode_pending_content("internal-docs/x.md", b"# body").unwrap(),
+            "# body"
+        );
+        use base64::Engine as _;
+        let sealed = serde_json::json!({
+            "alg": "ed25519",
+            "key_id": "k1",
+            "payload": base64::engine::general_purpose::STANDARD.encode(b"principle body"),
+            "signature": "sig",
+        });
+        assert_eq!(
+            decode_pending_content("principles/x.md", sealed.to_string().as_bytes()).unwrap(),
+            "principle body"
+        );
+        assert!(decode_pending_content("principles/x.md", b"not json").is_err());
+    }
 }
