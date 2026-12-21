@@ -1016,6 +1016,10 @@ fn ledger_repo() -> Option<String> {
 }
 
 /// 轮书上记着的代码 rev（没有开着一轮或读不到：`None`）。
+pub fn active_round_code_rev(repo: &str) -> Option<String> {
+    round_code_rev(repo)
+}
+
 fn round_code_rev(repo: &str) -> Option<String> {
     let (sha, ok) = git(repo, &["rev-parse", "--verify", "--quiet", ROUND_REF]);
     if !ok || sha.is_empty() {

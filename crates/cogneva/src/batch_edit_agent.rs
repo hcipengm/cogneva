@@ -197,6 +197,42 @@ async fn completion_missing(
         return Ok(Vec::new());
     }
 
+    // 编辑改完验证的防空跑机械闸：从开轮时的 code_rev 到当前树必须存在
+    // 真实代码改动（diff 或未跟踪新文件）。没有改动不调用 evaluator、不进入
+    // 验证；直接把这些条目以 no_edit 缺口交回编辑循环。
+    if let Some(repo) = view.round_repo.as_deref() {
+        if let Some(base) = ledger::active_round_code_rev(repo) {
+            let tree = std::env::current_dir().map_err(|e| format!("读不到当前工作树：{e}"))?;
+            let diff = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&tree)
+                .args(["diff", "--name-only", &base])
+                .output();
+            let untracked = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&tree)
+                .args(["ls-files", "--others", "--exclude-standard"])
+                .output();
+            if let (Ok(diff), Ok(untracked)) = (diff, untracked) {
+                if diff.status.success()
+                    && untracked.status.success()
+                    && diff.stdout.iter().all(|b| b.is_ascii_whitespace())
+                    && untracked.stdout.iter().all(|b| b.is_ascii_whitespace())
+                {
+                    return Ok(selected
+                        .iter()
+                        .map(|item| {
+                            (
+                                item.id.clone(),
+                                "no_edit: 没有真实代码编辑改动；先编辑树，不调用完成判".to_string(),
+                            )
+                        })
+                        .collect());
+                }
+            }
+        }
+    }
+
     let task_graph_mode = view.origin.starts_with("任务图 ");
     type CompletionGroup = (
         String,
