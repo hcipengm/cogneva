@@ -52,8 +52,6 @@ use sqlx::{PgPool, Row};
 /// The ledger's per-call table.
 pub const LEDGER_TABLE: &str = "gateway_llm_usage";
 
-/// The durable per-window fold of [`LEDGER_TABLE`].
-
 /// 任务图的正本表。账上写了一个身份，这个身份是不是平台认得的一件活，只有
 /// 这张表能回答——账本自己没有「哪些 id 是任务」的名单，也不该抄一份：抄来的
 /// 名单会在第一次删任务的那天开始说谎。
@@ -62,6 +60,24 @@ pub const LEDGER_TABLE: &str = "gateway_llm_usage";
 /// 关联从「取一行」变成「取最新一版」：同一个 id 会有很多版修订，挑错了版本
 /// 会读到上一次的提交人。
 const TASK_GRAPH_TABLE: &str = "task_definition_read";
+
+/// One row of the closed-window usage series: window bounds, the actor ×
+/// origin × upstream × api_style key, four token counters, and the optional
+/// cache-created count.
+type UsageSeriesRow = (
+    DateTime<Utc>,
+    DateTime<Utc>,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    Option<i64>,
+);
 
 /// The last measured quota window per upstream.
 ///
@@ -2290,20 +2306,7 @@ impl LlmUsageStore {
                 rows: Vec::new(),
             });
         };
-        let rows: Vec<(
-            DateTime<Utc>,
-            DateTime<Utc>,
-            String,
-            String,
-            String,
-            String,
-            i64,
-            i64,
-            i64,
-            i64,
-            i64,
-            Option<i64>,
-        )> = sqlx::query_as(
+        let rows: Vec<UsageSeriesRow> = sqlx::query_as(
             "WITH windows AS ( \
                  SELECT gs AS window_start, gs + interval '1 hour' AS window_end \
                    FROM generate_series($1::timestamptz, $2::timestamptz - interval '1 hour', \
