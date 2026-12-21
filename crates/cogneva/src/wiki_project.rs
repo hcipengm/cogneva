@@ -196,6 +196,22 @@ async fn pending_writebacks(database_url: &str) -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+fn conflict_intent_row(
+    doc_path: &str,
+    base_rev: &str,
+    base_sha256: &str,
+    source_rev: &str,
+    sha256: &str,
+    actor: &str,
+) -> cog_core::IntentRow {
+    let text = format!(
+        "设计文档回写冲突：{doc_path} 的提案基线是 {base_rev}（{base_sha256}），\
+         私有仓当前是 {source_rev}（{sha256}）。请决定保留哪一版；\
+         其它文档与任务照常继续，不被这一条阻塞。"
+    );
+    cog_core::IntentRow::new("doc-sync-conflict", actor, "", text, None)
+}
+
 async fn record_writeback_conflict(database_url: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut text = String::new();
     std::io::stdin().read_to_string(&mut text)?;
@@ -227,8 +243,28 @@ async fn record_writeback_conflict(database_url: &str) -> Result<(), Box<dyn std
         agent_id: Some(field("actor").unwrap_or_else(|_| "wiki-writeback".to_string())),
     };
     let pool = sqlx::PgPool::connect(database_url).await?;
+    let doc_path = field("doc_path")?;
+    let base_rev = field("base_rev")?;
+    let base_sha256 = field("base_sha256")?;
+    let source_rev = field("source_rev")?;
+    let sha256 = field("sha256")?;
+    let actor = field("actor").unwrap_or_else(|_| "wiki-writeback".to_string());
     let event_id = cog_storage::record_doc_sync(&pool, &writer, fact).await?;
-    println!("{event_id}");
+    let store = cog_storage::postgres::event_log::EventLogStore::new(pool, &writer);
+    use cog_core::EventStore as _;
+    let arrival_id = store.next_event_id();
+    let intent = conflict_intent_row(
+        &doc_path,
+        &base_rev,
+        &base_sha256,
+        &source_rev,
+        &sha256,
+        &actor,
+    );
+    store
+        .append(cog_core::intent_received_event(&intent, &arrival_id))
+        .await?;
+    println!("{event_id}\t{arrival_id}");
     Ok(())
 }
 
@@ -294,5 +330,22 @@ mod tests {
             "principle body"
         );
         assert!(decode_pending_content("principles/x.md", b"not json").is_err());
+    }
+
+    #[test]
+    fn a_conflict_reflows_a_new_intent_with_both_versions() {
+        let row = super::conflict_intent_row(
+            "internal-docs/x.md",
+            "rev-a",
+            "aa",
+            "rev-b",
+            "bb",
+            "evaluator",
+        );
+        assert_eq!(row.source, "doc-sync-conflict");
+        assert_eq!(row.said_by, "evaluator");
+        assert!(row.text.contains("internal-docs/x.md"));
+        assert!(row.text.contains("rev-a"));
+        assert!(row.text.contains("rev-b"));
     }
 }
