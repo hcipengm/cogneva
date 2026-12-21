@@ -355,6 +355,19 @@ impl RalphLoop {
         self
     }
 
+    /// 这条循环把开着的一轮合上：批次已到终态或停在带根因的问属主，都不该
+    /// 让下一轮撞上一条永远开着的事件流轮次。
+    async fn close_round_if_open(&self) {
+        let Some(events) = self.round_events.as_ref() else {
+            return;
+        };
+        if let Ok(Some(round)) = events.current().await {
+            if let Err(e) = events.close(&round.round, "ralph").await {
+                tracing::warn!(round = %round.round, error = %e, "这一轮没在事件流里合上");
+            }
+        }
+    }
+
     /// 这一轮能不能开工。没有闸对象的进程与从前一样，永远能开工。
     fn paused_reason(&self) -> Option<(cog_core::contract::outcome::FailureCause, String)> {
         let gate = self.pause_gate.as_ref()?;
@@ -729,6 +742,7 @@ impl RalphLoop {
             // 一份钱已经花了、已经走到一半），下一轮不再开。`record_round` 挪到
             // 闸后面，否则"没有开始的轮"会被记成跑过一轮，读数是假的。
             if let Some((cause, reason)) = self.paused_reason() {
+                self.close_round_if_open().await;
                 return RalphVerdict::Paused {
                     cause,
                     reason,
@@ -824,6 +838,7 @@ impl RalphLoop {
 
             if passed {
                 let total_iterations = self.history.len() as u32;
+                self.close_round_if_open().await;
                 return RalphVerdict::Passed {
                     result: snapshot,
                     iterations: total_iterations,
@@ -835,7 +850,10 @@ impl RalphLoop {
                 // 停滞不是结束：说出根因，换一处，然后继续。三档都换过还没买到
                 // 进展，才带着这个根因去问属主（条目仍开着，可续跑）。
                 match self.change_one_thing() {
-                    Some(cause) => return self.question_verdict(cause),
+                    Some(cause) => {
+                        self.close_round_if_open().await;
+                        return self.question_verdict(cause);
+                    }
                     None => {
                         context["ralph_escalation"] = serde_json::json!(self.stall_escalations);
                         continue;
@@ -873,6 +891,7 @@ impl RalphLoop {
 
         // 循环没有上界，走到这里只可能是轮次计数溢出这种不可能的形态。
         // 即使如此，结局也只是「带着根因问属主」，不是「预算用完」。
+        self.close_round_if_open().await;
         self.unrecoverable_verdict("the ralph loop ended without the terminal being reached".into())
     }
 
@@ -1319,6 +1338,7 @@ impl RalphLoop {
                 if sleep_through_pace(reason).await {
                     continue;
                 }
+                self.close_round_if_open().await;
                 return self.unrecoverable_verdict(reason.clone());
             }
 
