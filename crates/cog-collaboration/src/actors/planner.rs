@@ -79,7 +79,17 @@ fn built_in_plan_contract() -> serde_json::Value {
             "id": "string: unique task id like t1, t2",
             "name": "string: short task name",
             "task_type": "string: the id of the executor this sub-task should be handed to, from task.input.executors, or a generic executor type if none of them fits",
-            "input": {"query": "string: everything the executor needs to accomplish this task"},
+            "input": {
+                "query": "string: everything the executor needs to accomplish this task",
+                "observable_surfaces": [{
+                    "kind": "string: surface kind such as code_tree, object, database, media, device or response",
+                    "selector": "string: address or selector of the surface",
+                    "adapter": "string: name of the observation adapter that reads this surface",
+                    "read_params": "object: parameters the adapter needs",
+                    "canonicalization": "string: normalization applied before fingerprinting",
+                    "expected_literal": "the measurable literal this surface must show"
+                }]
+            },
             "blocked_by": ["string: ids of tasks that must finish first, empty if none"],
             "acceptance": ["string: this sub-task's own criteria, each checkable true/false"],
             "delivers": "string: what this sub-task hands back, one of plan|change|judgement|answer|work_product"
@@ -669,6 +679,11 @@ mod tests {
             "一段自然语言，完整、准确、无歧义地描述做完之后世界是什么样。"
         );
         assert_eq!(contract["definitions"]["gap"], "差距 = 终态 − 现在。");
+        assert!(
+            contract["sub_tasks"][0]["input"]["observable_surfaces"].is_array()
+                || contract["sub_tasks"][0]["input"]["observable_surfaces"].is_object(),
+            "planner contract must request observable surface declarations"
+        );
         let item = &contract["items"][0];
         for key in ["id", "terminal", "now", "gap"] {
             assert!(

@@ -134,46 +134,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A change's content identity: paths plus added/removed lines, without the
-/// base revision, index lines, hunk headers or surrounding context. Rebase
-/// onto a new base therefore keeps the same fingerprint when the edit is the
-/// same edit.
 fn normalized_change_fingerprint(diff: &str) -> String {
-    let mut current = String::new();
-    let mut by_path: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-    for line in diff.lines() {
-        if let Some(rest) = line.strip_prefix("diff --git a/") {
-            if let Some((a, b)) = rest.split_once(" b/") {
-                current = if a == b { a.to_string() } else { b.to_string() };
-                by_path.entry(current.clone()).or_default();
-            }
-            continue;
-        }
-        if current.is_empty() {
-            continue;
-        }
-        if line.starts_with("+++ ") || line.starts_with("--- ") {
-            continue;
-        }
-        if line.starts_with('+') || line.starts_with('-') {
-            by_path
-                .entry(current.clone())
-                .or_default()
-                .push(line.to_string());
-        }
-    }
-    let mut canonical = String::new();
-    for (path, lines) in by_path {
-        canonical.push_str(&path);
-        canonical.push('\n');
-        for line in lines {
-            canonical.push_str(&line);
-            canonical.push('\n');
-        }
-    }
-    sha256_hex(canonical.as_bytes())
+    cog_core::contract::observable_surface::normalized_diff_fingerprint(diff)
 }
-
 /// Fingerprint the working tree's change against `base`, including untracked
 /// files as whole additions. `None` when the git reads fail (measured absence,
 /// never treated as an empty change).
