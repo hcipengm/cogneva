@@ -1,5 +1,5 @@
 //! 待办的五格住在任务定义里：`task.defined` 的载荷带整条 `Task`，三格是它的
-//! 一等字段（`terminal`／`now`／`gap`）；旧行回退到 `input.ledger_item`。
+//! 一等字段（`terminal`／`now`／`gap`）。
 //!
 //! 这里没有第二条 `item_defined`：带内只有任务这一族正本，同一件事记两处，
 //! 两处一漂开读的人就分不清哪一份是正本。定义写下一版，五格同时有了落点；
@@ -8,7 +8,7 @@
 
 use sqlx::PgPool;
 
-use cog_core::contract::ledger_item::{LedgerItem, LedgerState, ITEM_INPUT_KEY};
+use cog_core::contract::ledger_item::{LedgerItem, LedgerState};
 use cog_core::SFError;
 
 /// 一条待办最近一次被定义的样子；`None` 是流上没有它，或那条任务不带待办。
@@ -77,9 +77,8 @@ pub fn state_from_transition(to: Option<&str>, gap: &str) -> LedgerState {
 /// 从一条任务定义事件的载荷里读五格。载荷形状与
 /// `EventPayload::TaskDefined` 的信封一致：`{rev, workspace_id, task: {...}}`。
 ///
-/// 三格先读任务的一等字段；字段都空时退回 `input.ledger_item`（过渡期的旧入口
-/// 与旧行）。状态不读存下来的那一格：由任务 `status + gap` 现算，只有「完成且
-/// 差距为空」才是 `已落`。没有三格、也不是待办的任务答 `None`。
+/// 三格只读任务的一等字段。状态不读存下来的那一格：由任务 `status + gap` 现算，
+/// 只有「完成且差距为空」才是 `已落`。没有三格、也不是待办的任务答 `None`。
 pub fn ledger_item_of_task_attributes(attributes: &str) -> Result<Option<LedgerItem>, SFError> {
     let value: serde_json::Value = serde_json::from_str(attributes)
         .map_err(|e| SFError::Database(format!("task_defined payload: {e}")))?;
@@ -95,27 +94,15 @@ pub fn ledger_item_of_task_attributes(attributes: &str) -> Result<Option<LedgerI
     let terminal = text("terminal");
     let now = text("now");
     let gap = text("gap");
-    let mut item = if terminal.is_empty() && now.is_empty() && gap.is_empty() {
-        let Some(raw) = task
-            .get("input")
-            .and_then(|input| input.get(ITEM_INPUT_KEY))
-            .cloned()
-        else {
-            return Ok(None);
-        };
-        serde_json::from_value::<LedgerItem>(raw).map_err(|e| {
-            SFError::Database(format!(
-                "the five cells on the task definition do not parse: {e}"
-            ))
-        })?
-    } else {
-        LedgerItem {
-            id: text("id"),
-            terminal,
-            now,
-            gap,
-            state: LedgerState::Open,
-        }
+    if terminal.is_empty() && now.is_empty() && gap.is_empty() {
+        return Ok(None);
+    }
+    let mut item = LedgerItem {
+        id: text("id"),
+        terminal,
+        now,
+        gap,
+        state: LedgerState::Open,
     };
     // 状态现算：完成且差距为空／破折号才是已落；规则只在 `LedgerState::from_outcome` 一处。
     item.state = LedgerState::from_outcome(text("status") == "completed", &item.gap);
@@ -127,10 +114,16 @@ mod tests {
     use super::*;
 
     fn attributes_with(item: serde_json::Value) -> String {
+        let mut task = serde_json::json!({ "id": "L1" });
+        for key in ["terminal", "now", "gap", "status"] {
+            if let Some(value) = item.get(key) {
+                task[key] = value.clone();
+            }
+        }
         serde_json::json!({
             "rev": 1,
             "workspace_id": "ws-1",
-            "task": { "id": "L1", "input": { ITEM_INPUT_KEY: item } },
+            "task": task,
         })
         .to_string()
     }
@@ -212,6 +205,22 @@ mod tests {
             LedgerState::Open
         );
         assert_eq!(state_from_transition(None, ""), LedgerState::Open);
+    }
+
+    /// 只在输入副本里写着三格的旧形状不再被读成待办。
+    #[test]
+    fn an_input_only_copy_is_not_read_as_task_cells() {
+        let attributes = serde_json::json!({
+            "rev": 1,
+            "workspace_id": "ws-1",
+            "task": { "id": "L1", "input": { "ledger_item": {
+                "id": "L1", "terminal": "到终态", "now": "此刻", "gap": "缺的是：接线"
+            } } },
+        })
+        .to_string();
+        assert!(ledger_item_of_task_attributes(&attributes)
+            .expect("payload parses")
+            .is_none());
     }
 
     /// 不带待办的任务定义（普通任务）读作「没有」，不是一条空白的待办。
