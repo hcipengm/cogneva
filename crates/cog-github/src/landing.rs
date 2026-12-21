@@ -2273,6 +2273,7 @@ async fn redrive(
             return;
         }
     }
+    let triage_task_id = task_id.clone();
     let mut task = cog_core::Task::new(
         task_id,
         cog_core::TaskType::Custom("platform_ci_fix".into()),
@@ -2292,6 +2293,7 @@ async fn redrive(
     ));
     // 回滚后的重驱动同样先落到达事实：`task_defined` 的因果由存储从
     // `input.intent_id` 取。写不进去照常派活——那一行会在谱系普查里被点名。
+    let mut arrival: Option<String> = None;
     if let Some(events) = LANDING_EVENTS.get() {
         let event_id = events.next_event_id();
         let row = cog_core::IntentRow::new("landing", "landing", "", &goal, None);
@@ -2301,14 +2303,32 @@ async fn redrive(
             .is_ok()
         {
             task.input["intent_id"] = serde_json::json!(event_id);
+            arrival = Some(event_id);
         }
     }
     match orchestrator.submit_goal_auto(&goal, vec![task]).await {
-        Ok(ids) => tracing::info!(
-            change_id = %record.change.change_id,
-            tasks = ?ids,
-            "re-drove generation once from the CI failure of a reverted change"
-        ),
+        Ok(ids) => {
+            if let (Some(events), Some(arrival)) = (LANDING_EVENTS.get(), arrival.as_ref()) {
+                for event in cog_core::intent_triaged_events(
+                    std::slice::from_ref(arrival),
+                    "task",
+                    "reverted change CI failure re-driven as a task",
+                    &triage_task_id,
+                    "landing",
+                    chrono::Utc::now(),
+                ) {
+                    if let Err(e) = events.append(event).await {
+                        tracing::warn!(task_id = %triage_task_id, error = %e, "landing triage fact did not land");
+                        break;
+                    }
+                }
+            }
+            tracing::info!(
+                change_id = %record.change.change_id,
+                tasks = ?ids,
+                "re-drove generation once from the CI failure of a reverted change"
+            )
+        }
         Err(e) => {
             tracing::warn!(
                 change_id = %record.change.change_id,
