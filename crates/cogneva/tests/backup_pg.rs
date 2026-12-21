@@ -808,6 +808,59 @@ async fn pg_restore_runs_on_a_role_without_the_superuser_bit() {
     drop_restricted_database(&admin, ROLE, DB).await;
 }
 
+/// 非超权恢复在装载期间必须关掉表上的用户触发器再开回来。
+///
+/// 生产库的 `cogneva_event` 挂着一个逐行维护任务台账缓存的触发器；灌 160 万行时
+/// 它把一次恢复拖到四十多分钟，任何一次主库切换都会把恢复打断。超权路径用
+/// `session_replication_role = 'replica'` 关掉触发器；不开超权的角色走同一条语义：
+/// 临时 DISABLE 再 ENABLE。这里的触发器无条件抛错：不关触发器，恢复就在第一行红；
+/// 装完以后再插一行必须红，证明触发器被开回来了，不是删掉不管。
+#[tokio::test]
+#[ignore = "requires COGNEVA_TEST_DATABASE_URL pointing at a live PostgreSQL"]
+async fn pg_restore_disables_row_triggers_during_load_and_restores_them() {
+    const TABLE: &str = "restricted_probe_triggered";
+    const ROLE: &str = "cog_restore_probe_trigger";
+    const DB: &str = "cog_restore_probe_trigger_db";
+    let (admin, pool, _url) = restricted_role_database(ROLE, DB).await;
+
+    for stmt in [
+        format!("CREATE TABLE {TABLE} (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL)"),
+        format!("INSERT INTO {TABLE} (name) VALUES ('ada'), ('grace')"),
+        format!(
+            "CREATE FUNCTION {TABLE}_block() RETURNS trigger LANGUAGE plpgsql AS \
+             $$BEGIN RAISE EXCEPTION 'row trigger must not fire during restore'; END$$"
+        ),
+        format!(
+            "CREATE TRIGGER {TABLE}_block BEFORE INSERT ON {TABLE} \
+             FOR EACH ROW EXECUTE FUNCTION {TABLE}_block()"
+        ),
+    ] {
+        sqlx::query(&stmt).execute(&pool).await.unwrap();
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let pg_dir = dir.path().join("pg");
+    backup_postgres(&pool, &pg_dir).await.unwrap();
+    sqlx::query(&format!("TRUNCATE {TABLE} RESTART IDENTITY"))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    restore_postgres(&pool, &pg_dir).await.unwrap();
+    assert_eq!(count_in(&pool, TABLE).await, 2);
+
+    let blocked = sqlx::query(&format!("INSERT INTO {TABLE} (name) VALUES ('alan')"))
+        .execute(&pool)
+        .await;
+    assert!(
+        blocked.is_err(),
+        "恢复完成后用户触发器必须重新生效，不能停在关闭状态"
+    );
+
+    pool.close().await;
+    drop_restricted_database(&admin, ROLE, DB).await;
+}
+
 /// 演练在源库那台实例上建一个一次性库，**用同一个角色**跑迁移、建各 store 的结构、
 /// 再把包装回去。前两段今天没有覆盖：迁移里有 `CREATE EXTENSION`，它要不要超权位
 /// 取决于扩展的 trusted 位。`ALTER ROLE cog_user NOSUPERUSER` 之后，演练要是只能靠
