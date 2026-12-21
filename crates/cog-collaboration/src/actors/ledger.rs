@@ -150,16 +150,28 @@ impl LedgerView {
         text: &str,
         round_repo: Option<String>,
     ) -> Result<Self, String> {
+        let touches = touches_by_id(text);
+        let parsed = cog_core::contract::ledger_item::parse_md(text)?;
+        // 定批只收触点明确的条目：没标触点或标了 unknown 的不进批。unknown 在
+        // parse_md 里已被剔掉；这里补掉「压根没写 touches」的那一拨。豁免条目
+        // 不在批里，但仍在读到的这一族里，留作读数。
+        let items = parsed
+            .into_iter()
+            .filter(|item| {
+                item.state == cog_core::contract::ledger_item::LedgerState::Exempt
+                    || touches.get(&item.id).is_some_and(|paths| !paths.is_empty())
+            })
+            .collect();
         Ok(Self {
             origin,
-            items: cog_core::contract::ledger_item::parse_md(text)?,
+            items,
             reached: cog_core::contract::ledger_item::reached_ids(text)
                 .into_iter()
                 .collect(),
             exempt: cog_core::contract::ledger_item::exempt_ids(text)
                 .into_iter()
                 .collect(),
-            touches: touches_by_id(text),
+            touches,
             round_repo,
         })
     }
@@ -209,6 +221,14 @@ impl LedgerView {
                 LedgerState::Open => {}
             }
             if marks_unknown_touches(&suffix) {
+                continue;
+            }
+            // 定批只收触点明确的条目。未标触点留在任务事实里，但这一轮不进批。
+            let explicit = view
+                .touches
+                .get(&task.id)
+                .is_some_and(|paths| !paths.is_empty());
+            if item.state != LedgerState::Exempt && !explicit {
                 continue;
             }
             view.items.push(item);
@@ -2121,14 +2141,19 @@ mod tests {
                 TaskStatus::Pending,
                 "缺的是：用例 ｜ touches: unknown — 这一轮不排",
             ),
-            make("N05", TaskStatus::Completed, "缺的是：还写着差距"),
+            make(
+                "N05",
+                TaskStatus::Completed,
+                "缺的是：还写着差距 ｜ touches: crates/c.rs",
+            ),
+            make("N06", TaskStatus::Pending, "缺的是：没标触点"),
         ];
         let view = LedgerView::from_tasks("任务图 test".into(), &tasks, Some("/repo".into()));
         let ids: Vec<&str> = view.items.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(
             ids,
             vec!["N01", "N03", "N05"],
-            "豁免的那条仍在「读到」里；已落且差距为空、`touches: unknown` 的不进"
+            "豁免的那条仍在「读到」里；已落且差距为空、`touches: unknown` 与未标触点的不进"
         );
         assert!(!view
             .items
@@ -2151,6 +2176,7 @@ mod tests {
             "差距不再带着触点尾巴：编辑门读的是差距本身"
         );
         assert!(!view.touches.contains_key("N04"), "unknown 不是一份触点");
+        assert!(!ids.contains(&"N06"), "未标触点的条目不进批");
     }
 
     /// 库连上了而一条也没有 = 0 条（`Ok` 的空视图）；读不到是 `Err`。两者不混。
