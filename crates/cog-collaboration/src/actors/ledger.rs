@@ -332,9 +332,9 @@ pub async fn run(
         Some("next") => next(backend).await,
         Some("open") => open(events.as_ref(), backend).await,
         Some("close") => close(events.as_ref(), backend).await,
-        Some("gate") => gate(backend).await,
-        Some("editing") => editing(backend).await,
-        Some("stop-gate") => stop_gate(backend).await,
+        Some("gate") => gate(events.as_ref(), backend).await,
+        Some("editing") => editing(events.as_ref(), backend).await,
+        Some("stop-gate") => stop_gate(events.as_ref(), backend).await,
         Some("compiled") => compiled(),
         Some("edit") => edit(backend).await,
         Some(other) => {
@@ -845,8 +845,11 @@ fn edit_outcome(args: &[String]) -> Result<String, (i32, String)> {
 /// 理由必须过四条判据里能机检的三条。
 ///
 /// 返回码分开：0 允许、1 拒、2 读不到。「读不到」不能印成「允许」，也不能印成「拒」。
-pub async fn gate(backend: Option<&dyn cog_core::StateBackend>) -> i32 {
-    let outcome = gate_verdict(backend).await;
+pub async fn gate(
+    events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
+    backend: Option<&dyn cog_core::StateBackend>,
+) -> i32 {
+    let outcome = gate_verdict(events, backend).await;
     match outcome {
         GateOutcome::Allow(summary) => {
             println!("{summary}");
@@ -1057,12 +1060,51 @@ fn round_code_rev(repo: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// 当前开着的一轮，事件流优先；没有事件流时才读旧的 git 记录（带外文件台账的
+/// 兼容读面）。读不到与「没有开着的一轮」分开：前者是 `Err`，不能折成 `None`。
+async fn current_round_payload(
+    events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
+    view: &LedgerView,
+) -> Result<Option<serde_json::Value>, String> {
+    if let Some(events) = events {
+        return match events.current().await {
+            Ok(Some(round)) => Ok(Some(serde_json::json!({
+                "round": round.round,
+                "ledger_rev": round.ledger_rev,
+                "code_rev": round.code_rev,
+                "batch": round.batch,
+                "actor": round.actor,
+                "opened_at": round.at.to_rfc3339(),
+            }))),
+            Ok(None) => Ok(None),
+            Err(e) => Err(format!("事件流读不到：{e}")),
+        };
+    }
+    let Some(repo) = view.round_repo.as_deref() else {
+        return Ok(None);
+    };
+    let (sha, ok) = git(repo, &["rev-parse", "--verify", "--quiet", ROUND_REF]);
+    if !ok || sha.is_empty() {
+        return Ok(None);
+    }
+    let (body, ok) = git(repo, &["cat-file", "-p", &sha]);
+    if !ok {
+        return Err(format!("{ROUND_REF} 的载荷读不出来"));
+    }
+    serde_json::from_str(&body)
+        .map(Some)
+        .map_err(|e| format!("{ROUND_REF} 的载荷读不出来：{e}"))
+}
+
 /// `cogneva ledger stop-gate`：收工钩子要的那一问——**现在能不能停**。
 ///
 /// 三态是它自己的协议，不由人挑：0 可以停（没有开着的一轮，或这一轮已做完）、
 /// 2 不许停（开着的一轮还有缺口）、3 判不了（书读不出来）。`status` 的裸往返码答不了
 /// 这一问：那边「没有轮」与「有缺口」都是非零，按码分支会把「没有轮」读成「没关」。
-pub async fn stop_gate(backend: Option<&dyn cog_core::StateBackend>) -> i32 {
+pub async fn stop_gate(
+    events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
+    backend: Option<&dyn cog_core::StateBackend>,
+) -> i32 {
     let view = match load_view(backend).await {
         Ok(view) => view,
         Err(e) => {
@@ -1070,15 +1112,15 @@ pub async fn stop_gate(backend: Option<&dyn cog_core::StateBackend>) -> i32 {
             return 3;
         }
     };
-    let Some(repo) = view.round_repo.clone() else {
-        eprintln!("ledger: 台账地址不在一个 git 仓里：轮书读不到");
-        return 3;
+    let payload = match current_round_payload(events, &view).await {
+        Ok(Some(payload)) => payload,
+        Ok(None) => return 0,
+        Err(e) => {
+            eprintln!("ledger: {e}");
+            return 3;
+        }
     };
-    let (sha, ok) = git(&repo, &["rev-parse", "--verify", "--quiet", ROUND_REF]);
-    if !ok || sha.is_empty() {
-        return 0;
-    }
-    let outcome = gate_verdict_of(&view);
+    let outcome = gate_verdict_payload(&view, payload);
     let code = stop_exit(&outcome);
     match outcome {
         GateOutcome::Allow(summary) => println!("{summary}"),
@@ -1103,8 +1145,11 @@ fn stop_exit(outcome: &GateOutcome) -> i32 {
 /// 与 [`gate`] 问的是同一件事的两个时刻：这一问管「编辑完了没有」（提交前），那一问管
 /// 「到了终态没有」（推之前）。判据都是台账自己写的：这里只看触点，因为编辑还没结束，
 /// 状态还不可能改；到了推的那一步，触点不再算数。
-pub async fn editing(backend: Option<&dyn cog_core::StateBackend>) -> i32 {
-    match editing_verdict(backend).await {
+pub async fn editing(
+    events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
+    backend: Option<&dyn cog_core::StateBackend>,
+) -> i32 {
+    match editing_verdict(events, backend).await {
         GateOutcome::Allow(summary) => {
             println!("{summary}");
             0
@@ -1151,22 +1196,18 @@ pub fn active_round_batch(repo: &str) -> Option<std::collections::HashSet<String
     round_batch_in_payload(&payload)
 }
 
-async fn editing_verdict(backend: Option<&dyn cog_core::StateBackend>) -> GateOutcome {
+async fn editing_verdict(
+    events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
+    backend: Option<&dyn cog_core::StateBackend>,
+) -> GateOutcome {
     let view = match load_view(backend).await {
         Ok(view) => view,
         Err(e) => return GateOutcome::Unreadable(e),
     };
-    let Some(repo) = view.round_repo.clone() else {
-        return GateOutcome::Unreadable("台账地址不在一个 git 仓里：轮书读不到".into());
-    };
-    let (sha, ok) = git(&repo, &["rev-parse", "--verify", "--quiet", ROUND_REF]);
-    if !ok || sha.is_empty() {
-        return GateOutcome::Unreadable("没有开着的一轮：这一步判不了".into());
-    }
-    let (body, ok) = git(&repo, &["cat-file", "-p", &sha]);
-    let payload: serde_json::Value = match ok.then(|| serde_json::from_str(&body)).transpose() {
-        Ok(Some(v)) => v,
-        _ => return GateOutcome::Unreadable(format!("{ROUND_REF} 的载荷读不出来")),
+    let payload = match current_round_payload(events, &view).await {
+        Ok(Some(payload)) => payload,
+        Ok(None) => return GateOutcome::Unreadable("没有开着的一轮：这一步判不了".into()),
+        Err(e) => return GateOutcome::Unreadable(e),
     };
     let code_rev = payload
         .get("code_rev")
@@ -1243,28 +1284,28 @@ pub fn judge_editing(
 }
 
 /// 这一批做完了没有。IO 与判定分开：判定是纯函数，能拿夹具逐条问。
-async fn gate_verdict(backend: Option<&dyn cog_core::StateBackend>) -> GateOutcome {
-    match load_view(backend).await {
-        Ok(view) => gate_verdict_of(&view),
-        Err(e) => GateOutcome::Unreadable(e),
-    }
+async fn gate_verdict(
+    events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
+    backend: Option<&dyn cog_core::StateBackend>,
+) -> GateOutcome {
+    let view = match load_view(backend).await {
+        Ok(view) => view,
+        Err(e) => return GateOutcome::Unreadable(e),
+    };
+    let payload = match current_round_payload(events, &view).await {
+        Ok(Some(payload)) => payload,
+        Ok(None) => {
+            return GateOutcome::Unreadable(
+                "事件流里没有开着的一轮（先 `cogneva ledger open`）".into(),
+            )
+        }
+        Err(e) => return GateOutcome::Unreadable(e),
+    };
+    gate_verdict_payload(&view, payload)
 }
 
-fn gate_verdict_of(view: &LedgerView) -> GateOutcome {
-    let Some(repo) = view.round_repo.clone() else {
-        return GateOutcome::Unreadable("台账地址不在一个 git 仓里：轮书读不到".into());
-    };
-    let (sha, ok) = git(&repo, &["rev-parse", "--verify", "--quiet", ROUND_REF]);
-    if !ok || sha.is_empty() {
-        return GateOutcome::Unreadable(
-            "事件流里没有开着的一轮（先 `cogneva ledger open`）".into(),
-        );
-    }
-    let (body, ok) = git(&repo, &["cat-file", "-p", &sha]);
-    let payload: serde_json::Value = match ok.then(|| serde_json::from_str(&body)).transpose() {
-        Ok(Some(v)) => v,
-        _ => return GateOutcome::Unreadable(format!("{ROUND_REF} 的载荷读不出来")),
-    };
+fn gate_verdict_payload(view: &LedgerView, payload: serde_json::Value) -> GateOutcome {
+    let repo = view.round_repo.clone().unwrap_or_default();
     let batch: Vec<String> = payload
         .get("batch")
         .and_then(|v| v.as_array())
@@ -1793,6 +1834,57 @@ mod tests {
         assert_eq!(round.ledger_rev, "");
         assert_eq!(round.code_rev, "abc123");
         assert!(!round.round.is_empty());
+    }
+
+    struct FakeRoundEvents {
+        current: Option<cog_core::RoundOpened>,
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::RoundEvents for FakeRoundEvents {
+        fn writer(&self) -> &str {
+            "test"
+        }
+        async fn open(&self, _round: &cog_core::RoundOpened) -> cog_core::SFResult<()> {
+            Ok(())
+        }
+        async fn current(&self) -> cog_core::SFResult<Option<cog_core::RoundOpened>> {
+            Ok(self.current.clone())
+        }
+        async fn close(&self, _round: &str, _actor: &str) -> cog_core::SFResult<()> {
+            Ok(())
+        }
+    }
+
+    /// 事件流是轮次的正本：即使旧 git 记录地址在场，读者也读事件流里开着的那一轮。
+    #[tokio::test]
+    async fn the_event_stream_round_wins_over_the_git_record() {
+        let events: std::sync::Arc<dyn cog_core::RoundEvents> =
+            std::sync::Arc::new(FakeRoundEvents {
+                current: Some(cog_core::RoundOpened {
+                    round: "round-event".into(),
+                    ledger_rev: String::new(),
+                    code_rev: "abc123".into(),
+                    batch: ids(&["N01"]),
+                    actor: "test".into(),
+                    at: chrono::Utc::now(),
+                }),
+            });
+        let view = LedgerView {
+            origin: "任务图 test".into(),
+            items: Vec::new(),
+            reached: HashSet::new(),
+            exempt: HashSet::new(),
+            touches: HashMap::new(),
+            round_repo: Some("/nonexistent-repo".into()),
+        };
+        let payload = current_round_payload(Some(&events), &view)
+            .await
+            .expect("event stream readable")
+            .expect("round open");
+        assert_eq!(payload["round"], "round-event");
+        assert_eq!(payload["batch"], serde_json::json!(["N01"]));
+        assert_eq!(payload["code_rev"], "abc123");
     }
 
     /// 收工门的三态码：允许 0、拒 2、判不了 3。裸 `status` 的往返码分不出这三件事。
@@ -2503,9 +2595,8 @@ pub async fn open(
         .iter()
         .map(|i| (i.id.clone(), serde_json::Value::String(i.gap.clone())))
         .collect();
-    if !ok || repo.is_empty() {
-        // 这本台账没有版本坐标（平台自己的变更账在库里）。书就写到事件流上：
-        // 同一个接口、同一种载荷，读的人不必知道这本书住在哪。
+    // 事件流是轮次的正本：只要它有，这一轮就写在这里，不再写 git 旧记录。
+    if events.is_some() || !ok || repo.is_empty() {
         let Some(events) = events else {
             eprintln!(
                 "ledger: 台账地址不在一个 git 仓里，也没有事件流那本书：这一轮钉不到任何一版上"
@@ -2668,8 +2759,8 @@ pub async fn close(
         .as_ref()
         .and_then(|view| view.round_repo.clone())
         .unwrap_or_default();
-    if repo.is_empty() {
-        // 事件流那本书：关轮就是把当前开着的那一轮记成 closed。
+    // 有事件流时它永远是正本：关轮就是把当前开着的那一轮记成 closed。
+    if events.is_some() || repo.is_empty() {
         let Some(events) = events else {
             eprintln!("ledger: 台账地址不在一个 git 仓里，也没有事件流那本书");
             return 2;
