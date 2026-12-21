@@ -1126,6 +1126,7 @@ impl cog_core::SystemPlugin for OrchestratorPlugin {
                     ctx.consume_service::<dyn cog_core::OrchestratorControl>(),
                     ctx.consume_service::<dyn cog_core::MetricsBackend>(),
                     ctx.consume_service::<dyn cog_core::OwnerLeaseBroker>(),
+                    ctx.consume_service::<dyn cog_core::EventStore>(),
                     ctx.config().dag_executor.workspace_id.clone(),
                     face_shutdown,
                 );

@@ -425,19 +425,57 @@ async fn ensure_duty_rows(
 }
 
 /// Submit one remediation goal per red face, at most once a day each.
+async fn record_face_drift_triage(
+    events: Option<&Arc<dyn cog_core::EventStore>>,
+    arrival: Option<&str>,
+    task_id: &str,
+) {
+    let (Some(events), Some(arrival)) = (events, arrival) else {
+        return;
+    };
+    for event in cog_core::intent_triaged_events(
+        std::slice::from_ref(&arrival.to_string()),
+        "task",
+        "red face remediation handed to the action planner",
+        task_id,
+        "face-drift",
+        chrono::Utc::now(),
+    ) {
+        if let Err(e) = events.append(event).await {
+            warn!(task_id, error = %e, "face drift triage fact did not land");
+            break;
+        }
+    }
+}
+
 async fn dispatch_red_faces(
     readings: &[FaceDriftReading],
     orchestrator: &dyn OrchestratorControl,
     metrics: Option<&Arc<dyn MetricsBackend>>,
     now: DateTime<Utc>,
+    events: Option<&Arc<dyn cog_core::EventStore>>,
 ) {
     let day = now.format(cog_core::DAY_KEY_FORMAT).to_string();
     for reading in readings.iter().filter(|r| r.state.is_red()) {
         let id = gap_goal_id(&reading.face_id, reading.state.as_str(), &day);
         let goal = gap_goal_text(reading);
-        let row = gap_goal_row(reading, id.clone());
+        let mut row = gap_goal_row(reading, id.clone());
+        let mut arrival: Option<String> = None;
+        if let Some(events) = events {
+            let event_id = events.next_event_id();
+            let intent = cog_core::IntentRow::new("face-drift", "face-drift", "", &goal, None);
+            if events
+                .append(cog_core::intent_received_event(&intent, &event_id))
+                .await
+                .is_ok()
+            {
+                row.input["intent_id"] = serde_json::json!(event_id);
+                arrival = Some(event_id);
+            }
+        }
         match orchestrator.submit_goal_auto(&goal, vec![row]).await {
             Ok(added) if added.is_empty() => {
+                record_face_drift_triage(events, arrival.as_deref(), &id).await;
                 info!(
                     face = %reading.face_id,
                     state = reading.state.as_str(),
@@ -446,6 +484,7 @@ async fn dispatch_red_faces(
                 );
             }
             Ok(added) => {
+                record_face_drift_triage(events, arrival.as_deref(), &id).await;
                 info!(
                     face = %reading.face_id,
                     state = reading.state.as_str(),
@@ -499,6 +538,7 @@ pub fn spawn_face_drift_loop(
     orchestrator: Option<Arc<dyn OrchestratorControl>>,
     metrics: Option<Arc<dyn MetricsBackend>>,
     role: Option<Arc<dyn cog_core::OwnerLeaseBroker>>,
+    events: Option<Arc<dyn cog_core::EventStore>>,
     workspace: String,
     shutdown: cog_core::ShutdownSignal,
 ) {
@@ -520,6 +560,7 @@ pub fn spawn_face_drift_loop(
             let orchestrator = orchestrator.clone();
             let metrics = metrics.clone();
             let role = role.clone();
+            let events = events.clone();
             let workspace = workspace.clone();
             let shutdown = shutdown.clone();
             async move {
@@ -659,7 +700,14 @@ pub fn spawn_face_drift_loop(
                         }
                     }
                     if let Some(ref orchestrator) = orchestrator {
-                        dispatch_red_faces(&readings, &**orchestrator, metrics.as_ref(), now).await;
+                        dispatch_red_faces(
+                            &readings,
+                            &**orchestrator,
+                            metrics.as_ref(),
+                            now,
+                            events.as_ref(),
+                        )
+                        .await;
                     }
                 }
             }
@@ -1276,6 +1324,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_dispatched_red_face_records_its_arrival_and_task_triage() {
+        struct Rec(std::sync::Mutex<Vec<cog_core::FactEvent>>);
+        #[async_trait::async_trait]
+        impl cog_core::EventStore for Rec {
+            fn writer(&self) -> &str {
+                "test"
+            }
+            fn next_event_id(&self) -> String {
+                format!("01FACE{:021}", self.0.lock().unwrap().len())
+            }
+            async fn append(&self, event: cog_core::FactEvent) -> cog_core::SFResult<()> {
+                self.0.lock().unwrap().push(event);
+                Ok(())
+            }
+        }
+        let rec = Arc::new(Rec(std::sync::Mutex::new(Vec::new())));
+        let sink: Arc<dyn cog_core::EventStore> = rec.clone();
+        let readings = vec![reading(Some("unit-7"))];
+        dispatch_red_faces(
+            &readings,
+            &MockPlanner { refuse: false },
+            None,
+            Utc::now(),
+            Some(&sink),
+        )
+        .await;
+        let rows = rec.0.lock().unwrap();
+        assert_eq!(rows.len(), 2, "expected arrival then triage");
+        assert_eq!(rows[0].payload.kind(), "intent_received");
+        assert_eq!(rows[1].payload.kind(), "intent_triaged");
+        match &rows[1].payload {
+            cog_core::EventPayload::IntentTriaged(fact) => {
+                assert_eq!(fact.decision, "task");
+                assert_eq!(fact.actor, "face-drift");
+            }
+            other => panic!("{}", other.kind()),
+        }
+    }
+
+    #[tokio::test]
     async fn a_remedy_the_planner_refused_is_counted_where_the_reading_cannot_see_it() {
         let metrics: Arc<dyn MetricsBackend> =
             Arc::new(cog_test_support::MemoryMetricsBackend::new());
@@ -1287,6 +1375,7 @@ mod tests {
             &MockPlanner { refuse: true },
             Some(&metrics),
             Utc::now(),
+            None,
         )
         .await;
 
@@ -1313,6 +1402,7 @@ mod tests {
             &MockPlanner { refuse: false },
             Some(&metrics),
             Utc::now(),
+            None,
         )
         .await;
 
