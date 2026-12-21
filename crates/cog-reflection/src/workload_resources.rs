@@ -539,6 +539,83 @@ pub fn limit_step(current: u64, desired: u64, floor: u64, quantum: u64) -> u64 {
     current.saturating_sub(quantum).max(desired).max(floor)
 }
 
+/// 命名空间配额里此刻还能再分给新 Pod 的 limits 余量。
+///
+/// 这是准入约束，不是容器目标：写进模板的上限若超出它，新 Pod 会被
+/// ResourceQuota 拒绝，滚动就变成「旧 Pod 已删、新 Pod 起不来」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct QuotaHeadroom {
+    pub cpu_millicores: Option<u64>,
+    pub memory_bytes: Option<u64>,
+}
+
+/// Read the minimal `hard - used` headroom across all quotas in the namespace.
+///
+/// Missing `used` leaves that resource unmeasured rather than zero: a quota the
+/// controller has not counted yet is not evidence that the namespace has the
+/// whole ceiling free.
+fn quota_headroom_from_usage(
+    quotas: &std::collections::BTreeMap<String, crate::governance_drift::QuotaUsage>,
+) -> Option<QuotaHeadroom> {
+    let mut headroom = QuotaHeadroom::default();
+    for usage in quotas.values() {
+        if let (Some(hard), Some(used)) = (
+            usage
+                .hard
+                .get("limits.cpu")
+                .and_then(|v| parse_cpu_millicores(v)),
+            usage
+                .used
+                .get("limits.cpu")
+                .and_then(|v| parse_cpu_millicores(v)),
+        ) {
+            let free = hard.saturating_sub(used);
+            headroom.cpu_millicores =
+                Some(headroom.cpu_millicores.map_or(free, |prev| prev.min(free)));
+        }
+        if let (Some(hard), Some(used)) = (
+            usage
+                .hard
+                .get("limits.memory")
+                .and_then(|v| parse_memory_bytes(v)),
+            usage
+                .used
+                .get("limits.memory")
+                .and_then(|v| parse_memory_bytes(v)),
+        ) {
+            let free = hard.saturating_sub(used);
+            headroom.memory_bytes = Some(headroom.memory_bytes.map_or(free, |prev| prev.min(free)));
+        }
+    }
+    (headroom.cpu_millicores.is_some() || headroom.memory_bytes.is_some()).then_some(headroom)
+}
+
+/// Cap a raised container limit by what the namespace quota can admit.
+///
+/// `active` is the number of currently counted pods of this workload carrying
+/// `declared`; `desired` is how many pods will carry the new value. Raising one
+/// template changes all of them, so the ceiling is
+/// `(headroom + active * declared) / desired`, rounded down to the quantum. The
+/// old declaration is never crossed downward here: shrinking is governed by the
+/// window law, not quota admission.
+pub fn cap_limit_to_quota(
+    target: u64,
+    declared: u64,
+    headroom: u64,
+    active: u64,
+    desired: u64,
+    quantum: u64,
+) -> u64 {
+    if target <= declared || quantum == 0 {
+        return target;
+    }
+    let pods = desired.max(1).max(active);
+    let counted = active.min(pods);
+    let allowed = headroom.saturating_add(counted.saturating_mul(declared)) / pods;
+    let allowed = (allowed / quantum).saturating_mul(quantum);
+    target.min(allowed.max(declared))
+}
+
 /// 上限的单一路：CPU 上限只抬不降；内存上限在窗口覆盖满且末尾静默时
 /// 允许每拍降一格。
 ///
@@ -2927,6 +3004,17 @@ pub async fn round(
         .and_then(|object| parse_limit_range(&object))
         .map(|reading| reading.current.cpu_limit_millicores)
         .filter(|limit| *limit > 0);
+    // 配额余量是写回上限之前的准入约束：量不到时不编一个余量，也不拿 0
+    // 当余量把上限压回去；读得到时，任何抬高都不得越过它能接纳的数。
+    let quota_headroom = match kubectl(&["get", "resourcequota", "-o", "json"]).await {
+        Ok(raw) => crate::governance_drift::live_quota_usage(&raw)
+            .ok()
+            .and_then(|quotas| quota_headroom_from_usage(&quotas)),
+        Err(e) => {
+            warn!(error = %e, "workload resources: resource quotas were unreadable this round");
+            None
+        }
+    };
 
     // HPA 读取失败不截断资源回路：没有 HPA 读数时，带 `replica-policy: hpa`
     // 的工作负载保持现值并发布 seed，绝不会退回到直接写 Deployment 的旧路。
@@ -2978,6 +3066,7 @@ pub async fn round(
 
     // 把这一拍的用量按 Pod 归属喂进窗口。
     let mut fed = 0usize;
+    let mut active_pods_by_workload: HashMap<String, u64> = HashMap::new();
     let mut hpa_cpu_totals: HashMap<String, u64> = HashMap::new();
     for pod in pods
         .get("items")
@@ -2993,6 +3082,14 @@ pub async fn round(
         };
         if !known.contains(&workload) {
             continue;
+        }
+        if pod.pointer("/metadata/deletionTimestamp").is_none()
+            && matches!(
+                pod.pointer("/status/phase").and_then(Value::as_str),
+                Some("Pending" | "Running")
+            )
+        {
+            *active_pods_by_workload.entry(workload.clone()).or_default() += 1;
         }
         // A pod that reached Ready carries the only measurement of how long a
         // start takes. The duration is attributed to every container of that
@@ -3101,6 +3198,11 @@ pub async fn round(
     let mut namespace_cpu_requests: Vec<u64> = Vec::new();
     let mut namespace_memory_requests: Vec<u64> = Vec::new();
     for workload in &workloads {
+        let active_pods = active_pods_by_workload
+            .get(&workload.name)
+            .copied()
+            .unwrap_or(0);
+        let desired_pods = workload.replicas.unwrap_or(active_pods.max(1)).max(1);
         // Replicas follow the live node count for the workloads that ask for
         // it: a replica on each failure domain is what makes the deployment
         // survive one node going away, and the number of failure domains is
@@ -3327,6 +3429,28 @@ pub async fn round(
                         targets.memory_limit_bytes = targets
                             .memory_limit_bytes
                             .max(limit_after_oom(kill.limit_bytes));
+                    }
+                    if let Some(headroom) = quota_headroom {
+                        if let Some(limit) = headroom.cpu_millicores {
+                            targets.cpu_limit_millicores = cap_limit_to_quota(
+                                targets.cpu_limit_millicores,
+                                declared.cpu_limit_millicores.unwrap_or(0),
+                                limit,
+                                active_pods,
+                                desired_pods,
+                                CPU_QUANTUM_MILLICORES,
+                            );
+                        }
+                        if let Some(limit) = headroom.memory_bytes {
+                            targets.memory_limit_bytes = cap_limit_to_quota(
+                                targets.memory_limit_bytes,
+                                declared.memory_limit_bytes.unwrap_or(0),
+                                limit,
+                                active_pods,
+                                desired_pods,
+                                MEMORY_QUANTUM_BYTES,
+                            );
+                        }
                     }
                     // 目标要连续两轮相同才写：一轮的越界是采样抖动，不是声明变更。
                     let confirmed = window.last_target(&key).is_some_and(|last| {
@@ -3782,6 +3906,58 @@ mod tests {
             targets.cpu_limit_millicores, 4020,
             "饱和的 20m 上限说明读数被截断，不能继续停在 20m"
         );
+    }
+
+    #[test]
+    fn a_quota_headroom_caps_a_raised_limit_and_never_lowers_one() {
+        // 海草卷现场：声明 20m、可用余量 2140m、1 副旧 Pod 在计数，
+        // 抬到 4020m 会被准入拒，封顶到 20 + 2140 = 2160m。
+        assert_eq!(
+            cap_limit_to_quota(4020, 20, 2140, 1, 1, CPU_QUANTUM_MILLICORES),
+            2160
+        );
+        // Pod 已被删、计数里没有旧 20m：余量本身就是新上限。
+        assert_eq!(
+            cap_limit_to_quota(4020, 20, 2140, 0, 1, CPU_QUANTUM_MILLICORES),
+            2140
+        );
+        // 收缩不受准入帽约束。
+        assert_eq!(
+            cap_limit_to_quota(1000, 4020, 100, 1, 1, CPU_QUANTUM_MILLICORES),
+            1000
+        );
+    }
+
+    #[test]
+    fn quota_headroom_reads_hard_minus_used_and_ignores_unmeasured_used() {
+        let mut quotas = std::collections::BTreeMap::new();
+        quotas.insert(
+            "resourcequota/cogneva-quota".to_string(),
+            crate::governance_drift::QuotaUsage {
+                hard: std::collections::BTreeMap::from([
+                    ("limits.cpu".to_string(), "83".to_string()),
+                    ("limits.memory".to_string(), "154Gi".to_string()),
+                ]),
+                used: std::collections::BTreeMap::from([
+                    ("limits.cpu".to_string(), "80850m".to_string()),
+                    ("limits.memory".to_string(), "101120Mi".to_string()),
+                ]),
+                annotations: Default::default(),
+            },
+        );
+        let headroom = quota_headroom_from_usage(&quotas).unwrap();
+        assert_eq!(headroom.cpu_millicores, Some(2150));
+        assert_eq!(
+            headroom.memory_bytes,
+            Some(154 * 1024 * 1024 * 1024 - 101120 * 1024 * 1024)
+        );
+        quotas
+            .get_mut("resourcequota/cogneva-quota")
+            .unwrap()
+            .used
+            .clear();
+        let unmeasured = quota_headroom_from_usage(&quotas);
+        assert_eq!(unmeasured, None, "status.used 缺席读作没量到，不是零");
     }
 
     #[test]
