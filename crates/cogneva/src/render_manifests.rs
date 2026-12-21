@@ -370,6 +370,25 @@ pub(crate) async fn run_with_args<W: Write>(
         out.flush()?;
         return Ok(());
     }
+    if let Some(profile) = arg_value(args, "--governance-enabled") {
+        let found = Profile::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.dir_name() == profile)
+            .ok_or_else(|| -> Box<dyn std::error::Error> {
+                Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("未知 governance profile: {profile}"),
+                ))
+            })?;
+        writeln!(
+            out,
+            "{}",
+            if found.resources_governed() { "1" } else { "0" }
+        )?;
+        out.flush()?;
+        return Ok(());
+    }
     if let Some(profile) = arg_value(args, "--governance-values") {
         let text = crate::render::asset_defaults::governance_values(&profile).ok_or_else(
             || -> Box<dyn std::error::Error> {
@@ -742,6 +761,27 @@ mod tests {
             "the stream must carry the rendered objects"
         );
     }
+    #[tokio::test]
+    async fn governance_enabled_tells_the_profile_projector_whether_admission_layer_exists() {
+        for (profile, want) in [
+            ("k3s-single", "1\n"),
+            ("k3s-multi", "1\n"),
+            ("k8s-standard", "0\n"),
+        ] {
+            let mut out = Vec::new();
+            let args = vec![
+                "cogneva".to_string(),
+                "render-manifests".to_string(),
+                "--governance-enabled".to_string(),
+                profile.to_string(),
+            ];
+            run_with_args(&args, &mut out)
+                .await
+                .expect("governance enabled");
+            assert_eq!(String::from_utf8(out).unwrap(), want, "{profile}");
+        }
+    }
+
     #[tokio::test]
     async fn list_profiles_prints_all_profiles_without_other_inputs() {
         let mut out = Vec::new();

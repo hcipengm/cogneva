@@ -237,6 +237,11 @@ impl Profile {
             Profile::Standard => "k8s-standard",
         }
     }
+
+    /// Whether this profile installs the admission layer (LimitRange/ResourceQuota).
+    pub fn resources_governed(self) -> bool {
+        !matches!(self, Profile::Standard)
+    }
 }
 
 /// A value the renderer refuses to turn into an object.
