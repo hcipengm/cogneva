@@ -264,28 +264,6 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
         )
         .into());
     }
-    let sync_state = cog_storage::doc_sync_state(&pool).await?;
-    let mut design_problems = Vec::new();
-    for row in &rows {
-        let task_id = task_id_for(&file, &row.id);
-        let task = task_of(row, &file, &task_id);
-        if task.requires_design_docs() && task.design_docs.is_empty() {
-            design_problems.push(format!("{}: design_doc_missing", row.id));
-            continue;
-        }
-        for doc in &task.design_docs {
-            if let Some(problem) = sync_state.ref_problem(doc) {
-                design_problems.push(format!("{}: {problem}", row.id));
-            }
-        }
-    }
-    if !design_problems.is_empty() {
-        return Err(format!(
-            "design-document references are not verified; nothing was written: {}",
-            design_problems.join("; ")
-        )
-        .into());
-    }
     let backend = cog_storage::PostgresStateBackend::new(pool);
     let mut written = 0usize;
     let mut mismatched = 0usize;

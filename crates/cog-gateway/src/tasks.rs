@@ -324,13 +324,7 @@ async fn ready_ids(
                 state.orchestrator.get_ready_tasks_checked().await,
                 "ready queue",
             )?;
-            let mut ids = HashSet::new();
-            for task in tasks {
-                if design_doc_problems(state, &task).await.is_empty() {
-                    ids.insert(task.id);
-                }
-            }
-            Ok(Some(ids))
+            Ok(Some(tasks.into_iter().map(|task| task.id).collect()))
         }
         _ => Ok(None),
     }
@@ -707,17 +701,9 @@ fn submitted_tasks(
             fields.remove(cog_core::types::task::INPUT_DELIVERABLE_SUPERSEDED);
         }
         task.settle_deliverable();
-        if req.intent_kind == IntentKind::Task
-            && task.is_executable
-            && task.requires_design_docs()
-            && task.design_docs.is_empty()
-        {
-            return Err(ApiError::bad_request(format!(
-                "task {} changes code or a system and must cite at least one verified design document in design_docs",
-                task.id
-            ))
-            .with_code("design_doc_missing"));
-        }
+        // Design-document references are optional evidence, not an admission
+        // gate: a task with no citation is accepted and its missing reference
+        // is only visible as a reading.
         rows.push(task);
     }
     // 门每组都落一条根行：`goal_id` 就是它的 `task_id`，不是第四个 id。
@@ -853,17 +839,6 @@ pub async fn create_task_handler(
     // 没有令牌的提交（平台自己的零凭证面）不编一个名字。
     let submitted_by = claims.as_ref().map(|axum::Extension(c)| c.sub.clone());
     let tasks = submitted_tasks(&req, &goal_id, submitted_by.as_deref())?;
-    let mut doc_problems = Vec::new();
-    for task in &tasks {
-        doc_problems.extend(design_doc_problems(&state, task).await);
-    }
-    if !doc_problems.is_empty() {
-        return Err(ApiError::bad_request(format!(
-            "design-document references are not verified: {}",
-            doc_problems.join("; ")
-        ))
-        .with_code("design_doc_unverified"));
-    }
 
     // 异步受理：goal 分解需要多轮 LLM 调用（实测 50-90s），远超网关超时层。
     // 同步等待会在超时后丢弃 future，分解结果永远注入不了 DAG（2026-08-06
@@ -1046,71 +1021,6 @@ async fn wiki_reference_problem(
             "design_docs.unjudged: wiki page {path} could not be read: {error}"
         )),
     }
-}
-
-/// Why one task's design-document references do not satisfy the precondition.
-async fn design_doc_problems(state: &GatewayState, task: &Task) -> Vec<String> {
-    let mut problems = Vec::new();
-    if task.is_executable && task.requires_design_docs() && task.design_docs.is_empty() {
-        problems.push(format!(
-            "task {}: design_docs.missing: changes code or a system without a design reference",
-            task.id
-        ));
-    }
-    if task.design_docs.is_empty() {
-        return problems;
-    }
-    let Some(reader) = state.design_doc_status.as_ref() else {
-        for reference in &task.design_docs {
-            problems.push(format!(
-                "task {}: design_docs.unjudged: {}@{} has no status reader wired",
-                task.id, reference.doc_path, reference.source_rev
-            ));
-        }
-        return problems;
-    };
-    match reader.design_doc_statuses(&task.design_docs).await {
-        Ok(views) => {
-            for (reference, view) in task.design_docs.iter().zip(views) {
-                if view.is_verified() {
-                    if let Some(problem) =
-                        wiki_reference_problem(state, reference, view.wiki_path.as_deref()).await
-                    {
-                        problems.push(format!("task {}: {problem}", task.id));
-                    }
-                } else {
-                    problems.push(format!(
-                        "task {}: {}",
-                        task.id,
-                        view.problem
-                            .unwrap_or_else(|| format!("design_docs.{}", view.state))
-                    ));
-                }
-            }
-        }
-        Err(error) => {
-            for reference in &task.design_docs {
-                problems.push(format!(
-                    "task {}: design_docs.unjudged: {}@{} could not be verified: {error}",
-                    task.id, reference.doc_path, reference.source_rev
-                ));
-            }
-        }
-    }
-    problems
-}
-
-async fn ensure_design_docs_verified(state: &GatewayState, task: &Task) -> Result<(), ApiError> {
-    let problems = design_doc_problems(state, task).await;
-    if problems.is_empty() {
-        return Ok(());
-    }
-    Err(ApiError::bad_request(format!(
-        "task {} cannot proceed while design-document references are not verified: {}",
-        task.id,
-        problems.join("; ")
-    ))
-    .with_code("design_doc_unverified"))
 }
 
 /// The completion gate: every task reference must still be verified and both
@@ -1335,9 +1245,6 @@ pub async fn get_ready_tasks_handler(
         .collect();
     let mut replies = Vec::with_capacity(rows.len());
     for task in rows {
-        if !design_doc_problems(&state, &task).await.is_empty() {
-            continue;
-        }
         replies.push(task_reply_with_docs(&state, task).await);
     }
     Ok(Json(replies))
@@ -1347,9 +1254,6 @@ pub async fn schedule_task_handler(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    if let Some(task) = task_from_reading(state.orchestrator.get_task_checked(&id).await)? {
-        ensure_design_docs_verified(&state, &task).await?;
-    }
     state
         .orchestrator
         .schedule_task(&id)
@@ -1363,9 +1267,6 @@ pub async fn start_task_handler(
     State(state): State<Arc<GatewayState>>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    if let Some(task) = task_from_reading(state.orchestrator.get_task_checked(&id).await)? {
-        ensure_design_docs_verified(&state, &task).await?;
-    }
     state
         .orchestrator
         .start_task(&id)
@@ -1382,7 +1283,6 @@ pub async fn complete_task_handler(
 ) -> Result<Json<Vec<String>>, ApiError> {
     let task = task_from_reading(state.orchestrator.get_task_checked(&id).await)?;
     if let Some(task) = task.as_ref() {
-        ensure_design_docs_verified(&state, task).await?;
         ensure_design_docs_evidence(task, req.evidence.as_ref())?;
     }
     let mut result = req.result;
@@ -1888,15 +1788,6 @@ pub async fn update_task_handler(
             }
         }
         task.design_docs = design_docs.clone();
-        let problems = design_doc_problems(&state, &task).await;
-        if !problems.is_empty() {
-            return Err(ApiError::bad_request(format!(
-                "task {} cannot rebind design documents: {}",
-                task.id,
-                problems.join("; ")
-            ))
-            .with_code("design_doc_unverified"));
-        }
     }
 
     if let Some(parent) = req.parent_task_id.as_ref() {
@@ -2270,7 +2161,6 @@ pub async fn move_task_handler(
 
     let actor = claims.map(|c| c.sub.as_str()).unwrap_or("system");
     if matches!(step, MoveStep::Complete) {
-        ensure_design_docs_verified(&state, task).await?;
         ensure_design_docs_evidence(task, None)?;
     }
     match step {
@@ -2368,14 +2258,6 @@ pub async fn batch_complete_handler(
     for item in req.completions {
         // 完成门与单条端点同一条判据：引用 stale/未投影/有冲突的任务不能借批量口绕过。
         if let Ok(Some(task)) = state.orchestrator.get_task_checked(&item.task_id).await {
-            if let Err(refusal) = ensure_design_docs_verified(&state, &task).await {
-                tracing::warn!(
-                    "batch complete refused for {}: {}",
-                    item.task_id,
-                    refusal.message
-                );
-                continue;
-            }
             if let Err(refusal) = ensure_design_docs_evidence(&task, None) {
                 tracing::warn!(
                     "batch complete refused for {}: {}",
@@ -2461,7 +2343,7 @@ mod tests {
     }
 
     #[test]
-    fn a_system_changing_task_must_cite_design_docs_at_submission() {
+    fn a_system_changing_task_may_submit_without_design_docs() {
         let mut task = Task::new(
             "t-change".to_string(),
             TaskType::Custom(cog_core::contract::ledger_item::LEDGER_ITEM_KIND.into()),
@@ -2473,9 +2355,10 @@ mod tests {
             workspace_id: "default".into(),
             intent_kind: IntentKind::Task,
         };
-        let refusal = submitted_tasks(&req, "goal-1", Some("u1"))
-            .expect_err("missing design_docs must be refused");
-        assert_eq!(refusal.code, "design_doc_missing");
+        let accepted = submitted_tasks(&req, "goal-1", Some("u1"))
+            .expect("missing design_docs is not an admission gate");
+        assert_eq!(accepted.len(), 2);
+        assert!(accepted[0].design_docs.is_empty());
         task.design_docs = vec![cog_core::DesignDocRef {
             doc_path: "internal-docs/design.md".into(),
             source_rev: "abc123".into(),
@@ -2483,7 +2366,7 @@ mod tests {
         }];
         req.tasks = Some(vec![task]);
         let accepted = submitted_tasks(&req, "goal-1", Some("u1"))
-            .expect("a cited design document passes the submission door");
+            .expect("a cited design document still passes the submission door");
         assert_eq!(accepted.len(), 2);
         assert_eq!(accepted[0].design_docs.len(), 1);
     }
