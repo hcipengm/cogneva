@@ -794,7 +794,13 @@ pub fn buildah_daemonset(inputs: &Inputs) -> Value {
                         "imagePullPolicy": "IfNotPresent",
                         "command": ["sleep", "infinity"],
                         "securityContext": {"privileged": true},
-                        "resources": {"requests": {"cpu": super::AUX_CPU_REQUEST_SEED, "memory": BUILD_MEMORY_REQUEST}},
+                        "resources": {
+                            "requests": {"cpu": super::AUX_CPU_REQUEST_SEED, "memory": BUILD_MEMORY_REQUEST},
+                            // A sleep-infinity holder: an omitted limit would
+                            // inherit the LimitRange equal share per node and
+                            // charge every node's quota for an idle container.
+                            "limits": {"cpu": super::AUX_CPU_LIMIT_SEED, "memory": super::AUX_MEMORY_LIMIT_SEED},
+                        },
                         "volumeMounts": [
                             {"name": "containers-storage", "mountPath": PODMAN_ROOT},
                             {"name": "containerd-socket", "mountPath": containerd},
@@ -1422,6 +1428,11 @@ mod tests {
         assert_eq!(
             kube["spec"]["template"]["spec"]["volumes"][1]["hostPath"]["path"],
             "/run/containerd"
+        );
+        assert_eq!(
+            k3s["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["cpu"],
+            crate::render::AUX_CPU_LIMIT_SEED,
+            "the idle builder holder must not inherit the cluster-wide LimitRange CPU share"
         );
     }
 }

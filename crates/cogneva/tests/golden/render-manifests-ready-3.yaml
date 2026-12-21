@@ -5298,6 +5298,9 @@ spec:
         imagePullPolicy: IfNotPresent
         name: buildah
         resources:
+          limits:
+            cpu: 100m
+            memory: 128Mi
           requests:
             cpu: 10m
             memory: 16Mi
@@ -6505,8 +6508,8 @@ metadata:
   namespace: cogneva
 spec:
   hard:
-    limits.cpu: '80'
-    limits.memory: 153Gi
+    limits.cpu: '72'
+    limits.memory: 138Gi
     pods: '62'
     requests.cpu: '18'
     requests.memory: 31Gi
