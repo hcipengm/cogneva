@@ -61,6 +61,7 @@ pub mod model_windows;
 pub mod net;
 pub mod notification;
 pub mod observability;
+pub mod observable_surface;
 pub mod orchestrator;
 pub mod outcome;
 pub mod owner_lease;
