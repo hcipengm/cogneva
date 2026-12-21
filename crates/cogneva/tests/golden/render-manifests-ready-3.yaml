@@ -5510,6 +5510,8 @@ spec:
     - podSelector:
         matchLabels:
           app.kubernetes.io/component: security-gateway
+    - ipBlock:
+        cidr: 10.43.0.0/16
   - ports:
     - port: 5432
       protocol: TCP
@@ -5756,6 +5758,8 @@ spec:
   ingress:
   - from:
     - podSelector: {}
+    - ipBlock:
+        cidr: 0.0.0.0/0
     ports:
     - port: 8080
       protocol: TCP

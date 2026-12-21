@@ -201,7 +201,13 @@ fn policy(
 fn evolution_deny_egress(namespace: &str, profile: Profile) -> Value {
     let mut egress = vec![
         json!({
-            "to": [pod_selector(component(COMPONENT_SECURITY_GATEWAY))],
+            // The gateway is a Pod-network service; include the Service CIDR
+            // because the hostNetwork evolution pod's egress can be matched
+            // before the Service DNAT turns it into the gateway's pod address.
+            "to": [
+                pod_selector(component(COMPONENT_SECURITY_GATEWAY)),
+                {"ipBlock": {"cidr": SERVICE_CIDR}},
+            ],
             "ports": [tcp(SECURITY_EGRESS_PROXY_PORT), tcp(SECURITY_LLM_PROXY_PORT)],
         }),
         json!({
@@ -327,7 +333,13 @@ pub fn render(inputs: &Inputs) -> Vec<Value> {
             vec!["Ingress", "Egress"],
             Some(vec![
                 json!({
-                    "from": [{"podSelector": {}}],
+                    // The evolution pod runs with hostNetwork, so its requests
+                    // arrive from a node address that podSelector cannot name;
+                    // allow the address range on the proxy ports as well.
+                    "from": [
+                        {"podSelector": {}},
+                        {"ipBlock": {"cidr": ANY_IPV4}},
+                    ],
                     "ports": [tcp(SECURITY_EGRESS_PROXY_PORT), tcp(SECURITY_LLM_PROXY_PORT)],
                 }),
                 json!({
@@ -508,6 +520,53 @@ mod tests {
             assert_eq!(
                 has_claim_store, want,
                 "claim-store egress rule presence must follow the profile"
+            );
+        }
+    }
+
+    #[test]
+    fn the_host_network_evolution_reaches_and_enters_the_gateway_proxy_ports() {
+        for profile in [Profile::Single, Profile::Multi, Profile::Standard] {
+            let docs = render(&inputs(profile));
+            let egress = find(&docs, EVOLUTION_DENY_EGRESS_POLICY)["spec"]["egress"]
+                .as_array()
+                .unwrap();
+            let proxy_egress = egress
+                .iter()
+                .find(|rule| {
+                    let ports = rule["ports"].as_array().unwrap();
+                    ports
+                        .iter()
+                        .any(|p| p["port"] == SECURITY_EGRESS_PROXY_PORT)
+                        && ports.iter().any(|p| p["port"] == SECURITY_LLM_PROXY_PORT)
+                })
+                .expect("evolution gateway egress rule");
+            assert!(
+                proxy_egress["to"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|peer| { peer["ipBlock"]["cidr"] == SERVICE_CIDR }),
+                "{profile:?}: evolution egress rule must cover the gateway Service address"
+            );
+            let ingress = find(&docs, SECURITY_GATEWAY)["spec"]["ingress"]
+                .as_array()
+                .unwrap();
+            let proxy_ingress = ingress
+                .iter()
+                .find(|rule| {
+                    let ports = rule["ports"].as_array().unwrap();
+                    ports
+                        .iter()
+                        .any(|p| p["port"] == SECURITY_EGRESS_PROXY_PORT)
+                        && ports.iter().any(|p| p["port"] == SECURITY_LLM_PROXY_PORT)
+                })
+                .expect("gateway proxy ingress rule");
+            assert!(
+                proxy_ingress["from"].as_array().unwrap().iter().any(|peer| {
+                    peer["ipBlock"]["cidr"] == ANY_IPV4
+                }),
+                "{profile:?}: hostNetwork evolution traffic arrives from a node address, which podSelector cannot select"
             );
         }
     }
