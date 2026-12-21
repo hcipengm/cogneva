@@ -2032,6 +2032,38 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn an_accepted_a2a_goal_records_a_task_triage_linked_to_its_arrival() {
+        struct Rec(std::sync::Mutex<Vec<cog_core::FactEvent>>);
+        #[async_trait::async_trait]
+        impl cog_core::EventStore for Rec {
+            fn writer(&self) -> &str {
+                "test"
+            }
+            fn next_event_id(&self) -> String {
+                format!("01A2A{:021}", self.0.lock().unwrap().len())
+            }
+            async fn append(&self, event: cog_core::FactEvent) -> cog_core::SFResult<()> {
+                self.0.lock().unwrap().push(event);
+                Ok(())
+            }
+        }
+        let rec = Arc::new(Rec(std::sync::Mutex::new(Vec::new())));
+        let sink: Arc<dyn cog_core::EventStore> = rec.clone();
+        record_a2a_triage(Some(&sink), Some(&"01ARRIVAL".to_string()), "goal-9", "u-1").await;
+        let rows = rec.0.lock().unwrap();
+        assert_eq!(rows.len(), 1);
+        match &rows[0].payload {
+            cog_core::EventPayload::IntentTriaged(fact) => {
+                assert_eq!(fact.decision, "task");
+                assert_eq!(fact.task_id, "goal-9");
+                assert_eq!(fact.causation.as_deref(), Some("01ARRIVAL"));
+                assert_eq!(fact.actor, "u-1");
+            }
+            other => panic!("{}", other.kind()),
+        }
+    }
+
     /// A2A 的身份形状与统一写入口同形：同一条消息重投是同一行，原文不改写。
     #[test]
     fn an_a2a_message_lands_as_one_intent_row() {
