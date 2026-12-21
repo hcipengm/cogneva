@@ -1008,6 +1008,13 @@ def live_workload_limits(namespace):
             container_name = str(c.get("name") or "").strip()
             if not container_name:
                 continue
+            probe = c.get("startupProbe") or {}
+            ft = str(probe.get("failureThreshold", "")).strip()
+            if ft:
+                workloads[f"{name}/{container_name}//startupProbe"] = {
+                    "requests": {"cpu": ft, "memory": ft},
+                    "limits": {"cpu": ft, "memory": ft},
+                }
             shape = shape_of(c)
             if not shape:
                 continue

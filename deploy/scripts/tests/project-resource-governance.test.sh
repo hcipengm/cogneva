@@ -514,7 +514,7 @@ echo "ok   render-env carries the topology and disk readings the renderer consum
 # --- workload-resources-json：活集群优先，读不到按记录快照，两处都没有就拒绝 ---
 live_json="${work}/live-workloads.json"
 cat > "${live_json}" <<'JSON'
-{"items":[{"kind":"Deployment","metadata":{"name":"cogneva"},"spec":{"template":{"spec":{"containers":[{"name":"cogneva","resources":{"requests":{"cpu":"111m","memory":"222Mi"},"limits":{"cpu":"9","memory":"9Gi"}}}]}}}}]}
+{"items":[{"kind":"Deployment","metadata":{"name":"cogneva"},"spec":{"template":{"spec":{"containers":[{"name":"cogneva","startupProbe":{"failureThreshold":7437},"resources":{"requests":{"cpu":"111m","memory":"222Mi"},"limits":{"cpu":"9","memory":"9Gi"}}}]}}}}]}
 JSON
 live_kubectl="${work}/fake-kubectl"
 cat > "${live_kubectl}" <<SH
@@ -532,6 +532,7 @@ c = d.get("cogneva")
 assert c == {"requests_cpu": "111m", "requests_memory": "222Mi",
              "limits_cpu": "9", "limits_memory": "9Gi"}, c
 assert d.get("cogneva/cogneva") == c, d
+assert d.get("cogneva/cogneva//startupProbe", {}).get("requests_cpu") == "7437", d
 PY
 
 recorded_out="$(COGNEVA_KUBECTL=false python3 "${gate}" \

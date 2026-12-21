@@ -717,6 +717,9 @@ fn stateful_input(inputs: &Inputs, replicas: usize) -> stateful::StatefulRenderI
 /// 中间至少一次无谓的 Pod 滚动（StatefulSet 上就是数据库主从切换），而备份、
 /// 长任务会被这次滚动打断。只覆盖 `workload/container` 键：前端角色仍然由
 /// 各自的 set_resources 按 `workload` 键写入，键不存在时保留渲染器声明。
+/// `workload/container//startupProbe` 同样带上活阈值；`/dev/shm` 的
+/// `sizeLimit` 跟同容器的活内存上限走——回路写回这几个字段时都会改 Pod
+/// 模板，apply 再改回静态种子就会在同一版里来回滚两次。
 fn preserve_live_container_resources(
     docs: &mut [Value],
     live: &std::collections::BTreeMap<String, ContainerResources>,
@@ -740,6 +743,7 @@ fn preserve_live_container_resources(
         let Some(pod) = doc.pointer_mut(pod_pointer) else {
             continue;
         };
+        let mut shm_limits: Vec<(String, String)> = Vec::new();
         for field in ["containers", "initContainers"] {
             let Some(containers) = pod.get_mut(field).and_then(Value::as_array_mut) else {
                 continue;
@@ -748,30 +752,71 @@ fn preserve_live_container_resources(
                 let Some(container_name) = container.get("name").and_then(Value::as_str) else {
                     continue;
                 };
-                let Some(res) = live.get(&format!("{workload}/{container_name}")) else {
+                let container_name = container_name.to_string();
+                if let Some(res) = live.get(&format!("{workload}/{container_name}")) {
+                    if ![
+                        &res.requests_cpu,
+                        &res.requests_memory,
+                        &res.limits_cpu,
+                        &res.limits_memory,
+                    ]
+                    .iter()
+                    .any(|value| value.trim().is_empty())
+                    {
+                        container["resources"] = json!({
+                            "requests": {
+                                "cpu": res.requests_cpu.trim(),
+                                "memory": res.requests_memory.trim(),
+                            },
+                            "limits": {
+                                "cpu": res.limits_cpu.trim(),
+                                "memory": res.limits_memory.trim(),
+                            },
+                        });
+                    }
+                }
+                if let Some(probe) = live.get(&format!("{workload}/{container_name}//startupProbe"))
+                {
+                    if let Ok(threshold) = probe.requests_cpu.trim().parse::<u64>() {
+                        if let Some(startup) = container.get_mut("startupProbe") {
+                            startup["failureThreshold"] = json!(threshold);
+                        }
+                    }
+                }
+                if let Some(memory) = container
+                    .pointer("/resources/limits/memory")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    for mount in container
+                        .get("volumeMounts")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        if mount.get("mountPath").and_then(Value::as_str) == Some("/dev/shm") {
+                            if let Some(volume) = mount.get("name").and_then(Value::as_str) {
+                                shm_limits.push((volume.to_string(), memory.to_string()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(volumes) = pod.get_mut("volumes").and_then(Value::as_array_mut) {
+            for volume in volumes {
+                let Some(name) = volume.get("name").and_then(Value::as_str) else {
                     continue;
                 };
-                if [
-                    &res.requests_cpu,
-                    &res.requests_memory,
-                    &res.limits_cpu,
-                    &res.limits_memory,
-                ]
-                .iter()
-                .any(|value| value.trim().is_empty())
-                {
+                let memory_only =
+                    volume.pointer("/emptyDir/medium").and_then(Value::as_str) == Some("Memory");
+                if !memory_only || volume.pointer("/emptyDir/sizeLimit").is_none() {
                     continue;
                 }
-                container["resources"] = json!({
-                    "requests": {
-                        "cpu": res.requests_cpu.trim(),
-                        "memory": res.requests_memory.trim(),
-                    },
-                    "limits": {
-                        "cpu": res.limits_cpu.trim(),
-                        "memory": res.limits_memory.trim(),
-                    },
-                });
+                if let Some((_, memory)) = shm_limits.iter().find(|(volume, _)| volume == name) {
+                    volume["emptyDir"]["sizeLimit"] = json!(memory);
+                }
             }
         }
     }
@@ -1252,6 +1297,24 @@ mod tests {
                 limits_memory: "2Gi".into(),
             },
         );
+        inp.workload_resources.insert(
+            "crawl4ai/crawl4ai".into(),
+            ContainerResources {
+                requests_cpu: "10m".into(),
+                requests_memory: "256Mi".into(),
+                limits_cpu: "50m".into(),
+                limits_memory: "608Mi".into(),
+            },
+        );
+        inp.workload_resources.insert(
+            "cogneva/cogneva//startupProbe".into(),
+            ContainerResources {
+                requests_cpu: "7437".into(),
+                requests_memory: "7437".into(),
+                limits_cpu: "7437".into(),
+                limits_memory: "7437".into(),
+            },
+        );
         let docs = render(&inp).unwrap();
         let patroni = docs
             .iter()
@@ -1274,6 +1337,28 @@ mod tests {
             backup["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["resources"]
                 ["limits"]["memory"],
             "2Gi"
+        );
+        let crawl = docs
+            .iter()
+            .find(|d| d["kind"] == "Deployment" && d["metadata"]["name"] == "crawl4ai")
+            .expect("crawl4ai Deployment");
+        assert_eq!(
+            crawl["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"],
+            "608Mi"
+        );
+        assert_eq!(
+            crawl["spec"]["template"]["spec"]["volumes"][0]["emptyDir"]["sizeLimit"], "608Mi",
+            "/dev/shm follows the container's live memory limit"
+        );
+        let cogneva = docs
+            .iter()
+            .find(|d| d["kind"] == "Deployment" && d["metadata"]["name"] == "cogneva")
+            .expect("cogneva Deployment");
+        assert_eq!(
+            cogneva["spec"]["template"]["spec"]["containers"][0]["startupProbe"]
+                ["failureThreshold"],
+            7437,
+            "startup probe threshold is owned by the adaptive loop"
         );
     }
 
