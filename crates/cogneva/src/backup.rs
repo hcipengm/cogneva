@@ -1165,6 +1165,7 @@ pub async fn restore_postgres(
             .await?;
         let mut load = tables.clone();
         let mut tx = pool.begin().await?;
+        let mut disabled_triggers: Vec<(String, String)> = Vec::new();
         // 同导出：`COPY … FROM STDIN` 在最后等服务端把这一张表收完，那一段我们这侧
         // 没有一块数据可搬，只有对面那条后端仍然 active 这一条证据。
         let _peer = backend_pid(&mut tx).await.map(|pid| watch_peer(pool, pid));
@@ -1181,9 +1182,37 @@ pub async fn restore_postgres(
                     cycle.join("、")
                 )
             })?;
+            // 非超权角色不能 SET session_replication_role，但迁移建出来的表属于
+            // 当前角色时，表上的用户触发器可以在这一笔事务里临时关掉再开回来：
+            // 触发器是写端每行同步维护派生表/账本缓存的，逐行跑在整库灌数据上
+            // 会把一次恢复拖成几十分钟，中途任何一次主库切换都会把它打断。
+            // 权限不够（表不归当前角色）时退回逐表触发的老路，不把恢复判失败。
+            let triggers: Vec<(String, String)> = sqlx::query_as(
+                "SELECT c.relname::text, t.tgname::text \
+                   FROM pg_trigger t \
+                   JOIN pg_class c ON c.oid = t.tgrelid \
+                   JOIN pg_namespace n ON n.oid = c.relnamespace \
+                  WHERE NOT t.tgisinternal \
+                    AND n.nspname = 'public' \
+                    AND c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user) \
+                  ORDER BY c.relname, t.tgname",
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            for (table, trigger) in triggers {
+                let quote = |name: &str| name.replace('"', "\"\"");
+                let stmt = format!(
+                    "ALTER TABLE public.\"{}\" DISABLE TRIGGER \"{}\"",
+                    quote(&table),
+                    quote(&trigger)
+                );
+                sqlx::query(&stmt).execute(&mut *tx).await?;
+                disabled_triggers.push((table, trigger));
+            }
             tracing::info!(
                 tables = load.len(),
-                "restore: 连接的角色没有超级用户位，按依赖顺序装载，外键检查开着"
+                disabled_triggers = disabled_triggers.len(),
+                "restore: 连接的角色没有超级用户位，按依赖顺序装载，外键检查开着；用户触发器在装载期关闭"
             );
         }
         sqlx::query(&truncate_statement(&tables))
@@ -1264,6 +1293,15 @@ pub async fn restore_postgres(
                     .execute(&mut *tx)
                     .await?;
             }
+        }
+        for (table, trigger) in disabled_triggers.into_iter().rev() {
+            let quote = |name: &str| name.replace('"', "\"\"");
+            let stmt = format!(
+                "ALTER TABLE public.\"{}\" ENABLE TRIGGER \"{}\"",
+                quote(&table),
+                quote(&trigger)
+            );
+            sqlx::query(&stmt).execute(&mut *tx).await?;
         }
         tx.commit().await?;
     }
