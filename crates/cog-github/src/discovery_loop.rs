@@ -750,7 +750,16 @@ impl GitHubDiscoveryLoop {
     async fn record_arrival(&self, text: &str) -> Option<String> {
         let events = self.events.as_ref()?;
         let event_id = events.next_event_id();
-        let row = cog_core::IntentRow::new("github", DISCOVERY_AGENT, "", text, None);
+        // Source is the provider's platform kind: GitHub and Gitee are equal
+        // external-repository entries, and arrivals must name which one they
+        // came from.
+        let row = cog_core::IntentRow::new(
+            self.provider.platform_kind(),
+            DISCOVERY_AGENT,
+            "",
+            text,
+            None,
+        );
         match events
             .append(cog_core::intent_received_event(&row, &event_id))
             .await
@@ -4309,6 +4318,12 @@ pub(crate) mod tests {
         let rows = events.rows.lock().unwrap();
         assert_eq!(rows.len(), 2, "一条到达、一条接手");
         assert_eq!(rows[0].payload.kind(), "intent_received");
+        match &rows[0].payload {
+            cog_core::EventPayload::IntentRecorded(row) => {
+                assert_eq!(row.source, loop_.provider.platform_kind());
+            }
+            other => panic!("{}", other.kind()),
+        }
         match &rows[1].payload {
             cog_core::EventPayload::IntentTriaged(fact) => {
                 assert_eq!(fact.decision, "task");
