@@ -5070,21 +5070,17 @@ mod tests {
             .with_decomposition_max_attempts(1);
         let registry = SkillRegistry::new();
 
-        let row = Task::new(
+        let mut row = Task::new(
             "goal-cell/t1",
             TaskType::Custom(cog_core::contract::work_item::PLATFORM_AGENT_TASK.into()),
             serde_json::json!({
                 "query": "把三处收进一处",
                 "definition": "这一类：把三处收进一处；做完＝只剩一处。",
-                cog_core::contract::ledger_item::ITEM_INPUT_KEY: {
-                    "id": "goal-cell/t1",
-                    "terminal": "只剩一处",
-                    "now": "三处",
-                    "gap": "两处",
-                    "state": "未落",
-                },
             }),
         );
+        row.terminal = "只剩一处".into();
+        row.now = "三处".into();
+        row.gap = "两处".into();
 
         let ids = planner
             .process_goal_impl("把三处收进一处", vec![row], &registry)
