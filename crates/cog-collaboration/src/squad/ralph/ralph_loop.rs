@@ -1394,6 +1394,13 @@ impl RalphLoop {
                 return;
             }
         };
+        if task.terminal.trim().is_empty() {
+            tracing::debug!(
+                task_id,
+                "completion review: task carries no terminal cell; skipping write"
+            );
+            return;
+        }
         let mut verdict = serde_json::to_value(&result.final_evaluation)
             .unwrap_or_else(|_| serde_json::json!({}));
         let feedback_for_verdict = result.final_evaluation.feedback.trim().to_string();
