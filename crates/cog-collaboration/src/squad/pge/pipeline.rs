@@ -517,6 +517,40 @@ impl PgePipeline {
                 details: None,
             };
         }
+        let selectors: Vec<String> = surfaces
+            .iter()
+            .filter(|surface| surface.kind == "code_tree")
+            .map(|surface| surface.selector.trim().trim_end_matches('/').to_string())
+            .filter(|selector| !selector.is_empty())
+            .collect();
+        let targets: Vec<String> = generation
+            .artifacts
+            .iter()
+            .filter(|artifact| artifact.is_change())
+            .flat_map(|artifact| cog_core::parse_diff_targets(&artifact.content))
+            .map(|target| target.path)
+            .collect();
+        if !selectors.is_empty()
+            && !targets.is_empty()
+            && !targets.iter().any(|target| {
+                selectors.iter().any(|selector| {
+                    target == selector
+                        || target
+                            .strip_prefix(selector.as_str())
+                            .is_some_and(|rest| rest.starts_with('/'))
+                })
+            })
+        {
+            return EvaluationResult {
+                verdict: Verdict::Fail,
+                feedback: format!(
+                    "out_of_scope: the change touches {targets:?}, outside declared surfaces {selectors:?}"
+                ),
+                score: Some(0),
+                criteria: Vec::new(),
+                details: None,
+            };
+        }
         let mut evaluation = evaluator
             .completion_evaluation_with_design_docs(
                 goal,
@@ -1187,6 +1221,52 @@ mod tests {
         assert_eq!(verdict.verdict, Verdict::Fail);
         assert!(
             verdict.feedback.starts_with("unmeasured:"),
+            "{}",
+            verdict.feedback
+        );
+    }
+
+    #[tokio::test]
+    async fn a_change_outside_the_declared_surface_fails_before_the_evaluator() {
+        let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
+            response: serde_json::json!(PANIC_ON_PROMPT),
+        }));
+        let task = cog_core::Task::new(
+            "out-of-scope-task",
+            cog_core::TaskType::Custom("test".into()),
+            serde_json::json!({
+                "goal": "change crates",
+                "delivers": "change",
+                "observable_surfaces": [{
+                    "kind": "code_tree",
+                    "selector": "crates",
+                    "adapter": "git_diff"
+                }]
+            }),
+        );
+        let plan = PlannerOutput {
+            summary: "plan".into(),
+            plan: serde_json::json!({}),
+            sub_tasks: Vec::new(),
+            acceptance_criteria: Vec::new(),
+            targets: Vec::new(),
+            items: Vec::new(),
+            definition: None,
+        };
+        let generation = crate::squad::pge::types::GeneratorOutput {
+            content: serde_json::json!("done"),
+            artifacts: vec![crate::squad::pge::types::Artifact {
+                name: "change.diff".into(),
+                content: "--- a/docs/other.md\n+++ b/docs/other.md\n@@ -1 +1 @@\n-a\n+b\n".into(),
+                artifact_type: "change".into(),
+            }],
+        };
+        let verdict =
+            PgePipeline::judge_completion(&evaluator, "change crates", &plan, &task, &generation)
+                .await;
+        assert_eq!(verdict.verdict, Verdict::Fail);
+        assert!(
+            verdict.feedback.starts_with("out_of_scope:"),
             "{}",
             verdict.feedback
         );
