@@ -28,7 +28,7 @@ import type {
   ContextCompaction,
   HookReading,
   SessionSpend,
-  TurnLedgerItem,
+  TurnTaskCells,
   TurnTaskRow,
   TurnUsage,
 } from '@/types/events';
@@ -302,7 +302,7 @@ function TurnTasks({ rows }: { rows: TurnTaskRow[] }) {
   const liveTasks = useStreamStore((s) => s.liveTasks);
   const ids = rows.map((row) => row.taskId).join(',');
   const [status, setStatus] = useState<
-    Record<string, { status: string; ledger: TurnLedgerItem | null }>
+    Record<string, { status: string; ledger: TurnTaskCells | null }>
   >({});
   const [readable, setReadable] = useState<boolean | null>(null);
   useEffect(() => {
@@ -311,11 +311,11 @@ function TurnTasks({ rows }: { rows: TurnTaskRow[] }) {
     listTasks({ ids })
       .then((read) => {
         if (!alive) return;
-        const next: Record<string, { status: string; ledger: TurnLedgerItem | null }> = {};
+        const next: Record<string, { status: string; ledger: TurnTaskCells | null }> = {};
         for (const task of read) {
           next[task.id] = {
             status: task.status,
-            ledger: task.ledger_item ?? null,
+            ledger: task.cells ?? null,
           };
         }
         setStatus(next);
@@ -350,7 +350,7 @@ function TurnTasks({ rows }: { rows: TurnTaskRow[] }) {
         const who = row.assignedTo ? `派给 ${row.assignedTo}` : '等人接';
         const where = row.venue ? `，场地 ${row.venue}` : '';
         // 任务图读回来的那份比入队时的快照新：状态是行自己现算的。
-        const item = read?.ledger ?? row.ledgerItem;
+        const item = read?.ledger ?? row.cells;
         return (
           <div key={row.taskId}>
             <p>

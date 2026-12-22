@@ -214,6 +214,24 @@ fn intent_task_action(existing: Option<&Task>) -> IntentTaskAction {
     }
 }
 
+/// The reason recorded on a `talk` triage fact for a non-fix decision.
+fn decision_reason(decision: &TriageDecision) -> String {
+    match decision {
+        TriageDecision::Fix { rationale, .. } => {
+            format!("actionability judge chose fix: {rationale}")
+        }
+        TriageDecision::AskForClarification { question } => {
+            format!("actionability judge needs clarification: {question}")
+        }
+        TriageDecision::EscalateHuman { reason } => {
+            format!("actionability judge escalated to a human: {reason}")
+        }
+        TriageDecision::Skip { reason } => {
+            format!("actionability judge skipped: {reason}")
+        }
+    }
+}
+
 /// Exponential backoff for consecutive terminal failures: first failure
 /// backs off one poll interval, then doubles, capped at
 /// [`TERMINAL_BACKOFF_CAP_SECS`]. Self-adjusting — the schedule derives from
@@ -328,6 +346,9 @@ pub struct GitHubDiscoveryLoop {
     /// Intent guard keys (`"<kind>:<number>"`) that already produced a task
     /// this process lifetime — covers both issues and PRs.
     submitted: std::collections::HashSet<String>,
+    /// Intent guard keys whose first discovery already wrote an arrival and a
+    /// `talk` triage fact (skip / clarify / escalate / forbidden label).
+    talked: std::collections::HashSet<String>,
     /// Intent guard keys with a bot clarification question already posted and
     /// no substantive user reply seen yet. In-memory guard so concurrent
     /// triggers (webhook + polling, or the bot's own comment event arriving
@@ -410,6 +431,8 @@ pub struct GitHubDiscoveryLoop {
 struct DiscoveryGuardState {
     #[serde(default)]
     submitted: std::collections::HashSet<String>,
+    #[serde(default)]
+    talked: std::collections::HashSet<String>,
     #[serde(default)]
     awaiting_clarification: std::collections::HashSet<String>,
     #[serde(default)]
@@ -722,6 +745,7 @@ impl GitHubDiscoveryLoop {
             conversations: HashMap::new(),
             recorder: OutcomeRecorder::new(),
             submitted: std::collections::HashSet::new(),
+            talked: std::collections::HashSet::new(),
             ci_submitted: std::collections::HashSet::new(),
             awaiting_clarification: std::collections::HashSet::new(),
             ci_seen: None,
@@ -775,16 +799,56 @@ impl GitHubDiscoveryLoop {
         }
     }
 
-    /// 把到达事实的 id 钉进任务输入：`task_defined` 的因果由存储从这一格取
-    /// （见 `scripts/db-generation-lineage-census.py`）。没有到达事实时什么都不写，
-    /// 不拿一个空串占位——那会把「没记到达」与「到达是空 id」写成同一种。
-    fn stamp_intent(task: &mut cog_core::Task, arrival: &Option<String>) {
-        if let Some(id) = arrival {
-            task.input["intent_id"] = serde_json::json!(id);
+    /// Record the first discovery of an external intent that triage judged as
+    /// talk (skip / clarify / escalate / forbidden label): the arrival is
+    /// recorded once, then the talk decision whose causation points back to it.
+    async fn record_talk_once(
+        &mut self,
+        kind: IntentKind,
+        number: u64,
+        text: &str,
+        reason: String,
+    ) {
+        let key = kind.key(number);
+        if self.talked.contains(&key) {
+            return;
         }
+        let Some(events) = self.events.as_ref() else {
+            return;
+        };
+        let event_id = events.next_event_id();
+        let row = cog_core::IntentRow::new(
+            self.provider.platform_kind(),
+            DISCOVERY_AGENT,
+            "",
+            text,
+            None,
+        );
+        if let Err(error) = events
+            .append(cog_core::intent_received_event(&row, &event_id))
+            .await
+        {
+            tracing::warn!(%key, %error, "external talk arrival did not land");
+            return;
+        }
+        for event in cog_core::intent_triaged_events(
+            std::slice::from_ref(&event_id),
+            "talk",
+            &reason,
+            "",
+            DISCOVERY_AGENT,
+            chrono::Utc::now(),
+        ) {
+            if let Err(error) = events.append(event).await {
+                tracing::warn!(%key, %error, "external talk triage fact did not land");
+                return;
+            }
+        }
+        self.talked.insert(key);
     }
 
     /// 派活之后写接手：到达→任务的边只在这里记一次。
+    #[cfg(test)]
     async fn record_triage(&self, arrival: Option<String>, task_id: &str) {
         let (Some(events), Some(arrival)) = (self.events.as_ref(), arrival) else {
             return;
@@ -886,6 +950,7 @@ impl GitHubDiscoveryLoop {
         match serde_json::from_str::<DiscoveryGuardState>(&text) {
             Ok(state) => {
                 self.submitted.extend(state.submitted);
+                self.talked.extend(state.talked);
                 self.awaiting_clarification
                     .extend(state.awaiting_clarification);
                 self.ci_submitted.extend(state.ci_submitted);
@@ -929,6 +994,7 @@ impl GitHubDiscoveryLoop {
     async fn persist_guards(&self) {
         let state = DiscoveryGuardState {
             submitted: self.submitted.clone(),
+            talked: self.talked.clone(),
             awaiting_clarification: self.awaiting_clarification.clone(),
             ci_submitted: self.ci_submitted.clone(),
             terminal_backoff: self
@@ -1294,11 +1360,41 @@ impl GitHubDiscoveryLoop {
         // Drop the expired ones here, where the round already owns the state.
         self.answered
             .retain(|_, at| now_unix().saturating_sub(*at) < ANSWERED_GRACE_SECS);
-        let mut issues = self
+        let (mut issues, observed_skips) = self
             .discovery
-            .scan(self.provider.as_ref(), &self.config)
+            .scan_observing(self.provider.as_ref(), &self.config)
             .await?;
         let scanned = issues.len();
+        for (issue, why) in observed_skips {
+            if why == "forbidden_label" {
+                if let Err(e) = self.process_issue(&issue).await {
+                    self.note_processing_failure(
+                        &format!("issue:{}", issue.number),
+                        "issue",
+                        issue.number,
+                        &e,
+                    );
+                }
+            } else {
+                let text = format!(
+                    "{} issue #{}: {}\n\n{}",
+                    self.provider.platform_kind(),
+                    issue.number,
+                    issue.title,
+                    issue.body
+                );
+                self.record_talk_once(
+                    IntentKind::Issue,
+                    issue.number,
+                    &text,
+                    format!(
+                        "issue state is not in allowed_issue_states: {}",
+                        issue.state
+                    ),
+                )
+                .await;
+            }
+        }
 
         // The scan watermark advances past every issue it has seen, so an
         // intent whose terminal-failure backoff window expires later would
@@ -1570,6 +1666,22 @@ impl GitHubDiscoveryLoop {
         }
     }
 
+    /// 处理单个 PR 事件（webhook 驱动）：刷新 PR 并走与轮询相同的入口判定。
+    pub async fn process_pull_request_event(&mut self, pr_number: u64) -> Result<bool> {
+        let prs = match self.provider.list_open_pull_requests().await {
+            Ok(prs) => prs,
+            Err(e) => {
+                tracing::warn!(pr = pr_number, error = %e, "Webhook event: pull requests not fetchable");
+                return Ok(false);
+            }
+        };
+        let Some(pr) = prs.into_iter().find(|pr| pr.number == pr_number) else {
+            return Ok(false);
+        };
+        self.process_pr(&pr).await?;
+        Ok(true)
+    }
+
     /// Whether a webhook event is the bot's OWN comment on an issue. Such
     /// events must not retrigger issue processing — the bot answering itself
     /// is what caused duplicate clarification in production.
@@ -1583,7 +1695,11 @@ impl GitHubDiscoveryLoop {
         let (body, author) = if is_gitee {
             // Gitee Note Hook on an issue: payload.note.body / .user.login.
             let ev = event.trim_end_matches(" Hook").to_ascii_lowercase();
-            let is_note = ev == "note" && payload["noteable_type"].as_str() == Some("Issue");
+            let is_note = ev == "note"
+                && matches!(
+                    payload["noteable_type"].as_str(),
+                    Some("Issue") | Some("PullRequest")
+                );
             if !is_note {
                 return false;
             }
@@ -1804,11 +1920,16 @@ impl GitHubDiscoveryLoop {
         ));
 
         let arrival = self.record_arrival(&goal).await;
-        Self::stamp_intent(&mut task, &arrival);
-        let task_ids = orchestrator.submit_goal_auto(&goal, vec![task]).await?;
-        if let Some(first) = task_ids.first() {
-            self.record_triage(arrival, first).await;
-        }
+        let task_ids = cog_core::submit_triaged_task(
+            self.events.as_ref(),
+            orchestrator.as_ref(),
+            arrival.as_deref(),
+            &goal,
+            task,
+            DISCOVERY_AGENT,
+            "external CI failure triaged as a fix task",
+        )
+        .await?;
         tracing::info!(
             run_id = fix_run,
             event_run = event.run_id,
@@ -1824,11 +1945,25 @@ impl GitHubDiscoveryLoop {
     async fn process_issue(&mut self, issue: &PlatformIssue) -> Result<()> {
         let kind = IntentKind::Issue;
         let key = kind.key(issue.number);
+        let arrival_text = format!(
+            "{} issue #{}: {}\n\n{}",
+            self.provider.platform_kind(),
+            issue.number,
+            issue.title,
+            issue.body
+        );
 
         // Rebuild conversation state from platform comments and run the shared
         // state-machine guards (stale / awaiting / already submitted). `None`
         // means this round needs no action.
         let Some(mut conversation) = self.prepare_conversation(kind, issue.number).await? else {
+            self.record_talk_once(
+                kind,
+                issue.number,
+                &arrival_text,
+                "first discovery of this issue needs no working task".to_string(),
+            )
+            .await;
             return Ok(());
         };
 
@@ -1845,6 +1980,7 @@ impl GitHubDiscoveryLoop {
             author: &issue.author,
         };
         let decision = self.judge_intent(&intent, &conversation).await?;
+        let talk_reason = decision_reason(&decision);
 
         let is_fix = self
             .act_on_decision(kind, issue.number, &key, decision, &mut conversation)
@@ -1858,6 +1994,14 @@ impl GitHubDiscoveryLoop {
                 self.submit_fix_task(issue, &conversation).await?;
                 self.submitted.insert(key.clone());
             }
+        } else {
+            let reason = if is_fix {
+                "auto_submit_fixes is disabled".to_string()
+            } else {
+                talk_reason
+            };
+            self.record_talk_once(kind, issue.number, &arrival_text, reason)
+                .await;
         }
 
         self.conversations.insert(key, conversation);
@@ -2122,11 +2266,16 @@ impl GitHubDiscoveryLoop {
         task.add_how_it_ends(assess_acceptance(&task_id));
 
         let arrival = self.record_arrival(&goal).await;
-        Self::stamp_intent(&mut task, &arrival);
-        let ids = orchestrator.submit_goal_auto(&goal, vec![task]).await?;
-        if let Some(first) = ids.first() {
-            self.record_triage(arrival, first).await;
-        }
+        let ids = cog_core::submit_triaged_task(
+            self.events.as_ref(),
+            orchestrator.as_ref(),
+            arrival.as_deref(),
+            &goal,
+            task,
+            DISCOVERY_AGENT,
+            "external intent actionability assess triaged as a task",
+        )
+        .await?;
         let id = ids.into_iter().next().unwrap_or(task_id);
 
         let deadline = Instant::now() + Duration::from_secs(ASSESS_WAIT_TIMEOUT_SECS);
@@ -2408,11 +2557,16 @@ impl GitHubDiscoveryLoop {
         ));
 
         let arrival = self.record_arrival(&goal).await;
-        Self::stamp_intent(&mut task, &arrival);
-        let task_ids = orchestrator.submit_goal_auto(&goal, vec![task]).await?;
-        if let Some(first) = task_ids.first() {
-            self.record_triage(arrival, first).await;
-        }
+        let task_ids = cog_core::submit_triaged_task(
+            self.events.as_ref(),
+            orchestrator.as_ref(),
+            arrival.as_deref(),
+            &goal,
+            task,
+            DISCOVERY_AGENT,
+            "external issue triaged as a fix task",
+        )
+        .await?;
         tracing::info!(
             issue = issue.number,
             tasks = ?task_ids,
@@ -2436,13 +2590,27 @@ impl GitHubDiscoveryLoop {
         if self.submitted.contains(&key) {
             return Ok(());
         }
+        let arrival_text = format!(
+            "{} pull request #{}: {}\n\n{}",
+            self.provider.platform_kind(),
+            pr.number,
+            pr.title,
+            pr.body
+        );
         if pr
             .labels
             .iter()
             .any(|l| self.config.forbidden_labels.contains(l))
         {
             tracing::info!(pr = pr.number, "PR carries forbidden label; skipping");
-            self.submitted.insert(key);
+            self.submitted.insert(key.clone());
+            self.record_talk_once(
+                kind,
+                pr.number,
+                &arrival_text,
+                "pull request carries a forbidden label".to_string(),
+            )
+            .await;
             return Ok(());
         }
 
@@ -2451,6 +2619,13 @@ impl GitHubDiscoveryLoop {
         // judge (multimodal assess task with local heuristic fallback). PRs can
         // also receive a clarification question when the intent is unclear.
         let Some(mut conversation) = self.prepare_conversation(kind, pr.number).await? else {
+            self.record_talk_once(
+                kind,
+                pr.number,
+                &arrival_text,
+                "first discovery of this pull request needs no working task".to_string(),
+            )
+            .await;
             return Ok(());
         };
 
@@ -2464,6 +2639,7 @@ impl GitHubDiscoveryLoop {
             author: &pr.author,
         };
         let decision = self.judge_intent(&intent, &conversation).await?;
+        let talk_reason = decision_reason(&decision);
 
         let is_fix = self
             .act_on_decision(kind, pr.number, &key, decision, &mut conversation)
@@ -2475,6 +2651,14 @@ impl GitHubDiscoveryLoop {
                 self.submit_pr_intent_task(pr).await?;
                 self.submitted.insert(key.clone());
             }
+        } else {
+            let reason = if is_fix {
+                "auto_submit_fixes is disabled".to_string()
+            } else {
+                talk_reason
+            };
+            self.record_talk_once(kind, pr.number, &arrival_text, reason)
+                .await;
         }
 
         self.conversations.insert(key, conversation);
@@ -2497,7 +2681,7 @@ impl GitHubDiscoveryLoop {
             pr.number, pr.title, pr.body
         );
 
-        let mut task = Task::new(
+        let task = Task::new(
             self.intent_task_id(IntentKind::Pr, pr.number),
             TaskType::Custom("platform_pr_intent".into()),
             serde_json::json!({
@@ -2512,11 +2696,16 @@ impl GitHubDiscoveryLoop {
         );
 
         let arrival = self.record_arrival(&goal).await;
-        Self::stamp_intent(&mut task, &arrival);
-        let task_ids = orchestrator.submit_goal_auto(&goal, vec![task]).await?;
-        if let Some(first) = task_ids.first() {
-            self.record_triage(arrival, first).await;
-        }
+        let task_ids = cog_core::submit_triaged_task(
+            self.events.as_ref(),
+            orchestrator.as_ref(),
+            arrival.as_deref(),
+            &goal,
+            task,
+            DISCOVERY_AGENT,
+            "external pull request intent triaged as a task",
+        )
+        .await?;
         tracing::info!(
             pr = pr.number,
             tasks = ?task_ids,
@@ -2752,11 +2941,19 @@ impl GitHubDiscoveryLoop {
             task.declared_duration_seconds = CROSS_VALIDATE_TASK_DECLARED_SECS;
 
             let arrival = self.record_arrival(&goal).await;
-            Self::stamp_intent(&mut task, &arrival);
-            match orchestrator.submit_goal_auto(&goal, vec![task]).await {
+            match cog_core::submit_triaged_task(
+                self.events.as_ref(),
+                orchestrator.as_ref(),
+                arrival.as_deref(),
+                &goal,
+                task,
+                DISCOVERY_AGENT,
+                "external pull request cross-validation triaged as a task",
+            )
+            .await
+            {
                 Ok(ids) => {
                     let id = ids.into_iter().next().unwrap_or(task_id);
-                    self.record_triage(arrival, &id).await;
                     tracing::info!(pr = pr.number, head = %sha8, task = %id,
                         "Submitted pr_cross_validate task");
                     self.cv_inflight.insert(
@@ -4821,6 +5018,23 @@ pub(crate) mod tests {
             pr_details: HashMap::new(),
         });
         let orchestrator = Arc::new(MockOrchestrator::new());
+        #[derive(Default)]
+        struct Rec(std::sync::Mutex<Vec<cog_core::FactEvent>>);
+        #[async_trait::async_trait]
+        impl cog_core::EventStore for Rec {
+            fn writer(&self) -> &str {
+                "probe"
+            }
+            fn next_event_id(&self) -> String {
+                format!("01FORBID{}", self.0.lock().unwrap().len())
+            }
+            async fn append(&self, event: cog_core::FactEvent) -> cog_core::SFResult<()> {
+                self.0.lock().unwrap().push(event);
+                Ok(())
+            }
+        }
+        let events = Arc::new(Rec::default());
+        let sink: Arc<dyn cog_core::EventStore> = events.clone();
 
         let mut loop_ = GitHubDiscoveryLoop::new(
             provider.clone(),
@@ -4828,10 +5042,26 @@ pub(crate) mod tests {
             config(),
             Some(orchestrator.clone()),
             None,
-        );
+        )
+        .with_events(sink);
         loop_.run_once().await.unwrap();
         assert!(orchestrator.goals.lock().unwrap().is_empty());
         assert!(provider.comments.lock().unwrap().is_empty());
+        let rows = events.0.lock().unwrap();
+        assert_eq!(
+            rows.len(),
+            2,
+            "first discovery of a forbidden-label issue still writes arrival and talk triage"
+        );
+        assert_eq!(rows[0].payload.kind(), "intent_received");
+        match &rows[1].payload {
+            cog_core::EventPayload::IntentTriaged(fact) => {
+                assert_eq!(fact.decision, "talk");
+                assert!(fact.reason.contains("forbidden"));
+                assert_eq!(rows[0].event_id.as_deref(), fact.causation.as_deref());
+            }
+            other => panic!("{}", other.kind()),
+        }
     }
 
     fn ci_event(run_id: u64) -> CiFailureEvent {

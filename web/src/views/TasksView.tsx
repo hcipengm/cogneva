@@ -251,14 +251,14 @@ export function TasksView() {
               // 与详情里。没有三格的行出一道破折号——「这一行不是待办」与「这一条
               // 没有差距」是两件事，不拿空字符串把两者画成一样。
               { key: 'ledger', title: '待办', width: '220px', render: (t) =>
-                t.ledger_item ? (
+                t.cells ? (
                   // 悬停提示走 `Note`：原生 `title=` 的框选不中也复制不了，三格的全文
                   // 正是要能选中带走的那段字。
                   <Note
                     className="mono text-[11px] text-[var(--muted)]"
-                    text={`终态：${t.ledger_item.terminal}\n现在：${t.ledger_item.now}\n差距：${t.ledger_item.gap || '—'}`}
+                    text={`终态：${t.cells.terminal}\n现在：${t.cells.now}\n差距：${t.cells.gap || '—'}`}
                   >
-                    {t.ledger_item.state} · {t.ledger_item.gap || '—'}
+                    {t.cells.state} · {t.cells.gap || '—'}
                   </Note>
                 ) : (
                   <span className="text-[11px] text-[var(--muted)]">—</span>
@@ -464,13 +464,13 @@ function TaskDetail({
         </Field>
         <Field label="场地">{task.venue ?? '不属于任何场地'}</Field>
         <Field label="服务面">{task.face_id ?? '不服务任何面'}</Field>
-        {task.ledger_item ? (
+        {task.cells ? (
           <>
-            <Field label="终态">{task.ledger_item.terminal}</Field>
-            <Field label="现在">{task.ledger_item.now}</Field>
+            <Field label="终态">{task.cells.terminal}</Field>
+            <Field label="现在">{task.cells.now}</Field>
             <Field label="差距">
-              {task.ledger_item.gap || '—'}
-              {`（${task.ledger_item.state}）`}
+              {task.cells.gap || '—'}
+              {`（${task.cells.state}）`}
             </Field>
           </>
         ) : null}

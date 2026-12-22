@@ -364,11 +364,11 @@ export interface TurnTaskRow {
    * 派活那一刻带着的三格；状态是那一瞬的 `未落`。任务图读回来的那份更新，
    * 界面优先用它——入队时的快照不是「做到哪」的答案。
    */
-  ledgerItem: TurnLedgerItem | null;
+  cells: TurnTaskCells | null;
 }
 
 /** 一条待办的五个格子。状态词与台账同一套：未落 / 已落。 */
-export interface TurnLedgerItem {
+export interface TurnTaskCells {
   id: string;
   terminal: string;
   now: string;
@@ -540,7 +540,7 @@ function frameCount(value: unknown): number | null {
  * 状态词只有台账上的两个：`未落` / `已落`。别的词读成 `null`，不在界面上
  * 替它猜一个。
  */
-function frameLedgerItem(value: unknown): TurnLedgerItem | null {
+function frameTaskCells(value: unknown): TurnTaskCells | null {
   if (!value || typeof value !== 'object') return null;
   const row = value as Record<string, unknown>;
   const state = row.state;
@@ -680,7 +680,7 @@ export function normalizeChatFrame(
                     assignedTo:
                       typeof row.assigned_to === 'string' ? row.assigned_to : null,
                     intentEventId: typeof row.intent_event === 'string' ? row.intent_event : null,
-                    ledgerItem: frameLedgerItem(row.ledger_item),
+                    cells: frameTaskCells(row.cells),
                   }]
                 : []
             )

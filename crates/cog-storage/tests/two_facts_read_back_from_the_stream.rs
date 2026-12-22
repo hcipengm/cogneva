@@ -39,12 +39,12 @@ async fn a_definition_and_a_lease_read_back_from_the_stream() {
     .await;
     let stream = stream_of(&pool).await;
 
-    let item = cog_core::contract::ledger_item::LedgerItem {
+    let item = cog_core::contract::task_cells::TaskCells {
         id: "S1".into(),
         terminal: "到了".into(),
         now: "此刻".into(),
         gap: String::new(),
-        state: cog_core::contract::ledger_item::LedgerState::Reached,
+        state: cog_core::contract::task_cells::LedgerState::Reached,
     };
     // 五格随任务定义写进流：只写这一条，没有第二条 `item_defined`。
     let task = cog_core::Task::new("S1", cog_core::TaskType::DagNode, serde_json::json!({}))
@@ -80,12 +80,12 @@ async fn a_definition_and_a_lease_read_back_from_the_stream() {
 
     // 读的是**最后一版**：读树的人更新现在与差距时写下一版定义（rev+1），
     // 最后一条折出此刻的五格。停在第一版等于把「后来改掉了」藏起来。
-    let updated = cog_core::contract::ledger_item::LedgerItem {
+    let updated = cog_core::contract::task_cells::TaskCells {
         id: "S1".into(),
         terminal: "到了".into(),
         now: "又发现一处没接".into(),
         gap: "缺的是：最后一条门".into(),
-        state: cog_core::contract::ledger_item::LedgerState::Open,
+        state: cog_core::contract::task_cells::LedgerState::Open,
     };
     let revised = cog_core::Task::new("S1", cog_core::TaskType::DagNode, serde_json::json!({}))
         .with_cells(
@@ -131,7 +131,7 @@ async fn a_definition_and_a_lease_read_back_from_the_stream() {
     assert_eq!(revised.terminal, "到了，且门也在");
     assert_eq!(
         revised.state,
-        cog_core::contract::ledger_item::LedgerState::Open,
+        cog_core::contract::task_cells::LedgerState::Open,
         "第二版定义还写着差距，状态仍是未落"
     );
 
@@ -158,7 +158,7 @@ async fn a_definition_and_a_lease_read_back_from_the_stream() {
         .expect("definition exists");
     assert_eq!(
         finished.state,
-        cog_core::contract::ledger_item::LedgerState::Open,
+        cog_core::contract::task_cells::LedgerState::Open,
         "完成却还写着差距，不许冒充终态"
     );
 

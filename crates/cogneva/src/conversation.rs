@@ -1238,6 +1238,8 @@ impl ConversationTurn for PlatformConversation {
                 request.owner.clone(),
                 employee.id.clone(),
                 turn_verdict.clone(),
+                self.intent_events.clone(),
+                intent_identity.clone(),
             ) {
                 tools.register(tool);
             }
@@ -1542,7 +1544,7 @@ impl ConversationTurn for PlatformConversation {
             // 留给执行者去撞。
             let review_items: Vec<(
                 String,
-                cog_core::contract::ledger_item::LedgerItem,
+                cog_core::contract::task_cells::TaskCells,
                 Option<String>,
             )> = filed_tasks
                 .lock()
@@ -1551,9 +1553,7 @@ impl ConversationTurn for PlatformConversation {
                     log.iter()
                         .filter_map(|row| {
                             let task_id = row.get("task_id")?.as_str()?.to_string();
-                            let item = row
-                                .get(cog_core::contract::ledger_item::ITEM_INPUT_KEY)?
-                                .clone();
+                            let item = row.get("cells")?.clone();
                             let definition = row
                                 .get("definition")
                                 .and_then(serde_json::Value::as_str)
@@ -1566,7 +1566,7 @@ impl ConversationTurn for PlatformConversation {
                 })
                 .unwrap_or_default();
             if !review_items.is_empty() {
-                let items: Vec<cog_core::contract::ledger_item::LedgerItem> = review_items
+                let items: Vec<cog_core::contract::task_cells::TaskCells> = review_items
                     .iter()
                     .map(|(_, item, _)| item.clone())
                     .collect();
@@ -1585,8 +1585,18 @@ impl ConversationTurn for PlatformConversation {
                         .with_tools(eval_tools),
                 );
                 let evaluator = cog_collaboration::actors::EvaluatorActor::new(eval_agent);
+                let mut surfaces = Vec::new();
+                for (task_id, _, _) in &review_items {
+                    if let Ok(Some(task)) = self.orchestrator.get_task_checked(task_id).await {
+                        surfaces.extend(task.observable_surfaces());
+                    }
+                }
+                let registry =
+                    cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin();
                 let verdicts = evaluator
-                    .review_criteria(&turn_text, &items, definition)
+                    .review_criteria_with_surfaces(
+                        &turn_text, &items, definition, &surfaces, &registry,
+                    )
                     .await;
                 let mut attached = Vec::new();
                 for ((task_id, _, _), verdict) in review_items.iter().zip(verdicts.iter()) {
@@ -1633,8 +1643,14 @@ impl ConversationTurn for PlatformConversation {
                         None => (String::new(), "conversation:no-work"),
                     };
                     let verdict = turn_verdict.lock().ok().and_then(|slot| slot.clone());
+                    let mut delivers_for_triage = String::new();
                     let (mut decision, reason) = match verdict {
-                        Some(verdict) => (verdict.decision, verdict.reason),
+                        Some(verdict) => {
+                            if let Some(word) = verdict.delivers {
+                                delivers_for_triage = word;
+                            }
+                            (verdict.decision, verdict.reason)
+                        }
                         None => {
                             // 模型没有留下判词：平台按「有没有派活」给保底读法，并标明是保底。
                             if task_id.is_empty() {
@@ -1649,6 +1665,8 @@ impl ConversationTurn for PlatformConversation {
                         decision = "task".to_string();
                     }
                     // 判成 task 却没派活：宁多毋漏，落一条缺终态的未落任务，不丢。
+                    let mut primary_triage_written = false;
+                    let primary_identity = handled.first().cloned();
                     if decision == "task" && task_id.is_empty() {
                         let mut task = cog_core::Task::new(
                             format!("work-{}", uuid::Uuid::new_v4()),
@@ -1658,21 +1676,45 @@ impl ConversationTurn for PlatformConversation {
                             serde_json::json!({ "goal": turn_text }),
                         );
                         task.note_missing_terminal();
+                        if !delivers_for_triage.is_empty() {
+                            task.input["delivers"] = serde_json::json!(delivers_for_triage);
+                        }
                         task.workspace_id = std::env::var(cog_core::env::WORKSPACE_ID)
                             .ok()
                             .map(|workspace| workspace.trim().to_string())
                             .filter(|workspace| !workspace.is_empty());
-                        match self.orchestrator.add_task(task.clone()).await {
-                            Ok(()) => task_id = task.id,
+                        match cog_core::submit_triaged_task(
+                            Some(sink),
+                            self.orchestrator.as_ref(),
+                            primary_identity.as_deref(),
+                            &turn_text,
+                            task.clone(),
+                            actor,
+                            &reason,
+                        )
+                        .await
+                        {
+                            Ok(ids) => {
+                                task_id = ids.into_iter().next().unwrap_or(task.id);
+                                primary_triage_written = true;
+                            }
                             Err(error) => tracing::warn!(
                                 error = %error,
                                 "the verdict was task but the missing-terminal row did not land"
                             ),
                         }
                     }
+                    if delivers_for_triage.is_empty() && decision == "task" {
+                        delivers_for_triage = "unstated".to_string();
+                    }
                     let reason = reason.as_str();
                     let decision = decision.as_str();
                     for identity in handled {
+                        if primary_triage_written
+                            && primary_identity.as_deref() == Some(identity.as_str())
+                        {
+                            continue;
+                        }
                         // 漏判兜底：这一轮没派活，而属主那句带着「可能是一件活」的
                         // 动词——不标接手，留给下一批分诊带着原文重判一次。预筛只
                         // 决定「要不要留给人再看」，不决定它是不是活。
@@ -1682,11 +1724,12 @@ impl ConversationTurn for PlatformConversation {
                         {
                             continue;
                         }
-                        let events = cog_core::intent_triaged_events(
+                        let events = cog_core::intent_triaged_events_with_delivers(
                             std::slice::from_ref(&identity),
                             decision,
                             reason,
                             &task_id,
+                            &delivers_for_triage,
                             actor,
                             chrono::Utc::now(),
                         );
@@ -2282,7 +2325,7 @@ fn task_list(
         .and_then(|goal| goal.lines().next())
         .unwrap_or("")
         .trim();
-    let ledger_item = match (
+    let cells = match (
         arguments
             .get("terminal")
             .and_then(serde_json::Value::as_str),
@@ -2309,8 +2352,7 @@ fn task_list(
     });
     // 下面这一格的键读契约里的声明，不在这一处再拼一遍：读回端按常量取键，
     // 写端按字面量放键时，改声明不会让任何一处红。
-    row[cog_core::contract::ledger_item::ITEM_INPUT_KEY] =
-        ledger_item.unwrap_or(serde_json::Value::Null);
+    row["cells"] = cells.unwrap_or(serde_json::Value::Null);
     Some(row)
 }
 
@@ -2394,7 +2436,25 @@ impl ControlPlaneOp {
                                 "id": {"type": "string"},
                                 "terminal": {"type": "string", "description": "做完之后世界的自然语言描述"},
                                 "now": {"type": "string", "description": "树上此刻的样子"},
-                                "gap": {"type": "string", "description": "终态减现在"}
+                                "gap": {"type": "string", "description": "终态减现在"},
+                                "delivers": {"type": "string", "enum": ["plan", "change", "judgement", "answer", "work_product", "unstated"]},
+                                "scope": {"type": "string", "description": "要改变的面、路径、对象、查询或世界状态"},
+                                "literal": {"type": "string", "description": "声明面在完成时必须出现的可测字面量"},
+                                (cog_core::contract::observable_surface::OBSERVABLE_SURFACES_KEY): {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "kind": {"type": "string"},
+                                            "selector": {"type": "string"},
+                                            "adapter": {"type": "string"},
+                                            "read_params": {"type": "object"},
+                                            "canonicalization": {"type": "string"},
+                                            "expected_literal": {"description": "该面必须出现的可测字面量"}
+                                        },
+                                        "required": ["kind", "selector", "adapter"]
+                                    }
+                                }
                             },
                             "required": ["terminal", "now", "gap"]
                         }
@@ -2439,6 +2499,7 @@ impl ControlPlaneOp {
 
     /// 这一项装成内核认的工具：名字、说明、参数结构，以及那个一定存在的执行分支。
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn tool(
         self,
         orchestrator: Arc<dyn OrchestratorControl>,
@@ -2447,11 +2508,20 @@ impl ControlPlaneOp {
         owner: String,
         actor: String,
         door: Option<Door>,
+        events: Option<Arc<dyn cog_core::EventStore>>,
+        arrival: Option<String>,
     ) -> Tool {
         let handler = match self {
-            ControlPlaneOp::DispatchGoal => {
-                dispatch_handler(orchestrator, admission, audit, owner, actor, door)
-            }
+            ControlPlaneOp::DispatchGoal => dispatch_handler(
+                orchestrator,
+                admission,
+                audit,
+                owner,
+                actor,
+                door,
+                events,
+                arrival,
+            ),
             ControlPlaneOp::ListTasks => list_handler(orchestrator),
             ControlPlaneOp::GetTask => get_handler(orchestrator),
             ControlPlaneOp::RetryTask => retry_handler(orchestrator),
@@ -2476,6 +2546,7 @@ type Door = (Arc<dyn cog_core::HttpClient>, String);
 struct TurnVerdict {
     decision: String,
     reason: String,
+    delivers: Option<String>,
 }
 
 /// 判词工具：只把模型的判定收进这一轮的槽，不写库——轮末连同建出的根任务一起写成
@@ -2504,11 +2575,26 @@ fn record_decision_tool(slot: Arc<std::sync::Mutex<Option<TurnVerdict>>>) -> Too
                     "record_decision: reason is required; an empty reason is not a verdict".into(),
                 ));
             }
+            let delivers = args
+                .get("delivers")
+                .and_then(|value| value.as_str())
+                .map(str::trim)
+                .filter(|word| !word.is_empty());
+            if let Some(word) = delivers {
+                if cog_core::Deliverable::from_word(word).is_none() {
+                    return Err(SFError::Validation(
+                        "record_decision: delivers must be one of plan|change|judgement|answer|work_product|unstated".into(),
+                    ));
+                }
+            }
             *slot.lock().map_err(|_| {
                 SFError::Validation("record_decision: the verdict slot is poisoned".into())
             })? = Some(TurnVerdict {
                 decision: decision.to_string(),
                 reason: reason.to_string(),
+                delivers: delivers
+                    .and_then(cog_core::Deliverable::from_word)
+                    .map(|word| word.as_str().to_string()),
             });
             Ok(serde_json::json!({ "recorded": true, "decision": decision }))
         })
@@ -2521,7 +2607,8 @@ fn record_decision_tool(slot: Arc<std::sync::Mutex<Option<TurnVerdict>>>) -> Too
             "type": "object",
             "properties": {
                 "decision": { "type": "string", "enum": ["task", "talk"] },
-                "reason": { "type": "string", "description": "判成哪一种的理由；必填。" }
+                "reason": { "type": "string", "description": "判成哪一种的理由；必填。" },
+                "delivers": { "type": "string", "enum": ["plan", "change", "judgement", "answer", "work_product", "unstated"], "description": "task 的交付物声明" }
             },
             "required": ["decision", "reason"]
         }),
@@ -2536,6 +2623,8 @@ fn control_plane_tools(
     owner: String,
     actor: String,
     verdict: Arc<std::sync::Mutex<Option<TurnVerdict>>>,
+    events: Option<Arc<dyn cog_core::EventStore>>,
+    arrival: Option<String>,
 ) -> Vec<Tool> {
     let door = door_client();
     let mut tools: Vec<Tool> = CONTROL_PLANE
@@ -2548,6 +2637,8 @@ fn control_plane_tools(
                 owner.clone(),
                 actor.clone(),
                 door.clone(),
+                events.clone(),
+                arrival.clone(),
             )
         })
         .collect();
@@ -3927,6 +4018,7 @@ async fn record_refusal(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn dispatch_handler(
     orchestrator: Arc<dyn OrchestratorControl>,
     admission: Option<Arc<dyn HierarchyManager>>,
@@ -3934,6 +4026,8 @@ fn dispatch_handler(
     owner: String,
     actor: String,
     door: Option<Door>,
+    events: Option<Arc<dyn cog_core::EventStore>>,
+    arrival: Option<String>,
 ) -> ToolHandler {
     native(move |args| {
         let orchestrator = orchestrator.clone();
@@ -3942,6 +4036,8 @@ fn dispatch_handler(
         let owner = owner.clone();
         let actor = actor.clone();
         let door = door.clone();
+        let events = events.clone();
+        let arrival = arrival.clone();
         async move {
             let goal = require_str(&args, "goal")?.to_string();
             if let Some(refusal) = admission_refusal(admission.as_ref(), &owner, &goal).await {
@@ -3993,9 +4089,38 @@ fn dispatch_handler(
                     let terminal = text("terminal");
                     let now = text("now");
                     let gap = text("gap");
+                    let delivers = item
+                        .get("delivers")
+                        .and_then(|value| value.as_str())
+                        .or_else(|| args.get("delivers").and_then(|value| value.as_str()))
+                        .and_then(cog_core::Deliverable::from_word);
                     let mut input = serde_json::json!({ "query": goal });
                     if let Some(definition) = &definition {
                         input["definition"] = serde_json::json!(definition);
+                    }
+                    if let Some(delivers) = delivers {
+                        input["delivers"] = serde_json::json!(delivers.as_str());
+                    }
+                    for key in ["scope", "literal"] {
+                        if let Some(value) = item
+                            .get(key)
+                            .or_else(|| args.get(key))
+                            .filter(|value| value.is_string())
+                        {
+                            input[key] = value.clone();
+                        }
+                    }
+                    if let Some(surfaces) = item
+                        .get(cog_core::contract::observable_surface::OBSERVABLE_SURFACES_KEY)
+                        .or_else(|| {
+                            args.get(
+                                cog_core::contract::observable_surface::OBSERVABLE_SURFACES_KEY,
+                            )
+                        })
+                        .filter(|value| value.is_array())
+                    {
+                        input[cog_core::contract::observable_surface::OBSERVABLE_SURFACES_KEY] =
+                            surfaces.clone();
                     }
                     // 五格的中心是 `Task`：三格直接挂在任务上，不经值对象再从 `input` 拷。
                     let mut task = cog_core::Task::new(
@@ -4059,8 +4184,23 @@ fn dispatch_handler(
                 let submitter = orchestrator.clone();
                 let goal_for_submit = goal.clone();
                 let goal_for_warn = goal_id.clone();
+                let triage_task_id = ids.first().cloned().unwrap_or_else(|| goal_id.clone());
+                let events_submit = events.clone();
+                let arrival_submit = arrival.clone();
+                let actor_submit = actor.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = submitter.submit_goal_auto(&goal_for_submit, tasks).await {
+                    if let Err(e) = cog_core::submit_triaged_tasks(
+                        events_submit.as_ref(),
+                        submitter.as_ref(),
+                        arrival_submit.as_deref(),
+                        &goal_for_submit,
+                        tasks,
+                        &triage_task_id,
+                        &actor_submit,
+                        "conversation dispatched items",
+                    )
+                    .await
+                    {
                         tracing::warn!(goal = %goal_for_warn, error = %e, "这批 items 没能交给编排器");
                     }
                 });
@@ -4076,8 +4216,21 @@ fn dispatch_handler(
             // 回去，分解在后台跑，进展由台账回答。判退也是 Ok——成败读目标行本身。
             let id_for_submit = goal_id.clone();
             let submitter = orchestrator.clone();
+            let events_submit = events.clone();
+            let arrival_submit = arrival.clone();
+            let actor_submit = actor.clone();
             tokio::spawn(async move {
-                if let Err(e) = submitter.submit_goal_auto(&goal, vec![row]).await {
+                if let Err(e) = cog_core::submit_triaged_task(
+                    events_submit.as_ref(),
+                    submitter.as_ref(),
+                    arrival_submit.as_deref(),
+                    &goal,
+                    row,
+                    &actor_submit,
+                    "conversation dispatched a goal",
+                )
+                .await
+                {
                     tracing::warn!(goal = %id_for_submit, error = %e, "目标没能交给编排器");
                 }
             });
@@ -4199,11 +4352,11 @@ fn cancel_handler(orchestrator: Arc<dyn OrchestratorControl>) -> ToolHandler {
 /// 台账里一行压成模型读得动的一小段。长字段（`result`、`input`）只在 `get_task`
 /// 里给，否则一次列 20 行就把上下文占满了。
 fn task_summary(task: &cog_core::Task) -> serde_json::Value {
-    // 待办的状态由任务行的结局现算（[`LedgerItem::at_outcome`]），不抄进任务行：
+    // 待办的状态由任务行的结局现算（[`TaskCells::at_outcome`]），不抄进任务行：
     // 同一个结局只在 `status` 一处写，任务重试一次，读出来的状态跟着变，没有
     // 第二份要同步。差距那一格原样带回——它写的是「世界上还缺什么」。
-    let ledger_item = task
-        .ledger_item()
+    let cells = task
+        .cells()
         .and_then(|item| serde_json::to_value(item).ok());
     let mut summary = serde_json::json!({
         "id": task.id,
@@ -4221,11 +4374,8 @@ fn task_summary(task: &cog_core::Task) -> serde_json::Value {
         "lease_owner": task.lease_owner,
         "lease_expires_at": task.lease_expires_at,
     });
-    if let (Some(item), Some(object)) = (ledger_item, summary.as_object_mut()) {
-        object.insert(
-            cog_core::contract::ledger_item::ITEM_INPUT_KEY.to_string(),
-            item,
-        );
+    if let (Some(item), Some(object)) = (cells, summary.as_object_mut()) {
+        object.insert("cells".to_string(), item);
     }
     summary
 }
@@ -4256,8 +4406,10 @@ mod tests {
             "任务行没有把定义带下去"
         );
         assert!(
-            source.contains("review_criteria(&turn_text, &items, definition)"),
-            "判据审没有读这一轮的定义"
+            source.contains("review_criteria_with_surfaces(")
+                && source.contains("&turn_text,")
+                && source.contains("definition,"),
+            "判据审没有读这一轮的定义与可观察面声明"
         );
     }
 
@@ -4275,6 +4427,8 @@ mod tests {
             None,
             "owner".into(),
             "actor".into(),
+            None,
+            None,
             None,
         );
         let ToolImplementation::Native(handler) = tool.implementation else {
@@ -4329,7 +4483,8 @@ mod tests {
             "智能体侧的 start_task 没有交事件流里的那份 Task"
         );
         assert!(
-            !tools_source.contains("ITEM_INPUT_KEY"),
+            !tools_source.contains(concat!("ITEM_INPUT", "_KEY"))
+                && !tools_source.contains(concat!("input.", "ledger", "_item")),
             "智能体侧还在把三格塞进 input：系统流程必须用任务字段"
         );
         assert_eq!(
@@ -4375,6 +4530,8 @@ mod tests {
             "owner".into(),
             "actor".into(),
             Some((capture.clone(), "http://door.example/".into())),
+            None,
+            None,
         );
         let ToolImplementation::Native(handler) = tool.implementation else {
             panic!("dispatch_goal 不是原生工具");
@@ -4483,8 +4640,8 @@ mod tests {
     /// 冒充「世界变了」。
     #[test]
     fn the_owner_sees_the_ledger_state_of_what_the_turn_filed() {
-        use cog_core::contract::ledger_item::{LedgerItem, LedgerState, ITEM_INPUT_KEY};
-        let item = LedgerItem {
+        use cog_core::contract::task_cells::{LedgerState, TaskCells};
+        let item = TaskCells {
             id: "work-1".into(),
             terminal: "树上是这个样子".into(),
             now: "现在还不是".into(),
@@ -4502,7 +4659,6 @@ mod tests {
                 status: cog_core::TaskStatus::Pending,
                 input: serde_json::json!({
                     "task": "把那一处改掉",
-                    ITEM_INPUT_KEY: serde_json::to_value(&item).expect("待办该序列化得出来"),
                 }),
                 terminal: item.terminal.clone(),
                 now: item.now.clone(),
@@ -4549,15 +4705,15 @@ mod tests {
             task.status = status;
             let summary = task_summary(&task);
             assert_eq!(
-                summary["ledger_item"]["state"], state,
+                summary["cells"]["state"], state,
                 "{status:?} 在员工页上读成了 {state}"
             );
             assert_eq!(summary["status"], serde_json::json!(status));
             assert_eq!(
-                summary["ledger_item"]["gap"], "还差那一处",
+                summary["cells"]["gap"], "还差那一处",
                 "差距是世界上的缺口，不是这一次运行的结局"
             );
-            assert_eq!(summary["ledger_item"]["terminal"], "树上是这个样子");
+            assert_eq!(summary["cells"]["terminal"], "树上是这个样子");
         }
         // 完成且差距被读树的人清掉：这时才读作已落。
         let mut reached = base();
@@ -4565,7 +4721,7 @@ mod tests {
         // 差距由读树的人清掉：清的是任务自己那一格（三格是一等字段，输入里的
         // 那一份只是旧读法）。
         reached.gap = String::new();
-        assert_eq!(task_summary(&reached)["ledger_item"]["state"], "已落");
+        assert_eq!(task_summary(&reached)["cells"]["state"], "已落");
 
         // 没有三格的行不凭空长出一条待办：读面缺这一格，与「这一条没有差距」分得开。
         let mut bare = base();
@@ -4574,7 +4730,7 @@ mod tests {
         bare.now = String::new();
         bare.gap = String::new();
         bare.input = serde_json::json!({ "task": "把那一处改掉" });
-        assert!(task_summary(&bare).get("ledger_item").is_none());
+        assert!(task_summary(&bare).get("cells").is_none());
     }
 
     /// 界面上那笔账的 actor 是这位员工自己，且必须在网关声明的闭集里。
@@ -6422,6 +6578,7 @@ mod record_decision_tests {
             Some(TurnVerdict {
                 decision: "talk".into(),
                 reason: "这一句只是问一句".into(),
+                delivers: None,
             })
         );
         assert!(

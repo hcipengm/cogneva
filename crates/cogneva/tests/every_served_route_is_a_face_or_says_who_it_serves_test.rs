@@ -30,6 +30,10 @@ use common::routes::{route_entries, walk};
 /// the process answers, not who asks.
 const NOT_A_FACE: &[(&str, &str)] = &[
     (
+        "intents",
+        "外部与带外入口：POST /api/v1/intents 与 cogneva intent say 写到达事实，调用方是宿主适配器、外部客户端与员工消息，不是页面",
+    ),
+    (
         ".well-known",
         "A2A 对端：先取名片，再按名片声明的方式取凭证",
     ),

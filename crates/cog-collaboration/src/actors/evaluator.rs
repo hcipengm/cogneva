@@ -76,10 +76,36 @@ impl EvaluatorActor {
     /// 立不立得住、是不是最优。它不判完成——完成是 [`Self::review_completed`]
     /// 那一问。答不出判词的条目按**不成立**读——判不了不是通过。
     // prompt: contract — enforced by crates/cog-collaboration/src/actors/evaluator.rs::the_review_asks_the_judge_to_read_the_tree
+    /// Terminal review with the task's observable-surface declarations checked
+    /// by the registered adapters before any model call: a declaration that is
+    /// not locatable or has no adapter or no measurable literal cannot pass.
+    pub async fn review_criteria_with_surfaces(
+        &self,
+        goal: &str,
+        items: &[cog_core::contract::task_cells::TaskCells],
+        definition: Option<&str>,
+        surfaces: &[cog_core::contract::observable_surface::ObservableSurface],
+        registry: &cog_core::contract::observable_surface::SurfaceAdapterRegistry,
+    ) -> Vec<crate::squad::pge::types::CriterionVerdict> {
+        use crate::squad::pge::types::CriterionVerdict;
+        if let Some(reason) = registry.unmeasured_reason(surfaces) {
+            return items
+                .iter()
+                .map(|item| CriterionVerdict {
+                    id: item.id.clone(),
+                    ok: false,
+                    reason: reason.clone(),
+                    design_docs_read: Vec::new(),
+                })
+                .collect();
+        }
+        self.review_criteria(goal, items, definition).await
+    }
+
     pub async fn review_criteria(
         &self,
         goal: &str,
-        items: &[cog_core::contract::ledger_item::LedgerItem],
+        items: &[cog_core::contract::task_cells::TaskCells],
         definition: Option<&str>,
     ) -> Vec<crate::squad::pge::types::CriterionVerdict> {
         use crate::squad::pge::types::CriterionVerdict;
@@ -195,7 +221,7 @@ impl EvaluatorActor {
     pub async fn completion_review(
         &self,
         goal: &str,
-        items: &[cog_core::contract::ledger_item::LedgerItem],
+        items: &[cog_core::contract::task_cells::TaskCells],
         definition: Option<&str>,
     ) -> Option<CompletionAnswer> {
         self.completion_review_with_design_docs(goal, items, definition, &[])
@@ -209,7 +235,7 @@ impl EvaluatorActor {
     pub async fn completion_review_with_design_docs(
         &self,
         goal: &str,
-        items: &[cog_core::contract::ledger_item::LedgerItem],
+        items: &[cog_core::contract::task_cells::TaskCells],
         definition: Option<&str>,
         design_docs: &[cog_core::DesignDocRef],
     ) -> Option<CompletionAnswer> {
@@ -296,7 +322,7 @@ impl EvaluatorActor {
     pub async fn review_completed(
         &self,
         goal: &str,
-        items: &[cog_core::contract::ledger_item::LedgerItem],
+        items: &[cog_core::contract::task_cells::TaskCells],
         definition: Option<&str>,
     ) -> Option<Vec<crate::squad::pge::types::CriterionVerdict>> {
         match self.completion_review(goal, items, definition).await {
@@ -313,7 +339,7 @@ impl EvaluatorActor {
     pub async fn completion_evaluation(
         &self,
         goal: &str,
-        items: &[cog_core::contract::ledger_item::LedgerItem],
+        items: &[cog_core::contract::task_cells::TaskCells],
         definition: Option<&str>,
     ) -> crate::squad::pge::types::EvaluationResult {
         self.completion_evaluation_with_design_docs(goal, items, definition, &[])
@@ -330,7 +356,7 @@ impl EvaluatorActor {
     pub async fn completion_evaluation_with_design_docs(
         &self,
         goal: &str,
-        items: &[cog_core::contract::ledger_item::LedgerItem],
+        items: &[cog_core::contract::task_cells::TaskCells],
         definition: Option<&str>,
         design_docs: &[cog_core::DesignDocRef],
     ) -> crate::squad::pge::types::EvaluationResult {
@@ -927,8 +953,8 @@ mod tests {
         }
         let seen = Arc::new(Mutex::new(Vec::new()));
         let evaluator = EvaluatorActor::new(Arc::new(Recorder(seen.clone())));
-        use cog_core::contract::ledger_item::{LedgerItem, LedgerState};
-        let items = vec![LedgerItem {
+        use cog_core::contract::task_cells::{LedgerState, TaskCells};
+        let items = vec![TaskCells {
             id: "N1".into(),
             terminal: "窗口里每一轮都带着它需要的全部".into(),
             now: "还没做".into(),

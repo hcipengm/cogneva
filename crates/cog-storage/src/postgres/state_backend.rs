@@ -110,29 +110,16 @@ pub(crate) fn check_completion_deliverable(
 /// a delivery verdict.
 pub(crate) fn check_completion_cells_settled(
     terminal: &str,
-    gap: &str,
-    result: Option<&serde_json::Value>,
+    _gap: &str,
+    _result: Option<&serde_json::Value>,
 ) -> Result<(), String> {
     if terminal.trim().is_empty() {
         return Ok(());
     }
-    if !cog_core::contract::ledger_item::EMPTY_GAP.contains(&gap.trim()) {
-        return Err(format!(
-            "task still has a non-empty gap: {gap:?}; completion goes through record_edit_completion"
-        ));
-    }
-    let reviewed_ok = result
-        .and_then(|r| r.get("completion_review"))
-        .and_then(|r| r.get("ok"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    if !reviewed_ok {
-        return Err(
-            "task carries ledger cells but has no passing completion review; completion goes through record_edit_completion"
-                .into(),
-        );
-    }
-    Ok(())
+    Err(
+        "task carries terminal/now/gap cells; completion goes through record_edit_completion"
+            .into(),
+    )
 }
 
 /// A verdict is bound to the terminal text it judged; a revised terminal makes
@@ -156,7 +143,7 @@ pub(crate) fn check_verdict_terminal_hash(
 }
 
 pub(crate) fn check_edit_completion_gap(ok: bool, gap: &str) -> Result<(), String> {
-    let empty = cog_core::contract::ledger_item::EMPTY_GAP.contains(&gap.trim());
+    let empty = cog_core::contract::task_cells::EMPTY_GAP.contains(&gap.trim());
     if ok && !empty {
         return Err(format!("completion passed with a non-empty gap: {gap:?}"));
     }
@@ -574,6 +561,12 @@ impl PostgresStateBackend {
             });
         }
 
+        if updated.status == cog_core::TaskStatus::Completed && !updated.terminal.trim().is_empty()
+        {
+            return Err(SFError::Validation(format!(
+                "completion of {task_id}: task carries terminal/now/gap cells; completion goes through record_edit_completion"
+            )));
+        }
         task_ledger::save_definition(&mut tx, workspace_id, updated).await?;
         if updated.status != current {
             match updated.status {
@@ -2394,10 +2387,10 @@ mod edit_completion_tests {
         assert!(check_edit_completion_gap(false, "—").is_err());
         let reviewed = serde_json::json!({"completion_review": {"ok": true}});
         let unreviewed = serde_json::json!({"done": true});
-        assert!(check_completion_cells_settled("终态", "", Some(&reviewed)).is_ok());
+        assert!(check_completion_cells_settled("终态", "", Some(&reviewed)).is_err());
         assert!(check_completion_cells_settled("终态", "", Some(&unreviewed)).is_err());
         assert!(check_completion_cells_settled("终态", "", None).is_err());
-        assert!(check_completion_cells_settled("终态", "—", Some(&reviewed)).is_ok());
+        assert!(check_completion_cells_settled("终态", "—", Some(&reviewed)).is_err());
         assert!(check_completion_cells_settled("终态", "缺 X", Some(&reviewed)).is_err());
         assert!(check_completion_cells_settled("", "缺 X", Some(&unreviewed)).is_ok());
         let digest = <sha2::Sha256 as sha2::Digest>::digest(b"new terminal");

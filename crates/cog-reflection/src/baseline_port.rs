@@ -648,13 +648,7 @@ impl BaselinePorter {
         task.action_planner_meta = Some(Self::verified_meta(
             "Baseline port semantic absorption check; read-only judgment",
         ));
-        let submit_id = task.id.clone();
-        let arrival = self.stamp_arrival(&mut task, &goal).await;
-
-        let submitted = self.submit_and_wait(orch, task, goal).await;
-        if submitted.is_ok() {
-            self.record_triage(arrival.as_deref(), &submit_id).await;
-        }
+        let submitted = self.submit_and_wait_triaged(orch, task, goal).await;
         match submitted {
             Ok(Ok(completed)) => {
                 let absorbed = completed
@@ -1072,12 +1066,8 @@ impl BaselinePorter {
             "Baseline port resolve; route to the sandbox evolution agent",
         ));
 
-        let arrival = self.stamp_arrival(&mut task, &goal).await;
-        match self.submit_and_wait(orch, task, goal).await? {
-            Ok(_) => {
-                self.record_triage(arrival.as_deref(), &task_id).await;
-                Ok(Ok(()))
-            }
+        match self.submit_and_wait_triaged(orch, task, goal).await? {
+            Ok(_) => Ok(Ok(())),
             Err(reason) => Ok(Err(format!("resolve task {task_id} {reason}"))),
         }
     }
@@ -1094,6 +1084,42 @@ impl BaselinePorter {
         goal: String,
     ) -> SFResult<Result<Task, String>> {
         crate::promotion_eval::submit_and_wait(orch, self.poll_interval_secs, task, goal).await
+    }
+
+    /// Submit a task that carries its deterministic triage decision: the task
+    /// definition cites the triage event, and that event cites the arrival.
+    async fn submit_and_wait_triaged(
+        &self,
+        orch: &Arc<dyn OrchestratorControl>,
+        mut task: Task,
+        goal: String,
+    ) -> SFResult<Result<Task, String>> {
+        let task_id = task.id.clone();
+        let prepared = match self.events.as_ref() {
+            Some(events) => {
+                let arrival = cog_core::record_arrival(
+                    Some(events),
+                    cog_core::IntentRow::new("baseline-port", "baseline-port", "", &goal, None),
+                )
+                .await;
+                let prepared = cog_core::prepare_triage_with_delivers(
+                    self.events.as_ref(),
+                    arrival.as_deref(),
+                    &task_id,
+                    "baseline-port",
+                    "baseline port task submitted",
+                    task.deliverable().as_str(),
+                );
+                if let Some((triage_id, _)) = prepared.as_ref() {
+                    task.input["intent_id"] = serde_json::json!(triage_id);
+                }
+                prepared.map(|(_, event)| event)
+            }
+            None => None,
+        };
+        let result = self.submit_and_wait(orch, task, goal).await;
+        cog_core::commit_prepared_triage(self.events.as_ref(), prepared).await;
+        result
     }
 
     fn verified_meta(note: &str) -> ActionPlannerMeta {
@@ -1125,40 +1151,29 @@ impl BaselinePorter {
         None
     }
 
-    async fn record_triage(&self, arrival: Option<&str>, task_id: &str) {
-        let (Some(events), Some(arrival)) = (self.events.as_ref(), arrival) else {
-            return;
-        };
-        for event in cog_core::intent_triaged_events(
-            std::slice::from_ref(&arrival.to_string()),
-            "task",
-            "baseline port task submitted",
-            task_id,
-            "baseline-port",
-            chrono::Utc::now(),
-        ) {
-            if let Err(e) = events.append(event).await {
-                warn!(task_id, error = %e, "baseline port triage fact did not land");
-                break;
-            }
-        }
-    }
-
     /// 3 轮失败后回流：提交 `baseline_port_rework` 任务给全进化回路下一轮
     /// 重新实现；无编排器时落文件兜底，绝不静默丢弃。
     async fn submit_rework(&self, change: &PromotedChange, new_tag: &str, reason: &str) {
         let intent = self.change_intent(change).await;
         let (goal, mut task) = port_rework_task(&change.change_id, new_tag, &intent, reason);
-        let task_id = task.id.clone();
         let arrival = self.stamp_arrival(&mut task, &goal).await;
 
         let Some(orch) = self.llm_orchestrator() else {
             self.fs_rework_dump(change, new_tag, reason, &goal).await;
             return;
         };
-        match orch.submit_goal_auto(&goal, vec![task]).await {
+        match cog_core::submit_triaged_task(
+            self.events.as_ref(),
+            orch.as_ref(),
+            arrival.as_deref(),
+            &goal,
+            task,
+            "baseline-port",
+            "baseline port task submitted",
+        )
+        .await
+        {
             Ok(_) => {
-                self.record_triage(arrival.as_deref(), &task_id).await;
                 info!(
                     change_id = %change.change_id,
                     "reflowed failed port as rework task to main evolution loop"
@@ -1311,9 +1326,7 @@ impl BaselinePorter {
         task.action_planner_meta = Some(Self::verified_meta(
             "Baseline port eval A/B; route to the sandbox evolution agent",
         ));
-        let arrival = self.stamp_arrival(&mut task, &goal).await;
-        let submitted = self.submit_and_wait(orch, task, goal).await?;
-        self.record_triage(arrival.as_deref(), &task_id).await;
+        let submitted = self.submit_and_wait_triaged(orch, task, goal).await?;
         let completed = match submitted {
             Ok(t) => t,
             Err(reason) => {

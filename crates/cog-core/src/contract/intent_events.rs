@@ -16,6 +16,77 @@ use chrono::{DateTime, Utc};
 
 use crate::SFResult;
 
+/// The registered entry adapters: every source name an adapter may write into
+/// `intent_received`. A producer outside this table is counted under
+/// `unattributed` rather than silently kept as a new series.
+pub const REGISTERED_INTENT_SOURCES: &[&str] = &[
+    "chat",
+    "task-door",
+    "a2a",
+    "cli",
+    "internal",
+    "agent",
+    "github",
+    "gitee",
+    "face-drift",
+    "face-lifecycle",
+    "reflection",
+    "evolution",
+    "memory-extract",
+    "self-discovery",
+    "promotion-eval",
+    "wiki-distill",
+    "signal-watcher",
+    "landing",
+    "mainline-deployer",
+    "baseline-port",
+    "outward",
+    "doc-sync-conflict",
+    "claude-code",
+    "codex",
+    "kimi-code",
+    "mcp",
+    "external",
+    "external_intel",
+    "employee",
+    "inbox",
+    "taste",
+    "wiki-maintainer",
+    "doc-declaration",
+    "debt",
+    "self_signal",
+    "self_audit",
+    "ci_fix",
+    "issue_fix",
+    "pr_intent",
+    "baseline_rework",
+    "change_rework",
+    "self_evolution",
+];
+
+/// Whether this adapter source is registered. Qualified sources such as
+/// `outward:rust` or `outward:github` belong to their registered family.
+pub fn is_registered_intent_source(source: &str) -> bool {
+    let source = source.trim();
+    if source.is_empty() {
+        return false;
+    }
+    REGISTERED_INTENT_SOURCES.contains(&source)
+        || source.split_once(':').is_some_and(|(family, rest)| {
+            !rest.trim().is_empty() && REGISTERED_INTENT_SOURCES.contains(&family)
+        })
+}
+
+/// The label a reading counts this arrival under: its own registered source
+/// name, or `unattributed` when the producer is outside the table.
+pub fn intent_source_label(source: &str) -> &str {
+    if is_registered_intent_source(source) {
+        source.trim()
+    } else {
+        "unattributed"
+    }
+}
+
 /// 一条意图：谁、在哪、说给谁、原话、从哪一条派生。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IntentRow {
@@ -140,6 +211,9 @@ pub struct IntentTriagedFact {
     pub decision: String,
     /// 判成哪一种的理由；必填，空理由不是一次判定。
     pub reason: String,
+    /// 判成 `task` 时这件活交什么（`plan`/`change`/`judgement`/`answer`/`work_product`/`unstated`）；
+    /// `talk` 时为空。
+    pub delivers: String,
     /// 接手的那条待办；`talk` 时为空。它是信封的 `task_id`，不重复进载荷。
     #[serde(skip)]
     pub task_id: String,
@@ -170,6 +244,20 @@ pub fn intent_triaged_events(
     actor: &str,
     at: DateTime<Utc>,
 ) -> Vec<crate::FactEvent> {
+    intent_triaged_events_with_delivers(arrivals, decision, reason, task_id, "", actor, at)
+}
+
+/// 带交付物声明的一批接手事实：`decision=task` 时同时记下这件活交什么。
+#[allow(clippy::too_many_arguments)]
+pub fn intent_triaged_events_with_delivers(
+    arrivals: &[String],
+    decision: &str,
+    reason: &str,
+    task_id: &str,
+    delivers: &str,
+    actor: &str,
+    at: DateTime<Utc>,
+) -> Vec<crate::FactEvent> {
     arrivals
         .iter()
         .map(|arrival| {
@@ -177,6 +265,11 @@ pub fn intent_triaged_events(
                 crate::FactEvent::new(crate::EventPayload::IntentTriaged(IntentTriagedFact {
                     decision: decision.to_string(),
                     reason: reason.to_string(),
+                    delivers: if decision == "task" {
+                        delivers.to_string()
+                    } else {
+                        String::new()
+                    },
                     task_id: task_id.to_string(),
                     causation: Some(arrival.clone()),
                     actor: actor.to_string(),
@@ -278,6 +371,37 @@ mod tests {
         }
     }
 
+    /// task 接手事实带着交付物声明，talk 不留交付物。
+    #[test]
+    fn a_task_triage_carries_its_deliverable_and_a_talk_triage_does_not() {
+        let task = intent_triaged_events_with_delivers(
+            &["01ARRIVED".to_string()],
+            "task",
+            "派成了活",
+            "task-8",
+            "change",
+            "conversation",
+            Utc::now(),
+        );
+        match &task[0].payload {
+            crate::EventPayload::IntentTriaged(fact) => assert_eq!(fact.delivers, "change"),
+            other => panic!("{}", other.kind()),
+        }
+        let talk = intent_triaged_events_with_delivers(
+            &["01ARRIVED".to_string()],
+            "talk",
+            "只是问一句",
+            "",
+            "change",
+            "conversation",
+            Utc::now(),
+        );
+        match &talk[0].payload {
+            crate::EventPayload::IntentTriaged(fact) => assert_eq!(fact.delivers, ""),
+            other => panic!("{}", other.kind()),
+        }
+    }
+
     /// 到达事实用的是写口给的 id，而不是从内容里再推一个。
     #[test]
     fn the_received_event_keeps_the_id_the_writer_gave() {
@@ -292,5 +416,16 @@ mod tests {
             }
             other => panic!("{}", other.kind()),
         }
+    }
+    /// Every registered source keeps its name; a producer outside the table is
+    /// counted as unattributed rather than becoming a new series.
+    #[test]
+    fn a_registered_source_keeps_its_label_and_an_unknown_one_is_unattributed() {
+        for source in REGISTERED_INTENT_SOURCES {
+            assert_eq!(intent_source_label(source), *source);
+        }
+        assert_eq!(intent_source_label("outward:rust"), "outward:rust");
+        assert_eq!(intent_source_label("mystery-adapter"), "unattributed");
+        assert_eq!(intent_source_label(""), "unattributed");
     }
 }

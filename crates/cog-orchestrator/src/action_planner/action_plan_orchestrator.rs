@@ -891,13 +891,13 @@ impl ActionPlanOrchestrator {
     /// 「按定义整段做、判据按 items 判」在入口上的落地：调用方或员工已经知道
     /// 拆法时，每件活自带 `terminal / now / gap`。没有这一格，行读起来像「只说
     /// 了要做什么」，会被送去再分解一遍，而分解出来的子任务拿不到这三格。
-    fn fill_acceptance_from_ledger_items(tasks: &mut [Task]) {
+    fn fill_acceptance_from_task_cells(tasks: &mut [Task]) {
         for task in tasks {
             if task.states_how_it_ends() {
                 continue;
             }
             let Some(terminal) = task
-                .ledger_item()
+                .cells()
                 .map(|item| item.terminal)
                 .map(|terminal| terminal.trim().to_string())
                 .filter(|terminal| !terminal.is_empty())
@@ -1000,7 +1000,7 @@ impl ActionPlanOrchestrator {
         // 三格里。不先抄，这一行会被读成「只说了要做什么」而送去再分解一遍，
         // 分解出来的子任务又拿不到这三格。
         let mut tasks = tasks;
-        Self::fill_acceptance_from_ledger_items(&mut tasks);
+        Self::fill_acceptance_from_task_cells(&mut tasks);
 
         // Self-evolution tasks are human intents that should be executed
         // atomically by the collaboration pipeline without decomposition.

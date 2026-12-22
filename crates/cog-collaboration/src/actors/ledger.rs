@@ -1,18 +1,13 @@
-//! `cogneva ledger status`：读五格台账，说还剩几条、每条差什么。
+//! `cogneva ledger status`：读五格任务事实，说还剩几条、每条差什么。
 //!
-//! 它住在 evaluator 这一层，因为「这条还差什么」是判者的问题，不是编排的问题：
-//! 编排把活推进，判者回答「到了没有」；同一本台账，读它的人与判它的人是同一个角色。
+//! 五格的正本是任务本身的一等字段；任务图里读到的就是唯一读面。批次规则是
+//! `TaskCells::is_in_batch`，状态由任务结局与差距现算。
 //!
-//! 这是把「台账怎么读」从带外的 Python 读者搬进产品的第一段：读法是
-//! `cog_core::contract::ledger_item::parse_md`，批次规则是
-//! `LedgerItem::is_in_batch`，两处都与平台自己的类型是同一份，不另写一套。
-//!
-//! 台账地址的解析顺序与产品别处一致：`COGNEVA_TODO_SOURCE` → `COGNEVA_TODO_LEDGER`
-//! → 本机声明 `~/.config/cogneva/todo-ledger` 的第一行。都没有就报「读不到」并退
-//! 非零——不回落共享清单（两个工人读同一本，其中一边的活永远没人做）。
+//! 任务图工作区由 `COGNEVA_TODO_TASK_GRAPH` 或本机声明文件的 `task-graph:` 行给出；
+//! 都没有就报「读不到」并退非零——不回落另一本账。
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// 「这一批真有这么大」那本读数在哪。名字只写一次：读的人与写的人各拼一遍，
 /// 改名时只改一处不会有任何东西红，只让那一侧永远读一个没人写的名字。
@@ -28,58 +23,10 @@ fn actor() -> String {
     std::env::var(ACTOR_ENV).unwrap_or_else(|_| "worker".to_string())
 }
 
-/// 显式地址的两个环境变量：只在这个模块里读，所以名字住在这里而不是 `cog_core::env`
-/// （那里只放多于一个 crate 读的名字）。
-const SOURCE_ENV: &str = "COGNEVA_TODO_SOURCE";
-const LEDGER_ENV: &str = "COGNEVA_TODO_LEDGER";
-
-/// 本机声明文件的相对 HOME 路径：解析地址与读第二行（任务图工作区）用同一段。
+/// 本机声明文件的相对 HOME 路径：任务图工作区从它的 `task-graph:` 行读。
 const DECLARATION_REL: &str = ".config/cogneva/todo-ledger";
 
-/// 这台机器上这一本台账在哪。
-pub fn ledger_path() -> Result<PathBuf, String> {
-    let source = std::env::var(SOURCE_ENV).ok();
-    let ledger = std::env::var(LEDGER_ENV).ok();
-    let declared = std::env::var("HOME")
-        .ok()
-        .map(|h| PathBuf::from(h).join(DECLARATION_REL));
-    resolve_ledger_path(source.as_deref(), ledger.as_deref(), declared.as_deref())
-}
-
-/// 台账地址的解析顺序：两个环境变量 → 本机声明文件的第一行。
-///
-/// 拆出来是因为顺序本身就是判据：「这个 worker 读的是不是**它自己那一本**」靠这一条，
-/// 而它只在环境里可测。两个变量都在时前者优先；空串与 `md:` 前缀都是同一个地址的
-/// 两种写法，不切前缀的那一版会把 `/home/...` 切成 `me/...`，读写都落在一个凭空造
-/// 出来的相对路径上。
-pub fn resolve_ledger_path(
-    source: Option<&str>,
-    ledger: Option<&str>,
-    declared: Option<&std::path::Path>,
-) -> Result<PathBuf, String> {
-    for value in [source, ledger].into_iter().flatten() {
-        let value = value.trim();
-        if !value.is_empty() {
-            let path = value.strip_prefix("md:").unwrap_or(value);
-            return Ok(PathBuf::from(path));
-        }
-    }
-    let host = declared.ok_or_else(|| "没有 HOME，也没有显式台账地址".to_string())?;
-    let first = std::fs::read_to_string(host)
-        .map_err(|e| format!("台账地址读不到：{}（{e}）", host.display()))?;
-    let line = first
-        .lines()
-        .next()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .ok_or_else(|| format!("{} 是空的：这一台机器没有声明台账", host.display()))?;
-    Ok(PathBuf::from(line))
-}
-
 /// 五格住在任务图的哪个工作区：环境变量优先，其次本机声明的 `task-graph:` 那一行。
-///
-/// 声明仍然带着台账地址，因为文件台账还在旧的外部入口里：
-/// 文件退役之后，那一版坐标还在原处，推前门读的还是同一本书。
 pub const TASK_GRAPH_ENV: &str = "COGNEVA_TODO_TASK_GRAPH";
 
 fn declaration_file() -> Option<PathBuf> {
@@ -108,81 +55,33 @@ pub fn declared_task_graph() -> Option<String> {
     })
 }
 
-/// 显式地址（测试与夹具）：只有文件，不回落任务图——夹具点了一个不存在的文件时，
-/// 回落到库会把「读不到」静默换成另一本账。
-fn explicit_ledger_file() -> Option<PathBuf> {
-    for var in [SOURCE_ENV, LEDGER_ENV] {
-        let Ok(value) = std::env::var(var) else {
-            continue;
-        };
-        let value = value.trim();
-        if value.is_empty() {
-            continue;
-        }
-        return Some(PathBuf::from(value.strip_prefix("md:").unwrap_or(value)));
-    }
-    None
-}
-
-/// 五格读出来的样子：盘上那一本与任务图里的投影读成同一个形状，判定只认它。
+/// 五格读出来的样子：判定只认任务图里读到的这一份。
 ///
-/// 两种来源的过滤是同一条：已落且差距为空的不进批次；写着 `touches: unknown` 的
-/// 这一轮不排；已豁免的不进批次。分开写两套会让「同一批在文件里 12 条、在库里
-/// 13 条」这种差别没有任何东西红。
+/// 过滤是同一条：已落且差距为空的不进批次；写着 `touches: unknown` 的这一轮不排；
+/// 已豁免的不进批次；未标触点的不进批次。
 pub struct LedgerView {
-    /// 打印用：读到的是哪一份（文件路径或 `任务图 <workspace>`）。
+    /// 打印用：读到的是哪一份（`任务图 <workspace>`）。
     pub origin: String,
-    /// 还在批次里的条目（与 `parse_md` 同形、同过滤）。
-    pub items: Vec<cog_core::contract::ledger_item::LedgerItem>,
+    /// 还在批次里的条目。
+    pub items: Vec<cog_core::contract::task_cells::TaskCells>,
     /// 到了终态的那些（已落且差距为空）。
     pub reached: HashSet<String>,
     /// 属主豁免的那些（已豁免）：不做、也不再追。
     pub exempt: HashSet<String>,
     /// 每条的触点（差距格尾部的 `｜ touches: …`）。
     pub touches: HashMap<String, Vec<String>>,
-    /// 台账地址所在的仓（旧文件读面携带；事件流是轮次正本）。
+    /// 任务图工作区的仓（如能读到）。
     pub round_repo: Option<String>,
 }
 
 impl LedgerView {
-    pub fn from_text(
-        origin: String,
-        text: &str,
-        round_repo: Option<String>,
-    ) -> Result<Self, String> {
-        let touches = touches_by_id(text);
-        let parsed = cog_core::contract::ledger_item::parse_md(text)?;
-        // 定批只收触点明确的条目：没标触点或标了 unknown 的不进批。unknown 在
-        // parse_md 里已被剔掉；这里补掉「压根没写 touches」的那一拨。豁免条目
-        // 不在批里，但仍在读到的这一族里，留作读数。
-        let items = parsed
-            .into_iter()
-            .filter(|item| {
-                item.state == cog_core::contract::ledger_item::LedgerState::Exempt
-                    || touches.get(&item.id).is_some_and(|paths| !paths.is_empty())
-            })
-            .collect();
-        Ok(Self {
-            origin,
-            items,
-            reached: cog_core::contract::ledger_item::reached_ids(text)
-                .into_iter()
-                .collect(),
-            exempt: cog_core::contract::ledger_item::exempt_ids(text)
-                .into_iter()
-                .collect(),
-            touches,
-            round_repo,
-        })
-    }
-
     /// 任务行读成同一组条目：五格是任务行的投影，不是另一份记录。
     pub fn from_tasks(
         origin: String,
         tasks: &[cog_core::Task],
         round_repo: Option<String>,
     ) -> Self {
-        use cog_core::contract::ledger_item::LedgerState;
+        use cog_core::contract::task_cells::LedgerState;
         let mut view = Self {
             origin,
             items: Vec::new(),
@@ -197,13 +96,18 @@ impl LedgerView {
             {
                 continue;
             }
-            let Some(mut item) = task.ledger_item() else {
+            let Some(mut item) = task.cells() else {
                 continue;
             };
             let (gap, suffix) = gap_and_touches(&item.gap);
             item.gap = gap;
-            if let Some(paths) = touches_of_suffix(&suffix) {
-                view.touches.insert(task.id.clone(), paths);
+            let (input_touches, input_unknown) = task_touch_declarations(task);
+            let mut declared = touches_of_suffix(&suffix).unwrap_or_default();
+            declared.extend(input_touches);
+            declared.sort();
+            declared.dedup();
+            if !declared.is_empty() {
+                view.touches.insert(task.id.clone(), declared);
             }
             // 导入把五格的 `已豁免` 写成 Cancelled（任务图没有第二种「做完了以外的
             // 收口」）；这里读回来。`Task::ledger_state` 不这么做：员工页读的是
@@ -213,8 +117,6 @@ impl LedgerView {
             }
             match item.state {
                 LedgerState::Exempt => {
-                    // 与 `parse_md` 同一处：豁免的条目仍在「读到」里（它有一条记录），
-                    // 只是 `is_in_batch` 为假；不进 `items` 会让读数少掉这一族。
                     view.exempt.insert(task.id.clone());
                 }
                 LedgerState::Reached => {
@@ -225,7 +127,7 @@ impl LedgerView {
                 }
                 LedgerState::Open => {}
             }
-            if marks_unknown_touches(&suffix) {
+            if marks_unknown_touches(&suffix) || input_unknown {
                 continue;
             }
             // 定批只收触点明确的条目。未标触点留在任务事实里，但这一轮不进批。
@@ -242,12 +144,6 @@ impl LedgerView {
     }
 }
 
-fn repo_of(path: &Path) -> Option<String> {
-    let dir = path.parent()?.display().to_string();
-    let (repo, ok) = git(&dir, &["rev-parse", "--show-toplevel"]);
-    (ok && !repo.is_empty()).then_some(repo)
-}
-
 /// 库连接缺失时的同一句话：点名缺的那一个变量。
 ///
 /// 「这一侧没有库连接」读不出是宿主没有库、变量没设，还是连不上；三种都长成
@@ -258,27 +154,14 @@ fn missing_backend_message(workspace: &str) -> String {
     )
 }
 
-/// 读台账：显式文件 → 声明的文件 → 声明说它住在任务图时读任务图。
-///
-/// 「读不到」与「0 条」分开：文件不在、没有声明、没有库连接都是 `Err`；库连上了
-/// 而一条 ledger_item 行也没有是 `Ok` 的空视图。
+/// 读任务图里的五格。读不到与 0 条分开：没有工作区声明、没有库连接都是 `Err`；
+/// 库连上了而一条带五格的任务也没有是 `Ok` 的空视图。
 pub async fn load_view(backend: Option<&dyn cog_core::StateBackend>) -> Result<LedgerView, String> {
-    if let Some(path) = explicit_ledger_file() {
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("台账读不到：{}（{e}）", path.display()))?;
-        return LedgerView::from_text(path.display().to_string(), &text, repo_of(&path));
-    }
-    let path = ledger_path()?;
-    let origin = path.display().to_string();
-    if path.is_file() {
-        let text =
-            std::fs::read_to_string(&path).map_err(|e| format!("台账读不到：{origin}（{e}）"))?;
-        return LedgerView::from_text(origin, &text, repo_of(&path));
-    }
     let Some(workspace) = declared_task_graph() else {
-        return Err(format!(
-            "台账读不到：{origin}（文件不在，本机声明也没说它住在任务图的哪个工作区）"
-        ));
+        return Err(
+            "台账读不到：本机声明没说它住在任务图的哪个工作区（COGNEVA_TODO_TASK_GRAPH）"
+                .to_string(),
+        );
     };
     let Some(backend) = backend else {
         return Err(missing_backend_message(&workspace));
@@ -290,7 +173,7 @@ pub async fn load_view(backend: Option<&dyn cog_core::StateBackend>) -> Result<L
     Ok(LedgerView::from_tasks(
         format!("任务图 {workspace}"),
         &tasks,
-        repo_of(&path),
+        None,
     ))
 }
 
@@ -323,8 +206,9 @@ pub async fn status(backend: Option<&dyn cog_core::StateBackend>) -> i32 {
     }
 }
 
-/// `cogneva ledger <action>` 的分派。今天有 `status`、`next`、`open` 与 `close`；别的名字点名说没有，
-/// 不静默成功——一个不认识的子命令退 0 会被读成「跑过了」。
+/// `cogneva ledger <action>` 的分派。今天有 `status`、`next`、`open`、`close`、
+/// `stop-gate` 与 `compiled`；别的名字点名说没有，不静默成功——一个不认识的子命令
+/// 退 0 会被读成「跑过了」。
 pub async fn run(
     events: Option<std::sync::Arc<dyn cog_core::RoundEvents>>,
     backend: Option<&dyn cog_core::StateBackend>,
@@ -336,312 +220,13 @@ pub async fn run(
         Some("close") => close(events.as_ref(), backend).await,
         Some("stop-gate") => stop_gate(events.as_ref(), backend).await,
         Some("compiled") => compiled(events.as_ref()).await,
-        Some("edit") => edit(backend).await,
         Some(other) => {
-            eprintln!("ledger: 不认识的动作 `{other}`（今天有 `status`、`next`、`open [--batch S19,S20]`、`close`、`stop-gate`、`compiled` 与 `edit <ID> [--status <未落|已落|已豁免>] [--gap <差距>] [--now <现在>]`）");
+            eprintln!("ledger: 不认识的动作 `{other}`（今天有 `status`、`next`、`open [--batch S19,S20]`、`close`、`stop-gate` 与 `compiled`）");
             2
         }
     }
 }
 
-/// `cogneva ledger edit <ID> [--status <未落|已落|已豁免>] [--gap <差距>] [--now <现在>] [--file <台账>]`
-/// 的进程入口。台账在盘上时改那一行；已迁进任务图时改那一行任务。
-pub async fn edit(backend: Option<&dyn cog_core::StateBackend>) -> i32 {
-    let args: Vec<String> = std::env::args().skip(3).collect();
-    if let Some(path) = explicit_ledger_file() {
-        return edit_args_on(path, &args);
-    }
-    match ledger_path() {
-        Ok(path) if path.is_file() => edit_args_on(path, &args),
-        Ok(path) => match declared_task_graph() {
-            Some(workspace) => graph_edit(&args, backend, &workspace).await,
-            None => {
-                eprintln!(
-                    "ledger edit: 台账读不到 {}（文件不在，本机声明也没说它住在任务图）",
-                    path.display()
-                );
-                2
-            }
-        },
-        Err(error) => {
-            eprintln!("ledger edit: {error}");
-            2
-        }
-    }
-}
-
-fn edit_args_on(path: PathBuf, args: &[String]) -> i32 {
-    let mut with_file: Vec<String> = vec!["--file".to_string(), path.display().to_string()];
-    with_file.extend(args.iter().cloned());
-    edit_args(with_file)
-}
-
-/// 编辑参数：文件与任务图共用一套解析、一套谓词——同一句话在两处各写一遍，迟早
-/// 对同一条记录给出相反的判词。
-struct EditArgs {
-    id: String,
-    /// `None` = 这一笔不动状态（只改现在／差距）。
-    state: Option<cog_core::contract::ledger_item::LedgerState>,
-    gap: Option<String>,
-    /// 「现在」那一格：做完到哪一步、此刻的读数。
-    now: Option<String>,
-    file: Option<PathBuf>,
-}
-
-fn parse_edit_args(args: &[String]) -> Result<EditArgs, (i32, String)> {
-    use cog_core::contract::ledger_item::LedgerState;
-
-    let mut id: Option<String> = None;
-    let mut status: Option<String> = None;
-    let mut gap: Option<String> = None;
-    let mut now: Option<String> = None;
-    let mut file: Option<PathBuf> = None;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--status" if i + 1 < args.len() => {
-                status = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--gap" if i + 1 < args.len() => {
-                gap = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--now" if i + 1 < args.len() => {
-                now = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--file" if i + 1 < args.len() => {
-                file = Some(PathBuf::from(&args[i + 1]));
-                i += 2;
-            }
-            flag @ "--status" | flag @ "--gap" | flag @ "--now" | flag @ "--file" => {
-                return Err((2, format!("`{flag}` 缺一个值")));
-            }
-            other if other.starts_with("--") => {
-                return Err((2, format!("不认识的参数 `{other}`")));
-            }
-            other if id.is_none() => {
-                id = Some(other.to_string());
-                i += 1;
-            }
-            other => return Err((2, format!("多出来的一格 `{other}`"))),
-        }
-    }
-    let id = id.ok_or((
-        2,
-        "要点名改哪一条：`cogneva ledger edit <ID> [--status <词>] [--gap <差距>] [--now <现在>]`"
-            .to_string(),
-    ))?;
-    if status.is_none() && gap.is_none() && now.is_none() {
-        return Err((
-            2,
-            "没有要改的东西：至少给 `--status`／`--gap`／`--now` 之一".to_string(),
-        ));
-    }
-    let state = match status {
-        None => None,
-        Some(word) => Some(LedgerState::parse(word.trim()).ok_or((
-            2,
-            format!("状态词不在闭集里：`{word}`（只有 未落 / 已落 / 已豁免）"),
-        ))?),
-    };
-    Ok(EditArgs {
-        id,
-        state,
-        gap,
-        now,
-        file,
-    })
-}
-
-/// 新差距与四个谓词：给定了就用给定的；没给且标已落就写 —；否则保留旧的。
-fn next_gap(
-    old_gap: &str,
-    state: cog_core::contract::ledger_item::LedgerState,
-    given: Option<&str>,
-) -> Result<String, (i32, String)> {
-    use cog_core::contract::ledger_item::{LedgerState, EMPTY_GAP};
-    let gap = match given.map(str::trim) {
-        Some(given) => given.to_string(),
-        None if state == LedgerState::Reached => "—".to_string(),
-        None => old_gap.to_string(),
-    };
-    if state == LedgerState::Reached && !EMPTY_GAP.contains(&gap.as_str()) {
-        return Err((
-            2,
-            format!("已落要求差距为空（`—`）：现在写的是「{gap}」——没做完就先别标已落"),
-        ));
-    }
-    if state != LedgerState::Reached && EMPTY_GAP.contains(&gap.as_str()) {
-        return Err((
-            2,
-            format!(
-                "{} 的行要写差距（还缺什么）：现在差距是空的",
-                state.as_str()
-            ),
-        ));
-    }
-    Ok(gap)
-}
-
-/// 任务图里的单行编辑：读那一行、按同一套谓词判、写回定义事实、再读回来逐格比。
-async fn graph_edit(
-    args: &[String],
-    backend: Option<&dyn cog_core::StateBackend>,
-    workspace: &str,
-) -> i32 {
-    use cog_core::contract::ledger_item::LedgerState;
-
-    let parsed = match parse_edit_args(args) {
-        Ok(parsed) => parsed,
-        Err((code, message)) => {
-            eprintln!("ledger edit: {message}");
-            return code;
-        }
-    };
-    let Some(backend) = backend else {
-        eprintln!("ledger edit: {}", missing_backend_message(workspace));
-        return 2;
-    };
-    let task = match backend.dag_get_task(workspace, &parsed.id).await {
-        Ok(Some(task)) => task,
-        Ok(None) => {
-            eprintln!("ledger edit: 任务图里没有 `{}` 这一条", parsed.id);
-            return 2;
-        }
-        Err(error) => {
-            eprintln!("ledger edit: 任务图读不到（{error}）");
-            return 2;
-        }
-    };
-    let Some(item) = task.ledger_item() else {
-        eprintln!(
-            "ledger edit: `{}` 不是一条五格行（没有终态／现在／差距）",
-            parsed.id
-        );
-        return 2;
-    };
-    let (old_gap, old_suffix) = gap_and_touches(&item.gap);
-    // 调用方给的差距若自己也带着触点尾巴，那个尾巴替换旧的，不叠加。
-    let (given_gap, given_suffix) = match parsed.gap.as_deref() {
-        Some(given) => {
-            let (gap, suffix) = gap_and_touches(given);
-            (Some(gap), suffix)
-        }
-        None => (None, String::new()),
-    };
-    let suffix = if given_suffix.is_empty() {
-        old_suffix
-    } else {
-        given_suffix
-    };
-    let old_state = item.state;
-    let new_state = parsed.state.unwrap_or(old_state);
-    let new_gap = match next_gap(&old_gap, new_state, given_gap.as_deref()) {
-        Ok(gap) => gap,
-        Err((code, message)) => {
-            eprintln!("ledger edit: {message}");
-            return code;
-        }
-    };
-    let new_now = parsed.now.clone().unwrap_or_else(|| task.now.clone());
-    let mut updated = task.clone();
-    updated.now = new_now.clone();
-    updated.gap = if suffix.is_empty() {
-        new_gap.clone()
-    } else {
-        format!("{new_gap} {suffix}")
-    };
-    if parsed.state.is_some() {
-        updated.status = match new_state {
-            LedgerState::Reached => cog_core::TaskStatus::Completed,
-            LedgerState::Exempt => cog_core::TaskStatus::Cancelled,
-            LedgerState::Open => cog_core::TaskStatus::Pending,
-        };
-    }
-    if let Err(error) = backend.dag_set_task(workspace, &parsed.id, &updated).await {
-        eprintln!("ledger edit: 写不进任务图（{error}）");
-        return 2;
-    }
-    match backend.dag_get_task(workspace, &parsed.id).await {
-        Ok(Some(read)) => {
-            let back = read.ledger_item();
-            let same = back
-                .as_ref()
-                .map(|item| {
-                    let (gap, _) = gap_and_touches(&item.gap);
-                    gap == new_gap
-                        && item.state == new_state
-                        && (parsed.now.is_none() || item.now == new_now)
-                })
-                .unwrap_or(false);
-            if !same {
-                eprintln!(
-                    "ledger edit: 写完读回来不是同一个状态（`{}`）——这一笔没有生效",
-                    parsed.id
-                );
-                return 5;
-            }
-        }
-        _ => {
-            eprintln!(
-                "ledger edit: 写完读不回来（`{}`）——这一笔没有生效",
-                parsed.id
-            );
-            return 5;
-        }
-    }
-    println!(
-        "{} {} -> {}（任务图，差距：{}；现在：{}）",
-        parsed.id,
-        old_state.as_str(),
-        new_state.as_str(),
-        new_gap,
-        new_now
-    );
-    0
-}
-
-/// 单行编辑：只改被点名的那一条记录，其余字节原样。
-///
-/// 这是从前 `scripts/operator/operator-row-edit.sh` 那一格的能力，落进命令面：
-/// 台账与宿主面共用一棵树、几个人同时在写，整份读回再整份写回会把别人几秒前的
-/// 原地编辑静默抹掉（没有冲突、没有 reject，他的改动只是「从来不存在」）。所以这里
-/// 只做四件事，每一件都能单独判：
-///
-/// 1. 按**五格行**定位：第一格等于 id、且恰好五格；零条与孪生多条都拒（一条记录
-///    只有一个状态，孪生时改哪一条都是猜）。
-/// 2. 写之前用 `LedgerItem` 的同一套谓词判结果：状态词闭集、已落要求差距为空
-///    （`EMPTY_GAP`）、没落要求差距非空。判红就整笔放弃，盘上仍是原样。
-/// 3. 落盘之前再读一次盘，与第一次读到的**字节**不同就放弃（exit 4）——不说
-///    「谁的改动更新」，那需要写者的意图，盘上没有。
-/// 4. 同目录临时文件 + `rename`，读者不会读到半份表；`｜ touches: …` 后缀原样保留。
-///
-/// 退出码：0 写入完成 / 2 用法不对、台账读不到、没有这一条或有孪生 / 4 读之后
-/// 盘上变过（放弃）。
-pub fn edit_args(args: Vec<String>) -> i32 {
-    match edit_outcome(&args) {
-        Ok(summary) => {
-            println!("{summary}");
-            0
-        }
-        Err((code, message)) => {
-            eprintln!("ledger edit: {message}");
-            code
-        }
-    }
-}
-
-fn md_cells(line: &str) -> Vec<String> {
-    line.trim()
-        .trim_matches('|')
-        .split('|')
-        .map(|cell| cell.trim().to_string())
-        .collect()
-}
-
-/// 差距那一格里的 `｜ touches: …` 后缀：它属于这一条记录，不属于差距。
 fn split_gap_suffix(cell: &str) -> (String, String) {
     if let Some(at) = cell.find('｜') {
         let rest = &cell[at..];
@@ -654,6 +239,57 @@ fn split_gap_suffix(cell: &str) -> (String, String) {
         }
     }
     (cell.trim().to_string(), String::new())
+}
+
+/// The explicit touch declarations a task carries outside the legacy gap
+/// suffix: `touches`, `scope`, or the selectors of its observable surfaces.
+fn task_touch_declarations(task: &cog_core::Task) -> (Vec<String>, bool) {
+    let mut out = Vec::new();
+    let mut unknown = false;
+    let mut add = |value: &serde_json::Value| match value {
+        serde_json::Value::String(text) => {
+            let text = text.trim();
+            if text.is_empty() {
+                return;
+            }
+            if text.starts_with("unknown") {
+                unknown = true;
+                return;
+            }
+            for part in text.split([',', '，']) {
+                let part = part.trim();
+                if !part.is_empty() {
+                    out.push(part.to_string());
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                if let Some(text) = item.as_str() {
+                    let text = text.trim();
+                    if text.starts_with("unknown") {
+                        unknown = true;
+                    } else if !text.is_empty() {
+                        out.push(text.to_string());
+                    }
+                }
+            }
+        }
+        _ => {}
+    };
+    if let Some(value) = task.input.get("touches") {
+        add(value);
+    }
+    if let Some(value) = task.input.get("scope") {
+        add(value);
+    }
+    for surface in task.observable_surfaces() {
+        let selector = surface.selector.trim();
+        if !selector.is_empty() {
+            out.push(selector.to_string());
+        }
+    }
+    (out, unknown)
 }
 
 /// 差距格里的触点尾巴：`｜ touches: a.rs, b.rs` 或旧写法 `| touches: …`。
@@ -700,141 +336,6 @@ fn marks_unknown_touches(suffix: &str) -> bool {
                 .starts_with("unknown")
         })
         .unwrap_or(false)
-}
-
-fn edit_outcome(args: &[String]) -> Result<String, (i32, String)> {
-    use cog_core::contract::ledger_item::LedgerState;
-
-    let parsed = parse_edit_args(args)?;
-    let id = parsed.id.clone();
-    let path = match parsed.file.clone() {
-        Some(path) => path,
-        None => ledger_path().map_err(|error| (2, error))?,
-    };
-    let before = std::fs::read_to_string(&path)
-        .map_err(|error| (2, format!("台账读不到 {}：{error}", path.display())))?;
-    let hits: Vec<usize> = before
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| {
-            line.trim_start().starts_with('|')
-                && md_cells(line).first().map(String::as_str) == Some(id.as_str())
-        })
-        .map(|(number, _)| number)
-        .collect();
-    if hits.is_empty() {
-        return Err((2, format!("台账里没有 `{id}` 这一条")));
-    }
-    if hits.len() > 1 {
-        return Err((
-            2,
-            format!(
-                "`{id}` 有 {} 条同名记录（行 {}）：一条记录只有一个状态，改哪一条都是猜",
-                hits.len(),
-                hits.iter()
-                    .map(|n| (n + 1).to_string())
-                    .collect::<Vec<_>>()
-                    .join("、")
-            ),
-        ));
-    }
-    let number = hits[0];
-    let mut lines: Vec<String> = before.lines().map(str::to_string).collect();
-    let cells = md_cells(&lines[number]);
-    if cells.len() != 5 {
-        return Err((
-            2,
-            format!(
-                "`{id}` 这一行有 {} 格，不是五格台账行（旧三格行先补成五格再改）",
-                cells.len()
-            ),
-        ));
-    }
-    let old_state = LedgerState::parse(cells[4].trim()).ok_or((
-        2,
-        format!(
-            "`{id}` 的状态词 `{}` 不在闭集里：这一行先修好再改",
-            cells[4]
-        ),
-    ))?;
-    let new_state = parsed.state.unwrap_or(old_state);
-    let (old_gap, old_suffix) = split_gap_suffix(&cells[3]);
-    let (given_gap, given_suffix) = match parsed.gap.as_deref() {
-        Some(given) => {
-            let (gap, suffix) = gap_and_touches(given);
-            (Some(gap), suffix)
-        }
-        None => (None, String::new()),
-    };
-    let suffix = if given_suffix.is_empty() {
-        old_suffix
-    } else {
-        given_suffix
-    };
-    let new_gap = next_gap(&old_gap, new_state, given_gap.as_deref())?;
-    let new_now = parsed.now.clone().unwrap_or_else(|| cells[2].clone());
-    let mut new_cells = cells.clone();
-    new_cells[2] = new_now.clone();
-    new_cells[3] = if suffix.is_empty() {
-        new_gap.clone()
-    } else {
-        format!("{new_gap} {suffix}")
-    };
-    new_cells[4] = new_state.as_str().to_string();
-    lines[number] = format!("| {} |", new_cells.join(" | "));
-    let mut after = lines.join("\n");
-    if before.ends_with('\n') {
-        after.push('\n');
-    }
-    let items = cog_core::contract::ledger_item::parse_md(&after)
-        .map_err(|error| (5, format!("改完这一行台账读不成：{error}（盘上仍是原样）")))?;
-    let reads_back = items.iter().any(|item| {
-        item.id == id && item.state == new_state && (parsed.now.is_none() || item.now == new_now)
-    }) || (parsed.now.is_none()
-        && new_state == LedgerState::Reached
-        && cog_core::contract::ledger_item::reached_ids(&after).contains(&id));
-    if !reads_back {
-        return Err((
-            5,
-            format!(
-                "改完之后 `{id}` 读不回 {}：这一笔没有生效，盘上仍是原样",
-                new_state.as_str()
-            ),
-        ));
-    }
-    if let Ok(hook) = std::env::var("COGNEVA_LEDGER_EDIT_BEFORE_WRITE") {
-        let _ = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(&hook)
-            .status();
-    }
-    let on_disk = std::fs::read_to_string(&path)
-        .map_err(|error| (2, format!("台账读不到 {}：{error}", path.display())))?;
-    if on_disk != before {
-        return Err((
-            4,
-            format!(
-                "{} 在读完之后变过（别人的原地编辑）：这一笔放弃，盘上是他写的那一份",
-                path.display()
-            ),
-        ));
-    }
-    // 整份替换只走 `cog_core::atomic_write` 一条实现：临时名、权限、fsync 与 rename
-    // 的次序都在它里面。台账不能重算，所以选断电也成立的那一档。
-    cog_core::atomic_write::write_bytes(
-        &path,
-        after.as_bytes(),
-        cog_core::atomic_write::Durability::SurvivesPowerLoss,
-    )
-    .map_err(|error| (2, format!("写不进 {}：{error}", path.display())))?;
-    Ok(format!(
-        "{id} {} -> {}（行 {}，差距：{}；现在：{}）",
-        old_state.as_str(),
-        new_state.as_str(),
-        number + 1,
-        new_gap,
-        new_now
-    ))
 }
 
 /// `gate` 的三种结局。分三个而不是 `Result<(), String>`：读不到与拒是两件事。
@@ -1355,28 +856,6 @@ fn judge_split(
     }
 }
 
-/// 台账每一行写着它要动哪些文件（`｜ touches: a, b`）。判第 3 条理由要用。
-pub fn touches_by_id(text: &str) -> std::collections::HashMap<String, Vec<String>> {
-    let mut out = std::collections::HashMap::new();
-    for line in text.lines() {
-        let row = line.trim();
-        if !row.starts_with('|') {
-            continue;
-        }
-        let cells: Vec<&str> = row.trim_matches('|').split('|').map(str::trim).collect();
-        if cells.len() < 5 {
-            continue;
-        }
-        let Some(at) = row.find("touches:") else {
-            continue;
-        };
-        if let Some(paths) = touches_of_suffix(&row[at..]) {
-            out.insert(cells[0].to_string(), paths);
-        }
-    }
-    out
-}
-
 /// 这个宿主上真的收过的最大一批是几条（`rounds-closed.tsv` 第 3 格）。
 /// 读不到就是 `None`（量不到），不是 0。
 fn closed_batch_bound() -> Option<usize> {
@@ -1448,40 +927,22 @@ mod tests {
         assert_eq!(cells[3], "N01,N02");
     }
 
-    /// 没有声明台账时，读的是「没有一个地址」，不是某一份共享清单。
-    ///
-    /// 平台侧的变更账在库里（`change_ledger`），这里解析的是**这一台机器**上某个人
-    /// 那一本。两者一旦互相回落，一边没写就会被另一边读成「没有待办」——那正是一次
-    /// 静默的空转：活还在，只是没人看得见。两个方向都钉：没有声明 ⇒ 报错；声明的是
-    /// 空行 ⇒ 也报错（空文件不等于零条待办）。
-    #[test]
-    fn an_undeclared_ledger_is_an_error_not_somebody_elses_list() {
-        assert!(
-            resolve_ledger_path(None, None, None).is_err(),
-            "没有声明台账却解析出了一个地址：读到的会是别人的清单"
-        );
-        let dir = std::env::temp_dir().join(format!("ledger-empty-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let declared = dir.join("todo-ledger");
-        std::fs::write(&declared, "\n").unwrap();
-        assert!(
-            resolve_ledger_path(None, None, Some(declared.as_path())).is_err(),
-            "声明文件是空的却被读成了一个地址：这一台机器没有台账，不该读成「都做完了」"
-        );
-        cog_core::ignore_lost!(std::fs::remove_dir_all(&dir));
-    }
-
     /// 带内开轮与 CLI 开轮读的是同一段判读：批是全部未完成那些，差距随行走。
     #[test]
     fn a_round_opened_from_inside_reads_the_same_batch_the_cli_does() {
-        let text = "\
-| 序号 | 终态 | 现在 | 差距 | 状态 |
-|---|---|---|---|---|
-| A1 | 到终态 | 没到 | 缺的是：接线 | 未落 |
-| A2 | 到终态 | 到了 | — | 已落 |
-| A3 | 到终态 | 没到 | 缺的是：用例 | 未落 |
-";
-        let items = cog_core::contract::ledger_item::parse_md(text).expect("这本台账读得懂");
+        use cog_core::contract::task_cells::{LedgerState, TaskCells};
+        let cell = |id: &str, gap: &str, state: LedgerState| TaskCells {
+            id: id.into(),
+            terminal: "到终态".into(),
+            now: "没到".into(),
+            gap: gap.into(),
+            state,
+        };
+        let items = vec![
+            cell("A1", "缺的是：接线", LedgerState::Open),
+            cell("A2", "—", LedgerState::Reached),
+            cell("A3", "缺的是：用例", LedgerState::Open),
+        ];
         let (batch, gaps) = batch_and_gaps(&items, None).expect("这本台账读得懂");
         assert_eq!(batch, vec!["A1".to_string(), "A3".to_string()]);
         assert_eq!(
@@ -1527,24 +988,6 @@ mod tests {
             .collect()
     }
 
-    /// 这个 worker 读它自己那一本：两个变量先于本机声明，`md:` 只是写法不是目录。
-    #[test]
-    fn the_ledger_address_is_resolved_in_one_order() {
-        let declared = std::path::PathBuf::from("/nowhere/todo-ledger");
-        assert_eq!(
-            resolve_ledger_path(Some("md:/a/one.md"), Some("/b/two.md"), Some(&declared)),
-            Ok(std::path::PathBuf::from("/a/one.md")),
-            "两个变量都在时，前者优先，且 md: 不是路径的一部分"
-        );
-        assert_eq!(
-            resolve_ledger_path(None, Some("/b/two.md"), Some(&declared)),
-            Ok(std::path::PathBuf::from("/b/two.md"))
-        );
-        // 声明文件读不到：报「读不到」，不是回落到别的台账——两个工人读同一本，
-        // 其中一边的活永远没人做。
-        assert!(resolve_ledger_path(None, None, Some(&declared)).is_err());
-        assert!(resolve_ledger_path(None, None, None).is_err());
-    }
     /// 事件流那本书：批次原样带着，`ledger_rev` 是空串（这本台账没有版本坐标）。
     #[test]
     fn the_event_book_carries_the_batch_and_no_version() {
@@ -1985,134 +1428,6 @@ mod tests {
         assert!(view.reached.is_empty() && view.exempt.is_empty());
         assert_eq!(view.origin, "任务图 empty");
     }
-
-    fn scratch_ledger(name: &str, body: &str) -> std::path::PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("cogneva-ledger-edit-{name}-{}", std::process::id()));
-        cog_core::ignore_lost!(std::fs::create_dir_all(&dir));
-        let path = dir.join("ledger.md");
-        std::fs::write(&path, body).expect("写不出临时台账");
-        path
-    }
-
-    fn edit(path: &std::path::Path, tail: &[&str]) -> i32 {
-        let mut args = vec!["--file".to_string(), path.display().to_string()];
-        args.extend(tail.iter().map(|s| s.to_string()));
-        edit_args(args)
-    }
-
-    /// 只改点名的那一条：前后两条逐字节不动，`｜ touches: …` 后缀跟着这一条走。
-    #[test]
-    fn an_edit_touches_one_record_and_leaves_the_rest_byte_identical() {
-        let body = "\
-| N1 | 终态一 | 现在一 | 差距一 ｜ touches: a.rs | 未落 |
-| N2 | 终态二 | 现在二 | 差距二 ｜ touches: b.rs | 未落 |
-| N3 | 终态三 | 现在三 | — ｜ touches: c.rs | 已落 |
-";
-        let path = scratch_ledger("one", body);
-        let code = edit(&path, &["N2", "--status", "已落"]);
-        assert_eq!(code, 0);
-        let after = std::fs::read_to_string(&path).unwrap();
-        let lines: Vec<&str> = after.lines().collect();
-        assert_eq!(
-            lines[0],
-            "| N1 | 终态一 | 现在一 | 差距一 ｜ touches: a.rs | 未落 |"
-        );
-        assert_eq!(
-            lines[2],
-            "| N3 | 终态三 | 现在三 | — ｜ touches: c.rs | 已落 |"
-        );
-        assert_eq!(
-            lines[1],
-            "| N2 | 终态二 | 现在二 | — ｜ touches: b.rs | 已落 |"
-        );
-        assert!(cog_core::contract::ledger_item::reached_ids(&after).contains(&"N2".to_string()));
-    }
-
-    /// 只改「现在」那一格：状态与差距原地不动。台账迁进任务图之后，这一格是
-    /// 下一位读者唯一的进度来源；没有它，命令面只能改状态，进度就得靠提交历史去猜。
-    #[test]
-    fn an_edit_can_move_only_the_now_cell() {
-        let body = "| N1 | 终态 | 旧现在 | 差距 ｜ touches: a.rs | 未落 |\n";
-        let path = scratch_ledger("now", body);
-        assert_eq!(edit(&path, &["N1", "--now", "新现在"]), 0);
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "| N1 | 终态 | 新现在 | 差距 ｜ touches: a.rs | 未落 |\n"
-        );
-        // 什么也没点：不是一次空操作的成功，是没说要改什么。
-        assert_eq!(edit(&path, &["N1"]), 2);
-    }
-
-    /// 调用方在 `--gap` 里自己也带触点尾巴：替换旧的，不叠加成两条。
-    #[test]
-    fn an_edit_gap_replaces_the_touches_suffix_it_carries() {
-        let body = "| N1 | 终态 | 现在 | 差距 ｜ touches: a.rs | 未落 |\n";
-        let path = scratch_ledger("suffix", body);
-        assert_eq!(edit(&path, &["N1", "--gap", "新差距 ｜ touches: c.rs"]), 0);
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "| N1 | 终态 | 现在 | 新差距 ｜ touches: c.rs | 未落 |\n"
-        );
-    }
-
-    /// 孪生两条同 id：改哪一条都是猜，整笔拒，盘上原样。
-    #[test]
-    fn a_duplicate_id_is_refused_and_the_file_is_left_alone() {
-        let body = "\
-| N1 | 终态 | 现在 | 差距 ｜ touches: a.rs | 未落 |
-| N1 | 终态 | 现在 | 差距 ｜ touches: b.rs | 未落 |
-";
-        let path = scratch_ledger("twin", body);
-        assert_eq!(edit(&path, &["N1", "--status", "已落"]), 2);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
-    }
-
-    /// 谓词与 `LedgerItem` 同一套：已落要空差距，没落要有差距，状态词在闭集里，
-    /// 旧的三格行不收。四种坏法各自拒，盘上原样。
-    #[test]
-    fn the_shape_predicates_refuse_before_anything_is_written() {
-        let body = "\
-| N1 | 终态 | 现在 | 差距 ｜ touches: a.rs | 未落 |
-";
-        let path = scratch_ledger("shape", body);
-        assert_eq!(edit(&path, &["N1", "--status", "已落", "--gap", "还差"]), 2);
-        assert_eq!(edit(&path, &["N1", "--status", "done"]), 2);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
-        let empty = "\
-| N1 | 终态 | 现在 |  ｜ touches: a.rs | 未落 |
-";
-        let path = scratch_ledger("empty", empty);
-        assert_eq!(edit(&path, &["N1", "--status", "已豁免"]), 2);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), empty);
-        let old = "\
-| N2 | 旧格式 | 未落 | 判据 ｜ touches: b.rs |
-";
-        let path = scratch_ledger("three", old);
-        assert_eq!(edit(&path, &["N2", "--status", "已落"]), 2);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
-    }
-
-    /// 读完之后盘上被别处改过：放弃这一笔，盘上留的是对方那一份。
-    #[test]
-    fn a_file_that_changed_after_the_read_is_not_overwritten() {
-        let body = "\
-| N1 | 终态 | 现在 | 差距 ｜ touches: a.rs | 未落 |
-";
-        let path = scratch_ledger("raced", body);
-        let hook = format!(
-            "printf '| N9 | 别人 | 现在 | 差距 | 未落 |\\n' >> '{}'",
-            path.display()
-        );
-        // SAFETY: 测试进程单线程跑这一格，环境变量不跨用例共享（名字带用例自己的路径）。
-        std::env::set_var("COGNEVA_LEDGER_EDIT_BEFORE_WRITE", &hook);
-        let code = edit(&path, &["N1", "--status", "已落"]);
-        std::env::remove_var("COGNEVA_LEDGER_EDIT_BEFORE_WRITE");
-        assert_eq!(code, 4);
-        let after = std::fs::read_to_string(&path).unwrap();
-        assert!(after.contains("| N1 | 终态 | 现在 | 差距 ｜ touches: a.rs | 未落 |"));
-        assert!(after.contains("| N9 | 别人"));
-    }
 }
 
 /// 这一棵树在这本编译账里的最后一条（时间、树、参数、HEAD、指纹）。
@@ -2221,10 +1536,15 @@ pub async fn pin_round_selected(
 
 /// 台账条目 →（这一轮的批，每条的差距）。批是**全部未完成**那些，与 CLI 同一段判读。
 fn batch_and_gaps(
-    items: &[cog_core::contract::ledger_item::LedgerItem],
+    items: &[cog_core::contract::task_cells::TaskCells],
     asked: Option<&[String]>,
 ) -> Result<(Vec<String>, serde_json::Map<String, serde_json::Value>), String> {
-    let selected = cog_core::contract::ledger_item::select_batch(items, asked)?;
+    let in_batch: Vec<cog_core::contract::task_cells::TaskCells> = items
+        .iter()
+        .filter(|item| item.is_in_batch())
+        .cloned()
+        .collect();
+    let selected = cog_core::contract::task_cells::select_batch(&in_batch, asked)?;
     let batch: Vec<String> = selected.iter().map(|i| i.id.clone()).collect();
     let gaps: serde_json::Map<String, serde_json::Value> = selected
         .iter()
@@ -2277,14 +1597,14 @@ pub async fn open(
             return 2;
         }
     };
-    let selected =
-        match cog_core::contract::ledger_item::select_batch(&view.items, asked.as_deref()) {
-            Ok(selected) => selected,
-            Err(e) => {
-                eprintln!("ledger: {e}");
-                return 2;
-            }
-        };
+    let selected = match cog_core::contract::task_cells::select_batch(&view.items, asked.as_deref())
+    {
+        Ok(selected) => selected,
+        Err(e) => {
+            eprintln!("ledger: {e}");
+            return 2;
+        }
+    };
     if selected.is_empty() {
         println!("ledger: 台账里没有未完成的待办。");
         return 0;

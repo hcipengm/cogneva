@@ -72,8 +72,49 @@ impl IssueDiscovery {
         provider: &dyn CodePlatformProvider,
         config: &GitHubIntegrationConfig,
     ) -> Result<Vec<PlatformIssue>> {
+        let (eligible, _) = self.scan_observing(provider, config).await?;
+        Ok(eligible)
+    }
+
+    /// Same scan, also returning the issues the filters held back and why:
+    /// first discovery still has to write an arrival and a `talk` triage fact
+    /// before a forbidden label or a state outside the allowed set can skip it.
+    pub async fn scan_observing(
+        &mut self,
+        provider: &dyn CodePlatformProvider,
+        config: &GitHubIntegrationConfig,
+    ) -> Result<(Vec<PlatformIssue>, Vec<(PlatformIssue, &'static str)>)> {
         let issues = provider.list_open_issues().await?;
-        let filtered = Self::filter(issues, config, self.cursor);
+        let filtered = Self::filter(issues.clone(), config, self.cursor);
+        let eligible: std::collections::HashSet<u64> = filtered.iter().map(|i| i.number).collect();
+        let mut skipped = Vec::new();
+        for issue in issues {
+            if eligible.contains(&issue.number) {
+                continue;
+            }
+            let after_cursor = self
+                .cursor
+                .map(|c| {
+                    issue.updated_at > c.at || (issue.updated_at == c.at && issue.number > c.number)
+                })
+                .unwrap_or(true);
+            if !after_cursor {
+                continue;
+            }
+            if issue
+                .labels
+                .iter()
+                .any(|l| config.forbidden_labels.contains(l))
+            {
+                skipped.push((issue, "forbidden_label"));
+            } else if !config
+                .allowed_issue_states
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(&issue.state))
+            {
+                skipped.push((issue, "state_not_allowed"));
+            }
+        }
 
         if let Some(last) = filtered.last() {
             self.cursor = Some(Cursor {
@@ -82,7 +123,7 @@ impl IssueDiscovery {
             });
         }
 
-        Ok(filtered)
+        Ok((filtered, skipped))
     }
 
     /// Pure filter: allowed states, no forbidden labels, updated after the

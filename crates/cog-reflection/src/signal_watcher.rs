@@ -1566,34 +1566,6 @@ async fn record_arrival(
     }
 }
 
-/// 信号派出的活落地后，把到达→任务的接手事实写上。事件 id 由到达与任务
-/// 身份派生：同一句话重投到同一行只落一条。
-async fn record_signal_triage(
-    writer: Option<&Arc<dyn cog_core::EventStore>>,
-    arrival: Option<&str>,
-    task_id: &str,
-) {
-    let (Some(events), Some(arrival)) = (writer, arrival) else {
-        return;
-    };
-    for mut event in cog_core::intent_triaged_events(
-        std::slice::from_ref(&arrival.to_string()),
-        "task",
-        "signal watcher filed a task",
-        task_id,
-        "signal-watcher",
-        chrono::Utc::now(),
-    ) {
-        let digest = Sha256::digest(format!("intent_triaged:{arrival}:{task_id}").as_bytes());
-        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-        event.event_id = Some(hex.chars().take(26).collect());
-        if let Err(e) = events.append(event).await {
-            warn!(task_id, error = %e, "signal triage fact did not land");
-            break;
-        }
-    }
-}
-
 /// 提交一条信号派出的活，并把「它因哪一条到达而来」钉进任务输入。
 ///
 /// `task_defined` 的因果由存储从 `input.intent_id` 取（见
@@ -1686,15 +1658,20 @@ async fn submit_intent(
                 filing.push(signal_project_root(project, face.as_deref()));
             }
             filing.push(task);
-            match orch.submit_goal_auto(&goal, filing).await {
-                Ok(_) if resubmitting => {
-                    record_signal_triage(writer, intent_id, &triage_task_id).await;
-                    IntentOutcome::Resubmitted
-                }
-                Ok(_) => {
-                    record_signal_triage(writer, intent_id, &triage_task_id).await;
-                    IntentOutcome::Registered
-                }
+            match cog_core::submit_triaged_tasks(
+                writer,
+                orch.as_ref(),
+                intent_id,
+                &goal,
+                filing,
+                &triage_task_id,
+                "signal-watcher",
+                "signal watcher filed a task",
+            )
+            .await
+            {
+                Ok(_) if resubmitting => IntentOutcome::Resubmitted,
+                Ok(_) => IntentOutcome::Registered,
                 Err(e) => IntentOutcome::Failed(e.to_string()),
             }
         }

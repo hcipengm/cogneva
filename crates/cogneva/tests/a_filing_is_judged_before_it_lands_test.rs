@@ -24,7 +24,10 @@ fn the_turn_reviews_what_it_filed_before_it_lands() {
             "EvaluatorActor::new(",
             "没有另一次调用判终态：写终态与审终态成了同一次",
         ),
-        ("review_criteria(", "判据审没接上：不成立的终态也照进任务图"),
+        (
+            "review_criteria_with_surfaces(",
+            "判据审没接上：不成立的终态也照进任务图",
+        ),
         (
             "tools.read_only()",
             "判者拿到了整张工具表：审的那一次的手也能落下东西",
@@ -53,7 +56,9 @@ fn the_turn_reviews_what_it_filed_before_it_lands() {
     let answered = text
         .find("run_conversation(")
         .expect("这一轮没有跑内核：装配层改了形状");
-    let reviewed = text.find("review_criteria(").expect("判据审没有接上");
+    let reviewed = text
+        .find("review_criteria_with_surfaces(")
+        .expect("判据审没有接上");
     assert!(
         answered < reviewed,
         "判据审排在回答之前：判词赶不上这一轮的交付物"

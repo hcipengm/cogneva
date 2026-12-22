@@ -3028,58 +3028,31 @@ fn spawn_discovery_loop(
                         };
                         let round = run_discovery_round(
                             &discovery,
-                            |goal, mut task| {
+                            |goal, task| {
                                 let orchestrator = orchestrator.clone();
                                 let events = events.clone();
                                 async move {
-                                    let task_id = task.id.clone();
-                                    let mut arrival: Option<String> = None;
-                                    if let Some(sink) = events.as_ref() {
-                                        let event_id = sink.next_event_id();
-                                        let row = cog_core::IntentRow::new(
+                                    let arrival = cog_core::record_arrival(
+                                        events.as_ref(),
+                                        cog_core::IntentRow::new(
                                             "self-discovery",
                                             "self-discovery",
                                             "",
                                             &goal,
                                             None,
-                                        );
-                                        if sink
-                                            .append(cog_core::intent_received_event(
-                                                &row, &event_id,
-                                            ))
-                                            .await
-                                            .is_ok()
-                                        {
-                                            task.input["intent_id"] = serde_json::json!(event_id);
-                                            arrival = Some(event_id);
-                                        }
-                                    }
-                                    let result =
-                                        orchestrator.submit_goal_auto(&goal, vec![task]).await;
-                                    if result.is_ok() {
-                                        if let (Some(sink), Some(arrival)) =
-                                            (events.as_ref(), arrival.as_deref())
-                                        {
-                                            for event in cog_core::intent_triaged_events(
-                                                std::slice::from_ref(&arrival.to_string()),
-                                                "task",
-                                                "self-discovery probe submitted as a task",
-                                                &task_id,
-                                                "self-discovery",
-                                                chrono::Utc::now(),
-                                            ) {
-                                                if let Err(e) = sink.append(event).await {
-                                                    tracing::warn!(
-                                                        task_id = %task_id,
-                                                        error = %e,
-                                                        "self-discovery triage fact did not land"
-                                                    );
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    result
+                                        ),
+                                    )
+                                    .await;
+                                    cog_core::submit_triaged_task(
+                                        events.as_ref(),
+                                        orchestrator.as_ref(),
+                                        arrival.as_deref(),
+                                        &goal,
+                                        task,
+                                        "self-discovery",
+                                        "self-discovery probe submitted as a task",
+                                    )
+                                    .await
                                 }
                             },
                             DiscoveryRoundInputs {

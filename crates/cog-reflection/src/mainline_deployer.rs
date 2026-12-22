@@ -6691,23 +6691,18 @@ impl MainlineDeployer {
                 arrival = Some(event_id);
             }
         }
-        match orchestrator.submit_goal_auto(goal, vec![task]).await {
+        match cog_core::submit_triaged_task(
+            self.events.as_ref(),
+            orchestrator.as_ref(),
+            arrival.as_deref(),
+            goal,
+            task,
+            "mainline-deployer",
+            "mainline CI hold filed as a task",
+        )
+        .await
+        {
             Ok(added) => {
-                if let (Some(events), Some(arrival)) = (self.events.as_ref(), arrival.as_ref()) {
-                    for event in cog_core::intent_triaged_events(
-                        std::slice::from_ref(arrival),
-                        "task",
-                        "mainline CI hold filed as a task",
-                        &id,
-                        "mainline-deployer",
-                        chrono::Utc::now(),
-                    ) {
-                        if let Err(e) = events.append(event).await {
-                            warn!(task_id = %id, error = %e, "mainline deployer triage fact did not land");
-                            break;
-                        }
-                    }
-                }
                 info!(
                     rev = %rev12(rev),
                     task_id = %id,

@@ -400,10 +400,10 @@ mod tests {
     /// 原子拆分的答案一律读成空交付物，这个被允许的答案就永远过不去。
     #[test]
     fn a_definition_only_plan_with_judged_items_passes() {
-        use cog_core::contract::ledger_item::{LedgerItem, LedgerState};
+        use cog_core::contract::task_cells::{LedgerState, TaskCells};
 
         let mut plan = plan_with(Vec::new());
-        plan.items = vec![LedgerItem {
+        plan.items = vec![TaskCells {
             id: "i1".into(),
             terminal: "只剩一处".into(),
             now: "三处".into(),

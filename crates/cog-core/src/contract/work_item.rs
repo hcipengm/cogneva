@@ -60,7 +60,7 @@ pub trait WorkItemGraph: Send + Sync {
 #[async_trait]
 impl<T: crate::OrchestratorControl + ?Sized> WorkItemGraph for T {
     async fn submit(&self, goal: &str, tasks: Vec<crate::Task>) -> crate::SFResult<Vec<String>> {
-        self.submit_goal_auto(goal, tasks).await
+        crate::contract::intent_triage::submit_to_graph(self, goal, tasks).await
     }
 
     async fn row(&self, id: &str) -> crate::SFResult<Option<crate::Task>> {

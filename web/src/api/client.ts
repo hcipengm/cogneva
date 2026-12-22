@@ -1565,11 +1565,11 @@ export interface TaskRow {
    * 这一行带着的待办三格。状态按行自己的结局现算：**完成且差距已空**才是
    * `已落`，其余仍 `未落`，差距不动。没带三格的行没有这一格。
    */
-  ledger_item?: LedgerItem;
+  cells?: TaskCells;
 }
 
 /** 一条待办的五个格子，与台账是同一套词。 */
-export interface LedgerItem {
+export interface TaskCells {
   id: string;
   terminal: string;
   now: string;

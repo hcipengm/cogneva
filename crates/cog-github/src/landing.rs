@@ -2273,7 +2273,6 @@ async fn redrive(
             return;
         }
     }
-    let triage_task_id = task_id.clone();
     let mut task = cog_core::Task::new(
         task_id,
         cog_core::TaskType::Custom("platform_ci_fix".into()),
@@ -2306,23 +2305,18 @@ async fn redrive(
             arrival = Some(event_id);
         }
     }
-    match orchestrator.submit_goal_auto(&goal, vec![task]).await {
+    match cog_core::submit_triaged_task(
+        LANDING_EVENTS.get(),
+        orchestrator,
+        arrival.as_deref(),
+        &goal,
+        task,
+        "landing",
+        "reverted change CI failure re-driven as a task",
+    )
+    .await
+    {
         Ok(ids) => {
-            if let (Some(events), Some(arrival)) = (LANDING_EVENTS.get(), arrival.as_ref()) {
-                for event in cog_core::intent_triaged_events(
-                    std::slice::from_ref(arrival),
-                    "task",
-                    "reverted change CI failure re-driven as a task",
-                    &triage_task_id,
-                    "landing",
-                    chrono::Utc::now(),
-                ) {
-                    if let Err(e) = events.append(event).await {
-                        tracing::warn!(task_id = %triage_task_id, error = %e, "landing triage fact did not land");
-                        break;
-                    }
-                }
-            }
             tracing::info!(
                 change_id = %record.change.change_id,
                 tasks = ?ids,

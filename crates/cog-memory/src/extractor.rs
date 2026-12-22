@@ -491,7 +491,7 @@ impl WorkItemRunner for OrchestratorWorkItems {
     async fn answer(&self, mut task: Task) -> SFResult<serde_json::Value> {
         let goal = format!("Judge what is worth remembering in {}", task.id);
         let task_id = task.id.clone();
-        let mut arrival: Option<String> = None;
+        let mut prepared = None;
         if let Some(events) = self.events.as_ref() {
             let event_id = events.next_event_id();
             let row = cog_core::IntentRow::new("memory-extract", "memory-extract", "", &goal, None);
@@ -500,8 +500,17 @@ impl WorkItemRunner for OrchestratorWorkItems {
                 .await
                 .is_ok()
             {
-                task.input["intent_id"] = serde_json::json!(event_id);
-                arrival = Some(event_id);
+                if let Some((triage_id, event)) = cog_core::prepare_triage_with_delivers(
+                    Some(events),
+                    Some(&event_id),
+                    &task_id,
+                    "memory-extract",
+                    "memory extraction work item submitted as a task",
+                    task.deliverable().as_str(),
+                ) {
+                    task.input["intent_id"] = serde_json::json!(triage_id);
+                    prepared = Some(event);
+                }
             }
         }
         let started = std::time::Instant::now();
@@ -512,23 +521,7 @@ impl WorkItemRunner for OrchestratorWorkItems {
             None,
         )
         .await;
-        if outcome.is_ok() {
-            if let (Some(events), Some(arrival)) = (self.events.as_ref(), arrival.as_deref()) {
-                for event in cog_core::intent_triaged_events(
-                    std::slice::from_ref(&arrival.to_string()),
-                    "task",
-                    "memory extraction work item submitted as a task",
-                    &task_id,
-                    "memory-extract",
-                    chrono::Utc::now(),
-                ) {
-                    if let Err(e) = events.append(event).await {
-                        tracing::warn!(task_id = %task_id, error = %e, "memory extract triage fact did not land");
-                        break;
-                    }
-                }
-            }
-        }
+        cog_core::commit_prepared_triage(self.events.as_ref(), prepared).await;
         self.record_latency(started, outcome.is_err()).await;
         outcome
     }

@@ -12,7 +12,7 @@
 //! 每轮读修订、`apply_revisions` 不存在。
 
 use chrono::Utc;
-use cog_core::contract::ledger_item::{LedgerItem, LedgerState};
+use cog_core::contract::task_cells::{LedgerState, TaskCells};
 use cog_core::contract::terminal_revision::{apply_revisions, check_revision, TerminalRevision};
 
 fn revision(item_id: &str, previous: &str, terminal: &str, reason: &str) -> TerminalRevision {
@@ -26,8 +26,8 @@ fn revision(item_id: &str, previous: &str, terminal: &str, reason: &str) -> Term
     }
 }
 
-fn item(id: &str, terminal: &str) -> LedgerItem {
-    LedgerItem {
+fn item(id: &str, terminal: &str) -> TaskCells {
+    TaskCells {
         id: id.into(),
         terminal: terminal.into(),
         now: String::new(),

@@ -106,6 +106,7 @@ pub struct PgePipelineResult {
 pub struct PgePipeline {
     config: PgePipelineConfig,
     archive: Option<GenerationArchive>,
+    surface_adapters: cog_core::contract::observable_surface::SurfaceAdapterRegistry,
 }
 
 /// Where each stage of a task's run is written down as it is produced.
@@ -209,7 +210,7 @@ pub fn declared_plan(goal: &str, scale: crate::profile::DeclaredScale) -> Planne
         sub_tasks: Vec::new(),
         acceptance_criteria: Vec::new(),
         targets: Vec::new(),
-        items: vec![cog_core::contract::ledger_item::LedgerItem {
+        items: vec![cog_core::contract::task_cells::TaskCells {
             id: "declared".to_string(),
             terminal: format!("请求点名的那处已经按它说的改好：{goal}"),
             now: "请求说的那处还是原来的样子".to_string(),
@@ -224,7 +225,18 @@ impl PgePipeline {
         Self {
             config,
             archive: None,
+            surface_adapters:
+                cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin(),
         }
+    }
+
+    /// Register the observation adapters this run resolves declared surfaces through.
+    pub fn with_surface_adapters(
+        mut self,
+        adapters: cog_core::contract::observable_surface::SurfaceAdapterRegistry,
+    ) -> Self {
+        self.surface_adapters = adapters;
+        self
     }
 
     /// Write every stage product to `store` the moment it is produced.
@@ -481,7 +493,23 @@ impl PgePipeline {
 
     /// 完成判的接线：判词由 [`EvaluatorActor::completion_evaluation`] 合成，这里只
     /// 补上这一族自己的确定性完整性检查（交付物是不是一个可应用的改动）。
+    #[cfg(test)]
     async fn judge_completion(
+        evaluator: &EvaluatorActor,
+        goal: &str,
+        plan: &PlannerOutput,
+        task: &cog_core::Task,
+        generation: &GeneratorOutput,
+        context: &serde_json::Value,
+    ) -> EvaluationResult {
+        let registry =
+            cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin();
+        Self::judge_completion_with(&registry, evaluator, goal, plan, task, generation, context)
+            .await
+    }
+
+    async fn judge_completion_with(
+        registry: &cog_core::contract::observable_surface::SurfaceAdapterRegistry,
         evaluator: &EvaluatorActor,
         goal: &str,
         plan: &PlannerOutput,
@@ -495,7 +523,7 @@ impl PgePipeline {
                 &sub_task.input,
             ));
         }
-        if let Some(reason) = cog_core::contract::observable_surface::unmeasured_reason(&surfaces) {
+        if let Some(reason) = registry.unmeasured_reason(&surfaces) {
             return EvaluationResult {
                 verdict: Verdict::Fail,
                 feedback: reason,
@@ -504,49 +532,85 @@ impl PgePipeline {
                 details: None,
             };
         }
+        let artifacts: Vec<(String, String, String)> = generation
+            .artifacts
+            .iter()
+            .map(|artifact| {
+                (
+                    artifact.name.clone(),
+                    artifact.artifact_type.clone(),
+                    artifact.content.clone(),
+                )
+            })
+            .collect();
+        let world = cog_core::contract::observable_surface::SurfaceWorld {
+            artifacts: &artifacts,
+            before: context.get("surface_before"),
+            after: context.get("surface_after"),
+            root: None,
+            task_input: &task.input,
+        };
+        let observations = match registry.observe_all(&surfaces, &world) {
+            Ok(observations) => observations,
+            Err(reason) => {
+                return EvaluationResult {
+                    verdict: Verdict::Fail,
+                    feedback: reason,
+                    score: Some(0),
+                    criteria: Vec::new(),
+                    details: None,
+                }
+            }
+        };
+        let changed_any = observations.iter().any(|observation| observation.changed);
+        let in_scope_any = observations
+            .iter()
+            .any(|observation| observation.changed && observation.changed_in_scope);
+        let change_artifact_present = generation
+            .artifacts
+            .iter()
+            .any(|artifact| artifact.is_change() && !artifact.content.trim().is_empty());
         if task.deliverable() == cog_core::Deliverable::Change
-            && !generation
-                .artifacts
-                .iter()
-                .any(|artifact| artifact.is_change() && !artifact.content.trim().is_empty())
+            && !change_artifact_present
+            && !changed_any
         {
             return EvaluationResult {
                 verdict: Verdict::Fail,
-                feedback: "no_edit: a change deliverable needs a non-empty change artifact".into(),
+                feedback: "no_edit: a change deliverable needs a non-empty change artifact or an observable change".into(),
                 score: Some(0),
                 criteria: Vec::new(),
                 details: None,
             };
         }
-        let selectors: Vec<String> = surfaces
-            .iter()
-            .filter(|surface| surface.kind == "code_tree")
-            .map(|surface| surface.selector.trim().trim_end_matches('/').to_string())
-            .filter(|selector| !selector.is_empty())
-            .collect();
-        let targets: Vec<String> = generation
-            .artifacts
-            .iter()
-            .filter(|artifact| artifact.is_change())
-            .flat_map(|artifact| cog_core::parse_diff_targets(&artifact.content))
-            .map(|target| target.path)
-            .collect();
-        if !selectors.is_empty()
-            && !targets.is_empty()
-            && !targets.iter().any(|target| {
-                selectors.iter().any(|selector| {
-                    target == selector
-                        || target
-                            .strip_prefix(selector.as_str())
-                            .is_some_and(|rest| rest.starts_with('/'))
-                })
-            })
+        if task.deliverable() == cog_core::Deliverable::Change
+            && !observations.is_empty()
+            && !changed_any
+            && change_artifact_present
         {
             return EvaluationResult {
                 verdict: Verdict::Fail,
-                feedback: format!(
-                    "out_of_scope: the change touches {targets:?}, outside declared surfaces {selectors:?}"
-                ),
+                feedback: "unchanged_from_baseline: the delivered change did not move any declared observable surface".into(),
+                score: Some(0),
+                criteria: Vec::new(),
+                details: None,
+            };
+        }
+        if !observations.is_empty() && changed_any && !in_scope_any {
+            let detail = observations
+                .iter()
+                .find_map(|observation| observation.detail.clone())
+                .unwrap_or_else(|| {
+                    format!(
+                        "the change is outside declared surfaces {:?}",
+                        surfaces
+                            .iter()
+                            .map(|surface| surface.selector.clone())
+                            .collect::<Vec<_>>()
+                    )
+                });
+            return EvaluationResult {
+                verdict: Verdict::Fail,
+                feedback: format!("out_of_scope: {detail}"),
                 score: Some(0),
                 criteria: Vec::new(),
                 details: None,
@@ -558,9 +622,14 @@ impl PgePipeline {
                 change_input.push_str(&artifact.content);
             }
         }
-        if !change_input.is_empty() {
-            let fingerprint =
-                cog_core::contract::observable_surface::normalized_diff_fingerprint(&change_input);
+        let change_fingerprint = if !surfaces.is_empty() {
+            Some(cog_core::contract::observable_surface::combined_fingerprint(&observations))
+        } else if !change_input.is_empty() {
+            Some(cog_core::contract::observable_surface::normalized_diff_fingerprint(&change_input))
+        } else {
+            None
+        };
+        if let Some(fingerprint) = change_fingerprint {
             let terminal_sha = context
                 .get("_completion_terminal_sha")
                 .and_then(|value| value.as_str());
@@ -775,7 +844,16 @@ impl PgePipeline {
                     .or_else(|| task.input.get("goal").and_then(serde_json::Value::as_str))
                     .unwrap_or_default()
                     .to_string();
-                Self::judge_completion(evaluator, &goal, &plan, task, &generation, &_context).await
+                Self::judge_completion_with(
+                    &self.surface_adapters,
+                    evaluator,
+                    &goal,
+                    &plan,
+                    task,
+                    &generation,
+                    &_context,
+                )
+                .await
             };
 
             // Same guard as the two above, on the third role: an evaluator that
@@ -861,8 +939,16 @@ impl PgePipeline {
                         .or_else(|| task.input.get("goal").and_then(serde_json::Value::as_str))
                         .unwrap_or_default()
                         .to_string();
-                    Self::judge_completion(evaluator, &goal, &plan, task, &generation, &_context)
-                        .await
+                    Self::judge_completion_with(
+                        &self.surface_adapters,
+                        evaluator,
+                        &goal,
+                        &plan,
+                        task,
+                        &generation,
+                        &_context,
+                    )
+                    .await
                 };
 
                 if let Some(reason) = evaluation.terminal_env_failure_reason() {
@@ -1345,12 +1431,12 @@ mod tests {
             sub_tasks: Vec::new(),
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
-            items: vec![cog_core::contract::ledger_item::LedgerItem {
+            items: vec![cog_core::contract::task_cells::TaskCells {
                 id: "t1".into(),
                 terminal: "the world holds the change".into(),
                 now: "old world".into(),
                 gap: "missing".into(),
-                state: cog_core::contract::ledger_item::LedgerState::Open,
+                state: cog_core::contract::task_cells::LedgerState::Open,
             }],
             definition: None,
         };
@@ -1411,12 +1497,12 @@ mod tests {
             sub_tasks: Vec::new(),
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
-            items: vec![cog_core::contract::ledger_item::LedgerItem {
+            items: vec![cog_core::contract::task_cells::TaskCells {
                 id: "t1".into(),
                 terminal: "the world holds the change".into(),
                 now: "old world".into(),
                 gap: "missing".into(),
-                state: cog_core::contract::ledger_item::LedgerState::Open,
+                state: cog_core::contract::task_cells::LedgerState::Open,
             }],
             definition: None,
         };

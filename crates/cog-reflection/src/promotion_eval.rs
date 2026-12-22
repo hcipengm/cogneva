@@ -365,25 +365,6 @@ impl PromotionEval {
         }
     }
 
-    async fn record_triage(&self, arrival: Option<&str>, task_id: &str) {
-        let (Some(events), Some(arrival)) = (self.events.as_ref(), arrival) else {
-            return;
-        };
-        for event in cog_core::intent_triaged_events(
-            std::slice::from_ref(&arrival.to_string()),
-            "task",
-            "promotion eval A/B submitted as a task",
-            task_id,
-            "promotion-eval",
-            chrono::Utc::now(),
-        ) {
-            if let Err(e) = events.append(event).await {
-                warn!(task_id, error = %e, "promotion eval triage fact did not land");
-                break;
-            }
-        }
-    }
-
     /// 对一条待晋升变更跑当次 A/B，并把结局写进读数面。
     ///
     /// 没有来源（不知道提交在哪个 git 目录、是哪个 rev）就没有可重跑的对象，
@@ -422,24 +403,35 @@ impl PromotionEval {
             "Promotion eval A/B; route to the sandbox evolution agent",
         ));
         let task_id = task.id.clone();
-        let mut arrival: Option<String> = None;
-        if let Some(events) = self.events.as_ref() {
-            let event_id = events.next_event_id();
-            let row = cog_core::IntentRow::new("promotion-eval", "promotion-eval", "", &goal, None);
-            if events
-                .append(cog_core::intent_received_event(&row, &event_id))
-                .await
-                .is_ok()
-            {
-                task.input["intent_id"] = serde_json::json!(event_id);
-                arrival = Some(event_id);
-            }
+        let arrival = if let Some(events) = self.events.as_ref() {
+            cog_core::record_arrival(
+                Some(events),
+                cog_core::IntentRow::new("promotion-eval", "promotion-eval", "", &goal, None),
+            )
+            .await
+        } else {
+            None
+        };
+        let prepared = cog_core::prepare_triage_with_delivers(
+            self.events.as_ref(),
+            arrival.as_deref(),
+            &task_id,
+            "promotion-eval",
+            "promotion eval A/B submitted as a task",
+            task.deliverable().as_str(),
+        );
+        if let Some((triage_id, _)) = prepared.as_ref() {
+            task.input["intent_id"] = serde_json::json!(triage_id);
         }
 
         let submitted =
             submit_and_wait(&self.orchestrator, self.poll_interval_secs, task, goal).await;
         if submitted.is_ok() {
-            self.record_triage(arrival.as_deref(), &task_id).await;
+            cog_core::commit_prepared_triage(
+                self.events.as_ref(),
+                prepared.map(|(_, event)| event),
+            )
+            .await;
         }
         let completed = match submitted {
             Ok(Ok(t)) => t,
@@ -631,10 +623,17 @@ pub(crate) async fn submit_and_wait(
             }
         }
     }
-    let ids = orch
-        .submit_goal_auto(&goal, vec![task])
-        .await
-        .map_err(|e| SFError::Internal(format!("submit task {task_id} failed: {e}")))?;
+    let ids = cog_core::submit_triaged_task(
+        None,
+        orch.as_ref(),
+        None,
+        &goal,
+        task,
+        "promotion-eval",
+        "promotion eval task submitted",
+    )
+    .await
+    .map_err(|e| SFError::Internal(format!("submit task {task_id} failed: {e}")))?;
     let id = ids.into_iter().next().unwrap_or(task_id);
 
     // 等到这一行有终态为止，不设等待上限：一件活结不结束由它自己（回收判据读的

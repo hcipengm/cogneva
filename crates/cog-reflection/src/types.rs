@@ -272,19 +272,6 @@ pub struct DecisionStatistics {
 // Meta-Learning Types
 // ============================================================================
 
-use cog_core::TaskFeatures;
-
-/// Outcome of a single PgeMode decision.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ModeDecisionRecord {
-    pub task_features: TaskFeatures,
-    pub selected_mode: String,
-    pub actual_success: bool,
-    pub actual_score: f32,
-    pub actual_latency_ms: u64,
-    pub timestamp: DateTime<Utc>,
-}
-
 // ============================================================================
 // Discovery Types
 // ============================================================================

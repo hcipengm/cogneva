@@ -702,6 +702,7 @@ pub fn create_internal_router(state: Arc<GatewayState>) -> Router {
         // 进化组件（见 ingress 策略），浏览器到不了。要提交的东西本该被拒绝时，
         // 拒绝它的仍是处理函数自己那几条判据，不是"谁能连上"。
         .route("/api/v1/tasks", post(tasks::create_task_handler))
+        .route("/api/v1/intents", post(intent::submit_intent_handler))
         // 读口：提交口把活放进去，这一条把账读出来。同一面、同一个理由——能派活
         // 却看不见账的智能体，规划只能靠猜；而运营面上那条 `/api/v1/tasks/list`
         // 一次吐出整张表（实测九千多行、三十八兆字节），读到它的人只会读成噪声。
@@ -840,6 +841,7 @@ pub fn create_router(state: Arc<GatewayState>) -> Router {
     // Admin-level protected routes (orchestrator / agents / quota-admin / hooks write)
     let admin_routes = Router::new()
         .route("/api/v1/tasks", post(tasks::create_task_handler))
+        .route("/api/v1/intents", post(intent::submit_intent_handler))
         .route(
             "/api/v1/governance/faces",
             post(governance::import_face_handler),

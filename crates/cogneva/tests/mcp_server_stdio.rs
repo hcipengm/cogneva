@@ -81,6 +81,7 @@ async fn the_binary_lists_its_tools_and_reads_a_file_on_request() {
             "run_command_background",
             "search_code",
             "start_task",
+            "submit_intent",
             "todo",
             "web_fetch",
             "web_search",

@@ -1172,7 +1172,8 @@ fn the_resident_employee_hears_which_intent_the_message_is() {
         "handle_inbox 没有把消息上的意图身份交给运行"
     );
     assert!(
-        include_str!("../../cogneva/src/conversation.rs").contains("intent_triaged_events("),
+        include_str!("../../cogneva/src/conversation.rs")
+            .contains("intent_triaged_events_with_delivers("),
         "这一轮收尾时没有写接手事实：派出去的活与这条到达因此接不上"
     );
 }

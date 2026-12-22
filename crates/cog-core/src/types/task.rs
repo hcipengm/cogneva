@@ -1314,11 +1314,11 @@ impl Task {
     ///
     /// 只有「完成且差距为空（空串或破折号）」才是 `已落`；失败、撤回、还在跑，
     /// 或者完成却仍写着差距，都是 `未落`——一次运行报告成功不等于那件事在树上成立了。
-    pub fn ledger_state(&self) -> crate::contract::ledger_item::LedgerState {
+    pub fn ledger_state(&self) -> crate::contract::task_cells::LedgerState {
         // 任务被撤回不等于属主豁免：员工页读的是「这一件做完没有」，撤回的一件
         // 没有交付，按未落读。台账那一侧的 `已豁免` 只在五格行的读法里映射（导入
         // 把 `已豁免` 写成 Cancelled；`LedgerView` 再把它们读回 Exempt）。
-        crate::contract::ledger_item::LedgerState::from_outcome(
+        crate::contract::task_cells::LedgerState::from_outcome(
             self.status == TaskStatus::Completed,
             &self.gap,
         )
@@ -1326,22 +1326,17 @@ impl Task {
 
     /// 这条待办此刻的五格。字段是唯一正本；三格全空即不是待办，答 `None`。
     /// 状态按任务的当前状态与差距现算。
-    pub fn ledger_item(&self) -> Option<crate::contract::ledger_item::LedgerItem> {
+    pub fn cells(&self) -> Option<crate::contract::task_cells::TaskCells> {
         if self.terminal.is_empty() && self.now.is_empty() && self.gap.is_empty() {
             return None;
         }
-        let mut item = crate::contract::ledger_item::LedgerItem {
+        Some(crate::contract::task_cells::TaskCells {
             id: self.id.clone(),
             terminal: self.terminal.clone(),
             now: self.now.clone(),
             gap: self.gap.clone(),
-            state: Default::default(),
-        };
-        item.state = crate::contract::ledger_item::LedgerState::from_outcome(
-            self.status == TaskStatus::Completed,
-            &item.gap,
-        );
-        Some(item)
+            state: self.ledger_state(),
+        })
     }
 
     /// 把一条待办的三格挂到任务行上（一等字段）。
@@ -1418,15 +1413,6 @@ impl Task {
             .filter(|part| !part.is_empty())
             .map(str::to_string)
             .collect()
-    }
-
-    /// 这条任务带的三格；三格都空即不是待办，答 `None`。
-    pub fn cells(&self) -> Option<(&str, &str, &str)> {
-        if self.terminal.is_empty() && self.now.is_empty() && self.gap.is_empty() {
-            None
-        } else {
-            Some((&self.terminal, &self.now, &self.gap))
-        }
     }
 
     pub fn new(id: impl Into<String>, task_type: TaskType, input: serde_json::Value) -> Self {
@@ -2030,32 +2016,21 @@ mod tests {
     /// 三格挂在任务的一等字段上，输入里不再有副本。
     #[test]
     fn with_cells_puts_the_three_cells_on_the_task() {
-        use crate::contract::ledger_item::{LedgerItem, ITEM_INPUT_KEY};
-        let item = LedgerItem {
-            id: "L1".into(),
-            terminal: "到终态".into(),
-            now: "此刻".into(),
-            gap: "缺的是：接线".into(),
-            state: Default::default(),
-        };
         let task = Task::new("L1", TaskType::DagNode, serde_json::json!({})).with_cells(
-            item.terminal.clone(),
-            item.now.clone(),
-            item.gap.clone(),
+            "到终态",
+            "此刻",
+            "缺的是：接线",
         );
         assert_eq!(task.terminal, "到终态");
         assert_eq!(task.now, "此刻");
         assert_eq!(task.gap, "缺的是：接线");
-        assert!(
-            task.input.get(ITEM_INPUT_KEY).is_none(),
-            "系统流程用字段，不在输入里留第二份"
-        );
+        assert_eq!(task.cells().expect("cells").terminal, "到终态");
     }
 
     /// 状态是算出来的：完成且差距为空才已落；完成却还写着差距仍是未落。
     #[test]
     fn the_ledger_state_is_computed_from_status_and_gap() {
-        use crate::contract::ledger_item::LedgerState;
+        use crate::contract::task_cells::LedgerState;
         let mut task = Task::new("L1", TaskType::DagNode, serde_json::json!({}));
         task.status = TaskStatus::Completed;
         assert_eq!(
@@ -2085,23 +2060,20 @@ mod tests {
         assert_eq!(task.ledger_state(), LedgerState::Open);
     }
 
-    /// 任务字段是唯一读法：只在输入副本里写着三格的旧任务不再被读成待办。
+    /// 任务字段是唯一读法：只在输入里写着三格的旧任务不再被读成待办。
     #[test]
-    fn an_input_only_item_is_not_read_back_as_task_cells() {
-        use crate::contract::ledger_item::{LedgerItem, ITEM_INPUT_KEY};
-        let item = LedgerItem {
-            id: "L1".into(),
-            terminal: "到终态".into(),
-            now: "此刻".into(),
-            gap: "缺的是：接线".into(),
-            state: Default::default(),
-        };
+    fn an_input_copy_is_not_read_back_as_task_cells() {
         let task = Task::new(
             "L1",
             TaskType::DagNode,
-            serde_json::json!({ ITEM_INPUT_KEY: serde_json::to_value(&item).unwrap() }),
+            serde_json::json!({ "cells": {
+                "id": "L1",
+                "terminal": "到终态",
+                "now": "此刻",
+                "gap": "缺的是：接线"
+            } }),
         );
-        assert!(task.ledger_item().is_none());
+        assert!(task.cells().is_none());
     }
 
     /// 「谁提的」读同一个键；缺失与空串都读作没有身份。
@@ -2146,29 +2118,18 @@ mod tests {
     /// 三格挂在任务行上：终态、此刻、差距各读得回来（漏了这条它就不会被跑）。
     #[test]
     fn a_task_carries_its_cells_on_its_fields() {
-        use crate::contract::ledger_item::{LedgerItem, LedgerState, ITEM_INPUT_KEY};
-        let item = LedgerItem {
-            id: "N1".into(),
-            terminal: "窗口里每一轮都带着它需要的全部".into(),
-            now: "地板还装不下".into(),
-            gap: "缺的是：地板外置".into(),
-            state: LedgerState::Open,
-        };
+        use crate::contract::task_cells::LedgerState;
         let task = Task::new("t1", TaskType::DagNode, serde_json::json!({"goal": "g"})).with_cells(
-            item.terminal.clone(),
-            item.now.clone(),
-            item.gap.clone(),
+            "窗口里每一轮都带着它需要的全部",
+            "地板还装不下",
+            "缺的是：地板外置",
         );
-        let back = task.ledger_item().expect("三格在任务字段上");
+        let back = task.cells().expect("三格在任务字段上");
         assert_eq!(back.id, "t1");
-        assert_eq!(back.terminal, item.terminal);
-        assert_eq!(back.now, item.now);
-        assert_eq!(back.gap, item.gap);
+        assert_eq!(back.terminal, "窗口里每一轮都带着它需要的全部");
+        assert_eq!(back.now, "地板还装不下");
+        assert_eq!(back.gap, "缺的是：地板外置");
         assert_eq!(back.state, LedgerState::Open);
-        assert!(
-            task.input.get(ITEM_INPUT_KEY).is_none(),
-            "三格不在输入里留副本"
-        );
         assert_eq!(
             task.input.get("goal").and_then(|v| v.as_str()),
             Some("g"),

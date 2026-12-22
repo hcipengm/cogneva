@@ -16,6 +16,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::Json;
 use cog_core::IntentRow;
 use tracing::warn;
 
@@ -29,6 +32,7 @@ pub struct IntentWrites {
     pub received: AtomicU64,
     pub failures: AtomicU64,
     pub unwired: AtomicU64,
+    pub unattributed: AtomicU64,
 }
 
 pub fn counters() -> &'static IntentWrites {
@@ -39,6 +43,7 @@ pub fn counters() -> &'static IntentWrites {
 pub const RECEIVED_TOTAL: &str = "cogneva_intent_received_total";
 pub const FAILURES_TOTAL: &str = "cogneva_intent_receive_failures_total";
 pub const UNWIRED_TOTAL: &str = "cogneva_intent_unwired_total";
+pub const UNATTRIBUTED_TOTAL: &str = "cogneva_intent_unattributed_total";
 
 /// 那一组计数的 Prometheus 文本。
 pub fn readings() -> Vec<cog_core::observability::RawMetric> {
@@ -55,6 +60,10 @@ pub fn readings() -> Vec<cog_core::observability::RawMetric> {
         cog_core::observability::RawMetric::new(
             UNWIRED_TOTAL,
             c.unwired.load(Ordering::Relaxed) as f64,
+        ),
+        cog_core::observability::RawMetric::new(
+            UNATTRIBUTED_TOTAL,
+            c.unattributed.load(Ordering::Relaxed) as f64,
         ),
     ]
 }
@@ -76,8 +85,22 @@ pub async fn record(
     }
     let c = counters();
     c.received.fetch_add(1, Ordering::Relaxed);
+    if !cog_core::is_registered_intent_source(&row.source) {
+        c.unattributed.fetch_add(1, Ordering::Relaxed);
+    }
     match sink {
         Some(sink) => {
+            if event_id.is_none() {
+                if let Some(key) = row.idempotency_key.as_deref() {
+                    match sink.event_id_for_idempotency(key).await {
+                        Ok(Some(existing)) => return Some(existing),
+                        Ok(None) => {}
+                        Err(e) => {
+                            warn!(error = %e, "could not read whether this intent already landed")
+                        }
+                    }
+                }
+            }
             // 事件 id 由写口发：这一行没有独立身份，它的键就是这条事实的 id。
             // 入口若已经先要了一个（附件、工具调用要指回它），就用那一个。
             let event_id = event_id.unwrap_or_else(|| sink.next_event_id());
@@ -106,6 +129,74 @@ pub async fn record(
             None
         }
     }
+}
+
+/// One arrival submitted through the single external entry primitive.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct IntentRequest {
+    /// The entry adapter name; registered sources keep their own name.
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub said_by: String,
+    #[serde(default)]
+    pub addressed_to: String,
+    pub text: String,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub session: Option<String>,
+    #[serde(default)]
+    pub external_id: Option<String>,
+}
+
+/// The accepted arrival's identity.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct IntentAccepted {
+    pub event_id: String,
+}
+
+/// `POST /api/v1/intents` — the one external write entry: translate into an
+/// [`IntentRow`] and write the arrival fact; triage happens downstream.
+pub async fn submit_intent_handler(
+    State(state): State<std::sync::Arc<crate::GatewayState>>,
+    Json(req): Json<IntentRequest>,
+) -> Result<(StatusCode, Json<IntentAccepted>), crate::error::ApiError> {
+    if req.text.trim().is_empty() {
+        return Err(crate::error::ApiError::bad_request(
+            "an empty message is not an arrival",
+        ));
+    }
+    if state.intent_events.is_none() {
+        counters().unwired.fetch_add(1, Ordering::Relaxed);
+        return Err(crate::error::ApiError::service_unavailable(
+            "the intent stream is not wired in this process",
+        ));
+    }
+    let source = if req.source.trim().is_empty() {
+        "external".to_string()
+    } else {
+        req.source.trim().to_string()
+    };
+    let mut row = IntentRow::new(
+        source.clone(),
+        req.said_by,
+        req.addressed_to,
+        req.text,
+        req.parent,
+    );
+    row.session = req.session;
+    if let Some(external) = req
+        .external_id
+        .as_deref()
+        .filter(|id| !id.trim().is_empty())
+    {
+        row.idempotency_key = Some(format!("{source}:{}", external.trim()));
+    }
+    let event_id = record(state.intent_events.as_ref(), row, None)
+        .await
+        .ok_or_else(|| crate::error::ApiError::internal("the intent arrival did not land"))?;
+    Ok((StatusCode::ACCEPTED, Json(IntentAccepted { event_id })))
 }
 
 #[cfg(test)]
@@ -230,6 +321,46 @@ mod tests {
         .expect("这一行落地了");
         assert_eq!(id, "01INTENTCALLER");
         assert_eq!(recorder.rows.lock().unwrap()[0].event_id, "01INTENTCALLER");
+    }
+
+    /// 同一个 external_id 重投：读回已经落下的那条事件 id，不再追加第二条。
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn an_external_id_already_recorded_returns_its_event_without_a_second_append() {
+        let _gate = one_at_a_time();
+        struct Existing {
+            appends: std::sync::atomic::AtomicUsize,
+        }
+        #[async_trait]
+        impl cog_core::EventStore for Existing {
+            fn writer(&self) -> &str {
+                "test"
+            }
+            fn next_event_id(&self) -> String {
+                "NEW-ID".into()
+            }
+            async fn append(&self, _: cog_core::FactEvent) -> cog_core::SFResult<()> {
+                self.appends.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+            async fn event_id_for_idempotency(
+                &self,
+                key: &str,
+            ) -> cog_core::SFResult<Option<String>> {
+                Ok((key == "external:issue-7").then(|| "OLD-ID".to_string()))
+            }
+        }
+        let store = Arc::new(Existing {
+            appends: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let sink: Arc<dyn cog_core::EventStore> = store.clone();
+        let mut row = chat_row("s1", "owner", "luna-1", "同一条外部消息");
+        row.idempotency_key = Some("external:issue-7".into());
+        let id = record(Some(&sink), row, None)
+            .await
+            .expect("the existing id");
+        assert_eq!(id, "OLD-ID");
+        assert_eq!(store.appends.load(Ordering::Relaxed), 0);
     }
 
     /// 没有装写者与写失败是两件事：前者是装配，后者是库。

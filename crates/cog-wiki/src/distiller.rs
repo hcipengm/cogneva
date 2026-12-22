@@ -71,7 +71,7 @@ impl WorkItemHandoff for OrchestratorHandoff {
             .to_string();
         let goal = format!("Read the wiki source {source} and write one page from it");
         let task_id = task.id.clone();
-        let mut arrival: Option<String> = None;
+        let mut prepared = None;
         if let Some(events) = self.events.get() {
             let event_id = events.next_event_id();
             let row = cog_core::IntentRow::new("wiki-distill", "wiki-distill", "", &goal, None);
@@ -80,30 +80,23 @@ impl WorkItemHandoff for OrchestratorHandoff {
                 .await
                 .is_ok()
             {
-                task.input["intent_id"] = serde_json::json!(event_id);
-                arrival = Some(event_id);
+                if let Some((triage_id, event)) = cog_core::prepare_triage_with_delivers(
+                    Some(&events),
+                    Some(&event_id),
+                    &task_id,
+                    "wiki-distill",
+                    "wiki distillation work item submitted as a task",
+                    task.deliverable().as_str(),
+                ) {
+                    task.input["intent_id"] = serde_json::json!(triage_id);
+                    prepared = Some(event);
+                }
             }
         }
         let outcome =
             cog_core::contract::work_item::run_work_item(orchestrator.as_ref(), &goal, task, None)
                 .await;
-        if outcome.is_ok() {
-            if let (Some(events), Some(arrival)) = (self.events.get(), arrival.as_deref()) {
-                for event in cog_core::intent_triaged_events(
-                    std::slice::from_ref(&arrival.to_string()),
-                    "task",
-                    "wiki distillation work item submitted as a task",
-                    &task_id,
-                    "wiki-distill",
-                    chrono::Utc::now(),
-                ) {
-                    if let Err(e) = events.append(event).await {
-                        tracing::warn!(task_id = %task_id, error = %e, "wiki distill triage fact did not land");
-                        break;
-                    }
-                }
-            }
-        }
+        cog_core::commit_prepared_triage(self.events.get().as_ref(), prepared).await;
         outcome
     }
 }
