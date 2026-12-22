@@ -16432,8 +16432,8 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
     }
 
     /// 全部候选都被各自的尺子拦下才拒绝，等待取**最早**恢复的那一个。夹具故意
-    /// 让两个量反序：缺口大的那家速率高（等得短），缺口小的那家速率低（等得长）。
-    /// 取最小缺口或取最大等待都会给出另一个数，这条因此分得开三种写法。
+    /// 让两家的窗口边界反序：一家 99s 后开新窗，另一家 999s 后。
+    /// 取最大等待会给出另一个数，这条因此分得开两种写法。
     #[tokio::test]
     async fn every_candidate_blocked_refuses_with_the_earliest_wait() {
         let state = test_state(vec![
@@ -16442,10 +16442,9 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         ]);
         let candidates: Vec<&LlmUpstream> = state.config.llm_upstreams.iter().collect();
         let now = Utc::now().timestamp();
-        let start = now - 1;
         {
             let mut guard = state.window_pace.lock().unwrap();
-            // 缺口 100k、速率 1,000/s ⇒ 约 99s 后攒够。
+            // 窗口 1,000s、已过 901s ⇒ 约 99s 后开新窗。
             guard.by_upstream.insert(
                 LlmHealthTable::key(&state.config.llm_upstreams[0]),
                 UpstreamPace::measured(
@@ -16456,12 +16455,12 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
                         reserve_tokens: 100_000,
                         reserve_population: 7,
                         window_secs: 1_000,
-                        window_start_unix: start,
+                        window_start_unix: now - 901,
                     },
                     1_000.0,
                 ),
             );
-            // 缺口 10k、速率 10/s ⇒ 约 999s 后攒够：缺口小、等得长。
+            // 窗口 1,000s、才过 1s ⇒ 约 999s 后开新窗。
             guard.by_upstream.insert(
                 LlmHealthTable::key(&state.config.llm_upstreams[1]),
                 UpstreamPace::measured(
@@ -16472,7 +16471,7 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
                         reserve_tokens: 10_000,
                         reserve_population: 7,
                         window_secs: 1_000,
-                        window_start_unix: start,
+                        window_start_unix: now - 1,
                     },
                     10.0,
                 ),
@@ -16688,7 +16687,10 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         let entry = pace_for_upstream(Some(&measured), false, 250, 100, 5, 1_000_400)
             .expect("a measured window is a ruler");
         assert_eq!(entry.pace.measured_upstreams, 1);
-        assert_eq!(entry.pace.allowance_tokens, 400_000);
+        assert_eq!(
+            entry.pace.allowance_tokens, 1_000_000,
+            "窗口一开就是量到的整窗额度，实际余量由 spent 扣"
+        );
         assert_eq!(entry.pace.spent_tokens, 250);
         assert_eq!(entry.pace.reserve_tokens, 100);
         assert_eq!(entry.pace.reserve_population, 5);
