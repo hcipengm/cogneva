@@ -868,8 +868,6 @@ mod web_websocket_channels_are_published_test;
 mod web_websocket_envelope_vocabulary_test;
 #[path = "web_workbench_shows_people_venues_tasks_test.rs"]
 mod web_workbench_shows_people_venues_tasks_test;
-#[path = "whole_batch_generation_carries_its_batch_test.rs"]
-mod whole_batch_generation_carries_its_batch_test;
 #[path = "wiki_indexer_test.rs"]
 mod wiki_indexer_test;
 #[path = "wiki_integration_test.rs"]

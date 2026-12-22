@@ -9,7 +9,7 @@
 
 use crate::actors::{EvaluatorActor, GeneratorActor, PlannerActor};
 use crate::squad::classify::{classify, declared_in, PACED_CLASS};
-use crate::squad::pge::pipeline::{PgePipeline, PlanScope};
+use crate::squad::pge::pipeline::{PgePipeline, PgePipelineResult, PlanScope};
 use crate::squad::pge::roundtable::{PgeRoundtable, PgeRoundtableResult};
 use crate::squad::pge::stall::{made_progress, ProgressSignals};
 use crate::squad::pge::types::{EvaluationResult, PlannerOutput, RoundOutcome, Verdict};
@@ -292,6 +292,8 @@ pub struct RalphLoop {
     terminal_revisions: Option<Arc<dyn cog_core::contract::terminal_revision::TerminalRevisions>>,
     /// 轮次事实的写口（事件流）；没有时退回旧的 git 轮书读面。
     round_events: Option<Arc<dyn cog_core::RoundEvents>>,
+    /// 任务事实所在的工作区，收口写入按它定位任务行。
+    workspace_id: String,
 }
 
 impl Default for RalphLoop {
@@ -309,6 +311,7 @@ impl Default for RalphLoop {
             pause_gate: None,
             terminal_revisions: None,
             round_events: None,
+            workspace_id: "default".to_string(),
         }
     }
 }
@@ -352,6 +355,11 @@ impl RalphLoop {
 
     pub fn with_round_events(mut self, events: Arc<dyn cog_core::RoundEvents>) -> Self {
         self.round_events = Some(events);
+        self
+    }
+
+    pub fn with_workspace_id(mut self, workspace_id: impl Into<String>) -> Self {
+        self.workspace_id = workspace_id.into();
         self
     }
 
@@ -1267,6 +1275,7 @@ impl RalphLoop {
                 flat_streak = flat_streak.saturating_add(1);
             }
             let feedback = pge_result.final_evaluation.feedback.clone();
+            self.record_completion_review(&pge_result, passed).await;
 
             let analysis = if passed {
                 FailureAnalysis::Recoverable(ResetStrategy::Identical)
@@ -1362,6 +1371,83 @@ impl RalphLoop {
         // 循环没有上界，走到这里只可能是轮次计数溢出这种不可能的形态。
         // 即使如此，结局也只是「带着根因问属主」，不是「预算用完」。
         self.unrecoverable_verdict("the ralph loop ended without the terminal being reached".into())
+    }
+
+    /// 编辑改完验证的收口：把这一轮判词写回任务行，通过且差距为空才收口。
+    /// 缺任务行或任务不在这个工作区时不写，但每一种跳过都留下具名原因。
+    async fn record_completion_review(&self, result: &PgePipelineResult, passed: bool) {
+        let (Some(task_id), Some(backend)) = (self.task_id.as_deref(), self.state_backend.as_ref())
+        else {
+            return;
+        };
+        let task = match backend.dag_get_task(&self.workspace_id, task_id).await {
+            Ok(Some(task)) => task,
+            Ok(None) => {
+                tracing::debug!(task_id, workspace = %self.workspace_id, "completion review: task row not found; skipping write");
+                return;
+            }
+            Err(e) => {
+                tracing::debug!(task_id, error = %e, "completion review: task row unavailable; skipping write");
+                return;
+            }
+        };
+        let mut verdict = serde_json::to_value(&result.final_evaluation)
+            .unwrap_or_else(|_| serde_json::json!({}));
+        let mut change_input = String::new();
+        for artifact in &result.final_generation.artifacts {
+            if artifact.is_change() {
+                change_input.push_str(&artifact.content);
+            }
+        }
+        if !change_input.is_empty() {
+            if let Some(object) = verdict.as_object_mut() {
+                object.insert(
+                    "change_fingerprint".into(),
+                    serde_json::Value::String(
+                        cog_core::contract::observable_surface::normalized_diff_fingerprint(
+                            &change_input,
+                        ),
+                    ),
+                );
+            }
+        }
+        let feedback = result.final_evaluation.feedback.trim();
+        let (now, gap) = if passed {
+            let now = if task.terminal.trim().is_empty() {
+                task.now.clone()
+            } else {
+                task.terminal.clone()
+            };
+            (now, String::new())
+        } else {
+            let gap = if feedback.is_empty() {
+                "completion review did not establish that the terminal holds".to_string()
+            } else {
+                feedback.to_string()
+            };
+            (task.now.clone(), gap)
+        };
+        if let Err(e) = backend
+            .record_edit_completion(
+                &self.workspace_id,
+                task_id,
+                &now,
+                &gap,
+                passed,
+                &verdict,
+                &self.actor_name(),
+            )
+            .await
+        {
+            tracing::warn!(task_id, error = %e, "completion review write failed");
+        }
+    }
+
+    fn actor_name(&self) -> String {
+        self.task_id
+            .as_deref()
+            .map(|id| format!("ralph:{id}"))
+            .unwrap_or_else(|| "ralph".to_string())
     }
 
     /// 以 Roundtable 模式运行 Ralph Loop。
@@ -3600,7 +3686,7 @@ mod tests {
     }
 
     fn roundtable_result(verdict: Verdict, feedback: &str) -> PgeRoundtableResult {
-        use crate::squad::pge::types::{EvaluationResult, GeneratorOutput, PlannerOutput};
+        use crate::squad::pge::types::{EvaluationResult, PlannerOutput};
 
         PgeRoundtableResult {
             iterations: 1,
@@ -3614,7 +3700,7 @@ mod tests {
                 targets: Vec::new(),
                 items: Vec::new(),
             },
-            final_generation: GeneratorOutput {
+            final_generation: crate::squad::pge::types::GeneratorOutput {
                 content: serde_json::json!({}),
                 artifacts: Vec::new(),
             },
@@ -4210,6 +4296,8 @@ mod tests {
         );
     }
 
+    type CompletionWrite = (String, String, String, bool, serde_json::Value, String);
+
     /// In-memory board + append-only event store for history persistence tests.
     struct BoardMockBackend {
         fields: std::sync::Mutex<std::collections::HashMap<(String, String), String>>,
@@ -4217,6 +4305,10 @@ mod tests {
         /// When set, every append fails, so a test can hold the loop to its
         /// promise that a dead cold archive never fails the run.
         reject_appends: bool,
+        /// The one task row this backend serves for completion-review tests.
+        task: std::sync::Mutex<Option<cog_core::Task>>,
+        /// Completion writes observed through the single-writer door.
+        completions: std::sync::Mutex<Vec<CompletionWrite>>,
     }
 
     impl BoardMockBackend {
@@ -4225,6 +4317,8 @@ mod tests {
                 fields: std::sync::Mutex::new(std::collections::HashMap::new()),
                 events: std::sync::Mutex::new(std::collections::HashMap::new()),
                 reject_appends: false,
+                task: std::sync::Mutex::new(None),
+                completions: std::sync::Mutex::new(Vec::new()),
             }
         }
 
@@ -4339,6 +4433,35 @@ mod tests {
             Ok(())
         }
 
+        async fn dag_get_task(
+            &self,
+            _workspace_id: &str,
+            _task_id: &str,
+        ) -> cog_core::SFResult<Option<cog_core::Task>> {
+            Ok(self.task.lock().unwrap().clone())
+        }
+
+        async fn record_edit_completion(
+            &self,
+            _workspace_id: &str,
+            task_id: &str,
+            now: &str,
+            gap: &str,
+            ok: bool,
+            verdict: &serde_json::Value,
+            actor: &str,
+        ) -> cog_core::SFResult<()> {
+            self.completions.lock().unwrap().push((
+                task_id.to_string(),
+                now.to_string(),
+                gap.to_string(),
+                ok,
+                verdict.clone(),
+                actor.to_string(),
+            ));
+            Ok(())
+        }
+
         async fn delete_checkpoint(&self, _task_id: &str) -> cog_core::SFResult<()> {
             Ok(())
         }
@@ -4358,6 +4481,59 @@ mod tests {
                 .remove(&(task_id.to_string(), field.to_string()));
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn a_completion_review_writes_the_task_through_the_single_writer() {
+        let backend = Arc::new(BoardMockBackend::new());
+        let mut task = Task::new(
+            "task-completion",
+            TaskType::Custom("ralph_pipeline_goal".into()),
+            serde_json::json!({"goal": "finish the work"}),
+        );
+        task.terminal = "the world holds the change".into();
+        task.now = "the world does not hold it yet".into();
+        task.gap = "the change is missing".into();
+        backend.task.lock().unwrap().replace(task);
+        let loop_ = RalphLoop::new()
+            .with_task("task-completion")
+            .with_history_store("task-completion".into(), backend.clone());
+        let result = PgePipelineResult {
+            attempts: 1,
+            passed: true,
+            final_plan: PlannerOutput {
+                summary: "plan".into(),
+                plan: serde_json::json!({}),
+                sub_tasks: Vec::new(),
+                acceptance_criteria: Vec::new(),
+                targets: Vec::new(),
+                items: Vec::new(),
+                definition: None,
+            },
+            final_generation: crate::squad::pge::types::GeneratorOutput {
+                content: serde_json::json!("done"),
+                artifacts: Vec::new(),
+            },
+            final_evaluation: EvaluationResult {
+                verdict: Verdict::Pass,
+                feedback: "read the tree and saw the change".into(),
+                score: Some(100),
+                criteria: Vec::new(),
+                details: None,
+            },
+            history: Vec::new(),
+            terminal_reason: None,
+        };
+        loop_.record_completion_review(&result, true).await;
+        let writes = backend.completions.lock().unwrap();
+        assert_eq!(writes.len(), 1);
+        let (task_id, now, gap, ok, verdict, actor) = &writes[0];
+        assert_eq!(task_id, "task-completion");
+        assert_eq!(now, "the world holds the change");
+        assert_eq!(gap, "");
+        assert!(*ok);
+        assert_eq!(verdict["verdict"], "pass");
+        assert_eq!(actor, "ralph:task-completion");
     }
 
     fn fail_evaluator() -> MockAgent {
