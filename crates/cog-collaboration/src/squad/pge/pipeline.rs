@@ -569,7 +569,7 @@ impl PgePipeline {
                     && cached.get("terminal_sha256").and_then(|v| v.as_str()) == terminal_sha;
                 let same_change =
                     cached.get("change_fingerprint").and_then(|v| v.as_str()) == Some(&fingerprint);
-                if same_terminal && same_change {
+                if same_terminal && same_change && !plan.judged_items().is_empty() {
                     if let Ok(reused) = serde_json::from_value::<
                         crate::squad::pge::types::EvaluationResult,
                     >(cached.clone())
@@ -1330,7 +1330,13 @@ mod tests {
             sub_tasks: Vec::new(),
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
-            items: Vec::new(),
+            items: vec![cog_core::contract::ledger_item::LedgerItem {
+                id: "t1".into(),
+                terminal: "the world holds the change".into(),
+                now: "old world".into(),
+                gap: "missing".into(),
+                state: cog_core::contract::ledger_item::LedgerState::Open,
+            }],
             definition: None,
         };
         let generation = crate::squad::pge::types::GeneratorOutput {
@@ -1346,6 +1352,68 @@ mod tests {
                 .await;
         assert_eq!(verdict.verdict, Verdict::Pass);
         assert_eq!(verdict.feedback, "cached judgment");
+    }
+
+    #[tokio::test]
+    async fn a_changed_fingerprint_is_rejudged_instead_of_reusing_the_cached_verdict() {
+        let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
+            response: serde_json::json!({
+                "verdict": "fail",
+                "score": 40,
+                "feedback": "fresh judge",
+                "criteria": []
+            }),
+        }));
+        let diff = "--- a/crates/x/src/lib.rs\n+++ b/crates/x/src/lib.rs\n@@ -1 +1 @@\n-a\n+b\n";
+        let task = cog_core::Task::new(
+            "cached-task",
+            cog_core::TaskType::Custom("test".into()),
+            serde_json::json!({
+                "goal": "change crates",
+                "delivers": "change",
+                "_completion_terminal_sha": "terminal-hash",
+                "cached_completion_review": {
+                    "verdict": "pass",
+                    "feedback": "old judgment",
+                    "score": 100,
+                    "criteria": [],
+                    "terminal_sha256": "terminal-hash",
+                    "change_fingerprint": "different-fingerprint"
+                }
+            }),
+        );
+        let plan = PlannerOutput {
+            summary: "plan".into(),
+            plan: serde_json::json!({}),
+            sub_tasks: Vec::new(),
+            acceptance_criteria: Vec::new(),
+            targets: Vec::new(),
+            items: vec![cog_core::contract::ledger_item::LedgerItem {
+                id: "t1".into(),
+                terminal: "the world holds the change".into(),
+                now: "old world".into(),
+                gap: "missing".into(),
+                state: cog_core::contract::ledger_item::LedgerState::Open,
+            }],
+            definition: None,
+        };
+        let generation = crate::squad::pge::types::GeneratorOutput {
+            content: serde_json::json!("done"),
+            artifacts: vec![crate::squad::pge::types::Artifact {
+                name: "change.diff".into(),
+                content: diff.into(),
+                artifact_type: "change".into(),
+            }],
+        };
+        let verdict =
+            PgePipeline::judge_completion(&evaluator, "change crates", &plan, &task, &generation)
+                .await;
+        assert_eq!(verdict.verdict, Verdict::Fail);
+        assert!(
+            verdict.feedback.contains("fresh judge"),
+            "{}",
+            verdict.feedback
+        );
     }
 
     #[tokio::test]
