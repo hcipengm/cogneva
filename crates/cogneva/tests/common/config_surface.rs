@@ -227,13 +227,6 @@ pub fn readers() -> Vec<Reader> {
                 "load_section(\"/ralph\")",
             )),
         ),
-        Reader::of::<cog_collaboration::config::SelfReviewSettings>(
-            "self_review",
-            Some((
-                "crates/cog-collaboration/src/config.rs",
-                "load_section(\"/self_review\")",
-            )),
-        ),
         // Read by seeking the value out of the document by JSON pointer.
         Reader::of::<cog_github::config::GitHubIntegrationConfig>(
             "github_integration",
