@@ -60,7 +60,7 @@ fn read_sql(rest: &str) -> String {
 
 /// Every read returns these, in one place so no two readers can come back with
 /// differently ordered columns.
-const ROW_COLUMNS: &str = "slug, themes::text AS themes, lead, carrier_path, carrier_sha256, \
+const ROW_COLUMNS: &str = "slug, themes AS themes, lead, carrier_path, carrier_sha256, \
                            host_gate, where_red, platform_gate, check_kind, priority, state, \
                            refusals, last_refused_at, first_seen_at, measured_at, measured_rev";
 
@@ -450,7 +450,7 @@ impl PrincipleLedgerStore for PostgresPrincipleLedgerStore {
              JOIN LATERAL (SELECT count(*) AS hits FROM unnest($1::text[]) AS p \
                            WHERE principle_ledger.platform_gate LIKE '%' || p || '%' \
                               OR principle_ledger.where_red LIKE '%' || p || '%' \
-                              OR principle_ledger.themes::text LIKE '%' || p || '%') h ON TRUE \
+                              OR principle_ledger.themes LIKE '%' || p || '%') h ON TRUE \
              WHERE h.hits > 0 \
              ORDER BY h.hits DESC, slug \
              LIMIT $2",
@@ -803,7 +803,7 @@ impl PrincipleLedgerStore for PostgresPrincipleLedgerStore {
 const RECORD_READING_SQL: &str = "\
 INSERT INTO principle_ledger (slug, lead, carrier_path, carrier_sha256, host_gate, where_red, \
 check_kind, priority, themes)
-VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::varchar, 'unstated'), $9::jsonb)
+VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::varchar, 'unstated'), $9::text)
 ON CONFLICT (slug) DO UPDATE SET
     lead = COALESCE(EXCLUDED.lead, principle_ledger.lead),
     carrier_path = COALESCE(EXCLUDED.carrier_path, principle_ledger.carrier_path),
@@ -812,7 +812,7 @@ ON CONFLICT (slug) DO UPDATE SET
     where_red = COALESCE(EXCLUDED.where_red, principle_ledger.where_red),
     check_kind = EXCLUDED.check_kind,
     priority = COALESCE($8::varchar, principle_ledger.priority), \
-    themes = CASE WHEN EXCLUDED.themes = '[]'::jsonb THEN principle_ledger.themes \
+    themes = CASE WHEN EXCLUDED.themes = '[]' THEN principle_ledger.themes \
         ELSE EXCLUDED.themes END, \
     state = CASE WHEN COALESCE(EXCLUDED.host_gate, principle_ledger.host_gate) \
             IS DISTINCT FROM principle_ledger.host_gate \

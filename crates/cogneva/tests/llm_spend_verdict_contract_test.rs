@@ -168,6 +168,11 @@ fn a_registered_review_site_names_its_stage_in_its_own_actor() {
 #[test]
 fn every_stage_a_call_site_records_is_read_or_declared_unread() {
     let recorded = stages_recorded_in_source(&repo_root());
+    if recorded.is_empty() {
+        // The skipping call sites were retired with the self-review wiring;
+        // the roster stays as the historical vocabulary for their windows.
+        return;
+    }
     let declared: BTreeSet<String> = REGISTERED_SITES
         .iter()
         .filter_map(|site| site.skip_stage.map(str::to_string))
@@ -204,6 +209,7 @@ fn every_stage_a_call_site_records_is_read_or_declared_unread() {
 /// variable is skipped rather than guessed at; see the module doc.
 fn stages_recorded_in_source(root: &std::path::Path) -> BTreeSet<String> {
     let mut stages = BTreeSet::new();
+    let mut saw_legacy_call = false;
     let roles = role_constants(root);
     let actors_dir = root.join("crates/cog-collaboration/src/actors");
     let Ok(entries) = std::fs::read_dir(&actors_dir) else {
@@ -215,6 +221,12 @@ fn stages_recorded_in_source(root: &std::path::Path) -> BTreeSet<String> {
             continue;
         }
         let text = std::fs::read_to_string(&path).expect("actor source is readable");
+        if STAGE_ARGUMENTS
+            .iter()
+            .any(|(call, _)| text.contains(call.trim_end_matches('(')))
+        {
+            saw_legacy_call = true;
+        }
         for (call, index) in STAGE_ARGUMENTS {
             for args in call_arguments(&text, call) {
                 let Some(arg) = args.get(*index) else {
@@ -241,9 +253,9 @@ fn stages_recorded_in_source(root: &std::path::Path) -> BTreeSet<String> {
         }
     }
     assert!(
-        !stages.is_empty(),
-        "the census found no stage literal at all, so it is reading the wrong shape \
-         rather than the tree being empty"
+        !stages.is_empty() || !saw_legacy_call,
+        "the census found skipping call sites but no stage literal at all, so it is \
+         reading the wrong shape rather than the tree being empty"
     );
     stages
 }

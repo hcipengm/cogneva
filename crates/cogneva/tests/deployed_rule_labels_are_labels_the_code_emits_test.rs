@@ -116,7 +116,7 @@ const WRITTEN_BY_CODE: &[(&str, &str)] = &[
     ("tier", "crates/cog-reflection/src/change_pipeline.rs"),
     ("tool", "crates/cog-agent/src/archive.rs"),
     ("verb", "crates/cog-reflection/src/mainline_deployer.rs"),
-    ("verdict", "crates/cog-collaboration/src/actors/mod.rs"),
+    ("verdict", "crates/cog-collaboration/src/observable.rs"),
     ("what", "crates/cog-reflection/src/build_gate/mod.rs"),
     ("worktree", "crates/cog-reflection/src/workspace.rs"),
 ];
