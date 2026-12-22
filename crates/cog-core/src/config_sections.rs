@@ -201,11 +201,6 @@ pub const CONFIG_SECTIONS: &[ConfigSection] = &[
         "Fences that decide whether the system may change itself are read at startup."
     ),
     section!(
-        "self_review",
-        RestartRequired,
-        "Iteration and quality thresholds are read at startup."
-    ),
-    section!(
         "tier_migrator",
         RestartRequired,
         "Scan intervals and compression settings are read at startup."
