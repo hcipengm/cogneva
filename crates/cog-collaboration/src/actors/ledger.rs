@@ -1082,8 +1082,6 @@ fn stop_exit(outcome: &GateOutcome) -> i32 {
     }
 }
 
-/// Parse the pinned batch id set out of a round payload.
-
 fn gate_verdict_payload(view: &LedgerView, payload: serde_json::Value) -> GateOutcome {
     let repo = view.round_repo.clone().unwrap_or_default();
     let batch: Vec<String> = payload
