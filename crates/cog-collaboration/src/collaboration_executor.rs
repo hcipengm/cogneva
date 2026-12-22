@@ -1892,6 +1892,23 @@ fn named_paths(input: &serde_json::Value) -> Vec<String> {
             }
         }
     }
+    for key in ["scope", "themes", "applies_to_paths"] {
+        let Some(value) = input.get(key) else {
+            continue;
+        };
+        let rows: Vec<&str> = match value {
+            serde_json::Value::String(text) => vec![text.as_str()],
+            serde_json::Value::Array(items) => {
+                items.iter().filter_map(|item| item.as_str()).collect()
+            }
+            _ => Vec::new(),
+        };
+        for raw in rows {
+            if let Some(path) = path_token(raw).or_else(|| scope_path(raw)) {
+                found.insert(path.to_string());
+            }
+        }
+    }
 
     let mut scratch = String::new();
     collect_strings(input, &mut scratch);
@@ -1915,6 +1932,24 @@ fn named_paths(input: &serde_json::Value) -> Vec<String> {
     }
 
     found.into_iter().collect()
+}
+
+/// 一个声明过的范围或主题如果已经是仓库内路径或目录，原样接受。
+fn scope_path(token: &str) -> Option<&str> {
+    let token = token
+        .trim()
+        .trim_matches(|c: char| matches!(c, '.' | ',' | ')' | ';'));
+    if token.contains('/')
+        && !token.starts_with('/')
+        && !token.contains("..")
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | '*'))
+    {
+        Some(token)
+    } else {
+        None
+    }
 }
 
 /// 一个片段如果是仓库内的路径，返回它的路径本身。
@@ -3234,6 +3269,22 @@ mod named_paths_tests {
             ]
         );
         assert_eq!(a, b, "两次问出的顺序不一样，缓存前缀每一轮都会被丢掉");
+    }
+
+    #[test]
+    fn declared_scope_and_theme_paths_are_asked_even_without_extensions() {
+        let paths = named_paths(&serde_json::json!({
+            "scope": ["crates/cog-core", "deploy/helm"],
+            "themes": "scripts/principles",
+        }));
+        assert_eq!(
+            paths,
+            vec![
+                "crates/cog-core".to_string(),
+                "deploy/helm".to_string(),
+                "scripts/principles".to_string(),
+            ]
+        );
     }
 }
 
