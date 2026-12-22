@@ -135,6 +135,26 @@ pub(crate) fn check_completion_cells_settled(
     Ok(())
 }
 
+/// A verdict is bound to the terminal text it judged; a revised terminal makes
+/// the old verdict stale and it must not be written for the new statement.
+pub(crate) fn check_verdict_terminal_hash(
+    terminal: &str,
+    verdict: &serde_json::Value,
+) -> Result<(), String> {
+    let Some(stated) = verdict.get("terminal_sha256").and_then(|v| v.as_str()) else {
+        return Ok(());
+    };
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(terminal.as_bytes());
+    let actual: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    if stated != actual {
+        return Err(format!(
+            "completion verdict was judged against terminal {stated}, current terminal hashes to {actual}"
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn check_edit_completion_gap(ok: bool, gap: &str) -> Result<(), String> {
     let empty = cog_core::contract::ledger_item::EMPTY_GAP.contains(&gap.trim());
     if ok && !empty {
@@ -1052,6 +1072,8 @@ impl StateBackend for PostgresStateBackend {
                 reason: "Task not found".into(),
             })?
             .into_task()?;
+        check_verdict_terminal_hash(&task.terminal, verdict)
+            .map_err(|reason| SFError::Validation(format!("completion of {task_id}: {reason}")))?;
         if ok {
             check_completion_deliverable(task.deliverable(), task.result.as_ref(), verdict)
                 .map_err(|reason| {
@@ -2357,6 +2379,7 @@ impl cog_core::PromotionLedger for PostgresStateBackend {
 mod edit_completion_tests {
     use super::{
         check_completion_cells_settled, check_completion_deliverable, check_edit_completion_gap,
+        check_verdict_terminal_hash,
     };
     use cog_core::Deliverable;
 
@@ -2377,6 +2400,12 @@ mod edit_completion_tests {
         assert!(check_completion_cells_settled("终态", "—", Some(&reviewed)).is_ok());
         assert!(check_completion_cells_settled("终态", "缺 X", Some(&reviewed)).is_err());
         assert!(check_completion_cells_settled("", "缺 X", Some(&unreviewed)).is_ok());
+        let digest = <sha2::Sha256 as sha2::Digest>::digest(b"new terminal");
+        let hash: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let matching = serde_json::json!({"terminal_sha256": hash});
+        assert!(check_verdict_terminal_hash("new terminal", &matching).is_ok());
+        assert!(check_verdict_terminal_hash("old terminal", &matching).is_err());
+        assert!(check_verdict_terminal_hash("any", &serde_json::json!({"ok": true})).is_ok());
     }
 
     #[test]

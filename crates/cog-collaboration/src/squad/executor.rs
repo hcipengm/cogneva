@@ -1,6 +1,6 @@
 //! Stage 3 — SquadExecutor: 直接执行任务到 Squad。
 //! - Task 直接映射到 Squad，Squad 是原子任务的执行单元。
-//! - Squad 的三层循环：Ralph Loop → PGE → SelfReview。
+//! - Squad 的执行循环：Ralph Loop → PGE。
 //! - Ralph Loop 判定"不可修复"时，触发 Squad 级自动重试（默认 3 次）。
 //! - 重试耗尽后原子任务终止。
 
@@ -377,14 +377,10 @@ impl SquadExecutor {
             cog_core::ignore_lost!(comm.broadcast(&msg).await);
         }
 
-        // Mode selection is done upstream by ModeSelectorAgent (LLM semantic
-        // judgment + keyword heuristic). SquadExecutor respects that decision
-        // and does not override it with meta-learning or static rules.
-        // Meta-learning data is still recorded at the end for future improvement.
         tracing::info!(
             squad_id = %squad.id,
             mode = ?squad.config.pge_mode,
-            "Respecting upstream mode selection from ModeSelectorAgent"
+            "Running the single PGE execution graph"
         );
 
         let squad_start = std::time::Instant::now();
