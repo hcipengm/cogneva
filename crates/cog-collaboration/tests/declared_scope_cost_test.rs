@@ -1,11 +1,11 @@
 //! What a request that declares its own scope costs, and what it still goes
 //! through.
 //!
-//! The routing rule tiers work by the size a request declares. These tests run
-//! the two ends of that tier through the real squad executor — the same one the
-//! main flow drives — and count the calls each costs, so "the shortcut is
-//! cheaper" and "both still pass the same gates" are readings rather than
-//! claims about the code.
+//! The routing rule still labels the size a request declares, but every
+//! non-PlanOnly mode runs on the single PGE graph. These tests run both ends of
+//! the declared scale through the real squad executor — the same one the main
+//! flow drives — and count the calls each costs: a declared scope gets one
+//! plan, one producing call, and the same gates, not a planner-free shortcut.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -598,12 +598,12 @@ async fn a_direction_stated_about_the_work_reaches_every_seat_that_judges_it() {
 // Tests
 // ---------------------------------------------------------------------------
 
-/// A prose-only edit whose file the request names never asks for a plan: the
-/// scope it declares *is* the plan. What remains is unchanged — one producing
-/// call, judged by the same change-artifact gate every self-evolution run is
-/// judged by.
+/// A prose-only edit whose file the request names runs on the single PGE
+/// graph: it is planned once, not skipped and not planned again on a retry.
+/// One producing call follows, judged by the same change-artifact gate every
+/// self-evolution run is judged by.
 #[tokio::test]
-async fn a_declared_prose_scope_never_asks_for_a_plan() {
+async fn a_declared_prose_scope_runs_the_single_pge_graph_once() {
     let (success, log) = run_declared(self_evolution_task(
         "fix the wording in `docs/quickstart.md`",
     ))
@@ -611,12 +611,13 @@ async fn a_declared_prose_scope_never_asks_for_a_plan() {
 
     assert!(
         success,
-        "the shortcut still has to produce a passing artifact"
+        "the declared scope still has to produce a passing artifact"
     );
     assert_eq!(
         log.role("planner"),
-        0,
-        "the declared scope is the plan; nothing asks for another one"
+        1,
+        "the single PGE graph plans this scope once: {:?}",
+        log.by_role.lock().unwrap()
     );
     assert_eq!(
         log.role("generator"),
@@ -674,14 +675,19 @@ async fn a_round_that_left_its_checkout_untouched_is_asked_again() {
     );
 }
 
-/// The saving is a stage, not the judging: on a task whose evaluator is the LLM
-/// judge it is everywhere else, the shortcut still pays for it.
+/// A declared scope is still planned and judged even when the evaluator is the
+/// LLM judge it is everywhere else: the single graph does not skip a stage.
 #[tokio::test]
-async fn the_shortcut_still_judges_what_it_produced() {
+async fn a_declared_scope_still_plans_and_judges_what_it_produced() {
     let (success, log) = run_declared(plain_task("fix the wording in `docs/quickstart.md`")).await;
 
     assert!(success);
-    assert_eq!(log.role("planner"), 0, "still no plan");
+    assert_eq!(
+        log.role("planner"),
+        1,
+        "the single graph plans once: {:?}",
+        log.by_role.lock().unwrap()
+    );
     assert!(
         log.role("generator") > 0 && log.role("evaluator") > 0,
         "a generator and an evaluator that did not write the artifact: {:?}",
@@ -689,13 +695,12 @@ async fn the_shortcut_still_judges_what_it_produced() {
     );
 }
 
-/// The acceptance the tiering decision names: a text-only change costs
-/// significantly fewer calls than a module-level one, and both pass the same
-/// gates. The two tasks differ only in what they declare — same stub, same
-/// self-review config, same artifact — so the difference in cost is the
-/// topology and nothing else.
+/// Both ends of the declared scale run on the same single PGE graph and pass
+/// the same gates. The two tasks differ only in what they declare — same stub,
+/// same self-review config, same artifact — so equal call counts show that the
+/// declared size no longer buys a different topology.
 #[tokio::test]
-async fn a_text_only_change_costs_far_less_than_a_module_level_one() {
+async fn a_text_only_change_runs_the_same_single_pge_graph_as_a_module_level_one() {
     let (prose_passed, prose) = run_declared(self_evolution_task(
         "fix the wording in `docs/quickstart.md`",
     ))
@@ -716,16 +721,24 @@ async fn a_text_only_change_costs_far_less_than_a_module_level_one() {
         prose.by_role.lock().unwrap(),
         module.by_role.lock().unwrap()
     );
-    assert!(
-        prose_calls * 2 <= module_calls,
-        "a text-only change should cost at most half of a module-level one: \
+    assert_eq!(
+        prose_calls,
+        module_calls,
+        "both declared scales run the same single PGE graph: \
          {prose_calls} vs {module_calls} ({:?} vs {:?})",
         prose.by_role.lock().unwrap(),
         module.by_role.lock().unwrap()
     );
-    assert!(
-        module.role("planner") > 0,
-        "the module-level change is planned: {:?}",
+    assert_eq!(
+        prose.role("planner"),
+        1,
+        "the text-only change is planned once by the single graph: {:?}",
+        prose.by_role.lock().unwrap()
+    );
+    assert_eq!(
+        module.role("planner"),
+        1,
+        "the module-level change is planned once by the single graph: {:?}",
         module.by_role.lock().unwrap()
     );
 }
