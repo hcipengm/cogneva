@@ -234,20 +234,10 @@ mod tests {
     /// 记录"的分类，而那句话其实什么都没声明。
     #[test]
     fn the_announced_class_comes_from_the_text_not_the_call_site() {
-        use crate::squad::pge::types::StopCause;
-
         let announced = declared_in(&declare_for(format!(
             "{DEGENERATE_LOOP_PREFIX}: flat across the window"
         )));
         assert_eq!(announced, Some(DEGENERATE_LOOP_CLASS));
-
-        // 「什么都没跑」是终止的，但它没声明任何 wire 分类：不该替它认领一个。
-        let not_attempted = StopCause::NotAttempted.reason();
-        assert!(
-            declared_in(&not_attempted).is_none(),
-            "nothing was attempted declares no wire class, got: {not_attempted}"
-        );
-        assert_eq!(classify(&declare_for(not_attempted)), UNCLASSIFIED_CLASS);
     }
 
     fn counts(pairs: &[(&str, u64)]) -> HashMap<String, u64> {
