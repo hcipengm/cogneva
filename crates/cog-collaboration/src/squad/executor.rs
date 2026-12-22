@@ -136,7 +136,6 @@ pub struct SquadExecutor {
     agent_manager: Option<Arc<dyn cog_core::AgentManager>>,
     llm_provider: Option<Arc<dyn cog_core::LlmClient>>,
     squad_reflection: Option<Arc<dyn cog_core::SquadReflection>>,
-    meta_learning: Option<Arc<dyn cog_core::MetaLearning>>,
     hierarchy: Option<Arc<HierarchicalCommunication>>,
     knowledge_backend: Option<Arc<dyn cog_core::KnowledgeBackend>>,
     self_review: Option<cog_core::SelfReviewConfig>,
@@ -238,12 +237,6 @@ impl SquadExecutor {
     /// Attach a squad-level reflection engine for intra-squad disagreement detection.
     pub fn with_squad_reflection(mut self, reflection: Arc<dyn cog_core::SquadReflection>) -> Self {
         self.squad_reflection = Some(reflection);
-        self
-    }
-
-    /// Attach a meta-learning engine for predictive PGE mode selection.
-    pub fn with_meta_learning(mut self, engine: Arc<dyn cog_core::MetaLearning>) -> Self {
-        self.meta_learning = Some(engine);
         self
     }
 
@@ -413,38 +406,6 @@ impl SquadExecutor {
             .record_turnaround(&result.squad_id, squad_latency_ms)
             .await;
         crate::observable::global_observable().record_message();
-
-        // Meta-learning: record the actual outcome so the model improves.
-        //
-        // 只记真的跑过 PGE 拓扑的那些运行。分解路径没有拓扑可言，把它记成一次
-        // 模式试验就是往学习数据里写一条"这个模式跑过、结果如此"的假记录——
-        // 模式选择的样本会被一批从未发生过的试验污染，而污染的表现是模型对
-        // 真实模式越来越有把握。
-        if let Some(ref engine) = self.meta_learning {
-            let decision = crate::meta_features::squad_decision();
-            if let Some(mode_str) = result.pge_mode.as_learnt_mode() {
-                if result.success || reason_speaks_of_the_mode(result.error.as_deref()) {
-                    let _ = engine
-                        .record_outcome(
-                            &decision.group,
-                            &decision.features,
-                            mode_str,
-                            result.success,
-                            if result.success { 1.0 } else { 0.0 },
-                            0,
-                        )
-                        .await;
-                } else {
-                    tracing::info!(
-                        squad_id = %result.squad_id,
-                        mode = mode_str,
-                        reason = result.error.as_deref().unwrap_or(""),
-                        "Not recorded as a trial of the mode: the call was refused before \
-                         the topology could run, so this tells the selector nothing about it"
-                    );
-                }
-            }
-        }
 
         // Broadcast squad completion via hierarchical communication layer.
         if let Some(ref comm) = hierarchy {
