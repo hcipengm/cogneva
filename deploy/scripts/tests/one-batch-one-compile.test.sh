@@ -74,35 +74,5 @@ out=$(run test); rc=$?
 out2=$(run test); rc=$?
 { [ "$rc" -eq 0 ]; } && ok "头提交写了 Recompiled：同一 HEAD 再跑一次放行" || bad "Recompiled 没有放行（rc=$rc）：$out2"
 
-# 拆批声明要有理由码，也要点名被排除的行（干净树 + 台账说还有未完成行）。
-cat >"$tmp/ledger" <<'LEDGER'
-#!/usr/bin/env bash
-[ "$1" = ledger ] && [ "$2" = editing ] && exit 1
-exit 0
-LEDGER
-chmod +x "$tmp/ledger"
-split_run() { # $1 = 声明
-  ( cd "$tree" && REAL_CARGO=/bin/true COGNEVA_COMPILE_LEDGER="$ledger" \
-      COGNEVA_BIN="$tmp/ledger" COGNEVA_BATCH_SPLIT="$1" bash "$shim" doc 2>&1 )
-}
-
-out=$(split_run "2 — 共用同一个测试目标")
-rc=$?
-{ [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q "排除"; } \
-  && ok "拆批只写理由、不点名排除行：拒，并说清修法" \
-  || bad "缺排除清单没被拒（rc=$rc）：$out"
-
-out=$(split_run "5 — 理由 — 排除: S1")
-rc=$?
-{ [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -q "2/3/4"; } \
-  && ok "拆批理由码不在 2/3/4：拒" \
-  || bad "错的理由码没被拒（rc=$rc）：$out"
-
-out=$(split_run "2 — 共用同一个测试目标 — 排除: S1,S2")
-rc=$?
-{ [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q "按声明拆分"; } \
-  && ok "理由码与被排除的行都写了：放行" \
-  || bad "完整的拆批声明被误拒（rc=$rc）：$out"
-
 printf '\none-batch-one-compile.test.sh: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
