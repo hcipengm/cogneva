@@ -837,35 +837,6 @@ fn edit_outcome(args: &[String]) -> Result<String, (i32, String)> {
     ))
 }
 
-/// `cogneva ledger gate`：推之前的那一问——这一轮开门时钉下的那一批，做完了没有。
-///
-/// 判据与带外那道门是同一句话（属主 2026-11-21）：「做完了」只认台账上这一行自己写的
-/// 状态——`已落` 且差距为空；触点动过不算（碰巧落在同一条路径上的改动与做了一半的改动
-/// 在触点判据下同形）。没做完的那些要么整批做完，要么在 `Split:` 里**逐条点名**，
-/// 理由必须过四条判据里能机检的三条。
-///
-/// 返回码分开：0 允许、1 拒、2 读不到。「读不到」不能印成「允许」，也不能印成「拒」。
-pub async fn gate(
-    events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
-    backend: Option<&dyn cog_core::StateBackend>,
-) -> i32 {
-    let outcome = gate_verdict(events, backend).await;
-    match outcome {
-        GateOutcome::Allow(summary) => {
-            println!("{summary}");
-            0
-        }
-        GateOutcome::Refuse(message) => {
-            eprintln!("{message}");
-            1
-        }
-        GateOutcome::Unreadable(message) => {
-            eprintln!("ledger: {message}");
-            2
-        }
-    }
-}
-
 /// `gate` 的三种结局。分三个而不是 `Result<(), String>`：读不到与拒是两件事。
 pub enum GateOutcome {
     Allow(String),
@@ -1111,155 +1082,7 @@ fn stop_exit(outcome: &GateOutcome) -> i32 {
     }
 }
 
-/// `cogneva ledger editing`：提交之前的那一问——这一遍编辑，台账上每条待办说的触点都动到了没有。
-///
-/// 与 [`gate`] 问的是同一件事的两个时刻：这一问管「编辑完了没有」（提交前），那一问管
-/// 「到了终态没有」（推之前）。判据都是台账自己写的：这里只看触点，因为编辑还没结束，
-/// 状态还不可能改；到了推的那一步，触点不再算数。
-pub async fn editing(
-    events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
-    backend: Option<&dyn cog_core::StateBackend>,
-) -> i32 {
-    match editing_verdict(events, backend).await {
-        GateOutcome::Allow(summary) => {
-            println!("{summary}");
-            0
-        }
-        GateOutcome::Refuse(message) => {
-            eprintln!("{message}");
-            1
-        }
-        GateOutcome::Unreadable(message) => {
-            eprintln!("ledger: {message}");
-            2
-        }
-    }
-}
-
 /// Parse the pinned batch id set out of a round payload.
-fn round_batch_in_payload(
-    payload: &serde_json::Value,
-) -> Option<std::collections::HashSet<String>> {
-    let ids: std::collections::HashSet<String> = payload
-        .get("batch")
-        .and_then(|value| value.as_array())
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|value| value.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
-    (!ids.is_empty()).then_some(ids)
-}
-
-/// 编辑门：这一遍编辑，这一批条目点名的触点都动到了没有。
-async fn editing_verdict(
-    events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
-    backend: Option<&dyn cog_core::StateBackend>,
-) -> GateOutcome {
-    let view = match load_view(backend).await {
-        Ok(view) => view,
-        Err(e) => return GateOutcome::Unreadable(e),
-    };
-    let payload = match current_round_payload(events, &view).await {
-        Ok(Some(payload)) => payload,
-        Ok(None) => return GateOutcome::Unreadable("没有开着的一轮：这一步判不了".into()),
-        Err(e) => return GateOutcome::Unreadable(e),
-    };
-    let code_rev = payload
-        .get("code_rev")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let tree = std::env::current_dir()
-        .map(|d| d.display().to_string())
-        .unwrap_or_default();
-    let touched: Vec<String> = match git(&tree, &["diff", "--name-only", &code_rev]) {
-        (out, true) => out
-            .lines()
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
-            .collect(),
-        _ => return GateOutcome::Unreadable(format!("工作树的改动读不到（对比 {code_rev}）")),
-    };
-    let Some(batch_ids) = round_batch_in_payload(&payload) else {
-        return GateOutcome::Unreadable("这一轮没有批次".into());
-    };
-    let pairs: Vec<(String, Vec<String>)> = view
-        .items
-        .iter()
-        .filter(|i| i.is_in_batch() && batch_ids.contains(&i.id))
-        .map(|i| {
-            (
-                i.id.clone(),
-                view.touches.get(&i.id).cloned().unwrap_or_default(),
-            )
-        })
-        .collect();
-    match judge_editing(&pairs, &touched) {
-        Ok(()) => {
-            // 逐条印「可以 id」：调用方要知道这一批是哪几条，一个总数说不出「谁」。
-            for (id, _) in &pairs {
-                println!("可以 {id}");
-            }
-            GateOutcome::Allow(format!("ledger: 这一批 {} 条的触点都动到了。", pairs.len()))
-        }
-        Err(missing) => GateOutcome::Refuse(format!(
-            "pre-commit（批次）：这一轮的批还没编辑完，先别提交。\n  {}",
-            missing.join("\n  ")
-        )),
-    }
-}
-
-/// 每一条的触点都动到了没有。没有触点的条目**不在这里判**（它是台账读不出来那一类，
-/// `parse_md` 之前就点了名）；这里只回答「写了触点的，动到了没有」。
-pub fn judge_editing(
-    items: &[(String, Vec<String>)],
-    touched: &[String],
-) -> Result<(), Vec<String>> {
-    let hit = |path: &str| {
-        let p = path.trim_end_matches('/');
-        touched
-            .iter()
-            .any(|f| f == p || f.starts_with(&format!("{p}/")))
-    };
-    let mut missing = Vec::new();
-    for (id, paths) in items {
-        if paths.is_empty() {
-            continue;
-        }
-        if !paths.iter().any(|p| hit(p)) {
-            missing.push(format!("TODO {id}（触点 {} 一处都没动）", paths.join("、")));
-        }
-    }
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(missing)
-    }
-}
-
-/// 这一批做完了没有。IO 与判定分开：判定是纯函数，能拿夹具逐条问。
-async fn gate_verdict(
-    events: Option<&std::sync::Arc<dyn cog_core::RoundEvents>>,
-    backend: Option<&dyn cog_core::StateBackend>,
-) -> GateOutcome {
-    let view = match load_view(backend).await {
-        Ok(view) => view,
-        Err(e) => return GateOutcome::Unreadable(e),
-    };
-    let payload = match current_round_payload(events, &view).await {
-        Ok(Some(payload)) => payload,
-        Ok(None) => {
-            return GateOutcome::Unreadable(
-                "事件流里没有开着的一轮（先 `cogneva ledger open`）".into(),
-            )
-        }
-        Err(e) => return GateOutcome::Unreadable(e),
-    };
-    gate_verdict_payload(&view, payload)
-}
 
 fn gate_verdict_payload(view: &LedgerView, payload: serde_json::Value) -> GateOutcome {
     let repo = view.round_repo.clone().unwrap_or_default();
@@ -1802,25 +1625,6 @@ mod tests {
         assert!(!is_compile_argv("metadata --format-version 1"));
         assert!(!is_compile_argv("fmt"));
         assert!(!is_compile_argv("--version"));
-    }
-
-    /// 触点动过才算编辑过；目录触点读作「它下面任何一个文件动了」。
-    #[test]
-    fn an_edit_is_done_when_every_touch_it_names_moved() {
-        let items = vec![
-            ("N01".to_string(), vec!["crates/a".to_string()]),
-            ("N02".to_string(), vec!["crates/b/src/x.rs".to_string()]),
-        ];
-        assert_eq!(
-            judge_editing(
-                &items,
-                &["crates/a/src/lib.rs".into(), "crates/b/src/x.rs".into()]
-            ),
-            Ok(())
-        );
-        let missing = judge_editing(&items, &["crates/a/src/lib.rs".into()]).unwrap_err();
-        assert_eq!(missing.len(), 1);
-        assert!(missing[0].contains("N02"), "{missing:?}");
     }
 
     /// 整批到终态：不问提交信息。

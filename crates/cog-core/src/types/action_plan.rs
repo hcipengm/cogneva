@@ -649,12 +649,12 @@ mod tests {
                 PlanAcceptance {
                     shape: "worker 的 markdown 台账".into(),
                     statement: "缺口被列出".into(),
-                    check: "cogneva ledger editing".into(),
+                    check: "cogneva ledger status".into(),
                 },
                 PlanAcceptance {
                     shape: "平台的变更账本".into(),
                     statement: "pending 条目被逐条点名".into(),
-                    check: "cogneva ledger gate".into(),
+                    check: "cogneva ledger stop-gate".into(),
                 },
             ],
             counterexamples: vec!["子集被当成默认批次".into()],
@@ -672,7 +672,7 @@ mod tests {
             acceptance: vec![PlanAcceptance {
                 shape: "我的 markdown".into(),
                 statement: "缺口被列出".into(),
-                check: "cogneva ledger editing".into(),
+                check: "cogneva ledger status".into(),
             }],
             counterexamples: vec![],
             one_shape_because: None,
