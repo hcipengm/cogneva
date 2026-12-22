@@ -796,6 +796,30 @@ mod tests {
     }
 
     #[test]
+    fn a_burst_inside_the_measured_window_does_not_block_the_rest_of_its_capacity() {
+        let start = 1_797_915_530;
+        let m = MeasuredWindow {
+            capacity_tokens: 11_265_592,
+            window_secs: 604_800,
+            burned_at_unix: start,
+        };
+        assert_eq!(m.allowance_at(start - 1), 0, "窗口尚未开始不给额度");
+        let pace = LlmWindowPace {
+            measured_upstreams: 1,
+            allowance_tokens: m.allowance_at(start + 18_600),
+            spent_tokens: 1_070_612,
+            reserve_tokens: 844_582,
+            reserve_population: 610,
+            window_secs: m.window_secs,
+            window_start_unix: start,
+        };
+        assert!(
+            !pace.blocked(),
+            "一周额度还剩下九百多万，不能因为十几分钟里花掉 1.07M 就把整个集群扣住"
+        );
+    }
+
+    #[test]
     fn the_window_rolls_over_and_each_window_has_full_capacity() {
         let m = month();
         let start = m.window_start_at(1_000_000 + 30 * DAY + 5);
