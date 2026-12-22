@@ -13,7 +13,6 @@ use crate::squad::classify::{
     classify, PACED_CLASS, TERMINAL_ENV_FAILURE_CLASS, UPSTREAM_UNAVAILABLE_CLASS,
 };
 use crate::squad::pge::pipeline::{PgePipeline, PgePipelineConfig};
-use crate::squad::pge::roundtable::{PgeRoundtable, PgeRoundtableConfig};
 use crate::squad::ralph::ralph_loop::{RalphLoop, RalphLoopConfig, RalphVerdict};
 use cog_core::{BroadcastScope, SquadStatus};
 use cog_core::{HookEngine, HookEvent, HookTrigger};
@@ -672,7 +671,7 @@ impl SquadExecutor {
                 .await;
         }
 
-        let (planner, generator, evaluator, moderator) = match (agent_manager, llm_provider) {
+        let (planner, generator, evaluator) = match (agent_manager, llm_provider) {
             (Some(manager), Some(llm)) => {
                 let state = deps.state_backend.as_ref();
                 let planner = crate::resume::create_role_agent(
@@ -705,29 +704,15 @@ impl SquadExecutor {
                     squad.config.stated_directions.clone(),
                 )
                 .await;
-                // Moderator is optional — failure to create it is non-fatal.
-                let moderator = cog_core::logged_ok!(
-                    crate::resume::create_role_agent(
-                        manager,
-                        llm,
-                        state,
-                        &squad.task_id,
-                        cog_core::roles::MODERATOR,
-                        cog_core::DeliverableDeclaration::protocol(cog_core::Deliverable::Answer),
-                        squad.config.stated_directions.clone(),
-                    )
-                    .await
-                );
-
                 match (planner, generator, evaluator) {
-                    (Ok(p), Ok(g), Ok(e)) => (Some(p), Some(g), Some(e), moderator),
+                    (Ok(p), Ok(g), Ok(e)) => (Some(p), Some(g), Some(e)),
                     (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
                         tracing::warn!("Failed to create squad agents via AgentManager: {}", e);
-                        (None, None, None, None)
+                        (None, None, None)
                     }
                 }
             }
-            _ => (None, None, None, None),
+            _ => (None, None, None),
         };
 
         match squad.config.pge_mode {
@@ -744,7 +729,7 @@ impl SquadExecutor {
                 iterations: 0,
                 history: Vec::new(),
             },
-            PgeMode::Pipeline => {
+            PgeMode::Pipeline | PgeMode::Roundtable => {
                 // No attempt cap: the pipeline leaves on the terminal holding, a
                 // deterministic environment failure, or the stall detector.
                 // The repair loop is what lets the evaluator's feedback reach the
@@ -813,116 +798,6 @@ impl SquadExecutor {
                     },
                 }
             }
-            PgeMode::Roundtable => match (planner, generator, evaluator) {
-                (Some(p), Some(g), Some(e)) => {
-                    let mut rt_config = PgeRoundtableConfig {
-                        agent_manager: agent_manager.clone(),
-                        llm_provider: llm_provider.clone(),
-                        ..Default::default()
-                    };
-                    if let Some(m) = moderator {
-                        let mut moderator_actor = crate::actors::ModeratorActor::new(m);
-                        if let Some(ref kb) = knowledge_backend {
-                            moderator_actor = moderator_actor.with_knowledge(kb.clone());
-                        }
-                        if let Some(ref cfg) = self_review {
-                            moderator_actor = moderator_actor.with_self_review(cfg.clone());
-                        }
-                        if let Some(s) = schema_for(cog_core::roles::MODERATOR) {
-                            moderator_actor = moderator_actor.with_output_schema(s);
-                        }
-                        rt_config.moderator = Some(moderator_actor);
-                    }
-                    if matches!(
-                        rt_config.branch_merge_strategy,
-                        crate::squad::pge::types::BranchMergeStrategy::Custom
-                    ) {
-                        if let (Some(manager), Some(llm)) =
-                            (agent_manager.as_ref(), llm_provider.as_ref())
-                        {
-                            match crate::resume::create_role_agent(
-                                manager,
-                                llm,
-                                deps.state_backend.as_ref(),
-                                &squad.task_id,
-                                cog_core::roles::MERGER,
-                                cog_core::DeliverableDeclaration::protocol(
-                                    cog_core::Deliverable::Answer,
-                                ),
-                                squad.config.stated_directions.clone(),
-                            )
-                            .await
-                            {
-                                Ok(agent) => {
-                                    let mut merger_actor = crate::actors::MergerActor::new(agent);
-                                    if let Some(ref cfg) = self_review {
-                                        merger_actor = merger_actor.with_self_review(cfg.clone());
-                                    }
-                                    if let Some(s) = schema_for(cog_core::roles::MERGER) {
-                                        merger_actor = merger_actor.with_output_schema(s);
-                                    }
-                                    rt_config.merger = Some(merger_actor);
-                                }
-                                Err(e) => {
-                                    tracing::warn!("Failed to create merger agent: {}", e);
-                                }
-                            }
-                        }
-                    }
-                    let mut planner_actor = PlannerActor::new(p);
-                    if let Some(reader) = deps.intent_reader.as_ref() {
-                        planner_actor = planner_actor.with_intent_reader(Arc::clone(reader));
-                    }
-                    let mut generator_actor = GeneratorActor::new(g);
-                    let mut evaluator_actor = EvaluatorActor::new(e);
-                    if let Some(ref kb) = knowledge_backend {
-                        planner_actor = planner_actor.with_knowledge(kb.clone());
-                        generator_actor = generator_actor.with_knowledge(kb.clone());
-                        evaluator_actor = evaluator_actor.with_knowledge(kb.clone());
-                    }
-                    if let Some(ref cfg) = self_review {
-                        planner_actor = planner_actor.with_self_review(cfg.clone());
-                        generator_actor = generator_actor.with_self_review(cfg.clone());
-                        evaluator_actor = evaluator_actor.with_self_review(cfg.clone());
-                    }
-                    if let Some(s) = schema_for(cog_core::roles::PLANNER) {
-                        planner_actor = planner_actor.with_output_schema(s);
-                    }
-                    if let Some(s) = schema_for(cog_core::roles::GENERATOR) {
-                        generator_actor = generator_actor.with_output_schema(s);
-                    }
-                    if let Some(s) = schema_for(cog_core::roles::EVALUATOR) {
-                        evaluator_actor = evaluator_actor.with_output_schema(s);
-                    }
-                    if let Some(ref sk) = planner_skill {
-                        planner_actor = planner_actor.with_prompt_skill(sk.clone());
-                    }
-                    if let Some(ref sk) = generator_skill {
-                        generator_actor = generator_actor.with_prompt_skill(sk.clone());
-                    }
-                    if let Some(ref sk) = evaluator_skill {
-                        evaluator_actor = evaluator_actor.with_prompt_skill(sk.clone());
-                    }
-                    let roundtable = PgeRoundtable::new(
-                        rt_config,
-                        planner_actor,
-                        generator_actor,
-                        evaluator_actor,
-                    );
-                    ralph
-                        .run_roundtable(
-                            &squad.config.goal,
-                            squad.config.context.clone(),
-                            &roundtable,
-                        )
-                        .await
-                }
-                _ => RalphVerdict::Unrecoverable {
-                    reason: "AgentManager not available to create Roundtable agents".into(),
-                    iterations: 0,
-                    history: Vec::new(),
-                },
-            },
         }
     }
 
@@ -1071,185 +946,37 @@ impl SquadExecutor {
         // === 尝试 1 失败：运行 Reflection，决定是否升级策略 ===
         let reflection = run_squad_reflection(squad_reflection, &verdict, &squad).await;
 
-        // 只有 Pipeline 有升级目标，所以这条判据同时排除两件事：Roundtable
-        // 失败后没有下一个拓扑，分解（PlanOnly）更没有——它跑的不是拓扑，
-        // 升级只会把生成器重新请回一条不需要它的路径上。
-        let is_pipeline = matches!(squad.config.pge_mode, PgeMode::Pipeline);
-        // Deterministic environment/protocol failures and stall-detected
-        // degenerate loops cannot be fixed by a strategy upgrade — Roundtable
-        // would burn the same tokens to the same empty/flat result.
-        let is_terminal = declared_unfixable(&verdict);
-        let can_upgrade = squad.config.max_retries > 0 && !is_terminal;
-        let should_upgrade = can_upgrade
-            && if let Some(ref r) = reflection {
-                if r.upgrade_recommended && is_pipeline {
-                    tracing::info!(
-                        squad_id = %squad.id,
-                        "Squad reflection recommends upgrade → forcing Pipeline → Roundtable"
-                    );
-                    true
-                } else {
-                    is_pipeline
-                }
-            } else {
-                is_pipeline
-            };
-
-        if !should_upgrade {
-            // Roundtable 也失败，直接返回
-            squad.status = SquadStatus::Failed;
-            if let Some(ref engine) = hook_engine {
-                let event = HookEvent::new(HookTrigger::OnRalphUnrecoverable)
-                    .with_task_id(&squad.task_id)
-                    .with_squad_id(&squad.id)
-                    .with_payload(serde_json::json!({
-                        "squad_id": squad.id,
-                        "retry_count": 0,
-                        "reason": match &verdict {
-                            RalphVerdict::Unrecoverable { reason, .. } => reason,
-                            _ => "unknown",
-                        },
-                    }));
-                let engine2 = engine.clone();
-                tokio::spawn(async move {
-                    let _ = engine2.emit(event).await;
-                });
-            }
-            return SquadResult {
-                squad_id: squad.id,
-                success: false,
-                result: None,
-                retry_count: 0,
-                cause: None,
-                error: match verdict {
-                    RalphVerdict::Unrecoverable { reason, .. } => Some(reason),
-                    _ => None,
-                },
-                pge_mode: squad.config.pge_mode,
-                reflection,
-            };
-        }
-
-        // === 升级策略 ===
-        squad.config.pge_mode = PgeMode::Roundtable;
-        squad.retry_count = 1;
-        squad.status = SquadStatus::Retrying;
-
+        // 一条执行图只有终态与问属主两个出口；失败不另起第二拓扑。
+        squad.status = SquadStatus::Failed;
         if let Some(ref engine) = hook_engine {
-            let event = HookEvent::new(HookTrigger::OnSquadRetry)
+            let event = HookEvent::new(HookTrigger::OnRalphUnrecoverable)
                 .with_task_id(&squad.task_id)
                 .with_squad_id(&squad.id)
                 .with_payload(serde_json::json!({
                     "squad_id": squad.id,
-                    "retry_count": 1,
+                    "retry_count": 0,
                     "reason": match &verdict {
                         RalphVerdict::Unrecoverable { reason, .. } => reason,
                         _ => "unknown",
                     },
-                    "snapshot_id": squad.snapshot_id,
-                    "escalated": true,
-                    "strategy": "Pipeline → Roundtable",
                 }));
-            let engine = engine.clone();
+            let engine2 = engine.clone();
             tokio::spawn(async move {
-                let _ = engine.emit(event).await;
+                let _ = engine2.emit(event).await;
             });
         }
-
-        // === 尝试 2：升级后的 Roundtable 模式 ===
-        squad.status = SquadStatus::Running;
-        let verdict2 = Self::run_squad_once(&squad, &mut ralph, &deps).await;
-
-        match verdict2 {
-            RalphVerdict::Passed { ref result, .. } => {
-                squad.status = SquadStatus::Complete;
-                squad.result = Some(result.clone());
-                if let Some(ref engine) = hook_engine {
-                    let event = HookEvent::new(HookTrigger::OnRalphPass)
-                        .with_task_id(&squad.task_id)
-                        .with_squad_id(&squad.id)
-                        .with_payload(serde_json::json!({
-                            "squad_id": squad.id,
-                            "retry_count": 1,
-                            "result": result,
-                        }));
-                    let engine = engine.clone();
-                    tokio::spawn(async move {
-                        let _ = engine.emit(event).await;
-                    });
-                }
-                let reflection2 = run_squad_reflection(squad_reflection, &verdict2, &squad).await;
-                SquadResult {
-                    squad_id: squad.id,
-                    success: true,
-                    result: squad.result,
-                    retry_count: 1,
-                    cause: None,
-                    error: None,
-                    pge_mode: squad.config.pge_mode,
-                    reflection: reflection2,
-                }
-            }
-            RalphVerdict::Unrecoverable { ref reason, .. } => {
-                squad.status = SquadStatus::Failed;
-                if let Some(ref engine) = hook_engine {
-                    let event = HookEvent::new(HookTrigger::OnRalphUnrecoverable)
-                        .with_task_id(&squad.task_id)
-                        .with_squad_id(&squad.id)
-                        .with_payload(serde_json::json!({
-                            "squad_id": squad.id,
-                            "retry_count": 1,
-                            "reason": reason,
-                        }));
-                    let engine2 = engine.clone();
-                    tokio::spawn(async move {
-                        let _ = engine2.emit(event).await;
-                    });
-
-                    let handoff = HookEvent::new(HookTrigger::OnSquadRetry)
-                        .with_task_id(&squad.task_id)
-                        .with_squad_id(&squad.id)
-                        .with_payload(serde_json::json!({
-                            "squad_id": squad.id,
-                            "retry_count": 1,
-                            "handoff": true,
-                            "reason": "Roundtable also failed",
-                        }));
-                    let engine2 = engine.clone();
-                    tokio::spawn(async move {
-                        let _ = engine2.emit(handoff).await;
-                    });
-                }
-                let reflection2 = run_squad_reflection(squad_reflection, &verdict2, &squad).await;
-                SquadResult {
-                    squad_id: squad.id,
-                    success: false,
-                    result: None,
-                    retry_count: 1,
-                    cause: None,
-                    error: Some(reason.clone()),
-                    pge_mode: squad.config.pge_mode,
-                    reflection: reflection2,
-                }
-            }
-            // 升级后的这一趟也可能在开轮之前撞上闸（池在这一次执行中间停供）。
-            // 与上面那一处同义：不写不可修复、不发 hook，原因是环境的事。
-            RalphVerdict::Paused {
-                ref reason, cause, ..
-            } => {
-                squad.status = SquadStatus::Failed;
-                let reflection2 = run_squad_reflection(squad_reflection, &verdict2, &squad).await;
-                SquadResult {
-                    squad_id: squad.id,
-                    success: false,
-                    result: None,
-                    retry_count: 1,
-                    cause: Some(cause),
-                    error: Some(reason.clone()),
-                    pge_mode: squad.config.pge_mode,
-                    reflection: reflection2,
-                }
-            }
+        SquadResult {
+            squad_id: squad.id,
+            success: false,
+            result: None,
+            retry_count: 0,
+            cause: None,
+            error: match verdict {
+                RalphVerdict::Unrecoverable { reason, .. } => Some(reason),
+                _ => None,
+            },
+            pge_mode: squad.config.pge_mode,
+            reflection,
         }
     }
 }
@@ -1539,6 +1266,7 @@ async fn run_squad_reflection(
 /// 除了"同一份输入再试多少次都一样"的那一类，还要算上额度成墙：升到 Roundtable
 /// 只是换一种花钱的方式，而这一格买不起任何一次花钱。把它漏在可升级一侧，每次
 /// 被配速拒绝都会再买一次同样被拒的尝试，把一次墙变成两次开销、零产出。
+#[cfg(test)]
 fn declared_unfixable(verdict: &RalphVerdict) -> bool {
     matches!(
         verdict,
