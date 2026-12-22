@@ -13,6 +13,5 @@ pub use parse::{parse_evaluation_result, parse_generator_output, parse_planner_o
 pub use pipeline::{PgePipeline, PgePipelineAttempt, PgePipelineConfig, PgePipelineResult};
 pub use stall::{made_progress, ProgressSignals, StallDetector, StallVerdict};
 pub use types::{
-    Artifact, Criterion, EvaluationResult, GeneratorOutput, PgeRoundtableIteration, PlannerOutput,
-    TaskSpec, Verdict,
+    Artifact, Criterion, EvaluationResult, GeneratorOutput, PlannerOutput, TaskSpec, Verdict,
 };

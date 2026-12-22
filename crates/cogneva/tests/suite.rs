@@ -106,9 +106,6 @@ mod a_payload_field_becomes_a_column_not_a_query_test;
 #[path = "a_pending_count_that_could_not_be_read_is_not_zero_test.rs"]
 mod a_pending_count_that_could_not_be_read_is_not_zero_test;
 
-#[path = "a_losing_candidate_keeps_why_it_lost_test.rs"]
-mod a_losing_candidate_keeps_why_it_lost_test;
-
 #[path = "the_config_default_book_only_shrinks_test.rs"]
 mod the_config_default_book_only_shrinks_test;
 
