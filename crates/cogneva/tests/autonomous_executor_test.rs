@@ -572,7 +572,7 @@ async fn execute_ready_task(state: &AutonomousTestState, task_id: &str) {
         stated_directions: Vec::new(),
         goal: format!("Execute task: {}", task_id),
         context: task.input.clone(),
-        pge_mode: cog_collaboration::select_mode(&derive_task_profile(&task)).mode,
+        pge_mode: PgeMode::Pipeline,
         max_retries: 3,
         profile: None,
         boundary_config: None,
@@ -635,9 +635,6 @@ async fn execute_ready_task(state: &AutonomousTestState, task_id: &str) {
 /// task's declared change scale, and it would have kept routing on the five old
 /// dimensions while the real rule answered `PgeMode::Direct` for prose-only
 /// goals — a test asserting routing behaviour against a rule nothing runs.
-fn derive_task_profile(task: &cog_core::Task) -> cog_collaboration::TaskProfile {
-    cog_collaboration::derive_task_profile(task)
-}
 
 // ─── Test 1: Simple goal executes autonomously ───────────────────────
 

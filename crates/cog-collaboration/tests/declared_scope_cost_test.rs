@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use cog_collaboration::{derive_task_profile, select_mode, PgeMode, SquadConfig, SquadExecutor};
+use cog_collaboration::{derive_task_profile, PgeMode, SquadConfig, SquadExecutor};
 use cog_core::{
     Agent, AgentCheckpoint, AgentManager, InboxMessage, LlmClient, SelfReviewConfig, Task,
     TaskType, WorkerInfo,
@@ -472,7 +472,7 @@ async fn run_declared_recording(
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
-    let mode = select_mode(&derive_task_profile(&task)).mode;
+    let mode = PgeMode::Pipeline;
     let log = Arc::new(CallLog::default());
     let seats: Arc<Mutex<Vec<Seat>>> = Arc::new(Mutex::new(Vec::new()));
     let executor = SquadExecutor::new()
