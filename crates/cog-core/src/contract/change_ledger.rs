@@ -38,7 +38,7 @@ pub struct ChangeIdentity {
     pub literal: String,
     /// Task whose gap/measurement this row projects. `None` for legacy rows
     /// keyed by document identity only; task rows are addressed by this id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
 }
 
