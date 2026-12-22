@@ -32,61 +32,6 @@ fn load_section_from<T: serde::de::DeserializeOwned + Default>(
     }
 }
 
-/// Self-review quality gate configuration for PGE actors.
-/// Disabled by default so existing behavior is unchanged unless opted in.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SelfReviewSettings {
-    pub enabled: bool,
-    pub quality_threshold: f32,
-    /// Whether a verdict below the threshold buys a rewrite of the output.
-    /// `false` keeps the critique and the comparison and drops the rewrite:
-    /// the gap list goes back with the actor's own output, and the actor's
-    /// normal retry path is what produces the next attempt.
-    pub revise: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub spec: Option<String>,
-    pub best_practices: Vec<String>,
-}
-
-impl Default for SelfReviewSettings {
-    fn default() -> Self {
-        // 这两条判据在 `cog_core::types::self_review::SelfReviewConfig` 里有唯一
-        // 一份声明（生产装配从交付配置读的就是那一份）。
-        let core = cog_core::types::self_review::SelfReviewConfig::default();
-        Self {
-            enabled: false,
-            quality_threshold: core.quality_threshold,
-            revise: true,
-            spec: None,
-            best_practices: Vec::new(),
-        }
-    }
-}
-
-impl SelfReviewSettings {
-    pub fn load() -> SFResult<Self> {
-        load_section("/self_review")
-    }
-
-    pub fn load_from(path: &Path) -> SFResult<Self> {
-        load_section_from(path, "/self_review")
-    }
-
-    /// Convert to the runtime [`cog_core::SelfReviewConfig`] when enabled.
-    pub fn to_config(&self) -> Option<cog_core::SelfReviewConfig> {
-        if !self.enabled {
-            return None;
-        }
-        Some(cog_core::SelfReviewConfig {
-            quality_threshold: self.quality_threshold,
-            revise: self.revise,
-            spec: self.spec.clone(),
-            best_practices: self.best_practices.clone(),
-        })
-    }
-}
-
 /// PGE pipeline configuration: optional JSON Schemas constraining actor
 /// outputs, plus the local-repair budget.
 ///
@@ -238,7 +183,6 @@ mod tests {
     #[test]
     fn missing_file_returns_defaults() {
         let p = Path::new("/nonexistent/cogneva.json");
-        assert!(!SelfReviewSettings::load_from(p).unwrap().enabled);
         assert!(PgeSettings::load_from(p).unwrap().schemas.is_empty());
         assert!(BoundaryConfig::load_from(p).unwrap().rules.is_empty());
     }
@@ -328,7 +272,6 @@ mod tests {
             Section::of::<BoundaryConfig>("/boundary"),
             Section::of::<PgeSettings>("/pge"),
             Section::of::<RalphSettings>("/ralph"),
-            Section::of::<SelfReviewSettings>("/self_review"),
         ]
     }
 
@@ -583,37 +526,6 @@ mod tests {
         // 那一条由「每个配置键都被一份交付文档点名」那一族门负责。
     }
 
-    /// 只判不写是配置里的一个开关，而且缺省仍是原来的完整循环。
-    ///
-    /// 两件事都要钉住：写进去的 `false` 必须一路传到 `SelfReviewConfig`（否则
-    /// 开关读了没人用，面板上是关的、账上是开的），没写这一键的既有部署必须
-    /// 保持原来买改写的口径（否则一次升级把所有部署悄悄切到了另一种口径）。
-    #[test]
-    fn the_rewrite_knob_reaches_the_loop_and_defaults_on() {
-        let dir = std::env::temp_dir().join(format!("cog-collab-revise-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("cogneva.json");
-
-        std::fs::write(&path, r#"{"self_review": {"enabled": true}}"#).unwrap();
-        let unset = SelfReviewSettings::load_from(&path).unwrap();
-        assert!(unset.revise, "没写这一键的既有配置仍是「判完再改写」");
-        assert!(unset.to_config().expect("enabled").revise);
-
-        std::fs::write(
-            &path,
-            r#"{"self_review": {"enabled": true, "revise": false}}"#,
-        )
-        .unwrap();
-        let judge_only = SelfReviewSettings::load_from(&path).unwrap();
-        assert!(!judge_only.revise);
-        assert!(
-            !judge_only.to_config().expect("enabled").revise,
-            "开关必须传到循环读的那份配置上"
-        );
-
-        cog_core::ignore_lost!(std::fs::remove_dir_all(&dir));
-    }
-
     #[test]
     fn reads_sections() {
         let dir = std::env::temp_dir().join(format!("cog-collab-cfg-{}", std::process::id()));
@@ -621,14 +533,10 @@ mod tests {
         let path = dir.join("cogneva.json");
         std::fs::write(
             &path,
-            r#"{"self_review": {"enabled": true},
-                "pge": {"schemas": {"planner": {"type": "object"}}},
+            r#"{"pge": {"schemas": {"planner": {"type": "object"}}},
                 "boundary": {"rules": [{"name": "r1", "rule_type": "soft", "description": "d"}]}}"#,
         )
         .unwrap();
-        let sr = SelfReviewSettings::load_from(&path).unwrap();
-        assert!(sr.enabled);
-        assert!(sr.to_config().is_some());
         assert!(PgeSettings::load_from(&path)
             .unwrap()
             .schema_for("planner")
