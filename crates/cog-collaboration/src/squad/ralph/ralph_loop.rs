@@ -253,6 +253,11 @@ fn now_unix() -> u64 {
 }
 
 /// Ralph Loop 外层质量控制循环。
+/// 确定性环境/协议失败没有对作品下判词，不能写成完成判的失败结论。
+fn completion_review_is_a_work_verdict(result: &PgePipelineResult) -> bool {
+    result.terminal_reason.is_none()
+}
+
 fn task_change_measurement(
     task_id: &str,
     gap: &str,
@@ -1301,7 +1306,9 @@ impl RalphLoop {
                 flat_streak = flat_streak.saturating_add(1);
             }
             let feedback = pge_result.final_evaluation.feedback.clone();
-            self.record_completion_review(&pge_result, passed).await;
+            if completion_review_is_a_work_verdict(&pge_result) {
+                self.record_completion_review(&pge_result, passed).await;
+            }
 
             let analysis = if passed {
                 FailureAnalysis::Recoverable(ResetStrategy::Identical)
@@ -4122,6 +4129,36 @@ mod tests {
                 .remove(&(task_id.to_string(), field.to_string()));
             Ok(())
         }
+    }
+
+    #[test]
+    fn an_environment_failure_is_not_recorded_as_a_work_completion_verdict() {
+        let mut result = PgePipelineResult {
+            attempts: 1,
+            passed: false,
+            final_plan: PlannerOutput {
+                summary: String::new(),
+                plan: serde_json::json!({}),
+                sub_tasks: Vec::new(),
+                acceptance_criteria: Vec::new(),
+                targets: Vec::new(),
+                items: Vec::new(),
+                definition: None,
+            },
+            final_generation: crate::squad::pge::types::GeneratorOutput::none(),
+            final_evaluation: EvaluationResult {
+                verdict: Verdict::Fail,
+                feedback: "upstream unavailable".into(),
+                score: Some(0),
+                criteria: Vec::new(),
+                details: None,
+            },
+            history: Vec::new(),
+            terminal_reason: None,
+        };
+        assert!(completion_review_is_a_work_verdict(&result));
+        result.terminal_reason = Some("upstream_unavailable: HTTP 503".into());
+        assert!(!completion_review_is_a_work_verdict(&result));
     }
 
     #[test]
