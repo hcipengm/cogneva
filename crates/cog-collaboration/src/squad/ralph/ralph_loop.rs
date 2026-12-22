@@ -253,6 +253,25 @@ fn now_unix() -> u64 {
 }
 
 /// Ralph Loop 外层质量控制循环。
+fn task_change_measurement(
+    task_id: &str,
+    gap: &str,
+    passed: bool,
+) -> cog_core::contract::change_ledger::ChangeMeasurement {
+    use cog_core::contract::change_ledger::{ChangeIdentity, ChangeMeasurement, ChangeState};
+    let identity = ChangeIdentity::new("task", task_id.to_string(), String::new());
+    let state = if passed {
+        ChangeState::Landed
+    } else {
+        ChangeState::Pending
+    };
+    let mut measurement = ChangeMeasurement::new(identity, state);
+    if !passed {
+        measurement.observation = Some(gap.to_string());
+    }
+    measurement
+}
+
 pub struct RalphLoop {
     config: RalphLoopConfig,
     llm_provider: Option<Arc<dyn cog_core::LlmClient>>,
@@ -293,6 +312,8 @@ pub struct RalphLoop {
     round_events: Option<Arc<dyn cog_core::RoundEvents>>,
     /// 任务事实所在的工作区，收口写入按它定位任务行。
     workspace_id: String,
+    /// 变更账：任务 gap 与测量结论投影到账上的唯一写口。
+    change_ledger: Option<Arc<dyn cog_core::ChangeLedgerStore>>,
 }
 
 impl Default for RalphLoop {
@@ -311,6 +332,7 @@ impl Default for RalphLoop {
             terminal_revisions: None,
             round_events: None,
             workspace_id: "default".to_string(),
+            change_ledger: None,
         }
     }
 }
@@ -359,6 +381,11 @@ impl RalphLoop {
 
     pub fn with_workspace_id(mut self, workspace_id: impl Into<String>) -> Self {
         self.workspace_id = workspace_id.into();
+        self
+    }
+
+    pub fn with_change_ledger(mut self, ledger: Arc<dyn cog_core::ChangeLedgerStore>) -> Self {
+        self.change_ledger = Some(ledger);
         self
     }
 
@@ -1467,6 +1494,11 @@ impl RalphLoop {
             .await
         {
             tracing::warn!(task_id, error = %e, "completion review write failed");
+        } else if let Some(ledger) = self.change_ledger.as_ref() {
+            let measurement = task_change_measurement(task_id, &gap, passed);
+            if let Err(e) = ledger.apply_measurement(&measurement).await {
+                tracing::warn!(task_id, error = %e, "task change ledger projection failed");
+            }
         }
     }
 
@@ -4090,6 +4122,21 @@ mod tests {
                 .remove(&(task_id.to_string(), field.to_string()));
             Ok(())
         }
+    }
+
+    #[test]
+    fn a_completion_projects_the_task_identity_into_the_change_ledger() {
+        use cog_core::contract::change_ledger::ChangeState;
+        let done = task_change_measurement("task-7", "", true);
+        assert_eq!(done.identity.kind, "task");
+        assert_eq!(done.identity.scope, "task-7");
+        assert_eq!(done.identity.literal, "");
+        assert_eq!(done.state, ChangeState::Landed);
+        assert_eq!(done.observation, None);
+
+        let failed = task_change_measurement("task-7", "the change is missing", false);
+        assert_eq!(failed.state, ChangeState::Pending);
+        assert_eq!(failed.observation.as_deref(), Some("the change is missing"));
     }
 
     #[tokio::test]

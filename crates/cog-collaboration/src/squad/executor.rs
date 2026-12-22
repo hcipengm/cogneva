@@ -163,6 +163,8 @@ pub struct SquadExecutor {
     pub(crate) round_events: Option<Arc<dyn cog_core::RoundEvents>>,
     /// 任务事实所在的工作区，编辑改完验证的收口写入按它落账。
     pub(crate) workspace_id: Option<String>,
+    /// 变更账：任务收口测量按 task_id 投影。
+    pub(crate) change_ledger: Option<Arc<dyn cog_core::ChangeLedgerStore>>,
 }
 
 /// Optional service dependencies shared by squad execution stages.
@@ -195,6 +197,8 @@ pub(crate) struct SquadDeps {
     pub round_events: Option<Arc<dyn cog_core::RoundEvents>>,
     /// 任务事实所在的工作区。
     pub workspace_id: Option<String>,
+    /// 变更账：任务收口测量按 task_id 投影。
+    pub change_ledger: Option<Arc<dyn cog_core::ChangeLedgerStore>>,
 }
 
 /// 给流水线挂上阶段产物的记录位置。
@@ -344,6 +348,11 @@ impl SquadExecutor {
         self
     }
 
+    pub fn with_change_ledger(mut self, ledger: Arc<dyn cog_core::ChangeLedgerStore>) -> Self {
+        self.change_ledger = Some(ledger);
+        self
+    }
+
     /// 直接执行一个 Squad，返回执行结果。
     pub async fn execute_squad(&self, task_id: String, config: SquadConfig) -> SquadResult {
         let squad_id = cog_core::squad_id_for(&task_id);
@@ -406,6 +415,7 @@ impl SquadExecutor {
             terminal_revisions: self.terminal_revisions.clone(),
             round_events: self.round_events.clone(),
             workspace_id: self.workspace_id.clone(),
+            change_ledger: self.change_ledger.clone(),
         };
         let result = Self::run_squad_with_retries(squad, deps).await;
         let squad_latency_ms = squad_start.elapsed().as_millis() as u64;
@@ -733,6 +743,9 @@ impl SquadExecutor {
         }
         if let Some(ref workspace) = deps.workspace_id {
             ralph = ralph.with_workspace_id(workspace.clone());
+        }
+        if let Some(ref ledger) = deps.change_ledger {
+            ralph = ralph.with_change_ledger(ledger.clone());
         }
 
         // 若 Squad 已携带快照，先从后端恢复

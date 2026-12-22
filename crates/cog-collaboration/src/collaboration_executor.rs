@@ -80,6 +80,7 @@ pub struct CollaborationExecutor {
     /// 仍旧照跑——只是这一次没有任何一条项目原则被递进来，与「这个仓库没有
     /// 原则管着这些文件」不是一回事，所以缺它要留一条具名日志。
     principle_ledger: Option<Arc<dyn cog_core::PrincipleLedgerStore>>,
+    change_ledger: Option<Arc<dyn cog_core::ChangeLedgerStore>>,
     /// 员工名册。有它，这一行日志、变更账上的署名与 git 作者才读得出「谁干的
     /// 活」；没有它，同一个 id 在这些地方只剩一个机器码，而两处各拼一次名字时，
     /// 同一个人在账上与名单上会顶着两个名字。
@@ -194,6 +195,7 @@ impl CollaborationExecutor {
             terminal_revisions: None,
             round_events: None,
             principle_ledger: None,
+            change_ledger: None,
             roster: None,
             live_takes: std::sync::Mutex::new(std::collections::HashMap::new()),
             take_cursor: std::sync::Mutex::new(0),
@@ -346,6 +348,10 @@ impl CollaborationExecutor {
         ledger: Arc<dyn cog_core::PrincipleLedgerStore>,
     ) -> Self {
         self.principle_ledger = Some(ledger);
+        self
+    }
+    pub fn with_change_ledger(mut self, ledger: Arc<dyn cog_core::ChangeLedgerStore>) -> Self {
+        self.change_ledger = Some(ledger);
         self
     }
 
@@ -684,6 +690,9 @@ impl CollaborationExecutor {
         if let Some(ref events) = self.intent_events {
             squad_executor = squad_executor.with_intent_events(events.clone());
         }
+        if let Some(ref ledger) = self.change_ledger {
+            squad_executor = squad_executor.with_change_ledger(ledger.clone());
+        }
         if let Some(ref cfg) = self.self_review {
             squad_executor = squad_executor.with_self_review(cfg.clone());
         }
@@ -868,6 +877,9 @@ impl CollaborationExecutor {
         }
         if let Some(ref events) = self.intent_events {
             squad_executor = squad_executor.with_intent_events(events.clone());
+        }
+        if let Some(ref ledger) = self.change_ledger {
+            squad_executor = squad_executor.with_change_ledger(ledger.clone());
         }
         if let Some(ref cfg) = self.self_review {
             squad_executor = squad_executor.with_self_review(cfg.clone());
