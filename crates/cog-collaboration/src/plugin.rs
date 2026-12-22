@@ -76,6 +76,7 @@ impl cog_core::SystemPlugin for CollaborationPlugin {
             let skill_registry = ctx.consume_service::<dyn cog_core::ExternalSkillRegistry>();
             let state_backend = ctx.consume_service::<dyn cog_core::StateBackend>();
             let round_events = ctx.consume_service::<dyn cog_core::RoundEvents>();
+            let intent_events = ctx.consume_service::<dyn cog_core::EventStore>();
             let stage_store = ctx.consume_service::<dyn cog_core::PgeStageStore>();
             let principle_ledger = ctx.consume_service::<dyn cog_core::PrincipleLedgerStore>();
 
@@ -142,6 +143,9 @@ impl cog_core::SystemPlugin for CollaborationPlugin {
             }
             if let Some(ref events) = round_events {
                 collab = collab.with_round_events(events.clone());
+            }
+            if let Some(ref events) = intent_events {
+                collab = collab.with_intent_events(events.clone());
             }
             // 意图的读面：planner 的那一次调用读「还没派生的意图」，分类不另买一次调用。
             if let Some(reader) = ctx.consume_service::<dyn cog_core::IntentReader>() {
