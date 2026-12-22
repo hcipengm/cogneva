@@ -35,6 +35,23 @@ pub fn surfaces_from_input(input: &Value) -> Vec<ObservableSurface> {
         .unwrap_or_default()
 }
 
+/// 声明了没有可用适配器的面时返回 `unmeasured` 原因；空表示全部可观察。
+pub fn unmeasured_reason(surfaces: &[ObservableSurface]) -> Option<String> {
+    surfaces
+        .iter()
+        .find(|surface| {
+            let kind = surface.kind.trim();
+            let adapter = surface.adapter.trim();
+            kind != "code_tree" || adapter != "git_diff"
+        })
+        .map(|surface| {
+            format!(
+                "unmeasured: 可观察面 {} ({}) 没有可用观察适配器 {}",
+                surface.kind, surface.selector, surface.adapter
+            )
+        })
+}
+
 /// 一段 diff 的内容指纹：只含路径与新增/删除行，不含基线 rev、index 行、
 /// hunk 头与上下文行。rebase 后内容相同则指纹相同。
 pub fn normalized_diff_fingerprint(diff: &str) -> String {
@@ -109,5 +126,28 @@ mod tests {
         assert_eq!(back, surface);
         let input = serde_json::json!({ OBSERVABLE_SURFACES_KEY: [surface] });
         assert_eq!(surfaces_from_input(&input).len(), 1);
+    }
+
+    #[test]
+    fn a_surface_without_a_registered_adapter_is_unmeasured() {
+        let code = ObservableSurface {
+            id: Some("N1".into()),
+            kind: "code_tree".into(),
+            selector: "crates/x/src/lib.rs".into(),
+            adapter: "git_diff".into(),
+            read_params: serde_json::json!({}),
+            canonicalization: "paths+lines".into(),
+            expected_literal: None,
+        };
+        assert!(unmeasured_reason(std::slice::from_ref(&code)).is_none());
+        let other = ObservableSurface {
+            kind: "database".into(),
+            selector: "users".into(),
+            adapter: "sql_query".into(),
+            ..code
+        };
+        assert!(unmeasured_reason(std::slice::from_ref(&other))
+            .expect("unmeasured")
+            .starts_with("unmeasured:"));
     }
 }
