@@ -1,7 +1,7 @@
 //! Task profile and PGE mode selector.
 //! Implements the task complexity scoring and dispatch rule from
 //! Planner → Generator → Evaluator pipeline, while higher-complexity
-//! work falls back to the Roundtable debate loop.
+//! work runs on the single PGE execution graph.
 
 /// Profile describing the dimensions used to choose a PGE execution mode.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -374,24 +374,6 @@ impl PgeMode {
     /// decomposition path stopped running".
     pub const ALL: [PgeMode; 2] = [PgeMode::Pipeline, PgeMode::PlanOnly];
 
-    /// 这个模式在台账与学习数据里的名字。
-    ///
-    /// `None` = 它不是一次模式选择，别记账：分解路径从来没有"选哪种拓扑更好"
-    /// 这一步，把它写成一条模式试验记录，模式选择的样本里就会混进一批从未
-    /// 发生过的试验，而污染的表现是模型对真实模式越来越有把握。
-    pub fn as_learnt_mode(&self) -> Option<&'static str> {
-        match self {
-            // 分解路径没有做过选择，别记成一次试验。
-            PgeMode::PlanOnly => None,
-            // 另外三种都是一次真实的选择，所以各有自己的样本：捷径不是按分数比
-            // 出来的，但 `select_mode` 确实在它和 Roundtable 之间挑过一次（依据
-            // 请求自己声明的量），那一次取舍值得记账。这里逐个写而不是继承
-            // `as_str`，否则新增一个变体会静默拿到一个名字，学习台账上多出一条
-            // 没人选过的模式。
-            PgeMode::Pipeline => Some("pipeline"),
-        }
-    }
-
     /// 这个模式的名字，用于记录与日志。所有模式都有名字，`None` 只影响学习面。
     ///
     /// 这是这个枚举唯一一套拼写：字段、学习台账与序列化都从它取。
@@ -569,8 +551,6 @@ mod tests {
         //
         // 这里按字面量断言，而不是与 `as_str()` 自比：自比在两张面一起漂移时
         // 仍然通过，而那时学习台账上的名字与路由面上的已经不是一个了。
-        assert_eq!(PgeMode::PlanOnly.as_learnt_mode(), None);
-        assert_eq!(PgeMode::Pipeline.as_learnt_mode(), Some("pipeline"));
     }
 
     /// 每种声明输入在指标面上有自己的标签，且都在 `ALL` 上。
