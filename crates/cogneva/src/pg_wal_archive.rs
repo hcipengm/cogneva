@@ -441,100 +441,114 @@ async fn download_range_part(
     let key = key.to_string();
     let initial_url = initial_url.to_string();
     let dest = dest.to_path_buf();
-    cog_storage::backends::object_backends::retry_backend_call(|| {
-        let backend = backend.clone();
-        let client = client.clone();
-        let key = key.clone();
-        let initial_url = initial_url.clone();
-        let dest = dest.clone();
-        let written = written.clone();
-        async move {
-            let progress = written.load(Ordering::SeqCst);
-            if progress >= expected {
-                return Ok(());
-            }
-            let url = if progress == 0 {
-                initial_url
-            } else {
-                backend
-                    .presign_url(&key, 300)
-                    .await
-                    .map_err(|e| format!("presign {key}: {e}"))?
-            };
-            let range = format!("bytes={}-{}", start + progress, end);
-            // wall: 等=预签名范围 GET 的响应头 / 等不到=这个范围本次尝试失败，由对象重试律接手 / 续跑=能，下一次从已写字节之后继续
-            let response = match tokio::time::timeout(
-                cog_storage::backends::object_backends::BACKEND_CALL_TIMEOUT,
-                client
-                    .get(&url)
-                    .header(reqwest::header::RANGE, range)
-                    .send(),
-            )
-            .await
-            {
-                Ok(Ok(response)) => response,
-                Ok(Err(error)) => return Err(format!("GET {key} range: {error}")),
-                Err(_) => {
-                    return Err(format!(
-                        "GET {key} range: timed out waiting for response headers"
-                    ))
+    let mut last_progress = 0u64;
+    loop {
+        let result = cog_storage::backends::object_backends::retry_backend_call(|| {
+            let backend = backend.clone();
+            let client = client.clone();
+            let key = key.clone();
+            let initial_url = initial_url.clone();
+            let dest = dest.clone();
+            let written = written.clone();
+            async move {
+                let progress = written.load(Ordering::SeqCst);
+                if progress >= expected {
+                    return Ok(());
                 }
-            };
-            if response.status().as_u16() != 206 {
-                return Err(format!(
-                    "GET {key} range: answered {} instead of 206 partial content",
-                    response.status()
-                ));
-            }
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .open(&dest)
-                .map_err(|e| format!("open {}: {e}", dest.display()))?;
-            file.seek(SeekFrom::Start(start + progress))
-                .map_err(|e| format!("seek {}: {e}", dest.display()))?;
-            let mut stream = response.bytes_stream();
-            let mut at = progress;
-            loop {
-                // wall: 等=范围 GET 的下一个响应块 / 等不到=这个范围本次尝试失败，已写字节留盘、下一次续传 / 续跑=能，从 at 继续
-                let next = match tokio::time::timeout(
+                let url = if progress == 0 {
+                    initial_url
+                } else {
+                    backend
+                        .presign_url(&key, 300)
+                        .await
+                        .map_err(|e| format!("presign {key}: {e}"))?
+                };
+                let range = format!("bytes={}-{}", start + progress, end);
+                // wall: 等=预签名范围 GET 的响应头 / 等不到=这个范围本次尝试失败，由对象重试律接手 / 续跑=能，下一次从已写字节之后继续
+                let response = match tokio::time::timeout(
                     cog_storage::backends::object_backends::BACKEND_CALL_TIMEOUT,
-                    stream.next(),
+                    client
+                        .get(&url)
+                        .header(reqwest::header::RANGE, range)
+                        .send(),
                 )
                 .await
                 {
-                    Ok(next) => next,
+                    Ok(Ok(response)) => response,
+                    Ok(Err(error)) => return Err(format!("GET {key} range: {error}")),
                     Err(_) => {
                         return Err(format!(
-                            "GET {key} range: timed out waiting for the body at byte {at}"
+                            "GET {key} range: timed out waiting for response headers"
                         ))
                     }
                 };
-                let Some(chunk) = next else { break };
-                let chunk = chunk.map_err(|e| format!("GET {key} range body: {e}"))?;
-                let remaining = expected.saturating_sub(at) as usize;
-                if remaining == 0 {
+                if response.status().as_u16() != 206 {
                     return Err(format!(
-                        "GET {key} range: answered more bytes than requested"
+                        "GET {key} range: answered {} instead of 206 partial content",
+                        response.status()
                     ));
                 }
-                let take = chunk.len().min(remaining);
-                file.write_all(&chunk[..take])
-                    .map_err(|e| format!("write {}: {e}", dest.display()))?;
-                at += take as u64;
-                written.store(at, Ordering::SeqCst);
-                if take < chunk.len() {
-                    break;
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&dest)
+                    .map_err(|e| format!("open {}: {e}", dest.display()))?;
+                file.seek(SeekFrom::Start(start + progress))
+                    .map_err(|e| format!("seek {}: {e}", dest.display()))?;
+                let mut stream = response.bytes_stream();
+                let mut at = progress;
+                loop {
+                    // wall: 等=范围 GET 的下一个响应块 / 等不到=这个范围本次尝试失败，已写字节留盘、下一次续传 / 续跑=能，从 at 继续
+                    let next = match tokio::time::timeout(
+                        cog_storage::backends::object_backends::BACKEND_CALL_TIMEOUT,
+                        stream.next(),
+                    )
+                    .await
+                    {
+                        Ok(next) => next,
+                        Err(_) => {
+                            return Err(format!(
+                                "GET {key} range: timed out waiting for the body at byte {at}"
+                            ))
+                        }
+                    };
+                    let Some(chunk) = next else { break };
+                    let chunk = chunk.map_err(|e| format!("GET {key} range body: {e}"))?;
+                    let remaining = expected.saturating_sub(at) as usize;
+                    if remaining == 0 {
+                        return Err(format!(
+                            "GET {key} range: answered more bytes than requested"
+                        ));
+                    }
+                    let take = chunk.len().min(remaining);
+                    file.write_all(&chunk[..take])
+                        .map_err(|e| format!("write {}: {e}", dest.display()))?;
+                    at += take as u64;
+                    written.store(at, Ordering::SeqCst);
+                    if take < chunk.len() {
+                        break;
+                    }
                 }
+                if at < expected {
+                    return Err(format!(
+                        "GET {key} range: body ended at {at} of {expected} bytes"
+                    ));
+                }
+                Ok(())
             }
-            if at < expected {
-                return Err(format!(
-                    "GET {key} range: body ended at {at} of {expected} bytes"
-                ));
+        })
+        .await;
+        match result {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                let progress = written.load(Ordering::SeqCst);
+                if progress > last_progress {
+                    last_progress = progress;
+                    continue;
+                }
+                return Err(error);
             }
-            Ok(())
         }
-    })
-    .await
+    }
 }
 
 async fn download_object_to_file_inner(
@@ -1461,6 +1475,77 @@ mod tests {
         assert!(
             seen.load(Ordering::SeqCst) > 1,
             "the range path must issue more than the probe request"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_range_that_makes_progress_keeps_its_resume_budget() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let body = Arc::new((0..128u16).map(|i| (i % 251) as u8).collect::<Vec<_>>());
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let server = {
+            let body = body.clone();
+            let requests = requests.clone();
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut sock, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let body = body.clone();
+                    let requests = requests.clone();
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 4096];
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                        let (start, end) = request
+                            .lines()
+                            .find(|line| line.to_ascii_lowercase().starts_with("range:"))
+                            .and_then(|line| line.split_once(':').map(|(_, value)| value.trim()))
+                            .and_then(|value| value.strip_prefix("bytes="))
+                            .and_then(|value| value.split_once('-'))
+                            .and_then(|(start, end)| {
+                                Some((start.parse::<usize>().ok()?, end.parse::<usize>().ok()?))
+                            })
+                            .unwrap_or((0, 0));
+                        let end = end.min(body.len() - 1);
+                        requests.fetch_add(1, Ordering::SeqCst);
+                        let declared = end - start + 1;
+                        let head = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{}\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        sock.write_all(head.as_bytes()).await.unwrap();
+                        // One byte per connection: every declared multi-byte
+                        // range ends early, so the client must resume from the
+                        // byte it wrote rather than burn its retry budget.
+                        sock.write_all(&body[start..=start]).await.unwrap();
+                        drop(sock);
+                    });
+                }
+            })
+        };
+        let fake = Arc::new(FakeObjects {
+            presigned_url: Some(format!("http://{addr}/obj")),
+            ..Default::default()
+        });
+        let backend: Arc<dyn ObjectBackend> = fake;
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("object");
+        let (bytes, digest) = download_object_to_file(&backend, "raw/x", &dest)
+            .await
+            .expect("progressing range attempts must resume past the retry budget");
+        assert_eq!(bytes, body.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), *body);
+        assert_eq!(digest, sha256_hex(&body));
+        assert!(
+            requests.load(Ordering::SeqCst) > body.len(),
+            "the server had to answer more than one request per byte"
         );
         server.abort();
     }
