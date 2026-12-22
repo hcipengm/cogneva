@@ -1403,8 +1403,7 @@ impl CollaborationExecutor {
     /// produced a diff as a run that produced nothing, and drops the diff while
     /// the task still reports success.
     fn pge_payload(squad_result: &crate::squad::SquadResult) -> Option<serde_json::Value> {
-        let payload = squad_result.result.clone()?;
-        Some(payload.get("roundtable").cloned().unwrap_or(payload))
+        squad_result.result.clone()
     }
 
     /// 这件活是谁干的：变更账的 `producer` 与 git 作者都写这一个 id。
