@@ -138,7 +138,6 @@ pub struct SquadExecutor {
     squad_reflection: Option<Arc<dyn cog_core::SquadReflection>>,
     hierarchy: Option<Arc<HierarchicalCommunication>>,
     knowledge_backend: Option<Arc<dyn cog_core::KnowledgeBackend>>,
-    self_review: Option<cog_core::SelfReviewConfig>,
     pge_schemas: Option<std::collections::HashMap<String, serde_json::Value>>,
     /// Skill registry — 解析 SquadConfig 中 *_skill_id 指定的 prompt skill。
     skill_registry: Option<Arc<dyn cog_core::ExternalSkillRegistry>>,
@@ -176,7 +175,6 @@ pub(crate) struct SquadDeps {
     pub llm_provider: Option<Arc<dyn cog_core::LlmClient>>,
     pub squad_reflection: Option<Arc<dyn cog_core::SquadReflection>>,
     pub knowledge_backend: Option<Arc<dyn cog_core::KnowledgeBackend>>,
-    pub self_review: Option<cog_core::SelfReviewConfig>,
     pub pge_schemas: Option<std::collections::HashMap<String, serde_json::Value>>,
     pub skill_registry: Option<Arc<dyn cog_core::ExternalSkillRegistry>>,
     pub state_backend: Option<Arc<dyn cog_core::StateBackend>>,
@@ -259,11 +257,6 @@ impl SquadExecutor {
     }
 
     /// Enable the self-review quality gate for all PGE actors in this squad.
-    pub fn with_self_review(mut self, config: cog_core::SelfReviewConfig) -> Self {
-        self.self_review = Some(config);
-        self
-    }
-
     /// Attach operator-configured JSON Schemas for PGE actor outputs,
     /// keyed by actor name ("planner", "generator", "evaluator",
     /// "moderator", "merger").
@@ -402,7 +395,6 @@ impl SquadExecutor {
             llm_provider: self.llm_provider.clone(),
             squad_reflection: self.squad_reflection.clone(),
             knowledge_backend: self.knowledge_backend.clone(),
-            self_review: self.self_review.clone(),
             pge_schemas: self.pge_schemas.clone(),
             skill_registry: self.skill_registry.clone(),
             state_backend: self.state_backend.clone(),
@@ -453,7 +445,6 @@ impl SquadExecutor {
         let agent_manager = &deps.agent_manager;
         let llm_provider = &deps.llm_provider;
         let knowledge_backend = &deps.knowledge_backend;
-        let self_review = &deps.self_review;
         let pge_schemas = &deps.pge_schemas;
         let skill_registry = &deps.skill_registry;
         // 键是**席位**不是人名：调用点传的全是 `roles::*` 常量，同一个座位换个人坐
@@ -520,9 +511,6 @@ impl SquadExecutor {
             }
             if let Some(ref kb) = knowledge_backend {
                 planner_actor = planner_actor.with_knowledge(kb.clone());
-            }
-            if let Some(ref cfg) = self_review {
-                planner_actor = planner_actor.with_self_review(cfg.clone());
             }
             if let Some(s) = schema_for(cog_core::roles::PLANNER) {
                 planner_actor = planner_actor.with_output_schema(s);
@@ -620,11 +608,6 @@ impl SquadExecutor {
                             planner_actor = planner_actor.with_knowledge(kb.clone());
                             generator_actor = generator_actor.with_knowledge(kb.clone());
                             evaluator_actor = evaluator_actor.with_knowledge(kb.clone());
-                        }
-                        if let Some(ref cfg) = self_review {
-                            planner_actor = planner_actor.with_self_review(cfg.clone());
-                            generator_actor = generator_actor.with_self_review(cfg.clone());
-                            evaluator_actor = evaluator_actor.with_self_review(cfg.clone());
                         }
                         if let Some(s) = schema_for(cog_core::roles::PLANNER) {
                             planner_actor = planner_actor.with_output_schema(s);
