@@ -113,6 +113,11 @@ pub struct OutwardSource {
     pub query: String,
     pub cadence_secs: u64,
     pub max_items: usize,
+    /// 这条查询源属于哪一条入口：`outward`（默认，依赖/接口/旧假设变化）或
+    /// `external_intel`（论文、KOL 讲话、别家产品等外部情报）。两条入口共用
+    /// 同一套声明式查询与到达写法，只在来源名上分开。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
 }
 
 impl Default for OutwardSource {
@@ -122,6 +127,7 @@ impl Default for OutwardSource {
             query: String::new(),
             cadence_secs: DEFAULT_CADENCE_SECS,
             max_items: DEFAULT_MAX_ITEMS,
+            channel: None,
         }
     }
 }
@@ -237,6 +243,13 @@ impl OutwardConfig {
             .any(|s| s.cadence_secs == 0 || s.max_items == 0)
         {
             return Err(ConfigFault::Unusable);
+        }
+        if sources.iter().any(|s| {
+            s.channel
+                .as_deref()
+                .is_some_and(|c| !matches!(c, "outward" | "external_intel"))
+        }) {
+            return Err(ConfigFault::Unparsable);
         }
         let search_base = search_base
             .map(str::trim)
@@ -661,6 +674,15 @@ impl Handover {
 /// which is exactly the price a deduplication that lives in memory would have
 /// looked like it avoided. `get_task` is the cheap question; the id is what
 /// makes it answerable.
+/// The registered intent source name for one query source.
+pub fn intent_source(source: &OutwardSource) -> String {
+    let channel = match source.channel.as_deref() {
+        Some("external_intel") => "external_intel",
+        _ => "outward",
+    };
+    format!("{channel}:{}", source.name)
+}
+
 async fn hand_over(
     desk: Option<&Arc<dyn cog_core::EventStore>>,
     orchestrator: &Arc<dyn OrchestratorControl>,
@@ -672,31 +694,36 @@ async fn hand_over(
     // 路，丢的是「这条发现被看见过」的那一行，而它会在 census 之外只留一条 warn。
     let mut arrival: Option<String> = None;
     if let Some(desk) = desk {
+        let source_name = intent_source(source);
         let mut row = IntentRow::new(
-            source.name.clone(),
+            source_name.clone(),
             source.name.clone(),
             "",
             goal_for(source, item),
             Some(item.url.clone()),
         );
         // 同样的来源与 url 重投落在同一行：这是调用方给的幂等键，不是身份。
-        row.idempotency_key = Some(format!(
-            "outward:{}:{}",
-            source.name,
-            task_id_for(&item.url)
-        ));
-        let event_id = desk.next_event_id();
-        match desk
-            .append(cog_core::intent_received_event(&row, &event_id))
-            .await
-        {
-            Ok(()) => arrival = Some(event_id),
-            Err(e) => warn!(
-                source = %source.name,
-                url = %item.url,
-                error = %e,
-                "outward: an item could not be recorded on the intent desk"
-            ),
+        row.idempotency_key = Some(format!("{}:{}", source_name, task_id_for(&item.url)));
+        let existing = match row.idempotency_key.as_deref() {
+            Some(key) => desk.event_id_for_idempotency(key).await.ok().flatten(),
+            None => None,
+        };
+        if let Some(event_id) = existing {
+            arrival = Some(event_id);
+        } else {
+            let event_id = desk.next_event_id();
+            match desk
+                .append(cog_core::intent_received_event(&row, &event_id))
+                .await
+            {
+                Ok(()) => arrival = Some(event_id),
+                Err(e) => warn!(
+                    source = %source.name,
+                    url = %item.url,
+                    error = %e,
+                    "outward: an item could not be recorded on the intent desk"
+                ),
+            }
         }
     }
     let id = task_id_for(&item.url);
@@ -719,11 +746,18 @@ async fn hand_over(
         }
     }
     let goal = goal_for(source, item);
-    let mut row = handover_row(&id, &goal);
-    if let Some(arrival) = arrival.as_deref() {
-        row.input["intent_id"] = serde_json::json!(arrival);
-    }
-    match orchestrator.submit_goal_auto(&goal, vec![row]).await {
+    let row = handover_row(&id, &goal);
+    match cog_core::submit_triaged_task(
+        desk,
+        orchestrator.as_ref(),
+        arrival.as_deref(),
+        &goal,
+        row,
+        &source.name,
+        "outward discovery handed over as a task",
+    )
+    .await
+    {
         Ok(added) if added.is_empty() => {
             // The graph took nothing: another replica handed the same item over
             // between the read and the submission. The intent is in hand either
@@ -731,10 +765,7 @@ async fn hand_over(
             record_outward_triage(desk, arrival.as_deref(), &id, &source.name).await;
             Handover::AlreadyHeld
         }
-        Ok(_) => {
-            record_outward_triage(desk, arrival.as_deref(), &id, &source.name).await;
-            Handover::Handed
-        }
+        Ok(_) => Handover::Handed,
         Err(e) => {
             warn!(
                 source = %source.name,
@@ -756,11 +787,12 @@ async fn record_outward_triage(
     let (Some(desk), Some(arrival)) = (desk, arrival) else {
         return;
     };
-    for event in cog_core::intent_triaged_events(
+    for event in cog_core::intent_triaged_events_with_delivers(
         std::slice::from_ref(&arrival.to_string()),
         "task",
         "outward discovery handed over as a task",
         task_id,
+        cog_core::Deliverable::Change.as_str(),
         actor,
         chrono::Utc::now(),
     ) {
@@ -1121,6 +1153,35 @@ mod tests {
     }
 
     #[test]
+    fn an_external_intel_source_keeps_its_registered_channel_name() {
+        let outward = OutwardSource {
+            name: "rust".into(),
+            query: "rust".into(),
+            ..OutwardSource::default()
+        };
+        assert_eq!(intent_source(&outward), "outward:rust");
+        let intel = OutwardSource {
+            name: "papers".into(),
+            query: "agents".into(),
+            channel: Some("external_intel".into()),
+            ..OutwardSource::default()
+        };
+        let source = intent_source(&intel);
+        assert_eq!(source, "external_intel:papers");
+        assert!(cog_core::is_registered_intent_source(&source));
+        assert!(OutwardConfig::resolve(
+            Some(r#"[{"name":"papers","query":"agents","channel":"external_intel"}]"#),
+            Some("http://search")
+        )
+        .is_ok());
+        assert!(OutwardConfig::resolve(
+            Some(r#"[{"name":"papers","query":"agents","channel":"mystery"}]"#),
+            Some("http://search")
+        )
+        .is_err());
+    }
+
+    #[test]
     fn the_goal_carries_what_was_found_and_what_to_do_with_it() {
         let source = OutwardSource {
             name: "rust".into(),
@@ -1199,6 +1260,7 @@ mod tests {
                 query: "q".into(),
                 cadence_secs: 86_400,
                 max_items: 2,
+                channel: None,
             }],
         };
         assert!(
@@ -1343,7 +1405,7 @@ mod tests {
 
         let rows = recording.0.lock().unwrap();
         assert_eq!(rows.len(), 2, "每一次发现都该落一行：{rows:?}");
-        assert_eq!(rows[0].source, "ai-news");
+        assert_eq!(rows[0].source, "outward:ai-news");
         assert_eq!(rows[0].idempotency_key, rows[1].idempotency_key);
         assert_eq!(
             rows[0].idempotency_key.as_deref(),
@@ -1479,9 +1541,9 @@ mod tests {
     /// 交接行带着三格：事实在「现在」，缺的结局在「差距」。
     #[test]
     fn a_handover_row_carries_the_fact_and_the_missing_ending() {
-        use cog_core::contract::ledger_item::LedgerState;
+        use cog_core::contract::task_cells::LedgerState;
         let row = handover_row("outward:https://x/1", "某条发现");
-        let item = row.ledger_item().expect("三格在任务的一等字段上");
+        let item = row.cells().expect("三格在任务的一等字段上");
         assert_eq!(item.id, "outward:https://x/1");
         assert_eq!(item.state, LedgerState::Open);
         assert!(item.terminal.contains("结局"), "{}", item.terminal);

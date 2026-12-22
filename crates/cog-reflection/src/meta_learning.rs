@@ -7,18 +7,17 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 
-use crate::types::{DecisionStatistics, ModeDecisionRecord};
+use crate::types::DecisionStatistics;
 use crate::LearningRecorder;
 use crate::{DecisionCategory, DecisionOutcome};
 use cog_core::{DecisionStatCell, DecisionStatsStore};
 use cog_core::{SFError, SFResult};
 
-use cog_core::{DecisionGroupKey, ModeRecommendation, TaskFeatures};
+use cog_core::DecisionGroupKey;
 
 /// 决策聚合的耐久快照。
 ///
@@ -536,102 +535,10 @@ impl MetaLearningEngine {
         }
         decision
     }
-
-    // ========================================================================
-    // PgeMode API
-    // ========================================================================
-
-    /// Recommend a mode for the given decision group.
-    ///
-    /// This is the generic rule applied to `PgeMode`, and nothing else: keeping
-    /// a second statistics table with its own copy of the rule for this one
-    /// category meant two definitions of the same decision that could drift
-    /// apart, one of which also had no durable copy.
-    pub async fn recommend_mode(&self, group: &DecisionGroupKey) -> ModeRecommendation {
-        match self.recommend(DecisionCategory::PgeMode, group).await {
-            Some(ref d) if d.eq_ignore_ascii_case("pipeline") => ModeRecommendation::Pipeline,
-            Some(ref d) if d.eq_ignore_ascii_case("roundtable") => ModeRecommendation::Roundtable,
-            _ => ModeRecommendation::UseDefault,
-        }
-    }
-
-    /// Record the actual outcome of a mode decision so the model can learn.
-    /// `features` are the recorded context of the decision, not its grouping.
-    pub async fn record_outcome(
-        &self,
-        group: &DecisionGroupKey,
-        features: &TaskFeatures,
-        selected_mode: &str,
-        success: bool,
-        score: f32,
-        latency_ms: u64,
-    ) -> SFResult<()> {
-        let outcome = if success {
-            DecisionOutcome::Success
-        } else {
-            DecisionOutcome::Failed
-        };
-        self.record(DecisionCategory::PgeMode, group, selected_mode, outcome)
-            .await?;
-
-        // Persist decision record.
-        let record = ModeDecisionRecord {
-            task_features: features.clone(),
-            selected_mode: selected_mode.to_string(),
-            actual_success: success,
-            actual_score: score,
-            actual_latency_ms: latency_ms,
-            timestamp: Utc::now(),
-        };
-
-        let learning = cog_core::Learning::new(
-            cog_core::LearningCategory::Insight,
-            cog_core::Priority::Medium,
-            cog_core::Area::Config,
-            format!("Mode decision {}", group),
-            serde_json::to_string(&record).unwrap_or_default(),
-            "Track mode decision outcomes",
-            cog_core::LearningSource::SelfReview,
-        );
-        self.recorder.record_learning(learning).await?;
-
-        info!(
-            key = %group,
-            mode = %selected_mode,
-            success = success,
-            "Recorded mode decision outcome"
-        );
-        Ok(())
-    }
 }
 
 #[async_trait::async_trait]
 impl cog_core::MetaLearning for MetaLearningEngine {
-    async fn recommend_mode(&self, group: &DecisionGroupKey) -> ModeRecommendation {
-        MetaLearningEngine::recommend_mode(self, group).await
-    }
-
-    async fn record_outcome(
-        &self,
-        group: &DecisionGroupKey,
-        features: &TaskFeatures,
-        selected_mode: &str,
-        success: bool,
-        score: f32,
-        latency_ms: u64,
-    ) -> SFResult<()> {
-        MetaLearningEngine::record_outcome(
-            self,
-            group,
-            features,
-            selected_mode,
-            success,
-            score,
-            latency_ms,
-        )
-        .await
-    }
-
     async fn recommend(
         &self,
         category: DecisionCategory,
@@ -939,17 +846,6 @@ mod tests {
     // Durable state snapshot
     // ------------------------------------------------------------------
 
-    fn features(task_type: &str) -> TaskFeatures {
-        TaskFeatures {
-            task_type: task_type.to_string(),
-            domain_tags: Vec::new(),
-            estimated_complexity: 0.5,
-            has_external_dependencies: false,
-            historical_success_rate: 0.5,
-            required_skills: Vec::new(),
-        }
-    }
-
     fn group(task_type: &str) -> DecisionGroupKey {
         DecisionGroupKey::by_task_type(task_type)
     }
@@ -957,49 +853,6 @@ mod tests {
     async fn engine_with_snapshot(path: &std::path::Path) -> MetaLearningEngine {
         let recorder: Arc<dyn LearningRecorder> = Arc::new(crate::InMemoryRecorder::new());
         MetaLearningEngine::with_durable_state(recorder, DecisionStatsSnapshot::new(path)).await
-    }
-
-    #[tokio::test]
-    async fn recording_an_outcome_lands_in_the_group_the_reader_looks_up() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("meta_learning/decision_stats.json");
-        let recorder = Arc::new(crate::InMemoryRecorder::new());
-        let engine = MetaLearningEngine::with_durable_state(
-            recorder.clone(),
-            DecisionStatsSnapshot::new(&path),
-        )
-        .await;
-
-        let g = group("squad");
-        for _ in 0..3 {
-            engine
-                .record_outcome(&g, &features("squad"), "roundtable", true, 1.0, 5)
-                .await
-                .unwrap();
-        }
-
-        // What the write side recorded is what the read side finds: both went
-        // through the same group value, not through two matching derivations.
-        assert_eq!(
-            engine.recommend_mode(&g).await,
-            ModeRecommendation::Roundtable
-        );
-        assert_eq!(
-            engine.recommend_mode(&group("other")).await,
-            ModeRecommendation::UseDefault
-        );
-
-        // The decision is also a learning record: the outcome plus the context
-        // of the decision, which is what the offline reading consumes.
-        let learnings = recorder.list_learnings(None).await.unwrap();
-        let decision = learnings
-            .iter()
-            .find(|l| l.summary == "Mode decision squad")
-            .expect("the outcome must be recorded under the group it was taken in");
-        assert!(decision
-            .details
-            .contains("\"selected_mode\":\"roundtable\""));
-        assert!(decision.details.contains("\"task_type\":\"squad\""));
     }
 
     #[tokio::test]
@@ -1048,11 +901,9 @@ mod tests {
         let trials: u32 = restored[0].values().map(|(attempts, _)| attempts).sum();
         assert_eq!(trials, 12);
 
-        // The restored aggregate must drive the same recommendation the live
-        // one did, otherwise "we kept the evidence" is not the claim.
         assert_eq!(
-            second.recommend_mode(&g).await,
-            ModeRecommendation::Pipeline
+            select_decision(&restored[0], 3, 0.15).as_deref(),
+            Some("pipeline")
         );
     }
 

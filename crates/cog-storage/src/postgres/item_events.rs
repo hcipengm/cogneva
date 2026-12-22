@@ -8,14 +8,14 @@
 
 use sqlx::PgPool;
 
-use cog_core::contract::ledger_item::{LedgerItem, LedgerState};
+use cog_core::contract::task_cells::{LedgerState, TaskCells};
 use cog_core::SFError;
 
 /// 一条待办最近一次被定义的样子；`None` 是流上没有它，或那条任务不带待办。
 ///
 /// 终态那一格叠上最后一条 `terminal_revised`：改终态是另一条事实（带理由），
 /// 只读定义会把修订前的判据答给读者——而 A5 要的正是「换过没有、为什么换」看得见。
-pub async fn item_definition(pool: &PgPool, item_id: &str) -> Result<Option<LedgerItem>, SFError> {
+pub async fn item_definition(pool: &PgPool, item_id: &str) -> Result<Option<TaskCells>, SFError> {
     // 按**族**读，不按细词：旧行写 `task_defined`，聚合词写 `task`＋`step`；
     // 只认一个拼写的读者会在另一套写法落下的那一刻读成「没有发生过」。
     let task_kinds: Vec<String> = cog_core::kinds_of("task")
@@ -36,7 +36,7 @@ pub async fn item_definition(pool: &PgPool, item_id: &str) -> Result<Option<Ledg
     let Some((attributes,)) = row else {
         return Ok(None);
     };
-    let Some(mut item) = ledger_item_of_task_attributes(&attributes)? else {
+    let Some(mut item) = task_cells_of_attributes(&attributes)? else {
         return Ok(None);
     };
     let revisions =
@@ -79,7 +79,7 @@ pub fn state_from_transition(to: Option<&str>, gap: &str) -> LedgerState {
 ///
 /// 三格只读任务的一等字段。状态不读存下来的那一格：由任务 `status + gap` 现算，
 /// 只有「完成且差距为空」才是 `已落`。没有三格、也不是待办的任务答 `None`。
-pub fn ledger_item_of_task_attributes(attributes: &str) -> Result<Option<LedgerItem>, SFError> {
+pub fn task_cells_of_attributes(attributes: &str) -> Result<Option<TaskCells>, SFError> {
     let value: serde_json::Value = serde_json::from_str(attributes)
         .map_err(|e| SFError::Database(format!("task_defined payload: {e}")))?;
     let Some(task) = value.get("task") else {
@@ -97,14 +97,13 @@ pub fn ledger_item_of_task_attributes(attributes: &str) -> Result<Option<LedgerI
     if terminal.is_empty() && now.is_empty() && gap.is_empty() {
         return Ok(None);
     }
-    let mut item = LedgerItem {
+    let mut item = TaskCells {
         id: text("id"),
         terminal,
         now,
         gap,
         state: LedgerState::Open,
     };
-    // 状态现算：完成且差距为空／破折号才是已落；规则只在 `LedgerState::from_outcome` 一处。
     item.state = LedgerState::from_outcome(text("status") == "completed", &item.gap);
     Ok(Some(item))
 }
@@ -138,7 +137,7 @@ mod tests {
             "gap": "缺的是：接线",
             "state": "未落",
         }));
-        let item = ledger_item_of_task_attributes(&attributes)
+        let item = task_cells_of_attributes(&attributes)
             .expect("payload parses")
             .expect("the task carries the five cells");
         assert_eq!(item.id, "L1");
@@ -163,7 +162,7 @@ mod tests {
             },
         })
         .to_string();
-        let item = ledger_item_of_task_attributes(&attributes)
+        let item = task_cells_of_attributes(&attributes)
             .expect("payload parses")
             .expect("the task carries the five cells");
         assert_eq!(item.id, "L1");
@@ -182,7 +181,7 @@ mod tests {
                       "gap": "缺的是：接线", "status": "completed" },
         })
         .to_string();
-        let item = ledger_item_of_task_attributes(&attributes)
+        let item = task_cells_of_attributes(&attributes)
             .expect("payload parses")
             .expect("the task carries the five cells");
         assert_eq!(item.state, LedgerState::Open);
@@ -213,12 +212,12 @@ mod tests {
         let attributes = serde_json::json!({
             "rev": 1,
             "workspace_id": "ws-1",
-            "task": { "id": "L1", "input": { "ledger_item": {
+            "task": { "id": "L1", "input": { "legacy_cells": {
                 "id": "L1", "terminal": "到终态", "now": "此刻", "gap": "缺的是：接线"
             } } },
         })
         .to_string();
-        assert!(ledger_item_of_task_attributes(&attributes)
+        assert!(task_cells_of_attributes(&attributes)
             .expect("payload parses")
             .is_none());
     }
@@ -232,7 +231,7 @@ mod tests {
             "task": { "id": "t-1", "input": {} },
         })
         .to_string();
-        assert!(ledger_item_of_task_attributes(&attributes)
+        assert!(task_cells_of_attributes(&attributes)
             .expect("payload parses")
             .is_none());
     }

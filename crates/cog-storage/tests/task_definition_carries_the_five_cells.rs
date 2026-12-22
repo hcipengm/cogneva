@@ -13,7 +13,7 @@
 //!   cargo test -p cog-storage --test task_definition_carries_the_five_cells -- --ignored
 //! ```
 
-use cog_core::contract::ledger_item::{LedgerItem, LedgerState};
+use cog_core::contract::task_cells::{LedgerState, TaskCells};
 use cog_core::{StateBackend, Task, TaskType};
 use cog_storage::{item_definition, PostgresStateBackend};
 use sqlx::PgPool;
@@ -24,8 +24,8 @@ mod common;
 
 const WORKSPACE: &str = "ws-cells";
 
-fn cells(terminal: &str, now: &str, gap: &str) -> LedgerItem {
-    LedgerItem {
+fn cells(terminal: &str, now: &str, gap: &str) -> TaskCells {
+    TaskCells {
         id: "cell-task".into(),
         terminal: terminal.into(),
         now: now.into(),
@@ -77,7 +77,7 @@ async fn a_definition_writes_its_cells_as_columns_and_the_reader_folds_the_last_
     .await
     .expect("the input column reads");
     assert!(
-        !input.contains("ledger_item"),
+        !input.contains("terminal") && !input.contains("cells"),
         "写下去的定义不该再带输入副本：{input}"
     );
 
@@ -106,14 +106,14 @@ async fn a_definition_writes_its_cells_as_columns_and_the_reader_folds_the_last_
         "任务还没完成，差距还在：未落"
     );
 
-    // 输入副本不再是三格来源：只在 input.ledger_item 里写三格的任务落成全空。
+    // 输入副本不再是三格来源：只在 input 的旧键里写三格的任务落成全空。
     let mut legacy = cells("旧的到终态", "旧入口", "缺的是：没提格");
     legacy.id = "legacy-task".into();
     let old = Task::new(
         "legacy-task",
         TaskType::DagNode,
         serde_json::json!({
-            cog_core::contract::ledger_item::ITEM_INPUT_KEY: serde_json::to_value(&legacy)
+            "legacy_cells": serde_json::to_value(&legacy)
                 .expect("the cells serialize"),
         }),
     );

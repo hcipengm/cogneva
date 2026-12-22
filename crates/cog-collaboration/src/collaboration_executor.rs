@@ -1300,8 +1300,21 @@ impl CollaborationExecutor {
     /// 一次全递给模型，等于把一份四千行的清单当作原则指引，而真正管着这条路的
     /// 那几条会淹没在里面。没有路径就没有这一次的答案，这不等于没有原则。
     async fn principles_governing(&self, task: &Task) -> Option<serde_json::Value> {
-        let ledger = self.principle_ledger.as_ref()?;
-        let paths = principle_scope_queries(&named_paths(&task.input));
+        let task_paths = named_paths(&task.input);
+        if task_paths.is_empty() {
+            tracing::info!(
+                task_id = %task.id,
+                "scope/theme missing; only cross_cutting principles are considered"
+            );
+        }
+        let Some(ledger) = self.principle_ledger.as_ref() else {
+            tracing::info!(
+                task_id = %task.id,
+                "no applicable principles: the principle ledger is not wired in this process"
+            );
+            return None;
+        };
+        let paths = principle_scope_queries(&task_paths);
         if paths.is_empty() {
             tracing::info!(
                 task_id = %task.id,
@@ -2030,9 +2043,9 @@ mod tests {
     /// 没有待办终态的空答案仍不合成——那是真的没有可判的东西。
     #[test]
     fn a_definition_only_plan_becomes_one_whole_task() {
-        use cog_core::contract::ledger_item::{LedgerItem, LedgerState};
+        use cog_core::contract::task_cells::{LedgerState, TaskCells};
 
-        let item = LedgerItem {
+        let item = TaskCells {
             id: "i1".into(),
             terminal: "只剩一处".into(),
             now: "三处".into(),
@@ -2205,7 +2218,7 @@ mod tests {
     #[tokio::test]
     async fn a_task_derived_from_an_intent_carries_who_said_it() {
         use crate::squad::pge::types::PlannerOutput;
-        use cog_core::contract::ledger_item::{LedgerItem, LedgerState};
+        use cog_core::contract::task_cells::{LedgerState, TaskCells};
 
         struct OneRow(cog_core::IntentRow);
         #[async_trait]
@@ -2238,7 +2251,7 @@ mod tests {
             sub_tasks: vec![spec("t1")],
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
-            items: vec![LedgerItem {
+            items: vec![TaskCells {
                 id: "t1".into(),
                 terminal: "界跟着实测走".into(),
                 now: "写死的".into(),
@@ -2269,8 +2282,8 @@ mod tests {
     #[tokio::test]
     async fn the_planner_items_land_on_the_atomic_tasks_it_decomposed_into() {
         use crate::squad::pge::types::PlannerOutput;
-        use cog_core::contract::ledger_item::{LedgerItem, LedgerState};
-        let item = LedgerItem {
+        use cog_core::contract::task_cells::{LedgerState, TaskCells};
+        let item = TaskCells {
             id: "t1".into(),
             terminal: "那一处的界跟着实测走".into(),
             now: "界还是写死的".into(),
@@ -2303,7 +2316,7 @@ mod tests {
         CollaborationExecutor::attach_items(&mut tasks, &plan, None).await;
 
         // 三格是任务的一等字段，不是 `input` 里的第二份：`item_defined` 与
-        // `input[ledger_item]` 都已退场，这条任务自己就是那条待办。
+        // 输入里的副本已退场，这条任务自己就是那条待办。
         assert_eq!(tasks[0].terminal, item.terminal, "t1 没挂上终态");
         assert_eq!(tasks[0].now, item.now, "t1 没挂上现在");
         assert_eq!(tasks[0].gap, item.gap, "t1 没挂上差距");
@@ -2312,7 +2325,7 @@ mod tests {
             "没有对应待办的那条不该带着别人的三格"
         );
         assert!(
-            tasks[0].input.get("ledger_item").is_none(),
+            tasks[0].input.get("cells").is_none(),
             "三格不该再塞回 input：那正是这次改掉的双写"
         );
     }

@@ -138,12 +138,16 @@ fn a_dispatch_from_the_chat_asks_the_same_quota_as_the_submit_face() {
         text.contains("HierarchyManager"),
         "装配层没有拿配额管理器：界面上派活是一道没人看的门"
     );
-    let check = text
+    let dispatch = text
+        .find("fn dispatch_handler(")
+        .expect("找不到对话派活工具的实现");
+    let (admission, submit) = (&text[dispatch..], &text[dispatch..]);
+    let check = admission
         .find("admission_refusal(")
         .expect("装配层没有在派活前过准入");
-    let submit = text
-        .find("submit_goal_auto(")
-        .expect("装配层不再直接提交目标，这条判据失去锚");
+    let submit = submit
+        .find("submit_triaged_task")
+        .expect("装配层不再经统一分诊提交目标，这条判据失去锚");
     assert!(
         check < submit,
         "准入必须挡在提交之前：放在后面就只是先派出去再问一句能不能派"

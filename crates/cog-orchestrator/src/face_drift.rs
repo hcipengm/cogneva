@@ -425,28 +425,6 @@ async fn ensure_duty_rows(
 }
 
 /// Submit one remediation goal per red face, at most once a day each.
-async fn record_face_drift_triage(
-    events: Option<&Arc<dyn cog_core::EventStore>>,
-    arrival: Option<&str>,
-    task_id: &str,
-) {
-    let (Some(events), Some(arrival)) = (events, arrival) else {
-        return;
-    };
-    for event in cog_core::intent_triaged_events(
-        std::slice::from_ref(&arrival.to_string()),
-        "task",
-        "red face remediation handed to the action planner",
-        task_id,
-        "face-drift",
-        chrono::Utc::now(),
-    ) {
-        if let Err(e) = events.append(event).await {
-            warn!(task_id, error = %e, "face drift triage fact did not land");
-            break;
-        }
-    }
-}
 
 async fn dispatch_red_faces(
     readings: &[FaceDriftReading],
@@ -473,9 +451,18 @@ async fn dispatch_red_faces(
                 arrival = Some(event_id);
             }
         }
-        match orchestrator.submit_goal_auto(&goal, vec![row]).await {
+        match cog_core::submit_triaged_task(
+            events,
+            orchestrator,
+            arrival.as_deref(),
+            &goal,
+            row,
+            "face-drift",
+            "face drift remediation triaged as a task",
+        )
+        .await
+        {
             Ok(added) if added.is_empty() => {
-                record_face_drift_triage(events, arrival.as_deref(), &id).await;
                 info!(
                     face = %reading.face_id,
                     state = reading.state.as_str(),
@@ -484,7 +471,6 @@ async fn dispatch_red_faces(
                 );
             }
             Ok(added) => {
-                record_face_drift_triage(events, arrival.as_deref(), &id).await;
                 info!(
                     face = %reading.face_id,
                     state = reading.state.as_str(),

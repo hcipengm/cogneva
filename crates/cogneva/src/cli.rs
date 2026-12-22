@@ -66,6 +66,8 @@ pub enum Command {
     TokenFaces,
     /// 五格台账的读法与批次规则：`cogneva ledger status`。
     Ledger,
+    /// 统一意图入口：`cogneva intent say`。
+    Intent,
     VolumeWalker,
     HostLedger,
     ProcessCensus,
@@ -108,7 +110,7 @@ pub enum Command {
 
 /// Subcommands, in the order they appear in [`USAGE`]. A command added here but
 /// not documented fails the usage test.
-const SUBCOMMANDS: [(&str, Command); 60] = [
+const SUBCOMMANDS: [(&str, Command); 61] = [
     ("security-gateway", Command::SecurityGateway),
     ("sandbox-executor", Command::SandboxExecutor),
     ("volume-walker", Command::VolumeWalker),
@@ -178,6 +180,7 @@ const SUBCOMMANDS: [(&str, Command); 60] = [
     ("usage-parity", Command::UsageParity),
     ("token-faces", Command::TokenFaces),
     ("ledger", Command::Ledger),
+    ("intent", Command::Intent),
 ];
 
 /// Flags that take effect wherever they appear in the argument list.
@@ -306,16 +309,16 @@ COMMANDS:
                            runtime wiki: <SUB> is project-bundle (reads JSON on stdin)
     ledger <SUB>           Read the five-cell ledger, say what the next step is, or
                            open a round on it; <SUB> is one of status, next, open
+    intent say --text T    Write one intent arrival from an out-of-process source
 
     With no COMMAND the full application starts.
 
 MAINTENANCE COMMANDS:
     chat-rebuild <session>   Rebuild one conversation's turns from the stream
     roster-rebuild           Rebuild the employee roster from the stream
-    ledger-import <file> [workspace] [--open-only] [--require-contract] [--only L1,P2]
+    ledger-import <file> [workspace] [--open-only] [--only L1,P2]
                              Import a five-cell markdown ledger into the task graph;
-                             ids are namespaced by file unless the file is work-ledger-next;
-                             --require-contract rejects rows without 判据/存量入口/touches/verifier
+                             ids are namespaced by file unless the file is work-ledger-next
     archive-events           Move landed events into the archive partition
     put-object <file> <key>  Store one file, read it back byte-for-byte, print key+sha256
     archive-facts <YYYY-MM>  Move one month's partition to the object store, then drop it

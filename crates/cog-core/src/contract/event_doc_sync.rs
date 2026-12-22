@@ -115,6 +115,19 @@ pub struct DocWritebackView {
     pub task_id: Option<String>,
 }
 
+/// The oldest pending writeback's wait in whole seconds, or `None` when
+/// nothing is pending or no timestamp could be read (the two are not zero).
+pub fn oldest_writeback_wait_seconds(
+    pending: &[DocWritebackView],
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<i64> {
+    pending
+        .iter()
+        .filter_map(|view| chrono::DateTime::parse_from_rfc3339(&view.at).ok())
+        .map(|at| (now - at.with_timezone(&chrono::Utc)).num_seconds().max(0))
+        .max()
+}
+
 /// Result of re-folding the doc-sync state from the event stream.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocSyncRebuildReport {
@@ -186,4 +199,40 @@ pub trait DocSyncService: Send + Sync {
         agent_id: Option<&str>,
         task_id: Option<&str>,
     ) -> crate::SFResult<Vec<DocSyncFact>>;
+}
+
+#[cfg(test)]
+mod wait_reading_tests {
+    use super::*;
+
+    fn view(at: &str) -> DocWritebackView {
+        DocWritebackView {
+            doc_path: "specs/x.md".into(),
+            base_rev: "a".into(),
+            base_sha256: "b".into(),
+            proposed_sha256: "c".into(),
+            object_ref: "d".into(),
+            author: "agent:1".into(),
+            at: at.into(),
+            task_id: Some("t1".into()),
+        }
+    }
+
+    #[test]
+    fn the_oldest_pending_writeback_is_measured_and_nothing_reads_as_none() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-22T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(oldest_writeback_wait_seconds(&[], now), None);
+        let pending = vec![
+            view("2026-12-22T11:50:00Z"),
+            view("2026-12-22T11:55:00Z"),
+            view("not-a-time"),
+        ];
+        assert_eq!(oldest_writeback_wait_seconds(&pending, now), Some(600));
+        assert_eq!(
+            oldest_writeback_wait_seconds(&[view("not-a-time")], now),
+            None
+        );
+    }
 }

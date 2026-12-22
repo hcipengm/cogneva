@@ -169,17 +169,17 @@ fn the_page_draws_the_rows_and_their_live_state() {
 fn a_task_in_the_turn_shows_its_three_cells_and_state() {
     let tasks = read_repo("crates/cog-gateway/src/tasks.rs");
     assert!(
-        tasks.contains("reply[ITEM_INPUT_KEY]"),
+        tasks.contains("reply[\"cells\"]"),
         "任务读面没有现算的待办那一格：员工页拿不到三格与状态"
     );
     let events = read_repo(WEB_EVENTS);
     assert!(
-        events.contains("ledgerItem: frameLedgerItem(row.ledger_item)"),
+        events.contains("cells: frameTaskCells(row.cells)"),
         "{WEB_EVENTS} 没把帧里的三格读进界面形状"
     );
     let client = read_repo("web/src/api/client.ts");
     assert!(
-        client.contains("ledger_item?: LedgerItem"),
+        client.contains("cells?: TaskCells"),
         "任务列表的读面形状里没有待办：读回来的三格会被丢掉"
     );
     let pane = read_repo(WEB_PANE);
@@ -206,7 +206,7 @@ fn a_task_in_the_turn_shows_its_three_cells_and_state() {
     );
     // 工作台的任务列表也读同一份三格：对话里看得到的，到了任务面不该消失。
     let tasks_view = read_repo("web/src/views/TasksView.tsx");
-    for needle in ["ledger_item", "终态：", "现在：", "差距："] {
+    for needle in ["cells", "终态：", "现在：", "差距："] {
         assert!(
             tasks_view.contains(needle),
             "web/src/views/TasksView.tsx 缺 {needle:?}：任务面没有三格"

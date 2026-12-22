@@ -2,7 +2,10 @@
 //!
 //! 流程本身不认识代码树、对象存储或设备；它只知道任务声明了哪些面，按声明的
 //! 适配器取前后快照并算内容指纹。声明由 planner 自动产出或由结构化入口映射，
-//! 不由属主手填。
+//! 不由属主手填。适配器按名字登记：没有登记的适配器就是读不到，记 `unmeasured`。
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -10,7 +13,7 @@ use serde_json::Value;
 /// 任务输入里保存可观察面声明的键。
 pub const OBSERVABLE_SURFACES_KEY: &str = "observable_surfaces";
 
-/// 一个可观察面：观察什么、怎么读、怎么规范化、期望的字面量。
+/// 一个可观察面：观察什么、怎么读、怎样规范化、期望的字面量。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ObservableSurface {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -35,43 +38,183 @@ pub fn surfaces_from_input(input: &Value) -> Vec<ObservableSurface> {
         .unwrap_or_default()
 }
 
-/// 声明了没有可用适配器的面时返回 `unmeasured` 原因；空表示全部可观察。
-pub fn unmeasured_reason(surfaces: &[ObservableSurface]) -> Option<String> {
-    surfaces.iter().find_map(|surface| {
-        let kind = surface.kind.trim();
-        let selector = surface.selector.trim();
-        let adapter = surface.adapter.trim();
-        if kind.is_empty() || selector.is_empty() {
-            return Some(format!(
-                "unmeasured: 可观察面声明缺少可定位的 kind/selector：kind={kind:?} selector={selector:?}"
-            ));
-        }
-        if kind != "code_tree" || adapter != "git_diff" {
-            return Some(format!(
-                "unmeasured: 可观察面 {} ({}) 没有可用观察适配器 {}",
-                surface.kind, surface.selector, surface.adapter
-            ));
-        }
-        let literal_unmeasurable = match &surface.expected_literal {
-            None => false,
-            Some(Value::Null) => true,
-            Some(Value::String(text)) => text.trim().is_empty(),
-            Some(_) => false,
-        };
-        if literal_unmeasurable {
-            return Some(format!(
-                "unmeasured: 可观察面 {} ({}) 的 expected_literal 不可测",
-                surface.kind, surface.selector
-            ));
-        }
-        None
-    })
+/// 一次观察看的世界：交付物、可选的编辑前后快照、工作区根与任务输入。
+pub struct SurfaceWorld<'a> {
+    /// 执行侧交出的产物三元组：`(name, artifact_type, content)`。
+    pub artifacts: &'a [(String, String, String)],
+    /// 编辑前快照；适配器按 selector 读取。
+    pub before: Option<&'a Value>,
+    /// 编辑后快照；适配器按 selector 读取。
+    pub after: Option<&'a Value>,
+    /// 需要读盘时的工作区根。
+    pub root: Option<&'a std::path::Path>,
+    /// 任务输入，供适配器读取读取参数或先前读数。
+    pub task_input: &'a Value,
 }
 
-/// 一段 diff 的内容指纹：只含路径与新增/删除行，不含基线 rev、index 行、
-/// hunk 头与上下文行。rebase 后内容相同则指纹相同。
-pub fn normalized_diff_fingerprint(diff: &str) -> String {
+/// 一个观察适配器对某个面的一次读数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SurfaceObservation {
+    /// 规范化后的世界读数。
+    pub canonical: String,
+    /// 规范化读数的内容指纹。
+    pub fingerprint: String,
+    /// 这一面在编辑后是否发生了变化。
+    pub changed: bool,
+    /// 变化是否落在声明面之内。
+    pub changed_in_scope: bool,
+    /// 越界等事实的说明，供完成判写给编辑侧。
+    pub detail: Option<String>,
+}
+
+/// 按声明观察世界的一面。流程不按场景枚举适配器，只按名字取已登记的实现。
+pub trait SurfaceAdapter: Send + Sync + std::fmt::Debug {
+    fn name(&self) -> &str;
+
+    fn observe(
+        &self,
+        surface: &ObservableSurface,
+        world: &SurfaceWorld<'_>,
+    ) -> Result<SurfaceObservation, String>;
+}
+
+/// 已登记的观察适配器集合。
+#[derive(Clone, Default)]
+pub struct SurfaceAdapterRegistry {
+    adapters: BTreeMap<String, Arc<dyn SurfaceAdapter>>,
+}
+
+impl std::fmt::Debug for SurfaceAdapterRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SurfaceAdapterRegistry")
+            .field("adapters", &self.adapters.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+impl SurfaceAdapterRegistry {
+    /// 没有任何适配器的注册表：一切声明都读不到。
+    pub fn empty() -> Self {
+        Self {
+            adapters: BTreeMap::new(),
+        }
+    }
+
+    /// 带内置适配器的注册表：diff 产物与通用前后快照。
+    pub fn with_builtin() -> Self {
+        let mut registry = Self::empty();
+        registry.register(Arc::new(GitDiffAdapter));
+        registry.register(Arc::new(SnapshotAdapter));
+        registry
+    }
+
+    pub fn register(&mut self, adapter: Arc<dyn SurfaceAdapter>) {
+        let name = adapter.name().trim().to_string();
+        if !name.is_empty() {
+            self.adapters.insert(name, adapter);
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<Arc<dyn SurfaceAdapter>> {
+        self.adapters.get(name.trim()).cloned()
+    }
+
+    pub fn adapter_names(&self) -> Vec<String> {
+        self.adapters.keys().cloned().collect()
+    }
+
+    /// 声明本身立不立得住、适配器有没有登记；空表示全部可观察。
+    pub fn unmeasured_reason(&self, surfaces: &[ObservableSurface]) -> Option<String> {
+        surfaces.iter().find_map(|surface| {
+            let kind = surface.kind.trim();
+            let selector = surface.selector.trim();
+            let adapter = surface.adapter.trim();
+            if kind.is_empty() || selector.is_empty() {
+                return Some(format!(
+                    "unmeasured: 可观察面声明缺少可定位的 kind/selector：kind={kind:?} selector={selector:?}"
+                ));
+            }
+            if adapter.is_empty() || self.get(adapter).is_none() {
+                return Some(format!(
+                    "unmeasured: 可观察面 {kind} ({selector}) 没有可用观察适配器 {adapter:?}"
+                ));
+            }
+            let literal_unmeasurable = match &surface.expected_literal {
+                None => false,
+                Some(Value::Null) => true,
+                Some(Value::String(text)) => text.trim().is_empty(),
+                Some(_) => false,
+            };
+            if literal_unmeasurable {
+                return Some(format!(
+                    "unmeasured: 可观察面 {kind} ({selector}) 的 expected_literal 不可测"
+                ));
+            }
+            None
+        })
+    }
+
+    /// 逐面观察；任何一面读不到都整批记 `unmeasured`。
+    pub fn observe_all(
+        &self,
+        surfaces: &[ObservableSurface],
+        world: &SurfaceWorld<'_>,
+    ) -> Result<Vec<SurfaceObservation>, String> {
+        if let Some(reason) = self.unmeasured_reason(surfaces) {
+            return Err(reason);
+        }
+        let mut observations = Vec::with_capacity(surfaces.len());
+        for surface in surfaces {
+            let adapter = self.get(&surface.adapter).ok_or_else(|| {
+                format!(
+                    "unmeasured: 可观察面 {} ({}) 没有可用观察适配器 {:?}",
+                    surface.kind, surface.selector, surface.adapter
+                )
+            })?;
+            let observation = adapter.observe(surface, world).map_err(|reason| {
+                format!(
+                    "unmeasured: 可观察面 {} ({}) 读不到：{reason}",
+                    surface.kind, surface.selector
+                )
+            })?;
+            observations.push(observation);
+        }
+        Ok(observations)
+    }
+}
+
+/// 声明了没有可用适配器的面时返回 `unmeasured` 原因；空表示全部可观察。
+pub fn unmeasured_reason(surfaces: &[ObservableSurface]) -> Option<String> {
+    SurfaceAdapterRegistry::with_builtin().unmeasured_reason(surfaces)
+}
+
+/// 直接把一组观察折成一个合计指纹；顺序与 id 固定，同一内容得到同一指纹。
+pub fn combined_fingerprint(observations: &[SurfaceObservation]) -> String {
     use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for observation in observations {
+        hasher.update(observation.canonical.as_bytes());
+        hasher.update([0]);
+    }
+    let digest = hasher.finalize();
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 从一次观察取变更内容指纹；没有登记任何可观察面时返回 `None`。
+pub fn observation_fingerprint(
+    surfaces: &[ObservableSurface],
+    world: &SurfaceWorld<'_>,
+    registry: &SurfaceAdapterRegistry,
+) -> Result<Option<String>, String> {
+    if surfaces.is_empty() {
+        return Ok(None);
+    }
+    let observations = registry.observe_all(surfaces, world)?;
+    Ok(Some(combined_fingerprint(&observations)))
+}
+
+/// 把一段 diff 规范成「路径 + 新增/删除行」，不含基线 rev、index 行、hunk 头与上下文行。
+pub fn normalized_diff_canonical(diff: &str) -> String {
     let mut current = String::new();
     let mut by_path: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     for line in diff.lines() {
@@ -82,10 +225,17 @@ pub fn normalized_diff_fingerprint(diff: &str) -> String {
             }
             continue;
         }
-        if current.is_empty() {
+        if let Some(rest) = line.strip_prefix("+++ ") {
+            if let Some(path) = rest.strip_prefix("b/").or_else(|| rest.strip_prefix("./")) {
+                current = path.trim().to_string();
+                by_path.entry(current.clone()).or_default();
+            }
             continue;
         }
-        if line.starts_with("+++ ") || line.starts_with("--- ") {
+        if line.starts_with("--- ") {
+            continue;
+        }
+        if current.is_empty() {
             continue;
         }
         if line.starts_with('+') || line.starts_with('-') {
@@ -104,25 +254,173 @@ pub fn normalized_diff_fingerprint(diff: &str) -> String {
             canonical.push('\n');
         }
     }
+    canonical
+}
+
+/// 一段 diff 的内容指纹：只含路径与新增/删除行，不含基线 rev、index 行、
+/// hunk 头与上下文行。rebase 后内容相同则指纹相同。
+pub fn normalized_diff_fingerprint(diff: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let canonical = normalized_diff_canonical(diff);
     let digest = Sha256::digest(canonical.as_bytes());
     digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 声明里的 selector 是否覆盖一个观察到的地址。
+pub fn selector_matches(selector: &str, candidate: &str) -> bool {
+    let selector = selector.trim().trim_end_matches('/');
+    let candidate = candidate.trim().trim_start_matches("./");
+    if selector.is_empty() {
+        return false;
+    }
+    if selector == candidate {
+        return true;
+    }
+    if let Some(prefix) = selector.strip_suffix("/**") {
+        return candidate == prefix || candidate.starts_with(&format!("{prefix}/"));
+    }
+    if let Some(prefix) = selector.strip_suffix("/*") {
+        return candidate.starts_with(&format!("{prefix}/"))
+            && !candidate[prefix.len() + 1..].contains('/');
+    }
+    candidate
+        .strip_prefix(selector)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// 一组声明里有没有哪一面覆盖这个地址。
+pub fn any_selector_matches(surfaces: &[ObservableSurface], candidate: &str) -> bool {
+    surfaces
+        .iter()
+        .any(|surface| selector_matches(&surface.selector, candidate))
+}
+
+#[derive(Debug, Default)]
+struct GitDiffAdapter;
+
+impl GitDiffAdapter {
+    fn is_change_artifact(name: &str, artifact_type: &str) -> bool {
+        artifact_type == "change" || name.to_lowercase().ends_with(".diff")
+    }
+}
+
+impl SurfaceAdapter for GitDiffAdapter {
+    fn name(&self) -> &str {
+        "git_diff"
+    }
+
+    fn observe(
+        &self,
+        surface: &ObservableSurface,
+        world: &SurfaceWorld<'_>,
+    ) -> Result<SurfaceObservation, String> {
+        let mut diff = String::new();
+        for (name, artifact_type, content) in world.artifacts {
+            if Self::is_change_artifact(name, artifact_type) {
+                diff.push_str(content);
+            }
+        }
+        let canonical = normalized_diff_canonical(&diff);
+        let fingerprint = normalized_diff_fingerprint(&diff);
+        let targets: Vec<String> = crate::contract::reflection::parse_diff_targets(&diff)
+            .into_iter()
+            .map(|target| target.path)
+            .collect();
+        let changed = !targets.is_empty()
+            || canonical
+                .lines()
+                .any(|line| !line.is_empty() && (line.starts_with('+') || line.starts_with('-')));
+        let selector = surface.selector.trim().trim_end_matches('/');
+        let changed_in_scope = if !changed {
+            false
+        } else if targets.is_empty() {
+            true
+        } else {
+            targets
+                .iter()
+                .any(|target| selector_matches(selector, target))
+        };
+        let detail = if changed && !changed_in_scope {
+            Some(format!(
+                "the change touches {targets:?}, outside declared surface {selector:?}"
+            ))
+        } else {
+            None
+        };
+        Ok(SurfaceObservation {
+            canonical,
+            fingerprint,
+            changed,
+            changed_in_scope,
+            detail,
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+struct SnapshotAdapter;
+
+impl SurfaceAdapter for SnapshotAdapter {
+    fn name(&self) -> &str {
+        "snapshot"
+    }
+
+    fn observe(
+        &self,
+        surface: &ObservableSurface,
+        world: &SurfaceWorld<'_>,
+    ) -> Result<SurfaceObservation, String> {
+        let key = surface.selector.trim();
+        let pick = |snapshot: Option<&Value>| -> Result<Option<Value>, String> {
+            let Some(snapshot) = snapshot else {
+                return Err(format!("no before/after snapshot carrying {key:?}"));
+            };
+            match snapshot.get(key) {
+                Some(value) => Ok(Some(value.clone())),
+                None => match snapshot.get("readings").and_then(|r| r.get(key)) {
+                    Some(value) => Ok(Some(value.clone())),
+                    None => Err(format!("no reading for selector {key:?}")),
+                },
+            }
+        };
+        let before = pick(world.before)?;
+        let after = pick(world.after)?;
+        let canonical = serde_json::to_string(&after).unwrap_or_default();
+        let fingerprint = {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(canonical.as_bytes());
+            digest.iter().map(|b| format!("{b:02x}")).collect()
+        };
+        let changed = before != after;
+        Ok(SurfaceObservation {
+            canonical,
+            fingerprint,
+            changed,
+            changed_in_scope: changed,
+            detail: None,
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_unlocatable_surface_declaration_is_unmeasured() {
-        let missing_selector = ObservableSurface {
+    fn surface(kind: &str, selector: &str, adapter: &str) -> ObservableSurface {
+        ObservableSurface {
             id: None,
-            kind: "code_tree".into(),
-            selector: " ".into(),
-            adapter: "git_diff".into(),
+            kind: kind.into(),
+            selector: selector.into(),
+            adapter: adapter.into(),
             read_params: Value::Null,
             canonicalization: String::new(),
             expected_literal: None,
-        };
+        }
+    }
+
+    #[test]
+    fn an_unlocatable_surface_declaration_is_unmeasured() {
+        let missing_selector = surface("code_tree", " ", "git_diff");
         assert!(unmeasured_reason(std::slice::from_ref(&missing_selector))
             .expect("no selector must be unmeasured")
             .contains("缺少可定位"));
@@ -130,15 +428,8 @@ mod tests {
 
     #[test]
     fn a_blank_expected_literal_is_unmeasured() {
-        let blank = ObservableSurface {
-            id: None,
-            kind: "code_tree".into(),
-            selector: "crates".into(),
-            adapter: "git_diff".into(),
-            read_params: Value::Null,
-            canonicalization: String::new(),
-            expected_literal: Some(Value::String("  ".into())),
-        };
+        let mut blank = surface("code_tree", "crates", "git_diff");
+        blank.expected_literal = Some(Value::String("  ".into()));
         assert!(unmeasured_reason(std::slice::from_ref(&blank))
             .expect("blank literal must be unmeasured")
             .contains("expected_literal"));
@@ -160,42 +451,108 @@ mod tests {
 
     #[test]
     fn a_surface_declaration_round_trips() {
-        let surface = ObservableSurface {
-            id: Some("N1".into()),
-            kind: "code_tree".into(),
-            selector: "crates/x/src/lib.rs".into(),
-            adapter: "git_diff".into(),
-            read_params: serde_json::json!({"unified": 0}),
-            canonicalization: "paths+lines".into(),
-            expected_literal: Some(serde_json::json!("fn ok")),
-        };
-        let value = serde_json::to_value(&surface).unwrap();
+        let mut surf = surface("code_tree", "crates/x/src/lib.rs", "git_diff");
+        surf.id = Some("N1".into());
+        surf.read_params = serde_json::json!({"unified": 0});
+        surf.canonicalization = "paths+lines".into();
+        surf.expected_literal = Some(serde_json::json!("fn ok"));
+        let value = serde_json::to_value(&surf).unwrap();
         let back: ObservableSurface = serde_json::from_value(value).unwrap();
-        assert_eq!(back, surface);
-        let input = serde_json::json!({ OBSERVABLE_SURFACES_KEY: [surface] });
+        assert_eq!(back, surf);
+        let input = serde_json::json!({ OBSERVABLE_SURFACES_KEY: [surf] });
         assert_eq!(surfaces_from_input(&input).len(), 1);
     }
 
     #[test]
     fn a_surface_without_a_registered_adapter_is_unmeasured() {
-        let code = ObservableSurface {
-            id: Some("N1".into()),
-            kind: "code_tree".into(),
-            selector: "crates/x/src/lib.rs".into(),
-            adapter: "git_diff".into(),
-            read_params: serde_json::json!({}),
-            canonicalization: "paths+lines".into(),
-            expected_literal: None,
-        };
+        let code = surface("code_tree", "crates/x/src/lib.rs", "git_diff");
         assert!(unmeasured_reason(std::slice::from_ref(&code)).is_none());
-        let other = ObservableSurface {
-            kind: "database".into(),
-            selector: "users".into(),
-            adapter: "sql_query".into(),
-            ..code
-        };
+        let other = surface("database", "users", "sql_query");
         assert!(unmeasured_reason(std::slice::from_ref(&other))
             .expect("unmeasured")
             .starts_with("unmeasured:"));
+        let mut registry = SurfaceAdapterRegistry::empty();
+        assert!(registry
+            .unmeasured_reason(std::slice::from_ref(&code))
+            .expect("unregistered")
+            .contains("git_diff"));
+        registry.register(Arc::new(GitDiffAdapter));
+        assert!(registry
+            .unmeasured_reason(std::slice::from_ref(&code))
+            .is_none());
+    }
+
+    #[test]
+    fn a_registered_snapshot_adapter_measures_any_kind() {
+        use std::sync::Arc as StdArc;
+        struct Noop;
+        impl std::fmt::Debug for Noop {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("Noop")
+            }
+        }
+        impl SurfaceAdapter for Noop {
+            fn name(&self) -> &str {
+                "noop"
+            }
+            fn observe(
+                &self,
+                _surface: &ObservableSurface,
+                _world: &SurfaceWorld<'_>,
+            ) -> Result<SurfaceObservation, String> {
+                Ok(SurfaceObservation {
+                    canonical: String::new(),
+                    fingerprint: String::new(),
+                    changed: false,
+                    changed_in_scope: false,
+                    detail: None,
+                })
+            }
+        }
+        let registry = SurfaceAdapterRegistry::with_builtin();
+        let database = surface("database", "orders", "snapshot");
+        let world_before = serde_json::json!({"orders": {"rows": 1}});
+        let world_after = serde_json::json!({"orders": {"rows": 2}});
+        let world = SurfaceWorld {
+            artifacts: &[],
+            before: Some(&world_before),
+            after: Some(&world_after),
+            root: None,
+            task_input: &serde_json::json!({}),
+        };
+        let observations = registry
+            .observe_all(std::slice::from_ref(&database), &world)
+            .expect("registered adapter measures");
+        assert!(observations[0].changed);
+        let _ = StdArc::new(Noop);
+    }
+
+    #[test]
+    fn a_git_diff_outside_the_selector_is_out_of_scope() {
+        let registry = SurfaceAdapterRegistry::with_builtin();
+        let surf = surface("code_tree", "crates", "git_diff");
+        let artifacts = vec![(
+            "change.diff".to_string(),
+            "change".to_string(),
+            "diff --git a/docs/x.md b/docs/x.md\n--- a/docs/x.md\n+++ b/docs/x.md\n@@ -1 +1 @@\n-a\n+b\n".to_string(),
+        )];
+        let input = serde_json::json!({});
+        let world = SurfaceWorld {
+            artifacts: &artifacts,
+            before: None,
+            after: None,
+            root: None,
+            task_input: &input,
+        };
+        let observations = registry
+            .observe_all(std::slice::from_ref(&surf), &world)
+            .expect("adapter observes");
+        assert!(observations[0].changed);
+        assert!(!observations[0].changed_in_scope);
+        assert!(observations[0]
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("docs/x.md"));
     }
 }

@@ -51,7 +51,7 @@ pub fn check_revision(revision: &TerminalRevision) -> Result<(), String> {
 /// 同批里其余的条目一个字都不动——一次修订顺手改掉别人的目标，读的人会以为那些
 /// 目标本来就在那儿。标记对不上的修订也不改任何东西：它点的是别的批次。
 pub fn apply_revisions(
-    items: &mut [crate::contract::ledger_item::LedgerItem],
+    items: &mut [crate::contract::task_cells::TaskCells],
     revisions: &[TerminalRevision],
 ) -> usize {
     let mut changed = 0;
@@ -93,13 +93,13 @@ mod tests {
         }
     }
 
-    fn item(id: &str, terminal: &str) -> crate::contract::ledger_item::LedgerItem {
-        crate::contract::ledger_item::LedgerItem {
+    fn item(id: &str, terminal: &str) -> crate::contract::task_cells::TaskCells {
+        crate::contract::task_cells::TaskCells {
             id: id.into(),
             terminal: terminal.into(),
             now: String::new(),
             gap: String::new(),
-            state: crate::contract::ledger_item::LedgerState::Open,
+            state: crate::contract::task_cells::LedgerState::Open,
         }
     }
 

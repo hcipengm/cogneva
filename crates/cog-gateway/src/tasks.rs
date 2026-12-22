@@ -724,7 +724,8 @@ async fn record_task_door_arrival(
     text: &str,
     said_by: &str,
     root_task_id: &str,
-) -> Option<String> {
+    delivers: &str,
+) -> Option<(String, String)> {
     let events = events?;
     let row = cog_core::IntentRow::new("task-door", said_by, "", text, None);
     let arrival = crate::intent::record(Some(events), row, None).await?;
@@ -733,20 +734,20 @@ async fn record_task_door_arrival(
     } else {
         said_by
     };
-    for event in cog_core::intent_triaged_events(
-        std::slice::from_ref(&arrival),
-        "task",
-        "explicit task-door submission",
+    let prepared = cog_core::prepare_triage_with_delivers(
+        Some(events),
+        Some(&arrival),
         root_task_id,
         actor,
-        chrono::Utc::now(),
-    ) {
-        if let Err(error) = events.append(event).await {
-            tracing::warn!(error = %error, "task-door triage fact did not land");
-            break;
-        }
-    }
-    Some(arrival)
+        "explicit task-door submission",
+        delivers,
+    );
+    let triage_id = prepared
+        .as_ref()
+        .map(|(id, _)| id.clone())
+        .unwrap_or_else(|| arrival.clone());
+    cog_core::commit_prepared_triage(Some(events), prepared.map(|(_, event)| event)).await;
+    Some((arrival, triage_id))
 }
 
 pub async fn create_task_handler(
@@ -891,16 +892,21 @@ pub async fn create_task_handler(
         })
     });
     if let Some(text) = door_text {
-        if let Some(arrival) = record_task_door_arrival(
+        let delivers = tasks
+            .first()
+            .map(|task| task.deliverable().as_str())
+            .unwrap_or(cog_core::Deliverable::Unstated.as_str());
+        if let Some((_arrival, triage_id)) = record_task_door_arrival(
             state.intent_events.as_ref(),
             &text,
             submitted_by.as_deref().unwrap_or(""),
             &goal_id,
+            delivers,
         )
         .await
         {
             for task in &mut tasks {
-                task.input["intent_id"] = serde_json::json!(arrival);
+                task.input["intent_id"] = serde_json::json!(triage_id);
             }
         }
     }
@@ -918,7 +924,7 @@ pub async fn create_task_handler(
     let spawn_goal_id = goal_id.clone();
     let spawn_goal = goal.clone();
     tokio::spawn(async move {
-        match orchestrator.submit_goal_auto(&spawn_goal, tasks).await {
+        match cog_core::submit_to_graph(orchestrator.as_ref(), &spawn_goal, tasks).await {
             Ok(ids) => {
                 tracing::info!(
                     goal_id = %spawn_goal_id,
@@ -1032,12 +1038,11 @@ async fn wait_for_task_end(state: &GatewayState, id: &str, wait_ms: u64) {
 /// 这一格不存、不回写：状态只有行上 `status` 一处写，读的时候按
 /// 「完成且差距已空」折进来。它是边界上的折叠，不是第二个结构体。
 fn task_reply(task: Task) -> serde_json::Value {
-    use cog_core::contract::ledger_item::ITEM_INPUT_KEY;
-    let item = task.ledger_item();
+    let cells = task.cells();
     let mut reply = serde_json::to_value(&task).unwrap_or(serde_json::Value::Null);
-    if let Some(item) = item {
-        if let Ok(item) = serde_json::to_value(item) {
-            reply[ITEM_INPUT_KEY] = item;
+    if let Some(cells) = cells {
+        if let Ok(cells) = serde_json::to_value(cells) {
+            reply["cells"] = cells;
         }
     }
     reply
@@ -1174,6 +1179,14 @@ async fn task_reply_with_docs(state: &GatewayState, mut task: Task) -> serde_jso
             "proposed_sha256": wb.proposed_sha256,
             "at": wb.at,
         });
+    }
+    if let Some(seconds) = pending.as_ref().and_then(|pending| {
+        cog_core::contract::event_doc_sync::oldest_writeback_wait_seconds(
+            pending,
+            chrono::Utc::now(),
+        )
+    }) {
+        reply["oldest_writeback_wait_seconds"] = serde_json::json!(seconds);
     }
     reply
 }
@@ -2347,9 +2360,10 @@ mod tests {
         }
         let rec = Arc::new(Rec(std::sync::Mutex::new(Vec::new())));
         let sink: Arc<dyn cog_core::EventStore> = rec.clone();
-        let arrival = record_task_door_arrival(Some(&sink), "改好这件事", "u1", "goal-1")
-            .await
-            .expect("arrival recorded");
+        let (arrival, _triage) =
+            record_task_door_arrival(Some(&sink), "改好这件事", "u1", "goal-1", "unstated")
+                .await
+                .expect("arrival recorded");
         let rows = rec.0.lock().unwrap();
         assert_eq!(rows.len(), 2);
         match &rows[0].payload {
@@ -2450,8 +2464,8 @@ mod tests {
     /// 「没有差距」与「不是一条待办」在读面上是两件事。
     #[test]
     fn the_task_view_reads_the_ledger_state_from_the_rows_own_outcome() {
-        use cog_core::contract::ledger_item::{LedgerItem, LedgerState};
-        let item = LedgerItem {
+        use cog_core::contract::task_cells::{LedgerState, TaskCells};
+        let item = TaskCells {
             id: "a".into(),
             terminal: "树上是这个样子".into(),
             now: "现在还不是".into(),
@@ -2469,7 +2483,7 @@ mod tests {
                 item.now.clone(),
                 item.gap.clone(),
             );
-            let got = t.ledger_item().expect("带三格的行该读得出待办");
+            let got = t.cells().expect("带三格的行该读得出待办");
             assert_eq!(
                 got.state.as_str(),
                 want,
@@ -2492,17 +2506,11 @@ mod tests {
             reached.gap.clone(),
         );
         assert_eq!(
-            done.ledger_item()
-                .expect("带三格的行该读得出待办")
-                .state
-                .as_str(),
+            done.cells().expect("带三格的行该读得出待办").state.as_str(),
             "已落"
         );
         let bare = task("b", cog_core::TaskStatus::Completed, "t", 0);
-        assert!(
-            bare.ledger_item().is_none(),
-            "没带三格的行不该凭空长出一条待办"
-        );
+        assert!(bare.cells().is_none(), "没带三格的行不该凭空长出一条待办");
     }
 
     /// 总线帧里带的是同一个词，而且网关自己的等级过滤器认得它：`failed` 帧要被
@@ -3171,10 +3179,7 @@ mod tests {
         assert_eq!(tasks[0].now, "此刻");
         assert_eq!(tasks[0].gap, "缺的是：接线");
         assert!(
-            tasks[0]
-                .input
-                .get(cog_core::contract::ledger_item::ITEM_INPUT_KEY)
-                .is_none(),
+            tasks[0].input.get("cells").is_none(),
             "三格不该留在 input 里"
         );
     }

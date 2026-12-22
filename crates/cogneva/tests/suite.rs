@@ -55,8 +55,8 @@
 #[path = "task_fields_match_the_storage_columns_test.rs"]
 mod task_fields_match_the_storage_columns_test;
 
-#[path = "planner_schema_matches_the_ledger_item.rs"]
-mod planner_schema_matches_the_ledger_item;
+#[path = "planner_schema_matches_the_task_cells.rs"]
+mod planner_schema_matches_the_task_cells;
 
 #[path = "no_time_delete_on_the_fact_stream_test.rs"]
 mod no_time_delete_on_the_fact_stream_test;

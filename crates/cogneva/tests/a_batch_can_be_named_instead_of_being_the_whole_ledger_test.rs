@@ -7,10 +7,10 @@
 //! 没有这次改动这两条会红：`select_batch` 不存在，`ledger open --batch` 也不存在
 //! （开轮只认「账上全部未完成」，一本八十几条的账因此永远关不掉）。
 
-use cog_core::contract::ledger_item::{select_batch, LedgerItem, LedgerState};
+use cog_core::contract::task_cells::{select_batch, LedgerState, TaskCells};
 
-fn item(id: &str) -> LedgerItem {
-    LedgerItem {
+fn item(id: &str) -> TaskCells {
+    TaskCells {
         id: id.into(),
         terminal: "到终态的样子".into(),
         now: "现在".into(),

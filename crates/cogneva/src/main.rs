@@ -237,6 +237,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 cog_collaboration::actors::ledger::run(events, backend.as_deref()).await,
             )
         }
+        Command::Intent => cogneva::intent_cli::run().await,
         Command::VolumeWalker => cogneva::volume_walker::run_from_env().await,
         // 宿主账本的拆解面：每节点一个只读进程，把宿主 cgroup v2 的三个 slice 各按
         // anon / file 拆开（渲染器产出的 host-ledger DaemonSet 启动命令）。

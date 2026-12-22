@@ -274,8 +274,9 @@ impl EvolutionEngine {
         task.add_how_it_ends(acceptance);
         let goal = format!("Evolution judgment: {item_id}");
         let task_id = task.id.clone();
-        let mut arrival: Option<String> = None;
-        if let Some(events) = self.events.as_ref().and_then(|events| events.get()) {
+        let mut prepared = None;
+        let events = self.events.as_ref().and_then(|events| events.get());
+        if let Some(events) = events.as_ref() {
             let event_id = events.next_event_id();
             let row = cog_core::IntentRow::new("evolution", "evolution", "", &goal, None);
             if events
@@ -283,8 +284,17 @@ impl EvolutionEngine {
                 .await
                 .is_ok()
             {
-                task.input["intent_id"] = serde_json::json!(event_id);
-                arrival = Some(event_id);
+                if let Some((triage_id, event)) = cog_core::prepare_triage_with_delivers(
+                    Some(events),
+                    Some(&event_id),
+                    &task_id,
+                    "evolution",
+                    "evolution judgment submitted as a task",
+                    task.deliverable().as_str(),
+                ) {
+                    task.input["intent_id"] = serde_json::json!(triage_id);
+                    prepared = Some(event);
+                }
             }
         }
         let outcome = cog_core::contract::work_item::run_work_item(
@@ -296,26 +306,7 @@ impl EvolutionEngine {
             )),
         )
         .await;
-        if outcome.is_ok() {
-            if let (Some(events), Some(arrival)) = (
-                self.events.as_ref().and_then(|events| events.get()),
-                arrival.as_deref(),
-            ) {
-                for event in cog_core::intent_triaged_events(
-                    std::slice::from_ref(&arrival.to_string()),
-                    "task",
-                    "evolution judgment submitted as a task",
-                    &task_id,
-                    "evolution",
-                    Utc::now(),
-                ) {
-                    if let Err(e) = events.append(event).await {
-                        tracing::warn!(task_id = %task_id, error = %e, "evolution triage fact did not land");
-                        break;
-                    }
-                }
-            }
-        }
+        cog_core::commit_prepared_triage(events.as_ref(), prepared).await;
         let answer = outcome?;
         Ok(cog_core::contract::work_item::answer_text(&answer))
     }

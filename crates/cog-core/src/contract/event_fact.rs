@@ -802,6 +802,13 @@ pub trait EventStore: Send + Sync {
     fn writer(&self) -> &str;
     fn next_event_id(&self) -> String;
     async fn append(&self, event: FactEvent) -> crate::SFResult<()>;
+
+    /// The event already holding an idempotency identity, when the store can
+    /// answer. A store that does not track identities returns `None` and the
+    /// caller appends normally.
+    async fn event_id_for_idempotency(&self, _key: &str) -> crate::SFResult<Option<String>> {
+        Ok(None)
+    }
 }
 
 #[cfg(test)]
@@ -999,7 +1006,7 @@ mod tests {
         (
             "intent_triaged",
             "triaged",
-            "e08b0b3f04514ff4c53107eaae60d84c9cbd33539d9832d4ead87c12d279bba3",
+            "208bda509d76a91c8cc5e5bd3a502138d41b2edf37057ad02e3c0f02b9fee700",
         ),
         (
             "key",
@@ -1125,6 +1132,7 @@ mod tests {
             EventPayload::IntentTriaged(crate::contract::intent_events::IntentTriagedFact {
                 decision: "talk".into(),
                 reason: "只是问一句".into(),
+                delivers: String::new(),
                 task_id: String::new(),
                 causation: Some("id-1".into()),
                 actor: "conversation:no-work".into(),

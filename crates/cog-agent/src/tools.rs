@@ -6369,7 +6369,7 @@ pub mod builtins {
             assert_eq!(row["terminal"], "门禁只认它判的那个对象");
             assert_eq!(row["now"], "门禁仍认最后写它的那一方");
             assert_eq!(row["gap"], "还差把归属改回判定对象");
-            assert!(row["input"].get("ledger_item").is_none());
+            assert!(row["input"].get("cells").is_none());
             assert_eq!(row["id"].as_str(), Some(filed.task_id.as_str()));
         }
 

@@ -205,6 +205,18 @@ impl cog_core::EventStore for EventLogStore {
         <Self as cog_core::EventLog>::next_event_id(self)
     }
 
+    async fn event_id_for_idempotency(&self, key: &str) -> SFResult<Option<String>> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT event_id FROM cogneva_event_identity \
+              WHERE writer = $1 AND idempotency_key = $2 LIMIT 1",
+        )
+        .bind(&self.writer)
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(format!("read event identity: {e}")))
+    }
+
     async fn append(&self, event: cog_core::FactEvent) -> SFResult<()> {
         let event_id = event
             .event_id

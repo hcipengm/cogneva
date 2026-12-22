@@ -455,7 +455,7 @@ pub trait GoalSink: GoalReader {
 #[async_trait::async_trait]
 impl GoalSink for Arc<dyn OrchestratorControl> {
     async fn submit(&self, goal: &str, row: Task) -> cog_core::SFResult<Vec<String>> {
-        self.submit_goal_auto(goal, vec![row]).await
+        cog_core::submit_to_graph(self.as_ref(), goal, vec![row]).await
     }
 }
 
@@ -1180,23 +1180,32 @@ async fn message_stream_for(
         );
         let caller_claims = caller.as_ref().map(|Extension(claims)| claims);
         let arrival = record_a2a_arrival(state.as_ref(), &request.goal, caller_claims).await;
-        if let Some(id) = &arrival {
-            goal_row.input["intent_id"] = json!(id);
-        }
         let triage_actor = caller_claims
             .map(|claims| claims.sub.as_str())
             .filter(|sub| !sub.is_empty())
             .unwrap_or("a2a");
+        let delivers = goal_row.deliverable().as_str();
+        let mut prepared = cog_core::prepare_triage_with_delivers(
+            state.intent_events.as_ref(),
+            arrival.as_deref(),
+            &goal_id,
+            triage_actor,
+            "explicit a2a task submission",
+            delivers,
+        );
+        if let Some((triage_id, _)) = prepared.as_ref() {
+            goal_row.input["intent_id"] = json!(triage_id);
+        } else if let Some(id) = &arrival {
+            goal_row.input["intent_id"] = json!(id);
+        }
         // 提交在开流之前等它落地，理由与 `message/send` 是同一个：这一行要读不回来，
         // 流能给出的只有「这一行从没出现过」——而那与「提交被拒」是两件事，对端要等
         // 满一个截止时间才能听到前者。拒了就当场报一帧，理由照实说。
         let accepted = match accept_goal(&state.orchestrator, &request.goal, goal_row).await {
-            Ok(row) => {
-                record_a2a_triage(
+            Ok(_row) => {
+                cog_core::commit_prepared_triage(
                     state.intent_events.as_ref(),
-                    arrival.as_ref(),
-                    &row.id,
-                    triage_actor,
+                    prepared.take().map(|(_, event)| event),
                 )
                 .await;
                 Ok(())
@@ -1234,11 +1243,9 @@ async fn message_stream_for(
                             .into_response()
                     });
             }
-            record_a2a_triage(
+            cog_core::commit_prepared_triage(
                 state.intent_events.as_ref(),
-                arrival.as_ref(),
-                &goal_id,
-                triage_actor,
+                prepared.take().map(|(_, event)| event),
             )
             .await;
             tracing::info!(goal_id = %goal_id, "a2a message/stream lost the race to the same message and subscribes to the row it found");
@@ -1486,6 +1493,7 @@ async fn record_a2a_arrival(
     crate::intent::record(state.intent_events.as_ref(), intent, None).await
 }
 
+#[cfg(test)]
 async fn record_a2a_triage(
     events: Option<&Arc<dyn cog_core::EventStore>>,
     arrival: Option<&String>,
@@ -1588,22 +1596,31 @@ async fn rpc_message_send(
     );
     let caller_claims = caller.as_ref().map(|Extension(claims)| claims);
     let arrival = record_a2a_arrival(state.as_ref(), &request.goal, caller_claims).await;
-    if let Some(id) = &arrival {
-        goal_row.input["intent_id"] = json!(id);
-    }
     let triage_actor = caller_claims
         .map(|claims| claims.sub.as_str())
         .filter(|sub| !sub.is_empty())
         .unwrap_or("a2a");
+    let delivers = goal_row.deliverable().as_str();
+    let mut prepared = cog_core::prepare_triage_with_delivers(
+        state.intent_events.as_ref(),
+        arrival.as_deref(),
+        &goal_id,
+        triage_actor,
+        "explicit a2a task submission",
+        delivers,
+    );
+    if let Some((triage_id, _)) = prepared.as_ref() {
+        goal_row.input["intent_id"] = json!(triage_id);
+    } else if let Some(id) = &arrival {
+        goal_row.input["intent_id"] = json!(id);
+    }
     // 回执读的是库里的那一行，不是本地构造的这一份：受理之后状态可能已经被派工
     // 改过，对端要的是它现在是什么样。
     let row = match accept_goal(&orchestrator, &request.goal, goal_row).await {
         Ok(row) => {
-            record_a2a_triage(
+            cog_core::commit_prepared_triage(
                 state.intent_events.as_ref(),
-                arrival.as_ref(),
-                &row.id,
-                triage_actor,
+                prepared.take().map(|(_, event)| event),
             )
             .await;
             row
@@ -1613,6 +1630,11 @@ async fn rpc_message_send(
         // 这不等于「没受理」——库里有这一行就是受理了，回它。
         Err(reason) => match GoalReader::goal(&orchestrator, &goal_id).await {
             Ok(Some(existing)) if request.message_id.is_some() => {
+                cog_core::commit_prepared_triage(
+                    state.intent_events.as_ref(),
+                    prepared.take().map(|(_, event)| event),
+                )
+                .await;
                 tracing::info!(
                     goal_id = %goal_id,
                     "a2a message/send lost the race to the same message and answers the row it found"

@@ -84,7 +84,7 @@ pub struct PlannerOutput {
     /// 三份并存就会漂：判的地方与改的地方对不上，而谁也不会红。这一格存在之后，
     /// 那两格只作为兼容输入读，不再作为判据。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub items: Vec<cog_core::contract::ledger_item::LedgerItem>,
+    pub items: Vec<cog_core::contract::task_cells::TaskCells>,
     /// 这一类活是什么、这一类里怎样算做完——planner 交出来的**定义**，不是步骤表。
     ///
     /// 步骤表由执行的人自己排；定义才是判据审要对着读的那段话：它既约束「这一条
@@ -101,7 +101,7 @@ impl PlannerOutput {
     /// `acceptance` 派生出待办——那本来就是这一片「怎样算做完」的那句话，判据仍是
     /// 它，只是换了个更窄的载体。派生出来的是**借用**：`items` 为空时，调用方用
     /// [`Self::derived_items`] 拿到那份借来的清单。
-    pub fn ledger_items(&self) -> &[cog_core::contract::ledger_item::LedgerItem] {
+    pub fn task_cells(&self) -> &[cog_core::contract::task_cells::TaskCells] {
         &self.items
     }
 
@@ -109,22 +109,22 @@ impl PlannerOutput {
     ///
     /// 返回空表示这一份计划既没有 `items`、也没有任何一片写了验收：那是真的没有
     /// 可判的东西，不是「全部通过」。
-    pub fn derived_items(&self) -> Vec<cog_core::contract::ledger_item::LedgerItem> {
+    pub fn derived_items(&self) -> Vec<cog_core::contract::task_cells::TaskCells> {
         self.sub_tasks
             .iter()
             .filter(|t| !t.acceptance.is_empty())
-            .map(|t| cog_core::contract::ledger_item::LedgerItem {
+            .map(|t| cog_core::contract::task_cells::TaskCells {
                 id: t.id.clone(),
                 terminal: t.acceptance.join("\n"),
                 now: String::new(),
                 gap: String::new(),
-                state: cog_core::contract::ledger_item::LedgerState::Open,
+                state: cog_core::contract::task_cells::LedgerState::Open,
             })
             .collect()
     }
 
     /// 这一份计划要判的待办：契约写的优先，没写就从各片的验收派生。
-    pub fn judged_items(&self) -> Vec<cog_core::contract::ledger_item::LedgerItem> {
+    pub fn judged_items(&self) -> Vec<cog_core::contract::task_cells::TaskCells> {
         if self.items.is_empty() {
             self.derived_items()
         } else {
@@ -153,7 +153,7 @@ pub struct CriterionVerdict {
 }
 
 #[cfg(test)]
-mod ledger_items_tests {
+mod task_cells_tests {
     use super::*;
 
     /// 契约没点名 `items` 时，从每一片的 `acceptance` 派生：判据仍是那一句，

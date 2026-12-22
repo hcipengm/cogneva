@@ -64,7 +64,7 @@ fn cell_definitions() -> serde_json::Value {
 
 /// planner 的请求里是否还有条目缺「现在」或「差距」。三格已在同一次回答里
 /// 写齐时不再另调一次补读——那是同一份输入的第二次调用，只多花一次钱。
-fn readings_missing(items: &[cog_core::contract::ledger_item::LedgerItem]) -> bool {
+fn readings_missing(items: &[cog_core::contract::task_cells::TaskCells]) -> bool {
     items
         .iter()
         .any(|item| item.now.trim().is_empty() || item.gap.trim().is_empty())
@@ -80,7 +80,9 @@ fn built_in_plan_contract() -> serde_json::Value {
             "name": "string: short task name",
             "task_type": "string: the id of the executor this sub-task should be handed to, from task.input.executors, or a generic executor type if none of them fits",
             "input": {
-                "query": "string: everything the executor needs to accomplish this task"
+                "query": "string: everything the executor needs to accomplish this task",
+                "scope": "string: the surface, path, object, query or world state this work is expected to change",
+                "literal": "string: the measurable literal the declared surface must show when done"
             },
             "blocked_by": ["string: ids of tasks that must finish first, empty if none"],
             "acceptance": ["string: this sub-task's own criteria, each checkable true/false"],
@@ -116,9 +118,9 @@ fn built_in_plan_contract() -> serde_json::Value {
 
 /// 把读数补全的答案按 id 合回待办：不改终态、不增删条目，空的答案格保持原值。
 pub(crate) fn merge_readings(
-    items: Vec<cog_core::contract::ledger_item::LedgerItem>,
+    items: Vec<cog_core::contract::task_cells::TaskCells>,
     answers: &[(String, String, String)],
-) -> Vec<cog_core::contract::ledger_item::LedgerItem> {
+) -> Vec<cog_core::contract::task_cells::TaskCells> {
     items
         .into_iter()
         .map(|mut item| {
@@ -200,11 +202,11 @@ struct PreviousAttempt<'a> {
 }
 
 /// 从 planner 的同一次回答里取出每条意图的分诊结论：
-/// `(event_id, decision, reason, task_id)`。判成 talk 时不挂任务。
+/// `(event_id, decision, reason, task_id, delivers)`。判成 talk 时不挂任务。
 pub(crate) fn intent_decisions(
     result: &serde_json::Value,
     batch_task_id: &str,
-) -> Vec<(String, String, String, String)> {
+) -> Vec<(String, String, String, String, String)> {
     result
         .get("intents")
         .and_then(|v| v.as_array())
@@ -221,16 +223,24 @@ pub(crate) fn intent_decisions(
                         .and_then(|v| v.as_str())
                         .unwrap_or("planner triage")
                         .to_string();
-                    let task_id = if decision == "task" {
-                        row.get("task_id")
+                    let (task_id, delivers) = if decision == "task" {
+                        let delivers = row
+                            .get("delivers")
                             .and_then(|v| v.as_str())
-                            .filter(|t| !t.trim().is_empty())
-                            .unwrap_or(batch_task_id)
-                            .to_string()
+                            .and_then(cog_core::Deliverable::from_word)
+                            .unwrap_or(cog_core::Deliverable::Unstated);
+                        (
+                            row.get("task_id")
+                                .and_then(|v| v.as_str())
+                                .filter(|t| !t.trim().is_empty())
+                                .unwrap_or(batch_task_id)
+                                .to_string(),
+                            delivers.as_str().to_string(),
+                        )
                     } else {
-                        String::new()
+                        (String::new(), String::new())
                     };
-                    Some((event_id, decision, reason, task_id))
+                    Some((event_id, decision, reason, task_id, delivers))
                 })
                 .collect()
         })
@@ -290,12 +300,13 @@ impl PlannerActor {
         else {
             return;
         };
-        for (event_id, decision, reason, task_id) in intent_decisions(result, &task.id) {
-            for event in cog_core::intent_triaged_events(
+        for (event_id, decision, reason, task_id, delivers) in intent_decisions(result, &task.id) {
+            for event in cog_core::intent_triaged_events_with_delivers(
                 std::slice::from_ref(&event_id),
                 &decision,
                 &reason,
                 &task_id,
+                &delivers,
                 cog_core::roles::PLANNER,
                 chrono::Utc::now(),
             ) {
@@ -705,7 +716,7 @@ mod tests {
     fn planner_triage_answers_become_intent_decisions_and_talk_has_no_task() {
         let result = serde_json::json!({
             "intents": [
-                {"event_id": "e1", "decision": "task", "reason": "asks for a fix"},
+                {"event_id": "e1", "decision": "task", "reason": "asks for a fix", "delivers": "change"},
                 {"event_id": "e2", "decision": "talk", "reason": "answered already", "task_id": "ignored"},
                 {"event_id": "e3", "decision": "other", "reason": "invalid"}
             ]
@@ -718,12 +729,14 @@ mod tests {
                     "e1".to_string(),
                     "task".to_string(),
                     "asks for a fix".to_string(),
-                    "batch-task".to_string()
+                    "batch-task".to_string(),
+                    "change".to_string()
                 ),
                 (
                     "e2".to_string(),
                     "talk".to_string(),
                     "answered already".to_string(),
+                    String::new(),
                     String::new()
                 )
             ]
@@ -750,6 +763,16 @@ mod tests {
             contract["sub_tasks"][0]["input"]["observable_surfaces"].is_array()
                 || contract["sub_tasks"][0]["input"]["observable_surfaces"].is_object(),
             "planner contract must request observable surface declarations"
+        );
+        for key in ["scope", "literal"] {
+            assert!(
+                contract["sub_tasks"][0]["input"][key].is_string(),
+                "planner contract must request {key} for every sub-task"
+            );
+        }
+        assert!(
+            contract["intents"][0]["delivers"].is_string(),
+            "planner contract must ask each triaged task what it delivers"
         );
         let item = &contract["items"][0];
         for key in ["id", "terminal", "now", "gap"] {
@@ -864,8 +887,8 @@ mod tests {
     /// 三格齐时补读不该再发生；缺任一格才补。
     #[test]
     fn a_full_three_cell_answer_skips_the_extra_reading_call() {
-        use cog_core::contract::ledger_item::{LedgerItem, LedgerState};
-        let item = |now: &str, gap: &str| LedgerItem {
+        use cog_core::contract::task_cells::{LedgerState, TaskCells};
+        let item = |now: &str, gap: &str| TaskCells {
             id: "A".into(),
             terminal: "终态".into(),
             now: now.into(),
@@ -882,13 +905,13 @@ mod tests {
     /// 没有这次改动这条会红：合并不存在，第二次调用也就没法把答案落回待办。
     #[test]
     fn readings_fill_by_id_and_never_drop_a_row_or_blank_a_cell() {
-        use cog_core::contract::ledger_item::LedgerItem;
-        let item = |id: &str, now: &str, gap: &str| LedgerItem {
+        use cog_core::contract::task_cells::TaskCells;
+        let item = |id: &str, now: &str, gap: &str| TaskCells {
             id: id.into(),
             terminal: format!("{id} 做完的样子"),
             now: now.into(),
             gap: gap.into(),
-            state: cog_core::contract::ledger_item::LedgerState::Open,
+            state: cog_core::contract::task_cells::LedgerState::Open,
         };
         let merged = merge_readings(
             vec![item("A", "树上是旧的", "旧的差距"), item("B", "还没做", "")],

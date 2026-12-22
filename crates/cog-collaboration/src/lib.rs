@@ -13,7 +13,6 @@ pub mod collaboration_executor;
 pub mod config;
 pub mod hierarchy;
 pub mod ipc;
-pub mod meta_features;
 pub mod observable;
 pub mod pause_gate;
 pub mod profile;

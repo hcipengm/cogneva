@@ -271,12 +271,9 @@ fn task_change_measurement(
 ) -> cog_core::contract::change_ledger::ChangeMeasurement {
     use cog_core::contract::change_ledger::{ChangeIdentity, ChangeMeasurement, ChangeState};
     let identity = ChangeIdentity::for_task(task_id);
-    let state = if passed {
-        ChangeState::Landed
-    } else {
-        ChangeState::Pending
-    };
-    let mut measurement = ChangeMeasurement::new(identity, state);
+    // A passing completion review is not the tree's landing measurement: the
+    // row stays pending until a measurement of the world moves it.
+    let mut measurement = ChangeMeasurement::new(identity, ChangeState::Pending);
     if !passed {
         measurement.observation = Some(gap.to_string());
     }
@@ -1059,8 +1056,23 @@ impl RalphLoop {
         // 「终态不成立：哪一问」。只有一条都审不过时，才带着判词去问属主。
         let planned_once = match (planner_for_review, planned_once) {
             (Some(planner), Some(plan)) => {
+                let surface_registry =
+                    cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin();
+                let mut surfaces =
+                    cog_core::contract::observable_surface::surfaces_from_input(&request);
+                for sub_task in &plan.sub_tasks {
+                    surfaces.extend(cog_core::contract::observable_surface::surfaces_from_input(
+                        &sub_task.input,
+                    ));
+                }
                 let mut findings = evaluator
-                    .review_criteria(goal, &plan.items, plan.definition.as_deref())
+                    .review_criteria_with_surfaces(
+                        goal,
+                        &plan.items,
+                        plan.definition.as_deref(),
+                        &surfaces,
+                        &surface_registry,
+                    )
                     .await;
                 if findings.iter().any(|f| !f.ok) {
                     // 退回 planner 改一次：把不成立的那几条作为反馈问一次。
@@ -1084,8 +1096,23 @@ impl RalphLoop {
                             None,
                         )
                         .await;
+                    let mut revised_surfaces =
+                        cog_core::contract::observable_surface::surfaces_from_input(&request);
+                    for sub_task in &revised.sub_tasks {
+                        revised_surfaces.extend(
+                            cog_core::contract::observable_surface::surfaces_from_input(
+                                &sub_task.input,
+                            ),
+                        );
+                    }
                     findings = evaluator
-                        .review_criteria(goal, &revised.items, revised.definition.as_deref())
+                        .review_criteria_with_surfaces(
+                            goal,
+                            &revised.items,
+                            revised.definition.as_deref(),
+                            &revised_surfaces,
+                            &surface_registry,
+                        )
                         .await;
                     if findings.iter().any(|f| !f.ok) {
                         let refused: Vec<String> = findings
@@ -1485,17 +1512,53 @@ impl RalphLoop {
                 change_input.push_str(&artifact.content);
             }
         }
-        if !change_input.is_empty() {
-            if let Some(object) = verdict.as_object_mut() {
-                object.insert(
-                    "change_fingerprint".into(),
-                    serde_json::Value::String(
-                        cog_core::contract::observable_surface::normalized_diff_fingerprint(
-                            &change_input,
-                        ),
-                    ),
-                );
+        let mut surfaces = task.observable_surfaces();
+        for sub_task in &result.final_plan.sub_tasks {
+            surfaces.extend(cog_core::contract::observable_surface::surfaces_from_input(
+                &sub_task.input,
+            ));
+        }
+        let artifacts: Vec<(String, String, String)> = result
+            .final_generation
+            .artifacts
+            .iter()
+            .map(|artifact| {
+                (
+                    artifact.name.clone(),
+                    artifact.artifact_type.clone(),
+                    artifact.content.clone(),
+                )
+            })
+            .collect();
+        let world = cog_core::contract::observable_surface::SurfaceWorld {
+            artifacts: &artifacts,
+            before: None,
+            after: None,
+            root: None,
+            task_input: &task.input,
+        };
+        let registry =
+            cog_core::contract::observable_surface::SurfaceAdapterRegistry::with_builtin();
+        let fingerprint = if surfaces.is_empty() {
+            (!change_input.is_empty()).then(|| {
+                cog_core::contract::observable_surface::normalized_diff_fingerprint(&change_input)
+            })
+        } else {
+            match cog_core::contract::observable_surface::observation_fingerprint(
+                &surfaces, &world, &registry,
+            ) {
+                Ok(fingerprint) => fingerprint,
+                Err(reason) => {
+                    tracing::warn!(task_id, reason = %reason, "declared observable surface is unmeasured; no change fingerprint is claimed");
+                    None
+                }
             }
+        };
+        if let (Some(fingerprint), Some(object)) = (fingerprint, verdict.as_object_mut()) {
+            object.insert(
+                "change_fingerprint".into(),
+                serde_json::Value::String(fingerprint),
+            );
         }
         let feedback = result.final_evaluation.feedback.trim();
         let (now, gap) = if passed {
@@ -2864,13 +2927,13 @@ mod tests {
     /// 判据审：终态不是「做完的样子」时，判词必须说不成立并点名哪一问。
     #[tokio::test]
     async fn a_terminal_that_is_not_a_finished_state_is_refused() {
-        use cog_core::contract::ledger_item::{LedgerItem, LedgerState};
+        use cog_core::contract::task_cells::{LedgerState, TaskCells};
         let evaluator = EvaluatorActor::new(Arc::new(MockAgent {
             response: serde_json::json!({
                 "verdicts": [{"id": "N1", "ok": false, "reason": "describes an activity, not a finished state"}]
             }),
         }));
-        let items = vec![LedgerItem {
+        let items = vec![TaskCells {
             id: "N1".into(),
             terminal: "继续改进这个模块".into(),
             now: String::new(),
@@ -2893,11 +2956,11 @@ mod tests {
     /// 判据审答不出某一条时，那一条按**不成立**读：判不了不是通过。
     #[tokio::test]
     async fn a_review_that_answers_nothing_is_not_a_pass() {
-        use cog_core::contract::ledger_item::{LedgerItem, LedgerState};
+        use cog_core::contract::task_cells::{LedgerState, TaskCells};
         let evaluator = EvaluatorActor::new(Arc::new(MockAgent {
             response: serde_json::json!({ "verdicts": [] }),
         }));
-        let items = vec![LedgerItem {
+        let items = vec![TaskCells {
             id: "N2".into(),
             terminal: "三本账都只从事件流重建，删掉表能重建".into(),
             now: String::new(),
@@ -2912,13 +2975,13 @@ mod tests {
     /// 完成判：编辑之后对着终态再读一次树。判不说「到了」时，这一轮不能离开循环。
     #[tokio::test]
     async fn a_completion_review_that_did_not_read_done_is_not_done() {
-        use cog_core::contract::ledger_item::{LedgerItem, LedgerState};
+        use cog_core::contract::task_cells::{LedgerState, TaskCells};
         let evaluator = EvaluatorActor::new(Arc::new(MockAgent {
             response: serde_json::json!({
                 "verdicts": [{"id": "N3", "ok": false, "reason": "read crates/a/src/lib.rs; the branch is not there"}]
             }),
         }));
-        let items = vec![LedgerItem {
+        let items = vec![TaskCells {
             id: "N3".into(),
             terminal: "那个分支在 crates/a/src/lib.rs 里，且两处调用都走它".into(),
             now: "分支还没有".into(),
@@ -4167,7 +4230,7 @@ mod tests {
         assert_eq!(done.identity.scope, "task-7");
         assert_eq!(done.identity.literal, "");
         assert_eq!(done.identity.task_id.as_deref(), Some("task-7"));
-        assert_eq!(done.state, ChangeState::Landed);
+        assert_eq!(done.state, ChangeState::Pending);
         assert_eq!(done.observation, None);
 
         let failed = task_change_measurement("task-7", "the change is missing", false);

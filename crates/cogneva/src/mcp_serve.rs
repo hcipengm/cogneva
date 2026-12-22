@@ -88,6 +88,114 @@ pub async fn run_from_env() -> Result<(), Box<dyn std::error::Error>> {
         },
     );
 
+    // External MCP clients express an intent through the same arrival fact
+    // every other entry writes; triage happens downstream from the stream.
+    let intent_store: Arc<tokio::sync::OnceCell<Option<Arc<dyn cog_core::EventStore>>>> =
+        Arc::new(tokio::sync::OnceCell::new());
+    {
+        let cell = Arc::clone(&intent_store);
+        let tool = cog_core::Tool {
+            name: "submit_intent".into(),
+            description:
+                "Submit one arrival to the platform intent stream; the platform triages it later."
+                    .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "required": ["text"],
+                "properties": {
+                    "text": {"type": "string", "description": "The arrival's words, unchanged."},
+                    "source": {"type": "string", "description": "Optional entry source name; defaults to mcp."},
+                    "said_by": {"type": "string"},
+                    "addressed_to": {"type": "string"},
+                    "parent": {"type": "string"},
+                    "session": {"type": "string"},
+                    "external_id": {"type": "string", "description": "Source-scoped idempotency identity."}
+                }
+            }),
+            implementation: cog_core::ToolImplementation::Native(Arc::new(move |args| {
+                let cell = Arc::clone(&cell);
+                Box::pin(async move {
+                    let text = args
+                        .get("text")
+                        .and_then(|value| value.as_str())
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                        .ok_or_else(|| {
+                            cog_core::SFError::Validation(
+                                "submit_intent needs non-empty text".into(),
+                            )
+                        })?;
+                    let source = args
+                        .get("source")
+                        .and_then(|value| value.as_str())
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .unwrap_or("mcp")
+                        .to_string();
+                    let store = cell
+                        .get_or_init(|| async {
+                            let Ok(url) = std::env::var(cog_core::env::DATABASE_URL) else {
+                                return None;
+                            };
+                            match sqlx::PgPool::connect(&url).await {
+                                Ok(pool) => {
+                                    let store: Arc<dyn cog_core::EventStore> = Arc::new(
+                                        cog_storage::postgres::event_log::EventLogStore::new(
+                                            pool, "mcp",
+                                        ),
+                                    );
+                                    Some(store)
+                                }
+                                Err(error) => {
+                                    tracing::warn!(error = %error, "mcp submit_intent: database unreachable");
+                                    None
+                                }
+                            }
+                        })
+                        .await
+                        .clone()
+                        .ok_or_else(|| cog_core::SFError::Validation("the intent stream is not configured".into()))?;
+                    let mut row = cog_core::IntentRow::new(
+                        source.clone(),
+                        args.get("said_by")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or_default(),
+                        args.get("addressed_to")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or_default(),
+                        text,
+                        args.get("parent")
+                            .and_then(|value| value.as_str())
+                            .map(str::to_string),
+                    );
+                    row.session = args
+                        .get("session")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string);
+                    if let Some(external) = args
+                        .get("external_id")
+                        .and_then(|value| value.as_str())
+                        .filter(|value| !value.trim().is_empty())
+                    {
+                        row.idempotency_key = Some(format!("{source}:{}", external.trim()));
+                    }
+                    if let Some(key) = row.idempotency_key.as_deref() {
+                        if let Some(existing) = store.event_id_for_idempotency(key).await? {
+                            return Ok(serde_json::json!({ "event_id": existing }));
+                        }
+                    }
+                    let event_id = store.next_event_id();
+                    row.event_id = event_id.clone();
+                    store
+                        .append(cog_core::intent_received_event(&row, &event_id))
+                        .await?;
+                    Ok(serde_json::json!({ "event_id": event_id }))
+                })
+            })),
+        };
+        cog_core::ToolRegistry::register(&registry, tool);
+    }
+
     let definitions: Vec<ToolDefinition> = registry
         .list()
         .into_iter()

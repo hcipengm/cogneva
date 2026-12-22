@@ -50,6 +50,7 @@ pub mod health_check;
 pub mod host_ledger;
 pub mod hot_reload;
 pub mod import_change_records;
+pub mod intent_cli;
 pub mod keys;
 pub mod landing_states;
 pub mod ledger_import;

@@ -322,6 +322,7 @@ pub async fn dispatch_face_lifecycle(
     );
 }
 
+#[cfg(test)]
 async fn record_lifecycle_triage(
     events: Option<&Arc<dyn cog_core::EventStore>>,
     arrival: Option<&str>,
@@ -366,13 +367,21 @@ async fn submit(
             arrival = Some(event_id);
         }
     }
-    match orchestrator.submit_goal_auto(text, vec![row]).await {
+    match cog_core::submit_triaged_task(
+        events,
+        orchestrator,
+        arrival.as_deref(),
+        text,
+        row,
+        "face-lifecycle",
+        "face lifecycle question triaged as a task",
+    )
+    .await
+    {
         Ok(added) if added.is_empty() => {
-            record_lifecycle_triage(events, arrival.as_deref(), &id).await;
             info!(goal_id = %id, what, "face lifecycle: today's question is already queued")
         }
         Ok(added) => {
-            record_lifecycle_triage(events, arrival.as_deref(), &id).await;
             info!(
                 goal_id = %id,
                 what,

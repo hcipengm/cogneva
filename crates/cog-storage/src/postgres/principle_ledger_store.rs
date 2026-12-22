@@ -123,7 +123,11 @@ impl PostgresPrincipleLedgerStore {
         };
         Ok(PrincipleRow {
             slug: row.try_get("slug").map_err(|e| format!("slug: {e}"))?,
-            themes: Vec::new(),
+            themes: {
+                let text: String = row.try_get("themes").map_err(|e| format!("themes: {e}"))?;
+                serde_json::from_str::<Vec<String>>(&text)
+                    .map_err(|e| format!("themes column is not a JSON array: {e}"))?
+            },
             lead: row.try_get("lead").map_err(|e| format!("lead: {e}"))?,
             carrier_path: row
                 .try_get("carrier_path")

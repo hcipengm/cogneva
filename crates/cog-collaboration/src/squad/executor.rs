@@ -898,70 +898,39 @@ fn build_contributions_from_verdict(
         })
         .unwrap_or_default();
 
-    // Pipeline 快照在顶层包含 plan / generation / evaluation
-    let has_pipeline_shape = snapshot.get("plan").is_some() || snapshot.get("final_plan").is_some();
+    let plan = snapshot.get("final_plan").or(snapshot.get("plan")).cloned();
+    let generation = snapshot
+        .get("final_generation")
+        .or(snapshot.get("generation"))
+        .cloned();
+    let evaluation_value = snapshot
+        .get("final_evaluation")
+        .or(snapshot.get("evaluation"))
+        .cloned();
 
-    if has_pipeline_shape {
-        let plan = snapshot.get("final_plan").or(snapshot.get("plan")).cloned();
-        let generation = snapshot
-            .get("final_generation")
-            .or(snapshot.get("generation"))
-            .cloned();
-        let evaluation_value = snapshot
-            .get("final_evaluation")
-            .or(snapshot.get("evaluation"))
-            .cloned();
-
-        vec![
-            cog_core::AgentSquadContribution {
-                agent_id: format!("{}:planner", squad_id),
-                role: cog_core::roles::PLANNER.into(),
-                learnings: Vec::new(),
-                errors: Vec::new(),
-                result: plan,
-            },
-            cog_core::AgentSquadContribution {
-                agent_id: format!("{}:generator", squad_id),
-                role: cog_core::roles::GENERATOR.into(),
-                learnings,
-                errors,
-                result: generation,
-            },
-            cog_core::AgentSquadContribution {
-                agent_id: format!("{}:evaluator", squad_id),
-                role: cog_core::roles::EVALUATOR.into(),
-                learnings: Vec::new(),
-                errors: Vec::new(),
-                result: evaluation_value,
-            },
-        ]
-    } else {
-        // Roundtable 模式：所有角色共享同一个 roundtable 结果
-        let rt = snapshot.get("roundtable").cloned().or(Some(snapshot));
-        vec![
-            cog_core::AgentSquadContribution {
-                agent_id: format!("{}:planner", squad_id),
-                role: cog_core::roles::PLANNER.into(),
-                learnings: Vec::new(),
-                errors: Vec::new(),
-                result: rt.clone(),
-            },
-            cog_core::AgentSquadContribution {
-                agent_id: format!("{}:generator", squad_id),
-                role: cog_core::roles::GENERATOR.into(),
-                learnings,
-                errors,
-                result: rt.clone(),
-            },
-            cog_core::AgentSquadContribution {
-                agent_id: format!("{}:evaluator", squad_id),
-                role: cog_core::roles::EVALUATOR.into(),
-                learnings: Vec::new(),
-                errors: Vec::new(),
-                result: rt,
-            },
-        ]
-    }
+    vec![
+        cog_core::AgentSquadContribution {
+            agent_id: format!("{}:planner", squad_id),
+            role: cog_core::roles::PLANNER.into(),
+            learnings: Vec::new(),
+            errors: Vec::new(),
+            result: plan,
+        },
+        cog_core::AgentSquadContribution {
+            agent_id: format!("{}:generator", squad_id),
+            role: cog_core::roles::GENERATOR.into(),
+            learnings,
+            errors,
+            result: generation,
+        },
+        cog_core::AgentSquadContribution {
+            agent_id: format!("{}:evaluator", squad_id),
+            role: cog_core::roles::EVALUATOR.into(),
+            learnings: Vec::new(),
+            errors: Vec::new(),
+            result: evaluation_value,
+        },
+    ]
 }
 
 /// 迭代快照与通过结果对评估结果的落点不同（`evaluation` / `final_evaluation`），
@@ -1456,7 +1425,7 @@ mod tests {
     }
 
     #[test]
-    fn roundtable_snapshot_also_feeds_learnings() {
+    fn a_snapshot_without_a_plan_still_feeds_learning() {
         let verdict = RalphVerdict::Unrecoverable {
             reason: "max iterations".into(),
             iterations: 50,
@@ -1464,10 +1433,9 @@ mod tests {
                 iteration: 50,
                 reset_strategy: ResetStrategy::Identical,
                 pge_passed: false,
-                feedback: "roundtable rejected".into(),
+                feedback: "generation rejected".into(),
                 snapshot: serde_json::json!({
-                    "roundtable": {"transcript": []},
-                    "evaluation": evaluation_json("partial", "roundtable rejected"),
+                    "evaluation": evaluation_json("partial", "generation rejected"),
                 }),
                 progress: None,
                 run_id: None,
@@ -1479,8 +1447,7 @@ mod tests {
             .iter()
             .find(|c| c.role == "generator")
             .expect("generator contribution");
-        // 摘要取自终止原因，不是最后一轮的反馈；第二轮桌的快照形状（无 plan、
-        // 只有 roundtable + evaluation）仍然要能贡献评分细则。
+        // 摘要取自终止原因，不是最后一轮的反馈；没有 plan 的快照仍能贡献评分细则。
         assert_eq!(generator.learnings.len(), 1);
         assert_eq!(generator.learnings[0].summary, "max iterations");
         assert!(matches!(

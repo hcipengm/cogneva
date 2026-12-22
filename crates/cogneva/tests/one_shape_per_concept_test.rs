@@ -19,7 +19,7 @@ fn one_function_decides_what_the_batch_is() {
         .parent()
         .and_then(|p| p.parent())
         .expect("workspace root");
-    let contract = read(root, "crates/cog-core/src/contract/ledger_item.rs");
+    let contract = read(root, "crates/cog-core/src/contract/task_cells.rs");
     assert_eq!(
         contract.matches("pub fn select_batch").count(),
         1,

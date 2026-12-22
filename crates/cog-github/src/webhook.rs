@@ -79,6 +79,31 @@ pub fn extract_gitee_issue_number(
     }
 }
 
+/// 从 Gitee Pull Request / Note Hook 提取需要处理的 PR 号。
+pub fn extract_gitee_pull_request_number(
+    event: &str,
+    action: &str,
+    payload: &serde_json::Value,
+) -> Option<u64> {
+    let ev = event
+        .trim_end_matches(" Hook")
+        .trim()
+        .to_ascii_lowercase()
+        .replace(' ', "_");
+    let pr = &payload["pull_request"];
+    let number = pr["number"]
+        .as_u64()
+        .or_else(|| pr["iid"].as_u64())
+        .or_else(|| payload["number"].as_u64());
+    match (ev.as_str(), action) {
+        ("pull_request" | "merge_request", "open" | "update" | "reopen" | "opened" | "edited") => {
+            number
+        }
+        ("note", "comment") if payload["noteable_type"].as_str() == Some("PullRequest") => number,
+        _ => None,
+    }
+}
+
 /// 从 workflow_run completed 事件提取 CI 失败信息（conclusion=failure）。
 pub fn extract_ci_failure(
     event: &str,
@@ -155,6 +180,25 @@ async fn dispatch_platform_event(
                 (StatusCode::INTERNAL_SERVER_ERROR, "processing failed").into_response()
             }
         };
+    }
+
+    if matches!(platform, PlatformKind::Gitee) {
+        if let Some(pr_number) = extract_gitee_pull_request_number(event, &action, &payload) {
+            let mut loop_ = discovery_loop.lock().await;
+            if loop_.is_self_comment_event(true, event, &action, &payload) {
+                tracing::info!(pr = pr_number, "忽略机器人自发评论事件");
+                return (StatusCode::OK, "self event ignored").into_response();
+            }
+            tracing::info!(pr = pr_number, event = %event, action = %action, "Webhook 事件驱动 PR 处理");
+            return match loop_.process_pull_request_event(pr_number).await {
+                Ok(true) => (StatusCode::OK, "processed").into_response(),
+                Ok(false) => (StatusCode::OK, "pull request not found").into_response(),
+                Err(e) => {
+                    tracing::warn!(pr = pr_number, error = %e, "Webhook PR 事件处理失败");
+                    (StatusCode::INTERNAL_SERVER_ERROR, "processing failed").into_response()
+                }
+            };
+        }
     }
 
     if matches!(platform, PlatformKind::Github) {
@@ -389,11 +433,23 @@ mod tests {
         let note_on_pr = serde_json::json!({
             "action": "comment",
             "noteable_type": "PullRequest",
-            "issue": {"id": 77}
+            "pull_request": {"number": 9}
         });
         assert_eq!(
             extract_gitee_issue_number("Note Hook", "comment", &note_on_pr),
             None
+        );
+        assert_eq!(
+            extract_gitee_pull_request_number("Note Hook", "comment", &note_on_pr),
+            Some(9)
+        );
+        let pr_hook = serde_json::json!({
+            "action": "open",
+            "pull_request": {"number": 12, "id": 99}
+        });
+        assert_eq!(
+            extract_gitee_pull_request_number("Pull Request Hook", "open", &pr_hook),
+            Some(12)
         );
     }
 

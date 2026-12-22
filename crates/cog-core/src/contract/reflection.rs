@@ -1974,8 +1974,6 @@ pub struct SquadReflectionResult {
     pub task_id: String,
     pub patterns: Vec<Pattern>,
     pub learnings: Vec<Learning>,
-    pub upgrade_recommended: bool,
-    pub upgrade_reason: Option<String>,
 }
 
 /// Aggregates individual-agent learnings into squad-level insights.
@@ -1989,38 +1987,11 @@ pub trait SquadReflection: Send + Sync {
         contributions: &[AgentSquadContribution],
         retry_count: u32,
     ) -> crate::SFResult<SquadReflectionResult>;
-
-    /// Detect disagreement patterns in a Roundtable (plan vs generation mismatch).
-    async fn detect_disagreements(&self, contributions: &[AgentSquadContribution])
-        -> Vec<Learning>;
-
-    /// Detect signals that suggest upgrading Pipeline → Roundtable.
-    async fn detect_upgrade_signals(
-        &self,
-        contributions: &[AgentSquadContribution],
-        retry_count: u32,
-    ) -> Vec<Learning>;
 }
 
 // ============================================================================
 // Meta-learning types
 // ============================================================================
-
-/// Features extracted from a task that serve as input to the mode selector.
-///
-/// These are recorded context, not a grouping key: which observations the
-/// engine learns from together is decided by [`DecisionGroupKey`], so a field
-/// that happens to vary per task (a goal, a tag) cannot silently become the
-/// grouping.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TaskFeatures {
-    pub task_type: String,
-    pub domain_tags: Vec<String>,
-    pub estimated_complexity: f32,
-    pub has_external_dependencies: bool,
-    pub historical_success_rate: f32,
-    pub required_skills: Vec<String>,
-}
 
 /// The observation group a decision's outcome belongs to.
 ///
@@ -2052,15 +2023,6 @@ impl std::fmt::Display for DecisionGroupKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
-}
-
-/// Recommendation returned by the meta-learning engine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModeRecommendation {
-    Pipeline,
-    Roundtable,
-    /// Not enough data — fall back to the fixed-threshold heuristic.
-    UseDefault,
 }
 
 /// Generic decision category for the meta-learning engine.
@@ -2331,25 +2293,9 @@ impl ErrorEntry {
     }
 }
 
-/// Lightweight trait abstracting the meta-learning mode selector.
+/// Lightweight trait abstracting the meta-learning decision learner.
 #[async_trait::async_trait]
 pub trait MetaLearning: Send + Sync + std::fmt::Debug {
-    /// Recommend a mode for the given decision group.
-    async fn recommend_mode(&self, group: &DecisionGroupKey) -> ModeRecommendation;
-
-    /// Record the actual outcome of a mode decision so the model can learn.
-    /// `features` is the recorded context; the group is passed separately so
-    /// the two sides of the decision cannot group the observation differently.
-    async fn record_outcome(
-        &self,
-        group: &DecisionGroupKey,
-        features: &TaskFeatures,
-        selected_mode: &str,
-        success: bool,
-        score: f32,
-        latency_ms: u64,
-    ) -> crate::SFResult<()>;
-
     /// Recommend a decision for the given category based on historical data.
     async fn recommend(
         &self,

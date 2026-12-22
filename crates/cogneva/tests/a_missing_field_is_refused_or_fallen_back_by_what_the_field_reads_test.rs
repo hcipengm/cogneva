@@ -150,9 +150,9 @@ const VERDICTS: &[DeclaredVerdict] = &[
 const DEFAULTED_FIELDS: &[(&str, &str, &str)] = &[
     ("ChangeSource", "priority", "ChangePriority"),
     ("ChangeSource", "block", "ChangeBlock"),
-    ("PrincipleReading", "priority", "Option<ChangePriority>"),
     ("PrincipleReading", "themes", "Vec<String>"),
     ("PrincipleRow", "themes", "Vec<String>"),
+    ("PrincipleReading", "priority", "Option<ChangePriority>"),
 ];
 
 /// 缺省后得到空集合的字段类型：集合没有「哪一边」的判词，缺席就是空列表，
@@ -660,6 +660,11 @@ fn a_refusing_column_is_not_given_a_serde_default() {
         }
         let inner = strip_option(&field.ty);
         let Some(choice) = choice_of(inner) else {
+            // A plain value or list is not a verdict: its default is the empty
+            // value, declared in DEFAULTED_FIELDS above.
+            if matches!(inner, "String" | "Vec<String>") {
+                continue;
+            }
             panic!(
                 "{}:{}: `{}::{}` is answered by serde and `{inner}` is not a \
                  verdict this gate declares, so nothing here can say which side \

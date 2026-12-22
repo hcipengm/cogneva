@@ -495,6 +495,10 @@ const UNREGISTERED: &[(&str, Unread)] = &[
         Unread::Gap("turns that met a process with no intent sink installed, which is an assembly mistake rather than a store fault and is why it is a counter of its own; unread today, and the reader owed is the same rule on the increase, so an assembled-without-a-sink deploy is told apart from one that simply had no traffic"),
     ),
     (
+        "cogneva_intent_unattributed_total",
+        Unread::Gap("arrivals whose source is outside the registered intent-source table; the reader owed is a rule on the increase, so an unregistered entry channel is told apart from ordinary traffic"),
+    ),
+    (
         "cogneva_easytier_key_age_seconds",
         Unread::Gap("the age itself, published beside the overdue flag the key-age rule pages on; no rule reads the raw age, because a threshold on it would be a second copy of the ceiling the flag already carries"),
     ),
@@ -644,7 +648,7 @@ const UNREGISTERED: &[(&str, Unread)] = &[
 /// is worthless while nobody reads it. The reader owed for the two that matter
 /// is a rule on the increase over the alert window; the third is their
 /// denominator.
-const GAPS_AT_SCRAPE_CENSUS: usize = 11;
+const GAPS_AT_SCRAPE_CENSUS: usize = 12;
 
 /// How many scrape-only series are carried by a produced table and by nothing
 /// that reads them.

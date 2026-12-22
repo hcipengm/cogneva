@@ -552,6 +552,9 @@ pub struct AgentRuntime {
     /// 这一轮真的读进提示词的那几条。交给网关发一帧，让「加载了什么」在对话
     /// 里看得见，而不只是「配了」。
     memory_loaded: Vec<crate::memory::MemoryEntry>,
+    /// The stable prefix of the last prompt this runtime sent, for the
+    /// pre-send cache self-check: the next request must extend it byte-for-byte.
+    last_prompt_prefix: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 /// The token census of one run: every billed LLM call the run made, folded into
@@ -1273,6 +1276,7 @@ impl AgentRuntime {
             memory_note: None,
             memory_source: None,
             memory_loaded: Vec::new(),
+            last_prompt_prefix: None,
         }
     }
 
@@ -1292,6 +1296,7 @@ impl AgentRuntime {
         self.state = RuntimeState::Idle;
         self.steps.clear();
         self.start_time = None;
+        self.last_prompt_prefix = None;
     }
 
     /// Hand this loop its own rule account.
@@ -4117,6 +4122,33 @@ impl AgentRuntime {
         }
         .with_actor(&self.actor_label());
         let options = self.stamp_task(options);
+
+        // 发送前自检：下一次请求的稳定前缀必须以本次请求的字节开头。断了要
+        // 说出断在哪一层，不把它吞成一个更低的命中率。
+        if let (Ok(messages_value), Ok(tools_value)) = (
+            serde_json::to_value(&messages),
+            serde_json::to_value(&options.tools),
+        ) {
+            let body = serde_json::json!({
+                "model": options.model,
+                "tools": tools_value,
+                "messages": messages_value,
+            });
+            if let Some(body) = body.as_object() {
+                if let Some(previous) = self.last_prompt_prefix.as_ref() {
+                    if !cog_core::contract::prompt_prefix::extends(previous, body) {
+                        let layer =
+                            cog_core::contract::prompt_prefix::classify_break(previous, body);
+                        tracing::debug!(
+                            agent_id = %self.config.agent_id,
+                            break_layer = layer.as_str(),
+                            "prompt prefix broke before sending; the next request no longer starts with the previous bytes"
+                        );
+                    }
+                }
+                self.last_prompt_prefix = Some(body.clone());
+            }
+        }
 
         // 同一份请求在上游自报的等待之内只发一次。上面重放它的那些层（pipeline
         // 的 attempt、ralph 的下一轮）拿不到这一层发过的字节，所以它们以为自己在

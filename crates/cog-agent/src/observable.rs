@@ -1674,8 +1674,8 @@ mod tests {
         o.publish_roster(vec![
             ("planner-1".to_string(), "planner".to_string(), now, true),
             (
-                "mode-selector".to_string(),
-                "mode_selector".to_string(),
+                "background-loop".to_string(),
+                "background_loop".to_string(),
                 now,
                 false,
             ),
@@ -1692,7 +1692,7 @@ mod tests {
                 .and_then(|m| m.labels.get(crate::LABEL_LIFETIME).map(String::as_str))
         };
         assert_eq!(lifetime_of("planner"), Some("task"));
-        assert_eq!(lifetime_of("mode_selector"), Some("process"));
+        assert_eq!(lifetime_of("background_loop"), Some("process"));
     }
 
     /// One role can hold both lifetimes at once, and they are two populations.
