@@ -557,6 +557,7 @@ async fn download_object_to_file_inner(
                 if with_range {
                     request = request.header(reqwest::header::RANGE, "bytes=0-0");
                 }
+                // wall: 等=预签名 GET 的响应头 / 等不到=本次下载失败，临时文件由调用方清理、上层按对象重试 / 续跑=能，下一次先试探对象是否支持范围传输
                 match tokio::time::timeout(
                     cog_storage::backends::object_backends::BACKEND_CALL_TIMEOUT,
                     request.send(),
