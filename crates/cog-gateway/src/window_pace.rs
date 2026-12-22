@@ -443,8 +443,8 @@ pub fn wait_until_reopened(pace: &LlmWindowPace, rate_per_sec: f64, now_unix: i6
 /// instant that serves a blocked caller is the next boundary — never a
 /// synthetic ramp accrual inside the window. When the boundary is still in the
 /// future, that instant is itself the next opening.
-pub fn wait_secs(pace: &LlmWindowPace, _rate_per_sec: f64, now_unix: i64) -> Option<u64> {
-    if !pace.blocked() {
+pub fn wait_secs(pace: &LlmWindowPace, rate_per_sec: f64, now_unix: i64) -> Option<u64> {
+    if !pace.blocked() || rate_per_sec <= 0.0 {
         return None;
     }
     let window_secs = pace.window_secs as i64;
@@ -457,7 +457,11 @@ pub fn wait_secs(pace: &LlmWindowPace, _rate_per_sec: f64, now_unix: i64) -> Opt
         };
         return Some((boundary - now_unix).max(1) as u64);
     }
-    Some(60)
+    let shortfall = pace
+        .spent_tokens
+        .saturating_add(pace.reserve_tokens)
+        .saturating_sub(pace.allowance_tokens);
+    Some((shortfall as f64 / rate_per_sec).ceil().max(1.0) as u64)
 }
 
 /// Folds the measured members into the pool-level report.
@@ -681,7 +685,10 @@ mod tests {
         pool.add(&month(), 2_000_000, now);
         let report = pool.finish(500, 5);
         assert_eq!(report.measured_upstreams, 2);
-        assert_eq!(report.allowance_tokens, 20_000_000, "两家各摊到一千万");
+        assert_eq!(
+            report.allowance_tokens, 60_000_000,
+            "两家各自整整一窗的容量"
+        );
         assert_eq!(report.spent_tokens, 3_000_000);
         assert_eq!(report.window_secs, (30 * DAY) as u64);
         // 窗还没翻，起点就是上一次烧穿的时刻——两家看到的是同一个起点。
@@ -776,32 +783,25 @@ mod tests {
     }
 
     #[test]
-    fn the_allowance_is_the_capacity_spread_over_the_window() {
+    fn the_allowance_is_the_windows_full_capacity_once_it_opens() {
         let m = month();
-        assert_eq!(m.allowance_at(1_000_000), 0, "a window starts with nothing");
-        assert_eq!(m.allowance_at(1_000_000 + 10 * DAY), 10_000_000);
-        assert_eq!(m.allowance_at(1_000_000 + 20 * DAY), 20_000_000);
-        // One second before the window ends, essentially the whole capacity is
-        // available -- and never more: the last second is not rounded up.
-        let last_second = (30 * DAY) as u64 - 1;
         assert_eq!(
-            m.allowance_at(1_000_000 + 30 * DAY - 1),
-            (30_000_000u64 * last_second) / (30 * DAY) as u64
+            m.allowance_at(1_000_000),
+            30_000_000,
+            "窗口一开就拿到量到的整窗额度，而不是从零匀速爬坡"
         );
+        assert_eq!(m.allowance_at(1_000_000 + 10 * DAY), 30_000_000);
+        assert_eq!(m.allowance_at(1_000_000 + 20 * DAY), 30_000_000);
+        assert_eq!(m.allowance_at(1_000_000 + 30 * DAY - 1), 30_000_000);
     }
 
     #[test]
-    fn the_window_rolls_over_and_the_clock_restarts() {
+    fn the_window_rolls_over_and_each_window_has_full_capacity() {
         let m = month();
         let start = m.window_start_at(1_000_000 + 30 * DAY + 5);
         assert_eq!(start, 1_000_000 + 30 * DAY);
-        // Five seconds into the second window is 5/30d of the capacity, which
-        // rounds down to nothing -- the line restarts at zero and climbs.
-        assert_eq!(
-            m.allowance_at(1_000_000 + 30 * DAY + 5),
-            (30_000_000u64 * 5) / 2_592_000
-        );
-        assert_eq!(m.allowance_at(1_000_000 + 45 * DAY), 15_000_000);
+        assert_eq!(m.allowance_at(1_000_000 + 30 * DAY + 5), 30_000_000);
+        assert_eq!(m.allowance_at(1_000_000 + 45 * DAY), 30_000_000);
     }
 
     #[test]
@@ -946,10 +946,8 @@ mod tests {
         assert_eq!(window_end(evidence), Some(resumed));
         let measured = measured_window(evidence, 17_284_171, None).expect("a resume is evidence");
         assert_eq!(measured.burned_at_unix, resumed);
-        // The new window starts empty, not with the days between exhaustion and
-        // the reset banked as elapsed time.
-        assert_eq!(measured.allowance_at(resumed), 0);
-        assert_eq!(measured.allowance_at(resumed + 7 * DAY / 2), 17_284_171 / 2);
+        assert_eq!(measured.allowance_at(resumed), 17_284_171);
+        assert_eq!(measured.allowance_at(resumed + 7 * DAY / 2), 17_284_171);
     }
 
     #[test]
@@ -976,15 +974,13 @@ mod tests {
         let measured = measured_window(evidence, 17_284_171, None).expect("a resume is evidence");
         assert_eq!(measured.burned_at_unix, resumed);
         assert_eq!(measured.window_start_at(now), resumed);
-        // Two days into the window the allowance is two sevenths, not the
-        // fifth the wall would have implied.
-        assert_eq!(measured.allowance_at(now), 17_284_171 * 2 / 7);
-        // And it rolls forward at the real reset rather than reopening there.
+        assert_eq!(measured.allowance_at(now), 17_284_171);
+        // And it rolls forward at the real reset with a fresh full capacity.
         assert_eq!(
             measured.window_start_at(resumed + 7 * DAY),
             resumed + 7 * DAY
         );
-        assert_eq!(measured.allowance_at(resumed + 7 * DAY), 0);
+        assert_eq!(measured.allowance_at(resumed + 7 * DAY), 17_284_171);
     }
 
     #[test]
@@ -1038,12 +1034,11 @@ mod tests {
             2_000_000 + 3 * DAY,
             "the window ends where the upstream said it does"
         );
-        // At the reset the next window starts with nothing spent, not with the
-        // three days between exhaustion and reset already banked.
-        assert_eq!(measured.allowance_at(2_000_000 + 3 * DAY), 0);
+        // At the reset the next window opens with its full measured capacity.
+        assert_eq!(measured.allowance_at(2_000_000 + 3 * DAY), 30_000_000);
         assert_eq!(
             measured.allowance_at(2_000_000 + 3 * DAY + 15 * DAY),
-            15_000_000
+            30_000_000
         );
     }
 
@@ -1102,8 +1097,8 @@ mod tests {
         assert_eq!(window_end(evidence), Some(now + DAY));
         let measured = measured_window(evidence, 138_000_000, None).expect("live evidence counts");
         assert_eq!(measured.burned_at_unix, now + DAY);
-        assert_eq!(measured.allowance_at(now + DAY), 0);
-        assert_eq!(measured.allowance_at(now + DAY + 7 * DAY / 2), 69_000_000);
+        assert_eq!(measured.allowance_at(now + DAY), 138_000_000);
+        assert_eq!(measured.allowance_at(now + DAY + 7 * DAY / 2), 138_000_000);
     }
 
     #[test]
@@ -1158,12 +1153,12 @@ mod tests {
     }
 
     #[test]
-    fn the_wait_covers_the_shortfall_at_the_window_rate() {
+    fn a_blocked_window_waits_for_its_boundary() {
         let m = month();
         let pace = LlmWindowPace {
             measured_upstreams: 1,
-            allowance_tokens: 10_000_000,
-            spent_tokens: 10_200_000,
+            allowance_tokens: m.capacity_tokens,
+            spent_tokens: 29_900_000,
             reserve_tokens: 300_000,
             reserve_population: 7,
             window_secs: m.window_secs,
@@ -1172,16 +1167,12 @@ mod tests {
         let rate = allowance_rate(m.capacity_tokens, m.window_secs);
         let now = m.burned_at_unix + 10 * DAY;
         let wait = wait_secs(&pace, rate, now).expect("blocked, so it names a wait");
-        // 500k short at 1M/day is about half a day.
-        assert!((wait as i64 - DAY / 2).abs() <= 5, "waited {wait}s");
+        assert!((wait as i64 - 20 * DAY).abs() <= 5, "waited {wait}s");
     }
 
     #[test]
-    fn a_spent_window_waits_past_its_reset_and_the_next_ramp() {
+    fn a_spent_window_waits_for_its_reset() {
         let m = month();
-        // The whole capacity is spent: the shortfall against the live allowance
-        // is one job's worth, which is also the steady-state admission interval
-        // -- exactly the number that never becomes true.
         let pace = LlmWindowPace {
             measured_upstreams: 1,
             allowance_tokens: 30_000_000,
@@ -1194,32 +1185,15 @@ mod tests {
         let rate = allowance_rate(m.capacity_tokens, m.window_secs);
         let now = m.burned_at_unix + 10 * DAY;
         let wait = wait_secs(&pace, rate, now).expect("blocked, so it names a wait");
-        // 20 days to the boundary, then one more day for the reserve to accrue.
-        let expected = 21 * DAY;
+        let expected = 20 * DAY;
         assert!(
             (wait as i64 - expected).abs() <= 5,
-            "a spent window must wait for the reset plus the next ramp: waited {wait}s"
-        );
-
-        // The shortfall reading would have said one day, and a caller honouring
-        // that comes back into the same wall ~21 times before it can serve.
-        let shortfall =
-            (pace.spent_tokens + pace.reserve_tokens - pace.allowance_tokens) as f64 / rate;
-        assert!(
-            shortfall.ceil() as i64 <= DAY,
-            "the old reading was {shortfall}s"
+            "a spent window must wait for its reset: waited {wait}s"
         );
     }
 
-    /// 2026-10-18 的现场数字，整组钉住：上一窗烧穿（138,762,822 / 138,762,822），
-    /// 边界 1,792,339,200 在 11.5 小时后，reserve 570,831。
-    ///
-    /// 旧算式按「短差 ÷ 速率」报 2,488 秒（41 分钟，那正是稳态放行间隔），与
-    /// 真实可入账时刻差 17 倍。新算式报「到边界的 41,549 秒 + 新窗斜坡补满一件
-    /// 任务的 2,488 秒」= 44,037 秒。边界那一刻的 allowance 恰好是 0，提前一秒
-    /// 回来照样被拒——答案是边界加斜坡，不是边界本身。
     #[test]
-    fn the_live_burned_window_names_the_boundary_plus_the_ramp() {
+    fn the_live_burned_window_names_the_boundary() {
         let pace = LlmWindowPace {
             measured_upstreams: 1,
             allowance_tokens: 0,
@@ -1230,19 +1204,16 @@ mod tests {
             window_start_unix: 1_792_339_200,
         };
         let rate = allowance_rate(138_762_822, 604_800);
-        assert_eq!(wait_secs(&pace, rate, 1_792_297_651), Some(44_037));
+        assert_eq!(wait_secs(&pace, rate, 1_792_297_651), Some(41_549));
     }
 
     #[test]
-    fn a_window_that_still_fits_reports_the_ramp_and_not_the_reset() {
+    fn a_window_that_cannot_fit_one_more_job_waits_for_its_reset() {
         let m = month();
-        // Room for one more whole job, but not right now: the ramp reaches the
-        // target in the middle of the window, so the answer is that instant --
-        // not the boundary.
         let pace = LlmWindowPace {
             measured_upstreams: 1,
-            allowance_tokens: 10_000_000,
-            spent_tokens: 10_000_000,
+            allowance_tokens: 30_000_000,
+            spent_tokens: 29_500_000,
             reserve_tokens: 1_000_000,
             reserve_population: 7,
             window_secs: m.window_secs,
@@ -1252,8 +1223,8 @@ mod tests {
         let now = m.burned_at_unix + 10 * DAY;
         let wait = wait_secs(&pace, rate, now).expect("blocked, so it names a wait");
         assert!(
-            (wait as i64 - DAY).abs() <= 5,
-            "one day of ramp, not the twenty left in the window: waited {wait}s"
+            (wait as i64 - 20 * DAY).abs() <= 5,
+            "remaining capacity cannot fit one job, so wait for the reset: waited {wait}s"
         );
     }
 
@@ -1278,18 +1249,11 @@ mod tests {
         };
         let rate = allowance_rate(4_006_951, window_secs);
         assert!(pace.blocked());
-        assert_eq!(
-            wait_secs(&pace, rate, now),
-            Some(1),
-            "坡度把已经收走的额度当成还能攒出来，这一格是下面那条的对照"
-        );
-        let wait = wait_until_reopened(&pace, rate, now).expect("blocked, so it names a wait");
         let boundary = start + window_secs as i64;
-        let expected = (boundary - now) as f64 + 358_030.0 / rate;
-        assert!(
-            (wait as f64 - expected).abs() <= 60.0,
-            "答复是边界加新一窗攒够预留的那一段，实际等了 {wait}s，应约 {expected}s"
-        );
+        let expected = boundary - now;
+        assert_eq!(wait_secs(&pace, rate, now), Some(expected as u64));
+        let wait = wait_until_reopened(&pace, rate, now).expect("blocked, so it names a wait");
+        assert_eq!(wait, expected as u64);
     }
 
     #[test]
@@ -1378,14 +1342,14 @@ mod tests {
             spent_tokens: 0,
             exhausted: false,
         };
-        // 7 天这把到了第六天：摊到 19.88M，已经花掉 19M，只剩八百多万分之一。
+        // 7 天这把到了第六天：整窗剩 3.19M，比 5 小时那把的 4M 还紧。
         let week = RulerMember {
             measured: MeasuredWindow {
                 capacity_tokens: 23_190_000,
                 window_secs: (7 * DAY) as u64,
                 burned_at_unix: now - 6 * DAY,
             },
-            spent_tokens: 19_000_000,
+            spent_tokens: 20_000_000,
             exhausted: false,
         };
         assert!(burst.remaining_tokens(now) > week.remaining_tokens(now));
