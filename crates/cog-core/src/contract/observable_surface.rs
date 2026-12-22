@@ -37,19 +37,35 @@ pub fn surfaces_from_input(input: &Value) -> Vec<ObservableSurface> {
 
 /// 声明了没有可用适配器的面时返回 `unmeasured` 原因；空表示全部可观察。
 pub fn unmeasured_reason(surfaces: &[ObservableSurface]) -> Option<String> {
-    surfaces
-        .iter()
-        .find(|surface| {
-            let kind = surface.kind.trim();
-            let adapter = surface.adapter.trim();
-            kind != "code_tree" || adapter != "git_diff"
-        })
-        .map(|surface| {
-            format!(
+    surfaces.iter().find_map(|surface| {
+        let kind = surface.kind.trim();
+        let selector = surface.selector.trim();
+        let adapter = surface.adapter.trim();
+        if kind.is_empty() || selector.is_empty() {
+            return Some(format!(
+                "unmeasured: 可观察面声明缺少可定位的 kind/selector：kind={kind:?} selector={selector:?}"
+            ));
+        }
+        if kind != "code_tree" || adapter != "git_diff" {
+            return Some(format!(
                 "unmeasured: 可观察面 {} ({}) 没有可用观察适配器 {}",
                 surface.kind, surface.selector, surface.adapter
-            )
-        })
+            ));
+        }
+        let literal_unmeasurable = match &surface.expected_literal {
+            None => false,
+            Some(Value::Null) => true,
+            Some(Value::String(text)) => text.trim().is_empty(),
+            Some(_) => false,
+        };
+        if literal_unmeasurable {
+            return Some(format!(
+                "unmeasured: 可观察面 {} ({}) 的 expected_literal 不可测",
+                surface.kind, surface.selector
+            ));
+        }
+        None
+    })
 }
 
 /// 一段 diff 的内容指纹：只含路径与新增/删除行，不含基线 rev、index 行、
@@ -95,6 +111,38 @@ pub fn normalized_diff_fingerprint(diff: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unlocatable_surface_declaration_is_unmeasured() {
+        let missing_selector = ObservableSurface {
+            id: None,
+            kind: "code_tree".into(),
+            selector: " ".into(),
+            adapter: "git_diff".into(),
+            read_params: Value::Null,
+            canonicalization: String::new(),
+            expected_literal: None,
+        };
+        assert!(unmeasured_reason(std::slice::from_ref(&missing_selector))
+            .expect("no selector must be unmeasured")
+            .contains("缺少可定位"));
+    }
+
+    #[test]
+    fn a_blank_expected_literal_is_unmeasured() {
+        let blank = ObservableSurface {
+            id: None,
+            kind: "code_tree".into(),
+            selector: "crates".into(),
+            adapter: "git_diff".into(),
+            read_params: Value::Null,
+            canonicalization: String::new(),
+            expected_literal: Some(Value::String("  ".into())),
+        };
+        assert!(unmeasured_reason(std::slice::from_ref(&blank))
+            .expect("blank literal must be unmeasured")
+            .contains("expected_literal"));
+    }
 
     #[test]
     fn normalized_diff_ignores_base_and_hunk_headers_but_not_edited_lines() {
