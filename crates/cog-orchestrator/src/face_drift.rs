@@ -425,7 +425,6 @@ async fn ensure_duty_rows(
 }
 
 /// Submit one remediation goal per red face, at most once a day each.
-
 async fn dispatch_red_faces(
     readings: &[FaceDriftReading],
     orchestrator: &dyn OrchestratorControl,
