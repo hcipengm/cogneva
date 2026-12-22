@@ -4517,6 +4517,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_task_without_a_terminal_cell_is_not_rewritten_by_completion_review() {
+        let backend = Arc::new(BoardMockBackend::new());
+        let task = Task::new(
+            "plain-task",
+            TaskType::Custom("ralph_pipeline_goal".into()),
+            serde_json::json!({"goal": "answer a question"}),
+        );
+        backend.task.lock().unwrap().replace(task);
+        let loop_ = RalphLoop::new()
+            .with_task("plain-task")
+            .with_history_store("plain-task".into(), backend.clone());
+        let result = PgePipelineResult {
+            attempts: 1,
+            passed: false,
+            final_plan: PlannerOutput {
+                summary: "plan".into(),
+                plan: serde_json::json!({}),
+                sub_tasks: Vec::new(),
+                acceptance_criteria: Vec::new(),
+                targets: Vec::new(),
+                items: Vec::new(),
+                definition: None,
+            },
+            final_generation: crate::squad::pge::types::GeneratorOutput::none(),
+            final_evaluation: EvaluationResult {
+                verdict: Verdict::Fail,
+                feedback: "not done".into(),
+                score: Some(0),
+                criteria: Vec::new(),
+                details: None,
+            },
+            history: Vec::new(),
+            terminal_reason: None,
+        };
+        loop_.record_completion_review(&result, false).await;
+        assert!(backend.completions.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_completion_review_writes_the_task_through_the_single_writer() {
         let backend = Arc::new(BoardMockBackend::new());
         let mut task = Task::new(
