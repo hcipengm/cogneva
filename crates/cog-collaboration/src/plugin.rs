@@ -79,6 +79,7 @@ impl cog_core::SystemPlugin for CollaborationPlugin {
             let intent_events = ctx.consume_service::<dyn cog_core::EventStore>();
             let stage_store = ctx.consume_service::<dyn cog_core::PgeStageStore>();
             let principle_ledger = ctx.consume_service::<dyn cog_core::PrincipleLedgerStore>();
+            let change_ledger = ctx.consume_service::<dyn cog_core::ChangeLedgerStore>();
 
             // pge / boundary 是 cog-collaboration 自有配置段，
             // 自读 cogneva.json（core config.rs 不聚合单 crate 配置）。
@@ -146,6 +147,9 @@ impl cog_core::SystemPlugin for CollaborationPlugin {
             }
             if let Some(ref events) = intent_events {
                 collab = collab.with_intent_events(events.clone());
+            }
+            if let Some(ledger) = change_ledger {
+                collab = collab.with_change_ledger(ledger);
             }
             // 意图的读面：planner 的那一次调用读「还没派生的意图」，分类不另买一次调用。
             if let Some(reader) = ctx.consume_service::<dyn cog_core::IntentReader>() {
