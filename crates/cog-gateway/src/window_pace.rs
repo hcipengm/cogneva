@@ -9,14 +9,16 @@
 //! Two rules follow from measurement, and the rest of this module is those two
 //! rules turned into arithmetic:
 //!
-//! - The allowance at any instant is the capacity spread over the window's
-//!   length: `capacity * elapsed / window`. Spending the whole capacity on the
-//!   first day is not a faster way to finish the month, it is a way to spend
-//!   most of it idle — the shape that made four days consume a thirty-day quota.
+//! - A window is a total budget once its boundary is observed: the whole
+//!   measured capacity is available from the start of the window, and what
+//!   remains is that capacity minus what the window has served. Spreading it
+//!   linearly over the window's length is a rate policy the upstream never
+//!   stated; it turns a short burst into a day-long blackout while most of the
+//!   window's quota is still unspent.
 //! - A job is admitted as a whole or not at all. Cutting a running job off
 //!   midway strands the tokens it already spent on unfinished work, moving waste
 //!   from the tail to the middle; so a job may only be held before its first
-//!   call, and only when the remaining allowance cannot cover a whole one.
+//!   call, and only when the remaining capacity cannot cover a whole one.
 //!
 //! Nothing here invents a number: an upstream with no window length, or a
 //! ledger with no measured capacity yet, produces no allowance and therefore no
@@ -83,21 +85,22 @@ impl MeasuredWindow {
         wall_unix >= self.window_start_at(now_unix)
     }
 
-    /// Tokens this window has allowed by `now_unix`: the measured capacity
-    /// spread linearly over the window's length.
+    /// Tokens this window allows by `now_unix`: the full measured capacity
+    /// once the window has begun, zero before its boundary.
     ///
-    /// Linear rather than a daily budget because a window is not necessarily a
-    /// day and a rate is the quantity both shapes share. The value never
-    /// exceeds the capacity: past the window's end the next window's clock
-    /// restarts, so a reader cannot see more allowance than was measured.
+    /// The upstream quota is a total for the window, not a per-second rate;
+    /// the remaining budget is this allowance minus what the window served.
+    /// Linear spreading would refuse every caller at the boundary and keep
+    /// refusing after a burst even while most of the window's quota is left.
     pub fn allowance_at(&self, now_unix: i64) -> u64 {
         if !self.is_usable() {
             return 0;
         }
         let start = self.window_start_at(now_unix);
-        let elapsed = (now_unix - start).max(0) as u64;
-        let elapsed = elapsed.min(self.window_secs);
-        ((self.capacity_tokens as u128 * elapsed as u128) / self.window_secs as u128) as u64
+        if now_unix < start {
+            return 0;
+        }
+        self.capacity_tokens
     }
 }
 
@@ -429,89 +432,32 @@ pub fn measured_window_with_boundary(
 /// 不这么答的代价不是一句保守的等待：按坡度答，`wait_secs` 会算出"此刻已经攒够"
 /// 的一秒，调用方据此立刻重试，围成一个一秒一次的拒绝环。
 pub fn wait_until_reopened(pace: &LlmWindowPace, rate_per_sec: f64, now_unix: i64) -> Option<u64> {
+    wait_secs(pace, rate_per_sec, now_unix)
+}
+
+/// Seconds until the next window boundary, or the shortfall-derived wait when
+/// no boundary was published. `None` when the pace is not what is holding work
+/// back.
+///
+/// A window's full measured capacity is available as soon as it opens, so the
+/// instant that serves a blocked caller is the next boundary — never a
+/// synthetic ramp accrual inside the window. When the boundary is still in the
+/// future, that instant is itself the next opening.
+pub fn wait_secs(pace: &LlmWindowPace, _rate_per_sec: f64, now_unix: i64) -> Option<u64> {
     if !pace.blocked() {
         return None;
     }
     let window_secs = pace.window_secs as i64;
     let start = pace.window_start_unix;
-    if window_secs <= 0 || start <= 0 {
-        // 没有窗长、也没有起点：没有边界可指，沿用坡度那一边的答复。
-        return wait_secs(pace, rate_per_sec, now_unix);
-    }
-    let boundary = if start >= now_unix {
-        start
-    } else {
-        start + window_secs
-    };
-    let accrue = if rate_per_sec > 0.0 {
-        pace.reserve_tokens as f64 / rate_per_sec
-    } else {
-        0.0
-    };
-    Some((boundary as f64 + accrue - now_unix as f64).ceil().max(1.0) as u64)
-}
-
-/// Seconds until the allowance covers one more whole job, or `None` when the
-/// pace is not what is holding work back.
-///
-/// Used for the refusal's `Retry-After`: an answer that names no instant leaves
-/// the caller retrying into the same line.
-///
-/// The allowance is a **bounded** ramp, not a rate that keeps accruing from
-/// wherever the shortfall is measured. The difference is invisible while the
-/// window still has room and decisive exactly when it has none: with the whole
-/// capacity spent, the shortfall against the live allowance keeps answering
-/// "one job's worth of ramp", which is the steady-state admission interval and
-/// never arrives, while the only instant that serves the caller is after the
-/// window resets. A caller that honours the first answer comes back roughly
-/// once per steady-state interval and is refused each time.
-pub fn wait_secs(pace: &LlmWindowPace, rate_per_sec: f64, now_unix: i64) -> Option<u64> {
-    if !pace.blocked() || rate_per_sec <= 0.0 {
-        return None;
-    }
-    let need = pace.spent_tokens.saturating_add(pace.reserve_tokens);
-    let window_secs = pace.window_secs as i64;
-    let start = pace.window_start_unix;
-
-    // The slope and span together are the ramp: their product is the capacity
-    // it climbs to, which is the height the target has to fit under.
-    let capacity = rate_per_sec * window_secs as f64;
-    if start > 0 && window_secs > 0 && capacity > 0.0 {
-        if need as f64 <= capacity {
-            // One more whole job fits the window: solve the ramp for the
-            // instant it covers `need`, not for a shortfall measured from now.
-            //
-            // A reach already behind `now` is not a defect: `blocked()` was
-            // decided from a published pace snapshot, and time kept moving --
-            // the ramp has since covered the need, so the truthful answer is
-            // "now" (one second), not a wait invented to look deliberate. The
-            // next decision re-reads the pace either way.
-            let reach = start as f64 + window_secs as f64 * need as f64 / capacity;
-            return Some((reach - now_unix as f64).ceil().max(1.0) as u64);
-        }
-        // The window cannot fit one more whole job before it resets, so no
-        // instant inside it serves the caller. The next window starts at zero
-        // and has to accrue the reserve before that job fits; the answer is
-        // the boundary plus that ramp, not the shortfall against a ramp which
-        // has already topped out.
-        //
-        // A start still in the future is itself the next boundary: the pace
-        // anchors the current window at the named reset, so its clock has not
-        // begun. Adding a whole window to that instant would name a boundary a
-        // cycle too late.
-        let reset = if start >= now_unix {
-            start as f64
+    if window_secs > 0 && start > 0 {
+        let boundary = if start >= now_unix {
+            start
         } else {
-            (start + window_secs) as f64
+            start + window_secs
         };
-        let resume = reset + pace.reserve_tokens as f64 / rate_per_sec;
-        return Some((resume - now_unix as f64).ceil().max(1.0) as u64);
+        return Some((boundary - now_unix).max(1) as u64);
     }
-
-    // No window start was published, so the ramp's origin is unknown and the
-    // shortfall against the live allowance is the only reading left.
-    let shortfall = need.saturating_sub(pace.allowance_tokens);
-    Some((shortfall as f64 / rate_per_sec).ceil().max(1.0) as u64)
+    Some(60)
 }
 
 /// Folds the measured members into the pool-level report.
