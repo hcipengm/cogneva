@@ -10,9 +10,12 @@
 use crate::actors::{EvaluatorActor, GeneratorActor, PlannerActor};
 use crate::squad::classify::{classify, declared_in, PACED_CLASS};
 use crate::squad::pge::pipeline::{PgePipeline, PgePipelineResult, PlanScope};
+#[cfg(test)]
 use crate::squad::pge::roundtable::{PgeRoundtable, PgeRoundtableResult};
 use crate::squad::pge::stall::{made_progress, ProgressSignals};
-use crate::squad::pge::types::{EvaluationResult, PlannerOutput, RoundOutcome, Verdict};
+#[cfg(test)]
+use crate::squad::pge::types::RoundOutcome;
+use crate::squad::pge::types::{EvaluationResult, PlannerOutput, Verdict};
 use cog_core::{Task, TaskType};
 use std::sync::Arc;
 
@@ -1472,6 +1475,7 @@ impl RalphLoop {
     }
 
     /// 以 Roundtable 模式运行 Ralph Loop。
+    #[cfg(test)]
     pub async fn run_roundtable(
         &mut self,
         goal: &str,
@@ -1824,6 +1828,7 @@ History of previous attempts:\n{history_json}"
     }
 
     /// 分析 Roundtable 失败原因。
+    #[cfg(test)]
     fn analyze_roundtable_failure(
         result: &PgeRoundtableResult,
         history: &[RalphIteration],
