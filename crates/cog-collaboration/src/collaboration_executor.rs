@@ -1315,7 +1315,7 @@ impl CollaborationExecutor {
     /// 那几条会淹没在里面。没有路径就没有这一次的答案，这不等于没有原则。
     async fn principles_governing(&self, task: &Task) -> Option<serde_json::Value> {
         let ledger = self.principle_ledger.as_ref()?;
-        let paths = named_paths(&task.input);
+        let paths = principle_scope_queries(&named_paths(&task.input));
         if paths.is_empty() {
             tracing::info!(
                 task_id = %task.id,
@@ -1882,6 +1882,15 @@ impl CollaborationExecutor {
 /// 只认带扩展名、带一个以上目录分隔符的片段：`main` 这样的词是散文中到处都
 /// 有的，认成路径会让每一次任务都匹配到同一批原则。去重并按字典序排，两轮同一
 /// 件任务问出同一个顺序——提示词的缓存前缀就靠这一点才留得住。
+/// 任务没有声明任何范围/主题路径时，只向跨切面原则发问，并明确记录。
+fn principle_scope_queries(paths: &[String]) -> Vec<String> {
+    if paths.is_empty() {
+        vec!["cross_cutting".to_string()]
+    } else {
+        paths.to_vec()
+    }
+}
+
 fn named_paths(input: &serde_json::Value) -> Vec<String> {
     let mut found: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
@@ -3196,7 +3205,7 @@ mod tests {
 
 #[cfg(test)]
 mod named_paths_tests {
-    use super::named_paths;
+    use super::{named_paths, principle_scope_queries};
 
     /// 显式声明过的路径一个不少地读出来——这条是整件事的主路：任务说了要动
     /// 哪些文件，原则就按那些文件去问。
@@ -3285,6 +3294,16 @@ mod named_paths_tests {
                 "scripts/principles".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn an_empty_scope_only_asks_cross_cutting_principles() {
+        assert_eq!(
+            principle_scope_queries(&[]),
+            vec!["cross_cutting".to_string()]
+        );
+        let paths = vec!["crates/cog-core".to_string()];
+        assert_eq!(principle_scope_queries(&paths), paths);
     }
 }
 
