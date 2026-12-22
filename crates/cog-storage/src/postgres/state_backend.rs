@@ -105,6 +105,19 @@ pub(crate) fn check_completion_deliverable(
 }
 
 /// 编辑改完验证的收口判据：`ok=true` 当且仅当差距为空（终态=现在）。
+/// A task that carries terminal/now/gap cells can only be marked completed
+/// after its gap is empty: executor success is not a delivery verdict.
+pub(crate) fn check_completion_cells_settled(terminal: &str, gap: &str) -> Result<(), String> {
+    if !terminal.trim().is_empty()
+        && !cog_core::contract::ledger_item::EMPTY_GAP.contains(&gap.trim())
+    {
+        return Err(format!(
+            "task still has a non-empty gap: {gap:?}; completion goes through record_edit_completion"
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn check_edit_completion_gap(ok: bool, gap: &str) -> Result<(), String> {
     let empty = cog_core::contract::ledger_item::EMPTY_GAP.contains(&gap.trim());
     if ok && !empty {
@@ -1705,6 +1718,8 @@ SELECT t.to_state, COUNT(*)::bigint
                 ),
             });
         }
+        check_completion_cells_settled(&task.terminal, &task.gap)
+            .map_err(|reason| SFError::Validation(format!("completion of {task_id}: {reason}")))?;
         task.status = cog_core::TaskStatus::Completed;
         task.result = Some(result);
         task.updated_at = Utc::now();
@@ -2323,7 +2338,9 @@ impl cog_core::PromotionLedger for PostgresStateBackend {
 
 #[cfg(test)]
 mod edit_completion_tests {
-    use super::{check_completion_deliverable, check_edit_completion_gap};
+    use super::{
+        check_completion_cells_settled, check_completion_deliverable, check_edit_completion_gap,
+    };
     use cog_core::Deliverable;
 
     /// ok 与 gap 空必须同真同假：通过却留着差距、失败却不说缺什么，都不收。
@@ -2335,6 +2352,10 @@ mod edit_completion_tests {
         assert!(check_edit_completion_gap(true, "还差一点").is_err());
         assert!(check_edit_completion_gap(false, "").is_err());
         assert!(check_edit_completion_gap(false, "—").is_err());
+        assert!(check_completion_cells_settled("终态", "").is_ok());
+        assert!(check_completion_cells_settled("终态", "—").is_ok());
+        assert!(check_completion_cells_settled("终态", "缺 X").is_err());
+        assert!(check_completion_cells_settled("", "缺 X").is_ok());
     }
 
     #[test]
