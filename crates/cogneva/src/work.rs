@@ -1486,18 +1486,18 @@ mod tests {
             "没表态就不该在行上留下一个值"
         );
 
-        declare_team(&mut row, Some("roundtable".into())).expect("roundtable 是一个拓扑");
+        declare_team(&mut row, Some("pipeline".into())).expect("pipeline 是可写的执行图名");
         assert_eq!(
             row.input
                 .get(cog_collaboration::INPUT_TEAM)
                 .and_then(|v| v.as_str()),
-            Some("roundtable"),
-            "负责人选的拓扑必须落在执行时读的同一格上"
+            Some("pipeline"),
+            "负责人写的执行图名必须落在执行时读的同一格上"
         );
 
         let mut untouched = Task::new("t-2", cog_core::TaskType::DagNode, serde_json::json!({}));
         let err = declare_team(&mut untouched, Some("debate".into()))
-            .expect_err("debate 不是本 build 认得的拓扑");
+            .expect_err("debate 不是本 build 认得的图名");
         assert!(err.contains("debate"), "{err}");
         assert!(
             untouched.input.get(cog_collaboration::INPUT_TEAM).is_none(),
