@@ -1398,8 +1398,21 @@ impl RalphLoop {
             object.insert("ok".into(), serde_json::Value::Bool(passed));
             object.insert(
                 "reason".into(),
-                serde_json::Value::String(feedback_for_verdict),
+                serde_json::Value::String(feedback_for_verdict.clone()),
             );
+            let items: Vec<serde_json::Value> = result
+                .final_plan
+                .judged_items()
+                .iter()
+                .map(|item| {
+                    serde_json::json!({
+                        "id": item.id,
+                        "ok": passed,
+                        "reason": feedback_for_verdict,
+                    })
+                })
+                .collect();
+            object.insert("items".into(), serde_json::Value::Array(items));
         }
         let mut change_input = String::new();
         for artifact in &result.final_generation.artifacts {
