@@ -2513,7 +2513,9 @@ mod ready_pipeline_tests {
                     "failure must name the panic: {}",
                     failures[0].1
                 );
-                assert_eq!(acks.as_slice(), &["m-boom".to_string()]);
+                assert_eq!(acks.len(), 1);
+                assert_eq!(acks[0].0, "ready");
+                assert_eq!(acks[0].2.as_slice(), &["m-boom".to_string()]);
                 break;
             }
             assert!(
