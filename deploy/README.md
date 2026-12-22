@@ -2,6 +2,10 @@
 
 Cross-platform deployment instructions for Linux (systemd), macOS (launchd), and Windows Service.
 
+**多站集群部署终态的唯一正本见 [`docs/multi-site-autonomous-deployment.md`](../docs/multi-site-autonomous-deployment.md)**（元启动、真自治、全进化）：
+存在源码 CI 绿版本时自动对齐、构建、部署到全部站点；代码、构建、部署禁止硬编码与手工手动，
+满足无界、无损、唯一事实源正本、第一时间持久化存储，并在任意场景环境普适收敛。
+
 **正常使用只跑元启动**（仓库根 `bootstrap.sh` / Windows `bootstrap.ps1`）。K8s 应用拓扑的
 唯一正本是 `crates/cogneva/src/render/` 的 typed renderer；`deploy/rendered/<profile>/`
 是写入方在读取/目标 rev 时现场渲染出的交付树（不进仓）。应用与观测栈清单的唯一正本
@@ -60,23 +64,23 @@ Ingress 形态、沙盒出站隔离）由 `crates/cogneva/src/render/` 与 profi
 
 > **维护者注意**：应用拓扑唯一权威源是 `crates/cogneva/src/render/` 的 typed renderer；`deploy/rendered/` 现场生成不进仓，仓库不保留静态清单副本，交付门禁见 `deploy/scripts/check-deploy-parity.sh` 与 `sync-static-manifests.sh`。
 
-### 升级与回滚
+### 升级与回滚（由元启动与部署器自治，不手工操作）
 
-升级就是重跑安装那一步：先 `bash deploy/scripts/lib/rendered-cache.sh --ensure`
-再 `kubectl apply -f deploy/rendered/<profile>/`。幂等。
+多站集群的正常升级与回滚**不是手工流程**，按 [`docs/multi-site-autonomous-deployment.md`](../docs/multi-site-autonomous-deployment.md) 由部署器自动完成：
 
-回滚（apply 投递）：
+- 存在源码 CI 绿版本时，部署器自动对齐该版本，按站点供给路径构建/分发镜像并滚动全部站点；已被选中的在飞版本先完成自己的站点供给与滚动，再追下一版。
+- 正常升级不手工 `kubectl apply`、不手工投镜像、不手工暂停或删除部署 Job；元启动只需在首次安装或灾备重建时运行。
+- 版本失败或撤回由部署器的滚动回滚与撤回钉自治收敛，回滚后仍自动对齐到已验绿的源码版本。
+
+灾备/离线恢复时仍可显式执行下面这两条投递路径（它们不是正常升级入口）：
 
 ```bash
-bash deploy/scripts/rollback.sh --to <上一版 rev>              # 只出计划，不碰集群
-bash deploy/scripts/rollback.sh --to <上一版 rev> --apply --wait
+bash deploy/scripts/lib/rendered-cache.sh --ensure    # 用 typed renderer 现场生成 deploy/rendered/
+kubectl apply -f deploy/rendered/<profile>/           # 仅首次安装 / 灾备重建
+bash deploy/scripts/rollback.sh --to <目标 rev> [--apply --wait]  # 仅灾备或人工审计后的显式撤回
 ```
 
-单位是**那一版渲染出来的 `deploy/rendered/<profile>/`**，也就是升级时吃进去的那份
-清单：如果那一版提交过渲染产物就直接读那些字节（重渲不会更忠实），没有就用目标 rev
-的渲染器二进制现场渲染。它把拓扑送回那一版，不动数据（PVC、库里的行），也不改仓库。
-它拒绝往前/旁支的版本（那是变更，走评审），也拒绝渲染出来没有 yaml（apply 空目录会
-退出 0，读起来像回滚成功）。默认只打印计划，写集群要显式 `--apply`。
+单位是**那一版渲染出来的 `deploy/rendered/<profile>/`**：如果那一版提交过渲染产物就直接读那些字节（重渲不会更忠实），没有就用目标 rev 的渲染器二进制现场渲染。它把拓扑送回那一版，不动数据（PVC、库里的行），也不改仓库。它拒绝往前/旁支的版本（那是变更，走评审），也拒绝渲染出来没有 yaml（apply 空目录会退出 0，读起来像回滚成功）。默认只打印计划，写集群要显式 `--apply`。
 
 
 ---
