@@ -27,7 +27,6 @@ pub struct PreviousAttempt<'a> {
 pub struct GeneratorActor {
     agent: Arc<dyn Agent>,
     knowledge: Option<Arc<dyn KnowledgeBackend>>,
-    self_review: Option<cog_core::SelfReviewConfig>,
     output_schema: Option<serde_json::Value>,
     prompt_skill: Option<cog_core::PromptSkillDef>,
     context_builder: Option<Arc<dyn cog_core::TaskContextBuilder>>,
@@ -55,7 +54,6 @@ impl GeneratorActor {
         Self {
             agent,
             knowledge: None,
-            self_review: None,
             output_schema: None,
             prompt_skill: None,
             context_builder: None,
@@ -64,11 +62,6 @@ impl GeneratorActor {
 
     pub fn with_knowledge(mut self, knowledge: Arc<dyn KnowledgeBackend>) -> Self {
         self.knowledge = Some(knowledge);
-        self
-    }
-
-    pub fn with_self_review(mut self, config: cog_core::SelfReviewConfig) -> Self {
-        self.self_review = Some(config);
         self
     }
 
@@ -197,7 +190,7 @@ impl GeneratorActor {
         // 重来一次；重来的请求是这一次的请求加一句，所以留一份。别的角色不留。
         let repair_base = is_self_evolution.then(|| input.clone());
 
-        let (mut output, review_basis) = match self.agent.prompt_for_task(&task.id, input).await {
+        let mut output = match self.agent.prompt_for_task(&task.id, input).await {
             Ok(result) => {
                 let effective_schema = self.output_schema.as_ref().or_else(|| {
                     self.prompt_skill
@@ -211,24 +204,7 @@ impl GeneratorActor {
                         cog_core::roles::GENERATOR,
                     );
                 }
-                let output = crate::squad::pge::parse_generator_output(&result);
-                // An output whose own content names a deterministic cause is not
-                // the generator's answer: it is either this actor's fallback or a
-                // spent iteration budget, and the pipeline reads it as terminal
-                // and stops. Grading that placeholder would buy a review of a
-                // sentence nobody wrote in answer to the task, so it is skipped
-                // under the same named reason the planner uses — the calls this
-                // saves stay a reading rather than an absence.
-                let basis = crate::actors::review_basis(
-                    task,
-                    crate::actors::ReviewFacts {
-                        upstream_failed: output.is_terminal_env_failure(),
-                        self_evolution: is_self_evolution,
-                        ..Default::default()
-                    },
-                    &[],
-                );
-                (output, basis)
+                crate::squad::pge::parse_generator_output(&result)
             }
             Err(e) => {
                 tracing::warn!("Generator prompt failed: {}", e);
@@ -238,36 +214,15 @@ impl GeneratorActor {
                 // so the pipeline still stops instead of paying for identical
                 // retries, while feedback and the learning chain name the actual
                 // cause instead of a generator defect that is not there.
-                (
-                    GeneratorOutput {
-                        content: serde_json::Value::String(
-                            cog_core::contract::outcome::environment_error_content(&e),
-                        ),
-                        artifacts: Vec::new(),
-                    },
-                    crate::actors::ReviewBasis::Passed(
-                        crate::observable::SELF_REVIEW_DECIDED_BY_UPSTREAM_UNAVAILABLE,
+                GeneratorOutput {
+                    content: serde_json::Value::String(
+                        cog_core::contract::outcome::environment_error_content(&e),
                     ),
-                )
+                    artifacts: Vec::new(),
+                }
             }
         };
-        let output_str = serde_json::to_string_pretty(&output).unwrap_or_default();
-        if let Some(revised) = crate::actors::maybe_self_review(
-            self.agent.as_ref(),
-            &self.self_review,
-            &output_str,
-            cog_core::roles::GENERATOR,
-            review_basis,
-            &task.id,
-        )
-        .await
-        {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&revised) {
-                output = crate::squad::pge::parse_generator_output(&value);
-            }
-        }
-        // Last, so it also covers a revision the self-review wrote: whatever
-        // artifact the round ends up with is the one the tree is asked about.
+        // Last: whatever artifact the round ends up with is the one the tree is asked about.
         if is_self_evolution {
             let (out, source, checkout_read) =
                 prefer_workspace_change(self.agent.as_ref(), &task.id, output).await;

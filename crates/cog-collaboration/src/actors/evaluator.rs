@@ -25,7 +25,6 @@ pub enum CompletionAnswer {
 pub struct EvaluatorActor {
     agent: Arc<dyn Agent>,
     knowledge: Option<Arc<dyn KnowledgeBackend>>,
-    self_review: Option<cog_core::SelfReviewConfig>,
     output_schema: Option<serde_json::Value>,
     prompt_skill: Option<cog_core::PromptSkillDef>,
     context_builder: Option<Arc<dyn cog_core::TaskContextBuilder>>,
@@ -36,7 +35,6 @@ impl EvaluatorActor {
         Self {
             agent,
             knowledge: None,
-            self_review: None,
             output_schema: None,
             prompt_skill: None,
             context_builder: None,
@@ -45,11 +43,6 @@ impl EvaluatorActor {
 
     pub fn with_knowledge(mut self, knowledge: Arc<dyn KnowledgeBackend>) -> Self {
         self.knowledge = Some(knowledge);
-        self
-    }
-
-    pub fn with_self_review(mut self, config: cog_core::SelfReviewConfig) -> Self {
-        self.self_review = Some(config);
         self
     }
 
@@ -454,19 +447,6 @@ impl EvaluatorActor {
             crate::observable::global_observable().record_self_evolution_verdict(cause);
             crate::observable::global_observable()
                 .record_self_evolution_verdict_score(cause, output.score);
-            let output_str = serde_json::to_string_pretty(&output).unwrap_or_default();
-            // Self-review for self-evolution is skipped for the same reason: the
-            // deterministic change validation already answers the measurable
-            // question, and a model asked it again would add a second, less
-            // reliable answer. Counted, so the calls this early return saves are
-            // a reading rather than an absence.
-            crate::actors::note_self_review_settled_without_a_call(
-                cog_core::roles::EVALUATOR,
-                crate::observable::SELF_REVIEW_DECIDED_BY_SELF_EVOLUTION,
-                Some(task.id.as_str()),
-            )
-            .await;
-            let _ = output_str;
             return output;
         }
 
@@ -520,7 +500,7 @@ impl EvaluatorActor {
 
         let input = crate::actors::actor_input(task, contract, ctx);
 
-        let (mut output, review_basis) = match self.agent.prompt_for_task(&task.id, input).await {
+        let output = match self.agent.prompt_for_task(&task.id, input).await {
             Ok(result) => {
                 let effective_schema = self.output_schema.as_ref().or_else(|| {
                     self.prompt_skill
@@ -534,20 +514,7 @@ impl EvaluatorActor {
                         cog_core::roles::EVALUATOR,
                     );
                 }
-                let output = crate::squad::pge::parse_evaluation_result(&result);
-                // Same reason as the planner and the generator: an envelope whose
-                // own payload names a deterministic cause is a budget the loop
-                // spent, not a judgement — the roundtable already stops on it —
-                // so a self-review here would be grading the absence of a verdict.
-                let basis = crate::actors::review_basis(
-                    task,
-                    crate::actors::ReviewFacts {
-                        upstream_failed: output.is_terminal_env_failure(),
-                        ..Default::default()
-                    },
-                    criteria,
-                );
-                (output, basis)
+                crate::squad::pge::parse_evaluation_result(&result)
             }
             Err(e) => {
                 tracing::warn!("Evaluator prompt failed: {}", e);
@@ -556,37 +523,17 @@ impl EvaluatorActor {
                 // 环境故障，照常买完一轮本地修复与全部重试；台账与共识票也会把
                 // 「评委没读到作品」记成「作品判不合格」。真因按同一份线格带在
                 // `details` 里，「没判定」这件事才在判定面上跟「判了不合格」分开。
-                (
-                    EvaluationResult {
-                        verdict: Verdict::Fail,
-                        feedback: format!("Evaluator prompt did not reach its upstream: {e}"),
-                        score: None,
-                        criteria: Vec::new(),
-                        details: Some(serde_json::Value::String(
-                            cog_core::contract::outcome::environment_error_content(&e),
-                        )),
-                    },
-                    crate::actors::ReviewBasis::Passed(
-                        crate::observable::SELF_REVIEW_DECIDED_BY_UPSTREAM_UNAVAILABLE,
-                    ),
-                )
+                EvaluationResult {
+                    verdict: Verdict::Fail,
+                    feedback: format!("Evaluator prompt did not reach its upstream: {e}"),
+                    score: None,
+                    criteria: Vec::new(),
+                    details: Some(serde_json::Value::String(
+                        cog_core::contract::outcome::environment_error_content(&e),
+                    )),
+                }
             }
         };
-        let output_str = serde_json::to_string_pretty(&output).unwrap_or_default();
-        if let Some(revised) = crate::actors::maybe_self_review(
-            self.agent.as_ref(),
-            &self.self_review,
-            &output_str,
-            cog_core::roles::EVALUATOR,
-            review_basis,
-            &task.id,
-        )
-        .await
-        {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&revised) {
-                output = crate::squad::pge::parse_evaluation_result(&value);
-            }
-        }
         output
     }
 
