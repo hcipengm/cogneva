@@ -808,6 +808,70 @@ async fn pg_restore_runs_on_a_role_without_the_superuser_bit() {
     drop_restricted_database(&admin, ROLE, DB).await;
 }
 
+/// NOT VALID 约束放行的历史行必须能原样装回去，而新写入仍受约束管。
+///
+/// 生产库里 `gateway_llm_usage` 上的 `usage_that_spent_names_its_task` 就是
+/// NOT VALID：旧数据里确实有花了 token 却没挂 task 的行。整库恢复装的是同一批
+/// 旧行；装载时若照常强制约束，旧包永远装不回去（演练正因此红）。恢复在装载
+/// 期摘掉它、读完按 NOT VALID 装回。
+#[tokio::test]
+#[ignore = "requires COGNEVA_TEST_DATABASE_URL pointing at a live PostgreSQL"]
+async fn pg_restore_accepts_historical_rows_under_a_not_valid_constraint() {
+    const TABLE: &str = "restricted_probe_not_valid";
+    const ROLE: &str = "cog_restore_probe_not_valid";
+    const DB: &str = "cog_restore_probe_not_valid_db";
+    let (admin, pool, _url) = restricted_role_database(ROLE, DB).await;
+
+    for stmt in [
+        format!(
+            "CREATE TABLE {TABLE} (id BIGSERIAL PRIMARY KEY, \
+             tokens BIGINT NOT NULL, task_id TEXT)"
+        ),
+        format!("INSERT INTO {TABLE} (tokens, task_id) VALUES (10, NULL), (5, 't1')"),
+        format!(
+            "ALTER TABLE {TABLE} ADD CONSTRAINT {TABLE}_needs_task \
+             CHECK (tokens <= 0 OR task_id IS NOT NULL) NOT VALID"
+        ),
+    ] {
+        sqlx::query(&stmt).execute(&pool).await.unwrap();
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let pg_dir = dir.path().join("pg");
+    backup_postgres(&pool, &pg_dir).await.unwrap();
+    sqlx::query(&format!("TRUNCATE {TABLE} RESTART IDENTITY"))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    restore_postgres(&pool, &pg_dir).await.unwrap();
+    assert_eq!(count_in(&pool, TABLE).await, 2);
+
+    let validated: bool = sqlx::query_scalar(
+        "SELECT convalidated FROM pg_constraint \
+          WHERE conrelid = $1::regclass AND conname = $2",
+    )
+    .bind(TABLE)
+    .bind(format!("{TABLE}_needs_task"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        !validated,
+        "约束必须仍按 NOT VALID 装回去，不能顺手 validate"
+    );
+
+    let blocked = sqlx::query(&format!(
+        "INSERT INTO {TABLE} (tokens, task_id) VALUES (7, NULL)"
+    ))
+    .execute(&pool)
+    .await;
+    assert!(blocked.is_err(), "恢复后新写入仍必须受 NOT VALID 约束管");
+
+    pool.close().await;
+    drop_restricted_database(&admin, ROLE, DB).await;
+}
+
 /// 非超权恢复在装载期间必须关掉表上的用户触发器再开回来。
 ///
 /// 生产库的 `cogneva_event` 挂着一个逐行维护任务台账缓存的触发器；灌 160 万行时

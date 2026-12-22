@@ -1215,6 +1215,54 @@ pub async fn restore_postgres(
                 "restore: 连接的角色没有超级用户位，按依赖顺序装载，外键检查开着；用户触发器在装载期关闭"
             );
         }
+        // NOT VALID 约束是「旧数据里可能有不合新规则的，只对新写入收口」的明示：
+        // 生产库上它今天确实放着不合规的历史行。整库恢复装的是同一批历史行，
+        // 装载时若照常强制这条约束，旧包会永远装不回去（演练就是这样红的）。
+        // 装载期间把这类约束摘下来，读完原样按 NOT VALID 装回去：历史行照旧
+        // 放行，之后的新写入仍受约束管。
+        let not_valid_constraints: Vec<(String, String, String)> = if is_superuser {
+            sqlx::query_as(
+                "SELECT c.relname::text, con.conname::text, pg_get_constraintdef(con.oid) \
+                   FROM pg_constraint con \
+                   JOIN pg_class c ON c.oid = con.conrelid \
+                   JOIN pg_namespace n ON n.oid = c.relnamespace \
+                  WHERE NOT con.convalidated \
+                    AND con.contype IN ('c', 'f') \
+                    AND n.nspname = 'public' \
+                  ORDER BY c.relname, con.conname",
+            )
+            .fetch_all(&mut *tx)
+            .await?
+        } else {
+            sqlx::query_as(
+                "SELECT c.relname::text, con.conname::text, pg_get_constraintdef(con.oid) \
+                   FROM pg_constraint con \
+                   JOIN pg_class c ON c.oid = con.conrelid \
+                   JOIN pg_namespace n ON n.oid = c.relnamespace \
+                  WHERE NOT con.convalidated \
+                    AND con.contype IN ('c', 'f') \
+                    AND n.nspname = 'public' \
+                    AND c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user) \
+                  ORDER BY c.relname, con.conname",
+            )
+            .fetch_all(&mut *tx)
+            .await?
+        };
+        for (table, name, _definition) in &not_valid_constraints {
+            let quote = |name: &str| name.replace('"', "\"\"");
+            let stmt = format!(
+                "ALTER TABLE public.\"{}\" DROP CONSTRAINT \"{}\"",
+                quote(table),
+                quote(name)
+            );
+            sqlx::query(&stmt).execute(&mut *tx).await?;
+        }
+        if !not_valid_constraints.is_empty() {
+            tracing::info!(
+                constraints = not_valid_constraints.len(),
+                "restore: NOT VALID constraints are detached during the load and re-added NOT VALID after"
+            );
+        }
         sqlx::query(&truncate_statement(&tables))
             .execute(&mut *tx)
             .await?;
@@ -1293,6 +1341,26 @@ pub async fn restore_postgres(
                     .execute(&mut *tx)
                     .await?;
             }
+        }
+        for (table, name, definition) in not_valid_constraints.into_iter() {
+            let quote = |name: &str| name.replace('"', "\"\"");
+            let suffix = if definition
+                .trim_end()
+                .to_ascii_uppercase()
+                .ends_with("NOT VALID")
+            {
+                ""
+            } else {
+                " NOT VALID"
+            };
+            let stmt = format!(
+                "ALTER TABLE public.\"{}\" ADD CONSTRAINT \"{}\" {}{}",
+                quote(&table),
+                quote(&name),
+                definition,
+                suffix
+            );
+            sqlx::query(&stmt).execute(&mut *tx).await?;
         }
         for (table, trigger) in disabled_triggers.into_iter().rev() {
             let quote = |name: &str| name.replace('"', "\"\"");
