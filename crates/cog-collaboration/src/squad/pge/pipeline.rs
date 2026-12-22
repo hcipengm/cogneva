@@ -488,9 +488,13 @@ impl PgePipeline {
         task: &cog_core::Task,
         generation: &GeneratorOutput,
     ) -> EvaluationResult {
-        if let Some(reason) =
-            cog_core::contract::observable_surface::unmeasured_reason(&task.observable_surfaces())
-        {
+        let mut surfaces = task.observable_surfaces();
+        for sub_task in &plan.sub_tasks {
+            surfaces.extend(cog_core::contract::observable_surface::surfaces_from_input(
+                &sub_task.input,
+            ));
+        }
+        if let Some(reason) = cog_core::contract::observable_surface::unmeasured_reason(&surfaces) {
             return EvaluationResult {
                 verdict: Verdict::Fail,
                 feedback: reason,
@@ -1138,6 +1142,54 @@ mod tests {
             cog_core::TaskType::Custom("test".into()),
             serde_json::json!({"goal": goal}),
         )
+    }
+
+    #[tokio::test]
+    async fn a_planner_surface_without_an_adapter_fails_before_the_evaluator() {
+        let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
+            response: serde_json::json!(PANIC_ON_PROMPT),
+        }));
+        let task = test_task("change the data");
+        let plan = PlannerOutput {
+            summary: "plan".into(),
+            plan: serde_json::json!({}),
+            sub_tasks: vec![crate::squad::pge::types::TaskSpec {
+                id: "t1".into(),
+                name: "update the table".into(),
+                task_type: "worker".into(),
+                input: serde_json::json!({
+                    "observable_surfaces": [{
+                        "kind": "database",
+                        "selector": "orders",
+                        "adapter": ""
+                    }]
+                }),
+                blocked_by: Vec::new(),
+                acceptance: Vec::new(),
+                delivers: Some("change".into()),
+            }],
+            acceptance_criteria: Vec::new(),
+            targets: Vec::new(),
+            items: Vec::new(),
+            definition: None,
+        };
+        let generation = crate::squad::pge::types::GeneratorOutput {
+            content: serde_json::json!("done"),
+            artifacts: vec![crate::squad::pge::types::Artifact {
+                name: "change.diff".into(),
+                content: "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n".into(),
+                artifact_type: "change".into(),
+            }],
+        };
+        let verdict =
+            PgePipeline::judge_completion(&evaluator, "change the data", &plan, &task, &generation)
+                .await;
+        assert_eq!(verdict.verdict, Verdict::Fail);
+        assert!(
+            verdict.feedback.starts_with("unmeasured:"),
+            "{}",
+            verdict.feedback
+        );
     }
 
     #[tokio::test]
