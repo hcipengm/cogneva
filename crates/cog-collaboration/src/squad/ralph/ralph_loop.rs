@@ -1393,6 +1393,14 @@ impl RalphLoop {
         };
         let mut verdict = serde_json::to_value(&result.final_evaluation)
             .unwrap_or_else(|_| serde_json::json!({}));
+        let feedback_for_verdict = result.final_evaluation.feedback.trim().to_string();
+        if let Some(object) = verdict.as_object_mut() {
+            object.insert("ok".into(), serde_json::Value::Bool(passed));
+            object.insert(
+                "reason".into(),
+                serde_json::Value::String(feedback_for_verdict),
+            );
+        }
         let mut change_input = String::new();
         for artifact in &result.final_generation.artifacts {
             if artifact.is_change() {
@@ -4533,6 +4541,8 @@ mod tests {
         assert_eq!(gap, "");
         assert!(*ok);
         assert_eq!(verdict["verdict"], "pass");
+        assert_eq!(verdict["ok"], true);
+        assert_eq!(verdict["reason"], "read the tree and saw the change");
         assert_eq!(actor, "ralph:task-completion");
     }
 
