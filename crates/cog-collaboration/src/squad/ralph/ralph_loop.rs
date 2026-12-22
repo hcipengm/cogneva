@@ -1242,6 +1242,21 @@ impl RalphLoop {
 
             let mut input = request.clone();
             input["goal"] = serde_json::json!(goal);
+            if let (Some(backend), Some(task_id)) =
+                (self.state_backend.as_ref(), self.task_id.as_ref())
+            {
+                if let Ok(Some(stored)) = backend.dag_get_task(&self.workspace_id, task_id).await {
+                    if let Some(review) = stored
+                        .result
+                        .as_ref()
+                        .and_then(|result| result.get("completion_review"))
+                    {
+                        input["cached_completion_review"] = review.clone();
+                        input["_completion_terminal_sha"] =
+                            serde_json::json!(terminal_sha256(&stored.terminal));
+                    }
+                }
+            }
             let task = Task::new(
                 self.iteration_task_id("pipeline", iteration),
                 TaskType::Custom("ralph_pipeline_goal".into()),
