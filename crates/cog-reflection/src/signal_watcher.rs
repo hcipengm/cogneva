@@ -2182,7 +2182,7 @@ async fn tick(
     // batch while one is being taken up (`chat_triage_in_hand`): a burst of
     // sentences is one conversation, not one squad run per sentence.
     if config.intent_channel_enabled && !chat_triage_in_hand(&tasks) {
-        if let (Some(reader), Some(writer)) = (intent_reader, intent_writer) {
+        if let Some(reader) = intent_reader {
             // A read that failed says nothing about the rows ("nothing was
             // said" and "the store did not answer" are different facts, and
             // only the second one has rows waiting), so it marks nothing and
@@ -2214,30 +2214,6 @@ async fn tick(
                     // retry is the next round's.
                     if report_outcome(&mut state, &key, outcome, now, readings) {
                         dirty = true;
-                        let arrivals: Vec<String> =
-                            batch.iter().map(|intent| intent.event_id.clone()).collect();
-                        let events = cog_core::intent_triaged_events(
-                            &arrivals,
-                            "task",
-                            "这一批信号已经派成任务",
-                            &task_id,
-                            "signal-watcher",
-                            chrono::Utc::now(),
-                        );
-                        let mut failure = None;
-                        for event in events {
-                            if let Err(e) = writer.append(event).await {
-                                failure = Some(e);
-                                break;
-                            }
-                        }
-                        if let Some(e) = failure {
-                            warn!(
-                                task_id = %task_id,
-                                error = %e,
-                                "chat intents filed but not marked; the next round reads them again"
-                            );
-                        }
                     }
                 }
                 Ok(_) => {}

@@ -93,7 +93,14 @@ fn built_in_plan_contract() -> serde_json::Value {
             "now": "string: what the tree shows at this moment, read from the tree, in the same language as terminal",
             "gap": "string: terminal minus now, written as exactly what is missing; empty only when terminal already holds"
         }],
-        "acceptance_criteria": ["string: one verifiable criterion per entry; each must be checkable as true/false against the final output"]
+        "acceptance_criteria": ["string: one verifiable criterion per entry; each must be checkable as true/false against the final output"],
+        "intents": [{
+            "event_id": "string: the arrival event id from the conversation intents input; answer every intent once",
+            "decision": "string: talk when the message asks for no work, task when it asks for work",
+            "reason": "string: why this decision was made",
+            "delivers": "string: plan|change|judgement|answer|work_product|unstated when decision is task",
+            "task_id": "string: the task id this intent is handled by when decision is task; empty for talk"
+        }]
     });
     contract["sub_tasks"][0]["input"]
         [cog_core::contract::observable_surface::OBSERVABLE_SURFACES_KEY] = serde_json::json!([{
@@ -192,6 +199,44 @@ struct PreviousAttempt<'a> {
     context_board: Option<&'a serde_json::Value>,
 }
 
+/// 从 planner 的同一次回答里取出每条意图的分诊结论：
+/// `(event_id, decision, reason, task_id)`。判成 talk 时不挂任务。
+pub(crate) fn intent_decisions(
+    result: &serde_json::Value,
+    batch_task_id: &str,
+) -> Vec<(String, String, String, String)> {
+    result
+        .get("intents")
+        .and_then(|v| v.as_array())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let event_id = row.get("event_id")?.as_str()?.to_string();
+                    let decision = row.get("decision")?.as_str()?.to_string();
+                    if !matches!(decision.as_str(), "talk" | "task") {
+                        return None;
+                    }
+                    let reason = row
+                        .get("reason")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("planner triage")
+                        .to_string();
+                    let task_id = if decision == "task" {
+                        row.get("task_id")
+                            .and_then(|v| v.as_str())
+                            .filter(|t| !t.trim().is_empty())
+                            .unwrap_or(batch_task_id)
+                            .to_string()
+                    } else {
+                        String::new()
+                    };
+                    Some((event_id, decision, reason, task_id))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Planner Actor — semantic wrapper around a `dyn Agent` created via
 /// [`AgentManager`](cog_core::AgentManager).
 ///
@@ -210,6 +255,8 @@ pub struct PlannerActor {
     /// 还没被派生成任务的意图。planner 的那一次调用把它们一起读进来判——哪几条只是
     /// 回答、哪几条是活，都在这一次里定，不另买一次调用的 token。
     intent_reader: Option<Arc<dyn cog_core::IntentReader>>,
+    /// 分诊结论的写口：同一次 planner 调用判出的 talk/task 落成 `intent_triaged`。
+    intent_writer: Option<Arc<dyn cog_core::EventStore>>,
 }
 
 impl PlannerActor {
@@ -222,6 +269,7 @@ impl PlannerActor {
             prompt_skill: None,
             context_builder: None,
             intent_reader: None,
+            intent_writer: None,
         }
     }
 
@@ -229,6 +277,36 @@ impl PlannerActor {
     pub fn with_intent_reader(mut self, reader: Arc<dyn cog_core::IntentReader>) -> Self {
         self.intent_reader = Some(reader);
         self
+    }
+
+    pub fn with_intent_writer(mut self, writer: Arc<dyn cog_core::EventStore>) -> Self {
+        self.intent_writer = Some(writer);
+        self
+    }
+
+    async fn record_intent_decisions(&self, result: &serde_json::Value, task: &Task) {
+        let Some(writer) = self
+            .intent_writer
+            .as_ref()
+            .filter(|_| task.is_chat_intent_batch())
+        else {
+            return;
+        };
+        for (event_id, decision, reason, task_id) in intent_decisions(result, &task.id) {
+            for event in cog_core::intent_triaged_events(
+                std::slice::from_ref(&event_id),
+                &decision,
+                &reason,
+                &task_id,
+                "planner",
+                chrono::Utc::now(),
+            ) {
+                if let Err(e) = writer.append(event).await {
+                    tracing::warn!(event_id, error = %e, "planner triage fact did not land");
+                    break;
+                }
+            }
+        }
     }
 
     pub fn with_knowledge(mut self, knowledge: Arc<dyn KnowledgeBackend>) -> Self {
@@ -584,6 +662,7 @@ impl PlannerActor {
 
         let mut output = match self.agent.prompt_for_task(&task.id, input).await {
             Ok(result) => {
+                self.record_intent_decisions(&result, task).await;
                 // 校验 schema：算子显式配置优先，否则用 skill 声明的 schema（均仅告警）。
                 let effective_schema = self.output_schema.as_ref().or_else(|| {
                     self.prompt_skill
@@ -665,6 +744,35 @@ mod tests {
 
     /// 内置契约里必须点名三格，且把「现在」写成从树上读来的、「差距」写成只写
     /// 缺的那一件：三格只有名字没有要求时，模型会照旧只写终态。
+    #[test]
+    fn planner_triage_answers_become_intent_decisions_and_talk_has_no_task() {
+        let result = serde_json::json!({
+            "intents": [
+                {"event_id": "e1", "decision": "task", "reason": "asks for a fix"},
+                {"event_id": "e2", "decision": "talk", "reason": "answered already", "task_id": "ignored"},
+                {"event_id": "e3", "decision": "other", "reason": "invalid"}
+            ]
+        });
+        let rows = intent_decisions(&result, "batch-task");
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    "e1".to_string(),
+                    "task".to_string(),
+                    "asks for a fix".to_string(),
+                    "batch-task".to_string()
+                ),
+                (
+                    "e2".to_string(),
+                    "talk".to_string(),
+                    "answered already".to_string(),
+                    String::new()
+                )
+            ]
+        );
+    }
+
     #[test]
     fn the_plan_contract_asks_each_item_for_its_three_cells() {
         let contract = built_in_plan_contract();
