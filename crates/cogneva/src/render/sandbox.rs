@@ -99,10 +99,45 @@ mkdir -p "$root/workspaces" "$root/src/target" "$root/repo.git" "$root/cargo-hom
 if [ ! -f "$root/cargo-home/config.toml" ] && [ -f /usr/local/cargo/config.toml ]; then
   cp /usr/local/cargo/config.toml "$root/cargo-home/config.toml"
 fi
-# 镜像按序尝试，第一个可达的胜出：可达性按主机不对称（实测本集群
-# github 间歇黑洞、gitee 秒级应答），只配一个地址时该主机不可达期间
-# 空卷种子会失败、工作树会静默停在旧 main。
+# 所有镜像并行探测，第一个可达的胜出：可达性按主机不对称（实测本集群
+# github 间歇黑洞、gitee 秒级应答），顺序退避会把黑洞主机的连接超时
+# 整段等完才轮到下一个镜像。探测失败的进程在胜出后立即收掉。
 mirrors="{mirrors}"
+pick_mirror() {{
+  pick_tmp="/tmp/seed-pick.$$"
+  rm -rf "$pick_tmp"; mkdir -p "$pick_tmp"
+  pick_index=0
+  for pick_m in $(echo "$mirrors" | tr ',' ' '); do
+    pick_index=$((pick_index + 1))
+    (
+      if git -c http.connectTimeout={connect_secs} -c http.lowSpeedLimit={low_speed_bytes} -c http.lowSpeedTime={low_speed_secs} ls-remote --heads "$pick_m" main >/dev/null 2>&1; then
+        printf '%s\n' "$pick_m" > "$pick_tmp/ok"
+        exit 0
+      fi
+      exit 1
+    ) &
+    printf '%s\n' "$!" > "$pick_tmp/pid.$pick_index"
+  done
+  pick_remaining=$pick_index
+  pick_winner=""
+  while [ "$pick_remaining" -gt 0 ]; do
+    if wait -n; then
+      if [ -s "$pick_tmp/ok" ]; then
+        pick_winner="$(cat "$pick_tmp/ok")"
+        for pick_pidfile in "$pick_tmp"/pid.*; do
+          [ -f "$pick_pidfile" ] || continue
+          kill "$(cat "$pick_pidfile")" 2>/dev/null || true
+        done
+        wait 2>/dev/null || true
+        break
+      fi
+    fi
+    pick_remaining=$((pick_remaining - 1))
+  done
+  rm -rf "$pick_tmp"
+  printf '%s' "$pick_winner"
+}}
+pick_winner="$(pick_mirror)"
 if [ ! -f "$root/repo.git/HEAD" ]; then
   # 种子失败不阻塞启动：主进程见裸仓缺失即回落无工作树模式，
   # 下次重启 init 再试，离线集群不会因此永久卡在 Init 阶段。
@@ -113,7 +148,7 @@ if [ ! -f "$root/repo.git/HEAD" ]; then
   # 实测一次 fetch 在很慢但仍在推进的链路上一度跑到十四分钟，按挂钟
   # 砍掉它只是把已经传过的字节作废、下一轮从零再来。真死的传输由 git
   # 自己那两条界判。
-  for m in $(echo "$mirrors" | tr ',' ' '); do
+  for m in $pick_winner $(echo "$mirrors" | tr ',' ' '); do
     echo "sandbox volume empty; seeding bare repo from $m ..."
     rc=0
     git -c http.connectTimeout={connect_secs} -c http.lowSpeedLimit={low_speed_bytes} -c http.lowSpeedTime={low_speed_secs} clone --bare "$m" /tmp/seed.git || rc=$?
@@ -128,7 +163,7 @@ if [ ! -f "$root/repo.git/HEAD" ]; then
   [ -f "$root/repo.git/HEAD" ] || echo "WARN: sandbox bare repo seed failed on every mirror (no mirror answered); executor starts without per-task worktrees"
 fi
 if [ -f "$root/repo.git/HEAD" ]; then
-  for m in $(echo "$mirrors" | tr ',' ' '); do
+  for m in $pick_winner $(echo "$mirrors" | tr ',' ' '); do
     git --git-dir="$root/repo.git" remote remove upstream 2>/dev/null || true
     git --git-dir="$root/repo.git" remote add upstream "$m"
     # +main:main advances the local main that task worktrees are cut
@@ -227,7 +262,7 @@ fn stateful_set(inputs: &Inputs, checksum: String) -> Result<Value, RenderError>
         "name": "seed-sandbox",
         "image": inputs.image,
         "imagePullPolicy": "Always",
-        "command": ["sh", "-c", seed_script()],
+        "command": ["bash", "-c", seed_script()],
         "volumeMounts": volumes,
     });
     let mirror_list = SEED_URLS.join(",");
