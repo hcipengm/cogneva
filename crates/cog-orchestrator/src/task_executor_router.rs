@@ -1606,6 +1606,30 @@ mod ready_pipeline_tests {
         panic_instead: bool,
     }
 
+    /// A slow execution that keeps reporting steps while it works.
+    struct WorkingSlowExecutor {
+        duration: Duration,
+    }
+
+    #[async_trait]
+    impl TaskExecutor for WorkingSlowExecutor {
+        fn supports(&self, _task_type: &TaskType) -> bool {
+            true
+        }
+        async fn execute(&self, task: &Task) -> SFResult<TaskResult> {
+            let started = std::time::Instant::now();
+            while started.elapsed() < self.duration {
+                cog_core::progress::beat(&task.id);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Ok(TaskResult {
+                success: true,
+                output: serde_json::json!({"done": true}),
+                metadata: TaskResultMetadata::new("slow"),
+            })
+        }
+    }
+
     #[async_trait]
     impl TaskExecutor for SlowExecutor {
         fn supports(&self, _task_type: &TaskType) -> bool {
@@ -1676,9 +1700,8 @@ mod ready_pipeline_tests {
         let backend = Arc::new(ScriptedBackend::default());
         let pipe = test_pipe(backend.clone());
         let router = TaskExecutorRouter::new()
-            .with_executor(Arc::new(SlowExecutor {
-                sleep_secs: 2,
-                panic_instead: false,
+            .with_executor(Arc::new(WorkingSlowExecutor {
+                duration: Duration::from_secs(2),
             }))
             .await;
 
