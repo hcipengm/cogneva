@@ -46,7 +46,7 @@ pub fn declared_team(name: &str) -> SFResult<PgeMode> {
 pub use cog_core::contract::work_item::PLATFORM_AGENT_TASK;
 
 /// [`cog_core::TaskExecutor`] implementation that routes tasks through
-/// `SquadExecutor` + `ModeSelectorActor` for Agent-based collaboration.
+/// `SquadExecutor` on the single PGE execution graph for Agent-based collaboration.
 pub struct CollaborationExecutor {
     agent_manager: Option<Arc<dyn cog_core::AgentManager>>,
     llm_provider: Option<Arc<dyn cog_core::LlmClient>>,
@@ -847,7 +847,7 @@ impl CollaborationExecutor {
             stage=%decision.stage.as_str(),
             %reason,
             self_evolution=%is_self_evolution,
-            "ModeSelectorActor decision (atomic execution)"
+            "single PGE execution graph (atomic execution)"
         );
 
         let mut squad_executor = SquadExecutor::new();
