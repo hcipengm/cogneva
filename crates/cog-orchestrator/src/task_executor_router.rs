@@ -923,12 +923,57 @@ impl TaskExecutorRouter {
             // with the permit, including when the processing future panics.
             let hold = hold;
             let guarded =
-                AssertUnwindSafe(this.process_ready_message(&pipe, msg_id, &bytes, &hold));
+                AssertUnwindSafe(this.process_ready_message(&pipe, msg_id.clone(), &bytes, &hold));
             if let Err(payload) = guarded.catch_unwind().await {
-                tracing::warn!(
+                let error = format!(
                     "ready message processing panicked: {}",
                     panic_message(&payload)
                 );
+                tracing::warn!("{error}");
+                let failed_task = match (
+                    task_id_of_poison_payload(&bytes),
+                    this.orchestrator.as_ref(),
+                ) {
+                    (Some(task_id), Some(orch)) => {
+                        cog_core::progress::forget(&task_id);
+                        match orch.fail_task(&task_id, error, None).await {
+                            Ok(_) => {
+                                if let Err(e) = pipe
+                                    .task_backend
+                                    .ack(
+                                        &pipe.ready_stream,
+                                        &pipe.group,
+                                        std::slice::from_ref(&msg_id),
+                                    )
+                                    .await
+                                {
+                                    tracing::warn!(
+                                        task_id = %task_id,
+                                        msg_id = %msg_id,
+                                        error = %e,
+                                        "failed to ack a panicked ready message whose task was failed"
+                                    );
+                                }
+                                true
+                            }
+                            Err(e) => {
+                                tracing::warn!(
+                                    task_id = %task_id,
+                                    error = %e,
+                                    "could not record a panicked execution against its task; leaving the message for redelivery"
+                                );
+                                false
+                            }
+                        }
+                    }
+                    _ => false,
+                };
+                if !failed_task {
+                    tracing::warn!(
+                        msg_id = %msg_id,
+                        "a panicked ready message has no task row to fail; leaving it unacked for redelivery"
+                    );
+                }
             }
         });
     }
@@ -1268,6 +1313,10 @@ impl TaskExecutorRouter {
         if let Some(window) = cog_core::progress::silence_window() {
             hold.note_stall_window(window.as_secs().max(1));
         }
+        // 尝试已经进城，先在它自己的名字下记一拍：没有这一拍，一个还没走到
+        // 首个阶段（建 agent、读续跑点等）就卡住的尝试永远没有可判的静默起点，
+        // 租约会被持有者一直续着，任务就永远停在 Running、占着项目 running 槽。
+        cog_core::progress::beat(&task.id);
         let result = self.execute_watching_for_stalls(&task).await;
 
         let payload = match result {
@@ -1725,6 +1774,7 @@ mod ready_pipeline_tests {
         calls: tokio::sync::Mutex<Vec<&'static str>>,
         /// 有人先接了的时候，认领该被拒；文案就是下面那条测试要读的那句。
         refuse: Option<String>,
+        failures: Arc<tokio::sync::Mutex<Vec<(String, String)>>>,
     }
 
     impl ClaimingGraph {
@@ -1733,6 +1783,7 @@ mod ready_pipeline_tests {
                 row: tokio::sync::Mutex::new(task),
                 calls: tokio::sync::Mutex::new(Vec::new()),
                 refuse: None,
+                failures: Arc::new(tokio::sync::Mutex::new(Vec::new())),
             }
         }
 
@@ -1796,10 +1847,14 @@ mod ready_pipeline_tests {
         }
         async fn fail_task(
             &self,
-            _task_id: &str,
-            _error: String,
+            task_id: &str,
+            error: String,
             _cause: Option<cog_core::UpstreamFailure>,
         ) -> SFResult<(bool, Vec<String>, bool)> {
+            self.failures
+                .lock()
+                .await
+                .push((task_id.to_string(), error));
             Ok((false, Vec::new(), false))
         }
         async fn fail_task_after(
@@ -2418,6 +2473,57 @@ mod ready_pipeline_tests {
             backend.acks.lock().await.is_empty(),
             "panicked message must stay unacked for redelivery"
         );
+    }
+
+    /// A panic after admission must fail the task, not leave it Running with a
+    /// renewed lease forever while its project's running slot stays occupied.
+    #[tokio::test]
+    async fn a_panicked_ready_message_fails_its_task_and_acks_the_message() {
+        let backend = Arc::new(ScriptedBackend::default());
+        let pipe = test_pipe(backend.clone());
+        let task = test_task(5);
+        let task_id = task.id.clone();
+        let graph = Arc::new(ClaimingGraph::new(task.clone()));
+        let router = TaskExecutorRouter::new()
+            .with_executor(Arc::new(SlowExecutor {
+                sleep_secs: 0,
+                panic_instead: true,
+            }))
+            .await
+            .with_orchestrator(graph.clone());
+
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = slots.clone().acquire_owned().await.unwrap();
+        router.spawn_ready_processing(
+            pipe.clone(),
+            "m-boom".into(),
+            serde_json::to_vec(&task).unwrap(),
+            permit,
+            test_hold(),
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let failures = graph.failures.lock().await;
+            let acks = backend.acks.lock().await;
+            if !failures.is_empty() && !acks.is_empty() {
+                assert_eq!(failures[0].0, task_id);
+                assert!(
+                    failures[0].1.contains("panicked"),
+                    "failure must name the panic: {}",
+                    failures[0].1
+                );
+                assert_eq!(acks.as_slice(), &["m-boom".to_string()]);
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "a panicked execution left its task Running and its message unacked"
+            );
+            drop(acks);
+            drop(failures);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }
 
