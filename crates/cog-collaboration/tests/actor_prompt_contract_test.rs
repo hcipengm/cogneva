@@ -691,4 +691,23 @@ async fn principles_a_task_carries_reach_the_generators_stable_half() {
         "任务没带原则，契约里却出现了这一块——空的块会被读成「这次不受任何约束」。\
          稳定半边是 {shown}"
     );
+
+    let evaluator_agent = Recorder::new(
+        serde_json::json!({"verdict": "pass", "score": 100, "feedback": "ok", "criteria": []}),
+    );
+    EvaluatorActor::new(evaluator_agent.clone())
+        .evaluate(
+            &carrying,
+            &plan,
+            &serde_json::json!({"content": "c", "artifacts": []}),
+            &[],
+            &[],
+            None,
+        )
+        .await;
+    let evaluator_input = evaluator_agent.inputs()[0].to_string();
+    assert!(
+        !evaluator_input.contains("feedback_a") && !evaluator_input.contains("先给结论"),
+        "原则不该作为额外判据进入 evaluator 提示词：{evaluator_input}"
+    );
 }

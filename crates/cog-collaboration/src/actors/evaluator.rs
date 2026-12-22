@@ -498,7 +498,11 @@ impl EvaluatorActor {
             }
         }
 
-        let input = crate::actors::actor_input(task, contract, ctx);
+        let mut task_without_principles = task.clone();
+        if let Some(fields) = task_without_principles.input.as_object_mut() {
+            fields.remove(cog_core::INPUT_PRINCIPLES);
+        }
+        let input = crate::actors::actor_input(&task_without_principles, contract, ctx);
 
         let output = match self.agent.prompt_for_task(&task.id, input).await {
             Ok(result) => {
