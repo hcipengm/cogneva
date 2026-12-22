@@ -13,13 +13,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use cog_collaboration::actors::{
-    parse_merge_result, parse_moderator_output, EvaluatorActor, GeneratorActor, MergerActor,
-    ModeratorActor, ModeratorDecision, PlannerActor, PreviousAttempt,
-};
-use cog_collaboration::squad::pge::types::{
-    GeneratorOutput, PgeBranchResult, PlannerOutput, RoundOutcome, StopCause, StoppedProduct,
-};
+use cog_collaboration::actors::{EvaluatorActor, GeneratorActor, PlannerActor, PreviousAttempt};
 
 /// An agent that keeps every input document it was handed, so a test can read
 /// what the actors actually send instead of what they were meant to send.
@@ -136,27 +130,6 @@ fn rework_task() -> cog_core::Task {
     )
 }
 
-/// A branch result, so a merge has something to choose between.
-fn a_branch(branch_id: u32) -> PgeBranchResult {
-    PgeBranchResult {
-        branch_id,
-        plan: PlannerOutput {
-            definition: None,
-            summary: format!("plan {branch_id}"),
-            plan: serde_json::json!({}),
-            sub_tasks: Vec::new(),
-            acceptance_criteria: Vec::new(),
-            targets: Vec::new(),
-            items: Vec::new(),
-        },
-        generation: GeneratorOutput::none(),
-        outcome: RoundOutcome::Stopped {
-            cause: StopCause::NotAttempted,
-            product: StoppedProduct::None,
-        },
-    }
-}
-
 /// Two prompts from every actor that assembles one, the second with a varying
 /// half that differs from the first.
 ///
@@ -195,25 +168,6 @@ async fn two_prompts_from_every_actor() -> Vec<(&'static str, Arc<Recorder>, &'s
             .await;
     }
     roles.push(("evaluator", evaluator_agent, "task"));
-
-    // The roundtable's control actor: what moves between rounds is the debate,
-    // and the board is where the round that just ended was written.
-    let moderator_agent = Recorder::new(serde_json::json!({"decision": "Continue"}));
-    let moderator = ModeratorActor::new(moderator_agent.clone());
-    for round in [0, 1] {
-        moderator
-            .moderate(&task, &[], &serde_json::json!({ "round": round }), 0.8)
-            .await;
-    }
-    roles.push(("moderator", moderator_agent, "history"));
-
-    let merger_agent = Recorder::new(serde_json::json!({"reasoning": "r"}));
-    let merger = MergerActor::new(merger_agent.clone());
-    for branch_count in [1u32, 2] {
-        let branches: Vec<_> = (1..=branch_count).map(a_branch).collect();
-        merger.merge(&task, &branches, &serde_json::json!({})).await;
-    }
-    roles.push(("merger", merger_agent, "branches"));
 
     roles
 }
@@ -296,15 +250,10 @@ async fn every_actor_hands_its_stable_half_over_under_the_contract_key() {
 /// These strings are the parsers' own keys and match arms, not the type names.
 #[tokio::test]
 async fn every_stable_half_names_the_answers_its_own_parser_reads() {
-    let parser_words: [(&str, &[&str]); 5] = [
+    let parser_words: [(&str, &[&str]); 3] = [
         ("planner", &["summary", "sub_tasks"]),
         ("generator", &["content", "artifacts"]),
         ("evaluator", &["verdict", "feedback", "score", "criteria"]),
-        (
-            "moderator",
-            &["continue", "change_strategy", "accept_partial", "escalate"],
-        ),
-        ("merger", &["selected_branch_id", "outcome", "reasoning"]),
     ];
 
     let roles = two_prompts_from_every_actor().await;
@@ -344,7 +293,7 @@ async fn every_stable_half_names_the_answers_its_own_parser_reads() {
 #[tokio::test]
 async fn every_stable_half_carries_the_answer_shape_and_nothing_else() {
     let roles = two_prompts_from_every_actor().await;
-    for role in ["planner", "generator", "evaluator", "moderator", "merger"] {
+    for role in ["planner", "generator", "evaluator"] {
         let agent = roles
             .iter()
             .find(|(r, _, _)| *r == role)
@@ -443,8 +392,6 @@ async fn no_actor_hands_the_model_a_role_to_play() {
         "You are the Planner actor. Produce a plan, NOT the change.",
         "You are the Generator actor in a Plan-Generate-Evaluate pipeline. Execute the plan.",
         "You are the Evaluator actor in a Plan-Generate-Evaluate pipeline. Judge the change.",
-        "You are the Moderator of a roundtable debate. Each agent proposed a plan.",
-        "You are the Merger of a roundtable round. Every entry in `branches` ran it.",
     ] {
         assert!(
             identity_claim(removed).is_some(),
@@ -497,54 +444,6 @@ fn identity_claim(text: &str) -> Option<String> {
         return found;
     }
     None
-}
-
-/// The words the contracts name are the words the parsers take.
-///
-/// The guard above compares two lists this test file writes down: the contract's
-/// text and the vocabulary read off the parsers. Two hand-written lists agree
-/// with each other, not with the code — a parser that renamed an arm would leave
-/// both stale and the guard green. So the vocabulary is read out of the parsers
-/// here by running them, on the words the contract names. This is the one place
-/// the failure is silent: a decision word the moderator's parse does not
-/// recognize reads as no decision at all, so the round would record nothing
-/// where the contract promised one of the four.
-#[test]
-fn the_words_the_contracts_name_are_the_words_the_parsers_take() {
-    // Every decision the contract offers has to come back as itself, not as the
-    // default it would fall to if the arm were renamed.
-    for (word, expected) in [
-        ("continue", ModeratorDecision::Continue),
-        ("change_strategy", ModeratorDecision::ChangeStrategy),
-        ("accept_partial", ModeratorDecision::AcceptPartial),
-        ("escalate", ModeratorDecision::Escalate),
-    ] {
-        let parsed = parse_moderator_output(&serde_json::json!({ "decision": word }));
-        assert_eq!(
-            parsed.decision,
-            Some(expected),
-            "the moderator's contract tells the model to answer {word:?}, which its parse does not take"
-        );
-    }
-
-    // And the merger's instruction carried out literally: the reply the contract
-    // describes is the chosen branch's own fields, plus the two this actor adds.
-    // A contract naming a field the parse does not take would send the model to
-    // a reply that falls back to the deterministic pick instead.
-    let branch = serde_json::to_value(a_branch(2)).unwrap();
-    let reply = serde_json::json!({
-        "plan": branch["plan"],
-        "generation": branch["generation"],
-        "outcome": branch["outcome"],
-        "selected_branch_id": branch["branch_id"],
-        "reasoning": "highest score among the judged branches",
-    });
-    let merged = parse_merge_result(&reply, &[a_branch(2)]);
-    assert_eq!(
-        merged.reasoning, "highest score among the judged branches",
-        "a reply the merger's contract describes was not taken by its parse"
-    );
-    assert_eq!(merged.selected_branch_id, Some(2));
 }
 
 /// A refused change's hand-back names the files the gate objected to, and the

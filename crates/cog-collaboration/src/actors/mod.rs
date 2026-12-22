@@ -2,16 +2,12 @@ pub mod context_builder;
 pub mod evaluator;
 pub mod generator;
 pub mod ledger;
-pub mod merger;
-pub mod moderator;
 pub mod planner;
 pub mod prompt_skill;
 
 pub use context_builder::StandardTaskContextBuilder;
 pub use evaluator::EvaluatorActor;
 pub use generator::{GeneratorActor, PreviousAttempt};
-pub use merger::{fallback_best_branch, parse_merge_result, MergeResult, MergerActor};
-pub use moderator::{parse_moderator_output, ModeratorActor, ModeratorDecision, ModeratorOutput};
 pub use planner::PlannerActor;
 pub use prompt_skill::{apply_prompt_skill, resolve_prompt_skill, SKILL_SCHEMA_RESOURCE};
 

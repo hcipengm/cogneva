@@ -89,7 +89,6 @@ pub const LABEL_AGENT_ID: &str = "agent_id";
 /// 读数按「哪个维度」归属时用的标签键。
 pub const LABEL_DIMENSION: &str = "dimension";
 
-pub use actors::{ModeratorDecision, ModeratorOutput};
 pub use collaboration_executor::{declared_team, CollaborationExecutor, INPUT_TEAM};
 pub use config::{
     BoundaryConfig, PgeSettings, RalphSettings, SelfReviewSettings, DEFAULT_LOCAL_REPAIR_MAX,
