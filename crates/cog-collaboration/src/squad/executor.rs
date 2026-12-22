@@ -580,7 +580,7 @@ impl SquadExecutor {
                 iterations: 0,
                 history: Vec::new(),
             },
-            PgeMode::Pipeline | PgeMode::Roundtable | PgeMode::Direct => {
+            PgeMode::Pipeline => {
                 // No attempt cap: the pipeline leaves on the terminal holding, a
                 // deterministic environment failure, or the stall detector.
                 // The repair loop is what lets the evaluator's feedback reach the
