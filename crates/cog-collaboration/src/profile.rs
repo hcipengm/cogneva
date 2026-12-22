@@ -353,8 +353,6 @@ pub fn change_tier(scale: DeclaredScale) -> Option<ChangeTier> {
 pub enum PgeMode {
     /// Linear Planner → Generator → Evaluator with no feedback loop.
     Pipeline,
-    /// Iterative debate loop with retries and consensus checking.
-    Roundtable,
     /// 只跑 Planner：交付物是它产出的原子任务列表，所以这条路径没有生成器也
     /// 没有评估器，没有 PGE 拓扑可言。
     ///
@@ -364,22 +362,6 @@ pub enum PgeMode {
     /// 生成器写的一份没人读的产物）。选择器不会返回这个值：它不参与"哪种
     /// 拓扑更适合"的取舍，也就不该出现在那张候选表里。
     PlanOnly,
-    /// Generator → Evaluator, with the request's own declared scope standing in
-    /// for a plan.
-    ///
-    /// The planner is the stage that exists because a request's *shape* is
-    /// unknown. When the request names the files it will touch and every one of
-    /// them is prose, that shape is stated, and a call that restates it buys
-    /// nothing. What remains is still the PGE contract for the work that
-    /// remains: a generator produces an artifact and an evaluator that did not
-    /// write it judges that artifact, under the same deterministic gates as
-    /// every other route.
-    ///
-    /// Selected only by a measured [`DeclaredScale`], never by the complexity
-    /// score: [`select_mode`] does not offer it as a competing topology, because
-    /// the shortcut is a fact about the change while the score is a guess about
-    /// the work, and a guess must not be able to buy the discount.
-    Direct,
 }
 
 impl PgeMode {
@@ -390,12 +372,7 @@ impl PgeMode {
     /// decomposition path sets it directly, and a surface that omitted it could
     /// not tell "topology selection never chose it, correctly" from "the
     /// decomposition path stopped running".
-    pub const ALL: [PgeMode; 4] = [
-        PgeMode::Pipeline,
-        PgeMode::Roundtable,
-        PgeMode::PlanOnly,
-        PgeMode::Direct,
-    ];
+    pub const ALL: [PgeMode; 2] = [PgeMode::Pipeline, PgeMode::PlanOnly];
 
     /// 这个模式在台账与学习数据里的名字。
     ///
@@ -412,8 +389,6 @@ impl PgeMode {
             // `as_str`，否则新增一个变体会静默拿到一个名字，学习台账上多出一条
             // 没人选过的模式。
             PgeMode::Pipeline => Some("pipeline"),
-            PgeMode::Roundtable => Some("roundtable"),
-            PgeMode::Direct => Some("direct"),
         }
     }
 
@@ -423,8 +398,6 @@ impl PgeMode {
     pub fn as_str(&self) -> &'static str {
         match self {
             PgeMode::Pipeline => "pipeline",
-            PgeMode::Roundtable => "roundtable",
-            PgeMode::Direct => "direct",
             PgeMode::PlanOnly => "plan_only",
         }
     }
@@ -465,43 +438,16 @@ impl<'de> serde::Deserialize<'de> for PgeMode {
 /// wording drifted would read exactly like a stage that never decided anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteStage {
-    /// A measured [`DeclaredScale`] settled it on its own.
-    DeclaredScale,
-    /// A word in the goal.
-    Keyword,
-    /// Recorded outcomes for this request group, when the evidence cleared the
-    /// configured margin.
-    HistoricalPrior,
-    /// The static complexity score.
-    Score,
     /// 唯一执行图：所有原子任务都走同一条 PGE 环，没有拓扑可选。
     SingleGraph,
 }
 
 impl RouteStage {
     /// Every stage this build can return.
-    ///
-    /// The observation surface publishes a cell per entry rather than only the
-    /// stages that happened to fire: a series that is absent because a stage is
-    /// dead and one that is absent because it was never wired up are the same
-    /// reading otherwise, and the second is the one worth catching. A stage
-    /// listed here has to be one the router can actually reach — `agent` and
-    /// `default` were published for a year while no call could produce either,
-    /// which is exactly the reading this list is meant to expose.
-    pub const ALL: [RouteStage; 5] = [
-        RouteStage::DeclaredScale,
-        RouteStage::Keyword,
-        RouteStage::HistoricalPrior,
-        RouteStage::Score,
-        RouteStage::SingleGraph,
-    ];
+    pub const ALL: [RouteStage; 1] = [RouteStage::SingleGraph];
 
     pub fn as_str(&self) -> &'static str {
         match self {
-            RouteStage::DeclaredScale => "declared_scale",
-            RouteStage::Keyword => "keyword",
-            RouteStage::HistoricalPrior => "historical_prior",
-            RouteStage::Score => "score",
             RouteStage::SingleGraph => "single_graph",
         }
     }
@@ -563,37 +509,6 @@ pub fn complexity_score(p: &TaskProfile) -> f64 {
     p.novelty * 0.25 + p.risk * 0.30 + p.ambiguity * 0.20 + p.dependency_count * 0.10
 }
 
-/// Select the PGE mode appropriate for the given task profile.
-///
-/// A measured [`DeclaredScale`] decides first, because it is evidence rather than
-/// inference: a request whose files are all prose takes the shortcut, and a
-/// request that declares a change too large for the lightest topology is never
-/// routed there — a big change can be asked for in one sentence, and the score
-/// below reads the sentence, not the change.
-///
-/// With nothing measured, the design rule stands: [`PgeMode::Pipeline`] when
-/// [`complexity_score`] is below [`PIPELINE_SCORE_THRESHOLD`], otherwise
-/// [`PgeMode::Roundtable`]. When the score is right on the boundary we prefer
-/// Roundtable — quality over speed when the decision is uncertain.
-pub fn select_mode(p: &TaskProfile) -> RouteDecision {
-    let score = complexity_score(p);
-    let (mode, stage) = match change_tier(p.declared_scale) {
-        Some(ChangeTier::Shortcut) => (PgeMode::Direct, RouteStage::DeclaredScale),
-        Some(ChangeTier::Deep) => (PgeMode::Roundtable, RouteStage::DeclaredScale),
-        None if score < PIPELINE_SCORE_THRESHOLD => (PgeMode::Pipeline, RouteStage::Score),
-        None => (PgeMode::Roundtable, RouteStage::Score),
-    };
-    RouteDecision {
-        mode,
-        stage,
-        reason: format!(
-            "{} rule: declared_scale={:?}, complexity_score={score:.2} → {mode:?}",
-            stage.as_str(),
-            p.declared_scale
-        ),
-    }
-}
-
 /// Derive a task profile from a raw Task for PGE mode selection.
 pub fn derive_task_profile(task: &cog_core::Task) -> TaskProfile {
     let input_len = task.input.to_string().len() as f64;
@@ -631,14 +546,9 @@ mod tests {
     #[test]
     fn every_mode_has_one_name_and_it_survives_the_wire() {
         let mut names = std::collections::BTreeSet::new();
-        for mode in [
-            PgeMode::Pipeline,
-            PgeMode::Roundtable,
-            PgeMode::PlanOnly,
-            PgeMode::Direct,
-        ] {
+        for mode in [PgeMode::Pipeline, PgeMode::PlanOnly] {
             match mode {
-                PgeMode::Pipeline | PgeMode::Roundtable | PgeMode::PlanOnly | PgeMode::Direct => {}
+                PgeMode::Pipeline | PgeMode::PlanOnly => {}
             }
             assert!(
                 PgeMode::ALL.contains(&mode),
@@ -661,8 +571,6 @@ mod tests {
         // 仍然通过，而那时学习台账上的名字与路由面上的已经不是一个了。
         assert_eq!(PgeMode::PlanOnly.as_learnt_mode(), None);
         assert_eq!(PgeMode::Pipeline.as_learnt_mode(), Some("pipeline"));
-        assert_eq!(PgeMode::Roundtable.as_learnt_mode(), Some("roundtable"));
-        assert_eq!(PgeMode::Direct.as_learnt_mode(), Some("direct"));
     }
 
     /// 每种声明输入在指标面上有自己的标签，且都在 `ALL` 上。
@@ -696,7 +604,6 @@ mod tests {
     fn default_profile_picks_pipeline() {
         let p = TaskProfile::default();
         assert!(complexity_score(&p) < PIPELINE_SCORE_THRESHOLD);
-        assert_eq!(select_mode(&p).mode, PgeMode::Pipeline);
     }
 
     #[test]
@@ -718,7 +625,6 @@ mod tests {
             "score={}",
             score
         );
-        assert_eq!(select_mode(&p).mode, PgeMode::Pipeline);
     }
 
     #[test]
@@ -733,7 +639,6 @@ mod tests {
             declaration_inputs: DeclarationInputs::empty(),
         };
         assert!(complexity_score(&p) >= PIPELINE_SCORE_THRESHOLD);
-        assert_eq!(select_mode(&p).mode, PgeMode::Roundtable);
     }
 
     #[test]
@@ -757,7 +662,6 @@ mod tests {
         };
         let score = complexity_score(&p);
         assert!((score - 0.4).abs() < f64::EPSILON);
-        assert_eq!(select_mode(&p).mode, PgeMode::Roundtable);
     }
 
     /// 分数的量程就是那四个**被测过**的输入：满分 0.85，阈值落在量程之内。
@@ -884,7 +788,6 @@ mod tests {
         );
         // The score alone would still send it down; that is what the scale is for.
         assert!(complexity_score(&p) < PIPELINE_SCORE_THRESHOLD);
-        assert_eq!(select_mode(&p).mode, PgeMode::Roundtable);
     }
 
     /// The provenance names the declarations that arrived, and nothing else.
@@ -1022,7 +925,6 @@ mod tests {
                 lines: None
             }
         );
-        assert_eq!(select_mode(&p).mode, PgeMode::Direct);
     }
 
     /// A measured change that is ordinary keeps the route it had. The rule
@@ -1043,7 +945,6 @@ mod tests {
             }
         );
         assert!(complexity_score(&p) < PIPELINE_SCORE_THRESHOLD);
-        assert_eq!(select_mode(&p).mode, PgeMode::Pipeline);
     }
 
     /// Silence earns nothing. A request that names no file and attaches no diff
@@ -1057,7 +958,6 @@ mod tests {
         assert_eq!(p.declared_scale, DeclaredScale::Unknown);
         // 0.7*0.25 + 0.8*0.20 = 0.335 → Pipeline, as before the rule.
         assert!(complexity_score(&p) < PIPELINE_SCORE_THRESHOLD);
-        assert_eq!(select_mode(&p).mode, PgeMode::Pipeline);
     }
 
     /// The shortcut is an allow-list of prose extensions, so a name this rule
@@ -1081,7 +981,6 @@ mod tests {
                 },
                 "{path}"
             );
-            assert_ne!(select_mode(&p).mode, PgeMode::Direct, "{path}");
         }
     }
 
@@ -1126,7 +1025,6 @@ mod tests {
                 lines: Some(DEEP_MIN_LINES)
             }
         );
-        assert_eq!(select_mode(&p).mode, PgeMode::Roundtable);
     }
 
     /// A diff with no file named next to it is a line count without a scope:

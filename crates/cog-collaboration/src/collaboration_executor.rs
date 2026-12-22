@@ -57,7 +57,6 @@ pub struct CollaborationExecutor {
     knowledge_backend: Option<Arc<dyn cog_core::KnowledgeBackend>>,
     change_sinks: Vec<Arc<dyn cog_core::ChangeSink>>,
     reflection_engine: Option<Arc<dyn cog_core::ReflectionEngine>>,
-    self_review: Option<cog_core::SelfReviewConfig>,
     pge_schemas: Option<std::collections::HashMap<String, serde_json::Value>>,
     skill_registry: Option<Arc<dyn cog_core::ExternalSkillRegistry>>,
     state_backend: Option<Arc<dyn cog_core::StateBackend>>,
@@ -80,6 +79,7 @@ pub struct CollaborationExecutor {
     /// 仍旧照跑——只是这一次没有任何一条项目原则被递进来，与「这个仓库没有
     /// 原则管着这些文件」不是一回事，所以缺它要留一条具名日志。
     principle_ledger: Option<Arc<dyn cog_core::PrincipleLedgerStore>>,
+    change_ledger: Option<Arc<dyn cog_core::ChangeLedgerStore>>,
     /// 员工名册。有它，这一行日志、变更账上的署名与 git 作者才读得出「谁干的
     /// 活」；没有它，同一个 id 在这些地方只剩一个机器码，而两处各拼一次名字时，
     /// 同一个人在账上与名单上会顶着两个名字。
@@ -181,7 +181,6 @@ impl CollaborationExecutor {
             knowledge_backend: None,
             change_sinks: Vec::new(),
             reflection_engine: None,
-            self_review: None,
             pge_schemas: None,
             skill_registry: None,
             state_backend: None,
@@ -194,6 +193,7 @@ impl CollaborationExecutor {
             terminal_revisions: None,
             round_events: None,
             principle_ledger: None,
+            change_ledger: None,
             roster: None,
             live_takes: std::sync::Mutex::new(std::collections::HashMap::new()),
             take_cursor: std::sync::Mutex::new(0),
@@ -253,12 +253,6 @@ impl CollaborationExecutor {
     /// Attach a reflection engine to record squad/change outcomes.
     pub fn with_reflection_engine(mut self, engine: Arc<dyn cog_core::ReflectionEngine>) -> Self {
         self.reflection_engine = Some(engine);
-        self
-    }
-
-    /// Enable the self-review quality gate for all PGE actors.
-    pub fn with_self_review(mut self, config: cog_core::SelfReviewConfig) -> Self {
-        self.self_review = Some(config);
         self
     }
 
@@ -346,6 +340,10 @@ impl CollaborationExecutor {
         ledger: Arc<dyn cog_core::PrincipleLedgerStore>,
     ) -> Self {
         self.principle_ledger = Some(ledger);
+        self
+    }
+    pub fn with_change_ledger(mut self, ledger: Arc<dyn cog_core::ChangeLedgerStore>) -> Self {
+        self.change_ledger = Some(ledger);
         self
     }
 
@@ -684,8 +682,8 @@ impl CollaborationExecutor {
         if let Some(ref events) = self.intent_events {
             squad_executor = squad_executor.with_intent_events(events.clone());
         }
-        if let Some(ref cfg) = self.self_review {
-            squad_executor = squad_executor.with_self_review(cfg.clone());
+        if let Some(ref ledger) = self.change_ledger {
+            squad_executor = squad_executor.with_change_ledger(ledger.clone());
         }
         if let Some(ref schemas) = self.pge_schemas {
             squad_executor = squad_executor.with_pge_schemas(schemas.clone());
@@ -869,8 +867,8 @@ impl CollaborationExecutor {
         if let Some(ref events) = self.intent_events {
             squad_executor = squad_executor.with_intent_events(events.clone());
         }
-        if let Some(ref cfg) = self.self_review {
-            squad_executor = squad_executor.with_self_review(cfg.clone());
+        if let Some(ref ledger) = self.change_ledger {
+            squad_executor = squad_executor.with_change_ledger(ledger.clone());
         }
         if let Some(ref schemas) = self.pge_schemas {
             squad_executor = squad_executor.with_pge_schemas(schemas.clone());
@@ -1303,7 +1301,7 @@ impl CollaborationExecutor {
     /// 那几条会淹没在里面。没有路径就没有这一次的答案，这不等于没有原则。
     async fn principles_governing(&self, task: &Task) -> Option<serde_json::Value> {
         let ledger = self.principle_ledger.as_ref()?;
-        let paths = named_paths(&task.input);
+        let paths = principle_scope_queries(&named_paths(&task.input));
         if paths.is_empty() {
             tracing::info!(
                 task_id = %task.id,
@@ -1403,8 +1401,7 @@ impl CollaborationExecutor {
     /// produced a diff as a run that produced nothing, and drops the diff while
     /// the task still reports success.
     fn pge_payload(squad_result: &crate::squad::SquadResult) -> Option<serde_json::Value> {
-        let payload = squad_result.result.clone()?;
-        Some(payload.get("roundtable").cloned().unwrap_or(payload))
+        squad_result.result.clone()
     }
 
     /// 这件活是谁干的：变更账的 `producer` 与 git 作者都写这一个 id。
@@ -1455,10 +1452,6 @@ impl CollaborationExecutor {
             serde_json::from_value::<crate::PgePipelineResult>(result_val.clone())
         {
             pipeline.final_generation.artifacts
-        } else if let Ok(roundtable) =
-            serde_json::from_value::<crate::PgeRoundtableResult>(result_val.clone())
-        {
-            roundtable.final_generation.artifacts
         } else {
             // A payload this build cannot read is not a run that produced
             // nothing: the envelope it arrived in is what moved.
@@ -1530,15 +1523,6 @@ impl CollaborationExecutor {
                 serde_json::from_value::<crate::PgePipelineResult>(result_val.clone())
             {
                 return pipeline.final_evaluation.score.map(|s| s as f64 / 100.0);
-            }
-            if let Ok(roundtable) =
-                serde_json::from_value::<crate::PgeRoundtableResult>(result_val.clone())
-            {
-                return roundtable
-                    .final_outcome
-                    .judgement()
-                    .and_then(|e| e.score)
-                    .map(|s| s as f64 / 100.0);
             }
         }
         None
@@ -1615,16 +1599,6 @@ impl CollaborationExecutor {
                     "evaluation": pipeline.final_evaluation,
                 });
             }
-            // Try PgeRoundtableResult.
-            if let Ok(roundtable) =
-                serde_json::from_value::<crate::PgeRoundtableResult>(result_val.clone())
-            {
-                return serde_json::json!({
-                    "plan": roundtable.final_plan,
-                    "generation": roundtable.final_generation,
-                    "outcome": roundtable.final_outcome,
-                });
-            }
         }
         serde_json::Value::Null
     }
@@ -1655,15 +1629,6 @@ impl CollaborationExecutor {
                 Self::attach_items(&mut tasks, &pipeline.final_plan, reader).await;
                 return tasks;
             }
-            // Try PgeRoundtableResult.
-            if let Ok(roundtable) =
-                serde_json::from_value::<crate::PgeRoundtableResult>(result_val.clone())
-            {
-                for spec in &roundtable.final_plan.sub_tasks {
-                    tasks.push(Self::task_spec_to_atomic(spec));
-                }
-                Self::attach_items(&mut tasks, &roundtable.final_plan, reader).await;
-            }
         }
         tasks
     }
@@ -1686,11 +1651,6 @@ impl CollaborationExecutor {
                 serde_json::from_value::<crate::PgePipelineResult>(payload.clone())
                     .ok()
                     .map(|pipeline| pipeline.final_plan)
-            })
-            .or_else(|| {
-                serde_json::from_value::<crate::PgeRoundtableResult>(payload)
-                    .ok()
-                    .map(|roundtable| roundtable.final_plan)
             })?;
         Self::whole_atomic_task(&plan, goal)
     }
@@ -1908,12 +1868,38 @@ impl CollaborationExecutor {
 /// 只认带扩展名、带一个以上目录分隔符的片段：`main` 这样的词是散文中到处都
 /// 有的，认成路径会让每一次任务都匹配到同一批原则。去重并按字典序排，两轮同一
 /// 件任务问出同一个顺序——提示词的缓存前缀就靠这一点才留得住。
+/// 任务没有声明任何范围/主题路径时，只向跨切面原则发问，并明确记录。
+fn principle_scope_queries(paths: &[String]) -> Vec<String> {
+    if paths.is_empty() {
+        vec!["cross_cutting".to_string()]
+    } else {
+        paths.to_vec()
+    }
+}
+
 fn named_paths(input: &serde_json::Value) -> Vec<String> {
     let mut found: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
     if let Some(declared) = input.get("named_files").and_then(|v| v.as_array()) {
         for one in declared.iter().filter_map(|v| v.as_str()) {
             if let Some(path) = path_token(one) {
+                found.insert(path.to_string());
+            }
+        }
+    }
+    for key in ["scope", "themes", "applies_to_paths"] {
+        let Some(value) = input.get(key) else {
+            continue;
+        };
+        let rows: Vec<&str> = match value {
+            serde_json::Value::String(text) => vec![text.as_str()],
+            serde_json::Value::Array(items) => {
+                items.iter().filter_map(|item| item.as_str()).collect()
+            }
+            _ => Vec::new(),
+        };
+        for raw in rows {
+            if let Some(path) = path_token(raw).or_else(|| scope_path(raw)) {
                 found.insert(path.to_string());
             }
         }
@@ -1941,6 +1927,24 @@ fn named_paths(input: &serde_json::Value) -> Vec<String> {
     }
 
     found.into_iter().collect()
+}
+
+/// 一个声明过的范围或主题如果已经是仓库内路径或目录，原样接受。
+fn scope_path(token: &str) -> Option<&str> {
+    let token = token
+        .trim()
+        .trim_matches(|c: char| matches!(c, '.' | ',' | ')' | ';'));
+    if token.contains('/')
+        && !token.starts_with('/')
+        && !token.contains("..")
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.' | '*'))
+    {
+        Some(token)
+    } else {
+        None
+    }
 }
 
 /// 一个片段如果是仓库内的路径，返回它的路径本身。
@@ -3010,13 +3014,11 @@ mod tests {
     fn roundtable_squad_result(
         artifacts: Vec<crate::squad::pge::types::Artifact>,
     ) -> crate::squad::SquadResult {
-        use crate::squad::pge::types::{
-            EvaluationResult, GeneratorOutput, PlannerOutput, RoundOutcome, Verdict,
-        };
+        use crate::squad::pge::types::{EvaluationResult, GeneratorOutput, PlannerOutput, Verdict};
 
-        let roundtable = crate::PgeRoundtableResult {
-            iterations: 1,
-            consensus_reached: true,
+        let pipeline = crate::PgePipelineResult {
+            attempts: 1,
+            passed: true,
             final_plan: PlannerOutput {
                 definition: None,
                 summary: String::new(),
@@ -3030,30 +3032,25 @@ mod tests {
                 content: serde_json::json!({}),
                 artifacts,
             },
-            final_outcome: RoundOutcome::Judged {
-                evaluation: EvaluationResult {
-                    verdict: Verdict::Pass,
-                    feedback: "looks good".into(),
-                    score: Some(85),
-                    criteria: Vec::new(),
-                    details: None,
-                },
+            final_evaluation: EvaluationResult {
+                verdict: Verdict::Pass,
+                feedback: "looks good".into(),
+                score: Some(85),
+                criteria: Vec::new(),
+                details: None,
             },
             history: Vec::new(),
-            context_board: None,
             terminal_reason: None,
         };
 
         crate::squad::SquadResult {
             squad_id: "squad-1".into(),
             success: true,
-            // A debate hands its rounds back under `roundtable`, and a
-            // successful debate hands back that same envelope as its result.
-            result: Some(serde_json::json!({ "roundtable": roundtable })),
+            result: Some(serde_json::to_value(&pipeline).expect("pipeline result serializes")),
             retry_count: 0,
             cause: None,
             error: None,
-            pge_mode: crate::profile::PgeMode::Roundtable,
+            pge_mode: crate::profile::PgeMode::Pipeline,
             reflection: None,
         }
     }
@@ -3194,7 +3191,7 @@ mod tests {
 
 #[cfg(test)]
 mod named_paths_tests {
-    use super::named_paths;
+    use super::{named_paths, principle_scope_queries};
 
     /// 显式声明过的路径一个不少地读出来——这条是整件事的主路：任务说了要动
     /// 哪些文件，原则就按那些文件去问。
@@ -3267,6 +3264,32 @@ mod named_paths_tests {
             ]
         );
         assert_eq!(a, b, "两次问出的顺序不一样，缓存前缀每一轮都会被丢掉");
+    }
+
+    #[test]
+    fn declared_scope_and_theme_paths_are_asked_even_without_extensions() {
+        let paths = named_paths(&serde_json::json!({
+            "scope": ["crates/cog-core", "deploy/helm"],
+            "themes": "scripts/principles",
+        }));
+        assert_eq!(
+            paths,
+            vec![
+                "crates/cog-core".to_string(),
+                "deploy/helm".to_string(),
+                "scripts/principles".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_empty_scope_only_asks_cross_cutting_principles() {
+        assert_eq!(
+            principle_scope_queries(&[]),
+            vec!["cross_cutting".to_string()]
+        );
+        let paths = vec!["crates/cog-core".to_string()];
+        assert_eq!(principle_scope_queries(&paths), paths);
     }
 }
 

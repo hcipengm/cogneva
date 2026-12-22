@@ -102,15 +102,14 @@ pub use ipc::{FileSystemIpc, IpcChannel, IpcMessage};
 pub use observable::{ChangeYieldOutcome, CollaborationObservable};
 pub use profile::{
     change_tier, complexity_score, declaration_inputs, declared_scale, derive_task_profile,
-    scale_label, select_mode, ChangeTier, DeclarationInput, DeclarationInputs, DeclaredScale,
-    PgeMode, RouteDecision, RouteStage, TaskProfile, PIPELINE_SCORE_THRESHOLD, SCALE_LABELS,
+    scale_label, ChangeTier, DeclarationInput, DeclarationInputs, DeclaredScale, PgeMode,
+    RouteDecision, RouteStage, TaskProfile, PIPELINE_SCORE_THRESHOLD, SCALE_LABELS,
 };
 pub use squad::pge::{
     parse_evaluation_result, parse_generator_output, parse_planner_output, Artifact, ContextBoard,
     Criterion, EvaluationResult, GeneratorOutput, InMemoryContextBoard, KeyValueContextBoard,
-    PgePipeline, PgePipelineAttempt, PgePipelineConfig, PgePipelineResult, PgeRoundtable,
-    PgeRoundtableConfig, PgeRoundtableIteration, PgeRoundtableResult, PlannerOutput, TaskSpec,
-    Verdict,
+    PgePipeline, PgePipelineAttempt, PgePipelineConfig, PgePipelineResult, PgeRoundtableIteration,
+    PlannerOutput, TaskSpec, Verdict,
 };
 pub use squad::ralph::{
     FailureAnalysis, RalphIteration, RalphLoop, RalphLoopConfig, RalphVerdict, ResetStrategy,
