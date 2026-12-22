@@ -58,8 +58,12 @@ async fn the_change_account_rebuilds_from_its_judgements() {
             priority_rank SMALLINT,
             block TEXT,
             as_of_seq BIGINT,
+            task_id VARCHAR(191),
             PRIMARY KEY (kind, scope, literal)
         );
+        CREATE UNIQUE INDEX idx_change_ledger_task_id
+            ON change_ledger(task_id)
+            WHERE task_id IS NOT NULL;
         CREATE TABLE change_ledger_sources (
             kind VARCHAR NOT NULL,
             scope VARCHAR NOT NULL,

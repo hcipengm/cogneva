@@ -15,7 +15,8 @@ use cogneva::principle_corpus::{missing_from_bundle, readings_from_bundle};
 
 use cog_test_support::{database_url, drop_schema, own_schema, schema_pool};
 
-/// 装载器写的那本账是哪几条迁移建出来的：031 建表，032/048/073 补上写入语句读的三列。
+/// 装载器写的那本账是哪几条迁移建出来的：031 建表，032/048/073 补上写入语句读的三列，
+/// 171 补上包携带的主题列。
 ///
 /// 不把整套产品迁移打进来：装载这一步只碰 `principle_ledger` 与 `principle_refusals`，
 /// 而整套有一百多条、几十张与账无关的表。本地一次实跑证明过这个代价：整套在空 schema
@@ -30,6 +31,7 @@ async fn apply_ledger_migrations(pool: &sqlx::PgPool) {
         "032_principle_check_kind.up.sql",
         "048_principle_where_red.up.sql",
         "073_principle_priority.up.sql",
+        "171_principles_themes.up.sql",
     ] {
         let path = dir.join(file);
         let sql =
