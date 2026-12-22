@@ -670,6 +670,9 @@ impl CollaborationExecutor {
         info!(task_id=%task.id, "Decomposition run: planner only, no PGE topology");
 
         let mut squad_executor = SquadExecutor::new();
+        if let Some(workspace) = task.workspace_id.clone() {
+            squad_executor = squad_executor.with_workspace_id(workspace);
+        }
         if let Some(ref llm) = self.llm_provider {
             squad_executor = squad_executor.with_llm_provider(llm.clone());
         }
@@ -879,6 +882,9 @@ impl CollaborationExecutor {
         );
 
         let mut squad_executor = SquadExecutor::new();
+        if let Some(workspace) = task.workspace_id.clone() {
+            squad_executor = squad_executor.with_workspace_id(workspace);
+        }
         if let Some(ref llm) = self.llm_provider {
             squad_executor = squad_executor.with_llm_provider(llm.clone());
         }

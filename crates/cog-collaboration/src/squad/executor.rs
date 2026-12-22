@@ -170,6 +170,8 @@ pub struct SquadExecutor {
         Option<Arc<dyn cog_core::contract::terminal_revision::TerminalRevisions>>,
     /// 轮次事实的写口（事件流）。
     pub(crate) round_events: Option<Arc<dyn cog_core::RoundEvents>>,
+    /// 任务事实所在的工作区，编辑改完验证的收口写入按它落账。
+    pub(crate) workspace_id: Option<String>,
 }
 
 /// Optional service dependencies shared by squad execution stages.
@@ -199,6 +201,8 @@ pub(crate) struct SquadDeps {
         Option<Arc<dyn cog_core::contract::terminal_revision::TerminalRevisions>>,
     /// 轮次事实的写口（事件流）。
     pub round_events: Option<Arc<dyn cog_core::RoundEvents>>,
+    /// 任务事实所在的工作区。
+    pub workspace_id: Option<String>,
 }
 
 /// 给流水线挂上阶段产物的记录位置。
@@ -345,6 +349,11 @@ impl SquadExecutor {
         self
     }
 
+    pub fn with_workspace_id(mut self, workspace_id: impl Into<String>) -> Self {
+        self.workspace_id = Some(workspace_id.into());
+        self
+    }
+
     /// 直接执行一个 Squad，返回执行结果。
     pub async fn execute_squad(&self, task_id: String, config: SquadConfig) -> SquadResult {
         let squad_id = cog_core::squad_id_for(&task_id);
@@ -406,6 +415,7 @@ impl SquadExecutor {
             pause_gate: self.pause_gate.clone(),
             terminal_revisions: self.terminal_revisions.clone(),
             round_events: self.round_events.clone(),
+            workspace_id: self.workspace_id.clone(),
         };
         let result = Self::run_squad_with_retries(squad, deps).await;
         let squad_latency_ms = squad_start.elapsed().as_millis() as u64;
@@ -991,6 +1001,9 @@ impl SquadExecutor {
         }
         if let Some(ref events) = deps.round_events {
             ralph = ralph.with_round_events(events.clone());
+        }
+        if let Some(ref workspace) = deps.workspace_id {
+            ralph = ralph.with_workspace_id(workspace.clone());
         }
 
         // 若 Squad 已携带快照，先从后端恢复
