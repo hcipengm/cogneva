@@ -2499,7 +2499,6 @@ impl ControlPlaneOp {
 
     /// 这一项装成内核认的工具：名字、说明、参数结构，以及那个一定存在的执行分支。
     #[allow(clippy::too_many_arguments)]
-    #[allow(clippy::too_many_arguments)]
     fn tool(
         self,
         orchestrator: Arc<dyn OrchestratorControl>,
@@ -2616,6 +2615,7 @@ fn record_decision_tool(slot: Arc<std::sync::Mutex<Option<TurnVerdict>>>) -> Too
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn control_plane_tools(
     orchestrator: Arc<dyn OrchestratorControl>,
     admission: Option<Arc<dyn HierarchyManager>>,
@@ -4017,7 +4017,6 @@ async fn record_refusal(
         .await;
 }
 
-#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 fn dispatch_handler(
     orchestrator: Arc<dyn OrchestratorControl>,
