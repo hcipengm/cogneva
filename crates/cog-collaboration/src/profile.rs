@@ -18,9 +18,7 @@ pub struct TaskProfile {
     pub token_budget: f64,
     /// What the request itself declares about the size of the change it asks
     /// for. Deliberately outside [`complexity_score`]: the five weighted
-    /// dimensions read the request's *description*, this reads the *change*, and
-    /// [`select_mode`] combines the two rather than summing them into one number
-    /// where a long sentence could out-vote a named file.
+    /// dimensions read the request's *description*, this reads the *change*.
     #[serde(default)]
     pub declared_scale: DeclaredScale,
     /// Which of the request's declarations produced the scale above. Travels
@@ -491,7 +489,7 @@ pub fn complexity_score(p: &TaskProfile) -> f64 {
     p.novelty * 0.25 + p.risk * 0.30 + p.ambiguity * 0.20 + p.dependency_count * 0.10
 }
 
-/// Derive a task profile from a raw Task for PGE mode selection.
+/// Derive a task profile from a raw Task.
 pub fn derive_task_profile(task: &cog_core::Task) -> TaskProfile {
     let input_len = task.input.to_string().len() as f64;
     let dep_count = task.blocked_by.len() as f64;
@@ -587,7 +585,7 @@ mod tests {
     }
 
     #[test]
-    fn mid_complexity_profile_picks_roundtable() {
+    fn mid_complexity_profile_stays_below_threshold() {
         // Score ~0.35 falls just above the Pipeline threshold (0.4).
         let p = TaskProfile {
             novelty: 0.5,
@@ -608,7 +606,7 @@ mod tests {
     }
 
     #[test]
-    fn high_risk_profile_picks_roundtable() {
+    fn high_risk_profile_clears_threshold() {
         let p = TaskProfile {
             novelty: 0.9,
             risk: 0.9,
@@ -622,8 +620,8 @@ mod tests {
     }
 
     #[test]
-    fn boundary_profile_picks_roundtable() {
-        // Score exactly 0.4 should fall to Roundtable per the strict `<` rule.
+    fn boundary_profile_sits_on_the_threshold() {
+        // Score exactly 0.4 sits on the threshold.
         let p = TaskProfile {
             novelty: 0.0,
             risk: 0.0,
