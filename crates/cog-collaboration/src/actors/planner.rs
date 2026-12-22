@@ -298,7 +298,7 @@ impl PlannerActor {
                 &decision,
                 &reason,
                 &task_id,
-                "planner",
+                cog_core::roles::PLANNER,
                 chrono::Utc::now(),
             ) {
                 if let Err(e) = writer.append(event).await {
