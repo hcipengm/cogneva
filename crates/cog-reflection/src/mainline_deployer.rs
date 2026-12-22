@@ -9096,11 +9096,42 @@ impl MainlineDeployer {
             // 幂等重跑（同 tag buildah/push 可重复）。
         }
 
+        // 已推送（Pushed）但尚待站点镜像供给/派发的那一版，镜像已经在 registry
+        // 里，而站点供给可能正在节点上跑很久（源码构建/公网重取/隧道兜底）。那不是
+        // 本进程里一次可丢弃的进度：下一拍若改追更新的绿树，stale job 清理会把
+        // 正在跑的站点构建删掉，新一版再从零开始；上游每几分钟落一笔时，慢站点就
+        // 永远等不到一次完成的供给。已经产出镜像的这一档按在飞滚动对待：先把它
+        // 自己的站点供给等完、派发完，再去追下一版。
+        if let Some(inflight) = state.in_flight.clone() {
+            if inflight.phase == Phase::Pushed {
+                let tag = main_image(&self.pull_endpoint(), &inflight.rev);
+                info!(
+                    rev = %rev12(&inflight.rev),
+                    "resuming the pushed in-flight revision's site supply before taking a newer green revision"
+                );
+                if !self.ensure_site_images(&inflight.rev).await? {
+                    return Ok(());
+                }
+                if !self
+                    .roll_out(&mut state, &inflight.rev, &tag, false)
+                    .await?
+                {
+                    return Ok(());
+                }
+                state.in_flight = Some(InFlight {
+                    rev: inflight.rev,
+                    phase: Phase::Dispatched,
+                });
+                self.save_state(&state)?;
+                return Ok(());
+            }
+        }
+
         // 在飞的那一版只在**已经派出去**的时候才算「正在滚」——那一档在下面一段
         // 里等它自己的判定跑完，树动多少次都不改变它。更早的几档（源码就绪/已编
-        // 译/已推送）到这一拍还挂着，说明上一次的构建没走完就断了，集群一个字节
-        // 都没被它动过；拿它当目标等于去追一版已经被超车的代码，而这一轮本来要
-        // 追的是「最新的绿树」。
+        // 译）到这一拍还挂着，说明上一次的构建没走完就断了，集群一个字节都没被它
+        // 动过；拿它当目标等于去追一版已经被超车的代码，而这一轮本来要追的是
+        // 「最新的绿树」。
         //
         // 滚动与树因此是分开的：树按上游的节奏往前走（上面的 `record_skipped_revs`
         // 与版本契约都按头跑），滚动只按「现在最新的那一版验过的代码」走。
@@ -26248,6 +26279,75 @@ exit 0
             Some(rev_b),
             "在飞的那一版还是它自己"
         );
+    }
+
+    /// 已推进到 registry、还在等站点镜像供给的那一版，树往前走一版也不能被换掉。
+    ///
+    /// 站点供给跑在节点上的 Job 里（慢站点可能正在源码构建或走公网/隧道重取），
+    /// 那一份进度不在部署器进程里；换目标会让 stale 清理删掉正在跑的 Job，新一版
+    /// 从零开始——上游每几分钟落一笔时，慢站点永远等不到一次完成的供给。这一条
+    /// 钉的是：Pushed 的 in_flight 先把自己的站点供给与派发走完，不去追更新的绿树。
+    #[tokio::test]
+    async fn a_pushed_in_flight_revision_keeps_its_site_supply_before_chasing_a_newer_green_tree() {
+        let _env = ENV_LOCK.lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (bare, work, rev_a, rev_b) = setup_repos(root).await;
+        let bin_dir = root.join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let buildah = fake_buildah(&bin_dir, "");
+        let deployed = main_image("localhost:30500", &rev_a);
+        let kubectl = fake_kubectl(&bin_dir, &deployed);
+
+        // 树的头在站点供给期间又前进了一版（rev_c 是 rev_b 的后代）。
+        real_git(&work, &["fetch", "local", "main"]).await;
+        real_git(&work, &["reset", "--hard", "FETCH_HEAD"]).await;
+        std::fs::write(work.join("lib.rs"), "fn c() {}\n").unwrap();
+        real_git(&work, &["add", "."]).await;
+        real_git(&work, &["commit", "-m", "c"]).await;
+        real_git(&work, &["push", "local", "HEAD:main"]).await;
+        let rev_c = real_git_stdout(&work, &["rev-parse", "HEAD"]).await;
+
+        let cfg = test_config(root, &bare, &buildah, &kubectl);
+        let deployer = MainlineDeployer::new(cfg, test_workspaces(root, &bare));
+        let state_path = seed_state(
+            root,
+            MainlineState {
+                in_flight: Some(InFlight {
+                    rev: rev_b.clone(),
+                    phase: Phase::Pushed,
+                }),
+                ..Default::default()
+            },
+        );
+
+        let old_path = std::env::var("PATH").unwrap_or_default();
+        std::env::set_var("PATH", format!("{}:{}", bin_dir.display(), old_path));
+        deployer.poll_once().await.unwrap();
+        std::env::set_var("PATH", old_path);
+
+        let kubectl_calls =
+            std::fs::read_to_string(bin_dir.join("kubectl.log")).unwrap_or_default();
+        assert!(
+            kubectl_calls.contains(&job_name(&rev_b)),
+            "已推进到 registry 的在飞那一版要把自己的滚动派出去: {kubectl_calls}"
+        );
+        assert!(
+            !kubectl_calls.contains(&job_name(&rev_c)),
+            "站点供给还没走完，不要改派更新一版的 Job: {kubectl_calls}"
+        );
+        let buildah_calls =
+            std::fs::read_to_string(bin_dir.join("buildah.log")).unwrap_or_default();
+        assert!(
+            !buildah_calls.contains(rev12(&rev_c)),
+            "不要去编树的新头: {buildah_calls}"
+        );
+        let state = read_state(&state_path);
+        let inflight = state
+            .in_flight
+            .expect("in_flight must advance to Dispatched");
+        assert_eq!(inflight.rev, rev_b);
+        assert_eq!(inflight.phase, Phase::Dispatched);
     }
 
     /// 判定者在镜像到位之后才判失败（soak 的健康走查抓到问题），这一版仍然是失败的：
