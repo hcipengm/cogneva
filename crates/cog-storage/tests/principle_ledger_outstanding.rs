@@ -105,6 +105,7 @@ async fn store() -> (PostgresPrincipleLedgerStore, PgPool, String) {
 fn reading(slug: &str, tier: PrincipleCheckKind) -> PrincipleReading {
     PrincipleReading {
         slug: slug.to_string(),
+        themes: Vec::new(),
         source: "host".to_string(),
         lead: Some("a rule the probe names".into()),
         carrier_path: Some("memory/probe-outstanding.md".into()),

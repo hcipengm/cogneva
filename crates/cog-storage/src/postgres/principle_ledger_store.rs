@@ -60,9 +60,9 @@ fn read_sql(rest: &str) -> String {
 
 /// Every read returns these, in one place so no two readers can come back with
 /// differently ordered columns.
-const ROW_COLUMNS: &str = "slug, lead, carrier_path, carrier_sha256, host_gate, where_red, \
-                           platform_gate, check_kind, priority, state, refusals, last_refused_at, \
-                           first_seen_at, measured_at, measured_rev";
+const ROW_COLUMNS: &str = "slug, themes::text AS themes, lead, carrier_path, carrier_sha256, \
+                           host_gate, where_red, platform_gate, check_kind, priority, state, \
+                           refusals, last_refused_at, first_seen_at, measured_at, measured_rev";
 
 /// How wide each keyed column may be, taken from the columns that key them
 /// rather than from what a caller would like to write.
@@ -123,6 +123,7 @@ impl PostgresPrincipleLedgerStore {
         };
         Ok(PrincipleRow {
             slug: row.try_get("slug").map_err(|e| format!("slug: {e}"))?,
+            themes: Vec::new(),
             lead: row.try_get("lead").map_err(|e| format!("lead: {e}"))?,
             carrier_path: row
                 .try_get("carrier_path")
@@ -190,6 +191,10 @@ where
         .bind(&reading.where_red)
         .bind(reading.check_kind.map(PrincipleCheckKind::as_str))
         .bind(reading.priority.map(ChangePriority::as_str))
+        .bind(
+            serde_json::to_string(&reading.themes)
+                .map_err(|e| SFError::Validation(e.to_string()))?,
+        )
         .execute(exec)
         .await
         .map_err(|e| SFError::Database(format!("record reading for {}: {e}", reading.slug)))?;
@@ -444,7 +449,8 @@ impl PrincipleLedgerStore for PostgresPrincipleLedgerStore {
             "FROM principle_ledger \
              JOIN LATERAL (SELECT count(*) AS hits FROM unnest($1::text[]) AS p \
                            WHERE principle_ledger.platform_gate LIKE '%' || p || '%' \
-                              OR principle_ledger.where_red LIKE '%' || p || '%') h ON TRUE \
+                              OR principle_ledger.where_red LIKE '%' || p || '%' \
+                              OR principle_ledger.themes::text LIKE '%' || p || '%') h ON TRUE \
              WHERE h.hits > 0 \
              ORDER BY h.hits DESC, slug \
              LIMIT $2",
@@ -796,8 +802,8 @@ impl PrincipleLedgerStore for PostgresPrincipleLedgerStore {
 /// `IS DISTINCT FROM` on the effective value, not "a reading arrived".
 const RECORD_READING_SQL: &str = "\
 INSERT INTO principle_ledger (slug, lead, carrier_path, carrier_sha256, host_gate, where_red, \
-check_kind, priority)
-VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::varchar, 'unstated'))
+check_kind, priority, themes)
+VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::varchar, 'unstated'), $9::jsonb)
 ON CONFLICT (slug) DO UPDATE SET
     lead = COALESCE(EXCLUDED.lead, principle_ledger.lead),
     carrier_path = COALESCE(EXCLUDED.carrier_path, principle_ledger.carrier_path),
@@ -806,6 +812,8 @@ ON CONFLICT (slug) DO UPDATE SET
     where_red = COALESCE(EXCLUDED.where_red, principle_ledger.where_red),
     check_kind = EXCLUDED.check_kind,
     priority = COALESCE($8::varchar, principle_ledger.priority), \
+    themes = CASE WHEN EXCLUDED.themes = '[]'::jsonb THEN principle_ledger.themes \
+        ELSE EXCLUDED.themes END, \
     state = CASE WHEN COALESCE(EXCLUDED.host_gate, principle_ledger.host_gate) \
             IS DISTINCT FROM principle_ledger.host_gate \
         OR EXCLUDED.check_kind IS DISTINCT FROM principle_ledger.check_kind \

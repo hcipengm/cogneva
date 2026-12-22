@@ -743,6 +743,7 @@ struct Ledger {
 fn refused_row(slug: &str, refusals: i64) -> cog_core::PrincipleRow {
     cog_core::PrincipleRow {
         slug: slug.into(),
+        themes: Vec::new(),
         lead: Some(format!("{slug} 的那句话")),
         carrier_path: None,
         carrier_sha256: None,

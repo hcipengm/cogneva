@@ -76,6 +76,7 @@ async fn store(scope: &str) -> (PostgresPrincipleLedgerStore, PgPool, String) {
 async fn file(store: &PostgresPrincipleLedgerStore, slug: &str, where_red: Option<&str>) {
     let reading = PrincipleReading {
         slug: slug.to_string(),
+        themes: Vec::new(),
         source: "host".to_string(),
         lead: Some("一条这次要改的文件上站着门的原则".into()),
         carrier_path: Some("memory/probe-gating-paths.md".into()),

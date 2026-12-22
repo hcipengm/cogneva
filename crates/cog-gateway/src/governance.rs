@@ -1012,6 +1012,7 @@ mod tests {
         let at = Utc.with_ymd_and_hms(2026, 10, 25, 8, 0, 0).unwrap();
         cog_core::PrincipleRow {
             slug: "feedback_example".into(),
+            themes: Vec::new(),
             lead: Some("一句原则".into()),
             carrier_path: Some("memory/feedback_example.md".into()),
             carrier_sha256: None,

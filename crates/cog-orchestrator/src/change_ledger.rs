@@ -5179,6 +5179,7 @@ mod tests {
     ) -> PrincipleRow {
         PrincipleRow {
             slug: slug.to_string(),
+            themes: Vec::new(),
             lead: lead.map(str::to_string),
             carrier_path: None,
             carrier_sha256: None,

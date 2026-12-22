@@ -188,6 +188,9 @@ impl std::fmt::Display for PrincipleCheckKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrincipleReading {
     pub slug: String,
+    /// 主题/路径标签，原样来自签名包。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub themes: Vec<String>,
     /// Which reading named it, so a re-push is idempotent and a principle named
     /// by two readings keeps both citations.
     pub source: String,
@@ -295,6 +298,9 @@ impl PrincipleMeasurement {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrincipleRow {
     pub slug: String,
+    /// 主题/路径标签：命中任务范围或主题时用它决定是否注入。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub themes: Vec<String>,
     /// The rule's own sentence, as the reading named it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lead: Option<String>,
@@ -1015,6 +1021,7 @@ mod one_front_line_has_two_ledger_faces {
     fn a_reading_carries_one_face_and_no_verdict() {
         let reading = PrincipleReading {
             slug: "feedback_x".to_string(),
+            themes: Vec::new(),
             source: "list-principles.sh".to_string(),
             lead: None,
             carrier_path: None,
