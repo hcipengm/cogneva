@@ -62,6 +62,7 @@ pub struct CollaborationExecutor {
     skill_registry: Option<Arc<dyn cog_core::ExternalSkillRegistry>>,
     state_backend: Option<Arc<dyn cog_core::StateBackend>>,
     intent_reader: Option<Arc<dyn cog_core::IntentReader>>,
+    intent_events: Option<Arc<dyn cog_core::EventStore>>,
     /// Ralph Loop 预算与停滞窗口（配置面 `ralph` 段；None = 默认）。
     ralph: Option<crate::squad::ralph::RalphLoopConfig>,
     /// 局部修复预算（配置面 `pge` 段；None = [`crate::DEFAULT_LOCAL_REPAIR_MAX`]）。
@@ -185,6 +186,7 @@ impl CollaborationExecutor {
             skill_registry: None,
             state_backend: None,
             intent_reader: None,
+            intent_events: None,
             ralph: None,
             local_repair_max: None,
             stage_store: None,
@@ -291,6 +293,10 @@ impl CollaborationExecutor {
     /// 装上未派生意图的读面：planner 的那一次调用把它带进请求。
     pub fn with_intent_reader(mut self, reader: Arc<dyn cog_core::IntentReader>) -> Self {
         self.intent_reader = Some(reader);
+        self
+    }
+    pub fn with_intent_events(mut self, events: Arc<dyn cog_core::EventStore>) -> Self {
+        self.intent_events = Some(events);
         self
     }
 
@@ -675,6 +681,9 @@ impl CollaborationExecutor {
         if let Some(ref reader) = self.intent_reader {
             squad_executor = squad_executor.with_intent_reader(reader.clone());
         }
+        if let Some(ref events) = self.intent_events {
+            squad_executor = squad_executor.with_intent_events(events.clone());
+        }
         if let Some(ref cfg) = self.self_review {
             squad_executor = squad_executor.with_self_review(cfg.clone());
         }
@@ -856,6 +865,9 @@ impl CollaborationExecutor {
         }
         if let Some(ref reader) = self.intent_reader {
             squad_executor = squad_executor.with_intent_reader(reader.clone());
+        }
+        if let Some(ref events) = self.intent_events {
+            squad_executor = squad_executor.with_intent_events(events.clone());
         }
         if let Some(ref cfg) = self.self_review {
             squad_executor = squad_executor.with_self_review(cfg.clone());
