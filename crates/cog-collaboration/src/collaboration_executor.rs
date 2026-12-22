@@ -4,7 +4,6 @@ use std::sync::Arc;
 use tracing::info;
 
 use crate::{
-    actors::ModeSelectorActor,
     observable::{
         global_observable, ChangeYieldOutcome, BOUNDARY_NO_HARD_RULES, BOUNDARY_PASSED,
         BOUNDARY_VIOLATED,
@@ -49,7 +48,6 @@ pub use cog_core::contract::work_item::PLATFORM_AGENT_TASK;
 /// [`cog_core::TaskExecutor`] implementation that routes tasks through
 /// `SquadExecutor` + `ModeSelectorActor` for Agent-based collaboration.
 pub struct CollaborationExecutor {
-    mode_selector: ModeSelectorActor,
     agent_manager: Option<Arc<dyn cog_core::AgentManager>>,
     llm_provider: Option<Arc<dyn cog_core::LlmClient>>,
     hook_engine: Option<Arc<dyn cog_core::HookEngine>>,
@@ -176,7 +174,6 @@ impl CollaborationExecutor {
     /// Create a new collaboration executor.
     pub fn new() -> Self {
         Self {
-            mode_selector: ModeSelectorActor::new(),
             agent_manager: None,
             llm_provider: None,
             hook_engine: None,
@@ -224,7 +221,6 @@ impl CollaborationExecutor {
     /// per task are what write the outcome back. Wiring one without the other
     /// leaves the engine reading a table nothing ever fills.
     pub fn with_meta_learning(mut self, engine: Arc<dyn cog_core::MetaLearning>) -> Self {
-        self.mode_selector = self.mode_selector.with_meta_learning(engine.clone());
         self.meta_learning = Some(engine);
         self
     }
@@ -799,50 +795,23 @@ impl CollaborationExecutor {
         task.declares_change()
     }
 
-    /// 这支队伍由谁定拓扑：接了活的人写在行上（[`INPUT_TEAM`]），没写才按量到的路走。
-    ///
-    /// 顺序不能倒过来。按任务量出来的分数是对请求形状的猜测，而写下这一格的
-    /// 人是**为结果负责的那一个**：他要的是另一种组队方式时，选择器再合理也只
-    /// 是替他做了一个他没让做的决定。所以认领者的声明直接生效，读面上记
-    /// [`RouteStage::Claimant`]；只有行上什么都没写，才轮到测量。
-    ///
-    /// 认不出的名字是错误，不是默认值：一个没见过的拓扑名如果静默退回测量，
-    /// 日志里那次运行看起来与「测出来就是它」一模一样，而负责人的决定消失了。
+    /// 所有原子任务走同一条 PGE 执行图，旧的拓扑提示不再改变路由。
     pub async fn team_of(
         &self,
         task: &Task,
-        goal: &str,
-        profile: &TaskProfile,
+        _goal: &str,
+        _profile: &TaskProfile,
     ) -> SFResult<RouteDecision> {
-        let declared = match task.input.get(INPUT_TEAM) {
-            None => None,
-            Some(serde_json::Value::String(name)) => Some(
-                declared_team(name)
-                    .map_err(|e| SFError::Validation(format!("task {}: {e}", task.id)))?,
+        let decision = RouteDecision {
+            mode: PgeMode::Pipeline,
+            stage: RouteStage::SingleGraph,
+            reason: format!(
+                "task {} runs on the single PGE execution graph; there is no topology choice",
+                task.id
             ),
-            Some(other) => {
-                return Err(SFError::Validation(format!(
-                    "task {} declares team as {other}, but it must be the name of a topology",
-                    task.id
-                )))
-            }
         };
-
-        if let Some(mode) = declared {
-            let decision = RouteDecision {
-                mode,
-                stage: RouteStage::Claimant,
-                reason: format!(
-                    "the employee who took task {} declared this topology",
-                    task.id
-                ),
-            };
-            global_observable()
-                .record_route_decision(decision.stage.as_str(), decision.mode.as_str());
-            return Ok(decision);
-        }
-
-        Ok(self.mode_selector.select_mode(goal, profile).await)
+        global_observable().record_route_decision(decision.stage.as_str(), decision.mode.as_str());
+        Ok(decision)
     }
 
     /// Atomic execution path: run the full Squad → PGE → SelfReview pipeline,
@@ -3668,33 +3637,19 @@ mod employee_dispatch_tests {
         let goal = "fix the wording in `docs/quickstart.md`";
         let mut task = work_item("work-1", serde_json::json!({ "goal": goal }));
         let profile = derive_task_profile(&task);
-        assert_eq!(
-            crate::select_mode(&profile).mode,
-            PgeMode::Direct,
-            "夹具前提：按任务量出来的路是捷径"
-        );
-
         task.input[INPUT_TEAM] = serde_json::json!("roundtable");
         let decision = executor
             .team_of(&task, goal, &profile)
             .await
-            .expect("roundtable 是一个可选的拓扑");
-        assert_eq!(
-            decision.mode,
-            PgeMode::Roundtable,
-            "负责人选了圆桌，就该按圆桌组队"
-        );
-        assert_eq!(
-            decision.stage,
-            RouteStage::Claimant,
-            "读面上必须看得出这一次是负责人自己点的，不是选择器推出来的"
-        );
+            .expect("single graph has no topology choice to reject");
+        assert_eq!(decision.mode, PgeMode::Pipeline);
+        assert_eq!(decision.stage, RouteStage::SingleGraph);
     }
 
-    /// 行上什么都没写，才轮到测量。
+    /// 行上写没写拓扑都走同一条图。
     #[tokio::test]
-    async fn a_row_that_declares_no_team_falls_back_to_the_measured_route() {
-        use crate::profile::{derive_task_profile, RouteStage};
+    async fn a_row_that_declares_no_team_runs_on_the_single_graph() {
+        use crate::profile::{derive_task_profile, PgeMode, RouteStage};
 
         let executor = CollaborationExecutor::new();
         let goal = "fix the wording in `docs/quickstart.md`";
@@ -3704,29 +3659,26 @@ mod employee_dispatch_tests {
             .team_of(&task, goal, &profile)
             .await
             .expect("没有声明不是错误");
-        assert_ne!(
-            decision.stage,
-            RouteStage::Claimant,
-            "没人表态时不该冒充一次负责人的选择"
-        );
-        assert_eq!(decision.mode, crate::select_mode(&profile).mode);
+        assert_eq!(decision.mode, PgeMode::Pipeline);
+        assert_eq!(decision.stage, RouteStage::SingleGraph);
     }
 
-    /// 认不出的拓扑名是错误，不是一次悄悄退回的默认路由。
+    /// 旧任务行上的拓扑名不再改变执行图。
     #[tokio::test]
-    async fn an_unknown_team_name_is_an_error_not_a_default_route() {
-        use crate::profile::derive_task_profile;
+    async fn a_legacy_team_name_does_not_switch_the_graph() {
+        use crate::profile::{derive_task_profile, PgeMode, RouteStage};
 
         let executor = CollaborationExecutor::new();
         let goal = "fix the wording in `docs/quickstart.md`";
         let mut task = work_item("work-1", serde_json::json!({ "goal": goal }));
         task.input[INPUT_TEAM] = serde_json::json!("debate");
         let profile = derive_task_profile(&task);
-        let err = executor
+        let decision = executor
             .team_of(&task, goal, &profile)
             .await
-            .expect_err("debate 不是本 build 认得的拓扑");
-        assert!(err.to_string().contains("debate"), "{err}");
+            .expect("single graph ignores the old team hint");
+        assert_eq!(decision.mode, PgeMode::Pipeline);
+        assert_eq!(decision.stage, RouteStage::SingleGraph);
     }
 
     /// 名册空的时候不假装干完了。
