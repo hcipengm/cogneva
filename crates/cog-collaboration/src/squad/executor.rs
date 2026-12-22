@@ -138,7 +138,6 @@ pub struct SquadExecutor {
     squad_reflection: Option<Arc<dyn cog_core::SquadReflection>>,
     hierarchy: Option<Arc<HierarchicalCommunication>>,
     knowledge_backend: Option<Arc<dyn cog_core::KnowledgeBackend>>,
-    self_review: Option<cog_core::SelfReviewConfig>,
     pge_schemas: Option<std::collections::HashMap<String, serde_json::Value>>,
     /// Skill registry — 解析 SquadConfig 中 *_skill_id 指定的 prompt skill。
     skill_registry: Option<Arc<dyn cog_core::ExternalSkillRegistry>>,
@@ -163,6 +162,8 @@ pub struct SquadExecutor {
     pub(crate) round_events: Option<Arc<dyn cog_core::RoundEvents>>,
     /// 任务事实所在的工作区，编辑改完验证的收口写入按它落账。
     pub(crate) workspace_id: Option<String>,
+    /// 变更账：任务收口测量按 task_id 投影。
+    pub(crate) change_ledger: Option<Arc<dyn cog_core::ChangeLedgerStore>>,
 }
 
 /// Optional service dependencies shared by squad execution stages.
@@ -174,7 +175,6 @@ pub(crate) struct SquadDeps {
     pub llm_provider: Option<Arc<dyn cog_core::LlmClient>>,
     pub squad_reflection: Option<Arc<dyn cog_core::SquadReflection>>,
     pub knowledge_backend: Option<Arc<dyn cog_core::KnowledgeBackend>>,
-    pub self_review: Option<cog_core::SelfReviewConfig>,
     pub pge_schemas: Option<std::collections::HashMap<String, serde_json::Value>>,
     pub skill_registry: Option<Arc<dyn cog_core::ExternalSkillRegistry>>,
     pub state_backend: Option<Arc<dyn cog_core::StateBackend>>,
@@ -195,6 +195,8 @@ pub(crate) struct SquadDeps {
     pub round_events: Option<Arc<dyn cog_core::RoundEvents>>,
     /// 任务事实所在的工作区。
     pub workspace_id: Option<String>,
+    /// 变更账：任务收口测量按 task_id 投影。
+    pub change_ledger: Option<Arc<dyn cog_core::ChangeLedgerStore>>,
 }
 
 /// 给流水线挂上阶段产物的记录位置。
@@ -255,11 +257,6 @@ impl SquadExecutor {
     }
 
     /// Enable the self-review quality gate for all PGE actors in this squad.
-    pub fn with_self_review(mut self, config: cog_core::SelfReviewConfig) -> Self {
-        self.self_review = Some(config);
-        self
-    }
-
     /// Attach operator-configured JSON Schemas for PGE actor outputs,
     /// keyed by actor name ("planner", "generator", "evaluator",
     /// "moderator", "merger").
@@ -344,6 +341,11 @@ impl SquadExecutor {
         self
     }
 
+    pub fn with_change_ledger(mut self, ledger: Arc<dyn cog_core::ChangeLedgerStore>) -> Self {
+        self.change_ledger = Some(ledger);
+        self
+    }
+
     /// 直接执行一个 Squad，返回执行结果。
     pub async fn execute_squad(&self, task_id: String, config: SquadConfig) -> SquadResult {
         let squad_id = cog_core::squad_id_for(&task_id);
@@ -393,7 +395,6 @@ impl SquadExecutor {
             llm_provider: self.llm_provider.clone(),
             squad_reflection: self.squad_reflection.clone(),
             knowledge_backend: self.knowledge_backend.clone(),
-            self_review: self.self_review.clone(),
             pge_schemas: self.pge_schemas.clone(),
             skill_registry: self.skill_registry.clone(),
             state_backend: self.state_backend.clone(),
@@ -406,6 +407,7 @@ impl SquadExecutor {
             terminal_revisions: self.terminal_revisions.clone(),
             round_events: self.round_events.clone(),
             workspace_id: self.workspace_id.clone(),
+            change_ledger: self.change_ledger.clone(),
         };
         let result = Self::run_squad_with_retries(squad, deps).await;
         let squad_latency_ms = squad_start.elapsed().as_millis() as u64;
@@ -443,7 +445,6 @@ impl SquadExecutor {
         let agent_manager = &deps.agent_manager;
         let llm_provider = &deps.llm_provider;
         let knowledge_backend = &deps.knowledge_backend;
-        let self_review = &deps.self_review;
         let pge_schemas = &deps.pge_schemas;
         let skill_registry = &deps.skill_registry;
         // 键是**席位**不是人名：调用点传的全是 `roles::*` 常量，同一个座位换个人坐
@@ -511,9 +512,6 @@ impl SquadExecutor {
             if let Some(ref kb) = knowledge_backend {
                 planner_actor = planner_actor.with_knowledge(kb.clone());
             }
-            if let Some(ref cfg) = self_review {
-                planner_actor = planner_actor.with_self_review(cfg.clone());
-            }
             if let Some(s) = schema_for(cog_core::roles::PLANNER) {
                 planner_actor = planner_actor.with_output_schema(s);
             }
@@ -580,7 +578,7 @@ impl SquadExecutor {
                 iterations: 0,
                 history: Vec::new(),
             },
-            PgeMode::Pipeline | PgeMode::Roundtable | PgeMode::Direct => {
+            PgeMode::Pipeline => {
                 // No attempt cap: the pipeline leaves on the terminal holding, a
                 // deterministic environment failure, or the stall detector.
                 // The repair loop is what lets the evaluator's feedback reach the
@@ -610,11 +608,6 @@ impl SquadExecutor {
                             planner_actor = planner_actor.with_knowledge(kb.clone());
                             generator_actor = generator_actor.with_knowledge(kb.clone());
                             evaluator_actor = evaluator_actor.with_knowledge(kb.clone());
-                        }
-                        if let Some(ref cfg) = self_review {
-                            planner_actor = planner_actor.with_self_review(cfg.clone());
-                            generator_actor = generator_actor.with_self_review(cfg.clone());
-                            evaluator_actor = evaluator_actor.with_self_review(cfg.clone());
                         }
                         if let Some(s) = schema_for(cog_core::roles::PLANNER) {
                             planner_actor = planner_actor.with_output_schema(s);
@@ -733,6 +726,9 @@ impl SquadExecutor {
         }
         if let Some(ref workspace) = deps.workspace_id {
             ralph = ralph.with_workspace_id(workspace.clone());
+        }
+        if let Some(ref ledger) = deps.change_ledger {
+            ralph = ralph.with_change_ledger(ledger.clone());
         }
 
         // 若 Squad 已携带快照，先从后端恢复

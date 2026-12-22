@@ -2196,9 +2196,8 @@ mod tests {
     #[tokio::test]
     async fn route_decisions_are_counted_per_stage_and_mode() {
         let obs = CollaborationObservable::new();
-        obs.record_route_decision("declared_scale", "direct");
-        obs.record_route_decision("declared_scale", "direct");
-        obs.record_route_decision("score", "roundtable");
+        obs.record_route_decision("single_graph", "pipeline");
+        obs.record_route_decision("single_graph", "pipeline");
 
         let metrics = obs.collect_metrics("D8").await.unwrap();
         let cells = route_cells(&metrics);
@@ -2209,9 +2208,8 @@ mod tests {
                 .map(|(_, _, v)| *v)
                 .unwrap_or_default()
         };
-        assert_eq!(find("declared_scale", "direct"), 2.0);
-        assert_eq!(find("score", "roundtable"), 1.0);
-        assert_eq!(find("keyword", "pipeline"), 0.0);
+        assert_eq!(find("single_graph", "pipeline"), 2.0);
+        assert_eq!(find("single_graph", "plan_only"), 0.0);
     }
 
     /// The whole cross product is published, zeros included. A stage that never

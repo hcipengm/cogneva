@@ -462,10 +462,6 @@ mod cluster_overview_counts_live_agents;
 mod cmd_timeout_sentence_is_spelt_once_test;
 #[path = "collaboration_harness_smoke_test.rs"]
 mod collaboration_harness_smoke_test;
-#[path = "collaboration_roundtable_integration_test.rs"]
-mod collaboration_roundtable_integration_test;
-#[path = "collaboration_roundtable_test.rs"]
-mod collaboration_roundtable_test;
 #[path = "collaboration_self_review_test.rs"]
 mod collaboration_self_review_test;
 #[path = "colleague_messages_are_visible_in_the_turn_test.rs"]
