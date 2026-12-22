@@ -70,7 +70,6 @@ impl cog_core::SystemPlugin for CollaborationPlugin {
         if let Some(ref llm) = llm_provider {
             let hook_engine = ctx.consume_service::<dyn cog_core::HookEngine>();
             let squad_reflection = ctx.consume_service::<dyn cog_core::SquadReflection>();
-            let meta_learning = ctx.consume_service::<dyn cog_core::MetaLearning>();
             let change_sinks = ctx.consume_all_services::<dyn cog_core::ChangeSink>();
             let reflection_engine = ctx.consume_service::<dyn cog_core::ReflectionEngine>();
             let agent_manager = ctx.consume_service::<dyn cog_core::AgentManager>();
@@ -122,9 +121,6 @@ impl cog_core::SystemPlugin for CollaborationPlugin {
             }
             if let Some(ref reflection) = squad_reflection {
                 collab = collab.with_squad_reflection(reflection.clone());
-            }
-            if let Some(ref meta) = meta_learning {
-                collab = collab.with_meta_learning(meta.clone());
             }
             for sink in change_sinks {
                 collab = collab.with_change_sink(sink);
