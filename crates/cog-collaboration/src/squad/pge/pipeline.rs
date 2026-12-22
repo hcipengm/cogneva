@@ -487,6 +487,7 @@ impl PgePipeline {
         plan: &PlannerOutput,
         task: &cog_core::Task,
         generation: &GeneratorOutput,
+        context: &serde_json::Value,
     ) -> EvaluationResult {
         let mut surfaces = task.observable_surfaces();
         for sub_task in &plan.sub_tasks {
@@ -560,11 +561,10 @@ impl PgePipeline {
         if !change_input.is_empty() {
             let fingerprint =
                 cog_core::contract::observable_surface::normalized_diff_fingerprint(&change_input);
-            let terminal_sha = task
-                .input
+            let terminal_sha = context
                 .get("_completion_terminal_sha")
                 .and_then(|value| value.as_str());
-            if let Some(cached) = task.input.get("cached_completion_review") {
+            if let Some(cached) = context.get("cached_completion_review") {
                 let same_terminal = terminal_sha.is_some()
                     && cached.get("terminal_sha256").and_then(|v| v.as_str()) == terminal_sha;
                 let same_change =
@@ -775,7 +775,7 @@ impl PgePipeline {
                     .or_else(|| task.input.get("goal").and_then(serde_json::Value::as_str))
                     .unwrap_or_default()
                     .to_string();
-                Self::judge_completion(evaluator, &goal, &plan, task, &generation).await
+                Self::judge_completion(evaluator, &goal, &plan, task, &generation, &_context).await
             };
 
             // Same guard as the two above, on the third role: an evaluator that
@@ -861,7 +861,8 @@ impl PgePipeline {
                         .or_else(|| task.input.get("goal").and_then(serde_json::Value::as_str))
                         .unwrap_or_default()
                         .to_string();
-                    Self::judge_completion(evaluator, &goal, &plan, task, &generation).await
+                    Self::judge_completion(evaluator, &goal, &plan, task, &generation, &_context)
+                        .await
                 };
 
                 if let Some(reason) = evaluation.terminal_env_failure_reason() {
@@ -1243,9 +1244,15 @@ mod tests {
                 artifact_type: "change".into(),
             }],
         };
-        let verdict =
-            PgePipeline::judge_completion(&evaluator, "change the data", &plan, &task, &generation)
-                .await;
+        let verdict = PgePipeline::judge_completion(
+            &evaluator,
+            "change the data",
+            &plan,
+            &task,
+            &generation,
+            &serde_json::json!({}),
+        )
+        .await;
         assert_eq!(verdict.verdict, Verdict::Fail);
         assert!(
             verdict.feedback.starts_with("unmeasured:"),
@@ -1289,9 +1296,15 @@ mod tests {
                 artifact_type: "change".into(),
             }],
         };
-        let verdict =
-            PgePipeline::judge_completion(&evaluator, "change crates", &plan, &task, &generation)
-                .await;
+        let verdict = PgePipeline::judge_completion(
+            &evaluator,
+            "change crates",
+            &plan,
+            &task,
+            &generation,
+            &serde_json::json!({}),
+        )
+        .await;
         assert_eq!(verdict.verdict, Verdict::Fail);
         assert!(
             verdict.feedback.starts_with("out_of_scope:"),
@@ -1313,17 +1326,19 @@ mod tests {
             serde_json::json!({
                 "goal": "change crates",
                 "delivers": "change",
-                "_completion_terminal_sha": "terminal-hash",
-                "cached_completion_review": {
-                    "verdict": "pass",
-                    "feedback": "cached judgment",
-                    "score": 100,
-                    "criteria": [],
-                    "terminal_sha256": "terminal-hash",
-                    "change_fingerprint": fingerprint
-                }
             }),
         );
+        let context = serde_json::json!({
+            "_completion_terminal_sha": "terminal-hash",
+            "cached_completion_review": {
+                "verdict": "pass",
+                "feedback": "cached judgment",
+                "score": 100,
+                "criteria": [],
+                "terminal_sha256": "terminal-hash",
+                "change_fingerprint": fingerprint
+            }
+        });
         let plan = PlannerOutput {
             summary: "plan".into(),
             plan: serde_json::json!({}),
@@ -1347,9 +1362,15 @@ mod tests {
                 artifact_type: "change".into(),
             }],
         };
-        let verdict =
-            PgePipeline::judge_completion(&evaluator, "change crates", &plan, &task, &generation)
-                .await;
+        let verdict = PgePipeline::judge_completion(
+            &evaluator,
+            "change crates",
+            &plan,
+            &task,
+            &generation,
+            &context,
+        )
+        .await;
         assert_eq!(verdict.verdict, Verdict::Pass);
         assert_eq!(verdict.feedback, "cached judgment");
     }
@@ -1371,17 +1392,19 @@ mod tests {
             serde_json::json!({
                 "goal": "change crates",
                 "delivers": "change",
-                "_completion_terminal_sha": "terminal-hash",
-                "cached_completion_review": {
-                    "verdict": "pass",
-                    "feedback": "old judgment",
-                    "score": 100,
-                    "criteria": [],
-                    "terminal_sha256": "terminal-hash",
-                    "change_fingerprint": "different-fingerprint"
-                }
             }),
         );
+        let context = serde_json::json!({
+            "_completion_terminal_sha": "terminal-hash",
+            "cached_completion_review": {
+                "verdict": "pass",
+                "feedback": "old judgment",
+                "score": 100,
+                "criteria": [],
+                "terminal_sha256": "terminal-hash",
+                "change_fingerprint": "different-fingerprint"
+            }
+        });
         let plan = PlannerOutput {
             summary: "plan".into(),
             plan: serde_json::json!({}),
@@ -1405,9 +1428,15 @@ mod tests {
                 artifact_type: "change".into(),
             }],
         };
-        let verdict =
-            PgePipeline::judge_completion(&evaluator, "change crates", &plan, &task, &generation)
-                .await;
+        let verdict = PgePipeline::judge_completion(
+            &evaluator,
+            "change crates",
+            &plan,
+            &task,
+            &generation,
+            &context,
+        )
+        .await;
         assert_eq!(verdict.verdict, Verdict::Fail);
         assert!(
             verdict.feedback.contains("fresh judge"),
@@ -1447,9 +1476,15 @@ mod tests {
             content: serde_json::json!("I changed it"),
             artifacts: Vec::new(),
         };
-        let verdict =
-            PgePipeline::judge_completion(&evaluator, "change the tree", &plan, &task, &generation)
-                .await;
+        let verdict = PgePipeline::judge_completion(
+            &evaluator,
+            "change the tree",
+            &plan,
+            &task,
+            &generation,
+            &serde_json::json!({}),
+        )
+        .await;
         assert_eq!(verdict.verdict, Verdict::Fail);
         assert!(
             verdict.feedback.starts_with("no_edit:"),
