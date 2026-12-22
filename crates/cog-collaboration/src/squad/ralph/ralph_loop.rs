@@ -10,11 +10,7 @@
 use crate::actors::{EvaluatorActor, GeneratorActor, PlannerActor};
 use crate::squad::classify::{classify, declared_in, PACED_CLASS};
 use crate::squad::pge::pipeline::{PgePipeline, PgePipelineResult, PlanScope};
-#[cfg(test)]
-use crate::squad::pge::roundtable::{PgeRoundtable, PgeRoundtableResult};
 use crate::squad::pge::stall::{made_progress, ProgressSignals};
-#[cfg(test)]
-use crate::squad::pge::types::RoundOutcome;
 use crate::squad::pge::types::{EvaluationResult, PlannerOutput, Verdict};
 use cog_core::{Task, TaskType};
 use std::sync::Arc;
@@ -1481,145 +1477,6 @@ impl RalphLoop {
             .unwrap_or_else(|| "ralph".to_string())
     }
 
-    /// 以 Roundtable 模式运行 Ralph Loop。
-    #[cfg(test)]
-    pub async fn run_roundtable(
-        &mut self,
-        goal: &str,
-        mut context: serde_json::Value,
-        roundtable: &PgeRoundtable,
-    ) -> RalphVerdict {
-        self.load_history().await;
-
-        // 与 Pipeline 同构：请求整轮只有一份，轮次自己的字段只落在 context 里。
-        let request = context.clone();
-
-        // 与 Pipeline 同构：预算属于本次执行，历史只提供反馈与停滞证据。
-        for iteration in 1.. {
-            // 开一轮就是「还在动」的证据：轮与轮之间可能有很长一段不是 agent
-            // 在跑（归档、判词、写库），没有这个心跳，编排侧会把一段正常的长
-            // 处理判成停住。判据只管「多久没动」，不管「一共动了多久」。
-            if let Some(task_id) = self.task_id.as_deref() {
-                cog_core::progress::beat(task_id);
-            }
-            // 闸落在轮次之间，不落在轮次之内：已经跑起来的那一轮让它跑完（那
-            // 一份钱已经花了、已经走到一半），下一轮不再开。`record_round` 挪到
-            // 闸后面，否则"没有开始的轮"会被记成跑过一轮，读数是假的。
-            if let Some((cause, reason)) = self.paused_reason() {
-                return RalphVerdict::Paused {
-                    cause,
-                    reason,
-                    iterations: iteration - 1,
-                    history: self.history.clone(),
-                };
-            }
-            crate::observable::global_observable().record_round();
-            if iteration > 1 {
-                context["ralph_iteration"] = serde_json::json!(iteration);
-                if let Some(prev) = self.history.last() {
-                    context["ralph_feedback"] = serde_json::json!(&prev.feedback);
-                }
-            }
-
-            let mut input = request.clone();
-            input["goal"] = serde_json::json!(goal);
-            let task = Task::new(
-                self.iteration_task_id("roundtable", iteration),
-                TaskType::Custom("ralph_roundtable_goal".into()),
-                input,
-            );
-            let rt_result = roundtable.debate(&task, context.clone()).await;
-            let passed = rt_result.consensus_reached;
-            let feedback = if passed {
-                "Consensus reached".to_string()
-            } else {
-                format!(
-                    "No consensus after {} internal iterations",
-                    rt_result.iterations
-                )
-            };
-
-            let analysis = if passed {
-                FailureAnalysis::Recoverable(ResetStrategy::Identical)
-            } else if rt_result
-                .final_outcome
-                .judgement()
-                .and_then(|evaluation| crate::squad::classify::declared_in(&evaluation.feedback))
-                .is_some_and(|class| class == crate::squad::classify::DEGENERATE_LOOP_CLASS)
-            {
-                // 圆桌也把「这一趟没买到进展」写进判词：那是外层的停滞判据该处理的事。
-                FailureAnalysis::Recoverable(ResetStrategy::Identical)
-            } else if let Some(reason) = rt_result.terminal_reason.clone() {
-                if reason.starts_with(cog_core::contract::outcome::DEGENERATE_LOOP_PREFIX) {
-                    // 与管线那一支同一句话：这一趟没买到进展，是外层停滞判据的事。
-                    FailureAnalysis::Recoverable(ResetStrategy::Identical)
-                } else {
-                    // Same as the pipeline branch: the debate already composed
-                    // the cause and named the role that failed.
-                    FailureAnalysis::Unrecoverable(reason)
-                }
-            } else {
-                Self::analyze_roundtable_failure(&rt_result, &self.history)
-            };
-
-            let reset_strategy = match &analysis {
-                FailureAnalysis::Recoverable(s) => *s,
-                FailureAnalysis::Unrecoverable(_) => ResetStrategy::Identical,
-            };
-
-            let progress = Some(ProgressSignals::from_outcome(&rt_result.final_outcome));
-            let snapshot = serde_json::json!({ "roundtable": rt_result });
-
-            self.record_iteration(RalphIteration {
-                iteration,
-                reset_strategy,
-                pge_passed: passed,
-                feedback: feedback.clone(),
-                snapshot: snapshot.clone(),
-                progress,
-                run_id: None,
-                finished_at: None,
-            })
-            .await;
-
-            if passed {
-                let total_iterations = self.history.len() as u32;
-                return RalphVerdict::Passed {
-                    result: serde_json::json!(snapshot),
-                    iterations: total_iterations,
-                    history: self.history.clone(),
-                };
-            }
-
-            if let FailureAnalysis::Unrecoverable(reason) = &analysis {
-                if sleep_through_pace(reason).await {
-                    continue;
-                }
-                return self.unrecoverable_verdict(reason.clone());
-            }
-
-            if self.is_stagnated() {
-                // 停滞不是结束：说出根因，换一处，然后继续。三档都换过还没买到
-                // 进展，才带着这个根因去问属主（条目仍开着，可续跑）。
-                match self.change_one_thing() {
-                    Some(cause) => return self.question_verdict(cause),
-                    None => {
-                        context["ralph_escalation"] = serde_json::json!(self.stall_escalations);
-                        continue;
-                    }
-                }
-            }
-
-            if let FailureAnalysis::Recoverable(strategy) = analysis {
-                context["reset_strategy"] = serde_json::json!(format!("{:?}", strategy));
-            }
-        }
-
-        // 循环没有上界，走到这里只可能是轮次计数溢出这种不可能的形态。
-        // 即使如此，结局也只是「带着根因问属主」，不是「预算用完」。
-        self.unrecoverable_verdict("the ralph loop ended without the terminal being reached".into())
-    }
-
     /// 分析 Pipeline 失败原因。
     /// **Design note**: Determining whether a failure is recoverable is a
     /// semantic judgment. The control-flow rule here defaults to
@@ -1833,58 +1690,6 @@ History of previous attempts:\n{history_json}"
             Ok(FailureAnalysis::Recoverable(strategy))
         }
     }
-
-    /// 分析 Roundtable 失败原因。
-    #[cfg(test)]
-    fn analyze_roundtable_failure(
-        result: &PgeRoundtableResult,
-        history: &[RalphIteration],
-    ) -> FailureAnalysis {
-        // 没有终判的一轮只有它自己说出的停止原因，没有 verdict 可读。从产物
-        // 反推一个 verdict 会把这个原因丢掉，还会把账算到没跑过的角色头上。
-        let evaluation = match &result.final_outcome {
-            RoundOutcome::Judged { evaluation } => evaluation,
-            RoundOutcome::Stopped { cause, .. } => {
-                return FailureAnalysis::Unrecoverable(cause.reason());
-            }
-        };
-        let feedback = &evaluation.feedback;
-
-        // 若最终 verdict 为 Fail，视为无有效输出（verdict 是核心信号，score 仅作参考）。
-        // reason 取真实 feedback，落盘与指标才带得动定位信息；feedback 为空时才回退常量。
-        if matches!(evaluation.verdict, Verdict::Fail) {
-            return FailureAnalysis::Unrecoverable(if feedback.trim().is_empty() {
-                "Roundtable produced no viable output".into()
-            } else {
-                feedback.clone()
-            });
-        }
-
-        // 检测 Roundtable 是否卡住（连续相同 verdict）
-        let current_verdict_str = match evaluation.verdict {
-            Verdict::Pass => "Pass",
-            Verdict::Fail => "Fail",
-            Verdict::Partial => "Partial",
-            Verdict::NeedsReview => "NeedsReview",
-            Verdict::Retry => "Retry",
-        };
-        let recent_same = history.iter().rev().take(2).all(|h| {
-            h.snapshot
-                .get("roundtable")
-                .and_then(|r| r.get("final_outcome"))
-                .and_then(|o| o.get("evaluation"))
-                .and_then(|e| e.get("verdict"))
-                .and_then(|s| s.as_str())
-                == Some(current_verdict_str)
-        });
-        if recent_same && history.len() >= 2 {
-            return FailureAnalysis::Unrecoverable(
-                "Roundtable stuck with identical verdicts".into(),
-            );
-        }
-
-        FailureAnalysis::Recoverable(ResetStrategy::Modified)
-    }
 }
 
 /// 被窗口配速拒绝时等多久，以及这个等待归谁管；返回「是否就地睡过去」。
@@ -1972,8 +1777,7 @@ mod rust_production;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::squad::pge::types::{StopCause, StoppedProduct};
-    use crate::squad::pge::{PgePipeline, PgePipelineConfig, PgeRoundtable, PgeRoundtableConfig};
+    use crate::squad::pge::{PgePipeline, PgePipelineConfig};
     use std::sync::Arc;
 
     /// 停滞窗口由实测导出：默认值读那一份读数，字段里不写裸数字。
@@ -2940,92 +2744,6 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn ralph_roundtable_with_low_threshold_passes() {
-        let mut ralph = RalphLoop::with_config(RalphLoopConfig {
-            ..Default::default()
-        });
-        let config = PgeRoundtableConfig {
-            consensus_threshold: 0.3,
-            skill_ids: Vec::new(),
-            context_board: None,
-            board_store: None,
-            moderator: None,
-            ..Default::default()
-        };
-        let planner = PlannerActor::new(Arc::new(pass_planner()));
-        let generator = GeneratorActor::new(Arc::new(pass_generator()));
-        let evaluator = EvaluatorActor::new(Arc::new(pass_evaluator()));
-        let roundtable = PgeRoundtable::new(config, planner, generator, evaluator);
-
-        let verdict = ralph
-            .run_roundtable("test", serde_json::json!({}), &roundtable)
-            .await;
-
-        match verdict {
-            RalphVerdict::Passed { iterations, .. } => {
-                // roundtable 第 2 个 internal iteration 确认共识：连续两轮 Pass 且每轮
-                // score 92 都高过 0.3 的地板（30），Ralph 外层因此一轮就结束。
-                assert_eq!(iterations, 1);
-            }
-            other => panic!("Expected Passed with low threshold, got {:?}", other),
-        }
-    }
-
-    /// 圆桌永远达不成共识时，停下来靠的是停滞（换满三档去问属主），不是轮数。
-    ///
-    /// 迭代预算删掉之后，"跑够两轮就收摊"这个结局不存在了：一个每轮都在重复同
-    /// 一个结论的圆桌会一直转。这条钉的是它最终确实停、且停的理由说得清缺什么。
-    #[tokio::test]
-    async fn a_roundtable_that_never_reaches_consensus_asks_the_owner() {
-        let mut ralph = RalphLoop::with_config(RalphLoopConfig {
-            stagnation_window: 2,
-        });
-        // 共识地板 1.0 要 100 分，mock 给 92：永远差那一次抬升。
-        let config = PgeRoundtableConfig {
-            consensus_threshold: 1.0,
-            skill_ids: Vec::new(),
-            context_board: None,
-            board_store: None,
-            moderator: None,
-            ..Default::default()
-        };
-        let planner = PlannerActor::new(Arc::new(pass_planner()));
-        let generator = GeneratorActor::new(Arc::new(pass_generator()));
-        // 判者每次都判「没到」：完成判的分数是「到了几条的比例」，全不到就是 0，
-        // 地板 1.0 永远差那一次抬升。`pass_evaluator` 会让它一轮就到 100，
-        // 这条用例就没有题目了。
-        let evaluator = EvaluatorActor::new(Arc::new(MockAgent {
-            response: serde_json::json!({
-                "verdict": "fail",
-                "score": 92,
-                "feedback": "still short of the terminal",
-                "criteria": [],
-            }),
-        }));
-        let roundtable = PgeRoundtable::new(config, planner, generator, evaluator);
-
-        let verdict = ralph
-            .run_roundtable("test", serde_json::json!({}), &roundtable)
-            .await;
-
-        match verdict {
-            RalphVerdict::Unrecoverable {
-                reason, iterations, ..
-            } => {
-                assert!(
-                    iterations > 1,
-                    "一轮就收摊等于按一个从没看见过的结论结账（{iterations}）"
-                );
-                assert!(
-                    reason.contains("input only the owner can give"),
-                    "停下来时必须说清缺的是属主那份输入：{reason}"
-                );
-            }
-            other => panic!("Expected the loop to ask the owner, got {:?}", other),
-        }
-    }
-
     // -----------------------------------------------------------------
 
     fn failed_iteration(iteration: u32, strategy: ResetStrategy, feedback: &str) -> RalphIteration {
@@ -3718,150 +3436,8 @@ mod tests {
         assert!(!ralph.is_stagnated());
     }
 
-    fn roundtable_result(verdict: Verdict, feedback: &str) -> PgeRoundtableResult {
-        use crate::squad::pge::types::{EvaluationResult, PlannerOutput};
-
-        PgeRoundtableResult {
-            iterations: 1,
-            consensus_reached: false,
-            final_plan: PlannerOutput {
-                definition: None,
-                summary: String::new(),
-                plan: serde_json::json!({}),
-                sub_tasks: Vec::new(),
-                acceptance_criteria: Vec::new(),
-                targets: Vec::new(),
-                items: Vec::new(),
-            },
-            final_generation: crate::squad::pge::types::GeneratorOutput {
-                content: serde_json::json!({}),
-                artifacts: Vec::new(),
-            },
-            final_outcome: RoundOutcome::Judged {
-                evaluation: EvaluationResult {
-                    verdict,
-                    feedback: feedback.to_string(),
-                    score: None,
-                    criteria: Vec::new(),
-                    details: None,
-                },
-            },
-            history: Vec::new(),
-            context_board: None,
-            terminal_reason: None,
-        }
-    }
-
     /// A debate that ended without anyone judging anything, carrying the cause
     /// the round itself composed.
-    fn stopped_roundtable_result(reason: &str) -> PgeRoundtableResult {
-        use crate::squad::pge::types::{GeneratorOutput, PlannerOutput};
-
-        let mut result = roundtable_result(Verdict::Fail, "");
-        result.final_plan = PlannerOutput {
-            definition: None,
-            summary: String::new(),
-            plan: serde_json::json!({}),
-            sub_tasks: Vec::new(),
-            acceptance_criteria: Vec::new(),
-            targets: Vec::new(),
-            items: Vec::new(),
-        };
-        result.final_generation = GeneratorOutput::none();
-        result.final_outcome = RoundOutcome::Stopped {
-            cause: StopCause::Deterministic {
-                reason: reason.to_string(),
-            },
-            product: StoppedProduct::None,
-        };
-        result.terminal_reason = Some(reason.to_string());
-        result
-    }
-
-    #[test]
-    fn a_degenerate_roundtable_keeps_its_class_instead_of_falling_back() {
-        use crate::squad::pge::stall::degenerate_loop_feedback;
-        use cog_core::contract::outcome::DEGENERATE_LOOP_PREFIX;
-
-        let degenerate =
-            degenerate_loop_feedback("3 consecutive iterations bought no progress".into());
-        let result = stopped_roundtable_result(&degenerate);
-        match RalphLoop::analyze_roundtable_failure(&result, &[]) {
-            FailureAnalysis::Unrecoverable(reason) => {
-                assert!(reason.starts_with(DEGENERATE_LOOP_PREFIX));
-                assert_eq!(classify(&reason), "degenerate_loop");
-            }
-            other => panic!("expected Unrecoverable, got {other:?}"),
-        }
-    }
-
-    /// A round nobody judged reports the cause the round composed, not the
-    /// verdict of a judge that never ran.
-    #[test]
-    fn a_round_nobody_judged_reports_its_own_cause() {
-        let mut empty_envelope = roundtable_result(Verdict::Pass, "looks good");
-        empty_envelope.final_outcome = RoundOutcome::Stopped {
-            cause: StopCause::EmptyEnvelope,
-            product: StoppedProduct::None,
-        };
-        match RalphLoop::analyze_roundtable_failure(&empty_envelope, &[]) {
-            FailureAnalysis::Unrecoverable(reason) => assert!(
-                reason.contains("no content and no artifacts"),
-                "the cause must be the round's own, not the verdict that was never given: \
-                 {reason}"
-            ),
-            other => panic!("expected Unrecoverable, got {other:?}"),
-        }
-
-        // A round that produced something whose judge is what failed names the
-        // judge's own cause, and the reason survives the boundary intact.
-        let mut unjudged_product = roundtable_result(Verdict::Pass, "looks good");
-        unjudged_product.final_outcome = RoundOutcome::Stopped {
-            cause: StopCause::Deterministic {
-                reason: format!(
-                    "{}: evaluator prompt failed: HTTP 503",
-                    cog_core::contract::outcome::TERMINAL_ENV_FAILURE_PREFIX
-                ),
-            },
-            product: StoppedProduct::Unjudged,
-        };
-        match RalphLoop::analyze_roundtable_failure(&unjudged_product, &[]) {
-            FailureAnalysis::Unrecoverable(reason) => {
-                assert!(reason.contains("evaluator prompt failed: HTTP 503"));
-                assert_eq!(classify(&reason), "terminal_env_failure");
-            }
-            other => panic!("expected Unrecoverable, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_roundtable_failure_carries_its_real_reason_when_it_has_one() {
-        let result = roundtable_result(
-            Verdict::Fail,
-            "change artifact 'changes.diff' is not an appliable unified diff: jwt.rs:55: \
-             unexpected line outside any hunk",
-        );
-        match RalphLoop::analyze_roundtable_failure(&result, &[]) {
-            FailureAnalysis::Unrecoverable(reason) => {
-                assert!(
-                    reason.contains("unexpected line outside any hunk"),
-                    "the reason must survive the ralph boundary, got: {reason}"
-                );
-            }
-            other => panic!("expected Unrecoverable, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_silent_roundtable_failure_falls_back_to_the_constant_reason() {
-        let result = roundtable_result(Verdict::Fail, "   ");
-        match RalphLoop::analyze_roundtable_failure(&result, &[]) {
-            FailureAnalysis::Unrecoverable(reason) => {
-                assert_eq!(reason, "Roundtable produced no viable output");
-            }
-            other => panic!("expected Unrecoverable, got {other:?}"),
-        }
-    }
 
     #[tokio::test]
     async fn unrecoverable_stop_is_counted_on_the_metric_plane() {
@@ -5101,47 +4677,6 @@ mod tests {
 
     /// 同一件事在 Roundtable 上的镜像：评审器耗尽预算的那一轮，真因是评审器，
     /// 而它的生成是正常交付的。从 final_generation 推导在这里会得出相反的结论。
-    #[tokio::test]
-    async fn a_roundtable_judge_that_spent_its_budget_keeps_its_own_reason() {
-        let roundtable = PgeRoundtable::new(
-            PgeRoundtableConfig {
-                consensus_threshold: 0.8,
-                stall_threshold: 0,
-                ..Default::default()
-            },
-            PlannerActor::new(Arc::new(pass_planner())),
-            GeneratorActor::new(Arc::new(pass_generator())),
-            EvaluatorActor::new(Arc::new(MockAgent {
-                response: serde_json::json!({
-                    "status": cog_core::contract::outcome::MAX_ITERATIONS_STATUS,
-                    "iterations": 5,
-                    "pending_tool_calls": 3,
-                }),
-            })),
-        );
-
-        let mut ralph = RalphLoop::with_config(RalphLoopConfig {
-            stagnation_window: 1,
-        });
-        let verdict = ralph
-            .run_roundtable("goal", serde_json::json!({}), &roundtable)
-            .await;
-
-        match verdict {
-            RalphVerdict::Unrecoverable { reason, .. } => {
-                assert_eq!(
-                    classify(&reason),
-                    crate::squad::classify::TERMINAL_ENV_FAILURE_CLASS,
-                    "实到: {reason}"
-                );
-                assert!(
-                    reason.contains("evaluator") && reason.contains("iteration budget"),
-                    "真因是评审器的预算耗尽，实到: {reason}"
-                );
-            }
-            other => panic!("expected Unrecoverable, got {other:?}"),
-        }
-    }
 
     #[tokio::test]
     async fn ralph_without_history_store_runs_in_memory_only() {

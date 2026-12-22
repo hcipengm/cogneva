@@ -1351,7 +1351,7 @@ mod tests {
     /// nothing and re-judges with the same budget.
     #[test]
     fn an_exhausted_evaluator_is_not_read_as_a_bare_fail() {
-        let parsed = crate::squad::pge::roundtable::parse_evaluation_result(&serde_json::json!({
+        let parsed = crate::squad::pge::parse::parse_evaluation_result(&serde_json::json!({
             "status": MAX_ITERATIONS_STATUS,
             "iterations": 5,
             "pending_tool_calls": 1
@@ -1453,7 +1453,7 @@ mod tests {
     /// turn a substantive review into a non-retryable environment failure.
     #[test]
     fn an_evaluator_judging_an_environment_error_is_still_judging() {
-        let parsed = crate::squad::pge::roundtable::parse_evaluation_result(&serde_json::json!({
+        let parsed = crate::squad::pge::parse::parse_evaluation_result(&serde_json::json!({
             "verdict": "fail",
             "feedback": "the change mishandles environment_error and tool_pipeline_broken cases",
             "score": 10
@@ -1627,7 +1627,7 @@ mod tests {
     /// at the upstream while the run was failing locally.
     #[test]
     fn an_exhausted_iteration_budget_names_the_budget_not_the_environment() {
-        let output = crate::squad::pge::roundtable::parse_generator_output(&serde_json::json!({
+        let output = crate::squad::pge::parse::parse_generator_output(&serde_json::json!({
             "status": "max_iterations_reached",
             "iterations": 10,
             "pending_tool_calls": 2
@@ -1664,7 +1664,7 @@ mod tests {
             "estimated": 66368,
             "iterations": 1
         });
-        let output = crate::squad::pge::roundtable::parse_generator_output(&sentinel);
+        let output = crate::squad::pge::parse::parse_generator_output(&sentinel);
         let reason = output
             .terminal_env_failure_reason()
             .expect("同一个输入配同一个窗口，重来一次是同一条死路: not retryable");
@@ -1678,7 +1678,7 @@ mod tests {
             "窗口装不下不是「还需要更多轮」: {reason}"
         );
 
-        let plan = crate::squad::pge::roundtable::parse_planner_output(&sentinel, "修好它");
+        let plan = crate::squad::pge::parse::parse_planner_output(&sentinel, "修好它");
         assert!(
             plan.plan
                 .as_str()
@@ -1700,7 +1700,7 @@ mod tests {
             "calls_since_change": 118,
             "iterations": 41
         });
-        let output = crate::squad::pge::roundtable::parse_generator_output(&sentinel);
+        let output = crate::squad::pge::parse::parse_generator_output(&sentinel);
         let reason = output
             .terminal_env_failure_reason()
             .expect("同一批只读调用重来一次也只会再读一遍: not retryable");
@@ -1718,7 +1718,7 @@ mod tests {
             "窗口装得下，缺的不是窗口: {reason}"
         );
 
-        let plan = crate::squad::pge::roundtable::parse_planner_output(&sentinel, "修好它");
+        let plan = crate::squad::pge::parse::parse_planner_output(&sentinel, "修好它");
         assert!(
             plan.plan
                 .as_str()
@@ -1734,7 +1734,7 @@ mod tests {
     /// then asked to implement that nothing.
     #[test]
     fn a_planner_that_ran_out_of_iterations_is_not_read_as_an_empty_plan() {
-        let output = crate::squad::pge::roundtable::parse_planner_output(
+        let output = crate::squad::pge::parse::parse_planner_output(
             &serde_json::json!({
                 "status": MAX_ITERATIONS_STATUS,
                 "iterations": 10,

@@ -171,22 +171,18 @@ mod tests {
     /// 是夹具自己的事。
     #[test]
     fn both_runs_read_one_stall_threshold() {
-        for (name, source) in [
-            ("pipeline.rs", include_str!("pipeline.rs")),
-            ("roundtable.rs", include_str!("roundtable.rs")),
-        ] {
-            let production = source.split("\n#[cfg(test)]").next().unwrap_or(source);
-            let inlined: Vec<&str> = production
-                .lines()
-                .filter_map(|line| line.split_once("stall_threshold:"))
-                .map(|(_, value)| value.trim().trim_end_matches(',').trim())
-                .filter(|value| value.starts_with(|c: char| c.is_ascii_digit()))
-                .collect();
-            assert!(
-                inlined.is_empty(),
-                "{name} 又写死了一个判停阈值：{inlined:?}——它只该读 `STALL_THRESHOLD`"
-            );
-        }
+        let source = include_str!("pipeline.rs");
+        let production = source.split("\n#[cfg(test)]").next().unwrap_or(source);
+        let inlined: Vec<&str> = production
+            .lines()
+            .filter_map(|line| line.split_once("stall_threshold:"))
+            .map(|(_, value)| value.trim().trim_end_matches(',').trim())
+            .filter(|value| value.starts_with(|c: char| c.is_ascii_digit()))
+            .collect();
+        assert!(
+            inlined.is_empty(),
+            "pipeline.rs 又写死了一个判停阈值：{inlined:?}——它只该读 `STALL_THRESHOLD`"
+        );
     }
 
     fn evaluation(score: u32, feedback: &str) -> EvaluationResult {
