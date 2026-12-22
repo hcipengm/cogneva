@@ -16442,10 +16442,9 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         ]);
         let candidates: Vec<&LlmUpstream> = state.config.llm_upstreams.iter().collect();
         let now = Utc::now().timestamp();
-        let start = now - 1;
         {
             let mut guard = state.window_pace.lock().unwrap();
-            // 缺口 100k、速率 1,000/s ⇒ 约 99s 后攒够。
+            // 第一家的窗口边界在约 99s 后。
             guard.by_upstream.insert(
                 LlmHealthTable::key(&state.config.llm_upstreams[0]),
                 UpstreamPace::measured(
@@ -16456,12 +16455,12 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
                         reserve_tokens: 100_000,
                         reserve_population: 7,
                         window_secs: 1_000,
-                        window_start_unix: start,
+                        window_start_unix: now - 901,
                     },
                     1_000.0,
                 ),
             );
-            // 缺口 10k、速率 10/s ⇒ 约 999s 后攒够：缺口小、等得长。
+            // 第二家的窗口边界在约 999s 后：等得长。
             guard.by_upstream.insert(
                 LlmHealthTable::key(&state.config.llm_upstreams[1]),
                 UpstreamPace::measured(
@@ -16472,7 +16471,7 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
                         reserve_tokens: 10_000,
                         reserve_population: 7,
                         window_secs: 1_000,
-                        window_start_unix: start,
+                        window_start_unix: now - 1,
                     },
                     10.0,
                 ),
@@ -16688,7 +16687,7 @@ or upgrade your plan: https://www.kimi.com/membership/subscription?tab=quota",\
         let entry = pace_for_upstream(Some(&measured), false, 250, 100, 5, 1_000_400)
             .expect("a measured window is a ruler");
         assert_eq!(entry.pace.measured_upstreams, 1);
-        assert_eq!(entry.pace.allowance_tokens, 400_000);
+        assert_eq!(entry.pace.allowance_tokens, 1_000_000);
         assert_eq!(entry.pace.spent_tokens, 250);
         assert_eq!(entry.pace.reserve_tokens, 100);
         assert_eq!(entry.pace.reserve_population, 5);
