@@ -106,14 +106,31 @@ pub(crate) fn check_completion_deliverable(
 
 /// 编辑改完验证的收口判据：`ok=true` 当且仅当差距为空（终态=现在）。
 /// A task that carries terminal/now/gap cells can only be marked completed
-/// after its gap is empty: executor success is not a delivery verdict.
-pub(crate) fn check_completion_cells_settled(terminal: &str, gap: &str) -> Result<(), String> {
-    if !terminal.trim().is_empty()
-        && !cog_core::contract::ledger_item::EMPTY_GAP.contains(&gap.trim())
-    {
+/// after a passing completion review and an empty gap: executor success is not
+/// a delivery verdict.
+pub(crate) fn check_completion_cells_settled(
+    terminal: &str,
+    gap: &str,
+    result: Option<&serde_json::Value>,
+) -> Result<(), String> {
+    if terminal.trim().is_empty() {
+        return Ok(());
+    }
+    if !cog_core::contract::ledger_item::EMPTY_GAP.contains(&gap.trim()) {
         return Err(format!(
             "task still has a non-empty gap: {gap:?}; completion goes through record_edit_completion"
         ));
+    }
+    let reviewed_ok = result
+        .and_then(|r| r.get("completion_review"))
+        .and_then(|r| r.get("ok"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !reviewed_ok {
+        return Err(
+            "task carries ledger cells but has no passing completion review; completion goes through record_edit_completion"
+                .into(),
+        );
     }
     Ok(())
 }
@@ -1718,7 +1735,7 @@ SELECT t.to_state, COUNT(*)::bigint
                 ),
             });
         }
-        check_completion_cells_settled(&task.terminal, &task.gap)
+        check_completion_cells_settled(&task.terminal, &task.gap, Some(&result))
             .map_err(|reason| SFError::Validation(format!("completion of {task_id}: {reason}")))?;
         task.status = cog_core::TaskStatus::Completed;
         task.result = Some(result);
@@ -2352,10 +2369,14 @@ mod edit_completion_tests {
         assert!(check_edit_completion_gap(true, "还差一点").is_err());
         assert!(check_edit_completion_gap(false, "").is_err());
         assert!(check_edit_completion_gap(false, "—").is_err());
-        assert!(check_completion_cells_settled("终态", "").is_ok());
-        assert!(check_completion_cells_settled("终态", "—").is_ok());
-        assert!(check_completion_cells_settled("终态", "缺 X").is_err());
-        assert!(check_completion_cells_settled("", "缺 X").is_ok());
+        let reviewed = serde_json::json!({"completion_review": {"ok": true}});
+        let unreviewed = serde_json::json!({"done": true});
+        assert!(check_completion_cells_settled("终态", "", Some(&reviewed)).is_ok());
+        assert!(check_completion_cells_settled("终态", "", Some(&unreviewed)).is_err());
+        assert!(check_completion_cells_settled("终态", "", None).is_err());
+        assert!(check_completion_cells_settled("终态", "—", Some(&reviewed)).is_ok());
+        assert!(check_completion_cells_settled("终态", "缺 X", Some(&reviewed)).is_err());
+        assert!(check_completion_cells_settled("", "缺 X", Some(&unreviewed)).is_ok());
     }
 
     #[test]
