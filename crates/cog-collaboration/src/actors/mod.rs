@@ -170,6 +170,7 @@ pub(crate) fn with_contract(
 /// site, so it is read from the task rather than left empty. `declared` is the
 /// criteria the caller handed the actor, when it handed any: for an evaluation
 /// those criteria are the standard the judgement must apply.
+#[cfg(test)]
 pub(crate) fn review_spec(task: &cog_core::Task, declared: &[&str]) -> String {
     let goal = task
         .input
@@ -213,6 +214,7 @@ pub(crate) fn review_spec(task: &cog_core::Task, declared: &[&str]) -> String {
 /// actor — five call sites each spelling the ladder out for themselves is five
 /// places for the rules to drift apart, and they already had.
 #[derive(Debug, Clone, Copy, Default)]
+#[cfg(test)]
 pub(crate) struct ReviewFacts {
     /// The actor never reached its upstream, so the output is a placeholder.
     pub upstream_failed: bool,
@@ -229,6 +231,7 @@ pub(crate) struct ReviewFacts {
 /// table a reader can check rather than a ladder per actor. Only when none of
 /// the facts holds does this return [`ReviewBasis::HeldTo`], and only that arm
 /// costs a model call.
+#[cfg(test)]
 pub(crate) fn review_basis(
     task: &cog_core::Task,
     facts: ReviewFacts,
@@ -245,29 +248,13 @@ pub(crate) fn review_basis(
     }
 }
 
-/// Record a verdict settled without a call, for call sites that stop before the
-/// funnel.
-///
-/// An actor that returns early — a self-evolution evaluation whose verdict is
-/// already deterministic, for instance — never reaches [`maybe_self_review`],
-/// and the calls it saved would otherwise be indistinguishable from a stage
-/// that stopped being reached at all.
-pub(crate) async fn note_self_review_settled_without_a_call(
-    stage: &str,
-    reason: &'static str,
-    task_id: Option<&str>,
-) {
-    crate::observable::global_observable()
-        .record_self_review_settled_without_a_call(stage, reason, task_id)
-        .await;
-}
-
 /// What a review of an actor's output would be held to, or who settled it
 /// without one.
 ///
 /// Both arms are outcomes of the same gate, not "reviewed" and "not reviewed":
 /// the second is the pass the fixed program reached before any call was made,
 /// and the word it carries is published as `decided_by`.
+#[cfg(test)]
 pub(crate) enum ReviewBasis {
     /// The actor's own output, held to what it was asked to satisfy (see
     /// [`review_spec`]).
@@ -299,6 +286,7 @@ pub(crate) enum ReviewBasis {
 /// did not — so a stage reviewing with nothing but its own output to compare
 /// against, and a stage the program already settled, are readings rather than
 /// assumptions.
+#[cfg(test)]
 pub(crate) async fn maybe_self_review(
     agent: &dyn cog_core::Agent,
     config: &Option<cog_core::SelfReviewConfig>,

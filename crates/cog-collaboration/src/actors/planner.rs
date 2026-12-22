@@ -248,7 +248,6 @@ pub(crate) fn intent_decisions(
 pub struct PlannerActor {
     agent: Arc<dyn Agent>,
     knowledge: Option<Arc<dyn KnowledgeBackend>>,
-    self_review: Option<cog_core::SelfReviewConfig>,
     output_schema: Option<serde_json::Value>,
     prompt_skill: Option<cog_core::PromptSkillDef>,
     context_builder: Option<Arc<dyn cog_core::TaskContextBuilder>>,
@@ -264,7 +263,6 @@ impl PlannerActor {
         Self {
             agent,
             knowledge: None,
-            self_review: None,
             output_schema: None,
             prompt_skill: None,
             context_builder: None,
@@ -311,11 +309,6 @@ impl PlannerActor {
 
     pub fn with_knowledge(mut self, knowledge: Arc<dyn KnowledgeBackend>) -> Self {
         self.knowledge = Some(knowledge);
-        self
-    }
-
-    pub fn with_self_review(mut self, config: cog_core::SelfReviewConfig) -> Self {
-        self.self_review = Some(config);
         self
     }
 
@@ -473,7 +466,7 @@ impl PlannerActor {
         task: &Task,
         attempt: u32,
         previous: PreviousAttempt<'_>,
-        program_judged: bool,
+        _program_judged: bool,
     ) -> PlannerOutput {
         let goal = task
             .input
@@ -660,7 +653,7 @@ impl PlannerActor {
 
         let input = crate::actors::actor_input(task, contract, ctx);
 
-        let mut output = match self.agent.prompt_for_task(&task.id, input).await {
+        let output = match self.agent.prompt_for_task(&task.id, input).await {
             Ok(result) => {
                 self.record_intent_decisions(&result, task).await;
                 // 校验 schema：算子显式配置优先，否则用 skill 声明的 schema（均仅告警）。
@@ -698,42 +691,6 @@ impl PlannerActor {
                 }
             }
         };
-        let output_str = serde_json::to_string_pretty(&output).unwrap_or_default();
-        // 上游已经失败时不能再走自审：那会为同一个不可用的上游再买一次调用，
-        // 而且改写的输出会把上面带下来的真因覆盖掉，降级重新变得无声。理由
-        // 交给自审漏斗，于是「这次没审」和「这次审了」一样有读数。
-        //
-        // 自进化任务的 plan 也不审，与生成侧同一条理由（`generator.rs` 对
-        // `is_self_evolution` 的跳过）：这条路上要的是能被下游确定性解析的 JSON
-        // 形状，plan 在到这里之前已经解析过，而只会说人话的模型会让改写的自审
-        // 跑到超时才返回——买到的是一段改不动解析结果的散文，代价是一整个超时。
-        // 跳过用同一个具名理由，省下的调用因此是读数而不是缺席。
-        //
-        // 第三种：调用方自己会用程序判据判这份计划（分解循环就是这样，判词还会
-        // 回到下一轮）。那时自审是给同一个产物买第二个判官，理由同样具名。
-        let review_basis = crate::actors::review_basis(
-            task,
-            crate::actors::ReviewFacts {
-                upstream_failed: output.is_terminal_env_failure(),
-                self_evolution: is_self_evolution,
-                program_judged,
-            },
-            &[],
-        );
-        if let Some(revised) = crate::actors::maybe_self_review(
-            self.agent.as_ref(),
-            &self.self_review,
-            &output_str,
-            cog_core::roles::PLANNER,
-            review_basis,
-            &task.id,
-        )
-        .await
-        {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&revised) {
-                output = crate::squad::pge::parse_planner_output(&value, goal);
-            }
-        }
         output
     }
 }

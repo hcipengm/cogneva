@@ -2605,10 +2605,7 @@ mod tests {
                                "acceptance": ["the answer names the file it changed"]}],
             }),
         ]));
-        let planner = PlannerActor::new(scripted.clone())
-            .with_self_review(cog_core::SelfReviewConfig::default());
-
-        let before = planner_reviews_the_gate_settled().await;
+        let planner = PlannerActor::new(scripted.clone());
 
         let verdict = ralph
             .run_plan("decompose the goal", serde_json::json!({}), &planner)
@@ -2626,30 +2623,6 @@ mod tests {
             0,
             "a review was bought for a plan the loop already judges"
         );
-        assert!(
-            planner_reviews_the_gate_settled().await >= before + 2.0,
-            "the two passes the program settled have to be counted under their own decided-by"
-        );
-    }
-
-    /// 本进程里 planner 的「由程序判据判过」的通过数。读的是差值，所以同一进程
-    /// 里别的用例写这一格不影响结论。
-    async fn planner_reviews_the_gate_settled() -> f64 {
-        use cog_core::observability::Observable;
-        crate::observable::global_observable()
-            .collect_metrics("D8")
-            .await
-            .unwrap()
-            .iter()
-            .find(|m| {
-                m.name == "self_review_verdict_total"
-                    && m.labels.get(crate::LABEL_STAGE).map(String::as_str)
-                        == Some(cog_core::roles::PLANNER)
-                    && m.labels.get(crate::LABEL_DECIDED_BY).map(String::as_str)
-                        == Some(crate::observable::SELF_REVIEW_DECIDED_BY_PROGRAM_JUDGED)
-            })
-            .map(|m| m.value)
-            .unwrap_or(0.0)
     }
 
     /// 同一句判词第二次回来就收摊，不等五轮窗口。
