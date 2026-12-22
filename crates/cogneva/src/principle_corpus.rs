@@ -61,6 +61,7 @@ pub fn readings_from_bundle(bundle: &PrincipleBundle) -> Vec<cog_core::Principle
         .iter()
         .map(|p| cog_core::PrincipleReading {
             slug: p.slug.clone(),
+            themes: p.themes.clone(),
             source: p.source.clone(),
             lead: Some(p.lead.clone()),
             carrier_path: Some(p.carrier_path.clone()),
@@ -273,6 +274,7 @@ mod tests {
         assert_eq!(r.where_red.as_deref(), Some("where-red"));
         assert_eq!(r.check_kind, Some(cog_core::PrincipleCheckKind::Tree));
         assert_eq!(r.priority, Some(cog_core::ChangePriority::P1));
+        assert_eq!(r.themes, vec!["t".to_string()]);
     }
 
     /// 包里点名而账上没有的那几条要能被点出来；一条不少时是空的。

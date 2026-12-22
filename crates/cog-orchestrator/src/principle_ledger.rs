@@ -1133,6 +1133,7 @@ mod tests {
     fn row(slug: &str, host: Option<&str>, state: Option<PrincipleState>) -> PrincipleRow {
         PrincipleRow {
             slug: slug.to_string(),
+            themes: Vec::new(),
             lead: None,
             carrier_path: None,
             carrier_sha256: None,
@@ -2019,6 +2020,7 @@ mod tests {
                 .iter()
                 .map(|(slug, refusals)| PrincipleRow {
                     slug: slug.clone(),
+                    themes: Vec::new(),
                     lead: None,
                     carrier_path: None,
                     carrier_sha256: None,

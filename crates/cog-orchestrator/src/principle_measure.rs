@@ -645,6 +645,7 @@ mod tests {
     fn row(slug: &str, host: Option<&str>) -> PrincipleRow {
         PrincipleRow {
             slug: slug.to_string(),
+            themes: Vec::new(),
             lead: None,
             carrier_path: None,
             carrier_sha256: None,
