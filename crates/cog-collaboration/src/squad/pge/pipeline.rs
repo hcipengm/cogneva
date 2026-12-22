@@ -499,6 +499,20 @@ impl PgePipeline {
                 details: None,
             };
         }
+        if task.deliverable() == cog_core::Deliverable::Change
+            && !generation
+                .artifacts
+                .iter()
+                .any(|artifact| artifact.is_change() && !artifact.content.trim().is_empty())
+        {
+            return EvaluationResult {
+                verdict: Verdict::Fail,
+                feedback: "no_edit: a change deliverable needs a non-empty change artifact".into(),
+                score: Some(0),
+                criteria: Vec::new(),
+                details: None,
+            };
+        }
         let mut evaluation = evaluator
             .completion_evaluation_with_design_docs(
                 goal,
@@ -1124,6 +1138,48 @@ mod tests {
             cog_core::TaskType::Custom("test".into()),
             serde_json::json!({"goal": goal}),
         )
+    }
+
+    #[tokio::test]
+    async fn a_change_deliverable_with_no_change_artifact_fails_before_the_evaluator() {
+        let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
+            response: serde_json::json!(PANIC_ON_PROMPT),
+        }));
+        let task = cog_core::Task::new(
+            "no-edit-task",
+            cog_core::TaskType::Custom("test".into()),
+            serde_json::json!({
+                "goal": "change the tree",
+                "delivers": "change",
+                "observable_surfaces": [{
+                    "kind": "code_tree",
+                    "selector": "crates",
+                    "adapter": "git_diff"
+                }]
+            }),
+        );
+        let plan = PlannerOutput {
+            summary: "plan".into(),
+            plan: serde_json::json!({}),
+            sub_tasks: Vec::new(),
+            acceptance_criteria: Vec::new(),
+            targets: Vec::new(),
+            items: Vec::new(),
+            definition: None,
+        };
+        let generation = crate::squad::pge::types::GeneratorOutput {
+            content: serde_json::json!("I changed it"),
+            artifacts: Vec::new(),
+        };
+        let verdict =
+            PgePipeline::judge_completion(&evaluator, "change the tree", &plan, &task, &generation)
+                .await;
+        assert_eq!(verdict.verdict, Verdict::Fail);
+        assert!(
+            verdict.feedback.starts_with("no_edit:"),
+            "{}",
+            verdict.feedback
+        );
     }
 
     #[tokio::test]
