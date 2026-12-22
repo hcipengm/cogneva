@@ -270,7 +270,7 @@ fn task_change_measurement(
     passed: bool,
 ) -> cog_core::contract::change_ledger::ChangeMeasurement {
     use cog_core::contract::change_ledger::{ChangeIdentity, ChangeMeasurement, ChangeState};
-    let identity = ChangeIdentity::new("task", task_id.to_string(), String::new());
+    let identity = ChangeIdentity::for_task(task_id);
     let state = if passed {
         ChangeState::Landed
     } else {
@@ -4193,6 +4193,7 @@ mod tests {
         assert_eq!(done.identity.kind, "task");
         assert_eq!(done.identity.scope, "task-7");
         assert_eq!(done.identity.literal, "");
+        assert_eq!(done.identity.task_id.as_deref(), Some("task-7"));
         assert_eq!(done.state, ChangeState::Landed);
         assert_eq!(done.observation, None);
 

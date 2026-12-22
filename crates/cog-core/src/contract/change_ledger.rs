@@ -36,6 +36,10 @@ pub struct ChangeIdentity {
     pub scope: String,
     /// The literal the check matches, byte for byte.
     pub literal: String,
+    /// Task whose gap/measurement this row projects. `None` for legacy rows
+    /// keyed by document identity only; task rows are addressed by this id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
 }
 
 impl ChangeIdentity {
@@ -48,6 +52,18 @@ impl ChangeIdentity {
             kind: kind.into(),
             scope: scope.into(),
             literal: literal.into(),
+            task_id: None,
+        }
+    }
+
+    /// The task-scoped identity: one row per task, addressed by `task_id`.
+    pub fn for_task(task_id: impl Into<String>) -> Self {
+        let task_id = task_id.into();
+        Self {
+            kind: "task".into(),
+            scope: task_id.clone(),
+            literal: String::new(),
+            task_id: Some(task_id),
         }
     }
 

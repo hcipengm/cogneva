@@ -43,6 +43,8 @@ pub struct ChangeJudgedFact {
     pub retire_reason: Option<String>,
     pub unsettled_reason: Option<String>,
     pub parent_observation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
 }
 
 /// 一次落地走到哪（`change_landed` 的载荷）。

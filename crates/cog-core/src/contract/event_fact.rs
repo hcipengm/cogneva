@@ -1312,6 +1312,7 @@ mod tests {
                 retire_reason: None,
                 unsettled_reason: None,
                 parent_observation: None,
+                task_id: None,
             }),
             EventPayload::BuildPlanned(crate::contract::event_build::BuildPlannedFact {
                 rerun: vec!["cog-core".into()],

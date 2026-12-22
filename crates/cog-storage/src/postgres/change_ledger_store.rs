@@ -80,7 +80,7 @@ fn read_sql(rest: &str) -> String {
 /// The array is built here, per read, so there is no second stored copy to
 /// drift: the state a reader sees is computed from `change_ledger_sources` at
 /// the moment it is asked for. `l` is the row source at every call site.
-const ROW_COLUMNS: &str = "kind, scope, literal, state, title, assertion, \
+const ROW_COLUMNS: &str = "kind, scope, literal, task_id, state, title, assertion, \
                            COALESCE((SELECT jsonb_agg(jsonb_build_object( \
                                             'doc', s.doc, 'verdict', s.verdict, \
                                             'priority', s.priority, 'block', s.block) \
@@ -146,6 +146,17 @@ impl PostgresChangeLedgerStore {
     /// acts on that difference: it would stop measuring a change that is still
     /// owed, and the ledger would look like progress.
     fn row_to_entry(row: &sqlx::postgres::PgRow) -> Result<ChangeLedgerRow, String> {
+        let mut identity = ChangeIdentity::new(
+            row.try_get::<String, _>("kind")
+                .map_err(|e| format!("kind: {e}"))?,
+            row.try_get::<String, _>("scope")
+                .map_err(|e| format!("scope: {e}"))?,
+            row.try_get::<String, _>("literal")
+                .map_err(|e| format!("literal: {e}"))?,
+        );
+        identity.task_id = row
+            .try_get::<Option<String>, _>("task_id")
+            .map_err(|e| format!("task_id: {e}"))?;
         let state: String = row.try_get("state").map_err(|e| format!("state: {e}"))?;
         let state = state
             .parse::<ChangeState>()
@@ -178,14 +189,7 @@ impl PostgresChangeLedgerStore {
             .try_get("unsettled_reason")
             .map_err(|e| format!("unsettled_reason: {e}"))?;
         Ok(ChangeLedgerRow {
-            identity: ChangeIdentity::new(
-                row.try_get::<String, _>("kind")
-                    .map_err(|e| format!("kind: {e}"))?,
-                row.try_get::<String, _>("scope")
-                    .map_err(|e| format!("scope: {e}"))?,
-                row.try_get::<String, _>("literal")
-                    .map_err(|e| format!("literal: {e}"))?,
-            ),
+            identity,
             state,
             title: row.try_get("title").map_err(|e| format!("title: {e}"))?,
             assertion: row
@@ -432,13 +436,13 @@ WITH prior AS (
      WHERE kind = $1 AND scope = $2 AND literal = $3
 ), applied AS (
     INSERT INTO change_ledger (
-        kind, scope, literal, state, measured_rev, retire_reason, unsettled_reason,
+        kind, scope, literal, task_id, state, measured_rev, retire_reason, unsettled_reason,
         parent_observation,
         first_seen_rev,
         measured_at, landed_at, retired_at
     )
     VALUES (
-        $1, $2, $3, $4, $5, $6, $7,
+        $1, $2, $3, $9, $4, $5, $6, $7,
         $8,
         $5,
         now(),
@@ -446,6 +450,7 @@ WITH prior AS (
         CASE WHEN $6 IS NOT NULL THEN now() ELSE NULL END
     )
     ON CONFLICT (kind, scope, literal) DO UPDATE SET
+        task_id = COALESCE(EXCLUDED.task_id, change_ledger.task_id),
         state = EXCLUDED.state,
         measured_rev = EXCLUDED.measured_rev,
         retire_reason = EXCLUDED.retire_reason,
@@ -1208,6 +1213,7 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
             .bind(measurement.retire_reason.map(RetireReason::as_str))
             .bind(&measurement.unsettled_reason)
             .bind(&measurement.parent_observation)
+            .bind(&measurement.identity.task_id)
             .execute(&self.pool)
             .await
             .map_err(|e| {
@@ -1227,6 +1233,7 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
                     retire_reason: measurement.retire_reason.map(|r| r.as_str().to_string()),
                     unsettled_reason: measurement.unsettled_reason.clone(),
                     parent_observation: measurement.parent_observation.clone(),
+                    task_id: measurement.identity.task_id.clone(),
                 },
             ));
             event.at = Some(chrono::Utc::now());
@@ -1653,6 +1660,7 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
                     retire_reason,
                     unsettled_reason,
                     parent_observation: Some(observation.to_string()),
+                    task_id: identity.task_id.clone(),
                 },
             ));
             event.at = Some(chrono::Utc::now());
@@ -2926,13 +2934,15 @@ async fn write_account(
     // 行本身：状态与测量那几格来自判定，title／assertion／first_seen 来自声明。
     // 同一句 upsert 里写齐，是因为它们描述的是同一行；分开写会让重建中途停下时
     // 留下「状态是新的、title 是旧的」这种读起来像真的一行。
+    let task_id = (parts[0] == "task" && parts[2].is_empty()).then_some(parts[1]);
     sqlx::query(
         "INSERT INTO change_ledger \
-            (kind, scope, literal, state, first_seen_at, measured_at, measured_rev, \
+            (kind, scope, literal, task_id, state, first_seen_at, measured_at, measured_rev, \
              retire_reason, unsettled_reason, parent_observation, delivered_rev, \
              title, assertion, first_seen_rev, as_of_seq) \
-         VALUES ($1, $2, $3, $4, COALESCE($5, now()), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
+         VALUES ($1, $2, $3, $15, $4, COALESCE($5, now()), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
          ON CONFLICT (kind, scope, literal) DO UPDATE SET \
+             task_id = COALESCE(EXCLUDED.task_id, change_ledger.task_id), \
              state = EXCLUDED.state, \
              measured_at = EXCLUDED.measured_at, \
              measured_rev = EXCLUDED.measured_rev, \
@@ -2959,6 +2969,7 @@ async fn write_account(
     .bind(&row.assertion)
     .bind(&row.first_seen_rev)
     .bind(row.as_of_seq)
+    .bind(task_id)
     .execute(&mut *tx)
     .await
     .map_err(|e| SFError::Database(format!("rebuild {identity}: {e}")))?;
