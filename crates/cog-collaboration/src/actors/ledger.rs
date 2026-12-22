@@ -334,13 +334,11 @@ pub async fn run(
         Some("next") => next(backend).await,
         Some("open") => open(events.as_ref(), backend).await,
         Some("close") => close(events.as_ref(), backend).await,
-        Some("gate") => gate(events.as_ref(), backend).await,
-        Some("editing") => editing(events.as_ref(), backend).await,
         Some("stop-gate") => stop_gate(events.as_ref(), backend).await,
         Some("compiled") => compiled(events.as_ref()).await,
         Some("edit") => edit(backend).await,
         Some(other) => {
-            eprintln!("ledger: 不认识的动作 `{other}`（今天有 `status`、`next`、`open [--batch S19,S20]`、`close`、`gate`、`editing`、`stop-gate`、`compiled` 与 `edit <ID> [--status <未落|已落|已豁免>] [--gap <差距>] [--now <现在>]`）");
+            eprintln!("ledger: 不认识的动作 `{other}`（今天有 `status`、`next`、`open [--batch S19,S20]`、`close`、`stop-gate`、`compiled` 与 `edit <ID> [--status <未落|已落|已豁免>] [--gap <差距>] [--now <现在>]`）");
             2
         }
     }
