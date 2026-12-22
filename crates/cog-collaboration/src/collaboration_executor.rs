@@ -1455,10 +1455,6 @@ impl CollaborationExecutor {
             serde_json::from_value::<crate::PgePipelineResult>(result_val.clone())
         {
             pipeline.final_generation.artifacts
-        } else if let Ok(roundtable) =
-            serde_json::from_value::<crate::PgeRoundtableResult>(result_val.clone())
-        {
-            roundtable.final_generation.artifacts
         } else {
             // A payload this build cannot read is not a run that produced
             // nothing: the envelope it arrived in is what moved.
@@ -1530,15 +1526,6 @@ impl CollaborationExecutor {
                 serde_json::from_value::<crate::PgePipelineResult>(result_val.clone())
             {
                 return pipeline.final_evaluation.score.map(|s| s as f64 / 100.0);
-            }
-            if let Ok(roundtable) =
-                serde_json::from_value::<crate::PgeRoundtableResult>(result_val.clone())
-            {
-                return roundtable
-                    .final_outcome
-                    .judgement()
-                    .and_then(|e| e.score)
-                    .map(|s| s as f64 / 100.0);
             }
         }
         None
@@ -1615,16 +1602,6 @@ impl CollaborationExecutor {
                     "evaluation": pipeline.final_evaluation,
                 });
             }
-            // Try PgeRoundtableResult.
-            if let Ok(roundtable) =
-                serde_json::from_value::<crate::PgeRoundtableResult>(result_val.clone())
-            {
-                return serde_json::json!({
-                    "plan": roundtable.final_plan,
-                    "generation": roundtable.final_generation,
-                    "outcome": roundtable.final_outcome,
-                });
-            }
         }
         serde_json::Value::Null
     }
@@ -1655,15 +1632,6 @@ impl CollaborationExecutor {
                 Self::attach_items(&mut tasks, &pipeline.final_plan, reader).await;
                 return tasks;
             }
-            // Try PgeRoundtableResult.
-            if let Ok(roundtable) =
-                serde_json::from_value::<crate::PgeRoundtableResult>(result_val.clone())
-            {
-                for spec in &roundtable.final_plan.sub_tasks {
-                    tasks.push(Self::task_spec_to_atomic(spec));
-                }
-                Self::attach_items(&mut tasks, &roundtable.final_plan, reader).await;
-            }
         }
         tasks
     }
@@ -1686,11 +1654,6 @@ impl CollaborationExecutor {
                 serde_json::from_value::<crate::PgePipelineResult>(payload.clone())
                     .ok()
                     .map(|pipeline| pipeline.final_plan)
-            })
-            .or_else(|| {
-                serde_json::from_value::<crate::PgeRoundtableResult>(payload)
-                    .ok()
-                    .map(|roundtable| roundtable.final_plan)
             })?;
         Self::whole_atomic_task(&plan, goal)
     }
@@ -3010,13 +2973,11 @@ mod tests {
     fn roundtable_squad_result(
         artifacts: Vec<crate::squad::pge::types::Artifact>,
     ) -> crate::squad::SquadResult {
-        use crate::squad::pge::types::{
-            EvaluationResult, GeneratorOutput, PlannerOutput, RoundOutcome, Verdict,
-        };
+        use crate::squad::pge::types::{EvaluationResult, GeneratorOutput, PlannerOutput, Verdict};
 
-        let roundtable = crate::PgeRoundtableResult {
-            iterations: 1,
-            consensus_reached: true,
+        let pipeline = crate::PgePipelineResult {
+            attempts: 1,
+            passed: true,
             final_plan: PlannerOutput {
                 definition: None,
                 summary: String::new(),
@@ -3030,30 +2991,25 @@ mod tests {
                 content: serde_json::json!({}),
                 artifacts,
             },
-            final_outcome: RoundOutcome::Judged {
-                evaluation: EvaluationResult {
-                    verdict: Verdict::Pass,
-                    feedback: "looks good".into(),
-                    score: Some(85),
-                    criteria: Vec::new(),
-                    details: None,
-                },
+            final_evaluation: EvaluationResult {
+                verdict: Verdict::Pass,
+                feedback: "looks good".into(),
+                score: Some(85),
+                criteria: Vec::new(),
+                details: None,
             },
             history: Vec::new(),
-            context_board: None,
             terminal_reason: None,
         };
 
         crate::squad::SquadResult {
             squad_id: "squad-1".into(),
             success: true,
-            // A debate hands its rounds back under `roundtable`, and a
-            // successful debate hands back that same envelope as its result.
-            result: Some(serde_json::json!({ "roundtable": roundtable })),
+            result: Some(serde_json::to_value(&pipeline).expect("pipeline result serializes")),
             retry_count: 0,
             cause: None,
             error: None,
-            pge_mode: crate::profile::PgeMode::Roundtable,
+            pge_mode: crate::profile::PgeMode::Pipeline,
             reflection: None,
         }
     }
