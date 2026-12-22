@@ -151,7 +151,13 @@ const DEFAULTED_FIELDS: &[(&str, &str, &str)] = &[
     ("ChangeSource", "priority", "ChangePriority"),
     ("ChangeSource", "block", "ChangeBlock"),
     ("PrincipleReading", "priority", "Option<ChangePriority>"),
+    ("PrincipleReading", "themes", "Vec<String>"),
+    ("PrincipleRow", "themes", "Vec<String>"),
 ];
+
+/// 缺省后得到空集合的字段类型：集合没有「哪一边」的判词，缺席就是空列表，
+/// 不发明一条有人写下的结论。它们仍要登记在 `DEFAULTED_FIELDS` 里，受扫描约束。
+const COLLECTION_ABSENCE_TYPES: &[&str] = &["Vec<String>"];
 
 /// Everything the gate reads off the two contracts, taken in one pass so that no
 /// two assertions can disagree about which text they read.
@@ -649,6 +655,9 @@ fn a_refusing_column_is_not_given_a_serde_default() {
     let mut checked = 0usize;
     for field in &declarations.fields {
         checked += 1;
+        if COLLECTION_ABSENCE_TYPES.contains(&field.ty.as_str()) {
+            continue;
+        }
         let inner = strip_option(&field.ty);
         let Some(choice) = choice_of(inner) else {
             panic!(
