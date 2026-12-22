@@ -551,6 +551,34 @@ impl PgePipeline {
                 details: None,
             };
         }
+        let mut change_input = String::new();
+        for artifact in &generation.artifacts {
+            if artifact.is_change() {
+                change_input.push_str(&artifact.content);
+            }
+        }
+        if !change_input.is_empty() {
+            let fingerprint =
+                cog_core::contract::observable_surface::normalized_diff_fingerprint(&change_input);
+            let terminal_sha = task
+                .input
+                .get("_completion_terminal_sha")
+                .and_then(|value| value.as_str());
+            if let Some(cached) = task.input.get("cached_completion_review") {
+                let same_terminal = terminal_sha.is_some()
+                    && cached.get("terminal_sha256").and_then(|v| v.as_str()) == terminal_sha;
+                let same_change =
+                    cached.get("change_fingerprint").and_then(|v| v.as_str()) == Some(&fingerprint);
+                if same_terminal && same_change {
+                    if let Ok(reused) = serde_json::from_value::<
+                        crate::squad::pge::types::EvaluationResult,
+                    >(cached.clone())
+                    {
+                        return reused;
+                    }
+                }
+            }
+        }
         let mut evaluation = evaluator
             .completion_evaluation_with_design_docs(
                 goal,
@@ -1270,6 +1298,54 @@ mod tests {
             "{}",
             verdict.feedback
         );
+    }
+
+    #[tokio::test]
+    async fn a_cached_completion_verdict_with_the_same_terminal_and_change_is_reused() {
+        let evaluator = EvaluatorActor::new(std::sync::Arc::new(MockAgent {
+            response: serde_json::json!(PANIC_ON_PROMPT),
+        }));
+        let diff = "--- a/crates/x/src/lib.rs\n+++ b/crates/x/src/lib.rs\n@@ -1 +1 @@\n-a\n+b\n";
+        let fingerprint = cog_core::contract::observable_surface::normalized_diff_fingerprint(diff);
+        let task = cog_core::Task::new(
+            "cached-task",
+            cog_core::TaskType::Custom("test".into()),
+            serde_json::json!({
+                "goal": "change crates",
+                "delivers": "change",
+                "_completion_terminal_sha": "terminal-hash",
+                "cached_completion_review": {
+                    "verdict": "pass",
+                    "feedback": "cached judgment",
+                    "score": 100,
+                    "criteria": [],
+                    "terminal_sha256": "terminal-hash",
+                    "change_fingerprint": fingerprint
+                }
+            }),
+        );
+        let plan = PlannerOutput {
+            summary: "plan".into(),
+            plan: serde_json::json!({}),
+            sub_tasks: Vec::new(),
+            acceptance_criteria: Vec::new(),
+            targets: Vec::new(),
+            items: Vec::new(),
+            definition: None,
+        };
+        let generation = crate::squad::pge::types::GeneratorOutput {
+            content: serde_json::json!("done"),
+            artifacts: vec![crate::squad::pge::types::Artifact {
+                name: "change.diff".into(),
+                content: diff.into(),
+                artifact_type: "change".into(),
+            }],
+        };
+        let verdict =
+            PgePipeline::judge_completion(&evaluator, "change crates", &plan, &task, &generation)
+                .await;
+        assert_eq!(verdict.verdict, Verdict::Pass);
+        assert_eq!(verdict.feedback, "cached judgment");
     }
 
     #[tokio::test]
