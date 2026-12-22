@@ -146,6 +146,7 @@ pub struct SquadExecutor {
     state_backend: Option<Arc<dyn cog_core::StateBackend>>,
     /// 未派生意图的读面：planner 的那一次调用把它们一起读进来判。
     intent_reader: Option<Arc<dyn cog_core::IntentReader>>,
+    intent_events: Option<Arc<dyn cog_core::EventStore>>,
     /// Ralph Loop 预算与停滞窗口（来自配置面 `ralph` 段，默认见 RalphLoopConfig）。
     ralph: RalphLoopConfig,
     /// 局部修复预算（来自配置面 `pge` 段）。None = 由
@@ -179,6 +180,7 @@ pub(crate) struct SquadDeps {
     pub state_backend: Option<Arc<dyn cog_core::StateBackend>>,
     /// 未派生意图的读面（planner 的一次调用读它）。
     pub intent_reader: Option<Arc<dyn cog_core::IntentReader>>,
+    pub intent_events: Option<Arc<dyn cog_core::EventStore>>,
     pub ralph: RalphLoopConfig,
     /// 局部修复预算（配置面 `pge` 段）。None = [`crate::DEFAULT_LOCAL_REPAIR_MAX`]。
     pub local_repair_max: Option<u32>,
@@ -284,6 +286,10 @@ impl SquadExecutor {
     /// 装上未派生意图的读面：planner 的那一次调用用它读「还没派生的意图」。
     pub fn with_intent_reader(mut self, reader: Arc<dyn cog_core::IntentReader>) -> Self {
         self.intent_reader = Some(reader);
+        self
+    }
+    pub fn with_intent_events(mut self, events: Arc<dyn cog_core::EventStore>) -> Self {
+        self.intent_events = Some(events);
         self
     }
 
@@ -392,6 +398,7 @@ impl SquadExecutor {
             skill_registry: self.skill_registry.clone(),
             state_backend: self.state_backend.clone(),
             intent_reader: self.intent_reader.clone(),
+            intent_events: self.intent_events.clone(),
             ralph: self.ralph,
             local_repair_max: self.local_repair_max,
             stage_store: self.stage_store.clone(),
@@ -498,6 +505,9 @@ impl SquadExecutor {
             if let Some(reader) = deps.intent_reader.as_ref() {
                 planner_actor = planner_actor.with_intent_reader(Arc::clone(reader));
             }
+            if let Some(events) = deps.intent_events.as_ref() {
+                planner_actor = planner_actor.with_intent_writer(Arc::clone(events));
+            }
             if let Some(ref kb) = knowledge_backend {
                 planner_actor = planner_actor.with_knowledge(kb.clone());
             }
@@ -590,6 +600,9 @@ impl SquadExecutor {
                         let mut planner_actor = PlannerActor::new(Arc::clone(p));
                         if let Some(reader) = deps.intent_reader.as_ref() {
                             planner_actor = planner_actor.with_intent_reader(Arc::clone(reader));
+                        }
+                        if let Some(events) = deps.intent_events.as_ref() {
+                            planner_actor = planner_actor.with_intent_writer(Arc::clone(events));
                         }
                         let mut generator_actor = GeneratorActor::new(Arc::clone(g));
                         let mut evaluator_actor = EvaluatorActor::new(Arc::clone(e));
