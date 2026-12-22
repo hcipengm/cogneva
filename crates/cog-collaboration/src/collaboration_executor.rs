@@ -57,7 +57,6 @@ pub struct CollaborationExecutor {
     knowledge_backend: Option<Arc<dyn cog_core::KnowledgeBackend>>,
     change_sinks: Vec<Arc<dyn cog_core::ChangeSink>>,
     reflection_engine: Option<Arc<dyn cog_core::ReflectionEngine>>,
-    self_review: Option<cog_core::SelfReviewConfig>,
     pge_schemas: Option<std::collections::HashMap<String, serde_json::Value>>,
     skill_registry: Option<Arc<dyn cog_core::ExternalSkillRegistry>>,
     state_backend: Option<Arc<dyn cog_core::StateBackend>>,
@@ -182,7 +181,6 @@ impl CollaborationExecutor {
             knowledge_backend: None,
             change_sinks: Vec::new(),
             reflection_engine: None,
-            self_review: None,
             pge_schemas: None,
             skill_registry: None,
             state_backend: None,
@@ -255,12 +253,6 @@ impl CollaborationExecutor {
     /// Attach a reflection engine to record squad/change outcomes.
     pub fn with_reflection_engine(mut self, engine: Arc<dyn cog_core::ReflectionEngine>) -> Self {
         self.reflection_engine = Some(engine);
-        self
-    }
-
-    /// Enable the self-review quality gate for all PGE actors.
-    pub fn with_self_review(mut self, config: cog_core::SelfReviewConfig) -> Self {
-        self.self_review = Some(config);
         self
     }
 
@@ -693,9 +685,6 @@ impl CollaborationExecutor {
         if let Some(ref ledger) = self.change_ledger {
             squad_executor = squad_executor.with_change_ledger(ledger.clone());
         }
-        if let Some(ref cfg) = self.self_review {
-            squad_executor = squad_executor.with_self_review(cfg.clone());
-        }
         if let Some(ref schemas) = self.pge_schemas {
             squad_executor = squad_executor.with_pge_schemas(schemas.clone());
         }
@@ -880,9 +869,6 @@ impl CollaborationExecutor {
         }
         if let Some(ref ledger) = self.change_ledger {
             squad_executor = squad_executor.with_change_ledger(ledger.clone());
-        }
-        if let Some(ref cfg) = self.self_review {
-            squad_executor = squad_executor.with_self_review(cfg.clone());
         }
         if let Some(ref schemas) = self.pge_schemas {
             squad_executor = squad_executor.with_pge_schemas(schemas.clone());

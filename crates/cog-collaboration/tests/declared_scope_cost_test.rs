@@ -481,13 +481,7 @@ async fn run_declared_recording(
             log: Arc::clone(&log),
             checkout,
             seats: Arc::clone(&seats),
-        }))
-        .with_self_review(SelfReviewConfig {
-            quality_threshold: 0.8,
-            revise: true,
-            spec: None,
-            best_practices: Vec::new(),
-        });
+        }));
 
     let result = executor
         .execute_squad(task.id.clone(), squad_config(&goal, &task, mode))
