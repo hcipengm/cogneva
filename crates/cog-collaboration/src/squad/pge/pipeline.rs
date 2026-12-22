@@ -488,6 +488,17 @@ impl PgePipeline {
         task: &cog_core::Task,
         generation: &GeneratorOutput,
     ) -> EvaluationResult {
+        if let Some(reason) =
+            cog_core::contract::observable_surface::unmeasured_reason(&task.observable_surfaces())
+        {
+            return EvaluationResult {
+                verdict: Verdict::Fail,
+                feedback: reason,
+                score: Some(0),
+                criteria: Vec::new(),
+                details: None,
+            };
+        }
         let mut evaluation = evaluator
             .completion_evaluation_with_design_docs(
                 goal,

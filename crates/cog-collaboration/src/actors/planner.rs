@@ -99,7 +99,7 @@ fn built_in_plan_contract() -> serde_json::Value {
         [cog_core::contract::observable_surface::OBSERVABLE_SURFACES_KEY] = serde_json::json!([{
         "kind": "string: surface kind such as code_tree, object, database, media, device or response",
         "selector": "string: address or selector of the surface",
-        "adapter": "string: name of the observation adapter that reads this surface",
+        "adapter": "string: observation adapter; use git_diff for code_tree, other kinds need a registered adapter",
         "read_params": "object: parameters the adapter needs",
         "canonicalization": "string: normalization applied before fingerprinting",
         "expected_literal": "the measurable literal this surface must show"
