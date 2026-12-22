@@ -254,6 +254,12 @@ fn now_unix() -> u64 {
 
 /// Ralph Loop 外层质量控制循环。
 /// 确定性环境/协议失败没有对作品下判词，不能写成完成判的失败结论。
+fn terminal_sha256(terminal: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(terminal.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn completion_review_is_a_work_verdict(result: &PgePipelineResult) -> bool {
     result.terminal_reason.is_none()
 }
@@ -1439,6 +1445,10 @@ impl RalphLoop {
             object.insert(
                 "reason".into(),
                 serde_json::Value::String(feedback_for_verdict.clone()),
+            );
+            object.insert(
+                "terminal_sha256".into(),
+                serde_json::Value::String(terminal_sha256(&task.terminal)),
             );
             let items: Vec<serde_json::Value> = result
                 .final_plan
@@ -4267,6 +4277,10 @@ mod tests {
         assert_eq!(verdict["verdict"], "pass");
         assert_eq!(verdict["ok"], true);
         assert_eq!(verdict["reason"], "read the tree and saw the change");
+        assert_eq!(
+            verdict["terminal_sha256"],
+            terminal_sha256("the world holds the change")
+        );
         assert_eq!(actor, "ralph:task-completion");
     }
 
