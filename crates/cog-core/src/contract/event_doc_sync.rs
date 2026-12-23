@@ -57,6 +57,25 @@ pub const DOC_SYNC_ACTIONS: [&str; 4] = [
 pub const DOC_SYNC_CONFLICT_REASONS: [&str; 3] =
     ["base_moved", "sha_mismatch", "unverified_bundle"];
 
+/// The host writeback runner updates this file in the runtime process on each
+/// pass. Callers reading it get the runner's age; a missing/unreadable file is
+/// `None`, never 0.
+pub const DESIGN_DOC_WRITEBACK_HEARTBEAT_ENV: &str = "COGNEVA_DESIGN_DOC_WRITEBACK_HEARTBEAT";
+pub const DESIGN_DOC_WRITEBACK_HEARTBEAT_DEFAULT: &str =
+    "/tmp/cogneva-design-doc-writeback.heartbeat";
+
+pub fn design_doc_writeback_heartbeat_age_seconds(
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<i64> {
+    let path = std::env::var(DESIGN_DOC_WRITEBACK_HEARTBEAT_ENV)
+        .ok()
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or_else(|| DESIGN_DOC_WRITEBACK_HEARTBEAT_DEFAULT.to_string());
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let at = chrono::DateTime::<chrono::Utc>::from(modified);
+    Some((now - at).num_seconds().max(0))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocSyncFact {
     /// One of [`DOC_SYNC_ACTIONS`].

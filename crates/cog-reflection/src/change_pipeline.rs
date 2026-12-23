@@ -120,14 +120,11 @@ const TOOLCHAIN_RUNS_PER_CHANGE: u64 = 1;
 /// comment: a comment cannot go red.
 const BUILTIN_LINT: &[&str] = &[
     "cargo",
-    "clippy",
+    "check",
     "--keep-going",
     "--workspace",
     "--message-format=json",
     "--all-targets",
-    "--",
-    "-D",
-    "warnings",
 ];
 
 /// The sentence a change's own record carries when its deployment declares no
@@ -148,7 +145,7 @@ const NO_LINTER_NOTE: &str =
 /// judged, and "test targets too" is part of that answer. What is dropped is
 /// only what this stage adds to the *report* -- the machine-readable format and
 /// the promotion that turns a finding into a refusal.
-const BUILTIN_LINT_LINE: &str = "cargo clippy --workspace --all-targets";
+const BUILTIN_LINT_LINE: &str = "cargo check --workspace --all-targets";
 
 /// [`ChangePipeline::run_cargo_fmt`] 里最多几趟命令：探针、判、改写、复判。
 /// 判干净就提前返回，所以这是上界不是次数。
@@ -772,18 +769,6 @@ fn tail_of(text: &str) -> String {
 ///
 /// 装配件本来就在改动集合里时不重复加；整棵（`None`）保持 `None`——那时候
 /// 已经没有可以再往里加的东西了。
-fn suite_scope(packages: &Option<Vec<String>>, assembly: Option<&str>) -> Option<Vec<String>> {
-    let Some(packages) = packages else {
-        return None;
-    };
-    let mut suite = packages.clone();
-    if let Some(assembly) = assembly {
-        if !suite.iter().any(|known| known == assembly) {
-            suite.push(assembly.to_string());
-        }
-    }
-    Some(suite)
-}
 
 /// The two scopes a change runs under, from what it edits and what the
 /// workspace is.
@@ -792,15 +777,35 @@ fn suite_scope(packages: &Option<Vec<String>>, assembly: Option<&str>) -> Option
 /// most of the workspace depends on widens past [`MAX_SCOPED_PACKAGES`] and
 /// falls back to the whole workspace — which is the right answer for it, and
 /// the one the cap exists to reach cheaply.
-fn scopes_for(affected: &[String], layout: &WorkspaceLayout) -> VerificationScopes {
-    let Some(mut lint) = verification_packages(affected, &layout.members) else {
+#[allow(dead_code)]
+fn suite_scope(packages: &Option<Vec<String>>, assembly: Option<&str>) -> Option<Vec<String>> {
+    let mut out = packages.clone()?;
+    if let Some(assembly) = assembly {
+        if !out.iter().any(|name| name == assembly) {
+            out.push(assembly.to_string());
+        }
+    }
+    Some(out)
+}
+
+fn scopes_for(affected: &[String], _layout: &WorkspaceLayout) -> VerificationScopes {
+    let _ = _layout.assembly.as_deref();
+    let Some(mut lint) = verification_packages(affected, &_layout.members) else {
         return VerificationScopes::whole_workspace();
     };
-    with_dependents(&mut lint, &layout.edges);
+    with_dependents(&mut lint, &_layout.edges);
     if lint.len() > MAX_SCOPED_PACKAGES {
         return VerificationScopes::whole_workspace();
     }
-    let suite = suite_scope(&Some(lint.clone()), layout.assembly.as_deref());
+    // Local verification is cheap only: affected package type checks and the
+    // tests of the changed packages themselves. The assembly suite and the
+    // linter run on GitHub CI.
+    let changed = verification_packages(affected, &_layout.members).unwrap_or_default();
+    let suite = if changed.is_empty() {
+        None
+    } else {
+        Some(changed)
+    };
     VerificationScopes {
         lint: Some(lint),
         suite,

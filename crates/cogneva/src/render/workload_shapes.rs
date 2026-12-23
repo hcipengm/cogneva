@@ -256,7 +256,7 @@ pub fn shape(
                       },
                       {
                         "name": cog_core::env::ENV_OUTWARD_QUERIES,
-                        "value": "[{\"cadence_secs\":86400,\"max_items\":2,\"name\":\"rust-runtime\",\"query\":\"tokio axum production reliability incident\"},{\"cadence_secs\":86400,\"max_items\":2,\"name\":\"agent-evaluation\",\"query\":\"LLM agent evaluation benchmark results\"}]",
+                        "value": "[{\"cadence_secs\":86400,\"max_items\":2,\"name\":\"rust-runtime\",\"query\":\"tokio axum production reliability incident\"},{\"cadence_secs\":86400,\"max_items\":2,\"name\":\"agent-evaluation\",\"query\":\"LLM agent evaluation benchmark results\"},{\"cadence_secs\":86400,\"max_items\":2,\"channel\":\"external_intel\",\"name\":\"agent-products\",\"query\":\"LLM agent product launch announcement\"}]",
                       },
                       {
                         "name": cog_core::env::ENV_WEB_SEARCH_FALLBACK_BASE,

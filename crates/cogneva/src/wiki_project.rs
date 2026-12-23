@@ -30,7 +30,9 @@ SUBCOMMANDS:
         document bytes decoded, so the host can commit them to the private
         repository and re-project them automatically.
     record-writeback-conflict [--database-url <url>]
-        Read one conflict JSON object on stdin and append its doc_sync fact.";
+        Read one conflict JSON object on stdin and append its doc_sync fact.
+    record-writeback-heartbeat
+        Stamp the host writeback runner heartbeat file with the current time.";
 
 fn resolve_database_url(flag: Option<&str>) -> SFResult<String> {
     if let Some(url) = flag.map(str::trim).filter(|s| !s.is_empty()) {
@@ -203,6 +205,22 @@ async fn project_bundle(database_url: &str) -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
+async fn record_writeback_heartbeat() -> Result<(), Box<dyn std::error::Error>> {
+    let path =
+        std::env::var(cog_core::contract::event_doc_sync::DESIGN_DOC_WRITEBACK_HEARTBEAT_ENV)
+            .ok()
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| {
+                cog_core::contract::event_doc_sync::DESIGN_DOC_WRITEBACK_HEARTBEAT_DEFAULT
+                    .to_string()
+            });
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, chrono::Utc::now().to_rfc3339())?;
+    Ok(())
+}
+
 fn decode_pending_content(doc_path: &str, bytes: &[u8]) -> Result<String, String> {
     if doc_path.starts_with("principles/") {
         let sealed: cog_core::SealedBundle = serde_json::from_slice(bytes)
@@ -324,7 +342,10 @@ async fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     };
     if matches!(
         sub,
-        "project-bundle" | "pending-writebacks" | "record-writeback-conflict"
+        "project-bundle"
+            | "pending-writebacks"
+            | "record-writeback-conflict"
+            | "record-writeback-heartbeat"
     ) {
         let mut database_url: Option<String> = None;
         let mut i = 1;
@@ -344,6 +365,7 @@ async fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             "project-bundle" => project_bundle(&url).await,
             "pending-writebacks" => pending_writebacks(&url).await,
             "record-writeback-conflict" => record_writeback_conflict(&url).await,
+            "record-writeback-heartbeat" => record_writeback_heartbeat().await,
             _ => unreachable!(),
         };
     }
