@@ -124,6 +124,8 @@ async fn run_gate(
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
+    // A timed-out gate must not keep running after its worktree is removed.
+    command.kill_on_drop(true);
     if isolate_revision_tree {
         // The deployer may inherit wrappers installed for an older workspace;
         // judging the exact revision means its own in-tree gate and cells.

@@ -3086,6 +3086,13 @@ struct MainlineState {
     /// "Job 缺席"。有这一格，缺席才敢按年龄分开判。
     #[serde(default)]
     last_good_unix: i64,
+    /// 已完成站点镜像供给的记录：`<site>@<rev>` → 实际走的路径。
+    ///
+    /// 供给完成这件事原先只存在于跑完的 Job/Pod 里：Pod 被清掉或部署器重启后，
+    /// 同一版就得重新下一遍「它到底供上没有」，最坏是永远等一个没有记录可读的 Job。
+    /// 第一次读到有效供给结果就落盘，之后同版同站直接复用，不重复付构建成本。
+    #[serde(default)]
+    site_supply_done: BTreeMap<String, String>,
     /// 连续多少轮没从构建闸拿到槽。拿不到就原样回下一轮，不留状态，于是这一支
     /// 在读数上完全同形——无论撞的是一次别人的构建，还是槽被一个永远不松手的
     /// 持有者占着。落盘是因为重启正是这个进程自己会做的事：计数在内存里的话，
@@ -8708,7 +8715,7 @@ impl MainlineDeployer {
             reason = %pin.reason,
             "the deployments are off the withdrawal's landing revision; rolling them back"
         );
-        if !self.ensure_site_images(&pin.landed_rev).await? {
+        if !self.ensure_site_images(&pin.landed_rev, state).await? {
             return Ok(true);
         }
         if !self.roll_out(state, &pin.landed_rev, &tag, true).await? {
@@ -9002,7 +9009,7 @@ impl MainlineDeployer {
                     // re-dispatching without asking buys a rollout Job for a
                     // revision the upstream has already left — while the next
                     // round starts on the new tip anyway.
-                    if !self.ensure_site_images(&inflight.rev).await? {
+                    if !self.ensure_site_images(&inflight.rev, &mut state).await? {
                         return Ok(());
                     }
                     self.roll_out(&mut state, &inflight.rev, &target_tag, false)
@@ -9114,7 +9121,7 @@ impl MainlineDeployer {
                     rev = %rev12(&inflight.rev),
                     "resuming the pushed in-flight revision's site supply before taking a newer green revision"
                 );
-                if !self.ensure_site_images(&inflight.rev).await? {
+                if !self.ensure_site_images(&inflight.rev, &mut state).await? {
                     return Ok(());
                 }
                 if !self
@@ -9500,7 +9507,7 @@ impl MainlineDeployer {
                 phase: Phase::Pushed,
             });
             self.save_state(&state)?;
-            if !self.ensure_site_images(&bare).await? {
+            if !self.ensure_site_images(&bare, &mut state).await? {
                 return Ok(());
             }
             if !self.roll_out(&mut state, &bare, &pull_tag, false).await? {
@@ -9740,7 +9747,7 @@ impl MainlineDeployer {
 
         // 4. 派滚动 Job（explosion radius 外；新镜像 smoke test）。Job 启动后
         // 自己快照各部署当前镜像作为回滚目标，无需部署器推导 prev。
-        if !self.ensure_site_images(&bare).await? {
+        if !self.ensure_site_images(&bare, &mut state).await? {
             return Ok(());
         }
         if !self.roll_out(&mut state, &bare, &pull_tag, false).await? {
@@ -9793,7 +9800,7 @@ impl MainlineDeployer {
     /// `false` when a site build is still in flight or just failed; in both
     /// later cases the caller holds the rollout instead of patching pods that
     /// would otherwise pull the image through the writer's tunnel.
-    async fn ensure_site_images(&self, rev: &str) -> SFResult<bool> {
+    async fn ensure_site_images(&self, rev: &str, state: &mut MainlineState) -> SFResult<bool> {
         let Some(settings) = crate::registry_sites::site_supply_settings_from_env() else {
             return Ok(true);
         };
@@ -9905,6 +9912,16 @@ impl MainlineDeployer {
                 info!(site = %site, rev = %rev12(rev), "site image supply: writer site uses the local build");
                 continue;
             }
+            let supply_key = format!("{site}@{rev}");
+            if let Some(path) = state.site_supply_done.get(&supply_key) {
+                info!(
+                    site = %site,
+                    rev = %rev12(rev),
+                    path = %path,
+                    "site image supply: reusing the persisted supply result"
+                );
+                continue;
+            }
             let job = crate::site_image_supply::job_name(&site, rev);
             match self.job_status(&job).await? {
                 JobStatus::Complete => {
@@ -9922,14 +9939,24 @@ impl MainlineDeployer {
                         .unwrap_or_default();
                     let Some(result) = crate::site_image_supply::parse_supply_result(&message)
                     else {
-                        warn!(site = %site, rev = %rev12(rev), job = %job, "site image supply: job completed without path evidence; holding the rollout");
+                        warn!(site = %site, rev = %rev12(rev), job = %job, "site image supply: job completed without path evidence; discarding it and retrying the supply");
+                        let _ = self
+                            .kubectl(&["delete", "job", &job, "--ignore-not-found"])
+                            .await;
                         return Ok(false);
                     };
                     if let Err(error) = crate::site_image_supply::verify_supply_result(&result) {
-                        warn!(site = %site, rev = %rev12(rev), job = %job, %error, "site image supply: job path violates the priority rule; holding the rollout");
+                        warn!(site = %site, rev = %rev12(rev), job = %job, %error, "site image supply: job path violates the priority rule; discarding it and retrying the supply");
+                        let _ = self
+                            .kubectl(&["delete", "job", &job, "--ignore-not-found"])
+                            .await;
                         return Ok(false);
                     }
                     let path = result.path.label();
+                    state
+                        .site_supply_done
+                        .insert(supply_key.clone(), path.to_string());
+                    self.save_state(state)?;
                     if result.path == crate::site_image_supply::SupplyPath::CrossSiteTunnel {
                         warn!(
                             site = %site,
@@ -16196,6 +16223,7 @@ Pod|cogneva-sandbox-executor-abc-y|Unhealthy|executor probe failed
             buildah_store_unix: 0,
             last_ci_verdict: None,
             last_good_unix: 0,
+            site_supply_done: BTreeMap::new(),
         };
         let msg = heartbeat_message(
             &state,
@@ -17280,6 +17308,7 @@ Pod|cogneva-sandbox-executor-abc-y|Unhealthy|executor probe failed
                 decided_unix: 1234,
             }),
             last_good_unix: 1700000000,
+            site_supply_done: BTreeMap::new(),
         };
         let text = serde_json::to_string(&state).unwrap();
         let back: MainlineState = serde_json::from_str(&text).unwrap();
