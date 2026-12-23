@@ -9852,6 +9852,11 @@ impl MainlineDeployer {
                 .find_map(|image| image.rsplit_once(':').map(|(_, tag)| tag.to_string()))
                 .filter(|tag| tag.starts_with("main-"))
         });
+        let builder_site = crate::site_image_supply::builder_site_for(
+            &nodes,
+            &settings.site_label,
+            &settings.writer_site,
+        );
         for site in sites {
             if site == settings.writer_site {
                 info!(site = %site, rev = %rev12(rev), "site image supply: writer site uses the local build");
@@ -9914,7 +9919,17 @@ impl MainlineDeployer {
                         &site,
                         settings.port,
                     );
-                    let tags = self.site_registry_tags(&host).await;
+                    let builder = builder_site.clone().unwrap_or_else(|| site.clone());
+                    let builder_host = if builder == site {
+                        host.clone()
+                    } else {
+                        crate::site_image_supply::site_registry_host(
+                            &settings.namespace,
+                            &builder,
+                            settings.port,
+                        )
+                    };
+                    let tags = self.site_registry_tags(&builder_host).await;
                     let site_builder = crate::site_image_supply::builder_image_for_site(
                         &tags,
                         preferred_main_tag.as_deref(),
@@ -9923,6 +9938,7 @@ impl MainlineDeployer {
                     let spec = crate::site_image_supply::SiteBuildJobSpec {
                         namespace: &settings.namespace,
                         site: &site,
+                        builder_site: &builder,
                         site_label: &settings.site_label,
                         rev,
                         builder_image: &site_builder,
