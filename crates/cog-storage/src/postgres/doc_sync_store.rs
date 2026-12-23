@@ -420,19 +420,7 @@ pub async fn doc_sync_state(pool: &PgPool) -> SFResult<DocSyncState> {
     doc_sync_state_on(&mut conn).await
 }
 
-/// Whether a task may enter `completed` and whether its semantic verdict and
-/// independent verifier evidence cite exactly the same document revisions.
-///
-/// Every design reference carried by the task must still be `verified` (its
-/// projected rev and sha256 agree with the task, and no conflict is open) and
-/// must appear in the evidence with the same `(doc_path, source_rev, sha256)`.
-/// A stale reference cannot be made green by an old verdict or verifier run.
-/// Parse the completion evidence attached to a task result. The evidence is
-/// carried on the result, not in a separate mutable table, so every completion
-/// path (HTTP and internal executor) is judged against the same facts.
-/// Completion gate combining the live projection state with the verdict and
-/// verifier evidence carried on the task result.
-/// State of one reference against the current stream.
+/// Live projection state of one reference against the current event stream.
 pub async fn doc_ref_state(pool: &PgPool, reference: &DesignDocRef) -> SFResult<DocRefState> {
     if reference.malformed_reason().is_some() {
         return Ok(DocRefState::Unprojected);

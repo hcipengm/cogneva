@@ -26,11 +26,6 @@ pub struct SquadConfig {
     /// 只跑 Planner（分解任务的交付物就是它产出的任务列表），另外两个值表示
     /// Planner → Generator → Evaluator 的两种拓扑。
     pub pge_mode: PgeMode,
-    /// Squad 被 Ralph Loop 判定不可修复后的最大策略升级次数。
-    /// 0 = 只做一次尝试（不升级），1 = 允许一次 Pipeline → Roundtable 升级。
-    pub max_retries: u32,
-    /// 可选的任务 profile，用于在没有 MetaLearningEngine 时通过静态规则选择 PGE 模式。
-    pub profile: Option<crate::profile::TaskProfile>,
     /// Optional BoundaryConfig, carried into the squad run with the task.
     ///
     /// The path this is handed to does not read it. A hard boundary rule is
@@ -63,21 +58,12 @@ pub struct SquadConfig {
     pub evaluator_skill_id: Option<String>,
 }
 
-// 一次策略升级：Pipeline 跑不通之后，唯一还能换的是拓扑——Roundtable 换的是
-// 评审的人，不是再跑一遍同样的生成轮次。升级第二次没有第三条拓扑可升，只是
-// 同一张桌子再吵一轮。
-// cap: fixed — 升级次数由拓扑数定：Pipeline 之后只有 Roundtable 这一种拓扑
-// keep: 删掉后升级次数与拓扑数脱钩，同一件活在坏拓扑上反复升级；由「Pipeline 之后只有 Roundtable」兜住
-const SQUAD_POLICY_UPGRADES: u32 = 1;
-
 impl Default for SquadConfig {
     fn default() -> Self {
         Self {
             goal: String::new(),
             context: serde_json::json!({}),
             pge_mode: PgeMode::Pipeline,
-            max_retries: SQUAD_POLICY_UPGRADES,
-            profile: None,
             boundary_config: None,
             is_self_evolution: false,
             deliverable: cog_core::DeliverableDeclaration::Unstated,
@@ -1121,36 +1107,6 @@ mod tests {
     use super::*;
     use crate::squad::pge::types::{Criterion, EvaluationResult};
     use crate::squad::ralph::ralph_loop::{RalphIteration, ResetStrategy};
-
-    /// 策略升级次数只有一处声明：默认值读常量，常量上面写着它由什么钉住。
-    ///
-    /// 两面一起钉：运行时默认值等于常量（改常量就改默认值），源码面
-    /// `impl Default` 的字段里不再有数字（下一笔写回裸字面量就红）。
-    #[test]
-    fn the_squad_default_reads_its_policy_upgrade_count() {
-        assert_eq!(SquadConfig::default().max_retries, SQUAD_POLICY_UPGRADES);
-
-        let source = include_str!("executor.rs");
-        let body = source
-            .split("impl Default for SquadConfig")
-            .nth(1)
-            .expect("the impl is in this file")
-            .split("\n}\n")
-            .next()
-            .unwrap();
-        let bare: Vec<&str> = body
-            .lines()
-            .map(str::trim)
-            .filter(|line| {
-                line.split_once(':').is_some_and(|(field, value)| {
-                    !field.is_empty()
-                        && field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                        && value.trim().starts_with(|c: char| c.is_ascii_digit())
-                })
-            })
-            .collect();
-        assert!(bare.is_empty(), "默认值要读具名常量：{bare:?}");
-    }
 
     fn evaluation_json(verdict: &str, feedback: &str) -> serde_json::Value {
         serde_json::to_value(EvaluationResult {

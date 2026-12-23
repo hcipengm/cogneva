@@ -1238,6 +1238,37 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
         Ok(n.max(0) as u64)
     }
 
+    async fn task_gap_projection_states(
+        &self,
+    ) -> SFResult<std::collections::HashMap<String, (ChangeState, Option<DateTime<Utc>>)>> {
+        let rows = sqlx::query(
+            "SELECT task_id, state, measured_at FROM change_ledger \
+              WHERE kind = 'task' AND task_id IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(format!("task projection states: {e}")))?;
+        let mut states = std::collections::HashMap::with_capacity(rows.len());
+        for row in rows {
+            let task_id: Option<String> = row
+                .try_get("task_id")
+                .map_err(|e| SFError::Database(format!("task_id: {e}")))?;
+            let Some(task_id) = task_id else {
+                continue;
+            };
+            let state_text: String = row
+                .try_get("state")
+                .map_err(|e| SFError::Database(format!("state: {e}")))?;
+            let state = parse_state(Some(state_text))?
+                .ok_or_else(|| SFError::Database("task projection state is null".into()))?;
+            let measured_at: Option<DateTime<Utc>> = row
+                .try_get("measured_at")
+                .map_err(|e| SFError::Database(format!("measured_at: {e}")))?;
+            states.insert(task_id, (state, measured_at));
+        }
+        Ok(states)
+    }
+
     async fn apply_measurement(&self, measurement: &ChangeMeasurement) -> SFResult<()> {
         check_measurement(measurement).map_err(SFError::Validation)?;
         sqlx::query(&fill_vocabulary(APPLY_MEASUREMENT_SQL_TEMPLATE))

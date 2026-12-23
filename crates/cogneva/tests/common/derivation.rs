@@ -287,8 +287,6 @@ pub const METRIC_DERIVATIONS: &[(&str, MetricDerivation)] = &[
         "cogneva_resource_events_dropped_total",
         MetricDerivation::Process,
     ),
-    ("collab_declared_scale_total", MetricDerivation::Process),
-    ("collab_route_decisions_total", MetricDerivation::Process),
     ("audited_llm_requests_total", MetricDerivation::Process),
     ("llm_calls_total", MetricDerivation::Process),
     // Rendered from the ledger's rows on the pool's cadence, not tallied on the

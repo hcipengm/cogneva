@@ -1288,9 +1288,7 @@ pub fn spawn_change_ledger_loop(
                         }
                         _ => Vec::new(),
                     };
-                    invalidate_verdicts_for_baseline_move(orchestrator.as_ref(), &changed).await;
-                    reopen_unverified_completed(orchestrator.as_ref()).await;
-                    project_task_gaps(&*store, orchestrator.as_ref()).await;
+                    task_projection_pass(&*store, orchestrator.as_ref(), &changed).await;
                     read_pass(
                         &*store,
                         first_seen_rev.as_deref(),
@@ -1494,87 +1492,44 @@ pub fn spawn_change_ledger_loop(
 /// A failed read is neither raised nor retried here: in a periodic loop the next
 /// round is the retry, and repeated failure is never silent -- every round
 /// leaves a warning.
-/// Tasks whose cached completion verdict must be re-judged because the
-/// baseline moved through their observable surface.
-fn tasks_invalidated_by_baseline_move(
-    tasks: Vec<cog_core::Task>,
+/// Mark a task's cached completion verdict stale when a baseline move touched
+/// a surface the task observes, so the next run re-judges instead of reusing
+/// the cache. Returns whether the task changed.
+fn invalidate_verdict_for_baseline_move(
+    task: &mut cog_core::Task,
     changed_paths: &[String],
-) -> Vec<cog_core::Task> {
+) -> bool {
     if changed_paths.is_empty() {
-        return Vec::new();
+        return false;
     }
-    tasks
-        .into_iter()
-        .filter_map(|mut task| {
-            let has_verdict = task
-                .result
-                .as_ref()
-                .and_then(|result| result.get("completion_review"))
-                .is_some();
-            if !has_verdict
-                || !matches!(
-                    task.status,
-                    cog_core::TaskStatus::Pending
-                        | cog_core::TaskStatus::Scheduled
-                        | cog_core::TaskStatus::Running
-                )
-            {
-                return None;
-            }
-            if !cog_core::contract::observable_surface::baseline_move_affects_task(
-                &task,
-                changed_paths,
-            ) {
-                return None;
-            }
-            if !task.input.is_object() {
-                task.input = serde_json::json!({});
-            }
-            if let Some(object) = task.input.as_object_mut() {
-                object.insert(
-                    "baseline_changed_paths".into(),
-                    serde_json::json!(changed_paths),
-                );
-            }
-            Some(task)
-        })
-        .collect()
-}
-
-/// Publish the baseline move to every task whose cached verdict the moved
-/// paths touch, so the next run sees `baseline_changed_paths` in its context
-/// and re-judges instead of reusing the cache. Tasks whose surfaces the move
-/// did not touch are left alone.
-async fn invalidate_verdicts_for_baseline_move(
-    orchestrator: Option<&Arc<dyn OrchestratorControl>>,
-    changed_paths: &[String],
-) {
-    if changed_paths.is_empty() {
-        return;
+    let has_verdict = task
+        .result
+        .as_ref()
+        .and_then(|result| result.get("completion_review"))
+        .is_some();
+    if !has_verdict
+        || !matches!(
+            task.status,
+            cog_core::TaskStatus::Pending
+                | cog_core::TaskStatus::Scheduled
+                | cog_core::TaskStatus::Running
+        )
+    {
+        return false;
     }
-    let Some(orchestrator) = orchestrator else {
-        return;
-    };
-    let tasks = match orchestrator.get_all_tasks_checked().await {
-        Ok(tasks) => tasks,
-        Err(e) => {
-            warn!(
-                error = %e,
-                "change ledger: the task graph could not be read, so baseline move invalidation \
-                 is unmeasured this pass"
-            );
-            return;
-        }
-    };
-    for task in tasks_invalidated_by_baseline_move(tasks, changed_paths) {
-        if let Err(e) = orchestrator.replace_task(task.clone()).await {
-            warn!(
-                task_id = %task.id,
-                error = %e,
-                "change ledger: could not mark the cached completion verdict stale after a                  baseline move"
-            );
-        }
+    if !cog_core::contract::observable_surface::baseline_move_affects_task(task, changed_paths) {
+        return false;
     }
+    if !task.input.is_object() {
+        task.input = serde_json::json!({});
+    }
+    if let Some(object) = task.input.as_object_mut() {
+        object.insert(
+            "baseline_changed_paths".into(),
+            serde_json::json!(changed_paths),
+        );
+    }
+    true
 }
 
 /// A completed task with cells but no independent completion-review verdict is
@@ -1607,7 +1562,15 @@ fn reopen_unverified_completed_task(task: &mut cog_core::Task) -> bool {
     true
 }
 
-async fn reopen_unverified_completed(orchestrator: Option<&Arc<dyn OrchestratorControl>>) {
+/// Project every task once per ledger pass: reopen completed rows that lack a
+/// completion verdict, mark cached verdicts stale when the baseline moved
+/// through their surface, and project each task's gap and conclusion into the
+/// change ledger under its `task_id`. One task-graph read serves all three.
+async fn task_projection_pass(
+    store: &dyn ChangeLedgerStore,
+    orchestrator: Option<&Arc<dyn OrchestratorControl>>,
+    changed_paths: &[String],
+) {
     let Some(orchestrator) = orchestrator else {
         return;
     };
@@ -1616,22 +1579,59 @@ async fn reopen_unverified_completed(orchestrator: Option<&Arc<dyn OrchestratorC
         Err(e) => {
             warn!(
                 error = %e,
-                "change ledger: the task graph could not be read, so unverified completed \
-                 tasks could not be reopened"
+                "change ledger: the task graph could not be read, so task projections were not updated"
             );
             return;
         }
     };
+    let mut measurements: Vec<(
+        String,
+        chrono::DateTime<chrono::Utc>,
+        cog_core::contract::change_ledger::ChangeMeasurement,
+    )> = Vec::new();
     for mut task in tasks {
-        if !reopen_unverified_completed_task(&mut task) {
-            continue;
+        let mut dirty = reopen_unverified_completed_task(&mut task);
+        if invalidate_verdict_for_baseline_move(&mut task, changed_paths) {
+            dirty = true;
         }
-        let id = task.id.clone();
-        if let Err(e) = orchestrator.replace_task(task).await {
+        if dirty {
+            let id = task.id.clone();
+            if let Err(e) = orchestrator.replace_task(task.clone()).await {
+                warn!(
+                    task_id = %id,
+                    error = %e,
+                    "change ledger: could not write a task projection correction"
+                );
+            }
+        }
+        if let Some(measurement) = task_projection_measurement(&task) {
+            measurements.push((task.id.clone(), task.updated_at, measurement));
+        }
+    }
+    let states = store
+        .task_gap_projection_states()
+        .await
+        .unwrap_or_else(|e| {
             warn!(
-                task_id = %id,
                 error = %e,
-                "change ledger: could not reopen a completed task without a completion verdict"
+                "change ledger: task projection states could not be read; projecting each task"
+            );
+            std::collections::HashMap::new()
+        });
+    for (task_id, updated_at, measurement) in measurements {
+        let task_key = measurement.identity.task_id.clone().unwrap_or(task_id);
+        if let Some((state, measured_at)) = states.get(&task_key) {
+            if *state == measurement.state
+                && measured_at.is_some_and(|measured| measured >= updated_at)
+            {
+                continue;
+            }
+        }
+        if let Err(e) = store.apply_measurement(&measurement).await {
+            warn!(
+                task_id = %task_key,
+                error = %e,
+                "change ledger: task gap projection failed"
             );
         }
     }
@@ -1673,58 +1673,6 @@ fn task_projection_measurement(
         measurement.observation = Some(task.gap.clone());
     }
     Some(measurement)
-}
-
-/// Project every task's gap and completion conclusion into the change ledger
-/// under its `task_id`, and leave it alone when the row already agrees and was
-/// measured after the task last changed.
-async fn project_task_gaps(
-    store: &dyn ChangeLedgerStore,
-    orchestrator: Option<&Arc<dyn OrchestratorControl>>,
-) {
-    let Some(orchestrator) = orchestrator else {
-        return;
-    };
-    let tasks = match orchestrator.get_all_tasks_checked().await {
-        Ok(tasks) => tasks,
-        Err(e) => {
-            warn!(
-                error = %e,
-                "change ledger: the task graph could not be read, so task gaps could not be projected"
-            );
-            return;
-        }
-    };
-    for task in tasks {
-        let Some(measurement) = task_projection_measurement(&task) else {
-            continue;
-        };
-        match store.get(&measurement.identity).await {
-            Ok(Some(row))
-                if row.state == measurement.state
-                    && row
-                        .measured_at
-                        .is_some_and(|measured| measured >= task.updated_at) =>
-            {
-                continue;
-            }
-            Ok(_) => {}
-            Err(e) => {
-                warn!(
-                    task_id = %task.id,
-                    error = %e,
-                    "change ledger: task row could not be read before projection"
-                );
-            }
-        }
-        if let Err(e) = store.apply_measurement(&measurement).await {
-            warn!(
-                task_id = %task.id,
-                error = %e,
-                "change ledger: task gap projection failed"
-            );
-        }
-    }
 }
 
 async fn read_pass(
@@ -10094,21 +10042,21 @@ diff --git a/x.rs b/x.rs
         uncached.result = None;
         let mut done = surface_task("d", "crates/x/src/lib.rs");
         done.status = cog_core::TaskStatus::Completed;
-        let invalidated = tasks_invalidated_by_baseline_move(
-            vec![moved, other, uncached, done],
-            &["crates/x/src/lib.rs".to_string()],
-        );
-        assert_eq!(invalidated.len(), 1);
-        assert_eq!(invalidated[0].id, "a");
+        let paths = ["crates/x/src/lib.rs".to_string()];
+        let mut moved = moved;
+        assert!(invalidate_verdict_for_baseline_move(&mut moved, &paths));
         assert_eq!(
-            invalidated[0].input["baseline_changed_paths"],
+            moved.input["baseline_changed_paths"],
             serde_json::json!(["crates/x/src/lib.rs"])
         );
-        assert!(tasks_invalidated_by_baseline_move(
-            vec![surface_task("a", "crates/x/src/lib.rs")],
-            &[],
-        )
-        .is_empty());
+        for mut untouched in [other, uncached, done] {
+            assert!(!invalidate_verdict_for_baseline_move(
+                &mut untouched,
+                &paths
+            ));
+        }
+        let mut empty = surface_task("a", "crates/x/src/lib.rs");
+        assert!(!invalidate_verdict_for_baseline_move(&mut empty, &[]));
     }
 
     #[test]

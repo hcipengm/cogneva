@@ -185,17 +185,13 @@ pub struct CompletionEvidence {
     /// Document references the semantic completion review says it read.
     #[serde(default)]
     pub verdict: Vec<cog_core::DesignDocRef>,
-    /// Document references the independent verifier says it read and re-ran.
-    #[serde(default)]
-    pub verifier: Vec<cog_core::DesignDocRef>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct CompleteTaskRequest {
     pub result: serde_json::Value,
-    /// Required when the task cites design documents: both the verdict and the
-    /// independent verifier must name the exact `doc_path`, `source_rev`, and
-    /// `sha256` of every task reference.
+    /// Optional completion evidence: the semantic completion review names the
+    /// `doc_path`, `source_rev`, and `sha256` of every cited reference it read.
     #[serde(default)]
     pub evidence: Option<CompletionEvidence>,
 }
@@ -1093,10 +1089,9 @@ async fn wiki_reference_problem(
     }
 }
 
-/// The completion gate: every task reference must still be verified and both
-/// the semantic verdict and the independent verifier must cite the exact same
-/// `(doc_path, source_rev, sha256)`. An old verdict or verifier run cannot make
-/// a stale reference green.
+/// The completion evidence names only the semantic verdict: a single completion
+/// review cites the exact `(doc_path, source_rev, sha256)` references it read;
+/// an old verdict cannot make a stale reference green.
 /// The per-reference derived status attached to a task card. It is computed
 /// on read and never written back as a second copy of the reference.
 async fn design_doc_statuses(state: &GatewayState, task: &Task) -> Vec<serde_json::Value> {
@@ -1384,7 +1379,6 @@ pub async fn complete_task_handler(
     if let Some(evidence) = req.evidence {
         let evidence_json = serde_json::json!({
             "verdict": evidence.verdict,
-            "verifier": evidence.verifier,
         });
         match result.as_object_mut() {
             Some(map) => {

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use cog_collaboration::{derive_task_profile, PgeMode, SquadConfig, SquadExecutor};
+use cog_collaboration::{PgeMode, SquadConfig, SquadExecutor};
 use cog_core::{
     Agent, AgentCheckpoint, AgentManager, InboxMessage, LlmClient, SelfReviewConfig, Task,
     TaskType, WorkerInfo,
@@ -436,8 +436,6 @@ fn squad_config(goal: &str, task: &Task, pge_mode: PgeMode) -> SquadConfig {
         pge_mode,
         // No strategy escalation: this test is about the two topologies the
         // routing picked, and a run that escalated would be a third one.
-        max_retries: 0,
-        profile: Some(derive_task_profile(task)),
         is_self_evolution: task.is_self_evolution(),
         deliverable: task.deliverable_declaration(),
         stated_directions: task.stated_directions(),

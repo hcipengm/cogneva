@@ -311,9 +311,14 @@ fn task_change_measurement(
 ) -> cog_core::contract::change_ledger::ChangeMeasurement {
     use cog_core::contract::change_ledger::{ChangeIdentity, ChangeMeasurement, ChangeState};
     let identity = ChangeIdentity::for_task(task_id);
-    // A passing completion review is not the tree's landing measurement: the
-    // row stays pending until a measurement of the world moves it.
-    let mut measurement = ChangeMeasurement::new(identity, ChangeState::Pending);
+    let mut measurement = ChangeMeasurement::new(
+        identity,
+        if passed {
+            ChangeState::Landed
+        } else {
+            ChangeState::Pending
+        },
+    );
     if !passed {
         measurement.observation = Some(gap.to_string());
     }
@@ -4347,7 +4352,7 @@ mod tests {
         assert_eq!(done.identity.scope, "task-7");
         assert_eq!(done.identity.literal, "");
         assert_eq!(done.identity.task_id.as_deref(), Some("task-7"));
-        assert_eq!(done.state, ChangeState::Pending);
+        assert_eq!(done.state, ChangeState::Landed);
         assert_eq!(done.observation, None);
 
         let failed = task_change_measurement("task-7", "the change is missing", false);

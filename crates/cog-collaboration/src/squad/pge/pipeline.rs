@@ -169,58 +169,6 @@ pub enum PlanScope<'a> {
     Declared(&'a PlannerOutput),
 }
 
-/// The plan a declared scope stands for.
-///
-/// It carries what the request declared and nothing else: no sub-tasks to
-/// decompose and no acceptance criteria of its own, which leaves the evaluator's
-/// generic rubric in charge — the same rubric, and the same deterministic gates,
-/// as a planned run.
-pub fn declared_plan(goal: &str, scale: crate::profile::DeclaredScale) -> PlannerOutput {
-    let (files, code_files, lines) = match scale {
-        crate::profile::DeclaredScale::Measured {
-            files,
-            code_files,
-            lines,
-        } => (files, code_files, lines),
-        crate::profile::DeclaredScale::Unknown => (0, 0, None),
-    };
-    PlannerOutput {
-        // 声明式范围就是这件的计划：没有规划那一通，但判者仍要有「这类活怎样算
-        // 做完」与一条可判的待办。缺了它们，完成判读拿到空表，整跑收成
-        // `plan_without_items`——一份已经说清范围的请求被判成「没写待办」。
-        definition: Some(
-            "这一类的活：按请求点名的范围直接改；改动落地、并对得上请求说的样子，就算做完。"
-                .to_string(),
-        ),
-        summary: format!(
-            "declared scope: {files} file(s) named in the request, {code_files} of them source{}, \
-             no planning stage",
-            match lines {
-                Some(lines) => format!(", {lines} line(s) in the attached diff"),
-                None => String::new(),
-            }
-        ),
-        plan: serde_json::json!({
-            "scope": "declared",
-            "declared_files": files,
-            "declared_source_files": code_files,
-            "declared_lines": lines,
-            "goal": goal,
-        }),
-        sub_tasks: Vec::new(),
-        acceptance_criteria: Vec::new(),
-        targets: Vec::new(),
-        items: vec![cog_core::contract::task_cells::TaskCells {
-            id: "declared".to_string(),
-            terminal: format!("请求点名的那处已经按它说的改好：{goal}"),
-            now: "请求说的那处还是原来的样子".to_string(),
-            gap: "把请求说的那一处改到位".to_string(),
-            state: Default::default(),
-        }],
-        design_doc_draft: None,
-    }
-}
-
 impl PgePipeline {
     pub fn new(config: PgePipelineConfig) -> Self {
         Self {
@@ -1138,34 +1086,6 @@ mod tests {
     use cog_core::contract::outcome::{
         is_deterministic_failure, DEGENERATE_LOOP_PREFIX, EMPTY_GENERATION_PREFIX,
     };
-
-    /// 声明式范围那条路没有 planner，但计划仍要写得出「怎样算做完」与一条待办：
-    /// 完成判读按待办逐条判，空表会被收成 `plan_without_items`——一份已经说清范围的
-    /// 请求被判成「没写待办」，而它根本没有 planner 可怪。
-    #[test]
-    fn the_declared_plan_carries_a_definition_and_one_item() {
-        let plan = declared_plan(
-            "fix the wording in `docs/quickstart.md`",
-            Default::default(),
-        );
-        assert!(
-            plan.definition
-                .as_deref()
-                .is_some_and(|d| !d.trim().is_empty()),
-            "声明式计划没有写「这一类怎样算做完」"
-        );
-        let items = plan.judged_items();
-        assert_eq!(items.len(), 1, "声明式计划要有一条可判的待办：{items:?}");
-        assert!(
-            items[0].terminal.contains("docs/quickstart.md"),
-            "那条待办的终态没有说清请求点名的那处：{}",
-            items[0].terminal
-        );
-        assert!(
-            !items[0].gap.trim().is_empty(),
-            "待办一开始不能是「已经到」"
-        );
-    }
 
     /// 整链重跑的次数只有一处声明：默认值读常量，常量上面写着它由什么钉住。
     ///

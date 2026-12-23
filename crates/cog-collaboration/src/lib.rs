@@ -66,14 +66,8 @@ pub const LABEL_VERDICT: &str = "verdict";
 /// 下得了结论的那段固定程序。
 pub const LABEL_DECIDED_BY: &str = "decided_by";
 
-/// 读数按「用哪种模式跑」归属时用的标签键。
-pub const LABEL_MODE: &str = "mode";
-
 /// 读数按「哪一档」归属时用的标签键。
 pub const LABEL_TIER: &str = "tier";
-
-/// 读数按「哪一路输入」归属时用的标签键。
-pub const LABEL_INPUT: &str = "input";
 
 /// 读数按「走哪条路线」归属时用的标签键。
 pub const LABEL_ROUTE: &str = "route";
@@ -95,11 +89,7 @@ pub use hierarchy::{
 };
 pub use ipc::{FileSystemIpc, IpcChannel, IpcMessage};
 pub use observable::{ChangeYieldOutcome, CollaborationObservable};
-pub use profile::{
-    change_tier, complexity_score, declaration_inputs, declared_scale, derive_task_profile,
-    scale_label, ChangeTier, DeclarationInput, DeclarationInputs, DeclaredScale, PgeMode,
-    RouteDecision, RouteStage, TaskProfile, PIPELINE_SCORE_THRESHOLD, SCALE_LABELS,
-};
+pub use profile::{PgeMode, RouteDecision, RouteStage};
 pub use squad::pge::{
     parse_evaluation_result, parse_generator_output, parse_planner_output, Artifact, ContextBoard,
     Criterion, EvaluationResult, GeneratorOutput, InMemoryContextBoard, KeyValueContextBoard,

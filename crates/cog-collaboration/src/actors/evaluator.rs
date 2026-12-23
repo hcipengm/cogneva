@@ -364,11 +364,10 @@ impl EvaluatorActor {
             .await
     }
 
-    /// Independent second pass over the same terminal/now/gap and design-doc
-    /// references. The completion gate accepts the task only when both passes
-    /// cite the exact task references.
-    // prompt: fixed — verifier JSON shape with verdicts and design_docs_read.
-    // prompt: contract — independently re-reads the cited design docs; enforced at the completion gate.
+    /// Single completion review pass over the same terminal/now/gap and cited
+    /// design-doc references; its per-item verdicts and design_docs_read travel
+    /// in `details` as the completion evidence.
+    // prompt: fixed — completion verdict JSON shape with verdicts and design_docs_read.
     /// 完成判的 [`EvaluationResult`] 形态，带上任务引用的设计文档；判词
     /// 的 `design_docs_read` 随 `details` 返回，证据自身可见。
     pub async fn completion_evaluation_with_design_docs(
