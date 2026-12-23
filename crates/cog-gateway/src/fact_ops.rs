@@ -238,11 +238,11 @@ mod tests {
             "test-gateway"
         }
         fn next_event_id(&self) -> String {
-            let mut guard = self.facts.lock().unwrap();
+            let guard = self.facts.lock().unwrap();
             format!("evt-{}", guard.len() + 1)
         }
         async fn append_fact(&self, fields: EnvelopeFields) -> SFResult<AppendOutcome> {
-            let guard = self.facts.lock().unwrap();
+            let mut guard = self.facts.lock().unwrap();
             if let Some(existing) = guard
                 .iter()
                 .find(|f| f.idempotency_key == fields.idempotency_key)
