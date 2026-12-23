@@ -1188,6 +1188,15 @@ async fn task_reply_with_docs(state: &GatewayState, mut task: Task) -> serde_jso
     }) {
         reply["oldest_writeback_wait_seconds"] = serde_json::json!(seconds);
     }
+    if let Some(age) =
+        cog_core::contract::event_doc_sync::design_doc_writeback_heartbeat_age_seconds(
+            chrono::Utc::now(),
+        )
+    {
+        reply["writeback_heartbeat_age_seconds"] = serde_json::json!(age);
+    } else {
+        reply["writeback_heartbeat_age_seconds"] = serde_json::Value::Null;
+    }
     reply
 }
 

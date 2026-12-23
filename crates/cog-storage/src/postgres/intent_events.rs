@@ -118,6 +118,20 @@ impl IntentReader for IntentEventStore {
         Ok(out)
     }
 
+    async fn undispatched_count(&self) -> SFResult<u64> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*)::BIGINT FROM cogneva_event i \
+              WHERE i.kind = 'intent_received' \
+                AND NOT EXISTS (SELECT 1 FROM cogneva_event t \
+                                 WHERE t.causation_id = i.event_id \
+                                   AND t.kind IN ('intent_triaged', 'task_defined', 'task.defined'))",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(format!("count undispatched intents: {e}")))?;
+        Ok(count.max(0) as u64)
+    }
+
     async fn by_event_id(&self, event_id: &str) -> SFResult<Option<IntentRow>> {
         let row = sqlx::query(ONE_INTENT)
             .bind(event_id)

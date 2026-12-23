@@ -300,6 +300,15 @@ pub trait IntentReader: Send + Sync {
     /// 读不出来是 `Err`，找不到是 `Ok(None)`：两者分开，「库没答」不该读成
     /// 「这条意图不存在」。
     async fn by_event_id(&self, event_id: &str) -> SFResult<Option<IntentRow>>;
+
+    /// How many arrivals currently have no triage/task fact. Implementations
+    /// that can count without materialising rows override this; the default
+    /// counts the rows returned by [`Self::undispatched`].
+    async fn undispatched_count(&self) -> SFResult<u64> {
+        self.undispatched(i64::MAX)
+            .await
+            .map(|rows| rows.len() as u64)
+    }
 }
 
 #[cfg(test)]

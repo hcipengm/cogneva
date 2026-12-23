@@ -2205,6 +2205,18 @@ async fn tick(
         }
     }
 
+    // Arrival backlog: arrivals with no triage/task fact, read independently of
+    // whether this round took a batch. A failed read is withheld, not zero.
+    if let Some(reader) = intent_reader {
+        match reader.undispatched_count().await {
+            Ok(count) => readings.intent_backlog(Some(count)),
+            Err(e) => {
+                readings.intent_backlog(None);
+                warn!(error = %e, "intent backlog reading failed; this round publishes none");
+            }
+        }
+    }
+
     // The store's own size is published every round, whatever this round did:
     // it is the only reading that says whether keys are accumulating, and a
     // store that only ever grows is how it went unnoticed for weeks. It is a

@@ -110,6 +110,11 @@ pub const SIGNAL_GUARD_ENTRIES_METRIC: &str = "cogneva_signal_watcher_guard_entr
 /// Keys dropped because their cooldown had run out, since this process started.
 pub const SIGNAL_GUARD_RECLAIMED_METRIC: &str = "cogneva_signal_watcher_guard_reclaimed_total";
 
+/// Arrivals still waiting for a triage/task fact, as of the last completed
+/// round. Published only after a successful read: an unreadable store is an
+/// absence, not a zero.
+pub const INTENT_UNDISPATCHED_METRIC: &str = "cogneva_intent_undispatched";
+
 /// The label naming what became of a signal.
 pub const OUTCOME_LABEL: &str = crate::LABEL_OUTCOME;
 
@@ -208,6 +213,8 @@ pub struct SignalWatcherReadings {
     signals: [AtomicU64; SIGNAL_OUTCOMES.len()],
     guard_entries: AtomicU64,
     guard_reclaimed: AtomicU64,
+    intent_undispatched: AtomicU64,
+    intent_undispatched_read: AtomicBool,
 }
 
 impl Default for SignalWatcherReadings {
@@ -226,6 +233,8 @@ impl SignalWatcherReadings {
             signals: std::array::from_fn(|_| AtomicU64::new(0)),
             guard_entries: AtomicU64::new(0),
             guard_reclaimed: AtomicU64::new(0),
+            intent_undispatched: AtomicU64::new(0),
+            intent_undispatched_read: AtomicBool::new(false),
         }
     }
 
@@ -289,6 +298,20 @@ impl SignalWatcherReadings {
         self.guard_entries.store(entries as u64, Ordering::Relaxed);
         self.guard_reclaimed
             .fetch_add(reclaimed as u64, Ordering::Relaxed);
+    }
+
+    /// Set the intent backlog reading. `None` marks the read as failed so the
+    /// series is withheld rather than reporting a stale or zero count.
+    pub fn intent_backlog(&self, count: Option<u64>) {
+        match count {
+            Some(count) => {
+                self.intent_undispatched.store(count, Ordering::Relaxed);
+                self.intent_undispatched_read.store(true, Ordering::Relaxed);
+            }
+            None => self
+                .intent_undispatched_read
+                .store(false, Ordering::Relaxed),
+        }
     }
 
     fn count(&self, outcome: &str) -> u64 {
@@ -362,6 +385,12 @@ impl Observable for SignalWatcherReadings {
             SIGNAL_GUARD_RECLAIMED_METRIC,
             self.guard_reclaimed.load(Ordering::Relaxed) as f64,
         ));
+        if self.intent_undispatched_read.load(Ordering::Relaxed) {
+            out.push(RawMetric::new(
+                INTENT_UNDISPATCHED_METRIC,
+                self.intent_undispatched.load(Ordering::Relaxed) as f64,
+            ));
+        }
         Ok(out)
     }
 
