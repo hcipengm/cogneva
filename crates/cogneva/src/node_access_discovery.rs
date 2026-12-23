@@ -172,7 +172,7 @@ impl From<&DiscoveryReport> for HealthSnapshot {
 /// Base URL of the gateway's zero-credential internal face.
 pub fn task_api_base(namespace: &str) -> String {
     format!(
-        "http://{WORKLOAD_NAME}.{namespace}.svc.{CLUSTER_DOMAIN}:{}",
+        "http://{WORKLOAD_NAME}.{namespace}.{CLUSTER_DOMAIN}:{}",
         crate::render::services::GATEWAY_INTERNAL_PORT
     )
 }
@@ -1017,7 +1017,8 @@ mod tests {
     #[test]
     fn the_task_api_base_is_the_gateway_internal_service_in_this_namespace() {
         let base = task_api_base("delivery-ns");
-        assert!(base.starts_with("http://cogneva.delivery-ns.svc."));
+        assert!(base.starts_with(&format!("http://cogneva.delivery-ns.{CLUSTER_DOMAIN}:")));
+        assert!(!base.contains(".svc.svc."));
         assert!(base.ends_with(&format!(
             ":{}",
             crate::render::services::GATEWAY_INTERNAL_PORT
