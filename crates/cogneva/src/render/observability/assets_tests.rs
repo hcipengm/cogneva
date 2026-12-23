@@ -8253,94 +8253,19 @@ tests:
         exp_alerts: []
 
   # 时限读数陈旧：线的位置没人知道，静——拿最后一笔旧时限下判就是替库结账。
-
-# rule: declared_failure_class_unrecorded
-# rule: goal_class_not_carried
-# rule: generated_change_discarded_in_full
-# rule: observability_stack_drift_not_repaired
-# rule: orphans_unreaped
-# rule: landing_mirror_behind
-# rule: gateway_durable_writes_failing
-# rule: tool_output_archive_failing
-
-evaluation_interval: 1m
-
-tests:
-  # 一切正常：没有「宣告了失败类却没记上」、目标类没走成宿主类型、生成的与忠实的同步在涨、
-  # 漂移为零、没有孤儿、镜像没被拒、持久写没失败且那份读数新鲜、
-  # 没有归档失败。八条全静。
-
-  # 都在说坏消息：`timeout` 这一类在宣告却一直是零、六小时里三次走成宿主类型、
-  # 生成的文件与 hunk 都在涨而忠实的一个都没有、漂移两行持续两小时、三个孤儿一直没回收、
-  # github 拒了两次推送、路由在决定而一条宣告都没有、网关持久写被拒两次且那份读数
-  # 一小时四十分没刷新（心跳的两倍是 3600 秒）、工具输出归档失败。九条全亮。
-  #
-  # 这里的时间戳取 1000 而不是 0：门槛是严格大于 3600 秒，eval 在 7200 秒处，
-  # 0 会算出 7200（亮），但这条用例想同时覆盖别的窗口，所以用一个肯定过线的旧值。
-
-  # 生成的变更有不忠实的，但同一窗口里也有忠实的：不是「整份丢弃」。
-  # 删掉 `unless` 那半，这一格会响。
   - interval: 1m
     input_series:
-      - series: 'evolution_generated_change_files_total{job="evolution"}'
-        values: '0+10x120'
-      - series: 'evolution_generated_change_files_faithful{job="evolution"}'
-        values: '0+2x120'
-      - series: 'evolution_generated_change_hunks_total{job="evolution"}'
-        values: '0+20x120'
-      - series: 'evolution_generated_change_hunks_faithful{job="evolution"}'
-        values: '0x120'
+      - series: 'cogneva_db_xact_age_seconds{state="idle in transaction"}'
+        values: '600x40'
+      - series: 'cogneva_db_xact_age_seconds_observed_timestamp_seconds{state="idle in transaction"}'
+        values: '1000x40'
+      - series: 'cogneva_db_setting_seconds{setting="idle_in_transaction_session_timeout"}'
+        values: '300x40'
+      - series: 'cogneva_db_setting_seconds_observed_timestamp_seconds{setting="idle_in_transaction_session_timeout"}'
+        values: '1750x40'
     alert_rule_test:
-      - eval_time: 120m
-        alertname: generated_change_discarded_in_full
-        exp_alerts: []
-
-
-  # 漂移两行，但这份读数半小时前才开始报：还不知道它是不是一直没被修。
-  # 删掉「读数的历史比半小时长」那半，这一格会响。
-  - interval: 1m
-    input_series:
-      - series: 'cogneva_observability_drift_lines{manifest="m1"}'
-        values: '_x91 2x29'
-    alert_rule_test:
-      - eval_time: 120m
-        alertname: observability_stack_drift_not_repaired
-        exp_alerts: []
-
-  # 孤儿三个，但这条读数半小时前才开始报。删掉「读数的历史比半小时长」那半，这一格会响。
-  - interval: 1m
-    input_series:
-      - series: 'cogneva_process_zombies'
-        values: '_x91 3x29'
-    alert_rule_test:
-      - eval_time: 120m
-        alertname: orphans_unreaped
-        exp_alerts: []
-
-  # 持久写失败过，但存储里那份池读数下一刻钟前刚刷新：写失败已经被下一次重写修好了。
-  # 删掉「那份读数老过心跳两倍」那半，这一格会响。
-  - interval: 1m
-    input_series:
-      - series: 'cogneva_gateway_durable_write_failures_total{reason="refused",job="gateway"}'
-        values: '0x110 2x10'
-      - series: 'llm_pool_available_observed_timestamp_seconds'
-        values: '7100x120'
-    alert_rule_test:
-      - eval_time: 120m
-        alertname: gateway_durable_writes_failing
-        exp_alerts: []
-
-  # 存储里那份读数确实很旧，但网关这一侧根本没有失败：不是「写不进去」。
-  # 删掉「写失败过」那半，这一格会响。
-  - interval: 1m
-    input_series:
-      - series: 'cogneva_gateway_durable_write_failures_total{reason="refused",job="gateway"}'
-        values: '0x120'
-      - series: 'llm_pool_available_observed_timestamp_seconds'
-        values: '1000x120'
-    alert_rule_test:
-      - eval_time: 120m
-        alertname: gateway_durable_writes_failing
+      - eval_time: 30m
+        alertname: db_idle_transaction_past_timeout
         exp_alerts: []
 "#,
     },
@@ -8422,6 +8347,8 @@ rule_files:
 # rule: observability_stack_drift_not_repaired
 # rule: orphans_unreaped
 # rule: landing_mirror_behind
+# rule: gateway_durable_writes_failing
+# rule: tool_output_archive_failing
 
 evaluation_interval: 1m
 
