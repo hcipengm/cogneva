@@ -563,8 +563,10 @@ impl cog_core::SystemPlugin for StoragePlugin {
                     // 写一条要多久：`append_pressure` 判词的写入面读数就从这里来。
                     .with_metrics(Some(metrics_backend.clone())),
             );
+            let fact_stream: std::sync::Arc<dyn cog_core::FactStream> = event_log_store.clone();
             let event_log: std::sync::Arc<dyn cog_core::EventLog> = event_log_store.clone();
             let event_store: std::sync::Arc<dyn cog_core::EventStore> = event_log_store;
+            ctx.publish_service::<dyn cog_core::FactStream>(fact_stream);
             ctx.publish_service::<dyn cog_core::EventLog>(event_log);
             ctx.publish_service::<dyn cog_core::EventStore>(event_store.clone());
             // 落地事实的读口：与写口同一个库、同一条流。落地通道（cog-github）

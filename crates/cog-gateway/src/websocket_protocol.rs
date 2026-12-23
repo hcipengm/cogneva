@@ -27,7 +27,21 @@ pub enum ClientMessage {
     },
     #[serde(rename = "subscribe")]
     Subscribe {
+        /// 旧一代订阅（运行帧通道）；为空时只订事实流，见 `kinds`/`since`。
+        #[serde(default)]
         channels: Vec<String>,
+        /// 只订这些 kind 的事实；空＝不按 kind 过滤。
+        #[serde(default)]
+        kinds: Vec<String>,
+        /// 从这条 `event_id` 之后开始读；断线重连带最后收到的 `event_id` 续读。
+        #[serde(default)]
+        since: Option<String>,
+        /// 限在哪个工作区；不带时按调用方的 workspace 归属过滤。
+        #[serde(default)]
+        workspace: Option<String>,
+        /// 一页最多收几条；不指定由流侧取默认页。
+        #[serde(default)]
+        limit: Option<usize>,
         #[serde(default)]
         timestamp: Option<String>,
     },
@@ -220,6 +234,41 @@ pub enum ClientMessage {
         #[serde(default)]
         timestamp: Option<String>,
     },
+    /// 固定 op：追加一条事实。场景由 `(kind, step)` 区分，不按场景另开路由。
+    #[serde(rename = "append")]
+    Append {
+        kind: String,
+        step: String,
+        #[serde(default)]
+        payload_version: Option<i32>,
+        /// 载荷本体，必须是一个 JSON 对象。
+        attributes: serde_json::Value,
+        #[serde(default)]
+        task_id: Option<String>,
+        #[serde(default)]
+        causation_id: Option<String>,
+        /// 同一主体重复提交同一个键时回同一条事实的 `event_id`。
+        #[serde(default)]
+        idempotency_key: Option<String>,
+        #[serde(default)]
+        session: Option<String>,
+        #[serde(default)]
+        workspace: Option<String>,
+        #[serde(default)]
+        timestamp: Option<String>,
+    },
+    /// 固定 op：读事实注册表（每种 kind/step 的载荷形状与调用方能不能写）。
+    #[serde(rename = "schema")]
+    Schema {
+        #[serde(default)]
+        timestamp: Option<String>,
+    },
+    /// 固定 op：结束这条连接上的事实订阅。
+    #[serde(rename = "unsubscribe")]
+    Unsubscribe {
+        #[serde(default)]
+        timestamp: Option<String>,
+    },
 }
 
 /// Server → Client WebSocket messages.
@@ -359,6 +408,49 @@ pub enum ServerMessage {
         session_id: String,
         messages: Vec<crate::chat_stream::MessageSnapshot>,
     },
+    /// 一次 `append` 的回执：只有事件身份与「这次是不是真写下去了」。
+    #[serde(rename = "receipt")]
+    Receipt {
+        event_id: String,
+        created: bool,
+        server_time: String,
+    },
+    /// 一条事实：信封的十三列。订阅的历史页与之后的实时帧是同一个形状。
+    #[serde(rename = "fact")]
+    Fact {
+        fact: cog_core::EnvelopeFields,
+        server_time: String,
+    },
+    /// 事实订阅已建立：带上这一次读到的游标、过滤条件与条数。
+    #[serde(rename = "fact_subscribed")]
+    FactSubscribed {
+        kinds: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        since: Option<String>,
+        workspaces: Vec<String>,
+        count: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
+        server_time: String,
+    },
+    /// 事实注册表：每种 `(kind, step, payload_version)` 的载荷字段，以及调用方
+    /// 可以直接 append 的那些 kind。
+    #[serde(rename = "schema")]
+    Schema {
+        entries: serde_json::Value,
+        client_writable: Vec<String>,
+        server_time: String,
+    },
+    /// 一条边界拒绝或未接：`code` 是稳定标识，读的人据此分「没接」「没权」「写错」。
+    #[serde(rename = "op_error")]
+    OpError {
+        code: String,
+        message: String,
+        server_time: String,
+    },
+    /// 这条连接上的事实订阅已经结束。
+    #[serde(rename = "unsubscribed")]
+    Unsubscribed { server_time: String },
 }
 
 /// Per-connection state.

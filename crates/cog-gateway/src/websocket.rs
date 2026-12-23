@@ -81,6 +81,19 @@ struct Connection<'a> {
     /// the only place a per-person ceiling can be enforced from.
     user_id: &'a str,
     origin: crate::chat::ClientOrigin<'a>,
+    /// 令牌里带的工作区归属与管理员身份：固定 op 集的读写边界按它判。
+    workspaces: &'a [String],
+    admin: bool,
+}
+
+impl Connection<'_> {
+    fn caller(&self) -> crate::fact_ops::Caller<'_> {
+        crate::fact_ops::Caller {
+            user_id: self.user_id,
+            workspaces: self.workspaces,
+            admin: self.admin,
+        }
+    }
 }
 
 /// 把这一轮放到后台跑起来。
@@ -228,6 +241,8 @@ async fn handle_type_message(
     watched: &mut std::collections::HashSet<String>,
     // 这条连接上的权限通道：问句出去、答案回来都走它，模式按会话记在这里。
     permissions: &Arc<crate::chat::PermissionChannel>,
+    // 这条连接订了哪些 kind 的事实（`None` 是没订）。实时帧按它过滤。
+    fact_sub: &mut Option<Vec<String>>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let client_msg: ClientMessage = match serde_json::from_str(text) {
         Ok(m) => m,
@@ -249,14 +264,109 @@ async fn handle_type_message(
             };
             send_server_message(socket, &resp).await?;
         }
-        ClientMessage::Subscribe { channels, .. } => {
-            let mgr = state
-                .connection_manager
-                .as_ref()
-                .ok_or("connection manager not available")?;
-            let subscribed = mgr.subscribe(conn.id, &channels).await;
-            let resp = ServerMessage::Subscribed {
-                channels: subscribed,
+        ClientMessage::Subscribe {
+            channels,
+            kinds,
+            since,
+            workspace,
+            limit,
+            ..
+        } => {
+            if !channels.is_empty() {
+                let mgr = state
+                    .connection_manager
+                    .as_ref()
+                    .ok_or("connection manager not available")?;
+                let subscribed = mgr.subscribe(conn.id, &channels).await;
+                let resp = ServerMessage::Subscribed {
+                    channels: subscribed,
+                    server_time: now_iso(),
+                };
+                send_server_message(socket, &resp).await?;
+            }
+            // 事实订阅：kind 过滤、游标续读、工作区边界；`channels` 为空是纯事实订阅。
+            let wants_facts = !kinds.is_empty()
+                || since.is_some()
+                || workspace.is_some()
+                || limit.is_some()
+                || channels.is_empty();
+            if wants_facts {
+                subscribe_facts(
+                    socket,
+                    state,
+                    conn,
+                    crate::fact_ops::SubscribeRequest {
+                        kinds,
+                        since,
+                        workspace,
+                        limit,
+                    },
+                    fact_sub,
+                )
+                .await?;
+            }
+        }
+        ClientMessage::Append {
+            kind,
+            step,
+            payload_version,
+            attributes,
+            task_id,
+            causation_id,
+            idempotency_key,
+            session,
+            workspace,
+            ..
+        } => {
+            let Some(stream) = state.fact_stream.as_ref() else {
+                send_op_error(
+                    socket,
+                    "not_wired",
+                    "fact stream is not wired in this deployment",
+                )
+                .await?;
+                return Ok(());
+            };
+            let request = crate::fact_ops::AppendRequest {
+                kind,
+                step,
+                payload_version,
+                attributes,
+                task_id,
+                causation_id,
+                idempotency_key,
+                session,
+                workspace,
+            };
+            match crate::fact_ops::append_fact(stream, conn.caller(), request).await {
+                Ok((outcome, fields)) => {
+                    let receipt = ServerMessage::Receipt {
+                        event_id: outcome.event_id,
+                        created: outcome.created,
+                        server_time: now_iso(),
+                    };
+                    send_server_message(socket, &receipt).await?;
+                    if outcome.created {
+                        let _ = state.fact_tx.send(fields);
+                    }
+                }
+                Err(e) => send_op_error(socket, e.code, &e.message).await?,
+            }
+        }
+        ClientMessage::Schema { .. } => {
+            let resp = ServerMessage::Schema {
+                entries: crate::fact_ops::schema_entries(),
+                client_writable: crate::fact_ops::CLIENT_WRITABLE_KINDS
+                    .iter()
+                    .map(|k| k.to_string())
+                    .collect(),
+                server_time: now_iso(),
+            };
+            send_server_message(socket, &resp).await?;
+        }
+        ClientMessage::Unsubscribe { .. } => {
+            *fact_sub = None;
+            let resp = ServerMessage::Unsubscribed {
                 server_time: now_iso(),
             };
             send_server_message(socket, &resp).await?;
@@ -628,10 +738,80 @@ fn addressed_to(notification: &cog_core::Notification, user_id: &str) -> bool {
     !user_id.is_empty() && notification.user_id == user_id
 }
 
+async fn send_op_error(
+    socket: &mut WebSocket,
+    code: &str,
+    message: &str,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let resp = ServerMessage::OpError {
+        code: code.to_string(),
+        message: message.to_string(),
+        server_time: now_iso(),
+    };
+    send_server_message(socket, &resp).await
+}
+
+/// 事实订阅：判权限、读一页历史、把订阅记在连接上（之后的实时帧按它过滤）。
+async fn subscribe_facts(
+    socket: &mut WebSocket,
+    state: &Arc<GatewayState>,
+    conn: Connection<'_>,
+    request: crate::fact_ops::SubscribeRequest,
+    fact_sub: &mut Option<Vec<String>>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let Some(stream) = state.fact_stream.as_ref() else {
+        send_op_error(
+            socket,
+            "not_wired",
+            "fact stream is not wired in this deployment",
+        )
+        .await?;
+        return Ok(());
+    };
+    let kinds = request.kinds.clone();
+    let since = request.since.clone();
+    let query = match crate::fact_ops::fact_query(conn.caller(), request) {
+        Ok(query) => query,
+        Err(e) => {
+            send_op_error(socket, e.code, &e.message).await?;
+            return Ok(());
+        }
+    };
+    let workspaces = query.workspaces.clone().unwrap_or_default();
+    let rows = match stream.read_facts(query).await {
+        Ok(rows) => rows,
+        Err(e) => {
+            send_op_error(socket, "read_failed", &e.to_string()).await?;
+            return Ok(());
+        }
+    };
+    let cursor = rows.last().map(|f| f.event_id.clone());
+    let ack = ServerMessage::FactSubscribed {
+        kinds: kinds.clone(),
+        since,
+        workspaces,
+        count: rows.len(),
+        cursor,
+        server_time: now_iso(),
+    };
+    send_server_message(socket, &ack).await?;
+    for fact in rows {
+        let msg = ServerMessage::Fact {
+            fact,
+            server_time: now_iso(),
+        };
+        send_server_message(socket, &msg).await?;
+    }
+    *fact_sub = Some(kinds);
+    Ok(())
+}
+
 pub async fn handle_socket(
     mut socket: WebSocket,
     state: Arc<GatewayState>,
     user_id: String,
+    workspaces: Vec<String>,
+    admin: bool,
     device_id: Option<String>,
     platform: Option<String>,
     app_version: Option<String>,
@@ -641,6 +821,9 @@ pub async fn handle_socket(
     let mut rx = state.event_tx.subscribe();
     let mut task_rx = state.subscribe_task_events();
     let mut notif_rx = state.notification_tx.subscribe();
+    // 这条连接订了哪些 kind 的事实；`None` 是没订。实时帧从同一个广播收。
+    let mut fact_rx = state.fact_tx.subscribe();
+    let mut fact_sub: Option<Vec<String>> = None;
     // Outbound queue for messages produced outside the event broadcast (e.g.
     // chat replies from spawned LLM tasks).
     let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<String>(32);
@@ -740,6 +923,25 @@ pub async fn handle_socket(
                     break;
                 }
             }
+            // 本进程刚写进流的事实：只推给订了事实、且按同一条可见性规则读得到的连接。
+            Ok(fact) = fact_rx.recv() => {
+                let caller = crate::fact_ops::Caller {
+                    user_id: &user_id,
+                    workspaces: &workspaces,
+                    admin,
+                };
+                if let Some(kinds) = fact_sub.as_ref() {
+                    if crate::fact_ops::fact_visible(caller, kinds, &fact) {
+                        let msg = ServerMessage::Fact {
+                            fact,
+                            server_time: now_iso(),
+                        };
+                        if send_server_message(&mut socket, &msg).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
             _ = heartbeat.tick() => {
                 if socket.send(WsMessage::Ping(vec![].into())).await.is_err() {
                     tracing::debug!("Heartbeat ping failed for {}; closing.", connection_id);
@@ -783,11 +985,14 @@ pub async fn handle_socket(
                                         platform: platform.as_deref(),
                                         device_id: device_id.as_deref(),
                                     },
+                                    workspaces: &workspaces,
+                                    admin,
                                 },
                                 &text,
                                 &out_tx,
                                 &mut watched,
                                 &permissions,
+                                &mut fact_sub,
                             )
                             .await
                         {

@@ -13,6 +13,42 @@ use async_trait::async_trait;
 
 use crate::{EnvelopeFields, SFResult};
 
+/// 一次事实查询：从哪一条之后、要哪几种 kind、限在哪些工作区、至多几条。
+///
+/// 游标是 `event_id`，不是时间：多写者的钟会漂，`at` 只回答「何时被记下」。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FactQuery {
+    /// 上一条已读到的事件；`None` 从流的最早在线行开始。游标本身读不到时报错，
+    /// 不返回空流——读不到一条游标与「后面什么都没有」是两件事。
+    pub since: Option<String>,
+    /// 空＝不按 kind 过滤。
+    pub kinds: Vec<String>,
+    /// `None` 读全部工作区；`Some` 只读列出的工作区（空列表读不到任何行）。
+    pub workspaces: Option<Vec<String>>,
+    /// 一页的条数上限；`None` 取写口自己的默认页。
+    pub limit: Option<usize>,
+}
+
+/// 一次追加的结局：回执里的 `event_id`，以及这一条是不是这次真写下去的。
+///
+/// 同一 `(writer, idempotency_key)` 重投时 `created` 为假、`event_id` 指向已有那条；
+/// 扇出按它判「要不要再推一次」，否则重投会在订阅者那边多出一帧。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppendOutcome {
+    pub event_id: String,
+    pub created: bool,
+}
+
+/// 一条只追加流的读写口（供订阅与投影用）：写是按同一幂等键的去重追加，读是按游标
+/// 的一页。写口与 [`EventLog`] 是同一条 SQL 与同一次信封检查，不另起第二份。
+#[async_trait]
+pub trait FactStream: Send + Sync {
+    fn writer(&self) -> &str;
+    fn next_event_id(&self) -> String;
+    async fn append_fact(&self, fields: EnvelopeFields) -> SFResult<AppendOutcome>;
+    async fn read_facts(&self, query: FactQuery) -> SFResult<Vec<EnvelopeFields>>;
+}
+
 /// 一条只追加流的写口。
 #[async_trait]
 pub trait EventLog: Send + Sync {

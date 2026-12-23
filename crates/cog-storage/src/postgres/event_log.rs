@@ -312,6 +312,133 @@ impl EventLog for EventLogStore {
     }
 }
 
+// cap: fixed — 协议约定：一页事实的条数上限（订阅者不指定 limit 时的默认页，也是单次读取的上界）
+const FACT_PAGE_MAX: i64 = 1000;
+
+/// [`cog_core::FactStream`] 的库侧实现：读的是同一条流、同一份列清单。
+///
+/// 游标是 `event_id` 对应的 `seq`：`at` 会随多写者的钟漂，`seq` 是写入顺序。
+/// 游标读不到（被归档或拼错）时报错而不是回空页——空页说的是「后面没有事实了」。
+#[async_trait]
+impl cog_core::FactStream for EventLogStore {
+    fn writer(&self) -> &str {
+        &self.writer
+    }
+
+    fn next_event_id(&self) -> String {
+        <Self as cog_core::EventLog>::next_event_id(self)
+    }
+
+    async fn append_fact(&self, fields: EnvelopeFields) -> SFResult<cog_core::AppendOutcome> {
+        let key = fields.idempotency_key.clone();
+        let event_id = fields.event_id.clone();
+        if let Some(existing) = self.identity_event_id(&key).await? {
+            return Ok(cog_core::AppendOutcome {
+                event_id: existing,
+                created: false,
+            });
+        }
+        <Self as cog_core::EventLog>::append(self, fields).await?;
+        // 并发下另一次重投可能先占到同一个幂等槽：以库里那一条为准。
+        match self.identity_event_id(&key).await? {
+            Some(landed) if landed != event_id => Ok(cog_core::AppendOutcome {
+                event_id: landed,
+                created: false,
+            }),
+            _ => Ok(cog_core::AppendOutcome {
+                event_id,
+                created: true,
+            }),
+        }
+    }
+
+    async fn read_facts(&self, query: cog_core::FactQuery) -> SFResult<Vec<EnvelopeFields>> {
+        let mut sql = String::from(
+            "SELECT event_id, at, kind, step, payload_version, agent_id, task_id, \
+                    causation_id, idempotency_key, session, workspace, writer, attributes \
+               FROM cogneva_event WHERE seq > $1",
+        );
+        let since_seq = match query.since.as_deref() {
+            Some(cursor) => sqlx::query_scalar::<_, i64>(
+                "SELECT seq FROM cogneva_event WHERE event_id = $1 LIMIT 1",
+            )
+            .bind(cursor)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| SFError::Database(format!("read fact cursor: {e}")))?
+            .ok_or_else(|| SFError::Validation(format!("unknown fact cursor: {cursor}")))?,
+            None => 0,
+        };
+        let mut next_param = 2;
+        let kinds_param = if query.kinds.is_empty() {
+            None
+        } else {
+            sql.push_str(&format!(" AND kind = ANY(${next_param})"));
+            next_param += 1;
+            Some(query.kinds.clone())
+        };
+        let workspaces_param = match query.workspaces.as_ref() {
+            None => None,
+            Some(list) => {
+                sql.push_str(&format!(" AND workspace = ANY(${next_param})"));
+                next_param += 1;
+                Some(list.clone())
+            }
+        };
+        let limit = query
+            .limit
+            .map(|n| (n.max(1) as i64).min(FACT_PAGE_MAX))
+            .unwrap_or(FACT_PAGE_MAX);
+        sql.push_str(&format!(" ORDER BY seq ASC LIMIT ${next_param}"));
+        let mut statement = sqlx::query(&sql).bind(since_seq);
+        if let Some(kinds) = kinds_param {
+            statement = statement.bind(kinds);
+        }
+        if let Some(workspaces) = workspaces_param {
+            statement = statement.bind(workspaces);
+        }
+        let rows = statement
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| SFError::Database(format!("read facts: {e}")))?;
+        use sqlx::Row;
+        Ok(rows
+            .into_iter()
+            .map(|row| EnvelopeFields {
+                event_id: row.get("event_id"),
+                at: row.get("at"),
+                kind: row.get("kind"),
+                step: row.get("step"),
+                payload_version: row.get("payload_version"),
+                agent_id: row.get("agent_id"),
+                task_id: row.get("task_id"),
+                causation_id: row.get("causation_id"),
+                idempotency_key: row.get("idempotency_key"),
+                session: row.get("session"),
+                workspace: row.get("workspace"),
+                writer: row.get("writer"),
+                attributes: row.get("attributes"),
+            })
+            .collect())
+    }
+}
+
+impl EventLogStore {
+    /// 幂等键已经落在哪条事件上；没有就是 `None`。
+    async fn identity_event_id(&self, key: &str) -> SFResult<Option<String>> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT event_id FROM cogneva_event_identity \
+              WHERE writer = $1 AND idempotency_key = $2 LIMIT 1",
+        )
+        .bind(&self.writer)
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(format!("read event identity: {e}")))
+    }
+}
+
 #[cfg(test)]
 mod append_reading_tests {
     use super::observe_append;

@@ -198,6 +198,8 @@ async fn build_test_state() -> Option<AutonomousTestState> {
         intent_events: None,
         employee_events: None,
         message_events: None,
+        fact_stream: None,
+        fact_tx: tokio::sync::broadcast::channel(16).0,
         key_value: None,
         external_skill_registry: None,
         tool_registry: None,
