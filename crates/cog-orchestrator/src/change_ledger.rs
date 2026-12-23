@@ -145,6 +145,9 @@ pub const CHANGE_LEDGER_LOOP: &str = "change_ledger";
 /// is not changing the other.
 pub const CHANGE_LEDGER_ROLE: &str = "change_ledger";
 
+/// Where the debt registries live at the tracked revision.
+const DEBT_REGISTRY_ROOT: &str = "crates/cogneva/debt";
+
 /// How long one round waits for the next.
 ///
 /// The ledger moves on two events only: a document being read into it, or a
@@ -1285,7 +1288,20 @@ pub fn spawn_change_ledger_loop(
                         }
                         _ => Vec::new(),
                     };
-                    read_pass(&*store, first_seen_rev.as_deref()).await;
+                    read_pass(
+                        &*store,
+                        first_seen_rev.as_deref(),
+                        events.as_ref(),
+                        orchestrator.as_ref(),
+                    )
+                    .await;
+                    debt_pass(
+                        &tree,
+                        first_seen_rev.as_deref(),
+                        events.as_ref(),
+                        orchestrator.as_ref(),
+                    )
+                    .await;
                     // The intakes this pass could not read, named for the row the
                     // hand-over writes at the end of the pass. Collected here and
                     // not read off the logs: a warning rolls away with the
@@ -1305,9 +1321,15 @@ pub fn spawn_change_ledger_loop(
                         // and read whatever the tree did, because what a refusal
                         // has news of is an act somebody took and not a line in
                         // this revision.
-                        if let Some(unread) =
-                            principle_pass(&**principles, &tree, first_seen_rev.as_deref(), &*store)
-                                .await
+                        if let Some(unread) = principle_pass(
+                            &**principles,
+                            &tree,
+                            first_seen_rev.as_deref(),
+                            &*store,
+                            events.as_ref(),
+                            orchestrator.as_ref(),
+                        )
+                        .await
                         {
                             sources_unread.push(unread);
                         }
@@ -1469,8 +1491,13 @@ pub fn spawn_change_ledger_loop(
 /// A failed read is neither raised nor retried here: in a periodic loop the next
 /// round is the retry, and repeated failure is never silent -- every round
 /// leaves a warning.
-async fn read_pass(store: &dyn ChangeLedgerStore, first_seen_rev: Option<&str>) {
-    fold_pass(store, first_seen_rev).await;
+async fn read_pass(
+    store: &dyn ChangeLedgerStore,
+    first_seen_rev: Option<&str>,
+    events: Option<&Arc<dyn cog_core::EventStore>>,
+    orchestrator: Option<&Arc<dyn OrchestratorControl>>,
+) {
+    fold_pass(store, first_seen_rev, events, orchestrator).await;
 
     match store.outstanding(OUTSTANDING_PEEK).await {
         Ok(rows) if rows.is_empty() => {
@@ -1493,7 +1520,22 @@ async fn read_pass(store: &dyn ChangeLedgerStore, first_seen_rev: Option<&str>) 
 /// across passes is the one reading that says the account has not caught up with
 /// what it was told. Neither the fold's failure nor the count's is raised or
 /// retried -- the next pass is the retry, and every pass leaves a line.
-async fn fold_pass(store: &dyn ChangeLedgerStore, first_seen_rev: Option<&str>) {
+async fn fold_pass(
+    store: &dyn ChangeLedgerStore,
+    first_seen_rev: Option<&str>,
+    events: Option<&Arc<dyn cog_core::EventStore>>,
+    orchestrator: Option<&Arc<dyn OrchestratorControl>>,
+) {
+    let pending_rows = match store.pending_declaration_rows(DECLARATIONS_PER_PASS).await {
+        Ok(rows) => rows,
+        Err(e) => {
+            warn!(
+                error = %e,
+                "change ledger: the declarations about to be folded could not be read for the intent entry"
+            );
+            Vec::new()
+        }
+    };
     match store
         .fold_declarations(DECLARATIONS_PER_PASS, first_seen_rev)
         .await
@@ -1508,6 +1550,9 @@ async fn fold_pass(store: &dyn ChangeLedgerStore, first_seen_rev: Option<&str>) 
             "change ledger: folding the intake failed; nothing entered the account this pass"
         ),
     }
+    // Every document declaration is an arrival with deterministic triage before
+    // it becomes a task; the idempotency key makes a re-read pass write nothing.
+    file_declaration_intents(events, orchestrator, &pending_rows).await;
     match store.pending_declarations().await {
         Ok(0) => {}
         Ok(pending) => info!(
@@ -1515,6 +1560,250 @@ async fn fold_pass(store: &dyn ChangeLedgerStore, first_seen_rev: Option<&str>) 
             "change ledger: declarations queued and not yet folded"
         ),
         Err(e) => warn!(error = %e, "change ledger: could not read the intake backlog"),
+    }
+}
+
+fn short_stable_hash(text: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// The observable-surface declaration deterministic structured entries derive
+/// from their source fields: a path-shaped scope is observed through the
+/// registered code-tree adapter.
+fn structured_surface(scope: &str, literal: &str) -> Option<serde_json::Value> {
+    let selector = scope.trim();
+    if selector.is_empty() || !selector.contains('/') || selector.starts_with("principle:") {
+        return None;
+    }
+    Some(serde_json::json!([{
+        "kind": "code_tree",
+        "selector": selector,
+        "adapter": "git_diff",
+        "read_params": {},
+        "canonicalization": "normalized_diff",
+        "expected_literal": literal,
+    }]))
+}
+
+/// One document declaration arrives and is deterministically triaged as a task.
+async fn file_declaration_intents(
+    events: Option<&Arc<dyn cog_core::EventStore>>,
+    orchestrator: Option<&Arc<dyn OrchestratorControl>>,
+    declarations: &[ChangeReading],
+) {
+    for reading in declarations {
+        let external = format!(
+            "{}:{}:{}:{}",
+            reading.identity.kind,
+            reading.identity.scope,
+            reading.identity.literal,
+            reading.source.doc
+        );
+        let text = format!(
+            "文档声明 {external}：{}",
+            reading
+                .assertion
+                .as_deref()
+                .or(reading.title.as_deref())
+                .unwrap_or("要求一条变更")
+        );
+        let key = format!("{}:{external}", cog_core::SOURCE_DOC_DECLARATION);
+        if let Some(store) = events {
+            if matches!(store.event_id_for_idempotency(&key).await, Ok(Some(_))) {
+                continue;
+            }
+        }
+        let mut intent = cog_core::IntentRow::new(
+            cog_core::SOURCE_DOC_DECLARATION,
+            "ledger-declare",
+            "",
+            &text,
+            None,
+        );
+        intent.idempotency_key = Some(key);
+        let arrival = cog_core::record_arrival(events, intent).await;
+        let Some(arrival) = arrival else {
+            warn!(declaration = %external, "document declaration arrival did not land; no task is filed without it");
+            continue;
+        };
+        let Some(orchestrator) = orchestrator else {
+            debug!(declaration = %external, "declaration arrival recorded; no task graph is wired");
+            continue;
+        };
+        let task_id = format!("doc-declaration-{}", short_stable_hash(&external));
+        let scope = if reading.identity.scope.trim().is_empty() {
+            reading.source.doc.clone()
+        } else {
+            reading.identity.scope.clone()
+        };
+        let literal = if reading.identity.literal.trim().is_empty() {
+            scope.clone()
+        } else {
+            reading.identity.literal.clone()
+        };
+        let mut input = serde_json::json!({
+            "goal": text,
+            "kind": reading.identity.kind,
+            "scope": scope,
+            "literal": literal,
+            "doc": reading.source.doc,
+            "touches": [scope],
+            "delivers": cog_core::Deliverable::Change.as_str(),
+        });
+        if let Some(surfaces) = structured_surface(&scope, &literal) {
+            input[cog_core::contract::observable_surface::OBSERVABLE_SURFACES_KEY] = surfaces;
+        }
+        let mut task = cog_core::Task::new(
+            task_id,
+            cog_core::TaskType::Custom("doc_declaration".into()),
+            input,
+        );
+        task.declare_deliverable(cog_core::DeliverableDeclaration::Stated {
+            conclusion: cog_core::Deliverable::Change,
+            by: Some("ledger-declare".to_string()),
+            via: cog_core::StatementVia::Delivers,
+        });
+        task = task.with_cells(
+            format!(
+                "文档 {} 声明的变更（{external}）已在树上成立",
+                reading.source.doc
+            ),
+            format!(
+                "文档 {} 已声明这条变更，条目已到达并接手",
+                reading.source.doc
+            ),
+            reading
+                .assertion
+                .clone()
+                .or_else(|| reading.title.clone())
+                .unwrap_or_else(|| format!("缺一次使声明 {external} 成立的变更")),
+        );
+        if let Err(error) = cog_core::submit_triaged_task(
+            events,
+            orchestrator.as_ref(),
+            Some(arrival.as_str()),
+            &text,
+            task,
+            "ledger-declare",
+            "document declaration triaged as a task",
+        )
+        .await
+        {
+            warn!(declaration = %external, error = %error, "document declaration task did not land");
+        }
+    }
+}
+
+/// The deterministic task a newly read debt row files: a change whose terminal
+/// is that the row is paid and gone, whose now names the row and whose gap asks
+/// for the repayment.
+fn debt_row_task(path: &str, external: &str, row: &str, text: &str) -> cog_core::Task {
+    let task_id = format!("debt-row-{}", short_stable_hash(external));
+    let first_col = row.split('\t').next().unwrap_or(row).trim();
+    let scope = if first_col.contains('/') && !first_col.contains(' ') {
+        first_col.to_string()
+    } else {
+        path.to_string()
+    };
+    let mut input = serde_json::json!({
+        "goal": text,
+        "registry_file": path,
+        "row": row,
+        "scope": scope,
+        "literal": row,
+        "touches": [scope],
+        "delivers": cog_core::Deliverable::Change.as_str(),
+    });
+    if let Some(surfaces) = structured_surface(&scope, row) {
+        input[cog_core::contract::observable_surface::OBSERVABLE_SURFACES_KEY] = surfaces;
+    }
+    let mut task = cog_core::Task::new(
+        task_id,
+        cog_core::TaskType::Custom("debt_row".into()),
+        input,
+    );
+    task.declare_deliverable(cog_core::DeliverableDeclaration::Stated {
+        conclusion: cog_core::Deliverable::Change,
+        by: Some("debt-loop".to_string()),
+        via: cog_core::StatementVia::Delivers,
+    });
+    task.with_cells(
+        format!("欠账登记表 {path} 里这一行已还清并从登记表消失：{row}"),
+        format!("环读到新的欠账行 {external}：{row}"),
+        format!("缺一次偿还这条欠账的变更：{row}"),
+    )
+}
+
+/// Scan the debt registries (`crates/cogneva/debt/*.tsv`) once per pass; every
+/// row not yet known is an arrival with deterministic triage.
+async fn debt_pass(
+    tree: &CheckTree,
+    first_seen_rev: Option<&str>,
+    events: Option<&Arc<dyn cog_core::EventStore>>,
+    orchestrator: Option<&Arc<dyn OrchestratorControl>>,
+) {
+    let Some(rev) = first_seen_rev else {
+        return;
+    };
+    let files = match tree.files_under(rev, DEBT_REGISTRY_ROOT).await {
+        Ok(files) => files,
+        Err(why) => {
+            debug!(why = %why, "change ledger: debt registry directory could not be listed");
+            return;
+        }
+    };
+    for path in files.iter().filter(|path| path.ends_with(".tsv")) {
+        let content = match tree.read_file(rev, path).await {
+            Ok(content) => content,
+            Err(why) => {
+                warn!(path = %path, why = %why, "change ledger: a debt registry file could not be read");
+                continue;
+            }
+        };
+        for (index, line) in content.lines().enumerate() {
+            let row = line.trim();
+            if row.is_empty() || row.starts_with('#') {
+                continue;
+            }
+            let external = format!("{path}:{}", index + 1);
+            let text = format!("欠账行 {external}：{row}");
+            let key = format!("{}:{external}", cog_core::SOURCE_DEBT);
+            if let Some(store) = events {
+                if matches!(store.event_id_for_idempotency(&key).await, Ok(Some(_))) {
+                    continue;
+                }
+            }
+            let mut intent =
+                cog_core::IntentRow::new(cog_core::SOURCE_DEBT, "debt-loop", "", &text, None);
+            intent.idempotency_key = Some(key);
+            let arrival = cog_core::record_arrival(events, intent).await;
+            let Some(arrival) = arrival else {
+                warn!(row = %external, "debt row arrival did not land; no task is filed without it");
+                continue;
+            };
+            let Some(orchestrator) = orchestrator else {
+                continue;
+            };
+            let task = debt_row_task(path, &external, row, &text);
+            if let Err(error) = cog_core::submit_triaged_task(
+                events,
+                orchestrator.as_ref(),
+                Some(arrival.as_str()),
+                &text,
+                task,
+                "debt-loop",
+                "debt row triaged as a task",
+            )
+            .await
+            {
+                warn!(row = %external, error = %error, "debt row task did not land");
+            }
+        }
     }
 }
 
@@ -1702,8 +1991,12 @@ async fn principle_pass(
     tree: &CheckTree,
     first_seen_rev: Option<&str>,
     store: &dyn ChangeLedgerStore,
+    events: Option<&Arc<dyn cog_core::EventStore>>,
+    orchestrator: Option<&Arc<dyn OrchestratorControl>>,
 ) -> Option<&'static str> {
-    let (readings, unaimed) = match principle_readings(principles, tree, first_seen_rev).await {
+    let (readings, unaimed, refused) = match principle_readings(principles, tree, first_seen_rev)
+        .await
+    {
         Ok(read) => read,
         Err(why) => {
             warn!(
@@ -1738,6 +2031,10 @@ async fn principle_pass(
              written into the account"
         ),
     }
+    // A principle the account says a gate has had to refuse is a violation that
+    // asks for a change: it enters through the same arrival and deterministic
+    // triage path as every other source, never by a second dispatch door.
+    record_principle_violations(events, orchestrator, &refused).await;
     // The other direction of the same door, and it runs whether or not the
     // readings landed: a retirement whose ground has gone is not made any less
     // false by a write that failed, and the next pass would only ask again.
@@ -1745,6 +2042,129 @@ async fn principle_pass(
     // Said only for a read that failed: the ledger answered, and what failed was
     // the write into this account.
     None
+}
+
+/// A principle violation's words: the slug, how often a gate refused it, where
+/// the gate stands, and what change is owed.
+fn principle_violation_text(row: &PrincipleRow) -> String {
+    format!(
+        "原则违反：原则 `{}` 被门拒绝 {} 次{}；需要一次变更让这棵树不再违反它。",
+        row.slug,
+        row.refusals,
+        row.last_refused_at
+            .map(|at| format!("（最近一次 {}）", at.to_rfc3339()))
+            .unwrap_or_default(),
+    )
+}
+
+/// The task definition a refused principle files: a change whose terminal is
+/// "this tree no longer violates the principle", whose now names the refusal
+/// count and whose gap names the missing change.
+fn principle_violation_task(row: &PrincipleRow) -> cog_core::Task {
+    let scope = row
+        .where_red
+        .clone()
+        .or_else(|| row.host_gate.clone())
+        .or_else(|| row.carrier_path.clone())
+        .unwrap_or_else(|| format!("principle:{}", row.slug));
+    let literal = format!("principle:{} 不再被门拒绝", row.slug);
+    let task_id = format!("principle-violation-{}-{}", row.slug, row.refusals);
+    let mut input = serde_json::json!({
+        "goal": principle_violation_text(row),
+        "slug": row.slug,
+        "principle": row.lead,
+        "carrier_path": row.carrier_path,
+        "host_gate": row.host_gate,
+        "where_red": row.where_red,
+        "refusals": row.refusals,
+        "scope": scope,
+        "literal": literal,
+        "touches": [scope.clone()],
+        "delivers": cog_core::Deliverable::Change.as_str(),
+    });
+    if let Some(surfaces) = structured_surface(&scope, &literal) {
+        input[cog_core::contract::observable_surface::OBSERVABLE_SURFACES_KEY] = surfaces;
+    }
+    let mut task = cog_core::Task::new(
+        task_id,
+        cog_core::TaskType::Custom("principle_violation".into()),
+        input,
+    );
+    task.declare_deliverable(cog_core::DeliverableDeclaration::Stated {
+        conclusion: cog_core::Deliverable::Change,
+        by: Some("principle-ledger".to_string()),
+        via: cog_core::StatementVia::Delivers,
+    });
+    task.with_cells(
+        format!(
+            "这棵树不再违反原则 `{}`：它的门不再拒绝任何一次提交",
+            row.slug
+        ),
+        format!(
+            "原则账显示 `{}` 被门拒绝 {} 次{}，尚无承接这项改正的任务",
+            row.slug,
+            row.refusals,
+            row.last_refused_at
+                .map(|at| format!("（最近一次 {}）", at.to_rfc3339()))
+                .unwrap_or_default(),
+        ),
+        format!("缺一次按原则 `{}` 改正当前违反处的变更", row.slug),
+    )
+}
+
+/// Record one arrival and deterministic triage per refused principle. The
+/// external identity is the slug plus the refusal count, so a pass that sees
+/// the same refusal twice writes nothing new while a fresh refusal files again.
+async fn record_principle_violations(
+    events: Option<&Arc<dyn cog_core::EventStore>>,
+    orchestrator: Option<&Arc<dyn OrchestratorControl>>,
+    refused: &[PrincipleRow],
+) {
+    for row in refused.iter().filter(|row| row.refusals > 0) {
+        let text = principle_violation_text(row);
+        let external = format!("{}:{}", row.slug, row.refusals);
+        let key = format!("principle:{external}");
+        if let Some(store) = events {
+            if matches!(store.event_id_for_idempotency(&key).await, Ok(Some(_))) {
+                continue;
+            }
+        }
+        let mut intent = cog_core::IntentRow::new("principle", "principle-ledger", "", &text, None);
+        intent.idempotency_key = Some(key);
+        let arrival = cog_core::record_arrival(events, intent).await;
+        let Some(arrival) = arrival else {
+            warn!(principle = %row.slug, "principle violation arrival did not land; no task is filed without it");
+            continue;
+        };
+        match orchestrator {
+            Some(orchestrator) => {
+                let task = principle_violation_task(row);
+                if let Err(error) = cog_core::submit_triaged_task(
+                    events,
+                    orchestrator.as_ref(),
+                    Some(arrival.as_str()),
+                    &text,
+                    task,
+                    "principle-ledger",
+                    "principle violation triaged as a change task",
+                )
+                .await
+                {
+                    warn!(
+                        principle = %row.slug,
+                        error = %error,
+                        "principle violation arrival recorded but no task was filed"
+                    );
+                }
+            }
+            None => {
+                debug!(
+                    principle = %row.slug,
+                    "principle violation arrival recorded; no task graph is wired"
+                );
+            }
+        }
+    }
 }
 
 /// What the platform's own principle account says about each of its rules, as
@@ -1775,7 +2195,7 @@ async fn principle_readings(
     principles: &dyn PrincipleLedgerStore,
     tree: &CheckTree,
     rev: Option<&str>,
-) -> Result<(Vec<ChangeReading>, Unaimed), String> {
+) -> Result<(Vec<ChangeReading>, Unaimed, Vec<PrincipleRow>), String> {
     let census = principles
         .census()
         .await
@@ -1793,10 +2213,10 @@ async fn principle_readings(
         .await
         .map_err(|e| format!("the principle ledger's refused set could not be read: {e}"))?;
     let scopes = declared_gate_scopes(tree, rev).await;
-    Ok(principle_debt_readings(
-        &principle_faces(unpaid, refused),
-        scopes.as_ref(),
-    ))
+    let refused_rows = refused.clone();
+    let (readings, unaimed) =
+        principle_debt_readings(&principle_faces(unpaid, refused), scopes.as_ref());
+    Ok((readings, unaimed, refused_rows))
 }
 
 /// Where each rule's gate is declared, for the rules whose declaration is not
@@ -5180,7 +5600,10 @@ mod tests {
         PrincipleRow {
             slug: slug.to_string(),
             themes: Vec::new(),
+            applies_to_paths: Vec::new(),
+            cross_cutting: false,
             lead: lead.map(str::to_string),
+            body: None,
             carrier_path: None,
             carrier_sha256: None,
             host_gate: None,
@@ -9239,5 +9662,129 @@ diff --git a/x.rs b/x.rs
             "任务带过的那一条要能被盖到：{:?}",
             fake.deliveries()
         );
+    }
+
+    #[test]
+    fn a_refused_principle_files_a_change_task_with_scope_and_literal() {
+        let row = PrincipleRow {
+            slug: "feedback_x".into(),
+            themes: Vec::new(),
+            applies_to_paths: Vec::new(),
+            cross_cutting: false,
+            lead: Some("一条被拒绝的原则".into()),
+            body: None,
+            carrier_path: Some("memory/feedback_x.md".into()),
+            carrier_sha256: None,
+            host_gate: None,
+            where_red: Some("crates/x/tests/y.rs".into()),
+            platform_gate: None,
+            check_kind: Some(PrincipleCheckKind::Tree),
+            priority: ChangePriority::Unstated,
+            state: Some(cog_core::PrincipleState::Enforced),
+            refusals: 3,
+            last_refused_at: None,
+            first_seen_at: chrono::Utc::now(),
+            measured_at: None,
+            measured_rev: None,
+        };
+        let task = principle_violation_task(&row);
+        assert_eq!(task.deliverable(), cog_core::Deliverable::Change);
+        assert_eq!(task.input["scope"], "crates/x/tests/y.rs");
+        assert!(task.input["literal"]
+            .as_str()
+            .unwrap()
+            .contains("feedback_x"));
+        assert!(task.terminal.contains("feedback_x"));
+        assert!(task.gap.contains("feedback_x"));
+        assert!(!task.now.trim().is_empty());
+        assert!(principle_violation_text(&row).contains("3"));
+    }
+
+    #[derive(Default)]
+    struct IntentRecorder {
+        rows: std::sync::Mutex<Vec<cog_core::FactEvent>>,
+        keys: std::sync::Mutex<HashMap<String, String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl cog_core::EventStore for IntentRecorder {
+        fn writer(&self) -> &str {
+            "test"
+        }
+        fn next_event_id(&self) -> String {
+            format!("01EVENT{:017}", self.rows.lock().unwrap().len())
+        }
+        async fn append(&self, event: cog_core::FactEvent) -> SFResult<()> {
+            if let cog_core::EventPayload::IntentRecorded(row) = &event.payload {
+                if let Some(key) = row.idempotency_key.clone() {
+                    self.keys
+                        .lock()
+                        .unwrap()
+                        .insert(key, event.event_id.clone().unwrap_or_default());
+                }
+            }
+            self.rows.lock().unwrap().push(event);
+            Ok(())
+        }
+        async fn event_id_for_idempotency(&self, key: &str) -> SFResult<Option<String>> {
+            Ok(self.keys.lock().unwrap().get(key).cloned())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_document_declaration_files_one_arrival_triage_and_change_task() {
+        let recorder = std::sync::Arc::new(IntentRecorder::default());
+        let events: std::sync::Arc<dyn cog_core::EventStore> = recorder.clone();
+        let graph_impl = std::sync::Arc::new(FakeGraph::default());
+        let graph: std::sync::Arc<dyn OrchestratorControl> = graph_impl.clone();
+        let reading = ChangeReading {
+            identity: ChangeIdentity::new("grep", "crates/x", "fn gone"),
+            title: Some("删掉旧函数".into()),
+            assertion: Some("crates/x 里不再有 fn gone".into()),
+            source: ChangeSource {
+                doc: "specs/x.md".into(),
+                verdict: None,
+                priority: ChangePriority::Unstated,
+                block: ChangeBlock::NONE,
+            },
+        };
+        file_declaration_intents(Some(&events), Some(&graph), std::slice::from_ref(&reading)).await;
+        let tasks = graph_impl.handed.lock().unwrap().clone();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].deliverable(), cog_core::Deliverable::Change);
+        assert_eq!(tasks[0].input["scope"], "crates/x");
+        assert_eq!(tasks[0].input["literal"], "fn gone");
+        let kinds: Vec<&str> = recorder
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|event| event.payload.kind())
+            .collect();
+        assert!(kinds.contains(&"intent_received"));
+        assert!(kinds.contains(&"intent_triaged"));
+        // Replaying the same declaration writes no second arrival or task.
+        let before = recorder.rows.lock().unwrap().len();
+        file_declaration_intents(Some(&events), Some(&graph), std::slice::from_ref(&reading)).await;
+        assert_eq!(recorder.rows.lock().unwrap().len(), before);
+        assert_eq!(graph_impl.handed.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_debt_row_files_a_change_task_with_its_registry_scope() {
+        let task = debt_row_task(
+            "crates/cogneva/debt/dependency-edges.tsv",
+            "crates/cogneva/debt/dependency-edges.tsv:3",
+            "crates/a\tcrates/b\twhy",
+            "欠账行 crates/cogneva/debt/dependency-edges.tsv:3：crates/a\tcrates/b\twhy",
+        );
+        assert_eq!(task.deliverable(), cog_core::Deliverable::Change);
+        assert_eq!(
+            task.input["registry_file"],
+            "crates/cogneva/debt/dependency-edges.tsv"
+        );
+        assert_eq!(task.input["scope"], "crates/a");
+        assert!(task.terminal.contains("dependency-edges.tsv"));
+        assert!(task.gap.contains("crates/a"));
     }
 }

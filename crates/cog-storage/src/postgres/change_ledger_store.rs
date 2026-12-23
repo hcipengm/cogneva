@@ -815,6 +815,13 @@ WHERE folded_at IS NULL AND kind = $1 AND scope = $2 AND literal = $3 AND doc = 
 const PENDING_SQL: &str =
     "SELECT count(*) AS n FROM change_ledger_declared WHERE folded_at IS NULL";
 
+const PENDING_ROWS_SQL: &str = "\
+SELECT kind, scope, literal, doc, title, assertion, verdict, priority, block
+FROM change_ledger_declared
+WHERE folded_at IS NULL
+ORDER BY declared_at ASC, kind ASC, scope ASC, literal ASC, doc ASC
+LIMIT $1";
+
 /// Which of the revisions a caller asks about the account carries, by the
 /// twelve-character prefix both sides are compared on.
 ///
@@ -1152,6 +1159,17 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
             folded += 1;
         }
         Ok(folded)
+    }
+
+    async fn pending_declaration_rows(&self, limit: usize) -> SFResult<Vec<ChangeReading>> {
+        let rows = sqlx::query(PENDING_ROWS_SQL)
+            .bind(limit as i64)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| SFError::Database(format!("read pending declarations: {e}")))?;
+        rows.iter()
+            .map(|row| Self::row_to_reading(row).map_err(SFError::Database))
+            .collect()
     }
 
     async fn pending_declarations(&self) -> SFResult<u64> {

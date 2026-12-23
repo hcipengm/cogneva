@@ -77,8 +77,11 @@ async fn file(store: &PostgresPrincipleLedgerStore, slug: &str, where_red: Optio
     let reading = PrincipleReading {
         slug: slug.to_string(),
         themes: Vec::new(),
+        applies_to_paths: Vec::new(),
+        cross_cutting: false,
         source: "host".to_string(),
         lead: Some("一条这次要改的文件上站着门的原则".into()),
+        body: None,
         carrier_path: Some("memory/probe-gating-paths.md".into()),
         carrier_sha256: None,
         host_gate: None,

@@ -900,6 +900,27 @@ impl CheckTree {
         Ok(out.lines().any(|line| !line.trim().is_empty()))
     }
 
+    /// Every file at `rev` under `prefix`, in tree order.
+    pub async fn files_under(&self, rev: &str, prefix: &str) -> Result<Vec<String>, String> {
+        let out = self
+            .git(&["ls-tree", "-r", "--name-only", rev, "--", prefix])
+            .await
+            .map_err(|e| format!("the files under {prefix} at {rev} cannot be read: {e}"))?;
+        Ok(out
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// The bytes of one file at `rev` as text.
+    pub async fn read_file(&self, rev: &str, path: &str) -> Result<String, String> {
+        self.git(&["show", &format!("{rev}:{path}")])
+            .await
+            .map_err(|e| format!("{path} at {rev} cannot be read: {e}"))
+    }
+
     /// How many files at `rev` hold `literal`, judged the way [`Self::holds`]
     /// judges it.
     ///

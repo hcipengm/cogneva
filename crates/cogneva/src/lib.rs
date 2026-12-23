@@ -637,3 +637,21 @@ pub(crate) mod checkout;
 /// 单测共用的样例：真的走一遍 HTTP，读回状态码与正文。
 #[cfg(test)]
 pub(crate) mod test_support;
+
+/// Whether a source name is one of the out-of-band coding-session adapters.
+pub fn host_session_source(source: &str) -> bool {
+    matches!(source, "claude-code" | "codex" | "kimi-code")
+}
+
+#[cfg(test)]
+mod host_session_source_tests {
+    #[test]
+    fn out_of_band_session_sources_are_registered_adapters() {
+        for source in ["claude-code", "codex", "kimi-code"] {
+            assert!(super::host_session_source(source));
+            assert!(cog_core::is_registered_intent_source(source));
+            assert_eq!(cog_core::intent_source_label(source), source);
+        }
+        assert!(!super::host_session_source("chat"));
+    }
+}

@@ -13,6 +13,8 @@ use cog_core::{EventStore, IntentRow};
 fn usage() -> &'static str {
     "usage: cogneva intent say --text <words> [--source <name>] [--said-by <who>] \
      [--addressed-to <who>] [--parent <event-id>] [--session <id>] [--external-id <id>]\n\
+     usage: cogneva intent say-stdin --source <name> [--said-by <who>] [--addressed-to <who>] \
+     [--parent <event-id>] [--session <id>] [--external-id <id>]  (reads the words from stdin)\n\
      usage: cogneva intent file-task --source <name> --external-id <id> --text <words> \
      --task-file <path> [--workspace <id>] [--actor <who>]"
 }
@@ -33,9 +35,47 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(2).collect();
     match args.first().map(String::as_str) {
         Some("say") => run_say(&args[1..]).await,
+        Some("say-stdin") => run_say_stdin(&args[1..]).await,
         Some("file-task") => run_file_task(&args[1..]).await,
         _ => Err(usage().into()),
     }
+}
+
+/// `say-stdin` is the host-launcher adapter: a session hook pipes the user's
+/// raw words on stdin and names its source (`claude-code`, `codex`, `kimi-code`);
+/// the command writes one `intent_received` fact and nothing else.
+async fn run_say_stdin(rest: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{IsTerminal, Read as _};
+    let source = parse_flag(rest, "--source")?
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("{} (--source is required)", usage()))?;
+    if !crate::host_session_source(&source) {
+        return Err(format!(
+            "{source:?} is not an out-of-band session source (claude-code, codex, kimi-code)"
+        )
+        .into());
+    }
+    let mut text = String::new();
+    if !std::io::stdin().is_terminal() {
+        std::io::stdin().read_to_string(&mut text)?;
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("an empty message is not an arrival".into());
+    }
+    let mut args = vec![
+        "--text".to_string(),
+        text.to_string(),
+        "--source".to_string(),
+        source,
+    ];
+    let rest_flags = rest
+        .chunks(2)
+        .filter(|pair| pair.first().map(String::as_str) != Some("--source"))
+        .flat_map(|pair| pair.iter().cloned());
+    args.extend(rest_flags);
+    run_say(&args).await
 }
 
 async fn run_say(rest: &[String]) -> Result<(), Box<dyn std::error::Error>> {

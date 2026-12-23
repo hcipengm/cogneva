@@ -30,8 +30,16 @@ fn append_instruction(contract: &mut serde_json::Value, note: &str) {
 /// task carries none. Mirrors the generator's block so planner and generator
 /// read the same binding rules.
 fn principles_block(input: &serde_json::Value) -> Option<serde_json::Value> {
+    let key = if input
+        .get(cog_core::INPUT_PLANNER_PRINCIPLES)
+        .is_some_and(|value| value.is_array())
+    {
+        cog_core::INPUT_PLANNER_PRINCIPLES
+    } else {
+        cog_core::INPUT_PRINCIPLES
+    };
     let rows: Vec<&serde_json::Value> = input
-        .get(cog_core::INPUT_PRINCIPLES)
+        .get(key)
         .and_then(|value| value.as_array())
         .map(|rows| {
             rows.iter()

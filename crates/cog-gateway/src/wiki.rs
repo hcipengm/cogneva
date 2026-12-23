@@ -26,6 +26,44 @@ fn claims_ref(claims: &Option<axum::Extension<cog_core::Claims>>) -> Option<&cog
     claims.as_ref().map(|axum::Extension(c)| c)
 }
 
+/// A writeback proposal needs an authenticated principal with write permission.
+/// Login/permission rules are the same ones the rest of the platform uses: the
+/// `AgentWrite` permission (granted to operator roles, not visitors).
+fn authorized_writeback_agent<'a>(
+    claims: &'a Option<axum::Extension<cog_core::Claims>>,
+) -> Result<&'a str, Response> {
+    let Some(c) = claims_ref(claims) else {
+        cog_core::contract::event_doc_sync::record_rejection("identity");
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "a writeback proposal needs an authenticated agent"})),
+        )
+            .into_response());
+    };
+    if c.sub.trim().is_empty() {
+        cog_core::contract::event_doc_sync::record_rejection("identity");
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "a writeback proposal needs an authenticated agent"})),
+        )
+            .into_response());
+    }
+    let allowed = c
+        .permissions
+        .iter()
+        .any(|permission| matches!(permission, cog_core::Permission::AgentWrite))
+        || c.roles.iter().any(|role| role.is_operator());
+    if !allowed {
+        cog_core::contract::event_doc_sync::record_rejection("permission");
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "this principal has no write permission for documents"})),
+        )
+            .into_response());
+    }
+    Ok(c.sub.as_str())
+}
+
 /// 蒸馏器写出来的页面落在 `pages/` 段下（工作区来源在其前缀之后）。这既是不
 /// 再把它读一遍的判据，也是「这一份已经是页面」的唯一标识。
 fn is_distilled_page(path: &str) -> bool {
@@ -579,11 +617,24 @@ pub async fn doc_sync_writeback_handler(
     Json(req): Json<DocWritebackRequest>,
 ) -> Response {
     if req.doc_path.starts_with("principles/") {
+        cog_core::contract::event_doc_sync::record_rejection("path");
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "error": "principle documents only accept sealed-bundle proposals through /api/v1/wiki/doc-sync/principle-writeback"
             })),
+        )
+            .into_response();
+    }
+    let agent = match authorized_writeback_agent(&claims) {
+        Ok(agent) => agent,
+        Err(response) => return response,
+    };
+    if req.content.trim().is_empty() {
+        cog_core::contract::event_doc_sync::record_rejection("blank");
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "a design writeback proposal needs non-blank content"})),
         )
             .into_response();
     }
@@ -606,7 +657,6 @@ pub async fn doc_sync_writeback_handler(
     if let Err(error) = objects.put(&object_ref, req.content.as_bytes()).await {
         return sync_error_response(error);
     }
-    let agent = claims_ref(&claims).map(|c| c.sub.as_str());
     match service
         .submit_design_writeback(
             &req.doc_path,
@@ -614,7 +664,7 @@ pub async fn doc_sync_writeback_handler(
             &req.base_rev,
             &req.base_sha256,
             &object_ref,
-            agent,
+            Some(agent),
             req.task_id.as_deref(),
         )
         .await
@@ -645,6 +695,10 @@ pub async fn doc_sync_principle_writeback_handler(
     claims: Option<axum::Extension<cog_core::Claims>>,
     Json(req): Json<PrincipleWritebackRequest>,
 ) -> Response {
+    let agent = match authorized_writeback_agent(&claims) {
+        Ok(agent) => agent,
+        Err(response) => return response,
+    };
     let Some(service) = state.doc_sync_service.as_ref() else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -675,7 +729,6 @@ pub async fn doc_sync_principle_writeback_handler(
     if let Err(error) = objects.put(&object_ref, &sealed).await {
         return sync_error_response(error);
     }
-    let agent = claims_ref(&claims).map(|c| c.sub.as_str());
     match service
         .submit_principle_writeback(
             &req.doc_path,
@@ -683,7 +736,7 @@ pub async fn doc_sync_principle_writeback_handler(
             &req.base_rev,
             &req.base_sha256,
             &object_ref,
-            agent,
+            Some(agent),
             req.task_id.as_deref(),
         )
         .await
@@ -860,5 +913,26 @@ mod tests {
         let mut legacy = doc("concepts/auth.md");
         strip_ns(&None, &mut legacy);
         assert_eq!(legacy.path, "concepts/auth.md");
+    }
+
+    #[tokio::test]
+    async fn a_writeback_needs_an_authenticated_principal_with_write_permission() {
+        let none: Option<axum::Extension<cog_core::Claims>> = None;
+        assert_eq!(
+            authorized_writeback_agent(&none).unwrap_err().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        let mut visitor = claims(&[]);
+        visitor.roles = vec![cog_core::Role::Visitor];
+        visitor.permissions = vec![cog_core::Permission::AgentRead];
+        let visitor = Some(axum::Extension(visitor));
+        assert_eq!(
+            authorized_writeback_agent(&visitor).unwrap_err().status(),
+            StatusCode::FORBIDDEN
+        );
+        let mut writer = claims(&[]);
+        writer.permissions = vec![cog_core::Permission::AgentWrite];
+        let writer = Some(axum::Extension(writer));
+        assert_eq!(authorized_writeback_agent(&writer).unwrap(), "u1");
     }
 }

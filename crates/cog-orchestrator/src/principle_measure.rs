@@ -646,7 +646,10 @@ mod tests {
         PrincipleRow {
             slug: slug.to_string(),
             themes: Vec::new(),
+            applies_to_paths: Vec::new(),
+            cross_cutting: false,
             lead: None,
+            body: None,
             carrier_path: None,
             carrier_sha256: None,
             host_gate: host.map(str::to_string),

@@ -1013,7 +1013,10 @@ mod tests {
         cog_core::PrincipleRow {
             slug: "feedback_example".into(),
             themes: Vec::new(),
+            applies_to_paths: Vec::new(),
+            cross_cutting: false,
             lead: Some("一句原则".into()),
+            body: None,
             carrier_path: Some("memory/feedback_example.md".into()),
             carrier_sha256: None,
             host_gate: Some("principle-gate.sh".into()),

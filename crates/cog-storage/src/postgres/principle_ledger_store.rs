@@ -60,7 +60,8 @@ fn read_sql(rest: &str) -> String {
 
 /// Every read returns these, in one place so no two readers can come back with
 /// differently ordered columns.
-const ROW_COLUMNS: &str = "slug, themes AS themes, lead, carrier_path, carrier_sha256, \
+const ROW_COLUMNS: &str = "slug, themes AS themes, applies_to_paths AS applies_to_paths, \
+                           cross_cutting AS cross_cutting, lead, body, carrier_path, carrier_sha256, \
                            host_gate, where_red, platform_gate, check_kind, priority, state, \
                            refusals, last_refused_at, first_seen_at, measured_at, measured_rev";
 
@@ -128,7 +129,18 @@ impl PostgresPrincipleLedgerStore {
                 serde_json::from_str::<Vec<String>>(&text)
                     .map_err(|e| format!("themes column is not a JSON array: {e}"))?
             },
+            applies_to_paths: {
+                let text: String = row
+                    .try_get("applies_to_paths")
+                    .map_err(|e| format!("applies_to_paths: {e}"))?;
+                serde_json::from_str::<Vec<String>>(&text)
+                    .map_err(|e| format!("applies_to_paths column is not a JSON array: {e}"))?
+            },
+            cross_cutting: row
+                .try_get("cross_cutting")
+                .map_err(|e| format!("cross_cutting: {e}"))?,
             lead: row.try_get("lead").map_err(|e| format!("lead: {e}"))?,
+            body: row.try_get("body").map_err(|e| format!("body: {e}"))?,
             carrier_path: row
                 .try_get("carrier_path")
                 .map_err(|e| format!("carrier_path: {e}"))?,
@@ -199,6 +211,12 @@ where
             serde_json::to_string(&reading.themes)
                 .map_err(|e| SFError::Validation(e.to_string()))?,
         )
+        .bind(
+            serde_json::to_string(&reading.applies_to_paths)
+                .map_err(|e| SFError::Validation(e.to_string()))?,
+        )
+        .bind(reading.cross_cutting)
+        .bind(&reading.body)
         .execute(exec)
         .await
         .map_err(|e| SFError::Database(format!("record reading for {}: {e}", reading.slug)))?;
@@ -454,13 +472,58 @@ impl PrincipleLedgerStore for PostgresPrincipleLedgerStore {
              JOIN LATERAL (SELECT count(*) AS hits FROM unnest($1::text[]) AS p \
                            WHERE principle_ledger.platform_gate LIKE '%' || p || '%' \
                               OR principle_ledger.where_red LIKE '%' || p || '%' \
-                              OR principle_ledger.themes LIKE '%' || p || '%') h ON TRUE \
+                              OR principle_ledger.themes LIKE '%' || p || '%' \
+                              OR principle_ledger.applies_to_paths LIKE '%' || p || '%') h ON TRUE \
              WHERE h.hits > 0 \
              ORDER BY h.hits DESC, slug \
              LIMIT $2",
         ))
         .bind(paths)
         .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| SFError::Database(e.to_string()))?;
+        Self::entries(rows)
+    }
+
+    async fn select_principles(
+        &self,
+        paths: &[String],
+        themes: &[String],
+        include_cross_cutting: bool,
+        limit: usize,
+    ) -> SFResult<Vec<PrincipleRow>> {
+        let mut tokens: Vec<String> = Vec::new();
+        for token in paths.iter().chain(themes.iter()) {
+            let token = token.trim();
+            if !token.is_empty() {
+                tokens.push(token.to_string());
+            }
+        }
+        if tokens.is_empty() && !include_cross_cutting {
+            return Ok(Vec::new());
+        }
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let rows = sqlx::query(&read_sql(
+            "FROM principle_ledger \
+             JOIN LATERAL (SELECT count(*) AS hits FROM unnest($1::text[]) AS p \
+                           WHERE EXISTS (SELECT 1 FROM json_array_elements_text( \
+                                        NULLIF(principle_ledger.applies_to_paths, '[]')::json) AS pat \
+                                   WHERE p LIKE '%' || replace(replace(pat, '*', '%'), '?', '_') || '%') \
+                              OR EXISTS (SELECT 1 FROM json_array_elements_text( \
+                                        NULLIF(principle_ledger.themes, '[]')::json) AS th \
+                                   WHERE th = p) \
+                              OR principle_ledger.platform_gate LIKE '%' || p || '%' \
+                              OR principle_ledger.where_red LIKE '%' || p || '%') h ON TRUE \
+             WHERE h.hits > 0 OR ($3::boolean AND principle_ledger.cross_cutting) \
+             ORDER BY slug \
+             LIMIT $2",
+        ))
+        .bind(&tokens)
+        .bind(limit as i64)
+        .bind(include_cross_cutting)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| SFError::Database(e.to_string()))?;
@@ -806,8 +869,8 @@ impl PrincipleLedgerStore for PostgresPrincipleLedgerStore {
 /// `IS DISTINCT FROM` on the effective value, not "a reading arrived".
 const RECORD_READING_SQL: &str = "\
 INSERT INTO principle_ledger (slug, lead, carrier_path, carrier_sha256, host_gate, where_red, \
-check_kind, priority, themes)
-VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::varchar, 'unstated'), $9::text)
+check_kind, priority, themes, applies_to_paths, cross_cutting, body)
+VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::varchar, 'unstated'), $9::text, $10::text, $11::boolean, $12::text)
 ON CONFLICT (slug) DO UPDATE SET
     lead = COALESCE(EXCLUDED.lead, principle_ledger.lead),
     carrier_path = COALESCE(EXCLUDED.carrier_path, principle_ledger.carrier_path),
@@ -818,6 +881,10 @@ ON CONFLICT (slug) DO UPDATE SET
     priority = COALESCE($8::varchar, principle_ledger.priority), \
     themes = CASE WHEN EXCLUDED.themes = '[]' THEN principle_ledger.themes \
         ELSE EXCLUDED.themes END, \
+    applies_to_paths = CASE WHEN EXCLUDED.applies_to_paths = '[]' THEN principle_ledger.applies_to_paths \
+        ELSE EXCLUDED.applies_to_paths END, \
+    cross_cutting = EXCLUDED.cross_cutting OR principle_ledger.cross_cutting, \
+    body = COALESCE(EXCLUDED.body, principle_ledger.body), \
     state = CASE WHEN COALESCE(EXCLUDED.host_gate, principle_ledger.host_gate) \
             IS DISTINCT FROM principle_ledger.host_gate \
         OR EXCLUDED.check_kind IS DISTINCT FROM principle_ledger.check_kind \
@@ -842,11 +909,18 @@ ON CONFLICT (slug) DO UPDATE SET
            COALESCE(EXCLUDED.host_gate, principle_ledger.host_gate), \
            COALESCE(EXCLUDED.where_red, principle_ledger.where_red), \
            EXCLUDED.check_kind, \
-           COALESCE($8::varchar, principle_ledger.priority)) \
+           COALESCE($8::varchar, principle_ledger.priority), \
+           CASE WHEN EXCLUDED.themes = '[]' THEN principle_ledger.themes \
+                ELSE EXCLUDED.themes END, \
+           CASE WHEN EXCLUDED.applies_to_paths = '[]' THEN principle_ledger.applies_to_paths \
+                ELSE EXCLUDED.applies_to_paths END, \
+           EXCLUDED.cross_cutting OR principle_ledger.cross_cutting, \
+           COALESCE(EXCLUDED.body, principle_ledger.body)) \
       IS DISTINCT FROM \
           (principle_ledger.lead, principle_ledger.carrier_path, principle_ledger.carrier_sha256, \
            principle_ledger.host_gate, principle_ledger.where_red, principle_ledger.check_kind, \
-           principle_ledger.priority)";
+           principle_ledger.priority, principle_ledger.themes, principle_ledger.applies_to_paths, \
+           principle_ledger.cross_cutting, principle_ledger.body)";
 
 /// Write one measurement, with both times taken from the database clock.
 ///
