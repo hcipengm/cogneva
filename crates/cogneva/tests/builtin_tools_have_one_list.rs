@@ -47,7 +47,7 @@ use cog_storage::MemoryAgentRegistry;
 use cog_stream::MemoryMessageBackend;
 
 /// The names the whole built-in set answers to. Written out, not derived.
-const WHOLE_SET: [&str; 24] = [
+const WHOLE_SET: [&str; 25] = [
     "apply_patch",
     "await_task",
     "command_output",
@@ -61,6 +61,7 @@ const WHOLE_SET: [&str; 24] = [
     "list_agents",
     "raw_fetch",
     "raw_list",
+    "read_design_doc",
     "read_file",
     "read_task_ledger",
     "run_command",
@@ -119,6 +120,7 @@ fn names_with(client: Option<Arc<dyn HttpClient>>, messaging: bool) -> Vec<Strin
             sandbox_backend: None,
             message_events: None,
             intent_events: None,
+            object_backend: None,
         },
     );
     let mut names = registry.names();

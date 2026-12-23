@@ -1385,6 +1385,7 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
                                FROM change_ledger l \
                               WHERE l.state = '{state:pending}'\
                                 AND l.retire_reason IS NULL\
+                                AND l.kind <> 'task'\
                        ) ranked \
                  ) l \
                  WHERE l.by_age <= $2::bigint \
@@ -1513,6 +1514,7 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
             sqlx::query(&read_sql(
                 "FROM change_ledger l \
                  WHERE l.state = '{state:landed}' \
+                   AND l.kind <> 'task' \
                  ORDER BY measured_at ASC NULLS FIRST, first_seen_at ASC \
                  LIMIT $1",
             ))
@@ -1547,6 +1549,7 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
                  ORDER BY e.observed_at ASC, e.id ASC LIMIT 1 \
              ) l ON TRUE \
              WHERE c.state = '{state:landed}' \
+               AND c.kind <> 'task' \
              ORDER BY c.measured_at ASC NULLS FIRST, c.first_seen_at ASC \
              LIMIT $1",
         ))

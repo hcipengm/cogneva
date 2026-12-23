@@ -146,7 +146,7 @@ pub fn split_contract(mut input: serde_json::Value) -> (Option<String>, serde_js
 /// The version of the actor L0 stable contract. Change it whenever the code
 /// that builds an actor's stable half changes its wording or shape, so a prompt
 /// read can always name which contract produced it.
-pub const L0_CONTRACT_VERSION: &str = "2026-12-23.2";
+pub const L0_CONTRACT_VERSION: &str = "2026-12-23.3";
 
 /// The content is [`split_contract`]'s payload, byte for byte — this decides
 /// the order, not the contents, and the result parses back to the same value.

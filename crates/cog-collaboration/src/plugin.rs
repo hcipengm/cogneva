@@ -151,6 +151,10 @@ impl cog_core::SystemPlugin for CollaborationPlugin {
             if let Some(ledger) = change_ledger {
                 collab = collab.with_change_ledger(ledger);
             }
+            if let Some(objects) = ctx.consume_service::<dyn cog_core::ObjectBackend>() {
+                collab = collab.with_object_backend(objects);
+            }
+            collab = collab.with_doc_sync_service(Arc::new(LateDocSync::new(ctx.clone())));
             // 意图的读面：planner 的那一次调用读「还没派生的意图」，分类不另买一次调用。
             if let Some(reader) = ctx.consume_service::<dyn cog_core::IntentReader>() {
                 collab = collab.with_intent_reader(reader);
@@ -201,6 +205,87 @@ impl cog_core::SystemPlugin for CollaborationPlugin {
     async fn shutdown(&self) -> cog_core::SFResult<()> {
         info!("CollaborationPlugin shutdown");
         Ok(())
+    }
+}
+
+/// Late-resolved design-document writeback intake: the wiki plugin publishes it
+/// in another layer, so the first draft submission resolves it after init.
+struct LateDocSync(cog_core::LateService<dyn cog_core::contract::event_doc_sync::DocSyncService>);
+
+impl LateDocSync {
+    fn new(ctx: cog_core::PluginContext) -> Self {
+        Self(cog_core::LateService::new(ctx))
+    }
+}
+
+#[async_trait::async_trait]
+impl cog_core::contract::event_doc_sync::DocSyncService for LateDocSync {
+    async fn project_snapshot(
+        &self,
+        agent_id: Option<&str>,
+        task_id: Option<&str>,
+    ) -> cog_core::SFResult<Vec<cog_core::contract::event_doc_sync::DocSyncFact>> {
+        self.0
+            .get()
+            .ok_or_else(|| {
+                cog_core::SFError::Config("design-doc sync service is not published".into())
+            })?
+            .project_snapshot(agent_id, task_id)
+            .await
+    }
+
+    async fn submit_design_writeback(
+        &self,
+        doc_path: &str,
+        content: &str,
+        base_rev: &str,
+        base_sha256: &str,
+        object_ref: &str,
+        agent_id: Option<&str>,
+        task_id: Option<&str>,
+    ) -> cog_core::SFResult<Vec<cog_core::contract::event_doc_sync::DocSyncFact>> {
+        self.0
+            .get()
+            .ok_or_else(|| {
+                cog_core::SFError::Config("design-doc sync service is not published".into())
+            })?
+            .submit_design_writeback(
+                doc_path,
+                content,
+                base_rev,
+                base_sha256,
+                object_ref,
+                agent_id,
+                task_id,
+            )
+            .await
+    }
+
+    async fn submit_principle_writeback(
+        &self,
+        doc_path: &str,
+        sealed_envelope: &[u8],
+        base_rev: &str,
+        base_sha256: &str,
+        object_ref: &str,
+        agent_id: Option<&str>,
+        task_id: Option<&str>,
+    ) -> cog_core::SFResult<Vec<cog_core::contract::event_doc_sync::DocSyncFact>> {
+        self.0
+            .get()
+            .ok_or_else(|| {
+                cog_core::SFError::Config("design-doc sync service is not published".into())
+            })?
+            .submit_principle_writeback(
+                doc_path,
+                sealed_envelope,
+                base_rev,
+                base_sha256,
+                object_ref,
+                agent_id,
+                task_id,
+            )
+            .await
     }
 }
 

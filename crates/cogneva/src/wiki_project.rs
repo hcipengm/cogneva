@@ -129,6 +129,7 @@ async fn release_waiting_tasks(
         if let Some(obj) = task.input.as_object_mut() {
             obj.remove("wait_reason");
             obj.remove("wait_proposal");
+            obj.remove("wait_started_at");
         }
         let reference = cog_core::DesignDocRef {
             doc_path: doc_path.to_string(),
@@ -318,7 +319,7 @@ async fn record_writeback_conflict(database_url: &str) -> Result<(), Box<dyn std
     let sha256 = field("sha256")?;
     let actor = field("actor").unwrap_or_else(|_| "wiki-writeback".to_string());
     let event_id = cog_storage::record_doc_sync(&pool, &writer, fact).await?;
-    let store = cog_storage::postgres::event_log::EventLogStore::new(pool, &writer);
+    let store = cog_storage::postgres::event_log::EventLogStore::new(pool.clone(), &writer);
     use cog_core::EventStore as _;
     let arrival_id = store.next_event_id();
     let intent = conflict_intent_row(
@@ -332,7 +333,66 @@ async fn record_writeback_conflict(database_url: &str) -> Result<(), Box<dyn std
     store
         .append(cog_core::intent_received_event(&intent, &arrival_id))
         .await?;
+    resolve_conflicted_waiting_tasks(
+        &pool,
+        &doc_path,
+        &base_rev,
+        &base_sha256,
+        &source_rev,
+        &sha256,
+    )
+    .await?;
     println!("{event_id}\t{arrival_id}");
+    Ok(())
+}
+
+/// A writeback conflict ends the wait for its own tasks instead of leaving
+/// them held by a proposal that can never project. The conflict stays readable
+/// on the task while the new intent carries both versions back to the entry.
+async fn resolve_conflicted_waiting_tasks(
+    pool: &sqlx::PgPool,
+    doc_path: &str,
+    base_rev: &str,
+    base_sha256: &str,
+    source_rev: &str,
+    sha256: &str,
+) -> SFResult<()> {
+    let workspace = std::env::var(cog_core::env::WORKSPACE_ID)
+        .ok()
+        .map(|w| w.trim().to_string())
+        .filter(|w| !w.is_empty())
+        .unwrap_or_else(|| "default".to_string());
+    let backend = cog_storage::PostgresStateBackend::new(pool.clone());
+    let tasks = backend.dag_get_all_tasks(&workspace).await?;
+    for mut task in tasks {
+        let waiting = task.input.get("wait_reason").and_then(|v| v.as_str())
+            == Some("awaiting_design_doc_projection");
+        let matching_doc = task
+            .input
+            .get("wait_proposal")
+            .and_then(|p| p.get("doc_path"))
+            .and_then(|v| v.as_str())
+            == Some(doc_path);
+        if !(waiting && matching_doc) {
+            continue;
+        }
+        if let Some(obj) = task.input.as_object_mut() {
+            obj.remove("wait_reason");
+            obj.remove("wait_proposal");
+            obj.remove("wait_started_at");
+            obj.insert(
+                "design_doc_conflict".into(),
+                serde_json::json!({
+                    "doc_path": doc_path,
+                    "base_rev": base_rev,
+                    "base_sha256": base_sha256,
+                    "source_rev": source_rev,
+                    "sha256": sha256,
+                }),
+            );
+        }
+        backend.dag_set_task(&workspace, &task.id, &task).await?;
+    }
     Ok(())
 }
 

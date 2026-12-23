@@ -92,6 +92,7 @@ pub trait PermissionDecider: Send + Sync {
 /// `read_file` 只差一个词，而 `apply_patch` 与 `git_diff` 也一样。名单外的一律要问。
 pub const READ_ONLY_TOOLS: &[&str] = &[
     "read_file",
+    "read_design_doc",
     "grep",
     "search_code",
     "glob",

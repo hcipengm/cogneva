@@ -5107,6 +5107,14 @@ fn claim_refusal_as_error(
             "task {task_id} states no acceptance criterion, so taking it would start work \
              nobody can close"
         )),
+        Refused::WaitingForDesignDocProjection => SFError::Conflict(format!(
+            "task {task_id} is waiting for its design doc draft to be projected; {claimant} \
+             cannot start it before the projected citation is bound"
+        )),
+        Refused::CriterionReviewRefused => SFError::Validation(format!(
+            "task {task_id} was refused by criterion review and stays out of the batch \
+             until its cells are corrected"
+        )),
     }
 }
 

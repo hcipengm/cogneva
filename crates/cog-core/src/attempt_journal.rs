@@ -132,10 +132,9 @@ pub enum EffectClass {
 /// 落两次，而后者不可能事后修好。
 pub fn effect_of(tool: &str) -> EffectClass {
     match tool {
-        "read_file" | "raw_list" | "raw_fetch" | "read_task_ledger" | "list_agents"
-        | "search_code" | "grep" | "glob" | "git_status" | "git_diff" | "command_output" => {
-            EffectClass::Read
-        }
+        "read_file" | "read_design_doc" | "raw_list" | "raw_fetch" | "read_task_ledger"
+        | "list_agents" | "search_code" | "grep" | "glob" | "git_status" | "git_diff"
+        | "command_output" => EffectClass::Read,
         "write_file" | "edit_file" | "apply_patch" => EffectClass::Write,
         _ => EffectClass::Effect,
     }

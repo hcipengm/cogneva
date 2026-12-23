@@ -1237,6 +1237,7 @@ mod tests {
                 sandbox_backend: None,
                 message_events: None,
                 intent_events: None,
+                object_backend: None,
             },
         );
         let tool = registry.get("web_fetch").expect("web_fetch is a built-in");
@@ -2049,6 +2050,7 @@ mod tests {
                 sandbox_backend: None,
                 message_events: None,
                 intent_events: None,
+                object_backend: None,
             },
         );
         let measured = tool_payload_bytes(&registry.list());
@@ -3637,6 +3639,9 @@ pub mod builtins {
         /// （来源 `agent`，说给谁就是那个收件人）。缺席时那一条不写，只留
         /// 一条具名日志——消息已经投出去了，缺的是把它记成「有人说过」的那行。
         pub intent_events: Option<Arc<dyn cog_core::EventStore>>,
+        /// Projected design-document bytes live in the object store under
+        /// `wiki/design-docs/<doc_path>`; the read tool fetches one on demand.
+        pub object_backend: Option<Arc<dyn cog_core::ObjectBackend>>,
     }
 
     /// Register every built-in tool into `registry`.
@@ -3651,6 +3656,7 @@ pub mod builtins {
     /// one caller and it is this one.
     pub fn register_builtins(registry: &dyn cog_core::ToolRegistry, inputs: BuiltinInputs) {
         cog_core::ToolRegistry::register(registry, read_file());
+        cog_core::ToolRegistry::register(registry, read_design_doc(inputs.object_backend.clone()));
         cog_core::ToolRegistry::register(registry, write_file());
         cog_core::ToolRegistry::register(registry, edit_file());
         cog_core::ToolRegistry::register(registry, run_command());
@@ -6033,6 +6039,78 @@ pub mod builtins {
     /// no token and is reachable by a credential-free pod. An unconfigured base
     /// fails loudly rather than returning an empty list, so a deployment with no
     /// memory API to ask is not read as a namespace that holds nothing.
+    /// Read one projected design document on demand from the object store.
+    /// The task layer carries only `(doc_path, source_rev, sha256)` references,
+    /// and the body is fetched here instead of pasted into the stable prefix.
+    pub fn read_design_doc(objects: Option<Arc<dyn cog_core::ObjectBackend>>) -> Tool {
+        Tool {
+            name: "read_design_doc".into(),
+            description: "Read the projected bytes of one design document cited by a task. \
+                          Pass the repository-relative doc_path from design_docs; the response \
+                          carries the content, its sha256 and the projected object key."
+                .into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "doc_path": {
+                        "type": "string",
+                        "description": "Repository-relative document path such as internal-docs/design.md"
+                    }
+                },
+                "required": ["doc_path"]
+            }),
+            implementation: ToolImplementation::Native(Arc::new(move |args| {
+                let objects = objects.clone();
+                Box::pin(async move {
+                    let doc_path = args["doc_path"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|path| !path.is_empty())
+                        .ok_or_else(|| SFError::Validation("doc_path is required".into()))?
+                        .to_string();
+                    let safe = !doc_path.starts_with('/')
+                        && !doc_path.contains('\\')
+                        && !doc_path
+                            .split('/')
+                            .any(|part| part.is_empty() || part == "." || part == "..")
+                        && (doc_path.starts_with("internal-docs/")
+                            || doc_path.starts_with("specs/")
+                            || doc_path.starts_with("principles/"));
+                    if !safe {
+                        return Err(SFError::Validation(format!(
+                            "design document path {doc_path:?} is outside the registered document roots"
+                        )));
+                    }
+                    let Some(objects) = objects else {
+                        return Err(SFError::Agent(
+                            "object storage is not configured for design document reads".into(),
+                        ));
+                    };
+                    let key = format!("wiki/design-docs/{doc_path}");
+                    let bytes = objects.get(&key).await?.ok_or_else(|| {
+                        SFError::Agent(format!(
+                            "design document {doc_path} is not projected in object storage at {key}"
+                        ))
+                    })?;
+                    let content = String::from_utf8(bytes.clone()).map_err(|e| {
+                        SFError::Agent(format!(
+                            "projected design document {doc_path} is not UTF-8: {e}"
+                        ))
+                    })?;
+                    use sha2::{Digest, Sha256};
+                    let digest = Sha256::digest(&bytes);
+                    let sha256: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+                    Ok(serde_json::json!({
+                        "doc_path": doc_path,
+                        "object_key": key,
+                        "sha256": sha256,
+                        "content": content,
+                    }))
+                })
+            })),
+        }
+    }
+
     pub fn raw_list(client: Option<Arc<dyn HttpClient>>, base: Option<String>) -> Tool {
         Tool {
             name: "raw_list".into(),
@@ -7135,6 +7213,67 @@ pub mod builtins {
                 .await
                 .expect_err("blocked is not a status this list has");
             assert!(err.to_string().contains("unknown status"), "{err}");
+        }
+
+        struct OneDoc(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
+        #[async_trait::async_trait]
+        impl cog_core::ObjectBackend for OneDoc {
+            async fn put(&self, key: &str, data: &[u8]) -> cog_core::SFResult<String> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .insert(key.to_string(), data.to_vec());
+                Ok(format!("memory://{key}"))
+            }
+            async fn get(&self, key: &str) -> cog_core::SFResult<Option<Vec<u8>>> {
+                Ok(self.0.lock().unwrap().get(key).cloned())
+            }
+            async fn delete(&self, key: &str) -> cog_core::SFResult<()> {
+                self.0.lock().unwrap().remove(key);
+                Ok(())
+            }
+            async fn presign_url(&self, _key: &str, _expiry: u64) -> cog_core::SFResult<String> {
+                Ok(String::new())
+            }
+            async fn exists(&self, key: &str) -> cog_core::SFResult<bool> {
+                Ok(self.0.lock().unwrap().contains_key(key))
+            }
+            async fn list(&self, _prefix: Option<&str>) -> cog_core::SFResult<Vec<String>> {
+                Ok(self.0.lock().unwrap().keys().cloned().collect())
+            }
+        }
+
+        #[tokio::test]
+        async fn read_design_doc_reads_the_projected_bytes_and_refuses_outside_roots() {
+            let objects = Arc::new(OneDoc(std::sync::Mutex::new(
+                std::iter::once((
+                    "wiki/design-docs/internal-docs/design.md".to_string(),
+                    b"# design".to_vec(),
+                ))
+                .collect(),
+            )));
+            let registry = ToolRegistry::new();
+            cog_core::ToolRegistry::register(&registry, read_design_doc(Some(objects)));
+            let reply = registry
+                .execute(
+                    "read_design_doc",
+                    serde_json::json!({"doc_path": "internal-docs/design.md"}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(reply["content"], "# design");
+            assert_eq!(reply["sha256"].as_str().map(str::len), Some(64));
+            let err = registry
+                .execute(
+                    "read_design_doc",
+                    serde_json::json!({"doc_path": "../secret.md"}),
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("registered document roots"),
+                "{err}"
+            );
         }
     }
 }

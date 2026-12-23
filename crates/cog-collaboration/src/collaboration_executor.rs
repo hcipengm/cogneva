@@ -80,6 +80,9 @@ pub struct CollaborationExecutor {
     /// 原则管着这些文件」不是一回事，所以缺它要留一条具名日志。
     principle_ledger: Option<Arc<dyn cog_core::PrincipleLedgerStore>>,
     change_ledger: Option<Arc<dyn cog_core::ChangeLedgerStore>>,
+    /// Design-document writeback intake. Planner drafts enter the event stream
+    /// as proposals and tasks wait until the host runner commits and projects.
+    doc_sync_service: Option<Arc<dyn cog_core::contract::event_doc_sync::DocSyncService>>,
     /// 员工名册。有它，这一行日志、变更账上的署名与 git 作者才读得出「谁干的
     /// 活」；没有它，同一个 id 在这些地方只剩一个机器码，而两处各拼一次名字时，
     /// 同一个人在账上与名单上会顶着两个名字。
@@ -194,6 +197,7 @@ impl CollaborationExecutor {
             round_events: None,
             principle_ledger: None,
             change_ledger: None,
+            doc_sync_service: None,
             roster: None,
             live_takes: std::sync::Mutex::new(std::collections::HashMap::new()),
             take_cursor: std::sync::Mutex::new(0),
@@ -221,6 +225,14 @@ impl CollaborationExecutor {
     /// Inject an object backend for snapshot persistence.
     pub fn with_object_backend(mut self, backend: Arc<dyn cog_core::ObjectBackend>) -> Self {
         self.object_backend = Some(backend);
+        self
+    }
+
+    pub fn with_doc_sync_service(
+        mut self,
+        service: Arc<dyn cog_core::contract::event_doc_sync::DocSyncService>,
+    ) -> Self {
+        self.doc_sync_service = Some(service);
         self
     }
 
@@ -751,6 +763,8 @@ impl CollaborationExecutor {
                 atomic_tasks.push(whole);
             }
         }
+        self.submit_plan_design_doc_draft(task, &mut atomic_tasks, &result)
+            .await?;
         self.enforce_boundaries(task, &result, &atomic_tasks)?;
         let score = Self::extract_score(&result);
         let sub_task_types = Self::sub_task_types(&atomic_tasks);
@@ -1595,18 +1609,16 @@ impl CollaborationExecutor {
             return None;
         }
         let details = &execution_output["evaluation"]["details"];
-        let read_refs = |key: &str| -> Vec<cog_core::DesignDocRef> {
+        let refs_in = |items: &[serde_json::Value]| -> Vec<cog_core::DesignDocRef> {
             let mut refs = Vec::new();
-            if let Some(items) = details[key].as_array() {
-                for item in items {
-                    if let Some(arr) = item["design_docs_read"].as_array() {
-                        for value in arr {
-                            if let Ok(r) =
-                                serde_json::from_value::<cog_core::DesignDocRef>(value.clone())
-                            {
-                                if !refs.contains(&r) {
-                                    refs.push(r);
-                                }
+            for item in items {
+                if let Some(arr) = item["design_docs_read"].as_array() {
+                    for value in arr {
+                        if let Ok(r) =
+                            serde_json::from_value::<cog_core::DesignDocRef>(value.clone())
+                        {
+                            if !refs.contains(&r) {
+                                refs.push(r);
                             }
                         }
                     }
@@ -1614,8 +1626,17 @@ impl CollaborationExecutor {
             }
             refs
         };
-        let verdict = read_refs("verdicts");
-        let verifier = read_refs("verifier_verdicts");
+        let verdict = if let Some(items) = details.as_array() {
+            refs_in(items)
+        } else if let Some(items) = details["verdicts"].as_array() {
+            refs_in(items)
+        } else {
+            Vec::new()
+        };
+        let verifier = details["verifier_verdicts"]
+            .as_array()
+            .map(|items| refs_in(items))
+            .unwrap_or_default();
         let covers = |cited: &[cog_core::DesignDocRef]| {
             task.design_docs.iter().all(|wanted| {
                 cited.iter().any(|c| {
@@ -1657,6 +1678,126 @@ impl CollaborationExecutor {
             }
         }
         serde_json::Value::Null
+    }
+
+    fn plan_from_squad_result(
+        squad_result: &crate::squad::SquadResult,
+    ) -> Option<crate::squad::pge::types::PlannerOutput> {
+        let payload = Self::pge_payload(squad_result)?;
+        if let Ok(run) = serde_json::from_value::<crate::squad::PlanRunResult>(payload.clone()) {
+            return Some(run.plan);
+        }
+        serde_json::from_value::<crate::PgePipelineResult>(payload)
+            .ok()
+            .map(|pipeline| pipeline.final_plan)
+    }
+
+    /// Submit a planner-written terminal design document draft as a controlled
+    /// writeback proposal and hold the resulting tasks until the projection
+    /// lands. A draft without the writeback service or object store is an
+    /// explicit configuration failure, not a silently skipped wait.
+    async fn submit_plan_design_doc_draft(
+        &self,
+        task: &Task,
+        tasks: &mut [AtomicTask],
+        squad_result: &crate::squad::SquadResult,
+    ) -> SFResult<()> {
+        let Some(plan) = Self::plan_from_squad_result(squad_result) else {
+            return Ok(());
+        };
+        let Some(draft) = plan.design_doc_draft else {
+            return Ok(());
+        };
+        let doc_path = draft.doc_path.trim();
+        if doc_path.starts_with("principles/") {
+            return Err(SFError::Validation(format!(
+                "planner design doc draft {doc_path:?} must use the sealed-bundle principle path"
+            )));
+        }
+        if !(doc_path.starts_with("internal-docs/") || doc_path.starts_with("specs/")) {
+            return Err(SFError::Validation(format!(
+                "planner design doc draft {doc_path:?} is outside internal-docs/ and specs/"
+            )));
+        }
+        let content = draft.content.trim();
+        if content.is_empty() {
+            return Err(SFError::Validation(format!(
+                "planner design doc draft {doc_path:?} has no content"
+            )));
+        }
+        let objects = self.object_backend.as_ref().ok_or_else(|| {
+            SFError::Config(
+                "planner wrote a design doc draft but object storage is not configured".into(),
+            )
+        })?;
+        let service = self.doc_sync_service.as_ref().ok_or_else(|| {
+            SFError::Config(
+                "planner wrote a design doc draft but the design-doc writeback intake is not configured"
+                    .into(),
+            )
+        })?;
+        let digest = cog_core::contract::dataset::sha256_of(content.as_bytes());
+        let object_ref = format!("doc-sync/{digest}");
+        objects.put(&object_ref, content.as_bytes()).await?;
+        let base_rev = if draft.base_rev.trim().is_empty() {
+            "absent"
+        } else {
+            draft.base_rev.trim()
+        };
+        let empty_sha = cog_core::contract::dataset::sha256_of(b"");
+        let base_sha = if draft.base_sha256.trim().is_empty() {
+            empty_sha.as_str()
+        } else {
+            draft.base_sha256.trim()
+        };
+        let agent = task
+            .claimed_by()
+            .or_else(|| task.input.get("agent_id").and_then(|v| v.as_str()))
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(cog_core::roles::PLANNER);
+        let facts = service
+            .submit_design_writeback(
+                doc_path,
+                content,
+                base_rev,
+                base_sha,
+                &object_ref,
+                Some(agent),
+                Some(&task.id),
+            )
+            .await?;
+        let Some(fact) = facts
+            .iter()
+            .find(|fact| fact.action == "writeback_proposed")
+        else {
+            return Err(SFError::Validation(format!(
+                "writeback proposal for {doc_path} returned no writeback_proposed fact"
+            )));
+        };
+        for atomic in tasks.iter_mut() {
+            if !atomic.input.is_object() {
+                atomic.input = serde_json::json!({});
+            }
+            if let Some(object) = atomic.input.as_object_mut() {
+                object.insert(
+                    "wait_reason".into(),
+                    serde_json::json!("awaiting_design_doc_projection"),
+                );
+                object.insert(
+                    "wait_proposal".into(),
+                    serde_json::json!({
+                        "doc_path": fact.doc_path,
+                        "proposed_sha256": fact.proposed_sha256,
+                    }),
+                );
+                object.insert(
+                    "wait_started_at".into(),
+                    serde_json::json!(chrono::Utc::now().to_rfc3339()),
+                );
+            }
+        }
+        Ok(())
     }
 
     async fn extract_atomic_tasks(
@@ -2179,6 +2320,7 @@ mod tests {
             targets: Vec::new(),
             items: vec![item.clone()],
             definition: Some(definition.into()),
+            design_doc_draft: None,
         };
 
         let whole = CollaborationExecutor::whole_atomic_task(&plan, "把三处收进一处")
@@ -2376,6 +2518,7 @@ mod tests {
                 gap: "缺的是：换输入不跟着变".into(),
                 state: LedgerState::Open,
             }],
+            design_doc_draft: None,
         };
         let mut tasks: Vec<AtomicTask> = plan
             .sub_tasks
@@ -2425,6 +2568,7 @@ mod tests {
             acceptance_criteria: Vec::new(),
             targets: Vec::new(),
             items: vec![item.clone()],
+            design_doc_draft: None,
         };
         let mut tasks: Vec<cog_core::AtomicTask> = plan
             .sub_tasks
@@ -3158,6 +3302,7 @@ mod tests {
                 acceptance_criteria: Vec::new(),
                 targets: Vec::new(),
                 items: Vec::new(),
+                design_doc_draft: None,
             },
             final_generation: GeneratorOutput {
                 content: serde_json::json!({}),
@@ -3938,6 +4083,257 @@ mod employee_dispatch_tests {
             .expect("这件活该有人接");
 
         assert_eq!(luna.resets(), 2, "每件活开跑前都要清一次对话");
+    }
+
+    /// A planner draft becomes a writeback proposal and holds the planned
+    /// tasks until the projection lands; without the writeback intake it is a
+    /// named configuration failure rather than a silently skipped wait.
+    #[tokio::test]
+    async fn a_planner_design_doc_draft_submits_a_proposal_and_holds_the_tasks() {
+        use cog_core::contract::event_doc_sync::{DocSyncFact, DocSyncService};
+        use cog_core::contract::task_cells::{LedgerState, TaskCells};
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct Objects(Mutex<std::collections::HashMap<String, Vec<u8>>>);
+        #[async_trait]
+        impl cog_core::ObjectBackend for Objects {
+            async fn put(&self, key: &str, data: &[u8]) -> SFResult<String> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .insert(key.to_string(), data.to_vec());
+                Ok(format!("memory://{key}"))
+            }
+            async fn get(&self, key: &str) -> SFResult<Option<Vec<u8>>> {
+                Ok(self.0.lock().unwrap().get(key).cloned())
+            }
+            async fn delete(&self, key: &str) -> SFResult<()> {
+                self.0.lock().unwrap().remove(key);
+                Ok(())
+            }
+            async fn presign_url(&self, _key: &str, _expiry: u64) -> SFResult<String> {
+                Ok(String::new())
+            }
+            async fn exists(&self, key: &str) -> SFResult<bool> {
+                Ok(self.0.lock().unwrap().contains_key(key))
+            }
+            async fn list(&self, _prefix: Option<&str>) -> SFResult<Vec<String>> {
+                Ok(self.0.lock().unwrap().keys().cloned().collect())
+            }
+        }
+
+        #[derive(Clone)]
+        struct Proposal {
+            doc_path: String,
+            content: String,
+            base_rev: String,
+            base_sha256: String,
+            object_ref: String,
+        }
+
+        #[derive(Default)]
+        struct Proposals(Mutex<Vec<Proposal>>);
+        #[async_trait]
+        impl DocSyncService for Proposals {
+            async fn project_snapshot(
+                &self,
+                _agent_id: Option<&str>,
+                _task_id: Option<&str>,
+            ) -> SFResult<Vec<DocSyncFact>> {
+                Ok(Vec::new())
+            }
+            async fn submit_design_writeback(
+                &self,
+                doc_path: &str,
+                content: &str,
+                base_rev: &str,
+                base_sha256: &str,
+                object_ref: &str,
+                _agent_id: Option<&str>,
+                task_id: Option<&str>,
+            ) -> SFResult<Vec<DocSyncFact>> {
+                self.0.lock().unwrap().push(Proposal {
+                    doc_path: doc_path.to_string(),
+                    content: content.to_string(),
+                    base_rev: base_rev.to_string(),
+                    base_sha256: base_sha256.to_string(),
+                    object_ref: object_ref.to_string(),
+                });
+                Ok(vec![DocSyncFact {
+                    action: "writeback_proposed".into(),
+                    doc_path: doc_path.to_string(),
+                    source_rev: None,
+                    sha256: None,
+                    base_rev: Some(base_rev.to_string()),
+                    base_sha256: Some(base_sha256.to_string()),
+                    proposed_sha256: Some(cog_core::contract::dataset::sha256_of(
+                        content.as_bytes(),
+                    )),
+                    object_ref: Some(object_ref.to_string()),
+                    commit: None,
+                    wiki_path: None,
+                    reason: None,
+                    task_id: task_id.map(str::to_string),
+                    agent_id: Some("planner".into()),
+                }])
+            }
+            async fn submit_principle_writeback(
+                &self,
+                _doc_path: &str,
+                _sealed_envelope: &[u8],
+                _base_rev: &str,
+                _base_sha256: &str,
+                _object_ref: &str,
+                _agent_id: Option<&str>,
+                _task_id: Option<&str>,
+            ) -> SFResult<Vec<DocSyncFact>> {
+                Ok(Vec::new())
+            }
+        }
+
+        let plan = crate::squad::pge::types::PlannerOutput {
+            summary: "s".into(),
+            plan: serde_json::json!({}),
+            sub_tasks: Vec::new(),
+            acceptance_criteria: Vec::new(),
+            targets: Vec::new(),
+            items: vec![TaskCells {
+                id: "t1".into(),
+                terminal: "done".into(),
+                now: "todo".into(),
+                gap: "missing".into(),
+                state: LedgerState::Open,
+            }],
+            definition: Some("what done means".into()),
+            design_doc_draft: Some(crate::squad::pge::types::DesignDocDraft {
+                doc_path: "internal-docs/2026-12-23_draft.md".into(),
+                content: "# Terminal\n\nthe finished world".into(),
+                base_rev: String::new(),
+                base_sha256: String::new(),
+            }),
+        };
+        let run = crate::squad::PlanRunResult {
+            plan,
+            evaluation: crate::squad::pge::types::EvaluationResult {
+                verdict: crate::squad::pge::types::Verdict::Pass,
+                feedback: String::new(),
+                score: Some(100),
+                criteria: Vec::new(),
+                details: None,
+            },
+        };
+        let squad = crate::squad::SquadResult {
+            squad_id: "s1".into(),
+            success: true,
+            result: Some(serde_json::to_value(&run).unwrap()),
+            retry_count: 0,
+            cause: None,
+            error: None,
+            pge_mode: crate::profile::PgeMode::PlanOnly,
+            reflection: None,
+        };
+        let task = Task::new(
+            "root-1",
+            TaskType::Custom("decomposition".into()),
+            serde_json::json!({}),
+        );
+        let mut tasks = vec![
+            crate::collaboration_executor::CollaborationExecutor::task_spec_to_atomic(
+                &crate::TaskSpec {
+                    id: "t1".into(),
+                    name: "t1".into(),
+                    task_type: "generator".into(),
+                    input: serde_json::json!({"goal": "g"}),
+                    blocked_by: Vec::new(),
+                    acceptance: vec!["done".into()],
+                    delivers: None,
+                },
+            ),
+        ];
+        let objects = Arc::new(Objects::default());
+        let proposals = Arc::new(Proposals::default());
+        let executor = CollaborationExecutor::new()
+            .with_object_backend(objects.clone())
+            .with_doc_sync_service(proposals.clone());
+        executor
+            .submit_plan_design_doc_draft(&task, &mut tasks, &squad)
+            .await
+            .unwrap();
+        let recorded = proposals.0.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].doc_path, "internal-docs/2026-12-23_draft.md");
+        assert_eq!(recorded[0].content, "# Terminal\n\nthe finished world");
+        assert_eq!(recorded[0].base_rev, "absent");
+        assert_eq!(
+            recorded[0].base_sha256,
+            cog_core::contract::dataset::sha256_of(b"")
+        );
+        assert_eq!(
+            tasks[0].input["wait_reason"],
+            "awaiting_design_doc_projection"
+        );
+        assert_eq!(
+            tasks[0].input["wait_proposal"]["doc_path"],
+            "internal-docs/2026-12-23_draft.md"
+        );
+        assert!(objects
+            .0
+            .lock()
+            .unwrap()
+            .contains_key(&recorded[0].object_ref));
+
+        let no_service = CollaborationExecutor::new().with_object_backend(objects);
+        let err = no_service
+            .submit_plan_design_doc_draft(&task, &mut tasks, &squad)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("writeback intake"), "{err}");
+    }
+
+    #[test]
+    fn design_doc_evidence_reads_the_completion_verdict_array() {
+        let reference = cog_core::DesignDocRef {
+            doc_path: "internal-docs/design.md".into(),
+            source_rev: "rev1".into(),
+            sha256: "a".repeat(64),
+        };
+        let mut task = Task::new(
+            "task-doc",
+            TaskType::Custom("change".into()),
+            serde_json::json!({}),
+        );
+        task.design_docs.push(reference.clone());
+        let output = serde_json::json!({
+            "evaluation": {
+                "details": [{
+                    "id": "t1",
+                    "ok": true,
+                    "reason": "read it",
+                    "design_docs_read": [reference.clone()]
+                }]
+            }
+        });
+        let evidence = CollaborationExecutor::design_doc_evidence(&task, &output)
+            .expect("a matching cited reference must produce evidence");
+        assert_eq!(
+            evidence["verdict"][0]["doc_path"],
+            "internal-docs/design.md"
+        );
+
+        let mut stale = reference;
+        stale.source_rev = "old".into();
+        let output = serde_json::json!({
+            "evaluation": {
+                "details": [{
+                    "id": "t1",
+                    "ok": true,
+                    "reason": "read it",
+                    "design_docs_read": [stale]
+                }]
+            }
+        });
+        assert!(CollaborationExecutor::design_doc_evidence(&task, &output).is_none());
     }
 
     /// 点名的人不在名册上时不要悄悄换人。

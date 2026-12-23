@@ -86,6 +86,7 @@ impl EvaluatorActor {
         definition: Option<&str>,
         surfaces: &[cog_core::contract::observable_surface::ObservableSurface],
         registry: &cog_core::contract::observable_surface::SurfaceAdapterRegistry,
+        design_docs: &[cog_core::DesignDocRef],
     ) -> Vec<crate::squad::pge::types::CriterionVerdict> {
         use crate::squad::pge::types::CriterionVerdict;
         if let Some(reason) = registry.unmeasured_reason(surfaces) {
@@ -99,7 +100,8 @@ impl EvaluatorActor {
                 })
                 .collect();
         }
-        self.review_criteria(goal, items, definition).await
+        self.review_criteria_with_docs(goal, items, definition, design_docs)
+            .await
     }
 
     pub async fn review_criteria(
@@ -107,6 +109,17 @@ impl EvaluatorActor {
         goal: &str,
         items: &[cog_core::contract::task_cells::TaskCells],
         definition: Option<&str>,
+    ) -> Vec<crate::squad::pge::types::CriterionVerdict> {
+        self.review_criteria_with_docs(goal, items, definition, &[])
+            .await
+    }
+
+    pub async fn review_criteria_with_docs(
+        &self,
+        goal: &str,
+        items: &[cog_core::contract::task_cells::TaskCells],
+        definition: Option<&str>,
+        design_docs: &[cog_core::DesignDocRef],
     ) -> Vec<crate::squad::pge::types::CriterionVerdict> {
         use crate::squad::pge::types::CriterionVerdict;
         if items.is_empty() {
@@ -136,12 +149,17 @@ impl EvaluatorActor {
                 Answer one JSON object: {\"verdicts\": [{\"id\": \"...\", \
                 \"ok\": true|false, \"reason\": \"...\"}]}. The reason says what you read: a file and \
                 what it showed, or that you could not read it - an item you could not check is \
-                not ok, because \"could not look\" and \"looked and it holds\" cannot read the same.";
+                not ok, because \"could not look\" and \"looked and it holds\" cannot read the same. \
+                When design_docs is non-empty, read the cited design documents and judge whether \
+                each terminal and the definition stand up against them; record every reference \
+                you actually read as {\"doc_path\", \"source_rev\", \"sha256\"} in that verdict's \
+                design_docs_read.";
         let instructions = format!("{definition_line}{base_instructions}");
         let payload = serde_json::json!({
             "goal": goal,
             // 这一类是什么、怎样算做完：判据审按定义判断，而不是照步骤填。
             "definition": definition,
+            "design_docs": design_docs,
             "items": items
                 .iter()
                 .map(|i| {
