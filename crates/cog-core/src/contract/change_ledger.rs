@@ -42,6 +42,16 @@ pub struct ChangeIdentity {
     pub task_id: Option<String>,
 }
 
+/// Stable short id for a structured entry's derived task id (FNV-1a 64).
+pub fn stable_short_hash(text: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 impl ChangeIdentity {
     pub fn new(
         kind: impl Into<String>,

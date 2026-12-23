@@ -329,9 +329,10 @@ impl PostgresChangeLedgerStore {
 /// here, next to the statement, because the numbering is not the column order.
 const RECORD_READING_SQL_TEMPLATE: &str = "\
 WITH ledger_row AS (\
-    INSERT INTO change_ledger (kind, scope, literal, state, title, assertion, first_seen_rev)
-    VALUES ($1, $2, $3, '{state:pending}', $4, $5, $10)
+    INSERT INTO change_ledger (kind, scope, literal, task_id, state, title, assertion, first_seen_rev)
+    VALUES ($1, $2, $3, $11, '{state:pending}', $4, $5, $10)
     ON CONFLICT (kind, scope, literal) DO UPDATE SET
+        task_id = COALESCE(EXCLUDED.task_id, change_ledger.task_id),
         title = COALESCE(EXCLUDED.title, change_ledger.title),
         assertion = COALESCE(EXCLUDED.assertion, change_ledger.assertion)
     RETURNING kind, scope, literal\
@@ -957,6 +958,7 @@ async fn write_reading(
         .bind(reading.source.priority.as_str())
         .bind(reading.source.block.as_str())
         .bind(first_seen_rev)
+        .bind(&reading.identity.task_id)
         .execute(&mut *conn)
         .await
         .map_err(|e| {
@@ -1060,7 +1062,23 @@ impl ChangeLedgerStore for PostgresChangeLedgerStore {
             .map_err(|e| SFError::Database(format!("read declarations to fold: {e}")))?;
         let readings: Vec<ChangeReading> = rows
             .iter()
-            .map(|row| Self::row_to_reading(row).map_err(SFError::Database))
+            .map(|row| {
+                let mut reading = Self::row_to_reading(row).map_err(SFError::Database)?;
+                if reading.identity.task_id.is_none() {
+                    let external = format!(
+                        "{}:{}:{}:{}",
+                        reading.identity.kind,
+                        reading.identity.scope,
+                        reading.identity.literal,
+                        reading.source.doc
+                    );
+                    reading.identity.task_id = Some(format!(
+                        "doc-declaration-{}",
+                        cog_core::contract::change_ledger::stable_short_hash(&external)
+                    ));
+                }
+                Ok(reading)
+            })
             .collect::<SFResult<_>>()?;
         if readings.is_empty() {
             return Ok(0);
