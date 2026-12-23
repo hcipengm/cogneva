@@ -29,9 +29,10 @@ fn claims_ref(claims: &Option<axum::Extension<cog_core::Claims>>) -> Option<&cog
 /// A writeback proposal needs an authenticated principal with write permission.
 /// Login/permission rules are the same ones the rest of the platform uses: the
 /// `AgentWrite` permission (granted to operator roles, not visitors).
-fn authorized_writeback_agent<'a>(
-    claims: &'a Option<axum::Extension<cog_core::Claims>>,
-) -> Result<&'a str, Response> {
+#[allow(clippy::result_large_err)]
+fn authorized_writeback_agent(
+    claims: &Option<axum::Extension<cog_core::Claims>>,
+) -> Result<&str, Response> {
     let Some(c) = claims_ref(claims) else {
         cog_core::contract::event_doc_sync::record_rejection("identity");
         return Err((
