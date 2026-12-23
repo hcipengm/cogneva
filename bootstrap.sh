@@ -161,12 +161,8 @@ pick_cn_apt_mirror() {
     [ -n "$id" ] || id=ubuntu
     [ -n "$codename" ] || codename=stable
     best=""; best_bps=0
-    for base in \
-        "https://mirrors.tuna.tsinghua.edu.cn/$id" \
-        "https://mirrors.ustc.edu.cn/$id" \
-        "https://mirrors.aliyun.com/$id" \
-        "https://mirrors.huaweicloud.com/$id"
-    do
+    for host in $(meta_bootstrap_apt_mirror_candidates); do
+        base="$host/$id"
         bps="$(measure_download_bps "$base/dists/$codename/Release")"
         echo "[bootstrap] apt 镜像测速 $base: ${bps}B/s" >&2
         if awk -v a="$bps" -v b="$best_bps" 'BEGIN { exit !(a > b) }'; then
@@ -305,6 +301,16 @@ meta_bootstrap_image_proxy_hosts() {
                 echo "$registry $docker_host"
             done ;;
     esac
+}
+
+# apt 镜像候选基址（CN）：每行一个 "https://host"（不含发行版路径）。
+# 这张表只在这里定义；WSL 预装 curl 之前的 Windows 入口也通过它取候选。
+meta_bootstrap_apt_mirror_candidates() {
+    printf '%s\n' \
+        "https://mirrors.tuna.tsinghua.edu.cn" \
+        "https://mirrors.ustc.edu.cn" \
+        "https://mirrors.aliyun.com" \
+        "https://mirrors.huaweicloud.com"
 }
 
 # Alpine minirootfs 镜像基址（CN）：按顺序探活，返回第一个可达的基址。
