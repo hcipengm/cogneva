@@ -171,6 +171,28 @@ pub async fn submit_triaged_tasks(
     Ok(ids)
 }
 
+/// Submit tasks whose `intent_triaged` fact was already recorded for this
+/// arrival. The recorded triage id is written into every task's input so the
+/// task definition cites that fact; no second triage event is written.
+pub async fn submit_triaged_tasks_prepared(
+    orchestrator: &dyn OrchestratorControl,
+    goal: &str,
+    mut tasks: Vec<Task>,
+    triage_id: Option<&str>,
+    arrival: Option<&str>,
+) -> SFResult<Vec<String>> {
+    if let Some(triage_id) = triage_id.filter(|id| !id.trim().is_empty()) {
+        for task in &mut tasks {
+            task.input["intent_id"] = serde_json::json!(triage_id);
+        }
+    } else if let Some(arrival) = arrival.filter(|id| !id.trim().is_empty()) {
+        for task in &mut tasks {
+            task.input["intent_id"] = serde_json::json!(arrival);
+        }
+    }
+    submit_to_graph(orchestrator, goal, tasks).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
