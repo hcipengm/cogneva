@@ -5,31 +5,13 @@
 //! deb.debian.org，国内几十 KB/s 甚至一直超时，装 buildah / git 的步骤看起来
 //! 只是"很慢"，没有任何一行日志说清它在等什么。
 //!
-//! 两条路径都要这一步：源码构建路径由 bootstrap.sh 的 ensure_cc 兜住，预编译
-//! 引导器路径不经 shell，所以这里再实现一份。两份的宿主清单必须一致，由
-//! `apt_host_list_matches_shell` 测试盯着。
+//! 环境探测与镜像选源只在元启动 `bootstrap.sh` 实现一次：这里调用内嵌
+//! `bootstrap.sh` 的 `pick_cn_apt_mirror`（国内镜像、按真实下载测速选最快），
+//! 不另留 apt 镜像候选表。
 
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 use tracing::{info, warn};
-
-/// 探测发行版镜像站可达性的墙：5s。
-///
-/// 这一步只决定用不用得上镜像；等不到就当它不可用、换下一个候选，拖久了会让
-/// 整条装机链路在探测上多花掉几分钟。
-// cap: fixed — 这一步只决定用不用得上镜像；等不到就当它不可用换下一个候选，拖久了会让整条装机链路在探测上多花几分钟
-// keep: 删掉后一次对不应答镜像的探测会一直挂着，整条装机链路卡在探测上；由「一次探测是一次 HTTP 往返」兜住
-// wall: 等=镜像站对一次探测的答复 / 等不到=这个候选读作「用不上」，换下一个；不改变已经选定的源 / 续跑=能，下一个候选接着试
-const MIRROR_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// 国内 apt 镜像候选。与 bootstrap.sh 的候选表同源（同样由测试盯着）。
-pub const APT_MIRROR_HOSTS: &[&str] = &[
-    "https://mirrors.tuna.tsinghua.edu.cn",
-    "https://mirrors.ustc.edu.cn",
-    "https://mirrors.aliyun.com",
-    "https://mirrors.huaweicloud.com",
-];
 
 /// 需要改写的官方源主机（连路径）。`&str` 的第二项是镜像站上的相对路径。
 const APT_HOST_REWRITES: &[(&str, &str)] = &[
@@ -61,43 +43,19 @@ pub fn rewrite_apt_sources(text: &str, base: &str) -> String {
     out
 }
 
-/// 按 /etc/os-release 读出（发行版 id, 版本代号）。代号用于探活目标路径。
-fn distro_id_and_codename() -> (String, String) {
-    let text = std::fs::read_to_string("/etc/os-release")
-        .map_err(|e| e.to_string())
-        .unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "读取不到 /etc/os-release，按空文本处理发行版识别");
-            String::new()
-        });
-    let field = |key: &str| -> Option<String> {
-        text.lines()
-            .find_map(|l| l.strip_prefix(&format!("{key}=")))
-            .map(|v| v.trim().trim_matches('"').to_string())
-            .filter(|s| !s.is_empty())
-    };
-    (
-        field("ID").unwrap_or_else(|| "ubuntu".into()),
-        field("VERSION_CODENAME").unwrap_or_else(|| "stable".into()),
-    )
-}
-
-/// 探活出可用的镜像基址（含发行版路径）。探测目标取 `dists/<codename>/Release`：
-/// 镜像站有没有收录这个发行版一看便知，比探首页准。
+/// 由元启动选出可用的镜像基址（含发行版路径）；全不可达返回 None。
 async fn pick_mirror() -> Option<String> {
-    let (id, codename) = distro_id_and_codename();
-    let client = reqwest::Client::builder()
-        .timeout(MIRROR_PROBE_TIMEOUT)
-        .build()
-        .ok()?;
-    for host in APT_MIRROR_HOSTS {
-        let base = format!("{host}/{id}");
-        let probe = format!("{base}/dists/{codename}/Release");
-        if client.get(&probe).send().await.is_ok() {
-            return Some(base);
+    match super::bootstrap_sh("pick_cn_apt_mirror").await {
+        Ok(base) if !base.is_empty() => Some(base),
+        Ok(_) => {
+            warn!("元启动未选出可用的 apt 镜像");
+            None
         }
-        warn!("apt 镜像站不可达，换下一个: {probe}");
+        Err(e) => {
+            warn!(error = %e, "调元启动 pick_cn_apt_mirror 失败");
+            None
+        }
     }
-    None
 }
 
 /// apt 源文件清单：一行式 sources.list 与 deb822 风格的 *.sources 都要覆盖。
@@ -214,27 +172,5 @@ mod tests {
             rewrite_apt_sources("deb http://deb.debian.org/debian bookworm main", base),
             format!("deb {base} bookworm main")
         );
-    }
-
-    /// 两份实现（shell 与 Rust）改的是同一批主机。shell 里是 sed 正则（点号转义过），
-    /// 所以两种写法都认；改了宿主清单忘了另一侧，这里红。
-    #[test]
-    fn apt_host_list_matches_shell() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../bootstrap.sh");
-        let shell =
-            std::fs::read_to_string(path).unwrap_or_else(|e| panic!("读取 {path} 失败: {e}"));
-        for (host, _) in APT_HOST_REWRITES {
-            let escaped = host.replace('.', "\\.");
-            assert!(
-                shell.contains(host) || shell.contains(&escaped),
-                "bootstrap.sh 未改写宿主 {host}（Rust 与 shell 的 apt 宿主清单已漂移）"
-            );
-        }
-        for m in APT_MIRROR_HOSTS {
-            assert!(
-                shell.contains(m),
-                "bootstrap.sh 未列 apt 镜像候选 {m}（两侧候选表已漂移）"
-            );
-        }
     }
 }

@@ -44,6 +44,26 @@ pub(super) const FILES: &[ObservabilityFile] = &[
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && while [ "$(pwd)" != "/" ] && [ ! -d "$(pwd)/deploy/scripts" ]; do cd ..; done; pwd)"
+# 环境探测与下载选源只由元启动定义：叠层自愈需要的 apt/cargo 镜像从
+# bootstrap.sh 的同一组函数取，不在脚本里另写镜像地址。
+layer_cn_mirror=0
+layer_apt_host=""
+layer_cargo_sparse=""
+if [ -r "$REPO_ROOT/bootstrap.sh" ]; then
+  layer_mirror_env="$(
+    set -eu
+    COGNEVA_BOOTSTRAP_SOURCE_ONLY=1 . "$REPO_ROOT/bootstrap.sh" >/dev/null 2>&1
+    detect_restricted_net >&2
+    [ "$CN_MIRROR" = "1" ] || exit 0
+    echo "layer_cn_mirror=1"
+    apt_base="$(pick_cn_apt_mirror 2>/dev/null || true)"
+    case "$apt_base" in
+      https://*|http://*) h="${apt_base#*://}"; h="${h%%/*}"; echo "layer_apt_host=$h" ;;
+    esac
+    echo "layer_cargo_sparse=$(pick_cn_crates_mirror)"
+  )" || layer_mirror_env=""
+  eval "$layer_mirror_env"
+fi
 NS=cogneva
 IMAGE=localhost/cogneva
 # 等集群就绪的上限，秒。两个数分开给：registry Pod 起来与单个工作负载滚完不是
@@ -290,13 +310,13 @@ if ! buildah run "$CTR" -- test -x /usr/local/bin/kubectl 2>/dev/null; then
 fi
 # python3 是工具执行面（sandbox-executor / run_command 写脚本再跑）的硬依赖，
 # 老基镜像没有。叠层流补装；全量构建由 Dockerfile runtime stage 保证。
-# CN 模式下 ubuntu 24.04 的 deb822 源换成 TUNA，避免 archive.ubuntu.com 超时。
+# CN 模式下由元启动选出的 apt 镜像替换 ubuntu 官方源，避免 archive.ubuntu.com 超时。
 if ! buildah run "$CTR" -- python3 --version >/dev/null 2>&1; then
   echo "==> 基镜像缺 python3，叠层补装"
-  buildah run --user root -e "COGNEVA_CN_MIRROR=${COGNEVA_CN_MIRROR:-0}" "$CTR" -- sh -c '
-    if [ "${COGNEVA_CN_MIRROR:-0}" = "1" ]; then
-      sed -i -e "s|//archive.ubuntu.com|//mirrors.tuna.tsinghua.edu.cn|" \
-             -e "s|//security.ubuntu.com|//mirrors.tuna.tsinghua.edu.cn|" \
+  buildah run --user root -e "APT_MIRROR_HOST=${layer_apt_host:-}" "$CTR" -- sh -c '
+    if [ -n "${APT_MIRROR_HOST:-}" ]; then
+      sed -i -e "s|//archive.ubuntu.com|//${APT_MIRROR_HOST}|" \
+             -e "s|//security.ubuntu.com|//${APT_MIRROR_HOST}|" \
              /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
     fi
     apt-get update && apt-get install -y --no-install-recommends python3 \
@@ -306,13 +326,13 @@ fi
 # Pod 用；主应用 Pod 非特权装了也用不了）。老基镜像（Dockerfile runtime
 # 补装前的全量构建）没有，叠层流补装；全量构建由 Dockerfile 保证。
 # buildah 在 ubuntu 24.04 的 universe 源，官方基础镜像可能只开 main，
-# 先显式补齐 deb822 Components；CN 模式同步换 TUNA。
+# 先显式补齐 deb822 Components；CN 模式同步换元启动选出的 apt 镜像。
 if ! buildah run "$CTR" -- buildah --version >/dev/null 2>&1; then
   echo "==> 基镜像缺 buildah，叠层补装（启用 universe 源）"
-  buildah run --user root -e "COGNEVA_CN_MIRROR=${COGNEVA_CN_MIRROR:-0}" "$CTR" -- sh -c '
-    if [ "${COGNEVA_CN_MIRROR:-0}" = "1" ]; then
-      sed -i -e "s|//archive.ubuntu.com|//mirrors.tuna.tsinghua.edu.cn|" \
-             -e "s|//security.ubuntu.com|//mirrors.tuna.tsinghua.edu.cn|" \
+  buildah run --user root -e "APT_MIRROR_HOST=${layer_apt_host:-}" "$CTR" -- sh -c '
+    if [ -n "${APT_MIRROR_HOST:-}" ]; then
+      sed -i -e "s|//archive.ubuntu.com|//${APT_MIRROR_HOST}|" \
+             -e "s|//security.ubuntu.com|//${APT_MIRROR_HOST}|" \
              /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
     fi
     sed -i "s/^Components: main.*/Components: main restricted universe multiverse/" \
@@ -330,10 +350,10 @@ fi
 # protobuf-compiler/crun 在 universe 源，显式补齐 Components。
 if ! buildah run "$CTR" -- sh -c 'command -v pkg-config >/dev/null && pkg-config --exists openssl && command -v protoc >/dev/null && command -v crun >/dev/null' 2>/dev/null; then
   echo "==> 基镜像缺原生构建依赖（pkg-config/libssl-dev/protobuf-compiler/crun），叠层补装"
-  buildah run --user root -e "COGNEVA_CN_MIRROR=${COGNEVA_CN_MIRROR:-0}" "$CTR" -- sh -c '
-    if [ "${COGNEVA_CN_MIRROR:-0}" = "1" ]; then
-      sed -i -e "s|//archive.ubuntu.com|//mirrors.tuna.tsinghua.edu.cn|" \
-             -e "s|//security.ubuntu.com|//mirrors.tuna.tsinghua.edu.cn|" \
+  buildah run --user root -e "APT_MIRROR_HOST=${layer_apt_host:-}" "$CTR" -- sh -c '
+    if [ -n "${APT_MIRROR_HOST:-}" ]; then
+      sed -i -e "s|//archive.ubuntu.com|//${APT_MIRROR_HOST}|" \
+             -e "s|//security.ubuntu.com|//${APT_MIRROR_HOST}|" \
              /etc/apt/sources.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
     fi
     sed -i "s/^Components: main.*/Components: main restricted universe multiverse/" \
@@ -344,13 +364,13 @@ if ! buildah run "$CTR" -- sh -c 'command -v pkg-config >/dev/null && pkg-config
 fi
 # cargo sparse 镜像配置：沙盒内自进化/主线跟踪构建直接跑 cargo，
 # 缺 config 会直连 crates.io，受限网络下稀疏索引拉取慢到构建超时。
-# 叠层自愈（全量构建由 Dockerfile runtime stage 保证）。rsproxy 索引与
-# crate 文件都自托管（TUNA 的 crate 文件回源 static.crates.io，国内必挂）。
-if [ "${COGNEVA_CN_MIRROR:-0}" = "1" ] && ! buildah run "$CTR" -- test -s /usr/local/cargo/config.toml 2>/dev/null; then
-  echo "==> 写入 cargo sparse 镜像配置（rsproxy）"
-  buildah run --user root "$CTR" -- sh -c '
+# 叠层自愈（全量构建由 Dockerfile runtime stage 保证）。镜像由元启动的
+# pick_cn_crates_mirror 按实测下载测速选出（索引与 crate 文件都自托管）。
+if [ -n "${layer_cargo_sparse:-}" ] && ! buildah run "$CTR" -- test -s /usr/local/cargo/config.toml 2>/dev/null; then
+  echo "==> 写入 cargo sparse 镜像配置（${layer_cargo_sparse}）"
+  buildah run --user root -e "CARGO_REGISTRY_SPARSE=${layer_cargo_sparse}" "$CTR" -- sh -c '
     mkdir -p /usr/local/cargo &&
-    printf "[source.crates-io]\nreplace-with = \"mirror\"\n[source.mirror]\nregistry = \"sparse+https://rsproxy.cn/index/\"\n\n[http]\nmultiplexing = false\n\n[net]\nretry = 10\n" > /usr/local/cargo/config.toml'
+    printf "[source.crates-io]\nreplace-with = \"mirror\"\n[source.mirror]\nregistry = \"sparse+%s\"\n\n[http]\nmultiplexing = false\n\n[net]\nretry = 10\n" "$CARGO_REGISTRY_SPARSE" > /usr/local/cargo/config.toml'
 fi
 if [ -f web/dist/index.html ]; then
   # web/dist 是 git 忽略的构建产物——拷的是磁盘现状，要新鲜前端先加 --web

@@ -142,24 +142,41 @@ pub(crate) struct ImageRepoProxies {
 /// 前缀——命不命中取决于该站是否真收录了这些仓库，拉不到就是拉不到。这比反过来
 /// 把这些仓库写死在 daocloud 上诚实：写死会让上面的换站逻辑形同虚设（换了一个
 /// 只代理 docker.io 的站，系统镜像却还指向 daocloud）。
-pub(crate) fn proxies_for(docker_host: &str) -> ImageRepoProxies {
-    if docker_host.ends_with("m.daocloud.io") {
-        ImageRepoProxies {
-            docker: docker_host.to_string(),
-            quay: "quay.m.daocloud.io".into(),
-            kube: "k8s-gcr.m.daocloud.io".into(),
-            gcr: "gcr.m.daocloud.io".into(),
-            github: "ghcr.m.daocloud.io".into(),
+pub(crate) fn proxies_from_map(map: &str, docker_host: &str) -> ImageRepoProxies {
+    let mut proxies = ImageRepoProxies {
+        docker: docker_host.to_string(),
+        quay: docker_host.to_string(),
+        kube: docker_host.to_string(),
+        gcr: docker_host.to_string(),
+        github: docker_host.to_string(),
+    };
+    for line in map.lines() {
+        let Some((registry, host)) = line.split_once(' ') else {
+            continue;
+        };
+        let host = host.trim();
+        if host.is_empty() {
+            continue;
         }
-    } else {
-        ImageRepoProxies {
-            docker: docker_host.to_string(),
-            quay: docker_host.to_string(),
-            kube: docker_host.to_string(),
-            gcr: docker_host.to_string(),
-            github: docker_host.to_string(),
+        match registry {
+            "docker" => proxies.docker = host.to_string(),
+            "quay" => proxies.quay = host.to_string(),
+            "kube" => proxies.kube = host.to_string(),
+            "gcr" => proxies.gcr = host.to_string(),
+            "github" => proxies.github = host.to_string(),
+            _ => {}
         }
     }
+    proxies
+}
+
+/// 各 registry 代理前缀由元启动 bootstrap.sh 的
+/// meta_bootstrap_image_proxy_hosts 给出，不在 Rust 侧另写镜像站子域表。
+pub(crate) async fn proxies_for(docker_host: &str) -> ImageRepoProxies {
+    let map = super::bootstrap_sh_args("meta_bootstrap_image_proxy_hosts", &[docker_host])
+        .await
+        .unwrap_or_default();
+    proxies_from_map(&map, docker_host)
 }
 
 /// 渲染 group_vars/k8s_cluster/cogneva.yml。
@@ -618,7 +635,7 @@ pub(crate) async fn run_kubespray(workers: &[String]) -> Result<()> {
     // 镜像站只探一次：kubespray 容器镜像与 group_vars 里的系统镜像前缀都从这一份
     // 选定结果推出来，两处不会各选各的（过去 group_vars 写死 daocloud，
     // kubespray 容器却按探活换站，换站时两边指的是不同镜像站）。
-    let proxies = proxies_for(docker_mirror_host().await);
+    let proxies = proxies_for(docker_mirror_host().await).await;
     let image = kubespray_image(cn, &proxies).await;
     pull_image(&runner, &image).await?;
 
@@ -731,7 +748,7 @@ mod tests {
 
     #[test]
     fn group_vars_defaults() {
-        let y = render_group_vars(false, "calico", &proxies_for("docker.m.daocloud.io"));
+        let y = render_group_vars(false, "calico", &proxies_from_map("docker docker.m.daocloud.io\nquay quay.m.daocloud.io\nkube k8s-gcr.m.daocloud.io\ngcr gcr.m.daocloud.io\ngithub ghcr.m.daocloud.io", "docker.m.daocloud.io"));
         assert!(y.contains("container_manager: containerd"));
         assert!(y.contains("kube_network_plugin: calico"));
         assert!(y.contains("local_path_provisioner_enabled: true"));
@@ -742,7 +759,7 @@ mod tests {
 
     #[test]
     fn group_vars_cn_has_mirrors_and_flannel_override() {
-        let y = render_group_vars(true, "flannel", &proxies_for("docker.m.daocloud.io"));
+        let y = render_group_vars(true, "flannel", &proxies_from_map("docker docker.m.daocloud.io\nquay quay.m.daocloud.io\nkube k8s-gcr.m.daocloud.io\ngcr gcr.m.daocloud.io\ngithub ghcr.m.daocloud.io", "docker.m.daocloud.io"));
         assert!(y.contains("kube_network_plugin: flannel"));
         assert!(y.contains("kube_image_repo: k8s-gcr.m.daocloud.io"));
         assert!(y.contains("docker_image_repo: docker.m.daocloud.io"));
@@ -759,7 +776,7 @@ mod tests {
     /// 都失效时也看不出来。
     #[test]
     fn group_vars_follow_the_selected_mirror_host() {
-        let y = render_group_vars(true, "calico", &proxies_for("docker.1ms.run"));
+        let y = render_group_vars(true, "calico", &proxies_from_map("docker docker.1ms.run\nquay docker.1ms.run\nkube docker.1ms.run\ngcr docker.1ms.run\ngithub docker.1ms.run", "docker.1ms.run"));
         assert!(y.contains("docker_image_repo: docker.1ms.run"));
         assert!(
             y.contains("local_path_provisioner_helper_image_repo: docker.1ms.run/library/busybox")
