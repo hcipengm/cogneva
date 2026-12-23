@@ -144,18 +144,21 @@ pick_cn_apt_mirror() {
     fi
     [ -n "$id" ] || id=ubuntu
     [ -n "$codename" ] || codename=stable
+    best=""; best_bps=0
     for base in \
         "https://mirrors.tuna.tsinghua.edu.cn/$id" \
         "https://mirrors.ustc.edu.cn/$id" \
         "https://mirrors.aliyun.com/$id" \
         "https://mirrors.huaweicloud.com/$id"
     do
-        if probe_reachable "$base/dists/$codename/Release"; then
-            echo "$base"
-            return 0
+        bps="$(measure_download_bps "$base/dists/$codename/Release")"
+        echo "[bootstrap] apt 镜像测速 $base: ${bps}B/s" >&2
+        if awk -v a="$bps" -v b="$best_bps" 'BEGIN { exit !(a > b) }'; then
+            best="$base"; best_bps="$bps"
         fi
     done
-    return 1
+    [ -n "$best" ] && [ "$best_bps" != "0" ] || return 1
+    echo "$best"
 }
 
 # CN 模式下换 apt 源：不换的话 `apt-get update` 直连 archive.ubuntu.com /
@@ -211,6 +214,71 @@ pick_first_ok() {
         echo "[bootstrap] 镜像不可达，换下一个: $url" >&2
     done
     echo "$1"
+}
+
+# 量一个真实小文件的下载吞吐（字节/秒）；测不到回 0。只探"HTTP 200"不够：
+# 镜像站可以秒回一个索引，却在下一个 crate 文件上挂死。
+measure_download_bps() {
+    raw="$(curl --proto '=https' --tlsv1.2 -sSL -o /dev/null --connect-timeout 4 --max-time 10 -w '%{speed_download}' "$1" 2>/dev/null || true)"
+    case "$raw" in ''|*[!0-9.]*) raw=0 ;; esac
+    printf '%s' "$raw"
+}
+
+# 按实测下载吞吐从 "value|sample_url" 候选中选最快；全测不到回退第一项
+# （国内环境默认国内镜像，不回落国外源）。结果回显在 stdout，测速读数打 stderr。
+pick_fastest_sample() {
+    best=""; best_bps=0; first=""
+    for spec in "$@"; do
+        value="${spec%%|*}"; sample="${spec#*|}"
+        [ -n "$first" ] || first="$value"
+        bps="$(measure_download_bps "$sample")"
+        echo "[bootstrap] 下载测速 $value: ${bps}B/s" >&2
+        if awk -v a="$bps" -v b="$best_bps" 'BEGIN { exit !(a > b) }'; then
+            best="$value"; best_bps="$bps"
+        fi
+    done
+    if [ -n "$best" ]; then printf '%s' "$best"; else printf '%s' "$first"; fi
+}
+
+# crates 稀疏索引镜像：索引与 crate 文件都自托管（TUNA 的 dl 仍指向
+# static.crates.io，国内照样卡）。按真实 crate 文件下载吞吐选最快；全测不到
+# 也默认第一家国内镜像，不回落国外源。
+pick_cn_crates_mirror() {
+    pick_fastest_sample \
+        "https://rsproxy.cn/index/|https://rsproxy.cn/api/v1/crates/itoa/1.0.15/download" \
+        "https://mirrors.ustc.edu.cn/crates.io-index/|https://mirrors.ustc.edu.cn/crates.io/api/v1/crates/itoa/1.0.15/download"
+}
+
+# rustup 镜像：TUNA 与 USTC 布局不同，按 rustup-init 的实际下载吞吐选，
+# 回显 "<dist_server> <update_root>"。
+pick_cn_rustup_mirror() {
+    arch="$(uname -m)"
+    dist="$(pick_fastest_sample \
+        "https://mirrors.tuna.tsinghua.edu.cn/rustup|https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup/dist/$arch-unknown-linux-gnu/rustup-init" \
+        "https://mirrors.ustc.edu.cn/rust-static|https://mirrors.ustc.edu.cn/rust-static/rustup/dist/$arch-unknown-linux-gnu/rustup-init")"
+    case "$dist" in
+        *ustc*) printf '%s %s\n' "https://mirrors.ustc.edu.cn/rust-static" "https://mirrors.ustc.edu.cn/rust-static/rustup" ;;
+        *) printf '%s %s\n' "https://mirrors.tuna.tsinghua.edu.cn/rustup" "https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup" ;;
+    esac
+}
+
+# npm registry 镜像：按实际下载吞吐选最快。
+pick_cn_npm_mirror() {
+    pick_fastest_sample \
+        "https://registry.npmmirror.com|https://registry.npmmirror.com/react" \
+        "https://mirrors.cloud.tencent.com/npm|https://mirrors.cloud.tencent.com/npm/react" \
+        "https://repo.huaweicloud.com/repository/npm|https://repo.huaweicloud.com/repository/npm/react"
+}
+
+# docker.io registry 镜像：按顺序探活，返回第一个可达的镜像主机。
+pick_cn_docker_mirror() {
+    for host in docker.m.daocloud.io docker.1ms.run docker.1panel.live hub.rat.dev; do
+        if probe_reachable "https://$host/v2/"; then
+            echo "$host"
+            return 0
+        fi
+    done
+    echo "docker.m.daocloud.io"
 }
 
 # 部署密钥路径；不存在就说明 SSH 通道结构上不可用（判据与网关/引导器同款）。
@@ -389,19 +457,13 @@ ensure_rust() {
     fi
     echo "[bootstrap] 未检测到 Rust，安装 rustup..."
     if [ "$CN_MIRROR" = "1" ]; then
-        # rustup 候选：TUNA → USTC（两家布局不同，探活 rustup-init 二进制路径）
+        # rustup 候选：TUNA → USTC（两家布局不同）；按实测下载吞吐选最快。
         arch="$(uname -m)"
-        init_url=$(pick_first_ok \
-            "https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup/dist/$arch-unknown-linux-gnu/rustup-init" \
-            "https://mirrors.ustc.edu.cn/rust-static/rustup/dist/$arch-unknown-linux-gnu/rustup-init")
-        case "$init_url" in
-            *ustc*)
-                export RUSTUP_DIST_SERVER="https://mirrors.ustc.edu.cn/rust-static"
-                export RUSTUP_UPDATE_ROOT="https://mirrors.ustc.edu.cn/rust-static/rustup" ;;
-            *)
-                export RUSTUP_DIST_SERVER="https://mirrors.tuna.tsinghua.edu.cn/rustup"
-                export RUSTUP_UPDATE_ROOT="https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup" ;;
-        esac
+        rustup_pair="$(pick_cn_rustup_mirror)"
+        RUSTUP_DIST_SERVER="${rustup_pair%% *}"
+        RUSTUP_UPDATE_ROOT="${rustup_pair#* }"
+        export RUSTUP_DIST_SERVER RUSTUP_UPDATE_ROOT
+        init_url="$RUSTUP_DIST_SERVER/rustup/dist/$arch-unknown-linux-gnu/rustup-init"
         echo "[bootstrap] rustup 镜像: $RUSTUP_DIST_SERVER"
         # 镜像站都不托管 rustup-init.sh 脚本（404），直接拉 rustup-init 二进制
         curl --proto '=https' --tlsv1.2 -fsSL "$init_url" -o /tmp/rustup-init
@@ -434,12 +496,8 @@ ensure_cargo_mirror() {
         echo "[bootstrap] cargo 已配置源替换，跳过镜像写入"
         return
     fi
-    # crates 候选：rsproxy（字节 CDN）→ USTC。不能用 TUNA——其稀疏索引的 dl
-    # 仍指向 static.crates.io，crate 文件直连国外会超时；这两家索引与文件都自托管
-    sparse=$(pick_first_ok \
-        "https://rsproxy.cn/index/config.json" \
-        "https://mirrors.ustc.edu.cn/crates.io-index/config.json")
-    sparse="sparse+${sparse%/config.json}/"
+    # crates 镜像由同一套国内候选表按实测下载吞吐选出（不回落国外源）。
+    sparse="sparse+$(pick_cn_crates_mirror)"
     cat >> "$cfg" <<EOF
 [source.crates-io]
 replace-with = "mirror"
