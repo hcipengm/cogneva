@@ -433,6 +433,124 @@ pub fn site_registry_host(namespace: &str, site: &str, port: u16) -> String {
 /// order and prints the path that answered. `buildah` and `python3` come from
 /// the runtime image; the site's buildah host store is shared through the
 /// hostPath mount so a rebuild reuses layers on this node.
+/// Shell snippet that decides the network profile the same way the meta-bootstrap
+/// does (same restricted-net signals, same `COGNEVA_CN_MIRROR` override) and, in
+/// a restricted network, defaults to the domestic mirrors from cog-core's shared
+/// tables — measuring real download throughput to pick the crates mirror instead
+/// of risking the foreign origin.
+fn mirror_selection_script() -> String {
+    use cog_core::contract::transport::{
+        MirrorCandidate, APT_CN_MIRRORS, CN_MIRROR_ENV, CRATES_CN_MIRRORS, DOCKER_IO_CN_MIRRORS,
+        NPM_CN_MIRRORS, RESTRICTED_NET_SIGNALS, RUSTUP_CN_MIRRORS,
+    };
+    fn specs(table: &[MirrorCandidate]) -> String {
+        table
+            .iter()
+            .map(|c| format!("'{}|{}|{}'", c.value, c.aux, c.probe_url))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+    fn samples(table: &[MirrorCandidate]) -> String {
+        table
+            .iter()
+            .map(|c| format!("'{}|{}'", c.value, c.sample_url))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+    let signals = RESTRICTED_NET_SIGNALS.join(" ");
+    format!(
+        r#"# Network profile and mirrors are shared with the meta-bootstrap: same
+# restricted-net signals, same {cn_env} override; a restricted network defaults
+# to domestic mirrors and picks the crates mirror by measured download speed.
+cn_mirror=""
+cn_reason=""
+case "${{{cn_env}:-}}" in
+    1) cn_mirror=1; cn_reason="{cn_env}=1" ;;
+    0) cn_mirror=0; cn_reason="{cn_env}=0" ;;
+esac
+reachable() {{
+    code="$(curl -sS -o /dev/null --connect-timeout 3 --max-time 5 -w '%{{http_code}}' "$1" 2>/dev/null || true)"
+    [ -n "$code" ] && [ "$code" != "000" ]
+}}
+if [ -z "$cn_mirror" ]; then
+    blocked=""
+    for url in {signals}; do
+        reachable "$url" || blocked="$blocked $url"
+    done
+    if [ -n "$blocked" ]; then
+        cn_mirror=1
+        cn_reason="restricted (unreachable:$blocked)"
+    else
+        cn_mirror=0
+        cn_reason="open (all signals reachable)"
+    fi
+fi
+echo "site-image-supply network profile: cn_mirror=$cn_mirror ($cn_reason)" >&2
+mirror_args=""
+add_mirror_arg() {{ mirror_args="$mirror_args --build-arg $1=$2"; }}
+measure_bps() {{
+    curl -fsSL -o /dev/null --connect-timeout 4 --max-time 10 -w '%{{speed_download}}' "$1" 2>/dev/null || printf '0'
+}}
+pick_reachable() {{
+    first=""; chosen=""; arch="$(uname -m)"
+    for spec in "$@"; do
+        spec="$(printf '%s' "$spec" | sed "s/{{arch}}/$arch/g")"
+        value="${{spec%%|*}}"; rest="${{spec#*|}}"; aux="${{rest%%|*}}"; probe="${{rest#*|}}"
+        [ -n "$first" ] || first="$value|$aux"
+        if reachable "$probe"; then chosen="$value|$aux"; break; fi
+    done
+    [ -n "$chosen" ] || chosen="$first"
+    printf '%s' "$chosen"
+}}
+pick_fastest() {{
+    best=""; best_bps=0; fallback=""
+    for spec in "$@"; do
+        value="${{spec%%|*}}"; sample="${{spec#*|}}"
+        [ -n "$fallback" ] || fallback="$value"
+        bps="$(measure_bps "$sample")"
+        case "$bps" in ''|*[!0-9.]*) bps=0 ;; esac
+        echo "site-image-supply mirror speed: $value=${{bps}}B/s" >&2
+        if awk -v a="$bps" -v b="$best_bps" 'BEGIN {{ exit !(a > b) }}'; then
+            best="$value"; best_bps="$bps"
+        fi
+    done
+    if [ -n "$best" ]; then printf '%s' "$best"; else printf '%s' "$fallback"; fi
+}}
+configure_public_build_mirrors() {{
+    if [ "$cn_mirror" != "1" ]; then
+        echo "site-image-supply mirrors: open network, keeping default origins" >&2
+        return 0
+    fi
+    rustup_spec="$(pick_reachable {rustup})"
+    rustup_dist="${{rustup_spec%%|*}}"
+    rustup_update="${{rustup_spec#*|}}"
+    add_mirror_arg RUST_TOOLCHAIN stable
+    add_mirror_arg RUSTUP_DIST_SERVER "$rustup_dist"
+    add_mirror_arg RUSTUP_UPDATE_ROOT "$rustup_update"
+    crates_mirror="$(pick_fastest {crates})"
+    add_mirror_arg CARGO_REGISTRY_SPARSE "$crates_mirror"
+    apt_host="$(pick_fastest {apt})"
+    add_mirror_arg APT_MIRROR_HOST "$apt_host"
+    npm_spec="$(pick_reachable {npm})"
+    npm_registry="${{npm_spec%%|*}}"
+    add_mirror_arg NPM_REGISTRY "$npm_registry"
+    docker_spec="$(pick_reachable {docker})"
+    docker_mirror="${{docker_spec%%|*}}"
+    mkdir -p /etc/containers/registries.conf.d
+    printf 'unqualified-search-registries = ["docker.io"]\n[[registry]]\nprefix = "docker.io"\nlocation = "docker.io"\n[[registry.mirror]]\nlocation = "%s"\n' "$docker_mirror" > /etc/containers/registries.conf.d/000-cogneva-mirrors.conf
+    echo "site-image-supply mirrors: rustup=$rustup_dist crates=$crates_mirror apt=$apt_host npm=$npm_registry docker=$docker_mirror" >&2
+}}
+configure_public_build_mirrors"#,
+        cn_env = CN_MIRROR_ENV,
+        signals = signals,
+        rustup = specs(RUSTUP_CN_MIRRORS),
+        crates = samples(CRATES_CN_MIRRORS),
+        apt = samples(APT_CN_MIRRORS),
+        npm = specs(NPM_CN_MIRRORS),
+        docker = specs(DOCKER_IO_CN_MIRRORS),
+    )
+}
+
 fn build_script() -> String {
     r#"set -eu
 export HOME=/root
@@ -605,53 +723,7 @@ if curl -fsS -H "Accept: $manifest_accept" "$SITE_REGISTRY_URL/v2/cogneva/manife
 fi
 
 # 3. public source rebuild: local git mirror first, then the public remotes.
-# When the direct public registries are unreachable (the normal case on CN
-# networks), use reachable public mirrors for the base image and toolchain.
-mirror_args=""
-add_mirror_arg() { mirror_args="$mirror_args --build-arg $1=$2"; }
-configure_public_build_mirrors() {
-    if ! curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null https://registry-1.docker.io/v2/ 2>/dev/null; then
-        for mirror in docker.m.daocloud.io docker.1ms.run docker.1panel.live hub.rat.dev; do
-            if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null "https://$mirror/v2/" 2>/dev/null; then
-                mkdir -p /etc/containers/registries.conf.d
-                printf 'unqualified-search-registries = ["docker.io"]\n[[registry]]\nprefix = "docker.io"\nlocation = "docker.io"\n[[registry.mirror]]\nlocation = "%s"\n' "$mirror" > /etc/containers/registries.conf.d/000-cogneva-mirrors.conf
-                break
-            fi
-        done
-    fi
-    arch="$(uname -m)"
-    if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null "https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup/dist/$arch-unknown-linux-gnu/rustup-init" 2>/dev/null; then
-        mirror_args="$mirror_args --build-arg RUST_TOOLCHAIN=stable"
-        add_mirror_arg RUSTUP_DIST_SERVER https://mirrors.tuna.tsinghua.edu.cn/rustup
-        add_mirror_arg RUSTUP_UPDATE_ROOT https://mirrors.tuna.tsinghua.edu.cn/rustup/rustup
-    elif curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null "https://mirrors.ustc.edu.cn/rust-static/rustup/dist/$arch-unknown-linux-gnu/rustup-init" 2>/dev/null; then
-        mirror_args="$mirror_args --build-arg RUST_TOOLCHAIN=stable"
-        add_mirror_arg RUSTUP_DIST_SERVER https://mirrors.ustc.edu.cn/rust-static
-        add_mirror_arg RUSTUP_UPDATE_ROOT https://mirrors.ustc.edu.cn/rust-static/rustup
-    fi
-    # Probe crates mirrors on their own: reachability of the container
-    # registry says nothing about crate downloads (an endpoint the image pull
-    # answers quickly can still stall every crate transfer). Pick the first
-    # mirror that answers; when none does, leave Cargo on its default origin.
-    if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null https://rsproxy.cn/index/config.json 2>/dev/null; then
-        add_mirror_arg CARGO_REGISTRY_SPARSE https://rsproxy.cn/index/
-    elif curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null https://mirrors.ustc.edu.cn/crates.io-index/config.json 2>/dev/null; then
-        add_mirror_arg CARGO_REGISTRY_SPARSE https://mirrors.ustc.edu.cn/crates.io-index/
-    fi
-    for host in mirrors.tuna.tsinghua.edu.cn mirrors.ustc.edu.cn mirrors.aliyun.com; do
-        if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null "https://$host/ubuntu/dists/noble/Release" 2>/dev/null; then
-            add_mirror_arg APT_MIRROR_HOST "$host"
-            break
-        fi
-    done
-    for url in https://registry.npmmirror.com https://mirrors.cloud.tencent.com/npm https://repo.huaweicloud.com/repository/npm; do
-        if curl -fsS --connect-timeout 3 --max-time 6 -o /dev/null "$url/react" 2>/dev/null; then
-            add_mirror_arg NPM_REGISTRY "$url"
-            break
-        fi
-    done
-}
-configure_public_build_mirrors
+__MIRROR_SELECTION__
 export SITE_BUILD_ROOT="$root" SITE_BUILD_RUNROOT="$runroot" SITE_BUILD_PUSH_IMAGE="$push_image" SITE_BUILD_REV="$REV" SITE_BUILD_MIRROR_ARGS="$mirror_args"
 cat > /work/site-build-cmd.sh <<'CMD'
 #!/bin/sh
@@ -713,6 +785,7 @@ fi
 record_result hold 0 0 0 0 "all supply paths failed"
 exit 1
 "#
+    .replace("__MIRROR_SELECTION__", &mirror_selection_script())
     .replace("__OCI_REVISION_LABEL__", OCI_REVISION_LABEL)
     .replace(
         "__SITE_BUDGET_WRAPPER__",
@@ -1174,16 +1247,45 @@ mod tests {
         assert!(script.contains("containerd.sock"));
         assert!(script.contains("source=containerd"));
         assert!(script.contains("configure_public_build_mirrors"));
-        // The crates mirror probe must not sit behind an early return keyed on
-        // container-registry reachability: an image pull answering quickly says
-        // nothing about whether crate downloads from the direct origin stall.
+        // Environment detection and mirror tables come from the same contract as
+        // the meta-bootstrap: all restricted-net signals, the CN override, a
+        // speed measurement for the crates mirror, and no dependency on container
+        // registry reachability as the switch for mirrors.
+        for signal in cog_core::contract::transport::RESTRICTED_NET_SIGNALS {
+            assert!(script.contains(signal), "script misses net signal {signal}");
+        }
+        assert!(script.contains(cog_core::contract::transport::CN_MIRROR_ENV));
+        assert!(script.contains("speed_download"));
+        for candidate in cog_core::contract::transport::CRATES_CN_MIRRORS {
+            assert!(script.contains(candidate.value));
+            assert!(script.contains(candidate.sample_url));
+        }
+        assert!(!script.contains("registry-1.docker.io/v2/ 2>/dev/null; then"));
         let mirrors_start = script
             .find("configure_public_build_mirrors() {")
             .expect("mirror probe function");
         let mirrors_fn = &script[mirrors_start..];
         let mirrors_fn = &mirrors_fn[..mirrors_fn.find("\n}\n").expect("function end")];
         assert!(mirrors_fn.contains("CARGO_REGISTRY_SPARSE"));
-        assert!(!mirrors_fn.contains("return 0"));
+        assert!(mirrors_fn.contains("cn_mirror"));
+        {
+            use std::io::Write;
+            let mut child = std::process::Command::new("sh")
+                .arg("-n")
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .expect("sh -n");
+            child
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(script.as_bytes())
+                .expect("write script");
+            assert!(
+                child.wait().expect("wait sh -n").success(),
+                "rendered build script must parse under sh"
+            );
+        }
         assert!(script.contains("image_revision()"));
         assert!(!script.contains("Docker.Config.Labels \"org.opencontainers.image.revision\""));
         assert!(script.contains("CONTAINERS_CONF=/work/containers.conf"));

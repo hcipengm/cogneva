@@ -182,6 +182,42 @@ pub async fn pick_alive(candidates: &[(&str, &str)]) -> String {
     candidates[0].0.to_string()
 }
 
+/// 量一个真实小文件的下载吞吐（bytes/s）；下载失败返回 None。
+async fn measure_sample(url: &str, within: Duration) -> Option<f64> {
+    let client = client(within, false)?;
+    let started = std::time::Instant::now();
+    let response = client.get(url).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let bytes = response.bytes().await.ok()?;
+    let elapsed = started.elapsed().as_secs_f64().max(0.001);
+    Some(bytes.len() as f64 / elapsed)
+}
+
+/// 按实测下载吞吐从候选表里选最快的一个；测不到吞吐时退回第一个可达项，
+/// 全不可达退回第一项（国内环境默认国内镜像）。
+pub async fn pick_fastest(candidates: &[cog_core::contract::transport::MirrorCandidate]) -> String {
+    let mut best: Option<(f64, &str)> = None;
+    for candidate in candidates {
+        if let Some(bps) = measure_sample(candidate.sample_url, PROBE).await {
+            warn!("镜像 {} 测速 {bps:.0} B/s", candidate.value);
+            if best.map_or(true, |(prior, _)| bps > prior) {
+                best = Some((bps, candidate.value));
+            }
+        }
+    }
+    if let Some((_, value)) = best {
+        return value.to_string();
+    }
+    for candidate in candidates {
+        if probe(candidate.probe_url, PROBE).await {
+            return candidate.value.to_string();
+        }
+    }
+    candidates[0].value.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
