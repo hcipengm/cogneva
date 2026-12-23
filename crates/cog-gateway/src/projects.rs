@@ -1945,8 +1945,25 @@ pub async fn create_project_task_handler(
     }
 
     let task_id = uuid::Uuid::new_v4().to_string();
-    let task = build_project_task(task_id.clone(), &id, &workspace, &req);
+    let mut task = build_project_task(task_id.clone(), &id, &workspace, &req);
     let parent = task.parent_task_id.clone();
+    let delivers = task.deliverable().as_str();
+    if let Some((_arrival, triage_id)) = crate::tasks::record_task_door_arrival(
+        state.intent_events.as_ref(),
+        title,
+        claims.map(|c| c.sub.as_str()).unwrap_or(""),
+        &task_id,
+        delivers,
+    )
+    .await
+    {
+        if !task.input.is_object() {
+            task.input = serde_json::json!({});
+        }
+        if let Some(object) = task.input.as_object_mut() {
+            object.insert("intent_id".into(), serde_json::json!(triage_id));
+        }
+    }
     state.orchestrator.add_task(task).await?;
 
     // 写下来就要查得到「谁在什么时候把这片活放进了哪棵树」。审计流是这一面

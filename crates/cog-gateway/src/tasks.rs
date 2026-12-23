@@ -715,7 +715,7 @@ fn submitted_tasks(
 /// the deterministic triage decision (`task`) whose causation points back to
 /// the arrival. Absent sink -> `record` counts it as unwired and returns None;
 /// the submission still proceeds.
-async fn record_task_door_arrival(
+pub(crate) async fn record_task_door_arrival(
     events: Option<&Arc<dyn cog_core::EventStore>>,
     text: &str,
     said_by: &str,
@@ -1819,6 +1819,14 @@ pub(crate) fn would_create_cycle(tasks: &[Task], task_id: &str, new_parent: &str
     false
 }
 
+/// A revised terminal is a fresh criterion: the old criterion-review refusal
+/// no longer speaks about it, so the task can re-enter review and a batch.
+fn clear_criterion_review_refusal(task: &mut Task) {
+    if let Some(object) = task.input.as_object_mut() {
+        object.remove("criterion_review_refused");
+    }
+}
+
 pub async fn update_task_handler(
     State(state): State<Arc<GatewayState>>,
     claims: Option<axum::Extension<cog_core::Claims>>,
@@ -1906,6 +1914,9 @@ pub async fn update_task_handler(
                 .append(event)
                 .await
                 .map_err(|e| ApiError::internal(format!("terminal revision did not land: {e}")))?;
+        }
+        if terminal != task.terminal {
+            clear_criterion_review_refusal(&mut task);
         }
         task.terminal = terminal;
     }
@@ -2438,6 +2449,19 @@ mod tests {
         t.status = status;
         t.updated_at = chrono::Utc::now() - chrono::Duration::seconds(age_secs);
         t
+    }
+
+    #[test]
+    fn a_terminal_revision_releases_the_criterion_review_refusal() {
+        let mut task = task("t-1", cog_core::TaskStatus::Pending, "custom", 0);
+        task.input["criterion_review_refused"] =
+            serde_json::json!({"reason": "not a finished state"});
+        assert!(task.is_blocked_out_of_batch());
+        clear_criterion_review_refusal(&mut task);
+        assert!(
+            !task.is_blocked_out_of_batch(),
+            "revision must let the revised criterion be reviewed again"
+        );
     }
 
     #[tokio::test]

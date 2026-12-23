@@ -186,6 +186,11 @@ pub const CONFIG_SECTIONS: &[ConfigSection] = &[
         "Schemas are read at startup."
     ),
     section!(
+        "self_review",
+        RestartRequired,
+        "The ablation switch and loop settings are read when the collaboration plugin starts."
+    ),
+    section!(
         "ralph",
         RestartRequired,
         "Iteration and stagnation settings are read at startup."
