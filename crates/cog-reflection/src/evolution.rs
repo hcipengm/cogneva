@@ -278,7 +278,7 @@ impl EvolutionEngine {
         let events = self.events.as_ref().and_then(|events| events.get());
         if let Some(events) = events.as_ref() {
             let event_id = events.next_event_id();
-            let row = cog_core::IntentRow::new("evolution", "evolution", "", &goal, None);
+            let row = cog_core::IntentRow::new("self_evolution", "evolution", "", &goal, None);
             if events
                 .append(cog_core::intent_received_event(&row, &event_id))
                 .await

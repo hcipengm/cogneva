@@ -532,6 +532,22 @@ pub(crate) async fn save_definition(
     // 子任务不各自记到达：一条意图派出的活会再派生活，派生出来的那一行沿用
     // 父任务已经钉住的到达事实。查的是投影表里父任务最新一版——定义写入口与
     // 重建都走这张表，两边读到的因此是同一格。
+    // A planner-derived task may cite its triage fact only by `task_id` on the
+    // triage event itself (the batch call writes the fact before the sub-task
+    // definition exists). Walk that edge too so every task definition that has
+    // a triage fact reaches it.
+    if intent.is_none() {
+        intent = sqlx::query_scalar::<_, String>(
+            "SELECT event_id FROM cogneva_event \
+              WHERE kind = 'intent_triaged' AND task_id = $1 \
+              ORDER BY at DESC, event_id DESC LIMIT 1",
+        )
+        .bind(&task.id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|e| SFError::Database(e.to_string()))?
+        .filter(|id| !id.trim().is_empty());
+    }
     if intent.is_none() {
         if let Some(parent) = task.parent_task_id.as_deref().filter(|id| !id.is_empty()) {
             intent = sqlx::query_scalar::<_, Option<String>>(

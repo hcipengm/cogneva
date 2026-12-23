@@ -1099,7 +1099,7 @@ impl BaselinePorter {
             Some(events) => {
                 let arrival = cog_core::record_arrival(
                     Some(events),
-                    cog_core::IntentRow::new("baseline-port", "baseline-port", "", &goal, None),
+                    cog_core::IntentRow::new("baseline_rework", "baseline-port", "", &goal, None),
                 )
                 .await;
                 let prepared = cog_core::prepare_triage_with_delivers(
@@ -1139,7 +1139,7 @@ impl BaselinePorter {
     async fn stamp_arrival(&self, task: &mut Task, goal: &str) -> Option<String> {
         let events = self.events.as_ref()?;
         let event_id = events.next_event_id();
-        let row = cog_core::IntentRow::new("baseline-port", "baseline-port", "", goal, None);
+        let row = cog_core::IntentRow::new("baseline_rework", "baseline-port", "", goal, None);
         if events
             .append(cog_core::intent_received_event(&row, &event_id))
             .await
