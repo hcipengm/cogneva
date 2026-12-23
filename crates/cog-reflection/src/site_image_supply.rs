@@ -125,6 +125,10 @@ pub fn select_path(observation: SiteImageObservation) -> SupplyDecision {
 pub struct SiteBuildJobSpec<'a> {
     pub namespace: &'a str,
     pub site: &'a str,
+    /// Node site where the build Job runs. Usually the target site; the
+    /// deployer may choose a roomier site when the target node cannot carry a
+    /// source build. The Job still pushes to `site`'s registry.
+    pub builder_site: &'a str,
     pub site_label: &'a str,
     pub rev: &'a str,
     pub builder_image: &'a str,
@@ -186,6 +190,61 @@ pub fn job_name(site: &str, rev: &str) -> String {
     let site_part: String = safe.chars().take(keep).collect();
     let site_part = site_part.trim_end_matches('-');
     format!("{JOB_PREFIX}{site_part}-{short}")
+}
+
+/// Pick the non-writer site whose ready nodes have the most allocatable
+/// memory, from the live node readings. The public source build needs memory
+/// for the Rust workspace; a small site node keeps its local image paths but
+/// does not have to carry the build alone when another site in the cluster is
+/// roomier. `None` when no non-writer site has a readable ready node.
+pub fn builder_site_for(nodes: &Value, site_label: &str, writer_site: &str) -> Option<String> {
+    let mut best: Option<(f64, String)> = None;
+    for node in nodes
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let ready = node
+            .pointer("/status/conditions")
+            .and_then(Value::as_array)
+            .is_some_and(|conditions| {
+                conditions.iter().any(|condition| {
+                    condition.get("type").and_then(Value::as_str) == Some("Ready")
+                        && condition.get("status").and_then(Value::as_str) == Some("True")
+                })
+            });
+        if !ready {
+            continue;
+        }
+        let Some(site) = node
+            .pointer("/metadata/labels")
+            .and_then(|labels| labels.get(site_label))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|site| !site.is_empty() && *site != writer_site)
+        else {
+            continue;
+        };
+        let memory = node
+            .pointer("/status/allocatable/memory")
+            .and_then(Value::as_str)
+            .and_then(cog_core::claim_footprint::quantity_bytes)
+            .unwrap_or(0.0);
+        if memory <= 0.0 || !memory.is_finite() {
+            continue;
+        }
+        let take = match &best {
+            None => true,
+            Some((seen, seen_site)) => {
+                memory > *seen || (memory == *seen && site < seen_site.as_str())
+            }
+        };
+        if take {
+            best = Some((memory, site.to_string()));
+        }
+    }
+    best.map(|(_, site)| site)
 }
 
 /// Site-image Jobs for revisions other than `rev`. The deployer removes these
@@ -492,9 +551,10 @@ exit 1
 }
 
 /// Kubernetes Job that supplies `rev` into `site`'s local registry. It runs on a
-/// node of that site (so the job image and the registry write stay inside the
-/// site), mounts the node's buildah store, and carries the priority order in
-/// its script rather than leaning on a cross-site pull-through proxy.
+/// node of `builder_site` (frequently the target site itself, or a roomier
+/// site when the target cannot carry the source build), mounts that node's
+/// buildah store, and carries the priority order in its script rather than
+/// leaning on a cross-site pull-through proxy.
 pub fn site_build_job(spec: &SiteBuildJobSpec<'_>, registry_port: u16) -> Value {
     let tag = image_tag(spec.rev);
     let host = site_registry_host(spec.namespace, spec.site, registry_port);
@@ -510,7 +570,7 @@ pub fn site_build_job(spec: &SiteBuildJobSpec<'_>, registry_port: u16) -> Value 
     let name = job_name(spec.site, spec.rev);
     let script = build_script();
     let mut node_selector = serde_json::Map::new();
-    node_selector.insert(spec.site_label.to_string(), json!(spec.site));
+    node_selector.insert(spec.site_label.to_string(), json!(spec.builder_site));
     json!({
         "apiVersion": "batch/v1",
         "kind": "Job",
@@ -715,10 +775,78 @@ mod tests {
     }
 
     #[test]
+    fn the_builder_site_is_the_roomiest_ready_non_writer_site() {
+        let nodes = json!({
+            "items": [
+                {"metadata": {"labels": {"cogneva.io/site": "server"}},
+                 "status": {"conditions": [{"type": "Ready", "status": "True"}],
+                            "allocatable": {"memory": "64Gi"}}},
+                {"metadata": {"labels": {"cogneva.io/site": "uata1"}},
+                 "status": {"conditions": [{"type": "Ready", "status": "True"}],
+                            "allocatable": {"memory": "4Gi"}}},
+                {"metadata": {"labels": {"cogneva.io/site": "uata2"}},
+                 "status": {"conditions": [{"type": "Ready", "status": "True"}],
+                            "allocatable": {"memory": "8Gi"}}},
+                {"metadata": {"labels": {"cogneva.io/site": "down"}},
+                 "status": {"conditions": [{"type": "Ready", "status": "False"}],
+                            "allocatable": {"memory": "128Gi"}}}
+            ]
+        });
+        assert_eq!(
+            builder_site_for(&nodes, "cogneva.io/site", "server").as_deref(),
+            Some("uata2")
+        );
+        let swapped = json!({
+            "items": [
+                {"metadata": {"labels": {"cogneva.io/site": "uata1"}},
+                 "status": {"conditions": [{"type": "Ready", "status": "True"}],
+                            "allocatable": {"memory": "16Gi"}}},
+                {"metadata": {"labels": {"cogneva.io/site": "uata2"}},
+                 "status": {"conditions": [{"type": "Ready", "status": "True"}],
+                            "allocatable": {"memory": "8Gi"}}}
+            ]
+        });
+        assert_eq!(
+            builder_site_for(&swapped, "cogneva.io/site", "server").as_deref(),
+            Some("uata1")
+        );
+    }
+
+    #[test]
+    fn a_build_job_can_run_on_another_site_and_still_name_its_target() {
+        let spec = SiteBuildJobSpec {
+            namespace: "cogneva",
+            site: "uata1",
+            builder_site: "worker",
+            site_label: "cogneva.io/site",
+            rev: "0123456789abcdef",
+            builder_image: "localhost:30500/cogneva:main-old",
+            source_remotes: DEFAULT_SOURCE_REMOTES,
+            local_registry: "localhost:30500",
+        };
+        let job = site_build_job(&spec, 5000);
+        assert_eq!(
+            job.pointer("/spec/template/spec/nodeSelector/cogneva.io~1site"),
+            Some(&json!("worker"))
+        );
+        assert_eq!(
+            job.pointer("/metadata/labels/cogneva.io~1site-image-site"),
+            Some(&json!("uata1"))
+        );
+        assert_eq!(
+            job.pointer("/spec/template/spec/containers/0/env/3/value"),
+            Some(&json!(
+                "cogneva-registry-uata1.cogneva.svc.cluster.local:5000"
+            ))
+        );
+    }
+
+    #[test]
     fn the_rendered_job_carries_the_priority_order_inside_the_site() {
         let spec = SiteBuildJobSpec {
             namespace: "cogneva",
             site: "worker",
+            builder_site: "worker",
             site_label: "cogneva.io/site",
             rev: "0123456789abcdef",
             builder_image: "localhost:30500/cogneva:main-old",
