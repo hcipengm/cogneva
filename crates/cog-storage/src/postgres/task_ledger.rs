@@ -520,21 +520,30 @@ pub(crate) async fn save_definition(
         .map_err(|e| SFError::Database(e.to_string()))?;
         if let Some(previous) = previous_terminal.filter(|t| !t.trim().is_empty()) {
             if previous != task.terminal {
-                let revised: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM cogneva_event \
+                let revisions: Vec<String> = sqlx::query_scalar(
+                    "SELECT attributes FROM cogneva_event \
                       WHERE task_id = $1 \
                         AND kind IN ('task', 'task.terminal_revised') \
-                        AND step = 'terminal_revised' \
-                        AND attributes::jsonb->>'previous' = $2 \
-                        AND attributes::jsonb->>'terminal' = $3 \
-                        AND NULLIF(attributes::jsonb->>'reason', '') IS NOT NULL)",
+                        AND step = 'terminal_revised'",
                 )
                 .bind(&task.id)
-                .bind(&previous)
-                .bind(&task.terminal)
-                .fetch_one(&mut *conn)
+                .fetch_all(&mut *conn)
                 .await
                 .map_err(|e| SFError::Database(e.to_string()))?;
+                let revised = revisions.iter().any(|raw| {
+                    serde_json::from_str::<serde_json::Value>(raw)
+                        .ok()
+                        .is_some_and(|value| {
+                            value.get("previous").and_then(|v| v.as_str())
+                                == Some(previous.as_str())
+                                && value.get("terminal").and_then(|v| v.as_str())
+                                    == Some(task.terminal.as_str())
+                                && value
+                                    .get("reason")
+                                    .and_then(|v| v.as_str())
+                                    .is_some_and(|reason| !reason.trim().is_empty())
+                        })
+                });
                 if !revised {
                     return Err(SFError::Validation(format!(
                         "task {} changed its terminal without a matching task.terminal_revised fact carrying a reason",
