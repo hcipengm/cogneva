@@ -231,10 +231,10 @@ fn npm_registry_from_output(stdout: &str) -> String {
 /// 这一次 overlay 构建该用的 npm registry：只问元启动的选源结果；开放网络
 /// 无输出（空串）时不注入环境变量，让 npm 用官方默认。
 async fn web_npm_registry() -> String {
-    match meta_bootstrap_npm_registry().await {
-        Some(value) => value,
-        None => String::new(),
-    }
+    let Some(value) = meta_bootstrap_npm_registry().await else {
+        return String::new();
+    };
+    value
 }
 
 // ---------------------------------------------------------------------------
